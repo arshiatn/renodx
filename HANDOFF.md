@@ -1873,6 +1873,8 @@
 
 - 12-09 20:50 coord: U2 MERGED into helper_ab_1201 b52a838f2 (pushed): smoke 4 / 4 rows equal + M6-U2rb2 trimmed PASS on the new hab. helper_ab now = sharc + R-1536 + nrdlook + U2. c9afx_1209 still running.
 
+- 12-09 21:16 coord: c9afx DONE (c9a_1209 3308d184c, 7 SHOULDs closed, gate 0 / 0, code bytes equal); c9a B-2 pass 2 queued as qj19 (quiet). Next single agent: c12bfx_1209 (Opus High): c12b S1-S3 + Sonnet S1-S2 + StlfPairArm K test key + KPAIR row text. Then train phase 4 (c12b + c9a + c10 when built).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
