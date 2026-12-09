@@ -1636,7 +1636,7 @@
 - [x] 01:50 mrg_1209 DONE: merged d2rc3 + d2rc4 (R-852) + r1601 (R-1601) to atn-mods (tip c546ec223), gates pass; census
   in mrg_1209\census.md (b11-held, gate-held, ATN-held lists). R-045 settle UNJUDGED: GPU HELD AT BASE 2010 MHz (P0,
   perf-decrease API triggered; still at 01:47 idle, ~60 W; likely a leftover Nsight lock-to-base from R-876's traces).
-  [x] ATN ran nvidia-smi -rgc / -rmc 01:54: NOT cleared (still P0 2010 idle; no Nsight / test process holds it). [ ] clear it: restart before GPU runs, or re-apply the Afterburner profile. [ ] then R-045 settle2 + R-876 strict re-run (alone).
+  [x] ATN ran nvidia-smi -rgc / -rmc 01:54: NOT cleared (still P0 2010 idle; no Nsight / test process holds it). [x] ATN re-applied his Afterburner profile ~02:02: still 2010. [ ] ATN restarts the PC once gpudk_1209 + pfxk_1209 finish (no new agents meanwhile); after it: check idle clocks, then R-045 settle2 + R-876 strict re-run, then the queue. [ ] then R-045 settle2 + R-876 strict re-run (alone).
   [ ] g1_d2_job.ps1 re-pin to the merged replay exe (coord).
 - [x] 01:50 PFX FIX1 READY (d_pfx_1208.md 65346cde): the real frame scan proves K on 155 of his chop blocks (not ~326);
   new K-S form for 184 more (bench-gated); c16 170 / 340. [ ] 01:55 Fable xHigh critics running under ATN's Max cap:
