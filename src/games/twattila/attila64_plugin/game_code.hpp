@@ -1179,14 +1179,40 @@ inline constexpr std::array<uint8_t, 16> SORT_RESULT_KERNEL = {0xf3, 0x0f, 0x10,
                                                                0x10, 0x4c, 0x24, 0x34, 0x0f, 0x14, 0xd1, 0xc3};
 static_assert(SORT_RESULT_KERNEL[5] == SORT_RESULT_SLOT + 8 && SORT_RESULT_KERNEL[11] == SORT_RESULT_SLOT + 12,
               "the sort result kernel reads the site's slot behind its return address");
-// The kernel block: the maths kernels, then the sort result kernel at the next 16 bytes (one fetch block).
+// The entry copy kernel (the call-only form pb_ent), by hand. The append of a 56-byte squad location entry copies its
+// bytes 0x10..0x30 with two 16-byte loads, movups xmm0, [r14 + 0x10]; movups xmm1, [r14 + 0x20], right behind its
+// only caller's stores of them: a word at 0x10, a dword at 0x14 and qwords at 0x18, 0x20 and 0x28. A load is forwarded
+// from one store that holds all of its bytes (Intel 64 and IA-32 Architectures Optimization Reference Manual, "Store
+// Forwarding"; AMD Software Optimization Guide for the Zen 4 Microarchitecture, the load-store unit), so both loads
+// wait for those stores to reach the cache. The site's two movups become a call of this kernel and a nop (sites.h
+// CALL_PADS): it builds the same 128 bits of xmm0 and xmm1 from loads of the stores' own widths (movd, pinsrw and
+// movhps zero or keep the rest: Intel SDM Vol. 2, their pages), each of which forwards; the two bytes at 0x12 that
+// no store wrote are a load of their own. Ours: where the stores have long left the store buffer there is nothing
+// to wait for, and the call costs a little.
+// It reads the 32 bytes the game's loads read, before the game's first store behind the site; it writes no memory
+// but its return address below the game's rsp (the function has calls and no operand below rsp), no flag, no
+// general register and nothing of MXCSR (integer and move instructions).
+inline constexpr std::array<uint8_t, 42> PB_ENT_KERNEL = {
+    /* +0x00 movd xmm0, dword ptr [r14 + 0x14] */ 0x66, 0x41, 0x0f, 0x6e, 0x46, 0x14,
+    /* +0x06 psllq xmm0, 0x20 */ 0x66, 0x0f, 0x73, 0xf0, 0x20,
+    /* +0x0b pinsrw xmm0, word ptr [r14 + 0x10], 0x0 */ 0x66, 0x41, 0x0f, 0xc4, 0x46, 0x10, 0x00,
+    /* +0x12 pinsrw xmm0, word ptr [r14 + 0x12], 0x1 */ 0x66, 0x41, 0x0f, 0xc4, 0x46, 0x12, 0x01,
+    /* +0x19 movhps xmm0, qword ptr [r14 + 0x18] */ 0x41, 0x0f, 0x16, 0x46, 0x18,
+    /* +0x1e movq xmm1, qword ptr [r14 + 0x20] */ 0xf3, 0x41, 0x0f, 0x7e, 0x4e, 0x20,
+    /* +0x24 movhps xmm1, qword ptr [r14 + 0x28] */ 0x41, 0x0f, 0x16, 0x4e, 0x28,
+    /* +0x29 ret */ 0xc3,
+};
+// The kernel block: the maths kernels, then each call-only form's kernel at the next 16 bytes (one fetch block).
 inline constexpr size_t SORT_RESULT_ENTRY = (MATHS_KERNELS.size() + 15) & ~size_t{15};
-inline constexpr size_t KERNEL_BLOCK_BYTES = SORT_RESULT_ENTRY + SORT_RESULT_KERNEL.size();
+inline constexpr size_t PB_ENT_ENTRY = (SORT_RESULT_ENTRY + SORT_RESULT_KERNEL.size() + 15) & ~size_t{15};
+inline constexpr size_t KERNEL_BLOCK_BYTES = PB_ENT_ENTRY + PB_ENT_KERNEL.size();
 // Each form's kernel in the block (what its pointer slot holds), and the Ziv leaf: in xmm0 = |A| and xmm1 = the part
 // of E that does not scale with A; out eax = the float's bits and ZF = 1 when it passes; it writes rax, rcx, rdx,
 // xmm0-xmm4 and the flags.
-inline constexpr std::array<uint16_t, FORM_COUNT> MATHS_ENTRIES = {0x0, 0x440, 0x300, 0x7c0, SORT_RESULT_ENTRY};
-static_assert(FORM_SORT_RESULT == FORM_MATHS_COUNT && FORM_COUNT == FORM_MATHS_COUNT + 1);
+inline constexpr std::array<uint16_t, FORM_COUNT> MATHS_ENTRIES = {0x0,   0x440,             0x300,
+                                                                  0x7c0, SORT_RESULT_ENTRY, PB_ENT_ENTRY};
+static_assert(FORM_SORT_RESULT == FORM_MATHS_COUNT && FORM_PB_ENT == FORM_SORT_RESULT + 1
+              && FORM_COUNT == FORM_MATHS_COUNT + 2);
 inline constexpr uint16_t ZIV_LEAF = 0x8c0;
 // The kernels' one-shot bytes, in the plugin's own data (never in code memory: LEAD_GAP_BYTES below) on a cache line
 // of their own, since every kernel call of every thread reads one. Each is written once (the kernel tests it first),
@@ -1216,7 +1242,7 @@ static_assert(std::ranges::all_of(std::span(MATHS_ENTRIES).first(FORM_MATHS_COUN
   return std::equal(FRAME.begin(), FRAME.end(), MATHS_KERNELS.begin() + entry);
 }));
 // A site's written bytes: the call (its displacement counts from its end); a maths form's site then the jmp short
-// and the words, a call-only form's site nothing more.
+// and the words, a call-only form's site nothing more, or the one nop of sites.h CALL_PADS that fills its length.
 inline constexpr size_t CALL_SITE_SLOT_END = 6;
 inline constexpr size_t CALL_SITE_FIXED_BYTES = 8;
 static_assert(std::ranges::all_of(CALL_SITES, [](const CallSite& call) {
@@ -1225,11 +1251,15 @@ static_assert(std::ranges::all_of(CALL_SITES, [](const CallSite& call) {
       || call.window_end < site.address + site.length) {
     return false;
   }
-  if (call.form >= FORM_MATHS_COUNT) return site.length == CALL_SITE_SLOT_END && call.word_count == 0;
+  if (call.form >= FORM_MATHS_COUNT) {
+    return call.word_count == 0
+           && (site.length == CALL_SITE_SLOT_END
+               || std::ranges::count(CALL_PADS, site.length - CALL_SITE_SLOT_END, &CallPad::length) == 1);
+  }
   return site.length == CALL_SITE_FIXED_BYTES + (sizeof(int16_t) * call.word_count)
          && call.window_end - (site.address + CALL_SITE_FIXED_BYTES) < 0x80;
 }), "each call site is a SITE_CALL site of the game code row: a maths form's holds its words, its window's end in a "
-    "jmp short's reach; a call-only form's is the call alone");
+    "jmp short's reach; a call-only form's is the call alone, or the call and one nop of CALL_PADS");
 static_assert(static_cast<size_t>(std::ranges::count(SITES, SITE_CALL, &Site::kind)) == CALL_SITES.size(),
               "CALL_SITES names every SITE_CALL site");
 
