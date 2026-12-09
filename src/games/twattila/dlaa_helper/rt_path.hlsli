@@ -957,7 +957,19 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #if defined(PATH_PROBE)
         probe_sky += sky_there;
 #endif
+      // AMBIENT_GRASS_SWAYING / AMBIENT_GRASS_SELF_SKIP (lab arms for R-1537 grc5, never a player's): rt_trace's AO
+      // switch; the skip is rt_trace's GRASS_SELF_SURFACE_OFFSETS (4) x the offset from the camera distance, at most
+      // its GRASS_SELF_REACH (0.25 m); not asked when the skip reaches the range.
+#if defined(AMBIENT_GRASS_SWAYING) && defined(AMBIENT_GRASS_SELF_SKIP)
+      } else if ((path_flags & PATH_AMBIENT) != 0u
+                 && (min(4.f * SurfaceOffset(distance(origin, Camera())), 0.25f) >= min(range, GRASS_AMBIENT_RANGE)
+                     || !Occluded(origin + direction * min(4.f * SurfaceOffset(distance(origin, Camera())), 0.25f), direction,
+                                  min(range, GRASS_AMBIENT_RANGE) - min(4.f * SurfaceOffset(distance(origin, Camera())), 0.25f), GRASS))
+#elif defined(AMBIENT_GRASS_SWAYING)
+      } else if ((path_flags & PATH_AMBIENT) != 0u && !Occluded(origin, direction, min(range, GRASS_AMBIENT_RANGE), GRASS)
+#else
       } else if ((path_flags & PATH_AMBIENT) != 0u && !Occluded(origin, direction, min(range, GRASS_AMBIENT_RANGE), GRASS_STILL)
+#endif
 #if defined(OPACITY_MICROMAPS) && defined(CONTROL_SURFACE_CUT_OUTS_CULLED)
                  && !Occluded(origin, direction, range, CUT_OUTS)
 #endif

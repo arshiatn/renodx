@@ -459,10 +459,27 @@ void main(uint3 id : SV_DispatchThreadID) {
       ao_ray.TMin = 0.f;
       ao_ray.TMax = ambient_range;
       OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
+      // AMBIENT_GRASS_SWAYING / AMBIENT_GRASS_SELF_SKIP (lab arms for R-1537 grc5, never a player's): the swaying
+      // copies (GRASS, the sun's mask) in place of the still ones; with the skip, past the pixel's own blade as the
+      // sun's grass ray (GRASS_SELF_*), the range shrunk by the same, not asked when the skip reaches the range.
+#if defined(AMBIENT_GRASS_SWAYING) && defined(AMBIENT_GRASS_SELF_SKIP)
+      const float grass_range = min(ambient_range, GRASS_AMBIENT_RANGE);
+      const float skip = min(GRASS_SELF_SURFACE_OFFSETS * offset, GRASS_SELF_REACH);
+      if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
+          && !(near_grass && skip < grass_range && Occluded(ambient_origin + direction * skip, direction, grass_range - skip, GRASS))) {
+        ++escaped;
+      }
+#elif defined(AMBIENT_GRASS_SWAYING)
+      if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
+          && !(near_grass && Occluded(ambient_origin, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS))) {
+        ++escaped;
+      }
+#else
       if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
           && !(near_grass && Occluded(ambient_origin, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
         ++escaped;
       }
+#endif
     }
     ambient_visibility = (float)escaped / ambient_rays;
   }
