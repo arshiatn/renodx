@@ -1841,6 +1841,8 @@
 
 - 12-09 16:20 coord: MERGE TRAIN phase 2 LANDED train_1209 b136934e7 (pool, c12a, r1551 + round 2, c11a, test fixes, stlf + c11a tsvs folded, sites.h regenerated; pre-fold tests all 0 failures); final run on the tip + stlf-fold selftest running, then phase 3 (CPU-page rows + full gate + add-on build) -> merge review -> atn-mods. c12b_1209 STARTED (Fable Medium) on b136934e7 (B + C, I not built). SDK census DONE (gref_1209\sdk_census_1209.md): we differ from RTXPT in defaults (ReSTIR GI off under DLSS-RR, SHaRC as cache), not in calls -> R-810 / R-811 / new R-1649 (SHaRC size digest) / R-1650 (footprint A/B). R-1536 Opus review APPROVE 0 MUST -> fix round r1536f1 running; S1 -> R-1558 C1 / C2 brief. tw_rt_di case 0 = stale test expectation since 6fe10c148 (2 trace sites, one ray) -> test-only fix rtdi0_1209 running. [ ] ATN: admin restart of MTKBTSVC (schtasks rule) -> then re-queue quiet jobs + CPU bench block; close R-1559 (RTXPT).
 
+- 12-09 16:24 coord: tw_rt_di case 0 fix MERGED into helper_ab_1201 1c226ce7e (GPU 4K ALL PASSED). sobol_1209 c82185680 done (CPU selftest PASS, byte gate 118 / 122); its GPU proof exited 6 (R-930's helper lifetime test held the box) -> re-queue after r930a hands back. R-1649 needs a SHaRC keys census readout in rt_d3d12.hpp (M) -> after R-930 lane A. R-942 + R-1565 reviews (Opus xHigh + Sonnet High) running.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
