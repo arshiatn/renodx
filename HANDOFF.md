@@ -1869,6 +1869,8 @@
 
 - 12-09 20:15 coord: ATN: U2 re-merge now (u2m_1209, Opus High, brief_u2m_1209.md), then max ONE subagent at a time (any model); Fable waits for the 00:00 reset. Coord queues u2m's smoke + M6 jobs, then merges U2 into hab.
 
+- 12-09 20:35 coord: u2m DONE: U2 on hab 8e7c9d349 = gu2_rb2_1209 c36c9f8a6 (pushed), W0 PASS; smoke + M6 trimmed queued, merge into hab after both PASS. [ ] coord: re-pin w9hab_1208\smoke_ab.ps1 (harness deleted) before wflip / nvapi620 smoke. Next single agent: c9afx_1209 (Opus High): c9a S1-S5 + Sonnet S1-S2, pass-2 exes.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
