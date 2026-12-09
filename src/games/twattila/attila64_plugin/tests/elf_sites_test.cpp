@@ -1176,6 +1176,46 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
 
+  // A call site the loader refuses is out alone (its group, R-1596), on the game file: its contact mask keeps the
+  // game's value while the other call sites' masks hold their written bytes' hashes, and the contact split's code
+  // check passes with that mix, at init and at the game's start. The pin cases above are this one's control.
+  {
+    const auto masked = [](const CallSite& call) {
+      return std::ranges::any_of(battle_step::CONTACT_MASKS, [&call](const battle_step::ContactMask& mask) {
+        return mask.start == SITES[call.label].address;
+      });
+    };
+    const Site& refused = SITES[std::ranges::find_if(CALL_SITES, masked)->label];
+    const Site& written = SITES[std::ranges::find_if(CALL_SITES.rbegin(), CALL_SITES.rend(), masked)->label];
+    const Plugin mixed = copy_on_the_game_again(L"mask_mix_case");
+    {
+      const std::scoped_lock lock(log_mutex);
+      log_lines.clear();
+    }
+    char refused_line[128];
+    std::snprintf(refused_line, sizeof(refused_line), "site %s %#x: skipped (WRITE_FAILED)", LABEL_WORDS[refused.label],
+                  refused.address);
+    char written_line[128];
+    std::snprintf(written_line, sizeof(written_line), "site %s %#x: applied", LABEL_WORDS[written.label],
+                  written.address);
+    constexpr uint32_t LANES_UNUSED = (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT)
+                                      | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT) | HAND_OVER_OFF;
+    static uintptr_t refused_address = 0;
+    refused_address = refused.address;
+    refused_patch = [](uintptr_t at) { return at == refused_address; };
+    const int mixed_result = ((mixed.init != nullptr) ? mixed.init(&api) : -1);
+    refused_patch = nullptr;
+    Expect(mixed_result == 0 && refused.label != written.label && Logged(refused_line) && Logged(written_line)
+               && mixed.block->engine_status.load() == LANES_UNUSED && !Logged("contact split: off"),
+           "mask mix: a refused call site keeps the game's mask value beside the written sites' and the contact "
+           "split's code check passes at init");
+    if (mixed_result == 0) {
+      mixed.game_started(&api);
+      Expect(mixed.block->engine_status.load() == LANES_UNUSED && !Logged("contact split: off"),
+             "mask mix: the check passes at the game's start too");
+    }
+  }
+
   // Two Shadow Cascades Under Rays on the game file, each case a copy's init on the file mapped again (a ReShade.ini
   // beside this exe for the one init, the DirectX 11 route by the loader's test switch): the key, a byte changed
   // before the init, and what the row's seven sites hold after it.

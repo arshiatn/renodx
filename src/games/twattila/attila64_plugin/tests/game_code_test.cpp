@@ -84,6 +84,43 @@ inline constexpr uintptr_t ROWS_REGION = ROWS_SITE.address;
 inline constexpr uintptr_t ROWS_REGION_END = SPRITE_ROWS_DONE;
 inline constexpr size_t ROWS_CALLS = 20;
 inline constexpr uint32_t GAME_CODE = RowBit(ROW_GAME_CODE);
+// The row's refusal groups (sites.h Site::group: a group goes in whole or not at all), counted from the table.
+inline constexpr auto GROUP_COUNT = static_cast<size_t>(std::ranges::count_if(SITES, [](const Site& site) {
+  return site.row == ROW_GAME_CODE && site.group == site.label;
+}));
+// The group cases' call site and the one behind it in the table: each a group of its own, each with held game code
+// behind its own bytes. A byte of the first one's margin in front of it lies in no held range and in no other site's
+// window, so only that site sees it.
+inline constexpr size_t GROUP_CALL = 2;
+inline constexpr const Site& GROUP_CALL_SITE = SITES[CALL_SITES[GROUP_CALL].label];
+inline constexpr const Site& GROUP_CALL_NEXT = SITES[CALL_SITES[GROUP_CALL + 1].label];
+inline constexpr const HeldRange& GROUP_CALL_RANGE =
+    *std::ranges::find(HELD_RANGES, GROUP_CALL_SITE.label, &HeldRange::label);
+inline constexpr const HeldRange& GROUP_CALL_NEXT_RANGE =
+    *std::ranges::find(HELD_RANGES, GROUP_CALL_NEXT.label, &HeldRange::label);
+inline constexpr uint32_t GROUP_CALL_MARGIN_BYTE = GROUP_CALL_SITE.address - (SITE_MARGIN / 2);
+static_assert(std::ranges::all_of(CALL_SITES,
+                                  [](const CallSite& call) { return SITES[call.label].group == call.label; })
+              && GROUP_CALL_SITE.address + GROUP_CALL_SITE.length < GROUP_CALL_RANGE.hi
+              && GROUP_CALL_NEXT.address + GROUP_CALL_NEXT.length < GROUP_CALL_NEXT_RANGE.hi
+              && std::ranges::none_of(HELD_RANGES, [](const HeldRange& range) {
+                   return range.lo <= GROUP_CALL_MARGIN_BYTE && GROUP_CALL_MARGIN_BYTE < range.hi;
+                 })
+              && std::ranges::none_of(SITES, [](const Site& site) {
+                   return site.label != GROUP_CALL_SITE.label && site.address - SITE_MARGIN <= GROUP_CALL_MARGIN_BYTE
+                          && GROUP_CALL_MARGIN_BYTE < site.address + site.length + SITE_MARGIN;
+                 }));
+// The one call site whose held range ends behind its own compare window: a changed last byte of the range is seen by
+// the held hash alone.
+inline constexpr const Site& HELD_ONLY_SITE = SITES[LABEL_SORT_RESULT_75A49E];
+inline constexpr const HeldRange& HELD_ONLY_RANGE =
+    *std::ranges::find(HELD_RANGES, LABEL_SORT_RESULT_75A49E, &HeldRange::label);
+static_assert(HELD_ONLY_SITE.kind == SITE_CALL
+              && HELD_ONLY_SITE.address + HELD_ONLY_SITE.length + SITE_MARGIN < HELD_ONLY_RANGE.hi);
+// The cell copy's sites are one group: the two rewrites and the check site behind them.
+static_assert(SITES[LABEL_CELL_COPY_3064CFB].group == SITES[LABEL_CELL_COPY_3064D08].group
+              && SITES[LABEL_CELL_COPY_3064CFB].group == SITES[LABEL_CELL_JMP_3064D14].group
+              && HALF_SITE.group == ROWS_SITE.group);
 // The half's function as a caller calls it: only rax counts, and what the System V convention lets a callee change.
 using HalfCall = uint32_t(ATTILA64_GAME_CALL*)(const uint32_t* value);
 
@@ -927,6 +964,52 @@ int wmain(int argc, wchar_t** argv) {
                   stubs, stubs + game_code::LAYOUT.bytes, stubs);
     return std::string(line);
   };
+  // The groups' line of an init: `in` of the table's groups, and the first group out by its lead (nullptr: none).
+  const auto groups_line = [](size_t in, const Site* first_out, Refusal refusal) {
+    char line[160];
+    const int length =
+        std::snprintf(line, sizeof(line), "renodx_attila64: game code: %zu of %zu groups in", in, GROUP_COUNT);
+    if (first_out != nullptr) {
+      std::snprintf(line + length, sizeof(line) - static_cast<size_t>(length), ", first out %s (%s)",
+                    LABEL_WORDS[first_out->label], REFUSAL_WORDS[refusal]);
+    }
+    return std::string(line);
+  };
+  // An init that left `out` of the row's groups out, the first of them `first_out`'s with `refusal`: the row is in
+  // while one group is, and the groups' line says it once.
+  const auto groups_in = [&](const Plugin& plugin, int result, size_t out, const Site& first_out, Refusal refusal) {
+    const bool row_in = (out < GROUP_COUNT);
+    return result == 0 && rows_are(plugin, (row_in ? GAME_CODE : 0), (row_in ? 0 : GAME_CODE), GAME_CODE)
+           && Logged((row_in ? "sprites off, game code on" : "sprites off, game code off"))
+           && logged_count(groups_line(GROUP_COUNT - out, &SITES[first_out.group], refusal)) == 1;
+  };
+  // Every site of the row after an init. `words_of(site)`: the words of the site's last line, nullptr for a start
+  // without a refusal: `written_words` for the sprite rows' site and the rewrites in place, `call_words` for a call
+  // site, the half's site and the check site only ever checked. Each site has that line once, a `skipped` line only
+  // when those are its words (a refused site says so once), and holds our bytes exactly when the words say so.
+  const auto row_sites_are = [&](const char* written_words, const char* call_words, const auto& words_of) {
+    return std::ranges::all_of(SITES, [&](const Site& site) {
+      if (site.row != ROW_GAME_CODE) return true;
+      const char* words = words_of(site);
+      if (words == nullptr && site.kind == SITE_CHECK) {
+        words = "applied (game's bytes kept)";
+      } else if (words == nullptr && site.label == LABEL_HALF_ENTRY) {
+        words = "checked (check only)";
+      } else if (words == nullptr) {
+        words = ((site.kind == SITE_CALL) ? call_words : written_words);
+      }
+      const std::string_view said = words;
+      const std::string skipped = site_line(site, "skipped (");
+      const auto skipped_lines = [&skipped] {
+        const std::shared_lock lock(log_mutex);
+        return std::ranges::count_if(log_lines,
+                                     [&skipped](const std::string& line) { return line.starts_with(skipped); });
+      }();
+      return logged_count(site_line(site, words)) == 1 && skipped_lines == (said.starts_with("skipped (") ? 1 : 0)
+             && holds_game_bytes(site) != (said == "applied" || said == "its bytes could not be put back");
+    });
+  };
+  const auto no_site_out = [](const Site&) -> const char* { return nullptr; };
 
   std::printf("  the row: in by default\n");
   {
@@ -938,8 +1021,10 @@ int wmain(int argc, wchar_t** argv) {
     Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
                && logged_line(site_line(HALF_SITE, "checked (check only)"))
                && logged_line(site_line(ROWS_SITE, "applied")) && logged_line(stubs_line(stubs))
-               && Logged("sprites off, game code on"),
-           "row: in, the sprite rows' site applied, the half's site checked, the stubs' line");
+               && Logged("sprites off, game code on")
+               && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1 && !Logged("first out")
+               && row_sites_are("applied", "applied", no_site_out),
+           "row: in, the sprite rows' site applied, the half's site checked, the stubs' line, every group in");
     Expect(rows_stub_is_in(stubs) && holds_game_bytes(HALF_SITE)
                && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + MATHS_SLOTS_BYTES,
            "row: the sprite rows' stub on a cache line past the gap with its two jumps into the game, its site's jump "
@@ -976,55 +1061,95 @@ int wmain(int argc, wchar_t** argv) {
              "game start: our changed jump is seen, once");
     }
   }
-  std::printf("  the row: refusals\n");
-  // One changed byte before the init: both sites say `half_words` / `rows_words`, the row is refused and still tried,
-  // and nothing is written (the byte changed back, both ranges are the game's) or taken.
-  const auto refused_case = [&](const wchar_t* folder, uintptr_t changed, const char* half_words,
-                                const char* rows_words) {
+  std::printf("  the row: refusals by group\n");
+  // One changed byte before the init takes the sprite group out and nothing more (G-1): the half's site says
+  // `half_words` (the group's first refusal, `refusal`) and the sprite rows' `rows_words`, once each; no stub block is
+  // asked for, so the only code memory taken is the maths slots'; every other group is in and the row with them. The
+  // byte changed back, both sites are the game's. A byte of the half's function changed at the game's start is then
+  // nothing of ours (G-13 a): no line, no bit.
+  const auto sprite_group_out = [&](const wchar_t* folder, uintptr_t changed, const char* half_words,
+                                    const char* rows_words, Refusal refusal) {
     write_ini(true, true);
     const size_t used_before = near_code_used;
     const auto [plugin, result] = init_case(folder, changed);
     *at(changed) ^= 1;
-    bool game_kept = true;
-    for (size_t index = 0; index < HELD_RANGES.size(); ++index) {
-      game_kept = game_kept && std::equal(game_bytes[index].begin(), game_bytes[index].end(),
-                                          at(HELD_RANGES[index].lo - SITE_MARGIN));
-    }
-    return result == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE) && logged_line(site_line(HALF_SITE, half_words))
-           && logged_line(site_line(ROWS_SITE, rows_words)) && Logged("sprites off, game code off")
-           && !Logged("game code stubs") && near_code_used == used_before && game_kept;
+    const bool group_out =
+        groups_in(plugin, result, 1, HALF_SITE, refusal)
+        && row_sites_are("applied", "applied",
+                         [&](const Site& site) -> const char* {
+                           if (site.label == LABEL_HALF_ENTRY) return half_words;
+                           return (site.label == LABEL_SPRITE_ROWS) ? rows_words : nullptr;
+                         })
+        && !Logged("game code stubs") && Logged("x87 maths slots 0x")
+        && near_code_used - used_before == MATHS_SLOTS_BYTES;
+    if (!group_out || plugin.game_started == nullptr) return false;
+    *at(HALF_RANGE.hi - 1) ^= 1;
+    plugin.game_started(&api);
+    *at(HALF_RANGE.hi - 1) ^= 1;
+    return plugin.block->rows_changed.load() == 0 && !Logged("changed after we patched it");
   };
-  Expect(refused_case(L"game_code_half_changed", HALF_RANGE.hi - 1, "skipped (HELD)", "skipped (HELD)"),
-         "row: a changed byte of the half's function refuses the whole row, the sprite rows' site too");
-  Expect(refused_case(L"game_code_rows_changed", ROWS_RANGE.lo, "skipped (HELD)", "skipped (HELD)"),
-         "row: a changed byte of the sprite rows' range refuses the whole row");
-  Expect(refused_case(L"game_code_site_changed", ROWS_SITE.address, "skipped (HELD)", "skipped (DIFFERS)"),
-         "row: a changed byte of the sprite rows' site refuses it as its own, and the row");
-  Expect(refused_case(L"game_code_half_site_changed", HALF_SITE.address, "skipped (DIFFERS)", "skipped (HELD)"),
-         "row: a changed byte of the half's site, which is only checked, refuses the row");
+  Expect(sprite_group_out(L"game_code_half_changed", HALF_RANGE.hi - 1, "skipped (HELD)", "skipped (HELD)",
+                          REFUSAL_HELD),
+         "group: a changed byte of the half's function takes the sprite group out, both its sites, and no other; "
+         "that code changed again at the game's start is not ours to report");
+  Expect(sprite_group_out(L"game_code_rows_changed", ROWS_RANGE.lo, "skipped (HELD)", "skipped (HELD)", REFUSAL_HELD),
+         "group: a changed byte of the sprite rows' range takes the sprite group out alone");
+  Expect(sprite_group_out(L"game_code_site_changed", ROWS_SITE.address, "skipped (HELD)", "skipped (DIFFERS)",
+                          REFUSAL_HELD),
+         "group: a changed byte of the sprite rows' site refuses it as its own, and its group alone");
+  Expect(sprite_group_out(L"game_code_half_site_changed", HALF_SITE.address, "skipped (DIFFERS)", "skipped (HELD)",
+                          REFUSAL_DIFFERS),
+         "group: a changed byte of the half's site, which is only checked, takes the sprite group out alone");
   {
-    write_ini(true, true);
-    failing_patch_calls = 1;
-    const auto [plugin, result] = init_case(L"game_code_patch_refused", 0);
-    Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
-               && logged_line(site_line(ROWS_SITE, "skipped (WRITE_FAILED)")) && !Logged("game code stubs")
-               && logged_count(site_line(SITES[LABEL_CELL_JMP_3064D14], "check dropped (a site of its row failed)")) == 1
-               && !Logged(": withdrawn (") && Logged("sprites off, game code off") && holds_game_bytes(HALF_SITE)
-               && holds_game_bytes(ROWS_SITE),
-           "row: the sprite rows' jump refused by the loader refuses the row, both sites the game's; the one site that "
-           "was in, the cell copy's check site, is dropped in its own words and nothing is withdrawn");
+    // G-10: the same with the add-on's value key 0: the sprite group is out, the rest is checked and nothing taken.
+    write_ini(true, false);
+    const size_t used_before = near_code_used;
+    const auto [plugin, result] = init_case(L"group_value_0_held", HALF_RANGE.hi - 1);
+    *at(HALF_RANGE.hi - 1) ^= 1;
+    Expect(groups_in(plugin, result, 1, HALF_SITE, REFUSAL_HELD)
+               && row_sites_are("checked (value 0)", "checked (value 0)",
+                                [](const Site& site) -> const char* {
+                                  return (site.group == HALF_SITE.group) ? "skipped (HELD)" : nullptr;
+                                })
+               && !Logged("game code stubs") && !Logged("x87 maths") && near_code_used == used_before,
+           "group: with the value key 0 a changed byte of the half's function still takes the sprite group out; the "
+           "rest is checked, nothing written or taken");
   }
   {
-    // The stubs' code memory may be asked for (the fake loader counts nothing it refuses).
+    // The loader refuses the sprite rows' jump: its group is out after the stub block was taken (nothing points at
+    // it), the half's line from before the refusal stays, and nothing was in that could come out.
     write_ini(true, true);
+    const size_t used_before = near_code_used;
+    failing_patch_calls = 1;
+    const auto [plugin, result] = init_case(L"game_code_patch_refused", 0);
+    Expect(failing_patch_calls == 0 && groups_in(plugin, result, 1, HALF_SITE, REFUSAL_WRITE_FAILED)
+               && row_sites_are("applied", "applied",
+                                [](const Site& site) -> const char* {
+                                  return (site.label == LABEL_SPRITE_ROWS) ? "skipped (WRITE_FAILED)" : nullptr;
+                                })
+               && !Logged("game code stubs") && !Logged("check dropped (") && !Logged(": withdrawn (")
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + MATHS_SLOTS_BYTES,
+           "group: the sprite rows' jump refused by the loader takes the sprite group out, both sites the game's; "
+           "every other group is in, nothing is dropped or withdrawn");
+  }
+  {
+    // G-11: no code memory from the loader (the stubs' may be asked for: the fake loader counts nothing it refuses).
+    // The half's site says so, the sprite rows' is its group's; the call sites have no slots and are only checked;
+    // the rewrites in place need no code memory.
+    write_ini(true, true);
+    const size_t used_before = near_code_used;
     hook_mode = HOOK_NO_MEMORY;
     const auto [plugin, result] = init_case(L"game_code_no_memory", 0);
     hook_mode = HOOK_NORMAL;
-    Expect(result == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
-               && logged_line(site_line(HALF_SITE, "skipped (NO_MEMORY)"))
-               && logged_line(site_line(ROWS_SITE, "skipped (NO_MEMORY)")) && !Logged("game code stubs")
-               && holds_game_bytes(HALF_SITE) && holds_game_bytes(ROWS_SITE),
-           "row: no code memory, with the gap or without, refuses the row and writes nothing");
+    Expect(groups_in(plugin, result, 1, HALF_SITE, REFUSAL_NO_MEMORY)
+               && row_sites_are("applied", "checked (check only)",
+                                [](const Site& site) -> const char* {
+                                  if (site.label == LABEL_HALF_ENTRY) return "skipped (NO_MEMORY)";
+                                  return (site.label == LABEL_SPRITE_ROWS) ? "skipped (GROUP)" : nullptr;
+                                })
+               && !Logged("game code stubs") && near_code_used == used_before,
+           "group: no code memory, with the gap or without, takes the sprite group out and leaves the call sites "
+           "checked; the rewrites in place are in and the row with them");
   }
   {
     write_ini(true, true);
@@ -1046,6 +1171,7 @@ int wmain(int argc, wchar_t** argv) {
                && logged_line(site_line(ROWS_SITE, "checked (value 0)"))
                && logged_line(site_line(SITES[CALL_SITES[0].label], "checked (value 0)"))
                && logged_line(site_line(SITES[CODE_PATCHES[0].label], "checked (value 0)"))
+               && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1
                && holds_game_bytes(SITES[CODE_PATCHES[0].label]) && Logged("sprites off, game code on")
                && !Logged("game code stubs") && near_code_used == used_before && holds_game_bytes(HALF_SITE)
                && holds_game_bytes(ROWS_SITE),
@@ -1066,8 +1192,23 @@ int wmain(int argc, wchar_t** argv) {
     const auto [plugin, result] = init_case(L"game_code_key_0", 0);
     Expect(result == 0 && rows_are(plugin, 0, GAME_CODE, 0) && logged_line(site_line(HALF_SITE, "skipped (OFF)"))
                && logged_line(site_line(ROWS_SITE, "skipped (OFF)")) && Logged("sprites off, game code off")
-               && near_code_used == used_before && holds_game_bytes(HALF_SITE) && holds_game_bytes(ROWS_SITE),
-           "row: the install key 0 leaves the row out, and out of the rows tried");
+               && !Logged("groups in") && near_code_used == used_before && holds_game_bytes(HALF_SITE)
+               && holds_game_bytes(ROWS_SITE),
+           "row: the install key 0 leaves the row out, and out of the rows tried, with no line for its groups");
+    // G-14: a held range apart from its site (no row of the table has one yet) is compared whole, with the site
+    // written or not; a range around its site is not, once the site is written. The image holds the game's bytes.
+    HeldRange apart = HALF_RANGE;
+    apart.label = LABEL_SPRITE_ROWS;
+    apart.span_hash = apart.whole_hash;
+    HeldRange around = HALF_RANGE;
+    around.span_hash = around.whole_hash;
+    const bool apart_unchanged = HeldRangeUnchanged(apart, false) && HeldRangeUnchanged(apart, true);
+    *at(HALF_RANGE.hi - 1) ^= 1;
+    const bool apart_changed = !HeldRangeUnchanged(apart, false) && !HeldRangeUnchanged(apart, true);
+    *at(HALF_RANGE.hi - 1) ^= 1;
+    Expect(apart_unchanged && apart_changed && HeldRangeUnchanged(around, false) && !HeldRangeUnchanged(around, true),
+           "held: a range apart from its site is hashed whole whether the site is written or not, and a changed byte "
+           "is seen both ways; a range around its site is hashed without the site's bytes once that is written");
   }
   {
     // Code memory the loader mapped without write access: opened for the copy, closed again.
@@ -1599,11 +1740,22 @@ int wmain(int argc, wchar_t** argv) {
       }
     }
     {
-      // An earlier site of the row refused (the sprite rows' site holds other bytes): the row is out before the step.
+      // Every group of the row out (the loader refuses each patch): the row is out before the step.
       write_ini(true, true);
-      const auto [plugin, result] = init_case(L"sqrt_row_refused", ROWS_SITE.address);
+      refused_patch = [](uintptr_t) { return true; };
+      const auto [plugin, result] = init_case(L"sqrt_row_refused", 0);
+      refused_patch = nullptr;
       Expect(result == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE) && !Logged("sqrt sites") && none_written(),
-             "sqrt: with the row refused by an earlier site the step does not run: no line, nothing written");
+             "sqrt: with every group of the row out the step does not run: no line, nothing written");
+    }
+    {
+      // One group out (the sprite rows' site holds other bytes): the row is in, and the step runs as without it.
+      write_ini(true, true);
+      const auto [plugin, result] = init_case(L"sqrt_group_out", ROWS_SITE.address);
+      *at(ROWS_SITE.address) ^= 1;
+      Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && Logged("game code: sqrt sites ")
+                 && sqrt_sites_with(true) == SQRT_SITE_COUNT,
+             "sqrt: with one group of the row out the step runs: every site written");
     }
   }
 
@@ -2282,11 +2434,6 @@ int wmain(int argc, wchar_t** argv) {
            "maths: without memory for the block, or without execute access to it, the call sites are checked only, "
            "said in one line, and no slot is taken");
   }
-  const auto maths_sites_are_the_games = [&] {
-    return std::ranges::all_of(CALL_SITES, [&](const CallSite& call) { return holds_game_bytes(SITES[call.label]); })
-           && std::ranges::all_of(CODE_PATCHES,
-                                  [&](const CodePatch& patch) { return holds_game_bytes(SITES[patch.label]); });
-  };
   {
     // Room for the maths forms' slots only (the cache line and every form's slots refused, the third request granted):
     // the maths sites are written as without the call-only form, its two sites are only checked, with no kernel line
@@ -2365,64 +2512,20 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
   // The loader's patch calls of an init with only this row: the sprite rows' jump, the rewrites in place, then the call
-  // sites in the table's order; after a refusal the sites that are in come out again in the table's order backwards:
-  // the rewrites in place, the call sites, the sprite rows' last.
-  constexpr const char* WITHDRAWN = "withdrawn (a later site of its row failed)";
+  // sites in the table's order. A refused site takes its group out and no other (R-1596): the group's written sites
+  // come out again in the table's order backwards, the other groups go on.
+  constexpr const char* WITHDRAWN = "withdrawn (a later site of its group failed)";
+  constexpr const char* DROPPED = "check dropped (a site of its group failed)";
   constexpr uint32_t FIRST_CALL_SITE = 1 + CODE_PATCHES.size();
-  {
-    // The loader refuses the second rewrite in place: the row is out, the first one and the sprite rows' site hold the
-    // game's bytes again, no call site is tried and no kernel placed.
-    write_ini(true, true);
-    const size_t used_before = near_code_used;
-    failing_patch_calls = 1U << 2;
-    const auto [plugin, result] = init_case(L"maths_rewrite_refused", 0);
-    Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
-               && logged_line(site_line(SITES[CODE_PATCHES[1].label], "skipped (WRITE_FAILED)"))
-               && logged_line(site_line(SITES[CALL_SITES[0].label], "skipped (ROW)"))
-               && logged_line(site_line(SITES[CODE_PATCHES[0].label], WITHDRAWN))
-               && logged_line(site_line(ROWS_SITE, WITHDRAWN)) && !Logged("x87 maths slots 0x")
-               && maths_sites_are_the_games() && holds_game_bytes(ROWS_SITE)
-               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes,
-           "maths: a rewrite in place the loader refuses takes the row out, every site the game's again, no slot "
-           "taken");
-  }
   // The cell copy's two rewrites: the second drops the game's null check, which the first repeats, so the second is
-  // never in the image without the first.
+  // never in the image without the first. The check site behind them is of their group.
   const Site& cell_first = SITES[LABEL_CELL_COPY_3064CFB];
   const Site& cell_second = SITES[LABEL_CELL_COPY_3064D08];
-  const CodePatch& cell_first_patch = *std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064CFB, &CodePatch::label);
-  const CodePatch& cell_second_patch = *std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064D08, &CodePatch::label);
-  const auto cell_patch_call = static_cast<uint32_t>(1 + (&cell_first_patch - CODE_PATCHES.data()));
-  {
-    // The loader refuses the first: the second is not tried.
-    write_ini(true, true);
-    failing_patch_calls = 1U << cell_patch_call;
-    const auto [plugin, result] = init_case(L"cell_first_refused", 0);
-    Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
-               && logged_line(site_line(cell_first, "skipped (WRITE_FAILED)"))
-               && logged_line(site_line(cell_second, "skipped (ROW)")) && maths_sites_are_the_games()
-               && holds_game_bytes(ROWS_SITE),
-           "cell copy: the first rewrite refused by the loader leaves the second untried, the row out");
-  }
-  {
-    // The loader refuses the first call site, and then cannot put the second rewrite's bytes back (its first patch
-    // call after the refusal: the sites come out last first, and the check site behind has nothing to put back): the
-    // second stays ours, so the first stays written too, and says so once.
-    write_ini(true, true);
-    failing_patch_calls = (1U << FIRST_CALL_SITE) | (1U << (FIRST_CALL_SITE + 1));
-    const auto [plugin, result] = init_case(L"cell_second_left", 0);
-    Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
-               && logged_line(site_line(SITES[CALL_SITES[0].label], "skipped (WRITE_FAILED)"))
-               && logged_line(site_line(cell_second, "its bytes could not be put back"))
-               && logged_count(site_line(cell_first, "kept (the site behind it could not be put back)")) == 1
-               && !logged_line(site_line(cell_first, WITHDRAWN))
-               && !logged_line(site_line(cell_first, "its bytes could not be put back"))
-               && std::memcmp(at(cell_first.address), cell_first_patch.bytes.data(), cell_first.length) == 0
-               && std::memcmp(at(cell_second.address), cell_second_patch.bytes.data(), cell_second.length) == 0
-               && holds_game_bytes(ROWS_SITE),
-           "cell copy: a second rewrite whose bytes cannot be put back keeps the first written with it");
-  }
-  // The block a refused init placed: its slots lie behind the stubs, and stay.
+  const auto cell_patch_call = static_cast<uint32_t>(
+      1 + (std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064CFB, &CodePatch::label) - CODE_PATCHES.begin()));
+  static_assert(std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064CFB, &CodePatch::label) + 1
+                == std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064D08, &CodePatch::label));
+  // The block an init placed: its slots lie behind the stubs.
   const auto block_behind = [&](uintptr_t memory) {
     uintptr_t entry = 0;
     std::memcpy(&entry, at(stubs_at(memory + game_code::LEAD_GAP_BYTES + stubs_bytes, 0)), sizeof(entry));
@@ -2430,47 +2533,171 @@ int wmain(int argc, wchar_t** argv) {
     VirtualQuery(at(entry - game_code::MATHS_ENTRIES[0]), &pages, sizeof(pages));
     return pages;
   };
-  {
-    // The loader refuses the third call site: the row is out, the two sites before it and the sprite rows' hold the
-    // game's bytes again, and the block is given back.
+  // An init that leaves the cell group out, its sites with `first_words` / `second_words` and the check site
+  // dropped: the sprite group and every call group are in (`call_words`), `near_code` bytes of code memory taken.
+  const auto cell_group_out = [&](const wchar_t* folder, const char* first_words, const char* second_words,
+                                  const char* call_words, size_t near_code) {
+    write_ini(true, true);
+    const size_t used_before = near_code_used;
+    const auto [plugin, result] = init_case(folder, 0);
+    return failing_patch_calls == 0 && failing_code_calls == 0
+           && groups_in(plugin, result, 1, cell_first, REFUSAL_WRITE_FAILED)
+           && row_sites_are("applied", call_words,
+                            [&](const Site& site) -> const char* {
+                              if (site.label == LABEL_CELL_COPY_3064CFB) return first_words;
+                              if (site.label == LABEL_CELL_COPY_3064D08) return second_words;
+                              return (site.label == LABEL_CELL_JMP_3064D14) ? DROPPED : nullptr;
+                            })
+           && near_code_used - used_before == near_code;
+  };
+  constexpr size_t ROW_NEAR_CODE = game_code::LEAD_GAP_BYTES + stubs_bytes + MATHS_SLOTS_BYTES;
+  // G-6: the loader refuses the second rewrite: the first holds the game's bytes again.
+  failing_patch_calls = 1U << (cell_patch_call + 1);
+  Expect(cell_group_out(L"maths_rewrite_refused", WITHDRAWN, "skipped (WRITE_FAILED)", "applied", ROW_NEAR_CODE),
+         "group: the second rewrite refused by the loader takes the cell group out, the first withdrawn and the check "
+         "site dropped; the sprite group and every call site stay in");
+  // G-7: the loader refuses the first: the second is not tried.
+  failing_patch_calls = 1U << cell_patch_call;
+  Expect(cell_group_out(L"cell_first_refused", "skipped (WRITE_FAILED)", "skipped (GROUP)", "applied", ROW_NEAR_CODE),
+         "group: the first rewrite refused by the loader leaves the second untried in its group's words; the rest "
+         "is in");
+  // G-8: the loader refuses the second, and then cannot put the first one's bytes back. No slots (as in the case
+  // above: every request for them refused), so no call site's patch call lies between the two: the first stays ours
+  // and says so, the second is the game's.
+  failing_code_calls = 0b1110;
+  failing_patch_calls = (1U << (cell_patch_call + 1)) | (1U << (cell_patch_call + 2));
+  Expect(cell_group_out(L"cell_first_left", "its bytes could not be put back", "skipped (WRITE_FAILED)",
+                        "checked (check only)", game_code::LEAD_GAP_BYTES + stubs_bytes)
+             && std::memcmp(at(cell_first.address),
+                            std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064CFB, &CodePatch::label)->bytes.data(),
+                            cell_first.length)
+                    == 0
+             && holds_game_bytes(cell_second),
+         "group: a first rewrite whose bytes cannot be put back is named and stays written, alone: the game's code "
+         "with the check done twice");
+  // Retired with R-1596, their code paths kept (the first row of the table that can reach them brings a case back):
+  // - cell_second_left (a refused call site, then the second rewrite's put-back refused: the first is `kept`). A
+  //   call site's refusal no longer touches the cell group, and inside the group the second is never written once a
+  //   site of it was refused, so no start of this table leaves the second ours with its group out.
+  // - maths_site_left (a refused call site, then an earlier call site's put-back refused). A call site is a group of
+  //   its own: nothing of it was written before its refusal, so it has nothing to put back.
+
+  // An init that leaves one call site's group out, `site`'s with `refusal` (`changed`: the byte changed before the
+  // init, and back after it; 0: none): the site says so once and is the game's, every other group is in, the kernels
+  // and their slots are placed and stay. The copy, and whether all of that held.
+  const auto call_group_out = [&](const wchar_t* folder, uintptr_t changed, const Site& site, Refusal refusal) {
     write_ini(true, true);
     const uintptr_t memory = next_code();
-    failing_patch_calls = 1U << (FIRST_CALL_SITE + 2);
-    const auto [plugin, result] = init_case(L"maths_site_refused", 0);
-    Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
-               && logged_line(site_line(SITES[CALL_SITES[2].label], "skipped (WRITE_FAILED)"))
-               && logged_line(site_line(SITES[CALL_SITES[3].label], "skipped (ROW)"))
-               && logged_line(site_line(SITES[CALL_SITES.back().label], "skipped (ROW)"))
-               && logged_line(site_line(ROWS_SITE, WITHDRAWN))
-               && logged_line(site_line(SITES[CALL_SITES[0].label], WITHDRAWN))
-               && logged_line(site_line(SITES[CALL_SITES[1].label], WITHDRAWN))
-               && logged_line(site_line(SITES[CODE_PATCHES[0].label], WITHDRAWN)) && !Logged("x87 maths slots 0x")
-               && maths_sites_are_the_games() && holds_game_bytes(ROWS_SITE),
-           "maths: a call site the loader refuses takes the row out, every site the game's again");
-    Expect(block_behind(memory).State == MEM_FREE, "maths: with every call site out again the block is given back");
+    const size_t used_before = near_code_used;
+    const auto [plugin, result] = init_case(folder, changed);
+    if (changed != 0) {
+      *at(changed) ^= 1;
+    }
+    const std::string skipped = std::string("skipped (") + REFUSAL_WORDS[refusal] + ")";
+    return std::pair{plugin, failing_patch_calls == 0 && groups_in(plugin, result, 1, site, refusal)
+                                 && row_sites_are("applied", "applied",
+                                                  [&](const Site& other) -> const char* {
+                                                    return (other.label == site.label) ? skipped.c_str() : nullptr;
+                                                  })
+                                 && Logged("x87 maths slots 0x") && block_behind(memory).State == MEM_COMMIT
+                                 && near_code_used - used_before == ROW_NEAR_CODE};
+  };
+  {
+    // G-2: a byte of a call site's held game code right behind its own bytes (its compare window covers it).
+    const auto [plugin, out_alone] = call_group_out(
+        L"group_call_held", GROUP_CALL_SITE.address + GROUP_CALL_SITE.length, GROUP_CALL_SITE, REFUSAL_NEIGHBOUR);
+    Expect(out_alone, "group: a changed byte of a call site's held code refuses that site alone; every other call "
+                      "site is applied, the kernels placed");
+    if (out_alone && plugin.game_started != nullptr) {
+      const auto started_with = [&](uintptr_t changed) {
+        {
+          const std::scoped_lock lock(log_mutex);
+          log_lines.clear();
+        }
+        *at(changed) ^= 1;
+        plugin.game_started(&api);
+        *at(changed) ^= 1;
+        return plugin.block->rows_changed.load();
+      };
+      // G-13 c, then b (the changed word stays set).
+      Expect(started_with(GROUP_CALL_RANGE.hi - 1) == 0 && !Logged("changed after we patched it"),
+             "group, game start: the held code of a group that is out is not looked at");
+      Expect(started_with(GROUP_CALL_NEXT_RANGE.hi - 1) == GAME_CODE && logged_line(changed_line(GROUP_CALL_NEXT))
+                 && !logged_line(changed_line(GROUP_CALL_SITE)),
+             "group, game start: the held code of a written call site is, in that site's words");
+    }
+  }
+  // G-2b: the last byte of a held range that ends behind its site's compare window.
+  Expect(call_group_out(L"group_call_held_only", HELD_ONLY_RANGE.hi - 1, HELD_ONLY_SITE, REFUSAL_HELD).second,
+         "group: a changed byte of a call site's held code behind its compare window refuses that site alone, as "
+         "held code");
+  // G-3: a call site's own first byte.
+  Expect(call_group_out(L"group_call_differs", GROUP_CALL_SITE.address, GROUP_CALL_SITE, REFUSAL_DIFFERS).second,
+         "group: a call site with other bytes says so once and is out alone");
+  // G-4: a byte of the margin in front of a call site, in no held range.
+  Expect(call_group_out(L"group_call_margin", GROUP_CALL_MARGIN_BYTE, GROUP_CALL_SITE, REFUSAL_NEIGHBOUR).second,
+         "group: a changed byte in front of a call site refuses that site alone");
+  {
+    // G-5: the loader refuses the third call site: the two before it and every one behind it are applied, and the
+    // kernels they call stay.
+    failing_patch_calls = 1U << (FIRST_CALL_SITE + GROUP_CALL);
+    const auto [plugin, out_alone] = call_group_out(L"maths_site_refused", 0, GROUP_CALL_SITE, REFUSAL_WRITE_FAILED);
+    Expect(out_alone, "group: a call site the loader refuses is out alone; the call sites behind it are still "
+                      "written and the block stays");
+    if (out_alone) {
+      maths_ready(maths_placed().second);
+      const WindowRun window = window_run(0, MATHS_FAST[CALL_SITES[0].form], random_state(), CONTROL_WORD_DEFAULT);
+      Expect(window.differs == nullptr && window.path == 'f',
+             "group: a call site written before the refused one still runs its kernel");
+    }
   }
   {
-    // The same, and the loader cannot put the first call site's bytes back (after the refusal the rewrites in place
-    // come out, then the second call site, then the first): that site still calls into the block, which stays, and
-    // still gives the game's floats.
+    // G-9: the loader refuses every patch: every group is out and the row with them. The half's line is from before
+    // the sprite rows' refusal and stays; the kernels, which no site calls, are given back.
     write_ini(true, true);
     const uintptr_t memory = next_code();
-    failing_patch_calls = (1U << (FIRST_CALL_SITE + 2)) | (1U << (FIRST_CALL_SITE + 2 + CODE_PATCHES.size() + 2));
-    const auto [plugin, result] = init_case(L"maths_site_left", 0);
-    const Site& left = SITES[CALL_SITES[0].label];
-    const MEMORY_BASIC_INFORMATION pages = block_behind(memory);
-    Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
-               && logged_line(site_line(left, "its bytes could not be put back"))
-               && logged_line(site_line(SITES[CALL_SITES[1].label], WITHDRAWN)) && !holds_game_bytes(left)
-               && holds_game_bytes(SITES[CALL_SITES[1].label]),
-           "maths: a call site whose bytes cannot be put back is named and stays the call");
-    Expect(pages.State == MEM_COMMIT && pages.Protect == PAGE_EXECUTE_READ,
-           "maths: with a call site left in the block stays");
-    if (pages.State == MEM_COMMIT) {
-      maths_ready(reinterpret_cast<uintptr_t>(pages.AllocationBase));
-      const WindowRun window = window_run(0, MATHS_FAST[CALL_SITES[0].form], random_state(), CONTROL_WORD_DEFAULT);
-      Expect(window.differs == nullptr && window.path == 'f', "maths: the site left in still runs its kernel");
-    }
+    const size_t used_before = near_code_used;
+    refused_patch = [](uintptr_t) { return true; };
+    const auto [plugin, result] = init_case(L"group_all_out", 0);
+    refused_patch = nullptr;
+    Expect(groups_in(plugin, result, GROUP_COUNT, *std::ranges::find(SITES, uint8_t{ROW_GAME_CODE}, &Site::row),
+                     REFUSAL_WRITE_FAILED)
+               && row_sites_are("skipped (WRITE_FAILED)", "skipped (WRITE_FAILED)",
+                                [](const Site& site) -> const char* {
+                                  if (site.label == LABEL_CELL_COPY_3064D08) return "skipped (GROUP)";
+                                  return (site.label == LABEL_CELL_JMP_3064D14) ? DROPPED : nullptr;
+                                })
+               && !Logged("game code stubs") && !Logged("x87 maths slots 0x") && !Logged(": withdrawn (")
+               && near_code_used - used_before == ROW_NEAR_CODE,
+           "group: with every patch refused every group is out, each site in its own words, and the row is off");
+    const auto line_at = [](const std::string& line) {
+      const std::shared_lock lock(log_mutex);
+      return std::ranges::find(log_lines, line) - log_lines.begin();
+    };
+    Expect(line_at(site_line(HALF_SITE, "checked (check only)"))
+               < line_at(site_line(ROWS_SITE, "skipped (WRITE_FAILED)")),
+           "group: the half's line stands in front of the sprite rows' refusal");
+    Expect(block_behind(memory).State == MEM_FREE, "group: with no call site in the block is given back");
+  }
+  {
+    // G-9b: the loader refuses every call site and nothing else: the sprite and cell groups are in and the row with
+    // them, and the kernels, which no site calls, are given back all the same.
+    write_ini(true, true);
+    const uintptr_t memory = next_code();
+    const size_t used_before = near_code_used;
+    refused_patch = [](uintptr_t at) {
+      return std::ranges::any_of(CALL_SITES, [at](const CallSite& call) { return SITES[call.label].address == at; });
+    };
+    const auto [plugin, result] = init_case(L"group_calls_out", 0);
+    refused_patch = nullptr;
+    Expect(groups_in(plugin, result, CALL_SITES.size(),
+                     SITES[std::ranges::min(CALL_SITES, {}, &CallSite::label).label], REFUSAL_WRITE_FAILED)
+               && row_sites_are("applied", "skipped (WRITE_FAILED)", no_site_out)
+               && logged_line(stubs_line(stubs_at(memory, game_code::LEAD_GAP_BYTES)))
+               && !Logged("x87 maths slots 0x") && near_code_used - used_before == ROW_NEAR_CODE,
+           "group: with every call site refused the sprite and cell groups are in, and the row");
+    Expect(block_behind(memory).State == MEM_FREE,
+           "group: with every call group out and the row in the block is given back");
   }
 
   // The row behind other rows of the plugin: the lead in front of its stubs is the part of the gap that those rows'
@@ -2663,17 +2890,19 @@ int wmain(int argc, wchar_t** argv) {
     }
     {
       // The same start on a page with nothing left for the row's stubs (the request after every hook's and stub's).
-      // With no lead there is no smaller request, so the row is refused; a second request of the same size would find
-      // this stand-in's next answer, a yes, and put the row in.
+      // With no lead there is no smaller request, so the sprite group is out; a second request of the same size would
+      // find this stand-in's next answer, a yes, and put the group in. The row's other groups stay in.
       static_assert(EVERY_ROW_REQUESTS < 32);
       const size_t used_before = near_code_used;
       failing_code_calls = uint32_t{1} << EVERY_ROW_REQUESTS;
       const auto [plugin, result] = rows_case(L"near_code_full_page", EVERY_ROW);
-      Expect(result == 0 && failing_code_calls == 0 && rows_are(plugin, EVERY_ROW & ~GAME_CODE, GAME_CODE, EVERY_ROW)
-                 && logged_line(site_line(ROWS_SITE, "skipped (NO_MEMORY)")) && !Logged("game code stubs")
-                 && holds_game_bytes(ROWS_SITE) && near_code_used - used_before == EVERY_ROW_BYTES + SOUND_RELAY_BYTES,
-             "near code: no code memory for the stubs behind every row refuses the row, with one request (the sound "
-             "guard's relay still gets its own)");
+      Expect(result == 0 && failing_code_calls == 0 && rows_are(plugin, EVERY_ROW, 0, EVERY_ROW)
+                 && logged_line(site_line(HALF_SITE, "skipped (NO_MEMORY)"))
+                 && logged_line(site_line(ROWS_SITE, "skipped (GROUP)")) && !Logged("game code stubs")
+                 && holds_game_bytes(ROWS_SITE)
+                 && near_code_used - used_before == EVERY_ROW_BYTES + MATHS_SLOTS_BYTES + SOUND_RELAY_BYTES,
+             "near code: no code memory for the stubs behind every row takes the sprite group out, with one request "
+             "(the maths slots and the sound guard's relay still get their own)");
       Expect(tick_once() && !Logged("near code before the game code row"),
              "near code: without the stubs the battle tick compares nothing");
     }

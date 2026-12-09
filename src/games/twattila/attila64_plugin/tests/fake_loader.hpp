@@ -49,6 +49,8 @@ static std::vector<std::string> log_lines;
 static HookMode hook_mode = HOOK_NORMAL;
 // The calls FakePatch refuses of the ones still to come: bit 0 = the next, bit 1 = the one after; 0 = none.
 static uint32_t failing_patch_calls = 0;
+// FakePatch refuses each call at an address this says yes to, whatever the bits above say; nullptr: none.
+static bool (*refused_patch)(uintptr_t at) = nullptr;
 // The calls FakePatch answers "written" to and writes nothing, by the same bits.
 static uint32_t lying_patch_calls = 0;
 // The same for FakeHook: a refused call finds no memory near the game.
@@ -121,7 +123,7 @@ static int FakePatch(uintptr_t at, const uint8_t* expect, const uint8_t* bytes, 
   failing_patch_calls >>= 1;
   const bool lying = (lying_patch_calls & 1u) != 0;
   lying_patch_calls >>= 1;
-  if (refused) return 0;
+  if (refused || (refused_patch != nullptr && refused_patch(at))) return 0;
   if (std::memcmp(reinterpret_cast<void*>(at), expect, len) != 0) return 0;
   if (!lying) {
     std::memcpy(reinterpret_cast<void*>(at), bytes, len);

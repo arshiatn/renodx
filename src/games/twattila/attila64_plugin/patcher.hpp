@@ -35,12 +35,14 @@ enum Refusal : uint8_t {
   REFUSAL_NO_MEMORY,     // the loader had no code memory near the game left
   REFUSAL_WRITE_FAILED,  // the loader refused: a hook whose bytes changed under us, or a patch
   REFUSAL_OFF,           // its row's install key is 0
-  REFUSAL_ROW,           // another site of its row was refused: a row goes in whole or not at all
-  REFUSAL_HELD,          // game code its row's stubs stand on (sites.h HELD_RANGES) is not the game's
+  REFUSAL_ROW,           // its row is out (a row of one group: another of its sites was refused; or a rule of the
+                         // row's own)
+  REFUSAL_HELD,          // game code its group stands on (sites.h HELD_RANGES) is not the game's
+  REFUSAL_GROUP,         // another site of its group was refused: a group goes in whole or not at all
   REFUSAL_COUNT
 };
 inline constexpr std::array<const char*, REFUSAL_COUNT> REFUSAL_WORDS = {
-    "", "DIFFERS", "NEIGHBOUR", "FOREIGN", "NO_MEMORY", "WRITE_FAILED", "OFF", "ROW", "HELD"};
+    "", "DIFFERS", "NEIGHBOUR", "FOREIGN", "NO_MEMORY", "WRITE_FAILED", "OFF", "ROW", "HELD", "GROUP"};
 
 struct SiteCheck {
   Refusal refusal = REFUSAL_NONE;
@@ -98,12 +100,31 @@ static_assert([] {
 static_assert(std::ranges::all_of(SITES, [](const Site& data) {
   return data.kind != SITE_DATA || std::ranges::count(SITES, data.row, &Site::row) == 1;
 }), "a data site's row has no other site");
-// A held range is its own site's: the site inside it, on the same row.
+// main.cpp's init keeps a group's first refusal under its lead's label. Every row but the game code row is one group,
+// so their sites still go in whole or not at all.
+static_assert(std::ranges::all_of(SITES, [](const Site& site) {
+  const Site& lead = SITES[site.group];
+  const Site& row_first = *std::ranges::find(SITES, site.row, &Site::row);
+  return lead.group == lead.label && lead.row == site.row && lead.label <= site.label
+         && (site.row == ROW_GAME_CODE || site.group == row_first.label);
+}), "each site's group is led by its first site, of the same row; only the game code row has more than one group");
+// The kinds whose sites stand on held game code (sites.h HELD_RANGES); the generator's HELD_KINDS is its twin. The
+// held-range assert, init's check loop and game start's held loop all ask it, so the three cannot differ.
+[[nodiscard]] constexpr bool StandsOnHeldCode(const Site& site) {
+  return site.kind == SITE_RAW_STUB || site.kind == SITE_CALL;
+}
+// A held range is its site's: the site inside it, or the range apart from the site (game code the site's code stands
+// on elsewhere, hashed whole either way), on the same row.
 static_assert(std::ranges::all_of(HELD_RANGES, [](const HeldRange& range) {
   const Site& site = SITES[range.label];
-  return site.label == range.label && site.row == range.row && (site.kind == SITE_RAW_STUB || site.kind == SITE_CALL)
-         && range.lo <= site.address && site.address + site.length <= range.hi;
-}), "each held range names a hand-made stub's site or a call site of its row, inside the range");
+  const bool inside = range.lo <= site.address && site.address + site.length <= range.hi;
+  const bool apart = site.address + site.length <= range.lo || range.hi <= site.address;
+  return site.row == range.row && StandsOnHeldCode(site) && (inside || (apart && range.span_hash == range.whole_hash));
+}), "each held range names a site of its row that stands on held code, inside the range or apart from it");
+// A search by label finds a site's own range before one that lies apart from it.
+static_assert(std::ranges::is_partitioned(HELD_RANGES, [](const HeldRange& range) {
+  return range.lo <= SITES[range.label].address && SITES[range.label].address < range.hi;
+}), "the held ranges apart from their sites come behind every site's own range");
 // A rewrite in place is a patch site of the game code row, whose maths step writes it (main.cpp); the row has no
 // other patch.
 static_assert(std::ranges::all_of(CODE_PATCHES, [](const CodePatch& patch) {
@@ -323,7 +344,7 @@ inline void ApplyData(const Site& site, const uint8_t* bytes, AppliedSite* appli
 }
 
 // An applied patch site, check site (nothing to put back), hand-made stub's site or call site out again (a later site
-// of its row failed): the game's bytes back where ours were written.
+// of its group failed): the game's bytes back where ours were written.
 // False when the loader could not write them back, or said it had and the site does not hold them; the site counts
 // as out either way.
 [[nodiscard]] inline bool RevertPatch(const LoaderApi& api, const Site& site, AppliedSite* applied) {
