@@ -1899,6 +1899,8 @@
 
 - [ ] 12-10 00:00 coord, AFTER THE RESTART (owner: coord; ATN's word): NO subagent cap any more; RE-RUN the 2 Fable reviews rvnrdf_1209 + rvu2f_1209 as fresh agents (same briefs; replaces 'drop them'). Ask ATN: c12c keeps H1 too? (rvcels: H1 latency tie, throughput 5.31 -> 1.94 ns, never slower). rvu2s APPROVE 0/0/1, rvcels 0/1/6 done.
 
+- [ ] 12-10 00:20 coord, AFTER THE RESTART (owner: coord; ATN's word): c12c = H1 + H2 + H3 again ('Then let's go for it'): restore coord_\brief_c12c_1209.md from .before_h23 + a top note. No new agents before the restart (ATN). Done reviews: rvu2o / rvu2s / rvnrds / rvsmhs / rvsmas / rvcels (results in R-1542 + review files; wflip FIX FIRST).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
