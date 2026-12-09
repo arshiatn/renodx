@@ -413,6 +413,18 @@ inline constexpr int SHADOW_MAP_SIZE_STEPS = 2;  // the largest ShadowMapSize
 // key, writes them. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_FASTER_GAME_CODE[] = L"FasterGameCpuCode";
 inline constexpr int FASTER_GAME_CODE_DEFAULT = 1;
+// AVX2 Game Code for the next start, a whole number (ProfileInt): 0 keeps every piece of ours that needs AVX2 out
+// (the game's code, or our form without it, runs instead), any other number, or no key, uses them where the CPU and
+// Windows have AVX2 (cpu_isa.hpp). Today's one reader is the line-of-sight lanes. A key of the ini alone until the
+// add-on's CPU page has its row (it then writes 0 or 1).
+inline constexpr wchar_t INI_GAME_CODE_AVX2[] = L"GameCodeAvx2";
+inline constexpr int GAME_CODE_AVX2_DEFAULT = 1;
+// Faster Line Of Sight for the next start, a whole number (ProfileInt): the line-of-sight lanes (los_lanes.hpp), a
+// piece of its own behind the game code row. 0, or no key, leaves its site unwritten; any other number writes it
+// when the game code row is in, Faster Game CPU Code is on and AVX2 Game Code is usable. Off until its timing bars
+// have passed. A key of the ini alone until the add-on's CPU page has its row (it then writes 0 or 1).
+inline constexpr wchar_t INI_LOS_LANES[] = L"LineOfSightLanes";
+inline constexpr int LOS_LANES_DEFAULT = 0;
 // Two Shadow Cascades Under Rays for the next start, a whole number (ProfileInt): exactly 1 writes Medium's cascade
 // numbers (2, 0) over High's and Max's, anything else (0, absent) keeps the game's. The add-on writes 0 or 1 (1 only
 // with its row and the rays' shadows on). Written only on the DirectX 11 route.

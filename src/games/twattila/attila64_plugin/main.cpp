@@ -36,9 +36,11 @@
 #include "../module_version.hpp"
 #include "battle_core.hpp"
 #include "battle_step.hpp"
+#include "cpu_isa.hpp"
 #include "game_code.hpp"
 #include "hooks.hpp"
 #include "loader_api.h"
+#include "los_lanes.hpp"
 #include "node_clears.hpp"
 #include "patcher.hpp"
 #include "plugin_block.h"
@@ -149,6 +151,8 @@ inline constexpr std::array<SqrtTable, 2> SQRT_TABLES = {{
 size_t sqrt_written = 0;
 // The sound guard's relay is in and its sites point at it (sound_guard.hpp), for the game-start check.
 bool sound_guard_in = false;
+// The line-of-sight lanes as init placed them (los_lanes.hpp), for the game-start check.
+los_lanes::Placement los_placement;
 
 // The engine rows (battle_step.hpp, hand_over.hpp): each with its switch in core_wanted, its lane of engine_status,
 // and the check of the game code its reasoning stands on, at init and again at the game's start.
@@ -1136,6 +1140,31 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
     }
   }
+  // The line-of-sight lanes (los_lanes.hpp): a site of its own behind the game code row, which is final here. It
+  // refuses no row and nothing of a row is put back for it: left out, the game's own cell loop runs. The CPU is asked
+  // only when the keys want the lanes.
+  if (const bool lanes_wanted = values_int(INI_LOS_LANES, LOS_LANES_DEFAULT) != 0;
+      lanes_wanted || (block.rows_applied & RowBit(ROW_GAME_CODE)) != 0) {
+    const char* off = nullptr;
+    if (!lanes_wanted) {
+      off = "LineOfSightLanes 0";
+    } else if ((block.rows_applied & RowBit(ROW_GAME_CODE)) == 0) {
+      off = "the game code row is not in";
+    } else if (!game_code_wanted) {
+      off = "FasterGameCpuCode 0";
+    } else if (values_int(INI_GAME_CODE_AVX2, GAME_CODE_AVX2_DEFAULT) == 0) {
+      off = "GameCodeAvx2 0";
+    } else if (const cpu_isa::IsaState avx2 = cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures()).avx2;
+               avx2 != cpu_isa::ISA_USABLE) {
+      off = ((avx2 == cpu_isa::ISA_NO_SYSTEM_STATE) ? "Windows keeps the AVX register state off"
+                                                    : "this CPU has no AVX2");
+    }
+    if (off != nullptr) {
+      loader->log("renodx_attila64: line of sight lanes: off (%s), site not written", off);
+    } else {
+      los_lanes::Install(*api, los_lanes::LANES, &los_placement);
+    }
+  }
   if ((block.rows_applied & RowBit(ROW_SHADOW_MAP)) != 0) {
     if (shadow_sizes_written) {
       // The size at Max and High (Medium's is half), from the site's own float.
@@ -1339,6 +1368,9 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
                   "%#x): both on",
                   SOUND_RANGES[std::countr_zero(differing)].lo, differing);
     }
+  }
+  if (los_placement.in) {
+    los_lanes::RecheckAtGameStart(*loader, &los_placement);
   }
   loader->log("renodx_attila64: game started: %u sites unchanged", unchanged);
   // The square root sites init wrote: each still ours, and the import's slot still the loader's. A site another

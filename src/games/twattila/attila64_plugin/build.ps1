@@ -174,7 +174,7 @@ New-Item -ItemType Directory -Force $TestOut | Out-Null
 # The tests' intermediate files stay out of the DLL's folder.
 Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
-                        'trampoline_test', 'game_code_test', 'effect_guard_test', 'hand_over_test',
+                        'trampoline_test', 'game_code_test', 'los_lanes_test', 'effect_guard_test', 'hand_over_test',
                         'list_warm_test', 'sound_guard_test', 'battle_step_test', 'node_clears_test')) {
   Remove-Item "$TestOut\$name.exe" -ErrorAction SilentlyContinue
   # tweaks_test takes the C library as a DLL, as the loader exe does: the frame cap goes through that library's getenv.
@@ -228,7 +228,7 @@ if ($sqrt_step -lt 0 -or $main_text.IndexOf('rows_refused |= RowBit(ROW_GAME_COD
 }
 # The tests on the game file exit with 77 when they did not run (tests\fake_loader.hpp EXIT_SKIPPED).
 $elf_results = @()
-foreach ($name in @('elf_sites_test', 'game_code_test')) {
+foreach ($name in @('elf_sites_test', 'game_code_test', 'los_lanes_test')) {
   $elf_arguments = if ($Elf) { @("$Out\renodx_attila64.dll", $Elf) } else { @() }
   if ($Bench -and $Elf -and $name -eq 'game_code_test') { $elf_arguments += '-bench' }
   & "$TestOut\$name.exe" @elf_arguments
