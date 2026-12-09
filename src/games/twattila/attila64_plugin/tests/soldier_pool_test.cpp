@@ -15,7 +15,8 @@
 // A failure is one line `FAIL: <case>: <what>`; a fault or a hang names the case it happened in.
 // soldier_pool_test.exe <renodx_attila64.dll> [<game ELF>] [-bench [-threads=<n>]] [-only=<script>]; exit code =
 // failures, 77 with none when the game-file part did not run, 124 when a case hung. With -bench: the timing arms
-// only (0 = every bar passed, 1 = a bar failed, 3 = the run is void, 77 = recorded without the game file, not judged).
+// only (0 = every bar passed, 1 = a bar failed, or a check before the arms did, or -threads= is none of 16, 8, 1;
+// 3 = the run is void, 77 = recorded without the game file, not judged).
 // With -only=<script> (K-3, K-2m, ...): of the scripts that one alone, in both parts, and none of the cases that are
 // no script (a changed build's verdict in a case that an earlier case's fault would hide).
 
@@ -42,6 +43,7 @@
 
 #include "../hooks.hpp"
 #include "../patcher.hpp"
+#include "../soldier_pool.hpp"
 #include "fake_loader.hpp"
 
 namespace {
@@ -82,8 +84,9 @@ constexpr size_t SLOT_CAPACITY = 0x40;
 constexpr size_t SLOT_COUNT = 0x44;
 constexpr size_t SLOTS = 0x48;
 constexpr size_t LOCK_DEPTH = 0x50;
-constexpr uint32_t INSTANCE_BYTES = 0x108;  // a soldier instance, as the two add sites ask for it (align log2 4)
-constexpr uint8_t INSTANCE_ALIGN = 4;
+// A soldier instance as the two add sites ask for it (`mov esi, 0x108`, `mov edx, 2`): need 0x10c, 14 to a block.
+constexpr uint32_t INSTANCE_BYTES = 0x108;
+constexpr uint8_t INSTANCE_ALIGN = 2;
 // The bounds and the run rule follow the header's batch size.
 constexpr uint32_t TAKE = soldier_pool::BLOCKS_PER_TAKE;
 
@@ -279,10 +282,8 @@ ATTILA64_GAME_CALL void* Model(void* pool, uint64_t size, uint32_t align_log2) n
   return reinterpret_cast<void*>(address);
 }
 
-// The game's per-frame reset (0x3418508..0x3418554), its free (0x34f40e2..0x34f4118) and its teardown and rebuild of
-// the slot table (0x34f3c57: the size 0, the words stay; 0x34f3d86..0x34f3dc8: resized from 0, every slot zero).
-// `game`: the game's own functions on the mapped file, the reset and the free on a zeroed object of theirs (no
-// lists, no parts); else this file's transcription. `planted`: a rebuild that leaves slot 0 as it was (a control).
+// The game's per-frame reset (0x3418508..0x3418554). `game`: the game's own function on the mapped file, on a zeroed
+// object of its own (no lists, no parts); else this file's transcription.
 void ResetPool(bool game) {
   uint8_t* pool = At8(GAME_POOL);
   if (game) {
@@ -298,40 +299,6 @@ void ResetPool(bool game) {
   }
   for (uint32_t slot = 0; slot < At<uint32_t>(pool, SLOT_COUNT); ++slot) {
     At<uint8_t**>(pool, SLOTS)[slot] = nullptr;
-  }
-}
-void FreePool(bool game) {
-  uint8_t* pool = At8(GAME_POOL);
-  if (game) {
-    static std::array<uint8_t, 0x800> lists;
-    lists.fill(0);
-    reinterpret_cast<void(ATTILA64_GAME_CALL*)(void*)>(GAME_FREE)(lists.data());
-    return;
-  }
-  for (uint8_t* block = At<uint8_t*>(pool, HEAD); block != nullptr;) {
-    uint8_t* next = At<uint8_t*>(block, NEXT);
-    ArenaFree(block);
-    block = next;
-  }
-  At<uint8_t*>(pool, HEAD) = nullptr;
-  At<uint8_t*>(pool, CURRENT) = nullptr;
-  At<uint32_t>(pool, COUNT) = 0;
-}
-void RebuildSlots(bool game, bool planted) {
-  uint8_t* pool = At8(GAME_POOL);
-  uint8_t* slot_0 = slots[0];
-  const uint32_t count = At<uint32_t>(pool, SLOT_COUNT);
-  At<uint32_t>(pool, SLOT_COUNT) = 0;
-  if (game) {
-    static uint64_t zero = 0;
-    reinterpret_cast<void(ATTILA64_GAME_CALL*)(void*, void*, uint32_t, const uint64_t*)>(GAME_RESIZE)(
-        pool + SLOT_CAPACITY, slots.data(), count, &zero);
-  } else {
-    std::fill_n(slots.begin(), count, nullptr);
-    At<uint32_t>(pool, SLOT_COUNT) = count;
-  }
-  if (planted) {
-    slots[0] = slot_0;
   }
 }
 
@@ -463,9 +430,42 @@ Result Run(const Script& script, Engine engine, bool game) {
       if (step.op == OP_RESET) {
         ResetPool(game);
       } else if (step.op == OP_FREE) {
-        FreePool(game);
+        // The game's free (0x34f40e2..0x34f4118) on a zeroed object of its own, or this file's transcription.
+        if (game) {
+          static std::array<uint8_t, 0x800> lists;
+          lists.fill(0);
+          reinterpret_cast<void(ATTILA64_GAME_CALL*)(void*)>(GAME_FREE)(lists.data());
+        } else {
+          for (uint8_t* block = At<uint8_t*>(pool, HEAD); block != nullptr;) {
+            uint8_t* next = At<uint8_t*>(block, NEXT);
+            ArenaFree(block);
+            block = next;
+          }
+          At<uint8_t*>(pool, HEAD) = nullptr;
+          At<uint8_t*>(pool, CURRENT) = nullptr;
+          At<uint32_t>(pool, COUNT) = 0;
+        }
+        // No leak: a batch's blocks nobody bumped in are in the chain the free walks, so they go back too.
+        if (free_calls.load() != arena_next.load()) {
+          unsound("the free gives back every block the heap handed out");
+        }
       } else {
-        RebuildSlots(game, step.op == OP_PLANTED_REBUILD);
+        // The teardown and rebuild of the slot table (0x34f3c57: the size 0, the words stay; 0x34f3d86..0x34f3dc8:
+        // resized from 0, every slot zero). The planted one leaves slot 0 as it was (a control).
+        uint8_t* slot_0 = slots[0];
+        const uint32_t count = At<uint32_t>(pool, SLOT_COUNT);
+        At<uint32_t>(pool, SLOT_COUNT) = 0;
+        if (game) {
+          static uint64_t zero = 0;
+          reinterpret_cast<void(ATTILA64_GAME_CALL*)(void*, void*, uint32_t, const uint64_t*)>(GAME_RESIZE)(
+              pool + SLOT_CAPACITY, slots.data(), count, &zero);
+        } else {
+          std::fill_n(slots.begin(), count, nullptr);
+          At<uint32_t>(pool, SLOT_COUNT) = count;
+        }
+        if (step.op == OP_PLANTED_REBUILD) {
+          slots[0] = slot_0;
+        }
       }
       continue;
     }
@@ -527,100 +527,6 @@ void Allocate(Script* script, uint16_t index, uint32_t count, uint32_t size = IN
 
 constexpr uint32_t ROOM_FILLS = 1980;  // allocations of need 2 that fill a block to exactly its data bytes
 constexpr const char* PLANTED_CASE = "K-4 rebuild";
-
-std::vector<Case> Cases() {
-  std::vector<Case> cases;
-  std::mt19937 random(1552);
-  // K-2: a growth frame from an empty chain, then two reuse frames; 400 allocations = 29 blocks = 4 takes a frame.
-  {
-    Script script;
-    for (uint32_t frame = 0; frame < 3; ++frame) {
-      if (frame != 0) {
-        script.push_back({.op = OP_RESET});
-      }
-      Allocate(&script, 0, 400);
-    }
-    cases.push_back({.name = "K-2", .script = script, .same_pointers = true, .same_first = true});
-  }
-  // K-2m: four indices interleaved on one thread, 20 seeded orders: round robin, bursts, random.
-  for (uint32_t order = 0; order < 20; ++order) {
-    Script script;
-    for (uint32_t frame = 0; frame < 3; ++frame) {
-      if (frame != 0) {
-        script.push_back({.op = OP_RESET});
-      }
-      std::array<uint32_t, 4> left = {400, 400, 400, 400};
-      for (uint32_t turn = 0; std::ranges::any_of(left, [](uint32_t count) { return count != 0; }); ++turn) {
-        const auto index = static_cast<uint16_t>((order % 3 == 0) ? (turn % left.size()) : (random() % left.size()));
-        const uint32_t burst = std::min<uint32_t>(left[index], (order % 3 == 1) ? (1 + (random() % 40)) : 1);
-        Allocate(&script, index, burst);
-        left[index] -= burst;
-      }
-    }
-    cases.push_back({.name = "K-2m", .script = script, .same_first = true});
-  }
-  // K-3: resets at random frame lengths, three indices.
-  {
-    Script script;
-    for (uint32_t frame = 0; frame < 12; ++frame) {
-      if (frame != 0) {
-        script.push_back({.op = OP_RESET});
-      }
-      for (uint32_t left = 1 + (random() % 600); left != 0; --left) {
-        Allocate(&script, static_cast<uint16_t>(random() % 3), 1);
-      }
-    }
-    cases.push_back({.name = "K-3", .script = script, .same_first = true});
-  }
-  // K-4: the free, then the reset, then allocations; and the teardown's rebuild of the slot table after a free.
-  {
-    Script script;
-    for (uint32_t turn = 0; turn < 900; ++turn) {
-      Allocate(&script, static_cast<uint16_t>(turn % 3), 1);
-    }
-    script.push_back({.op = OP_FREE});
-    script.push_back({.op = OP_RESET});
-    for (uint32_t turn = 0; turn < 900; ++turn) {
-      Allocate(&script, static_cast<uint16_t>(turn % 3), 1);
-    }
-    cases.push_back({.name = "K-4 free", .script = script});
-  }
-  {
-    Script script;
-    Allocate(&script, 0, 300);
-    Allocate(&script, 1, 300);
-    script.push_back({.op = OP_FREE});
-    script.push_back({.op = OP_REBUILD});
-    Allocate(&script, 0, 300);
-    Allocate(&script, 1, 300);
-    script.push_back({.op = OP_RESET});
-    Allocate(&script, 0, 100);
-    cases.push_back({.name = PLANTED_CASE, .script = script});
-  }
-  // K-6: the alignments and sizes, the no-room-check bump after a take included (0xf00: every call takes).
-  for (uint8_t align_log2 = 0; align_log2 <= 5; ++align_log2) {
-    for (const uint32_t size : {1u, INSTANCE_BYTES, 0xf00u}) {
-      Script script;
-      Allocate(&script, 0, 40, size, align_log2);
-      script.push_back({.op = OP_RESET});
-      Allocate(&script, 0, 40, size, align_log2);
-      cases.push_back({.name = "K-6", .script = script, .same_pointers = true, .same_first = true});
-    }
-  }
-  // need == room: the allocation that fills a block to its last byte bumps in place, the next one takes.
-  {
-    Script script;
-    Allocate(&script, 0, ROOM_FILLS + 20, 1, 0);
-    cases.push_back({.name = "K-6 need == room", .script = script, .same_pointers = true});
-  }
-  // Align-up: need 5 at alignment 4, every pointer after the first is rounded up.
-  {
-    Script script;
-    Allocate(&script, 0, 100, 1, 2);
-    cases.push_back({.name = "K-6 align-up", .script = script, .same_pointers = true});
-  }
-  return cases;
-}
 
 void Compare(const std::string& prefix, const Case& test_case, const Result& referee, const Result& ours) {
   const std::string label = prefix + test_case.name;
@@ -724,7 +630,8 @@ void RunThreads(const std::string& prefix, uint32_t threads, uint32_t frames, ui
     if (frame == 3) {
       count_at_3 = count;
     }
-    bound = bound && count <= referee[std::min<uint32_t>(frame, 3) - 1] + ((TAKE - 1) * threads)
+    bound = bound && count >= referee[std::min<uint32_t>(frame, 3) - 1]
+            && count <= referee[std::min<uint32_t>(frame, 3) - 1] + ((TAKE - 1) * threads)
             && (frame <= 3 || count == count_at_3);
     ResetPool(game);
   }
@@ -737,7 +644,8 @@ void RunThreads(const std::string& prefix, uint32_t threads, uint32_t frames, ui
   CheckAs((prefix + "K-7").c_str(), runs,
           "each index's blocks come in runs of a take's consecutive chain blocks, its slot on the last run's first");
   CheckAs((prefix + "K-8").c_str(), bound,
-          "the chain is at most the referee's length + (a take - 1) blocks per index, and stops growing at frame 3");
+          "the chain is at least the referee's length and at most that + (a take - 1) blocks per index, and stops "
+          "growing at frame 3");
 }
 
 // The referee's chain length after each of three frames of `allocations` instances per index, round robin.
@@ -760,67 +668,22 @@ std::array<uint32_t, 3> RefereeCounts(uint32_t threads, uint32_t allocations, En
   return counts;
 }
 
-// The timing arms: `threads` threads (this one is index 0, so no thread spins beside the ones that are timed), 200
-// frames of 3000 instances each, every instance filled as the add function fills it, the reset between frames.
-// Nanoseconds per allocation, the frames' own time only.
-double TimeArm(uint32_t threads, PoolFn entry, bool game) {
+// S-1 (and one point of S-2): the game's arm, ours, and the game's once more (the A/A), interleaved, the median of
+// seven rounds each. `arm`: makes the entry the game's (false) or ours (true) before a run. Returns 0 when every
+// bar passed, 1 when one failed, 3 when an A/A was past its limit (the run is void); `judged` false: recorded only.
+// A timing run: `threads` threads (this one is index 0, so no thread spins beside the ones that are timed), FRAMES
+// frames of ALLOCATIONS instances each, every instance filled as the add function fills it, the reset between
+// frames. Nanoseconds per allocation, the frames' own time only.
+int Bench(uint32_t only_threads, bool judged, bool game, const auto& arm) {
+  constexpr size_t ROUNDS = 7;
   constexpr uint32_t FRAMES = 200;
   constexpr uint32_t ALLOCATIONS = 3000;
   struct alignas(64) Lane {
     int64_t ticks = 0;
   };
-  SetUpPool(threads);
-  uint8_t* pool = At8(GAME_POOL);
-  std::vector<Lane> lanes(threads);
-  std::atomic<uint32_t> go = 0;
-  std::atomic<uint32_t> done = 0;
-  const auto fill_frame = [&](uint32_t thread, uint32_t frame) {
-    LARGE_INTEGER start;
-    LARGE_INTEGER end;
-    QueryPerformanceCounter(&start);
-    for (uint32_t item = 0; item < ALLOCATIONS; ++item) {
-      std::memset(entry(pool, INSTANCE_BYTES, INSTANCE_ALIGN), static_cast<int>(frame), INSTANCE_BYTES);
-    }
-    QueryPerformanceCounter(&end);
-    lanes[thread].ticks += end.QuadPart - start.QuadPart;
-  };
-  std::vector<std::thread> crew;
-  for (uint32_t thread = 1; thread < threads; ++thread) {
-    crew.emplace_back([&, thread] {
-      thread_index = thread;
-      for (uint32_t frame = 1; frame <= FRAMES; ++frame) {
-        while (go.load(std::memory_order_acquire) < frame) {
-          _mm_pause();
-        }
-        fill_frame(thread, frame);
-        done.fetch_add(1, std::memory_order_release);
-      }
-    });
-  }
-  thread_index = 0;
-  for (uint32_t frame = 1; frame <= FRAMES; ++frame) {
-    go.store(frame, std::memory_order_release);
-    fill_frame(0, frame);
-    while (done.load(std::memory_order_acquire) < (threads - 1) * frame) {
-      _mm_pause();
-    }
-    ResetPool(game);
-  }
-  int64_t ticks = lanes[0].ticks;
-  for (uint32_t thread = 1; thread < threads; ++thread) {
-    crew[thread - 1].join();
-    ticks += lanes[thread].ticks;
-  }
   LARGE_INTEGER frequency;
   QueryPerformanceFrequency(&frequency);
-  return (static_cast<double>(ticks) * 1e9) / (static_cast<double>(frequency.QuadPart) * threads * FRAMES * ALLOCATIONS);
-}
-
-// S-1 (and one point of S-2): the game's arm, ours, and the game's once more (the A/A), interleaved, the median of
-// seven rounds each. `arm`: makes the entry the game's (false) or ours (true) before a run. Returns 0 when every
-// bar passed, 1 when one failed, 3 when an A/A was past its limit (the run is void); `judged` false: recorded only.
-int Bench(uint32_t only_threads, bool judged, bool game, const auto& arm) {
-  constexpr size_t ROUNDS = 7;
+  uint8_t* pool = At8(GAME_POOL);
   int verdict = 0;
   for (const uint32_t threads : {16u, 8u, 1u}) {
     if (only_threads != 0 && threads != only_threads) {
@@ -830,7 +693,50 @@ int Bench(uint32_t only_threads, bool judged, bool game, const auto& arm) {
     for (size_t round = 0; round < ROUNDS; ++round) {
       for (size_t run = 0; run < times.size(); ++run) {
         case_started.store(GetTickCount64());
-        times[run][round] = TimeArm(threads, arm(run == 1), game);
+        const PoolFn entry = arm(run == 1);
+        SetUpPool(threads);
+        std::vector<Lane> lanes(threads);
+        std::atomic<uint32_t> go = 0;
+        std::atomic<uint32_t> done = 0;
+        const auto fill_frame = [&](uint32_t thread, uint32_t frame) {
+          LARGE_INTEGER start;
+          LARGE_INTEGER end;
+          QueryPerformanceCounter(&start);
+          for (uint32_t item = 0; item < ALLOCATIONS; ++item) {
+            std::memset(entry(pool, INSTANCE_BYTES, INSTANCE_ALIGN), static_cast<int>(frame), INSTANCE_BYTES);
+          }
+          QueryPerformanceCounter(&end);
+          lanes[thread].ticks += end.QuadPart - start.QuadPart;
+        };
+        std::vector<std::thread> crew;
+        for (uint32_t thread = 1; thread < threads; ++thread) {
+          crew.emplace_back([&, thread] {
+            thread_index = thread;
+            for (uint32_t frame = 1; frame <= FRAMES; ++frame) {
+              while (go.load(std::memory_order_acquire) < frame) {
+                _mm_pause();
+              }
+              fill_frame(thread, frame);
+              done.fetch_add(1, std::memory_order_release);
+            }
+          });
+        }
+        thread_index = 0;
+        for (uint32_t frame = 1; frame <= FRAMES; ++frame) {
+          go.store(frame, std::memory_order_release);
+          fill_frame(0, frame);
+          while (done.load(std::memory_order_acquire) < (threads - 1) * frame) {
+            _mm_pause();
+          }
+          ResetPool(game);
+        }
+        int64_t ticks = lanes[0].ticks;
+        for (uint32_t thread = 1; thread < threads; ++thread) {
+          crew[thread - 1].join();
+          ticks += lanes[thread].ticks;
+        }
+        times[run][round] =
+            (static_cast<double>(ticks) * 1e9) / (static_cast<double>(frequency.QuadPart) * threads * FRAMES * ALLOCATIONS);
       }
     }
     for (auto& runs : times) {
@@ -892,12 +798,14 @@ size_t LinesWith(const char* text) {
 }
 
 constexpr const char* APPLIED_LINE = "renodx_attila64: soldier pool: site 0x353dd70: applied";
-constexpr const char* CODE_LINE = "renodx_attila64: game code: soldier pool ";
+constexpr const char* INIT_CODE_LINE = "renodx_attila64: game code: soldier pool ";
 constexpr const char* DIFFERS_LINE = "renodx_attila64: soldier pool: game code differs (";
 constexpr const char* AFTER_START_LINE = "renodx_attila64: soldier pool: not used after game start";
 constexpr const char* SORT_LINE = "renodx_attila64: soldier pool: list sort checked (24 / 300 items, order free of addresses)";
 constexpr const char* SORT_ADDRESS_LINE = "renodx_attila64: soldier pool: the list sort orders by address (";
 constexpr const char* KEY_LINE = "renodx_attila64: soldier pool: off (key)";
+constexpr const char* ROW_KEY_LINE = "renodx_attila64: soldier pool: off (Faster Game CPU Code 0)";
+constexpr const char* SITE_CHANGED_LINE = "renodx_attila64: soldier pool: site 0x353dd70 changed after we wrote it: not used";
 constexpr std::array<uint8_t, 5> ENTRY_BYTES = {0x55, 0x41, 0x57, 0x41, 0x56};  // push rbp; push r15; push r14
 
 }  // namespace
@@ -919,6 +827,10 @@ int wmain(int argc, wchar_t** argv) {
       bench = true;
     } else if (text.starts_with(L"-threads=")) {
       bench_threads = static_cast<uint32_t>(std::wcstoul(argv[argument] + 9, nullptr, 10));
+      if (bench_threads != 16 && bench_threads != 8 && bench_threads != 1) {
+        std::printf("FAIL: start: %ls: the timing arms run on 16, 8 or 1 threads\n", argv[argument]);
+        return 1;
+      }
     } else if (text.starts_with(L"-only=")) {
       std::ranges::transform(text.substr(6), std::back_inserter(only), [](wchar_t unit) { return static_cast<char>(unit); });
     } else if (!text.empty() && elf_path == nullptr) {
@@ -949,7 +861,97 @@ int wmain(int argc, wchar_t** argv) {
   LoaderApi api = MakeApi(exe_dir, GAME_HI_MIN);
   loader = &api;
   uint8_t* pool = At8(GAME_POOL);
-  const std::vector<Case> cases = Cases();
+  // The scripts of both parts.
+  std::vector<Case> cases;
+  std::mt19937 script_random(1552);
+  // K-2: a growth frame from an empty chain, then two reuse frames; 400 allocations = 29 blocks = 4 takes a frame.
+  {
+    Script script;
+    for (uint32_t frame = 0; frame < 3; ++frame) {
+      if (frame != 0) {
+        script.push_back({.op = OP_RESET});
+      }
+      Allocate(&script, 0, 400);
+    }
+    cases.push_back({.name = "K-2", .script = script, .same_pointers = true, .same_first = true});
+  }
+  // K-2m: four indices interleaved on one thread, 20 seeded orders: round robin, bursts, random.
+  for (uint32_t order = 0; order < 20; ++order) {
+    Script script;
+    for (uint32_t frame = 0; frame < 3; ++frame) {
+      if (frame != 0) {
+        script.push_back({.op = OP_RESET});
+      }
+      std::array<uint32_t, 4> left = {400, 400, 400, 400};
+      for (uint32_t turn = 0; std::ranges::any_of(left, [](uint32_t count) { return count != 0; }); ++turn) {
+        const auto index = static_cast<uint16_t>((order % 3 == 0) ? (turn % left.size()) : (script_random() % left.size()));
+        const uint32_t burst = std::min<uint32_t>(left[index], (order % 3 == 1) ? (1 + (script_random() % 40)) : 1);
+        Allocate(&script, index, burst);
+        left[index] -= burst;
+      }
+    }
+    cases.push_back({.name = "K-2m", .script = script, .same_first = true});
+  }
+  // K-3: resets at random frame lengths, three indices.
+  {
+    Script script;
+    for (uint32_t frame = 0; frame < 12; ++frame) {
+      if (frame != 0) {
+        script.push_back({.op = OP_RESET});
+      }
+      for (uint32_t left = 1 + (script_random() % 600); left != 0; --left) {
+        Allocate(&script, static_cast<uint16_t>(script_random() % 3), 1);
+      }
+    }
+    cases.push_back({.name = "K-3", .script = script, .same_first = true});
+  }
+  // K-4: the free, then the reset, then allocations; and the teardown's rebuild of the slot table after a free.
+  {
+    Script script;
+    for (uint32_t turn = 0; turn < 900; ++turn) {
+      Allocate(&script, static_cast<uint16_t>(turn % 3), 1);
+    }
+    script.push_back({.op = OP_FREE});
+    script.push_back({.op = OP_RESET});
+    for (uint32_t turn = 0; turn < 900; ++turn) {
+      Allocate(&script, static_cast<uint16_t>(turn % 3), 1);
+    }
+    cases.push_back({.name = "K-4 free", .script = script});
+  }
+  {
+    Script script;
+    Allocate(&script, 0, 300);
+    Allocate(&script, 1, 300);
+    script.push_back({.op = OP_FREE});
+    script.push_back({.op = OP_REBUILD});
+    Allocate(&script, 0, 300);
+    Allocate(&script, 1, 300);
+    script.push_back({.op = OP_RESET});
+    Allocate(&script, 0, 100);
+    cases.push_back({.name = PLANTED_CASE, .script = script});
+  }
+  // K-6: the alignments and sizes, the no-room-check bump after a take included (0xf00: every call takes).
+  for (uint8_t align_log2 = 0; align_log2 <= 5; ++align_log2) {
+    for (const uint32_t size : {1u, INSTANCE_BYTES, 0xf00u}) {
+      Script script;
+      Allocate(&script, 0, 40, size, align_log2);
+      script.push_back({.op = OP_RESET});
+      Allocate(&script, 0, 40, size, align_log2);
+      cases.push_back({.name = "K-6", .script = script, .same_pointers = true, .same_first = true});
+    }
+  }
+  // need == room: the allocation that fills a block to its last byte bumps in place, the next one takes.
+  {
+    Script script;
+    Allocate(&script, 0, ROOM_FILLS + 20, 1, 0);
+    cases.push_back({.name = "K-6 need == room", .script = script, .same_pointers = true});
+  }
+  // Align-up: need 5 at alignment 4, every pointer after the first is rounded up.
+  {
+    Script script;
+    Allocate(&script, 0, 100, 1, 2);
+    cases.push_back({.name = "K-6 align-up", .script = script, .same_pointers = true});
+  }
   Script planted;
   Script short_script;
   Allocate(&short_script, 0, 60);
@@ -1124,7 +1126,7 @@ int wmain(int argc, wchar_t** argv) {
   Begin("game file");
   GameImage image;
   if (elf_path == nullptr || MapGameElf(elf_path, &image) != 0) {
-    if (bench) {
+    if (bench && failures == 0) {
       // Without the game's bytes the game's arm is this file's transcription: recorded, not judged.
       Bench(bench_threads, false, false, [](bool ours) { return ours ? reinterpret_cast<PoolFn>(GAME_ENTRY) : &Model; });
     }
@@ -1213,6 +1215,10 @@ int wmain(int argc, wchar_t** argv) {
 
   if (bench) {
     Begin("bench");
+    if (failures != 0) {
+      std::printf("FAIL: bench: %d failure(s) in the checks before the timing arms: no arm was run\n", failures);
+      return 1;
+    }
     const auto [plugin, result] = load(true, -1, nothing);
     if (result != 0 || !Logged(APPLIED_LINE)) {
       std::printf("FAIL: bench: the DLL's init did not put the pool's hook in\n");
@@ -1343,7 +1349,7 @@ int wmain(int argc, wchar_t** argv) {
       Check(false, "the DLL's init accepts the game");
       return failures;
     }
-    Check(LinesWith(APPLIED_LINE) == 1 && LinesWith(CODE_LINE) == 1 && LinesWith("soldier pool") == 2
+    Check(LinesWith(APPLIED_LINE) == 1 && LinesWith(INIT_CODE_LINE) == 1 && LinesWith("soldier pool") == 2
               && *At8(GAME_ENTRY) == 0xe9 && (plugin.block->rows_applied & RowBit(ROW_GAME_CODE)) != 0,
           "init: the applied line and the code line, no other line of the pool, the hook in");
     // (i): the code line's ranges are the DLL's own unwind entries of the two functions, without chained unwind
@@ -1362,7 +1368,7 @@ int wmain(int argc, wchar_t** argv) {
       {
         const std::shared_lock lock(log_mutex);
         for (const std::string& line : log_lines) {
-          if (line.starts_with(CODE_LINE)) {
+          if (line.starts_with(INIT_CODE_LINE)) {
             fields = sscanf_s(line.c_str(),
                                  "renodx_attila64: game code: soldier pool %u blocks per take, threads up to %u, code "
                                  "renodx_attila64+%zx+%x, +%zx+%x, trampoline %zx+%zu",
@@ -1615,7 +1621,7 @@ int wmain(int argc, wchar_t** argv) {
       Check(LinesWith(SORT_LINE) == 1 && short_run_is(true), "the start turns ours on");
       plugin.game_started(&api);
       Check(LinesWith(SORT_LINE) == 2 && LinesWith("soldier pool") == 4 && short_run_is(true),
-            "a second start checks again and leaves ours on");
+            "a second start of a pool that is on checks again and leaves ours on");
       const battle_step::CodeRange& range = soldier_pool::CODE_RANGES[5];
       *At8(range.address + range.length - 1) ^= 1;
       plugin.game_started(&api);
@@ -1623,7 +1629,44 @@ int wmain(int argc, wchar_t** argv) {
             "a later start that finds a range changed: its two lines, the game's path from then on");
       *At8(range.address + range.length - 1) ^= 1;
       plugin.game_started(&api);
-      Check(LinesWith(SORT_LINE) == 3 && short_run_is(false), "no later start turns the pool on again");
+      Check(LinesWith(SORT_LINE) == 2 && LinesWith("soldier pool") == 6 && short_run_is(false),
+            "no later start turns the pool on again, and it prints no line");
+    }
+  }
+
+  // I-2 (k): another writer at the entry between the init and the start (here: the game's own bytes back).
+  Begin("I-2 (k)");
+  {
+    const auto [plugin, result] = load(true, -1, nothing);
+    Check(result == 0 && LinesWith(APPLIED_LINE) == 1 && *At8(GAME_ENTRY) == 0xe9, "the init puts the hook in");
+    if (plugin.game_started != nullptr) {
+      std::array<uint8_t, ENTRY_BYTES.size()> hook_bytes;
+      std::memcpy(hook_bytes.data(), At8(GAME_ENTRY), hook_bytes.size());
+      std::memcpy(At8(GAME_ENTRY), ENTRY_BYTES.data(), ENTRY_BYTES.size());
+      FlushInstructionCache(GetCurrentProcess(), At8(GAME_ENTRY), ENTRY_BYTES.size());
+      plugin.game_started(&api);
+      Check(LinesWith(SITE_CHANGED_LINE) == 1 && LinesWith(SORT_LINE) == 0 && LinesWith(AFTER_START_LINE) == 0
+                && LinesWith("soldier pool") == 3 && plugin.block->rows_changed.load() == 0,
+            "the entry's bytes changed between the init and the start: the site's line, no sort line, no other line");
+      std::memcpy(At8(GAME_ENTRY), hook_bytes.data(), hook_bytes.size());
+      FlushInstructionCache(GetCurrentProcess(), At8(GAME_ENTRY), ENTRY_BYTES.size());
+      Check(short_run_is(false), "with the hook's bytes back the pool is still off: every call is the game's path");
+    }
+  }
+
+  // I-2 (l): the game code row in with Faster Game CPU Code 0 and no key of the pool's: off, with its own line.
+  Begin("I-2 (l)");
+  {
+    const auto [plugin, result] = load(true, -1, [&ini_path] {
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, L"0", ini_path.c_str());
+    });
+    Check(result == 0 && (plugin.block->rows_applied & RowBit(ROW_GAME_CODE)) != 0 && LinesWith(ROW_KEY_LINE) == 1
+              && LinesWith("soldier pool") == 1 && holds_game_bytes(),
+          "Faster Game CPU Code 0: the pool's one line, the entry the game's bytes");
+    if (plugin.game_started != nullptr) {
+      plugin.game_started(&api);
+      Check(LinesWith("soldier pool") == 1 && short_run_is(false),
+            "Faster Game CPU Code 0: the start adds no line; calls run the game's path");
     }
   }
 

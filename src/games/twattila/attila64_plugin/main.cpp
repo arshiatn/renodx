@@ -901,9 +901,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                   game_code::SORT_RESULT_KERNEL.size());
     }
   }
-  // The sound guard row's step (sound_guard.hpp), after the maths step: the last request for code near the game of
-  // this init, so a full page of the loader's costs only this row. Before the loop below, which takes the row's
-  // written sites out again when a later one failed. It refuses no other row and writes nothing of theirs.
+  // The sound guard row's step (sound_guard.hpp), after the maths step: the last row's request for code near the game
+  // of this init (only the soldier pool's step, which is no row, asks later), so a full page of the loader's costs
+  // only this row and the pool. Before the loop below, which takes the row's written sites out again when a later
+  // one failed. It refuses no other row and writes nothing of theirs.
   if (sound_guard_written) {
     const auto first_skip_byte = reinterpret_cast<uintptr_t>(&sound_first_skip);
     uintptr_t relay_address = 0;
@@ -1081,8 +1082,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // no other site: whatever refuses the pool leaves the row and every site of it as they are, and the row's own
   // refusals never reach the pool's site (it is not in SITES). The hook stays the game's own function until the
   // game's start has checked the code and the list sort (soldier_pool::review.reviewed).
-  if ((block.rows_applied & RowBit(ROW_GAME_CODE)) != 0 && game_code_wanted) {
-    if (values_int(INI_SOLDIER_POOL, SOLDIER_POOL_DEFAULT) == 0) {
+  if ((block.rows_applied & RowBit(ROW_GAME_CODE)) != 0) {
+    if (!game_code_wanted) {
+      loader->log("renodx_attila64: soldier pool: off (Faster Game CPU Code 0)");
+    } else if (values_int(INI_SOLDIER_POOL, SOLDIER_POOL_DEFAULT) == 0) {
       loader->log("renodx_attila64: soldier pool: off (key)");
     } else {
       Refusal refusal = CheckSite(soldier_pool::SITE, FOREIGN).refusal;
@@ -1343,6 +1346,8 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
       holds = false;
       loader->log("renodx_attila64: soldier pool: not used after game start");
     }
+    // A later start of a pool that is off asks the sort nothing and prints no sort line: it cannot turn the pool on.
+    holds = holds && (!soldier_pool_started || soldier_pool::review.reviewed.load(std::memory_order_relaxed));
     constexpr std::array<uint64_t, 3> PROBE_KEYS = {0x4000000000000300, 0x0000000100000000, 0x2000080000000001};
     for (size_t count_index = 0; holds && count_index < soldier_pool::PROBE_COUNTS.size(); ++count_index) {
       const uint32_t count = soldier_pool::PROBE_COUNTS[count_index];
@@ -1395,9 +1400,7 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
       loader->log("renodx_attila64: soldier pool: list sort checked (%u / %u items, order free of addresses)",
                   soldier_pool::PROBE_COUNTS[0], soldier_pool::PROBE_COUNTS[1]);
     }
-    soldier_pool::review.reviewed.store(
-        holds && (!soldier_pool_started || soldier_pool::review.reviewed.load(std::memory_order_relaxed)),
-        std::memory_order_relaxed);
+    soldier_pool::review.reviewed.store(holds, std::memory_order_relaxed);
     soldier_pool_started = true;
   }
   loader->log("renodx_attila64: game started: %u sites unchanged", unchanged);

@@ -5,8 +5,6 @@
 
 #pragma once
 
-#include <windows.h>
-
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -117,6 +115,13 @@ static_assert(std::ranges::all_of(CODE_RANGES, [](const battle_step::CodeRange& 
 static_assert(std::ranges::none_of(SITES, [](const Site& site) {
   return site.address < SITE.address + SITE.length + SITE_MARGIN && site.address + site.length + SITE_MARGIN > SITE.address;
 }), "no site of SITES within the pool site's window: one's write would be the other's NEIGHBOUR");
+// And none inside a hashed range (every SITE_CALL site is a SITES row): a row that wrote there would turn the pool off
+// at the game's start with one "game code differs" line; a change that adds such a site stops here instead.
+static_assert(std::ranges::none_of(SITES, [](const Site& site) {
+  return std::ranges::any_of(CODE_RANGES, [&site](const battle_step::CodeRange& range) {
+    return site.address < range.address + range.length && site.address + site.length > range.address;
+  });
+}), "no site of SITES inside the pool's hashed code ranges");
 // The table slot the entry's thread mode jumps through: the per-thread path.
 inline constexpr std::array<battle_step::TableWord, 1> TABLE_WORDS = {{{.address = POOL_TABLE, .value = 0x353e800}}};
 // The object's first word, at the game's start only (the game's static init stores it).
