@@ -1,6 +1,7 @@
 // Texture LOD Bias on the GPU (texture_lod_bias.hpp): which of D3D11's sample instructions follow a sampler's MipLODBias
 // (Warhammer III's G-buffer shaders: sample, sample_l, sample_b, sample_d), and which of the game's samplers the addon's
-// clones replace in the main view (anisotropic always, wrapping trilinear with SetWrappingTrilinear, others never).
+// clones replace in the main view (anisotropic always, wrapping trilinear with SetWrappingTrilinear, others never);
+// part 3: the push_descriptors gate on 1,920 cases against the oracle.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -8,12 +9,18 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "test/no_dialogs.hpp"
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
 #include "test/tw_sampler_lifetime/mock_reshade.hpp"
 
@@ -37,8 +44,14 @@ ComPtr<ID3DBlob> Compile(const char* source, const char* target) {
   return code;
 }
 
-int main() {
+int main(int argc, char** argv) {
   namespace lod = twattila::texture_lod_bias;
+  // Never a dialog (test/no_dialogs.hpp), and part 3's faulting pushes (a wrong gate's writes past the 16 slots) end as
+  // a counted case or end the process (Debug's std::array check raises a structured exception that the push's __except
+  // takes, or fails fast).
+  _set_invalid_parameter_handler([](const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, uintptr_t) {
+    RaiseException(EXCEPTION_ARRAY_BOUNDS_EXCEEDED, 0, 0, nullptr);
+  });
   mock::Device device;
   mock::CommandList commands;
   commands.owner = &device;
@@ -47,6 +60,97 @@ int main() {
   queue.commands = &commands;
   ID3D11Device* native = device.native.Get();
   ID3D11DeviceContext* context = commands.native.Get();
+
+  // 3. T-F1 (d_r1592_1209 R-1593 F1): OnPushDescriptors' gate on every case of the table against the oracle, the gate's
+  // condition at the change's parent (copied below). Slots are tracking in every case and tracking_devices is set
+  // directly (SetTracking cannot make a tracking Slots with tracking_devices 0). Each case gets fresh Slots between guard
+  // words: the body reached means bound / game changed; a write past the 16 slots changes the guards or the Slots'
+  // other fields, or faults. A fault, or a snapshot other than the oracle's, is a differing case. Bias 0: no BindSlots.
+  // Run alone with the argument "gate" (run.ps1's base and mutant arms); the exit code is 1 if a case differs.
+  const auto gate_table = [&] {
+    namespace api = reshade::api;
+    constexpr uint64_t GUARD = 0xA5A5'5A5A'A5A5'5A5Aull;
+    struct Guarded {
+      std::array<uint64_t, 64> front;
+      lod::internal::Slots slots;
+      std::array<uint64_t, 64> back;
+    };
+    ComPtr<ID3D11SamplerState> pushed;
+    const D3D11_SAMPLER_DESC pushed_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                            .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
+    Check(SUCCEEDED(native->CreateSamplerState(&pushed_desc, &pushed)), "the pushed sampler");
+    ID3D11SamplerState* pushed_sampler = pushed.Get();
+    std::array<api::sampler, 17> descriptors = {};
+    descriptors.fill({reinterpret_cast<uintptr_t>(pushed_sampler)});
+    // __try needs a function without C++ objects to unwind: the gate's call alone. false = the push faulted.
+    const auto push = [&commands](api::shader_stage stages, const api::descriptor_table_update& update) {
+      __try {
+        lod::OnPushDescriptors(&commands, stages, {0}, 0, update);
+      } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+      }
+      return true;
+    };
+    uint32_t cases = 0;
+    uint32_t differ = 0;
+    uint32_t faulted = 0;
+    for (const uint32_t tracking : {0u, 1u}) {
+      for (const auto stages : {api::shader_stage::pixel, api::shader_stage::vertex, api::shader_stage::compute, api::shader_stage::all_graphics}) {
+        for (const auto type : {api::descriptor_type::sampler, api::descriptor_type::shader_resource_view, api::descriptor_type::constant_buffer,
+                                api::descriptor_type::sampler_with_resource_view}) {
+          for (const uint32_t count : {0u, 1u, 15u, 16u, 17u}) {
+            for (const uint32_t binding : {0u, 1u, 15u, 16u, 17u, 0xFFFFFFFFu}) {
+              for (const bool addon : {false, true}) {
+                // Never freed: a faulted push leaves its Slots' mutex held and its references taken.
+                auto* raw = static_cast<std::byte*>(::operator new(sizeof(Guarded)));
+                std::memset(raw, 0, sizeof(Guarded));
+                auto* guarded = new (raw) Guarded;
+                guarded->front.fill(GUARD);
+                guarded->back.fill(GUARD);
+                guarded->slots.tracking = true;
+                for (uint32_t slot = 0; slot < lod::internal::SLOTS; ++slot) {
+                  guarded->slots.bound[slot] = 0xB0B0'0000u + slot;
+                }
+                std::vector<std::byte> expected(raw, raw + sizeof(Guarded));
+                // The oracle: the gate's condition at the change's parent (8f7f30de9), tracking_devices first.
+                const bool oracle_reached = !(tracking == 0u || stages != api::shader_stage::pixel || type != api::descriptor_type::sampler
+                                              || count == 0 || binding >= lod::internal::SLOTS || count > lod::internal::SLOTS - binding || addon);
+                if (oracle_reached) {
+                  for (uint32_t index = 0; index < count; ++index) {
+                    const uint64_t handle = descriptors[index].handle;
+                    std::memcpy(expected.data() + (reinterpret_cast<std::byte*>(&guarded->slots.bound[binding + index]) - raw), &handle, sizeof(handle));
+                    std::memcpy(expected.data() + (reinterpret_cast<std::byte*>(std::addressof(guarded->slots.game[binding + index])) - raw), &pushed_sampler, sizeof(pushed_sampler));
+                  }
+                }
+                lod::internal::device_slots.erase(&device);
+                lod::internal::device_slots.emplace(&device, std::shared_ptr<lod::internal::Slots>(std::shared_ptr<void>(), &guarded->slots));
+                lod::internal::tracking_devices.store(tracking);
+                lod::internal::addon_sampler = addon;
+                const bool completed = push(stages, {.binding = binding, .count = count, .type = type, .descriptors = descriptors.data()});
+                lod::internal::addon_sampler = false;
+                ++cases;
+                const bool same = completed && std::memcmp(raw, expected.data(), sizeof(Guarded)) == 0;
+                if (same) continue;
+                ++differ;
+                faulted += (completed ? 0u : 1u);
+                if (differ <= 12) {
+                  printf("  differs: tracking_devices %u, stages 0x%x, type %u, count %u, binding 0x%x, addon_sampler %d, oracle %s, %s\n", tracking,
+                         static_cast<uint32_t>(stages), static_cast<uint32_t>(type), count, binding, addon ? 1 : 0, oracle_reached ? "reached" : "returns",
+                         completed ? "snapshot differs" : "faulted");
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    lod::internal::device_slots.erase(&device);
+    lod::internal::tracking_devices.store(0u);
+    printf("GATE cases %u differ %u faulted %u\n", cases, differ, faulted);
+    fflush(stdout);
+    return (cases == 1920u) ? differ : 0xFFFFFFFFu;  // 2 x 4 x 4 x 5 x 6 x 2 cases, else not the table
+  };
+  if (argc > 1 && std::strcmp(argv[1], "gate") == 0) return (gate_table() == 0u ? 0 : 1);
 
   // A 4K target (R-631) and a 4K texture whose mip m holds m everywhere, drawn REPEAT times over the target (uv x REPEAT):
   // 8 texels a pixel each way, level 3, the 64 x 64 texture's ratio to its old 8 x 8 target. (A texture 8 times the
@@ -194,5 +298,6 @@ int main() {
   context->ClearState();
   lod::Shutdown();
   Check(lod::SamplerCount() == 0, "shutdown clears the samplers");
-  puts("PASS: MipLODBias moves sample, sample_l, sample_b and sample_d alike (anisotropic and trilinear); the clones replace anisotropic samplers, wrapping trilinear ones only with SetWrappingTrilinear, clamping and point ones never; Log Details' counts");
+  Check(gate_table() == 0u, "the push_descriptors gate equals the oracle on all 1,920 cases");
+  puts("PASS: MipLODBias moves sample, sample_l, sample_b and sample_d alike (anisotropic and trilinear); the clones replace anisotropic samplers, wrapping trilinear ones only with SetWrappingTrilinear, clamping and point ones never; Log Details' counts; the push_descriptors gate equals the oracle on 1,920 cases");
 }

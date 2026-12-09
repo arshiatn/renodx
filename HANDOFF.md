@@ -1614,25 +1614,244 @@
   c16 (yes), R5b in the same switch + commit (yes).
 - [ ] 01:34 R-1602 NEW (the 4000 pool v3, ATN Q-B2): alloc_1208 resumed for its design (Opus xHigh, 45 / 90 min,
   designs\d_r1602_1209.md). [ ] d_r1595 + d_pfx section answers after their Sonnet checks (coord).
-- [ ] 01:27 R-1597 / R-1598 PFX FIX1 running (pfx_1208 resumed): MUST C-2 chop proof also scans pointers taken before
+- [x] 01:27 R-1597 / R-1598 PFX FIX1 (pfx_1208 resumed; READY 01:50, 65346cde): MUST C-2 chop proof also scans pointers taken before
   the block (6 of 330 overlap; 326 or fewer), MUST C-1 17 his contact blocks not 18, 11 SHOULD (G-P bars to d_c1550
   8.3, R-1596 rows_refused vs the PFX row, chop pad bench, one AVX-512 check), 7 NIT; ATN's Q-P answers into section 14.
 - [x] 01:30 ATN (on Max): after the running agents finish, max 2 subagents (Opus / Fable / Sonnet) + 1 Sonnet; Fable OK
   again; GPU-lock jobs freely; Ultra in the morning = no cap. Sol note rewritten: r1600_1208\sol_msg_1209_claude.txt.
 - [x] 01:3x R-1601 DONE (r1601_1209 0bcb06edb, pushed own branch): CPU row 'Skip Sprite Shadow Builds (Experimental,
-  restart)', default off; builds 64 + 32, F7 8 / 8. [ ] mrg_1209 merges it. [ ] NodeClears + ListWarm rows (plugin keys,
-  next plugin round). [ ] ATN Q-H1: show Battle Hand-over now as Experimental off? [ ] look check before default on (R-840).
+  restart)', default off; builds 64 + 32, F7 8 / 8. [x] mrg_1209 merged it (c546ec223; 64 + 32 builds, F7 8 / 8). [ ] NodeClears + ListWarm rows (plugin keys,
+  next plugin round). [x] ATN Q-H1 (01:48): Battle Hand-over appears once we test it (nothing ships before we're done). [ ] look check before default on (R-840).
 - [x] 01:3x R-1544 / R-1545 S-1 PASS (s1_1209): SR ours 2.96 vs game 5.62 ns (47 %), CC 1.77 vs 5.27 ns (66 %); cleared
-  for b11. [ ] quiet confirmation run queued after R-876 job 8 (bg bks3kblg8). [x] R-876 job 8 ran 01:28-01:34
+  for b11. [x] quiet confirmation run 01:34-01:41 VALID: SR 47 %, CC 66 % again. [x] R-876 job 8 ran 01:28-01:34
   (bg brdbu9nrw): BAR FAIL x2 (below). [ ] R-1599 FIX1 queued for a free slot (0 MUST, 11 SHOULD + ATN's Q-F answers).
 - [x] 01:34 R-876 BAR FAIL x2 (valid run, noise 0.10): NRD sun +1.273 ms whole frame (bar <= +0.3), NRD grass +3.913 ms
   (bar <= +0.3); bar unchanged. [ ] ATN told with numbers. [ ] Opus diagnosis of NRD's cost queued under the cap.
 - [x] 01:33 R-1602 READY (alloc_1208 v3; d_r1602_1209.md c7bb5fa0): 4000 pool, rigid + decal, E 0.52-0.62 ms/f, entry
-  hook 0x33937a0, 0 FORMS, order v1 -> v3 -> v2, code Fable Medium 120 / 240. [ ] r1602s_1209 Sonnet check running (01:37). [ ] Fable critic queued.
-  [ ] ATN Q-C1..Q-C3: decal list too (pick yes), order v1, v3, v2 (yes), bars on W3R + an LR2 pair recorded (yes).
+  hook 0x33937a0, 0 FORMS, order v1 -> v3 -> v2, code Fable Medium 120 / 240. [x] r1602s_1209 Sonnet check: GO WITH 3 MUST (same 3 holes as v2); [ ] fix with v2's FIX1 (alloc_1208, queued). [ ] Fable critic queued.
+  [x] ATN Q-C1..Q-C3 (01:50 'Picks OK'): decal list too (pick yes), order v1, v3, v2 (yes), bars on W3R + an LR2 pair recorded (yes).
 - [x] 01:37 Sol note corrected after r1600_1208s (the byte-repeat claim is unmeasured for soldier keys; guess now 20-50 %):
-  r1600_1208\sol_msg_1209_claude.txt 1,602 chars (v1 kept). [ ] ATN told to use the corrected text. Queue under the cap
+  r1600_1208\sol_msg_1209_claude.txt 1,602 chars (v1 kept). [x] ATN sent the corrected Sol note (01:48). Queue under the cap
   (2 any + 1 Sonnet): R-1599 FIX1, R-1595 v2 FIX1, R-1600 FIX1, NRD cost diagnosis (R-876), Fable critics.
+- [x] 01:50 mrg_1209 DONE: merged d2rc3 + d2rc4 (R-852) + r1601 (R-1601) to atn-mods (tip c546ec223), gates pass; census
+  in mrg_1209\census.md (b11-held, gate-held, ATN-held lists). R-045 settle UNJUDGED: GPU HELD AT BASE 2010 MHz (P0,
+  perf-decrease API triggered; still at 01:47 idle, ~60 W; likely a leftover Nsight lock-to-base from R-876's traces).
+  [x] ATN ran nvidia-smi -rgc / -rmc 01:54: NOT cleared (still P0 2010 idle; no Nsight / test process holds it). [x] ATN re-applied his Afterburner profile ~02:02: still 2010. [ ] ATN restarts the PC once gpudk_1209 + pfxk_1209 finish (no new agents meanwhile); after it: check idle clocks, then R-045 settle2 (R-876 needs no re-run: GPU Trace locks to base anyway, its A/A shows the overlap didn't matter), then the queue; ATN sends one message after the restart so coord resumes overnight. [ ] then R-045 settle2 + R-876 strict re-run (alone).
+  [ ] g1_d2_job.ps1 re-pin to the merged replay exe (coord).
+- [x] 01:50 PFX FIX1 READY (d_pfx_1208.md 65346cde): the real frame scan proves K on 155 of his chop blocks (not ~326);
+  new K-S form for 184 more (bench-gated); c16 170 / 340. [ ] 01:55 Fable xHigh critics running under ATN's Max cap:
+  gpudk_1209 (R-1590 GPU-driven draws) + pfxk_1209 (PFX); r1602s_1209 Sonnet check in the +1 slot.
+- [x] 02:10 R-1590 GPUD CRITIC GO WITH 8 MUST (gpudk_1209; d_gpud_1208_critic.md 8faea7a4): GO for stage 0 + stage 1
+  (grass + tree billboards); 27 game shaders read an instance id by SV_InstanceID (stage 3 / 1b / 3D trees break as
+  written), compacted counts not on the CPU (object motion / RT capture need them), anim fill needs the soldier list;
+  stage 3 E restated -2.5..-8; stage 0 split (0a census can ride b11). [ ] GPUD FIX1 + 0a census queued. [x] ATN 02:15: stage 3 order yes, stage 2 HOLD yes, PT default On if good without PT; upscalers: stage 3 must keep motion-vector / RT / anim counts (FIX1) and pass DLSS / RR tests before landing; effort 416-666 h.
+- [x] 02:16 PFX CRITIC GO WITH 4 MUST (pfxk_1209; d_pfx_1208_critic.md d26be37e): no MUST changes a byte of A1 / K / K-S;
+  15 chop rows keep his form (K 144, K-S 180, his 16); T-P2 / G-P bar fixes; one pins hash domain; R-1598's -1.0..-1.4
+  ms/f headline waits for bench D-KS1. [ ] PFX FIX2 (Opus) queued. [ ] ATN Q-P7 (morning): show the 2 rows inactive
+  without PerfFix 7.7.1 (pick: not in v1).
+- [x] 02:20 Both Fable critics done; no agent or job running; ATN restarts the PC now (GPU held at base) and sends one
+  message after it. RESUME LIST after the restart (cap: 2 any model + 1 Sonnet until ATN says Ultra): 1 idle-clock check,
+  then R-045 settle2 alone (mrg_1209\r045_settle_job.ps1 -Results D:\RenoDX_runs\rk_1208\r045_settle2); 2 PFX FIX2
+  (resume pfx_1208 a244d7a67a48cbe60); 3 GPUD FIX1 (new Opus xHigh); 4 R-1599 FIX1 (resume a81bc20be0fbf39fa); 5
+  R-1595 v2 FIX1 + R-1602 fix (resume alloc ad735e3664d525d73); 6 R-1600 FIX1 (resume ab3e092d0119ad7b9); 7 NRD cost
+  diagnosis (R-876); 8 Fable re-checks / critics: R-1547, R-1548, R-1554, R-1552, R-1596, R-1599, R-1595, R-1600,
+  R-1602; then c6 sqrt / c7 sound / Fable Medium preps; 9 g1_d2_job.ps1 re-pin; 10 GPUD stage 0a census (rides b11).
+- [x] 02:30 ATN restarted the PC (boot 02:18) and went to bed; idle clocks normal again (P8 1162 MHz, 24 W).
+  [x] ATN Q-P7: without PerfFix 7.7.1 the 2 PerfFix CPU rows show inactive with a short 'Needs PerfFix 7.7.1.'
+  tooltip (not hidden) -> PFX FIX2. [x] R-045 DONE: settle2 JUDGED, V-a2 holds 8 / 8, A/A floor ssr.build 2.48 %,
+  ssr.resolve 1.44 %. [x] g1_d2_job.ps1 re-pinned to 5FEA9410 (R-852), dry run 6 / 6. [ ] R-852 G1 chain selftest +
+  h0 running, then aa / cal / ssr alone (coord). [ ] Running: R-1597 PFX FIX2 (pfx_1208, Opus) + R-1590 GPUD FIX1
+  (gpudf_1209, Opus xHigh). Queue: R-1599 FIX1, R-1595 v2 + R-1602 fix, R-1600 FIX1, R-876 NRD diagnosis, Fable
+  critics (cap 2 any + 1 Sonnet).
+- [x] 03:30 PFX FIX2 READY (d_pfx_1208.md e9bbadfc; Q-P7 written in: rows greyed + 'Needs PerfFix 7.7.1.').
+  [ ] PFX Fable Medium code after R-1599 FIX1 agrees on SupportedIsa / cpu_isa.hpp (R-1599 FIX1 running).
+  [x] R-876 NRD diagnosed (testbin\scratch\nrdd_1209\report.md): grass +3.9 ms = our NearestBlocker re-trace,
+  not NRD; sun = REBLUR AO 0.92 ms + SIGMA ~+0.14. [ ] R-876 NRD fix round (Opus High) queued. [ ] ATN Q-N1: sun
+  bar = SIGMA only, AO its own row (pick yes). [x] R-852 G1 on 5FEA9410: selftest PASS, h0 holds (re-capture items
+  as known), CAL-AO FIRED (ratio 1.924, floor 0.55 %), cal's --case quoting fixed. [ ] ATN Q-G1: R-045's V-a2
+  re-key + a timestamp-resolution term for G1 aa / ssr / settle (pick yes); aa / ssr UNJUDGED on validity only.
+- [x] 04:30 FIX rounds READY: R-1599 (943562bd after sync), R-1600 (3e7b1888, held range via GPUD M8 masks, MIT
+  1.3.28 credit), R-1595 v2 (417cd1d2) + R-1602 v3 (267c6a1d); PFX synced with R-1599 (52ca8966: is_enabled avx512f
+  term, tooltip order, I-P7 / M-P23). R-1590 GPUD FIX1 (ab131d7d, form C: CPU decides, GPU builds, counts exact).
+  [ ] Running: GPUD FIX2 (Sonnet check: 2 MUST live takeover arm + T-UPS control), Fable re-check R-1554 + R-1599
+  (rk1554_1209), Sonnet re-check R-1595 / R-1602 (allocs2_1209). [ ] Queue: R-876 NRD fix round; Fable critics
+  R-1547, R-1548, R-1552, R-1596 (+ R-1600's 7.4 sentence), R-1595, R-1600, R-1602, GPUD form C; PFX Fable Medium
+  code after c10. [ ] ATN morning: Q-N1 (NRD sun bar = SIGMA only), Q-G1 (V-a2 re-key for G1 aa / ssr), QA (form C
+  default), QB (failing frame resets DLSS / FG history).
+- [x] 06:40 ATN answers, all coord picks: Q-N1 R-876 sun bar = SIGMA only, AO denoiser its own row + 0.3 ms budget;
+  Q-G1 G1 aa / ssr / settle get R-045's V-a2 re-key + a timestamp-resolution term (new verdict file before runs);
+  QA form C default (GPU culling = later per-class option); QB a failing frame resets DLSS / FG history.
+- [x] 06:35 ATN on Ultra: NO agent cap; finish the CPU plan first, then the GPU plan. Wave 1 running: Fable critics
+  R-1595 + R-1602, R-1600 + R-1596; re-checks R-1547, R-1552, R-1548, R-1590 form C, R-1554 / R-1599 / PFX closure;
+  c6 sqrt code (sqrt_1209); R-852 G1 verdict v2 + reruns; R-876 NRD fix; planners cpuq_1209 / gpuq_1209 (launch
+  queues). [x] R-1599 / R-1554 / PFX FIX2 READY (6c69739d / 43f31055 / 28aa5c1d). [x] R-1590 GPUD FIX2 (51122093).
+  [ ] wave 2 from the planners' queues.
+- [x] 07:15 fk7_1209 ISA closure re-check CLOSED (d_r1554_r1599_recheck2.md): R-1554 / R-1599 / PFX 4 / 4 MUST closed,
+  no bar loosened; c10 prep, B-1 and B-FMA prep may start. [ ] coord: c10 brief + R2-S2 / S3 / S4 / S8, c12b brief
+  creates cpu_isa.hpp under X-2 (R2-S1), c16c brief + R2-S7 composed row rule. [ ] r1599 author: R2-S5 / S6 into
+  T-F2 / MF before B-FMA's data.
+- [x] 07:25 ATN: re-checks of fix rounds now Opus xHigh + Sonnet High (running Fable ones finish); Fable = first
+  engine-code critics + engine code. 07:55 usage limit hit. [x] fk5 R-1548 GO WITH 5 MUST (fix f1548_1209 running).
+  [x] fk3 R-1547 GO WITH 3 MUST + X1. [x] planners cpuq_1209 / gpuq_1209 queues. CPU wave 2 running (rv2, rv2s,
+  tool10, addq, utl2, stg, r1554p, f1548). [ ] coord: R-1547 fix round (Opus High). [ ] coord: GPU wave 2 from
+  gpuq_1209 section 9. [ ] coord: plan rows for gpuq section 7 gaps. [ ] coord: tell r1554p when x87bench is free.
+  [ ] ATN: cpuq Q1-Q10 + gpuq Q1-Q6.
+- [x] 08:50 ATN (Ultra, no limit): picks OK: pools into b11 with key pairs, lane P split in two worktrees, GPU game
+  steps ride b11 + ONE trimmed GPU batch after; b11 IS the batch -> trim it extremely; keep the GPU lock busy.
+  Still his: Steam unattended (Q8), hang window 11:00, cpuq Q4-Q7 / Q9 / Q10, gpuq Q3-Q6, G1 warm-up lifetimes.
+- [x] 09:15 in: G1 v2 (aa / ssr UNJUDGED, end-position warm-up effect), fk1 v2 / v3 2 MUST, fk2 R-1600 5 MUST + R-1596
+  1 MUST, rv2s 1 MUST (-> c8), addq blocked -> keys ParallelNodeClears / ListWarm in c8, w9fix ruling = merge off.
+  37 new plan rows R-1603..R-1639 (gpuq section 7 gaps). Running: fix rounds R-1547 / R-1548 / R-1552 + v2 / v3
+  (alloc) / R-1600 (r1600) / R-1596; GPU wave 2 (14 agents: gp14, gu2, g117, d1558, g1537, g930, gref, g851, gop,
+  g1557, gq1, gq2, grefl, g891); habm, addq, clsk; CPU rv2, tool10, utl2, stg, r1554p, c6, nrdfix, gpudk2.
+  [ ] coord: ts_1204 -> atn-mods has a conflict (test files), merge by hand later. [ ] ATN: stale worktree
+  .claude\worktrees\h1m_ holds local helper_ab_1201 (clean, since 12-06): remove it?
+- [x] 07:00 (REAL clock; the HANDOFF / plan stamps 07:15 .. 09:25 above ran ahead, all were before 06:58). ATN ~06:55:
+  no agent pauses > ~4 min (cold cache): agents hand back ready scripts, the coord runs them; before b11 every agent
+  finishes first. ATN ~06:58: removed the stale h1m_ worktree (junctions first). In: R-1548 FIX3 (re-check pair
+  running), GPUD re-check 5 MUST (FIX3 running), R-1557 camera spin cause + d11 fix (frame-pair pins need re-takes),
+  R-478 script started by coord (shared). [ ] coord: apply d_c1549 sentences (f1548 :405-406 + f1547 X1) in one pass.
+- [x] 07:10 GPU chain: coord_\gpu_chain_1209.ps1 runs coord_\gpu_queue_1209.txt (append-only, one .ps1 per line,
+  'STOP' ends it; log gpu_chain_1209.log) in the background: R-886 traces (running, waits the lock), gq1 A2 + A3.
+  R-478 run_r478.ps1 runs beside it (shared). Quiet CPU benches: coord_\quiet_bench_1209.txt (R-1554 B-1 first) for
+  the first quiet window. In: R-1547 FIX2 (re-check pair running), R-1548 Sonnet CLOSED (Opus running), R-1554 prep
+  READY. [ ] coord: run quiet_bench_1209.txt in a quiet window before c10.
+- [x] 07:30 hab merges pushed (5391278be: R-752 closed, w1_thc, w9fix off); local hab fast-forwarded. clsk_1209:
+  11 stale rows closed (R-681 / 682 / 103 / 704 / 691 / 065 / 030 / 841 / 849 / 769 / 757), R-664 / 406 / 032 moved to
+  12.12, notes on R-1022 / 680 / 830 / 012 / 157 / 068. R-1596 FIX1 (re-check pair running); d_c1549 / d_c1550 /
+  d_r1599 synced (dsync).
+- [x] 07:50 tool10 READY (b11 131f0fb7 / a64_ab bbeab46b; default ~288 min, ~106 GB) -> trim11_1209 running (extreme
+  trim + pools default on + GPU game steps; rest into b12_gpu_1209.ps1). R-1543 closed. Review group 2 done (Opus +
+  Sonnet: 1 MUST, items in coord_\c8_items_1209.md). R-1547 Sonnet re-check CLOSED (Opus running). R-930 code pushed
+  (g930_1209 8e6a267c2), rt_d3d12.hpp hunks wait nrdfix. [ ] coord: R-930 hunks + 9 traces after nrdfix merges.
+
+- 12-09 07:30 (real clock) coord: R-1600 FIX2 7142da00 Sonnet re-check CLOSED (7 SHOULD -> c17 briefs, coord_\brief_carries_1209.md), Opus pending; R-1596 Sonnet CLOSED, Opus pending; R-1548 Opus re-check GO WITH 1 MUST -> fix 4 running, then Fable re-check (ATN 07:25 rule); GPUD FIX3 b0d5ef67 -> Opus + Sonnet re-checks running, 0a b11 start sent to trim11; utl2: R-1592 / R-1593 done 12-01, re-scoped to F1 / F2 (E -0.075..-0.10 ms/f), Fable critic + Sonnet check running; g1537 grc5 READY, job started; gu2: R-824 + R-796 pushed on w9u2_1208, r825_u2 started, m6_u2 on the GPU chain, K / TS / Q-U2 = ATN question; R-478 job stopped on the 55 GB memory guard at reflect_nrd -> run_r478b on the chain.
+
+- 12-09 07:45 (real clock) coord: R-1596 design CLOSED by both re-checks (c8b items in brief_carries); pools v1 / v2 / v3 fixed (ba59f07a / 1258d3b2 / 8f7a8af0, keys SoldierPool / VegetationPool / SceneryPool) -> Opus + Sonnet re-checks; R-1547 Opus re-check 2 MUST -> fix 3 then Fable; GPUD Sonnet re-check 2 MUST (0a log line, T-UPS loosened: not signed off), Opus pending; utl2 Sonnet M1 rejected (W3 kinds are Attila); R-1558 design READY -> Sonnet check; g117 job running; P14 gates + probe bundle + NS-P14 on the GPU chain; R-958 closed; R-953 D3D11 RR = ATN question.
+
+- 12-09 07:58 (real clock) coord: R-1548 FIX4 82eedc83 -> Fable re-check fk1548r4; d_c1549 dsync2 3c18c595 (label-order I-5 (e) + shared known-wrong start); d_c1547 :806 sentence sent to f1547 fix 3; pools Sonnet re-check CLOSED x3 (Opus pending); stg b11 stage script READY (trial merge clean, gates PASS; RigidPool -> SceneryPool sent to trim11); R-1574 DONE; R-1559 RTXPT = ATN question; R-1572 / R-1575 jobs queued by gref.
+
+- 12-09 08:10 (real clock) coord: c6 sqrt DONE (sqrt_1209 6357158fc pushed, gate 0 / 0, 22 / 22 mutants, T-3 PASS; S-SQ timing on the quiet list) -> Opus + Sonnet code reviews; c7 sound (Fable Medium) running on sqrt_1209; R-1601 add-on rows DONE (addon_cpu_1209 50ea74ee3; F7 on the GPU chain); R-1600 Opus 2 MUST -> fix 3 then Fable; R-1547 FIX3 1a499514 -> Fable re-check; utils Fable critic 3 MUST -> fix 1 + S0 script; R-1558 Sonnet 3 MUST -> fix 1.
+
+- 12-09 08:15 (real clock) coord: b11 trimmed (trim11): default 308.7 min / 109.3 GB with pools + 0a on (like for like the trim saves 41 min / 23 GB); cs1 pair / Discord d / CTB2 / LR2 rec off behind switches; b12_gpu_1209.ps1 written (86 min, all blocked); [ ] ATN Q3: R-1548 / R-1549 parts without the cs1 pair (coord pick: pair on, +18 min); [ ] gpud_census.py + pool_lock_rows.py owed before b11.
+
+- 12-09 08:25 (real clock) coord: c6 Sonnet code review GO 0 MUST (B-2 list ratified: rule written before data; S2 / S5 sent to c7; other SHOULDs = c6 follow-up after c7); R-851 S3-d pushed (vmf3s_1207 a8e05a46c, WARP bars PASS), Attila half waits w1_cut, GPU smoke on the chain.
+
+- 12-09 08:30 (real clock) coord: pools Opus re-check: 1 shared MUST (test fake returns to r14) + v2 deciding bar loosened vs ATN's Q-B3 (kept T-1595 live; [ ] ATN Q: judge v2 on SUM = T-1595 + lock rows? pick SUM) -> fix round fpool, then Fable; lane-A rows = 4 commits; pool_lock_rows.py = one contract, tool step before b11.
+
+- 12-09 08:35 (real clock) coord: GPUD Opus re-check = same 2 MUST as Sonnet -> fix round 4 (FIX2's T-UPS bar stays live); [ ] ATN QC (T-UPS bar form, pick (b) 4 off + 4 on, every on > every off) + QD (drop DLAA / SR+FG modes, pick yes); then Fable.
+
+- 12-09 08:40 (real clock) coord: R-1600 FIX3 3fd9d74a (both MUSTs + all SHOULDs, c17a split 70 + 160, clean-room folder c17a_brief) -> Fable re-check fk1600r3.
+
+- 12-09 08:45 (real clock) coord: utils F1 / F2 FIX1 f34a37ba -> Opus + Sonnet re-checks; S0 table job (~54 min CPU) started.
+
+- 12-09 08:50 (real clock) coord: R-891 4K step Q judged (scorer PASS 34 / 34, iq-atn PASS, SHaRC PASS but weak bar); [ ] ATN: iq-raw FAIL 0.576 (better than the 0.672-0.742 bar; pick: FAIL stands, one-sided bar later); steps B / R / P still in the running job (coord waiter).
+
+- 12-09 07:50 (TRUE clock: the 08:15-08:50 stamps above were 07:25-07:44) coord: R-1548 design FINAL (Fable RK4 CLOSED 0 MUST; c9a / c9b items in brief_carries; analyzer = new row R-1640; c9a waits lane P1 after c8 + c8b); c6 Opus review GO 0 MUST (S-1 / S-2 -> c6 follow-up after c7, c7 told); utils Sonnet re-check 3 MUST (Opus pending -> fix 2 -> Fable); R-1572 E6 runs all INVALID by the pre-written ALL PASSED rule (same 5 env misses as pdi4c_; DI / bits 0.9998-1.0002, DROP 0) -> [ ] ATN question.
+
+- 12-09 08:00 (true clock) coord: R-1537 grass census ran (10 plays clean): pinned reader INVALID on V12 only (flag echo is in the play log, not the helper log; echo present in all 10); labelled copy reads LOOK RISK (G1 + G2 CHANGED) -> look to ATN at R-840. R-1558 FIX1 d905a0ea (+ new finding: M must count every candidate; today's Own ReSTIR = new row R-1641) -> Opus + Sonnet re-checks. Pools v1 / v2 / v3 FIX READY (22b730ae / 7dab0e81 / 57d0996e) -> Fable re-check fkpool + tool plr_1209 (pool_lock_rows.py + b11 keys).
+
+- 12-09 08:10 (true clock) coord: GPUD FIX4 ae638aef -> Fable re-check fkgpud4 + gpud_census.py tool gcen; R-1547 Fable re-check 1 MUST (MXCSR 0x0000 trap) -> fix 4 (+ lines-formula pick = d_c1547 :725-728); utils Opus re-check 4 MUST + Sonnet 3 -> fix 2 (+ s0_tables.py); S0 job stopped before it ran (no data read). [ ] ATN QC / QD still open.
+
+- 12-09 08:20 (true clock) coord: R-825 / R-824 U2 check: every bar PASS but control C2 did not fail (D3D12 debug messages no longer reach the helper log since 12-07) -> new row R-1642, dbgmsg_1209 root-causing; D + C2 re-run after its fix. R-1575 coloured cube PASS (closed). R-1600 Fable re-check 1 MUST (sqrt pins vs the gap rule) -> fix 4; r1600_1208 dis_* / strings_1356_* deleted (clean room). R-1558 Sonnet re-check 1 MUST (Opus pending).
+
+- 12-09 08:25 (true clock) coord: R-1547 FIX4 823ded70 (Fable MUST + SHOULDs + NITs + formula pick, no bar looser) -> Opus + Sonnet re-checks running.
+
+- 12-09 08:30 (true clock) coord: pool_lock_rows.py READY (8 / 8 planted controls fail, dry runs reproduce the designs) + b11 / a64_ab pool lines; tbl2t_1209 teaches tbl2_names the trampoline ranges. Utils FIX2 cf7d0151 + s0_tables 41c286a7 -> Fable re-check fkutl2; S0 re-started (summary unread until it closes); coord ruling: no U0 start in b11 (ATN Q2: keyless rows ride J1).
+
+- 12-09 08:35 (true clock) coord: R-1600 FIX4 20a143e1 (opt-in table reading keeps the sqrt pins; bars only tightened) -> Opus + Sonnet re-checks running; c17p on Fable Medium (engine code rule).
+
+- 12-09 08:40 (true clock) coord: R-1642 root cause = R-721 (the bad-list switch stopped making an invalid call); fix dbgmsg_1209 8147116aa (refused 0-byte resource -> #597, WARP-proven); 4K proof running; then cherry-pick to w9u2_1208 + R-825 D / C2 re-run. Worktree D:\RenoDX_wt\dbgmsg_1209 has junctions (delete links first).
+
+- 12-09 08:50 (true clock) coord: R-1547 Sonnet re-check CLOSED (Opus pending; SHOULDs in brief_carries). R-1558 Opus re-check FIX FIRST 6 MUST (output biased with multi-candidate reservoirs) + Sonnet 1 MUST -> fix 2 (Opus xHigh), then Fable. R-1641 closed: today's Own ReSTIR is a plain mean over met candidates (no bias of that kind).
+
+- 12-09 08:19 (TRUE clock; the 08:20-08:50 HANDOFF / plan stamps above were 08:00-08:17) coord: R-1600 Sonnet re-check CLOSED (Opus pending); gpud_census.py READY (18 / 18) but Q1: Attila 64's context hooks never install, so 0a's camera hash / VB binds are empty -> sent to fkgpud4; R-1642 repro script broke (plumbing) -> dbgmsg fixing + re-running.
+
+- 12-09 08:25 (true clock) coord: tbl2_names trampoline rows DONE (3 proofs PASS, after_b11.md). Pools Fable re-check GO WITH 3 MUST (text: objdump by address, real frame forms + PDB R check, shared-start rule) -> fix 5 running; plr resumed for the matching tool changes.
+
+- 12-09 08:24 (true clock) coord: R-1547 design FINAL 823ded70 (Opus + Sonnet re-checks CLOSED; c12 brief items in brief_carries).
+
+- 12-09 08:30 coord: R-1642 CLOSED (4K proof PASS, fix 8147116aa; cherry-pick + R-825 D / C2 re-run running). R-1590 GPUD Fable GO WITH 2 MUST (hooks never install on Attila 64; paused battle logs no steps) -> fix 5 + gcen tool fix, coord form (B). R-1592 utils Fable GO WITH 4 MUST (text) -> fix 3; S0 not re-run, summary unread. plr2 done cc397ad5.
+
+- 12-09 08:32 coord: pools fix 5 READY (v1 d5e81143, v2 013559bc, v3 8999d0c1; aligned with pool_lock_rows.py cc397ad5) -> Opus xHigh + Sonnet High re-checks running.
+
+- 12-09 08:36 coord: R-1592 utils fix 3 READY de5e133c (s0_tables_f3.py 6c95cc99 waits for the swap after S0) -> Opus xHigh + Sonnet High diff re-checks running.
+
+- 12-09 08:38 coord: w9u2_1208 -> 654e35e32 (R-1642 fix). R-825 C2 + dbg_h PASS; dbg_f invalid (46 s RT warm-up, unified pipelines never ready) -> dbg_f re-run with the V bar. GPUD FIX5 READY 7bb4ccb3 -> Opus + Sonnet re-checks. Utils fix 3: Sonnet CLOSED, Opus pending.
+
+- 12-09 08:40 coord: R-1600 design FINAL 20a143e1 (Opus + Sonnet re-checks CLOSED; c17a2 / c17p items + selftest timing in brief_carries).
+
+- 12-09 08:43 coord: R-825 CLOSED (all bars PASS; R-1644 harness warm-up row). c7 sound guard DONE a51561eaa -> reviews rvc7o / rvc7s, c8 + SoundGuard add-on commit running. nrdfix DONE: sun SIGMA PASS, AO (R-1643) + grass FAIL; fixes 3 + 4 identical + faster -> default round, then hab merge. gcen tool 2a3c6dcf -> Sonnet review. Pools: Sonnet GO WITH 1 MUST (no-PDB route), Opus pending.
+
+- 12-09 08:46 coord: R-1592 / R-1593 design FINAL 98296b99 (both diff re-checks CLOSED + coord text fix: item 8 = pass rule). GPUD FIX5: Sonnet CLOSED 0 MUST, Opus pending. Running: rvc7o / rvc7s, c8, sgaddon, rvgcen, nrdfix round 2, rkpool5o, rkgpud5o, f1558.
+
+- 12-09 08:54 coord: pools fix 5: Opus CLOSED 0 MUST, Sonnet 1 MUST (no-PDB route not real) -> fix 6 (PDB route, frame-form check) + plr tool round, then Fable xHigh re-check. GPUD fix 5: Sonnet CLOSED, Opus 1 MUST (self-test only on hook=on) -> fix 6 + gcen tool round, then Fable xHigh re-check.
+
+- 12-09 08:56 coord: R-1558 FIX2 READY 101f9ec2 (Lum-free target, resampling-weighted output) -> Fable xHigh re-check; coord picks Q7 accept + follow-up R-1645, Q8 keep 0 lmem. c7 Sonnet review GO 0 MUST (SHOULDs -> c8 with Opus's).
+
+- 12-09 09:02 coord: SoundGuard CPU-page row f531029c0 (moving to a .Values key per the 12-09 ruling; c8 adds the plugin key). Pools FIX6 READY (80e00610 / 80b6472d / e9ab0fb5) + pool tool 240c21dc; CL-1 (plugin PDB build) in c8 = b11 blocker for pool arms; Fable re-check after renumbering. Census tool review GO 0 MUST -> gcen_1209c.
+
+- 12-09 09:04 coord: c7 reviews GO (Opus 1 MUST = single-use test lambda) -> fixes ride c8. Pools tool 78b4ad8d (A/A on all three keys) -> Fable re-check fkpool2 running; GPUD Fable re-check fkgpud6 running.
+
+- 12-09 09:10 coord: SoundGuard CPU-page row on [Attila64Plugin.Values] (addon_cpu_1209 8f7f30de9; install section never written). Census tool ea50d8d7 matches GPUD FIX6 (71 / 71) -> Sonnet review running.
+
+- 12-09 09:29 coord: GPUD FIX6 Fable re-check CLOSED (0 MUST) -> final text pass + census tool polish running. R-1558 FIX2 Fable re-check: 3 MUST (output ratio biased when the lobe is partly connectable) -> fix 3 takes the linear output into W1 (R-1645 closes into it), then Opus + Sonnet re-check.
+
+- 12-09 09:31 coord: GPUD design FINAL (FIX7 be2186a2). Pools FIX6 Fable re-check: 1 MUST x3 (the PDB build's .text test cannot pass: lld moves the IAT) -> /nodbgdirmerge on both builds + /PDBALTPATH; c8 told for CL-1; pools fix 7 + pool tool round running, then Opus + Sonnet re-check.
+
+- 12-09 09:36 coord: GPUD census tool 6b86db46 matches the final design (89 / 89; FIX7b 7eb10240) -> Sonnet review. Pools fix 7 final (cb15e504 / ca9b7ea6 / 2ba11c34, tool 636f0e50 42 / 42) -> Opus xHigh + Sonnet High re-check running.
+
+- 12-09 09:47 coord: nrdfix identity dumps IDENTICAL (both scenes) -> nrdfix_1209_rb e3f1730b1 merged into helper_ab_1201 (fast-forward, pushed); U2 post-nrdfix rebase running (--no-smoke). Pools fix 7 Sonnet re-check CLOSED 0 MUST; Opus running. g117: 5 arms missing (ngfx attach timeout + judge rows) -> fix + re-run script; R-117 V slower (+8.5 % / +9.7 % PT) goes to ATN.
+
+- 12-09 09:50 coord: census tool review GO (0 MUST) -> last controls round + install at tools\tw. U2 rebase onto the nrdfix hab stopped at the sun move (expected; all 6 hab hunks have a home) -> move-redo agent mv799 + builds + W0; smoke goes to the GPU chain.
+
+- 12-09 09:53 coord: g117 attach failures = ngfx's 30 s timeout on new builds' first launch -> ns_trace_run.py retries once (6 / 6 test); g117_rerun.ps1 (~6 GPU min) queued. GPU chain: m6_u2 skipped (slot / RAM; runs after the U2 rebase), chain_gop stopped on e6_base_a 10 failed tests -> gop_1209b root cause.
+
+- 12-09 09:56 coord: pools designs CLOSED by both re-checks (0 MUST) -> final text + tool pass, no further re-check; c8 has the CL-1 notes (fallback link line, PDB not reproducible). R-1558 FIX3 READY (linear output, R-1645 in) -> Opus + Sonnet re-check. gop runner fixed (panned rows), chain_gop re-queued.
+
+- 12-09 09:58 coord: GPUD census tool installed (tools\tw\gpud_census.py e5b5b64a, 96 / 96). U2 replayed onto the nrdfix hab: gu2_rb_1209 dfaa5e757 (sun move redone, W0 PASS) -> smoke queued in the GPU chain, then push + M6-U2.
+
+- 12-09 10:00 coord: pools done on paper: designs FINAL (v1 b0ca1dae / v2 8ae54824 / v3 7b25a001, after_b11.md cca9f3a4), tool FINAL pool_lock_rows.py 4965ad08 (20 / 20 + 51 / 51) + tbl2_jobs.py TBL2_PLUGIN_PDB. Next: c8's CL-1, then b11's pool build.
+
+- 12-09 10:10 coord: c8 DONE 2e8b4c00b (p1c8_1209, pushed): value keys ParallelNodeClears / ListWarm / SoundGuard, CL-1 PDB build landed (.text byte-equal test passes), PerfFix sound rows, review group 2; gate green 22,075 checks, all mutants killed. Coord gate re-run on the final build.ps1 + Opus / Sonnet code reviews running. R-039 item 2 (costs 4 sqrt sites) waits on the Opus review's advice. R-1558 fix 3: Sonnet 2 MUST, Opus pending. R-891 4K job ended (3 FAIL 9 OPEN 7 PASS) -> g891 reading rows.
+
+- 12-09 10:12 coord: R-891 4K read: no helper defect. e5_so r64 / r128 FAIL = test setup -> R-1646; 6 OPEN = outliers only -> R-1647 locate test; 3 OPEN = R-096 K1 darkening by design (ATN's eye); iq-raw stays ATN's; R-1648 optional SHaRC bias check. g891 writes the R-1646 / R-1647 job scripts for the GPU chain.
+
+- 12-09 10:14 coord: R-1558 FIX3 re-checks: Opus 5 MUST + Sonnet 2 MUST (linear output confirmed unbiased; open: rule 0 run proof, a's noise unjudged, 7f float tolerances, NO_CRITERIA control, Samples 2 / 4 unrun) -> fix 4 with coord rulings A-G, then a Fable xHigh re-check.
+
+- 12-09 10:37 coord: c8 reviews: Opus GO 0 MUST, Sonnet 1 MUST (failure-path cleanup in build.ps1); gate re-run green on the final commit. c8b (Fable) started: c8 review fixes + R-039 items 1 / 2 (per-row widening, 3 sqrt sites drop) + R-1596. O-HANG job ready for ATN's 11:00 window (dry run + smoke OK). ATN's 24 questions sent at 10:30 with picks.
+
+- 12-09 10:52 coord: O-HANG PASS 10:48 (control hung as it must; soak no reset; cpu wait 20.3 -> 5.6 ms) -> R-948 flip (wflip_1209). ATN's 24 answers recorded (t_w1110): Steam OK for b11 / GPU batch, trim extremely; last-ride recordings with every winning new row ON incl. the PerfFix changes for Caesar; R-1017 / R-1559 / R-1008 closed, R-861 ticked, R-953 parked; Battle Hand-over greyed (bho_1209). Swarm: los1555, pool1, r1551t, c1548p (Fable Medium); d1546 (Opus xHigh); r1556, utlc, wflip, nvapi620 (Opus High); g852 (Opus Medium); fk1558r3 (Fable xHigh) + c8b running. Benches wait for one quiet bench block. [ ] ATN: R-1643 accept 0.74 ms (pick yes); R-876 1b vs today's grass look.
+
+- 12-09 11:16 coord: hand-backs: g852 (v3 warm-ups, re-run queued), bho b7ab6f2c4 (Hand-over greyed), wflip c9d989e3e + nvapi c92519774 (smokes queued), nsatt (Nsight commit guard: wait + retry; P14 re-run queued), fk1558r3 3 MUST -> fix 5. ATN 11:15: Fable rule stays; grass 1b ON + V row (nrdlook); NRD fix 5 / 6 go (nrdperf); every CPU item into b11 -> c12a / c13 / c11a started on parallel branches, merge train after c8b; in-game list R-840 + 3 items. [ ] ATN: R-1559 (a) private RTXPT copy edits?
+
+- 12-09 11:57 coord: (stamps 11:15..11:44 in earlier entries ran ahead of the clock and were corrected in the plan by fix_stamps_1132.py.) Hand-backs: nrdlook d5e0ba995 (grass fix row On, V + J rows Off; chain queued; [ ] Nsight A/B script nrdlook_1209b before merge); los_1209 d27cf441a gate GREEN -> reviews rv1555o / rv1555s; f1546 FIX1 b89bb6ac -> re-checks rk1546o1 / rk1546s1; gref RTXPT cloned + configured, exe building, gq_rtxpt_1209 queued; U2 smoke PASS -> w9u2_1209rb pushed, m6_u2rb.ps1 ready for the quiet window. Disk: N1 control hit the C: disk stop (46.7 GB), N2 refused -> [ ] re-queue both after ATN confirms dsk_1209's delete list. Third Bitdefender quarantine = utlc before its safe-folder stop. [ ] ATN: delete list yes / no.
+
+- 12-09 12:15 coord: ATN's yes: deleted 36 'safe' items (52.9 GB listed; r162h_1208 runs kept for its refs, a8s2_1207 worktree kept: untracked files) + the r162f / r162rc2 / r162h rest (25.3 GB; refs, traces and small text evidence kept); ATN also removed a game -> C: 170 GB free. C: had hit 44.7 GB at 12:02 and stopped 7 chain jobs -> re-queued (N1, N2, g852, wflip, nvapi620, nrdperf, nrdlook chain + gate). RTXPT run judged DROP but INVALID (ours failed its own furnace) -> gref_1209c. R-1546 fix round 2 (coord slot ruling), R-1558 waits rk1558s5, R-1555 Opus review running. [ ] 'check' items (82, 240 GB) stay until rows close.
+
+- 12-09 12:40 coord: c8b DONE p1c8_1209 430684e02 (R-1596 refusal by group + c8 fixes; gate PASS, 10 mutants) -> reviews rvc8bo / rvc8bs; utlc DONE utl_1209 5dd9bc8f1 (R-1592 / R-1593 all tests PASS) -> rvutls APPROVE 0 MUST / 5 SHOULD, rvutlo running; R-1546 FIX2 37353446 -> Fable re-check fk1546r2; R-1558 fix 6 + R-1555 fix round running; R-891 CLOSED (N1 PASS, N2 located); RTXPT run 2 queued. New common-brief rule: the shared generator's selftest runs inside a build slot; the merge train regenerates sites.h once. [ ] merge train (los, pool, r1551, c12a, c13, c11a onto 430684e02) after the lanes + reviews land.
+
+- 12-09 13:12 coord: reviews in: c11a cf735b901 READY AFTER 2 MUST (Linux-derived names in 2 comments, M-PBk / M-PBq run) -> fix round 1; c13 8599c022a GO 0 MUST (Opus) / b11-tooling MUST (Sonnet, mine) -> fix round 1, S-FM decides lock vs lock-free before merge; LOS c4b334b77 MERGE-READY -> final small fix round; pool1 874efc500 Sonnet 0 MUST / 7 SHOULD, Opus running; c12a reviews running. nrdlook: dumps 33 / 33 PASS but smoke refused (harness folder deleted in the approved cleanup) and gate vacuous (PT / reflections 0.000 ms both sides; frame +0.384 ms) -> sent back. RTXPT run 2 on the chain. ATN 12-09: GPU jobs + design run plans trimmed EXTREMELY (SSD writes = hard budget, both 990 PRO ~100 TB written); utils Debug bars accepted and fixed in the same round. [ ] quiet bench block once builds idle + chain empty; [ ] CPU-page rows GameCodeAvx2 / LineOfSightLanes / FatigueMemo / SoldierPool (merge-train owner); [ ] b11 a64_ab key rows with whole strings + FatigueMemo judge rule (coord).
+
+- 12-09 13:53 coord: c8b fix 3ab3a01c7 -> rk8bo NOT READY (build.ps1 PDB prune would delete the kept 11-30 PDB 7ba94663) -> fix round 2 drops the prune (deleting saves no SSD wear); c13 fix 1b4734e1b MERGE-READY (both) -> small round 2; c11a fix 40cb7d2cd MERGE-READY (both) -> generator per-form pad round, merge after the --src selftest passes; c12a both reviews APPROVE -> fix round 1; pool1 both reviews PASS -> fix round 1 (test alignment log2 2); LOS final small round running; nrdlook: path tracing +0.053 ms/frame (+5.8%) slower with V / J code always compiled in -> compile-time variant fix (default = H3's shaders); M6-U2 trimmed to 6 rows (~1.5 GPU min, 0.14 GB) queued; R-1558 FIX7 trim -> re-check 6 MUST -> FIX8 (strict options; P2 stops after P1 for ATN). [ ] ATN after 15:30: R-1558 P2 cost after P1 numbers; RTXPT verdict; nrdlook result.
+
+- 12-09 14:35 coord: utl_1209 MERGED -> atn-mods 2c7ffd967 (view-filter F2 + texture LOD bias F1, Debug passes); c8b fix round 2 78a097c38 (prune dropped, G-15c, M-11 / M-12 killed; G-9b relaxed after an unproven address-reuse failure) -> M-8 / M-10 re-run + delta re-checks rkd8lo / rkd8ls, then it is the merge-train base; LOS round 3 2244c64d6 (gate4 in slot 4) in the same delta re-checks; pool1 fix 297d8eada -> re-reviews rkpoolo / rkpools; c12a fix c970bfaa4 (DLL unchanged, 11 / 11 mutants) -> re-reviews rk12o / rk12s; c11a NIT commit gate running in slot 1 (auto-commits on green); R-1558 FIX9 3b57274d (exact half-step 6a floor, FLIP pinned, screen + P1 ~19.5-27 min / <= 1.25 GB) -> delta re-check rk1558o9; nrdlook rows off / on bit-identical, quiet speed gate left. Quiet window (builds idle, committed < 45 GB): m6_u2rb_trim.ps1, nrdlook_gate2_quiet.ps1, then the CPU bench block. [ ] ATN after 15:30: RTXPT verdict (DROP as replacement?); OK the exact half-step 6a floor; R-1558 P2 go after P1.
+
+- 12-09 15:28 coord: MERGE TRAIN train_1209 (Opus High, D:\RenoDX_wt\train_1209, brief coord_\brief_train_1209.md): phase 1 4445b641a = c8b 78a097c38 + LOS 2244c64d6 + c13 4859c3d1a + carries (tests one at a time: shared ReShade.ini); phase 2 running (pool a6b932c74, c12a b3bd77baf, r1551 d9d727019, c11a 1eacff781 last); phase 3 = add-on CPU-page rows (GameCodeAvx2, LineOfSightLanes, FatigueMemo, SoldierPool) + one full gate + add-on build, then merge review, then atn-mods. All lanes passed Opus + Sonnet re-reviews (0 MUST); r1551 delta re-checks running. R-1558 design FINAL 90ec73d0 (code waits for ATN's 6a OK). Quiet GPU jobs (m6 trim, nrdlook gate2) refused at 15:22: available RAM 16 GB < 18 with 0 slots taken; cause mtkbtsvc (MediaTek Bluetooth service) holding 360,043 handles -> 7.2 GB kernel pool. [ ] ATN: restart mtkbtsvc or reboot (then re-queue the quiet jobs + the CPU bench block); RTXPT verdict; OK the 6a floor; R-1558 P2 after P1.
+
+- 12-09 16:20 coord: MERGE TRAIN phase 2 LANDED train_1209 b136934e7 (pool, c12a, r1551 + round 2, c11a, test fixes, stlf + c11a tsvs folded, sites.h regenerated; pre-fold tests all 0 failures); final run on the tip + stlf-fold selftest running, then phase 3 (CPU-page rows + full gate + add-on build) -> merge review -> atn-mods. c12b_1209 STARTED (Fable Medium) on b136934e7 (B + C, I not built). SDK census DONE (gref_1209\sdk_census_1209.md): we differ from RTXPT in defaults (ReSTIR GI off under DLSS-RR, SHaRC as cache), not in calls -> R-810 / R-811 / new R-1649 (SHaRC size digest) / R-1650 (footprint A/B). R-1536 Opus review APPROVE 0 MUST -> fix round r1536f1 running; S1 -> R-1558 C1 / C2 brief. tw_rt_di case 0 = stale test expectation since 6fe10c148 (2 trace sites, one ray) -> test-only fix rtdi0_1209 running. [ ] ATN: admin restart of MTKBTSVC (schtasks rule) -> then re-queue quiet jobs + CPU bench block; close R-1559 (RTXPT).
+
+- 12-09 16:24 coord: tw_rt_di case 0 fix MERGED into helper_ab_1201 1c226ce7e (GPU 4K ALL PASSED). sobol_1209 c82185680 done (CPU selftest PASS, byte gate 118 / 122); its GPU proof exited 6 (R-930's helper lifetime test held the box) -> re-queue after r930a hands back. R-1649 needs a SHaRC keys census readout in rt_d3d12.hpp (M) -> after R-930 lane A. R-942 + R-1565 reviews (Opus xHigh + Sonnet High) running.
+
+- 12-09 16:31 coord: R-930 lane A follow-up done g930_1209 2016be092 (history widening, suites PASS); its quiet GPU job (~16 min alone) waits for the quiet window. R-907 DESIGN READY d_r907_1209.md (switch-on 12 -> 0 in the model) -> Fable FIRST critic running. SHaRC lane sharc_1209 (R-1564 scene reset + R-1649 census readout) running. R-942 Sonnet review: 1 MUST on the off-by-default path (NaN / -inf guard); R-1565 APPROVE; Opus review running, then one fix round. Sobol GPU proof re-queued. [ ] ATN: close R-1559 RTXPT (coord pick: yes, private cross-check only); [ ] ATN: open the ~1 s ambient fade-in row (coord pick: yes, after R-907); [ ] ATN: admin MTKBTSVC restart.
+
+- 12-09 17:11 coord: ATN 'your picks please': R-1559 RTXPT CLOSED (private cross-check only), NEW R-1651 ambient fade-in row (after R-907). Sobol (R-1017) ALL GPU BARS PASS incl. REFLECT (7.2x less noise); delta re-checks running; merges with gref_1209. R-1536 stale + still re-proof PASS; only its quiet speed gate left. R-1564 SHaRC reset re-proof PASS (cache empty right after the reset); reviews APPROVE 0 MUST -> fix round. R-1649 KEEP 2^21 (3 % full, 0 overflow). R-942 + R-1565 fixed, READY (merge post-b11). R-907 design FIX round (held variant) running. Train: selftest_c still running, then phase 3. c12b on a generator copy. [ ] ATN: admin MTKBTSVC restart (blocks the quiet CPU bench block + R-930 / R-1536 quiet gates).
+
+- 12-09 17:31 coord: ATN restarted MTKBTSVC (rule schtasks /run /tn RestartMTKBT is now mine). QUIET BLOCK queued on the GPU chain: 13 jobs via coord_\quiet_job.ps1 (waits for quiet, holds bench_hold.lock; take_slot.sh starts no build while it is < 45 min old); ~43 min once train phase 3 + c12b stop building. Train selftest_c PASS -> phase 3 running. R-1564 SHaRC proof v2 PASS (real trigger); Sobol READY. ATN 17:35: in-game batches wait for every agent to finish (benches only need quiet). Remaining CPU lane map (cpul_1209) running.
+
+- 12-09 17:50 coord: train phase 3 DONE (train_1209 77b4df9e4: 4 CPU-page rows, gate 0/0, add-on x86 + amd64, mutants 7/7) -> merge review Opus xHigh + Sonnet High running, then merge into atn-mods (no shared files). R-1564 PASS v2 (debug layer split into its own error-only play) -> sharc_1209 MERGED into helper_ab_1201 = 8ef16fe94. R-907 Opus re-check FIX FIRST (1 MUST: lagged resolve class) -> pick B (that class keeps today's request, same picture) -> FIX2 running. c16a + lane T started (last CPU lanes before b11; R-1640 band <= 0.02 set before data). Quiet block still waiting: an orphaned `find /` held 7 M handles (paged pool 7.4 GB) -> killed; MTKBTSVC restarted (12.5k handles).
+
+- 12-09 18:05 coord: ATN 18:03: FULL CPU set in ONE b11 batch (~08:15 12-10; c12c with an SSE4.1 gate). Started v3 (pool v3), cells2 (B-3 + S-H cells), brf2 (full-set briefs + schedule). Train reviews both FIX FIRST (same MUST: nullptr greyed tooltip crash on AVX2-less CPUs) -> one fix round + atn-mods merge-in + builds running. c9a DONE (7ffbba04b, gate pass, picks wait for B-2; qj08 re-pointed to the branch exe) -> reviews running. c16a READY -> qj15 queued. R-1546 section 13 (+0 page bytes slot) -> re-checks running. Quiet block still waits (slots + RAM).
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
