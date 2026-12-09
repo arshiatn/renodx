@@ -1749,6 +1749,8 @@
 
 - 12-09 07:50 (TRUE clock: the 08:15-08:50 stamps above were 07:25-07:44) coord: R-1548 design FINAL (Fable RK4 CLOSED 0 MUST; c9a / c9b items in brief_carries; analyzer = new row R-1640; c9a waits lane P1 after c8 + c8b); c6 Opus review GO 0 MUST (S-1 / S-2 -> c6 follow-up after c7, c7 told); utils Sonnet re-check 3 MUST (Opus pending -> fix 2 -> Fable); R-1572 E6 runs all INVALID by the pre-written ALL PASSED rule (same 5 env misses as pdi4c_; DI / bits 0.9998-1.0002, DROP 0) -> [ ] ATN question.
 
+- 12-09 08:00 (true clock) coord: R-1537 grass census ran (10 plays clean): pinned reader INVALID on V12 only (flag echo is in the play log, not the helper log; echo present in all 10); labelled copy reads LOOK RISK (G1 + G2 CHANGED) -> look to ATN at R-840. R-1558 FIX1 d905a0ea (+ new finding: M must count every candidate; today's Own ReSTIR = new row R-1641) -> Opus + Sonnet re-checks. Pools v1 / v2 / v3 FIX READY (22b730ae / 7dab0e81 / 57d0996e) -> Fable re-check fkpool + tool plr_1209 (pool_lock_rows.py + b11 keys).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
