@@ -1891,6 +1891,8 @@
 
 - 12-09 23:25 coord: ATN 23:15: 'Continue again with 2 subagents max' (pause lifted, memory updated). Running: rv907o_1209 (Opus xHigh, R-907 part A + c9akey delta) and rv907s_1209 (Sonnet High blind), briefs in coord_. Next free slot: c10 (Fable, after 00:00), then the saved R-1542 list.
 
+- 12-09 23:37 coord: rv907s (Sonnet) APPROVES R-907 part A: 0 MUST, 2 SHOULD (run.ps1 KILLED on a build fail + Kills names unchecked; R11G11B10 readout steps vs the 10.6 bars). ATN 23:30: 2 extra Fable reviews (rvnrdf nrdlook merge, rvu2f U2 re-merge) used the last weekly Fable 1 % and stopped at the limit with nothing written; resume both by SendMessage after 00:00. rv907o (Opus) still running.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
