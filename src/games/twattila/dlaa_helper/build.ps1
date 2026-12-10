@@ -259,9 +259,9 @@ foreach ($shader in @(@('rt_cache_fill', 'RT_CACHE_FILL'), @('rt_cache_resolve',
 Dxc -nologo -T cs_6_9 -E main -O3 @regir -D OPACITY_MICROMAPS -Fh "$out\rt_cache_fill_omm.h" -Vn RT_CACHE_FILL_OMM "$PSScriptRoot\rt_cache_fill.cs_6_5.hlsl"
 # So does the first-hit probe (RENODX_TW_PROBE, tests).
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_probe_omm.h" -Vn RT_PROBE_OMM "$PSScriptRoot\rt_probe.cs_6_5.hlsl"
-# NVIDIA's NVAPI (MIT, github.com/NVIDIA/nvapi) for RTX Mega Geometry when it sits in build\downloads\nvapi (else the
-# helper builds without it).
-$nvapi = Join-Path $root "build\downloads\nvapi\extracted\nvapi-main"
+# NVIDIA's NVAPI R620 (MIT, github.com/NVIDIA/nvapi main commit 51e5aae4, "R620-Developer SDK") for RTX Mega Geometry
+# when it sits in build\downloads\nvapi (else the helper builds without it).
+$nvapi = Join-Path $root "build\downloads\nvapi\r620_51e5aae4\extracted\nvapi-51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e"
 $nvapi_include = @()
 $nvapi_library = @()
 if (Test-Path "$nvapi\nvapi.h") {
