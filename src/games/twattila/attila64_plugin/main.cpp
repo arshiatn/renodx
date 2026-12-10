@@ -14,13 +14,13 @@
 // behind x87 windows, and writes the game's square root calls as sqrtss in place (game_code.hpp: the same results,
 // faster), and guards the game's sound mix against a null buffer (sound_guard.hpp), and gives each thread its own
 // blocks of the game's soldier pool (soldier_pool.hpp), of its scenery pool (rigid_pool.hpp) and of its vegetation pool
-// (vegetation_pool.hpp; all on block_pool.hpp's kernel). The loader loads it from its
-// plugins folder,
-// after its own patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by
-// build.ps1.
+// (vegetation_pool.hpp; all on block_pool.hpp's kernel), and sorts the game's scenery draw lists with a sort of its own
+// (list_sort.hpp). The loader loads it from its plugins folder, after its own patches and before any game code runs;
+// the add-on finds its block once ReShade loads it. Built by build.ps1.
 
 #include <windows.h>
 
+#include <bcrypt.h>
 #include <xmmintrin.h>
 
 #include <algorithm>
@@ -48,6 +48,7 @@
 #include "fatigue_memo.hpp"
 #include "game_code.hpp"
 #include "hooks.hpp"
+#include "list_sort.hpp"
 #include "loader_api.h"
 #include "los_lanes.hpp"
 #include "node_clears.hpp"
@@ -108,6 +109,12 @@ static_assert([] {
 // pointer slots go there too.
 static_assert(game_code::LAYOUT.bytes <= PAGE_BYTES && game_code::SHADOW_GUARDS.size() <= PAGE_BYTES,
               "the game code row's stubs and the sprite shadows row's guards are each no bigger than a page");
+// The game code row's list sort step writes every slot call site; one of another row would be checked and never
+// written.
+static_assert(std::ranges::all_of(SITES, [](const Site& site) {
+                return site.kind != SITE_SLOT_CALL || site.row == ROW_GAME_CODE;
+              }),
+              "a slot call site belongs to the game code row");
 // The install loop skips every accepted hand-made stub's site: only these two rows' steps write theirs. Another row's
 // would never be written, yet its row would turn on.
 static_assert(std::ranges::all_of(SITES, [](const Site& site) {
@@ -407,12 +414,16 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       site_checks[index] = CheckSite(SITES[index], FOREIGN);
       // A hand-made stub or a call site stands on all of its group's held game code: the sprite rows' stub computes
       // what the half's function computes, so the two are one group (sites.h). A call site's window is held the same
-      // way, and is a group of its own.
+      // way, and is a group of its own. A slot call site's held code is the two game functions its window called.
       if (site_checks[index].refusal == REFUSAL_NONE && StandsOnHeldCode(SITES[index])
           && !std::ranges::all_of(HELD_RANGES, [index](const HeldRange& range) {
                return SITES[range.label].group != SITES[index].group || HeldRangeUnchanged(range, false);
              })) {
         site_checks[index].refusal = REFUSAL_HELD;
+        for (const HeldRange& range : HELD_RANGES) {
+          if (range.label != index) continue;
+          LogChangedMaskRegions(*api, range);
+        }
       }
     }
     if (site_checks[index].refusal != REFUSAL_NONE) {
@@ -519,12 +530,12 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         default:                      break;
       }
     }
-    // A hand-made stub's site, a call site, a rewrite in place (the game code row's patches) and a sound guard site
-    // that will be written belong to their row's steps after this loop, which take their code memory after this
-    // loop's rows.
+    // A hand-made stub's site, a call site, a slot call site, a rewrite in place (the game code row's patches) and a
+    // sound guard site that will be written belong to their row's steps after this loop, which take their code memory
+    // after this loop's rows.
     if (check.refusal == REFUSAL_NONE
-        && (site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || (site.kind == SITE_PATCH && row == ROW_GAME_CODE)
-            || (row == ROW_SOUND_GUARD && sound_guard_written))) {
+        && (site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || site.kind == SITE_SLOT_CALL
+            || (site.kind == SITE_PATCH && row == ROW_GAME_CODE) || (row == ROW_SOUND_GUARD && sound_guard_written))) {
       continue;
     }
     if (check.refusal == REFUSAL_NONE && site.kind == SITE_HOOK) {
@@ -867,6 +878,114 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
       loader->log("renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label], site.address, words);
     }
+    // The scenery list sorts (list_sort.hpp): each window, the game's two calls of its own sort of one draw list,
+    // becomes `call qword [rip + 2]; jmp short +8` and, in its last 8 bytes, the address of that window's entry: no
+    // slot and no code near the game. A window is a group of its own with the two game functions it called as its
+    // held code, so one that is refused keeps the game's calls and the others go on. Written only with both value
+    // keys on; else the windows are checked and their groups stay in.
+    {
+      const bool list_sort_key = values_int(INI_OBJECT_LIST_SORT, OBJECT_LIST_SORT_DEFAULT) != 0;
+      list_sort::loader_log = loader->log;
+      size_t windows_written = 0;
+      for (const list_sort::Entry& entry : list_sort::ENTRIES) {
+        const Site& site = SITES[entry.label];
+        if (group_skipped(site)) continue;
+        if (!list_sort_key || !game_code_wanted) {
+          loader->log("renodx_attila64: site %s %#x: checked (value 0)", LABEL_WORDS[site.label], site.address);
+          continue;
+        }
+        std::array<uint8_t, SLOT_CALL_SITE_LENGTH> bytes = {0xff, 0x15, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x08};
+        const auto entry_address = reinterpret_cast<uintptr_t>(entry.function);
+        std::memcpy(bytes.data() + (bytes.size() - sizeof(entry_address)), &entry_address, sizeof(entry_address));
+        if (const Refusal refusal = ApplyPatch(*api, site, bytes.data(), &applied_sites[entry.label]);
+            refusal != REFUSAL_NONE) {
+          loader->log("renodx_attila64: site %s %#x: skipped (%s)", LABEL_WORDS[site.label], site.address,
+                      REFUSAL_WORDS[refusal]);
+          refuse_site(site, refusal);
+          continue;
+        }
+        ++windows_written;
+        loader->log("renodx_attila64: site %s %#x: applied", LABEL_WORDS[site.label], site.address);
+      }
+      if (!list_sort_key) {
+        loader->log("renodx_attila64: scenery sort: switched off");
+      } else if (game_code_wanted) {
+        loader->log("renodx_attila64: scenery sort: %zu of %zu windows", windows_written, list_sort::ENTRIES.size());
+      }
+      // The test arm SortCensus: what this start holds at the entries of the game functions the windows called,
+      // where another party's sort hooks them, with the loader exe's SHA-256 and PerfFix's version: the record a
+      // mask region's shape is entered from. Read only. The hash comes from Windows' own library, loaded for this
+      // line alone.
+      if (ini_int(INI_SORT_CENSUS, 0) == 1) {
+        char exe_sha256[(2 * 32) + 1] = "unread";
+        wchar_t exe_path[PATH_CAPACITY];
+        const DWORD exe_length = GetModuleFileNameW(nullptr, exe_path, PATH_CAPACITY);
+        const HMODULE bcrypt = LoadLibraryW(L"bcrypt.dll");
+        HANDLE exe_file = INVALID_HANDLE_VALUE;
+        if (exe_length != 0 && exe_length != PATH_CAPACITY && bcrypt != nullptr) {
+          exe_file = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        }
+        if (exe_file != INVALID_HANDLE_VALUE) {
+          using OpenProviderFn = NTSTATUS(WINAPI*)(BCRYPT_ALG_HANDLE*, LPCWSTR, LPCWSTR, ULONG);
+          using HashFn = NTSTATUS(WINAPI*)(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, PUCHAR, ULONG, PUCHAR, ULONG);
+          using CloseProviderFn = NTSTATUS(WINAPI*)(BCRYPT_ALG_HANDLE, ULONG);
+          const auto open_provider =
+              reinterpret_cast<OpenProviderFn>(GetProcAddress(bcrypt, "BCryptOpenAlgorithmProvider"));
+          const auto hash = reinterpret_cast<HashFn>(GetProcAddress(bcrypt, "BCryptHash"));
+          const auto close_provider =
+              reinterpret_cast<CloseProviderFn>(GetProcAddress(bcrypt, "BCryptCloseAlgorithmProvider"));
+          LARGE_INTEGER exe_bytes = {};
+          const HANDLE mapping = CreateFileMappingW(exe_file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+          BCRYPT_ALG_HANDLE provider = nullptr;
+          if (mapping != nullptr && open_provider != nullptr && hash != nullptr && close_provider != nullptr
+              && GetFileSizeEx(exe_file, &exe_bytes) != FALSE && exe_bytes.QuadPart <= MAXDWORD
+              && open_provider(&provider, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0) {
+            std::array<uint8_t, 32> digest = {};
+            if (void* view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0); view != nullptr) {
+              if (hash(provider, nullptr, 0, static_cast<PUCHAR>(view), static_cast<ULONG>(exe_bytes.QuadPart),
+                       digest.data(), static_cast<ULONG>(digest.size()))
+                  >= 0) {
+                WriteHex(exe_sha256, digest, false);
+              }
+              UnmapViewOfFile(view);
+            }
+            close_provider(provider, 0);
+          }
+          if (mapping != nullptr) {
+            CloseHandle(mapping);
+          }
+          CloseHandle(exe_file);
+        }
+        if (bcrypt != nullptr) {
+          FreeLibrary(bcrypt);
+        }
+        // PerfFix found by its mutex alone runs from a file of another name: no version is read then (a null module
+        // would give the loader exe's).
+        char perffix_version[32] = "not loaded";
+        if (const HMODULE perffix_module = GetModuleHandleW(L"perffix64.dll"); perffix_module != nullptr) {
+          const auto version = twattila::ModuleFileVersion(perffix_module).value_or(std::array<uint16_t, 4>{});
+          std::snprintf(perffix_version, sizeof(perffix_version), "%u.%u.%u.%u", version[0], version[1], version[2],
+                        version[3]);
+        } else if (perffix) {
+          std::snprintf(perffix_version, sizeof(perffix_version), "loaded under another name");
+        }
+        constexpr size_t ENTRY_BYTES = 32;
+        std::array<uintptr_t, 2 * list_sort::WINDOW_COUNT> recorded = {};
+        size_t recorded_count = 0;
+        for (const SiteLabel label : list_sort::WINDOW_LABELS) {
+          const list_sort::WindowTargets targets = list_sort::TargetsOf(SITES[label]);
+          for (const uintptr_t function : {targets.loop, targets.final_pass}) {
+            if (std::ranges::find(recorded, function) != recorded.end()) continue;
+            recorded[recorded_count] = function;
+            ++recorded_count;
+            char bytes[(3 * ENTRY_BYTES) + 1] = {};
+            WriteHex(bytes, {reinterpret_cast<const uint8_t*>(function), ENTRY_BYTES}, true);
+            loader->log("renodx_attila64: scenery sort: entry bytes %#llx: %s; exe %s; PerfFix %s",
+                        static_cast<unsigned long long>(function), bytes, exe_sha256, perffix_version);
+          }
+        }
+      }
+    }
     // Why no call site is written: each site's words in the log. The kernels and their slots are made only while a
     // call site's group is in: with all of them out nothing is asked of Windows or of the loader's page.
     const char* unwritten = nullptr;
@@ -1088,21 +1207,25 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   // The game code row is in while one of its groups is (each went in whole or not at all above); with every group out
   // the row is refused, and the loop below takes the written sites of its groups out. A row that was not tried (its
-  // install key 0) has every group out too.
+  // install key 0) has every group out too. A list sort window that was only checked (its own value key is 0) counts
+  // as a group in for the line and holds no row: with every other group out nothing of the row is there, and the
+  // row's later steps must not run.
   {
     size_t groups = 0;
     size_t groups_in = 0;
+    bool row_held = false;
     const Site* first_out = nullptr;
     for (const Site& site : SITES) {
       if (site.row != ROW_GAME_CODE || site.group != site.label) continue;
       ++groups;
       if (group_refusals[site.label] == REFUSAL_NONE) {
         ++groups_in;
+        row_held = row_held || site.kind != SITE_SLOT_CALL || applied_sites[site.label].applied;
       } else if (first_out == nullptr) {
         first_out = &site;
       }
     }
-    if (groups_in != 0) {
+    if (row_held) {
       block.rows_applied |= RowBit(ROW_GAME_CODE);
     } else {
       block.rows_refused |= RowBit(ROW_GAME_CODE);
@@ -1137,7 +1260,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
   }
   // A group is in only when all of its sites are (every row but the game code row is one group). A patch, check,
-  // hand-made stub's or call site that went in before a later site of its group failed comes out again (the stub's
+  // hand-made stub's, call or slot call site that went in before a later site of its group failed comes out again (the stub's
   // code and the maths slots stay, unused; the loader has no call to give them back); when the loader cannot put its
   // bytes back, the group stays out and its log line names the site. A call site that is out gets its contact mask's
   // own value back. A data site never comes out: its row has no other site (patcher.hpp).
@@ -1154,7 +1277,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   bool call_site_left = false;
   for (size_t index = SITES.size(); index-- > 0;) {
     const Site& site = SITES[index];
-    if ((site.kind != SITE_PATCH && site.kind != SITE_CHECK && site.kind != SITE_RAW_STUB && site.kind != SITE_CALL)
+    if ((site.kind != SITE_PATCH && site.kind != SITE_CHECK && site.kind != SITE_RAW_STUB && site.kind != SITE_CALL
+         && site.kind != SITE_SLOT_CALL)
         || !applied_sites[index].applied || !group_out(site)) {
       continue;
     }

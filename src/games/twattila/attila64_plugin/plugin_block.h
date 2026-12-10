@@ -454,6 +454,16 @@ inline constexpr int SCENERY_POOL_DEFAULT = 1;
 // the row's value).
 inline constexpr wchar_t INI_VEGETATION_POOL[] = L"VegetationPool";
 inline constexpr int VEGETATION_POOL_DEFAULT = 1;
+// Faster Scenery List Sort for the next start, a whole number (ProfileInt): the game code row's list sort windows
+// (list_sort.hpp). 0, or no key, leaves the game's own calls there (the windows are still checked); any other number
+// writes each window whose group is in, with Faster Game CPU Code not 0. Off until its census and bench have run; the
+// add-on has no row for it yet.
+inline constexpr wchar_t INI_OBJECT_LIST_SORT[] = L"ObjectListSort";
+inline constexpr int OBJECT_LIST_SORT_DEFAULT = 0;
+// A test arm, in [Attila64Plugin] and never written by the add-on: exactly 1 logs the first bytes of the functions
+// the list sort windows call, as this start holds them, with the loader exe's SHA-256 and PerfFix's version. Reads
+// only.
+inline constexpr wchar_t INI_SORT_CENSUS[] = L"SortCensus";
 // Two Shadow Cascades Under Rays for the next start, a whole number (ProfileInt): exactly 1 writes Medium's cascade
 // numbers (2, 0) over High's and Max's, anything else (0, absent) keeps the game's. The add-on writes 0 or 1 (1 only
 // with its row and the rays' shadows on). Written only on the DirectX 11 route.

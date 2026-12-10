@@ -318,7 +318,16 @@ int wmain(int argc, wchar_t** argv) {
              "the data site back at zero");
       continue;
     }
-    if (site.kind == SITE_PATCH) {
+    if (site.kind == SITE_PATCH || site.kind == SITE_SLOT_CALL) {
+      if (site.kind == SITE_SLOT_CALL) {
+        // A list sort window: the two game functions it calls are held apart from it, whole.
+        Expect(std::ranges::count(HELD_RANGES, site.label, &HeldRange::label) == 2
+                   && std::ranges::all_of(HELD_RANGES, [&site](const HeldRange& range) {
+                        return range.label != site.label
+                               || (range.masked && HeldRangeUnchanged(range, false) && HeldRangeUnchanged(range, true));
+                      }),
+               "the list sort window's two game functions are held apart from it, with the game's bytes");
+      }
       // Any other bytes do for the write and its way back.
       std::array<uint8_t, SITE_MAX_LENGTH> other = {};
       for (size_t index = 0; index < site.length; ++index) {

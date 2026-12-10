@@ -2108,7 +2108,7 @@ int wmain(int argc, wchar_t** argv) {
     Begin(tag + "I-2 (e)");
     {
       // A refused site takes out its own group alone: the row is refused once every group is, here by the loader
-      // refusing every write of the row.
+      // refusing every write of the row (the list sort's windows, only checked without their own key, hold no row).
       refused_patch = [](uintptr_t) { return true; };
       const auto [plugin, result] = load(group, true, -1, nothing);
       refused_patch = nullptr;
