@@ -4153,45 +4153,49 @@ void RunContactByteChecks() {
       const auto call =
           std::ranges::find_if(CALL_SITES, [&](const CallSite& site) { return SITES[site.label].address == mask.start; });
       table_holds = call != CALL_SITES.end() && SITES[call->label].kind == SITE_CALL && SITES[call->label].length == mask.size
-                    && call->form == FORM_ATAN2 && call->word_count == 2
+                    && call->form == FORM_ATAN2_LRINT && call->word_count == 2
                     && CONTACT_MASK_VALUES[FIRST_VALUE + index] == Fnv1a<uint64_t>(at(mask.start), mask.size)
                     && std::memcmp(at(mask.start), SITES[call->label].window.data() + SITE_MARGIN, mask.size) == 0;
       if (!table_holds) break;
-      // The site as the plugin writes it: call qword [rip + disp32] to its form's slot, jmp short to the window's
-      // end, the two slot words.
-      std::array<uint8_t, 12> game_bytes = {};
-      std::memcpy(game_bytes.data(), at(mask.start), game_bytes.size());
-      std::array<uint8_t, 12> written = {0xff, 0x15, 0, 0, 0, 0, 0xeb, static_cast<uint8_t>(call->window_end - (mask.start + 8))};
-      const auto displacement = static_cast<uint32_t>(MADE_UP_SLOTS - (mask.start + 6));
-      std::memcpy(written.data() + 2, &displacement, sizeof(displacement));
-      std::memcpy(written.data() + 8, call->words.data(), 2 * sizeof(int16_t));
-      std::memcpy(at(mask.start), written.data(), written.size());
-      const uint64_t value = Fnv1a<uint64_t>(written.data(), written.size());
-      others_refused = others_refused && names_windows(CheckCode(), std::span(&mask, 1)) && contact.other_mod
-                       && !contact.foreign_windows;
-      // The value in the next site's place: this site's bytes and the next site's game bytes both miss.
-      const size_t next = (index + 1) % MATHS_MASK_COUNT;
-      contact.mask_values[FIRST_VALUE + next] = value;
-      const std::array both = {maths[std::min(index, next)], maths[std::max(index, next)]};
-      others_refused = others_refused && names_windows(CheckCode(), both) && contact.other_mod;
-      contact.mask_values = CONTACT_MASK_VALUES;
-      contact.mask_values[FIRST_VALUE + index] = value;
-      const CodeCheck check = CheckCode();
-      if (!(check.held && check.lines.empty() && !contact.other_mod && !contact.foreign_windows)) {
-        std::printf("  contact mask %#x+%u: our written bytes do not pass as ours\n", mask.start, mask.size);
-        written_pass = false;
+      // The site as the plugin writes it: call qword [rip + disp32] to a slot, jmp short, the two slot words. Both
+      // ways of an atan2_lrint site: through its form's slot over the game's int tail, and as a plain atan2 site
+      // (no slot for the form, or MathsLrintArm=0) to its atan2 window's end.
+      for (const uint32_t jump_end : {call->window_end, call->plain_end}) {
+        std::array<uint8_t, 12> game_bytes = {};
+        std::memcpy(game_bytes.data(), at(mask.start), game_bytes.size());
+        std::array<uint8_t, 12> written = {0xff, 0x15, 0, 0, 0, 0, 0xeb};
+        written[7] = static_cast<uint8_t>(jump_end - (mask.start + 8));
+        const auto displacement = static_cast<uint32_t>(MADE_UP_SLOTS - (mask.start + 6));
+        std::memcpy(written.data() + 2, &displacement, sizeof(displacement));
+        std::memcpy(written.data() + 8, call->words.data(), 2 * sizeof(int16_t));
+        std::memcpy(at(mask.start), written.data(), written.size());
+        const uint64_t value = Fnv1a<uint64_t>(written.data(), written.size());
+        others_refused = others_refused && names_windows(CheckCode(), std::span(&mask, 1)) && contact.other_mod
+                         && !contact.foreign_windows;
+        // The value in the next site's place: this site's bytes and the next site's game bytes both miss.
+        const size_t next = (index + 1) % MATHS_MASK_COUNT;
+        contact.mask_values[FIRST_VALUE + next] = value;
+        const std::array both = {maths[std::min(index, next)], maths[std::max(index, next)]};
+        others_refused = others_refused && names_windows(CheckCode(), both) && contact.other_mod;
+        contact.mask_values = CONTACT_MASK_VALUES;
+        contact.mask_values[FIRST_VALUE + index] = value;
+        const CodeCheck check = CheckCode();
+        if (!(check.held && check.lines.empty() && !contact.other_mod && !contact.foreign_windows)) {
+          std::printf("  contact mask %#x+%u: our written bytes do not pass as ours\n", mask.start, mask.size);
+          written_pass = false;
+        }
+        // Another slot's address in the call.
+        *at(mask.start + 2) ^= 0x08;
+        others_refused = others_refused && names_windows(CheckCode(), std::span(&mask, 1)) && contact.other_mod;
+        *at(mask.start + 2) ^= 0x08;
+        // The row withdrawn: the game's bytes are back before the game's value is.
+        std::memcpy(at(mask.start), game_bytes.data(), game_bytes.size());
+        others_refused = others_refused && names_windows(CheckCode(), std::span(&mask, 1)) && contact.other_mod;
+        contact.mask_values = CONTACT_MASK_VALUES;
       }
-      // Another slot's address in the call.
-      *at(mask.start + 2) ^= 0x08;
-      others_refused = others_refused && names_windows(CheckCode(), std::span(&mask, 1)) && contact.other_mod;
-      *at(mask.start + 2) ^= 0x08;
-      // The row withdrawn: the game's bytes are back before the game's value is.
-      std::memcpy(at(mask.start), game_bytes.data(), game_bytes.size());
-      others_refused = others_refused && names_windows(CheckCode(), std::span(&mask, 1)) && contact.other_mod;
-      contact.mask_values = CONTACT_MASK_VALUES;
     }
     Expect(table_holds,
-           "maths sites: each of the three masks is an atan2 call site's written bytes, its one allowed value the game "
+           "maths sites: each of the three masks is an atan2_lrint call site's written bytes, its one allowed value the game "
            "file's");
     Expect(written_pass,
            "maths sites: the written call passes once its value stands in the site's place, without a line and not as "

@@ -62,7 +62,7 @@ static uint8_t* shadow_guard_switch = nullptr;
 // their address in the kernels' code, and what TickEntry has logged of them (the game's main thread only).
 static game_code::MathsLatches maths_latches;
 struct MathsLogged {
-  std::array<uint8_t, FORM_MATHS_COUNT> used = {};
+  std::array<uint8_t, FORM_COUNT> used = {};
   bool fp_state = false;
 };
 static MathsLogged maths_logged;
@@ -528,14 +528,16 @@ static ATTILA64_GAME_CALL uint32_t TickEntry(uint8_t* battle, void* tick_record)
   }
   // The maths kernels' latches (game_code.hpp): which forms' fast paths have stored a result, whenever that changed
   // (at most one line a form), and once the FP state of a call that missed the fast path's gate.
-  std::array<uint8_t, FORM_MATHS_COUNT> maths_used = {};
-  for (size_t form = 0; form < FORM_MATHS_COUNT; ++form) {
+  std::array<uint8_t, FORM_COUNT> maths_used = {};
+  for (size_t form = 0; form < FORM_COUNT; ++form) {
     maths_used[form] = maths_latches.used[form].load(std::memory_order_relaxed);
   }
   if (maths_used != maths_logged.used) {
     maths_logged.used = maths_used;
-    loader->log("renodx_attila64: game code: x87 maths used (atan2 %d, sincos %d, atan_i16 %d, sin %d)",
-                maths_used[FORM_ATAN2], maths_used[FORM_SINCOS], maths_used[FORM_ATAN_I16], maths_used[FORM_SIN]);
+    // atan2_lrint last: with it on, the battle step's atan2 sites set it and only the display's set atan2.
+    loader->log("renodx_attila64: game code: x87 maths used (atan2 %d, sincos %d, atan_i16 %d, sin %d, atan2_lrint %d)",
+                maths_used[FORM_ATAN2], maths_used[FORM_SINCOS], maths_used[FORM_ATAN_I16], maths_used[FORM_SIN],
+                maths_used[FORM_ATAN2_LRINT]);
   }
   if (!maths_logged.fp_state && maths_latches.fp_state_seen.load(std::memory_order_relaxed) != 0) {
     maths_logged.fp_state = true;

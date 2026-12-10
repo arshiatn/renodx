@@ -471,6 +471,12 @@ inline constexpr int LIST_WARM_DEFAULT = 1;
 inline constexpr wchar_t INI_CONTACT_PREFETCH[] = L"ContactPrefetch";
 inline constexpr int CONTACT_PREFETCH_DEFAULT = 1;
 inline constexpr wchar_t INI_SOUND_GUARD[] = L"SoundGuard";
+// A test arm of [Attila64Plugin], the ini alone (ProfileInt), read once at init: 0 writes the atan2 sites that have an
+// int tail (the form atan2_lrint, game_code.hpp) as plain atan2 sites and places the kernels without that form's two
+// edits; any other number, or no key, uses the form. The same results either way; Faster Game CPU Code 0 turns it off
+// with the rest of the row.
+inline constexpr wchar_t INI_MATHS_LRINT_ARM[] = L"MathsLrintArm";
+inline constexpr int MATHS_LRINT_ARM_DEFAULT = 1;
 
 static_assert(std::ranges::find(ROW_INI_KEYS, nullptr) == std::end(ROW_INI_KEYS), "an install key for every row");
 static_assert(std::is_standard_layout_v<PassMeasure> && sizeof(PassMeasure) == 16);
