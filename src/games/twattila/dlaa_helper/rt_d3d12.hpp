@@ -3226,6 +3226,8 @@ class RtScene12 {
         return word;
       };
       playback_.torch_light = playback_.torch_light || (block_word(offsetof(dlaa_bridge::Shared, rt_path_flags)) & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0;
+      playback_.test_rows = playback_.test_rows || (block_word(offsetof(dlaa_bridge::Shared, rt_path_flags))
+                                                    & (dlaa_bridge::RT_PATH_TAIL_SKY | dlaa_bridge::RT_PATH_SHORT_RANGE)) != 0;
       playback_.di = playback_.di || (block_word(offsetof(dlaa_bridge::Shared, rt_di_flags)) & dlaa_bridge::RT_DI_LIGHTS) != 0;
       progress(static_cast<uint32_t>((index + 1) * 100 / requests.size()));
     }
@@ -3814,7 +3816,9 @@ class RtScene12 {
   // `objects` given back (Structure unchanged), their frames `shift` later (UINT32_MAX: none, kept).
   void RestoreObjects(const Objects& objects, uint32_t shift) {
     const auto shifted = [&](uint32_t frame) { return (frame == UINT32_MAX) ? frame : frame + shift; };
-    for (Slot& slot : slots_) slot.placed_value = 0;
+    for (Slot& slot : slots_) {
+      slot.placed_value = 0;
+    }
     units_layout_.clear();
     units_refits_ = 0;
     for (const auto& [key, drawn_frame, moved] : objects.meshes) {
@@ -4038,6 +4042,12 @@ class RtScene12 {
     pipeline = made;
     if (twin != rows_twins_.end()) {
       twin->stem_swapped = true;
+      // The DXIL does not say its defines: said whenever the rows could be asked (the twin made, or a loaded request's bits).
+      if (twin->twin || playback_.test_rows) {
+        slow_report_ += std::format("{}[TW ray tracing] SwapStem {}: Sky Light at Path End / Short Ray Light Fix run only if this DXIL is a "
+                                    "PATH_TEST_ROWS build (the rows' twin stays out while the stem is swapped).",
+                                    (slow_report_.empty() ? "" : "\n"), stem);
+      }
     }
     return true;
   }
@@ -4608,17 +4618,19 @@ class RtScene12 {
     // O-HANG (a)'s overlap proof (tests only, through RENODX_TW_CONTROL_DEFINES; ohang_1209's g10_verdict.py reads its
     // line): the traces recorded while the last trace still ran, a Log Details line every 256 traces (0 of them where the
     // slots alone order the traces: three requests a frame).
-    // Its second line: the most traces the placed instances' counter was behind (TakePlacedCount: under SLOTS).
+    // Its second line: the oldest placed instances' counter a trace went by, in traces (1: the last trace's, as with the
+    // wait; TakePlacedCount: SLOTS at most), and the most instances a counter read.
     static uint32_t traces_unwaited = 0;
     static uint32_t traces_overlapped = 0;
-    static uint32_t placed_behind_most = 0;
+    static uint32_t placed_age_most = 0;
+    static uint32_t placed_written_most = 0;
     if (own_fence_->GetCompletedValue() < trace_value_) {
       ++traces_overlapped;
     }
     if (++traces_unwaited % 256 == 0 && details_) {
       slow_report_ += std::format("{}[TW ray tracing] TRACE_WAIT_OFF: {} of {} traces recorded while the last ran."
-                                  "\n[TW ray tracing] TRACE_WAIT_OFF: the placed count at most {} traces behind.",
-                                  (slow_report_.empty() ? "" : "\n"), traces_overlapped, traces_unwaited, placed_behind_most);
+                                  "\n[TW ray tracing] TRACE_WAIT_OFF: the placed count at most {} traces old, {} placed instances at most.",
+                                  (slow_report_.empty() ? "" : "\n"), traces_overlapped, traces_unwaited, placed_age_most, placed_written_most);
     }
 #endif
 #if defined(RENODX_RECORDER)
@@ -4664,21 +4676,6 @@ class RtScene12 {
                                     slow_report_.empty() ? "" : "\n", across, down, sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], sizes[5], most);
       }
     }
-    TakePlacedCount(own_fence_->GetCompletedValue());
-#if defined(TRACE_WAIT_OFF)
-    placed_behind_most = std::max(placed_behind_most, static_cast<uint32_t>(std::ranges::count_if(slots_, [](const Slot& unread) {
-                                                        return unread.placed_value != 0;
-                                                      })));
-#endif
-    // Log Details: the placed instances 60 traces after One Model per Place changed, beside those before (one line a change).
-    if (const bool one_at_a_place = (shared.rt_flags & dlaa_bridge::RT_ONE_AT_A_PLACE) != 0; one_at_a_place != placed_rule_) {
-      placed_rule_ = one_at_a_place;
-      placed_before_rule_ = placed_written_;
-      placed_rule_traces_ = 60;
-    } else if (placed_rule_traces_ != 0 && --placed_rule_traces_ == 0 && details_) {
-      slow_report_ += std::format("{}[TW ray tracing] One Model per Place {}: {} placed instances with those kept, {} before.",
-                                  (slow_report_.empty() ? "" : "\n"), (placed_rule_ ? "on" : "off"), placed_written_, placed_before_rule_);
-    }
     if (!slot.capture_keys.empty()) {
       const uint32_t* found = slot.left_out_data;
       left_out_.far_off += found[0];
@@ -4708,6 +4705,23 @@ class RtScene12 {
     if (Lockstep()) WaitFor(own_value_);
 #endif
     const uint64_t completed = own_fence_->GetCompletedValue();
+    // The newest finished trace's placed instances (after the lock step's wait: the last trace's there, as before R-948).
+    TakePlacedCount(completed);
+#if defined(TRACE_WAIT_OFF)
+    if (placed_taken_trace_ != 0) {
+      placed_age_most = std::max(placed_age_most, traces_unwaited - placed_taken_trace_);
+    }
+    placed_written_most = std::max(placed_written_most, placed_written_);
+#endif
+    // Log Details: the placed instances 60 traces after One Model per Place changed, beside those before (one line a change).
+    if (const bool one_at_a_place = (shared.rt_flags & dlaa_bridge::RT_ONE_AT_A_PLACE) != 0; one_at_a_place != placed_rule_) {
+      placed_rule_ = one_at_a_place;
+      placed_before_rule_ = placed_written_;
+      placed_rule_traces_ = 60;
+    } else if (placed_rule_traces_ != 0 && --placed_rule_traces_ == 0 && details_) {
+      slow_report_ += std::format("{}[TW ray tracing] One Model per Place {}: {} placed instances with those kept, {} before.",
+                                  (slow_report_.empty() ? "" : "\n"), (placed_rule_ ? "on" : "off"), placed_written_, placed_before_rule_);
+    }
     std::erase_if(releases_, [&](const Release& release) {
       if (release.value > completed) return false;
       if (release.units != 0) {
@@ -4799,6 +4813,9 @@ class RtScene12 {
     trace_value_ = own_value_;
     if (std::exchange(placed_recorded_, false) && recorded) {
       slot.placed_value = own_value_;
+#if defined(TRACE_WAIT_OFF)
+      slot.placed_trace = traces_unwaited;
+#endif
     }
     LARGE_INTEGER submit_end;
     QueryPerformanceCounter(&submit_end);
@@ -6527,8 +6544,13 @@ class RtScene12 {
     ComPtr<ID3D12Resource> left_out;
     ComPtr<ID3D12Resource> left_out_readback;
     uint32_t* left_out_data = nullptr;
-    // own_fence_'s value of the trace whose placed instances' counter left_out_readback holds, not read yet (0: none).
+    // own_fence_'s value of the trace whose placed instances' counter left_out_readback holds, not read yet (0: none),
+    // and the placed instances that trace drew (place_end's slack while the counter is unread).
     uint64_t placed_value = 0;
+    uint32_t placed_drawn = 0;
+#if defined(TRACE_WAIT_OFF)
+    uint32_t placed_trace = 0;  // the overlap proof's: which trace that was (Trace's traces_unwaited)
+#endif
 #if defined(RENODX_NRD)
     // The sun texture's first texel (toward the sun) copied for the CPU in a trace NRD's SIGMA ran in, read when the slot
     // comes round (SigmaSettings::lightDirection).
@@ -6830,6 +6852,9 @@ class RtScene12 {
       if (slot.placed_value > newest && slot.placed_value <= completed) {
         newest = slot.placed_value;
         placed_written_ = slot.left_out_data[LEFT_OUT_BYTES / 4];
+#if defined(TRACE_WAIT_OFF)
+        placed_taken_trace_ = slot.placed_trace;
+#endif
       }
     }
     for (Slot& slot : slots_) {
@@ -8673,9 +8698,10 @@ class RtScene12 {
     list->SetDescriptorHeaps(1, heaps);
     list->SetComputeRootSignature(root_signature_.Get());
     list->SetComputeRootDescriptorTable(ROOT_TABLE, descriptors_->GetGPUDescriptorHandleForHeapStart());
-    // The last trace's placed instances past 3/4 of their room: twice it or more, up to the GPU's limit, made on a worker and
-    // put in at the first request after, with the kept descs and the counters (the last trace is done; paths requests on
-    // their way hold the old TLAS until the release's fence value). No memory for it: a limit half as high (the room stays).
+    // The placed instances past 3/4 of their room: twice it or more, up to the GPU's limit, made on a worker and put in at
+    // the first request after, with the old room's descs (all of them: the last trace may still run, R-948, so no count
+    // read here says how many it wrote; this list's copy runs after it) and the counters (paths requests on their way hold
+    // the old TLAS until the release's fence value). No memory for it: a limit half as high (the room stays).
 #if defined(RENODX_RECORDER)
     if (Lockstep() && placed_growing_.valid()) placed_growing_.wait();
 #endif
@@ -8690,9 +8716,7 @@ class RtScene12 {
             Transition(made->state.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST),
         };
         list->ResourceBarrier(static_cast<UINT>(to_carry.size()), to_carry.data());
-        if (placed_written_ != 0) {
-          list->CopyBufferRegion(carried, 0, kept, 0, uint64_t{std::min(placed_written_, placed_capacity_)} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC));
-        }
+        list->CopyBufferRegion(carried, 0, kept, 0, uint64_t{placed_capacity_} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC));
         list->CopyBufferRegion(made->state.Get(), 0, placed_state_.Get(), 0, 16);
         const std::array<D3D12_RESOURCE_BARRIER, 2> carried_back = {
             Transition(carried, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
@@ -10484,8 +10508,17 @@ class RtScene12 {
       }
       CpuMark(L"place copy");
       // All this TLAS can hold: the CPU's, this request's drawn and the last dispatch's descs (the kept ones come from those,
-      // so none is cut); no clear and no build past them.
-      const auto place_end = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{instance_count} + placed_drawn + placed_written_, placed_capacity_));
+      // so none is cut); no clear and no build past them. The last dispatch's: the newest count read (TakePlacedCount) and
+      // what each trace since then drew, the most its dispatch can have added (R-948: their counts are not read yet).
+      uint64_t placed_since = 0;
+      for (const Slot& unread : slots_) {
+        if (unread.placed_value != 0) {
+          placed_since += unread.placed_drawn;
+        }
+      }
+      slot->placed_drawn = placed_drawn;
+      const auto place_end =
+          static_cast<uint32_t>(std::min<uint64_t>(uint64_t{instance_count} + placed_drawn + placed_written_ + placed_since, placed_capacity_));
       ID3D12Resource* written = placed_instances_[1 - placed_last_].Get();
       const auto to_copy = Transition(written, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
       list->ResourceBarrier(1, &to_copy);
@@ -12896,6 +12929,7 @@ class RtScene12 {
     // twins run in its place once it plays (SwapStem refuses a swap of rt_lights from the load on).
     bool torch_light = false;
     bool di = false;
+    bool test_rows = false;  // a loaded request asks RT_PATH_TAIL_SKY or RT_PATH_SHORT_RANGE (SwapStem's line)
     // RENODX_TW_PLAY_RENDER_SCALE's (PlayAtScale): the render size (0 x 0: as recorded), RT_AMBIENT_QUARTER cleared in the
     // traces' blocks, its log line (empty: the variable unset), the load report's length before that line, the inputs
     // remapped (StageRequestInput), the requests they came in and the requests staged at the last one.
@@ -13622,7 +13656,10 @@ class RtScene12 {
   ComPtr<ID3D12Resource> placed_scratch_;
   uint32_t placed_capacity_ = MAX_INSTANCES;  // their room now (PlacedRoom)
   uint32_t placed_limit_ = MAX_INSTANCES;     // the most (by the GPU's memory)
-  uint32_t placed_written_ = 0;               // the last trace's, fitting or not (rt_place's counter)
+  uint32_t placed_written_ = 0;               // the newest finished trace's, fitting or not (rt_place's counter)
+#if defined(TRACE_WAIT_OFF)
+  uint32_t placed_taken_trace_ = 0;           // the overlap proof's: the trace placed_written_ is of (0: none read yet)
+#endif
   bool placed_rule_ = false;                  // One Model per Place as the last trace had it
   uint32_t placed_before_rule_ = 0;           // placed_written_ when it changed
   uint32_t placed_rule_traces_ = 0;           // traces until the log line after a change (0: said)
