@@ -149,10 +149,18 @@ constexpr bool PfxFormRounds(uint8_t form) {
 // The calling thread's floating-point control state, and whether it is the default our forms need: x87 rounding to
 // nearest with its six exceptions masked, and MXCSR with its six masked and denormals-are-zero clear (precision
 // control, MXCSR's rounding and flush-to-zero and the sticky flags do not count). The game's block ORs its mode into
-// the thread's rounding bits, so only from nearest does it floor or ceil, and it rounds a denormal away from zero
-// where the rounding form with denormals-are-zero gives 0; with an exception unmasked the game's block and ours trap
-// at different inputs. Ours: the same two masks PerfFix 7.7.1's watcher tests (tests\perffix_blocks_test.cpp T-P2
-// runs the states: 0 differ in the default ones, the others must differ).
+// the thread's rounding bits, so from another mode than nearest a rounding form of ours differs, and it rounds a
+// denormal away from zero where the rounding form with denormals-are-zero gives 0; with an exception unmasked the
+// game's block and ours trap at different inputs. tests\perffix_blocks_test.cpp T-P2 runs the states that can run:
+// 0 differ with precision control 64-bit and with MXCSR's rounding or flush-to-zero set (proven free, not assumed),
+// and the rounding forms differ in the cells its table marks; it runs no state with an exception unmasked (a trap
+// cannot run there), those are refused unproven. MXCSR's rule is battle_step.hpp's (FP_MXCSR_MASK). The x87 rule is
+// this step's own, not FP_X87_MASK: precision control is free here (fld m32 and fistp do not read it) and rounding
+// down is not. Both are the tests the design read from PerfFix 7.7.1's install and watcher (design d_pfx_1208 1.2
+// "Gates" and 1.3: x87 & 0xc3f == 0x3f, MXCSR & 0x1fc0 == 0x1f80), so a state the step accepts is one his watcher
+// leaves alone.
+inline constexpr uint32_t PFX_X87_MASK = 0x0c3f;
+inline constexpr uint32_t PFX_X87_WANTED = 0x003f;
 struct FpControl {
   uint16_t x87 = 0;
   uint32_t mxcsr = 0;
@@ -161,7 +169,8 @@ struct FpControl {
 inline FpControl ReadFpControl() {
   FpControl control = {.mxcsr = _mm_getcsr()};
   __asm__ volatile("fnstcw %0" : "=m"(control.x87));
-  control.is_default = (control.x87 & 0xc3f) == 0x3f && (control.mxcsr & 0x1fc0) == 0x1f80;
+  control.is_default = (control.x87 & PFX_X87_MASK) == PFX_X87_WANTED
+                       && (control.mxcsr & battle_step::FP_MXCSR_MASK) == battle_step::FP_MXCSR_WANTED;
   return control;
 }
 // The maths kernels as init placed them (game_code.hpp): their block, memory of the plugin's own, and the forms'
@@ -1881,7 +1890,8 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
   // default, and the game's block is right in every state; it never puts a chop block back. Anything else counts as
   // changed, and the row with it (shown only). Both ours and put-back rounding blocks: his put-back ran into init's
   // writes, and the line says so. This thread's own state is read as init read its thread's: a rounding block of ours
-  // under another state than the default gives other integers than the game's, so the row counts as changed too.
+  // under another state than the default gives other integers than the game's, so the row counts as changed too
+  // (with only chop blocks of ours standing the state is not asked: they differ from the game's by a trap alone).
   if (std::ranges::count(pfx_written, true) != 0) {
     size_t ours = 0;
     size_t rounding_ours = 0;

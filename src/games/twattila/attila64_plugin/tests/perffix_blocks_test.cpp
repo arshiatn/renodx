@@ -697,7 +697,7 @@ int wmain(int argc, wchar_t** argv) {
     Expect(forms_right, "T-P1: every row's bytes are its form's instructions on its record's slots, the block's length");
     Expect(pads_right, "T-P3: every row's pad is nops up to 18 bytes, else a jmp short to the block's end clear of "
                        "the 32-byte lines with int3 behind it");
-    // Pinned from the generator's own count (c16b: 858 rows on the jmp pad, 70 with nops in front).
+    // Pinned from the generator's own count (858 rows on the jmp pad, 70 with nops in front).
     Expect(jump_pads == 858 && lead_pads == 70, "T-P3: 858 rows are on the jmp pad, 70 of them with a nop in front");
   }
   // T-P3's own rows: an 18-byte pad is nops and a 19-byte one a jmp; a jmp that would cross a 32-byte line gets one
@@ -1007,7 +1007,7 @@ int wmain(int argc, wchar_t** argv) {
 
     enum Module : uint8_t { MODULE_NONE, MODULE_OTHER, MODULE_771 };
     enum Start : uint8_t { START_NONE, START_INTACT, START_ALL_PUT_BACK, START_ONE_PUT_BACK, START_K_GAMES, START_KS_GAMES,
-                           START_RANDOM, START_FP_STATE };
+                           START_RANDOM, START_FP_STATE, START_ALL_PUT_BACK_FP_STATE };
     struct DllCase {
       const wchar_t* folder;
       Module module = MODULE_771;
@@ -1028,14 +1028,10 @@ int wmain(int argc, wchar_t** argv) {
       uint32_t mxcsr = 0;                       // and its MXCSR (0: the test thread's own)
     };
     // The floating-point control state of this thread, as Windows started it; a case's own around the plugin's calls.
-    const auto x87_control = [] {
-      uint16_t word = 0;
-      __asm__ volatile("fnstcw %0" : "=m"(word));
-      return word;
-    };
     // fnclex first: a sticky flag must not trap when a case unmasks its exception.
     const auto set_x87_control = [](uint16_t word) { __asm__ volatile("fnclex; fldcw %0" : : "m"(word)); };
-    const uint16_t own_x87 = x87_control();
+    uint16_t own_x87 = 0;
+    __asm__ volatile("fnstcw %0" : "=m"(own_x87));
     const uint32_t own_mxcsr = _mm_getcsr();
     Expect((own_x87 & 0xc3f) == 0x3f && (own_mxcsr & 0x1fc0) == 0x1f80,
            "the test thread's floating-point state is the default");
@@ -1083,6 +1079,25 @@ int wmain(int argc, wchar_t** argv) {
         {.folder = L"fp_precision", .xstate = xstate_e7, .avx512_off = (cpu_bit ? nullptr : no_bit_word), .x87 = 0x37f},
         {.folder = L"start_fp_state", .xstate = xstate_e7, .avx512_off = (cpu_bit ? nullptr : no_bit_word),
          .start = START_FP_STATE},
+        // Each other x87 mask bit alone (bits 1-5), an MXCSR exception unmasked (divide by zero: the rest of init
+        // runs in the case's state, and its own float code must not trap), and what does not count in MXCSR: its
+        // rounding, flush-to-zero and the six sticky flags.
+        {.folder = L"fp_x87_unmasked_1", .xstate = xstate_e7,
+         .off = "floating-point state not the default (x87 0x27d, mxcsr 0x1f", .x87 = 0x27d},
+        {.folder = L"fp_x87_unmasked_2", .xstate = xstate_e7,
+         .off = "floating-point state not the default (x87 0x27b, mxcsr 0x1f", .x87 = 0x27b},
+        {.folder = L"fp_x87_unmasked_3", .xstate = xstate_e7,
+         .off = "floating-point state not the default (x87 0x277, mxcsr 0x1f", .x87 = 0x277},
+        {.folder = L"fp_x87_unmasked_4", .xstate = xstate_e7,
+         .off = "floating-point state not the default (x87 0x26f, mxcsr 0x1f", .x87 = 0x26f},
+        {.folder = L"fp_x87_unmasked_5", .xstate = xstate_e7,
+         .off = "floating-point state not the default (x87 0x25f, mxcsr 0x1f", .x87 = 0x25f},
+        {.folder = L"fp_mxcsr_unmasked", .xstate = xstate_e7,
+         .off = "floating-point state not the default (x87 0x27f, mxcsr 0x1d", .mxcsr = 0x1d80},
+        {.folder = L"fp_mxcsr_free", .xstate = xstate_e7, .avx512_off = (cpu_bit ? nullptr : no_bit_word),
+         .mxcsr = 0xffbf},
+        {.folder = L"start_all_put_back_fp_state", .xstate = xstate_e7, .avx512_off = (cpu_bit ? nullptr : no_bit_word),
+         .start = START_ALL_PUT_BACK_FP_STATE},
         // The census needs the game code row in (P-1) and nothing else: not the default floating-point state either.
         {.folder = L"census_row_0", .row = false, .census = true, .off = "the game code row is out"},
         {.folder = L"census_row_refused", .row_refused = true, .census = true, .off = "the game code row is refused"},
@@ -1325,9 +1340,14 @@ int wmain(int argc, wchar_t** argv) {
             set_x87_control(0xa7f);
             break;
           case START_ALL_PUT_BACK:
+          case START_ALL_PUT_BACK_FP_STATE:
             games_block(PLANT_FLOOR);
             games_block(PLANT_CEIL);
             line = "perffix blocks at game start: 2 ours, 2 put back by PerfFix, 0 changed";
+            if (dll_case.start == START_ALL_PUT_BACK_FP_STATE) {
+              // Only chop blocks of ours stand: the thread's state is not asked.
+              set_x87_control(0xa7f);
+            }
             break;
           case START_ONE_PUT_BACK:
             games_block(PLANT_CEIL);
