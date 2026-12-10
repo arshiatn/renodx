@@ -14,6 +14,7 @@
 #include <shared_mutex>
 
 #include "battle_step.hpp"
+#include "list_sort.hpp"
 #include "loader_api.h"
 #include "node_clears.hpp"
 #include "sites.h"
@@ -79,8 +80,8 @@ using PoolFn = void*(ATTILA64_GAME_CALL*)(void* pool, uint64_t size, uint32_t al
 // The index object's second virtual (0x353e827 `call [rax + 8]`): this thread's index, stable per thread.
 using ThreadIndexFn = uint32_t(ATTILA64_GAME_CALL*)(void* index_object) noexcept;
 using HeapFn = uint8_t*(ATTILA64_GAME_CALL*)(uint64_t bytes, uint32_t heap) noexcept;
-using ListSortFn = void(ATTILA64_GAME_CALL*)(void** first, void** last, uint64_t depth) noexcept;
-using ListSortFinishFn = void(ATTILA64_GAME_CALL*)(void** first, void** last) noexcept;
+using list_sort::ListSortFinishFn;
+using list_sort::ListSortFn;
 
 // The game code all of the above is read from, as FNV-1a (64 bits) of its bytes in memory: the entry after the bytes
 // the hook replaces, the unlocked block path, the per-thread path, the per-frame reset and the list merge (both

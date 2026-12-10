@@ -1513,9 +1513,11 @@ int wmain(int argc, wchar_t** argv) {
   Begin("I-2 (e)");
   {
     // A refused site takes out its own group alone: the row is refused once every group is, here by the loader
-    // refusing every write of the row.
+    // refusing every write of the row; the list sort's windows are written, and so refused, with their own key on.
     refused_patch = [](uintptr_t) { return true; };
-    const auto [plugin, result] = load(true, -1, nothing);
+    const auto [plugin, result] = load(true, -1, [&ini_path] {
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, L"1", ini_path.c_str());
+    });
     refused_patch = nullptr;
     Check(result == 0 && (plugin.block->rows_refused & RowBit(ROW_GAME_CODE)) != 0 && LinesWith("soldier pool") == 0
               && holds_game_bytes(),
