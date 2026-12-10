@@ -817,7 +817,9 @@ int wmain(int argc, wchar_t** argv) {
          "soldier pool's hook and the sound guard's relay");
   // The game code row's stubs, from where its first written site jumps to: a gap past the plugin's first block.
   const Site& stub_site =
-      *std::ranges::find_if(SITES, [](const Site& site) { return !game_code::STUBS[site.label].code.empty(); });
+      *std::ranges::find_if(SITES, [](const Site& site) {
+        return !game_code::STUBS[game_code::STUB_FORM_SSE2][site.label].code.empty();
+      });
   int32_t stub_jump = 0;
   std::memcpy(&stub_jump, at(stub_site.address + 1), sizeof(stub_jump));
   Expect(*at(stub_site.address) == 0xe9

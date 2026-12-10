@@ -568,18 +568,29 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   };
   // The add-on's value key of the game code row, for both of its steps (0: its sites are checked, nothing written).
   const bool game_code_wanted = values_int(INI_FASTER_GAME_CODE, FASTER_GAME_CODE_DEFAULT) != 0;
+  // The CPU's instruction sets, read once for every piece behind the game code row that asks (the sprite rows' form
+  // here, the line-of-sight lanes below), and only when that row is tried: nothing else reads the answer.
+  const cpu_isa::IsaSupport isa = (((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0)
+                                       ? cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures())
+                                       : cpu_isa::IsaSupport{});
   // The game code row, after the loop's rows have their code memory and before the sprite shadows row's step: when
   // the loader's page is full, only these two rows' stubs stay out. All of its stubs go into one piece of code memory,
   // whole before the first site points at it, then the sites one by one; a site that fails takes its group out (the
   // loop below takes the group's earlier sites out again) and the other groups go on. With the add-on's value key 0
   // nothing is written and the row is in: its checks passed, and the key is the player's own.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
+    // The stubs' form (game_code.hpp StubForm): AVX2 where the add-on's value key wants it and the CPU and Windows
+    // have it, else SSE2. Neither answer refuses anything; the stubs' line below names the form placed.
+    const game_code::StubForm form =
+        ((values_int(INI_GAME_CODE_AVX2, GAME_CODE_AVX2_DEFAULT) != 0 && isa.avx2 == cpu_isa::ISA_USABLE)
+             ? game_code::STUB_FORM_AVX2
+             : game_code::STUB_FORM_SSE2);
     // The stubs' one piece of code memory failed: each hand-made stub's site says so, and its group is out.
     Refusal stubs_refusal = REFUSAL_NONE;
     uintptr_t stubs_address = 0;
     // With no stub to place (every stub's group out by now) no code memory is taken.
-    if (game_code_wanted && std::ranges::any_of(SITES, [&group_out](const Site& site) {
-          return site.row == ROW_GAME_CODE && !game_code::STUBS[site.label].code.empty() && !group_out(site);
+    if (game_code_wanted && std::ranges::any_of(SITES, [&group_out, form](const Site& site) {
+          return site.row == ROW_GAME_CODE && !game_code::STUBS[form][site.label].code.empty() && !group_out(site);
         })) {
       // In front of the stubs, the part of the gap the plugin's earlier blocks do not cover (std::min: with more of
       // them than the gap the lead is 0, not a wrapped size). First with that lead, then without it (ours: without the
@@ -594,10 +605,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
       stubs_address = (reinterpret_cast<uintptr_t>(memory) + lead + (game_code::BLOCK_ALIGNMENT - 1))
                       & ~uintptr_t{game_code::BLOCK_ALIGNMENT - 1};
-      std::array<uint8_t, game_code::LAYOUT.bytes> code = game_code::CODE;
+      std::array<uint8_t, game_code::LAYOUT.bytes> code = game_code::CODE[form];
       bool in_reach = true;
       for (const Site& site : SITES) {
-        const game_code::Stub& stub = game_code::STUBS[site.label];
+        const game_code::Stub& stub = game_code::STUBS[form][site.label];
         // A stub whose group is out is not jumped to: where it would reach is nothing to the groups that are in.
         if (stub.code.empty() || group_out(site)) continue;
         const size_t offset = game_code::LAYOUT.offsets[site.label];
@@ -624,7 +635,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       // The row's call sites and rewrites in place are the maths step's, below; its check site is in since the loop
       // above compared it.
       if (site.row != ROW_GAME_CODE || site.kind != SITE_RAW_STUB || group_skipped(site)) continue;
-      const game_code::Stub& stub = game_code::STUBS[site.label];
+      const game_code::Stub& stub = game_code::STUBS[form][site.label];
       const uintptr_t stub_address = stubs_address + game_code::LAYOUT.offsets[site.label];
       const bool written = (game_code_wanted && !stub.code.empty() && stubs_refusal == REFUSAL_NONE);
       Refusal refusal = stubs_refusal;
@@ -1217,8 +1228,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
   }
   // The line-of-sight lanes (los_lanes.hpp): a site of its own behind the game code row, which is final here. It
-  // refuses no row and nothing of a row is put back for it: left out, the game's own cell loop runs. The CPU is asked
-  // only when the keys want the lanes.
+  // refuses no row and nothing of a row is put back for it: left out, the game's own cell loop runs. The CPU's answer
+  // is the game code row's one read (`isa`, above).
   if (const bool lanes_wanted = values_int(INI_LOS_LANES, LOS_LANES_DEFAULT) != 0;
       lanes_wanted || (block.rows_applied & RowBit(ROW_GAME_CODE)) != 0) {
     const char* off = nullptr;
@@ -1230,10 +1241,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       off = "FasterGameCpuCode 0";
     } else if (values_int(INI_GAME_CODE_AVX2, GAME_CODE_AVX2_DEFAULT) == 0) {
       off = "GameCodeAvx2 0";
-    } else if (const cpu_isa::IsaState avx2 = cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures()).avx2;
-               avx2 != cpu_isa::ISA_USABLE) {
-      off = ((avx2 == cpu_isa::ISA_NO_SYSTEM_STATE) ? "Windows keeps the AVX register state off"
-                                                    : "this CPU has no AVX2");
+    } else if (isa.avx2 != cpu_isa::ISA_USABLE) {
+      off = ((isa.avx2 == cpu_isa::ISA_NO_SYSTEM_STATE) ? "Windows keeps the AVX register state off"
+                                                        : "this CPU has no AVX2");
     }
     if (off != nullptr) {
       loader->log("renodx_attila64: line of sight lanes: off (%s), site not written", off);
