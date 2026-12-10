@@ -3481,7 +3481,9 @@ class RtScene12 {
           const uint32_t recorded_reflection_flags =
               std::exchange(block->rt_reflection_flags, (block->rt_reflection_flags & ~reflection_masks.second) | reflection_masks.first);
           // The word is read behind v33: a recording from v31 on is lifted to it (rt_serve.h ApplyField's rule).
-          if ((reflection_masks.first | reflection_masks.second) != 0) block->version = std::max(block->version, 33u);
+          if ((reflection_masks.first | reflection_masks.second) != 0) {
+            block->version = std::max(block->version, 33u);
+          }
           if (loop == 0 && (trace_masks.first | trace_masks.second | path_masks.first | path_masks.second | reflection_masks.first | reflection_masks.second) != 0) {
             flags += std::format("; {} (v{}): flags {} -> {}, path flags {} -> {}, reflection flags {} -> {}", playback_.requests[index].path.filename().string(),
                                  block->version, recorded_flags, block->rt_flags, recorded_path_flags, block->rt_path_flags, recorded_reflection_flags,
@@ -5924,7 +5926,9 @@ class RtScene12 {
           std::ifstream file(selftest_path_, std::ios::binary);  // unset: no file, no records
           const std::vector<char> records((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
           uint32_t count = 0;
-          if (records.size() >= 16) std::memcpy(&count, records.data(), sizeof(count));
+          if (records.size() >= 16) {
+            std::memcpy(&count, records.data(), sizeof(count));
+          }
           std::vector<char> code(std::begin(RT_REFLECT_SELFTEST), std::end(RT_REFLECT_SELFTEST));
           std::array<wchar_t, MAX_PATH> code_path = {};
           if (const DWORD code_length = GetEnvironmentVariableW(L"RENODX_TW_REFLECT_SELFTEST_DXIL", code_path.data(), MAX_PATH); code_length != 0 && code_length < MAX_PATH) {
@@ -6106,7 +6110,9 @@ class RtScene12 {
       out_path += L".out.bin";
       const bool written = SUCCEEDED(selftest_readback_->Map(0, &read, &data))
                            && static_cast<bool>(std::ofstream(out_path, std::ios::binary | std::ios::trunc).write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes)));
-      if (data != nullptr) selftest_readback_->Unmap(0, nullptr);
+      if (data != nullptr) {
+        selftest_readback_->Unmap(0, nullptr);
+      }
       slow_report_ += std::format("{}[TW ray tracing] reflect selftest: {} records{}", (slow_report_.empty() ? "" : "\n"), selftest_records_,
                                   written ? "" : " (its numbers could not be written)");
       selftest_readback_.Reset();
@@ -7616,7 +7622,9 @@ class RtScene12 {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
     }
     // Own ReSTIR (Glossy)'s E_lobe table outlives the path resources (filled once, lobe_table_filled_).
-    if (reflect_lobe_table_) Written(reflect_lobe_table_.Get(), DXGI_FORMAT_R32_FLOAT, REFLECT_LOBE_TABLE);
+    if (reflect_lobe_table_) {
+      Written(reflect_lobe_table_.Get(), DXGI_FORMAT_R32_FLOAT, REFLECT_LOBE_TABLE);
+    }
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(REGIR_CELLS));
 #if defined(RENODX_RTXDI_DI)
     device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));
@@ -12686,6 +12694,21 @@ class RtScene12 {
   // A compute pipeline of the scene's root signature (init's and Grazing-Angle Reflections' twins on first use; the unified
   // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_); the RECORDER build keeps its
   // DXIL. `result` (optional): CreateComputePipelineState's HRESULT, for a caller that names it.
+  bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state, HRESULT* result = nullptr) {
+    const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
+    const HRESULT made_result = device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf()));
+    if (result != nullptr) {
+      *result = made_result;
+    }
+    const bool made = SUCCEEDED(made_result);
+#if defined(RENODX_RECORDER)
+    if (made) {
+      KeepCode(state->Get(), code, bytes);
+    }
+#endif
+    return made;
+  }
+
   // A set of builds made all or none (Grazing-Angle Reflections', Own ReSTIR (Glossy)'s): each one's code (with DXR 1.2
   // its micromaps build) and pipeline. False: none kept.
   struct TwinCode {
@@ -12702,21 +12725,6 @@ class RtScene12 {
       }
     }
     return true;
-  }
-
-  bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state, HRESULT* result = nullptr) {
-    const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
-    const HRESULT made_result = device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf()));
-    if (result != nullptr) {
-      *result = made_result;
-    }
-    const bool made = SUCCEEDED(made_result);
-#if defined(RENODX_RECORDER)
-    if (made) {
-      KeepCode(state->Get(), code, bytes);
-    }
-#endif
-    return made;
   }
 
   // A 64-bit hash of `bytes` (eight at a time): the inputs' (WriteRecordingFile), the digest's, a cluster set's data.

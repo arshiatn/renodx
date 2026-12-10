@@ -3089,7 +3089,8 @@ void ReflectReservoirTexel(uint2 id) {
       const float3 previous_camera = -(row_x.w * cross(row_y.xyz, row_w.xyz) + row_y.w * cross(row_w.xyz, row_x.xyz)
                                        + row_w.w * cross(row_x.xyz, row_y.xyz)) / dot(row_x.xyz, cross(row_y.xyz, row_w.xyz));
       // Its ray start (rvr1558co M1): RayOrigin's as last frame took it, with last frame's Planar (its positions around
-      // its pixel) and last frame's camera.
+      // its pixel) and last frame's camera. Under RT_RESERVOIR_COMPACT (an 8 + 8-bit stored normal) the rebuilt Planar
+      // could flip, ReSTIR GI's D5 note below; that layout is off today.
       const float3 previous_view = normalize(previous_camera - held.xyz);
       const bool held_planar = PlanarOf(held, previous_normal, PreviousNeighbours(held_pixel));
 #if defined(CONTROL_REFLECT_WIDE_BARE_ORIGIN)
@@ -3529,7 +3530,7 @@ void ReflectPixel(uint2 id) {
     current.a = previous.a;
     if (occlusion) current_open = previous_meta.x;
   }
-#if defined(LAB_REFLECT_WIDE_SHORT_HISTORY)
+#if defined(REFLECT_WIDE) && defined(LAB_REFLECT_WIDE_SHORT_HISTORY)  // `wide` lives in the wide twins only
   const float frames_kept = lerp(2.f, MAX_SPECULAR_FRAMES, saturate(sqrt(alpha) * 3.f)) * (wide ? 0.5f : 1.f);
   const float frames = min(previous_meta.y + 1.f, mirror ? 1.f : max(frames_kept, 2.f));
 #else
