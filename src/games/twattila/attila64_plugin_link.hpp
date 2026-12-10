@@ -86,6 +86,7 @@ enum class RestartSwitch : uint8_t {
   VEGETATION_POOL,
   CONTACT_PREFETCH,
   CACHED_PARTICLE_COUNT,
+  UNIT_COPY,
   COUNT
 };
 
@@ -164,6 +165,7 @@ inline constexpr auto SCENERY_POOL_KEY = Narrow(plugin::INI_SCENERY_POOL);
 inline constexpr auto VEGETATION_POOL_KEY = Narrow(plugin::INI_VEGETATION_POOL);
 inline constexpr auto CONTACT_PREFETCH_KEY = Narrow(plugin::INI_CONTACT_PREFETCH);
 inline constexpr auto CACHED_PARTICLE_COUNT_KEY = Narrow(plugin::INI_CACHED_PARTICLE_COUNT);
+inline constexpr auto UNIT_COPY_KEY = Narrow(plugin::INI_UNIT_COPY);
 
 // A restart-only engine value a row writes, by its slot's index: the row's Tweak points `value` at `bits`, where
 // engine_tweaks' Apply writes the slider's bits; the restart mirror copies them, clamped, into ReShade.ini.
@@ -242,6 +244,7 @@ static SwitchKey switch_keys[] = {
     {.name = CACHED_PARTICLE_COUNT_KEY.data(),
      .row = plugin::ROW_PARTICLE_SUM,
      .absent = plugin::CACHED_PARTICLE_COUNT_DEFAULT},
+    {.name = UNIT_COPY_KEY.data(), .row = plugin::ROW_UNIT_COPY, .absent = plugin::UNIT_COPY_DEFAULT},
 };
 static_assert(std::size(switch_keys) == static_cast<size_t>(RestartSwitch::COUNT), "an entry for every RestartSwitch");
 // Under the mutex: the plugin's notices bits already logged.

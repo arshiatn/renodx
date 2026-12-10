@@ -112,7 +112,8 @@ int wmain(int argc, wchar_t** argv) {
     }
     for (const auto& ranges : {std::span<const battle_step::CodeRange>(battle_step::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(hand_over::CODE_RANGES),
-                               std::span<const battle_step::CodeRange>(node_clears::CODE_RANGES)}) {
+                               std::span<const battle_step::CodeRange>(node_clears::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(UNIT_COPY_CODE_RANGES)}) {
       for (const battle_step::CodeRange& range : ranges) {
         outside_ours = outside_ours && outside(range.address, range.address + range.length);
       }
@@ -816,6 +817,48 @@ int wmain(int argc, wchar_t** argv) {
     std::memcpy(&update_slot, at(0x3c3ce40), sizeof(update_slot));
     Expect(update_slot == SITES[LABEL_PARTICLE_EPOCH].address,
            "particle sum: the effects node's slot +0x70 holds the node update, the epoch's site");
+  }
+  // The unit copy row: each offset is the operand of the game's own instruction in the soldier or the rigid write
+  // task; both executes hash as hooks.hpp says, and one changed byte of each copy call is found; the tests' copies of
+  // the two executes (fake_loader.hpp) are the game's bytes.
+  Expect(*at(0x354cfe7 + 2) == TASK_RANGE_FIRST && *at(0x354cfea + 3) == TASK_RANGE_END && *at(0x354cff3 + 3) == TASK_BODY
+             && *at(0x354ca30 + 2) == 0x03 && *at(0x354cff7 + 2) == 0x1e && BODY_TARGET == 0
+             && word_at(0x354cffa + 3) == TARGET_RIGID_RECORDS && word_at(0x354d035 + 3) == TARGET_RIGID_RECORDS
+             && *at(0x354d005 + 3) == TARGET_RING_MEMORY && *at(0x354d040 + 3) == TARGET_RING_MEMORY
+             && *at(0x354ca4f + 3) == TARGET_RING_MEMORY && *at(0x354d009 + 2) == TARGET_RECORD_BYTES
+             && *at(0x354d044 + 2) == TARGET_RECORD_BYTES && *at(0x354ca44 + 2) == TARGET_RECORD_BYTES
+             && *at(0x354ca49 + 2) == BODY_FIRST_RING_INDEX && word_at(0x354ca28 + 2) == SOLDIER_RECORD_OFFSET
+             && SOLDIER_RECORD_OFFSET + UNIT_RECORD_SIZES.front() <= SOLDIER_INSTANCE_BYTES,
+         "unit copy: each offset of hooks.hpp is the operand of a write task's own instruction");
+  {
+    const auto hashes_hold = [&] {
+      return std::ranges::all_of(UNIT_COPY_CODE_RANGES, [&](const battle_step::CodeRange& range) {
+        return battle_step::Fnv1a<uint64_t>(at(range.address), range.length) == range.hash;
+      });
+    };
+    bool changes_found = hashes_hold();
+    for (const uintptr_t copy_call : {uintptr_t{0x354ca53}, uintptr_t{0x354d014}, uintptr_t{0x354d04f}}) {
+      changes_found = changes_found && *at(copy_call) == 0xe8
+                      && static_cast<uint32_t>(copy_call + 5 + word_at(copy_call + 1)) == 0x409c60;
+      *at(copy_call + 4) ^= 1;
+      changes_found = changes_found && !hashes_hold();
+      *at(copy_call + 4) ^= 1;
+    }
+    // The ranges end with each execute's ret, and the byte behind each is outside (padding).
+    for (const battle_step::CodeRange& range : UNIT_COPY_CODE_RANGES) {
+      changes_found = changes_found && *at(range.address + range.length - 1) == 0xc3;
+      *at(range.address + range.length) ^= 1;
+      changes_found = changes_found && hashes_hold();
+      *at(range.address + range.length) ^= 1;
+    }
+    Expect(changes_found && hashes_hold(),
+           "unit copy: both write tasks' executes hash as read, each of the three copy calls is a call of the game's "
+           "one memcpy import, and a changed byte of any is found");
+    Expect(std::memcmp(at(UNIT_COPY_CODE_RANGES[0].address), SOLDIER_WRITE_CODE.data(), SOLDIER_WRITE_CODE.size()) == 0
+               && UNIT_COPY_CODE_RANGES[0].length == SOLDIER_WRITE_CODE.size()
+               && std::memcmp(at(UNIT_COPY_CODE_RANGES[1].address), RIGID_WRITE_CODE.data(), RIGID_WRITE_CODE.size()) == 0
+               && UNIT_COPY_CODE_RANGES[1].length == RIGID_WRITE_CODE.size(),
+           "unit copy: the tests' copies of both executes are the game file's bytes");
   }
 
   WriteTweakObjects();
@@ -1538,6 +1581,27 @@ int wmain(int argc, wchar_t** argv) {
              "hand-over on the game file: a changed byte of the code the unit stands on is the lane 'code differs', "
              "with the row's line; the sites stay in");
     }
+  }
+
+  // The unit copy row on the game file: with its value key 1 a copy's init and game start find both executes as read
+  // and turn the copy on; the first init above (no key) says the game's copies run.
+  {
+    const Plugin copy = copy_on_the_game_again(L"unit_copy_on");
+    const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_UNIT_COPY, L"1", ini_path.c_str());
+    {
+      const std::scoped_lock lock(log_mutex);
+      log_lines.clear();
+    }
+    const bool init_ran = (copy.init != nullptr && copy.init(&api) == 0);
+    DeleteFileW(ini_path.c_str());
+    if (init_ran) {
+      copy.game_started(&api);
+    }
+    Expect(init_ran && Logged("renodx_attila64: site RIGID_WRITE_ENTRY 0x354cfe0: applied") && Logged(", unit copy on")
+               && Logged("renodx_attila64: unit copy: on (soldiers and objects)") && !Logged("unit copy: game code differs")
+               && copy.block->rows_changed.load() == 0,
+           "unit copy on the game file: UnitCopy=1 is live after the game's start, both executes as read");
   }
 
   // The build check on the game file: one byte of the build id changed, and a copy's init refuses the game and

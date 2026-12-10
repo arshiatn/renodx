@@ -99,9 +99,12 @@ static NearCodeWatch near_code_watch;
 // kernel (block_pool.hpp): gate 33937a0, the entry and its callers, the ten add functions of the rigid and the decal
 // list. The vegetation pool's entry (vegetation_pool.hpp VegetationEntry) the same: gate 3542c30, the entry and its
 // callers, the grass add function and the two vegetation add functions. So the hook bodies need no landing pads, and every function they call
-// is noexcept. The list warm hook calls no game code before its tail call; its prefetch is an inline builtin
-// (prefetcht0), not a call. The particle sum row's two epoch hooks leave no frame either; its sum hook keeps one around
-// the game's sum on a miss and on a checked hit, and no frame above its site catches (gate 32fba50).
+// is noexcept. The list warm and rigid write hooks call no game code before their tail call but on the test key
+// UnitCopyCheck's first tasks, where the game's execute runs under their frame and calls only its memcpy import (read:
+// 0x354ca10 and 0x354cfe0 call nothing else; gate 354cfe0); their copy and prefetch are inline code of ours (movups,
+// prefetcht0) and, for a record size the game's types do not have, the C library's memcpy. The particle sum row's two
+// epoch hooks leave no frame either; its sum hook keeps one around the game's sum on a miss and on a checked hit, and
+// no frame above its site catches (gate 32fba50).
 using PackFn = bool(ATTILA64_GAME_CALL*)(void* self, void* context, bool flag, void* list, uint32_t first,
                                          uint32_t* cursor, uint32_t count, uint32_t* written) noexcept;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
@@ -148,6 +151,35 @@ inline constexpr size_t TASK_BODY = 0x40;         // (0x354ca24)
 inline constexpr size_t BODY_LIST = 0x8;          // (0x354ca33)
 inline constexpr size_t LIST_ITEMS = 0x8;         // the instance pointers (0x354ca39)
 inline constexpr size_t SOLDIER_INSTANCE_BYTES = 0x108;  // the task copies its bytes 0x88..0xff
+// The write tasks' target (body +0x0 in both tasks): the record size and the mapped memory of its ring writer. Record
+// i goes to memory + (i - first ring index) x size, the product in 32 bits as the game's imul. The rigid instances'
+// write task (0x354cfe0) has the same range and body offsets; its records are a pointer array of the target, and its
+// first ring index is 0.
+inline constexpr size_t BODY_TARGET = 0x0;             // (0x354ca30, 0x354cff7)
+inline constexpr size_t BODY_FIRST_RING_INDEX = 0x10;  // uint32_t, the soldier task only (0x354ca49)
+inline constexpr size_t TARGET_RECORD_BYTES = 0x74;    // uint32_t (0x354ca44, 0x354d009, 0x354d044)
+inline constexpr size_t TARGET_RING_MEMORY = 0x78;     // (0x354ca4f, 0x354d005, 0x354d040)
+inline constexpr size_t TARGET_RIGID_RECORDS = 0xd0;   // the rigid task's record pointers (0x354cffa, 0x354d035)
+inline constexpr size_t SOLDIER_RECORD_OFFSET = 0x88;  // the record inside a soldier instance (0x354ca28)
+// [OURS: the look-ahead of Ainsworth and Jones, "Software Prefetching for Indirect Memory Accesses", CGO 2017; the
+// count is the lab cell's pick.]
+inline constexpr uint32_t PREFETCH_RECORDS_AHEAD = 8;
+// The record sizes of the game's soldier and rigid types (read from the game's ELF): CopyRecords has an inline copy
+// for each, and the check line names the ones it saw in this order.
+inline constexpr std::array<uint32_t, 7> UNIT_RECORD_SIZES = {120, 112, 108, 64, 56, 28, 16};
+// The game code the unit copy stands in for, as FNV-1a (64 bits) of its bytes in memory: each write task's execute
+// after the bytes its hook replaces up to its ret, the three copy calls included (another party's call there fails
+// the check, and the game's code runs as it is).
+inline constexpr std::array<battle_step::CodeRange, 2> UNIT_COPY_CODE_RANGES = {{
+    {.address = 0x354ca10 + battle_step::HOOK_BYTES, .length = 0x58, .hash = 0x925b917fc496c93c},
+    {.address = 0x354cfe0 + battle_step::HOOK_BYTES, .length = 0x83, .hash = 0x2e8709e1da4e710b},
+}};
+static_assert(SITES[LABEL_LIST_WARM_ENTRY].address == 0x354ca10 && SITES[LABEL_RIGID_WRITE_ENTRY].address == 0x354cfe0
+              && SITES[LABEL_LIST_WARM_ENTRY].length == battle_step::HOOK_BYTES
+              && SITES[LABEL_RIGID_WRITE_ENTRY].length == battle_step::HOOK_BYTES);
+// The test key UnitCopyCheck reads a task's ring bytes back only up to this many (the ring may be uncached memory,
+// slow to read); a bigger task runs the game's execute unchecked.
+inline constexpr size_t UNIT_COPY_CHECK_TASK_BYTES = size_t{1} << 20;
 
 inline constexpr size_t NODE_ENABLED_OFFSET = 0x28;             // a byte; the game returns at once when it is 0
 inline constexpr size_t VIEW_KIND_SLOT = 0x80 / sizeof(void*);  // the view's pass kind, a virtual
@@ -546,31 +578,239 @@ static ATTILA64_GAME_CALL void* StepTaskEntry(void* task) {
   return result;
 }
 
-// False from init on when the add-on's value key ListWarm is 0 (main.cpp): the list warm row's hook then only passes
-// the task on.
+// False from init on when the add-on's value key ListWarm is 0 (main.cpp): the list warm row's hook then prefetches
+// nothing.
 static bool list_warm_prefetches = true;
+// The unit copy row (ROW_UNIT_COPY). start_pending: the row is in, its value key is not 0, init's code check held and
+// no game start has taken it yet (main.cpp). live: both write hooks copy; set at the first game start only, cleared
+// for the session by a check that found a difference. checks_left: the test key UnitCopyCheck's tasks not taken yet
+// (signed: a taker past the last leaves it below 0). Each is a flag of its own, read relaxed once per task.
+struct UnitCopy {
+  std::atomic<bool> start_pending = false;
+  std::atomic<bool> live = false;
+  std::atomic<bool> ring_logged = false;
+  std::atomic<int32_t> checks_left = 0;
+};
+static UnitCopy unit_copy;
+// What the test key's checked tasks found, summed when each finishes: a one-shot trace of the first tasks, nothing on
+// an unchecked task's path.
+struct UnitCopyTally {
+  uint32_t finished = 0;
+  uint32_t soldier_tasks = 0;
+  uint32_t unchecked = 0;
+  uint32_t sizes_seen = 0;       // a bit per UNIT_RECORD_SIZES entry, the bit behind them for any other size
+  uint64_t bytes_read_back = 0;
+  int64_t read_back_ticks = 0;   // QueryPerformanceCounter, summed over the tasks
+  bool differs = false;
+};
+struct UnitCopyCheck {
+  std::shared_mutex mutex;
+  UnitCopyTally tally;
+  uint32_t wanted = 0;  // the test key's count, set at init
+};
+static UnitCopyCheck unit_copy_check;
+
+// Every cache line of [start, start + bytes), once, rising. The lines are counted: a walk by address would not end for
+// a range at the top of the address space. A prefetch writes nothing and cannot fault (Intel SDM PREFETCHh, AMD APM
+// PREFETCHlevel).
+static void PrefetchLines(uintptr_t start, size_t bytes) noexcept {
+  const uintptr_t first_line = start & ~uintptr_t{battle_step::CACHE_LINE_BYTES - 1};
+  const size_t lines = (start - first_line + bytes + battle_step::CACHE_LINE_BYTES - 1) / battle_step::CACHE_LINE_BYTES;
+  for (size_t line = 0; line < lines; ++line) {
+    PrefetchRead(reinterpret_cast<const void*>(first_line + (line * battle_step::CACHE_LINE_BYTES)));
+  }
+}
+
+// ROW_UNIT_COPY: a write task's copy as the game's loop does it: record `index` from sources[index] + source_offset to
+// ring + (index - first_ring_index) x record_bytes, the product in 32 bits as the game's imul. No call per record: the
+// game's record sizes are copies the compiler must expand inline (a std::memcpy per case is merged back into one call).
+// Records in index order, as the game's loop. The record PREFETCH_RECORDS_AHEAD ahead is prefetched [Ainsworth and
+// Jones, CGO 2017]. The sfence orders the stores before the task's completion (the ring may be write-combined memory,
+// whose stores are weakly ordered: Intel SDM Vol. 3A 11.3.1). A function of its own, not a lambda of CopyTaskRecords:
+// the lab builds this text as its kernel (lab_kernel.py cuts it) and gate3.py reads it by name: its second caller.
+static void CopyRecords(uint8_t* ring, const uint8_t* const* sources, size_t source_offset, uint32_t first, uint32_t end,
+                        uint32_t first_ring_index, uint32_t record_bytes) noexcept {
+  for (uint32_t index = first; index < end; ++index) {
+    if (end - index > PREFETCH_RECORDS_AHEAD) {
+      PrefetchLines(reinterpret_cast<uintptr_t>(sources[index + PREFETCH_RECORDS_AHEAD]) + source_offset, record_bytes);
+    }
+    uint8_t* destination = ring + static_cast<uint32_t>((index - first_ring_index) * record_bytes);
+    const uint8_t* source = sources[index] + source_offset;
+    // UNIT_RECORD_SIZES, each with a constant size (the builtin takes no other); any other size is copied too.
+    switch (record_bytes) {
+      case 120:
+        __builtin_memcpy_inline(destination, source, 120);
+        break;
+      case 112:
+        __builtin_memcpy_inline(destination, source, 112);
+        break;
+      case 108:
+        __builtin_memcpy_inline(destination, source, 108);
+        break;
+      case 64:
+        __builtin_memcpy_inline(destination, source, 64);
+        break;
+      case 56:
+        __builtin_memcpy_inline(destination, source, 56);
+        break;
+      case 28:
+        __builtin_memcpy_inline(destination, source, 28);
+        break;
+      case 16:
+        __builtin_memcpy_inline(destination, source, 16);
+        break;
+      default:
+        std::memcpy(destination, source, record_bytes);
+        break;
+    }
+  }
+  _mm_sfence();
+}
+
+// Whether both write tasks' executes in memory are the code that was read: at init, and again at the game's start
+// (another party may write after our init).
+[[nodiscard]] static bool CheckUnitCopyCode(const LoaderApi& api) noexcept {
+  return battle_step::CheckCodeRanges(UNIT_COPY_CODE_RANGES, {},
+                                      "renodx_attila64: unit copy: game code differs (%#x+%#x)", api);
+}
+
+// A live write task's range, for both write hooks: copied by CopyRecords, and the game's execute does not run (null
+// is what it returns, 0x354ca60 and 0x354d05b). The first call logs the ring's pages, once. A task the test key
+// UnitCopyCheck takes is checked instead: its range goes into a block of ours, then the game's execute runs as an
+// ordinary call and writes the ring, then each record at its ring address is compared with the block's. The task that
+// finishes the key's count logs the check's one line (no check still runs by then); a difference logs its own line
+// and ends the unit copy for the session. The line's read-back time tells the ring's cache type, which its pages'
+// protection does not: uncached memory reads many times slower than a block of ours.
+static void* CopyTaskRecords(void* task, SiteLabel label, uint8_t* ring, const uint8_t* const* sources,
+                             size_t source_offset, uint32_t first, uint32_t end, uint32_t first_ring_index,
+                             uint32_t record_bytes) noexcept {
+  if (!unit_copy.ring_logged.load(std::memory_order_relaxed) && !unit_copy.ring_logged.exchange(true)) {
+    MEMORY_BASIC_INFORMATION pages = {};
+    VirtualQuery(ring, &pages, sizeof(pages));
+    loader->log("renodx_attila64: unit copy: ring memory protect %#lx, type %#lx (its pages, not its cache type)",
+                pages.Protect, pages.Type);
+  }
+  if (unit_copy.checks_left.load(std::memory_order_relaxed) <= 0
+      || unit_copy.checks_left.fetch_sub(1, std::memory_order_relaxed) <= 0) {
+    CopyRecords(ring, sources, source_offset, first, end, first_ring_index, record_bytes);
+    return nullptr;
+  }
+  const size_t block_bytes = size_t{end - first} * record_bytes;
+  uint8_t* block = nullptr;
+  if (block_bytes != 0 && block_bytes <= UNIT_COPY_CHECK_TASK_BYTES) {
+    block = static_cast<uint8_t*>(VirtualAlloc(nullptr, block_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+  }
+  if (block != nullptr) {
+    CopyRecords(block, sources, source_offset, first, end, first, record_bytes);
+  }
+  void* const result = reinterpret_cast<TaskExecuteFn>(originals[label])(task);
+  uint32_t differing_record = end;  // `end`: none
+  LARGE_INTEGER read_start = {};
+  LARGE_INTEGER read_end = {};
+  if (block != nullptr) {
+    QueryPerformanceCounter(&read_start);
+    for (uint32_t index = first; index < end; ++index) {
+      if (std::memcmp(ring + static_cast<uint32_t>((index - first_ring_index) * record_bytes),
+                      block + (size_t{index - first} * record_bytes), record_bytes)
+          != 0) {
+        differing_record = index;
+        break;
+      }
+    }
+    QueryPerformanceCounter(&read_end);
+    VirtualFree(block, 0, MEM_RELEASE);
+  }
+  const bool soldier_task = (label == LABEL_LIST_WARM_ENTRY);
+  UnitCopyTally tally;
+  {
+    const std::unique_lock lock(unit_copy_check.mutex);
+    UnitCopyTally* sum = &unit_copy_check.tally;
+    ++sum->finished;
+    sum->soldier_tasks += soldier_task ? 1 : 0;
+    sum->differs = sum->differs || differing_record != end;
+    if (block != nullptr) {
+      sum->sizes_seen |= 1u << (std::ranges::find(UNIT_RECORD_SIZES, record_bytes) - UNIT_RECORD_SIZES.begin());
+      sum->bytes_read_back += block_bytes;
+      sum->read_back_ticks += read_end.QuadPart - read_start.QuadPart;
+    } else {
+      ++sum->unchecked;
+    }
+    tally = *sum;
+  }
+  if (differing_record != end) {
+    unit_copy.live.store(false, std::memory_order_relaxed);
+    loader->log("renodx_attila64: unit copy: check: differs (size %u, record %u of a %s task), the game's copies run",
+                record_bytes, differing_record, (soldier_task ? "soldier" : "rigid"));
+  } else if (tally.finished == unit_copy_check.wanted && !tally.differs) {
+    char sizes[48] = {};
+    size_t sizes_length = 0;
+    for (size_t size = 0; size < UNIT_RECORD_SIZES.size(); ++size) {
+      if ((tally.sizes_seen & (1u << size)) != 0) {
+        sizes_length += std::max(0, std::snprintf(sizes + sizes_length, sizeof(sizes) - sizes_length, " %u",
+                                                  UNIT_RECORD_SIZES[size]));
+      }
+    }
+    LARGE_INTEGER frequency = {};
+    QueryPerformanceFrequency(&frequency);
+    loader->log("renodx_attila64: unit copy: check: %u tasks (soldier %u, objects %u), record sizes%s%s, 0 differ, "
+                "%llu KB read back in %lld ms, %u unchecked",
+                tally.finished, tally.soldier_tasks, tally.finished - tally.soldier_tasks, sizes,
+                (((tally.sizes_seen >> UNIT_RECORD_SIZES.size()) != 0) ? " other" : ""),
+                static_cast<unsigned long long>(tally.bytes_read_back / 1024),
+                static_cast<long long>((tally.read_back_ticks * 1000) / frequency.QuadPart), tally.unchecked);
+  }
+  return result;
+}
+
 // ROW_LIST_WARM: before the game's write task copies its range, every cache line of each instance in the range is
 // prefetched on this thread, so that the drawing thread's draw loop over the same range, right after the write, gets
 // them from this core's L2 by a transfer inside the core complex (or from its L3 after an eviction) instead of memory
 // [OURS: helper-thread prefetching (Collins et al., ISCA 2001) placed in the game's own parallel phase]. It reads only
-// what the game's task reads next; a prefetch writes nothing and cannot fault (Intel SDM PREFETCHh, AMD APM
-// PREFETCHlevel). Then the game's task with its own frame (a tail call).
+// what the game's task reads next. Then, while the unit copy is live (ROW_UNIT_COPY), the range is copied here and the
+// game's execute does not run; else the game's task with its own frame (a tail call).
 static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
   LogFirstCall(LABEL_LIST_WARM_ENTRY);
   const uint32_t first = battle_step::At<uint32_t>(task, TASK_RANGE_FIRST);
   const uint32_t end = battle_step::At<uint32_t>(task, TASK_RANGE_END);
-  // The game reads the body only for a range that is not empty (0x354ca22); `<` keeps this loop bounded where the
-  // game's `!=` would not.
-  if (list_warm_prefetches && first < end) {
+  const bool copies = unit_copy.live.load(std::memory_order_relaxed);
+  // The game reads the body only for a range that is not empty (0x354ca22); `<` keeps these loops bounded where the
+  // game's `!=` would not, and a reversed range runs the game's own code.
+  if (first < end && (list_warm_prefetches || copies)) {
     void* body = battle_step::At<void*>(task, TASK_BODY);
     void* list = battle_step::At<void*>(body, BODY_LIST);
-    void* const* const instances = battle_step::At<void**>(list, LIST_ITEMS);
-    for (uint32_t index = first; index < end; ++index) {
-      // Each line the instance's bytes touch, once: 5 lines at 8-byte alignment, 6 at worst.
-      battle_step::PrefetchLines(instances[index], SOLDIER_INSTANCE_BYTES);
+    const uint8_t* const* const instances = battle_step::At<const uint8_t* const*>(list, LIST_ITEMS);
+    if (list_warm_prefetches) {
+      for (uint32_t index = first; index < end; ++index) {
+        // 5 lines at 8-byte alignment, 6 at worst.
+        PrefetchLines(reinterpret_cast<uintptr_t>(instances[index]), SOLDIER_INSTANCE_BYTES);
+      }
+    }
+    if (copies) {
+      void* target = battle_step::At<void*>(body, BODY_TARGET);
+      return CopyTaskRecords(task, LABEL_LIST_WARM_ENTRY, battle_step::At<uint8_t*>(target, TARGET_RING_MEMORY),
+                             instances, SOLDIER_RECORD_OFFSET, first, end,
+                             battle_step::At<uint32_t>(body, BODY_FIRST_RING_INDEX),
+                             battle_step::At<uint32_t>(target, TARGET_RECORD_BYTES));
     }
   }
   [[clang::musttail]] return reinterpret_cast<TaskExecuteFn>(originals[LABEL_LIST_WARM_ENTRY])(task);
+}
+
+// ROW_UNIT_COPY: the rigid instances' write task (all rigid types share it). While the unit copy is live its range is
+// copied here and the game's execute does not run; else the game's task with its own frame (a tail call). The game
+// reads the body only for a range that is not empty (0x354cff1), and a reversed range runs the game's own code.
+static ATTILA64_GAME_CALL void* RigidWriteEntry(void* task) {
+  LogFirstCall(LABEL_RIGID_WRITE_ENTRY);
+  const uint32_t first = battle_step::At<uint32_t>(task, TASK_RANGE_FIRST);
+  const uint32_t end = battle_step::At<uint32_t>(task, TASK_RANGE_END);
+  if (first < end && unit_copy.live.load(std::memory_order_relaxed)) {
+    void* body = battle_step::At<void*>(task, TASK_BODY);
+    void* target = battle_step::At<void*>(body, BODY_TARGET);
+    return CopyTaskRecords(task, LABEL_RIGID_WRITE_ENTRY, battle_step::At<uint8_t*>(target, TARGET_RING_MEMORY),
+                           battle_step::At<const uint8_t* const*>(target, TARGET_RIGID_RECORDS), 0, first, end, 0,
+                           battle_step::At<uint32_t>(target, TARGET_RECORD_BYTES));
+  }
+  [[clang::musttail]] return reinterpret_cast<TaskExecuteFn>(originals[LABEL_RIGID_WRITE_ENTRY])(task);
 }
 
 // ROW_HAND_OVER. The tick function, on the game's main thread: the first one compares the near code init noted, once;
@@ -1685,6 +1925,7 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[LABEL_PARTICLE_PASS] = reinterpret_cast<void*>(&ParticlePassEntry);
   hooks[LABEL_PARTICLE_EPOCH] = reinterpret_cast<void*>(&ParticleEpochEntry);
   hooks[LABEL_PARTICLE_SUM] = reinterpret_cast<void*>(&ParticleSumEntry);
+  hooks[LABEL_RIGID_WRITE_ENTRY] = reinterpret_cast<void*>(&RigidWriteEntry);
   return hooks;
 }();
 // Each mid-function site's gate: its handler is called only while a bit of `mask` is set in *word (the sprite site's

@@ -1325,7 +1325,7 @@ int wmain(int argc, wchar_t** argv) {
     Expect(dll_bytes.find("\0node clears\0"sv) != std::string::npos
                && dll_bytes.find("\0NODE_CLEARS_ENTRY\0"sv) != std::string::npos,
            "N18: the DLL file holds the row's word and its site's word as whole strings");
-    Expect(ROW_NODE_CLEARS == 18 && ROW_COUNT == 22 && std::wstring_view(ROW_INI_KEYS[ROW_NODE_CLEARS]) == L"NodeClears"
+    Expect(ROW_NODE_CLEARS == 18 && ROW_COUNT == 23 && std::wstring_view(ROW_INI_KEYS[ROW_NODE_CLEARS]) == L"NodeClears"
                && SITES[LABEL_NODE_CLEARS_ENTRY].address == node_clears::NODE_CLEAR
                && SITES[LABEL_NODE_CLEARS_ENTRY].length == node_clears::HOOK_BYTES
                && SITES[LABEL_NODE_CLEARS_ENTRY].row == ROW_NODE_CLEARS && SITES[LABEL_NODE_CLEARS_ENTRY].kind == SITE_HOOK,

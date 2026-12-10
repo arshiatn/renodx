@@ -84,6 +84,8 @@ foreach ($key in 'DrawRecordingStage', 'DrawRecordingDepthA', 'DrawRecordingColo
 Check ((Read-Source 'worker_pool.hpp') -match 'constexpr uint32_t DEFAULT_SPIN_US = 3;') 'pool spin 3 us'
 # Faster Game CPU Code (graphics_page.hpp's row, addon.cpp's binding) on; RENODX_TW_ANIMATION_SCHEDULE unset: stream.
 Check ((Read-Source 'graphics_page.hpp') -match '(?s)\.key = "FasterGameCpuCode",.{0,200}?\.default_value = 1\.f,' -and $text -match '(?m)^float engine_code_row = 1\.f;') 'FasterGameCpuCode default 1'
+# Faster Unit Data Copy: the row, its binding and the plugin's own default for a missing key agree (0 until its bar).
+Check ($text -match '(?s)\.key = "UnitCopy",\s+\.binding = &unit_copy_row,\s+\.default_value = 0\.f,' -and $text -match '(?m)^float unit_copy_row = 0\.f;' -and (Read-Source 'attila64_plugin\plugin_block.h') -match '(?m)^inline constexpr int UNIT_COPY_DEFAULT = 0;\r?$') 'UnitCopy default 0 (row, binding, plugin key)'
 Check ((Read-Source 'animation_rows.hpp').Contains('(text == "bulk" ? Schedule::BULK : Schedule::STREAM)')) 'animation schedule stream unless bulk'
 # FCA item 1 (a bug fix, no row): the CPUs the game may use (the bench's env, else cpu_sets::Update every present), the pool's
 # room from BudgetWorkers (none below 8 CPUs), every pool user's stage gated by it (L1 in its three places, C's worker stages

@@ -108,6 +108,9 @@ enum Row : uint32_t {
   // Cached Particle Count: the effects node's visible particle sum once per node and generation instead of once per
   // view (hooks.hpp ParticleSumEntry). Three entry hooks, restart-only; the game's own number either way.
   ROW_PARTICLE_SUM,
+  // Unit Copy: the soldier and rigid write tasks' copies into the drawing ring done by the plugin (hooks.hpp
+  // CopyRecords). Restart-only; the same bytes.
+  ROW_UNIT_COPY,
   ROW_COUNT
 };
 
@@ -370,7 +373,7 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"ParallelEffects", L"BattleStep", L"ContactSplit",
                                                            L"SpriteShadows", L"SoldierParts", L"HandOver",
                                                            L"AnimPages", L"NodeClears", L"ListWarm",
-                                                           L"SoundGuard", L"ParticleSum"};
+                                                           L"SoundGuard", L"ParticleSum", L"UnitCopy"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The restart-only values the add-on writes and the plugin reads at init.
 inline constexpr wchar_t INI_VALUES_SECTION[] = L"Attila64Plugin.Values";
@@ -504,6 +507,16 @@ inline constexpr wchar_t INI_SOUND_GUARD[] = L"SoundGuard";
 // passed. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_CACHED_PARTICLE_COUNT[] = L"CachedParticleCount";
 inline constexpr int CACHED_PARTICLE_COUNT_DEFAULT = 0;
+// Unit Copy for the next start, a whole number (ProfileInt): 0, or no key, keeps the game's own copies in the unit copy
+// row's hooks (the row is still checked, and in when its checks pass), any other number copies in the plugin. Off
+// until its in-game bar has passed. The add-on writes 0 or 1.
+inline constexpr wchar_t INI_UNIT_COPY[] = L"UnitCopy";
+inline constexpr int UNIT_COPY_DEFAULT = 0;
+// A test key of [Attila64Plugin.Values], the ini alone (ProfileInt), read once at init: how many of the first write
+// tasks the unit copy checks against the game's own copy (hooks.hpp CheckedCopy), 0..UNIT_COPY_CHECK_MAX; 0, or no
+// key, checks none.
+inline constexpr wchar_t INI_UNIT_COPY_CHECK[] = L"UnitCopyCheck";
+inline constexpr int UNIT_COPY_CHECK_MAX = 65536;
 // A test arm of [Attila64Plugin], the ini alone (ProfileInt), read once at init: 0 writes the atan2 sites that have an
 // int tail (the form atan2_lrint, game_code.hpp) as plain atan2 sites and places the kernels without that form's two
 // edits; any other number, or no key, uses the form. The same results either way; Faster Game CPU Code 0 turns it off

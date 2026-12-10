@@ -77,7 +77,7 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"shadow map"}, {"grass"},            {"grass cells"}, {"campaign trees"}, {"sprites"},
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
     {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}, {"sound guard"},
-    {"particle sum"}}};
+    {"particle sum"}, {"unit copy"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -1747,6 +1747,23 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     ApplyParticleSumKey(values_int(INI_CACHED_PARTICLE_COUNT, CACHED_PARTICLE_COUNT_DEFAULT) != 0,
                         GetEnvironmentVariableW(L"RENODX_TW_COUNT_CHECK", nullptr, 0) != 0);
   }
+  // The unit copy row (hooks.hpp CopyRecords) by the node clears row's rule: with its value key 0 (the default until
+  // its bar has passed) its hook stays in and passes every task on; else it copies only on the game's code as read,
+  // checked here and again at the game's first start. A test key: how many of the first tasks are checked against the
+  // game's own copy.
+  if ((block.rows_applied & RowBit(ROW_UNIT_COPY)) != 0) {
+    if (values_int(INI_UNIT_COPY, UNIT_COPY_DEFAULT) == 0) {
+      loader->log("renodx_attila64: unit copy: UnitCopy 0 in [Attila64Plugin.Values], the game's copies run");
+    } else {
+      unit_copy.start_pending.store(CheckUnitCopyCode(*api), std::memory_order_relaxed);
+      if (const int check_key = std::clamp(values_int(INI_UNIT_COPY_CHECK, 0), 0, UNIT_COPY_CHECK_MAX);
+          check_key > 0) {
+        unit_copy_check.wanted = static_cast<uint32_t>(check_key);
+        unit_copy.checks_left.store(check_key, std::memory_order_relaxed);
+        loader->log("renodx_attila64: unit copy: test key UnitCopyCheck=%d", check_key);
+      }
+    }
+  }
   // A test key: the core count the contact split's helper cap uses in place of the CPU's. With the row's site in,
   // whatever its code check said; nothing else reads the key. And the row's value key, as the list warm row's: 0 keeps
   // the split and prefetches nothing; else the parts test key picks the parts that prefetch.
@@ -2200,6 +2217,20 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
     node_clears::StartPool(*loader);
     if (node_clears::state.pool_threads != 0) {
       node_clears::state.main_tid.store(GetCurrentThreadId(), std::memory_order_release);
+    }
+  }
+  // The unit copy row by the same rule, at the first start only (it takes init's result; a later start changes
+  // nothing, so a copy a check has ended stays off): neither its own site nor the list warm row's, whose hook holds
+  // the soldier copy, changed after we patched it, and both executes' code after the loader's late writes. Without
+  // the list warm row the rigid task alone is copied.
+  if (unit_copy.start_pending.exchange(false, std::memory_order_relaxed)) {
+    if ((block.rows_changed.load(std::memory_order_relaxed) & (RowBit(ROW_UNIT_COPY) | RowBit(ROW_LIST_WARM))) != 0) {
+      loader->log("renodx_attila64: unit copy: off (site changed after we patched it)");
+    } else if (CheckUnitCopyCode(*loader)) {
+      loader->log(((block.rows_applied & RowBit(ROW_LIST_WARM)) != 0)
+                      ? "renodx_attila64: unit copy: on (soldiers and objects)"
+                      : "renodx_attila64: unit copy: on (objects only: list warm row out)");
+      unit_copy.live.store(true, std::memory_order_release);
     }
   }
   // The engine values, once: the game's static constructors have built them, and its sound start (the reader of the

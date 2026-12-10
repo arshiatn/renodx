@@ -707,7 +707,8 @@ int wmain(int argc, wchar_t** argv) {
                && REPLACEMENTS[LABEL_LIST_WARM_ENTRY] == reinterpret_cast<void*>(&ListWarmEntry)
                && REPLACEMENTS[LABEL_PARTICLE_PASS] == reinterpret_cast<void*>(&ParticlePassEntry)
                && REPLACEMENTS[LABEL_PARTICLE_EPOCH] == reinterpret_cast<void*>(&ParticleEpochEntry)
-               && REPLACEMENTS[LABEL_PARTICLE_SUM] == reinterpret_cast<void*>(&ParticleSumEntry),
+               && REPLACEMENTS[LABEL_PARTICLE_SUM] == reinterpret_cast<void*>(&ParticleSumEntry)
+               && REPLACEMENTS[LABEL_RIGID_WRITE_ENTRY] == reinterpret_cast<void*>(&RigidWriteEntry),
            "labels: each holds its own hook");
     Expect(LABEL_STEP_ENTRY == 2 && SITES[LABEL_STEP_ENTRY].row == ROW_CPU_PLACEMENT
                && SITES[ROW_BONE_FLUSH].label == LABEL_PACK_ENTRY && SITES[ROW_PASS_DRAW].label == LABEL_VIEW_DRAW_ENTRY
@@ -2029,6 +2030,23 @@ int wmain(int argc, wchar_t** argv) {
                                                   (mode_key.size() + 1) * sizeof(wchar_t)))
                       != std::string::npos,
            "dll: the file holds the parallel effects row's word as a whole string, and the EffectsMode key");
+    // The unit copy row: its word, its two on lines and its check line's start for the batch tool, and both keys.
+    const std::wstring_view copy_key(INI_UNIT_COPY);
+    const std::wstring_view copy_check_key(INI_UNIT_COPY_CHECK);
+    Expect(dll_bytes.find("\0unit copy\0"sv) != std::string::npos
+               && dll_bytes.find("\0renodx_attila64: unit copy: on (soldiers and objects)\0"sv) != std::string::npos
+               && dll_bytes.find("\0renodx_attila64: unit copy: on (objects only: list warm row out)\0"sv)
+                      != std::string::npos
+               && dll_bytes.find("\0renodx_attila64: unit copy: check: %u tasks (soldier %u, objects %u), record sizes"sv)
+                      != std::string::npos
+               && dll_bytes.find("\0renodx_attila64: unit copy: test key UnitCopyCheck=%d\0"sv) != std::string::npos
+               && dll_bytes.find(std::string_view(reinterpret_cast<const char*>(copy_key.data()),
+                                                  (copy_key.size() + 1) * sizeof(wchar_t)))
+                      != std::string::npos
+               && dll_bytes.find(std::string_view(reinterpret_cast<const char*>(copy_check_key.data()),
+                                                  (copy_check_key.size() + 1) * sizeof(wchar_t)))
+                      != std::string::npos,
+           "dll: the file holds the unit copy row's word, its on and check lines and its two keys");
   }
 
   const auto render_state_of = [](const Block* shared) {
@@ -2708,6 +2726,13 @@ int wmain(int argc, wchar_t** argv) {
                && Logged(", list warm off") == (row == ROW_LIST_WARM)
                && Logged(", list warm on") == (row != ROW_LIST_WARM),
            "dll: the list warm row's key 0 is its site's skipped (OFF) line and its word off in the rows line");
+    Expect(Logged("renodx_attila64: site RIGID_WRITE_ENTRY 0x354cfe0: skipped (OFF)") == (row == ROW_UNIT_COPY)
+               && Logged("renodx_attila64: site RIGID_WRITE_ENTRY 0x354cfe0: applied") == (row != ROW_UNIT_COPY)
+               && Logged(", unit copy off") == (row == ROW_UNIT_COPY) && Logged(", unit copy on") == (row != ROW_UNIT_COPY)
+               && Logged("renodx_attila64: unit copy: UnitCopy 0 in [Attila64Plugin.Values], the game's copies run")
+                      == (row != ROW_UNIT_COPY),
+           "dll: the unit copy row's key 0 is its site's skipped (OFF) line and its word off in the rows line; with "
+           "the row in and no value key, its one line says the game's copies run");
     Expect(Logged("renodx_attila64: site PAIRS_ENTRY 0x79a690: skipped (OFF)") == (row == ROW_BATTLE_STEP)
                && Logged(", battle step off") == (row == ROW_BATTLE_STEP)
                && Logged(", battle step on") == (row != ROW_BATTLE_STEP),
@@ -2851,6 +2876,249 @@ int wmain(int argc, wchar_t** argv) {
                  && !Logged("cached particle count:"),
              "dll: the sum's hook refused behind both epochs leaves the sum the game's and the row out");
       failing_hook_calls = 0;
+    }
+    set_ini_key_off(nullptr);
+  }
+
+  // The unit copy row (hooks.hpp CopyRecords): when its two hooks copy, seen through the sites themselves. The fake
+  // game holds both write tasks' executes as the game file does (fake_loader.hpp), so the row's code check passes at
+  // init and at the game's start; a case changes one byte of a copy call, a site or a key. After the start each
+  // execute's code behind its hook's five bytes is replaced by a fake that counts its call and returns null (the check
+  // no longer reads it), and each site is called on a fake task of two records: live = the ring holds both records
+  // and the fake execute was not called; passed on = the fake execute was called once and the ring is untouched.
+  {
+    constexpr uintptr_t SOLDIER_EXECUTE = 0x354ca15;
+    constexpr uintptr_t RIGID_EXECUTE = 0x354cfe5;
+    constexpr uintptr_t SOLDIER_WRITE_RECORD = 0x6f0020;  // a PairsRecord each: the task and the calls
+    constexpr uintptr_t RIGID_WRITE_RECORD = 0x6f0030;
+    constexpr uintptr_t SOLDIER_COPY_CALL = SOLDIER_EXECUTE + 0x3e;
+    constexpr uintptr_t RIGID_COPY_CALL = RIGID_EXECUTE + 0x2f;
+    constexpr uintptr_t RIGID_COPY_CALL_2 = RIGID_EXECUTE + 0x6a;
+    Expect(SOLDIER_EXECUTE == SITES[LABEL_LIST_WARM_ENTRY].address + 5 && RIGID_EXECUTE == SITES[LABEL_RIGID_WRITE_ENTRY].address + 5
+               && SOLDIER_WRITE_CODE[0x3e] == 0xe8 && RIGID_WRITE_CODE[0x2f] == 0xe8 && RIGID_WRITE_CODE[0x6a] == 0xe8
+               && UNIT_COPY_CODE_RANGES[0].address == SOLDIER_EXECUTE && UNIT_COPY_CODE_RANGES[0].length == SOLDIER_WRITE_CODE.size()
+               && UNIT_COPY_CODE_RANGES[1].address == RIGID_EXECUTE && UNIT_COPY_CODE_RANGES[1].length == RIGID_WRITE_CODE.size(),
+           "unit copy: the fake executes are the two ranges the row checks, with the three copy calls where the cases "
+           "change them");
+    const auto write_executes = [&] {
+      std::memcpy(at(SOLDIER_EXECUTE), SOLDIER_WRITE_CODE.data(), SOLDIER_WRITE_CODE.size());
+      std::memcpy(at(RIGID_EXECUTE), RIGID_WRITE_CODE.data(), RIGID_WRITE_CODE.size());
+    };
+    // mov rax, record; mov [rax], rdi; inc dword [rax+8]; pop r14 / r15 / rbp (the site's three pushes); xor eax, eax;
+    // ret.
+    const auto write_fake_execute = [&](uintptr_t execute, uintptr_t record) {
+      uint8_t* code = at(execute);
+      const auto emit = [&](std::initializer_list<uint8_t> bytes) { code = std::copy(bytes.begin(), bytes.end(), code); };
+      emit({0x48, 0xb8});
+      std::memcpy(code, &record, sizeof(record));
+      code += sizeof(record);
+      emit({0x48, 0x89, 0x38, 0xff, 0x40, 0x08, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0x31, 0xc0, RET});
+    };
+    // The fake task of each site: the range [0, 2), two sources whose bytes differ everywhere, the soldier task's
+    // records 120 bytes at +0x88 of its instances, the rigid task's 112 bytes; a ring of two records.
+    std::array<std::array<uint8_t, 0x108>, 2> instances = {};
+    for (size_t instance = 0; instance < instances.size(); ++instance) {
+      for (size_t place = 0; place < instances[instance].size(); ++place) {
+        instances[instance][place] = static_cast<uint8_t>((instance * 97) + (place * 13) + 1);
+      }
+    }
+    const std::array<const uint8_t*, 2> sources = {instances[0].data(), instances[1].data()};
+    alignas(8) std::array<uint8_t, 0x48> task = {};
+    alignas(8) std::array<uint8_t, 0x18> body = {};
+    alignas(8) std::array<uint8_t, 0x10> list = {};
+    alignas(8) std::array<uint8_t, 0xd8> target = {};
+    std::array<uint8_t, 2 * 120> ring = {};
+    const auto store = [](uint8_t* base, size_t offset, auto value) { std::memcpy(base + offset, &value, sizeof(value)); };
+    store(task.data(), 0x30, uint32_t{0});
+    store(task.data(), 0x34, uint32_t{2});
+    store(task.data(), 0x40, body.data());
+    store(body.data(), 0x0, target.data());
+    store(body.data(), 0x8, list.data());
+    store(list.data(), 0x8, sources.data());
+    store(target.data(), 0x78, ring.data());
+    store(target.data(), 0xd0, sources.data());
+    enum Seen { SEEN_LIVE, SEEN_PASSED_ON, SEEN_OTHER };
+    const auto call_site = [&](bool soldier) {
+      const uint32_t record_bytes = (soldier ? 120 : 112);
+      store(target.data(), 0x74, record_bytes);
+      ring.fill(0xee);
+      auto* record = reinterpret_cast<PairsRecord*>(soldier ? SOLDIER_WRITE_RECORD : RIGID_WRITE_RECORD);
+      *record = {};
+      const SiteLabel label = (soldier ? LABEL_LIST_WARM_ENTRY : LABEL_RIGID_WRITE_ENTRY);
+      const void* const result = reinterpret_cast<TaskExecuteFn>(uintptr_t{SITES[label].address})(task.data());
+      const size_t source_offset = (soldier ? 0x88 : 0);
+      const bool copied = std::memcmp(ring.data(), sources[0] + source_offset, record_bytes) == 0
+                          && std::memcmp(ring.data() + record_bytes, sources[1] + source_offset, record_bytes) == 0
+                          && std::ranges::all_of(std::span(ring).subspan(2 * size_t{record_bytes}),
+                                                 [](uint8_t byte) { return byte == 0xee; });
+      const bool untouched = std::ranges::all_of(ring, [](uint8_t byte) { return byte == 0xee; });
+      if (result != nullptr) return SEEN_OTHER;
+      if (copied && record->calls == 0) return SEEN_LIVE;
+      if (untouched && record->calls == 1 && record->manager == task.data()) return SEEN_PASSED_ON;
+      return SEEN_OTHER;
+    };
+    const auto lines_with = [](const char* text) {
+      const std::shared_lock lock(log_mutex);
+      return std::ranges::count_if(log_lines,
+                                   [text](const std::string& line) { return line.find(text) != std::string::npos; });
+    };
+    constexpr const char* ON_BOTH = "renodx_attila64: unit copy: on (soldiers and objects)";
+    constexpr const char* ON_RIGID = "renodx_attila64: unit copy: on (objects only: list warm row out)";
+    constexpr const char* DIFFERS = "renodx_attila64: unit copy: game code differs (";
+    constexpr const char* VALUE_0 =
+        "renodx_attila64: unit copy: UnitCopy 0 in [Attila64Plugin.Values], the game's copies run";
+    constexpr const char* SITE_CHANGED = "renodx_attila64: unit copy: off (site changed after we patched it)";
+    // What a case sets before its init (`value`: the UnitCopy value key's text, nullptr none; `off_key`: an install
+    // key at 0; `init_byte`: a byte of the game's code changed before init) and between init and the game's start
+    // (`start_byte`; restored behind the start, so that a changed site can be called again).
+    struct CopyCase {
+      const wchar_t* folder = nullptr;
+      const wchar_t* value = nullptr;
+      const wchar_t* off_key = nullptr;
+      const wchar_t* check = nullptr;
+      uintptr_t init_byte = 0;
+      uintptr_t start_byte = 0;
+    };
+    // What the case's start left: the row's lines so far, and what each site does when called.
+    struct CopySeen {
+      Plugin plugin;
+      bool init_ok = false;
+      int64_t lines_at_init = 0;
+      int64_t differs_at_init = 0;
+      Seen soldier = SEEN_OTHER;
+      Seen rigid = SEEN_OTHER;
+    };
+    const auto fake_executes = [&] {
+      write_fake_execute(SOLDIER_EXECUTE, SOLDIER_WRITE_RECORD);
+      write_fake_execute(RIGID_EXECUTE, RIGID_WRITE_RECORD);
+    };
+    const auto copy_case = [&](const CopyCase& copy) {
+      set_ini_key_off(copy.off_key);
+      if (copy.value != nullptr) {
+        WritePrivateProfileStringW(INI_VALUES_SECTION, INI_UNIT_COPY, copy.value, ini_path.c_str());
+      }
+      if (copy.check != nullptr) {
+        WritePrivateProfileStringW(INI_VALUES_SECTION, INI_UNIT_COPY_CHECK, copy.check, ini_path.c_str());
+      }
+      write_game();
+      write_executes();
+      if (copy.init_byte != 0) {
+        *at(copy.init_byte) ^= 1;
+      }
+      const auto [plugin, result] = init_copy(copy.folder, MODULE_NAME, api);
+      CopySeen seen = {.plugin = plugin, .init_ok = (result == 0 && status_of(plugin) == STATUS_READY)};
+      seen.lines_at_init = lines_with("unit copy: ");
+      seen.differs_at_init = lines_with(DIFFERS);
+      if (copy.start_byte != 0) {
+        *at(copy.start_byte) ^= 1;
+      }
+      plugin.game_started(&api);
+      if (copy.start_byte != 0) {
+        *at(copy.start_byte) ^= 1;
+      }
+      fake_executes();
+      seen.soldier = call_site(true);
+      seen.rigid = call_site(false);
+      return seen;
+    };
+    const uint32_t copy_row = RowBit(ROW_UNIT_COPY);
+
+    // P1 on: the value key 1 on the game's code. One on line, at the start; both sites copy. A second start changes
+    // nothing and says nothing.
+    {
+      const CopySeen seen = copy_case({.folder = L"unit_copy_on", .value = L"1"});
+      const bool no_line_at_init = seen.lines_at_init == 0;
+      write_executes();
+      seen.plugin.game_started(&api);
+      fake_executes();
+      Expect(seen.init_ok && (seen.plugin.block->rows_applied & copy_row) != 0 && no_line_at_init && Logged(", unit copy on")
+                 && Logged("renodx_attila64: site RIGID_WRITE_ENTRY 0x354cfe0: applied") && lines_with(ON_BOTH) == 1
+                 && lines_with("unit copy: ") == 2 && seen.soldier == SEEN_LIVE && seen.rigid == SEEN_LIVE
+                 && call_site(true) == SEEN_LIVE && call_site(false) == SEEN_LIVE
+                 && Logged("renodx_attila64: unit copy: ring memory protect ")
+                 && Logged("renodx_attila64: RIGID_WRITE_ENTRY: first call (thread ")
+                 && Logged("renodx_attila64: LIST_WARM_ENTRY: first call (thread "),
+             "unit copy P1: UnitCopy=1 on the game's code goes live at the game's start, with one line; both sites "
+             "copy, the ring's line comes once, and a second start changes nothing");
+    }
+    // P2 a copy call changed before init (the soldier task's, then the rigid task's first): the differs line at init,
+    // none at the start (init's result is taken), no on line; both sites pass on.
+    for (const CopyCase& copy : {CopyCase{.folder = L"unit_copy_init_differs", .value = L"1", .init_byte = SOLDIER_COPY_CALL + 1},
+                                 CopyCase{.folder = L"unit_copy_init_differs_2", .value = L"1", .init_byte = RIGID_COPY_CALL + 1}}) {
+      const CopySeen seen = copy_case(copy);
+      Expect(seen.init_ok && seen.differs_at_init == 1 && lines_with(DIFFERS) == 1 && lines_with("unit copy: ") == 1
+                 && Logged(", unit copy on") && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_PASSED_ON,
+             "unit copy P2: a copy call that is not the game's at init keeps the game's copies, with one line; the "
+             "start does not check again");
+    }
+    // P3 a copy call changed between init and the start (each of the three): the differs line at the start, no on
+    // line; both sites pass on.
+    for (const CopyCase& copy : {CopyCase{.folder = L"unit_copy_start_differs", .value = L"1", .start_byte = RIGID_COPY_CALL + 1},
+                                 CopyCase{.folder = L"unit_copy_start_differs_2", .value = L"1", .start_byte = RIGID_COPY_CALL_2 + 1},
+                                 CopyCase{.folder = L"unit_copy_start_differs_3", .value = L"1", .start_byte = SOLDIER_COPY_CALL + 1}}) {
+      const CopySeen seen = copy_case(copy);
+      Expect(seen.init_ok && seen.lines_at_init == 0 && lines_with(DIFFERS) == 1 && lines_with("unit copy: ") == 1
+                 && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_PASSED_ON,
+             "unit copy P3: a copy call changed after init is found at the game's start, with the row's line, and the "
+             "game's copies run");
+    }
+    // P4 the value key 0, and no value key (the default is 0): the row is in, its line says so, both sites pass on.
+    for (const CopyCase& copy : {CopyCase{.folder = L"unit_copy_value_0", .value = L"0"}, CopyCase{.folder = L"unit_copy_no_value"}}) {
+      const CopySeen seen = copy_case(copy);
+      Expect(seen.init_ok && (seen.plugin.block->rows_applied & copy_row) != 0 && lines_with(VALUE_0) == 1
+                 && lines_with("unit copy: ") == 1 && Logged("renodx_attila64: site RIGID_WRITE_ENTRY 0x354cfe0: applied")
+                 && Logged(", unit copy on") && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_PASSED_ON
+                 && UNIT_COPY_DEFAULT == 0,
+             "unit copy P4: UnitCopy=0, or no value key, keeps the row in and the game's copies running, with its line");
+    }
+    // P5 the list warm row out (its install key 0): the rigid task alone is copied, and the on line says so.
+    {
+      const CopySeen seen = copy_case({.folder = L"unit_copy_list_warm_out", .value = L"1", .off_key = ROW_INI_KEYS[ROW_LIST_WARM]});
+      Expect(seen.init_ok && Logged("renodx_attila64: site LIST_WARM_ENTRY 0x354ca10: skipped (OFF)") && lines_with(ON_RIGID) == 1
+                 && lines_with("unit copy: ") == 2 && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_LIVE,
+             "unit copy P5: without the list warm row the rigid site alone copies, and the on line says objects only");
+    }
+    // P6 a hook site of the two changed between init and the start (the last byte of our jump): the row's off line,
+    // no on line; both sites pass on (the changed byte is put back behind the start, so the site can be called).
+    for (const SiteLabel label : {LABEL_RIGID_WRITE_ENTRY, LABEL_LIST_WARM_ENTRY}) {
+      const CopySeen seen = copy_case({.folder = ((label == LABEL_RIGID_WRITE_ENTRY) ? L"unit_copy_site_changed" : L"unit_copy_site_changed_2"),
+                                       .value = L"1",
+                                       .start_byte = uintptr_t{SITES[label].address} + 4});
+      char changed_line[96];
+      std::snprintf(changed_line, sizeof(changed_line), "renodx_attila64: site %s changed after we patched it", LABEL_WORDS[label]);
+      Expect(seen.init_ok && Logged(changed_line) && lines_with(SITE_CHANGED) == 1 && lines_with("unit copy: ") == 1
+                 && (seen.plugin.block->rows_changed.load() & (copy_row | RowBit(ROW_LIST_WARM))) == RowBit(static_cast<Row>(SITES[label].row))
+                 && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_PASSED_ON,
+             "unit copy P6: a hook site of the two changed after we patched it keeps the game's copies in both, with "
+             "the row's line");
+    }
+    // P7 the row's own install key 0 with the value key 1: its site is skipped, the row says nothing, and the soldier
+    // site (the list warm row's hook, in) passes on.
+    {
+      const CopySeen seen = copy_case({.folder = L"unit_copy_row_out", .value = L"1", .off_key = ROW_INI_KEYS[ROW_UNIT_COPY]});
+      Expect(seen.init_ok && (seen.plugin.block->rows_applied & copy_row) == 0
+                 && Logged("renodx_attila64: site RIGID_WRITE_ENTRY 0x354cfe0: skipped (OFF)") && Logged(", unit copy off")
+                 && Logged("renodx_attila64: site LIST_WARM_ENTRY 0x354ca10: applied") && lines_with("unit copy: ") == 0
+                 && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_PASSED_ON,
+             "unit copy P7: with the row's install key 0 nothing copies, whatever the value key says");
+    }
+    // P8 the test key and a second start: UnitCopyCheck=1 checks the first task against the game's execute, here the
+    // fake one, which writes nothing: a difference, with its line, and the copy is off. A second start on the game's
+    // code does not turn it on again (live is set at the first start only).
+    {
+      const CopySeen seen = copy_case({.folder = L"unit_copy_check_differs", .value = L"1", .check = L"1"});
+      const bool key_line = Logged("renodx_attila64: unit copy: test key UnitCopyCheck=1");
+      const bool check_line =
+          Logged("renodx_attila64: unit copy: check: differs (size 120, record 0 of a soldier task), the game's copies run");
+      const auto* soldier_record = reinterpret_cast<const PairsRecord*>(SOLDIER_WRITE_RECORD);
+      write_executes();
+      seen.plugin.game_started(&api);
+      fake_executes();
+      Expect(seen.init_ok && key_line && check_line && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_PASSED_ON
+                 && soldier_record->calls == 1 && lines_with(ON_BOTH) == 1 && call_site(true) == SEEN_PASSED_ON
+                 && call_site(false) == SEEN_PASSED_ON && lines_with("unit copy: check: ") == 1,
+             "unit copy P8: a checked task that differs from the game's execute ends the copy with its line, and a "
+             "second start does not turn it on again");
     }
     set_ini_key_off(nullptr);
   }

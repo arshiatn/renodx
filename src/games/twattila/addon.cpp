@@ -1248,6 +1248,7 @@ enum class PluginRow : uint8_t {
   LIST_WARM = twattila::attila64_plugin::ROW_LIST_WARM,
   SOUND_GUARD = twattila::attila64_plugin::ROW_SOUND_GUARD,
   PARTICLE_SUM = twattila::attila64_plugin::ROW_PARTICLE_SUM,
+  UNIT_COPY = twattila::attila64_plugin::ROW_UNIT_COPY,
   TWEAKS = 0xFE,
   NONE = 0xFF,
 };
@@ -1848,6 +1849,9 @@ float fatigue_memo_row = FASTER_FATIGUE_LOOKUPS_DEFAULT;
 float soldier_pool_row = FASTER_SOLDIER_POOL_DEFAULT;
 float scenery_pool_row = FASTER_SCENERY_POOL_DEFAULT;
 float vegetation_pool_row = FASTER_VEGETATION_POOL_DEFAULT;
+// Faster Unit Data Copy (the port only): the unit copy row at the next start, through the engine plugin
+// (attila64_plugin_link::MirrorSwitch). Off as the plugin's key, until its in-game bar passes.
+float unit_copy_row = 0.f;
 // The restart notes' text: UI 4K Mod Compatibility's, and the port's audio and Loader Frame Cap notes.
 constexpr const char* RESTART_NOW = "Restart the game now to apply this!";
 // Parallel Effect Update (Experimental, off): effect_update.hpp, the game's effect update on the worker pool. Parallel Effect Spawns
@@ -2539,6 +2543,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    scenery_pool_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::VEGETATION_POOL,
                                                    vegetation_pool_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::UNIT_COPY,
+                                                   unit_copy_row != 0.f);
       // The scale rows' hooks, folded as the 32-bit hooks fold them (graphics_hooks.hpp OnUnitDistances, its battle
       // budget 1 until Big Battle Fix; engine_code.hpp's 1 / Model Detail squared); the other scales neutral.
       std::array<float, plugin::SCALE_COUNT> scales = plugin::NEUTRAL_SCALES;
@@ -4206,6 +4212,16 @@ void ConfigureAddon() {
                    "Applies after a restart.",
         .plugin_row = PluginRow::PARTICLE_SUM,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::CACHED_PARTICLE_COUNT,
+    });
+    add_switch_row({
+        .key = "UnitCopy",
+        .binding = &unit_copy_row,
+        .default_value = 0.f,
+        .label = "Faster Unit Data Copy (restart)",
+        .tooltip = "Copies unit draw data with faster code. Same picture.\n"
+                   "Less CPU time per frame in big battles. Applies after a restart.",
+        .plugin_row = PluginRow::UNIT_COPY,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::UNIT_COPY,
     });
     add_switch_row({
         .key = "SoundGuard",

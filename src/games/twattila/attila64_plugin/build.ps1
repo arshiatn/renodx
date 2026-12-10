@@ -8,7 +8,7 @@
 # it into the loader's plugins folder under exactly this name.
 # -Test also builds the tests into -TestOut and runs them (patcher_test, tweaks_test, elf_sites_test, game_code_test,
 # battle_step_test, node_clears_test and soldier_pool_test with the DLL, battle_core_test, model_lods_test,
-# trampoline_test, effect_guard_test, hand_over_test, list_warm_test and sound_guard_test on their own;
+# trampoline_test, effect_guard_test, hand_over_test, list_warm_test, unit_copy_test and sound_guard_test on their own;
 # elf_sites_test, game_code_test, fatigue_memo_test and the game-file parts of battle_step_test, node_clears_test and
 # soldier_pool_test with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with
 # the game's address range taken, those are SKIPPED and say so in the last line); the exit code is the number of failures. -Bench has
@@ -177,21 +177,26 @@ New-Item -ItemType Directory -Force $TestOut | Out-Null
 Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
                         'trampoline_test', 'game_code_test', 'los_lanes_test', 'effect_guard_test', 'hand_over_test',
-                        'list_warm_test', 'sound_guard_test', 'battle_step_test', 'node_clears_test',
+                        'list_warm_test', 'unit_copy_test', 'sound_guard_test', 'battle_step_test',
+                        'node_clears_test',
                         'fatigue_memo_test', 'soldier_pool_test')) {
   Remove-Item "$TestOut\$name.exe" -ErrorAction SilentlyContinue
   # tweaks_test takes the C library as a DLL, as the loader exe does: the frame cap goes through that library's getenv.
   $test_flags = if ($name -eq 'tweaks_test') { $flags -replace '^/MT$', '/MD' } else { $flags }
   # list_warm_test without the optimizer: every load the hook's source asks for is then in the test's code, and one it
   # may not make ends the test even where the optimizer drops it as unused (an empty range's body).
-  if ($name -eq 'list_warm_test') { $test_flags = $flags -replace '^/O2$', '/Od' }
+  # unit_copy_test the same: a load of a pointer its task may not follow is then in the test's code.
+  if ($name -in @('list_warm_test', 'unit_copy_test')) { $test_flags = $flags -replace '^/O2$', '/Od' }
   & $clang @test_flags "$PSScriptRoot\tests\$name.cpp" "/Fe$TestOut\$name.exe" /link kernel32.lib
   if ($LASTEXITCODE -ne 0) { throw "$name.exe failed to build (clang-cl exit $LASTEXITCODE)" }
 }
 # list_warm_test once more with the optimizer, as the DLL is built: its line checks then run on the compiler's own loop.
-Remove-Item "$TestOut\list_warm_test_o2.exe" -ErrorAction SilentlyContinue
-& $clang @flags "$PSScriptRoot\tests\list_warm_test.cpp" "/Fe$TestOut\list_warm_test_o2.exe" /link kernel32.lib
-if ($LASTEXITCODE -ne 0) { throw "list_warm_test_o2.exe failed to build (clang-cl exit $LASTEXITCODE)" }
+# unit_copy_test too: its byte checks then run on the copies the compiler expanded.
+foreach ($name in @('list_warm_test', 'unit_copy_test')) {
+  Remove-Item "$TestOut\${name}_o2.exe" -ErrorAction SilentlyContinue
+  & $clang @flags "$PSScriptRoot\tests\$name.cpp" "/Fe$TestOut\${name}_o2.exe" /link kernel32.lib
+  if ($LASTEXITCODE -ne 0) { throw "${name}_o2.exe failed to build (clang-cl exit $LASTEXITCODE)" }
+}
 # -Bench: the contact bench's exes too (battle_step_test.cpp built with CONTACT_BENCH), with the DLL's flags: the screen
 # pass's (distances and parts at run time), then one per confirm cell (the shipped distances; the cell's parts, C3 the
 # parts that ship). None is run here: the bench's runner times them alone on a quiet PC.
@@ -229,6 +234,12 @@ $failures += $LASTEXITCODE
 & "$TestOut\list_warm_test.exe"
 $failures += $LASTEXITCODE
 & "$TestOut\list_warm_test_o2.exe"
+$failures += $LASTEXITCODE
+# The unit copy row's two hooks on fake write tasks: the ring bytes against the game's loop, the tasks passed on, the
+# look-ahead prefetch and the test key's checked tasks.
+& "$TestOut\unit_copy_test.exe"
+$failures += $LASTEXITCODE
+& "$TestOut\unit_copy_test_o2.exe"
 $failures += $LASTEXITCODE
 # The sound guard row's relay on a fake mix, and its check and step on a fake image at the game's addresses.
 & "$TestOut\sound_guard_test.exe"
