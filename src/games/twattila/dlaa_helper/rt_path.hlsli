@@ -1873,13 +1873,27 @@ void ProbeTexel(uint2 id) {
 // neighbours, its own bounce, next frame's history nor Reflection Reuse see it. Its groupshared sums are sized for waves of
 // 32 lanes or more (RTXDI_BOILING_FILTER_MIN_LANE_COUNT, unchecked inside): narrower waves (Intel at 8 / 16, WARP) skip
 // it, a uniform test before its barriers. REUSE_TEST_BOIL_PLANT (tests): the middle texel's W x 100 first.
+// The unified mode's twin (UNIFIED_PT: rt_reuse_boil_unified; U3 item 11, unified_pt.md A00.9.7, A9.6) runs at every
+// legal wave size, no skip: src: RTXDI-Library Utils\BoilingFilter.hlsli :18-21, :37-59 (its two stages and threshold,
+// read as the reference, not copied). deviation: its sums sized for 4 lanes (BOIL_SLOTS = 64 / 4: 4 is the narrowest
+// wave, DirectX-Specs HLSL_SM_6_6_WaveSize.md :50-54) and its second stage looped (the first wave's lanes each add every
+// lanes-th wave's sums before their wave sum), because every wave must run it; at 32 lanes and more the same sums, so the
+// same drops, as RTXDI's (the extra lanes add 0).
+#if defined(UNIFIED_PT)
+static const uint BOIL_SLOTS = 16u;
+groupshared float boil_weights[BOIL_SLOTS];
+groupshared uint boil_counts[BOIL_SLOTS];
+#else
 #define RTXDI_ENABLE_BOILING_FILTER
 #define RTXDI_BOILING_FILTER_GROUP_SIZE 8
 #include "Rtxdi/Utils/BoilingFilter.hlsli"
+#endif
 static const float BOIL_STRENGTH = 0.2f;  // RTXDI's (0, 1]: a texel above (10 / 0.2 - 9 =) 41 x its group's mean
 
 void BoilTexel(uint2 id, uint2 local) {
+#if !defined(UNIFIED_PT)
   if (WaveGetLaneCount() < RTXDI_BOILING_FILTER_MIN_LANE_COUNT) return;
+#endif
   const uint set = REUSE_SET;
   const bool inside = id.x < bounce_width && id.y < bounce_height;
   Reservoir reservoir = (Reservoir)0;
@@ -1892,7 +1906,35 @@ void BoilTexel(uint2 id, uint2 local) {
     reuse_samples[set][id] = float4(reservoir.hit, reservoir.weight);
 #endif
   }
+#if defined(UNIFIED_PT)
+  // The group's mean non-zero weight: each wave's sum and count into its slot, then the first wave adds the slots.
+  const float boil_weight = Luminance(reservoir.light) * reservoir.weight;
+  const uint lanes = WaveGetLaneCount();
+  const uint group_index = local.x + local.y * 8u;
+  const float wave_weight = WaveActiveSum(boil_weight);
+  const uint wave_count = WaveActiveCountBits(boil_weight > 0.f);
+  if (WaveIsFirstLane()) {
+    boil_weights[group_index / lanes] = wave_weight;
+    boil_counts[group_index / lanes] = wave_count;
+  }
+  GroupMemoryBarrierWithGroupSync();
+  if (group_index < lanes) {
+    float group_weight = 0.f;
+    uint group_count = 0u;
+    [loop]
+    for (uint slot = group_index; slot < (64u + lanes - 1u) / lanes; slot += lanes) {
+      group_weight += boil_weights[slot];
+      group_count += boil_counts[slot];
+    }
+    group_weight = WaveActiveSum(group_weight);
+    group_count = WaveActiveSum(group_count);
+    if (group_index == 0u) boil_weights[0] = (group_count > 0u) ? group_weight / (float)group_count : 0.f;
+  }
+  GroupMemoryBarrierWithGroupSync();
+  const bool drop = boil_weight > boil_weights[0] * (10.f / BOIL_STRENGTH - 9.f);
+#else
   const bool drop = RTXDI_BoilingFilterInternal(local, BOIL_STRENGTH, Luminance(reservoir.light) * reservoir.weight);
+#endif
   if (!inside || !drop || (reuse_tests & REUSE_TEST_BOIL) == 0u) return;
 #if RT_RESERVOIR_COMPACT
   reuse_samples[set][id] = uint4(asuint(reservoir.hit), 0u);  // W 0, M 0
