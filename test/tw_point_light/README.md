@@ -44,6 +44,8 @@ caller's input lines (the probe's position is written with mad() for that reason
   rgba values a variant; 31 % of the slm and 41 % of the skinlm pixels lit: finite, >= 0, not 0) against the game's
   DXBC: bit-exact, else <= 2 ulp with the instruction named in `ULP_INSTRUCTIONS` (empty today; a row over 0 ulp
   without its entry fails). Shadow variants on the hard path (`g_shadow_soft_edges` 0, the lit map: V exactly 1).
+- W1 fxc edge (R-107): 4 more runs (HDR on / off): seed 1 with a zero-length normal (channel_1.xyz 0.5) on every 4th
+  pixel, seed 2 with a light of reach 0; W1's bar on their own gate, outside the lit share, and inside W1 dxc.
 - W1 dxc: the compute probe on the same inputs (73,728 rgb values a variant), the same bar.
 - model: per slm / skinlm pair, a random stencil & 3 per pixel: 1 = the slm DXBC's value, 3 = the skinlm one's, 0 / 2
   = rgb 0 (20 pairs, bit-exact).
@@ -51,7 +53,8 @@ caller's input lines (the probe's position is written with mad() for that reason
   cs_5_0 `/O3`, dxc cs_6_5 / cs_6_9 `-O3`, no warnings.
 - Controls (each must change lit pixels): the falloff kind swapped (40), the model swapped (40), lowdef swapped (40;
   on seed 1's SDR inputs with the colour x 16, as the random lights seldom go above 1), the albedo squared on skinlm
-  (Revision 1 S6, 20). A control draw that fails is a setup failure, not a control that fails.
+  (Revision 1 S6, 20), the edge inputs (40: each edge run's game output lights another number of pixels than its plain
+  run's). A control draw that fails is a setup failure, not a control that fails.
 - Information: the gather 4.1 soft path (PCF) over a lit map is <= 3 ulp off V = 1 (the game's own weight sum x 1/15,
   `0x3d888889`, is not exactly 1); the 5.0 soft path is exactly 1.
 
@@ -109,5 +112,6 @@ Not covered:
 - The 64-bit port's hash census (a changed hash re-runs W1 on it).
 - The 16 MSAA `_ms` variants (for example 0xC5E20F78): the design makes no DI with MSAA.
 - Rome II / Thrones / other hosts' point lights: 4c limits TwPointLight to Attila until each host has its own W1.
-- The stencil func (EQUAL; not in O1's text, 4b's census), lights with reach 0, a zero-length normal.
+- The stencil func (EQUAL; not in O1's text, 4b's census). Lights with reach 0 and a zero-length normal are covered
+  since R-107 (W1 fxc edge and inside W1 dxc).
 - GPUs (bit-exactness is a WARP property, see above); the add-on's light surface and the helper's DI passes (4b / 4c).
