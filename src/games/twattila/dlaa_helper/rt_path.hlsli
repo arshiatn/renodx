@@ -1879,7 +1879,10 @@ void ProbeTexel(uint2 id) {
 // wave, DirectX-Specs HLSL_SM_6_6_WaveSize.md :50-54) and its second stage looped (the first wave's lanes each add every
 // lanes-th wave's sums before their wave sum), because every wave must run it; at 32 lanes and more the same sums, so the
 // same drops, as RTXDI's (the extra lanes add 0).
-#if defined(UNIFIED_PT)
+// CONTROL_BOIL_TWIN (tests, a control build): the hybrid's rt_reuse_boil built with the twin's code, for item 11 (a)'s
+// 5090 row (the twin bit-equal to RTXDI's filter at 32 lanes, mode off on both sides).
+#if defined(UNIFIED_PT) || defined(CONTROL_BOIL_TWIN)
+#define BOIL_TWIN 1
 static const uint BOIL_SLOTS = 16u;
 groupshared float boil_weights[BOIL_SLOTS];
 groupshared uint boil_counts[BOIL_SLOTS];
@@ -1891,7 +1894,7 @@ groupshared uint boil_counts[BOIL_SLOTS];
 static const float BOIL_STRENGTH = 0.2f;  // RTXDI's (0, 1]: a texel above (10 / 0.2 - 9 =) 41 x its group's mean
 
 void BoilTexel(uint2 id, uint2 local) {
-#if !defined(UNIFIED_PT)
+#if !defined(BOIL_TWIN)
   if (WaveGetLaneCount() < RTXDI_BOILING_FILTER_MIN_LANE_COUNT) return;
 #endif
   const uint set = REUSE_SET;
@@ -1906,7 +1909,7 @@ void BoilTexel(uint2 id, uint2 local) {
     reuse_samples[set][id] = float4(reservoir.hit, reservoir.weight);
 #endif
   }
-#if defined(UNIFIED_PT)
+#if defined(BOIL_TWIN)
   // The group's mean non-zero weight: each wave's sum and count into its slot, then the first wave adds the slots.
   const float boil_weight = Luminance(reservoir.light) * reservoir.weight;
   const uint lanes = WaveGetLaneCount();

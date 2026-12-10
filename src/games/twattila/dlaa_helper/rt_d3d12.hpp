@@ -5606,8 +5606,8 @@ class RtScene12 {
         }
         // The mode's twin of the hybrid's GI pipeline (UNIFIED_KERNELS' GI run, in this table's order; each twin's stem must be
         // its hybrid's + "_unified", so a reorder of either list cannot run the wrong twin), its stem added to the frame's GI
-        // kernels; the hybrid's own outside the mode. No twin (a pick the unified_gi terms missed): the hybrid's pipeline,
-        // never an index past the worker's list.
+        // kernels; the hybrid's own outside the mode. No twin (a pick the unified_gi terms missed): the hybrid's pipeline and
+        // a "(no twin: <stem>)" word in the kernels line, never an index past the worker's list.
         std::string gi_kernels;
         const auto gi_state = [&](ID3D12PipelineState* hybrid) {
           if (!unified_gi) return hybrid;
@@ -5630,8 +5630,11 @@ class RtScene12 {
           }};
           const auto twin = std::ranges::find(plain, hybrid, &std::pair<ID3D12PipelineState*, std::string_view>::first);
           const size_t index = UNIFIED_ARM_KERNELS + static_cast<size_t>(twin - plain.begin());
-          if (twin == plain.end() || unified_kernels_[index].stem != std::format("{}_unified", twin->second)) {
-            assert(false && "a unified GI pick without its twin");
+          constexpr std::string_view TWIN_SUFFIX = "_unified";
+          if (twin == plain.end() || unified_kernels_[index].stem.size() != twin->second.size() + TWIN_SUFFIX.size()
+              || !unified_kernels_[index].stem.starts_with(twin->second) || !unified_kernels_[index].stem.ends_with(TWIN_SUFFIX)) {
+            // Said in the frame's [K6] kernels line (Log Details), not a CRT assert dialog (the helper keeps asserts on).
+            gi_kernels += std::format(" (no twin: {})", (twin == plain.end()) ? std::string_view("?") : twin->second);
             return hybrid;
           }
           gi_kernels += std::format(" {}", unified_kernels_[index].stem);
