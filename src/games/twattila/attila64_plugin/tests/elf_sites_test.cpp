@@ -348,6 +348,8 @@ int wmain(int argc, wchar_t** argv) {
       // call-only form pb_ent: the two 16-byte loads of [r14 + 0x10] and [r14 + 0x20] into xmm0 and xmm1, all written.
       // The call-only form stlf_34f37f6: the 16-byte load of [r14] into xmm0 and its store to [rax], all written.
       // The call-only form sort_entry: the 8-byte loads of [rbx] into r12 and of [r15] into rax, all written.
+      // The call-only forms stlf_dcd0eb, stlf_dcd785 and stlf_dcd83e: mulps xmm0, [rsp + d] and movaps [rsp + d], xmm0
+      // with d = 0x50, 0xa0 and 0x90, all written.
       // A jump entry form (pb_u16, pb_ptr): push r15; push r14; push r12 or r13 at a function's entry, all written;
       // the window goes on to the function's end, which this walk does not decode: the held range's hashes pin it.
       const CallSite& call = *std::ranges::find(CALL_SITES, site.label, &CallSite::label);
@@ -427,6 +429,27 @@ int wmain(int argc, wchar_t** argv) {
         shape = std::memcmp(at(cursor), ENTITY_LOADS.data(), ENTITY_LOADS.size()) == 0 && call.word_count == 0;
         cursor += ENTITY_LOADS.size();
         written_bytes = ENTITY_LOADS.size();
+      } else if (call.form == FORM_STLF_DCD0EB || call.form == FORM_STLF_DCD785 || call.form == FORM_STLF_DCD83E) {
+        struct Multiply {
+          MathsForm form = FORM_COUNT;
+          uint8_t length = 0;
+          std::array<uint8_t, 16> bytes = {};
+        };
+        static constexpr std::array<Multiply, 3> MULTIPLIES = {{
+            {.form = FORM_STLF_DCD0EB,
+             .length = 10,
+             .bytes = {0x0f, 0x59, 0x44, 0x24, 0x50, 0x0f, 0x29, 0x44, 0x24, 0x50}},
+            {.form = FORM_STLF_DCD785,
+             .length = 16,
+             .bytes = {0x0f, 0x59, 0x84, 0x24, 0xa0, 0x00, 0x00, 0x00, 0x0f, 0x29, 0x84, 0x24, 0xa0, 0x00, 0x00, 0x00}},
+            {.form = FORM_STLF_DCD83E,
+             .length = 16,
+             .bytes = {0x0f, 0x59, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00, 0x0f, 0x29, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00}},
+        }};
+        const Multiply& multiply = *std::ranges::find(MULTIPLIES, call.form, &Multiply::form);
+        shape = std::memcmp(at(cursor), multiply.bytes.data(), multiply.length) == 0 && call.word_count == 0;
+        cursor += multiply.length;
+        written_bytes = multiply.length;
       } else if (call.form == FORM_SORT_RESULT) {
         constexpr std::array<uint8_t, 6> RESULT_LOAD = {0xf3, 0x0f, 0x7e, 0x54, 0x24, SORT_RESULT_SLOT};
         const bool result_load = std::memcmp(at(cursor), RESULT_LOAD.data(), RESULT_LOAD.size()) == 0;
@@ -903,11 +926,11 @@ int wmain(int argc, wchar_t** argv) {
          "dll: one game run's code near the game, the game code row's too, fits the loader's page");
   // The same figure from the tables (a later hook or mid-function site needs no edit here): the loader's block for
   // each hook, each mid-function site's stub, no gap behind them, then the game code row's stubs and the sprite
-  // shadows row's guards, each with its alignment slack, then the call sites' pointer slots: the eleven forms' with
+  // shadows row's guards, each with its alignment slack, then the call sites' pointer slots: the fourteen forms' with
   // 7 bytes of slack (main.cpp's first request while the page has room for it), then the soldier pool's hook, the
   // scenery pool's and the vegetation pool's (each a step of its own behind the game code row, outside SITES). It holds
   // only with every row in.
-  constexpr size_t MATHS_SLOTS_REQUEST = 7 + (8 * 11);
+  constexpr size_t MATHS_SLOTS_REQUEST = 7 + (8 * 14);
   constexpr size_t NEAR_CODE_BEFORE_STUBS = [] {
     size_t bytes = 0;
     for (const Site& site : SITES) {
@@ -1375,9 +1398,9 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
   // The list append entries' masks where the entries are not written: their forms without a slot (the loader's page
-  // gives the eight forms before them their slots: the requests for 11, 10 and 9 slots refused), and the add-on's
-  // value key 0. The masks keep the game's values over the game's bytes, and the check passes at init and at the
-  // game's start.
+  // gives the eight forms before them their slots: the requests for 14, 13, 12, 11, 10 and 9 slots refused), and the
+  // add-on's value key 0. The masks keep the game's values over the game's bytes, and the check passes at init and at
+  // the game's start.
   for (const bool no_slots : {true, false}) {
     const Plugin unwritten = copy_on_the_game_again((no_slots ? L"entry_no_slot_case" : L"entry_value_0_case"));
     {
@@ -1386,7 +1409,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
     if (no_slots) {
-      refused_code = [](size_t n) { return n == 95 || n == 87 || n == 79; };
+      refused_code = [](size_t n) { return n == 119 || n == 111 || n == 103 || n == 95 || n == 87 || n == 79; };
     } else {
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, L"0", ini_path.c_str());
     }
@@ -1396,7 +1419,7 @@ int wmain(int argc, wchar_t** argv) {
     const char* words = (no_slots ? "checked (check only)" : "checked (value 0)");
     Expect(result == 0 && Logged((std::string("renodx_attila64: site PB_ENTRY_6B7F50 0x6b7f50: ") + words).c_str())
                && Logged((std::string("renodx_attila64: site PB_ENTRY_6877B0 0x6877b0: ") + words).c_str())
-               && Logged("slots asked 71 B, granted 8 of 10 forms)") == no_slots && *at(0x6b7f50) == 0x41
+               && Logged("slots asked 71 B, granted 8 of 13 forms)") == no_slots && *at(0x6b7f50) == 0x41
                && *at(0x6877b0) == 0x41 && !Logged("contact split: off"),
            "list append entries: without a slot for their forms, or with the value key 0, they are only checked and "
            "the contact split's check passes on the game's bytes at init");

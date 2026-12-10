@@ -865,8 +865,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // kernels or the slots nothing is written, the sites are only checked and their groups stay in. A site the loader
   // refuses is out alone (a call site is a group of its own) and the later ones go on. With the add-on's value key 0
   // nothing is written, as for the row's stubs.
-  // The block also holds the call-only forms' kernels (sort result, entry copy, 16-byte copy, sort entry: their sites
-  // are the call alone, or the call and one nop), each with a slot of its own behind the maths forms'.
+  // The block also holds the call-only forms' kernels (sort result, entry copy, 16-byte copy, sort entry, the three
+  // line-of-sight multiplies: their sites are the call alone, or the call and one nop), each with a slot of its own
+  // behind the maths forms'.
   // First the row's rewrites in place (sites.h CODE_PATCHES). They need no kernel and no slot, so they go in with or
   // without the kernels.
   // The line-of-sight cell copy (two sites that follow each other, CELL_COPY_3064CFB then CELL_COPY_3064D08): the
@@ -1057,31 +1058,46 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       } else {
         std::snprintf(why, sizeof(why), "no memory for its kernels (error %lu)", GetLastError());
       }
+      // The SSE4.1 forms (game_code.hpp STLF_SSE41_FORMS, the last forms: their kernels use insertps) are asked a slot
+      // only with the test key's yes and then the CPU's; without one of them their sites are only checked, as a
+      // form's that the loader's page had no room for. The key first: its 0 is the way to this path on a CPU with
+      // SSE4.1, and the CPU's answer is not looked at then.
+      const char* sse41_forms_off = nullptr;
+      if (ini_int(INI_STLF_SSE41_ARM, 1) == 0) {
+        sse41_forms_off = "SSE4.1 arm off";
+      } else if (isa.sse41 != cpu_isa::ISA_USABLE) {
+        sse41_forms_off = "no SSE4.1";
+      }
+      if (sse41_forms_off != nullptr) {
+        loader->log("renodx_attila64: game code: stlf sse4.1 forms: %s, their sites checked only", sse41_forms_off);
+      }
+      const size_t forms_asked =
+          game_code::SLOT_FORM_COUNT - ((sse41_forms_off != nullptr) ? game_code::STLF_SSE41_FORMS : 0);
       uintptr_t slots_address = 0;
       uintptr_t lrint_slot = 0;
-      size_t slot_count = game_code::SLOT_FORM_COUNT;
+      size_t slot_count = forms_asked;
       if (why[0] == '\0') {
-        // Every form's slot, else one form fewer from the last form down to the maths forms alone: a form without a
-        // slot has its sites only checked, so a later form's slot never costs an earlier form the room it had without
-        // it. A request the loader refuses takes nothing from its page. The forms' slots no longer fit one cache
-        // line, so none is asked for.
-        // Those requests count every form but atan2_lrint, with the test arm on or off. With it on one request comes
-        // first, for one slot more: granted, atan2_lrint's slot is the one behind the others; refused, the page gives
-        // every other form what it gives without atan2_lrint, whose sites are then written as plain atan2.
+        // Every asked form's slot, else one form fewer from the last asked form down to the maths forms alone: a form
+        // without a slot has its sites only checked, so a later form's slot never costs an earlier form the room it
+        // had without it. A request the loader refuses takes nothing from its page. The forms' slots no longer fit
+        // one cache line, so none is asked for.
+        // Those requests count every asked form but atan2_lrint, with the test arm on or off. With it on one request
+        // comes first, for one slot more: granted, atan2_lrint's slot is the one behind the asked forms'; refused, the
+        // page gives every other form what it gives without atan2_lrint, whose sites are then written as plain atan2.
         uint8_t* memory = nullptr;
         if (lrint_wanted) {
-          slots_request_bytes = (sizeof(uintptr_t) - 1) + ((game_code::SLOT_FORM_COUNT + 1) * sizeof(uintptr_t));
+          slots_request_bytes = (sizeof(uintptr_t) - 1) + ((forms_asked + 1) * sizeof(uintptr_t));
           memory = static_cast<uint8_t*>(api->code_near_game(slots_request_bytes));
         }
-        for (size_t count = game_code::SLOT_FORM_COUNT; memory == nullptr && count >= FORM_MATHS_COUNT; --count) {
+        for (size_t count = forms_asked; memory == nullptr && count >= FORM_MATHS_COUNT; --count) {
           slot_count = count;
           slots_request_bytes = (sizeof(uintptr_t) - 1) + (slot_count * sizeof(uintptr_t));
           memory = static_cast<uint8_t*>(api->code_near_game(slots_request_bytes));
         }
         const auto grant = reinterpret_cast<uintptr_t>(memory);
         slots_address = (grant + (sizeof(uintptr_t) - 1)) & ~(sizeof(uintptr_t) - 1);
-        // Only the first request's grant holds the 8 bytes behind every other form's slot.
-        if (const uintptr_t behind = slots_address + (game_code::SLOT_FORM_COUNT * sizeof(uintptr_t));
+        // Only the first request's grant holds the 8 bytes behind every other asked form's slot.
+        if (const uintptr_t behind = slots_address + (forms_asked * sizeof(uintptr_t));
             lrint_wanted && memory != nullptr && behind + sizeof(uintptr_t) <= grant + slots_request_bytes) {
           lrint_slot = behind;
         }
@@ -1201,9 +1217,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     // Where the kernels are, for a crash address or a profiler's samples (they are in no module): the maths kernels
     // and their sites, then the sort result kernel alone, which a profile counts with the sort's own function, then
     // the append kernels: three places, the 16-bit list's, the pointer list's and the entry copy's, a 0 for the place
-    // of a form without a written site, and what the slots took; then the store-forward
-    // kernels, one place a kernel in the forms' order (the 16-byte copy's alone so far); then the sort entry kernel
-    // alone, which a profile counts with the sort's own function as well.
+    // of a form without a written site, and what the slots took; then the store-forward kernels, one place a kernel
+    // in the forms' order (the 16-byte copy's, then the three line-of-sight multiplies'), a 0 for the place of a form
+    // without a written site; then the sort entry kernel alone, which a profile counts with the sort's own function
+    // as well.
     if (const size_t maths_sites_written =
             std::reduce(sites_written.begin(), sites_written.begin() + FORM_MATHS_COUNT)
             + sites_written[FORM_ATAN2_LRINT];
@@ -1218,11 +1235,11 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                   reinterpret_cast<uintptr_t>(maths_kernels) + game_code::SORT_RESULT_ENTRY,
                   game_code::SORT_RESULT_KERNEL.size());
     }
+    const auto kernel = [&sites_written](size_t form) -> uintptr_t {
+      if (sites_written[form] == 0) return 0;
+      return reinterpret_cast<uintptr_t>(maths_kernels) + game_code::MATHS_ENTRIES[form];
+    };
     if (sites_written[FORM_PB_U16] + sites_written[FORM_PB_PTR] + sites_written[FORM_PB_ENT] != 0) {
-      const auto kernel = [&sites_written](size_t form) -> uintptr_t {
-        if (sites_written[form] == 0) return 0;
-        return reinterpret_cast<uintptr_t>(maths_kernels) + game_code::MATHS_ENTRIES[form];
-      };
       loader->log(
           "renodx_attila64: game code: push_back kernels %#zx %#zx %#zx (%zu, %zu, %zu bytes; slots asked %zu B, "
           "granted %zu of %zu forms)",
@@ -1230,10 +1247,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
           game_code::PB_PTR_KERNEL.size(), game_code::PB_ENT_KERNEL.size(), slots_request_bytes, maths_slot_count,
           game_code::SLOT_FORM_COUNT);
     }
-    if (sites_written[FORM_STLF_34F37F6] != 0) {
-      loader->log("renodx_attila64: game code: stlf kernels %#zx (%zu bytes)",
-                  reinterpret_cast<uintptr_t>(maths_kernels) + game_code::STLF_34F37F6_ENTRY,
-                  game_code::STLF_34F37F6_KERNEL.size());
+    if (sites_written[FORM_STLF_34F37F6] + sites_written[FORM_STLF_DCD0EB] + sites_written[FORM_STLF_DCD785]
+            + sites_written[FORM_STLF_DCD83E]
+        != 0) {
+      loader->log("renodx_attila64: game code: stlf kernels %#zx %#zx %#zx %#zx (%zu, %zu, %zu, %zu bytes)",
+                  kernel(FORM_STLF_34F37F6), kernel(FORM_STLF_DCD0EB), kernel(FORM_STLF_DCD785),
+                  kernel(FORM_STLF_DCD83E), game_code::STLF_34F37F6_KERNEL.size(), game_code::STLF_DCD0EB_KERNEL.size(),
+                  game_code::STLF_DCD785_KERNEL.size(), game_code::STLF_DCD83E_KERNEL.size());
     }
     if (sites_written[FORM_SORT_ENTRY] != 0) {
       loader->log("renodx_attila64: game code: sort entry kernel %#zx (%zu bytes)",

@@ -74,7 +74,7 @@ inline constexpr uint8_t CHECK_SITE_LONGEST = 15;
 inline constexpr auto SLOT_CALL_SITE_LENGTH = static_cast<uint8_t>(SITE_MAX_LENGTH);
 inline constexpr uint8_t RAW_STUB_SITE_LONGEST = 8;
 inline constexpr uint8_t CALL_SITE_SHORTEST = 6;
-inline constexpr uint8_t CALL_SITE_LONGEST = 14;
+inline constexpr uint8_t CALL_SITE_LONGEST = 16;
 inline constexpr uint8_t DATA_SITE_BYTES = sizeof(uint32_t);
 static_assert([] {
   for (const Site& site : SITES) {
@@ -104,7 +104,7 @@ static_assert([] {
   return true;
 }(),
               "a hook site is 5..11 bytes, what the loader's entry hook can take; a patch site 1..14; a mid-function site 5..15; "
-              "a hand-made stub's site 5..8; a check site 1..15; a data site exactly 4; a call site 6..14; a slot call site "
+              "a hand-made stub's site 5..8; a check site 1..15; a data site exactly 4; a call site 6..16; a slot call site "
               "exactly 16");
 // A stored data value is never put back (main.cpp's withdraw loop skips the kind): nothing else of its row can fail
 // after it.
