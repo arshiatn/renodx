@@ -89,6 +89,7 @@ enum class RestartSwitch : uint8_t {
   UNIT_COPY,
   GAME_CODE_AVX512,
   PERFFIX_BLOCKS,
+  DETAIL_POOL,
   COUNT
 };
 
@@ -170,6 +171,7 @@ inline constexpr auto CACHED_PARTICLE_COUNT_KEY = Narrow(plugin::INI_CACHED_PART
 inline constexpr auto UNIT_COPY_KEY = Narrow(plugin::INI_UNIT_COPY);
 inline constexpr auto GAME_CODE_AVX512_KEY = Narrow(plugin::INI_GAME_CODE_AVX512);
 inline constexpr auto PERFFIX_BLOCKS_KEY = Narrow(plugin::INI_PERFFIX_BLOCKS);
+inline constexpr auto DETAIL_POOL_KEY = Narrow(plugin::INI_DETAIL_POOL);
 
 // A restart-only engine value a row writes, by its slot's index: the row's Tweak points `value` at `bits`, where
 // engine_tweaks' Apply writes the slider's bits; the restart mirror copies them, clamped, into ReShade.ini.
@@ -215,44 +217,72 @@ static std::optional<int> animation_pages_at_start;
 static bool animation_pages_read = false;
 static std::optional<int> animation_pages_mirrored;
 static std::atomic_bool animation_pages_pending = false;
-// A restart-only on / off row's key the same way, by RestartSwitch: its name, the plugin's row, how the plugin's
-// GetPrivateProfileIntW reading means on (no key: `absent`; exactly 1, or any number but 0), then the key as this start
-// read it, the key read since the lookup, the key as last read (a plain decimal number; other text: none, so the row
-// writes it again) or written, and whether the row differs from this start's.
+// A restart-only on / off row's key the same way, by RestartSwitch: the switch, its name, the plugin's row, and how
+// the plugin's GetPrivateProfileIntW reading means on (no key: `absent`; exactly 1, or any number but 0).
 struct SwitchKey {
+  RestartSwitch restart_switch = RestartSwitch::COUNT;
   const char* name = nullptr;
   plugin::Row row = plugin::ROW_COUNT;
   int absent = 0;
   bool on_only_at_one = false;
+};
+// In RestartSwitch's order, each entry naming its switch: a missing or misplaced entry fails the build (below).
+inline constexpr SwitchKey SWITCH_KEYS[] = {
+    {.restart_switch = RestartSwitch::SPRITE_SHADOW_BUILD,
+     .name = SPRITE_SHADOW_BUILD_KEY.data(), .row = plugin::ROW_SPRITE_SHADOWS, .absent = 0, .on_only_at_one = true},
+    {.restart_switch = RestartSwitch::PARALLEL_NODE_CLEARS,
+     .name = PARALLEL_NODE_CLEARS_KEY.data(), .row = plugin::ROW_NODE_CLEARS, .absent = plugin::PARALLEL_NODE_CLEARS_DEFAULT},
+    {.restart_switch = RestartSwitch::LIST_WARM,
+     .name = LIST_WARM_KEY.data(), .row = plugin::ROW_LIST_WARM, .absent = plugin::LIST_WARM_DEFAULT},
+    // The sound guard: no key is on, as the plugin reads it (lane P1's c8: 0 skips the relay, the row stays offered).
+    {.restart_switch = RestartSwitch::SOUND_GUARD,
+     .name = SOUND_GUARD_KEY.data(), .row = plugin::ROW_SOUND_GUARD, .absent = 1},
+    // The game code row's own pieces: their keys are read only while that row is offered.
+    {.restart_switch = RestartSwitch::GAME_CODE_AVX2,
+     .name = GAME_CODE_AVX2_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::GAME_CODE_AVX2_DEFAULT},
+    {.restart_switch = RestartSwitch::LOS_LANES,
+     .name = LOS_LANES_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::LOS_LANES_DEFAULT},
+    {.restart_switch = RestartSwitch::FATIGUE_MEMO,
+     .name = FATIGUE_MEMO_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::FATIGUE_MEMO_DEFAULT},
+    {.restart_switch = RestartSwitch::SOLDIER_POOL,
+     .name = SOLDIER_POOL_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::SOLDIER_POOL_DEFAULT},
+    {.restart_switch = RestartSwitch::SCENERY_POOL,
+     .name = SCENERY_POOL_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::SCENERY_POOL_DEFAULT},
+    {.restart_switch = RestartSwitch::VEGETATION_POOL,
+     .name = VEGETATION_POOL_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::VEGETATION_POOL_DEFAULT},
+    // Collision Prefetch: read only while the contact split row is offered.
+    {.restart_switch = RestartSwitch::CONTACT_PREFETCH,
+     .name = CONTACT_PREFETCH_KEY.data(), .row = plugin::ROW_CONTACT_SPLIT, .absent = plugin::CONTACT_PREFETCH_DEFAULT},
+    {.restart_switch = RestartSwitch::CACHED_PARTICLE_COUNT,
+     .name = CACHED_PARTICLE_COUNT_KEY.data(),
+     .row = plugin::ROW_PARTICLE_SUM,
+     .absent = plugin::CACHED_PARTICLE_COUNT_DEFAULT},
+    {.restart_switch = RestartSwitch::UNIT_COPY,
+     .name = UNIT_COPY_KEY.data(), .row = plugin::ROW_UNIT_COPY, .absent = plugin::UNIT_COPY_DEFAULT},
+    {.restart_switch = RestartSwitch::GAME_CODE_AVX512,
+     .name = GAME_CODE_AVX512_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::GAME_CODE_AVX512_DEFAULT},
+    {.restart_switch = RestartSwitch::PERFFIX_BLOCKS,
+     .name = PERFFIX_BLOCKS_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::PERFFIX_BLOCKS_DEFAULT},
+    {.restart_switch = RestartSwitch::DETAIL_POOL,
+     .name = DETAIL_POOL_KEY.data(),
+     .row = plugin::ROW_GAME_CODE,
+     .absent = plugin::DETAIL_POOL_DEFAULT},
+};
+static_assert(std::size(SWITCH_KEYS) == static_cast<size_t>(RestartSwitch::COUNT) && [] {
+  for (size_t index = 0; index < std::size(SWITCH_KEYS); ++index) {
+    if (SWITCH_KEYS[index].restart_switch != static_cast<RestartSwitch>(index)) return false;
+  }
+  return true;
+}(), "an entry for every RestartSwitch, in its order");
+// By RestartSwitch: the key as this start read it, the key read since the lookup, the key as last read (a plain decimal
+// number; other text: none, so the row writes it again) or written, and whether the row differs from this start's.
+struct SwitchState {
   std::optional<bool> at_start;
   bool read = false;
   std::optional<int> mirrored;
   std::atomic_bool pending = false;
 };
-// In RestartSwitch's order; its size comes from the entries, so a missing one fails the build (below).
-static SwitchKey switch_keys[] = {
-    {.name = SPRITE_SHADOW_BUILD_KEY.data(), .row = plugin::ROW_SPRITE_SHADOWS, .absent = 0, .on_only_at_one = true},
-    {.name = PARALLEL_NODE_CLEARS_KEY.data(), .row = plugin::ROW_NODE_CLEARS, .absent = plugin::PARALLEL_NODE_CLEARS_DEFAULT},
-    {.name = LIST_WARM_KEY.data(), .row = plugin::ROW_LIST_WARM, .absent = plugin::LIST_WARM_DEFAULT},
-    // The sound guard: no key is on, as the plugin reads it (lane P1's c8: 0 skips the relay, the row stays offered).
-    {.name = SOUND_GUARD_KEY.data(), .row = plugin::ROW_SOUND_GUARD, .absent = 1},
-    // The game code row's own pieces: their keys are read only while that row is offered.
-    {.name = GAME_CODE_AVX2_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::GAME_CODE_AVX2_DEFAULT},
-    {.name = LOS_LANES_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::LOS_LANES_DEFAULT},
-    {.name = FATIGUE_MEMO_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::FATIGUE_MEMO_DEFAULT},
-    {.name = SOLDIER_POOL_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::SOLDIER_POOL_DEFAULT},
-    {.name = SCENERY_POOL_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::SCENERY_POOL_DEFAULT},
-    {.name = VEGETATION_POOL_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::VEGETATION_POOL_DEFAULT},
-    // Collision Prefetch: read only while the contact split row is offered.
-    {.name = CONTACT_PREFETCH_KEY.data(), .row = plugin::ROW_CONTACT_SPLIT, .absent = plugin::CONTACT_PREFETCH_DEFAULT},
-    {.name = CACHED_PARTICLE_COUNT_KEY.data(),
-     .row = plugin::ROW_PARTICLE_SUM,
-     .absent = plugin::CACHED_PARTICLE_COUNT_DEFAULT},
-    {.name = UNIT_COPY_KEY.data(), .row = plugin::ROW_UNIT_COPY, .absent = plugin::UNIT_COPY_DEFAULT},
-    {.name = GAME_CODE_AVX512_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::GAME_CODE_AVX512_DEFAULT},
-    {.name = PERFFIX_BLOCKS_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::PERFFIX_BLOCKS_DEFAULT},
-};
-static_assert(std::size(switch_keys) == static_cast<size_t>(RestartSwitch::COUNT), "an entry for every RestartSwitch");
+static SwitchState switch_states[static_cast<size_t>(RestartSwitch::COUNT)];
 // Under the mutex: the plugin's notices bits already logged.
 static uint32_t notices_logged = 0;
 // Under the mutex: the engine lanes (bit 1 << shift) that read ENGINE_OTHER_MOD, logged once per add-on load (a detach
@@ -483,7 +513,7 @@ inline bool AnimationPagesPending() {
   return internal::animation_pages_pending.load(std::memory_order_relaxed);
 }
 inline bool SwitchPending(RestartSwitch restart_switch) {
-  return internal::switch_keys[static_cast<size_t>(restart_switch)].pending.load(std::memory_order_relaxed);
+  return internal::switch_states[static_cast<size_t>(restart_switch)].pending.load(std::memory_order_relaxed);
 }
 
 // At each init_device until READY, final at the first present (`last`): the loader loads its plugins before the game's
@@ -993,7 +1023,8 @@ inline void MirrorAnimationPages(int pages) {
 // Every present with Result() READY on a v2 block, beside MirrorRestartValues: a restart-only on / off row (Skip Sprite
 // Shadow Builds, Parallel Node Clears, List Warm, Sound Guard, Collision Prefetch, Cached Particle Count, Faster Unit
 // Data Copy, and the game code row's AVX2 Game Code, Faster Line Of Sight, AVX-512 Game Code, Faster Engine Fix
-// Conversions, Faster Fatigue Lookups, Faster Soldier Pool, Faster Scenery Pool and Faster Vegetation Pool) for the
+// Conversions, Faster Fatigue Lookups, Faster Soldier Pool, Faster Scenery Pool, Faster Vegetation Pool and Faster
+// Detail Pool) for the
 // next start into its ReShade.ini [Attila64Plugin.Values] key, which the plugin reads at its init. Only while the
 // plugin offers the row (a row that is not offered leaves its key
 // alone, as Faster Game CPU Code's). Read once (text that is no plain decimal number stays unmirrored and is written
@@ -1003,22 +1034,23 @@ inline void MirrorSwitch(RestartSwitch restart_switch, bool on) {
   namespace plugin = internal::plugin;
   const std::unique_lock lock(internal::mutex);
   if (internal::found.load(std::memory_order_relaxed) != Found::READY || !BlockV2()) return;
-  internal::SwitchKey& state = internal::switch_keys[static_cast<size_t>(restart_switch)];
+  const internal::SwitchKey& entry = internal::SWITCH_KEYS[static_cast<size_t>(restart_switch)];
+  internal::SwitchState& state = internal::switch_states[static_cast<size_t>(restart_switch)];
   bool pending = false;
-  if ((RowsOffered() & plugin::RowBit(state.row)) != 0) {
+  if ((RowsOffered() & plugin::RowBit(entry.row)) != 0) {
     if (!std::exchange(state.read, true)) {
-      const internal::ValuesKey key = internal::ReadValuesKey(state.name, state.absent);
+      const internal::ValuesKey key = internal::ReadValuesKey(entry.name, entry.absent);
       state.mirrored = key.mirrored;
       if (!state.at_start.has_value()) {
-        state.at_start = (state.on_only_at_one ? (key.plugin_read == 1) : (key.plugin_read != 0));
+        state.at_start = (entry.on_only_at_one ? (key.plugin_read == 1) : (key.plugin_read != 0));
       }
     }
     const bool on_at_start = *state.at_start;
     if (const int key = (on ? 1 : 0); state.mirrored != key) {
-      reshade::set_config_value(nullptr, internal::VALUES_SECTION.data(), state.name, key);
+      reshade::set_config_value(nullptr, internal::VALUES_SECTION.data(), entry.name, key);
       state.mirrored = key;
       renodx::utils::log::i(std::format("[Total War] 64-bit Attila: engine value {}: {:#x} at the next start (this start: {:#x})",
-                                        state.name, key, (on_at_start ? 1 : 0)));
+                                        entry.name, key, (on_at_start ? 1 : 0)));
     }
     pending = (on != on_at_start);
   }
@@ -1128,7 +1160,7 @@ inline void Uninstall() {
   internal::animation_pages_read = false;
   internal::animation_pages_mirrored.reset();
   internal::animation_pages_pending = false;
-  for (internal::SwitchKey& state : internal::switch_keys) {
+  for (internal::SwitchState& state : internal::switch_states) {
     state.read = false;
     state.mirrored.reset();
     state.pending = false;

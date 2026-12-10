@@ -481,8 +481,8 @@ inline constexpr int VEGETATION_POOL_DEFAULT = 1;
 // Detail Pool for the next start, a whole number (ProfileInt): 0 writes no hook at the game's two pools of ground
 // dirt decal and billboard draw items (the game's own allocators run; text that is no number reads as 0), any other
 // number, or no key, writes both. Only with the game code row in and Faster Game CPU Code not 0 (with that key 0 the
-// pools are off and say so in the log). No add-on setting writes this key yet: until the CPU page has its row, only a
-// hand-written ini line turns the two pools off.
+// pools are off and say so in the log). The add-on writes 0 or 1 while the game code row is offered (a hand-written
+// line is written back to the row's value).
 inline constexpr wchar_t INI_DETAIL_POOL[] = L"DetailPool";
 inline constexpr int DETAIL_POOL_DEFAULT = 1;
 // Faster Scenery List Sort for the next start, a whole number (ProfileInt): the game code row's list sort windows

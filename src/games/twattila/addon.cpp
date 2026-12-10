@@ -1844,6 +1844,7 @@ constexpr float FASTER_FATIGUE_LOOKUPS_DEFAULT = (twattila::attila64_plugin::FAT
 constexpr float FASTER_SOLDIER_POOL_DEFAULT = (twattila::attila64_plugin::SOLDIER_POOL_DEFAULT != 0 ? 1.f : 0.f);
 constexpr float FASTER_SCENERY_POOL_DEFAULT = (twattila::attila64_plugin::SCENERY_POOL_DEFAULT != 0 ? 1.f : 0.f);
 constexpr float FASTER_VEGETATION_POOL_DEFAULT = (twattila::attila64_plugin::VEGETATION_POOL_DEFAULT != 0 ? 1.f : 0.f);
+constexpr float FASTER_DETAIL_POOL_DEFAULT = (twattila::attila64_plugin::DETAIL_POOL_DEFAULT != 0 ? 1.f : 0.f);
 float game_code_avx2_row = AVX2_GAME_CODE_DEFAULT;
 float los_lanes_row = FASTER_LINE_OF_SIGHT_DEFAULT;
 // AVX-512 Game Code and Faster Engine Fix Conversions (the port only): the plugin's forms over the float-to-integer
@@ -1855,6 +1856,7 @@ float fatigue_memo_row = FASTER_FATIGUE_LOOKUPS_DEFAULT;
 float soldier_pool_row = FASTER_SOLDIER_POOL_DEFAULT;
 float scenery_pool_row = FASTER_SCENERY_POOL_DEFAULT;
 float vegetation_pool_row = FASTER_VEGETATION_POOL_DEFAULT;
+float detail_pool_row = FASTER_DETAIL_POOL_DEFAULT;
 // Faster Unit Data Copy (the port only): the unit copy row at the next start, through the engine plugin
 // (attila64_plugin_link::MirrorSwitch). Off as the plugin's key, until its in-game bar passes.
 float unit_copy_row = 0.f;
@@ -2553,6 +2555,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    scenery_pool_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::VEGETATION_POOL,
                                                    vegetation_pool_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::DETAIL_POOL,
+                                                   detail_pool_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::UNIT_COPY,
                                                    unit_copy_row != 0.f);
       // The scale rows' hooks, folded as the 32-bit hooks fold them (graphics_hooks.hpp OnUnitDistances, its battle
@@ -4213,6 +4217,17 @@ void ConfigureAddon() {
                    "Needs Faster Game CPU Code. Applies after a restart.",
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::VEGETATION_POOL,
+        .is_enabled = game_code_on,
+    });
+    add_switch_row({
+        .key = "DetailPool",
+        .binding = &detail_pool_row,
+        .default_value = FASTER_DETAIL_POOL_DEFAULT,
+        .label = "Faster Detail Pool (restart)",
+        .tooltip = "Faster setup of ground dirt decals and far-away flat models in battles. Same results.\n"
+                   "Needs Faster Game CPU Code. Applies after a restart.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::DETAIL_POOL,
         .is_enabled = game_code_on,
     });
     add_switch_row({
