@@ -279,5 +279,5 @@ if ($Bench) { $pool_arguments += '-bench' }
 $pool_result = if ($LASTEXITCODE -eq 77) { 'soldier_pool_test game file SKIPPED' } else { 'soldier_pool_test ran' }
 if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
 Remove-Item -Recurse -Force "$TestOut\dll_cases" -ErrorAction SilentlyContinue
-"tests:$failures failure(s), $($elf_results -join ', '), $step_result, $clears_result, $pool_result"
+"tests: $failures failure(s), $($elf_results -join ', '), $step_result, $clears_result, $pool_result"
 exit $failures

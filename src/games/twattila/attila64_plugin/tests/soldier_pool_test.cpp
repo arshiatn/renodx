@@ -1196,6 +1196,7 @@ int wmain(int argc, wchar_t** argv) {
     pool.reviewed->store(true);
   }
 
+  uint32_t only_runs = 0;
   for (const Pool& pool : POOLS) {
     if (pool_named && !bench && &pool != named_pool) {
       continue;
@@ -1209,6 +1210,7 @@ int wmain(int argc, wchar_t** argv) {
       if (bench || (!only.empty() && test_case.name != only)) {
         continue;
       }
+      ++only_runs;
       Begin(Named(test_case.name));
       SetUpPool(SCRIPT_INDICES);
       const Result model = Run(test_case.script, ENGINE_MODEL, false);
@@ -1349,6 +1351,11 @@ int wmain(int argc, wchar_t** argv) {
       RunThreads("", 4, 20, 3000, referee, false);
       mixed = false;
     }
+  }
+
+  if (!only.empty() && only_runs == 0) {
+    std::printf("FAIL: start: -only=%s names no script (of the pools run)\n", only.c_str());
+    return 1;
   }
 
   Begin("game file");
@@ -2064,9 +2071,9 @@ int wmain(int argc, wchar_t** argv) {
   // I-2 (w): the rigid list's sort call windows as the start reads them. A known rewrite (its head, then the address
   // of one function for the whole list) in one window or in all four is probed through that function; with all four
   // rewritten the game's code check still holds (no held range reaches into a window). Any other bytes in a window
-  // (each byte of the game's two calls and two moves, in the first or the last window), or a rewrite whose function
-  // orders by address (also a second function behind the first), leave the rigid list the game's and the decal list
-  // ours.
+  // (each byte of the game's two calls and two moves, in the first, a middle or the last window), or a rewrite whose
+  // function orders by address (also a second function behind the first), leave the rigid list the game's and the
+  // decal list ours.
   {
     const Group& group = groups[1];
     const auto rewrite = [](uintptr_t window, void* function) {
@@ -2084,7 +2091,7 @@ int wmain(int argc, wchar_t** argv) {
       const char* rigid_word;  // nullptr: the rigid list is off
     };
     // The game's window: e8 <rel32 sort>, REX.W 89 <mov rdi, r>, REX.W 89 <mov rsi, r>, e8 <rel32 finish>.
-    constexpr std::array<WindowCase, 15> WINDOW_CASES = {{
+    constexpr std::array<WindowCase, 19> WINDOW_CASES = {{
         {.name = "rigid I-2 (w) one window rewritten", .rewritten = 1, .mode = SORT_STABLE, .second_function = false,
          .changed_window = 0, .changed_at = 0, .changed_bits = 0, .rigid_word = "game + R5"},
         {.name = "rigid I-2 (w) four windows rewritten", .rewritten = 4, .mode = SORT_STABLE, .second_function = false,
@@ -2095,6 +2102,10 @@ int wmain(int argc, wchar_t** argv) {
          .second_function = true, .changed_window = 0, .changed_at = 0, .changed_bits = 0, .rigid_word = nullptr},
         {.name = "rigid I-2 (w) rewrite without a function", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
          .changed_window = 0, .changed_at = 0, .changed_bits = 0, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) a jump for the sort call", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
+         .changed_window = 1, .changed_at = 0, .changed_bits = 0x01, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) a jump for the finish call", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
+         .changed_window = 2, .changed_at = 11, .changed_bits = 0x01, .rigid_word = nullptr},
         {.name = "rigid I-2 (w) a call to another function", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
          .changed_window = 0, .changed_at = 2, .changed_bits = 0x01, .rigid_word = nullptr},
         {.name = "rigid I-2 (w) first move without REX.W", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
@@ -2103,12 +2114,16 @@ int wmain(int argc, wchar_t** argv) {
          .changed_window = 0, .changed_at = 6, .changed_bits = 0x10, .rigid_word = nullptr},
         {.name = "rigid I-2 (w) first move to rsi", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
          .changed_window = 0, .changed_at = 7, .changed_bits = 0x01, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) first move from memory", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
+         .changed_window = 0, .changed_at = 7, .changed_bits = 0x80, .rigid_word = nullptr},
         {.name = "rigid I-2 (w) second move without REX.W", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
          .changed_window = 0, .changed_at = 8, .changed_bits = 0x08, .rigid_word = nullptr},
         {.name = "rigid I-2 (w) second move a load", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
          .changed_window = 0, .changed_at = 9, .changed_bits = 0x02, .rigid_word = nullptr},
         {.name = "rigid I-2 (w) second move to rdi", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
          .changed_window = 0, .changed_at = 10, .changed_bits = 0x01, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) second move from memory", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
+         .changed_window = 0, .changed_at = 10, .changed_bits = 0x80, .rigid_word = nullptr},
         {.name = "rigid I-2 (w) a finish call to another function", .rewritten = 0, .mode = SORT_STABLE,
          .second_function = false, .changed_window = 0, .changed_at = 13, .changed_bits = 0x01, .rigid_word = nullptr},
         {.name = "rigid I-2 (w) the last window's bytes", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
