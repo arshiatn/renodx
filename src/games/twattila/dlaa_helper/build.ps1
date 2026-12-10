@@ -65,7 +65,9 @@ Dxc -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT_RESERVOIR -D OPACITY_MICROMA
 # the reflections of one sample a pixel (REFLECT_ONE_SAMPLE) and the paths of one ray a texel (PATH_ONE_SAMPLE): the same
 # picture in fewer registers; Balanced ReSTIR Light's reuse (REUSE_BALANCED: G1 Basic; REUSE_BALANCED_RAYTRACED: G1
 # Raytraced) as each of the four reuse builds; Grazing-Angle Reflections' twins of the reflections, of their one sample a pixel and of
-# Own ReSTIR's reservoirs (rt_path.hlsli BACK_FACING_COSINE at 0.05, RTXPT's; the builds above keep 1e-3).
+# Own ReSTIR's reservoirs (rt_path.hlsli BACK_FACING_COSINE at 0.05, RTXPT's; the builds above keep 1e-3); Own ReSTIR
+# (Glossy)'s twins of the reflections, their one sample a pixel and Own ReSTIR's reservoirs, each with its graze twin
+# (REFLECT_WIDE, R-1558 W1: rt_path.hlsli).
 # The test rows' twins (PATH_TEST_ROWS: Sky Light at Path End and Short Ray Light Fix, rt_path.hlsli): of the paths, of
 # their one ray a texel and of every reflection build above (with SHaRC its paths' below), made on the first request
 # that asks (rt_d3d12.hpp rows_twins_), so every other build stays hab's code.
@@ -91,7 +93,15 @@ $variants = @(@('rt_path', 'TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights', 'RT_REU
               @('rt_path', 'REFLECT_RESERVOIR PATH_TEST_ROWS', 'rt_reflect_reservoir_rows', 'RT_REFLECT_RESERVOIR_ROWS'),
               @('rt_path', 'REFLECT BACK_FACING_COSINE=0.05f PATH_TEST_ROWS', 'rt_reflect_graze_rows', 'RT_REFLECT_GRAZE_ROWS'),
               @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT BACK_FACING_COSINE=0.05f PATH_TEST_ROWS', 'rt_reflect_one_graze_rows', 'RT_REFLECT_ONE_GRAZE_ROWS'),
-              @('rt_path', 'REFLECT_RESERVOIR BACK_FACING_COSINE=0.05f PATH_TEST_ROWS', 'rt_reflect_reservoir_graze_rows', 'RT_REFLECT_RESERVOIR_GRAZE_ROWS'))
+              @('rt_path', 'REFLECT_RESERVOIR BACK_FACING_COSINE=0.05f PATH_TEST_ROWS', 'rt_reflect_reservoir_graze_rows', 'RT_REFLECT_RESERVOIR_GRAZE_ROWS'),
+              @('rt_path', 'REFLECT REFLECT_WIDE', 'rt_reflect_wide', 'RT_REFLECT_WIDE'),
+              @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT REFLECT_WIDE', 'rt_reflect_one_wide', 'RT_REFLECT_ONE_WIDE'),
+              @('rt_path', 'REFLECT_RESERVOIR REFLECT_WIDE', 'rt_reflect_reservoir_wide', 'RT_REFLECT_RESERVOIR_WIDE'),
+              @('rt_path', 'REFLECT REFLECT_WIDE BACK_FACING_COSINE=0.05f', 'rt_reflect_wide_graze', 'RT_REFLECT_WIDE_GRAZE'),
+              @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT REFLECT_WIDE BACK_FACING_COSINE=0.05f', 'rt_reflect_one_wide_graze', 'RT_REFLECT_ONE_WIDE_GRAZE'),
+              @('rt_path', 'REFLECT_RESERVOIR REFLECT_WIDE BACK_FACING_COSINE=0.05f', 'rt_reflect_reservoir_wide_graze', 'RT_REFLECT_RESERVOIR_WIDE_GRAZE'))
+# Own ReSTIR (Glossy)'s E_lobe table (rt_path.hlsli ReflectLobeTableTexel; R-1558): no ray query, so no _omm twin.
+Dxc -nologo -T cs_6_5 -E main -O3 -D REFLECT_LOBE_TABLE -Fh "$out\rt_reflect_lobe_table.h" -Vn RT_REFLECT_LOBE_TABLE "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 Remove-Item "$out\rt_path_tests.h", "$out\rt_path_tests_omm.h", "$out\rt_reuse_tests.h", "$out\rt_reuse_tests_omm.h" -ErrorAction SilentlyContinue
 if ($env:RENODX_TW_REFERENCE_BUILD) {
   $variants += @(@('rt_path', 'REUSE_TESTS', 'rt_path_tests', 'RT_PATH_TESTS'), @('rt_path', 'REUSE_TESTS REUSE', 'rt_reuse_tests', 'RT_REUSE_TESTS'))

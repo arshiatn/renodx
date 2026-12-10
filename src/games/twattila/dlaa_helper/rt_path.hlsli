@@ -999,7 +999,12 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // The Light Bounce's paths (`may_relearn`): a first surface the screen answers keeps its normal too. Without it ReSTIR GI
     // moved such a sample with a Jacobian of 1 and without ContactShade's re-scale, as if it were the sky (PT DI step 2's
     // reference suite, G0). The reflections' keep none (their Validate asks the screen alone of them).
+    // Own ReSTIR (Glossy)'s twins keep it for every first surface: a reconnection needs it (d_r1558_1209 4.2).
+#if defined(REFLECT_WIDE)
+    if (vertex == 0u) first_normal = normal;
+#else
     if (vertex == 0u && may_relearn) first_normal = normal;
+#endif
     // R-575 (b) (gi_route_1208.md 3.2): a first surface nearer than SHORT_RANGE skips the screen's light, which lacks
     // that face's own bounce (at a concave junction mostly the receiver's), and takes the unseen route: its own sun and
     // lights, the path going on. src: NVIDIA SHaRC docs Integration.md:143 (no cached answer for a segment shorter than
@@ -1222,14 +1227,19 @@ bool Merge(inout Reservoir reservoir, Reservoir other, float weight, float rando
 // (y and z alike, so the two techniques' weights stay a partition of unity). Adds the canonical sample's share against
 // this neighbour (1 - its weight) to `canonical_share`; PairwiseFinish then merges the canonical sample and takes W. The
 // one form of the ReSTIR streams' pairwise MIS (ReuseTexel; unified U3 / U5a call it). True: `neighbour`'s sample taken.
-bool PairwiseMerge(inout Reservoir reservoir, inout float canonical_share, Reservoir neighbour, float4 targets, float neighbours,
-                   float canonical_count, float random) {
-  const float neighbour_count = neighbour.count * neighbours;
+// PairwiseWeights: its two numbers for a neighbour of W `neighbour_weight` counted `neighbour_count` (M_i x `neighbours`):
+// x the canonical sample's share against it, y its merge weight (Own ReSTIR (Glossy) streams with them, ReflectPixel).
+float2 PairwiseWeights(float neighbour_weight, float neighbour_count, float4 targets, float canonical_count) {
   const float neighbour_sum = neighbour_count * targets.x + canonical_count * targets.y;
   const float canonical_sum = neighbour_count * targets.z + canonical_count * targets.w;
-  canonical_share += (canonical_sum > 0.f) ? canonical_count * targets.w / canonical_sum : 1.f;
-  const float weight = (neighbour_sum > 0.f) ? targets.y * neighbour.weight * neighbour_count * targets.x / neighbour_sum : 0.f;
-  return Merge(reservoir, neighbour, weight, random);
+  return float2((canonical_sum > 0.f) ? canonical_count * targets.w / canonical_sum : 1.f,
+                (neighbour_sum > 0.f) ? targets.y * neighbour_weight * neighbour_count * targets.x / neighbour_sum : 0.f);
+}
+bool PairwiseMerge(inout Reservoir reservoir, inout float canonical_share, Reservoir neighbour, float4 targets, float neighbours,
+                   float canonical_count, float random) {
+  const float2 weights = PairwiseWeights(neighbour.weight, neighbour.count * neighbours, targets, canonical_count);
+  canonical_share += weights.x;
+  return Merge(reservoir, neighbour, weights.y, random);
 }
 
 // G2's last step after PairwiseMerge's (RTXDI's StreamCanonicalWithPairwiseStep and FinalizeResampling): the canonical
@@ -1370,6 +1380,20 @@ float4 StoredHalf(float4 value) {
 #endif
 }
 
+// Lab lights of the reflections' hits (R-1558 bars 6a / 6c; never build.ps1's): LAB_REFLECT_CONSTANT_LIGHT every hit's 1,
+// LAB_REFLECT_TWO_LIGHT 1 or 0 by a hash of its 25 cm cell (the same for every receiver of the point; builds without
+// REFLECT_WIDE too: 6c's reference is a default twin). Else the light itself.
+#if defined(LAB_REFLECT_CONSTANT_LIGHT) && defined(LAB_REFLECT_TWO_LIGHT)
+#error "LAB_REFLECT_CONSTANT_LIGHT and LAB_REFLECT_TWO_LIGHT: one a build"
+#endif
+#if defined(LAB_REFLECT_TWO_LIGHT)
+#define REFLECT_HIT_LIGHT(light, hit) ((float)(CacheHash(uint4(asuint(floor((hit) / 0.25f)), 0u)) & 1u))
+#elif defined(LAB_REFLECT_CONSTANT_LIGHT)
+#define REFLECT_HIT_LIGHT(light, hit) 1.f
+#else
+#define REFLECT_HIT_LIGHT(light, hit) (light)
+#endif
+
 // Validation of last frame's reservoir from `origin`: its light now (where the screen or the cache knows it; not with
 // TORCH_REGIR) takes the stored light's place, and a change shortens the history (bright changes dimmed until they
 // settle). The change (0: none, 1: all of the history goes). `contact`: its light in ContactShade's.
@@ -1408,15 +1432,20 @@ float Validate(inout Reservoir previous, float3 origin, bool contact) {
     hit_normal = PixelNormal(seen_pixel, positions[seen_pixel]);
   }
   if (!HitLight(previous.hit, hit_normal, light_now, cached)) return 0.f;
+  light_now = REFLECT_HIT_LIGHT(light_now, previous.hit);
   if (contact) {
     light_now *= ContactShade(hit_distance);
   }
   const float3 change = abs(previous.light - light_now) / max(previous.light + light_now, 1e-3f);
   const float ratio = Luminance(previous.light) / max(Luminance(light_now), 1e-8f);
+  // Own ReSTIR (Glossy)'s twins have none: made for a luminance target, on its light-free W they scale the lobe's mass by
+  // a light ratio (d_r1558_1209 4.2; REUSE_TEST_VALIDATE_NO_CUTS's form). The count's drop by the invalidity stays.
+#if !defined(REFLECT_WIDE)
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_NO_CUTS) == 0u) {
     previous.count *= clamp(ratio, 0.03f, 1.f);
     previous.weight *= clamp(ratio * 10.f, 0.01f, 1.f);
   }
+#endif
   // Both lab bits mean nothing with TORCH_REGIR (the stored light kept below): RESCALE scales W by a fresh T2 draw's
   // ratio (its noise, not a change of the light), KEEP_CHROMA's light is dropped (pd3c_ NIT 6).
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_RESCALE) != 0u) previous.weight *= ratio;
@@ -2375,6 +2404,326 @@ uint2 ReservoirPixel(uint2 texel) {
   return min(texel * 2u + uint2(frame & 1u, (frame >> 1) & 1u), uint2(width, height) - 1u);
 }
 
+// Whether a pixel's reflected rays fold off its surface (ReflectPixel): only where the depth's plane is a real one (water,
+// the ground): at concave corners the depth's normal mixes two faces, and a ray toward the wall folded off it came back
+// open (the reference: concave edges 1.35x its open share, traced reflections leaking at the bases of walls). The
+// neighbours on its surface only (the sky and those past a depth edge left out, ReuseTexel's 10 %): water beside a wading
+// unit, a hull or the horizon still folds (ATN's debug36). `fold` (a bool its caller starts true) false where it does not
+// (a statement: as a function the reflections' DXIL moved the test's compare, so it was not hab's).
+#define REFLECT_FOLD_TEST(fold, position, surface_normal, neighbours)                                                \
+  {                                                                                                                  \
+    const float4 sides[4] = {neighbours.left, neighbours.right, neighbours.above, neighbours.below};                 \
+    [unroll]                                                                                                         \
+    for (uint side = 0u; side < 4u; ++side) {                                                                        \
+      const float3 to_neighbour = sides[side].xyz - position.xyz;                                                    \
+      if (sides[side].w > 0.f && abs(sides[side].w - position.w) <= 0.1f * position.w                                \
+          && abs(dot(to_neighbour, surface_normal)) > 0.2f * length(to_neighbour)) {                                 \
+        fold = false;                                                                                                \
+      }                                                                                                              \
+    }                                                                                                                \
+  }
+
+// Own ReSTIR's texel `texel` (declared here) of a pixel's `neighbour` (0: its own texel): a random one within
+// max(REFLECT_RADIUS x roughness, 1) half-resolution texels (LAB_REFLECT_WIDE_FAR_NEIGHBOURS: 8 x as far, R-1558 6b's
+// Jacobian spread). A statement, as REFLECT_FOLD_TEST: the reflections' DXIL stays hab's.
+#if defined(LAB_REFLECT_WIDE_FAR_NEIGHBOURS)
+static const float REFLECT_NEIGHBOUR_REACH = 8.f;
+#else
+static const float REFLECT_NEIGHBOUR_REACH = 1.f;
+#endif
+#define REFLECT_NEIGHBOUR_TEXEL(texel, id, neighbour, roughness)                                                               \
+  int2 texel = int2(id / 2u);                                                                                                 \
+  if (neighbour != 0u) {                                                                                                      \
+    const float angle = 6.2831853f * Random(uint4(id, frame, DIM_REFLECT_NEIGHBOUR + neighbour * 2u));                        \
+    const float radius = max(REFLECT_RADIUS * roughness, 1.f) * sqrt(Random(uint4(id, frame, DIM_REFLECT_NEIGHBOUR + neighbour * 2u + 1u))) \
+                         * REFLECT_NEIGHBOUR_REACH;                                                                           \
+    texel += int2(round(float2(cos(angle), sin(angle)) * radius));                                                            \
+  }
+
+// The lobes Own ReSTIR's passes take: today's broad enough (REFLECT_REUSE_ALPHA); Own ReSTIR (Glossy)'s twins
+// (REFLECT_WIDE) every traced lobe that is no mirror's, from REFLECT_WIDE_ALPHA_FLOOR (0; R-1558 Q5's arms -D it). R-1536's
+// early return reads the same test.
+#if defined(REFLECT_WIDE)
+#if !defined(REFLECT_WIDE_ALPHA_FLOOR)
+#define REFLECT_WIDE_ALPHA_FLOOR 0.f
+#endif
+#define REFLECT_OWN_BAND(alpha, roughness) ((alpha) >= REFLECT_WIDE_ALPHA_FLOOR && (roughness) >= MIRROR_ROUGHNESS)
+#else
+#define REFLECT_OWN_BAND(alpha, roughness) ((alpha) >= REFLECT_REUSE_ALPHA)
+#endif
+
+#if defined(REFLECT_WIDE) || defined(REFLECT_LOBE_TABLE)
+// E_lobe (R-1558 4.5, 7.1): a GGX lobe's whole weight, the integral of its reflection density x its sample weight G2 / G1
+// over the directions above the horizon, at 64 x 32 nodes on log axes: n.v from 1e-3 (the default BACK_FACING_COSINE) to
+// 1, alpha from 0.0064 to 0.5625 (ReflectAlphaOf's range). src: the split-sum DFG table's scale + bias at F0 = 1 (Karis
+// 2013, "Real Shading in Unreal Engine 4"), height-correlated Smith as Filament's DFG; ours: the visible-normal quadrature,
+// so the density and weight are the reflections' own (GgxVisibleNormal, GgxSampleWeight), and the log axes (the feature
+// at n.v ~ alpha, conn.py 7g4). Filled once by rt_reflect_lobe_table (ReflectLobeTableTexel), read by the wide twins.
+RWTexture2D<float> reflect_lobe_table : register(u88);
+static const uint2 LOBE_TABLE_SIZE = uint2(64u, 32u);
+static const float LOBE_TABLE_LOG_N_DOT_V = -6.9077553f;  // log(1e-3)
+static const float LOBE_TABLE_MIN_ALPHA = 0.0064f;
+static const float LOBE_TABLE_LOG_ALPHA_RANGE = 4.3889841f;  // log(0.5625 / 0.0064)
+static const uint LOBE_TABLE_QUADRATURE = 256u;          // midpoints a number: 256 x 256 a node
+
+// A node's E_lobe: the midpoint quadrature of GgxSampleWeight x [above the horizon] over GgxVisibleNormal's two numbers,
+// summed as 256 row sums and then one sum.
+void ReflectLobeTableTexel(uint2 id) {
+  if (any(id >= LOBE_TABLE_SIZE)) return;
+  const float n_dot_v = min(exp(LOBE_TABLE_LOG_N_DOT_V * (1.f - id.x / (float)(LOBE_TABLE_SIZE.x - 1u))), 1.f);
+  const float alpha = LOBE_TABLE_MIN_ALPHA * exp(LOBE_TABLE_LOG_ALPHA_RANGE * id.y / (float)(LOBE_TABLE_SIZE.y - 1u));
+  const float3 view = float3(sqrt(1.f - n_dot_v * n_dot_v), 0.f, n_dot_v);
+  float total = 0.f;
+  [loop]
+  for (uint row = 0u; row < LOBE_TABLE_QUADRATURE; ++row) {
+    float row_sum = 0.f;
+    [loop]
+    for (uint column = 0u; column < LOBE_TABLE_QUADRATURE; ++column) {
+      const float3 half_vector = GgxVisibleNormal(view, alpha, (column + 0.5f) / LOBE_TABLE_QUADRATURE, (row + 0.5f) / LOBE_TABLE_QUADRATURE);
+      const float n_dot_l = 2.f * dot(view, half_vector) * half_vector.z - view.z;  // reflect(-view, half_vector).z
+      if (n_dot_l > 0.f) row_sum += GgxSampleWeight(n_dot_v, n_dot_l, alpha);
+    }
+    total += row_sum;
+  }
+  reflect_lobe_table[id] = total / (float)(LOBE_TABLE_QUADRATURE * LOBE_TABLE_QUADRATURE);
+}
+
+// E_lobe at a lobe: the table's four nodes around it, bilinear in the log axes, n.v and alpha clamped to its ranges.
+float ReflectLobeWeight(float n_dot_v, float alpha) {
+  const float2 node = float2((1.f - log(clamp(n_dot_v, 1e-3f, 1.f)) / LOBE_TABLE_LOG_N_DOT_V) * (LOBE_TABLE_SIZE.x - 1u),
+                             log(clamp(alpha, LOBE_TABLE_MIN_ALPHA, 0.5625f) / LOBE_TABLE_MIN_ALPHA) / LOBE_TABLE_LOG_ALPHA_RANGE
+                                 * (LOBE_TABLE_SIZE.y - 1u));
+  const uint2 low = min((uint2)node, LOBE_TABLE_SIZE - 2u);
+  const float2 blend = saturate(node - low);
+  return lerp(lerp(reflect_lobe_table[low], reflect_lobe_table[low + uint2(1u, 0u)], blend.x),
+              lerp(reflect_lobe_table[low + uint2(0u, 1u)], reflect_lobe_table[low + 1u], blend.x), blend.y);
+}
+#endif
+
+#if (defined(REFLECT_BAND_TRACE) || defined(LAB_REFLECT_SUM_D)) && !defined(REFLECT_WIDE)
+#error "REFLECT_BAND_TRACE and LAB_REFLECT_SUM_D are Own ReSTIR (Glossy)'s: REFLECT_WIDE builds only"
+#endif
+#if defined(REFLECT_WIDE)
+// Own ReSTIR (Glossy) (R-1558 W1, round_notes attila64\designs\d_r1558_1209.md 4): reuse for every traced glossy lobe by
+// ReSTIR PT's reconnection shift (Lin et al. 2022, "Generalized Resampled Importance Sampling" = GRIS, 7.2, Eq. 52:
+// ReuseJacobian) where its connectability test passes on both sides (Lin, Kettunen, Wyman 2026, ReSTIR PT Enhanced, Eq. 5;
+// RTXDI-Library PathReconnectibility.hlsli, read as the formula's reference, not copied), pairwise MIS (GRIS Eq. 37:
+// PairwiseWeights) over a light-free target, the lobe's own weight (ReflectWideTarget), and an output linear in GRIS's
+// sums (Eq. 16-18, 24): a = Sum d / E_lobe, rgb = S / Sum d, so rgb x a = S / E_lobe. M counts every candidate drawn
+// (met, sky, below the horizon or folded); a technique is left out by its receiver's data alone, never by its sample's.
+// Lab defines and mutants (tests only, never build.ps1's; d_r1558_1209 7.1, each a build of its own):
+// REFLECT_WIDE_ALPHA_FLOOR=<a> (Q5), REFLECT_WIDE_ROUGH_MEAN=<r> (Q3's r_min 0.2 arm), REFLECT_WIDE_FOOTPRINT_SCALE=<s>
+// (Q3's [P26] multiplier arm: 0.5, its 0.0002 for RTXDI's f^2 0.0004), LAB_REFLECT_WIDE_NO_PDF_TEST (Q3),
+// LAB_REFLECT_WIDE_NO_CRITERIA (every shift connectable), LAB_REFLECT_WIDE_TEMPORAL_TEST (the temporal shift tested too,
+// RTXDI's), LAB_REFLECT_WIDE_NO_VALIDATE, LAB_REFLECT_WIDE_CLAMP (a reused contribution weight at most REUSE_W_CLAMP x
+// an own ray's), LAB_REFLECT_WIDE_OCCLUDED_ZERO (Q4: an occluded pick's term dropped, not the own rays' form),
+// LAB_REFLECT_WIDE_CANONICAL_ONLY (no reservoir streamed; the own rays' rgb and share shown: Off's frames, bar 6b's mass),
+// LAB_REFLECT_WIDE_SHARE_MIX (a = (Sum d / E_lobe + the own share) / 2, rgb = S / (E_lobe a): the fallback arm),
+// LAB_REFLECT_SUM_D (specular_meta's x = Sum d in the band, - where the pick's visibility ray failed, 0 outside),
+// REFLECT_BAND_TRACE (specular_meta's x = the census class, ReflectPixel); MUTANT_REFLECT_WIDE_NO_JACOBIAN,
+// _INVERTED_JACOBIAN, _ONE_SIDED (the pixel's test alone), _MET_ONLY_COUNT (the temporal canonical's M by its hit),
+// _DROP_BLACK (a black hit out of the target's support), _SKIP_EMPTY (an empty reservoir not streamed), _NO_RETARGET (a
+// reservoir by its own receiver's target, no move), _NO_TEMPORAL_MIS (the history by its own target x M), _RGB_101,
+// _RATIO_OUTPUT (rgb = S / Sum d, a = the own share), _DROP_FOLDED, _FOLDED_PAIRWISE, _SHARE_MIX_UNFOLDED_OWN (with
+// LAB_REFLECT_WIDE_SHARE_MIX: its own share without the folded draws).
+#if defined(LAB_REFLECT_SUM_D) + defined(REFLECT_BAND_TRACE) + defined(REUSE_CLAMP_TRACE) > 1
+#error "LAB_REFLECT_SUM_D, REFLECT_BAND_TRACE and REUSE_CLAMP_TRACE each write specular_meta's x: one a build"
+#endif
+#if !defined(REFLECT_WIDE_ROUGH_MEAN)
+#define REFLECT_WIDE_ROUGH_MEAN 0.1f  // RTXDI ReSTIRPT.cpp:56-60: r, the pdf threshold 1 / r^2
+#endif
+#if !defined(REFLECT_WIDE_FOOTPRINT_SCALE)
+#define REFLECT_WIDE_FOOTPRINT_SCALE 1.f
+#endif
+static const float REFLECT_WIDE_FOOTPRINT_MEAN = 0.02f;  // RTXDI's f: the footprint threshold primary x f^2
+
+// A receiver of the wide target: its rays' start, its lobe (normal: ViewFacingNormal's, view, alpha), the geometric normal it
+// folds off (0: it does not fold, REFLECT_FOLD_TEST) and RTXDI's primary footprint 4 pi |x1 - camera|^2 / n1.v1
+// (PathReconnectibility.hlsli:36-37).
+struct ReflectReceiver {
+  float3 origin;
+  float3 normal;
+  float3 view;
+  float alpha;
+  float3 plane;
+  float footprint;
+};
+
+ReflectReceiver ReflectReceiverOf(float3 origin, float3 normal, float3 view, float alpha, float3 plane, float3 camera) {
+  const float3 to_camera = camera - origin;
+  const ReflectReceiver receiver = {origin, normal, view, alpha, plane,
+                                    12.566371f * dot(to_camera, to_camera) / max(dot(normal, view), BACK_FACING_COSINE)};
+  return receiver;
+}
+
+// An Own ReSTIR texel's receiver this frame (ReservoirPixel's render pixel; its position as its rays' start, as today's
+// merge), with its position (w 0: none) and roughness for the neighbour selection.
+ReflectReceiver ReflectNeighbour(uint2 texel, out float4 position, out float roughness) {
+  const uint2 pixel = ReservoirPixel(texel);
+  position = positions[pixel];
+  roughness = saturate(guide_roughness[pixel]);
+  const float3 view = normalize(Camera() - position.xyz);
+  const Neighbours neighbours = LoadNeighbours(int2(pixel));
+  const float3 surface_normal = SurfaceNormalOf(int2(pixel), position, neighbours);
+  bool fold = true;
+  REFLECT_FOLD_TEST(fold, position, surface_normal, neighbours)
+  return ReflectReceiverOf(position.xyz, ViewFacingNormal(PixelNormal(pixel, position), view), view, ReflectAlpha(roughness),
+                           fold ? surface_normal : 0.f, Camera());
+}
+
+// The wide target at a receiver (4.3): the lobe's reflection density toward the sample's point x its sample weight G2 / G1
+// (the own rays' mean weighs each ray by it), 0 below its horizon or, where it folds, under its geometric plane. No light,
+// no floor [OURS: GRIS's target freedom, d_r1558_1209 4.3]. MUTANT_REFLECT_WIDE_DROP_BLACK: a black sample's 0.
+float ReflectWideTarget(ReflectReceiver receiver, float3 hit, float3 light) {
+#if defined(MUTANT_REFLECT_WIDE_DROP_BLACK)
+  if (!(Luminance(light) > 0.f)) return 0.f;
+#endif
+  const float3 direction = normalize(hit - receiver.origin);
+  const float n_dot_l = dot(receiver.normal, direction);
+  if (n_dot_l <= 0.f || (any(receiver.plane != 0.f) && dot(hit - receiver.origin, receiver.plane) <= 0.f)) return 0.f;
+  return LobeDensity(receiver.origin, receiver.normal, receiver.view, receiver.alpha, hit)
+         * GgxSampleWeight(max(dot(receiver.normal, receiver.view), BACK_FACING_COSINE), n_dot_l, receiver.alpha);
+}
+
+// RTXDI's GaussRand (RandomSamplerState.hlsli:93-101, read as the formula's reference): mean x (1 + sigma x a normal draw,
+// Box-Muller). Its numbers from a hash of the sample's point, never 0 or 1 [OURS: no seed is stored, and a reconnection's
+// two paths share the point, so both sides draw the same thresholds; conn.py N2].
+float ReflectGauss(float3 hit, uint salt, float mean, float sigma) {
+  const float u = ((CacheHash(uint4(asuint(hit), salt)) >> 8) + 0.5f) / 16777216.f;
+  const float v = ((CacheHash(uint4(asuint(hit), salt + 1u)) >> 8) + 0.5f) / 16777216.f;
+  return mean * (1.f + sigma * sqrt(-2.f * log(u)) * cos(6.2831853f * v));
+}
+
+// ReSTIR PT's connectability of a sample's point at a receiver (4.3; RTXDI PathReconnectibility.hlsli:30-67,
+// HybridShiftPathTracerContext.hlsli:59-137, read as the formula's reference): rough, its lobe's density there at most
+// 1 / r^2, and far, its ray footprint t^2 / (|n2.dir| pdf) at least f^2 x the primary footprint. The hit is a light vertex
+// (Lambert light), so only the footprint at x1 -> x2 applies; the pdf test stays against parallax ([P26] 4.2).
+bool ReflectConnectable(ReflectReceiver receiver, float3 hit, float3 hit_normal) {
+#if defined(LAB_REFLECT_WIDE_NO_CRITERIA)
+  return true;
+#else
+  const float3 to_hit = hit - receiver.origin;
+  const float distance_squared = dot(to_hit, to_hit);
+  const float density = LobeDensity(receiver.origin, receiver.normal, receiver.view, receiver.alpha, hit);
+  if (!(density > 0.f)) return false;
+#if !defined(LAB_REFLECT_WIDE_NO_PDF_TEST)
+  const float rough_radius = ReflectGauss(hit, 0u, REFLECT_WIDE_ROUGH_MEAN, 0.01f);
+  if (density * rough_radius * rough_radius > 1.f) return false;
+#endif
+  const float footprint_factor = ReflectGauss(hit, 2u, REFLECT_WIDE_FOOTPRINT_MEAN, 0.2f);
+  return distance_squared >= REFLECT_WIDE_FOOTPRINT_SCALE * footprint_factor * footprint_factor * receiver.footprint
+                             * max(abs(dot(hit_normal, to_hit * rsqrt(distance_squared))), 1e-3f) * density;
+#endif
+}
+
+// A sample's reconnection between this pixel's receiver `here` and `there` (toward_here: from there to here): its Jacobian
+// (ReuseJacobian, GRIS Eq. 52), 0 where cut: outside ShiftCut's 0.1-10 (symmetric under J -> 1 / J, so both directions cut
+// together) or, `tested`, where either receiver's connectability test fails (MUTANT_REFLECT_WIDE_ONE_SIDED: here's alone).
+// MUTANT_REFLECT_WIDE_NO_JACOBIAN: 1; _INVERTED_JACOBIAN: the inverse move's.
+float ReflectWideShift(Reservoir sample, ReflectReceiver here, ReflectReceiver there, bool toward_here, bool tested) {
+  if (tested && !ReflectConnectable(here, sample.hit, sample.hit_normal)) return 0.f;
+#if !defined(MUTANT_REFLECT_WIDE_ONE_SIDED)
+  if (tested && !ReflectConnectable(there, sample.hit, sample.hit_normal)) return 0.f;
+#endif
+#if defined(MUTANT_REFLECT_WIDE_NO_JACOBIAN)
+  return 1.f;
+#else
+#if defined(MUTANT_REFLECT_WIDE_INVERTED_JACOBIAN)
+  toward_here = !toward_here;
+#endif
+  const float jacobian = toward_here ? ReuseJacobian(sample, there.origin, here.origin) : ReuseJacobian(sample, here.origin, there.origin);
+  return ShiftCut(jacobian, true) ? 0.f : jacobian;
+#endif
+}
+
+// The temporal step (4.4, the reservoir pass): the canonical draw (M 1 whether it met; W 1 / p where it met in the target's
+// support, else 0) and `previous`, last frame's reservoir at the same surface made for receiver `there` (`history` false:
+// left out by its receiver's tests; M 0 is empty whatever its other bytes say, R-1536: W may be stale or non-finite), by
+// pairwise MIS through PairwiseWeights, moved by reconnection always [OURS: the same point a frame later, near-identity
+// and bijective; LAB_REFLECT_WIDE_TEMPORAL_TEST adds RTXDI's test]. W as PairwiseFinish takes it, with the wide target in
+// place of ReuseTarget. MUTANT_REFLECT_WIDE_NO_TEMPORAL_MIS: the history by its own target x W x M, no move (today's form).
+Reservoir ReflectWideTemporalStep(ReflectReceiver here, Reservoir canonical, ReflectReceiver there, Reservoir previous, bool history,
+                                  float2 random) {
+  if (!(previous.count > 0.f)) previous.weight = 0.f;
+  const bool previous_kept = history && previous.weight > 0.f;
+  const float canonical_target = (canonical.weight > 0.f) ? ReflectWideTarget(here, canonical.hit, canonical.light) : 0.f;
+  Reservoir combined = (Reservoir)0;
+#if defined(MUTANT_REFLECT_WIDE_NO_TEMPORAL_MIS)
+  Merge(combined, canonical, canonical_target * canonical.weight * canonical.count, random.x);
+  if (previous_kept) Merge(combined, previous, ReflectWideTarget(there, previous.hit, previous.light) * previous.weight * previous.count, random.y);
+  Finish(combined, ReflectWideTarget(here, combined.hit, combined.light));
+  return combined;
+#else
+#if defined(LAB_REFLECT_WIDE_TEMPORAL_TEST)
+  const bool tested = true;
+#else
+  const bool tested = false;
+#endif
+  float canonical_share = 1.f;
+  if (history) {
+    float4 targets = float4(0.f, 0.f, 0.f, canonical_target);
+    if (previous_kept) {
+      targets.x = ReflectWideTarget(there, previous.hit, previous.light);
+      targets.y = ReflectWideTarget(here, previous.hit, previous.light) * ReflectWideShift(previous, here, there, true, tested);
+    }
+    if (canonical_target > 0.f && previous.count > 0.f) {
+      targets.z = ReflectWideTarget(there, canonical.hit, canonical.light) * ReflectWideShift(canonical, here, there, false, tested);
+    }
+    canonical_share = 0.f;
+    PairwiseMerge(combined, canonical_share, previous, targets, 1.f, canonical.count, random.y);
+  }
+  Merge(combined, canonical, canonical_target * canonical.weight * canonical_share, random.x);
+  const float target = ReflectWideTarget(here, combined.hit, combined.light);
+  combined.weight = (target > 0.f) ? combined.weight / target : 0.f;  // one technique streamed at most: max(streamed, 1) = 1
+  return combined;
+#endif
+}
+
+// Own ReSTIR (Glossy)'s spatial sums (4.5): `chosen` the pick Y by the resampling weights (its weight their running sum =
+// Sum d), S the weights x the light, the pick's own weight and light (LAB_REFLECT_WIDE_OCCLUDED_ZERO) and whether it is
+// an own ray (no visibility ray then).
+struct ReflectWideSums {
+  Reservoir chosen;
+  float3 light_sum;
+  float chosen_weight;
+  float3 chosen_light;
+  bool chosen_own;
+};
+
+// One term of S and Sum d (a resampling weight / k, or a folded draw's g / Samples) of a sample with light `light`.
+void ReflectWideAdd(inout ReflectWideSums sums, Reservoir sample, float weight, float3 light, bool own, float random) {
+  sums.light_sum += weight * light;
+  if (Merge(sums.chosen, sample, weight, random)) {
+    sums.chosen_weight = weight;
+    sums.chosen_light = light;
+    sums.chosen_own = own;
+  }
+}
+
+// One reservoir streamed (4.5): moved from its receiver `there` (counted M_i x k) to `here` (the own rays,
+// `canonical_count`) where the shift is defined, its resampling weight m_i p_r(y') W_i |J| / k (GRIS Eq. 19 with
+// PairwiseWeights' m_i) into S and Sum d. Empty (M 0 first, R-1536; or W 0): nothing added, still one of the k.
+// MUTANT_REFLECT_WIDE_NO_RETARGET: by its own receiver's target, no move. LAB_REFLECT_WIDE_CLAMP: W |J| at most
+// REUSE_W_CLAMP / p_r(y'), REUSE_W_CLAMP x an own ray's.
+void ReflectWideStream(inout ReflectWideSums sums, ReflectReceiver here, ReflectReceiver there, Reservoir other, float k,
+                       float canonical_count, float random) {
+  if (!(other.count > 0.f) || !(other.weight > 0.f)) return;
+  const float target_there = ReflectWideTarget(there, other.hit, other.light);
+#if defined(MUTANT_REFLECT_WIDE_NO_RETARGET)
+  const float moved_target = target_there;
+#else
+  const float jacobian = ReflectWideShift(other, here, there, true, true);
+  const float moved_target = ReflectWideTarget(here, other.hit, other.light) * jacobian;
+#endif
+  float weight = other.weight;
+#if defined(LAB_REFLECT_WIDE_CLAMP) && !defined(MUTANT_REFLECT_WIDE_NO_RETARGET)
+  weight = min(weight, REUSE_W_CLAMP / max(LobeDensity(here.origin, here.normal, here.view, here.alpha, other.hit) * jacobian, 1e-30f));
+#endif
+  const float merge_weight = PairwiseWeights(weight / k, other.count * k, float4(target_there, moved_target, 0.f, 0.f), canonical_count).y;
+  ReflectWideAdd(sums, other, merge_weight, ThroughFog(other.light, here.origin, other.hit), false, random);
+}
+#endif
+
 // Own ReSTIR's reservoirs (at half the render pixels, for the lobes Reflection Reuse takes): a GGX sample of the lobe a
 // frame (its target over its density: its light's luminance; the samples that met a surface only, as the reflections'
 // light: the sky's is the game's), merged with last frame's at the same surface as the texel's lobe (its pixel changes
@@ -2391,7 +2740,7 @@ void ReflectReservoirTexel(uint2 id) {
   const float roughness = saturate(guide_roughness[pixel]);
   const float alpha = ReflectAlpha(roughness);
   float4 position = 0.f;
-  if (alpha >= REFLECT_REUSE_ALPHA && roughness <= ROUGH_LIMIT) position = positions[pixel];
+  if (REFLECT_OWN_BAND(alpha, roughness) && roughness <= ROUGH_LIMIT) position = positions[pixel];
   if (position.w <= 0.f) {
 #if RT_RESERVOIR_COMPACT
     reflect_samples[set][id] = 0u;
@@ -2400,7 +2749,9 @@ void ReflectReservoirTexel(uint2 id) {
 #endif
     return;
   }
+#if !defined(REFLECT_WIDE)
   Reservoir reservoir = (Reservoir)0;
+#endif
   const float3 view = normalize(Camera() - position.xyz);
   const float3 normal = ViewFacingNormal(PixelNormal(pixel, position), view);
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
@@ -2408,6 +2759,67 @@ void ReflectReservoirTexel(uint2 id) {
   const float3x3 basis = Basis(normal);
   const float3 direction = GgxDirection(basis, view, float3(dot(view, basis[0]), dot(view, basis[1]), n_dot_v), alpha,
                                         float2(Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION)), Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION + 1u))));
+#if defined(REFLECT_WIDE)
+  // Own ReSTIR (Glossy): the draw is the canonical candidate, M 1 whether it met (MUTANT_REFLECT_WIDE_MET_ONLY_COUNT: only
+  // if it met), W 1 / p where it met in the target's support; last frame's reservoir streamed unless its receiver's tests
+  // leave it out (ReflectWideTemporalStep). The reservoir keeps W, not today's weights' mean.
+  const Neighbours neighbours = LoadNeighbours(int2(pixel));
+  const float3 surface_normal = SurfaceNormalOf(int2(pixel), position, neighbours);
+  bool fold = true;
+  REFLECT_FOLD_TEST(fold, position, surface_normal, neighbours)
+  const ReflectReceiver here = ReflectReceiverOf(origin, normal, view, alpha, fold ? surface_normal : 0.f, Camera());
+  Reservoir canonical = (Reservoir)0;
+  canonical.count = 1.f;
+  if (dot(normal, direction) > 0.f) {
+    float first_distance;
+    float3 first_normal;
+    const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, pixel, 32u, false, SHORT_GO_ON(false) first_distance, first_normal);
+    if (first_distance < 1e29f) {
+      canonical.hit = origin + direction * first_distance;
+      canonical.hit_normal = first_normal;
+      canonical.light = REFLECT_HIT_LIGHT(sample_light, canonical.hit);
+      const float density = LobeDensity(origin, normal, view, alpha, canonical.hit);
+      if (density > 0.f && ReflectWideTarget(here, canonical.hit, canonical.light) > 0.f) canonical.weight = 1.f / density;
+    }
+  }
+#if defined(MUTANT_REFLECT_WIDE_MET_ONLY_COUNT)
+  canonical.count = any(canonical.hit != 0.f) ? 1.f : 0.f;
+#endif
+  Reservoir previous = (Reservoir)0;
+  ReflectReceiver there = here;
+  bool history = false;
+  uint2 previous_pixel;
+  if ((path_flags & PATH_REFLECT_OWN_HISTORY) != 0u && SeenLastFrame(position.xyz, previous_pixel)) {
+    const uint2 previous_texel = min(previous_pixel / 2u, (uint2(width, height) + 1u) / 2u - 1u);
+    previous = LoadReservoir(reflect_samples[1u - set], reflect_data[1u - set], previous_texel);
+    const float3 previous_normal = LoadReceiverNormal(reflect_data[1u - set], previous_texel);
+    const uint2 held_pixel = min(previous_texel * 2u + uint2((frame - 1u) & 1u, ((frame - 1u) >> 1) & 1u), uint2(width, height) - 1u);
+    const float4 held = previous_positions[uint3(held_pixel, previous_positions_slice)];
+    history = dot(previous_normal, normal) >= 0.8f;
+#if !defined(CONTROL_HISTORY_NO_DEPTH)
+    history = history && HistoryDepthMatches(held, position.xyz);
+#endif
+    if (history) {
+#if !defined(LAB_REFLECT_WIDE_NO_VALIDATE)
+      float invalidity = 0.f;
+      if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u) invalidity = Validate(previous, origin, false);
+      previous.count = min(previous.count, exp2(log2(REUSE_HISTORY) * (1.f - invalidity)));
+#else
+      previous.count = min(previous.count, REUSE_HISTORY);
+#endif
+      // Last frame's camera: where rows 0, 1 and 3 of its view-projection vanish [OURS: no previous camera is bound;
+      // jitter adds multiples of row 3 to rows 0 / 1, so the point stays exact]. Its roughness and plane: this frame's.
+      const float4 row_x = previous_view_projection[0];
+      const float4 row_y = previous_view_projection[1];
+      const float4 row_w = previous_view_projection[3];
+      const float3 previous_camera = -(row_x.w * cross(row_y.xyz, row_w.xyz) + row_y.w * cross(row_w.xyz, row_x.xyz)
+                                       + row_w.w * cross(row_x.xyz, row_y.xyz)) / dot(row_x.xyz, cross(row_y.xyz, row_w.xyz));
+      there = ReflectReceiverOf(held.xyz, previous_normal, normalize(previous_camera - held.xyz), alpha, here.plane, previous_camera);
+    }
+  }
+  const Reservoir reservoir = ReflectWideTemporalStep(here, canonical, there, previous, history,
+                                                      float2(Random(uint4(pixel, frame, DIM_TEXEL_MERGE)), Random(uint4(pixel, frame, DIM_TEXEL_MERGE + 1u))));
+#else
   if (dot(normal, direction) > 0.f) {
     float first_distance;
     float3 first_normal;
@@ -2440,6 +2852,7 @@ void ReflectReservoirTexel(uint2 id) {
     }
   }
   reservoir.weight = (reservoir.count > 0.f) ? reservoir.weight / reservoir.count : 0.f;
+#endif
   StoreReservoir(reflect_samples[set], reflect_data[set], id, reservoir, normal);
 }
 
@@ -2461,20 +2874,8 @@ void ReflectPixel(uint2 id) {
   const float3 view = normalize(Camera() - position.xyz);
   const float3 normal = ViewFacingNormal(PixelNormalOf(id, position, guide, neighbours), view);
   const float3 surface_normal = SurfaceNormalOf(int2(id), position, neighbours);
-  // Only where the depth's plane is a real one (water, the ground): at concave corners the depth's normal mixes two faces,
-  // and a ray toward the wall folded off it came back open (the reference: concave edges 1.35x its open share, traced
-  // reflections leaking at the bases of walls). The neighbours on its surface only (the sky and those past a depth edge
-  // left out, ReuseTexel's 10 %): water beside a wading unit, a hull or the horizon still folds (ATN's debug36).
   bool fold = true;
-  const float4 sides[4] = {neighbours.left, neighbours.right, neighbours.above, neighbours.below};
-  [unroll]
-  for (uint side = 0u; side < 4u; ++side) {
-    const float3 to_neighbour = sides[side].xyz - position.xyz;
-    if (sides[side].w > 0.f && abs(sides[side].w - position.w) <= 0.1f * position.w
-        && abs(dot(to_neighbour, surface_normal)) > 0.2f * length(to_neighbour)) {
-      fold = false;
-    }
-  }
+  REFLECT_FOLD_TEST(fold, position, surface_normal, neighbours)
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
   const float3 origin = RayOrigin(position, normal, PlanarOf(position, normal, neighbours));
   const float roughness = saturate(raw_roughness);
@@ -2502,6 +2903,50 @@ void ReflectPixel(uint2 id) {
   // the rest (reference suite I5, test/tw_rt_open_sky).
   float lobe = 0.f;
   float open = 0.f;
+#if defined(REFLECT_WIDE)
+  // Own ReSTIR (Glossy) (4.5): the k reservoirs streamed are picked first, by their receivers' data alone (today's
+  // selection: depth 10 %, normal 0.95, roughness 0.1; empty ones included), so each own first draw takes its pairwise
+  // share against them as it is traced. A neighbour's receiver is loaded again where it is used, not kept across the
+  // rays' traces (the registers).
+  const bool wide = (path_flags & PATH_REFLECT_OWN) != 0u && traced && !mirror && REFLECT_OWN_BAND(alpha, roughness);
+  const uint set = ((path_flags & PATH_REFLECT_PARITY) != 0u) ? 1u : 0u;
+  const ReflectReceiver here = ReflectReceiverOf(origin, normal, view, alpha, fold ? surface_normal : 0.f, Camera());
+  uint selected = 0u;    // the reservoirs streamed (bits of REFLECT_NEIGHBOUR_TEXEL's neighbours)
+  float streamed = 0.f;  // k
+#if !defined(LAB_REFLECT_WIDE_CANONICAL_ONLY)
+  if (wide) {
+    [unroll]
+    for (uint neighbour = 0u; neighbour <= REFLECT_NEIGHBOURS; ++neighbour) {
+      REFLECT_NEIGHBOUR_TEXEL(texel, id, neighbour, roughness)
+      if (any(texel < 0) || any(texel >= int2((uint2(width, height) + 1u) / 2u))) continue;
+      float4 other_position;
+      float other_roughness;
+      const ReflectReceiver there = ReflectNeighbour(uint2(texel), other_position, other_roughness);
+      if (other_position.w <= 0.f || abs(other_position.w - position.w) > 0.1f * position.w) continue;
+      if (dot(there.normal, normal) < 0.95f || abs(other_roughness - roughness) > 0.1f) continue;
+#if defined(MUTANT_REFLECT_WIDE_SKIP_EMPTY)
+      const Reservoir other = LoadReservoir(reflect_samples[set], reflect_data[set], uint2(texel));
+      if (!(other.count > 0.f) || !(other.weight > 0.f)) continue;
+#endif
+      selected |= 1u << neighbour;
+      ++streamed;
+    }
+  }
+#endif
+  ReflectWideSums sums = (ReflectWideSums)0;
+  sums.chosen_own = true;
+  const float canonical_count = (float)samples;  // M_c: every own ray drawn
+#if defined(MUTANT_REFLECT_WIDE_SHARE_MIX_UNFOLDED_OWN)
+  float unfolded_lobe = 0.f;
+  float unfolded_met = 0.f;
+#endif
+#endif
+#if defined(REFLECT_BAND_TRACE)
+  // R-1558's census (7.1, a one-frame trace): 0 untraced or a mirror, 4 the band's first own draw folded, 6 it missed
+  // (the sky or below the horizon), 5 it met a black hit, 3 alpha >= 0.09, 1 it is connectable at its own receiver
+  // (an upper bound on the reuse: one side's test), 2 glossy; the first of 0, 4, 6, 5, 3, 1 / 2 that fits.
+  float band_class = (traced && !mirror && REFLECT_OWN_BAND(alpha, roughness)) ? 6.f : 0.f;
+#endif
   [loop]
   for (uint sample = 0u; sample < samples; ++sample) {
     float3 direction = mirror ? reflect(-view, normal)
@@ -2509,6 +2954,9 @@ void ReflectPixel(uint2 id) {
                                              float2(Random(uint4(id, frame, DIM_GGX + sample * 2u)),
                                                     Random(uint4(id, frame, DIM_GGX + sample * 2u + 1u))));
     float n_dot_l = dot(normal, direction);
+#if defined(REFLECT_WIDE)
+    const bool first_draw = n_dot_l > 0.f;  // a redrawn ray is no canonical candidate: its first draw adds 0 (4.5)
+#endif
     // A draw below the horizon drawn again, twice at most: the draws kept above it have the lobe's distribution there, so
     // the weighted shares stay exact (at the default lobe at most 4e-5 of the samples still below).
     [loop]
@@ -2524,6 +2972,15 @@ void ReflectPixel(uint2 id) {
     // A normal map can turn a ray into its own surface: on waves, the more the view grazes them (the sides of the screen),
     // the riverbed under the water showed in them (ATN's debug36). Such a ray bounces off the surface, as off the next wave.
     // src: reference suite E5 names it a model term (for its `model` variant, or water reads BIAS); REF_REFLECT has no fold yet.
+#if defined(REFLECT_WIDE)
+    const bool folded = fold && dot(direction, surface_normal) < 0.f;
+#if defined(MUTANT_REFLECT_WIDE_SHARE_MIX_UNFOLDED_OWN)
+    if (!folded) unfolded_lobe += weight;
+#endif
+#if defined(REFLECT_BAND_TRACE)
+    if (sample == 0u && first_draw && folded && band_class != 0.f) band_class = 4.f;
+#endif
+#endif
     if (fold) {
       direction -= 2.f * min(dot(direction, surface_normal), 0.f) * surface_normal;
     }
@@ -2532,11 +2989,60 @@ void ReflectPixel(uint2 id) {
       float3 first_normal;
       const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal);
       if (first_distance < 1e29f) {
-        gathered += ThroughFog(sample_light, origin, origin + direction * first_distance) * weight;
+        const float3 hit = origin + direction * first_distance;
+        const float3 hit_light = REFLECT_HIT_LIGHT(sample_light, hit);
+        const float3 light_here = ThroughFog(hit_light, origin, hit);
+        gathered += light_here * weight;
         weights += weight;
         distances += first_distance;
         nearest = min(nearest, first_distance);
         ++met;
+#if defined(REFLECT_BAND_TRACE)
+        if (sample == 0u && first_draw && band_class == 6.f) {
+          band_class = !(Luminance(hit_light) > 0.f) ? 5.f : ((alpha >= REFLECT_REUSE_ALPHA) ? 3.f : (ReflectConnectable(here, hit, first_normal) ? 1.f : 2.f));
+        }
+#endif
+#if defined(REFLECT_WIDE)
+#if defined(MUTANT_REFLECT_WIDE_SHARE_MIX_UNFOLDED_OWN)
+        if (!folded) unfolded_met += weight;
+#endif
+        // An own first draw streamed (4.5): g / Samples (its target p g x its W 1 / p, over the draws) x its pairwise share
+        // against the k reservoirs, their mean (1 with none). A folded draw's term is its own (the lobe's weight under the
+        // plane x the light along the mirrored ray, which no reservoir samples): share 1, no z-terms.
+        if (wide && first_draw) {
+          const Reservoir draw = {hit, first_normal, hit_light, 0.f, 1.f};
+          const float draw_target = ReflectWideTarget(here, hit, hit_light);
+          float share = 1.f;
+#if defined(MUTANT_REFLECT_WIDE_FOLDED_PAIRWISE)
+          if (!(draw_target > 0.f)) share = 0.f;
+          if (streamed > 0.f) {
+#else
+          if (!folded && !(draw_target > 0.f)) share = 0.f;
+          if (!folded && streamed > 0.f && share > 0.f) {
+#endif
+            share = 0.f;
+            [unroll]
+            for (uint neighbour = 0u; neighbour <= REFLECT_NEIGHBOURS; ++neighbour) {
+              if ((selected & (1u << neighbour)) == 0u) continue;
+              REFLECT_NEIGHBOUR_TEXEL(neighbour_texel, id, neighbour, roughness)
+              const uint2 texel = uint2(neighbour_texel);
+              float4 other_position;
+              float other_roughness;
+              const ReflectReceiver there = ReflectNeighbour(texel, other_position, other_roughness);
+              const float there_count = LoadReservoir(reflect_samples[set], reflect_data[set], texel).count;
+              const float moved_target = (there_count > 0.f)
+                                             ? ReflectWideTarget(there, hit, hit_light) * ReflectWideShift(draw, here, there, false, true)
+                                             : 0.f;
+              share += PairwiseWeights(0.f, there_count * streamed, float4(0.f, 0.f, moved_target, draw_target), canonical_count).x;
+            }
+            share /= streamed;
+          }
+#if defined(MUTANT_REFLECT_WIDE_DROP_FOLDED)
+          if (folded) share = 0.f;
+#endif
+          ReflectWideAdd(sums, draw, share * weight / samples, light_here, true, Random(uint4(id, frame, DIM_REFLECT_MERGE + 8u + sample)));
+        }
+#endif
       }
     } else if (occlusion && !OCCLUDED_KIND_A(origin, direction, reflection_range, NO_GRASS_SMOKE)) {
       open += weight;
@@ -2603,6 +3109,77 @@ void ReflectPixel(uint2 id) {
   // lobes' ratios it was far noisier, near walls a pixel's shift moves a lobe's density at a sample far), if in view,
   // joins the rays' own by the samples each stands for (the share that met a surface stays the rays': the reservoirs
   // keep only those).
+#if defined(REFLECT_WIDE)
+  // Own ReSTIR (Glossy)'s output (4.5): the k reservoirs streamed into S and Sum d, then a = Sum d / E_lobe, rgb = S / Sum d
+  // (rgb x a = S / E_lobe, linear: the history, the filter and NRD read rgb x a and a), a not clamped. A pick Y from a
+  // reservoir gets one visibility ray (SURFACE_OCCLUDED's form at :2652 before R-801); occluded, this frame shows the own
+  // rays' rgb and share (today's rule) [OURS: the occluder's light is unknown; zero would darken edges].
+  bool wide_output = false;
+  float4 wide_current = 0.f;
+#if defined(LAB_REFLECT_SUM_D)
+  float sum_d_mark = 0.f;
+#endif
+  if (wide) {
+    [unroll]
+    for (uint neighbour = 0u; neighbour <= REFLECT_NEIGHBOURS; ++neighbour) {
+      if ((selected & (1u << neighbour)) == 0u) continue;
+      REFLECT_NEIGHBOUR_TEXEL(neighbour_texel, id, neighbour, roughness)
+      const uint2 texel = uint2(neighbour_texel);
+      float4 other_position;
+      float other_roughness;
+      const ReflectReceiver there = ReflectNeighbour(texel, other_position, other_roughness);
+      ReflectWideStream(sums, here, there, LoadReservoir(reflect_samples[set], reflect_data[set], texel), streamed, canonical_count,
+                        Random(uint4(id, frame, DIM_REFLECT_MERGE + neighbour)));
+    }
+    float sum_d = sums.chosen.weight;
+    float3 light_sum = sums.light_sum;
+    bool occluded = false;
+    if (!sums.chosen_own && sum_d > 0.f) {
+      const float3 to_hit = sums.chosen.hit - origin;
+      const float hit_distance = length(to_hit);
+      occluded = !(hit_distance > 1e-3f) || SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f);
+      if (!occluded) {
+        distances += hit_distance;
+        nearest = min(nearest, hit_distance);
+        ++met;
+      }
+    }
+#if defined(LAB_REFLECT_SUM_D)
+    sum_d_mark = occluded ? -sum_d : sum_d;
+#endif
+#if defined(LAB_REFLECT_WIDE_OCCLUDED_ZERO)
+    if (occluded) {
+      light_sum -= sums.chosen_weight * sums.chosen_light;
+      sum_d -= sums.chosen_weight;
+      occluded = false;
+    }
+#endif
+#if !defined(LAB_REFLECT_WIDE_CANONICAL_ONLY)
+    if (!occluded) {
+      const float e_lobe = ReflectLobeWeight(n_dot_v, alpha);
+      wide_output = true;
+      wide_current = float4((sum_d > 0.f) ? light_sum / sum_d : 0.f, sum_d / e_lobe);
+#if defined(LAB_REFLECT_WIDE_SHARE_MIX) || defined(MUTANT_REFLECT_WIDE_RATIO_OUTPUT)
+      // The own share: today's, the lobe's weight that met over its weight drawn above the horizon (no own weight: Sum d's).
+#if defined(MUTANT_REFLECT_WIDE_SHARE_MIX_UNFOLDED_OWN)
+      const float own_share = (unfolded_lobe > 0.f) ? unfolded_met / unfolded_lobe : sum_d / e_lobe;
+#else
+      const float own_share = (lobe > 0.f) ? met_weights / lobe : sum_d / e_lobe;
+#endif
+#endif
+#if defined(MUTANT_REFLECT_WIDE_RATIO_OUTPUT)
+      wide_current.a = min(own_share, 1.f);
+#elif defined(LAB_REFLECT_WIDE_SHARE_MIX)
+      wide_current.a = (sum_d / e_lobe + own_share) * 0.5f;
+      wide_current.rgb = (wide_current.a > 0.f) ? light_sum / (e_lobe * wide_current.a) : 0.f;
+#endif
+#if defined(MUTANT_REFLECT_WIDE_RGB_101)
+      wide_current.rgb *= 1.01f;
+#endif
+    }
+#endif
+  }
+#else
   if ((path_flags & PATH_REFLECT_OWN) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA) {
     const uint set = ((path_flags & PATH_REFLECT_PARITY) != 0u) ? 1u : 0u;
     // A neighbour's reservoir is loaded again to be merged, not kept from its tests: five of them with their receivers did
@@ -2622,12 +3199,7 @@ void ReflectPixel(uint2 id) {
       receiver_normals[neighbour] = normal;
       receiver_views[neighbour] = view;
       receiver_alphas[neighbour] = alpha;
-      int2 texel = int2(id / 2u);
-      if (neighbour != 0u) {
-        const float angle = 6.2831853f * Random(uint4(id, frame, DIM_REFLECT_NEIGHBOUR + neighbour * 2u));
-        const float radius = max(REFLECT_RADIUS * roughness, 1.f) * sqrt(Random(uint4(id, frame, DIM_REFLECT_NEIGHBOUR + neighbour * 2u + 1u)));
-        texel += int2(round(float2(cos(angle), sin(angle)) * radius));
-      }
+      REFLECT_NEIGHBOUR_TEXEL(texel, id, neighbour, roughness)
       if (any(texel < 0) || any(texel >= int2((uint2(width, height) + 1u) / 2u))) continue;
       const uint2 other_pixel = ReservoirPixel(uint2(texel));
       const float4 other_position = positions[other_pixel];
@@ -2685,7 +3257,11 @@ void ReflectPixel(uint2 id) {
       weights = 1.f;
     }
   }
+#endif
   float4 current = float4((weights > 0.f) ? gathered / weights : 0.f, (lobe > 0.f) ? min(met_weights / lobe, 1.f) : 0.f);
+#if defined(REFLECT_WIDE)
+  if (wide_output) current = wide_current;
+#endif
   // The share of the lobe open to the game's environment: where the rays were traced what they met stands in for it
   // (the reflection pass dims the rest by this too: 1), without Specular Occlusion 1.
   float current_open = occlusion ? ((lobe > 0.f) ? open / lobe : 0.f) : 1.f;
@@ -2703,8 +3279,13 @@ void ReflectPixel(uint2 id) {
     previous_meta = specular_meta_history[previous_pixel];
   }
   // Every draw below the horizon (Squared Lobe's widest lobes, few samples): nothing known this frame, last frame's shares
-  // stay (else none met and none open: an open plane blocked that frame).
+  // stay (else none met and none open: an open plane blocked that frame). Not in Own ReSTIR (Glossy)'s band: its a = Sum d /
+  // E_lobe is defined there (the reservoirs may hold samples), and last frame's would be a sample-dependent value (4.5).
+#if defined(REFLECT_WIDE)
+  if (lobe <= 0.f && !mirror && previous_meta.y > 0.f && !wide) {
+#else
   if (lobe <= 0.f && !mirror && previous_meta.y > 0.f) {
+#endif
     current.a = previous.a;
     if (occlusion) current_open = previous_meta.x;
   }
@@ -2715,6 +3296,10 @@ void ReflectPixel(uint2 id) {
   specular_accumulated[id] = StoredHalf(float4(lerp(previous.rgb, current.rgb, saturate(current.a / (frames * max(share, 1.0000651e-4f)))), share));
 #if defined(REUSE_CLAMP_TRACE)
   specular_meta[id] = float2(clamp_mark, frames);
+#elif defined(LAB_REFLECT_SUM_D)
+  specular_meta[id] = float2(sum_d_mark, frames);
+#elif defined(REFLECT_BAND_TRACE)
+  specular_meta[id] = float2(band_class, frames);
 #else
   specular_meta[id] = StoredHalf(float4(lerp(previous_meta.x, current_open, 1.f / frames), frames, 0.f, 0.f)).xy;
 #endif
