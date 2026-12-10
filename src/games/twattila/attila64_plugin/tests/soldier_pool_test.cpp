@@ -2055,15 +2055,18 @@ int wmain(int argc, wchar_t** argv) {
       size_t rewritten;  // the windows rewritten, from the first
       SortMode mode;
       bool garbage;  // the first window holds bytes that are neither form
+      bool other_call;  // the first window's first call goes to another function than the sort
       const char* rigid_word;  // nullptr: the rigid list is off
     };
-    constexpr std::array<WindowCase, 5> WINDOW_CASES = {{
-        {.name = "rigid I-2 (w) one window rewritten", .rewritten = 1, .mode = SORT_STABLE, .garbage = false, .rigid_word = "game + R5"},
-        {.name = "rigid I-2 (w) four windows rewritten", .rewritten = 4, .mode = SORT_STABLE, .garbage = false, .rigid_word = "R5"},
-        {.name = "rigid I-2 (w) rewrite orders by address", .rewritten = 4, .mode = SORT_TIES_BY_ADDRESS, .garbage = false,
+    constexpr std::array<WindowCase, 6> WINDOW_CASES = {{
+        {.name = "rigid I-2 (w) one window rewritten", .rewritten = 1, .mode = SORT_STABLE, .garbage = false, .other_call = false, .rigid_word = "game + R5"},
+        {.name = "rigid I-2 (w) four windows rewritten", .rewritten = 4, .mode = SORT_STABLE, .garbage = false, .other_call = false, .rigid_word = "R5"},
+        {.name = "rigid I-2 (w) rewrite orders by address", .rewritten = 4, .mode = SORT_TIES_BY_ADDRESS, .garbage = false, .other_call = false,
          .rigid_word = nullptr},
-        {.name = "rigid I-2 (w) unknown bytes", .rewritten = 0, .mode = SORT_STABLE, .garbage = true, .rigid_word = nullptr},
-        {.name = "rigid I-2 (w) rewrite without a function", .rewritten = 0, .mode = SORT_STABLE, .garbage = false, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) unknown bytes", .rewritten = 0, .mode = SORT_STABLE, .garbage = true, .other_call = false, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) rewrite without a function", .rewritten = 0, .mode = SORT_STABLE, .garbage = false, .other_call = false, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) a call to another function", .rewritten = 0, .mode = SORT_STABLE, .garbage = false, .other_call = true,
+         .rigid_word = nullptr},
     }};
     for (const WindowCase& window_case : WINDOW_CASES) {
       Begin(window_case.name);
@@ -2077,6 +2080,8 @@ int wmain(int argc, wchar_t** argv) {
       }
       if (window_case.garbage) {
         *At8(RIGID_WINDOWS[0] + 6) ^= 0x10;  // the first move's opcode: no register move
+      } else if (window_case.other_call) {
+        At<int32_t>(At8(RIGID_WINDOWS[0]), 1) += 0x40;  // the same call instruction, a target behind the sort's entry
       } else if (window_case.rewritten == 0) {
         rewrite(RIGID_WINDOWS[0], nullptr);
       }
@@ -2088,7 +2093,7 @@ int wmain(int argc, wchar_t** argv) {
       std::snprintf(unknown_line, sizeof(unknown_line), "the rigid list's sort call at %#zx is not a known one", RIGID_WINDOWS[0]);
       Check(LinesWith(start_line(group, on, (window_case.rigid_word != nullptr) ? window_case.rigid_word : "")) == 1
                 && LinesWith(line_of(group, "game code differs (")) == 0 && LinesWith(line_of(group, "not used after game start")) == 0
-                && LinesWith(line_of(group, unknown_line)) == ((window_case.garbage || (window_case.rewritten == 0)) ? 1u : 0u)
+                && LinesWith(line_of(group, unknown_line)) == ((window_case.rewritten == 0) ? 1u : 0u)
                 && LinesWith(line_of(group, "the rigid list sort orders by address (")) == ((window_case.mode == SORT_STABLE) ? 0u : 1u),
             "the probes line says what the rigid list's windows call; a window that is no known form, or a rewrite "
             "that orders by address, has its own line");
