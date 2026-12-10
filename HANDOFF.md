@@ -1913,6 +1913,8 @@
 
 - 12-10 02:20 coord: c9b DONE (c9b_1209 7224df469, gate + selftest green); R-1546 / c12c told; c9b reviews rvc9bo / rvc9bs started.
 
+- [ ] 12-10 03:10 coord (owner: coord): done since 02:20: c13dr0 (1865c68ce), smk (smoke_ab re-pinned, R-1019 smoke queued), R-907 re-checks both APPROVE (small fix round held for RAM), c9b reviews APPROVE (c9bfx running), c11b prep READY (PB12 bench held for a batched quiet window Q2 with v3). c17a1 cut before its gate: coord commits it when scratch\c17a1_1209uild\gate.log shows exit 0.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
