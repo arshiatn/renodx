@@ -701,7 +701,7 @@ uint32_t ListSortFailures(uint32_t tests) {
       return static_cast<const SceneryInstance*>(left)->key < static_cast<const SceneryInstance*>(right)->key;
     });
     list_sort_calls.clear();
-    list_sort::SortByKey50<MUTANT>(list.data(), list.data() + list.size(), DEPTH, 0, loop_target, final_target);
+    list_sort::SortByKey50<MUTANT>(list.data(), list.data() + list.size(), DEPTH, loop_target, final_target);
     return list == expected && list_sort_calls.empty();
   };
   const auto sorts_as_stable = [&](std::span<SceneryInstance> items) {
@@ -874,7 +874,7 @@ uint32_t ListSortFailures(uint32_t tests) {
     // The sort under test on `list`, from a clean record of the game's calls.
     const auto sort = [&](std::vector<void*>* list) {
       list_sort_calls.clear();
-      list_sort::SortByKey50<MUTANT>(list->data(), list->data() + list->size(), DEPTH, 0, loop_target, final_target);
+      list_sort::SortByKey50<MUTANT>(list->data(), list->data() + list->size(), DEPTH, loop_target, final_target);
     };
 
     // A list of exactly the limit is sorted here, in a buffer of the limit's size that the sort stays inside.
@@ -1418,6 +1418,9 @@ int wmain(int argc, wchar_t** argv) {
   // More bytes the next init_case changes by one bit beside its own (emptied once it has; the case changes them
   // back).
   std::vector<uint32_t> also_changed;
+  // Bytes the next init_case writes over the game's before the DLL loads, as a party that hooked first (emptied once
+  // it has; the next init_case after it has the game's bytes back where they are in a held range).
+  std::vector<std::pair<uintptr_t, std::vector<uint8_t>>> also_written;
   void* import_stand_in = nullptr;
   // A case that starts here starts with the fake loader refusing nothing (a case before it may have left bits it
   // never reached), then sets its own. The cases of rows_case and the shadows' do not come through here.
@@ -1480,6 +1483,10 @@ int wmain(int argc, wchar_t** argv) {
       *at(address) ^= 1;
     }
     also_changed.clear();
+    for (const auto& [address, bytes] : also_written) {
+      std::memcpy(at(address), bytes.data(), bytes.size());
+    }
+    also_written.clear();
     const std::wstring directory = cases_dir + L"\\" + folder;
     CreateDirectoryW(directory.c_str(), nullptr);
     const std::wstring target = directory + L"\\" + MODULE_NAME;
@@ -2055,6 +2062,50 @@ int wmain(int argc, wchar_t** argv) {
       const bool outside_seen = !HeldRangeUnchanged(masked, false, regions, alternatives);
       *at(masked.lo + REGION_BYTES) ^= 1;
       Expect(outside_seen, "mask: a changed byte right behind a region is seen");
+
+      // The record of a region that holds none of its alternatives (LogChangedMaskRegions): one line with the bytes
+      // found, none for a region that holds one.
+      const auto region_lines = [&](const std::array<uint8_t, REGION_BYTES>& entry) {
+        {
+          const std::scoped_lock lock(log_mutex);
+          log_lines.clear();
+        }
+        std::memcpy(at(masked.lo), entry.data(), entry.size());
+        LogChangedMaskRegions(api, masked, regions, alternatives);
+        std::memcpy(at(masked.lo), game_entry.data(), game_entry.size());
+        const std::shared_lock lock(log_mutex);
+        return log_lines;
+      };
+      char region_line[160];
+      std::snprintf(region_line, sizeof(region_line),
+                    "renodx_attila64: scenery sort: %s held region at %#x: 48 b8 11 22 33 44 55 66 77 88 fe e0 cc cc cc",
+                    LABEL_WORDS[masked.label], masked.lo);
+      Expect(region_lines(game_entry).empty() && region_lines(sort_entry).empty()
+                 && region_lines(sort_other_byte) == std::vector<std::string>{region_line},
+             "mask: a region that holds no shape is logged once with its bytes, one that holds a shape is not");
+    }
+    {
+      // Another party's hooks at the entry of every window's two game functions before the DLL loads, the sort's key
+      // on: a jmp rel32 at the shared pair's, a mov rax, imm64; jmp rax over the first 15 bytes of each other loop.
+      // The mask tables hold no shape, so every window's group is out and keeps the game's calls, and no region is
+      // named.
+      sort_ini(true, L"1");
+      for (size_t window = 0; window < WINDOWS; ++window) {
+        if (pair_of[window] == 0) {
+          also_written.emplace_back(targets[window].loop, std::vector<uint8_t>{0xe9, 0x11, 0x22, 0x33, 0x44});
+          also_written.emplace_back(targets[window].final_pass, std::vector<uint8_t>{0xe9, 0x55, 0x66, 0x77, 0x08});
+        } else {
+          also_written.emplace_back(targets[window].loop,
+                                    std::vector<uint8_t>{0x48, 0xb8, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
+                                                         0x77, 0x88, 0xff, 0xe0, 0xcc, 0xcc, 0xcc});
+        }
+      }
+      const auto [plugin, result] = init_case(L"sort_entries_hooked", 0);
+      Expect(groups_in(plugin, result, WINDOWS, shared_site, REFUSAL_HELD)
+                 && windows_say([](const Site&) { return "skipped (HELD)"; }) && logged_count(sort_line(0)) == 1
+                 && lines_with("held region") == 0 && *at(targets[0].loop) == 0xe9,
+             "scenery sort: with every window's functions hooked at their entry before us every window is skipped "
+             "(HELD) and keeps the game's bytes; the rest of the row is in");
     }
     {
       // T-G1: a changed byte of a window's game function takes that window's group out with the sort off too.
@@ -2245,7 +2296,8 @@ int wmain(int argc, wchar_t** argv) {
              "count and its caller's registers");
       Expect(rbx_write_seen, "scenery sort control M13: a fake sort that writes rbx fails T-B2");
       Expect(wrong_bytes_seen,
-             "scenery sort controls M8, M9: a jmp short of 6 and a call displacement of 0 fail T-B1 and T-B2");
+             "scenery sort controls M8, M9: a jmp short of 6 and a call displacement of 0 fail T-B1, and T-B2 by its "
+             "decode guard (neither is run)");
 
       if (plugin.game_started != nullptr) {
         plugin.game_started(&api);
@@ -3223,14 +3275,14 @@ int wmain(int argc, wchar_t** argv) {
       }
     }
     {
-      // Every group of the row out (the loader refuses each patch, the list sort's windows too with their key on):
-      // the row is out before the step.
-      sort_ini(true, L"1");
+      // Every group of the row out but the list sort's windows, which are only checked and hold no row (the loader
+      // refuses each patch): the row is out before the step.
+      write_ini(true, true);
       refused_patch = [](uintptr_t) { return true; };
       const auto [plugin, result] = init_case(L"sqrt_row_refused", 0);
       refused_patch = nullptr;
       Expect(result == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE) && !Logged("sqrt sites") && none_written(),
-             "sqrt: with every group of the row out the step does not run: no line, nothing written");
+             "sqrt: with every written group of the row out the step does not run: no line, nothing written");
     }
     {
       // One group out (the sprite rows' site holds other bytes): the row is in, and the step runs as without it.
@@ -4368,27 +4420,38 @@ int wmain(int argc, wchar_t** argv) {
              "group: a call site written before the refused one still runs its kernel");
     }
   }
-  {
-    // G-9: the loader refuses every patch: every group is out and the row with them (the list sort's windows are
-    // written, and so refused, with their own key on). The half's line is from before the sprite rows' refusal and
-    // stays; the kernels, which no site calls, are given back.
-    sort_ini(true, L"1");
+  // G-9: the loader refuses every patch: every written group is out and the row with them. Without the list sort's
+  // own key its windows are only checked: their groups stay in on the groups' line and hold no row (nothing of the
+  // row is written); with the key they are written, and so refused too. The half's line is from before the sprite
+  // rows' refusal and stays; the kernels, which no site calls, are given back.
+  for (const bool sort_on : {false, true}) {
+    write_ini(true, true);
+    if (sort_on) {
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, L"1", ini_path.c_str());
+    }
     const uintptr_t memory = next_code();
     const size_t used_before = near_code_used;
     refused_patch = [](uintptr_t) { return true; };
-    const auto [plugin, result] = init_case(L"group_all_out", 0);
+    const auto [plugin, result] = init_case((sort_on ? L"group_all_out_sort" : L"group_all_out"), 0);
     refused_patch = nullptr;
-    Expect(groups_in(plugin, result, GROUP_COUNT, *std::ranges::find(SITES, uint8_t{ROW_GAME_CODE}, &Site::row),
-                     REFUSAL_WRITE_FAILED)
+    const size_t windows_in = (sort_on ? 0 : list_sort::WINDOW_COUNT);
+    Expect(result == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE) && Logged("sprites off, game code off")
+               && logged_count(groups_line(windows_in, &*std::ranges::find(SITES, uint8_t{ROW_GAME_CODE}, &Site::row),
+                                           REFUSAL_WRITE_FAILED))
+                      == 1
                && row_sites_are("skipped (WRITE_FAILED)", "skipped (WRITE_FAILED)",
-                                [](const Site& site) -> const char* {
+                                [sort_on](const Site& site) -> const char* {
                                   if (site.label == LABEL_CELL_COPY_3064D08) return "skipped (GROUP)";
-                                  if (site.kind == SITE_SLOT_CALL) return "skipped (WRITE_FAILED)";
+                                  if (site.kind == SITE_SLOT_CALL && sort_on) return "skipped (WRITE_FAILED)";
                                   return (site.label == LABEL_CELL_JMP_3064D14) ? DROPPED : nullptr;
                                 })
+               && logged_count("renodx_attila64: scenery sort: 0 of " + std::to_string(list_sort::WINDOW_COUNT)
+                               + " windows")
+                      == (sort_on ? 1 : 0)
                && !Logged("game code stubs") && !Logged("x87 maths slots 0x") && !Logged(": withdrawn (")
                && near_code_used - used_before == ROW_NEAR_CODE,
-           "group: with every patch refused every group is out, each site in its own words, and the row is off");
+           "group: with every patch refused every written group is out, each site in its own words, and the row is "
+           "off: windows that were only checked do not keep it on");
     const auto line_at = [](const std::string& line) {
       const std::shared_lock lock(log_mutex);
       return std::ranges::find(log_lines, line) - log_lines.begin();

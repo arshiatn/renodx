@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <span>
 
@@ -70,7 +71,7 @@ static_assert([] {
 inline constexpr uint8_t PATCH_SITE_LONGEST = 14;
 inline constexpr uint8_t MID_SITE_LONGEST = 15;
 inline constexpr uint8_t CHECK_SITE_LONGEST = 15;
-inline constexpr uint8_t SLOT_CALL_SITE_LENGTH = 16;
+inline constexpr auto SLOT_CALL_SITE_LENGTH = static_cast<uint8_t>(SITE_MAX_LENGTH);
 inline constexpr uint8_t RAW_STUB_SITE_LONGEST = 8;
 inline constexpr uint8_t CALL_SITE_SHORTEST = 6;
 inline constexpr uint8_t CALL_SITE_LONGEST = 14;
@@ -244,6 +245,18 @@ static_assert(std::ranges::all_of(std::array{LABEL_SHADOW_COUNT_HIGH, LABEL_SHAD
 
 // A mask region of `range` in memory against its alternatives: it must be one of them as a whole (the game's own
 // bytes, or one party's recorded entry shape with the game's bytes around it), never bytes of two.
+// `bytes` as two hex digits each into `text`, a space between two bytes when `spaced`: `text` holds 3 (or 2)
+// characters a byte and one more.
+inline void WriteHex(std::span<char> text, std::span<const uint8_t> bytes, bool spaced) {
+  const size_t step = (spaced ? 3 : 2);
+  for (size_t index = 0; index < bytes.size(); ++index) {
+    std::snprintf(text.data() + (index * step), text.size() - (index * step), (spaced ? "%02x " : "%02x"), bytes[index]);
+  }
+  if (spaced && !bytes.empty()) {
+    text[(bytes.size() * step) - 1] = '\0';
+  }
+}
+
 [[nodiscard]] inline bool MaskRegionMatches(const HeldRange& range, const HeldMaskRegion& region,
                                             std::span<const HeldMaskAlternative> alternatives) {
   const auto* memory = reinterpret_cast<const uint8_t*>(uintptr_t{range.lo} + region.offset);
@@ -262,6 +275,21 @@ static_assert(std::ranges::all_of(std::array{LABEL_SHADOW_COUNT_HIGH, LABEL_SHAD
 // bytes are CheckSite's before the write and SiteUnchanged's after it). A masked range's regions are left out of the
 // hash and compared one by one (MaskRegionMatches). `regions` and `alternatives`: the generated tables; a test passes
 // its own for a range of its own.
+// For the record beside a site's `skipped (HELD)` line: one line for each mask region of `range` that holds none of
+// its alternatives (another version of a hook we know), with the bytes found there.
+inline void LogChangedMaskRegions(const LoaderApi& api, const HeldRange& range,
+                                  std::span<const HeldMaskRegion> regions = HELD_MASK_REGIONS,
+                                  std::span<const HeldMaskAlternative> alternatives = HELD_MASK_ALTERNATIVES) {
+  for (const HeldMaskRegion& region : regions.subspan(range.mask_first, range.mask_count)) {
+    if (MaskRegionMatches(range, region, alternatives)) continue;
+    const uintptr_t address = uintptr_t{range.lo} + region.offset;
+    std::array<char, (3 * HELD_MASK_REGION_LONGEST) + 1> found = {};
+    WriteHex(found, {reinterpret_cast<const uint8_t*>(address), region.length}, true);
+    api.log("renodx_attila64: scenery sort: %s held region at %#llx: %s", LABEL_WORDS[range.label],
+            static_cast<unsigned long long>(address), found.data());
+  }
+}
+
 [[nodiscard]] inline bool HeldRangeUnchanged(const HeldRange& range, bool site_written,
                                              std::span<const HeldMaskRegion> regions = HELD_MASK_REGIONS,
                                              std::span<const HeldMaskAlternative> alternatives = HELD_MASK_ALTERNATIVES) {
