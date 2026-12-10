@@ -6892,8 +6892,15 @@ class RtScene12 {
   // after releasing what it holds (ComPtrRef's operator T*), so GrowBuffer(&member, ...) made a new buffer at every call
   // (helper107-108: the sway's three, 16 MiB, every frame) and released the old one at once instead of after the GPU.
   bool GrowBuffer(ComPtr<ID3D12Resource>* buffer, uint64_t bytes, std::source_location where = std::source_location::current()) {
+#if defined(TRACE_TEST_GROW_RELEASE_NOW)
+    // TEST ONLY (O-HANG must-hang control, tests only through RENODX_TW_CONTROL_DEFINES): helper107-108's GrowBuffer(&member)
+    // bug re-injected, a new buffer at every call and the old one released at once while the GPU may still use it. With
+    // TRACE_WAIT_OFF it must hang / reset the GPU; never in a player's build.
+    buffer->Reset();
+#else
     if (*buffer && (*buffer)->GetDesc().Width >= bytes) return true;
     if (*buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(*buffer)});
+#endif
     *buffer = Buffer(Align(bytes, 1u << 16), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, where);
     return static_cast<bool>(*buffer);
   }
