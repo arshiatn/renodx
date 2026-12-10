@@ -232,6 +232,15 @@ class FrameGeneration12 {
                                 "hardware-accelerated GPU scheduling",
                                 sl::getResultAsStr(supported)));
       }
+      // Streamline started again after a GPU reset (Shutdown) with nvngx_dlssg still loaded from before: it calls the log
+      // callback of the first sl.common (ngx::ngxLog, Streamline 2.14.16 commonEntry.cpp:1476) and does not take the new
+      // one. sl.common loaded at another address: slSetD3DDevice's NGX start jumps into freed memory (the R2 test's
+      // minidump: nvngx_dlssg+0xdb07 called the old sl.common+0x3e490; Streamline answered eErrorExceptionHandler).
+      if (const HMODULE common = GetModuleHandleW(L"sl.common.dll"); dlssg_log_common_ != nullptr && common != dlssg_log_common_) {
+        return Fail(std::format("after a GPU reset, DLSS Frame Generation returns when the game restarts (NVIDIA's frame "
+                                "generation kept the stopped Streamline's log hook: sl.common 0x{:X}, now 0x{:X})",
+                                reinterpret_cast<uintptr_t>(dlssg_log_common_), reinterpret_cast<uintptr_t>(common)));
+      }
     }
     const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
     // A device of its own, not D3D12CreateDevice's process singleton: ray tracing without the Agility SDK takes that one
@@ -622,7 +631,16 @@ class FrameGeneration12 {
     FreeResources();
     streamline_queue_.Reset();
     streamline_device_.Reset();
-    if (initialized_) shutdown_();
+    if (initialized_) {
+      const HMODULE common = GetModuleHandleW(L"sl.common.dll");
+      shutdown_();
+      // sl.common goes with slShutdown (Streamline 2.14.16 pluginManager.cpp:1211); nvngx_dlssg can stay (after the R2
+      // test's GPU reset it did: no second "App logging hooks successfully initialized" for FrameGeneration), keeping
+      // the first sl.common's log callback: Initialize checks the next sl.common against that one.
+      if (dlssg_log_common_ == nullptr && GetModuleHandleW(L"nvngx_dlssg.dll") != nullptr) {
+        dlssg_log_common_ = common;
+      }
+    }
     initialized_ = false;
   }
 
@@ -983,6 +1001,9 @@ class FrameGeneration12 {
   }
 
   HMODULE module_ = nullptr;
+  // The sl.common whose log callback a still-loaded nvngx_dlssg keeps (Shutdown; null: none). Process-wide: the helper
+  // makes a new object for each Streamline start.
+  inline static HMODULE dlssg_log_common_ = nullptr;
   PFun_slInit* init_ = nullptr;
   PFun_slShutdown* shutdown_ = nullptr;
   PFun_slIsFeatureSupported* is_supported_ = nullptr;
