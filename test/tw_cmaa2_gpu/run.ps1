@@ -1,22 +1,26 @@
 # CMAA2 on the GPU (R-859; tests.cpp: Attila's six aa_cmaa2_* passes as anti_aliasing.hpp dispatches them, at
 # 3840 x 2160, every preset on today's feed (g_aa_frame_gamma 2.2) and the fixed one (1), against aaf2_'s CPU model
 # cmaa2_edges_test.py). The shaders are compiled from this tree with the build's flags (fxc cs_5_0, CMakeLists.txt's
-# 5_x line: __SHADER_TARGET_MAJOR / MINOR, NDEBUG, /Gec, /O3).
+# general fxc branch: __SHADER_TARGET_MAJOR / MINOR, NDEBUG, /Gec, /O3).
 #
 # Bars (set 12-07 before any data; never loosened):
 #  B0 the working copy (aa_cmaa2_prepare) = t00^2.2 (today) / t00 (fixed), grey: every channel within 2^-10 relative
-#     + 2^-24 (ours: RGBA16F rounding 2^-11 relative, 2^-25 under 2^-14; the rest for pow / the BT.2020 matrix).
+#     + 2^-24: one RGBA16F ULP, as D3D11.3 3.2.2 has float32 -> float16 round toward zero (2^-24 under 2^-14). No room
+#     left for pow / the BT.2020 matrix: 12-07 measured 0.989 of the bar (5090 and WARP).
 #  B1 the edge bits the edges pass stores (right / bottom of every scene pixel, 486 cells) = the CPU model's (CMAA2.hlsl
 #     :464 luma, :478 deltas, :486-499 local contrast 0.1, :767-778 kept when delta - contrast > threshold) on the GPU's
 #     own working copy: 0 off outside a band of 1e-5 x (1 + luma) (ours: float32 sqrt / dot order, ~80 ulps); the band's
-#     count printed, not judged.
+#     count printed, and at least 99.9 % of the 11,943,936 bits judged.
 #  B2 1-stop edges found (> 0.99, the model's min(ok) over its 400-level sweep 0.0005 - 8) from within one sweep step
 #     (x1.0246) of aaf2_'s printed numbers, Low / Medium / High / Ultra today 0.1774 / 0.1203 / 0.0878 / 0.0640, fixed
 #     0.1649 / 0.0723 / 0.0358 / 0.0181.
 #  B3 Medium's false edges on the 10 % 1-px checker at 0.1 / 0.5 / 1 / 2 / 4 / 8 within 0.01 of the model's: today
 #     0 / 0 / 0 / 1 / 1 / 1, fixed 0 / 0 / 0 / 0 / 0 / 1.
 #  B4 the chain acts where it should and only there: every staircase found (>= 0.99) has changed texels, no flat scene
-#     has one, no changed texel lies more than 2 px from a stored edge bit (ours: CMAA2 blends across its edges).
+#     has one, no changed texel lies more than 2 px from a stored edge bit (ours: CMAA2 blends across its edges), and
+#     every changed channel is finite and inside its 3x3 neighbourhood's [min, max] in t00 (past the frame 0, as
+#     CMAA2's loads read it), widened by 2^-6 + 3 x 2^-10 relative + 2^-24 (CMAA2's R11G11B10 deferred colour and the
+#     RGBA16F stores; added 12-10).
 #  CONTROL: B1 with today's stored edges against the model on the fixed feed's working copy must be off (> 0 bits) on
 #     every preset.
 #  Exit 0 only with all of them.
