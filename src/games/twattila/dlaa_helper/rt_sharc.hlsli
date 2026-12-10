@@ -27,7 +27,11 @@ static const float SHARC_SCENE_SCALE = 40.f;  // a voxel's size: its distance fr
 static const float SHARC_RADIANCE_SCALE = 1000.f;
 // A sample's largest luminance: the update's sums are uint32 at SHARC_RADIANCE_SCALE (4.29e6 a channel a voxel a frame),
 // so a voxel holds over 4,000 such samples a frame before one wraps.
+#if defined(CONTROL_SHARC_SAMPLE_MAX_4096)
+static const float SHARC_SAMPLE_MAX = 4096.f;
+#else
 static const float SHARC_SAMPLE_MAX = 1024.f;
+#endif
 
 SharcParameters Sharc() {
   SharcParameters parameters;
