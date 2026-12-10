@@ -11,9 +11,10 @@
  * The 10-bit limit per arm (R-368): WARP converts float to UNORM exactly (round to nearest): 0.5 step. A GPU may convert
  * within D3D's tolerance, 0.6 ULP on the integer side (D3D11.3 functional spec 3.2.3.6 FLOAT -> UNORM): 0.6 step. Both
  * plus 1e-3 step for the shader's saturate path (it is exact; the slack is the old WARP bar's). The WARP arm always runs;
- * --gpu (second argument) adds the GPU arm (tw_test::Adapter: the GPU, WARP under RENODX_TW_TEST_WARP=1), whose caller
- * holds the GPU ticket.
- * Run by test/tw_tales_unit (after the talesofarise target); its argument is the add-on's source folder.
+ * --gpu (second argument; any other is refused) adds the GPU arm (tw_test::Adapter), whose caller holds the GPU
+ * ticket.
+ * Run by test/tw_tales_unit (after the talesofarise target) with the add-on's source folder and --gpu (-Warp: the WARP
+ * arm only).
  */
 
 #include <algorithm>
@@ -44,6 +45,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc < 2) throw std::runtime_error("the add-on's source folder as the first argument");
     const std::filesystem::path source = argv[1];
     const bool gpu_arm = (argc > 2 && std::wstring(argv[2]) == L"--gpu");
+    if (argc > 3 || (argc > 2 && !gpu_arm)) throw std::runtime_error("the only second argument is --gpu");
 
     // IEEE half from a float, rounded to nearest through its bits (normal range only: |value| in [2^-14, 65504] or 0).
     const auto float_to_half = [](float value) -> uint16_t {
