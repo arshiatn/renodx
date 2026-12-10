@@ -293,7 +293,8 @@ constexpr uint32_t RT_LIGHT_RATIO = 1u << 22;
 constexpr uint32_t RT_PATH_TRACING = 1;
 constexpr uint32_t RT_REFLECTIONS = 2;
 constexpr uint32_t RT_SPECULAR_OCCLUSION = 4;
-// Ray Reconstruction denoises the frame: the reflections' samples go out as traced (no accumulation, no filter).
+// Ray Reconstruction denoises the frame: the reflections also write their hit distance for it (rt_path.hlsli PATH_RAW).
+// Their history and filter stay (RR alone left them noisy).
 constexpr uint32_t RT_REFLECTIONS_RAW = 8;
 // The path-traced Light Bounce's samples reused over time and between neighbours (ReSTIR GI; helpers before 21 ignore it).
 constexpr uint32_t RT_PATH_REUSE = 16;
