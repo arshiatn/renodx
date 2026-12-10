@@ -133,7 +133,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
         if (thin) last_sheet = met;
       }
       // Past a hit within 1 cm of TMax nothing is left: a triangle is met only where TMin < t < TMax (src: DirectX
-      // Raytracing functional spec, Ray extents, Raytracing.md:2553; RayDesc: TMin <= TMax). The ray stops there (X12).
+      // Raytracing functional spec, Ray extents: Raytracing.md:2553; TMin <= TMax: :2564). The ray stops there (X12).
       // With the old clamp TMin = TMax, WARP met a band at ~1e4 m again on every layer (its t within 2 ULP of TMax)
       // until THIN_HITS ran out, and the ray counted as blocked.
       const float past = met + 0.01f;
