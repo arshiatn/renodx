@@ -87,6 +87,8 @@ enum class RestartSwitch : uint8_t {
   CONTACT_PREFETCH,
   CACHED_PARTICLE_COUNT,
   UNIT_COPY,
+  GAME_CODE_AVX512,
+  PERFFIX_BLOCKS,
   COUNT
 };
 
@@ -166,6 +168,8 @@ inline constexpr auto VEGETATION_POOL_KEY = Narrow(plugin::INI_VEGETATION_POOL);
 inline constexpr auto CONTACT_PREFETCH_KEY = Narrow(plugin::INI_CONTACT_PREFETCH);
 inline constexpr auto CACHED_PARTICLE_COUNT_KEY = Narrow(plugin::INI_CACHED_PARTICLE_COUNT);
 inline constexpr auto UNIT_COPY_KEY = Narrow(plugin::INI_UNIT_COPY);
+inline constexpr auto GAME_CODE_AVX512_KEY = Narrow(plugin::INI_GAME_CODE_AVX512);
+inline constexpr auto PERFFIX_BLOCKS_KEY = Narrow(plugin::INI_PERFFIX_BLOCKS);
 
 // A restart-only engine value a row writes, by its slot's index: the row's Tweak points `value` at `bits`, where
 // engine_tweaks' Apply writes the slider's bits; the restart mirror copies them, clamped, into ReShade.ini.
@@ -245,6 +249,8 @@ static SwitchKey switch_keys[] = {
      .row = plugin::ROW_PARTICLE_SUM,
      .absent = plugin::CACHED_PARTICLE_COUNT_DEFAULT},
     {.name = UNIT_COPY_KEY.data(), .row = plugin::ROW_UNIT_COPY, .absent = plugin::UNIT_COPY_DEFAULT},
+    {.name = GAME_CODE_AVX512_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::GAME_CODE_AVX512_DEFAULT},
+    {.name = PERFFIX_BLOCKS_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::PERFFIX_BLOCKS_DEFAULT},
 };
 static_assert(std::size(switch_keys) == static_cast<size_t>(RestartSwitch::COUNT), "an entry for every RestartSwitch");
 // Under the mutex: the plugin's notices bits already logged.
@@ -985,10 +991,11 @@ inline void MirrorAnimationPages(int pages) {
 }
 
 // Every present with Result() READY on a v2 block, beside MirrorRestartValues: a restart-only on / off row (Skip Sprite
-// Shadow Builds, Parallel Node Clears, List Warm, Sound Guard, Collision Prefetch, Cached Particle Count, and the
-// game code row's AVX2 Game Code, Faster Line Of Sight, Faster Fatigue Lookups, Faster Soldier Pool, Faster Scenery
-// Pool and Faster Vegetation Pool) for the next start into its ReShade.ini [Attila64Plugin.Values] key, which the
-// plugin reads at its init. Only while the plugin offers the row (a row that is not offered leaves its key
+// Shadow Builds, Parallel Node Clears, List Warm, Sound Guard, Collision Prefetch, Cached Particle Count, Faster Unit
+// Data Copy, and the game code row's AVX2 Game Code, Faster Line Of Sight, AVX-512 Game Code, Faster Engine Fix
+// Conversions, Faster Fatigue Lookups, Faster Soldier Pool, Faster Scenery Pool and Faster Vegetation Pool) for the
+// next start into its ReShade.ini [Attila64Plugin.Values] key, which the plugin reads at its init. Only while the
+// plugin offers the row (a row that is not offered leaves its key
 // alone, as Faster Game CPU Code's). Read once (text that is no plain decimal number stays unmirrored and is written
 // back as 0 / 1), then written only when it differs, with one log line per write. Pending: the row against the key this
 // start read. The plugin reads these keys on every route, so no DX11 exception.

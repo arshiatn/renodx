@@ -55,6 +55,7 @@
 #include "./anti_aliasing.hpp"
 #include "./ao_pass.hpp"
 #include "./attila64_plugin/cpu_isa.hpp"
+#include "./attila64_plugin/perffix_module.hpp"
 #include "./attila64_plugin_link.hpp"
 #include "./buffer_pool.hpp"
 #include "./cpu_sets.hpp"
@@ -1845,6 +1846,11 @@ constexpr float FASTER_SCENERY_POOL_DEFAULT = (twattila::attila64_plugin::SCENER
 constexpr float FASTER_VEGETATION_POOL_DEFAULT = (twattila::attila64_plugin::VEGETATION_POOL_DEFAULT != 0 ? 1.f : 0.f);
 float game_code_avx2_row = AVX2_GAME_CODE_DEFAULT;
 float los_lanes_row = FASTER_LINE_OF_SIGHT_DEFAULT;
+// AVX-512 Game Code and Faster Engine Fix Conversions (the port only): the plugin's forms over the float-to-integer
+// blocks the Engine Performance Fix 7.7.1 placed, at the next start (attila64_plugin_link::MirrorSwitch). On as the
+// plugin's keys.
+float game_code_avx512_row = (twattila::attila64_plugin::GAME_CODE_AVX512_DEFAULT != 0 ? 1.f : 0.f);
+float perffix_blocks_row = (twattila::attila64_plugin::PERFFIX_BLOCKS_DEFAULT != 0 ? 1.f : 0.f);
 float fatigue_memo_row = FASTER_FATIGUE_LOOKUPS_DEFAULT;
 float soldier_pool_row = FASTER_SOLDIER_POOL_DEFAULT;
 float scenery_pool_row = FASTER_SCENERY_POOL_DEFAULT;
@@ -2535,6 +2541,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    game_code_avx2_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::LOS_LANES,
                                                    los_lanes_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX512,
+                                                   game_code_avx512_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::PERFFIX_BLOCKS,
+                                                   perffix_blocks_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::FATIGUE_MEMO,
                                                    fatigue_memo_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOLDIER_POOL,
@@ -4038,9 +4048,10 @@ void ConfigureAddon() {
                     });
     // The restart-only on / off rows and their restart notes (the plugin reads their [Attila64Plugin.Values] keys at
     // its init: attila64_plugin_link::MirrorSwitch): each shown while the plugin offers its row. The graphics preset
-    // buttons leave them alone. A greyed row shows no restart note (its change does not apply). An AVX2 row
-    // (`needs_avx2`) is hidden where the CPU lacks AVX2 and greyed with IsaRowFor's tooltip where Windows keeps its
-    // state off (read once).
+    // buttons leave them alone. A greyed row shows no restart note (its change does not apply). A row with an `isa_row`
+    // is hidden where the CPU lacks its instruction set and greyed with that rule's tooltip where Windows keeps the
+    // set's state off or, for the two rows over the Engine Performance Fix's blocks, where its 7.7.1 is not loaded
+    // (cpu_isa.hpp IsaRowFor, perffix_module.hpp PerfFixRowFor; both read once).
     struct SwitchRow {
       const char* key = nullptr;
       float* binding = nullptr;
@@ -4050,13 +4061,22 @@ void ConfigureAddon() {
       PluginRow plugin_row = PluginRow::NONE;
       twattila::attila64_plugin_link::RestartSwitch restart_switch = twattila::attila64_plugin_link::RestartSwitch::COUNT;
       std::function<bool()> is_enabled = [] { return true; };
-      bool needs_avx2 = false;
+      twattila::attila64_plugin::cpu_isa::IsaRow isa_row = {.shown = true, .enabled = true};
     };
     namespace cpu_isa = twattila::attila64_plugin::cpu_isa;
+    namespace perffix_module = twattila::attila64_plugin::perffix_module;
     const cpu_isa::IsaSupport isa_support = cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures());
     const cpu_isa::IsaRow avx2_row = cpu_isa::IsaRowFor(isa_support.avx2);
-    const auto add_switch_row = [&cpu_rows, RESTART_TINT, avx2_row](const SwitchRow& row) {
-      const auto shown = [plugin_row = row.plugin_row, isa_shown = !row.needs_avx2 || avx2_row.shown] {
+    const perffix_module::ModuleState perffix_state = perffix_module::PerfFixModuleState();
+    constexpr std::array<const char*, 3> PERFFIX_STATE_WORDS = {"not loaded", "another version", "7.7.1"};
+    static_assert(perffix_module::PERFFIX_771 == PERFFIX_STATE_WORDS.size() - 1 && perffix_module::PERFFIX_NOT_LOADED == 0);
+    renodx::utils::log::i("[Total War] 64-bit Attila: perffix module: ", PERFFIX_STATE_WORDS[perffix_state]);
+    const cpu_isa::IsaRow avx512_row =
+        perffix_module::PerfFixRowFor(cpu_isa::IsaRowFor(isa_support.avx512f), perffix_state);
+    const cpu_isa::IsaRow perffix_row =
+        perffix_module::PerfFixRowFor(cpu_isa::IsaRowFor(cpu_isa::ISA_USABLE), perffix_state);
+    const auto add_switch_row = [&cpu_rows, RESTART_TINT](const SwitchRow& row) {
+      const auto shown = [plugin_row = row.plugin_row, isa_shown = row.isa_row.shown] {
         return isa_shown && GameCodeRowShown(plugin_row);
       };
       cpu_rows.insert(cpu_rows.end(),
@@ -4068,8 +4088,7 @@ void ConfigureAddon() {
                               .default_value = row.default_value,
                               .label = row.label,
                               .section = CPU_SECTION,
-                              .tooltip = ((row.needs_avx2 && avx2_row.greyed_tooltip != nullptr) ? avx2_row.greyed_tooltip
-                                                                                                 : row.tooltip),
+                              .tooltip = ((row.isa_row.greyed_tooltip != nullptr) ? row.isa_row.greyed_tooltip : row.tooltip),
                               .labels = {"Off", "On"},
                               .is_enabled = row.is_enabled,
                               .is_visible = shown,
@@ -4099,7 +4118,7 @@ void ConfigureAddon() {
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX2,
         .is_enabled = [avx2_usable = avx2_row.enabled, game_code_on] { return avx2_usable && game_code_on(); },
-        .needs_avx2 = true,
+        .isa_row = avx2_row,
     });
     add_switch_row({
         .key = "LineOfSightLanes",
@@ -4114,7 +4133,31 @@ void ConfigureAddon() {
             [avx2_usable = avx2_row.enabled, game_code_on] {
               return avx2_usable && game_code_on() && game_code_avx2_row != 0.f;
             },
-        .needs_avx2 = true,
+        .isa_row = avx2_row,
+    });
+    add_switch_row({
+        .key = "GameCodeAvx512",
+        .binding = &game_code_avx512_row,
+        .default_value = (twattila::attila64_plugin::GAME_CODE_AVX512_DEFAULT != 0 ? 1.f : 0.f),
+        .label = "AVX-512 Game Code (restart)",
+        .tooltip = "Uses AVX-512 for faster game code on CPUs that have it, same results.\n"
+                   "Turn off if battles run slower. Applies after a restart.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX512,
+        .is_enabled = [usable = avx512_row.enabled, game_code_on] { return usable && game_code_on(); },
+        .isa_row = avx512_row,
+    });
+    add_switch_row({
+        .key = "PerfFixBlocks",
+        .binding = &perffix_blocks_row,
+        .default_value = (twattila::attila64_plugin::PERFFIX_BLOCKS_DEFAULT != 0 ? 1.f : 0.f),
+        .label = "Faster Engine Fix Conversions (restart)",
+        .tooltip = "Faster versions of the Engine Performance Fix's float-to-integer code. Same results.\n"
+                   "Applies after a restart.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PERFFIX_BLOCKS,
+        .is_enabled = [usable = perffix_row.enabled, game_code_on] { return usable && game_code_on(); },
+        .isa_row = perffix_row,
     });
     add_switch_row({
         .key = "FatigueMemo",
