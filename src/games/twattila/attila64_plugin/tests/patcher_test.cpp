@@ -2753,9 +2753,9 @@ int wmain(int argc, wchar_t** argv) {
     set_ini_key_off(nullptr);
   }
 
-  // Pack Warm's value key and its test key (main.cpp), read only with the bone flush row in. PackWarm 0 is said in one
-  // line; any other number, or no key, says nothing. PackWarmSample arms the sample with the hand over row in and
-  // says why not without it.
+  // Pack Warm's value key and its test key (main.cpp), read only with the bone flush row in. PackWarm 0, or no key
+  // (the default), is said in one line; any other number says nothing. PackWarmSample arms the sample with the hand
+  // over row in and says why not without it.
   {
     constexpr const char* VALUE_LINE =
         "renodx_attila64: pack warm: PackWarm 0 in [Attila64Plugin.Values], nothing is prefetched";
@@ -2783,21 +2783,22 @@ int wmain(int argc, wchar_t** argv) {
     const auto seen_is = [](const PackWarmSeen& seen, bool site_in, uint32_t lines) {
       return seen.site_in == site_in && seen.lines == lines;
     };
-    Expect(seen_is(pack_warm_case(L"pack_warm_absent", nullptr, nullptr, nullptr), true, 8),
-           "dll: without Pack Warm's keys the bone flush row says nothing of it");
+    Expect(PACK_WARM_DEFAULT == 0, "Pack Warm is off by default");
+    Expect(seen_is(pack_warm_case(L"pack_warm_absent", nullptr, nullptr, nullptr), true, 1),
+           "dll: without Pack Warm's keys it is off, with its line, as PackWarm=0");
     Expect(seen_is(pack_warm_case(L"pack_warm_value_0", nullptr, INI_PACK_WARM, L"0"), true, 1),
            "dll: PackWarm=0 keeps the pack's site in, with its line");
     Expect(seen_is(pack_warm_case(L"pack_warm_value_2", nullptr, INI_PACK_WARM, L"2"), true, 8),
-           "dll: PackWarm=2 is on, as no key");
+           "dll: PackWarm=2 is on and says nothing");
     Expect(seen_is(pack_warm_case(L"pack_warm_bone_flush_off", ROW_INI_KEYS[ROW_BONE_FLUSH], INI_PACK_WARM, L"0"), false, 8),
            "dll: BoneFlush=0 leaves the pack's site out, and PackWarm=0 says nothing");
     Expect(seen_is(pack_warm_case(L"pack_warm_sample_bone_flush_off", ROW_INI_KEYS[ROW_BONE_FLUSH], INI_PACK_WARM_SAMPLE, L"2798"), false, 8),
            "dll: BoneFlush=0 leaves the pack's site out, and PackWarmSample says nothing");
-    Expect(seen_is(pack_warm_case(L"pack_warm_sample_value", nullptr, INI_PACK_WARM_SAMPLE, L"2798"), true, 2),
+    Expect(seen_is(pack_warm_case(L"pack_warm_sample_value", nullptr, INI_PACK_WARM_SAMPLE, L"2798"), true, 3),
            "dll: PackWarmSample=2798 with the hand over row in arms the sample at tick 2798");
-    Expect(seen_is(pack_warm_case(L"pack_warm_sample_no_hand_over", ROW_INI_KEYS[ROW_HAND_OVER], INI_PACK_WARM_SAMPLE, L"2798"), true, 4),
+    Expect(seen_is(pack_warm_case(L"pack_warm_sample_no_hand_over", ROW_INI_KEYS[ROW_HAND_OVER], INI_PACK_WARM_SAMPLE, L"2798"), true, 5),
            "dll: PackWarmSample without the hand over row says so and arms nothing");
-    Expect(seen_is(pack_warm_case(L"pack_warm_sample_0", nullptr, INI_PACK_WARM_SAMPLE, L"0"), true, 8),
+    Expect(seen_is(pack_warm_case(L"pack_warm_sample_0", nullptr, INI_PACK_WARM_SAMPLE, L"0"), true, 1),
            "dll: PackWarmSample=0 is off, as no key");
     set_ini_key_off(nullptr);
   }

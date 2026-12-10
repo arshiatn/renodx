@@ -26,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 
 #include "../../prefetch.hpp"
 
@@ -393,6 +394,35 @@ int wmain() {
   constexpr const char* ROWS_LINE = "renodx_attila64: pack warm: the animation texture has ";
   constexpr const char* SAMPLE_LINE = "renodx_attila64: pack warm sample: ";
 
+  begin_case("FW0");
+  // FW0 the default (no value key, no test key): every pointer argument in the page without access (a read through
+  // one faults in this case); the hook passes the pack on as it came, calls no getter, prefetches nothing and logs
+  // nothing. Then the sample armed with the warm off, the items in the page without access: the rows are asked for
+  // once, with their line, and still nothing is prefetched or loaded.
+  {
+    Expect(!pack_warm.prefetches && !pack_warm.rows_checked && !pack_sample.armed,
+           "FW0: the warm and the sample are off until main.cpp reads their keys");
+    auto* const no_access_word = reinterpret_cast<uint32_t*>(pack_pages);
+    recorded_count = 0;
+    pack_calls = {};
+    Expect(PackEntry(pack_pages, &pack_context, true, pack_pages, 2, no_access_word, 8, no_access_word) == pack_result
+               && pack_calls.calls == 1 && pack_calls.self == pack_pages && pack_calls.context == &pack_context
+               && pack_calls.flag && pack_calls.list == pack_pages && pack_calls.first == 2
+               && pack_calls.cursor == no_access_word && pack_calls.count == 8 && pack_calls.written == no_access_word
+               && recorded_count == 0 && rows_calls.calls == 0 && !pack_warm.rows_checked && lines_with("pack warm") == 0,
+           "FW0: by default the pack is passed on as it came, nothing read through its arguments, no getter, no line");
+    for (size_t index = 0; index < 8; ++index) {
+      pack_items[index] = reinterpret_cast<uintptr_t>(pack_pages) + (index * 0x110);
+    }
+    pack_sample = {.armed = true, .start_tick = 2798};
+    Expect(pack(0, pack_items, 0, 8) && pack(0, pack_items, 0, 8) && recorded_count == 0 && rows_calls.calls == 1
+               && pack_warm.rows_checked && !pack_warm.prefetches && lines_with(ROWS_LINE) == 1,
+           "FW0: the sample armed with the warm off: the rows asked for once, nothing prefetched");
+    pack_sample = {};
+    pack_warm = {.prefetches = true};
+    rows_calls = {};
+    clear_log();
+  }
   begin_case("FW7");
   // FW7 rows check: the first pack call of the process asks texture 2 for its rows through slot 0xd8 / 8, once. 512:
   // the warm stays on. Then, the check forgotten, 511 with every instance without access: the warm is off before any
@@ -519,8 +549,15 @@ int wmain() {
     Expect(recorded_count == 1 && recorded_lines[0] == UINTPTR_MAX - 63, "FW5b: 16 bytes in the top line: one line, and the walk ends");
   }
   // The test key's sample (hooks.hpp PackSample), as main.cpp arms it; the game's tick number as TickEntry stores it.
+  // Field by field: a byte compare would read the padding after the two flags, which no assignment has to copy (/Od
+  // leaves stack bytes there).
+  static_assert(sizeof(PackSample) == 48, "a new PackSample field needs its place in sample_state_is");
   const auto sample_state_is = [&](const PackSample& expected) {
-    return std::memcmp(&pack_sample, &expected, sizeof(PackSample)) == 0;
+    const auto fields = [](const PackSample& sample) {
+      return std::tie(sample.armed, sample.started, sample.start_tick, sample.tick, sample.first_tick, sample.last_tick,
+                      sample.calls, sample.lists, sample.most_items, sample.items, sample.reached);
+    };
+    return fields(pack_sample) == fields(expected);
   };
   set_pack_items(pack_items, 0, 4 * SLOTS_A_PAGE);
   begin_case("FW8");

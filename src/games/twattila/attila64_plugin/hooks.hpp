@@ -100,9 +100,9 @@ static NearCodeWatch near_code_watch;
 // UnitCopyCheck's first tasks, where the game's execute runs under their frame and calls only its memcpy import (read:
 // 0x354ca10 and 0x354cfe0 call nothing else; gate 354cfe0); their copy and prefetch are inline code of ours (movups,
 // prefetcht0) and, for a record size the game's types do not have, the C library's memcpy. The pack warm prefetches
-// are inline too; the pack hook calls one game function before its tail call, once per process: the animation
-// texture's row getter (the slot the game calls at 0x3416d99, on the same object, a leaf), and no frame above its site
-// catches (gate 3416d50).
+// are inline too; with the warm or its sample on, the pack hook calls one game function before its tail call, once per
+// process: the animation texture's row getter (the slot the game calls at 0x3416d99, on the same object, a leaf), and
+// no frame above its site catches (gate 3416d50).
 using PackFn = bool(ATTILA64_GAME_CALL*)(void* self, void* context, bool flag, void* list, uint32_t first,
                                          uint32_t* cursor, uint32_t count, uint32_t* written) noexcept;
 // An animation texture's row getter (a virtual of the texture).
@@ -473,12 +473,12 @@ static void PrefetchLines(uintptr_t start, size_t bytes) noexcept {
   }
 }
 
-// Pack Warm (the value key PackWarm), in the bone flush row's hook. False from init on when the key is 0 (main.cpp),
-// and from the first pack on when the animation texture has fewer rows than PACK_WARM_ITEMS: the pack hook then
-// prefetches nothing. rows_checked: the first pack call of the process has asked the texture for its rows. The game's
-// main thread only (every pack call is on it).
+// Pack Warm (the value key PackWarm), in the bone flush row's hook. `prefetches`: true from init on when the key is
+// not 0 (main.cpp), false again from the first pack on when the animation texture has fewer rows than
+// PACK_WARM_ITEMS; while it is false the pack hook prefetches nothing. rows_checked: the first pack call with the warm
+// or the sample on has asked the texture for its rows. The game's main thread only (every pack call is on it).
 struct PackWarm {
-  bool prefetches = true;
+  bool prefetches = false;
   bool rows_checked = false;
 };
 static PackWarm pack_warm;
@@ -519,10 +519,17 @@ static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, v
       scope.callbacks->before_pack();
     }
   }
+  // With PackWarm 0 and no PackWarmSample (the default) the hook is the bone flush row's as it was before Pack Warm:
+  // it reads nothing more through its arguments and calls nothing more before the game's pack.
+  if (!pack_warm.prefetches && !pack_sample.armed) {
+    [[clang::musttail]] return reinterpret_cast<PackFn>(originals[LABEL_PACK_ENTRY])(self, context, flag, list, first,
+                                                                                     cursor, count, written);
+  }
   // The warm's proof needs every animation texture to have at least PACK_WARM_ITEMS rows. The game's file asks for 512
   // (0x33f0387), but the texture behind the getter is the loader's, so the first pack call asks the texture it packs
   // into, through the slot the game's pack calls next on the same object (0x3416d99); one texture stands for all (one
-  // set-up, one getter). Before the sweeps: with fewer rows they must not run once.
+  // set-up, one getter). Before the sweeps: with fewer rows they must not run once. With the sample alone too: its
+  // line is the sample's (a sample is read against the rows).
   if (!pack_warm.rows_checked) {
     pack_warm.rows_checked = true;
     void* texture = battle_step::At<void**>(self, CACHE_TEXTURES)[first];

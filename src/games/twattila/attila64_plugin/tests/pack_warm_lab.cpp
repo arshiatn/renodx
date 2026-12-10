@@ -319,8 +319,9 @@ int wmain(int argc, wchar_t** argv) {
   ModelCache cache = {.textures = textures.data(), .records = records.data()};
   int context = 0;
 
-  // The hook's first call (its line, the rows check), before any timed call: a pack with no items.
+  // The hook's first call (its line, the rows check), before any timed call: a pack with no items, the warm on.
   {
+    pack_warm.prefetches = true;
     std::array<void*, 2> empty_list = {};
     uint32_t cursor = 0;
     uint32_t written = 0;
