@@ -99,13 +99,14 @@ static bool Logged(const char* text) {
 
 // The loader's own room near the game: one 8 KB page for a whole game run, its own stubs included.
 inline constexpr size_t LOADER_NEAR_CODE_BYTES = 0x2000;
-// Execute-read-write memory in rel32 reach of the game, handed out front to back: 32 of the loader's pages, since one
+// Execute-read-write memory in rel32 reach of the game, handed out front to back: 64 of the loader's pages, since one
 // test process stands for many game runs (near_code_used: all bytes handed out so far, for a test of one run's use).
+inline constexpr size_t FAKE_NEAR_CODE_BYTES = 64 * LOADER_NEAR_CODE_BYTES;
 static size_t near_code_used = 0;
 static void* FakeCodeNearGame(size_t n) noexcept {
   static uint8_t* pages = nullptr;
   for (uintptr_t at = 0x5300000; pages == nullptr && at < 0x60000000; at += 0x10000) {
-    pages = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(at), 32 * LOADER_NEAR_CODE_BYTES,
+    pages = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(at), FAKE_NEAR_CODE_BYTES,
                                                MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
   }
   const bool refused =
@@ -116,7 +117,7 @@ static void* FakeCodeNearGame(size_t n) noexcept {
     skipping_code_calls >>= 1;
   }
   if (refused || pages == nullptr || hook_mode == HOOK_NO_MEMORY
-      || near_code_used + skipped + n > 32 * LOADER_NEAR_CODE_BYTES) {
+      || near_code_used + skipped + n > FAKE_NEAR_CODE_BYTES) {
     return nullptr;
   }
   near_code_used += skipped + n;

@@ -5981,7 +5981,7 @@ int wmain(int argc, wchar_t** argv) {
   {
     // StlfPairArm 0 (a test key of [Attila64Plugin]): the three pair rewrites are only checked and hold the game's
     // bytes, their groups in, with the arm's one line; the thunks, the element copy and every call site are written as
-    // with no key, and the slots and the code near the game asked for are the same (at this tip a cache line, 127
+    // with no key, and the slots and the code near the game asked for are the same (at this tip the first request, 95
     // bytes, for every form's slots: the pair rewrites need none).
     write_ini(true, true);
     WritePrivateProfileStringW(INI_SECTION, INI_STLF_PAIR_ARM, L"0", ini_path.c_str());
@@ -6004,7 +6004,7 @@ int wmain(int argc, wchar_t** argv) {
                                         return std::memcmp(at(row.address), row.game.data(), row.length) == 0;
                                       })
                && copy_windows_hold(COPY_ALL) && Logged("stlf kernels")
-               && Logged(("slots asked 127 B, granted " + std::to_string(game_code::SLOT_FORM_COUNT) + " of "
+               && Logged(("slots asked 95 B, granted " + std::to_string(game_code::SLOT_FORM_COUNT) + " of "
                           + std::to_string(game_code::SLOT_FORM_COUNT)
                           + " forms")
                              .c_str())
