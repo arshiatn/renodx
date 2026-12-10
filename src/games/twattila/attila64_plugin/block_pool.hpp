@@ -13,6 +13,7 @@
 #include <shared_mutex>
 
 #include "battle_step.hpp"
+#include "list_sort.hpp"
 #include "loader_api.h"
 
 // The game's block pools: one allocator template of the game's, an object per list kind (the soldier draw instances:
@@ -73,8 +74,8 @@ using PoolFn = void*(ATTILA64_GAME_CALL*)(void* pool, uint64_t size, uint32_t al
 using ThreadIndexFn = uint32_t(ATTILA64_GAME_CALL*)(void* index_object) noexcept;
 using HeapFn = uint8_t*(ATTILA64_GAME_CALL*)(uint64_t bytes, uint32_t heap) noexcept;
 // A list sort's two parts, as a list's prepare calls them: the game-start probes.
-using ListSortFn = void(ATTILA64_GAME_CALL*)(void** first, void** last, uint64_t depth) noexcept;
-using ListSortFinishFn = void(ATTILA64_GAME_CALL*)(void** first, void** last) noexcept;
+using list_sort::ListSortFinishFn;
+using list_sort::ListSortFn;
 
 // The chain lock stands in for the game's lock of its pool: every take of blocks, and nothing else. What it
 // protects is the game's chain (the object's head, current and count, the blocks' links), in game memory.

@@ -592,24 +592,27 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     std::snprintf(applied_line, sizeof(applied_line), "renodx_attila64: site %s %#x: applied%s", LABEL_WORDS[site.label],
                   site.address, (only_checked ? " (game's bytes kept)" : ""));
     // A hand-made stub's site that is not written says why, in full: its row's install key 0, the builder's own key
-    // not 1, or (the game code row) no stub of its own.
+    // not 1, or (the game code row) no stub of its own. A list sort window is not written without its own value key.
     const char* unwritten_words = "checked (check only)";
     if (held_rows_off) {
       unwritten_words = "skipped (OFF)";
     } else if (site.label == LABEL_SHADOW_BUILD) {
       unwritten_words = "checked (SpriteShadowBuild not 1)";
+    } else if (site.kind == SITE_SLOT_CALL) {
+      unwritten_words = "checked (value 0)";
     }
     char unwritten_line[112];
     std::snprintf(unwritten_line, sizeof(unwritten_line), "renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label],
                   site.address, unwritten_words);
     const bool held_row_check = (site.kind == SITE_CHECK && (HELD_ROWS & RowBit(static_cast<Row>(site.row))) != 0);
-    if ((site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || rewritten || held_row_check) && !Logged(applied_line)) {
+    if ((site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || site.kind == SITE_SLOT_CALL || rewritten || held_row_check)
+        && !Logged(applied_line)) {
       Expect(Logged(unwritten_line)
                  && std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN,
                                 site.length)
                         == 0,
-             "a hand-made stub's site, call site or check site of such a row that is not in keeps the game's bytes "
-             "and says why");
+             "a hand-made stub's site, call site, list sort window or check site of such a row that is not in keeps "
+             "the game's bytes and says why");
       continue;
     }
     ++sites_in;

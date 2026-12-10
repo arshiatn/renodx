@@ -54,7 +54,8 @@ struct SiteCheck {
 // A patch is one instruction's immediate, or whole instructions rewritten in place (sites.h CODE_PATCHES). A
 // mid-function site holds the plugin's own jump, a hand-made stub's site too.
 // A call site holds a call through a pointer slot, a jmp short and one to three int16 words, or (a call-only form)
-// the call alone (game_code.hpp).
+// the call alone (game_code.hpp). A slot call site holds a call through the pointer in its own last 8 bytes and a
+// jmp short over it (list_sort.hpp).
 // A check site is only compared, so its window bounds it. A data site is one 32-bit value.
 // SITES is indexed by label (main.cpp's applied sites too).
 // A page of code memory. WriteNearCode puts the first page's access back over the whole block it wrote, which is right
@@ -67,6 +68,9 @@ static_assert([] {
   return true;
 }());
 inline constexpr uint8_t PATCH_SITE_LONGEST = 14;
+inline constexpr uint8_t MID_SITE_LONGEST = 15;
+inline constexpr uint8_t CHECK_SITE_LONGEST = 15;
+inline constexpr uint8_t SLOT_CALL_SITE_LENGTH = 16;
 inline constexpr uint8_t RAW_STUB_SITE_LONGEST = 8;
 inline constexpr uint8_t CALL_SITE_SHORTEST = 6;
 inline constexpr uint8_t CALL_SITE_LONGEST = 14;
@@ -77,8 +81,8 @@ static_assert([] {
     uint8_t longest = 11;
     switch (site.kind) {
       case SITE_PATCH:    longest = PATCH_SITE_LONGEST; break;
-      case SITE_MID:
-      case SITE_CHECK:    longest = SITE_MAX_LENGTH; break;
+      case SITE_MID:      longest = MID_SITE_LONGEST; break;
+      case SITE_CHECK:    longest = CHECK_SITE_LONGEST; break;
       case SITE_RAW_STUB: longest = RAW_STUB_SITE_LONGEST; break;
       case SITE_CALL:
         shortest = CALL_SITE_SHORTEST;
@@ -88,13 +92,19 @@ static_assert([] {
         shortest = DATA_SITE_BYTES;
         longest = DATA_SITE_BYTES;
         break;
+      case SITE_SLOT_CALL:
+        shortest = SLOT_CALL_SITE_LENGTH;
+        longest = SLOT_CALL_SITE_LENGTH;
+        break;
       default:            break;
     }
     if (site.length < shortest || site.length > longest) return false;
   }
   return true;
-}(), "a hook site is 5..11 bytes, what the loader's entry hook can take; a patch site 1..14; a mid-function site 5..15; "
-     "a hand-made stub's site 5..8; a check site 1..15; a data site exactly 4; a call site 6..14");
+}(),
+              "a hook site is 5..11 bytes, what the loader's entry hook can take; a patch site 1..14; a mid-function site 5..15; "
+              "a hand-made stub's site 5..8; a check site 1..15; a data site exactly 4; a call site 6..14; a slot call site "
+              "exactly 16");
 // A stored data value is never put back (main.cpp's withdraw loop skips the kind): nothing else of its row can fail
 // after it.
 static_assert(std::ranges::all_of(SITES, [](const Site& data) {
@@ -111,7 +121,7 @@ static_assert(std::ranges::all_of(SITES, [](const Site& site) {
 // The kinds whose sites stand on held game code (sites.h HELD_RANGES); the generator's HELD_KINDS is its twin. The
 // held-range assert, init's check loop and game start's held loop all ask it, so the three cannot differ.
 [[nodiscard]] constexpr bool StandsOnHeldCode(const Site& site) {
-  return site.kind == SITE_RAW_STUB || site.kind == SITE_CALL;
+  return site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || site.kind == SITE_SLOT_CALL;
 }
 // A held range is its site's: the site inside it, or the range apart from the site (game code the site's code stands
 // on elsewhere, hashed whole either way), on the same row.
@@ -121,6 +131,21 @@ static_assert(std::ranges::all_of(HELD_RANGES, [](const HeldRange& range) {
   const bool apart = site.address + site.length <= range.lo || range.hi <= site.address;
   return site.row == range.row && StandsOnHeldCode(site) && (inside || (apart && range.span_hash == range.whole_hash));
 }), "each held range names a site of its row that stands on held code, inside the range or apart from it");
+// A masked range lies apart from its site; its regions and their alternatives are in the generated tables.
+static_assert(std::ranges::all_of(HELD_RANGES, [](const HeldRange& range) {
+                const Site& site = SITES[range.label];
+                const bool apart = site.address + site.length <= range.lo || range.hi <= site.address;
+                return ((range.masked && apart) || (!range.masked && range.mask_count == 0))
+                       && size_t{range.mask_first} + range.mask_count <= HELD_MASK_REGIONS.size()
+                       && std::ranges::all_of(std::span(HELD_MASK_REGIONS).subspan(range.mask_first, range.mask_count),
+                                              [&range](const HeldMaskRegion& region) {
+                                                return range.lo + region.offset + region.length <= range.hi;
+                                              });
+              }) && std::ranges::all_of(HELD_MASK_REGIONS, [](const HeldMaskRegion& region) {
+                return region.length != 0 && region.length <= HELD_MASK_REGION_LONGEST && region.alternative_count != 0
+                       && size_t{region.alternative_first} + region.alternative_count <= HELD_MASK_ALTERNATIVES.size();
+              }),
+              "only a held range apart from its site has mask regions, each inside it with its alternatives in the table");
 // A search by label finds a site's own range before one that lies apart from it.
 static_assert(std::ranges::is_partitioned(HELD_RANGES, [](const HeldRange& range) {
   return range.lo <= SITES[range.label].address && SITES[range.label].address < range.hi;
@@ -217,17 +242,46 @@ static_assert(std::ranges::all_of(std::array{LABEL_SHADOW_COUNT_HIGH, LABEL_SHAD
   return {};
 }
 
+// A mask region of `range` in memory against its alternatives: it must be one of them as a whole (the game's own
+// bytes, or one party's recorded entry shape with the game's bytes around it), never bytes of two.
+[[nodiscard]] inline bool MaskRegionMatches(const HeldRange& range, const HeldMaskRegion& region,
+                                            std::span<const HeldMaskAlternative> alternatives) {
+  const auto* memory = reinterpret_cast<const uint8_t*>(uintptr_t{range.lo} + region.offset);
+  return std::ranges::any_of(alternatives.subspan(region.alternative_first, region.alternative_count),
+                             [memory, &region](const HeldMaskAlternative& alternative) {
+                               for (size_t byte = 0; byte < region.length; ++byte) {
+                                 const bool wild = ((alternative.wild_bits >> byte) & 1) != 0;
+                                 if (!wild && memory[byte] != alternative.bytes[byte]) return false;
+                               }
+                               return true;
+                             });
+}
+
 // A held range's memory against its hash (FNV-1a 64, Fowler / Noll / Vo's public-domain hash): the whole range while
 // its site holds the game's bytes, the range without the site's bytes once our jump is written there (the site's own
-// bytes are CheckSite's before the write and SiteUnchanged's after it).
-[[nodiscard]] inline bool HeldRangeUnchanged(const HeldRange& range, bool site_written) {
+// bytes are CheckSite's before the write and SiteUnchanged's after it). A masked range's regions are left out of the
+// hash and compared one by one (MaskRegionMatches). `regions` and `alternatives`: the generated tables; a test passes
+// its own for a range of its own.
+[[nodiscard]] inline bool HeldRangeUnchanged(const HeldRange& range, bool site_written,
+                                             std::span<const HeldMaskRegion> regions = HELD_MASK_REGIONS,
+                                             std::span<const HeldMaskAlternative> alternatives = HELD_MASK_ALTERNATIVES) {
   const Site& site = SITES[range.label];
+  const std::span<const HeldMaskRegion> range_regions = regions.subspan(range.mask_first, range.mask_count);
   uint64_t hash = 0xcbf29ce484222325;
   for (uint32_t address = range.lo; address < range.hi; ++address) {
     if (site_written && address >= site.address && address < site.address + site.length) continue;
+    const uint32_t offset = address - range.lo;
+    if (std::ranges::any_of(range_regions, [offset](const HeldMaskRegion& region) {
+          return offset >= region.offset && offset < uint32_t{region.offset} + region.length;
+        })) {
+      continue;
+    }
     hash = (hash ^ *reinterpret_cast<const uint8_t*>(uintptr_t{address})) * 0x100000001b3;
   }
-  return hash == (site_written ? range.span_hash : range.whole_hash);
+  return hash == (site_written ? range.span_hash : range.whole_hash)
+         && std::ranges::all_of(range_regions, [&range, alternatives](const HeldMaskRegion& region) {
+              return MaskRegionMatches(range, region, alternatives);
+            });
 }
 
 // The site holds the bytes of `applied`: what a write asked the loader for, right after it (a "written" from the
@@ -315,8 +369,9 @@ static_assert(trampoline::MID_STUB_CAPACITY <= PAGE_BYTES, "a mid-function site'
   return refusal;
 }
 
-// A patch site CheckSite accepted, or a call site: `bytes` (the site's length) written over the game's through the
-// loader; with nullptr nothing is written and the site is in with the game's bytes (a check site always so). After
+// A patch site CheckSite accepted, a call site or a slot call site: `bytes` (the site's length) written over the
+// game's through the loader; with nullptr nothing is written and the site is in with the game's bytes (a check site
+// always so). After
 // the loader's "written" the site must hold `bytes`.
 [[nodiscard]] inline Refusal ApplyPatch(const LoaderApi& api, const Site& site, const uint8_t* bytes, AppliedSite* applied) {
   if (bytes != nullptr) {
@@ -343,8 +398,8 @@ inline void ApplyData(const Site& site, const uint8_t* bytes, AppliedSite* appli
   applied->applied = true;
 }
 
-// An applied patch site, check site (nothing to put back), hand-made stub's site or call site out again (a later site
-// of its group failed): the game's bytes back where ours were written.
+// An applied patch site, check site (nothing to put back), hand-made stub's site, call site or slot call site out
+// again (a later site of its group failed): the game's bytes back where ours were written.
 // False when the loader could not write them back, or said it had and the site does not hold them; the site counts
 // as out either way.
 [[nodiscard]] inline bool RevertPatch(const LoaderApi& api, const Site& site, AppliedSite* applied) {

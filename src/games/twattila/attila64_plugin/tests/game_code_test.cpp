@@ -31,6 +31,11 @@
 // mapped image on the game's bytes and on ours (a pair's function from the site to its ret; a thunk whole, its call
 // pointed at a stub) in 17 MXCSR states, where they may differ named exactly, and the install step's ways out.
 // And the row's word in the DLL file as a batch tool looks for it.
+// The scenery list sort (list_sort.hpp) as this test's own code: against std::stable_sort on random, repeated, ordered
+// and edge keys, on six threads at once, and its ways to the game's own sort on recording fakes. Each of its wrong
+// variants (SortByKey50<k>) must fail the test named for it: these controls run in every run. Then its windows
+// through the DLL's init: the written bytes decoded and run in a bed with each window's own tail, the lists that go
+// to the game's sort on fakes at each window's own two game functions, the keys, and the refusals by group.
 // game_code_test.exe <renodx_attila64.dll> <game ELF> [-bench | -mutant <name>]; SKIPPED (exit 77, reported by
 // build.ps1 as not run) without the ELF or when the game's range is taken. -bench times instead of the long runs (2^20
 // of their inputs only, no gate): the half against its stub as a caller calls it, and the region against the sprite
@@ -47,17 +52,20 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <new>
 #include <random>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -65,6 +73,7 @@
 #include <vector>
 
 #include "../game_code.hpp"
+#include "../list_sort.hpp"
 #include "../loader_api.h"
 #include "../patcher.hpp"
 #include "../sound_guard.hpp"
@@ -92,9 +101,10 @@ inline constexpr uint32_t GAME_CODE = RowBit(ROW_GAME_CODE);
 inline constexpr auto GROUP_COUNT = static_cast<size_t>(std::ranges::count_if(SITES, [](const Site& site) {
   return site.row == ROW_GAME_CODE && site.group == site.label;
 }));
-// This table's groups are the sprite pair, the cell copy's three sites, each store-forward row with its check site and
-// each call site alone (asserted below): a new site of the row that is none of those has to be argued about here.
-static_assert(GROUP_COUNT == CALL_SITES.size() + 7);
+// This table's groups are the sprite pair, the cell copy's three sites, each store-forward row with its check site,
+// each call site alone and each list sort window alone (asserted below): a new site of the row that is none of those
+// has to be argued about here.
+static_assert(GROUP_COUNT == CALL_SITES.size() + 7 + list_sort::WINDOW_COUNT);
 // The group cases' call site and the one behind it in the table: each a group of its own, each with held game code
 // behind its own bytes. A byte of the first one's margin in front of it lies in no held range and in no other site's
 // window, so only that site sees it.
@@ -585,6 +595,340 @@ BOOL WINAPI NoKernelsProtect(LPVOID address, SIZE_T size, DWORD protection, PDWO
   return VirtualProtect(address, size, protection, before);
 }
 
+// A scenery instance as far as the list sort reads the game's: the key, between two values that are not it.
+struct SceneryInstance {
+  std::array<uint8_t, 0x48> head = {};
+  uint64_t before_key = 0;
+  uint64_t key = 0;
+  uint64_t after_key = 0;
+};
+static_assert(offsetof(SceneryInstance, before_key) == 0x48 && offsetof(SceneryInstance, key) == list_sort::KEY_OFFSET
+              && offsetof(SceneryInstance, after_key) == 0x58);
+
+// The list sort's tests, a bit each in ListSortFailures' result.
+enum ListSortTest : uint32_t {
+  LIST_SORT_S1 = 1 << 0,
+  LIST_SORT_S2_SMALL = 1 << 1,
+  LIST_SORT_S2_LARGE = 1 << 2,
+  LIST_SORT_S3 = 1 << 3,
+  LIST_SORT_S4 = 1 << 4,
+  LIST_SORT_S5 = 1 << 5,
+  LIST_SORT_S6 = 1 << 6,
+  LIST_SORT_F0 = 1 << 7,
+  LIST_SORT_ALL = (1 << 8) - 1,
+};
+
+// The calls a thread's list sort made of the game's own sort, here the fakes below: each puts its own number in.
+struct ListSortCall {
+  int target = 0;
+  void** first = nullptr;
+  void** last = nullptr;
+  uint64_t depth = 0;
+  bool operator==(const ListSortCall&) const = default;
+};
+static thread_local std::vector<ListSortCall> list_sort_calls;
+template <int TARGET>
+void ATTILA64_GAME_CALL RecordedListLoop(void** first, void** last, uint64_t depth) noexcept {
+  list_sort_calls.push_back({.target = TARGET, .first = first, .last = last, .depth = depth});
+}
+template <int TARGET>
+void ATTILA64_GAME_CALL RecordedListFinal(void** first, void** last) noexcept {
+  list_sort_calls.push_back({.target = TARGET, .first = first, .last = last});
+}
+// A fake pair for each pair of game functions the windows call (four today): the loop's number is odd, its final
+// pass's the next.
+constexpr std::array<list_sort::ListSortFn, 4> LIST_LOOP_FAKES = {
+    &RecordedListLoop<1>, &RecordedListLoop<3>, &RecordedListLoop<5>, &RecordedListLoop<7>};
+constexpr std::array<list_sort::ListSortFinishFn, 4> LIST_FINAL_FAKES = {
+    &RecordedListFinal<2>, &RecordedListFinal<4>, &RecordedListFinal<6>, &RecordedListFinal<8>};
+
+// The list sort's memory through its seam: counted, and none for the call list_sort_failing_allocation names (from 1;
+// 0: none fails). The number is set while no sort runs. Each block has marked bytes behind it, which a sort that
+// stays inside its buffer leaves alone (ListCanaryHeld, for the thread's last block).
+static std::atomic<uint32_t> list_sort_allocations = 0;
+static uint32_t list_sort_failing_allocation = 0;
+constexpr size_t LIST_CANARY_BYTES = 64;
+constexpr std::byte LIST_CANARY = std::byte{0xa5};
+static thread_local std::span<const std::byte> list_sort_canary;
+std::byte* CountedListAllocate(size_t bytes) noexcept {
+  if (list_sort_allocations.fetch_add(1) + 1 == list_sort_failing_allocation) return nullptr;
+  auto* block = new (std::nothrow) std::byte[bytes + LIST_CANARY_BYTES];
+  if (block != nullptr) {
+    std::fill_n(block + bytes, LIST_CANARY_BYTES, LIST_CANARY);
+    list_sort_canary = {block + bytes, LIST_CANARY_BYTES};
+  }
+  return block;
+}
+static std::atomic<uint32_t> list_sort_log_lines = 0;
+void CountedListLog(const char*, ...) noexcept {
+  ++list_sort_log_lines;
+}
+
+// Runs the tests of `tests` (ListSortTest bits) on list_sort::SortByKey50<MUTANT> and returns the ones that failed.
+template <int MUTANT>
+uint32_t ListSortFailures(uint32_t tests) {
+  const auto loop_target = reinterpret_cast<uintptr_t>(LIST_LOOP_FAKES[0]);
+  const auto final_target = reinterpret_cast<uintptr_t>(LIST_FINAL_FAKES[0]);
+  constexpr uint64_t DEPTH = 0x5a17;
+  // Keys whose bits [lowest, lowest + span) are random and whose other bits are one random value in all. The first
+  // key has every bit of the span and the second none, so two or more items are out of order, the span is exact, and
+  // no key before the first shows which bits vary.
+  const auto fill = [](std::span<SceneryInstance> items, uint32_t span, uint32_t lowest, std::mt19937_64* random) {
+    const uint64_t varying = (~uint64_t{0} >> (64 - span)) << lowest;
+    const uint64_t shared = (*random)() & ~varying;
+    for (SceneryInstance& item : items) {
+      item.before_key = (*random)();
+      item.key = shared | ((*random)() & varying);
+      item.after_key = (*random)();
+    }
+    if (items.size() >= 2) {
+      items[0].key = shared | varying;
+      items[1].key = shared;
+    }
+  };
+  // A list of `count` pointers to the items in their order, from the first again behind the last.
+  const auto list_of = [](std::span<SceneryInstance> items, size_t count) {
+    std::vector<void*> list(count);
+    for (size_t index = 0; index < count; ++index) {
+      list[index] = &items[index % items.size()];
+    }
+    return list;
+  };
+  // The sort under test puts a list in std::stable_sort's order by key, and calls nothing of the game.
+  const auto sorts_list_as_stable = [&](std::vector<void*> list) {
+    std::vector<void*> expected = list;
+    std::stable_sort(expected.begin(), expected.end(), [](const void* left, const void* right) {
+      return static_cast<const SceneryInstance*>(left)->key < static_cast<const SceneryInstance*>(right)->key;
+    });
+    list_sort_calls.clear();
+    list_sort::SortByKey50<MUTANT>(list.data(), list.data() + list.size(), DEPTH, 0, loop_target, final_target);
+    return list == expected && list_sort_calls.empty();
+  };
+  const auto sorts_as_stable = [&](std::span<SceneryInstance> items) {
+    return sorts_list_as_stable(list_of(items, items.size()));
+  };
+  uint32_t failed = 0;
+  std::mt19937_64 random(0x1600);
+  const auto random_below = [&random](uint64_t bound) { return static_cast<uint32_t>(random() % bound); };
+
+  // T-S1: random lists; the span of the varying key bits and its lowest bit drawn per list, so packed lists, pair
+  // lists and odd numbers of passes all occur.
+  if ((tests & LIST_SORT_S1) != 0) {
+    for (const size_t count : {0, 1, 2, 31, 32, 33, 255, 256, 257, 4095, 65537}) {
+      std::vector<SceneryInstance> items(count);
+      for (int round = 0; round < ((count > 5000) ? 6 : 24); ++round) {
+        const uint32_t span = 1 + random_below(64);
+        fill(items, span, random_below(65 - span), &random);
+        if (!sorts_as_stable(items)) {
+          failed |= LIST_SORT_S1;
+        }
+      }
+    }
+  }
+
+  // T-S2: 2 to 5 distinct keys, all keys equal, a list in order and lists in reverse order, at a size of the
+  // insertion and at one of the passes.
+  for (const auto& [test, count] : {std::pair<uint32_t, size_t>{LIST_SORT_S2_SMALL, 20}, {LIST_SORT_S2_LARGE, 5000}}) {
+    if ((tests & test) == 0) continue;
+    std::vector<SceneryInstance> items(count);
+    const auto holds_with_keys = [&](const auto& key_at) {
+      for (size_t index = 0; index < count; ++index) {
+        items[index].key = key_at(index);
+      }
+      if (!sorts_as_stable(items)) {
+        failed |= test;
+      }
+    };
+    for (uint64_t distinct = 2; distinct <= 5; ++distinct) {
+      // The largest first and the smallest second: out of order for certain.
+      holds_with_keys([&](size_t index) -> uint64_t {
+        if (index < 2) return 0x7000 + ((index == 0) ? (distinct - 1) : 0);
+        return 0x7000 + random_below(distinct);
+      });
+    }
+    holds_with_keys([](size_t) { return uint64_t{0x7000}; });
+    holds_with_keys([](size_t index) { return uint64_t{index / 3}; });
+    holds_with_keys([count](size_t index) { return uint64_t{count - index}; });
+    holds_with_keys([count](size_t index) { return uint64_t{(count - index) / 3}; });
+  }
+
+  // T-S3: one varying bit at 0, 31, 32 and 63 (bit 63 set and clear: an unsigned order); keys that differ in a middle
+  // byte only; all 64 bits varying, which no packed item holds (at 1000 items: 20 are sorted by insertion). Then keys
+  // that vary in two bits with whole digits between them that no key varies in, which the passes skip: bits 0 and
+  // 20 (packed items) and bits 0 and 63 (pairs), the bits between them shared and not all 0.
+  if ((tests & LIST_SORT_S3) != 0) {
+    for (const size_t count : {20, 1000}) {
+      std::vector<SceneryInstance> items(count);
+      for (const auto& [span, lowest] :
+           {std::pair<uint32_t, uint32_t>{1, 0}, {1, 31}, {1, 32}, {1, 63}, {8, 24}, {64, 0}}) {
+        fill(items, span, lowest, &random);
+        if (!sorts_as_stable(items)) {
+          failed |= LIST_SORT_S3;
+        }
+      }
+    }
+    std::vector<SceneryInstance> items(1000);
+    for (const uint64_t high_bit : {uint64_t{1} << 20, uint64_t{1} << 63}) {
+      const uint64_t shared = random() & ~(high_bit | 1);
+      for (SceneryInstance& item : items) {
+        item.key = shared | ((random() & 1) * high_bit) | (random() & 1);
+      }
+      items[0].key = shared | high_bit | 1;
+      items[1].key = shared;
+      if (!sorts_as_stable(items)) {
+        failed |= LIST_SORT_S3;
+      }
+    }
+  }
+
+  // T-S4: the last span a packed item holds and the first it does not, at list lengths around a power of two.
+  if ((tests & LIST_SORT_S4) != 0) {
+    for (const size_t count : {64, 65, 4096, 4097, 65536, 65537}) {
+      std::vector<SceneryInstance> items(count);
+      const auto index_bits = static_cast<uint32_t>(std::bit_width(count - 1));
+      for (const uint32_t span : {64 - index_bits, 65 - index_bits}) {
+        for (const uint32_t lowest : {uint32_t{0}, 64 - span}) {
+          fill(items, span, lowest, &random);
+          if (!sorts_as_stable(items)) {
+            failed |= LIST_SORT_S4;
+          }
+        }
+      }
+    }
+  }
+
+  // T-S5: the game's layout around the key: the value before it orders the items the other way round.
+  if ((tests & LIST_SORT_S5) != 0) {
+    for (const size_t count : {20, 1000}) {
+      std::vector<SceneryInstance> items(count);
+      fill(items, 64, 0, &random);
+      for (SceneryInstance& item : items) {
+        item.before_key = ~item.key;
+      }
+      if (!sorts_as_stable(items)) {
+        failed |= LIST_SORT_S5;
+      }
+    }
+  }
+
+  // T-S6: six threads sort at once, each 10,000 lists whose lengths grow and shrink, so a thread's buffer is taken
+  // again with what the list before left in it. A buffer grows by doubling: a thread that asks for memory more than
+  // 16 times is not keeping its own.
+  if ((tests & LIST_SORT_S6) != 0) {
+    const auto product_allocate = list_sort::allocate;
+    list_sort::allocate = &CountedListAllocate;
+    list_sort_failing_allocation = 0;
+    list_sort_allocations = 0;
+    constexpr size_t THREADS = 6;
+    constexpr size_t LARGEST = 20000;
+    std::atomic<bool> all_sorted = true;
+    std::vector<std::thread> threads;
+    for (size_t thread = 0; thread < THREADS; ++thread) {
+      threads.emplace_back([&, thread] {
+        std::mt19937_64 thread_random(0x56 + thread);
+        std::vector<SceneryInstance> items(LARGEST);
+        for (int list = 0; list < 10000; ++list) {
+          const uint64_t size_class = thread_random() % 16;
+          size_t count = 33 + (thread_random() % 600);
+          if (size_class == 0) {
+            count = thread_random() % (LARGEST + 1);
+          } else if (size_class < 4) {
+            count = thread_random() % 40;
+          }
+          const auto span = static_cast<uint32_t>(1 + (thread_random() % 64));
+          const std::span<SceneryInstance> listed = std::span(items).first(count);
+          fill(listed, span, static_cast<uint32_t>(thread_random() % (65 - span)), &thread_random);
+          if (!sorts_as_stable(listed)) {
+            all_sorted = false;
+          }
+        }
+      });
+    }
+    for (std::thread& thread : threads) {
+      thread.join();
+    }
+    const uint32_t allocations = list_sort_allocations;
+    if (!all_sorted || allocations == 0 || allocations > THREADS * 16) {
+      failed |= LIST_SORT_S6;
+    }
+    list_sort::allocate = product_allocate;
+  }
+
+  // T-F0: the ways to the game's own sort, each on a thread that has no buffer yet. A case's thread runs alone.
+  if ((tests & LIST_SORT_F0) != 0) {
+    const auto product_allocate = list_sort::allocate;
+    list_sort::allocate = &CountedListAllocate;
+    std::vector<SceneryInstance> items(5000);
+    fill(items, 64, 0, &random);
+    bool held = true;
+    // The game's two parts were called once each, the loop first, with the list's range and the caller's depth, the
+    // list is as it came, and the seam was asked `allocations` times since the case began.
+    const auto went_to_game = [&](const std::vector<void*>& list, const std::vector<void*>& before,
+                                  uint32_t allocations) {
+      auto** const first = const_cast<void**>(list.data());
+      return list_sort_calls
+                 == std::vector<ListSortCall>{{.target = 1, .first = first, .last = first + list.size(), .depth = DEPTH},
+                                              {.target = 2, .first = first, .last = first + list.size()}}
+             && list == before && list_sort_allocations == allocations;
+    };
+    // The sort under test on `list`, from a clean record of the game's calls.
+    const auto sort = [&](std::vector<void*>* list) {
+      list_sort_calls.clear();
+      list_sort::SortByKey50<MUTANT>(list->data(), list->data() + list->size(), DEPTH, 0, loop_target, final_target);
+    };
+
+    // A list of exactly the limit is sorted here, in a buffer of the limit's size that the sort stays inside.
+    list_sort_failing_allocation = 0;
+    list_sort_allocations = 0;
+    std::thread([&] {
+      held = held && sorts_list_as_stable(list_of(items, list_sort::CAP)) && list_sort_allocations == 1
+             && list_sort::scratch.capacity == list_sort::CAP
+             && std::ranges::all_of(list_sort_canary, [](std::byte value) { return value == LIST_CANARY; });
+    }).join();
+
+    // Case 1: one item over the limit. No memory is asked for.
+    list_sort_failing_allocation = 0;
+    list_sort_allocations = 0;
+    std::thread([&] {
+      std::vector<void*> list = list_of(items, list_sort::CAP + 1);
+      const std::vector<void*> before = list;
+      sort(&list);
+      held = held && went_to_game(list, before, 0);
+    }).join();
+
+    // Case 2: no memory for the thread's first buffer.
+    list_sort_failing_allocation = 1;
+    list_sort_allocations = 0;
+    std::thread([&] {
+      std::vector<void*> list = list_of(items, 1000);
+      const std::vector<void*> before = list;
+      sort(&list);
+      held = held && went_to_game(list, before, 1) && list_sort::scratch.buffer == nullptr && list_sort::scratch.capacity == 0;
+    }).join();
+
+    // Case 3: a buffer for 1000 items, then no memory for 5000. The thread then has no buffer at all: that is read
+    // here, before a list that fits the freed one could write into it. The next list asks for memory again.
+    list_sort_failing_allocation = 2;
+    list_sort_allocations = 0;
+    std::thread([&] {
+      held = held && sorts_as_stable(std::span(items).first(1000)) && list_sort_allocations == 1;
+      std::vector<void*> list = list_of(items, items.size());
+      const std::vector<void*> before = list;
+      sort(&list);
+      held = held && went_to_game(list, before, 2) && list_sort::scratch.buffer == nullptr && list_sort::scratch.capacity == 0;
+      if (!held) return;
+      held = sorts_as_stable(std::span(items).first(500)) && list_sort_allocations == 3;
+    }).join();
+
+    if (!held) {
+      failed |= LIST_SORT_F0;
+    }
+    list_sort_failing_allocation = 0;
+    list_sort::allocate = product_allocate;
+  }
+  return failed;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -614,6 +958,76 @@ int wmain(int argc, wchar_t** argv) {
     const std::string dll_bytes{std::istreambuf_iterator<char>(dll_file), std::istreambuf_iterator<char>()};
     Expect(dll_bytes.find("\0game code\0"sv) != std::string::npos,
            "dll: the file holds the row's word \"game code\" as a whole string");
+  }
+
+  // The scenery list sort. Its own body first, then each wrong variant on the test that must catch it.
+  {
+    list_sort::loader_log = &CountedListLog;
+    const uint32_t list_sort_failed = ListSortFailures<0>(LIST_SORT_ALL);
+    if (list_sort_failed != 0) {
+      std::printf("  list sort: failed tests (ListSortTest bits) %#x\n", list_sort_failed);
+    }
+    Expect(list_sort_failed == 0,
+           "list sort: std::stable_sort's order on every list (T-S1..S6) and the game's own sort for a list over the "
+           "limit or without memory (T-F0)");
+    struct ListSortControl {
+      uint32_t (*failures)(uint32_t tests);
+      uint32_t test;
+      const char* what;
+    };
+    // The wrong variants run here, on the thread whose buffer the run above grew to its largest: one whose passes
+    // write past a list's own part of the buffer (the packed index one bit short, the counts of unmasked bits) stays
+    // inside that buffer.
+    for (const auto& [failures_of, test, what] : std::initializer_list<ListSortControl>{
+             {.failures = &ListSortFailures<1>,
+              .test = LIST_SORT_S2_SMALL,
+              .what = "list sort control M1: an insertion past equal keys fails T-S2"},
+             {.failures = &ListSortFailures<2>,
+              .test = LIST_SORT_S3,
+              .what = "list sort control M2: digits from (the keys' OR ^ the first key) | 1 fail T-S3"},
+             {.failures = &ListSortFailures<3>,
+              .test = LIST_SORT_S4,
+              .what = "list sort control M3: a packed index one bit short fails T-S4"},
+             {.failures = &ListSortFailures<4>,
+              .test = LIST_SORT_S1,
+              .what = "list sort control M4: the second count table not summed fails T-S1"},
+             {.failures = &ListSortFailures<5>,
+              .test = LIST_SORT_S1,
+              .what = "list sort control M5: a descending order fails T-S1"},
+             {.failures = &ListSortFailures<6>,
+              .test = LIST_SORT_S5,
+              .what = "list sort control M6: the key read at +0x48 fails T-S5"},
+             {.failures = &ListSortFailures<7>,
+              .test = LIST_SORT_S2_SMALL,
+              .what = "list sort control M7: the in-order test turned round fails T-S2"},
+             {.failures = &ListSortFailures<7>,
+              .test = LIST_SORT_S2_LARGE,
+              .what = "list sort control M7: the in-order test turned round fails T-S2's long lists too"},
+             {.failures = &ListSortFailures<10>,
+              .test = LIST_SORT_F0,
+              .what = "list sort control M10: no game sort without memory fails T-F0"},
+             {.failures = &ListSortFailures<11>,
+              .test = LIST_SORT_S2_LARGE,
+              .what = "list sort control M11: a backward scatter fails T-S2"},
+             {.failures = &ListSortFailures<12>,
+              .test = LIST_SORT_S3,
+              .what = "list sort control M12: a signed key order fails T-S3"},
+             {.failures = &ListSortFailures<14>,
+              .test = LIST_SORT_S6,
+              .what = "list sort control M14: a grown buffer's size not kept fails T-S6"},
+             {.failures = &ListSortFailures<16>,
+              .test = LIST_SORT_F0,
+              .what = "list sort control M16: the size kept after a failed growth fails T-F0"},
+             {.failures = &ListSortFailures<23>,
+              .test = LIST_SORT_S3,
+              .what = "list sort control: a skipped digit that still swaps the buffers fails T-S3"},
+             {.failures = &ListSortFailures<24>,
+              .test = LIST_SORT_S4,
+              .what = "list sort control: counts of key bits past the varying ones fail T-S4"},
+         }) {
+      Expect(failures_of(test) == test, what);
+    }
+    Expect(list_sort_log_lines == 1, "list sort: one log line for all the lists that went to the game's sort");
   }
 
   // Another image's bytes are never run: the test fails here instead of crashing in them.
@@ -1027,11 +1441,18 @@ int wmain(int argc, wchar_t** argv) {
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SCENERY_POOL, L"0", ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_VEGETATION_POOL, L"0", ini_path.c_str());
   };
-  // The row's rewrites in place and the check sites behind them hold the game's bytes again. They are in no held
-  // range, and a rewrite written too long reaches the check site behind it.
+  // The row installed with its value key as `stubs_wanted` says, and the list sort's own value key at `sort_value`.
+  const auto sort_ini = [&](bool stubs_wanted, const wchar_t* sort_value) {
+    write_ini(true, stubs_wanted);
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, sort_value, ini_path.c_str());
+  };
+  // The row's rewrites in place, the check sites behind them and the list sort's windows hold the game's bytes again.
+  // They are in no held range, and a rewrite written too long reaches the check site behind it.
   const auto restore_rewrites = [&] {
     for (const Site& site : SITES) {
-      if (site.row != ROW_GAME_CODE || (site.kind != SITE_PATCH && site.kind != SITE_CHECK)) continue;
+      if (site.row != ROW_GAME_CODE || (site.kind != SITE_PATCH && site.kind != SITE_CHECK && site.kind != SITE_SLOT_CALL)) {
+        continue;
+      }
       std::memcpy(at(site.address), site.window.data() + SITE_MARGIN, site.length);
     }
   };
@@ -1100,12 +1521,15 @@ int wmain(int argc, wchar_t** argv) {
            && (plugin.block->rows_refused & GAME_CODE) == refused && plugin.block->rows_tried == tried;
   };
   // The game start's count line. With the whole row written the sites in are all of the row's but the half's, which
-  // is only checked; with the value key 0 only its check sites are in.
+  // is only checked, and the list sort's windows, which are written with a value key of their own (code_sites leaves
+  // them out); with the value key 0 only its check sites are in.
   const auto started_line = [](size_t sites) {
     return "renodx_attila64: game started: " + std::to_string(sites) + " sites unchanged";
   };
   const auto code_sites = static_cast<size_t>(
-      std::ranges::count_if(SITES, [](const Site& site) { return site.row == ROW_GAME_CODE; }) - 1);
+      std::ranges::count_if(SITES,
+                            [](const Site& site) { return site.row == ROW_GAME_CODE && site.kind != SITE_SLOT_CALL; })
+      - 1);
   const auto code_check_sites = static_cast<size_t>(std::ranges::count_if(
       SITES, [](const Site& site) { return site.row == ROW_GAME_CODE && site.kind == SITE_CHECK; }));
   const auto next_code = [&] { return reinterpret_cast<uintptr_t>(api.code_near_game(0)); };
@@ -1160,7 +1584,8 @@ int wmain(int argc, wchar_t** argv) {
   };
   // Every site of the row after an init. `words_of(site)`: the words of the site's last line, nullptr for a start
   // without a refusal: `written_words` for the sprite rows' site and the rewrites in place, `call_words` for a call
-  // site, the half's site and the check site only ever checked. Each site has that line once, a `skipped` line only
+  // site, the half's site and the check site only ever checked, a list sort window checked while its own value key
+  // is absent. Each site has that line once, a `skipped` line only
   // when those are its words (a refused site says so once), and holds our bytes exactly when the words say so.
   const auto row_sites_are = [&](const char* written_words, const char* call_words, const auto& words_of) {
     return std::ranges::all_of(SITES, [&](const Site& site) {
@@ -1170,6 +1595,8 @@ int wmain(int argc, wchar_t** argv) {
         words = "applied (game's bytes kept)";
       } else if (words == nullptr && site.label == LABEL_HALF_ENTRY) {
         words = "checked (check only)";
+      } else if (words == nullptr && site.kind == SITE_SLOT_CALL) {
+        words = "checked (value 0)";
       } else if (words == nullptr) {
         words = ((site.kind == SITE_CALL) ? call_words : written_words);
       }
@@ -1185,6 +1612,18 @@ int wmain(int argc, wchar_t** argv) {
     });
   };
   const auto no_site_out = [](const Site&) -> const char* { return nullptr; };
+  // A game start of `plugin` with one bit of the byte at `address` changed, from an empty log: whether the changed
+  // bit `row_bit` is set after it. The byte's bit goes back.
+  const auto changed_at_start = [&](const Plugin& plugin, uint32_t row_bit, uintptr_t address) {
+    {
+      const std::scoped_lock lock(log_mutex);
+      log_lines.clear();
+    }
+    *at(address) ^= 1;
+    plugin.game_started(&api);
+    *at(address) ^= 1;
+    return (plugin.block->rows_changed.load() & row_bit) != 0;
+  };
 
   std::printf("  the row: in by default\n");
   {
@@ -1212,30 +1651,20 @@ int wmain(int argc, wchar_t** argv) {
       // Each change after the init is seen at game start, in the range's site's words: a byte of the half's function
       // (the stub's other way calls it), that function's own site (not written: its whole range counts), a byte of
       // the sprite rows' range, and our jump itself.
-      const auto changed_at_start = [&](uintptr_t address) {
-        {
-          const std::scoped_lock lock(log_mutex);
-          log_lines.clear();
-        }
-        *at(address) ^= 1;
-        plugin.game_started(&api);
-        *at(address) ^= 1;
-        return (plugin.block->rows_changed.load() & GAME_CODE) != 0;
-      };
-      Expect(changed_at_start(HALF_RANGE.hi - 1) && logged_line(changed_line(HALF_SITE))
+      Expect(changed_at_start(plugin, GAME_CODE, HALF_RANGE.hi - 1) && logged_line(changed_line(HALF_SITE))
                  && !logged_line(changed_line(ROWS_SITE)) && logged_line(started_line(code_sites)),
              "game start: a changed byte of the half's function is seen");
-      Expect(changed_at_start(HALF_SITE.address) && logged_line(changed_line(HALF_SITE))
+      Expect(changed_at_start(plugin, GAME_CODE, HALF_SITE.address) && logged_line(changed_line(HALF_SITE))
                  && !logged_line(changed_line(ROWS_SITE)),
              "game start: a changed byte of the site that was only checked is seen");
-      Expect(changed_at_start(ROWS_RANGE.lo) && logged_line(changed_line(ROWS_SITE))
+      Expect(changed_at_start(plugin, GAME_CODE, ROWS_RANGE.lo) && logged_line(changed_line(ROWS_SITE))
                  && !logged_line(changed_line(HALF_SITE)),
              "game start: a changed byte of the sprite rows' range is seen");
-      Expect(changed_at_start(ROWS_SITE.address + 1) && logged_line(changed_line(ROWS_SITE))
+      Expect(changed_at_start(plugin, GAME_CODE, ROWS_SITE.address + 1) && logged_line(changed_line(ROWS_SITE))
                  && !logged_line(changed_line(HALF_SITE)) && logged_line(started_line(code_sites - 1)),
              "game start: our changed jump is seen, once");
       const Site& entry_site = SITES[LABEL_PB_COPY_7465FE];
-      Expect(changed_at_start(entry_site.address + game_code::CALL_SITE_SLOT_END)
+      Expect(changed_at_start(plugin, GAME_CODE, entry_site.address + game_code::CALL_SITE_SLOT_END)
                  && logged_line(changed_line(entry_site)) && !logged_line(changed_line(ROWS_SITE)),
              "game start: a changed byte of the entry copy's nop is seen");
     }
@@ -1501,6 +1930,437 @@ int wmain(int argc, wchar_t** argv) {
                && !Logged("stays writable"),
            "row: code memory without write access: the stubs are in, the access as it was");
     VirtualProtect(at(memory), game_code::LEAD_GAP_BYTES + stubs_bytes, before, &before);
+  }
+
+  // The scenery list sort's windows (list_sort.hpp ENTRIES) through the DLL's init. Without their own value key the
+  // cases above left them checked.
+  std::printf("  the scenery sort's windows\n");
+  {
+    constexpr size_t WINDOWS = list_sort::WINDOW_COUNT;
+    // Every window's site has the line `words_of(site)` once, and holds our bytes exactly when that says `applied`.
+    const auto windows_say = [&](const auto& words_of) {
+      return std::ranges::all_of(list_sort::WINDOW_LABELS, [&](SiteLabel label) {
+        const Site& site = SITES[label];
+        const std::string_view words = words_of(site);
+        return logged_count(site_line(site, words.data())) == 1 && holds_game_bytes(site) != (words == "applied");
+      });
+    };
+    const auto sort_line = [](size_t written) {
+      return "renodx_attila64: scenery sort: " + std::to_string(written) + " of " + std::to_string(WINDOWS) + " windows";
+    };
+    const auto lines_with = [](const char* text) {
+      const std::shared_lock lock(log_mutex);
+      return std::ranges::count_if(log_lines,
+                                   [text](const std::string& line) { return line.find(text) != std::string::npos; });
+    };
+    // Whether 16 bytes are a written window: call qword [rip + disp32] that reads the 8 bytes at +8, then a jmp
+    // short to +16.
+    const auto window_decodes = [](const uint8_t* bytes) {
+      int32_t displacement = 0;
+      std::memcpy(&displacement, bytes + 2, sizeof(displacement));
+      return bytes[0] == 0xff && bytes[1] == 0x15 && 6 + displacement == 8 && bytes[6] == 0xeb
+             && 8 + static_cast<int8_t>(bytes[7]) == 16;
+    };
+    // Each window's two game functions, and its pair's number in the windows' order (LIST_LOOP_FAKES): the first
+    // windows share one pair, each of the others has its own.
+    std::array<list_sort::WindowTargets, WINDOWS> targets = {};
+    std::array<size_t, WINDOWS> pair_of = {};
+    size_t pairs = 0;
+    for (size_t window = 0; window < WINDOWS; ++window) {
+      targets[window] = list_sort::TargetsOf(SITES[list_sort::WINDOW_LABELS[window]]);
+      const auto first_with = static_cast<size_t>(
+          std::ranges::find(targets, targets[window].loop, &list_sort::WindowTargets::loop) - targets.begin());
+      pair_of[window] = pair_of[first_with];
+      if (first_with == window) {
+        pair_of[window] = pairs;
+        ++pairs;
+      }
+    }
+    const auto shared_pair_windows = static_cast<size_t>(std::ranges::count(pair_of, size_t{0}));
+    const auto lone_window = static_cast<size_t>(std::ranges::find(pair_of, size_t{1}) - pair_of.begin());
+    Expect(pairs == LIST_LOOP_FAKES.size() && shared_pair_windows == 4 && lone_window < WINDOWS,
+           "scenery sort: the windows call four pairs of game functions, the first four windows one of them");
+    if (pairs != LIST_LOOP_FAKES.size() || lone_window >= WINDOWS) {
+      std::printf("FAIL: %d checks, %d failure(s)\n", checks, failures);
+      return 1;
+    }
+    const Site& shared_site = SITES[list_sort::WINDOW_LABELS[0]];
+    const Site& lone_site = SITES[list_sort::WINDOW_LABELS[lone_window]];
+
+    {
+      write_ini(true, true);
+      const auto [plugin, result] = init_case(L"sort_key_absent", 0);
+      Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
+                 && windows_say([](const Site&) { return "checked (value 0)"; })
+                 && logged_count("renodx_attila64: scenery sort: switched off") == 1 && lines_with("scenery sort") == 1
+                 && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1,
+             "scenery sort (T-D1, T-G1): without its key the sort is off: every window checked and the game's, every "
+             "group in, one line");
+      if (plugin.game_started != nullptr) {
+        Expect(!changed_at_start(plugin, GAME_CODE, targets[0].loop + 0x40) && logged_line(started_line(code_sites)),
+               "scenery sort (T-G1): with no window written, game start does not look at the windows' functions");
+      }
+
+      // The mask rule (patcher.hpp HeldRangeUnchanged) on tables of the test's own, as the generated ones hold no
+      // region yet: one region over the first 15 bytes of a window's function, which may be the game's, or a hook's
+      // jmp rel32 over the first five, or a sort's mov rax, imm64; jmp rax; int3 x3 over all of them.
+      HeldRange masked = *std::ranges::find(HELD_RANGES, true, &HeldRange::masked);
+      constexpr size_t REGION_BYTES = 15;
+      std::array<uint8_t, REGION_BYTES> game_entry = {};
+      std::memcpy(game_entry.data(), at(masked.lo), game_entry.size());
+      std::array<HeldMaskAlternative, 3> alternatives = {};
+      std::ranges::copy(game_entry, alternatives[0].bytes.begin());
+      alternatives[1] = alternatives[0];
+      alternatives[1].bytes[0] = 0xe9;
+      alternatives[1].wild_bits = 0x001e;
+      alternatives[2] = {.bytes = {0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xe0, 0xcc, 0xcc, 0xcc},
+                         .wild_bits = 0x03fc};
+      const std::array<HeldMaskRegion, 1> regions = {
+          {{.offset = 0, .length = REGION_BYTES, .alternative_first = 0, .alternative_count = 3}}};
+      masked.mask_first = 0;
+      masked.mask_count = 1;
+      masked.whole_hash = 0xcbf29ce484222325;
+      for (uint32_t address = masked.lo + REGION_BYTES; address < masked.hi; ++address) {
+        masked.whole_hash = (masked.whole_hash ^ *at(address)) * 0x100000001b3;
+      }
+      masked.span_hash = masked.whole_hash;
+      // The range with `entry` over the region, at an install and at a game start; the game's bytes go back.
+      const auto unchanged_with = [&](const std::array<uint8_t, REGION_BYTES>& entry) {
+        std::memcpy(at(masked.lo), entry.data(), entry.size());
+        const bool unchanged = HeldRangeUnchanged(masked, false, regions, alternatives)
+                               && HeldRangeUnchanged(masked, true, regions, alternatives);
+        std::memcpy(at(masked.lo), game_entry.data(), game_entry.size());
+        return unchanged;
+      };
+      auto hook_entry = game_entry;
+      std::ranges::copy(std::array<uint8_t, 5>{0xe9, 0x11, 0x22, 0x33, 0x44}, hook_entry.begin());
+      const std::array<uint8_t, REGION_BYTES> sort_entry = {0x48, 0xb8, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
+                                                            0x77, 0x88, 0xff, 0xe0, 0xcc, 0xcc, 0xcc};
+      auto hook_then_sort = sort_entry;
+      std::ranges::copy_n(hook_entry.begin(), 5, hook_then_sort.begin());
+      auto game_then_sort = sort_entry;
+      std::ranges::copy_n(game_entry.begin(), 5, game_then_sort.begin());
+      auto hook_other_opcode = hook_entry;
+      hook_other_opcode[0] = 0xe8;
+      auto sort_other_byte = sort_entry;
+      sort_other_byte[10] = 0xfe;
+      Expect(unchanged_with(game_entry) && unchanged_with(hook_entry) && unchanged_with(sort_entry),
+             "mask (T-G4): a region holds the game's bytes or one party's shape whole, with any address in it");
+      Expect(!unchanged_with(hook_then_sort) && !unchanged_with(game_then_sort),
+             "mask: a region with one shape's start and another's end is refused");
+      Expect(!unchanged_with(hook_other_opcode) && !unchanged_with(sort_other_byte),
+             "mask: a shape with one fixed byte changed is refused");
+      *at(masked.lo + REGION_BYTES) ^= 1;
+      const bool outside_seen = !HeldRangeUnchanged(masked, false, regions, alternatives);
+      *at(masked.lo + REGION_BYTES) ^= 1;
+      Expect(outside_seen, "mask: a changed byte right behind a region is seen");
+    }
+    {
+      // T-G1: a changed byte of a window's game function takes that window's group out with the sort off too.
+      write_ini(true, true);
+      const auto [plugin, result] = init_case(L"sort_held_key_absent", targets[lone_window].loop + 0x40);
+      Expect(groups_in(plugin, result, 1, lone_site, REFUSAL_HELD) && windows_say([&](const Site& site) {
+               return (&site == &lone_site) ? "skipped (HELD)" : "checked (value 0)";
+             }),
+             "scenery sort (T-G1): with the sort off a changed byte of a window's function still takes its group "
+             "out, alone");
+    }
+    {
+      sort_ini(false, L"1");
+      const auto [plugin, result] = init_case(L"sort_row_value_0", 0);
+      Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
+                 && windows_say([](const Site&) { return "checked (value 0)"; }) && lines_with("scenery sort") == 0,
+             "scenery sort (T-G1): with the row's value key 0 no window is written, whatever the sort's own key");
+    }
+    {
+      sort_ini(true, L"1");
+      WritePrivateProfileStringW(INI_SECTION, INI_SORT_CENSUS, L"1", ini_path.c_str());
+      const auto [plugin, result] = init_case(L"sort_entry_bytes", 0);
+      Expect(result == 0 && lines_with("scenery sort: entry bytes ") == static_cast<ptrdiff_t>(2 * pairs)
+                 && lines_with("; PerfFix not loaded") == static_cast<ptrdiff_t>(2 * pairs)
+                 && lines_with("; exe unread;") == 0 && logged_count(sort_line(WINDOWS)) == 1,
+             "scenery sort: the test arm's record: a line for each of the windows' functions with the loader's hash");
+    }
+    {
+      sort_ini(true, L"1");
+      const auto [plugin, result] = init_case(L"sort_on", 0);
+      Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
+                 && windows_say([](const Site&) { return "applied"; }) && logged_count(sort_line(WINDOWS)) == 1
+                 && lines_with("scenery sort") == 1
+                 && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1,
+             "scenery sort: with both value keys every window is written, one line");
+
+      // T-B1: each written window read back, its last 8 bytes an address in the DLL's code that no window of
+      // another pair has (the linker may fold the entries of one pair's windows into one: the same code).
+      MEMORY_BASIC_INFORMATION init_code = {};
+      VirtualQuery(reinterpret_cast<const void*>(plugin.init), &init_code, sizeof(init_code));
+      std::array<uintptr_t, WINDOWS> entries = {};
+      bool windows_decode = true;
+      for (size_t window = 0; window < WINDOWS; ++window) {
+        const uint8_t* written = at(SITES[list_sort::WINDOW_LABELS[window]].address);
+        std::memcpy(&entries[window], written + 8, sizeof(entries[window]));
+        MEMORY_BASIC_INFORMATION entry_code = {};
+        windows_decode = windows_decode && window_decodes(written)
+                         && VirtualQuery(reinterpret_cast<const void*>(entries[window]), &entry_code, sizeof(entry_code)) != 0
+                         && entry_code.AllocationBase == init_code.AllocationBase && entry_code.Protect == init_code.Protect
+                         && std::ranges::none_of(list_sort::WINDOW_LABELS, [&](SiteLabel other_label) {
+                              const auto other = static_cast<size_t>(
+                                  std::ranges::find(list_sort::WINDOW_LABELS, other_label) - list_sort::WINDOW_LABELS.begin());
+                              return other < window && entries[other] == entries[window]
+                                     && pair_of[other] != pair_of[window];
+                            });
+      }
+      Expect(windows_decode,
+             "scenery sort (T-B1): a written window is call qword [rip + 2]; jmp short to its end; an address in the "
+             "DLL's code, each pair's windows their own");
+
+      // T-B2: the written bytes run in a bed, their last 8 bytes pointing at a fake of the entry (System V) that
+      // records its three arguments and its rsp and then overwrites every register a callee may: rax, rcx, rdx, rsi,
+      // rdi, r8-r11, xmm0-15. The second fake overwrites rbx too: the bed's own control.
+      struct FakeRecord {
+        uint64_t first = 0;
+        uint64_t last = 0;
+        uint64_t depth = 0;
+        uint64_t stack = 0;
+      };
+      FakeRecord record;
+      auto* const bed_code = static_cast<uint8_t*>(
+          VirtualAlloc(nullptr, 3 * PAGE_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+      uint8_t* const fake = bed_code + PAGE_BYTES;
+      uint8_t* const fake_writing_rbx = bed_code + (2 * PAGE_BYTES);
+      const auto write_fake = [&record](uint8_t* code, bool writes_rbx) {
+        const auto emit = [&code](std::initializer_list<uint8_t> bytes) {
+          code = std::copy(bytes.begin(), bytes.end(), code);
+        };
+        const auto emit_value = [&code](uint64_t value) {
+          std::memcpy(code, &value, sizeof(value));
+          code += sizeof(value);
+        };
+        emit({0x48, 0xb8});  // mov rax, &record
+        emit_value(reinterpret_cast<uint64_t>(&record));
+        emit({0x48, 0x89, 0x38, 0x48, 0x89, 0x70, 0x08});        // mov [rax], rdi; mov [rax + 8], rsi
+        emit({0x48, 0x89, 0x50, 0x10, 0x48, 0x89, 0x60, 0x18});  // mov [rax + 16], rdx; mov [rax + 24], rsp
+        emit({0x48, 0xb9});                                      // mov rcx, a value no register held
+        emit_value(0xc10bbe7ed0c10bbe);
+        emit({0x48, 0x89, 0xc8, 0x48, 0x89, 0xca, 0x48, 0x89, 0xce, 0x48, 0x89, 0xcf});  // mov rax / rdx / rsi / rdi, rcx
+        emit({0x49, 0x89, 0xc8, 0x49, 0x89, 0xc9, 0x49, 0x89, 0xca, 0x49, 0x89, 0xcb});  // mov r8 / r9 / r10 / r11, rcx
+        emit({0x66, 0x48, 0x0f, 0x6e, 0xc1});                                            // movq xmm0, rcx
+        for (uint8_t number = 1; number < 16; ++number) {                                // movaps xmm1-15, xmm0
+          if (number >= 8) {
+            emit({0x44});
+          }
+          emit({0x0f, 0x28, static_cast<uint8_t>(0xc0 | ((number & 7) << 3))});
+        }
+        if (writes_rbx) {
+          emit({0x48, 0x89, 0xcb});  // mov rbx, rcx
+        }
+        emit({0xc3});
+      };
+      write_fake(fake, false);
+      write_fake(fake_writing_rbx, true);
+      // `written` run with the fake `entry` in its last 8 bytes. Alone: on a 16-byte stack line, as a window is in
+      // its function; every register the game keeps across a call comes back and rsp is where it was. With
+      // `stock_tail`: from where a function starts (8 bytes off a line), behind the pushes that the window's own
+      // tail pops, with that tail from the table's margin up to its ret; then eax is the count the game's function
+      // returns (r14d) too. Bytes that do not decode are not run. False: one of these did not hold.
+      const auto window_runs = [&](const Site& site, const uint8_t* written, const uint8_t* entry, bool stock_tail) {
+        if (!window_decodes(written)) return false;
+        std::vector<uint8_t> code;
+        uint32_t frame = 0;
+        std::array<uint8_t, SITE_MARGIN + 4> tail = {};
+        std::copy_n(site.window.data() + SITE_MARGIN + site.length, SITE_MARGIN, tail.begin());
+        size_t tail_bytes = 0;
+        if (stock_tail) {
+          // The tail's instructions: pop r64, add rsp, imm8, mov eax / ebp, r14d, mov eax, ebp, up to ret. Each pop
+          // gets its push at the bed's start, the add its sub behind them.
+          while (tail_bytes < SITE_MARGIN && tail[tail_bytes] != 0xc3) {
+            const uint8_t* next = tail.data() + tail_bytes;
+            if ((next[0] & 0xf8) == 0x58) {
+              code.insert(code.begin(), static_cast<uint8_t>(next[0] - 8));
+              tail_bytes += 1;
+              frame += 8;
+            } else if (next[0] == 0x41 && (next[1] & 0xf8) == 0x58) {
+              code.insert(code.begin(), {uint8_t{0x41}, static_cast<uint8_t>(next[1] - 8)});
+              tail_bytes += 2;
+              frame += 8;
+            } else if (next[0] == 0x48 && next[1] == 0x83 && next[2] == 0xc4) {
+              code.insert(code.end(), {uint8_t{0x48}, uint8_t{0x83}, uint8_t{0xec}, next[3]});
+              tail_bytes += 4;
+              frame += next[3];
+            } else if (next[0] == 0x44 && next[1] == 0x89 && (next[2] == 0xf0 || next[2] == 0xf5)) {
+              tail_bytes += 3;
+            } else if (next[0] == 0x89 && next[1] == 0xe8) {
+              tail_bytes += 2;
+            } else {
+              return false;
+            }
+          }
+          if (tail_bytes >= SITE_MARGIN) return false;
+        }
+        code.insert(code.end(), written, written + 8);
+        code.resize(code.size() + sizeof(entry));
+        std::memcpy(code.data() + code.size() - sizeof(entry), &entry, sizeof(entry));
+        code.insert(code.end(), tail.begin(), tail.begin() + tail_bytes);
+        Registers in;
+        for (size_t number = 0; number < in.gpr.size(); ++number) {
+          in.gpr[number] = 0x5e0000 + number;
+        }
+        Registers out;
+        record = {};
+        uintptr_t capture = 0;
+        WriteMidBed(bed_code, code, 0, (stock_tail ? 0x28 : 0x20), 0, {}, &capture);
+        reinterpret_cast<MidBed>(bed_code)(&in, &out);
+        constexpr std::array<size_t, 6> KEPT = {3, 5, 12, 13, 14, 15};  // rbx, rbp, r12-r15
+        return record.first == in.gpr[7] && record.last == in.gpr[6] && record.depth == in.gpr[2]
+               && (record.stack + 8) % 16 == 0 && out.gpr[4] == record.stack + 8 + frame
+               && std::ranges::all_of(KEPT, [&](size_t number) { return out.gpr[number] == in.gpr[number]; })
+               && (!stock_tail || static_cast<uint32_t>(out.gpr[0]) == static_cast<uint32_t>(in.gpr[14]));
+      };
+      bool windows_run = true;
+      bool rbx_write_seen = true;
+      bool wrong_bytes_seen = true;
+      for (const SiteLabel label : list_sort::WINDOW_LABELS) {
+        const Site& site = SITES[label];
+        const uint8_t* written = at(site.address);
+        if (!window_runs(site, written, fake, false) || !window_runs(site, written, fake, true)) {
+          std::printf("  scenery sort: window %s did not run as written\n", LABEL_WORDS[label]);
+          windows_run = false;
+        }
+        rbx_write_seen = rbx_write_seen && !window_runs(site, written, fake_writing_rbx, false);
+        // M8 and M9: the jmp two bytes short, into the address; the call's displacement 0, which reads the jmp.
+        std::array<uint8_t, list_sort::WINDOW_BYTES> short_jump = {};
+        std::memcpy(short_jump.data(), written, short_jump.size());
+        auto no_displacement = short_jump;
+        short_jump[7] = 0x06;
+        no_displacement[2] = 0x00;
+        for (const auto& wrong : {short_jump, no_displacement}) {
+          wrong_bytes_seen = wrong_bytes_seen && !window_decodes(wrong.data())
+                             && !window_runs(site, wrong.data(), fake, false);
+        }
+      }
+      Expect(windows_run,
+             "scenery sort (T-B2): each written window calls its last 8 bytes' address with the game's three "
+             "arguments on an aligned stack and goes on behind itself; with its own tail the function returns its "
+             "count and its caller's registers");
+      Expect(rbx_write_seen, "scenery sort control M13: a fake sort that writes rbx fails T-B2");
+      Expect(wrong_bytes_seen,
+             "scenery sort controls M8, M9: a jmp short of 6 and a call displacement of 0 fail T-B1 and T-B2");
+
+      if (plugin.game_started != nullptr) {
+        plugin.game_started(&api);
+        Expect(plugin.block->rows_changed.load() == 0 && logged_line(started_line(code_sites + WINDOWS))
+                   && !Logged("changed after we patched it"),
+               "game start: the written windows and their game functions are unchanged");
+        Expect(changed_at_start(plugin, GAME_CODE, lone_site.address + 3) && logged_line(changed_line(lone_site))
+                   && !logged_line(changed_line(shared_site)),
+               "scenery sort (T-G7): a changed byte of a written window's call is seen at game start");
+        Expect(changed_at_start(plugin, GAME_CODE, lone_site.address + 9) && logged_line(changed_line(lone_site)),
+               "scenery sort (T-G7): a changed byte of a written window's address is seen at game start");
+        Expect(changed_at_start(plugin, GAME_CODE, targets[lone_window].final_pass + 0x40) && logged_line(changed_line(lone_site))
+                   && !logged_line(changed_line(shared_site)),
+               "scenery sort (T-G7): a changed byte of a window's game function is seen at game start, in that "
+               "window's words alone");
+      }
+
+      // T-F1: recording fakes at the four pairs' own addresses, written after the init and the game start read
+      // those bytes. A list over the limit, through each written window's own address as the game's call goes,
+      // reaches that window's own two fakes, the loop's first, with the list as it came.
+      for (size_t window = 0; window < WINDOWS; ++window) {
+        WriteJump(targets[window].loop, reinterpret_cast<void*>(LIST_LOOP_FAKES[pair_of[window]]));
+        WriteJump(targets[window].final_pass, reinterpret_cast<void*>(LIST_FINAL_FAKES[pair_of[window]]));
+      }
+      {
+        const std::scoped_lock lock(log_mutex);
+        log_lines.clear();
+      }
+      constexpr uint64_t DEPTH = 0x5a17;
+      std::vector<SceneryInstance> items(1000);
+      std::mt19937_64 key_random(0x1601);
+      for (SceneryInstance& item : items) {
+        item.key = key_random();
+      }
+      std::vector<void*> short_list(items.size());
+      std::vector<void*> long_list(list_sort::CAP + 1);
+      for (size_t index = 0; index < long_list.size(); ++index) {
+        long_list[index] = &items[index % items.size()];
+      }
+      std::copy_n(long_list.begin(), short_list.size(), short_list.begin());
+      std::vector<void*> short_sorted = short_list;
+      std::stable_sort(short_sorted.begin(), short_sorted.end(), [](const void* left, const void* right) {
+        return static_cast<const SceneryInstance*>(left)->key < static_cast<const SceneryInstance*>(right)->key;
+      });
+      // This thread's record holds `window`'s own loop fake and then its final fake, each called with `list`'s
+      // range, and `list` is still `before`.
+      const auto went_to_own_pair = [&](size_t window, const std::vector<void*>& list, const std::vector<void*>& before) {
+        auto** const first = const_cast<void**>(list.data());
+        const int loop_number = static_cast<int>(2 * pair_of[window]) + 1;
+        return list == before
+               && list_sort_calls
+                      == std::vector<ListSortCall>{
+                          {.target = loop_number, .first = first, .last = first + list.size(), .depth = DEPTH},
+                          {.target = loop_number + 1, .first = first, .last = first + list.size()}};
+      };
+      const auto product_allocate = list_sort::allocate;
+      list_sort::allocate = &CountedListAllocate;
+      bool over_limit_to_own_pair = true;
+      bool sorted_by_entry = true;
+      bool no_memory_to_own_pair = true;
+      for (size_t window = 0; window < WINDOWS; ++window) {
+        const auto entry = reinterpret_cast<list_sort::ListSortFn>(entries[window]);
+        const std::vector<void*> long_before = long_list;
+        list_sort_calls.clear();
+        entry(long_list.data(), long_list.data() + long_list.size(), DEPTH);
+        over_limit_to_own_pair = over_limit_to_own_pair && went_to_own_pair(window, long_list, long_before);
+        std::vector<void*> list = short_list;
+        list_sort_calls.clear();
+        entry(list.data(), list.data() + list.size(), DEPTH);
+        sorted_by_entry = sorted_by_entry && list == short_sorted && list_sort_calls.empty();
+        // The same entry as this test's own code, whose memory comes through the seam: none for the first buffer of
+        // a thread.
+        list_sort_failing_allocation = 1;
+        list_sort_allocations = 0;
+        std::thread([&] {
+          std::vector<void*> unsorted = short_list;
+          list_sort::ENTRIES[window].function(unsorted.data(), unsorted.data() + unsorted.size(), DEPTH);
+          no_memory_to_own_pair = no_memory_to_own_pair && went_to_own_pair(window, unsorted, short_list);
+        }).join();
+      }
+      list_sort_failing_allocation = 0;
+      list_sort::allocate = product_allocate;
+      Expect(over_limit_to_own_pair,
+             "scenery sort (T-F1): through each written window a list over the limit goes to that window's own two "
+             "game functions, the loop first, with the game's three arguments");
+      Expect(sorted_by_entry && no_memory_to_own_pair,
+             "scenery sort (T-F1): a list that fits is sorted by the window's entry and calls nothing of the game; "
+             "without memory it goes to that window's own two game functions");
+      Expect(lines_with("went to the game's sort") == 1,
+             "scenery sort: one line for the first list that went to the game's sort, none for the later ones");
+    }
+    {
+      // T-G3: one changed byte of one window: that window keeps the game's calls, the others are written.
+      sort_ini(true, L"1");
+      const auto [plugin, result] = init_case(L"sort_window_changed", lone_site.address + 6);
+      *at(lone_site.address + 6) ^= 1;
+      Expect(groups_in(plugin, result, 1, lone_site, REFUSAL_DIFFERS) && windows_say([&](const Site& site) {
+               return (&site == &lone_site) ? "skipped (DIFFERS)" : "applied";
+             }) && logged_count(sort_line(WINDOWS - 1)) == 1,
+             "scenery sort (T-G3): a changed byte of one window takes that window's group out; the others are "
+             "written");
+    }
+    // T-G4, T-G4b: a changed byte of the shared pair's final pass (behind the loader's own check there), or of its
+    // loop's compare: every window of that pair is out, each of the others is written.
+    for (const auto& [folder, changed] : {std::pair<const wchar_t*, uintptr_t>{L"sort_final_changed", targets[0].final_pass + 0x3c},
+                                          {L"sort_compare_changed", targets[0].loop + 0x5c}}) {
+      sort_ini(true, L"1");
+      const auto [plugin, result] = init_case(folder, changed);
+      Expect(groups_in(plugin, result, shared_pair_windows, shared_site, REFUSAL_HELD)
+                 && windows_say([&](const Site& site) {
+                      return (list_sort::TargetsOf(site).loop == targets[0].loop) ? "skipped (HELD)" : "applied";
+                    })
+                 && logged_count(sort_line(WINDOWS - shared_pair_windows)) == 1,
+             "scenery sort (T-G4, T-G4b): a changed byte of the shared pair's game code takes its four windows out; "
+             "the other three are written");
+    }
   }
 
   // The maths kernels (game_code.hpp MATHS_KERNELS) as the DLL's init placed them, entered through their written call
@@ -2362,8 +3222,9 @@ int wmain(int argc, wchar_t** argv) {
       }
     }
     {
-      // Every group of the row out (the loader refuses each patch): the row is out before the step.
-      write_ini(true, true);
+      // Every group of the row out (the loader refuses each patch, the list sort's windows too with their key on):
+      // the row is out before the step.
+      sort_ini(true, L"1");
       refused_patch = [](uintptr_t) { return true; };
       const auto [plugin, result] = init_case(L"sqrt_row_refused", 0);
       refused_patch = nullptr;
@@ -3507,9 +4368,10 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
   {
-    // G-9: the loader refuses every patch: every group is out and the row with them. The half's line is from before
-    // the sprite rows' refusal and stays; the kernels, which no site calls, are given back.
-    write_ini(true, true);
+    // G-9: the loader refuses every patch: every group is out and the row with them (the list sort's windows are
+    // written, and so refused, with their own key on). The half's line is from before the sprite rows' refusal and
+    // stays; the kernels, which no site calls, are given back.
+    sort_ini(true, L"1");
     const uintptr_t memory = next_code();
     const size_t used_before = near_code_used;
     refused_patch = [](uintptr_t) { return true; };
@@ -3520,6 +4382,7 @@ int wmain(int argc, wchar_t** argv) {
                && row_sites_are("skipped (WRITE_FAILED)", "skipped (WRITE_FAILED)",
                                 [](const Site& site) -> const char* {
                                   if (site.label == LABEL_CELL_COPY_3064D08) return "skipped (GROUP)";
+                                  if (site.kind == SITE_SLOT_CALL) return "skipped (WRITE_FAILED)";
                                   return (site.label == LABEL_CELL_JMP_3064D14) ? DROPPED : nullptr;
                                 })
                && !Logged("game code stubs") && !Logged("x87 maths slots 0x") && !Logged(": withdrawn (")
@@ -4479,19 +5342,9 @@ int wmain(int argc, wchar_t** argv) {
         Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 2 sites unchanged")
                    && !Logged("changed after we patched it"),
                "shadows, game start: the two written sites and both held ranges are unchanged");
-        const auto changed_at_start = [&](uintptr_t address) {
-          {
-            const std::scoped_lock lock(log_mutex);
-            log_lines.clear();
-          }
-          *at(address) ^= 1;
-          plugin.game_started(&api);
-          *at(address) ^= 1;
-          return (plugin.block->rows_changed.load() & SHADOWS) != 0;
-        };
-        Expect(changed_at_start(queue_range.hi - 1) && logged_line(changed_line(queue_site)),
+        Expect(changed_at_start(plugin, SHADOWS, queue_range.hi - 1) && logged_line(changed_line(queue_site)),
                "shadows, game start: a changed byte of the queue's held range is seen");
-        Expect(changed_at_start(build_site.address) && logged_line(changed_line(build_site)),
+        Expect(changed_at_start(plugin, SHADOWS, build_site.address) && logged_line(changed_line(build_site)),
                "shadows, game start: a changed byte of the builder's site, which is not written, is seen");
 
         // The switch through the DLL's unit LOD hook. The row is in rows_changed from the two changes above: off,
