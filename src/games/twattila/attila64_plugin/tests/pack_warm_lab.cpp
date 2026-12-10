@@ -37,7 +37,12 @@
 //   (mixed), at none = FAIL.
 // pack_warm_lab.exe [-check] [main thread's logical processor, default 2]; -check runs every cell's arms once and
 // compares the model's item counts with the cells' own, with the flush before each (its time is printed; no timing of
-// the pack, no verdict). Exit code: 0 PASS or PASS (mixed) (or
+// the judged cells, no verdict), and then times the probe cell P (2048 items, one call; not a judged cell) under the
+// model's layout, two layouts that scatter the list's instances (one a block; and each block at a 16-byte step of its
+// own), and with a record for every instance, 5 reps each: what moves the model's ns per item. Read 12-10 on the
+// probe: scattering moves L0 by under 1 ns of 19 and takes L0n / L0 out of the game's band (1.24 to 1.5), so the
+// model keeps 14 of the list a block; the model's L0 is its record misses (one new record in four items), the first
+// hop being hidden by the eight-ahead prefetch. Exit code: 0 PASS or PASS (mixed) (or
 // the check held), 2 FAIL, 3 INVALID, 1 the check or the set-up failed.
 
 #include <windows.h>
@@ -202,6 +207,22 @@ constexpr size_t RECORD_ARENA_BYTES = size_t{64} << 20;
 constexpr size_t FLUSH_BYTES = size_t{512} << 20;
 constexpr size_t BLOCK_PLACE_BYTES = 0x1000;  // a 0xf78-byte block of 14 instances per place
 constexpr size_t WORKERS = 8;
+// The probe: not a judged cell; -check times it under each layout.
+constexpr Cell PROBE = {.name = "P", .items = 2048, .no_ahead_arm = true, .items_read = 2048};
+constexpr Cell PROBE_OWN_RECORDS = {.name = "P1", .items = 2048, .instances_a_record = 1, .no_ahead_arm = true,
+                                    .items_read = 2048};
+// A cell's layout: how many of the list's instances share a block, and whether a block lies at a step of its own
+// inside its place. The model's is LAYOUTS.front(); the others are the probe's.
+struct Layout {
+  const char* name = "";
+  uint32_t list_instances_a_block = 1;
+  bool block_steps = true;
+};
+constexpr std::array<Layout, 3> LAYOUTS = {{
+    {.name = "14 of the list a block, blocks page-aligned (the model)", .list_instances_a_block = 14, .block_steps = false},
+    {.name = "1 of the list a block, blocks page-aligned", .block_steps = false},
+    {.name = "1 of the list a block, blocks at their own 16-byte step"},
+}};
 
 // Every line of the buffer read and written back, one after the other: each takes a place in the core's caches and in
 // the L3, in the cache's own way (a plain load and store), so the lines of the cell's memory leave them.
@@ -306,12 +327,12 @@ int wmain(int argc, wchar_t** argv) {
     PackEntry(&cache, &context, false, empty_list.data(), 0, &cursor, 0, &written);
   }
 
-  std::array<std::array<Stats, ARM_COUNT>, CELLS.size()> stats = {};
   bool counts_hold = true;
-  for (size_t cell_index = 0; cell_index < CELLS.size(); ++cell_index) {
-    const Cell& cell = CELLS[cell_index];
+  bool flushes_ran = true;
+  // One cell under one layout, `reps` reps of each of its arms: the arms' statistics.
+  const auto run_cell = [&](const Cell& cell, uint64_t seed, const Layout& layout, size_t reps) {
     // The cell's memory, from a seed of its own: block places and record places without repeats, the list shuffled.
-    std::mt19937_64 random(0x5eed0000 + cell_index);
+    std::mt19937_64 random(seed);
     std::vector<uint32_t> block_places(INSTANCE_ARENA_BYTES / BLOCK_PLACE_BYTES);
     std::iota(block_places.begin(), block_places.end(), 0u);
     std::ranges::shuffle(block_places, random);
@@ -329,7 +350,10 @@ int wmain(int argc, wchar_t** argv) {
       At<uint32_t>(animations[record], 0x20) = UINT32_MAX;
     }
     for (uint32_t index = 0; index < cell.items; ++index) {
-      items[index] = instance_arena + (size_t{block_places[index / 14]} * BLOCK_PLACE_BYTES) + ((index % 14) * 0x10c);
+      const uint32_t block = index / layout.list_instances_a_block;
+      // A 0xf78-byte block leaves 0x88 bytes of its place: a step of 0..0x80, by the block's own place.
+      const size_t block_step = (layout.block_steps ? size_t{block_places[block] % 9} * 16 : 0);
+      items[index] = instance_arena + (size_t{block_places[block]} * BLOCK_PLACE_BYTES) + block_step + ((index % 14) * 0x10c);
       std::memset(items[index], 0, 0x10c);
       At<uint8_t*>(items[index], 0x70) = animations[index / cell.instances_a_record];
       At<uint64_t>(items[index], 0x80) = index;
@@ -343,7 +367,7 @@ int wmain(int argc, wchar_t** argv) {
     uint64_t longest_flush = 0;
     uint64_t shortest_flush = UINT64_MAX;
     uint32_t flushes = 0;
-    for (size_t rep = 0; rep < (check_only ? 1 : REPS); ++rep) {
+    for (size_t rep = 0; rep < reps; ++rep) {
       for (const Arm arm : {ARM_L0, ARM_L1, ARM_L0_AGAIN, ARM_L0N, ARM_L1W}) {
         if ((arm == ARM_L0N && !cell.no_ahead_arm) || (arm == ARM_L1W && !cell.write_arm)) continue;
         // A new frame: no animation is placed yet.
@@ -402,9 +426,10 @@ int wmain(int argc, wchar_t** argv) {
         }
       }
     }
+    std::array<Stats, ARM_COUNT> cell_stats = {};
     for (size_t arm = 0; arm < ARM_COUNT; ++arm) {
       if (!ns_an_item[arm].empty()) {
-        stats[cell_index][arm] = StatsOf(ns_an_item[arm]);
+        cell_stats[arm] = StatsOf(ns_an_item[arm]);
       }
     }
     if (flushes == 0) {
@@ -417,17 +442,36 @@ int wmain(int argc, wchar_t** argv) {
       // A flush that takes no time did not run: 512 MB cannot pass through a core in under 5 ms.
       if (static_cast<double>(shortest_flush) * ns_a_stamp / 1e6 < 5.0) {
         std::printf("FAIL: %s: a flush took under 5 ms: the caches were not flushed\n", cell.name);
-        return 1;
+        flushes_ran = false;
       }
     }
+    return cell_stats;
+  };
+  std::array<std::array<Stats, ARM_COUNT>, CELLS.size()> stats = {};
+  for (size_t cell_index = 0; cell_index < CELLS.size() && flushes_ran; ++cell_index) {
+    stats[cell_index] = run_cell(CELLS[cell_index], 0x5eed0000 + cell_index, LAYOUTS.front(), (check_only ? 1 : REPS));
   }
+  if (!flushes_ran) return 1;
   if (!counts_hold) {
     std::printf("FAIL: the model's loop read another number of items than a cell's own count\n");
     return 1;
   }
   if (check_only) {
     std::printf("CHECK: every cell's arms ran once and the model read each cell's own item count; no timing, no verdict\n");
-    return 0;
+    // The probe, a step a line: the same seed, so the same shuffles, under each layout.
+    for (const Layout& layout : LAYOUTS) {
+      const std::array<Stats, ARM_COUNT> probe = run_cell(PROBE, 0x5eedf00d, layout, 5);
+      std::printf("PROBE P (2048 items, one call, 5 reps, median ns per item read): L0 %.2f, L0' %.2f, L0n %.2f, L1 %.2f, "
+                  "L0n / L0 %.3f: %s\n",
+                  probe[ARM_L0].median, probe[ARM_L0_AGAIN].median, probe[ARM_L0N].median, probe[ARM_L1].median,
+                  probe[ARM_L0N].median / probe[ARM_L0].median, layout.name);
+    }
+    const std::array<Stats, ARM_COUNT> own_records = run_cell(PROBE_OWN_RECORDS, 0x5eedf00d, LAYOUTS.front(), 5);
+    std::printf("PROBE P1 (as P, a record for every instance: 342 rows): L0 %.2f, L0' %.2f, L0n %.2f, L1 %.2f, L0n / L0 "
+                "%.3f: %s\n",
+                own_records[ARM_L0].median, own_records[ARM_L0_AGAIN].median, own_records[ARM_L0N].median,
+                own_records[ARM_L1].median, own_records[ARM_L0N].median / own_records[ARM_L0].median, LAYOUTS.front().name);
+    return ((flushes_ran && counts_hold) ? 0 : 1);
   }
 
   std::printf("\ncell arm   median ns/item   sd of the median   (9 reps, main thread on logical processor %lu, %zu "
