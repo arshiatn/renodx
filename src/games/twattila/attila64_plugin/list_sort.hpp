@@ -105,10 +105,10 @@ static std::atomic<bool> fallback_logged = false;
 
 // [first, last) in ascending order of the key, equal keys in the order they came in. A list above CAP, or
 // one whose buffer cannot be had, goes through its window's own two game functions, as the game's code called them.
-// `window` is the list's call site as an index of the entry table. MUTANT other than 0 builds one wrong variant for
+// MUTANT other than 0 builds one wrong variant for
 // the tests' own controls.
 template <int MUTANT = 0>
-static void SortByKey50(void** first, void** last, uint64_t depth, [[maybe_unused]] size_t window, uintptr_t loop_target,
+static void SortByKey50(void** first, void** last, uint64_t depth, uintptr_t loop_target,
                         uintptr_t final_target) noexcept {
   const auto count = static_cast<size_t>(last - first);
   if (count < 2) return;
@@ -344,7 +344,7 @@ struct WindowTargets {
   uintptr_t loop = 0;
   uintptr_t final_pass = 0;
 };
-inline constexpr size_t WINDOW_BYTES = 16;
+inline constexpr size_t WINDOW_BYTES = SITE_MAX_LENGTH;
 inline constexpr size_t WINDOW_CALL_BYTES = 5;
 [[nodiscard]] constexpr WindowTargets TargetsOf(const Site& window) {
   const auto call_target = [&window](size_t call_offset) {
@@ -357,7 +357,7 @@ inline constexpr size_t WINDOW_CALL_BYTES = 5;
   return {.loop = call_target(0), .final_pass = call_target(WINDOW_BYTES - WINDOW_CALL_BYTES)};
 }
 
-// The windows, in SITES order: a window's place here is its index for SortByKey50.
+// The windows, in SITES order.
 inline constexpr auto WINDOW_COUNT = static_cast<size_t>(std::ranges::count(SITES, SITE_SLOT_CALL, &Site::kind));
 inline constexpr std::array<SiteLabel, WINDOW_COUNT> WINDOW_LABELS = [] {
   std::array<SiteLabel, WINDOW_COUNT> labels = {};
@@ -377,12 +377,12 @@ static_assert(std::ranges::all_of(WINDOW_LABELS, [](SiteLabel label) {
               "a list sort window is 16 bytes that start and end with a call rel32");
 
 // What a written window calls: rdi = first and rsi = last as the game set them for its own sort, rdx = the depth it
-// computed for that sort's loop. One instantiation a window: each passes its own index and its own two functions.
+// computed for that sort's loop. One instantiation a window: each passes its own two functions. (Windows that
+// call the same two are the same code, which a linker may fold into one address.)
 template <SiteLabel WINDOW>
 static void ATTILA64_GAME_CALL SortListEntry(void** first, void** last, uint64_t depth) noexcept {
   constexpr WindowTargets TARGETS = TargetsOf(SITES[WINDOW]);
-  constexpr auto INDEX = static_cast<size_t>(std::ranges::find(WINDOW_LABELS, WINDOW) - WINDOW_LABELS.begin());
-  SortByKey50(first, last, depth, INDEX, TARGETS.loop, TARGETS.final_pass);
+  SortByKey50(first, last, depth, TARGETS.loop, TARGETS.final_pass);
 }
 
 struct Entry {

@@ -14,10 +14,8 @@
 // behind x87 windows, and writes the game's square root calls as sqrtss in place (game_code.hpp: the same results,
 // faster), and guards the game's sound mix against a null buffer (sound_guard.hpp), and gives each thread its own
 // blocks of the game's soldier pool (soldier_pool.hpp), and sorts the game's scenery draw lists with a sort of its own
-// (list_sort.hpp). The loader loads it from its
-// plugins folder,
-// after its own patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by
-// build.ps1.
+// (list_sort.hpp). The loader loads it from its plugins folder, after its own patches and before any game code runs;
+// the add-on finds its block once ReShade loads it. Built by build.ps1.
 
 #include <windows.h>
 
@@ -393,22 +391,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                return SITES[range.label].group != SITES[index].group || HeldRangeUnchanged(range, false);
              })) {
         site_checks[index].refusal = REFUSAL_HELD;
-        // What stands in a mask region that is none of its alternatives: another version of a hook we know, for the
-        // record beside the site's `skipped (HELD)` line.
         for (const HeldRange& range : HELD_RANGES) {
           if (range.label != index) continue;
-          for (const HeldMaskRegion& region : std::span(HELD_MASK_REGIONS).subspan(range.mask_first, range.mask_count)) {
-            if (MaskRegionMatches(range, region, HELD_MASK_ALTERNATIVES)) continue;
-            const uintptr_t region_address = uintptr_t{range.lo} + region.offset;
-            char found[(3 * HELD_MASK_REGION_LONGEST) + 1] = {};
-            for (size_t byte = 0; byte < region.length; ++byte) {
-              std::snprintf(found + (3 * byte), sizeof(found) - (3 * byte), "%02x ",
-                            reinterpret_cast<const uint8_t*>(region_address)[byte]);
-            }
-            found[(3 * region.length) - 1] = '\0';
-            loader->log("renodx_attila64: scenery sort: %s held region at %#llx: %s", LABEL_WORDS[index],
-                        static_cast<unsigned long long>(region_address), found);
-          }
+          LogChangedMaskRegions(*api, range);
         }
       }
     }
@@ -880,9 +865,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         wchar_t exe_path[PATH_CAPACITY];
         const DWORD exe_length = GetModuleFileNameW(nullptr, exe_path, PATH_CAPACITY);
         const HMODULE bcrypt = LoadLibraryW(L"bcrypt.dll");
-        const HANDLE exe_file = ((exe_length != 0 && exe_length != PATH_CAPACITY && bcrypt != nullptr)
-                                     ? CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr)
-                                     : INVALID_HANDLE_VALUE);
+        HANDLE exe_file = INVALID_HANDLE_VALUE;
+        if (exe_length != 0 && exe_length != PATH_CAPACITY && bcrypt != nullptr) {
+          exe_file = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        }
         if (exe_file != INVALID_HANDLE_VALUE) {
           using OpenProviderFn = NTSTATUS(WINAPI*)(BCRYPT_ALG_HANDLE*, LPCWSTR, LPCWSTR, ULONG);
           using HashFn = NTSTATUS(WINAPI*)(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, PUCHAR, ULONG, PUCHAR, ULONG);
@@ -903,9 +889,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
               if (hash(provider, nullptr, 0, static_cast<PUCHAR>(view), static_cast<ULONG>(exe_bytes.QuadPart),
                        digest.data(), static_cast<ULONG>(digest.size()))
                   >= 0) {
-                for (size_t byte = 0; byte < digest.size(); ++byte) {
-                  std::snprintf(exe_sha256 + (2 * byte), sizeof(exe_sha256) - (2 * byte), "%02x", digest[byte]);
-                }
+                WriteHex(exe_sha256, digest, false);
               }
               UnmapViewOfFile(view);
             }
@@ -916,12 +900,18 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
           }
           CloseHandle(exe_file);
         }
+        if (bcrypt != nullptr) {
+          FreeLibrary(bcrypt);
+        }
+        // PerfFix found by its mutex alone runs from a file of another name: no version is read then (a null module
+        // would give the loader exe's).
         char perffix_version[32] = "not loaded";
-        if (perffix) {
-          const auto version =
-              twattila::ModuleFileVersion(GetModuleHandleW(L"perffix64.dll")).value_or(std::array<uint16_t, 4>{});
+        if (const HMODULE perffix_module = GetModuleHandleW(L"perffix64.dll"); perffix_module != nullptr) {
+          const auto version = twattila::ModuleFileVersion(perffix_module).value_or(std::array<uint16_t, 4>{});
           std::snprintf(perffix_version, sizeof(perffix_version), "%u.%u.%u.%u", version[0], version[1], version[2],
                         version[3]);
+        } else if (perffix) {
+          std::snprintf(perffix_version, sizeof(perffix_version), "loaded under another name");
         }
         constexpr size_t ENTRY_BYTES = 32;
         std::array<uintptr_t, 2 * list_sort::WINDOW_COUNT> recorded = {};
@@ -933,11 +923,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
             recorded[recorded_count] = function;
             ++recorded_count;
             char bytes[(3 * ENTRY_BYTES) + 1] = {};
-            for (size_t byte = 0; byte < ENTRY_BYTES; ++byte) {
-              std::snprintf(bytes + (3 * byte), sizeof(bytes) - (3 * byte), "%02x ",
-                            reinterpret_cast<const uint8_t*>(function)[byte]);
-            }
-            bytes[(3 * ENTRY_BYTES) - 1] = '\0';
+            WriteHex(bytes, {reinterpret_cast<const uint8_t*>(function), ENTRY_BYTES}, true);
             loader->log("renodx_attila64: scenery sort: entry bytes %#llx: %s; exe %s; PerfFix %s",
                         static_cast<unsigned long long>(function), bytes, exe_sha256, perffix_version);
           }
@@ -1100,21 +1086,25 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   // The game code row is in while one of its groups is (each went in whole or not at all above); with every group out
   // the row is refused, and the loop below takes the written sites of its groups out. A row that was not tried (its
-  // install key 0) has every group out too.
+  // install key 0) has every group out too. A list sort window that was only checked (its own value key is 0) counts
+  // as a group in for the line and holds no row: with every other group out nothing of the row is there, and the
+  // row's later steps must not run.
   {
     size_t groups = 0;
     size_t groups_in = 0;
+    bool row_held = false;
     const Site* first_out = nullptr;
     for (const Site& site : SITES) {
       if (site.row != ROW_GAME_CODE || site.group != site.label) continue;
       ++groups;
       if (group_refusals[site.label] == REFUSAL_NONE) {
         ++groups_in;
+        row_held = row_held || site.kind != SITE_SLOT_CALL || applied_sites[site.label].applied;
       } else if (first_out == nullptr) {
         first_out = &site;
       }
     }
-    if (groups_in != 0) {
+    if (row_held) {
       block.rows_applied |= RowBit(ROW_GAME_CODE);
     } else {
       block.rows_refused |= RowBit(ROW_GAME_CODE);
