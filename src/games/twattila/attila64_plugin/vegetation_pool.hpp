@@ -79,7 +79,7 @@ inline constexpr std::array<battle_step::CodeRange, 21> CODE_RANGES = {{
     {.address = 0x340ed21, .length = 0xe, .hash = 0x73c8109f2564268f},
     {.address = 0x340f222, .length = 0xcd, .hash = 0xe56b6eddb5cdde83},
 }};
-static_assert(node_clears::CODE_RANGES[3].address == 0x35170d0 && node_clears::CODE_RANGES[6].address == 0x3524ce0,
+static_assert(CODE_RANGES[8].address == 0x35170d0 && CODE_RANGES[14].address == 0x3524ce0,
               "the two rows taken from node_clears.hpp are the vegetation meshes' reset and merge");
 static_assert(std::ranges::all_of(CODE_RANGES, [](const battle_step::CodeRange& range) { return range.length > 0; }));
 // The pool's site (sites.h, generated outside SITES) against the table: patcher.hpp's overlap rule looks at SITES only.
