@@ -195,8 +195,8 @@ class FrameGeneration12 {
     if (!initialized_) {
       // Streamline stopped after a GPU reset (Shutdown) and nvngx_dlssg stayed loaded: it keeps the first sl.common's
       // log callback (Streamline 2.14.16 commonEntry.cpp:1476) and calls it from slSetD3DDevice's NGX start, a call into
-      // freed memory once a new sl.common loads elsewhere. No second slInit in this process (outside Streamline's
-      // contract, ProgrammingGuide 2.15): a fresh helper takes Streamline (main.cpp end_for_fresh_helper).
+      // freed memory once a new sl.common loads elsewhere. Then no second slInit here (one process's restart is outside
+      // Streamline's contract, ProgrammingGuide 2.15): a fresh helper takes it (main.cpp end_for_fresh_helper).
       if (dlssg_outlived_streamline_ && GetModuleHandleW(L"nvngx_dlssg.dll") != nullptr) {
         return Fail("after a GPU reset, DLSS Frame Generation returns when the game restarts");
       }
