@@ -66,7 +66,7 @@ enum Status : uint32_t {
 };
 
 // One per feature; bit (1 << row) in rows_applied, rows_refused, rows_changed, rows_tried and hooks_wanted. Append only.
-// Reserved, no value yet: Cached Particle Count and Exit Job Drain (parked).
+// Reserved, no value yet: Exit Job Drain (parked).
 enum Row : uint32_t {
   ROW_BONE_FLUSH,      // before the game packs its animation textures: the add-on flushes its unit records
   ROW_PASS_DRAW,       // each scene node's draw into a view: the add-on may skip the game's shadow-map work
@@ -105,6 +105,9 @@ enum Row : uint32_t {
   // patch sites, restart-only; the same output for every mix with buffers. With another guard's bytes in the game
   // code it stands beside, its sites are only checked and the row counts as in.
   ROW_SOUND_GUARD,
+  // Cached Particle Count: the effects node's visible particle sum once per node and generation instead of once per
+  // view (hooks.hpp ParticleSumEntry). Three entry hooks, restart-only; the game's own number either way.
+  ROW_PARTICLE_SUM,
   ROW_COUNT
 };
 
@@ -361,7 +364,7 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"ParallelEffects", L"BattleStep", L"ContactSplit",
                                                            L"SpriteShadows", L"SoldierParts", L"HandOver",
                                                            L"AnimPages", L"NodeClears", L"ListWarm",
-                                                           L"SoundGuard"};
+                                                           L"SoundGuard", L"ParticleSum"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The restart-only values the add-on writes and the plugin reads at init.
 inline constexpr wchar_t INI_VALUES_SECTION[] = L"Attila64Plugin.Values";
@@ -461,6 +464,12 @@ inline constexpr int PARALLEL_NODE_CLEARS_DEFAULT = 1;
 inline constexpr wchar_t INI_LIST_WARM[] = L"ListWarm";
 inline constexpr int LIST_WARM_DEFAULT = 1;
 inline constexpr wchar_t INI_SOUND_GUARD[] = L"SoundGuard";
+// Cached Particle Count for the next start, a whole number (ProfileInt): 0, or no key, leaves the particle sum row's
+// three hooks passing every call on (the row is still checked, and in when its checks pass); any other number answers
+// a view's second sum of one generation from the first (hooks.hpp ParticleSumEntry). Off until its check run has
+// passed. The add-on writes 0 or 1.
+inline constexpr wchar_t INI_CACHED_PARTICLE_COUNT[] = L"CachedParticleCount";
+inline constexpr int CACHED_PARTICLE_COUNT_DEFAULT = 0;
 // A test arm of [Attila64Plugin], the ini alone (ProfileInt), read once at init: 0 writes the atan2 sites that have an
 // int tail (the form atan2_lrint, game_code.hpp) as plain atan2 sites and places the kernels without that form's two
 // edits; any other number, or no key, uses the form. The same results either way; Faster Game CPU Code 0 turns it off

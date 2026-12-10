@@ -1247,6 +1247,7 @@ enum class PluginRow : uint8_t {
   NODE_CLEARS = twattila::attila64_plugin::ROW_NODE_CLEARS,
   LIST_WARM = twattila::attila64_plugin::ROW_LIST_WARM,
   SOUND_GUARD = twattila::attila64_plugin::ROW_SOUND_GUARD,
+  PARTICLE_SUM = twattila::attila64_plugin::ROW_PARTICLE_SUM,
   TWEAKS = 0xFE,
   NONE = 0xFF,
 };
@@ -1304,7 +1305,8 @@ constexpr std::array<GameCodeRow, 46> GAME_CODE_ROWS = {{
     {.match = "AnimationRowsWorkers"},
     {.match = "ParallelEffectUpdate"},
     {.match = "ParallelEffectSpawns"},
-    {.match = "CachedParticleCount"},
+    // The port's Cached Particle Count is the plugin's particle sum row (the CPU page's row holds this key there).
+    {.match = "CachedParticleCount", .plugin_row = PluginRow::PARTICLE_SUM},
     {.match = "DrawRecordingStage"},
     {.match = "DrawRecordingFamilies"},
     {.match = "ParallelInstanceFill"},
@@ -1837,7 +1839,8 @@ float soldier_pool_row = 1.f;
 constexpr const char* RESTART_NOW = "Restart the game now to apply this!";
 // Parallel Effect Update (Experimental, off): effect_update.hpp, the game's effect update on the worker pool. Parallel Effect Spawns
 // (off, needs the row above): its particle spawns on the pool too. Cached Particle Count (off): engine_code.hpp's visible particle sum
-// once per update of a node instead of once per view.
+// once per update of a node instead of once per view; on the port the engine plugin's particle sum row at the next start
+// (attila64_plugin_link::MirrorSwitch), off as the plugin's key until its check run has passed.
 float effect_update_row = 0.f;
 float effect_spawns_row = 0.f;
 float particle_count_row = 0.f;
@@ -2507,6 +2510,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    list_warm_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOUND_GUARD,
                                                    sound_guard_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(
+          twattila::attila64_plugin_link::RestartSwitch::CACHED_PARTICLE_COUNT, particle_count_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX2,
                                                    game_code_avx2_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::LOS_LANES,
@@ -3244,6 +3249,8 @@ void ConfigureAddon() {
           .is_enabled = [] { return effect_update_row != 0.f; },
           .is_visible = [] { return false; },
       },
+      // The 32-bit add-on's row only (frozen): the port binds this key once, to its CPU page's row (ConfigureAddon).
+#if !defined(_WIN64)
       new renodx::utils::settings::Setting{
           .key = "CachedParticleCount",
           .binding = &particle_count_row,
@@ -3255,6 +3262,7 @@ void ConfigureAddon() {
           .labels = {"Off", "On"},
           .is_visible = [] { return false; },
       },
+#endif
 #if defined(TWATTILA_DRAW_RECORDING)
       new renodx::utils::settings::Setting{
           .key = "DrawRecordingStage",
@@ -4128,6 +4136,17 @@ void ConfigureAddon() {
                    "Less CPU time per frame in big battles. Applies after a restart.",
         .plugin_row = PluginRow::LIST_WARM,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::LIST_WARM,
+    });
+    // The 32-bit row's key (hidden there, not built here): one key, this row. Off until its check run has passed.
+    add_switch_row({
+        .key = "CachedParticleCount",
+        .binding = &particle_count_row,
+        .default_value = 0.f,
+        .label = "Cached Particle Count (Experimental, restart)",
+        .tooltip = "Counts effect particles once per frame. Faster when the game's Distortion option is on.\n"
+                   "Applies after a restart.",
+        .plugin_row = PluginRow::PARTICLE_SUM,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::CACHED_PARTICLE_COUNT,
     });
     add_switch_row({
         .key = "SoundGuard",

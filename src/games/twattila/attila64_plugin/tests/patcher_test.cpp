@@ -704,7 +704,10 @@ int wmain(int argc, wchar_t** argv) {
                && REPLACEMENTS[LABEL_CHECK_ENTRY] == reinterpret_cast<void*>(&ModelUpdateEntry)
                && REPLACEMENTS[LABEL_TICK_ENTRY] == reinterpret_cast<void*>(&TickEntry)
                && REPLACEMENTS[LABEL_NODE_CLEARS_ENTRY] == reinterpret_cast<void*>(&NodeClearsEntry)
-               && REPLACEMENTS[LABEL_LIST_WARM_ENTRY] == reinterpret_cast<void*>(&ListWarmEntry),
+               && REPLACEMENTS[LABEL_LIST_WARM_ENTRY] == reinterpret_cast<void*>(&ListWarmEntry)
+               && REPLACEMENTS[LABEL_PARTICLE_PASS] == reinterpret_cast<void*>(&ParticlePassEntry)
+               && REPLACEMENTS[LABEL_PARTICLE_EPOCH] == reinterpret_cast<void*>(&ParticleEpochEntry)
+               && REPLACEMENTS[LABEL_PARTICLE_SUM] == reinterpret_cast<void*>(&ParticleSumEntry),
            "labels: each holds its own hook");
     Expect(LABEL_STEP_ENTRY == 2 && SITES[LABEL_STEP_ENTRY].row == ROW_CPU_PLACEMENT
                && SITES[ROW_BONE_FLUSH].label == LABEL_PACK_ENTRY && SITES[ROW_PASS_DRAW].label == LABEL_VIEW_DRAW_ENTRY
@@ -1977,6 +1980,19 @@ int wmain(int argc, wchar_t** argv) {
            "dll: the file holds the render core's reserve text as a whole string");
     Expect(dll_bytes.find("\0renodx_attila64: render thread %lu\0"sv) != std::string::npos,
            "dll: the file holds the render thread's line as a whole string");
+    // The particle sum row's value key as the DLL reads it (UTF-16, a zero before and after) and its line's text: the
+    // batch tool refuses the row's check run on a DLL without the key and reads the counters from that line.
+    std::string wide_key(2, '\0');
+    for (const wchar_t letter : INI_CACHED_PARTICLE_COUNT) {
+      wide_key += static_cast<char>(letter);
+      wide_key += '\0';
+    }
+    Expect(dll_bytes.find(wide_key) != std::string::npos
+               && dll_bytes.find("\0renodx_attila64: cached particle count: epochs %llu, frames %llu, hits %llu, misses %llu, "
+                                 "mismatches %llu, nodes %td%s\0"sv)
+                      != std::string::npos
+               && dll_bytes.find("\0, saved %.4f ms/f\0"sv) != std::string::npos,
+           "dll: the file holds the CachedParticleCount key and the particle sum row's line as whole strings");
     // The game code row's word, for the batch tool's game-code arm (tests\game_code_test.cpp has the row itself).
     Expect(dll_bytes.find("\0game code\0"sv) != std::string::npos,
            "dll: the file holds the row's word \"game code\" as a whole string");
@@ -2711,6 +2727,90 @@ int wmain(int argc, wchar_t** argv) {
            "dll: ParallelNodeClears=0 keeps the node clears row in, with its line; the list warm row says nothing");
     Expect(value_key_case(L"node_clears_value_2", INI_PARALLEL_NODE_CLEARS, L"2", false, false),
            "dll: ParallelNodeClears=2 is on, as no key");
+    set_ini_key_off(nullptr);
+  }
+
+  // The particle sum row: its value key CachedParticleCount of [Attila64Plugin.Values] (off without it) and the check
+  // mode's variable, each said in the row's one line, with the row and its three hooks in either way; then its three
+  // sites, which go in whole or not at all.
+  {
+    constexpr std::array<SiteLabel, 3> PARTICLE_LABELS = {LABEL_PARTICLE_PASS, LABEL_PARTICLE_EPOCH, LABEL_PARTICLE_SUM};
+    const std::string off_line = "renodx_attila64: cached particle count: off, the game's own sum runs (CachedParticleCount "
+                                 "in [Attila64Plugin.Values])";
+    const std::string on_line =
+        "renodx_attila64: cached particle count: on (CachedParticleCount in [Attila64Plugin.Values])";
+    const auto key_case = [&](const wchar_t* folder, const wchar_t* key_text, const wchar_t* check_variable,
+                              const std::string& line) {
+      set_ini_key_off(nullptr);
+      if (key_text != nullptr) {
+        WritePrivateProfileStringW(INI_VALUES_SECTION, INI_CACHED_PARTICLE_COUNT, key_text, ini_path.c_str());
+      }
+      SetEnvironmentVariableW(L"RENODX_TW_COUNT_CHECK", check_variable);
+      write_game();
+      const auto [plugin, result] = init_copy(folder, MODULE_NAME, api);
+      SetEnvironmentVariableW(L"RENODX_TW_COUNT_CHECK", nullptr);
+      const bool hooks_in = std::ranges::all_of(PARTICLE_LABELS, [&](SiteLabel label) {
+        return *at(SITES[label].address) == 0xe9;
+      });
+      const std::shared_lock lock(log_mutex);
+      return result == 0 && plugin.block->rows_applied == ALL_ROWS && hooks_in && std::ranges::count(log_lines, line) == 1
+             && std::ranges::count_if(log_lines, [](const std::string& logged) {
+                  return logged.starts_with("renodx_attila64: cached particle count:");
+                }) == 1;
+    };
+    Expect(key_case(L"particle_sum_absent", nullptr, nullptr, off_line),
+           "dll: without CachedParticleCount the particle sum row is in, its hooks in, and its line says off");
+    Expect(key_case(L"particle_sum_0", L"0", L"1", off_line),
+           "dll: CachedParticleCount=0 is off, also with the check mode's variable set");
+    Expect(key_case(L"particle_sum_1", L"1", nullptr, on_line), "dll: CachedParticleCount=1 is on");
+    Expect(key_case(L"particle_sum_2", L"2", nullptr, on_line), "dll: CachedParticleCount=2 is on, as 1");
+    Expect(key_case(L"particle_sum_check", L"1", L"1", on_line + ", check mode (RENODX_TW_COUNT_CHECK)"),
+           "dll: CachedParticleCount=1 with RENODX_TW_COUNT_CHECK set is on in check mode");
+    // T9: one site of the three with a changed byte: that site says so, the other two stay the game's (skipped by the
+    // row), and the row is out without its line.
+    const auto site_line = [](SiteLabel label, const char* words) {
+      char line[128];
+      std::snprintf(line, sizeof(line), "renodx_attila64: site %s %#x: %s", LABEL_WORDS[label], SITES[label].address, words);
+      return std::string(line);
+    };
+    for (const SiteLabel changed : PARTICLE_LABELS) {
+      set_ini_key_off(nullptr);
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_CACHED_PARTICLE_COUNT, L"1", ini_path.c_str());
+      write_game();
+      *at(SITES[changed].address) ^= 1;
+      const std::wstring folder = L"particle_sum_site_" + std::to_wstring(changed);
+      const auto [plugin, result] = init_copy(folder.c_str(), MODULE_NAME, api);
+      const bool others_out = std::ranges::all_of(PARTICLE_LABELS, [&](SiteLabel label) {
+        return label == changed
+               || (site_untouched(SITES[label]) && Logged(site_line(label, "skipped (ROW)").c_str()));
+      });
+      Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_PARTICLE_SUM))
+                 && plugin.block->rows_refused == (RowBit(ROW_PARTICLE_SUM) | OFF_ROWS) && plugin.block->rows_tried == ALL_ROWS
+                 && Logged(site_line(changed, "skipped (DIFFERS)").c_str()) && others_out && Logged(", particle sum off")
+                 && !Logged("cached particle count:"),
+             "T9 dll: a changed byte at one of the particle sum row's three sites keeps all three out, the row off");
+    }
+    // The sum's hook refused by the loader after both epochs went in (a hook cannot come out): the sum's site stays
+    // the game's and the row is out; the two epochs left in only count. The sum's site is the row's last for this.
+    {
+      const auto hooks_before = static_cast<uint32_t>(std::ranges::count_if(SITES, [](const Site& site) {
+        return site.kind == SITE_HOOK && (ALL_ROWS & RowBit(static_cast<Row>(site.row))) != 0
+               && site.label < LABEL_PARTICLE_SUM;
+      }));
+      set_ini_key_off(nullptr);
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_CACHED_PARTICLE_COUNT, L"1", ini_path.c_str());
+      write_game();
+      failing_hook_calls = 1u << hooks_before;
+      const auto [plugin, result] = init_copy(L"particle_sum_no_hook", MODULE_NAME, api);
+      Expect(hooks_before < 32 && failing_hook_calls == 0 && result == 0
+                 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_PARTICLE_SUM))
+                 && site_untouched(SITES[LABEL_PARTICLE_SUM]) && *at(SITES[LABEL_PARTICLE_PASS].address) == 0xe9
+                 && *at(SITES[LABEL_PARTICLE_EPOCH].address) == 0xe9
+                 && Logged(site_line(LABEL_PARTICLE_SUM, "skipped (NO_MEMORY)").c_str()) && Logged(", particle sum off")
+                 && !Logged("cached particle count:"),
+             "dll: the sum's hook refused behind both epochs leaves the sum the game's and the row out");
+      failing_hook_calls = 0;
+    }
     set_ini_key_off(nullptr);
   }
 
