@@ -725,13 +725,15 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   // game's, says so and leaves the pool off without running its probe of the list sort (soldier_pool_test.cpp builds
   // the object and has the pool's cases).
   // The scenery pool the same: its rigid list's object is the first of its two that the start looks at. The
-  // vegetation pool the same.
+  // vegetation pool and the two detail pools the same.
   const bool pool_in = Logged("renodx_attila64: soldier pool: site 0x353dd70: applied");
   const bool scenery_in = Logged("renodx_attila64: scenery pool: site 0x33937a0: applied");
   const bool vegetation_in = Logged("renodx_attila64: vegetation pool: site 0x3542c30: applied");
+  const bool decal_dirt_in = Logged("renodx_attila64: decal-dirt pool: site 0x3547020: applied");
+  const bool billboard_in = Logged("renodx_attila64: billboard pool: site 0x3541130: applied");
   const size_t start_lines = 2 + (Logged("renodx_attila64: game started: sqrt sites ") ? 1 : 0)
                              + (Logged("renodx_attila64: sound guard: in, game code unchanged") ? 1 : 0) + (pool_in ? 2 : 0) + (scenery_in ? 2 : 0)
-                             + (vegetation_in ? 2 : 0);
+                             + (vegetation_in ? 2 : 0) + (decal_dirt_in ? 2 : 0) + (billboard_in ? 2 : 0);
   Expect(pool_in == Logged("renodx_attila64: soldier pool: game code differs (0x52700d0+0x8)")
              && pool_in == Logged("renodx_attila64: soldier pool: not used after game start")
              && !Logged("renodx_attila64: soldier pool: list sort")
@@ -740,8 +742,14 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
              && !Logged("renodx_attila64: scenery pool: probes")
              && vegetation_in == Logged("renodx_attila64: vegetation pool: game code differs (0x526ff08+0x8)")
              && vegetation_in == Logged("renodx_attila64: vegetation pool: not used after game start")
-             && !Logged("renodx_attila64: vegetation pool: list sort"),
-         "the soldier pool, the scenery pool and the vegetation pool: where init put a hook in, each start finds the pool object not built "
+             && !Logged("renodx_attila64: vegetation pool: list sort")
+             && decal_dirt_in == Logged("renodx_attila64: decal-dirt pool: game code differs (0x526fdd8+0x8)")
+             && decal_dirt_in == Logged("renodx_attila64: decal-dirt pool: not used after game start")
+             && !Logged("renodx_attila64: decal-dirt pool: probes")
+             && billboard_in == Logged("renodx_attila64: billboard pool: game code differs (0x526ffa0+0x8)")
+             && billboard_in == Logged("renodx_attila64: billboard pool: not used after game start")
+             && !Logged("renodx_attila64: billboard pool: probes"),
+         "the soldier pool, the scenery pool, the vegetation pool and the two detail pools: where init put a hook in, each start finds the pool object not built "
          "and leaves the pool off, without a probe of a list sort");
   Expect(sound_guard_in == Logged("renodx_attila64: sound guard: in, game code unchanged")
              && !Logged("changed after our init"),
@@ -749,7 +757,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   Expect(shared->render_core_status.load() == (uint32_t{CORE_WAITING} << CORE_STATE_SHIFT) && Logged(render_thread)
              && !Logged("render core:") && sites_and_fetch_lines_last && line_count() == lines_before + start_lines,
          "game start captures the render thread once: a second start logs only the sound guard's line, the soldier "
-         "pool's, the scenery pool's and the vegetation pool's two lines each, its sites line, the square root sites' line and the hand-over row's task fetch line (the "
+         "pool's, the scenery pool's, the vegetation pool's and the two detail pools' two lines each, its sites line, the square root sites' line and the hand-over row's task fetch line (the "
          "engine values too)");
   return plugin;
 }

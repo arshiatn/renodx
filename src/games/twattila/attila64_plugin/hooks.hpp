@@ -98,13 +98,15 @@ static NearCodeWatch near_code_watch;
 // the soldier add function 0x34185f0). The scenery pool's entry (rigid_pool.hpp RigidPoolEntry) the same, on the same
 // kernel (block_pool.hpp): gate 33937a0, the entry and its callers, the ten add functions of the rigid and the decal
 // list. The vegetation pool's entry (vegetation_pool.hpp VegetationEntry) the same: gate 3542c30, the entry and its
-// callers, the grass add function and the two vegetation add functions. So the hook bodies need no landing pads, and every function they call
-// is noexcept. The list warm and rigid write hooks call no game code before their tail call but on the test key
-// UnitCopyCheck's first tasks, where the game's execute runs under their frame and calls only its memcpy import (read:
-// 0x354ca10 and 0x354cfe0 call nothing else; gate 354cfe0); their copy and prefetch are inline code of ours (movups,
-// prefetcht0) and, for a record size the game's types do not have, the C library's memcpy. The particle sum row's two
-// epoch hooks leave no frame either; its sum hook keeps one around the game's sum on a miss and on a checked hit, and
-// no frame above its site catches (gate 32fba50).
+// callers, the grass add function and the two vegetation add functions. The detail pools' two entries
+// (detail_pool.hpp DecalDirtPoolEntry, BillboardPoolEntry) the same: gates 3547020 and 3541130, each entry and its
+// callers, the two decal-dirt add functions and the billboard add function. So the hook bodies need no landing
+// pads, and every function they call is noexcept. The list warm and rigid write hooks call no game code before their
+// tail call but on the test key UnitCopyCheck's first tasks, where the game's execute runs under their frame and calls
+// only its memcpy import (read: 0x354ca10 and 0x354cfe0 call nothing else; gate 354cfe0); their copy and prefetch are
+// inline code of ours (movups, prefetcht0) and, for a record size the game's types do not have, the C library's
+// memcpy. The particle sum row's two epoch hooks leave no frame either; its sum hook keeps one around the game's sum
+// on a miss and on a checked hit, and no frame above its site catches (gate 32fba50).
 using PackFn = bool(ATTILA64_GAME_CALL*)(void* self, void* context, bool flag, void* list, uint32_t first,
                                          uint32_t* cursor, uint32_t count, uint32_t* written) noexcept;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
