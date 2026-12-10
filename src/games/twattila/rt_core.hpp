@@ -2920,7 +2920,14 @@ void Capture(Context& command, const SceneShader& shader) {
       const size_t slot = objects.terrain_crumb_next % TERRAIN_CRUMBS;
       if (!objects.terrain_crumbs[slot]) {
         const D3D11_QUERY_DESC event_desc = {.Query = D3D11_QUERY_EVENT};
-        if (FAILED(device->CreateQuery(&event_desc, objects.terrain_crumbs[slot].GetAddressOf()))) return;
+        if (const HRESULT created = device->CreateQuery(&event_desc, objects.terrain_crumbs[slot].GetAddressOf()); FAILED(created)) {
+          static std::atomic_bool create_failure_logged = false;
+          if (!create_failure_logged.exchange(true, std::memory_order_relaxed)) {
+            renodx::utils::log::w(std::format("[Total War] Ray tracing: a terrain crumb's event query failed (0x{:08X}): the crumbs stop at {}.",
+                                              static_cast<uint32_t>(created), device_end::TerrainCrumbs()));
+          }
+          return;
+        }
       }
       const uint64_t crumb = (runtime.frame << 8) | (uint64_t{runtime.tessellated_draws} << 1) | after;
       objects.terrain_crumb_ids[slot] = crumb;
@@ -2935,15 +2942,19 @@ void Capture(Context& command, const SceneShader& shader) {
     // The GPU hung here now and then with the terrain's stream output in one batch with the compute before it (tree simulation, WH3's siege:
     // the game's device removed, nvlddmkm 153; the helper idle; none with this Flush, none without the capture). RENODX_TW_SO_FLUSH=0 (a
     // test switch, R-954): left out, to bring the hang back under RENODX_TW_SO_CRUMBS.
-    static const bool terrain_flush = [] {
-      std::array<char, 2> value = {};
-      const bool off = GetEnvironmentVariableA("RENODX_TW_SO_FLUSH", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '0';
-      if (off) {
-        renodx::utils::log::w("[Total War] Ray tracing: the Flush before the terrain's stream output off (RENODX_TW_SO_FLUSH=0, a hang test).");
+    if (shader.tessellated) {
+      static const bool terrain_flush = [] {
+        std::array<char, 2> value = {};
+        const bool off = GetEnvironmentVariableA("RENODX_TW_SO_FLUSH", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '0';
+        if (off) {
+          renodx::utils::log::w("[Total War] Ray tracing: the Flush before the terrain's stream output off (RENODX_TW_SO_FLUSH=0, a hang test).");
+        }
+        return !off;
+      }();
+      if (terrain_flush) {
+        native->Flush();
       }
-      return !off;
-    }();
-    if (shader.tessellated && terrain_flush) native->Flush();
+    }
     put_crumb(0);
     ID3D11Query* draw_query = count_query();
     if (draw_query != nullptr) {
@@ -3624,7 +3635,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         runtime.terrain_known_frame = runtime.frame;
       }
     }
-    // After the count's wait the GPU is past this frame's tessellated draws, or stopped where a hang holds it.
+    // After the count's wait the GPU is past this frame's tessellated draws, or stopped where a hang holds it; counted a
+    // frame later (no wait), it may just not be there yet.
     if (TerrainCrumbsOn()) {
       PollTerrainCrumbs(native);
     }

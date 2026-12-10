@@ -48,7 +48,9 @@ inline std::atomic_uint64_t terrain_crumb_put = 0;
 inline std::atomic_uint64_t terrain_crumb_passed = 0;
 
 inline std::string TerrainCrumbs() {
-  const auto crumb = [](uint64_t id) {
+  // 0: none yet (as LogRemoved reads it).
+  const auto crumb = [](uint64_t id) -> std::string {
+    if (id == 0) return "none";
     return std::format("frame {} draw {} {}", id >> 8, (id >> 1) & 0x7F, ((id & 1) != 0) ? "after" : "before");
   };
   return std::format("terrain crumbs: put {}, passed {}", crumb(terrain_crumb_put.load(std::memory_order_relaxed)),
