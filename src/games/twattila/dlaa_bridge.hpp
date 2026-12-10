@@ -198,6 +198,8 @@ struct Watchdog {
   std::atomic<uint64_t> waited = 0;
   // The helper stopped, did not answer or its GPU work stayed stuck: off until the next start (the addon's unload).
   std::atomic<bool> failed = false;
+  // The watcher after the helper's end: nothing the game's GPU waited for from it, or its rescue freed all of it.
+  std::atomic<bool> freed = false;
 };
 
 struct Bridge {
@@ -241,6 +243,10 @@ struct Bridge {
   uint8_t* cluster_data = nullptr;
   bool started = false;
   bool failed = false;
+  // Fresh helpers started after GPU resets this game session (HELPER_EXIT_RESTART; Shutdown keeps both) and the next
+  // helper's first Shared::rt_device: one past the last helper's, so the addon captures its scene again (rt_core.hpp).
+  uint32_t restarts = 0;
+  uint32_t rt_device_next = 0;
   std::string status = "DLAA: not started";
   // The helper's DLAA, frame generation and ray tracing lines as last logged (each change goes to the log).
   std::array<std::string, 3> logged;
@@ -520,6 +526,7 @@ inline bool Start(ID3D11Device* device) {
   if (bridge.shared == nullptr) return fail_start("DLAA: shared memory unavailable.");
   *bridge.shared = Shared{};
   bridge.shared->metres_per_unit = bridge.metres_per_unit;
+  bridge.shared->rt_device = bridge.rt_device_next;
   // The cluster sets' (compact draws without it: none).
   bridge.cluster_mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, RT_CLUSTER_DATA_BYTES, (name + L"_clusters").c_str());
   if (bridge.cluster_mapping != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -538,7 +545,9 @@ inline bool Start(ID3D11Device* device) {
   }
 
   const std::wstring path = internal::HelperPath();
-  std::wstring command = L"\"" + path + L"\" " + std::to_wstring(GetCurrentProcessId());
+  // "restarts <n>": the fresh helpers so far, which decide whether this one ends for another after a GPU reset.
+  std::wstring command = L"\"" + path + L"\" " + std::to_wstring(GetCurrentProcessId()) + L" restarts "
+                        + std::to_wstring(bridge.restarts);
   STARTUPINFOW startup = {.cb = sizeof(STARTUPINFOW)};
   if (!CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
                       nullptr, &startup, &information)) {
@@ -654,7 +663,10 @@ inline bool Start(ID3D11Device* device) {
           for (const RetiredFence& retired : bridge.watchdog.retired) add(retired.recovery, retired.value);
           add(bridge.watchdog.recovery, bridge.watchdog.waited.load());
         }
-        if (copy_count == 0) return;
+        if (copy_count == 0) {
+          bridge.watchdog.freed.store(true);
+          return;
+        }
         PROCESS_INFORMATION rescue = {};
         const auto start_rescue = [&](LPPROC_THREAD_ATTRIBUTE_LIST attributes) {
           STARTUPINFOEXW startup = {.StartupInfo = {.cb = static_cast<DWORD>((attributes != nullptr) ? sizeof(STARTUPINFOEXW) : sizeof(STARTUPINFOW))},
@@ -731,6 +743,7 @@ inline bool Start(ID3D11Device* device) {
         }
         for (size_t index = 0; index < copy_count; ++index) CloseHandle(copies[index]);
         if (not_freed.empty()) {
+          bridge.watchdog.freed.store(true);
           renodx::utils::log::w("[Total War] DLAA: the helper stopped; what the game's GPU waited for from it was freed.");
         } else {
           renodx::utils::log::w("[Total War] DLAA: the helper stopped; what the game's GPU waited for from it was not freed (", not_freed, ").");
@@ -988,6 +1001,109 @@ inline bool PollOpening(bool set_follows = false) {
   return true;
 }
 
+// The bridge's device is going away (OnDestroyDevice checks that it is): the shared objects with it (the helper reopens the
+// next ones). `tell_helper`: another anti-aliasing took over: an empty set for the helper (its handles and DLSS's feature go
+// at once, the rest with its idle release); the device and the leaves' atlas stay for a quick return, its meshes still point
+// there (rt_scene frees it).
+// While the helper is still opening, its request is orphaned instead (Bridge::opening): no wait for it, and the empty set
+// (which would write `shared` under the busy helper) goes after its late answer.
+inline void Release(bool tell_helper = false) {
+  if (tell_helper) {
+    PollOpening();
+  }
+  if (tell_helper && bridge.pending) {
+    internal::Answer(20000, false);
+  }
+  internal::RetireFence(!tell_helper);
+  bridge.color = {};
+  bridge.depth = {};
+  bridge.motion = {};
+  bridge.output = {};
+  bridge.diffuse_albedo = {};
+  bridge.specular_albedo = {};
+  bridge.normals = {};
+  bridge.roughness = {};
+  bridge.rt_vertices = {};
+  bridge.rt_positions = {};
+  bridge.rt_sun = {};
+  bridge.rt_visibility = {};
+  bridge.rt_ambient = {};
+  bridge.rt_light = {};
+  bridge.rt_bounce = {};
+  bridge.rt_light_mask = {};
+  bridge.rt_light_tile_row = 0;
+  bridge.rt_fog = {};
+  bridge.rt_fog_lights = {};
+  bridge.rt_tint = {};
+  bridge.rt_reflection = {};
+  bridge.rt_specular = {};
+  bridge.rr_hit_distance = {};
+  bridge.rr_extra_textures = {};
+  bridge.fg_frame.Reset();
+  bridge.fg_hudless.Reset();
+  bridge.fg_frame_rtv.Reset();
+  bridge.fg_hudless_rtv.Reset();
+  bridge.fg_format = DXGI_FORMAT_UNKNOWN;
+  bridge.fence.Reset();
+  bridge.width = 0;
+  bridge.reconstructing = false;
+  bridge.reconstruction_answered = false;
+  bridge.rr_refused = false;
+  bridge.color_square_root = false;
+  bridge.deferred = 0;
+  bridge.steady = {};
+  bridge.guides = false;
+  bridge.ray_tracing = false;
+  bridge.reflections = false;
+  bridge.hit_distance_written = false;
+  bridge.hit_distance_fill = false;
+  bridge.hit_distance_filled = false;
+  if (bridge.opening.active) {
+    bridge.opening.orphaned = true;
+    bridge.opening.owe_empty = bridge.opening.owe_empty || tell_helper;
+  } else if (tell_helper) {
+    // Also after a failure on this side: a helper still running would keep the last set's textures for the session.
+    internal::PublishEmptySet();
+  }
+  if (!tell_helper) {
+    bridge.shot = {};
+    bridge.rt_atlas = {};
+    bridge.device.Reset();
+  }
+}
+
+// The addon's unload (AddonUninit, after its users of the bridge are unregistered; never DllMain: it waits for the
+// watcher thread). ReShade calls it from the release of the game's last device: nothing here makes a device (ReShade
+// would load the addons again under this call) or waits for the GPU, whose waits on the helper went with the device.
+// Also before a fresh helper's start (Prepare, its watcher done: its rescue freed those waits).
+inline void Shutdown() {
+  internal::StopSession();
+  Release();
+  bridge.pending = false;
+  bridge.value = 0;
+  bridge.answered = false;
+  bridge.opening = {};
+  bridge.reset_after_opening = {};
+  bridge.last_open_ms = 0;
+  bridge.answer_ticks = 0;
+  bridge.present_answer_ticks = 0;
+  bridge.logged = {};
+  bridge.logged_time = 0;
+  bridge.nrd_ask_bounce = false;
+  bridge.nrd_ask_reflections = false;
+  bridge.nrd_ambient = false;
+  bridge.nrd_bounce = false;
+  bridge.nrd_reflections = false;
+  bridge.status = "DLAA: not started";
+  bridge.started = false;
+  bridge.failed = false;
+  bridge.watchdog.failed.store(false);
+  bridge.watchdog.freed.store(false);
+  bridge.texture_failures = 0;
+  bridge.texture_retry_ms = 0;
+  bridge.texture_failed_size = {};
+}
+
 // The shared objects for `width` x `height` on `device` (with Ray Reconstruction's guides when `guides`, ray tracing's
 // textures when `ray_tracing`, frame generation's in `fg_format` unless unknown, the reflections' with ray tracing when
 // `reflections`, `upscaler` the helper's UPSCALER_*, `fg_backend` its FG_BACKEND_*, `rr_extra` the RR_EXTRA_* inputs asked for:
@@ -998,6 +1114,21 @@ inline bool PollOpening(bool set_follows = false) {
 inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool guides = false, bool ray_tracing = false,
                     DXGI_FORMAT fg_format = DXGI_FORMAT_UNKNOWN, bool reflections = false, uint32_t upscaler = UPSCALER_DLSS,
                     uint32_t fg_backend = FG_BACKEND_DLSS, uint32_t rr_extra = 0u, bool hit_distance_fill = false) {
+  // A helper that ended for a fresh one (HELPER_EXIT_RESTART: a GPU reset removed Streamline's devices) is started again
+  // as on the first start, once its watcher is done (no wait here; frames go on without the helper until then) and freed
+  // what the game's GPU waited for from it (else Shutdown would drop the recovery handles a stuck wait still needs). Any
+  // other end keeps it off (HelperLost).
+  if (DWORD exit_code = STILL_ACTIVE; bridge.watchdog.failed.load() && bridge.watchdog.freed.load()
+                                      && bridge.watcher != nullptr && WaitForSingleObject(bridge.watcher, 0) == WAIT_OBJECT_0
+                                      && GetExitCodeProcess(bridge.process, &exit_code)
+                                      && exit_code == HELPER_EXIT_RESTART) {
+    ++bridge.restarts;
+    bridge.rt_device_next = bridge.shared->rt_device + 1;
+    renodx::utils::log::i(std::format(
+        "[Total War] DLAA: a GPU reset removed Streamline's devices: the helper starts again ({} of {}).", bridge.restarts,
+        HELPER_RESTARTS));
+    Shutdown();
+  }
   if (internal::HelperLost()) return false;
   reflections = reflections && ray_tracing;
   hit_distance_fill = hit_distance_fill && guides;
@@ -1824,77 +1955,6 @@ inline void Screenshot(ID3D11DeviceContext* context, ID3D11Texture2D* back_buffe
   context->End(shot.made.Get());
 }
 
-// The bridge's device is going away (OnDestroyDevice checks that it is): the shared objects with it (the helper reopens the
-// next ones). `tell_helper`: another anti-aliasing took over: an empty set for the helper (its handles and DLSS's feature go
-// at once, the rest with its idle release); the device and the leaves' atlas stay for a quick return, its meshes still point
-// there (rt_scene frees it).
-// While the helper is still opening, its request is orphaned instead (Bridge::opening): no wait for it, and the empty set
-// (which would write `shared` under the busy helper) goes after its late answer.
-inline void Release(bool tell_helper = false) {
-  if (tell_helper) {
-    PollOpening();
-  }
-  if (tell_helper && bridge.pending) {
-    internal::Answer(20000, false);
-  }
-  internal::RetireFence(!tell_helper);
-  bridge.color = {};
-  bridge.depth = {};
-  bridge.motion = {};
-  bridge.output = {};
-  bridge.diffuse_albedo = {};
-  bridge.specular_albedo = {};
-  bridge.normals = {};
-  bridge.roughness = {};
-  bridge.rt_vertices = {};
-  bridge.rt_positions = {};
-  bridge.rt_sun = {};
-  bridge.rt_visibility = {};
-  bridge.rt_ambient = {};
-  bridge.rt_light = {};
-  bridge.rt_bounce = {};
-  bridge.rt_light_mask = {};
-  bridge.rt_light_tile_row = 0;
-  bridge.rt_fog = {};
-  bridge.rt_fog_lights = {};
-  bridge.rt_tint = {};
-  bridge.rt_reflection = {};
-  bridge.rt_specular = {};
-  bridge.rr_hit_distance = {};
-  bridge.rr_extra_textures = {};
-  bridge.fg_frame.Reset();
-  bridge.fg_hudless.Reset();
-  bridge.fg_frame_rtv.Reset();
-  bridge.fg_hudless_rtv.Reset();
-  bridge.fg_format = DXGI_FORMAT_UNKNOWN;
-  bridge.fence.Reset();
-  bridge.width = 0;
-  bridge.reconstructing = false;
-  bridge.reconstruction_answered = false;
-  bridge.rr_refused = false;
-  bridge.color_square_root = false;
-  bridge.deferred = 0;
-  bridge.steady = {};
-  bridge.guides = false;
-  bridge.ray_tracing = false;
-  bridge.reflections = false;
-  bridge.hit_distance_written = false;
-  bridge.hit_distance_fill = false;
-  bridge.hit_distance_filled = false;
-  if (bridge.opening.active) {
-    bridge.opening.orphaned = true;
-    bridge.opening.owe_empty = bridge.opening.owe_empty || tell_helper;
-  } else if (tell_helper) {
-    // Also after a failure on this side: a helper still running would keep the last set's textures for the session.
-    internal::PublishEmptySet();
-  }
-  if (!tell_helper) {
-    bridge.shot = {};
-    bridge.rt_atlas = {};
-    bridge.device.Reset();
-  }
-}
-
 // A D3D11 device of the game's process is going away (ReShade's proxy or not): the bridge's objects with it when it is
 // theirs. Another's end (a probe's, an overlay's) leaves the set alone: its recovery handles and the waits the game's GPU
 // has queued on its fence, which Release would drop.
@@ -1908,36 +1968,6 @@ inline void OnDestroyDevice(ID3D11Device* device) {
   };
   if (identity(device) != identity(bridge.device.Get())) return;
   Release();
-}
-
-// The addon's unload (AddonUninit, after its users of the bridge are unregistered; never DllMain: it waits for the
-// watcher thread). ReShade calls it from the release of the game's last device: nothing here makes a device (ReShade
-// would load the addons again under this call) or waits for the GPU, whose waits on the helper went with the device.
-inline void Shutdown() {
-  internal::StopSession();
-  Release();
-  bridge.pending = false;
-  bridge.value = 0;
-  bridge.answered = false;
-  bridge.opening = {};
-  bridge.reset_after_opening = {};
-  bridge.last_open_ms = 0;
-  bridge.answer_ticks = 0;
-  bridge.present_answer_ticks = 0;
-  bridge.logged = {};
-  bridge.logged_time = 0;
-  bridge.nrd_ask_bounce = false;
-  bridge.nrd_ask_reflections = false;
-  bridge.nrd_ambient = false;
-  bridge.nrd_bounce = false;
-  bridge.nrd_reflections = false;
-  bridge.status = "DLAA: not started";
-  bridge.started = false;
-  bridge.failed = false;
-  bridge.watchdog.failed.store(false);
-  bridge.texture_failures = 0;
-  bridge.texture_retry_ms = 0;
-  bridge.texture_failed_size = {};
 }
 
 }  // namespace twattila::dlaa_bridge

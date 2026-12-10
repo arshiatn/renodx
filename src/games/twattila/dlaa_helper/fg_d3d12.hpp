@@ -40,6 +40,7 @@
 #include "../dlaa_bridge.h"
 #include "./gpu_completion.hpp"
 #include "./preset_writer.hpp"
+#include "./rr_d3d12.hpp"
 #include "fg_ui.h"  // dxc -Fh (build.ps1)
 
 // The DLAA helper's frame generation (bridge v5): NVIDIA's DLSS Frame Generation through Streamline (sl.interposer.dll,
@@ -68,6 +69,10 @@ struct FgWindow {
   std::thread thread;
   int width = 0;
   int height = 0;
+  // PC Latency Stats' ping (sl::PCLState::statsWindowMessage; 0: none), posted to this window's thread
+  // (sl::PCLOptions::idThread): set before Make; `pinged` is taken at the next simulation start.
+  UINT ping_message = 0;
+  std::atomic_bool pinged = false;
 
   // No window, or not over `game_window`: the swap chain goes first (Close), then Make.
   [[nodiscard]] bool Stale(HWND game_window) const { return window == nullptr || !IsWindow(window) || parent != game_window; }
@@ -84,7 +89,7 @@ struct FgWindow {
     std::atomic_bool ready = false;
     // Its own thread keeps its messages flowing: the game's window thread sends to its child (and their input
     // queues are attached), so the helper's waits must never hold them up.
-    thread = std::thread([game_window, &made, &ready] {
+    thread = std::thread([this, game_window, ping = ping_message, &made, &ready] {
       const WNDCLASSW window_class = {.lpfnWndProc = WindowProcedure, .hInstance = GetModuleHandleW(nullptr), .lpszClassName = L"RenoDX_TW_FG"};
       RegisterClassW(&window_class);
       RECT client = {};
@@ -97,6 +102,10 @@ struct FgWindow {
       if (created == nullptr) return;
       MSG message;
       while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+        if (ping != 0 && message.message == ping) {
+          pinged.store(true);
+          continue;
+        }
         DispatchMessageW(&message);
       }
     });
@@ -181,9 +190,16 @@ class FrameGeneration12 {
   bool Initialize(IDXGIAdapter1* adapter, const std::wstring& folder) {
     if (failed_) return false;
     if (device_) return true;
-    // Streamline once; a device that could not be made is tried again at the next set (Windows refuses a process new
-    // devices for a while after GPU resets).
+    // Streamline once; a device that could not be made is tried again each second and at the next set (no new device is
+    // made in this process while anything holds a removed one: MakeOwnDevice).
     if (!initialized_) {
+      // Streamline stopped after a GPU reset (Shutdown) and nvngx_dlssg stayed loaded: it keeps the first sl.common's
+      // log callback (Streamline 2.14.16 commonEntry.cpp:1476) and calls it from slSetD3DDevice's NGX start, a call into
+      // freed memory once a new sl.common loads elsewhere. Then no second slInit here (one process's restart is outside
+      // Streamline's contract, ProgrammingGuide 2.15): a fresh helper takes it (main.cpp end_for_fresh_helper).
+      if (dlssg_outlived_streamline_ && GetModuleHandleW(L"nvngx_dlssg.dll") != nullptr) {
+        return Fail("after a GPU reset, DLSS Frame Generation returns when the game restarts");
+      }
       const std::wstring interposer = folder + L"\\sl.interposer.dll";
       if (GetFileAttributesW(interposer.c_str()) == INVALID_FILE_ATTRIBUTES) return Fail("sl.interposer.dll is not next to the helper");
       if (!sl::security::verifyEmbeddedSignature(interposer.c_str())) return Fail("sl.interposer.dll is not signed by NVIDIA");
@@ -225,8 +241,19 @@ class FrameGeneration12 {
       }
     }
     const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
-    if (const HRESULT made = D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf())); FAILED(made)) {
+    // A device of its own, not D3D12CreateDevice's process singleton: ray tracing without the Agility SDK takes that one
+    // (rt_d3d12.hpp), so its GPU fault removed frame generation's device too, and a removed singleton it still held could
+    // come back here. One handed back removed (MakeOwnDevice's D3D12CreateDevice fallback: no ID3D12DeviceFactory, or
+    // the factory refused while a removed device is held) never reaches Streamline, which does not let go of it: tried
+    // again later.
+    if (const HRESULT made = MakeOwnDevice(adapter, &device_); FAILED(made)) {
       status_ = std::format("Frame generation: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
+      return false;
+    }
+    if (const HRESULT removed = device_->GetDeviceRemovedReason(); FAILED(removed)) {
+      device_.Reset();
+      status_ = std::format("Frame generation: the D3D12 device made on the game's GPU was already removed (0x{:08X})",
+                            static_cast<uint32_t>(removed));
       return false;
     }
     if (const sl::Result set = set_device_(device_.Get()); set != sl::Result::eOk) {
@@ -234,8 +261,14 @@ class FrameGeneration12 {
     }
     if (!Resolve(sl::kFeatureDLSS_G, &set_options_, "slDLSSGSetOptions") || !Resolve(sl::kFeatureDLSS_G, &get_state_, "slDLSSGGetState")
         || !Resolve(sl::kFeatureReflex, &set_reflex_, "slReflexSetOptions") || !Resolve(sl::kFeatureReflex, &sleep_, "slReflexSleep")
-        || !Resolve(sl::kFeaturePCL, &set_marker_, "slPCLSetMarker")) {
+        || !Resolve(sl::kFeaturePCL, &set_marker_, "slPCLSetMarker") || !Resolve(sl::kFeaturePCL, &get_pcl_state_, "slPCLGetState")
+        || !Resolve(sl::kFeaturePCL, &set_pcl_options_, "slPCLSetOptions")) {
       return Fail("Streamline lacks frame generation, Reflex or PC Latency");
+    }
+    // PC Latency Stats' ping message, for the window's thread ([OFFICIAL: Streamline 2.14.16 ProgrammingGuidePCL.md :15-17,
+    // ProgrammingGuideReflex.md :22: the ping marker is PCL Stats' key marker]).
+    if (sl::PCLState pcl; get_pcl_state_(pcl) == sl::Result::eOk) {
+      window_.ping_message = pcl.statsWindowMessage;
     }
     sl::ReflexOptions reflex = {};
     reflex.mode = sl::ReflexMode::eLowLatency;
@@ -399,12 +432,20 @@ class FrameGeneration12 {
       sl::ReflexOptions reflex = {};
       reflex.mode = (reflex_boost_ != 0 ? sl::ReflexMode::eLowLatencyWithBoost : sl::ReflexMode::eLowLatency);
       reflex.frameLimitUs = (frame_limit_ != 0 ? 1000000u / std::min(frame_limit_, 1000u) : 0u);
+      // sl.reflex passes its idThread on to PC Latency's ping (PrepareWindow).
+      reflex.idThread = GetThreadId(window_.thread.native_handle());
       set_reflex_(reflex);
     }
     const uint32_t frame = shared->fg_frame_index;
     sl::FrameToken* token = nullptr;
     uint32_t frame_index = frame;
     frame_token_(token, &frame_index);
+    // The game's frame (its simulation and its own submission, no hook in its loop to split them) ran since its
+    // simulation start at the last answer; the helper's submission of it starts now. [OFFICIAL: nvapi.h
+    // NV_LATENCY_MARKER_TYPE: RENDERSUBMIT_START before the frame's D3D calls; ProgrammingGuideReflex.md: every span non-zero
+    // (back to back at the answer they gave simulation 0 ms, osa_ RF7).]
+    Marker(sl::PCLMarker::eSimulationEnd, token);
+    Marker(sl::PCLMarker::eRenderSubmitStart, token);
 
     // The copy into the swap chain's back buffer and Streamline's copies of the inputs, after the addon's value.
     Slot& slot = slots_[next_slot_];
@@ -548,14 +589,19 @@ class FrameGeneration12 {
       // Not a GPU reset (main.cpp replaces the device): the game's own image, not a frozen window over it.
       Fail(std::format("Present keeps failing (0x{:08X})", static_cast<uint32_t>(presented)));
     }
-    // The next frame's Reflex sleep, simulation and submission start (the game waits for this answer).
+    // The next frame's Reflex sleep and simulation start (the game waits for this answer), and a PC Latency ping since the
+    // last one: that frame's simulation picks up the input ([OFFICIAL: ProgrammingGuidePCL.md: "set a flag for the next
+    // simulation to send the ping marker"]).
     uint32_t next_index = frame + 1;
     sl::FrameToken* next = nullptr;
     if (frame_token_(next, &next_index) == sl::Result::eOk && next != nullptr) {
       sleep_(*next);
+      // Taken before the simulation starts: a ping landing after it counts for the frame after.
+      const bool pinged = window_.pinged.exchange(false);
       Marker(sl::PCLMarker::eSimulationStart, next);
-      Marker(sl::PCLMarker::eSimulationEnd, next);
-      Marker(sl::PCLMarker::eRenderSubmitStart, next);
+      if (pinged) {
+        Marker(sl::PCLMarker::ePCLatencyPing, next);
+      }
     }
     return SUCCEEDED(presented);
   }
@@ -570,6 +616,10 @@ class FrameGeneration12 {
     presents_after_resize_ = 2;
     if (free_resources_ != nullptr) free_resources_(sl::kFeatureDLSS_G, VIEWPORT);
     chain_.Reset();
+    // The ping's thread ends with the window: not posted to its id meanwhile (Windows reuses ids).
+    if (set_pcl_options_ != nullptr) {
+      set_pcl_options_(sl::PCLOptions{});
+    }
     window_.Close();
   }
 
@@ -579,7 +629,11 @@ class FrameGeneration12 {
     FreeResources();
     streamline_queue_.Reset();
     streamline_device_.Reset();
-    if (initialized_) shutdown_();
+    if (initialized_) {
+      shutdown_();
+      // sl.common goes with slShutdown (Streamline 2.14.16 pluginManager.cpp:1211), nvngx_dlssg can stay: Initialize.
+      dlssg_outlived_streamline_ = dlssg_outlived_streamline_ || GetModuleHandleW(L"nvngx_dlssg.dll") != nullptr;
+    }
     initialized_ = false;
   }
 
@@ -755,6 +809,13 @@ class FrameGeneration12 {
       chain_.Reset();
       window_.Close();
       if (!window_.Make(game_window)) return Fail("its window over the game's could not be made");
+      // [OFFICIAL: Streamline sl.pcl pclstats.h PCLStatsPingThreadProc: without an id thread the ping goes only to a
+      // foreground window of this process; the game's window is another process's, so no ping came. The thread is
+      // overwritable: each new window's; every slReflexSetOptions passes its idThread on too (sl.reflex reflexEntry.cpp
+      // slSetData), so Present's Reflex options carry it.]
+      sl::PCLOptions pcl = {};
+      pcl.idThread = GetThreadId(window_.thread.native_handle());
+      Report(set_pcl_options_(pcl), "PC Latency's ping");
     }
     window_.Fit();
     // SDR and HDR can use the same R10 format. Apply both directions even when
@@ -933,6 +994,9 @@ class FrameGeneration12 {
   }
 
   HMODULE module_ = nullptr;
+  // nvngx_dlssg stayed loaded past a Streamline's stop (Shutdown). Process-wide: the helper makes a new object for each
+  // Streamline start.
+  inline static bool dlssg_outlived_streamline_ = false;
   PFun_slInit* init_ = nullptr;
   PFun_slShutdown* shutdown_ = nullptr;
   PFun_slIsFeatureSupported* is_supported_ = nullptr;
@@ -949,6 +1013,8 @@ class FrameGeneration12 {
   PFun_slReflexSetOptions* set_reflex_ = nullptr;
   PFun_slReflexSleep* sleep_ = nullptr;
   PFun_slPCLSetMarker* set_marker_ = nullptr;
+  PFun_slPCLGetState* get_pcl_state_ = nullptr;
+  PFun_slPCLSetOptions* set_pcl_options_ = nullptr;
   bool initialized_ = false;
   bool failed_ = false;
   uint32_t failed_presents_ = 0;  // in a row

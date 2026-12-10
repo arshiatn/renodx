@@ -273,10 +273,29 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const bool serve = play_arguments.size() >= 5 && play_arguments[2] == L"serve";
   const HANDLE kept_log = (play || serve) ? CreateFileW(log_path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) : INVALID_HANDLE_VALUE;
 #endif
+  // "<game pid> restarts <n>" (dlaa_bridge.hpp Start): the fresh helpers this game session started so far. Below
+  // HELPER_RESTARTS a GPU reset that takes Streamline's devices ends this helper for a fresh one (HELPER_EXIT_RESTART);
+  // without it (an older addon) or past them, Streamline starts again in this process.
+  const bool restarts_given = argument_count >= 4 && std::wcscmp(arguments[2], L"restarts") == 0;
+  const uint32_t restarts = restarts_given ? std::wcstoul(arguments[3], nullptr, 10) : 0u;
+  const bool restartable = restarts_given && restarts < twattila::dlaa_bridge::HELPER_RESTARTS;
   LocalFree(arguments);
+  // RENODX_TW_TEST_FG_DEVICE_REMOVALS=<k> (tests; 1 without it): RENODX_TW_TEST_FG_DEVICE_REMOVAL and
+  // RENODX_TW_TEST_DEVICE_REMOVAL (Ray Reconstruction's) act in the first k helpers of a game session only, so one
+  // removal makes one fresh helper.
+  if (const long removals = twattila::dlaa_helper::TestRemovalAt(L"RENODX_TW_TEST_FG_DEVICE_REMOVALS");
+      restarts >= static_cast<uint32_t>(std::max(removals, 1L))) {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_FG_DEVICE_REMOVAL", nullptr);
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_DEVICE_REMOVAL", nullptr);
+  }
   // The last helper's log kept (a second helper in the same run, a game started again after a crash): its last lines and
-  // DRED report.
-  MoveFileExW(log_path.c_str(), (folder + L"\\renodx-tw-dlaa64.old.log").c_str(), MOVEFILE_REPLACE_EXISTING);
+  // DRED report. A fresh helper after a GPU reset appends it instead: a reset storm keeps its first helpers' logs.
+  if (const std::wstring old_log_path = folder + L"\\renodx-tw-dlaa64.old.log"; restarts == 0) {
+    MoveFileExW(log_path.c_str(), old_log_path.c_str(), MOVEFILE_REPLACE_EXISTING);
+  } else {
+    std::ofstream(std::filesystem::path(old_log_path), std::ios::binary | std::ios::app)
+        << std::ifstream(std::filesystem::path(log_path), std::ios::binary).rdbuf();
+  }
   _wfopen_s(&log_file, log_path.c_str(), L"w");
   // stderr into the log (a /SUBSYSTEM:WINDOWS exe has none): a failed assert's expression, file and line (below). The
   // play and resident modes hold this log shut (kept_log, above), so their stderr stays unset; they reopen log_file into
@@ -284,7 +303,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   if (log_file != nullptr) {
     _dup2(_fileno(log_file), 2);
   }
-  LogWithTime(std::format("[TW DLAA helper] Started (game {}).", game_id).c_str());
+  LogWithTime(std::format("[TW DLAA helper] Started (game {}; fresh helpers before it {}).", game_id, restarts).c_str());
   wcsncpy_s(dump_path.data(), dump_path.size(), (folder + L"\\renodx-tw-dlaa64.dmp").c_str(), _TRUNCATE);
   SetUnhandledExceptionFilter(OnUnhandledFault);
   // The terminate handler is per thread (this one's); another thread's uncaught exception reaches abort, whose handler is
@@ -741,6 +760,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   auto upscale_used = rt_used;
   bool generation_resources = false;
   bool streamline_used = false;
+  // A GPU reset took frame generation's Streamline device and the addon starts a fresh helper (`restartable`): this one
+  // answers this request without frame generation and ends at the next (end_for_fresh_helper), nothing of Streamline
+  // started again here (its in-process restart can call into a freed sl.common: fg_d3d12.hpp).
+  bool helper_restarting = false;
   bool scene_idle = false;
   bool reconstruction_idle = false;
   bool scene_live = false;           // its device made (open or closed: a set without ray tracing closes it, its memory stays)
@@ -1308,12 +1331,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     using namespace twattila::dlaa_bridge;
     const auto started = std::chrono::steady_clock::now();
     const bool streamline_lost = generation->Lost();
-    if (streamline_lost) {
+    if (streamline_lost && restartable) {
+      helper_restarting = true;
+    } else if (streamline_lost) {
       ReShadeLogMessage(nullptr, 0, "[TW DLAA helper] A GPU reset removed frame generation's device: Streamline started again.");
       reconstruction->Close();
       reconstruction.release();
       reconstruction = std::make_unique<twattila::dlaa_helper::RayReconstruction12>();
       stop_streamline();
+    }
+    // This helper ends before the next request for a fresh one (the request loop): this request passes without frame
+    // generation, the game's own image shown.
+    if (helper_restarting) {
+      generation_open = false;
+      strncpy_s(shared->fg_status, "Frame generation: a GPU reset removed its device; the helper starts again", _TRUNCATE);
+      shared->fg_failed = 1;
+      return;
     }
     // The player's choice alone (DLSS only on NVIDIA's GPUs, else as Auto), or Auto's order.
     const bool nvidia = adapter_description.VendorId == 0x10DE;
@@ -1522,6 +1555,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                       .c_str());
     }
   };
+  // A GPU reset removed `whose` device with Streamline in use: this helper ends, its request unanswered. The addon
+  // sees the exit at once, its watcher's rescue frees what the game's GPU waits for, then the addon starts the fresh
+  // helper. No unwinding of the removed devices' objects (as unproven_gpu_completion).
+  const auto end_for_fresh_helper = [&](const char* whose) {
+    log_removed_devices();
+    LogWithTime(std::format("[TW DLAA helper] A GPU reset removed {} device: this helper ends for a fresh one ({} of {}).",
+                            whose, restarts + 1, twattila::dlaa_bridge::HELPER_RESTARTS)
+                    .c_str());
+    TerminateProcess(GetCurrentProcess(), twattila::dlaa_bridge::HELPER_EXIT_RESTART);
+  };
   // v30: this set's fence as read now, for the addon's watcher (a request's work that the GPU never finishes shows there
   // as a value that stays behind; the game's thread may be blocked by then, so also read each second without a request).
   const auto publish_fence = [&] {
@@ -1726,6 +1769,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   uint32_t exit_code = twattila::dlaa_bridge::HELPER_EXIT_DONE;
   DWORD woken = WAIT_OBJECT_0;
   while ((woken = next_request()) == WAIT_OBJECT_0) {
+    if (helper_restarting) {
+      end_for_fresh_helper("frame generation's");
+    }
     log_removed_devices();
     last_request = std::chrono::steady_clock::now();
     // A GPU reset removed the D3D11 device every request waits and signals on: a new one, this set's fence opened again on
@@ -1771,6 +1817,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // A GPU reset removed one's device: it goes at once, whatever the set (no new device can be made while it is held:
     // MakeOwnDevice), a new one on this set (a new set usually follows: the shared fence reads all ones, dlaa_bridge::Prepare).
     if (reconstruction->Lost()) {
+      // Streamline stops with it: where nvngx_dlssg is loaded its restart here could call into a freed sl.common
+      // (fg_d3d12.hpp), a fresh helper instead, at once (no request answered with Ray Reconstruction marked open on a
+      // new, unopened object).
+      if (restartable && streamline_used && GetModuleHandleW(L"nvngx_dlssg.dll") != nullptr) {
+        end_for_fresh_helper("Ray Reconstruction's");
+      }
       ReShadeLogMessage(nullptr, 0, "[TW DLAA helper] A GPU reset removed Ray Reconstruction's device: a new one.");
       const bool same_set = shared->generation == opened_generation;
       const bool restart_streamline = streamline_used && generation_open && generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS && same_set;
@@ -1778,8 +1830,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (streamline_used) {
         stop_streamline();
       }
-      if (restart_streamline) open_generation();
-      if (reconstruction_open && same_set) open_reconstruction();
+      if (restart_streamline) {
+        open_generation();
+      }
+      if (reconstruction_open && same_set) {
+        open_reconstruction();
+      }
     }
     if (upscaler->Lost()) {
       ReShadeLogMessage(nullptr, 0, "[TW DLAA helper] A GPU reset removed FSR's / XeSS's device: a new one.");
