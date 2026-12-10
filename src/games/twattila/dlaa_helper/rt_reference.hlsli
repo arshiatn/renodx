@@ -4,15 +4,16 @@
  */
 
 // The helper's reference build (tests only: build.ps1 with RENODX_TW_REFERENCE_BUILD; a player's helper has none; the
-// design in tools/tw/round_notes/plan_1117/reference_suite.md). Brute-force integrals of the effects on frozen copies of a
-// frame's inputs, the candidate's own output accumulated beside them, a census of every output, a digest of the scene.
-// Its own code apart from the estimators': its own random stream (RefRandom's own inputs, lane .x of the shared Pcg4d in
-// rt_scene.hlsli; the estimators' Random reads lane .y), its own sampling (concentric disk and Malley, Duff et al.'s
-// basis, Heitz 2018's visible normals), its own starts (Waechter and Binder 2019) and uncapped visibility loops; shared
-// with the helper only the scene (both TLASes, records, pools, the alpha atlas) and the model terms of the design's table
-// 1.1 (the ambient cube, OpenSky, LightArriving, HitAlbedo, ReflectAlpha). rt_d3d12.hpp binds the frozen copies at the
-// live registers for its slices (a second descriptor table), so every function here and every shared model term reads
-// the frozen frame and nothing the helper rewrites.
+// design in tools/tw/round_notes/plan_1117/reference_suite.md). Brute-force integrals of the effects on frozen copies
+// of a frame's inputs, the candidate's own output accumulated beside them, a census of every output, a digest of the
+// scene. Its own code apart from the estimators': its own random stream (RefRandom's own inputs, lane .x of the shared
+// Pcg4d in rt_scene.hlsli; the estimators' Random reads lane .y; RefSobol's seeds lanes .x-.z of inputs no other caller
+// hashes), its own sampling (concentric disk and Malley, Duff et al.'s basis, Heitz 2018's visible normals, Burley
+// 2020's Owen-scrambled Sobol for a sample's first draw), its own starts (Waechter and Binder 2019) and uncapped
+// visibility loops; shared with the helper only the scene (both TLASes, records, pools, the alpha atlas) and the model
+// terms of the design's table 1.1 (the ambient cube, OpenSky, LightArriving, HitAlbedo, ReflectAlpha). rt_d3d12.hpp
+// binds the frozen copies at the live registers for its slices (a second descriptor table), so every function here and
+// every shared model term reads the frozen frame and nothing the helper rewrites.
 // World units: metres, y up.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_REFERENCE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_REFERENCE_HLSLI_
@@ -159,6 +160,8 @@ static const uint REF_BREAK_CONE2 = 3u;       // the sun's disk twice its radius
                                               // lout) twice as wide; in the bounce only at path hits (averages out)
 static const uint REF_BREAK_ONELIGHT = 4u;    // RefLights: the first local light only
 static const uint REF_BREAK_NO_G2G1 = 5u;     // REF_REFLECT: every visible-normal sample above the horizon weighed 1, not G2 / G1
+static const uint REF_BREAK_UNIFORM = 6u;     // RefCosineDirection uniform over the hemisphere, still weighed as
+                                              // cosine-sampled: E[d_n^2] 1/3, not 1/2 (G0 open's sampler control, R-1575)
 // The word's bit 14 (RENODX_TW_REF_INSIDE=dark): a hit inside a solid (RefNearest's `inside`) ends its path with no light;
 // without it inside hits are only counted and lit two-sided as the helper's. ours: the dark rule (reference_suite.md 1.1)
 // holds for scenes wound outward (the analytic harness); a game snapshot's winding is unproven (mirrored or two-sided
@@ -180,10 +183,13 @@ static const uint REF_MAX_VERTICES = 32u;  // a path's vertex cap (its paths cut
 static const uint REF_ROULETTE_FROM = 3u;  // Russian roulette after this many vertices
 static const uint REF_MAX_CANDIDATES = 4096u;  // a visibility loop's candidates at most (past it counted, and blocked)
 
+// The run's seed spread over a hash word (2^32 / the golden ratio): RefRandom's and RefSobol's seed words.
+static const uint REF_SEED_SPREAD = 0x9E3779B9u;
+
 // A number in [0, 1) of a texel, a sample (its index over the whole reference: group and place in it), a dimension and the
 // run's seed: every texel's sequence its own (G3 checks that neighbours share no noise).
 float RefRandom(uint2 texel, uint sample_index, uint dimension) {
-  const uint4 hashed = Pcg4d(uint4(texel, sample_index, dimension ^ (ref_e * 0x9E3779B9u)));
+  const uint4 hashed = Pcg4d(uint4(texel, sample_index, dimension ^ (ref_e * REF_SEED_SPREAD)));
   return (float)(hashed.x >> 8) * (1.f / 16777216.f);
 }
 
@@ -214,15 +220,46 @@ float3 RefCosineDirection(float3 normal, float2 u) {
   float3 tangent;
   float3 bitangent;
   RefBasis(normal, tangent, bitangent);
+  if (RefBreak() == REF_BREAK_UNIFORM) {
+    const float sine = sqrt(max(1.f - u.x * u.x, 0.f));
+    return normalize(tangent * (sine * cos(6.28318531f * u.y)) + bitangent * (sine * sin(6.28318531f * u.y)) + normal * u.x);
+  }
   return normalize(tangent * disk.x + bitangent * disk.y + normal * sqrt(max(1.f - dot(disk, disk), 0.f)));
 }
 
-// The `index`th of `count` stratified points of the unit square (a grid of floor(sqrt(count)) a side, the rest jittered
-// alone), its jitter `u`.
-float2 RefStratified(uint index, uint count, float2 u) {
-  const uint side = max((uint)floor(sqrt((float)max(count, 1u))), 1u);
-  if (index >= side * side) return u;
-  return (float2(index % side, index / side) + u) / (float)side;
+// src: Burley 2020 ("Practical Hash-based Owen Scrambling", JCGT 9(4); its nested_uniform_scramble with Laine and
+// Karras' hash, the paper's constants): `value`'s bits reversed through a hash whose every output bit depends only on
+// the bits below it and the seed, reversed back: each bit flipped by a function of the bits above it, a nested
+// scramble. The Laine-Karras hash makes it an approximation of Owen's uniform scramble: every point stays exactly
+// uniform over the seeds (x + seed is uniform, each xor-multiply a bijection), only the flips' independence is
+// approximate (a replicate's variance).
+uint RefOwenScramble(uint value, uint seed) {
+  uint bits = reversebits(value) + seed;
+  bits ^= bits * 0x6c50b47cu;
+  bits ^= bits * 0xb82f1e52u;
+  bits ^= bits * 0xc7afe638u;
+  bits ^= bits * 0x8d22f6e6u;
+  return reversebits(bits);
+}
+
+// The `index`th point of a group's samples (R-1017). src: Burley 2020's shuffled_scrambled_sobol2d: Sobol's first two
+// dimensions (van der Corput and the x + 1 polynomial's, a (0,2)-sequence in base 2), the index shuffled by seeds.x, each
+// dimension scrambled by seeds.y / .z. Every aligned 2^m samples of a group are a (0,m,2)-net, each point uniform, each
+// texel and group its own seeds (groups stay independent replicates).
+// ours: the seeds are three Pcg4d lanes of one hash (the caller's), not the paper's hash_combine(seed, dimension).
+// ours: dimension 1's direction numbers by the recurrence v_k = v_(k-1) ^ (v_(k-1) >> 1) from 0x80000000 (0x80000000,
+// 0xC0000000, 0xA0000000, 0xF0000000, ...: Sobol 1967's second dimension, the Pascal matrix mod 2; Joe and Kuo 2008's
+// table, m_1 = 1 for x + 1), not a table.
+float2 RefSobol(uint index, uint3 seeds) {
+  const uint shuffled = RefOwenScramble(index, seeds.x);
+  uint sobol_y = 0u;
+  uint direction_number = 0x80000000u;
+  for (uint bits = shuffled; bits != 0u; bits >>= 1u) {
+    if ((bits & 1u) != 0u) sobol_y ^= direction_number;
+    direction_number ^= direction_number >> 1u;
+  }
+  const uint2 scrambled = uint2(RefOwenScramble(reversebits(shuffled), seeds.y), RefOwenScramble(sobol_y, seeds.z));
+  return float2(scrambled >> 8u) * (1.f / 16777216.f);
 }
 
 // Heitz 2018 ("Sampling the GGX Distribution of Visible Normals"): a microfacet normal of width `alpha` seen from `view`
