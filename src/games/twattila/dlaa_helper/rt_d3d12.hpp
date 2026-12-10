@@ -153,6 +153,22 @@
 #include "rt_reflect_one_graze_rows_omm.h"       // dxc -Fh (build.ps1)
 #include "rt_reflect_reservoir_graze_rows.h"     // dxc -Fh (build.ps1)
 #include "rt_reflect_reservoir_graze_rows_omm.h" // dxc -Fh (build.ps1)
+#include "rt_reflect_wide.h"                     // dxc -Fh (build.ps1)
+#include "rt_reflect_wide_omm.h"                 // dxc -Fh (build.ps1)
+#include "rt_reflect_one_wide.h"                 // dxc -Fh (build.ps1)
+#include "rt_reflect_one_wide_omm.h"             // dxc -Fh (build.ps1)
+#include "rt_reflect_reservoir_wide.h"           // dxc -Fh (build.ps1)
+#include "rt_reflect_reservoir_wide_omm.h"       // dxc -Fh (build.ps1)
+#include "rt_reflect_wide_graze.h"               // dxc -Fh (build.ps1)
+#include "rt_reflect_wide_graze_omm.h"           // dxc -Fh (build.ps1)
+#include "rt_reflect_one_wide_graze.h"           // dxc -Fh (build.ps1)
+#include "rt_reflect_one_wide_graze_omm.h"       // dxc -Fh (build.ps1)
+#include "rt_reflect_reservoir_wide_graze.h"     // dxc -Fh (build.ps1)
+#include "rt_reflect_reservoir_wide_graze_omm.h" // dxc -Fh (build.ps1)
+#include "rt_reflect_lobe_table.h"               // dxc -Fh (build.ps1)
+#if defined(LAB_REFLECT_WIDE_SELFTEST)
+#include "rt_reflect_selftest.h"                 // dxc -Fh (build.ps1, that control define's builds only)
+#endif
 #include "rt_probe.h"             // dxc -Fh (build.ps1)
 #include "rt_probe_omm.h"         // dxc -Fh (build.ps1)
 #include "rt_scene_data.h"        // dxc -Fh (build.ps1)
@@ -5153,15 +5169,12 @@ class RtScene12 {
         const bool graze_asked = reflections && version >= 33 && (shared.rt_reflection_flags & dlaa_bridge::RT_REFLECTION_GRAZE) != 0;
         if (graze_asked && !graze_tried_) {
           graze_tried_ = true;
-          if (!(dxr12_ ? (MakePso(RT_REFLECT_GRAZE_OMM, sizeof(RT_REFLECT_GRAZE_OMM), &reflect_graze_pipeline_)
-                          && MakePso(RT_REFLECT_ONE_GRAZE_OMM, sizeof(RT_REFLECT_ONE_GRAZE_OMM), &reflect_one_graze_pipeline_)
-                          && MakePso(RT_REFLECT_RESERVOIR_GRAZE_OMM, sizeof(RT_REFLECT_RESERVOIR_GRAZE_OMM), &reflect_reservoir_graze_pipeline_))
-                       : (MakePso(RT_REFLECT_GRAZE, sizeof(RT_REFLECT_GRAZE), &reflect_graze_pipeline_)
-                          && MakePso(RT_REFLECT_ONE_GRAZE, sizeof(RT_REFLECT_ONE_GRAZE), &reflect_one_graze_pipeline_)
-                          && MakePso(RT_REFLECT_RESERVOIR_GRAZE, sizeof(RT_REFLECT_RESERVOIR_GRAZE), &reflect_reservoir_graze_pipeline_)))) {
-            reflect_graze_pipeline_.Reset();
-            reflect_one_graze_pipeline_.Reset();
-            reflect_reservoir_graze_pipeline_.Reset();
+          const std::array<TwinCode, 3> graze_twins = {{
+              {.code = RT_REFLECT_GRAZE, .code_omm = RT_REFLECT_GRAZE_OMM, .state = &reflect_graze_pipeline_},
+              {.code = RT_REFLECT_ONE_GRAZE, .code_omm = RT_REFLECT_ONE_GRAZE_OMM, .state = &reflect_one_graze_pipeline_},
+              {.code = RT_REFLECT_RESERVOIR_GRAZE, .code_omm = RT_REFLECT_RESERVOIR_GRAZE_OMM, .state = &reflect_reservoir_graze_pipeline_},
+          }};
+          if (!MakeTwins(graze_twins)) {
             slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: off, its reflection builds failed.", (slow_report_.empty() ? "" : "\n"));
           }
         }
@@ -5169,6 +5182,43 @@ class RtScene12 {
         if (reflections && graze != graze_logged_) {
           graze_logged_ = graze;
           slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: {}.", (slow_report_.empty() ? "" : "\n"), (graze ? "on" : "off"));
+        }
+        // Own ReSTIR (Glossy) (R-1558, in v33's word with Own ReSTIR; older addons leave it 0): Own ReSTIR's twins for
+        // every traced glossy lobe, made on the first request that asks, all or none with the E_lobe table and its build;
+        // none: Own ReSTIR's builds, said once. The unified mode's bit (no reflections kernel on this base) leaves it as is.
+        // With Grazing-Angle Reflections: the wide graze twins; the test rows have no wide twins: Own ReSTIR (Glossy) takes
+        // the reflection passes, the rows the paths only (said in its line).
+        const bool wide_asked = reflect_own && version >= 33 && (shared.rt_reflection_flags & dlaa_bridge::RT_REFLECTION_WIDE) != 0;
+        if (wide_asked && !wide_tried_) {
+          wide_tried_ = true;
+          const std::array<TwinCode, 7> wide_twins = {{
+              {.code = RT_REFLECT_WIDE, .code_omm = RT_REFLECT_WIDE_OMM, .state = &reflect_wide_pipeline_},
+              {.code = RT_REFLECT_ONE_WIDE, .code_omm = RT_REFLECT_ONE_WIDE_OMM, .state = &reflect_one_wide_pipeline_},
+              {.code = RT_REFLECT_RESERVOIR_WIDE, .code_omm = RT_REFLECT_RESERVOIR_WIDE_OMM, .state = &reflect_reservoir_wide_pipeline_},
+              {.code = RT_REFLECT_WIDE_GRAZE, .code_omm = RT_REFLECT_WIDE_GRAZE_OMM, .state = &reflect_wide_graze_pipeline_},
+              {.code = RT_REFLECT_ONE_WIDE_GRAZE, .code_omm = RT_REFLECT_ONE_WIDE_GRAZE_OMM, .state = &reflect_one_wide_graze_pipeline_},
+              {.code = RT_REFLECT_RESERVOIR_WIDE_GRAZE, .code_omm = RT_REFLECT_RESERVOIR_WIDE_GRAZE_OMM, .state = &reflect_reservoir_wide_graze_pipeline_},
+              {.code = RT_REFLECT_LOBE_TABLE, .code_omm = RT_REFLECT_LOBE_TABLE, .state = &reflect_lobe_table_pipeline_},  // no ray query
+          }};
+          const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+          const D3D12_RESOURCE_DESC table_desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = 64, .Height = 32, .DepthOrArraySize = 1,
+                                                  .MipLevels = 1, .Format = DXGI_FORMAT_R32_FLOAT, .SampleDesc = {.Count = 1},
+                                                  .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+          if (MakeTwins(wide_twins)
+              && SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &table_desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                                            IID_PPV_ARGS(reflect_lobe_table_.ReleaseAndGetAddressOf())))) {
+            Written(reflect_lobe_table_.Get(), DXGI_FORMAT_R32_FLOAT, REFLECT_LOBE_TABLE);
+          } else {
+            for (const TwinCode& twin : wide_twins) twin.state->Reset();
+            reflect_lobe_table_.Reset();
+            slow_report_ += std::format("{}[TW ray tracing] Reflection Reuse: Own ReSTIR (Glossy) off, its builds or table failed.", (slow_report_.empty() ? "" : "\n"));
+          }
+        }
+        const bool wide = wide_asked && reflect_wide_pipeline_;
+        if (reflect_own && wide != wide_logged_) {
+          wide_logged_ = wide;
+          slow_report_ += std::format("{}[TW ray tracing] Reflection Reuse: Own ReSTIR (Glossy) {}.", (slow_report_.empty() ? "" : "\n"),
+                                      (wide ? "on (the test rows, if asked, apply to the paths, not its reflection builds)" : "off"));
         }
         // The test rows (Sky Light at Path End, Short Ray Light Fix): the paths' and reflections' PATH_TEST_ROWS twins, made
         // on the first request that asks (a cold shader cache compiles them here, like Grazing-Angle Reflections'), then
@@ -5205,7 +5255,7 @@ class RtScene12 {
           const uint32_t reflect_set = (reflect_made ? (reflect_parity_ ^ 1u) : reflect_parity_);
           flags |= PATH_REFLECT_OWN | (reflect_set != 0 ? PATH_REFLECT_PARITY : 0u);
           if (!reflect_made && history_valid_ && reflect_frame_ != UINT32_MAX && reflect_frame_ + 1 == frame
-              && reflect_size_ == std::array<uint32_t, 2>{width, height}) {
+              && reflect_size_ == std::array<uint32_t, 2>{width, height} && reflect_wide_made_ == wide) {
             flags |= PATH_REFLECT_OWN_HISTORY;
           }
         }
@@ -5842,22 +5892,44 @@ class RtScene12 {
           }
         }
         ProfileStamp(list, slot_index, 2);
+        // Own ReSTIR (Glossy)'s E_lobe table: filled once by its build before the first wide reservoirs (the table's nodes
+        // depend on nothing of the frame).
+        if (wide && !lobe_table_filled_) {
+          Mark(list, L"reflection lobe table");
+          list->SetPipelineState(reflect_lobe_table_pipeline_.Get());
+          list->Dispatch(8, 4, 1);
+          list->ResourceBarrier(1, &uav_barrier);
+          lobe_table_filled_ = true;
+        }
+#if defined(LAB_REFLECT_WIDE_SELFTEST)
+        if (wide && !selftest_done_) {
+          selftest_done_ = true;
+          RecordReflectSelfTest(list);
+        }
+#endif
         if (reflect_own && !reflect_made) {
           Mark(list, L"reflection reservoirs");
-          const ComPtr<ID3D12PipelineState>& reservoir_pipeline = (graze ? reflect_reservoir_graze_pipeline_ : reflect_reservoir_pipeline_);
+          const ComPtr<ID3D12PipelineState>& reservoir_pipeline = (wide ? (graze ? reflect_reservoir_wide_graze_pipeline_ : reflect_reservoir_wide_pipeline_)
+                                                                        : (graze ? reflect_reservoir_graze_pipeline_ : reflect_reservoir_pipeline_));
           list->SetPipelineState(reservoir_pipeline.Get());
           list->Dispatch(((width + 1) / 2 + 7) / 8, ((height + 1) / 2 + 7) / 8, 1);
           list->ResourceBarrier(1, &uav_barrier);
           reflect_frame_ = frame;
           reflect_parity_ ^= 1u;
           reflect_size_ = {width, height};
+          reflect_wide_made_ = wide;
         }
         if (reflections) {
           Mark(list, L"reflections");
           // One sample a pixel: its own build (the same picture; the general one spilled registers at 4K). Not reordered
           // under Path Tracing SER (a mirror or lobe ray a pixel: nothing to regroup). Grazing-Angle Reflections: their twins.
-          const ComPtr<ID3D12PipelineState>& one_sample_pipeline = (graze ? reflect_one_graze_pipeline_ : reflect_one_pipeline_);
-          const ComPtr<ID3D12PipelineState>& samples_pipeline = (graze ? reflect_graze_pipeline_ : reflect_pipeline_);
+          // Own ReSTIR (Glossy): its twins (with Grazing-Angle Reflections theirs) where this frame's reservoirs are its
+          // (a second request that frame takes them as made: the reflect twin always the reservoirs' kind).
+          const bool wide_reservoirs = reflect_own && reflect_wide_made_;
+          const ComPtr<ID3D12PipelineState>& one_sample_pipeline = (wide_reservoirs ? (graze ? reflect_one_wide_graze_pipeline_ : reflect_one_wide_pipeline_)
+                                                                         : (graze ? reflect_one_graze_pipeline_ : reflect_one_pipeline_));
+          const ComPtr<ID3D12PipelineState>& samples_pipeline = (wide_reservoirs ? (graze ? reflect_wide_graze_pipeline_ : reflect_wide_pipeline_)
+                                                                      : (graze ? reflect_graze_pipeline_ : reflect_pipeline_));
           const ComPtr<ID3D12PipelineState>& reflect_state = ((constants.samples == 1 && one_sample_pipeline) ? one_sample_pipeline : samples_pipeline);
           list->SetPipelineState(reflect_state.Get());
           list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
@@ -5958,6 +6030,9 @@ class RtScene12 {
       WaitFor(own_value_);
     }
     slot.value = own_value_;
+#if defined(LAB_REFLECT_WIDE_SELFTEST)
+    FinishReflectSelfTest(own_value_);
+#endif
     LARGE_INTEGER submit_end;
     QueryPerformanceCounter(&submit_end);
     slot.profile = profiling_ ? std::format("{},{},{},{:.3f},{:.3f},{:.3f}{}", own_value_, frame, reflections ? "reflections" : "bounce",
@@ -6319,7 +6394,14 @@ class RtScene12 {
     // u86, u87 (F-T1K): ReSTIR GI's bounce texels' rays' origins, two sets by reuse_parity_ (rt_path.hlsli surface_origins;
     // u86 is SURFACE_ORIGIN's texture, which the temporal controls' builds read at u58 alone).
     SURFACE_ORIGINS = DI_ORIGIN + 2,
-    DESCRIPTOR_COUNT = SURFACE_ORIGINS + 2,
+    // u88: Own ReSTIR (Glossy)'s E_lobe table (rt_path.hlsli reflect_lobe_table, 64 x 32 R32_FLOAT; R-1558).
+    REFLECT_LOBE_TABLE = SURFACE_ORIGINS + 2,
+#if defined(LAB_REFLECT_WIDE_SELFTEST)
+    // u89, u90: the reflections' self-test's records in and numbers out (rt_path.hlsli; that lab build's only, R-1558 7f).
+    REFLECT_SELFTEST_IN,
+    REFLECT_SELFTEST_OUT,
+#endif
+    DESCRIPTOR_COUNT,
   };
   // The registers (the last UAV range starts at u10 with CACHE_KEYS).
   static_assert(REF_CANDIDATE_BATCH - CACHE_KEYS + 10 == 60 && REF_STATE - CACHE_KEYS + 10 == 72);
@@ -6333,7 +6415,7 @@ class RtScene12 {
   static_assert(DI_RESERVOIRS - CACHE_KEYS + 10 == 80);
   static_assert(DI_OFFSETS - CACHE_KEYS + 10 == 81);
   static_assert(DI_LIGHT - CACHE_KEYS + 10 == 82 && DI_ORIGIN - CACHE_KEYS + 10 == 84);
-  static_assert(SURFACE_ORIGINS - CACHE_KEYS + 10 == 86 && DESCRIPTOR_COUNT - CACHE_KEYS + 10 == 88);
+  static_assert(SURFACE_ORIGINS - CACHE_KEYS + 10 == 86 && REFLECT_LOBE_TABLE - CACHE_KEYS + 10 == 88);
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
 #else
@@ -6882,6 +6964,83 @@ class RtScene12 {
     *buffer = Buffer(Align(bytes, 1u << 16), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, where);
     return static_cast<bool>(*buffer);
   }
+
+#if defined(LAB_REFLECT_WIDE_SELFTEST)
+  // R-1558 7f: the records file RENODX_TW_REFLECT_SELFTEST names (a uint count, 3 more, then 1 KiB a record:
+  // rt_path.hlsli ReflectWideSelfTest's layout) through the self-test's build into a read-back (256 bytes a record), which
+  // FinishReflectSelfTest writes to <file>.out.bin once the request's list has run. RENODX_TW_REFLECT_SELFTEST_DXIL=<file>:
+  // that self-test build instead of the embedded one (a mutant's, dxc -Fo: one lab helper for every mutant). A missing or
+  // malformed file, a failed build or buffer: said, no dispatch.
+  void RecordReflectSelfTest(ID3D12GraphicsCommandList* list) {
+    std::array<wchar_t, MAX_PATH> path = {};
+    const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_REFLECT_SELFTEST", path.data(), MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) return;
+    selftest_path_ = path.data();
+    std::ifstream file(selftest_path_, std::ios::binary);
+    const std::vector<char> records((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    uint32_t count = 0;
+    if (records.size() >= 16) std::memcpy(&count, records.data(), sizeof(count));
+    std::vector<char> code(std::begin(RT_REFLECT_SELFTEST), std::end(RT_REFLECT_SELFTEST));
+    std::array<wchar_t, MAX_PATH> code_path = {};
+    if (const DWORD code_length = GetEnvironmentVariableW(L"RENODX_TW_REFLECT_SELFTEST_DXIL", code_path.data(), MAX_PATH); code_length != 0 && code_length < MAX_PATH) {
+      std::ifstream code_file(code_path.data(), std::ios::binary);
+      code.assign(std::istreambuf_iterator<char>(code_file), std::istreambuf_iterator<char>());
+    }
+    if (count == 0 || records.size() != 16 + (uint64_t{count} * 1024) || code.empty() || !MakePso(code.data(), code.size(), &selftest_pipeline_)) {
+      slow_report_ += std::format("{}[TW ray tracing] reflect selftest: no run ({} bytes, {} records, or its build failed).", (slow_report_.empty() ? "" : "\n"),
+                                  records.size(), count);
+      return;
+    }
+    const uint64_t out_bytes = uint64_t{count} * 256;
+    selftest_buffers_ = {Buffer(records.size(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ),
+                         Buffer(records.size(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
+                         Buffer(out_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON)};
+    selftest_readback_ = Buffer(out_bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    void* upload_data = nullptr;
+    if (!selftest_buffers_[0] || !selftest_buffers_[1] || !selftest_buffers_[2] || !selftest_readback_
+        || FAILED(selftest_buffers_[0]->Map(0, nullptr, &upload_data))) {
+      selftest_buffers_ = {};
+      selftest_readback_.Reset();
+      slow_report_ += std::format("{}[TW ray tracing] reflect selftest: no memory for its buffers.", (slow_report_.empty() ? "" : "\n"));
+      return;
+    }
+    std::memcpy(upload_data, records.data(), records.size());
+    selftest_buffers_[0]->Unmap(0, nullptr);
+    selftest_records_ = count;
+    list->CopyBufferRegion(selftest_buffers_[1].Get(), 0, selftest_buffers_[0].Get(), 0, records.size());
+    const D3D12_RESOURCE_BARRIER to_records = Transition(selftest_buffers_[1].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    list->ResourceBarrier(1, &to_records);
+    for (const auto& [buffer, descriptor, bytes] : {std::tuple{selftest_buffers_[1].Get(), UINT{REFLECT_SELFTEST_IN}, uint64_t{records.size()}},
+                                                    std::tuple{selftest_buffers_[2].Get(), UINT{REFLECT_SELFTEST_OUT}, out_bytes}}) {
+      const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                     .Buffer = {.NumElements = static_cast<UINT>(bytes / 4), .Flags = D3D12_BUFFER_UAV_FLAG_RAW}};
+      device_->CreateUnorderedAccessView(buffer, nullptr, &view, Descriptor(descriptor));
+    }
+    list->SetPipelineState(selftest_pipeline_.Get());
+    list->Dispatch((count + 63) / 64, 1, 1);
+    const D3D12_RESOURCE_BARRIER to_copy = Transition(selftest_buffers_[2].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->ResourceBarrier(1, &to_copy);
+    list->CopyBufferRegion(selftest_readback_.Get(), 0, selftest_buffers_[2].Get(), 0, out_bytes);
+  }
+
+  // Writes the self-test's numbers once `value` (its request's) has run, and says how many.
+  void FinishReflectSelfTest(uint64_t value) {
+    if (!selftest_readback_ || !WaitFor(value)) return;
+    const uint64_t bytes = uint64_t{selftest_records_} * 256;
+    void* data = nullptr;
+    const D3D12_RANGE read = {.Begin = 0, .End = static_cast<SIZE_T>(bytes)};
+    std::filesystem::path out_path = selftest_path_;
+    out_path += L".out.bin";
+    const bool written = SUCCEEDED(selftest_readback_->Map(0, &read, &data))
+                         && static_cast<bool>(std::ofstream(out_path, std::ios::binary | std::ios::trunc).write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes)));
+    if (data != nullptr) selftest_readback_->Unmap(0, nullptr);
+    slow_report_ += std::format("{}[TW ray tracing] reflect selftest: {} records{}", (slow_report_.empty() ? "" : "\n"), selftest_records_,
+                                written ? "" : " (its numbers could not be written)");
+    selftest_readback_.Reset();
+    selftest_buffers_ = {};
+    selftest_pipeline_.Reset();
+  }
+#endif
 
   // A buffer's desc (Buffer's committed ones, F2's reserved pools).
   static constexpr D3D12_RESOURCE_DESC BufferDesc(uint64_t bytes, D3D12_RESOURCE_FLAGS flags) {
@@ -7452,6 +7611,8 @@ class RtScene12 {
     for (UINT descriptor = unused_from; descriptor < DESCRIPTOR_COUNT; ++descriptor) {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
     }
+    // Own ReSTIR (Glossy)'s E_lobe table outlives the path resources (filled once, lobe_table_filled_).
+    if (reflect_lobe_table_) Written(reflect_lobe_table_.Get(), DXGI_FORMAT_R32_FLOAT, REFLECT_LOBE_TABLE);
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(REGIR_CELLS));
 #if defined(RENODX_RTXDI_DI)
     device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));
@@ -12521,6 +12682,24 @@ class RtScene12 {
   // A compute pipeline of the scene's root signature (init's and Grazing-Angle Reflections' twins on first use; the unified
   // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_); the RECORDER build keeps its
   // DXIL. `result` (optional): CreateComputePipelineState's HRESULT, for a caller that names it.
+  // A set of builds made all or none (Grazing-Angle Reflections', Own ReSTIR (Glossy)'s): each one's code (with DXR 1.2
+  // its micromaps build) and pipeline. False: none kept.
+  struct TwinCode {
+    std::span<const unsigned char> code;
+    std::span<const unsigned char> code_omm;
+    ComPtr<ID3D12PipelineState>* state;
+  };
+  bool MakeTwins(std::span<const TwinCode> twins) {
+    for (const TwinCode& twin : twins) {
+      const std::span<const unsigned char> code = (dxr12_ ? twin.code_omm : twin.code);
+      if (!MakePso(code.data(), code.size(), twin.state)) {
+        for (const TwinCode& made : twins) made.state->Reset();
+        return false;
+      }
+    }
+    return true;
+  }
+
   bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state, HRESULT* result = nullptr) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
     const HRESULT made_result = device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf()));
@@ -13877,6 +14056,34 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> reflect_reservoir_graze_pipeline_;
   bool graze_tried_ = false;
   bool graze_logged_ = false;
+  // Own ReSTIR (Glossy)'s twins (rt_path.hlsli REFLECT_WIDE, R-1558 W1): of reflect_pipeline_, reflect_one_pipeline_ and
+  // reflect_reservoir_pipeline_, each with its Grazing-Angle twin, and the E_lobe table's build (all or none with the table,
+  // made on the first request that asks); whether that was tried and whether they ran at the last log line; the table
+  // (64 x 32 R32_FLOAT at REFLECT_LOBE_TABLE) and whether its build filled it (once, before the first wide reservoirs);
+  // and whether reflect_frame_'s reservoirs were made by them (theirs hold W, today's the weights' mean: a mode change
+  // drops one frame of history).
+  ComPtr<ID3D12PipelineState> reflect_wide_pipeline_;
+  ComPtr<ID3D12PipelineState> reflect_one_wide_pipeline_;
+  ComPtr<ID3D12PipelineState> reflect_reservoir_wide_pipeline_;
+  ComPtr<ID3D12PipelineState> reflect_wide_graze_pipeline_;
+  ComPtr<ID3D12PipelineState> reflect_one_wide_graze_pipeline_;
+  ComPtr<ID3D12PipelineState> reflect_reservoir_wide_graze_pipeline_;
+  ComPtr<ID3D12PipelineState> reflect_lobe_table_pipeline_;
+  ComPtr<ID3D12Resource> reflect_lobe_table_;
+  bool wide_tried_ = false;
+  bool wide_logged_ = false;
+  bool lobe_table_filled_ = false;
+  bool reflect_wide_made_ = false;
+#if defined(LAB_REFLECT_WIDE_SELFTEST)
+  // The shared functions' self-test (R-1558 7f; RENODX_TW_REFLECT_SELFTEST=<records file>): run once, at the first wide
+  // reflections request; its read-back and record count until that request's list has run.
+  bool selftest_done_ = false;
+  std::filesystem::path selftest_path_;
+  std::array<ComPtr<ID3D12Resource>, 3> selftest_buffers_;  // its upload, records, numbers
+  ComPtr<ID3D12PipelineState> selftest_pipeline_;
+  ComPtr<ID3D12Resource> selftest_readback_;
+  uint32_t selftest_records_ = 0;
+#endif
   // Path Tracing SER (DXR 1.2; null: unavailable): the paths' ray generation shaders, the general build's and the one of
   // one ray a texel's (PATH_ONE_SAMPLE), their records (at 0 and at PATH_SER_RECORD).
   ComPtr<ID3D12StateObject> path_ser_;

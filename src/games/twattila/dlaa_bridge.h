@@ -387,6 +387,9 @@ constexpr uint32_t RT_REFLECTION_GRAZE = 1;
 // hybrid. 2, 4 and 8 are the RT reflections step's (rtrefl): kept free.
 constexpr uint32_t RT_REFLECTION_UNIFIED = 16;
 constexpr uint32_t RT_REFLECTION_UNIFIED_HYBRID = 32;
+// Own ReSTIR (Glossy) (with RT_REFLECTIONS_OWN; helpers before R-1558 ignore it): Own ReSTIR's reuse on every traced glossy
+// lobe, not only the roughest (rt_path.hlsli REFLECT_WIDE). 128 is kept for its temporal replay (R-1558 W2).
+constexpr uint32_t RT_REFLECTION_WIDE = 64;
 // Scene flags (Shared::rt_scene_flags, a trace request's). Smoke BLAS Fast Build (helpers before 113 ignore it): the smoke's
 // BLAS, built anew each request, built for a fast build, not fast rays (which particles a ray meets first, and so counts, can
 // change: Smoke Shadow Quality's count).

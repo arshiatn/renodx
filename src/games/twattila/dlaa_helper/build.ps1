@@ -102,6 +102,12 @@ $variants = @(@('rt_path', 'TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights', 'RT_REU
               @('rt_path', 'REFLECT_RESERVOIR REFLECT_WIDE BACK_FACING_COSINE=0.05f', 'rt_reflect_reservoir_wide_graze', 'RT_REFLECT_RESERVOIR_WIDE_GRAZE'))
 # Own ReSTIR (Glossy)'s E_lobe table (rt_path.hlsli ReflectLobeTableTexel; R-1558): no ray query, so no _omm twin.
 Dxc -nologo -T cs_6_5 -E main -O3 -D REFLECT_LOBE_TABLE -Fh "$out\rt_reflect_lobe_table.h" -Vn RT_REFLECT_LOBE_TABLE "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+# LAB_REFLECT_WIDE_SELFTEST in RENODX_TW_CONTROL_DEFINES (tests only, R-1558 7f): the wide twins' shared functions'
+# self-test entry (rt_path.hlsli ReflectWideSelfTest; the helper runs it with RENODX_TW_REFLECT_SELFTEST, rt_d3d12.hpp).
+Remove-Item "$out\rt_reflect_selftest.h" -ErrorAction SilentlyContinue
+if (($env:RENODX_TW_CONTROL_DEFINES -split ' ') -contains 'LAB_REFLECT_WIDE_SELFTEST') {
+  Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT_WIDE -D REFLECT_SELFTEST -Fh "$out\rt_reflect_selftest.h" -Vn RT_REFLECT_SELFTEST "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+}
 Remove-Item "$out\rt_path_tests.h", "$out\rt_path_tests_omm.h", "$out\rt_reuse_tests.h", "$out\rt_reuse_tests_omm.h" -ErrorAction SilentlyContinue
 if ($env:RENODX_TW_REFERENCE_BUILD) {
   $variants += @(@('rt_path', 'REUSE_TESTS', 'rt_path_tests', 'RT_PATH_TESTS'), @('rt_path', 'REUSE_TESTS REUSE', 'rt_reuse_tests', 'RT_REUSE_TESTS'))
