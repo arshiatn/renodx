@@ -98,7 +98,9 @@ static NearCodeWatch near_code_watch;
 // the soldier add function 0x34185f0). The scenery pool's entry (rigid_pool.hpp RigidPoolEntry) the same, on the same
 // kernel (block_pool.hpp): gate 33937a0, the entry and its callers, the ten add functions of the rigid and the decal
 // list. The vegetation pool's entry (vegetation_pool.hpp VegetationEntry) the same: gate 3542c30, the entry and its
-// callers, the grass add function and the two vegetation add functions. So the hook bodies need no landing pads, and every function they call
+// callers, the grass add function and the two vegetation add functions. The detail pools' two entries
+// (detail_pool.hpp DecalDirtPoolEntry, BillboardPoolEntry) the same: gates 3547020 and 3541130, each entry and its
+// callers, the two decal-dirt add functions and the billboard add function. So the hook bodies need no landing pads, and every function they call
 // is noexcept. The list warm hook calls no game code before its tail call; its prefetch is an inline builtin
 // (prefetcht0), not a call.
 using PackFn = bool(ATTILA64_GAME_CALL*)(void* self, void* context, bool flag, void* list, uint32_t first,
