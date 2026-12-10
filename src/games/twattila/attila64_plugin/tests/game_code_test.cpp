@@ -68,6 +68,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <memory>
 #include <new>
 #include <random>
 #include <span>
@@ -349,6 +350,44 @@ static_assert(std::ranges::all_of(PB_ENT_MUTANTS, [](const MathsMutant& mutant) 
   return std::equal(mutant.original.begin(), mutant.original.begin() + mutant.size,
                     game_code::PB_ENT_KERNEL.begin() + (mutant.offset - game_code::PB_ENT_ENTRY));
 }), "each entry copy mutant's original is the entry copy kernel's bytes at its offset");
+// Wrong list append kernels (pb_u16, pb_ptr), the same way. The list appends' cases must fail on each, in the case
+// its line names.
+inline constexpr std::array<MathsMutant, 8> PB_MUTANTS = {{
+    // ja for jae: a full list (size = capacity) takes the append instead of the game's grow path.
+    {.name = "M-PBa", .offset = game_code::PB_U16_ENTRY + 0x07, .size = 1, .bytes = {0x77}, .original = {0x73}},
+    // No dec ecx (a 2-byte nop): rcx leaves as the size + 1.
+    {.name = "M-PBb", .offset = game_code::PB_U16_ENTRY + 0x1e, .size = 2, .bytes = {0x66, 0x90}, .original = {0xff, 0xc9}},
+    // The size stored before the element: je +0x1d; inc dword ptr [rdi + 4]; mov dx, [rsi]; mov [rax], dx; ret;
+    // inc dword ptr [rdi + 4] (then the kernel's ret). The same registers and, apart, the same memory.
+    {.name = "M-PBc",
+     .offset = game_code::PB_U16_ENTRY + 0x11,
+     .size = 15,
+     .bytes = {0x74, 0x0a, 0xff, 0x47, 0x04, 0x66, 0x8b, 0x16, 0x66, 0x89, 0x10, 0xc3, 0xff, 0x47, 0x04},
+     .original = {0x74, 0x06, 0x66, 0x8b, 0x16, 0x66, 0x89, 0x10, 0xff, 0xc1, 0x89, 0x4f, 0x04, 0xff, 0xc9}},
+    // lea eax, [rax + 2]: the size two more.
+    {.name = "M-PBd", .offset = game_code::PB_PTR_ENTRY + 0x1a, .size = 1, .bytes = {0x02}, .original = {0x01}},
+    // add eax, 1 for the lea: the same registers and memory, other flags.
+    {.name = "M-PBe",
+     .offset = game_code::PB_PTR_ENTRY + 0x18,
+     .size = 3,
+     .bytes = {0x83, 0xc0, 0x01},
+     .original = {0x8d, 0x40, 0x01}},
+    // The full list's pushes with r14 before r15.
+    {.name = "M-PBf",
+     .offset = game_code::PB_U16_ENTRY + 0x21,
+     .size = 4,
+     .bytes = {0x41, 0x56, 0x41, 0x57},
+     .original = {0x41, 0x57, 0x41, 0x56}},
+    // The jump back one byte early, into the game's third push.
+    {.name = "M-PBg", .offset = game_code::PB_U16_ENTRY + 0x2d, .size = 1, .bytes = {0x55}, .original = {0x56}},
+    // The full list's third push left out (a 2-byte nop).
+    {.name = "M-PBo", .offset = game_code::PB_U16_ENTRY + 0x25, .size = 2, .bytes = {0x66, 0x90}, .original = {0x41, 0x54}},
+}};
+static_assert(std::ranges::all_of(PB_MUTANTS, [](const MathsMutant& mutant) {
+  return std::equal(mutant.original.begin(), mutant.original.begin() + mutant.size,
+                    game_code::KERNEL_BLOCK_PLAIN.begin() + mutant.offset)
+         && mutant.offset >= game_code::PB_U16_ENTRY;
+}), "each list append mutant's original is its kernel's bytes at its offset");
 // Wrong 16-byte copy kernels (stlf_34f37f6), the same way. The 16-byte copy's state cases must fail on each.
 inline constexpr std::array<MathsMutant, 3> STLF_KERNEL_MUTANTS = {{
     // The first pinsrw into word 1: the word at 4 lands in the first dword's upper half.
@@ -1721,10 +1760,15 @@ int wmain(int argc, wchar_t** argv) {
            && std::memcmp(at(stubs), block.data(), block.size()) == 0;
   };
   const size_t stubs_bytes = (game_code::BLOCK_ALIGNMENT - 1) + game_code::LAYOUT.bytes;
-  // The maths step's request for its pointer slots, after the stubs' (main.cpp): a cache line of their own.
-  constexpr size_t MATHS_SLOTS_BYTES = (game_code::BLOCK_ALIGNMENT - 1) + game_code::BLOCK_ALIGNMENT;
-  static_assert(game_code::SLOT_FORM_COUNT * sizeof(uintptr_t) <= game_code::BLOCK_ALIGNMENT,
-                "the slot cases count the cache line's request, which main.cpp makes while the slots fit one line");
+  // The maths step's first request for its pointer slots, after the stubs' (main.cpp), as a literal: 7 bytes of
+  // alignment, the ten other forms' slots and atan2_lrint's behind them.
+  constexpr size_t MATHS_SLOTS_BYTES = 95;
+  static_assert(game_code::SLOT_FORM_COUNT == 10 && FORM_COUNT == 11);
+  // The slots' place in code memory handed out from `memory` on by an init with only the game code row: behind the
+  // gap and the stubs, at the next 8 bytes.
+  const auto slots_at = [stubs_bytes](uintptr_t memory) {
+    return (memory + game_code::LEAD_GAP_BYTES + stubs_bytes + (sizeof(uintptr_t) - 1)) & ~(sizeof(uintptr_t) - 1);
+  };
   const auto stubs_line = [&](uintptr_t stubs) {
     char line[160];
     std::snprintf(line, sizeof(line), "renodx_attila64: game code stubs %#zx..%#zx (%s bytes at %#zx)", stubs,
@@ -1925,7 +1969,7 @@ int wmain(int argc, wchar_t** argv) {
          "group: a changed byte of the half's site, which is only checked, takes the sprite group out alone");
   {
     // A changed byte of the entry copy's site (its nop, in its compare window): that call site's group alone is out,
-    // in its own words, with no kernel line of its form; every other group is in.
+    // in its own words, with a 0 for its kernel in the append kernels' line; every other group is in.
     const Site& entry_site = SITES[LABEL_PB_COPY_7465FE];
     write_ini(true, true);
     const auto [plugin, result] = init_case(L"game_code_entry_copy_changed", entry_site.address + 5);
@@ -1935,7 +1979,8 @@ int wmain(int argc, wchar_t** argv) {
                                 [&](const Site& site) -> const char* {
                                   return (site.label == entry_site.label) ? "skipped (DIFFERS)" : nullptr;
                                 })
-               && !Logged("push_back kernels"),
+               && Logged("game code: push_back kernels 0x")
+               && Logged(" 0 (53, 51, 42 bytes; slots asked 95 B, granted 10 of 10 forms)"),
            "group: a changed byte of the entry copy's site refuses it as its own, and its group alone");
   }
   {
@@ -2664,12 +2709,14 @@ int wmain(int argc, wchar_t** argv) {
     std::memcpy(jump + 1, &displacement, sizeof(displacement));
   };
   // The references: each window's bytes from the game (the held ranges' copies taken above), the jump behind them.
+  // A jump entry form's site has none: its window is its whole function, which its own cases run in the image.
   constexpr size_t MATHS_REFERENCE_BYTES = 0x48;
   static_assert(std::ranges::all_of(CALL_SITES, [](const CallSite& call) {
-    return call.window_end - SITES[call.label].address + 5 <= MATHS_REFERENCE_BYTES;
+    return FORM_JUMP_ENTRY[call.form] || call.window_end - SITES[call.label].address + 5 <= MATHS_REFERENCE_BYTES;
   }));
   auto* maths_references = static_cast<uint8_t*>(api.code_near_game(CALL_SITES.size() * MATHS_REFERENCE_BYTES));
   for (size_t index = 0; index < CALL_SITES.size(); ++index) {
+    if (FORM_JUMP_ENTRY[CALL_SITES[index].form]) continue;
     const uint32_t address = SITES[CALL_SITES[index].label].address;
     const auto range = std::ranges::find_if(
         HELD_RANGES, [address](const HeldRange& held) { return held.lo <= address && address < held.hi; });
@@ -2755,11 +2802,13 @@ int wmain(int argc, wchar_t** argv) {
     return held;
   };
   // The loaded copy's latches (the block's movabs holds their address), and the same jump where each written site's
-  // window ends in the image; after an init, which checks those bytes as the game's first.
+  // window ends in the image; after an init, which checks those bytes as the game's first. Not behind a jump entry
+  // form's window: it ends with its function, whose ret ends the run, and the next function's bytes stay the game's.
   game_code::MathsLatches* maths_latches = nullptr;
   const auto maths_ready = [&](uintptr_t kernels) {
     std::memcpy(&maths_latches, at(kernels + game_code::MATHS_LATCH_ADDRESSES[0]), sizeof(maths_latches));
     for (const CallSite& call : CALL_SITES) {
+      if (FORM_JUMP_ENTRY[call.form]) continue;
       jump_to_exit(at(call.window_end));
       FlushInstructionCache(GetCurrentProcess(), at(call.window_end), 5);
     }
@@ -3726,6 +3775,9 @@ int wmain(int argc, wchar_t** argv) {
     const auto known_pb_ent = std::ranges::find_if(PB_ENT_MUTANTS, [name](const MathsMutant& candidate) {
       return std::ranges::equal(name, std::string_view(candidate.name));
     });
+    const auto known_pb = std::ranges::find_if(PB_MUTANTS, [name](const MathsMutant& candidate) {
+      return std::ranges::equal(name, std::string_view(candidate.name));
+    });
     const auto known_copy = std::ranges::find_if(STLF_KERNEL_MUTANTS, [name](const MathsMutant& candidate) {
       return std::ranges::equal(name, std::string_view(candidate.name));
     });
@@ -3749,6 +3801,8 @@ int wmain(int argc, wchar_t** argv) {
       mutant = &*known_sort;
     } else if (known_pb_ent != PB_ENT_MUTANTS.end()) {
       mutant = &*known_pb_ent;
+    } else if (known_pb != PB_MUTANTS.end()) {
+      mutant = &*known_pb;
     } else if (known_copy != STLF_KERNEL_MUTANTS.end()) {
       mutant = &*known_copy;
     } else if (known_entry != SORT_ENTRY_MUTANTS.end()) {
@@ -3759,7 +3813,8 @@ int wmain(int argc, wchar_t** argv) {
       sprite_mutant = &*known_sprite;
     } else {
       std::printf("FAIL: no mutant of that name in maths_mutants.h (LRINT_MUTANTS too), SORT_MUTANTS, PB_ENT_MUTANTS, "
-                  "STLF_KERNEL_MUTANTS, SORT_ENTRY_MUTANTS, CELL_MUTANTS or sprite_mutants.h\n");
+                  "PB_MUTANTS, STLF_KERNEL_MUTANTS, SORT_ENTRY_MUTANTS, CELL_MUTANTS or sprite_mutants.h
+");
       return 1;
     }
   }
@@ -3769,17 +3824,15 @@ int wmain(int argc, wchar_t** argv) {
     const auto [plugin, result] = init_case(L"maths_default", 0);
     const auto [slots, kernels] = maths_placed();
     const auto [lrint_kernel, lrint_slot] = lrint_placed();
-    const bool placed = result == 0 && kernels != 0
-                        && slots == stubs_at(memory + game_code::LEAD_GAP_BYTES + stubs_bytes, 0);
-    Expect(placed, "maths: the init's line names the block and its slots, a cache line of their own behind the stubs");
-    // No silent fallback: in the default start atan2_lrint has its slot, in the line grant's slack right behind the
-    // line or right in front of it, and its sites are its own.
+    const bool placed = result == 0 && kernels != 0 && slots == slots_at(memory);
+    Expect(placed, "maths: the init's line names the block and its slots, at the next 8 bytes behind the stubs");
+    // No silent fallback: in the default start atan2_lrint has its slot, right behind the other forms' in the first
+    // request's grant, and its sites are its own.
     const size_t lrint_sites = static_cast<size_t>(std::ranges::count(CALL_SITES, FORM_ATAN2_LRINT, &CallSite::form));
     Expect(placed && lrint_sites == 10 && lrint_kernel == kernels + game_code::LRINT_BASE
-               && (lrint_slot == slots + game_code::BLOCK_ALIGNMENT || lrint_slot == slots - sizeof(uintptr_t))
-               && !Logged("atan2_lrint off")
+               && lrint_slot == slots + (game_code::SLOT_FORM_COUNT * sizeof(uintptr_t)) && !Logged("atan2_lrint off")
                && lrint_sites_hold(true, [lrint_slot = lrint_slot](const Site&) { return lrint_slot; }),
-           "maths: in the default start atan2_lrint has its slot beside the line and its ten sites call through it "
+           "maths: in the default start atan2_lrint has its slot behind the others and its ten sites call through it "
            "and jump over the game's int tail; no line says it is off");
     bool sites_right = placed;
     if (placed) {
@@ -3805,6 +3858,10 @@ int wmain(int argc, wchar_t** argv) {
         if (call.form == FORM_STLF_34F37F6) {
           written[game_code::CALL_SITE_SLOT_END] = 0x90;
         }
+        // A list append entry: a jmp through the slot.
+        if (FORM_JUMP_ENTRY[call.form]) {
+          written[1] = 0x25;
+        }
         uintptr_t entry = 0;
         std::memcpy(&entry, at(slot), sizeof(entry));
         sites_right = sites_right && std::memcmp(at(site.address), written.data(), site.length) == 0
@@ -3813,8 +3870,8 @@ int wmain(int argc, wchar_t** argv) {
                       && logged_line(site_line(site, "applied"));
       }
       Expect(sites_right, "maths: each site is the call through its form's slot, the jmp short to its window's end and "
-                          "its slot words (a call-only form's: the call alone, or with its nop), the byte behind it "
-                          "the game's; the slot holds the form's kernel");
+                          "its slot words (a call-only form's: the call alone, or with its nop; a jump entry "
+                          "form's: the jmp alone), the byte behind it the game's; the slot holds the form's kernel");
     }
     // A site that calls through another place, or a slot without its kernel, is not run: those bytes are not ours.
     if (sites_right) {
@@ -3839,6 +3896,10 @@ int wmain(int argc, wchar_t** argv) {
                  && game_code::SORT_ENTRY_ENTRY % game_code::BLOCK_ALIGNMENT == 0
                  && kernel_at(game_code::LRINT_BASE, game_code::LRINT_KERNEL)
                  && game_code::LRINT_BASE % game_code::BLOCK_ALIGNMENT == 0
+                 && kernel_at(game_code::PB_U16_ENTRY, game_code::PB_U16_KERNEL)
+                 && game_code::PB_U16_ENTRY % game_code::BLOCK_ALIGNMENT == 0
+                 && kernel_at(game_code::PB_PTR_ENTRY, game_code::PB_PTR_KERNEL)
+                 && game_code::PB_PTR_ENTRY % game_code::BLOCK_ALIGNMENT == 0
                  && maths_latches->fp_state_seen == 0
                  && std::ranges::all_of(maths_latches->used, [](const std::atomic<uint8_t>& used) { return used == 0; }),
              "maths: the block is the kernels' bytes with the latches' address and, for atan2_lrint, the atan2 core's "
@@ -4358,16 +4419,461 @@ int wmain(int argc, wchar_t** argv) {
         entry_expect(edge_differs,
                      "entry copy: the last free element, the largest list, an entry that overlaps its element and a "
                      "list without storage leave the game's registers, flags and memory");
-        // The zeros: the two list appends' kernels and their bytes, which come with their own sites.
-        char kernel_line[160];
+        // The three append kernels' line: the 16-bit list's, the pointer list's, the entry copy's.
+        char kernel_line[192];
         std::snprintf(kernel_line, sizeof(kernel_line),
-                      "renodx_attila64: game code: push_back kernels 0 0 %#zx (0, 0, %zu bytes; slots asked %zu B, "
-                      "granted %zu of %zu forms)",
-                      kernels + game_code::PB_ENT_ENTRY, game_code::PB_ENT_KERNEL.size(), MATHS_SLOTS_BYTES,
-                      game_code::SLOT_FORM_COUNT, game_code::SLOT_FORM_COUNT);
+                      "renodx_attila64: game code: push_back kernels %#zx %#zx %#zx (53, 51, 42 bytes; slots asked 95 "
+                      "B, granted 10 of 10 forms)",
+                      kernels + game_code::PB_U16_ENTRY, kernels + game_code::PB_PTR_ENTRY,
+                      kernels + game_code::PB_ENT_ENTRY);
         Expect(logged_line(kernel_line),
-               "entry copy: the init's line names the kernel, its bytes and what the slots took");
+               "entry copy: the init's line names the three append kernels, their bytes and what the slots took");
         end_window(true);
+      }
+
+      // The two list append entries (the jump entry forms pb_u16 and pb_ptr). The generated rows are the design's and
+      // each written site differs from the game's in exactly its six bytes, a jmp through its form's slot; the rest
+      // of its function, its held range, is the game's. Then each function entered as its callers enter it and left
+      // by its ret, with the site written and with the game's bytes:
+      // with room in the list (the game's bytes run in a copy: with room the function calls nothing and jumps only
+      // inside itself) ours leaves every general register, MXCSR, xmm0-15 and all memory as the game's do, the
+      // pointer list's with the game's flags too (the 16-bit list's kernel leaves other flags, which no caller
+      // reads: sites.h). Apart: the 40 bytes below the entry's rsp, where the game leaves its five pushes and ours
+      // writes nothing;
+      // a full list up to the jump back (the kernel's copy with its jump-back quadword aimed at the thunk, against
+      // the game's three pushes): the same stack and registers but rcx and rdx, which hold the size and the capacity
+      // the kernel read and the game's next instructions load again;
+      // a full list through the kernel's own jump back and the game's grow code to its ret, in the image, with the
+      // game's allocator and its free replaced by the stand-ins below for both runs: everything the same, flags too.
+      {
+        struct AppendForm {
+          const char* name = nullptr;
+          SiteLabel label = LABEL_COUNT;
+          MathsForm form = FORM_ATAN2;
+          size_t kernel = 0;  // in the block
+          size_t kernel_bytes = 0;
+          uint64_t back = 0;
+          uint32_t end = 0;  // the function's
+          uint64_t span_hash = 0;
+          uint64_t whole_hash = 0;
+          std::array<uint8_t, 6> pushes = {};
+          // The list's fields from rdi, and an element's bytes.
+          size_t capacity_at = 0;
+          size_t size_at = 0;
+          size_t data_at = 0;
+          size_t element_bytes = 0;
+          // rsi is the element's address (the 16-bit list) or the element itself (the pointer list).
+          bool by_address = false;
+          uint64_t flags_mask = 0;
+          // The element's store in the function and in the kernel: where a list without storage faults (the pointer
+          // list has no test for it; 0: the form has the test).
+          uint32_t store = 0;
+          size_t kernel_store = 0;
+        };
+        constexpr uintptr_t ALLOCATE = 0x525f10;
+        constexpr uintptr_t RELEASE = 0x525fd0;
+        constexpr size_t FRAME_BYTES = 40;
+        // What the grow runs see besides the arena: the stand-ins' record, the list's old storage and the block the
+        // allocator's stand-in hands out.
+        struct GrowMemory {
+          uint64_t allocations = 0;
+          uint64_t allocated_bytes = 0;
+          uint64_t allocated_heap = 0;
+          uint64_t released = 0;
+          uint64_t block = 0;
+          std::array<uint8_t, 0x8000> old_storage = {};
+          std::array<uint8_t, 0x10100> fresh = {};
+          bool operator==(const GrowMemory&) const = default;
+        };
+        static_assert(offsetof(GrowMemory, allocated_bytes) == 0x08 && offsetof(GrowMemory, allocated_heap) == 0x10
+                      && offsetof(GrowMemory, released) == 0x18 && offsetof(GrowMemory, block) == 0x20);
+        const auto grow = std::make_unique<GrowMemory>();
+        // movabs rax, grow; inc qword ptr [rax]; mov [rax + 0x8], rdi; mov [rax + 0x10], rsi; mov rax, [rax + 0x20]; ret
+        std::array<uint8_t, 26> allocate_stand_in = {0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0x48, 0xff, 0x00, 0x48, 0x89, 0x78, 0x08,
+                                                    0x48, 0x89, 0x70, 0x10, 0x48, 0x8b, 0x40, 0x20, 0xc3};
+        // movabs rax, grow; mov [rax + 0x18], rdi; ret
+        std::array<uint8_t, 15> release_stand_in = {0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0x48, 0x89, 0x78, 0x18, 0xc3};
+        const auto grow_address = reinterpret_cast<uintptr_t>(grow.get());
+        std::memcpy(allocate_stand_in.data() + 2, &grow_address, sizeof(grow_address));
+        std::memcpy(release_stand_in.data() + 2, &grow_address, sizeof(grow_address));
+        // These runs' memory is an arena of their own with room below it: a run that ends in an exception (the
+        // pointer list without storage; a wrong kernel's jump) has Windows write the exception's records below the
+        // run's rsp, further down than the shared arena reaches.
+        struct DeepArena {
+          std::array<uint8_t, 0x6000> below = {};
+          Arena arena;
+        };
+        static DeepArena deep;
+        Arena& memory = deep.arena;
+        const auto memory_at = [&memory](size_t offset) {
+          return reinterpret_cast<uintptr_t>(memory.bytes.data() + offset);
+        };
+        // One run with any exception in it caught (a wrong kernel may jump anywhere): whether one was.
+        void* trap = AddVectoredExceptionHandler(1, TrapAnyException);
+        const auto trapped_run = [&](uintptr_t target, const CpuState& in, CpuState* out) {
+          trap_armed = true;
+          run(target, in, out);
+          const bool trapped = !trap_armed;
+          trap_armed = false;
+          return trapped;
+        };
+        for (const AppendForm& append :
+             {AppendForm{.name = "list append (16-bit)",
+                         .label = LABEL_PB_ENTRY_6B7F50,
+                         .form = FORM_PB_U16,
+                         .kernel = game_code::PB_U16_ENTRY,
+                         .kernel_bytes = game_code::PB_U16_KERNEL.size(),
+                         .back = PB_U16_BACK,
+                         .end = 0x6b8072,
+                         .span_hash = 0x831535c9fd19da7e,
+                         .whole_hash = 0x90b774c9bf1883e0,
+                         .pushes = {0x41, 0x57, 0x41, 0x56, 0x41, 0x54},
+                         .capacity_at = 0,
+                         .size_at = 4,
+                         .data_at = 8,
+                         .element_bytes = 2,
+                         .by_address = true},
+              AppendForm{.name = "list append (pointer)",
+                         .label = LABEL_PB_ENTRY_6877B0,
+                         .form = FORM_PB_PTR,
+                         .kernel = game_code::PB_PTR_ENTRY,
+                         .kernel_bytes = game_code::PB_PTR_KERNEL.size(),
+                         .back = PB_PTR_BACK,
+                         .end = 0x687861,
+                         .span_hash = 0xb78d96aee3f343e3,
+                         .whole_hash = 0x7e4e3b1815cf5340,
+                         .pushes = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55},
+                         .capacity_at = 8,
+                         .size_at = 0xc,
+                         .data_at = 0x10,
+                         .element_bytes = 8,
+                         .flags_mask = ~uint64_t{0},
+                         .store = 0x68784c,
+                         .kernel_store = 0x14}}) {
+          const Site& site = SITES[append.label];
+          const auto call = std::ranges::find(CALL_SITES, append.label, &CallSite::label);
+          const HeldRange& range = *std::ranges::find(HELD_RANGES, append.label, &HeldRange::label);
+          const std::vector<uint8_t>& game_range = game_bytes[static_cast<size_t>(&range - HELD_RANGES.data())];
+          const std::string name = append.name;
+          const auto expect = [&name](bool ok, const char* what) { Expect(ok, (name + ": " + what).c_str()); };
+          uint64_t source_back = 0;
+          std::memcpy(&source_back,
+                      game_code::KERNEL_BLOCK_PLAIN.data() + append.kernel + append.kernel_bytes - sizeof(source_back),
+                      sizeof(source_back));
+          expect(site.address + append.pushes.size() == append.back && site.length == append.pushes.size()
+                     && site.kind == SITE_CALL && site.row == ROW_GAME_CODE
+                     && std::equal(append.pushes.begin(), append.pushes.end(), site.window.data() + SITE_MARGIN)
+                     && call != CALL_SITES.end() && call->form == append.form && call->word_count == 0
+                     && call->plain_end == 0 && call->window_end == append.end && FORM_JUMP_ENTRY[append.form]
+                     && FORM_CALL_ONLY[append.form] && range.lo == site.address && range.hi == append.end
+                     && range.span_hash == append.span_hash && range.whole_hash == append.whole_hash
+                     && source_back == append.back,
+                 "the row, its jump entry form and its held range, the whole function, are the design's; the "
+                 "kernel's last 8 bytes are the generated jump-back address");
+          std::array<uint8_t, 6> ours = {};
+          std::memcpy(ours.data(), at(site.address), ours.size());
+          int32_t displacement = 0;
+          std::memcpy(&displacement, ours.data() + 2, sizeof(displacement));
+          // A site that holds other bytes is not run below (they may store anywhere).
+          const bool site_written =
+              ours[0] == 0xff && ours[1] == 0x25
+              && site.address + game_code::CALL_SITE_SLOT_END + displacement
+                     == slots + (sizeof(uintptr_t) * game_code::FORM_SLOT[append.form])
+              && std::memcmp(at(site.address - SITE_MARGIN), site.window.data(), SITE_MARGIN) == 0
+              && std::memcmp(at(site.address + site.length), game_range.data() + SITE_MARGIN + site.length,
+                             range.hi - range.lo - site.length)
+                     == 0;
+          expect(site_written, "the written site is the jmp through its slot, six bytes; the bytes in front of it "
+                               "and the rest of its function are the game's");
+          // The game's bytes for the runs with room: a copy of the function with the game's six bytes at its start.
+          const size_t function_bytes = range.hi - range.lo;
+          auto* game_function = static_cast<uint8_t*>(api.code_near_game(function_bytes));
+          std::memcpy(game_function, game_range.data() + SITE_MARGIN, function_bytes);
+          FlushInstructionCache(GetCurrentProcess(), game_function, function_bytes);
+          // One append: the list at rdi in the arena, rsi, the return address the thunk's pad.
+          struct ListCall {
+            uint32_t capacity = 0;
+            uint32_t size = 0;
+            uint64_t data = 0;
+            uint64_t rsi = 0;
+          };
+          CpuState in = random_state();
+          const auto enter = [&](const ListCall& list) {
+            in.gpr[RSP] = memory_at(ARENA_RSP);
+            in.gpr[RDI] = memory_at(ARENA_INPUT);
+            in.gpr[RSI] = list.rsi;
+            std::memcpy(memory.bytes.data() + ARENA_RSP, &exit_pad, sizeof(exit_pad));
+            // Behind the return address no address at all: a wrong kernel that returns through it stops there.
+            std::memset(memory.bytes.data() + ARENA_RSP + sizeof(exit_pad), 0xa5, sizeof(exit_pad));
+            std::memset(memory.bytes.data() + ARENA_RSP - FRAME_BYTES, 0xa5, FRAME_BYTES);
+            std::memcpy(memory.bytes.data() + ARENA_INPUT + append.capacity_at, &list.capacity, sizeof(list.capacity));
+            std::memcpy(memory.bytes.data() + ARENA_INPUT + append.size_at, &list.size, sizeof(list.size));
+            std::memcpy(memory.bytes.data() + ARENA_INPUT + append.data_at, &list.data, sizeof(list.data));
+          };
+          // With room: what ours left other than the game's (nullptr: nothing). `faults`: a list without storage
+          // whose form does not test for it, where both runs must stop at the element's store with nothing stored.
+          const auto fast_differs = [&](const ListCall& list, bool faults) -> const char* {
+            if (!site_written) return "the written site (not run)";
+            enter(list);
+            const Arena before = memory;
+            CpuState game_out;
+            const bool game_trapped = trapped_run(reinterpret_cast<uintptr_t>(game_function), in, &game_out);
+            const uintptr_t game_trap = trap_address;
+            Arena game_arena = memory;
+            memory = before;
+            CpuState out;
+            const bool trapped = trapped_run(site.address, in, &out);
+            if (game_trapped != faults) return "the game's bytes: an exception, or none where one is due";
+            if (trapped != faults) return "an exception, or none where the game's bytes have one";
+            if (faults) {
+              // Below the run's rsp lie Windows' records of each exception: the memory from the return address up.
+              std::memcpy(game_arena.bytes.data(), memory.bytes.data(), ARENA_RSP);
+              if (memory != game_arena) return "the memory of a run that stops at the store";
+              uint32_t size = 0;
+              std::memcpy(&size, memory.bytes.data() + ARENA_INPUT + append.size_at, sizeof(size));
+              if (trap_code != EXCEPTION_ACCESS_VIOLATION || trap_address != kernels + append.kernel + append.kernel_store
+                  || game_trap != reinterpret_cast<uintptr_t>(game_function) + (append.store - range.lo)) {
+                return "where the run without storage stops";
+              }
+              return ((size == list.size) ? nullptr : "the size of a list whose store faulted");
+            }
+            // Below the entry's rsp ours leaves what was there: the thunk's flags push in the first 8 bytes, the
+            // fill below them. The game's five pushes go in the same 40 bytes.
+            std::array<uint8_t, FRAME_BYTES> untouched = {};
+            std::memset(untouched.data(), 0xa5, untouched.size());
+            std::memcpy(untouched.data() + FRAME_BYTES - sizeof(in.flags), &in.flags, sizeof(in.flags));
+            if (std::memcmp(memory.bytes.data() + ARENA_RSP - FRAME_BYTES, untouched.data(), untouched.size()) != 0) {
+              return "the bytes below the entry's rsp (ours writes none)";
+            }
+            std::memcpy(game_arena.bytes.data() + ARENA_RSP - FRAME_BYTES, untouched.data(), untouched.size());
+            if (memory != game_arena) return "the memory";
+            return difference(game_out, out, append.flags_mask);
+          };
+          const auto report = [&](const char* differs, const char* what) {
+            if (differs != nullptr) {
+              std::printf("    %s differs: %s\n", append.name, differs);
+            }
+            expect(differs == nullptr, what);
+          };
+          const uint64_t list_address = memory_at(ARENA_INPUT);
+          // 2^20 appends with room: a random size with a capacity above it over the whole range, the element's place
+          // at each of 8 offsets in the arena, a random value (at each of 16 places); a new state every 4096.
+          const char* random_differs = nullptr;
+          for (uint32_t count = 0; count < (uint32_t{1} << 20) && random_differs == nullptr; ++count) {
+            if ((count & 0xfff) == 0) {
+              in = random_state();
+            }
+            const uint64_t value = random();
+            uint8_t* const value_place = memory.bytes.data() + ARENA_R13 + ((count >> 3) & 15);
+            std::memcpy(value_place, &value, sizeof(value));
+            const uint32_t size = std::min(static_cast<uint32_t>(random()), 0xfffffffeU);
+            const uint32_t capacity = size + 1 + static_cast<uint32_t>(random() % (0xffffffffU - size));
+            random_differs = fast_differs(
+                {.capacity = capacity,
+                 .size = size,
+                 .data = memory_at(ARENA_ROW + (count & 7)) - (append.element_bytes * uint64_t{size}),
+                 .rsi = (append.by_address ? reinterpret_cast<uint64_t>(value_place) : value)},
+                false);
+            uint32_t size_after = 0;
+            std::memcpy(&size_after, memory.bytes.data() + ARENA_INPUT + append.size_at, sizeof(size_after));
+            if (random_differs == nullptr
+                && (size_after != size + 1
+                    || std::memcmp(memory.bytes.data() + ARENA_ROW + (count & 7), &value, append.element_bytes) != 0)) {
+              random_differs = "the size or the element (both runs)";
+            }
+          }
+          report(random_differs, "2^20 appends with room leave the game's registers and memory (the pointer list's "
+                                 "its flags too), and nothing below the entry's rsp");
+          // The edges: the last free element; the largest list; a list without storage at three sizes (the 16-bit
+          // list: nothing stored, the size counts; the pointer list: both runs stop at the store); the element's
+          // place on each byte of the list's own fields and around them, the size field among them (the element is
+          // stored first, the size second); and (the 16-bit list) the value read from each of those bytes and from
+          // around the element's own place.
+          const uint64_t value_address = memory_at(ARENA_R13);
+          const uint64_t plain_rsi = (append.by_address ? value_address : 0x1122334455667788);
+          const char* edge_differs = fast_differs({.capacity = 8,
+                                                   .size = 7,
+                                                   .data = memory_at(ARENA_ROW) - (append.element_bytes * 7),
+                                                   .rsi = plain_rsi},
+                                                  false);
+          if (edge_differs == nullptr) {
+            edge_differs =
+                fast_differs({.capacity = 0xffffffff,
+                              .size = 0xfffffffe,
+                              .data = memory_at(ARENA_ROW) - (append.element_bytes * uint64_t{0xfffffffe}),
+                              .rsi = plain_rsi},
+                             false);
+          }
+          for (const uint32_t size : {0U, 1U, 0x12345U}) {
+            if (edge_differs != nullptr) break;
+            edge_differs = fast_differs({.capacity = size + 1,
+                                         .size = size,
+                                         .data = uint64_t{0} - (append.element_bytes * uint64_t{size}),
+                                         .rsi = plain_rsi},
+                                        append.store != 0);
+          }
+          for (int64_t offset = -8; offset <= 0x20 && edge_differs == nullptr; ++offset) {
+            for (const uint32_t size : {3U, 0x7fff0001U}) {
+              if (edge_differs != nullptr) break;
+              // The capacity is read before the element is stored: an element on it changes nothing of this call.
+              edge_differs =
+                  fast_differs({.capacity = size + 9,
+                                .size = size,
+                                .data = list_address + static_cast<uint64_t>(offset) - (append.element_bytes * uint64_t{size}),
+                                .rsi = plain_rsi},
+                               false);
+              if (edge_differs == nullptr && append.by_address) {
+                edge_differs = fast_differs({.capacity = size + 9,
+                                             .size = size,
+                                             .data = memory_at(ARENA_ROW) - (append.element_bytes * uint64_t{size}),
+                                             .rsi = list_address + static_cast<uint64_t>(offset)},
+                                            false);
+              }
+              if (edge_differs == nullptr && append.by_address) {
+                edge_differs = fast_differs({.capacity = size + 9,
+                                             .size = size,
+                                             .data = memory_at(ARENA_ROW) - (append.element_bytes * uint64_t{size}),
+                                             .rsi = memory_at(ARENA_ROW) + static_cast<uint64_t>(offset)},
+                                            false);
+              }
+            }
+          }
+          report(edge_differs, "the last free element, the largest list, a list without storage, an element on the "
+                               "list's own fields and a value read from them leave what the game's bytes leave");
+          // A full list up to the jump back. The game's side: the site's three pushes, then the thunk. Ours: the
+          // kernel as the block holds it, its jump-back quadword the thunk's pad (so this case sees the pushes and
+          // the registers, not the jump's target: the grow runs below take the kernel's own).
+          auto* slow_code = static_cast<uint8_t*>(api.code_near_game(append.pushes.size() + 5 + append.kernel_bytes));
+          uint8_t* const slow_kernel = std::copy(append.pushes.begin(), append.pushes.end(), slow_code) + 5;
+          jump_to_exit(slow_kernel - 5);
+          std::memcpy(slow_kernel, at(kernels + append.kernel), append.kernel_bytes);
+          std::memcpy(slow_kernel + append.kernel_bytes - sizeof(exit_pad), &exit_pad, sizeof(exit_pad));
+          FlushInstructionCache(GetCurrentProcess(), slow_code, append.pushes.size() + 5 + append.kernel_bytes);
+          const char* slow_differs = nullptr;
+          for (const auto& [capacity, size] : std::initializer_list<std::pair<uint32_t, uint32_t>>{
+                   {5, 5}, {4, 9}, {0, 0}, {0, 3}, {0xffffffff, 0xffffffff}, {1, 1}}) {
+            if (slow_differs != nullptr) break;
+            in = random_state();
+            // A kernel that takes the append all the same stores into the arena.
+            enter({.capacity = capacity,
+                   .size = size,
+                   .data = memory_at(ARENA_ROW) - (append.element_bytes * uint64_t{size}),
+                   .rsi = plain_rsi});
+            const Arena before = memory;
+            CpuState game_out;
+            const bool game_trapped = trapped_run(reinterpret_cast<uintptr_t>(slow_code), in, &game_out);
+            const Arena game_arena = memory;
+            memory = before;
+            CpuState out;
+            if (trapped_run(reinterpret_cast<uintptr_t>(slow_kernel), in, &out) || game_trapped) {
+              slow_differs = "an exception";
+              break;
+            }
+            // The kernel read the capacity into edx and, with storage, the size into ecx.
+            const bool size_read = append.by_address || capacity != 0;
+            if (out.gpr[RDX] != capacity || out.gpr[RCX] != (size_read ? uint64_t{size} : in.gpr[RCX])) {
+              slow_differs = "rcx or rdx (the size and the capacity the kernel read)";
+              break;
+            }
+            out.gpr[RCX] = game_out.gpr[RCX];
+            out.gpr[RDX] = game_out.gpr[RDX];
+            slow_differs = difference(game_out, out, 0);
+            if (slow_differs == nullptr && game_out.gpr[RSP] != memory_at(ARENA_RSP) - 24) {
+              slow_differs = "the game's three pushes (the test's own copy)";
+            }
+            if (slow_differs == nullptr && memory != game_arena) {
+              slow_differs = "the memory (the three pushed registers)";
+            }
+          }
+          report(slow_differs, "a full list (size at, above and without a capacity) reaches the jump back with the "
+                               "game's three pushes on the stack and every register but rcx and rdx the game's");
+          // A full list through the kernel's own jump back and the game's grow code, in the image. Both runs enter
+          // the function's first byte: the game's six bytes there for the one, the written site for the other.
+          std::array<uint8_t, sizeof(allocate_stand_in)> game_allocate = {};
+          std::array<uint8_t, sizeof(release_stand_in)> game_release = {};
+          std::memcpy(game_allocate.data(), at(ALLOCATE), game_allocate.size());
+          std::memcpy(game_release.data(), at(RELEASE), game_release.size());
+          std::memcpy(at(ALLOCATE), allocate_stand_in.data(), allocate_stand_in.size());
+          std::memcpy(at(RELEASE), release_stand_in.data(), release_stand_in.size());
+          FlushInstructionCache(GetCurrentProcess(), at(ALLOCATE), allocate_stand_in.size());
+          FlushInstructionCache(GetCurrentProcess(), at(RELEASE), release_stand_in.size());
+          const auto site_holds = [&](const uint8_t* bytes) {
+            std::memcpy(at(site.address), bytes, site.length);
+            FlushInstructionCache(GetCurrentProcess(), at(site.address), site.length);
+          };
+          const char* grow_differs = (site_written ? nullptr : "the written site (not run)");
+          struct GrowCase {
+            uint32_t capacity = 0;
+            bool value_in_storage = false;
+          };
+          for (const GrowCase& grow_case :
+               {GrowCase{.capacity = 0}, GrowCase{.capacity = 1}, GrowCase{.capacity = 2}, GrowCase{.capacity = 3},
+                GrowCase{.capacity = 255}, GrowCase{.capacity = 4096}, GrowCase{.capacity = 1, .value_in_storage = true},
+                GrowCase{.capacity = 255, .value_in_storage = true}}) {
+            if (grow_differs != nullptr) break;
+            // The value's place inside the old storage is the 16-bit list's case: the pointer list takes the value.
+            if (grow_case.value_in_storage && !append.by_address) continue;
+            in = random_state();
+            *grow = {};
+            grow->block = reinterpret_cast<uint64_t>(grow->fresh.data()) + 0x80;
+            for (uint8_t& byte : grow->old_storage) {
+              byte = static_cast<uint8_t>(random());
+            }
+            for (uint8_t& byte : grow->fresh) {
+              byte = static_cast<uint8_t>(random());
+            }
+            const auto old_storage = reinterpret_cast<uint64_t>(grow->old_storage.data());
+            enter({.capacity = grow_case.capacity,
+                   .size = grow_case.capacity,
+                   .data = ((grow_case.capacity != 0) ? old_storage : 0),
+                   .rsi = (grow_case.value_in_storage
+                               ? (old_storage + (append.element_bytes * uint64_t{grow_case.capacity / 2}))
+                               : plain_rsi)});
+            const Arena before = memory;
+            const auto grow_before = std::make_unique<GrowMemory>(*grow);
+            site_holds(site.window.data() + SITE_MARGIN);
+            CpuState game_out;
+            const bool game_trapped = trapped_run(site.address, in, &game_out);
+            const Arena game_arena = memory;
+            const auto game_grow = std::make_unique<GrowMemory>(*grow);
+            memory = before;
+            *grow = *grow_before;
+            site_holds(ours.data());
+            CpuState out;
+            const bool trapped = trapped_run(site.address, in, &out);
+            uint32_t size_after = 0;
+            std::memcpy(&size_after, game_arena.bytes.data() + ARENA_INPUT + append.size_at, sizeof(size_after));
+            uint64_t data_after = 0;
+            std::memcpy(&data_after, game_arena.bytes.data() + ARENA_INPUT + append.data_at, sizeof(data_after));
+            if (game_trapped || game_grow->allocations != 1 || size_after != grow_case.capacity + 1
+                || data_after != game_grow->block
+                || game_grow->allocated_bytes
+                       != append.element_bytes * ((grow_case.capacity != 0) ? (2 * uint64_t{grow_case.capacity}) : 1)
+                || game_grow->released != ((grow_case.capacity != 0) ? old_storage : 0)
+                || std::memcmp(game_grow->fresh.data() + 0x80, grow_before->old_storage.data(),
+                               append.element_bytes * grow_case.capacity)
+                       != 0) {
+              grow_differs = "the game's bytes do not grow the list (the test's own stand-ins)";
+            } else if (trapped) {
+              std::printf("    exception %#lx at %#zx\n", trap_code, trap_address);
+              grow_differs = "an exception";
+            } else if (const char* differs = difference(game_out, out, ~uint64_t{0}); differs != nullptr) {
+              grow_differs = differs;
+            } else if (memory != game_arena) {
+              grow_differs = "the memory (the list or the stack)";
+            } else if (!(*grow == *game_grow)) {
+              grow_differs = "the new storage, the old one or the allocator's calls";
+            }
+          }
+          std::memcpy(at(ALLOCATE), game_allocate.data(), game_allocate.size());
+          std::memcpy(at(RELEASE), game_release.data(), game_release.size());
+          FlushInstructionCache(GetCurrentProcess(), at(ALLOCATE), game_allocate.size());
+          FlushInstructionCache(GetCurrentProcess(), at(RELEASE), game_release.size());
+          report(grow_differs, "a full list, with and without storage, grows through the kernel's own jump back as "
+                               "through the game's bytes: registers, flags, the list, the new storage, the "
+                               "allocator's calls and the stack");
+        }
+        RemoveVectoredExceptionHandler(trap);
       }
 
       // The 16-byte copy site (the call-only form stlf_34f37f6 with a 1-byte nop): the generated row is the design's;
@@ -4750,21 +5256,23 @@ int wmain(int argc, wchar_t** argv) {
     return failures;
   }
   {
-    // The loader's page without a cache line for the slots: the slots alone, and the sites written all the same.
+    // The loader's page without room for the first request (95 bytes): the next one, the ten other forms' slots alone
+    // (87 bytes), and the sites written all the same, atan2_lrint's as plain atan2.
     write_ini(true, true);
     const size_t used_before = near_code_used;
     failing_code_calls = 0b10;
     const auto [plugin, result] = init_case(L"maths_small_slots", 0);
     const auto [slots, kernels] = maths_placed();
-    // 71: 7 bytes of alignment and the 8 other forms' slots, as without atan2_lrint.
+    // 87: 7 bytes of alignment and the 10 other forms' slots, as without atan2_lrint.
     Expect(result == 0 && failing_code_calls == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && kernels != 0
                && slots % sizeof(uintptr_t) == 0
-               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + 71,
-           "maths: without a cache line left for them the slots take their own bytes only, the sites are written");
-    Expect(Logged("slots asked 71 B, granted 8 of 8 forms)"),
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + 87,
+           "maths: without room for atan2_lrint's slot the other forms' slots take their own bytes only, the sites "
+           "are written");
+    Expect(Logged("slots asked 87 B, granted 10 of 10 forms)"),
            "maths: the append kernels' line names that request and every form granted");
-    // A grant of single slots has no room for atan2_lrint's: its sites are plain atan2 sites, said in one line, and
-    // the block still holds the core's edits (the kernels are placed before the slots are asked for).
+    // That grant has no room for atan2_lrint's slot: its sites are plain atan2 sites, said in one line, and the
+    // block still holds the core's edits (the kernels are placed before the slots are asked for).
     Expect(kernels != 0 && lrint_placed().second == 0
                && logged_count("renodx_attila64: game code: x87 maths: atan2_lrint off (no room for its slot), its 10 "
                                "sites as atan2")
@@ -4775,7 +5283,7 @@ int wmain(int argc, wchar_t** argv) {
                                         return logged_line(site_line(SITES[call.label], "applied"));
                                       })
                && block_is(kernels, game_code::KERNEL_BLOCK_LRINT),
-           "maths: in a grant of single slots atan2_lrint has no slot: its sites are written as atan2 sites through "
+           "maths: in the other forms' own grant atan2_lrint has no slot: its sites are written as atan2 sites through "
            "atan2's slot to their atan2 windows' ends, in one line; every site is applied");
     if (kernels != 0 && plugin.game_started != nullptr) {
       // The slots are part of the game-start check: no line while each holds its kernel's address; one that changed
@@ -4793,7 +5301,7 @@ int wmain(int argc, wchar_t** argv) {
                  && logged_count("renodx_attila64: x87 maths slot sincos changed after we wrote it") == 1
                  && !Logged("x87 maths slot atan2") && !Logged("x87 maths slot sort_result"),
              "maths, game start: the slots unchanged give no line; a changed slot is seen, in its form's word");
-      // The call-only form's slot, the last of the cache line's, is looked at as the maths forms' are.
+      // The call-only form's slot is looked at as the maths forms' are.
       {
         const std::scoped_lock lock(log_mutex);
         log_lines.clear();
@@ -4840,78 +5348,84 @@ int wmain(int argc, wchar_t** argv) {
       Expect(window.differs == nullptr && window.path == 'f', "maths: a site through such slots runs the fast path");
     }
   }
-  // atan2_lrint's slot in the line grant's alignment slack, at four pinned places of the grant: the line starts 0, 55,
-  // 56 and 63 bytes into the grant's 127 (the fake loader passes over `skip` bytes first: the grant starts at 0, 9, 8
-  // and 1 past a cache line). The slot is the 8 bytes right behind the line while they are the grant's (up to 55),
-  // else the 8 bytes right in front of it. Only the 72 bytes of the slots are written: the rest of the grant and the
-  // 8 bytes on either side of it stay as they were (0xcc, set here before the init). Then once more at 56 with the
-  // test arm off: the same requests, nothing in front of the line, the sites plain, the block without the edits.
-  struct SlackCase {
+  // The first request's grant (95 bytes) at each of the 8 places of its start in a qword (the fake loader passes
+  // over `skip` bytes first): the ten other forms' slots at the grant's next 8 bytes, atan2_lrint's right behind
+  // them, inside the grant at each place. Only the 88 bytes of the slots are written: the rest of the grant and the 8
+  // bytes on either side of it stay as they were (0xcc, set here before the init). Then once with the test arm off:
+  // no first request, the next one (87 bytes) granted, nothing behind the ten slots, the sites plain, the block
+  // without the edits.
+  struct SlotsCase {
     const wchar_t* folder = nullptr;
-    size_t line_offset = 0;     // the line's start in the grant
-    ptrdiff_t lrint_slot = 0;   // from the line's start; 0: none
+    size_t grant_offset = 0;  // the grant's start in a qword
     bool arm = true;
   };
-  for (const SlackCase& slack : {SlackCase{.folder = L"lrint_slack_0", .line_offset = 0, .lrint_slot = 0x40},
-                                 SlackCase{.folder = L"lrint_slack_55", .line_offset = 55, .lrint_slot = 0x40},
-                                 SlackCase{.folder = L"lrint_slack_56", .line_offset = 56, .lrint_slot = -0x08},
-                                 SlackCase{.folder = L"lrint_slack_63", .line_offset = 63, .lrint_slot = -0x08},
-                                 SlackCase{.folder = L"lrint_slack_56_off", .line_offset = 56, .arm = false}}) {
+  for (const SlotsCase& slots_case :
+       {SlotsCase{.folder = L"lrint_slot_0", .grant_offset = 0}, SlotsCase{.folder = L"lrint_slot_1", .grant_offset = 1},
+        SlotsCase{.folder = L"lrint_slot_2", .grant_offset = 2}, SlotsCase{.folder = L"lrint_slot_3", .grant_offset = 3},
+        SlotsCase{.folder = L"lrint_slot_4", .grant_offset = 4}, SlotsCase{.folder = L"lrint_slot_5", .grant_offset = 5},
+        SlotsCase{.folder = L"lrint_slot_6", .grant_offset = 6}, SlotsCase{.folder = L"lrint_slot_7", .grant_offset = 7},
+        SlotsCase{.folder = L"lrint_slot_off", .grant_offset = 1, .arm = false}}) {
     write_ini(true, true);
-    if (!slack.arm) {
+    if (!slots_case.arm) {
       WritePrivateProfileStringW(INI_SECTION, INI_MATHS_LRINT_ARM, L"0", ini_path.c_str());
     }
-    constexpr size_t SLOTS_BYTES = game_code::SLOT_FORM_COUNT * sizeof(uintptr_t);
+    // The requests' sizes as literals: 95 with the arm on, 87 with it off.
+    const size_t grant_bytes = (slots_case.arm ? 95 : 87);
+    const size_t written_bytes = (slots_case.arm ? 88 : 80);
     const uintptr_t unskipped = next_code() + game_code::LEAD_GAP_BYTES + stubs_bytes;
-    // The second request (the line's) first passes over at least a line: the grant then starts where the case says.
-    const size_t skip =
-        game_code::BLOCK_ALIGNMENT
-        + ((game_code::BLOCK_ALIGNMENT - slack.line_offset - unskipped) & (game_code::BLOCK_ALIGNMENT - 1));
+    // The slots' request (the second of the init) first passes over 8 to 15 bytes: the grant then starts where the
+    // case says.
+    const size_t skip = sizeof(uintptr_t) + ((slots_case.grant_offset - unskipped) & (sizeof(uintptr_t) - 1));
     const uintptr_t grant = unskipped + skip;
-    const uintptr_t line = grant + slack.line_offset;
+    const uintptr_t expected_slots = (grant + (sizeof(uintptr_t) - 1)) & ~(sizeof(uintptr_t) - 1);
     constexpr size_t SEEN_MARGIN = 8;
-    std::memset(at(grant - SEEN_MARGIN), 0xcc, SEEN_MARGIN + MATHS_SLOTS_BYTES + SEEN_MARGIN);
+    std::memset(at(grant - SEEN_MARGIN), 0xcc, SEEN_MARGIN + grant_bytes + SEEN_MARGIN);
     const size_t used_before = near_code_used;
     skipping_code_calls = 0b10;
     code_skip_bytes = skip;
-    const auto [plugin, result] = init_case(slack.folder, 0);
+    const auto [plugin, result] = init_case(slots_case.folder, 0);
     code_skip_bytes = 0;
     const auto [slots, kernels] = maths_placed();
     const uintptr_t lrint_slot = lrint_placed().second;
-    const uintptr_t lrint_expected = ((slack.lrint_slot != 0) ? static_cast<uintptr_t>(line + slack.lrint_slot) : 0);
-    const uintptr_t written_from = ((slack.lrint_slot < 0) ? lrint_expected : line);
-    const size_t written_bytes = SLOTS_BYTES + ((slack.lrint_slot != 0) ? sizeof(uintptr_t) : 0);
-    const bool granted = result == 0 && skipping_code_calls == 0 && line % game_code::BLOCK_ALIGNMENT == 0
-                         && kernels != 0 && slots == line && lrint_slot == lrint_expected
-                         && near_code_used - used_before
-                                == game_code::LEAD_GAP_BYTES + stubs_bytes + skip + MATHS_SLOTS_BYTES;
-    Expect(granted, "lrint slack: the line grant is the 127 bytes with or without atan2_lrint, the forms' slots on "
-                    "its line, atan2_lrint's right behind the line up to 55 bytes in and right in front of it from 56");
+    const uintptr_t lrint_expected = (slots_case.arm ? (expected_slots + 80) : 0);
+    const bool granted = result == 0 && skipping_code_calls == 0 && grant % sizeof(uintptr_t) == slots_case.grant_offset
+                         && kernels != 0 && slots == expected_slots && lrint_slot == lrint_expected
+                         && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + skip + grant_bytes
+                         && Logged((slots_case.arm ? "slots asked 95 B, granted 10 of 10 forms)"
+                                                   : "slots asked 87 B, granted 10 of 10 forms)"));
+    Expect(granted, "lrint slot: the first request is 95 bytes with atan2_lrint and its grant holds the ten other "
+                    "forms' slots at its next 8 bytes and atan2_lrint's right behind them; without atan2_lrint the "
+                    "request is the 87 bytes of the ten");
     if (!granted) continue;
     bool entries_right = true;
     for (size_t form = 0; form < FORM_COUNT; ++form) {
       if (form == FORM_ATAN2_LRINT && lrint_slot == 0) continue;
       uintptr_t entry = 0;
       std::memcpy(&entry,
-                  at((form == FORM_ATAN2_LRINT) ? lrint_slot : (line + (sizeof(uintptr_t) * game_code::FORM_SLOT[form]))),
+                  at((form == FORM_ATAN2_LRINT) ? lrint_slot : (slots + (sizeof(uintptr_t) * game_code::FORM_SLOT[form]))),
                   sizeof(entry));
       entries_right = entries_right && entry == kernels + game_code::MATHS_ENTRIES[form];
     }
     const auto untouched = [&](uintptr_t from, uintptr_t to) {
       return std::all_of(at(from), at(to), [](uint8_t byte) { return byte == 0xcc; });
     };
-    Expect(entries_right && untouched(grant - SEEN_MARGIN, written_from)
-               && untouched(written_from + written_bytes, grant + MATHS_SLOTS_BYTES + SEEN_MARGIN),
-           "lrint slack: each slot holds its form's kernel, and no byte of the grant but the slots', nor the 8 bytes on "
+    Expect(entries_right && untouched(grant - SEEN_MARGIN, slots)
+               && untouched(slots + written_bytes, grant + grant_bytes + SEEN_MARGIN),
+           "lrint slot: each slot holds its form's kernel, and no byte of the grant but the slots', nor the 8 bytes on "
            "either side of the grant, is written");
-    const bool sites_hold = lrint_sites_hold(slack.arm, [&](const Site&) { return slack.arm ? lrint_slot : line; });
-    Expect(sites_hold && Logged("atan2_lrint off") == !slack.arm
+    const bool sites_hold =
+        lrint_sites_hold(slots_case.arm, [&](const Site&) { return slots_case.arm ? lrint_slot : slots; });
+    char lrint_line[128];
+    std::snprintf(lrint_line, sizeof(lrint_line), "renodx_attila64: game code: lrint kernel %#zx (347 bytes), slot %#zx",
+                  kernels + game_code::LRINT_BASE, lrint_slot);
+    Expect(sites_hold && Logged("atan2_lrint off") == !slots_case.arm && logged_line(lrint_line) == slots_case.arm
                && logged_count("renodx_attila64: game code: x87 maths: atan2_lrint off (MathsLrintArm=0), its 10 sites as "
                                "atan2")
-                      == (slack.arm ? 0 : 1)
-               && block_is(kernels, (slack.arm ? game_code::KERNEL_BLOCK_LRINT : game_code::KERNEL_BLOCK_PLAIN)),
-           "lrint slack: the atan2_lrint sites call through that slot over the int tail and the block holds the core's "
-           "edits; with MathsLrintArm=0 they are atan2 sites, said in one line, on the block without the edits");
+                      == (slots_case.arm ? 0 : 1)
+               && block_is(kernels, (slots_case.arm ? game_code::KERNEL_BLOCK_LRINT : game_code::KERNEL_BLOCK_PLAIN)),
+           "lrint slot: the atan2_lrint sites call through that slot over the int tail, the lrint kernel's line names "
+           "it, and the block holds the core's edits; with MathsLrintArm=0 they are atan2 sites, said in one line, on "
+           "the block without the edits");
     // A site that calls through another place is not run: those bytes are not a slot of ours.
     if (!sites_hold || !entries_right) continue;
     if (plugin.game_started != nullptr) {
@@ -4927,33 +5441,32 @@ int wmain(int argc, wchar_t** argv) {
       }
       Expect(unchanged
                  && logged_count("renodx_attila64: x87 maths slot atan2_lrint changed after we wrote it")
-                        == (slack.arm ? 1 : 0)
-                 && ((plugin.block->rows_changed.load() & GAME_CODE) != 0) == slack.arm && !Logged("x87 maths slot atan2 "),
-             "lrint slack, game start: the slot unchanged gives no line; changed, it is seen once, in its form's word");
+                        == (slots_case.arm ? 1 : 0)
+                 && ((plugin.block->rows_changed.load() & GAME_CODE) != 0) == slots_case.arm && !Logged("x87 maths slot atan2 "),
+             "lrint slot, game start: the slot unchanged gives no line; changed, it is seen once, in its form's word");
+      // The two list append forms' slots are looked at as the others are.
+      for (const MathsForm form : {FORM_PB_U16, FORM_PB_PTR}) {
+        {
+          const std::scoped_lock lock(log_mutex);
+          log_lines.clear();
+        }
+        uint8_t* const slot = at(slots + (game_code::FORM_SLOT[form] * sizeof(uintptr_t)));
+        *slot ^= 1;
+        plugin.game_started(&api);
+        *slot ^= 1;
+        Expect(logged_count(std::string("renodx_attila64: x87 maths slot ") + FORM_WORDS[form]
+                            + " changed after we wrote it")
+                       == 1
+                   && !Logged("x87 maths slot atan2"),
+               "lrint slot, game start: a list append form's changed slot is seen too, once, in its form's word");
+      }
     }
     maths_ready(kernels);
     const WindowRun window = window_run(0, MATHS_FAST[FORM_ATAN2], random_state(), CONTROL_WORD_DEFAULT);
     Expect(CALL_SITES[0].form == FORM_ATAN2_LRINT && window.differs == nullptr && window.path == 'f'
-               && maths_latches->used[FORM_ATAN2_LRINT] == (slack.arm ? 1 : 0)
-               && maths_latches->used[FORM_ATAN2] == (slack.arm ? 0 : 1),
-           "lrint slack: the first site runs the fast path through its slot and leaves the game's float, int and state");
-  }
-  {
-    // The line refused and the first request of single slots granted, with the test arm off: the same 71 bytes as with
-    // it on (maths_small_slots above), the sites plain, the block without the edits.
-    write_ini(true, true);
-    WritePrivateProfileStringW(INI_SECTION, INI_MATHS_LRINT_ARM, L"0", ini_path.c_str());
-    const size_t used_before = near_code_used;
-    failing_code_calls = 0b10;
-    const auto [plugin, result] = init_case(L"maths_small_slots_off", 0);
-    const auto [slots, kernels] = maths_placed();
-    Expect(result == 0 && failing_code_calls == 0 && kernels != 0
-               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + 71
-               && Logged("slots asked 71 B, granted 8 of 8 forms)")
-               && Logged("atan2_lrint off (MathsLrintArm=0), its 10 sites as atan2")
-               && lrint_sites_hold(false, [slots = slots](const Site&) { return slots; })
-               && block_is(kernels, game_code::KERNEL_BLOCK_PLAIN),
-           "maths: with MathsLrintArm=0 the requests are the same, the sites plain and the block without the edits");
+               && maths_latches->used[FORM_ATAN2_LRINT] == (slots_case.arm ? 1 : 0)
+               && maths_latches->used[FORM_ATAN2] == (slots_case.arm ? 0 : 1),
+           "lrint slot: the first site runs the fast path through its slot and leaves the game's float, int and state");
   }
   // Windows refuses the block's memory, or its execute access (the stand-ins above, in for this one copy's imports):
   // the same state as no room for the slots, with its own line, and no slot taken.
@@ -4992,17 +5505,18 @@ int wmain(int argc, wchar_t** argv) {
            "said in one line, and no slot is taken");
   }
   // The loader's page with room for fewer slots than forms: the request steps down one form at a time from the last
-  // (the cache lines, then every form's slots, then one fewer each time, refused; the next request granted), so a
+  // (the first request, then every other form's slots, then one fewer each time, refused; the next request granted), so a
   // later form's slot never costs an earlier form its own. One case per grant, down to the maths forms alone: the
   // forms with a slot have their sites written, the forms behind them only checked, with no kernel line of their
   // own, and the row is in. Only the slots asked for are written, and looked at again at the game's start: the 8
   // bytes behind them in the loader's page are as they were.
-  // The requests' sizes are literals here: 127 for the line, then 7 + 8 a form from the 8 other forms down, the same
-  // with atan2_lrint as without it.
-  static_assert(game_code::SLOT_FORM_COUNT == 8,
-                "the step cases' 71 and \"8 of 8\" and the slack cases' 0 / 55 / 56 / 63 are for 8 other slot forms");
-  constexpr std::array<size_t, 5> STEP_BYTES = {71, 63, 55, 47, 39};
-  static_assert(STEP_BYTES.size() == game_code::SLOT_FORM_COUNT - FORM_MATHS_COUNT + 1 && MATHS_SLOTS_BYTES == 127);
+  // The requests' sizes are literals here: 95 for the first, then 7 + 8 a form from the 10 other forms down, the
+  // same with atan2_lrint as without it. The append kernels' line names each grant: a 0 for the place of a form
+  // without a slot (the pointer list's first, then the 16-bit list's, then the entry copy's with the line itself).
+  static_assert(game_code::SLOT_FORM_COUNT == 10,
+                "the step cases' 87 and \"10 of 10\" are for 10 other slot forms");
+  constexpr std::array<size_t, 7> STEP_BYTES = {87, 79, 71, 63, 55, 47, 39};
+  static_assert(STEP_BYTES.size() == game_code::SLOT_FORM_COUNT - FORM_MATHS_COUNT + 1 && MATHS_SLOTS_BYTES == 95);
   for (size_t granted_forms = game_code::SLOT_FORM_COUNT - 1; granted_forms >= FORM_MATHS_COUNT; --granted_forms) {
     write_ini(true, true);
     const uintptr_t memory = next_code();
@@ -5010,7 +5524,7 @@ int wmain(int argc, wchar_t** argv) {
     const size_t page_seen = game_code::LEAD_GAP_BYTES + stubs_bytes + (2 * game_code::BLOCK_ALIGNMENT);
     const std::vector<uint8_t> page_before(at(memory), at(memory + page_seen));
     const size_t used_before = near_code_used;
-    // The stubs' request granted, then the cache lines' and one request per form count above the grant refused.
+    // The stubs' request granted, then the first request and one request per form count above the grant refused.
     failing_code_calls = ((uint32_t{1} << (game_code::SLOT_FORM_COUNT - granted_forms + 1)) - 1) << 1;
     const auto [plugin, result] = init_case((L"maths_slots_" + std::to_wstring(granted_forms)).c_str(), 0);
     const auto [slots, kernels] = maths_placed();
@@ -5022,6 +5536,14 @@ int wmain(int argc, wchar_t** argv) {
                                 == game_code::LEAD_GAP_BYTES + stubs_bytes
                                        + STEP_BYTES[game_code::SLOT_FORM_COUNT - granted_forms];
     Expect(granted, "maths: with room for some forms' slots only, those are taken and nothing more");
+    char append_line[192];
+    std::snprintf(append_line, sizeof(append_line),
+                  "renodx_attila64: game code: push_back kernels %#zx %#zx %#zx (53, 51, 42 bytes; slots asked %zu B, "
+                  "granted %zu of 10 forms)",
+                  ((game_code::FORM_SLOT[FORM_PB_U16] < granted_forms) ? (kernels + game_code::PB_U16_ENTRY) : 0),
+                  ((game_code::FORM_SLOT[FORM_PB_PTR] < granted_forms) ? (kernels + game_code::PB_PTR_ENTRY) : 0),
+                  kernels + game_code::PB_ENT_ENTRY, STEP_BYTES[game_code::SLOT_FORM_COUNT - granted_forms],
+                  granted_forms);
     Expect(std::ranges::all_of(CALL_SITES,
                                [&](const CallSite& call) {
                                  const Site& site = SITES[call.label];
@@ -5033,11 +5555,12 @@ int wmain(int argc, wchar_t** argv) {
                                })
                && Logged("sort result kernel") == (FORM_SORT_RESULT < granted_forms)
                && Logged("push_back kernels") == (FORM_PB_ENT < granted_forms)
+               && (FORM_PB_ENT >= granted_forms || logged_line(append_line))
                && Logged("stlf kernels") == (FORM_STLF_34F37F6 < granted_forms)
                && Logged("sort entry kernel") == (FORM_SORT_ENTRY < granted_forms) && Logged("x87 maths slots 0x")
                && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1,
            "maths: the forms with a slot have their sites written, the forms behind them only checked, with no "
-           "kernel line, every group in");
+           "kernel line (the append kernels' line a 0 in their place), every group in");
     if (granted) {
       Expect(std::equal(at(slots + granted_bytes), at(slots + granted_bytes + sizeof(uintptr_t)),
                         page_before.begin() + static_cast<ptrdiff_t>(slots + granted_bytes - memory)),
@@ -5107,7 +5630,7 @@ int wmain(int argc, wchar_t** argv) {
   // memory that can be run.
   const auto kernels_stand = [&](uintptr_t memory) {
     uintptr_t entry = 0;
-    std::memcpy(&entry, at(stubs_at(memory + game_code::LEAD_GAP_BYTES + stubs_bytes, 0)), sizeof(entry));
+    std::memcpy(&entry, at(slots_at(memory)), sizeof(entry));
     MEMORY_BASIC_INFORMATION pages = {};
     VirtualQuery(at(entry - game_code::MATHS_ENTRIES[0]), &pages, sizeof(pages));
     return pages.State == MEM_COMMIT && pages.Protect == PAGE_EXECUTE_READ;
@@ -5229,6 +5752,23 @@ int wmain(int argc, wchar_t** argv) {
                && lrint_placed().second != 0,
            "group: a changed byte of an atan2_lrint site's int tail refuses that site alone, as held code; the "
            "other sites of the form keep their slot");
+  }
+  {
+    // A list append entry (a jump entry form's site): its own first byte changed refuses it alone, as any call
+    // site's. Its held code is its whole function, which its kernel stands in for: a byte of the function far behind
+    // the entry's compare window, and the function's last byte, refuse that entry alone as held code.
+    const Site& entry_u16 = SITES[LABEL_PB_ENTRY_6B7F50];
+    const Site& entry_ptr = SITES[LABEL_PB_ENTRY_6877B0];
+    constexpr uintptr_t FAR_BEHIND = 0x6b7f69;
+    Expect(call_group_out(L"group_entry_differs", 0, 0, entry_u16.address, entry_u16, REFUSAL_DIFFERS).second
+               && FAR_BEHIND >= entry_u16.address + entry_u16.length + SITE_MARGIN
+               && call_group_out(L"group_entry_held", 0, 0, FAR_BEHIND, entry_u16, REFUSAL_HELD).second
+               && call_group_out(L"group_entry_held_end", 0, 0,
+                                 std::ranges::find(HELD_RANGES, LABEL_PB_ENTRY_6877B0, &HeldRange::label)->hi - 1, entry_ptr,
+                                 REFUSAL_HELD)
+                      .second,
+           "group: a list append entry with other bytes, or with a changed byte anywhere in its function, is out "
+           "alone; every other call site is applied");
   }
   // G-3: a call site's own first byte.
   Expect(call_group_out(L"group_call_differs", 0, 0, GROUP_CALL_SITE.address, GROUP_CALL_SITE, REFUSAL_DIFFERS).second,

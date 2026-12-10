@@ -59,6 +59,9 @@ static uint32_t failing_hook_calls = 0;
 static uint32_t lying_hook_calls = 0;
 // The same for FakeCodeNearGame's calls for more than no bytes.
 static uint32_t failing_code_calls = 0;
+// Set by a case that picks the refused requests by their size instead (an init whose earlier rows ask too): nullptr
+// = none.
+static bool (*refused_code)(size_t n) = nullptr;
 // The calls of FakeCodeNearGame's for more than no bytes, by the same bits, that first pass over code_skip_bytes:
 // memory the loader took for itself in between.
 static uint32_t skipping_code_calls = 0;
@@ -105,7 +108,8 @@ static void* FakeCodeNearGame(size_t n) noexcept {
     pages = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(at), 32 * LOADER_NEAR_CODE_BYTES,
                                                MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
   }
-  const bool refused = (n != 0 && (failing_code_calls & 1u) != 0);
+  const bool refused =
+      n != 0 && ((failing_code_calls & 1u) != 0 || (refused_code != nullptr && refused_code(n)));
   const size_t skipped = ((n != 0 && (skipping_code_calls & 1u) != 0) ? code_skip_bytes : 0);
   if (n != 0) {
     failing_code_calls >>= 1;
@@ -582,6 +586,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
          "the sound guard row: its relay's line, or its stand-aside line");
   size_t sites_in = 0;
   constexpr std::array<uint8_t, 2> CALL_OPCODE = {0xff, 0x15};  // call qword ptr [rip + disp32]
+  constexpr std::array<uint8_t, 2> JUMP_OPCODE = {0xff, 0x25};  // jmp qword ptr [rip + disp32]: a jump entry form's
   for (const Site& site : SITES) {
     // A rewrite in place (the game code row's patches) is written by its row's step, like a call site.
     const auto code_patch = std::ranges::find(CODE_PATCHES, site.label, &CodePatch::label);
@@ -623,8 +628,11 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
       Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN, site.length) == 0,
              "each patch, check and data site keeps the game's bytes without a key");
     } else if (site.kind == SITE_CALL) {
-      Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), CALL_OPCODE.data(), CALL_OPCODE.size()) == 0,
-             "each call site calls through a pointer slot");
+      const bool jump_entry = FORM_JUMP_ENTRY[std::ranges::find(CALL_SITES, site.label, &CallSite::label)->form];
+      Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}),
+                         (jump_entry ? JUMP_OPCODE : CALL_OPCODE).data(), CALL_OPCODE.size())
+                 == 0,
+             "each call site calls through a pointer slot (a jump entry form's jumps through it)");
     } else if (rewritten) {
       Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), code_patch->bytes.data(), site.length) == 0,
              "each rewrite in place holds its bytes");
