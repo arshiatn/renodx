@@ -10,6 +10,20 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
+## State 12-10 13:2x (final cleanup round; owner: coord unless named)
+
+- [ ] RUNNING: R-1558 b89 job (quiet_job, EXCLUSIVE ~6 min) + screen-judge fix (r1558c); R-800 U3 fix round + smoke run 2 (u3c); merger round 3
+  jobs: gq_ns_u0r_hab (R-674) + gq_gref_repin (R-1017) via run_when_free_1210.sh, gq_hl_hab (R-610, EXCLUSIVE) after b89; water design lane
+  water_1210 -> designs\d_water_1210.md (R-1803, route B first for R-1565).
+- [ ] DONE today, merged: af7_1204 83a775c61, gti_1204 1a + S 80a6d868f, ts_pl_1210 bf257e83d (R-107) -> atn-mods; sobol / gref d86369a8b
+  -> helper_ab_1201 (R-1017); train 6d 08f3a5213 GREEN (R-1547 c12c2, R-1548; candidate b11 DLL 641561f6); R-907 fx2 7071c8882 APPROVE, merge
+  after b11; R-1593 item (1); collide_d0 fix (R-1667).
+- [ ] WAITS: b11 (R-1542) for the section 13 b11-path Fable reviews (R-1783..R-1787) + ATN's 'run b11'; CPU implementations for Fable Medium
+  (R-1786, R-1788..R-1792); GPU Fable High re-checks R-1796..R-1802 after ATN's Fable reset; anything NEW from the CPU / GPU sections waits
+  until the merger's round ends (ATN 12:32), then the unmerged-branch census + merges R-1804 (backlog R-1782, grc / s80 unjudged = keep).
+- [ ] open ATN questions: R-1805 (Q41 keep 1 ray at low DLSS scales, pick keep 1), R-1806 (R-852 V-b rule), R-1658 (SPF keep Off?), R-838
+  (watermarks), R-1552 (pick SUM) + the list box below.
+
 ## Current round (12-10 weekly cleanup -> b11)
 
 - [ ] 12-10 ~10:50 ATN (owner: coord): b11 is POSTPONED until the Fable reviews of the b11-path rows in plan section 13 (R-1783, R-1784, R-1785, R-1786, R-1787) are done after ATN's
@@ -24,15 +38,15 @@
   diff; Opus High). Lane T lt7 DONE: lt7_1210\g0_job.ps1 beb5a89b (7 starts / 56 min / 3.9 GB), 6c staged (plugin 9c79ab5d), b11_1209 b01d80cb.
   Then: G0 + rehearsal (census + sample, PerfFixCensus=1) -> c16p pins (Fable Medium, R-1786) -> control DLLs (SQ0 = revert 6357158fc, PBW) -> stamp
   -> G-1546 re-freeze (R-1546) -> backups -> b11 on ATN's word.
-- [ ] BLOCKER for every probe start (owner: coord): collide_d0.py A13 hits tests\soldier_pool_test.cpp:72-73 -> files under tests\ = host test
+- [x] DONE 12-10 10:40 / 10:41 (R-1667 closed): BLOCKER for every probe start (owner: coord): collide_d0.py A13 hits tests\soldier_pool_test.cpp:72-73 -> files under tests\ = host test
   ('# info', no hit), then lane T's G0 dry run again (R-1667).
 - [ ] after ATN's 12-10 PC restart (owner: coord): CPU Set Setter one instance with the attila64 play-exe rule; GPU chain restarts only when jobs
-  are queued (R-1668).
+  are queued (R-1668: rule loaded after the 10:20 reboot, chains ran 11:19 / 13:02; only the one-instance check is left).
 - [ ] GPU items now (ATN ~10:50 'as many GPU + CPU items in parallel as resources allow'; owner: coord; builds / GPU jobs not during b11):
   R-1558 Reflection Reuse C1-C3 code, R-907 merge + proof, R-1590 stage 0a, R-1593 tooling.
 - [ ] merges (owner: ONE Opus xHigh merger per wave): merge backlog R-1782 (branch / sha / gate per item) + helper_ab_1201 -> atn-mods R-1682 +
   PC3b R-1661 (HELD for GC9 + GC3).
-- [ ] open ATN questions (owner: ATN; listed in plan 10 (add) under '12-10 cleanup'): R-1664, R-1665, R-1669, R-1681, R-1712, R-1732, R-1734, R-1745, R-1747, R-1753, R-1754; plus the A- rows still open in 10 (add).
+- [ ] open ATN questions (owner: ATN; listed in plan 10 (add) under '12-10 cleanup'): R-1665, R-1669, R-1681, R-1712, R-1732, R-1734, R-1745, R-1747, R-1753, R-1754, R-838, R-1552, R-1658 (restored by the 12-10 fix), R-1805, R-1806 (12-10 final round); plus the A- rows still open in 10 (add).
 - [ ] the 12-10 audit's H-only open items are plan rows now (12.13: R-1661..R-1782; delete offers = R-1689, installs = R-1735); work them from the plan,
   no boxes here (the plan is THE task list).
 
