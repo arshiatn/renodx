@@ -1181,9 +1181,11 @@ int wmain(int argc, wchar_t** argv) {
     if (!stubs_wanted) {
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, L"0", ini_path.c_str());
     }
-    // The soldier pool is a step of its own behind this row with a hook of its own (soldier_pool_test.cpp has its
-    // cases): off here, so the bytes and the code memory these cases count are the row's.
+    // The soldier pool and the scenery pool are each a step of its own behind this row with a hook of its own
+    // (soldier_pool_test.cpp has their cases): off here, so the bytes and the code memory these cases count are the
+    // row's.
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SOLDIER_POOL, L"0", ini_path.c_str());
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SCENERY_POOL, L"0", ini_path.c_str());
   };
   // The row's rewrites in place and the check sites behind them hold the game's bytes again. They are in no held
   // range, and a rewrite written too long reaches the check site behind it.
@@ -4837,6 +4839,7 @@ int wmain(int argc, wchar_t** argv) {
         WritePrivateProfileStringW(INI_VALUES_SECTION, value_key, value_text, ini_path.c_str());
       }
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SOLDIER_POOL, L"0", ini_path.c_str());  // as write_ini
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SCENERY_POOL, L"0", ini_path.c_str());
       restore_sites();
       return init_case(folder, changed);
     };
