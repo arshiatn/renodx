@@ -2274,10 +2274,7 @@ class RtScene12 {
       }
     }
     *refused = false;
-    if (placed_slot_ != SLOTS) {
-      placed_written_ = slots_[placed_slot_].left_out_data[LEFT_OUT_BYTES / 4];
-      placed_slot_ = SLOTS;
-    }
+    TakePlacedCount(own_value_);
     // The units' BLAS (without Mega Geometry) built anew at the next trace here as in the player (a refit's BVH is not
     // the build's).
     units_layout_.clear();
@@ -3795,13 +3792,28 @@ class RtScene12 {
     std::array<std::optional<uint32_t>, 4> recorded_nrd;
 #endif
   };
+  // The placed instances' counter (rt_place's) of the newest trace done by `completed` (own_fence_'s value), the counters
+  // before it dropped; a later trace's stays in its slot's readback for a later call. R-948: Trace() no longer waits for
+  // the last trace, and each trace's slot keeps its own counter until it is read, so the count is under SLOTS traces
+  // behind (a trace waits for its slot's last request, and the slots go round).
+  void TakePlacedCount(uint64_t completed) {
+    uint64_t newest = 0;
+    for (const Slot& slot : slots_) {
+      if (slot.placed_value > newest && slot.placed_value <= completed) {
+        newest = slot.placed_value;
+        placed_written_ = slot.left_out_data[LEFT_OUT_BYTES / 4];
+      }
+    }
+    for (Slot& slot : slots_) {
+      if (slot.placed_value <= newest) {
+        slot.placed_value = 0;
+      }
+    }
+  }
   // Objects of this scene between requests; the last trace's placed instances' counter taken (as SaveRecordingState takes
   // it) and the units' BLAS built anew at the next trace (a refit is not the build), here and at each reset.
   Objects SaveObjects() {
-    if (placed_slot_ != SLOTS) {
-      placed_written_ = slots_[placed_slot_].left_out_data[LEFT_OUT_BYTES / 4];
-      placed_slot_ = SLOTS;
-    }
+    TakePlacedCount(own_value_);
     units_layout_.clear();
     units_refits_ = 0;
     Objects objects;
@@ -3820,7 +3832,7 @@ class RtScene12 {
   // `objects` given back (Structure unchanged), their frames `shift` later (UINT32_MAX: none, kept).
   void RestoreObjects(const Objects& objects, uint32_t shift) {
     const auto shifted = [&](uint32_t frame) { return (frame == UINT32_MAX) ? frame : frame + shift; };
-    placed_slot_ = SLOTS;
+    for (Slot& slot : slots_) slot.placed_value = 0;
     units_layout_.clear();
     units_refits_ = 0;
     for (const auto& [key, drawn_frame, moved] : objects.meshes) {
@@ -4603,11 +4615,9 @@ class RtScene12 {
     LARGE_INTEGER cpu_start;
     QueryPerformanceCounter(&cpu_start);
     WaitFor(slot.value);
-    // O-HANG (a), R-948: no wait for the last trace, only for this slot's own last request (above). Its 12-09 soak passed
-    // (the must-hang control reset; no reset in 8 x 600 frames per arm, pools flat, CPU wait 20.3 -> 5.6 ms:
-    // tools\tw\testbin\scratch\ohang_1209\results_20261209_104012\verdict.txt). Test switch RENODX_TW_TEST_TRACE_WAIT_ON:
-    // the last trace done first, as before (ATN's debug36 reset was recorded over its sway or micromap passes, three
-    // requests a frame: the same slot).
+    // O-HANG (a), R-948: no wait for the last trace, only for this slot's own last request (above; three requests a frame:
+    // the same slot, where ATN's debug36 reset was recorded over the last trace's sway or micromap passes). Test switch
+    // RENODX_TW_TEST_TRACE_WAIT_ON: the last trace done first, as before.
     static const bool trace_wait_on = GetEnvironmentVariableW(L"RENODX_TW_TEST_TRACE_WAIT_ON", nullptr, 0) != 0;
     if (trace_wait_on) {
       WaitFor(trace_value_);
@@ -4616,14 +4626,17 @@ class RtScene12 {
     // O-HANG (a)'s overlap proof (tests only, through RENODX_TW_CONTROL_DEFINES; ohang_1209's g10_verdict.py reads its
     // line): the traces recorded while the last trace still ran, a Log Details line every 256 traces (0 of them where the
     // slots alone order the traces: three requests a frame).
+    // Its second line: the most traces the placed instances' counter was behind (TakePlacedCount: under SLOTS).
     static uint32_t traces_unwaited = 0;
     static uint32_t traces_overlapped = 0;
+    static uint32_t placed_behind_most = 0;
     if (own_fence_->GetCompletedValue() < trace_value_) {
       ++traces_overlapped;
     }
     if (++traces_unwaited % 256 == 0 && details_) {
-      slow_report_ += std::format("{}[TW ray tracing] TRACE_WAIT_OFF: {} of {} traces recorded while the last ran.",
-                                  (slow_report_.empty() ? "" : "\n"), traces_overlapped, traces_unwaited);
+      slow_report_ += std::format("{}[TW ray tracing] TRACE_WAIT_OFF: {} of {} traces recorded while the last ran."
+                                  "\n[TW ray tracing] TRACE_WAIT_OFF: the placed count at most {} traces behind.",
+                                  (slow_report_.empty() ? "" : "\n"), traces_overlapped, traces_unwaited, placed_behind_most);
     }
 #endif
 #if defined(RENODX_RECORDER)
@@ -4669,12 +4682,12 @@ class RtScene12 {
                                     slow_report_.empty() ? "" : "\n", across, down, sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], sizes[5], most);
       }
     }
-    // The last trace's placed instances, its slot's readback once it is done (else at a later trace, the count meanwhile
-    // the one before).
-    if (placed_slot_ != SLOTS && own_fence_->GetCompletedValue() >= slots_[placed_slot_].value) {
-      placed_written_ = slots_[placed_slot_].left_out_data[LEFT_OUT_BYTES / 4];
-      placed_slot_ = SLOTS;
-    }
+    TakePlacedCount(own_fence_->GetCompletedValue());
+#if defined(TRACE_WAIT_OFF)
+    placed_behind_most = std::max(placed_behind_most, static_cast<uint32_t>(std::ranges::count_if(slots_, [](const Slot& unread) {
+                                                        return unread.placed_value != 0;
+                                                      })));
+#endif
     // Log Details: the placed instances 60 traces after One Model per Place changed, beside those before (one line a change).
     if (const bool one_at_a_place = (shared.rt_flags & dlaa_bridge::RT_ONE_AT_A_PLACE) != 0; one_at_a_place != placed_rule_) {
       placed_rule_ = one_at_a_place;
@@ -4802,6 +4815,9 @@ class RtScene12 {
     }
     slot.value = own_value_;
     trace_value_ = own_value_;
+    if (std::exchange(placed_recorded_, false) && recorded) {
+      slot.placed_value = own_value_;
+    }
     LARGE_INTEGER submit_end;
     QueryPerformanceCounter(&submit_end);
     if (details_) {
@@ -6529,6 +6545,8 @@ class RtScene12 {
     ComPtr<ID3D12Resource> left_out;
     ComPtr<ID3D12Resource> left_out_readback;
     uint32_t* left_out_data = nullptr;
+    // own_fence_'s value of the trace whose placed instances' counter left_out_readback holds, not read yet (0: none).
+    uint64_t placed_value = 0;
 #if defined(RENODX_NRD)
     // The sun texture's first texel (toward the sun) copied for the CPU in a trace NRD's SIGMA ran in, read when the slot
     // comes round (SigmaSettings::lightDirection).
@@ -10516,7 +10534,7 @@ class RtScene12 {
       list->CopyBufferRegion(slot->left_out_readback.Get(), LEFT_OUT_BYTES, placed_state_.Get(), 0, sizeof(uint32_t));
       const auto read_done = Transition(placed_state_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       list->ResourceBarrier(1, &read_done);
-      placed_slot_ = slot_index;
+      placed_recorded_ = true;
       const auto to_build = Transition(written, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       list->ResourceBarrier(1, &to_build);
       // Unused root descriptors still point at a buffer.
@@ -13607,7 +13625,7 @@ class RtScene12 {
   bool placed_rule_ = false;                  // One Model per Place as the last trace had it
   uint32_t placed_before_rule_ = 0;           // placed_written_ when it changed
   uint32_t placed_rule_traces_ = 0;           // traces until the log line after a change (0: said)
-  size_t placed_slot_ = SLOTS;                // whose readback holds the counter of the last trace (SLOTS: read already)
+  bool placed_recorded_ = false;              // the trace being recorded copies its counter into its slot's readback
   std::future<std::unique_ptr<PlacedRoom>> placed_growing_;
   std::string room_note_;  // the status's: a room that found no memory
   ComPtr<ID3D12PipelineState> place_pipeline_;
