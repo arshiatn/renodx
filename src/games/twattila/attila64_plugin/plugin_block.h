@@ -528,6 +528,16 @@ inline constexpr int LIST_WARM_DEFAULT = 1;
 // tick (the split itself stays as its switch says), any other number, or no key, prefetches. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_CONTACT_PREFETCH[] = L"ContactPrefetch";
 inline constexpr int CONTACT_PREFETCH_DEFAULT = 1;
+// Pack Warm for the next start, a whole number (ProfileInt): 0, or no key, prefetches nothing in the bone flush row's
+// hook, any other number prefetches. Off until the game's own numbers have judged it: its offline lab could not reach
+// its floor (the lab's model and the floor disagree on how the game's pack misses), so the test key's sample of a
+// real battle comes first. The add-on writes 0 or 1.
+inline constexpr wchar_t INI_PACK_WARM[] = L"PackWarm";
+inline constexpr int PACK_WARM_DEFAULT = 0;
+// A test key of [Attila64Plugin.Values], the ini alone (ProfileInt), read once at init: the game's tick number at which
+// the pack hook's one sample of Pack Warm's reach starts (hooks.hpp PackSample; it needs the hand over row); 0, or no
+// key, takes none.
+inline constexpr wchar_t INI_PACK_WARM_SAMPLE[] = L"PackWarmSample";
 inline constexpr wchar_t INI_SOUND_GUARD[] = L"SoundGuard";
 // Cached Particle Count for the next start, a whole number (ProfileInt): 0, or no key, leaves the particle sum row's
 // three hooks passing every call on (the row is still checked, and in when its checks pass); any other number answers
