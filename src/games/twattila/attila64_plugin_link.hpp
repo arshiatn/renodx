@@ -82,6 +82,8 @@ enum class RestartSwitch : uint8_t {
   LOS_LANES,
   FATIGUE_MEMO,
   SOLDIER_POOL,
+  GAME_CODE_AVX512,
+  PERFFIX_BLOCKS,
   COUNT
 };
 
@@ -156,6 +158,8 @@ inline constexpr auto GAME_CODE_AVX2_KEY = Narrow(plugin::INI_GAME_CODE_AVX2);
 inline constexpr auto LOS_LANES_KEY = Narrow(plugin::INI_LOS_LANES);
 inline constexpr auto FATIGUE_MEMO_KEY = Narrow(plugin::INI_FATIGUE_MEMO);
 inline constexpr auto SOLDIER_POOL_KEY = Narrow(plugin::INI_SOLDIER_POOL);
+inline constexpr auto GAME_CODE_AVX512_KEY = Narrow(plugin::INI_GAME_CODE_AVX512);
+inline constexpr auto PERFFIX_BLOCKS_KEY = Narrow(plugin::INI_PERFFIX_BLOCKS);
 
 // A restart-only engine value a row writes, by its slot's index: the row's Tweak points `value` at `bits`, where
 // engine_tweaks' Apply writes the slider's bits; the restart mirror copies them, clamped, into ReShade.ini.
@@ -226,6 +230,8 @@ static std::array<SwitchKey, static_cast<size_t>(RestartSwitch::COUNT)> switch_k
     {.name = LOS_LANES_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::LOS_LANES_DEFAULT},
     {.name = FATIGUE_MEMO_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::FATIGUE_MEMO_DEFAULT},
     {.name = SOLDIER_POOL_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::SOLDIER_POOL_DEFAULT},
+    {.name = GAME_CODE_AVX512_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::GAME_CODE_AVX512_DEFAULT},
+    {.name = PERFFIX_BLOCKS_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::PERFFIX_BLOCKS_DEFAULT},
 }};
 // Under the mutex: the plugin's notices bits already logged.
 static uint32_t notices_logged = 0;
