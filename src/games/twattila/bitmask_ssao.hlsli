@@ -23,6 +23,44 @@
 #include "./ao_upsample.hlsli"
 #include "./bitmask.hlsli"
 #include "./depth_levels.hlsli"
+#if defined(GTVB_UNIFIED)
+#include "./gtvb_unified.hlsli"
+#if BITMASK_VARIANT != 0
+#error "The one pass with GT-VBAO is built on V0 alone (d_gtvb_unified_build_1204.md S12)."
+#endif
+// What the one pass records for the Light Bounce (gtvb_unified.hlsli; ao_pass.hpp binds them beside the target).
+RWBuffer<uint> u_gtvb_records : register(u1);
+RWStructuredBuffer<GtvbSlice> u_gtvb_slices : register(u2);
+RWStructuredBuffer<GtvbReceiver> u_gtvb_receivers : register(u3);
+#endif
+#if defined(AO_SKY)
+#if BITMASK_VARIANT >= 3
+#error "Sky Light Through Openings reads the sectors as equal in cosine-weighted share (V0-V2)."
+#endif
+// Sky Light Through Openings (d_gtvb_unified_build_1204.md sec. 3.14): the game's ambient cube, its sun draws'
+// lighting_VS_PS c2-c7 (+x, -x, +y, -y, +z, -z in world space, y up), the last frame's (ao_pass.hpp copies it).
+cbuffer ao_sky_lighting : register(b12)
+{
+  float3 ao_sky_cube[6] : packoffset(c2);
+}
+
+// The cube's luminance toward view-space direction `direction` (unit): to world by the transpose of the camera's view
+// rotation (BounceViewNormal's inverse, light_bounce.hlsli; here, as `view` is the view vector inside
+// BitmaskAmbientOcclusion), the faces by its squares as the paths' sky (dlaa_helper/rt_path.hlsli AmbientCube, OURS D4:
+// the game keeps no sky radiance), without the game's (1, 4, 1) normal stretch. OURS (D2): its luminance only (the AO
+// texture holds one value).
+float AoSkyLuminance(float3 direction)
+{
+  const float3 world = mul((float3x3)view, direction);
+  // Over its length: the slice's direction is unit only to ~1e-3 (BitmaskSliceAt's approximations), which would weigh
+  // the sub-arcs of a one-colour cube unevenly.
+  const float3 weights = world * world / dot(world, world);
+  const float3 cube = weights.x * ao_sky_cube[(world.x < 0.f) ? 1 : 0]
+                      + weights.y * ao_sky_cube[(world.y < 0.f) ? 3 : 2]
+                      + weights.z * ao_sky_cube[(world.z < 0.f) ? 5 : 4];
+  return dot(cube, float3(0.2126f, 0.7152f, 0.0722f));
+}
+#endif
 
 // The input of the addon's later passes (the result before them, its distance from the camera; 0: nothing there), and
 // for the resolve the last frame's history (as the input, its distance from the camera then, how many frames it holds)
@@ -88,6 +126,20 @@ float4 BitmaskAmbientOcclusion(float4 v0)
   const float2 texel = 1.f / g_AOResolution;
   const float radius_pixels = min(radius_uv.x * g_AOResolution.x, radius_uv.y * g_AOResolution.y);
   float value = 1.f;
+#if defined(GTVB_UNIFIED)
+  // OURS (sec. 3.2): the AO texel on the GI's lattice point records for that GI texel, in the GI's traced Checkerboard
+  // blocks (light_bounce_trace.hlsli's parity).
+  const uint2 ao_texel = uint2(v0.xy);
+  const uint2 gi_texel = uint2(round(float2(ao_texel) / SI.gtvb_ratio));
+  const bool receiver_lane = SI.gtvb_ratio >= 1.f && all(uint2(round(float2(gi_texel) * SI.gtvb_ratio)) == ao_texel)
+                             && all(gi_texel < uint2(SI.gtvb_gi_width, SI.gtvb_gi_height))
+                             && (SI.gtvb_parity_frame < 0.f
+                                 || ((gi_texel.x / 16u + gi_texel.y / 16u + (uint)SI.gtvb_parity_frame) & 1u) == 0u);
+  const uint receiver_index = GtvbTexelIndex(gi_texel);
+  uint receiver_bits = (uint)SI.gtvb_stamp & GTVB_STAMP_MASK;
+  float receiver_reach = 0.f;
+  bool record_lane = false;
+#endif
   [branch]
   if (position.z > 0.f && radius_pixels >= 1.f) {
     // The normal from the nearer neighbour on each axis (no normals bound here, as the game's); at the view's edge the one
@@ -119,9 +171,26 @@ float4 BitmaskAmbientOcclusion(float4 v0)
     uint2 depth_size;
     gbuffer_channel_4_sampler.GetDimensions(depth_size.x, depth_size.y);
     const DepthLevels levels = DepthLevelsBound();
+#if defined(GTVB_UNIFIED)
+    // The GI's screen reach here (light_bounce_trace.hlsli: its radius, at most a quarter of the view's height) and the
+    // AO's, in display pixels. The AO's steps inside the GI's reach are ~steps x sqrt(their ratio) (the steps' t^2
+    // spacing); fewer than SI.gtvb_near_min: no records, the GI pass traces the texel itself (sec. 3.3, M1).
+    const float gi_reach = min(SI.light_bounce_radius * 0.5f * g_viewport_dimensions.y * projection._m11 / length(position),
+                               0.25f * g_viewport_dimensions.y);
+    const float ao_reach = radius_uv.y * depth_size.y;
+    const bool near_field = steps * sqrt(saturate(gi_reach / ao_reach)) < SI.gtvb_near_min;
+    receiver_bits |= GTVB_MARCHED | (near_field ? GTVB_NEAR : 0u) | ((slices - 1u) << GTVB_SLICES_SHIFT);
+    receiver_reach = ao_reach / SI.gtvb_gi_scale;
+    record_lane = receiver_lane && !near_field;
+#endif
 
     // The slices drawn in proportion to the projected normal: each counts the same.
     float visibility = 0.f;
+#if defined(AO_SKY)
+    // The closed sectors' and all sectors' sums, each sector x the sky's luminance toward it.
+    float sky_closed = 0.f;
+    float sky_all = 0.f;
+#endif
     [loop]
     for (uint slice = 0; slice < slices; ++slice) {
       const BitmaskSlice slice_info = BitmaskSliceAt((slice + noise) / slices, normal, view, position);
@@ -133,6 +202,13 @@ float4 BitmaskAmbientOcclusion(float4 v0)
       const float occluder_scale = exp2(2.f * frac(jitter + 0.5f + 0.754877666f * slice) - 1.f);
 
       uint occluded = 0u;
+#if defined(GTVB_UNIFIED)
+      // The GI's mask: the AO's samples inside the GI's reach and the GI's own (12.5-20 m); records past the cap only
+      // counted (the receiver's overflow: the GI pass traces the texel itself).
+      uint gi_occluded = 0u;
+      uint records = 0u;
+      const uint record_base = (receiver_index * slices + slice) * (uint)SI.gtvb_record_cap;
+#endif
 #if BITMASK_VARIANT >= 1
       // Until each side's sectors are covered (bitmask.hlsli BitmaskSideSectors: x the negative side's, y the positive's).
       const uint2 reachable = BitmaskSideSectors(slice_info, slice_jitter);
@@ -203,7 +279,16 @@ float4 BitmaskAmbientOcclusion(float4 v0)
           }
           const float3 delta = sample_position - position;
           const float delta_length = length(delta);
+#if defined(GTVB_UNIFIED)
+          // A GI sample: within the GI's radius and its screen reach (the AO's: within the AO's radius, as below).
+          const float screen = length(offset * depth_size);
+          const bool ao_sample = delta_length > 1e-4f && delta_length <= radius;
+          const bool gi_sample = record_lane && delta_length > 1e-4f && delta_length <= SI.light_bounce_radius
+                                 && screen <= gi_reach;
+          if (!ao_sample && !gi_sample) continue;
+#else
           if (!(delta_length > 1e-4f) || delta_length > radius) continue;
+#endif
 #if BITMASK_VARIANT >= 2
           // The front's and the back's cosines to the view vector.
           float2 cosines = float2(dot(delta, view) / delta_length, 0.f);
@@ -225,18 +310,99 @@ float4 BitmaskAmbientOcclusion(float4 v0)
           } else {
             back = normalize(delta + normalize(sample_position) * thickness);
           }
+#if defined(GTVB_UNIFIED)
+          const uint covered = BitmaskSectors(front, back, view, side, slice_info, slice_jitter);
+          if (ao_sample) occluded |= covered;
+          [branch]
+          if (gi_sample) {
+            // Salm's GT-VBGI (lfdBWn) / the paper's Algorithm 1: a sample's light counts for the sectors it is the first
+            // to cover. OURS: recorded as where its light sits (its level-0 GI texel and the GI's level for its screen
+            // distance, light_bounce_trace.hlsli's read; S10), summed by the GI pass once the light exists.
+            const uint fresh = covered & ~gi_occluded;
+            gi_occluded |= covered;
+            [branch]
+            if (fresh != 0u) {
+              [branch]
+              if (records < (uint)SI.gtvb_record_cap) {
+                const float2 gi_point = max(sample_uv * depth_size - g_vpos_texel_offset, 0.f) / SI.gtvb_gi_scale;
+                const uint gi_level = BitmaskSampleLevel(screen / SI.gtvb_gi_scale, (uint)SI.gtvb_gi_levels);
+                u_gtvb_records[record_base + records] = GtvbPackRecord(uint2(gi_point), gi_level, countbits(fresh));
+              }
+              ++records;
+            }
+          }
+#else
           occluded |= BitmaskSectors(front, back, view, side, slice_info, slice_jitter);
+#endif
 #endif
         }
       }
+#if defined(GTVB_UNIFIED)
+      // OURS: the slice's state for the GI pass's tail (its frame, the GI's mask, both occluders: Ottosson's auto
+      // thickness goes on across the two passes).
+      [branch]
+      if (record_lane) {
+        const uint cap = (uint)SI.gtvb_record_cap;
+        receiver_bits |= (records > cap) ? GTVB_OVERFLOW : 0u;
+        const GtvbSlice state = {slice_info.screen_direction, slice_info.normal_angle, slice_info.cos_normal, slice_jitter,
+                                 gi_occluded, min(records, cap), occluder_minus.start, occluder_minus.previous,
+                                 occluder_plus.start, occluder_plus.previous};
+        u_gtvb_slices[receiver_index * slices + slice] = state;
+      }
+#endif
+#if defined(AO_SKY)
+      // Sky Light Through Openings: the paper's sec. 3.2 (the ambient of each sub-region x its open share) as SSRT3's
+      // SSRTCS.compute (fixed sub-arcs, one direction each). 4 sub-arcs equal in angle across the hemisphere around
+      // the projected normal; a sector belongs to the one holding its centre's share ((j + 0.5 - jitter) / 32:
+      // BitmaskSectors' edges), so the 4 masks split the 32 sectors. OURS (D3): equal in angle, not SSRT3's equal
+      // sector groups (its direction formula is for sectors uniform in cosine; ours are equal in share with the view
+      // vector as the pole).
+      const float sky_pole = saturate((-slice_info.normal_angle + 0.5f * BITMASK_PI) / BITMASK_PI);
+      uint sky_below = 0u;
+      // Sub-arc 0's middle, pi x (0.5 / 4 - 0.5) from the projected normal, then pi / 4 further each.
+      float2 sky_arc;
+      sincos(-0.375f * BITMASK_PI + slice_info.normal_angle, sky_arc.y, sky_arc.x);
+      [unroll]
+      for (uint sky_index = 0u; sky_index < 4u; ++sky_index) {
+        uint sky_upto = 0xFFFFFFFFu;
+        if (sky_index < 3u) {
+          const float x = (sky_index + 1.f) * 0.25f;
+          const float share = BitmaskCosineShare(x, slice_info.normal_angle, slice_info.cos_normal, x > sky_pole);
+          const uint count = (uint)clamp(ceil(share * BITMASK_SECTORS + slice_jitter - 0.5f), 0.f, 32.f);
+          sky_upto = (count < BITMASK_SECTORS) ? ((1u << count) - 1u) : 0xFFFFFFFFu;
+        }
+        const uint sectors = sky_upto & ~sky_below;
+        sky_below = sky_upto;
+        const float luminance = AoSkyLuminance(sky_arc.x * view + sky_arc.y * slice_info.direction);
+        sky_closed += countbits(occluded & sectors) * luminance;
+        sky_all += countbits(sectors) * luminance;
+        sky_arc = float2(sky_arc.x - sky_arc.y, sky_arc.y + sky_arc.x) * 0.70710678f;
+      }
+#endif
 #if BITMASK_VARIANT >= 3
       visibility += BitmaskOpenShare(occluded, slice_info, slice_jitter);
 #else
       visibility += 1.f - countbits(occluded) / (float)BITMASK_SECTORS;
 #endif
     }
+#if defined(AO_SKY)
+    // OURS (D1, D6): the open sectors' share weighted by the sky's luminance toward each, a ratio of sums over the
+    // slices in place of V (the game's ambient where everything is open; one colour: V). 1 - closed / all, not open /
+    // all: the same in exact arithmetic, and all open is 1 exactly (a GPU's x / x need not be). A black cube: V.
+    const float sky_open = (sky_all > 0.f) ? (1.f - sky_closed / sky_all) : (visibility / slices);
+    value = exp2(log2(max(sky_open, 1.0001493e-4f)) * SI.ssao_strength);
+#else
     value = exp2(log2(max(visibility / slices, 1e-4f)) * SI.ssao_strength);
+#endif
   }
+#if defined(GTVB_UNIFIED)
+  // Every receiver lane, also the sky's (bits without GTVB_MARCHED: the GI pass traces it itself).
+  [branch]
+  if (receiver_lane) {
+    const GtvbReceiver receiver = {receiver_bits, receiver_reach, position};
+    u_gtvb_receivers[receiver_index] = receiver;
+  }
+#endif
   // The addon's target: the result and its distance from the camera (0: nothing there); else the game's.
   [branch]
   if (AoScale() > 1.f || SI.ssao_temporal != 0.f || SI.ssao_denoise != 0.f) {

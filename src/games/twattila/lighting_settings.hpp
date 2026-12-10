@@ -31,6 +31,10 @@ constexpr bool HAS_MSAA = requires(const ShaderInjection& data) { data.light_bou
 template <typename ShaderInjection>
 constexpr bool HAS_DIRECTIONAL = requires(const ShaderInjection& data) { data.light_bounce_directional; };
 
+// Sky Light Through Openings (64-bit): the games whose GT-VBAO has its builds (twattila's AO_SKY, ao_pass.hpp).
+template <typename ShaderInjection>
+constexpr bool HAS_SKY_LIGHT = (requires(const ShaderInjection& data) { data.ssao_sky; }) && sizeof(void*) == 8;
+
 // GT-VBAO's Exact Depth Samples row (twattila/bitmask.hlsli BitmaskPlaneDepth): its tooltip (Shogun 2's row too).
 constexpr const char* EXACT_DEPTH_TOOLTIP =
     "Each sample takes the depth at its own spot between pixels:\n"
@@ -105,6 +109,9 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
   }
   if constexpr (AO_EXACT_DEPTH) {
     ao_defaults.emplace_back("ssao_exact_depth", 0.f);
+  }
+  if constexpr (HAS_SKY_LIGHT<ShaderInjection>) {
+    ao_defaults.emplace_back("ssao_sky", 0.f);
   }
   // Faster (Recommended) with Global Illumination off.
   Values gi_defaults = {
@@ -282,6 +289,12 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
              "spears stay thin, walls and hills block fully.",
              ao_enabled),
   });
+  if constexpr (HAS_SKY_LIGHT<ShaderInjection>) {
+    settings->push_back(toggle("ssao_sky", &data->ssao_sky, "Sky Light Through Openings (Experimental)", AO_SECTION,
+                               "Openings toward the bright sky let in more ambient light than "
+                               "openings toward the ground.\nNeeds GT-VBAO.",
+                               [data] { return data->ssao_mode >= 1.f && data->rt_ambient_alone == 0.f; }));
+  }
   if constexpr (AO_EXACT_DEPTH) {
     settings->push_back(toggle("ssao_exact_depth", &data->ssao_exact_depth, "Exact Depth Samples (Experimental)", AO_SECTION,
                                EXACT_DEPTH_TOOLTIP, ao_enabled));
