@@ -4518,14 +4518,14 @@ int wmain(int argc, wchar_t** argv) {
            "written; the other groups are in");
   }
   {
-    // A byte of the 16-byte copy's site changed before the init: that call site alone is out, with no kernel line of
-    // its form.
+    // A byte of the 16-byte copy's site changed before the init: that call site alone is out, with a 0 for its
+    // kernel's place in the store-forward kernels' line.
     const auto [plugin, out_alone] =
         call_group_out(L"stlf_copy16_differs", 0, 0, copy16_site.address + game_code::CALL_SITE_SLOT_END, copy16_site,
                        REFUSAL_DIFFERS);
-    Expect(out_alone && !Logged("stlf kernels") && copy_windows_hold(COPY_ALL),
-           "store-forward: the 16-byte copy's site with other bytes is out alone, with no kernel line; the element "
-           "copy stays in");
+    Expect(out_alone && Logged("game code: stlf kernels 0 0x") && copy_windows_hold(COPY_ALL),
+           "store-forward: the 16-byte copy's site with other bytes is out alone, a 0 for its kernel's place; the "
+           "element copy stays in");
   }
   {
     // The loader refuses the element copy's fourth site after its first three went in: the three hold the game's
