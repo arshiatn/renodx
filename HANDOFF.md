@@ -1934,6 +1934,8 @@
 
 - [ ] 12-10 03:00 coord (owner: coord): ATN ~03:00: PMC task imported (Ready); R-033 = sea1.replay; sqrt arm IN GAME (c-SQ pair, coord pick); Fable use unchanged; old bugs + Step Pieces First NOW (R-1658 spf_1210, R-1659 leak_1210; restart crash = 32-bit, only a 64-bit restart check in SB). lt5 done: b11 59 starts / ~420 min. R-1546 both reviews APPROVE (test-only fix commit after selftest 2). Critics: R17 FIX FIRST (g17fx), R10 FIX FIRST (h10fx; unowned fill copy 0x34175e0 1.55 ms/f), R05 + PKG-I critics running. Helper fix round hfr_1210 started (GPU side). Train 5a hands back after its gate; 5b = own lane.
 
+- [ ] 12-10 03:15 coord (owner: coord): ATN went to bed (~03:15), TV on. ATN's word: 'Whenever you finish the CPU stuffs, start the b11' -> b11 starts on coord's own call once the pre-b11 CPU code (c11b, c15, c16c, c17a2, v2, v3 follow-up, R-1546 test fix, train 5b / 6a / 6b, SQ0 control build, PKG-H / PKG-I / R17 / R10 / R-1660 code if ready) is merged, the final DLL is stamped, the G-1546 address file is re-frozen on it, and G0 + rehearsal give the End Turn positions. Fresh backups first; Steam OK; trim; Monitor the run. Admin-only steps (e.g. a heap-tracing task for R-1659) wait for ATN's morning. sea1 in the last ride only if b11 says so. Fable use unchanged (12-09 07:25 rule). Keep-awake requested (session_idle).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
