@@ -219,6 +219,22 @@ if ($rtxdi_found) {
     Dxc @sharc_flags -D SHARC_UPDATE=1 -D SHARC_PROPAGATION_DEPTH=2 @regir -Fh "$out\rt_sharc_update_regir.h" -Vn RT_SHARC_UPDATE_REGIR "$PSScriptRoot\rt_sharc_update.hlsl"
   }
 }
+# RENODX_TW_HANG_TEST_BUILD set (tests only, a player's helper has none): the GPU hang re-tests' builds (rt_d3d12.hpp
+# RENODX_HANG_TEST): R-1631's SHaRC arms (RENODX_TW_TEST_SHARC_ARM; on 1.6.5 depth 4 with cache resampling and the reflections'
+# SHaRC build at 4K hung the 5090): the update at depth 4 without (d4) and with (d4r) resampling, each with its ReGIR twin,
+# and the reflections' SHaRC builds; R-952's template probe needs no shader (RENODX_TW_TEST_TEMPLATE_NO_GEOMETRY).
+Remove-Item "$out\rt_hang_test_build.h", "$out\rt_sharc_update_d4*.h", "$out\rt_reflect_sharc*.h" -ErrorAction SilentlyContinue
+if ($env:RENODX_TW_HANG_TEST_BUILD) {
+  Write-Warning 'HANG TEST BUILD (tests only, never a player''s): RENODX_TW_TEST_SHARC_ARM, RENODX_TW_TEST_TEMPLATE_NO_GEOMETRY'
+  foreach ($update in @(@('d4', '0'), @('d4r', '1'))) {
+    $defines = @('-D', 'SHARC_UPDATE=1', '-D', 'SHARC_PROPAGATION_DEPTH=4', '-D', "SHARC_ENABLE_CACHE_RESAMPLING=$($update[1])")
+    Dxc @sharc_flags @defines -Fh "$out\rt_sharc_update_$($update[0]).h" -Vn "RT_SHARC_UPDATE_$($update[0].ToUpper())" "$PSScriptRoot\rt_sharc_update.hlsl"
+    Dxc @sharc_flags @defines @regir -Fh "$out\rt_sharc_update_$($update[0])_regir.h" -Vn "RT_SHARC_UPDATE_$($update[0].ToUpper())_REGIR" "$PSScriptRoot\rt_sharc_update.hlsl"
+  }
+  Dxc @sharc_flags -D SHARC_QUERY=1 -D REFLECT @regir -Fh "$out\rt_reflect_sharc.h" -Vn RT_REFLECT_SHARC "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+  Dxc @sharc_flags -D SHARC_QUERY=1 -D REFLECT_ONE_SAMPLE -D REFLECT @regir -Fh "$out\rt_reflect_sharc_one.h" -Vn RT_REFLECT_SHARC_ONE "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+  Set-Content -Path "$out\rt_hang_test_build.h" -Value '#pragma once' -Encoding ascii
+}
 # Matched ReSTIR Neighbours' reuse (REUSE_COMPATIBLE, PT DI step 5's G5: RTXDI's compatibility score; its PT header's
 # uncalled selection pass gets its surface read and buffer name from rt_path.hlsli) and its Balanced ReSTIR Light twins.
 $compatible = @(@('REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible', 'RT_REUSE_COMPATIBLE'),

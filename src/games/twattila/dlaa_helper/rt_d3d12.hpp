@@ -193,6 +193,17 @@
 #endif
 #define RENODX_REGIR 1
 #endif
+// The GPU hang re-tests' builds (build.ps1 with RENODX_TW_HANG_TEST_BUILD; tests only, a player's helper has none):
+// RENODX_TW_TEST_SHARC_ARM's SHaRC builds (R-1631) and RENODX_TW_TEST_TEMPLATE_NO_GEOMETRY (R-952).
+#if __has_include("rt_hang_test_build.h") && defined(RENODX_SHARC) && defined(RENODX_REGIR)
+#include "rt_reflect_sharc.h"
+#include "rt_reflect_sharc_one.h"
+#include "rt_sharc_update_d4.h"
+#include "rt_sharc_update_d4_regir.h"
+#include "rt_sharc_update_d4r.h"
+#include "rt_sharc_update_d4r_regir.h"
+#define RENODX_HANG_TEST 1
+#endif
 // Matched ReSTIR Neighbours (RT_RESTIR_COMPATIBLE, RENODX_TW_REUSE_COMPATIBLE): the reuse's REUSE_COMPATIBLE builds (RTXDI's
 // neighbour compatibility score) and their Balanced ReSTIR Light twins (Basic, Raytraced).
 #if __has_include("rt_reuse_compatible.h")
@@ -1508,6 +1519,36 @@ class RtScene12 {
       for (const auto& [code, bytes, state, name] : sharc_pipelines) {
         if (sharc_failed_.empty() && !MakePso(code, bytes, state)) sharc_failed_ = name;
       }
+#if defined(RENODX_HANG_TEST)
+      // RENODX_TW_TEST_SHARC_ARM=a|b|c|d (R-1631, the GPU hang re-test of SHaRC 1.8.3): b / c the update (and its ReGIR
+      // twin) at depth 4 without / with cache resampling, d the reflections' SHaRC builds; a as shipped. A build that fails
+      // takes SHaRC away (the ready line then says which: an arm whose SHaRC never ran is no pass).
+      std::array<char, 4> arm_value = {};
+      if (GetEnvironmentVariableA("RENODX_TW_TEST_SHARC_ARM", arm_value.data(), static_cast<DWORD>(arm_value.size())) == 1
+          && arm_value[0] >= 'a' && arm_value[0] <= 'd') {
+        sharc_test_arm_ = arm_value[0];
+      }
+      if (sharc_failed_.empty() && (sharc_test_arm_ == 'b' || sharc_test_arm_ == 'c')) {
+        const bool resampled = sharc_test_arm_ == 'c';
+        const std::span<const uint8_t> update = (resampled ? std::span<const uint8_t>(RT_SHARC_UPDATE_D4R) : std::span<const uint8_t>(RT_SHARC_UPDATE_D4));
+        const std::span<const uint8_t> update_regir = (resampled ? std::span<const uint8_t>(RT_SHARC_UPDATE_D4R_REGIR)
+                                                                 : std::span<const uint8_t>(RT_SHARC_UPDATE_D4_REGIR));
+        if (!MakePso(update.data(), update.size(), &sharc_update_pipeline_)
+            || !MakePso(update_regir.data(), update_regir.size(), &sharc_update_regir_pipeline_)) {
+          sharc_failed_ = "test arm's depth 4 update";
+        }
+      }
+      if (sharc_failed_.empty() && sharc_test_arm_ == 'd'
+          && !(MakePso(RT_REFLECT_SHARC, sizeof(RT_REFLECT_SHARC), &sharc_reflect_pipeline_)
+               && MakePso(RT_REFLECT_SHARC_ONE, sizeof(RT_REFLECT_SHARC_ONE), &sharc_reflect_one_pipeline_))) {
+        sharc_failed_ = "test arm's reflections";
+      }
+      if (!sharc_failed_.empty()) {
+        sharc_update_regir_pipeline_.Reset();
+        sharc_reflect_pipeline_.Reset();
+        sharc_reflect_one_pipeline_.Reset();
+      }
+#endif
       if (!sharc_failed_.empty()) {
         for (const auto& sharc_pipeline : sharc_pipelines) std::get<2>(sharc_pipeline)->Reset();
       }
@@ -1619,6 +1660,17 @@ class RtScene12 {
     if (TestNoSetMicromaps()) {
       slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_NO_SET_MICROMAPS=1";
     }
+#if defined(RENODX_HANG_TEST)
+    if (sharc_test_arm_ != 0) {
+      constexpr std::array<const char*, 4> ARM_NAMES = {"as shipped (update depth 2, cache resampling)", "update depth 4, no cache resampling",
+                                                        "update depth 4, cache resampling", "the reflections' SHaRC builds"};
+      slow_report_ += std::format("\n[TW ray tracing] Test: RENODX_TW_TEST_SHARC_ARM={}: {}{}", sharc_test_arm_, ARM_NAMES[sharc_test_arm_ - 'a'],
+                                  sharc_failed_.empty() ? "" : " (no SHaRC: " + sharc_failed_ + " failed)");
+    }
+    if (TestTemplateNoGeometry()) {
+      slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_TEMPLATE_NO_GEOMETRY=1 (templates without their geometry index buffer)";
+    }
+#endif
     sdk_ = sdk;
 #if defined(RENODX_REFERENCE)
     slow_report_ += reference_.note;
@@ -3070,6 +3122,12 @@ class RtScene12 {
           arg.indexBufferStride = 1;
           arg.geometryIndexAndFlagsBufferStride = 4;
           arg.geometryIndexAndFlagsBuffer = template_geometry_->GetGPUVirtualAddress();
+#if defined(RENODX_HANG_TEST)
+          if (TestTemplateNoGeometry()) {
+            arg.geometryIndexAndFlagsBufferStride = 0;
+            arg.geometryIndexAndFlagsBuffer = 0;
+          }
+#endif
           arg.indexBuffer = set_pool_->GetGPUVirtualAddress() + ((uint64_t{set.offset} + set.clusters) * 16) + (uint64_t{desc_triangle} * 3);
           if (set.micromaps) {
             arg.opacityMicromapIndexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_32BIT;
@@ -5835,6 +5893,13 @@ class RtScene12 {
             const ComPtr<ID3D12PipelineState>& update_state = ((regir && sharc_update_regir_pipeline_) ? sharc_update_regir_pipeline_ : sharc_update_pipeline_);
             list->SetPipelineState(update_state.Get());
             list->Dispatch((blocks_x + 7) / 8, (blocks_y + 7) / 8, 1);
+#if defined(RENODX_HANG_TEST)
+            if (sharc_test_arm_ != 0 && sharc_test_arm_ != 'd' && !sharc_test_ran_) {
+              sharc_test_ran_ = true;
+              slow_report_ += std::format("{}[TW ray tracing] Test: SHaRC arm {}'s update ran first at frame {} ({}).", (slow_report_.empty() ? "" : "\n"),
+                                          sharc_test_arm_, frame, (update_state == sharc_update_regir_pipeline_) ? "its ReGIR twin" : "the plain update");
+            }
+#endif
             list->ResourceBarrier(1, &uav_barrier);
             list->SetPipelineState(sharc_resolve_pipeline_.Get());
             list->Dispatch(SHARC_ENTRIES / 64, 1, 1);
@@ -6031,9 +6096,36 @@ class RtScene12 {
           const ComPtr<ID3D12PipelineState>& one_sample_pipeline = (graze ? reflect_one_graze_pipeline_ : reflect_one_pipeline_);
           const ComPtr<ID3D12PipelineState>& samples_pipeline = (graze ? reflect_graze_pipeline_ : reflect_pipeline_);
           const ComPtr<ID3D12PipelineState>& reflect_state = ((constants.samples == 1 && one_sample_pipeline) ? one_sample_pipeline : samples_pipeline);
+#if defined(RENODX_HANG_TEST)
+          // RENODX_TW_TEST_SHARC_ARM=d (R-1631): the reflections' SHaRC builds read the cache the frame's Light Bounce request
+          // updated (a reflections request binds none of its own: its buffers at u6-u8 here, given back after the dispatch).
+          const bool sharc_reflect = sharc_reflect_pipeline_ && sharc_buffers_[2] && (requested & dlaa_bridge::RT_PATH_SHARC) != 0;
+          if (sharc_reflect) {
+            list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());
+            list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, sharc_buffers_[1]->GetGPUVirtualAddress());
+            list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, sharc_buffers_[2]->GetGPUVirtualAddress());
+            const ComPtr<ID3D12PipelineState>& sharc_reflect_state = ((constants.samples == 1) ? sharc_reflect_one_pipeline_ : sharc_reflect_pipeline_);
+            list->SetPipelineState(sharc_reflect_state.Get());
+            if (!sharc_test_ran_) {
+              sharc_test_ran_ = true;
+              slow_report_ += std::format("{}[TW ray tracing] Test: SHaRC arm d's reflections ran first at frame {} ({} x {}, {} a pixel).",
+                                          (slow_report_.empty() ? "" : "\n"), frame, width, height, constants.samples);
+            }
+          } else {
+            list->SetPipelineState(reflect_state.Get());
+          }
+#else
           list->SetPipelineState(reflect_state.Get());
+#endif
           list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
           list->ResourceBarrier(1, &uav_barrier);
+#if defined(RENODX_HANG_TEST)
+          if (sharc_reflect && !sharc) {
+            for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS}) {
+              list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
+            }
+          }
+#endif
           list->SetPipelineState(reflect_filter_pipeline_.Get());
           list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
           specular_frame_ = frame;
@@ -7333,6 +7425,18 @@ class RtScene12 {
     }();
     return on;
   }
+#if defined(RENODX_HANG_TEST)
+  // RENODX_TW_TEST_TEMPLATE_NO_GEOMETRY=1 (hang test builds, R-952): templates built without their per-triangle geometry
+  // index buffer, as before 10-29, when the driver gave instantiated triangles a wrong GeometryIndex() (base + offset not
+  // kept); the re-test of that driver bug.
+  static bool TestTemplateNoGeometry() {
+    static const bool on = [] {
+      std::array<wchar_t, 16> value = {};
+      return GetEnvironmentVariableW(L"RENODX_TW_TEST_TEMPLATE_NO_GEOMETRY", value.data(), static_cast<DWORD>(value.size())) != 0 && _wtoi(value.data()) != 0;
+    }();
+    return on;
+  }
+#endif
   // R-058: NvAPI refused a template call, so no template is built or instantiated again in this process: the call's desc is
   // the same each request, so a refusal would repeat, and the compact draws are built from triangles instead. A new
   // RtScene12 (main.cpp's idle release, device loss) keeps it. [NV: nvapi.h :21182-21206 Execute's status; NV:
@@ -9380,6 +9484,12 @@ class RtScene12 {
               arg.indexBufferStride = 1;
               arg.geometryIndexAndFlagsBufferStride = 4;
               arg.geometryIndexAndFlagsBuffer = template_geometry_->GetGPUVirtualAddress();
+#if defined(RENODX_HANG_TEST)
+              if (TestTemplateNoGeometry()) {
+                arg.geometryIndexAndFlagsBufferStride = 0;
+                arg.geometryIndexAndFlagsBuffer = 0;
+              }
+#endif
               arg.indexBuffer = set_pool_->GetGPUVirtualAddress() + ((uint64_t{set.offset} + set.clusters) * 16) + (uint64_t{desc_triangle} * 3);
               if (set.micromaps) {
                 arg.opacityMicromapIndexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_32BIT;
@@ -14088,6 +14198,15 @@ class RtScene12 {
   std::array<ComPtr<ID3D12Resource>, 3> sharc_buffers_;
   uint32_t sharc_frame_ = UINT32_MAX;
   std::string sharc_failed_;  // its pipeline that failed
+#if defined(RENODX_HANG_TEST)
+  // RENODX_TW_TEST_SHARC_ARM (R-1631): its arm ('a' as shipped, 'b' / 'c' the update at depth 4 without / with cache
+  // resampling, 'd' the reflections' SHaRC builds; 0 unset), the reflections' SHaRC pipelines (arm d) and the first frame
+  // each arm's own work ran (logged once: the proof the arm traced with SHaRC).
+  char sharc_test_arm_ = 0;
+  ComPtr<ID3D12PipelineState> sharc_reflect_pipeline_;
+  ComPtr<ID3D12PipelineState> sharc_reflect_one_pipeline_;
+  bool sharc_test_ran_ = false;
+#endif
   static constexpr uint32_t SHARC_ENTRIES = 1u << 21;  // rt_sharc.hlsli SHARC_CAPACITY
   static constexpr std::array<uint64_t, 3> SHARC_STRIDES = {8, 16, 16};
   static constexpr uint32_t SHARC_BLOCK = 5;  // rt_sharc_update.hlsl's
