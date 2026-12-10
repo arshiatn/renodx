@@ -769,6 +769,13 @@ int wmain(int argc, wchar_t** argv) {
             || (features.max_leaf >= 7 && (features.leaf7_ebx & cpu_isa::LEAF7_EBX_AVX512F) != 0) == windows_avx512f)
                && (cpu_isa::SupportedIsa(features).avx512f == cpu_isa::ISA_USABLE) == (zmm_state && windows_avx512f),
            "C-G: the CPU reader's AVX-512F bit and its answer are Windows' own");
+    // AVX-512VL: Windows has no name of its own for it, so the answer is checked against the reader's bit and the two
+    // answers above.
+    const bool vl_bit = features.max_leaf >= 7 && (features.leaf7_ebx & cpu_isa::LEAF7_EBX_AVX512VL) != 0;
+    std::printf("cpu reader: AVX-512VL bit %d, its answer %d\n", vl_bit, cpu_isa::SupportedIsa(features).avx512vl);
+    Expect((cpu_isa::SupportedIsa(features).avx512vl == cpu_isa::ISA_USABLE)
+               == (zmm_state && windows_avx512f && windows_avx && windows_avx2 && vl_bit),
+           "C-G: the CPU reader's AVX-512VL answer is Windows' AVX-512F and AVX2 with the CPU's VL bit");
     if (failures != 0) {
       std::printf("FAIL: %d checks, %d failure(s)\n", checks, failures);
       return failures;
@@ -859,6 +866,45 @@ int wmain(int argc, wchar_t** argv) {
                   && SupportedIsa({.max_leaf = 7, .leaf7_ebx = BIT, .enabled_state = ZMM_STATE}).avx2
                          == cpu_isa::ISA_NO_CPU_BIT,
                   "each set by its own bits");
+    // AVX-512VL: AVX-512F usable, then AVX2 usable, then the CPU's VL bit; the reason is the first one missing.
+    constexpr uint32_t VL = cpu_isa::LEAF7_EBX_AVX512VL;
+    static_assert(VL == 1u << 31);
+    constexpr uint32_t ALL7 = cpu_isa::LEAF7_EBX_AVX2 | BIT | VL;
+    constexpr auto avx512vl = [](uint32_t max_leaf, uint32_t leaf1_ecx, uint32_t leaf7_ebx, uint64_t enabled_state) {
+      return SupportedIsa({.max_leaf = max_leaf, .leaf1_ecx = leaf1_ecx, .leaf7_ebx = leaf7_ebx,
+                           .enabled_state = enabled_state}).avx512vl;
+    };
+    constexpr uint32_t AVX = cpu_isa::LEAF1_ECX_AVX;
+    static_assert(avx512vl(7, AVX, ALL7, ZMM_STATE) == cpu_isa::ISA_USABLE);
+    static_assert(avx512vl(7, AVX, ALL7, 0xe7) == cpu_isa::ISA_USABLE);
+    static_assert(avx512vl(7, ~0u, ~0u, ~uint64_t{0}) == cpu_isa::ISA_USABLE);
+    static_assert(avx512vl(6, AVX, ALL7, ZMM_STATE) == cpu_isa::ISA_NO_CPU_BIT);
+    static_assert(avx512vl(7, AVX, ALL7 & ~VL, ZMM_STATE) == cpu_isa::ISA_NO_CPU_BIT, "the VL bit");
+    static_assert(avx512vl(7, AVX, ALL7 & ~BIT, ZMM_STATE) == cpu_isa::ISA_NO_CPU_BIT, "the AVX-512F bit");
+    static_assert(avx512vl(7, AVX, ALL7 & ~cpu_isa::LEAF7_EBX_AVX2, ZMM_STATE) == cpu_isa::ISA_NO_CPU_BIT
+                  && SupportedIsa({.max_leaf = 7, .leaf1_ecx = AVX, .leaf7_ebx = ALL7 & ~cpu_isa::LEAF7_EBX_AVX2,
+                                   .enabled_state = ZMM_STATE}).avx512f == cpu_isa::ISA_USABLE,
+                  "the AVX2 bit: AVX-512F alone is not enough");
+    static_assert(avx512vl(7, 0, ALL7, ZMM_STATE) == cpu_isa::ISA_NO_CPU_BIT, "the AVX bit");
+    static_assert(avx512vl(7, ~AVX, ~ALL7, ~uint64_t{0}) == cpu_isa::ISA_NO_CPU_BIT, "every other CPU bit is not the four");
+    static_assert(avx512vl(7, AVX, ALL7, ZMM_STATE & ~XSTATE_MASK_LEGACY_SSE) == cpu_isa::ISA_NO_SYSTEM_STATE);
+    static_assert(avx512vl(7, AVX, ALL7, ZMM_STATE & ~XSTATE_MASK_AVX) == cpu_isa::ISA_NO_SYSTEM_STATE);
+    static_assert(avx512vl(7, AVX, ALL7, ZMM_STATE & ~(uint64_t{1} << 5)) == cpu_isa::ISA_NO_SYSTEM_STATE, "the opmask state");
+    static_assert(avx512vl(7, AVX, ALL7, ZMM_STATE & ~(uint64_t{1} << 6)) == cpu_isa::ISA_NO_SYSTEM_STATE, "ZMM_Hi256");
+    static_assert(avx512vl(7, AVX, ALL7, ZMM_STATE & ~(uint64_t{1} << 7)) == cpu_isa::ISA_NO_SYSTEM_STATE, "Hi16_ZMM");
+    static_assert(avx512vl(7, AVX, ALL7, 0x7) == cpu_isa::ISA_NO_SYSTEM_STATE
+                  && avx512vl(7, AVX, ALL7, 0x67) == cpu_isa::ISA_NO_SYSTEM_STATE && avx512vl(7, AVX, ALL7, 0x3) == cpu_isa::ISA_NO_SYSTEM_STATE);
+    static_assert(avx512vl(7, AVX, ALL7 & ~BIT, 0x7) == cpu_isa::ISA_NO_CPU_BIT,
+                  "the AVX-512F bit and its states both missing: the CPU bit is asked first");
+    static_assert(avx512vl(7, AVX, ALL7 & ~VL, 0x7) == cpu_isa::ISA_NO_SYSTEM_STATE,
+                  "AVX-512F's reason comes before the VL bit's");
+    static_assert(avx512vl(7, AVX, ALL7 & ~(VL | cpu_isa::LEAF7_EBX_AVX2), 0x7) == cpu_isa::ISA_NO_SYSTEM_STATE,
+                  "AVX-512F's reason comes before AVX2's");
+    static_assert(SupportedIsa({}).avx512vl == cpu_isa::ISA_NO_CPU_BIT && cpu_isa::IsaSupport{}.avx512vl == cpu_isa::ISA_NO_CPU_BIT);
+    static_assert(SupportedIsa({.max_leaf = 7, .leaf1_ecx = AVX, .leaf7_ebx = ALL7, .enabled_state = ZMM_STATE}).avx2
+                          == cpu_isa::ISA_USABLE
+                      && avx512f(7, ALL7, ZMM_STATE) == cpu_isa::ISA_USABLE && avx512f(7, ALL7 & ~VL, ZMM_STATE) == cpu_isa::ISA_USABLE,
+                  "the VL bit changes neither other answer");
   }
 
   // Another image's bytes are never run.
