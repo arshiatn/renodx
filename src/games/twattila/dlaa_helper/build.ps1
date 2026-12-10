@@ -32,10 +32,14 @@ function Dxc {
 # NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/RTXDI-Library: commit
 # b67f61cd0bfa6792acbf5429bb29a68ee5cdd808) for ReSTIR GI's boiling filter and PT DI when it sits unmodified in
 # build\downloads\rtxdi\extracted\RTXDI-Library-b67f61cd (a copy of that commit, never committed here; the build never
-# fetches it). Without it the helper builds without RTXDI. The line below says which: a player's helper has it.
+# fetches it). Without it the build fails.
+# Every SDK below that is not in place is listed in $sdk_missing and fails the build before the helper's compile, with
+# all of them named: a helper built without one would lack its feature without a word (12-10: helpers built in fresh
+# worktrees, without build\downloads, shipped without RTXDI, NVAPI, OMM and Aftermath).
+$sdk_missing = @()
 $rtxdi = Join-Path $root "build\downloads\rtxdi\extracted\RTXDI-Library-b67f61cd"
 $rtxdi_found = Test-Path "$rtxdi\Include\Rtxdi\DI\Reservoir.hlsli"
-if ($rtxdi_found) { "RTXDI b67f61cd: found ($rtxdi)" } else { "RTXDI b67f61cd: NOT FOUND ($rtxdi): the helper builds without RTXDI" }
+if ($rtxdi_found) { "RTXDI b67f61cd: found ($rtxdi)" } else { $sdk_missing += "RTXDI 3.2 b67f61cd ($rtxdi)" }
 # With it Torch Light in Path-Traced GI's T1 and T2 (PT DI step 3, PATH_REGIR: rt_rtxdi_bridge.hlsli's ReGIR) in every
 # includer of rt_path.hlsli (their every function body compiled) and rt_lights' twins (TORCH_IRRADIANCE: its torch light at
 # each pixel, in builds of their own: in rt_lights it took registers from every rt_lights); its ReGIR
@@ -163,8 +167,8 @@ Dxc -nologo -T lib_6_9 -O3 @regir -D OPACITY_MICROMAPS -D PATH_REORDER -D PATH_O
 # NVIDIA's SHaRC 1.8.3 (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/SHARC: its untagged main commit 4e21b585 "v1.8.3";
 # 1.6.5 was a release) for SHaRC Radiance Cache: fetched into build\downloads\sharc\extracted\NVIDIA-RTX-SHARC-4e21b585 when
 # missing, unmodified with NVIDIA's licence (never committed here), its headers compiled into the paths' SHaRC variants
-# (for one ray a texel too, PATH_ONE_SAMPLE), its update and resolve. Without it the helper builds without SHaRC; a SHaRC
-# shader that fails to compile fails the build. Older folders there (1.6.5's NVIDIA-RTX-SHARC-0b9f58b) stay for older trees.
+# (for one ray a texel too, PATH_ONE_SAMPLE), its update and resolve. Without it (not there and not fetched) the build
+# fails, as does a SHaRC shader that fails to compile. Older folders there (1.6.5's NVIDIA-RTX-SHARC-0b9f58b) stay for older trees.
 $sharc_commit = '4e21b585c33c83d723ca9a1e11bbb1090d145793'
 $sharc = Join-Path $root "build\downloads\sharc\extracted\NVIDIA-RTX-SHARC-$($sharc_commit.Substring(0, 8))"
 if (-not (Test-Path "$sharc\include\SharcCommon.h")) {
@@ -175,7 +179,7 @@ if (-not (Test-Path "$sharc\include\SharcCommon.h")) {
     Expand-Archive $sharc_zip (Join-Path $root "build\downloads\sharc\extracted") -Force
     Rename-Item (Join-Path $root "build\downloads\sharc\extracted\SHARC-$sharc_commit") $sharc
   } catch {
-    "SHaRC 1.8.3 could not be fetched ($_): the helper builds without SHaRC"
+    "SHaRC 1.8.3 could not be fetched ($_)"
   }
 }
 Remove-Item "$out\rt_path_sharc.h", "$out\rt_path_sharc_one.h", "$out\rt_path_sharc_rows.h", "$out\rt_path_sharc_one_rows.h", "$out\rt_sharc_update.h", "$out\rt_sharc_resolve.h" -ErrorAction SilentlyContinue
@@ -192,6 +196,8 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
     $sharc_regir = if ($sharc_shader[2] -eq 'rt_sharc_update') { @() } else { $regir }  # rt_sharc_update today's (its twin below)
     Dxc @sharc_flags @defines @sharc_regir -Fh "$out\$($sharc_shader[2]).h" -Vn $sharc_shader[3] "$PSScriptRoot\$($sharc_shader[0]).hlsl"
   }
+} else {
+  $sdk_missing += "SHaRC 1.8.3 4e21b585 ($sharc)"
 }
 # RTXDI's builds (old outputs removed first): ReSTIR GI's boiling filter (REUSE_BOIL, rt_path.hlsli BoilTexel) and
 # Torch Light in Path-Traced GI's ReGIR build (rt_regir_presample), rt_lights' twins with its T1 (TORCH_IRRADIANCE) and
@@ -260,39 +266,45 @@ Dxc -nologo -T cs_6_9 -E main -O3 @regir -D OPACITY_MICROMAPS -Fh "$out\rt_cache
 # So does the first-hit probe (RENODX_TW_PROBE, tests).
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_probe_omm.h" -Vn RT_PROBE_OMM "$PSScriptRoot\rt_probe.cs_6_5.hlsl"
 # NVIDIA's NVAPI R620 (MIT, github.com/NVIDIA/nvapi main commit 51e5aae4, "R620-Developer SDK") for RTX Mega Geometry
-# when it sits in build\downloads\nvapi (else the helper builds without it).
+# when it sits in build\downloads\nvapi (else the build fails).
 $nvapi = Join-Path $root "build\downloads\nvapi\r620_51e5aae4\extracted\nvapi-51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e"
 $nvapi_include = @()
 $nvapi_library = @()
 if (Test-Path "$nvapi\nvapi.h") {
   $nvapi_include = @("-imsvc$nvapi")
   $nvapi_library = @("$nvapi\amd64\nvapi64.lib")
+} else {
+  $sdk_missing += "NVAPI R620 51e5aae4 ($nvapi)"
 }
 # NVIDIA's Opacity Micro-Map SDK 1.12.0 (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/Omm: its untagged main commit
 # b485825a, built from source as Release with OMM_ENABLE_PRECOMPILED_SHADERS_DXIL on and SPIR-V off; 1.12 has the CPU
 # Wrap fix for negative UVs on non-power-of-two textures) for the leaves' micromaps when it sits in
 # build\downloads\omm\extracted (bin\omm-lib.dll, include\omm.h); its omm-lib.dll (loaded at run time) ships next to the
-# helper.
+# helper (else the build fails).
 $omm = Join-Path $root "build\downloads\omm\extracted"
 $omm_include = @()
 if (Test-Path "$omm\include\omm.h") {
   $omm_include = @("-imsvc$omm\include")
   Copy-Item "$omm\bin\omm-lib.dll" $out -Force -ErrorAction Stop
+} else {
+  $sdk_missing += "Opacity Micro-Map SDK 1.12.0 ($omm)"
 }
 # NVIDIA's Nsight Aftermath SDK 2026.3 (NVIDIA SDK License with its Aftermath supplement: its DLL may ship with its
 # LICENSE, its headers and docs may not; never committed here) for RENODX_TW_AFTERMATH's GPU crash dumps (R-114, a dev
 # switch) when it sits in build\downloads\aftermath\2026.3.26197.2318 (a copy of Nsight Graphics 2026.4's
 # SDKs\NsightAftermathSDK\2026.3.26197.2318): its headers, and its GFSDK_Aftermath_Lib.x64.dll (loaded only with the
-# switch on) with that LICENSE as NSIGHT_AFTERMATH_LICENSE.txt next to the helper. Without it the helper builds without.
+# switch on) with that LICENSE as NSIGHT_AFTERMATH_LICENSE.txt next to the helper. Without it the build fails.
 $aftermath = Join-Path $root "build\downloads\aftermath\2026.3.26197.2318"
 $aftermath_include = @()
 if (Test-Path "$aftermath\include\GFSDK_Aftermath.h") {
   $aftermath_include = @("-imsvc$aftermath\include")
   Copy-Item "$aftermath\lib\x64\GFSDK_Aftermath_Lib.x64.dll" $out -Force -ErrorAction Stop
   Copy-Item "$aftermath\LICENSE" "$out\NSIGHT_AFTERMATH_LICENSE.txt" -Force -ErrorAction Stop
+} else {
+  $sdk_missing += "Nsight Aftermath SDK 2026.3.26197.2318 ($aftermath)"
 }
 # AMD's FSR SDK (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK: tag v2.4.0) when it sits in build\downloads\fsr\extracted:
-# loaded at run time, its DLLs next to the helper (else none: the helper builds without it). Its Kits\FidelityFX\docs\license.md
+# loaded at run time, its DLLs next to the helper (else the build fails). Its Kits\FidelityFX\docs\license.md
 # names the files under MIT (its notice ships with them), among them the signedbin DLLs used here and the api, upscalers and
 # framegeneration include headers; the files it does not name are under AMD's binary-only licence (no reverse engineering).
 $fsr = Join-Path $root "build\downloads\fsr\extracted\FidelityFX-SDK-2.4.0\Kits\FidelityFX"
@@ -300,21 +312,26 @@ $fsr_include = @()
 if (Test-Path "$fsr\api\include\ffx_api.h") {
   $fsr_include = @("-imsvc$fsr\api\include", "-imsvc$fsr\upscalers\include", "-imsvc$fsr\framegeneration\include")
   Copy-Item "$fsr\signedbin\amd_fidelityfx_loader_dx12.dll", "$fsr\signedbin\amd_fidelityfx_upscaler_dx12.dll", "$fsr\signedbin\amd_fidelityfx_framegeneration_dx12.dll" $out -Force -ErrorAction Stop
+} else {
+  $sdk_missing += "FSR SDK 2.4.0 ($fsr)"
 }
 # Intel's XeSS SDK (Intel Simplified Software License, github.com/intel/xess: its 3.0.2 release) when it sits in
-# build\downloads\xess\extracted: loaded at run time, its libxess.dll, libxess_fg.dll and libxell.dll next to the helper.
+# build\downloads\xess\extracted: loaded at run time, its libxess.dll, libxess_fg.dll and libxell.dll next to the helper
+# (else the build fails).
 $xess = Join-Path $root "build\downloads\xess\extracted"
 $xess_include = @()
 if (Test-Path "$xess\inc\xess\xess_d3d12.h") {
   $xess_include = @("-imsvc$xess\inc")
   Copy-Item "$xess\bin\libxess.dll", "$xess\bin\libxess_fg.dll", "$xess\bin\libxell.dll" $out -Force -ErrorAction Stop
+} else {
+  $sdk_missing += "XeSS SDK 3.0.2 ($xess)"
 }
 # NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: tag v4.18.0, source only) for the Denoiser setting when it
 # sits built in build\downloads\nrd\NRD: git clone --recursive --branch v4.18.0, then cmake -S . -B _Build -G Ninja
 # -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_FLAGS=-mssse3
 # -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DNRD_STATIC_LIBRARY=ON -DNRD_EMBEDS_SPIRV_SHADERS=OFF -DNRD_EMBEDS_DXBC_SHADERS=OFF
-# -DSHADERMAKE_FXC_PATH=<fxc.exe>, cmake --build _Build --target NRD. Its library goes into the helper (else the helper
-# builds without it).
+# -DSHADERMAKE_FXC_PATH=<fxc.exe>, cmake --build _Build --target NRD. Its library goes into the helper (else the build
+# fails).
 $nrd = Join-Path $root "build\downloads\nrd\NRD"
 $nrd_include = @()
 $nrd_library = @()
@@ -334,6 +351,14 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
   foreach ($signal in 'SUN', 'AMBIENT') {
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FINISH_$signal" -D NRD_FINISH_VIEW_Z -Fh "$out\rt_nrd_finish_${signal}_VIEW_Z.h" -Vn "RT_NRD_FINISH_${signal}_VIEW_Z" "$PSScriptRoot\rt_nrd_finish.hlsl"
   }
+} else {
+  $sdk_missing += "NRD 4.18.0, built ($nrd\_Bin\NRD.lib)"
+}
+# NVIDIA's DLSS SDK (the external\DLSS submodule): its static NGX library and headers.
+$ngx_lib = "$root\external\DLSS\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib"
+if (-not (Test-Path $ngx_lib)) { $sdk_missing += "DLSS SDK, submodule external\DLSS ($ngx_lib)" }
+if ($sdk_missing) {
+  throw "SDK missing, no helper built (put each in place; a new worktree links the main tree's build\downloads):`n  $($sdk_missing -join "`n  ")"
 }
 # NVIDIA's Nsight Graphics SDK headers (Apache 2.0, include\nsight_graphics_sdk): main.cpp's frame boundaries for Nsight
 # Graphics, nothing without it.
@@ -341,6 +366,6 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
   -D_ITERATOR_DEBUG_LEVEL=0 "-imsvc$root\include" "-imsvc$root\external\reshade" "-imsvc$root\external\DLSS\include" `
   "-imsvc$root\external\Streamline\include" @nvapi_include @omm_include @aftermath_include @fsr_include @xess_include @nrd_include @recorder_include @control_defines "/I$out" `
   "$PSScriptRoot\main.cpp" @regir_cpp /Ferenodx-tw-dlaa64.exe /link /SUBSYSTEM:WINDOWS `
-  "$root\external\DLSS\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib" @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
+  $ngx_lib @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
   delayimp.lib /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:d3d12.dll
 if ($LASTEXITCODE -ne 0) { throw "renodx-tw-dlaa64.exe failed to build (clang-cl exit $LASTEXITCODE)" }
