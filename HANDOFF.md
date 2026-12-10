@@ -10,24 +10,38 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-10 16:44 (owner: coord unless named)
+## State 12-10 19:42 (owner: coord unless named)
 
-- [ ] HANG WINDOW NOW (ATN at the PC, R-1753; save-first rule: only hang-task agents start; non-hang GPU jobs held until after):
-  hangprep_1210 (R-1631 SHaRC 1.8.3 depth 4 / resampling / reflections 4K + R-952 template probe; one GPU job, stops at the first hang) and
-  wh3so_1210 (R-954 WH3 terrain SO breadcrumbs + Flush-off switch + game script) being prepared; after a restart: read their STATE.md + branches.
-- [ ] RUNNING (finish, no new lanes): watera3 (rev 8 7fe54a56 implementation -> a2b ~1 + a4 ~12 GPU min, held); rvwater8 delta check;
-  waterb (b1t_zero session fix + b1 re-run with the 8 x k256 reference, held); hgfix_1210 (hg R2 regression: Streamline refuses the own FG
-  device after a reset, eErrorExceptionHandler, 0 FG frames; base recovers; merge of hg_hab_1210 dd9eaf3e3 HELD until R2 shows frames).
-- [ ] DONE since 15:45: merger round 7 (gu 98191e8f9 -> atn-mods; x12roof f954daa87 + grc fc5dd607e -> hab); gq_w1fix2 v3 PASS (THIN_HITS fix on
-  the hoist headers); A3 re-proof PASS on F1B6D17B; b1 JUDGED (total light matches, per-pixel open: k 256 vs k 2048 history); b1t_ab exit 0;
-  sumlive_1210 (v2 SUM decides, judge 1f6f08d7, d_r1595 fix 9); drs_power tool (testbin\drs_power): replay.exe, tw_rt_harness_4k.exe,
-  tw_rt_harness_scene_4k.exe, renodx-tw-dlaa64.exe = Prefer maximum performance (DRS backups beside it); ATN may set global back to Normal.
-- [ ] ATN decided 12-10 ~16:00-16:40: Q9 NOISE_SEED allowlisted (done); Q10 R-1558 drop waits the Fable re-check R-1797; hg merge (then held,
-  see above); R-1595 SUM decides; R-1658 SPF off until b11; R-838 (2) plugin-alone ini ships placement + 12 add-on-only rows off; GPU
-  implementers stay Opus High + brief checklist (memory feedback_designs_opus); per-exe power mode by me (memory feedback_nvidia_power_mode).
-- [ ] WAITS: b11 (R-1542) for the section 13 Fable reviews + ATN's 'run b11'; CPU implementations for Fable Medium; GPU Fable High re-checks
-  R-1796..R-1802 after ATN's Fable reset; d2r power on / off timing row (R-852); storage-loss finding (ours, WH3 / Pharaoh / Troy) after A4.
-- [ ] Logs: tools\tw\testbin\scratch\coord_\after_audits_1210.md (every event); plan all_plans_1127.md (plan_check CLEAN 16:2x).
+- [ ] ASK ATN BEFORE CONTINUING (ATN 12-10 ~18:10): the CPU + GPU plans resume only on his word; no Fable jobs until then.
+- [ ] DONE since 16:44:
+  - Hang window: SHaRC 1.8.3 arms a-d PASS (no hang); R-952 keeps the geometry index buffer; WH3 9 / 9 runs no hang on buildid
+    27229048 (likely cured by the game update / driver).
+  - hg + hgfix: a fresh helper after a GPU reset brings DLSS FG back. Focused 4K proofs: GENERATING yes, FRESH-HELPER, RR_new and STORM
+    PASS. Merged into hab d39ae7c5c. Its add-on half reaches atn-mods with item (1).
+  - Unmerged sort (uaudit_1210, Opus xHigh): 98 branches. Merger round 8 (Opus xHigh) merged all 7 MERGE NOW branches:
+    - atn-mods 180159bd2: w1_vex + fixes, wh3so switches;
+    - hab d39ae7c5c: gop, ml1, g117, hgfix.
+  - Fable blind test (R-1794) on R-1797: High and xHigh both said "drop SAFE". xHigh found a real wall-base bias that High called noise.
+    ATN: 7 re-checks, all Fable xHigh (R-1783-85, R-1796 / 98 / 99, R-1801). Future GPU lanes get one only where needed (RT / PT / unified
+    PT / shader math).
+  - Water:
+    - route B b1 MATCH;
+    - PT Ambient settle cause = the radiance-cache 1800-frame cell drop (+1.4 % over ~30-34 s in a frozen frame);
+    - route A: ours == truth on the screen route; the A4 FAIL is judge masks;
+    - design rev 12 2efbf9ea APPROVED by rvwater9; its implementation waits for ATN's go.
+- [ ] ATN's word needed:
+  - drop R-1558 (Fable: SAFE; branch kept);
+  - delete 36 drop candidates + 11 stale branches;
+  - push the 5 local-only branches (ho_g07, ho_g05, ho_g05_v31_wip, ho_g18_sky, q5c_1201);
+  - fixes:
+    - CMAA2 edge darkening (off-frame loads read 0: 0.18 -> 0.152 at the frame's border);
+    - the R11G11B10 light copy truncation in WH3 / Pharaoh / Troy (reflections -0.5 %, blue -1.2 %);
+    - the PT Ambient cell-lifetime drift.
+- [ ] WAITS: b11 (R-1542) for the 7 Fable xHigh re-checks + ATN's 'run b11'; CPU implementations for Fable Medium; water rev 12 implementation;
+  d2r power on / off timing row (R-852).
+- [ ] Rules added 12-10: Debug build trees under tools\tw\testbin\scratch\<lane>\ (Bitdefender flagged a worktree Debug embed_file.exe);
+  the unmerged sort + its mergers on Opus xHigh; the test window always on top and refocused every frame.
+- [ ] Logs: tools\tw\testbin\scratch\coord_\after_audits_1210.md (every event); plan all_plans_1127.md (plan_check CLEAN 19:42).
 
 ## Current round (12-10 weekly cleanup -> b11)
 
