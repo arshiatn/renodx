@@ -15,7 +15,7 @@
 // DLL's own init places the sprite rows' stub and writes its site, with each refusal, the value key, the install key,
 // code memory without write access and the re-check at game start.
 // The sprite rows' stub as that init placed it, entered through its site, against the reference region, once per
-// form this machine can run (SSE2, placed with the value keys GameCodeAvx2 and GameCodeAvx512 = 0; AVX2, with the test
+// form this machine can run (SSE2, placed with the value key GameCodeAvx2 = 0; AVX2, with the test
 // arm SpriteRowsAvx512Arm = 0 where the machine has AVX-512; and AVX-512, the keys' default where the CPU and Windows
 // have it; a copy whose GetEnabledXStateFeatures import is a stand-in shows Windows' answer deciding):
 // each word at its place, every class edge alone in every lane, random and edge frames under all 16 MXCSR modes with
@@ -249,7 +249,7 @@ __attribute__((target("avx512f"))) void LoadZmmHigh(const ZmmHigh& values) {
       "vmovdqu64 0x380(%0), %%zmm30\n\t"
       "vmovdqu64 0x3c0(%0), %%zmm31"
       :
-      : "r"(values.data())
+      : "r"(values.data()), "m"(values)
       : "zmm16", "zmm17", "zmm18", "zmm19", "zmm20", "zmm21", "zmm22", "zmm23",
         "zmm24", "zmm25", "zmm26", "zmm27", "zmm28", "zmm29", "zmm30", "zmm31");
 }
@@ -1514,12 +1514,12 @@ int wmain(int argc, wchar_t** argv) {
   }
   std::printf("  the row: the sprite rows' form\n");
   {
-    // The value keys GameCodeAvx2 and GameCodeAvx512 = 0 place the SSE2 stub on any CPU. With the keys at their
-    // defaults Windows' answer decides (C-I): a copy whose GetEnabledXStateFeatures import is a stand-in without the
-    // AVX state gets the SSE2 stub; one whose stand-in has it, with or without a part of the AVX-512 states (0x7,
-    // 0x67), the AVX2 stub where the CPU has the bits; one with all of them (0xe7) the AVX-512 stub where the CPU
-    // has its bits. With all of them each key takes its own form out and the next form down is placed: GameCodeAvx512
-    // = 0 or the test arm SpriteRowsAvx512Arm = 0 the AVX2 stub; GameCodeAvx2 = 0 alone leaves the AVX-512 stub in.
+    // The value key GameCodeAvx2 = 0 places the SSE2 stub on any CPU, whatever GameCodeAvx512 says. With the keys at
+    // their defaults Windows' answer decides (C-I): a copy whose GetEnabledXStateFeatures import is a stand-in
+    // without the AVX state gets the SSE2 stub; one whose stand-in has it, with or without a part of the AVX-512
+    // states (0x7, 0x67), the AVX2 stub where the CPU has the bits; one with all of them (0xe7) the AVX-512 stub
+    // where the CPU has its bits. With all of them GameCodeAvx512 = 0 or the test arm SpriteRowsAvx512Arm = 0 takes
+    // the AVX-512 stub out for the AVX2 stub, and GameCodeAvx2 = 0 both of them for the SSE2 stub.
     // Each time the form's bytes, its jumps and its words in the stubs' line; a copy that does not import the
     // function fails its case.
     struct FormCase {
@@ -1533,26 +1533,24 @@ int wmain(int argc, wchar_t** argv) {
     // What this CPU's own bits allow once Windows has every state on.
     cpu_isa::CpuFeatures with_every_state = cpu;
     with_every_state.enabled_state = 0xe7;
-    const bool avx512_bits = (cpu_isa::SupportedIsa(with_every_state).avx512vl == cpu_isa::ISA_USABLE);
     const game_code::StubForm avx2_form = ((cpu_isa::SupportedIsa(with_every_state).avx2 == cpu_isa::ISA_USABLE)
                                                ? game_code::STUB_FORM_AVX2
                                                : game_code::STUB_FORM_SSE2);
     const auto every_state = []() -> DWORD64 { return 0xe7; };
     for (const FormCase& form_case :
-         {FormCase{.folder = L"game_code_avx2_0", .avx2_key = L"0", .avx512_key = L"0"},
+         {FormCase{.folder = L"game_code_avx2_0", .avx2_key = L"0"},
           FormCase{.folder = L"game_code_xstate_3", .xstate = []() -> DWORD64 { return XSTATE_MASK_LEGACY; }},
           FormCase{.folder = L"game_code_xstate_7",
                    .xstate = []() -> DWORD64 { return XSTATE_MASK_LEGACY | XSTATE_MASK_AVX; },
                    .form = avx2_form},
           FormCase{.folder = L"game_code_xstate_67", .xstate = []() -> DWORD64 { return 0x67; }, .form = avx2_form},
           FormCase{.folder = L"game_code_xstate_e7", .xstate = every_state,
-                   .form = (avx512_bits ? game_code::STUB_FORM_AVX512 : avx2_form)},
+                   .form = ((cpu_isa::SupportedIsa(with_every_state).avx512vl == cpu_isa::ISA_USABLE)
+                                ? game_code::STUB_FORM_AVX512
+                                : avx2_form)},
           FormCase{.folder = L"game_code_xstate_e7_avx512_0", .avx512_key = L"0", .xstate = every_state, .form = avx2_form},
           FormCase{.folder = L"game_code_xstate_e7_arm_0", .avx512_arm = L"0", .xstate = every_state, .form = avx2_form},
-          FormCase{.folder = L"game_code_xstate_e7_avx2_0",
-                   .avx2_key = L"0",
-                   .xstate = every_state,
-                   .form = (avx512_bits ? game_code::STUB_FORM_AVX512 : game_code::STUB_FORM_SSE2)},
+          FormCase{.folder = L"game_code_xstate_e7_avx2_0", .avx2_key = L"0", .xstate = every_state},
           FormCase{.folder = L"game_code_xstate_e7_both_0", .avx2_key = L"0", .avx512_key = L"0", .xstate = every_state}}) {
       write_ini(true, true);
       if (form_case.avx2_key != nullptr) {
@@ -5645,7 +5643,7 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   // The sprite rows' stub for its runs, in each form this machine can run (a sprite mutant's form alone): as one more
-  // init placed it (SSE2 with the value keys GameCodeAvx2 and GameCodeAvx512 = 0, AVX2 with the test arm
+  // init placed it (SSE2 with the value key GameCodeAvx2 = 0, AVX2 with the test arm
   // SpriteRowsAvx512Arm = 0, AVX-512 with every key's default), its bytes and jumps and its words in the stubs' line
   // once more, entered through the game's own bytes. The copies stay loaded and each form's stub stays where its
   // site's jump led, so a form's runs put that jump back in the site.
@@ -5668,12 +5666,13 @@ int wmain(int argc, wchar_t** argv) {
                                                                                    L"game_code_rows_avx2",
                                                                                    L"game_code_rows_avx512"};
   std::array<std::array<uint8_t, 6>, game_code::STUB_FORM_COUNT> site_jumps = {};
+  // Where each form's stub lies: where its site's jump leads.
+  std::array<uintptr_t, game_code::STUB_FORM_COUNT> stub_addresses = {};
   bool rows_in = true;
   for (const game_code::StubForm form : run_forms) {
     write_ini(true, true);
     if (form == game_code::STUB_FORM_SSE2) {
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_GAME_CODE_AVX2, L"0", ini_path.c_str());
-      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_GAME_CODE_AVX512, L"0", ini_path.c_str());
     } else if (form == game_code::STUB_FORM_AVX2) {
       WritePrivateProfileStringW(INI_SECTION, INI_SPRITE_ROWS_AVX512_ARM, L"0", ini_path.c_str());
     }
@@ -5683,6 +5682,7 @@ int wmain(int argc, wchar_t** argv) {
     int32_t to_stubs = 0;
     std::memcpy(&to_stubs, site_jumps[form].data() + 1, sizeof(to_stubs));
     const uintptr_t stubs = uintptr_t{ROWS_SITE.address} + trampoline::JUMP_BYTES + to_stubs;
+    stub_addresses[form] = stubs;
     rows_in = rows_in && rows_result == 0 && rows_are(rows_plugin, GAME_CODE, 0, GAME_CODE) && rows_stub_is_in(stubs)
               && logged_line(stubs_line(stubs))
               && std::equal(ROWS_SCRATCH_STORE.begin(), ROWS_SCRATCH_STORE.end(), at(SPRITE_ROWS_FALLBACK));
@@ -6161,29 +6161,30 @@ int wmain(int argc, wchar_t** argv) {
     return failures;
   }
 
-  // The long runs: all 2^32 inputs on twelve threads, a twelfth each (the sprite rows' runs are once per form). With
-  // -bench only the first 4096th of each twelfth (about 2^20 inputs in all), so that the timing below does not wait;
-  // such a run says so and is no gate. A job ends at the first input that differs, and the other threads' jobs soon
-  // after.
+  // The long runs: all 2^32 inputs on every hardware thread, at least twelve, an equal share each (the sprite rows'
+  // runs hold every form). With -bench only the first 4096th of each share (about 2^20 inputs in all), so that the
+  // timing below does not wait; such a run says so and is no gate. A job ends at the first input that differs, and
+  // the other threads' jobs soon after.
   const bool bench = (argc > 3 && std::wcscmp(argv[3], L"-bench") == 0);
   std::atomic<bool> input_differs = false;
   const auto inputs_equal = [&](const char* what, const auto& job) {
-    constexpr size_t THREADS = 12;
-    // Thread `index` has the inputs from share_first(index) up to share_first(index + 1): 2^32 is no multiple of the
-    // thread count, so the shares differ by one input and the last one ends at 2^32.
-    constexpr auto share_first = [](size_t index) { return ((uint64_t{1} << 32) * index) / THREADS; };
-    std::array<uint64_t, THREADS> ends = {};
-    std::array<uint64_t, THREADS> bad = {};
-    std::array<std::thread, THREADS> threads;
+    // The gate's wall time is these runs': they take every hardware thread (twelve where the machine reports fewer).
+    const size_t thread_count = std::max<size_t>(std::thread::hardware_concurrency(), 12);
+    // Thread `index` has the inputs from share_first(index) up to share_first(index + 1): 2^32 need not be a multiple
+    // of the thread count, so the shares may differ by one input, and the last one ends at 2^32.
+    const auto share_first = [thread_count](size_t index) { return ((uint64_t{1} << 32) * index) / thread_count; };
+    std::vector<uint64_t> ends(thread_count);
+    std::vector<uint64_t> bad(thread_count);
+    std::vector<std::thread> threads(thread_count);
     input_differs = false;
     const auto start = std::chrono::steady_clock::now();
-    for (size_t index = 0; index < THREADS; ++index) {
+    for (size_t index = 0; index < thread_count; ++index) {
       const uint64_t first = share_first(index);
       ends[index] = (bench ? (first + (share_first(1) >> 12)) : share_first(index + 1));
       threads[index] = std::thread([&, index, first] { job(first, ends[index], index, &bad[index]); });
     }
     bool all_equal = true;
-    for (size_t index = 0; index < THREADS; ++index) {
+    for (size_t index = 0; index < thread_count; ++index) {
       threads[index].join();
       if (bad[index] != ends[index]) {
         all_equal = false;
@@ -6195,10 +6196,15 @@ int wmain(int argc, wchar_t** argv) {
                 took.count());
     return all_equal && !input_differs;
   };
+  // Where the long runs enter each form of run_forms, in its order (filled before those runs): the game's entry for
+  // the form whose jump the site holds, the stub's own start (where its site's jump leads) for the others.
+  std::vector<uintptr_t> row_entries;
   // Inputs [first, last) as the float of `lane` alone (ROW_WORDS: of every lane at once), the other lanes 1.0f:
-  // rows of their own memory through the game's entry, 64 a call of the bench's runner, their 20 words against the
-  // reference half's, and the way of each call's rows: the game's code for one of them exactly when the call holds
-  // a denormal half. *bad: the input that differs (the call's first for the way), or `last`.
+  // rows of their own memory, 64 a call of the bench's runner, once through each entry of row_entries: each time
+  // their 20 words against the reference half's, and the way of the call's rows: the game's code for one of them
+  // exactly when the call holds a denormal half. One pass for every form: the rows are filled and the reference half
+  // is asked once an input, not once a form. *bad: the input that differs (the call's first for the way), or `last`;
+  // the form is said in a line.
   // Ours: the other lanes hold 1.0f, one value for all of them; the lanes do not read each other.
   const auto lanes_differ = [&](size_t lane, uint64_t first, uint64_t last, uint64_t* bad) {
     constexpr size_t BATCH = 64;
@@ -6221,7 +6227,7 @@ int wmain(int argc, wchar_t** argv) {
     std::array<uint16_t, ROW_WORDS> expected;
     expected.fill(HALF_ONE);
     expected[ZERO_LANE] = 0;
-    TlsSetValue(target_slot, reinterpret_cast<void*>(ROWS_REGION));
+    std::array<uint16_t, BATCH> halves = {};
     TlsSetValue(exit_slot, reinterpret_cast<void*>(rows_runner_next));
     *bad = last;
     for (uint64_t input = first; input < last && !input_differs.load(std::memory_order_relaxed); input += BATCH) {
@@ -6234,26 +6240,31 @@ int wmain(int argc, wchar_t** argv) {
           if (LANES[index].base == BASE_ZERO) continue;
           std::memcpy(sources[row][index], &x, sizeof(x));
         }
-        std::memset(at(pointers[row].rbx + ROW_WORDS_OFFSET), 0xa5, 2 * ROW_WORDS);
+        halves[row] = static_cast<uint16_t>(reinterpret_cast<HalfCall>(reference_half)(&x));
       }
       TlsSetValue(runner_end_slot, pointers.data() + count);
-      TlsSetValue(fallback_slot, nullptr);
-      reinterpret_cast<RowsRunner>(rows_runner)(pointers.data());
-      uint64_t differs_at = ((fallback_taken() == denormal) ? last : input);
-      for (size_t row = 0; row < count && differs_at == last; ++row) {
-        const auto x = static_cast<uint32_t>(input + row);
-        const auto half = static_cast<uint16_t>(reinterpret_cast<HalfCall>(reference_half)(&x));
-        for (size_t index = lanes_first; index < lanes_end; ++index) {
-          expected[index] = ((index == ZERO_LANE) ? uint16_t{0} : half);
+      for (size_t entry = 0; entry < row_entries.size(); ++entry) {
+        for (size_t row = 0; row < count; ++row) {
+          std::memset(at(pointers[row].rbx + ROW_WORDS_OFFSET), 0xa5, 2 * ROW_WORDS);
         }
-        if (std::memcmp(at(pointers[row].rbx + ROW_WORDS_OFFSET), expected.data(), sizeof(expected)) != 0) {
-          differs_at = input + row;
+        TlsSetValue(target_slot, reinterpret_cast<void*>(row_entries[entry]));
+        TlsSetValue(fallback_slot, nullptr);
+        reinterpret_cast<RowsRunner>(rows_runner)(pointers.data());
+        uint64_t differs_at = ((fallback_taken() == denormal) ? last : input);
+        for (size_t row = 0; row < count && differs_at == last; ++row) {
+          for (size_t index = lanes_first; index < lanes_end; ++index) {
+            expected[index] = ((index == ZERO_LANE) ? uint16_t{0} : halves[row]);
+          }
+          if (std::memcmp(at(pointers[row].rbx + ROW_WORDS_OFFSET), expected.data(), sizeof(expected)) != 0) {
+            differs_at = input + row;
+          }
         }
+        if (differs_at == last) continue;
+        std::printf("  the sprite rows' %s stub differs at input %#llx\n", STUB_FORM_WORDS[run_forms[entry]], differs_at);
+        *bad = differs_at;
+        input_differs = true;
+        return;
       }
-      if (differs_at == last) continue;
-      *bad = differs_at;
-      input_differs = true;
-      return;
     }
   };
   // The half's stub. The DLL does not write it (game_code.hpp), so it is placed here as the DLL would place it: its
@@ -6408,28 +6419,33 @@ int wmain(int argc, wchar_t** argv) {
              && HeldRangeUnchanged(HALF_RANGE, false),
          "the half's site out again: a refused put-back leaves the jump, the next one the game's whole function");
 
-  // The sprite rows' long runs, after the half's shorter one: each form's stub behind its site's jump.
+  // The sprite rows' long runs, after the half's shorter one, every form in one pass: the first form's stub behind its
+  // site's jump, each other form's entered where its own site's jump leads (that jump was each case's way in above).
   if (failures != 0) {
     std::printf("  the sprite rows' long runs are skipped: a check above failed\n");
-  }
-  for (const game_code::StubForm form : run_forms) {
-    if (failures != 0) break;
-    put_site(site_jumps[form].data());
+  } else {
+    put_site(site_jumps[run_forms.front()].data());
+    std::string forms_words;
+    for (const game_code::StubForm form : run_forms) {
+      row_entries.push_back((form == run_forms.front()) ? uintptr_t{ROWS_REGION} : stub_addresses[form]);
+      forms_words += (forms_words.empty() ? "" : ", ");
+      forms_words += STUB_FORM_WORDS[form];
+    }
     const char* values = (bench ? "2^20 (-bench)" : "all 2^32");
-    char what[64];
-    std::snprintf(what, sizeof(what), "the sprite rows (%s), every lane at once", STUB_FORM_WORDS[form]);
-    char check[160];
-    std::snprintf(check, sizeof(check), "the sprite rows' %s stub gives the game's words for %s values in every lane at once",
-                  STUB_FORM_WORDS[form], values);
+    char what[96];
+    std::snprintf(what, sizeof(what), "the sprite rows (%s), every lane at once", forms_words.c_str());
+    char check[192];
+    std::snprintf(check, sizeof(check), "the sprite rows' stubs (%s) give the game's words for %s values in every lane at once",
+                  forms_words.c_str(), values);
     Expect(inputs_equal(what, [&](uint64_t first, uint64_t last, size_t /*thread*/, uint64_t* bad) {
              lanes_differ(ROW_WORDS, first, last, bad);
            }),
            check);
     for (size_t lane = 0; lane < ROW_WORDS && failures == 0; ++lane) {
       if (LANES[lane].base == BASE_ZERO) continue;
-      std::snprintf(what, sizeof(what), "the sprite rows (%s), lane %zu alone", STUB_FORM_WORDS[form], lane);
-      std::snprintf(check, sizeof(check), "the sprite rows' %s stub gives the game's words for %s values in lane %zu alone",
-                    STUB_FORM_WORDS[form], values, lane);
+      std::snprintf(what, sizeof(what), "the sprite rows (%s), lane %zu alone", forms_words.c_str(), lane);
+      std::snprintf(check, sizeof(check), "the sprite rows' stubs (%s) give the game's words for %s values in lane %zu alone",
+                    forms_words.c_str(), values, lane);
       Expect(inputs_equal(what, [&](uint64_t first, uint64_t last, size_t /*thread*/, uint64_t* bad) {
                lanes_differ(lane, first, last, bad);
              }),
@@ -6498,6 +6514,8 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
 
+  std::printf("  code near the game: %zu of %zu bytes handed out\n", near_code_used,
+              NEAR_CODE_PAGES * LOADER_NEAR_CODE_BYTES);
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
   return failures;
 }

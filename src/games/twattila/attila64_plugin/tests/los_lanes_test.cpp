@@ -1611,7 +1611,7 @@ int wmain(int argc, wchar_t** argv) {
       }
       const size_t near_at_start = near_code_used;
       if (dll_case.page_full) {
-        near_code_used = (32 * LOADER_NEAR_CODE_BYTES) - default_near_bytes - 8;
+        near_code_used = (NEAR_CODE_PAGES * LOADER_NEAR_CODE_BYTES) - default_near_bytes - 8;
       }
       std::snprintf(what, sizeof(what), "T-1d, the DLL, case %ls: init accepts the game", dll_case.folder);
       Expect(plugin.init(&api) == 0, what);
@@ -1619,7 +1619,7 @@ int wmain(int argc, wchar_t** argv) {
         std::snprintf(what, sizeof(what), "T-1d (h), the DLL: every other step got its code memory (%zu bytes, as the "
                                            "default case)",
                       default_near_bytes);
-        Expect(near_code_used == (32 * LOADER_NEAR_CODE_BYTES) - 8 && default_near_bytes != 0, what);
+        Expect(near_code_used == (NEAR_CODE_PAGES * LOADER_NEAR_CODE_BYTES) - 8 && default_near_bytes != 0, what);
         near_code_used = near_at_start + default_near_bytes;
       }
       const uint32_t rows = plugin.block->rows_applied;

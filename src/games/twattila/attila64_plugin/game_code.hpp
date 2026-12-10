@@ -584,9 +584,10 @@ static_assert(std::ranges::all_of(SPRITE_ROWS_AVX2_EXITS, [](const StubExit& stu
 
 // The sprite rows' stub a third time, in AVX-512VL on ymm0-15 (EVEX at 128 and 256 bits with the opmask registers
 // k1-k3 and k7, beside the AVX2 stub's VEX instructions; main.cpp places it where the CPU and Windows have AVX-512F,
-// AVX-512VL and AVX2, and the value key GameCodeAvx512 is not 0, else the AVX2 or the SSE2 stub above). The same entry,
-// guards, reads, two ways out and bytes written as the AVX2 stub, and the same words for every input: the lane rule in
-// the same three blocks, of 15 instructions each where the AVX2 stub has 20.
+// AVX-512VL and AVX2, neither value key, GameCodeAvx512 or GameCodeAvx2, is 0 and the test arm SpriteRowsAvx512Arm
+// is not 0; else the AVX2 or the SSE2 stub above). The same entry, guards, reads, two ways out and bytes written as
+// the AVX2 stub, and the same words for every input: the lane rule in the same three blocks, of 15 instructions each
+// where the AVX2 stub has 20.
 // What differs from the AVX2 stub, and why:
 // - vpternlogd does two ands at once (the rounding bits) and the word's (x & 0x8000) | t.
 // - The classes below the smallest normal half are opmasks: k1 the small lanes, k2 and k3 compared under k1, so the

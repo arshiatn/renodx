@@ -591,14 +591,16 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // loop below takes the group's earlier sites out again) and the other groups go on. With the add-on's value key 0
   // nothing is written and the row is in: its checks passed, and the key is the player's own.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
-    // The stubs' form (game_code.hpp StubForm): AVX-512 where the add-on's value key GameCodeAvx512 wants it, the CPU
-    // and Windows have what it needs and the test arm SpriteRowsAvx512Arm is not 0; else AVX2 the same way by its own
-    // key; else SSE2. No answer refuses anything; the stubs' line below names the form placed.
+    // The stubs' form (game_code.hpp StubForm). The add-on's value key GameCodeAvx2 = 0 keeps every form past SSE2
+    // out: the AVX-512 stub runs AVX2 instructions too. With it on: AVX-512 where the value key GameCodeAvx512 wants
+    // it, the CPU and Windows have what it needs and the test arm SpriteRowsAvx512Arm is not 0; else AVX2 where the
+    // CPU and Windows have it; else SSE2. No answer refuses anything; the stubs' line below names the form placed.
+    const bool avx2_wanted = values_int(INI_GAME_CODE_AVX2, GAME_CODE_AVX2_DEFAULT) != 0;
     game_code::StubForm form = game_code::STUB_FORM_SSE2;
-    if (values_int(INI_GAME_CODE_AVX512, GAME_CODE_AVX512_DEFAULT) != 0 && isa.avx512vl == cpu_isa::ISA_USABLE
-        && ini_int(INI_SPRITE_ROWS_AVX512_ARM, 1) != 0) {
+    if (avx2_wanted && values_int(INI_GAME_CODE_AVX512, GAME_CODE_AVX512_DEFAULT) != 0
+        && isa.avx512vl == cpu_isa::ISA_USABLE && ini_int(INI_SPRITE_ROWS_AVX512_ARM, 1) != 0) {
       form = game_code::STUB_FORM_AVX512;
-    } else if (values_int(INI_GAME_CODE_AVX2, GAME_CODE_AVX2_DEFAULT) != 0 && isa.avx2 == cpu_isa::ISA_USABLE) {
+    } else if (avx2_wanted && isa.avx2 == cpu_isa::ISA_USABLE) {
       form = game_code::STUB_FORM_AVX2;
     }
     // The stubs' one piece of code memory failed: each hand-made stub's site says so, and its group is out.
@@ -1132,14 +1134,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         loader->log("renodx_attila64: perffix blocks: the census file could not be opened, nothing written");
       }
     } else {
-      // The rounding form needs AVX-512F; the key first, so the CPU is asked only when the key wants it. The chop
-      // forms are SSE.
+      // The rounding form needs AVX-512F: the game code row's one CPU read (`isa`, above; this branch is reached
+      // only with that row tried, so the read was made). The chop forms are SSE.
       const char* avx512_off = nullptr;
       if (values_int(INI_GAME_CODE_AVX512, GAME_CODE_AVX512_DEFAULT) == 0) {
         avx512_off = "the key";
-      } else if (const cpu_isa::IsaState avx512f = cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures()).avx512f;
-                 avx512f != cpu_isa::ISA_USABLE) {
-        avx512_off = ((avx512f == cpu_isa::ISA_NO_SYSTEM_STATE) ? "no AVX-512 state" : "no AVX-512F");
+      } else if (isa.avx512f != cpu_isa::ISA_USABLE) {
+        avx512_off = ((isa.avx512f == cpu_isa::ISA_NO_SYSTEM_STATE) ? "no AVX-512 state" : "no AVX-512F");
       }
       std::array<size_t, 3> pinned = {};
       std::array<size_t, 3> written = {};

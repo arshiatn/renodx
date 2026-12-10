@@ -431,7 +431,8 @@ inline constexpr int GAME_CODE_AVX2_DEFAULT = 1;
 // AVX-512 Game Code for the next start, a whole number (ProfileInt): 0 keeps every piece of ours that needs AVX-512
 // out, any other number, or no key, uses them where the CPU and Windows have what the piece needs (cpu_isa.hpp). Its
 // readers: the PerfFix blocks step's rounding form (AVX-512F) and the sprite rows' stub (game_code.hpp; AVX-512VL
-// with AVX2: with 0 its AVX2 or SSE2 form is placed). The add-on writes 0 or 1 while the game code row is offered.
+// with AVX2: with 0 its AVX2 or SSE2 form is placed; it needs GameCodeAvx2 on as well). The add-on writes 0 or 1
+// while the game code row is offered.
 inline constexpr wchar_t INI_GAME_CODE_AVX512[] = L"GameCodeAvx512";
 inline constexpr int GAME_CODE_AVX512_DEFAULT = 1;
 // Faster Engine Fix Conversions for the next start, a whole number (ProfileInt): the PerfFix blocks step (main.cpp),
