@@ -132,10 +132,13 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
         }
         if (thin) last_sheet = met;
       }
-      // TMin <= TMax always (X12): a hit within 1 cm of TMax made TMin > TMax, which the DXR spec's RayDesc rules out
-      // (src: DirectX Raytracing functional spec, RayDesc: 0 <= TMin <= TMax).
-      // An inert exact-limit guard: in every frame without a hit past 9,999.99 m the same rays.
-      ray.TMin = min(met + 0.01f, ray.TMax);
+      // Past a hit within 1 cm of TMax nothing is left: a triangle is met only where TMin < t < TMax (src: DirectX
+      // Raytracing functional spec, Ray extents: Raytracing.md:2553; TMin <= TMax: :2564). The ray stops there (X12).
+      // With the old clamp TMin = TMax, WARP met a band at ~1e4 m again on every layer (its t within 2 ULP of TMax)
+      // until THIN_HITS ran out, and the ray counted as blocked.
+      const float past = met + 0.01f;
+      if (past >= ray.TMax) return float2(lit, first);
+      ray.TMin = past;
     }
     return float2(0.f, first);
   }
@@ -191,14 +194,15 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
           if ((path_flags & PATH_TINT) != 0u) sun_tint *= ThinColour(ray.Origin + ray.Direction * layered.CommittedRayT());
         }
         if (thin) last_sheet = layered.CommittedRayT();
+        if (layered.CommittedRayT() + 0.01f >= ray.TMax) break;  // nothing left past it (X12, as above)
         if (layer + 1u == THIN_HITS) return float2(0.f, first);
-        ray.TMin = min(layered.CommittedRayT() + 0.01f, ray.TMax);  // TMin <= TMax (X12, as above)
+        ray.TMin = layered.CommittedRayT() + 0.01f;
       }
     }
   }
   const float leaf = (first_leaf >= 0.f) ? first_leaf : LeafHit(origin, direction, 0.f, 1.0e4f);
   if (leaf < 0.f) return float2(lit, first);
-  // No LeafHit whose near >= far (X12: a leaf within 1 cm of 1e4 m; an inert exact-limit guard as above).
+  // No LeafHit whose near >= far (X12: a leaf within 1 cm of 1e4 m; nothing left past it, as above).
   const bool more = (leaf > 0.02f && LeafHit(origin, direction, 0.f, leaf - 0.01f) >= 0.f)
                     || (leaf + 0.01f < 1.0e4f && LeafHit(origin, direction, leaf + 0.01f, 1.0e4f) >= 0.f);
   return float2(lit * (more ? LEAF_TRANSMITTANCE * LEAF_TRANSMITTANCE : LEAF_TRANSMITTANCE),
