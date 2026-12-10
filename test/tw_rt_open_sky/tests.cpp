@@ -1287,8 +1287,8 @@ int main(int argc, char** argv) {
       std::printf("X12 sheet bands at 9,999.87-10,000.12 m: %zu texels met a band (farthest %.4f m; %zu within 1 cm of TMax, the guard's case), "
                   "%zu open; %zu not THIN_TRANSMITTANCE (met) or 1 (open)\n", met, farthest, at_limit, open, wrong);
       const bool holds = wrong == 0 && met > 0 && open > 0;
-      std::printf("%s 5 X12 TMin <= TMax at the trace's limit: fixed %s; the limit case %s\n", (holds && at_limit > 0) ? "PASS" : "FAIL",
-                  holds ? "holds" : "FAILS", (at_limit > 0) ? "met" : "NOT met (no case)");
+      std::printf("%s 5 X12 sun ray through cloth at the trace's limit: values %s; the stop within 1 cm of TMax %s\n",
+                  (holds && at_limit > 0) ? "PASS" : "FAIL", holds ? "hold" : "FAIL", (at_limit > 0) ? "met" : "NOT met (no case)");
       if (!holds || at_limit == 0) ++failures;
     }
   }
