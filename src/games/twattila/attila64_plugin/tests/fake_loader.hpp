@@ -71,6 +71,8 @@ static void Expect(bool ok, const char* what) {
   if (ok) return;
   ++failures;
   std::printf("FAIL: %s\n", what);
+  // A failed check is on disk before anything behind it runs: a crash there must not take the line with it.
+  std::fflush(stdout);
 }
 
 static void FakeLog(const char* format, ...) noexcept {
