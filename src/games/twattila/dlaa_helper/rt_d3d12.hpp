@@ -3792,24 +3792,6 @@ class RtScene12 {
     std::array<std::optional<uint32_t>, 4> recorded_nrd;
 #endif
   };
-  // The placed instances' counter (rt_place's) of the newest trace done by `completed` (own_fence_'s value), the counters
-  // before it dropped; a later trace's stays in its slot's readback for a later call. R-948: Trace() no longer waits for
-  // the last trace, and each trace's slot keeps its own counter until it is read, so the count is under SLOTS traces
-  // behind (a trace waits for its slot's last request, and the slots go round).
-  void TakePlacedCount(uint64_t completed) {
-    uint64_t newest = 0;
-    for (const Slot& slot : slots_) {
-      if (slot.placed_value > newest && slot.placed_value <= completed) {
-        newest = slot.placed_value;
-        placed_written_ = slot.left_out_data[LEFT_OUT_BYTES / 4];
-      }
-    }
-    for (Slot& slot : slots_) {
-      if (slot.placed_value <= newest) {
-        slot.placed_value = 0;
-      }
-    }
-  }
   // Objects of this scene between requests; the last trace's placed instances' counter taken (as SaveRecordingState takes
   // it) and the units' BLAS built anew at the next trace (a refit is not the build), here and at each reset.
   Objects SaveObjects() {
@@ -6836,6 +6818,25 @@ class RtScene12 {
     request_failed_ = true;
     stall_ = {.completed = own_fence_->GetCompletedValue(), .wanted = value};
     return false;
+  }
+
+  // The placed instances' counter (rt_place's) of the newest trace done by `completed` (own_fence_'s value), the counters
+  // before it dropped; a later trace's stays in its slot's readback for a later call. R-948: Trace() no longer waits for
+  // the last trace, and each trace's slot keeps its own counter until it is read, so the count is under SLOTS traces
+  // behind (a trace waits for its slot's last request, and the slots go round).
+  void TakePlacedCount(uint64_t completed) {
+    uint64_t newest = 0;
+    for (const Slot& slot : slots_) {
+      if (slot.placed_value > newest && slot.placed_value <= completed) {
+        newest = slot.placed_value;
+        placed_written_ = slot.left_out_data[LEFT_OUT_BYTES / 4];
+      }
+    }
+    for (Slot& slot : slots_) {
+      if (slot.placed_value <= newest) {
+        slot.placed_value = 0;
+      }
+    }
   }
 
   D3D12_CPU_DESCRIPTOR_HANDLE Descriptor(UINT index) const {
