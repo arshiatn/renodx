@@ -3422,6 +3422,10 @@ class RtScene12 {
     // addon's first traced frame after a scene went (its meshes, kept instances and SHaRC's cache let go). Unset: as recorded.
     std::optional<uint32_t> new_scene_frame;
     if (!ReadWholeNumber("RENODX_TW_PLAY_NEW_SCENE", &new_scene_frame, report)) return false;
+    // RENODX_TW_PLAY_PATH_BOUNCES=<n> (tests: R-117 / R-575's Nsight N1 at 2 bounces): every request's Path Bounces n.
+    // Unset: as recorded.
+    std::optional<uint32_t> path_bounces;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_PATH_BOUNCES", &path_bounces, report)) return false;
     // RENODX_TW_PLAY_LOOPS=<n> (Nsight Graphics' GPU trace): the requests n times over, each pass's frames after the last
     // pass's (the state loaded once: later passes are the same work, not the same pixels; only the first is dumped).
     std::array<wchar_t, 16> loops_value = {};
@@ -3532,6 +3536,12 @@ class RtScene12 {
           if (new_scene_frame == playback_.requests[index].header.frame + frame_offset + offset) {
             flags += std::format("; {} at frame {}: kept frames {} -> 1 (a new scene)", playback_.requests[index].path.filename().string(),
                                  *new_scene_frame, std::exchange(block->rt_kept_frames, 1u));
+          }
+          if (path_bounces.has_value()) {
+            const uint32_t recorded_bounces = std::exchange(block->rt_path_bounces, *path_bounces);
+            if (loop == 0 && index == 0) {
+              flags += std::format("; path bounces {} -> {}", recorded_bounces, *path_bounces);
+            }
           }
         };
         if (!PlayRequest(index, frame_offset + offset, edit, nullptr, before_trace, report)) {
