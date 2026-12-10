@@ -1925,6 +1925,9 @@
 
 - [ ] 12-10 02:55 coord (owner: coord): ATN took all picks Q1-Q11; End Turn = bottom-right button, pop-ups accepted near the middle or battles auto-resolved. lt4_1210 applies them (campaign clicks from the G0 rehearsal screenshots). tpl_1210 done (tbl2 probe-less census path, A/A identical, --ledger); tie-order follow-up running.
 
+- [ ] 12-10 03:50 coord (owner: coord): ATN wants the missed items built BEFORE b11: designs started for soldier fill + lists (R-1653), unit render data (R-1654), heap arena (R-1655), particle sum (R-1656); measurement adds (R-1657) go to lane T round 5. Extra scene = ctesiphon_burning (arrow storm 1-2 min). c10 done d2ad3f36b (reviews + B-512S prep running); v3 done ef6b0e4f7 (reviews running, v2 after Sonnet's).
+- [ ] 12-10 03:50 coord (owner: coord): next quiet window = PB12 + v3 S-1 / S-2 + c10 B-1 rerun + B-512S bench.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
