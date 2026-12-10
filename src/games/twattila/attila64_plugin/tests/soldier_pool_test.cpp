@@ -1639,14 +1639,15 @@ int wmain(int argc, wchar_t** argv) {
                  }),
           "the sort call window: the sort's call, two register moves, the final pass's call; in no code range");
   }
-  // No code range of one pool key reaches into a range of another's (the same range in two lists, as the reset and
-  // merge rows the pools take from node_clears.hpp would be, is none of these: no two keys share one).
+  // No code range of one hook's pools reaches into a range of another's (the same range in two lists, as the reset
+  // and merge rows the pools take from node_clears.hpp would be, is none of these: no two hooks share one); the two
+  // detail pools, behind one key, are held apart too.
   if (only_pool == nullptr) {
     Begin("E-3 disjoint");
     bool disjoint = true;
     for (const Group& group : groups) {
       for (const Group& other : groups) {
-        if (&other == &group || shares_key(group, other)) {
+        if (&other == &group) {
           continue;
         }
         for (const OwnRange& range : group.own_ranges) {
@@ -1656,7 +1657,7 @@ int wmain(int argc, wchar_t** argv) {
         }
       }
     }
-    Check(disjoint, "the pool keys' code ranges are pairwise disjoint");
+    Check(disjoint, "the pools' code ranges are pairwise disjoint, hook by hook");
   }
 
   // The set-up of every case below: the heap and its free at the game's addresses, the lock, unlock and copy imports
@@ -2629,11 +2630,8 @@ int wmain(int argc, wchar_t** argv) {
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FATIGUE_MEMO, L"1", ini_path.c_str());
     }, true);
     Check(result == 0 && LinesWith("renodx_attila64: fatigue memo: on (") == 1
-              && LinesWith("renodx_attila64: near code: ") == 1 && std::ranges::all_of(groups, [&applied_line](const Group& group) {
-                   return LinesWith(applied_line(group)) == 1;
-                 }),
-          "with nothing refused every pool's hook and the fatigue memo are in, and the page's use before the pools is "
-          "one line");
+              && std::ranges::all_of(groups, [&applied_line](const Group& group) { return LinesWith(applied_line(group)) == 1; }),
+          "with nothing refused every pool's hook and the fatigue memo are in");
   }
 
   // I-2 (m): every pool key on in one module: every hook in, every pool on after the start, and every code range the

@@ -1412,11 +1412,6 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                 name, block_pool::BLOCKS_PER_TAKE, lists, block_pool::MAX_THREADS, code.data(),
                 reinterpret_cast<uintptr_t>(applied->original), LOADER_HOOK_BYTES);
   };
-  // What this init has taken of the loader's page so far, for the record of what a full page cost: the pools ask in
-  // the order below, and the fatigue memo, behind them, prints what is left once it is in.
-  if ((block.rows_applied & RowBit(ROW_GAME_CODE)) != 0 && game_code_wanted) {
-    loader->log("renodx_attila64: near code: %zu B of ours before the block pools' hooks", near_code_ours);
-  }
   pool_step("soldier", INI_SOLDIER_POOL, SOLDIER_POOL_DEFAULT, soldier_pool::SITE, soldier_pool::CODE_RANGES,
             soldier_pool::TABLE_WORDS, soldier_pool::CODE_LINE,
             std::array{reinterpret_cast<uintptr_t>(&soldier_pool::PoolEntry),
