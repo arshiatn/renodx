@@ -173,6 +173,9 @@ enum SiteLabel : uint8_t {
   LABEL_PB_ENTRY_6B7F50,
   LABEL_PB_ENTRY_6877B0,
   LABEL_RIGID_WRITE_ENTRY,
+  LABEL_STLF_DCD0EB,
+  LABEL_STLF_DCD785,
+  LABEL_STLF_DCD83E,
   LABEL_COUNT
 };
 inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
@@ -211,7 +214,8 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "SORT_ENTRY_75A366", "PARTICLE_PASS", "PARTICLE_EPOCH", "PARTICLE_SUM",
     "SORT_CALL_351233D", "SORT_CALL_32A97F6", "SORT_CALL_32AC9DD", "SORT_CALL_341F0ED",
     "SORT_CALL_35142DD", "SORT_CALL_350E86D", "SORT_CALL_351A97D", "PB_ENTRY_6B7F50",
-    "PB_ENTRY_6877B0", "RIGID_WRITE_ENTRY",
+    "PB_ENTRY_6877B0", "RIGID_WRITE_ENTRY", "STLF_DCD0EB", "STLF_DCD785",
+    "STLF_DCD83E",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
@@ -254,7 +258,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 142> SITES = {{
+inline constexpr std::array<Site, 145> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -2101,9 +2105,48 @@ inline constexpr std::array<Site, 142> SITES = {{
             0xfd, 0x74, 0x68, 0x4c, 0x8b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         },
     },
+    {
+        .address = 0xdcd0eb,
+        .length = 10,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_STLF_DCD0EB,
+        .kind = SITE_CALL,
+        .group = LABEL_STLF_DCD0EB,
+        .window = {
+            0x0f, 0x10, 0x0d, 0x1e, 0x88, 0x9b, 0x02, 0xf3, 0x0f, 0x5e, 0xc8, 0x66, 0x0f, 0x70, 0xc1, 0x00,
+            0x0f, 0x59, 0x44, 0x24, 0x50, 0x0f, 0x29, 0x44, 0x24, 0x50, 0x0f, 0x28, 0x4c, 0x24, 0x10, 0xf3,
+            0x0f, 0x11, 0x4c, 0x24, 0x40, 0x0f, 0x28, 0x5c, 0x24, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0xdcd785,
+        .length = 16,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_STLF_DCD785,
+        .kind = SITE_CALL,
+        .group = LABEL_STLF_DCD785,
+        .window = {
+            0x0f, 0x10, 0x0d, 0x84, 0x81, 0x9b, 0x02, 0xf3, 0x0f, 0x5e, 0xc8, 0x66, 0x0f, 0x70, 0xc1, 0x00,
+            0x0f, 0x59, 0x84, 0x24, 0xa0, 0x00, 0x00, 0x00, 0x0f, 0x29, 0x84, 0x24, 0xa0, 0x00, 0x00, 0x00,
+            0xf3, 0x0f, 0x10, 0x8c, 0x24, 0x80, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x11, 0x8c, 0x24, 0x90, 0x00,
+        },
+    },
+    {
+        .address = 0xdcd83e,
+        .length = 16,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_STLF_DCD83E,
+        .kind = SITE_CALL,
+        .group = LABEL_STLF_DCD83E,
+        .window = {
+            0x0f, 0x10, 0x0d, 0xcb, 0x80, 0x9b, 0x02, 0xf3, 0x0f, 0x5e, 0xc8, 0x66, 0x0f, 0x70, 0xc1, 0x00,
+            0x0f, 0x59, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00, 0x0f, 0x29, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00,
+            0xc6, 0x84, 0x24, 0x8b, 0x00, 0x00, 0x00, 0xff, 0xc6, 0x84, 0x24, 0x8a, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
 }};
 
-enum MathsForm : uint8_t { FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN, FORM_SORT_RESULT, FORM_PB_ENT, FORM_STLF_34F37F6, FORM_SORT_ENTRY, FORM_ATAN2_LRINT, FORM_PB_U16, FORM_PB_PTR, FORM_COUNT };
+enum MathsForm : uint8_t { FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN, FORM_SORT_RESULT, FORM_PB_ENT, FORM_STLF_34F37F6, FORM_SORT_ENTRY, FORM_ATAN2_LRINT, FORM_PB_U16, FORM_PB_PTR, FORM_STLF_DCD0EB, FORM_STLF_DCD785, FORM_STLF_DCD83E, FORM_COUNT };
 // The first forms are R-912's x87 maths forms: every grant of pointer slots holds theirs. FORM_CALL_ONLY marks the
 // call-only forms: a site of 6 bytes, the call alone, with no jmp short and no words, or of 6 bytes and one nop
 // of CALL_PADS. Every other form has a latch and a word in the `x87 maths used` line. atan2_lrint is an atan2
@@ -2111,13 +2154,13 @@ enum MathsForm : uint8_t { FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN, FOR
 inline constexpr size_t FORM_MATHS_COUNT = 4;
 // sort_result: the game's rsp displacement of the 8 bytes its site loads (its kernel reads them as two dwords).
 inline constexpr uint8_t SORT_RESULT_SLOT = 0x28;
-inline constexpr std::array<const char*, FORM_COUNT> FORM_WORDS = {"atan2", "sincos", "atan_i16", "sin", "sort_result", "pb_ent", "stlf_34f37f6", "sort_entry", "atan2_lrint", "pb_u16", "pb_ptr"};
-inline constexpr std::array<bool, FORM_COUNT> FORM_CALL_ONLY = {false, false, false, false, true, true, true, true, false, true, true};
+inline constexpr std::array<const char*, FORM_COUNT> FORM_WORDS = {"atan2", "sincos", "atan_i16", "sin", "sort_result", "pb_ent", "stlf_34f37f6", "sort_entry", "atan2_lrint", "pb_u16", "pb_ptr", "stlf_dcd0eb", "stlf_dcd785", "stlf_dcd83e"};
+inline constexpr std::array<bool, FORM_COUNT> FORM_CALL_ONLY = {false, false, false, false, true, true, true, true, false, true, true, true, true, true};
 // FORM_JUMP_ENTRY marks the call-only forms whose site is a function's first 6 bytes (three pushes), written as
 // a jmp through the slot (ff 25) instead of a call: the kernel does the function's fast path and returns to
 // the function's caller, or does the three pushes and jumps back to the site's end (the form's _BACK), into
 // the game's own code. Such a site's held range is its whole function.
-inline constexpr std::array<bool, FORM_COUNT> FORM_JUMP_ENTRY = {false, false, false, false, false, false, false, false, false, true, true};
+inline constexpr std::array<bool, FORM_COUNT> FORM_JUMP_ENTRY = {false, false, false, false, false, false, false, false, false, true, true, false, false, false};
 inline constexpr uint64_t PB_U16_BACK = 0x6b7f56;
 inline constexpr uint64_t PB_PTR_BACK = 0x6877b6;
 inline constexpr uint32_t LRINT_SCALE_ADDRESS = 0x379335c;
@@ -2125,12 +2168,13 @@ inline constexpr uint32_t LRINT_SCALE_ADDRESS = 0x379335c;
 // the recommended multi-byte sequences). The site's kernel returns onto it.
 struct CallPad {
   uint8_t length = 0;
-  std::array<uint8_t, 4> bytes = {};
+  std::array<uint8_t, 10> bytes = {};
 };
-inline constexpr std::array<CallPad, 3> CALL_PADS = {{
+inline constexpr std::array<CallPad, 4> CALL_PADS = {{
     {.length = 1, .bytes = {0x90}},
     {.length = 2, .bytes = {0x66, 0x90}},
     {.length = 4, .bytes = {0x0f, 0x1f, 0x40, 0x00}},
+    {.length = 10, .bytes = {0x66, 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00}},
 }};
 // One SITE_CALL site: its kernel's form, the int16 rsp displacements its kernel reads at [return address + 2]
 // (atan2: y, x, result in y; sincos: in, cos, sin; atan_i16: y, the int16, result in y; sin: the one slot), and
@@ -2145,7 +2189,7 @@ struct CallSite {
   uint32_t window_end = 0;
   uint32_t plain_end = 0;
 };
-inline constexpr std::array<CallSite, 75> CALL_SITES = {{
+inline constexpr std::array<CallSite, 78> CALL_SITES = {{
     {.label = LABEL_X87_ATAN2_846F6F, .form = FORM_ATAN2_LRINT, .word_count = 2, .words = {12, 8}, .window_end = 0x846f99, .plain_end = 0x846f7d},
     {.label = LABEL_X87_ATAN2_847073, .form = FORM_ATAN2_LRINT, .word_count = 2, .words = {12, 8}, .window_end = 0x84709d, .plain_end = 0x847081},
     {.label = LABEL_X87_ATAN2_84718F, .form = FORM_ATAN2_LRINT, .word_count = 2, .words = {12, 8}, .window_end = 0x8471b9, .plain_end = 0x84719d},
@@ -2221,6 +2265,9 @@ inline constexpr std::array<CallSite, 75> CALL_SITES = {{
     {.label = LABEL_SORT_ENTRY_75A366, .form = FORM_SORT_ENTRY, .word_count = 0, .words = {}, .window_end = 0x75a36c},
     {.label = LABEL_PB_ENTRY_6B7F50, .form = FORM_PB_U16, .word_count = 0, .words = {}, .window_end = 0x6b8072},
     {.label = LABEL_PB_ENTRY_6877B0, .form = FORM_PB_PTR, .word_count = 0, .words = {}, .window_end = 0x687861},
+    {.label = LABEL_STLF_DCD0EB, .form = FORM_STLF_DCD0EB, .word_count = 0, .words = {}, .window_end = 0xdcd0f5},
+    {.label = LABEL_STLF_DCD785, .form = FORM_STLF_DCD785, .word_count = 0, .words = {}, .window_end = 0xdcd795},
+    {.label = LABEL_STLF_DCD83E, .form = FORM_STLF_DCD83E, .word_count = 0, .words = {}, .window_end = 0xdcd84e},
 }};
 
 // One rewrite of whole instructions in place (a SITE_PATCH site of the same length): the bytes written.
@@ -2293,7 +2340,7 @@ struct HeldRange {
   uint64_t span_hash = 0;
   uint64_t whole_hash = 0;
 };
-inline constexpr std::array<HeldRange, 93> HELD_RANGES = {{
+inline constexpr std::array<HeldRange, 96> HELD_RANGES = {{
     {.lo = 0x3009b90, .hi = 0x3009c43, .row = ROW_GAME_CODE, .label = LABEL_HALF_ENTRY, .span_hash = 0x60bdddb446795942, .whole_hash = 0xeb2efd4ede0b8a3a},
     {.lo = 0x32d9d49, .hi = 0x32da032, .row = ROW_GAME_CODE, .label = LABEL_SPRITE_ROWS, .span_hash = 0x8d9bee2c05a30924, .whole_hash = 0x71aed05d902f839e},
     {.lo = 0x32d93a0, .hi = 0x32d9593, .row = ROW_SPRITE_SHADOWS, .label = LABEL_SPRITE_SHADOWS, .span_hash = 0xcaff5de53229ebd4, .whole_hash = 0x7e8cfae6157847ac},
@@ -2373,6 +2420,9 @@ inline constexpr std::array<HeldRange, 93> HELD_RANGES = {{
     {.lo = 0x75a366, .hi = 0x75a36c, .row = ROW_GAME_CODE, .label = LABEL_SORT_ENTRY_75A366, .span_hash = 0xcbf29ce484222325, .whole_hash = 0xfaa1c3fbee7471b2},
     {.lo = 0x6b7f50, .hi = 0x6b8072, .row = ROW_GAME_CODE, .label = LABEL_PB_ENTRY_6B7F50, .span_hash = 0x831535c9fd19da7e, .whole_hash = 0x90b774c9bf1883e0},
     {.lo = 0x6877b0, .hi = 0x687861, .row = ROW_GAME_CODE, .label = LABEL_PB_ENTRY_6877B0, .span_hash = 0xb78d96aee3f343e3, .whole_hash = 0x7e4e3b1815cf5340},
+    {.lo = 0xdcd0eb, .hi = 0xdcd0f5, .row = ROW_GAME_CODE, .label = LABEL_STLF_DCD0EB, .span_hash = 0xcbf29ce484222325, .whole_hash = 0x9185baf6a6fefe41},
+    {.lo = 0xdcd785, .hi = 0xdcd795, .row = ROW_GAME_CODE, .label = LABEL_STLF_DCD785, .span_hash = 0xcbf29ce484222325, .whole_hash = 0xab1391b0d22bfdb5},
+    {.lo = 0xdcd83e, .hi = 0xdcd84e, .row = ROW_GAME_CODE, .label = LABEL_STLF_DCD83E, .span_hash = 0xcbf29ce484222325, .whole_hash = 0xd9e6b730cb6503d5},
     {.lo = 0x3392d90, .hi = 0x339319b, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_351233D, .masked = true, .mask_first = 0, .mask_count = 0, .span_hash = 0x7796dcd29971d651, .whole_hash = 0x7796dcd29971d651},
     {.lo = 0x33931a0, .hi = 0x339332a, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_351233D, .masked = true, .mask_first = 0, .mask_count = 0, .span_hash = 0x7bdc665990d919c5, .whole_hash = 0x7bdc665990d919c5},
     {.lo = 0x3392d90, .hi = 0x339319b, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_32A97F6, .masked = true, .mask_first = 0, .mask_count = 0, .span_hash = 0x7796dcd29971d651, .whole_hash = 0x7796dcd29971d651},
