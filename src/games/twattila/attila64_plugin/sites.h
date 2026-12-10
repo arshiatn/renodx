@@ -160,6 +160,7 @@ enum SiteLabel : uint8_t {
   LABEL_STLF_DEFC4A,
   LABEL_STLF_END_DEFC53,
   LABEL_SORT_ENTRY_75A366,
+  LABEL_RIGID_WRITE_ENTRY,
   LABEL_COUNT
 };
 inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
@@ -195,7 +196,7 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "STLF_AC356A", "STLF_END_AC3573", "STLF_7825E5", "STLF_END_7825F1",
     "STLF_782685", "STLF_END_782691", "STLF_34F37F6", "STLF_DEFC29",
     "STLF_DEFC32", "STLF_DEFC3E", "STLF_DEFC4A", "STLF_END_DEFC53",
-    "SORT_ENTRY_75A366",
+    "SORT_ENTRY_75A366", "RIGID_WRITE_ENTRY",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
@@ -226,7 +227,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 129> SITES = {{
+inline constexpr std::array<Site, 130> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -1902,6 +1903,19 @@ inline constexpr std::array<Site, 129> SITES = {{
             0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x30, 0x49, 0x89, 0xcf, 0x49, 0x89, 0xf6, 0x48, 0x89, 0xfb,
             0x4c, 0x8b, 0x23, 0x49, 0x8b, 0x07, 0x48, 0x89, 0x03, 0x4d, 0x89, 0x27, 0xf3, 0x41, 0x0f, 0x10,
             0x06, 0xf3, 0x0f, 0x11, 0x43, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x354cfe0,
+        .length = 5,
+        .row = ROW_UNIT_COPY,
+        .label = LABEL_RIGID_WRITE_ENTRY,
+        .kind = SITE_HOOK,
+        .group = LABEL_RIGID_WRITE_ENTRY,
+        .window = {
+            0xc4, 0x48, 0x5b, 0x41, 0x5c, 0x41, 0x5d, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0xc3, 0x90, 0x90, 0x90,
+            0x55, 0x41, 0x57, 0x41, 0x56, 0x53, 0x50, 0x8b, 0x6f, 0x30, 0x44, 0x8b, 0x7f, 0x34, 0x44, 0x39,
+            0xfd, 0x74, 0x68, 0x4c, 0x8b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         },
     },
 }};
