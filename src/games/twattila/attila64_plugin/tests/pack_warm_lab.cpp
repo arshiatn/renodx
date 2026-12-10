@@ -16,8 +16,11 @@
 // Memory: instances 0x10c apart, 14 to a 0xf78-byte block, the blocks at shuffled places of a 256 MB arena; animation
 // records of 0x40 bytes at shuffled places of a 64 MB arena, one for 4 instances that follow each other in memory
 // (three of four items take the placed path) or one each; the list in a shuffled order; 512 rows of 256 bones and 768
-// texels. Before a rep a 512 MB buffer is written (cold caches), or 8 threads on other cores write every line the loop
-// will write (the cell C5).
+// texels. Before a rep every line of a 512 MB buffer is read and written back on the main thread's core with plain
+// stores (cold caches: more than five times the 96 MB L3 its core shares; a memset would not do, the C library writes
+// a buffer of that size with stores that go past the caches), and its time is printed per cell; or 8 threads on other
+// cores write every line the loop will write (the cell C5, no flush). One pack call with no items runs before any
+// timed call: the hook's first-call line and its rows check are not in a rep.
 // Arms, interleaved rep by rep: L0 the warm off, L1 on, L0' off again; L0n (C2) = L0 without the model's eight-ahead
 // prefetch; L1w (C1, C5) = the warm off and a copy of its sweeps here whose instance lines are asked for with write
 // intent (PREFETCHW). The statistic is the median over 9 reps of ns per item the model's loop read.
@@ -33,7 +36,8 @@
 //   Verdict: F-LAB or F-LAB2 fails = INVALID; L-FW2 or L-FW3 fails = FAIL; L-FW1 at both cells = PASS, at one = PASS
 //   (mixed), at none = FAIL.
 // pack_warm_lab.exe [-check] [main thread's logical processor, default 2]; -check runs every cell's arms once and
-// compares the model's item counts with the cells' own (no timing, no verdict). Exit code: 0 PASS or PASS (mixed) (or
+// compares the model's item counts with the cells' own, with the flush before each (its time is printed; no timing of
+// the pack, no verdict). Exit code: 0 PASS or PASS (mixed) (or
 // the check held), 2 FAIL, 3 INVALID, 1 the check or the set-up failed.
 
 #include <windows.h>
@@ -199,6 +203,15 @@ constexpr size_t FLUSH_BYTES = size_t{512} << 20;
 constexpr size_t BLOCK_PLACE_BYTES = 0x1000;  // a 0xf78-byte block of 14 instances per place
 constexpr size_t WORKERS = 8;
 
+// Every line of the buffer read and written back, one after the other: each takes a place in the core's caches and in
+// the L3, in the cache's own way (a plain load and store), so the lines of the cell's memory leave them.
+void FlushCaches(uint8_t* buffer) noexcept {
+  for (size_t offset = 0; offset < FLUSH_BYTES; offset += 64) {
+    auto* line = reinterpret_cast<volatile uint8_t*>(buffer + offset);
+    *line = static_cast<uint8_t>(*line + 1);
+  }
+}
+
 struct Stats {
   double median = 0;
   double median_sd = 0;
@@ -261,6 +274,8 @@ int wmain(int argc, wchar_t** argv) {
   if (!check_only) {
     SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
   }
+  // The buffer's pages are taken here, not in the first rep's flush.
+  FlushCaches(flush_buffer);
   // The time-stamp counter's rate against the performance counter, over 200 ms.
   LARGE_INTEGER counter_rate = {};
   LARGE_INTEGER counter_start = {};
@@ -282,6 +297,14 @@ int wmain(int argc, wchar_t** argv) {
   std::vector<ModelRecord> records(CELLS.back().items + 1);
   ModelCache cache = {.textures = textures.data(), .records = records.data()};
   int context = 0;
+
+  // The hook's first call (its line, the rows check), before any timed call: a pack with no items.
+  {
+    std::array<void*, 2> empty_list = {};
+    uint32_t cursor = 0;
+    uint32_t written = 0;
+    PackEntry(&cache, &context, false, empty_list.data(), 0, &cursor, 0, &written);
+  }
 
   std::array<std::array<Stats, ARM_COUNT>, CELLS.size()> stats = {};
   bool counts_hold = true;
@@ -316,6 +339,10 @@ int wmain(int argc, wchar_t** argv) {
     std::array<void*, 2> list = {nullptr, items.data()};
 
     std::array<std::vector<double>, ARM_COUNT> ns_an_item;
+    uint64_t flush_stamps = 0;
+    uint64_t longest_flush = 0;
+    uint64_t shortest_flush = UINT64_MAX;
+    uint32_t flushes = 0;
     for (size_t rep = 0; rep < (check_only ? 1 : REPS); ++rep) {
       for (const Arm arm : {ARM_L0, ARM_L1, ARM_L0_AGAIN, ARM_L0N, ARM_L1W}) {
         if ((arm == ARM_L0N && !cell.no_ahead_arm) || (arm == ARM_L1W && !cell.write_arm)) continue;
@@ -344,8 +371,14 @@ int wmain(int argc, wchar_t** argv) {
           for (std::thread& worker : workers) {
             worker.join();
           }
-        } else if (!check_only) {
-          std::memset(flush_buffer, static_cast<int>(rep + arm + 1), FLUSH_BYTES);
+        } else {
+          const uint64_t flush_start = __rdtsc();
+          FlushCaches(flush_buffer);
+          const uint64_t stamps = __rdtsc() - flush_start;
+          flush_stamps += stamps;
+          longest_flush = std::max(longest_flush, stamps);
+          shortest_flush = std::min(shortest_flush, stamps);
+          ++flushes;
         }
         pack_warm.prefetches = arm == ARM_L1;
         model = {.ahead_prefetch = arm != ARM_L0N};
@@ -372,6 +405,19 @@ int wmain(int argc, wchar_t** argv) {
     for (size_t arm = 0; arm < ARM_COUNT; ++arm) {
       if (!ns_an_item[arm].empty()) {
         stats[cell_index][arm] = StatsOf(ns_an_item[arm]);
+      }
+    }
+    if (flushes == 0) {
+      std::printf("  %s flush: none (the workers write the loop's lines)\n", cell.name);
+    } else {
+      std::printf("  %s flush: %zu MB read and written before each of %u reps, mean %.1f ms (shortest %.1f, longest %.1f)\n",
+                  cell.name, FLUSH_BYTES >> 20, flushes, static_cast<double>(flush_stamps) * ns_a_stamp / 1e6 / flushes,
+                  static_cast<double>(shortest_flush) * ns_a_stamp / 1e6,
+                  static_cast<double>(longest_flush) * ns_a_stamp / 1e6);
+      // A flush that takes no time did not run: 512 MB cannot pass through a core in under 5 ms.
+      if (static_cast<double>(shortest_flush) * ns_a_stamp / 1e6 < 5.0) {
+        std::printf("FAIL: %s: a flush took under 5 ms: the caches were not flushed\n", cell.name);
+        return 1;
       }
     }
   }
