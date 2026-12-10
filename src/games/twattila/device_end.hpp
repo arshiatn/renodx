@@ -11,6 +11,7 @@
 #include <dxgi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <format>
 #include <string>
@@ -38,6 +39,20 @@ inline std::string FreeAddressSpace() {
   MEMORYSTATUSEX memory = {.dwLength = sizeof(memory)};
   GlobalMemoryStatusEx(&memory);
   return std::format("address space free {} MB of {} MB", memory.ullAvailVirtual >> 20, memory.ullTotalVirtual >> 20);
+}
+
+// RENODX_TW_SO_CRUMBS=1 (a test switch, off; R-954): rt_core's event queries before and after each tessellated stream-output
+// draw (WH3's terrain), as (frame << 8) | (draw << 1) | after: the last one put into the context and the last one the GPU
+// was seen to pass (polled by the frame thread, which a hung GPU soon stops). A removed device's line says both.
+inline std::atomic_uint64_t terrain_crumb_put = 0;
+inline std::atomic_uint64_t terrain_crumb_passed = 0;
+
+inline std::string TerrainCrumbs() {
+  const auto crumb = [](uint64_t id) {
+    return std::format("frame {} draw {} {}", id >> 8, (id >> 1) & 0x7F, ((id & 1) != 0) ? "after" : "before");
+  };
+  return std::format("terrain crumbs: put {}, passed {}", crumb(terrain_crumb_put.load(std::memory_order_relaxed)),
+                     crumb(terrain_crumb_passed.load(std::memory_order_relaxed)));
 }
 
 // That and the largest free block: a walk over the process's regions, 19-23 ms of the calling thread in Attila (fa8_ M4),

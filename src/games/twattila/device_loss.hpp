@@ -317,6 +317,9 @@ static void LogRemoved(ID3D11Device* device, HRESULT reason) {
   renodx::utils::log::w(std::format("[Total War] GPU reset: the game's device removed (0x{:08X}), last frame {} ms ago, the game's window {}.",
                                     static_cast<uint32_t>(reason), GetTickCount64() - last_present_tick.load(std::memory_order_relaxed),
                                     device_end::GameInFront() ? "in front" : "not in front"));
+  if (device_end::terrain_crumb_put.load(std::memory_order_relaxed) != 0) {
+    renodx::utils::log::w(std::format("[Total War] GPU reset: {}.", device_end::TerrainCrumbs()));
+  }
 }
 
 // A removed device lets go of its swap chain's window: its context's bindings and D3D11's late destruction keep it.
