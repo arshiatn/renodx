@@ -10,21 +10,20 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-10 14:00 (owner: coord unless named)
+## State 12-10 15:45 (owner: coord unless named)
 
-- [ ] RUNNING: R-1558 b89 B_night1 + p1b (quiet_job, EXCLUSIVE) + screen default set (run_when_free) (r1558c; rule0 W1 reuse proof HOLDS
-  13:55); merger round 5: u3_hab_1210 rebase on hab ef22c39b2, merges hl_hab_1210 + gsk_1204 / ohang_1209 / refl39f_1208 / w1_wtest_1207,
-  gop_1209 judge fix, job scripts, dlaa_helper build.ps1 refuses missing SDKs; water test R-1803 (design rev 3 eb782ca0): waterb_1210 (route B
-  B0 / B1a / B1 / B1t) + watera_1210 (route A A1 / A2).
-- [ ] DONE today, merged: af7_1204 83a775c61, gti_1204 1a + S 80a6d868f, ts_pl_1210 bf257e83d (R-107) -> atn-mods; sobol / gref d86369a8b
-  + u0r_hab_1210 ef22c39b2 (R-674) -> helper_ab_1201; gref re-pin gref_1210s (R-1017 (2)); U3 DI reset proof ALL PASS (R-800, merge blocker
-  cleared); unmerged census census_1210.md (R-1804); R-957 / R-963 closed; train 6d 08f3a5213 GREEN (R-1547 c12c2, R-1548; candidate b11
-  DLL 641561f6); R-907 fx2 7071c8882 APPROVE, merge after b11; R-1593 item (1); collide_d0 fix (R-1667).
-- [ ] WAITS: b11 (R-1542) for the section 13 b11-path Fable reviews (R-1783..R-1787) + ATN's 'run b11'; CPU implementations for Fable Medium
-  (R-1786, R-1788..R-1792); GPU Fable High re-checks R-1796..R-1802 after ATN's Fable reset; anything NEW from the CPU / GPU sections waits
-  until the merger's round ends (ATN 12:32), then the unmerged-branch census + merges R-1804 (backlog R-1782, grc / s80 unjudged = keep).
-- [ ] open ATN questions: R-1805 (Q41 keep 1 ray at low DLSS scales, pick keep 1), R-1806 (R-852 V-b rule), R-1658 (SPF keep Off?), R-838
-  (watermarks), R-1552 (pick SUM) + the list box below.
+- [ ] RUNNING: merger round 6 (u3_hab -> hab, waterb + sdk_check + w1fix + w1_wtest_1210 merges, w1_vex WARP rows, gu rebase, grc gate);
+  water test R-1803: design rev 6 2be9bc8a under delta check rvwater6; route A truth VALID (A2-c PASS), A3 harness PASS, A3 code reviews
+  rvwatera3o / s, then A2b + A4; route B smoke PASS, b1 / b1t wait for the merged recorder; ksym_1210 (R-1665 kernel symbols);
+  g852v4_1210 (R-852 dip rule).
+- [ ] DONE today, merged: af7_1204, gti_1204 1a + S, ts_pl_1210, gsk_1204, refl39f_1208 -> atn-mods (6d2ed08a0); sobol / gref, u0r_hab,
+  hl_hab, ohang_1209 -> helper_ab_1201; gref re-pin (R-1017 (2)); U3 DI reset proof ALL PASS (R-800); census (R-1804); R-957 / R-963
+  closed; R-1558 switch (c) (no gain; both re-checks HOLD) waits ATN Q10; w1fix THIN_HITS fix proven + approved + GPU PASS.
+- [ ] WAITS: b11 (R-1542) for the section 13 b11-path Fable reviews (R-1783..R-1787) + ATN's 'run b11'; CPU implementations for Fable Medium;
+  GPU Fable High re-checks R-1796..R-1802 after ATN's Fable reset; hang-test window R-1753 TONIGHT (ATN pings).
+- [ ] open ATN questions: Q9 RENODX_TW_NOISE_SEED in the lab allowlist (R-1803), Q10 drop Reflection Reuse (R-1558), hg -Pacing no re-run,
+  R-1747 (Sol launch options, his), b11-time: R-1552 (SUM), R-1658 (SPF Off?), R-838 (2) (plugin-alone defaults). ATN answered 12-10 ~15:45:
+  R-1805, R-1806, R-1732, R-1734, R-1665, R-1712, R-1745 (wait), R-1753 (tonight).
 
 ## Current round (12-10 weekly cleanup -> b11)
 
