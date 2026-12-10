@@ -995,11 +995,18 @@ int main(int argc, char** argv) {
     const bool delayed = argc > 4 && std::strcmp(argv[argc - 1], "delayed") == 0;
     const int counts = argc - (delayed ? 3 : 2);
     if (counts == 0) return RealHelper(2, 2, 1, false);
-    if (counts == 2 || counts == 3) {
-      const unsigned cold = std::strtoul(argv[2], nullptr, 10);
-      const unsigned warm = std::strtoul(argv[3], nullptr, 10);
-      const unsigned remakes = (counts == 3) ? std::strtoul(argv[4], nullptr, 10) : (cold + warm) / 20;
-      return RealHelper(cold, warm, std::max(1u, remakes), delayed);
+    // Every count a whole number: a typo such as "delay" is refused, not read as 0 (hab refused any 5th argument but
+    // "delayed").
+    std::array<unsigned, 3> numbers = {};
+    bool whole = (counts == 2 || counts == 3);
+    for (int index = 0; whole && index < counts; ++index) {
+      char* end = nullptr;
+      numbers[index] = std::strtoul(argv[2 + index], &end, 10);
+      whole = end != argv[2 + index] && *end == '\0';
+    }
+    if (whole) {
+      const unsigned remakes = (counts == 3) ? numbers[2] : (numbers[0] + numbers[1]) / 20;
+      return RealHelper(numbers[0], numbers[1], std::max(1u, remakes), delayed);
     }
     std::fputs("usage: --real [<cold starts> <warm starts> [<remakes>] [delayed]]\n", stderr);
     return 2;
