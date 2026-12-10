@@ -12,8 +12,11 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+
+#include "../game_code.hpp"
 
 namespace twattila::attila64_plugin::test {
 
@@ -66,5 +69,67 @@ inline constexpr std::array<MathsMutant, 12> MATHS_MUTANTS = {{
     {.name = "M13", .offset = 0x3d6, .size = 2, .bytes = {0x66, 0x90},
      .original = {0x75, 0x2a}},
 }};
+
+// Wrong lrint kernels and wrong edits of the atan2 core (the form atan2_lrint), the same way, over a block placed
+// with the edits (game_code.hpp KERNEL_BLOCK_LRINT); offsets from the lrint kernel's start, in the block behind
+// LRINT_BASE. Each one's own check must fail on it: the check runs over all 2^32 inputs (outside the repository)
+// for all of them but M1546-2 and M1546-18, which game_code_test's state and latch cases kill.
+inline constexpr std::array<MathsMutant, 17> LRINT_MUTANTS = [] {
+  std::array<MathsMutant, 17> mutants = {{
+      // cvttss2si in the fast store: chopped, not rounded to nearest.
+      {.name = "M1546-1", .offset = 0x123, .size = 1, .bytes = {0x2c}, .original = {0x2d}},
+      // The fast store leaves the frame's saved xmm0 alone: the caller's old xmm0 comes back.
+      {.name = "M1546-2", .offset = 0x128, .size = 4, .bytes = {0x0f, 0x1f, 0x40, 0x00},
+       .original = {0x0f, 0x11, 0x04, 0x24}},
+      // The slots swapped: the product to [x], the int to [y].
+      {.name = "M1546-3",
+       .offset = 0x11c,
+       .size = 12,
+       .bytes = {0xf3, 0x41, 0x0f, 0x11, 0x01, 0xf3, 0x0f, 0x2d, 0xc0, 0x41, 0x89, 0x00},
+       .original = {0xf3, 0x41, 0x0f, 0x11, 0x00, 0xf3, 0x0f, 0x2d, 0xc0, 0x41, 0x89, 0x01}},
+      // The fast store's scale read 4 bytes on (another float of the game's).
+      {.name = "M1546-4a", .offset = 0x118, .size = 1, .bytes = {0x60}, .original = {0x5c}},
+      // The fallback tail's scale read 4 bytes on.
+      {.name = "M1546-4b", .offset = 0x143, .size = 1, .bytes = {0x60}, .original = {0x5c}},
+      // F stored to [y], not the product (mov dword ptr [r8], eax; 2-byte nop).
+      {.name = "M1546-5", .offset = 0x11c, .size = 5, .bytes = {0x41, 0x89, 0x00, 0x66, 0x90},
+       .original = {0xf3, 0x41, 0x0f, 0x11, 0x00}},
+      // The fallback dispatch never takes the tail.
+      {.name = "M1546-6", .offset = 0x104, .size = 6, .bytes = {0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00},
+       .original = {0x0f, 0x84, 0x2f, 0x00, 0x00, 0x00}},
+      // The fallback's tail converts with the fast store's cvtss2si (jmp to it; nop) where the game's fld and fistp
+      // stood.
+      {.name = "M1546-7", .offset = 0x14c, .size = 6, .bytes = {0xe9, 0xd0, 0xff, 0xff, 0xff, 0x90},
+       .original = {0x41, 0xd9, 0x00, 0x41, 0xdb, 0x19}},
+      // The lrint entry's FP gate without MXCSR's rounding bits.
+      {.name = "M1546-8", .offset = 0x0cb, .size = 1, .bytes = {0x1f}, .original = {0x7f}},
+      // The store dispatch never takes the fast store.
+      {.name = "M1546-9", .offset = 0x0e6, .size = 6, .bytes = {0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00},
+       .original = {0x0f, 0x84, 0x23, 0x00, 0x00, 0x00}},
+      // The lrint entry's FP gate without the x87 rounding bits.
+      {.name = "M1546-10", .offset = 0x0b6, .size = 1, .bytes = {0x00}, .original = {0x0c}},
+      // The store dispatch takes atan2's mark for this form's.
+      {.name = "M1546-13", .offset = 0x0e5, .size = 1, .bytes = {8 + FORM_ATAN2}, .original = {game_code::LRINT_MARK}},
+      // The fallback dispatch takes atan_i16's mark for this form's.
+      {.name = "M1546-14", .offset = 0x103, .size = 1, .bytes = {8 + FORM_ATAN_I16}, .original = {game_code::LRINT_MARK}},
+      // The store dispatch takes atan_i16's mark for this form's.
+      {.name = "M1546-15", .offset = 0x0e5, .size = 1, .bytes = {8 + FORM_ATAN_I16}, .original = {game_code::LRINT_MARK}},
+      // The store dispatch's other arm stores nothing.
+      {.name = "M1546-16", .offset = 0x0ec, .size = 3, .bytes = {0x0f, 0x1f, 0x00}, .original = {0x41, 0x89, 0x00}},
+      // The fallback dispatch's arms swapped (jne).
+      {.name = "M1546-17", .offset = 0x105, .size = 1, .bytes = {0x85}, .original = {0x84}},
+      // The lrint entry leaves atan2's mark.
+      {.name = "M1546-18", .offset = game_code::ATAN2_MARK_FIELD, .size = 1, .bytes = {8 + FORM_ATAN2},
+       .original = {game_code::LRINT_MARK}},
+  }};
+  for (MathsMutant& mutant : mutants) {
+    mutant.offset += game_code::LRINT_BASE;
+  }
+  return mutants;
+}();
+static_assert(std::ranges::all_of(LRINT_MUTANTS, [](const MathsMutant& mutant) {
+  return std::equal(mutant.original.begin(), mutant.original.begin() + mutant.size,
+                    game_code::KERNEL_BLOCK_LRINT.begin() + mutant.offset);
+}), "each lrint mutant's original is the placed block's bytes at its offset");
 
 }  // namespace twattila::attila64_plugin::test

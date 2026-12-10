@@ -1238,9 +1238,50 @@ inline constexpr std::array<uint8_t, 33> SORT_ENTRY_KERNEL = {
     /* +0x19 prefetcht0 byte ptr [rax + 0x80] */ 0x0f, 0x18, 0x88, 0x80, 0x00, 0x00, 0x00,
     /* +0x20 ret */ 0xc3,
 };
+// The lrint kernel (the form atan2_lrint), by hand: a third way into the atan2 core, as atan_i16 is. At ten of the
+// battle step's atan2 windows the game scales the angle to an int right behind the window:
+//   movss xmm0, [y]; mulss xmm0, [K]; movss [y], xmm0; fld dword [y]; fistp dword [x]
+// (K: the float at sites.h LRINT_SCALE_ADDRESS; the int lands in the window's own x slot), and reads [x] next. The
+// load of [y] waits for the kernel's store, and the x87 load of the product for the SSE store, then the game's read
+// for the x87 store (Intel 64 and IA-32 Architectures Optimization Reference Manual, "Store Forwarding"). Such a
+// site's window ends behind that tail, and its kernel does the tail too: on the fast path F x K from the register and
+// cvtss2si for fld + fistp; on every other path the game's own five instructions behind the game's own window.
+// The same state as the game's tail, by construction (ours): the multiply is the game's instruction on the game's
+// two operands in the caller's MXCSR. cvtss2si rounds by MXCSR's rounding control and fistp by the x87's, both to
+// the nearest even under the kernel's FP gate, which holds both at nearest with every exception masked (Intel SDM
+// Vol. 2, CVTSS2SI and FIST/FISTP; fld m32 is exact under any precision control, Vol. 1 8.1.5.2). On the fast path
+// |F x K| <= 32768, so neither can overflow. Where both would, both give 0x80000000. xmm0 leaves as the tail leaves
+// it: the product, zeros above (movd as movss from memory; the frame's saved xmm0 is overwritten with it). F's own
+// store to [y] is left out: the tail's store of the product follows it with nothing in between.
+// It may leave MXCSR's precision flag set where the tail leaves the x87 status word's, as the kernels above.
+// The pieces, in the kernel's order:
+//   the entry: the atan2 entry's first ATAN2_CORE_JOIN bytes with this form's mark and its two FP-gate branches
+//   aimed at the atan2 core's gate miss, then a jump into the core;
+//   the store dispatch and the fallback dispatch, which the atan2 core's store and its fallback's end jump to when
+//   the block is placed with LRINT_CORE_EDITS: this form's mark goes to the two pieces below, any other mark (atan2,
+//   atan_i16) does what the core did there;
+//   the fast store (in: eax = F's bits, r8 = &[y], r9 = &[x], which the core and the Ziv leaf leave alone);
+//   the fallback's tail, behind the game's fld; fld; fpatan; fstp of the core's fallback.
+// Without the edits (KERNEL_BLOCK_PLAIN) nothing reaches the dispatches and the maths kernels are byte for byte the
+// array above. One instruction per line; offsets from the kernel's start; a 0 rel32 or scale address is written by
+// the builder (LRINT_EXITS, LRINT_SCALE_FIELDS).
+inline constexpr size_t ATAN2_MARK_FIELD = 0x091;     // the atan2 entry's mark: the imm8 of its mov byte ptr [rsp + 0xb2]
+inline constexpr size_t ATAN2_CORE_JOIN = 0x0d9;      // behind the atan2 entry's FP gate
+inline constexpr size_t ATAN2_STORE = 0x24c;          // the core's store of the float, its mark read and its jump out
+inline constexpr size_t ATAN2_GATE_MISS = 0x2d3;      // the core's way to its fallback with the FP state latched
+inline constexpr size_t ATAN2_FALLBACK_END = 0x2ea;   // the jump out behind the fallback's fstp
+inline constexpr size_t MATHS_USED_EXIT = 0x953;      // sets the "used" latch at cl, then restores and returns
+inline constexpr size_t MATHS_EXIT = 0x967;           // restores and returns
+inline constexpr uint8_t LRINT_MARK = 8 + FORM_ATAN2_LRINT;
+inline constexpr size_t LRINT_ENTRY = 0x0;
+inline constexpr size_t LRINT_STORE_DISPATCH = 0xde;
+inline constexpr size_t LRINT_FALLBACK_DISPATCH = 0xfc;
+inline constexpr size_t LRINT_STORE = 0x10f;
+inline constexpr size_t LRINT_FALLBACK_TAIL = 0x139;
 // The kernel block: the maths kernels, then the sort result kernel at the next 16 bytes (one fetch block), then the
 // entry copy kernel at the next cache line (its 42 bytes lie in one), then the 16-byte copy kernel at the line behind
-// it (its 28 bytes lie in one), then the sort entry kernel at the line behind that (its 33 bytes lie in one).
+// it (its 28 bytes lie in one), then the sort entry kernel at the line behind that (its 33 bytes lie in one), then
+// the lrint kernel at the line behind that. A kernel that comes later goes behind the last one: none ever moves.
 inline constexpr size_t SORT_RESULT_ENTRY = (MATHS_KERNELS.size() + 15) & ~size_t{15};
 inline constexpr size_t PB_ENT_ENTRY =
     (SORT_RESULT_ENTRY + SORT_RESULT_KERNEL.size() + (BLOCK_ALIGNMENT - 1)) & ~(BLOCK_ALIGNMENT - 1);
@@ -1251,46 +1292,241 @@ static_assert(STLF_34F37F6_KERNEL.size() <= BLOCK_ALIGNMENT);
 inline constexpr size_t SORT_ENTRY_ENTRY =
     (STLF_34F37F6_ENTRY + STLF_34F37F6_KERNEL.size() + (BLOCK_ALIGNMENT - 1)) & ~(BLOCK_ALIGNMENT - 1);
 static_assert(SORT_ENTRY_KERNEL.size() <= BLOCK_ALIGNMENT);
-inline constexpr size_t KERNEL_BLOCK_BYTES = SORT_ENTRY_ENTRY + SORT_ENTRY_KERNEL.size();
+inline constexpr size_t LRINT_BASE =
+    (SORT_ENTRY_ENTRY + SORT_ENTRY_KERNEL.size() + (BLOCK_ALIGNMENT - 1)) & ~(BLOCK_ALIGNMENT - 1);
+// A jump out of the lrint kernel into the maths kernels: where its rel32 is in the kernel, and the block offset it
+// goes to. And where the kernel's two multiplies hold the scale's address (an absolute disp32, no base and no
+// index: the game runs at its link addresses, below 2^31).
+struct LrintExit {
+  uint16_t rel32_offset = 0;
+  uint16_t target = 0;
+};
+inline constexpr std::array<LrintExit, 7> LRINT_EXITS = {{
+    {.rel32_offset = 0x0be, .target = ATAN2_GATE_MISS},
+    {.rel32_offset = 0x0d5, .target = ATAN2_GATE_MISS},
+    {.rel32_offset = 0x0da, .target = ATAN2_CORE_JOIN},
+    {.rel32_offset = 0x0f8, .target = MATHS_USED_EXIT},
+    {.rel32_offset = 0x10b, .target = MATHS_EXIT},
+    {.rel32_offset = 0x135, .target = MATHS_USED_EXIT},
+    {.rel32_offset = 0x157, .target = MATHS_EXIT},
+}};
+inline constexpr std::array<uint16_t, 2> LRINT_SCALE_FIELDS = {0x118, 0x143};
+static_assert(LRINT_SCALE_ADDRESS < 0x80000000);
+inline constexpr std::array<uint8_t, 0x15b> LRINT_KERNEL = [] {
+  constexpr std::array<uint8_t, 0x82> behind_entry = {
+      /* +0x0d9 jmp +0x0d9 of the maths kernels */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+      // the store dispatch
+      /* +0x0de cmp byte ptr [rsp + 0xb2], LRINT_MARK */ 0x80, 0xbc, 0x24, 0xb2, 0x00, 0x00, 0x00, LRINT_MARK,
+      /* +0x0e6 je +0x10f */ 0x0f, 0x84, 0x23, 0x00, 0x00, 0x00,
+      /* +0x0ec mov dword ptr [r8], eax */ 0x41, 0x89, 0x00,
+      /* +0x0ef movzx ecx, byte ptr [rsp + 0xb2] */ 0x0f, 0xb6, 0x8c, 0x24, 0xb2, 0x00, 0x00, 0x00,
+      /* +0x0f7 jmp +0x953 of the maths kernels */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+      // the fallback dispatch
+      /* +0x0fc cmp byte ptr [rsp + 0xb2], LRINT_MARK */ 0x80, 0xbc, 0x24, 0xb2, 0x00, 0x00, 0x00, LRINT_MARK,
+      /* +0x104 je +0x139 */ 0x0f, 0x84, 0x2f, 0x00, 0x00, 0x00,
+      /* +0x10a jmp +0x967 of the maths kernels */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+      // the fast store: [y] = F x K, [x] = its nearest int, xmm0 = the product
+      /* +0x10f movd xmm0, eax */ 0x66, 0x0f, 0x6e, 0xc0,
+      /* +0x113 mulss xmm0, dword ptr [LRINT_SCALE_ADDRESS] */ 0xf3, 0x0f, 0x59, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00,
+      /* +0x11c movss dword ptr [r8], xmm0 */ 0xf3, 0x41, 0x0f, 0x11, 0x00,
+      /* +0x121 cvtss2si eax, xmm0 */ 0xf3, 0x0f, 0x2d, 0xc0,
+      /* +0x125 mov dword ptr [r9], eax */ 0x41, 0x89, 0x01,
+      /* +0x128 movups xmmword ptr [rsp], xmm0 */ 0x0f, 0x11, 0x04, 0x24,
+      /* +0x12c movzx ecx, byte ptr [rsp + 0xb2] */ 0x0f, 0xb6, 0x8c, 0x24, 0xb2, 0x00, 0x00, 0x00,
+      /* +0x134 jmp +0x953 of the maths kernels */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+      // the fallback's tail: the game's five instructions on the game's slots
+      /* +0x139 movss xmm0, dword ptr [r8] */ 0xf3, 0x41, 0x0f, 0x10, 0x00,
+      /* +0x13e mulss xmm0, dword ptr [LRINT_SCALE_ADDRESS] */ 0xf3, 0x0f, 0x59, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00,
+      /* +0x147 movss dword ptr [r8], xmm0 */ 0xf3, 0x41, 0x0f, 0x11, 0x00,
+      /* +0x14c fld dword ptr [r8] */ 0x41, 0xd9, 0x00,
+      /* +0x14f fistp dword ptr [r9] */ 0x41, 0xdb, 0x19,
+      /* +0x152 movups xmmword ptr [rsp], xmm0 */ 0x0f, 0x11, 0x04, 0x24,
+      /* +0x156 jmp +0x967 of the maths kernels */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+  };
+  std::array<uint8_t, 0x15b> code = {};
+  std::copy_n(MATHS_KERNELS.begin(), ATAN2_CORE_JOIN, code.begin());
+  std::ranges::copy(behind_entry, code.begin() + ATAN2_CORE_JOIN);
+  code[ATAN2_MARK_FIELD] = LRINT_MARK;
+  const auto put_dword = [&code](size_t offset, uint32_t value) {
+    for (size_t byte = 0; byte < sizeof(value); ++byte) {
+      code[offset + byte] = static_cast<uint8_t>(value >> (8 * byte));
+    }
+  };
+  for (const LrintExit& lrint_exit : LRINT_EXITS) {
+    put_dword(lrint_exit.rel32_offset,
+              static_cast<uint32_t>(lrint_exit.target - (LRINT_BASE + lrint_exit.rel32_offset + sizeof(uint32_t))));
+  }
+  for (const uint16_t field : LRINT_SCALE_FIELDS) {
+    put_dword(field, LRINT_SCALE_ADDRESS);
+  }
+  return code;
+}();
+// The entry is the atan2 entry up to the core's join: its mark where atan2's 0x8 is, and each of its branches a
+// branch to the gate miss in the atan2 entry too. Each named piece starts with its first instruction, both
+// dispatches compare with the form's mark, their je land on the store and the tail, and each multiply reads the scale.
+static_assert(MATHS_KERNELS[ATAN2_MARK_FIELD] == 8 + FORM_ATAN2 && MATHS_KERNELS[ATAN2_MARK_FIELD - 7] == 0xc6
+              && LRINT_KERNEL[ATAN2_MARK_FIELD] == LRINT_MARK
+              && std::ranges::all_of(std::span(LRINT_EXITS).first(2), [](const LrintExit& lrint_exit) {
+                   return MATHS_KERNELS[lrint_exit.rel32_offset - 2] == 0x0f
+                          && MATHS_KERNELS[lrint_exit.rel32_offset - 1] == 0x85
+                          && lrint_exit.rel32_offset + sizeof(uint32_t)
+                                     + (MATHS_KERNELS[lrint_exit.rel32_offset]
+                                        | (MATHS_KERNELS[lrint_exit.rel32_offset + 1] << 8))
+                                 == lrint_exit.target;
+                 }),
+              "the lrint entry copies the atan2 entry: its mark's place and its two gate branches");
+static_assert(LRINT_KERNEL[LRINT_ENTRY] == 0x48 && LRINT_KERNEL[LRINT_STORE_DISPATCH] == 0x80
+              && LRINT_KERNEL[LRINT_STORE_DISPATCH + 7] == LRINT_MARK && LRINT_KERNEL[LRINT_FALLBACK_DISPATCH] == 0x80
+              && LRINT_KERNEL[LRINT_FALLBACK_DISPATCH + 7] == LRINT_MARK
+              && LRINT_STORE_DISPATCH + 8 + 6 + LRINT_KERNEL[LRINT_STORE_DISPATCH + 10] == LRINT_STORE
+              && LRINT_FALLBACK_DISPATCH + 8 + 6 + LRINT_KERNEL[LRINT_FALLBACK_DISPATCH + 10] == LRINT_FALLBACK_TAIL
+              && LRINT_KERNEL[LRINT_STORE] == 0x66 && LRINT_KERNEL[LRINT_STORE + 2] == 0x6e
+              && LRINT_KERNEL[LRINT_FALLBACK_TAIL] == 0xf3 && LRINT_KERNEL[LRINT_FALLBACK_TAIL + 3] == 0x10
+              && std::ranges::all_of(LRINT_SCALE_FIELDS, [](uint16_t field) {
+                   return LRINT_KERNEL[field - 3] == 0x59 && LRINT_KERNEL[field - 2] == 0x04
+                          && LRINT_KERNEL[field - 1] == 0x25
+                          && (LRINT_KERNEL[field] | (LRINT_KERNEL[field + 1] << 8) | (LRINT_KERNEL[field + 2] << 16)
+                              | (static_cast<uint32_t>(LRINT_KERNEL[field + 3]) << 24))
+                                 == LRINT_SCALE_ADDRESS;
+                 }),
+              "the lrint kernel's pieces are where their names say, with the form's mark and the game's scale");
+// Every jump out of the lrint kernel lands on its target in the maths kernels.
+static_assert(std::ranges::all_of(LRINT_EXITS, [](const LrintExit& lrint_exit) {
+  const uint32_t rel32 = LRINT_KERNEL[lrint_exit.rel32_offset] | (LRINT_KERNEL[lrint_exit.rel32_offset + 1] << 8)
+                         | (LRINT_KERNEL[lrint_exit.rel32_offset + 2] << 16)
+                         | (static_cast<uint32_t>(LRINT_KERNEL[lrint_exit.rel32_offset + 3]) << 24);
+  return (LRINT_KERNEL[lrint_exit.rel32_offset - 1] == 0xe9 || LRINT_KERNEL[lrint_exit.rel32_offset - 1] == 0x85)
+         && static_cast<uint32_t>(LRINT_BASE + lrint_exit.rel32_offset + sizeof(uint32_t) + rel32) == lrint_exit.target;
+}));
+// The atan2 core's two places that reach the dispatches when the block is placed for atan2_lrint: the same length,
+// a jump to the dispatch and, at the store, int3 where nothing lands (the store's only targets are its first byte;
+// the fallback's end is one instruction). `original` is what the maths kernels hold there: a change of those bytes
+// stops the build, since the dispatches' other arms repeat them.
+struct CoreEdit {
+  uint16_t offset = 0;
+  uint8_t size = 0;
+  std::array<uint8_t, 16> original = {};
+  std::array<uint8_t, 16> bytes = {};
+};
+inline constexpr std::array<CoreEdit, 2> LRINT_CORE_EDITS = [] {
+  std::array<CoreEdit, 2> edits = {{
+      // mov dword ptr [r8], eax; movzx ecx, byte ptr [rsp + 0xb2]; jmp +0x953
+      {.offset = ATAN2_STORE,
+       .size = 16,
+       .original = {0x41, 0x89, 0x00, 0x0f, 0xb6, 0x8c, 0x24, 0xb2, 0x00, 0x00, 0x00, 0xe9, 0xf7, 0x06, 0x00, 0x00},
+       .bytes = {0xe9, 0x00, 0x00, 0x00, 0x00, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc}},
+      // jmp +0x967
+      {.offset = ATAN2_FALLBACK_END, .size = 5, .original = {0xe9, 0x78, 0x06, 0x00, 0x00}, .bytes = {0xe9}},
+  }};
+  constexpr std::array<size_t, 2> DISPATCHES = {LRINT_STORE_DISPATCH, LRINT_FALLBACK_DISPATCH};
+  for (size_t index = 0; index < edits.size(); ++index) {
+    const auto rel32 = static_cast<uint32_t>(LRINT_BASE + DISPATCHES[index] - (edits[index].offset + 5));
+    for (size_t byte = 0; byte < sizeof(rel32); ++byte) {
+      edits[index].bytes[1 + byte] = static_cast<uint8_t>(rel32 >> (8 * byte));
+    }
+  }
+  return edits;
+}();
+static_assert(std::ranges::all_of(LRINT_CORE_EDITS, [](const CoreEdit& edit) {
+  return std::equal(edit.original.begin(), edit.original.begin() + edit.size, MATHS_KERNELS.begin() + edit.offset);
+}), "the maths kernels hold the bytes the lrint kernel's dispatches stand in for");
+static_assert(std::equal(LRINT_CORE_EDITS[0].original.begin(), LRINT_CORE_EDITS[0].original.begin() + 11,
+                         LRINT_KERNEL.begin() + LRINT_STORE_DISPATCH + 14)
+              && ATAN2_STORE + 16 + 0x6f7 == MATHS_USED_EXIT && ATAN2_FALLBACK_END + 5 + 0x678 == MATHS_EXIT,
+              "the store dispatch's other arm is the core's own store, and both arms leave as the core did");
+inline constexpr size_t KERNEL_BLOCK_BYTES = LRINT_BASE + LRINT_KERNEL.size();
+// The block as it is placed, each kernel at its entry and zeros between them: without the edits (MathsLrintArm 0),
+// and with them. main.cpp copies one and writes the latches' address (MATHS_LATCH_ADDRESSES); the tests and the
+// bench place the same arrays.
+inline constexpr std::array<uint8_t, KERNEL_BLOCK_BYTES> KERNEL_BLOCK_PLAIN = [] {
+  std::array<uint8_t, KERNEL_BLOCK_BYTES> block = {};
+  std::ranges::copy(MATHS_KERNELS, block.begin());
+  std::ranges::copy(SORT_RESULT_KERNEL, block.begin() + SORT_RESULT_ENTRY);
+  std::ranges::copy(PB_ENT_KERNEL, block.begin() + PB_ENT_ENTRY);
+  std::ranges::copy(STLF_34F37F6_KERNEL, block.begin() + STLF_34F37F6_ENTRY);
+  std::ranges::copy(SORT_ENTRY_KERNEL, block.begin() + SORT_ENTRY_ENTRY);
+  std::ranges::copy(LRINT_KERNEL, block.begin() + LRINT_BASE);
+  return block;
+}();
+inline constexpr std::array<uint8_t, KERNEL_BLOCK_BYTES> KERNEL_BLOCK_LRINT = [] {
+  std::array<uint8_t, KERNEL_BLOCK_BYTES> block = KERNEL_BLOCK_PLAIN;
+  for (const CoreEdit& edit : LRINT_CORE_EDITS) {
+    std::copy_n(edit.bytes.begin(), edit.size, block.begin() + edit.offset);
+  }
+  return block;
+}();
 // Each form's kernel in the block (what its pointer slot holds), and the Ziv leaf: in xmm0 = |A| and xmm1 = the part
 // of E that does not scale with A; out eax = the float's bits and ZF = 1 when it passes; it writes rax, rcx, rdx,
 // xmm0-xmm4 and the flags.
 inline constexpr std::array<uint16_t, FORM_COUNT> MATHS_ENTRIES = {
-    0x0, 0x440, 0x300, 0x7c0, SORT_RESULT_ENTRY, PB_ENT_ENTRY, STLF_34F37F6_ENTRY, SORT_ENTRY_ENTRY};
+    0x0, 0x440, 0x300, 0x7c0, SORT_RESULT_ENTRY, PB_ENT_ENTRY, STLF_34F37F6_ENTRY, SORT_ENTRY_ENTRY,
+    LRINT_BASE + LRINT_ENTRY};
 static_assert(FORM_SORT_RESULT == FORM_MATHS_COUNT && FORM_PB_ENT == FORM_SORT_RESULT + 1
               && FORM_STLF_34F37F6 == FORM_PB_ENT + 1 && FORM_SORT_ENTRY == FORM_STLF_34F37F6 + 1
-              && FORM_COUNT == FORM_SORT_ENTRY + 1,
-              "MATHS_ENTRIES names each call-only form's kernel at its form's place");
+              && FORM_ATAN2_LRINT == FORM_SORT_ENTRY + 1 && FORM_COUNT == FORM_ATAN2_LRINT + 1,
+              "MATHS_ENTRIES names each later form's kernel at its form's place");
+static_assert(std::ranges::none_of(std::span(FORM_CALL_ONLY).first(FORM_MATHS_COUNT), std::identity{})
+              && std::ranges::count(FORM_CALL_ONLY, false) == FORM_MATHS_COUNT + 1 && !FORM_CALL_ONLY[FORM_ATAN2_LRINT],
+              "the x87 maths forms and atan2_lrint have a jmp short, words and a latch; every other form is call-only");
 inline constexpr uint16_t ZIV_LEAF = 0x8c0;
+// The forms' pointer slots, by form. atan2_lrint's slot comes behind every other form's, wherever its number is: a
+// form that lands later takes the slot before it, the other forms stay the first SLOT_FORM_COUNT slots, and
+// main.cpp's requests count those alone. So atan2_lrint never changes what the loader's page gives another form:
+// its slot lies in the 8 bytes of alignment slack a whole-line request always has (right behind the line, or right
+// in front of it), and a site of it without a slot is written as plain atan2.
+inline constexpr size_t SLOT_FORM_COUNT = FORM_COUNT - 1;
+template <size_t COUNT>
+constexpr std::array<uint8_t, COUNT> FormSlots(size_t lrint_form) {
+  std::array<uint8_t, COUNT> slots = {};
+  for (size_t form = 0; form < COUNT; ++form) {
+    if (form == lrint_form) {
+      slots[form] = static_cast<uint8_t>(COUNT - 1);
+    } else {
+      slots[form] = static_cast<uint8_t>(form - ((form > lrint_form) ? 1 : 0));
+    }
+  }
+  return slots;
+}
+inline constexpr std::array<uint8_t, FORM_COUNT> FORM_SLOT = FormSlots<FORM_COUNT>(FORM_ATAN2_LRINT);
+static_assert(FormSlots<8>(6) == std::array<uint8_t, 8>{0, 1, 2, 3, 4, 5, 7, 6},
+              "a form behind atan2_lrint takes the slot before it, atan2_lrint the last one");
+static_assert(SLOT_FORM_COUNT * sizeof(uintptr_t) <= BLOCK_ALIGNMENT,
+              "a 9th other slot form: the forms' slots no longer fit one cache line, so main.cpp makes no whole-line "
+              "request, and atan2_lrint's slot, which lies in that request's alignment slack, is gone. Whichever lane "
+              "first adds a 9th other slot form adds one first request of 7 + 8 x (SLOT_FORM_COUNT + 1) bytes while "
+              "MathsLrintArm is on (atan2_lrint's slot behind the others in it), then the step requests as without "
+              "atan2_lrint, with a fake-loader case for each, and drops this assert");
 // The kernels' one-shot bytes, in the plugin's own data (never in code memory: LEAD_GAP_BYTES below) on a cache line
 // of their own, since every kernel call of every thread reads one. Each is written once (the kernel tests it first),
 // by whichever thread comes first: the FP state at the first call that missed the fast path's FP gate, and per form
-// its first fast-path store (a maths form; a call-only form has one path and no latch). hooks.hpp's TickEntry logs
-// them. Not counters. Two threads that miss the gate at once may leave one's control word beside the other's MXCSR:
-// the line is a hint for a look, not a record.
+// its first fast-path store (a form with a mark; a call-only form has one path, no latch, and its byte stays 0).
+// hooks.hpp's TickEntry logs them. Not counters. Two threads that miss the gate at once may leave one's control word
+// beside the other's MXCSR: the line is a hint for a look, not a record.
 struct alignas(64) MathsLatches {
   std::atomic<uint8_t> fp_state_seen = 0;
   std::atomic<uint16_t> fp_control_word = 0;
   std::atomic<uint32_t> mxcsr = 0;
-  std::array<std::atomic<uint8_t>, FORM_MATHS_COUNT> used = {};
+  std::array<std::atomic<uint8_t>, FORM_COUNT> used = {};
 };
-// The kernels write plain bytes at these offsets (a form's "used" byte at 8 + its number).
+// The kernels write plain bytes at these offsets (a form's "used" byte at 8 + its number: its mark).
 static_assert(offsetof(MathsLatches, fp_state_seen) == 0 && offsetof(MathsLatches, fp_control_word) == 2
               && offsetof(MathsLatches, mxcsr) == 4 && offsetof(MathsLatches, used) == 8 && sizeof(std::atomic<uint8_t>) == 1
               && sizeof(std::atomic<uint16_t>) == 2 && sizeof(std::atomic<uint32_t>) == 4 && FORM_ATAN2 == 0
-              && FORM_SINCOS == 1 && FORM_ATAN_I16 == 2 && FORM_SIN == 3);
+              && FORM_SINCOS == 1 && FORM_ATAN_I16 == 2 && FORM_SIN == 3 && sizeof(MathsLatches) == 64);
 // Where the block's two movabs rax hold their imm64: the latches' address.
 inline constexpr std::array<uint16_t, 2> MATHS_LATCH_ADDRESSES = {0x92a, 0x955};
 static_assert(std::ranges::all_of(MATHS_LATCH_ADDRESSES, [](uint16_t offset) {
   return MATHS_KERNELS[offset - 2] == 0x48 && MATHS_KERNELS[offset - 1] == 0xb8;
 }));
-// Each maths kernel starts with lea rsp, [rsp - 0xc8].
-static_assert(std::ranges::all_of(std::span(MATHS_ENTRIES).first(FORM_MATHS_COUNT), [](uint16_t entry) {
+// Each kernel with a frame (every form that is not call-only) starts with lea rsp, [rsp - 0xc8].
+static_assert(std::ranges::all_of(CALL_SITES, [](const CallSite& call) {
   constexpr std::array<uint8_t, 8> FRAME = {0x48, 0x8d, 0xa4, 0x24, 0x38, 0xff, 0xff, 0xff};
-  return std::equal(FRAME.begin(), FRAME.end(), MATHS_KERNELS.begin() + entry);
+  return FORM_CALL_ONLY[call.form]
+         || std::equal(FRAME.begin(), FRAME.end(), KERNEL_BLOCK_PLAIN.begin() + MATHS_ENTRIES[call.form]);
 }));
-// A site's written bytes: the call (its displacement counts from its end); a maths form's site then the jmp short
-// and the words, a call-only form's site nothing more, or the one nop of sites.h CALL_PADS that fills its length.
+// A site's written bytes: the call (its displacement counts from its end); then the jmp short and the words, or (a
+// call-only form's site) nothing more, or the one nop of sites.h CALL_PADS that fills its length. An atan2_lrint
+// site written as plain atan2 calls through atan2's slot and jumps to its plain_end.
 inline constexpr size_t CALL_SITE_SLOT_END = 6;
 inline constexpr size_t CALL_SITE_FIXED_BYTES = 8;
 static_assert(std::ranges::all_of(CALL_SITES, [](const CallSite& call) {
@@ -1299,10 +1535,15 @@ static_assert(std::ranges::all_of(CALL_SITES, [](const CallSite& call) {
       || call.window_end < site.address + site.length) {
     return false;
   }
-  if (call.form >= FORM_MATHS_COUNT) {
-    return call.word_count == 0
+  if (FORM_CALL_ONLY[call.form]) {
+    return call.word_count == 0 && call.plain_end == 0
            && (site.length == CALL_SITE_SLOT_END
                || std::ranges::count(CALL_PADS, site.length - CALL_SITE_SLOT_END, &CallPad::length) == 1);
+  }
+  if (call.form == FORM_ATAN2_LRINT) {
+    if (call.plain_end < site.address + site.length || call.plain_end >= call.window_end) return false;
+  } else if (call.plain_end != 0) {
+    return false;
   }
   return site.length == CALL_SITE_FIXED_BYTES + (sizeof(int16_t) * call.word_count)
          && call.window_end - (site.address + CALL_SITE_FIXED_BYTES) < 0x80;

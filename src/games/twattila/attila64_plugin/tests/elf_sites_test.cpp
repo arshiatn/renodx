@@ -364,12 +364,31 @@ int wmain(int argc, wchar_t** argv) {
       bool shape = false;
       // A maths form's site: the call, the jmp short and its words. A call-only form's: its instructions' bytes.
       size_t written_bytes = 8 + (2 * size_t{call.word_count});
-      if (call.form == FORM_ATAN2 || call.form == FORM_ATAN_I16) {
+      if (call.form == FORM_ATAN2 || call.form == FORM_ATAN_I16 || call.form == FORM_ATAN2_LRINT) {
         const int32_t y = slot(FLD);
-        const int32_t x = ((call.form == FORM_ATAN2) ? slot(FLD) : slot(FLD, 0xdf));
+        const int32_t x = ((call.form == FORM_ATAN_I16) ? slot(FLD, 0xdf) : slot(FLD));
         const bool fpatan = opcode(0xf3);
         const int32_t result = slot(FSTP);
         shape = fpatan && call.word_count == 2 && y == call.words[0] && x == call.words[1] && result == y;
+        if (call.form == FORM_ATAN2_LRINT) {
+          // The atan2 window ends at plain_end; behind it the int tail on the same slots: movss xmm0, [rsp + y];
+          // mulss xmm0, [rip + d] (the float at LRINT_SCALE_ADDRESS); movss [rsp + y], xmm0; fld dword [rsp + y];
+          // fistp dword [rsp + x].
+          const auto prefix = [&](uint8_t first, uint8_t second) {
+            const bool found = *at(cursor) == first && *at(cursor + 1) == second;
+            cursor += 2;
+            return found;
+          };
+          const bool window_ends = cursor == call.plain_end;
+          const bool load = prefix(0xf3, 0x0f) && slot(0, 0x10) == y;
+          const bool multiply = prefix(0xf3, 0x0f) && *at(cursor) == 0x59 && *at(cursor + 1) == 0x05
+                                && cursor + 6 + word_at(cursor + 2) == LRINT_SCALE_ADDRESS;
+          cursor += 6;
+          const bool store = prefix(0xf3, 0x0f) && slot(0, 0x11) == y;
+          const int32_t converted = slot(FLD);
+          const int32_t stored = slot(FSTP, 0xdb);
+          shape = shape && window_ends && load && multiply && store && converted == y && stored == x;
+        }
       } else if (call.form == FORM_SIN) {
         const int32_t in = slot(FLD);
         const bool fsin = opcode(0xfe);

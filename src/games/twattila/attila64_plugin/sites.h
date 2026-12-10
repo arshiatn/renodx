@@ -1906,14 +1906,17 @@ inline constexpr std::array<Site, 129> SITES = {{
     },
 }};
 
-enum MathsForm : uint8_t { FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN, FORM_SORT_RESULT, FORM_PB_ENT, FORM_STLF_34F37F6, FORM_SORT_ENTRY, FORM_COUNT };
-// The first forms are the x87 maths: each has a latch and a word in the `x87 maths used` line. The forms behind
-// them are call-only: a site of 6 bytes, the call alone, with no jmp short and no words, or of 6 bytes and one
-// nop of CALL_PADS.
+enum MathsForm : uint8_t { FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN, FORM_SORT_RESULT, FORM_PB_ENT, FORM_STLF_34F37F6, FORM_SORT_ENTRY, FORM_ATAN2_LRINT, FORM_COUNT };
+// The first forms are R-912's x87 maths forms: every grant of pointer slots holds theirs. FORM_CALL_ONLY marks the
+// call-only forms: a site of 6 bytes, the call alone, with no jmp short and no words, or of 6 bytes and one nop
+// of CALL_PADS. Every other form has a latch and a word in the `x87 maths used` line. atan2_lrint is an atan2
+// window with the game's int tail behind it (LRINT_SCALE_ADDRESS: the float the tail multiplies by).
 inline constexpr size_t FORM_MATHS_COUNT = 4;
 // sort_result: the game's rsp displacement of the 8 bytes its site loads (its kernel reads them as two dwords).
 inline constexpr uint8_t SORT_RESULT_SLOT = 0x28;
-inline constexpr std::array<const char*, FORM_COUNT> FORM_WORDS = {"atan2", "sincos", "atan_i16", "sin", "sort_result", "pb_ent", "stlf_34f37f6", "sort_entry"};
+inline constexpr std::array<const char*, FORM_COUNT> FORM_WORDS = {"atan2", "sincos", "atan_i16", "sin", "sort_result", "pb_ent", "stlf_34f37f6", "sort_entry", "atan2_lrint"};
+inline constexpr std::array<bool, FORM_COUNT> FORM_CALL_ONLY = {false, false, false, false, true, true, true, true, false};
+inline constexpr uint32_t LRINT_SCALE_ADDRESS = 0x379335c;
 // A call-only site longer than its call: the one nop that fills it, by the nop's length (Intel SDM Vol. 2B NOP,
 // the recommended multi-byte sequences). The site's kernel returns onto it.
 struct CallPad {
@@ -1927,29 +1930,32 @@ inline constexpr std::array<CallPad, 3> CALL_PADS = {{
 }};
 // One SITE_CALL site: its kernel's form, the int16 rsp displacements its kernel reads at [return address + 2]
 // (atan2: y, x, result in y; sincos: in, cos, sin; atan_i16: y, the int16, result in y; sin: the one slot), and
-// where its jmp short lands (a call-only form: no words, and window_end is its held range's end).
+// where its jmp short lands (a call-only form: no words, and window_end is its held range's end). An atan2_lrint
+// site: window_end is its int tail's end and plain_end its atan2 window's, where the jmp short lands when the
+// site is written as plain atan2; 0 for every other form.
 struct CallSite {
   uint8_t label = 0;
   uint8_t form = 0;
   uint8_t word_count = 0;
   std::array<int16_t, 3> words = {};
   uint32_t window_end = 0;
+  uint32_t plain_end = 0;
 };
 inline constexpr std::array<CallSite, 73> CALL_SITES = {{
-    {.label = LABEL_X87_ATAN2_846F6F, .form = FORM_ATAN2, .word_count = 2, .words = {12, 8}, .window_end = 0x846f7d},
-    {.label = LABEL_X87_ATAN2_847073, .form = FORM_ATAN2, .word_count = 2, .words = {12, 8}, .window_end = 0x847081},
-    {.label = LABEL_X87_ATAN2_84718F, .form = FORM_ATAN2, .word_count = 2, .words = {12, 8}, .window_end = 0x84719d},
-    {.label = LABEL_X87_ATAN2_848EB6, .form = FORM_ATAN2, .word_count = 2, .words = {156, 152}, .window_end = 0x848ecd},
-    {.label = LABEL_X87_ATAN2_3003052, .form = FORM_ATAN2, .word_count = 2, .words = {184, 160}, .window_end = 0x3003069},
-    {.label = LABEL_X87_ATAN2_30030D7, .form = FORM_ATAN2, .word_count = 2, .words = {184, 160}, .window_end = 0x30030ee},
-    {.label = LABEL_X87_ATAN2_30033C5, .form = FORM_ATAN2, .word_count = 2, .words = {184, 160}, .window_end = 0x30033dc},
-    {.label = LABEL_X87_ATAN2_796691, .form = FORM_ATAN2, .word_count = 2, .words = {100, 96}, .window_end = 0x79669f},
+    {.label = LABEL_X87_ATAN2_846F6F, .form = FORM_ATAN2_LRINT, .word_count = 2, .words = {12, 8}, .window_end = 0x846f99, .plain_end = 0x846f7d},
+    {.label = LABEL_X87_ATAN2_847073, .form = FORM_ATAN2_LRINT, .word_count = 2, .words = {12, 8}, .window_end = 0x84709d, .plain_end = 0x847081},
+    {.label = LABEL_X87_ATAN2_84718F, .form = FORM_ATAN2_LRINT, .word_count = 2, .words = {12, 8}, .window_end = 0x8471b9, .plain_end = 0x84719d},
+    {.label = LABEL_X87_ATAN2_848EB6, .form = FORM_ATAN2_LRINT, .word_count = 2, .words = {156, 152}, .window_end = 0x848ef5, .plain_end = 0x848ecd},
+    {.label = LABEL_X87_ATAN2_3003052, .form = FORM_ATAN2_LRINT, .word_count = 2, .words = {184, 160}, .window_end = 0x3003091, .plain_end = 0x3003069},
+    {.label = LABEL_X87_ATAN2_30030D7, .form = FORM_ATAN2_LRINT, .word_count = 2, .words = {184, 160}, .window_end = 0x3003116, .plain_end = 0x30030ee},
+    {.label = LABEL_X87_ATAN2_30033C5, .form = FORM_ATAN2_LRINT, .word_count = 2, .words = {184, 160}, .window_end = 0x3003404, .plain_end = 0x30033dc},
+    {.label = LABEL_X87_ATAN2_796691, .form = FORM_ATAN2_LRINT, .word_count = 2, .words = {100, 96}, .window_end = 0x7966bb, .plain_end = 0x79669f},
     {.label = LABEL_X87_SINCOS_7984CB, .form = FORM_SINCOS, .word_count = 3, .words = {244, 236, 240}, .window_end = 0x7984e2},
     {.label = LABEL_X87_SINCOS_798544, .form = FORM_SINCOS, .word_count = 3, .words = {244, 236, 240}, .window_end = 0x79855b},
-    {.label = LABEL_X87_ATAN2_7987F2, .form = FORM_ATAN2, .word_count = 2, .words = {244, 240}, .window_end = 0x798809},
+    {.label = LABEL_X87_ATAN2_7987F2, .form = FORM_ATAN2_LRINT, .word_count = 2, .words = {244, 240}, .window_end = 0x798831, .plain_end = 0x798809},
     {.label = LABEL_X87_SINCOS_95A610, .form = FORM_SINCOS, .word_count = 3, .words = {116, 108, 112}, .window_end = 0x95a61e},
     {.label = LABEL_X87_SINCOS_95A6DF, .form = FORM_SINCOS, .word_count = 3, .words = {116, 108, 112}, .window_end = 0x95a6ed},
-    {.label = LABEL_X87_ATAN2_849FF3, .form = FORM_ATAN2, .word_count = 2, .words = {20, 16}, .window_end = 0x84a001},
+    {.label = LABEL_X87_ATAN2_849FF3, .form = FORM_ATAN2_LRINT, .word_count = 2, .words = {20, 16}, .window_end = 0x84a01d, .plain_end = 0x84a001},
     {.label = LABEL_X87_SINCOS_780342, .form = FORM_SINCOS, .word_count = 3, .words = {12, 4, 8}, .window_end = 0x780350},
     {.label = LABEL_X87_ATAN_I16_32D97FF, .form = FORM_ATAN_I16, .word_count = 2, .words = {148, 144}, .window_end = 0x32d9816},
     {.label = LABEL_X87_SINCOS_32D9B4F, .form = FORM_SINCOS, .word_count = 3, .words = {148, 140, 144}, .window_end = 0x32d9b66},
@@ -2080,20 +2086,20 @@ inline constexpr std::array<HeldRange, 77> HELD_RANGES = {{
     {.lo = 0x32d9d49, .hi = 0x32da032, .row = ROW_GAME_CODE, .label = LABEL_SPRITE_ROWS, .span_hash = 0x8d9bee2c05a30924, .whole_hash = 0x71aed05d902f839e},
     {.lo = 0x32d93a0, .hi = 0x32d9593, .row = ROW_SPRITE_SHADOWS, .label = LABEL_SPRITE_SHADOWS, .span_hash = 0xcaff5de53229ebd4, .whole_hash = 0x7e8cfae6157847ac},
     {.lo = 0x32d95e0, .hi = 0x32d9655, .row = ROW_SPRITE_SHADOWS, .label = LABEL_SHADOW_BUILD, .span_hash = 0x7654557670eb98cf, .whole_hash = 0x1f7417efb4a94bfd},
-    {.lo = 0x846f6f, .hi = 0x846f7d, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_846F6F, .span_hash = 0x07b83c07b483928d, .whole_hash = 0x8d1e091daef9c7d4},
-    {.lo = 0x847073, .hi = 0x847081, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_847073, .span_hash = 0x07b83c07b483928d, .whole_hash = 0x8d1e091daef9c7d4},
-    {.lo = 0x84718f, .hi = 0x84719d, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_84718F, .span_hash = 0x07b83c07b483928d, .whole_hash = 0x8d1e091daef9c7d4},
-    {.lo = 0x848eb6, .hi = 0x848ecd, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_848EB6, .span_hash = 0x393772c515b30b20, .whole_hash = 0x0c4a9e1a573661de},
-    {.lo = 0x3003052, .hi = 0x3003069, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_3003052, .span_hash = 0xb9cca1dba7d26b44, .whole_hash = 0xd2953baadfc36786},
-    {.lo = 0x30030d7, .hi = 0x30030ee, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_30030D7, .span_hash = 0xb9cca1dba7d26b44, .whole_hash = 0xd2953baadfc36786},
-    {.lo = 0x30033c5, .hi = 0x30033dc, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_30033C5, .span_hash = 0xb9cca1dba7d26b44, .whole_hash = 0xd2953baadfc36786},
-    {.lo = 0x796691, .hi = 0x79669f, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_796691, .span_hash = 0x07b85407b483bb55, .whole_hash = 0x5801ff0f88500bdc},
+    {.lo = 0x846f6f, .hi = 0x846f99, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_846F6F, .span_hash = 0xec66be9ccd114bc0, .whole_hash = 0xb061bca317a8ffe9},
+    {.lo = 0x847073, .hi = 0x84709d, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_847073, .span_hash = 0xbf5dda0fd4200087, .whole_hash = 0xcf95a1f8ef686e42},
+    {.lo = 0x84718f, .hi = 0x8471b9, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_84718F, .span_hash = 0x812c4784fe073676, .whole_hash = 0x668c5014efb20b33},
+    {.lo = 0x848eb6, .hi = 0x848ef5, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_848EB6, .span_hash = 0xdd6ce4761317db17, .whole_hash = 0x9d92997b0774ca51},
+    {.lo = 0x3003052, .hi = 0x3003091, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_3003052, .span_hash = 0x923decef3e525844, .whole_hash = 0x664a430b963b236a},
+    {.lo = 0x30030d7, .hi = 0x3003116, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_30030D7, .span_hash = 0x10df2f58c6c03101, .whole_hash = 0xc8ec6838334f830b},
+    {.lo = 0x30033c5, .hi = 0x3003404, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_30033C5, .span_hash = 0x7ad924b775d3cde5, .whole_hash = 0x92f05ebe4361ac2b},
+    {.lo = 0x796691, .hi = 0x7966bb, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_796691, .span_hash = 0x525038e53ab49dac, .whole_hash = 0xde014aa531b1e86d},
     {.lo = 0x7984cb, .hi = 0x7984e2, .row = ROW_GAME_CODE, .label = LABEL_X87_SINCOS_7984CB, .span_hash = 0x45148a5d886ff7dc, .whole_hash = 0xb58d3740a5bde962},
     {.lo = 0x798544, .hi = 0x79855b, .row = ROW_GAME_CODE, .label = LABEL_X87_SINCOS_798544, .span_hash = 0x45148a5d886ff7dc, .whole_hash = 0xb58d3740a5bde962},
-    {.lo = 0x7987f2, .hi = 0x798809, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_7987F2, .span_hash = 0x386254128e1881c8, .whole_hash = 0xaa90faa1480fcf46},
+    {.lo = 0x7987f2, .hi = 0x798831, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_7987F2, .span_hash = 0x34c35bbc522ac405, .whole_hash = 0x42d19a5d55243bf7},
     {.lo = 0x95a610, .hi = 0x95a61e, .row = ROW_GAME_CODE, .label = LABEL_X87_SINCOS_95A610, .span_hash = 0xcbf29ce484222325, .whole_hash = 0x11e9669868bd62bc},
     {.lo = 0x95a6df, .hi = 0x95a6ed, .row = ROW_GAME_CODE, .label = LABEL_X87_SINCOS_95A6DF, .span_hash = 0xcbf29ce484222325, .whole_hash = 0x11e9669868bd62bc},
-    {.lo = 0x849ff3, .hi = 0x84a001, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_849FF3, .span_hash = 0x07b82407b48369c5, .whole_hash = 0x4a4cf79be338976c},
+    {.lo = 0x849ff3, .hi = 0x84a01d, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_849FF3, .span_hash = 0xd690a678013145a4, .whole_hash = 0xd664126dec357a95},
     {.lo = 0x780342, .hi = 0x780350, .row = ROW_GAME_CODE, .label = LABEL_X87_SINCOS_780342, .span_hash = 0xcbf29ce484222325, .whole_hash = 0x06297b3beb59bf74},
     {.lo = 0x32d97ff, .hi = 0x32d9816, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN_I16_32D97FF, .span_hash = 0x390cd307c760efa8, .whole_hash = 0xf270a95e61b56fe0},
     {.lo = 0x32d9b4f, .hi = 0x32d9b66, .row = ROW_GAME_CODE, .label = LABEL_X87_SINCOS_32D9B4F, .span_hash = 0x43150d7ddc96ae3c, .whole_hash = 0x3e1e17d7d52aa8c2},

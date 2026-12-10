@@ -1081,6 +1081,7 @@ int wmain(int argc, wchar_t** argv) {
     failing_patch_calls = 0;
     lying_patch_calls = 0;
     failing_code_calls = 0;
+    skipping_code_calls = 0;
     DeleteFileW(ini_path.c_str());
     WritePrivateProfileStringW(INI_SECTION, INI_TWEAKS, L"0", ini_path.c_str());
     for (uint32_t row = 0; row < ROW_COUNT; ++row) {
@@ -1198,7 +1199,7 @@ int wmain(int argc, wchar_t** argv) {
   const size_t stubs_bytes = (game_code::BLOCK_ALIGNMENT - 1) + game_code::LAYOUT.bytes;
   // The maths step's request for its pointer slots, after the stubs' (main.cpp): a cache line of their own.
   constexpr size_t MATHS_SLOTS_BYTES = (game_code::BLOCK_ALIGNMENT - 1) + game_code::BLOCK_ALIGNMENT;
-  static_assert(FORM_COUNT * sizeof(uintptr_t) <= game_code::BLOCK_ALIGNMENT,
+  static_assert(game_code::SLOT_FORM_COUNT * sizeof(uintptr_t) <= game_code::BLOCK_ALIGNMENT,
                 "the slot cases count the cache line's request, which main.cpp makes while the slots fit one line");
   const auto stubs_line = [](uintptr_t stubs) {
     char line[160];
@@ -1604,7 +1605,7 @@ int wmain(int argc, wchar_t** argv) {
     std::memcpy(jump + 1, &displacement, sizeof(displacement));
   };
   // The references: each window's bytes from the game (the held ranges' copies taken above), the jump behind them.
-  constexpr size_t MATHS_REFERENCE_BYTES = 0x40;
+  constexpr size_t MATHS_REFERENCE_BYTES = 0x48;
   static_assert(std::ranges::all_of(CALL_SITES, [](const CallSite& call) {
     return call.window_end - SITES[call.label].address + 5 <= MATHS_REFERENCE_BYTES;
   }));
@@ -1615,8 +1616,23 @@ int wmain(int argc, wchar_t** argv) {
         HELD_RANGES, [address](const HeldRange& held) { return held.lo <= address && address < held.hi; });
     const uint8_t* game = game_bytes[static_cast<size_t>(range - HELD_RANGES.begin())].data() + SITE_MARGIN
                           + (address - range->lo);
-    jump_to_exit(std::copy(game, game + (CALL_SITES[index].window_end - address),
-                           maths_references + (index * MATHS_REFERENCE_BYTES)));
+    uint8_t* reference = maths_references + (index * MATHS_REFERENCE_BYTES);
+    jump_to_exit(std::copy(game, game + (CALL_SITES[index].window_end - address), reference));
+    if (CALL_SITES[index].form != FORM_ATAN2_LRINT) continue;
+    // An atan2_lrint window's tail multiplies by the float at rip + displacement: mulss xmm0, [rip + d], behind the
+    // atan2 window and the load of [y]. The copy reads the same float: its displacement counts from the copy.
+    constexpr std::array<uint8_t, 4> SCALE_MULTIPLY = {0xf3, 0x0f, 0x59, 0x05};
+    uint8_t* const tail = reference + (CALL_SITES[index].plain_end - address);
+    uint8_t* const field =
+        std::search(tail, tail + 13, SCALE_MULTIPLY.begin(), SCALE_MULTIPLY.end()) + SCALE_MULTIPLY.size();
+    int32_t displacement = 0;
+    std::memcpy(&displacement, field, sizeof(displacement));
+    Expect(field - reference <= 23 + 9 + 4
+               && address + (field - reference) + sizeof(displacement) + displacement == LRINT_SCALE_ADDRESS,
+           "maths: an atan2_lrint window's tail multiplies by the float at LRINT_SCALE_ADDRESS");
+    displacement = static_cast<int32_t>(static_cast<intptr_t>(LRINT_SCALE_ADDRESS)
+                                        - reinterpret_cast<intptr_t>(field + sizeof(displacement)));
+    std::memcpy(field, &displacement, sizeof(displacement));
   }
   FlushInstructionCache(GetCurrentProcess(), maths_references, CALL_SITES.size() * MATHS_REFERENCE_BYTES);
   // The slots and the block of the copy just loaded, from its init's line (zeros: no such line).
@@ -1631,6 +1647,60 @@ int wmain(int argc, wchar_t** argv) {
               std::strtoull(line.c_str() + kernels + KERNELS.size(), nullptr, 16)};
     }
     return {};
+  };
+  // The lrint kernel and atan2_lrint's slot of the copy just loaded, from its init's line (zeros: no such line).
+  const auto lrint_placed = []() -> std::pair<uintptr_t, uintptr_t> {
+    constexpr std::string_view KERNEL = "renodx_attila64: game code: lrint kernel ";
+    constexpr std::string_view SLOT = ", slot ";
+    const std::shared_lock lock(log_mutex);
+    for (const std::string& line : log_lines) {
+      const size_t slot = line.find(SLOT);
+      if (!line.starts_with(KERNEL) || slot == std::string::npos) continue;
+      return {std::strtoull(line.c_str() + KERNEL.size(), nullptr, 16),
+              std::strtoull(line.c_str() + slot + SLOT.size(), nullptr, 16)};
+    }
+    return {};
+  };
+  // The slot a site calls through: its form's place in the slots (game_code.hpp FORM_SLOT); an atan2_lrint site its
+  // form's own slot (lrint_slot), or with none (0) atan2's.
+  const auto site_slot = [](const CallSite& call, uintptr_t slots, uintptr_t lrint_slot) {
+    if (call.form == FORM_ATAN2_LRINT && lrint_slot != 0) return lrint_slot;
+    const size_t form = ((call.form == FORM_ATAN2_LRINT) ? size_t{FORM_ATAN2} : size_t{call.form});
+    return slots + (sizeof(uintptr_t) * game_code::FORM_SLOT[form]);
+  };
+  // Whether the block at `kernels` is `expected` (KERNEL_BLOCK_LRINT or KERNEL_BLOCK_PLAIN) with one address in both
+  // of its latch fields.
+  const auto block_is = [&](uintptr_t kernels, std::array<uint8_t, game_code::KERNEL_BLOCK_BYTES> expected) {
+    for (const uint16_t offset : game_code::MATHS_LATCH_ADDRESSES) {
+      std::memcpy(expected.data() + offset, at(kernels + game_code::MATHS_LATCH_ADDRESSES[0]), sizeof(uintptr_t));
+    }
+    return std::memcmp(at(kernels), expected.data(), expected.size()) == 0;
+  };
+  // The written bytes of the atan2_lrint sites 0x846f6f (8-bit slot words) and 0x848eb6 (32-bit ones) as literals:
+  // the call through `slot_of(site)`, then the jmp short over the int tail (lrint: eb 22 / eb 37) or to the atan2
+  // window's end (plain: eb 06 / eb 0f), then the words y, x.
+  const auto lrint_sites_hold = [&](bool lrint, const auto& slot_of) {
+    struct LrintSite {
+      SiteLabel label = LABEL_COUNT;
+      std::array<uint8_t, 6> lrint_tail = {};
+      std::array<uint8_t, 6> plain_tail = {};
+    };
+    bool held = true;
+    for (const LrintSite& row : {LrintSite{.label = LABEL_X87_ATAN2_846F6F,
+                                           .lrint_tail = {0xeb, 0x22, 0x0c, 0x00, 0x08, 0x00},
+                                           .plain_tail = {0xeb, 0x06, 0x0c, 0x00, 0x08, 0x00}},
+                                 LrintSite{.label = LABEL_X87_ATAN2_848EB6,
+                                           .lrint_tail = {0xeb, 0x37, 0x9c, 0x00, 0x98, 0x00},
+                                           .plain_tail = {0xeb, 0x0f, 0x9c, 0x00, 0x98, 0x00}}}) {
+      const Site& site = SITES[row.label];
+      std::array<uint8_t, 12> written = {0xff, 0x15};
+      const auto displacement =
+          static_cast<int32_t>(slot_of(site) - (uintptr_t{site.address} + game_code::CALL_SITE_SLOT_END));
+      std::memcpy(written.data() + 2, &displacement, sizeof(displacement));
+      std::ranges::copy((lrint ? row.lrint_tail : row.plain_tail), written.begin() + game_code::CALL_SITE_SLOT_END);
+      held = held && site.length == written.size() && std::memcmp(at(site.address), written.data(), written.size()) == 0;
+    }
+    return held;
   };
   // The loaded copy's latches (the block's movabs holds their address), and the same jump where each written site's
   // window ends in the image; after an init, which checks those bytes as the game's first.
@@ -1677,7 +1747,9 @@ int wmain(int argc, wchar_t** argv) {
     WindowRun result = {.path = 'c'};
     if (maths_latches->fp_state_seen != 0) {
       result.path = 'g';
-    } else if (maths_latches->used[call.form] != 0) {
+    } else if (maths_latches->used[call.form] != 0
+               || (call.form == FORM_ATAN2_LRINT && maths_latches->used[FORM_ATAN2] != 0)) {
+      // An atan2_lrint site written as plain atan2 stores through atan2's path.
       result.path = 'f';
     }
     game_out.mxcsr |= MXCSR_PRECISION;
@@ -2576,6 +2648,8 @@ int wmain(int argc, wchar_t** argv) {
   // An input of each form's fast path (atan2 y, x; sincos x; atan_i16 y, the int16 in its slot's dword; sin x), one of an
   // input class the kernel leaves to the game's instructions (a NaN; more than 128), and the fast path's with
   // atan_i16's int16 not 1, which is the game's instructions too.
+  // atan2_lrint has atan2's inputs, ways and words in these cases' tables.
+  const auto as_atan2 = [](uint8_t form) { return (form == FORM_ATAN2_LRINT) ? uint8_t{FORM_ATAN2} : form; };
   using MathsInputs = std::array<std::array<uint32_t, 2>, FORM_COUNT>;
   constexpr MathsInputs MATHS_FAST = {{{0x3f800000, 0xc0000000}, {0x3f800000, 0}, {0x3f800000, 1}, {0x3f800000, 0}}};
   constexpr MathsInputs MATHS_CLASS = {{{0x7fc00000, 0x3f800000}, {0x43480000, 0}, {0x7fc00000, 1}, {0x43480000, 0}}};
@@ -2606,8 +2680,13 @@ int wmain(int argc, wchar_t** argv) {
     const auto known_cell = std::ranges::find_if(CELL_MUTANTS, [name](const CellMutant& candidate) {
       return std::ranges::equal(name, std::string_view(candidate.name));
     });
+    const auto known_lrint = std::ranges::find_if(LRINT_MUTANTS, [name](const MathsMutant& candidate) {
+      return std::ranges::equal(name, std::string_view(candidate.name));
+    });
     if (known != MATHS_MUTANTS.end()) {
       mutant = &*known;
+    } else if (known_lrint != LRINT_MUTANTS.end()) {
+      mutant = &*known_lrint;
     } else if (known_sort != SORT_MUTANTS.end()) {
       mutant = &*known_sort;
     } else if (known_pb_ent != PB_ENT_MUTANTS.end()) {
@@ -2619,7 +2698,7 @@ int wmain(int argc, wchar_t** argv) {
     } else if (known_cell != CELL_MUTANTS.end()) {
       cell_mutant = &*known_cell;
     } else {
-      std::printf("FAIL: no mutant of that name in maths_mutants.h, SORT_MUTANTS, PB_ENT_MUTANTS, STLF_KERNEL_MUTANTS, "
+      std::printf("FAIL: no mutant of that name in maths_mutants.h (LRINT_MUTANTS too), SORT_MUTANTS, PB_ENT_MUTANTS, STLF_KERNEL_MUTANTS, "
                   "SORT_ENTRY_MUTANTS or CELL_MUTANTS\n");
       return 1;
     }
@@ -2629,16 +2708,27 @@ int wmain(int argc, wchar_t** argv) {
     const uintptr_t memory = next_code();
     const auto [plugin, result] = init_case(L"maths_default", 0);
     const auto [slots, kernels] = maths_placed();
+    const auto [lrint_kernel, lrint_slot] = lrint_placed();
     const bool placed = result == 0 && kernels != 0
                         && slots == stubs_at(memory + game_code::LEAD_GAP_BYTES + stubs_bytes, 0);
     Expect(placed, "maths: the init's line names the block and its slots, a cache line of their own behind the stubs");
+    // No silent fallback: in the default start atan2_lrint has its slot, in the line grant's slack right behind the
+    // line or right in front of it, and its sites are its own.
+    const size_t lrint_sites = static_cast<size_t>(std::ranges::count(CALL_SITES, FORM_ATAN2_LRINT, &CallSite::form));
+    Expect(placed && lrint_sites == 10 && lrint_kernel == kernels + game_code::LRINT_BASE
+               && (lrint_slot == slots + game_code::BLOCK_ALIGNMENT || lrint_slot == slots - sizeof(uintptr_t))
+               && !Logged("atan2_lrint off")
+               && lrint_sites_hold(true, [lrint_slot = lrint_slot](const Site&) { return lrint_slot; }),
+           "maths: in the default start atan2_lrint has its slot beside the line and its ten sites call through it "
+           "and jump over the game's int tail; no line says it is off");
     if (placed) {
       bool sites_right = true;
       for (const CallSite& call : CALL_SITES) {
         const Site& site = SITES[call.label];
         std::array<uint8_t, CALL_SITE_LONGEST> written = {0xff, 0x15, 0, 0, 0, 0, 0xeb};
-        const auto displacement = static_cast<int32_t>(slots + (sizeof(uintptr_t) * call.form)
-                                                       - (uintptr_t{site.address} + game_code::CALL_SITE_SLOT_END));
+        const uintptr_t slot = site_slot(call, slots, lrint_slot);
+        const auto displacement =
+            static_cast<int32_t>(slot - (uintptr_t{site.address} + game_code::CALL_SITE_SLOT_END));
         std::memcpy(written.data() + 2, &displacement, sizeof(displacement));
         written[7] = static_cast<uint8_t>(call.window_end - (site.address + game_code::CALL_SITE_FIXED_BYTES));
         std::memcpy(written.data() + game_code::CALL_SITE_FIXED_BYTES, call.words.data(),
@@ -2652,7 +2742,7 @@ int wmain(int argc, wchar_t** argv) {
           written[game_code::CALL_SITE_SLOT_END] = 0x90;
         }
         uintptr_t entry = 0;
-        std::memcpy(&entry, at(slots + (sizeof(uintptr_t) * call.form)), sizeof(entry));
+        std::memcpy(&entry, at(slot), sizeof(entry));
         sites_right = sites_right && std::memcmp(at(site.address), written.data(), site.length) == 0
                       && *at(site.address + site.length) == site.window[SITE_MARGIN + site.length]
                       && entry == kernels + game_code::MATHS_ENTRIES[call.form]
@@ -2662,33 +2752,30 @@ int wmain(int argc, wchar_t** argv) {
                           "its slot words (a call-only form's: the call alone, or with its nop), the byte behind it "
                           "the game's; the slot holds the form's kernel");
       maths_ready(kernels);
-      auto block = game_code::MATHS_KERNELS;
-      for (const uint16_t offset : game_code::MATHS_LATCH_ADDRESSES) {
-        std::memcpy(block.data() + offset, &maths_latches, sizeof(maths_latches));
-      }
+      // The whole block as game_code.hpp builds it for atan2_lrint (each kernel at its entry, the atan2 core's two
+      // edits), which holds every kernel's own array at its entry.
+      const auto& block = game_code::KERNEL_BLOCK_LRINT;
+      const auto kernel_at = [&block](size_t entry, std::span<const uint8_t> kernel) {
+        return std::equal(kernel.begin(), kernel.end(), block.begin() + entry);
+      };
       MEMORY_BASIC_INFORMATION pages = {};
       Expect(VirtualQuery(at(kernels), &pages, sizeof(pages)) != 0 && pages.Protect == PAGE_EXECUTE_READ
-                 && pages.Type == MEM_PRIVATE && std::memcmp(at(kernels), block.data(), block.size()) == 0
-                 && std::memcmp(at(kernels + game_code::SORT_RESULT_ENTRY), game_code::SORT_RESULT_KERNEL.data(),
-                                game_code::SORT_RESULT_KERNEL.size())
-                        == 0
+                 && pages.Type == MEM_PRIVATE && block_is(kernels, block)
+                 && reinterpret_cast<uintptr_t>(maths_latches) % alignof(game_code::MathsLatches) == 0
+                 && kernel_at(game_code::SORT_RESULT_ENTRY, game_code::SORT_RESULT_KERNEL)
                  && game_code::SORT_RESULT_ENTRY % 16 == 0
-                 && std::memcmp(at(kernels + game_code::PB_ENT_ENTRY), game_code::PB_ENT_KERNEL.data(),
-                                game_code::PB_ENT_KERNEL.size())
-                        == 0
+                 && kernel_at(game_code::PB_ENT_ENTRY, game_code::PB_ENT_KERNEL)
                  && game_code::PB_ENT_ENTRY % game_code::BLOCK_ALIGNMENT == 0
-                 && std::memcmp(at(kernels + game_code::STLF_34F37F6_ENTRY), game_code::STLF_34F37F6_KERNEL.data(),
-                                game_code::STLF_34F37F6_KERNEL.size())
-                        == 0
+                 && kernel_at(game_code::STLF_34F37F6_ENTRY, game_code::STLF_34F37F6_KERNEL)
                  && game_code::STLF_34F37F6_ENTRY % game_code::BLOCK_ALIGNMENT == 0
-                 && std::memcmp(at(kernels + game_code::SORT_ENTRY_ENTRY), game_code::SORT_ENTRY_KERNEL.data(),
-                                game_code::SORT_ENTRY_KERNEL.size())
-                        == 0
+                 && kernel_at(game_code::SORT_ENTRY_ENTRY, game_code::SORT_ENTRY_KERNEL)
                  && game_code::SORT_ENTRY_ENTRY % game_code::BLOCK_ALIGNMENT == 0
+                 && kernel_at(game_code::LRINT_BASE, game_code::LRINT_KERNEL)
+                 && game_code::LRINT_BASE % game_code::BLOCK_ALIGNMENT == 0
                  && maths_latches->fp_state_seen == 0
                  && std::ranges::all_of(maths_latches->used, [](const std::atomic<uint8_t>& used) { return used == 0; }),
-             "maths: the block is the kernels' bytes with the latches' address, in memory of the plugin's own that "
-             "cannot be written; no latch is set");
+             "maths: the block is the kernels' bytes with the latches' address and, for atan2_lrint, the atan2 core's "
+             "two edits, in memory of the plugin's own that cannot be written; no latch is set");
       if (mutant != nullptr) {
         Expect(std::memcmp(at(kernels + mutant->offset), mutant->original.data(), mutant->size) == 0,
                "mutant: the block holds the bytes the mutant replaces");
@@ -2789,7 +2876,7 @@ int wmain(int argc, wchar_t** argv) {
         bool kept = true;
         for (size_t index = 0; index < CALL_SITES.size(); ++index) {
           // A call-only form's sites have one way and their own cases, below.
-          if (CALL_SITES[index].form >= FORM_MATHS_COUNT) continue;
+          if (FORM_CALL_ONLY[CALL_SITES[index].form]) continue;
           for (int iteration = 0; iteration < 32; ++iteration) {
             for (uint8_t& byte : arena.bytes) {
               byte = static_cast<uint8_t>(random());
@@ -2799,8 +2886,8 @@ int wmain(int argc, wchar_t** argv) {
             in.flags = 0x202 | (((iteration & 1) != 0) ? (ARITHMETIC_FLAGS ^ FLAGS_PATTERN) : FLAGS_PATTERN);
             in.mxcsr = contract.mxcsr;
             const WindowRun window =
-                window_run(index, contract.inputs[CALL_SITES[index].form], in, CONTROL_WORD_DEFAULT);
-            const char path = contract.path[CALL_SITES[index].form];
+                window_run(index, contract.inputs[as_atan2(CALL_SITES[index].form)], in, CONTROL_WORD_DEFAULT);
+            const char path = contract.path[as_atan2(CALL_SITES[index].form)];
             if (kept && (window.differs != nullptr || window.path != path)) {
               std::printf("    %s: way '%c' (expected '%c'), differs in %s\n",
                           LABEL_WORDS[CALL_SITES[index].label], window.path, path,
@@ -2833,10 +2920,10 @@ int wmain(int argc, wchar_t** argv) {
             GateState{.mxcsr = 0x1d80, .path = 'g'}, GateState{.control_word = 0x067f, .path = 'g'},
             GateState{.control_word = 0x0a7f, .path = 'g'}, GateState{.control_word = 0x0e7f, .path = 'g'},
             GateState{.control_word = 0x027b, .path = 'g'}}) {
-        for (const MathsForm form : {FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN}) {
+        for (const MathsForm form : {FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN, FORM_ATAN2_LRINT}) {
           CpuState in = plain;
           in.mxcsr = state.mxcsr;
-          const WindowRun window = window_run(first_of(form), MATHS_FAST[form], in, state.control_word);
+          const WindowRun window = window_run(first_of(form), MATHS_FAST[as_atan2(form)], in, state.control_word);
           const bool state_right = window.differs == nullptr && window.path == state.path
                                    && (state.path != 'g' || (maths_latches->fp_control_word == state.control_word
                                                              && maths_latches->mxcsr == state.mxcsr));
@@ -2886,22 +2973,34 @@ int wmain(int argc, wchar_t** argv) {
           }
           for (const uint32_t x : EDGES) {
             for (const uint32_t sign_x : {0U, 0x80000000U}) {
-              const WindowRun pair = window_run(first_of(FORM_ATAN2), {y | sign_y, x | sign_x}, plain, CONTROL_WORD_DEFAULT);
-              if (edges_right && pair.differs != nullptr) {
-                std::printf("    atan2 y 0x%08x x 0x%08x: differs in %s\n", y | sign_y, x | sign_x, pair.differs);
-              }
-              edges_right = edges_right && pair.differs == nullptr;
-              // A zero against a zero or a normal number.
-              if ((y == 0 && (x == 0 || (x >= 0x00800000 && x < 0x7f800000)))
-                  || (x == 0 && y >= 0x00800000 && y < 0x7f800000)) {
-                zeros_fast = zeros_fast && pair.path == 'f';
+              for (const MathsForm form : {FORM_ATAN2, FORM_ATAN2_LRINT}) {
+                const WindowRun pair = window_run(first_of(form), {y | sign_y, x | sign_x}, plain, CONTROL_WORD_DEFAULT);
+                if (edges_right && pair.differs != nullptr) {
+                  std::printf("    %s y 0x%08x x 0x%08x: differs in %s\n", FORM_WORDS[form], y | sign_y, x | sign_x,
+                              pair.differs);
+                }
+                edges_right = edges_right && pair.differs == nullptr;
+                // A zero against a zero or a normal number.
+                if ((y == 0 && (x == 0 || (x >= 0x00800000 && x < 0x7f800000)))
+                    || (x == 0 && y >= 0x00800000 && y < 0x7f800000)) {
+                  zeros_fast = zeros_fast && pair.path == 'f';
+                }
               }
             }
           }
         }
       }
-      Expect(edges_right, "maths: every edge class gives the game's floats and state, alone and in pairs");
-      Expect(zeros_fast, "maths: atan2's zero table is on the fast path");
+      Expect(edges_right, "maths: every edge class gives the game's floats, ints and state, alone and in pairs");
+      Expect(zeros_fast, "maths: atan2's zero table is on the fast path, for atan2_lrint too");
+      {
+        // The fast store's own latch: one fast call through an atan2_lrint site sets its form's byte and not atan2's
+        // (window_run cleared them before the call).
+        const WindowRun window =
+            window_run(first_of(FORM_ATAN2_LRINT), MATHS_FAST[FORM_ATAN2], plain, CONTROL_WORD_DEFAULT);
+        Expect(window.differs == nullptr && maths_latches->used[FORM_ATAN2_LRINT] == 1
+                   && maths_latches->used[FORM_ATAN2] == 0,
+               "maths: a fast call of an atan2_lrint site sets that form's latch, not atan2's");
+      }
 
       // The sort result sites (the call-only form): the generated rows are the design's; each written site differs from
       // the game's in its first 6 bytes only, and its held range still holds; and from one state and memory the site
@@ -3049,7 +3148,7 @@ int wmain(int argc, wchar_t** argv) {
         // A site that holds other bytes is not run below (they may store anywhere).
         const bool site_written =
             ours[0] == 0xff && ours[1] == 0x15
-            && site.address + game_code::CALL_SITE_SLOT_END + displacement == slots + (sizeof(uintptr_t) * FORM_PB_ENT)
+            && site.address + game_code::CALL_SITE_SLOT_END + displacement == slots + (sizeof(uintptr_t) * game_code::FORM_SLOT[FORM_PB_ENT])
             && std::equal(NOP_4.begin(), NOP_4.end(), ours.begin() + game_code::CALL_SITE_SLOT_END)
             && std::memcmp(at(site.address - SITE_MARGIN), site.window.data(), SITE_MARGIN) == 0
             && std::memcmp(at(site.address + site.length), site.window.data() + SITE_MARGIN + site.length, SITE_MARGIN)
@@ -3197,7 +3296,7 @@ int wmain(int argc, wchar_t** argv) {
                       "renodx_attila64: game code: push_back kernels 0 0 %#zx (0, 0, %zu bytes; slots asked %zu B, "
                       "granted %zu of %zu forms)",
                       kernels + game_code::PB_ENT_ENTRY, game_code::PB_ENT_KERNEL.size(), MATHS_SLOTS_BYTES,
-                      size_t{FORM_COUNT}, size_t{FORM_COUNT});
+                      game_code::SLOT_FORM_COUNT, game_code::SLOT_FORM_COUNT);
         Expect(logged_line(kernel_line),
                "entry copy: the init's line names the kernel, its bytes and what the slots took");
         end_window(true);
@@ -3230,7 +3329,7 @@ int wmain(int argc, wchar_t** argv) {
         const bool site_written =
             ours[0] == 0xff && ours[1] == 0x15
             && site.address + game_code::CALL_SITE_SLOT_END + displacement
-                   == slots + (sizeof(uintptr_t) * FORM_STLF_34F37F6)
+                   == slots + (sizeof(uintptr_t) * game_code::FORM_SLOT[FORM_STLF_34F37F6])
             && ours[game_code::CALL_SITE_SLOT_END] == 0x90
             && std::memcmp(at(site.address - SITE_MARGIN), site.window.data(), SITE_MARGIN) == 0;
         Expect(site_written,
@@ -3321,7 +3420,7 @@ int wmain(int argc, wchar_t** argv) {
         // A site that holds other bytes is not run below (they may jump anywhere).
         const bool site_written =
             ours[0] == 0xff && ours[1] == 0x15
-            && site.address + game_code::CALL_SITE_SLOT_END + displacement == slots + (sizeof(uintptr_t) * FORM_SORT_ENTRY)
+            && site.address + game_code::CALL_SITE_SLOT_END + displacement == slots + (sizeof(uintptr_t) * game_code::FORM_SLOT[FORM_SORT_ENTRY])
             && std::memcmp(at(site.address - SITE_MARGIN), site.window.data(), SITE_MARGIN) == 0;
         Expect(site_written,
                "sort entry: the written site is the call through its own slot, the bytes in front of it the game's");
@@ -3410,7 +3509,7 @@ int wmain(int argc, wchar_t** argv) {
 
       // 2^20 inputs a form, strided over all float bits (atan2's x by a multiplicative hash of the count, atan_i16's
       // int16 1).
-      for (const MathsForm form : {FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN}) {
+      for (const MathsForm form : {FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN, FORM_ATAN2_LRINT}) {
         uint32_t differing = 0;
         uint32_t fast = 0;
         for (uint32_t count = 0; count < (uint32_t{1} << 20); ++count) {
@@ -3422,7 +3521,8 @@ int wmain(int argc, wchar_t** argv) {
         }
         std::printf("    %s: 2^20 strided inputs, %u differ, %u on the fast path\n", FORM_WORDS[form], differing, fast);
         Expect(differing == 0 && fast > (uint32_t{1} << 18),
-               "maths: 2^20 strided inputs give the game's floats and state, a quarter or more on the fast path");
+               "maths: 2^20 strided inputs give the game's floats (atan2_lrint: and ints) and state, a quarter or "
+               "more on the fast path");
       }
     }
   }
@@ -3588,22 +3688,33 @@ int wmain(int argc, wchar_t** argv) {
     failing_code_calls = 0b10;
     const auto [plugin, result] = init_case(L"maths_small_slots", 0);
     const auto [slots, kernels] = maths_placed();
+    // 71: 7 bytes of alignment and the 8 other forms' slots, as without atan2_lrint.
     Expect(result == 0 && failing_code_calls == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && kernels != 0
                && slots % sizeof(uintptr_t) == 0
-               && near_code_used - used_before
-                      == game_code::LEAD_GAP_BYTES + stubs_bytes + (sizeof(uintptr_t) - 1)
-                             + (FORM_COUNT * sizeof(uintptr_t)),
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + 71,
            "maths: without a cache line left for them the slots take their own bytes only, the sites are written");
-    Expect(Logged(("slots asked " + std::to_string((sizeof(uintptr_t) - 1) + (FORM_COUNT * sizeof(uintptr_t)))
-                   + " B, granted " + std::to_string(FORM_COUNT) + " of " + std::to_string(FORM_COUNT) + " forms)")
-                      .c_str()),
+    Expect(Logged("slots asked 71 B, granted 8 of 8 forms)"),
            "maths: the append kernels' line names that request and every form granted");
+    // A grant of single slots has no room for atan2_lrint's: its sites are plain atan2 sites, said in one line, and
+    // the block still holds the core's edits (the kernels are placed before the slots are asked for).
+    Expect(kernels != 0 && lrint_placed().second == 0
+               && logged_count("renodx_attila64: game code: x87 maths: atan2_lrint off (no room for its slot), its 10 "
+                               "sites as atan2")
+                      == 1
+               && lrint_sites_hold(false, [slots = slots](const Site&) { return slots; })
+               && std::ranges::all_of(CALL_SITES,
+                                      [&](const CallSite& call) {
+                                        return logged_line(site_line(SITES[call.label], "applied"));
+                                      })
+               && block_is(kernels, game_code::KERNEL_BLOCK_LRINT),
+           "maths: in a grant of single slots atan2_lrint has no slot: its sites are written as atan2 sites through "
+           "atan2's slot to their atan2 windows' ends, in one line; every site is applied");
     if (kernels != 0 && plugin.game_started != nullptr) {
       // The slots are part of the game-start check: no line while each holds its kernel's address; one that changed
       // after the init is said in its form's word, once, and the row counts as changed.
       plugin.game_started(&api);
       const bool unchanged = plugin.block->rows_changed.load() == 0 && !Logged("x87 maths slot ");
-      auto* slot = reinterpret_cast<uint8_t*>(slots + (FORM_SINCOS * sizeof(uintptr_t)));
+      auto* slot = reinterpret_cast<uint8_t*>(slots + (game_code::FORM_SLOT[FORM_SINCOS] * sizeof(uintptr_t)));
       DWORD protection = 0;
       VirtualProtect(slot, 1, PAGE_EXECUTE_READWRITE, &protection);
       *slot ^= 1;
@@ -3619,7 +3730,7 @@ int wmain(int argc, wchar_t** argv) {
         const std::scoped_lock lock(log_mutex);
         log_lines.clear();
       }
-      auto* sort_slot = reinterpret_cast<uint8_t*>(slots + (FORM_SORT_RESULT * sizeof(uintptr_t)));
+      auto* sort_slot = reinterpret_cast<uint8_t*>(slots + (game_code::FORM_SLOT[FORM_SORT_RESULT] * sizeof(uintptr_t)));
       VirtualProtect(sort_slot, 1, PAGE_EXECUTE_READWRITE, &protection);
       *sort_slot ^= 1;
       plugin.game_started(&api);
@@ -3632,7 +3743,7 @@ int wmain(int argc, wchar_t** argv) {
         const std::scoped_lock lock(log_mutex);
         log_lines.clear();
       }
-      auto* entry_slot = reinterpret_cast<uint8_t*>(slots + (FORM_PB_ENT * sizeof(uintptr_t)));
+      auto* entry_slot = reinterpret_cast<uint8_t*>(slots + (game_code::FORM_SLOT[FORM_PB_ENT] * sizeof(uintptr_t)));
       VirtualProtect(entry_slot, 1, PAGE_EXECUTE_READWRITE, &protection);
       *entry_slot ^= 1;
       plugin.game_started(&api);
@@ -3645,7 +3756,7 @@ int wmain(int argc, wchar_t** argv) {
         const std::scoped_lock lock(log_mutex);
         log_lines.clear();
       }
-      auto* copy_slot = reinterpret_cast<uint8_t*>(slots + (FORM_STLF_34F37F6 * sizeof(uintptr_t)));
+      auto* copy_slot = reinterpret_cast<uint8_t*>(slots + (game_code::FORM_SLOT[FORM_STLF_34F37F6] * sizeof(uintptr_t)));
       VirtualProtect(copy_slot, 1, PAGE_EXECUTE_READWRITE, &protection);
       *copy_slot ^= 1;
       plugin.game_started(&api);
@@ -3657,9 +3768,122 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (kernels != 0) {
       maths_ready(kernels);
-      const WindowRun window = window_run(0, MATHS_FAST[CALL_SITES[0].form], random_state(), CONTROL_WORD_DEFAULT);
+      const WindowRun window = window_run(0, MATHS_FAST[as_atan2(CALL_SITES[0].form)], random_state(), CONTROL_WORD_DEFAULT);
       Expect(window.differs == nullptr && window.path == 'f', "maths: a site through such slots runs the fast path");
     }
+  }
+  // atan2_lrint's slot in the line grant's alignment slack, at four pinned places of the grant: the line starts 0, 55,
+  // 56 and 63 bytes into the grant's 127 (the fake loader passes over `skip` bytes first: the grant starts at 0, 9, 8
+  // and 1 past a cache line). The slot is the 8 bytes right behind the line while they are the grant's (up to 55),
+  // else the 8 bytes right in front of it. Only the 72 bytes of the slots are written: the rest of the grant and the
+  // 8 bytes on either side of it stay as they were (0xcc, set here before the init). Then once more at 56 with the
+  // test arm off: the same requests, nothing in front of the line, the sites plain, the block without the edits.
+  struct SlackCase {
+    const wchar_t* folder = nullptr;
+    size_t line_offset = 0;     // the line's start in the grant
+    ptrdiff_t lrint_slot = 0;   // from the line's start; 0: none
+    bool arm = true;
+  };
+  for (const SlackCase& slack : {SlackCase{.folder = L"lrint_slack_0", .line_offset = 0, .lrint_slot = 0x40},
+                                 SlackCase{.folder = L"lrint_slack_55", .line_offset = 55, .lrint_slot = 0x40},
+                                 SlackCase{.folder = L"lrint_slack_56", .line_offset = 56, .lrint_slot = -0x08},
+                                 SlackCase{.folder = L"lrint_slack_63", .line_offset = 63, .lrint_slot = -0x08},
+                                 SlackCase{.folder = L"lrint_slack_56_off", .line_offset = 56, .arm = false}}) {
+    write_ini(true, true);
+    if (!slack.arm) {
+      WritePrivateProfileStringW(INI_SECTION, INI_MATHS_LRINT_ARM, L"0", ini_path.c_str());
+    }
+    constexpr size_t SLOTS_BYTES = game_code::SLOT_FORM_COUNT * sizeof(uintptr_t);
+    const uintptr_t unskipped = next_code() + game_code::LEAD_GAP_BYTES + stubs_bytes;
+    // The second request (the line's) first passes over at least a line: the grant then starts where the case says.
+    const size_t skip =
+        game_code::BLOCK_ALIGNMENT
+        + ((game_code::BLOCK_ALIGNMENT - slack.line_offset - unskipped) & (game_code::BLOCK_ALIGNMENT - 1));
+    const uintptr_t grant = unskipped + skip;
+    const uintptr_t line = grant + slack.line_offset;
+    constexpr size_t SEEN_MARGIN = 8;
+    std::memset(at(grant - SEEN_MARGIN), 0xcc, SEEN_MARGIN + MATHS_SLOTS_BYTES + SEEN_MARGIN);
+    const size_t used_before = near_code_used;
+    skipping_code_calls = 0b10;
+    code_skip_bytes = skip;
+    const auto [plugin, result] = init_case(slack.folder, 0);
+    code_skip_bytes = 0;
+    const auto [slots, kernels] = maths_placed();
+    const uintptr_t lrint_slot = lrint_placed().second;
+    const uintptr_t lrint_expected = ((slack.lrint_slot != 0) ? static_cast<uintptr_t>(line + slack.lrint_slot) : 0);
+    const uintptr_t written_from = ((slack.lrint_slot < 0) ? lrint_expected : line);
+    const size_t written_bytes = SLOTS_BYTES + ((slack.lrint_slot != 0) ? sizeof(uintptr_t) : 0);
+    const bool granted = result == 0 && skipping_code_calls == 0 && line % game_code::BLOCK_ALIGNMENT == 0
+                         && kernels != 0 && slots == line && lrint_slot == lrint_expected
+                         && near_code_used - used_before
+                                == game_code::LEAD_GAP_BYTES + stubs_bytes + skip + MATHS_SLOTS_BYTES;
+    Expect(granted, "lrint slack: the line grant is the 127 bytes with or without atan2_lrint, the forms' slots on "
+                    "its line, atan2_lrint's right behind the line up to 55 bytes in and right in front of it from 56");
+    if (!granted) continue;
+    bool entries_right = true;
+    for (size_t form = 0; form < FORM_COUNT; ++form) {
+      if (form == FORM_ATAN2_LRINT && lrint_slot == 0) continue;
+      uintptr_t entry = 0;
+      std::memcpy(&entry,
+                  at((form == FORM_ATAN2_LRINT) ? lrint_slot : (line + (sizeof(uintptr_t) * game_code::FORM_SLOT[form]))),
+                  sizeof(entry));
+      entries_right = entries_right && entry == kernels + game_code::MATHS_ENTRIES[form];
+    }
+    const auto untouched = [&](uintptr_t from, uintptr_t to) {
+      return std::all_of(at(from), at(to), [](uint8_t byte) { return byte == 0xcc; });
+    };
+    Expect(entries_right && untouched(grant - SEEN_MARGIN, written_from)
+               && untouched(written_from + written_bytes, grant + MATHS_SLOTS_BYTES + SEEN_MARGIN),
+           "lrint slack: each slot holds its form's kernel, and no byte of the grant but the slots', nor the 8 bytes on "
+           "either side of the grant, is written");
+    Expect(lrint_sites_hold(slack.arm, [&](const Site&) { return slack.arm ? lrint_slot : line; })
+               && Logged("atan2_lrint off") == !slack.arm
+               && logged_count("renodx_attila64: game code: x87 maths: atan2_lrint off (MathsLrintArm=0), its 10 sites as "
+                               "atan2")
+                      == (slack.arm ? 0 : 1)
+               && block_is(kernels, (slack.arm ? game_code::KERNEL_BLOCK_LRINT : game_code::KERNEL_BLOCK_PLAIN)),
+           "lrint slack: the atan2_lrint sites call through that slot over the int tail and the block holds the core's "
+           "edits; with MathsLrintArm=0 they are atan2 sites, said in one line, on the block without the edits");
+    if (plugin.game_started != nullptr) {
+      // Before any run through the sites (a run leaves its exit jumps behind the windows). The game's start looks at
+      // atan2_lrint's slot as at the others: no line while it holds its kernel's address;
+      // changed, it is said once in the form's word and the row counts as changed.
+      plugin.game_started(&api);
+      const bool unchanged = plugin.block->rows_changed.load() == 0 && !Logged("x87 maths slot ");
+      if (lrint_slot != 0) {
+        *at(lrint_slot) ^= 1;
+        plugin.game_started(&api);
+        *at(lrint_slot) ^= 1;
+      }
+      Expect(unchanged
+                 && logged_count("renodx_attila64: x87 maths slot atan2_lrint changed after we wrote it")
+                        == (slack.arm ? 1 : 0)
+                 && ((plugin.block->rows_changed.load() & GAME_CODE) != 0) == slack.arm && !Logged("x87 maths slot atan2 "),
+             "lrint slack, game start: the slot unchanged gives no line; changed, it is seen once, in its form's word");
+    }
+    maths_ready(kernels);
+    const WindowRun window = window_run(0, MATHS_FAST[FORM_ATAN2], random_state(), CONTROL_WORD_DEFAULT);
+    Expect(CALL_SITES[0].form == FORM_ATAN2_LRINT && window.differs == nullptr && window.path == 'f'
+               && maths_latches->used[FORM_ATAN2_LRINT] == (slack.arm ? 1 : 0)
+               && maths_latches->used[FORM_ATAN2] == (slack.arm ? 0 : 1),
+           "lrint slack: the first site runs the fast path through its slot and leaves the game's float, int and state");
+  }
+  {
+    // The line refused and the first request of single slots granted, with the test arm off: the same 71 bytes as with
+    // it on (maths_small_slots above), the sites plain, the block without the edits.
+    write_ini(true, true);
+    WritePrivateProfileStringW(INI_SECTION, INI_MATHS_LRINT_ARM, L"0", ini_path.c_str());
+    const size_t used_before = near_code_used;
+    failing_code_calls = 0b10;
+    const auto [plugin, result] = init_case(L"maths_small_slots_off", 0);
+    const auto [slots, kernels] = maths_placed();
+    Expect(result == 0 && failing_code_calls == 0 && kernels != 0
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + 71
+               && Logged("slots asked 71 B, granted 8 of 8 forms)")
+               && Logged("atan2_lrint off (MathsLrintArm=0), its 10 sites as atan2")
+               && lrint_sites_hold(false, [slots = slots](const Site&) { return slots; })
+               && block_is(kernels, game_code::KERNEL_BLOCK_PLAIN),
+           "maths: with MathsLrintArm=0 the requests are the same, the sites plain and the block without the edits");
   }
   // Windows refuses the block's memory, or its execute access (the stand-ins above, in for this one copy's imports):
   // the same state as no room for the slots, with its own line, and no slot taken.
@@ -3703,7 +3927,11 @@ int wmain(int argc, wchar_t** argv) {
   // forms with a slot have their sites written, the forms behind them only checked, with no kernel line of their
   // own, and the row is in. Only the slots asked for are written, and looked at again at the game's start: the 8
   // bytes behind them in the loader's page are as they were.
-  for (size_t granted_forms = FORM_COUNT - 1; granted_forms >= FORM_MATHS_COUNT; --granted_forms) {
+  // The requests' sizes are literals here: 127 for the line, then 7 + 8 a form from the 8 other forms down, the same
+  // with atan2_lrint as without it.
+  constexpr std::array<size_t, 5> STEP_BYTES = {71, 63, 55, 47, 39};
+  static_assert(STEP_BYTES.size() == game_code::SLOT_FORM_COUNT - FORM_MATHS_COUNT + 1 && MATHS_SLOTS_BYTES == 127);
+  for (size_t granted_forms = game_code::SLOT_FORM_COUNT - 1; granted_forms >= FORM_MATHS_COUNT; --granted_forms) {
     write_ini(true, true);
     const uintptr_t memory = next_code();
     // The loader's page from here on, as far as this init can reach.
@@ -3711,7 +3939,7 @@ int wmain(int argc, wchar_t** argv) {
     const std::vector<uint8_t> page_before(at(memory), at(memory + page_seen));
     const size_t used_before = near_code_used;
     // The stubs' request granted, then the cache lines' and one request per form count above the grant refused.
-    failing_code_calls = ((uint32_t{1} << (FORM_COUNT - granted_forms + 1)) - 1) << 1;
+    failing_code_calls = ((uint32_t{1} << (game_code::SLOT_FORM_COUNT - granted_forms + 1)) - 1) << 1;
     const auto [plugin, result] = init_case((L"maths_slots_" + std::to_wstring(granted_forms)).c_str(), 0);
     const auto [slots, kernels] = maths_placed();
     const size_t granted_bytes = granted_forms * sizeof(uintptr_t);
@@ -3719,12 +3947,14 @@ int wmain(int argc, wchar_t** argv) {
                          && kernels != 0 && slots >= memory
                          && slots + granted_bytes + sizeof(uintptr_t) <= memory + page_seen
                          && near_code_used - used_before
-                                == game_code::LEAD_GAP_BYTES + stubs_bytes + (sizeof(uintptr_t) - 1) + granted_bytes;
+                                == game_code::LEAD_GAP_BYTES + stubs_bytes
+                                       + STEP_BYTES[game_code::SLOT_FORM_COUNT - granted_forms];
     Expect(granted, "maths: with room for some forms' slots only, those are taken and nothing more");
     Expect(std::ranges::all_of(CALL_SITES,
                                [&](const CallSite& call) {
                                  const Site& site = SITES[call.label];
-                                 if (call.form < granted_forms) {
+                                 // An atan2_lrint site: written as plain atan2, through atan2's slot.
+                                 if (game_code::FORM_SLOT[as_atan2(call.form)] < granted_forms) {
                                    return logged_line(site_line(site, "applied")) && !holds_game_bytes(site);
                                  }
                                  return logged_line(site_line(site, "checked (check only)")) && holds_game_bytes(site);
@@ -3741,7 +3971,7 @@ int wmain(int argc, wchar_t** argv) {
                         page_before.begin() + static_cast<ptrdiff_t>(slots + granted_bytes - memory)),
              "maths: the bytes behind the granted slots are not written");
       maths_ready(kernels);
-      const WindowRun window = window_run(0, MATHS_FAST[CALL_SITES[0].form], random_state(), CONTROL_WORD_DEFAULT);
+      const WindowRun window = window_run(0, MATHS_FAST[as_atan2(CALL_SITES[0].form)], random_state(), CONTROL_WORD_DEFAULT);
       Expect(window.differs == nullptr && window.path == 'f', "maths: a site through such slots runs the fast path");
       if (plugin.game_started != nullptr) {
         plugin.game_started(&api);
@@ -3756,7 +3986,7 @@ int wmain(int argc, wchar_t** argv) {
     // they are only checked, the row stays in with its stubs and its rewrites in place, which need no slot.
     write_ini(true, true);
     const size_t used_before = near_code_used;
-    failing_code_calls = ((uint32_t{1} << (FORM_COUNT - FORM_MATHS_COUNT + 2)) - 1) << 1;
+    failing_code_calls = ((uint32_t{1} << (game_code::SLOT_FORM_COUNT - FORM_MATHS_COUNT + 2)) - 1) << 1;
     const auto [plugin, result] = init_case(L"maths_no_slots", 0);
     Expect(result == 0 && failing_code_calls == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
                && logged_line("renodx_attila64: game code: x87 maths: no code near the game for its slots ("
@@ -3847,7 +4077,7 @@ int wmain(int argc, wchar_t** argv) {
       &CODE_PATCHES.back() - &*std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064D08, &CodePatch::label));
   Expect(cell_group_out(L"cell_first_left",
                         (1U << (cell_patch_call + 1)) | (1U << (cell_patch_call + 2 + rewrites_behind_cell)),
-                        ((uint32_t{1} << (FORM_COUNT - FORM_MATHS_COUNT + 2)) - 1) << 1,
+                        ((uint32_t{1} << (game_code::SLOT_FORM_COUNT - FORM_MATHS_COUNT + 2)) - 1) << 1,
                         "its bytes could not be put back", "skipped (WRITE_FAILED)",
                         "checked (check only)", game_code::LEAD_GAP_BYTES + stubs_bytes)
              && std::memcmp(at(cell_first.address),
@@ -3916,6 +4146,18 @@ int wmain(int argc, wchar_t** argv) {
   Expect(call_group_out(L"group_call_held_only", 0, 0, HELD_ONLY_RANGE.hi - 1, HELD_ONLY_SITE, REFUSAL_HELD).second,
          "group: a changed byte of a call site's held code behind its compare window refuses that site alone, as "
          "held code");
+  {
+    // The last byte of an atan2_lrint site's int tail, which its held range covers: that site alone is out, as held
+    // code; the other nine and every other call site are applied, in lrint mode.
+    const HeldRange& tail_range = *std::ranges::find(HELD_RANGES, LABEL_X87_ATAN2_846F6F, &HeldRange::label);
+    const Site& tail_site = SITES[LABEL_X87_ATAN2_846F6F];
+    Expect(CALL_SITES[0].label == LABEL_X87_ATAN2_846F6F && tail_range.hi == CALL_SITES[0].window_end
+               && tail_range.hi - 1 >= tail_site.address + tail_site.length + SITE_MARGIN
+               && call_group_out(L"group_lrint_tail", 0, 0, tail_range.hi - 1, tail_site, REFUSAL_HELD).second
+               && lrint_placed().second != 0,
+           "group: a changed byte of an atan2_lrint site's int tail refuses that site alone, as held code; the "
+           "other sites of the form keep their slot");
+  }
   // G-3: a call site's own first byte.
   Expect(call_group_out(L"group_call_differs", 0, 0, GROUP_CALL_SITE.address, GROUP_CALL_SITE, REFUSAL_DIFFERS).second,
          "group: a call site with other bytes says so once and is out alone");
@@ -3931,7 +4173,7 @@ int wmain(int argc, wchar_t** argv) {
                       "written and the block stays");
     if (out_alone) {
       maths_ready(maths_placed().second);
-      const WindowRun window = window_run(0, MATHS_FAST[CALL_SITES[0].form], random_state(), CONTROL_WORD_DEFAULT);
+      const WindowRun window = window_run(0, MATHS_FAST[as_atan2(CALL_SITES[0].form)], random_state(), CONTROL_WORD_DEFAULT);
       Expect(window.differs == nullptr && window.path == 'f',
              "group: a call site written before the refused one still runs its kernel");
     }
@@ -3984,6 +4226,11 @@ int wmain(int argc, wchar_t** argv) {
            "group: with every call site refused the sprite and cell groups are in, and the row");
     Expect(!kernels_stand(memory),
            "group: with every call group out and the row in the block is given back");
+    if (plugin.game_started != nullptr) {
+      plugin.game_started(&api);
+      Expect(!Logged("x87 maths slot "),
+             "group, game start: with the block given back no slot is looked at, atan2_lrint's neither");
+    }
   }
 
   // The store-forward rows at the install step (STLF_ROWS). They are rewrites in place of the game code row, written
@@ -4039,11 +4286,11 @@ int wmain(int argc, wchar_t** argv) {
       // which holds its kernel, then the nop; the byte behind it is the game's.
       const auto [slots, kernels] = maths_placed();
       std::array<uint8_t, 7> written = {0xff, 0x15, 0, 0, 0, 0, 0x90};
-      const auto displacement = static_cast<int32_t>(slots + (sizeof(uintptr_t) * FORM_STLF_34F37F6)
+      const auto displacement = static_cast<int32_t>(slots + (sizeof(uintptr_t) * game_code::FORM_SLOT[FORM_STLF_34F37F6])
                                                      - (uintptr_t{copy16_site.address} + game_code::CALL_SITE_SLOT_END));
       std::memcpy(written.data() + 2, &displacement, sizeof(displacement));
       uintptr_t entry = 0;
-      std::memcpy(&entry, at(slots + (sizeof(uintptr_t) * FORM_STLF_34F37F6)), sizeof(entry));
+      std::memcpy(&entry, at(slots + (sizeof(uintptr_t) * game_code::FORM_SLOT[FORM_STLF_34F37F6])), sizeof(entry));
       Expect(copy_windows_hold(COPY_ALL) && row_sites_are("applied", "applied", no_site_out) && kernels != 0
                  && copy16_site.length == written.size()
                  && std::memcmp(at(copy16_site.address), written.data(), written.size()) == 0
@@ -4204,7 +4451,7 @@ int wmain(int argc, wchar_t** argv) {
         | (1U << (copy_patch_call + 4
                   + (&CODE_PATCHES.back()
                      - &*std::ranges::find(CODE_PATCHES, COPY_ROWS[3].label, &CodePatch::label))));
-    failing_code_calls = ((uint32_t{1} << (FORM_COUNT - FORM_MATHS_COUNT + 2)) - 1) << 1;
+    failing_code_calls = ((uint32_t{1} << (game_code::SLOT_FORM_COUNT - FORM_MATHS_COUNT + 2)) - 1) << 1;
     const auto [plugin, result] = init_case(L"stlf_copy_third_left", 0);
     constexpr const char* KEPT = "kept (the site behind it could not be put back)";
     Expect(failing_patch_calls == 0 && failing_code_calls == 0
@@ -4231,11 +4478,11 @@ int wmain(int argc, wchar_t** argv) {
     const auto [slots, kernels] = maths_placed();
     if (kernels == 0) return false;
     std::array<uint8_t, 6> written = {0xff, 0x15};
-    const auto displacement = static_cast<int32_t>(slots + (sizeof(uintptr_t) * FORM_SORT_ENTRY)
+    const auto displacement = static_cast<int32_t>(slots + (sizeof(uintptr_t) * game_code::FORM_SLOT[FORM_SORT_ENTRY])
                                                    - (uintptr_t{entry_site.address} + game_code::CALL_SITE_SLOT_END));
     std::memcpy(written.data() + 2, &displacement, sizeof(displacement));
     uintptr_t entry = 0;
-    std::memcpy(&entry, at(slots + (sizeof(uintptr_t) * FORM_SORT_ENTRY)), sizeof(entry));
+    std::memcpy(&entry, at(slots + (sizeof(uintptr_t) * game_code::FORM_SLOT[FORM_SORT_ENTRY])), sizeof(entry));
     return entry_site.length == written.size()
            && std::memcmp(at(entry_site.address), written.data(), written.size()) == 0
            && std::memcmp(at(entry_site.address - SITE_MARGIN), entry_site.window.data(), SITE_MARGIN) == 0
@@ -4258,7 +4505,7 @@ int wmain(int argc, wchar_t** argv) {
       const std::scoped_lock lock(log_mutex);
       log_lines.clear();
     }
-    auto* slot = reinterpret_cast<uint8_t*>(slots + (FORM_SORT_ENTRY * sizeof(uintptr_t)));
+    auto* slot = reinterpret_cast<uint8_t*>(slots + (game_code::FORM_SLOT[FORM_SORT_ENTRY] * sizeof(uintptr_t)));
     DWORD protection = 0;
     VirtualProtect(slot, 1, PAGE_EXECUTE_READWRITE, &protection);
     *slot ^= 1;
@@ -4294,7 +4541,7 @@ int wmain(int argc, wchar_t** argv) {
     const auto [slots, kernels] = maths_placed();
     uintptr_t entry = 0;
     if (out_alone) {
-      std::memcpy(&entry, at(slots + (sizeof(uintptr_t) * FORM_SORT_ENTRY)), sizeof(entry));
+      std::memcpy(&entry, at(slots + (sizeof(uintptr_t) * game_code::FORM_SLOT[FORM_SORT_ENTRY])), sizeof(entry));
     }
     Expect(out_alone && !Logged("sort entry kernel") && Logged("sort result kernel")
                && entry == kernels + game_code::SORT_ENTRY_ENTRY,
@@ -4559,13 +4806,16 @@ int wmain(int argc, wchar_t** argv) {
       if (kernels != 0) {
         maths_ready(kernels);
         CpuState in = random_state();
-        window_run(0, MATHS_FAST[CALL_SITES[0].form], in, CONTROL_WORD_DEFAULT);
+        // The first site is an atan2_lrint site: its form's word, the line's last, and not atan2's.
+        window_run(0, MATHS_FAST[FORM_ATAN2], in, CONTROL_WORD_DEFAULT);
         Expect(tick_once() && tick_once()
-                   && logged_count("renodx_attila64: game code: x87 maths used (atan2 1, sincos 0, atan_i16 0, sin 0)") == 1
+                   && logged_count("renodx_attila64: game code: x87 maths used (atan2 0, sincos 0, atan_i16 0, sin 0, "
+                                   "atan2_lrint 1)")
+                          == 1
                    && !Logged("x87 maths found"),
                "maths, latches: the form whose fast path stored is said at the next battle tick, in one line");
         in.mxcsr = MXCSR_ROUND_DOWN;
-        window_run(0, MATHS_FAST[CALL_SITES[0].form], in, CONTROL_WORD_DEFAULT);
+        window_run(0, MATHS_FAST[FORM_ATAN2], in, CONTROL_WORD_DEFAULT);
         Expect(tick_once() && tick_once()
                    && logged_count("renodx_attila64: game code: x87 maths found cw 0x27f mxcsr 0x3f80")
                           == 1,
