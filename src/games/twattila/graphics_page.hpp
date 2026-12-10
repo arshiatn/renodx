@@ -1346,7 +1346,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .label = "Sky Light at Path End (Experimental)",
         .section = section,
         .tooltip = "The last bounce adds sky light only where the sky is open: less stray light inside buildings and\n"
-                   "under roofs. Costs a little.",
+                   "under roofs. Costs a little. Turns Shader Execution Reordering off.",
         .labels = {"Off", "On"},
         .is_visible = more_paths,
     });
@@ -1357,7 +1357,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .default_value = 0.f,
         .label = "Short Ray Light Fix (Experimental)",
         .section = section,
-        .tooltip = "Truer bounce light in narrow gaps and where walls meet the ground. Costs a little.",
+        .tooltip = "Truer bounce light in narrow gaps and where walls meet the ground. Costs a little.\n"
+                   "Turns Shader Execution Reordering off.",
         .labels = {"Off", "On"},
         .is_visible = more_paths,
     });

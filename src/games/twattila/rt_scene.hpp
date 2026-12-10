@@ -2642,7 +2642,13 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "Shader execution reordering for Path Tracing and Ray-Traced Reflections\n"
                      "(DXR 1.2, RTX 40 / 50 series). Faster in forests, about the same elsewhere.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && (sliders->light_bounce == 2.f || sliders->reflections != 0.f); },
+          // Greyed while a test row is on with Path Tracing (Sky Light at Path End, Short Ray Light Fix: graphics_page.hpp):
+          // the helper runs their builds without reordering (rt_d3d12.hpp's rows twins).
+          .is_enabled = [sliders, aa] {
+            return feature_settings::Upscaling(*aa)
+                   && ((sliders->light_bounce == 2.f) ? (sliders->path_tail_sky == 0.f && sliders->path_short_range == 0.f)
+                                                      : (sliders->reflections != 0.f));
+          },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedSharc",
