@@ -3362,8 +3362,8 @@ class RtScene12 {
                          && _wtoi(outputs_value.data()) != 0;
     // RENODX_TW_PLAY_TRACE_FLAGS / RENODX_TW_PLAY_PATH_FLAGS=<set>[,<clear>] (tests; 0x for hex): every request's rt_flags /
     // rt_path_flags with `clear`'s bits off, then `set`'s on, as the addon's settings would send them (the helper makes
-    // what they need as it does live). RENODX_TW_PLAY_REFLECTION_FLAGS (R-1558's A/B): rt_reflection_flags alike (read
-    // behind v33, as live: an older recording's requests ignore it).
+    // what they need as it does live). RENODX_TW_PLAY_REFLECTION_FLAGS (R-1558's A/B): rt_reflection_flags alike, the
+    // request lifted to v33 (where the word is read; recordings from v31 on, as rt_serve.h's field edits).
     const auto masks = [](const wchar_t* variable) {
       std::array<wchar_t, 64> value = {};
       if (GetEnvironmentVariableW(variable, value.data(), static_cast<DWORD>(value.size())) == 0) return std::pair{0u, 0u};
@@ -3480,6 +3480,8 @@ class RtScene12 {
           const uint32_t recorded_path_flags = std::exchange(block->rt_path_flags, (block->rt_path_flags & ~path_masks.second) | path_masks.first);
           const uint32_t recorded_reflection_flags =
               std::exchange(block->rt_reflection_flags, (block->rt_reflection_flags & ~reflection_masks.second) | reflection_masks.first);
+          // The word is read behind v33: a recording from v31 on is lifted to it (rt_serve.h ApplyField's rule).
+          if ((reflection_masks.first | reflection_masks.second) != 0) block->version = std::max(block->version, 33u);
           if (loop == 0 && (trace_masks.first | trace_masks.second | path_masks.first | path_masks.second | reflection_masks.first | reflection_masks.second) != 0) {
             flags += std::format("; {} (v{}): flags {} -> {}, path flags {} -> {}, reflection flags {} -> {}", playback_.requests[index].path.filename().string(),
                                  block->version, recorded_flags, block->rt_flags, recorded_path_flags, block->rt_path_flags, recorded_reflection_flags,
@@ -5910,9 +5912,65 @@ class RtScene12 {
           lobe_table_filled_ = true;
         }
 #if defined(LAB_REFLECT_WIDE_SELFTEST)
-        if (wide && !selftest_done_) {
-          selftest_done_ = true;
-          RecordReflectSelfTest(list);
+        // R-1558 7f, once at the first wide request: the records file RENODX_TW_REFLECT_SELFTEST names (a uint count, 3
+        // more, then 1 KiB a record: rt_path.hlsli ReflectWideSelfTest's layout) through the self-test's build into a
+        // read-back (256 bytes a record), written to <file>.out.bin once the request has run (below).
+        // RENODX_TW_REFLECT_SELFTEST_DXIL=<file>: that self-test build instead of the embedded one (a mutant's, dxc -Fo: one
+        // lab helper for every mutant). A malformed file, a failed build or buffer: said, no dispatch.
+        if (wide && !std::exchange(selftest_done_, true)) {
+          std::array<wchar_t, MAX_PATH> path = {};
+          const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_REFLECT_SELFTEST", path.data(), MAX_PATH);
+          selftest_path_ = (length != 0 && length < MAX_PATH) ? path.data() : L"";
+          std::ifstream file(selftest_path_, std::ios::binary);  // unset: no file, no records
+          const std::vector<char> records((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+          uint32_t count = 0;
+          if (records.size() >= 16) std::memcpy(&count, records.data(), sizeof(count));
+          std::vector<char> code(std::begin(RT_REFLECT_SELFTEST), std::end(RT_REFLECT_SELFTEST));
+          std::array<wchar_t, MAX_PATH> code_path = {};
+          if (const DWORD code_length = GetEnvironmentVariableW(L"RENODX_TW_REFLECT_SELFTEST_DXIL", code_path.data(), MAX_PATH); code_length != 0 && code_length < MAX_PATH) {
+            std::ifstream code_file(code_path.data(), std::ios::binary);
+            code.assign(std::istreambuf_iterator<char>(code_file), std::istreambuf_iterator<char>());
+          }
+          bool ready = !selftest_path_.empty() && count != 0 && records.size() == 16 + (uint64_t{count} * 1024) && !code.empty()
+                       && MakePso(code.data(), code.size(), &selftest_pipeline_);
+          if (!selftest_path_.empty() && !ready) {
+            slow_report_ += std::format("{}[TW ray tracing] reflect selftest: no run ({} bytes, {} records, or its build failed).", (slow_report_.empty() ? "" : "\n"),
+                                        records.size(), count);
+          }
+          const uint64_t out_bytes = uint64_t{count} * 256;
+          void* upload_data = nullptr;
+          if (ready) {
+            selftest_buffers_ = {Buffer(records.size(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ),
+                                 Buffer(records.size(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
+                                 Buffer(out_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON)};
+            selftest_readback_ = Buffer(out_bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+            ready = selftest_buffers_[0] && selftest_buffers_[1] && selftest_buffers_[2] && selftest_readback_
+                    && SUCCEEDED(selftest_buffers_[0]->Map(0, nullptr, &upload_data));
+            if (!ready) {
+              selftest_buffers_ = {};
+              selftest_readback_.Reset();
+              slow_report_ += std::format("{}[TW ray tracing] reflect selftest: no memory for its buffers.", (slow_report_.empty() ? "" : "\n"));
+            }
+          }
+          if (ready) {
+            std::memcpy(upload_data, records.data(), records.size());
+            selftest_buffers_[0]->Unmap(0, nullptr);
+            selftest_records_ = count;
+            list->CopyBufferRegion(selftest_buffers_[1].Get(), 0, selftest_buffers_[0].Get(), 0, records.size());
+            const D3D12_RESOURCE_BARRIER to_records = Transition(selftest_buffers_[1].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            list->ResourceBarrier(1, &to_records);
+            for (const auto& [buffer, descriptor, bytes] : {std::tuple{selftest_buffers_[1].Get(), UINT{REFLECT_SELFTEST_IN}, uint64_t{records.size()}},
+                                                            std::tuple{selftest_buffers_[2].Get(), UINT{REFLECT_SELFTEST_OUT}, out_bytes}}) {
+              const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                             .Buffer = {.NumElements = static_cast<UINT>(bytes / 4), .Flags = D3D12_BUFFER_UAV_FLAG_RAW}};
+              device_->CreateUnorderedAccessView(buffer, nullptr, &view, Descriptor(descriptor));
+            }
+            list->SetPipelineState(selftest_pipeline_.Get());
+            list->Dispatch((count + 63) / 64, 1, 1);
+            const D3D12_RESOURCE_BARRIER to_copy = Transition(selftest_buffers_[2].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->ResourceBarrier(1, &to_copy);
+            list->CopyBufferRegion(selftest_readback_.Get(), 0, selftest_buffers_[2].Get(), 0, out_bytes);
+          }
         }
 #endif
         if (reflect_own && !reflect_made) {
@@ -6039,7 +6097,22 @@ class RtScene12 {
     }
     slot.value = own_value_;
 #if defined(LAB_REFLECT_WIDE_SELFTEST)
-    FinishReflectSelfTest(own_value_);
+    // R-1558 7f: the self-test's numbers to <file>.out.bin once its request has run, and how many said.
+    if (selftest_readback_ && WaitFor(own_value_)) {
+      const uint64_t bytes = uint64_t{selftest_records_} * 256;
+      void* data = nullptr;
+      const D3D12_RANGE read = {.Begin = 0, .End = static_cast<SIZE_T>(bytes)};
+      std::filesystem::path out_path = selftest_path_;
+      out_path += L".out.bin";
+      const bool written = SUCCEEDED(selftest_readback_->Map(0, &read, &data))
+                           && static_cast<bool>(std::ofstream(out_path, std::ios::binary | std::ios::trunc).write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes)));
+      if (data != nullptr) selftest_readback_->Unmap(0, nullptr);
+      slow_report_ += std::format("{}[TW ray tracing] reflect selftest: {} records{}", (slow_report_.empty() ? "" : "\n"), selftest_records_,
+                                  written ? "" : " (its numbers could not be written)");
+      selftest_readback_.Reset();
+      selftest_buffers_ = {};
+      selftest_pipeline_.Reset();
+    }
 #endif
     LARGE_INTEGER submit_end;
     QueryPerformanceCounter(&submit_end);
@@ -6972,83 +7045,6 @@ class RtScene12 {
     *buffer = Buffer(Align(bytes, 1u << 16), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, where);
     return static_cast<bool>(*buffer);
   }
-
-#if defined(LAB_REFLECT_WIDE_SELFTEST)
-  // R-1558 7f: the records file RENODX_TW_REFLECT_SELFTEST names (a uint count, 3 more, then 1 KiB a record:
-  // rt_path.hlsli ReflectWideSelfTest's layout) through the self-test's build into a read-back (256 bytes a record), which
-  // FinishReflectSelfTest writes to <file>.out.bin once the request's list has run. RENODX_TW_REFLECT_SELFTEST_DXIL=<file>:
-  // that self-test build instead of the embedded one (a mutant's, dxc -Fo: one lab helper for every mutant). A missing or
-  // malformed file, a failed build or buffer: said, no dispatch.
-  void RecordReflectSelfTest(ID3D12GraphicsCommandList* list) {
-    std::array<wchar_t, MAX_PATH> path = {};
-    const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_REFLECT_SELFTEST", path.data(), MAX_PATH);
-    if (length == 0 || length >= MAX_PATH) return;
-    selftest_path_ = path.data();
-    std::ifstream file(selftest_path_, std::ios::binary);
-    const std::vector<char> records((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    uint32_t count = 0;
-    if (records.size() >= 16) std::memcpy(&count, records.data(), sizeof(count));
-    std::vector<char> code(std::begin(RT_REFLECT_SELFTEST), std::end(RT_REFLECT_SELFTEST));
-    std::array<wchar_t, MAX_PATH> code_path = {};
-    if (const DWORD code_length = GetEnvironmentVariableW(L"RENODX_TW_REFLECT_SELFTEST_DXIL", code_path.data(), MAX_PATH); code_length != 0 && code_length < MAX_PATH) {
-      std::ifstream code_file(code_path.data(), std::ios::binary);
-      code.assign(std::istreambuf_iterator<char>(code_file), std::istreambuf_iterator<char>());
-    }
-    if (count == 0 || records.size() != 16 + (uint64_t{count} * 1024) || code.empty() || !MakePso(code.data(), code.size(), &selftest_pipeline_)) {
-      slow_report_ += std::format("{}[TW ray tracing] reflect selftest: no run ({} bytes, {} records, or its build failed).", (slow_report_.empty() ? "" : "\n"),
-                                  records.size(), count);
-      return;
-    }
-    const uint64_t out_bytes = uint64_t{count} * 256;
-    selftest_buffers_ = {Buffer(records.size(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ),
-                         Buffer(records.size(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
-                         Buffer(out_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON)};
-    selftest_readback_ = Buffer(out_bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-    void* upload_data = nullptr;
-    if (!selftest_buffers_[0] || !selftest_buffers_[1] || !selftest_buffers_[2] || !selftest_readback_
-        || FAILED(selftest_buffers_[0]->Map(0, nullptr, &upload_data))) {
-      selftest_buffers_ = {};
-      selftest_readback_.Reset();
-      slow_report_ += std::format("{}[TW ray tracing] reflect selftest: no memory for its buffers.", (slow_report_.empty() ? "" : "\n"));
-      return;
-    }
-    std::memcpy(upload_data, records.data(), records.size());
-    selftest_buffers_[0]->Unmap(0, nullptr);
-    selftest_records_ = count;
-    list->CopyBufferRegion(selftest_buffers_[1].Get(), 0, selftest_buffers_[0].Get(), 0, records.size());
-    const D3D12_RESOURCE_BARRIER to_records = Transition(selftest_buffers_[1].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    list->ResourceBarrier(1, &to_records);
-    for (const auto& [buffer, descriptor, bytes] : {std::tuple{selftest_buffers_[1].Get(), UINT{REFLECT_SELFTEST_IN}, uint64_t{records.size()}},
-                                                    std::tuple{selftest_buffers_[2].Get(), UINT{REFLECT_SELFTEST_OUT}, out_bytes}}) {
-      const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
-                                                     .Buffer = {.NumElements = static_cast<UINT>(bytes / 4), .Flags = D3D12_BUFFER_UAV_FLAG_RAW}};
-      device_->CreateUnorderedAccessView(buffer, nullptr, &view, Descriptor(descriptor));
-    }
-    list->SetPipelineState(selftest_pipeline_.Get());
-    list->Dispatch((count + 63) / 64, 1, 1);
-    const D3D12_RESOURCE_BARRIER to_copy = Transition(selftest_buffers_[2].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    list->ResourceBarrier(1, &to_copy);
-    list->CopyBufferRegion(selftest_readback_.Get(), 0, selftest_buffers_[2].Get(), 0, out_bytes);
-  }
-
-  // Writes the self-test's numbers once `value` (its request's) has run, and says how many.
-  void FinishReflectSelfTest(uint64_t value) {
-    if (!selftest_readback_ || !WaitFor(value)) return;
-    const uint64_t bytes = uint64_t{selftest_records_} * 256;
-    void* data = nullptr;
-    const D3D12_RANGE read = {.Begin = 0, .End = static_cast<SIZE_T>(bytes)};
-    std::filesystem::path out_path = selftest_path_;
-    out_path += L".out.bin";
-    const bool written = SUCCEEDED(selftest_readback_->Map(0, &read, &data))
-                         && static_cast<bool>(std::ofstream(out_path, std::ios::binary | std::ios::trunc).write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes)));
-    if (data != nullptr) selftest_readback_->Unmap(0, nullptr);
-    slow_report_ += std::format("{}[TW ray tracing] reflect selftest: {} records{}", (slow_report_.empty() ? "" : "\n"), selftest_records_,
-                                written ? "" : " (its numbers could not be written)");
-    selftest_readback_.Reset();
-    selftest_buffers_ = {};
-    selftest_pipeline_.Reset();
-  }
-#endif
 
   // A buffer's desc (Buffer's committed ones, F2's reserved pools).
   static constexpr D3D12_RESOURCE_DESC BufferDesc(uint64_t bytes, D3D12_RESOURCE_FLAGS flags) {

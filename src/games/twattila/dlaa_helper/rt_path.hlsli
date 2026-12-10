@@ -2520,7 +2520,8 @@ float ReflectLobeWeight(float n_dot_v, float alpha) {
 // Lab defines and mutants (tests only, never build.ps1's; d_r1558_1209 7.1, each a build of its own):
 // REFLECT_WIDE_ALPHA_FLOOR=<a> (Q5), REFLECT_WIDE_ROUGH_MEAN=<r> (Q3's r_min 0.2 arm), REFLECT_WIDE_FOOTPRINT_SCALE=<s>
 // (Q3's [P26] multiplier arm: 0.5, its 0.0002 for RTXDI's f^2 0.0004), LAB_REFLECT_WIDE_NO_PDF_TEST (Q3),
-// LAB_REFLECT_WIDE_NO_CRITERIA (every shift connectable), LAB_REFLECT_WIDE_TEMPORAL_TEST (the temporal shift tested too,
+// CONTROL_REFLECT_WIDE_BARE_ORIGIN (rvr1558co M1's old form, bar 6b with history on must fail it: both shifts' other
+// receiver at its bare position, not its rays' start), LAB_REFLECT_WIDE_NO_CRITERIA (every shift connectable), LAB_REFLECT_WIDE_TEMPORAL_TEST (the temporal shift tested too,
 // RTXDI's), LAB_REFLECT_WIDE_NO_VALIDATE, LAB_REFLECT_WIDE_CLAMP (a reused contribution weight at most REUSE_W_CLAMP x
 // an own ray's), LAB_REFLECT_WIDE_OCCLUDED_ZERO (Q4: an occluded pick's term dropped, not the own rays' form),
 // LAB_REFLECT_WIDE_CANONICAL_ONLY (no reservoir streamed; the own rays' rgb and share shown: Off's frames, bar 6b's mass),
@@ -2578,8 +2579,12 @@ ReflectReceiver ReflectNeighbour(uint2 texel, out float4 position, out float rou
   bool fold = true;
   REFLECT_FOLD_TEST(fold, position, surface_normal, neighbours)
   const float3 normal = ViewFacingNormal(PixelNormal(pixel, position), view);
-  return ReflectReceiverOf(RayOrigin(position, normal, PlanarOf(position, normal, neighbours)), normal, view, ReflectAlpha(roughness),
-                           fold ? surface_normal : 0.f, Camera());
+#if defined(CONTROL_REFLECT_WIDE_BARE_ORIGIN)
+  const float3 origin = position.xyz;
+#else
+  const float3 origin = RayOrigin(position, normal, PlanarOf(position, normal, neighbours));
+#endif
+  return ReflectReceiverOf(origin, normal, view, ReflectAlpha(roughness), fold ? surface_normal : 0.f, Camera());
 }
 
 // The wide target at a receiver (4.3): the lobe's reflection density toward the sample's point x its sample weight G2 / G1
@@ -3087,8 +3092,12 @@ void ReflectReservoirTexel(uint2 id) {
       // its pixel) and last frame's camera.
       const float3 previous_view = normalize(previous_camera - held.xyz);
       const bool held_planar = PlanarOf(held, previous_normal, PreviousNeighbours(held_pixel));
-      there = ReflectReceiverOf(held.xyz + (held_planar ? previous_normal : previous_view) * SurfaceOffset(held.w), previous_normal, previous_view,
-                                alpha, here.plane, previous_camera);
+#if defined(CONTROL_REFLECT_WIDE_BARE_ORIGIN)
+      const float3 held_origin = held.xyz;
+#else
+      const float3 held_origin = held.xyz + (held_planar ? previous_normal : previous_view) * SurfaceOffset(held.w);
+#endif
+      there = ReflectReceiverOf(held_origin, previous_normal, previous_view, alpha, here.plane, previous_camera);
     }
   }
   const Reservoir reservoir = ReflectWideTemporalStep(here, canonical, there, previous, history,
