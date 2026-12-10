@@ -1487,11 +1487,12 @@ class RtScene12 {
       const bool made = std::ranges::all_of(passes, [&](const auto& pass) { return MakePso(pass.first.data(), pass.first.size(), pass.second); });
       reference_.phase = made ? ReferencePhase::SETTLE : ReferencePhase::OFF;
       reference_.note = std::format(
-          "\n[TW reference] {} {} {} {} samples ({} a frame), settle {}, window {}, {} groups, seed {}{}",
+          "\n[TW reference] {} {} {} {} samples ({} a frame), settle {}, window {}, {} groups, seed {}{}{}",
           made ? "on:" : "its shaders failed:",
           (reference_.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[reference_.variant],
           reference_.total_samples, reference_.slice_samples, reference_.settle, reference_.frames, reference_.groups,
-          reference_.seed, (reference_.scale != 1.f) ? std::format(", x{:.3f}", reference_.scale) : std::string());
+          reference_.seed, (reference_.scale != 1.f) ? std::format(", x{:.3f}", reference_.scale) : std::string(),
+          (REF_AUX_CENSUS != "none") ? std::format(", census {}", REF_AUX_CENSUS) : std::string());
     }
 #endif
 #if defined(RENODX_SHARC)
@@ -7715,11 +7716,19 @@ class RtScene12 {
   static constexpr uint32_t REF_SCALED = 256;
   static constexpr uint32_t REF_DIRECT = 512;
   static constexpr uint32_t REF_LIGHT_DISK = 1u << 15;  // rt_reference.hlsli's
-  // The lab stem REF_CAP_CENSUS (RENODX_TW_CONTROL_DEFINES; rt_reference.hlsli): ref_aux's z and w hold the census.
+  // The lab census built into rt_reference.cs_6_5.hlsl's ref_aux lanes (RENODX_TW_CONTROL_DEFINES; rt_reference.hlsli;
+  // one at a time, the shader refuses two): meta.json's "census_built" and the run's note, so a reader never decodes one
+  // census as another (gap and grass_set: the paths' runs only).
 #if defined(REF_CAP_CENSUS)
-  static constexpr bool REF_CAP_CENSUS_BUILT = true;
+  static constexpr std::string_view REF_AUX_CENSUS = "cap";
+#elif defined(REF_GAP_CENSUS)
+  static constexpr std::string_view REF_AUX_CENSUS = "gap";
+#elif defined(REF_GRASS_SET_CENSUS) && defined(REF_PLAYER_START_CENSUS)
+  static constexpr std::string_view REF_AUX_CENSUS = "grass_set+player_start";
+#elif defined(REF_GRASS_SET_CENSUS)
+  static constexpr std::string_view REF_AUX_CENSUS = "grass_set";
 #else
-  static constexpr bool REF_CAP_CENSUS_BUILT = false;
+  static constexpr std::string_view REF_AUX_CENSUS = "none";
 #endif
   static constexpr uint32_t REF_BREAK_SHIFT = 10;  // rt_reference.hlsli REF_BREAK_*: their index in REF_BREAKS ("": none)
   static constexpr std::array<std::string_view, 7> REF_BREAKS = {"", "nocal", "range_half", "cone2", "onelight", "no_g2g1", "uniform"};
@@ -7852,6 +7861,13 @@ class RtScene12 {
                                   run.code_break_asked.data(), run.inside_asked.data());
       return;
     }
+    // The grass-set census sums bits under 2^22 x the samples into ref_aux.y (32 bits): past 1024 samples a texel it
+    // would wrap silently.
+    if (REF_AUX_CENSUS.starts_with("grass_set") && run.effect == ReferenceEffect::PATHS && run.total_samples > 1024) {
+      run.phase = ReferencePhase::OFF;
+      slow_report_ += std::format("\n[TW reference] the grass-set census holds at most 1024 samples a texel ({} asked): off", run.total_samples);
+      return;
+    }
     // A candidate the accumulate cannot read at the grid's coordinates would judge another texture's texels (ku0a3_
     // NITs 2 and 4): unknown, the reflections' outputs, fog without rt_fog's texture.
     const bool candidate_read = run.candidate == REF_SOURCE_BOUNCE || run.candidate == REF_SOURCE_VISIBILITY
@@ -7971,7 +7987,7 @@ class RtScene12 {
       std::memcpy(&light_count, run.frozen_constants.data() + sizeof(run.frozen_settings) + sizeof(PathConstants) + LIGHT_COUNT_OFFSET, sizeof(light_count));
       std::ofstream(run.folder / "meta.json", std::ios::trunc) << std::format(
           "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n"
-          "  \"direct\": {},\n  \"light_disk\": {},\n  \"candidate\": \"{}\",\n  \"cap_census\": {},\n"
+          "  \"direct\": {},\n  \"light_disk\": {},\n  \"candidate\": \"{}\",\n  \"cap_census\": {},\n  \"census_built\": \"{}\",\n"
           "  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
           "  \"samples\": {{\"slice\": {}, \"total\": {}, \"groups\": {}, \"per_group\": {}}},\n"
           "  \"settle\": {},\n  \"frames\": {},\n  \"batch\": {},\n"
@@ -7984,7 +8000,7 @@ class RtScene12 {
           (run.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[run.variant], run.scale,
           run.direct, run.light_disk,
           REF_CANDIDATES[(run.effect == ReferenceEffect::PATHS) ? run.candidate : REF_SOURCE_SPECULAR_OCCLUSION],
-          REF_CAP_CENSUS_BUILT, REF_BREAKS[run.code_break],
+          REF_AUX_CENSUS == "cap", REF_AUX_CENSUS, REF_BREAKS[run.code_break],
           (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
           run.slice_samples, run.total_samples, run.groups, run.total_samples / run.groups, run.settle, run.frames,
           REF_BATCH, run.seed, run.grid[0], run.grid[1], run.freeze_frame, settings, paths.flags,

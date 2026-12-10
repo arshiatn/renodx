@@ -423,12 +423,21 @@ void main(uint3 id : SV_DispatchThreadID) {
   // The synthetic control (REF_SCALED): the reference x ref_parameters[1].x.
   if ((ref_word & REF_SCALED) != 0u) sum.xyz *= ref_parameters[1].x;
   ref_group_sum[id.xy] = ref_group_sum[id.xy] + sum;
+  // One census owns ref_aux's lanes (the precedence below would drop another silently); the player-start bits ride the
+  // grass-set census (alone they build nothing).
+#if defined(REF_CAP_CENSUS) + defined(REF_GAP_CENSUS) + defined(REF_GRASS_SET_CENSUS) > 1
+#error "REF_CAP_CENSUS, REF_GAP_CENSUS and REF_GRASS_SET_CENSUS: one at a time"
+#endif
+#if defined(REF_PLAYER_START_CENSUS) && !defined(REF_GRASS_SET_CENSUS)
+#error "REF_PLAYER_START_CENSUS needs REF_GRASS_SET_CENSUS"
+#endif
 #if defined(REF_CAP_CENSUS)
   ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, overflow, ref_cap_near_leaks, ref_cap_far_leaks);
 #elif defined(REF_GAP_CENSUS) && defined(REF_PATHS)
   ref_aux[id.xy] = ref_aux[id.xy] + camera_blocked * ref_a;
 #elif defined(REF_GRASS_SET_CENSUS) && defined(REF_PATHS)
-  // x met and y the census bits, each x the samples (w), so y / w decodes the bits; z the overflow.
+  // x met and y the census bits, each x the samples (w), so y / w decodes the bits; z the overflow. The bits are under
+  // 2^22, so y holds 1024 samples a texel at most (rt_d3d12.hpp refuses a run that asks more).
   ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, grass_set_blocked * ref_a, overflow, ref_a);
 #else
   ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, overflow, cut, above_count + inside);
