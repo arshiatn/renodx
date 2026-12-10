@@ -1826,6 +1826,10 @@ float list_warm_row = 1.f;
 // Sound Guard (the port only, on: a fix): the sound guard row's relay at the next start, through the engine plugin
 // (attila64_plugin_link::MirrorSwitch). On as the plugin's key.
 float sound_guard_row = 1.f;
+// Collision Prefetch (the port only): the contact split row's prefetches at the next start, through the engine plugin
+// (attila64_plugin_link::MirrorSwitch). Its default is the plugin's key's (on, R-1548).
+constexpr float COLLISION_PREFETCH_DEFAULT = (twattila::attila64_plugin::CONTACT_PREFETCH_DEFAULT != 0 ? 1.f : 0.f);
+float contact_prefetch_row = COLLISION_PREFETCH_DEFAULT;
 // AVX2 Game Code, Faster Line Of Sight, Faster Fatigue Lookups and Faster Soldier Pool (the port only): the game code
 // row's own pieces at the next start, through the engine plugin (attila64_plugin_link::MirrorSwitch). Their defaults
 // are the plugin's keys' (today AVX2 Game Code and Faster Soldier Pool on, the other two off until their bars pass).
@@ -2511,6 +2515,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    list_warm_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOUND_GUARD,
                                                    sound_guard_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::CONTACT_PREFETCH,
+                                                   contact_prefetch_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX2,
                                                    game_code_avx2_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::LOS_LANES,
@@ -4138,6 +4144,18 @@ void ConfigureAddon() {
                    "Less CPU time per frame in big battles. Applies after a restart.",
         .plugin_row = PluginRow::LIST_WARM,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::LIST_WARM,
+    });
+    // Greyed while Multithreaded Collisions is off: the prefetches run inside the split's tick.
+    add_switch_row({
+        .key = "ContactPrefetch",
+        .binding = &contact_prefetch_row,
+        .default_value = COLLISION_PREFETCH_DEFAULT,
+        .label = "Collision Prefetch (restart)",
+        .tooltip = "Loads collision data a moment early. Faster large battles. Same results.\n"
+                   "Needs Multithreaded Collisions. Applies after a restart.",
+        .plugin_row = PluginRow::CONTACT_SPLIT,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::CONTACT_PREFETCH,
+        .is_enabled = [] { return multithreaded_collisions_row != 0.f; },
     });
     add_switch_row({
         .key = "SoundGuard",

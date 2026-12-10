@@ -1652,13 +1652,13 @@ int main(int argc, char** argv) {
       CHECK(!link::AnimationPagesPending());
       // The on / off switch keys (MirrorSwitch, their rows offered), read once as the plugin reads them:
       // SpriteShadowBuild on only at exactly 1 (0x1 and +1 are 1; 2 and 0X1, no such prefix, are not), ParallelNodeClears,
-      // ListWarm and SoundGuard on when absent or any number but 0 (text and 0X1 read as 0), and the game code row's
+      // ListWarm, SoundGuard and ContactPrefetch on when absent or any number but 0 (text and 0X1 read as 0), and the game code row's
       // GameCodeAvx2, LineOfSightLanes, FatigueMemo and SoldierPool with the plugin's defaults when absent. The row
       // against this start's is written as a plain number with one line and pending; back at this start's, written
       // again and not pending.
       const auto switch_bits = plugin::RowBit(plugin::ROW_SPRITE_SHADOWS) | plugin::RowBit(plugin::ROW_NODE_CLEARS)
                                | plugin::RowBit(plugin::ROW_LIST_WARM) | plugin::RowBit(plugin::ROW_SOUND_GUARD)
-                               | plugin::RowBit(plugin::ROW_GAME_CODE);
+                               | plugin::RowBit(plugin::ROW_GAME_CODE) | plugin::RowBit(plugin::ROW_CONTACT_SPLIT);
       scale_block.rows_applied |= switch_bits;
       scale_block.rows_tried |= switch_bits;
       const auto switch_key = [](const std::string& entry) {
@@ -1688,6 +1688,7 @@ int main(int argc, char** argv) {
       constexpr auto LOS = link::RestartSwitch::LOS_LANES;
       constexpr auto MEMO = link::RestartSwitch::FATIGUE_MEMO;
       constexpr auto POOL = link::RestartSwitch::SOLDIER_POOL;
+      constexpr auto PREFETCH = link::RestartSwitch::CONTACT_PREFETCH;
       for (const auto& [restart_switch, name, text, on_at_start] : std::initializer_list<SwitchCase>{
                {SPRITE, "SpriteShadowBuild", nullptr, false}, {SPRITE, "SpriteShadowBuild", "1", true},
                {SPRITE, "SpriteShadowBuild", "0x1", true}, {SPRITE, "SpriteShadowBuild", "+1", true},
@@ -1702,7 +1703,8 @@ int main(int argc, char** argv) {
                {LOS, "LineOfSightLanes", nullptr, false}, {LOS, "LineOfSightLanes", "1", true},
                {LOS, "LineOfSightLanes", "2", true}, {MEMO, "FatigueMemo", nullptr, false},
                {MEMO, "FatigueMemo", "2", true}, {POOL, "SoldierPool", nullptr, true}, {POOL, "SoldierPool", "0", false},
-               {POOL, "SoldierPool", "2", true}}) {
+               {POOL, "SoldierPool", "2", true}, {PREFETCH, "ContactPrefetch", nullptr, true},
+               {PREFETCH, "ContactPrefetch", "0", false}, {PREFETCH, "ContactPrefetch", "2", true}}) {
         const std::string entry = std::string("Attila64Plugin.Values|") + name;
         switch_start(entry, text);
         link::MirrorSwitch(restart_switch, !on_at_start);
@@ -1753,7 +1755,7 @@ int main(int argc, char** argv) {
           "written again, one line per write, its own pending flag in both directions, left alone while its row is not "
           "offered; the detach resets the mirror and keeps this start's key\n");
       std::printf(
-          "7f switches: SpriteShadowBuild (exactly 1), ParallelNodeClears, ListWarm and SoundGuard (absent or not 0), "
+          "7f switches: SpriteShadowBuild (exactly 1), ParallelNodeClears, ListWarm, SoundGuard and ContactPrefetch (absent or not 0), "
           "and the game code row's GameCodeAvx2, LineOfSightLanes, FatigueMemo and SoldierPool (not 0; absent: the "
           "plugin's defaults) read once as the plugin reads them (signs, prefixes, text), written back as the row's "
           "number, one line per write, their own pending flags, left alone while their row is not offered (each game "
