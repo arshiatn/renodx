@@ -5845,7 +5845,8 @@ int wmain(int argc, wchar_t** argv) {
                      *std::ranges::find(SITES, uint8_t{ROW_GAME_CODE}, &Site::row), REFUSAL_WRITE_FAILED)
                && row_sites_are("skipped (WRITE_FAILED)", "skipped (WRITE_FAILED)",
                                 [](const Site& site) -> const char* {
-                                  if (site.label == LABEL_CELL_COPY_3064D08) return "skipped (GROUP)";
+                                  // a rewrite behind its group's first: the cell copy's second, the element copy's
+                                  if (site.kind == SITE_PATCH && site.group != site.label) return "skipped (GROUP)";
                                   if (site.kind == SITE_SLOT_CALL) return "applied";
                                   return (site.label == LABEL_CELL_JMP_3064D14) ? DROPPED : nullptr;
                                 })
