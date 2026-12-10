@@ -90,7 +90,7 @@ inline constexpr uint32_t ROWS_WITH_SITES = [] {
   }
   return rows;
 }();
-inline constexpr size_t ROWS_LINE_CAPACITY = 384;
+inline constexpr size_t ROWS_LINE_CAPACITY = 512;
 static_assert([] {
   size_t length = 1;  // the terminating zero
   for (const auto& word : ROW_WORDS) {

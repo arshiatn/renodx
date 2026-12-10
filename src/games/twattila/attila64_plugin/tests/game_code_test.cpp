@@ -3813,8 +3813,7 @@ int wmain(int argc, wchar_t** argv) {
       sprite_mutant = &*known_sprite;
     } else {
       std::printf("FAIL: no mutant of that name in maths_mutants.h (LRINT_MUTANTS too), SORT_MUTANTS, PB_ENT_MUTANTS, "
-                  "PB_MUTANTS, STLF_KERNEL_MUTANTS, SORT_ENTRY_MUTANTS, CELL_MUTANTS or sprite_mutants.h
-");
+                  "PB_MUTANTS, STLF_KERNEL_MUTANTS, SORT_ENTRY_MUTANTS, CELL_MUTANTS or sprite_mutants.h\n");
       return 1;
     }
   }
