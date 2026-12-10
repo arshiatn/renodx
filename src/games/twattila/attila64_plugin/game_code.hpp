@@ -1220,9 +1220,27 @@ inline constexpr std::array<uint8_t, 28> STLF_34F37F6_KERNEL = {
     /* +0x18 movups xmmword ptr [rax], xmm0 */ 0x0f, 0x11, 0x00,
     /* +0x1b ret */ 0xc3,
 };
+// The sort entry kernel (the call-only form sort_entry), by hand. The formation sort's function starts by loading its
+// two entities, mov r12, [rbx]; mov rax, [r15], and reads each one's position (the floats at 0x78 and 0x80 of the
+// entity) only after a call and its own work on the other. The site's two loads become a call of this kernel, which
+// does them and asks for both entities' position lines at once (PREFETCHT0, Intel SDM Vol. 2B PREFETCHh: a hint that
+// changes no register, flag or memory and raises nothing at any address, so an entity that is null needs no test,
+// which would write the flags). 0x80 is the next line where an entity starts on a line. Ours: the distance is the
+// function's own entry, the earliest place that knows both entities.
+// It writes r12 and rax as the game's two loads do, no other register, no flag and no memory but its return address
+// below the game's rsp (the function has calls and no operand below rsp).
+inline constexpr std::array<uint8_t, 33> SORT_ENTRY_KERNEL = {
+    /* +0x00 mov r12, qword ptr [rbx] */ 0x4c, 0x8b, 0x23,
+    /* +0x03 mov rax, qword ptr [r15] */ 0x49, 0x8b, 0x07,
+    /* +0x06 prefetcht0 byte ptr [r12 + 0x78] */ 0x41, 0x0f, 0x18, 0x4c, 0x24, 0x78,
+    /* +0x0c prefetcht0 byte ptr [r12 + 0x80] */ 0x41, 0x0f, 0x18, 0x8c, 0x24, 0x80, 0x00, 0x00, 0x00,
+    /* +0x15 prefetcht0 byte ptr [rax + 0x78] */ 0x0f, 0x18, 0x48, 0x78,
+    /* +0x19 prefetcht0 byte ptr [rax + 0x80] */ 0x0f, 0x18, 0x88, 0x80, 0x00, 0x00, 0x00,
+    /* +0x20 ret */ 0xc3,
+};
 // The kernel block: the maths kernels, then the sort result kernel at the next 16 bytes (one fetch block), then the
 // entry copy kernel at the next cache line (its 42 bytes lie in one), then the 16-byte copy kernel at the line behind
-// it (its 28 bytes lie in one).
+// it (its 28 bytes lie in one), then the sort entry kernel at the line behind that (its 33 bytes lie in one).
 inline constexpr size_t SORT_RESULT_ENTRY = (MATHS_KERNELS.size() + 15) & ~size_t{15};
 inline constexpr size_t PB_ENT_ENTRY =
     (SORT_RESULT_ENTRY + SORT_RESULT_KERNEL.size() + (BLOCK_ALIGNMENT - 1)) & ~(BLOCK_ALIGNMENT - 1);
@@ -1230,14 +1248,19 @@ static_assert(PB_ENT_KERNEL.size() <= BLOCK_ALIGNMENT);
 inline constexpr size_t STLF_34F37F6_ENTRY =
     (PB_ENT_ENTRY + PB_ENT_KERNEL.size() + (BLOCK_ALIGNMENT - 1)) & ~(BLOCK_ALIGNMENT - 1);
 static_assert(STLF_34F37F6_KERNEL.size() <= BLOCK_ALIGNMENT);
-inline constexpr size_t KERNEL_BLOCK_BYTES = STLF_34F37F6_ENTRY + STLF_34F37F6_KERNEL.size();
+inline constexpr size_t SORT_ENTRY_ENTRY =
+    (STLF_34F37F6_ENTRY + STLF_34F37F6_KERNEL.size() + (BLOCK_ALIGNMENT - 1)) & ~(BLOCK_ALIGNMENT - 1);
+static_assert(SORT_ENTRY_KERNEL.size() <= BLOCK_ALIGNMENT);
+inline constexpr size_t KERNEL_BLOCK_BYTES = SORT_ENTRY_ENTRY + SORT_ENTRY_KERNEL.size();
 // Each form's kernel in the block (what its pointer slot holds), and the Ziv leaf: in xmm0 = |A| and xmm1 = the part
 // of E that does not scale with A; out eax = the float's bits and ZF = 1 when it passes; it writes rax, rcx, rdx,
 // xmm0-xmm4 and the flags.
 inline constexpr std::array<uint16_t, FORM_COUNT> MATHS_ENTRIES = {
-    0x0, 0x440, 0x300, 0x7c0, SORT_RESULT_ENTRY, PB_ENT_ENTRY, STLF_34F37F6_ENTRY};
+    0x0, 0x440, 0x300, 0x7c0, SORT_RESULT_ENTRY, PB_ENT_ENTRY, STLF_34F37F6_ENTRY, SORT_ENTRY_ENTRY};
 static_assert(FORM_SORT_RESULT == FORM_MATHS_COUNT && FORM_PB_ENT == FORM_SORT_RESULT + 1
-              && FORM_STLF_34F37F6 == FORM_PB_ENT + 1 && FORM_COUNT == FORM_MATHS_COUNT + 3);
+              && FORM_STLF_34F37F6 == FORM_PB_ENT + 1 && FORM_SORT_ENTRY == FORM_STLF_34F37F6 + 1
+              && FORM_COUNT == FORM_SORT_ENTRY + 1,
+              "MATHS_ENTRIES names each call-only form's kernel at its form's place");
 inline constexpr uint16_t ZIV_LEAF = 0x8c0;
 // The kernels' one-shot bytes, in the plugin's own data (never in code memory: LEAD_GAP_BYTES below) on a cache line
 // of their own, since every kernel call of every thread reads one. Each is written once (the kernel tests it first),
