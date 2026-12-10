@@ -359,6 +359,18 @@ inline bool MemoryMapOn() {
   static const bool on = GetEnvironmentVariableW(L"RENODX_TW_TEST_MEMORY_MAP", nullptr, 0) != 0;
   return on;
 }
+// RENODX_TW_TEST_REMOVAL=<n> (the GPU harness's; unified_pt U3 F1): ray tracing's device removed at the process's n-th
+// trace request (main.cpp; Trace's RENODX_TW_TEST_REMOVAL_LAG_MS holds that one). Unset: 0, never. Empty, not a number
+// or below 3: the 3rd, as the switch removed before it took a number, so older jobs remove where they did.
+inline uint32_t TestRemovalTrace() {
+  static const uint32_t trace = [] {
+    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", nullptr, 0) == 0) return 0u;
+    std::array<wchar_t, 16> value = {};
+    GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", value.data(), static_cast<DWORD>(value.size()));
+    return std::max(static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 10)), 3u);
+  }();
+  return trace;
+}
 inline constexpr double GB = 1024.0 * 1024.0 * 1024.0;  // the memory lines' unit (main.cpp's low memory line too)
 inline std::string MemoryLine(IDXGIAdapter3* adapter, std::string_view event) {
   DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
@@ -4492,15 +4504,16 @@ class RtScene12 {
       }
     }
     if (!visibility_) return false;
-    // The GPU harness's RENODX_TW_TEST_REMOVAL: main.cpp removed the device before the process's third trace (TestRemove).
-    // RENODX_TW_TEST_REMOVAL_LAG_MS=<ms>: that trace held that long here first, a late worker (R-1539's A/A lever).
+    // The GPU harness's RENODX_TW_TEST_REMOVAL=<n>: main.cpp removed the device before the process's n-th trace
+    // (TestRemove, TestRemovalTrace). RENODX_TW_TEST_REMOVAL_LAG_MS=<ms>: that trace held that long here first, a late
+    // worker (R-1539's A/A lever).
     static uint32_t test_traces = 0;
-    if (++test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", nullptr, 0) != 0) {
+    if (++test_traces == TestRemovalTrace()) {
       if (std::array<wchar_t, 16> lag = {};
           GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL_LAG_MS", lag.data(), static_cast<DWORD>(lag.size())) != 0) {
         const DWORD lag_ms = std::wcstoul(lag.data(), nullptr, 10);
-        slow_report_ += std::format("{}[TW ray tracing] Test: the third trace held {} ms (RENODX_TW_TEST_REMOVAL_LAG_MS).",
-                                    slow_report_.empty() ? "" : "\n", lag_ms);
+        slow_report_ += std::format("{}[TW ray tracing] Test: trace {} held {} ms (RENODX_TW_TEST_REMOVAL_LAG_MS).",
+                                    slow_report_.empty() ? "" : "\n", test_traces, lag_ms);
         Sleep(lag_ms);
       }
 #if defined(CONTROL_REMOVAL_ON_WORKER)

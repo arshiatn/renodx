@@ -420,8 +420,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // first does, the shared fence kept: RENODX_TW_REPLAYABLE's one-at-a-time half alone (which half kept the helper's commit
   // bounded under Nsight's injection).
   const bool serial_requests = GetEnvironmentVariableW(L"RENODX_TW_SERIAL_REQUESTS", nullptr, 0) != 0;
-  // RENODX_TW_TEST_REMOVAL (the GPU harness's): ray tracing's device removed at the third trace request (counted below).
-  const bool test_removal = GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", nullptr, 0) != 0;
+  // RENODX_TW_TEST_REMOVAL=<n> (the GPU harness's): ray tracing's device removed at the n-th trace request (counted below).
+  const uint32_t test_removal_trace = twattila::dlaa_helper::TestRemovalTrace();
   uint32_t test_traces = 0;
   // RENODX_TW_FENCE_WAIT_MS (a test switch, R-708 F1, gpu_completion.hpp): here, after the play and resident modes
   // returned above (neither reads it).
@@ -1970,14 +1970,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // ba63ef4ad on; Ryse 1e9996587); an older add-on's first RR frame makes NRD SIGMA once (released after
       // NRD_RELEASE_FRAMES).
 #if !defined(CONTROL_REMOVAL_ON_WORKER)
-      // RENODX_TW_TEST_REMOVAL: the device removed before the process's third trace runs or is queued, here, with the
+      // RENODX_TW_TEST_REMOVAL=<n>: the device removed before the process's n-th trace runs or is queued, here, with the
       // worker idle (its earlier requests submitted, as when the trace removed it), so the next request always finds it
       // removed and starts the new scene. R-1539: removed by the trace on the worker, a late worker let the addon's next
       // Prepare miss the fence that the removal leaves at all ones; that frame's trace then reached the new scene on the
       // old set, and the new set's Open threw its histories away a frame later (two outcomes of one run).
-      if (test_removal && scene_open && kind(*shared) == 0 && ++test_traces == 3) {
+      if (test_removal_trace != 0 && scene_open && kind(*shared) == 0 && ++test_traces == test_removal_trace) {
         rt_drain();
         scene->TestRemove();
+        if ((shared->rt_flags & twattila::dlaa_bridge::RT_DETAILS) != 0) {
+          LogWithTime(std::format("[TW DLAA helper] Test: the device removed at trace {}, frame {} (RENODX_TW_TEST_REMOVAL).",
+                                  test_traces, shared->rt_frame)
+                          .c_str());
+        }
       }
 #endif
       bool queued = false;
