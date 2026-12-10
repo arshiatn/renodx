@@ -22,14 +22,18 @@
 // list's calls with vegetation calls between them must lie where the game alone puts them (D-1a: one thread, by
 // chain place and offset), the vegetation scripts run with grass calls between them ("mixed"), and four threads on
 // both lists keep each list's chain its own, every grass pointer in the grass chain, none overlapping (K-1 mixed).
+// The two detail pools (detail_pool.hpp: the decal-dirt list and the billboard list) have an entry, a hook and a
+// pool key row each behind one ini key, so every case of one runs with the other's hook in. Each reads its list's
+// sort from one sort call window: "I-2 (w)" has a case per form of the window, and the compare of a later start.
 // A failure is one line `FAIL: <case>: <what>`; a fault or a hang names the case it happened in.
 // soldier_pool_test.exe <renodx_attila64.dll> [<game ELF>] [-bench [-threads=<n>]]
-// [-pool=<soldier|rigid|decal|vegetation|grass>] [-only=<script>]; exit code = failures, 77 with none when the game-file part did not run, 124 when a case hung.
+// [-pool=<soldier|rigid|decal|vegetation|decal-dirt|billboard|grass>] [-only=<script>]; exit code = failures, 77 with none when the game-file part did not run, 124 when a case hung.
 // With -pool=<name> and no -bench: that pool's cases alone (of its pool key's cases those of its own list).
 // With -bench: the timing arms only, of the soldier pool or of the one -pool= names; the grass list's arms (its calls
 // through the vegetation pool's hook against the game's entry) are recorded, not judged (0 = every bar passed, 1 = a bar
-// failed, or a check before the arms did, or -threads= is none of 16, 8, 1; 3 = the run is void, 77 = recorded
+// failed, or a check before the arms did, or -threads= is none of 31, 16, 8, 1; 3 = the run is void, 77 = recorded
 // without the game file, not judged; without the game file a failed check gives the failure count and no arm).
+// The 31-thread arm (more threads than the 16 CPUs a run is given: ours never slower) runs only with -threads=31.
 // With -only=<script> (K-3, K-2m, ...): of the scripts that one alone, in both parts, and none of the cases that are
 // no script (a changed build's verdict in a case that an earlier case's fault would hide).
 
@@ -57,6 +61,7 @@
 #include <vector>
 
 #include "../block_pool.hpp"
+#include "../detail_pool.hpp"
 #include "../hooks.hpp"
 #include "../patcher.hpp"
 #include "../rigid_pool.hpp"
@@ -72,8 +77,8 @@ using battle_step::At;
 using block_pool::PoolFn;
 
 // A list sort's keys: one uint64_t; the decal list's int32_t, then the float 4 bytes below it; the vegetation list's
-// uint64_t, then the float 8 bytes above it.
-enum Keys : uint8_t { KEYS_UINT64, KEYS_DECAL, KEYS_VEGETATION };
+// uint64_t, then the float 8 bytes above it; the billboard list's one uint32_t.
+enum Keys : uint8_t { KEYS_UINT64, KEYS_DECAL, KEYS_VEGETATION, KEYS_UINT32 };
 
 // A pool object under test: the game's addresses and layout once more, as this file's own literals (the headers'
 // constants are under test), and the headers' state for it.
@@ -102,8 +107,9 @@ struct Pool {
   std::shared_mutex* chain;
 };
 // Soldier: need 0x10c, 14 to a block. Rigid: need 0xcc, 19 to a block. Decal: need 0xa4, 24 to a block. Vegetation:
-// need 0xc4, 20 to a block. Grass: need 0x74, 34 to a block.
-const std::array<Pool, 5> POOLS = {{
+// need 0xc4, 20 to a block. Decal dirt: need 0xf4, 16 to a block. Billboard: need 0x5c, 44 to a block. Grass: need
+// 0x74, 34 to a block.
+const std::array<Pool, 7> POOLS = {{
     {.name = "", .list_word = "list", .object = 0x52700d0, .entry = 0x353dd70, .table = 0x3c7fc10, .reset = 0x3418500, .free = 0x34f40d0, .resize = 0x353e690, .sort = 0x353e120,
      .sort_finish = 0x353e470, .data = 0xf78, .item_bytes = 0x108, .frame_items = 400, .key_at = 0x78, .serial_at = 0,
      .keys = KEYS_UINT64, .sibling = -1, .replacement = reinterpret_cast<void*>(&soldier_pool::PoolEntry),
@@ -124,10 +130,24 @@ const std::array<Pool, 5> POOLS = {{
     {.name = "vegetation ", .list_word = "list", .object = 0x526ff08, .entry = 0x3542c30,
      .table = 0x3c80da0, .reset = 0x35170d0, .free = 0x3524ec0, .resize = 0x35437a0, .sort = 0x35247b0,
      .sort_finish = 0x35248b0, .data = 0xfc0, .item_bytes = 0xc0, .frame_items = 20 * 8 * 4, .key_at = 0,
-     .serial_at = 0x10, .keys = KEYS_VEGETATION, .sibling = 4,
+     .serial_at = 0x10, .keys = KEYS_VEGETATION, .sibling = 6,
      .replacement = reinterpret_cast<void*>(&vegetation_pool::VegetationEntry), .way_back = &vegetation_pool::way_back,
      .reviewed = &block_pool::review<0xfc0, 0x526ff08>.reviewed, .batches = block_pool::batches<0xfc0, 0x526ff08>.data(),
      .chain = &block_pool::chain_lock<0xfc0, 0x526ff08>.chain},
+    {.name = "decal-dirt ", .list_word = "list", .object = 0x526fdd8, .entry = 0x3547020,
+     .table = 0x3c80f20, .reset = 0x35141a0, .free = 0x35278f0, .resize = 0x3547c10, .sort = 0x3527230,
+     .sort_finish = 0x3527580, .data = 0xff0, .item_bytes = 0xf0, .frame_items = 16 * 8 * 4, .key_at = 0x50,
+     .serial_at = 0x60, .keys = KEYS_UINT64, .sibling = -1,
+     .replacement = reinterpret_cast<void*>(&detail_pool::DecalDirtPoolEntry), .way_back = &detail_pool::decal_dirt::way_back,
+     .reviewed = &block_pool::review<0xff0, 0x526fdd8>.reviewed, .batches = block_pool::batches<0xff0, 0x526fdd8>.data(),
+     .chain = &block_pool::chain_lock<0xff0, 0x526fdd8>.chain},
+    {.name = "billboard ", .list_word = "list", .object = 0x526ffa0, .entry = 0x3541130,
+     .table = 0x3c80510, .reset = 0x35187d0, .free = 0x3523080, .resize = 0x3541d80, .sort = 0x35229d0,
+     .sort_finish = 0x3522d20, .data = 0xfd0, .item_bytes = 0x58, .frame_items = 44 * 8 * 4, .key_at = 0,
+     .serial_at = 0x50, .keys = KEYS_UINT32, .sibling = -1,
+     .replacement = reinterpret_cast<void*>(&detail_pool::BillboardPoolEntry), .way_back = &detail_pool::billboard::way_back,
+     .reviewed = &block_pool::review<0xfd0, 0x526ffa0>.reviewed, .batches = block_pool::batches<0xfd0, 0x526ffa0>.data(),
+     .chain = &block_pool::chain_lock<0xfd0, 0x526ffa0>.chain},
     // The grass list's object, behind the vegetation pool's entry: the game's alone (its sort orders equal keys by
     // address). Its reset here is this file's transcription; it has no script of its own but D-1a's.
     {.name = "grass ", .list_word = "", .object = 0x526fe70, .entry = 0x3542c30,
@@ -137,7 +157,7 @@ const std::array<Pool, 5> POOLS = {{
      .reviewed = nullptr, .batches = nullptr, .chain = nullptr},
 }};
 // The objects whose entry's replacement runs block_pool.hpp's kernel for them: every case runs on each of these.
-const std::span<const Pool, 4> OURS = std::span(POOLS).first<4>();
+const std::span<const Pool, 6> OURS = std::span(POOLS).first<6>();
 // The pool the helpers below work on; `mixed`: every allocation and reset of a script or a threaded run is followed
 // by the same on the sibling object.
 const Pool* spec = POOLS.data();
@@ -161,8 +181,9 @@ constexpr size_t SLOT_COUNT = 0x44;
 constexpr size_t SLOTS = 0x48;
 constexpr size_t LOCK_DEPTH = 0x50;
 constexpr uint8_t ITEM_ALIGN = 2;
-// The bounds and the run rule follow the header's batch size.
+// The bounds and the run rule follow the header's batch size, which is the designs' own number.
 constexpr uint32_t TAKE = block_pool::BLOCKS_PER_TAKE;
+static_assert(TAKE == 8, "the pools take 8 blocks at a time (a bench variant's DLL is built without this file)");
 
 std::string case_label = "start";
 std::atomic<uint64_t> case_started = 0;
@@ -221,8 +242,8 @@ uint8_t* At8(uintptr_t address) {
 
 // The heap behind the game's heap function: blocks at a fixed stride from one base, in call order, filled with 0xcd
 // (a word the pool's code must write before it reads it shows as 0xcdcd...). Nothing is handed out twice. The stride
-// is the largest block of the pools: the vegetation pool's.
-constexpr size_t STRIDE = 0xfd0;
+// is the largest block of the pools: the decal-dirt pool's.
+constexpr size_t STRIDE = 0x1000;
 constexpr uint32_t ARENA_BLOCKS = 16384;
 uint8_t* arena = nullptr;
 std::atomic<uint32_t> arena_next = 0;
@@ -840,8 +861,9 @@ int Bench(uint32_t only_threads, bool judged, bool game, const auto& arm) {
   uint8_t* pool = At8(spec->object);
   const uint32_t item_bytes = spec->item_bytes;
   int verdict = 0;
-  for (const uint32_t threads : {16u, 8u, 1u}) {
-    if (only_threads != 0 && threads != only_threads) {
+  for (const uint32_t threads : {31u, 16u, 8u, 1u}) {
+    // The 31-thread arm only when it is asked for by number.
+    if (threads != only_threads && (only_threads != 0 || threads == 31)) {
       continue;
     }
     std::array<std::array<double, ROUNDS>, 3> times = {};
@@ -906,6 +928,8 @@ int Bench(uint32_t only_threads, bool judged, bool game, const auto& arm) {
       limit = 0.60;
     } else if (threads == 1) {
       limit = 1.05 + same;
+    } else if (threads == 31) {
+      limit = 1.00 + same;
     }
     const char* word = "recorded";
     if (judged && same > 0.03) {
@@ -925,7 +949,8 @@ int Bench(uint32_t only_threads, bool judged, bool game, const auto& arm) {
 
 // A list sort's order, as this file reads the game's compares: ascending by the uint64_t key; the decal list's
 // descending by its dword, then ascending by its float; the vegetation list's ascending by its uint64_t (0x35248fb),
-// then ascending by its float (0x3524905). `sort_spec`: the pool whose records are being sorted.
+// then ascending by its float (0x3524905); the billboard list's ascending by its uint32_t, unsigned
+// (0x3522d5d). `sort_spec`: the pool whose records are being sorted.
 const Pool* sort_spec = POOLS.data();
 constexpr size_t DECAL_DEPTH_BELOW = 4;
 constexpr size_t VEGETATION_DEPTH_ABOVE = 8;
@@ -946,6 +971,8 @@ bool KeyLess(void* low, void* high) {
                  && At<float>(low, sort_spec->key_at + VEGETATION_DEPTH_ABOVE)
                         < At<float>(high, sort_spec->key_at + VEGETATION_DEPTH_ABOVE));
     }
+    case KEYS_UINT32:
+      return At<uint32_t>(low, sort_spec->key_at) < At<uint32_t>(high, sort_spec->key_at);
     case KEYS_UINT64:
       break;
   }
@@ -965,6 +992,12 @@ void WriteKeys(uint8_t* record, uint32_t rank) {
       At<uint64_t>(record, sort_spec->key_at) = KEYS[(rank < 2) ? 0 : 2];
       At<float>(record, sort_spec->key_at + VEGETATION_DEPTH_ABOVE) = ((rank % 2 == 0) ? 0.25F : 2.0F);
       break;
+    case KEYS_UINT32: {
+      // The two upper ranks have the top bit set: a signed compare would put them first.
+      static constexpr std::array<uint32_t, RANKS> KEYS_32 = {0x00000001, 0x00010000, 0x80000000, 0xffffffff};
+      At<uint32_t>(record, sort_spec->key_at) = KEYS_32[rank];
+      break;
+    }
     case KEYS_UINT64:
       At<uint64_t>(record, sort_spec->key_at) = KEYS[rank];
       break;
@@ -973,10 +1006,48 @@ void WriteKeys(uint8_t* record, uint32_t rank) {
 
 // The stand-ins for a list sort's two entries in the probe cases (I-2 (h)), and for a rewritten sort call's one
 // function (TestWholeSort).
-enum SortMode : uint8_t { SORT_STABLE, SORT_TIES_BY_ADDRESS, SORT_NOTHING, SORT_COPIES };
+// SORT_TWO_METHODS: this file's own sort in the shape of a sort another mod puts at the decal-dirt list's sort
+// entry, written from what that sort does and from no byte of it: up to 32 items a strict insertion sort, above that
+// a least-significant-byte radix sort of (key, pointer) pairs by the uint64_t key; both stable.
+enum SortMode : uint8_t { SORT_STABLE, SORT_TIES_BY_ADDRESS, SORT_NOTHING, SORT_COPIES, SORT_TWO_METHODS };
 SortMode sort_mode = SORT_STABLE;
 void ATTILA64_GAME_CALL TestSort(void** first, void** last, uint64_t /*depth*/) noexcept {
   if (sort_mode == SORT_NOTHING) {
+    return;
+  }
+  if (sort_mode == SORT_TWO_METHODS) {
+    const auto count = static_cast<size_t>(last - first);
+    const auto key_of = [](void* item) { return At<uint64_t>(item, sort_spec->key_at); };
+    if (count <= 32) {
+      for (size_t index = 1; index < count; ++index) {
+        void* moved = first[index];
+        size_t place = index;
+        for (; place > 0 && key_of(first[place - 1]) > key_of(moved); --place) {
+          first[place] = first[place - 1];
+        }
+        first[place] = moved;
+      }
+      return;
+    }
+    std::vector<std::pair<uint64_t, void*>> pairs(count);
+    std::vector<std::pair<uint64_t, void*>> scattered(count);
+    for (size_t index = 0; index < count; ++index) {
+      pairs[index] = {key_of(first[index]), first[index]};
+    }
+    for (uint32_t shift = 0; shift < 64; shift += 8) {
+      std::array<size_t, 257> starts = {};
+      for (const auto& [key, item] : pairs) {
+        ++starts[((key >> shift) & 0xff) + 1];
+      }
+      std::partial_sum(starts.begin(), starts.end(), starts.begin());
+      for (const auto& pair : pairs) {
+        scattered[starts[(pair.first >> shift) & 0xff]++] = pair;
+      }
+      pairs.swap(scattered);
+    }
+    for (size_t index = 0; index < count; ++index) {
+      first[index] = pairs[index].second;
+    }
     return;
   }
   if (sort_mode == SORT_TIES_BY_ADDRESS) {
@@ -991,6 +1062,14 @@ void ATTILA64_GAME_CALL TestSort(void** first, void** last, uint64_t /*depth*/) 
 void ATTILA64_GAME_CALL TestSortFinish(void** /*first*/, void** /*last*/) noexcept {}
 void ATTILA64_GAME_CALL TestWholeSort(void** first, void** last) noexcept {
   TestSort(first, last, 0);
+}
+// A rewritten window's one function whatever `sort_mode` says (which the stand-ins at the two entries follow): a
+// stable key sort, and one that orders equal keys by address.
+void ATTILA64_GAME_CALL TestStableEntry(void** first, void** last, uint64_t /*depth*/) noexcept {
+  std::stable_sort(first, last, &KeyLess);
+}
+void ATTILA64_GAME_CALL TestAddressEntry(void** first, void** last, uint64_t /*depth*/) noexcept {
+  std::sort(first, last, [](void* low, void* high) { return KeyLess(low, high) || (!KeyLess(high, low) && low < high); });
 }
 
 size_t LinesWith(const std::string& text) {
@@ -1029,6 +1108,18 @@ constexpr std::array<OwnRange, 21> VEGETATION_RANGES = {{
     {0x4d56c0, 0xa7},   {0x340d6eb, 0xe},   {0x340dc1c, 0xe},   {0x340dca4, 0x19},  {0x340ed21, 0xe},
     {0x340f222, 0xcd},
 }};
+constexpr std::array<OwnRange, 21> DECAL_DIRT_RANGES = {{
+    {0x3547025, 0xe7},  {0x3547110, 0xdf},  {0x35471f0, 0x192}, {0x351ec60, 0x88},  {0x340a41c, 0x14},
+    {0x340a944, 0x1a},  {0x340b04c, 0x14},  {0x340b5dc, 0x1a},  {0x340a430, 0x150}, {0x340b060, 0x16d},
+    {0x34f1810, 0x1a3}, {0x34f1b40, 0x1b3}, {0x3547390, 0x2e0}, {0x3547670, 0x4a4}, {0x35278f0, 0xe6},
+    {0x35141a0, 0xd7},  {0x3527710, 0x1e0}, {0x3514290, 0x4d},  {0x35142ed, 0x9},   {0x4d5500, 0x1f},
+    {0x4d5520, 0xa7},
+}};
+constexpr std::array<OwnRange, 15> BILLBOARD_RANGES = {{
+    {0x3541135, 0xe7},  {0x3541220, 0xdf},  {0x3541ef0, 0x192}, {0x351ed80, 0x88},  {0x340fe62, 0x14},
+    {0x340fe76, 0x57},  {0x3542090, 0x2e0}, {0x3541410, 0x4a4}, {0x3523080, 0xe6},  {0x35187d0, 0xd7},
+    {0x3522ea0, 0x1e0}, {0x35188c0, 0x4d},  {0x351891d, 0x9},   {0x4d5770, 0x1f},   {0x4d5790, 0xa7},
+}};
 // The rigid list's four sort call windows, 16 bytes each, and a rewrite's head in front of its function's address.
 constexpr std::array<uintptr_t, 4> RIGID_WINDOWS = {0x351233d, 0x32a97f6, 0x32ac9dd, 0x341f0ed};
 constexpr std::array<uint8_t, 8> REWRITE_HEAD = {0xff, 0x15, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x08};
@@ -1046,6 +1137,10 @@ struct Group {
   std::span<const OwnRange> own_ranges;
   std::vector<const Pool*> pools;
   size_t functions;  // the code line's ranges: the entry's replacement and a take function per object
+  // A detail pool's: its list's one sort call window (the start's line is a probes line with one word), and whether
+  // the pool knows a rewrite of the window; 0: no window of its own here.
+  uintptr_t window = 0;
+  bool rewrite_known = false;
 };
 
 }  // namespace
@@ -1069,15 +1164,17 @@ int wmain(int argc, wchar_t** argv) {
       bench = true;
     } else if (text.starts_with(L"-threads=")) {
       bench_threads = static_cast<uint32_t>(std::wcstoul(argv[argument] + 9, nullptr, 10));
-      if (bench_threads != 16 && bench_threads != 8 && bench_threads != 1) {
+      if (bench_threads != 31 && bench_threads != 16 && bench_threads != 8 && bench_threads != 1) {
         std::printf("FAIL: start: %ls: the timing arms run on 16, 8 or 1 threads\n", argv[argument]);
         return 1;
       }
     } else if (text.starts_with(L"-pool=")) {
-      constexpr std::array<std::wstring_view, POOLS.size()> NAMES = {L"soldier", L"rigid", L"decal", L"vegetation", L"grass"};
+      constexpr std::array<std::wstring_view, POOLS.size()> NAMES = {L"soldier",    L"rigid",     L"decal", L"vegetation",
+                                                                     L"decal-dirt", L"billboard", L"grass"};
       const auto named = std::ranges::find(NAMES, text.substr(6));
       if (named == NAMES.end()) {
-        std::printf("FAIL: start: %ls: the pools are soldier, rigid, decal, vegetation and (with -bench) grass\n",
+        std::printf("FAIL: start: %ls: the pools are soldier, rigid, decal, vegetation, decal-dirt, billboard and (with "
+                    "-bench) grass\n",
                     argv[argument]);
         return 1;
       }
@@ -1090,7 +1187,8 @@ int wmain(int argc, wchar_t** argv) {
   }
   if (argc < 2 || (!bench && only_pool != nullptr && only_pool->replacement == nullptr)) {
     std::printf("FAIL: start: soldier_pool_test.exe <renodx_attila64.dll> [<game ELF>] [-bench [-threads=<n>]] "
-                "[-pool=<soldier|rigid|decal|vegetation|grass>] [-only=<script>]; the grass list has timing arms only\n");
+                "[-pool=<soldier|rigid|decal|vegetation|decal-dirt|billboard|grass>] [-only=<script>]; the grass list has "
+                "timing arms only\n");
     return 1;
   }
   const Pool* bench_pool = ((only_pool != nullptr) ? only_pool : POOLS.data());
@@ -1112,7 +1210,7 @@ int wmain(int argc, wchar_t** argv) {
   *std::strrchr(exe_dir, '\\') = '\0';
   LoaderApi api = MakeApi(exe_dir, GAME_HI_MIN);
   loader = &api;
-  const std::array<Group, 3> groups = {{
+  const std::array<Group, 5> groups = {{
       {.word = "soldier", .key = INI_SOLDIER_POOL, .entry = 0x353dd70, .table = 0x3c7fc10, .thread_path = 0x353e800,
        .site = &soldier_pool::SITE, .ranges = soldier_pool::CODE_RANGES, .table_words = soldier_pool::TABLE_WORDS,
        .own_ranges = SOLDIER_RANGES, .pools = {&POOLS[0]}, .functions = 2},
@@ -1122,7 +1220,17 @@ int wmain(int argc, wchar_t** argv) {
       {.word = "vegetation", .key = INI_VEGETATION_POOL, .entry = 0x3542c30, .table = 0x3c80da0, .thread_path = 0x35462f0,
        .site = &vegetation_pool::SITE, .ranges = vegetation_pool::CODE_RANGES, .table_words = vegetation_pool::TABLE_WORDS,
        .own_ranges = VEGETATION_RANGES, .pools = {&POOLS[3]}, .functions = 2},
+      {.word = "decal-dirt", .key = INI_DETAIL_POOL, .entry = 0x3547020, .table = 0x3c80f20, .thread_path = 0x35471f0,
+       .site = &detail_pool::decal_dirt::SITE, .ranges = detail_pool::decal_dirt::CODE_RANGES,
+       .table_words = detail_pool::decal_dirt::TABLE_WORDS, .own_ranges = DECAL_DIRT_RANGES, .pools = {&POOLS[4]},
+       .functions = 2, .window = 0x35142dd, .rewrite_known = true},
+      {.word = "billboard", .key = INI_DETAIL_POOL, .entry = 0x3541130, .table = 0x3c80510, .thread_path = 0x3541ef0,
+       .site = &detail_pool::billboard::SITE, .ranges = detail_pool::billboard::CODE_RANGES,
+       .table_words = detail_pool::billboard::TABLE_WORDS, .own_ranges = BILLBOARD_RANGES, .pools = {&POOLS[5]},
+       .functions = 2, .window = 0x351890d, .rewrite_known = false},
   }};
+  // The pool keys that share `group`'s ini key (the two detail pools): on and off together.
+  const auto shares_key = [](const Group& group, const Group& other) { return &other != &group && other.key == group.key; };
   // -pool=: a pool key with no case to run.
   const auto left_out = [only_pool](const Group& group) {
     return only_pool != nullptr && std::ranges::find(group.pools, only_pool) == group.pools.end();
@@ -1513,6 +1621,44 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
 
+  // A detail pool's one sort call window holds the game's two calls of its list's sort, and no held range of its
+  // pool reaches into it.
+  for (const Group& group : groups) {
+    if (group.window == 0 || left_out(group)) {
+      continue;
+    }
+    Begin(std::string(group.pools[0]->name) + "E-3 window");
+    int32_t to_sort = 0;
+    int32_t to_finish = 0;
+    std::memcpy(&to_sort, At8(group.window + 1), sizeof(to_sort));
+    std::memcpy(&to_finish, At8(group.window + 12), sizeof(to_finish));
+    Check(*At8(group.window) == 0xe8 && group.window + 5 + to_sort == group.pools[0]->sort && *At8(group.window + 11) == 0xe8
+              && group.window + 16 + to_finish == group.pools[0]->sort_finish
+              && std::ranges::none_of(group.own_ranges, [&group](const OwnRange& range) {
+                   return range.first < group.window + 16 && range.first + range.second > group.window;
+                 }),
+          "the sort call window: the sort's call, two register moves, the final pass's call; in no code range");
+  }
+  // No code range of one pool key reaches into a range of another's (the same range in two lists, as the reset and
+  // merge rows the pools take from node_clears.hpp would be, is none of these: no two keys share one).
+  if (only_pool == nullptr) {
+    Begin("E-3 disjoint");
+    bool disjoint = true;
+    for (const Group& group : groups) {
+      for (const Group& other : groups) {
+        if (&other == &group || shares_key(group, other)) {
+          continue;
+        }
+        for (const OwnRange& range : group.own_ranges) {
+          disjoint = disjoint && std::ranges::none_of(other.own_ranges, [&range](const OwnRange& theirs) {
+            return range.first < theirs.first + theirs.second && theirs.first < range.first + range.second;
+          });
+        }
+      }
+    }
+    Check(disjoint, "the pool keys' code ranges are pairwise disjoint");
+  }
+
   // The set-up of every case below: the heap and its free at the game's addresses, the lock, unlock and copy imports
   // bound, the pool objects in thread mode. The image as it is now is put back before every DLL case.
   WriteJump(GAME_HEAP, reinterpret_cast<void*>(&ArenaAllocate));
@@ -1535,8 +1681,8 @@ int wmain(int argc, wchar_t** argv) {
   CreateDirectoryW(cases_dir.c_str(), nullptr);
   uint32_t copies = 0;
   // One module of the DLL (its own globals) on the image as set up above: only the game code row installed (`row`),
-  // the engine values off, `group`'s value key written when `pool_key` is not negative, the other pool's key 0 unless
-  // `both`; `change` runs before the init. The module and its init's result (-1: not loaded).
+  // the engine values off, `group`'s value key written when `pool_key` is not negative, the other pools' keys 0 unless
+  // `both` (a pool that shares `group`'s key goes with it); `change` runs before the init. The module and its init's result (-1: not loaded).
   const auto load = [&](const Group& group, bool row, int pool_key, const auto& change, bool both = false) {
     std::memcpy(At8(GAME_LO), image_bytes.data(), image_bytes.size());
     FlushInstructionCache(GetCurrentProcess(), At8(GAME_LO), image.end - GAME_LO);
@@ -1557,7 +1703,7 @@ int wmain(int argc, wchar_t** argv) {
     for (const Group& other : groups) {
       if (&other == &group && pool_key >= 0) {
         WritePrivateProfileStringW(INI_VALUES_SECTION, other.key, std::to_wstring(pool_key).c_str(), ini_path.c_str());
-      } else if (&other != &group && !both) {
+      } else if (&other != &group && !both && !shares_key(group, other)) {
         WritePrivateProfileStringW(INI_VALUES_SECTION, other.key, L"0", ini_path.c_str());
       }
     }
@@ -1591,8 +1737,12 @@ int wmain(int argc, wchar_t** argv) {
     return line_of(group, site);
   };
   // The start's line of a pool key whose lists are on or off: the soldier pool's sort line (none when off), the
-  // scenery pool's probes line with a word per list (`rigid_word`: the rigid list's when on).
+  // scenery pool's probes line with a word per list (`rigid_word`: the rigid list's when on), a detail pool's probes
+  // line with its list's word (`rigid_word` when on).
   const auto start_line = [&line_of](const Group& group, std::span<const bool> on, const char* rigid_word = "game") {
+    if (group.window != 0) {
+      return line_of(group, "probes: ") + (on[0] ? rigid_word : "off");
+    }
     if (group.pools.size() == 1) {
       return line_of(group, "list sort checked (24 / 300 items, order free of addresses)");
     }
@@ -2116,7 +2266,7 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     // I-2 (g): the pool's own refusals. Each gives its word, and the rows and every byte of the game's code are those
-    // of the run without the pool (the key 0 run above).
+    // of the run without the pool (the key 0 run above), but for the hook of a pool that shares the key, which is in.
     const auto rows_as_without = [&](const Plugin& plugin, uintptr_t changed) {
       if (plugin.game_started == nullptr) {
         return false;
@@ -2125,10 +2275,17 @@ int wmain(int argc, wchar_t** argv) {
       if (changed != 0) {
         *At8(changed) ^= 1;
       }
+      std::vector<uint8_t> code(At8(GAME_LO), At8(image.writable_lo));
+      bool sharers_in = true;
+      for (const Group& other : groups) {
+        if (shares_key(group, other)) {
+          sharers_in = sharers_in && *At8(other.entry) == 0xe9;
+          std::memcpy(code.data() + (other.entry - GAME_LO), ENTRY_BYTES.data(), ENTRY_BYTES.size());
+        }
+      }
       return plugin.block->rows_applied == rows_applied && plugin.block->rows_refused == rows_refused
-             && plugin.block->rows_changed.load() == 0 && (rows_applied & RowBit(ROW_GAME_CODE)) != 0
-             && code_without.size() == image.writable_lo - GAME_LO
-             && std::memcmp(code_without.data(), At8(GAME_LO), code_without.size()) == 0;
+             && plugin.block->rows_changed.load() == 0 && (rows_applied & RowBit(ROW_GAME_CODE)) != 0 && sharers_in
+             && code == code_without;
     };
     Begin(tag + "I-2 (g)");
     {
@@ -2186,7 +2343,8 @@ int wmain(int argc, wchar_t** argv) {
         const bool free_of_addresses = (SORT_MODES[mode] == SORT_STABLE);
         std::array<bool, 2> on = {true, true};
         on[list] = free_of_addresses;
-        Check(LinesWith(start_line(group, on)) == ((free_of_addresses || group.pools.size() > 1) ? 1u : 0u)
+        Check(LinesWith(start_line(group, on))
+                      == ((free_of_addresses || group.pools.size() > 1 || group.window != 0) ? 1u : 0u)
                   && LinesWith(address_line) == (free_of_addresses ? 0u : 1u) && LinesWith(differs_line) == 0,
               free_of_addresses ? "a stable key sort: the pool's line with every list on"
                                 : "a sort whose output depends on addresses, or is not the records in key order: its line, "
@@ -2328,6 +2486,158 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
 
+  // I-2 (w), the detail pools: the list's one sort call window as the start reads it, and the compare of a later
+  // start. With the game's two calls the two-part sort is probed, whatever stands at the two entries; a known rewrite
+  // (the decal-dirt list's alone) is probed through its function and through the two-part sort it falls back to; any
+  // other bytes leave the list the game's. A later start that finds the window or the first bytes of a function the
+  // first start's probe called changed turns the list off.
+  for (const Group& group : groups) {
+    if (group.window == 0 || left_out(group)) {
+      continue;
+    }
+    const Pool& pool = *group.pools[0];
+    enum Window : uint8_t { WINDOW_GAME, WINDOW_REWRITTEN, WINDOW_REWRITTEN_BY_ADDRESS, WINDOW_GARBAGE, WINDOW_OTHER_CALL };
+    enum Later : uint8_t { LATER_NONE, LATER_ENTRY_BYTE, LATER_WINDOW };
+    struct WindowCase {
+      const char* name;
+      Window window;
+      bool entries_stand_in;  // the test's sort stands at the list sort's two entries, in `mode`
+      SortMode mode;
+      bool second_start;  // a second and a third start follow
+      Later later;  // what changes between the first start and the second
+      const char* word;  // the first start's word; nullptr: the list is off
+      bool decal_dirt_only;
+    };
+    constexpr std::array<WindowCase, 9> WINDOW_CASES = {{
+        {.name = "I-2 (w) T-PS-P another stable sort at the entries", .window = WINDOW_GAME, .entries_stand_in = true,
+         .mode = SORT_TWO_METHODS, .second_start = false, .later = LATER_NONE, .word = "game", .decal_dirt_only = true},
+        {.name = "I-2 (w) T-PS-R window rewritten", .window = WINDOW_REWRITTEN, .entries_stand_in = false, .mode = SORT_STABLE,
+         .second_start = false, .later = LATER_NONE, .word = "game + R5", .decal_dirt_only = false},
+        {.name = "I-2 (w) T-PS-R the rewrite's fallback orders by address", .window = WINDOW_REWRITTEN, .entries_stand_in = true,
+         .mode = SORT_TIES_BY_ADDRESS, .second_start = false, .later = LATER_NONE, .word = nullptr, .decal_dirt_only = true},
+        {.name = "I-2 (w) T-PA the rewrite orders by address", .window = WINDOW_REWRITTEN_BY_ADDRESS, .entries_stand_in = false,
+         .mode = SORT_STABLE, .second_start = false, .later = LATER_NONE, .word = nullptr, .decal_dirt_only = true},
+        {.name = "I-2 (w) T-PS-X unknown bytes", .window = WINDOW_GARBAGE, .entries_stand_in = false, .mode = SORT_STABLE,
+         .second_start = false, .later = LATER_NONE, .word = nullptr, .decal_dirt_only = false},
+        {.name = "I-2 (w) XM-W3 a call to another function", .window = WINDOW_OTHER_CALL, .entries_stand_in = false,
+         .mode = SORT_STABLE, .second_start = false, .later = LATER_NONE, .word = nullptr, .decal_dirt_only = false},
+        {.name = "I-2 (w) T-PC an entry's bytes changed between two starts", .window = WINDOW_GAME, .entries_stand_in = false,
+         .mode = SORT_STABLE, .second_start = true, .later = LATER_ENTRY_BYTE, .word = "game", .decal_dirt_only = false},
+        {.name = "I-2 (w) T-PC the window rewritten between two starts", .window = WINDOW_GAME, .entries_stand_in = false,
+         .mode = SORT_STABLE, .second_start = true, .later = LATER_WINDOW, .word = "game", .decal_dirt_only = true},
+        {.name = "I-2 (w) T-PC nothing changed between two starts", .window = WINDOW_GAME, .entries_stand_in = false,
+         .mode = SORT_STABLE, .second_start = true, .later = LATER_NONE, .word = "game", .decal_dirt_only = false},
+    }};
+    const auto rewrite = [&group](void* function) {
+      std::memcpy(At8(group.window), REWRITE_HEAD.data(), REWRITE_HEAD.size());
+      std::memcpy(At8(group.window + REWRITE_HEAD.size()), &function, sizeof(function));
+    };
+    char unknown_text[96];
+    std::snprintf(unknown_text, sizeof(unknown_text), "the list's sort call at %#zx is not a known one: not used", group.window);
+    const std::string unknown_line = line_of(group, unknown_text);
+    const std::string address_line = line_of(group, "the list sort orders by address (");
+    const std::string changed_line = line_of(group, "sort changed since the first start: not used");
+    for (const WindowCase& window_case : WINDOW_CASES) {
+      if (window_case.decal_dirt_only && !group.rewrite_known) {
+        continue;
+      }
+      Begin(pool.name + std::string(window_case.name));
+      const auto [plugin, result] = load(group, true, -1, nothing);
+      Check(result == 0 && LinesWith(applied_line(group)) == 1, "the init puts the hook in");
+      if (plugin.game_started == nullptr) {
+        continue;
+      }
+      switch (window_case.window) {
+        case WINDOW_REWRITTEN:            rewrite(reinterpret_cast<void*>(&TestStableEntry)); break;
+        case WINDOW_REWRITTEN_BY_ADDRESS: rewrite(reinterpret_cast<void*>(&TestAddressEntry)); break;
+        case WINDOW_GARBAGE:              *At8(group.window + 6) ^= 0x10; break;  // the first move's opcode: no register move
+        case WINDOW_OTHER_CALL:           At<int32_t>(At8(group.window), 1) += 0x40; break;  // a target behind the sort's entry
+        case WINDOW_GAME:                 break;
+      }
+      if (window_case.entries_stand_in) {
+        WriteJump(pool.sort, reinterpret_cast<void*>(&TestSort));
+        WriteJump(pool.sort_finish, reinterpret_cast<void*>(&TestSortFinish));
+      }
+      sort_mode = window_case.mode;
+      sort_spec = &pool;
+      plugin.game_started(&api);
+      // A window form the pool knows; the billboard pool knows no rewrite.
+      const bool known = window_case.window == WINDOW_GAME || (window_case.window != WINDOW_GARBAGE
+                                                             && window_case.window != WINDOW_OTHER_CALL && group.rewrite_known);
+      const bool on = window_case.word != nullptr && known;
+      const bool by_address = known && (window_case.window == WINDOW_REWRITTEN_BY_ADDRESS
+                                        || (window_case.entries_stand_in && window_case.mode == SORT_TIES_BY_ADDRESS));
+      const std::string probes_line = line_of(group, "probes: ") + (on ? window_case.word : "off");
+      Check(LinesWith(probes_line) == 1 && LinesWith(line_of(group, "probes: ")) == 1
+                && LinesWith(line_of(group, "probes: game + R5")) == ((on && window_case.window == WINDOW_REWRITTEN) ? 1u : 0u)
+                && LinesWith(unknown_line) == (known ? 0u : 1u) && LinesWith(address_line) == (by_address ? 1u : 0u)
+                && LinesWith(changed_line) == 0 && LinesWith(line_of(group, "game code differs (")) == 0
+                && LinesWith(line_of(group, "not used after game start")) == 0,
+            "the probes line says what the window calls; a window that is no known form, and a sort that orders by "
+            "address (the rewrite's function or the two-part sort behind it), has its own line");
+      Check(short_run_is(pool, on), "the list runs ours only behind a window and sorts that passed");
+      if (!on || !window_case.second_start) {
+        continue;
+      }
+      switch (window_case.later) {
+        case LATER_ENTRY_BYTE: *At8(pool.sort + 14) ^= 1; break;  // the last of the bytes the first start kept
+        case LATER_WINDOW:     rewrite(reinterpret_cast<void*>(&TestStableEntry)); break;
+        case LATER_NONE:       break;
+      }
+      plugin.game_started(&api);
+      const bool still_on = window_case.later == LATER_NONE;
+      Check(LinesWith(changed_line) == (still_on ? 0u : 1u) && LinesWith(line_of(group, "probes: game")) == (still_on ? 2u : 1u)
+                && LinesWith(line_of(group, "probes: off")) == (still_on ? 0u : 1u) && LinesWith(address_line) == 0,
+            "a second start: the same bytes leave the list on; a changed window or entry gives its line and the list "
+            "off, without a probe");
+      if (window_case.later == LATER_ENTRY_BYTE) {
+        *At8(pool.sort + 14) ^= 1;
+      }
+      Check(short_run_is(pool, still_on), "after the second start the list runs ours only when nothing changed");
+      plugin.game_started(&api);
+      Check(still_on || (LinesWith(line_of(group, "probes: ")) == 2 && LinesWith(changed_line) == 1 && short_run_is(pool, false)),
+            "a list that a start turned off stays off: a third start with the bytes back prints no line of it");
+    }
+  }
+
+  // I-2 (o): the order in which the init asks the loader for code near the game. One hook call fails per run, each
+  // in turn: the pools' steps lose their hook in the order soldier, scenery, vegetation, decal dirt, billboard, and
+  // the fatigue memo, the last taker of the loader's page, after all of them.
+  if (only_pool == nullptr) {
+    Begin("I-2 (o) order");
+    std::vector<size_t> refused;
+    for (uint32_t call = 0; call < 16; ++call) {
+      const auto [plugin, result] = load(groups[0], true, -1, [call, &ini_path] {
+        failing_hook_calls = 1u << call;
+        WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FATIGUE_MEMO, L"1", ini_path.c_str());
+      }, true);
+      size_t who = groups.size() + 1;
+      for (size_t index = 0; index < groups.size(); ++index) {
+        if (LinesWith(line_of(groups[index], "not used (NO_MEMORY)")) == 1) {
+          who = index;
+        }
+      }
+      if (LinesWith("renodx_attila64: fatigue memo: off (no hook memory at ") == 1) {
+        who = groups.size();
+      }
+      // A hook call of the row's own sites, or one past the init's last: no line of a pool or of the memo.
+      if (result == 0 && who <= groups.size()) {
+        refused.push_back(who);
+      }
+    }
+    Check(refused == std::vector<size_t>{0, 1, 2, 3, 4, 5, 5},
+          "the hook calls of the init, refused one at a time: each pool's in the steps' order, then the fatigue memo's two");
+    const auto [plugin, result] = load(groups[0], true, -1, [&ini_path] {
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FATIGUE_MEMO, L"1", ini_path.c_str());
+    }, true);
+    Check(result == 0 && LinesWith("renodx_attila64: fatigue memo: on (") == 1
+              && LinesWith("renodx_attila64: near code: ") == 1 && std::ranges::all_of(groups, [&applied_line](const Group& group) {
+                   return LinesWith(applied_line(group)) == 1;
+                 }),
+          "with nothing refused every pool's hook and the fatigue memo are in, and the page's use before the pools is "
+          "one line");
+  }
+
   // I-2 (m): every pool key on in one module: every hook in, every pool on after the start, and every code range the
   // code lines printed apart from every other.
   if (only_pool == nullptr) {
@@ -2345,11 +2655,13 @@ int wmain(int argc, wchar_t** argv) {
             "every key on: the start turns every pool on");
     }
     std::ranges::sort(printed_ranges);
-    Check(printed_ranges.size() == groups[0].functions + groups[1].functions + groups[2].functions
+    Check(printed_ranges.size()
+                  == std::accumulate(groups.begin(), groups.end(), size_t{0},
+                                     [](size_t sum, const Group& group) { return sum + group.functions; })
               && std::ranges::adjacent_find(printed_ranges, [](const auto& low, const auto& high) { return low.second > high.first; })
                      == printed_ranges.end(),
-          "the pools' printed code ranges (two of the soldier pool, three of the scenery pool, two of the vegetation "
-          "pool) are pairwise disjoint");
+          "the pools' printed code ranges (two of the soldier pool, three of the scenery pool, two each of the "
+          "vegetation pool and the two detail pools) are pairwise disjoint");
   }
 
   std::printf("%s: %d checks, %d failure(s)%s\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures,

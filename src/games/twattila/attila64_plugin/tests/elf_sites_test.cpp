@@ -782,7 +782,7 @@ int wmain(int argc, wchar_t** argv) {
   // each hook, each mid-function site's stub, no gap behind them, then the game code row's stubs and the sprite
   // shadows row's guards, each with its alignment slack, then the x87 maths sites' pointer slots: one whole 64-byte
   // line with its slack (main.cpp's request while the page has room for it), then the soldier pool's hook, the scenery pool's and the
-  // vegetation pool's (each a step of its own behind the game code row, outside SITES). It holds only with every row in.
+  // vegetation pool's and the two detail pools' (each a step of its own behind the game code row, outside SITES). It holds only with every row in.
   constexpr size_t MATHS_SLOTS_REQUEST = 63 + 64;
   constexpr size_t NEAR_CODE_BEFORE_STUBS = [] {
     size_t bytes = 0;
@@ -808,10 +808,11 @@ int wmain(int argc, wchar_t** argv) {
              && near_code_used - near_code_before
                     == NEAR_CODE_BEFORE_STUBS + (game_code::BLOCK_ALIGNMENT - 1) + game_code::LAYOUT.bytes
                            + (game_code::BLOCK_ALIGNMENT - 1) + game_code::SHADOW_GUARDS.size() + MATHS_SLOTS_REQUEST
-                           + (3 * LOADER_HOOK_BYTES) + sound_guard::RELAY.size(),
+                           + (5 * LOADER_HOOK_BYTES) + sound_guard::RELAY.size(),
          "dll: with every row in, one game run's code near the game is each hook's block, each mid-function stub, the "
          "game code row's stubs with no gap, the sprite shadows row's guards, the maths sites' pointer slots, the "
-         "soldier pool's hook, the scenery pool's hook, the vegetation pool's hook and the sound guard's relay");
+         "soldier pool's hook, the scenery pool's hook, the vegetation pool's hook, the two detail pools' hooks and the "
+         "sound guard's relay");
   // The game code row's stubs, from where its first written site jumps to: a gap past the plugin's first block.
   const Site& stub_site =
       *std::ranges::find_if(SITES, [](const Site& site) { return !game_code::STUBS[site.label].code.empty(); });

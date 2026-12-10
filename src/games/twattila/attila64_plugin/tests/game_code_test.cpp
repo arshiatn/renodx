@@ -1434,12 +1434,13 @@ int wmain(int argc, wchar_t** argv) {
     if (!stubs_wanted) {
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, L"0", ini_path.c_str());
     }
-    // The soldier pool, the scenery pool and the vegetation pool are each a step of its own behind this row with a
+    // The soldier pool, the scenery pool, the vegetation pool and the two detail pools are each a step of its own behind this row with a
     // hook of its own (soldier_pool_test.cpp has their cases): off here, so the bytes and the code memory these cases
     // count are the row's.
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SOLDIER_POOL, L"0", ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SCENERY_POOL, L"0", ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_VEGETATION_POOL, L"0", ini_path.c_str());
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_DETAIL_POOL, L"0", ini_path.c_str());
   };
   // The row installed with its value key as `stubs_wanted` says, and the list sort's own value key at `sort_value`.
   const auto sort_ini = [&](bool stubs_wanted, const wchar_t* sort_value) {
@@ -4599,6 +4600,7 @@ int wmain(int argc, wchar_t** argv) {
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SOLDIER_POOL, L"0", ini_path.c_str());  // as write_ini
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SCENERY_POOL, L"0", ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_VEGETATION_POOL, L"0", ini_path.c_str());
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_DETAIL_POOL, L"0", ini_path.c_str());
       restore_sites();
       return init_case(folder, changed);
     };
