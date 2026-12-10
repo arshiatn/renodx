@@ -419,7 +419,7 @@ static std::atomic_bool effects_offered = false;
 //   FRAME_PASS_RETURN (not the first sum's thread, which could be a load-time thread's render-target pass and would
 //   then lock the frames' thread out). A sum on another thread, in the game's debug mode (PARTICLE_DEBUG_FLAG, the
 //   sum's own first test: it then answers from another object) or after a sentinel mismatch is the game's alone and
-//   keeps nothing.
+//   keeps nothing. The thread is taken once: a frame's pass on another thread afterwards writes one line.
 // - The sentinel [ours]: every SENTINEL_HITS-th hit also runs the game's sum; a difference ends the cache for the
 //   session with one line. It is a sample: a stale hit that repeats is found within SENTINEL_HITS hits, a single one
 //   with 1 in SENTINEL_HITS; a stale answer lives until the next epoch (one pass at most) and its caller clamps it. In
@@ -455,6 +455,7 @@ struct ParticleSum {
 static ParticleSum particle_sum;
 static std::atomic<uint64_t> particle_generation = 1;
 static std::atomic<DWORD> particle_sum_thread = 0;
+static std::atomic_bool particle_thread_logged = false;
 
 // The calling site's own line (a row with several sites shows which of them the game called).
 static void LogFirstCall(SiteLabel label) noexcept {
@@ -1573,9 +1574,8 @@ static ATTILA64_GAME_CALL void ParticlePassEntry(void* render, void* context, co
     if (frame_thread == thread) {
       ParticleSum* sum = &particle_sum;
       ++sum->frames;
-      const bool line_due = (sum->check ? (sum->frames % CHECK_LINE_FRAMES == 0)
-                                        : (sum->frames >= FIRST_LINE_FRAMES && std::has_single_bit(sum->frames)));
-      if (line_due) {
+      if (sum->check ? (sum->frames % CHECK_LINE_FRAMES == 0)
+                     : (sum->frames >= FIRST_LINE_FRAMES && std::has_single_bit(sum->frames))) {
         char saved[48] = "";
         if (sum->check) {
           LARGE_INTEGER frequency = {};
@@ -1590,6 +1590,10 @@ static ATTILA64_GAME_CALL void ParticlePassEntry(void* render, void* context, co
                     sum->mismatches,
                     std::ranges::count_if(sum->sums, [](const DrawnSum& kept) { return kept.node != nullptr; }), saved);
       }
+    } else if (!particle_thread_logged.load(std::memory_order_relaxed) && !particle_thread_logged.exchange(true)) {
+      loader->log("renodx_attila64: cached particle count: a frame's pass ran on thread %lu, the sums' thread is %lu: "
+                  "sums on other threads are the game's own",
+                  thread, frame_thread);
     }
   }
   [[clang::musttail]] return reinterpret_cast<ViewPassFn>(originals[LABEL_PARTICLE_PASS])(render, context, viewport,

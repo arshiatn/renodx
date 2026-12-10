@@ -515,6 +515,7 @@ int wmain(int argc, wchar_t** argv) {
     particle_sum = {};
     particle_generation.store(1);
     particle_sum_thread.store(0);
+    particle_thread_logged.store(false);
     sum_record = {};
     *at(PARTICLE_DEBUG_FLAG) = 0;
     log_lines.clear();
@@ -591,10 +592,9 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("C17 report only: the frame's pass (its caller here, the thread compare, the frame count and %zu log "
                 "lines in the run) %.2f ns a call\n",
                 LoggedCount("cached particle count: epochs"), frame_ns);
-    std::printf("C17 report only: the key off, the sum hook passing on %.2f ns a call\n", [&] {
-      sum_start(false, false);
-      return median_ns([&](size_t index) { sink = sink + sum_hook(&sum_nodes[index % EFFECT_NODE_LIMIT]); });
-    }());
+    sum_start(false, false);
+    std::printf("C17 report only: the key off, the sum hook passing on %.2f ns a call\n",
+                median_ns([&](size_t index) { sink = sink + sum_hook(&sum_nodes[index % EFFECT_NODE_LIMIT]); }));
     std::printf("%s: C17, %d failed bar(s) (B4, the game's bytes with the row's install key 0: patcher_test's row "
                 "loop)\n",
                 ((failed_bars == 0) ? "PASS" : "FAIL"), failed_bars);
@@ -680,12 +680,12 @@ int wmain(int argc, wchar_t** argv) {
          "T4 sum: a fifth node takes the first entry of the older generation; this generation's two still answer, no line");
   Expect(sum_at(1, 400) == 401 && sum_record.calls == 6 && particle_sum.sums[1].node == &sum_nodes[1] && log_lines.size() == 1,
          "T4 sum: a kept node of an older generation is summed again into its own entry");
+  // Nodes 1, 2 and 3 answer from this generation's sums (bases 400, 300 and 200); 0 and 4 take each other's entry.
+  constexpr std::array<uint32_t, 5> FIVE_SUMS = {500, 401, 202, 203, 504};
   bool five_right = true;
   for (int round = 0; round < 3; ++round) {
-    for (size_t index = 0; index < 5; ++index) {
-      const uint32_t value = sum_at(index, 500);
-      // Nodes 1, 2 and 3 answer from this generation's sums (bases 400, 300 and 200); 0 and 4 take each other's entry.
-      five_right = five_right && value == ((index == 0 || index == 4) ? 500 + index : std::array<uint32_t, 5>{0, 401, 202, 203, 0}[index]);
+    for (size_t index = 0; index < FIVE_SUMS.size(); ++index) {
+      five_right = five_right && sum_at(index, 500) == FIVE_SUMS[index];
     }
   }
   Expect(five_right && sum_record.calls == 6 + 6
@@ -712,9 +712,12 @@ int wmain(int argc, wchar_t** argv) {
              && sum_at(0, 60) == 50 && sum_record.calls == 4,
          "T5 sum: the first frame's thread is the sum's thread and keeps its sums");
   bool other_frame = false;
-  std::thread([&] { other_frame = frame() && sum_at(0, 70) == 70; }).join();
+  std::thread([&] { other_frame = frame() && sum_at(0, 70) == 70 && frame(); }).join();
   Expect(other_frame && particle_sum_thread.load() == GetCurrentThreadId() && particle_sum.frames == 1,
          "T5 sum: a frame on another thread afterwards is not counted and takes no thread");
+  Expect(LoggedCount("renodx_attila64: cached particle count: a frame's pass ran on thread ") == 1
+             && LoggedCount(": sums on other threads are the game's own") == 1,
+         "T5 line: frames on another thread write one line");
 
   // T6: check mode runs the game's sum on every hit, returns it, counts a difference and times the sum; one line for
   // the first difference, the cache stays on.
@@ -790,6 +793,10 @@ int wmain(int argc, wchar_t** argv) {
   effects_offered.store(false);
   Expect(frame() && sum_at(0, 10) == 10 && walk(0) && sum_at(0, 20) == 20 && sum_record.calls == 2,
          "T14 sum: an effect walk between two sums, the game's sum again");
+  start(OTHER_BITS | CORE_EFFECTS, 0);
+  effects_offered.store(true);
+  Expect(sum_at(0, 30) == 20 && walk(0) && sum_at(0, 30) == 30 && sum_record.calls == 3,
+         "T14 sum: an offered effect walk between two sums, the game's sum again");
 
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
   return failures;
