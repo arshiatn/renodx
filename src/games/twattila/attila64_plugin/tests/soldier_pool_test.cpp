@@ -1470,18 +1470,20 @@ int wmain(int argc, wchar_t** argv) {
           "the table's first slot is the per-thread path; the header's check holds; the site's window is the game's");
   }
   // The rigid list's four sort call windows hold the game's two calls, and no held range reaches into one.
-  Begin("rigid E-3 windows");
-  for (const uintptr_t window : RIGID_WINDOWS) {
-    int32_t to_sort = 0;
-    int32_t to_finish = 0;
-    std::memcpy(&to_sort, At8(window + 1), sizeof(to_sort));
-    std::memcpy(&to_finish, At8(window + 12), sizeof(to_finish));
-    Check(*At8(window) == 0xe8 && window + 5 + to_sort == POOLS[1].sort && *At8(window + 11) == 0xe8
-              && window + 16 + to_finish == POOLS[1].sort_finish
-              && std::ranges::none_of(SCENERY_RANGES, [window](const OwnRange& range) {
-                   return range.first < window + 16 && range.first + range.second > window;
-                 }),
-          "a sort call window: the sort's call, two register moves, the final pass's call; in no code range");
+  if (!left_out(groups[1])) {
+    Begin("rigid E-3 windows");
+    for (const uintptr_t window : RIGID_WINDOWS) {
+      int32_t to_sort = 0;
+      int32_t to_finish = 0;
+      std::memcpy(&to_sort, At8(window + 1), sizeof(to_sort));
+      std::memcpy(&to_finish, At8(window + 12), sizeof(to_finish));
+      Check(*At8(window) == 0xe8 && window + 5 + to_sort == POOLS[1].sort && *At8(window + 11) == 0xe8
+                && window + 16 + to_finish == POOLS[1].sort_finish
+                && std::ranges::none_of(SCENERY_RANGES, [window](const OwnRange& range) {
+                     return range.first < window + 16 && range.first + range.second > window;
+                   }),
+            "a sort call window: the sort's call, two register moves, the final pass's call; in no code range");
+    }
   }
 
   // The set-up of every case below: the heap and its free at the game's addresses, the lock, unlock and copy imports

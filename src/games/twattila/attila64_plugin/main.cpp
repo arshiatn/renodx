@@ -1283,8 +1283,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                        reinterpret_cast<uintptr_t>(&block_pool::TakeBatch<rigid_pool::BLOCK_DATA, rigid_pool::RIGID_POOL>),
                        reinterpret_cast<uintptr_t>(&block_pool::TakeBatch<rigid_pool::BLOCK_DATA, rigid_pool::DECAL_POOL>)},
             " (2 lists)", &scenery_pool_site, &rigid_pool::way_back.original);
-  pool_step("vegetation", INI_VEGETATION_POOL, VEGETATION_POOL_DEFAULT, vegetation_pool::SITE, vegetation_pool::CODE_RANGES,
-            vegetation_pool::TABLE_WORDS, vegetation_pool::CODE_LINE,
+  pool_step("vegetation", INI_VEGETATION_POOL, VEGETATION_POOL_DEFAULT, vegetation_pool::SITE,
+            vegetation_pool::CODE_RANGES, vegetation_pool::TABLE_WORDS, vegetation_pool::CODE_LINE,
             std::array{reinterpret_cast<uintptr_t>(&vegetation_pool::VegetationEntry),
                        reinterpret_cast<uintptr_t>(
                            &block_pool::TakeBatch<vegetation_pool::BLOCK_DATA, vegetation_pool::POOL>)},
@@ -1838,7 +1838,8 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
             "vegetation", "list", vegetation_pool::PROBE_SERIAL,
             [&PROBE_KEYS, &PROBE_DEPTHS](uint8_t* record, uint32_t item) {
               battle_step::At<uint64_t>(record, vegetation_pool::PROBE_KEY) = PROBE_KEYS[((item * 5) % 3 == 0) ? 0 : 1];
-              battle_step::At<float>(record, vegetation_pool::PROBE_DEPTH) = PROBE_DEPTHS[((item * 7) + 1) % PROBE_DEPTHS.size()];
+              battle_step::At<float>(record, vegetation_pool::PROBE_DEPTH) =
+                  PROBE_DEPTHS[((item * 7) + 1) % PROBE_DEPTHS.size()];
             },
             two_part_sort(vegetation_pool::LIST_SORT, vegetation_pool::LIST_SORT_FINISH), [](void* before, void* item) {
               const uint64_t key_before = battle_step::At<uint64_t>(before, vegetation_pool::PROBE_KEY);
