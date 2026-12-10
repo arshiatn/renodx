@@ -75,7 +75,8 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"bone flush"}, {"pass draw"},        {"battle core"}, {"unit lod"},       {"model detail"},
     {"shadow map"}, {"grass"},            {"grass cells"}, {"campaign trees"}, {"sprites"},
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
-    {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}, {"sound guard"}}};
+    {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}, {"sound guard"},
+    {"particle sum"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -127,6 +128,13 @@ static_assert(std::ranges::all_of(battle_step::CONTACT_MASKS, [](const battle_st
 static_assert(std::ranges::all_of(SITES, [](const Site& site) {
   return (site.kind == SITE_DATA) == (site.label == LABEL_ANIM_PAGES);
 }), "the one data site is the animation pages': the site loop stores the page count at every data site");
+// A hook cannot come out (init's withdraw loop), and the sum's hook answers from its table only between the two
+// epochs' bumps: its site goes in behind both, so a start that loses the sum's site leaves two hooks that only count.
+static_assert(SITES[LABEL_PARTICLE_PASS].row == ROW_PARTICLE_SUM && SITES[LABEL_PARTICLE_EPOCH].row == ROW_PARTICLE_SUM
+                  && std::ranges::none_of(SITES, [](const Site& site) {
+                       return site.row == ROW_PARTICLE_SUM && site.label > LABEL_PARTICLE_SUM;
+                     }),
+              "the particle sum row's last site is the sum's own, behind both epochs'");
 inline constexpr DWORD PATH_CAPACITY = 1024;
 inline constexpr wchar_t INI_FILE[] = L"ReShade.ini";
 // MODULE_NAME for the loader's narrow file names (ASCII).
@@ -1607,6 +1615,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   if ((block.rows_applied & RowBit(ROW_LIST_WARM)) != 0 && values_int(INI_LIST_WARM, LIST_WARM_DEFAULT) == 0) {
     list_warm_prefetches = false;
     loader->log("renodx_attila64: list warm: ListWarm 0 in [Attila64Plugin.Values], nothing is prefetched");
+  }
+  // The particle sum row the same way: with its value key 0 (the default until its check run has passed) its three
+  // hooks stay in and pass every call on. RENODX_TW_COUNT_CHECK (set at all; a bench's, never a player's) is its check
+  // mode, under the 32-bit add-on's name for the same check.
+  if ((block.rows_applied & RowBit(ROW_PARTICLE_SUM)) != 0) {
+    ApplyParticleSumKey(values_int(INI_CACHED_PARTICLE_COUNT, CACHED_PARTICLE_COUNT_DEFAULT) != 0,
+                        GetEnvironmentVariableW(L"RENODX_TW_COUNT_CHECK", nullptr, 0) != 0);
   }
   // A test key: the core count the contact split's helper cap uses in place of the CPU's. With the row's site in,
   // whatever its code check said; nothing else reads the key. And the row's value key, as the list warm row's: 0 keeps

@@ -768,6 +768,38 @@ int wmain(int argc, wchar_t** argv) {
              && *at(0x354ca33 + 3) == BODY_LIST && *at(0x354ca39 + 3) == LIST_ITEMS
              && word_at(0x354ca28 + 2) < SOLDIER_INSTANCE_BYTES,
          "list warm: each offset of hooks.hpp is the operand of the write task's own instruction");
+  // The particle sum row's facts (hooks.hpp ParticleSum's note), read from the game's file. Its three sites' own
+  // bytes are the windows the site checks compare with the file.
+  {
+    static_assert(SITES[LABEL_PARTICLE_PASS].address == 0x3108cd0 && SITES[LABEL_PARTICLE_EPOCH].address == 0x32fc4f0
+                  && SITES[LABEL_PARTICLE_SUM].address == 0x32fba50);
+    // push rbp; push r15; push r14: three whole instructions at each site.
+    static constexpr std::array<uint8_t, 5> PUSHES = {0x55, 0x41, 0x57, 0x41, 0x56};
+    static_assert(std::ranges::all_of(std::array{LABEL_PARTICLE_PASS, LABEL_PARTICLE_EPOCH, LABEL_PARTICLE_SUM}, [](SiteLabel label) {
+      const Site& site = SITES[label];
+      return site.kind == SITE_HOOK && site.length == PUSHES.size() && site.group == LABEL_PARTICLE_PASS
+             && std::equal(PUSHES.begin(), PUSHES.end(), site.window.begin() + SITE_MARGIN);
+    }));
+    const auto calls = [&](uintptr_t address, uintptr_t target) {
+      return *at(address) == 0xe8 && address + 5 + static_cast<int32_t>(word_at(address + 1)) == target;
+    };
+    Expect(calls(0x32fd01c, SITES[LABEL_PARTICLE_SUM].address),
+           "particle sum: the node's draw into a view calls the sum (its one live caller)");
+    // cmp byte [rip + disp32], 0 at 0x32fba64, the sum's first test.
+    Expect(*at(0x32fba64) == 0x80 && *at(0x32fba65) == 0x3d && *at(0x32fba6a) == 0
+               && 0x32fba6b + static_cast<int32_t>(word_at(0x32fba66)) == PARTICLE_DEBUG_FLAG,
+           "particle sum: the sum's first test reads the debug byte the hook passes on");
+    constexpr std::array<uint8_t, 3> UPDATE_SLOT_CALL = {0xff, 0x50, 0x70};  // call [rax + 0x70]
+    Expect(calls(0x31055c4, 0x30b6170) && calls(0x30b61f9, 0x30b5e20)
+               && std::equal(UPDATE_SLOT_CALL.begin(), UPDATE_SLOT_CALL.end(), at(0x30b5f36))
+               && calls(0x31055d9, SITES[LABEL_PARTICLE_PASS].address) && 0x31055d9 + 5 == FRAME_PASS_RETURN,
+           "particle sum: the frame's render updates every node through slot +0x70, then calls the view pass; "
+           "FRAME_PASS_RETURN is behind that call");
+    uint64_t update_slot = 0;
+    std::memcpy(&update_slot, at(0x3c3ce40), sizeof(update_slot));
+    Expect(update_slot == SITES[LABEL_PARTICLE_EPOCH].address,
+           "particle sum: the effects node's slot +0x70 holds the node update, the epoch's site");
+  }
 
   WriteTweakObjects();
   // Every row in: one game run's code near the game fits what the loader's own code leaves of its page at the
