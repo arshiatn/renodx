@@ -2114,6 +2114,15 @@ int wmain(int argc, wchar_t** argv) {
              "out, alone");
     }
     {
+      sort_ini(true, L"0");
+      const auto [plugin, result] = init_case(L"sort_key_0", 0);
+      Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
+                 && windows_say([](const Site&) { return "checked (value 0)"; })
+                 && logged_count("renodx_attila64: scenery sort: switched off") == 1 && lines_with("scenery sort") == 1
+                 && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1,
+             "scenery sort: the key written as 0 is the sort off, as without the key");
+    }
+    {
       sort_ini(false, L"1");
       const auto [plugin, result] = init_case(L"sort_row_value_0", 0);
       Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
@@ -4456,6 +4465,28 @@ int wmain(int argc, wchar_t** argv) {
                < line_at(site_line(ROWS_SITE, "skipped (WRITE_FAILED)")),
            "group: the half's line stands in front of the sprite rows' refusal");
     Expect(!kernels_stand(memory), "group: with no call site in the block is given back");
+  }
+  {
+    // G-9c: the list sort's key on, and the loader refuses every patch but the windows': the written windows are the
+    // only groups in, and they hold the row.
+    sort_ini(true, L"1");
+    refused_patch = [](uintptr_t at) {
+      return std::ranges::none_of(list_sort::WINDOW_LABELS, [at](SiteLabel label) { return SITES[label].address == at; });
+    };
+    const auto [plugin, result] = init_case(L"group_windows_alone", 0);
+    refused_patch = nullptr;
+    Expect(groups_in(plugin, result, GROUP_COUNT - list_sort::WINDOW_COUNT,
+                     *std::ranges::find(SITES, uint8_t{ROW_GAME_CODE}, &Site::row), REFUSAL_WRITE_FAILED)
+               && row_sites_are("skipped (WRITE_FAILED)", "skipped (WRITE_FAILED)",
+                                [](const Site& site) -> const char* {
+                                  if (site.label == LABEL_CELL_COPY_3064D08) return "skipped (GROUP)";
+                                  if (site.kind == SITE_SLOT_CALL) return "applied";
+                                  return (site.label == LABEL_CELL_JMP_3064D14) ? DROPPED : nullptr;
+                                })
+               && logged_count("renodx_attila64: scenery sort: " + std::to_string(list_sort::WINDOW_COUNT) + " of "
+                               + std::to_string(list_sort::WINDOW_COUNT) + " windows")
+                      == 1,
+           "group: with every patch but the list sort's windows refused the written windows alone keep the row on");
   }
   {
     // G-9b: the loader refuses every call site and nothing else: the sprite and cell groups are in and the row with

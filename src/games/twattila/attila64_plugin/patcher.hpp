@@ -243,8 +243,6 @@ static_assert(std::ranges::all_of(std::array{LABEL_SHADOW_COUNT_HIGH, LABEL_SHAD
   return {};
 }
 
-// A mask region of `range` in memory against its alternatives: it must be one of them as a whole (the game's own
-// bytes, or one party's recorded entry shape with the game's bytes around it), never bytes of two.
 // `bytes` as two hex digits each into `text`, a space between two bytes when `spaced`: `text` holds 3 (or 2)
 // characters a byte and one more.
 inline void WriteHex(std::span<char> text, std::span<const uint8_t> bytes, bool spaced) {
@@ -257,6 +255,8 @@ inline void WriteHex(std::span<char> text, std::span<const uint8_t> bytes, bool 
   }
 }
 
+// A mask region of `range` in memory against its alternatives: it must be one of them as a whole (the game's own
+// bytes, or one party's recorded entry shape with the game's bytes around it), never bytes of two.
 [[nodiscard]] inline bool MaskRegionMatches(const HeldRange& range, const HeldMaskRegion& region,
                                             std::span<const HeldMaskAlternative> alternatives) {
   const auto* memory = reinterpret_cast<const uint8_t*>(uintptr_t{range.lo} + region.offset);
@@ -270,11 +270,6 @@ inline void WriteHex(std::span<char> text, std::span<const uint8_t> bytes, bool 
                              });
 }
 
-// A held range's memory against its hash (FNV-1a 64, Fowler / Noll / Vo's public-domain hash): the whole range while
-// its site holds the game's bytes, the range without the site's bytes once our jump is written there (the site's own
-// bytes are CheckSite's before the write and SiteUnchanged's after it). A masked range's regions are left out of the
-// hash and compared one by one (MaskRegionMatches). `regions` and `alternatives`: the generated tables; a test passes
-// its own for a range of its own.
 // For the record beside a site's `skipped (HELD)` line: one line for each mask region of `range` that holds none of
 // its alternatives (another version of a hook we know), with the bytes found there.
 inline void LogChangedMaskRegions(const LoaderApi& api, const HeldRange& range,
@@ -290,6 +285,11 @@ inline void LogChangedMaskRegions(const LoaderApi& api, const HeldRange& range,
   }
 }
 
+// A held range's memory against its hash (FNV-1a 64, Fowler / Noll / Vo's public-domain hash): the whole range while
+// its site holds the game's bytes, the range without the site's bytes once our jump is written there (the site's own
+// bytes are CheckSite's before the write and SiteUnchanged's after it). A masked range's regions are left out of the
+// hash and compared one by one (MaskRegionMatches). `regions` and `alternatives`: the generated tables; a test passes
+// its own for a range of its own.
 [[nodiscard]] inline bool HeldRangeUnchanged(const HeldRange& range, bool site_written,
                                              std::span<const HeldMaskRegion> regions = HELD_MASK_REGIONS,
                                              std::span<const HeldMaskAlternative> alternatives = HELD_MASK_ALTERNATIVES) {
