@@ -1928,6 +1928,8 @@
 - [ ] 12-10 03:50 coord (owner: coord): ATN wants the missed items built BEFORE b11: designs started for soldier fill + lists (R-1653), unit render data (R-1654), heap arena (R-1655), particle sum (R-1656); measurement adds (R-1657) go to lane T round 5. Extra scene = ctesiphon_burning (arrow storm 1-2 min). c10 done d2ad3f36b (reviews + B-512S prep running); v3 done ef6b0e4f7 (reviews running, v2 after Sonnet's).
 - [ ] 12-10 03:50 coord (owner: coord): next quiet window = PB12 + v3 S-1 / S-2 + c10 B-1 rerun + B-512S bench.
 
+- [ ] 12-10 02:32 coord (owner: coord): CLOCK AGAIN: HANDOFF labels '02:35' / '02:55' / '03:50' above were real 01:54 / 02:06 / 02:18, and plan notes t_w1293 .. t_w1305 ('02:35' .. '04:35') ran ~1-2 h ahead; from now every label comes from `date`. Done since: c16b (a8fa8d5ab) + c10 + v3 + c17a1 all APPROVED; tr4 = train 9238773d8; R17 = no gain with Distortion off, design for Distortion-on players (critic running). Running: tr5 (phase 5a: c9b + c16b + c10), c16c, c17a2, v2, v3fx, lt4, 3 package designs, R-1546, c12c, phase-4 merge reviews, Q2 quiet benches.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
