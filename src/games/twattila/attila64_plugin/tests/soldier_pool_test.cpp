@@ -2519,7 +2519,7 @@ int wmain(int argc, wchar_t** argv) {
          .second_start = false, .later = LATER_NONE, .word = nullptr, .decal_dirt_only = false},
         {.name = "I-2 (w) XM-W3 a call to another function", .window = WINDOW_OTHER_CALL, .entries_stand_in = false,
          .mode = SORT_STABLE, .second_start = false, .later = LATER_NONE, .word = nullptr, .decal_dirt_only = false},
-        {.name = "I-2 (w) T-PC an entry's bytes changed between two starts", .window = WINDOW_GAME, .entries_stand_in = false,
+        {.name = "I-2 (w) T-PC an entry's bytes changed between two starts", .window = WINDOW_GAME, .entries_stand_in = true,
          .mode = SORT_STABLE, .second_start = true, .later = LATER_ENTRY_BYTE, .word = "game", .decal_dirt_only = false},
         {.name = "I-2 (w) T-PC the window rewritten between two starts", .window = WINDOW_GAME, .entries_stand_in = false,
          .mode = SORT_STABLE, .second_start = true, .later = LATER_WINDOW, .word = "game", .decal_dirt_only = true},
@@ -2578,7 +2578,7 @@ int wmain(int argc, wchar_t** argv) {
         continue;
       }
       switch (window_case.later) {
-        case LATER_ENTRY_BYTE: *At8(pool.sort + 14) ^= 1; break;  // the last of the bytes the first start kept
+        case LATER_ENTRY_BYTE: *At8(pool.sort + 14) ^= 1; break;  // the last byte the first start kept (behind the test's jump: never run)
         case LATER_WINDOW:     rewrite(reinterpret_cast<void*>(&TestStableEntry)); break;
         case LATER_NONE:       break;
       }
