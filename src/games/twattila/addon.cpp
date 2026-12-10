@@ -4071,8 +4071,12 @@ void ConfigureAddon() {
     constexpr std::array<const char*, 3> PERFFIX_STATE_WORDS = {"not loaded", "another version", "7.7.1"};
     static_assert(perffix_module::PERFFIX_771 == PERFFIX_STATE_WORDS.size() - 1 && perffix_module::PERFFIX_NOT_LOADED == 0);
     renodx::utils::log::i("[Total War] 64-bit Attila: perffix module: ", PERFFIX_STATE_WORDS[perffix_state]);
-    const cpu_isa::IsaRow avx512_row =
-        perffix_module::PerfFixRowFor(cpu_isa::IsaRowFor(isa_support.avx512f), perffix_state);
+    // AVX-512 Game Code: the sprite rows' AVX-512 stub needs no PerfFix, so where AVX-512VL is usable the row is the
+    // instruction set's own; else its one piece is the PerfFix blocks' rounding form, which needs PerfFix 7.7.1.
+    const cpu_isa::IsaRow avx512f_row = cpu_isa::IsaRowFor(isa_support.avx512f);
+    const cpu_isa::IsaRow avx512_row = ((isa_support.avx512vl == cpu_isa::ISA_USABLE)
+                                            ? avx512f_row
+                                            : perffix_module::PerfFixRowFor(avx512f_row, perffix_state));
     const cpu_isa::IsaRow perffix_row =
         perffix_module::PerfFixRowFor(cpu_isa::IsaRowFor(cpu_isa::ISA_USABLE), perffix_state);
     const auto add_switch_row = [&cpu_rows, RESTART_TINT](const SwitchRow& row) {
@@ -4140,11 +4144,19 @@ void ConfigureAddon() {
         .binding = &game_code_avx512_row,
         .default_value = (twattila::attila64_plugin::GAME_CODE_AVX512_DEFAULT != 0 ? 1.f : 0.f),
         .label = "AVX-512 Game Code (restart)",
-        .tooltip = "Uses AVX-512 for faster game code on CPUs that have it, same results.\n"
-                   "Turn off if battles run slower. Applies after a restart.",
+        // Without PerfFix 7.7.1 the row's one piece is the sprite rows' AVX-512 stub, which AVX2 Game Code off keeps
+        // out: the row is greyed then, and its tooltip says what it needs.
+        .tooltip = ((perffix_state == perffix_module::PERFFIX_771)
+                        ? "Uses AVX-512 for faster game code on CPUs that have it, same results.\n"
+                          "Turn off if battles run slower. Applies after a restart."
+                        : "Uses AVX-512 for faster game code on CPUs that have it, same results.\n"
+                          "Needs AVX2 Game Code. Turn off if battles run slower. Applies after a restart."),
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX512,
-        .is_enabled = [usable = avx512_row.enabled, game_code_on] { return usable && game_code_on(); },
+        .is_enabled =
+            [usable = avx512_row.enabled, perffix_771 = (perffix_state == perffix_module::PERFFIX_771), game_code_on] {
+              return usable && game_code_on() && (perffix_771 || game_code_avx2_row != 0.f);
+            },
         .isa_row = avx512_row,
     });
     add_switch_row({
