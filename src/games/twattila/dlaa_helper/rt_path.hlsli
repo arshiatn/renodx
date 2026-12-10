@@ -2132,8 +2132,10 @@ void ReuseTexel(uint2 id) {
   const bool pairwise = (REUSE_SUSPECTS & REUSE_BIAS_PAIRWISE) != 0u;
   Reservoir combined = (Reservoir)0;
 #if defined(UNIFIED_PT) && (defined(UNIFIED_CW_V) || defined(UNIFIED_CW_0))
-  // Colour weights (ColourShare) with the plain merge and Finish only: G1's and G2's weights are not these.
-  const bool colour_weights = !pairwise && (REUSE_SUSPECTS & (REUSE_BIAS_BASIC | REUSE_BIAS_RAYTRACED)) == 0u;
+  // Colour weights (ColourShare) with the plain merge and Finish only: G1's and G2's weights are not these, and the spatial
+  // clamp test (its W clamp has no colour share) keeps the base too, so CW-V / CW-0 against the base differ by the colour
+  // weights and their visibility alone (CW-V: a ray a candidate; CW-0: none; the base: one ray to the chosen).
+  const bool colour_weights = !pairwise && (REUSE_SUSPECTS & (REUSE_BIAS_BASIC | REUSE_BIAS_RAYTRACED | REUSE_TEST_SPATIAL_CLAMP)) == 0u;
   float3 colour_sum = 0.f;
   if (!pairwise) {
     const float own_weight = ReuseTarget(origin, normal, own) * own.weight * own.count;

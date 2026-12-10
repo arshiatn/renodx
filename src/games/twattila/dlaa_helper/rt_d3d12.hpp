@@ -4469,6 +4469,8 @@ class RtScene12 {
   // An arm's four pipelines: F's first, A's after them; then the GI stream's.
   static constexpr size_t UNIFIED_ARM_KERNELS = 4;
   static constexpr size_t UNIFIED_GI_KERNELS = 15;
+  static_assert(UNIFIED_KERNELS.size() == (2 * UNIFIED_ARM_KERNELS) + UNIFIED_GI_KERNELS
+                && std::ranges::none_of(UNIFIED_KERNELS, [](const UnifiedKernel& kernel) { return kernel.stem.empty(); }));
 #elif defined(UNIFIED_PT_CONTROL)
   static constexpr std::array<UnifiedKernel, 1> UNIFIED_KERNELS = {{{.stem = "rt_unified_control", .code = RT_UNIFIED_CONTROL}}};
 #else
@@ -5595,27 +5597,43 @@ class RtScene12 {
           constants.flags &= ~PATH_REUSE_HISTORY;
         }
         // Log Details: the frame the GI leaves the mode (the hybrid's GI runs), and why; its entry and kernels after the reuse.
-        if (details_ && !unified_gi && unified_gi_frame_ != UINT32_MAX && unified_gi_frame_ + 1 == frame) {
-          slow_report_ += std::format("{}[TW ray tracing] Unified mode GI leaves at frame {}:{}{}{}{}{}{}{}{}.", (slow_report_.empty() ? "" : "\n"), frame,
+        if (details_ && !reflections && !unified_gi && unified_gi_frame_ != UINT32_MAX && unified_gi_frame_ + 1 == frame) {
+          slow_report_ += std::format("{}[TW ray tracing] Unified mode GI leaves at frame {}:{}{}{}{}{}{}{}{}{}.", (slow_report_.empty() ? "" : "\n"), frame,
                                       (path_traced ? "" : " no paths"), (unified_asked ? "" : " not asked"),
                                       ((unified_primary_frame_ == frame) ? "" : " no primary"), ((carried_mode == 0) ? "" : " lights"),
                                       (rtxdi_asked ? " rtxdi" : ""), (reuse_suspects ? " tests" : ""), (probe_frame ? " probe" : ""),
                                       (test_rows ? " rows" : ""), (sharc ? " sharc" : ""));
         }
-        // The mode's twin of the hybrid's GI pipeline (UNIFIED_KERNELS' GI run, in this table's order), its stem added to the
-        // frame's GI kernels; the hybrid's own outside the mode.
+        // The mode's twin of the hybrid's GI pipeline (UNIFIED_KERNELS' GI run, in this table's order; each twin's stem must be
+        // its hybrid's + "_unified", so a reorder of either list cannot run the wrong twin), its stem added to the frame's GI
+        // kernels; the hybrid's own outside the mode. No twin (a pick the unified_gi terms missed): the hybrid's pipeline,
+        // never an index past the worker's list.
         std::string gi_kernels;
         const auto gi_state = [&](ID3D12PipelineState* hybrid) {
           if (!unified_gi) return hybrid;
-          const std::array<ID3D12PipelineState*, UNIFIED_GI_KERNELS> plain = {
-              path_pipeline_.Get(), path_one_pipeline_.Get(), reuse_pipeline_.Get(), reuse_lean_pipeline_.Get(), reuse_near_pipeline_.Get(),
-              reuse_balanced_pipelines_[0].Get(), reuse_balanced_pipelines_[2].Get(), reuse_balanced_pipelines_[3].Get(),
-              reuse_balanced_raytraced_pipelines_[0].Get(), reuse_balanced_raytraced_pipelines_[2].Get(), reuse_balanced_raytraced_pipelines_[3].Get(),
-              reuse_compatible_pipeline_.Get(), reuse_compatible_balanced_pipeline_.Get(), reuse_compatible_balanced_raytraced_pipeline_.Get(),
-              reuse_boil_pipeline_.Get()};
-          const auto twin = std::ranges::find(plain, hybrid);
-          assert(twin != plain.end());
+          const std::array<std::pair<ID3D12PipelineState*, std::string_view>, UNIFIED_GI_KERNELS> plain = {{
+              {path_pipeline_.Get(), "rt_path"},
+              {path_one_pipeline_.Get(), "rt_path_one"},
+              {reuse_pipeline_.Get(), "rt_reuse"},
+              {reuse_lean_pipeline_.Get(), "rt_reuse_lean"},
+              {reuse_near_pipeline_.Get(), "rt_reuse_near"},
+              {reuse_balanced_pipelines_[0].Get(), "rt_reuse_balanced"},
+              {reuse_balanced_pipelines_[2].Get(), "rt_reuse_lean_balanced"},
+              {reuse_balanced_pipelines_[3].Get(), "rt_reuse_near_balanced"},
+              {reuse_balanced_raytraced_pipelines_[0].Get(), "rt_reuse_balanced_raytraced"},
+              {reuse_balanced_raytraced_pipelines_[2].Get(), "rt_reuse_lean_balanced_raytraced"},
+              {reuse_balanced_raytraced_pipelines_[3].Get(), "rt_reuse_near_balanced_raytraced"},
+              {reuse_compatible_pipeline_.Get(), "rt_reuse_compatible"},
+              {reuse_compatible_balanced_pipeline_.Get(), "rt_reuse_compatible_balanced"},
+              {reuse_compatible_balanced_raytraced_pipeline_.Get(), "rt_reuse_compatible_balanced_raytraced"},
+              {reuse_boil_pipeline_.Get(), "rt_reuse_boil"},
+          }};
+          const auto twin = std::ranges::find(plain, hybrid, &std::pair<ID3D12PipelineState*, std::string_view>::first);
           const size_t index = UNIFIED_ARM_KERNELS + static_cast<size_t>(twin - plain.begin());
+          if (twin == plain.end() || unified_kernels_[index].stem != std::format("{}_unified", twin->second)) {
+            assert(false && "a unified GI pick without its twin");
+            return hybrid;
+          }
           gi_kernels += std::format(" {}", unified_kernels_[index].stem);
           return unified_pipelines_[index].Get();
         };
