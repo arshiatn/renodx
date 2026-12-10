@@ -1853,6 +1853,91 @@
 
 - 12-09 18:05 coord: ATN 18:03: FULL CPU set in ONE b11 batch (~08:15 12-10; c12c with an SSE4.1 gate). Started v3 (pool v3), cells2 (B-3 + S-H cells), brf2 (full-set briefs + schedule). Train reviews both FIX FIRST (same MUST: nullptr greyed tooltip crash on AVX2-less CPUs) -> one fix round + atn-mods merge-in + builds running. c9a DONE (7ffbba04b, gate pass, picks wait for B-2; qj08 re-pointed to the branch exe) -> reviews running. c16a READY -> qj15 queued. R-1546 section 13 (+0 page bytes slot) -> re-checks running. Quiet block still waits (slots + RAM).
 
+- 12-09 18:26 coord: train_1209 MERGED into atn-mods (f0b2acc05) after both delta re-checks APPROVE. QUIET BLOCK RUNNING since 18:25 after tooling fixes: RAM floor 18 -> 15 GB (kernel-pool residue, reason in each script), bench_want.lock drains build slots while a quiet job waits, qj01 restarted on the new script, B-3 + S-H appended (qj16 / qj17). Done: c12b (c4e972301), c9a (7ffbba04b, picks after qj08), lane T (b11 27 starts / 202 min), cells2, brf2 briefs (b11 ~08:55 with G0b), R-907 FIX2. Running: c9b, v3, c11b prep, c17a1, R-907 part A + re-checks, c12b Opus review. ATN asked: scenery-sort campaign windows; cs1 pair on (+18 min).
+
+- 12-09 18:27 coord: ATN PAUSE (Fable weekly 99 %, reset 00:00): NO new subagents and no resumed rounds until ATN says (~23:00). Running agents finish; the four Fable lanes (c9b, v3, c11b prep, c17a1) commit / push WIP and keep state files. Quiet block keeps running (scripts). The ordered start list for when the pause lifts is in the R-1542 row (coord 12-09 18:32): c10, c9a picks + fixes, c12b fixes + train phase 4, R-1546 code, c16b, c13 DR0 / c15 if their benches say so, reviews, c9c, c11b, c12c, v2, c17a2 / c17b, 512 / FMA preps, R-907 review; then G0, G0b, b11.
+
+- 12-09 18:31 coord: ATN: Faster Scenery List Sort ON for all 7 windows (R-1600); cs1 pair IN b11 (+18 min). Fable limit hit ~18:38: v3, c11b prep, c17a1 stopped (resume with SendMessage after 00:00 once ATN lifts the pause). Quiet block: B-1 PASS (c10 go), R-1556 C wins (c15 go), c12a S-K4 FAIL (asked ATN: K off per bar?), LOS + pb3 gates now skip dead 0-thread test exes, LOS re-queued. c12b Opus review APPROVE (3 SHOULD).
+
+- 12-09 19:20 coord: ATN: never disk E (C and D only; memory feedback_no_disk_e); R-930's run used E: once (ATN: let it finish), script now on D:. ATN: all K stay on + a b11 K pair. Quiet block done: R-930 FAIL (B2 +0.02-0.03 ms, B3 battle +117 MB: 64 lights = option only, numbers to ATN), c12b S-B / S-C PASS, S-FM PASS (c13 DR0 go), pfx decisions (c16b go), pool K 8 PASS, LOS recorded, R-1536 + nrdlook gates PASS -> merged into a temp hab worktree (compile check before push), B-3 FAIL (c9c to ATN), S-H FAIL (c12c to ATN), pb3 INVALID (c11a reads it). M6-U2 floor 18 -> 15 GB, re-queued. R-907 part A still running. No new subagents until ATN lifts the pause.
+
+- 12-09 19:32 coord: ATN: c12c = H2 + H3 only (H1 tied the game in S-H; H2+H3 +0.78 ns). Brief brief_c12c_1209.md trimmed (3d905486), c12c stays on the after-pause start list, lands after c11b. Still open with ATN: c9c (B-3 FAIL) and R-930 as an off-by-default option.
+
+- 12-09 19:51 coord: R-1536 + nrdlook merged into helper_ab_1201 and pushed (8e7c9d349; helper compiled clean, temp worktree removed). M6-U2rb trimmed PASS -> U2's gate complete on the old hab, but U2 now conflicts with hab 8e7c9d349 (rt_d3d12.hpp, rt_trace.cs_6_5.hlsl): an Opus High merge + W0 on the final tip after the pause (start list, R-799 / R-1542). ATN may restart the PC at a clean break (memory feedback_pc_restart_allowed).
+
+- 12-09 20:06 coord: R-907 part A DONE (r907a_1209 0589a1d74 + 71153bf91, pushed): 19 add-ons build, WARP tests PASS, 36 / 36 mutants, GPU job PASS on the 5090 (amd64 + Ryse, x86). Reviews after the pause; merges after b11. GPU queue empty.
+
+- 12-09 20:15 coord: ATN: U2 re-merge now (u2m_1209, Opus High, brief_u2m_1209.md), then max ONE subagent at a time (any model); Fable waits for the 00:00 reset. Coord queues u2m's smoke + M6 jobs, then merges U2 into hab.
+
+- 12-09 20:35 coord: u2m DONE: U2 on hab 8e7c9d349 = gu2_rb2_1209 c36c9f8a6 (pushed), W0 PASS; smoke + M6 trimmed queued, merge into hab after both PASS. [ ] coord: re-pin w9hab_1208\smoke_ab.ps1 (harness deleted) before wflip / nvapi620 smoke. Next single agent: c9afx_1209 (Opus High): c9a S1-S5 + Sonnet S1-S2, pass-2 exes.
+
+- 12-09 20:50 coord: U2 MERGED into helper_ab_1201 b52a838f2 (pushed): smoke 4 / 4 rows equal + M6-U2rb2 trimmed PASS on the new hab. helper_ab now = sharc + R-1536 + nrdlook + U2. c9afx_1209 still running.
+
+- 12-09 21:16 coord: c9afx DONE (c9a_1209 3308d184c, 7 SHOULDs closed, gate 0 / 0, code bytes equal); c9a B-2 pass 2 queued as qj19 (quiet). Next single agent: c12bfx_1209 (Opus High): c12b S1-S3 + Sonnet S1-S2 + StlfPairArm K test key + KPAIR row text. Then train phase 4 (c12b + c9a + c10 when built).
+
+- 12-09 21:35 coord: c9a pass 2 VALID (re-run; reader fixed): C2a -2.4 %, C2b -6.8 %, all parts -10.5 % at 64 MB (PASS); C1 alone a tie at 64 MB (-226 us at 512 MB) -> [ ] ATN: ship mask 7 or 6 (coord pick 6). c12bfx running.
+
+- 12-09 21:55 coord: c12bfx DONE (c12b_1209 c38b96932: 5 SHOULDs + StlfPairArm K key + KPAIR row text, gate 0 / 0). Next single agent: rcfxo_1209 (Opus xHigh delta re-check of c9afx + c12bfx + KPAIR text). Then Sonnet re-check, R-907A reviews; train phase 4 after c10 + v3 (Fable, after 00:00) + ATN's c9a mask pick.
+
+- 12-09 22:50 coord: rcfxo: c9afx + c12bfx APPROVE; KPAIR uses d_c1547 8.4's per-window bars. c9a part-1 bench re-run INVALID twice (64 MB arena swings 10-15 % even quiet); 512 MB: part 1 adds ~0.6 ms beside C2a + C2b. ATN: keep all three + a short b11 pair (CPAIR); combination-gap check YES -> gapc_1209 (Opus xHigh) running; next single agent: c9akey_1209 (brief_c9akey_1209.md, Opus High).
+
+- 12-09 23:10 coord: gapc DONE (16 min, no builds): no combined bench needed; c9c P3 is not in c9a's loop (per-unit advance query, not the contact pass) -> stays unbuilt; c11b F1 + c9a P1 share a loop, covered by the b11 cs1 pair; S-SQ next to H2/H3 ~0. c12c builds as approved. Single agent now: c9akey_1209 (Opus High).
+
+- 12-09 22:55 coord: c9akey DONE (c9a_1209 0007405be: ContactPrefetchPartsArm ini test key, gate 0 / 0, key read = the only code change; CPAIR row text ready, a tie passes, +1 start). Single agent now: rcfxs_1209 (Sonnet High blind re-check of c9afx + c9akey + c12bfx). Then R-907A reviews; Fable lanes after 00:00.
+
+- 12-09 22:58 coord: ATN: after rcfxs_1209 NO new subagents until he says (memory feedback_keep_going_usage_limit). Start list saved in R-1542 (R-907A reviews, c10 + Fable resumes, train phase 4, ... b11). Scripts / GPU chain may still run; nothing queued.
+
+- 12-09 23:10 coord: rcfxs_1209 (Sonnet High re-check) APPROVES c9afx, c9akey and c12bfx: MUST 0, SHOULD 0, NIT 10. c9a NIT 1 closed from pass 2's arena lines. The rest go to their train phase 4 hunks; the 40-min gen_stlf selftest runs before fold_c12b.py (R-1547). Last agent before ATN's pause: none running, nothing queued.
+
+- 12-09 23:25 coord: ATN 23:15: 'Continue again with 2 subagents max' (pause lifted, memory updated). Running: rv907o_1209 (Opus xHigh, R-907 part A + c9akey delta) and rv907s_1209 (Sonnet High blind), briefs in coord_. Next free slot: c10 (Fable, after 00:00), then the saved R-1542 list.
+
+- 12-09 23:37 coord: rv907s (Sonnet) APPROVES R-907 part A: 0 MUST, 2 SHOULD (run.ps1 KILLED on a build fail + Kills names unchecked; R11G11B10 readout steps vs the 10.6 bars). ATN 23:30: 2 extra Fable reviews (rvnrdf nrdlook merge, rvu2f U2 re-merge) used the last weekly Fable 1 % and stopped at the limit with nothing written; resume both by SendMessage after 00:00. rv907o (Opus) still running.
+
+- 12-09 23:47 coord: rv907o (Opus xHigh) APPROVES R-907 part A (0 MUST, 2 SHOULD: readout precision = Sonnet S2, design 10.13 note) and c9akey (0 / 0 / 2 NIT). r907fx_1209 (Opus High) fix round started (brief_r907fx_1209.md); then the coord queues g1_r907fx_job.ps1 + a short delta re-check. Fable reviews resume 00:02; c10 next.
+
+- [ ] 12-09 23:55 coord, AFTER ATN'S PC RESTART (owner: coord): 10 Opus / Sonnet reviews started 23:53 (rvnrdo/s, rvu2o/s, rvcelo/s, rvsmao/s, rvsmho/s; write-as-you-go coord_\review_<id>.md) + r907fx_1209 were cut by the restart. 1) read every review_rv*_1209.md, re-run only unfinished ones; 2) restart gpu_chain_1209.ps1 on gpu_queue_1209.txt (last job 87); 3) check D:\RenoDX_wt\r907a_1209 status / log before anything (finish r907fx in a new agent, never reset); 4) Fable rvnrdf / rvu2f dropped (covered); 5) saved start list (R-1542), c10 Fable first, max 2 agents unless ATN says. No work after 00:00 (ATN).
+
+- [ ] 12-10 00:00 coord, AFTER THE RESTART (owner: coord; ATN's word): NO subagent cap any more; RE-RUN the 2 Fable reviews rvnrdf_1209 + rvu2f_1209 as fresh agents (same briefs; replaces 'drop them'). Ask ATN: c12c keeps H1 too? (rvcels: H1 latency tie, throughput 5.31 -> 1.94 ns, never slower). rvu2s APPROVE 0/0/1, rvcels 0/1/6 done.
+
+- [ ] 12-10 00:20 coord, AFTER THE RESTART (owner: coord; ATN's word): c12c = H1 + H2 + H3 again ('Then let's go for it'): restore coord_\brief_c12c_1209.md from .before_h23 + a top note. No new agents before the restart (ATN). Done reviews: rvu2o / rvu2s / rvnrds / rvsmhs / rvsmas / rvcels (results in R-1542 + review files; wflip FIX FIRST).
+
+- [ ] 12-10 00:40 coord (owner: coord): all 10 Opus / Sonnet reviews done (results in R-1542 / R-876 / R-799 / R-1547 / R-1548). FIX FIRST: wflip (R-948 placed counter) and nrdfix (R-876 lab-arm macro, one line). Fix rounds after the restart: helper (nrdfix MUST, SER-off greying, Grass Shadow Fix NRD gate, U2 scene row, NRD_lean fallback) and wflip; re-pin smoke_ab.ps1. Fable rvnrdf + rvu2f re-running (ATN 00:30). c12c brief = H1 + H2 + H3 (done). ATN restarts after the reviews.
+
+- 12-10 01:05 coord: both Fable re-runs done. rvu2f APPROVE 0/0/3 (U2 merge: 3 of 3 APPROVE). rvnrdf APPROVE 0/3/4 (SER silently off; reflections' tail reach; SwapStem vs twins) + Tales hidden-key list lacks the 3 new rows; it disputes rvnrds' grass NRD gate (NearestBlocker returns without NRD_SUN): the helper fix round checks before changing. Every planned review is done; only r907fx still runs.
+
+- [ ] 12-10 01:30 coord (owner: coord): r907fx done (0ace26f5b pushed; both SHOULDs + 10.13; all builds / WARP / 36 mutants pass; 65 min, over budget from a build-slot wait while ATN gamed). AFTER THE RESTART: queue r907a_1209\g1_r907fx_job.ps1 on the restarted GPU chain. Delta re-checks rc907fxo / rc907fxs running (write as you go; read their review files if the restart cuts them).
+
+- [ ] 12-10 01:35 coord, AFTER THE RESTART (owner: coord): ATN stopped the 2 R-907 re-checks (rc907fxo / rc907fxs) for the restart: re-run both fresh (partial review files aside as .partial), then queue g1_r907fx_job.ps1 on the restarted GPU chain. Nothing was running at the restart. No agent cap ('then we can run everything').
+
+- [ ] 12-10 02:10 coord (owner: coord): after the restart, ATN: CPU plan first (trimmed b11 ASAP), GPU when resources allow, no agent cap. GPU chain restarted on coord_\gpu_queue_1210.txt (fresh; job 1 = g1_r907fx_job.ps1). 14 agents running (briefs coord_\brief_*_1210.md + brief_restart_1210.md): c9b2, r1546, c12c, v3b, c17a1b, c11bp2, c10, c16b, c13dr0, tr4 (train phase 4), lt2 (lane T 2), rc907fxo / rc907fxs, smk. HELD for RAM: helper fix round (R-876 / R-799) + wflip fix (R-948). Old 1209 HANDOFF restart boxes are now covered by this line.
+
+- 12-10 02:20 coord: c9b DONE (c9b_1209 7224df469, gate + selftest green); R-1546 / c12c told; c9b reviews rvc9bo / rvc9bs started.
+
+- [ ] 12-10 03:10 coord (owner: coord): done since 02:20: c13dr0 (1865c68ce), smk (smoke_ab re-pinned, R-1019 smoke queued), R-907 re-checks both APPROVE (small fix round held for RAM), c9b reviews APPROVE (c9bfx running), c11b prep READY (PB12 bench held for a batched quiet window Q2 with v3). c17a1 cut before its gate: coord commits it when scratch\c17a1_1209\build\gate.log shows exit 0.
+
+- [ ] 12-10 04:10 coord (owner: coord): ATN took the b11 trim (my picks; KP0 + SSE0 separate, G1C last). lt3_1210 applies it. 3 blind audits (Fable / Opus / Sonnet xHigh) check the CPU goals, what we missed and what the final censuses would miss; coord merges them for ATN.
+
+- [ ] 12-10 01:45 coord (owner: coord): c17a1 done e1416117a (gate 0 failures, 1 real sort bug fixed); Opus + Sonnet reviews started. c9b fix round pushed edac6dfb3. NVAPI R620 smoke PASS (merge rides with the helper fix round). The 12-10 labels '02:10' .. '04:10' above ran ~2.5 h fast (real commit times 00:55 .. 01:37).
+
+- [ ] 12-10 02:35 coord (owner: coord): 3 blind audits merged (coord_udit_merge_1210.md); ATN asked Q1-Q11. c17a1 reviews both APPROVE (SHOULDs -> c17a2). lt3 done (b11 48 / 360 min / 125 GB script). tpl_1210 (tbl2 probe-less census path) started.
+- [ ] 12-10 02:35 coord (owner: coord): start c15 (R-1556) the moment R-1546 pushes; it was dropped from the restart list by mistake.
+- [x] 12-10 02:35 coord (owner: coord): after ATN's Q1-Q11 answers, lt4_1210 applies them + keeps TIPW / TIPW2 / D1PW / D1PW2 full + -TwSet on campaign kinds + CETW cap.
+
+- [ ] 12-10 02:55 coord (owner: coord): ATN took all picks Q1-Q11; End Turn = bottom-right button, pop-ups accepted near the middle or battles auto-resolved. lt4_1210 applies them (campaign clicks from the G0 rehearsal screenshots). tpl_1210 done (tbl2 probe-less census path, A/A identical, --ledger); tie-order follow-up running.
+
+- [ ] 12-10 03:50 coord (owner: coord): ATN wants the missed items built BEFORE b11: designs started for soldier fill + lists (R-1653), unit render data (R-1654), heap arena (R-1655), particle sum (R-1656); measurement adds (R-1657) go to lane T round 5. Extra scene = ctesiphon_burning (arrow storm 1-2 min). c10 done d2ad3f36b (reviews + B-512S prep running); v3 done ef6b0e4f7 (reviews running, v2 after Sonnet's).
+- [ ] 12-10 03:50 coord (owner: coord): next quiet window = PB12 + v3 S-1 / S-2 + c10 B-1 rerun + B-512S bench.
+
+- [ ] 12-10 02:32 coord (owner: coord): CLOCK AGAIN: HANDOFF labels '02:35' / '02:55' / '03:50' above were real 01:54 / 02:06 / 02:18, and plan notes t_w1293 .. t_w1305 ('02:35' .. '04:35') ran ~1-2 h ahead; from now every label comes from `date`. Done since: c16b (a8fa8d5ab) + c10 + v3 + c17a1 all APPROVED; tr4 = train 9238773d8; R17 = no gain with Distortion off, design for Distortion-on players (critic running). Running: tr5 (phase 5a: c9b + c16b + c10), c16c, c17a2, v2, v3fx, lt4, 3 package designs, R-1546, c12c, phase-4 merge reviews, Q2 quiet benches.
+
+- [ ] 12-10 02:44 coord (owner: coord): Q2 quiet benches ALL PASS (v3 S-1 / S-2, PB12 -> c11b may be built, B-512S -> c-512S go after c16c). R-1546 pushed gate-green 441c1bafb -> c11b + c15 + its 2 reviews started. c12c gated on c9b, rebase after c11b. lt4 done (PMC usable: ATN import line pending); CTB1 already = ctesiphon, lt5 removes R42X + adds R-1657 items. R10 design done (small gain, lab gate), critic running.
+
+- [ ] 12-10 03:00 coord (owner: coord): ATN ~03:00: PMC task imported (Ready); R-033 = sea1.replay; sqrt arm IN GAME (c-SQ pair, coord pick); Fable use unchanged; old bugs + Step Pieces First NOW (R-1658 spf_1210, R-1659 leak_1210; restart crash = 32-bit, only a 64-bit restart check in SB). lt5 done: b11 59 starts / ~420 min. R-1546 both reviews APPROVE (test-only fix commit after selftest 2). Critics: R17 FIX FIRST (g17fx), R10 FIX FIRST (h10fx; unowned fill copy 0x34175e0 1.55 ms/f), R05 + PKG-I critics running. Helper fix round hfr_1210 started (GPU side). Train 5a hands back after its gate; 5b = own lane.
+
+- [ ] 12-10 03:15 coord (owner: coord): ATN went to bed (~03:15), TV on. ATN's word: 'Whenever you finish the CPU stuffs, start the b11' -> b11 starts on coord's own call once the pre-b11 CPU code (c11b, c15, c16c, c17a2, v2, v3 follow-up, R-1546 test fix, train 5b / 6a / 6b, SQ0 control build, PKG-H / PKG-I / R17 / R10 / R-1660 code if ready) is merged, the final DLL is stamped, the G-1546 address file is re-frozen on it, and G0 + rehearsal give the End Turn positions. Fresh backups first; Steam OK; trim; Monitor the run. Admin-only steps (e.g. a heap-tracing task for R-1659) wait for ATN's morning. sea1 in the last ride only if b11 says so. Fable use unchanged (12-09 07:25 rule). Keep-awake requested (session_idle).
+
+- [ ] 12-10 03:55 coord (owner: coord): overnight progress. DONE + pushed: R-1546 35ae3e400 (2 reviews APPROVE, selftest 2 PASS), c15 0f15f80bf (2^32 ALL PASS; reviews running; credit + MIT text in zips = add-on commit), v2 8754a2069 (37/37; reviews running), v3 2abf82005 (both re-checks APPROVE; small follow-up commit running), helper fix round hfr_1210 9b1885c59 (reviews running, GPU smoke queued). Train 5a = de92519d3 (c9b + c10 + c16b); 5b (R-1546 + c13dr0, then c16c / c15) running. Designs: R17 code r17c running, R10 code r10c running; R05 Pack Warm + PKG-I in Fable re-checks after round 2; SPF + fill copy (R-1660, after b11) + leak in fix rounds / re-checks. INCIDENT: a fix-round python edit truncated d_pkgh5_1210.md; recovered from the agent transcript (8e7966b1); file-safety rule added to brief_pkgdesign_1210.md. ATN morning Qs: SPF steps-vs-fps trade (pick Off + numbers), Q-I2 31-thread census start (pick no for now). Build slots are the bottleneck (reviews waited 36 min).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
