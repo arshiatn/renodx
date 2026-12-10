@@ -396,6 +396,8 @@ struct FakeView {
   uint32_t kind;
 };
 ATTILA64_GAME_CALL uint32_t FakeViewKind(void* view) noexcept { return static_cast<FakeView*>(view)->kind; }
+// The animation texture's row getter, which the pack hook calls once per process (hooks.hpp PackEntry).
+ATTILA64_GAME_CALL uint32_t FakeTextureRows(void*) noexcept { return PACK_WARM_ITEMS; }
 
 // The add-on's side. Atomics: the drain runs them on two game threads.
 Block* active_block = nullptr;  // the block whose hooks run (this exe's or a DLL copy's)
@@ -905,14 +907,26 @@ int wmain(int argc, wchar_t** argv) {
   const auto core_state_of = [](const Block* shared) {
     return static_cast<uint32_t>(shared->core_status.load() >> CORE_STATE_SHIFT) & CORE_FIELD_MASK;
   };
+  // What the pack hook reads of its arguments (hooks.hpp PackEntry): the cache's texture `first` with its row getter,
+  // and the list's items from *cursor (all null here: nothing to load through).
+  std::array<void*, TEXTURE_ROWS_SLOT + 1> texture_slots = {};
+  texture_slots[TEXTURE_ROWS_SLOT] = reinterpret_cast<void*>(&FakeTextureRows);
+  std::array<void*, 1> pack_texture = {texture_slots.data()};
+  std::array<void*, 4> pack_textures = {nullptr, nullptr, nullptr, pack_texture.data()};
+  std::array<void*, (CACHE_TEXTURES / sizeof(void*)) + 1> pack_cache = {};
+  pack_cache[CACHE_TEXTURES / sizeof(void*)] = pack_textures.data();
+  std::array<void*, PACK_WARM_ITEMS> pack_items = {};
+  std::array<void*, (LIST_ITEMS / sizeof(void*)) + 1> pack_list = {};
+  pack_list[LIST_ITEMS / sizeof(void*)] = pack_items.data();
   const auto pack_once = [&] {
     uint32_t cursor = 0;
     uint32_t written = 0;
-    const bool result = pack(reinterpret_cast<void*>(0x1111), reinterpret_cast<void*>(0x2222), true,
-                             reinterpret_cast<void*>(0x4444), 0x5555, &cursor, 0x7777, &written);
-    return result && pack_record->arguments[0] == 0x1111 && pack_record->arguments[1] == 0x2222
-           && (pack_record->arguments[2] & 0xff) == 1 && pack_record->arguments[3] == 0x4444
-           && static_cast<uint32_t>(pack_record->arguments[4]) == 0x5555
+    const bool result = pack(pack_cache.data(), reinterpret_cast<void*>(0x2222), true, pack_list.data(), 3, &cursor,
+                             0x7777, &written);
+    return result && pack_record->arguments[0] == reinterpret_cast<uint64_t>(pack_cache.data())
+           && pack_record->arguments[1] == 0x2222 && (pack_record->arguments[2] & 0xff) == 1
+           && pack_record->arguments[3] == reinterpret_cast<uint64_t>(pack_list.data())
+           && static_cast<uint32_t>(pack_record->arguments[4]) == 3
            && pack_record->arguments[5] == reinterpret_cast<uint64_t>(&cursor)
            && static_cast<uint32_t>(pack_record->arguments[6]) == 0x7777
            && pack_record->arguments[7] == reinterpret_cast<uint64_t>(&written);
@@ -1178,9 +1192,9 @@ int wmain(int argc, wchar_t** argv) {
       const uint32_t packs_before = pack_record->calls;
       forget_callee_saved();
       Expect(shared->notices.load() == 0, "rest pack: no notice from the first pack's calls");
-      Expect(rest_pack(reinterpret_cast<void*>(0x1111), reinterpret_cast<void*>(0x2222), true, reinterpret_cast<void*>(0x4444),
-                       0x5555, &cursor, 0, nullptr)
-                 && pack_record->calls == packs_before + 1 && pack_record->arguments[0] == 0x1111 && callee_saved_kept()
+      Expect(rest_pack(pack_cache.data(), reinterpret_cast<void*>(0x2222), true, pack_list.data(), 3, &cursor, 0, nullptr)
+                 && pack_record->calls == packs_before + 1
+                 && pack_record->arguments[0] == reinterpret_cast<uint64_t>(pack_cache.data()) && callee_saved_kept()
                  && shared->notices.load() == NOTICE_REST_PACK,
              "rest pack: the notice bit, and the game's pack still runs");
       Expect(pack_once() && shared->notices.load() == NOTICE_REST_PACK, "rest pack: the bit stays");
@@ -2736,6 +2750,55 @@ int wmain(int argc, wchar_t** argv) {
            "dll: ParallelNodeClears=0 keeps the node clears row in, with its line; the list warm row says nothing");
     Expect(value_key_case(L"node_clears_value_2", INI_PARALLEL_NODE_CLEARS, L"2", false, false),
            "dll: ParallelNodeClears=2 is on, as no key");
+    set_ini_key_off(nullptr);
+  }
+
+  // Pack Warm's value key and its test key (main.cpp), read only with the bone flush row in. PackWarm 0 is said in one
+  // line; any other number, or no key, says nothing. PackWarmSample arms the sample with the hand over row in and
+  // says why not without it.
+  {
+    constexpr const char* VALUE_LINE =
+        "renodx_attila64: pack warm: PackWarm 0 in [Attila64Plugin.Values], nothing is prefetched";
+    constexpr const char* ARMED_LINE = "renodx_attila64: pack warm: sample armed at tick 2798";
+    constexpr const char* NEEDS_ROW_LINE = "renodx_attila64: pack warm: sample needs the hand over row: off";
+    // A copy's init with one install key off and one value key set (nullptr: none): whether the pack's site is in,
+    // and which of the three lines came, as bits 0..2.
+    struct PackWarmSeen {
+      bool site_in = false;
+      uint32_t lines = 0;
+    };
+    const auto pack_warm_case = [&](const wchar_t* folder, const wchar_t* off_key, const wchar_t* key,
+                                    const wchar_t* key_text) {
+      set_ini_key_off(off_key);
+      if (key != nullptr) {
+        WritePrivateProfileStringW(INI_VALUES_SECTION, key, key_text, ini_path.c_str());
+      }
+      write_game();
+      const auto [plugin, result] = init_copy(folder, MODULE_NAME, api);
+      return PackWarmSeen{.site_in = result == 0 && Logged("renodx_attila64: site PACK_ENTRY 0x3416d50: applied")
+                                     && !Logged("renodx_attila64: site PACK_ENTRY 0x3416d50: skipped"),
+                          .lines = (Logged(VALUE_LINE) ? 1u : 0u) | (Logged(ARMED_LINE) ? 2u : 0u)
+                                   | (Logged(NEEDS_ROW_LINE) ? 4u : 0u) | (Logged("pack warm") ? 0u : 8u)};
+    };
+    const auto seen_is = [](const PackWarmSeen& seen, bool site_in, uint32_t lines) {
+      return seen.site_in == site_in && seen.lines == lines;
+    };
+    Expect(seen_is(pack_warm_case(L"pack_warm_absent", nullptr, nullptr, nullptr), true, 8),
+           "dll: without Pack Warm's keys the bone flush row says nothing of it");
+    Expect(seen_is(pack_warm_case(L"pack_warm_value_0", nullptr, INI_PACK_WARM, L"0"), true, 1),
+           "dll: PackWarm=0 keeps the pack's site in, with its line");
+    Expect(seen_is(pack_warm_case(L"pack_warm_value_2", nullptr, INI_PACK_WARM, L"2"), true, 8),
+           "dll: PackWarm=2 is on, as no key");
+    Expect(seen_is(pack_warm_case(L"pack_warm_bone_flush_off", ROW_INI_KEYS[ROW_BONE_FLUSH], INI_PACK_WARM, L"0"), false, 8),
+           "dll: BoneFlush=0 leaves the pack's site out, and PackWarm=0 says nothing");
+    Expect(seen_is(pack_warm_case(L"pack_warm_sample_bone_flush_off", ROW_INI_KEYS[ROW_BONE_FLUSH], INI_PACK_WARM_SAMPLE, L"2798"), false, 8),
+           "dll: BoneFlush=0 leaves the pack's site out, and PackWarmSample says nothing");
+    Expect(seen_is(pack_warm_case(L"pack_warm_sample_value", nullptr, INI_PACK_WARM_SAMPLE, L"2798"), true, 2),
+           "dll: PackWarmSample=2798 with the hand over row in arms the sample at tick 2798");
+    Expect(seen_is(pack_warm_case(L"pack_warm_sample_no_hand_over", ROW_INI_KEYS[ROW_HAND_OVER], INI_PACK_WARM_SAMPLE, L"2798"), true, 4),
+           "dll: PackWarmSample without the hand over row says so and arms nothing");
+    Expect(seen_is(pack_warm_case(L"pack_warm_sample_0", nullptr, INI_PACK_WARM_SAMPLE, L"0"), true, 8),
+           "dll: PackWarmSample=0 is off, as no key");
     set_ini_key_off(nullptr);
   }
 

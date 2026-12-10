@@ -463,6 +463,14 @@ inline constexpr int PARALLEL_NODE_CLEARS_DEFAULT = 1;
 // is still checked, and in when its checks pass), any other number, or no key, prefetches. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_LIST_WARM[] = L"ListWarm";
 inline constexpr int LIST_WARM_DEFAULT = 1;
+// Pack Warm for the next start, a whole number (ProfileInt): 0 prefetches nothing in the bone flush row's hook, any
+// other number, or no key, prefetches. The add-on writes 0 or 1.
+inline constexpr wchar_t INI_PACK_WARM[] = L"PackWarm";
+inline constexpr int PACK_WARM_DEFAULT = 1;
+// A test key of [Attila64Plugin.Values], the ini alone (ProfileInt), read once at init: the game's tick number at which
+// the pack hook's one sample of Pack Warm's reach starts (hooks.hpp PackSample; it needs the hand over row); 0, or no
+// key, takes none.
+inline constexpr wchar_t INI_PACK_WARM_SAMPLE[] = L"PackWarmSample";
 inline constexpr wchar_t INI_SOUND_GUARD[] = L"SoundGuard";
 // Unit Copy for the next start, a whole number (ProfileInt): 0, or no key, keeps the game's own copies in the unit copy
 // row's hooks (the row is still checked, and in when its checks pass), any other number copies in the plugin. Off

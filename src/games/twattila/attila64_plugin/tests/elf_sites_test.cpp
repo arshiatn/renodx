@@ -769,6 +769,46 @@ int wmain(int argc, wchar_t** argv) {
              && *at(0x354ca33 + 3) == BODY_LIST && *at(0x354ca39 + 3) == LIST_ITEMS
              && word_at(0x354ca28 + 2) < SOLDIER_INSTANCE_BYTES,
          "list warm: each offset of hooks.hpp is the operand of the write task's own instruction");
+  // Pack Warm (hooks.hpp PackEntry), in a block of its own: the pack's serial loop, the animation textures' rows and
+  // the row getter's chain, each as the game file's own bytes.
+  {
+    const auto code_is = [&](uintptr_t address, std::initializer_list<uint8_t> bytes) {
+      return std::equal(bytes.begin(), bytes.end(), at(address));
+    };
+    const auto pointer_at = [&](uintptr_t address) {
+      uint64_t pointer = 0;
+      std::memcpy(&pointer, at(address), sizeof(pointer));
+      return pointer;
+    };
+    Expect(code_is(0x3416de7, {0x48, 0x8b, 0x49, 0x08}) && *at(0x3416de7 + 3) == LIST_ITEMS
+               && code_is(0x3416def, {0x4c, 0x8b, 0x68, 0x70}) && *at(0x3416def + 3) == PACK_INSTANCE_ANIMATION
+               && code_is(0x3416e12, {0x89, 0x70, 0x6c}) && *at(0x3416e12 + 2) == PACK_INSTANCE_FIRST
+               && code_is(0x3416e1c, {0xf3, 0x0f, 0x11, 0x80, 0xb8, 0x00, 0x00, 0x00})
+               && word_at(0x3416e1c + 4) + sizeof(float) == PACK_INSTANCE_END
+               && code_is(0x3416e30, {0x4c, 0x8b, 0x80, 0x80, 0x00, 0x00, 0x00})
+               && word_at(0x3416e30 + 3) >= PACK_INSTANCE_FIRST && word_at(0x3416e30 + 3) + sizeof(void*) <= PACK_INSTANCE_END
+               && PACK_INSTANCE_ANIMATION >= PACK_INSTANCE_FIRST && PACK_INSTANCE_ANIMATION + sizeof(void*) <= PACK_INSTANCE_END
+               && code_is(0x3416e37, {0x41, 0x8b, 0x6d, 0x04}) && *at(0x3416e37 + 3) == PACK_ANIMATION_FIRST
+               && code_is(0x3416df3, {0x41, 0x8b, 0x4d, 0x18}) && *at(0x3416df3 + 3) >= PACK_ANIMATION_FIRST
+               && *at(0x3416df3 + 3) + sizeof(uint32_t) <= PACK_ANIMATION_END
+               && code_is(0x3416edf, {0x41, 0x89, 0x5d, 0x20}) && *at(0x3416edf + 3) + sizeof(uint32_t) == PACK_ANIMATION_END,
+           "pack warm: each offset of hooks.hpp is the operand of the pack loop's own instruction");
+    Expect(code_is(0x33f0387, {0xb9, 0x00, 0x02, 0x00, 0x00}) && word_at(0x33f0387 + 1) >= PACK_WARM_ITEMS
+               && code_is(0x3416d99, {0xff, 0x90, 0xd8, 0x00, 0x00, 0x00})
+               && word_at(0x3416d99 + 2) == TEXTURE_ROWS_SLOT * sizeof(void*)
+               && pointer_at(0x3bf1ee8) == 0x3113ec0,
+           "pack warm: every animation texture asks for at least PACK_WARM_ITEMS rows, and the slot the pack calls is "
+           "the row getter");
+    Expect(code_is(0x3416d84, {0x48, 0x8b, 0x4b, 0x08}) && *at(0x3416d84 + 3) == CACHE_TEXTURES
+               && code_is(0x3113ec0, {0x48, 0x8b, 0x7f, 0x18, 0x48, 0x8b, 0x07, 0xff, 0xa0, 0xe0, 0x00, 0x00, 0x00})
+               && pointer_at(0x3c5b860) == 0x343fff0
+               && code_is(0x343fff0, {0x8b, 0x47, 0x54, 0x8a, 0x4f, 0x28, 0xd3, 0xf8, 0xc3})
+               && word_at(0x3bf26d0 + (6 * sizeof(uint32_t))) == 0
+               && code_is(0x33f038c, {0x41, 0xb8, 0xa0, 0x02, 0x00, 0x00})
+               && code_is(0x33ef5c4, {0x89, 0x83, 0x28, 0x0e, 0x00, 0x00}),
+           "pack warm: the rows chain (the getter forwards to the platform texture's height shifted by a mip drop "
+           "that is 0 for the animation textures' category), the set-up's flags and the row width's store");
+  }
   // The unit copy row: each offset is the operand of the game's own instruction in the soldier or the rigid write
   // task; both executes hash as hooks.hpp says, and one changed byte of each copy call is found; the tests' copies of
   // the two executes (fake_loader.hpp) are the game's bytes.

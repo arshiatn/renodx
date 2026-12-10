@@ -1551,6 +1551,24 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     list_warm_prefetches = false;
     loader->log("renodx_attila64: list warm: ListWarm 0 in [Attila64Plugin.Values], nothing is prefetched");
   }
+  // Pack Warm (hooks.hpp PackEntry) the same way, in the bone flush row's hook: with its value key 0 the hook stays
+  // in and prefetches nothing. A test key: the game tick at which the hook's one sample starts; the tick comes from
+  // the hand over row's tick hook.
+  if ((block.rows_applied & RowBit(ROW_BONE_FLUSH)) != 0) {
+    if (values_int(INI_PACK_WARM, PACK_WARM_DEFAULT) == 0) {
+      pack_warm.prefetches = false;
+      loader->log("renodx_attila64: pack warm: PackWarm 0 in [Attila64Plugin.Values], nothing is prefetched");
+    }
+    if (const int sample_tick = values_int(INI_PACK_WARM_SAMPLE, 0); sample_tick > 0) {
+      if ((block.rows_applied & RowBit(ROW_HAND_OVER)) != 0) {
+        pack_sample.start_tick = static_cast<uint32_t>(sample_tick);
+        pack_sample.armed = true;
+        loader->log("renodx_attila64: pack warm: sample armed at tick %d", sample_tick);
+      } else {
+        loader->log("renodx_attila64: pack warm: sample needs the hand over row: off");
+      }
+    }
+  }
   // The unit copy row (hooks.hpp CopyRecords) by the node clears row's rule: with its value key 0 (the default until
   // its bar has passed) its hook stays in and passes every task on; else it copies only on the game's code as read,
   // checked here and again at the game's first start. A test key: how many of the first tasks are checked against the

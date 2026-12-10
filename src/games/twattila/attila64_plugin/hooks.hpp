@@ -99,9 +99,14 @@ static NearCodeWatch near_code_watch;
 // is noexcept. The list warm and rigid write hooks call no game code before their tail call but on the test key
 // UnitCopyCheck's first tasks, where the game's execute runs under their frame and calls only its memcpy import (read:
 // 0x354ca10 and 0x354cfe0 call nothing else; gate 354cfe0); their copy and prefetch are inline code of ours (movups,
-// prefetcht0) and, for a record size the game's types do not have, the C library's memcpy.
+// prefetcht0) and, for a record size the game's types do not have, the C library's memcpy. The pack warm prefetches
+// are inline too; the pack hook calls one game function before its tail call, once per process: the animation
+// texture's row getter (the slot the game calls at 0x3416d99, on the same object, a leaf), and no frame above its site
+// catches (gate 3416d50).
 using PackFn = bool(ATTILA64_GAME_CALL*)(void* self, void* context, bool flag, void* list, uint32_t first,
                                          uint32_t* cursor, uint32_t count, uint32_t* written) noexcept;
+// An animation texture's row getter (a virtual of the texture).
+using TextureRowsFn = uint32_t(ATTILA64_GAME_CALL*)(void* texture) noexcept;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
 using ViewKindFn = uint32_t(ATTILA64_GAME_CALL*)(void* view) noexcept;
 // A game task's execute: the task in, a task out (null).
@@ -139,7 +144,7 @@ inline constexpr size_t TASK_RANGE_FIRST = 0x30;  // uint32_t (0x354ca1a)
 inline constexpr size_t TASK_RANGE_END = 0x34;    // uint32_t (0x354ca1e, 0x354ca5a)
 inline constexpr size_t TASK_BODY = 0x40;         // (0x354ca24)
 inline constexpr size_t BODY_LIST = 0x8;          // (0x354ca33)
-inline constexpr size_t LIST_ITEMS = 0x8;         // the instance pointers (0x354ca39)
+inline constexpr size_t LIST_ITEMS = 0x8;         // the instance pointers (0x354ca39; the pack's read: 0x3416de7)
 inline constexpr size_t SOLDIER_INSTANCE_BYTES = 0x108;  // the task copies its bytes 0x88..0xff
 inline constexpr size_t CACHE_LINE_BYTES = 64;
 // The write tasks' target (body +0x0 in both tasks): the record size and the mapped memory of its ring writer. Record
@@ -171,6 +176,24 @@ static_assert(SITES[LABEL_LIST_WARM_ENTRY].address == 0x354ca10 && SITES[LABEL_R
 // The test key UnitCopyCheck reads a task's ring bytes back only up to this many (the ring may be uncached memory,
 // slow to read); a bigger task runs the game's execute unchecked.
 inline constexpr size_t UNIT_COPY_CHECK_TASK_BYTES = size_t{1} << 20;
+
+// Pack Warm. The soldier pack's serial loop (PACK_ENTRY's game function): per item it reads and writes these bytes of
+// the instance and, through the instance, of its animation record.
+inline constexpr size_t PACK_INSTANCE_FIRST = 0x6c;      // the texture word it writes (0x3416e12, 0x3416e85, 0x3416f0d)
+inline constexpr size_t PACK_INSTANCE_ANIMATION = 0x70;  // the animation record (0x3416def)
+inline constexpr size_t PACK_INSTANCE_END = 0xbc;        // past the texel float at +0xb8 (0x3416e1c, 0x3416e8d, 0x3416f15)
+inline constexpr size_t PACK_ANIMATION_FIRST = 0x4;      // the bones it needs (0x3416e37)
+inline constexpr size_t PACK_ANIMATION_END = 0x24;       // past the placement words +0x18..+0x23 (0x3416df3, 0x3416edf)
+// The items Pack Warm reads per call from *cursor. The loop reads at least min(count - *cursor, the texture's rows)
+// items in the same call (one a pass, its row index rising at most once a pass), and every animation texture is made
+// with 512 rows (0x33f0387); 512 items are at most 160 KB of lines, inside one core's L2.
+inline constexpr uint32_t PACK_WARM_ITEMS = 512;
+// The pack's first argument is the animation texture cache: its textures (the pack takes texture `first`), and the
+// texture's row getter, which the pack calls before its loop.
+inline constexpr size_t CACHE_TEXTURES = 0x8;                        // (0x3416d84)
+inline constexpr size_t TEXTURE_ROWS_SLOT = 0xd8 / sizeof(void*);    // (0x3416d99)
+// The test key PackWarmSample's sample closes this many game ticks after its start tick (25 s of battle).
+inline constexpr uint32_t PACK_SAMPLE_TICKS = 250;
 
 inline constexpr size_t NODE_ENABLED_OFFSET = 0x28;             // a byte; the game returns at once when it is 0
 inline constexpr size_t VIEW_KIND_SLOT = 0x80 / sizeof(void*);  // the view's pass kind, a virtual
@@ -439,9 +462,50 @@ static void LogFirstCall(SiteLabel label) noexcept {
 // The hooks call only noexcept functions, so nothing can leave them by an exception; they are not marked noexcept
 // themselves because clang cannot compile a guaranteed tail call out of a noexcept body (its terminate scope).
 
-// ROW_BONE_FLUSH: the add-on's before_pack, then the game's pack with its own frame (a tail call). A rest pack leaves
-// its sticky notice first (the 32-bit Big Battle Fix tells the two packs apart the same way, by the return address:
-// graphics_hooks.hpp OnPackAnimations).
+// Every cache line of [start, start + bytes), once, rising. The lines are counted: a walk by address would not end for
+// a range at the top of the address space. A prefetch writes nothing and cannot fault (Intel SDM PREFETCHh, AMD APM
+// PREFETCHlevel).
+static void PrefetchLines(uintptr_t start, size_t bytes) noexcept {
+  const uintptr_t first_line = start & ~uintptr_t{CACHE_LINE_BYTES - 1};
+  const size_t lines = (start - first_line + bytes + CACHE_LINE_BYTES - 1) / CACHE_LINE_BYTES;
+  for (size_t line = 0; line < lines; ++line) {
+    PrefetchRead(reinterpret_cast<const void*>(first_line + (line * CACHE_LINE_BYTES)));
+  }
+}
+
+// Pack Warm (the value key PackWarm), in the bone flush row's hook. False from init on when the key is 0 (main.cpp),
+// and from the first pack on when the animation texture has fewer rows than PACK_WARM_ITEMS: the pack hook then
+// prefetches nothing. rows_checked: the first pack call of the process has asked the texture for its rows. The game's
+// main thread only (every pack call is on it).
+struct PackWarm {
+  bool prefetches = true;
+  bool rows_checked = false;
+};
+static PackWarm pack_warm;
+// The test key PackWarmSample (main.cpp): one sample of how much of each pack call's items PACK_WARM_ITEMS reaches,
+// over the game ticks [start_tick, start_tick + PACK_SAMPLE_TICKS), then one line and nothing more for the process.
+// `armed` from init to the close; while it is set TickEntry stores the game's tick number in `tick` (so the sample
+// needs the hand over row) and the pack hook counts each call with items left: its items from *cursor (`items`
+// only for a call at cursor 0, where a list's pack starts, so each list adds its length once; `reached` at every
+// call, capped as the warm is). The game's main thread only (the tick and the pack are both on it).
+struct PackSample {
+  bool armed = false;
+  bool started = false;
+  uint32_t start_tick = 0;
+  uint32_t tick = 0;
+  uint32_t first_tick = 0;
+  uint32_t last_tick = 0;
+  uint32_t calls = 0;
+  uint32_t lists = 0;
+  uint32_t most_items = 0;
+  uint64_t items = 0;
+  uint64_t reached = 0;
+};
+static PackSample pack_sample;
+
+// ROW_BONE_FLUSH, and Pack Warm in the same hook (value key PackWarm): the add-on's before_pack, the warm, then the
+// game's pack with its own frame (a tail call). A rest pack leaves its sticky notice first (the 32-bit Big Battle Fix
+// tells the two packs apart the same way, by the return address: graphics_hooks.hpp OnPackAnimations).
 static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, void* list, uint32_t first,
                                          uint32_t* cursor, uint32_t count, uint32_t* written) {
   LogFirstCall(LABEL_PACK_ENTRY);
@@ -453,6 +517,81 @@ static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, v
     CallbackScope scope;
     if (scope.callbacks != nullptr) {
       scope.callbacks->before_pack();
+    }
+  }
+  // The warm's proof needs every animation texture to have at least PACK_WARM_ITEMS rows. The game's file asks for 512
+  // (0x33f0387), but the texture behind the getter is the loader's, so the first pack call asks the texture it packs
+  // into, through the slot the game's pack calls next on the same object (0x3416d99); one texture stands for all (one
+  // set-up, one getter). Before the sweeps: with fewer rows they must not run once.
+  if (!pack_warm.rows_checked) {
+    pack_warm.rows_checked = true;
+    void* texture = battle_step::At<void**>(self, CACHE_TEXTURES)[first];
+    const uint32_t rows = battle_step::Slot<TextureRowsFn>(texture, TEXTURE_ROWS_SLOT)(texture);
+    loader->log("renodx_attila64: pack warm: the animation texture has %u rows", rows);
+    if (rows < PACK_WARM_ITEMS) {
+      pack_warm.prefetches = false;
+      loader->log("renodx_attila64: pack warm: %u rows, below %u: off for this session", rows, PACK_WARM_ITEMS);
+    }
+  }
+  // The items the game's loop has left in this call; a cursor past count (the game's loop then runs no pass) is none.
+  const uint32_t items_left = ((*cursor < count) ? (count - *cursor) : 0);
+  // Pack Warm: the game's loop walks the instances from *cursor one by one, each through two dependent loads (the
+  // instance's animation record, then the record's placement) with branches on them, so it waits on memory item after
+  // item. Two sweeps first bring the bytes it will touch into this core's caches [Ainsworth and Jones, CGO 2017: the
+  // index level, then the indirect level; ours: whole sweeps, since the loop has no place of ours]. They read only
+  // items the loop reads in this same call: PACK_WARM_ITEMS from *cursor, at most to count. Two sweeps, not one: a
+  // fused loop would load each record pointer right after asking for its line, the loop's dependent miss again.
+  if (pack_warm.prefetches && items_left != 0) {
+    void* const* const instances = battle_step::At<void**>(list, LIST_ITEMS);
+    const uint32_t end = *cursor + std::min(items_left, PACK_WARM_ITEMS);
+    for (uint32_t index = *cursor; index < end; ++index) {
+      PrefetchLines(reinterpret_cast<uintptr_t>(instances[index]) + PACK_INSTANCE_FIRST,
+                    PACK_INSTANCE_END - PACK_INSTANCE_FIRST);
+    }
+    for (uint32_t index = *cursor; index < end; ++index) {
+      // The game's loop has no null test (a null item faults in its code, at 0x3416def, not here).
+      if (void* instance = instances[index]; instance != nullptr) {
+        PrefetchLines(battle_step::At<uintptr_t>(instance, PACK_INSTANCE_ANIMATION) + PACK_ANIMATION_FIRST,
+                      PACK_ANIMATION_END - PACK_ANIMATION_FIRST);
+      }
+    }
+  }
+  // The test key's sample, whatever the warm does: from the first call at its start tick on.
+  if (pack_sample.armed && (pack_sample.started || pack_sample.tick >= pack_sample.start_tick)) {
+    if (!pack_sample.started) {
+      pack_sample.started = true;
+      pack_sample.first_tick = pack_sample.tick;
+      pack_sample.last_tick = pack_sample.tick;
+    }
+    if (pack_sample.tick < pack_sample.last_tick) {
+      // The game's tick number only falls for a new battle: the span is not the one the key asked for.
+      pack_sample.armed = false;
+      loader->log("renodx_attila64: pack warm sample: tick went back (%u -> %u): no sample", pack_sample.last_tick,
+                  pack_sample.tick);
+    } else if (pack_sample.tick - pack_sample.start_tick < PACK_SAMPLE_TICKS) {
+      pack_sample.last_tick = pack_sample.tick;
+      if (items_left != 0) {
+        ++pack_sample.calls;
+        pack_sample.most_items = std::max(pack_sample.most_items, items_left);
+        pack_sample.reached += std::min(items_left, PACK_WARM_ITEMS);
+        if (*cursor == 0) {
+          ++pack_sample.lists;
+          pack_sample.items += items_left;
+        }
+      }
+    } else {
+      pack_sample.armed = false;
+      if (pack_sample.items == 0) {
+        loader->log("renodx_attila64: pack warm sample: no list start in ticks %u..%u: no sample",
+                    pack_sample.first_tick, pack_sample.last_tick);
+      } else {
+        const uint64_t reach_thousandths = pack_sample.reached * 1000 / pack_sample.items;
+        loader->log("renodx_attila64: pack warm sample: ticks %u..%u, %u calls, %u lists, Sn %llu, S512 %llu, max n %u, "
+                    "reach c = %llu.%03llu",
+                    pack_sample.first_tick, pack_sample.last_tick, pack_sample.calls, pack_sample.lists,
+                    pack_sample.items, pack_sample.reached, pack_sample.most_items, reach_thousandths / 1000,
+                    reach_thousandths % 1000);
+      }
     }
   }
   [[clang::musttail]] return reinterpret_cast<PackFn>(originals[LABEL_PACK_ENTRY])(self, context, flag, list, first,
@@ -548,17 +687,6 @@ struct UnitCopyCheck {
   uint32_t wanted = 0;  // the test key's count, set at init
 };
 static UnitCopyCheck unit_copy_check;
-
-// Every cache line of [start, start + bytes), once, rising. The lines are counted: a walk by address would not end for
-// a range at the top of the address space. A prefetch writes nothing and cannot fault (Intel SDM PREFETCHh, AMD APM
-// PREFETCHlevel).
-static void PrefetchLines(uintptr_t start, size_t bytes) noexcept {
-  const uintptr_t first_line = start & ~uintptr_t{CACHE_LINE_BYTES - 1};
-  const size_t lines = (start - first_line + bytes + CACHE_LINE_BYTES - 1) / CACHE_LINE_BYTES;
-  for (size_t line = 0; line < lines; ++line) {
-    PrefetchRead(reinterpret_cast<const void*>(first_line + (line * CACHE_LINE_BYTES)));
-  }
-}
 
 // ROW_UNIT_COPY: a write task's copy as the game's loop does it: record `index` from sources[index] + source_offset to
 // ring + (index - first_ring_index) x record_bytes, the product in 32 bits as the game's imul. No call per record: the
@@ -755,7 +883,9 @@ static ATTILA64_GAME_CALL void* RigidWriteEntry(void* task) {
 // every one logs what is new in the maths kernels' latches (the game code row's; here because this hook runs on every
 // battle tick), and the sound guard's first skip, once;
 // while the row measures, its entry is one tick of the 1000-tick line (a point's unit's tick counted as the
-// points'); then the game's tick with its own frame (a tail call).
+// points'); while the test key PackWarmSample's sample is armed, the game's tick number goes to the sample (this hook
+// runs on every battle tick, the ones run inline too, on the pack hook's thread); then the game's tick with its own
+// frame (a tail call).
 static ATTILA64_GAME_CALL uint32_t TickEntry(uint8_t* battle, void* tick_record) {
   LogFirstCall(LABEL_TICK_ENTRY);
   if (near_code_watch.bytes != 0 && !near_code_watch.compared.load(std::memory_order_relaxed)
@@ -792,6 +922,9 @@ static ATTILA64_GAME_CALL uint32_t TickEntry(uint8_t* battle, void* tick_record)
   }
   if (hand_over::state.measuring) {
     hand_over::OnTick(&hand_over::state, &hand_over::step_stamps, block, battle, hand_over::Now(), *loader);
+  }
+  if (pack_sample.armed) {
+    pack_sample.tick = battle_step::At<uint32_t>(battle, hand_over::BATTLE_TICK_NUMBER);
   }
   [[clang::musttail]] return reinterpret_cast<TickFn>(originals[LABEL_TICK_ENTRY])(battle, tick_record);
 }
