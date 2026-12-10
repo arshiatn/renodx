@@ -35,8 +35,8 @@
 // build.ps1 as not run) without the ELF or when the game's range is taken. -bench times instead of the long runs (2^20
 // of their inputs only, no gate): the half against its stub as a caller calls it, and the region against the sprite
 // rows' stub a row. -mutant writes one wrong kernel of maths_mutants.h or of SORT_MUTANTS (or of the other call-only
-// forms' tables: PB_ENT_MUTANTS, STLF_KERNEL_MUTANTS, SORT_ENTRY_MUTANTS) over the placed block, or
-// one of CELL_MUTANTS over the cell copy's written bytes, and ends after the kernels' and the cell copy's cases, which
+// forms' tables: PB_ENT_MUTANTS, STLF_KERNEL_MUTANTS, SORT_ENTRY_MUTANTS, MULTIPLY_MUTANTS) over the placed block,
+// or one of CELL_MUTANTS over the cell copy's written bytes, and ends after the kernels' and the cell copy's cases, which
 // must then fail: the tests' own control, run by hand. One of SQRT_MUTANTS (a wrong reference, or wrong bytes at a
 // square root site) ends after the square root sites' runs, which must then fail. One of STLF_MUTANTS (wrong bytes at
 // a store-forward window) ends after those rows' state cases, which must then fail.
@@ -342,6 +342,44 @@ static_assert(std::ranges::all_of(SORT_ENTRY_MUTANTS, [](const MathsMutant& muta
   return std::equal(mutant.original.begin(), mutant.original.begin() + mutant.size,
                     game_code::SORT_ENTRY_KERNEL.begin() + (mutant.offset - game_code::SORT_ENTRY_ENTRY));
 }), "each sort entry mutant's original is its kernel's bytes at its offset");
+// Wrong line-of-sight multiply kernels (stlf_dcd0eb, stlf_dcd785, stlf_dcd83e): a whole kernel, written over its own
+// in the placed block. Its form's state cases must fail on each.
+struct MultiplyMutant {
+  const char* name = nullptr;
+  MathsForm form = FORM_COUNT;
+  uint8_t size = 0;
+  std::array<uint8_t, 64> bytes = {};
+};
+inline constexpr std::array<MultiplyMutant, 3> MULTIPLY_MUTANTS = {{
+    // mulps xmm1, xmm0; movaps xmm0, xmm1 for the mulps: of two NaNs the operand's, not xmm0's.
+    {.name = "Ha",
+     .form = FORM_STLF_DCD0EB,
+     .size = 42,
+     .bytes = {0xf3, 0x0f, 0x10, 0x4c, 0x24, 0x58, 0x66, 0x0f, 0x3a, 0x21, 0x4c, 0x24, 0x5c, 0x10,
+               0x66, 0x0f, 0x3a, 0x21, 0x4c, 0x24, 0x60, 0x20, 0x66, 0x0f, 0x3a, 0x21, 0x4c, 0x24,
+               0x64, 0x30, 0x0f, 0x59, 0xc8, 0x0f, 0x28, 0xc1, 0x0f, 0x29, 0x44, 0x24, 0x58, 0xc3}},
+    // An 11-byte nop for the last insertps: the operand's lane 3 is zero.
+    {.name = "Hb",
+     .form = FORM_STLF_DCD785,
+     .size = 54,
+     .bytes = {0xf3, 0x0f, 0x10, 0x8c, 0x24, 0xa8, 0x00, 0x00, 0x00, 0x66, 0x0f, 0x3a, 0x21, 0x8c,
+               0x24, 0xac, 0x00, 0x00, 0x00, 0x10, 0x66, 0x0f, 0x3a, 0x21, 0x8c, 0x24, 0xb0, 0x00,
+               0x00, 0x00, 0x20, 0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
+               0x0f, 0x59, 0xc1, 0x0f, 0x29, 0x84, 0x24, 0xa8, 0x00, 0x00, 0x00, 0xc3}},
+    // xmm1 as the kernel's register: a register the game's code behind the site may read.
+    {.name = "Hc",
+     .form = FORM_STLF_DCD83E,
+     .size = 54,
+     .bytes = {0xf3, 0x0f, 0x10, 0x8c, 0x24, 0x98, 0x00, 0x00, 0x00, 0x66, 0x0f, 0x3a, 0x21, 0x8c,
+               0x24, 0x9c, 0x00, 0x00, 0x00, 0x10, 0x66, 0x0f, 0x3a, 0x21, 0x8c, 0x24, 0xa0, 0x00,
+               0x00, 0x00, 0x20, 0x66, 0x0f, 0x3a, 0x21, 0x8c, 0x24, 0xa4, 0x00, 0x00, 0x00, 0x30,
+               0x0f, 0x59, 0xc1, 0x0f, 0x29, 0x84, 0x24, 0x98, 0x00, 0x00, 0x00, 0xc3}},
+}};
+static_assert(std::ranges::all_of(MULTIPLY_MUTANTS, [](const MultiplyMutant& mutant) {
+  return game_code::MATHS_ENTRIES[mutant.form] + mutant.size
+         <= ((mutant.form + 1 < FORM_COUNT) ? size_t{game_code::MATHS_ENTRIES[mutant.form + 1]}
+                                            : ((game_code::KERNEL_BLOCK_BYTES + 15) & ~size_t{15}));
+}), "each multiply mutant ends in front of the next kernel");
 
 // Wrong rewrites of the cell copy, for this test's own control (-mutant <name>): bytes over one of its two sites as
 // the plugin writes it. The cell copy's cases must fail on each. `original` is what the plugin's rewrite holds there,
@@ -1155,6 +1193,18 @@ int wmain(int argc, wchar_t** argv) {
     std::snprintf(line, sizeof(line), "renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label], site.address, state);
     return std::string(line);
   };
+  // The init's line of the store-forward kernels' places in a block at `kernels` while the forms below `granted` have
+  // a slot and their sites written: a 0 for a form behind them.
+  const auto stlf_kernels_line = [](uintptr_t kernels, size_t granted) {
+    const auto place = [&](MathsForm form) {
+      return ((form < granted) ? (kernels + game_code::MATHS_ENTRIES[form]) : uintptr_t{0});
+    };
+    char line[192];
+    std::snprintf(line, sizeof(line),
+                  "renodx_attila64: game code: stlf kernels %#zx %#zx %#zx %#zx (28, 39, 54, 59 bytes)",
+                  place(FORM_STLF_34F37F6), place(FORM_STLF_DCD0EB), place(FORM_STLF_DCD785), place(FORM_STLF_DCD83E));
+    return std::string(line);
+  };
   const auto changed_line = [](const Site& site) {
     return std::string("renodx_attila64: site ") + LABEL_WORDS[site.label] + " changed after we patched it";
   };
@@ -1196,10 +1246,16 @@ int wmain(int argc, wchar_t** argv) {
            && std::memcmp(at(stubs), stub.data(), stub.size()) == 0;
   };
   const size_t stubs_bytes = (game_code::BLOCK_ALIGNMENT - 1) + game_code::LAYOUT.bytes;
-  // The maths step's request for its pointer slots, after the stubs' (main.cpp): a cache line of their own.
-  constexpr size_t MATHS_SLOTS_BYTES = (game_code::BLOCK_ALIGNMENT - 1) + game_code::BLOCK_ALIGNMENT;
-  static_assert(FORM_COUNT * sizeof(uintptr_t) <= game_code::BLOCK_ALIGNMENT,
-                "the slot cases count the cache line's request, which main.cpp makes while the slots fit one line");
+  // The maths step's request for its pointer slots, after the stubs' (main.cpp): every form's slot alone, 7 bytes of
+  // slack and 8 a form. The 11 forms' slots do not fit one cache line, so main.cpp asks for no line of their own.
+  // A literal: a size computed from FORM_COUNT would follow a wrong count.
+  constexpr size_t MATHS_SLOTS_BYTES = 95;
+  static_assert(FORM_COUNT == 11 && FORM_COUNT * sizeof(uintptr_t) > game_code::BLOCK_ALIGNMENT,
+                "the slot cases count the request of 11 forms' slots, which main.cpp makes while they do not fit one line");
+  // The slots' place behind the row's stubs in code memory handed out from `memory` on: the next 8 bytes.
+  const auto slots_at = [&](uintptr_t memory) {
+    return (memory + game_code::LEAD_GAP_BYTES + stubs_bytes + (sizeof(uintptr_t) - 1)) & ~(sizeof(uintptr_t) - 1);
+  };
   const auto stubs_line = [](uintptr_t stubs) {
     char line[160];
     std::snprintf(line, sizeof(line), "renodx_attila64: game code stubs %#zx..%#zx (sprite rows 0x51b bytes at %#zx)",
@@ -2584,7 +2640,10 @@ int wmain(int argc, wchar_t** argv) {
   constexpr uint32_t MXCSR_ROUND_DOWN = 0x3f80;
   // nop dword ptr [rax + 0x0]: the 4-byte nop behind a call-only site's call (sites.h CALL_PADS has it by length).
   constexpr std::array<uint8_t, 4> NOP_4 = {0x0f, 0x1f, 0x40, 0x00};
+  // nop word ptr [rax + rax + 0x0] with a second 66 prefix: the 10-byte nop.
+  constexpr std::array<uint8_t, 10> NOP_10 = {0x66, 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00};
   const MathsMutant* mutant = nullptr;
+  const MultiplyMutant* multiply_mutant = nullptr;
   const CellMutant* cell_mutant = nullptr;
   if (argc > 4 && std::wcscmp(argv[3], L"-mutant") == 0) {
     const std::wstring_view name = argv[4];
@@ -2606,6 +2665,9 @@ int wmain(int argc, wchar_t** argv) {
     const auto known_cell = std::ranges::find_if(CELL_MUTANTS, [name](const CellMutant& candidate) {
       return std::ranges::equal(name, std::string_view(candidate.name));
     });
+    const auto known_multiply = std::ranges::find_if(MULTIPLY_MUTANTS, [name](const MultiplyMutant& candidate) {
+      return std::ranges::equal(name, std::string_view(candidate.name));
+    });
     if (known != MATHS_MUTANTS.end()) {
       mutant = &*known;
     } else if (known_sort != SORT_MUTANTS.end()) {
@@ -2618,9 +2680,11 @@ int wmain(int argc, wchar_t** argv) {
       mutant = &*known_entry;
     } else if (known_cell != CELL_MUTANTS.end()) {
       cell_mutant = &*known_cell;
+    } else if (known_multiply != MULTIPLY_MUTANTS.end()) {
+      multiply_mutant = &*known_multiply;
     } else {
       std::printf("FAIL: no mutant of that name in maths_mutants.h, SORT_MUTANTS, PB_ENT_MUTANTS, STLF_KERNEL_MUTANTS, "
-                  "SORT_ENTRY_MUTANTS or CELL_MUTANTS\n");
+                  "SORT_ENTRY_MUTANTS, MULTIPLY_MUTANTS or CELL_MUTANTS\n");
       return 1;
     }
   }
@@ -2630,8 +2694,8 @@ int wmain(int argc, wchar_t** argv) {
     const auto [plugin, result] = init_case(L"maths_default", 0);
     const auto [slots, kernels] = maths_placed();
     const bool placed = result == 0 && kernels != 0
-                        && slots == stubs_at(memory + game_code::LEAD_GAP_BYTES + stubs_bytes, 0);
-    Expect(placed, "maths: the init's line names the block and its slots, a cache line of their own behind the stubs");
+                        && slots == slots_at(memory);
+    Expect(placed, "maths: the init's line names the block and its slots, the next 8 bytes behind the stubs");
     if (placed) {
       bool sites_right = true;
       for (const CallSite& call : CALL_SITES) {
@@ -2650,6 +2714,13 @@ int wmain(int argc, wchar_t** argv) {
         // The 16-byte copy's site: the call and the 1-byte nop.
         if (call.form == FORM_STLF_34F37F6) {
           written[game_code::CALL_SITE_SLOT_END] = 0x90;
+        }
+        // The line-of-sight multiplies' sites: the call and the 4-byte nop, or the 10-byte nop.
+        if (call.form == FORM_STLF_DCD0EB) {
+          std::ranges::copy(NOP_4, written.begin() + game_code::CALL_SITE_SLOT_END);
+        }
+        if (call.form == FORM_STLF_DCD785 || call.form == FORM_STLF_DCD83E) {
+          std::ranges::copy(NOP_10, written.begin() + game_code::CALL_SITE_SLOT_END);
         }
         uintptr_t entry = 0;
         std::memcpy(&entry, at(slots + (sizeof(uintptr_t) * call.form)), sizeof(entry));
@@ -2685,6 +2756,17 @@ int wmain(int argc, wchar_t** argv) {
                                 game_code::SORT_ENTRY_KERNEL.size())
                         == 0
                  && game_code::SORT_ENTRY_ENTRY % game_code::BLOCK_ALIGNMENT == 0
+                 && std::memcmp(at(kernels + game_code::STLF_DCD0EB_ENTRY), game_code::STLF_DCD0EB_KERNEL.data(),
+                                game_code::STLF_DCD0EB_KERNEL.size())
+                        == 0
+                 && std::memcmp(at(kernels + game_code::STLF_DCD785_ENTRY), game_code::STLF_DCD785_KERNEL.data(),
+                                game_code::STLF_DCD785_KERNEL.size())
+                        == 0
+                 && std::memcmp(at(kernels + game_code::STLF_DCD83E_ENTRY), game_code::STLF_DCD83E_KERNEL.data(),
+                                game_code::STLF_DCD83E_KERNEL.size())
+                        == 0
+                 && game_code::STLF_DCD0EB_ENTRY % 16 == 0 && game_code::STLF_DCD785_ENTRY % 16 == 0
+                 && game_code::STLF_DCD83E_ENTRY % 16 == 0
                  && maths_latches->fp_state_seen == 0
                  && std::ranges::all_of(maths_latches->used, [](const std::atomic<uint8_t>& used) { return used == 0; }),
              "maths: the block is the kernels' bytes with the latches' address, in memory of the plugin's own that "
@@ -2698,6 +2780,15 @@ int wmain(int argc, wchar_t** argv) {
         VirtualProtect(at(kernels), block.size(), protection, &protection);
         FlushInstructionCache(GetCurrentProcess(), at(kernels), block.size());
         std::printf("  mutant %s is in\n", mutant->name);
+      }
+      if (multiply_mutant != nullptr) {
+        uint8_t* const kernel = at(kernels + game_code::MATHS_ENTRIES[multiply_mutant->form]);
+        DWORD protection = 0;
+        VirtualProtect(kernel, multiply_mutant->size, PAGE_EXECUTE_READWRITE, &protection);
+        std::memcpy(kernel, multiply_mutant->bytes.data(), multiply_mutant->size);
+        VirtualProtect(kernel, multiply_mutant->size, protection, &protection);
+        FlushInstructionCache(GetCurrentProcess(), kernel, multiply_mutant->size);
+        std::printf("  mutant %s is in\n", multiply_mutant->name);
       }
 
       // The Ziv leaf, called as the kernels call it (xmm0 = |A|, xmm1 = 0: E = 2^-45 |A|), on made-up A around both
@@ -3290,10 +3381,8 @@ int wmain(int argc, wchar_t** argv) {
         Expect(copy_differs_in == nullptr,
                "16-byte copy: 2^20 random copies at each alignment and every distance of the two blocks, in 17 MXCSR "
                "states, leave the game's registers, flags and memory");
-        char kernel_line[96];
-        std::snprintf(kernel_line, sizeof(kernel_line), "renodx_attila64: game code: stlf kernels %#zx (28 bytes)",
-                      kernels + game_code::STLF_34F37F6_ENTRY);
-        Expect(logged_line(kernel_line), "16-byte copy: the init's line names the kernel's 28 bytes");
+        Expect(logged_line(stlf_kernels_line(kernels, FORM_COUNT)),
+               "16-byte copy: the init's line names the kernel's 28 bytes");
       }
 
       // The sort entry site (the call-only form sort_entry): the generated row is the design's; and from one state and
@@ -3397,6 +3486,232 @@ int wmain(int argc, wchar_t** argv) {
         std::snprintf(kernel_line, sizeof(kernel_line), "renodx_attila64: game code: sort entry kernel %#zx (33 bytes)",
                       kernels + game_code::SORT_ENTRY_ENTRY);
         Expect(logged_line(kernel_line), "sort entry: the init's line names the kernel's 33 bytes");
+      }
+
+      // The line-of-sight multiply sites (the call-only forms stlf_dcd0eb, stlf_dcd785, stlf_dcd83e): the generated
+      // rows are the design's; and from one state and memory each written site, run to its window's end (the call,
+      // the kernel, the nop), leaves what the game's two instructions leave: every general register, the flags,
+      // MXCSR, xmm0-15 and all memory. Apart: the kernel's own register, which holds the multiply's operand afterwards
+      // (dead behind the window: the generator's proof), and the 8 bytes below rsp, where ours leaves its return
+      // address, the nop's. With no exception masked the multiply may raise one on the game's bytes: the copies are
+      // then equal when ours raises the same one (its code, MXCSR's flag bits in the faulting context), each at its
+      // own mulps: the game's first instruction, the kernel's at `kernel_multiply`.
+      {
+        struct MultiplyRow {
+          SiteLabel label = LABEL_COUNT;
+          MathsForm form = FORM_COUNT;
+          uint32_t address = 0;
+          uint8_t length = 0;
+          std::array<uint8_t, 16> game = {};
+          std::array<uint8_t, 10> pad = {};
+          size_t slot = 0;
+          uint8_t kernel_register = 0;
+          size_t kernel_multiply = 0;
+        };
+        static constexpr std::array<MultiplyRow, 3> MULTIPLY_ROWS = {{
+            // mulps xmm0, [rsp + 0x50]; movaps [rsp + 0x50], xmm0
+            {.label = LABEL_STLF_DCD0EB,
+             .form = FORM_STLF_DCD0EB,
+             .address = 0xdcd0eb,
+             .length = 10,
+             .game = {0x0f, 0x59, 0x44, 0x24, 0x50, 0x0f, 0x29, 0x44, 0x24, 0x50},
+             .pad = {0x0f, 0x1f, 0x40, 0x00},
+             .slot = 0x50,
+             .kernel_register = 1,
+             .kernel_multiply = 0x1e},
+            // mulps xmm0, [rsp + 0xa0]; movaps [rsp + 0xa0], xmm0
+            {.label = LABEL_STLF_DCD785,
+             .form = FORM_STLF_DCD785,
+             .address = 0xdcd785,
+             .length = 16,
+             .game = {0x0f, 0x59, 0x84, 0x24, 0xa0, 0x00, 0x00, 0x00, 0x0f, 0x29, 0x84, 0x24, 0xa0, 0x00, 0x00, 0x00},
+             .pad = {0x66, 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+             .slot = 0xa0,
+             .kernel_register = 1,
+             .kernel_multiply = 0x2a},
+            // mulps xmm0, [rsp + 0x90]; movaps [rsp + 0x90], xmm0
+            {.label = LABEL_STLF_DCD83E,
+             .form = FORM_STLF_DCD83E,
+             .address = 0xdcd83e,
+             .length = 16,
+             .game = {0x0f, 0x59, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00, 0x0f, 0x29, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00},
+             .pad = {0x66, 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+             .slot = 0x90,
+             .kernel_register = 8,
+             .kernel_multiply = 0x2e},
+        }};
+        // The runs' memory is their own, with room below rsp for an exception's frame.
+        struct MultiplyMemory {
+          alignas(64) std::array<uint8_t, 0x8000> bytes = {};
+        };
+        constexpr size_t MULTIPLY_RSP = 0x7000;
+        constexpr uint32_t MXCSR_FLAG_BITS = 0x3f;
+        static MultiplyMemory multiply_memory;
+        static MultiplyMemory multiply_before;
+        static MultiplyMemory multiply_game;
+        std::mt19937_64 multiply_random(0x5eed12c);
+        for (uint8_t& byte : multiply_before.bytes) {
+          byte = static_cast<uint8_t>(multiply_random());
+        }
+        void* trap = AddVectoredExceptionHandler(1, TrapAnyException);
+        for (const MultiplyRow& row : MULTIPLY_ROWS) {
+          const Site& site = SITES[row.label];
+          const auto call = std::ranges::find(CALL_SITES, row.label, &CallSite::label);
+          const HeldRange& range = *std::ranges::find(HELD_RANGES, row.label, &HeldRange::label);
+          const auto game = reinterpret_cast<uintptr_t>(maths_references
+                                                        + ((call - CALL_SITES.begin()) * MATHS_REFERENCE_BYTES));
+          const uintptr_t kernel = kernels + game_code::MATHS_ENTRIES[row.form];
+          Expect(site.address == row.address && site.length == row.length && site.kind == SITE_CALL
+                     && site.row == ROW_GAME_CODE && site.group == site.label
+                     && std::equal(row.game.begin(), row.game.begin() + row.length, site.window.data() + SITE_MARGIN)
+                     && call->form == row.form && call->word_count == 0
+                     && call->window_end == row.address + row.length && range.lo == row.address
+                     && range.hi == row.address + row.length,
+                 "multiply: the row, its call-only form, its own group and its held range are the design's");
+          std::array<uint8_t, 16> ours = {};
+          std::memcpy(ours.data(), at(site.address), row.length);
+          int32_t displacement = 0;
+          std::memcpy(&displacement, ours.data() + 2, sizeof(displacement));
+          // A site that holds other bytes is not run below (they may store anywhere).
+          const bool site_written =
+              ours[0] == 0xff && ours[1] == 0x15
+              && site.address + game_code::CALL_SITE_SLOT_END + displacement == slots + (sizeof(uintptr_t) * row.form)
+              && std::equal(ours.begin() + game_code::CALL_SITE_SLOT_END, ours.begin() + row.length, row.pad.begin())
+              && std::memcmp(at(site.address - SITE_MARGIN), site.window.data(), SITE_MARGIN) == 0;
+          Expect(site_written,
+                 "multiply: the written site is the call through its own slot and its one nop, the bytes in front of "
+                 "it the game's");
+          // One case on the game's bytes and on the second copy (the written site, or the game's bytes again): xmm0 =
+          // `factor`, the 16 bytes at the window's slot = `vector`. `equal_by_rule`: counted when the game's multiply
+          // raised a floating-point exception with none masked and the second copy raised the same one.
+          const auto multiply_differs = [&](bool second_ours, const std::array<uint32_t, 4>& factor,
+                                            const std::array<uint32_t, 4>& vector, uint32_t mxcsr,
+                                            uint32_t* equal_by_rule) -> const char* {
+            if (!site_written) return "the written site (not run)";
+            CpuState in = random_state_from(&multiply_random);
+            in.mxcsr = mxcsr;
+            in.gpr[RSP] = reinterpret_cast<uintptr_t>(multiply_memory.bytes.data() + MULTIPLY_RSP);
+            std::memcpy(in.xmm[0].data(), factor.data(), sizeof(factor));
+            const auto run_copy = [&](uintptr_t target, CpuState* out) {
+              multiply_memory = multiply_before;
+              std::memcpy(multiply_memory.bytes.data() + MULTIPLY_RSP + row.slot, vector.data(), sizeof(vector));
+              trap_code = 0;
+              trap_armed = true;
+              run(target, in, out);
+              trap_armed = false;
+            };
+            CpuState game_out;
+            run_copy(game, &game_out);
+            const DWORD game_exception = trap_code;
+            const uintptr_t game_address = trap_address;
+            const uint32_t game_flags = trap_mxcsr & MXCSR_FLAG_BITS;
+            multiply_game = multiply_memory;
+            CpuState out;
+            run_copy((second_ours ? uintptr_t{site.address} : game), &out);
+            if (game_exception != 0) {
+              const bool floating_point =
+                  game_exception == static_cast<DWORD>(STATUS_FLOAT_MULTIPLE_TRAPS)
+                  || game_exception == static_cast<DWORD>(STATUS_FLOAT_MULTIPLE_FAULTS)
+                  || (game_exception >= EXCEPTION_FLT_DENORMAL_OPERAND && game_exception <= EXCEPTION_FLT_UNDERFLOW);
+              if (mxcsr != 0 || !floating_point || game_address != game) {
+                return "an exception on the game's bytes that is not its multiply's with no exception masked";
+              }
+              if (trap_code != game_exception
+                  || trap_address != (second_ours ? (kernel + row.kernel_multiply) : game)
+                  || (trap_mxcsr & MXCSR_FLAG_BITS) != game_flags) {
+                return "not the game's exception (its code and MXCSR flags, at the copy's own multiply)";
+              }
+              ++*equal_by_rule;
+              return nullptr;
+            }
+            if (trap_code != 0) return "an exception the game's bytes do not raise";
+            if (second_ours) {
+              out.xmm[row.kernel_register] = game_out.xmm[row.kernel_register];
+              uint64_t return_address = 0;
+              std::memcpy(&return_address, multiply_memory.bytes.data() + MULTIPLY_RSP - 8, sizeof(return_address));
+              if (return_address != site.address + game_code::CALL_SITE_SLOT_END) return "the return address below rsp";
+              std::memcpy(multiply_memory.bytes.data() + MULTIPLY_RSP - 8,
+                          multiply_game.bytes.data() + MULTIPLY_RSP - 8, sizeof(return_address));
+            }
+            if (const char* state = difference(game_out, out, ~uint64_t{0}); state != nullptr) return state;
+            if (multiply_memory.bytes != multiply_game.bytes) return "the memory";
+            return nullptr;
+          };
+          const char* same_differs = nullptr;
+          const char* ours_differs = nullptr;
+          // With no exception masked: the cases the rule above made equal, on each pair of copies, and the cases that
+          // ran to the window's end on ours; with exceptions masked the rule must make none equal.
+          uint32_t same_by_rule = 0;
+          uint32_t ours_by_rule = 0;
+          uint32_t masked_by_rule = 0;
+          uint32_t reached = 0;
+          const auto both = [&](const std::array<uint32_t, 4>& factor, const std::array<uint32_t, 4>& vector,
+                                uint32_t mxcsr) {
+            if (same_differs == nullptr) {
+              same_differs =
+                  multiply_differs(false, factor, vector, mxcsr, ((mxcsr == 0) ? &same_by_rule : &masked_by_rule));
+            }
+            if (ours_differs == nullptr) {
+              uint32_t* const count = ((mxcsr == 0) ? &ours_by_rule : &masked_by_rule);
+              const uint32_t before = *count;
+              ours_differs = multiply_differs(true, factor, vector, mxcsr, count);
+              if (ours_differs != nullptr) {
+                std::printf("    factor %#x %#x %#x %#x, vector %#x %#x %#x %#x, MXCSR %#x, exception %#lx at %#zx\n",
+                            factor[0], factor[1], factor[2], factor[3], vector[0], vector[1], vector[2], vector[3],
+                            mxcsr, trap_code, trap_address);
+              } else if (mxcsr == 0 && *count == before) {
+                ++reached;
+              }
+            }
+          };
+          // Every pair of the floats' edge classes (two NaNs among them) in all four lanes at once, so that a pair
+          // that raises nothing reaches the window's end with no exception masked too; then each lane its own pair.
+          for (size_t first = 0; first < FLOAT_EDGES.size(); ++first) {
+            for (size_t second = 0; second < FLOAT_EDGES.size(); ++second) {
+              std::array<uint32_t, 4> factor = {};
+              std::array<uint32_t, 4> vector = {};
+              for (size_t lane = 0; lane < 4; ++lane) {
+                factor[lane] = FLOAT_EDGES[(first + lane) % FLOAT_EDGES.size()];
+                vector[lane] = FLOAT_EDGES[(second + (3 * lane)) % FLOAT_EDGES.size()];
+              }
+              for (const uint32_t mxcsr : mxcsr_states) {
+                both({FLOAT_EDGES[first], FLOAT_EDGES[first], FLOAT_EDGES[first], FLOAT_EDGES[first]},
+                     {FLOAT_EDGES[second], FLOAT_EDGES[second], FLOAT_EDGES[second], FLOAT_EDGES[second]}, mxcsr);
+                both(factor, vector, mxcsr);
+              }
+            }
+          }
+          for (uint32_t count = 0; count < (uint32_t{1} << 14); ++count) {
+            std::array<uint32_t, 4> factor = {};
+            std::array<uint32_t, 4> vector = {};
+            for (size_t lane = 0; lane < 4; ++lane) {
+              factor[lane] = static_cast<uint32_t>(multiply_random());
+              vector[lane] = static_cast<uint32_t>(multiply_random());
+            }
+            both(factor, vector, mxcsr_states[count % mxcsr_states.size()]);
+          }
+          if (same_differs != nullptr || ours_differs != nullptr) {
+            std::printf("    %s differs: game twice: %s; ours: %s\n", LABEL_WORDS[row.label],
+                        ((same_differs != nullptr) ? same_differs : "-"),
+                        ((ours_differs != nullptr) ? ours_differs : "-"));
+          }
+          std::printf(
+              "    %s: with no exception masked %u case(s) stop at the multiply (game twice %u), %u reach the "
+              "window's end\n",
+              LABEL_WORDS[row.label], ours_by_rule, same_by_rule, reached);
+          Expect(same_differs == nullptr, "multiply: the game's bytes run twice differ in nothing");
+          Expect(ours_differs == nullptr,
+                 "multiply: every pair of the floats' edge classes, in all lanes at once and lane by lane, and 2^14 "
+                 "random pairs in 17 MXCSR states leave the game's registers, flags, MXCSR and memory, the kernel's "
+                 "own register apart");
+          Expect(masked_by_rule == 0 && same_by_rule == ours_by_rule && same_by_rule != 0 && reached != 0,
+                 "multiply: with no exception masked the same cases stop at the multiply on both pairs of copies and "
+                 "a case reaches the window's end; with exceptions masked none stops");
+        }
+        RemoveVectoredExceptionHandler(trap);
+        Expect(logged_line(stlf_kernels_line(kernels, FORM_COUNT)) && !Logged("stlf sse4.1 forms"),
+               "multiply: the init's line names the four store-forward kernels and their bytes; with no test key in "
+               "the ini the SSE4.1 forms are asked for");
       }
 
       // The rewrites in place: each site holds its bytes (what they leave: the cell copy's cases below).
@@ -3576,27 +3891,23 @@ int wmain(int argc, wchar_t** argv) {
     RemoveVectoredExceptionHandler(handler);
     write_sites(false);
   }
-  if (mutant != nullptr || cell_mutant != nullptr) {
+  if (mutant != nullptr || cell_mutant != nullptr || multiply_mutant != nullptr) {
     std::printf("%s: %d checks, %d failure(s) (mutant %ls: the long runs are not run)\n",
                 ((failures == 0) ? "PASS" : "FAIL"), checks, failures, argv[4]);
     return failures;
   }
   {
-    // The loader's page without a cache line for the slots: the slots alone, and the sites written all the same.
+    // The slots' request is their own bytes (no cache line of their own past 8 forms), and what the game's start
+    // does with the slots.
     write_ini(true, true);
     const size_t used_before = near_code_used;
-    failing_code_calls = 0b10;
     const auto [plugin, result] = init_case(L"maths_small_slots", 0);
     const auto [slots, kernels] = maths_placed();
     Expect(result == 0 && failing_code_calls == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && kernels != 0
                && slots % sizeof(uintptr_t) == 0
-               && near_code_used - used_before
-                      == game_code::LEAD_GAP_BYTES + stubs_bytes + (sizeof(uintptr_t) - 1)
-                             + (FORM_COUNT * sizeof(uintptr_t)),
-           "maths: without a cache line left for them the slots take their own bytes only, the sites are written");
-    Expect(Logged(("slots asked " + std::to_string((sizeof(uintptr_t) - 1) + (FORM_COUNT * sizeof(uintptr_t)))
-                   + " B, granted " + std::to_string(FORM_COUNT) + " of " + std::to_string(FORM_COUNT) + " forms)")
-                      .c_str()),
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + MATHS_SLOTS_BYTES,
+           "maths: the slots take their own bytes only, the sites are written");
+    Expect(Logged("slots asked 95 B, granted 11 of 11 forms)"),
            "maths: the append kernels' line names that request and every form granted");
     if (kernels != 0 && plugin.game_started != nullptr) {
       // The slots are part of the game-start check: no line while each holds its kernel's address; one that changed
@@ -3698,11 +4009,14 @@ int wmain(int argc, wchar_t** argv) {
            "said in one line, and no slot is taken");
   }
   // The loader's page with room for fewer slots than forms: the request steps down one form at a time from the last
-  // (the cache lines, then every form's slots, then one fewer each time, refused; the next request granted), so a
+  // (every form's slots, then one fewer each time, refused; the next request granted), so a
   // later form's slot never costs an earlier form its own. One case per grant, down to the maths forms alone: the
   // forms with a slot have their sites written, the forms behind them only checked, with no kernel line of their
   // own, and the row is in. Only the slots asked for are written, and looked at again at the game's start: the 8
   // bytes behind them in the loader's page are as they were.
+  // What each grant asks, by its form count from the maths forms' 4 on: literals, as MATHS_SLOTS_BYTES.
+  constexpr std::array<size_t, 7> STEP_SLOTS_BYTES = {39, 47, 55, 63, 71, 79, 87};
+  static_assert(STEP_SLOTS_BYTES.size() == FORM_COUNT - FORM_MATHS_COUNT);
   for (size_t granted_forms = FORM_COUNT - 1; granted_forms >= FORM_MATHS_COUNT; --granted_forms) {
     write_ini(true, true);
     const uintptr_t memory = next_code();
@@ -3710,8 +4024,8 @@ int wmain(int argc, wchar_t** argv) {
     const size_t page_seen = game_code::LEAD_GAP_BYTES + stubs_bytes + (2 * game_code::BLOCK_ALIGNMENT);
     const std::vector<uint8_t> page_before(at(memory), at(memory + page_seen));
     const size_t used_before = near_code_used;
-    // The stubs' request granted, then the cache lines' and one request per form count above the grant refused.
-    failing_code_calls = ((uint32_t{1} << (FORM_COUNT - granted_forms + 1)) - 1) << 1;
+    // The stubs' request granted, then one request per form count above the grant refused.
+    failing_code_calls = ((uint32_t{1} << (FORM_COUNT - granted_forms)) - 1) << 1;
     const auto [plugin, result] = init_case((L"maths_slots_" + std::to_wstring(granted_forms)).c_str(), 0);
     const auto [slots, kernels] = maths_placed();
     const size_t granted_bytes = granted_forms * sizeof(uintptr_t);
@@ -3719,7 +4033,8 @@ int wmain(int argc, wchar_t** argv) {
                          && kernels != 0 && slots >= memory
                          && slots + granted_bytes + sizeof(uintptr_t) <= memory + page_seen
                          && near_code_used - used_before
-                                == game_code::LEAD_GAP_BYTES + stubs_bytes + (sizeof(uintptr_t) - 1) + granted_bytes;
+                                == game_code::LEAD_GAP_BYTES + stubs_bytes
+                                       + STEP_SLOTS_BYTES[granted_forms - FORM_MATHS_COUNT];
     Expect(granted, "maths: with room for some forms' slots only, those are taken and nothing more");
     Expect(std::ranges::all_of(CALL_SITES,
                                [&](const CallSite& call) {
@@ -3732,10 +4047,12 @@ int wmain(int argc, wchar_t** argv) {
                && Logged("sort result kernel") == (FORM_SORT_RESULT < granted_forms)
                && Logged("push_back kernels") == (FORM_PB_ENT < granted_forms)
                && Logged("stlf kernels") == (FORM_STLF_34F37F6 < granted_forms)
+               && logged_line(stlf_kernels_line(kernels, granted_forms)) == (FORM_STLF_34F37F6 < granted_forms)
+               && !Logged("stlf sse4.1 forms")
                && Logged("sort entry kernel") == (FORM_SORT_ENTRY < granted_forms) && Logged("x87 maths slots 0x")
                && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1,
            "maths: the forms with a slot have their sites written, the forms behind them only checked, with no "
-           "kernel line, every group in");
+           "kernel line, or a 0 for their kernel's place in the store-forward kernels' line, every group in");
     if (granted) {
       Expect(std::equal(at(slots + granted_bytes), at(slots + granted_bytes + sizeof(uintptr_t)),
                         page_before.begin() + static_cast<ptrdiff_t>(slots + granted_bytes - memory)),
@@ -3752,11 +4069,52 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
   {
+    // The SSE4.1 forms without their test key's yes (StlfSse41Arm 0 in the plugin's own section; the CPU's no takes
+    // the same path): one line says so, their sites are only checked and hold the game's bytes, no slot is asked
+    // for them (71 bytes: 7 of slack and 8 for each of the 8 forms in front of them), every other site is written.
+    write_ini(true, true);
+    WritePrivateProfileStringW(INI_SECTION, INI_STLF_SSE41_ARM, L"0", ini_path.c_str());
+    const size_t used_before = near_code_used;
+    const auto [plugin, result] = init_case(L"stlf_sse41_arm_off", 0);
+    const auto [slots, kernels] = maths_placed();
+    constexpr size_t GATED_SLOTS_BYTES = 71;
+    constexpr size_t GATED_FORMS = 8;
+    static_assert(GATED_FORMS == FORM_STLF_DCD0EB);
+    Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && kernels != 0
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + GATED_SLOTS_BYTES
+               && logged_count("renodx_attila64: game code: stlf sse4.1 forms: SSE4.1 arm off, their sites checked "
+                               "only")
+                      == 1
+               && std::ranges::all_of(CALL_SITES,
+                                      [&](const CallSite& call) {
+                                        const Site& site = SITES[call.label];
+                                        if (call.form < GATED_FORMS) {
+                                          return logged_line(site_line(site, "applied")) && !holds_game_bytes(site);
+                                        }
+                                        return logged_line(site_line(site, "checked (check only)"))
+                                               && holds_game_bytes(site);
+                                      })
+               && std::ranges::all_of(CODE_PATCHES,
+                                      [&](const CodePatch& patch) {
+                                        return logged_line(site_line(SITES[patch.label], "applied"));
+                                      })
+               && logged_line(stlf_kernels_line(kernels, GATED_FORMS))
+               && Logged("slots asked 71 B, granted 8 of 11 forms)"),
+           "multiply: with StlfSse41Arm 0 the three SSE4.1 forms are asked no slot and their sites only checked, said "
+           "in one line; every other site and rewrite is written");
+    if (kernels != 0 && plugin.game_started != nullptr) {
+      plugin.game_started(&api);
+      Expect(plugin.block->rows_changed.load() == 0 && !Logged("changed after we wrote it")
+                 && !Logged("changed after we patched it"),
+             "multiply, game start: only the asked slots are looked at again");
+    }
+  }
+  {
     // No room for the slots at all (every request refused, down to the maths forms' alone): no call site is written,
     // they are only checked, the row stays in with its stubs and its rewrites in place, which need no slot.
     write_ini(true, true);
     const size_t used_before = near_code_used;
-    failing_code_calls = ((uint32_t{1} << (FORM_COUNT - FORM_MATHS_COUNT + 2)) - 1) << 1;
+    failing_code_calls = ((uint32_t{1} << (FORM_COUNT - FORM_MATHS_COUNT + 1)) - 1) << 1;
     const auto [plugin, result] = init_case(L"maths_no_slots", 0);
     Expect(result == 0 && failing_code_calls == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
                && logged_line("renodx_attila64: game code: x87 maths: no code near the game for its slots ("
@@ -3805,7 +4163,7 @@ int wmain(int argc, wchar_t** argv) {
   // memory that can be run.
   const auto kernels_stand = [&](uintptr_t memory) {
     uintptr_t entry = 0;
-    std::memcpy(&entry, at(stubs_at(memory + game_code::LEAD_GAP_BYTES + stubs_bytes, 0)), sizeof(entry));
+    std::memcpy(&entry, at(slots_at(memory)), sizeof(entry));
     MEMORY_BASIC_INFORMATION pages = {};
     VirtualQuery(at(entry - game_code::MATHS_ENTRIES[0]), &pages, sizeof(pages));
     return pages.State == MEM_COMMIT && pages.Protect == PAGE_EXECUTE_READ;
@@ -3847,7 +4205,7 @@ int wmain(int argc, wchar_t** argv) {
       &CODE_PATCHES.back() - &*std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064D08, &CodePatch::label));
   Expect(cell_group_out(L"cell_first_left",
                         (1U << (cell_patch_call + 1)) | (1U << (cell_patch_call + 2 + rewrites_behind_cell)),
-                        ((uint32_t{1} << (FORM_COUNT - FORM_MATHS_COUNT + 2)) - 1) << 1,
+                        ((uint32_t{1} << (FORM_COUNT - FORM_MATHS_COUNT + 1)) - 1) << 1,
                         "its bytes could not be put back", "skipped (WRITE_FAILED)",
                         "checked (check only)", game_code::LEAD_GAP_BYTES + stubs_bytes)
              && std::memcmp(at(cell_first.address),
@@ -4053,11 +4411,7 @@ int wmain(int argc, wchar_t** argv) {
                  && std::memcmp(at(entry), game_code::STLF_34F37F6_KERNEL.data(),
                                 game_code::STLF_34F37F6_KERNEL.size())
                         == 0
-                 && logged_count("renodx_attila64: game code: stlf kernels " + [&] {
-                      char place[64];
-                      std::snprintf(place, sizeof(place), "%#zx (28 bytes)", entry);
-                      return std::string(place);
-                    }()) == 1,
+                 && logged_count(stlf_kernels_line(kernels, FORM_COUNT)) == 1,
              "store-forward: the element copy's four windows are ours and no byte around them; the 16-byte copy's "
              "site is the call through its own slot and the nop, its kernel's line names the kernel");
     }
@@ -4204,7 +4558,7 @@ int wmain(int argc, wchar_t** argv) {
         | (1U << (copy_patch_call + 4
                   + (&CODE_PATCHES.back()
                      - &*std::ranges::find(CODE_PATCHES, COPY_ROWS[3].label, &CodePatch::label))));
-    failing_code_calls = ((uint32_t{1} << (FORM_COUNT - FORM_MATHS_COUNT + 2)) - 1) << 1;
+    failing_code_calls = ((uint32_t{1} << (FORM_COUNT - FORM_MATHS_COUNT + 1)) - 1) << 1;
     const auto [plugin, result] = init_case(L"stlf_copy_third_left", 0);
     constexpr const char* KEPT = "kept (the site behind it could not be put back)";
     Expect(failing_patch_calls == 0 && failing_code_calls == 0

@@ -338,6 +338,8 @@ int wmain(int argc, wchar_t** argv) {
       // call-only form pb_ent: the two 16-byte loads of [r14 + 0x10] and [r14 + 0x20] into xmm0 and xmm1, all written.
       // The call-only form stlf_34f37f6: the 16-byte load of [r14] into xmm0 and its store to [rax], all written.
       // The call-only form sort_entry: the 8-byte loads of [rbx] into r12 and of [r15] into rax, all written.
+      // The call-only forms stlf_dcd0eb, stlf_dcd785 and stlf_dcd83e: mulps xmm0, [rsp + d] and movaps [rsp + d], xmm0
+      // with d = 0x50, 0xa0 and 0x90, all written.
       const CallSite& call = *std::ranges::find(CALL_SITES, site.label, &CallSite::label);
       const HeldRange& range = *std::ranges::find(HELD_RANGES, site.label, &HeldRange::label);
       uint32_t cursor = site.address;
@@ -390,6 +392,27 @@ int wmain(int argc, wchar_t** argv) {
         shape = std::memcmp(at(cursor), ENTITY_LOADS.data(), ENTITY_LOADS.size()) == 0 && call.word_count == 0;
         cursor += ENTITY_LOADS.size();
         written_bytes = ENTITY_LOADS.size();
+      } else if (call.form == FORM_STLF_DCD0EB || call.form == FORM_STLF_DCD785 || call.form == FORM_STLF_DCD83E) {
+        struct Multiply {
+          MathsForm form = FORM_COUNT;
+          uint8_t length = 0;
+          std::array<uint8_t, 16> bytes = {};
+        };
+        static constexpr std::array<Multiply, 3> MULTIPLIES = {{
+            {.form = FORM_STLF_DCD0EB,
+             .length = 10,
+             .bytes = {0x0f, 0x59, 0x44, 0x24, 0x50, 0x0f, 0x29, 0x44, 0x24, 0x50}},
+            {.form = FORM_STLF_DCD785,
+             .length = 16,
+             .bytes = {0x0f, 0x59, 0x84, 0x24, 0xa0, 0x00, 0x00, 0x00, 0x0f, 0x29, 0x84, 0x24, 0xa0, 0x00, 0x00, 0x00}},
+            {.form = FORM_STLF_DCD83E,
+             .length = 16,
+             .bytes = {0x0f, 0x59, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00, 0x0f, 0x29, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00}},
+        }};
+        const Multiply& multiply = *std::ranges::find(MULTIPLIES, call.form, &Multiply::form);
+        shape = std::memcmp(at(cursor), multiply.bytes.data(), multiply.length) == 0 && call.word_count == 0;
+        cursor += multiply.length;
+        written_bytes = multiply.length;
       } else if (call.form == FORM_SORT_RESULT) {
         constexpr std::array<uint8_t, 6> RESULT_LOAD = {0xf3, 0x0f, 0x7e, 0x54, 0x24, SORT_RESULT_SLOT};
         const bool result_load = std::memcmp(at(cursor), RESULT_LOAD.data(), RESULT_LOAD.size()) == 0;
@@ -783,10 +806,11 @@ int wmain(int argc, wchar_t** argv) {
          "dll: one game run's code near the game, the game code row's too, fits the loader's page");
   // The same figure from the tables (a later hook or mid-function site needs no edit here): the loader's block for
   // each hook, each mid-function site's stub, no gap behind them, then the game code row's stubs and the sprite
-  // shadows row's guards, each with its alignment slack, then the x87 maths sites' pointer slots: one whole 64-byte
-  // line with its slack (main.cpp's request while the page has room for it), then the soldier pool's hook (a step of
-  // its own behind the game code row, outside SITES). It holds only with every row in.
-  constexpr size_t MATHS_SLOTS_REQUEST = 63 + 64;
+  // shadows row's guards, each with its alignment slack, then the x87 maths sites' pointer slots: 8 bytes for each
+  // of the 11 forms and 7 of slack (main.cpp's request while the page has room for it; past 8 forms no cache line of
+  // their own), then the soldier pool's hook (a step of its own behind the game code row, outside SITES). It holds
+  // only with every row in.
+  constexpr size_t MATHS_SLOTS_REQUEST = 7 + 88;
   constexpr size_t NEAR_CODE_BEFORE_STUBS = [] {
     size_t bytes = 0;
     for (const Site& site : SITES) {

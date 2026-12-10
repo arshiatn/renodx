@@ -342,6 +342,9 @@ inline constexpr wchar_t INI_ENABLED[] = L"Enabled";
 inline constexpr wchar_t INI_RENDER_CORE[] = L"RenderCore";
 // A test key, 1 or more: the count of usable cores the contact split's helper cap uses in place of the CPU's.
 inline constexpr wchar_t INI_CONTACT_CORES[] = L"ContactCores";
+// A test key: 0 gives the game code row's SSE4.1 forms (the line-of-sight multiplies' kernels) no slot, as on a CPU
+// without SSE4.1: their sites are checked only. Absent or any other value: the CPU decides.
+inline constexpr wchar_t INI_STLF_SSE41_ARM[] = L"StlfSse41Arm";
 // A test key: 1 prints the hand-over row's 1000-tick line, and its trace lines while the row's switch is on (the
 // bench's kinds, pkge_design.md 12.4); it changes nothing else.
 inline constexpr wchar_t INI_HAND_OVER_MEASURE[] = L"HandOverMeasure";

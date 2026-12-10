@@ -1238,9 +1238,53 @@ inline constexpr std::array<uint8_t, 33> SORT_ENTRY_KERNEL = {
     /* +0x19 prefetcht0 byte ptr [rax + 0x80] */ 0x0f, 0x18, 0x88, 0x80, 0x00, 0x00, 0x00,
     /* +0x20 ret */ 0xc3,
 };
+// The line-of-sight multiply kernels (the call-only forms stlf_dcd0eb, stlf_dcd785, stlf_dcd83e), by hand. Three
+// places of the line-of-sight code scale a vector by 1 / its length: mulps xmm0, [rsp + d]; movaps [rsp + d], xmm0,
+// with the 16 bytes at [rsp + d] stored one float at a time just before. A load is forwarded from one store that
+// holds all of its bytes (the manuals above), so the multiply's load waits for those four stores to reach the cache.
+// Each site's two instructions become a call of its kernel and a nop (sites.h CALL_PADS): the kernel builds the same
+// 16 bytes in a register of its own from four loads that each lie inside one store (movss zeroes the rest, insertps
+// puts one float into a lane and keeps the others: Intel SDM Vol. 2, their pages; insertps is SSE4.1, so the forms
+// are given a slot only on a CPU that has it, main.cpp), multiplies and does the game's store. Inside a kernel the
+// game's [rsp + d] is [rsp + d + 8]: the call's return address.
+// What stays the game's: xmm0 is the multiply's destination and the built operand its second source, as in the
+// game's instruction, so the products, MXCSR's flags, an unmasked exception and the NaN of two NaN operands (the
+// first source's, Intel SDM Vol. 1 4.8.3.5) are the same; the moves and insertps raise nothing; the store is to the
+// address the game's multiply read aligned. Apart: the kernel's own register (xmm1, xmm1, xmm8) holds the operand
+// afterwards, where the generator proves it dead (the next instruction writes xmm1 whole; xmm8 is not read up to the
+// function's ret nor by its one caller before the caller's next call), and the return address below the game's rsp
+// (the functions have calls and no operand below rsp).
+inline constexpr std::array<uint8_t, 39> STLF_DCD0EB_KERNEL = {
+    /* +0x00 movss xmm1, dword ptr [rsp + 0x58] */ 0xf3, 0x0f, 0x10, 0x4c, 0x24, 0x58,
+    /* +0x06 insertps xmm1, dword ptr [rsp + 0x5c], 0x10 */ 0x66, 0x0f, 0x3a, 0x21, 0x4c, 0x24, 0x5c, 0x10,
+    /* +0x0e insertps xmm1, dword ptr [rsp + 0x60], 0x20 */ 0x66, 0x0f, 0x3a, 0x21, 0x4c, 0x24, 0x60, 0x20,
+    /* +0x16 insertps xmm1, dword ptr [rsp + 0x64], 0x30 */ 0x66, 0x0f, 0x3a, 0x21, 0x4c, 0x24, 0x64, 0x30,
+    /* +0x1e mulps xmm0, xmm1 */ 0x0f, 0x59, 0xc1,
+    /* +0x21 movaps xmmword ptr [rsp + 0x58], xmm0 */ 0x0f, 0x29, 0x44, 0x24, 0x58,
+    /* +0x26 ret */ 0xc3,
+};
+inline constexpr std::array<uint8_t, 54> STLF_DCD785_KERNEL = {
+    /* +0x00 movss xmm1, dword ptr [rsp + 0xa8] */ 0xf3, 0x0f, 0x10, 0x8c, 0x24, 0xa8, 0x00, 0x00, 0x00,
+    /* +0x09 insertps xmm1, dword ptr [rsp + 0xac], 0x10 */ 0x66, 0x0f, 0x3a, 0x21, 0x8c, 0x24, 0xac, 0x00, 0x00, 0x00, 0x10,
+    /* +0x14 insertps xmm1, dword ptr [rsp + 0xb0], 0x20 */ 0x66, 0x0f, 0x3a, 0x21, 0x8c, 0x24, 0xb0, 0x00, 0x00, 0x00, 0x20,
+    /* +0x1f insertps xmm1, dword ptr [rsp + 0xb4], 0x30 */ 0x66, 0x0f, 0x3a, 0x21, 0x8c, 0x24, 0xb4, 0x00, 0x00, 0x00, 0x30,
+    /* +0x2a mulps xmm0, xmm1 */ 0x0f, 0x59, 0xc1,
+    /* +0x2d movaps xmmword ptr [rsp + 0xa8], xmm0 */ 0x0f, 0x29, 0x84, 0x24, 0xa8, 0x00, 0x00, 0x00,
+    /* +0x35 ret */ 0xc3,
+};
+inline constexpr std::array<uint8_t, 59> STLF_DCD83E_KERNEL = {
+    /* +0x00 movss xmm8, dword ptr [rsp + 0x98] */ 0xf3, 0x44, 0x0f, 0x10, 0x84, 0x24, 0x98, 0x00, 0x00, 0x00,
+    /* +0x0a insertps xmm8, dword ptr [rsp + 0x9c], 0x10 */ 0x66, 0x44, 0x0f, 0x3a, 0x21, 0x84, 0x24, 0x9c, 0x00, 0x00, 0x00, 0x10,
+    /* +0x16 insertps xmm8, dword ptr [rsp + 0xa0], 0x20 */ 0x66, 0x44, 0x0f, 0x3a, 0x21, 0x84, 0x24, 0xa0, 0x00, 0x00, 0x00, 0x20,
+    /* +0x22 insertps xmm8, dword ptr [rsp + 0xa4], 0x30 */ 0x66, 0x44, 0x0f, 0x3a, 0x21, 0x84, 0x24, 0xa4, 0x00, 0x00, 0x00, 0x30,
+    /* +0x2e mulps xmm0, xmm8 */ 0x41, 0x0f, 0x59, 0xc0,
+    /* +0x32 movaps xmmword ptr [rsp + 0x98], xmm0 */ 0x0f, 0x29, 0x84, 0x24, 0x98, 0x00, 0x00, 0x00,
+    /* +0x3a ret */ 0xc3,
+};
 // The kernel block: the maths kernels, then the sort result kernel at the next 16 bytes (one fetch block), then the
 // entry copy kernel at the next cache line (its 42 bytes lie in one), then the 16-byte copy kernel at the line behind
-// it (its 28 bytes lie in one), then the sort entry kernel at the line behind that (its 33 bytes lie in one).
+// it (its 28 bytes lie in one), then the sort entry kernel at the line behind that (its 33 bytes lie in one), then
+// the three line-of-sight multiply kernels, each at the next 16 bytes behind the kernel in front of it.
 inline constexpr size_t SORT_RESULT_ENTRY = (MATHS_KERNELS.size() + 15) & ~size_t{15};
 inline constexpr size_t PB_ENT_ENTRY =
     (SORT_RESULT_ENTRY + SORT_RESULT_KERNEL.size() + (BLOCK_ALIGNMENT - 1)) & ~(BLOCK_ALIGNMENT - 1);
@@ -1251,16 +1295,25 @@ static_assert(STLF_34F37F6_KERNEL.size() <= BLOCK_ALIGNMENT);
 inline constexpr size_t SORT_ENTRY_ENTRY =
     (STLF_34F37F6_ENTRY + STLF_34F37F6_KERNEL.size() + (BLOCK_ALIGNMENT - 1)) & ~(BLOCK_ALIGNMENT - 1);
 static_assert(SORT_ENTRY_KERNEL.size() <= BLOCK_ALIGNMENT);
-inline constexpr size_t KERNEL_BLOCK_BYTES = SORT_ENTRY_ENTRY + SORT_ENTRY_KERNEL.size();
+inline constexpr size_t STLF_DCD0EB_ENTRY = (SORT_ENTRY_ENTRY + SORT_ENTRY_KERNEL.size() + 15) & ~size_t{15};
+inline constexpr size_t STLF_DCD785_ENTRY = (STLF_DCD0EB_ENTRY + STLF_DCD0EB_KERNEL.size() + 15) & ~size_t{15};
+inline constexpr size_t STLF_DCD83E_ENTRY = (STLF_DCD785_ENTRY + STLF_DCD785_KERNEL.size() + 15) & ~size_t{15};
+inline constexpr size_t KERNEL_BLOCK_BYTES = STLF_DCD83E_ENTRY + STLF_DCD83E_KERNEL.size();
 // Each form's kernel in the block (what its pointer slot holds), and the Ziv leaf: in xmm0 = |A| and xmm1 = the part
 // of E that does not scale with A; out eax = the float's bits and ZF = 1 when it passes; it writes rax, rcx, rdx,
 // xmm0-xmm4 and the flags.
 inline constexpr std::array<uint16_t, FORM_COUNT> MATHS_ENTRIES = {
-    0x0, 0x440, 0x300, 0x7c0, SORT_RESULT_ENTRY, PB_ENT_ENTRY, STLF_34F37F6_ENTRY, SORT_ENTRY_ENTRY};
+    0x0, 0x440, 0x300, 0x7c0, SORT_RESULT_ENTRY, PB_ENT_ENTRY, STLF_34F37F6_ENTRY,
+    SORT_ENTRY_ENTRY, STLF_DCD0EB_ENTRY, STLF_DCD785_ENTRY, STLF_DCD83E_ENTRY};
 static_assert(FORM_SORT_RESULT == FORM_MATHS_COUNT && FORM_PB_ENT == FORM_SORT_RESULT + 1
               && FORM_STLF_34F37F6 == FORM_PB_ENT + 1 && FORM_SORT_ENTRY == FORM_STLF_34F37F6 + 1
-              && FORM_COUNT == FORM_SORT_ENTRY + 1,
+              && FORM_STLF_DCD0EB == FORM_SORT_ENTRY + 1 && FORM_STLF_DCD785 == FORM_STLF_DCD0EB + 1
+              && FORM_STLF_DCD83E == FORM_STLF_DCD785 + 1 && FORM_COUNT == FORM_STLF_DCD83E + 1,
               "MATHS_ENTRIES names each call-only form's kernel at its form's place");
+// The forms whose kernels need SSE4.1: the last ones, so a start without it asks for the slots of the forms in front
+// of them and leaves no gap (main.cpp). A form appended behind them needs a rule of its own there.
+inline constexpr size_t STLF_SSE41_FORMS = 3;
+static_assert(FORM_STLF_DCD0EB + STLF_SSE41_FORMS == FORM_COUNT, "the SSE4.1 forms are the last forms");
 inline constexpr uint16_t ZIV_LEAF = 0x8c0;
 // The kernels' one-shot bytes, in the plugin's own data (never in code memory: LEAD_GAP_BYTES below) on a cache line
 // of their own, since every kernel call of every thread reads one. Each is written once (the kernel tests it first),

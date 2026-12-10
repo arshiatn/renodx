@@ -16,7 +16,9 @@
 // no XGETBV, so no compiler flag and no inline assembly).
 // Rule: Intel SDM Vol. 1 14.3 "Detection of AVX instructions" and 14.7.1 "Detection of AVX2" (CPUID.1:ECX.AVX[bit 28],
 // CPUID.(EAX=7,ECX=0):EBX.AVX2[bit 5], and the system saving XMM and YMM state); AMD64 APM Vol. 3, CPUID (the same
-// leaves and bits); Microsoft Learn, GetEnabledXStateFeatures.
+// leaves and bits); Microsoft Learn, GetEnabledXStateFeatures. SSE4.1: Intel SDM Vol. 1 12.12.2 "Checking for SSE4.1
+// Support" (CPUID.1:ECX.SSE4_1[bit 19]); its instructions use the XMM registers alone, whose state every 64-bit
+// Windows saves, so it has no system state to ask for.
 // Each instruction set is a field of IsaSupport that lands with its first caller.
 namespace twattila::attila64_plugin::cpu_isa {
 
@@ -32,12 +34,14 @@ enum IsaState : uint8_t { ISA_NO_CPU_BIT, ISA_NO_SYSTEM_STATE, ISA_USABLE };
 
 struct IsaSupport {
   IsaState avx2 = ISA_NO_CPU_BIT;
+  IsaState sse41 = ISA_NO_CPU_BIT;
 };
 
+inline constexpr uint32_t LEAF1_ECX_SSE41 = 1u << 19;
 inline constexpr uint32_t LEAF1_ECX_AVX = 1u << 28;
 inline constexpr uint32_t LEAF7_EBX_AVX2 = 1u << 5;
 
-// The CPU bits first: a missing bit (or no leaf 7 for a leaf-7 set) is ISA_NO_CPU_BIT.
+// The CPU bits first: a missing bit (or no leaf 7 for a leaf-7 set) is ISA_NO_CPU_BIT. SSE4.1 is its bit alone.
 [[nodiscard]] constexpr IsaSupport SupportedIsa(const CpuFeatures& features) {
   IsaState avx2 = ISA_NO_CPU_BIT;
   if (features.max_leaf >= 7 && (features.leaf1_ecx & LEAF1_ECX_AVX) != 0
@@ -45,7 +49,7 @@ inline constexpr uint32_t LEAF7_EBX_AVX2 = 1u << 5;
     const uint64_t ymm_state = XSTATE_MASK_LEGACY_SSE | XSTATE_MASK_AVX;
     avx2 = (((features.enabled_state & ymm_state) == ymm_state) ? ISA_USABLE : ISA_NO_SYSTEM_STATE);
   }
-  return {.avx2 = avx2};
+  return {.avx2 = avx2, .sse41 = (((features.leaf1_ecx & LEAF1_ECX_SSE41) != 0) ? ISA_USABLE : ISA_NO_CPU_BIT)};
 }
 
 [[nodiscard]] inline CpuFeatures ReadCpuFeatures() {

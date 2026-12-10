@@ -69,7 +69,7 @@ static_assert([] {
 inline constexpr uint8_t PATCH_SITE_LONGEST = 14;
 inline constexpr uint8_t RAW_STUB_SITE_LONGEST = 8;
 inline constexpr uint8_t CALL_SITE_SHORTEST = 6;
-inline constexpr uint8_t CALL_SITE_LONGEST = 14;
+inline constexpr uint8_t CALL_SITE_LONGEST = 16;
 inline constexpr uint8_t DATA_SITE_BYTES = sizeof(uint32_t);
 static_assert([] {
   for (const Site& site : SITES) {

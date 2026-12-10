@@ -760,6 +760,9 @@ int wmain(int argc, wchar_t** argv) {
                && (cpu_isa::SupportedIsa(features).avx2 == cpu_isa::ISA_USABLE) == (ymm_state && windows_avx && windows_avx2),
            "C-G: the CPU reader's bits and its answer are Windows' own (IsProcessorFeaturePresent, "
            "GetEnabledXStateFeatures)");
+    Expect((cpu_isa::SupportedIsa(features).sse41 == cpu_isa::ISA_USABLE)
+               == (IsProcessorFeaturePresent(PF_SSE4_1_INSTRUCTIONS_AVAILABLE) != FALSE),
+           "C-G: the CPU reader's SSE4.1 answer is Windows' own (IsProcessorFeaturePresent)");
     if (failures != 0) {
       std::printf("FAIL: %d checks, %d failure(s)\n", checks, failures);
       return failures;
@@ -818,6 +821,16 @@ int wmain(int argc, wchar_t** argv) {
                                 .enabled_state = 0xe7}).avx2 == cpu_isa::ISA_NO_CPU_BIT,
                   "every other CPU bit is not the two");
     static_assert(SupportedIsa({}).avx2 == cpu_isa::ISA_NO_CPU_BIT);
+    // SSE4.1 is leaf 1's ECX bit 19 alone (the bit written out here, not the header's name for it): no leaf 7, no
+    // system state.
+    static_assert(SupportedIsa({.max_leaf = 7, .leaf1_ecx = ~uint32_t{0}, .leaf7_ebx = ~uint32_t{0},
+                                .enabled_state = ~uint64_t{0}}).sse41 == cpu_isa::ISA_USABLE);
+    static_assert(SupportedIsa({.max_leaf = 7, .leaf1_ecx = ~uint32_t{0x00080000}, .leaf7_ebx = ~uint32_t{0},
+                                .enabled_state = ~uint64_t{0}}).sse41 == cpu_isa::ISA_NO_CPU_BIT,
+                  "every other bit is not bit 19");
+    static_assert(SupportedIsa({.leaf1_ecx = 0x00080000}).sse41 == cpu_isa::ISA_USABLE, "bit 19 alone is enough");
+    static_assert(SupportedIsa(FULL).sse41 == cpu_isa::ISA_NO_CPU_BIT
+                  && SupportedIsa({}).sse41 == cpu_isa::ISA_NO_CPU_BIT);
     static_assert(!cpu_isa::IsaRowFor(cpu_isa::ISA_NO_CPU_BIT).shown);
     static_assert(cpu_isa::IsaRowFor(cpu_isa::ISA_NO_SYSTEM_STATE).shown
                   && !cpu_isa::IsaRowFor(cpu_isa::ISA_NO_SYSTEM_STATE).enabled
