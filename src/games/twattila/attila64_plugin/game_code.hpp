@@ -738,9 +738,11 @@ static_assert(std::ranges::all_of(GUARDS, [](const Guard& guard) {
 //   grouping of cr_atan2f's fast path, src/binary32/atan2/atan2f.c, MIT, its notice below): zeros by the x87's table
 //   (Intel SDM Vol. 2A, FPATAN); r = min(|y|, |x|) / max(|y|, |x|); r < 2^-30: A = r (error r^3 / 3); else
 //   A = (r P(r^2)) / Q(r^2), P and Q of degree 6 in r^2 with 1 as their constant and every coefficient positive, each
-//   as (1 + r^2 c1) + r^4 (c2 + r^2 c3) + r^8 ((c4 + r^2 c5) + r^4 c6); then pi/2 - A when |y| > |x|, pi - A when
-//   x < 0, y's sign. Its error (ours; CORE-MATH states none for this form, and its own rounding test is another): the
-//   rational differs from atan r by less than 2^-56 of it (the doubles as they are, 20000 even steps of (0, 1]);
+//   as (1 + r^2 c1) + r^4 (c2 + r^2 c3) + r^8 ((c4 + r^2 c5) + r^4 c6) (the final step (r P) / Q is ours: cr_atan2f
+//   divides P by Q, then multiplies by r); then pi/2 - A when |y| > |x|, pi - A when x < 0, y's sign. Its error (ours;
+//   CORE-MATH states none for this form, and its own rounding test is another): the rational differs from atan r by
+//   less than 2^-56 of it (the doubles as they are, 20000 even steps of (0, 1]; the whole core on every float r in (0, 1]
+//   stays within 0.0278 E);
 //   rounding, counted in 2^-53 of each value (one an operation; no sum cancels): r 1, r^2 3, r^4 7, r^8 15, P and Q
 //   below 12 each (their terms' errors by their share, largest at r = 1), (r P) / Q below 27, and below 30 behind
 //   both quadrant steps with pi's and pi/2's own 2^-54: below 2^-48 |A| together.
