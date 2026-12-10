@@ -2066,6 +2066,26 @@ int2 ReuseNeighbourTexel(uint2 id, uint neighbour) {
 #endif
 }
 
+// Colour weights (the unified mode's lab arms, U3 item 7; UNIFIED_CW_V the arm, UNIFIED_CW_0 its control, each a build of
+// its own with -D UNIFIED_PT): the bounce shaded with every candidate's resampling weight, not the chosen sample's alone;
+// the reservoir still picks and keeps its one sample. src: [P26 §6.3] (Lin et al. 2026, testbin\scratch\rpg2_\
+// p26_layout.txt :617-635); Falcor SpatialResampling.cs.slang USE_DECOUPLED_SHADING :136-137, :233. A candidate's share:
+// its weight (the merge's: target x W x M x Jacobian) / M_total x its integrand over its target (light cos / pi over
+// Luminance(light) cos), with its own visibility ray (CW-V): P26's F(y_i) carries the reconnection's visibility and our
+// target has none, so without the rays (CW_0, the control that must read BIAS) light leaks through occluders.
+// deviation: no NaN / Inf scrub (Falcor :239): our weights are finite where the merges keep them.
+#if defined(UNIFIED_PT) && (defined(UNIFIED_CW_V) || defined(UNIFIED_CW_0))
+float3 ColourShare(float3 origin, Reservoir candidate, float weight) {
+  if (!(weight > 0.f)) return 0.f;
+#if defined(UNIFIED_CW_V)
+  const float3 to_hit = candidate.hit - origin;
+  const float hit_distance = length(to_hit);
+  if (!(hit_distance > 1e-3f) || SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) return 0.f;
+#endif
+  return weight * candidate.light / (3.14159265f * Luminance(candidate.light));
+}
+#endif
+
 // ReSTIR GI's spatial reuse: a texel's reservoir merged with neighbours' on the same surface (their samples' density
 // moved to this texel: the Jacobian of their surfaces' solid angles); the chosen surface's light, if in view, is the
 // bounce.
@@ -2111,7 +2131,18 @@ void ReuseTexel(uint2 id) {
   // G2 (pairwise MIS): the texel's own reservoir merged last, its share known once every neighbour was streamed.
   const bool pairwise = (REUSE_SUSPECTS & REUSE_BIAS_PAIRWISE) != 0u;
   Reservoir combined = (Reservoir)0;
+#if defined(UNIFIED_PT) && (defined(UNIFIED_CW_V) || defined(UNIFIED_CW_0))
+  // Colour weights (ColourShare) with the plain merge and Finish only: G1's and G2's weights are not these.
+  const bool colour_weights = !pairwise && (REUSE_SUSPECTS & (REUSE_BIAS_BASIC | REUSE_BIAS_RAYTRACED)) == 0u;
+  float3 colour_sum = 0.f;
+  if (!pairwise) {
+    const float own_weight = ReuseTarget(origin, normal, own) * own.weight * own.count;
+    Merge(combined, own, own_weight, Random(uint4(id, frame, DIM_REUSE_OWN)));
+    if (colour_weights) colour_sum += ColourShare(origin, own, own_weight);
+  }
+#else
   if (!pairwise) Merge(combined, own, ReuseTarget(origin, normal, own) * own.weight * own.count, Random(uint4(id, frame, DIM_REUSE_OWN)));
+#endif
   const uint neighbours = ((reuse_tests & REUSE_TEST_NO_SPATIAL) != 0u) ? 0u : REUSE_NEIGHBOURS;
   const bool jacobian_cut = (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u;
   uint merged = 0u;   // the neighbours merged (bits), for the bias correction's second walk
@@ -2210,6 +2241,9 @@ void ReuseTexel(uint2 id) {
     } else if (Merge(combined, other, target * other.weight * other.count * jacobian, random)) {
       chosen = neighbour;
     }
+#if defined(UNIFIED_PT) && (defined(UNIFIED_CW_V) || defined(UNIFIED_CW_0))
+    if (colour_weights) colour_sum += ColourShare(origin, other, target * other.weight * other.count * jacobian);
+#endif
   }
   const float target = pairwise ? 0.f : ReuseTarget(origin, normal, combined);
   if (pairwise) {
@@ -2325,6 +2359,11 @@ void ReuseTexel(uint2 id) {
   }
 #else
   float3 arriving = ((path_flags & PATH_SKY_APART) != 0u && (reuse_tests & REUSE_TEST_NO_SKY) == 0u) ? bounce[id].rgb : 0.f;
+#if defined(UNIFIED_PT) && (defined(UNIFIED_CW_V) || defined(UNIFIED_CW_0)) && !defined(REUSE_RTXDI)
+  if (colour_weights) {
+    if (combined.count > 0.f) arriving += colour_sum / combined.count;
+  } else
+#endif
   if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {
     arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
   }
