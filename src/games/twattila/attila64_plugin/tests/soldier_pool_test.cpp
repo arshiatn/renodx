@@ -3,11 +3,12 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The block pools (block_pool.hpp's kernel; the soldier pool's soldier_pool.hpp and the scenery pool's rigid_pool.hpp,
-// their steps and game-start checks in main.cpp) against the game's allocators of soldier, rigid and decal draw
-// items: the same scripts of allocations, resets, frees and rebuilds through a referee and through ours, on one
+// The block pools (block_pool.hpp's kernel; the soldier pool's soldier_pool.hpp, the scenery pool's rigid_pool.hpp and
+// the vegetation pool's vegetation_pool.hpp, their steps and game-start checks in main.cpp) against the game's
+// allocators of soldier, rigid, decal and vegetation draw items: the same scripts of allocations, resets, frees and rebuilds through a referee and through ours, on one
 // arena at fixed addresses, so pointers, block words and chain shapes can be compared. Every case runs per pool
-// object (POOLS); a case of the rigid or the decal list has its list's name in front, the soldier pool's none.
+// object of ours (OURS); a case of the rigid, the decal or the vegetation list has its list's name in front, the
+// soldier pool's none.
 // - Part 1, without the game file: this file's own copy of the headers behind a fake loader hook at each of the
 //   game's two entries, and as the referee this file's transcription of the game's per-thread path (each line cites
 //   its address). The pass-through cases end in a counting fake behind the entry's three pushes.
@@ -16,11 +17,17 @@
 //   DLL on the mapped file: its init and game-start cases per pool key, and the same scripts entered at the game's
 //   address.
 // The rigid and the decal list share one entry and one hook: their cases also run with the other list's calls in
-// between ("mixed"), and with one list off and the other on.
+// between ("mixed"), and with one list off and the other on. The vegetation list shares its entry with the grass
+// list, which stays the game's: in part 1 a grass call must end in the counting fake (K-5); in part 2 the grass
+// list's calls with vegetation calls between them must lie where the game alone puts them (D-1a: one thread, by
+// chain place and offset), the vegetation scripts run with grass calls between them ("mixed"), and four threads on
+// both lists keep each list's chain its own, every grass pointer in the grass chain, none overlapping (K-1 mixed).
 // A failure is one line `FAIL: <case>: <what>`; a fault or a hang names the case it happened in.
-// soldier_pool_test.exe <renodx_attila64.dll> [<game ELF>] [-bench [-threads=<n>] [-pool=<soldier|rigid|decal>]]
-// [-only=<script>]; exit code = failures, 77 with none when the game-file part did not run, 124 when a case hung.
-// With -bench: the timing arms only, of the soldier pool or of the one -pool= names (0 = every bar passed, 1 = a bar
+// soldier_pool_test.exe <renodx_attila64.dll> [<game ELF>] [-bench [-threads=<n>]]
+// [-pool=<soldier|rigid|decal|vegetation|grass>] [-only=<script>]; exit code = failures, 77 with none when the game-file part did not run, 124 when a case hung.
+// With -pool=<name> and no -bench: that pool's cases alone (of its pool key's cases those of its own list).
+// With -bench: the timing arms only, of the soldier pool or of the one -pool= names; the grass list's arms (its calls
+// through the vegetation pool's hook against the game's entry) are recorded, not judged (0 = every bar passed, 1 = a bar
 // failed, or a check before the arms did, or -threads= is none of 16, 8, 1; 3 = the run is void, 77 = recorded
 // without the game file, not judged; without the game file a failed check gives the failure count and no arm).
 // With -only=<script> (K-3, K-2m, ...): of the scripts that one alone, in both parts, and none of the cases that are
@@ -54,6 +61,7 @@
 #include "../patcher.hpp"
 #include "../rigid_pool.hpp"
 #include "../soldier_pool.hpp"
+#include "../vegetation_pool.hpp"
 #include "fake_loader.hpp"
 
 namespace {
@@ -62,6 +70,10 @@ using namespace twattila::attila64_plugin;
 using namespace twattila::attila64_plugin::test;
 using battle_step::At;
 using block_pool::PoolFn;
+
+// A list sort's keys: one uint64_t; the decal list's int32_t, then the float 4 bytes below it; the vegetation list's
+// uint64_t, then the float 8 bytes above it.
+enum Keys : uint8_t { KEYS_UINT64, KEYS_DECAL, KEYS_VEGETATION };
 
 // A pool object under test: the game's addresses and layout once more, as this file's own literals (the headers'
 // constants are under test), and the headers' state for it.
@@ -79,36 +91,53 @@ struct Pool {
   uint32_t data;         // a block's data bytes: the next block's address at +data, the used word at +data + 8
   uint32_t item_bytes;   // an item as the add sites ask for it (`mov esi, <bytes>`, `mov edx, 2`)
   uint32_t frame_items;  // K-2's frame: four takes of blocks
-  size_t key_at;         // the sort key: a uint64_t; the decal list's an int32_t, with a float 4 bytes below
+  size_t key_at;         // the sort's first key
   size_t serial_at;      // where the sort cases keep a record's number: bytes the sort does not read
-  bool decal_keys;
+  Keys keys;
   int sibling;  // the other object behind the same entry (an index of POOLS), or -1
-  void* replacement;
+  void* replacement;  // null, with every pointer below: an object that stays the game's (no state of ours)
   block_pool::WayBack* way_back;
   std::atomic<bool>* reviewed;
   block_pool::ThreadBatch* batches;
   std::shared_mutex* chain;
 };
-// Soldier: need 0x10c, 14 to a block. Rigid: need 0xcc, 19 to a block. Decal: need 0xa4, 24 to a block.
-const std::array<Pool, 3> POOLS = {{
+// Soldier: need 0x10c, 14 to a block. Rigid: need 0xcc, 19 to a block. Decal: need 0xa4, 24 to a block. Vegetation:
+// need 0xc4, 20 to a block. Grass: need 0x74, 34 to a block.
+const std::array<Pool, 5> POOLS = {{
     {.name = "", .list_word = "list", .object = 0x52700d0, .entry = 0x353dd70, .table = 0x3c7fc10, .reset = 0x3418500, .free = 0x34f40d0, .resize = 0x353e690, .sort = 0x353e120,
      .sort_finish = 0x353e470, .data = 0xf78, .item_bytes = 0x108, .frame_items = 400, .key_at = 0x78, .serial_at = 0,
-     .decal_keys = false, .sibling = -1, .replacement = reinterpret_cast<void*>(&soldier_pool::PoolEntry),
+     .keys = KEYS_UINT64, .sibling = -1, .replacement = reinterpret_cast<void*>(&soldier_pool::PoolEntry),
      .way_back = &soldier_pool::way_back, .reviewed = &block_pool::review<0xf78, 0x52700d0>.reviewed,
      .batches = block_pool::batches<0xf78, 0x52700d0>.data(), .chain = &block_pool::chain_lock<0xf78, 0x52700d0>.chain},
     {.name = "rigid ", .list_word = "rigid list", .object = 0x525be78, .entry = 0x33937a0,
      .table = 0x3c1c4e0, .reset = 0x3512200, .free = 0x34f44f0, .resize = 0x338f900,
      .sort = 0x3392d90, .sort_finish = 0x33931a0, .data = 0xfa0, .item_bytes = 0xc8, .frame_items = 19 * 8 * 4,
-     .key_at = 0x50, .serial_at = 0x60, .decal_keys = false, .sibling = 2, .replacement = reinterpret_cast<void*>(&rigid_pool::RigidPoolEntry), .way_back = &rigid_pool::way_back,
+     .key_at = 0x50, .serial_at = 0x60, .keys = KEYS_UINT64, .sibling = 2, .replacement = reinterpret_cast<void*>(&rigid_pool::RigidPoolEntry), .way_back = &rigid_pool::way_back,
      .reviewed = &block_pool::review<0xfa0, 0x525be78>.reviewed, .batches = block_pool::batches<0xfa0, 0x525be78>.data(),
      .chain = &block_pool::chain_lock<0xfa0, 0x525be78>.chain},
     {.name = "decal ", .list_word = "decal list", .object = 0x5270200, .entry = 0x33937a0,
      .table = 0x3c1c4e0, .reset = 0x3461430, .free = 0, .resize = 0x338f900, .sort = 0x3538730,
      .sort_finish = 0x3538830, .data = 0xfa0, .item_bytes = 0xa0, .frame_items = 24 * 8 * 4, .key_at = 0x40,
-     .serial_at = 0x48, .decal_keys = true, .sibling = 1, .replacement = reinterpret_cast<void*>(&rigid_pool::RigidPoolEntry), .way_back = &rigid_pool::way_back,
+     .serial_at = 0x48, .keys = KEYS_DECAL, .sibling = 1, .replacement = reinterpret_cast<void*>(&rigid_pool::RigidPoolEntry), .way_back = &rigid_pool::way_back,
      .reviewed = &block_pool::review<0xfa0, 0x5270200>.reviewed, .batches = block_pool::batches<0xfa0, 0x5270200>.data(),
      .chain = &block_pool::chain_lock<0xfa0, 0x5270200>.chain},
+    {.name = "vegetation ", .list_word = "list", .object = 0x526ff08, .entry = 0x3542c30,
+     .table = 0x3c80da0, .reset = 0x35170d0, .free = 0x3524ec0, .resize = 0x35437a0, .sort = 0x35247b0,
+     .sort_finish = 0x35248b0, .data = 0xfc0, .item_bytes = 0xc0, .frame_items = 20 * 8 * 4, .key_at = 0,
+     .serial_at = 0x10, .keys = KEYS_VEGETATION, .sibling = 4,
+     .replacement = reinterpret_cast<void*>(&vegetation_pool::VegetationEntry), .way_back = &vegetation_pool::way_back,
+     .reviewed = &block_pool::review<0xfc0, 0x526ff08>.reviewed, .batches = block_pool::batches<0xfc0, 0x526ff08>.data(),
+     .chain = &block_pool::chain_lock<0xfc0, 0x526ff08>.chain},
+    // The grass list's object, behind the vegetation pool's entry: the game's alone (its sort orders equal keys by
+    // address). Its reset here is this file's transcription; it has no script of its own but D-1a's.
+    {.name = "grass ", .list_word = "", .object = 0x526fe70, .entry = 0x3542c30,
+     .table = 0x3c80da0, .reset = 0, .free = 0, .resize = 0, .sort = 0x3524fb0,
+     .sort_finish = 0x35250c0, .data = 0xfc0, .item_bytes = 0x70, .frame_items = 34 * 8 * 4, .key_at = 0,
+     .serial_at = 0, .keys = KEYS_UINT64, .sibling = 3, .replacement = nullptr, .way_back = nullptr,
+     .reviewed = nullptr, .batches = nullptr, .chain = nullptr},
 }};
+// The objects whose entry's replacement runs block_pool.hpp's kernel for them: every case runs on each of these.
+const std::span<const Pool, 4> OURS = std::span(POOLS).first<4>();
 // The pool the helpers below work on; `mixed`: every allocation and reset of a script or a threaded run is followed
 // by the same on the sibling object.
 const Pool* spec = POOLS.data();
@@ -191,8 +220,9 @@ uint8_t* At8(uintptr_t address) {
 }
 
 // The heap behind the game's heap function: blocks at a fixed stride from one base, in call order, filled with 0xcd
-// (a word the pool's code must write before it reads it shows as 0xcdcd...). Nothing is handed out twice.
-constexpr size_t STRIDE = 0xfc0;
+// (a word the pool's code must write before it reads it shows as 0xcdcd...). Nothing is handed out twice. The stride
+// is the largest block of the pools: the vegetation pool's.
+constexpr size_t STRIDE = 0xfd0;
 constexpr uint32_t ARENA_BLOCKS = 16384;
 uint8_t* arena = nullptr;
 std::atomic<uint32_t> arena_next = 0;
@@ -348,10 +378,10 @@ ATTILA64_GAME_CALL void* Model(void* pool, uint64_t size, uint32_t align_log2) n
 
 // A pool's per-frame reset (the soldier meshes': 0x3418508..0x3418554; the others' the same stores on their own
 // object). `game`: the game's own function on the mapped file, on a zeroed mesh of its own (no lists, no parts);
-// else this file's transcription.
+// else, and for a pool without a reset here (the grass list), this file's transcription.
 void ResetPool(const Pool& pool, bool game) {
   uint8_t* object = At8(pool.object);
-  if (game) {
+  if (game && pool.reset != 0) {
     static std::array<uint8_t, 0x800> mesh;
     mesh.fill(0);
     reinterpret_cast<void(ATTILA64_GAME_CALL*)(void*)>(pool.reset)(mesh.data());
@@ -656,6 +686,7 @@ void RunThreads(const std::string& prefix, uint32_t threads, uint32_t frames, ui
   const std::array<uint8_t*, 512>& slots = SlotsOf(*spec);
   const uint32_t item_bytes = spec->item_bytes;
   std::vector<std::vector<uint8_t*>> pointers(threads, std::vector<uint8_t*>(allocations));
+  std::vector<std::vector<uint8_t*>> sibling_pointers((sibling != nullptr) ? threads : 0, std::vector<uint8_t*>(allocations));
   std::atomic<uint32_t> go = 0;
   std::atomic<uint32_t> done = 0;
   std::vector<std::thread> crew;
@@ -669,7 +700,8 @@ void RunThreads(const std::string& prefix, uint32_t threads, uint32_t frames, ui
         for (uint32_t item = 0; item < allocations; ++item) {
           pointers[thread][item] = static_cast<uint8_t*>(reinterpret_cast<PoolFn>(spec->entry)(pool, item_bytes, ITEM_ALIGN));
           if (sibling != nullptr) {
-            reinterpret_cast<PoolFn>(sibling->entry)(At8(sibling->object), sibling->item_bytes, ITEM_ALIGN);
+            sibling_pointers[thread][item] = static_cast<uint8_t*>(
+                reinterpret_cast<PoolFn>(sibling->entry)(At8(sibling->object), sibling->item_bytes, ITEM_ALIGN));
           }
         }
         done.fetch_add(1);
@@ -726,12 +758,27 @@ void RunThreads(const std::string& prefix, uint32_t threads, uint32_t frames, ui
             && (frame <= 3 || count == count_at_3);
     ResetPool(*spec, game);
     if (sibling != nullptr) {
-      // The other list's chain is its own: whole, in use, and no block of it in this list's chain.
+      // The other list's chain is its own: whole, in use, and no block of it in this list's chain; and every pointer
+      // the other list gave out lies in a block of its chain, none overlapping another.
       sibling_sound = sibling_sound && sound && WalkChain(*sibling, &sibling_places)
                       && At<uint32_t>(At8(sibling->object), COUNT) >= TAKE;
       for (size_t block = 0; sibling_sound && block < places.size(); ++block) {
         sibling_sound = places[block] < 0 || sibling_places[block] < 0;
       }
+      all.clear();
+      for (uint32_t thread = 0; sibling_sound && thread < threads; ++thread) {
+        for (const uint8_t* pointer : sibling_pointers[thread]) {
+          const auto offset = static_cast<size_t>(pointer - arena);
+          sibling_sound = sibling_sound && offset < sibling_places.size() * STRIDE && sibling_places[offset / STRIDE] >= 0
+                          && (offset % STRIDE) + sibling->item_bytes <= sibling->data;
+          all.push_back(reinterpret_cast<uintptr_t>(pointer));
+        }
+      }
+      std::ranges::sort(all);
+      sibling_sound = sibling_sound
+                      && std::ranges::adjacent_find(all, [bytes = sibling->item_bytes](uintptr_t low, uintptr_t high) {
+                           return low + bytes > high;
+                         }) == all.end();
       ResetPool(*sibling, game);
     }
   }
@@ -749,7 +796,8 @@ void RunThreads(const std::string& prefix, uint32_t threads, uint32_t frames, ui
           "growing at frame 3");
   if (mixed) {
     CheckAs((prefix + Named("K-1") + tail).c_str(), sibling_sound,
-            "mixed: the other list's chain is whole, has taken blocks, and shares no block with this list's");
+            "mixed: the other list's chain is whole, has taken blocks, shares no block with this list's, and holds "
+            "every pointer the other list gave out, none overlapping");
   }
 }
 
@@ -876,29 +924,50 @@ int Bench(uint32_t only_threads, bool judged, bool game, const auto& arm) {
 }
 
 // A list sort's order, as this file reads the game's compares: ascending by the uint64_t key; the decal list's
-// descending by its dword, then ascending by its float. `sort_spec`: the pool whose records are being sorted.
+// descending by its dword, then ascending by its float; the vegetation list's ascending by its uint64_t (0x35248fb),
+// then ascending by its float (0x3524905). `sort_spec`: the pool whose records are being sorted.
 const Pool* sort_spec = POOLS.data();
 constexpr size_t DECAL_DEPTH_BELOW = 4;
+constexpr size_t VEGETATION_DEPTH_ABOVE = 8;
 bool KeyLess(void* low, void* high) {
-  if (!sort_spec->decal_keys) {
-    return At<uint64_t>(low, sort_spec->key_at) < At<uint64_t>(high, sort_spec->key_at);
+  switch (sort_spec->keys) {
+    case KEYS_DECAL: {
+      const int32_t low_key = At<int32_t>(low, sort_spec->key_at);
+      const int32_t high_key = At<int32_t>(high, sort_spec->key_at);
+      return low_key > high_key
+             || (low_key == high_key
+                 && At<float>(low, sort_spec->key_at - DECAL_DEPTH_BELOW) < At<float>(high, sort_spec->key_at - DECAL_DEPTH_BELOW));
+    }
+    case KEYS_VEGETATION: {
+      const uint64_t low_key = At<uint64_t>(low, sort_spec->key_at);
+      const uint64_t high_key = At<uint64_t>(high, sort_spec->key_at);
+      return low_key < high_key
+             || (low_key == high_key
+                 && At<float>(low, sort_spec->key_at + VEGETATION_DEPTH_ABOVE)
+                        < At<float>(high, sort_spec->key_at + VEGETATION_DEPTH_ABOVE));
+    }
+    case KEYS_UINT64:
+      break;
   }
-  const int32_t low_key = At<int32_t>(low, sort_spec->key_at);
-  const int32_t high_key = At<int32_t>(high, sort_spec->key_at);
-  return low_key > high_key
-         || (low_key == high_key
-             && At<float>(low, sort_spec->key_at - DECAL_DEPTH_BELOW) < At<float>(high, sort_spec->key_at - DECAL_DEPTH_BELOW));
+  return At<uint64_t>(low, sort_spec->key_at) < At<uint64_t>(high, sort_spec->key_at);
 }
 // A record's keys by rank, 0..3, in the sort's order; equal ranks are equal keys.
 constexpr uint32_t RANKS = 4;
 void WriteKeys(uint8_t* record, uint32_t rank) {
   static constexpr std::array<uint64_t, RANKS> KEYS = {0x0000000100000000, 0x2000080000000001, 0x4000000000000300,
                                                        0x8000000000000000};
-  if (sort_spec->decal_keys) {
-    At<int32_t>(record, sort_spec->key_at) = ((rank < 2) ? 3 : 0);
-    At<float>(record, sort_spec->key_at - DECAL_DEPTH_BELOW) = ((rank % 2 == 0) ? 0.25F : 2.0F);
-  } else {
-    At<uint64_t>(record, sort_spec->key_at) = KEYS[rank];
+  switch (sort_spec->keys) {
+    case KEYS_DECAL:
+      At<int32_t>(record, sort_spec->key_at) = ((rank < 2) ? 3 : 0);
+      At<float>(record, sort_spec->key_at - DECAL_DEPTH_BELOW) = ((rank % 2 == 0) ? 0.25F : 2.0F);
+      break;
+    case KEYS_VEGETATION:
+      At<uint64_t>(record, sort_spec->key_at) = KEYS[(rank < 2) ? 0 : 2];
+      At<float>(record, sort_spec->key_at + VEGETATION_DEPTH_ABOVE) = ((rank % 2 == 0) ? 0.25F : 2.0F);
+      break;
+    case KEYS_UINT64:
+      At<uint64_t>(record, sort_spec->key_at) = KEYS[rank];
+      break;
   }
 }
 
@@ -953,6 +1022,13 @@ constexpr std::array<OwnRange, 58> SCENERY_RANGES = {{
     {0x34099bc, 0xa3},  {0x3409ea7, 0xff},  {0x340bd68, 0xc0},  {0x340c271, 0x11d}, {0x341f3b5, 0xf3},
     {0x3511fe1, 0xda},  {0x33f5760, 0x8b},  {0x34618c8, 0x17},
 }};
+constexpr std::array<OwnRange, 21> VEGETATION_RANGES = {{
+    {0x3542c35, 0xe7},  {0x3542d20, 0xdf},  {0x35462f0, 0x192}, {0x351ecf0, 0x88},  {0x340d69e, 0x14},
+    {0x340ece5, 0x14},  {0x340ed95, 0x14},  {0x340c9db, 0x14},  {0x35170d0, 0xd7},  {0x3524ec0, 0xe6},
+    {0x35171b0, 0xc},   {0x3542f10, 0x4a4}, {0x3543910, 0x2e0}, {0x35171c0, 0x66},  {0x3524ce0, 0x1e0},
+    {0x4d56c0, 0xa7},   {0x340d6eb, 0xe},   {0x340dc1c, 0xe},   {0x340dca4, 0x19},  {0x340ed21, 0xe},
+    {0x340f222, 0xcd},
+}};
 // The rigid list's four sort call windows, 16 bytes each, and a rewrite's head in front of its function's address.
 constexpr std::array<uintptr_t, 4> RIGID_WINDOWS = {0x351233d, 0x32a97f6, 0x32ac9dd, 0x341f0ed};
 constexpr std::array<uint8_t, 8> REWRITE_HEAD = {0xff, 0x15, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x08};
@@ -984,7 +1060,8 @@ int wmain(int argc, wchar_t** argv) {
   const wchar_t* elf_path = nullptr;
   bool bench = false;
   uint32_t bench_threads = 0;
-  const Pool* bench_pool = POOLS.data();
+  // -pool=: the one pool whose cases, or timing arms, run.
+  const Pool* only_pool = nullptr;
   std::string only;
   for (int argument = 2; argument < argc; ++argument) {
     const std::wstring_view text = argv[argument];
@@ -997,24 +1074,26 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
       }
     } else if (text.starts_with(L"-pool=")) {
-      constexpr std::array<std::wstring_view, POOLS.size()> NAMES = {L"soldier", L"rigid", L"decal"};
+      constexpr std::array<std::wstring_view, POOLS.size()> NAMES = {L"soldier", L"rigid", L"decal", L"vegetation", L"grass"};
       const auto named = std::ranges::find(NAMES, text.substr(6));
       if (named == NAMES.end()) {
-        std::printf("FAIL: start: %ls: the timing arms run on the soldier, rigid or decal pool\n", argv[argument]);
+        std::printf("FAIL: start: %ls: the pools are soldier, rigid, decal, vegetation and (with -bench) grass\n",
+                    argv[argument]);
         return 1;
       }
-      bench_pool = &POOLS[static_cast<size_t>(named - NAMES.begin())];
+      only_pool = &POOLS[static_cast<size_t>(named - NAMES.begin())];
     } else if (text.starts_with(L"-only=")) {
       std::ranges::transform(text.substr(6), std::back_inserter(only), [](wchar_t unit) { return static_cast<char>(unit); });
     } else if (!text.empty() && elf_path == nullptr) {
       elf_path = argv[argument];
     }
   }
-  if (argc < 2) {
-    std::printf("FAIL: start: soldier_pool_test.exe <renodx_attila64.dll> [<game ELF>] [-bench [-threads=<n>] "
-                "[-pool=<soldier|rigid|decal>]] [-only=<script>]\n");
+  if (argc < 2 || (!bench && only_pool != nullptr && only_pool->replacement == nullptr)) {
+    std::printf("FAIL: start: soldier_pool_test.exe <renodx_attila64.dll> [<game ELF>] [-bench [-threads=<n>]] "
+                "[-pool=<soldier|rigid|decal|vegetation|grass>] [-only=<script>]; the grass list has timing arms only\n");
     return 1;
   }
+  const Pool* bench_pool = ((only_pool != nullptr) ? only_pool : POOLS.data());
   for (uintptr_t base = 0x10000000; arena == nullptr && base < 0x70000000; base += 0x10000000) {
     arena = static_cast<uint8_t*>(
         VirtualAlloc(reinterpret_cast<void*>(base), ARENA_BLOCKS * STRIDE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
@@ -1033,14 +1112,21 @@ int wmain(int argc, wchar_t** argv) {
   *std::strrchr(exe_dir, '\\') = '\0';
   LoaderApi api = MakeApi(exe_dir, GAME_HI_MIN);
   loader = &api;
-  const std::array<Group, 2> groups = {{
+  const std::array<Group, 3> groups = {{
       {.word = "soldier", .key = INI_SOLDIER_POOL, .entry = 0x353dd70, .table = 0x3c7fc10, .thread_path = 0x353e800,
        .site = &soldier_pool::SITE, .ranges = soldier_pool::CODE_RANGES, .table_words = soldier_pool::TABLE_WORDS,
        .own_ranges = SOLDIER_RANGES, .pools = {&POOLS[0]}, .functions = 2},
       {.word = "scenery", .key = INI_SCENERY_POOL, .entry = 0x33937a0, .table = 0x3c1c4e0, .thread_path = 0x31aa610,
        .site = &rigid_pool::SITE, .ranges = rigid_pool::CODE_RANGES, .table_words = rigid_pool::TABLE_WORDS,
        .own_ranges = SCENERY_RANGES, .pools = {&POOLS[1], &POOLS[2]}, .functions = 3},
+      {.word = "vegetation", .key = INI_VEGETATION_POOL, .entry = 0x3542c30, .table = 0x3c80da0, .thread_path = 0x35462f0,
+       .site = &vegetation_pool::SITE, .ranges = vegetation_pool::CODE_RANGES, .table_words = vegetation_pool::TABLE_WORDS,
+       .own_ranges = VEGETATION_RANGES, .pools = {&POOLS[3]}, .functions = 2},
   }};
+  // -pool=: a pool key with no case to run.
+  const auto left_out = [only_pool](const Group& group) {
+    return only_pool != nullptr && std::ranges::find(group.pools, only_pool) == group.pools.end();
+  };
   // The scripts of both parts, for the pool under test.
   const auto build_cases = [] {
     std::vector<Case> cases;
@@ -1102,14 +1188,16 @@ int wmain(int argc, wchar_t** argv) {
       }
       cases.push_back({.name = "K-4 free", .script = script});
     }
+    // 310 items: no pool's whole blocks (the vegetation pool's 20 to a block), so an index that went on in its old
+    // batch after the rebuild shows in the next item's offset.
     {
       Script script;
-      Allocate(&script, 0, 300, item_bytes);
-      Allocate(&script, 1, 300, item_bytes);
+      Allocate(&script, 0, 310, item_bytes);
+      Allocate(&script, 1, 310, item_bytes);
       script.push_back({.op = OP_FREE});
       script.push_back({.op = OP_REBUILD});
-      Allocate(&script, 0, 300, item_bytes);
-      Allocate(&script, 1, 300, item_bytes);
+      Allocate(&script, 0, 310, item_bytes);
+      Allocate(&script, 1, 310, item_bytes);
       script.push_back({.op = OP_RESET});
       Allocate(&script, 0, 100, item_bytes);
       cases.push_back({.name = PLANTED_CASE, .script = script});
@@ -1183,12 +1271,17 @@ int wmain(int argc, wchar_t** argv) {
   WriteJump(GAME_HEAP, reinterpret_cast<void*>(&ArenaAllocate));
   WriteJump(GAME_HEAP_FREE, reinterpret_cast<void*>(&ArenaFree));
   FlushInstructionCache(GetCurrentProcess(), At8(GAME_LO), GAME_RESERVE_END - GAME_LO);
-  for (const Pool& pool : POOLS) {
+  for (const Pool& pool : OURS) {
     pool.reviewed->store(true);
   }
 
-  for (const Pool& pool : POOLS) {
+  for (const Pool& pool : OURS) {
+    if (only_pool != nullptr && &pool != only_pool) {
+      continue;
+    }
     spec = &pool;
+    // The entry's other object runs ours too (the rigid and the decal list); the grass list's is the game's alone.
+    const bool sibling_ours = pool.sibling >= 0 && POOLS[static_cast<size_t>(pool.sibling)].replacement != nullptr;
     fake_call = {};  // the pool before this one counted its pass-throughs (K-5)
     uint8_t* object = At8(pool.object);
     const std::vector<Case> cases = build_cases();
@@ -1211,7 +1304,7 @@ int wmain(int argc, wchar_t** argv) {
         const Result stale = Run(planted, ENGINE_SITE, false);
         Check(stale.units != model.units, "control: a planted rebuild that keeps a slot's old word is reported");
       }
-      if (test_case.mixes && pool.sibling >= 0) {
+      if (test_case.mixes && sibling_ours) {
         // The other list's calls in between: each list keeps its own batches, so the units are the referee's still.
         mixed = true;
         SetUpPool(SCRIPT_INDICES);
@@ -1277,9 +1370,13 @@ int wmain(int argc, wchar_t** argv) {
       SetUpPool(SCRIPT_INDICES);
       std::memcpy(other_pool.data(), object, other_pool.size());
       passes_on("another object in thread mode: the game's function", other_pool.data(), 0);
+      if (pool.sibling >= 0 && !sibling_ours) {
+        passes_on("the entry's other object, the game's alone, in thread mode: the game's function",
+                  At8(POOLS[static_cast<size_t>(pool.sibling)].object), 0);
+      }
       pool.reviewed->store(false);
       passes_on("not reviewed: the game's function", object, 0);
-      if (pool.sibling >= 0) {
+      if (sibling_ours) {
         // One list off: the other list of the same entry still runs ours.
         const Pool& sibling = POOLS[static_cast<size_t>(pool.sibling)];
         const uint32_t calls_before = fake_call.calls;
@@ -1330,7 +1427,7 @@ int wmain(int argc, wchar_t** argv) {
       const std::array<uint32_t, 3> referee = RefereeCounts(threads, 3000, ENGINE_MODEL, false);
       RunThreads("", threads, 50, 3000, referee, false);
     }
-    if (pool.sibling >= 0) {
+    if (sibling_ours) {
       Begin(Named("K-1 mixed (4 threads)"));
       const std::array<uint32_t, 3> referee = RefereeCounts(4, 3000, ENGINE_MODEL, false);
       mixed = true;
@@ -1355,6 +1452,9 @@ int wmain(int argc, wchar_t** argv) {
 
   // E-3: every range's hash and the table word in memory, by this file's own list of the ranges.
   for (const Group& group : groups) {
+    if (left_out(group)) {
+      continue;
+    }
     Begin(std::string(group.pools[0]->name) + "E-3");
     bool ranges_hold = group.ranges.size() == group.own_ranges.size();
     for (size_t range = 0; ranges_hold && range < group.own_ranges.size(); ++range) {
@@ -1477,9 +1577,7 @@ int wmain(int argc, wchar_t** argv) {
       std::printf("FAIL: bench: %d failure(s) in the checks before the timing arms: no arm was run\n", failures);
       return 1;
     }
-    const Group& group = *std::ranges::find_if(groups, [bench_pool](const Group& candidate) {
-      return std::ranges::find(candidate.pools, bench_pool) != candidate.pools.end();
-    });
+    const Group& group = *std::ranges::find(groups, bench_pool->entry, &Group::entry);
     const auto [plugin, result] = load(group, true, -1, nothing);
     if (result != 0 || LinesWith(applied_line(group)) != 1) {
       std::printf("FAIL: bench: the DLL's init did not put the pool's hook in\n");
@@ -1494,7 +1592,7 @@ int wmain(int argc, wchar_t** argv) {
     spec = bench_pool;
     std::array<uint8_t, ENTRY_BYTES.size()> hook_bytes;
     std::memcpy(hook_bytes.data(), At8(spec->entry), hook_bytes.size());
-    return Bench(bench_threads, true, true, [&hook_bytes](bool ours) {
+    return Bench(bench_threads, bench_pool->replacement != nullptr, true, [&hook_bytes](bool ours) {
       std::memcpy(At8(spec->entry), (ours ? hook_bytes : ENTRY_BYTES).data(), ENTRY_BYTES.size());
       FlushInstructionCache(GetCurrentProcess(), At8(spec->entry), ENTRY_BYTES.size());
       return reinterpret_cast<PoolFn>(spec->entry);
@@ -1505,7 +1603,10 @@ int wmain(int argc, wchar_t** argv) {
   // output must be its input's records in key order, and the two layouts' outputs the same records in the same
   // order. The grass sort (which orders by address) on the same cases is the control that the harness sees a layout;
   // the same cases without the two calls are the control that the sort ran.
-  for (const Pool& pool : POOLS) {
+  for (const Pool& pool : OURS) {
+    if (only_pool != nullptr && &pool != only_pool) {
+      continue;
+    }
     spec = &pool;
     sort_spec = &pool;
     Begin(Named("E-1"));
@@ -1591,11 +1692,33 @@ int wmain(int argc, wchar_t** argv) {
     Result unlocked;
     std::array<uint32_t, 3> counts = {};
     std::array<uint32_t, 3> mixed_counts = {};
+    // D-1a, for a pool whose entry's other object is the game's alone: that object's calls on their own.
+    Script other_script;
+    Result other_run;
+    std::vector<Unit> other_units;
+    uint32_t other_count = 0;
   };
-  std::array<GameRuns, POOLS.size()> game;
+  // Where each allocation of a run on `spec` lies in the pool's chain as it is now: its block's place in the chain
+  // and its offset in the block (an object the game runs on both sides of a compare: the chain is the game's).
+  const auto chain_units = [](const Result& run) {
+    std::vector<int32_t> places;
+    std::vector<Unit> units;
+    const bool whole = WalkChain(*spec, &places);
+    for (const uint8_t* pointer : run.pointers) {
+      const auto offset = static_cast<size_t>(pointer - arena);
+      units.push_back((whole && offset < places.size() * STRIDE)
+                          ? Unit{.ordinal = static_cast<uint32_t>(places[offset / STRIDE]), .offset = static_cast<uint32_t>(offset % STRIDE)}
+                          : Unit{.ordinal = ~0u, .offset = ~0u});
+    }
+    return units;
+  };
+  std::array<GameRuns, OURS.extent> game;
   Script short_script;
-  for (size_t index = 0; index < POOLS.size(); ++index) {
-    spec = &POOLS[index];
+  for (size_t index = 0; index < OURS.size(); ++index) {
+    if (only_pool != nullptr && &OURS[index] != only_pool) {
+      continue;
+    }
+    spec = &OURS[index];
     uint8_t* object = At8(spec->object);
     Begin(Named("E-2 the game's runs"));
     GameRuns& mine = game[index];
@@ -1617,8 +1740,26 @@ int wmain(int argc, wchar_t** argv) {
           "the game's unlocked mode takes no lock");
     mine.counts = RefereeCounts(8, 3000, ENGINE_SITE, true);
     mine.mixed_counts = RefereeCounts(4, 3000, ENGINE_SITE, true);
+    if (spec->sibling >= 0 && POOLS[static_cast<size_t>(spec->sibling)].replacement == nullptr) {
+      // 10000 calls of the other object's, four indices in random turns, three frames.
+      const Pool& other = POOLS[static_cast<size_t>(spec->sibling)];
+      std::mt19937 other_random(1595);
+      for (uint32_t call = 0; call < 10000; ++call) {
+        if (call == 4000 || call == 7000) {
+          mine.other_script.push_back({.op = OP_RESET});
+        }
+        Allocate(&mine.other_script, static_cast<uint16_t>(other_random() % 4), 1, other.item_bytes);
+      }
+      spec = &other;
+      SetUpPool(SCRIPT_INDICES);
+      mine.other_run = Run(mine.other_script, ENGINE_SITE, true);
+      mine.other_units = chain_units(mine.other_run);
+      mine.other_count = At<uint32_t>(At8(other.object), COUNT);
+      Check(mine.other_run.unsound == nullptr && lock_calls.load() != 0 && mine.other_count > 4,
+            "the entry's other object alone: the game's path, sound, on the pool's lock");
+    }
   }
-  Check(holds_game_bytes(groups[0]) && holds_game_bytes(groups[1]), "no hook stood at an entry in these runs");
+  Check(std::ranges::all_of(groups, holds_game_bytes), "no hook stood at an entry in these runs");
   // Calls of the short script on a pool object reach the game's per-thread path (its lock is taken, its pointers come
   // back), or run ours (the same pointers without the lock). `table`: the object's first word for the run, 0: the
   // game's.
@@ -1639,6 +1780,9 @@ int wmain(int argc, wchar_t** argv) {
   std::vector<std::pair<uintptr_t, uintptr_t>> printed_ranges;
 
   for (const Group& group : groups) {
+    if (left_out(group)) {
+      continue;
+    }
     const Group& other_group = groups[(&group == groups.data()) ? 1 : 0];
     const std::string tag = group.pools[0]->name;
     const std::string differs_line = line_of(group, "game code differs (");
@@ -1735,8 +1879,32 @@ int wmain(int argc, wchar_t** argv) {
             "the start: the pool's line on the game's own sorts, no other line of the pool, none of the other pool");
       uint32_t locks = 0;
       for (const Pool* pool : group.pools) {
+        if (only_pool != nullptr && pool != only_pool) {
+          continue;
+        }
         spec = pool;
         const GameRuns& mine = game[static_cast<size_t>(pool - POOLS.data())];
+        const bool sibling_ours = pool->sibling >= 0 && POOLS[static_cast<size_t>(pool->sibling)].replacement != nullptr;
+        if (pool->sibling >= 0 && !sibling_ours && only.empty()) {
+          // D-1a: the other object's calls, each followed by one of this pool's on the same index (which runs ours and
+          // takes its blocks out of the same heap): every one in the chain place and at the offset of the run alone,
+          // the chain as long.
+          Begin("E-2 " + Named("D-1a"));
+          const Pool& other = POOLS[static_cast<size_t>(pool->sibling)];
+          spec = &other;
+          mixed = true;
+          SetUpPool(SCRIPT_INDICES);
+          const Result between = Run(mine.other_script, ENGINE_SITE, true);
+          mixed = false;
+          Check(between.unsound == nullptr && chain_units(between) == mine.other_units
+                    && At<uint32_t>(At8(other.object), COUNT) == mine.other_count && between.units == mine.other_run.units,
+                "the entry's other object with this pool's calls between: each allocation in the chain place and at the "
+                "offset of its run alone, the same chain length");
+          const uint32_t count = At<uint32_t>(At8(pool->object), COUNT);
+          Check(lock_calls.load() != 0 && count >= TAKE && count % TAKE == 0,
+                "control: the other object's calls took the game's lock, and this pool's took whole batches between them");
+          spec = pool;
+        }
         for (size_t index = 0; index < mine.cases.size(); ++index) {
           if (!only.empty() && mine.cases[index].name != only) {
             continue;
@@ -1756,7 +1924,11 @@ int wmain(int argc, wchar_t** argv) {
             SetUpPool(SCRIPT_INDICES);
             const Result both = Run(mine.cases[index].script, ENGINE_SITE, true);
             mixed = false;
-            locks += lock_calls.load();
+            if (sibling_ours) {
+              locks += lock_calls.load();
+            } else {
+              Check(lock_calls.load() != 0, "mixed: the entry's other object is the game's path, on the pool's lock");
+            }
             Compare("E-2 ", mine.cases[index], mine.runs[index], both, true);
           }
         }
@@ -1767,6 +1939,9 @@ int wmain(int argc, wchar_t** argv) {
         continue;
       }
       for (const Pool* pool : group.pools) {
+        if (only_pool != nullptr && pool != only_pool) {
+          continue;
+        }
         spec = pool;
         const GameRuns& mine = game[static_cast<size_t>(pool - POOLS.data())];
         Begin("E-2 " + Named("K-1"));
@@ -1777,7 +1952,9 @@ int wmain(int argc, wchar_t** argv) {
           mixed = true;
           RunThreads("E-2 ", 4, 10, 3000, mine.mixed_counts, true);
           mixed = false;
-          Check(lock_calls.load() == 0, "four threads on both lists through the DLL: the game's lock is never taken");
+          Check((lock_calls.load() == 0) == (POOLS[static_cast<size_t>(pool->sibling)].replacement != nullptr),
+                "four threads on both lists through the DLL: the game's lock is taken only for a list that is the game's "
+                "alone");
         }
         // (b): the unlocked mode through the hook's way back.
         Begin(tag + "I-2 (b)");
@@ -2044,7 +2221,7 @@ int wmain(int argc, wchar_t** argv) {
   // of one function for the whole list) in one window or in all four is probed through that function; with all four
   // rewritten the game's code check still holds (no held range reaches into a window). Any other bytes in a window,
   // or a rewrite whose function orders by address, leave the rigid list the game's and the decal list ours.
-  {
+  if (!left_out(groups[1])) {
     const Group& group = groups[1];
     const auto rewrite = [](uintptr_t window, void* function) {
       std::memcpy(At8(window), REWRITE_HEAD.data(), REWRITE_HEAD.size());
@@ -2102,27 +2279,31 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
 
-  // I-2 (m): both pool keys on in one module: both hooks in, both on after the start, and every code range the two
+  // I-2 (m): every pool key on in one module: every hook in, every pool on after the start, and every code range the
   // code lines printed apart from every other.
-  Begin("I-2 (m) both pools");
-  {
+  if (only_pool == nullptr) {
+    Begin("I-2 (m) every pool");
     const auto [plugin, result] = load(groups[0], true, -1, nothing, true);
-    Check(result == 0 && LinesWith(applied_line(groups[0])) == 1 && LinesWith(applied_line(groups[1])) == 1
-              && *At8(groups[0].entry) == 0xe9 && *At8(groups[1].entry) == 0xe9,
-          "both keys on: both hooks in");
+    Check(result == 0 && std::ranges::all_of(groups, [&applied_line](const Group& group) {
+            return LinesWith(applied_line(group)) == 1 && *At8(group.entry) == 0xe9;
+          }),
+          "every key on: every hook in");
     if (plugin.game_started != nullptr) {
       plugin.game_started(&api);
-      Check(LinesWith(start_line(groups[0], all_on)) == 1 && LinesWith(start_line(groups[1], all_on)) == 1
-                && group_runs(groups[0], true) && group_runs(groups[1], true) && plugin.block->rows_changed.load() == 0,
-            "both keys on: the start turns both pools on");
+      Check(plugin.block->rows_changed.load() == 0 && std::ranges::all_of(groups, [&](const Group& group) {
+              return LinesWith(start_line(group, all_on)) == 1 && group_runs(group, true);
+            }),
+            "every key on: the start turns every pool on");
     }
     std::ranges::sort(printed_ranges);
-    Check(printed_ranges.size() == groups[0].functions + groups[1].functions
+    Check(printed_ranges.size() == groups[0].functions + groups[1].functions + groups[2].functions
               && std::ranges::adjacent_find(printed_ranges, [](const auto& low, const auto& high) { return low.second > high.first; })
                      == printed_ranges.end(),
-          "the pools' printed code ranges (two of the soldier pool, three of the scenery pool) are pairwise disjoint");
+          "the pools' printed code ranges (two of the soldier pool, three of the scenery pool, two of the vegetation "
+          "pool) are pairwise disjoint");
   }
 
-  std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
+  std::printf("%s: %d checks, %d failure(s)%s\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures,
+              (only_pool != nullptr) ? " (-pool=)" : "");
   return failures;
 }

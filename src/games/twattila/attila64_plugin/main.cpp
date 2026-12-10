@@ -13,8 +13,8 @@
 // count the add-on's key asks for into the game's data, puts hand-made stubs in front of game code and maths kernels
 // behind x87 windows, and writes the game's square root calls as sqrtss in place (game_code.hpp: the same results,
 // faster), and guards the game's sound mix against a null buffer (sound_guard.hpp), and gives each thread its own
-// blocks of the game's soldier pool (soldier_pool.hpp) and of its scenery pool (rigid_pool.hpp; both on
-// block_pool.hpp's kernel). The loader loads it from its
+// blocks of the game's soldier pool (soldier_pool.hpp), of its scenery pool (rigid_pool.hpp) and of its vegetation pool
+// (vegetation_pool.hpp; all on block_pool.hpp's kernel). The loader loads it from its
 // plugins folder,
 // after its own patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by
 // build.ps1.
@@ -56,6 +56,7 @@
 #include "trampoline.hpp"
 #include "tweaks.h"
 #include "tweaks.hpp"
+#include "vegetation_pool.hpp"
 
 namespace {
 
@@ -163,12 +164,14 @@ los_lanes::Placement los_placement;
 // The fatigue memo's two sites as its hooks left them (fatigue_memo.hpp), for the game-start check.
 std::array<std::array<uint8_t, fatigue_memo::ENTRY_BYTES>, fatigue_memo::ENTRY_COUNT> memo_site_bytes = {};
 // A game start has run the soldier pool's checks (soldier_pool.hpp): only the first one can turn the pool on. The
-// scenery pool's (rigid_pool.hpp) the same.
+// scenery pool's (rigid_pool.hpp) and the vegetation pool's (vegetation_pool.hpp) the same.
 bool soldier_pool_started = false;
 bool scenery_pool_started = false;
+bool vegetation_pool_started = false;
 // Each pool's entry as the loader's hook left it (the pool's step writes it), for the game-start compare.
 AppliedSite soldier_pool_site;
 AppliedSite scenery_pool_site;
+AppliedSite vegetation_pool_site;
 
 // The engine rows (battle_step.hpp, hand_over.hpp): each with its switch in core_wanted, its lane of engine_status,
 // and the check of the game code its reasoning stands on, at init and again at the game's start.
@@ -1213,10 +1216,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       los_lanes::Install(*api, los_lanes::LANES, &los_placement);
     }
   }
-  // The block pools (block_pool.hpp): the soldier pool (soldier_pool.hpp), then the scenery pool (rigid_pool.hpp), each
-  // a step of its own behind the game code row, with a value key of its own, and this init's last requests for code
+  // The block pools (block_pool.hpp): the soldier pool (soldier_pool.hpp), then the scenery pool (rigid_pool.hpp), then
+  // the vegetation pool (vegetation_pool.hpp), each a step of its own behind the game code row, with a value key of its own, and this init's last requests for code
   // near the game but the fatigue memo's. A step never writes rows_applied, rows_refused or rows_changed and no other
-  // site: whatever refuses a pool leaves the row, every site of it and the other pool as they are, and the row's own
+  // site: whatever refuses a pool leaves the row, every site of it and the other pools as they are, and the row's own
   // refusals never reach a pool's site (it is not in SITES). The hook stays the game's own function until the game's
   // start has checked the code and the list sort (block_pool::review). `functions`: the entry's replacement, then
   // its code out of line (a take function per object); `lists`: the code line's word for more than one object.
@@ -1280,6 +1283,12 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                        reinterpret_cast<uintptr_t>(&block_pool::TakeBatch<rigid_pool::BLOCK_DATA, rigid_pool::RIGID_POOL>),
                        reinterpret_cast<uintptr_t>(&block_pool::TakeBatch<rigid_pool::BLOCK_DATA, rigid_pool::DECAL_POOL>)},
             " (2 lists)", &scenery_pool_site, &rigid_pool::way_back.original);
+  pool_step("vegetation", INI_VEGETATION_POOL, VEGETATION_POOL_DEFAULT, vegetation_pool::SITE, vegetation_pool::CODE_RANGES,
+            vegetation_pool::TABLE_WORDS, vegetation_pool::CODE_LINE,
+            std::array{reinterpret_cast<uintptr_t>(&vegetation_pool::VegetationEntry),
+                       reinterpret_cast<uintptr_t>(
+                           &block_pool::TakeBatch<vegetation_pool::BLOCK_DATA, vegetation_pool::POOL>)},
+            "", &vegetation_pool_site, &vegetation_pool::way_back.original);
   // The fatigue memo (fatigue_memo.hpp), a piece of its own behind the game code row, which is final here, and the
   // last taker of the loader's page in this init: a full page costs only the memo. Its two entry hooks are no sites of
   // the row: nothing here refuses, applies or changes a row, and the row's loops never see them; left out, the game's
@@ -1695,6 +1704,8 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
   };
   // A key out of three values per record, in neither layout's key order.
   constexpr std::array<uint64_t, 3> PROBE_KEYS = {0x4000000000000300, 0x0000000100000000, 0x2000080000000001};
+  // A second key of the decal and the vegetation records, a float out of three values.
+  constexpr std::array<float, 3> PROBE_DEPTHS = {0.5F, 0.0F, 1.0F};
   const auto key_ascends = [](size_t key_at) {
     return [key_at](void* before, void* item) {
       return battle_step::At<uint64_t>(before, key_at) <= battle_step::At<uint64_t>(item, key_at);
@@ -1783,7 +1794,6 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
           key_ascends(rigid_pool::RIGID_PROBE_KEY));
     }
     // Two values of the dword and three of the float per record: ties in each.
-    constexpr std::array<float, 3> PROBE_DEPTHS = {0.5F, 0.0F, 1.0F};
     decal_holds = decal_holds
                   && sort_ignores_addresses(
                       "scenery", "decal list", rigid_pool::DECAL_PROBE_SERIAL,
@@ -1814,6 +1824,36 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
     rigid_reviewed.store(rigid_holds, std::memory_order_relaxed);
     decal_reviewed.store(decal_holds, std::memory_order_relaxed);
     scenery_pool_started = true;
+  }
+  // The vegetation pool: its list's sort as the list's prepare calls it (0x35171f8..0x3517218). Two values of the
+  // key and three of the float per record: ties in each.
+  if (vegetation_pool_site.applied) {
+    std::atomic<bool>& reviewed = block_pool::review<vegetation_pool::BLOCK_DATA, vegetation_pool::POOL>.reviewed;
+    // A later start of a pool that is off asks the sort nothing and prints no sort line: it cannot turn the pool on.
+    const bool holds =
+        pool_holds("vegetation", vegetation_pool::SITE, vegetation_pool_site, vegetation_pool::CODE_RANGES,
+                   vegetation_pool::TABLE_WORDS, vegetation_pool::OBJECT_WORDS, vegetation_pool::CODE_LINE)
+        && (!vegetation_pool_started || reviewed.load(std::memory_order_relaxed))
+        && sort_ignores_addresses(
+            "vegetation", "list", vegetation_pool::PROBE_SERIAL,
+            [&PROBE_KEYS, &PROBE_DEPTHS](uint8_t* record, uint32_t item) {
+              battle_step::At<uint64_t>(record, vegetation_pool::PROBE_KEY) = PROBE_KEYS[((item * 5) % 3 == 0) ? 0 : 1];
+              battle_step::At<float>(record, vegetation_pool::PROBE_DEPTH) = PROBE_DEPTHS[((item * 7) + 1) % PROBE_DEPTHS.size()];
+            },
+            two_part_sort(vegetation_pool::LIST_SORT, vegetation_pool::LIST_SORT_FINISH), [](void* before, void* item) {
+              const uint64_t key_before = battle_step::At<uint64_t>(before, vegetation_pool::PROBE_KEY);
+              const uint64_t key = battle_step::At<uint64_t>(item, vegetation_pool::PROBE_KEY);
+              return key_before < key
+                     || (key_before == key
+                         && battle_step::At<float>(before, vegetation_pool::PROBE_DEPTH)
+                                <= battle_step::At<float>(item, vegetation_pool::PROBE_DEPTH));
+            });
+    if (holds) {
+      loader->log("renodx_attila64: vegetation pool: list sort checked (%u / %u items, order free of addresses)",
+                  block_pool::PROBE_COUNTS[0], block_pool::PROBE_COUNTS[1]);
+    }
+    reviewed.store(holds, std::memory_order_relaxed);
+    vegetation_pool_started = true;
   }
   loader->log("renodx_attila64: game started: %u sites unchanged", unchanged);
   // The square root sites init wrote: each still ours, and the import's slot still the loader's. A site another
