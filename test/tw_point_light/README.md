@@ -53,7 +53,8 @@ caller's input lines (the probe's position is written with mad() for that reason
   cs_5_0 `/O3`, dxc cs_6_5 / cs_6_9 `-O3`, no warnings.
 - Controls (each must change lit pixels): the falloff kind swapped (40), the model swapped (40), lowdef swapped (40;
   on seed 1's SDR inputs with the colour x 16, as the random lights seldom go above 1), the albedo squared on skinlm
-  (Revision 1 S6, 20). A control draw that fails is a setup failure, not a control that fails.
+  (Revision 1 S6, 20), the edge inputs (40: each edge run's game output lights another number of pixels than its plain
+  run's). A control draw that fails is a setup failure, not a control that fails.
 - Information: the gather 4.1 soft path (PCF) over a lit map is <= 3 ulp off V = 1 (the game's own weight sum x 1/15,
   `0x3d888889`, is not exactly 1); the 5.0 soft path is exactly 1.
 

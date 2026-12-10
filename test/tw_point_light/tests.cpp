@@ -28,8 +28,9 @@
 //   table    each variant's DXBC binds s_ssao exactly when the table says slm (the table's model is the shader's).
 // Controls (each must change the light on lit pixels; CONTROL lines): the falloff kind swapped (every variant), the
 // albedo squared on skinlm (Revision 1 S6, the 20 skinlm variants), the model swapped (every variant), lowdef
-// swapped (every variant, on the SDR run, where the light goes above 1). A control draw that fails is a setup failure,
-// never a control that fails as it must.
+// swapped (every variant, on the SDR run, where the light goes above 1), the edge inputs (every variant: each edge
+// run's game output lights another number of pixels than its plain run's, so the edits reach the shader). A control
+// draw that fails is a setup failure, never a control that fails as it must.
 // tests.exe <repository> <the dump's cso folder> <folder of dxcompiler.dll and dxil.dll>; exit 0 when every gate passes
 // and every control fails.
 #include <windows.h>
@@ -723,6 +724,8 @@ int main(int argc, char** argv) {
   };
   std::vector<Distance> fxc_distances(VARIANTS.size());
   std::vector<Distance> edge_distances(VARIANTS.size());
+  // The game's lit pixels per variant and run: the edge inputs' control.
+  std::vector<std::vector<size_t>> game_lit(VARIANTS.size(), std::vector<size_t>(runs.size(), 0));
   std::vector<Distance> shipped_distances(VARIANTS.size());
   std::vector<Distance> dxc_distances(VARIANTS.size());
   std::vector<Distance> pair_distances(VARIANTS.size());
@@ -751,8 +754,10 @@ int main(int argc, char** argv) {
       const auto game = Draw(game_shader.written.Get(), game_shader.code.Get(), inputs);
       auto ours = Draw(probe_ps.Get(), probe_code.Get(), inputs, probe_constants(model, variant.linear_falloff, variant.low_def, false));
       if (game.size() != 1 || ours.size() != 4) return setup_failed("a draw");
+      const Distance distance = Compare(game[0], ours[0], false);
+      game_lit[variant.index][r] = distance.lit;
       Distance& fxc_distance = (runs[r].edge == Edge::NONE ? fxc_distances[variant.index] : edge_distances[variant.index]);
-      fxc_distance.Add(Compare(game[0], ours[0], false));
+      fxc_distance.Add(distance);
       // Controls (rgb), on run 0's inputs and lowdef on run 1's bright ones. A draw that fails is a setup failure, not a
       // control that fails.
       const auto control_draw = [&](const Inputs& control_inputs, const std::vector<float>& reference, uint32_t control_model,
@@ -902,7 +907,26 @@ int main(int argc, char** argv) {
               text + Format(", %.0f%% of pixels lit", 100.0 * double(total.lit) / double(total.values / 4)));
     const Distance& edge = edge_distances[variant.index];
     const auto [edge_within, edge_text] = bar(variant, edge);
-    byte_gate("W1 fxc edge (zero normal, reach 0) " + Name(variant), edge_within, edge.max_ulp != UINT64_MAX, edge_text);
+    byte_gate("W1 fxc edge (zero normal, reach 0) " + Name(variant), edge_within && edge.values > 0,
+              edge.max_ulp != UINT64_MAX && edge.values > 0, edge_text);
+    // Without the edits the edge runs repeat their plain runs and every edge gate passes: each must light another number
+    // of the game's pixels than the plain run of its seed and HDR.
+    size_t edge_runs = 0;
+    size_t edge_moved = 0;
+    std::string edge_lit;
+    for (size_t r = 0; r < runs.size(); ++r) {
+      if (runs[r].edge == Edge::NONE) continue;
+      const auto plain = std::ranges::find_if(runs, [&](const Run& run) {
+        return run.edge == Edge::NONE && run.seed == runs[r].seed && run.hdr == runs[r].hdr;
+      });
+      const size_t edge_count = game_lit[variant.index][r];
+      const size_t plain_count = game_lit[variant.index][size_t(plain - runs.begin())];
+      ++edge_runs;
+      edge_moved += (edge_count != plain_count) ? 1 : 0;
+      edge_lit += Format("%s%zu vs %zu", edge_lit.empty() ? "" : ", ", edge_count, plain_count);
+    }
+    control("edge inputs change the game's lit pixels " + Name(variant), edge_runs > 0 && edge_moved == edge_runs,
+            "lit pixels, edge vs plain run: " + edge_lit);
     // The game's bytes as shipped (refactoringAllowed): W1's bar on WARP (the flag changes nothing there), information on
     // the GPU (its driver may fold them).
     if (warp) {
