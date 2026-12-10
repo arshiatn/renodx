@@ -188,6 +188,27 @@ Check ($link -match '(?s)inline constexpr uint32_t KNOWN_ROWS = [^;]*~plugin::Ro
 Check ($link.Contains('inline constexpr auto SOUND_GUARD_KEY = Narrow(plugin::INI_SOUND_GUARD);') -and $link.Contains('{.name = SOUND_GUARD_KEY.data(), .row = plugin::ROW_SOUND_GUARD, .absent = 1},')) 'SoundGuard mirrored as its [Attila64Plugin.Values] key, absent = on'
 Check (-not ($link -match 'plugin::INI_SECTION\b|ROW_INI_KEYS') -and -not ($text -match 'attila64_plugin::INI_SECTION\b|ROW_INI_KEYS|"Attila64Plugin"')) 'the add-on never names the install section or the install keys'
 Check ($text -match '(?m)^float sound_guard_row = 1\.f;' -and $text -match '(?s)\.key = "SoundGuard",\s+\.binding = &sound_guard_row,\s+\.default_value = 1\.f,') 'SoundGuard starts On (default 1)'
+# The game code row's pieces on the CPU page (the port only): each row's key, binding, plugin row and restart switch, its
+# binding mirrored to that switch, and one default for the binding and the row taken from the plugin's own constant.
+# Key, binding, the add-on's default constant, RestartSwitch, the plugin's default constant.
+$pieces = @(
+  @('GameCodeAvx2', 'game_code_avx2_row', 'AVX2_GAME_CODE_DEFAULT', 'GAME_CODE_AVX2', 'GAME_CODE_AVX2_DEFAULT'),
+  @('LineOfSightLanes', 'los_lanes_row', 'FASTER_LINE_OF_SIGHT_DEFAULT', 'LOS_LANES', 'LOS_LANES_DEFAULT'),
+  @('FatigueMemo', 'fatigue_memo_row', 'FASTER_FATIGUE_LOOKUPS_DEFAULT', 'FATIGUE_MEMO', 'FATIGUE_MEMO_DEFAULT'),
+  @('SoldierPool', 'soldier_pool_row', 'FASTER_SOLDIER_POOL_DEFAULT', 'SOLDIER_POOL', 'SOLDIER_POOL_DEFAULT'))
+foreach ($piece in $pieces) {
+  $key, $binding, $default, $switch, $pluginDefault = $piece
+  $row = Block ".key = ""$key""," "`n    });"
+  Check ($row.Contains(".binding = &$binding,") -and $row.Contains(".default_value = $default,") `
+         -and $row.Contains('.plugin_row = PluginRow::GAME_CODE,') `
+         -and $row.Contains(".restart_switch = twattila::attila64_plugin_link::RestartSwitch::$switch,")) "$key row: binding, default $default, the game code row, RestartSwitch::$switch"
+  Check ($text.Contains("constexpr float $default = (twattila::attila64_plugin::$pluginDefault != 0 ? 1.f : 0.f);") `
+         -and $text -match "(?m)^float $binding = $default;") "$key starts at $default, the plugin's $pluginDefault"
+  Check ($text -match "RestartSwitch::$switch,\s+$binding != 0\.f\);") "$key's binding mirrored to RestartSwitch::$switch"
+}
+# An AVX2 row's tooltip: IsaRowFor's only where it has one (none without the CPU bit: the row is hidden; a null text
+# would end ConfigureAddon on such a CPU).
+Check ($text -match '\.tooltip = \(\(row\.needs_avx2 && avx2_row\.greyed_tooltip != nullptr\) \? avx2_row\.greyed_tooltip\s+: row\.tooltip\),') 'an AVX2 row takes IsaRowFor''s greyed tooltip only when it has one'
 Check ((Read-Source 'addon.cpp') -match '(?s)\.key = "KeepRenderCoreFree",.{0,300}?\.label = "Keep Render Core Free \(Experimental\)",\s+\.section = "Graphics \(Experimental\)",') 'KeepRenderCoreFree 32-bit label and section unchanged'
 Check ((Read-Source 'worker_pool.hpp') -match 'constexpr uint32_t MIN_GAME_CPUS = 8;') 'MIN_GAME_CPUS 8'
 # Automatic L1 (inside its row, which stays Off above): parallel from 20000 effect instances, serial below 16000, never below
