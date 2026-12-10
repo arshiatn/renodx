@@ -338,6 +338,8 @@ int wmain(int argc, wchar_t** argv) {
       // call-only form pb_ent: the two 16-byte loads of [r14 + 0x10] and [r14 + 0x20] into xmm0 and xmm1, all written.
       // The call-only form stlf_34f37f6: the 16-byte load of [r14] into xmm0 and its store to [rax], all written.
       // The call-only form sort_entry: the 8-byte loads of [rbx] into r12 and of [r15] into rax, all written.
+      // A jump entry form (pb_u16, pb_ptr): push r15; push r14; push r12 or r13 at a function's entry, all written;
+      // the window goes on to the function's end, which this walk does not decode: the held range's hashes pin it.
       const CallSite& call = *std::ranges::find(CALL_SITES, site.label, &CallSite::label);
       const HeldRange& range = *std::ranges::find(HELD_RANGES, site.label, &HeldRange::label);
       uint32_t cursor = site.address;
@@ -404,6 +406,12 @@ int wmain(int argc, wchar_t** argv) {
         shape = std::memcmp(at(cursor), COPY.data(), COPY.size()) == 0 && call.word_count == 0;
         cursor += COPY.size();
         written_bytes = COPY.size();
+      } else if (FORM_JUMP_ENTRY[call.form]) {
+        const std::array<uint8_t, 6> pushes = {0x41, 0x57, 0x41, 0x56, 0x41,
+                                               static_cast<uint8_t>((call.form == FORM_PB_U16) ? 0x54 : 0x55)};
+        shape = std::memcmp(at(cursor), pushes.data(), pushes.size()) == 0 && call.word_count == 0;
+        cursor = call.window_end;
+        written_bytes = pushes.size();
       } else if (call.form == FORM_SORT_ENTRY) {
         constexpr std::array<uint8_t, 6> ENTITY_LOADS = {0x4c, 0x8b, 0x23, 0x49, 0x8b, 0x07};
         shape = std::memcmp(at(cursor), ENTITY_LOADS.data(), ENTITY_LOADS.size()) == 0 && call.word_count == 0;
@@ -793,6 +801,15 @@ int wmain(int argc, wchar_t** argv) {
                     == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT)
                         | HAND_OVER_OFF),
          "contact split: init and the game's start find the code that was read");
+  // The two list append entries lie in functions the contact split reads: each written entry (a jmp through its
+  // form's slot, six bytes that hold this run's slot address) passes that check as ours, at init and at the game's
+  // start, only with its written bytes' value stored in its mask's place.
+  Expect(Logged("renodx_attila64: site PB_ENTRY_6B7F50 0x6b7f50: applied")
+             && Logged("renodx_attila64: site PB_ENTRY_6877B0 0x6877b0: applied") && *at(0x6b7f50) == 0xff
+             && *at(0x6b7f51) == 0x25 && *at(0x6877b0) == 0xff && *at(0x6877b1) == 0x25
+             && !Logged("PB_ENTRY_6B7F50 changed") && !Logged("PB_ENTRY_6877B0 changed"),
+         "list append entries: both written as a jmp through a slot in the default start, and the contact split's "
+         "check holds with them");
   Expect(!Logged("hand-over: game code differs") && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: applied")
              && Logged("renodx_attila64: site HANDOVER_POINT_2 0x574c8c: applied"),
          "hand-over: init and the game's start find the code that was read, both points' stubs are in on the game's "
@@ -802,10 +819,10 @@ int wmain(int argc, wchar_t** argv) {
          "dll: one game run's code near the game, the game code row's too, fits the loader's page");
   // The same figure from the tables (a later hook or mid-function site needs no edit here): the loader's block for
   // each hook, each mid-function site's stub, no gap behind them, then the game code row's stubs and the sprite
-  // shadows row's guards, each with its alignment slack, then the x87 maths sites' pointer slots: one whole 64-byte
-  // line with its slack (main.cpp's request while the page has room for it), then the soldier pool's hook (a step of
-  // its own behind the game code row, outside SITES). It holds only with every row in.
-  constexpr size_t MATHS_SLOTS_REQUEST = 63 + 64;
+  // shadows row's guards, each with its alignment slack, then the call sites' pointer slots: the eleven forms' with
+  // 7 bytes of slack (main.cpp's first request while the page has room for it), then the soldier pool's hook (a step
+  // of its own behind the game code row, outside SITES). It holds only with every row in.
+  constexpr size_t MATHS_SLOTS_REQUEST = 7 + (8 * 11);
   constexpr size_t NEAR_CODE_BEFORE_STUBS = [] {
     size_t bytes = 0;
     for (const Site& site : SITES) {
@@ -1179,9 +1196,17 @@ int wmain(int argc, wchar_t** argv) {
   // its game start: the row's lane says another mod, with one line per window; the battle step's lane is its own.
   for (const bool before_init : {true, false}) {
     const Plugin pinned = copy_on_the_game_again((before_init ? L"other_mod_init_case" : L"other_mod_start_case"));
+    // The other mod's windows by their key (the masks with more than one allowed value), not by their place: our own
+    // sites' masks stand among them in the list.
     const auto change_windows = [&] {
-      *at(battle_step::CONTACT_MASKS[0].start + 5) ^= 1;
-      *at(battle_step::CONTACT_MASKS[4].start + 5) ^= 1;
+      size_t window = 0;
+      for (const battle_step::ContactMask& mask : battle_step::CONTACT_MASKS) {
+        if (mask.value_count <= 1) continue;
+        if (window == 0 || window == 4) {
+          *at(mask.start + 5) ^= 1;
+        }
+        ++window;
+      }
     };
     {
       const std::scoped_lock lock(log_mutex);
@@ -1251,11 +1276,74 @@ int wmain(int argc, wchar_t** argv) {
                && mixed.block->engine_status.load() == LANES_UNUSED && !Logged("contact split: off"),
            "mask mix: a refused call site keeps the game's mask value beside the written sites' and the contact "
            "split's code check passes at init");
+    // The refused site comes before the two list append entries, which are written all the same.
+    Expect(refused.address != 0x6b7f50 && refused.address != 0x6877b0
+               && Logged("renodx_attila64: site PB_ENTRY_6B7F50 0x6b7f50: applied")
+               && Logged("renodx_attila64: site PB_ENTRY_6877B0 0x6877b0: applied"),
+           "mask mix: with an earlier call site refused both list append entries are written");
     if (mixed_result == 0) {
       mixed.game_started(&api);
       Expect(mixed.block->engine_status.load() == LANES_UNUSED && !Logged("contact split: off"),
              "mask mix: the check passes at the game's start too");
     }
+  }
+  // The list append entries' masks where the entries are not written: their forms without a slot (the loader's page
+  // gives the eight forms before them their slots: the requests for 11, 10 and 9 slots refused), and the add-on's
+  // value key 0. The masks keep the game's values over the game's bytes, and the check passes at init and at the
+  // game's start.
+  for (const bool no_slots : {true, false}) {
+    const Plugin unwritten = copy_on_the_game_again((no_slots ? L"entry_no_slot_case" : L"entry_value_0_case"));
+    {
+      const std::scoped_lock lock(log_mutex);
+      log_lines.clear();
+    }
+    const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
+    if (no_slots) {
+      refused_code = [](size_t n) { return n == 95 || n == 87 || n == 79; };
+    } else {
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, L"0", ini_path.c_str());
+    }
+    const int result = ((unwritten.init != nullptr) ? unwritten.init(&api) : -1);
+    refused_code = nullptr;
+    DeleteFileW(ini_path.c_str());
+    const char* words = (no_slots ? "checked (check only)" : "checked (value 0)");
+    Expect(result == 0 && Logged((std::string("renodx_attila64: site PB_ENTRY_6B7F50 0x6b7f50: ") + words).c_str())
+               && Logged((std::string("renodx_attila64: site PB_ENTRY_6877B0 0x6877b0: ") + words).c_str())
+               && Logged("slots asked 71 B, granted 8 of 10 forms)") == no_slots && *at(0x6b7f50) == 0x41
+               && *at(0x6877b0) == 0x41 && !Logged("contact split: off"),
+           "list append entries: without a slot for their forms, or with the value key 0, they are only checked and "
+           "the contact split's check passes on the game's bytes at init");
+    if (result == 0) {
+      unwritten.game_started(&api);
+      Expect(!Logged("contact split: off") && !Logged("PB_ENTRY_6B7F50 changed") && !Logged("PB_ENTRY_6877B0 changed"),
+             "list append entries: and at the game's start");
+    }
+  }
+  // Between init and the game's start: one written entry's bytes back to the game's (its mask still holds the
+  // written bytes' value), and in another copy one byte of the 16-bit append's function far behind its entry. Each is
+  // found at the game's start: the site's line, and the contact split's line with the place (the entry by its mask,
+  // as code nobody checked; the byte behind it as the game's code).
+  for (const bool entry_back : {true, false}) {
+    const Plugin changed = copy_on_the_game_again((entry_back ? L"entry_back_case" : L"entry_function_case"));
+    {
+      const std::scoped_lock lock(log_mutex);
+      log_lines.clear();
+    }
+    const int result = ((changed.init != nullptr) ? changed.init(&api) : -1);
+    Expect(result == 0 && Logged("renodx_attila64: site PB_ENTRY_6B7F50 0x6b7f50: applied") && !Logged("contact split: off"),
+           "list append entries: a copy's init writes the entry and the check holds");
+    if (result != 0) continue;
+    if (entry_back) {
+      std::memcpy(at(0x6b7f50), SITES[LABEL_PB_ENTRY_6B7F50].window.data() + SITE_MARGIN, 6);
+    } else {
+      *at(0x6b7f69) ^= 1;
+    }
+    changed.game_started(&api);
+    Expect(Logged("renodx_attila64: site PB_ENTRY_6B7F50 changed after we patched it") && !Logged("PB_ENTRY_6877B0 changed")
+               && Logged((entry_back ? "renodx_attila64: contact split: off (another mod changed the game code at 0x6b7f50: hash 0x"
+                                     : "renodx_attila64: contact split: off (game code differs at 0x6b7f50+0x10)")),
+           "list append entries: the entry's bytes set back, or a byte of its function changed, after init is found "
+           "at the game's start by the site's line and the contact split's");
   }
 
   // Two Shadow Cascades Under Rays on the game file, each case a copy's init on the file mapped again (a ReShade.ini

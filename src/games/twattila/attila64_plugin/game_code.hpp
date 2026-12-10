@@ -1281,7 +1281,8 @@ inline constexpr size_t LRINT_FALLBACK_TAIL = 0x139;
 // The kernel block: the maths kernels, then the sort result kernel at the next 16 bytes (one fetch block), then the
 // entry copy kernel at the next cache line (its 42 bytes lie in one), then the 16-byte copy kernel at the line behind
 // it (its 28 bytes lie in one), then the sort entry kernel at the line behind that (its 33 bytes lie in one), then
-// the lrint kernel at the line behind that. A kernel that comes later goes behind the last one: none ever moves.
+// the lrint kernel at the line behind that, then the two list append kernels, each at the next line (their 53 and 51
+// bytes lie in one). A kernel that comes later goes behind the last one: none ever moves.
 inline constexpr size_t SORT_RESULT_ENTRY = (MATHS_KERNELS.size() + 15) & ~size_t{15};
 inline constexpr size_t PB_ENT_ENTRY =
     (SORT_RESULT_ENTRY + SORT_RESULT_KERNEL.size() + (BLOCK_ALIGNMENT - 1)) & ~(BLOCK_ALIGNMENT - 1);
@@ -1434,7 +1435,83 @@ static_assert(std::equal(LRINT_CORE_EDITS[0].original.begin(), LRINT_CORE_EDITS[
                          LRINT_KERNEL.begin() + LRINT_STORE_DISPATCH + 14)
               && ATAN2_STORE + 16 + 0x6f7 == MATHS_USED_EXIT && ATAN2_FALLBACK_END + 5 + 0x678 == MATHS_EXIT,
               "the store dispatch's other arm is the core's own store, and both arms leave as the core did");
-inline constexpr size_t KERNEL_BLOCK_BYTES = LRINT_BASE + LRINT_KERNEL.size();
+// The two list append kernels (the forms pb_u16 and pb_ptr: jump entries, sites.h FORM_JUMP_ENTRY), by hand. The
+// battle step appends to two kinds of list, 16-bit values and pointers, through one function a kind, which builds a
+// five-register frame before it looks whether the list has room. The first six bytes of each function (three pushes)
+// become a jmp through the form's slot to its kernel, which does the append without a frame where the list has room
+// and returns to the function's caller; else it does the three pushes and jumps to the function's fourth instruction
+// (sites.h PB_U16_BACK, PB_PTR_BACK), and the game grows the list as before. Ours: the frame is the cost, the
+// function's work is two loads and two stores.
+// Where the list has room each kernel does the game's reads and writes in the game's order and widths (so a value or
+// an element that lies on the list's own fields gives what the game gives), and leaves rax, rcx and rdx as the game's
+// fast path does; it writes no other register and nothing below rsp, where the game leaves its five pushes: a caller
+// keeps nothing there across a call. pb_ptr leaves the game's flags (the same last cmp). pb_u16 leaves dec's where
+// the game leaves those of its add rsp, 8: no caller reads a flag behind the call (the generator walks every caller
+// until each flag is written; System V AMD64 psABI 3.2.1: flags are not kept across a call).
+// No kernel calls anything, has a frame or keeps state.
+inline constexpr std::array<uint8_t, 53> PB_U16_KERNEL = {
+    /* +0x00 mov edx, dword ptr [rdi] */ 0x8b, 0x17,
+    /* +0x02 mov ecx, dword ptr [rdi + 0x4] */ 0x8b, 0x4f, 0x04,
+    /* +0x05 cmp ecx, edx */ 0x39, 0xd1,
+    /* +0x07 jae +0x21 */ 0x73, 0x18,
+    /* +0x09 lea rax, [rcx + rcx] */ 0x48, 0x8d, 0x04, 0x09,
+    // The game's test of the element's address: at null nothing is stored and the size counts all the same.
+    /* +0x0d add rax, qword ptr [rdi + 0x8] */ 0x48, 0x03, 0x47, 0x08,
+    /* +0x11 je +0x19 */ 0x74, 0x06,
+    /* +0x13 mov dx, word ptr [rsi] */ 0x66, 0x8b, 0x16,
+    /* +0x16 mov word ptr [rax], dx */ 0x66, 0x89, 0x10,
+    /* +0x19 inc ecx */ 0xff, 0xc1,
+    /* +0x1b mov dword ptr [rdi + 0x4], ecx */ 0x89, 0x4f, 0x04,
+    // rcx leaves as the game leaves it: the size before the append.
+    /* +0x1e dec ecx */ 0xff, 0xc9,
+    /* +0x20 ret */ 0xc3,
+    /* +0x21 push r15; push r14; push r12 */ 0x41, 0x57, 0x41, 0x56, 0x41, 0x54,
+    /* +0x27 jmp qword ptr [rip] */ 0xff, 0x25, 0x00, 0x00, 0x00, 0x00,
+    /* +0x2d PB_U16_BACK */ 0x56, 0x7f, 0x6b, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+inline constexpr std::array<uint8_t, 51> PB_PTR_KERNEL = {
+    /* +0x00 mov edx, dword ptr [rdi + 0x8] */ 0x8b, 0x57, 0x08,
+    // A list without storage: the game's first allocation.
+    /* +0x03 test edx, edx */ 0x85, 0xd2,
+    /* +0x05 je +0x1f */ 0x74, 0x18,
+    /* +0x07 mov ecx, dword ptr [rdi + 0xc] */ 0x8b, 0x4f, 0x0c,
+    /* +0x0a cmp ecx, edx */ 0x39, 0xd1,
+    /* +0x0c jae +0x1f */ 0x73, 0x11,
+    // The game loads the size again here, with no store in between.
+    /* +0x0e mov eax, ecx */ 0x89, 0xc8,
+    /* +0x10 mov rcx, qword ptr [rdi + 0x10] */ 0x48, 0x8b, 0x4f, 0x10,
+    /* +0x14 mov qword ptr [rcx + rax*8], rsi */ 0x48, 0x89, 0x34, 0xc1,
+    /* +0x18 lea eax, [rax + 0x1] */ 0x8d, 0x40, 0x01,
+    /* +0x1b mov dword ptr [rdi + 0xc], eax */ 0x89, 0x47, 0x0c,
+    /* +0x1e ret */ 0xc3,
+    /* +0x1f push r15; push r14; push r13 */ 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
+    /* +0x25 jmp qword ptr [rip] */ 0xff, 0x25, 0x00, 0x00, 0x00, 0x00,
+    /* +0x2b PB_PTR_BACK */ 0xb6, 0x77, 0x68, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+// Each kernel's last 8 bytes are its function's fourth instruction, right behind the site's six bytes, which the
+// kernel's own three pushes repeat.
+template <size_t BYTES>
+constexpr bool JumpsBack(const std::array<uint8_t, BYTES>& kernel, uint64_t back, const Site& site) {
+  uint64_t target = 0;
+  for (size_t byte = 0; byte < sizeof(target); ++byte) {
+    target |= uint64_t{kernel[BYTES - sizeof(target) + byte]} << (8 * byte);
+  }
+  return target == back && back == site.address + site.length
+         && std::equal(site.window.begin() + SITE_MARGIN, site.window.begin() + SITE_MARGIN + site.length,
+                       kernel.end() - (site.length + 14))
+         && kernel[BYTES - 14] == 0xff && kernel[BYTES - 13] == 0x25 && kernel[BYTES - 12] == 0
+         && kernel[BYTES - 11] == 0 && kernel[BYTES - 10] == 0 && kernel[BYTES - 9] == 0;
+}
+static_assert(JumpsBack(PB_U16_KERNEL, PB_U16_BACK, SITES[LABEL_PB_ENTRY_6B7F50])
+              && JumpsBack(PB_PTR_KERNEL, PB_PTR_BACK, SITES[LABEL_PB_ENTRY_6877B0]),
+              "a list append kernel without room does its site's three pushes and jumps to the game's code behind them");
+inline constexpr size_t PB_U16_ENTRY =
+    (LRINT_BASE + LRINT_KERNEL.size() + (BLOCK_ALIGNMENT - 1)) & ~(BLOCK_ALIGNMENT - 1);
+static_assert(PB_U16_KERNEL.size() <= BLOCK_ALIGNMENT);
+inline constexpr size_t PB_PTR_ENTRY =
+    (PB_U16_ENTRY + PB_U16_KERNEL.size() + (BLOCK_ALIGNMENT - 1)) & ~(BLOCK_ALIGNMENT - 1);
+static_assert(PB_PTR_KERNEL.size() <= BLOCK_ALIGNMENT);
+inline constexpr size_t KERNEL_BLOCK_BYTES = PB_PTR_ENTRY + PB_PTR_KERNEL.size();
 // The block as it is placed, each kernel at its entry and zeros between them: without the edits (MathsLrintArm 0),
 // and with them. main.cpp copies one and writes the latches' address (MATHS_LATCH_ADDRESSES); the tests and the
 // bench place the same arrays.
@@ -1446,6 +1523,8 @@ inline constexpr std::array<uint8_t, KERNEL_BLOCK_BYTES> KERNEL_BLOCK_PLAIN = []
   std::ranges::copy(STLF_34F37F6_KERNEL, block.begin() + STLF_34F37F6_ENTRY);
   std::ranges::copy(SORT_ENTRY_KERNEL, block.begin() + SORT_ENTRY_ENTRY);
   std::ranges::copy(LRINT_KERNEL, block.begin() + LRINT_BASE);
+  std::ranges::copy(PB_U16_KERNEL, block.begin() + PB_U16_ENTRY);
+  std::ranges::copy(PB_PTR_KERNEL, block.begin() + PB_PTR_ENTRY);
   return block;
 }();
 inline constexpr std::array<uint8_t, KERNEL_BLOCK_BYTES> KERNEL_BLOCK_LRINT = [] {
@@ -1460,20 +1539,24 @@ inline constexpr std::array<uint8_t, KERNEL_BLOCK_BYTES> KERNEL_BLOCK_LRINT = []
 // xmm0-xmm4 and the flags.
 inline constexpr std::array<uint16_t, FORM_COUNT> MATHS_ENTRIES = {
     0x0, 0x440, 0x300, 0x7c0, SORT_RESULT_ENTRY, PB_ENT_ENTRY, STLF_34F37F6_ENTRY, SORT_ENTRY_ENTRY,
-    LRINT_BASE + LRINT_ENTRY};
+    LRINT_BASE + LRINT_ENTRY, PB_U16_ENTRY, PB_PTR_ENTRY};
 static_assert(FORM_SORT_RESULT == FORM_MATHS_COUNT && FORM_PB_ENT == FORM_SORT_RESULT + 1
               && FORM_STLF_34F37F6 == FORM_PB_ENT + 1 && FORM_SORT_ENTRY == FORM_STLF_34F37F6 + 1
-              && FORM_ATAN2_LRINT == FORM_SORT_ENTRY + 1 && FORM_COUNT == FORM_ATAN2_LRINT + 1,
+              && FORM_ATAN2_LRINT == FORM_SORT_ENTRY + 1 && FORM_PB_U16 == FORM_ATAN2_LRINT + 1
+              && FORM_PB_PTR == FORM_PB_U16 + 1 && FORM_COUNT == FORM_PB_PTR + 1,
               "MATHS_ENTRIES names each later form's kernel at its form's place");
+static_assert(std::ranges::count(FORM_JUMP_ENTRY, true) == 2 && FORM_JUMP_ENTRY[FORM_PB_U16]
+              && FORM_JUMP_ENTRY[FORM_PB_PTR],
+              "the two list append forms are entered by a jmp; every other form's kernel is called");
 static_assert(std::ranges::none_of(std::span(FORM_CALL_ONLY).first(FORM_MATHS_COUNT), std::identity{})
               && std::ranges::count(FORM_CALL_ONLY, false) == FORM_MATHS_COUNT + 1 && !FORM_CALL_ONLY[FORM_ATAN2_LRINT],
               "the x87 maths forms and atan2_lrint have a jmp short, words and a latch; every other form is call-only");
 inline constexpr uint16_t ZIV_LEAF = 0x8c0;
 // The forms' pointer slots, by form. atan2_lrint's slot comes behind every other form's, wherever its number is: a
 // form that lands later takes the slot before it, the other forms stay the first SLOT_FORM_COUNT slots, and
-// main.cpp's requests count those alone. So atan2_lrint never changes what the loader's page gives another form:
-// its slot lies in the 8 bytes of alignment slack a whole-line request always has (right behind the line, or right
-// in front of it), and a site of it without a slot is written as plain atan2.
+// main.cpp's step requests count those alone. So atan2_lrint never changes what the loader's page gives another
+// form: its slot comes with a first request of its own, which asks for one slot more than the other forms have,
+// and a site of it without a slot is written as plain atan2.
 inline constexpr size_t SLOT_FORM_COUNT = FORM_COUNT - 1;
 template <size_t COUNT>
 constexpr std::array<uint8_t, COUNT> FormSlots(size_t lrint_form) {
@@ -1490,12 +1573,6 @@ constexpr std::array<uint8_t, COUNT> FormSlots(size_t lrint_form) {
 inline constexpr std::array<uint8_t, FORM_COUNT> FORM_SLOT = FormSlots<FORM_COUNT>(FORM_ATAN2_LRINT);
 static_assert(FormSlots<8>(6) == std::array<uint8_t, 8>{0, 1, 2, 3, 4, 5, 7, 6},
               "a form behind atan2_lrint takes the slot before it, atan2_lrint the last one");
-static_assert(SLOT_FORM_COUNT * sizeof(uintptr_t) <= BLOCK_ALIGNMENT,
-              "a 9th other slot form: the forms' slots no longer fit one cache line, so main.cpp makes no whole-line "
-              "request, and atan2_lrint's slot, which lies in that request's alignment slack, is gone. Whichever lane "
-              "first adds a 9th other slot form adds one first request of 7 + 8 x (SLOT_FORM_COUNT + 1) bytes while "
-              "MathsLrintArm is on (atan2_lrint's slot behind the others in it), then the step requests as without "
-              "atan2_lrint, with a fake-loader case for each, and drops this assert");
 // The kernels' one-shot bytes, in the plugin's own data (never in code memory: LEAD_GAP_BYTES below) on a cache line
 // of their own, since every kernel call of every thread reads one. Each is written once (the kernel tests it first),
 // by whichever thread comes first: the FP state at the first call that missed the fast path's FP gate, and per form
@@ -1526,7 +1603,8 @@ static_assert(std::ranges::all_of(CALL_SITES, [](const CallSite& call) {
 }));
 // A site's written bytes: the call (its displacement counts from its end); then the jmp short and the words, or (a
 // call-only form's site) nothing more, or the one nop of sites.h CALL_PADS that fills its length. An atan2_lrint
-// site written as plain atan2 calls through atan2's slot and jumps to its plain_end.
+// site written as plain atan2 calls through atan2's slot and jumps to its plain_end. A jump entry form's site is a
+// jmp through the slot in the call's place and nothing more.
 inline constexpr size_t CALL_SITE_SLOT_END = 6;
 inline constexpr size_t CALL_SITE_FIXED_BYTES = 8;
 static_assert(std::ranges::all_of(CALL_SITES, [](const CallSite& call) {
@@ -1535,6 +1613,7 @@ static_assert(std::ranges::all_of(CALL_SITES, [](const CallSite& call) {
       || call.window_end < site.address + site.length) {
     return false;
   }
+  if (FORM_JUMP_ENTRY[call.form] && (!FORM_CALL_ONLY[call.form] || site.length != CALL_SITE_SLOT_END)) return false;
   if (FORM_CALL_ONLY[call.form]) {
     return call.word_count == 0 && call.plain_end == 0
            && (site.length == CALL_SITE_SLOT_END
@@ -1548,7 +1627,8 @@ static_assert(std::ranges::all_of(CALL_SITES, [](const CallSite& call) {
   return site.length == CALL_SITE_FIXED_BYTES + (sizeof(int16_t) * call.word_count)
          && call.window_end - (site.address + CALL_SITE_FIXED_BYTES) < 0x80;
 }), "each call site is a SITE_CALL site of the game code row: a maths form's holds its words, its window's end in a "
-    "jmp short's reach; a call-only form's is the call alone, or the call and one nop of CALL_PADS");
+    "jmp short's reach; a call-only form's is the call alone, or the call and one nop of CALL_PADS; a jump entry "
+    "form's is the jmp alone");
 static_assert(static_cast<size_t>(std::ranges::count(SITES, SITE_CALL, &Site::kind)) == CALL_SITES.size(),
               "CALL_SITES names every SITE_CALL site");
 
