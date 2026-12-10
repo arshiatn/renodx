@@ -31,9 +31,11 @@
 // `traced_kept` and `held` (in) as KEPT_ARGS / HELD_INPUTS, and shows the held history: the light bit-exact as the frame
 // before's look at the held calls 13, 16 and 20 (scale 4, Denoiser, Directional; 12's and 19's screen-space histories,
 // bounce-less on this flat G-buffer, given content and shown by a non-standard draw first), with must-differ controls;
-// the frame after a held one's non-standard draw on the resolve's own output.
+// the frame after a held one's non-standard draw on the resolve's own output, and the frame after that (no standard draw
+// between: from call 17 each call's frame is one later) the same (r907fx2: the `smoothed` F+2 case, M37).
 // Part 3 (P3, Ryse's caller): tests_ryse.cpp.
 // Part 4 (P4, r907fx): the RENODX_TW_BOUNCE_STEP readout's mean against the light's own on an R11G11B10 checkerboard.
+// run.ps1 runs this exe twice: without the switch (parts 1-2 on the player's path, P4 skipped) and with it.
 // Every CHECK names its bar (run.ps1 kills a mutant only by a FAIL line naming one of its Kills bars).
 #include <windows.h>
 
@@ -718,7 +720,7 @@ int main() {
   CHECK("setup", bounce::internal::DIRECTIONAL_BUILT);  // calls 18-20 need Directional Light Bounce's shaders
   std::map<uint64_t, uint64_t> lights;
   std::map<uint64_t, float> texel_centres;
-  uint64_t other_draw_17 = 0;
+  std::map<uint64_t, uint64_t> other_draws;  // frames 17 and 18's non-standard draws (the frames after held 16)
   std::map<uint64_t, uint64_t> shown_looks;  // 12's and 19's histories given content, shown by a non-standard draw
   const auto sun_draw = [&](const bounce::SunDraw* draw) {
     renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
@@ -736,7 +738,7 @@ int main() {
     auto& light_bounce = bounce::internal::runtime;
     light_bounce.settings.strength = 1.f;
     light_bounce.settings.scale = (call < 7 ? 2.f : 4.f);
-    light_bounce.frame = call;
+    light_bounce.frame = (call < 17 ? call : call + 1);
     light_bounce.display_width = width;
     light_bounce.display_height = height;
     light_bounce.denoise = (call >= 15 && call <= 17);
@@ -744,12 +746,16 @@ int main() {
     const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(width), .Height = static_cast<float>(height), .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
     context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
-    // 17: a non-standard sun draw before the standard one (the frame after a held one, before its trace).
+    // 17: a non-standard sun draw alone in frame 17 (the frame after a held one), then one in frame 18 before the
+    // standard one (two frames after it, no standard draw between).
     if (call == 17) {
-      sun_draw(&OTHER_SUN);
-      other_draw_17 = light_hash(light.Get());
-      context->ClearRenderTargetView(light_rtv.Get(), GAME_LIGHT.data());
-      context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
+      for (const uint64_t frame : {uint64_t{17}, uint64_t{18}}) {
+        light_bounce.frame = frame;
+        sun_draw(&OTHER_SUN);
+        other_draws[frame] = light_hash(light.Get());
+        context->ClearRenderTargetView(light_rtv.Get(), GAME_LIGHT.data());
+        context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
+      }
     }
     sun_draw(&SUN);
     lights[call] = light_hash(light.Get());
@@ -783,10 +789,10 @@ int main() {
   for (const bool stands : held_inputs) std::printf(" %d", stands ? 1 : 0);
   const auto same = [](uint64_t first, uint64_t second) { return (first == second) ? "same" : "differ"; };
   std::printf("\n  light 10 vs 11 %s; 12 vs 12's shown %s, 12's shown vs 13 %s, 13 vs 14 %s; 14 vs 15 %s, 15 vs 16 %s, 16 vs 17's other"
-              " draw %s; 19 vs 19's shown %s, 19's shown vs 20 %s; texel_centre after 13 %.1f, 14 %.1f\n",
+              " draw %s, 17's vs 18's other draw %s; 19 vs 19's shown %s, 19's shown vs 20 %s; texel_centre after 13 %.1f, 14 %.1f\n",
               same(lights[10], lights[11]), same(lights[12], shown_looks[12]), same(shown_looks[12], lights[13]),
               same(lights[13], lights[14]), same(lights[14], lights[15]), same(lights[15], lights[16]),
-              same(lights[16], other_draw_17), same(lights[19], shown_looks[19]), same(shown_looks[19], lights[20]),
+              same(lights[16], other_draws[17]), same(other_draws[17], other_draws[18]), same(lights[19], shown_looks[19]), same(shown_looks[19], lights[20]),
               texel_centres[13], texel_centres[14]);
   CHECK("P2", kept_args == std::vector<bool>(KEPT_ARGS.begin(), KEPT_ARGS.end()));
   CHECK("P2", held_inputs == std::vector<bool>(HELD_INPUTS.begin(), HELD_INPUTS.end()));
@@ -799,7 +805,8 @@ int main() {
   CHECK("P2", lights[13] == shown_looks[12]);
   CHECK("P2", texel_centres[13] == 0.f && texel_centres[14] == 2.f);
   CHECK("P2", lights[16] == lights[15]);
-  CHECK("P2", other_draw_17 != lights[16]);
+  CHECK("P2", other_draws[17] != lights[16]);
+  CHECK("P2", other_draws[18] == other_draws[17]);
   CHECK("P2", lights[20] == shown_looks[19]);
 
   // Part 4 (P4, the readout: d_r907_1209 10.6 / 10.13, RENODX_TW_BOUNCE_STEP=1 from run.ps1): a 4K R11G11B10 light of
@@ -807,8 +814,9 @@ int main() {
   // of the format's steps) through the sun draw (screen-space, the stub off), read a frame later (Update). Its mean
   // must equal the light's own (read back, added in double) within 4 x STEP_RELATIVE; the old readout (the format's own
   // 1 x 1 level) was half a step off: 0.8 % in R and G, 1.6 % in B.
-  {
-    CHECK("P4", bounce::internal::step_readout);
+  if (!bounce::internal::step_readout) {
+    std::printf("Part 4: skipped (RENODX_TW_BOUNCE_STEP unset: parts 1-2 ran on the player's path)\n");
+  } else {
     constexpr uint64_t FRAME = 30;
     const DirectX::PackedVector::XMFLOAT3PK low(1.f, 1.f, 1.f);
     const DirectX::PackedVector::XMFLOAT3PK high(1.f + (1.f / 64.f), 1.f + (1.f / 64.f), 1.f + (1.f / 32.f));

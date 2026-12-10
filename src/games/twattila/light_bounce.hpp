@@ -211,7 +211,7 @@ constexpr uint64_t STEP_BEFORE = 120;
 constexpr uint64_t STEP_AFTER = 60;
 constexpr size_t STEP_RING = 192;
 constexpr uint32_t STEP_WINDOWS = 4;
-constexpr UINT STEP_TILE = 64;  // light_bounce_step's: 16 x 16 threads, 4 x 4 texels each
+constexpr UINT STEP_TILE = 64;  // light_bounce_step's STEP_THREADS x STEP_TEXELS (run.ps1's R-907 bar holds them equal)
 // The mean's step, relative to it: a tile's sum rounds 24 times at 2^-24 (16 adds in a thread, 8 tree levels; the
 // double sum after adds no more), far above one texel's own quantum over the texel count (ours, from the shader).
 constexpr double STEP_RELATIVE = 24.0 / 16777216.0;
@@ -377,6 +377,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   objects.step_sums.Reset();
   objects.step_reduce.Reset();
   objects.step_copies = {};
+  objects.step_copied = {UINT64_MAX, UINT64_MAX};
   objects.traced_rays = false;
   objects.light_desc = light_desc;
   objects.light_view_format = light_view_format;
@@ -855,14 +856,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         const D3D11_TEXTURE2D_DESC sums = {.Width = tiles_wide, .Height = tiles_high, .MipLevels = 1, .ArraySize = 1,
                                            .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
                                            .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
-        if (SUCCEEDED(device->CreateTexture2D(&sums, nullptr, objects.step_sums.GetAddressOf()))
-            && SUCCEEDED(device->CreateComputeShader(__light_bounce_step.data(), __light_bounce_step.size(), nullptr,
-                                                     objects.step_reduce.GetAddressOf()))) {
-          renodx::utils::log::i(std::format("[Total War] Light Bounce step: the mean of {} x {} texels (format {}) from {} x {}"
-                                            " tiles' 32-bit sums added in double: step {:.3g} x the mean.",
-                                            light_desc.Width, light_desc.Height, static_cast<int>(light_view.Format),
-                                            tiles_wide, tiles_high, internal::STEP_RELATIVE));
-        } else {
+        if (FAILED(device->CreateTexture2D(&sums, nullptr, objects.step_sums.GetAddressOf()))
+            || FAILED(device->CreateComputeShader(__light_bounce_step.data(), __light_bounce_step.size(), nullptr,
+                                                  objects.step_reduce.GetAddressOf()))) {
           objects.step_sums.Reset();
         }
       }
@@ -903,6 +899,13 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         native->CSSetShaderResources(0, 1, game_compute_view.GetAddressOf());
         native->CSSetUnorderedAccessViews(0, 1, game_compute_write.GetAddressOf(), nullptr);
         native->OMSetRenderTargets(static_cast<UINT>(game_target_pointers.size()), game_target_pointers.data(), game_depth.Get());
+        // Its step logged at the first dispatch since the sums were made (a refused readout logs "no readout" alone).
+        if (objects.step_copied == std::array{UINT64_MAX, UINT64_MAX}) {
+          renodx::utils::log::i(std::format("[Total War] Light Bounce step: the mean of {} x {} texels (format {}) from {} x {}"
+                                            " tiles' 32-bit sums added in double: step {:.3g} x the mean.",
+                                            light_desc.Width, light_desc.Height, static_cast<int>(light_view.Format),
+                                            tiles_wide, tiles_high, internal::STEP_RELATIVE));
+        }
         native->CopyResource(step_copy.Get(), objects.step_sums.Get());
         objects.step_copied[runtime.frame & 1] = runtime.frame;
       }

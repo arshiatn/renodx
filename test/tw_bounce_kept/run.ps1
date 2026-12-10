@@ -1,11 +1,13 @@
 # twattila/rt_core.hpp's kept Light Bounce (tests.cpp: R-052, d_r052_1207 and its fix round r052c_1207) and its held one
 # (R-907, d_r907_1209 section 10; tests_ryse.cpp: Ryse's caller): the static bars (B7, R-907's pins, the helper's
 # PATH_KEEP_LIGHT pinned to dlaa_bridge.h's PATH_KEEP_LIGHT_FRAMES), then the tests on the GPU at 4K under a SHARED ticket
-# of tools\tw's GPU lock (-Warp: WARP, no ticket), with RENODX_TW_BOUNCE_STEP=1 (P4, the readout). -Mutants: each mutant
+# of tools\tw's GPU lock (-Warp: WARP, no ticket): bounce_kept.exe once without RENODX_TW_BOUNCE_STEP (parts 1-2 on the
+# player's path, P4 skipped) and once with it (P4, the readout), the rest with it. -Mutants: each mutant
 # applied to a copy of src in the test folder (the worktree is never written), its static bars and its exe's run; each
 # must fail with a FAIL line naming one of its Kills bars (the tests' CHECKs and the static bars name theirs), else NOT
 # KILLED; one that does not build is BUILD FAILED; either fails the run. -Only M1,M2,...: those mutants alone (chunks:
-# the src copy, about 77 MB, is made again on every -Mutants run). The controls C1 (does not build) and C2 (M24 meant
+# the src copy, about 70 MB, is mirrored by robocopy: only changed files written after the first run; each mutant's exe
+# deleted after its run). The controls C1 (does not build) and C2 (M24 meant
 # for P3 alone) run only when -Only names them, and each must fail the run.
 # Needs a twattila build's include folder (rt_scene.hpp's embedded shaders): -Include, by default build\twattila.include
 # (the x64 build's; the x86 test takes the same byte arrays); and for tests_ryse.exe (amd64 only) Ryse's, -RyseInclude,
@@ -50,6 +52,15 @@ function Test-StaticBars([string]$Root) {
     if (@($field, $reset, $argument, $assignment | Where-Object { $_ -ne 1 }).Count -ne 0 -or (& $count $lines 'traced_rays') -ne 4) {
       $failed += "B7 $file traced_rays: field $field, reset $reset, argument $argument, assignment $assignment (want 1 each, 4 lines)"
     }
+  }
+  # The readout's tile (r907fx2): light_bounce.hpp STEP_TILE = the shader's STEP_THREADS x STEP_TEXELS.
+  $stepTile = [regex]::Match((Get-Content -LiteralPath (Join-Path $games 'twattila\light_bounce.hpp') -Raw), 'constexpr UINT STEP_TILE = (\d+);')
+  $stepShader = Get-Content -LiteralPath (Join-Path $games 'twattila\light_bounce_step.cs_5_0.hlsl') -Raw
+  $stepThreads = [regex]::Match($stepShader, '#define STEP_THREADS (\d+)')
+  $stepTexels = [regex]::Match($stepShader, '#define STEP_TEXELS (\d+)')
+  if (-not ($stepTile.Success -and $stepThreads.Success -and $stepTexels.Success) -or
+      [int]$stepTile.Groups[1].Value -ne [int]$stepThreads.Groups[1].Value * [int]$stepTexels.Groups[1].Value) {
+    $failed += "R-907 step tile: STEP_TILE $($stepTile.Groups[1].Value), the shader's $($stepThreads.Groups[1].Value) x $($stepTexels.Groups[1].Value) (want equal)"
   }
   $shown = & $count (& $code (Join-Path $games 'rysesonofrome\light_bounce.hpp')) 'history_shown'
   if ($shown -ne 4) { $failed += "R-907 Ryse history_shown lines: $shown (want 4: field, reset, input, set)" }
@@ -162,6 +173,11 @@ $mutantList = @(
      Old = '++runtime.plain_resolves;'; New = 'runtime.plain_resolves += runtime.frame - runtime.bounce_call_frame;' },
   @{ Name = 'M36'; File = 'twattila\rt_core.hpp'; Kills = 'R2 R5'
      Old = '(runtime.path_ambient_on ? dlaa_bridge::RT_PATH_AMBIENT : 0u)'; New = '(runtime.paths_replace ? dlaa_bridge::RT_PATH_AMBIENT : 0u)' },
+  # r907fx2: the `smoothed` fix reverted to its 8c7fc18b1 form (F+1 alone): P2's frame-18 draw (F+2) shows `denoised`.
+  @{ Name = 'M37'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
+     Old = '&& !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);'
+     New = '&& !(objects.held_frame + 1 == runtime.frame && objects.traced_frame != runtime.frame);' },
+  @{ Name = 'M38'; File = 'twattila\light_bounce.hpp'; Kills = 'R-907'; Old = 'constexpr UINT STEP_TILE = 64;'; New = 'constexpr UINT STEP_TILE = 32;' },
   # The controls (only by -Only; each must fail the run): C1 does not build (BUILD FAILED), C2 dies on H1 alone (NOT KILLED).
   @{ Name = 'C1'; File = 'twattila\light_bounce.hpp'; Kills = 'P4'; Control = $true
      Old = 'constexpr uint32_t STEP_WINDOWS = 4;'; New = 'constexpr uint32_t STEP_WINDOWS = ;' },
@@ -176,17 +192,20 @@ if ($Only.Count -ne 0) {
   $mutantList = @($mutantList | Where-Object { -not $_.Control })
 }
 
-$runs = @(@{ Name = 'test'; Exe = (Join-Path $OutDir 'bounce_kept.exe'); Static = @() })
-if ((Build-Test $repairRoot 'tests.cpp' $runs[0].Exe) -ne 0) { throw 'Bounce kept test compile failed' }
+# Each run: its exe, RENODX_TW_BOUNCE_STEP ('' = unset) and, for the test runs, a line its output must carry.
+$testExe = Join-Path $OutDir 'bounce_kept.exe'
+$runs = @(@{ Name = 'test'; Exe = $testExe; Static = @(); Step = ''; Expect = 'Part 4: skipped' },
+          @{ Name = 'test'; Exe = $testExe; Static = @(); Step = '1'; Expect = "Part 4: the readout's frame" })
+if ((Build-Test $repairRoot 'tests.cpp' $testExe) -ne 0) { throw 'Bounce kept test compile failed' }
 if ($ryse) {
-  $runs += @{ Name = 'test'; Exe = (Join-Path $OutDir 'bounce_kept_ryse.exe'); Static = @() }
-  if ((Build-Test $repairRoot 'tests_ryse.cpp' $runs[1].Exe) -ne 0) { throw 'Bounce kept Ryse test compile failed' }
+  $runs += @{ Name = 'test'; Exe = (Join-Path $OutDir 'bounce_kept_ryse.exe'); Static = @(); Step = '1'; Expect = 'BOUNCE KEPT RYSE PASS' }
+  if ((Build-Test $repairRoot 'tests_ryse.cpp' $runs[2].Exe) -ne 0) { throw 'Bounce kept Ryse test compile failed' }
 }
 if ($Mutants) {
   $copy = Join-Path $OutDir 'mutant_root'
-  if (Test-Path -LiteralPath $copy) { Remove-Item -LiteralPath $copy -Recurse -Force }
-  New-Item -ItemType Directory -Force -Path $copy | Out-Null
-  Copy-Item -LiteralPath (Join-Path $repairRoot 'src') -Destination $copy -Recurse
+  # Mirrored (a file left mutated by a cut run differs in size or time, so robocopy writes it back); exit 8+ = failed.
+  & robocopy (Join-Path $repairRoot 'src') (Join-Path $copy 'src') /MIR /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Host
+  if ($LASTEXITCODE -ge 8) { throw "mutant src mirror failed (robocopy $LASTEXITCODE)" }
   foreach ($mutant in $mutantList) {
     $source = if ($mutant.Exe) { $mutant.Exe } else { 'tests.cpp' }
     if ($source -eq 'tests_ryse.cpp' -and -not $ryse) { continue }
@@ -204,7 +223,7 @@ if ($Mutants) {
       $exe = Join-Path $OutDir "bounce_kept_$($mutant.Name).exe"
       $static = @(Test-StaticBars $copy)
       $built = Build-Test $copy $source $exe
-      $runs += @{ Name = $mutant.Name; Exe = $(if ($built -eq 0) { $exe } else { '' }); Static = $static; Kills = $mutant.Kills }
+      $runs += @{ Name = $mutant.Name; Exe = $(if ($built -eq 0) { $exe } else { '' }); Static = $static; Kills = $mutant.Kills; Step = '1' }
     } finally {
       [IO.File]::WriteAllText($file, $original)
     }
@@ -218,18 +237,19 @@ if (-not $Warp) {
   $env:RENODX_TW_TEST_WARP = '1'
 }
 if ($DebugLayer) { $env:RENODX_TW_TEST_DEBUG = '1' }
-$env:RENODX_TW_BOUNCE_STEP = '1'
 $failed = $false
 try {
   foreach ($run in $runs) {
-    Write-Host "== $($run.Name) $(if ($run.Exe) { Split-Path -Leaf $run.Exe })"
+    Write-Host "== $($run.Name) $(if ($run.Exe) { Split-Path -Leaf $run.Exe }) (RENODX_TW_BOUNCE_STEP '$($run.Step)')"
     $code = 1
     $output = @()
     if ($run.Exe) {
+      if ($run.Step) { $env:RENODX_TW_BOUNCE_STEP = $run.Step } else { Remove-Item Env:\RENODX_TW_BOUNCE_STEP -ErrorAction SilentlyContinue }
       $started = Get-Date
       $output = @(& $run.Exe)
       $code = $LASTEXITCODE
       $output | Out-Host
+      if ($run.Name -ne 'test') { Remove-Item -LiteralPath $run.Exe -ErrorAction SilentlyContinue }
       Start-Sleep -Seconds 2  # the driver's event written after the program ended
       $driver = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $started.AddSeconds(-1) } -ErrorAction SilentlyContinue |
                   Where-Object { $_.ProviderName -eq 'nvlddmkm' -or ($_.ProviderName -eq 'Display' -and $_.Id -eq 4101) })
@@ -242,6 +262,7 @@ try {
     $meant = @("$($run.Kills)" -split '\s+' | Where-Object { $_ })
     if ($run.Name -eq 'test') {
       if ($code -ne 0) { $failed = $true }
+      if (-not ($output -match [regex]::Escape($run.Expect))) { Write-Host "FAIL test: no '$($run.Expect)' line"; $failed = $true }
     } elseif (-not $run.Exe) {
       Write-Host "MUTANT $($run.Name) BUILD FAILED (not killed; meant for $($run.Kills))"
       $failed = $true
@@ -261,4 +282,4 @@ try {
 }
 if ($failed) { throw 'Bounce kept tests failed' }
 $tests = @($runs | Where-Object { $_.Name -eq 'test' }).Count
-Write-Host "BOUNCE KEPT $Architecture PASS ($tests test exes)$(if ($Mutants) { ", $($runs.Count - $tests) mutants killed" })"
+Write-Host "BOUNCE KEPT $Architecture PASS ($tests test runs)$(if ($Mutants) { ", $($runs.Count - $tests) mutants killed" })"
