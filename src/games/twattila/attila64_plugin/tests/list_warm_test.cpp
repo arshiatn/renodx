@@ -524,18 +524,18 @@ int wmain() {
   // a range in the address space's top 64 bytes (on a second thread: a walk by address would never end there).
   {
     recorded_count = 0;
-    PrefetchLines(reinterpret_cast<uintptr_t>(pack_pages) + (5 * PAGE_BYTES) - 8, 0x40);
+    battle_step::PrefetchLines(reinterpret_cast<uintptr_t>(pack_pages) + (5 * PAGE_BYTES) - 8, 0x40);
     const bool page_end = recorded_count == 2 && recorded_lines[0] == reinterpret_cast<uintptr_t>(pack_pages) + (5 * PAGE_BYTES) - 64
                           && recorded_lines[1] == reinterpret_cast<uintptr_t>(pack_pages) + (5 * PAGE_BYTES);
     recorded_count = 0;
     const uintptr_t line_start = reinterpret_cast<uintptr_t>(pack_arena.data()) + 64;
-    PrefetchLines(line_start - 1, 2);
+    battle_step::PrefetchLines(line_start - 1, 2);
     Expect(page_end && recorded_count == 2 && recorded_lines[0] == line_start - 64 && recorded_lines[1] == line_start,
            "FW5: a range into a page without access, and one from a line's last byte into the next: two lines each");
     recorded_count = 0;
     const HANDLE walked = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     std::thread walker([&] {
-      PrefetchLines(UINTPTR_MAX - 31, 16);
+      battle_step::PrefetchLines(UINTPTR_MAX - 31, 16);
       SetEvent(walked);
     });
     if (WaitForSingleObject(walked, 5000) != WAIT_OBJECT_0) {

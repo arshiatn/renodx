@@ -525,17 +525,6 @@ static void LogFirstCall(SiteLabel label) noexcept {
 // The hooks call only noexcept functions, so nothing can leave them by an exception; they are not marked noexcept
 // themselves because clang cannot compile a guaranteed tail call out of a noexcept body (its terminate scope).
 
-// Every cache line of [start, start + bytes), once, rising. The lines are counted: a walk by address would not end for
-// a range at the top of the address space. A prefetch writes nothing and cannot fault (Intel SDM PREFETCHh, AMD APM
-// PREFETCHlevel).
-static void PrefetchLines(uintptr_t start, size_t bytes) noexcept {
-  const uintptr_t first_line = start & ~uintptr_t{battle_step::CACHE_LINE_BYTES - 1};
-  const size_t lines = (start - first_line + bytes + battle_step::CACHE_LINE_BYTES - 1) / battle_step::CACHE_LINE_BYTES;
-  for (size_t line = 0; line < lines; ++line) {
-    PrefetchRead(reinterpret_cast<const void*>(first_line + (line * battle_step::CACHE_LINE_BYTES)));
-  }
-}
-
 // Pack Warm (the value key PackWarm), in the bone flush row's hook. `prefetches`: true from init on when the key is
 // not 0 (main.cpp), false again from the first pack on when the animation texture has fewer rows than
 // PACK_WARM_ITEMS; while it is false the pack hook prefetches nothing. rows_checked: the first pack call with the warm
@@ -615,13 +604,13 @@ static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, v
     void* const* const instances = battle_step::At<void**>(list, LIST_ITEMS);
     const uint32_t end = *cursor + std::min(items_left, PACK_WARM_ITEMS);
     for (uint32_t index = *cursor; index < end; ++index) {
-      PrefetchLines(reinterpret_cast<uintptr_t>(instances[index]) + PACK_INSTANCE_FIRST,
+      battle_step::PrefetchLines(reinterpret_cast<uintptr_t>(instances[index]) + PACK_INSTANCE_FIRST,
                     PACK_INSTANCE_END - PACK_INSTANCE_FIRST);
     }
     for (uint32_t index = *cursor; index < end; ++index) {
       // The game's loop has no null test (a null item faults in its code, at 0x3416def, not here).
       if (void* instance = instances[index]; instance != nullptr) {
-        PrefetchLines(battle_step::At<uintptr_t>(instance, PACK_INSTANCE_ANIMATION) + PACK_ANIMATION_FIRST,
+        battle_step::PrefetchLines(battle_step::At<uintptr_t>(instance, PACK_INSTANCE_ANIMATION) + PACK_ANIMATION_FIRST,
                       PACK_ANIMATION_END - PACK_ANIMATION_FIRST);
       }
     }
@@ -769,7 +758,8 @@ static void CopyRecords(uint8_t* ring, const uint8_t* const* sources, size_t sou
                         uint32_t first_ring_index, uint32_t record_bytes) noexcept {
   for (uint32_t index = first; index < end; ++index) {
     if (end - index > PREFETCH_RECORDS_AHEAD) {
-      PrefetchLines(reinterpret_cast<uintptr_t>(sources[index + PREFETCH_RECORDS_AHEAD]) + source_offset, record_bytes);
+      battle_step::PrefetchLines(reinterpret_cast<uintptr_t>(sources[index + PREFETCH_RECORDS_AHEAD]) + source_offset,
+                                 record_bytes);
     }
     uint8_t* destination = ring + static_cast<uint32_t>((index - first_ring_index) * record_bytes);
     const uint8_t* source = sources[index] + source_offset;
@@ -919,7 +909,7 @@ static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
     if (list_warm_prefetches) {
       for (uint32_t index = first; index < end; ++index) {
         // 5 lines at 8-byte alignment, 6 at worst.
-        PrefetchLines(reinterpret_cast<uintptr_t>(instances[index]), SOLDIER_INSTANCE_BYTES);
+        battle_step::PrefetchLines(reinterpret_cast<uintptr_t>(instances[index]), SOLDIER_INSTANCE_BYTES);
       }
     }
     if (copies) {
