@@ -809,11 +809,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   ComPtr<ID3D11Texture2D> motion;
   ComPtr<ID3D11Texture2D> output;
   ComPtr<ID3D11Fence> fence;
-  // RENODX_TW_TEST_SET_LEAK=<n> (a test switch, the GPU harness's HARNESS_RELEASE control, memgrow C2): every n-th set's depth
-  // kept until the helper ends, a known leak its "no memory kept by sets" check must catch. Unset: nothing kept.
+  // RENODX_TW_TEST_SET_LEAK=<n> (a test switch, the GPU harness's HARNESS_RELEASE control, memgrow C2): at every n-th new
+  // set the last set's depth is kept until the helper ends (the first new set counts, with no depth yet), a known leak its
+  // "no memory kept by sets" check must catch. Unset: nothing kept.
   uint32_t test_set_leak = 0;
-  if (std::array<wchar_t, 16> every = {}; GetEnvironmentVariableW(L"RENODX_TW_TEST_SET_LEAK", every.data(), static_cast<DWORD>(every.size())) != 0) {
+  if (std::array<wchar_t, 16> every = {};
+      GetEnvironmentVariableW(L"RENODX_TW_TEST_SET_LEAK", every.data(), static_cast<DWORD>(every.size())) != 0) {
     test_set_leak = std::wcstoul(every.data(), nullptr, 10);
+    LogWithTime(std::format("[TW DLAA helper] Test: RENODX_TW_TEST_SET_LEAK={}: every {}-th new set keeps the last set's depth until the helper ends (0: none).",
+                            std::filesystem::path(every.data()).string(), test_set_leak)
+                    .c_str());
   }
   uint32_t test_sets = 0;
   std::vector<ComPtr<ID3D11Texture2D>> test_kept_depths;
