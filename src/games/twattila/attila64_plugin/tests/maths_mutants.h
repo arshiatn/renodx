@@ -28,10 +28,10 @@ struct MathsMutant {
   std::array<uint8_t, 16> original = {};
 };
 
-inline constexpr std::array<MathsMutant, 12> MATHS_MUTANTS = {{
-    // The atan coefficient of t^3 x (1 + 2^-20).
-    {.name = "M1", .offset = 0xa38, .size = 8, .bytes = {0xab, 0xaa, 0xaa, 0xaa, 0x56, 0x55, 0xd5, 0xbf},
-     .original = {0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0xd5, 0xbf}},
+inline constexpr std::array<MathsMutant, 13> MATHS_MUTANTS = {{
+    // The atan rational's numerator coefficient of r^2 x (1 + 2^-40).
+    {.name = "M1", .offset = 0xa28, .size = 8, .bytes = {0x43, 0x60, 0xf9, 0x98, 0x06, 0x0e, 0x04, 0x40},
+     .original = {0x35, 0x4c, 0xf9, 0x98, 0x06, 0x0e, 0x04, 0x40}},
     // The Ziv leaf: the lower midpoint at every F = 2^k uses the full spacing (test eax, 0x7fffff).
     {.name = "M2", .offset = 0x8fb, .size = 5, .bytes = {0xa9, 0xff, 0xff, 0x7f, 0x00},
      .original = {0x3d, 0x00, 0x00, 0x80, 0x00}},
@@ -68,6 +68,9 @@ inline constexpr std::array<MathsMutant, 12> MATHS_MUTANTS = {{
     // Atan_i16 without the check of its int16.
     {.name = "M13", .offset = 0x3d6, .size = 2, .bytes = {0x66, 0x90},
      .original = {0x75, 0x2a}},
+    // The atan rational's numerator without its r^8 group (the add of it a 4-byte nop).
+    {.name = "M14", .offset = 0xbb0, .size = 4, .bytes = {0x0f, 0x1f, 0x40, 0x00},
+     .original = {0xf2, 0x0f, 0x58, 0xd7}},
 }};
 
 // Wrong lrint kernels and wrong edits of the atan2 core (the form atan2_lrint), the same way, over a block placed
