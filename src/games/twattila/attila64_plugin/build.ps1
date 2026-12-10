@@ -9,8 +9,8 @@
 # -Test also builds the tests into -TestOut and runs them (patcher_test, tweaks_test, elf_sites_test, game_code_test,
 # battle_step_test, node_clears_test and soldier_pool_test with the DLL, battle_core_test, model_lods_test,
 # trampoline_test, effect_guard_test, hand_over_test, list_warm_test and sound_guard_test on their own;
-# elf_sites_test, game_code_test, fatigue_memo_test and the game-file parts of battle_step_test, node_clears_test and
-# soldier_pool_test with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with
+# elf_sites_test, game_code_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of battle_step_test,
+# node_clears_test and soldier_pool_test with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with
 # the game's address range taken, those are SKIPPED and say so in the last line); the exit code is the number of failures. -Bench has
 # game_code_test time its code instead of its long runs (every input of the half and of each of the sprite rows'
 # lanes, about 15 minutes on four threads) and soldier_pool_test time the game's allocator against the pool's
@@ -177,7 +177,7 @@ Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
                         'trampoline_test', 'game_code_test', 'los_lanes_test', 'effect_guard_test', 'hand_over_test',
                         'list_warm_test', 'sound_guard_test', 'battle_step_test', 'node_clears_test',
-                        'fatigue_memo_test', 'soldier_pool_test')) {
+                        'fatigue_memo_test', 'soldier_pool_test', 'perffix_blocks_test')) {
   Remove-Item "$TestOut\$name.exe" -ErrorAction SilentlyContinue
   # tweaks_test takes the C library as a DLL, as the loader exe does: the frame cap goes through that library's getenv.
   $test_flags = if ($name -eq 'tweaks_test') { $flags -replace '^/MT$', '/MD' } else { $flags }
@@ -243,7 +243,7 @@ if ($memo_end -lt 0 -or ([regex]::Matches($memo_text, '->hook\(')).Count -ne 1 `
 }
 # The tests on the game file exit with 77 when they did not run (tests\fake_loader.hpp EXIT_SKIPPED).
 $elf_results = @()
-foreach ($name in @('elf_sites_test', 'game_code_test', 'los_lanes_test', 'fatigue_memo_test')) {
+foreach ($name in @('elf_sites_test', 'game_code_test', 'los_lanes_test', 'fatigue_memo_test', 'perffix_blocks_test')) {
   $elf_arguments = if ($Elf) { @("$Out\renodx_attila64.dll", $Elf) } else { @() }
   if ($Bench -and $Elf -and $name -eq 'game_code_test') { $elf_arguments += '-bench' }
   & "$TestOut\$name.exe" @elf_arguments

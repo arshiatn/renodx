@@ -419,6 +419,22 @@ inline constexpr int FASTER_GAME_CODE_DEFAULT = 1;
 // game code row is offered.
 inline constexpr wchar_t INI_GAME_CODE_AVX2[] = L"GameCodeAvx2";
 inline constexpr int GAME_CODE_AVX2_DEFAULT = 1;
+// AVX-512 Game Code for the next start, a whole number (ProfileInt): 0 keeps every piece of ours that needs AVX-512
+// out, any other number, or no key, uses them where the CPU and Windows have AVX-512F (cpu_isa.hpp). Today's one
+// reader is the PerfFix blocks step's rounding form. The add-on writes 0 or 1 while the game code row is offered.
+inline constexpr wchar_t INI_GAME_CODE_AVX512[] = L"GameCodeAvx512";
+inline constexpr int GAME_CODE_AVX512_DEFAULT = 1;
+// Faster Engine Fix Conversions for the next start, a whole number (ProfileInt): the PerfFix blocks step (main.cpp),
+// a piece of its own behind the game code row. 0 leaves every float-to-integer block PerfFix 7.7.1 placed as it is;
+// any other number, or no key, writes our forms over the ones the table pins, when the game code row is in, PerfFix
+// 7.7.1 is loaded and Faster Game CPU Code is on. The add-on writes 0 or 1 while the game code row is offered.
+inline constexpr wchar_t INI_PERFFIX_BLOCKS[] = L"PerfFixBlocks";
+inline constexpr int PERFFIX_BLOCKS_DEFAULT = 1;
+// A test arm, in [Attila64Plugin] and never written by the add-on: exactly 1 has the PerfFix blocks step write one
+// line per block of its table to PERFFIX_CENSUS_FILE beside the loader's exe (the block's bytes as the game's or
+// not) and no block.
+inline constexpr wchar_t INI_PERFFIX_CENSUS[] = L"PerfFixCensus";
+inline constexpr wchar_t PERFFIX_CENSUS_FILE[] = L"renodx_attila64_perffix_census.tsv";
 // Faster Line Of Sight for the next start, a whole number (ProfileInt): the line-of-sight lanes (los_lanes.hpp), a
 // piece of its own behind the game code row. 0, or no key, leaves its site unwritten; any other number writes it
 // when the game code row is in, Faster Game CPU Code is on and AVX2 Game Code is usable. Off until its timing bars

@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <span>
 
 #include "sites.h"
@@ -1287,5 +1288,175 @@ inline constexpr std::array<uint8_t, 5> SQRT_TAIL_BYTES = {0xf3, 0x0f, 0x51, 0xc
 // a block known to be taken counts (a count too high would leave the gap short), and the first battle tick compares
 // those blocks with what init left, once (hooks.hpp near_code_watch).
 inline constexpr size_t LEAD_GAP_BYTES = 0x400;
+
+// The PerfFix blocks step's forms (sites.h PfxBlock, main.cpp): our bytes for one of PerfFix 7.7.1's placed
+// float-to-integer blocks, built from the block's record and written over [fld, fld + length). The same integer as the
+// game's block for every float (tests\game_code_test.cpp runs them against the game's own blocks); rax is left as the
+// result, which the table's rows have proven dead.
+// Ours, encoded from the Intel SDM: Vol. 2 VMOVSS (EVEX.LLIG.F3.0F.W0 10 /r), VCVTSS2SI (EVEX.LLIG.F3.0F.W0 2D /r,
+// with embedded rounding), CVTTSS2SI (F3 0F 2C /r), FNSTCW (D9 /7), MOV (89 /r, 8B /r), OR (0B /r), NOP (the
+// recommended multi-byte forms), JMP rel8 (EB cb); Vol. 2A 2.7.5 (the EVEX compressed displacement, disp8 x 4 for a
+// scalar single), 2.7.10 / Vol. 1 15.6.4 (EVEX.b with a register operand: the rounding in L'L, all exceptions
+// suppressed).
+inline constexpr size_t PFX_BLOCK_CAPACITY = 64;
+struct PfxCode {
+  std::array<uint8_t, PFX_BLOCK_CAPACITY> bytes = {};
+  size_t size = 0;
+};
+static_assert(std::ranges::all_of(PFX_BLOCKS, [](const PfxBlock& block) {
+  return block.length <= PFX_BLOCK_CAPACITY;
+}), "a PfxCode holds every block");
+
+constexpr void AppendPfx(PfxCode* code, std::initializer_list<uint8_t> bytes) {
+  for (const uint8_t byte : bytes) {
+    code->bytes[code->size++] = byte;
+  }
+}
+
+// The memory operand [rsp + offset] behind an opcode: ModRM with `reg` and a SIB byte for rsp, then the displacement:
+// one byte where offset / scale fits (scale: 4 under EVEX for a scalar single, 1 for the legacy encodings), else four.
+// Never the form without a displacement: a block's length does not depend on a slot being 0.
+constexpr void AppendPfxSlot(PfxCode* code, uint8_t reg, int32_t offset, int32_t scale) {
+  if (offset % scale == 0 && offset / scale >= -128 && offset / scale <= 127) {
+    AppendPfx(code, {static_cast<uint8_t>(0x44 | (reg << 3)), 0x24, static_cast<uint8_t>(offset / scale)});
+  } else {
+    const auto displacement = static_cast<uint32_t>(offset);
+    AppendPfx(code, {static_cast<uint8_t>(0x84 | (reg << 3)), 0x24, static_cast<uint8_t>(displacement),
+                     static_cast<uint8_t>(displacement >> 8), static_cast<uint8_t>(displacement >> 16),
+                     static_cast<uint8_t>(displacement >> 24)});
+  }
+}
+
+// K: cvttss2si eax, dword [rsp + source]; mov dword [rsp + result], eax. Behind `code` (KS's four instructions).
+[[nodiscard]] constexpr PfxCode EncodeK(int32_t source, int32_t result, PfxCode code = {}) {
+  AppendPfx(&code, {0xf3, 0x0f, 0x2c});
+  AppendPfxSlot(&code, 0, source, 1);
+  AppendPfx(&code, {0x89});
+  AppendPfxSlot(&code, 0, result, 1);
+  return code;
+}
+
+// A1: vmovss xmm16, dword [rsp + source]; vcvtss2si eax, xmm16, {rd-sae} (ceil: {ru-sae});
+// mov dword [rsp + result], eax. xmm16: no game instruction can name it, and both calling conventions give it up.
+[[nodiscard]] constexpr PfxCode EncodeA1(int32_t source, int32_t result, bool ceil) {
+  PfxCode code = {};
+  AppendPfx(&code, {0x62, 0xe1, 0x7e, 0x08, 0x10});
+  AppendPfxSlot(&code, 0, source, 4);
+  AppendPfx(&code, {0x62, 0xb1, 0x7e, static_cast<uint8_t>(ceil ? 0x58 : 0x38), 0x2d, 0xc0, 0x89});
+  AppendPfxSlot(&code, 0, result, 1);
+  return code;
+}
+
+// KS: the game's own four control-word instructions (fnstcw [rsp + control]; mov ax, word [rsp + control];
+// or ax, word [rsp + mode]; mov word [rsp + temp], ax), so both slots and the flags are the game's, then K.
+[[nodiscard]] constexpr PfxCode EncodeKs(int32_t control, int32_t mode, int32_t temp, int32_t source, int32_t result) {
+  PfxCode code = {};
+  AppendPfx(&code, {0xd9});
+  AppendPfxSlot(&code, 7, control, 1);
+  AppendPfx(&code, {0x66, 0x8b});
+  AppendPfxSlot(&code, 0, control, 1);
+  AppendPfx(&code, {0x66, 0x0b});
+  AppendPfxSlot(&code, 0, mode, 1);
+  AppendPfx(&code, {0x66, 0x89});
+  AppendPfxSlot(&code, 0, temp, 1);
+  return EncodeK(source, result, code);
+}
+
+// The nops of 0..9 bytes, each one instruction.
+inline constexpr std::array<std::array<uint8_t, 9>, 10> PFX_NOPS = {{
+    {},
+    {0x90},
+    {0x66, 0x90},
+    {0x0f, 0x1f, 0x00},
+    {0x0f, 0x1f, 0x40, 0x00},
+    {0x0f, 0x1f, 0x44, 0x00, 0x00},
+    {0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00},
+    {0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00},
+    {0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+    {0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+}};
+// The longest pad that is nops; a longer one jumps to the block's end.
+inline constexpr size_t PFX_PAD_NOPS_LONGEST = 18;
+
+// What the step writes over [fld, fld + length): the block's form, then the pad to the block's end. A pad of up to
+// PFX_PAD_NOPS_LONGEST bytes is nops (the 9-byte one, then the rest); a longer one is a jmp short to the block's end
+// with int3 behind it (never run: nothing jumps into a block), and one or two nop bytes in front of the jmp where it
+// would cross or end on a 32-byte line (Intel, "Mitigations for Jump Conditional Code Erratum", 2019: such a jump
+// leaves the decoded-code cache on the cores it names). Nothing for a block without a form.
+[[nodiscard]] constexpr PfxCode EncodePfxBlock(const PfxBlock& block) {
+  PfxCode code = {};
+  switch (block.form) {
+    case PFX_FORM_A1_FLOOR: code = EncodeA1(block.source_offset, block.result_offset, false); break;
+    case PFX_FORM_A1_CEIL:  code = EncodeA1(block.source_offset, block.result_offset, true); break;
+    case PFX_FORM_K:        code = EncodeK(block.source_offset, block.result_offset); break;
+    case PFX_FORM_KS:
+      code = EncodeKs(block.control_offset, block.mode_offset, block.temp_offset, block.source_offset,
+                      block.result_offset);
+      break;
+    default: return code;
+  }
+  const auto append_nop = [&code](size_t bytes) {
+    for (size_t index = 0; index < bytes; ++index) {
+      code.bytes[code.size++] = PFX_NOPS[bytes][index];
+    }
+  };
+  const size_t pad = block.length - code.size;
+  if (pad <= PFX_PAD_NOPS_LONGEST) {
+    append_nop(std::min<size_t>(pad, 9));
+    append_nop(pad - std::min<size_t>(pad, 9));
+    return code;
+  }
+  const size_t jump_at = block.fld + code.size;
+  size_t lead = 0;
+  if (jump_at / 32 != (jump_at + 1) / 32) {
+    lead = 1;
+  } else if ((jump_at + 2) % 32 == 0) {
+    lead = 2;
+  }
+  append_nop(lead);
+  AppendPfx(&code, {0xeb, static_cast<uint8_t>(pad - lead - 2)});
+  while (code.size < block.length) {
+    code.bytes[code.size++] = 0xcc;
+  }
+  return code;
+}
+static_assert(std::ranges::all_of(PFX_BLOCKS, [](const PfxBlock& block) {
+  return block.form == PFX_FORM_NONE || EncodePfxBlock(block).size == block.length;
+}), "every block's form and pad fill the block exactly");
+
+// Whether the bytes in front of a block's fld are the game's mode store, mov word [rsp + mode], imm16, as the record
+// gives it: by its length without a displacement (6 bytes), with one byte (7) or with four (10); the immediate is the
+// block's rounding mode, floor 0x400, ceil 0x800, chop 0xc00. A block without a form has no class in its record: any
+// of the three is taken there (nothing is written over such a block).
+[[nodiscard]] constexpr bool PfxStoreIsGames(const PfxBlock& block, const uint8_t* store) {
+  PfxCode expect = {};
+  switch (block.store_back) {
+    case 6: AppendPfx(&expect, {0x66, 0xc7, 0x04, 0x24}); break;
+    case 7: AppendPfx(&expect, {0x66, 0xc7, 0x44, 0x24, static_cast<uint8_t>(block.mode_offset)}); break;
+    case 10: {
+      const auto displacement = static_cast<uint32_t>(block.mode_offset);
+      AppendPfx(&expect, {0x66, 0xc7, 0x84, 0x24, static_cast<uint8_t>(displacement),
+                          static_cast<uint8_t>(displacement >> 8), static_cast<uint8_t>(displacement >> 16),
+                          static_cast<uint8_t>(displacement >> 24)});
+      break;
+    }
+    default: return false;
+  }
+  if (!std::equal(expect.bytes.begin(), expect.bytes.begin() + expect.size, store) || store[expect.size] != 0) {
+    return false;
+  }
+  const uint8_t mode_high = store[expect.size + 1];
+  switch (block.form) {
+    case PFX_FORM_A1_FLOOR: return mode_high == 0x04;
+    case PFX_FORM_A1_CEIL:  return mode_high == 0x08;
+    case PFX_FORM_K:
+    case PFX_FORM_KS:       return mode_high == 0x0c;
+    default:                return mode_high == 0x04 || mode_high == 0x08 || mode_high == 0x0c;
+  }
+}
+inline constexpr size_t PFX_STORE_LONGEST = 10;
+static_assert(std::ranges::all_of(PFX_BLOCKS, [](const PfxBlock& block) {
+  return block.store_back == 6 || block.store_back == 7 || block.store_back == 10;
+}), "a mode store is 6, 7 or 10 bytes");
 
 }  // namespace twattila::attila64_plugin::game_code

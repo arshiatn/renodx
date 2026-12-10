@@ -760,6 +760,15 @@ int wmain(int argc, wchar_t** argv) {
                && (cpu_isa::SupportedIsa(features).avx2 == cpu_isa::ISA_USABLE) == (ymm_state && windows_avx && windows_avx2),
            "C-G: the CPU reader's bits and its answer are Windows' own (IsProcessorFeaturePresent, "
            "GetEnabledXStateFeatures)");
+    // The same for AVX-512F: Windows reports it only with the opmask and both ZMM states on.
+    constexpr uint64_t ZMM_STATE = XSTATE_MASK_LEGACY_SSE | XSTATE_MASK_AVX | XSTATE_MASK_AVX512;
+    const bool zmm_state = (enabled_state & ZMM_STATE) == ZMM_STATE;
+    const bool windows_avx512f = IsProcessorFeaturePresent(PF_AVX512F_INSTRUCTIONS_AVAILABLE) != FALSE;
+    std::printf("cpu reader: Windows: AVX-512F %d, its states %d\n", windows_avx512f, zmm_state);
+    Expect((!zmm_state
+            || (features.max_leaf >= 7 && (features.leaf7_ebx & cpu_isa::LEAF7_EBX_AVX512F) != 0) == windows_avx512f)
+               && (cpu_isa::SupportedIsa(features).avx512f == cpu_isa::ISA_USABLE) == (zmm_state && windows_avx512f),
+           "C-G: the CPU reader's AVX-512F bit and its answer are Windows' own");
     if (failures != 0) {
       std::printf("FAIL: %d checks, %d failure(s)\n", checks, failures);
       return failures;
@@ -823,6 +832,30 @@ int wmain(int argc, wchar_t** argv) {
                   && !cpu_isa::IsaRowFor(cpu_isa::ISA_NO_SYSTEM_STATE).enabled
                   && cpu_isa::IsaRowFor(cpu_isa::ISA_NO_SYSTEM_STATE).greyed_tooltip != nullptr);
     static_assert(cpu_isa::IsaRowFor(cpu_isa::ISA_USABLE).shown && cpu_isa::IsaRowFor(cpu_isa::ISA_USABLE).enabled);
+    // AVX-512F: the CPU's bit, then the SSE, AVX, opmask, ZMM_Hi256 and Hi16_ZMM states.
+    constexpr uint64_t ZMM_STATE = XSTATE_MASK_LEGACY_SSE | XSTATE_MASK_AVX | XSTATE_MASK_AVX512;
+    static_assert(ZMM_STATE == 0xe6);
+    constexpr auto avx512f = [](uint32_t max_leaf, uint32_t leaf7_ebx, uint64_t enabled_state) {
+      return SupportedIsa({.max_leaf = max_leaf, .leaf7_ebx = leaf7_ebx, .enabled_state = enabled_state}).avx512f;
+    };
+    constexpr uint32_t BIT = cpu_isa::LEAF7_EBX_AVX512F;
+    static_assert(BIT == 1u << 16);
+    static_assert(avx512f(7, BIT, ZMM_STATE) == cpu_isa::ISA_USABLE);
+    static_assert(avx512f(7, BIT, 0xe7) == cpu_isa::ISA_USABLE);
+    static_assert(avx512f(6, BIT, ZMM_STATE) == cpu_isa::ISA_NO_CPU_BIT);
+    static_assert(avx512f(7, ~BIT, ZMM_STATE) == cpu_isa::ISA_NO_CPU_BIT);
+    static_assert(avx512f(7, BIT, ZMM_STATE & ~(uint64_t{1} << 5)) == cpu_isa::ISA_NO_SYSTEM_STATE, "the opmask state");
+    static_assert(avx512f(7, BIT, ZMM_STATE & ~(uint64_t{1} << 6)) == cpu_isa::ISA_NO_SYSTEM_STATE, "ZMM_Hi256");
+    static_assert(avx512f(7, BIT, ZMM_STATE & ~(uint64_t{1} << 7)) == cpu_isa::ISA_NO_SYSTEM_STATE, "Hi16_ZMM");
+    static_assert(avx512f(7, BIT, ZMM_STATE & ~XSTATE_MASK_AVX) == cpu_isa::ISA_NO_SYSTEM_STATE);
+    static_assert(avx512f(7, BIT, ZMM_STATE & ~XSTATE_MASK_LEGACY_SSE) == cpu_isa::ISA_NO_SYSTEM_STATE);
+    static_assert(avx512f(7, BIT, 0x7) == cpu_isa::ISA_NO_SYSTEM_STATE && avx512f(7, BIT, 0x67) == cpu_isa::ISA_NO_SYSTEM_STATE);
+    static_assert(avx512f(7, ~BIT, 0x7) == cpu_isa::ISA_NO_CPU_BIT,
+                  "the CPU's bit is asked first: without it and without the states the CPU lacks the set");
+    static_assert(SupportedIsa(FULL).avx512f == cpu_isa::ISA_NO_CPU_BIT && SupportedIsa(FULL).avx2 == cpu_isa::ISA_USABLE
+                  && SupportedIsa({.max_leaf = 7, .leaf7_ebx = BIT, .enabled_state = ZMM_STATE}).avx2
+                         == cpu_isa::ISA_NO_CPU_BIT,
+                  "each set by its own bits");
   }
 
   // Another image's bytes are never run.

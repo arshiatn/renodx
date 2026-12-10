@@ -13,7 +13,8 @@
 // count the add-on's key asks for into the game's data, puts hand-made stubs in front of game code and maths kernels
 // behind x87 windows, and writes the game's square root calls as sqrtss in place (game_code.hpp: the same results,
 // faster), and guards the game's sound mix against a null buffer (sound_guard.hpp), and gives each thread its own
-// blocks of the game's soldier pool (soldier_pool.hpp). The loader loads it from its
+// blocks of the game's soldier pool (soldier_pool.hpp), and writes its own forms over the float-to-integer blocks
+// PerfFix 7.7.1 placed (game_code.hpp, perffix_module.hpp). The loader loads it from its
 // plugins folder,
 // after its own patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by
 // build.ps1.
@@ -46,6 +47,7 @@
 #include "los_lanes.hpp"
 #include "node_clears.hpp"
 #include "patcher.hpp"
+#include "perffix_module.hpp"
 #include "plugin_block.h"
 #include "sites.h"
 #include "soldier_pool.hpp"
@@ -131,6 +133,16 @@ inline constexpr auto MODULE_NAME_NARROW = [] {
 }();
 
 std::array<AppliedSite, SITES.size()> applied_sites = {};
+// The PerfFix blocks init wrote its own form over (sites.h PFX_BLOCKS, by index): the game's start looks at them again.
+std::array<bool, PFX_BLOCKS.size()> pfx_written = {};
+// PFX_BLOCKS as the step and the game's start read it: through a volatile pointer, so every pin is read from the
+// DLL's data when they run and none is folded into the code at build time (a table without pins would compile the
+// writing away; the tests write stand-in pins into a loaded copy's table).
+const PfxBlock* volatile pfx_blocks = PFX_BLOCKS.data();
+// A PerfFix block's column in the step's line: A1 (floor and ceil), K, K-S.
+inline constexpr std::array<uint8_t, 5> PFX_LINE_COLUMNS = {0, 0, 0, 1, 2};
+static_assert(PFX_FORM_KS == PFX_LINE_COLUMNS.size() - 1 && PFX_LINE_COLUMNS[PFX_FORM_K] == 1
+              && PFX_LINE_COLUMNS[PFX_FORM_A1_CEIL] == 0);
 // The maths kernels as init placed them (game_code.hpp): their block, memory of the plugin's own, and the forms'
 // pointer slots in code near the game; nullptr = none placed. The block lives for the process: the call sites reach
 // it for as long as the game runs, so nothing frees it but init's own withdraw loop, before any game code runs.
@@ -997,6 +1009,138 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                   LABEL_WORDS[first_out->label], REFUSAL_WORDS[group_refusals[first_out->label]]);
     }
   }
+  // The PerfFix blocks step: our forms over the float-to-integer blocks PerfFix 7.7.1 placed (sites.h PFX_BLOCKS,
+  // game_code.hpp), behind the game code row's groups line and in front of the loop that takes sites out and of the
+  // engine rows' code checks, which then read the final bytes (the contact masks over his blocks take ours as a
+  // value). His init ran before ours (the loader's file-name order) and no game code runs yet, so no thread is inside
+  // a block. Each block is judged alone by its bytes in memory: his pinned bytes are written over; the game's own and
+  // anything else are left, and so are his where the block has no form or its form's instruction set is off. The step
+  // refuses no row, takes no memory and nothing of it is put back: the game code row's bits stay its groups' alone.
+  // His watcher thread may write the game's block back over a rounding block of ours later, as over his own: the
+  // game's block is right in every state (the game's start counts those).
+  // The test arm PerfFixCensus writes one line per block to a file instead, whatever the other keys and PerfFix's
+  // version say, and no block.
+  {
+    const std::span<const PfxBlock> pfx_table(pfx_blocks, PFX_BLOCKS.size());
+    const bool census = ini_int(INI_PERFFIX_CENSUS, 0) == 1;
+    char off[64] = {};
+    uint64_t text_hash = 0;
+    perffix_module::ModuleState perffix_state = perffix_module::PERFFIX_NOT_LOADED;
+    if ((block.rows_tried & RowBit(ROW_GAME_CODE)) == 0) {
+      std::snprintf(off, sizeof(off), "the game code row is out");
+    } else if ((block.rows_applied & ~block.rows_refused & RowBit(ROW_GAME_CODE)) == 0) {
+      std::snprintf(off, sizeof(off), "the game code row is refused");
+    } else if (!census && values_int(INI_PERFFIX_BLOCKS, PERFFIX_BLOCKS_DEFAULT) == 0) {
+      std::snprintf(off, sizeof(off), "switched off");
+    } else {
+      perffix_state = perffix_module::PerfFixModuleState(&text_hash);
+      if (!census) {
+        if (perffix_state == perffix_module::PERFFIX_NOT_LOADED) {
+          std::snprintf(off, sizeof(off), "PerfFix not loaded");
+        } else if (perffix_state == perffix_module::PERFFIX_OTHER_VERSION) {
+          std::snprintf(off, sizeof(off), "PerfFix is not 7.7.1 (text %016llx)", text_hash);
+        } else if (std::ranges::none_of(pfx_table, [](const PfxBlock& pfx) { return pfx.his_hash != 0; })) {
+          std::snprintf(off, sizeof(off), "no 7.7.1 pins yet, checked only");
+        } else if (!game_code_wanted) {
+          std::snprintf(off, sizeof(off), "checked only");
+        }
+      }
+    }
+    // One pass per block: [mode store, end) copied, the store compared with the game's, the block hashed.
+    struct LiveBlock {
+      std::array<uint8_t, game_code::PFX_STORE_LONGEST + game_code::PFX_BLOCK_CAPACITY> bytes = {};
+      bool store_is_games = false;
+      uint64_t hash = 0;
+    };
+    const auto read_live = [](const PfxBlock& pfx) {
+      LiveBlock live = {};
+      std::memcpy(live.bytes.data(), reinterpret_cast<const void*>(uintptr_t{pfx.fld} - pfx.store_back),
+                  size_t{pfx.store_back} + pfx.length);
+      live.store_is_games = game_code::PfxStoreIsGames(pfx, live.bytes.data());
+      live.hash = battle_step::Fnv1a<uint64_t>(live.bytes.data() + pfx.store_back, pfx.length);
+      return live;
+    };
+    if (off[0] != '\0') {
+      loader->log("renodx_attila64: perffix blocks: %s, nothing written", off);
+    } else if (census) {
+      char module_words[32] = "not loaded";
+      if (perffix_state != perffix_module::PERFFIX_NOT_LOADED) {
+        std::snprintf(module_words, sizeof(module_words), "text %016llx", text_hash);
+      }
+      wchar_t census_path[PATH_CAPACITY];
+      std::FILE* census_file = nullptr;
+      if (beside_exe(PERFFIX_CENSUS_FILE, census_path) && _wfopen_s(&census_file, census_path, L"wb") == 0) {
+        std::fprintf(census_file, "# perffix %s\nfld\tstore\thash\tstate\n", module_words);
+        for (const PfxBlock& pfx : pfx_table) {
+          const LiveBlock live = read_live(pfx);
+          std::fprintf(census_file, "%#x\t%s\t%016llx\t%s\n", pfx.fld, (live.store_is_games ? "game" : "changed"),
+                       live.hash, ((live.hash == pfx.game_hash) ? "GAME" : "NOT_GAME"));
+        }
+        std::fclose(census_file);
+        loader->log("renodx_attila64: perffix blocks: census of %zu rows (PerfFix %s) to %ls", pfx_table.size(),
+                    module_words, census_path);
+      } else {
+        loader->log("renodx_attila64: perffix blocks: the census file could not be opened, nothing written");
+      }
+    } else {
+      // The rounding form needs AVX-512F; the key first, so the CPU is asked only when the key wants it. The chop
+      // forms are SSE.
+      const char* avx512_off = nullptr;
+      if (values_int(INI_GAME_CODE_AVX512, GAME_CODE_AVX512_DEFAULT) == 0) {
+        avx512_off = "the key";
+      } else if (const cpu_isa::IsaState avx512f = cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures()).avx512f;
+                 avx512f != cpu_isa::ISA_USABLE) {
+        avx512_off = ((avx512f == cpu_isa::ISA_NO_SYSTEM_STATE) ? "no AVX-512 state" : "no AVX-512F");
+      }
+      std::array<size_t, 3> pinned = {};
+      std::array<size_t, 3> written = {};
+      size_t games_own = 0;
+      size_t his_kept = 0;
+      size_t changed = 0;
+      size_t write_failed = 0;
+      uint32_t first_changed = 0;
+      for (size_t index = 0; index < pfx_table.size(); ++index) {
+        const PfxBlock& pfx = pfx_table[index];
+        const LiveBlock live = read_live(pfx);
+        const bool pinned_his = pfx.his_hash != 0 && live.hash == pfx.his_hash;
+        if (pfx.form != PFX_FORM_NONE && pfx.his_hash != 0) {
+          ++pinned[PFX_LINE_COLUMNS[pfx.form]];
+        }
+        if (!live.store_is_games || (!pinned_his && live.hash != pfx.game_hash)) {
+          ++changed;
+          if (first_changed == 0) {
+            first_changed = pfx.fld;
+          }
+        } else if (!pinned_his) {
+          ++games_own;
+        } else if (pfx.form == PFX_FORM_NONE
+                   || (avx512_off != nullptr && PFX_LINE_COLUMNS[pfx.form] == PFX_LINE_COLUMNS[PFX_FORM_A1_FLOOR])) {
+          ++his_kept;
+        } else if (api->patch(pfx.fld, live.bytes.data() + pfx.store_back, game_code::EncodePfxBlock(pfx).bytes.data(),
+                              pfx.length)
+                   != 0) {
+          // The loader compared the block with the bytes hashed above before it wrote.
+          ++written[PFX_LINE_COLUMNS[pfx.form]];
+          pfx_written[index] = true;
+        } else {
+          ++write_failed;
+        }
+      }
+      char first_words[32] = {};
+      if (first_changed != 0) {
+        std::snprintf(first_words, sizeof(first_words), " (first %#x)", first_changed);
+      }
+      char avx512_words[48] = {};
+      if (avx512_off != nullptr) {
+        std::snprintf(avx512_words, sizeof(avx512_words), ", AVX-512 off: %s", avx512_off);
+      }
+      loader->log("renodx_attila64: perffix blocks: PerfFix 7.7.1 (text %016llx): A1 %zu of %zu written, K %zu of %zu "
+                  "written, K-S %zu of %zu written, the game's own %zu, his kept %zu, changed %zu%s, write failed "
+                  "%zu%s",
+                  text_hash, written[0], pinned[0], written[1], pinned[1], written[2], pinned[2], games_own, his_kept,
+                  changed, first_words, write_failed, avx512_words);
+    }
+  }
   // The sound guard row's step (sound_guard.hpp), after the maths step: the last row's request for code near the game
   // of this init (only the pieces of their own behind the game code row ask later: the line-of-sight lanes, the
   // soldier pool and the fatigue memo), so a full page of the loader's costs only this row and those pieces. Before
@@ -1687,6 +1831,43 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
                   sqrt_unchanged, sqrt_written, (slot_moved ? "moved" : "kept"));
     }
     loader->log("renodx_attila64: game started: sqrt sites %zu of %zu unchanged", sqrt_unchanged, sqrt_written);
+  }
+  // The PerfFix blocks init wrote: each still ours, or, a rounding block only, the game's own again: PerfFix's watcher
+  // thread writes the game's blocks back over his rounding blocks when a thread's floating-point state is not the
+  // default, and the game's block is right in every state; it never puts a chop block back. Anything else counts as
+  // changed, and the row with it (shown only). Both ours and put-back rounding blocks: his put-back ran into init's
+  // writes, and the line says so.
+  if (std::ranges::count(pfx_written, true) != 0) {
+    size_t ours = 0;
+    size_t rounding_ours = 0;
+    size_t put_back = 0;
+    size_t changed = 0;
+    uint32_t first_changed = 0;
+    const std::span<const PfxBlock> pfx_table(pfx_blocks, PFX_BLOCKS.size());
+    for (size_t index = 0; index < pfx_table.size(); ++index) {
+      if (!pfx_written[index]) continue;
+      const PfxBlock& pfx = pfx_table[index];
+      const auto* live = reinterpret_cast<const uint8_t*>(uintptr_t{pfx.fld});
+      const bool rounding = PFX_LINE_COLUMNS[pfx.form] == PFX_LINE_COLUMNS[PFX_FORM_A1_FLOOR];
+      if (std::memcmp(live, game_code::EncodePfxBlock(pfx).bytes.data(), pfx.length) == 0) {
+        ++ours;
+        rounding_ours += (rounding ? 1 : 0);
+      } else if (rounding && battle_step::Fnv1a<uint64_t>(live, pfx.length) == pfx.game_hash) {
+        ++put_back;
+      } else {
+        ++changed;
+        if (first_changed == 0) {
+          first_changed = pfx.fld;
+        }
+      }
+    }
+    char first_words[32] = {};
+    if (changed != 0) {
+      block.rows_changed.fetch_or(RowBit(ROW_GAME_CODE));
+      std::snprintf(first_words, sizeof(first_words), " (first %#x)", first_changed);
+    }
+    loader->log("renodx_attila64: perffix blocks at game start: %zu ours, %zu put back by PerfFix, %zu changed%s%s", ours,
+                put_back, changed, first_words, ((rounding_ours != 0 && put_back != 0) ? ", partly put back" : ""));
   }
   // The fatigue memo's two sites as its hooks left them and the game code it stands on, once more, while its gate is
   // set (after an "off" at init nothing of its is in to compare). A change clears the gate for good: the lookup's
