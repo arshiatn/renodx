@@ -35,7 +35,8 @@ if (-not $Fxc) {
 # Rendering Modes where not 0 - 3; Binds: the add-on's own inputs bound (tests.cpp MakeBinds: t<slot>=<value> a switch,
 # t<add-on slot>>t<game slot> read in place of the game's input, which the game then reads); Inputs (by shader name): a
 # pixel shader's interpolants at given values (tests.cpp VertexShaderFor: "TEXCOORD2=x,y,z,w;..."); Textures (by shader
-# name): textures by their name one value everywhere, the game's and the add-on's ("t_point_light_shadow_map=1;...");
+# name): textures by their name one value everywhere, the game's and the add-on's ("t_point_light_shadow_map=1;..."), a
+# buffer its list of values repeated ("t_focal_depth=0.5,0.25,...");
 # Target 'float': the game's target is a float one (the scene colour), so tests.cpp's Compare gives the game's values
 # past 0 - 1 no 8-bit clamp (default: an 8-bit target, which holds them clamped); WarpGate (by shader name):
 # driver-class shaders, exact on WARP at 4K only (ATN's one rule, 12-04: WARP their gate, a GPU's FAIL INFO with its
@@ -79,6 +80,22 @@ $table = [ordered]@{
                      Inputs = @{ '^particlelight00_' = 'TEXCOORD0=1000000,0.5,0.5,1;TEXCOORD2=0.3,0.6,0,1'; '^vfxglow00_' = 'TEXCOORD3=0.3,0.6,-1000000,0.5;TEXCOORD4=0.5,0.3,4,-0.5'
                                  '^ribbon00_' = 'TEXCOORD3=0.3,0.6,0.2,1' }
                      Textures = @{ '^ribbon00_' = 'gbuffer_readable_depth_texture=0.5' } }
+  # Shogun 2's depth of field circle of confusion (R-775: compute, tests.cpp DrawCompute), dofcoc00 (bokeh hotspots) and
+  # dofcoc01, Heat Haze at the game's 1 (Rendering Mode SDR) and render scale 100 %: their four images (the coc's
+  # foreground / background, the foreground / background colour), the hotspots' count (u6) and the appended hotspots
+  # (u5, sorted: the threads append in any order; their count printed, > 0 required), every texel's scene read through
+  # the heat haze's offsets (t_distortion_srv, noise: 2 - 36 pixels). inv_projection the identity (the view depth =
+  # t_depth, 0.1 - 0.9), no tilt shift, the focal info (u0: depth, width, near, near max, far, far max) 0.5 / 0.25 /
+  # 0.35 / 0.15 / 0.6 / 0.85: foreground, in focus and background all drawn. dofcoc00's hotspots: the low-res image 0.5,
+  # the threshold 1.4 and the sprite radius 4 pick the brightest texels (12-10: 368,677 at 4K; the noise's threshold gave
+  # 6 million, past the append buffer's room). Bars (12-07, before data): the table's own, unchanged: EXACT (TOLERANCE,
+  # or a few texels within 1 / 255), the control caught, A / A 0. The offsets' sum differs from the game's (TV 12-04,
+  # decompile 110-112: the game's (offset x size) x 0.01 + pixel, a mad then trunc; ours offset x 0.01 x Heat Haze x
+  # size x render scale + pixel): where its rounding crosses a whole pixel the scene is read one pixel over; a FAIL gets
+  # that cause.
+  'Shogun2CS'   = @{ Folder = 'twshogun2completeedition'; Dump = 'dump_shader_shogun2_pack\cso'; Shaders = '^dofcoc0[01]_'; Target = 'float'
+                     Registers = @{ '^dofcoc' = 'camera_VS_PS[26]=1,0,0,0;camera_VS_PS[27]=0,1,0,0;camera_VS_PS[28]=0,0,1,0;camera_VS_PS[29]=0,0,0,1;Depth_of_field_cb[1]=4,1.4,0,0;Depth_of_field_cb[3]=0,0,0,0' }
+                     Textures = @{ '^dofcoc' = 't_image_lowres=0.5;t_focal_depth=0.5,0.25,0.35,0.15,0.6,0.85' } }
   'Attila'      = $attilaShaders + @{ Folder = 'twattila'; Dump = 'dump_shader_twattila_pack\cso'
                                       Shaders = '^((t|bloom|lensflare|sky|markersbattle|cutscene|vignette|autoexposure|ssao)\d+|ssr0[01]|grass02)_' }
   # Attila's per-input cases (g10_ 11-22), none in the tone mapper's place (no Gamma Correction check), all EXACT: the
@@ -114,8 +131,11 @@ $table = [ordered]@{
   'WH2'         = @{ Folder = 'twwarhammer2'; Dump = 'dump_shader_twwarhammer2_pack\cso'; Shaders = '^(t|bloom|lensflare|sky|vignette)\d+_|^battlefog0[4-6]_'
                      FrameGamma = '2'; Modes = '0,1,2,3,4' }
   # Their per-input cases (g10_ 11-22), none in the tone mapper's place (no Gamma Correction check), all EXACT: the point
-  # lights with their light's colour (POSITION1) and a reach past every texel (POSITION2.w; WH2's pointlight00 with its
-  # control not caught); cinematic00 with Gamma Correction on (the video made for a 2.2 screen: then the game's bytes, as
+  # lights with their light's colour (POSITION1) and a reach past every texel (POSITION2.w); WH2's pointlight00 (R-477)
+  # with that colour x 100: its output is linear in it and tiny at 0.9 / 0.5 / 0.2 (its diffuse x 7.6e-5, the
+  # specular left of it under ~0.003; runs 1, probe3 / 4: the control's red / green swap 0.0013 off, under 1 / 255, not
+  # caught), x 100 under ~0.3, the 8-bit clamp untouched. Bars (before data): EXACT and the control caught under the
+  # unchanged rules; cinematic00 with Gamma Correction on (the video made for a 2.2 screen: then the game's bytes, as
   # Attila's cutscenes), WH2's at the game's g_gamma_output 2.2 (its pow(1 / gamma) the frame's 2.2 encode), its mask off
   # (sprite_PS c3.z 0) and the clip rectangle (TEXCOORD2) around the whole screen; WH2's sharpening.
   'WH1PS'       = @{ Folder = 'twwarhammer'; Dump = 'dump_shader_twwarhammer_pack\cso'; Shaders = '^(cinematic00|pointlight0[01])_'
@@ -124,7 +144,7 @@ $table = [ordered]@{
   'WH2PS'       = @{ Folder = 'twwarhammer2'; Dump = 'dump_shader_twwarhammer2_pack\cso'; Shaders = '^(cinematic00|sharpening00|pointlight00)_'
                      ShaderSettings = @{ '^cinematic' = 'gamma_correction=1' }
                      Registers = @{ '^cinematic' = 'colorimetry_VS_PS[0]=1,2.2,0.45454547,0;sprite_PS[3]=0,0,0,0' }
-                     Inputs = @{ '^pointlight' = 'POSITION1=0.9,0.5,0.2,1;POSITION2=0.5,0.5,0.5,1000000'; '^cinematic' = 'TEXCOORD2=-1000000,1000000,1000000,-1000000' } }
+                     Inputs = @{ '^pointlight' = 'POSITION1=90,50,20,1;POSITION2=0.5,0.5,0.5,1000000'; '^cinematic' = 'TEXCOORD2=-1000000,1000000,1000000,-1000000' } }
   # WH2's FXAA on the clipped scene ramp at alpha 1 (t0~sdr: the game's FXAA takes the tone mapper's 0 - 1 output; the
   # add-on writes alpha 1, the game its input's). EXACT with ho_g02's fxaa00 (98f8155e0); 0.41 off before it.
   'WH2FXAA'     = @{ Folder = 'twwarhammer2'; Dump = 'dump_shader_twwarhammer2_pack\cso'; Shaders = '^fxaa00_'; Binds = 't0~sdr' }

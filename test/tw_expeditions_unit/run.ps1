@@ -3,8 +3,10 @@
 # build\<Game>.include: configure and build the add-on first) and run with the add-on's source folder (the shader tests
 # read it). -OutDir: where the exes are built and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else
 # build\. -Tests: a subset (file names without .cpp, A,B). Each Tales GPU test holds a shared ticket of tools/tw's GPU
-# lock (-Lock: another lock file; '' = the default gpu_job.lock); Rome's tests and Tales' sdr_ramp run on WARP, no lock. -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already
-# holds the GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
+# lock (-Lock: another lock file; '' = the default gpu_job.lock); Tales' sdr_ramp runs its WARP arm and, with --gpu,
+# its GPU arm (R-368) under that ticket. Rome's tests run on WARP, no lock. -Warp (or RENODX_TW_TEST_WARP=1): on WARP
+# (CPU), no lock, sdr_ramp's WARP arm only. -NoLock: the caller already holds the GPU lock (gpu_lock.py has no
+# re-entry: it would wait on itself).
 param([string]$OutDir = '', [string]$Tests = '', [string]$Game = 'expeditionsrome', [string]$Lock = '', [switch]$Warp,
       [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
@@ -39,10 +41,11 @@ foreach ($name in $names) {
       /DNOMINMAX /w @includes (Join-Path $source "tests\$name.cpp") "/Fo$testBuild\$name.obj" "/Fe$exe" /link @libraries
   if ($LASTEXITCODE -ne 0) { "COMPILE FAIL $name"; $failed += $name; continue }
   $record = $null
+  $arguments = @($source)
   if ($Warp) {
     $env:RENODX_TW_TEST_WARP = '1'
-  } elseif ($Game -ne 'talesofarise' -or $name -eq 'sdr_ramp') {
-    # Expeditions: Rome's tests still create WARP devices themselves; Tales' sdr_ramp is WARP by design.
+  } elseif ($Game -ne 'talesofarise') {
+    # Expeditions: Rome's tests still create WARP devices themselves.
     "The WARP run of $name`: no lock."
   } elseif ($NoLock) {
     "The GPU run of $name under the caller's lock (-NoLock)."
@@ -52,9 +55,10 @@ foreach ($name in $names) {
   } else {
     "No $lockModule`: the GPU run without the lock."
   }
+  if ($Game -eq 'talesofarise' -and $name -eq 'sdr_ramp' -and -not $Warp) { $arguments += '--gpu' }
   Push-Location -LiteralPath $testBuild
   try {
-    & $exe $source
+    & $exe @arguments
     if ($LASTEXITCODE -ne 0) { "FAIL $name (exit $LASTEXITCODE)"; $failed += $name } else { "PASS $name" }
   } finally {
     Pop-Location
