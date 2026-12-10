@@ -1004,13 +1004,17 @@ int main(int argc, char** argv) {
   // X11: rt_path.hlsli StoredHalf of k + 0.75 ULP through a typed R16_FLOAT store reads back as the nearest half (k + 1);
   // CONTROL f32tof16 (toward zero, as the 5090's typed store: pdi5_'s f16store) reads back k. The device's own typed store
   // of the float: reported only.
-  // X12: rt_sun.hlsli SunRay's sheet path (Banners Without Self-Shadows, Light Through Leaves) from a cloth
-  // sheet (one record, RECORD_THIN) under 64 bands of the same record, flat at 9,999.87 m up to 10,000.122 m (4 mm apart),
-  // the sun straight up. Fixed: a band met (sun_rays' blocker distance > 0, at most 1e4) passes THIN_TRANSMITTANCE, one
-  // layer, also where it lies within 1 cm of TMax = 1e4 (the ray stops there: the guard's own case, which must occur;
-  // the old clamp TMin = TMax met the band again on WARP until THIN_HITS, 0); a band past 1e4 lit (1, no blocker). No
-  // CONTROL: the old clamp's repeat hit is outside the triangle rule TMin < t < TMax (DXR functional spec, Ray extents),
-  // not a value a device must show (the GPU never met a band at 1e4).
+  // X12: rt_sun.hlsli SunRay at its 1e4 m limit, from a cloth sheet (one record, RECORD_THIN) under a roof of the same
+  // record 1 m up and 64 bands of it, flat at 9,999.87 m up to 10,000.122 m (4 mm apart), the sun straight up.
+  // Sheet path (Banners Without Self-Shadows + Light Through Leaves): the roof is the sheet's own within SHEET_SELF_REACH,
+  // passed; a band met (sun_rays' blocker distance > 0, at most 1e4) passes THIN_TRANSMITTANCE, one layer, also where it
+  // lies within 1 cm of TMax = 1e4 (met + 1 cm >= 1e4 in float: the ray stops there, the guard's own case, which must
+  // occur; the old clamp TMin = TMax met the band again on WARP until THIN_HITS, 0); a band past 1e4 lit (1, no blocker).
+  // The same scene without Banners Without Self-Shadows takes the Light Through Leaves path: the roof counts (blocker
+  // ~1 m, 0.35), under a met band 0.35 x 0.35 (its stop in the same at-limit texels). Each path fails the other's values:
+  // the sheet pick is shown to run. No case: LeafHit's guard (needs a LEAVES-mask instance, build_scene makes mask 1
+  // only). No CONTROL: the old clamp's repeat hit is outside the triangle rule TMin < t < TMax (DXR functional spec, Ray
+  // extents), not a value a device must show (the GPU never met a band at 1e4).
   {
     constexpr float STEP = 0.05f;
     constexpr uint32_t REUSE_FRAMES = 16;
@@ -1217,7 +1221,7 @@ int main(int argc, char** argv) {
       constexpr double LOWEST = 9999.87;
       constexpr double RISE = 0.004;
       constexpr float TRACE_MAX = 1.0e4f;  // SunRay's TMax
-      constexpr float LIMIT = 9999.99f;    // a hit from here on ends the ray (nothing left before TMax)
+      constexpr double ROOF = 1.0;         // the sheet's own roof, inside SHEET_SELF_REACH (3 m)
       // rt_scene.hlsli / rt_trace.cs_6_5.hlsl
       constexpr uint32_t SUN_SHADOWS = 1u;
       constexpr uint32_t LEAF_LIGHT = 16u;
@@ -1236,6 +1240,7 @@ int main(int argc, char** argv) {
       overhead_sun[1] = {0.f, 10.f, 0.f, 1.f};
       std::vector<std::array<float, 3>> sheet_triangles;
       quad(&sheet_triangles, {0.0, 0.0, 0.0}, {SHEET_WIDTH * STEP, 0.0, 0.0}, {0.0, 0.0, SHEET_HEIGHT * STEP});
+      quad(&sheet_triangles, {0.0, ROOF, 0.0}, {SHEET_WIDTH * STEP, 0.0, 0.0}, {0.0, 0.0, SHEET_HEIGHT * STEP});
       for (uint32_t band = 0; band < BANDS; ++band) {
         quad(&sheet_triangles, {(band * 4.0 + 1.5 - (SHEET_WIDTH - 1) * 0.5) * STEP, LOWEST + band * RISE, 0.0}, {2.0 * STEP, 0.0, 0.0},
              {0.0, 0.0, SHEET_HEIGHT * STEP});
@@ -1263,20 +1268,31 @@ int main(int argc, char** argv) {
       set_float(&trace, "Settings", "sun_cone", 1.0e-3f);  // > 0 and no RR: sun_rays (lit, blocker distance), straight up
       set_uint(&trace, "Settings", "shadow_rays", 1);
       CHECK(dispatch(&trace, SHEET_WIDTH, SHEET_HEIGHT));
-      const std::vector<uint8_t> rays = read(sun_rays_texture.Get(), 8);
+      const std::vector<uint8_t> sheet_rays = read(sun_rays_texture.Get(), 8);
+      set_uint(&trace, "Settings", "flags", SUN_SHADOWS | LEAF_LIGHT | PART_SUN);
+      CHECK(dispatch(&trace, SHEET_WIDTH, SHEET_HEIGHT));
+      const std::vector<uint8_t> leaf_rays = read(sun_rays_texture.Get(), 8);
       CHECK(execute());
+      const auto lit_first = [](const std::vector<uint8_t>& rays, size_t texel) {
+        std::array<float, 2> values = {};
+        std::memcpy(values.data(), rays.data() + texel * 8, 8);
+        return values;
+      };
       size_t met = 0;
       size_t at_limit = 0;
       size_t open = 0;
       size_t wrong = 0;
+      size_t leaf_wrong = 0;
       float farthest = 0.f;
       for (size_t texel = 0; texel < sheet_positions.size(); ++texel) {
-        std::array<float, 2> lit_first;
-        std::memcpy(lit_first.data(), rays.data() + texel * 8, 8);
-        const auto [lit, first] = lit_first;
+        const auto [lit, first] = lit_first(sheet_rays, texel);
+        const auto [leaf_lit, leaf_first] = lit_first(leaf_rays, texel);
+        // Light Through Leaves: the roof first (~1 m less the ray's offset), one more layer under a met band.
+        const float leaf_expected = (first > 0.f) ? THIN_TRANSMITTANCE * THIN_TRANSMITTANCE : THIN_TRANSMITTANCE;
+        leaf_wrong += (leaf_lit != leaf_expected || leaf_first <= 0.9f || leaf_first > ROOF) ? 1 : 0;
         if (first > 0.f) {
           ++met;
-          at_limit += (first >= LIMIT) ? 1 : 0;
+          at_limit += (first + 0.01f >= TRACE_MAX) ? 1 : 0;
           farthest = std::max(farthest, first);
           wrong += (lit != THIN_TRANSMITTANCE || first > TRACE_MAX) ? 1 : 0;
         } else {
@@ -1285,9 +1301,10 @@ int main(int argc, char** argv) {
         }
       }
       std::printf("X12 sheet bands at 9,999.87-10,000.12 m: %zu texels met a band (farthest %.4f m; %zu within 1 cm of TMax, the guard's case), "
-                  "%zu open; %zu not THIN_TRANSMITTANCE (met) or 1 (open)\n", met, farthest, at_limit, open, wrong);
-      const bool holds = wrong == 0 && met > 0 && open > 0;
-      std::printf("%s 5 X12 sun ray through cloth at the trace's limit: values %s; the stop within 1 cm of TMax %s\n",
+                  "%zu open; %zu not THIN_TRANSMITTANCE (met) or 1 (open); Light Through Leaves: %zu not the roof's (0.35, ~1 m) x a met band's\n",
+                  met, farthest, at_limit, open, wrong, leaf_wrong);
+      const bool holds = wrong == 0 && leaf_wrong == 0 && met > 0 && open > 0;
+      std::printf("%s 5 X12 sun ray through cloth at the trace's limit: sheet and leaf path values %s; the stop within 1 cm of TMax %s\n",
                   (holds && at_limit > 0) ? "PASS" : "FAIL", holds ? "hold" : "FAIL", (at_limit > 0) ? "met" : "NOT met (no case)");
       if (!holds || at_limit == 0) ++failures;
     }
