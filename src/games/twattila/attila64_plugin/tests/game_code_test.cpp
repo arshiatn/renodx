@@ -214,6 +214,8 @@ using RowsRunner = void(ATTILA64_GAME_CALL*)(const RowPointers* rows);
 inline constexpr std::array<const char*, game_code::STUB_FORM_COUNT> STUB_FORM_WORDS = {"SSE2", "AVX2"};
 inline constexpr std::array<const char*, game_code::STUB_FORM_COUNT> ROWS_STUB_WORDS = {"sprite rows 0x51b",
                                                                                         "sprite rows avx2 0x2c8"};
+// The stubs line prints each stub's size: a stub that changes size fails here, not only in that line's check.
+static_assert(game_code::SPRITE_ROWS.size() == 0x51b && game_code::SPRITE_ROWS_AVX2.size() == 0x2c8);
 // The sprite rows' stub is the row's one placed stub, and its block the SSE2 stub's on whole cache lines: the AVX2
 // form moved nothing in the code near the game.
 static_assert(game_code::LAYOUT.offsets[LABEL_SPRITE_ROWS] == 0
