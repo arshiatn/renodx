@@ -130,7 +130,7 @@ inline constexpr std::array<battle_step::CodeRange, 58> CODE_RANGES = {{
     {.address = 0x33f5760, .length = 0x8b, .hash = 0x14f822d89aa41b85},
     {.address = 0x34618c8, .length = 0x17, .hash = 0xf8cb5419cf59ba53},
 }};
-static_assert(node_clears::CODE_RANGES[2].address == 0x3512200 && node_clears::CODE_RANGES[5].address == 0x338f690,
+static_assert(CODE_RANGES[18].address == 0x3512200 && CODE_RANGES[29].address == 0x338f690,
               "the two rows taken from node_clears.hpp are the rigid meshes' reset and merge");
 static_assert(std::ranges::all_of(CODE_RANGES, [](const battle_step::CodeRange& range) { return range.length > 0; }));
 // No held range reaches into a sort window: a known rewrite of the window must not turn the pool off.
