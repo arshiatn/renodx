@@ -1917,6 +1917,8 @@
 
 - [ ] 12-10 04:10 coord (owner: coord): ATN took the b11 trim (my picks; KP0 + SSE0 separate, G1C last). lt3_1210 applies it. 3 blind audits (Fable / Opus / Sonnet xHigh) check the CPU goals, what we missed and what the final censuses would miss; coord merges them for ATN.
 
+- [ ] 12-10 01:45 coord (owner: coord): c17a1 done e1416117a (gate 0 failures, 1 real sort bug fixed); Opus + Sonnet reviews started. c9b fix round pushed edac6dfb3. NVAPI R620 smoke PASS (merge rides with the helper fix round). The 12-10 labels '02:10' .. '04:10' above ran ~2.5 h fast (real commit times 00:55 .. 01:37).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
