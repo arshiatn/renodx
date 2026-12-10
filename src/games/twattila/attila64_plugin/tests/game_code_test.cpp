@@ -6161,15 +6161,15 @@ int wmain(int argc, wchar_t** argv) {
     return failures;
   }
 
-  // The long runs: all 2^32 inputs on every hardware thread, at least twelve, an equal share each (the sprite rows'
-  // runs hold every form). With -bench only the first 4096th of each share (about 2^20 inputs in all), so that the
-  // timing below does not wait; such a run says so and is no gate. A job ends at the first input that differs, and
-  // the other threads' jobs soon after.
+  // The long runs: all 2^32 inputs on twelve threads (fewer where the machine has fewer; never more: the gate shares
+  // the PC with other builds), an equal share each (the sprite rows' runs hold every form). With -bench only the first
+  // 4096th of each share (about 2^20 inputs in all), so that the timing below does not wait; such a run says so and is
+  // no gate. A job ends at the first input that differs, and the other threads' jobs soon after.
   const bool bench = (argc > 3 && std::wcscmp(argv[3], L"-bench") == 0);
   std::atomic<bool> input_differs = false;
   const auto inputs_equal = [&](const char* what, const auto& job) {
-    // The gate's wall time is these runs': they take every hardware thread (twelve where the machine reports fewer).
-    const size_t thread_count = std::max<size_t>(std::thread::hardware_concurrency(), 12);
+    // hardware_concurrency may say 0 (not known): one thread then.
+    const size_t thread_count = std::clamp<size_t>(std::thread::hardware_concurrency(), 1, 12);
     // Thread `index` has the inputs from share_first(index) up to share_first(index + 1): 2^32 need not be a multiple
     // of the thread count, so the shares may differ by one input, and the last one ends at 2^32.
     const auto share_first = [thread_count](size_t index) { return ((uint64_t{1} << 32) * index) / thread_count; };
@@ -6192,8 +6192,8 @@ int wmain(int argc, wchar_t** argv) {
       }
     }
     const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;
-    std::printf("  %s: %s inputs in %.0f s\n", what, (bench ? "about 2^20 (-bench: not the full run)" : "all 2^32"),
-                took.count());
+    std::printf("  %s: %zu threads, %s inputs in %.0f s\n", what, thread_count,
+                (bench ? "about 2^20 (-bench: not the full run)" : "all 2^32"), took.count());
     return all_equal && !input_differs;
   };
   // Where the long runs enter each form of run_forms, in its order (filled before those runs): the game's entry for
