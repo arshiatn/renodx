@@ -5157,7 +5157,10 @@ class RtScene12 {
         if (reflections && (requested & dlaa_bridge::RT_REFLECTIONS_FOG) != 0) flags |= PATH_REFLECT_FOG;
         if (reflections && (requested & dlaa_bridge::RT_REFLECTIONS_STEADY) != 0) flags |= PATH_REFLECT_STEADY;
         if (nrd_light) flags |= PATH_NRD;
-        if (reflections && specular_history_valid_ && specular_frame_ + 1 == frame) flags |= PATH_SPECULAR_HISTORY;
+        // RENODX_TW_NO_SPECULAR_HISTORY (a test switch, R-1558 6c: the harness's HARNESS_NO_SPECULAR_HISTORY): the reflections'
+        // specular history never applied; Own ReSTIR's reservoirs keep theirs.
+        static const bool no_specular_history = GetEnvironmentVariableW(L"RENODX_TW_NO_SPECULAR_HISTORY", nullptr, 0) != 0;
+        if (reflections && specular_history_valid_ && specular_frame_ + 1 == frame && !no_specular_history) flags |= PATH_SPECULAR_HISTORY;
         // Reflection Reuse from ReSTIR GI (v19): this frame's reservoirs (the Light Bounce's request before this one used set
         // reuse_parity_ then and turned it).
         if (reflections && version >= 19 && (requested & dlaa_bridge::RT_REFLECTIONS_REUSE) != 0 && reuse_frame_ == frame) {
