@@ -14,6 +14,11 @@ trap { break }
 # The old exe goes first: a failed build (a shader's or the helper's) leaves none and fails the script.
 Remove-Item "$out\renodx-tw-dlaa64.exe" -ErrorAction SilentlyContinue
 if (Test-Path "$out\renodx-tw-dlaa64.exe") { throw "$out\renodx-tw-dlaa64.exe could not be deleted (still running?)" }
+# The SDKs below sit in build\downloads (never committed); a new worktree links the main tree's. Checked before any
+# shader or the SHaRC fetch: that fetch made a real build\downloads folder, which then blocked the junction.
+if (-not (Test-Path "$root\build\downloads")) {
+  throw "No build\downloads in $root, no helper built: link the main tree's (cmd /c mklink /J `"$root\build\downloads`" <main tree>\build\downloads)"
+}
 # RENODX_TW_CONTROL_DEFINES set (names, space-separated: the fidelity fixes' CONTROL_*, rt_path.hlsli and rt_d3d12.hpp
 # BakeCutoff, NOISE_SEED_TERM: the harness seeds' IGN term, rt_scene.hlsli and rt_d3d12.hpp RENODX_TW_NOISE_SEED): every
 # shader and the helper built with them, an A / B or lab helper of its own (tests only, never a player's).
@@ -44,7 +49,7 @@ if ($rtxdi_found) { "RTXDI b67f61cd: found ($rtxdi)" } else { $sdk_missing += "R
 # includer of rt_path.hlsli (their every function body compiled) and rt_lights' twins (TORCH_IRRADIANCE: its torch light at
 # each pixel, in builds of their own: in rt_lights it took registers from every rt_lights); its ReGIR
 # build rt_regir_presample and its C++ (RTXDI's ReGIR.cpp, RISBufferSegmentAllocator.cpp beside main.cpp; RtxdiUtils.cpp
-# for Path-Traced Torch Light's reservoir layout and neighbour offsets). Without it today's builds.
+# for Path-Traced Torch Light's reservoir layout and neighbour offsets).
 $regir = if ($rtxdi_found) { @('-D', 'PATH_REGIR', '-I', "$rtxdi\Include") } else { @() }
 $regir_cpp = if ($rtxdi_found) { @("-imsvc$rtxdi\Include", "$rtxdi\Source\ReGIR.cpp", "$rtxdi\Source\RISBufferSegmentAllocator.cpp", "$rtxdi\Source\RtxdiUtils.cpp") } else { @() }
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_trace.h" -Vn RT_TRACE "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
@@ -309,22 +314,24 @@ if (Test-Path "$aftermath\include\GFSDK_Aftermath.h") {
 # framegeneration include headers; the files it does not name are under AMD's binary-only licence (no reverse engineering).
 $fsr = Join-Path $root "build\downloads\fsr\extracted\FidelityFX-SDK-2.4.0\Kits\FidelityFX"
 $fsr_include = @()
-if (Test-Path "$fsr\api\include\ffx_api.h") {
+$fsr_dlls = 'loader', 'upscaler', 'framegeneration' | ForEach-Object { "$fsr\signedbin\amd_fidelityfx_$($_)_dx12.dll" }
+if ((Test-Path "$fsr\api\include\ffx_api.h") -and ((Test-Path $fsr_dlls) -notcontains $false)) {
   $fsr_include = @("-imsvc$fsr\api\include", "-imsvc$fsr\upscalers\include", "-imsvc$fsr\framegeneration\include")
-  Copy-Item "$fsr\signedbin\amd_fidelityfx_loader_dx12.dll", "$fsr\signedbin\amd_fidelityfx_upscaler_dx12.dll", "$fsr\signedbin\amd_fidelityfx_framegeneration_dx12.dll" $out -Force -ErrorAction Stop
+  Copy-Item $fsr_dlls $out -Force -ErrorAction Stop
 } else {
-  $sdk_missing += "FSR SDK 2.4.0 ($fsr)"
+  $sdk_missing += "FSR SDK 2.4.0, ffx_api.h and its three signedbin DLLs ($fsr)"
 }
 # Intel's XeSS SDK (Intel Simplified Software License, github.com/intel/xess: its 3.0.2 release) when it sits in
 # build\downloads\xess\extracted: loaded at run time, its libxess.dll, libxess_fg.dll and libxell.dll next to the helper
 # (else the build fails).
 $xess = Join-Path $root "build\downloads\xess\extracted"
 $xess_include = @()
-if (Test-Path "$xess\inc\xess\xess_d3d12.h") {
+$xess_dlls = 'libxess', 'libxess_fg', 'libxell' | ForEach-Object { "$xess\bin\$_.dll" }
+if ((Test-Path "$xess\inc\xess\xess_d3d12.h") -and ((Test-Path $xess_dlls) -notcontains $false)) {
   $xess_include = @("-imsvc$xess\inc")
-  Copy-Item "$xess\bin\libxess.dll", "$xess\bin\libxess_fg.dll", "$xess\bin\libxell.dll" $out -Force -ErrorAction Stop
+  Copy-Item $xess_dlls $out -Force -ErrorAction Stop
 } else {
-  $sdk_missing += "XeSS SDK 3.0.2 ($xess)"
+  $sdk_missing += "XeSS SDK 3.0.2, xess_d3d12.h and its three DLLs ($xess)"
 }
 # NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: tag v4.18.0, source only) for the Denoiser setting when it
 # sits built in build\downloads\nrd\NRD: git clone --recursive --branch v4.18.0, then cmake -S . -B _Build -G Ninja
