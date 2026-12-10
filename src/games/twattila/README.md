@@ -1733,8 +1733,9 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
   bounces, reflection samples (High: the defaults).
 - **Ray-Traced AO Rate**: Quarter traces one pixel of each 2 x 2 a frame, in turn (DLSS smooths it): a quarter of the
   rays.
-- With **Ray Reconstruction** it is the only denoiser: the Light Bounce's denoiser, the AO filter and the reflections'
-  accumulation and filter step aside (the reflections go out as traced).
+- With **Ray Reconstruction** it is the main denoiser: the Light Bounce's denoiser and the AO filter step aside; the
+  reflections keep their history and filter (Ray Reconstruction alone left them noisy) and also give it their hit
+  distance.
 - Less CPU work a frame: static meshes the ray tracing scene already holds are recognised by a short key (shader, draw
   arguments, first vertex and index buffer) and only marked drawn.
 - **Ray-Traced Grass** (off by default): the grass casts ray-traced shadows and shade too (its blades captured every
