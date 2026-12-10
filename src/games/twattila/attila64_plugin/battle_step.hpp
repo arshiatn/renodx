@@ -22,6 +22,7 @@
 #include <type_traits>
 #include <xmmintrin.h>
 
+#include "../prefetch.hpp"
 #include "loader_api.h"
 #include "plugin_block.h"
 
@@ -703,6 +704,43 @@ enum ContactDrop : uint8_t {
   DROP_COUNT
 };
 inline constexpr size_t TASK_MANAGER_THREADS = 0x38;  // a uint32_t
+inline constexpr size_t CACHE_LINE_BYTES = 64;
+// The contact split's prefetches (R-1548): the apply prefetches the object APPLY_AHEAD places on and the records of
+// its first APPLY_RECORDS kept nodes; detect the object DETECT_AHEAD places on and the cell entries of the one
+// DETECT_AHEAD / 2 on, and in a chain the next node's record and the node behind it. A prefetch writes nothing and
+// cannot fault (Intel SDM PREFETCHh, AMD APM PREFETCHlevel), so no result depends on one. The distances are the
+// contact bench's screen picks (its screen pass alone sets them at run time). PREFETCH_PARTS is the parts a build holds
+// (a confirm cell of the bench builds its own, the others compiled out) and a start prefetches, less prefetch_parts'.
+inline constexpr uint32_t PART_APPLY = 1u << 0;
+inline constexpr uint32_t PART_DETECT_OBJECTS = 1u << 1;
+inline constexpr uint32_t PART_DETECT_CHAIN = 1u << 2;
+inline constexpr uint32_t APPLY_RECORDS = 2;
+#if (defined(CONTACT_BENCH_KNOBS) || defined(CONTACT_BENCH_PARTS)) && !defined(CONTACT_BENCH)
+#error "CONTACT_BENCH_KNOBS and CONTACT_BENCH_PARTS belong to a CONTACT_BENCH build of battle_step_test.cpp"
+#endif
+#if defined(CONTACT_BENCH) && (defined(CONTACT_BENCH_KNOBS) == defined(CONTACT_BENCH_PARTS))
+#error "a CONTACT_BENCH build sets exactly one of CONTACT_BENCH_KNOBS and CONTACT_BENCH_PARTS"
+#endif
+#if defined(CONTACT_BENCH_KNOBS)
+inline uint32_t APPLY_AHEAD = 2;
+inline uint32_t DETECT_AHEAD = 2;
+#else
+inline constexpr uint32_t APPLY_AHEAD = 2;
+inline constexpr uint32_t DETECT_AHEAD = 2;
+#endif
+#if defined(CONTACT_BENCH_PARTS)
+inline constexpr uint32_t PREFETCH_PARTS = CONTACT_BENCH_PARTS;
+#else
+inline constexpr uint32_t PREFETCH_PARTS = PART_APPLY | PART_DETECT_OBJECTS | PART_DETECT_CHAIN;
+#endif
+// Every cache line the bytes [start, start + bytes) touch, once, in address order.
+static void PrefetchLines(const void* start, size_t bytes) noexcept {
+  const auto first_byte = reinterpret_cast<uintptr_t>(start);
+  for (uintptr_t line = first_byte & ~uintptr_t{CACHE_LINE_BYTES - 1}; line < first_byte + bytes;
+       line += CACHE_LINE_BYTES) {
+    PrefetchRead(reinterpret_cast<const void*>(line));
+  }
+}
 struct ContactNode {
   uint32_t kind = 0;
   uint32_t id = 0;
@@ -2848,6 +2886,9 @@ struct ContactState {
   std::atomic<uint32_t> reasons_logged = 0;    // bit per ContactReason
   std::atomic<uint32_t> original_ticks = 0;    // the ticks a reason or the skip latch left to the game's loop
   std::atomic<uint32_t> cores_key = 0;         // the ContactCores test key, written at init; 0: no key
+  // The PART_ bits that prefetch: 0 from init on when the add-on's value key ContactPrefetch is 0 (main.cpp). Written
+  // while no tick runs (init; the bench and tests between ticks); a tick's apply and each participant's share read it.
+  uint32_t prefetch_parts = PREFETCH_PARTS;
   bool code_line_logged = false;
   // The line of the first tick with `foreign_windows` that passes the floating-point test; never cleared.
   bool foreign_line_logged = false;
@@ -3027,6 +3068,7 @@ static uint32_t RunRegionShare(uint32_t slot) noexcept {
   const double addition = std::fabs(double{contact.radius_addition});
   const double margin = contact.reach_margin;
   std::array<uint64_t, DROP_COUNT> drops = {};
+  const uint32_t prefetch_parts = contact.prefetch_parts & PREFETCH_PARTS;
   uint32_t next_node = 0;  // the next free node of this participant's block, and the block's end
   uint32_t block_end = 0;
   uint32_t chunks_done = 0;
@@ -3038,6 +3080,22 @@ static uint32_t RunRegionShare(uint32_t slot) noexcept {
     const uint32_t chunk_end = std::min((chunk + 1) * CHUNK_OBJECTS, contact.object_count);
     for (uint32_t place = chunk * CHUNK_OBJECTS; place < chunk_end; ++place) {
       void* const object = contact.objects[place];
+      // The object DETECT_AHEAD places on in this chunk: every line detect reads of it. Then the cell entries of the
+      // one half as far on, whose own lines are in by now: the two fields the game's walk reads of every list member,
+      // used as an address only.
+      if ((prefetch_parts & PART_DETECT_OBJECTS) != 0) {
+        if (place + DETECT_AHEAD < chunk_end) {
+          PrefetchLines(contact.objects[place + DETECT_AHEAD], OBJECT_CELL_COUNT + sizeof(uint32_t));
+        }
+        if (place + (DETECT_AHEAD / 2) < chunk_end) {
+          void* const near_object = contact.objects[place + (DETECT_AHEAD / 2)];
+          const uint8_t* const near_cells = At<uint8_t*>(near_object, OBJECT_CELLS);
+          PrefetchRead(near_cells + CELL_HEAD);
+          if (At<uint32_t>(near_object, OBJECT_CELL_COUNT) > 1) {
+            PrefetchRead(near_cells + CELL_BYTES + CELL_HEAD);
+          }
+        }
+      }
       ContactItem& item = contact_items[place];
       item = {.object = object};
       // The table test read the manager's environment; a walk reads the object's.
@@ -3109,6 +3167,15 @@ static uint32_t RunRegionShare(uint32_t slot) noexcept {
         void* const entry = At<uint8_t*>(object, OBJECT_CELLS) + (cell * CELL_BYTES);
         for (void* node = *At<void**>(entry, CELL_HEAD); node != nullptr && !pool_full;
              node = At<void*>(node, offsetof(ContactNode, next))) {
+          // The next node's record and the node behind it, read here only as addresses: detect reads both fields
+          // itself one node later, and nothing stores into them while the region is open.
+          void* const next = At<void*>(node, offsetof(ContactNode, next));
+          if (next != nullptr && (prefetch_parts & PART_DETECT_CHAIN) != 0) {
+            void* const next_record = At<void*>(next, offsetof(ContactNode, record));
+            PrefetchLines(next_record, RECORD_RADIUS + sizeof(float));
+            PrefetchRead(static_cast<const uint8_t*>(next_record) + RECORD_TIE);
+            PrefetchRead(At<void*>(next, offsetof(ContactNode, next)));
+          }
           if (node == entry) continue;
           const uint32_t id = At<uint32_t>(node, offsetof(ContactNode, id));
           const uint32_t word = (id >> 5) % ID_SET_WORDS;
@@ -3566,6 +3633,7 @@ inline constexpr HelperTable HELPER_TABLE;
     return ((link != nullptr) ? uint64_t{At<uint32_t>(link, FENCE_COUNT)} : FENCE_NO_MANAGER);
   };
   const auto object_step = reinterpret_cast<ContactObjectFn>(CONTACT_OBJECT_STEP);
+  const bool apply_prefetches = (contact.prefetch_parts & PREFETCH_PARTS & PART_APPLY) != 0;
   bool plain_rest = false;  // the game's walk for every object from here on
   bool fence_fired = false;
   if (At<uint32_t>(manager, CONTACT_OBJECT_COUNT) != 0) {
@@ -3573,6 +3641,21 @@ inline constexpr HelperTable HELPER_TABLE;
     uint32_t place = 0;
     do {
       void* const object = *cursor;
+      // The object APPLY_AHEAD places on: the lines the game's function reads of it, and for a fast one the records
+      // of its first kept nodes (ours, through the kept chain: a block's last node leads into another block). Nothing
+      // once the rest of the tick is the game's own walk.
+      if (apply_prefetches && !plain_rest && place + APPLY_AHEAD < object_count) {
+        const ContactItem& ahead = contact_items[place + APPLY_AHEAD];
+        PrefetchLines(static_cast<const uint8_t*>(ahead.object) + OBJECT_ID,
+                      OBJECT_CELL_COUNT + sizeof(uint32_t) - OBJECT_ID);
+        if (ahead.mode == CONTACT_FAST && ahead.node_count != 0) {
+          const ContactNode* kept = &contact_nodes[ahead.first_node];
+          for (uint32_t listed_record = 0; listed_record < APPLY_RECORDS && kept != nullptr; ++listed_record) {
+            PrefetchLines(kept->record, RECORD_TIE + sizeof(uint32_t));
+            kept = kept->next;
+          }
+        }
+      }
       const bool known = !plain_rest && place < object_count && contact_items[place].object == object;
       if (known && contact_items[place].mode == CONTACT_FAST) {
         const ContactItem& item = contact_items[place];

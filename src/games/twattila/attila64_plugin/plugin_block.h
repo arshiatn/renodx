@@ -342,12 +342,18 @@ inline constexpr wchar_t INI_ENABLED[] = L"Enabled";
 inline constexpr wchar_t INI_RENDER_CORE[] = L"RenderCore";
 // A test key, 1 or more: the count of usable cores the contact split's helper cap uses in place of the CPU's.
 inline constexpr wchar_t INI_CONTACT_CORES[] = L"ContactCores";
+// A test key, 1..7: the PART_ bits of battle_step.hpp the contact split prefetches, of the build's PREFETCH_PARTS (the
+// bench's pair for one part); no key, or ContactPrefetch 0, changes nothing; any other value is said and changes nothing.
+inline constexpr wchar_t INI_CONTACT_PREFETCH_PARTS_ARM[] = L"ContactPrefetchPartsArm";
 // A test key: 1 prints the hand-over row's 1000-tick line, and its trace lines while the row's switch is on (the
 // bench's kinds, pkge_design.md 12.4); it changes nothing else.
 inline constexpr wchar_t INI_HAND_OVER_MEASURE[] = L"HandOverMeasure";
 // A test key: 2 sets CORE_HAND_OVER_POINT_2 at init with the row in (the bench's k = 3 kind, pkge_design.md 12.4); any
 // other value changes nothing.
 inline constexpr wchar_t INI_HAND_OVER_POINTS[] = L"HandOverPoints";
+// A test key: 0 leaves the game code row's three store-forward pair rewrites (STLF_3004F8B, STLF_3020033, STLF_AC356A)
+// checked only, their groups in (the bench's pair for them); any other value, or no key, writes them.
+inline constexpr wchar_t INI_STLF_PAIR_ARM[] = L"StlfPairArm";
 inline constexpr wchar_t INI_TWEAKS[] = L"Tweaks";  // check and publish the engine values at all
 // Absent: no change (Off); 0 Off, 1 Automatic, 2 On: sets CORE_EFFECTS / CORE_EFFECTS_AUTO at init (an A/B without the
 // add-on).
@@ -415,8 +421,8 @@ inline constexpr wchar_t INI_FASTER_GAME_CODE[] = L"FasterGameCpuCode";
 inline constexpr int FASTER_GAME_CODE_DEFAULT = 1;
 // AVX2 Game Code for the next start, a whole number (ProfileInt): 0 keeps every piece of ours that needs AVX2 out
 // (the game's code, or our form without it, runs instead), any other number, or no key, uses them where the CPU and
-// Windows have AVX2 (cpu_isa.hpp). Today's one reader is the line-of-sight lanes. The add-on writes 0 or 1 while the
-// game code row is offered.
+// Windows have AVX2 (cpu_isa.hpp). Its readers: the sprite rows' stub (game_code.hpp; with 0 its SSE2 form is
+// placed) and the line-of-sight lanes. The add-on writes 0 or 1 while the game code row is offered.
 inline constexpr wchar_t INI_GAME_CODE_AVX2[] = L"GameCodeAvx2";
 inline constexpr int GAME_CODE_AVX2_DEFAULT = 1;
 // AVX-512 Game Code for the next start, a whole number (ProfileInt): 0 keeps every piece of ours that needs AVX-512
@@ -476,6 +482,10 @@ inline constexpr int PARALLEL_NODE_CLEARS_DEFAULT = 1;
 // is still checked, and in when its checks pass), any other number, or no key, prefetches. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_LIST_WARM[] = L"ListWarm";
 inline constexpr int LIST_WARM_DEFAULT = 1;
+// Collision Prefetch for the next start, a whole number (ProfileInt): 0 prefetches nothing in the contact split row's
+// tick (the split itself stays as its switch says), any other number, or no key, prefetches. The add-on writes 0 or 1.
+inline constexpr wchar_t INI_CONTACT_PREFETCH[] = L"ContactPrefetch";
+inline constexpr int CONTACT_PREFETCH_DEFAULT = 1;
 inline constexpr wchar_t INI_SOUND_GUARD[] = L"SoundGuard";
 
 static_assert(std::ranges::find(ROW_INI_KEYS, nullptr) == std::end(ROW_INI_KEYS), "an install key for every row");

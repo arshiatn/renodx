@@ -336,6 +336,8 @@ int wmain(int argc, wchar_t** argv) {
       // are those offsets in the kernel's order, its end the window's. The call-only form sort_result: the 8-byte
       // load of [rsp + SORT_RESULT_SLOT] into xmm2, then a float load into xmm0 and one into xmm1 from one base. The
       // call-only form pb_ent: the two 16-byte loads of [r14 + 0x10] and [r14 + 0x20] into xmm0 and xmm1, all written.
+      // The call-only form stlf_34f37f6: the 16-byte load of [r14] into xmm0 and its store to [rax], all written.
+      // The call-only form sort_entry: the 8-byte loads of [rbx] into r12 and of [r15] into rax, all written.
       const CallSite& call = *std::ranges::find(CALL_SITES, site.label, &CallSite::label);
       const HeldRange& range = *std::ranges::find(HELD_RANGES, site.label, &HeldRange::label);
       uint32_t cursor = site.address;
@@ -378,6 +380,16 @@ int wmain(int argc, wchar_t** argv) {
         shape = std::memcmp(at(cursor), ENTRY_LOADS.data(), ENTRY_LOADS.size()) == 0 && call.word_count == 0;
         cursor += ENTRY_LOADS.size();
         written_bytes = ENTRY_LOADS.size();
+      } else if (call.form == FORM_STLF_34F37F6) {
+        constexpr std::array<uint8_t, 7> COPY = {0x41, 0x0f, 0x10, 0x06, 0x0f, 0x11, 0x00};
+        shape = std::memcmp(at(cursor), COPY.data(), COPY.size()) == 0 && call.word_count == 0;
+        cursor += COPY.size();
+        written_bytes = COPY.size();
+      } else if (call.form == FORM_SORT_ENTRY) {
+        constexpr std::array<uint8_t, 6> ENTITY_LOADS = {0x4c, 0x8b, 0x23, 0x49, 0x8b, 0x07};
+        shape = std::memcmp(at(cursor), ENTITY_LOADS.data(), ENTITY_LOADS.size()) == 0 && call.word_count == 0;
+        cursor += ENTITY_LOADS.size();
+        written_bytes = ENTITY_LOADS.size();
       } else if (call.form == FORM_SORT_RESULT) {
         constexpr std::array<uint8_t, 6> RESULT_LOAD = {0xf3, 0x0f, 0x7e, 0x54, 0x24, SORT_RESULT_SLOT};
         const bool result_load = std::memcmp(at(cursor), RESULT_LOAD.data(), RESULT_LOAD.size()) == 0;
@@ -805,7 +817,9 @@ int wmain(int argc, wchar_t** argv) {
          "soldier pool's hook and the sound guard's relay");
   // The game code row's stubs, from where its first written site jumps to: a gap past the plugin's first block.
   const Site& stub_site =
-      *std::ranges::find_if(SITES, [](const Site& site) { return !game_code::STUBS[site.label].code.empty(); });
+      *std::ranges::find_if(SITES, [](const Site& site) {
+        return !game_code::STUBS[game_code::STUB_FORM_SSE2][site.label].code.empty();
+      });
   int32_t stub_jump = 0;
   std::memcpy(&stub_jump, at(stub_site.address + 1), sizeof(stub_jump));
   Expect(*at(stub_site.address) == 0xe9

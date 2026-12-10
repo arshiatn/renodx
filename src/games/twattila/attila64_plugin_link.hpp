@@ -84,6 +84,7 @@ enum class RestartSwitch : uint8_t {
   SOLDIER_POOL,
   GAME_CODE_AVX512,
   PERFFIX_BLOCKS,
+  CONTACT_PREFETCH,
   COUNT
 };
 
@@ -160,6 +161,7 @@ inline constexpr auto FATIGUE_MEMO_KEY = Narrow(plugin::INI_FATIGUE_MEMO);
 inline constexpr auto SOLDIER_POOL_KEY = Narrow(plugin::INI_SOLDIER_POOL);
 inline constexpr auto GAME_CODE_AVX512_KEY = Narrow(plugin::INI_GAME_CODE_AVX512);
 inline constexpr auto PERFFIX_BLOCKS_KEY = Narrow(plugin::INI_PERFFIX_BLOCKS);
+inline constexpr auto CONTACT_PREFETCH_KEY = Narrow(plugin::INI_CONTACT_PREFETCH);
 
 // A restart-only engine value a row writes, by its slot's index: the row's Tweak points `value` at `bits`, where
 // engine_tweaks' Apply writes the slider's bits; the restart mirror copies them, clamped, into ReShade.ini.
@@ -232,6 +234,8 @@ static std::array<SwitchKey, static_cast<size_t>(RestartSwitch::COUNT)> switch_k
     {.name = SOLDIER_POOL_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::SOLDIER_POOL_DEFAULT},
     {.name = GAME_CODE_AVX512_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::GAME_CODE_AVX512_DEFAULT},
     {.name = PERFFIX_BLOCKS_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::PERFFIX_BLOCKS_DEFAULT},
+    // Collision Prefetch: read only while the contact split row is offered.
+    {.name = CONTACT_PREFETCH_KEY.data(), .row = plugin::ROW_CONTACT_SPLIT, .absent = plugin::CONTACT_PREFETCH_DEFAULT},
 }};
 // Under the mutex: the plugin's notices bits already logged.
 static uint32_t notices_logged = 0;
@@ -971,8 +975,8 @@ inline void MirrorAnimationPages(int pages) {
 }
 
 // Every present with Result() READY on a v2 block, beside MirrorRestartValues: a restart-only on / off row (Skip Sprite
-// Shadow Builds, Parallel Node Clears, List Warm, Sound Guard, and the game code row's AVX2 Game Code, Faster Line Of
-// Sight, Faster Fatigue Lookups and Faster Soldier Pool) for the next start into its ReShade.ini
+// Shadow Builds, Parallel Node Clears, List Warm, Sound Guard, Collision Prefetch, and the game code row's AVX2 Game
+// Code, Faster Line Of Sight, Faster Fatigue Lookups and Faster Soldier Pool) for the next start into its ReShade.ini
 // [Attila64Plugin.Values] key, which the plugin reads at its init. Only while the plugin offers the row (a row that is not offered leaves its key
 // alone, as Faster Game CPU Code's). Read once (text that is no plain decimal number stays unmirrored and is written
 // back as 0 / 1), then written only when it differs, with one log line per write. Pending: the row against the key this

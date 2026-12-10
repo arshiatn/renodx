@@ -826,6 +826,9 @@ int wmain(int argc, wchar_t** argv) {
     static_assert(SupportedIsa({.max_leaf = 7, .leaf1_ecx = ~FULL.leaf1_ecx, .leaf7_ebx = ~FULL.leaf7_ebx,
                                 .enabled_state = 0xe7}).avx2 == cpu_isa::ISA_NO_CPU_BIT,
                   "every other CPU bit is not the two");
+    static_assert(SupportedIsa({.max_leaf = 7, .leaf1_ecx = FULL.leaf1_ecx, .leaf7_ebx = 0,
+                                .enabled_state = XSTATE_MASK_LEGACY_SSE}).avx2 == cpu_isa::ISA_NO_CPU_BIT,
+                  "the AVX2 bit and the AVX state both missing: the CPU bit is asked first");
     static_assert(SupportedIsa({}).avx2 == cpu_isa::ISA_NO_CPU_BIT);
     static_assert(!cpu_isa::IsaRowFor(cpu_isa::ISA_NO_CPU_BIT).shown);
     static_assert(cpu_isa::IsaRowFor(cpu_isa::ISA_NO_SYSTEM_STATE).shown

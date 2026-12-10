@@ -31,12 +31,16 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <limits>
 #include <numeric>
 #include <span>
 #include <string_view>
 #include <utility>
 
 #include "../module_version.hpp"
+#if defined(CONTACT_BENCH)
+#error "CONTACT_BENCH is the contact bench's define (battle_step_test.cpp): the DLL is never built with it"
+#endif
 #include "battle_core.hpp"
 #include "battle_step.hpp"
 #include "cpu_isa.hpp"
@@ -576,18 +580,29 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   };
   // The add-on's value key of the game code row, for both of its steps (0: its sites are checked, nothing written).
   const bool game_code_wanted = values_int(INI_FASTER_GAME_CODE, FASTER_GAME_CODE_DEFAULT) != 0;
+  // The CPU's instruction sets, read once for every piece behind the game code row that asks (the sprite rows' form
+  // here, the line-of-sight lanes below), and only when that row is tried: nothing else reads the answer.
+  const cpu_isa::IsaSupport isa = (((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0)
+                                       ? cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures())
+                                       : cpu_isa::IsaSupport{});
   // The game code row, after the loop's rows have their code memory and before the sprite shadows row's step: when
   // the loader's page is full, only these two rows' stubs stay out. All of its stubs go into one piece of code memory,
   // whole before the first site points at it, then the sites one by one; a site that fails takes its group out (the
   // loop below takes the group's earlier sites out again) and the other groups go on. With the add-on's value key 0
   // nothing is written and the row is in: its checks passed, and the key is the player's own.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
+    // The stubs' form (game_code.hpp StubForm): AVX2 where the add-on's value key wants it and the CPU and Windows
+    // have it, else SSE2. Neither answer refuses anything; the stubs' line below names the form placed.
+    const game_code::StubForm form =
+        ((values_int(INI_GAME_CODE_AVX2, GAME_CODE_AVX2_DEFAULT) != 0 && isa.avx2 == cpu_isa::ISA_USABLE)
+             ? game_code::STUB_FORM_AVX2
+             : game_code::STUB_FORM_SSE2);
     // The stubs' one piece of code memory failed: each hand-made stub's site says so, and its group is out.
     Refusal stubs_refusal = REFUSAL_NONE;
     uintptr_t stubs_address = 0;
     // With no stub to place (every stub's group out by now) no code memory is taken.
-    if (game_code_wanted && std::ranges::any_of(SITES, [&group_out](const Site& site) {
-          return site.row == ROW_GAME_CODE && !game_code::STUBS[site.label].code.empty() && !group_out(site);
+    if (game_code_wanted && std::ranges::any_of(SITES, [&group_out, form](const Site& site) {
+          return site.row == ROW_GAME_CODE && !game_code::STUBS[form][site.label].code.empty() && !group_out(site);
         })) {
       // In front of the stubs, the part of the gap the plugin's earlier blocks do not cover (std::min: with more of
       // them than the gap the lead is 0, not a wrapped size). First with that lead, then without it (ours: without the
@@ -602,10 +617,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
       stubs_address = (reinterpret_cast<uintptr_t>(memory) + lead + (game_code::BLOCK_ALIGNMENT - 1))
                       & ~uintptr_t{game_code::BLOCK_ALIGNMENT - 1};
-      std::array<uint8_t, game_code::LAYOUT.bytes> code = game_code::CODE;
+      std::array<uint8_t, game_code::LAYOUT.bytes> code = game_code::CODE[form];
       bool in_reach = true;
       for (const Site& site : SITES) {
-        const game_code::Stub& stub = game_code::STUBS[site.label];
+        const game_code::Stub& stub = game_code::STUBS[form][site.label];
         // A stub whose group is out is not jumped to: where it would reach is nothing to the groups that are in.
         if (stub.code.empty() || group_out(site)) continue;
         const size_t offset = game_code::LAYOUT.offsets[site.label];
@@ -632,7 +647,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       // The row's call sites and rewrites in place are the maths step's, below; its check site is in since the loop
       // above compared it.
       if (site.row != ROW_GAME_CODE || site.kind != SITE_RAW_STUB || group_skipped(site)) continue;
-      const game_code::Stub& stub = game_code::STUBS[site.label];
+      const game_code::Stub& stub = game_code::STUBS[form][site.label];
       const uintptr_t stub_address = stubs_address + game_code::LAYOUT.offsets[site.label];
       const bool written = (game_code_wanted && !stub.code.empty() && stubs_refusal == REFUSAL_NONE);
       Refusal refusal = stubs_refusal;
@@ -784,8 +799,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // kernels or the slots nothing is written, the sites are only checked and their groups stay in. A site the loader
   // refuses is out alone (a call site is a group of its own) and the later ones go on. With the add-on's value key 0
   // nothing is written, as for the row's stubs.
-  // The block also holds the call-only forms' kernels (sort result, entry copy: their sites are the call alone, or
-  // the call and one nop), each with a slot of its own behind the maths forms'.
+  // The block also holds the call-only forms' kernels (sort result, entry copy, 16-byte copy, sort entry: their sites
+  // are the call alone, or the call and one nop), each with a slot of its own behind the maths forms'.
   // First the row's rewrites in place (sites.h CODE_PATCHES). They need no kernel and no slot, so they go in with or
   // without the kernels.
   // The line-of-sight cell copy (two sites that follow each other, CELL_COPY_3064CFB then CELL_COPY_3064D08): the
@@ -805,15 +820,31 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // proves the first over every call. For the second it proves that the thunks are reached only through their table
   // slots, by calls that take a float back in xmm0, where the ABI leaves rax and that slot dead. A changed window
   // must keep both.
-  // Each rewrite and the check site behind it are one group: a refusal takes out that group alone, nothing of it is
-  // written, and no written window is ever put back.
+  // Each pair or thunk rewrite and the check site behind it are one group of one rewrite: a refusal takes out that
+  // group alone and nothing of it is written. With [Attila64Plugin] StlfPairArm 0 (a test arm) the three pair rewrites
+  // are only checked, and their groups stay in.
+  // The 20-byte element copy (STLF_DEFC29 and the three sites behind it, one group, then their check site): the game
+  // copies an element's last 8 bytes with one load right after its callers stored them as two floats; the four sites
+  // together copy the element as five dwords through edx. They leave rdx and xmm0 with other values than the game's:
+  // both are dead behind the copy and for both callers of its function (the generator walks them). Only the sites
+  // from the first on are right code: the third starts with the store of the second's last load, and the fourth
+  // copies the last dword alone. So the table's order writes them first to last, each only when the ones before it
+  // are in, and the loop that takes a group out keeps a site whose site behind it could not be put back.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
+    const bool pair_forms_wanted = ini_int(INI_STLF_PAIR_ARM, 1) != 0;
+    if (game_code_wanted && !pair_forms_wanted) {
+      loader->log("renodx_attila64: game code: stlf pair forms: StlfPairArm 0, their sites checked only");
+    }
     for (const CodePatch& patch : CODE_PATCHES) {
       const Site& site = SITES[patch.label];
       if (group_skipped(site)) continue;
       const char* words = "applied";
       if (!game_code_wanted) {
         words = "checked (value 0)";
+      } else if (!pair_forms_wanted
+                 && (patch.label == LABEL_STLF_3004F8B || patch.label == LABEL_STLF_3020033
+                     || patch.label == LABEL_STLF_AC356A)) {
+        words = "checked (check only)";
       } else if (const Refusal refusal = ApplyPatch(*api, site, patch.bytes.data(), &applied_sites[patch.label]);
                  refusal != REFUSAL_NONE) {
         loader->log("renodx_attila64: site %s %#x: skipped (%s)", LABEL_WORDS[site.label], site.address,
@@ -839,6 +870,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         std::ranges::copy(game_code::MATHS_KERNELS, kernels);
         std::ranges::copy(game_code::SORT_RESULT_KERNEL, kernels + game_code::SORT_RESULT_ENTRY);
         std::ranges::copy(game_code::PB_ENT_KERNEL, kernels + game_code::PB_ENT_ENTRY);
+        std::ranges::copy(game_code::STLF_34F37F6_KERNEL, kernels + game_code::STLF_34F37F6_ENTRY);
+        std::ranges::copy(game_code::SORT_ENTRY_KERNEL, kernels + game_code::SORT_ENTRY_ENTRY);
         const auto latches = reinterpret_cast<uintptr_t>(&maths_latches);
         for (const uint16_t offset : game_code::MATHS_LATCH_ADDRESSES) {
           std::memcpy(kernels + offset, &latches, sizeof(latches));
@@ -955,7 +988,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     // Where the kernels are, for a crash address or a profiler's samples (they are in no module): the maths kernels
     // and their sites, then the sort result kernel alone, which a profile counts with the sort's own function, then
     // the append kernels: three places, a 0 for the place and the bytes where no kernel is (the two list appends'
-    // kernels come with their own sites), the entry copy's last, and what the slots took.
+    // kernels come with their own sites), the entry copy's last, and what the slots took; then the store-forward
+    // kernels, one place a kernel in the forms' order (the 16-byte copy's alone so far); then the sort entry kernel
+    // alone, which a profile counts with the sort's own function as well.
     if (const size_t maths_sites_written =
             std::reduce(sites_written.begin(), sites_written.begin() + FORM_MATHS_COUNT);
         maths_sites_written != 0) {
@@ -975,6 +1010,16 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
           "%zu forms)",
           reinterpret_cast<uintptr_t>(maths_kernels) + game_code::PB_ENT_ENTRY, game_code::PB_ENT_KERNEL.size(),
           slots_request_bytes, maths_slot_count, size_t{FORM_COUNT});
+    }
+    if (sites_written[FORM_STLF_34F37F6] != 0) {
+      loader->log("renodx_attila64: game code: stlf kernels %#zx (%zu bytes)",
+                  reinterpret_cast<uintptr_t>(maths_kernels) + game_code::STLF_34F37F6_ENTRY,
+                  game_code::STLF_34F37F6_KERNEL.size());
+    }
+    if (sites_written[FORM_SORT_ENTRY] != 0) {
+      loader->log("renodx_attila64: game code: sort entry kernel %#zx (%zu bytes)",
+                  reinterpret_cast<uintptr_t>(maths_kernels) + game_code::SORT_ENTRY_ENTRY,
+                  game_code::SORT_ENTRY_KERNEL.size());
     }
   }
   // The game code row is in while one of its groups is (each went in whole or not at all above); with every group out
@@ -1327,8 +1372,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
   }
   // The line-of-sight lanes (los_lanes.hpp): a site of its own behind the game code row, which is final here. It
-  // refuses no row and nothing of a row is put back for it: left out, the game's own cell loop runs. The CPU is asked
-  // only when the keys want the lanes.
+  // refuses no row and nothing of a row is put back for it: left out, the game's own cell loop runs. The CPU's answer
+  // is the game code row's one read (`isa`, above).
   if (const bool lanes_wanted = values_int(INI_LOS_LANES, LOS_LANES_DEFAULT) != 0;
       lanes_wanted || (block.rows_applied & RowBit(ROW_GAME_CODE)) != 0) {
     const char* off = nullptr;
@@ -1340,10 +1385,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       off = "FasterGameCpuCode 0";
     } else if (values_int(INI_GAME_CODE_AVX2, GAME_CODE_AVX2_DEFAULT) == 0) {
       off = "GameCodeAvx2 0";
-    } else if (const cpu_isa::IsaState avx2 = cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures()).avx2;
-               avx2 != cpu_isa::ISA_USABLE) {
-      off = ((avx2 == cpu_isa::ISA_NO_SYSTEM_STATE) ? "Windows keeps the AVX register state off"
-                                                    : "this CPU has no AVX2");
+    } else if (isa.avx2 != cpu_isa::ISA_USABLE) {
+      off = ((isa.avx2 == cpu_isa::ISA_NO_SYSTEM_STATE) ? "Windows keeps the AVX register state off"
+                                                        : "this CPU has no AVX2");
     }
     if (off != nullptr) {
       loader->log("renodx_attila64: line of sight lanes: off (%s), site not written", off);
@@ -1614,8 +1658,20 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     loader->log("renodx_attila64: list warm: ListWarm 0 in [Attila64Plugin.Values], nothing is prefetched");
   }
   // A test key: the core count the contact split's helper cap uses in place of the CPU's. With the row's site in,
-  // whatever its code check said; nothing else reads the key.
+  // whatever its code check said; nothing else reads the key. And the row's value key, as the list warm row's: 0 keeps
+  // the split and prefetches nothing; else the parts test key picks the parts that prefetch.
   if ((block.rows_applied & RowBit(ROW_CONTACT_SPLIT)) != 0) {
+    if (values_int(INI_CONTACT_PREFETCH, CONTACT_PREFETCH_DEFAULT) == 0) {
+      battle_step::contact.prefetch_parts = 0;
+      loader->log("renodx_attila64: contact split: ContactPrefetch 0, nothing is prefetched");
+    } else if (const int parts_arm = ini_int(INI_CONTACT_PREFETCH_PARTS_ARM, std::numeric_limits<int>::min());
+               parts_arm >= 1 && parts_arm <= 7) {
+      battle_step::contact.prefetch_parts = static_cast<uint32_t>(parts_arm) & battle_step::PREFETCH_PARTS;
+      loader->log("renodx_attila64: contact split: ContactPrefetchPartsArm %d, prefetch parts %u", parts_arm,
+                  battle_step::contact.prefetch_parts);
+    } else if (parts_arm != std::numeric_limits<int>::min()) {
+      loader->log("renodx_attila64: contact split: ContactPrefetchPartsArm=%d is not 1..7 (no change)", parts_arm);
+    }
     if (const int cores_key = ini_int(INI_CONTACT_CORES, 0); cores_key > 0) {
       battle_step::contact.cores_key.store(static_cast<uint32_t>(cores_key), std::memory_order_relaxed);
       loader->log("renodx_attila64: contact split: test key ContactCores=%d", cores_key);

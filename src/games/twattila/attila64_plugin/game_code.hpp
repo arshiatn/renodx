@@ -391,19 +391,218 @@ static_assert(std::ranges::all_of(SPRITE_ROWS_EXITS, [](const StubExit& stub_exi
   return SPRITE_ROWS[stub_exit.rel32_offset - 1] == 0xe9;
 }));
 
+// The sprite rows' stub once more, in AVX2 (VEX encodings only; main.cpp places it where the CPU and Windows have
+// AVX2 and the value key GameCodeAvx2 is not 0, else the SSE2 stub above). The same entry, guards, reads, two ways out
+// and bytes written, and the same words for every input: the lane rule above in three blocks (lanes 16..19 as xmm,
+// then 0..7 and 8..15 as ymm) of 20 instructions, where the SSE2 stub has five of 32.
+// What differs from the SSE2 stub, and why:
+// - The masks are constants in ymm8-15: VEX takes three operands, so no register copies and no shift pairs.
+// - Infinity (also for a NaN) is vpminud with 0x7c00: without its sign, a + r - 0x38000000 does not wrap, and from
+//   a = 0x47800000 on its shift is at least 0x7c00.
+// - The words are packed by vpackusdw (a word with its sign bit is below 0x10000: nothing saturates) and put in the
+//   row's order by vpermq. The last value's bits for the scratch slot come from the one 8-byte read of [r15 + 0x60]
+//   (vpextrd): the bytes read are the SSE2 stub's.
+// - The xmm block runs first: its flag OR is the only VEX.128 write to ymm7 (a later one would clear the denormal
+//   flags of lanes 4..7 and 12..15).
+// - Both ways out run vzeroupper: the upper halves of ymm0-15 leave as zero, where the game's code and the SSE2 stub
+//   leave them as they were. Nothing reads them before the function's ret: the two held ranges the plugin compares
+//   with the game's bytes (the loop's and the half's, sites.h HELD_RANGES) hold no VEX instruction, and past the ret
+//   they are the caller's to lose in both calling conventions.
+// The two products keep the game's factor order (each vmovss loads the slot the SSE2 stub's movss loads, each vmulss
+// takes the slot its mulss takes): with two NaNs the product is the first factor's NaN, and its sign is the word's.
+// No F16C: vcvtps2ph rounds a tie to even, keeps a NaN and raises exception flags, none of which is the game's. No
+// FMA, no EVEX, no gather, and no load wider than the SSE2 stub's at the same place.
+// The lane shape is the same usual float-to-half conversion as the SSE2 stub's (Fabian Giesen's float-to-half
+// gists, public domain under CC0; no code is taken from them).
+// One instruction per line, as assembled (clang, x86-64, Intel syntax); offsets from the stub's start. The two jumps'
+// rel32 are written when the stub is placed (SPRITE_ROWS_AVX2_EXITS).
+inline constexpr std::array<uint8_t, 0x2c8> SPRITE_ROWS_AVX2 = {
+    /* +0x000 lea rax, [rbx + 0x10] */ 0x48, 0x8d, 0x43, 0x10,
+    /* +0x004 lea rdx, [rbx + 0x38] */ 0x48, 0x8d, 0x53, 0x38,
+    /* +0x008 lea rcx, [rsp + 0x98] */ 0x48, 0x8d, 0x8c, 0x24, 0x98, 0x00, 0x00, 0x00,
+    /* +0x010 cmp rax, rcx */ 0x48, 0x39, 0xc8,
+    /* +0x013 jae +0x023 */ 0x73, 0x0e,
+    /* +0x015 lea rcx, [rsp - 0x8] */ 0x48, 0x8d, 0x4c, 0x24, 0xf8,
+    /* +0x01a cmp rcx, rdx */ 0x48, 0x39, 0xd1,
+    /* +0x01d jb +0x29c */ 0x0f, 0x82, 0x79, 0x02, 0x00, 0x00,
+    /* +0x023 lea rcx, [r13 + 0x44] */ 0x49, 0x8d, 0x4d, 0x44,
+    /* +0x027 cmp rax, rcx */ 0x48, 0x39, 0xc8,
+    /* +0x02a jae +0x039 */ 0x73, 0x0d,
+    /* +0x02c lea rcx, [r13 + 0x1c] */ 0x49, 0x8d, 0x4d, 0x1c,
+    /* +0x030 cmp rcx, rdx */ 0x48, 0x39, 0xd1,
+    /* +0x033 jb +0x29c */ 0x0f, 0x82, 0x63, 0x02, 0x00, 0x00,
+    /* +0x039 lea rcx, [r15 + 0x68] */ 0x49, 0x8d, 0x4f, 0x68,
+    /* +0x03d cmp rax, rcx */ 0x48, 0x39, 0xc8,
+    /* +0x040 jae +0x04f */ 0x73, 0x0d,
+    /* +0x042 lea rcx, [r15 + 0x60] */ 0x49, 0x8d, 0x4f, 0x60,
+    /* +0x046 cmp rcx, rdx */ 0x48, 0x39, 0xd1,
+    /* +0x049 jb +0x29c */ 0x0f, 0x82, 0x4d, 0x02, 0x00, 0x00,
+    /* +0x04f lea rax, [rsp - 0x8] */ 0x48, 0x8d, 0x44, 0x24, 0xf8,
+    /* +0x054 lea rdx, [rsp + 0x98] */ 0x48, 0x8d, 0x94, 0x24, 0x98, 0x00, 0x00, 0x00,
+    /* +0x05c lea rcx, [r13 + 0x44] */ 0x49, 0x8d, 0x4d, 0x44,
+    /* +0x060 cmp rax, rcx */ 0x48, 0x39, 0xc8,
+    /* +0x063 jae +0x072 */ 0x73, 0x0d,
+    /* +0x065 lea rcx, [r13 + 0x1c] */ 0x49, 0x8d, 0x4d, 0x1c,
+    /* +0x069 cmp rcx, rdx */ 0x48, 0x39, 0xd1,
+    /* +0x06c jb +0x29c */ 0x0f, 0x82, 0x2a, 0x02, 0x00, 0x00,
+    /* +0x072 lea rcx, [r15 + 0x68] */ 0x49, 0x8d, 0x4f, 0x68,
+    /* +0x076 cmp rax, rcx */ 0x48, 0x39, 0xc8,
+    /* +0x079 jae +0x088 */ 0x73, 0x0d,
+    /* +0x07b lea rcx, [r15 + 0x60] */ 0x49, 0x8d, 0x4f, 0x60,
+    /* +0x07f cmp rcx, rdx */ 0x48, 0x39, 0xd1,
+    /* +0x082 jb +0x29c */ 0x0f, 0x82, 0x14, 0x02, 0x00, 0x00,
+    /* +0x088 vpbroadcastd ymm8, dword ptr [the constant at +0x2ac] */ 0xc4, 0x62, 0x7d, 0x58, 0x05, 0x1b, 0x02, 0x00, 0x00,
+    /* +0x091 vpcmpeqd ymm9, ymm9, ymm9 */ 0xc4, 0x41, 0x35, 0x76, 0xc9,
+    /* +0x096 vpbroadcastd ymm10, dword ptr [the constant at +0x2b0] */ 0xc4, 0x62, 0x7d, 0x58, 0x15, 0x11, 0x02, 0x00, 0x00,
+    /* +0x09f vpbroadcastd ymm11, dword ptr [the constant at +0x2b4] */ 0xc4, 0x62, 0x7d, 0x58, 0x1d, 0x0c, 0x02, 0x00, 0x00,
+    /* +0x0a8 vpbroadcastd ymm12, dword ptr [the constant at +0x2b8] */ 0xc4, 0x62, 0x7d, 0x58, 0x25, 0x07, 0x02, 0x00, 0x00,
+    /* +0x0b1 vpbroadcastd ymm13, dword ptr [the constant at +0x2bc] */ 0xc4, 0x62, 0x7d, 0x58, 0x2d, 0x02, 0x02, 0x00, 0x00,
+    /* +0x0ba vpbroadcastd ymm14, dword ptr [the constant at +0x2c0] */ 0xc4, 0x62, 0x7d, 0x58, 0x35, 0xfd, 0x01, 0x00, 0x00,
+    /* +0x0c3 vpbroadcastd ymm15, dword ptr [the constant at +0x2c4] */ 0xc4, 0x62, 0x7d, 0x58, 0x3d, 0xf8, 0x01, 0x00, 0x00,
+    /* +0x0cc vpxor xmm7, xmm7, xmm7 */ 0xc5, 0xc1, 0xef, 0xff,
+    /* +0x0d0 vmovd xmm0, dword ptr [rsp + 0x38] */ 0xc5, 0xf9, 0x6e, 0x44, 0x24, 0x38,
+    /* +0x0d6 vmovd xmm3, dword ptr [rsp + 0x34] */ 0xc5, 0xf9, 0x6e, 0x5c, 0x24, 0x34,
+    /* +0x0dc vpunpckldq xmm0, xmm0, xmm3 */ 0xc5, 0xf9, 0x62, 0xc3,
+    /* +0x0e0 vmovd xmm3, dword ptr [r13 + 0x1c] */ 0xc4, 0xc1, 0x79, 0x6e, 0x5d, 0x1c,
+    /* +0x0e6 vmovd xmm4, dword ptr [rsp + 0x8] */ 0xc5, 0xf9, 0x6e, 0x64, 0x24, 0x08,
+    /* +0x0ec vpunpckldq xmm3, xmm3, xmm4 */ 0xc5, 0xe1, 0x62, 0xdc,
+    /* +0x0f0 vpunpcklqdq xmm0, xmm0, xmm3 */ 0xc5, 0xf9, 0x6c, 0xc3,
+    /* +0x0f4 vmovd xmm1, dword ptr [rsp + 0x68] */ 0xc5, 0xf9, 0x6e, 0x4c, 0x24, 0x68,
+    /* +0x0fa vmovd xmm3, dword ptr [rsp + 0x64] */ 0xc5, 0xf9, 0x6e, 0x5c, 0x24, 0x64,
+    /* +0x100 vpunpckldq xmm1, xmm1, xmm3 */ 0xc5, 0xf1, 0x62, 0xcb,
+    /* +0x104 vmovss xmm3, dword ptr [rsp + 0x30] */ 0xc5, 0xfa, 0x10, 0x5c, 0x24, 0x30,
+    /* +0x10a vmulss xmm3, xmm3, dword ptr [rsp + 0x6c] */ 0xc5, 0xe2, 0x59, 0x5c, 0x24, 0x6c,
+    /* +0x110 vmovd xmm4, dword ptr [r13 + 0x40] */ 0xc4, 0xc1, 0x79, 0x6e, 0x65, 0x40,
+    /* +0x116 vpunpckldq xmm3, xmm3, xmm4 */ 0xc5, 0xe1, 0x62, 0xdc,
+    /* +0x11a vpunpcklqdq xmm1, xmm1, xmm3 */ 0xc5, 0xf1, 0x6c, 0xcb,
+    /* +0x11e vinserti128 ymm0, ymm0, xmm1, 0x1 */ 0xc4, 0xe3, 0x7d, 0x38, 0xc1, 0x01,
+    /* +0x124 vmovss xmm1, dword ptr [rsp + 0x6c] */ 0xc5, 0xfa, 0x10, 0x4c, 0x24, 0x6c,
+    /* +0x12a vmulss xmm1, xmm1, dword ptr [rsp + 0x2c] */ 0xc5, 0xf2, 0x59, 0x4c, 0x24, 0x2c,
+    /* +0x130 vmovd xmm3, dword ptr [rsp + 0x10] */ 0xc5, 0xf9, 0x6e, 0x5c, 0x24, 0x10,
+    /* +0x136 vpunpckldq xmm1, xmm1, xmm3 */ 0xc5, 0xf1, 0x62, 0xcb,
+    /* +0x13a vmovd xmm3, dword ptr [rsp + 0x40] */ 0xc5, 0xf9, 0x6e, 0x5c, 0x24, 0x40,
+    /* +0x140 vpslldq xmm3, xmm3, 0x4 */ 0xc5, 0xe1, 0x73, 0xfb, 0x04,
+    /* +0x145 vpunpcklqdq xmm1, xmm1, xmm3 */ 0xc5, 0xf1, 0x6c, 0xcb,
+    /* +0x149 vinserti128 ymm1, ymm1, xmmword ptr [r13 + 0x28], 0x1 */ 0xc4, 0xc3, 0x75, 0x38, 0x4d, 0x28, 0x01,
+    /* +0x150 vmovq xmm2, qword ptr [r13 + 0x38] */ 0xc4, 0xc1, 0x7a, 0x7e, 0x55, 0x38,
+    /* +0x156 vmovq xmm3, qword ptr [r15 + 0x60] */ 0xc4, 0xc1, 0x7a, 0x7e, 0x5f, 0x60,
+    /* +0x15c vpunpcklqdq xmm2, xmm2, xmm3 */ 0xc5, 0xe9, 0x6c, 0xd3,
+    /* +0x160 vpextrd edx, xmm2, 0x3 */ 0xc4, 0xe3, 0x79, 0x16, 0xd2, 0x03,
+    /* +0x166 vpand xmm3, xmm8, xmm2 */ 0xc5, 0xb9, 0xdb, 0xda,
+    /* +0x16a vpaddd xmm4, xmm9, xmm2 */ 0xc5, 0xb1, 0xfe, 0xe2,
+    /* +0x16e vpand xmm4, xmm4, xmm2 */ 0xc5, 0xd9, 0xdb, 0xe2,
+    /* +0x172 vpand xmm4, xmm10, xmm4 */ 0xc5, 0xa9, 0xdb, 0xe4,
+    /* +0x176 vpaddd xmm4, xmm4, xmm3 */ 0xc5, 0xd9, 0xfe, 0xe3,
+    /* +0x17a vpsubd xmm4, xmm4, xmm11 */ 0xc4, 0xc1, 0x59, 0xfa, 0xe3,
+    /* +0x17f vpsrld xmm4, xmm4, 0xd */ 0xc5, 0xd9, 0x72, 0xd4, 0x0d,
+    /* +0x184 vpminud xmm4, xmm4, xmm12 */ 0xc4, 0xc2, 0x59, 0x3b, 0xe4,
+    /* +0x189 vpcmpgtd xmm5, xmm13, xmm3 */ 0xc5, 0x91, 0x66, 0xeb,
+    /* +0x18d vpcmpgtd xmm6, xmm3, xmm14 */ 0xc4, 0xc1, 0x61, 0x66, 0xf6,
+    /* +0x192 vpand xmm6, xmm6, xmm5 */ 0xc5, 0xc9, 0xdb, 0xf5,
+    /* +0x196 vpsrld xmm6, xmm6, 0x1f */ 0xc5, 0xc9, 0x72, 0xd6, 0x1f,
+    /* +0x19b vpandn xmm4, xmm5, xmm4 */ 0xc5, 0xd1, 0xdf, 0xe4,
+    /* +0x19f vpor xmm4, xmm4, xmm6 */ 0xc5, 0xd9, 0xeb, 0xe6,
+    /* +0x1a3 vpcmpgtd xmm3, xmm3, xmm15 */ 0xc4, 0xc1, 0x61, 0x66, 0xdf,
+    /* +0x1a8 vpand xmm3, xmm3, xmm5 */ 0xc5, 0xe1, 0xdb, 0xdd,
+    /* +0x1ac vpor xmm7, xmm7, xmm3 */ 0xc5, 0xc1, 0xeb, 0xfb,
+    /* +0x1b0 vpandn xmm6, xmm8, xmm2 */ 0xc5, 0xb9, 0xdf, 0xf2,
+    /* +0x1b4 vpsrld xmm6, xmm6, 0x10 */ 0xc5, 0xc9, 0x72, 0xd6, 0x10,
+    /* +0x1b9 vpor xmm2, xmm6, xmm4 */ 0xc5, 0xc9, 0xeb, 0xd4,
+    /* +0x1bd vpand ymm3, ymm8, ymm0 */ 0xc5, 0xbd, 0xdb, 0xd8,
+    /* +0x1c1 vpaddd ymm4, ymm9, ymm0 */ 0xc5, 0xb5, 0xfe, 0xe0,
+    /* +0x1c5 vpand ymm4, ymm4, ymm0 */ 0xc5, 0xdd, 0xdb, 0xe0,
+    /* +0x1c9 vpand ymm4, ymm10, ymm4 */ 0xc5, 0xad, 0xdb, 0xe4,
+    /* +0x1cd vpaddd ymm4, ymm4, ymm3 */ 0xc5, 0xdd, 0xfe, 0xe3,
+    /* +0x1d1 vpsubd ymm4, ymm4, ymm11 */ 0xc4, 0xc1, 0x5d, 0xfa, 0xe3,
+    /* +0x1d6 vpsrld ymm4, ymm4, 0xd */ 0xc5, 0xdd, 0x72, 0xd4, 0x0d,
+    /* +0x1db vpminud ymm4, ymm4, ymm12 */ 0xc4, 0xc2, 0x5d, 0x3b, 0xe4,
+    /* +0x1e0 vpcmpgtd ymm5, ymm13, ymm3 */ 0xc5, 0x95, 0x66, 0xeb,
+    /* +0x1e4 vpcmpgtd ymm6, ymm3, ymm14 */ 0xc4, 0xc1, 0x65, 0x66, 0xf6,
+    /* +0x1e9 vpand ymm6, ymm6, ymm5 */ 0xc5, 0xcd, 0xdb, 0xf5,
+    /* +0x1ed vpsrld ymm6, ymm6, 0x1f */ 0xc5, 0xcd, 0x72, 0xd6, 0x1f,
+    /* +0x1f2 vpandn ymm4, ymm5, ymm4 */ 0xc5, 0xd5, 0xdf, 0xe4,
+    /* +0x1f6 vpor ymm4, ymm4, ymm6 */ 0xc5, 0xdd, 0xeb, 0xe6,
+    /* +0x1fa vpcmpgtd ymm3, ymm3, ymm15 */ 0xc4, 0xc1, 0x65, 0x66, 0xdf,
+    /* +0x1ff vpand ymm3, ymm3, ymm5 */ 0xc5, 0xe5, 0xdb, 0xdd,
+    /* +0x203 vpor ymm7, ymm7, ymm3 */ 0xc5, 0xc5, 0xeb, 0xfb,
+    /* +0x207 vpandn ymm6, ymm8, ymm0 */ 0xc5, 0xbd, 0xdf, 0xf0,
+    /* +0x20b vpsrld ymm6, ymm6, 0x10 */ 0xc5, 0xcd, 0x72, 0xd6, 0x10,
+    /* +0x210 vpor ymm0, ymm6, ymm4 */ 0xc5, 0xcd, 0xeb, 0xc4,
+    /* +0x214 vpand ymm3, ymm8, ymm1 */ 0xc5, 0xbd, 0xdb, 0xd9,
+    /* +0x218 vpaddd ymm4, ymm9, ymm1 */ 0xc5, 0xb5, 0xfe, 0xe1,
+    /* +0x21c vpand ymm4, ymm4, ymm1 */ 0xc5, 0xdd, 0xdb, 0xe1,
+    /* +0x220 vpand ymm4, ymm10, ymm4 */ 0xc5, 0xad, 0xdb, 0xe4,
+    /* +0x224 vpaddd ymm4, ymm4, ymm3 */ 0xc5, 0xdd, 0xfe, 0xe3,
+    /* +0x228 vpsubd ymm4, ymm4, ymm11 */ 0xc4, 0xc1, 0x5d, 0xfa, 0xe3,
+    /* +0x22d vpsrld ymm4, ymm4, 0xd */ 0xc5, 0xdd, 0x72, 0xd4, 0x0d,
+    /* +0x232 vpminud ymm4, ymm4, ymm12 */ 0xc4, 0xc2, 0x5d, 0x3b, 0xe4,
+    /* +0x237 vpcmpgtd ymm5, ymm13, ymm3 */ 0xc5, 0x95, 0x66, 0xeb,
+    /* +0x23b vpcmpgtd ymm6, ymm3, ymm14 */ 0xc4, 0xc1, 0x65, 0x66, 0xf6,
+    /* +0x240 vpand ymm6, ymm6, ymm5 */ 0xc5, 0xcd, 0xdb, 0xf5,
+    /* +0x244 vpsrld ymm6, ymm6, 0x1f */ 0xc5, 0xcd, 0x72, 0xd6, 0x1f,
+    /* +0x249 vpandn ymm4, ymm5, ymm4 */ 0xc5, 0xd5, 0xdf, 0xe4,
+    /* +0x24d vpor ymm4, ymm4, ymm6 */ 0xc5, 0xdd, 0xeb, 0xe6,
+    /* +0x251 vpcmpgtd ymm3, ymm3, ymm15 */ 0xc4, 0xc1, 0x65, 0x66, 0xdf,
+    /* +0x256 vpand ymm3, ymm3, ymm5 */ 0xc5, 0xe5, 0xdb, 0xdd,
+    /* +0x25a vpor ymm7, ymm7, ymm3 */ 0xc5, 0xc5, 0xeb, 0xfb,
+    /* +0x25e vpandn ymm6, ymm8, ymm1 */ 0xc5, 0xbd, 0xdf, 0xf1,
+    /* +0x262 vpsrld ymm6, ymm6, 0x10 */ 0xc5, 0xcd, 0x72, 0xd6, 0x10,
+    /* +0x267 vpor ymm1, ymm6, ymm4 */ 0xc5, 0xcd, 0xeb, 0xcc,
+    /* +0x26b vmovmskps eax, ymm7 */ 0xc5, 0xfc, 0x50, 0xc7,
+    /* +0x26f test eax, eax */ 0x85, 0xc0,
+    /* +0x271 jne +0x29c */ 0x75, 0x29,
+    /* +0x273 vpackusdw ymm0, ymm0, ymm1 */ 0xc4, 0xe2, 0x7d, 0x2b, 0xc1,
+    /* +0x278 vpermq ymm0, ymm0, 0xd8 */ 0xc4, 0xe3, 0xfd, 0x00, 0xc0, 0xd8,
+    /* +0x27e vpackusdw xmm2, xmm2, xmm2 */ 0xc4, 0xe2, 0x69, 0x2b, 0xd2,
+    /* +0x283 vmovdqu ymmword ptr [rbx + 0x10], ymm0 */ 0xc5, 0xfe, 0x7f, 0x43, 0x10,
+    /* +0x288 vmovq qword ptr [rbx + 0x30], xmm2 */ 0xc5, 0xf9, 0xd6, 0x53, 0x30,
+    /* +0x28d mov dword ptr [rsp + 0x94], edx */ 0x89, 0x94, 0x24, 0x94, 0x00, 0x00, 0x00,
+    /* +0x294 vzeroupper */ 0xc5, 0xf8, 0x77,
+    /* +0x297 jmp (the row is done: the game after its region) */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+    /* +0x29c vzeroupper */ 0xc5, 0xf8, 0x77,
+    /* +0x29f movss xmm0, dword ptr [rsp + 0x38] */ 0xf3, 0x0f, 0x10, 0x44, 0x24, 0x38,
+    /* +0x2a5 jmp (the game does this row: its region after the site) */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+    /* +0x2aa (padding) */ 0x66, 0x90,
+    /* +0x2ac 0x7fffffff: a value without its sign */ 0xff, 0xff, 0xff, 0x7f,
+    /* +0x2b0 0x00001fff: the 13 bits the shift drops */ 0xff, 0x1f, 0x00, 0x00,
+    /* +0x2b4 0x38000000: the exponent bias, taken off before the shift */ 0x00, 0x00, 0x00, 0x38,
+    /* +0x2b8 0x00007c00: infinity, the largest result (also for a NaN) */ 0x00, 0x7c, 0x00, 0x00,
+    /* +0x2bc 0x38800000: the smallest normal half */ 0x00, 0x00, 0x80, 0x38,
+    /* +0x2c0 0x33000400: above it the smallest half */ 0x00, 0x04, 0x00, 0x33,
+    /* +0x2c4 0x337fffff: below it the result is zero or the smallest half */ 0xff, 0xff, 0x7f, 0x33,
+};
+inline constexpr std::array<StubExit, 2> SPRITE_ROWS_AVX2_EXITS = {{
+    {.rel32_offset = 0x298, .target = SPRITE_ROWS_DONE},
+    {.rel32_offset = 0x2a6, .target = SPRITE_ROWS_FALLBACK},
+}};
+// The AVX2 stub lies in the SSE2 stub's block: LAYOUT does not move.
+static_assert(SPRITE_ROWS_AVX2.size() <= SPRITE_ROWS.size());
+// Each exit's rel32 follows a jmp rel32 opcode.
+static_assert(std::ranges::all_of(SPRITE_ROWS_AVX2_EXITS, [](const StubExit& stub_exit) {
+  return SPRITE_ROWS_AVX2[stub_exit.rel32_offset - 1] == 0xe9;
+}));
+
 // A site's stub: its bytes and its jumps back into the game. No bytes: none is placed, the site is only checked.
 struct Stub {
   const char* word = nullptr;  // in the log's stub line
   std::span<const uint8_t> code;
   std::span<const StubExit> exits;
 };
-inline constexpr std::array<Stub, LABEL_COUNT> STUBS = [] {
-  std::array<Stub, LABEL_COUNT> stubs = {};
-  stubs[LABEL_SPRITE_ROWS] = {.word = "sprite rows", .code = SPRITE_ROWS, .exits = SPRITE_ROWS_EXITS};
+// The forms of the row's stubs: SSE2 for every CPU, and AVX2 (main.cpp picks one at init).
+enum StubForm : uint8_t { STUB_FORM_SSE2, STUB_FORM_AVX2, STUB_FORM_COUNT };
+// Each form's stubs by site: the AVX2 form is the SSE2 form but for the stubs it has of its own.
+inline constexpr std::array<std::array<Stub, LABEL_COUNT>, STUB_FORM_COUNT> STUBS = [] {
+  std::array<std::array<Stub, LABEL_COUNT>, STUB_FORM_COUNT> stubs = {};
+  stubs[STUB_FORM_SSE2][LABEL_SPRITE_ROWS] = {.word = "sprite rows", .code = SPRITE_ROWS, .exits = SPRITE_ROWS_EXITS};
+  stubs[STUB_FORM_AVX2] = stubs[STUB_FORM_SSE2];
+  stubs[STUB_FORM_AVX2][LABEL_SPRITE_ROWS] = {.word = "sprite rows avx2",
+                                              .code = SPRITE_ROWS_AVX2,
+                                              .exits = SPRITE_ROWS_AVX2_EXITS};
   return stubs;
 }();
 
-// Where each placed stub's block lies in the row's code, and that code's size.
+// Where each placed stub's block lies in the row's code, and that code's size. One layout for every form: a block
+// holds its site's largest stub, so the form moves nothing in the code near the game.
 struct Layout {
   std::array<uint16_t, LABEL_COUNT> offsets = {};
   uint16_t bytes = 0;
@@ -412,20 +611,25 @@ inline constexpr size_t BLOCK_ALIGNMENT = 64;
 inline constexpr Layout LAYOUT = [] {
   Layout layout;
   for (const Site& site : SITES) {
-    const Stub& stub = STUBS[site.label];
-    if (stub.code.empty()) continue;
+    size_t stub_bytes = 0;
+    for (const std::array<Stub, LABEL_COUNT>& form_stubs : STUBS) {
+      stub_bytes = std::max(stub_bytes, form_stubs[site.label].code.size());
+    }
+    if (stub_bytes == 0) continue;
     layout.offsets[site.label] = layout.bytes;
-    layout.bytes += static_cast<uint16_t>((stub.code.size() + BLOCK_ALIGNMENT - 1) & ~(BLOCK_ALIGNMENT - 1));
+    layout.bytes += static_cast<uint16_t>((stub_bytes + BLOCK_ALIGNMENT - 1) & ~(BLOCK_ALIGNMENT - 1));
   }
   return layout;
 }();
-// The row's code as it is placed, but for the stubs' jumps back into the game: every placed stub's bytes at its
-// offset, int3 between the blocks.
-inline constexpr std::array<uint8_t, LAYOUT.bytes> CODE = [] {
-  std::array<uint8_t, LAYOUT.bytes> code = {};
-  code.fill(0xcc);
-  for (const Site& site : SITES) {
-    std::ranges::copy(STUBS[site.label].code, code.begin() + LAYOUT.offsets[site.label]);
+// Each form's code as it is placed, but for the stubs' jumps back into the game: every placed stub's bytes at its
+// offset, int3 between the blocks and behind a stub that is shorter than its block.
+inline constexpr std::array<std::array<uint8_t, LAYOUT.bytes>, STUB_FORM_COUNT> CODE = [] {
+  std::array<std::array<uint8_t, LAYOUT.bytes>, STUB_FORM_COUNT> code = {};
+  for (size_t form = 0; form < STUB_FORM_COUNT; ++form) {
+    code[form].fill(0xcc);
+    for (const Site& site : SITES) {
+      std::ranges::copy(STUBS[form][site.label].code, code[form].begin() + LAYOUT.offsets[site.label]);
+    }
   }
   return code;
 }();
@@ -1203,20 +1407,65 @@ inline constexpr std::array<uint8_t, 42> PB_ENT_KERNEL = {
     /* +0x24 movhps xmm1, qword ptr [r14 + 0x28] */ 0x41, 0x0f, 0x16, 0x4e, 0x28,
     /* +0x29 ret */ 0xc3,
 };
+// The 16-byte copy kernel (the call-only form stlf_34f37f6), by hand. A function copies 16 bytes with one load,
+// movups xmm0, [r14]; movups [rax], xmm0, right behind its callers' stores of them: two dwords and a qword. A load is
+// forwarded from one store that holds all of its bytes (the manuals above), so the load waits for those stores to
+// reach the cache. The site's two instructions become a call of this kernel and a nop (sites.h CALL_PADS): it builds
+// the same 128 bits of xmm0 from loads that each lie inside one of those stores, the dword at 0, the two words of the
+// dword at 4 and the qword at 8 (movss zeroes the rest, pinsrw and movhps keep it: Intel SDM Vol. 2, their pages),
+// and does the game's store. SSE2 only.
+// It reads the 16 bytes the game's load reads, all before its one store, as the game does; it writes no memory but
+// that store and its return address below the game's rsp (the function has calls and no operand below rsp), no flag,
+// no general register and nothing of MXCSR (move instructions).
+inline constexpr std::array<uint8_t, 28> STLF_34F37F6_KERNEL = {
+    /* +0x00 movss xmm0, dword ptr [r14] */ 0xf3, 0x41, 0x0f, 0x10, 0x06,
+    /* +0x05 pinsrw xmm0, word ptr [r14 + 0x4], 0x2 */ 0x66, 0x41, 0x0f, 0xc4, 0x46, 0x04, 0x02,
+    /* +0x0c pinsrw xmm0, word ptr [r14 + 0x6], 0x3 */ 0x66, 0x41, 0x0f, 0xc4, 0x46, 0x06, 0x03,
+    /* +0x13 movhps xmm0, qword ptr [r14 + 0x8] */ 0x41, 0x0f, 0x16, 0x46, 0x08,
+    /* +0x18 movups xmmword ptr [rax], xmm0 */ 0x0f, 0x11, 0x00,
+    /* +0x1b ret */ 0xc3,
+};
+// The sort entry kernel (the call-only form sort_entry), by hand. The formation sort's function starts by loading its
+// two entities, mov r12, [rbx]; mov rax, [r15], and reads each one's position (the floats at 0x78 and 0x80 of the
+// entity) only after a call and its own work on the other. The site's two loads become a call of this kernel, which
+// does them and asks for both entities' position lines at once (PREFETCHT0, Intel SDM Vol. 2B PREFETCHh: a hint that
+// changes no register, flag or memory and raises nothing at any address, so an entity that is null needs no test,
+// which would write the flags). 0x80 is the next line where an entity starts on a line. Ours: the distance is the
+// function's own entry, the earliest place that knows both entities.
+// It writes r12 and rax as the game's two loads do, no other register, no flag and no memory but its return address
+// below the game's rsp (the function has calls and no operand below rsp).
+inline constexpr std::array<uint8_t, 33> SORT_ENTRY_KERNEL = {
+    /* +0x00 mov r12, qword ptr [rbx] */ 0x4c, 0x8b, 0x23,
+    /* +0x03 mov rax, qword ptr [r15] */ 0x49, 0x8b, 0x07,
+    /* +0x06 prefetcht0 byte ptr [r12 + 0x78] */ 0x41, 0x0f, 0x18, 0x4c, 0x24, 0x78,
+    /* +0x0c prefetcht0 byte ptr [r12 + 0x80] */ 0x41, 0x0f, 0x18, 0x8c, 0x24, 0x80, 0x00, 0x00, 0x00,
+    /* +0x15 prefetcht0 byte ptr [rax + 0x78] */ 0x0f, 0x18, 0x48, 0x78,
+    /* +0x19 prefetcht0 byte ptr [rax + 0x80] */ 0x0f, 0x18, 0x88, 0x80, 0x00, 0x00, 0x00,
+    /* +0x20 ret */ 0xc3,
+};
 // The kernel block: the maths kernels, then the sort result kernel at the next 16 bytes (one fetch block), then the
-// entry copy kernel at the next cache line (its 42 bytes lie in one).
+// entry copy kernel at the next cache line (its 42 bytes lie in one), then the 16-byte copy kernel at the line behind
+// it (its 28 bytes lie in one), then the sort entry kernel at the line behind that (its 33 bytes lie in one).
 inline constexpr size_t SORT_RESULT_ENTRY = (MATHS_KERNELS.size() + 15) & ~size_t{15};
 inline constexpr size_t PB_ENT_ENTRY =
     (SORT_RESULT_ENTRY + SORT_RESULT_KERNEL.size() + (BLOCK_ALIGNMENT - 1)) & ~(BLOCK_ALIGNMENT - 1);
 static_assert(PB_ENT_KERNEL.size() <= BLOCK_ALIGNMENT);
-inline constexpr size_t KERNEL_BLOCK_BYTES = PB_ENT_ENTRY + PB_ENT_KERNEL.size();
+inline constexpr size_t STLF_34F37F6_ENTRY =
+    (PB_ENT_ENTRY + PB_ENT_KERNEL.size() + (BLOCK_ALIGNMENT - 1)) & ~(BLOCK_ALIGNMENT - 1);
+static_assert(STLF_34F37F6_KERNEL.size() <= BLOCK_ALIGNMENT);
+inline constexpr size_t SORT_ENTRY_ENTRY =
+    (STLF_34F37F6_ENTRY + STLF_34F37F6_KERNEL.size() + (BLOCK_ALIGNMENT - 1)) & ~(BLOCK_ALIGNMENT - 1);
+static_assert(SORT_ENTRY_KERNEL.size() <= BLOCK_ALIGNMENT);
+inline constexpr size_t KERNEL_BLOCK_BYTES = SORT_ENTRY_ENTRY + SORT_ENTRY_KERNEL.size();
 // Each form's kernel in the block (what its pointer slot holds), and the Ziv leaf: in xmm0 = |A| and xmm1 = the part
 // of E that does not scale with A; out eax = the float's bits and ZF = 1 when it passes; it writes rax, rcx, rdx,
 // xmm0-xmm4 and the flags.
-inline constexpr std::array<uint16_t, FORM_COUNT> MATHS_ENTRIES = {0x0,   0x440,             0x300,
-                                                                  0x7c0, SORT_RESULT_ENTRY, PB_ENT_ENTRY};
+inline constexpr std::array<uint16_t, FORM_COUNT> MATHS_ENTRIES = {
+    0x0, 0x440, 0x300, 0x7c0, SORT_RESULT_ENTRY, PB_ENT_ENTRY, STLF_34F37F6_ENTRY, SORT_ENTRY_ENTRY};
 static_assert(FORM_SORT_RESULT == FORM_MATHS_COUNT && FORM_PB_ENT == FORM_SORT_RESULT + 1
-              && FORM_COUNT == FORM_MATHS_COUNT + 2);
+              && FORM_STLF_34F37F6 == FORM_PB_ENT + 1 && FORM_SORT_ENTRY == FORM_STLF_34F37F6 + 1
+              && FORM_COUNT == FORM_SORT_ENTRY + 1,
+              "MATHS_ENTRIES names each call-only form's kernel at its form's place");
 inline constexpr uint16_t ZIV_LEAF = 0x8c0;
 // The kernels' one-shot bytes, in the plugin's own data (never in code memory: LEAD_GAP_BYTES below) on a cache line
 // of their own, since every kernel call of every thread reads one. Each is written once (the kernel tests it first),

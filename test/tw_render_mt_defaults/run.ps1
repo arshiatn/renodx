@@ -206,6 +206,16 @@ foreach ($piece in $pieces) {
          -and $text -match "(?m)^float $binding = $default;") "$key starts at $default, the plugin's $pluginDefault"
   Check ($text -match "RestartSwitch::$switch,\s+$binding != 0\.f\);") "$key's binding mirrored to RestartSwitch::$switch"
 }
+# Collision Prefetch (R-1548, the port only): the contact split row's ContactPrefetch key, its default the plugin's, greyed
+# while Multithreaded Collisions is off.
+$prefetch = Block '.key = "ContactPrefetch",' "`n    });"
+Check ($prefetch.Contains('.binding = &contact_prefetch_row,') -and $prefetch.Contains('.default_value = COLLISION_PREFETCH_DEFAULT,') `
+       -and $prefetch.Contains('.plugin_row = PluginRow::CONTACT_SPLIT,') `
+       -and $prefetch.Contains('.restart_switch = twattila::attila64_plugin_link::RestartSwitch::CONTACT_PREFETCH,') `
+       -and $prefetch.Contains('.is_enabled = [] { return multithreaded_collisions_row != 0.f; },')) 'ContactPrefetch row: binding, default, the contact split row, RestartSwitch::CONTACT_PREFETCH, greyed without Multithreaded Collisions'
+Check ($text.Contains('constexpr float COLLISION_PREFETCH_DEFAULT = (twattila::attila64_plugin::CONTACT_PREFETCH_DEFAULT != 0 ? 1.f : 0.f);') `
+       -and $text -match '(?m)^float contact_prefetch_row = COLLISION_PREFETCH_DEFAULT;' -and $text -match 'RestartSwitch::CONTACT_PREFETCH,\s+contact_prefetch_row != 0\.f\);') 'ContactPrefetch starts at the plugin''s CONTACT_PREFETCH_DEFAULT, mirrored to RestartSwitch::CONTACT_PREFETCH'
+Check ($link.Contains('{.name = CONTACT_PREFETCH_KEY.data(), .row = plugin::ROW_CONTACT_SPLIT, .absent = plugin::CONTACT_PREFETCH_DEFAULT},')) 'ContactPrefetch mirrored by the contact split row, absent = the plugin''s default'
 # An AVX2 row's tooltip: IsaRowFor's only where it has one (none without the CPU bit: the row is hidden; a null text
 # would end ConfigureAddon on such a CPU).
 Check ($text -match '\.tooltip = \(\(row\.needs_avx2 && avx2_row\.greyed_tooltip != nullptr\) \? avx2_row\.greyed_tooltip\s+: row\.tooltip\),') 'an AVX2 row takes IsaRowFor''s greyed tooltip only when it has one'
