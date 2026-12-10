@@ -1932,6 +1932,8 @@
 
 - [ ] 12-10 02:44 coord (owner: coord): Q2 quiet benches ALL PASS (v3 S-1 / S-2, PB12 -> c11b may be built, B-512S -> c-512S go after c16c). R-1546 pushed gate-green 441c1bafb -> c11b + c15 + its 2 reviews started. c12c gated on c9b, rebase after c11b. lt4 done (PMC usable: ATN import line pending); CTB1 already = ctesiphon, lt5 removes R42X + adds R-1657 items. R10 design done (small gain, lab gate), critic running.
 
+- [ ] 12-10 03:00 coord (owner: coord): ATN ~03:00: PMC task imported (Ready); R-033 = sea1.replay; sqrt arm IN GAME (c-SQ pair, coord pick); Fable use unchanged; old bugs + Step Pieces First NOW (R-1658 spf_1210, R-1659 leak_1210; restart crash = 32-bit, only a 64-bit restart check in SB). lt5 done: b11 59 starts / ~420 min. R-1546 both reviews APPROVE (test-only fix commit after selftest 2). Critics: R17 FIX FIRST (g17fx), R10 FIX FIRST (h10fx; unowned fill copy 0x34175e0 1.55 ms/f), R05 + PKG-I critics running. Helper fix round hfr_1210 started (GPU side). Train 5a hands back after its gate; 5b = own lane.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
