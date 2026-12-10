@@ -41,7 +41,7 @@ import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RULES_DIR = os.path.join(HERE, 'audit_rules')
-EXTRACTOR = 'g24-facts-6'  # bump when the extracted facts change: the cache key holds it
+EXTRACTOR = 'g24-facts-7'  # bump when the extracted facts change: the cache key holds it (13.9: read ops, labels)
 NAME = re.compile(r'^0x([0-9A-Fa-f]{8})\.([a-z]+)_(\w+)\.cso$')
 STAGES = ('vs', 'ps', 'cs', 'gs', 'hs', 'ds', 'lib')
 IN_TRACE = re.compile(r'\b(vs|ps|cs|gs|hs|ds) ([0-9A-Fa-f]{8})\b')
@@ -49,6 +49,10 @@ AXES = ('mv', 'scale', 'rt')
 COLUMNS = ('hash', 'stage', 'mv', 'mv_ev', 'scale', 'scale_ev', 'rt', 'rt_ev', 'note')
 GAPS = {'GAP', 'BUG', 'MISSING'}
 COMPONENTS = 'xyzw'
+# 13.9 C0: the producer's own record in each census source folder (the dumper's, the pak carve's): lines "producer: <tool>
+# <version>" (13.10) and "stages: vs ps cs", the stages it keeps; a source without a valid one keeps unknown stages
+# (fullscreen and after-ui fail closed, C4)
+STAGE_RECORD = 'census_stages.txt'
 
 # ------------------------------------------------------------------------------------------- evidence matrix (M2, R3)
 # (axis, verdict, reason) -> {token kind: claim}. A cell not here can't be settled; a kind not listed is not primary.
@@ -81,6 +85,9 @@ MATRIX = {
     ('rt', 'MISSING', ''): {'out': 'tool', 'trace': 'drawn', 'rule': 'rule'},
     ('rt', 'N/A', 'keyed-elsewhere'): {'table': 'key'},
     ('rt', 'N/A', 'no-rt'): {'manifest': 'no-rt'},
+    # step 1: the screen-pass half of S0-S4 for the VS the facts can't call no-geometry (DrawRectangle, Slate), by trace
+    ('rt', 'N/A', 'post'): {'trace': 'fullscreen', 'rule': 'rule'},
+    ('rt', 'N/A', 'ui'): {'trace': 'after-ui', 'rule': 'rule'},
 }
 for _reason in ('water', 'decal', 'proxy', 'sky', 'particle', 'transparent', 'editor', 'debug', 'ui3d'):
     MATRIX[('rt', 'SKIPPED', _reason)] = {'rule': 'rule', 'src': 'code', 'facts': 'proxy'}
@@ -89,22 +96,33 @@ for _axis in AXES:  # no-geometry is a VS fact (S0-M1): a PS / CS row never show
         MATRIX[(_axis, 'N/A', _reason)] = _accepted
 NEVER_PRIMARY = {'note', 'box', 'override'}
 # Trace claims the checker evaluates; any other trace claim fails closed (S0-S2 lists the lines left without a route).
-TRACE_CLAIMS = {'drawn', 'depth-only', 'writes-velocity', 'no-velocity', 'fixed-target', 'mesh-uv'}
-CROSS_CHECKED = ('depth-only', 'writes-velocity', 'no-velocity')  # a rule cell with one of these fails where traces disagree
+TRACE_CLAIMS = {'drawn', 'depth-only', 'writes-velocity', 'no-velocity', 'fixed-target', 'mesh-uv', 'fullscreen', 'after-ui',
+                'after-upscale',
+                'before-upscale'}  # 13.9 SHOULD-2: only the SCALED cross-check reads it (no matrix line cites it)
+# a rule cell with one of these fails where traces disagree
+CROSS_CHECKED = ('depth-only', 'writes-velocity', 'no-velocity', 'fullscreen', 'after-ui', 'after-upscale',
+                 'host-state',  # 13.8 MUST-4: the host claim too, where the manifest names one
+                 'mesh-uv')  # 13.9 MUST-C
+# 13.9 C6: PS inputs the rasterizer makes; every other input must be an output of the line's VS (else a GS sits between)
+SYSTEM_GENERATED = ('SV_POSITION', 'SV_ISFRONTFACE', 'SV_SAMPLEINDEX', 'SV_COVERAGE', 'SV_INNERCOVERAGE', 'SV_PRIMITIVEID')
+SCREEN_COUNTS = (3, 4, 6)  # fullscreen: one or two triangles in all (a trace's count is vertices or indices x instances)
+DRAW_LINE = re.compile(r'^(?:draw|indexed) (\d+) vs ([0-9A-Fa-f]{8})\b')
+WRITTEN = re.compile(r'\b(?:rt\d+|u\d+) (0x[0-9a-f]+) (\d+x\d+)')
 # Verdicts the tripwires guard, and the fact kinds they read (R3): missing or partial facts fail these cells.
 GUARDED = {('mv', 'CAMERA', ''): {'signature', 'dataflow', 'view'},
            ('mv', 'N/A', 'position-only'): {'signature'},
            ('scale', 'N/A', 'no-screen-read'): {'signature', 'dataflow', 'view'},
            ('scale', 'N/A', 'mesh-uv-only'): {'signature', 'dataflow', 'view'}} | \
-          {(axis, 'N/A', 'no-geometry'): {'signature', 'dataflow'} for axis in AXES}
+          {(axis, 'N/A', 'no-geometry'): {'signature', 'dataflow'} for axis in AXES} | \
+          {(axis, 'N/A', reason): {'signature', 'dataflow'} for axis in ('mv', 'rt') for reason in ('post', 'ui')}
 # The fact kinds and the keys each one holds (n-r3-1: a rule sees only the keys of the kinds it declares).
 KINDS = {
     'signature': ('stage', 'model', 'inputs', 'outputs', 'input_semantics', 'output_semantics', 'position_only', 'family'),
     'resources': ('constant_buffers', 'resources', 'uavs'),
     'dataflow': ('position_sources', 'position_input', 'bone_like', 'indexed_position', 'vtf', 'sv_position_used',
-                 'reads', 'output_sources', 'screen_space', 'no_geometry', 'discards', 'primitive_data'),
+                 'reads', 'queries', 'output_sources', 'screen_space', 'no_geometry', 'discards', 'primitive_data'),
     'view': ('view_slot', 'view_rows_in_position', 'previous_rows_in_outputs', 'projected_output', 'static_chain',
-             'read_roots', 'roots_world', 'roots_pixel', 'roots_view'),
+             'read_roots', 'unconverted_reads', 'roots_world', 'roots_pixel', 'roots_view'),
 }
 ALL_KINDS = frozenset(KINDS)
 FACT_CLAIMS = {  # facts:<claim> -> (fact key, kinds it needs)
@@ -177,6 +195,30 @@ FLOW = {'ret', 'retc_nz', 'retc_z', 'label', 'call', 'callc_nz', 'callc_z', 'emi
         'emitthencut', 'emitthencut_stream', 'nop', 'hs_decls', 'hs_control_point_phase', 'hs_fork_phase',
         'hs_join_phase', 'abort', 'debug_break', 'discard_nz', 'discard_z', 'break', 'continue', 'case', 'default'}
 OPERAND = re.compile(r'^([a-zA-Z_]+?)(\d*)(?:\[([^\]]*)\])?(?:\[([^\]]*)\])?(?:\.([xyzw]{1,4}))?$')
+ROUNDS = {'frc', 'round_ni', 'round_pi', 'round_ne', 'round_z', 'ftoi', 'ftou'}
+
+
+def label_union(op, sources):
+    """The default transfer (extract()'s meaning): each destination component carries the union of its sources' labels
+    (a dot product all of the used components, an unknown op everything). 13.9 (SHOULD-3, gsr_'s G-M1) labels: a value
+    over an interpolant 'proj:in' (a VS-projected coordinate), over SV_Position only 'proj:sv' (Unreal's SV_Position to
+    screen position round trip), a rounded SV_Position 'pu' (pixel units: dither, noise, tiles), a derivative 'deriv'."""
+    if op in DOTS:
+        return [frozenset().union(*[frozenset().union(*s[:DOTS[op]]) for s in sources])] * 4
+    if op not in PER_COMPONENT:
+        return [frozenset().union(*[frozenset().union(*s) for s in sources])] * 4
+    values = [frozenset().union(*[s[i] for s in sources]) for i in range(4)]
+    divisor = frozenset().union(*sources[-1]) if op in ('div', 'rcp') and sources else frozenset()
+    mark = 'proj:in' if any(r.startswith('in:') for r in divisor) else 'proj:sv' if 'sv:position' in divisor else None
+    marks = {mark} - {None} | ({'pu'} if op in ROUNDS and any('sv:position' in c for s in sources for c in s) else set()) \
+        | ({'deriv'} if op.startswith('deriv') else set())
+    return [v | marks for v in values] if marks else values
+
+
+# The one parse-and-propagate of the facts (gsr_'s G-M1, the coordinator's pick): extract() takes a transfer table
+# {op: f(op, sources) -> 4 label sets, None: the default}; a tool (the UE scale closure) passes its own type transfer
+# and imports extract() instead of copying it.
+TRANSFER = {None: label_union}
 
 
 def clean(operand):
@@ -215,10 +257,11 @@ def parse_signature(lines, start):
     return rows
 
 
-def extract(asm):
+def extract(asm, transfer=TRANSFER):
     """Base facts of one shader from its disassembly: signatures, declarations, and a conservative data flow (every
     register component carries the set of roots it may come from; control flow merges branches and taints writes with
-    their conditions; loops run twice)."""
+    their conditions; loops run twice). 'transfer' gives each arithmetic op's destination values from its sources (the
+    default is label_union); each read records its op, each size query (resinfo, bufinfo...) is listed apart."""
     lines = asm.splitlines()
     inputs, outputs, patch = [], [], []
     for index, line in enumerate(lines):
@@ -279,7 +322,7 @@ def extract(asm):
 
     state, taint_stack = {}, []
     writes = collections.defaultdict(lambda: [frozenset()] * 4)
-    reads, unknown, used = [], set(), set()
+    reads, queries, unknown, used = [], [], set(), set()
 
     def taint():
         out = set()
@@ -425,6 +468,7 @@ def extract(asm):
             others = frozenset().union(*[frozenset().union(*read(o)) for o in sources[1:]])
             if base.startswith(('resinfo', 'bufinfo', 'sampleinfo', 'samplepos')):
                 result = frozenset({'size:' + resource}) | others
+                queries.append([resource, resources.get(resource) or uavs.get(resource) or '?', base])
             elif base.startswith('eval'):
                 result = address | others
             else:
@@ -433,28 +477,14 @@ def extract(asm):
                 label = ('buf:' if is_buffer else 'tex:') + resource
                 indexed = frozenset('idx:' + r for r in address if not r.startswith('idx:')) if is_buffer else frozenset()
                 result = frozenset({label}) | indexed | address | others
-                reads.append([resource, kind, sorted(address)])
+                reads.append([resource, kind, sorted(address), base])
             write(destination, [result] * 4)
-        elif base in DOTS:
-            count = DOTS[base]
-            values = frozenset()
-            for operand in operands[1:]:
-                values |= frozenset().union(*read(operand)[:count])
-            write(operands[0], [values] * 4)
         else:
-            if base not in PER_COMPONENT:
+            if base not in PER_COMPONENT and base not in DOTS:
                 unknown.add(base)
             destinations = 2 if base in TWO_DESTINATIONS else 1
             sources = [read(o) for o in operands[destinations:]]
-            if base in PER_COMPONENT:
-                values = [frozenset().union(*[s[i] for s in sources]) if sources else frozenset() for i in range(4)]
-                if base in ('div', 'rcp') and sources:  # a value over an interpolant: a projected coordinate
-                    divisor = frozenset().union(*sources[-1])
-                    if any(r.startswith(('in:', 'sv:position')) for r in divisor):
-                        values = [v | {'proj'} for v in values]
-            else:
-                everything = frozenset().union(*[frozenset().union(*s) for s in sources]) if sources else frozenset()
-                values = [everything] * 4
+            values = (transfer.get(base) or transfer[None])(base, sources)
             for operand in operands[:destinations]:
                 write(operand, values)
         position += 1
@@ -470,8 +500,8 @@ def extract(asm):
         any(row[0] == 'SV_COVERAGE' for row in outputs)
     return {'model': model, 'stage': stage, 'inputs': inputs, 'outputs': outputs, 'patch': patch,
             'constant_buffers': constant_buffers, 'resources': resources, 'uavs': uavs,
-            'output_sources': output_sources, 'reads': reads, 'used': sorted(used), 'unknown': sorted(unknown),
-            'discards': discards}
+            'output_sources': output_sources, 'reads': reads, 'queries': queries, 'used': sorted(used),
+            'unknown': sorted(unknown), 'discards': discards}
 
 
 def family_of(base, position_only):
@@ -522,7 +552,7 @@ def derive(base, engine):
     primitive = set()
     if pid in uint_inputs and not any(r == 'icb' or r.endswith('[dyn]') for r in position):
         reads_of = collections.defaultdict(list)
-        for resource, kind, address in base['reads']:
+        for resource, kind, address, _ in base['reads']:
             reads_of[resource].append((kind, address))
         buffers = {r[4:] for r in position if r.startswith('buf:')}
         primitive = {b for b in buffers if all(kind == 'structured' and address == [pid] for kind, address in reads_of[b])}
@@ -535,6 +565,7 @@ def derive(base, engine):
     facts['vtf'] = any(r.startswith('tex:') and r[4:] in texture_kinds for r in position)
     facts['sv_position_used'] = 'sv:position' in base['used']  # read by any instruction (a dither's discard too)
     facts['reads'] = base['reads']
+    facts['queries'] = base['queries']
     facts['output_sources'] = base['output_sources']
     if not base['unknown']:
         kinds.add('dataflow')
@@ -577,11 +608,13 @@ def derive(base, engine):
     def roots(labels):
         out = set()
         for label in labels:
-            if label in ('sv:position', 'sv:threadid'):
+            if label == 'sv:position':
                 out.add('pixel')
+            elif label == 'sv:threadid':
+                out.add('thread')  # 13.9 MUST-A: a dispatch grid need not follow the view (buffers, fixed grids)
             elif slot is not None and label.startswith(f'cb{slot}['):
                 out.add('view')
-            elif label == 'proj':
+            elif label.startswith('proj'):
                 out.add('proj')
             elif label.startswith('size:'):
                 out.add('size')
@@ -591,16 +624,26 @@ def derive(base, engine):
                 out.add('tex')  # a dependent read: the coordinate comes from another read
             elif label == 'unknown':
                 out.add('unknown')
+        # 13.9 MUST-D (gsr_'s C5, strict): a screen read scaled by a non-View constant or a constant table may hold a
+        # size from C++ or a material; only beside screen roots, so a mesh uv times a tiling constant keeps {input}
+        if out & {'pixel', 'view', 'proj'} and any(label == 'icb' or re.match(r'cb\d+\[', label) and
+                                                   not label.startswith(f'cb{slot}[') for label in labels):
+            out.add('const')
         return out or {'world'}
 
-    facts['read_roots'] = [[resource, kind, sorted(roots(labels))] for resource, kind, labels in base['reads']]
+    facts['read_roots'] = [[resource, kind, sorted(roots(labels)), op] for resource, kind, labels, op in base['reads']]
     screen = {'pixel', 'view', 'proj', 'size', 'unknown'}
     all_roots = [set(r[2]) for r in facts['read_roots']]
     facts['roots_world'] = not facts['sv_position_used'] and all(r == {'world'} for r in all_roots)
     screen_reads = [r for r in all_roots if r & screen]
-    facts['roots_pixel'] = bool(screen_reads) and all(r <= {'pixel', 'world'} for r in all_roots)
+    # 13.9 SHOULD-3 (A2): SV_Position without a View conversion row addresses a buffer-sized texture only by a load; a
+    # sample by it (SvPos * 1/1920, a literal) may read a fixed size
+    facts['unconverted_reads'] = [r for r in facts['read_roots']
+                                  if 'pixel' in r[2] and 'view' not in r[2] and not r[3].startswith('ld')]
+    facts['roots_pixel'] = bool(screen_reads) and all(r <= {'pixel', 'world'} for r in all_roots) and \
+        not facts['unconverted_reads']
     facts['roots_view'] = bool(screen_reads) and all(r <= {'pixel', 'view', 'world'} for r in all_roots) and \
-        any('view' in r for r in all_roots)
+        any('view' in r for r in all_roots) and not facts['unconverted_reads']
     kinds.add('view')
     return facts, frozenset(kinds)
 
@@ -669,8 +712,31 @@ class Context:
         self.pack_path = os.path.join(RULES_DIR, self.game['pack'] + '.py') if self.game['pack'] else None
         self.pack = load(self.pack_path, 'audit_pack') if self.pack_path else None
         self.rules = getattr(self.pack, 'RULES', {}) if self.pack else {}
-        self.roots = {'tools': args.tools, 'bin': args.bin or os.path.join(args.tree, 'bin'), 'repo': args.tree}
-        self.files, self.problems, self.notes, self.excluded = {}, [], [], {}
+        self.roots = {'tools': args.tools, 'bin': args.bin or os.path.join(args.tree, 'bin'), 'repo': args.tree,
+                      'system': os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32')}  # tool pins (C2)
+        self.files, self.problems, self.notes, self.excluded, self.marks = {}, [], [], {}, {}
+        # 13.8 MUST-1: a rule with 'games' exists only in those games, filtered once here, so fires, overrides, controls,
+        # the sample and the token check all see the same set; 'games' names only games whose manifest uses the pack
+        users = sorted(name for name, game in manifest.GAMES.items() if game['pack'] == self.game['pack'])
+        self.scoped_out = {}
+        for name, rule in self.rules.items():
+            games = rule.get('games')
+            if games is None:
+                continue
+            if not isinstance(games, (tuple, list)) or not games or set(games) - set(users):
+                self.problems.append(f'rule {name}: games {games!r} must be a non-empty list of games whose manifest '
+                                     f'uses the pack {self.game["pack"]} ({", ".join(users)}) (13.8 MUST-1)')
+            if not isinstance(games, (tuple, list)) or args.game not in games:
+                self.scoped_out[name] = games
+        for name, rule in self.rules.items():  # 13.9 SHOULD-1: only a host claim cross-checks a capture rule
+            games = rule.get('games')
+            if (rule['axis'], rule['verdict']) == ('rt', 'CAPTURED') and not (
+                    isinstance(games, (tuple, list)) and games and
+                    all(manifest.GAMES.get(g, {}).get('host_state') for g in games)):
+                self.problems.append(f'rule {name}: an rt CAPTURED rule needs games naming only games whose manifest has '
+                                     f'a host_state (has {games!r}) (13.9 SHOULD-1)')
+        self.rules = {name: rule for name, rule in self.rules.items() if name not in self.scoped_out}
+        self.failing = {}  # 13.10 MUST-F: rule -> why its controls fail in this game (main() fills it from controls())
         self.cache_dir = os.path.join(args.tools, 'audit', 'cache', args.game)
 
     def path(self, spec):
@@ -717,8 +783,20 @@ def census(ctx, header, final=False):
     except (OSError, ValueError):
         cache = {}
     found, fresh, broken = {}, {}, False
+    ctx.census_stages = set(STAGES)  # 13.9 C0: what every source keeps, by its producer's record; None = unknown
+    ctx.producers = {}  # 13.10: source path -> its record's "producer: <tool> <version>", None without a valid record
     for tier, root, path, pattern, floor in sources:
         unique, folder = set(), os.path.join(ctx.roots[root], path)
+        record = ctx.text(os.path.join(folder, STAGE_RECORD))
+        kept = next((line[7:].split() for line in (record or '').splitlines() if line.startswith('stages:')), None)
+        producer = next((line[9:].strip() for line in (record or '').splitlines() if line.startswith('producer:')), '')
+        valid = record is not None and kept and not set(kept) - set(STAGES) and len(producer.split()) >= 2
+        if record is not None and not valid:  # 13.10: a hand-written record names no producer and version
+            ctx.problems.append(f'census source {path}: {STAGE_RECORD} needs the lines "producer: <tool> <version>" and '
+                                f'"stages: <{" / ".join(STAGES)} ...>" (13.9 C0, 13.10)')
+        ctx.producers[path] = producer if valid else None
+        if ctx.census_stages is not None:
+            ctx.census_stages = ctx.census_stages & set(kept) if valid else None
         for name in sorted(glob.glob(os.path.join(folder, pattern), recursive=True)):
             match = NAME.match(os.path.basename(name))
             if not match:
@@ -754,6 +832,9 @@ def census(ctx, header, final=False):
             ctx.problems.append(f'census source {path}: {len(unique)} unique (hash, stage), floor {floor}')
             broken = True
     json.dump(fresh, open(cache_path, 'w', encoding='utf-8'))
+    # 13.9 C2: a tool's output pins the census it read (a source added or a file changed: stale)
+    ctx.census_digest = hashlib.sha256(''.join(sorted(f'{k[0]} {k[1]} {v["sha"]}\n' for k, v in found.items())).encode()
+                                       ).hexdigest()[:12]
     traces, listing = [], []
     for folder in ctx.game['trace_folders']:
         for root, _, names in os.walk(ctx.path(folder)):
@@ -778,6 +859,7 @@ def census(ctx, header, final=False):
     if len(traced) < ctx.game['trace_floor']:
         ctx.problems.append(f'traces: {len(traced)} unique (hash, stage), floor {ctx.game["trace_floor"]}')
         broken = True
+    ctx.stages = {key[1] for key in found}  # fullscreen: the traces log no GS / HS / DS (step 1)
     return found, traces, broken
 
 
@@ -860,7 +942,7 @@ def read_ledger(ctx, path):
         if line.startswith('#!'):
             key, _, value = line[2:].partition(':')
             key = key.strip()
-            if key not in ('game', 'tree', 'trace', 'source+', 'packs', 'note'):
+            if key not in ('game', 'tree', 'trace', 'source+', 'packs', 'tools', 'note'):
                 ctx.problems.append(f'ledger line {number}: "#! {key}" is the manifest\'s, not the ledger\'s (M1)')
             header[key].append(value.strip())
         elif line.strip() and not line.startswith(('#', 'hash\t')):
@@ -975,11 +1057,112 @@ def mesh_uv(ctx, interpolants, text):
     return ''
 
 
+def written(text):
+    """[(address, WxH)] a draw, dispatch or copy line writes (rt* / u*, a copy's destination); a clear marks no pass."""
+    if text.startswith('copy '):
+        return re.findall(r'-> (0x[0-9a-f]+) (\d+x\d+)', text)
+    return WRITTEN.findall(text) if text.startswith(('draw ', 'indexed ', 'dispatch ')) else []
+
+
+def frame_marks(ctx, path):
+    """A trace's marks, read from its own lines (the traces log no engine markers; step 1): the output size (the widest
+    colour target) and whether the final target (rt0 of the trace's last draw) has it; the line of the composite, the
+    final target's first write, None unless that target is output-size and a fullscreen draw, a dispatch or a copy
+    writes it first; the upscale, the first line that writes an output-size target, None with the reason when the first
+    view line's buffer is not its view size (a viewport-scaled frame renders the scene into buffer-size targets) or that
+    line reads no texture at the view size (it is not the upscaler); the view size (the first view line, as trace_scale)
+    and its downsampled chain (halved up to 7 times, rounded either way: bloom, AO, exposure); and each line's first index
+    (identical lines count from the earliest)."""
+    if path not in ctx.marks:
+        lines = (ctx.text(path) or '').splitlines()
+        sizes = [(int(w), int(h)) for text in lines for w, h in re.findall(r'\brt\d+ 0x[0-9a-f]+ (\d+)x(\d+)', text)]
+        output = '%dx%d' % max(sizes) if sizes else None
+        last = next((t for t in reversed(lines) if t.startswith(('draw ', 'indexed ')) and re.search(r'\brt0 0x', t)), '')
+        final = re.search(r'\brt0 (0x[0-9a-f]+) (\d+x\d+)', last)
+        final_output = bool(final) and final.group(2) == output
+        first = next((i for i, t in enumerate(lines) if final and final.group(1) in (a for a, _ in written(t))), None)
+        draw = DRAW_LINE.match(lines[first]) if first is not None else None
+        screen = draw and int(draw.group(1)) in SCREEN_COUNTS or first is not None and lines[first].startswith(('dispatch ', 'copy '))
+        view = re.search(r'\bview (\d+)x(\d+)(?: buffer (\d+x\d+))?', ctx.text(path) or '')
+        width, height = (int(view.group(1)), int(view.group(2))) if view else (0, 0)
+        upscale = next((i for i, t in enumerate(lines) if any(s == output for _, s in written(t))), None)
+        reads = re.findall(r'\bt\d+ 0x[0-9a-f]+ (\d+x\d+)|^copy region 0x[0-9a-f]+ (\d+x\d+)', lines[upscale]) \
+            if upscale is not None else []
+        why = 'no view line' if not view else \
+            f'the view line\'s buffer {view.group(3) or "(none)"} is not its view size {width}x{height} (a viewport-scaled ' \
+            'frame)' if view.group(3) != f'{width}x{height}' else \
+            'no line writes an output-size target' if upscale is None else \
+            'its first output-size write reads no texture at the view size (not the upscale)' \
+            if f'{width}x{height}' not in {a or b for a, b in reads} else ''
+        ctx.marks[path] = {'output': output, 'final_output': final_output,
+                           'composite': first if screen and final_output else None,
+                           'upscale': None if why else upscale, 'upscale_why': why,
+                           'chain': {f'{w}x{h}' for k in range(8) for w in (width >> k, -(-width >> k))
+                                     for h in (height >> k, -(-height >> k))} if view else set(),
+                           'index': {text: i for i, text in reversed(list(enumerate(lines)))}}
+    return ctx.marks[path]
+
+
+def view_buffers(fact, view):
+    """The constant buffers of the View's size (min_rows) that feed a VS's clip position, idx: reads too (fullscreen,
+    after-ui and the post / ui tripwire; step 1). A View read shorter than min_rows reads neither PreViewTranslation,
+    which every Unreal mesh VS reads, nor the size rows."""
+    return sorted({f'cb{hit.group(1)}' for hit in (re.match(r'(?:idx:)?cb(\d+)\[', r) for r in fact['position_sources'])
+                   if hit and fact['constant_buffers'].get(int(hit.group(1)), 0) >= view['min_rows']})
+
+
+def view_free(ctx, vs):
+    """Why a VS's clip position may come from the View, or '': it needs dataflow facts, an engine View layout and no
+    View-sized buffer in its position (view_buffers)."""
+    fact, kinds, _ = ctx.facts.get((vs, 'vs'), ({}, frozenset(), None))
+    if 'dataflow' not in kinds or ctx.engine['view'] is None:
+        return f'its VS {vs} has no dataflow facts, or the engine no View layout'
+    big = view_buffers(fact, ctx.engine['view'])
+    return f'its VS {vs} reads the View-sized {", ".join(big)} in its position' if big else ''
+
+
+def direct_pair(ctx, text):
+    """13.9 C6: why a trace line's VS may not feed its pixel shader directly (a hull, domain or geometry shader between,
+    which the traces don't log), or '': the VS writes SV_Position and every PS input the rasterizer doesn't make."""
+    shaders = {s: v.upper() for s, v in IN_TRACE.findall(text)}
+    vs, ps = shaders.get('vs'), shaders.get('ps')
+    vs_fact, vs_kinds, _ = ctx.facts.get((vs, 'vs'), ({}, frozenset(), None))
+    if 'signature' not in vs_kinds:
+        return f'its VS {vs} has no signature facts (its link to the next stage is unknown)'
+    if 'SV_POSITION0' not in vs_fact['output_semantics']:
+        return f'its VS {vs} writes no SV_Position (a hull, domain or geometry shader follows it)'
+    if ps in (None, '00000000'):
+        return ''
+    ps_fact, ps_kinds, _ = ctx.facts.get((ps, 'ps'), ({}, frozenset(), None))
+    if 'signature' not in ps_kinds:
+        return f'its PS {ps} has no signature facts (its link to the VS is unknown)'
+    unlinked = [s for s in ps_fact['input_semantics'] if not s.startswith(SYSTEM_GENERATED)
+                and s not in vs_fact['output_semantics']]
+    return f'its PS {ps} reads {unlinked[:3]}, which its VS {vs} does not write (a geometry shader between)' \
+        if unlinked else ''
+
+
+def stage_hole(ctx):
+    """13.9 C4: why the census may lack hull, domain or geometry shaders (the dumper's record), or ''."""
+    if ctx.census_stages is None:
+        return f'a census source has no valid {STAGE_RECORD} (the stages it keeps are unknown)'
+    missing = sorted({'hs', 'ds', 'gs'} - ctx.census_stages)
+    return f'the census sources keep no {" / ".join(missing)} shaders (their {STAGE_RECORD})' if missing else ''
+
+
+def cross_checked(ctx, axis, verdict, reason):
+    """The trace claim a rule cell of this matrix line is cross-checked with where traced, or None; the host claim only
+    where the manifest names a host (13.8 MUST-4: Tales has none, nothing to cross-check)."""
+    claim = MATRIX[(axis, verdict, reason)].get('trace')
+    return claim if claim in CROSS_CHECKED and (claim != 'host-state' or ctx.game['host_state']) else None
+
+
 def trace_claim(ctx, claim, value, stage, token):
     """A trace claim over every line of the (hash, stage) in EVERY trace of the manifest's folders (R1)."""
     lines = trace_lines(ctx, value, stage)
     every = [t for group in lines.values() for t in group]
-    if claim == 'host-state':
+    host = claim == 'host-state'
+    if host:
         claim = ctx.game['host_state'] or 'none'
     if claim not in TRACE_CLAIMS:
         return f'{token}: the trace claim "{claim}" needs engine markers the checker does not read yet (fails closed)'
@@ -987,7 +1170,20 @@ def trace_claim(ctx, claim, value, stage, token):
         return f'{token}: {value} {stage} is in no manifest trace'
     if claim == 'depth-only':
         bad = [t for t in every if re.search(r'\brt\d+ 0x', t) or not re.search(r'\bds 0x', t)]
-        return f'{token}: {len(bad)} of {len(every)} lines of {value} in the manifest\'s traces draw colour or no depth' if bad else ''
+        if bad:
+            return f'{token}: {len(bad)} of {len(every)} lines of {value} in the manifest\'s traces draw colour or no depth'
+        if host:  # 13.8 MUST-3: the host (SceneDraw) takes only the scene depth: the depth target its trace binds with colour
+            bad = []
+            for path, group in lines.items():
+                if ('scene-depth', path) not in ctx.marks:
+                    ctx.marks[('scene-depth', path)] = {hit for line in (ctx.text(path) or '').splitlines()
+                                                        if re.search(r'\brt\d+ 0x', line)
+                                                        for hit in re.findall(r'\bds (0x[0-9a-f]+)', line)}
+                bad += [t for t in group if re.search(r'\bds (0x[0-9a-f]+)', t).group(1) not in
+                        ctx.marks[('scene-depth', path)]]
+            return f'{token}: {len(bad)} of {len(every)} lines of {value} draw into a depth target that is not the ' \
+                   'scene depth (the one its trace binds with colour targets): a shadow atlas, custom depth' if bad else ''
+        return ''
     if claim in ('writes-velocity', 'no-velocity'):
         if not ctx.engine['velocity_formats']:  # S0-M5: never passes for an engine without known velocity formats
             return f'{token}: the manifest knows no velocity format of this engine: {claim} fails closed'
@@ -995,7 +1191,10 @@ def trace_claim(ctx, claim, value, stage, token):
             bad = [t for t in every if not velocity_target(ctx, t, '0')]
             return f'{token}: {len(bad)} of {len(every)} lines of {value} write no velocity target' if bad else ''
         bad = [t for t in every if velocity_target(ctx, t)]
-        return f'{token}: {len(bad)} of {len(every)} lines of {value} bind a velocity target' if bad else ''
+        if bad:
+            return f'{token}: {len(bad)} of {len(every)} lines of {value} bind a velocity target'
+        bad = [why for why in (direct_pair(ctx, t) for t in every) if why]  # 13.9 C6
+        return f'{token}: {len(bad)} of {len(every)} lines of {value}: {bad[0]}' if bad else ''
     if claim == 'fixed-target':  # S0-M3: unreadable scales never count, every line needs its target size
         sizes, skipped, unparsed = {}, 0, 0
         for path, group in lines.items():
@@ -1022,9 +1221,61 @@ def trace_claim(ctx, claim, value, stage, token):
         roots = [r for r in fact['read_roots'] if not set(r[2]) <= {'world', 'input'}]
         if fact['sv_position_used'] or roots:
             return f'{token}: {value} uses SV_Position or reads by screen, size or dependent roots {roots[:3]}'
-        interpolants = sorted({r[3:] for _, _, address in fact['reads'] for r in address if r.startswith('in:')})
-        bad = [why for why in (mesh_uv(ctx, interpolants, t) for t in every) if why]
+        interpolants = sorted({r[3:] for _, _, address, _ in fact['reads'] for r in address if r.startswith('in:')})
+        bad = [why for why in (mesh_uv(ctx, interpolants, t) or direct_pair(ctx, t) for t in every) if why]  # C6
         return f'{token}: {len(bad)} of {len(every)} lines of {value}: {bad[0]}' if bad else ''
+    if claim in ('fullscreen', 'after-ui') and stage_hole(ctx):  # 13.9 C4
+        return f'{token}: {stage_hole(ctx)}, and the traces log none: {claim} fails closed'
+    if claim in ('fullscreen', 'after-ui') and ctx.stages & {'gs', 'hs', 'ds'}:
+        return f'{token}: the census has {"/".join(sorted(ctx.stages & {"gs", "hs", "ds"}))} shaders, which the traces do ' \
+               f'not log (one or two triangles could become geometry): {claim} fails closed'
+    if claim in ('fullscreen', 'after-ui', 'after-upscale', 'before-upscale'):  # step 1: from the frame's own lines
+        fact, kinds, _ = ctx.facts.get((value, stage), ({}, frozenset(), None))
+        bad, below = [], 0
+        for path, group in lines.items():
+            marks = frame_marks(ctx, path)
+            for text in group:
+                draw, at = DRAW_LINE.match(text), marks['index'][text]
+                if claim == 'fullscreen':  # every line one or two triangles by a VS the View can't project
+                    bad.append('not a draw with a logged count' if not draw else
+                               f'draws {draw.group(1)} vertices or indices' if int(draw.group(1)) not in SCREEN_COUNTS
+                               else view_free(ctx, draw.group(2).upper()) or direct_pair(ctx, text))
+                elif claim == 'after-ui':  # every line after the composite, by a VS the View can't project
+                    bad.append('its trace\'s final target is not output-size or not first written by a fullscreen draw, '
+                               'a dispatch or a copy' if marks['composite'] is None else
+                               'not after the final target\'s first write (the composite)' if at <= marks['composite']
+                               else 'not a draw with a logged count' if not draw else
+                               view_free(ctx, draw.group(2).upper()) or direct_pair(ctx, text))
+                elif claim == 'before-upscale':  # 13.9 SHOULD-2: a SCALED row's lines run before the upscale
+                    scale = ctx.scale[path]
+                    bad.append('its trace\'s render scale is unreadable (no view line)' if scale is None else '' if
+                               scale >= 1 else f'its trace\'s upscale is not readable: {marks["upscale_why"]}'
+                               if marks['upscale'] is None else 'after its trace\'s upscale (the first output-size write)'
+                               if at > marks['upscale'] else '')
+                else:  # after-upscale: output-size targets only; below 100 % after the upscale, reading no render size
+                    targets = sorted({size for _, size in written(text)})
+                    if not marks['final_output']:  # r2 SHOULD-3: the output size must be the final image's
+                        bad.append('its trace\'s final target (rt0 of the last draw) is not output-size: the widest colour '
+                                   'target is not the final image')
+                    elif targets != [marks['output']]:
+                        bad.append(f'writes {targets}, not only the output size {marks["output"]}')
+                    elif ctx.scale[path] is not None and ctx.scale[path] < 1:
+                        below += 1
+                        bound = dict(re.findall(r'\b(t\d+) 0x[0-9a-f]+ (\d+x\d+)', text))
+                        if marks['upscale'] is None:  # r2 MUST-1, SHOULD-2
+                            bad.append(f'its trace\'s upscale is not readable: {marks["upscale_why"]}')
+                        elif at <= marks['upscale']:
+                            bad.append('not after its trace\'s first output-size write (the upscale)')
+                        elif stage in ('ps', 'cs') and 'resources' not in kinds:
+                            bad.append(f'{value} has no resource facts')
+                        elif stage in ('ps', 'cs') and any(bound.get(s) in marks['chain'] for s in fact['resources']):
+                            read = sorted(s for s in fact['resources'] if bound.get(s) in marks['chain'])
+                            bad.append(f'reads {", ".join(read)} at the view size or its downsampled chain')
+        bad = [why for why in bad if why]
+        if bad:
+            return f'{token}: {len(bad)} of {len(every)} lines of {value}: {bad[0]}'
+        return f'{token}: {value} is in no trace below 100 % (after-upscale is proven there)' \
+            if claim == 'after-upscale' and not below else ''
     return '' if claim == 'drawn' else f'{token}: no check for the trace claim {claim}'
 
 
@@ -1072,6 +1323,8 @@ def check_token(ctx, row, axis, cell, token, cited, said, fact, kinds):
         return trace_claim(ctx, claim, value, row['stage'], token)
     if kind == 'rule':
         rule = ctx.rules.get(rest)
+        if rest in ctx.scoped_out:
+            return f'{token}: not a rule of {ctx.args.game} (its games: {ctx.scoped_out[rest]!r}) (13.8 MUST-1)'
         if rule is None:
             return f'{token}: unknown rule'
         if (rule['axis'], rule['verdict'], rule['reason']) != (axis, verdict, full_reason):
@@ -1081,7 +1334,11 @@ def check_token(ctx, row, axis, cell, token, cited, said, fact, kinds):
             return f'{token}: facts of {value} missing or partial for the rule (have {", ".join(sorted(kinds)) or "none"}) (R3)'
         if state == 'scope':
             return f'{token}: {value} ({fact.get("family", "?")}) is outside the rule\'s scope'
-        return '' if state else f'{token}: the rule does not fire on {value}'
+        if not state:
+            return f'{token}: the rule does not fire on {value}'
+        if rest in ctx.failing:  # design 5: a failing control opens every row citing the rule
+            return f'{token}: its controls fail in {ctx.args.game} ({ctx.failing[rest]}): the rule\'s rows open (13.10 MUST-F)'
+        return ''
     if kind == 'facts':
         if rest not in claim.split('|'):
             return f'{token}: facts:{rest} does not show {cell} (accepted: facts:{claim})'
@@ -1119,16 +1376,156 @@ def check_token(ctx, row, axis, cell, token, cited, said, fact, kinds):
         if tool is None:
             return f'{token}: not a registered tool of the manifest'
         lines = (ctx.text(ctx.path(tool['output'])) or '').splitlines()
-        if not line.isdigit() or not (0 < int(line) <= len(lines)):
+        stale = tool_stale(ctx, tool_id, lines)
+        if stale:
+            return f'{token}: {stale}'
+        if not line.isdigit() or not (1 < int(line) <= len(lines)):
             return f'{token}: no such line in the tool\'s output'
         cells = lines[int(line) - 1].split('\t')
-        if len(cells) <= max(tool['hash_column'], tool['verdict_column']) or cells[tool['hash_column']].upper() != value:
+        said = cells[tool['verdict_column']] if len(cells) > tool['verdict_column'] else None
+        if len(cells) <= max(tool['hash_column'], tool['stage_column']) or cells[tool['hash_column']].upper() != value:
             return f'{token}: {value} not on that line'
-        mapped = tool['map'].get(cells[tool['verdict_column']])
-        return '' if mapped == verdict else f'{token}: the tool says {cells[tool["verdict_column"]]}, not {verdict}'
+        if cells[tool['stage_column']] != row['stage']:  # 13.9 C3
+            return f'{token}: that is the tool\'s {cells[tool["stage_column"]]} line, not the {row["stage"]} row\'s (13.9 C3)'
+        mapped = tool['map'].get(said)  # 13.9 C3: (verdict, reason)
+        return '' if mapped == (verdict, reason) else \
+            f'{token}: the tool says {said} ({"/".join(filter(None, mapped)) if mapped else "no verdict"}), not {cell} (13.9 C3)'
     if kind in ('twin', 'pair'):
         return f'{token}: per-draw / per-mesh claims need first index and buffers in the traces (not logged yet): fails closed'
     return f'{token}: no check for kind {kind}'
+
+
+# ------------------------------------------------------------------------------------------- registered tools (13.9)
+def tool_pins(ctx, tool_id):
+    """(the tool's own pins, everything its output header must hold now) (C2): each pin a '<root>:<path>' file's digest
+    (script, runner exe, WARP DLL) or the value itself (tolerance), then the census digest and stages, the one extractor
+    and the engine (the View layout). A tool imports this module and prints tool_header() first."""
+    own = {}
+    for name, spec in ctx.game['tools'][tool_id]['pins'].items():
+        path = ctx.path(spec)
+        own[name] = (digest(path) if os.path.isfile(path) else 'missing') if path else spec
+    stages = ','.join(s for s in STAGES if s in ctx.census_stages) if ctx.census_stages is not None else 'unknown'
+    return own, own | {'census': ctx.census_digest, 'stages': stages, 'extractor': EXTRACTOR, 'view': ctx.game['engine']}
+
+
+def tool_header(ctx, tool_id):
+    return f'#! tool {tool_id} ' + ' '.join(f'{k} {v}' for k, v in tool_pins(ctx, tool_id)[1].items())
+
+
+def tool_stale(ctx, tool_id, lines):
+    """Why a tool's output is stale (C2: a pin changed since it ran; C4: other census stages), or ''."""
+    parts = lines[0].split() if lines else []
+    if parts[:3] != ['#!', 'tool', tool_id]:
+        return f'the output has no "#! tool {tool_id}" header line (13.9 C2)'
+    recorded = dict(zip(parts[3::2], parts[4::2]))
+    stale = [f'{k} {recorded.get(k, "(none)")}, now {v}' for k, v in tool_pins(ctx, tool_id)[1].items() if recorded.get(k) != v]
+    return f'the output is stale: {"; ".join(stale)} (13.9 C2)' if stale else ''
+
+
+def run_tool(ctx, tool_id, only=()):
+    """A registered tool's command, argv only ({python} {scripts} {game} {tools} {tree} {bin} filled in; 'only' appends
+    --only <hash>...), within its time budget: (stdout lines, '') or (None, why) (C1)."""
+    tool = ctx.game['tools'][tool_id]
+    fill = {'python': sys.executable, 'scripts': HERE, 'game': ctx.args.game, 'tools': ctx.args.tools,
+            'tree': ctx.args.tree, 'bin': ctx.roots['bin']}
+    command = [part.format(**fill) for part in tool['command']] + (['--only', *only] if only else [])
+    try:
+        run = subprocess.run(command, capture_output=True, text=True, timeout=tool['timeout'])
+    except subprocess.TimeoutExpired:
+        return None, f'timed out after {tool["timeout"]} s'
+    return (None, f'exits {run.returncode}') if run.returncode else (run.stdout.splitlines(), '')
+
+
+def full_run_record(ctx, tool_id):
+    """The line a full re-run that matched the output records beside it: the stamp (every pin) and the output's digest."""
+    path = ctx.path(ctx.game['tools'][tool_id]['output'])
+    pins = tool_pins(ctx, tool_id)[1]
+    return ' '.join(f'{k}={v}' for k, v in sorted(pins.items())) + f' output={digest(path) if os.path.isfile(path) else "missing"}'
+
+
+def cited_tools(rows, keys=None):
+    """{tool id: {(hash, stage): [line numbers]}} the out: / test: tokens of the rows (of 'keys': (hash, stage, axis))."""
+    out = collections.defaultdict(lambda: collections.defaultdict(list))
+    for row in rows:
+        for axis in AXES:
+            if keys is not None and (row['hash'], row['stage'], axis) not in keys:
+                continue
+            for token in row[axis + '_ev'].split(';'):
+                kind, _, rest = token.strip().partition(':')
+                tool_id, _, line = rest.partition(':')
+                if kind in ('out', 'test') and line.isdigit():
+                    out[tool_id][(row['hash'], row['stage'])].append(int(line))
+    return out
+
+
+def final_reruns(ctx, rows, picked):
+    """--final (C1): each tool the sampled and control rows cite needs a full re-run recorded for this stamp
+    (--rerun-tools), and its re-run for those rows (--only) must give their cited lines byte for byte."""
+    problems = []
+    for tool_id, cited in sorted(cited_tools(rows, {i[:3] for i in picked}).items()):
+        if tool_id not in ctx.game['tools']:
+            continue
+        tool = ctx.game['tools'][tool_id]
+        path = ctx.path(tool['output'])
+        if (ctx.text(path + '.rerun') or '').strip() != full_run_record(ctx, tool_id):
+            problems.append(f'tool {tool_id}: no full re-run recorded for this stamp and output (run --rerun-tools) '
+                            '(13.9 C1)')
+        fresh, why = run_tool(ctx, tool_id, sorted({h for h, _ in cited}))
+        if why:
+            problems.append(f'tool {tool_id}: the re-run {why} (13.9 C1)')
+            continue
+        lines = (ctx.text(path) or '').splitlines()
+        again = {(c[tool['hash_column']].upper(), c[tool['stage_column']]): t for t in fresh for c in [t.split('\t')]
+                 if not t.startswith('#') and len(c) > max(tool['hash_column'], tool['stage_column'])}
+        for key, numbers in sorted(cited.items()):
+            for number in numbers:
+                if 0 < number <= len(lines) and again.get(key) != lines[number - 1]:
+                    problems.append(f'tool {tool_id}: line {number} ({key[0]} {key[1]}) differs from the re-run, which says '
+                                    f'{again.get(key, "nothing")!r} (13.9 C1)')
+    return problems
+
+
+def rerun_tools(ctx, rows):
+    """--rerun-tools (C1): run every tool the ledger cites in full, compare its whole output byte for byte and, where it
+    matches, record the stamp beside the output (once per stamp: C2 catches edits, this catches drift)."""
+    code = 0
+    for tool_id in sorted(cited_tools(rows)):
+        if tool_id not in ctx.game['tools']:
+            continue
+        path = ctx.path(ctx.game['tools'][tool_id]['output'])
+        fresh, why = run_tool(ctx, tool_id)
+        lines = (ctx.text(path) or '').splitlines()
+        if not why and fresh != lines:
+            first = next((i for i, (a, b) in enumerate(zip(fresh, lines)) if a != b), min(len(fresh), len(lines)))
+            why = f'its output differs from the full re-run at line {first + 1} (lines {len(lines)}, re-run {len(fresh)})'
+        if why:
+            print(f'  PROBLEM\ttool {tool_id}: {why} (13.9 C1): nothing recorded')
+            code = 1
+            continue
+        open(path + '.rerun', 'w', encoding='utf-8', newline='\n').write(full_run_record(ctx, tool_id) + '\n')
+        print(f'  tool {tool_id}: the full re-run matches its {len(lines)} lines; stamp recorded in {path}.rerun')
+    return code
+
+
+def tool_cross_check(ctx, rows):
+    """C7: every registered tool's line on a row with a verdict: another verdict is a PROBLEM; a line the map doesn't
+    take (UNCLEAR, NOSCREEN) is only a finding for the review of that row's rule or claim (not evidence against)."""
+    problems, findings, by_key = [], collections.defaultdict(list), {(r['hash'], r['stage']): r for r in rows}
+    for tool_id, tool in sorted(ctx.game['tools'].items()):
+        for number, text in enumerate((ctx.text(ctx.path(tool['output'])) or '').splitlines(), 1):
+            cells = text.split('\t')
+            if text.startswith('#') or len(cells) <= max(tool['hash_column'], tool['stage_column'], tool['verdict_column']):
+                continue
+            row = by_key.get((cells[tool['hash_column']].upper(), cells[tool['stage_column']]))
+            if row is None or row[tool['axis']] in ('', '-', '?'):
+                continue
+            mapped = tool['map'].get(cells[tool['verdict_column']])
+            if mapped is None:
+                findings[tool_id].append(f'{row["hash"]} {cells[tool["verdict_column"]]}')
+            elif mapped != split_cell(row[tool['axis']])[:2]:
+                problems.append(f'{row["hash"]} {row["stage"]} {tool["axis"]}: tool {tool_id} line {number} says '
+                                f'{cells[tool["verdict_column"]]}, the row says {row[tool["axis"]]} (13.9 C7)')
+    return problems, findings
 
 
 def fires(ctx, rule, row, fact, kinds):
@@ -1183,17 +1580,23 @@ def check_cell(ctx, row, axis, cited, key):
         primary = [t for t in primary if not t.startswith('decision:')] if any(t.startswith('decision:') for t in primary) else []
     if not primary:
         problems.append(f'{subject}: {cell} without primary evidence that resolves')
-    claim = MATRIX[(axis, verdict, reason)].get('trace')
-    if claim in CROSS_CHECKED and any(t.startswith('rule:') for t in primary) and \
+    claim = cross_checked(ctx, axis, verdict, reason)
+    if claim and any(t.startswith('rule:') for t in primary) and \
             trace_lines(ctx, row['hash'], row['stage']):  # a rule never outvotes the traces
         why = trace_claim(ctx, claim, row['hash'], row['stage'], 'the traces')
         if why:
             problems.append(f'{subject}: {cell} by a rule, but {why}')
+    if (axis, verdict) == ('scale', 'SCALED') and trace_lines(ctx, row['hash'], row['stage']):  # 13.9 SHOULD-2
+        why = trace_claim(ctx, 'before-upscale', row['hash'], row['stage'], 'the traces')
+        if why:
+            problems.append(f'{subject}: SCALED, but {why}')
+        if not trace_claim(ctx, 'fixed-target', row['hash'], row['stage'], 'the traces'):
+            problems.append(f'{subject}: SCALED, but the traces show one target size at two render scales (fixed-target)')
     missing = GUARDED.get((axis, verdict, reason), set()) - kinds
     if missing:  # R3
         problems.append(f'{subject}: {cell} is guarded by tripwires, facts missing or partial (no {", ".join(sorted(missing))}'
                         f'{"; " + error if error else ""}): fails closed (R3)')
-    problems += [f'{subject}: {why}' for why in tripwires(axis, verdict, reason, fact, kinds, primary)]
+    problems += [f'{subject}: {why}' for why in tripwires(axis, verdict, reason, fact, kinds, tokens, ctx.engine['view'])]
     for name, rule in ctx.rules.items():  # overrides (M3)
         if rule['axis'] == axis and (rule['verdict'], rule['reason']) != (verdict, full_reason) and \
                 fires(ctx, rule, row, fact, kinds) is True and f'override:{name}' not in tokens:
@@ -1211,8 +1614,10 @@ def check_cell(ctx, row, axis, cited, key):
     return problems, (kind, state, any(t.startswith('override:') for t in tokens))
 
 
-def tripwires(axis, verdict, reason, fact, kinds, primary):
-    """Fixed checks over the facts, on every row whoever settled it (M4)."""
+def tripwires(axis, verdict, reason, fact, kinds, tokens, view):
+    """Fixed checks over the facts, on every row whoever settled it (M4); 'view' is the engine's View layout. The
+    SCALED-by-rule checks key on a cited rule: token, resolved or not (13.10: MUST-F fails the token of a rule whose
+    controls fail, and the facts still refuse the cell)."""
     out = []
     if axis == 'mv' and verdict == 'CAMERA':
         for key, why in (('bone_like', 'bone-like inputs (skinned)'), ('vtf', 'a texture read in the position (vertex texture fetch)'),
@@ -1227,15 +1632,23 @@ def tripwires(axis, verdict, reason, fact, kinds, primary):
     if axis == 'scale' and verdict == 'N/A' and reason in ('no-screen-read', 'mesh-uv-only'):
         if fact.get('sv_position_used'):
             out.append(f'N/A/{reason} on a shader that uses SV_Position')
-        # an interpolant may be a VS-made screen position: only mesh-uv-only (a rule's claim) may read by one
-        screen = {'pixel', 'view', 'proj', 'size', 'unknown', 'tex'} | ({'input'} if reason == 'no-screen-read' else set())
+        # an interpolant may be a VS-made screen position: only mesh-uv-only (a rule's claim) may read by one; 13.9
+        # MUST-A: a thread id root counts as before (it was 'pixel')
+        screen = {'pixel', 'thread', 'view', 'proj', 'size', 'unknown', 'tex'} | \
+            ({'input'} if reason == 'no-screen-read' else set())
         screen = [r for r in fact.get('read_roots', []) if set(r[2]) & screen]
         if screen:
             out.append(f'N/A/{reason} with screen-space, interpolant or dependent reads {screen[:3]}')
-    if axis == 'scale' and verdict == 'SCALED' and any(t.startswith('rule:') for t in primary):
-        risky = [r for r in fact.get('read_roots', []) if set(r[2]) & {'proj', 'size', 'input'}]
+    if axis == 'scale' and verdict == 'SCALED' and any(t.startswith('rule:') for t in tokens):
+        if not {'dataflow', 'view'} <= kinds:  # 13.9 MUST-B: no root facts, nothing for the tripwire to read
+            out.append('SCALED by a rule on a shader without root facts (no dataflow / View facts): fails closed (R3)')
+        risky = [r for r in fact.get('read_roots', []) if set(r[2]) & {'proj', 'size', 'input', 'thread', 'const'}]
         if risky:
-            out.append(f'SCALED by a rule with projected, texture-size or interpolant reads {risky[:3]}')
+            out.append(f'SCALED by a rule with projected, texture-size, interpolant, thread id or non-View constant '
+                       f'reads {risky[:3]}')
+        if fact.get('unconverted_reads'):  # 13.9 SHOULD-3 for rule cells: a fixed-size texture may be sampled so
+            out.append(f'SCALED by a rule with a sample or gather by SV_Position without a View row '
+                       f'{fact["unconverted_reads"][:3]}')
     if verdict == 'N/A' and reason == 'no-geometry' and fact:
         if fact['stage'] not in ('vs', 'ds', 'gs'):
             out.append(f'no-geometry on a {fact["stage"]}: only a stage with an SV_Position output draws geometry')
@@ -1246,34 +1659,45 @@ def tripwires(axis, verdict, reason, fact, kinds, primary):
             out.append('no-geometry in an engine whose screen-space form is not reviewed (manifest screen_space)')
     if axis == 'mv' and verdict == 'N/A' and reason == 'position-only' and fact and not fact['position_only']:
         out.append('N/A/position-only on a VS whose outputs are not SV_Position only')
+    if verdict == 'N/A' and reason in ('post', 'ui') and fact.get('stage') == 'vs':  # step 1 (r2 SHOULD-1: view_free's test)
+        if view is None:
+            out.append(f'N/A/{reason} in an engine without a View layout (a View-projected VS can\'t be told apart)')
+        elif 'dataflow' in kinds and view_buffers(fact, view):
+            out.append(f'N/A/{reason} on a VS whose position reads the View-sized {", ".join(view_buffers(fact, view))} '
+                       '(a mesh or a shadow pass, not a screen pass or UI)')
     return out
 
 
-def controls(ctx, rows, found):
-    """At least one positive and one negative hand-row control per rule (M3, R3); a positive one is level A (S0-S7)."""
-    problems, by_key = [], {(r['hash'], r['stage']): r for r in rows}
+def controls(ctx, rows, found, cited):
+    """At least one positive and one negative hand-row control per rule (M3, R3); a positive one is level A (S0-S7).
+    Returns the problems and {rule: why} for each rule with one (13.10 MUST-F: its rule: tokens fail). A control is a
+    hand row (no rule: token), so its own check_cell never depends on the controls; it runs on every row, --only or not."""
+    problems, failing, by_key = [], {}, {(r['hash'], r['stage']): r for r in rows}
     for name, rule in ctx.rules.items():
-        own = rule.get('controls', {}).get(ctx.args.game, {'positive': [], 'negative': []})
+        own, mine = rule.get('controls', {}).get(ctx.args.game, {'positive': [], 'negative': []}), []
         if not own['positive'] or not own['negative']:
-            problems.append(f'rule {name}: needs at least one positive and one negative control for {ctx.args.game} '
-                            f'(has {len(own["positive"])} / {len(own["negative"])}) (R3)')
+            mine.append(f'needs at least one positive and one negative control for {ctx.args.game} '
+                        f'(has {len(own["positive"])} / {len(own["negative"])}) (R3)')
         for value, want in [(v, True) for v in own['positive']] + [(v, False) for v in own['negative']]:
             row = next((by_key[(value, s)] for s in rule['stages'] if (value, s) in by_key), None)  # n-s0-2
             if row is None:
-                problems.append(f'rule {name}: control {value} has no {"/".join(rule["stages"])} row')
+                mine.append(f'control {value} has no {"/".join(rule["stages"])} row')
                 continue
             key = (row['hash'], row['stage'])
             if want and 'A' not in found.get(key, {'tiers': ()})['tiers']:
-                problems.append(f'rule {name}: positive control {value} is not level A (in no manifest trace)')
+                mine.append(f'positive control {value} is not level A (in no manifest trace)')
             fact, kinds, _ = ctx.facts.get(key, ({}, frozenset(), None))
             state = fires(ctx, rule, row, fact, kinds)
             same = split_cell(row[rule['axis']])[0::2] == (rule['verdict'], rule['reason'])
             hand = bool(row[rule['axis'] + '_ev']) and 'rule:' not in row[rule['axis'] + '_ev']
-            settled = not any(p.startswith(f'{row["hash"]} {row["stage"]} {rule["axis"]}:') for p in ctx.cell_problems)
+            settled = hand and not check_cell(ctx, row, rule['axis'], cited, key)[0]
             if state not in (True, False) or state != want or same != want or not hand or not settled:
-                problems.append(f'rule {name}: control {value} ({"positive" if want else "negative"}) fails: fires {state}, '
-                                f'verdict {row[rule["axis"]]}, settled without rules {hand}, proven {settled}')
-    return problems
+                mine.append(f'control {value} ({"positive" if want else "negative"}) fails: fires {state}, '
+                            f'verdict {row[rule["axis"]]}, settled without rules {hand}, proven {settled}')
+        problems += [f'rule {name}: {why}' for why in mine]
+        if mine:
+            failing[name] = mine[0]
+    return problems, failing
 
 
 # ------------------------------------------------------------------------------------------------ fill (--seed, --apply-rules)
@@ -1292,7 +1716,10 @@ def seed(ctx, header_lines, rows, found):
     return added
 
 
-def apply_rules(ctx, rows):
+def apply_rules(ctx, rows, cited):
+    """Fills '?' cells where the pack's rules agree, fail closed (13.10): a rule whose controls fail in this game never
+    fills (MUST-F), and a fill is written only when check_cell passes it (the rule token, the trace claims, SHOULD-2,
+    the tripwires, the overrides)."""
     filled, conflicts, gaps = collections.Counter(), [], collections.defaultdict(list)
     for row in rows:
         key = (row['hash'], row['stage'])
@@ -1300,24 +1727,31 @@ def apply_rules(ctx, rows):
         for axis in AXES:
             if row[axis] != '?':
                 continue
+            subject = f'{row["hash"]} {row["stage"]} {axis}'
             firing = [(name, rule) for name, rule in ctx.rules.items() if rule['axis'] == axis and fires(ctx, rule, row, fact, kinds) is True]
             verdicts = {(r['verdict'], r['reason']) for _, r in firing}
             if len(verdicts) > 1:
-                conflicts.append(f'{row["hash"]} {row["stage"]} {axis}: rules disagree: {", ".join(n for n, _ in firing)}')
+                conflicts.append(f'{subject}: rules disagree: {", ".join(n for n, _ in firing)}')
                 continue
-            if not firing:
+            good = [(name, rule) for name, rule in firing if name not in ctx.failing]
+            if firing and not good:
+                conflicts.append(f'{subject}: {", ".join(n for n, _ in firing)} fires, its controls fail in '
+                                 f'{ctx.args.game}: left open (13.10 MUST-F)')
                 continue
-            name, rule = firing[0]
-            claim = MATRIX[(axis, rule['verdict'], rule['reason'].partition(':')[0])].get('trace')
-            if claim in CROSS_CHECKED and trace_lines(ctx, row['hash'], row['stage']) and \
-                    trace_claim(ctx, claim, row['hash'], row['stage'], 'the traces'):
-                conflicts.append(f'{row["hash"]} {row["stage"]} {axis}: {name} fires, the traces disagree ({claim}): left open')
+            if not good:
                 continue
+            name, rule = good[0]
+            tag, evidence = f'[audit {ctx.args.game} {axis} {fact.get("family", "unparsed")}]', row[axis + '_ev']
             row[axis] = rule['verdict'] + (('/' + rule['reason']) if rule['reason'] else '')
-            row[axis + '_ev'] = f'rule:{name}'
+            row[axis + '_ev'] = f'rule:{name}' + (f';box:{tag}' if rule['verdict'] in GAPS else '')
+            # this run writes a gap's pending line below, so only that box may be missing yet
+            why = [p for p in check_cell(ctx, row, axis, cited, key)[0]
+                   if not (rule['verdict'] in GAPS and p.endswith('nor a line of the pending file (M7, S-r2)'))]
+            if why:
+                conflicts.append(f'{why[0]} ({name} fires; the fill fails check_cell: left open, 13.10)')
+                row[axis], row[axis + '_ev'] = '?', evidence
+                continue
             if rule['verdict'] in GAPS:
-                tag = f'[audit {ctx.args.game} {axis} {fact.get("family", "unparsed")}]'
-                row[axis + '_ev'] += f';box:{tag}'
                 gaps[tag].append(row['hash'])
             filled[name] += 1
     if gaps:  # M7: one pending line per gap family, written by this run
@@ -1341,7 +1775,10 @@ def census_holes(ctx):
         if kind == 'trace':
             claim = (ctx.game['host_state'] or 'none') if claim == 'host-state' else claim
             return bool(ctx.game['trace_folders']) and claim in TRACE_CLAIMS and \
-                (claim not in ('writes-velocity', 'no-velocity') or bool(ctx.engine['velocity_formats']))
+                (claim not in ('writes-velocity', 'no-velocity') or bool(ctx.engine['velocity_formats'])) and \
+                (claim not in ('fullscreen', 'after-ui') or ctx.engine['view'] is not None) and \
+                (claim not in ('fullscreen', 'after-ui') or not ctx.stages & {'gs', 'hs', 'ds'} and not stage_hole(ctx)) and \
+                (claim != 'after-upscale' or any(s is not None and s < 1 for s in ctx.scale.values()))
         if kind == 'facts':
             return any(c == 'dead' and ctx.game['dead'] or c in FACT_CLAIMS and
                        ('view' not in FACT_CLAIMS[c][1] or ctx.engine['view'] is not None) and
@@ -1353,6 +1790,11 @@ def census_holes(ctx):
     stuck = [f'{axis} {verdict}' + (f'/{reason}' if reason else '') for (axis, verdict, reason), accepted in MATRIX.items()
              if not any(works(axis, kind, claim) for kind, claim in accepted.items() if kind != 'rule')]
     out = [f'holes: {"; ".join(ctx.game["holes"]) or "none"}']
+    out.append(f'census stages (13.9 C0 / C4; the sources\' {STAGE_RECORD}): '
+               + (" ".join(s for s in STAGES if s in ctx.census_stages) if ctx.census_stages is not None else 'unknown')
+               + (f'; stage hole: {stage_hole(ctx)}: fullscreen and after-ui fail closed' if stage_hole(ctx) else '')
+               + f'; census digest {ctx.census_digest}; producers (13.10): '
+               + ', '.join(sorted({p or 'no valid record' for p in ctx.producers.values()})))
     if ctx.excluded:
         out.append(f'not game: {len(ctx.excluded)} (hash, stage) excluded ({", ".join(sorted(set(ctx.excluded.values())))})')
     if ctx.engine['view'] is not None:
@@ -1384,6 +1826,7 @@ def main(argv=None):
     parser.add_argument('--nonce')
     parser.add_argument('--review')
     parser.add_argument('--final', action='store_true')
+    parser.add_argument('--rerun-tools', action='store_true')
     parser.add_argument('--selftest')
     args = parser.parse_args(argv)
     if args.selftest:
@@ -1411,30 +1854,16 @@ def main(argv=None):
               f'{digest(ctx.manifest_path)} traces {ctx.trace_digest} ({len(traces)} files)')
         print('\n'.join(f'  PROBLEM\t{p}' for p in ctx.problems))
         return 2
-    keys = set(found) if args.census_only or args.seed else {(r['hash'], r['stage']) for r in rows} | set()
+    # the traced shaders' facts too: a line's other shader (its VS, its PS) is read by the trace claims (13.9 C6)
+    traced = {k for k, v in found.items() if 'A' in v['tiers']}
+    keys = set(found) if args.census_only or args.seed else {(r['hash'], r['stage']) for r in rows} | traced
     ctx.facts, _ = load_facts(ctx, found, keys, args.jobs)
     if args.census_only:
         return census_report(ctx, found, census_line, args)
+    if args.rerun_tools:
+        return rerun_tools(ctx, rows)
     header_lines = [line for line in open(args.ledger, encoding='utf-8') if line.startswith('#')] \
         if os.path.isfile(args.ledger) else [f'#! game: {args.game}\n']
-    if args.seed or args.apply_rules:
-        added = seed(ctx, header_lines, rows, found) if args.seed else 0
-        filled, conflicts = apply_rules(ctx, rows) if args.apply_rules else ({}, [])
-        write_ledger(args.ledger, header_lines, rows)
-        print(f'shader_audit {args.game}: seeded {added} rows, rules filled {sum(filled.values())} cells '
-              f'({", ".join(f"{k} {v}" for k, v in sorted(filled.items())) or "none"}); ledger {args.ledger} (.bak kept)')
-        for conflict in conflicts[:50]:
-            print(f'  CONFLICT\t{conflict}')
-        header, rows = read_ledger(ctx, args.ledger)
-        ctx.facts, _ = load_facts(ctx, found, {(r['hash'], r['stage']) for r in rows}, args.jobs)
-    pack_now = digest(ctx.pack_path) if ctx.pack_path else 'none'
-    for spec in header.get('packs', []):  # S7
-        recorded = dict(item.partition('=')[::2] for item in spec.split())
-        if recorded.get(ctx.game['pack']) != pack_now:
-            ctx.problems.append(f'#! packs: reviewed with {ctx.game["pack"]}={recorded.get(ctx.game["pack"])}, the pack is now '
-                                f'{pack_now}: re-run and re-sample the changed rules (S7)')
-    if args.final and not header.get('packs'):
-        ctx.problems.append('#! packs: missing (--final needs the pack hash the ledger was reviewed with)')
     cited = {}  # R1: a header trace id only names a trace a token cites
     for spec in header.get('trace', []):
         trace_id, _, path = spec.partition(' ')
@@ -1443,7 +1872,35 @@ def main(argv=None):
             ctx.problems.append(f'trace {trace_id}: not a trace of the manifest\'s folders (M1)')
             continue
         cited[trace_id] = full
-    only = {v.upper() for v in args.only} if args.only is not None else None
+    # 13.10 MUST-F: the controls first (hand rows, never filled by a rule), so a failing rule neither fills nor settles
+    control_problems, ctx.failing = controls(ctx, rows, found, cited)
+    if args.seed or args.apply_rules:
+        added = seed(ctx, header_lines, rows, found) if args.seed else 0
+        filled, conflicts = apply_rules(ctx, rows, cited) if args.apply_rules else ({}, [])
+        write_ledger(args.ledger, header_lines, rows)
+        print(f'shader_audit {args.game}: seeded {added} rows, rules filled {sum(filled.values())} cells '
+              f'({", ".join(f"{k} {v}" for k, v in sorted(filled.items())) or "none"}), {len(conflicts)} left open by a '
+              f'conflict; ledger {args.ledger} (.bak kept)')
+        for conflict in conflicts[:50]:
+            print(f'  CONFLICT\t{conflict}')
+        header, rows = read_ledger(ctx, args.ledger)
+        ctx.facts, _ = load_facts(ctx, found, {(r['hash'], r['stage']) for r in rows} | traced, args.jobs)
+    pack_now = digest(ctx.pack_path) if ctx.pack_path else 'none'
+    for spec in header.get('packs', []):  # S7
+        recorded = dict(item.partition('=')[::2] for item in spec.split())
+        if recorded.get(ctx.game['pack']) != pack_now:
+            ctx.problems.append(f'#! packs: reviewed with {ctx.game["pack"]}={recorded.get(ctx.game["pack"])}, the pack is now '
+                                f'{pack_now}: re-run and re-sample the changed rules (S7)')
+    if args.final and not header.get('packs'):
+        ctx.problems.append('#! packs: missing (--final needs the pack hash the ledger was reviewed with)')
+    signed = dict(item.partition('=')[::2] for spec in header.get('tools', []) for item in spec.split())  # 13.9 C2
+    for tool_id in sorted(set(signed) | (set(cited_tools(rows)) if args.final else set())):
+        now = hashlib.sha256(repr(sorted(tool_pins(ctx, tool_id)[0].items())).encode()).hexdigest()[:12] \
+            if tool_id in ctx.game['tools'] else 'not registered'
+        if signed.get(tool_id) != now:
+            ctx.problems.append(f'#! tools: {tool_id} reviewed with {signed.get(tool_id, "(not signed)")}, its pins are now '
+                                f'{now}: re-run it and re-review (13.9 C2)')
+    only ={v.upper() for v in args.only} if args.only is not None else None
     in_part = (lambda key: (only is None or key[0] in only) and
                (args.family is None or fnmatch.fnmatch(ctx.facts.get(key, ({},))[0].get('family', 'unparsed'), args.family)))
     seen = collections.Counter((r['hash'], r['stage']) for r in rows)
@@ -1475,12 +1932,14 @@ def main(argv=None):
                 settled[(axis, verdict, kind.partition(':')[0], level)] += 1
                 strata[stratum].append((row['hash'], row['stage'], axis, hashlib.sha256(
                     (row[axis] + '|' + row[axis + '_ev']).encode()).hexdigest()[:10], override))
-    control_problems = controls(ctx, rows, found)
-    picked = sample(ctx, strata, args) if (args.sample or args.review or args.final) else []
+    contradictions, findings = tool_cross_check(ctx, rows)  # 13.9 C7
+    ctx.problems += contradictions
+    picked =sample(ctx, strata, args) if (args.sample or args.review or args.final) else []
     review_problems = review(ctx, picked, args) if (args.review or args.final) else []
     if args.final:
         changed = refacts(ctx, found, picked, rows)
         ctx.problems += [f'facts of {sha[:12]} differ from the cache (S-r3)' for sha in changed]
+        ctx.problems += final_reruns(ctx, rows, picked)
     problems = control_problems + ctx.problems + ctx.cell_problems + review_problems
     code = 3 if control_problems else 1 if problems else 4 if pending else 0
     if args.final and code == 4:
@@ -1495,7 +1954,12 @@ def main(argv=None):
     print(f'  traces: {len(traces)} in the manifest folders (scale read from each: '
           + ', '.join(f'{s} x{n}' for s, n in sorted(scales.items(), key=str)) + '; None never counts as a scale); cited ids: '
           + (', '.join(cited) or 'none'))
+    print(f'  rules of {args.game} (13.8 NIT-2): ' + (', '.join(sorted(ctx.rules)) or 'none')
+          + (f'; scoped out: {", ".join(sorted(ctx.scoped_out))}' if ctx.scoped_out else ''))
     print('\n'.join('  ' + line for line in census_holes(ctx)))
+    for tool_id, items in sorted(findings.items()):
+        print(f'  tool {tool_id}: {len(items)} rows with a verdict its line leaves open (findings for the review of their '
+              f'rule or claim, not reopened; 13.9 C7): {", ".join(items[:12])}')
     for stratum, count in sorted(settled.items()):
         print('  settled\t' + '\t'.join(stratum) + f'\t{count}')
     for (axis, family), count in sorted(open_cells.items(), key=lambda item: -item[1])[:40]:

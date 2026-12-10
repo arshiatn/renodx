@@ -23,7 +23,10 @@ ENGINES[engine]:
 GAMES[game]:
   engine, pack    ENGINES key; rule pack module in this folder (None: no rules yet)
   sources         (tier S shipped / R runtime dump, root, path, glob, floor): floor = unique (hash, stage) the source must
-                  yield; when a (hash, stage) is in several files the first source's file is the census file
+                  yield; when a (hash, stage) is in several files the first source's file is the census file. The stages
+                  a source keeps come from its producer's record in the folder, census_stages.txt ("producer: <tool>
+                  <version>" and "stages: vs ps cs"; design 13.10), never typed here (13.9 C0); without a valid one
+                  they are unknown (fullscreen and after-ui fail closed, C4)
   not_game        {(hash, stage): where}: shaders in a dump that are not the game's (an injected DLL's); never counted
   trace_folders, trace_floor, trace_files   traces (only these give level A), the unique (hash, stage) they must hold and
                   the trace files they must hold (the summary prints a digest of their paths and sizes)
@@ -35,7 +38,11 @@ GAMES[game]:
   host_state      the trace claim that shows the RT host takes a draw (rt CAPTURED by trace:), or None
   src_files       repo files or globs src: may cite, per axis
   ours            repo globs whose 0x<HASH> file names are shaders we build or replace
-  tools           registered commands for out: / test: {id: {cmd, output, hash_column, verdict_column, map}}
+  tools           registered commands for out: / test: (13.9 C1-C3, C7) {id: {'axis', 'command': argv ({python},
+                  {scripts}, {game}, {tools}, {tree}, {bin} filled in; the checker appends --only <hash>... for its
+                  --final re-run), 'pins': {name: '<root>:<path>' (pinned by its digest; root system = System32) or a
+                  value}, 'output' (its first line shader_audit.tool_header()), 'hash_column', 'stage_column',
+                  'verdict_column', 'map': {tool verdict: (verdict, reason)}, 'timeout' (seconds)}}
   dead            hashes known never to load; no_rt: the game has no RT host
   box_pending     the per-game file gap boxes wait in until the coordinator copies them into HANDOFF
 """
@@ -196,7 +203,12 @@ GAMES['romeremastered'] |= {
 # file more than there are (S0-M4); fixture_more and fixture_view add a trace whose line breaks a mesh-uv claim (S0-S3,
 # open question 1); fixture_423 is Unreal 4.23 with an Expeditions GPU Scene VS and two compiled synthetic ones (r2-M1);
 # fixture_ws gives the fixture an engine whose screen-space form is not reviewed (r2-S2); fixture_ng makes a traced key
-# not the game's (n-r2-1).
+# not the game's (n-r2-1). Step 1: fixture_screen adds 8 Tales screen / UI / shadow shaders and two frame-end traces for
+# the fullscreen / after-ui / after-upscale claims; _gs a geometry shader in the census, _ws an engine without a View
+# layout; each other variant one more trace: _geo a final target a mesh writes first, _cache a UI cache target after the
+# upscale, _atlas a colour atlas wider than the final image, _drs a viewport-scaled frame, _early an output-size write
+# before the upscale, _twin identical lines around the composite and a shadow VS, _nobuf (13.8) a view line without a
+# buffer.
 FIXTURE = 'tools:audit/fixture/'
 GAMES['fixture'] = GAMES['tales'] | {
     'pack': 'fixture',
@@ -218,3 +230,61 @@ GAMES['fixture_423'] = GAMES['fixture'] | {
 GAMES['fixture_ws'] = GAMES['fixture'] | {'engine': 'warscape'}
 GAMES['fixture_ng'] = GAMES['fixture'] | {'not_game': {('5F4BCA38', 'vs'): 'a traced shader marked not the game\'s'},
                                           'trace_floor': 9}
+GAMES['fixture_screen'] = GAMES['fixture'] | {
+    'sources': GAMES['fixture']['sources'] + [('R', 'tools', 'audit/fixture/cso_screen', '*.cso', 8)],
+    'trace_folders': [FIXTURE + 'traces_screen'], 'trace_floor': 12, 'trace_files': 2}
+for _variant in ('geo', 'cache', 'atlas', 'drs', 'early', 'twin', 'nobuf'):
+    GAMES[f'fixture_screen_{_variant}'] = GAMES['fixture_screen'] | {
+        'trace_folders': [FIXTURE + 'traces_screen', FIXTURE + f'traces_screen_{_variant}'], 'trace_files': 3}
+GAMES['fixture_screen_gs'] = GAMES['fixture_screen'] | {
+    'sources': GAMES['fixture_screen']['sources'] + [('R', 'tools', 'audit/fixture/cso_gs', '*.cso', 1)]}
+GAMES['fixture_screen_ws'] = GAMES['fixture_screen'] | {'engine': 'warscape'}
+# 13.8: fixture_host names Expeditions' host claim (SceneDraw: depth-only into the scene depth) and its pack scopes an rt
+# CAPTURED rule to it (MUST-1, MUST-3, MUST-4); fixture_host_tales uses that pack without a host, so the rule is scoped
+# out there; fixture_badscope's pack scopes rules to no game, to a game of another pack, and without controls (MUST-1);
+# fixture_screen_nobuf (above) has a view line without a buffer (X2).
+GAMES['fixture_host'] = GAMES['fixture_screen'] | {
+    'pack': 'fixture_host', 'host_state': 'depth-only',
+    'trace_folders': [FIXTURE + 'traces_screen', FIXTURE + 'traces_host'], 'trace_files': 3}
+GAMES['fixture_host_tales'] = GAMES['fixture_host'] | {'host_state': None}
+GAMES['fixture_badscope'] = GAMES['fixture'] | {'pack': 'fixture_badscope'}
+# 13.9: every fixture census folder holds a producer record keeping every stage, except three copies of cso_screen:
+# _vsps keeps vs / ps / cs (C4), _norecord has none, _badrecord a malformed one (C0) and _noproducer one without its
+# "producer:" line (13.10). fixture_139 adds the compiled
+# 13.9 shaders (cso_139) and two traces at scales 0.5 / 1.0 (traces_139: a fixed 256x256 target, a pixel load after the
+# upscale; SHOULD-2); its pack's mesh-uv rule is cross-checked by the traces (MUST-C). fixture_139_pair adds a trace
+# whose lines pair a VS with a PS it does not feed (C6); fixture_noview's pack settles SCALED by a rule on a shader
+# without View facts (MUST-B); fixture_tool registers one fixture tool under 9 ids (C1-C3, C7).
+for _variant in ('vsps', 'norecord', 'badrecord', 'noproducer'):
+    GAMES[f'fixture_screen_{_variant}'] = GAMES['fixture_screen'] | {
+        'sources': GAMES['fixture']['sources'] + [('R', 'tools', f'audit/fixture/cso_screen_{_variant}', '*.cso', 8)]}
+GAMES['fixture_139'] = GAMES['fixture_screen'] | {
+    'pack': 'fixture_139',
+    'sources': GAMES['fixture_screen']['sources'] + [('R', 'tools', 'audit/fixture/cso_139', '*.cso', 10)],
+    'trace_folders': [FIXTURE + 'traces_screen', FIXTURE + 'traces_139'], 'trace_files': 4}
+GAMES['fixture_139_pair'] = GAMES['fixture_139'] | {
+    'trace_folders': GAMES['fixture_139']['trace_folders'] + [FIXTURE + 'traces_139_pair'], 'trace_files': 5}
+GAMES['fixture_noview'] = GAMES['fixture_139'] | {'pack': 'fixture_noview'}
+
+
+def fixture_tool(name, *extra, timeout=60):
+    """A fixture tool entry (13.9): the one script under another id; extra arguments make it fail or run slow."""
+    return {'axis': 'scale', 'command': ['{python}', '-I', '-B', '{tools}/audit/fixture/tool/fixture_tool.py', '--scripts',
+                                         '{scripts}', '--game', '{game}', '--tools', '{tools}', '--tree', '{tree}', '--id',
+                                         name, '--truth', '{tools}/audit/fixture/tool/truth.tsv', *extra],
+            'pins': {'script': 'tools:audit/fixture/tool/fixture_tool.py', 'tolerance': '0.001'},
+            'output': f'tools:audit/fixture/tool/{name}.tsv', 'hash_column': 0, 'stage_column': 1, 'verdict_column': 2,
+            'map': {'OK': ('SCALED', ''), 'MESH': ('N/A', 'mesh-uv-only')}, 'timeout': timeout}
+
+
+GAMES['fixture_tool'] = GAMES['fixture_139'] | {'tools': {
+    name: fixture_tool(name, *extra, **budget) for name, extra, budget in (
+        ('closure', (), {}), ('norun', (), {}), ('edited', (), {}), ('failing', ('--fail',), {}),
+        ('slow', ('--sleep', '10'), {'timeout': 2}), ('stale_script', (), {}), ('stale_census', (), {}),
+        ('stale_stages', (), {}), ('noheader', (), {}))}}
+# R-235 (rvg_'s step-1 review M14 / M15): fixture_post's pack holds the first post and ui rules (signature only); cso_post
+# adds two compiled VS (one without dataflow facts, M14; a Slate-shaped one drawn before the composite in trace k, M15)
+GAMES['fixture_post'] = GAMES['fixture_screen'] | {
+    'pack': 'fixture_post',
+    'sources': GAMES['fixture_screen']['sources'] + [('R', 'tools', 'audit/fixture/cso_post', '*.cso', 2)],
+    'trace_folders': [FIXTURE + 'traces_screen', FIXTURE + 'traces_post'], 'trace_files': 3}

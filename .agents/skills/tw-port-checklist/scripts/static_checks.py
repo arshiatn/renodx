@@ -42,7 +42,10 @@ UTILS_RESOURCE = 'src/utils/resource.hpp'
 # resource.hpp's functions and the view-map calls each may make (the filter's protocol covers these: section 3).
 VIEW_MAP_CALLS = {'GetResourceViewInfo': {'try_emplace_p', 'if_contains'}, 'GetResourceViewInfoUnsafe': {'try_emplace_p', 'if_contains_unsafe'},
                   'GetLiveResourceViewInfo': {'if_contains'}, 'UpdateResourceViewInfo': {'modify_if'}, 'UpsertResourceViewInfo': {'lazy_emplace_l'},
-                  'ForEachResourceViewInfo': {'for_each'}, 'EmplaceResourceViewInfoOrReuse': {'try_emplace_p'}, 'Use': {'for_each'}}
+                  'ForEachResourceViewInfo': {'for_each'}, 'EmplaceResourceViewInfoOrReuse': {'try_emplace_p'}, 'Use': {'for_each'},
+                  # R-430 F7 (gu_1204): the shared erase drops a destroyed view's node. An erase never makes the filter
+                  # answer "no clone" for a listed view (a set bit only sends a lookup to the map), so it needs no Mark.
+                  'OnDestroyResourceView': {'erase_if'}}
 # The protocol calls each function must make: (callee, how many times).
 VIEW_PROTOCOL = {'UpdateResourceViewInfo': ('MarkViewFilter', 1), 'UpsertResourceViewInfo': ('MarkViewFilter', 2),
                  'GetResourceViewInfoUnsafe': ('TurnOffViewFilter', 1), 'EmplaceResourceViewInfoOrReuse': ('TurnOffViewFilter', 1)}
