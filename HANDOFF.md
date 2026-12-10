@@ -1921,7 +1921,9 @@
 
 - [ ] 12-10 02:35 coord (owner: coord): 3 blind audits merged (coord_udit_merge_1210.md); ATN asked Q1-Q11. c17a1 reviews both APPROVE (SHOULDs -> c17a2). lt3 done (b11 48 / 360 min / 125 GB script). tpl_1210 (tbl2 probe-less census path) started.
 - [ ] 12-10 02:35 coord (owner: coord): start c15 (R-1556) the moment R-1546 pushes; it was dropped from the restart list by mistake.
-- [ ] 12-10 02:35 coord (owner: coord): after ATN's Q1-Q11 answers, lt4_1210 applies them + keeps TIPW / TIPW2 / D1PW / D1PW2 full + -TwSet on campaign kinds + CETW cap.
+- [x] 12-10 02:35 coord (owner: coord): after ATN's Q1-Q11 answers, lt4_1210 applies them + keeps TIPW / TIPW2 / D1PW / D1PW2 full + -TwSet on campaign kinds + CETW cap.
+
+- [ ] 12-10 02:55 coord (owner: coord): ATN took all picks Q1-Q11; End Turn = bottom-right button, pop-ups accepted near the middle or battles auto-resolved. lt4_1210 applies them (campaign clicks from the G0 rehearsal screenshots). tpl_1210 done (tbl2 probe-less census path, A/A identical, --ledger); tie-order follow-up running.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
