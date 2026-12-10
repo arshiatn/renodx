@@ -3389,9 +3389,12 @@ void RunContactCases() {
 inline constexpr char CODE_DIFFERS_LINE[] = "renodx_attila64: contact split: off (game code differs at 0x%llx+0x%x)";
 inline constexpr char OTHER_MOD_LINE[] =
     "renodx_attila64: contact split: off (another mod changed the game code at 0x%llx: hash 0x%016llx is not one this plugin checked (the game's, PerfFix 7.5's or 7.7.1's))";
-// The other mod's windows: the pinned masks, the list's first 18, each with this many allowed values.
+// The other mod's windows: the pinned masks, the list's first 18, each with this many allowed values (the game's,
+// PerfFix 7.5's, PerfFix 7.7.1's) and, where PerfFix 7.7.1 changes the block, a fourth: our own rewrite of that
+// mod's block. LEFT_WINDOW is the one window that mod leaves the game's.
 inline constexpr size_t WINDOW_COUNT = 18;
 inline constexpr size_t PIN_VALUES = 3;
+inline constexpr uint32_t LEFT_WINDOW = 0x796d4b;
 // Our own x87 maths sites inside a contact range (sites.h CALL_SITES): the pinned masks behind the other mod's, each
 // with one allowed value.
 inline constexpr size_t MATHS_MASK_COUNT = 3;
@@ -3458,17 +3461,18 @@ void RunContactTableChecks() {
     }
   }
   ranges_in_order = ranges_in_order && mask_index == CONTACT_MASKS.size();
-  // The pin's shape: the 18 windows hold three allowed values each, our three maths sites one, the task-thread loop's
-  // mask none; the check's copy is the table.
-  Expect(std::ranges::all_of(std::span(CONTACT_MASKS).first(WINDOW_COUNT), [](const ContactMask& mask) { return mask.value_count == PIN_VALUES; })
+  // The pin's shape: the 18 windows hold three allowed values each and all but the left one a fourth, our three maths
+  // sites one, the task-thread loop's mask none; the check's copy is the table.
+  Expect(std::ranges::all_of(std::span(CONTACT_MASKS).first(WINDOW_COUNT),
+                             [](const ContactMask& mask) { return mask.value_count == PIN_VALUES + ((mask.start == LEFT_WINDOW) ? 0u : 1u); })
              && std::ranges::all_of(std::span(CONTACT_MASKS).subspan(WINDOW_COUNT, MATHS_MASK_COUNT),
                                     [](const ContactMask& mask) { return mask.value_count == 1; })
              && CONTACT_MASKS.size() == WINDOW_COUNT + MATHS_MASK_COUNT + 1 && CONTACT_MASKS.back().value_count == 0
-             && CONTACT_MASK_VALUES.size() == (PIN_VALUES * WINDOW_COUNT) + MATHS_MASK_COUNT
+             && CONTACT_MASK_VALUES.size() == (PIN_VALUES * WINDOW_COUNT) + (WINDOW_COUNT - 1) + MATHS_MASK_COUNT
              && contact.mask_values == CONTACT_MASK_VALUES
              && ENGINE_OTHER_MOD == ENGINE_CODE_DIFFERS + 1 && ENGINE_OTHER_MOD <= ENGINE_LANE_MASK,
-         "pin: 18 windows with three allowed values each, our three maths sites with one, the task-thread loop's mask "
-         "without; the new lane state is appended");
+         "pin: 18 windows with three allowed values each and a fourth in all but the left one, our three maths sites "
+         "with one, the task-thread loop's mask without; the new lane state is appended");
   bool entries_in_order = true;
   for (size_t index = 1; index < CONTACT_ENTRIES.size(); ++index) {
     const battle_step::ContactEntry& before = CONTACT_ENTRIES[index - 1];
@@ -3648,6 +3652,14 @@ void RunContactByteChecks() {
          "contact code: the six functions with the other mod's windows hold 2, 2, 4, 4, 4, 2 masks; unmasked each is the census's value, the table's is the masked one");
   Expect(windows_decode && window == 18 && window_bytes == 744,
          "contact code: each of the 18 windows (744 bytes) is the game's nine-instruction control-word block, inside its function");
+  // Where a window's allowed values start in CONTACT_MASK_VALUES: behind those of the windows before it.
+  const auto first_value = [](size_t window) {
+    size_t first = 0;
+    for (const ContactMask& mask : std::span(CONTACT_MASKS).first(window)) {
+      first += mask.value_count;
+    }
+    return first;
+  };
   // The pin: a window's first allowed value is the game's, FNV-1a 64 over the window's own bytes in the game file.
   // Its second is PerfFix 7.5's, as the plugin's own lines of a start with that mod gave it (the windows of one
   // function hold the same bytes, before and after: one value per function).
@@ -3660,20 +3672,28 @@ void RunContactByteChecks() {
     // Its third is PerfFix 7.7.1's, the same way (the lines of four starts with that mod agree): one value per
     // function for 17 windows. The window at LEFT_WINDOW had no line in any of them (that mod leaves the game's block
     // there): its third slot repeats the game's value.
-    constexpr uint32_t LEFT_WINDOW = 0x796d4b;
     constexpr std::array<uint64_t, WINDOW_COUNT> NEWER_MOD_VALUES = {
         0x55dff2e69dd956f2, 0x55dff2e69dd956f2, 0x1ea276eb07d8500a, 0x1ea276eb07d8500a, 0x58a39bf65ddc5932, 0x58a39bf65ddc5932,
         0x58a39bf65ddc5932, 0x58a39bf65ddc5932, 0x7628203e49485f06, 0x6b0d2025cb862f06, 0x7628203e49485f06, 0x7628203e49485f06,
         0x699d3e4d5d5c6ef2, 0x699d3e4d5d5c6ef2, 0x699d3e4d5d5c6ef2, 0x699d3e4d5d5c6ef2, 0x7fa9f42079bc39b2, 0x7fa9f42079bc39b2,
     };
+    // Its fourth, in the 17 windows PerfFix 7.7.1 changes, is our own rewrite of that mod's block there: the hash of
+    // the bytes the generator's encoder gives for the window (one value per function: its windows hold the same
+    // slots and pad).
+    constexpr std::array<uint64_t, WINDOW_COUNT> OUR_REWRITE_VALUES = {
+        0x6179ee969174e5b4, 0x6179ee969174e5b4, 0x51c4b7df7457a2bd, 0x51c4b7df7457a2bd, 0xdfdfd7a839fedb76, 0xdfdfd7a839fedb76,
+        0xdfdfd7a839fedb76, 0xdfdfd7a839fedb76, 0x3ba77177245e33d5, 0x0000000000000000, 0x3ba77177245e33d5, 0x3ba77177245e33d5,
+        0xf79d128b9e0288f2, 0xf79d128b9e0288f2, 0xf79d128b9e0288f2, 0xf79d128b9e0288f2, 0x76030efed00e8768, 0x76030efed00e8768,
+    };
     bool game_values = true;
     bool other_mod_values = true;
     bool newer_mod_values = true;
+    bool our_rewrite_values = true;
     // The windows whose allowed value at `slot` is `value`.
-    const auto windows_with = [](size_t slot, uint64_t value) {
+    const auto windows_with = [&first_value](size_t slot, uint64_t value) {
       size_t count = 0;
       for (size_t index = 0; index < WINDOW_COUNT; ++index) {
-        count += ((CONTACT_MASK_VALUES[PIN_VALUES * index + slot] == value) ? 1 : 0);
+        count += ((CONTACT_MASK_VALUES[first_value(index) + slot] == value) ? 1 : 0);
       }
       return count;
     };
@@ -3682,13 +3702,13 @@ void RunContactByteChecks() {
       // Within a function every window has the function's first window's first two values, and no other function has
       // them.
       for (size_t index = function_window; index < function_window + function.mask_count; ++index) {
-        other_mod_values = other_mod_values && CONTACT_MASK_VALUES[PIN_VALUES * index] == CONTACT_MASK_VALUES[PIN_VALUES * function_window]
-                           && CONTACT_MASK_VALUES[PIN_VALUES * index + 1] == CONTACT_MASK_VALUES[PIN_VALUES * function_window + 1];
+        other_mod_values = other_mod_values && CONTACT_MASK_VALUES[first_value(index)] == CONTACT_MASK_VALUES[first_value(function_window)]
+                           && CONTACT_MASK_VALUES[first_value(index) + 1] == CONTACT_MASK_VALUES[first_value(function_window) + 1];
       }
-      other_mod_values = other_mod_values && windows_with(0, CONTACT_MASK_VALUES[PIN_VALUES * function_window]) == function.mask_count
-                         && windows_with(1, CONTACT_MASK_VALUES[PIN_VALUES * function_window + 1]) == function.mask_count
-                         && windows_with(1, CONTACT_MASK_VALUES[PIN_VALUES * function_window]) == 0
-                         && windows_with(0, CONTACT_MASK_VALUES[PIN_VALUES * function_window + 1]) == 0;
+      other_mod_values = other_mod_values && windows_with(0, CONTACT_MASK_VALUES[first_value(function_window)]) == function.mask_count
+                         && windows_with(1, CONTACT_MASK_VALUES[first_value(function_window) + 1]) == function.mask_count
+                         && windows_with(1, CONTACT_MASK_VALUES[first_value(function_window)]) == 0
+                         && windows_with(0, CONTACT_MASK_VALUES[first_value(function_window) + 1]) == 0;
       function_window += function.mask_count;
     }
     for (size_t index = 0; index < WINDOW_COUNT; ++index) {
@@ -3697,19 +3717,25 @@ void RunContactByteChecks() {
       for (uint32_t byte = 0; byte < mask.size; ++byte) {
         hash = (hash ^ *at(mask.start + byte)) * 0x100000001b3;
       }
-      if (hash != CONTACT_MASK_VALUES[PIN_VALUES * index]) {
+      if (hash != CONTACT_MASK_VALUES[first_value(index)]) {
         std::printf("  contact mask %#x+%u: its first allowed value is not the game file's\n", mask.start, mask.size);
         game_values = false;
       }
-      if (CONTACT_MASK_VALUES[PIN_VALUES * index + 1] != OTHER_MOD_VALUES[index] || CONTACT_MASK_VALUES[PIN_VALUES * index + 1] == hash) {
+      if (CONTACT_MASK_VALUES[first_value(index) + 1] != OTHER_MOD_VALUES[index] || CONTACT_MASK_VALUES[first_value(index) + 1] == hash) {
         std::printf("  contact mask %#x+%u: its second allowed value is not the other mod's\n", mask.start, mask.size);
         other_mod_values = false;
       }
-      const uint64_t third = CONTACT_MASK_VALUES[PIN_VALUES * index + 2];
+      const uint64_t third = CONTACT_MASK_VALUES[first_value(index) + 2];
       if (third != NEWER_MOD_VALUES[index] || (third == hash) != (mask.start == LEFT_WINDOW) || third == OTHER_MOD_VALUES[index]
           || windows_with(0, third) != ((mask.start == LEFT_WINDOW) ? 4u : 0u) || windows_with(1, third) != 0) {
         std::printf("  contact mask %#x+%u: its third allowed value is not the newer mod's\n", mask.start, mask.size);
         newer_mod_values = false;
+      }
+      if (mask.start == LEFT_WINDOW) continue;
+      const uint64_t fourth = CONTACT_MASK_VALUES[first_value(index) + PIN_VALUES];
+      if (fourth != OUR_REWRITE_VALUES[index] || fourth == hash || fourth == OTHER_MOD_VALUES[index] || fourth == third) {
+        std::printf("  contact mask %#x+%u: its fourth allowed value is not our rewrite's\n", mask.start, mask.size);
+        our_rewrite_values = false;
       }
     }
     Expect(game_values, "pin: each window's first allowed value is the game file's, re-computed from its bytes");
@@ -3717,6 +3743,8 @@ void RunContactByteChecks() {
            "pin: each window's second allowed value is PerfFix 7.5's from the run, not the game's; one pair of values per function");
     Expect(newer_mod_values && std::ranges::count(std::span(CONTACT_MASKS).first(WINDOW_COUNT), LEFT_WINDOW, &ContactMask::start) == 1,
            "pin: each window's third allowed value is PerfFix 7.7.1's from the runs, in 17 windows neither the game's nor 7.5's; the window that mod leaves holds the game's");
+    Expect(our_rewrite_values,
+           "pin: the fourth allowed value of each window PerfFix 7.7.1 changes is our rewrite of that mod's block, none of the window's other three");
   }
   Expect(!shifted_decode && !is_control_word_block(CONTACT_MASKS.back().start, CONTACT_MASKS.back().size),
          "contact code: a window one byte off, one byte shorter or longer, or the task-thread loop's mask is no such block");
@@ -3876,8 +3904,8 @@ void RunContactByteChecks() {
            "of the 18 and of our three maths sites");
     Expect(beside_named, "code check: the byte before and the byte behind each mask are checked, the line names their block");
   }
-  // The pin's later values: bytes that are not the game's pass in a window once their value stands in that window's
-  // second or third slot, as another mod's checked bytes (or, the control of the list's first place, in its first,
+  // The pin's later values: bytes that are not the game's pass in a window once their value stands in one of that
+  // window's later slots, as another mod's checked bytes (or, the control of the list's first place, in its first,
   // as the game's), and in no other window's.
   {
     bool later_pass = true;
@@ -3887,15 +3915,15 @@ void RunContactByteChecks() {
       const ContactMask& mask = CONTACT_MASKS[window];
       *at(mask.start + 4 + window) ^= 0x5a;
       const uint64_t value = Fnv1a<uint64_t>(at(mask.start), mask.size);
-      for (size_t slot = 1; slot < PIN_VALUES; ++slot) {
+      for (size_t slot = 1; slot < mask.value_count; ++slot) {
         for (size_t other = 0; other < WINDOW_COUNT; ++other) {
-          if (other != window) {
-            contact.mask_values[PIN_VALUES * other + slot] = value;
+          if (other != window && slot < CONTACT_MASKS[other].value_count) {
+            contact.mask_values[first_value(other) + slot] = value;
           }
         }
         other_slots_refuse = other_slots_refuse && names_windows(CheckCode(), std::span(&mask, 1)) && !contact.foreign_windows;
         contact.mask_values = CONTACT_MASK_VALUES;
-        contact.mask_values[PIN_VALUES * window + slot] = value;
+        contact.mask_values[first_value(window) + slot] = value;
         const CodeCheck check = CheckCode();
         if (!(check.held && check.lines.empty() && !contact.other_mod && contact.foreign_windows)) {
           std::printf("  contact mask %#x+%u: its allowed value %zu does not pass as another mod's\n", mask.start, mask.size, slot + 1);
@@ -3903,13 +3931,13 @@ void RunContactByteChecks() {
         }
         contact.mask_values = CONTACT_MASK_VALUES;
       }
-      contact.mask_values[PIN_VALUES * window] = value;
+      contact.mask_values[first_value(window)] = value;
       first_passes = first_passes && CheckCode().held && !contact.foreign_windows;
       contact.mask_values = CONTACT_MASK_VALUES;
       // Another mod's checked bytes here, and a window with bytes nobody checked: refused for that one, and the row
       // has no checked windows of another mod to run with.
       const ContactMask& unchecked = CONTACT_MASKS[(window + 1) % WINDOW_COUNT];
-      contact.mask_values[PIN_VALUES * window + PIN_VALUES - 1] = value;
+      contact.mask_values[first_value(window) + PIN_VALUES - 1] = value;
       *at(unchecked.start + 2) ^= 0x11;
       other_slots_refuse = other_slots_refuse && names_windows(CheckCode(), std::span(&unchecked, 1)) && contact.other_mod
                            && !contact.foreign_windows;
@@ -3917,7 +3945,7 @@ void RunContactByteChecks() {
       contact.mask_values = CONTACT_MASK_VALUES;
       *at(mask.start + 4 + window) ^= 0x5a;
     }
-    Expect(later_pass, "pin: a window's second and its third allowed value pass, without a line, as another mod's checked windows");
+    Expect(later_pass, "pin: a window's second and each later allowed value pass, without a line, as another mod's checked windows");
     Expect(first_passes, "pin: the same value in the window's first place passes, as the game's");
     Expect(other_slots_refuse,
            "pin: a value that is allowed in every other window's same slot is refused in this one; a refused check has no other mod's checked windows");
@@ -3930,7 +3958,7 @@ void RunContactByteChecks() {
   // or with the game's bytes under a stored value, the other mod's line names the site.
   {
     const std::span maths = std::span(CONTACT_MASKS).subspan(WINDOW_COUNT, MATHS_MASK_COUNT);
-    constexpr size_t FIRST_VALUE = PIN_VALUES * WINDOW_COUNT;
+    const size_t FIRST_VALUE = first_value(WINDOW_COUNT);
     constexpr uintptr_t MADE_UP_SLOTS = 0x5301f80;
     bool table_holds = true;
     bool written_pass = true;
