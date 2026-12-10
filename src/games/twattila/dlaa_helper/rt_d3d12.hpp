@@ -4015,7 +4015,7 @@ class RtScene12 {
     // A stem with a test rows' twin (rows_twins_: rt_path, rt_reflect, rt_reflect_reservoir): its own build back in first,
     // and no twin in its place while it is swapped (Paths' rows loop), so a row-on A/B runs the twin against the swapped
     // DXIL (a PATH_TEST_ROWS build of the candidate, or its rows are compiled out), not the twin on both sides.
-    const auto twin = std::ranges::find(rows_twins_, &pipeline, &RowsTwin::state);
+    const auto twin = std::ranges::find(rows_twins_, std::addressof(pipeline), &RowsTwin::state);
     if (twin != rows_twins_.end() && twin->rows) {
       std::swap(pipeline, twin->twin);
       twin->rows = false;
