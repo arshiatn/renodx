@@ -3133,28 +3133,43 @@ class RtScene12 {
     }
     std::memcpy(&playback_.version, first.block.data(), sizeof(playback_.version));
     std::vector<HANDLE> opened;
+    // The player's shared texture of PLAYER_HANDLES' entry `handle` as `texture` describes it; false: every made handle closed.
+    const auto make = [&](auto handle, const recording::TextureHeader& texture) {
+      const std::string name = handle->first;
+      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = texture.width, .Height = texture.height,
+                                        .DepthOrArraySize = static_cast<UINT16>(texture.slices / std::max(texture.mips, 1u)),
+                                        .MipLevels = static_cast<UINT16>(std::max(texture.mips, 1u)), .Format = static_cast<DXGI_FORMAT>(texture.format),
+                                        .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+      HANDLE shared_handle = nullptr;
+      if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                  IID_PPV_ARGS(playback_.textures[name].GetAddressOf())))
+          || FAILED(device_->CreateSharedHandle(playback_.textures[name].Get(), nullptr, GENERIC_ALL, nullptr, &shared_handle))) {
+        *report = std::format("the player's {} ({} x {}, format {}) could not be made", name, texture.width, texture.height, texture.format);
+        for (const HANDLE made : opened) CloseHandle(made);
+        return false;
+      }
+      opened.push_back(shared_handle);
+      playback_.handles[handle - PLAYER_HANDLES.begin()] = reinterpret_cast<uint64_t>(shared_handle);
+      return true;
+    };
     for (const auto* resources : {&first.resources, &state.resources}) {
       for (const auto& [name, bytes] : *resources) {
         const auto handle = std::ranges::find(PLAYER_HANDLES, std::string_view(name), [](const auto& entry) { return std::string_view(entry.first); });
         recording::TextureHeader texture = {};
         if (handle == PLAYER_HANDLES.end() || playback_.textures.contains(name) || bytes.size() < sizeof(texture)) continue;
         std::memcpy(&texture, bytes.data(), sizeof(texture));
-        const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-        const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = texture.width, .Height = texture.height,
-                                          .DepthOrArraySize = static_cast<UINT16>(texture.slices / std::max(texture.mips, 1u)),
-                                          .MipLevels = static_cast<UINT16>(std::max(texture.mips, 1u)), .Format = static_cast<DXGI_FORMAT>(texture.format),
-                                          .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
-        HANDLE shared_handle = nullptr;
-        if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
-                                                    IID_PPV_ARGS(playback_.textures[name].GetAddressOf())))
-            || FAILED(device_->CreateSharedHandle(playback_.textures[name].Get(), nullptr, GENERIC_ALL, nullptr, &shared_handle))) {
-          *report = std::format("the player's {} ({} x {}, format {}) could not be made", name, texture.width, texture.height, texture.format);
-          for (const HANDLE made : opened) CloseHandle(made);
-          return false;
-        }
-        opened.push_back(shared_handle);
-        playback_.handles[handle - PLAYER_HANDLES.begin()] = reinterpret_cast<uint64_t>(shared_handle);
+        if (!make(handle, texture)) return false;
       }
+    }
+    // Ours (NS-U0r): a trace that read no vertex rows (a harness scene of static meshes only: Record's recorded_vertex_end_ 0)
+    // records no vertex texture, but Open needs one (its handle 0 fails): an empty one of the addon's size (dlaa_bridge.h),
+    // read by nothing (the played blocks' vertex_end stays 0).
+    if (const auto vertices = std::ranges::find(PLAYER_HANDLES, &dlaa_bridge::Shared::rt_vertices, [](const auto& entry) { return entry.second; });
+        playback_.handles[vertices - PLAYER_HANDLES.begin()] == 0
+        && !make(vertices, {.format = DXGI_FORMAT_R32G32B32A32_FLOAT, .width = dlaa_bridge::RT_TRANSFER_WIDTH,
+                            .height = dlaa_bridge::RT_TRANSFER_HEIGHT, .slices = 1, .mips = 1})) {
+      return false;
     }
     playback_.requests.resize(requests.size());
     playback_.requests.front() = {.path = std::get<2>(requests.front()), .header = first.header, .data = {first.block.begin(), first.block.end()},

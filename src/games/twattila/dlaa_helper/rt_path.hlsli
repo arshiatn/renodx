@@ -1499,6 +1499,30 @@ void PathTraceTexel(uint2 id) {
     if (sky_kept) own_sky[sky_set][id] = 0.f;
     return;
   }
+#if defined(CONTROL_SUBSAMPLE)
+  // U0r's Q2 arm (unified_pt.md A5.3; a control build's define, never a player's): paths at 3 of 4 texels a frame, a
+  // white-noise coin per texel and frame, the traced texels' light x 4 / 3 (the sky they keep too), the others none.
+  // src: RTXPT 1.9.0 Rtxpt\Shaders\Misc\SubSampling.h:14-23 ("a traced pixel's throughput is scaled by the inverse of the
+  // rate and the rest are left with zero noisy radiance"), :44 (rate 3 of 2 x 2), :55-60 (SubSampling_IsPixelSelected:
+  // STOCHASTIC_COMPACTED's white-noise coin). deviation: no compaction (a skipped thread returns here); the bounce reaches
+  // RR through the game's lighting, so the holes are multiplied by its albedo (A5.3's note). Without reuse only (arm R0,
+  // as RTXPT pairs it): with PATH_REUSE every texel traces, as without the define. A skipped texel keeps its guide (w) as
+  // a traced one and its kept-sky mark (own_sky w 1, light 0: w 0 would send the next frame's ScreenSky to its open-sky
+  // fallback, a bias). Not REBLUR-correct: its NRD hit distance is a miss (FirstRange), a traced texel's its rays' mean.
+  const float subsample_scale = reuse ? 1.f : 4.f / 3.f;
+  if (!reuse && Random(uint4(id, frame, DIM_SUBSAMPLE)) >= 0.75f) {
+#if defined(NRD_HIT_TRACE)
+    bounce[id] = float4(0.f, 0.f, 0.f, FirstRange());
+#else
+    bounce[id] = float4(0.f, 0.f, 0.f, distance(position.xyz, Camera()));
+#endif
+    if ((path_flags & PATH_NRD) != 0u) nrd_hit_distance[id] = FirstRange();
+    if (sky_kept) own_sky[sky_set][id] = float4(0.f, 0.f, 0.f, 1.f);  // kept, no light (w 0: ScreenSky's open-sky fallback)
+    return;
+  }
+#else
+  const float subsample_scale = 1.f;
+#endif
 #if defined(PATH_ONE_SAMPLE)
   // Its build for a request of one ray a texel (rt_path_one): the loop's sums and the reservoir are not kept across the
   // path (then 128 registers a thread at 4K, 29% occupancy; 96 and ~1 GB of spills a frame by 11-30: D-2's
@@ -1604,7 +1628,7 @@ void PathTraceTexel(uint2 id) {
   hit_sum = REBLUR_PATH_HIT(ray_distance);
 #endif
 #undef REBLUR_PATH_HIT
-  if (sky_kept) own_sky[sky_set][id] = float4(sky / samples, 1.f);
+  if (sky_kept) own_sky[sky_set][id] = float4(sky / samples * subsample_scale, 1.f);
   // REBLUR's hit distance: this texel's own rays' mean, with ReSTIR GI too (X23), not the reservoir's chosen sample's (a
   // pick by the target, which src: NRD.hlsli:521 says "cannot be simply passed"). CONTROL_NRD_CHOSEN_HIT: today's (the
   // reuse writes the chosen sample's, ReuseTexel).
@@ -1615,9 +1639,9 @@ void PathTraceTexel(uint2 id) {
 #endif
   if (!reuse) {
 #if defined(NRD_HIT_TRACE)
-    bounce[id] = float4(arriving / samples, hit_sum / samples);
+    bounce[id] = float4(arriving / samples * subsample_scale, hit_sum / samples);
 #else
-    bounce[id] = float4(arriving / samples, distance(position.xyz, Camera()));
+    bounce[id] = float4(arriving / samples * subsample_scale, distance(position.xyz, Camera()));
 #endif
     return;
   }
