@@ -7,7 +7,8 @@
 # tree's build\Release). -Cases: names from the table below (default: all but C2_scrgb_1320, whose driver crash can
 # leave an exe that does not exit). The C2 control (atn-mods before the bring-up) sits in testbin\attila64_present\c2,
 # the step-4 build (A2a without A2b, C5's control) in testbin\attila64_present\step4. A case folder that cannot be
-# emptied (a process still holds it) is replaced by <name>.2, .3, ... -BuildOnly: the exe and zz_capture, no case;
+# emptied (a process still holds it) is replaced by <name>.2, .3, ... A passed case's capture_*.raw are deleted (the
+# compare sources C4_d3d12_plain / C6_opengl_plain and every failed case keep theirs). -BuildOnly: the exe and zz_capture, no case;
 # -NoBuild: the cases with the binaries built before. -Stage: another staging folder for bin\ and run\ (an agent's own
 # test folder; the controls stay in the default one).
 param([string]$Addon = '', [string[]]$Cases = @(), [switch]$Gpu, [switch]$Warp, [switch]$NoBuild, [switch]$BuildOnly, [string]$Stage = '')
@@ -510,6 +511,7 @@ foreach ($image in 'image_none', 'image_badmagic', 'image_table') {
 $Cases = @($Cases | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 if ($Cases.Count -eq 0) { $Cases = @($table.Keys | Where-Object { $_ -ne 'C2_scrgb_1320' }) }
 
+$compareSources = @($table.Values | ForEach-Object { $_.compare } | Where-Object { $_ })
 $failed = @()
 $passed = @()
 $dirs = @{}
@@ -606,7 +608,11 @@ foreach ($name in $Cases) {
     }
   }
   $summary = Get-Content -LiteralPath (Join-Path $dir 'stdout.txt')
-  if ($problems.Count -eq 0) { "PASS: $name"; $passed += $name } else { "FAIL: ${name}: $($problems -join '; ')"; $failed += $name }
+  # A passed case's raw captures go (~30-40 GB a run at 3840x2160); the compare sources and every failure keep theirs.
+  if ($problems.Count -eq 0) {
+    "PASS: $name"; $passed += $name
+    if ($compareSources -notcontains $name) { Get-ChildItem -LiteralPath $dir -Filter 'capture_*.raw' | Remove-Item -Force }
+  } else { "FAIL: ${name}: $($problems -join '; ')"; $failed += $name }
   $summary | Where-Object { $_ -match 'FAIL|present (2|5|7|10) |freed' } | ForEach-Object { "  $_" }
 }
 "F7: $($passed.Count) passed, $($failed.Count) failed of $($Cases.Count)"
