@@ -99,10 +99,13 @@ static bool Logged(const char* text) {
 
 // The loader's own room near the game: one 8 KB page for a whole game run, its own stubs included.
 inline constexpr size_t LOADER_NEAR_CODE_BYTES = 0x2000;
-// Execute-read-write memory in rel32 reach of the game, handed out front to back: 64 of the loader's pages, since one
-// test process stands for many game runs (near_code_used: all bytes handed out so far, for a test of one run's use).
+// Execute-read-write memory in rel32 reach of the game, handed out front to back: FAKE_NEAR_CODE_BYTES, many of the
+// loader's pages, since one test process stands for many game runs (near_code_used: all bytes handed out so far, for a
+// test of one run's use; game_code_test, the largest user, prints its total and fails past three quarters). A request
+// past them gets nullptr, as from a full page, and one line naming the cause (near_code_overruns counts them).
 inline constexpr size_t FAKE_NEAR_CODE_BYTES = 64 * LOADER_NEAR_CODE_BYTES;
 static size_t near_code_used = 0;
+static size_t near_code_overruns = 0;
 static void* FakeCodeNearGame(size_t n) noexcept {
   static uint8_t* pages = nullptr;
   for (uintptr_t at = 0x5300000; pages == nullptr && at < 0x60000000; at += 0x10000) {
@@ -116,8 +119,12 @@ static void* FakeCodeNearGame(size_t n) noexcept {
     failing_code_calls >>= 1;
     skipping_code_calls >>= 1;
   }
-  if (refused || pages == nullptr || hook_mode == HOOK_NO_MEMORY
-      || near_code_used + skipped + n > FAKE_NEAR_CODE_BYTES) {
+  if (refused || pages == nullptr || hook_mode == HOOK_NO_MEMORY) return nullptr;
+  if (near_code_used + skipped + n > FAKE_NEAR_CODE_BYTES) {
+    ++near_code_overruns;
+    std::printf("  fake loader: code near the game: %zu bytes asked with %zu of %zu handed out: nullptr, the arena is "
+                "full\n",
+                n, near_code_used + skipped, FAKE_NEAR_CODE_BYTES);
     return nullptr;
   }
   near_code_used += skipped + n;

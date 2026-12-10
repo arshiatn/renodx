@@ -84,6 +84,7 @@
 #include "../list_sort.hpp"
 #include "../loader_api.h"
 #include "../patcher.hpp"
+#include "../perffix_module.hpp"
 #include "../sound_guard.hpp"
 #include "../trampoline.hpp"
 #include "fake_loader.hpp"
@@ -2531,6 +2532,31 @@ int wmain(int argc, wchar_t** argv) {
                  && lines_with("; PerfFix not loaded") == static_cast<ptrdiff_t>(2 * pairs)
                  && lines_with("; exe unread;") == 0 && logged_count(sort_line(WINDOWS)) == 1,
              "scenery sort: the test arm's record: a line for each of the windows' functions with the loader's hash");
+    }
+    {
+      // The record names PerfFix by his module's text hash (perffix_module.hpp): a stand-in named perffix64.dll (a copy
+      // of the plugin's DLL, mapped without its imports) whose text is no version's, unloaded after the case.
+      const std::wstring stand_in_dir = cases_dir + L"\\perffix_stand_in";
+      CreateDirectoryW(stand_in_dir.c_str(), nullptr);
+      const std::wstring stand_in_path = stand_in_dir + L"\\perffix64.dll";
+      Expect(CopyFileW(argv[1], stand_in_path.c_str(), FALSE) != FALSE, "a stand-in for PerfFix's module");
+      const HMODULE stand_in = LoadLibraryExW(stand_in_path.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
+      uint64_t stand_in_hash = 0;
+      const bool other_version =
+          perffix_module::PerfFixModuleState(&stand_in_hash) == perffix_module::PERFFIX_OTHER_VERSION;
+      char perffix_words[64];
+      std::snprintf(perffix_words, sizeof(perffix_words), "; PerfFix text %016llx",
+                    static_cast<unsigned long long>(stand_in_hash));
+      sort_ini(true, L"1");
+      WritePrivateProfileStringW(INI_SECTION, INI_SORT_CENSUS, L"1", ini_path.c_str());
+      const auto [plugin, result] = init_case(L"sort_entry_bytes_perffix", 0);
+      Expect(stand_in != nullptr && other_version && stand_in_hash != 0 && result == 0
+                 && lines_with(perffix_words) == static_cast<ptrdiff_t>(2 * pairs)
+                 && lines_with("; PerfFix not loaded") == 0,
+             "scenery sort: the test arm's record names PerfFix by the hash of his module's text");
+      if (stand_in != nullptr) {
+        FreeLibrary(stand_in);
+      }
     }
     {
       sort_ini(true, L"1");
@@ -8264,8 +8290,9 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
 
-  std::printf("  code near the game: %zu of %zu bytes handed out\n", near_code_used,
-              FAKE_NEAR_CODE_BYTES);
+  std::printf("  code near the game: %zu of %zu bytes handed out\n", near_code_used, FAKE_NEAR_CODE_BYTES);
+  Expect(near_code_overruns == 0 && near_code_used <= FAKE_NEAR_CODE_BYTES / 4 * 3,
+         "the fake loader's code near the game: no request ran past it, and a quarter of it is left");
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
   return failures;
 }
