@@ -1286,6 +1286,33 @@ int wmain(int argc, wchar_t** argv) {
     uint8_t* object = At8(pool.object);
     const std::vector<Case> cases = build_cases();
     const Script planted = planted_of(cases);
+    if (!bench && only.empty()) {
+      // The first take from an empty chain, by the object's own words: a kernel that leaves one of them wrong would
+      // fault in a later take, inside a script, before any compare is made.
+      Begin(Named("K-2 first take"));
+      SetUpPool(SCRIPT_INDICES);
+      const auto* first = static_cast<uint8_t*>(CallEntry(pool, object, pool.item_bytes, ITEM_ALIGN));
+      std::vector<int32_t> places;
+      Check(WalkChain(pool, &places) && first == arena && At<uint8_t*>(object, HEAD) == arena
+                && At<uint32_t>(object, COUNT) == TAKE && At<uint8_t*>(object, CURRENT) == arena + ((TAKE - 1) * STRIDE)
+                && SlotsOf(pool)[0] == arena,
+            "the first take: a chain of one batch from the head, `current` on its last block, the slot on its first");
+      // A batch's end with another index's batch behind it in the chain: the index that fills its batch takes a new
+      // one behind both, it does not walk on into the other index's blocks.
+      Begin(Named("K-2 batch end"));
+      thread_index = 1;
+      const auto* other_first = static_cast<uint8_t*>(CallEntry(pool, object, pool.item_bytes, ITEM_ALIGN));
+      thread_index = 0;
+      const uint32_t batch_items = (pool.data / (pool.item_bytes + (1u << ITEM_ALIGN))) * TAKE;
+      const uint8_t* beyond = first;
+      for (uint32_t item = 1; item <= batch_items; ++item) {
+        beyond = static_cast<uint8_t*>(CallEntry(pool, object, pool.item_bytes, ITEM_ALIGN));
+      }
+      Check(other_first == arena + (TAKE * STRIDE) && beyond == arena + (2 * TAKE * STRIDE)
+                && At<uint32_t>(object, COUNT) == 3 * TAKE,
+            "a full batch: the next allocation is the first of a new batch behind the other index's, not a block of "
+            "the other index's batch");
+    }
     for (const Case& test_case : cases) {
       if (bench || (!only.empty() && test_case.name != only)) {
         continue;
@@ -1895,6 +1922,19 @@ int wmain(int argc, wchar_t** argv) {
           const Pool& other = POOLS[static_cast<size_t>(pool->sibling)];
           spec = &other;
           mixed = true;
+          // The script's first 200 calls on their own first (no reset among them, so the chain places are the whole
+          // run's): an other object that ran ours would take a batch per call and use the test's heap up in the
+          // whole script, before any compare.
+          constexpr size_t HEAD_CALLS = 200;
+          SetUpPool(SCRIPT_INDICES);
+          const Result head_run =
+              Run(Script(mine.other_script.begin(), mine.other_script.begin() + HEAD_CALLS), ENGINE_SITE, true);
+          Check(head_run.unsound == nullptr
+                    && chain_units(head_run)
+                           == std::vector<Unit>(mine.other_units.begin(), mine.other_units.begin() + HEAD_CALLS)
+                    && lock_calls.load() != 0,
+                "the entry's other object, the script's first calls with this pool's between: each in the chain place "
+                "and at the offset of its run alone, on the game's lock");
           SetUpPool(SCRIPT_INDICES);
           const Result between = Run(mine.other_script, ENGINE_SITE, true);
           mixed = false;
@@ -1964,8 +2004,13 @@ int wmain(int argc, wchar_t** argv) {
         At<uint8_t>(At8(pool->object), MODE) = 0;
         short_script.clear();
         Allocate(&short_script, 0, 60, pool->item_bytes);
-        Check(Run(short_script, ENGINE_SITE, true).pointers == mine.unlocked.pointers && lock_calls.load() == 0,
-              "mode byte 0: the game's unlocked path through the way back, the game's pointers");
+        // One index gets the game's pointers from ours too, and neither takes the game's lock: the chain's length
+        // tells them apart (ours takes a whole batch for the first block).
+        const Result unlocked = Run(short_script, ENGINE_SITE, true);
+        Check(unlocked.pointers == mine.unlocked.pointers && lock_calls.load() == 0
+                  && unlocked.count == mine.unlocked.count && mine.unlocked.count % TAKE != 0,
+              "mode byte 0: the game's unlocked path through the way back: the game's pointers and the game's chain "
+              "length, which is no whole number of batches");
       }
     }
 
