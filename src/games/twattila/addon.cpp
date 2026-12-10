@@ -1832,17 +1832,22 @@ float sound_guard_row = 1.f;
 // (attila64_plugin_link::MirrorSwitch). Its default is the plugin's key's (on, R-1548).
 constexpr float COLLISION_PREFETCH_DEFAULT = (twattila::attila64_plugin::CONTACT_PREFETCH_DEFAULT != 0 ? 1.f : 0.f);
 float contact_prefetch_row = COLLISION_PREFETCH_DEFAULT;
-// AVX2 Game Code, Faster Line Of Sight, Faster Fatigue Lookups and Faster Soldier Pool (the port only): the game code
-// row's own pieces at the next start, through the engine plugin (attila64_plugin_link::MirrorSwitch). Their defaults
-// are the plugin's keys' (today AVX2 Game Code and Faster Soldier Pool on, the other two off until their bars pass).
+// AVX2 Game Code, Faster Line Of Sight, Faster Fatigue Lookups and the Faster Soldier, Scenery and Vegetation Pools
+// (the port only): the game code row's own pieces at the next start, through the engine plugin
+// (attila64_plugin_link::MirrorSwitch). Their defaults are the plugin's keys' (today AVX2 Game Code and the three
+// pools on, Faster Line Of Sight and Faster Fatigue Lookups off until their bars pass).
 constexpr float AVX2_GAME_CODE_DEFAULT = (twattila::attila64_plugin::GAME_CODE_AVX2_DEFAULT != 0 ? 1.f : 0.f);
 constexpr float FASTER_LINE_OF_SIGHT_DEFAULT = (twattila::attila64_plugin::LOS_LANES_DEFAULT != 0 ? 1.f : 0.f);
 constexpr float FASTER_FATIGUE_LOOKUPS_DEFAULT = (twattila::attila64_plugin::FATIGUE_MEMO_DEFAULT != 0 ? 1.f : 0.f);
 constexpr float FASTER_SOLDIER_POOL_DEFAULT = (twattila::attila64_plugin::SOLDIER_POOL_DEFAULT != 0 ? 1.f : 0.f);
+constexpr float FASTER_SCENERY_POOL_DEFAULT = (twattila::attila64_plugin::SCENERY_POOL_DEFAULT != 0 ? 1.f : 0.f);
+constexpr float FASTER_VEGETATION_POOL_DEFAULT = (twattila::attila64_plugin::VEGETATION_POOL_DEFAULT != 0 ? 1.f : 0.f);
 float game_code_avx2_row = AVX2_GAME_CODE_DEFAULT;
 float los_lanes_row = FASTER_LINE_OF_SIGHT_DEFAULT;
 float fatigue_memo_row = FASTER_FATIGUE_LOOKUPS_DEFAULT;
 float soldier_pool_row = FASTER_SOLDIER_POOL_DEFAULT;
+float scenery_pool_row = FASTER_SCENERY_POOL_DEFAULT;
+float vegetation_pool_row = FASTER_VEGETATION_POOL_DEFAULT;
 // The restart notes' text: UI 4K Mod Compatibility's, and the port's audio and Loader Frame Cap notes.
 constexpr const char* RESTART_NOW = "Restart the game now to apply this!";
 // Parallel Effect Update (Experimental, off): effect_update.hpp, the game's effect update on the worker pool. Parallel Effect Spawns
@@ -2530,6 +2535,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    fatigue_memo_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOLDIER_POOL,
                                                    soldier_pool_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SCENERY_POOL,
+                                                   scenery_pool_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::VEGETATION_POOL,
+                                                   vegetation_pool_row != 0.f);
       // The scale rows' hooks, folded as the 32-bit hooks fold them (graphics_hooks.hpp OnUnitDistances, its battle
       // budget 1 until Big Battle Fix; engine_code.hpp's 1 / Model Detail squared); the other scales neutral.
       std::array<float, plugin::SCALE_COUNT> scales = plugin::NEUTRAL_SCALES;
@@ -4121,6 +4130,28 @@ void ConfigureAddon() {
                    "Needs Faster Game CPU Code. Applies after a restart.",
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOLDIER_POOL,
+        .is_enabled = game_code_on,
+    });
+    add_switch_row({
+        .key = "SceneryPool",
+        .binding = &scenery_pool_row,
+        .default_value = FASTER_SCENERY_POOL_DEFAULT,
+        .label = "Faster Scenery Pool (restart)",
+        .tooltip = "Faster setup of buildings, props and ground decals in battles. Same results.\n"
+                   "Needs Faster Game CPU Code. Applies after a restart.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SCENERY_POOL,
+        .is_enabled = game_code_on,
+    });
+    add_switch_row({
+        .key = "VegetationPool",
+        .binding = &vegetation_pool_row,
+        .default_value = FASTER_VEGETATION_POOL_DEFAULT,
+        .label = "Faster Vegetation Pool (restart)",
+        .tooltip = "Faster tree and bush setup in battles. Same results.\n"
+                   "Needs Faster Game CPU Code. Applies after a restart.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::VEGETATION_POOL,
         .is_enabled = game_code_on,
     });
     add_switch_row({

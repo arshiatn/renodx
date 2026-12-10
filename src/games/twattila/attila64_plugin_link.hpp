@@ -82,6 +82,8 @@ enum class RestartSwitch : uint8_t {
   LOS_LANES,
   FATIGUE_MEMO,
   SOLDIER_POOL,
+  SCENERY_POOL,
+  VEGETATION_POOL,
   CONTACT_PREFETCH,
   CACHED_PARTICLE_COUNT,
   COUNT
@@ -158,6 +160,8 @@ inline constexpr auto GAME_CODE_AVX2_KEY = Narrow(plugin::INI_GAME_CODE_AVX2);
 inline constexpr auto LOS_LANES_KEY = Narrow(plugin::INI_LOS_LANES);
 inline constexpr auto FATIGUE_MEMO_KEY = Narrow(plugin::INI_FATIGUE_MEMO);
 inline constexpr auto SOLDIER_POOL_KEY = Narrow(plugin::INI_SOLDIER_POOL);
+inline constexpr auto SCENERY_POOL_KEY = Narrow(plugin::INI_SCENERY_POOL);
+inline constexpr auto VEGETATION_POOL_KEY = Narrow(plugin::INI_VEGETATION_POOL);
 inline constexpr auto CONTACT_PREFETCH_KEY = Narrow(plugin::INI_CONTACT_PREFETCH);
 inline constexpr auto CACHED_PARTICLE_COUNT_KEY = Narrow(plugin::INI_CACHED_PARTICLE_COUNT);
 
@@ -219,7 +223,8 @@ struct SwitchKey {
   std::optional<int> mirrored;
   std::atomic_bool pending = false;
 };
-static std::array<SwitchKey, static_cast<size_t>(RestartSwitch::COUNT)> switch_keys = {{
+// In RestartSwitch's order; its size comes from the entries, so a missing one fails the build (below).
+static SwitchKey switch_keys[] = {
     {.name = SPRITE_SHADOW_BUILD_KEY.data(), .row = plugin::ROW_SPRITE_SHADOWS, .absent = 0, .on_only_at_one = true},
     {.name = PARALLEL_NODE_CLEARS_KEY.data(), .row = plugin::ROW_NODE_CLEARS, .absent = plugin::PARALLEL_NODE_CLEARS_DEFAULT},
     {.name = LIST_WARM_KEY.data(), .row = plugin::ROW_LIST_WARM, .absent = plugin::LIST_WARM_DEFAULT},
@@ -230,12 +235,15 @@ static std::array<SwitchKey, static_cast<size_t>(RestartSwitch::COUNT)> switch_k
     {.name = LOS_LANES_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::LOS_LANES_DEFAULT},
     {.name = FATIGUE_MEMO_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::FATIGUE_MEMO_DEFAULT},
     {.name = SOLDIER_POOL_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::SOLDIER_POOL_DEFAULT},
+    {.name = SCENERY_POOL_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::SCENERY_POOL_DEFAULT},
+    {.name = VEGETATION_POOL_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::VEGETATION_POOL_DEFAULT},
     // Collision Prefetch: read only while the contact split row is offered.
     {.name = CONTACT_PREFETCH_KEY.data(), .row = plugin::ROW_CONTACT_SPLIT, .absent = plugin::CONTACT_PREFETCH_DEFAULT},
     {.name = CACHED_PARTICLE_COUNT_KEY.data(),
      .row = plugin::ROW_PARTICLE_SUM,
      .absent = plugin::CACHED_PARTICLE_COUNT_DEFAULT},
-}};
+};
+static_assert(std::size(switch_keys) == static_cast<size_t>(RestartSwitch::COUNT), "an entry for every RestartSwitch");
 // Under the mutex: the plugin's notices bits already logged.
 static uint32_t notices_logged = 0;
 // Under the mutex: the engine lanes (bit 1 << shift) that read ENGINE_OTHER_MOD, logged once per add-on load (a detach
@@ -975,9 +983,9 @@ inline void MirrorAnimationPages(int pages) {
 
 // Every present with Result() READY on a v2 block, beside MirrorRestartValues: a restart-only on / off row (Skip Sprite
 // Shadow Builds, Parallel Node Clears, List Warm, Sound Guard, Collision Prefetch, Cached Particle Count, and the
-// game code row's AVX2 Game Code, Faster Line Of Sight, Faster Fatigue Lookups and Faster Soldier Pool) for the next
-// start into its ReShade.ini
-// [Attila64Plugin.Values] key, which the plugin reads at its init. Only while the plugin offers the row (a row that is not offered leaves its key
+// game code row's AVX2 Game Code, Faster Line Of Sight, Faster Fatigue Lookups, Faster Soldier Pool, Faster Scenery
+// Pool and Faster Vegetation Pool) for the next start into its ReShade.ini [Attila64Plugin.Values] key, which the
+// plugin reads at its init. Only while the plugin offers the row (a row that is not offered leaves its key
 // alone, as Faster Game CPU Code's). Read once (text that is no plain decimal number stays unmirrored and is written
 // back as 0 / 1), then written only when it differs, with one log line per write. Pending: the row against the key this
 // start read. The plugin reads these keys on every route, so no DX11 exception.

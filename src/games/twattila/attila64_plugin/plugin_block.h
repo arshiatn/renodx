@@ -443,15 +443,15 @@ inline constexpr int SOLDIER_POOL_DEFAULT = 1;
 // Scenery Pool for the next start, a whole number (ProfileInt): 0 writes no hook at the game's pool of rigid and decal
 // draw items (the game's own allocator runs; text that is no number reads as 0), any other number, or no key, writes
 // it. Only with the game code row in and Faster Game CPU Code not 0 (with that key 0 the pool is off and says so in
-// the log). No add-on setting writes this key yet: until the CPU page has its row, only a hand-written ini line turns
-// the pool alone off.
+// the log). The add-on writes 0 or 1 while the game code row is offered (a hand-written line is written back to the
+// row's value).
 inline constexpr wchar_t INI_SCENERY_POOL[] = L"SceneryPool";
 inline constexpr int SCENERY_POOL_DEFAULT = 1;
 // Vegetation Pool for the next start, a whole number (ProfileInt): 0 writes no hook at the game's pool of tree and
 // bush draw items (the game's own allocator runs; text that is no number reads as 0), any other number, or no key,
 // writes it. Only with the game code row in and Faster Game CPU Code not 0 (with that key 0 the pool is off and says
-// so in the log). No add-on setting writes this key yet: until the CPU page has its row, only a hand-written ini line
-// turns the pool alone off.
+// so in the log). The add-on writes 0 or 1 while the game code row is offered (a hand-written line is written back to
+// the row's value).
 inline constexpr wchar_t INI_VEGETATION_POOL[] = L"VegetationPool";
 inline constexpr int VEGETATION_POOL_DEFAULT = 1;
 // Two Shadow Cascades Under Rays for the next start, a whole number (ProfileInt): exactly 1 writes Medium's cascade
