@@ -3836,14 +3836,16 @@ int wmain(int argc, wchar_t** argv) {
                && untouched(written_from + written_bytes, grant + MATHS_SLOTS_BYTES + SEEN_MARGIN),
            "lrint slack: each slot holds its form's kernel, and no byte of the grant but the slots', nor the 8 bytes on "
            "either side of the grant, is written");
-    Expect(lrint_sites_hold(slack.arm, [&](const Site&) { return slack.arm ? lrint_slot : line; })
-               && Logged("atan2_lrint off") == !slack.arm
+    const bool sites_hold = lrint_sites_hold(slack.arm, [&](const Site&) { return slack.arm ? lrint_slot : line; });
+    Expect(sites_hold && Logged("atan2_lrint off") == !slack.arm
                && logged_count("renodx_attila64: game code: x87 maths: atan2_lrint off (MathsLrintArm=0), its 10 sites as "
                                "atan2")
                       == (slack.arm ? 0 : 1)
                && block_is(kernels, (slack.arm ? game_code::KERNEL_BLOCK_LRINT : game_code::KERNEL_BLOCK_PLAIN)),
            "lrint slack: the atan2_lrint sites call through that slot over the int tail and the block holds the core's "
            "edits; with MathsLrintArm=0 they are atan2 sites, said in one line, on the block without the edits");
+    // A site that calls through another place is not run: those bytes are not a slot of ours.
+    if (!sites_hold || !entries_right) continue;
     if (plugin.game_started != nullptr) {
       // Before any run through the sites (a run leaves its exit jumps behind the windows). The game's start looks at
       // atan2_lrint's slot as at the others: no line while it holds its kernel's address;
