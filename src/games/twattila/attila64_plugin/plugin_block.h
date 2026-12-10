@@ -415,8 +415,8 @@ inline constexpr wchar_t INI_FASTER_GAME_CODE[] = L"FasterGameCpuCode";
 inline constexpr int FASTER_GAME_CODE_DEFAULT = 1;
 // AVX2 Game Code for the next start, a whole number (ProfileInt): 0 keeps every piece of ours that needs AVX2 out
 // (the game's code, or our form without it, runs instead), any other number, or no key, uses them where the CPU and
-// Windows have AVX2 (cpu_isa.hpp). Today's one reader is the line-of-sight lanes. The add-on writes 0 or 1 while the
-// game code row is offered.
+// Windows have AVX2 (cpu_isa.hpp). Its readers: the sprite rows' stub (game_code.hpp; with 0 its SSE2 form is
+// placed) and the line-of-sight lanes. The add-on writes 0 or 1 while the game code row is offered.
 inline constexpr wchar_t INI_GAME_CODE_AVX2[] = L"GameCodeAvx2";
 inline constexpr int GAME_CODE_AVX2_DEFAULT = 1;
 // Faster Line Of Sight for the next start, a whole number (ProfileInt): the line-of-sight lanes (los_lanes.hpp), a
