@@ -901,25 +901,25 @@ struct ContactEntry {
 // ours (deviation: from 3.6's one line per mask, because the 18 reasons are one sentence): a reason stands once,
 // above the run of masks it holds for.
 inline constexpr auto CONTACT_MASKS = std::to_array<ContactMask>({
-    // another mod (PerfFix 7.5 / 7.7.1, x87 rounding fix) replaces the float -> int block here, in place: the same integer for every float32 input under the checked FP state, its own stack slots, registers dead after it (d10)
-    {.start = 0x773ba6, .size = 36, .value_count = 3},
-    {.start = 0x773bf4, .size = 36, .value_count = 3},
-    {.start = 0x776c6c, .size = 36, .value_count = 3},
-    {.start = 0x776cbb, .size = 36, .value_count = 3},
-    {.start = 0x78c91d, .size = 36, .value_count = 3},
-    {.start = 0x78c96b, .size = 36, .value_count = 3},
-    {.start = 0x78c9b1, .size = 36, .value_count = 3},
-    {.start = 0x78c9f6, .size = 36, .value_count = 3},
-    {.start = 0x796ce1, .size = 60, .value_count = 3},
+    // another mod (PerfFix 7.5 / 7.7.1, x87 rounding fix) replaces the float -> int block here, in place: the same integer for every float32 input under the checked FP state, its own stack slots, registers dead after it (d10); or our rewrite of his block (R-1597, in place, the same integer, rax dead (M))
+    {.start = 0x773ba6, .size = 36, .value_count = 4},
+    {.start = 0x773bf4, .size = 36, .value_count = 4},
+    {.start = 0x776c6c, .size = 36, .value_count = 4},
+    {.start = 0x776cbb, .size = 36, .value_count = 4},
+    {.start = 0x78c91d, .size = 36, .value_count = 4},
+    {.start = 0x78c96b, .size = 36, .value_count = 4},
+    {.start = 0x78c9b1, .size = 36, .value_count = 4},
+    {.start = 0x78c9f6, .size = 36, .value_count = 4},
+    {.start = 0x796ce1, .size = 60, .value_count = 4},
     {.start = 0x796d4b, .size = 60, .value_count = 3},
-    {.start = 0x796db5, .size = 60, .value_count = 3},
-    {.start = 0x796e1b, .size = 60, .value_count = 3},
-    {.start = 0x7dfe8d, .size = 36, .value_count = 3},
-    {.start = 0x7dfedc, .size = 36, .value_count = 3},
-    {.start = 0x7dff2a, .size = 36, .value_count = 3},
-    {.start = 0x7dff75, .size = 36, .value_count = 3},
-    {.start = 0x7e0683, .size = 36, .value_count = 3},
-    {.start = 0x7e06cd, .size = 36, .value_count = 3},
+    {.start = 0x796db5, .size = 60, .value_count = 4},
+    {.start = 0x796e1b, .size = 60, .value_count = 4},
+    {.start = 0x7dfe8d, .size = 36, .value_count = 4},
+    {.start = 0x7dfedc, .size = 36, .value_count = 4},
+    {.start = 0x7dff2a, .size = 36, .value_count = 4},
+    {.start = 0x7dff75, .size = 36, .value_count = 4},
+    {.start = 0x7e0683, .size = 36, .value_count = 4},
+    {.start = 0x7e06cd, .size = 36, .value_count = 4},
     // our own x87 maths site: the same float for every input; its kernel reads and writes the caller's stack only and writes no FP control
     {.start = 0x846f6f, .size = 12, .value_count = 1},
     {.start = 0x847073, .size = 12, .value_count = 1},
@@ -930,27 +930,29 @@ inline constexpr auto CONTACT_MASKS = std::to_array<ContactMask>({
 
 // The pin (ours; ATN 11-27): a pinned mask's allowed values, in the masks' order. First the game's (from the game
 // file), then PerfFix 7.5's and 7.7.1's (each from a run's log line, never from its files).
+// A fourth value is our own rewrite of the block PerfFix 7.7.1 placed there (the generator's encoder; the
+// plugin's gives the same bytes).
 // One of our own x87 maths sites holds one value, the game's: the bytes written there depend on where the loader's
 // code page lies, so the plugin's init stores their hash over it in its run-time copy (main.cpp).
 inline constexpr auto CONTACT_MASK_VALUES = std::to_array<uint64_t>({
-    0x55531ace933876c4, 0x70e83e6d1e406f93, 0x55dff2e69dd956f2,  // 0x773ba6
-    0x55531ace933876c4, 0x70e83e6d1e406f93, 0x55dff2e69dd956f2,  // 0x773bf4
-    0xf5c052d4f067c394, 0x54b5736cf1a6f163, 0x1ea276eb07d8500a,  // 0x776c6c
-    0xf5c052d4f067c394, 0x54b5736cf1a6f163, 0x1ea276eb07d8500a,  // 0x776cbb
-    0x7e941fe1e1ecbb64, 0x4cf40bd417e02f03, 0x58a39bf65ddc5932,  // 0x78c91d
-    0x7e941fe1e1ecbb64, 0x4cf40bd417e02f03, 0x58a39bf65ddc5932,  // 0x78c96b
-    0x7e941fe1e1ecbb64, 0x4cf40bd417e02f03, 0x58a39bf65ddc5932,  // 0x78c9b1
-    0x7e941fe1e1ecbb64, 0x4cf40bd417e02f03, 0x58a39bf65ddc5932,  // 0x78c9f6
-    0x6b0d2025cb862f06, 0xfde0bad51b629e90, 0x7628203e49485f06,  // 0x796ce1
+    0x55531ace933876c4, 0x70e83e6d1e406f93, 0x55dff2e69dd956f2, 0x6179ee969174e5b4,  // 0x773ba6
+    0x55531ace933876c4, 0x70e83e6d1e406f93, 0x55dff2e69dd956f2, 0x6179ee969174e5b4,  // 0x773bf4
+    0xf5c052d4f067c394, 0x54b5736cf1a6f163, 0x1ea276eb07d8500a, 0x51c4b7df7457a2bd,  // 0x776c6c
+    0xf5c052d4f067c394, 0x54b5736cf1a6f163, 0x1ea276eb07d8500a, 0x51c4b7df7457a2bd,  // 0x776cbb
+    0x7e941fe1e1ecbb64, 0x4cf40bd417e02f03, 0x58a39bf65ddc5932, 0xdfdfd7a839fedb76,  // 0x78c91d
+    0x7e941fe1e1ecbb64, 0x4cf40bd417e02f03, 0x58a39bf65ddc5932, 0xdfdfd7a839fedb76,  // 0x78c96b
+    0x7e941fe1e1ecbb64, 0x4cf40bd417e02f03, 0x58a39bf65ddc5932, 0xdfdfd7a839fedb76,  // 0x78c9b1
+    0x7e941fe1e1ecbb64, 0x4cf40bd417e02f03, 0x58a39bf65ddc5932, 0xdfdfd7a839fedb76,  // 0x78c9f6
+    0x6b0d2025cb862f06, 0xfde0bad51b629e90, 0x7628203e49485f06, 0x3ba77177245e33d5,  // 0x796ce1
     0x6b0d2025cb862f06, 0xfde0bad51b629e90, 0x6b0d2025cb862f06,  // 0x796d4b
-    0x6b0d2025cb862f06, 0xfde0bad51b629e90, 0x7628203e49485f06,  // 0x796db5
-    0x6b0d2025cb862f06, 0xfde0bad51b629e90, 0x7628203e49485f06,  // 0x796e1b
-    0x3d919fdcfa3ceca4, 0xfaa4fd17198eaa23, 0x699d3e4d5d5c6ef2,  // 0x7dfe8d
-    0x3d919fdcfa3ceca4, 0xfaa4fd17198eaa23, 0x699d3e4d5d5c6ef2,  // 0x7dfedc
-    0x3d919fdcfa3ceca4, 0xfaa4fd17198eaa23, 0x699d3e4d5d5c6ef2,  // 0x7dff2a
-    0x3d919fdcfa3ceca4, 0xfaa4fd17198eaa23, 0x699d3e4d5d5c6ef2,  // 0x7dff75
-    0x22f775a34fce1104, 0x5ed4575eb83eea53, 0x7fa9f42079bc39b2,  // 0x7e0683
-    0x22f775a34fce1104, 0x5ed4575eb83eea53, 0x7fa9f42079bc39b2,  // 0x7e06cd
+    0x6b0d2025cb862f06, 0xfde0bad51b629e90, 0x7628203e49485f06, 0x3ba77177245e33d5,  // 0x796db5
+    0x6b0d2025cb862f06, 0xfde0bad51b629e90, 0x7628203e49485f06, 0x3ba77177245e33d5,  // 0x796e1b
+    0x3d919fdcfa3ceca4, 0xfaa4fd17198eaa23, 0x699d3e4d5d5c6ef2, 0xf79d128b9e0288f2,  // 0x7dfe8d
+    0x3d919fdcfa3ceca4, 0xfaa4fd17198eaa23, 0x699d3e4d5d5c6ef2, 0xf79d128b9e0288f2,  // 0x7dfedc
+    0x3d919fdcfa3ceca4, 0xfaa4fd17198eaa23, 0x699d3e4d5d5c6ef2, 0xf79d128b9e0288f2,  // 0x7dff2a
+    0x3d919fdcfa3ceca4, 0xfaa4fd17198eaa23, 0x699d3e4d5d5c6ef2, 0xf79d128b9e0288f2,  // 0x7dff75
+    0x22f775a34fce1104, 0x5ed4575eb83eea53, 0x7fa9f42079bc39b2, 0x76030efed00e8768,  // 0x7e0683
+    0x22f775a34fce1104, 0x5ed4575eb83eea53, 0x7fa9f42079bc39b2, 0x76030efed00e8768,  // 0x7e06cd
     0x865bc922003b75d4,  // 0x846f6f
     0x865bc922003b75d4,  // 0x847073
     0x865bc922003b75d4,  // 0x84718f
