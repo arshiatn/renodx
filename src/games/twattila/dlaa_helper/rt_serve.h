@@ -29,6 +29,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -207,7 +208,7 @@ inline std::vector<uint8_t> RawFile(const std::vector<std::pair<std::string, std
   return file;
 }
 
-// moments_<output>.bin (gtl_'s v1.1 proposal b): this header, then MOMENTS_FILE_PLANES planes of width x height float4
+// moments_<output>.bin (gtl_'s v1.1 proposal b): this header, then header.planes planes of width x height float4
 // (rows from the top): mean, M2, the last frame, sum of |x_t - x_t-1|, the lag-1 co-moment about the pairs' means
 // (pairs (x_t, x_t-1), t = 2..k), the pairs' means of x_t and of x_t-1. variance = M2 / (k - 1); lag-1 covariance =
 // co-moment / (k - 2).
@@ -225,13 +226,21 @@ struct MomentsHeader {
   uint32_t planes = 0;
 };
 inline constexpr uint32_t MOMENTS_FILE_PLANES = 7;
+// moments' `planes` (v1.3; "all" without it): the file keeps that many planes from the first and header.planes says
+// how many (a mean-only file is a seventh of the bytes).
+inline constexpr std::array<std::pair<std::string_view, uint32_t>, 3> MOMENTS_PLANE_CHOICES = {{
+    {"all", MOMENTS_FILE_PLANES},
+    {"mean", 1},
+    {"mean+m2", 2},
+}};
 // A moments file from rt_moments.hlsl's planes after `frames` frames (the mean about the first frame s, M2, s, C = sum
 // over t >= 2 of (x_t - s)(x_t-1 - s), the last frame, travel; the shift by s keeps fp32's sums small): with Sx = k
-// (mean - s) and Sy = Sx - (last - s) the pairs' sums about s, the co-moment is C - Sx Sy / (k - 1).
-inline std::vector<uint8_t> MomentsFile(MomentsHeader header, std::span<const std::vector<uint8_t>> planes) {
-  header.planes = MOMENTS_FILE_PLANES;
+// (mean - s) and Sy = Sx - (last - s) the pairs' sums about s, the co-moment is C - Sx Sy / (k - 1). Only the first
+// `kept_planes` planes are written.
+inline std::vector<uint8_t> MomentsFile(MomentsHeader header, std::span<const std::vector<uint8_t>> planes, uint32_t kept_planes) {
+  header.planes = kept_planes;
   const size_t values = planes[0].size() / sizeof(float);
-  std::vector<uint8_t> file(sizeof(header) + (MOMENTS_FILE_PLANES * values * sizeof(float)));
+  std::vector<uint8_t> file(sizeof(header) + (kept_planes * values * sizeof(float)));
   std::memcpy(file.data(), &header, sizeof(header));
   const auto in = [&](size_t plane, size_t at) {
     float value = 0.f;
@@ -239,6 +248,7 @@ inline std::vector<uint8_t> MomentsFile(MomentsHeader header, std::span<const st
     return static_cast<double>(value);
   };
   const auto out = [&](size_t plane, size_t at, double value) {
+    if (plane >= kept_planes) return;
     const auto stored = static_cast<float>(value);
     std::memcpy(file.data() + sizeof(header) + (((plane * values) + at) * sizeof(float)), &stored, sizeof(stored));
   };
@@ -1078,11 +1088,14 @@ class Resident {
     }
     if (name == "moments") {
       std::filesystem::path folder;
-      if (!OnlyKeys(args, {"k", "outputs", "folder"}, &why) || !ControlFolder(args.at("folder").get<std::string>(), &folder, &why)) return {.status = "REFUSED", .error = why};
+      if (!OnlyKeys(args, {"k", "outputs", "folder", "planes"}, &why) || !ControlFolder(args.at("folder").get<std::string>(), &folder, &why)) return {.status = "REFUSED", .error = why};
       // k from 3: the lag-1 covariance is the co-moment / (k - 2).
       const auto k = args.at("k").get<uint32_t>();
       const auto outputs = args.at("outputs").get<std::vector<std::string>>();
       if (k < 3) return {.status = "REFUSED", .error = std::format("k {} is below 3", k)};
+      const auto plane_choice = args.value("planes", std::string("all"));
+      const auto planes_kept = std::ranges::find(MOMENTS_PLANE_CHOICES, plane_choice, &std::pair<std::string_view, uint32_t>::first);
+      if (planes_kept == MOMENTS_PLANE_CHOICES.end()) return {.status = "REFUSED", .error = std::format("planes {} is not all, mean or mean+m2", plane_choice)};
       if (pending_seed_ != 0 && !BelowFrameLimit(pending_seed_, k)) {
         return {.status = "REFUSED", .error = std::format("with seed {} k {} would take played frames to 2^24", pending_seed_, k)};
       }
@@ -1109,7 +1122,7 @@ class Resident {
         sizes[output.name] = {output.width, output.height};
         return MomentsFile({.frames = frames, .width = output.width, .height = output.height, .active_width = shared ? size[2] : output.width,
                             .active_height = shared ? size[3] : output.height, .format = static_cast<uint32_t>(output.format)},
-                           planes);
+                           planes, planes_kept->second);
       };
       if (!scene_->WriteMoments(folder, file_of, &why)) return Failed(why);
       nlohmann::json result = FolderResult(folder);
