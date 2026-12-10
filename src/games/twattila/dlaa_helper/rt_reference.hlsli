@@ -335,6 +335,15 @@ float RefErrorStep(float3 position, float ray_t) {
 // mirrored / single-sided share. Deviation from LeavingOrigin:
 // its `offset` is RefErrorStep (6.1e-5 m in the harness), not SurfaceOffset's 3 mm + 0.1 % of the depth (too far: it
 // leaks, as NVIDIA's post warns).
+// R-781 (r781n_1208): on a large-coordinate snapshot (day1_low frame_1598, |x| ~810 m) R-759 left the reference 3.6 %
+// darker than 14537d493, 97.7 % of it at coverage gaps (RefPrimary met no solid: grass, whose start is the frozen
+// position with its depth normal), where RefOffset's 256 ulps a coordinate put the start 6-16 mm off and this 0.4-0.6 mm.
+// Its lab stems (never build.ps1's; built with RENODX_TW_CONTROL_DEFINES as REF_CAP_CENSUS): CONTROL_REF_GAP_OFFSET (a
+// gap's start is RefOffset's), CONTROL_REF_VERTEX_OFFSET (every path vertex starts at RefOffset, RefIncoming), and
+// REF_GAP_CENSUS (rt_reference.cs_6_5.hlsl: ref_aux's lanes become whether the segment toward the camera, at most
+// GRASS_AMBIENT_RANGE, from x this start, y RefOffset's, z 1 cm past the surface along the view ray (the must-fail
+// control), meets GRASS_STILL or a solid, w z against every instance but the smoke). The camera saw that point, so a
+// start whose segment is blocked sits behind what the first ray's grass test meets (ours).
 float3 RefLeavingOrigin(float3 hit, float3 normal, float3 incoming, float hit_distance) {
   const float step = RefErrorStep(hit, hit_distance);
   return LeavingOrigin(hit + normal * step, incoming, step, hit_distance);
@@ -688,7 +697,11 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     const float transmittance = furnace ? 0.f : RefTransmittance(record_index);
     const bool through = transmittance > 0.f && RefRandom(texel, sample_index, dimension + 5u) < transmittance;
     leaving_normal = through ? -normal : normal;
+#if defined(CONTROL_REF_VERTEX_OFFSET)
+    origin = RefOffset(hit, leaving_normal);
+#else
     origin = through ? RefOffset(hit, leaving_normal) : RefLeavingOrigin(hit, normal, direction, hit_distance);
+#endif
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
   }
   return radiance;
