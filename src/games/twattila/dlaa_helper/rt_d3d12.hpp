@@ -4018,9 +4018,20 @@ class RtScene12 {
     }
 #endif
     ComPtr<ID3D12PipelineState>& pipeline = this->*found->second;
+    // A stem with a test rows' twin (rows_twins_: rt_path, rt_reflect, rt_reflect_reservoir): its own build back in first,
+    // and no twin in its place while it is swapped (Paths' rows loop), so a row-on A/B runs the twin against the swapped
+    // DXIL (a PATH_TEST_ROWS build of the candidate, or its rows are compiled out), not the twin on both sides.
+    const auto twin = std::ranges::find(rows_twins_, &pipeline, &RowsTwin::state);
+    if (twin != rows_twins_.end() && twin->rows) {
+      std::swap(pipeline, twin->twin);
+      twin->rows = false;
+    }
     const auto base = base_pipelines_.try_emplace(std::string(stem), pipeline).first;
     if (code.empty()) {
       pipeline = base->second;
+      if (twin != rows_twins_.end()) {
+        twin->stem_swapped = false;
+      }
       return true;
     }
     ComPtr<ID3D12PipelineState> made;
@@ -4031,6 +4042,9 @@ class RtScene12 {
     }
     KeepCode(made.Get(), code.data(), code.size());
     pipeline = made;
+    if (twin != rows_twins_.end()) {
+      twin->stem_swapped = true;
+    }
     return true;
   }
 
@@ -5167,7 +5181,7 @@ class RtScene12 {
           test_rows = !rows_failed_;
         }
         for (RowsTwin& twin : rows_twins_) {
-          if (*twin.state && twin.twin && twin.rows != test_rows) {
+          if (*twin.state && twin.twin && !twin.stem_swapped && twin.rows != test_rows) {
             std::swap(*twin.state, twin.twin);
             twin.rows = test_rows;
           }
@@ -13956,6 +13970,7 @@ class RtScene12 {
     ComPtr<ID3D12PipelineState>* state;
     ComPtr<ID3D12PipelineState> twin;
     bool rows = false;
+    bool stem_swapped = false;  // SwapStem's DXIL runs in the pipeline (tests): the twin stays out
   };
   std::vector<RowsTwin> rows_twins_ = {
       {.code = RT_PATH_ROWS, .code_omm = RT_PATH_ROWS_OMM, .state = &path_pipeline_},
