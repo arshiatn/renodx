@@ -20,9 +20,6 @@
 // list, the object at RIGID_POOL) and of ground decals (the decal list, DECAL_POOL). Both objects go through one
 // entry (0x33937a0) and share one block size; RigidPoolEntry replaces the entry and runs block_pool.hpp's kernel for
 // each of the two, every object with its own state (what the kernel does, what the game sees, prior art: there).
-// Every call of the game's own path reads the mode byte and the index object on the cache line of the chain's
-// `current` word, which every take of a block writes, and the slot table's pointer beside the lock; ours stores
-// `current` once per block_pool::BLOCKS_PER_TAKE blocks and takes no lock of the game's.
 // Nothing orders or hashes item addresses. The rigid list's sort compares the uint64_t key at +0x50, the decal
 // list's the dword at +0x40 and then the float at +0x3c, both through the list's item pointers; no key holds address
 // bits (the key writes are held below); the lists' other readers are the renderer's draw lists. The sort that runs,

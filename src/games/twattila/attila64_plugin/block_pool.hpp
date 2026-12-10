@@ -23,11 +23,10 @@
 // The game gives each thread index a block of BLOCK_DATA bytes out of one chain and bumps inside it; a full block
 // costs the pool's lock, one chain step and a store into the slot table, 8-byte slots side by side. Every call reads
 // cache lines of the object that other threads write (the lock's line; in the rigid and decal objects also the line
-// of `current`), so the threads of an add phase pass those lines around (a profile of a large battle: three of four
-// samples of such an allocator sit behind such a load). An entry's replacement runs this for its object in its
-// thread mode:
+// of `current`), so the threads of an add phase pass those lines around. An entry's replacement runs this for its
+// object in its thread mode:
 // - The bump (Allocate) is the game's arithmetic on this thread index's own cache line (ThreadBatch) and the block's
-//   own `used` word. The pool no longer takes the game's lock.
+//   own `used` word, without the game's lock.
 // - A take is the game's chain step BLOCKS_PER_TAKE times under one lock of ours (TakeBatch), so the lock and the
 //   shared `current` word are touched once per BLOCKS_PER_TAKE blocks. The batch's blocks are linked before the lock
 //   is released and never relinked, so their owner walks them without the lock.

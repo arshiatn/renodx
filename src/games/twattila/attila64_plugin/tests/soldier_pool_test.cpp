@@ -19,12 +19,14 @@
 // between ("mixed"), and with one list off and the other on.
 // A failure is one line `FAIL: <case>: <what>`; a fault or a hang names the case it happened in.
 // soldier_pool_test.exe <renodx_attila64.dll> [<game ELF>] [-bench [-threads=<n>] [-pool=<soldier|rigid|decal>]]
-// [-only=<script>]; exit code = failures, 77 with none when the game-file part did not run, 124 when a case hung.
+// [-only=<script>]; exit code = failures (at most 76), 77 with none when the game-file part did not run, 124 when a
+// case hung.
 // With -bench: the timing arms only, of the soldier pool or of the one -pool= names (0 = every bar passed, 1 = a bar
 // failed, or a check before the arms did, or -threads= is none of 16, 8, 1; 3 = the run is void, 77 = recorded
 // without the game file, not judged; without the game file a failed check gives the failure count and no arm).
 // With -only=<script> (K-3, K-2m, ...): of the scripts that one alone, in both parts, and none of the cases that are
-// no script (a changed build's verdict in a case that an earlier case's fault would hide).
+// no script (a changed build's verdict in a case that an earlier case's fault would hide). Without -bench, -pool=
+// runs the scripts of that pool alone (with -only=: one instance's verdict, not hidden by another one's fault).
 
 #include <windows.h>
 
@@ -38,6 +40,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <iterator>
 #include <numeric>
 #include <random>
@@ -158,6 +161,12 @@ void CheckAs(const char* label, bool ok, const char* what) {
   std::printf("FAIL: %s: %s\n", label, what);
 }
 
+// The exit code of a run with `failure_count` failures: the count, below the codes the callers read as "skipped" and
+// "hung" (124).
+int FailureExit(int failure_count) {
+  return std::min(failure_count, EXIT_SKIPPED - 1);
+}
+
 void Check(bool ok, const char* what) {
   CheckAs(case_label.c_str(), ok, what);
 }
@@ -171,7 +180,7 @@ LONG CALLBACK FaultHandler(EXCEPTION_POINTERS* exception) {
   std::printf("FAIL: %s: fault %#lx at %p (%d failure(s) before it)\n", case_label.c_str(), code,
               exception->ExceptionRecord->ExceptionAddress, failures);
   std::fflush(stdout);
-  TerminateProcess(GetCurrentProcess(), static_cast<UINT>(failures + 1));
+  TerminateProcess(GetCurrentProcess(), static_cast<UINT>(FailureExit(failures + 1)));
   return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -217,7 +226,7 @@ uint8_t* ATTILA64_GAME_CALL ArenaAllocate(uint64_t bytes, uint32_t heap) noexcep
     std::printf("FAIL: %s: the heap fake was asked for %#llx bytes of heap %u as block %u\n", case_label.c_str(), bytes,
                 heap, block);
     std::fflush(stdout);
-    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(failures + 1));
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(FailureExit(failures + 1)));
   }
   in_heap.fetch_sub(1);
   return arena + (block * STRIDE);
@@ -891,16 +900,8 @@ bool KeyLess(void* low, void* high) {
 }
 // A record's keys by rank, 0..3, in the sort's order; equal ranks are equal keys.
 constexpr uint32_t RANKS = 4;
-void WriteKeys(uint8_t* record, uint32_t rank) {
-  static constexpr std::array<uint64_t, RANKS> KEYS = {0x0000000100000000, 0x2000080000000001, 0x4000000000000300,
-                                                       0x8000000000000000};
-  if (sort_spec->decal_keys) {
-    At<int32_t>(record, sort_spec->key_at) = ((rank < 2) ? 3 : 0);
-    At<float>(record, sort_spec->key_at - DECAL_DEPTH_BELOW) = ((rank % 2 == 0) ? 0.25F : 2.0F);
-  } else {
-    At<uint64_t>(record, sort_spec->key_at) = KEYS[rank];
-  }
-}
+constexpr std::array<uint64_t, RANKS> RANK_KEYS = {0x0000000100000000, 0x2000080000000001, 0x4000000000000300,
+                                                   0x8000000000000000};
 
 // The stand-ins for a list sort's two entries in the probe cases (I-2 (h)), and for a rewritten sort call's one
 // function (TestWholeSort).
@@ -922,6 +923,12 @@ void ATTILA64_GAME_CALL TestSort(void** first, void** last, uint64_t /*depth*/) 
 void ATTILA64_GAME_CALL TestSortFinish(void** /*first*/, void** /*last*/) noexcept {}
 void ATTILA64_GAME_CALL TestWholeSort(void** first, void** last) noexcept {
   TestSort(first, last, 0);
+}
+void ATTILA64_GAME_CALL TestWholeSortByAddress(void** first, void** last) noexcept {
+  const SortMode kept = sort_mode;
+  sort_mode = SORT_TIES_BY_ADDRESS;
+  TestSort(first, last, 0);
+  sort_mode = kept;
 }
 
 size_t LinesWith(const std::string& text) {
@@ -984,7 +991,8 @@ int wmain(int argc, wchar_t** argv) {
   const wchar_t* elf_path = nullptr;
   bool bench = false;
   uint32_t bench_threads = 0;
-  const Pool* bench_pool = POOLS.data();
+  const Pool* named_pool = POOLS.data();
+  bool pool_named = false;
   std::string only;
   for (int argument = 2; argument < argc; ++argument) {
     const std::wstring_view text = argv[argument];
@@ -1000,10 +1008,11 @@ int wmain(int argc, wchar_t** argv) {
       constexpr std::array<std::wstring_view, POOLS.size()> NAMES = {L"soldier", L"rigid", L"decal"};
       const auto named = std::ranges::find(NAMES, text.substr(6));
       if (named == NAMES.end()) {
-        std::printf("FAIL: start: %ls: the timing arms run on the soldier, rigid or decal pool\n", argv[argument]);
+        std::printf("FAIL: start: %ls: -pool= names the soldier, rigid or decal pool\n", argv[argument]);
         return 1;
       }
-      bench_pool = &POOLS[static_cast<size_t>(named - NAMES.begin())];
+      named_pool = &POOLS[static_cast<size_t>(named - NAMES.begin())];
+      pool_named = true;
     } else if (text.starts_with(L"-only=")) {
       std::ranges::transform(text.substr(6), std::back_inserter(only), [](wchar_t unit) { return static_cast<char>(unit); });
     } else if (!text.empty() && elf_path == nullptr) {
@@ -1188,6 +1197,9 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   for (const Pool& pool : POOLS) {
+    if (pool_named && !bench && &pool != named_pool) {
+      continue;
+    }
     spec = &pool;
     fake_call = {};  // the pool before this one counted its pass-throughs (K-5)
     uint8_t* object = At8(pool.object);
@@ -1236,7 +1248,7 @@ int wmain(int argc, wchar_t** argv) {
           RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(pool.replacement), &image_base, nullptr);
       Check(caller != nullptr && entry != nullptr && fake_call.calls == 0, "the caller's and the entry's code ranges");
       if (caller == nullptr || entry == nullptr) {
-        return failures;
+        return FailureExit(failures);
       }
       static std::array<uint8_t, 0x80> other_pool;
       const auto passes_on = [&](const char* what, void* called, uint32_t index) {
@@ -1344,12 +1356,12 @@ int wmain(int argc, wchar_t** argv) {
   if (elf_path == nullptr || MapGameElf(elf_path, &image) != 0) {
     if (bench && failures == 0) {
       // Without the game's bytes the game's arm is this file's transcription: recorded, not judged.
-      spec = bench_pool;
+      spec = named_pool;
       Bench(bench_threads, false, false, [](bool ours) { return ours ? reinterpret_cast<PoolFn>(spec->entry) : &Model; });
     }
     std::printf("SKIPPED: the game-file part (soldier_pool_test.exe <renodx_attila64.dll> <game ELF>)\n");
     std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
-    return ((failures == 0) ? EXIT_SKIPPED : failures);
+    return ((failures == 0) ? EXIT_SKIPPED : FailureExit(failures));
   }
   api.game_hi = image.end;
 
@@ -1403,6 +1415,9 @@ int wmain(int argc, wchar_t** argv) {
   *std::wcsrchr(exe_dir_wide, L'\\') = L'\0';
   const std::wstring cases_dir = std::wstring(exe_dir_wide) + L"\\dll_cases";
   const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
+  std::error_code removed;
+  std::filesystem::remove_all(cases_dir, removed);
+  Check(!removed, "the plugin DLL copies of the run before are deleted");
   CreateDirectoryW(cases_dir.c_str(), nullptr);
   uint32_t copies = 0;
   // One module of the DLL (its own globals) on the image as set up above: only the game code row installed (`row`),
@@ -1477,8 +1492,8 @@ int wmain(int argc, wchar_t** argv) {
       std::printf("FAIL: bench: %d failure(s) in the checks before the timing arms: no arm was run\n", failures);
       return 1;
     }
-    const Group& group = *std::ranges::find_if(groups, [bench_pool](const Group& candidate) {
-      return std::ranges::find(candidate.pools, bench_pool) != candidate.pools.end();
+    const Group& group = *std::ranges::find_if(groups, [named_pool](const Group& candidate) {
+      return std::ranges::find(candidate.pools, named_pool) != candidate.pools.end();
     });
     const auto [plugin, result] = load(group, true, -1, nothing);
     if (result != 0 || LinesWith(applied_line(group)) != 1) {
@@ -1491,11 +1506,12 @@ int wmain(int argc, wchar_t** argv) {
       std::printf("FAIL: bench: the DLL's game start did not turn the pool on\n");
       return 1;
     }
-    spec = bench_pool;
+    spec = named_pool;
     std::array<uint8_t, ENTRY_BYTES.size()> hook_bytes;
     std::memcpy(hook_bytes.data(), At8(spec->entry), hook_bytes.size());
     return Bench(bench_threads, true, true, [&hook_bytes](bool ours) {
-      std::memcpy(At8(spec->entry), (ours ? hook_bytes : ENTRY_BYTES).data(), ENTRY_BYTES.size());
+      const std::array<uint8_t, ENTRY_BYTES.size()>& entry_bytes = (ours ? hook_bytes : ENTRY_BYTES);
+      std::memcpy(At8(spec->entry), entry_bytes.data(), entry_bytes.size());
       FlushInstructionCache(GetCurrentProcess(), At8(spec->entry), ENTRY_BYTES.size());
       return reinterpret_cast<PoolFn>(spec->entry);
     });
@@ -1545,7 +1561,12 @@ int wmain(int argc, wchar_t** argv) {
             uint8_t* record = records[layout].data() + (((layout == 0) ? item : order[item]) * RECORD_STRIDE);
             std::memset(record, 0, RECORD_STRIDE);
             At<uint32_t>(record, pool.serial_at) = item;
-            WriteKeys(record, ranks[item]);
+            if (sort_spec->decal_keys) {
+              At<int32_t>(record, sort_spec->key_at) = ((ranks[item] < 2) ? 3 : 0);
+              At<float>(record, sort_spec->key_at - DECAL_DEPTH_BELOW) = ((ranks[item] % 2 == 0) ? 0.25F : 2.0F);
+            } else {
+              At<uint64_t>(record, sort_spec->key_at) = RANK_KEYS[ranks[item]];
+            }
             lists[layout][item] = record;
           }
           void** first = lists[layout].data();
@@ -1649,7 +1670,7 @@ int wmain(int argc, wchar_t** argv) {
       const auto [plugin, result] = load(group, true, -1, nothing);
       if (result != 0 || plugin.game_started == nullptr) {
         Check(false, "the DLL's init accepts the game");
-        return failures;
+        return FailureExit(failures);
       }
       Check(LinesWith(applied_line(group)) == 1 && LinesWith(std::string("renodx_attila64: game code: ") + group.word + " pool ") == 1
                 && pool_lines(group) == 2 && *At8(group.entry) == 0xe9 && (plugin.block->rows_applied & RowBit(ROW_GAME_CODE)) != 0,
@@ -1738,7 +1759,7 @@ int wmain(int argc, wchar_t** argv) {
         spec = pool;
         const GameRuns& mine = game[static_cast<size_t>(pool - POOLS.data())];
         for (size_t index = 0; index < mine.cases.size(); ++index) {
-          if (!only.empty() && mine.cases[index].name != only) {
+          if ((!only.empty() && mine.cases[index].name != only) || (pool_named && pool != named_pool)) {
             continue;
           }
           Begin("E-2 " + Named(mine.cases[index].name));
@@ -2038,12 +2059,14 @@ int wmain(int argc, wchar_t** argv) {
 
   if (!only.empty()) {
     std::printf("%s: %d checks, %d failure(s) (-only=%s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures, only.c_str());
-    return failures;
+    return FailureExit(failures);
   }
   // I-2 (w): the rigid list's sort call windows as the start reads them. A known rewrite (its head, then the address
   // of one function for the whole list) in one window or in all four is probed through that function; with all four
-  // rewritten the game's code check still holds (no held range reaches into a window). Any other bytes in a window,
-  // or a rewrite whose function orders by address, leave the rigid list the game's and the decal list ours.
+  // rewritten the game's code check still holds (no held range reaches into a window). Any other bytes in a window
+  // (each byte of the game's two calls and two moves, in the first or the last window), or a rewrite whose function
+  // orders by address (also a second function behind the first), leave the rigid list the game's and the decal list
+  // ours.
   {
     const Group& group = groups[1];
     const auto rewrite = [](uintptr_t window, void* function) {
@@ -2054,19 +2077,44 @@ int wmain(int argc, wchar_t** argv) {
       const char* name;
       size_t rewritten;  // the windows rewritten, from the first
       SortMode mode;
-      bool garbage;  // the first window holds bytes that are neither form
-      bool other_call;  // the first window's first call goes to another function than the sort
+      bool second_function;  // windows 2 and 3 rewritten to a function that orders by address
+      size_t changed_window;
+      size_t changed_at;  // that window's byte xored with `changed_bits` (0: no byte changed)
+      uint8_t changed_bits;
       const char* rigid_word;  // nullptr: the rigid list is off
     };
-    constexpr std::array<WindowCase, 6> WINDOW_CASES = {{
-        {.name = "rigid I-2 (w) one window rewritten", .rewritten = 1, .mode = SORT_STABLE, .garbage = false, .other_call = false, .rigid_word = "game + R5"},
-        {.name = "rigid I-2 (w) four windows rewritten", .rewritten = 4, .mode = SORT_STABLE, .garbage = false, .other_call = false, .rigid_word = "R5"},
-        {.name = "rigid I-2 (w) rewrite orders by address", .rewritten = 4, .mode = SORT_TIES_BY_ADDRESS, .garbage = false, .other_call = false,
-         .rigid_word = nullptr},
-        {.name = "rigid I-2 (w) unknown bytes", .rewritten = 0, .mode = SORT_STABLE, .garbage = true, .other_call = false, .rigid_word = nullptr},
-        {.name = "rigid I-2 (w) rewrite without a function", .rewritten = 0, .mode = SORT_STABLE, .garbage = false, .other_call = false, .rigid_word = nullptr},
-        {.name = "rigid I-2 (w) a call to another function", .rewritten = 0, .mode = SORT_STABLE, .garbage = false, .other_call = true,
-         .rigid_word = nullptr},
+    // The game's window: e8 <rel32 sort>, REX.W 89 <mov rdi, r>, REX.W 89 <mov rsi, r>, e8 <rel32 finish>.
+    constexpr std::array<WindowCase, 15> WINDOW_CASES = {{
+        {.name = "rigid I-2 (w) one window rewritten", .rewritten = 1, .mode = SORT_STABLE, .second_function = false,
+         .changed_window = 0, .changed_at = 0, .changed_bits = 0, .rigid_word = "game + R5"},
+        {.name = "rigid I-2 (w) four windows rewritten", .rewritten = 4, .mode = SORT_STABLE, .second_function = false,
+         .changed_window = 0, .changed_at = 0, .changed_bits = 0, .rigid_word = "R5"},
+        {.name = "rigid I-2 (w) rewrite orders by address", .rewritten = 4, .mode = SORT_TIES_BY_ADDRESS, .second_function = false,
+         .changed_window = 0, .changed_at = 0, .changed_bits = 0, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) a second rewrite function orders by address", .rewritten = 4, .mode = SORT_STABLE,
+         .second_function = true, .changed_window = 0, .changed_at = 0, .changed_bits = 0, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) rewrite without a function", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
+         .changed_window = 0, .changed_at = 0, .changed_bits = 0, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) a call to another function", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
+         .changed_window = 0, .changed_at = 2, .changed_bits = 0x01, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) first move without REX.W", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
+         .changed_window = 0, .changed_at = 5, .changed_bits = 0x08, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) unknown bytes", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
+         .changed_window = 0, .changed_at = 6, .changed_bits = 0x10, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) first move to rsi", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
+         .changed_window = 0, .changed_at = 7, .changed_bits = 0x01, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) second move without REX.W", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
+         .changed_window = 0, .changed_at = 8, .changed_bits = 0x08, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) second move a load", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
+         .changed_window = 0, .changed_at = 9, .changed_bits = 0x02, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) second move to rdi", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
+         .changed_window = 0, .changed_at = 10, .changed_bits = 0x01, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) a finish call to another function", .rewritten = 0, .mode = SORT_STABLE,
+         .second_function = false, .changed_window = 0, .changed_at = 13, .changed_bits = 0x01, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) the last window's bytes", .rewritten = 0, .mode = SORT_STABLE, .second_function = false,
+         .changed_window = 3, .changed_at = 6, .changed_bits = 0x10, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) the last window's finish call", .rewritten = 0, .mode = SORT_STABLE,
+         .second_function = false, .changed_window = 3, .changed_at = 13, .changed_bits = 0x01, .rigid_word = nullptr},
     }};
     for (const WindowCase& window_case : WINDOW_CASES) {
       Begin(window_case.name);
@@ -2076,12 +2124,11 @@ int wmain(int argc, wchar_t** argv) {
         continue;
       }
       for (size_t window = 0; window < window_case.rewritten; ++window) {
-        rewrite(RIGID_WINDOWS[window], reinterpret_cast<void*>(&TestWholeSort));
+        rewrite(RIGID_WINDOWS[window], ((window_case.second_function && window >= 2) ? reinterpret_cast<void*>(&TestWholeSortByAddress)
+                                                                                      : reinterpret_cast<void*>(&TestWholeSort)));
       }
-      if (window_case.garbage) {
-        *At8(RIGID_WINDOWS[0] + 6) ^= 0x10;  // the first move's opcode: no register move
-      } else if (window_case.other_call) {
-        At<int32_t>(At8(RIGID_WINDOWS[0]), 1) += 0x40;  // the same call instruction, a target behind the sort's entry
+      if (window_case.changed_bits != 0) {
+        *At8(RIGID_WINDOWS[window_case.changed_window] + window_case.changed_at) ^= window_case.changed_bits;
       } else if (window_case.rewritten == 0) {
         rewrite(RIGID_WINDOWS[0], nullptr);
       }
@@ -2089,12 +2136,14 @@ int wmain(int argc, wchar_t** argv) {
       sort_spec = &POOLS[1];
       plugin.game_started(&api);
       const std::array<bool, 2> on = {window_case.rigid_word != nullptr, true};
+      const bool orders_by_address = window_case.mode != SORT_STABLE || window_case.second_function;
       char unknown_line[96];
-      std::snprintf(unknown_line, sizeof(unknown_line), "the rigid list's sort call at %#zx is not a known one", RIGID_WINDOWS[0]);
+      std::snprintf(unknown_line, sizeof(unknown_line), "the rigid list's sort call at %#zx is not a known one",
+                    RIGID_WINDOWS[window_case.changed_window]);
       Check(LinesWith(start_line(group, on, (window_case.rigid_word != nullptr) ? window_case.rigid_word : "")) == 1
                 && LinesWith(line_of(group, "game code differs (")) == 0 && LinesWith(line_of(group, "not used after game start")) == 0
                 && LinesWith(line_of(group, unknown_line)) == ((window_case.rewritten == 0) ? 1u : 0u)
-                && LinesWith(line_of(group, "the rigid list sort orders by address (")) == ((window_case.mode == SORT_STABLE) ? 0u : 1u),
+                && LinesWith(line_of(group, "the rigid list sort orders by address (")) == (orders_by_address ? 1u : 0u),
             "the probes line says what the rigid list's windows call; a window that is no known form, or a rewrite "
             "that orders by address, has its own line");
       Check(short_run_is(POOLS[1], on[0]) && short_run_is(POOLS[2], true),
@@ -2124,5 +2173,5 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
-  return failures;
+  return FailureExit(failures);
 }
