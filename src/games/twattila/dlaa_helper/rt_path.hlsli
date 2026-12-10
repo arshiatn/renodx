@@ -2506,8 +2506,15 @@ float ReflectLobeWeight(float n_dot_v, float alpha) {
 }
 #endif
 
-#if (defined(REFLECT_BAND_TRACE) || defined(LAB_REFLECT_SUM_D)) && !defined(REFLECT_WIDE)
-#error "REFLECT_BAND_TRACE and LAB_REFLECT_SUM_D are Own ReSTIR (Glossy)'s: REFLECT_WIDE builds only"
+// REFLECT_BAND_TRACE and LAB_REFLECT_SUM_D mark Own ReSTIR (Glossy)'s twins only; a lab helper's control defines reach
+// every dxc call (build.ps1), so the other compiles drop them, and the reflection filter shows specular_meta's x (the
+// marks) unfiltered in the reflection's rgb (a 1): the harness's HARNESS_REFLECT_META_STATS reads it (R-1558 C4 (5)).
+#if defined(REFLECT_BAND_TRACE) || defined(LAB_REFLECT_SUM_D)
+#define REFLECT_META_OUT
+#endif
+#if !defined(REFLECT_WIDE)
+#undef REFLECT_BAND_TRACE
+#undef LAB_REFLECT_SUM_D
 #endif
 #if defined(REFLECT_WIDE)
 // Own ReSTIR (Glossy) (R-1558 W1, round_notes attila64\designs\d_r1558_1209.md 4): reuse for every traced glossy lobe by
