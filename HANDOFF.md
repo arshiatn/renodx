@@ -1915,6 +1915,8 @@
 
 - [ ] 12-10 03:10 coord (owner: coord): done since 02:20: c13dr0 (1865c68ce), smk (smoke_ab re-pinned, R-1019 smoke queued), R-907 re-checks both APPROVE (small fix round held for RAM), c9b reviews APPROVE (c9bfx running), c11b prep READY (PB12 bench held for a batched quiet window Q2 with v3). c17a1 cut before its gate: coord commits it when scratch\c17a1_1209\build\gate.log shows exit 0.
 
+- [ ] 12-10 04:10 coord (owner: coord): ATN took the b11 trim (my picks; KP0 + SSE0 separate, G1C last). lt3_1210 applies it. 3 blind audits (Fable / Opus / Sonnet xHigh) check the CPU goals, what we missed and what the final censuses would miss; coord merges them for ATN.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
