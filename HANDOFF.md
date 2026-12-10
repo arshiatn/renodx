@@ -10,20 +10,24 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-10 15:45 (owner: coord unless named)
+## State 12-10 16:44 (owner: coord unless named)
 
-- [ ] RUNNING: merger round 6 (u3_hab -> hab, waterb + sdk_check + w1fix + w1_wtest_1210 merges, w1_vex WARP rows, gu rebase, grc gate);
-  water test R-1803: design rev 6 2be9bc8a under delta check rvwater6; route A truth VALID (A2-c PASS), A3 harness PASS, A3 code reviews
-  rvwatera3o / s, then A2b + A4; route B smoke PASS, b1 / b1t wait for the merged recorder; ksym_1210 (R-1665 kernel symbols);
-  g852v4_1210 (R-852 dip rule).
-- [ ] DONE today, merged: af7_1204, gti_1204 1a + S, ts_pl_1210, gsk_1204, refl39f_1208 -> atn-mods (6d2ed08a0); sobol / gref, u0r_hab,
-  hl_hab, ohang_1209 -> helper_ab_1201; gref re-pin (R-1017 (2)); U3 DI reset proof ALL PASS (R-800); census (R-1804); R-957 / R-963
-  closed; R-1558 switch (c) (no gain; both re-checks HOLD) waits ATN Q10; w1fix THIN_HITS fix proven + approved + GPU PASS.
-- [ ] WAITS: b11 (R-1542) for the section 13 b11-path Fable reviews (R-1783..R-1787) + ATN's 'run b11'; CPU implementations for Fable Medium;
-  GPU Fable High re-checks R-1796..R-1802 after ATN's Fable reset; hang-test window R-1753 TONIGHT (ATN pings).
-- [ ] open ATN questions: Q9 RENODX_TW_NOISE_SEED in the lab allowlist (R-1803), Q10 drop Reflection Reuse (R-1558), hg -Pacing no re-run,
-  R-1747 (Sol launch options, his), b11-time: R-1552 (SUM), R-1658 (SPF Off?), R-838 (2) (plugin-alone defaults). ATN answered 12-10 ~15:45:
-  R-1805, R-1806, R-1732, R-1734, R-1665, R-1712, R-1745 (wait), R-1753 (tonight).
+- [ ] HANG WINDOW NOW (ATN at the PC, R-1753; save-first rule: only hang-task agents start; non-hang GPU jobs held until after):
+  hangprep_1210 (R-1631 SHaRC 1.8.3 depth 4 / resampling / reflections 4K + R-952 template probe; one GPU job, stops at the first hang) and
+  wh3so_1210 (R-954 WH3 terrain SO breadcrumbs + Flush-off switch + game script) being prepared; after a restart: read their STATE.md + branches.
+- [ ] RUNNING (finish, no new lanes): watera3 (rev 8 7fe54a56 implementation -> a2b ~1 + a4 ~12 GPU min, held); rvwater8 delta check;
+  waterb (b1t_zero session fix + b1 re-run with the 8 x k256 reference, held); hgfix_1210 (hg R2 regression: Streamline refuses the own FG
+  device after a reset, eErrorExceptionHandler, 0 FG frames; base recovers; merge of hg_hab_1210 dd9eaf3e3 HELD until R2 shows frames).
+- [ ] DONE since 15:45: merger round 7 (gu 98191e8f9 -> atn-mods; x12roof f954daa87 + grc fc5dd607e -> hab); gq_w1fix2 v3 PASS (THIN_HITS fix on
+  the hoist headers); A3 re-proof PASS on F1B6D17B; b1 JUDGED (total light matches, per-pixel open: k 256 vs k 2048 history); b1t_ab exit 0;
+  sumlive_1210 (v2 SUM decides, judge 1f6f08d7, d_r1595 fix 9); drs_power tool (testbin\drs_power): replay.exe, tw_rt_harness_4k.exe,
+  tw_rt_harness_scene_4k.exe, renodx-tw-dlaa64.exe = Prefer maximum performance (DRS backups beside it); ATN may set global back to Normal.
+- [ ] ATN decided 12-10 ~16:00-16:40: Q9 NOISE_SEED allowlisted (done); Q10 R-1558 drop waits the Fable re-check R-1797; hg merge (then held,
+  see above); R-1595 SUM decides; R-1658 SPF off until b11; R-838 (2) plugin-alone ini ships placement + 12 add-on-only rows off; GPU
+  implementers stay Opus High + brief checklist (memory feedback_designs_opus); per-exe power mode by me (memory feedback_nvidia_power_mode).
+- [ ] WAITS: b11 (R-1542) for the section 13 Fable reviews + ATN's 'run b11'; CPU implementations for Fable Medium; GPU Fable High re-checks
+  R-1796..R-1802 after ATN's Fable reset; d2r power on / off timing row (R-852); storage-loss finding (ours, WH3 / Pharaoh / Troy) after A4.
+- [ ] Logs: tools\tw\testbin\scratch\coord_\after_audits_1210.md (every event); plan all_plans_1127.md (plan_check CLEAN 16:2x).
 
 ## Current round (12-10 weekly cleanup -> b11)
 
