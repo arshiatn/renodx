@@ -2721,6 +2721,9 @@ void ConfigureAddon() {
   renodx::mods::swapchain::use_resource_cloning = true;
   // GetResourceViewClone answers the views never cloned without the view map's lock (resource.hpp ViewFilterData).
   renodx::utils::resource::use_view_filter = true;
+  // Erase destroyed utils::resource entries + their sizing line (R-430 F7), the 64-bit add-on only (32-bit Attila is
+  // frozen).
+  renodx::utils::resource::use_resource_erase = ATTILA64;
   // A bind reuses its pipeline lookup's outcome until a pipeline write (pipeline.hpp BindCacheData): no map lock a bind.
   renodx::utils::pipeline::use_bind_cache = true;
   renodx::mods::swapchain::force_borderless = false;
