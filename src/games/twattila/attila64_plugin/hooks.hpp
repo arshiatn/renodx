@@ -565,7 +565,8 @@ static void PrefetchLines(uintptr_t start, size_t bytes) noexcept {
 // game's record sizes are copies the compiler must expand inline (a std::memcpy per case is merged back into one call).
 // Records in index order, as the game's loop. The record PREFETCH_RECORDS_AHEAD ahead is prefetched [Ainsworth and
 // Jones, CGO 2017]. The sfence orders the stores before the task's completion (the ring may be write-combined memory,
-// whose stores are weakly ordered: Intel SDM Vol. 3A 11.3.1).
+// whose stores are weakly ordered: Intel SDM Vol. 3A 11.3.1). A function of its own, not a lambda of CopyTaskRecords:
+// the lab builds this text as its kernel (lab_kernel.py cuts it) and gate3.py reads it by name: its second caller.
 static void CopyRecords(uint8_t* ring, const uint8_t* const* sources, size_t source_offset, uint32_t first, uint32_t end,
                         uint32_t first_ring_index, uint32_t record_bytes) noexcept {
   for (uint32_t index = first; index < end; ++index) {
