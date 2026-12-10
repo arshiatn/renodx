@@ -3312,9 +3312,8 @@ int wmain(int argc, wchar_t** argv) {
                    && site.row == ROW_GAME_CODE && site.group == site.label
                    && std::equal(ENTITY_LOADS.begin(), ENTITY_LOADS.end(), site.window.data() + SITE_MARGIN)
                    && call->form == FORM_SORT_ENTRY && call->word_count == 0 && call->window_end == 0x75a36c
-                   && range.lo == 0x75a366 && range.hi == 0x75a36c && &*call == &CALL_SITES.back(),
-               "sort entry: the row, its call-only form, its own group and its held range are the design's, the "
-               "table's last call site");
+                   && range.lo == 0x75a366 && range.hi == 0x75a36c,
+               "sort entry: the row, its call-only form, its own group and its held range are the design's");
         std::array<uint8_t, ENTITY_LOADS.size()> ours = {};
         std::memcpy(ours.data(), at(site.address), ours.size());
         int32_t displacement = 0;
@@ -3733,9 +3732,10 @@ int wmain(int argc, wchar_t** argv) {
                && Logged("sort result kernel") == (FORM_SORT_RESULT < granted_forms)
                && Logged("push_back kernels") == (FORM_PB_ENT < granted_forms)
                && Logged("stlf kernels") == (FORM_STLF_34F37F6 < granted_forms)
-               && Logged("sort entry kernel") == (FORM_SORT_ENTRY < granted_forms) && Logged("x87 maths slots 0x"),
+               && Logged("sort entry kernel") == (FORM_SORT_ENTRY < granted_forms) && Logged("x87 maths slots 0x")
+               && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1,
            "maths: the forms with a slot have their sites written, the forms behind them only checked, with no "
-           "kernel line");
+           "kernel line, every group in");
     if (granted) {
       Expect(std::equal(at(slots + granted_bytes), at(slots + granted_bytes + sizeof(uintptr_t)),
                         page_before.begin() + static_cast<ptrdiff_t>(slots + granted_bytes - memory)),
@@ -3774,9 +3774,10 @@ int wmain(int argc, wchar_t** argv) {
                                                && !holds_game_bytes(SITES[patch.label]);
                                       })
                && !Logged("x87 maths slots 0x") && logged_line(site_line(ROWS_SITE, "applied"))
-               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes,
-           "maths: no code near the game for the slots leaves the call sites checked only, said in one line, the row "
-           "and its rewrites in place in");
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes
+               && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1,
+           "maths: no code near the game for the slots leaves the call sites checked only, said in one line, the row, "
+           "every group and its rewrites in place in");
     if (plugin.game_started != nullptr) {
       plugin.game_started(&api);
       Expect(plugin.block->rows_changed.load() == 0
@@ -4221,7 +4222,7 @@ int wmain(int argc, wchar_t** argv) {
            "sites in front of it with it: the fourth alone is the game's");
   }
 
-  // The sort entry site at the install step (the table's last call site, a group of its own).
+  // The sort entry site at the install step (a group of its own).
   std::printf("  the sort entry site: the install step\n");
   const Site& entry_site = SITES[LABEL_SORT_ENTRY_75A366];
   // The site as an init left it (no run's jump behind it): the call through its form's own slot, which holds its
@@ -4317,6 +4318,12 @@ int wmain(int argc, wchar_t** argv) {
     Expect(sort_out && entry_site_written() && Logged("sort result kernel"),
            "sort entry: the sort result's second site refused by the loader is out alone: its first site and the "
            "sort entry site are written");
+    refused_patch = [](uintptr_t at) { return at == SITES[LABEL_SORT_ENTRY_75A366].address; };
+    const auto [entry_plugin, entry_out] = call_group_out(L"sort_entry_refused", 0, 0, 0, entry_site,
+                                                          REFUSAL_WRITE_FAILED);
+    refused_patch = nullptr;
+    Expect(entry_out && holds_game_bytes(entry_site) && !Logged("sort entry kernel") && Logged("sort result kernel"),
+           "sort entry: its own site refused by the loader is out alone, the game's bytes, with no kernel line");
   }
 
   // The row behind other rows of the plugin: the lead in front of its stubs is the part of the gap that those rows'

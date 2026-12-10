@@ -772,8 +772,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // kernels or the slots nothing is written, the sites are only checked and their groups stay in. A site the loader
   // refuses is out alone (a call site is a group of its own) and the later ones go on. With the add-on's value key 0
   // nothing is written, as for the row's stubs.
-  // The block also holds the call-only forms' kernels (sort result, entry copy, 16-byte copy: their sites are the
-  // call alone, or the call and one nop), each with a slot of its own behind the maths forms'.
+  // The block also holds the call-only forms' kernels (sort result, entry copy, 16-byte copy, sort entry: their sites
+  // are the call alone, or the call and one nop), each with a slot of its own behind the maths forms'.
   // First the row's rewrites in place (sites.h CODE_PATCHES). They need no kernel and no slot, so they go in with or
   // without the kernels.
   // The line-of-sight cell copy (two sites that follow each other, CELL_COPY_3064CFB then CELL_COPY_3064D08): the
