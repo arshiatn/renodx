@@ -137,12 +137,33 @@ std::array<AppliedSite, SITES.size()> applied_sites = {};
 std::array<bool, PFX_BLOCKS.size()> pfx_written = {};
 // PFX_BLOCKS as the step and the game's start read it: through a volatile pointer, so every pin is read from the
 // DLL's data when they run and none is folded into the code at build time (a table without pins would compile the
-// writing away; the tests write stand-in pins into a loaded copy's table).
-const PfxBlock* volatile pfx_blocks = PFX_BLOCKS.data();
-// A PerfFix block's column in the step's line: A1 (floor and ceil), K, K-S.
+// writing away; the tests write stand-in pins into a loaded copy's table). Nothing writes the pointer.
+const PfxBlock* const volatile pfx_blocks = PFX_BLOCKS.data();
+// A PerfFix block's column in the step's line: A1 (floor and ceil), K, K-S; a block without a form has none.
 inline constexpr std::array<uint8_t, 5> PFX_LINE_COLUMNS = {0, 0, 0, 1, 2};
 static_assert(PFX_FORM_KS == PFX_LINE_COLUMNS.size() - 1 && PFX_LINE_COLUMNS[PFX_FORM_K] == 1
               && PFX_LINE_COLUMNS[PFX_FORM_A1_CEIL] == 0);
+constexpr bool PfxFormRounds(uint8_t form) {
+  return form == PFX_FORM_A1_FLOOR || form == PFX_FORM_A1_CEIL;
+}
+// The calling thread's floating-point control state, and whether it is the default our forms need: x87 rounding to
+// nearest with its six exceptions masked, and MXCSR with its six masked and denormals-are-zero clear (precision
+// control, MXCSR's rounding and flush-to-zero and the sticky flags do not count). The game's block ORs its mode into
+// the thread's rounding bits, so only from nearest does it floor or ceil, and it rounds a denormal away from zero
+// where the rounding form with denormals-are-zero gives 0; with an exception unmasked the game's block and ours trap
+// at different inputs. Ours: the same two masks PerfFix 7.7.1's watcher tests (tests\perffix_blocks_test.cpp T-P2
+// runs the states: 0 differ in the default ones, the others must differ).
+struct FpControl {
+  uint16_t x87 = 0;
+  uint32_t mxcsr = 0;
+  bool is_default = false;
+};
+inline FpControl ReadFpControl() {
+  FpControl control = {.mxcsr = _mm_getcsr()};
+  __asm__ volatile("fnstcw %0" : "=m"(control.x87));
+  control.is_default = (control.x87 & 0xc3f) == 0x3f && (control.mxcsr & 0x1fc0) == 0x1f80;
+  return control;
+}
 // The maths kernels as init placed them (game_code.hpp): their block, memory of the plugin's own, and the forms'
 // pointer slots in code near the game; nullptr = none placed. The block lives for the process: the call sites reach
 // it for as long as the game runs, so nothing frees it but init's own withdraw loop, before any game code runs.
@@ -1016,14 +1037,35 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // a block. Each block is judged alone by its bytes in memory: his pinned bytes are written over; the game's own and
   // anything else are left, and so are his where the block has no form or its form's instruction set is off. The step
   // refuses no row, takes no memory and nothing of it is put back: the game code row's bits stay its groups' alone.
-  // His watcher thread may write the game's block back over a rounding block of ours later, as over his own: the
-  // game's block is right in every state (the game's start counts those).
-  // The test arm PerfFixCensus writes one line per block to a file instead, whatever the other keys and PerfFix's
-  // version say, and no block.
+  // Same results, and the floating-point state they hold in (ReadFpControl above): our forms give the game's block's
+  // integer for every float in the default state only; with another x87 rounding mode, denormals-are-zero or an
+  // unmasked exception a rounding form differs (the chop forms differ only by a trap). Which state the game's threads
+  // are in at these blocks:
+  // - Windows starts every thread at x87 0x27f and MXCSR 0x1f80 (Microsoft, "x64 calling convention": FpCsr, MxCsr),
+  //   and the battle step's thread was measured there (1.3.40: x87 0x27f, mxcsr 0x1fb2 = 0x1f80 + sticky flags).
+  // - The game's code: its only x87 control-word writes are these blocks themselves (2,973 blocks, each loads the
+  //   saved word again at its end), it imports nothing of fenv, and its only MXCSR write is the sound engine's
+  //   flush-to-zero pair on the audio thread, put back (our read of the game's file).
+  // - The loader 1.3.40: no CRT control function imported (_controlfp, _control87, _fpreset, _clearfp, fenv), no
+  //   ldmxcsr; 8 fnstcw, each followed by a set and a restoring fldcw around one fistp; one fninit (0x37f: rounding
+  //   to nearest, masked) (its import table and an opcode count, nothing else of it read).
+  // - D3D11 has no D3D9-style precision switch; another module in the process (an overlay, a driver, another mod)
+  //   is not proven.
+  // So no state other than the default is known to occur, and it is not assumed: init runs on the loader's thread
+  // before any game code and before the game starts a thread (each of those begins at Windows' default), and the
+  // step writes nothing unless this thread's state is the default; the game's start reads its thread's again and
+  // counts the row as changed where a rounding block of ours stands in another state; and
+  // PerfFix 7.7.1 (required above) samples every game thread and writes the game's block back over the rounding
+  // blocks, ours as his own, where one stays off the default: the game's block is right in every state (the game's
+  // start counts those). Between such a thread's change and his put-back (he looks every 10 s) a rounding block of
+  // ours gives what his gives, not what the game's gives.
+  // The test arm PerfFixCensus writes one line per block to a file instead, and no block: it needs the game code row
+  // in, as the step does, and runs whatever the row's other keys, PerfFix's version and this thread's state say.
   {
     const std::span<const PfxBlock> pfx_table(pfx_blocks, PFX_BLOCKS.size());
     const bool census = ini_int(INI_PERFFIX_CENSUS, 0) == 1;
-    char off[64] = {};
+    const FpControl fp_control = ReadFpControl();
+    char off[96] = {};
     uint64_t text_hash = 0;
     perffix_module::ModuleState perffix_state = perffix_module::PERFFIX_NOT_LOADED;
     if ((block.rows_tried & RowBit(ROW_GAME_CODE)) == 0) {
@@ -1043,6 +1085,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
           std::snprintf(off, sizeof(off), "no 7.7.1 pins yet, checked only");
         } else if (!game_code_wanted) {
           std::snprintf(off, sizeof(off), "checked only");
+        } else if (!fp_control.is_default) {
+          std::snprintf(off, sizeof(off), "floating-point state not the default (x87 %#x, mxcsr %#x)",
+                        uint32_t{fp_control.x87}, fp_control.mxcsr);
         }
       }
     }
@@ -1077,8 +1122,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                        live.hash, ((live.hash == pfx.game_hash) ? "GAME" : "NOT_GAME"));
         }
         std::fclose(census_file);
-        loader->log("renodx_attila64: perffix blocks: census of %zu rows (PerfFix %s) to %ls", pfx_table.size(),
-                    module_words, census_path);
+        loader->log("renodx_attila64: perffix blocks: census of %zu rows (PerfFix %s; x87 %#x, mxcsr %#x) to %ls",
+                    pfx_table.size(), module_words, uint32_t{fp_control.x87}, fp_control.mxcsr, census_path);
       } else {
         loader->log("renodx_attila64: perffix blocks: the census file could not be opened, nothing written");
       }
@@ -1113,8 +1158,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
           }
         } else if (!pinned_his) {
           ++games_own;
-        } else if (pfx.form == PFX_FORM_NONE
-                   || (avx512_off != nullptr && PFX_LINE_COLUMNS[pfx.form] == PFX_LINE_COLUMNS[PFX_FORM_A1_FLOOR])) {
+        } else if (pfx.form == PFX_FORM_NONE || (avx512_off != nullptr && PfxFormRounds(pfx.form))) {
           ++his_kept;
         } else if (api->patch(pfx.fld, live.bytes.data() + pfx.store_back, game_code::EncodePfxBlock(pfx).bytes.data(),
                               pfx.length)
@@ -1836,7 +1880,8 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
   // thread writes the game's blocks back over his rounding blocks when a thread's floating-point state is not the
   // default, and the game's block is right in every state; it never puts a chop block back. Anything else counts as
   // changed, and the row with it (shown only). Both ours and put-back rounding blocks: his put-back ran into init's
-  // writes, and the line says so.
+  // writes, and the line says so. This thread's own state is read as init read its thread's: a rounding block of ours
+  // under another state than the default gives other integers than the game's, so the row counts as changed too.
   if (std::ranges::count(pfx_written, true) != 0) {
     size_t ours = 0;
     size_t rounding_ours = 0;
@@ -1848,7 +1893,7 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
       if (!pfx_written[index]) continue;
       const PfxBlock& pfx = pfx_table[index];
       const auto* live = reinterpret_cast<const uint8_t*>(uintptr_t{pfx.fld});
-      const bool rounding = PFX_LINE_COLUMNS[pfx.form] == PFX_LINE_COLUMNS[PFX_FORM_A1_FLOOR];
+      const bool rounding = PfxFormRounds(pfx.form);
       if (std::memcmp(live, game_code::EncodePfxBlock(pfx).bytes.data(), pfx.length) == 0) {
         ++ours;
         rounding_ours += (rounding ? 1 : 0);
@@ -1866,8 +1911,15 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
       block.rows_changed.fetch_or(RowBit(ROW_GAME_CODE));
       std::snprintf(first_words, sizeof(first_words), " (first %#x)", first_changed);
     }
-    loader->log("renodx_attila64: perffix blocks at game start: %zu ours, %zu put back by PerfFix, %zu changed%s%s", ours,
-                put_back, changed, first_words, ((rounding_ours != 0 && put_back != 0) ? ", partly put back" : ""));
+    char state_words[96] = {};
+    if (const FpControl fp_control = ReadFpControl(); rounding_ours != 0 && !fp_control.is_default) {
+      block.rows_changed.fetch_or(RowBit(ROW_GAME_CODE));
+      std::snprintf(state_words, sizeof(state_words), ", floating-point state not the default (x87 %#x, mxcsr %#x)",
+                    uint32_t{fp_control.x87}, fp_control.mxcsr);
+    }
+    loader->log("renodx_attila64: perffix blocks at game start: %zu ours, %zu put back by PerfFix, %zu changed%s%s%s",
+                ours, put_back, changed, first_words, ((rounding_ours != 0 && put_back != 0) ? ", partly put back" : ""),
+                state_words);
   }
   // The fatigue memo's two sites as its hooks left them and the game code it stands on, once more, while its gate is
   // set (after an "off" at init nothing of its is in to compare). A change clears the gate for good: the lookup's

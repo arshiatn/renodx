@@ -972,7 +972,8 @@ inline void MirrorAnimationPages(int pages) {
 
 // Every present with Result() READY on a v2 block, beside MirrorRestartValues: a restart-only on / off row (Skip Sprite
 // Shadow Builds, Parallel Node Clears, List Warm, Sound Guard, and the game code row's AVX2 Game Code, Faster Line Of
-// Sight, Faster Fatigue Lookups and Faster Soldier Pool) for the next start into its ReShade.ini
+// Sight, AVX-512 Game Code, Faster Engine Fix Conversions, Faster Fatigue Lookups and Faster Soldier Pool) for the
+// next start into its ReShade.ini
 // [Attila64Plugin.Values] key, which the plugin reads at its init. Only while the plugin offers the row (a row that is not offered leaves its key
 // alone, as Faster Game CPU Code's). Read once (text that is no plain decimal number stays unmirrored and is written
 // back as 0 / 1), then written only when it differs, with one log line per write. Pending: the row against the key this

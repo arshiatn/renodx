@@ -1007,7 +1007,7 @@ int wmain(int argc, wchar_t** argv) {
 
     enum Module : uint8_t { MODULE_NONE, MODULE_OTHER, MODULE_771 };
     enum Start : uint8_t { START_NONE, START_INTACT, START_ALL_PUT_BACK, START_ONE_PUT_BACK, START_K_GAMES, START_KS_GAMES,
-                           START_RANDOM };
+                           START_RANDOM, START_FP_STATE };
     struct DllCase {
       const wchar_t* folder;
       Module module = MODULE_771;
@@ -1024,7 +1024,21 @@ int wmain(int argc, wchar_t** argv) {
       const char* off = nullptr;                // the step's "nothing written" word (nullptr: it writes)
       const char* avx512_off = nullptr;         // the line's AVX-512 word (nullptr: the rounding form is written)
       Start start = START_NONE;
+      uint16_t x87 = 0;                         // init's thread's x87 control word (0: the test thread's own)
+      uint32_t mxcsr = 0;                       // and its MXCSR (0: the test thread's own)
     };
+    // The floating-point control state of this thread, as Windows started it; a case's own around the plugin's calls.
+    const auto x87_control = [] {
+      uint16_t word = 0;
+      __asm__ volatile("fnstcw %0" : "=m"(word));
+      return word;
+    };
+    // fnclex first: a sticky flag must not trap when a case unmasks its exception.
+    const auto set_x87_control = [](uint16_t word) { __asm__ volatile("fnclex; fldcw %0" : : "m"(word)); };
+    const uint16_t own_x87 = x87_control();
+    const uint32_t own_mxcsr = _mm_getcsr();
+    Expect((own_x87 & 0xc3f) == 0x3f && (own_mxcsr & 0x1fc0) == 0x1f80,
+           "the test thread's floating-point state is the default");
     const auto xstate_7 = []() -> DWORD64 { return 0x7; };
     const auto xstate_67 = []() -> DWORD64 { return 0x67; };
     const auto xstate_e7 = []() -> DWORD64 { return 0xe7; };
@@ -1058,6 +1072,21 @@ int wmain(int argc, wchar_t** argv) {
          .start = START_KS_GAMES},
         {.folder = L"start_random", .xstate = xstate_e7, .avx512_off = (cpu_bit ? nullptr : no_bit_word),
          .start = START_RANDOM},
+        // The floating-point state gate: init's thread off the default writes nothing (the x87 rounding mode; an x87
+        // exception unmasked; MXCSR's denormals-are-zero); precision control does not count.
+        {.folder = L"fp_x87_down", .xstate = xstate_e7,
+         .off = "floating-point state not the default (x87 0x67f, mxcsr 0x1f", .x87 = 0x67f},
+        {.folder = L"fp_x87_unmasked", .xstate = xstate_e7,
+         .off = "floating-point state not the default (x87 0x27e, mxcsr 0x1f", .x87 = 0x27e},
+        {.folder = L"fp_daz", .xstate = xstate_e7,
+         .off = "floating-point state not the default (x87 0x27f, mxcsr 0x1f", .mxcsr = 0x1fc0},
+        {.folder = L"fp_precision", .xstate = xstate_e7, .avx512_off = (cpu_bit ? nullptr : no_bit_word), .x87 = 0x37f},
+        {.folder = L"start_fp_state", .xstate = xstate_e7, .avx512_off = (cpu_bit ? nullptr : no_bit_word),
+         .start = START_FP_STATE},
+        // The census needs the game code row in (P-1) and nothing else: not the default floating-point state either.
+        {.folder = L"census_row_0", .row = false, .census = true, .off = "the game code row is out"},
+        {.folder = L"census_row_refused", .row_refused = true, .census = true, .off = "the game code row is refused"},
+        {.folder = L"census_fp_state", .blocks_key = L"0", .census = true, .x87 = 0xa7f},
     };
     static uintptr_t refused_block = 0;
     HMODULE stand_in = nullptr;
@@ -1149,7 +1178,16 @@ int wmain(int argc, wchar_t** argv) {
       }
       refused_block = (dll_case.patch_refused ? PFX_BLOCKS[plants[PLANT_K]].fld : 0);
       refused_patch = [](uintptr_t at) { return at == refused_block; };
-      expect(plugin.init(&api) == 0, "init accepts the game");
+      if (dll_case.x87 != 0) {
+        set_x87_control(dll_case.x87);
+      }
+      if (dll_case.mxcsr != 0) {
+        _mm_setcsr(dll_case.mxcsr);
+      }
+      const int init_result = plugin.init(&api);
+      set_x87_control(own_x87);
+      _mm_setcsr(own_mxcsr);
+      expect(init_result == 0, "init accepts the game");
       refused_patch = nullptr;
 
       const uint32_t rows = plugin.block->rows_applied;
@@ -1188,8 +1226,26 @@ int wmain(int argc, wchar_t** argv) {
       }
       const bool rounding_written = dll_case.avx512_off == nullptr;
       const bool k_written = !dll_case.patch_refused;
-      if (dll_case.census) {
-        // I-P6: the census arm, whatever the other keys say: every row in the file, no block written.
+      if (dll_case.off != nullptr) {
+        char line[160];
+        std::snprintf(line, sizeof(line), "perffix blocks: %s", dll_case.off);
+        expect(lines_with(line) == 1 && lines_with("perffix blocks:") == 1 && lines_with(", nothing written") >= 1
+                   && spans_changed == 0,
+               "the step's one line says why, and no block is written");
+        expect(GetFileAttributesW(census_path.c_str()) == INVALID_FILE_ATTRIBUTES,
+               "I-P6: a step that says why it is off writes no census file (the census needs the game code row in)");
+        if (dll_case.module == MODULE_OTHER) {
+          std::snprintf(line, sizeof(line), "perffix blocks: PerfFix is not 7.7.1 (text %016llx), nothing written",
+                        stand_in_hash);
+          expect(lines_with(line) == 1, "I-P2: the line names the other version's text hash");
+        }
+      } else if (dll_case.census) {
+        // I-P6: the census arm, whatever the other keys and the thread's state say: every row in the file, no block
+        // written; its line carries the thread's control words.
+        char state_words[48];
+        std::snprintf(state_words, sizeof(state_words), "; x87 %#x, mxcsr 0x",
+                      uint32_t{(dll_case.x87 != 0) ? dll_case.x87 : own_x87});
+        expect(lines_with(state_words) == 1, "I-P6: the census line names init's thread's floating-point state");
         std::ifstream file(census_path);
         std::string line;
         std::getline(file, line);
@@ -1223,17 +1279,6 @@ int wmain(int argc, wchar_t** argv) {
                "I-P6: the census writes no block and its one line");
         file.close();
         DeleteFileW(census_path.c_str());
-      } else if (dll_case.off != nullptr) {
-        char line[160];
-        std::snprintf(line, sizeof(line), "perffix blocks: %s", dll_case.off);
-        expect(lines_with(line) == 1 && lines_with("perffix blocks:") == 1 && lines_with(", nothing written") >= 1
-                   && spans_changed == 0,
-               "the step's one line says why, and no block is written");
-        if (dll_case.module == MODULE_OTHER) {
-          std::snprintf(line, sizeof(line), "perffix blocks: PerfFix is not 7.7.1 (text %016llx), nothing written",
-                        stand_in_hash);
-          expect(lines_with(line) == 1, "I-P2: the line names the other version's text hash");
-        }
       } else {
         // I-P1, I-P3, C-I: the pinned blocks with a form are written, each one alone; the line's counts are exact.
         expect(ours(PLANT_K) == k_written && ours(PLANT_KS) && ours(PLANT_FLOOR) == rounding_written
@@ -1268,8 +1313,17 @@ int wmain(int argc, wchar_t** argv) {
         };
         const char* line = "perffix blocks at game start: 4 ours, 0 put back by PerfFix, 0 changed";
         bool row_changed = false;
+        bool line_goes_on = false;
         char changed_line[160];
         switch (dll_case.start) {
+          case START_FP_STATE:
+            // The game's start on a thread that rounds up: the rounding blocks of ours give other integers there.
+            line = "perffix blocks at game start: 4 ours, 0 put back by PerfFix, 0 changed, floating-point state not the "
+                   "default (x87 0xa7f, mxcsr 0x1f";
+            line_goes_on = true;
+            row_changed = true;
+            set_x87_control(0xa7f);
+            break;
           case START_ALL_PUT_BACK:
             games_block(PLANT_FLOOR);
             games_block(PLANT_CEIL);
@@ -1299,9 +1353,11 @@ int wmain(int argc, wchar_t** argv) {
           default: break;
         }
         plugin.game_started(&api);
+        set_x87_control(own_x87);
         const std::shared_lock lock(log_mutex);
-        const bool line_exact = std::ranges::count_if(log_lines, [line](const std::string& logged) {
-          return logged == std::string("renodx_attila64: ") + line;
+        const bool line_exact = std::ranges::count_if(log_lines, [line, line_goes_on](const std::string& logged) {
+          const std::string expected = std::string("renodx_attila64: ") + line;
+          return (line_goes_on ? logged.starts_with(expected) : logged == expected);
         }) == 1;
         std::snprintf(what, sizeof(what), "case %ls: I-P4: the game's start says exactly: %s; the row %s", dll_case.folder,
                       line, (row_changed ? "counts as changed" : "does not count as changed"));

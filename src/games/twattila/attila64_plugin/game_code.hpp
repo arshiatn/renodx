@@ -1291,7 +1291,8 @@ inline constexpr size_t LEAD_GAP_BYTES = 0x400;
 
 // The PerfFix blocks step's forms (sites.h PfxBlock, main.cpp): our bytes for one of PerfFix 7.7.1's placed
 // float-to-integer blocks, built from the block's record and written over [fld, fld + length). The same integer as the
-// game's block for every float (tests\game_code_test.cpp runs them against the game's own blocks); rax is left as the
+// game's block for every float in the default floating-point state (tests\perffix_blocks_test.cpp runs them against the
+// game's own blocks, and main.cpp's step tells the states); rax is left as the
 // result, which the table's rows have proven dead.
 // Ours, encoded from the Intel SDM: Vol. 2 VMOVSS (EVEX.LLIG.F3.0F.W0 10 /r), VCVTSS2SI (EVEX.LLIG.F3.0F.W0 2D /r,
 // with embedded rounding), CVTTSS2SI (F3 0F 2C /r), FNSTCW (D9 /7), MOV (89 /r, 8B /r), OR (0B /r), NOP (the
