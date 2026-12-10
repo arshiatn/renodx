@@ -733,14 +733,12 @@ inline constexpr uint32_t PREFETCH_PARTS = CONTACT_BENCH_PARTS;
 #else
 inline constexpr uint32_t PREFETCH_PARTS = PART_APPLY | PART_DETECT_OBJECTS | PART_DETECT_CHAIN;
 #endif
-// Every cache line of [start, start + bytes), once, rising. The lines are counted: a walk by address would not end for
-// a range at the top of the address space. A prefetch writes nothing and cannot fault (Intel SDM PREFETCHh, AMD APM
-// PREFETCHlevel).
-static void PrefetchLines(uintptr_t start, size_t bytes) noexcept {
-  const uintptr_t first_line = start & ~uintptr_t{CACHE_LINE_BYTES - 1};
-  const size_t lines = (start - first_line + bytes + CACHE_LINE_BYTES - 1) / CACHE_LINE_BYTES;
-  for (size_t line = 0; line < lines; ++line) {
-    PrefetchRead(reinterpret_cast<const void*>(first_line + (line * CACHE_LINE_BYTES)));
+// Every cache line the bytes [start, start + bytes) touch, once, in address order.
+static void PrefetchLines(const void* start, size_t bytes) noexcept {
+  const auto first_byte = reinterpret_cast<uintptr_t>(start);
+  for (uintptr_t line = first_byte & ~uintptr_t{CACHE_LINE_BYTES - 1}; line < first_byte + bytes;
+       line += CACHE_LINE_BYTES) {
+    PrefetchRead(reinterpret_cast<const void*>(line));
   }
 }
 struct ContactNode {
@@ -3092,8 +3090,7 @@ static uint32_t RunRegionShare(uint32_t slot) noexcept {
       // used as an address only.
       if ((prefetch_parts & PART_DETECT_OBJECTS) != 0) {
         if (place + DETECT_AHEAD < chunk_end) {
-          PrefetchLines(reinterpret_cast<uintptr_t>(contact.objects[place + DETECT_AHEAD]),
-                        OBJECT_CELL_COUNT + sizeof(uint32_t));
+          PrefetchLines(contact.objects[place + DETECT_AHEAD], OBJECT_CELL_COUNT + sizeof(uint32_t));
         }
         if (place + (DETECT_AHEAD / 2) < chunk_end) {
           void* const near_object = contact.objects[place + (DETECT_AHEAD / 2)];
@@ -3180,7 +3177,7 @@ static uint32_t RunRegionShare(uint32_t slot) noexcept {
           void* const next = At<void*>(node, offsetof(ContactNode, next));
           if (next != nullptr && (prefetch_parts & PART_DETECT_CHAIN) != 0) {
             void* const next_record = At<void*>(next, offsetof(ContactNode, record));
-            PrefetchLines(reinterpret_cast<uintptr_t>(next_record), RECORD_RADIUS + sizeof(float));
+            PrefetchLines(next_record, RECORD_RADIUS + sizeof(float));
             PrefetchRead(static_cast<const uint8_t*>(next_record) + RECORD_TIE);
             PrefetchRead(At<void*>(next, offsetof(ContactNode, next)));
           }
@@ -3654,12 +3651,12 @@ inline constexpr HelperTable HELPER_TABLE;
       // once the rest of the tick is the game's own walk.
       if (apply_prefetches && !plain_rest && place + APPLY_AHEAD < object_count) {
         const ContactItem& ahead = contact_items[place + APPLY_AHEAD];
-        PrefetchLines(reinterpret_cast<uintptr_t>(ahead.object) + OBJECT_ID,
+        PrefetchLines(static_cast<const uint8_t*>(ahead.object) + OBJECT_ID,
                       OBJECT_CELL_COUNT + sizeof(uint32_t) - OBJECT_ID);
         if (ahead.mode == CONTACT_FAST && ahead.node_count != 0) {
           const ContactNode* kept = &contact_nodes[ahead.first_node];
           for (uint32_t listed_record = 0; listed_record < APPLY_RECORDS && kept != nullptr; ++listed_record) {
-            PrefetchLines(reinterpret_cast<uintptr_t>(kept->record), RECORD_TIE + sizeof(uint32_t));
+            PrefetchLines(kept->record, RECORD_TIE + sizeof(uint32_t));
             kept = kept->next;
           }
         }

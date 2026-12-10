@@ -172,7 +172,7 @@ __attribute__((target("prfchw"))) void SweepsWithWriteIntent(void* list, uint32_
     }
   }
   for (uint32_t index = cursor; index < end; ++index) {
-    battle_step::PrefetchLines(At<uintptr_t>(instances[index], 0x70) + 0x4, 0x20);
+    PrefetchLines(At<uintptr_t>(instances[index], 0x70) + 0x4, 0x20);
   }
 }
 

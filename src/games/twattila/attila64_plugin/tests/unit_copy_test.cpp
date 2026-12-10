@@ -443,11 +443,11 @@ int wmain() {
   {
     const auto walk = reinterpret_cast<uintptr_t>(arena.data()) + 128;
     recorded_count = 0;
-    battle_step::PrefetchLines(walk - 1, 2);
-    battle_step::PrefetchLines(walk, 0);
+    PrefetchLines(walk - 1, 2);
+    PrefetchLines(walk, 0);
     const bool two_lines = recorded_count == 2 && recorded_lines[0] == walk - 64 && recorded_lines[1] == walk;
     recorded_count = 0;
-    std::thread top_walk([] { battle_step::PrefetchLines(UINTPTR_MAX - 31, 16); });
+    std::thread top_walk([] { PrefetchLines(UINTPTR_MAX - 31, 16); });
     if (WaitForSingleObject(top_walk.native_handle(), 5000) != WAIT_OBJECT_0) {
       std::printf("FAIL: C12: the walk over the address space's last line does not end\n");
       std::printf("FAIL: %d checks, %d failure(s)\n", checks + 1, failures + 1);
