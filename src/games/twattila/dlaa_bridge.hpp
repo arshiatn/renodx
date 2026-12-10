@@ -198,6 +198,8 @@ struct Watchdog {
   std::atomic<uint64_t> waited = 0;
   // The helper stopped, did not answer or its GPU work stayed stuck: off until the next start (the addon's unload).
   std::atomic<bool> failed = false;
+  // The watcher after the helper's end: nothing the game's GPU waited for from it, or its rescue freed all of it.
+  std::atomic<bool> freed = false;
 };
 
 struct Bridge {
@@ -544,7 +546,8 @@ inline bool Start(ID3D11Device* device) {
 
   const std::wstring path = internal::HelperPath();
   // "restarts <n>": the fresh helpers so far, which decide whether this one ends for another after a GPU reset.
-  std::wstring command = L"\"" + path + L"\" " + std::to_wstring(GetCurrentProcessId()) + L" restarts " + std::to_wstring(bridge.restarts);
+  std::wstring command = L"\"" + path + L"\" " + std::to_wstring(GetCurrentProcessId()) + L" restarts "
+                        + std::to_wstring(bridge.restarts);
   STARTUPINFOW startup = {.cb = sizeof(STARTUPINFOW)};
   if (!CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
                       nullptr, &startup, &information)) {
@@ -660,7 +663,10 @@ inline bool Start(ID3D11Device* device) {
           for (const RetiredFence& retired : bridge.watchdog.retired) add(retired.recovery, retired.value);
           add(bridge.watchdog.recovery, bridge.watchdog.waited.load());
         }
-        if (copy_count == 0) return;
+        if (copy_count == 0) {
+          bridge.watchdog.freed.store(true);
+          return;
+        }
         PROCESS_INFORMATION rescue = {};
         const auto start_rescue = [&](LPPROC_THREAD_ATTRIBUTE_LIST attributes) {
           STARTUPINFOEXW startup = {.StartupInfo = {.cb = static_cast<DWORD>((attributes != nullptr) ? sizeof(STARTUPINFOEXW) : sizeof(STARTUPINFOW))},
@@ -737,6 +743,7 @@ inline bool Start(ID3D11Device* device) {
         }
         for (size_t index = 0; index < copy_count; ++index) CloseHandle(copies[index]);
         if (not_freed.empty()) {
+          bridge.watchdog.freed.store(true);
           renodx::utils::log::w("[Total War] DLAA: the helper stopped; what the game's GPU waited for from it was freed.");
         } else {
           renodx::utils::log::w("[Total War] DLAA: the helper stopped; what the game's GPU waited for from it was not freed (", not_freed, ").");
@@ -1091,6 +1098,7 @@ inline void Shutdown() {
   bridge.started = false;
   bridge.failed = false;
   bridge.watchdog.failed.store(false);
+  bridge.watchdog.freed.store(false);
   bridge.texture_failures = 0;
   bridge.texture_retry_ms = 0;
   bridge.texture_failed_size = {};
@@ -1107,14 +1115,18 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     DXGI_FORMAT fg_format = DXGI_FORMAT_UNKNOWN, bool reflections = false, uint32_t upscaler = UPSCALER_DLSS,
                     uint32_t fg_backend = FG_BACKEND_DLSS, uint32_t rr_extra = 0u, bool hit_distance_fill = false) {
   // A helper that ended for a fresh one (HELPER_EXIT_RESTART: a GPU reset removed Streamline's devices) is started again
-  // as on the first start, once its watcher is done (no wait here: the rescue it ran freed what the game's GPU waited for
-  // from it; frames go on without the helper until then). Any other end keeps it off (HelperLost).
-  if (DWORD exit_code = STILL_ACTIVE; bridge.watchdog.failed.load() && bridge.watcher != nullptr && WaitForSingleObject(bridge.watcher, 0) == WAIT_OBJECT_0
-                                      && GetExitCodeProcess(bridge.process, &exit_code) && exit_code == HELPER_EXIT_RESTART) {
+  // as on the first start, once its watcher is done (no wait here; frames go on without the helper until then) and freed
+  // what the game's GPU waited for from it (else Shutdown would drop the recovery handles a stuck wait still needs). Any
+  // other end keeps it off (HelperLost).
+  if (DWORD exit_code = STILL_ACTIVE; bridge.watchdog.failed.load() && bridge.watchdog.freed.load()
+                                      && bridge.watcher != nullptr && WaitForSingleObject(bridge.watcher, 0) == WAIT_OBJECT_0
+                                      && GetExitCodeProcess(bridge.process, &exit_code)
+                                      && exit_code == HELPER_EXIT_RESTART) {
     ++bridge.restarts;
     bridge.rt_device_next = bridge.shared->rt_device + 1;
-    renodx::utils::log::i(std::format("[Total War] DLAA: a GPU reset removed frame generation's device: the helper starts again ({} of {}).",
-                                      bridge.restarts, HELPER_RESTARTS));
+    renodx::utils::log::i(std::format(
+        "[Total War] DLAA: a GPU reset removed Streamline's devices: the helper starts again ({} of {}).", bridge.restarts,
+        HELPER_RESTARTS));
     Shutdown();
   }
   if (internal::HelperLost()) return false;

@@ -193,6 +193,13 @@ class FrameGeneration12 {
     // Streamline once; a device that could not be made is tried again each second and at the next set (no new device is
     // made in this process while anything holds a removed one: MakeOwnDevice).
     if (!initialized_) {
+      // Streamline stopped after a GPU reset (Shutdown) and nvngx_dlssg stayed loaded: it keeps the first sl.common's
+      // log callback (Streamline 2.14.16 commonEntry.cpp:1476) and calls it from slSetD3DDevice's NGX start, a call into
+      // freed memory once a new sl.common loads elsewhere. No second slInit in this process (outside Streamline's
+      // contract, ProgrammingGuide 2.15): a fresh helper takes Streamline (main.cpp end_for_fresh_helper).
+      if (dlssg_outlived_streamline_ && GetModuleHandleW(L"nvngx_dlssg.dll") != nullptr) {
+        return Fail("after a GPU reset, DLSS Frame Generation returns when the game restarts");
+      }
       const std::wstring interposer = folder + L"\\sl.interposer.dll";
       if (GetFileAttributesW(interposer.c_str()) == INVALID_FILE_ATTRIBUTES) return Fail("sl.interposer.dll is not next to the helper");
       if (!sl::security::verifyEmbeddedSignature(interposer.c_str())) return Fail("sl.interposer.dll is not signed by NVIDIA");
@@ -231,15 +238,6 @@ class FrameGeneration12 {
         return Fail(std::format("DLSS Frame Generation is not supported here ({}): an RTX 40 or newer GPU, a recent driver and "
                                 "hardware-accelerated GPU scheduling",
                                 sl::getResultAsStr(supported)));
-      }
-      // Streamline started again after a GPU reset (Shutdown) with nvngx_dlssg still loaded from before: it calls the log
-      // callback of the first sl.common (ngx::ngxLog, Streamline 2.14.16 commonEntry.cpp:1476) and does not take the new
-      // one. sl.common loaded at another address: slSetD3DDevice's NGX start jumps into freed memory (the R2 test's
-      // minidump: nvngx_dlssg+0xdb07 called the old sl.common+0x3e490; Streamline answered eErrorExceptionHandler).
-      if (const HMODULE common = GetModuleHandleW(L"sl.common.dll"); dlssg_log_common_ != nullptr && common != dlssg_log_common_) {
-        return Fail(std::format("after a GPU reset, DLSS Frame Generation returns when the game restarts (NVIDIA's frame "
-                                "generation kept the stopped Streamline's log hook: sl.common 0x{:X}, now 0x{:X})",
-                                reinterpret_cast<uintptr_t>(dlssg_log_common_), reinterpret_cast<uintptr_t>(common)));
       }
     }
     const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
@@ -632,14 +630,9 @@ class FrameGeneration12 {
     streamline_queue_.Reset();
     streamline_device_.Reset();
     if (initialized_) {
-      const HMODULE common = GetModuleHandleW(L"sl.common.dll");
       shutdown_();
-      // sl.common goes with slShutdown (Streamline 2.14.16 pluginManager.cpp:1211); nvngx_dlssg can stay (after the R2
-      // test's GPU reset it did: no second "App logging hooks successfully initialized" for FrameGeneration), keeping
-      // the first sl.common's log callback: Initialize checks the next sl.common against that one.
-      if (dlssg_log_common_ == nullptr && GetModuleHandleW(L"nvngx_dlssg.dll") != nullptr) {
-        dlssg_log_common_ = common;
-      }
+      // sl.common goes with slShutdown (Streamline 2.14.16 pluginManager.cpp:1211), nvngx_dlssg can stay: Initialize.
+      dlssg_outlived_streamline_ = dlssg_outlived_streamline_ || GetModuleHandleW(L"nvngx_dlssg.dll") != nullptr;
     }
     initialized_ = false;
   }
@@ -1001,9 +994,9 @@ class FrameGeneration12 {
   }
 
   HMODULE module_ = nullptr;
-  // The sl.common whose log callback a still-loaded nvngx_dlssg keeps (Shutdown; null: none). Process-wide: the helper
-  // makes a new object for each Streamline start.
-  inline static HMODULE dlssg_log_common_ = nullptr;
+  // nvngx_dlssg stayed loaded past a Streamline's stop (Shutdown). Process-wide: the helper makes a new object for each
+  // Streamline start.
+  inline static bool dlssg_outlived_streamline_ = false;
   PFun_slInit* init_ = nullptr;
   PFun_slShutdown* shutdown_ = nullptr;
   PFun_slIsFeatureSupported* is_supported_ = nullptr;

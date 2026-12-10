@@ -761,7 +761,7 @@ constexpr uint32_t HELPER_EXIT_D3D11_LOST = 5;    // its D3D11 device removed, n
 constexpr uint32_t HELPER_EXIT_REQUEST_WAIT = 6;  // its wait for requests failed
 constexpr uint32_t HELPER_EXIT_RESTART = 7;       // a GPU reset removed Streamline's devices: the addon starts a fresh one
 // A game session's fresh helpers after GPU resets (the addon's "restarts <n>" argument, n so far): past them a helper
-// starts Streamline again in its own process (fg_d3d12.hpp's fallback).
+// stops Streamline in its own process, and DLSS Frame Generation stays off where nvngx_dlssg outlived it (fg_d3d12.hpp).
 constexpr uint32_t HELPER_RESTARTS = 3;
 // The rescue's first failed step (its line in the helper's log has the value).
 constexpr uint32_t HELPER_EXIT_RESCUE_GAME = 10;        // OpenProcess
@@ -788,7 +788,7 @@ constexpr const char* HelperExitMeaning(uint32_t code) {
     case HELPER_EXIT_NO_D3D11:           return "no D3D11.4 device on the game's GPU";
     case HELPER_EXIT_D3D11_LOST:         return "its D3D11 device removed, no new one";
     case HELPER_EXIT_REQUEST_WAIT:       return "its wait for requests failed";
-    case HELPER_EXIT_RESTART:            return "a GPU reset removed Streamline's devices: started again";
+    case HELPER_EXIT_RESTART:            return "a GPU reset removed Streamline's devices: a fresh helper follows";
     case HELPER_EXIT_RESCUE_GAME:        return "the rescue could not open the game's process";
     case HELPER_EXIT_RESCUE_FACTORY:     return "the rescue had no DXGI factory";
     case HELPER_EXIT_RESCUE_ADAPTER:     return "the rescue did not find the game's GPU";
