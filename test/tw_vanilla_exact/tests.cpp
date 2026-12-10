@@ -10,8 +10,8 @@
 // gamma 2.0, a near-identity colour matrix, debug and editor switches off; the rest fixed noise), 4 samples where a
 // texture is multisampled; pixel shaders on a full-screen triangle whose outputs are their inputs, vertex shaders on
 // points through stream output, compute shaders (R-775) one thread a screen texel, their outputs every RWTexture2D and
-// buffer they write (an append buffer's elements, in the threads' order, not one; its count is where the shader keeps
-// one). The add-on's own bindings: shader_injection from the settings, the rest unbound (its
+// buffer they write (an append buffer's elements sorted, as the threads append them in any order, its count printed
+// and > 0). The add-on's own bindings: shader_injection from the settings, the rest unbound (its
 // features off). Two input sets:
 //   exact: bloom textures flat, bright passes (bloom*) at their source's size: the bloom smoothing (audit R6) is exact
 //          by construction there;
@@ -94,6 +94,7 @@ constexpr UINT GREY_ROW = 20;   // the scene's 0.18
 constexpr UINT SAMPLES = 4;
 constexpr UINT BLOOM_SCALE = 4;  // bloom textures and the full set's bright-pass targets: a quarter of the screen
 constexpr UINT VERTICES = 64;    // vertex shaders' points
+constexpr UINT APPEND_ELEMENTS = WIDTH * HEIGHT / 8;  // an append buffer's room (a compute shader's elements past it: FAIL)
 constexpr UINT LAYERS = 8;       // pixel shaders that read their target's slice (Unreal's LUT builders): slices drawn
 // A difference the game's targets can't store: under a quarter of a 10-bit code (relative above 1). Float reordering
 // in the recompiled decompile stays below it; the table prints each difference, 0 bit-exact.
@@ -442,15 +443,15 @@ static std::vector<float> GivenValues(std::string_view name, std::string_view te
 }
 
 // A buffer of `values` repeated (GivenValues), else of `kind`'s texels, VERTICES elements (a byte-address buffer 4096
-// bytes); an unordered-access one (a compute shader's RWStructuredBuffer, AppendStructuredBuffer, RWByteAddressBuffer)
+// bytes, an append buffer APPEND_ELEMENTS, those past VERTICES 0); an unordered-access one (a compute shader's RWStructuredBuffer, AppendStructuredBuffer, RWByteAddressBuffer)
 // also bound for unordered access.
 static ComPtr<ID3D11Buffer> MakeBuffer(const D3D11_SHADER_INPUT_BIND_DESC& bind, Kind kind, const std::vector<float>& values) {
   const bool raw = bind.Type == D3D_SIT_BYTEADDRESS || bind.Type == D3D_SIT_UAV_RWBYTEADDRESS;
   const bool structured = bind.Type == D3D_SIT_STRUCTURED || bind.Type == D3D_SIT_UAV_RWSTRUCTURED || bind.Type == D3D_SIT_UAV_APPEND_STRUCTURED;
   const UINT stride = structured ? std::max<UINT>(bind.NumSamples, 4) : 16;
-  const UINT size = raw ? 4096 : stride * VERTICES;
+  const UINT size = raw ? 4096 : stride * ((bind.Type == D3D_SIT_UAV_APPEND_STRUCTURED) ? APPEND_ELEMENTS : VERTICES);
   std::vector<uint32_t> words(size / 4);
-  for (UINT i = 0; i < words.size(); ++i) {
+  for (UINT i = 0; i < std::min<size_t>(words.size(), stride * VERTICES / 4); ++i) {
     const UINT element = i * 4 / stride;
     const UINT component = i % (stride / 4);
     const float value = values.empty() ? Texel(kind, element, 0, 0, VERTICES, 1)[component % 4] : values[i % values.size()];
@@ -647,7 +648,7 @@ struct Setup {
   struct BufferUav {
     UINT slot = 0;
     ComPtr<ID3D11Buffer> contents;
-    bool append = false;  // its count from 0, its elements in the threads' order: not an output (UnorderedViews)
+    bool append = false;  // its count from 0, its elements in the threads' order: compared sorted (DrawCompute)
   };
   std::vector<BufferUav> buffer_uavs;
   std::string note;
@@ -926,6 +927,7 @@ static ComPtr<ID3D11VertexShader> VertexShaderFor(ID3D11ShaderReflection* pixel,
 struct Output {
   std::vector<ComPtr<ID3D11Texture2D>> targets;
   std::vector<bool> integer;
+  std::vector<UINT> appended;  // each append buffer's count (CopyStructureCount)
 };
 
 constexpr DXGI_FORMAT OUTPUT_FORMAT = DXGI_FORMAT_R32G32B32A32_TYPELESS;  // read as its bits (UINT) by Compare
@@ -953,8 +955,10 @@ static std::vector<uint32_t> ReadBack(ID3D11Texture2D* texture) {
   return words;
 }
 
-// A buffer's values as texels of 4 (the last one's missing values 0 in every draw alike) in one row, for Compare.
-static ComPtr<ID3D11Texture2D> BufferTexels(ID3D11Buffer* buffer) {
+// A buffer's values as texels of 4 (the last one's missing values 0 in every draw alike) in rows of D3D11's widest
+// texture, for Compare; of an
+// append buffer only its first `appended` elements, sorted by their words (the threads' order is not the shader's).
+static ComPtr<ID3D11Texture2D> BufferTexels(ID3D11Buffer* buffer, std::optional<UINT> appended = std::nullopt) {
   D3D11_BUFFER_DESC desc = {};
   buffer->GetDesc(&desc);
   const D3D11_BUFFER_DESC staging_desc = {desc.ByteWidth, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
@@ -966,9 +970,23 @@ static ComPtr<ID3D11Texture2D> BufferTexels(ID3D11Buffer* buffer) {
   std::vector<uint32_t> words((desc.ByteWidth / 4 + 3) / 4 * 4);
   std::memcpy(words.data(), mapped.pData, desc.ByteWidth / 4 * 4);
   context->Unmap(staging.Get(), 0);
-  const D3D11_TEXTURE2D_DESC texels_desc = {static_cast<UINT>(words.size() / 4), 1, 1, 1, OUTPUT_FORMAT, {1, 0}, D3D11_USAGE_DEFAULT,
-                                            D3D11_BIND_SHADER_RESOURCE, 0, 0};
-  const D3D11_SUBRESOURCE_DATA texels_init = {words.data(), static_cast<UINT>(words.size() * 4), 0};
+  if (appended) {
+    const size_t record = desc.StructureByteStride / 4;
+    std::vector<size_t> order(std::min<size_t>(*appended, desc.ByteWidth / desc.StructureByteStride));
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i * record;
+    std::ranges::sort(order, [&](size_t a, size_t b) {
+      return std::lexicographical_compare(words.begin() + a, words.begin() + a + record, words.begin() + b, words.begin() + b + record);
+    });
+    std::vector<uint32_t> sorted;
+    for (const size_t first : order) sorted.insert(sorted.end(), words.begin() + first, words.begin() + first + record);
+    sorted.resize(std::max<size_t>((sorted.size() + 3) / 4 * 4, 4));
+    words = std::move(sorted);
+  }
+  const UINT width = std::min<UINT>(static_cast<UINT>(words.size() / 4), D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
+  const UINT height = static_cast<UINT>((words.size() / 4 + width - 1) / width);
+  words.resize(size_t{width} * height * 4);
+  const D3D11_TEXTURE2D_DESC texels_desc = {width, height, 1, 1, OUTPUT_FORMAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  const D3D11_SUBRESOURCE_DATA texels_init = {words.data(), width * 16, 0};
   ComPtr<ID3D11Texture2D> texels;
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&texels_desc, &texels_init, &texels)));
   return texels;
@@ -976,13 +994,13 @@ static ComPtr<ID3D11Texture2D> BufferTexels(ID3D11Buffer* buffer) {
 
 // A draw's unordered-access views from `first_slot` (D3D11: a pixel shader's start past its render targets), each a
 // copy of the setup's: every RWTexture2D one of the draw's outputs (added to `output` here), every buffer one after
-// the draw (`buffers`, BufferTexels; a byte-address one's words integers), an append buffer from count 0 and none
-// (its elements in the threads' order).
+// the draw (`buffers`, BufferTexels; a byte-address one's words integers), an append buffer from count 0 (`appends`).
 struct UnorderedViews {
   std::array<ID3D11UnorderedAccessView*, D3D11_1_UAV_SLOT_COUNT> views = {};
   std::array<UINT, D3D11_1_UAV_SLOT_COUNT> counts = {};  // the append buffers' initial counts (0), the rest ignored
   std::vector<ComPtr<ID3D11UnorderedAccessView>> kept;
   std::vector<std::pair<ComPtr<ID3D11Buffer>, bool>> buffers;  // with integer
+  std::vector<std::pair<ComPtr<ID3D11Buffer>, ID3D11UnorderedAccessView*>> appends;  // the view one of `kept`
   UINT end = 0;  // past the last slot
 };
 
@@ -1019,7 +1037,11 @@ static UnorderedViews MakeUnorderedViews(const Setup& setup, UINT first_slot, Ou
     view_desc.Buffer = {0, raw ? desc.ByteWidth / 4 : desc.ByteWidth / desc.StructureByteStride,
                         raw ? static_cast<UINT>(D3D11_BUFFER_UAV_FLAG_RAW) : (uav.append ? static_cast<UINT>(D3D11_BUFFER_UAV_FLAG_APPEND) : 0u)};
     keep(uav.slot, buffer.Get(), view_desc);
-    if (!uav.append) unordered.buffers.emplace_back(buffer, raw);
+    if (uav.append) {
+      unordered.appends.emplace_back(buffer, unordered.kept.back().Get());
+    } else {
+      unordered.buffers.emplace_back(buffer, raw);
+    }
   }
   return unordered;
 }
@@ -1094,6 +1116,19 @@ static Output DrawCompute(ID3D11ComputeShader* compute, ID3D11ShaderReflection* 
   for (const auto& [buffer, integer] : unordered.buffers) {
     output.targets.push_back(BufferTexels(buffer.Get()));
     output.integer.push_back(integer);
+  }
+  // An append buffer: its count, its elements as a multiset (BufferTexels sorts them).
+  for (const auto& [buffer, view] : unordered.appends) {
+    const D3D11_BUFFER_DESC count_desc = {16, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+    ComPtr<ID3D11Buffer> count;
+    REQUIRE(SUCCEEDED(device->CreateBuffer(&count_desc, nullptr, &count)));
+    context->CopyStructureCount(count.Get(), 0, view);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    REQUIRE(SUCCEEDED(context->Map(count.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+    output.appended.push_back(*static_cast<const UINT*>(mapped.pData));
+    context->Unmap(count.Get(), 0);
+    output.targets.push_back(BufferTexels(buffer.Get(), output.appended.back()));
+    output.integer.push_back(false);
   }
   return output;
 }
@@ -1691,6 +1726,15 @@ int main(int argc, char** argv) {
                             && std::isfinite(full_difference.worst) && caught;
     if (entry.warp_gate && !warp && std::string_view(result) == "FAIL" && smoke_bars) result = "INFO";
     std::string note = exact_setup.note;
+    // An append buffer (dofcoc00's bokeh hotspots): its count, the game's / ours; none, or past its room, judges nothing.
+    for (size_t a = 0; a < reference.appended.size(); ++a) {
+      const UINT ours = (a < exact_output.appended.size()) ? exact_output.appended[a] : 0;
+      note += " appended " + std::to_string(reference.appended[a]) + "/" + std::to_string(ours);
+      if (reference.appended[a] == 0 || reference.appended[a] >= APPEND_ELEMENTS) {
+        result = "FAIL";
+        note += " (none or past its room)";
+      }
+    }
     if (!exact_difference.valid) note += " (no comparable output: the add-on's shader or its signature)";
     if (exact_difference.valid && !Exact(exact_difference) && exact_difference.clamped <= TOLERANCE) note += " (equal within 0-1: apart above 1 only)";
     if (std::string_view(result) == "EXACT*") note += " (" + std::to_string(full_difference.outliers) + " of " + std::to_string(full_difference.texels) + " texels past the tolerance)";
