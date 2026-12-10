@@ -1873,26 +1873,75 @@ void ProbeTexel(uint2 id) {
 // neighbours, its own bounce, next frame's history nor Reflection Reuse see it. Its groupshared sums are sized for waves of
 // 32 lanes or more (RTXDI_BOILING_FILTER_MIN_LANE_COUNT, unchecked inside): narrower waves (Intel at 8 / 16, WARP) skip
 // it, a uniform test before its barriers. REUSE_TEST_BOIL_PLANT (tests): the middle texel's W x 100 first.
+// The unified mode's twin (UNIFIED_PT: rt_reuse_boil_unified; U3 item 11, unified_pt.md A00.9.7, A9.6) runs at every
+// legal wave size, no skip: src: RTXDI-Library Utils\BoilingFilter.hlsli :18-21, :37-59 (its two stages and threshold,
+// read as the reference, not copied). deviation: its sums sized for 4 lanes (BOIL_SLOTS = 64 / 4: 4 is the narrowest
+// wave, DirectX-Specs HLSL_SM_6_6_WaveSize.md :50-54) and its second stage looped (the first wave's lanes each add every
+// lanes-th wave's sums before their wave sum), because every wave must run it; at 32 lanes and more the same sums, so the
+// same drops, as RTXDI's (the extra lanes add 0).
+// CONTROL_BOIL_TWIN (tests, a control build): the hybrid's rt_reuse_boil built with the twin's code, for item 11 (a)'s
+// 5090 row (the twin bit-equal to RTXDI's filter at 32 lanes, mode off on both sides).
+#if defined(UNIFIED_PT) || defined(CONTROL_BOIL_TWIN)
+#define BOIL_TWIN 1
+static const uint BOIL_SLOTS = 16u;
+groupshared float boil_weights[BOIL_SLOTS];
+groupshared uint boil_counts[BOIL_SLOTS];
+#else
 #define RTXDI_ENABLE_BOILING_FILTER
 #define RTXDI_BOILING_FILTER_GROUP_SIZE 8
 #include "Rtxdi/Utils/BoilingFilter.hlsli"
+#endif
 static const float BOIL_STRENGTH = 0.2f;  // RTXDI's (0, 1]: a texel above (10 / 0.2 - 9 =) 41 x its group's mean
 
 void BoilTexel(uint2 id, uint2 local) {
+#if !defined(BOIL_TWIN)
   if (WaveGetLaneCount() < RTXDI_BOILING_FILTER_MIN_LANE_COUNT) return;
+#endif
   const uint set = REUSE_SET;
   const bool inside = id.x < bounce_width && id.y < bounce_height;
   Reservoir reservoir = (Reservoir)0;
   if (inside) reservoir = LoadReservoir(reuse_samples[set], reuse_data[set], id);
   if ((reuse_tests & REUSE_TEST_BOIL_PLANT) != 0u && all(id == uint2(bounce_width, bounce_height) / 2u)) {
+#if defined(CONTROL_BOIL_PLANT_STRONG)
+    reservoir.weight *= 10000.f;  // tests: above the 41 x mean threshold whatever its group (x 100 can stay under it)
+#else
     reservoir.weight *= 100.f;
+#endif
 #if RT_RESERVOIR_COMPACT
     reuse_samples[set][id] = uint4(asuint(reservoir.hit), PackWeight(reservoir.weight) | (reuse_samples[set][id].w & 0xFFFF0000u));
 #else
     reuse_samples[set][id] = float4(reservoir.hit, reservoir.weight);
 #endif
   }
+#if defined(BOIL_TWIN)
+  // The group's mean non-zero weight: each wave's sum and count into its slot, then the first wave adds the slots.
+  const float boil_weight = Luminance(reservoir.light) * reservoir.weight;
+  const uint lanes = WaveGetLaneCount();
+  const uint group_index = local.x + local.y * 8u;
+  const float wave_weight = WaveActiveSum(boil_weight);
+  const uint wave_count = WaveActiveCountBits(boil_weight > 0.f);
+  if (WaveIsFirstLane()) {
+    boil_weights[group_index / lanes] = wave_weight;
+    boil_counts[group_index / lanes] = wave_count;
+  }
+  GroupMemoryBarrierWithGroupSync();
+  if (group_index < lanes) {
+    float group_weight = 0.f;
+    uint group_count = 0u;
+    [loop]
+    for (uint slot = group_index; slot < (64u + lanes - 1u) / lanes; slot += lanes) {
+      group_weight += boil_weights[slot];
+      group_count += boil_counts[slot];
+    }
+    group_weight = WaveActiveSum(group_weight);
+    group_count = WaveActiveSum(group_count);
+    if (group_index == 0u) boil_weights[0] = (group_count > 0u) ? group_weight / (float)group_count : 0.f;
+  }
+  GroupMemoryBarrierWithGroupSync();
+  const bool drop = boil_weight > boil_weights[0] * (10.f / BOIL_STRENGTH - 9.f);
+#else
   const bool drop = RTXDI_BoilingFilterInternal(local, BOIL_STRENGTH, Luminance(reservoir.light) * reservoir.weight);
+#endif
   if (!inside || !drop || (reuse_tests & REUSE_TEST_BOIL) == 0u) return;
 #if RT_RESERVOIR_COMPACT
   reuse_samples[set][id] = uint4(asuint(reservoir.hit), 0u);  // W 0, M 0
@@ -2024,6 +2073,26 @@ int2 ReuseNeighbourTexel(uint2 id, uint neighbour) {
 #endif
 }
 
+// Colour weights (the unified mode's lab arms, U3 item 7; UNIFIED_CW_V the arm, UNIFIED_CW_0 its control, each a build of
+// its own with -D UNIFIED_PT): the bounce shaded with every candidate's resampling weight, not the chosen sample's alone;
+// the reservoir still picks and keeps its one sample. src: [P26 §6.3] (Lin et al. 2026, testbin\scratch\rpg2_\
+// p26_layout.txt :617-635); Falcor SpatialResampling.cs.slang USE_DECOUPLED_SHADING :136-137, :233. A candidate's share:
+// its weight (the merge's: target x W x M x Jacobian) / M_total x its integrand over its target (light cos / pi over
+// Luminance(light) cos), with its own visibility ray (CW-V): P26's F(y_i) carries the reconnection's visibility and our
+// target has none, so without the rays (CW_0, the control that must read BIAS) light leaks through occluders.
+// deviation: no NaN / Inf scrub (Falcor :239): our weights are finite where the merges keep them.
+#if defined(UNIFIED_PT) && (defined(UNIFIED_CW_V) || defined(UNIFIED_CW_0))
+float3 ColourShare(float3 origin, Reservoir candidate, float weight) {
+  if (!(weight > 0.f)) return 0.f;
+#if defined(UNIFIED_CW_V)
+  const float3 to_hit = candidate.hit - origin;
+  const float hit_distance = length(to_hit);
+  if (!(hit_distance > 1e-3f) || SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) return 0.f;
+#endif
+  return weight * candidate.light / (3.14159265f * Luminance(candidate.light));
+}
+#endif
+
 // ReSTIR GI's spatial reuse: a texel's reservoir merged with neighbours' on the same surface (their samples' density
 // moved to this texel: the Jacobian of their surfaces' solid angles); the chosen surface's light, if in view, is the
 // bounce.
@@ -2069,7 +2138,20 @@ void ReuseTexel(uint2 id) {
   // G2 (pairwise MIS): the texel's own reservoir merged last, its share known once every neighbour was streamed.
   const bool pairwise = (REUSE_SUSPECTS & REUSE_BIAS_PAIRWISE) != 0u;
   Reservoir combined = (Reservoir)0;
+#if defined(UNIFIED_PT) && (defined(UNIFIED_CW_V) || defined(UNIFIED_CW_0))
+  // Colour weights (ColourShare) with the plain merge and Finish only: G1's and G2's weights are not these, and the spatial
+  // clamp test (its W clamp has no colour share) keeps the base too, so CW-V / CW-0 against the base differ by the colour
+  // weights and their visibility alone (CW-V: a ray a candidate; CW-0: none; the base: one ray to the chosen).
+  const bool colour_weights = !pairwise && (REUSE_SUSPECTS & (REUSE_BIAS_BASIC | REUSE_BIAS_RAYTRACED | REUSE_TEST_SPATIAL_CLAMP)) == 0u;
+  float3 colour_sum = 0.f;
+  if (!pairwise) {
+    const float own_weight = ReuseTarget(origin, normal, own) * own.weight * own.count;
+    Merge(combined, own, own_weight, Random(uint4(id, frame, DIM_REUSE_OWN)));
+    if (colour_weights) colour_sum += ColourShare(origin, own, own_weight);
+  }
+#else
   if (!pairwise) Merge(combined, own, ReuseTarget(origin, normal, own) * own.weight * own.count, Random(uint4(id, frame, DIM_REUSE_OWN)));
+#endif
   const uint neighbours = ((reuse_tests & REUSE_TEST_NO_SPATIAL) != 0u) ? 0u : REUSE_NEIGHBOURS;
   const bool jacobian_cut = (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u;
   uint merged = 0u;   // the neighbours merged (bits), for the bias correction's second walk
@@ -2168,6 +2250,9 @@ void ReuseTexel(uint2 id) {
     } else if (Merge(combined, other, target * other.weight * other.count * jacobian, random)) {
       chosen = neighbour;
     }
+#if defined(UNIFIED_PT) && (defined(UNIFIED_CW_V) || defined(UNIFIED_CW_0))
+    if (colour_weights) colour_sum += ColourShare(origin, other, target * other.weight * other.count * jacobian);
+#endif
   }
   const float target = pairwise ? 0.f : ReuseTarget(origin, normal, combined);
   if (pairwise) {
@@ -2283,6 +2368,11 @@ void ReuseTexel(uint2 id) {
   }
 #else
   float3 arriving = ((path_flags & PATH_SKY_APART) != 0u && (reuse_tests & REUSE_TEST_NO_SKY) == 0u) ? bounce[id].rgb : 0.f;
+#if defined(UNIFIED_PT) && (defined(UNIFIED_CW_V) || defined(UNIFIED_CW_0)) && !defined(REUSE_RTXDI)
+  if (colour_weights) {
+    if (combined.count > 0.f) arriving += colour_sum / combined.count;
+  } else
+#endif
   if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {
     arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
   }

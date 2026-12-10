@@ -258,6 +258,36 @@
 #include "rt_pt_primary_f_torch.h"
 #include "rt_pt_primary_f_torch_omm.h"
 #define RENODX_UNIFIED_PT_PRIMARY 1
+// Its GI stream (U3, built beside it): the GI kernels' -D UNIFIED_PT twins (UNIFIED_KERNELS after the primary's).
+#include "rt_path_one_unified.h"
+#include "rt_path_one_unified_omm.h"
+#include "rt_path_unified.h"
+#include "rt_path_unified_omm.h"
+#include "rt_reuse_balanced_raytraced_unified.h"
+#include "rt_reuse_balanced_raytraced_unified_omm.h"
+#include "rt_reuse_balanced_unified.h"
+#include "rt_reuse_balanced_unified_omm.h"
+#include "rt_reuse_boil_unified.h"
+#include "rt_reuse_compatible_balanced_raytraced_unified.h"
+#include "rt_reuse_compatible_balanced_raytraced_unified_omm.h"
+#include "rt_reuse_compatible_balanced_unified.h"
+#include "rt_reuse_compatible_balanced_unified_omm.h"
+#include "rt_reuse_compatible_unified.h"
+#include "rt_reuse_compatible_unified_omm.h"
+#include "rt_reuse_lean_balanced_raytraced_unified.h"
+#include "rt_reuse_lean_balanced_raytraced_unified_omm.h"
+#include "rt_reuse_lean_balanced_unified.h"
+#include "rt_reuse_lean_balanced_unified_omm.h"
+#include "rt_reuse_lean_unified.h"
+#include "rt_reuse_lean_unified_omm.h"
+#include "rt_reuse_near_balanced_raytraced_unified.h"
+#include "rt_reuse_near_balanced_raytraced_unified_omm.h"
+#include "rt_reuse_near_balanced_unified.h"
+#include "rt_reuse_near_balanced_unified_omm.h"
+#include "rt_reuse_near_unified.h"
+#include "rt_reuse_near_unified_omm.h"
+#include "rt_reuse_unified.h"
+#include "rt_reuse_unified_omm.h"
 #endif
 // RENODX_TW_REFERENCE (tests only: build.ps1 compiles these with RENODX_TW_REFERENCE_BUILD set): rt_reference.hlsli's passes.
 #if __has_include("rt_reference_paths.h")
@@ -358,6 +388,18 @@ inline Aftermath aftermath;
 inline bool MemoryMapOn() {
   static const bool on = GetEnvironmentVariableW(L"RENODX_TW_TEST_MEMORY_MAP", nullptr, 0) != 0;
   return on;
+}
+// RENODX_TW_TEST_REMOVAL=<n> (the GPU harness's; unified_pt U3 F1): ray tracing's device removed at the process's n-th
+// trace request (main.cpp; Trace's RENODX_TW_TEST_REMOVAL_LAG_MS holds that one). Unset: 0, never. Empty, not a number
+// or below 3: the 3rd, as the switch removed before it took a number, so older jobs remove where they did.
+inline uint32_t TestRemovalTrace() {
+  static const uint32_t trace = [] {
+    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", nullptr, 0) == 0) return 0u;
+    std::array<wchar_t, 16> value = {};
+    GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", value.data(), static_cast<DWORD>(value.size()));
+    return std::max(static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 10)), 3u);
+  }();
+  return trace;
 }
 inline constexpr double GB = 1024.0 * 1024.0 * 1024.0;  // the memory lines' unit (main.cpp's low memory line too)
 inline std::string MemoryLine(IDXGIAdapter3* adapter, std::string_view event) {
@@ -4388,11 +4430,13 @@ class RtScene12 {
   };
   // The primary's arms (U2's verdict, ATN 12-06 F, 12-08 Q25 A beside it): the DI initial fused into the primary (F) or
   // rt_di_initial's pass after it (UNIFIED_ARM_APART: A, bridge v34's form, d_s8h_1207 2.5 / 10.5). F unless the test
-  // switch RENODX_TW_UNIFIED_ARM=A; the worker makes its arm's run of UNIFIED_KERNELS alone (unified_kernels_): the
+  // switch RENODX_TW_UNIFIED_ARM=A; the worker makes its arm's run of the primary's eight (unified_kernels_): the
   // primary in the lights' permutations at (light_ratio ? 2 : 0) + (torch_written ? 1 : 0), as rt_lights_di's.
+  // The GI stream's (U3) follow: the last UNIFIED_GI_KERNELS, made after the arm's run by every arm (all or none with it),
+  // at unified_pipelines_[UNIFIED_ARM_KERNELS + their index]. Their order is Paths' twin table's (gi_state).
   static constexpr uint32_t UNIFIED_ARM_APART = 1;
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
-  static constexpr std::array<UnifiedKernel, 8> UNIFIED_KERNELS = {{
+  static constexpr std::array<UnifiedKernel, 23> UNIFIED_KERNELS = {{
       {.stem = "rt_pt_primary_f", .code = RT_PT_PRIMARY_F, .code_omm = RT_PT_PRIMARY_F_OMM},
       {.stem = "rt_pt_primary_f_torch", .code = RT_PT_PRIMARY_F_TORCH, .code_omm = RT_PT_PRIMARY_F_TORCH_OMM},
       {.stem = "rt_pt_primary_f_bounce", .code = RT_PT_PRIMARY_F_BOUNCE, .code_omm = RT_PT_PRIMARY_F_BOUNCE_OMM},
@@ -4401,9 +4445,32 @@ class RtScene12 {
       {.stem = "rt_pt_primary_a_torch", .code = RT_PT_PRIMARY_A_TORCH, .code_omm = RT_PT_PRIMARY_A_TORCH_OMM},
       {.stem = "rt_pt_primary_a_bounce", .code = RT_PT_PRIMARY_A_BOUNCE, .code_omm = RT_PT_PRIMARY_A_BOUNCE_OMM},
       {.stem = "rt_pt_primary_a_bounce_torch", .code = RT_PT_PRIMARY_A_BOUNCE_TORCH, .code_omm = RT_PT_PRIMARY_A_BOUNCE_TORCH_OMM},
+      {.stem = "rt_path_unified", .code = RT_PATH_UNIFIED, .code_omm = RT_PATH_UNIFIED_OMM},
+      {.stem = "rt_path_one_unified", .code = RT_PATH_ONE_UNIFIED, .code_omm = RT_PATH_ONE_UNIFIED_OMM},
+      {.stem = "rt_reuse_unified", .code = RT_REUSE_UNIFIED, .code_omm = RT_REUSE_UNIFIED_OMM},
+      {.stem = "rt_reuse_lean_unified", .code = RT_REUSE_LEAN_UNIFIED, .code_omm = RT_REUSE_LEAN_UNIFIED_OMM},
+      {.stem = "rt_reuse_near_unified", .code = RT_REUSE_NEAR_UNIFIED, .code_omm = RT_REUSE_NEAR_UNIFIED_OMM},
+      {.stem = "rt_reuse_balanced_unified", .code = RT_REUSE_BALANCED_UNIFIED, .code_omm = RT_REUSE_BALANCED_UNIFIED_OMM},
+      {.stem = "rt_reuse_lean_balanced_unified", .code = RT_REUSE_LEAN_BALANCED_UNIFIED, .code_omm = RT_REUSE_LEAN_BALANCED_UNIFIED_OMM},
+      {.stem = "rt_reuse_near_balanced_unified", .code = RT_REUSE_NEAR_BALANCED_UNIFIED, .code_omm = RT_REUSE_NEAR_BALANCED_UNIFIED_OMM},
+      {.stem = "rt_reuse_balanced_raytraced_unified", .code = RT_REUSE_BALANCED_RAYTRACED_UNIFIED,
+       .code_omm = RT_REUSE_BALANCED_RAYTRACED_UNIFIED_OMM},
+      {.stem = "rt_reuse_lean_balanced_raytraced_unified", .code = RT_REUSE_LEAN_BALANCED_RAYTRACED_UNIFIED,
+       .code_omm = RT_REUSE_LEAN_BALANCED_RAYTRACED_UNIFIED_OMM},
+      {.stem = "rt_reuse_near_balanced_raytraced_unified", .code = RT_REUSE_NEAR_BALANCED_RAYTRACED_UNIFIED,
+       .code_omm = RT_REUSE_NEAR_BALANCED_RAYTRACED_UNIFIED_OMM},
+      {.stem = "rt_reuse_compatible_unified", .code = RT_REUSE_COMPATIBLE_UNIFIED, .code_omm = RT_REUSE_COMPATIBLE_UNIFIED_OMM},
+      {.stem = "rt_reuse_compatible_balanced_unified", .code = RT_REUSE_COMPATIBLE_BALANCED_UNIFIED,
+       .code_omm = RT_REUSE_COMPATIBLE_BALANCED_UNIFIED_OMM},
+      {.stem = "rt_reuse_compatible_balanced_raytraced_unified", .code = RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED_UNIFIED,
+       .code_omm = RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED_UNIFIED_OMM},
+      {.stem = "rt_reuse_boil_unified", .code = RT_REUSE_BOIL_UNIFIED},
   }};
-  // An arm's four pipelines: F's first, A's after them.
+  // An arm's four pipelines: F's first, A's after them; then the GI stream's.
   static constexpr size_t UNIFIED_ARM_KERNELS = 4;
+  static constexpr size_t UNIFIED_GI_KERNELS = 15;
+  static_assert(UNIFIED_KERNELS.size() == (2 * UNIFIED_ARM_KERNELS) + UNIFIED_GI_KERNELS
+                && std::ranges::none_of(UNIFIED_KERNELS, [](const UnifiedKernel& kernel) { return kernel.stem.empty(); }));
 #elif defined(UNIFIED_PT_CONTROL)
   static constexpr std::array<UnifiedKernel, 1> UNIFIED_KERNELS = {{{.stem = "rt_unified_control", .code = RT_UNIFIED_CONTROL}}};
 #else
@@ -4492,15 +4559,16 @@ class RtScene12 {
       }
     }
     if (!visibility_) return false;
-    // The GPU harness's RENODX_TW_TEST_REMOVAL: main.cpp removed the device before the process's third trace (TestRemove).
-    // RENODX_TW_TEST_REMOVAL_LAG_MS=<ms>: that trace held that long here first, a late worker (R-1539's A/A lever).
+    // The GPU harness's RENODX_TW_TEST_REMOVAL=<n>: main.cpp removed the device before the process's n-th trace
+    // (TestRemove, TestRemovalTrace). RENODX_TW_TEST_REMOVAL_LAG_MS=<ms>: that trace held that long here first, a late
+    // worker (R-1539's A/A lever).
     static uint32_t test_traces = 0;
-    if (++test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", nullptr, 0) != 0) {
+    if (++test_traces == TestRemovalTrace()) {
       if (std::array<wchar_t, 16> lag = {};
           GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL_LAG_MS", lag.data(), static_cast<DWORD>(lag.size())) != 0) {
         const DWORD lag_ms = std::wcstoul(lag.data(), nullptr, 10);
-        slow_report_ += std::format("{}[TW ray tracing] Test: the third trace held {} ms (RENODX_TW_TEST_REMOVAL_LAG_MS).",
-                                    slow_report_.empty() ? "" : "\n", lag_ms);
+        slow_report_ += std::format("{}[TW ray tracing] Test: trace {} held {} ms (RENODX_TW_TEST_REMOVAL_LAG_MS).",
+                                    slow_report_.empty() ? "" : "\n", test_traces, lag_ms);
         Sleep(lag_ms);
       }
 #if defined(CONTROL_REMOVAL_ON_WORKER)
@@ -4559,7 +4627,10 @@ class RtScene12 {
             unified_arm_ = UNIFIED_ARM_APART;
             slow_report_ += std::format("{}[TW ray tracing] Test: RENODX_TW_UNIFIED_ARM=A, the unified mode's arm A.", (slow_report_.empty() ? "" : "\n"));
           }
-          unified_kernels_ = std::span<const UnifiedKernel>(UNIFIED_KERNELS).subspan(unified_arm_ * UNIFIED_ARM_KERNELS, UNIFIED_ARM_KERNELS);
+          // The arm's run of the primary, then the GI stream's (U3), one all-or-none list.
+          unified_kernels_.assign(UNIFIED_KERNELS.begin() + (unified_arm_ * UNIFIED_ARM_KERNELS),
+                                  UNIFIED_KERNELS.begin() + ((unified_arm_ + 1) * UNIFIED_ARM_KERNELS));
+          unified_kernels_.insert(unified_kernels_.end(), UNIFIED_KERNELS.end() - UNIFIED_GI_KERNELS, UNIFIED_KERNELS.end());
 #endif
           unified_making_ = std::async(std::launch::async, [this, kernels = unified_kernels_]() -> std::vector<ComPtr<ID3D12PipelineState>> {
             std::vector<ComPtr<ID3D12PipelineState>> made(kernels.size());
@@ -5494,6 +5565,84 @@ class RtScene12 {
           return mode | (static_cast<uint32_t>(std::min(rays_asked, 255ul)) << 8);
         }();
         constants.probe_mode = path_probe_pipeline_ ? probe_mode : 0u;
+        const bool probe_frame = path_traced && constants.probe_mode != 0;
+#else
+        constexpr bool probe_frame = false;
+#endif
+        // SHaRC Radiance Cache (bridge v18, with Path Tracing): its buffers at u6-u8, its update (a bounce texel of each
+        // SHARC_BLOCK x SHARC_BLOCK) and resolve, then the paths read it (their SHaRC variant). Not the reflections: their
+        // SHaRC variant hung the GPU at 4K in the harness (the 5090).
+        bool sharc = sharc_path_pipeline_ && path_traced && version >= 18 && (requested & dlaa_bridge::RT_PATH_SHARC) != 0;
+        // ReSTIR GI's suspects or bias correction asked (tests): the compute paths' and the reuse's REUSE_TESTS builds (not
+        // with SHaRC; with SER the same picture).
+        const bool reuse_suspects = reuse && path_tests_pipeline_ && (reuse_tests & REUSE_SUSPECT_BITS) != 0;
+        const bool rtxdi_asked = carried_mode == 0 && reuse_rtxdi_pipeline_ && (reuse_tests & REUSE_TEST_RTXDI) != 0;
+        // The GI stream in the unified mode (U3; unified_pt.md A8.1, A8.2): its paths, boiling filter and reuse run their
+        // -D UNIFIED_PT twins (gi_state) when the Light Bounce asks the mode (RT_RESTIR_UNIFIED, not sent back to the hybrid:
+        // R-797) and the mode's primary ran this frame (unified_primary_frame_: the mode's pipelines adopted, this frame's
+        // route, U2's predicate). A frame whose hybrid pick has no twin runs the hybrid's GI, paths and reuse alike, never
+        // one of each: Torch and Fire Light in the Light Bounce carrying its lights, the RTXDI GI contest, the tests' builds,
+        // the probe frame, the test rows' twins, SHaRC (U3's optional pairs are not built yet). Path Tracing SER asked: the
+        // mode's compute paths, as the hybrid's with no SER library.
+#if defined(RENODX_UNIFIED_PT_PRIMARY)
+        const bool unified_asked = (restir_flags & UNIFIED_RESTIR_MODE_FLAGS) == dlaa_bridge::RT_RESTIR_UNIFIED;
+        const bool unified_gi = path_traced && unified_asked && unified_primary_frame_ == frame && carried_mode == 0 && !rtxdi_asked
+                                && !reuse_suspects && !probe_frame && !test_rows && !sharc;
+        // Its histories (A10.1): M = 0 (no temporal merge) on its own entry (the first frame it runs the mode after one it
+        // did not, whatever U1's mode event saw), a cut, a size, a stream or a scene row, a frame gap or a new scene; kept
+        // on a route change. The hybrid's GI keeps its own rule.
+        if (unified_gi && (unified_gi_frame_ == UINT32_MAX || unified_gi_frame_ + 1 != frame
+                           || (unified_events_ & (UNIFIED_EVENT_CUT | UNIFIED_EVENT_SIZE | UNIFIED_EVENT_STREAM | UNIFIED_EVENT_SCENE
+                                                  | UNIFIED_EVENT_GAP | UNIFIED_EVENT_NEW_SCENE)) != 0)) {
+          constants.flags &= ~PATH_REUSE_HISTORY;
+        }
+        // Log Details: the frame the GI leaves the mode (the hybrid's GI runs), and why; its entry and kernels after the reuse.
+        if (details_ && !reflections && !unified_gi && unified_gi_frame_ != UINT32_MAX && unified_gi_frame_ + 1 == frame) {
+          slow_report_ += std::format("{}[TW ray tracing] Unified mode GI leaves at frame {}:{}{}{}{}{}{}{}{}{}.", (slow_report_.empty() ? "" : "\n"), frame,
+                                      (path_traced ? "" : " no paths"), (unified_asked ? "" : " not asked"),
+                                      ((unified_primary_frame_ == frame) ? "" : " no primary"), ((carried_mode == 0) ? "" : " lights"),
+                                      (rtxdi_asked ? " rtxdi" : ""), (reuse_suspects ? " tests" : ""), (probe_frame ? " probe" : ""),
+                                      (test_rows ? " rows" : ""), (sharc ? " sharc" : ""));
+        }
+        // The mode's twin of the hybrid's GI pipeline (UNIFIED_KERNELS' GI run, in this table's order; each twin's stem must be
+        // its hybrid's + "_unified", so a reorder of either list cannot run the wrong twin), its stem added to the frame's GI
+        // kernels; the hybrid's own outside the mode. No twin (a pick the unified_gi terms missed): the hybrid's pipeline and
+        // a "(no twin: <stem>)" word in the kernels line, never an index past the worker's list.
+        std::string gi_kernels;
+        const auto gi_state = [&](ID3D12PipelineState* hybrid) {
+          if (!unified_gi) return hybrid;
+          const std::array<std::pair<ID3D12PipelineState*, std::string_view>, UNIFIED_GI_KERNELS> plain = {{
+              {path_pipeline_.Get(), "rt_path"},
+              {path_one_pipeline_.Get(), "rt_path_one"},
+              {reuse_pipeline_.Get(), "rt_reuse"},
+              {reuse_lean_pipeline_.Get(), "rt_reuse_lean"},
+              {reuse_near_pipeline_.Get(), "rt_reuse_near"},
+              {reuse_balanced_pipelines_[0].Get(), "rt_reuse_balanced"},
+              {reuse_balanced_pipelines_[2].Get(), "rt_reuse_lean_balanced"},
+              {reuse_balanced_pipelines_[3].Get(), "rt_reuse_near_balanced"},
+              {reuse_balanced_raytraced_pipelines_[0].Get(), "rt_reuse_balanced_raytraced"},
+              {reuse_balanced_raytraced_pipelines_[2].Get(), "rt_reuse_lean_balanced_raytraced"},
+              {reuse_balanced_raytraced_pipelines_[3].Get(), "rt_reuse_near_balanced_raytraced"},
+              {reuse_compatible_pipeline_.Get(), "rt_reuse_compatible"},
+              {reuse_compatible_balanced_pipeline_.Get(), "rt_reuse_compatible_balanced"},
+              {reuse_compatible_balanced_raytraced_pipeline_.Get(), "rt_reuse_compatible_balanced_raytraced"},
+              {reuse_boil_pipeline_.Get(), "rt_reuse_boil"},
+          }};
+          const auto twin = std::ranges::find(plain, hybrid, &std::pair<ID3D12PipelineState*, std::string_view>::first);
+          const size_t index = UNIFIED_ARM_KERNELS + static_cast<size_t>(twin - plain.begin());
+          constexpr std::string_view TWIN_SUFFIX = "_unified";
+          if (twin == plain.end() || unified_kernels_[index].stem.size() != twin->second.size() + TWIN_SUFFIX.size()
+              || !unified_kernels_[index].stem.starts_with(twin->second) || !unified_kernels_[index].stem.ends_with(TWIN_SUFFIX)) {
+            // Said in the frame's [K6] kernels line (Log Details), not a CRT assert dialog (the helper keeps asserts on).
+            gi_kernels += std::format(" (no twin: {})", (twin == plain.end()) ? std::string_view("?") : twin->second);
+            return hybrid;
+          }
+          gi_kernels += std::format(" {}", unified_kernels_[index].stem);
+          return unified_pipelines_[index].Get();
+        };
+#else
+        constexpr bool unified_gi = false;
+        const auto gi_state = [](ID3D12PipelineState* hybrid) { return hybrid; };
 #endif
         std::memcpy(slot.paths_data, &constants, sizeof(constants));
         list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
@@ -5555,13 +5704,9 @@ class RtScene12 {
           cache_frame_ = frame;
           cache_filled_ = true;
         }
-        // SHaRC Radiance Cache (bridge v18, with Path Tracing): its buffers at u6-u8, its update (a bounce texel of each
-        // SHARC_BLOCK x SHARC_BLOCK) and resolve, then the paths read it (their SHaRC variant). Not the reflections: their
-        // SHaRC variant hung the GPU at 4K in the harness (the 5090).
-        bool sharc = sharc_path_pipeline_ && path_traced && version >= 18 && (requested & dlaa_bridge::RT_PATH_SHARC) != 0;
-        // Its cache is kept from frame to frame (SHaRC's resolve blends and evicts it); paths without it give it back
-        // once the GPU is past this request, so the row on again starts from zeroed buffers (SHaRC's reset; a new scene
-        // gives it back in Trace).
+        // SHaRC's cache (`sharc`, above) is kept from frame to frame (SHaRC's resolve blends and evicts it); paths without
+        // it give it back once the GPU is past this request, so the row on again starts from zeroed buffers (SHaRC's reset;
+        // a new scene gives it back in Trace).
 #if defined(RENODX_RECORDER)
         // RENODX_TW_SHARC_CENSUS=<frame> (R-1649; after its resolve) / _CENSUS_BEFORE=<frame> (R-1564's proof; before its
         // update; tests): read at the first path request that gets here, each refusal logged.
@@ -5702,13 +5847,11 @@ class RtScene12 {
         ProfileStamp(list, slot_index, 0);
         Mark(list, L"path tracing");
         // With Path Tracing SER (bridge v18) the paths' ray generation shaders.
-        // Not with the test rows: their compute twins (SER only regroups the same paths).
-        const bool ser = !test_rows && path_ser_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
-        // ReSTIR GI's suspects or bias correction asked (tests): the compute paths' and the reuse's REUSE_TESTS builds (not
-        // with SHaRC; with SER the same picture). Declared before the probe's branch, which takes the chain below as its else.
-        const bool reuse_suspects = reuse && path_tests_pipeline_ && (reuse_tests & REUSE_SUSPECT_BITS) != 0;
+        // Not with the test rows: their compute twins (SER only regroups the same paths). Nor in the unified mode's GI (no SER
+        // twin yet): its compute paths.
+        const bool ser = !unified_gi && !test_rows && path_ser_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
 #if defined(RENODX_PATH_PROBE)
-        if (path_traced && constants.probe_mode != 0) {
+        if (probe_frame) {
           list->SetPipelineState(path_probe_pipeline_.Get());
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else
@@ -5734,7 +5877,7 @@ class RtScene12 {
           list->DispatchRays(&rays);
         } else if (path_traced) {
           // One ray a texel: its own build (the same picture in fewer registers).
-          list->SetPipelineState(((constants.samples == 1 && path_one_pipeline_) ? path_one_pipeline_ : path_pipeline_).Get());
+          list->SetPipelineState(gi_state(((constants.samples == 1 && path_one_pipeline_) ? path_one_pipeline_ : path_pipeline_).Get()));
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else if (fills_cache) {
           Mark(list, L"bounce");
@@ -5752,14 +5895,14 @@ class RtScene12 {
           // The boiling filter on this frame's reservoirs before their reuse (rt_path.hlsli BoilTexel; 8 x 8 groups, RTXDI's).
           if (reuse_boil_pipeline_ && (reuse_tests & (REUSE_TEST_BOIL | REUSE_TEST_BOIL_PLANT)) != 0) {
             Mark(list, L"boiling filter");
-            list->SetPipelineState(reuse_boil_pipeline_.Get());
+            list->SetPipelineState(gi_state(reuse_boil_pipeline_.Get()));
             list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
             list->ResourceBarrier(1, &uav_barrier);
           }
           // The RTXDI GI contest (the reference build): this frame's reservoirs in RTXDI's format and its neighbour offsets
           // (u73 / u74, rt_path.hlsli RtxdiPackTexel; made at the shared textures' size when first asked for), then RTXDI's
           // spatial resampling in the reuse's place.
-          bool rtxdi = carried_mode == 0 && reuse_rtxdi_pipeline_ && (reuse_tests & REUSE_TEST_RTXDI) != 0;
+          bool rtxdi = rtxdi_asked;
           if (rtxdi && !rtxdi_reservoirs_) {
             const D3D12_RESOURCE_DESC positions = positions_->GetDesc();
             const uint64_t reservoirs = ((positions.Width + 15) / 16) * ((positions.Height + 15) / 16) * 256;  // RTXDI's 16 x 16 blocks
@@ -5844,7 +5987,7 @@ class RtScene12 {
             constexpr std::array<const char*, 3> BALANCED_MODES = {"off", "Basic", "Raytraced"};
             slow_report_ += std::format("{}[TW ray tracing] Balanced ReSTIR Light: {}.", (slow_report_.empty() ? "" : "\n"), BALANCED_MODES[balanced_mode]);
           }
-          list->SetPipelineState(reuse_state);
+          list->SetPipelineState(gi_state(reuse_state));
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
           reuse_frame_ = frame;
           reuse_lights_mode_ = lights_mode;
@@ -5856,6 +5999,19 @@ class RtScene12 {
             ratio_size_ = reuse_size;
           }
         }
+#if defined(RENODX_UNIFIED_PT_PRIMARY)
+        // Log Details: the GI's entry into the mode and a change of its kernels (each mode row's window starts at the entry
+        // line and asserts the kernels its arm asked for; no counter).
+        if (unified_gi) {
+          const bool entry = (unified_gi_frame_ == UINT32_MAX || unified_gi_frame_ + 1 != frame);
+          if (details_ && (entry || gi_kernels != unified_gi_kernels_)) {
+            slow_report_ += std::format("{}[TW ray tracing] Unified mode GI {} at frame {}:{}.", (slow_report_.empty() ? "" : "\n"),
+                                        (entry ? "enters" : "kernels"), frame, gi_kernels);
+          }
+          unified_gi_frame_ = frame;
+          unified_gi_kernels_ = std::move(gi_kernels);
+        }
+#endif
         ProfileStamp(list, slot_index, 2);
         if (reflect_own && !reflect_made) {
           Mark(list, L"reflection reservoirs");
@@ -14141,8 +14297,8 @@ class RtScene12 {
   std::vector<ComPtr<ID3D12PipelineState>> unified_pipelines_;
   bool unified_started_ = false;
   uint32_t unified_route_ = 0;   // this frame's (its trace request's), 0: the hybrid
-  // The kernels the worker makes (UNIFIED_KERNELS' run of the picked arm) and that arm (UNIFIED_ARM_*).
-  std::span<const UnifiedKernel> unified_kernels_ = UNIFIED_KERNELS;
+  // The kernels the worker makes (UNIFIED_KERNELS' run of the picked arm, then the GI stream's) and that arm (UNIFIED_ARM_*).
+  std::vector<UnifiedKernel> unified_kernels_ = {UNIFIED_KERNELS.begin(), UNIFIED_KERNELS.end()};
   uint32_t unified_arm_ = 0;
   // The last frame the mode's primary kernel ran (UINT32_MAX: none): its first frame drops the DI history (A10.1).
   uint32_t unified_primary_frame_ = UINT32_MAX;
@@ -14167,6 +14323,11 @@ class RtScene12 {
     std::array<uint32_t, 3> size = {};
   };
   std::array<UnifiedPathRows, 2> unified_path_rows_ = {};
+  // The GI stream in the mode (U3): the last frame its paths and reuse ran the mode's twins (UINT32_MAX: none; the next
+  // frame that does after one that did not is its entry, A10.1's M = 0, as the DI's unified_primary_frame_), and the
+  // kernels it ran then (Log Details' entry and change lines).
+  uint32_t unified_gi_frame_ = UINT32_MAX;
+  std::string unified_gi_kernels_;
   std::string status_ = "Ray tracing off";
   // The last trace's times: the GPU's (after the status's label), the CPU's and the submit's (at its end).
   std::string gpu_timings_;
