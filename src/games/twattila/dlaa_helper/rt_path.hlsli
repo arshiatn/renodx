@@ -2528,7 +2528,9 @@ float ReflectLobeWeight(float n_dot_v, float alpha) {
 // REFLECT_WIDE_ALPHA_FLOOR=<a> (Q5), REFLECT_WIDE_ROUGH_MEAN=<r> (Q3's r_min 0.2 arm), REFLECT_WIDE_FOOTPRINT_SCALE=<s>
 // (Q3's [P26] multiplier arm: 0.5, its 0.0002 for RTXDI's f^2 0.0004), LAB_REFLECT_WIDE_NO_PDF_TEST (Q3),
 // CONTROL_REFLECT_WIDE_BARE_ORIGIN (rvr1558co M1's old form, bar 6b with history on must fail it: both shifts' other
-// receiver at its bare position, not its rays' start), LAB_REFLECT_WIDE_NO_CRITERIA (every shift connectable), LAB_REFLECT_WIDE_TEMPORAL_TEST (the temporal shift tested too,
+// receiver at its bare position, not its rays' start), LAB_REFLECT_WIDE_NO_REBUILD (P1b's cost arm, never a quality
+// row: a spatial neighbour's receiver from its own texel only, no LoadNeighbours / SurfaceNormalOf / fold test / Planar:
+// the wide twin's ms against it is the per-neighbour rebuild's cost, the S4 risk), LAB_REFLECT_WIDE_NO_CRITERIA (every shift connectable), LAB_REFLECT_WIDE_TEMPORAL_TEST (the temporal shift tested too,
 // RTXDI's), LAB_REFLECT_WIDE_NO_VALIDATE, LAB_REFLECT_WIDE_CLAMP (a reused contribution weight at most REUSE_W_CLAMP x
 // an own ray's), LAB_REFLECT_WIDE_OCCLUDED_ZERO (Q4: an occluded pick's term dropped, not the own rays' form),
 // LAB_REFLECT_WIDE_CANONICAL_ONLY (no reservoir streamed; the own rays' rgb and share shown: Off's frames, bar 6b's mass),
@@ -2581,6 +2583,10 @@ ReflectReceiver ReflectNeighbour(uint2 texel, out float4 position, out float rou
   position = positions[pixel];
   roughness = saturate(guide_roughness[pixel]);
   const float3 view = normalize(Camera() - position.xyz);
+#if defined(LAB_REFLECT_WIDE_NO_REBUILD)
+  const float3 normal = ViewFacingNormal(PixelNormal(pixel, position), view);
+  return ReflectReceiverOf(position.xyz + normal * SurfaceOffset(position.w), normal, view, ReflectAlpha(roughness), 0.f, Camera());
+#else
   const Neighbours neighbours = LoadNeighbours(int2(pixel));
   const float3 surface_normal = SurfaceNormalOf(int2(pixel), position, neighbours);
   bool fold = true;
@@ -2592,6 +2598,7 @@ ReflectReceiver ReflectNeighbour(uint2 texel, out float4 position, out float rou
   const float3 origin = RayOrigin(position, normal, PlanarOf(position, normal, neighbours));
 #endif
   return ReflectReceiverOf(origin, normal, view, ReflectAlpha(roughness), fold ? surface_normal : 0.f, Camera());
+#endif
 }
 
 // The wide target at a receiver (4.3): the lobe's reflection density toward the sample's point x its sample weight G2 / G1
