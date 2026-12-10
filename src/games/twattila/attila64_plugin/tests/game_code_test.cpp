@@ -34,6 +34,10 @@
 // mapped image on the game's bytes and on ours (a pair's function from the site to its ret; a thunk whole, its call
 // pointed at a stub) in 17 MXCSR states, where they may differ named exactly, and the install step's ways out.
 // And the row's word in the DLL file as a batch tool looks for it.
+// The scenery list sort (list_sort.hpp), which no code of the DLL calls yet, as this test's own code: against
+// std::stable_sort on random, repeated, ordered and edge keys, on six threads at once, and its ways to the game's own
+// sort on recording fakes. Each of its wrong variants (SortByKey50<k>) must fail the test named for it: these controls
+// run in every run.
 // game_code_test.exe <renodx_attila64.dll> <game ELF> [-bench | -mutant <name>]; SKIPPED (exit 77, reported by
 // build.ps1 as not run) without the ELF or when the game's range is taken. -bench times instead of the long runs (2^20
 // of their inputs only, no gate): the half against its stub as a caller calls it, and the region against the sprite
@@ -72,6 +76,7 @@
 
 #include "../cpu_isa.hpp"
 #include "../game_code.hpp"
+#include "../list_sort.hpp"
 #include "../loader_api.h"
 #include "../patcher.hpp"
 #include "../sound_guard.hpp"
@@ -680,6 +685,299 @@ BOOL WINAPI NoKernelsProtect(LPVOID address, SIZE_T size, DWORD protection, PDWO
   return VirtualProtect(address, size, protection, before);
 }
 
+// A scenery instance as far as the list sort reads the game's: the key, between two values that are not it.
+struct SceneryInstance {
+  std::array<uint8_t, 0x48> head = {};
+  uint64_t before_key = 0;
+  uint64_t key = 0;
+  uint64_t after_key = 0;
+};
+static_assert(offsetof(SceneryInstance, before_key) == 0x48 && offsetof(SceneryInstance, key) == LIST_SORT_KEY_OFFSET
+              && offsetof(SceneryInstance, after_key) == 0x58);
+
+// The list sort's tests, a bit each in ListSortFailures' result.
+enum ListSortTest : uint32_t {
+  LIST_SORT_S1 = 1 << 0,
+  LIST_SORT_S2_SMALL = 1 << 1,
+  LIST_SORT_S2_LARGE = 1 << 2,
+  LIST_SORT_S3 = 1 << 3,
+  LIST_SORT_S4 = 1 << 4,
+  LIST_SORT_S5 = 1 << 5,
+  LIST_SORT_S6 = 1 << 6,
+  LIST_SORT_F0 = 1 << 7,
+  LIST_SORT_ALL = (1 << 8) - 1,
+};
+
+// The calls a thread's list sort made of the game's own sort, here the two fakes below: 1 = the loop, 2 = the final
+// pass.
+struct ListSortCall {
+  int target = 0;
+  void** first = nullptr;
+  void** last = nullptr;
+  uint64_t depth = 0;
+  bool operator==(const ListSortCall&) const = default;
+};
+static thread_local std::vector<ListSortCall> list_sort_calls;
+void ATTILA64_GAME_CALL RecordedListLoop(void** first, void** last, uint64_t depth) noexcept {
+  list_sort_calls.push_back({.target = 1, .first = first, .last = last, .depth = depth});
+}
+void ATTILA64_GAME_CALL RecordedListFinal(void** first, void** last) noexcept {
+  list_sort_calls.push_back({.target = 2, .first = first, .last = last});
+}
+
+// The list sort's memory through its seam: counted, and none for the call list_sort_failing_allocation names (from 1;
+// 0: none fails). The number is set while no sort runs.
+static std::atomic<uint32_t> list_sort_allocations = 0;
+static uint32_t list_sort_failing_allocation = 0;
+std::byte* CountedListAllocate(size_t bytes) noexcept {
+  if (list_sort_allocations.fetch_add(1) + 1 == list_sort_failing_allocation) return nullptr;
+  return new (std::nothrow) std::byte[bytes];
+}
+static std::atomic<uint32_t> list_sort_log_lines = 0;
+void CountedListLog(const char*, ...) noexcept {
+  ++list_sort_log_lines;
+}
+
+// Runs the tests of `tests` (ListSortTest bits) on SortByKey50<MUTANT> and returns the ones that failed.
+template <int MUTANT>
+uint32_t ListSortFailures(uint32_t tests) {
+  const auto loop_target = reinterpret_cast<uintptr_t>(&RecordedListLoop);
+  const auto final_target = reinterpret_cast<uintptr_t>(&RecordedListFinal);
+  constexpr uint64_t DEPTH = 0x5a17;
+  // Keys whose bits [lowest, lowest + span) are random and whose other bits are one random value in all. The first
+  // key has every bit of the span and the second none, so two or more items are out of order, the span is exact, and
+  // no key before the first shows which bits vary.
+  const auto fill = [](std::span<SceneryInstance> items, uint32_t span, uint32_t lowest, std::mt19937_64* random) {
+    const uint64_t varying = (~uint64_t{0} >> (64 - span)) << lowest;
+    const uint64_t shared = (*random)() & ~varying;
+    for (SceneryInstance& item : items) {
+      item.before_key = (*random)();
+      item.key = shared | ((*random)() & varying);
+      item.after_key = (*random)();
+    }
+    if (items.size() >= 2) {
+      items[0].key = shared | varying;
+      items[1].key = shared;
+    }
+  };
+  // A list of `count` pointers to the items in their order, from the first again behind the last.
+  const auto list_of = [](std::span<SceneryInstance> items, size_t count) {
+    std::vector<void*> list(count);
+    for (size_t index = 0; index < count; ++index) {
+      list[index] = &items[index % items.size()];
+    }
+    return list;
+  };
+  // The sort under test puts the items' list in std::stable_sort's order by key, and calls nothing of the game.
+  const auto sorts_as_stable = [&](std::span<SceneryInstance> items) {
+    std::vector<void*> list = list_of(items, items.size());
+    std::vector<void*> expected = list;
+    std::stable_sort(expected.begin(), expected.end(), [](const void* left, const void* right) {
+      return static_cast<const SceneryInstance*>(left)->key < static_cast<const SceneryInstance*>(right)->key;
+    });
+    list_sort_calls.clear();
+    SortByKey50<MUTANT>(list.data(), list.data() + list.size(), DEPTH, 0, loop_target, final_target);
+    return list == expected && list_sort_calls.empty();
+  };
+  uint32_t failed = 0;
+  std::mt19937_64 random(0x1600);
+  const auto random_below = [&random](uint64_t bound) { return static_cast<uint32_t>(random() % bound); };
+
+  // T-S1: random lists; the span of the varying key bits and its lowest bit drawn per list, so packed lists, pair
+  // lists and odd numbers of passes all occur.
+  if ((tests & LIST_SORT_S1) != 0) {
+    for (const size_t count : {0, 1, 2, 31, 32, 33, 255, 256, 257, 4095, 65537}) {
+      std::vector<SceneryInstance> items(count);
+      for (int round = 0; round < ((count > 5000) ? 6 : 24); ++round) {
+        const uint32_t span = 1 + random_below(64);
+        fill(items, span, random_below(65 - span), &random);
+        if (!sorts_as_stable(items)) {
+          failed |= LIST_SORT_S1;
+        }
+      }
+    }
+  }
+
+  // T-S2: 2 to 5 distinct keys, all keys equal, a list in order and lists in reverse order, at a size of the
+  // insertion and at one of the passes.
+  for (const auto& [test, count] : {std::pair<uint32_t, size_t>{LIST_SORT_S2_SMALL, 20}, {LIST_SORT_S2_LARGE, 5000}}) {
+    if ((tests & test) == 0) continue;
+    std::vector<SceneryInstance> items(count);
+    const auto holds_with_keys = [&](const auto& key_at) {
+      for (size_t index = 0; index < count; ++index) {
+        items[index].key = key_at(index);
+      }
+      if (!sorts_as_stable(items)) {
+        failed |= test;
+      }
+    };
+    for (uint64_t distinct = 2; distinct <= 5; ++distinct) {
+      // The largest first and the smallest second: out of order for certain.
+      holds_with_keys([&](size_t index) -> uint64_t {
+        if (index < 2) return 0x7000 + ((index == 0) ? (distinct - 1) : 0);
+        return 0x7000 + random_below(distinct);
+      });
+    }
+    holds_with_keys([](size_t) { return uint64_t{0x7000}; });
+    holds_with_keys([](size_t index) { return uint64_t{index / 3}; });
+    holds_with_keys([count](size_t index) { return uint64_t{count - index}; });
+    holds_with_keys([count](size_t index) { return uint64_t{(count - index) / 3}; });
+  }
+
+  // T-S3: one varying bit at 0, 31, 32 and 63 (bit 63 set and clear: an unsigned order); keys that differ in a middle
+  // byte only; all 64 bits varying, which no packed item holds.
+  if ((tests & LIST_SORT_S3) != 0) {
+    for (const size_t count : {20, 1000}) {
+      std::vector<SceneryInstance> items(count);
+      for (const auto& [span, lowest] :
+           {std::pair<uint32_t, uint32_t>{1, 0}, {1, 31}, {1, 32}, {1, 63}, {8, 24}, {64, 0}}) {
+        fill(items, span, lowest, &random);
+        if (!sorts_as_stable(items)) {
+          failed |= LIST_SORT_S3;
+        }
+      }
+    }
+  }
+
+  // T-S4: the last span a packed item holds and the first it does not, at list lengths around a power of two.
+  if ((tests & LIST_SORT_S4) != 0) {
+    for (const size_t count : {64, 65, 4096, 4097, 65536, 65537}) {
+      std::vector<SceneryInstance> items(count);
+      const auto index_bits = static_cast<uint32_t>(std::bit_width(count - 1));
+      for (const uint32_t span : {64 - index_bits, 65 - index_bits}) {
+        for (const uint32_t lowest : {uint32_t{0}, 64 - span}) {
+          fill(items, span, lowest, &random);
+          if (!sorts_as_stable(items)) {
+            failed |= LIST_SORT_S4;
+          }
+        }
+      }
+    }
+  }
+
+  // T-S5: the game's layout around the key: the value before it orders the items the other way round.
+  if ((tests & LIST_SORT_S5) != 0) {
+    for (const size_t count : {20, 1000}) {
+      std::vector<SceneryInstance> items(count);
+      fill(items, 64, 0, &random);
+      for (SceneryInstance& item : items) {
+        item.before_key = ~item.key;
+      }
+      if (!sorts_as_stable(items)) {
+        failed |= LIST_SORT_S5;
+      }
+    }
+  }
+
+  // T-S6: six threads sort at once, each 10,000 lists whose lengths grow and shrink, so a thread's buffer is taken
+  // again with what the list before left in it. A buffer grows by doubling: a thread that asks for memory more than
+  // 16 times is not keeping its own.
+  if ((tests & LIST_SORT_S6) != 0) {
+    const auto product_allocate = list_sort_allocate;
+    list_sort_allocate = &CountedListAllocate;
+    list_sort_failing_allocation = 0;
+    list_sort_allocations = 0;
+    constexpr size_t THREADS = 6;
+    constexpr size_t LARGEST = 20000;
+    std::atomic<bool> all_sorted = true;
+    std::vector<std::thread> threads;
+    for (size_t thread = 0; thread < THREADS; ++thread) {
+      threads.emplace_back([&, thread] {
+        std::mt19937_64 thread_random(0x56 + thread);
+        std::vector<SceneryInstance> items(LARGEST);
+        for (int list = 0; list < 10000; ++list) {
+          const uint64_t size_class = thread_random() % 16;
+          size_t count = 33 + (thread_random() % 600);
+          if (size_class == 0) {
+            count = thread_random() % (LARGEST + 1);
+          } else if (size_class < 4) {
+            count = thread_random() % 40;
+          }
+          const auto span = static_cast<uint32_t>(1 + (thread_random() % 64));
+          const std::span<SceneryInstance> listed = std::span(items).first(count);
+          fill(listed, span, static_cast<uint32_t>(thread_random() % (65 - span)), &thread_random);
+          if (!sorts_as_stable(listed)) {
+            all_sorted = false;
+          }
+        }
+      });
+    }
+    for (std::thread& thread : threads) {
+      thread.join();
+    }
+    const uint32_t allocations = list_sort_allocations;
+    if (!all_sorted || allocations == 0 || allocations > THREADS * 16) {
+      failed |= LIST_SORT_S6;
+    }
+    list_sort_allocate = product_allocate;
+  }
+
+  // T-F0: the ways to the game's own sort, each on a thread that has no buffer yet. A case's thread runs alone.
+  if ((tests & LIST_SORT_F0) != 0) {
+    const auto product_allocate = list_sort_allocate;
+    list_sort_allocate = &CountedListAllocate;
+    std::vector<SceneryInstance> items(5000);
+    fill(items, 64, 0, &random);
+    bool held = true;
+    // The game's two parts were called once each, the loop first, with the list's range and the caller's depth, the
+    // list is as it came, and the seam was asked `allocations` times since the case began.
+    const auto went_to_game = [&](const std::vector<void*>& list, const std::vector<void*>& before,
+                                  uint32_t allocations) {
+      auto** const first = const_cast<void**>(list.data());
+      return list_sort_calls
+                 == std::vector<ListSortCall>{{.target = 1, .first = first, .last = first + list.size(), .depth = DEPTH},
+                                              {.target = 2, .first = first, .last = first + list.size()}}
+             && list == before && list_sort_allocations == allocations;
+    };
+    // The sort under test on `list`, from a clean record of the game's calls.
+    const auto sort = [&](std::vector<void*>* list) {
+      list_sort_calls.clear();
+      SortByKey50<MUTANT>(list->data(), list->data() + list->size(), DEPTH, 0, loop_target, final_target);
+    };
+
+    // Case 1: one item over the limit. No memory is asked for.
+    list_sort_failing_allocation = 0;
+    list_sort_allocations = 0;
+    std::thread([&] {
+      std::vector<void*> list = list_of(items, LIST_SORT_CAP + 1);
+      const std::vector<void*> before = list;
+      sort(&list);
+      held = held && went_to_game(list, before, 0);
+    }).join();
+
+    // Case 2: no memory for the thread's first buffer.
+    list_sort_failing_allocation = 1;
+    list_sort_allocations = 0;
+    std::thread([&] {
+      std::vector<void*> list = list_of(items, 1000);
+      const std::vector<void*> before = list;
+      sort(&list);
+      held = held && went_to_game(list, before, 1) && sort_scratch.buffer == nullptr && sort_scratch.capacity == 0;
+    }).join();
+
+    // Case 3: a buffer for 1000 items, then no memory for 5000. The thread then has no buffer at all: that is read
+    // here, before a list that fits the freed one could write into it. The next list asks for memory again.
+    list_sort_failing_allocation = 2;
+    list_sort_allocations = 0;
+    std::thread([&] {
+      held = held && sorts_as_stable(std::span(items).first(1000)) && list_sort_allocations == 1;
+      std::vector<void*> list = list_of(items, items.size());
+      const std::vector<void*> before = list;
+      sort(&list);
+      held = held && went_to_game(list, before, 2) && sort_scratch.buffer == nullptr && sort_scratch.capacity == 0;
+      if (!held) return;
+      held = sorts_as_stable(std::span(items).first(500)) && list_sort_allocations == 3;
+    }).join();
+
+    if (!held) {
+      failed |= LIST_SORT_F0;
+    }
+    list_sort_failing_allocation = 0;
+    list_sort_allocate = product_allocate;
+  }
+  return failed;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -709,6 +1007,43 @@ int wmain(int argc, wchar_t** argv) {
     const std::string dll_bytes{std::istreambuf_iterator<char>(dll_file), std::istreambuf_iterator<char>()};
     Expect(dll_bytes.find("\0game code\0"sv) != std::string::npos,
            "dll: the file holds the row's word \"game code\" as a whole string");
+  }
+
+  // The scenery list sort. Its own body first, then each wrong variant on the test that must catch it.
+  {
+    list_sort_log = &CountedListLog;
+    const uint32_t list_sort_failed = ListSortFailures<0>(LIST_SORT_ALL);
+    if (list_sort_failed != 0) {
+      std::printf("  list sort: failed tests (ListSortTest bits) %#x\n", list_sort_failed);
+    }
+    Expect(list_sort_failed == 0,
+           "list sort: std::stable_sort's order on every list (T-S1..S6) and the game's own sort for a list over the "
+           "limit or without memory (T-F0)");
+    struct ListSortControl {
+      uint32_t (*failures)(uint32_t tests);
+      uint32_t test;
+      const char* what;
+    };
+    for (const auto& [failures_of, test, what] : std::initializer_list<ListSortControl>{
+             {&ListSortFailures<1>, LIST_SORT_S2_SMALL, "list sort control M1: an insertion past equal keys fails T-S2"},
+             {&ListSortFailures<2>, LIST_SORT_S3, "list sort control M2: digits from the keys' OR alone fail T-S3"},
+             {&ListSortFailures<3>, LIST_SORT_S4, "list sort control M3: a packed index one bit short fails T-S4"},
+             {&ListSortFailures<4>, LIST_SORT_S1, "list sort control M4: the second count table not summed fails T-S1"},
+             {&ListSortFailures<5>, LIST_SORT_S1, "list sort control M5: a descending order fails T-S1"},
+             {&ListSortFailures<6>, LIST_SORT_S5, "list sort control M6: the key read at +0x48 fails T-S5"},
+             {&ListSortFailures<7>, LIST_SORT_S2_SMALL, "list sort control M7: the in-order test turned round fails T-S2"},
+             {&ListSortFailures<7>, LIST_SORT_S2_LARGE,
+              "list sort control M7: the in-order test turned round fails T-S2's long lists too"},
+             {&ListSortFailures<10>, LIST_SORT_F0, "list sort control M10: no game sort without memory fails T-F0"},
+             {&ListSortFailures<11>, LIST_SORT_S2_LARGE, "list sort control M11: a backward scatter fails T-S2"},
+             {&ListSortFailures<12>, LIST_SORT_S3, "list sort control M12: a signed key order fails T-S3"},
+             {&ListSortFailures<14>, LIST_SORT_S6, "list sort control M14: a grown buffer's size not kept fails T-S6"},
+             {&ListSortFailures<16>, LIST_SORT_F0,
+              "list sort control M16: the size kept after a failed growth fails T-F0"},
+         }) {
+      Expect(failures_of(test) == test, what);
+    }
+    Expect(list_sort_log_lines == 1, "list sort: one log line for all the lists that went to the game's sort");
   }
 
   // Another image's bytes are never run: the test fails here instead of crashing in them.
