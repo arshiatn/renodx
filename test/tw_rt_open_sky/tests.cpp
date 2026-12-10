@@ -1004,12 +1004,13 @@ int main(int argc, char** argv) {
   // X11: rt_path.hlsli StoredHalf of k + 0.75 ULP through a typed R16_FLOAT store reads back as the nearest half (k + 1);
   // CONTROL f32tof16 (toward zero, as the 5090's typed store: pdi5_'s f16store) reads back k. The device's own typed store
   // of the float: reported only.
-  // X12: rt_trace.cs_6_5.hlsl SunRay's sheet path (Banners Without Self-Shadows, Light Through Leaves) from a cloth
+  // X12: rt_sun.hlsli SunRay's sheet path (Banners Without Self-Shadows, Light Through Leaves) from a cloth
   // sheet (one record, RECORD_THIN) under 64 bands of the same record, flat at 9,999.87 m up to 10,000.122 m (4 mm apart),
   // the sun straight up. Fixed: a band met (sun_rays' blocker distance > 0, at most 1e4) passes THIN_TRANSMITTANCE, one
-  // layer, also where it lies within 1 cm of TMax = 1e4 (the next ray's TMin clamped to TMax: the guard's own case, which
-  // must occur); a band past 1e4 lit (1, no blocker). No CONTROL: a ray with TMin > TMax is undefined (DXR functional
-  // spec, RayDesc), not a value a device must show.
+  // layer, also where it lies within 1 cm of TMax = 1e4 (the ray stops there: the guard's own case, which must occur;
+  // the old clamp TMin = TMax met the band again on WARP until THIN_HITS, 0); a band past 1e4 lit (1, no blocker). No
+  // CONTROL: the old clamp's repeat hit is outside the triangle rule TMin < t < TMax (DXR functional spec, Ray extents),
+  // not a value a device must show (the GPU never met a band at 1e4).
   {
     constexpr float STEP = 0.05f;
     constexpr uint32_t REUSE_FRAMES = 16;
@@ -1216,7 +1217,7 @@ int main(int argc, char** argv) {
       constexpr double LOWEST = 9999.87;
       constexpr double RISE = 0.004;
       constexpr float TRACE_MAX = 1.0e4f;  // SunRay's TMax
-      constexpr float LIMIT = 9999.99f;    // a hit from here on clamps the next ray's TMin to TMax
+      constexpr float LIMIT = 9999.99f;    // a hit from here on ends the ray (nothing left before TMax)
       // rt_scene.hlsli / rt_trace.cs_6_5.hlsl
       constexpr uint32_t SUN_SHADOWS = 1u;
       constexpr uint32_t LEAF_LIGHT = 16u;
