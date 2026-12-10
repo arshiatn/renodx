@@ -564,6 +564,8 @@ constexpr size_t MAX_TESSELLATED_DRAWS = 16;
 // frame's tessellated triangles.
 constexpr size_t TERRAIN_COUNT_FRAMES = 6;
 constexpr UINT TERRAIN_EMPTY_VERTICES = 1u << 19;
+// RENODX_TW_SO_CRUMBS: the event queries a ring holds (two a tessellated draw, frames on their way at once).
+constexpr size_t TERRAIN_CRUMBS = 256;
 constexpr uint64_t TESSELLATED_KEY = 0x54455353ull;
 // A placed mesh not seen moving is placed every this many frames, in turn (Capture; the helper keeps its instances).
 constexpr uint64_t PLACE_TURNS = 4;
@@ -650,6 +652,12 @@ struct DeviceObjects {
   std::array<TerrainCount, TERRAIN_COUNT_FRAMES> terrain_counts;
   TerrainCount* terrain_count = nullptr;  // this frame's (null: none was free)
   ComPtr<ID3D11Buffer> tessellated_empty;
+  // RENODX_TW_SO_CRUMBS: event queries put around the tessellated draws (device_end::terrain_crumb_put), their crumbs, the
+  // next slot and the oldest not yet seen passed (both count up; the slot is the count modulo the ring).
+  std::array<ComPtr<ID3D11Query>, TERRAIN_CRUMBS> terrain_crumbs;
+  std::array<uint64_t, TERRAIN_CRUMBS> terrain_crumb_ids = {};
+  uint64_t terrain_crumb_next = 0;
+  uint64_t terrain_crumb_oldest = 0;
   ComPtr<ID3D11Buffer> indirect_probe;  // the indirect draws' numbers of an earlier frame (CaptureIndirect)
   ComPtr<ID3D11ShaderResourceView> captured_uv_srv;
   // Host::mask_uv_scales: the frame's scaled masks (Runtime::uv_scales) and each one's material register, for rt_vertices.
@@ -1348,6 +1356,31 @@ inline bool StateCheck() {
     return GetEnvironmentVariableA("RENODX_TW_STATE_CHECK", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '1';
   }();
   return check;
+}
+
+// RENODX_TW_SO_CRUMBS=1 (a test switch, off; R-954, the terrain stream output's GPU hang): event queries before and after
+// each tessellated draw, device_end::TerrainCrumbs in a removed device's line. Event queries, not fences: a D3D11 fence's
+// Signal submits the batch, and a split batch cured the hang (wh3_batch3 B8b), so fence crumbs could not show it.
+inline bool TerrainCrumbsOn() {
+  static const bool crumbs = [] {
+    std::array<char, 2> value = {};
+    const bool on = GetEnvironmentVariableA("RENODX_TW_SO_CRUMBS", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '1';
+    if (on) {
+      renodx::utils::log::i("[Total War] Ray tracing: terrain stream-output crumbs on (RENODX_TW_SO_CRUMBS=1).");
+    }
+    return on;
+  }();
+  return crumbs;
+}
+
+// The crumbs the GPU has passed, oldest first (an event query ends in order), without a flush; the newest passed published.
+inline void PollTerrainCrumbs(ID3D11DeviceContext* native) {
+  auto& objects = runtime.objects;
+  for (; objects.terrain_crumb_oldest != objects.terrain_crumb_next; ++objects.terrain_crumb_oldest) {
+    const size_t slot = objects.terrain_crumb_oldest % TERRAIN_CRUMBS;
+    if (native->GetData(objects.terrain_crumbs[slot].Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) return;
+    device_end::terrain_crumb_passed.store(objects.terrain_crumb_ids[slot], std::memory_order_relaxed);
+  }
 }
 
 // A StateCheck difference: the first 16 logged, then every 1024th.
@@ -2880,9 +2913,38 @@ void Capture(Context& command, const SceneShader& shader) {
       objects.terrain_count->draws = runtime.tessellated_draws + 1;
       return objects.terrain_count->queries[runtime.tessellated_draws].Get();
     };
+    // TerrainCrumbsOn: an event query with this draw's crumb (`after` 1: past the draw), the GPU's progress read first.
+    const auto put_crumb = [&](uint64_t after) {
+      if (!shader.tessellated || !TerrainCrumbsOn()) return;
+      PollTerrainCrumbs(native);
+      const size_t slot = objects.terrain_crumb_next % TERRAIN_CRUMBS;
+      if (!objects.terrain_crumbs[slot]) {
+        const D3D11_QUERY_DESC event_desc = {.Query = D3D11_QUERY_EVENT};
+        if (FAILED(device->CreateQuery(&event_desc, objects.terrain_crumbs[slot].GetAddressOf()))) return;
+      }
+      const uint64_t crumb = (runtime.frame << 8) | (uint64_t{runtime.tessellated_draws} << 1) | after;
+      objects.terrain_crumb_ids[slot] = crumb;
+      native->End(objects.terrain_crumbs[slot].Get());
+      ++objects.terrain_crumb_next;
+      // A slot put again before it was seen passed: the oldest still in the ring is the next one.
+      if (objects.terrain_crumb_next - objects.terrain_crumb_oldest > TERRAIN_CRUMBS) {
+        objects.terrain_crumb_oldest = objects.terrain_crumb_next - TERRAIN_CRUMBS;
+      }
+      device_end::terrain_crumb_put.store(crumb, std::memory_order_relaxed);
+    };
     // The GPU hung here now and then with the terrain's stream output in one batch with the compute before it (tree simulation, WH3's siege:
-    // the game's device removed, nvlddmkm 153; the helper idle; none with this Flush, none without the capture).
-    if (shader.tessellated) native->Flush();
+    // the game's device removed, nvlddmkm 153; the helper idle; none with this Flush, none without the capture). RENODX_TW_SO_FLUSH=0 (a
+    // test switch, R-954): left out, to bring the hang back under RENODX_TW_SO_CRUMBS.
+    static const bool terrain_flush = [] {
+      std::array<char, 2> value = {};
+      const bool off = GetEnvironmentVariableA("RENODX_TW_SO_FLUSH", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '0';
+      if (off) {
+        renodx::utils::log::w("[Total War] Ray tracing: the Flush before the terrain's stream output off (RENODX_TW_SO_FLUSH=0, a hang test).");
+      }
+      return !off;
+    }();
+    if (shader.tessellated && terrain_flush) native->Flush();
+    put_crumb(0);
     ID3D11Query* draw_query = count_query();
     if (draw_query != nullptr) {
       native->Begin(draw_query);
@@ -2922,6 +2984,7 @@ void Capture(Context& command, const SceneShader& shader) {
     if (draw_query != nullptr) {
       native->End(draw_query);
     }
+    put_crumb(1);
     if constexpr (INDEXED) {
       if (shader.tessellated && runtime.settings.terrain_outside_view && objects.tessellated_outside && runtime.tessellated_draws + 1 < objects.tessellated_queries.size()) {
         ComPtr<ID3D11HullShader> game_hull_shader;
@@ -2929,6 +2992,7 @@ void Capture(Context& command, const SceneShader& shader) {
         native->HSSetShader(objects.tessellated_outside.Get(), nullptr, 0);
         ++runtime.tessellated_draws;
         ID3D11Query* outside_query = count_query();
+        put_crumb(0);
         if (outside_query != nullptr) {
           native->Begin(outside_query);
         }
@@ -2936,6 +3000,7 @@ void Capture(Context& command, const SceneShader& shader) {
         if (outside_query != nullptr) {
           native->End(outside_query);
         }
+        put_crumb(1);
         native->HSSetShader(game_hull_shader.Get(), nullptr, 0);
       }
     }
@@ -3559,11 +3624,18 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         runtime.terrain_known_frame = runtime.frame;
       }
     }
+    // After the count's wait the GPU is past this frame's tessellated draws, or stopped where a hang holds it.
+    if (TerrainCrumbsOn()) {
+      PollTerrainCrumbs(native);
+    }
     if (counted != S_OK) {
       if (const uint64_t tick = GetTickCount64(); runtime.terrain_count_log_tick == 0 || tick >= runtime.terrain_count_log_tick + 10000) {
         runtime.terrain_count_log_tick = tick;
         renodx::utils::log::w(std::format("[Total War] Ray tracing: the GPU gave no terrain count in {} ms (0x{:08X}): a frame's rays without the terrain.",
                                           TERRAIN_COUNT_LIMIT.count(), static_cast<uint32_t>(counted)));
+        if (TerrainCrumbsOn()) {
+          renodx::utils::log::w(std::format("[Total War] Ray tracing: {}.", device_end::TerrainCrumbs()));
+        }
       }
       // Begun again, a query with its answer still open reads that old answer next frame (WARP warp_tests/terrain_wait).
       ComPtr<ID3D11Device> query_device;
