@@ -18,7 +18,8 @@
 // CPUID.(EAX=7,ECX=0):EBX.AVX2[bit 5], and the system saving XMM and YMM state); AMD64 APM Vol. 3, CPUID (the same
 // leaves and bits); Microsoft Learn, GetEnabledXStateFeatures. AVX-512: Intel SDM Vol. 1 15.2 "Detection of AVX-512
 // Foundation instructions" (CPUID.(EAX=7,ECX=0):EBX.AVX512F[bit 16], and the system saving the opmask, ZMM_Hi256 and
-// Hi16_ZMM state on top of XMM and YMM).
+// Hi16_ZMM state on top of XMM and YMM). AVX-512VL (EVEX code on 128-bit and 256-bit registers): the same section,
+// CPUID.(EAX=7,ECX=0):EBX.AVX512VL[bit 31] on top of AVX-512F.
 // Each instruction set is a field of IsaSupport that lands with its first caller.
 namespace twattila::attila64_plugin::cpu_isa {
 
@@ -35,11 +36,15 @@ enum IsaState : uint8_t { ISA_NO_CPU_BIT, ISA_NO_SYSTEM_STATE, ISA_USABLE };
 struct IsaSupport {
   IsaState avx2 = ISA_NO_CPU_BIT;
   IsaState avx512f = ISA_NO_CPU_BIT;
+  // EVEX code on ymm0-15 that also uses AVX2 instructions: AVX-512F, AVX2 and the VL bit; the reason is the first one
+  // of the three that is missing, in that order.
+  IsaState avx512vl = ISA_NO_CPU_BIT;
 };
 
 inline constexpr uint32_t LEAF1_ECX_AVX = 1u << 28;
 inline constexpr uint32_t LEAF7_EBX_AVX2 = 1u << 5;
 inline constexpr uint32_t LEAF7_EBX_AVX512F = 1u << 16;
+inline constexpr uint32_t LEAF7_EBX_AVX512VL = 1u << 31;
 
 // The CPU bits first: a missing bit (or no leaf 7 for a leaf-7 set) is ISA_NO_CPU_BIT.
 [[nodiscard]] constexpr IsaSupport SupportedIsa(const CpuFeatures& features) {
@@ -54,7 +59,15 @@ inline constexpr uint32_t LEAF7_EBX_AVX512F = 1u << 16;
     const uint64_t zmm_state = XSTATE_MASK_LEGACY_SSE | XSTATE_MASK_AVX | XSTATE_MASK_AVX512;
     avx512f = (((features.enabled_state & zmm_state) == zmm_state) ? ISA_USABLE : ISA_NO_SYSTEM_STATE);
   }
-  return {.avx2 = avx2, .avx512f = avx512f};
+  IsaState avx512vl = ISA_NO_CPU_BIT;
+  if (avx512f != ISA_USABLE) {
+    avx512vl = avx512f;
+  } else if (avx2 != ISA_USABLE) {
+    avx512vl = avx2;
+  } else if ((features.leaf7_ebx & LEAF7_EBX_AVX512VL) != 0) {
+    avx512vl = ISA_USABLE;
+  }
+  return {.avx2 = avx2, .avx512f = avx512f, .avx512vl = avx512vl};
 }
 
 [[nodiscard]] inline CpuFeatures ReadCpuFeatures() {

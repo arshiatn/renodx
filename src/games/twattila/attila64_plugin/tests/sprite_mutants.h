@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Wrong sprite rows' stubs, for the tests' own controls: each one a few bytes of game_code.hpp's SPRITE_ROWS_AVX2 or
-// SPRITE_ROWS written over the placed stub at run time (game_code_test.exe -mutant <name>). A test that names a mutant
-// must fail on it. Offsets from the stub's start, as assembled; `original` is what the stub holds there, checked
-// before the write (a stub that moved must not take a mutant somewhere else).
+// Wrong sprite rows' stubs, for the tests' own controls: each one a few bytes of game_code.hpp's SPRITE_ROWS_AVX512,
+// SPRITE_ROWS_AVX2 or SPRITE_ROWS written over the placed stub at run time (game_code_test.exe -mutant <name>). A
+// test that names a mutant must fail on it. Offsets from the stub's start, as assembled; `original` is what the stub
+// holds there, checked before the write (a stub that moved must not take a mutant somewhere else).
 
 #pragma once
 
@@ -26,7 +26,7 @@ struct SpriteMutant {
   std::array<uint8_t, 16> original = {};
 };
 
-inline constexpr std::array<SpriteMutant, 14> SPRITE_MUTANTS = {{
+inline constexpr std::array<SpriteMutant, 24> SPRITE_MUTANTS = {{
     // The done way's vzeroupper -> nop.
     {.name = "MV-1", .form = game_code::STUB_FORM_AVX2, .offset = 0x294, .size = 3,
      .bytes = {0x0f, 0x1f, 0x00},
@@ -83,6 +83,46 @@ inline constexpr std::array<SpriteMutant, 14> SPRITE_MUTANTS = {{
     {.name = "MS-1", .form = game_code::STUB_FORM_SSE2, .offset = 0x4fb, .size = 16,
      .bytes = {0x01, 0x04, 0x00, 0x33, 0x01, 0x04, 0x00, 0x33, 0x01, 0x04, 0x00, 0x33, 0x01, 0x04, 0x00, 0x33},
      .original = {0x00, 0x04, 0x00, 0x33, 0x00, 0x04, 0x00, 0x33, 0x00, 0x04, 0x00, 0x33, 0x00, 0x04, 0x00, 0x33}},
+    // The AVX-512 stub. The done way's vzeroupper -> nop.
+    {.name = "MW-1", .form = game_code::STUB_FORM_AVX512, .offset = 0x29c, .size = 3,
+     .bytes = {0x0f, 0x1f, 0x00},
+     .original = {0xc5, 0xf8, 0x77}},
+    // The fallback way's vzeroupper -> nop.
+    {.name = "MW-2", .form = game_code::STUB_FORM_AVX512, .offset = 0x2a4, .size = 3,
+     .bytes = {0x0f, 0x1f, 0x00},
+     .original = {0xc5, 0xf8, 0x77}},
+    // The masked vpxord and the masked vmovdqa32 swapped (lanes 0..7).
+    {.name = "MW-3", .form = game_code::STUB_FORM_AVX512, .offset = 0x207, .size = 12,
+     .bytes = {0x62, 0xd1, 0x7d, 0x2a, 0x6f, 0xe1, 0x62, 0xf1, 0x5d, 0x29, 0xef, 0xe4},
+     .original = {0x62, 0xf1, 0x5d, 0x29, 0xef, 0xe4, 0x62, 0xd1, 0x7d, 0x2a, 0x6f, 0xe1}},
+    // The word's vpternlogd imm 0xea -> 0xe8 (lanes 0..7).
+    {.name = "MW-4", .form = game_code::STUB_FORM_AVX512, .offset = 0x218, .size = 7,
+     .bytes = {0x62, 0xf3, 0x45, 0x28, 0x25, 0xc4, 0xe8},
+     .original = {0x62, 0xf3, 0x45, 0x28, 0x25, 0xc4, 0xea}},
+    // The tie's compare without {k1} (lanes 0..7).
+    {.name = "MW-5", .form = game_code::STUB_FORM_AVX512, .offset = 0x1f5, .size = 7,
+     .bytes = {0x62, 0xd3, 0x65, 0x28, 0x1e, 0xd6, 0x06},
+     .original = {0x62, 0xd3, 0x65, 0x29, 0x1e, 0xd6, 0x06}},
+    // Kortestw k7, k7 and its jne -> nop.
+    {.name = "MW-6", .form = game_code::STUB_FORM_AVX512, .offset = 0x275, .size = 6,
+     .bytes = {0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00},
+     .original = {0xc5, 0xf8, 0x98, 0xff, 0x75, 0x29}},
+    // C_TIE 0x33000400 -> 0x33000401.
+    {.name = "MW-7", .form = game_code::STUB_FORM_AVX512, .offset = 0x2cc, .size = 4,
+     .bytes = {0x01, 0x04, 0x00, 0x33},
+     .original = {0x00, 0x04, 0x00, 0x33}},
+    // C_INF 0x7c00 -> 0x7bff.
+    {.name = "MW-8", .form = game_code::STUB_FORM_AVX512, .offset = 0x2c4, .size = 4,
+     .bytes = {0xff, 0x7b, 0x00, 0x00},
+     .original = {0x00, 0x7c, 0x00, 0x00}},
+    // Vpermq imm 0xd8 -> 0xe4.
+    {.name = "MW-9", .form = game_code::STUB_FORM_AVX512, .offset = 0x280, .size = 6,
+     .bytes = {0xc4, 0xe3, 0xfd, 0x00, 0xc0, 0xe4},
+     .original = {0xc4, 0xe3, 0xfd, 0x00, 0xc0, 0xd8}},
+    // Vpsubd t, x, C_ONE -> vpaddd (lanes 0..7).
+    {.name = "MW-10", .form = game_code::STUB_FORM_AVX512, .offset = 0x1cf, .size = 5,
+     .bytes = {0xc4, 0xc1, 0x7d, 0xfe, 0xe1},
+     .original = {0xc4, 0xc1, 0x7d, 0xfa, 0xe1}},
 }};
 
 }  // namespace twattila::attila64_plugin::test

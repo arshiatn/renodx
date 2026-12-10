@@ -591,12 +591,16 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // loop below takes the group's earlier sites out again) and the other groups go on. With the add-on's value key 0
   // nothing is written and the row is in: its checks passed, and the key is the player's own.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
-    // The stubs' form (game_code.hpp StubForm): AVX2 where the add-on's value key wants it and the CPU and Windows
-    // have it, else SSE2. Neither answer refuses anything; the stubs' line below names the form placed.
-    const game_code::StubForm form =
-        ((values_int(INI_GAME_CODE_AVX2, GAME_CODE_AVX2_DEFAULT) != 0 && isa.avx2 == cpu_isa::ISA_USABLE)
-             ? game_code::STUB_FORM_AVX2
-             : game_code::STUB_FORM_SSE2);
+    // The stubs' form (game_code.hpp StubForm): AVX-512 where the add-on's value key GameCodeAvx512 wants it, the CPU
+    // and Windows have what it needs and the test arm SpriteRowsAvx512Arm is not 0; else AVX2 the same way by its own
+    // key; else SSE2. No answer refuses anything; the stubs' line below names the form placed.
+    game_code::StubForm form = game_code::STUB_FORM_SSE2;
+    if (values_int(INI_GAME_CODE_AVX512, GAME_CODE_AVX512_DEFAULT) != 0 && isa.avx512vl == cpu_isa::ISA_USABLE
+        && ini_int(INI_SPRITE_ROWS_AVX512_ARM, 1) != 0) {
+      form = game_code::STUB_FORM_AVX512;
+    } else if (values_int(INI_GAME_CODE_AVX2, GAME_CODE_AVX2_DEFAULT) != 0 && isa.avx2 == cpu_isa::ISA_USABLE) {
+      form = game_code::STUB_FORM_AVX2;
+    }
     // The stubs' one piece of code memory failed: each hand-made stub's site says so, and its group is out.
     Refusal stubs_refusal = REFUSAL_NONE;
     uintptr_t stubs_address = 0;

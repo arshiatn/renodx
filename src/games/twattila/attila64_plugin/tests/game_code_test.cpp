@@ -15,8 +15,9 @@
 // DLL's own init places the sprite rows' stub and writes its site, with each refusal, the value key, the install key,
 // code memory without write access and the re-check at game start.
 // The sprite rows' stub as that init placed it, entered through its site, against the reference region, once per
-// form this machine can run (SSE2, placed with the value key GameCodeAvx2 = 0, and AVX2, the key's default where the
-// CPU and Windows have it; a copy whose GetEnabledXStateFeatures import is a stand-in shows Windows' answer deciding):
+// form this machine can run (SSE2, placed with the value keys GameCodeAvx2 and GameCodeAvx512 = 0; AVX2, with the test
+// arm SpriteRowsAvx512Arm = 0 where the machine has AVX-512; and AVX-512, the keys' default where the CPU and Windows
+// have it; a copy whose GetEnabledXStateFeatures import is a stand-in shows Windows' answer deciding):
 // each word at its place, every class edge alone in every lane, random and edge frames under all 16 MXCSR modes with
 // the whole memory and the registers the game keeps, rows and objects that end at a page without access, every overlap
 // of the row, the frame and the objects, the game's whole loop of four rows, both factors of a product NaNs, the
@@ -52,6 +53,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -211,17 +213,68 @@ struct RowPointers {
 };
 using RowsRunner = void(ATTILA64_GAME_CALL*)(const RowPointers* rows);
 // The sprite rows' stub by form: a form's name in this test's lines, and its words in the DLL's stubs line.
-inline constexpr std::array<const char*, game_code::STUB_FORM_COUNT> STUB_FORM_WORDS = {"SSE2", "AVX2"};
+inline constexpr std::array<const char*, game_code::STUB_FORM_COUNT> STUB_FORM_WORDS = {"SSE2", "AVX2", "AVX-512"};
 inline constexpr std::array<const char*, game_code::STUB_FORM_COUNT> ROWS_STUB_WORDS = {"sprite rows 0x51b",
-                                                                                        "sprite rows avx2 0x2c8"};
+                                                                                        "sprite rows avx2 0x2c8",
+                                                                                        "sprite rows avx512 0x2d8"};
 // The sprite rows' stub is the row's one placed stub, and its block the SSE2 stub's on whole cache lines: the AVX2
-// form moved nothing in the code near the game.
+// and AVX-512 forms moved nothing in the code near the game.
 static_assert(game_code::LAYOUT.offsets[LABEL_SPRITE_ROWS] == 0
               && game_code::LAYOUT.bytes
                      == ((game_code::SPRITE_ROWS.size() + game_code::BLOCK_ALIGNMENT - 1)
                          & ~(game_code::BLOCK_ALIGNMENT - 1)));
 // The upper halves of ymm0-15, which CpuState does not carry.
 using YmmUppers = std::array<std::array<uint8_t, 16>, 16>;
+// zmm16-31 whole, which neither CpuState nor YmmUppers carries: loaded from and stored to memory around a run of the
+// AVX-512 stub (C-Z). Functions of their own because the instructions need the target attribute; called only where
+// the CPU and Windows have AVX-512. Nothing of the test between a load and a store is built for AVX-512, so only the
+// code under test can change these registers.
+using ZmmHigh = std::array<std::array<uint8_t, 64>, 16>;
+__attribute__((target("avx512f"))) void LoadZmmHigh(const ZmmHigh& values) {
+  __asm__ volatile(
+      "vmovdqu64 0x000(%0), %%zmm16\n\t"
+      "vmovdqu64 0x040(%0), %%zmm17\n\t"
+      "vmovdqu64 0x080(%0), %%zmm18\n\t"
+      "vmovdqu64 0x0c0(%0), %%zmm19\n\t"
+      "vmovdqu64 0x100(%0), %%zmm20\n\t"
+      "vmovdqu64 0x140(%0), %%zmm21\n\t"
+      "vmovdqu64 0x180(%0), %%zmm22\n\t"
+      "vmovdqu64 0x1c0(%0), %%zmm23\n\t"
+      "vmovdqu64 0x200(%0), %%zmm24\n\t"
+      "vmovdqu64 0x240(%0), %%zmm25\n\t"
+      "vmovdqu64 0x280(%0), %%zmm26\n\t"
+      "vmovdqu64 0x2c0(%0), %%zmm27\n\t"
+      "vmovdqu64 0x300(%0), %%zmm28\n\t"
+      "vmovdqu64 0x340(%0), %%zmm29\n\t"
+      "vmovdqu64 0x380(%0), %%zmm30\n\t"
+      "vmovdqu64 0x3c0(%0), %%zmm31"
+      :
+      : "r"(values.data())
+      : "zmm16", "zmm17", "zmm18", "zmm19", "zmm20", "zmm21", "zmm22", "zmm23",
+        "zmm24", "zmm25", "zmm26", "zmm27", "zmm28", "zmm29", "zmm30", "zmm31");
+}
+__attribute__((target("avx512f"))) void StoreZmmHigh(ZmmHigh* values) {
+  __asm__ volatile(
+      "vmovdqu64 %%zmm16, 0x000(%0)\n\t"
+      "vmovdqu64 %%zmm17, 0x040(%0)\n\t"
+      "vmovdqu64 %%zmm18, 0x080(%0)\n\t"
+      "vmovdqu64 %%zmm19, 0x0c0(%0)\n\t"
+      "vmovdqu64 %%zmm20, 0x100(%0)\n\t"
+      "vmovdqu64 %%zmm21, 0x140(%0)\n\t"
+      "vmovdqu64 %%zmm22, 0x180(%0)\n\t"
+      "vmovdqu64 %%zmm23, 0x1c0(%0)\n\t"
+      "vmovdqu64 %%zmm24, 0x200(%0)\n\t"
+      "vmovdqu64 %%zmm25, 0x240(%0)\n\t"
+      "vmovdqu64 %%zmm26, 0x280(%0)\n\t"
+      "vmovdqu64 %%zmm27, 0x2c0(%0)\n\t"
+      "vmovdqu64 %%zmm28, 0x300(%0)\n\t"
+      "vmovdqu64 %%zmm29, 0x340(%0)\n\t"
+      "vmovdqu64 %%zmm30, 0x380(%0)\n\t"
+      "vmovdqu64 %%zmm31, 0x3c0(%0)"
+      :
+      : "r"(values->data())
+      : "memory");
+}
 // The sprite rows' site replaced one instruction; the game's next one, where the stub's second way out goes on.
 inline constexpr std::array<uint8_t, 9> ROWS_SCRATCH_STORE = {0xf3, 0x0f, 0x11, 0x84, 0x24, 0x94, 0x00, 0x00, 0x00};
 // The game's loop around the region: from its counter's reset to the function's epilogue.
@@ -331,6 +384,59 @@ static_assert(std::ranges::all_of(SPRITE_MUTANTS, [](const SpriteMutant& mutant)
   return std::equal(mutant.original.begin(), mutant.original.begin() + mutant.size,
                     game_code::STUBS[mutant.form][LABEL_SPRITE_ROWS].code.begin() + mutant.offset);
 }), "each sprite mutant's original is its form's sprite rows' stub at its offset");
+// The AVX-512 stub is the one the offline bench timed and its static checks read (registers 0-15 and k1-k7 only, no
+// zmm, the reads and writes, vzeroupper on both ways out): the SHA-256 (FIPS 180-4) of its bytes as game_code.hpp
+// holds them, the two jumps' rel32 zero, is that candidate's.
+static_assert([] {
+  constexpr std::array<uint32_t, 64> ROUND_CONSTANTS = {
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+  std::array<uint32_t, 8> hash = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                                  0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+  // The message, a 0x80 byte, zeros, and the message's bit count as 8 big-endian bytes, in blocks of 64.
+  const size_t size = game_code::SPRITE_ROWS_AVX512.size();
+  const size_t padded = ((size + 9 + 63) / 64) * 64;
+  for (size_t block = 0; block < padded; block += 64) {
+    std::array<uint32_t, 64> words = {};
+    for (size_t index = 0; index < 64; ++index) {
+      const size_t place = block + index;
+      uint8_t byte = 0;
+      if (place < size) {
+        byte = game_code::SPRITE_ROWS_AVX512[place];
+      } else if (place == size) {
+        byte = 0x80;
+      } else if (place >= padded - 8) {
+        byte = static_cast<uint8_t>((uint64_t{size} * 8) >> ((padded - 1 - place) * 8));
+      }
+      words[index / 4] |= uint32_t{byte} << (24 - (8 * (index % 4)));
+    }
+    for (size_t index = 16; index < 64; ++index) {
+      const uint32_t before_15 = words[index - 15];
+      const uint32_t before_2 = words[index - 2];
+      words[index] = words[index - 16] + (std::rotr(before_15, 7) ^ std::rotr(before_15, 18) ^ (before_15 >> 3))
+                     + words[index - 7] + (std::rotr(before_2, 17) ^ std::rotr(before_2, 19) ^ (before_2 >> 10));
+    }
+    std::array<uint32_t, 8> state = hash;  // a, b, c, d, e, f, g, h
+    for (size_t round = 0; round < 64; ++round) {
+      const uint32_t first = state[7] + (std::rotr(state[4], 6) ^ std::rotr(state[4], 11) ^ std::rotr(state[4], 25))
+                             + ((state[4] & state[5]) ^ (~state[4] & state[6])) + ROUND_CONSTANTS[round] + words[round];
+      const uint32_t second = (std::rotr(state[0], 2) ^ std::rotr(state[0], 13) ^ std::rotr(state[0], 22))
+                              + ((state[0] & state[1]) ^ (state[0] & state[2]) ^ (state[1] & state[2]));
+      state = {first + second, state[0], state[1], state[2], state[3] + first, state[4], state[5], state[6]};
+    }
+    for (size_t index = 0; index < hash.size(); ++index) {
+      hash[index] += state[index];
+    }
+  }
+  return hash == std::array<uint32_t, 8>{0xc91107c1, 0x0bc46ec4, 0x06d29539, 0xc92b8b9e,
+                                         0xfec6cabf, 0x4d226a3e, 0xc133cb6c, 0x340c8e57};
+}(), "the AVX-512 sprite rows' stub is the timed candidate, byte for byte (sha256 c91107c1...)");
 static_assert(std::ranges::all_of(SORT_MUTANTS, [](const MathsMutant& mutant) {
   return std::equal(mutant.original.begin(), mutant.original.begin() + mutant.size,
                     game_code::SORT_RESULT_KERNEL.begin() + (mutant.offset - game_code::SORT_RESULT_ENTRY));
@@ -865,6 +971,8 @@ int wmain(int argc, wchar_t** argv) {
   // where the CPU and Windows have AVX2, on one thread at a time.
   const cpu_isa::CpuFeatures cpu = cpu_isa::ReadCpuFeatures();
   const bool avx2_here = (cpu_isa::SupportedIsa(cpu).avx2 == cpu_isa::ISA_USABLE);
+  // The AVX-512 stub's instruction sets (with them AVX2 is here too: cpu_isa.hpp's rule).
+  const bool avx512_here = (cpu_isa::SupportedIsa(cpu).avx512vl == cpu_isa::ISA_USABLE);
   constexpr size_t YMM_PADS_BYTES = 0x180;
   auto* ymm_load = static_cast<uint8_t*>(api.code_near_game(YMM_PADS_BYTES + sizeof(YmmUppers)));
   auto* ymm_uppers = reinterpret_cast<YmmUppers*>(ymm_load + YMM_PADS_BYTES);
@@ -1161,7 +1269,12 @@ int wmain(int argc, wchar_t** argv) {
   void* import_stand_in = nullptr;
   // The sprite rows' form the next init_case's copy places (rows_stub_is_in and stubs_line expect it): this machine's
   // with the keys' defaults; a case that asks for another one sets it, and sets it back.
-  const game_code::StubForm machine_form = (avx2_here ? game_code::STUB_FORM_AVX2 : game_code::STUB_FORM_SSE2);
+  game_code::StubForm machine_form = game_code::STUB_FORM_SSE2;
+  if (avx512_here) {
+    machine_form = game_code::STUB_FORM_AVX512;
+  } else if (avx2_here) {
+    machine_form = game_code::STUB_FORM_AVX2;
+  }
   game_code::StubForm stub_form = machine_form;
   // A case that starts here starts with the fake loader refusing nothing (a case before it may have left bits it
   // never reached), then sets its own. The cases of rows_case and the shadows' do not come through here.
@@ -1401,29 +1514,55 @@ int wmain(int argc, wchar_t** argv) {
   }
   std::printf("  the row: the sprite rows' form\n");
   {
-    // The value key GameCodeAvx2 = 0 places the SSE2 stub on any CPU. With the key at its default Windows' answer
-    // decides (C-I): a copy whose GetEnabledXStateFeatures import is a stand-in without the AVX state gets the SSE2
-    // stub, one whose stand-in has it the AVX2 stub where the CPU has the bits. Each time the form's bytes, its jumps
-    // and its words in the stubs' line; a copy that does not import the function fails its case.
+    // The value keys GameCodeAvx2 and GameCodeAvx512 = 0 place the SSE2 stub on any CPU. With the keys at their
+    // defaults Windows' answer decides (C-I): a copy whose GetEnabledXStateFeatures import is a stand-in without the
+    // AVX state gets the SSE2 stub; one whose stand-in has it, with or without a part of the AVX-512 states (0x7,
+    // 0x67), the AVX2 stub where the CPU has the bits; one with all of them (0xe7) the AVX-512 stub where the CPU
+    // has its bits. With all of them each key takes its own form out and the next form down is placed: GameCodeAvx512
+    // = 0 or the test arm SpriteRowsAvx512Arm = 0 the AVX2 stub; GameCodeAvx2 = 0 alone leaves the AVX-512 stub in.
+    // Each time the form's bytes, its jumps and its words in the stubs' line; a copy that does not import the
+    // function fails its case.
     struct FormCase {
       const wchar_t* folder = nullptr;
       const wchar_t* avx2_key = nullptr;     // GameCodeAvx2 (nullptr: no key)
+      const wchar_t* avx512_key = nullptr;   // GameCodeAvx512 (nullptr: no key)
+      const wchar_t* avx512_arm = nullptr;   // SpriteRowsAvx512Arm (nullptr: no key)
       DWORD64 (WINAPI* xstate)() = nullptr;  // the copy's GetEnabledXStateFeatures (nullptr: kernel32's)
       game_code::StubForm form = game_code::STUB_FORM_SSE2;
     };
-    cpu_isa::CpuFeatures with_avx_state = cpu;
-    with_avx_state.enabled_state = XSTATE_MASK_LEGACY | XSTATE_MASK_AVX;
+    // What this CPU's own bits allow once Windows has every state on.
+    cpu_isa::CpuFeatures with_every_state = cpu;
+    with_every_state.enabled_state = 0xe7;
+    const bool avx512_bits = (cpu_isa::SupportedIsa(with_every_state).avx512vl == cpu_isa::ISA_USABLE);
+    const game_code::StubForm avx2_form = ((cpu_isa::SupportedIsa(with_every_state).avx2 == cpu_isa::ISA_USABLE)
+                                               ? game_code::STUB_FORM_AVX2
+                                               : game_code::STUB_FORM_SSE2);
+    const auto every_state = []() -> DWORD64 { return 0xe7; };
     for (const FormCase& form_case :
-         {FormCase{.folder = L"game_code_avx2_0", .avx2_key = L"0"},
+         {FormCase{.folder = L"game_code_avx2_0", .avx2_key = L"0", .avx512_key = L"0"},
           FormCase{.folder = L"game_code_xstate_3", .xstate = []() -> DWORD64 { return XSTATE_MASK_LEGACY; }},
           FormCase{.folder = L"game_code_xstate_7",
                    .xstate = []() -> DWORD64 { return XSTATE_MASK_LEGACY | XSTATE_MASK_AVX; },
-                   .form = ((cpu_isa::SupportedIsa(with_avx_state).avx2 == cpu_isa::ISA_USABLE)
-                                ? game_code::STUB_FORM_AVX2
-                                : game_code::STUB_FORM_SSE2)}}) {
+                   .form = avx2_form},
+          FormCase{.folder = L"game_code_xstate_67", .xstate = []() -> DWORD64 { return 0x67; }, .form = avx2_form},
+          FormCase{.folder = L"game_code_xstate_e7", .xstate = every_state,
+                   .form = (avx512_bits ? game_code::STUB_FORM_AVX512 : avx2_form)},
+          FormCase{.folder = L"game_code_xstate_e7_avx512_0", .avx512_key = L"0", .xstate = every_state, .form = avx2_form},
+          FormCase{.folder = L"game_code_xstate_e7_arm_0", .avx512_arm = L"0", .xstate = every_state, .form = avx2_form},
+          FormCase{.folder = L"game_code_xstate_e7_avx2_0",
+                   .avx2_key = L"0",
+                   .xstate = every_state,
+                   .form = (avx512_bits ? game_code::STUB_FORM_AVX512 : game_code::STUB_FORM_SSE2)},
+          FormCase{.folder = L"game_code_xstate_e7_both_0", .avx2_key = L"0", .avx512_key = L"0", .xstate = every_state}}) {
       write_ini(true, true);
       if (form_case.avx2_key != nullptr) {
         WritePrivateProfileStringW(INI_VALUES_SECTION, INI_GAME_CODE_AVX2, form_case.avx2_key, ini_path.c_str());
+      }
+      if (form_case.avx512_key != nullptr) {
+        WritePrivateProfileStringW(INI_VALUES_SECTION, INI_GAME_CODE_AVX512, form_case.avx512_key, ini_path.c_str());
+      }
+      if (form_case.avx512_arm != nullptr) {
+        WritePrivateProfileStringW(INI_SECTION, INI_SPRITE_ROWS_AVX512_ARM, form_case.avx512_arm, ini_path.c_str());
       }
       if (form_case.xstate != nullptr) {
         swapped_import = "GetEnabledXStateFeatures";
@@ -5506,30 +5645,37 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   // The sprite rows' stub for its runs, in each form this machine can run (a sprite mutant's form alone): as one more
-  // init placed it (SSE2 with the value key GameCodeAvx2 = 0, AVX2 with the key's default), its bytes and jumps and
-  // its words in the stubs' line once more, entered through the game's own bytes. The copies stay loaded and each
-  // form's stub stays where its site's jump led, so a form's runs put that jump back in the site.
+  // init placed it (SSE2 with the value keys GameCodeAvx2 and GameCodeAvx512 = 0, AVX2 with the test arm
+  // SpriteRowsAvx512Arm = 0, AVX-512 with every key's default), its bytes and jumps and its words in the stubs' line
+  // once more, entered through the game's own bytes. The copies stay loaded and each form's stub stays where its
+  // site's jump led, so a form's runs put that jump back in the site.
+  const std::array<bool, game_code::STUB_FORM_COUNT> forms_here = {true, avx2_here, avx512_here};
   std::vector<game_code::StubForm> run_forms;
-  for (const game_code::StubForm form : {game_code::STUB_FORM_SSE2, game_code::STUB_FORM_AVX2}) {
-    if ((form == game_code::STUB_FORM_SSE2 || avx2_here) && (sprite_mutant == nullptr || sprite_mutant->form == form)) {
+  for (const game_code::StubForm form :
+       {game_code::STUB_FORM_SSE2, game_code::STUB_FORM_AVX2, game_code::STUB_FORM_AVX512}) {
+    if (!forms_here[form]) {
+      std::printf("  the sprite rows: %s form not run (the CPU or Windows is without it)\n", STUB_FORM_WORDS[form]);
+    } else if (sprite_mutant == nullptr || sprite_mutant->form == form) {
       run_forms.push_back(form);
     }
   }
-  if (!avx2_here) {
-    std::printf("  the sprite rows: AVX2 form not run (the CPU or Windows is without AVX2)\n");
-  }
   if (run_forms.empty()) {
-    std::printf("FAIL: mutant %ls is of the AVX2 stub, which this machine cannot run\n", argv[4]);
+    std::printf("FAIL: mutant %ls is of the %s stub, which this machine cannot run\n", argv[4],
+                STUB_FORM_WORDS[sprite_mutant->form]);
     return 1;
   }
   constexpr std::array<const wchar_t*, game_code::STUB_FORM_COUNT> ROWS_FOLDERS = {L"game_code_rows_sse2",
-                                                                                   L"game_code_rows_avx2"};
+                                                                                   L"game_code_rows_avx2",
+                                                                                   L"game_code_rows_avx512"};
   std::array<std::array<uint8_t, 6>, game_code::STUB_FORM_COUNT> site_jumps = {};
   bool rows_in = true;
   for (const game_code::StubForm form : run_forms) {
     write_ini(true, true);
     if (form == game_code::STUB_FORM_SSE2) {
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_GAME_CODE_AVX2, L"0", ini_path.c_str());
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_GAME_CODE_AVX512, L"0", ini_path.c_str());
+    } else if (form == game_code::STUB_FORM_AVX2) {
+      WritePrivateProfileStringW(INI_SECTION, INI_SPRITE_ROWS_AVX512_ARM, L"0", ini_path.c_str());
     }
     stub_form = form;
     const auto [rows_plugin, rows_result] = init_case(ROWS_FOLDERS[form], 0);
@@ -5955,19 +6101,58 @@ int wmain(int argc, wchar_t** argv) {
                                 "path");
     }
     if (avx2_here) {
-      // C-Y: the upper halves of ymm0-15 at each of the stub's two ways out: zero after the AVX2 stub (its vzeroupper;
-      // game_code.hpp says why that is allowed), as they came after the SSE2 stub.
-      const YmmUppers expected = ((form == game_code::STUB_FORM_AVX2) ? YmmUppers{} : uppers_in);
+      // C-Y: the upper halves of ymm0-15 at each of the stub's two ways out: zero after the AVX2 and the AVX-512 stub
+      // (their vzeroupper; game_code.hpp says why that is allowed), as they came after the SSE2 stub.
+      const YmmUppers expected = ((form == game_code::STUB_FORM_SSE2) ? uppers_in : YmmUppers{});
       const CpuState in = ones_row_state();
       const YmmUppers own_way = run_uppers(ROWS_REGION, in, uppers_in);
       Expect(!fallback_taken() && own_way == expected,
-             "C-Y: the upper halves of ymm0-15 after the stub's own path (zero for AVX2, as they came for SSE2)");
+             "C-Y: the upper halves of ymm0-15 after the stub's own path (zero for AVX2 and AVX-512, as they came "
+             "for SSE2)");
       std::memcpy(lane_source(LANES[0], in.gpr[RSP], in.gpr[R13], in.gpr[R15]), &DENORMAL_HALF_FIRST,
                   sizeof(DENORMAL_HALF_FIRST));
       const YmmUppers game_way = run_uppers(ROWS_REGION, in, uppers_in);
       Expect(fallback_taken() && game_way == expected,
-             "C-Y: the upper halves of ymm0-15 after the stub's way to the game's code (zero for AVX2, as they came "
-             "for SSE2)");
+             "C-Y: the upper halves of ymm0-15 after the stub's way to the game's code (zero for AVX2 and AVX-512, as "
+             "they came for SSE2)");
+    }
+    if (form == game_code::STUB_FORM_AVX512) {
+      // C-Z: the AVX-512 stub uses no register above 15, so zmm16-31 leave both of its ways out as they came (its
+      // vzeroupper would not clear them, and the game's code never would). The harness first: a run of no code gives
+      // them back, and code that zeroes zmm16 is seen.
+      ZmmHigh high_in;
+      for (std::array<uint8_t, 64>& value : high_in) {
+        for (uint8_t& byte : value) {
+          byte = static_cast<uint8_t>(1 + (random() % 255));
+        }
+      }
+      const auto high_after = [&](uintptr_t target, const CpuState& in) {
+        LoadZmmHigh(high_in);
+        CpuState out;
+        run(target, in, &out);
+        ZmmHigh high_out;
+        StoreZmmHigh(&high_out);
+        return high_out;
+      };
+      const CpuState in = ones_row_state();
+      Expect(high_after(capture, in) == high_in, "C-Z harness: a run of no code gives back zmm16-31");
+      // vpxord zmm16, zmm16, zmm16; jmp capture.
+      std::array<uint8_t, 11> zeroes_zmm16 = {0x62, 0xa1, 0x7d, 0x40, 0xef, 0xc0, 0xe9};
+      auto* control = static_cast<uint8_t*>(api.code_near_game(zeroes_zmm16.size()));
+      const auto to_capture = static_cast<int32_t>(static_cast<intptr_t>(capture)
+                                                   - reinterpret_cast<intptr_t>(control + zeroes_zmm16.size()));
+      std::memcpy(zeroes_zmm16.data() + 7, &to_capture, sizeof(to_capture));
+      std::memcpy(control, zeroes_zmm16.data(), zeroes_zmm16.size());
+      FlushInstructionCache(GetCurrentProcess(), control, zeroes_zmm16.size());
+      Expect(high_after(reinterpret_cast<uintptr_t>(control), in) != high_in,
+             "C-Z harness control: code that zeroes zmm16 is a difference");
+      const ZmmHigh own_way = high_after(ROWS_REGION, in);
+      Expect(!fallback_taken() && own_way == high_in, "C-Z: zmm16-31 after the AVX-512 stub's own path, as they came");
+      std::memcpy(lane_source(LANES[0], in.gpr[RSP], in.gpr[R13], in.gpr[R15]), &DENORMAL_HALF_FIRST,
+                  sizeof(DENORMAL_HALF_FIRST));
+      const ZmmHigh game_way = high_after(ROWS_REGION, in);
+      Expect(fallback_taken() && game_way == high_in,
+             "C-Z: zmm16-31 after the AVX-512 stub's way to the game's code, as they came");
     }
   }
   if (sprite_mutant != nullptr) {
@@ -5976,34 +6161,37 @@ int wmain(int argc, wchar_t** argv) {
     return failures;
   }
 
-  // The long runs: all 2^32 inputs on eight threads, an eighth each (the sprite rows' runs are once per form). With
-  // -bench only the first 2^17 of each eighth, so that the timing below does not wait; such a run says so and is no
-  // gate. A job ends at the first input that
-  // differs, and the other threads' jobs soon after.
+  // The long runs: all 2^32 inputs on twelve threads, a twelfth each (the sprite rows' runs are once per form). With
+  // -bench only the first 4096th of each twelfth (about 2^20 inputs in all), so that the timing below does not wait;
+  // such a run says so and is no gate. A job ends at the first input that differs, and the other threads' jobs soon
+  // after.
   const bool bench = (argc > 3 && std::wcscmp(argv[3], L"-bench") == 0);
   std::atomic<bool> input_differs = false;
   const auto inputs_equal = [&](const char* what, const auto& job) {
-    constexpr size_t THREADS = 8;
-    constexpr uint64_t SHARE = (uint64_t{1} << 32) / THREADS;
-    const uint64_t inputs_each = (bench ? (SHARE >> 12) : SHARE);
+    constexpr size_t THREADS = 12;
+    // Thread `index` has the inputs from share_first(index) up to share_first(index + 1): 2^32 is no multiple of the
+    // thread count, so the shares differ by one input and the last one ends at 2^32.
+    constexpr auto share_first = [](size_t index) { return ((uint64_t{1} << 32) * index) / THREADS; };
+    std::array<uint64_t, THREADS> ends = {};
     std::array<uint64_t, THREADS> bad = {};
     std::array<std::thread, THREADS> threads;
     input_differs = false;
     const auto start = std::chrono::steady_clock::now();
     for (size_t index = 0; index < THREADS; ++index) {
-      threads[index] =
-          std::thread([&, index] { job(SHARE * index, (SHARE * index) + inputs_each, index, &bad[index]); });
+      const uint64_t first = share_first(index);
+      ends[index] = (bench ? (first + (share_first(1) >> 12)) : share_first(index + 1));
+      threads[index] = std::thread([&, index, first] { job(first, ends[index], index, &bad[index]); });
     }
     bool all_equal = true;
     for (size_t index = 0; index < THREADS; ++index) {
       threads[index].join();
-      if (bad[index] != (SHARE * index) + inputs_each) {
+      if (bad[index] != ends[index]) {
         all_equal = false;
         std::printf("  %s differs at input %#llx\n", what, bad[index]);
       }
     }
     const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;
-    std::printf("  %s: %s inputs in %.0f s\n", what, (bench ? "2^20 (-bench: not the full run)" : "all 2^32"),
+    std::printf("  %s: %s inputs in %.0f s\n", what, (bench ? "about 2^20 (-bench: not the full run)" : "all 2^32"),
                 took.count());
     return all_equal && !input_differs;
   };

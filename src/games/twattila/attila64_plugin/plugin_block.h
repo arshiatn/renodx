@@ -354,6 +354,9 @@ inline constexpr wchar_t INI_HAND_OVER_POINTS[] = L"HandOverPoints";
 // A test key: 0 leaves the game code row's three store-forward pair rewrites (STLF_3004F8B, STLF_3020033, STLF_AC356A)
 // checked only, their groups in (the bench's pair for them); any other value, or no key, writes them.
 inline constexpr wchar_t INI_STLF_PAIR_ARM[] = L"StlfPairArm";
+// A test key: 0 keeps the sprite rows' AVX-512 stub out with GameCodeAvx512 on (the next form down is placed: the
+// bench's pair for that stub alone, on one DLL); any other value, or no key, changes nothing.
+inline constexpr wchar_t INI_SPRITE_ROWS_AVX512_ARM[] = L"SpriteRowsAvx512Arm";
 inline constexpr wchar_t INI_TWEAKS[] = L"Tweaks";  // check and publish the engine values at all
 // Absent: no change (Off); 0 Off, 1 Automatic, 2 On: sets CORE_EFFECTS / CORE_EFFECTS_AUTO at init (an A/B without the
 // add-on).
@@ -426,8 +429,9 @@ inline constexpr int FASTER_GAME_CODE_DEFAULT = 1;
 inline constexpr wchar_t INI_GAME_CODE_AVX2[] = L"GameCodeAvx2";
 inline constexpr int GAME_CODE_AVX2_DEFAULT = 1;
 // AVX-512 Game Code for the next start, a whole number (ProfileInt): 0 keeps every piece of ours that needs AVX-512
-// out, any other number, or no key, uses them where the CPU and Windows have AVX-512F (cpu_isa.hpp). Today's one
-// reader is the PerfFix blocks step's rounding form. The add-on writes 0 or 1 while the game code row is offered.
+// out, any other number, or no key, uses them where the CPU and Windows have what the piece needs (cpu_isa.hpp). Its
+// readers: the PerfFix blocks step's rounding form (AVX-512F) and the sprite rows' stub (game_code.hpp; AVX-512VL
+// with AVX2: with 0 its AVX2 or SSE2 form is placed). The add-on writes 0 or 1 while the game code row is offered.
 inline constexpr wchar_t INI_GAME_CODE_AVX512[] = L"GameCodeAvx512";
 inline constexpr int GAME_CODE_AVX512_DEFAULT = 1;
 // Faster Engine Fix Conversions for the next start, a whole number (ProfileInt): the PerfFix blocks step (main.cpp),
