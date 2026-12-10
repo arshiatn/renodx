@@ -244,6 +244,7 @@ static const float CACHE_LIFETIME = CACHE_LIFETIME_FRAMES;
 static const float CACHE_LIFETIME = 1800.f;
 #endif
 #if defined(CONTROL_CACHE_NO_RELEARN)
+// R-963's control (lab only): no path leaves the cache out.
 static const float CACHE_RELEARN = 0.f;
 #else
 static const float CACHE_RELEARN = 0.125f;  // the share of the paths that leaves the cache out (PathRadiance)

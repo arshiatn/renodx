@@ -335,6 +335,7 @@ RTXDI_DISpatialResamplingParameters DiSpatialParameters() {
   // boost neighbours; no change at a still camera (the 640 harness A/B, lab G-1126-69 / -70), the moving-camera A/B is
   // box S4 (pdi4cr_).
 #if defined(CONTROL_DI_TARGET_HISTORY_0)
+  // R-957's control (lab only): RTXDI's 0, the moving-camera A/B.
   parameters.targetHistoryLength = 0u;
 #else
   parameters.targetHistoryLength = 4u;
