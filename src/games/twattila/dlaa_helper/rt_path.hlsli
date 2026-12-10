@@ -1902,7 +1902,11 @@ void BoilTexel(uint2 id, uint2 local) {
   Reservoir reservoir = (Reservoir)0;
   if (inside) reservoir = LoadReservoir(reuse_samples[set], reuse_data[set], id);
   if ((reuse_tests & REUSE_TEST_BOIL_PLANT) != 0u && all(id == uint2(bounce_width, bounce_height) / 2u)) {
+#if defined(CONTROL_BOIL_PLANT_STRONG)
+    reservoir.weight *= 10000.f;  // tests: above the 41 x mean threshold whatever its group (x 100 can stay under it)
+#else
     reservoir.weight *= 100.f;
+#endif
 #if RT_RESERVOIR_COMPACT
     reuse_samples[set][id] = uint4(asuint(reservoir.hit), PackWeight(reservoir.weight) | (reuse_samples[set][id].w & 0xFFFF0000u));
 #else
