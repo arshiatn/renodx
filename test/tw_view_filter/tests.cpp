@@ -1608,10 +1608,13 @@ static int RunPart(const char* part) {
     CHECK(CountLog(infos, "utils::resource: ") == 0u);
     CHECK(CountLog(infos, "utils::resource erase") == 0u && CountLog(warnings, "utils::resource erase") == 0u);
     CHECK((resource::erase_block.data->control.load() & resource::RESOURCE_ERASE_WANTED) == 0u);
-    // Today's diagnostics stay where nobody asked: a destroy of a handle never seen still logs it.
+    // Today's diagnostics stay where nobody asked: a destroy of a handle never seen still logs it. Release only: in a
+    // Debug build that miss is resource.hpp's assert(found) itself (no_dialogs.hpp turns it into exit 3).
+#ifdef NDEBUG
     resource::OnDestroyResource(&first_device, {0x3E000000u});
     resource::OnDestroyResourceView(&first_device, {0x3E001000u});
     CHECK(CountLog(errors, "not found for handle") == 2u);
+#endif
     Export<void (*)()>(old, "TodayDetach")();
     Export<void (*)()>(partner, "PartnerDetach")();
     return 0;

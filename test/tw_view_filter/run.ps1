@@ -9,14 +9,15 @@
 # d_r1592_1209) on each arm, each its own build: -Base <git ref> (the change's parent: T-F2a 0 differences, T-F2b fails
 # there by design: no scan; and the cross-build compare: the base tree's oracle and gate logs equal the tree's, so run the
 # tree with the push part) and the mutants MU-F2a..h of the tree's resource_upgrade.hpp (each must fail the part with a
-# non-zero T-F2a or T-F2b line; MU-F2a / b / c / g in Release only).
-# -Asan (amd64 Release): the two pointer-form race parts under AddressSanitizer, process-heap allocations hooked (the
-# shared maps' ProcessAllocator): a pointer form reading an erased node fails even when the heap hands its address back
-# to the same handle.
+# non-zero T-F2a or T-F2b line; MU-F2a / b / c / g in Release only). -Base must be a ref whose resource.hpp has the
+# erase (R-430 F7): tests.cpp's erase parts need erase_block and use_resource_erase, so an older base does not compile.
+# -Asan (amd64 Release, alone: not with -Part / -Mutants): the two pointer-form race parts under AddressSanitizer,
+# process-heap allocations hooked (the shared maps' ProcessAllocator): a pointer form reading an erased node fails even
+# when the heap hands its address back to the same handle. It replaces the normal run.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$OutDir = '', [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release',
   [string]$Root = '', [string]$Part = '', [switch]$Mutants, [string]$Base = '', [switch]$Asan)
 $ErrorActionPreference = 'Stop'
-if ($Asan -and ($Architecture -ne 'amd64' -or $Configuration -ne 'Release')) { throw '-Asan: amd64 Release only' }
+if ($Asan -and ($Architecture -ne 'amd64' -or $Configuration -ne 'Release' -or $Part -or $Mutants)) { throw '-Asan: amd64 Release only, without -Part / -Mutants' }
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_view_filter'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
