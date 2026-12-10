@@ -440,7 +440,7 @@ static const bool TRACE_NEAREST_CONTINUES = true;
     }                                                                                                       \
   }
 #if defined(TRACE_NEAREST_UNCAPPED) || defined(CONTROL_TRACE_NEAREST_65TH)
-#define TRACE_NEAREST_REACHING(query, ray, instances) TRACE_NEAREST_PASSED(query, ray, instances)
+#define TRACE_NEAREST_REACHING(query, ray, instances) TRACE_NEAREST_PASSED(query, ray, instances, TRACE_NEAREST_CANDIDATES)
 #else
 #define TRACE_NEAREST_REACHING(query, ray, instances)                                                       \
   REACHING_LOOP(query, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, scene_ray_flags, instances,                \
