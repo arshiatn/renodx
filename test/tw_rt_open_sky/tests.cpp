@@ -1013,8 +1013,8 @@ int main(int argc, char** argv) {
   // The same scene without Banners Without Self-Shadows takes the Light Through Leaves path: the roof counts (blocker
   // ~1 m, 0.35), under a met band 0.35 x 0.35 (its stop in the same at-limit texels). Each path fails the other's values:
   // the sheet pick is shown to run. No case: LeafHit's guard (needs a LEAVES-mask instance, build_scene makes mask 1
-  // only). No CONTROL: the old clamp's repeat hit is outside the triangle rule TMin < t < TMax (DXR functional spec, Ray
-  // extents), not a value a device must show (the GPU never met a band at 1e4).
+  // only). No CONTROL of either loop's stop: the old clamp's repeat hit is outside the triangle rule TMin < t < TMax
+  // (DXR functional spec, Ray extents), not a value a device must show (the GPU never met a band at 1e4).
   {
     constexpr float STEP = 0.05f;
     constexpr uint32_t REUSE_FRAMES = 16;
@@ -1287,9 +1287,10 @@ int main(int argc, char** argv) {
       for (size_t texel = 0; texel < sheet_positions.size(); ++texel) {
         const auto [lit, first] = lit_first(sheet_rays, texel);
         const auto [leaf_lit, leaf_first] = lit_first(leaf_rays, texel);
-        // Light Through Leaves: the roof first (~1 m less the ray's offset), one more layer under a met band.
-        const float leaf_expected = (first > 0.f) ? THIN_TRANSMITTANCE * THIN_TRANSMITTANCE : THIN_TRANSMITTANCE;
-        leaf_wrong += (leaf_lit != leaf_expected || leaf_first <= 0.9f || leaf_first > ROOF) ? 1 : 0;
+        // Light Through Leaves: the roof first (ROOF less the ray's start offset, under 0.1 m), one more layer under a
+        // met band.
+        const float leaf_expected = ((first > 0.f) ? THIN_TRANSMITTANCE * THIN_TRANSMITTANCE : THIN_TRANSMITTANCE);
+        leaf_wrong += (leaf_lit != leaf_expected || leaf_first <= ROOF - 0.1 || leaf_first > ROOF) ? 1 : 0;
         if (first > 0.f) {
           ++met;
           at_limit += (first + 0.01f >= TRACE_MAX) ? 1 : 0;
