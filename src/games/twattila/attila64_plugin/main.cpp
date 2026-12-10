@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <limits>
 #include <numeric>
 #include <span>
 #include <string_view>
@@ -808,7 +809,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // are in, and the loop that takes a group out keeps a site whose site behind it could not be put back.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
     const bool pair_forms_wanted = ini_int(INI_STLF_PAIR_ARM, 1) != 0;
-    if (!pair_forms_wanted) {
+    if (game_code_wanted && !pair_forms_wanted) {
       loader->log("renodx_attila64: game code: stlf pair forms: StlfPairArm 0, their sites checked only");
     }
     for (const CodePatch& patch : CODE_PATCHES) {
@@ -1502,11 +1503,12 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     if (values_int(INI_CONTACT_PREFETCH, CONTACT_PREFETCH_DEFAULT) == 0) {
       battle_step::contact.prefetch_parts = 0;
       loader->log("renodx_attila64: contact split: ContactPrefetch 0, nothing is prefetched");
-    } else if (const int parts_arm = ini_int(INI_CONTACT_PREFETCH_PARTS_ARM, -1); parts_arm >= 1 && parts_arm <= 7) {
+    } else if (const int parts_arm = ini_int(INI_CONTACT_PREFETCH_PARTS_ARM, std::numeric_limits<int>::min());
+               parts_arm >= 1 && parts_arm <= 7) {
       battle_step::contact.prefetch_parts = static_cast<uint32_t>(parts_arm) & battle_step::PREFETCH_PARTS;
       loader->log("renodx_attila64: contact split: ContactPrefetchPartsArm %d, prefetch parts %u", parts_arm,
                   battle_step::contact.prefetch_parts);
-    } else if (parts_arm != -1) {
+    } else if (parts_arm != std::numeric_limits<int>::min()) {
       loader->log("renodx_attila64: contact split: ContactPrefetchPartsArm=%d is not 1..7 (no change)", parts_arm);
     }
     if (const int cores_key = ini_int(INI_CONTACT_CORES, 0); cores_key > 0) {

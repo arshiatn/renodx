@@ -2156,7 +2156,7 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   // The ContactPrefetchPartsArm test key, with the contact split's site in: 6 puts parts 6 in the split's field (its
-  // line says the field), 8 is said and changes nothing, ContactPrefetch 0 wins over it. No key: no line (parts 7).
+  // line says the field), 8 and -1 are said and change nothing, ContactPrefetch 0 wins over it. No key: no line (parts 7).
   for (const auto& [case_name, parts_key, prefetch_key, key_line] :
        {std::tuple{L"contact_parts_arm_absent", static_cast<const wchar_t*>(nullptr), static_cast<const wchar_t*>(nullptr),
                    static_cast<const char*>(nullptr)},
@@ -2164,6 +2164,8 @@ int wmain(int argc, wchar_t** argv) {
                    "renodx_attila64: contact split: ContactPrefetchPartsArm 6, prefetch parts 6"},
         std::tuple{L"contact_parts_arm_8", L"8", static_cast<const wchar_t*>(nullptr),
                    "renodx_attila64: contact split: ContactPrefetchPartsArm=8 is not 1..7 (no change)"},
+        std::tuple{L"contact_parts_arm_minus_1", L"-1", static_cast<const wchar_t*>(nullptr),
+                   "renodx_attila64: contact split: ContactPrefetchPartsArm=-1 is not 1..7 (no change)"},
         std::tuple{L"contact_parts_arm_6_prefetch_0", L"6", L"0",
                    "renodx_attila64: contact split: ContactPrefetch 0, nothing is prefetched"}}) {
     set_ini_key_off(nullptr);

@@ -3988,6 +3988,16 @@ int wmain(int argc, wchar_t** argv) {
            "every other site written, the same slots and code near the game");
   }
   {
+    // With Faster Game CPU Code 0 every site is only checked: StlfPairArm 0 then says nothing.
+    write_ini(true, false);
+    WritePrivateProfileStringW(INI_SECTION, INI_STLF_PAIR_ARM, L"0", ini_path.c_str());
+    const auto [plugin, result] = init_case(L"stlf_pair_arm_0_value_0", 0);
+    Expect(result == 0 && Logged("checked (value 0)")
+               && logged_count("renodx_attila64: game code: stlf pair forms: StlfPairArm 0, their sites checked only")
+                      == 0,
+           "store-forward, StlfPairArm 0 with Faster Game CPU Code 0: every site checked, no arm line");
+  }
+  {
     // One byte of the first window changed before the init: that row's group is out in the window's words, its check
     // site (the byte is in its compare window) in its own; every other group is in.
     write_ini(true, true);
