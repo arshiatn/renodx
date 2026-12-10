@@ -220,6 +220,29 @@ foreach ($variant in $compatible) {
   Dxc -nologo -T cs_6_5 -E main -O3 @defines @regir -Fh "$out\$($variant[1]).h" -Vn $variant[2] "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 @defines @regir -D OPACITY_MICROMAPS -Fh "$out\$($variant[1])_omm.h" -Vn "$($variant[2])_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 }
+# The unified mode's GI stream (unified_pt.md U3, A8.2; rt_d3d12.hpp UNIFIED_KERNELS after the primary's): -D UNIFIED_PT
+# twins of the GI kernels the mode can pick (the paths, their one ray a texel, the reuse and its Lean / Near / Balanced /
+# Balanced Raytraced / Matched builds, each with its OMM twin; the boiling filter, which traces nothing). No twins of
+# rt_reuse_lights* (Torch and Fire Light in the Light Bounce: the hybrid's GI runs those frames), SHaRC's, SER's or the
+# tests' (U3's optional pairs, not built yet). RTXDI builds, as the mode's primary.
+$unified_gi = @(@('', 'rt_path_unified'), @('PATH_ONE_SAMPLE', 'rt_path_one_unified'), @('REUSE', 'rt_reuse_unified'),
+                @('REUSE_LEAN REUSE', 'rt_reuse_lean_unified'), @('REUSE_NEAR REUSE', 'rt_reuse_near_unified'),
+                @('REUSE_BALANCED REUSE', 'rt_reuse_balanced_unified'), @('REUSE_BALANCED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_unified'),
+                @('REUSE_BALANCED REUSE_NEAR REUSE', 'rt_reuse_near_balanced_unified'),
+                @('REUSE_BALANCED_RAYTRACED REUSE', 'rt_reuse_balanced_raytraced_unified'),
+                @('REUSE_BALANCED_RAYTRACED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_raytraced_unified'),
+                @('REUSE_BALANCED_RAYTRACED REUSE_NEAR REUSE', 'rt_reuse_near_balanced_raytraced_unified'),
+                @('REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_unified'), @('REUSE_BALANCED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced_unified'),
+                @('REUSE_BALANCED_RAYTRACED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced_raytraced_unified'))
+Remove-Item "$out\rt_path_unified*.h", "$out\rt_path_one_unified*.h", "$out\rt_reuse_*unified*.h" -ErrorAction SilentlyContinue
+if ($rtxdi_found) {
+  foreach ($gi in $unified_gi) {
+    $defines = "UNIFIED_PT $($gi[0])".Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
+    Dxc -nologo -T cs_6_5 -E main -O3 @defines @regir -Fh "$out\$($gi[1]).h" -Vn $gi[1].ToUpper() "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+    Dxc -nologo -T cs_6_9 -E main -O3 @defines @regir -D OPACITY_MICROMAPS -Fh "$out\$($gi[1])_omm.h" -Vn "$($gi[1].ToUpper())_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+  }
+  Dxc -nologo -T cs_6_5 -E main -O3 @regir -D UNIFIED_PT -D REUSE_BOIL -Fh "$out\rt_reuse_boil_unified.h" -Vn RT_REUSE_BOIL_UNIFIED "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+}
 # Path-Traced Torch Light (PT DI step 4c): rt_lights' LIGHTS_DI build (the tiles' members, the DI pixels' words), its
 # twin with T1 (rt_lights_di_torch), both with Torch and Fire Shadows from the Light Bounce (rt_lights_di_bounce,
 # rt_lights_di_bounce_torch), and the DI passes (PATH_DI: rt_di_initial, rt_di_temporal, rt_di_spatial, rt_di_shade),
