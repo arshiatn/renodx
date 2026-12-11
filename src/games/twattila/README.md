@@ -4,6 +4,16 @@
 
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, Bounce History Check and Faster AO (2026-12-11; built only, not stamped, not installed, not run in game)
+
+- New: **Bounce History Check (Experimental)** (`RayTracedBounceHistory`; Default / RTXDI / kajiya; default Default):
+  how bounce light checks what it kept from past frames. RTXDI skips the check (faster); kajiya refreshes it (only
+  with Balanced ReSTIR Light on).
+- Changed: NRD's AO (Ray Tracing Denoiser NRD, or REBLUR under Ray Reconstruction) reads each AO ray's hit distance,
+  NVIDIA's input for it. Needs the new helper; older helpers keep the old AO.
+- New: **Faster AO (Experimental)** (`RayTracedFasterAo`; Off / On; default Off): the old, cheaper AO input: up to 4 ms
+  faster in forests, slightly darker on sides and under objects. Shown only while NRD's AO runs (not with Path-Traced AO).
+
 ## Dev, Balanced ReSTIR Light Basic by default (2026-12-11; built only, not stamped, not installed, not run in game)
 
 - Changed: Balanced ReSTIR Light (Experimental) is now Basic by default and in the RT/PT preset: Path Tracing's
