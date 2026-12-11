@@ -387,11 +387,11 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
   "NRD: $nrd"
   $nrd_include = @("-imsvc$nrd\Include")
   $nrd_library = @("$nrd\_Bin\NRD.lib", "$nrd\_Build\_deps\shadermake-build\ShaderMakeBlob.lib")
-  # The Light Bounce's front also makes its REBLUR's motion at the grid (NRD_BOUNCE_MOTION, R-1814; rt_d3d12.hpp binds
-  # t16 / u89 for it).
+  # NRD_BOUNCE_MOTION (R-1814: the Light Bounce front makes its REBLUR's motion at the grid; rt_d3d12.hpp binds t16 / u89
+  # for it) is not built yet: no add-on sets RT_SCENE_TRACE_MOTION until R-1022's add-on hunk lands, so it would only add
+  # the front's t16 load / u89 store. Test builds: RENODX_TW_CONTROL_DEFINES=NRD_BOUNCE_MOTION.
   foreach ($signal in $nrd_signals) {
-    $front_motion = @(if ($signal -eq 'BOUNCE') { '-D', 'NRD_BOUNCE_MOTION' })
-    Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FRONT_$signal" @front_motion -Fh "$out\rt_nrd_front_$signal.h" -Vn "RT_NRD_FRONT_$signal" "$PSScriptRoot\rt_nrd_front.hlsl"
+    Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FRONT_$signal" -Fh "$out\rt_nrd_front_$signal.h" -Vn "RT_NRD_FRONT_$signal" "$PSScriptRoot\rt_nrd_front.hlsl"
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FINISH_$signal" -Fh "$out\rt_nrd_finish_$signal.h" -Vn "RT_NRD_FINISH_$signal" "$PSScriptRoot\rt_nrd_finish.hlsl"
   }
   # R-876 (rt_d3d12.hpp): the front for SIGMA and the AO REBLUR at once, and their finishes with the sky from the front's

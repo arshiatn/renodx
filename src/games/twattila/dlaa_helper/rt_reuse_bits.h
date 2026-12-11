@@ -25,7 +25,8 @@
 // first; _RTXDI RTXDI's spatial resampling in the reuse's place (the reference build; the host's only).
 // Balanced ReSTIR Light (bridge RT_PATH_REUSE_BALANCED, the player's row): REUSE_BIAS_BASIC in its REUSE_BALANCED reuse builds
 // (REUSE_BIAS_RAYTRACED in its REUSE_BALANCED_RAYTRACED ones: RT_PATH_REUSE_BALANCED_RAYTRACED),
-// _VALIDATE_KEEP_LIGHT set by the host: the only one the player's paths read (rt_path.hlsli REUSE_SUSPECTS).
+// _VALIDATE_KEEP_LIGHT set by the host: the only one the player's paths read (rt_path.hlsli REUSE_SUSPECTS). The kept light
+// is RTXDI GI's stored radiance (GI/TemporalResampling.hlsli:171); Validate's pass and its refresh are ours (R-1847).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_REUSE_BITS_H_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_REUSE_BITS_H_
 
