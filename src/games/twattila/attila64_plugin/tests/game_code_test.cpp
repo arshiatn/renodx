@@ -6552,6 +6552,50 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
   {
+    // StlfSse41Arm 0 and the loader's page without room for the first request (95 bytes): the next request is for the
+    // ten other forms' slots alone (87 bytes) and is granted, so the step down starts at the asked forms and the
+    // SSE4.1 forms get no slot from it either (a step down from every form would be granted all 13 here and write
+    // the three multiply sites, on a CPU without SSE4.1 too). atan2_lrint has no slot in that grant: its sites are
+    // plain atan2 sites.
+    write_ini(true, true);
+    WritePrivateProfileStringW(INI_SECTION, INI_STLF_SSE41_ARM, L"0", ini_path.c_str());
+    const size_t used_before = near_code_used;
+    failing_code_calls = 0b10;
+    const auto [plugin, result] = init_case(L"stlf_sse41_arm_off_small_slots", 0);
+    const uintptr_t kernels = maths_placed().second;
+    constexpr size_t GATED_SLOTS_BYTES = 87;
+    constexpr size_t GATED_SLOTS = 10;
+    static_assert(GATED_SLOTS == game_code::SLOT_FORM_COUNT - game_code::STLF_SSE41_FORMS);
+    Expect(result == 0 && failing_code_calls == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && kernels != 0
+               && lrint_placed().second == 0
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + GATED_SLOTS_BYTES
+               && logged_count("renodx_attila64: game code: stlf sse4.1 forms: SSE4.1 arm off, their sites checked "
+                               "only")
+                      == 1
+               && logged_count("renodx_attila64: game code: x87 maths: atan2_lrint off (no room for its slot), its 10 "
+                               "sites as atan2")
+                      == 1
+               && std::ranges::all_of(CALL_SITES,
+                                      [&](const CallSite& call) {
+                                        const Site& site = SITES[call.label];
+                                        if (game_code::FORM_SLOT[as_atan2(call.form)] < GATED_SLOTS) {
+                                          return logged_line(site_line(site, "applied")) && !holds_game_bytes(site);
+                                        }
+                                        return logged_line(site_line(site, "checked (check only)"))
+                                               && holds_game_bytes(site);
+                                      })
+               && logged_line(stlf_kernels_line(kernels, GATED_SLOTS))
+               && Logged("slots asked 87 B, granted 10 of 13 forms)"),
+           "multiply: with StlfSse41Arm 0 and the first request refused the ten other forms' slots are asked and "
+           "granted, the three SSE4.1 forms' sites only checked on the game's bytes, atan2_lrint's written as atan2");
+    if (kernels != 0 && plugin.game_started != nullptr) {
+      plugin.game_started(&api);
+      Expect(plugin.block->rows_changed.load() == 0 && !Logged("changed after we wrote it")
+                 && !Logged("changed after we patched it"),
+             "multiply, first request refused, game start: only the asked slots are looked at again");
+    }
+  }
+  {
     // One byte of the first window changed before the init: that row's group is out in the window's words, its check
     // site (the byte is in its compare window) in its own; every other group is in.
     write_ini(true, true);
