@@ -6,8 +6,9 @@
 # Bars (set 12-11 before any data; never loosened):
 #  B0 every stored channel = its input rounded to nearest even on the float11 / float10 grid (over-range: the largest
 #     finite value, D3D11.3 3.2.2): 0 off.
-#  B1 mean relative error over the inputs in the formats' normal range within 1e-4 per channel; CONTROL: the plain
-#     store's model (toward zero) below -0.002 on every channel.
+#  B1 mean relative error over the inputs in the formats' normal range within 1e-4 per channel. CONTROL (added 12-11,
+#     rv1808o / rv1808s): the stored values above the plain store's model (toward zero) by more than 0.002 mean relative
+#     on every channel, which a truncating shader fails. POWER (a CPU-model check): that model's error below -0.002.
 #  B2 inf stays inf; NaN, -1 and -0 store 0.
 #  B3 A == A2: a second dispatch stores the same bytes; the three games' runs store the same bytes (one FNV-1a).
 #  MUTANT: the plain store (twattila/rt_light_copy.cs_5_0.hlsl at 2d20e3cc3, before R-1808) must FAIL.

@@ -1,5 +1,12 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+### Reflections' light rounded to nearest (2026-12-11; built only, not run in game)
+
+- Fixed: the ray-traced reflections' hits read the pass's light about 0.5 % too dark (blue about 1.2 %): its copy into
+  the helper's R11G11B10F light (`rt_light_copy`) dropped the bits the format cannot hold. It now rounds to the nearest
+  value (ties to even), so the hits read it within half a step, about 0 % on average
+  (`test/tw_rt_light_copy`, R-1808).
+
 ### Torch shadows under Ray Reconstruction (2026-11-28; built only, not run in game)
 
 - Fixed: **torch and fire shadows under DLSS Ray Reconstruction with more than 1 ray a pixel** (Rays a Pixel) use
