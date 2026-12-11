@@ -85,7 +85,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIAN
   endif()
   set(CMAKE_CXX_COMPILER_LAUNCHER
     ${CMAKE_COMMAND} -D RENODX_SOURCE_DIR=${CMAKE_SOURCE_DIR} -D RENODX_SOURCE_DATE_EPOCH=$ENV{SOURCE_DATE_EPOCH}
-    -P ${CMAKE_SOURCE_DIR}/cmake/reproducible-compile.cmake)
+    -P ${CMAKE_SOURCE_DIR}/cmake/reproducible-compile.cmake --)
   add_compile_options(/Brepro "/clang:-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
   add_link_options(/Brepro /PDBALTPATH:%_PDB%)
 endif()

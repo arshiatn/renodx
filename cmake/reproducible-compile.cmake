@@ -1,5 +1,5 @@
 # C++ compiler launcher for reproducible add-ons (R-1848), from the root CMakeLists.txt:
-#   cmake -D RENODX_SOURCE_DIR=<tree> -D RENODX_SOURCE_DATE_EPOCH=<seconds> -P reproducible-compile.cmake <compiler> <args>
+#   cmake -D RENODX_SOURCE_DIR=<tree> -D RENODX_SOURCE_DATE_EPOCH=<seconds> -P reproducible-compile.cmake -- <compiler> <args>
 # - clang-cl names each anonymous namespace by a hash of the main file's path as the command line gives it (MSVC's
 #   mangling, in RTTI type names), and -ffile-prefix-map does not change that hash: the source under the tree goes to
 #   the compiler relative to the build folder, so every tree hashes the same path.
@@ -10,9 +10,12 @@ set(source_next FALSE)
 math(EXPR last_index "${CMAKE_ARGC} - 1")
 foreach(index RANGE ${last_index})
   set(arg "${CMAKE_ARGV${index}}")
+  # The compiler's command follows cmake's own "--" after the script (else cmake parses its -D options).
   if(NOT launcher_args_end)
-    if(arg STREQUAL CMAKE_CURRENT_LIST_FILE OR arg MATCHES "reproducible-compile\\.cmake$")
+    if(arg STREQUAL "--" AND script_seen)
       set(launcher_args_end TRUE)
+    elseif(arg MATCHES "reproducible-compile\\.cmake$")
+      set(script_seen TRUE)
     endif()
     continue()
   endif()
