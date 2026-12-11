@@ -1,0 +1,363 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+#pragma once
+
+// Path-Traced Torch Light (PT DI's add-on half, designs d_s8_1205.md Rev 3 sections 3.2-3.6): at the frame's first
+// main-view point-light draw (pre), after the game's decals wrote the G-buffer's channels 1-3 for the last time, the
+// add-on copies that draw's live depth-stencil (its own copy: the stencil the lights test, at the same instant), clears
+// both DI textures, packs the light surface from the draw's own channel views and the copy's stencil
+// (rt_light_surface), sends the DI request (the helper's RTXDI passes write the DI textures), then adds the DI light
+// into the game's point-light accumulation at the first main-view slm draw (rt_di_composite). Everything it binds is put
+// back after.
+// The core below holds no ReShade or command_action type, so test\tw_torch_di runs this code itself: the host's light
+// draw callback (rt_scene / addon wiring, S8's host half) passes each light draw in with the bridge's DI request
+// (`request_di`), and asks AskRefusal before each scene request.
+// ours: the clears before the request: the helper answers rt_di_ok a request later, after the composite, so a frame
+// the helper did not light must hold 0 in both textures (d_s8_1205.md 1.3).
+
+#include <windows.h>
+
+#include <d3d11.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <mutex>
+#include <optional>
+#include <shared_mutex>
+
+#include <embed/shaders.h>
+
+#include "../../utils/log.hpp"
+#include "./dlaa_bridge.h"
+
+namespace twattila::torch_di {
+
+using Microsoft::WRL::ComPtr;
+
+// Attila's highdef slm point-light shaders (test\tw_point_light's table: smooth and linear, unshadowed and the
+// point-shadowed builds; rt_scene.hpp POINT_LIGHT_SHADERS, POINT_SHADOW_LIGHT_SHADERS): the composite's draws.
+inline constexpr std::array<uint32_t, 10> SLM_HIGHDEF_SHADERS = {0x6426B042, 0x593989DE, 0xC15B836C, 0x2F02F050, 0xD0F7E8B9,
+                                                                 0x181545DF, 0x463D51CA, 0xD18997A5, 0xD17728DD, 0xE48A600D};
+// Its lowdef ones (slm and skinlm): the game saturates their light after the SSAO, which an added DI light cannot
+// reproduce, and the bridge sends no lowdef light (dlaa_bridge.h RT_DI_LIGHTS), so a frame that may draw one asks no DI.
+inline constexpr std::array<uint32_t, 20> LOWDEF_SHADERS = {
+    0x89FF812E, 0xFD3BF1A8, 0xB8F368CF, 0xC9E4E52D, 0x80A99678, 0xC499C463, 0x3DD3CC25, 0xEA5A7C4F, 0x27D78FB0, 0xA932AFD8,
+    0x0CF2D4D9, 0xA7D5B0B1, 0xBB678513, 0x194C988B, 0x819D9051, 0xB5C224DF, 0xA2EDBD29, 0x490DFC4B, 0x134C5AA8, 0x5C3798EA};
+// Frames after a lowdef draw without an ask: the lights' lag + 1 (designs d_d16_1205.md 1.1 "Lag": a light drawn at
+// frame F-3 is picked at F+1's trace, 4 frames), so no light a lowdef draw drew can still be in a DI request's list.
+inline constexpr uint64_t LOWDEF_FRAMES = 5;
+inline constexpr uint64_t NO_FRAME = UINT64_MAX;
+// The composite's own pixel shader slots (rt_di_composite: t40 / t41 the DI textures, b12 render_scale.hlsli's).
+inline constexpr UINT DI_LIGHT_SLOT = 40;
+inline constexpr UINT RENDER_SCALE_SLOT = 12;
+
+// The set's three textures (dlaa_bridge Prepare's when the row asks; dlaa_bridge.h's RT_DI_LIGHTS rules): the light
+// surface's unordered access view, the two DI textures' (the clears) and their shader views (the composite).
+struct SetViews {
+  ID3D11UnorderedAccessView* light_surface = nullptr;
+  std::array<ID3D11UnorderedAccessView*, 2> di_light_uavs = {};
+  std::array<ID3D11ShaderResourceView*, 2> di_light_views = {};
+};
+
+// One point-light draw as the host sees it (pre callback).
+struct LightDraw {
+  uint32_t shader_hash = 0;
+  uint64_t frame = 0;
+  bool main_view = false;
+  bool asked = false;  // this frame's scene request carried RT_DI_LIGHTS
+  uint32_t render_width = 0;
+  uint32_t render_height = 0;
+  // The frame's render share for the composite's b12 (render_scale.hlsli); null: the draw's own binding stays.
+  ID3D11Buffer* render_scale = nullptr;
+};
+
+// Why a frame asks no DI (the host's own reasons, the row, Ray Reconstruction and the set, come first).
+enum class Refusal : uint8_t {
+  NONE,
+  NO_LIGHT_DRAW,  // no main-view light draw seen yet
+  CHECKS_FAILED,  // the last one's depth-stencil, channel views or own copy failed
+  LOWDEF,         // a lowdef light draw within LOWDEF_FRAMES
+};
+
+struct State {
+  mutable std::shared_mutex mutex;
+  struct Objects {
+    ComPtr<ID3D11ComputeShader> pack;
+    ComPtr<ID3D11Buffer> pack_constants;
+    ComPtr<ID3D11VertexShader> full_screen;
+    ComPtr<ID3D11PixelShader> composite;
+    ComPtr<ID3D11BlendState> add;
+    ComPtr<ID3D11RasterizerState> rasterizer;
+    ComPtr<ID3D11DepthStencilState> no_depth;
+  } objects;
+  bool objects_failed = false;
+  std::array<uint32_t, 2> packed_size = {};  // pack_constants' render rect
+  // The add-on's copy of the light draw's live depth-stencil and its stencil view, made from `copied_desc` (made again
+  // only when the live desc changes, also after a failure).
+  ComPtr<ID3D11Texture2D> own_copy;
+  ComPtr<ID3D11ShaderResourceView> own_stencil;
+  D3D11_TEXTURE2D_DESC copied_desc = {};
+  bool checks_ok = false;  // the last main-view first light draw's checks
+  uint64_t light_frame = NO_FRAME;
+  uint64_t lowdef_frame = NO_FRAME;
+  uint64_t composite_frame = NO_FRAME;  // the frame whose DI request was sent: its composite is due
+  uint64_t composited_frame = NO_FRAME;
+  uint64_t check_failures = 0;  // main-view first light draws that failed the checks (S-S8 prints it)
+};
+
+[[nodiscard]] inline Refusal AskRefusal(const State& state, uint64_t frame) {
+  std::shared_lock lock(state.mutex);
+  if (state.light_frame == NO_FRAME) return Refusal::NO_LIGHT_DRAW;
+  if (!state.checks_ok) return Refusal::CHECKS_FAILED;
+  // A lowdef draw seen in frame m (after m's own ask): no ask at m+1 .. m+LOWDEF_FRAMES.
+  if (state.lowdef_frame != NO_FRAME && frame - state.lowdef_frame <= LOWDEF_FRAMES) return Refusal::LOWDEF;
+  return Refusal::NONE;
+}
+
+// A light draw (pre callback, the game's render thread, under the host's lock: no bridge request interleaves). At the
+// frame's first main-view light draw: the checks, and when this frame asked, the own copy, the clears, the pack and the
+// DI request (`request_di(rt_di_flags)`: true when the request went out, the game's queue waiting on the helper); at
+// the frame's first main-view slm draw after a sent request, the composite. Called on every light draw (any view: a
+// lowdef draw in any view stops the next asks).
+template <typename RequestDi>
+void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& draw, const SetViews& set,
+                 const RequestDi& request_di) {
+  std::optional<uint32_t> di_flags;
+  {
+    std::unique_lock lock(state->mutex);
+    if (std::ranges::find(LOWDEF_SHADERS, draw.shader_hash) != LOWDEF_SHADERS.end()) {
+      state->lowdef_frame = draw.frame;
+    }
+    if (!draw.main_view) return;
+    if (state->light_frame != draw.frame) {
+      state->light_frame = draw.frame;
+      ComPtr<ID3D11Device> device;
+      context->GetDevice(device.GetAddressOf());
+      auto& objects = state->objects;
+      if (objects.pack == nullptr && !state->objects_failed) {
+        const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT,
+                                                  .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+        D3D11_BLEND_DESC add_desc = {};
+        add_desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ONE,
+                                    .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ZERO,
+                                    .DestBlendAlpha = D3D11_BLEND_ONE, .BlendOpAlpha = D3D11_BLEND_OP_ADD,
+                                    .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN
+                                                             | D3D11_COLOR_WRITE_ENABLE_BLUE};
+        add_desc.IndependentBlendEnable = TRUE;  // targets 1-7 write nothing
+        const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE,
+                                                       .DepthClipEnable = TRUE};
+        const D3D11_DEPTH_STENCIL_DESC no_depth_desc = {.DepthEnable = FALSE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO,
+                                                        .DepthFunc = D3D11_COMPARISON_ALWAYS, .StencilEnable = FALSE};
+        const bool made =
+            SUCCEEDED(device->CreateComputeShader(__rt_light_surface.data(), __rt_light_surface.size(), nullptr,
+                                                  objects.pack.GetAddressOf()))
+            && SUCCEEDED(device->CreateBuffer(&constants_desc, nullptr, objects.pack_constants.GetAddressOf()))
+            && SUCCEEDED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr,
+                                                    objects.full_screen.GetAddressOf()))
+            && SUCCEEDED(device->CreatePixelShader(__rt_di_composite.data(), __rt_di_composite.size(), nullptr,
+                                                   objects.composite.GetAddressOf()))
+            && SUCCEEDED(device->CreateBlendState(&add_desc, objects.add.GetAddressOf()))
+            && SUCCEEDED(device->CreateRasterizerState(&rasterizer_desc, objects.rasterizer.GetAddressOf()))
+            && SUCCEEDED(device->CreateDepthStencilState(&no_depth_desc, objects.no_depth.GetAddressOf()));
+        if (!made) {
+          objects = {};
+          state->objects_failed = true;
+          renodx::utils::log::w("[Total War] Ray tracing: Path-Traced Torch Light could not create its shaders or states.");
+        }
+      }
+
+      // The checks (d_s8_1205.md 3.2): the draw's depth-stencil and channel views as the pack reads them.
+      const char* failed_check = nullptr;
+      if (state->objects_failed) failed_check = "its shaders";
+      if (draw.render_width == 0 || draw.render_height == 0) failed_check = "no render size";
+      ComPtr<ID3D11DepthStencilView> depth_stencil_view;
+      context->OMGetRenderTargets(0, nullptr, depth_stencil_view.GetAddressOf());
+      ComPtr<ID3D11Texture2D> depth_stencil;
+      D3D11_TEXTURE2D_DESC live_desc = {};
+      if (depth_stencil_view != nullptr) {
+        ComPtr<ID3D11Resource> resource;
+        depth_stencil_view->GetResource(resource.GetAddressOf());
+        if (SUCCEEDED(resource.As(&depth_stencil))) depth_stencil->GetDesc(&live_desc);
+      }
+      // CopyResource copies whole, same-sized, single-sample resources of one typeless group (D3D11.3 5.6.3).
+      if (depth_stencil == nullptr || live_desc.Format != DXGI_FORMAT_R24G8_TYPELESS || live_desc.SampleDesc.Count != 1
+          || live_desc.ArraySize != 1 || live_desc.Width < draw.render_width || live_desc.Height < draw.render_height) {
+        failed_check = "its depth-stencil";
+      }
+      // pointlight00's channel fetch (SampleLevel at the pixel's centre) equals the pack's Load only on one mip of an
+      // 8-bit UNORM view, single-sample, at least the render size.
+      std::array<ComPtr<ID3D11ShaderResourceView>, 3> channel_views;
+      for (UINT slot = 0; slot < channel_views.size(); ++slot) {
+        context->PSGetShaderResources(slot, 1, channel_views[slot].GetAddressOf());
+        if (channel_views[slot] == nullptr) {
+          failed_check = "its channel views";
+          continue;
+        }
+        D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
+        channel_views[slot]->GetDesc(&view_desc);
+        ComPtr<ID3D11Resource> resource;
+        channel_views[slot]->GetResource(resource.GetAddressOf());
+        ComPtr<ID3D11Texture2D> channel;
+        D3D11_TEXTURE2D_DESC channel_desc = {};
+        if (SUCCEEDED(resource.As(&channel))) channel->GetDesc(&channel_desc);
+        const bool unorm8 = view_desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || view_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM;
+        if (channel == nullptr || !unorm8 || view_desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D
+            || channel_desc.MipLevels != 1 || channel_desc.SampleDesc.Count != 1 || channel_desc.Width < draw.render_width
+            || channel_desc.Height < draw.render_height) {
+          failed_check = "its channel views";
+        }
+      }
+      // The own copy: the live desc with shader-resource binding only (no depth-stencil bind: a copy's destination may
+      // not be one, D3D11.3 5.6.3), as screen_space_shadows' MakeDepthCopy; its stencil plane's view.
+      if (failed_check == nullptr && std::memcmp(&state->copied_desc, &live_desc, sizeof(live_desc)) != 0) {
+        state->copied_desc = live_desc;
+        state->own_copy.Reset();
+        state->own_stencil.Reset();
+        D3D11_TEXTURE2D_DESC copy_desc = live_desc;
+        copy_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        copy_desc.CPUAccessFlags = 0;
+        copy_desc.MiscFlags = 0;
+        copy_desc.Usage = D3D11_USAGE_DEFAULT;
+        const D3D11_SHADER_RESOURCE_VIEW_DESC stencil_desc = {.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT,
+                                                              .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+                                                              .Texture2D = {.MostDetailedMip = 0, .MipLevels = 1}};
+        if (FAILED(device->CreateTexture2D(&copy_desc, nullptr, state->own_copy.GetAddressOf()))
+            || FAILED(device->CreateShaderResourceView(state->own_copy.Get(), &stencil_desc, state->own_stencil.GetAddressOf()))) {
+          state->own_copy.Reset();
+          state->own_stencil.Reset();
+          renodx::utils::log::w("[Total War] Ray tracing: Path-Traced Torch Light could not copy the depth-stencil buffer (",
+                                live_desc.Width, " x ", live_desc.Height, ").");
+        }
+      }
+      if (failed_check == nullptr && state->own_stencil == nullptr) failed_check = "its depth-stencil copy";
+      state->checks_ok = (failed_check == nullptr);
+      if (failed_check != nullptr && state->check_failures++ == 0) {
+        renodx::utils::log::i("[Total War] Ray tracing: Path-Traced Torch Light off from the next frame: the point lights' ",
+                              failed_check, " (logged once).");
+      }
+
+      if (draw.asked) {
+        // After an ask the scene request may have zeroed the DI pixels' mask words: the request always goes, without
+        // the light flag when the pack cannot run (the helper then lights nothing and the composite adds the clears' 0).
+        assert(set.light_surface != nullptr && set.di_light_uavs[0] != nullptr && set.di_light_uavs[1] != nullptr);
+        constexpr std::array<FLOAT, 4> ZERO = {};
+        for (ID3D11UnorderedAccessView* di_light : set.di_light_uavs) {
+          context->ClearUnorderedAccessViewFloat(di_light, ZERO.data());
+        }
+        if (state->checks_ok) {
+          context->CopyResource(state->own_copy.Get(), depth_stencil.Get());
+          if (state->packed_size != std::array{draw.render_width, draw.render_height}) {
+            state->packed_size = {draw.render_width, draw.render_height};
+            const std::array<uint32_t, 4> rect = {draw.render_width, draw.render_height, 0u, 0u};
+            context->UpdateSubresource(objects.pack_constants.Get(), 0, nullptr, rect.data(), 0, 0);
+          }
+          ComPtr<ID3D11ComputeShader> game_shader;
+          context->CSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
+          std::array<ID3D11ShaderResourceView*, 4> game_views = {};
+          context->CSGetShaderResources(0, static_cast<UINT>(game_views.size()), game_views.data());
+          ComPtr<ID3D11UnorderedAccessView> game_uav;
+          context->CSGetUnorderedAccessViews(0, 1, game_uav.GetAddressOf());
+          ComPtr<ID3D11Buffer> game_constants;
+          context->CSGetConstantBuffers(0, 1, game_constants.GetAddressOf());
+
+          const std::array<ID3D11ShaderResourceView*, 4> inputs = {channel_views[0].Get(), channel_views[1].Get(),
+                                                                   channel_views[2].Get(), state->own_stencil.Get()};
+          context->CSSetShader(objects.pack.Get(), nullptr, 0);
+          context->CSSetConstantBuffers(0, 1, objects.pack_constants.GetAddressOf());
+          context->CSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.data());
+          ID3D11UnorderedAccessView* light_surface = set.light_surface;
+          context->CSSetUnorderedAccessViews(0, 1, &light_surface, nullptr);
+          context->Dispatch((draw.render_width + 7) / 8, (draw.render_height + 7) / 8, 1);
+
+          // The game's compute slots back, its unordered access view first (D3D11 drops a view of a resource still
+          // bound for writing).
+          ID3D11UnorderedAccessView* game_uav_raw = game_uav.Get();
+          context->CSSetUnorderedAccessViews(0, 1, &game_uav_raw, nullptr);
+          context->CSSetShaderResources(0, static_cast<UINT>(game_views.size()), game_views.data());
+          for (ID3D11ShaderResourceView* view : game_views) {
+            if (view != nullptr) view->Release();
+          }
+          context->CSSetConstantBuffers(0, 1, game_constants.GetAddressOf());
+          context->CSSetShader(game_shader.Get(), nullptr, 0);
+          di_flags = RT_DI_LIGHTS;
+        } else {
+          di_flags = 0u;
+        }
+      }
+    }
+  }
+
+  if (di_flags.has_value() && request_di(*di_flags)) {
+    std::unique_lock lock(state->mutex);
+    state->composite_frame = draw.frame;
+  }
+
+  if (std::ranges::find(SLM_HIGHDEF_SHADERS, draw.shader_hash) == SLM_HIGHDEF_SHADERS.end()) return;
+  std::unique_lock lock(state->mutex);
+  if (state->composite_frame != draw.frame) return;
+  if (state->composited_frame == draw.frame) return;
+  state->composited_frame = draw.frame;
+  const auto& objects = state->objects;
+  // A sent request needs an ask, an ask a light draw that passed the checks, which include the objects.
+  assert(objects.composite != nullptr);
+
+  // The game's state the composite changes, put back after (the draw's targets, viewport, camera, SSAO and sampler
+  // stay bound: the composite draws with them).
+  ComPtr<ID3D11VertexShader> game_vertex_shader;
+  context->VSGetShader(game_vertex_shader.GetAddressOf(), nullptr, nullptr);
+  ComPtr<ID3D11InputLayout> game_layout;
+  context->IAGetInputLayout(game_layout.GetAddressOf());
+  D3D11_PRIMITIVE_TOPOLOGY game_topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+  context->IAGetPrimitiveTopology(&game_topology);
+  ComPtr<ID3D11RasterizerState> game_rasterizer;
+  context->RSGetState(game_rasterizer.GetAddressOf());
+  ComPtr<ID3D11DepthStencilState> game_depth_state;
+  UINT game_stencil_reference = 0;
+  context->OMGetDepthStencilState(game_depth_state.GetAddressOf(), &game_stencil_reference);
+  ComPtr<ID3D11BlendState> game_blend;
+  std::array<FLOAT, 4> game_blend_factor = {};
+  UINT game_sample_mask = 0;
+  context->OMGetBlendState(game_blend.GetAddressOf(), game_blend_factor.data(), &game_sample_mask);
+  ComPtr<ID3D11PixelShader> game_pixel_shader;
+  context->PSGetShader(game_pixel_shader.GetAddressOf(), nullptr, nullptr);
+  std::array<ID3D11ShaderResourceView*, 2> game_views = {};
+  context->PSGetShaderResources(DI_LIGHT_SLOT, static_cast<UINT>(game_views.size()), game_views.data());
+  ComPtr<ID3D11Buffer> game_render_scale;
+  context->PSGetConstantBuffers(RENDER_SCALE_SLOT, 1, game_render_scale.GetAddressOf());
+
+  context->IASetInputLayout(nullptr);
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader(objects.full_screen.Get(), nullptr, 0);
+  context->RSSetState(objects.rasterizer.Get());
+  context->OMSetDepthStencilState(objects.no_depth.Get(), 0);
+  context->OMSetBlendState(objects.add.Get(), nullptr, 0xFFFFFFFF);
+  context->PSSetShader(objects.composite.Get(), nullptr, 0);
+  context->PSSetShaderResources(DI_LIGHT_SLOT, static_cast<UINT>(set.di_light_views.size()), set.di_light_views.data());
+  if (draw.render_scale != nullptr) {
+    ID3D11Buffer* render_scale = draw.render_scale;
+    context->PSSetConstantBuffers(RENDER_SCALE_SLOT, 1, &render_scale);
+  }
+  context->Draw(3, 0);
+
+  context->PSSetConstantBuffers(RENDER_SCALE_SLOT, 1, game_render_scale.GetAddressOf());
+  context->PSSetShaderResources(DI_LIGHT_SLOT, static_cast<UINT>(game_views.size()), game_views.data());
+  for (ID3D11ShaderResourceView* view : game_views) {
+    if (view != nullptr) view->Release();
+  }
+  context->PSSetShader(game_pixel_shader.Get(), nullptr, 0);
+  context->OMSetBlendState(game_blend.Get(), game_blend_factor.data(), game_sample_mask);
+  context->OMSetDepthStencilState(game_depth_state.Get(), game_stencil_reference);
+  context->RSSetState(game_rasterizer.Get());
+  context->VSSetShader(game_vertex_shader.Get(), nullptr, 0);
+  context->IASetPrimitiveTopology(game_topology);
+  context->IASetInputLayout(game_layout.Get());
+}
+
+}  // namespace twattila::torch_di

@@ -1,0 +1,132 @@
+# Path-Traced Torch Light's add-on half, part 1 (tests.cpp): src/games/twattila/torch_di.hpp with the add-on's two new
+# shaders at 3840 x 2160, amd64. -Warp (or RENODX_TW_TEST_WARP=1): on WARP (the gates), no lock; without it the GPU run
+# (information) under a shared ticket of tools\tw's GPU lock (-Lock: another lock file; -NoLock: the caller holds it).
+# -Bin: the folder of cmd_Decompiler-1.3.16 (the game's point-light DXBC; default the repository's bin, a worktree
+# without one: the main checkout's). -External: a checkout's external folder (ReShade's include; a worktree's
+# submodules can be empty). -BuildOnly: compile, do not run.
+# The shaders are built as the add-on's CMake builds them (fxc /O3 /Qstrip_reflect, /Gec below shader model 5.1, the
+# __SHADER_TARGET defines) and embedded as its embed_file does. The mutants: torch_di.hpp and the shaders with one line
+# edited each (found exactly once, else the run stops), the C++ ones renamed into their own namespace so one program
+# holds them all (design d_s8_1205.md [K-S12]: one run per test). Builds and logs into tools\tw\testbin\tw_torch_di.
+param([string]$Bin = '', [string]$External = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$BuildOnly)
+$ErrorActionPreference = 'Stop'
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$testRoot = Join-Path $repairRoot 'test\tw_torch_di'
+$twattila = Join-Path $repairRoot 'src\games\twattila'
+if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
+$cso = Join-Path $Bin 'cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso'
+if (-not (Test-Path -LiteralPath (Join-Path $cso '0x6426B042.ps_4_0.cso'))) { throw "no point-light DXBC in $cso (pass -Bin)" }
+if ($External -eq '') { $External = Join-Path $repairRoot 'external' }
+if (-not (Test-Path -LiteralPath (Join-Path $External 'reshade\include\reshade.hpp'))) { throw "no ReShade include in $External (pass -External)" }
+$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+$fxc = Join-Path $Bin 'fxc.exe'
+if (-not (Test-Path -LiteralPath $fxc)) { $fxc = (Get-Command fxc.exe).Source }
+# Test programs only in the maintainer's excluded folder.
+$testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_torch_di'
+$embed = Join-Path $testBuild 'embed'
+$mutants = Join-Path $testBuild 'mutants'
+New-Item -ItemType Directory -Force -Path $embed, $mutants | Out-Null
+Set-Location -LiteralPath $testBuild
+
+# `text` with `anchor` replaced by `replacement`; the anchor must be there exactly once.
+function Edit-Once([string]$Text, [string]$Anchor, [string]$Replacement, [string]$What) {
+  $count = ([regex]::Matches($Text, [regex]::Escape($Anchor))).Count
+  if ($count -ne 1) { throw "mutant $What`: its line '$Anchor' found $count times (want 1)" }
+  return $Text.Replace($Anchor, $Replacement)
+}
+$utf8 = New-Object System.Text.UTF8Encoding $false
+
+# The shaders: name, source, target; the mutants from an edited copy (includes made absolute).
+$shaders = @(
+  @{ Name = 'rt_light_surface'; Source = "$twattila\rt_light_surface.cs_5_0.hlsl"; Target = 'cs_5_0' },
+  @{ Name = 'rt_di_composite'; Source = "$twattila\rt_di_composite.ps_5_0.hlsl"; Target = 'ps_5_0' },
+  @{ Name = 'light_bounce_vs'; Source = "$twattila\light_bounce_vs.vs_5_0.hlsl"; Target = 'vs_5_0' },
+  @{ Name = 'ref_pointlight00'; Source = "$twattila\shaders\pointlight00_0x6426B042.ps_4_0.hlsl"; Target = 'ps_4_0' },
+  @{ Name = 'ref_pointlight01'; Source = "$twattila\shaders\pointlight01_0x90981DA1.ps_4_0.hlsl"; Target = 'ps_4_0' },
+  @{ Name = 'di_probe'; Source = "$testRoot\di_probe.hlsl"; Target = 'cs_5_0' },
+  @{ Name = 'light_vs'; Source = "$testRoot\light_vs.hlsl"; Target = 'vs_5_0' }
+)
+$shaderMutants = @(
+  @{ Name = 'rt_light_surface_m3'; Of = 'rt_light_surface.cs_5_0.hlsl'; Target = 'cs_5_0'
+     Anchor = 'return bytes.r | (bytes.g << 8u) | (bytes.b << 16u) | (bytes.a << 24u);'
+     Edit = 'return bytes.b | (bytes.g << 8u) | (bytes.r << 16u) | (bytes.a << 24u);' },
+  @{ Name = 'rt_di_composite_m4'; Of = 'rt_di_composite.ps_5_0.hlsl'; Target = 'ps_5_0'
+     Anchor = 'di_light[0].Load(texel) * ssao + di_light[1].Load(texel)'; Edit = 'di_light[0].Load(texel) + di_light[1].Load(texel)' },
+  @{ Name = 'rt_di_composite_m5'; Of = 'rt_di_composite.ps_5_0.hlsl'; Target = 'ps_5_0'
+     Anchor = 'di_light[0].Load(texel) * ssao + di_light[1].Load(texel)'; Edit = 'di_light[1].Load(texel) * ssao + di_light[0].Load(texel)' },
+  @{ Name = 'rt_di_composite_m7'; Of = 'rt_di_composite.ps_5_0.hlsl'; Target = 'ps_5_0'
+     Anchor = 's_ssao.Sample(s_ssao_s, uv / DrawRenderShare()).x'; Edit = 's_ssao.Sample(s_ssao_s, uv).x' }
+)
+foreach ($mutant in $shaderMutants) {
+  $text = [IO.File]::ReadAllText((Join-Path $twattila $mutant.Of))
+  $text = Edit-Once $text $mutant.Anchor $mutant.Edit $mutant.Name
+  $text = $text.Replace('#include "./', '#include "' + ($twattila -replace '\\', '/') + '/')
+  $source = Join-Path $mutants "$($mutant.Name).hlsl"
+  [IO.File]::WriteAllText($source, $text, $utf8)
+  $shaders += @{ Name = $mutant.Name; Source = $source; Target = $mutant.Target }
+}
+$header = "#pragma once`n"
+foreach ($shader in $shaders) {
+  $object = Join-Path $embed "$($shader.Name).cso"
+  $model = $shader.Target -replace '^[a-z]+_', ''
+  $flags = @('/D', "__SHADER_TARGET_MAJOR=$($model[0])", '/D', "__SHADER_TARGET_MINOR=$($model[2])", '/Gec')
+  & $fxc $shader.Source -T $shader.Target @flags /nologo /O3 /Qstrip_reflect -E main -Fo $object | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "fxc $($shader.Name) failed" }
+  $bytes = [IO.File]::ReadAllBytes($object)
+  $name = "__$($shader.Name)"
+  $lines = New-Object System.Text.StringBuilder
+  [void]$lines.Append("#pragma once`n#include <cstdint>`n#include <span>`ninline constexpr std::uint8_t ${name}_base[] = {")
+  [void]$lines.Append(($bytes | ForEach-Object { [string]$_ }) -join ',')
+  [void]$lines.Append("};`ninline constexpr std::span<const std::uint8_t> $name{${name}_base};`n")
+  [IO.File]::WriteAllText((Join-Path $embed "$($shader.Name).h"), $lines.ToString(), $utf8)
+  $header += "#include `"./$($shader.Name).h`"`n"
+}
+[IO.File]::WriteAllText((Join-Path $embed 'shaders.h'), $header, $utf8)
+
+# torch_di.hpp's mutants: one line each, the copy in namespace twattila::torch_di_m<N>, its includes from the repository.
+$core = [IO.File]::ReadAllText((Join-Path $twattila 'torch_di.hpp'))
+$coreMutants = @(
+  @{ N = 1; Anchor = '.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT'; Edit = '.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS' },
+  @{ N = 6; Anchor = 'context->ClearUnorderedAccessViewFloat(di_light, ZERO.data());'; Edit = '' },
+  @{ N = 8; Anchor = 'if (state.lowdef_frame != NO_FRAME && frame - state.lowdef_frame <= LOWDEF_FRAMES) return Refusal::LOWDEF;'; Edit = '' },
+  @{ N = 13; Anchor = 'if (state->composite_frame != draw.frame) return;'; Edit = '' },
+  @{ N = 17; Anchor = 'context->CopyResource(state->own_copy.Get(), depth_stencil.Get());'; Edit = '' },
+  @{ N = 18; Anchor = 'di_flags = 0u;'; Edit = 'di_flags = RT_DI_LIGHTS;' }
+)
+foreach ($mutant in $coreMutants) {
+  $text = Edit-Once $core $mutant.Anchor $mutant.Edit "M$($mutant.N)"
+  $text = Edit-Once $text 'namespace twattila::torch_di {' "namespace twattila::torch_di_m$($mutant.N) {" "M$($mutant.N) namespace"
+  $text = $text.Replace('"../../utils/', '"src/utils/').Replace('"./', '"src/games/twattila/')
+  [IO.File]::WriteAllText((Join-Path $mutants "torch_di_m$($mutant.N).hpp"), $text, $utf8)
+}
+
+& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 `
+  -Wno-unused-variable /I $repairRoot /I $testBuild /I $mutants /I "$External\reshade" "$testRoot\tests.cpp" /Fe:torch_di.exe `
+  /link d3d11.lib dxgi.lib user32.lib
+if ($LASTEXITCODE -ne 0) { throw 'torch DI test compile failed' }
+if ($BuildOnly) { return }
+
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
+if ($Warp) {
+  $env:RENODX_TW_TEST_WARP = '1'
+} elseif ($NoLock) {
+  'The GPU run under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_torch_di (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+} else {
+  "No $lockModule`: the GPU run without the lock."
+}
+try {
+  # Tee-Object -FilePath writes UTF-16 in PowerShell 5.1 (R-107): keep the lines, write them as UTF-8.
+  & (Join-Path $testBuild 'torch_di.exe') $repairRoot $cso | Tee-Object -Variable runLines
+  $runLines | Set-Content -Encoding utf8 -LiteralPath (Join-Path $testBuild 'last_run.txt')
+  if ($LASTEXITCODE -ne 0) { throw 'torch DI test failed' }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  $env:RENODX_TW_TEST_WARP = $callerWarp
+}
