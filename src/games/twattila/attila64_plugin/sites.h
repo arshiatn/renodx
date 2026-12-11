@@ -2423,20 +2423,20 @@ inline constexpr std::array<HeldRange, 96> HELD_RANGES = {{
     {.lo = 0xdcd0eb, .hi = 0xdcd0f5, .row = ROW_GAME_CODE, .label = LABEL_STLF_DCD0EB, .span_hash = 0xcbf29ce484222325, .whole_hash = 0x9185baf6a6fefe41},
     {.lo = 0xdcd785, .hi = 0xdcd795, .row = ROW_GAME_CODE, .label = LABEL_STLF_DCD785, .span_hash = 0xcbf29ce484222325, .whole_hash = 0xab1391b0d22bfdb5},
     {.lo = 0xdcd83e, .hi = 0xdcd84e, .row = ROW_GAME_CODE, .label = LABEL_STLF_DCD83E, .span_hash = 0xcbf29ce484222325, .whole_hash = 0xd9e6b730cb6503d5},
-    {.lo = 0x3392d90, .hi = 0x339319b, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_351233D, .masked = true, .mask_first = 0, .mask_count = 0, .span_hash = 0x7796dcd29971d651, .whole_hash = 0x7796dcd29971d651},
-    {.lo = 0x33931a0, .hi = 0x339332a, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_351233D, .masked = true, .mask_first = 0, .mask_count = 0, .span_hash = 0x7bdc665990d919c5, .whole_hash = 0x7bdc665990d919c5},
-    {.lo = 0x3392d90, .hi = 0x339319b, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_32A97F6, .masked = true, .mask_first = 0, .mask_count = 0, .span_hash = 0x7796dcd29971d651, .whole_hash = 0x7796dcd29971d651},
-    {.lo = 0x33931a0, .hi = 0x339332a, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_32A97F6, .masked = true, .mask_first = 0, .mask_count = 0, .span_hash = 0x7bdc665990d919c5, .whole_hash = 0x7bdc665990d919c5},
-    {.lo = 0x3392d90, .hi = 0x339319b, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_32AC9DD, .masked = true, .mask_first = 0, .mask_count = 0, .span_hash = 0x7796dcd29971d651, .whole_hash = 0x7796dcd29971d651},
-    {.lo = 0x33931a0, .hi = 0x339332a, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_32AC9DD, .masked = true, .mask_first = 0, .mask_count = 0, .span_hash = 0x7bdc665990d919c5, .whole_hash = 0x7bdc665990d919c5},
-    {.lo = 0x3392d90, .hi = 0x339319b, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_341F0ED, .masked = true, .mask_first = 0, .mask_count = 0, .span_hash = 0x7796dcd29971d651, .whole_hash = 0x7796dcd29971d651},
-    {.lo = 0x33931a0, .hi = 0x339332a, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_341F0ED, .masked = true, .mask_first = 0, .mask_count = 0, .span_hash = 0x7bdc665990d919c5, .whole_hash = 0x7bdc665990d919c5},
-    {.lo = 0x3527230, .hi = 0x352757b, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_35142DD, .masked = true, .mask_first = 0, .mask_count = 0, .span_hash = 0xc5a64790629f6c5f, .whole_hash = 0xc5a64790629f6c5f},
-    {.lo = 0x3527580, .hi = 0x352770a, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_35142DD, .masked = true, .mask_first = 0, .mask_count = 0, .span_hash = 0xc1d3b33920d6ee29, .whole_hash = 0xc1d3b33920d6ee29},
-    {.lo = 0x3529270, .hi = 0x35295bb, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_350E86D, .masked = true, .mask_first = 0, .mask_count = 0, .span_hash = 0xc5a64790629f6c5f, .whole_hash = 0xc5a64790629f6c5f},
-    {.lo = 0x35295c0, .hi = 0x352974a, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_350E86D, .masked = true, .mask_first = 0, .mask_count = 0, .span_hash = 0x3ff74accf975e997, .whole_hash = 0x3ff74accf975e997},
-    {.lo = 0x3520a70, .hi = 0x3520dbb, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_351A97D, .masked = true, .mask_first = 0, .mask_count = 0, .span_hash = 0xc5a64790629f6c5f, .whole_hash = 0xc5a64790629f6c5f},
-    {.lo = 0x3520dc0, .hi = 0x3520f4a, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_351A97D, .masked = true, .mask_first = 0, .mask_count = 0, .span_hash = 0x72f78985344b51b9, .whole_hash = 0x72f78985344b51b9},
+    {.lo = 0x3392d90, .hi = 0x339319b, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_351233D, .masked = true, .mask_first = 0, .mask_count = 1, .span_hash = 0xec1fb738f6c75f82, .whole_hash = 0xec1fb738f6c75f82},
+    {.lo = 0x33931a0, .hi = 0x339332a, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_351233D, .masked = true, .mask_first = 1, .mask_count = 1, .span_hash = 0x88f09f6592d42884, .whole_hash = 0x88f09f6592d42884},
+    {.lo = 0x3392d90, .hi = 0x339319b, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_32A97F6, .masked = true, .mask_first = 2, .mask_count = 1, .span_hash = 0xec1fb738f6c75f82, .whole_hash = 0xec1fb738f6c75f82},
+    {.lo = 0x33931a0, .hi = 0x339332a, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_32A97F6, .masked = true, .mask_first = 3, .mask_count = 1, .span_hash = 0x88f09f6592d42884, .whole_hash = 0x88f09f6592d42884},
+    {.lo = 0x3392d90, .hi = 0x339319b, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_32AC9DD, .masked = true, .mask_first = 4, .mask_count = 1, .span_hash = 0xec1fb738f6c75f82, .whole_hash = 0xec1fb738f6c75f82},
+    {.lo = 0x33931a0, .hi = 0x339332a, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_32AC9DD, .masked = true, .mask_first = 5, .mask_count = 1, .span_hash = 0x88f09f6592d42884, .whole_hash = 0x88f09f6592d42884},
+    {.lo = 0x3392d90, .hi = 0x339319b, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_341F0ED, .masked = true, .mask_first = 6, .mask_count = 1, .span_hash = 0xec1fb738f6c75f82, .whole_hash = 0xec1fb738f6c75f82},
+    {.lo = 0x33931a0, .hi = 0x339332a, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_341F0ED, .masked = true, .mask_first = 7, .mask_count = 1, .span_hash = 0x88f09f6592d42884, .whole_hash = 0x88f09f6592d42884},
+    {.lo = 0x3527230, .hi = 0x352757b, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_35142DD, .masked = true, .mask_first = 8, .mask_count = 0, .span_hash = 0xc5a64790629f6c5f, .whole_hash = 0xc5a64790629f6c5f},
+    {.lo = 0x3527580, .hi = 0x352770a, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_35142DD, .masked = true, .mask_first = 8, .mask_count = 0, .span_hash = 0xc1d3b33920d6ee29, .whole_hash = 0xc1d3b33920d6ee29},
+    {.lo = 0x3529270, .hi = 0x35295bb, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_350E86D, .masked = true, .mask_first = 8, .mask_count = 0, .span_hash = 0xc5a64790629f6c5f, .whole_hash = 0xc5a64790629f6c5f},
+    {.lo = 0x35295c0, .hi = 0x352974a, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_350E86D, .masked = true, .mask_first = 8, .mask_count = 0, .span_hash = 0x3ff74accf975e997, .whole_hash = 0x3ff74accf975e997},
+    {.lo = 0x3520a70, .hi = 0x3520dbb, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_351A97D, .masked = true, .mask_first = 8, .mask_count = 0, .span_hash = 0xc5a64790629f6c5f, .whole_hash = 0xc5a64790629f6c5f},
+    {.lo = 0x3520dc0, .hi = 0x3520f4a, .row = ROW_GAME_CODE, .label = LABEL_SORT_CALL_351A97D, .masked = true, .mask_first = 8, .mask_count = 0, .span_hash = 0x72f78985344b51b9, .whole_hash = 0x72f78985344b51b9},
 }};
 // One mask region of a masked range: `length` bytes at lo + offset. Memory matches it when it matches one of
 // HELD_MASK_ALTERNATIVES[alternative_first .. alternative_first + alternative_count) as a whole: every byte
@@ -2453,9 +2453,34 @@ struct HeldMaskRegion {
   uint8_t alternative_first = 0;
   uint8_t alternative_count = 0;
 };
-// No shape is recorded yet: no range has a region.
-inline constexpr std::array<HeldMaskRegion, 0> HELD_MASK_REGIONS = {};
-inline constexpr std::array<HeldMaskAlternative, 0> HELD_MASK_ALTERNATIVES = {};
+inline constexpr std::array<HeldMaskRegion, 8> HELD_MASK_REGIONS = {{
+    {.offset = 0x0, .length = 6, .alternative_first = 0, .alternative_count = 2},
+    {.offset = 0x0, .length = 6, .alternative_first = 2, .alternative_count = 2},
+    {.offset = 0x0, .length = 6, .alternative_first = 4, .alternative_count = 2},
+    {.offset = 0x0, .length = 6, .alternative_first = 6, .alternative_count = 2},
+    {.offset = 0x0, .length = 6, .alternative_first = 8, .alternative_count = 2},
+    {.offset = 0x0, .length = 6, .alternative_first = 10, .alternative_count = 2},
+    {.offset = 0x0, .length = 6, .alternative_first = 12, .alternative_count = 2},
+    {.offset = 0x0, .length = 6, .alternative_first = 14, .alternative_count = 2},
+}};
+inline constexpr std::array<HeldMaskAlternative, 16> HELD_MASK_ALTERNATIVES = {{
+    {.bytes = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55}, .wild_bits = 0x0000},
+    {.bytes = {0xe9, 0x00, 0x00, 0x00, 0x00, 0x55}, .wild_bits = 0x001e},
+    {.bytes = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55}, .wild_bits = 0x0000},
+    {.bytes = {0xe9, 0x00, 0x00, 0x00, 0x00, 0x55}, .wild_bits = 0x001e},
+    {.bytes = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55}, .wild_bits = 0x0000},
+    {.bytes = {0xe9, 0x00, 0x00, 0x00, 0x00, 0x55}, .wild_bits = 0x001e},
+    {.bytes = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55}, .wild_bits = 0x0000},
+    {.bytes = {0xe9, 0x00, 0x00, 0x00, 0x00, 0x55}, .wild_bits = 0x001e},
+    {.bytes = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55}, .wild_bits = 0x0000},
+    {.bytes = {0xe9, 0x00, 0x00, 0x00, 0x00, 0x55}, .wild_bits = 0x001e},
+    {.bytes = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55}, .wild_bits = 0x0000},
+    {.bytes = {0xe9, 0x00, 0x00, 0x00, 0x00, 0x55}, .wild_bits = 0x001e},
+    {.bytes = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55}, .wild_bits = 0x0000},
+    {.bytes = {0xe9, 0x00, 0x00, 0x00, 0x00, 0x55}, .wild_bits = 0x001e},
+    {.bytes = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55}, .wild_bits = 0x0000},
+    {.bytes = {0xe9, 0x00, 0x00, 0x00, 0x00, 0x55}, .wild_bits = 0x001e},
+}};
 // Where the sprite rows' stub goes on: after the region (done), or into it after the site (a row it leaves).
 inline constexpr uint32_t SPRITE_ROWS_DONE = 0x32da007;
 inline constexpr uint32_t SPRITE_ROWS_FALLBACK = 0x32d9deb;
