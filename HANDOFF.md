@@ -10,7 +10,24 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-11 12:46 (owner: coord unless named)
+## State 12-11 13:06 (owner: coord unless named)
+
+- [ ] ATN 12-11 12:5x-13:0x decisions (plan notes): Agility 1.621.0 (R-1836, probe: safe on 595.79, 621-only items all 0); no
+  driver upgrade; parked R-1839..R-1844 (UAV on depth, fence barriers, batched copies, dump files / driver messages, LinAlg SM
+  6.10, DXR 2.0) until the GPU plan is done AND ATN updates his driver; CGNS: all 8 picks, Q4 = test both (M 3 / 5 vs paper M 1:
+  cost, noise, picture, bias) (R-1835, pap_design_1211.md sec 11). ATN at work until ~16:00.
+- [ ] Done since 12:46: c16pn 484af6988 (R-1830, gate 0 failures, mutants 67/67); pap (CGNS design); S-A (R-1821: async bar FAIL,
+  GPU time-slices the two processes; Fable fqswsa re-checking); nshang (no ngfx hang: the 180 s guard counted commit waits + the
+  table step; phase guard in ns_u3_job.ps1 + ns_fx12b_job.ps1); fx12b code (c43bcfcbc: RTXDI default, kajiya arm 1; Fable fqfx12b
+  re-checking); swl1 8fd828f11 (NRD + Basic defaults; C2 SHaRC 024e01eca HELD for L5; follow-ups running); swl2 (5 commits, NS-6
+  queued; Fable fqswl2 re-checking); wsw 845a5d6c0 (both reviews FIX FIRST: motion source M1 -> fix round running).
+- [ ] Running / queued GPU: fx12b chain (K -> NF -> NS, chain_fx12b_1211.ps1), NS-U3 resume 2, swl2 NS-6, wsw item 2, J1-J4 (swj),
+  p14rb, s2k1. CG-J (cgj_1211) writing CGNS jobs; rvpapo (Opus) pending, rvpaps (Sonnet) FIX FIRST (2 plan MUSTs) -> pap rev 2.
+- [ ] L4 inbox: tools\tw\testbin\scratch\coord_\l4_inbox_1211.md (swl2 B1 / B3 / B4 host halves, fx12b duplicate PSOs, P14 cap row).
+- [ ] b11 path unchanged: c17bp fix round -> 6e merger (fold c16p 484af6988) -> G0b -> c17q / controls / dry run; b11 waits for ATN.
+- Log: tools\tw\testbin\scratch\coord_\after_audits_1211.md; plan all_plans_1127.md (plan_check CLEAN 13:06, 1405 ids).
+
+### Earlier state 12-11 12:46 (owner: coord unless named)
 
 - [ ] ATN 12-11 12:2x-12:4x decisions (plan notes): picks 1-6 of the audit = official switches (R-1817 / R-1815 / R-1816 / R-1820 /
   R-1823); stale 5 'Let's do them' (R-1826); swd Q1-Q5 (official sky form as Experimental if ours stays; SHaRC 2^22 + NVIDIA's
