@@ -15,7 +15,7 @@
 // "_done"). Handles are the helper's own (the addon duplicates them into it); 64-bit fields so both builds agree.
 namespace twattila::dlaa_bridge {
 
-constexpr uint32_t VERSION = 34;
+constexpr uint32_t VERSION = 35;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -50,7 +50,11 @@ constexpr uint8_t RT_LIGHT_LINEAR = 1;  // 1 - d / r
 // the listed torches of each pixel that reaches more than four; their mask words 0, the addon adds the helper's light at
 // the point lights' draw. The addon's rules with it:
 // - Only with Ray Reconstruction (the addon's gate: the helper runs it without RT_RECONSTRUCTED too, the lights at their
-//   centres) and only when the trace answered rt_di_ok with RT_DI_OK_LIGHTS.
+//   centres) and only when the DI request answered rt_di_ok with RT_DI_OK_LIGHTS.
+// - v35: the trace request decides the DI pixels (their mask words 0, the tiles' members); the DI request of the same frame
+//   (`rt_request` 4, after the light surface's pack) runs the passes into the DI textures. A DI request whose frame's trace
+//   decided none (another frame or size, no trace), or with `rt_di_flags` 0, runs no pass and is still answered (value + 1).
+//   Helpers v32-v34 ran the passes in the trace request; a v35 helper honours RT_DI_LIGHTS from v35 blocks only.
 // - No lowdef light is sent: DI shades every listed light as highdef (one sent would be too bright in DI pixels where
 //   lowdef's saturate(lit x ssao) clips, mostly in SDR).
 // - The light surface (rt_light_surface): RGBA32_UINT, made with UAV access, at least the set's render size (a read past
@@ -91,9 +95,13 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_PRIMARY = 32;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_DI = 64;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 // Shared::rt_di_ok (the helper's): a set of values, each reader tests its own with & (never rt_di_ok != 0). The trace request
-// clears the word and sets its own; the Light Bounce and reflections requests only OR theirs in, never clear (a plain store
-// from either request would clear the other's bits).
-// - RT_DI_OK_LIGHTS: the trace request ran Path-Traced Torch Light.
+// clears its own values at its start and sets them; the Light Bounce and reflections requests only OR theirs in, never clear
+// (a plain store from either request would clear the other's bits). Close clears every value.
+// - RT_DI_OK_LIGHTS (v35): the last DI request ran its passes. The DI request clears and sets only this value; the trace
+//   request keeps it while it decides DI and clears it when it decides none (v32-v34: the trace request ran them). A decided
+//   frame whose DI request never comes keeps the last one's value until then; a trace request that ends before it decides
+//   (no visibility, a failed record) keeps it too. Read at a steady answer, the value is the previous DI request's (the
+//   answer comes before the helper runs the request).
 // - RT_DI_OK_UNIFIED: the trace request ran the unified mode (its route's pipelines ready).
 // The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 16 can run FSR
 // Ray Regeneration, 32 the DI pair demodulated, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
@@ -480,10 +488,13 @@ struct Shared {
   float world_to_view[16] = {};
   float view_to_clip[16] = {};
   // The addon's (v4): ray tracing in the helper (DXR on its own D3D12 device), a request of its own (`rt_request` 1, no
-  // DLAA): its shared textures (opened with the others; 0: off), at the textures' size with the active `rt_width` x
-  // `rt_height`: world positions (RGBA32F: x, y, z metres, view depth; 0: sky), the sun (RGBA32F 2 x 1: toward the sun,
-  // w 1 valid; the camera) in, the sun's visibility and the ambient visibility (R8) out; the vertex texture (RGBA32F,
-  // RT_TRANSFER_WIDTH x RT_TRANSFER_HEIGHT). The frame's new captures and the meshes it drew (both by key).
+  // DLAA; 2 and 3 below; v35: 4 the DI request: Path-Traced Torch Light's RTXDI passes after the G-buffer's last write, the
+  // addon's light-surface pack at the first main-view light draw, its fields `rt_di_flags`, `rt_frame`, `rt_width`,
+  // `rt_height`; between a frame's trace request and its DI request the addon writes none of the textures the trace read,
+  // it packs the light surface only): its shared textures (opened with the others; 0: off), at the textures' size with
+  // the active `rt_width` x `rt_height`: world positions (RGBA32F: x, y, z metres, view depth; 0: sky), the sun (RGBA32F
+  // 2 x 1: toward the sun, w 1 valid; the camera) in, the sun's visibility and the ambient visibility (R8) out; the vertex
+  // texture (RGBA32F, RT_TRANSFER_WIDTH x RT_TRANSFER_HEIGHT). The frame's new captures and the meshes it drew (both by key).
   uint64_t rt_vertices = 0;
   uint64_t rt_positions = 0;
   uint64_t rt_sun = 0;
@@ -686,9 +697,9 @@ struct Shared {
   uint32_t rt_di_flags = 0;
   uint32_t rt_restir_flags = 0;
   uint64_t rt_light_surface = 0;
-  // The helper's (v32; older helpers leave it 0): written for each request, RT_DI_OK_* (a set: test with &). The trace
-  // request clears it and sets RT_DI_OK_LIGHTS when it ran Path-Traced Torch Light (clear: it ran no DI, a skipped or failed
-  // trace included: the addon keeps the game's lights); the other requests only OR their own values in.
+  // The helper's (v32; older helpers leave it 0): written for each request, RT_DI_OK_* (a set: test with &; the rules at
+  // RT_DI_OK_LIGHTS). v35: the DI request sets RT_DI_OK_LIGHTS when it ran Path-Traced Torch Light (clear: it ran no DI:
+  // the addon keeps the game's lights); v32-v34: the trace request did.
   uint32_t rt_di_ok = 0;
   // The addon's (v32): Rough Diffuse's roughness (vMF diffuse at the receivers, 0-1; 0: Lambert).
   float rt_diffuse_roughness = 0.f;

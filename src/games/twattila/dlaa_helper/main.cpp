@@ -845,7 +845,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   uint32_t test_sets = 0;
   std::vector<ComPtr<ID3D11Texture2D>> test_kept_depths;
-  // Ray tracing requests of a kind (trace, Light Bounce, reflections) that ran last time are answered once copied (their
+  // Ray tracing requests of a kind (trace, Light Bounce, reflections, v35 DI) that ran last time are answered once copied (their
   // fence value is always the next; v16: with their new cluster sets' data, which the addon writes again for its next)
   // and recorded in order by a worker of their own while the game goes on; the rest, and anything that opens or closes
   // the scene, wait for the worker to be done.
@@ -857,7 +857,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::mutex mutex;
     std::condition_variable changed;
     std::deque<Work> pending;
-    std::array<bool, 3> ran = {};
+    std::array<bool, 4> ran = {};
     bool busy = false;
     bool stop = false;
   } rt_work;
@@ -967,7 +967,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const HANDLE scene_lost = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   const auto run = [&](const twattila::dlaa_bridge::Shared& from, std::span<const uint8_t> sets) {
     bool ran = false;
-    if (version >= 7 && from.rt_request >= 2) {
+    // The DI request (v35): answered also in a helper built without RTXDI (Di's no-op there), never run as a paths request.
+    if (version >= 35 && from.rt_request == 4) {
+      ran = scene->Di(from);
+    } else if (version >= 7 && from.rt_request >= 2) {
       ran = scene->Paths(from, version, from.rt_request == 3);
     } else {
 #if defined(RENODX_RECORDER)
@@ -985,7 +988,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     return ran;
   };
   const auto kind = [&](const twattila::dlaa_bridge::Shared& from) {
-    return std::min<uint32_t>(version >= 7 ? from.rt_request : 1u, 3u) - 1;
+    // Older blocks keep their index for every value (a stray 4 or more is a reflections request's there, as before v35).
+    return std::min<uint32_t>(version >= 7 ? from.rt_request : 1u, version >= 35 ? static_cast<uint32_t>(rt_work.ran.size()) : 3u) - 1;
   };
   // Its status for the addon, (v15) the garbage triangles its scene left out so far, the last such capture's key, and
   // (v16) whether it takes compact draws.

@@ -1867,6 +1867,8 @@ class RtScene12 {
     di_reservoirs_.Reset();
     di_offsets_.Reset();
     di_frame_ = UINT32_MAX;
+    di_decided_frame_ = UINT32_MAX;
+    di_trace_ = {};
 #endif
     if (descriptors_) WriteNullPathDescriptors();
     fence_.Reset();
@@ -4485,8 +4487,9 @@ class RtScene12 {
     std::span<const uint8_t> code_omm;
   };
   // The primary's arms (U2's verdict, ATN 12-06 F, 12-08 Q25 A beside it): the DI initial fused into the primary (F) or
-  // rt_di_initial's pass after it (UNIFIED_ARM_APART: A, bridge v34's form, d_s8h_1207 2.5 / 10.5). F unless the test
-  // switch RENODX_TW_UNIFIED_ARM=A; the worker makes its arm's run of the primary's eight (unified_kernels_): the
+  // rt_di_initial's pass after it, in the DI request (UNIFIED_ARM_APART: A, bridge v35's form, d_s8h_1211 2.3): the
+  // bridge's arm (v35 A, older F) unless the test switch RENODX_TW_UNIFIED_ARM=A or F names one (F at v35: pack-first
+  // harness runs only); the worker makes its arm's run of the primary's eight (unified_kernels_): the
   // primary in the lights' permutations at (light_ratio ? 2 : 0) + (torch_written ? 1 : 0), as rt_lights_di's.
   // The GI stream's (U3) follow: the last UNIFIED_GI_KERNELS, made after the arm's run by every arm (all or none with it),
   // at unified_pipelines_[UNIFIED_ARM_KERNELS + their index]. Their order is Paths' twin table's (gi_state).
@@ -4597,9 +4600,15 @@ class RtScene12 {
   // fence value and signals the next (also when nothing ran). `cluster_data`: its new cluster sets' data (v16, the
   // second mapping's start). False: nothing traced.
   bool Trace(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data) {
-    // rt_di_ok's one clear, the frame's first request's (a trace skipped or failed before its DI: none ran); the Light Bounce
-    // and reflections requests (Paths) only OR their values in.
-    di_ok_ = 0;
+    // rt_di_ok's clear of the trace request's own values, the frame's first request's; RT_DI_OK_LIGHTS is the last DI
+    // request's (Di): kept here, cleared by Record when this trace decides no DI (a trace skipped or failed before it decides
+    // keeps it). The Light Bounce and reflections requests (Paths) only OR their values in. Never a store: a steady DI
+    // answer's publish reads the word between requests.
+    di_ok_.fetch_and(dlaa_bridge::RT_DI_OK_LIGHTS);
+#if defined(RENODX_RTXDI_DI)
+    // A DI record never outlives the next trace (Record writes it again when this one decides DI).
+    di_trace_ = {};
+#endif
     // A new scene (kept frames 1, v24: the addon's first traced frame after a scene it saw go; a host that sends no
     // scene_gone never marks one; above the early return, so a skipped trace does not lose it) gives SHaRC's cache back,
     // once the GPU is past this request: the old scene's voxels at
@@ -4684,11 +4693,18 @@ class RtScene12 {
         if (unified_asked && !unified_started_) {
           unified_started_ = true;
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
-          // RENODX_TW_UNIFIED_ARM=A (a test switch): arm A's pipelines (d_s8h_1207 10.5's gate a5); else F's.
-          if (std::array<wchar_t, 4> arm = {}; GetEnvironmentVariableW(L"RENODX_TW_UNIFIED_ARM", arm.data(), static_cast<DWORD>(arm.size())) != 0 && arm[0] == L'A') {
-            unified_arm_ = UNIFIED_ARM_APART;
-            slow_report_ += std::format("{}[TW ray tracing] Test: RENODX_TW_UNIFIED_ARM=A, the unified mode's arm A.", (slow_report_.empty() ? "" : "\n"));
+          // The arm is the bridge's (d_s8h_1211 2.3): v35's A, its light surface packed after the trace request (a fused
+          // initial would read last frame's); an older block's F (it decides no DI in this helper: the mode never runs). The
+          // test switch RENODX_TW_UNIFIED_ARM=A or F picks one (F at v35: pack-first harness runs only).
+          unified_arm_ = ((version >= 35) ? UNIFIED_ARM_APART : 0u);
+          std::string arm_reason = std::format("bridge v{}", version);
+          if (std::array<wchar_t, 4> arm = {}; GetEnvironmentVariableW(L"RENODX_TW_UNIFIED_ARM", arm.data(), static_cast<DWORD>(arm.size())) != 0
+                                                 && (arm[0] == L'A' || arm[0] == L'F')) {
+            unified_arm_ = ((arm[0] == L'A') ? UNIFIED_ARM_APART : 0u);
+            arm_reason = "RENODX_TW_UNIFIED_ARM";
           }
+          slow_report_ += std::format("{}[TW ray tracing] The unified mode's arm {} ({}).", (slow_report_.empty() ? "" : "\n"),
+                                      ((unified_arm_ == UNIFIED_ARM_APART) ? 'A' : 'F'), arm_reason);
           // The arm's run of the primary, then the GI stream's (U3), one all-or-none list.
           unified_kernels_.assign(UNIFIED_KERNELS.begin() + (unified_arm_ * UNIFIED_ARM_KERNELS),
                                   UNIFIED_KERNELS.begin() + ((unified_arm_ + 1) * UNIFIED_ARM_KERNELS));
@@ -4844,7 +4860,7 @@ class RtScene12 {
       slot.capture_keys.clear();
     }
     ReadTimes(slot_index);
-    slot_traced_[slot_index] = true;
+    slot_kind_[slot_index] = SLOT_TRACE;
     slot_clustered_[slot_index] = false;
     ExpireHistory(shared.rt_frame);
 #if defined(RENODX_RECORDER)
@@ -4959,6 +4975,14 @@ class RtScene12 {
     }
     slot.value = own_value_;
     trace_value_ = own_value_;
+#if defined(RENODX_RTXDI_DI)
+    // The DI record is of a list that runs (d_s8h_1207 10.3 d): its fence value, or no record.
+    if (recorded) {
+      di_trace_.trace_value = own_value_;
+    } else {
+      di_trace_ = {};
+    }
+#endif
     if (std::exchange(placed_recorded_, false) && recorded) {
       slot.placed_value = own_value_;
 #if defined(TRACE_WAIT_OFF)
@@ -5006,8 +5030,7 @@ class RtScene12 {
     QueryPerformanceCounter(&cpu_waited);
     ReadTimes(slot_index);
     slot.profile_parts.clear();
-    slot_traced_[slot_index] = false;
-    slot_reflected_[slot_index] = reflections;
+    slot_kind_[slot_index] = (reflections ? SLOT_REFLECTIONS : SLOT_BOUNCE);
     const uint32_t frame = shared.rt_frame;
     const uint32_t requested = (version >= 8) ? shared.rt_path_flags : 0u;
     // The unified mode's reset events (A10.1): this request's rows against its kind's last request's, into this frame's events,
@@ -5205,6 +5228,11 @@ class RtScene12 {
             for (auto& barrier : to_trace) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
             list->ResourceBarrier(static_cast<UINT>(to_trace.size()), to_trace.data());
             trace_positions_slice_ = NO_SLICE;
+#if defined(RENODX_RTXDI_DI)
+            // H4 (d_s8h_1207 2.2): the DI request's last positions are gone (its passes would read this frame's): no DI
+            // request for this frame runs (in Attila the reflections come after the light draws).
+            di_trace_ = {};
+#endif
           }
           if (!trace_copied) {
             // The slice that took the last copy is last frame's now, the other takes this frame's: one copy a frame (the two
@@ -6359,6 +6387,166 @@ class RtScene12 {
                                             std::string(PROFILE_COUNTS, ','))
                               : std::string();
     return recorded;
+  }
+
+  // The DI request (bridge v35, request 4; d_s8h_1207 2, d_s8h_1211 2): Path-Traced Torch Light's RTXDI passes for the
+  // frame whose trace request decided them (di_trace_), after the addon packed the light surface, in a list of their own in
+  // that trace's slot (its b3, b4 and capture table; the slots' turn unchanged), with H2's positions copy. The queue waits
+  // for the addon's fence value and signals the next, also when nothing ran: another frame or size than the decided one, no
+  // decision, rt_di_flags 0 (no pass; H2's copy still runs), a build without RTXDI. False only when its list could not be
+  // recorded or the device is lost.
+  bool Di(const dlaa_bridge::Shared& shared) {
+    // RT_DI_OK_LIGHTS is this request's alone (set below when its passes ran); the trace's other values stay.
+    di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_LIGHTS);
+    // The trace's slot when this request recorded a list there (null: nothing to run).
+    Slot* recorded_slot = nullptr;
+#if defined(RENODX_RTXDI_DI)
+    LARGE_INTEGER cpu_start;
+    QueryPerformanceCounter(&cpu_start);
+    LARGE_INTEGER cpu_waited = cpu_start;
+    // One DI request a decided trace: the record is taken whatever comes of it.
+    const DiTrace decided = std::exchange(di_trace_, {});
+    const bool asked = decided.frame == shared.rt_frame && decided.size == std::array{shared.rt_width, shared.rt_height} && !Lost();
+    const bool passes = asked && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
+    if (asked) {
+      Slot& slot = slots_[decided.slot];
+      // Nothing used the trace's slot since (it takes three more requests to come round; a reflections request between
+      // takes the next one).
+      assert(slot.value == decided.trace_value);
+      // The trace's GPU end (the wait the next trace on this slot would make): its buffers are this list's, its times read
+      // first (its row), then the slot is this request's.
+      WaitFor(decided.trace_value);
+      QueryPerformanceCounter(&cpu_waited);
+      ReadTimes(decided.slot);
+      slot_kind_[decided.slot] = SLOT_DI;
+      if (SUCCEEDED(slot.allocator->Reset()) && SUCCEEDED(slot.list->Reset(slot.allocator.Get(), nullptr))) {
+        recorded_slot = &slot;
+      }
+    }
+    if (recorded_slot != nullptr) {
+      Slot& slot = *recorded_slot;
+      const size_t slot_index = decided.slot;
+      slot.marks.clear();
+      slot.micromap_builds.clear();
+      slot.profile_parts.clear();
+      if (details_) {
+        slot.request = std::format("DI {}: frame {}, flags 0x{:X}", own_value_ + 1, shared.rt_frame, shared.rt_di_flags);
+      }
+      auto* list = slot.list.Get();
+      StampSlot(list, slot_index);
+      Stamp(list, slot_index * STAMPS + 4);
+      const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+      // A new list's root signature and bindings are undefined until set [msdocs-d3d12 using-a-root-signature.md :21, :33]:
+      // every root parameter as the trace bound it at its DI passes; the unused ones point at a buffer.
+      ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
+      list->SetDescriptorHeaps(1, heaps);
+      list->SetComputeRootSignature(root_signature_.Get());
+      list->SetComputeRootDescriptorTable(ROOT_TABLE, descriptors_->GetGPUDescriptorHandleForHeapStart());
+      list->SetComputeRootShaderResourceView(ROOT_SCENE, decided.scene);
+      list->SetComputeRootShaderResourceView(ROOT_SMOKE, decided.smoke);
+      list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot.table->GetGPUVirtualAddress());
+      for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS, ROOT_SCRATCH}) {
+        list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
+      }
+      constexpr std::array<uint32_t, 8> NO_DISPATCH = {};
+      list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(NO_DISPATCH.size()), NO_DISPATCH.data(), 0);
+      list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(decided.settings.size()), decided.settings.data(), 0);
+      list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot.lights->GetGPUVirtualAddress());
+      list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
+      // The shared textures in the trace's states (COMMON between requests) and its last positions (H1: as it bound them).
+      std::vector<D3D12_RESOURCE_BARRIER> barriers = {uav_barrier};
+      for (const auto& [resource, used] : decided.textures) barriers.push_back(Transition(resource, D3D12_RESOURCE_STATE_COMMON, used));
+      if (decided.history) barriers.push_back(decided.history_read);
+      list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+      if (passes) {
+        DiPreamble(list, decided.di_pass);
+        // The fused trace (the unified mode's arm F) made the initial reservoirs in its primary.
+        const std::array<ID3D12PipelineState*, 4> di_passes = {di_initial_pipeline_.Get(), di_temporal_pipeline_.Get(), di_spatial_pipeline_.Get(),
+                                                               di_shade_pipeline_.Get()};
+        for (size_t pass = (decided.fused ? 1 : 0); pass < di_passes.size(); ++pass) {
+          list->SetPipelineState(di_passes[pass]);
+          list->Dispatch((decided.size[0] + 7) / 8, (decided.size[1] + 7) / 8, 1);
+          list->ResourceBarrier(1, &uav_barrier);
+          // The profile's parts: initial, temporal, spatial (the shading and the surface's copy to the end).
+          if (pass + 1 < di_passes.size()) ProfileStamp(list, slot_index, pass);
+        }
+        // The light surface for the next DI request's temporal pass; the DI textures back to COMMON.
+        const std::array<D3D12_RESOURCE_BARRIER, 2> to_copy = {
+            Transition(light_surface_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
+            Transition(light_surface_previous_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST),
+        };
+        list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
+        list->CopyResource(light_surface_previous_.Get(), light_surface_.Get());
+        const std::array<D3D12_RESOURCE_BARRIER, 4> after_di = {
+            Transition(light_surface_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON),
+            Transition(light_surface_previous_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+            Transition(di_light_[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
+            Transition(di_light_[1].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
+        };
+        list->ResourceBarrier(static_cast<UINT>(after_di.size()), after_di.data());
+        // Set before the list is closed and submitted (a failed submit is fatal to the device: no stale bit reaches a
+        // working frame).
+        di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_LIGHTS);
+      }
+      // The last positions back to COMMON, then H2's copy over them (this frame's positions, still the trace's).
+      barriers.clear();
+      if (decided.history) {
+        D3D12_RESOURCE_BARRIER history_done = decided.history_read;
+        std::swap(history_done.Transition.StateBefore, history_done.Transition.StateAfter);
+        list->ResourceBarrier(1, &history_done);
+      }
+      if (decided.copy_positions) {
+        CopyPositions(list, ambient_positions_.Get(), 0, decided.size);
+      }
+      for (const auto& [resource, used] : decided.textures) barriers.push_back(Transition(resource, used, D3D12_RESOURCE_STATE_COMMON));
+      list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+      Stamp(list, slot_index * STAMPS + 5);
+      Resolve(list, slot_index);
+      if (const HRESULT closed = list->Close(); FAILED(closed)) {
+        recorded_slot = nullptr;
+        request_failed_ = true;
+        status_ = std::format("Ray tracing: a request failed (0x{:08X})", static_cast<uint32_t>(closed));
+        slow_report_ += std::format("{}[TW ray tracing] Path-Traced Torch Light {} could not be recorded (0x{:08X}); its passes: {}.",
+                                    slow_report_.empty() ? "" : "\n", own_value_ + 1, static_cast<uint32_t>(closed), Passes(slot));
+      }
+    }
+#endif
+    LARGE_INTEGER submit_start;
+    QueryPerformanceCounter(&submit_start);
+    if (fence_) {
+      queue_->Wait(fence_.Get(), shared.value);
+    }
+    if (recorded_slot != nullptr) {
+      ID3D12CommandList* lists[] = {recorded_slot->list.Get()};
+      queue_->ExecuteCommandLists(1, lists);
+    }
+    if (fence_) {
+      queue_->Signal(fence_.Get(), shared.value + 1);
+    }
+    queue_->Signal(own_fence_.Get(), ++own_value_);
+    // Replayable (no shared fence, Open): main.cpp signals the addon's next value once this returns.
+    if (!fence_) {
+      WaitFor(own_value_);
+    }
+#if defined(RENODX_RTXDI_DI)
+    if (recorded_slot != nullptr) {
+      recorded_slot->value = own_value_;
+      // The next trace's DI history (its passes ran), and its AO and lights' history (H2's copy made).
+      if (passes) {
+        di_frame_ = decided.frame;
+        di_trace_size_ = decided.size;
+      }
+      if (decided.copy_positions) {
+        ambient_frame_ = decided.frame;
+      }
+      LARGE_INTEGER submit_end;
+      QueryPerformanceCounter(&submit_end);
+      recorded_slot->profile = profiling_ ? std::format("{},{},di,{:.3f},{:.3f},{:.3f}{}", own_value_, decided.frame, CpuMs(cpu_start, cpu_waited),
+                                                        CpuMs(cpu_waited, submit_start), CpuMs(submit_start, submit_end), std::string(PROFILE_COUNTS, ','))
+                                          : std::string();
+    }
+#endif
+    return !Lost();
   }
 
   ~RtScene12() {
@@ -9023,8 +9211,10 @@ class RtScene12 {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(REGIR_CELLS));
     }
 #if defined(RENODX_RTXDI_DI)
-    // Path-Traced Torch Light's own resources: its trace's frame (the addon's light surface and DI textures stay the set's).
-    if (di_reservoirs_ && (di_frame_ == UINT32_MAX || di_frame_ + HISTORY_FRAMES < frame)) {
+    // Path-Traced Torch Light's own resources: the last trace that decided DI (not the last DI request's: a decided frame
+    // without its DI request would release and make them again each trace; the addon's light surface and DI textures stay
+    // the set's).
+    if (di_reservoirs_ && (di_decided_frame_ == UINT32_MAX || di_decided_frame_ + HISTORY_FRAMES < frame)) {
       release("Path-Traced Torch Light's",
               {std::addressof(di_members_), std::addressof(light_surface_previous_), std::addressof(di_reservoirs_), std::addressof(di_offsets_),
                std::addressof(di_origin_[0]), std::addressof(di_origin_[1])},
@@ -9032,6 +9222,7 @@ class RtScene12 {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));
       device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_OFFSETS_NULL, Descriptor(DI_OFFSETS));
       di_frame_ = UINT32_MAX;
+      di_decided_frame_ = UINT32_MAX;
     }
 #endif
     if (light_ratio_[0] && unused(HISTORY_RATIO)) {
@@ -11213,8 +11404,10 @@ class RtScene12 {
       barriers.push_back(Transition(resource, D3D12_RESOURCE_STATE_COMMON, used));
     }
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
-    list->SetComputeRootShaderResourceView(ROOT_SCENE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
-    list->SetComputeRootShaderResourceView(ROOT_SMOKE, (smoke_scene ? smoke_tlas_.Get() : (ptlas_ != nullptr ? ptlas_ : tlas_.Get()))->GetGPUVirtualAddress());
+    const D3D12_GPU_VIRTUAL_ADDRESS scene_address = (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress();
+    const D3D12_GPU_VIRTUAL_ADDRESS smoke_address = (smoke_scene ? smoke_tlas_->GetGPUVirtualAddress() : scene_address);
+    list->SetComputeRootShaderResourceView(ROOT_SCENE, scene_address);
+    list->SetComputeRootShaderResourceView(ROOT_SMOKE, smoke_address);
     const float softness = (version >= 6) ? std::clamp(shared.rt_sun_softness, 0.f, 5.000012f) : 0.f;
     // Under Ray Reconstruction no soft-shadow filter (rt_trace jitters its sun ray; src: RRG 3.5, "turn off other denoisers").
     // AO only reaches RR multiplied into the game's colour, and RR is no AO denoiser: the ambient keeps its history (the
@@ -11386,14 +11579,22 @@ class RtScene12 {
 #else
     constexpr bool torch_written = false;
 #endif
-    // Path-Traced Torch Light (v32 RT_DI_LIGHTS, PT DI step 4c): rt_lights' LIGHTS_DI build (its DI pixels: a tile listing
-    // more than four lights they reach), then RTXDI's DI passes there, their light into the addon's two DI textures. With
+    // Path-Traced Torch Light (v32 RT_DI_LIGHTS, PT DI step 4c; v35: decided here, its passes the DI request's): rt_lights'
+    // LIGHTS_DI build (its DI pixels: a tile listing more than four lights they reach), then RTXDI's DI passes there (Di),
+    // their light into the addon's two DI textures. With
     // Torch and Fire Shadows from the Light Bounce (mode 3) it wins in its pixels (design 2.9: rt_lights_di_bounce, their
     // words the ratio 0; that bounce leaves the lights out). With Torch and Fire Light in the Light Bounce (mode 1) too
     // (design 2.9a): this trace is then mode 0's (each listed light DI's or exact bits) and the frame's bounce leaves the
     // lights out (lights_dark below). A switch of it drops the lights' kept bits once (their mode).
 #if defined(RENODX_RTXDI_DI)
-    const bool di_asked = version >= 32 && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0 && lights_kept
+    // Before v35 the passes ran in this request (the light surface packed before it): not honoured by this helper, said once a
+    // process (no v32-v34 sender exists outside the harness: no addon sends RT_DI_LIGHTS before S8).
+    const bool lights_asked_old = version >= 32 && version < 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
+    if (static bool old_said = false; lights_asked_old && !std::exchange(old_said, true)) {
+      slow_report_ += std::format("{}[TW ray tracing] Bridge v{} asked Path-Traced Torch Light: it needs v35 (the DI request).",
+                                  (slow_report_.empty() ? "" : "\n"), version);
+    }
+    const bool di_asked = version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0 && lights_kept
                           && lights_di_pipelines_[0] && light_surface_ && di_light_[1];
     // RTXDI's reservoir layout at the shared textures' size (one set's: the history keeps it at any render size).
     const D3D12_RESOURCE_DESC di_size = positions_->GetDesc();
@@ -11485,6 +11686,11 @@ class RtScene12 {
     constexpr bool unified_primary = false;
 #endif
     const bool unified_fused = unified_primary && (unified_arm_ & UNIFIED_ARM_APART) == 0;
+    // H2 (d_s8h_1207 2.2): with neither kept slice this trace's positions copy goes over the last positions the DI request's
+    // temporal pass reads: that copy and ambient_frame_ are the DI request's (the rest of the swap stays here). A decided
+    // frame without its DI request then leaves ambient_frame_ at the last frame: the next trace runs once without the AO and
+    // lights' history (exact, no stale positions).
+    const bool positions_to_di = di && ambient_kept && !copy_kept && !history_kept;
     // Ours (design 2.9a): Torch and Fire Light in the Light Bounce leaves its lights dark for this frame's bounce only
     // without DI (under DI the settings' RT_LIGHTS_IN_BOUNCE bit is unread: rt_lights_di has no TORCHES_IN_BOUNCE code).
     const bool lights_dark = lights_in_bounce && !light_ratio && !di;
@@ -11538,10 +11744,10 @@ class RtScene12 {
       history_read.Transition.Subresource = trace_positions_slice_;
     }
     if (ambient_kept) list->ResourceBarrier(1, &history_read);
-    // Torch light DI's states and pass constants (b2: rt_di_surface.hlsli DiPass): before its first pass, rt_di_initial's
-    // or the mode's fused primary.
-    [[maybe_unused]] const auto di_preamble = [&]() {
 #if defined(RENODX_RTXDI_DI)
+    // The frame's DI request (Di, bridge v35) runs the passes after the addon packed the light surface: what they read as
+    // this trace leaves it, its b3, b4 and capture table in this slot.
+    if (di) {
       // RENODX_TW_DI_TEST (tests): rt_di_surface.hlsli's test switches (the bias correction, no temporal or spatial pass).
       static const uint32_t di_test = [] {
         std::array<wchar_t, 16> value = {};
@@ -11549,23 +11755,26 @@ class RtScene12 {
                    ? static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 0)) & (DI_LIGHT_R11G11B10 - 2u)
                    : 0u;
       }();
-      Mark(list, L"torch light DI");
-      const std::array<D3D12_RESOURCE_BARRIER, 4> to_di = {
-          uav_barrier,
-          Transition(light_surface_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-          Transition(di_light_[0].Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-          Transition(di_light_[1].Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-      };
-      list->ResourceBarrier(static_cast<UINT>(to_di.size()), to_di.data());
       // b2 (rt_di_surface.hlsli DiPass): the layout, the flags (with the DI textures' formats: DiStore's rounding), the
       // temporal pass's permutation number, the offsets' mask.
       const uint32_t di_formats = ((di_light_[0]->GetDesc().Format == DXGI_FORMAT_R11G11B10_FLOAT) ? DI_LIGHT_R11G11B10 : 0u)
                                   | ((di_light_[1]->GetDesc().Format == DXGI_FORMAT_R11G11B10_FLOAT) ? DI_LIGHT_R11G11B10 << 1 : 0u);
-      const std::array<uint32_t, 5> di_constants = {di_layout.reservoirBlockRowPitch, di_layout.reservoirArrayPitch, (di_history ? 1u : 0u) | di_test | di_formats,
-                                                    rtxdi::JenkinsHash(frame), DI_OFFSET_COUNT - 1};
-      list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(di_constants.size()), di_constants.data(), 0);
+      di_trace_ = {.frame = frame,
+                   .size = {shared.rt_width, shared.rt_height},
+                   .slot = slot_index,
+                   .settings = settings,
+                   .di_pass = {di_layout.reservoirBlockRowPitch, di_layout.reservoirArrayPitch, (di_history ? 1u : 0u) | di_test | di_formats,
+                               rtxdi::JenkinsHash(frame), DI_OFFSET_COUNT - 1},
+                   .scene = scene_address,
+                   .smoke = smoke_address,
+                   .textures = textures,
+                   .history_read = history_read,
+                   .history = ambient_kept,
+                   .copy_positions = positions_to_di,
+                   .fused = unified_fused};
+      di_decided_frame_ = frame;
+    }
 #endif
-    };
     // Torch Shadow Sampling Gradient (bridge RT_SCENE_LIGHT_GRADIENT_NOISE, the addon's only under Ray Reconstruction): the
     // lights' dispatch (rt_lights, or the mode's primary) with LIGHTS_GRADIENT_NOISE.
     const bool gradient_noise = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_LIGHT_GRADIENT_NOISE) != 0;
@@ -11573,9 +11782,11 @@ class RtScene12 {
       // The unified mode's primary (U2, rt_pt_primary): the sun's part, the lights' tiles, bits and DI marks, in arm F each
       // DI pixel's initial reservoir.
       // The profile's sun slot times it all, the ambient slot 0 (no AO in the mode).
+#if defined(RENODX_RTXDI_DI)
       if (unified_fused) {
-        di_preamble();
+        DiPreamble(list, di_trace_.di_pass);
       }
+#endif
       Mark(list, L"unified primary");
       list->SetPipelineState(unified_pipelines_[(light_ratio ? 2 : 0) + (torch_written ? 1 : 0)].Get());
       if (gradient_noise) {
@@ -11589,10 +11800,19 @@ class RtScene12 {
         ProfileStamp(list, slot_index, 0);
         ProfileStamp(list, slot_index, 1);
       }
-      // The DI passes' next reads the fused initial reservoirs (rt_di_initial's pass had its own barrier after it).
+#if defined(RENODX_RTXDI_DI)
+      // The DI request's passes read the fused initial reservoirs (its list starts after this one); the light surface and
+      // the DI textures back to COMMON, as between requests (Di makes them UAVs again).
       if (unified_fused) {
-        list->ResourceBarrier(1, &uav_barrier);
+        const std::array<D3D12_RESOURCE_BARRIER, 4> from_di = {
+            uav_barrier,
+            Transition(light_surface_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
+            Transition(di_light_[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
+            Transition(di_light_[1].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
+        };
+        list->ResourceBarrier(static_cast<UINT>(from_di.size()), from_di.data());
       }
+#endif
       unified_primary_frame_ = frame;
     } else {
       Mark(list, L"trace");
@@ -11635,40 +11855,11 @@ class RtScene12 {
         lights_dark_frame_ = frame;
       }
     }
-#if defined(RENODX_RTXDI_DI)
-    if (di) {
-      if (!unified_fused) {
-        di_preamble();
-      }
-      const std::array<ID3D12PipelineState*, 4> di_passes = {di_initial_pipeline_.Get(), di_temporal_pipeline_.Get(), di_spatial_pipeline_.Get(),
-                                                             di_shade_pipeline_.Get()};
-      for (ID3D12PipelineState* pass : std::span(di_passes).subspan(unified_fused ? 1 : 0)) {
-        list->SetPipelineState(pass);
-        list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
-        list->ResourceBarrier(1, &uav_barrier);
-      }
-      // The light surface for the next DI trace's temporal pass; the shared textures back to COMMON.
-      const std::array<D3D12_RESOURCE_BARRIER, 2> to_copy = {
-          Transition(light_surface_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
-          Transition(light_surface_previous_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST),
-      };
-      list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
-      list->CopyResource(light_surface_previous_.Get(), light_surface_.Get());
-      const std::array<D3D12_RESOURCE_BARRIER, 4> after_di = {
-          Transition(light_surface_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON),
-          Transition(light_surface_previous_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-          Transition(di_light_[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
-          Transition(di_light_[1].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
-      };
-      list->ResourceBarrier(static_cast<UINT>(after_di.size()), after_di.data());
-      di_frame_ = frame;
-      di_trace_size_ = {shared.rt_width, shared.rt_height};
-    }
-#endif
-    // The trace request's own rt_di_ok values (the word cleared at Trace's start), before the list is closed and submitted: a
-    // failed submit is fatal to the device (rendering stops), so no stale bit reaches a working frame.
-    if (di) {
-      di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_LIGHTS);
+    // The trace request's own rt_di_ok values (its own cleared at Trace's start), before the list is closed and submitted: a
+    // failed submit is fatal to the device (rendering stops), so no stale bit reaches a working frame. RT_DI_OK_LIGHTS is the
+    // DI request's: cleared when this trace decides none (a build without RTXDI: always).
+    if (!di) {
+      di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_LIGHTS);
     }
 #if defined(CONTROL_PT_OK)
     if (unified_route_ != 0) {
@@ -11688,22 +11879,16 @@ class RtScene12 {
       }
       ID3D12Resource* const kept = copy_kept ? kept_positions_.Get() : ambient_positions_.Get();
       const UINT kept_subresource = copy_kept ? copied_slice_ : 0u;
-      std::array<D3D12_RESOURCE_BARRIER, 2> to_copy = {
-          Transition(kept, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST),
-          Transition(positions_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),
-      };
-      to_copy[0].Transition.Subresource = kept_subresource;
-      list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
-      const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = kept, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = kept_subresource};
-      const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = positions_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
-      const D3D12_BOX region = {.left = 0, .top = 0, .front = 0, .right = std::max(shared.rt_width, 1u), .bottom = std::max(shared.rt_height, 1u),
-                                .back = 1};
-      list->CopyTextureRegion(&to, 0, 0, 0, &from, &region);
-      for (auto& barrier : to_copy) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
-      list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
+      // H3: the copy never lands on the last positions the DI request reads (the kept slices' invariant: the trace's slice is
+      // the copied one or none), but in H2's row, where it is the DI request's.
+      assert(!di || positions_to_di || kept != history_read.Transition.pResource
+             || (history_kept && kept_subresource != history_read.Transition.Subresource));
+      if (!positions_to_di) {
+        CopyPositions(list, kept, kept_subresource, {shared.rt_width, shared.rt_height});
+        ambient_frame_ = frame;
+      }
       trace_positions_slice_ = copy_kept ? copied_slice_ : NO_SLICE;
       std::copy_n(shared.rt_view_projection, 16, ambient_view_projection_.begin());
-      ambient_frame_ = frame;
       ambient_parity_ ^= 1u;
     }
     ProfileStamp(list, slot_index, 2);
@@ -11946,8 +12131,8 @@ class RtScene12 {
                                   micromap_reads_.size() + micromap_queue_.size() + micromaps_baked_.size(), instance_count, placed_drawn,
                                   cluster_room_, bytes >> 20);
     if (slot->stamped) {
-      gpu_timings_ = std::format("GPU ms: scene {:.2f} (clusters {:.2f}), TLAS {:.2f}, trace {:.2f}, bounce {:.2f}, reflections {:.2f}", gpu_ms_[0],
-                             gpu_ms_[5], gpu_ms_[1], gpu_ms_[2], gpu_ms_[3], gpu_ms_[4]);
+      gpu_timings_ = std::format("GPU ms: scene {:.2f} (clusters {:.2f}), TLAS {:.2f}, trace {:.2f}, bounce {:.2f}, reflections {:.2f}, DI {:.2f}",
+                                 gpu_ms_[0], gpu_ms_[5], gpu_ms_[1], gpu_ms_[2], gpu_ms_[3], gpu_ms_[4], gpu_ms_[6]);
     }
     slot->status = status_;
     return true;
@@ -12000,6 +12185,37 @@ class RtScene12 {
                              slot_index * STAMPS * sizeof(uint64_t));
     }
   }
+#if defined(RENODX_RTXDI_DI)
+  // Path-Traced Torch Light's states and pass constants (b2: rt_di_surface.hlsli DiPass) before its first pass: the DI
+  // request's rt_di_initial, or the unified mode's fused primary in the trace (arm F).
+  void DiPreamble(ID3D12GraphicsCommandList4* list, const std::array<uint32_t, 5>& di_pass) {
+    Mark(list, L"torch light DI");
+    const std::array<D3D12_RESOURCE_BARRIER, 4> to_di = {
+        D3D12_RESOURCE_BARRIER{.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV},
+        Transition(light_surface_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+        Transition(di_light_[0].Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+        Transition(di_light_[1].Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+    };
+    list->ResourceBarrier(static_cast<UINT>(to_di.size()), to_di.data());
+    list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(di_pass.size()), di_pass.data(), 0);
+  }
+#endif
+  // The trace's positions (NON_PIXEL_SHADER_RESOURCE in its list) into `kept`'s subresource (COMMON) for the next trace's
+  // history: the trace's swap, or the DI request's under H2.
+  void CopyPositions(ID3D12GraphicsCommandList4* list, ID3D12Resource* kept, UINT kept_subresource, const std::array<uint32_t, 2>& size) const {
+    std::array<D3D12_RESOURCE_BARRIER, 2> to_copy = {
+        Transition(kept, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST),
+        Transition(positions_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),
+    };
+    to_copy[0].Transition.Subresource = kept_subresource;
+    list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
+    const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = kept, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = kept_subresource};
+    const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = positions_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+    const D3D12_BOX region = {.left = 0, .top = 0, .front = 0, .right = std::max(size[0], 1u), .bottom = std::max(size[1], 1u), .back = 1};
+    list->CopyTextureRegion(&to, 0, 0, 0, &from, &region);
+    for (auto& barrier : to_copy) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+    list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
+  }
   void ReadTimes(size_t slot_index) {
     if (!slots_[slot_index].stamped) return;
     if (timestamp_frequency_ == 0) queue_->GetTimestampFrequency(&timestamp_frequency_);
@@ -12008,7 +12224,7 @@ class RtScene12 {
     if (timestamp_frequency_ == 0 || FAILED(timestamp_readback_->Map(0, &range, reinterpret_cast<void**>(&mapped)))) return;
     const uint64_t* stamps = mapped + slot_index * STAMPS;
     const auto ms = [&](uint64_t from, uint64_t to) { return (to > from) ? static_cast<double>(to - from) * 1000.0 / timestamp_frequency_ : 0.0; };
-    if (slot_traced_[slot_index]) {
+    if (slot_kind_[slot_index] == SLOT_TRACE) {
       gpu_ms_[0] = ms(stamps[0], stamps[1]);
       gpu_ms_[1] = ms(stamps[1], stamps[2]);
       gpu_ms_[2] = ms(stamps[2], stamps[3]);
@@ -12016,29 +12232,39 @@ class RtScene12 {
       WriteProfile(slot_index, std::format(",{:.3f},{:.3f},{:.3f},{:.3f},,{:.3f},{:.3f},{:.3f},{:.3f},{},{:.3f}", gpu_ms_[0], gpu_ms_[5], gpu_ms_[1],
                                            gpu_ms_[2], ms(stamps[2], stamps[6]), ms(stamps[6], stamps[7]), ms(stamps[7], stamps[8]),
                                            ms(stamps[8], stamps[3]), slots_[slot_index].gpu_bakes, ms(stamps[3], stamps[9])));
-      // The Light Bounce's and reflections' times only while they run (not their last).
+      // The Light Bounce's, reflections' and DI request's times only while they run (not their last).
       for (size_t kind = 0; kind < paths_age_.size(); ++kind) {
         if (++paths_age_[kind] > SLOTS * 2) gpu_ms_[3 + kind] = 0.0;
       }
+      if (++di_gpu_age_ > SLOTS * 2) gpu_ms_[6] = 0.0;
       if (gpu_ms_[0] + gpu_ms_[1] + gpu_ms_[2] > SLOW_MS && slow_reports_ < SLOW_REPORTS) {
         slow_report_ += std::format("{}[TW ray tracing] A slow request, GPU ms: scene {:.1f}, TLAS {:.1f}, trace {:.1f}; {}", slow_report_.empty() ? "" : "\n", gpu_ms_[0], gpu_ms_[1],
                                    gpu_ms_[2], slots_[slot_index].status);
         ++slow_reports_;
       }
     } else {
+      // A request after the trace (one row format: its start and end at 4, 5, its parts' ends at 6-8): its time and age.
+      const auto [time_index, age, name] = [&]() -> std::tuple<size_t, uint32_t*, std::string_view> {
+        switch (slot_kind_[slot_index]) {
+          case SLOT_REFLECTIONS: return {4, &paths_age_[1], "reflections"};
+          case SLOT_DI:          return {6, &di_gpu_age_, "Path-Traced Torch Light"};
+          default:               return {3, &paths_age_[0], "Light Bounce"};
+        }
+      }();
       const double paths_ms = ms(stamps[4], stamps[5]);
       WriteProfile(slot_index, std::format(",,,,,{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},,", paths_ms, ms(stamps[4], stamps[6]), ms(stamps[6], stamps[7]),
                                            ms(stamps[7], stamps[8]), ms(stamps[8], stamps[5])));
-      gpu_ms_[slot_reflected_[slot_index] ? 4 : 3] = paths_ms;
-      paths_age_[slot_reflected_[slot_index] ? 1 : 0] = 0;
+      gpu_ms_[time_index] = paths_ms;
+      *age = 0;
       if (paths_ms > SLOW_MS && slow_reports_ < SLOW_REPORTS) {
-        slow_report_ += std::format("{}[TW ray tracing] A slow {} request: {:.1f} GPU ms", slow_report_.empty() ? "" : "\n", slot_reflected_[slot_index] ? "reflections" : "Light Bounce",
-                                   paths_ms);
+        slow_report_ += std::format("{}[TW ray tracing] A slow {} request: {:.1f} GPU ms", slow_report_.empty() ? "" : "\n", name, paths_ms);
         ++slow_reports_;
       }
     }
     const D3D12_RANGE written = {};
     timestamp_readback_->Unmap(0, &written);
+    // Read once: a request on this slot that fails before its Resolve leaves no stamps of its own to be read as its row.
+    slots_[slot_index].stamped = false;
   }
 
   // A mesh's BLAS and micromaps released, its record and pool ranges given back, once the GPU is past this request.
@@ -14402,8 +14628,29 @@ class RtScene12 {
   std::array<ComPtr<ID3D12Resource>, 2> di_origin_;  // DI_ORIGIN (RGBA16F at the render pixels: 2 x 66 MB at 4K)
   ComPtr<ID3D12Resource> di_reservoirs_;
   ComPtr<ID3D12Resource> di_offsets_;
-  uint32_t di_frame_ = UINT32_MAX;
+  uint32_t di_frame_ = UINT32_MAX;  // the last DI request that ran the passes (the next trace's DI history)
   std::array<uint32_t, 2> di_trace_size_ = {};  // di_frame_'s rt_width x rt_height
+  uint32_t di_decided_frame_ = UINT32_MAX;  // the last trace that decided DI (the resources' lifetime: ExpireHistory)
+  // What a trace that decided DI leaves its frame's DI request (Di, bridge v35): Di replays its states and bindings in a list
+  // of its own in that trace's slot (whose b3, b4 and capture table it binds). Written by Record, read and cleared by Di;
+  // cleared by the next trace, Close and a reflections request that rewrites ambient_positions_, so its raw resources are
+  // read only while their members hold them (ExpireHistory runs at a trace's start).
+  struct DiTrace {
+    uint32_t frame = UINT32_MAX;
+    std::array<uint32_t, 2> size = {};
+    size_t slot = 0;
+    uint64_t trace_value = 0;  // the trace's own fence value (its slot's, until Di records there)
+    std::array<uint32_t, 12> settings = {};  // b0 as its DI passes read it
+    std::array<uint32_t, 5> di_pass = {};    // b2 (rt_di_surface.hlsli DiPass)
+    D3D12_GPU_VIRTUAL_ADDRESS scene = 0;
+    D3D12_GPU_VIRTUAL_ADDRESS smoke = 0;
+    std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> textures;  // the shared textures' states in its passes
+    D3D12_RESOURCE_BARRIER history_read = {};  // the last positions' (COMMON -> read), when `history`
+    bool history = false;
+    bool copy_positions = false;  // H2: its positions' copy over the last ones, and ambient_frame_, are Di's
+    bool fused = false;           // the unified mode's arm F ran rt_di_initial's part in the trace's primary
+  };
+  DiTrace di_trace_;
 #endif
   ComPtr<ID3D12PipelineState> reuse_rtxdi_pack_pipeline_;  // the RTXDI GI contest's pack (REUSE_RTXDI_PACK; the reference build)
   ComPtr<ID3D12PipelineState> reuse_rtxdi_pipeline_;       // its reuse (REUSE_RTXDI)
@@ -14479,12 +14726,15 @@ class RtScene12 {
   ComPtr<ID3D12QueryHeap> timestamps_;
   ComPtr<ID3D12Resource> timestamp_readback_;
   uint64_t timestamp_frequency_ = 0;
-  std::array<bool, SLOTS> slot_traced_ = {};
-  std::array<bool, SLOTS> slot_reflected_ = {};  // a path request's: the reflections (else the Light Bounce)
+  // Each slot's last request (its times' row when the slot comes round; a DI request records in its trace's slot).
+  enum SlotKind : uint8_t { SLOT_TRACE, SLOT_BOUNCE, SLOT_REFLECTIONS, SLOT_DI };
+  std::array<SlotKind, SLOTS> slot_kind_ = {};
   std::array<bool, SLOTS> slot_clustered_ = {};  // a trace's: its clusters built (timed by the paths' stamps)
   std::array<uint32_t, 2> paths_age_ = {};  // the sun traces since the Light Bounce's, the reflections' last times
-  // The scene (captures, BLASes), the TLAS, the trace; the Light Bounce, the reflections; the scene's cluster build.
-  std::array<double, 6> gpu_ms_ = {};
+  uint32_t di_gpu_age_ = 0;  // since the DI request's (not recorded: paths_age_'s size is in the recordings' layout)
+  // The scene (captures, BLASes), the TLAS, the trace; the Light Bounce, the reflections; the scene's cluster build; the
+  // DI request.
+  std::array<double, 7> gpu_ms_ = {};
   std::array<float, 16> current_view_projection_ = {};
   std::array<float, 16> previous_view_projection_ = {};
   uint32_t paths_frame_ = UINT32_MAX;     // the frame of the last path request (the history copied then)
