@@ -3551,9 +3551,10 @@ class RtScene12 {
               && (trace_masks.first | trace_masks.second | path_masks.first | path_masks.second | di_masks.first | di_masks.second
                   | restir_masks.first | restir_masks.second)
                      != 0) {
-            flags += std::format("; {}: flags {} -> {}, path flags {} -> {}, DI flags {} -> {}, ReSTIR flags {} -> {}",
+            flags += std::format("; {}: flags {} -> {}, path flags {} -> {}, DI flags {} -> {}, ReSTIR flags {} -> {}{}",
                                  playback_.requests[index].path.filename().string(), recorded_flags, block->rt_flags, recorded_path_flags,
-                                 block->rt_path_flags, recorded_di_flags, block->rt_di_flags, recorded_restir_flags, block->rt_restir_flags);
+                                 block->rt_path_flags, recorded_di_flags, block->rt_di_flags, recorded_restir_flags, block->rt_restir_flags,
+                                 ((std::max(playback_.version, block->version) >= 32) ? "" : " (DI / ReSTIR ignored: v<32)"));
           }
           if (rays.has_value()) {
             const uint32_t recorded_rays = std::exchange(block->rt_bounce_rays, *rays);
@@ -5459,6 +5460,9 @@ class RtScene12 {
         // with SHaRC its paths do (the reuse is the tests'), with Torch and Fire Light in the Light Bounce its reuse does
         // (the paths are the tests'). _VALIDATE_RESCALE and _VALIDATE_KEEP_CHROMA mean nothing under TORCH_REGIR (the
         // light now is a fresh T2 draw, not the sample's own: rt_path.hlsli Validate; pd3c_ Nit 6).
+        // RENODX_TW_UNIFIED_PAIRED / _PERMUTE_HASH / _PERMUTE_CONSTANT / _DUAL_MOTION / _B6 / _RTXDI_DEFAULTS: the unified
+        // mode's GI arms (U3 items 4, 5, 6, 9, 10; rt_reuse_bits.h), read by its twins only, never suspects (the mode
+        // stays on).
         static const uint32_t reuse_tests = [] {
           uint32_t tests = 0;
           for (const auto& [name, bit] : {std::pair{L"RENODX_TW_REUSE_NO_SPATIAL", REUSE_TEST_NO_SPATIAL}, std::pair{L"RENODX_TW_REUSE_NO_VALIDATE", REUSE_TEST_NO_VALIDATE},
@@ -5755,14 +5759,21 @@ class RtScene12 {
         if (unified_gi && (constants.reuse_tests & REUSE_UNIFIED_PAIRED) != 0 && !pairing_ && !pairing_failed_) {
           constexpr std::array<std::span<const uint32_t>, 2> SIZES = {pairing::DEFAULT_SIZES, pairing::NEAR_SIZES};
           constexpr std::array<std::span<const uint16_t>, 2> DELTAS = {pairing::DEFAULT_DELTAS, pairing::NEAR_DELTAS};
-          static_assert(pairing::DEFAULT_SIZES.size() + pairing::NEAR_SIZES.size() == PAIRING_TILES);
+          // rt_path.hlsli ReuseNeighbourTexel: Near's tiles start at 5 (`5u + neighbour`).
+          static_assert(pairing::DEFAULT_SIZES.size() == 5 && pairing::NEAR_SIZES.size() == 3 && PAIRING_TILES == 8);
           const uint64_t bytes = (uint64_t{2 * PAIRING_TILES} * 4) + (((pairing::DEFAULT_DELTAS.size() + pairing::NEAR_DELTAS.size() + 1) / 2) * 4);
           ComPtr<ID3D12Resource> upload = Buffer(bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
           pairing_ = Buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
           void* mapped = nullptr;
-          if (!upload || !pairing_ || FAILED(upload->Map(0, nullptr, &mapped))) {
-            slow_report_ += std::format("{}[TW ray tracing] Unified mode GI: its paired-neighbour patterns could not be made ({} KB): the paired arm off",
-                                        (slow_report_.empty() ? "" : "\n"), bytes >> 10);
+          HRESULT map_result = S_OK;
+          if (upload && pairing_) {
+            map_result = upload->Map(0, nullptr, &mapped);
+          }
+          if (!upload || !pairing_ || FAILED(map_result)) {
+            const std::string failed = (!upload ? std::string("its upload buffer")
+                                                : (!pairing_ ? std::string("its buffer") : std::format("Map (0x{:08X})", static_cast<uint32_t>(map_result))));
+            slow_report_ += std::format("{}[TW ray tracing] Unified mode GI: its paired-neighbour patterns could not be made ({} KB, {} failed): the paired arm off.",
+                                        (slow_report_.empty() ? "" : "\n"), bytes >> 10, failed);
             pairing_.Reset();
             pairing_failed_ = true;
           } else {

@@ -65,7 +65,8 @@ RT_REUSE_BIT REUSE_BIAS_PAIRWISE = 16777216u;
 // The unified mode's GI arms (U3; read only by its -D UNIFIED_PT twins, rt_path.hlsli; never a REUSE_SUSPECT_BITS one, so the
 // mode stays on): _PAIRED (item 4, RENODX_TW_UNIFIED_PAIRED) Falcor's paired neighbours in the reuse in place of the random
 // ones (the host clears it without its patterns); _PERMUTE_HASH (item 5, RENODX_TW_UNIFIED_PERMUTE_HASH) the history's
-// 2 x 2 permutation from a hash of the block and the frame, _PERMUTE_CONSTANT (RENODX_TW_UNIFIED_PERMUTE_CONSTANT) its control, one XOR always.
+// 2 x 2 permutation from a hash of the block and the frame, _PERMUTE_CONSTANT (RENODX_TW_UNIFIED_PERMUTE_CONSTANT) its
+// control, one XOR always.
 RT_REUSE_BIT REUSE_UNIFIED_PAIRED = 33554432u;
 RT_REUSE_BIT REUSE_UNIFIED_PERMUTE_HASH = 67108864u;
 RT_REUSE_BIT REUSE_UNIFIED_PERMUTE_CONSTANT = 134217728u;
