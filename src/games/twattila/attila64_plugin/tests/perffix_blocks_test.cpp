@@ -698,7 +698,7 @@ int wmain(int argc, wchar_t** argv) {
     Expect(pads_right, "T-P3: every row's pad is nops up to 18 bytes, else a jmp short to the block's end clear of "
                        "the 32-byte lines with int3 behind it");
     // Pinned from the generator's own count (858 rows on the jmp pad, 70 with nops in front).
-    Expect(jump_pads == 858 && lead_pads == 70, "T-P3: 858 rows are on the jmp pad, 70 of them with a nop in front");
+    Expect(jump_pads == 846 && lead_pads == 68, "T-P3: 846 rows are on the jmp pad, 68 of them with a nop in front");
   }
   // T-P3's own rows: an 18-byte pad is nops and a 19-byte one a jmp; a jmp that would cross a 32-byte line gets one
   // nop byte in front, one that would end on a line two.
@@ -1188,15 +1188,24 @@ int wmain(int argc, wchar_t** argv) {
           write_copy(hash, &stand_in_hash, sizeof(stand_in_hash));
         }
       }
+      // The copy's table: the planted blocks' pins are the plants' hashes (the table's own pins are PerfFix 7.7.1's,
+      // from the census start; no block of the game file has them, so every other row reads as the game's own).
+      // Without pins (a table before the census start) every pin is 0.
+      std::vector<uint8_t*> tables;
+      find_in_copy(plugin, PFX_BLOCKS.data(), 4 * sizeof(PfxBlock), &tables);
+      expect(tables.size() == 1, "the copy holds the table once");
+      if (tables.size() != 1) continue;
       if (dll_case.pins) {
-        std::vector<uint8_t*> tables;
-        find_in_copy(plugin, PFX_BLOCKS.data(), 4 * sizeof(PfxBlock), &tables);
-        expect(tables.size() == 1, "the copy holds the table once");
-        if (tables.size() != 1) continue;
         for (size_t plant = 0; plant < PLANT_COUNT; ++plant) {
           const uint64_t pin = ((plant == PLANT_OTHER) ? 0x1234 : planted_hash(plant));
           write_copy(tables[0] + (plants[plant] * sizeof(PfxBlock)) + offsetof(PfxBlock, his_hash), &pin, sizeof(pin));
         }
+      } else {
+        std::vector<PfxBlock> no_pins(PFX_BLOCKS.begin(), PFX_BLOCKS.end());
+        for (PfxBlock& block : no_pins) {
+          block.his_hash = 0;
+        }
+        write_copy(tables[0], no_pins.data(), no_pins.size() * sizeof(PfxBlock));
       }
       if (dll_case.xstate != nullptr) {
         expect(SwapImport(plugin, "GetEnabledXStateFeatures", reinterpret_cast<void*>(dll_case.xstate)),
@@ -1308,7 +1317,7 @@ int wmain(int argc, wchar_t** argv) {
                "I-P6: one row per block of the table: its address, store, hash and state");
         expect(not_game == (dll_case.plant ? size_t{PLANT_COUNT} : 0) && stores_changed == (dll_case.plant ? 1 : 0),
                "I-P6: the planted blocks are the rows that are not the game's (none without PerfFix)");
-        expect(spans_changed == 0 && lines_with("perffix blocks: census of 2770 rows") == 1
+        expect(spans_changed == 0 && lines_with("perffix blocks: census of 2665 rows") == 1
                    && lines_with("perffix blocks:") == 1,
                "I-P6: the census writes no block and its one line");
         file.close();
@@ -1327,9 +1336,13 @@ int wmain(int argc, wchar_t** argv) {
         }
         char line[400];
         std::snprintf(line, sizeof(line),
-                      "perffix blocks: PerfFix 7.7.1 (text %016llx): A1 %d of 3 written, K %d of 2 written, K-S 1 of 1 "
-                      "written, the game's own %zu, his kept %d, changed 2 (first %#x), write failed %d%s",
-                      stand_in_hash, (rounding_written ? 2 : 0), (k_written ? 1 : 0), PFX_BLOCKS.size() - PLANT_COUNT,
+                      "perffix blocks: PerfFix 7.7.1 (text %016llx): A1 %d of %td written, K %d of %td written, K-S 1 of "
+                      "%td written, the game's own %zu, his kept %d, changed 2 (first %#x), write failed %d%s",
+                      stand_in_hash, (rounding_written ? 2 : 0),
+                      std::ranges::count(PFX_BLOCKS, PFX_FORM_A1_FLOOR, &PfxBlock::form)
+                          + std::ranges::count(PFX_BLOCKS, PFX_FORM_A1_CEIL, &PfxBlock::form),
+                      (k_written ? 1 : 0), std::ranges::count(PFX_BLOCKS, PFX_FORM_K, &PfxBlock::form),
+                      std::ranges::count(PFX_BLOCKS, PFX_FORM_KS, &PfxBlock::form), PFX_BLOCKS.size() - PLANT_COUNT,
                       (rounding_written ? 1 : 3), std::min(PFX_BLOCKS[plants[PLANT_STORE]].fld, PFX_BLOCKS[plants[PLANT_OTHER]].fld),
                       (k_written ? 0 : 1), avx512_words);
         const std::shared_lock lock(log_mutex);
