@@ -265,11 +265,10 @@ static const float NEIGHBOUR_NORMAL_MIN = 0.6f;
 // MUTANT_FOOTPRINT_ONE_OVER_M: the form before R-1812 (cut = dropped, 1 / M), which must read darker inside r0
 // (fx12_1211 tests\u3_offline.py's energy rows). CONTROL_BASIC_NO_FOOTPRINT (tests, fqfx12 S3): Basic kept, the cut's
 // lines out (CONTROL_FOOTPRINT_OFF alone also falls back to 1 / M: two changes), the cut's own A / B under the mode's
-// estimator. LAB_JACOBIAN_KEPT (tests, R-1812's GPU bar; R-1817's measured arm, ours): a technique whose own sample
-// fails the 0.1-10 Jacobian range merges with weight 0 and keeps its M (the cut's handling) in place of RTXDI's drop,
-// and p_k takes the backward Jacobian test (the consistent form), so the cut's A / B is not also the drop's (fqfx12 S2).
-// LAB_JACOBIAN_UNCLAMPED (tests, fqfx12d M2 item 4: K-U3 "on a build without the clamp"): RTXDI's 0.1-10 rule kept,
-// its 1/3-3 clamp out, in both merges.
+// estimator. CONTROL_UNIFIED_GI_BASIC_DROP (tests): RTXDI GI's shift handling, the mode's default 0505450cd..d92aa069b
+// (a neighbour or history whose own J leaves 0.1-10 dropped with its M, a kept J clamped to 1/3-3, p_k without J);
+// with it, LAB_JACOBIAN_UNCLAMPED (tests, fqfx12d M2 item 4) keeps the 0.1-10 rule and takes the 1/3-3 clamp out.
+// LAB_JACOBIAN_KEPT (R-1817's arm, its two changes) was removed: the default below has them (a -D of it is a no-op).
 #if defined(CONTROL_BASIC_NO_FOOTPRINT)
 #define CONTROL_FOOTPRINT_OFF
 #endif
@@ -282,6 +281,17 @@ static const float NEIGHBOUR_NORMAL_MIN = 0.6f;
 // 16 bits (M <= 1023: at most 20 x 16 + 16 = 336 in any arm, 8 x 16 + 16 in the default; age <= 63) in both layouts.
 #define RESERVOIR_AGE
 static const uint REUSE_MAX_AGE = 30u;
+#endif
+// RTXDI ReSTIR PT's shift handling in the mode's Basic merges (ATN 12-11 19:2x): every neighbour and history found is
+// merged, its weight x its J, its M counted (PT\SpatialResampling.hlsli :199, :216-220; PT\TemporalResampling.hlsli
+// :311-313), and p_k is the target at that receiver x the inverse shift's J (:261, :277, :284; :343-359), 0 where the
+// shift is not invertible (PT\HybridShift.hlsli :144-232 ValidateInvertibilityCondition: ours, FootprintCut) or its J is
+// not finite (:105-108). No 0.1-10 range and no 1/3-3 clamp (both RTXDI GI FullSample's, RAB_SpatialHelpers.hlsli
+// :37-47). [OURS: no visibility ray in the target or p_k (PT's EvaluateReconnection, SpatialResampling.hlsli :159,
+// TemporalResampling.hlsli :356): the mode's Basic shades the chosen sample's visibility only; a ray per neighbour and
+// way is ATN's call.] [OURS: `!(J < 1e30)` for PT's isinf / isnan: the file's idiom, the same for every reachable J.]
+#if defined(UNIFIED_BIAS_BASIC) && !defined(CONTROL_UNIFIED_GI_BASIC_DROP)
+#define UNIFIED_PT_SHIFT
 #endif
 // R-1832 (ATN 12-11: "RTXDI's way probably but you can measure kajiya clamp too"; fqfx12 M1 (c), nvidia_check_brief
 // point 6): the mode's temporal W clamp under Basic, one define. 0 (the default): none, RTXDI GI Basic's own form (no W
@@ -2154,21 +2164,22 @@ void PathTraceTexel(uint2 id) {
 #if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF) && !defined(UNIFIED_BIAS_BASIC)
     if (FootprintCut(origin, normal, held_origin, LoadReceiverNormal(reuse_data[RESERVOIR_HISTORY], previous_texel), previous)) jacobian = 0.f;
 #endif
-#if defined(UNIFIED_BIAS_BASIC) && defined(LAB_JACOBIAN_KEPT)
-    if (ShiftCut(jacobian, (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u)) {
+#if defined(UNIFIED_PT_SHIFT)
+    // ReSTIR PT (UNIFIED_PT_SHIFT): a J of 0 or not finite merges with W 0 and its M (not validated, as a cut one).
+    if (!(jacobian > 0.f && jacobian < 1e30f)) {
       previous.weight = 0.f;
       jacobian = 0.f;  // a non-finite J would make the merge's 0 a NaN
     }
 #else
     if (ShiftCut(jacobian, (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u)) previous.count = 0.f;
-#endif
 #if defined(UNIFIED_BIAS_BASIC)
     // RTXDI FullSample's clamp of a kept shift's J to 1/3-3 (RAB_SpatialHelpers.hlsli :45; RTXPT's bridge
-    // RtxdiApplicationBridge.hlsli :786-797 the same); a non-positive or NaN J (LAB_JACOBIAN_KEPT's cut) stays 0.
+    // RtxdiApplicationBridge.hlsli :786-797 the same); a non-positive or NaN J stays 0.
 #if defined(LAB_JACOBIAN_UNCLAMPED)
     jacobian = (jacobian > 0.f) ? jacobian : 0.f;
 #else
     jacobian = (jacobian > 0.f) ? clamp(jacobian, 1.f / 3.f, 3.f) : 0.f;
+#endif
 #endif
 #endif
 #if defined(UNIFIED_BIAS_BASIC) && !defined(CONTROL_FOOTPRINT_OFF)
@@ -2255,11 +2266,15 @@ void PathTraceTexel(uint2 id) {
     Reservoir there = reservoir;
     float history_target = ReuseTarget(history_start, history_normal, origin, there);
     // 0 where the history could not have delivered the sample: item 3's footprint run backwards (fbu3 M1, rvu3o S3;
-    // ours: RTXDI's temporalP, TemporalResampling.hlsli :183-200, has none). The Jacobian's 0.1-10 rule backwards too
-    // only in the B6 / defaults arms on a non-Basic twin and in LAB_JACOBIAN_KEPT (its forward keep makes it the
-    // consistent form); the mode's Basic takes RTXDI's: no Jacobian test here (fqfx12b M4).
-#if !defined(UNIFIED_BIAS_BASIC) || defined(LAB_JACOBIAN_KEPT)
+    // ours: RTXDI GI's temporalP, TemporalResampling.hlsli :183-200, has none; ReSTIR PT's inverse shift has it as its
+    // invertibility test). The Jacobian's 0.1-10 rule backwards in the B6 / defaults arms on a non-Basic twin; the
+    // default (UNIFIED_PT_SHIFT) takes ReSTIR PT's temporalP x the inverse shift's J (PT\TemporalResampling.hlsli
+    // :343-359); CONTROL_UNIFIED_GI_BASIC_DROP RTXDI GI's: no Jacobian here (fqfx12b M4).
+#if !defined(UNIFIED_BIAS_BASIC)
     if (ShiftCut(ReuseJacobian(reservoir, origin, history_start), (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u)) history_target = 0.f;
+#elif defined(UNIFIED_PT_SHIFT)
+    const float inverse_jacobian = ReuseJacobian(reservoir, origin, history_start);
+    history_target *= (inverse_jacobian > 0.f && inverse_jacobian < 1e30f) ? inverse_jacobian : 0.f;
 #endif
 #if !defined(CONTROL_FOOTPRINT_OFF)
     if (FootprintCut(history_start, history_normal, origin, normal, reservoir)) history_target = 0.f;
@@ -2839,18 +2854,19 @@ void ReuseTexel(uint2 id) {
     if (footprint_cut) jacobian = 0.f;
 #endif
     // G2 streams a neighbour whose shift is cut too: its sample adds nothing, but the own sample's share counts it.
-#if defined(UNIFIED_BIAS_BASIC) && defined(LAB_JACOBIAN_KEPT)
-    if (!(jacobian > 0.1f && jacobian < 10.f) && (jacobian_cut || !(jacobian > 0.f && jacobian < 1e30f))) jacobian = 0.f;
+#if defined(UNIFIED_PT_SHIFT)
+    // ReSTIR PT: every neighbour merged with its M, its weight x J; a J of 0 or not finite merges with weight 0.
+    if (!(jacobian > 0.f && jacobian < 1e30f)) jacobian = 0.f;
 #else
     if (!pairwise && !(jacobian > 0.1f && jacobian < 10.f) && (jacobian_cut || !(jacobian > 0.f && jacobian < 1e30f))) continue;
-#endif
 #if defined(UNIFIED_BIAS_BASIC)
     // RTXDI FullSample's clamp of a kept shift's J to 1/3-3 (RAB_SpatialHelpers.hlsli :45; RTXPT's bridge
-    // RtxdiApplicationBridge.hlsli :786-797 the same); a non-positive or NaN J (LAB_JACOBIAN_KEPT's cut) stays 0.
+    // RtxdiApplicationBridge.hlsli :786-797 the same); a non-positive or NaN J stays 0.
 #if defined(LAB_JACOBIAN_UNCLAMPED)
     jacobian = (jacobian > 0.f) ? jacobian : 0.f;
 #else
     jacobian = (jacobian > 0.f) ? clamp(jacobian, 1.f / 3.f, 3.f) : 0.f;
+#endif
 #endif
 #endif
 #if defined(UNIFIED_BIAS_BASIC) && !defined(CONTROL_FOOTPRINT_OFF)
@@ -2927,8 +2943,8 @@ void ReuseTexel(uint2 id) {
 #endif
       Reservoir there = combined;
       float target_there = ReuseTarget(other_origin, other_normal, origin, there);
-#if defined(UNIFIED_BIAS_BASIC) && !defined(LAB_JACOBIAN_KEPT)
-      // The mode's Basic: RTXDI's p_k, the target alone (SpatialResampling.hlsli :153; fqfx12b M4), 0 by the footprint.
+#if defined(UNIFIED_BIAS_BASIC) && !defined(UNIFIED_PT_SHIFT)
+      // CONTROL_UNIFIED_GI_BASIC_DROP: RTXDI GI's p_k, the target alone (SpatialResampling.hlsli :153), 0 by the footprint.
 #if !defined(CONTROL_FOOTPRINT_OFF)
       if (FootprintCut(other_origin, other_normal, origin, normal, combined)) target_there = 0.f;
 #endif
@@ -2937,10 +2953,15 @@ void ReuseTexel(uint2 id) {
 #if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF)
       if (FootprintCut(other_origin, other_normal, origin, normal, combined)) jacobian = 0.f;
 #endif
+#if defined(UNIFIED_PT_SHIFT)
+      // ReSTIR PT's Ps: the target there x the inverse shift's J (PT\SpatialResampling.hlsli :261, :277, :284).
+      target_there *= (jacobian > 0.f && jacobian < 1e30f) ? jacobian : 0.f;
+#else
       // [OURS: RTXDI's Basic second walk has no Jacobian term (RTXDI-Library GI/TemporalResampling.hlsli:190,
       // SpatialResampling.hlsli:153); the cut is unmeasured; R-1847 / R-1812 J-kept arm decides.] (the hybrid's
-      // Basic, REUSE_BALANCED, and the mode's LAB_JACOBIAN_KEPT / non-Basic twins)
+      // Basic, REUSE_BALANCED, and the mode's non-Basic twins)
       if (jacobian_cut && !(jacobian > 0.1f && jacobian < 10.f)) target_there = 0.f;
+#endif
 #endif
       if ((REUSE_SUSPECTS & REUSE_BIAS_RAYTRACED) != 0u && target_there > 0.f) {
         const float3 to_hit = there.hit - other_origin;
