@@ -4,8 +4,9 @@
  *
  * CMAA2 on the GPU (R-859; aaf2_ 11-26 checked only a CPU model, scratch aaf2_\cmaa2_edges_test.py): Attila's own chain
  * (twattila/aa_cmaa2_{prepare,edges,args,candidates,apply,resolve}.cs_5_0.hlsl, compiled by run.ps1 with the build's
- * flags) dispatched as twattila/anti_aliasing.hpp Apply does, on one 3840 x 2160 frame of grey scenes in a 18 x 27 grid
- * of 192 x 64 cells (the CPU model's W x H), each with an 8-px gutter that repeats the scene's border (the model's 'edge'
+ * flags) dispatched as twattila/anti_aliasing.hpp Apply does, on one 3840 x 2160 frame of grey scenes in a 18 x 26 grid
+ * (centred: a flat MARGIN on all four sides, 48 / 40 px) of 192 x 64 cells (the CPU model's W x H), each with an 8-px
+ * gutter that repeats the scene's border (the model's 'edge'
  * padding; CMAA2's edge test reads 2 px around a pixel): the model's 1-stop sweep (a / 2a, 400 levels 0.0005 - 8), its
  * table (12 levels x ratios 1.5 / 2 / 4) and its 10 % 1-px checker (6 levels). Every quality preset (CMAA2_THRESHOLDS
  * Low - Ultra, Extra Sharpness off) on both feeds: today's (g_aa_frame_gamma 2.2: the working copy t00^2.2) and the fixed
@@ -17,7 +18,10 @@
  *  B2 the 1-stop 'found from' level per preset and feed within one sweep step of aaf2_'s printed model numbers;
  *  B3 the checker's false-edge shares = aaf2_'s printed ones (Medium);
  *  B4 the chain acts: it changes texels on every staircase whose edge it found, none on a flat scene, and none farther
- *     than 2 px from a stored edge; what it writes there lies inside the source's 3x3 range;
+ *     than 2 px from a stored edge; what it writes there lies inside the source's 3x3 range (past the frame: clamped);
+ *  B5 (R-1807) the frame's outermost row / column: no texel whose 3x3 on the frame is flat changes (CMAA2's loads past
+ *     the frame returned 0 before, an edge against black: a flat 0.18 corner became 0.152); the margin (1.0) is bright
+ *     enough that such an edge passes every preset's threshold, on all four sides;
  *  CONTROL: B1 against the other feed's working copy must fail on every preset.
  * Argument: the folder with the six csos (run.ps1's). GPU by default; WARP with RENODX_TW_TEST_WARP=1 (tw_device.hpp).
  */
@@ -53,8 +57,13 @@ constexpr int SCENE_H = 64;
 constexpr int GUTTER = 8;
 constexpr int CELL_W = SCENE_W + 2 * GUTTER;
 constexpr int CELL_H = SCENE_H + 2 * GUTTER;
-constexpr int COLUMNS = static_cast<int>(WIDTH) / CELL_W;  // 18 (the last 96 columns: flat filler)
-constexpr int ROWS = static_cast<int>(HEIGHT) / CELL_H;    // 27
+constexpr int COLUMNS = static_cast<int>(WIDTH) / CELL_W;     // 18
+constexpr int ROWS = static_cast<int>(HEIGHT) / CELL_H - 1;   // 26: room for the margin
+constexpr int GRID_X = (static_cast<int>(WIDTH) - COLUMNS * CELL_W) / 2;  // 48
+constexpr int GRID_Y = (static_cast<int>(HEIGHT) - ROWS * CELL_H) / 2;    // 40
+// B5's flat margin around the grid: its edge luma against the old loads' black (1.0, minus 0.1 local contrast) passes
+// every preset's threshold on both feeds (0.18's 0.152 - 0.1 x 0.152 stayed under Low's 0.15 on today's feed).
+constexpr float MARGIN = 1.f;
 constexpr std::array<float, 4> THRESHOLDS = {0.15f, 0.1f, 0.07f, 0.05f};  // a copy of anti_aliasing.hpp:239 CMAA2_THRESHOLDS
 constexpr std::array<const char*, 4> PRESETS = {"Low", "Medium", "High", "Ultra"};
 constexpr float LOCAL_CONTRAST = 0.1f;     // anti_aliasing.hpp Apply: Extra Sharpness off
@@ -145,7 +154,7 @@ int main(int argc, char** argv) {
 
     // cmaa2_edges_test.py staircase: inside = x < W / 3 + y / 3.
     const auto inside = [](int x, int y) { return x < SCENE_W / 3.0 + y / 3.0; };
-    // The scenes, row by row (cells past SCENE_COUNT and the columns past the grid: flat).
+    // The scenes, row by row (cells past SCENE_COUNT: flat; around the grid: the flat MARGIN).
     std::vector<Scene> scenes(COLUMNS * ROWS);
     for (int index = 0; index < SWEEP; ++index) {
       const auto level = static_cast<float>(SWEEP_LOW * std::pow(SWEEP_HIGH / SWEEP_LOW, index / (SWEEP - 1.0)));
@@ -165,11 +174,12 @@ int main(int argc, char** argv) {
     std::vector<float> frame_values(static_cast<size_t>(WIDTH) * HEIGHT);
     for (int y = 0; y < static_cast<int>(HEIGHT); ++y) {
       for (int x = 0; x < static_cast<int>(WIDTH); ++x) {
-        const int column = x / CELL_W;
-        const int row = y / CELL_H;
-        const Scene scene = ((column < COLUMNS && row < ROWS) ? scenes[row * COLUMNS + column] : Scene{});
-        const int local_x = std::clamp(x % CELL_W - GUTTER, 0, SCENE_W - 1);
-        const int local_y = std::clamp(y % CELL_H - GUTTER, 0, SCENE_H - 1);
+        const int grid_x = x - GRID_X;
+        const int grid_y = y - GRID_Y;
+        const bool on_grid = grid_x >= 0 && grid_y >= 0 && grid_x < COLUMNS * CELL_W && grid_y < ROWS * CELL_H;
+        const Scene scene = (on_grid ? scenes[(grid_y / CELL_H) * COLUMNS + grid_x / CELL_W] : Scene{.low = MARGIN, .high = MARGIN});
+        const int local_x = std::clamp(grid_x % CELL_W - GUTTER, 0, SCENE_W - 1);
+        const int local_y = std::clamp(grid_y % CELL_H - GUTTER, 0, SCENE_H - 1);
         float value = scene.low;
         if (scene.kind == Kind::STAIRCASE && inside(local_x, local_y)) {
           value = scene.high;
@@ -294,8 +304,8 @@ int main(int argc, char** argv) {
       const auto bottom = [&](int x, int y) { return std::abs(at(x, y) - at(x, y + 1)); };
       Agreement agreement;
       for (int cell = 0; cell < COLUMNS * ROWS; ++cell) {
-        const int origin_x = (cell % COLUMNS) * CELL_W + GUTTER;
-        const int origin_y = (cell / COLUMNS) * CELL_H + GUTTER;
+        const int origin_x = GRID_X + (cell % COLUMNS) * CELL_W + GUTTER;
+        const int origin_y = GRID_Y + (cell / COLUMNS) * CELL_H + GUTTER;
         for (int y = origin_y; y < origin_y + SCENE_H; ++y) {
           for (int x = origin_x; x < origin_x + SCENE_W; ++x) {
             const float contrast_x = LOCAL_CONTRAST * std::max({bottom(x, y - 1), bottom(x, y), bottom(x + 1, y - 1), bottom(x + 1, y)});
@@ -389,8 +399,8 @@ int main(int argc, char** argv) {
 
         // The share of a staircase's edge found (cmaa2_edges_test.py found: its right / bottom edges' bits).
         const auto found = [&](int cell) {
-          const int origin_x = (cell % COLUMNS) * CELL_W + GUTTER;
-          const int origin_y = (cell / COLUMNS) * CELL_H + GUTTER;
+          const int origin_x = GRID_X + (cell % COLUMNS) * CELL_W + GUTTER;
+          const int origin_y = GRID_Y + (cell / COLUMNS) * CELL_H + GUTTER;
           long long truth = 0;
           long long hit = 0;
           for (int y = 0; y < SCENE_H; ++y) {
@@ -433,8 +443,8 @@ int main(int argc, char** argv) {
         if (THRESHOLDS[preset] == 0.1f) {
           for (size_t level = 0; level < CHECKER_LEVELS.size(); ++level) {
             const int cell = CHECKER_FIRST + static_cast<int>(level);
-            const int origin_x = (cell % COLUMNS) * CELL_W + GUTTER;
-            const int origin_y = (cell / COLUMNS) * CELL_H + GUTTER;
+            const int origin_x = GRID_X + (cell % COLUMNS) * CELL_W + GUTTER;
+            const int origin_y = GRID_Y + (cell / COLUMNS) * CELL_H + GUTTER;
             long long bits = 0;
             long long counted = 0;
             for (int y = 2; y < SCENE_H - 2; ++y) {
@@ -454,13 +464,15 @@ int main(int argc, char** argv) {
 
         // B4: what the chain changed (the result's bits against t00's), and what it wrote there: finite and inside its
         // 3x3 neighbourhood's [min, max] in t00 (CMAA2's blends are convex in the working copy, prepare / resolve
-        // monotone; past the frame 0, as CMAA2's loads read it there: D3D11 out-of-bounds loads return 0), widened by the deferred colour's R11G11B10 store (CMAA2.hlsl Pack_R11G11B10_FLOAT: f32tof16, then
-        // blue rounded to 5 mantissa bits, 2^-6 + 2^-10 relative) and the working copy's and result's RGBA16F stores
-        // (2^-10 relative each, D3D11.3 3.2.2), 2^-24 under the halves' normals.
+        // monotone; past the frame the frame's own edge texel, as CMAA2.hlsl LoadSourceColor clamps since R-1807),
+        // widened by the deferred colour's R11G11B10 store (CMAA2.hlsl Pack_R11G11B10_FLOAT: f32tof16, then blue
+        // rounded to 5 mantissa bits, 2^-6 + 2^-10 relative) and the working copy's and result's RGBA16F stores (2^-10
+        // relative each, D3D11.3 3.2.2), 2^-24 under the halves' normals.
         constexpr double BLEND_SLACK = 1.0 / 64.0 + 3.0 / 1024.0;
         long long changed = 0;
         long long distant = 0;
         long long outside = 0;
+        std::array<long long, 4> frame_edge = {};
         double outside_worst = 0.0;
         std::vector<int> changed_per_cell(COLUMNS * ROWS, 0);
         for (int y = 0; y < static_cast<int>(HEIGHT); ++y) {
@@ -472,11 +484,20 @@ int main(int argc, char** argv) {
             double high = 0.0;
             for (int ny = y - 1; ny <= y + 1; ++ny) {
               for (int nx = x - 1; nx <= x + 1; ++nx) {
-                const bool on_frame = nx >= 0 && ny >= 0 && nx < static_cast<int>(WIDTH) && ny < static_cast<int>(HEIGHT);
-                const double neighbour = (on_frame ? frame_values[static_cast<size_t>(ny) * WIDTH + nx] : 0.0);
+                const int clamped_x = std::clamp(nx, 0, static_cast<int>(WIDTH) - 1);
+                const int clamped_y = std::clamp(ny, 0, static_cast<int>(HEIGHT) - 1);
+                const double neighbour = frame_values[static_cast<size_t>(clamped_y) * WIDTH + clamped_x];
                 low = std::min(low, neighbour);
                 high = std::max(high, neighbour);
               }
+            }
+            // B5: a texel of the outermost row / column (left, top, right, bottom; a corner counts twice) whose 3x3 on
+            // the frame is flat.
+            if (low == high) {
+              frame_edge[0] += (x == 0);
+              frame_edge[1] += (y == 0);
+              frame_edge[2] += (x == static_cast<int>(WIDTH) - 1);
+              frame_edge[3] += (y == static_cast<int>(HEIGHT) - 1);
             }
             const double lowest = low * (1.0 - BLEND_SLACK) - std::ldexp(1.0, -24);
             const double highest = high * (1.0 + BLEND_SLACK) + std::ldexp(1.0, -24);
@@ -501,10 +522,13 @@ int main(int argc, char** argv) {
             if (!near_edge) {
               ++distant;
             }
-            const int local_x = x % CELL_W - GUTTER;
-            const int local_y = y % CELL_H - GUTTER;
-            if (x / CELL_W < COLUMNS && y / CELL_H < ROWS && local_x >= 0 && local_x < SCENE_W && local_y >= 0 && local_y < SCENE_H) {
-              ++changed_per_cell[(y / CELL_H) * COLUMNS + x / CELL_W];
+            const int grid_x = x - GRID_X;
+            const int grid_y = y - GRID_Y;
+            const int local_x = grid_x % CELL_W - GUTTER;
+            const int local_y = grid_y % CELL_H - GUTTER;
+            if (grid_x >= 0 && grid_y >= 0 && grid_x / CELL_W < COLUMNS && grid_y / CELL_H < ROWS && local_x >= 0
+                && local_x < SCENE_W && local_y >= 0 && local_y < SCENE_H) {
+              ++changed_per_cell[(grid_y / CELL_H) * COLUMNS + grid_x / CELL_W];
             }
           }
         }
@@ -524,6 +548,17 @@ int main(int argc, char** argv) {
         CHECK(distant == 0 && outside == 0 && idle == 0 && flat_changed == 0,
               "%s %s: the chain's changes (distant %lld, outside %lld, idle %d, flat %d)", PRESETS[preset], FEED_NAMES[feed],
               distant, outside, idle, flat_changed);
+        std::printf("  frame edge: flat texels changed left %lld, top %lld, right %lld, bottom %lld; corners (of t00 %.4f)",
+                    frame_edge[0], frame_edge[1], frame_edge[2], frame_edge[3], MARGIN);
+        for (const size_t corner : {size_t{0}, size_t{WIDTH - 1}, size_t{pixels - WIDTH}, size_t{pixels - 1}}) {
+          uint16_t half = 0;
+          std::memcpy(&half, resolved.data() + corner * 8, 2);
+          std::printf(" %.4f", DirectX::PackedVector::XMConvertHalfToFloat(half));
+        }
+        std::printf("\n");
+        const long long frame_edge_all = frame_edge[0] + frame_edge[1] + frame_edge[2] + frame_edge[3];
+        CHECK(frame_edge_all == 0, "%s %s: %lld flat texels of the frame's outermost row / column changed", PRESETS[preset],
+              FEED_NAMES[feed], frame_edge_all);
       }
       // CONTROL: today's stored edges against the model on the fixed feed's working copy must disagree.
       const Agreement control = agree(lumas[1], stored_edges[0], THRESHOLDS[preset]);
