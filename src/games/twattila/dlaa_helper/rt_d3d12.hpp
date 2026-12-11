@@ -2715,10 +2715,7 @@ class RtScene12 {
 #if defined(RENODX_OMM_SDK)
     if (rebake.block != nullptr && list != nullptr && why->empty()) {
       const auto started = std::chrono::steady_clock::now();
-      if (rebake.grass_level >= 0) {
-        grass_micromap_level_ = rebake.grass_level;
-        grass_cpu_micromap_level_ = rebake.grass_level;
-      }
+      if (rebake.grass_level >= 0) grass_micromap_level_ = rebake.grass_level;
       if (rebake.leaf_level >= 0) leaf_micromap_level_ = rebake.leaf_level;
       // Each atlas slice's mask (its first mip) in the first request's bytes.
       constexpr uint64_t MASK_BYTES = uint64_t{dlaa_bridge::RT_ATLAS_SIZE} * dlaa_bridge::RT_ATLAS_SIZE;
@@ -6923,13 +6920,11 @@ class RtScene12 {
   static constexpr size_t MICROMAP_GPU_BAKES = 8;
   static constexpr uint32_t MICROMAP_GPU_TRIANGLES = 1u << 15;
   static constexpr UINT OMM_DESCRIPTORS = 65536;
-  // Grass's finest micromap level on the GPU baker, as leaves': RTXPT's MaxSubdivisionLevel 6 [NV: RTXPT
-  // Rtxpt\OpacityMicroMap\OmmBaker.h:115-117] (swd_1211 C6, host 24). J2 (swj_1211): GPU baker only, by a proxy (rebake at
-  // load: bake time x1.02 of level 5's), OMM data 204 KB -> 786 KB, the frame 0.033 ms faster.
+  // Grass's finest micromap level, both bakers, as leaves': RTXPT's MaxSubdivisionLevel 6 [NV: RTXPT
+  // Rtxpt\OpacityMicroMap\OmmBaker.h:115-117] (swd_1211 C6, host 24). J2 (swj_1211), by a proxy (rebake at load): GPU
+  // baker bake time x1.02 of level 5's, OMM data 204 KB -> 786 KB, the frame 0.033 ms faster; CPU baker (swl4_1211
+  // c6_cpu_bake_job, RENODX_TW_PLAY_CPU_MICROMAPS) 31.7 / 31.2 ms -> 35.8 ms = x1.13, 2.6 -> 2.9 frames at 12.4 ms.
   static constexpr int GRASS_MICROMAP_LEVEL = 6;
-  // The CPU baker's (GPU micromap baking Off): [OURS: CPU bake time unmeasured at level 6 (about 4x the micro-triangles),
-  // debug28's delay risk; J2's CPU arm decides].
-  static constexpr int GRASS_CPU_MICROMAP_LEVEL = 5;
   // The scene data pass's garbage count (rt_scene_data.cs_6_5.hlsl): three counts, the example's capture, its vertices.
   static constexpr UINT LEFT_OUT_BYTES = 64;
   // A request slower than this on the GPU is reported (ms), at most this many times.
@@ -13253,7 +13248,7 @@ class RtScene12 {
 
   // A leaf mesh's micromaps from its UVs and mask (the bake thread): 4-state as the ray queries test them (bilinear,
   // wrapping, LEAF_ALPHA_CUTOFF), a micro-triangle about two texels across (at most leaf_micromap_level_, grass's
-  // grass_cpu_micromap_level_), the same ones shared, wholly opaque or clear triangles the special indices (all of them so: no
+  // grass_micromap_level_), the same ones shared, wholly opaque or clear triangles the special indices (all of them so: no
   // micromaps, no array); none (no indices) when the SDK fails.
   void BakeMicromaps(MicromapBake* bake, ommBaker baker) const {
     const float sdk_cutoff = BakeCutoff(bake->cutoff);  // the texture's and the bake's: omm.h:369 asks the same value
@@ -13282,7 +13277,7 @@ class RtScene12 {
     input.indexBuffer = corners.data();
     input.indexCount = static_cast<uint32_t>(corners.size());
     input.alphaCutoff = sdk_cutoff;
-    input.maxSubdivisionLevel = bake->grass ? grass_cpu_micromap_level_ : leaf_micromap_level_;
+    input.maxSubdivisionLevel = bake->grass ? grass_micromap_level_ : leaf_micromap_level_;
     input.maxArrayDataSize = MICROMAP_MESH_BYTES;
     input.maxWorkloadSize = MICROMAP_WORKLOAD;
     ommCpuBakeResult result = nullptr;
@@ -14459,7 +14454,6 @@ class RtScene12 {
   // The bakes' finest micromap levels: grass's on the GPU and the CPU baker, leaves' (the player's
   // RENODX_TW_PLAY_MICROMAP_LEVEL sets both grass levels, RENODX_TW_PLAY_LEAF_MICROMAP_LEVEL the leaves', LoadRecordingState).
   int grass_micromap_level_ = GRASS_MICROMAP_LEVEL;
-  int grass_cpu_micromap_level_ = GRASS_CPU_MICROMAP_LEVEL;
   int leaf_micromap_level_ = 6;
 #if defined(RENODX_OMM_SDK)
   OmmSdk omm_;
