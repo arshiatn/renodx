@@ -27,6 +27,7 @@
 #include <shared_mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -183,7 +184,6 @@ struct ShaderSettings {
   std::array<float, 4> dlaa_debug = {};  // the view, the input size, the colour's encoding for NVIDIA
 };
 
-// aa.hlsli's aa_taa: the cameras in the game's register layout.
 // aa_rr_guides' b0: which way each pixel looks (the guides of Attila, Pharaoh, Troy and Warhammer II read it; the others ignore it).
 struct GuidesCamera {
   std::array<float, 16> inverse_view_projection = {};
@@ -192,11 +192,15 @@ struct GuidesCamera {
   std::array<float, 2> inverse_render_size = {};
   float water_roughness = 0.f;  // Settings::water_roughness
   uint32_t reflection_squared_lobe = 0;  // Settings::reflection_squared_lobe (Attila's guide; Pharaoh's and Troy's stop before it)
-  uint32_t water_guide = 0;              // Settings::water_guide (Attila's guide)
-  float water_fade_motion = 1.f;         // WATER_GUIDE_FADED's motion to the constant: one display pixel in render pixels
-  std::array<float, 2> padding_end = {};
+  uint32_t water_guide = WATER_GUIDE_CONSTANT;  // Settings::water_guide (Attila's guide)
+  float water_fade_motion = 1.f;  // WATER_GUIDE_FADED's motion to the constant: one display pixel in render pixels
+  uint32_t water_census = 0;      // 1: a traced frame's water motion census (u4)
+  float padding_end = 0.f;
 };
+static_assert(sizeof(GuidesCamera) == 112 && offsetof(GuidesCamera, water_guide) == 96
+              && offsetof(GuidesCamera, water_fade_motion) == 100 && offsetof(GuidesCamera, water_census) == 104);
 
+// aa.hlsli's aa_taa: the cameras in the game's register layout.
 struct TaaConstants {
   std::array<float, 16> view_projection = {};
   std::array<float, 16> inverse_view_projection = {};
@@ -278,7 +282,12 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> rr_guides;  // Ray Reconstruction's guides, written in `guides_frame`
   ComPtr<ID3D11Buffer> guides_camera;
   uint64_t guides_frame = UINT64_MAX;
-  uint64_t trace_motion_frame = UINT64_MAX;  // the last frame WriteFrameMotion wrote the bridge's motion
+  // WATER_GUIDE_FADED: the water's motion, made at RewriteGuides as the AA pass makes Ray Reconstruction's (the bridge's
+  // size; the bridge's own motion is not written there: the helper's traces read it).
+  ComPtr<ID3D11Texture2D> water_motion;
+  ComPtr<ID3D11ShaderResourceView> water_motion_srv;
+  ComPtr<ID3D11UnorderedAccessView> water_motion_uav;
+  uint64_t trace_motion_frame = UINT64_MAX;  // the last frame WriteTraceMotion wrote the bridge's motion
   ComPtr<ID3D11Buffer> taa_constants;
   // The target's size and format and the method: its copy, the result and the method's working storage.
   UINT width = 0;
@@ -660,13 +669,59 @@ inline void OnBindScissorRects(reshade::api::command_list* cmd_list, uint32_t fi
   }
 }
 
-// Whether this frame's guides read Ray Reconstruction's motion (aa_rr_guides' t3): WATER_GUIDE_FADED's water, a traced
-// frame's water motion census.
-inline bool GuidesReadMotion() { return runtime.settings.water_guide == WATER_GUIDE_FADED || frame_trace::Tracing(); }
+// A traced frame's census: `count` zeroed counts behind a raw UAV for a shader's InterlockedAdds; null (marked in the
+// trace as `what`'s failure) when it cannot be made.
+inline ComPtr<ID3D11UnorderedAccessView> CensusUav(ID3D11Device* device, UINT count, std::string_view what) {
+  const D3D11_BUFFER_DESC census_desc = {.ByteWidth = count * 4, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
+                                         .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
+  const D3D11_UNORDERED_ACCESS_VIEW_DESC census_view = {
+      .Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+      .Buffer = {.FirstElement = 0, .NumElements = count, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
+  const std::vector<uint32_t> zeros(count, 0u);
+  const D3D11_SUBRESOURCE_DATA zero_data = {.pSysMem = zeros.data()};
+  ComPtr<ID3D11Buffer> census;
+  ComPtr<ID3D11UnorderedAccessView> uav;
+  if (FAILED(device->CreateBuffer(&census_desc, &zero_data, census.GetAddressOf()))
+      || FAILED(device->CreateUnorderedAccessView(census.Get(), &census_view, uav.GetAddressOf()))) {
+    frame_trace::Mark(std::format("{}: its counts could not be made", what));
+    return nullptr;
+  }
+  return uav;
+}
+
+// CensusUav's counts, read back at once (the GPU waited for); empty (marked in the trace as `what`'s failure) when not.
+inline std::vector<uint32_t> ReadCensus(ID3D11DeviceContext* native, ID3D11UnorderedAccessView* uav, std::string_view what) {
+  ComPtr<ID3D11Resource> census;
+  uav->GetResource(census.GetAddressOf());
+  ComPtr<ID3D11Buffer> buffer;
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  D3D11_BUFFER_DESC desc = {};
+  ComPtr<ID3D11Buffer> staging;
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (SUCCEEDED(census.As(&buffer))) {
+    buffer->GetDesc(&desc);
+    const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    if (SUCCEEDED(device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf()))) {
+      native->CopyResource(staging.Get(), buffer.Get());
+    }
+  }
+  if (!staging || FAILED(native->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+    frame_trace::Mark(std::format("{}: its counts could not be read", what));
+    return {};
+  }
+  const auto* counts = static_cast<const uint32_t*>(mapped.pData);
+  std::vector<uint32_t> read(counts, counts + desc.ByteWidth / 4);
+  native->Unmap(staging.Get(), 0);
+  return read;
+}
 
 // The G-buffer guides (aa_rr_guides into the bridge's) from the main view's G-buffer channels 1-3 (`gbuffer`), the
-// compute bindings it changes put back. False: not single-sampled 2D views (nothing written).
-inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11ShaderResourceView*, 3>& gbuffer) {
+// compute bindings it changes put back. `water_motion` (RewriteGuides under WATER_GUIDE_FADED: the water's motion, its
+// t3; else null): Faded's fade, and on a traced frame the water's motion census (u4) into one trace line. False: not
+// single-sampled 2D views (nothing written).
+inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11ShaderResourceView*, 3>& gbuffer,
+                        ID3D11ShaderResourceView* water_motion = nullptr) {
   const bool single_sample = std::ranges::all_of(gbuffer, [](ID3D11ShaderResourceView* view) {
     D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
     if (view != nullptr) view->GetDesc(&view_desc);
@@ -682,24 +737,12 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
   native->CSGetUnorderedAccessViews(0, 5, game_uavs.data());
   ComPtr<ID3D11Buffer> game_constants;
   native->CSGetConstantBuffers(0, 1, game_constants.GetAddressOf());
-  // A traced frame: the water's motion census (aa_rr_guides' u4: nine counts), read back at once into one trace line.
-  ComPtr<ID3D11Device> device;
-  ComPtr<ID3D11Buffer> census;
-  ComPtr<ID3D11UnorderedAccessView> census_uav;
-  if (frame_trace::Tracing()) {
+  constexpr std::string_view CENSUS = "water motion census";
+  ComPtr<ID3D11UnorderedAccessView> census;
+  if (water_motion != nullptr && frame_trace::Tracing()) {
+    ComPtr<ID3D11Device> device;
     native->GetDevice(device.GetAddressOf());
-    const D3D11_BUFFER_DESC census_desc = {.ByteWidth = 36, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
-                                           .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
-    const D3D11_UNORDERED_ACCESS_VIEW_DESC census_view = {
-        .Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
-        .Buffer = {.FirstElement = 0, .NumElements = 9, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
-    const std::array<uint32_t, 9> zeros = {};
-    const D3D11_SUBRESOURCE_DATA zero_data = {.pSysMem = zeros.data()};
-    if (FAILED(device->CreateBuffer(&census_desc, &zero_data, census.GetAddressOf()))
-        || FAILED(device->CreateUnorderedAccessView(census.Get(), &census_view, census_uav.GetAddressOf()))) {
-      census.Reset();
-      census_uav.Reset();
-    }
+    census = CensusUav(device.Get(), 9, CENSUS);
   }
   const GuidesCamera guides_camera = {
       .inverse_view_projection = runtime.camera.inverse_view_projection,
@@ -710,13 +753,12 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
       .water_guide = runtime.settings.water_guide,
       // d_water_1210 4.11 item 2: Faded's end at one display pixel a frame (measured at 100%: 1 render pixel there).
       .water_fade_motion = static_cast<float>(runtime.render_width) / static_cast<float>(runtime.display_width),
+      .water_census = census ? 1u : 0u,
   };
   native->UpdateSubresource(runtime.objects.guides_camera.Get(), 0, nullptr, &guides_camera, 0, 0);
   const std::array<ID3D11UnorderedAccessView*, 5> guides = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(),
-                                                            bridge.normals.uav.Get(), bridge.roughness.uav.Get(), census_uav.Get()};
-  // The motion: the bridge's, the one Ray Reconstruction is told (OnSunDraw wrote this frame's first).
-  const std::array<ID3D11ShaderResourceView*, 4> inputs = {gbuffer[0], gbuffer[1], gbuffer[2],
-                                                           (GuidesReadMotion() ? bridge.motion.srv.Get() : nullptr)};
+                                                            bridge.normals.uav.Get(), bridge.roughness.uav.Get(), census.Get()};
+  const std::array<ID3D11ShaderResourceView*, 4> inputs = {gbuffer[0], gbuffer[1], gbuffer[2], water_motion};
   constexpr std::array<UINT, 5> KEEP_COUNTS = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
   native->CSSetShader(runtime.objects.rr_guides.Get(), nullptr, 0);
   native->CSSetShaderResources(0, 4, inputs.data());
@@ -734,25 +776,91 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
     if (uav != nullptr) uav->Release();
   }
   if (census) {
-    const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = 36, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
-    ComPtr<ID3D11Buffer> staging;
-    D3D11_MAPPED_SUBRESOURCE mapped = {};
-    if (SUCCEEDED(device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf()))) {
-      native->CopyResource(staging.Get(), census.Get());
-      if (SUCCEEDED(native->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-        const auto* counts = static_cast<const uint32_t*>(mapped.pData);
-        frame_trace::Mark(std::format(
-            "water motion census ({} x {} render pixels, guide {}, 1 display pixel = {:.4f} render pixels), water pixels by "
-            "display pixels a frame: 0 {}, (0, 0.1) {}, [0.1, 0.25) {}, [0.25, 0.5) {}, [0.5, 1) {}, [1, 2) {}, [2, 4) {}, "
-            ">= 4 {}, non-finite {}",
-            runtime.render_width, runtime.render_height, runtime.settings.water_guide, guides_camera.water_fade_motion, counts[0],
-            counts[1], counts[2], counts[3], counts[4], counts[5], counts[6], counts[7], counts[8]));
-        native->Unmap(staging.Get(), 0);
-      }
+    if (const std::vector<uint32_t> counts = ReadCensus(native, census.Get(), CENSUS); counts.size() == 9) {
+      frame_trace::Mark(std::format(
+          "{} (Faded's motion at the reflection pass; {} x {} render pixels, 1 display pixel = {:.4f} render pixels), water "
+          "pixels by display pixels a frame: 0 {}, (0, 0.1) {}, [0.1, 0.25) {}, [0.25, 0.5) {}, [0.5, 1) {}, [1, 2) {}, "
+          "[2, 4) {}, >= 4 {}, non-finite {}",
+          CENSUS, runtime.render_width, runtime.render_height, guides_camera.water_fade_motion, counts[0], counts[1], counts[2],
+          counts[3], counts[4], counts[5], counts[6], counts[7], counts[8]));
     }
   }
   return true;
 }
+
+// The sun light draws (the main view's lighting): the main view's focal (any method, any sample count); under a
+// temporal method also the camera they read (one the uploads noted) and the depth-stencil buffer (the display's size,
+// one sample) for this frame.
+constexpr auto OnSunDraw = []<typename T, typename Context>(
+                               Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  using Arguments = typename Context::ArgumentType;
+  if constexpr (!std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
+                && !std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
+    return {};
+  } else {
+    if (!camera_watched.load(std::memory_order_relaxed)) return {};
+    if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
+    auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+    renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+    if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
+    const auto& sun_draw = command.template GetCallbackData<T>();
+    ComPtr<ID3D11Buffer> camera;
+    native->PSGetConstantBuffers(sun_draw.camera_slot, 1, camera.GetAddressOf());
+    ComPtr<ID3D11DepthStencilView> depth_stencil;
+    native->OMGetRenderTargets(0, nullptr, depth_stencil.GetAddressOf());
+    if (!camera || !depth_stencil) return {};
+    ComPtr<ID3D11Resource> resource;
+    depth_stencil->GetResource(resource.GetAddressOf());
+    ComPtr<ID3D11Texture2D> texture;
+    if (FAILED(resource.As(&texture))) return {};
+    D3D11_TEXTURE2D_DESC desc = {};
+    texture->GetDesc(&desc);
+    const std::unique_lock lock(runtime.mutex);
+    const auto upload = std::ranges::find(runtime.uploads, camera.Get(), &Upload::buffer);
+    const bool is_main_view = upload != runtime.uploads.end() && upload->camera.valid
+                              && desc.Width == runtime.display_width && desc.Height == runtime.display_height;
+    // deviation: from TAA's rule (one-sample depth), the main view's focal is kept under the game's MSAA, because a
+    // projection needs no 1-sample depth.
+    if (is_main_view) {
+      runtime.focal_projection = upload->camera.projection[5];
+    }
+    const bool temporal = Temporal(runtime.settings.method);
+    if (temporal && desc.SampleDesc.Count != 1) {
+      runtime.msaa_frame = runtime.frame;
+      if (!runtime.logged_msaa) {
+        renodx::utils::log::w("[Total War] Anti-aliasing: the game's MSAA is on: turn the in-game anti-aliasing off for "
+                              "TAA / SMAA T2x / DLAA / DLSS.");
+        runtime.logged_msaa = true;
+      }
+    }
+    if (!is_main_view || desc.SampleDesc.Count != 1 || !temporal) return {};
+    if (runtime.camera_frame != runtime.frame) {
+      runtime.previous_camera = runtime.camera;
+      runtime.camera_frame = runtime.frame;
+    }
+    runtime.camera = upload->camera;
+    runtime.main_camera = camera.Get();
+    runtime.scene_depth = texture;
+    // Ray Reconstruction's guides from the G-buffer (normal, colour at the draw's first slots), once a frame.
+    auto& objects = runtime.objects;
+    auto& bridge = dlaa_bridge::bridge;
+    if (!Upscales(runtime.settings.method) || !(runtime.settings.ray_reconstruction || runtime.settings.ray_traced_guides)
+        || objects.guides_frame == runtime.frame || !objects.rr_guides || !bridge.guides) {
+      return {};
+    }
+    // Channels 1-3 (normal, colour, constants: each game's aa_rr_guides reads what its G-buffer keeps there).
+    std::array<ID3D11ShaderResourceView*, 3> gbuffer = {};
+    native->PSGetShaderResources(sun_draw.gbuffer_slot, 3, gbuffer.data());
+    if (WriteGuides(native, gbuffer)) {
+      objects.guides_frame = runtime.frame;
+      std::ranges::copy(gbuffer, runtime.guides_gbuffer.begin());
+    }
+    for (auto* view : gbuffer) {
+      if (view != nullptr) view->Release();
+    }
+    return {};
+  }
+};
 
 // The device's shaders, samplers and SMAA's textures; false: not available.
 inline bool PrepareDevice(ID3D11Device* device) {
@@ -1406,43 +1514,24 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     }
     dlaa_bridge::BeforeSharedWrites(native);
     // A traced frame: the motion census (aa_dlaa_prepare's u3: five counts), read back at once into one trace line.
-    ComPtr<ID3D11Buffer> census;
-    ComPtr<ID3D11UnorderedAccessView> census_uav;
+    constexpr std::string_view CENSUS = "motion census";
+    ComPtr<ID3D11UnorderedAccessView> census;
     if (frame_trace::Tracing()) {
-      const D3D11_BUFFER_DESC census_desc = {.ByteWidth = 32, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
-                                             .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
-      const D3D11_UNORDERED_ACCESS_VIEW_DESC census_view = {
-          .Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
-          .Buffer = {.FirstElement = 0, .NumElements = 8, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
-      const std::array<uint32_t, 8> zeros = {};
-      const D3D11_SUBRESOURCE_DATA zero_data = {.pSysMem = zeros.data()};
-      if (FAILED(device->CreateBuffer(&census_desc, &zero_data, census.GetAddressOf()))
-          || FAILED(device->CreateUnorderedAccessView(census.Get(), &census_view, census_uav.GetAddressOf()))) {
-        census.Reset();
-        census_uav.Reset();
-      }
+      census = CensusUav(device.Get(), 8, CENSUS);
     }
     bind(objects.dlaa_prepare.Get(),
          {frame_view, depth_view, object_motion_views.redrawn.Get(), object_motion_views.drawn_motion.Get(),
           object_motion_views.drawn_depth.Get()},
          {dlaa_bridge::bridge.color.uav.Get(), dlaa_bridge::bridge.depth.uav.Get(), dlaa_bridge::bridge.motion.uav.Get(),
-          census_uav.Get()});
+          census.Get()});
     native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
     bind(nullptr, {}, {});
     if (census) {
-      const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = 32, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
-      ComPtr<ID3D11Buffer> staging;
-      D3D11_MAPPED_SUBRESOURCE mapped = {};
-      if (SUCCEEDED(device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf()))) {
-        native->CopyResource(staging.Get(), census.Get());
-        if (SUCCEEDED(native->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-          const auto* counts = static_cast<const uint32_t*>(mapped.pData);
-          frame_trace::Mark(std::format(
-              "motion census ({} x {} pixels): at infinity {}, behind last frame's camera {}, beyond FP16 {}, objects' "
-              "non-finite {}, non-finite at the guard {}",
-              input_width, input_height, counts[0], counts[1], counts[2], counts[3], counts[4]));
-          native->Unmap(staging.Get(), 0);
-        }
+      if (const std::vector<uint32_t> counts = ReadCensus(native, census.Get(), CENSUS); counts.size() == 8) {
+        frame_trace::Mark(std::format(
+            "{} ({} x {} pixels): at infinity {}, behind last frame's camera {}, beyond FP16 {}, objects' non-finite {}, "
+            "non-finite at the guard {}",
+            CENSUS, input_width, input_height, counts[0], counts[1], counts[2], counts[3], counts[4]));
       }
     }
     if (scaled) {
@@ -1561,22 +1650,22 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
 // drawn since, for the upscaler). aa_dlaa_prepare with its motion target alone (the colour and depth targets unbound:
 // their writes dropped), the cameras as MotionView takes them: the sun light draws' once they ran this frame, else the
 // main view's buffer's last upload (a trace at the game's AO pass, before them). History as the AA pass's without its
-// camera cut test (made there): a cut frame keeps its camera's motion, off the screen where it jumped. Also OnSunDraw's
-// step before the guides when they read the motion (GuidesReadMotion). With runtime.mutex held.
-inline void WriteFrameMotion(ID3D11DeviceContext* native) {
+// camera cut test (made there): a cut frame keeps its camera's motion, off the screen where it jumped.
+// WriteMotion: that pass from `depth` (the scene's: a depth-stencil buffer at the display's size) and this frame's object
+// motion so far into `motion` (the bridge's, or RewriteGuides' water motion); false: not written. With runtime.mutex held.
+inline bool WriteMotion(ID3D11DeviceContext* native, ID3D11Texture2D* depth, ID3D11UnorderedAccessView* motion) {
   auto& objects = runtime.objects;
   const bool sun_drawn = runtime.camera_frame == runtime.frame;
   const auto upload = std::ranges::find(runtime.uploads, runtime.main_camera, &Upload::buffer);
-  if (!Upscales(runtime.settings.method) || objects.trace_motion_frame == runtime.frame || !objects.dlaa_prepare
-      || !objects.settings || !dlaa_bridge::bridge.motion.uav || !runtime.scene_depth || runtime.render_width == 0
-      || runtime.render_height == 0 || (!sun_drawn && (upload == runtime.uploads.end() || !upload->camera.valid))) {
-    return;
+  if (!Upscales(runtime.settings.method) || !objects.dlaa_prepare || !objects.settings || motion == nullptr || depth == nullptr
+      || runtime.render_width == 0 || runtime.render_height == 0
+      || (!sun_drawn && (upload == runtime.uploads.end() || !upload->camera.valid))) {
+    return false;
   }
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
-  ID3D11ShaderResourceView* depth_view = CopyDepth(device.Get(), native, runtime.scene_depth.Get());
-  if (depth_view == nullptr) return;
-  objects.trace_motion_frame = runtime.frame;
+  ID3D11ShaderResourceView* depth_view = CopyDepth(device.Get(), native, depth);
+  if (depth_view == nullptr) return false;
   const Camera& camera = (sun_drawn ? runtime.camera : upload->camera);
   const Camera& previous = (sun_drawn ? runtime.previous_camera : runtime.camera);
   const bool joined = runtime.applied_frame + 1 == runtime.frame && previous.valid;
@@ -1609,7 +1698,7 @@ inline void WriteFrameMotion(ID3D11DeviceContext* native) {
   const std::array<ID3D11ShaderResourceView*, 5> views = {nullptr, depth_view, object_motion_views.redrawn.Get(),
                                                           object_motion_views.drawn_motion.Get(),
                                                           object_motion_views.drawn_depth.Get()};
-  const std::array<ID3D11UnorderedAccessView*, 4> uavs = {nullptr, nullptr, dlaa_bridge::bridge.motion.uav.Get(), nullptr};
+  const std::array<ID3D11UnorderedAccessView*, 4> uavs = {nullptr, nullptr, motion, nullptr};
   const std::array<ID3D11Buffer*, 2> constants = {objects.settings.Get(), objects.taa_constants.Get()};
   // The views off first (D3D11 drops a binding whose resource is still bound the other way), as Apply's.
   native->CSSetShader(objects.dlaa_prepare.Get(), nullptr, 0);
@@ -1633,89 +1722,20 @@ inline void WriteFrameMotion(ID3D11DeviceContext* native) {
   for (auto* buffer : game_constants) {
     if (buffer != nullptr) buffer->Release();
   }
+  return true;
 }
 
 inline void WriteTraceMotion(ID3D11DeviceContext* native) {
   const std::unique_lock lock(runtime.mutex);
-  WriteFrameMotion(native);
-}
-
-// The sun light draws (the main view's lighting): the main view's focal (any method, any sample count); under a
-// temporal method also the camera they read (one the uploads noted) and the depth-stencil buffer (the display's size,
-// one sample) for this frame.
-constexpr auto OnSunDraw = []<typename T, typename Context>(
-                               Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  using Arguments = typename Context::ArgumentType;
-  if constexpr (!std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
-                && !std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
-    return {};
-  } else {
-    if (!camera_watched.load(std::memory_order_relaxed)) return {};
-    if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
-    auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
-    renodx::utils::directx::TryNativeFromReShadeProxy(&native);
-    if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
-    const auto& sun_draw = command.template GetCallbackData<T>();
-    ComPtr<ID3D11Buffer> camera;
-    native->PSGetConstantBuffers(sun_draw.camera_slot, 1, camera.GetAddressOf());
-    ComPtr<ID3D11DepthStencilView> depth_stencil;
-    native->OMGetRenderTargets(0, nullptr, depth_stencil.GetAddressOf());
-    if (!camera || !depth_stencil) return {};
-    ComPtr<ID3D11Resource> resource;
-    depth_stencil->GetResource(resource.GetAddressOf());
-    ComPtr<ID3D11Texture2D> texture;
-    if (FAILED(resource.As(&texture))) return {};
-    D3D11_TEXTURE2D_DESC desc = {};
-    texture->GetDesc(&desc);
-    const std::unique_lock lock(runtime.mutex);
-    const auto upload = std::ranges::find(runtime.uploads, camera.Get(), &Upload::buffer);
-    const bool is_main_view = upload != runtime.uploads.end() && upload->camera.valid
-                              && desc.Width == runtime.display_width && desc.Height == runtime.display_height;
-    // deviation: from TAA's rule (one-sample depth), the main view's focal is kept under the game's MSAA, because a
-    // projection needs no 1-sample depth.
-    if (is_main_view) {
-      runtime.focal_projection = upload->camera.projection[5];
-    }
-    const bool temporal = Temporal(runtime.settings.method);
-    if (temporal && desc.SampleDesc.Count != 1) {
-      runtime.msaa_frame = runtime.frame;
-      if (!runtime.logged_msaa) {
-        renodx::utils::log::w("[Total War] Anti-aliasing: the game's MSAA is on: turn the in-game anti-aliasing off for "
-                              "TAA / SMAA T2x / DLAA / DLSS.");
-        runtime.logged_msaa = true;
-      }
-    }
-    if (!is_main_view || desc.SampleDesc.Count != 1 || !temporal) return {};
-    if (runtime.camera_frame != runtime.frame) {
-      runtime.previous_camera = runtime.camera;
-      runtime.camera_frame = runtime.frame;
-    }
-    runtime.camera = upload->camera;
-    runtime.main_camera = camera.Get();
-    runtime.scene_depth = texture;
-    // Ray Reconstruction's guides from the G-buffer (normal, colour at the draw's first slots), once a frame.
-    auto& objects = runtime.objects;
-    auto& bridge = dlaa_bridge::bridge;
-    if (!Upscales(runtime.settings.method) || !(runtime.settings.ray_reconstruction || runtime.settings.ray_traced_guides)
-        || objects.guides_frame == runtime.frame || !objects.rr_guides || !bridge.guides) {
-      return {};
-    }
-    // Channels 1-3 (normal, colour, constants: each game's aa_rr_guides reads what its G-buffer keeps there).
-    std::array<ID3D11ShaderResourceView*, 3> gbuffer = {};
-    native->PSGetShaderResources(sun_draw.gbuffer_slot, 3, gbuffer.data());
-    if (GuidesReadMotion()) {
-      WriteFrameMotion(native);
-    }
-    if (WriteGuides(native, gbuffer)) {
-      objects.guides_frame = runtime.frame;
-      std::ranges::copy(gbuffer, runtime.guides_gbuffer.begin());
-    }
-    for (auto* view : gbuffer) {
-      if (view != nullptr) view->Release();
-    }
-    return {};
+  auto& bridge = dlaa_bridge::bridge;
+  if (runtime.objects.trace_motion_frame == runtime.frame || !bridge.motion.uav) return;
+  // The helper's last frame-generation present may still copy the bridge's motion (a no-op before a trace request, which
+  // waited for it already).
+  dlaa_bridge::BeforeSharedWrites(native);
+  if (WriteMotion(native, runtime.scene_depth.Get(), bridge.motion.uav.Get())) {
+    runtime.objects.trace_motion_frame = runtime.frame;
   }
-};
+}
 
 // Object motion's view of a draw with `camera`: DLAA or TAA ran last frame, `camera` holds the main view's camera uploaded
 // this frame, and last frame's is known (the sun light draws': this frame's once they ran).
@@ -2152,13 +2172,56 @@ inline bool GuidesWritten() {
 }
 
 // The G-buffer guides again at the reflection pass (its G-buffer channels 1-3 at its pixel shader's first slots, with
-// what was drawn into it since the sun light draws: the water), where they were written this frame.
+// what was drawn into it since the sun light draws: the water), where they were written this frame. Under
+// WATER_GUIDE_FADED first the water's motion (the AA pass's, made from the depth-stencil buffer this pass reads at t8, the
+// water in it, rt_scene OnReflectionDraw's, and the object motion drawn so far: the ocean's in it) into the guides' own
+// target; the sun light draws' guides have no water, so they need none.
 inline void RewriteGuides(ID3D11DeviceContext* native) {
   std::array<ID3D11ShaderResourceView*, 3> gbuffer = {};
   native->PSGetShaderResources(0, 3, gbuffer.data());
+  ComPtr<ID3D11ShaderResourceView> depth_view;
+  native->PSGetShaderResources(8, 1, depth_view.GetAddressOf());
   {
     const std::unique_lock lock(internal::runtime.mutex);
-    if (internal::runtime.objects.guides_frame == internal::runtime.frame) internal::WriteGuides(native, gbuffer);
+    auto& runtime = internal::runtime;
+    auto& objects = runtime.objects;
+    auto& bridge = dlaa_bridge::bridge;
+    ID3D11ShaderResourceView* water_motion_view = nullptr;
+    if (objects.guides_frame == runtime.frame && runtime.settings.water_guide == WATER_GUIDE_FADED && depth_view) {
+      D3D11_TEXTURE2D_DESC desc = {};
+      if (objects.water_motion) objects.water_motion->GetDesc(&desc);
+      if (desc.Width != bridge.width || desc.Height != bridge.height) {
+        objects.water_motion.Reset();
+        objects.water_motion_srv.Reset();
+        objects.water_motion_uav.Reset();
+        ComPtr<ID3D11Device> device;
+        native->GetDevice(device.GetAddressOf());
+        const D3D11_TEXTURE2D_DESC motion_desc = {.Width = bridge.width, .Height = bridge.height, .MipLevels = 1, .ArraySize = 1,
+                                                  .Format = DXGI_FORMAT_R16G16_FLOAT, .SampleDesc = {.Count = 1},
+                                                  .Usage = D3D11_USAGE_DEFAULT,
+                                                  .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
+        if (FAILED(device->CreateTexture2D(&motion_desc, nullptr, objects.water_motion.GetAddressOf()))
+            || FAILED(device->CreateShaderResourceView(objects.water_motion.Get(), nullptr, objects.water_motion_srv.GetAddressOf()))
+            || FAILED(device->CreateUnorderedAccessView(objects.water_motion.Get(), nullptr, objects.water_motion_uav.GetAddressOf()))) {
+          static bool logged = false;
+          if (!logged) {
+            renodx::utils::log::w("[Total War] Anti-aliasing: could not make the water's motion (Faded: NVIDIA's water guide).");
+            logged = true;
+          }
+          objects.water_motion.Reset();
+          objects.water_motion_srv.Reset();
+          objects.water_motion_uav.Reset();
+        }
+      }
+      ComPtr<ID3D11Resource> resource;
+      depth_view->GetResource(resource.GetAddressOf());
+      ComPtr<ID3D11Texture2D> depth;
+      if (objects.water_motion && SUCCEEDED(resource.As(&depth))
+          && internal::WriteMotion(native, depth.Get(), objects.water_motion_uav.Get())) {
+        water_motion_view = objects.water_motion_srv.Get();
+      }
+    }
+    if (objects.guides_frame == runtime.frame) internal::WriteGuides(native, gbuffer, water_motion_view);
   }
   for (auto* view : gbuffer) {
     if (view != nullptr) view->Release();

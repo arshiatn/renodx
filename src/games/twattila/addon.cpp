@@ -2341,7 +2341,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.linear_frame = IsHDRMode();  // t00 writes linear in the HDR modes (rrbi_ G0); SDR as before (aaf_ 11-26)
   aa_settings.rr_before_tone_map = ATTILA64 && rr_before_tone_map_row != 0.f;
   if constexpr (ATTILA64) {
-    aa_settings.water_guide = static_cast<uint32_t>(std::clamp(static_cast<int>(water_guide_row), 0, 2));
+    aa_settings.water_guide = static_cast<uint32_t>(std::clamp(static_cast<int>(water_guide_row), static_cast<int>(twattila::anti_aliasing::WATER_GUIDE_NVIDIA),
+                                                               static_cast<int>(twattila::anti_aliasing::WATER_GUIDE_FADED)));
   }
   aa_settings.stretched_debug_view = sss_settings.enabled && sss_settings.debug_view != 0;
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
@@ -3618,9 +3619,8 @@ void ConfigureAddon() {
         .value_type = renodx::utils::settings::SettingValueType::INTEGER,
         .default_value = 0.f,
         .label = "Water Ray Reconstruction Guide (Experimental)",
-        .tooltip = "How Ray Reconstruction reads the water's reflections.\n"
-                   "NVIDIA: NVIDIA's guide (default). Constant: the older guide.\n"
-                   "Faded: NVIDIA's while the camera rests, Constant while it moves.",
+        .tooltip = "How Ray Reconstruction treats the water's reflections (with Ray-Traced Water Reflections on).\n"
+                   "NVIDIA: brighter at grazing angles. Constant: the earlier look. Faded: NVIDIA on still water, the earlier look on moving water.",
         .labels = {"NVIDIA", "Constant", "Faded"},
     });
   }
