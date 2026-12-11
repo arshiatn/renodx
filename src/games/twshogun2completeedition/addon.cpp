@@ -354,7 +354,7 @@ struct RaySliders {
   float path_ambient = 0.f;
   float path_kept_cube = 0.f;
   float path_ser = 0.f;
-  float denoiser = 0.f;  // Built-in, NRD
+  float denoiser = 1.f;  // Built-in, NRD
   float micromaps = 0.f;
   float gpu_micromaps = 1.f;
   float fast_leaves = 0.f;
@@ -698,7 +698,7 @@ const Values RAYS_RESET = {
     {"RayTracedPathTorchLight", 0.f},
     {"RayTracedPathKeptCube", 0.f},
     {"RayTracedPathSer", 0.f},
-    {"RayTracingDenoiser", 0.f},
+    {"RayTracingDenoiser", 1.f},
     {"RayTracedLeafMicromaps", 0.f},
     {"RayTracedGpuMicromaps", 1.f},
     {"RayTracedFastLeafShadows", 0.f},
@@ -2348,7 +2348,7 @@ void BuildRuntimeData() {
                  "Faster in forests, about the same elsewhere.",
                  paths_enabled),
       // With a ray-traced effect on.
-      ray_choice("RayTracingDenoiser", &rt_sliders.denoiser, 0.f, "Ray tracing denoiser (Experimental)", {"Built-in", "NRD"},
+      ray_choice("RayTracingDenoiser", &rt_sliders.denoiser, 1.f, "Ray tracing denoiser (Experimental)", {"Built-in", "NRD"},
                  "Cleans the ray-traced shadows, AO, Global Illumination and reflections (with the helper's upscaler).\n"
                  "Built-in: the mod's own filters. NRD: NVIDIA's denoisers, steadier, uses more memory.",
                  {}, [any_rays] { return any_rays() && HelperUpscaling() && !DlssRayReconstruction(); }),

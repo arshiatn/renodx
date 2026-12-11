@@ -253,7 +253,7 @@ struct RtSliders {
   float path_ambient = 0.f;  // Path-Traced Ambient (ray_tracing.hpp): the paths' sky for the game's probes' ambient
   float path_kept_cube = 0.f;
   // Attila's rows (twattila/graphics_page.hpp's keys; Experimental here).
-  float denoiser = 0.f;    // RayTracingDenoiser: built-in, NRD (with the helper's upscaler)
+  float denoiser = 1.f;    // RayTracingDenoiser: built-in, NRD (with the helper's upscaler)
   float sharc = 0.f;       // with path tracing
   float reuse_lean = 1.f;  // with path tracing
   float reuse_near = 1.f;  // with path tracing
@@ -328,7 +328,7 @@ const PresetValues& RaysReset() {
       {"RayTracedLightBounceRange", RtPtValue("RayTracedLightBounceRange")},
       {"PathTracingBounces", RtPtValue("PathTracingBounces")},
       {"RayTracedPathKeptCube", 0.f},
-      {"RayTracingDenoiser", 0.f},
+      {"RayTracingDenoiser", 1.f},
       {"RayTracedSharc", 0.f},
       {"RayTracedReuseLean", 1.f},
       {"RayTracedReuseNear", 1.f},

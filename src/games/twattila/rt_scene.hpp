@@ -106,7 +106,7 @@ struct Sliders {
   float sharc = 0.f;
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
-  float reuse_balanced = 0.f;
+  float reuse_balanced = 1.f;  // Balanced ReSTIR Light: Off, Basic (RTXDI GI's default bias correction), Raytraced
   float light_importance = 0.f;
   float light_steady = 0.f;
   float light_gradient_noise = 0.f;  // Torch Shadow Sampling: 0 NVIDIA (white noise), 1 Gradient
@@ -130,7 +130,7 @@ struct Sliders {
   float smoke_quality = 1.f;
   float smoke_fast_build = 0.f;  // SmokeFastBuildRow's (every game's graphics page)
   float tlas_fast_build = 0.f;   // TLAS Build (graphics_page.hpp's row): 0 Fast Trace, 1 Fast Build
-  float denoiser = 0.f;  // Ray Tracing Denoiser (Attila's page): Built-in, NRD
+  float denoiser = 1.f;  // Ray Tracing Denoiser (Attila's page): Built-in, NRD
   float ao_reblur = 1.f;  // AO under Ray Reconstruction: Light History, REBLUR (games without graphics_page's row keep v34's REBLUR)
   float start_past = 0.f;  // Rays Start Past Hidden Shapes (Bindings::rays_start_past)
   float sheets_unselfed = 1.f;  // Smooth Banner Shadows (Bindings::rays_sheets_unselfed): on (DEBUG44's steps on sails)
@@ -2678,7 +2678,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .key = "RayTracedReuseBalanced",
           .binding = &sliders->reuse_balanced,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 0.f,
+          .default_value = 1.f,
           .label = "Balanced ReSTIR Light (Experimental)",
           .section = section,
           .tooltip = "ReSTIR GI shares its neighbours' light more evenly: units closer in brightness\n"
