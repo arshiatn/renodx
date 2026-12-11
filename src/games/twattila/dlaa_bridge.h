@@ -422,7 +422,8 @@ constexpr uint32_t RT_SCENE_TRACE_MOTION = 16;
 // nearest blade toward the sun (a second traversal of the grass), not from the first blade its ray met (R-876 fix 1b, the
 // helper's default: dlaa_helper/rt_trace.cs_6_5.hlsl).
 constexpr uint32_t RT_SCENE_GRASS_NEAREST_BLOCKER = 32;
-// NRD Hit Distance AO (Experimental, older helpers ignore it: the open share): under NRD's AO (RT_NRD, or RT_AO_REBLUR under
+// NRD Hit Distance AO (the add-on's default, ATN 12-11 16:49; cleared by its Faster AO (Experimental) row, which keeps the
+// open share, as older add-ons and helpers do): under NRD's AO (RT_NRD, or RT_AO_REBLUR under
 // RT_RECONSTRUCTED) each AO ray's hit distance over the AO range, averaged, as REBLUR's occlusion input (NRD.hlsli:55-58,
 // README.md:333-373), not the share of rays that escape (dlaa_helper/rt_trace.cs_6_5.hlsl, R-1820).
 constexpr uint32_t RT_SCENE_AO_HIT_DISTANCE = 64;

@@ -98,7 +98,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float band_jitter = Random(uint4(id.xy, frame, DIM_AO_JITTER));
     uint escaped = 0u;
 #if defined(NRD_AO_HIT_DISTANCE)
-    // NRD Hit Distance AO (Experimental, dlaa_bridge.h RT_SCENE_AO_HIT_DISTANCE; rt_trace_ao_hit's builds, R-1820): for NRD
+    // NRD Hit Distance AO (the default where the add-on sets dlaa_bridge.h RT_SCENE_AO_HIT_DISTANCE, ATN 12-11 16:49;
+    // rt_trace_ao_hit's builds, R-1820): for NRD
     // (REBLUR's occlusion, rt_nrd_front.hlsl) each ray's normalized hit distance, averaged: "normalized hit
     // distance is AO" [NV: NRD Shaders/NRD.hlsli:55-58], each path's hitT normalized, then averaged [NV: NRD README.md
     // :333-373; NRD-Sample Shaders/TraceOpaque.cs.hlsl:741-778, :837 (OCCLUSION: the mean is the input)], a miss 1
@@ -109,10 +110,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     // Reblur.cpp:334, NRD.hlsli:601), C = 1; NRD's default is 3 / 0.1 / 20 (NRDSettings.h:221-231): 3 m + 0.1 viewZ].
     // The nearest hit, so the rays are not accept-first here (the same alpha test and caps, TRACE_NEAREST_REACHING);
     // the grass ray's hit counts at its own t (past MAX_CANDIDATES blades TRACE_NEAREST commits one untested, the same
-    // block rule as Occluded's: at most GRASS_AMBIENT_RANGE / range off). The default builds give NRD the open share
-    // too [OURS: ATN 11-22's; kept as the default 12-11 (R-1820): against a 1536-ray truth this route was closer on all
-    // 7 parts but noisier on ground, and cost +0.30 ms (battle) / +4.18 ms (forest) in NS-6 (swl2b_1211, BARS 321EC223),
-    // not a clear win: ATN's rule]. The built-in denoisers and RR keep the share.
+    // block rule as Occluded's: at most GRASS_AMBIENT_RANGE / range off). Without the bit (rt_trace's own builds) NRD
+    // gets the open share [OURS: ATN 11-22's; the add-on's Faster AO (Experimental) row and the form older add-ons keep
+    // (ATN 12-11 16:49): this route was closer to a 1536-ray truth on all 7 parts, noisier on ground, and cost +0.30 ms
+    // (battle) / +4.18 ms (forest) in NS-6 (swl2b_1211, BARS 321EC223)]. The built-in denoisers and RR keep the share.
     const bool nrd_hit_distance = (flags & NRD_AMBIENT) != 0u;
     float reached = 0.f;
 #endif

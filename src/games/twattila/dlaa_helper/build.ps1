@@ -54,8 +54,8 @@ $regir = if ($rtxdi_found) { @('-D', 'PATH_REGIR', '-I', "$rtxdi\Include") } els
 $regir_cpp = if ($rtxdi_found) { @("-imsvc$rtxdi\Include", "$rtxdi\Source\ReGIR.cpp", "$rtxdi\Source\RISBufferSegmentAllocator.cpp", "$rtxdi\Source\RtxdiUtils.cpp") } else { @() }
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_trace.h" -Vn RT_TRACE "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_trace_omm.h" -Vn RT_TRACE_OMM "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
-# NRD Hit Distance AO (RT_SCENE_AO_HIT_DISTANCE): rt_trace's NRD hit-distance route in builds of their own, so the default
-# rt_trace stays the open share to the byte.
+# NRD Hit Distance AO (RT_SCENE_AO_HIT_DISTANCE, the add-on's default): rt_trace's NRD hit-distance route in builds of their
+# own, so rt_trace stays the open share to the byte (Faster AO, and older add-ons without the bit).
 Dxc -nologo -T cs_6_5 -E main -O3 -D NRD_AO_HIT_DISTANCE -Fh "$out\rt_trace_ao_hit.h" -Vn RT_TRACE_AO_HIT "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -D NRD_AO_HIT_DISTANCE -Fh "$out\rt_trace_ao_hit_omm.h" -Vn RT_TRACE_AO_HIT_OMM "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_lights.h" -Vn RT_LIGHTS "$PSScriptRoot\rt_lights.cs_6_5.hlsl"

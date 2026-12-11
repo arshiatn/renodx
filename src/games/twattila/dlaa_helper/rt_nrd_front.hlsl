@@ -148,9 +148,9 @@ void main(uint3 id : SV_DispatchThreadID) {
       REBLUR_FrontEnd_GetNormHitDist(hit_distance[id.xy], depth, REBLUR_HIT_DISTANCE_PARAMETERS, 1.f);
   signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(bounce[id.xy].rgb, bounce_hit, true);
 #elif defined(NRD_FRONT_AMBIENT)
-  // rt_trace's open share, ATN 11-22's [OURS] (rt_trace.cs_6_5.hlsl says why it stays the default); with NRD Hit Distance
-  // AO (rt_trace_ao_hit) NRD's own, each ray's normalized hit distance averaged (min(hit, range) / range; a miss 1) [NV:
-  // NRD.hlsli:55-58 "normalized hit distance is AO", README.md:333-373].
+  // With NRD Hit Distance AO (rt_trace_ao_hit, the default where the add-on sets the bit) NRD's own, each ray's normalized
+  // hit distance averaged (min(hit, range) / range; a miss 1) [NV: NRD.hlsli:55-58 "normalized hit distance is AO",
+  // README.md:333-373]; without it rt_trace's open share, ATN 11-22's [OURS] (Faster AO, older add-ons: rt_trace.cs_6_5.hlsl).
   signal[id.xy] = ambient[id.xy];
 #endif
 }
