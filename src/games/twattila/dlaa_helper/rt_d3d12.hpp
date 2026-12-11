@@ -5567,8 +5567,10 @@ class RtScene12 {
         // shaders, which take the place of Near / Lean Reuse; the usual paths read only _VALIDATE_KEEP_LIGHT's, so that
         // switch alone changes a player build's paths too. The kept light is RTXDI GI's handling of the radiance (its
         // temporal reuse keeps the stored radiance, never a re-read: GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229;
-        // rt_path.hlsli:1484-1487); Validate's pass and its refresh of the light (light_now) are [OURS: no RTXDI GI form
-        // has a validation pass; R-1847's PIC-REF (Basic + kept / + _TEST_REUSE_REFRESH / + _NO_VALIDATE) decides].
+        // rt_path.hlsli:1484-1487). Validate's pass [REF kajiya: rtdgi diffuse_validate.rgen.hlsl:82, :97-104,
+        // restir_temporal.hlsl:328] and its refresh of the light (light_now) [REF kajiya: diffuse_validate.rgen.hlsl:89-90
+        // writes the re-traced radiance; OURS: HitLight at the stored hit, no 20 % hit-distance gate]; tying the kept light
+        // to the bias mode [OURS: unmeasured; R-1847's PIC-REF (Basic + kept / + _TEST_REUSE_REFRESH / + _NO_VALIDATE) picks].
         // Without a log line: in any other build the usual shaders run;
         // with SHaRC its paths do (the reuse is the tests'), with Torch and Fire Light in the Light Bounce its reuse does
         // (the paths are the tests'). _VALIDATE_RESCALE and _VALIDATE_KEEP_CHROMA mean nothing under TORCH_REGIR (the
@@ -5625,8 +5627,8 @@ class RtScene12 {
         }();
         // Balanced ReSTIR Light (RT_PATH_REUSE_BALANCED, older addons never set it) where its twins were made: Validate's
         // kept light in the paths' constants and the reuse's REUSE_BALANCED twin (G1 Basic), both or neither. The kept light
-        // is RTXDI GI's form (GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229); the Validate pass, its refresh and
-        // tying the bit to the bias mode are [OURS: no measurement; R-1847's PIC-REF picks]. With
+        // is RTXDI GI's form (GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229); the Validate pass and its refresh
+        // are kajiya's [REF, above]; tying the bit to the bias mode is [OURS: unmeasured; R-1847's PIC-REF picks]. With
         // RT_PATH_REUSE_BALANCED_RAYTRACED (older addons never set it) its REUSE_BALANCED_RAYTRACED twin (G1 Raytraced) where
         // those were made, else the Basic one.
         const bool balanced = (requested & dlaa_bridge::RT_PATH_REUSE_BALANCED) != 0 && reuse_balanced_pipelines_[0];
