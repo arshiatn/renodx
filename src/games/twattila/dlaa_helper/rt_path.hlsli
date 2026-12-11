@@ -195,9 +195,28 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // (kajiya's, the form before R-1832): a sample only the canonical technique can deliver gets W up to (M_c + M_h) / M_c,
 // ~21 one-ray weights at cap 20 (~9 at RTXDI's 8), the clamp allows 10: -2.6..-2.8 % at 100 m, -1.1 % at 300 m.
 // RTXDI's J drop: the no-cut reference reads +3.0 % at the wall (100 m) with the backward J zero, -0.1 % without it.
-// Deviations kept (named): the footprint cut; ReuseJacobian's range is RTXDI FullSample's 0.1-10 without its J clamp to
-// 1/3-3 (RAB_SpatialHelpers.hlsli :45); Validate's cuts and its invalidity cap; one history texel (no 5-tap search).
-// Not in CONTROL_FOOTPRINT_OFF (today's bytes: the cut's A / B against the parent, the smoke's F1) nor in the
+// RTXDI FullSample's Jacobian rule in both merges (fqfx12c M4): a shift outside 0.1-10 dropped, a kept one's J clamped
+// to 1/3-3 (Samples\FullSample\Shaders\LightingPasses\RtxdiApplicationBridge\RAB_SpatialHelpers.hlsli :37-47; the
+// library lets the bridge clamp it, GI\SpatialResampling.hlsli :103-105). The non-Basic twins and the hybrid keep the
+// range alone. Permutation sampling under Ray Reconstruction (PATH_PERMUTE, rt_d3d12.hpp) follows NVIDIA's DLSS-RR
+// Integration Guide 310.9.16 section 3.5 ("Randomize the temporal reuse step"), not RTXDI GI's library default (off,
+// Source\ReSTIRGI.cpp :34): the guide is written for the denoiser in use; without RR the mode has RTXDI's off. Its 2 x 2
+// XOR form is [OURS] (at the history's load below).
+// [OURS] kept, none of them in RTXDI GI's defaults (fqfx12c S3), each with its reason:
+//  - the footprint cut: U3 item 3 (P26's ray-footprint criterion), this block;
+//  - Validate's cuts and its invalidity cap: the history's sample re-traced every REUSE_VALIDATION_PERIOD frames, so
+//    a moved occluder ends a history (kajiya's); RTXDI GI has no validation pass;
+//  - one reprojected history texel, no fallback search (ReSTIRGI.cpp :33; GI\TemporalResampling.hlsli :69-133 tries 5
+//    taps): under RR the texel is the permutation's partner, a search would pick around it; no A / B yet (Q-U3);
+//  - normal 0.8 temporal / 0.9 spatial vs 0.6 (ReSTIRGI.cpp :37, :56) and 5 neighbours within 12 bounce texels vs 2
+//    within 32 pixels (:53, :57): the hybrid's tests, kept so the mode's A / B against it isolates the estimator; no
+//    A / B against RTXDI's yet (Q-U3);
+//  - the spatial result is not fed back as the next frame's history (ReSTIRGI.cpp :207-213 feeds it): the temporal
+//    store is the history and the spatial pass writes the bounce only (the hybrid's, one reservoir store a frame);
+//    no A / B yet (Q-U3).
+// Not in CONTROL_FOOTPRINT_OFF (the parent's twin bytes; but the host runs RTXDI GI's set, boiling filter and kept
+// light, in every mode build: such a build reads the parent only with RENODX_TW_UNIFIED_OURS=1, the smoke's F1,
+// fqfx12c M3) nor in the
 // colour-weight lab arms (UNIFIED_CW_V / _0: today's, 1 / M over the shares) nor in the temporal controls
 // (CONTROL_TEMPORAL_U58: their reservoirs keep the parent's form, rvfx12o S4).
 // MUTANT_FOOTPRINT_ONE_OVER_M: the form before R-1812 (cut = dropped, 1 / M), which must read darker inside r0
@@ -215,7 +234,7 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 #define UNIFIED_BIAS_BASIC
 // RTXDI GI's maxReservoirAge (Source\ReSTIRGI.cpp :36; GI\TemporalResampling.hlsli :162-165: a history whose sample is
 // older is dropped; GI\Reservoir.hlsli :79, :230: the age stored and taken with the sample). M and the age share M's
-// 16 bits (M <= 1023: cap 20 x samples + samples; age <= 63) in both layouts.
+// 16 bits (M <= 1023: at most 20 x 16 + 16 = 336 in any arm, 8 x 16 + 16 in the default; age <= 63) in both layouts.
 #define RESERVOIR_AGE
 static const uint REUSE_MAX_AGE = 30u;
 #endif
@@ -1907,15 +1926,18 @@ void PathTraceTexel(uint2 id) {
 #endif
     uint2 previous_texel = previous_pixel / bounce_scale;
     // Under Ray Reconstruction a neighbour's in its 2 x 2 texels, a different one each frame (permutation sampling: it
-    // takes neighbouring texels' samples as independent).
+    // takes neighbouring texels' samples as independent; DLSS-RR Integration Guide 310.9.16 section 3.5). [OURS] its form:
+    // a 2 x 2 XOR by the frame's two low bits (no hop every 4th frame), not RTXDI's 4-pixel blocks at a per-frame offset
+    // (Utils\ReservoirAddressing.hlsli :50-59); the hybrid's since before the mode, kept so the mode's A / B against it
+    // isolates the estimator; RTXDI's formula is a candidate arm for Q-U3 item 5.
 #if defined(UNIFIED_PT)
-    // The unified mode's arms (U3 item 5; measured, RTXDI's screen-wide form stays its default until Q-U3 and [RR-4K]
+    // The unified mode's arms (U3 item 5; measured, the screen-wide XOR stays its default until Q-U3 and [RR-4K]
     // pick): REUSE_UNIFIED_PERMUTE_HASH the XOR from a hash of the 2 x 2 block taken and the frame (DIM_GI_PERMUTE), so
     // neighbouring blocks hop differently in one frame and the map stays a permutation (one XOR a block);
     // REUSE_UNIFIED_PERMUTE_CONSTANT its control, one XOR for every texel and frame (3: the diagonal), which must not
-    // beat the screen-wide form on [RR-4K]'s 2-16 px autocorrelation (else that yardstick cannot judge the arm). ours: a
-    // deviation from RTXDI's screen-wide offset (Utils\ReservoirAddressing.hlsli :50-59, one number a frame; addendum
-    // (b) S11). The hash's top two bits (fbu3 S2): Pcg4d's lane y bits 0-1 do not mix the frame well (a block's four
+    // beat the screen-wide form on [RR-4K]'s 2-16 px autocorrelation (else that yardstick cannot judge the arm). [OURS]:
+    // the hash is not RTXDI's per-frame offset either (Utils\ReservoirAddressing.hlsli :50-59, one number a frame;
+    // addendum (b) S11). The hash's top two bits (fbu3 S2): Pcg4d's lane y bits 0-1 do not mix the frame well (a block's four
     // hops 12.6-39 % over frames, measured; bits 30-31: 22.9-27.5 %, tests\u3_offline.py), as Random drops the low 8.
     uint permute = frame;
     if ((reuse_tests & REUSE_UNIFIED_PERMUTE_HASH) != 0u) permute = Pcg4d(uint4(previous_texel >> 1, frame, DIM_GI_PERMUTE)).y >> 30u;
@@ -1999,6 +2021,10 @@ void PathTraceTexel(uint2 id) {
 #else
     if (ShiftCut(jacobian, (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u)) previous.count = 0.f;
 #endif
+#if defined(UNIFIED_BIAS_BASIC)
+    // fqfx12c M4: RTXDI FullSample's clamp of a kept shift's J to 1/3-3 (RAB_SpatialHelpers.hlsli :45); a cut one is 0.
+    jacobian = (jacobian > 0.f) ? clamp(jacobian, 1.f / 3.f, 3.f) : 0.f;
+#endif
 #if defined(UNIFIED_BIAS_BASIC) && !defined(CONTROL_FOOTPRINT_OFF)
     // R-1812: a footprint-cut history merges with W 0 (nothing of it kept, so not validated) and keeps its M (no drop,
     // no restart); Basic below counts that M only for a kept sample the history could deliver. Not validated, its M
@@ -2018,7 +2044,8 @@ void PathTraceTexel(uint2 id) {
     }
     // REUSE_TEST_HISTORY_PLAIN (G0): the cap without the rays.
 #if defined(UNIFIED_PT)
-    // RTXDI GI's defaults arm (U3 item 10, REUSE_UNIFIED_RTXDI_DEFAULTS): its maxHistoryLength 8 in place of ours. The
+    // The non-Basic twins (the mode's controls): RTXDI GI's defaults arm (U3 item 10, REUSE_UNIFIED_RTXDI_DEFAULTS): its
+    // maxHistoryLength 8 in place of ours (in the Basic twins 8 is the default, below). The
     // select takes the folded logs (log2(8) = 3), not a log2 of the selected cap: the GPU's log2 of 20 is not the compiler's,
     // and the arm off must keep the parent's cap bit for bit (the smoke's F1 row found it, 12-11).
 #if defined(UNIFIED_BIAS_BASIC)
@@ -2125,10 +2152,16 @@ void PathTraceTexel(uint2 id) {
   surface_normal[id].w = (history_clamped.weight < reservoir.weight) ? 1.f : 0.f;  // ReuseTexel reads it into the bounce
 #endif
 #if defined(UNIFIED_BIAS_BASIC) && UNIFIED_BASIC_CLAMP == 0
-  // R-1832 arm 0: no W clamp (RTXDI GI Basic's form). [OURS] (fqfx12b M2): a non-finite W stored 0, the compact
-  // layout's rule (StoreReservoir; the 32-byte one stores W raw): ClampWeight's min took a NaN or inf W to its
-  // limit, the product guard tests the denominator only, and a NaN W shades black and joins the next frame's sum.
-  if (!(reservoir.weight >= 0.f && reservoir.weight < 1e30f)) reservoir.weight = 0.f;
+  // R-1832 arm 0: no W clamp (RTXDI GI Basic's form). [OURS] (fqfx12b M2, fqfx12c S1): a non-finite W stored empty
+  // (W 0, M 0, age 0), the compact layout's rule (StoreReservoir; the 32-byte one stores W raw) and RTXDI's empty
+  // reservoir (GI\BoilingFilter.hlsli :29-30): ClampWeight's min took a NaN or inf W to its limit, the product guard
+  // tests the denominator only, a NaN W shades black and joins the next frame's sum, and a W-0 history that kept its M
+  // would take Basic's share for ~20 frames.
+  if (!(reservoir.weight >= 0.f && reservoir.weight < 1e30f)) {
+    reservoir.weight = 0.f;
+    reservoir.count = 0.f;
+    reservoir.age = 0u;
+  }
 #elif defined(UNIFIED_BIAS_BASIC) && UNIFIED_BASIC_CLAMP == 2
   if (history_count == 0.f) ClampWeight(reservoir, origin, normal);  // with a history the Basic block clamped its 1 / M part
 #elif !defined(REUSE_W_CLAMP_OFF)
@@ -2653,6 +2686,10 @@ void ReuseTexel(uint2 id) {
     if (!(jacobian > 0.1f && jacobian < 10.f) && (jacobian_cut || !(jacobian > 0.f && jacobian < 1e30f))) jacobian = 0.f;
 #else
     if (!pairwise && !(jacobian > 0.1f && jacobian < 10.f) && (jacobian_cut || !(jacobian > 0.f && jacobian < 1e30f))) continue;
+#endif
+#if defined(UNIFIED_BIAS_BASIC)
+    // fqfx12c M4: RTXDI FullSample's clamp of a kept shift's J to 1/3-3 (RAB_SpatialHelpers.hlsli :45); a cut one is 0.
+    jacobian = (jacobian > 0.f) ? clamp(jacobian, 1.f / 3.f, 3.f) : 0.f;
 #endif
 #if defined(UNIFIED_BIAS_BASIC) && !defined(CONTROL_FOOTPRINT_OFF)
     // R-1812: a footprint-cut neighbour merges with weight 0 and keeps its M (RTXDI merges a neighbour whose target is 0

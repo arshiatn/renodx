@@ -86,7 +86,11 @@ RT_REUSE_BIT REUSE_UNIFIED_B6 = 536870912u;
 // GI\TemporalResampling.hlsli :69-133). So the arm reads "RTXDI's defaults on ours", not RTXDI GI.
 RT_REUSE_BIT REUSE_UNIFIED_RTXDI_DEFAULTS = 1073741824u;
 // _OURS (R-1812 fix round 2, RENODX_TW_UNIFIED_OURS, an arm): the mode's history as before it took RTXDI GI's set (its
-// default since fqfx12b M1): cap 20 x samples, no age limit, Validate's relight (kajiya's) and no boiling filter.
+// default since fqfx12b M1): cap 20 x samples, no age limit, Validate's relight (kajiya's) and no boiling filter. The
+// mode's non-Basic control builds (CONTROL_FOOTPRINT_OFF, MUTANT_FOOTPRINT_ONE_OVER_M, UNIFIED_CW_*, CONTROL_TEMPORAL_U58)
+// compile the parent's twins but the host runs RTXDI GI's set (filter, kept light) in every mode build: they read the
+// parent only with this bit (RENODX_TW_UNIFIED_OURS=1; the smoke's F1, fqfx12c M3). Their twins never read it. In the
+// default build it is c43bcfcbc's default (no W clamp), not "the set before" (that is the c1 build + this bit, S6).
 RT_REUSE_BIT REUSE_UNIFIED_OURS = 2147483648u;
 // R-879: the old names for rt_d3d12.hpp's two uses only, until its own hunk (renames + the old switches refused) lands
 // there; that hunk deletes these two lines.
