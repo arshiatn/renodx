@@ -8,8 +8,8 @@
 // rt_trace.cs_6_5.hlsl: each pixel's ray toward a point of the sun's disk, its lit share and blocker's distance): the
 // penumbra's world radius and the share that came through what blocked it (leaves, cloth, smoke; one ray under NRD) as its
 // translucency. NRD_FRONT_AMBIENT (REBLUR's occlusion): the rays' mean normalized hit distance as rt_trace made it
-// (the range is its 1). NRD_FRONT_BOUNCE (REBLUR on the Light Bounce, a texel each bounce_scale render pixels): its light
-// and hit distance. NRD_FRONT_REFLECT (REBLUR on the reflections): their light and hit distance packed in place.
+// (the range is its 1). NRD_FRONT_BOUNCE (REBLUR on the Light Bounce, a texel each bounce_scale render pixels): its
+// light and hit distance. NRD_FRONT_REFLECT (REBLUR on the reflections): their light and hit distance packed in place.
 // Build (build.ps1, with NRD's Shaders folder): dxc -T cs_6_5 -D NRD_FRONT_<signal> -Vn RT_NRD_FRONT_<signal>.
 #include "./rt_scene.hlsli"
 #include "NRD.hlsli"

@@ -41,9 +41,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   // clamped at f and a miss counted as f, f = REBLUR's normalization at roughness 1 at this texel's surface
   // (rt_scene.hlsli ReblurHitNormalization; the front's decode, rt_nrd_front.hlsl) [NV: NRD README.md:333-373 +
   // NRD-Sample TraceOpaque.cs.hlsl:741-778: each path's hitT normalized, then averaged; NRD.hlsli:55-58: "normalized
-  // hit distance is AO", an open ray is 1]. Stored as the clamped mean in metres, the front normalizing once: f is one
-  // value a texel, so mean(min(t, f)) / f = mean(min(t, f) / f), NRD's order in real arithmetic, up to R16F's rounding
-  // (nrd_hit_distance stays metres for NRD_HIT_TRACE). CONTROL_NRD_HIT_UNCLAMPED (tests only; today's before 12-11,
+  // hit distance is AO", an open ray is 1]. [OURS: clamped in metres at f and the mean stored, not the normalized mean:
+  // f is one value a texel, so mean(min(t, f)) / f = mean(min(t, f) / f), NRD's order in real arithmetic, up to R16F's
+  // rounding (nrd_hit_distance stays metres for NRD_HIT_TRACE and the front's one normalization). And the rays end at
+  // the Light Bounce Range (TMax below), NRD's are unbounded (NRD-Sample TraceOpaque.cs.hlsl:252): where the range < f
+  // (viewZ > (range - 3) / 0.1: 30 m at a 6 m range, 470 m at 50 m) a hit in (range, f) reads as a miss, 1; such a ray
+  // brings no light either.] CONTROL_NRD_HIT_UNCLAMPED (tests only; today's before 12-11,
   // ATN 12-04's eye order): a miss counts ambient_range and hits past f are kept. NRD_HIT_CLAMP (the old lab define)
   // no longer changes this file. rt_path.hlsli's paths: L3 (swd_1211).
 #if !defined(CONTROL_NRD_HIT_UNCLAMPED)

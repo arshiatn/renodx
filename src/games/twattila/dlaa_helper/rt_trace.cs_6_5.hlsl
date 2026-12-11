@@ -79,11 +79,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     // the last, the set turned per pixel by interleaved gradient noise and jittered within the bands. Less noise than
     // independent rays (Ray Reconstruction left ~20% of theirs), and what is left settles faster.
     // Under Ray Reconstruction NVIDIA's form is white noise, new each frame [NV: DLSS-RR Integration Guide 3.5, rrg.txt
-    // :715 "white noise", :727 no screen-space dithering, :728 no sampling pattern shared across the screen]; the
-    // gradient turn is v96's (RR's residual a third of white noise's, still frames only; denoisers R25).
-    // AO_TURN_WHITE (sh 3, swd_1211 A5): that official form, under RR only (index 1: the band jitter takes 0);
-    // outside RR the gradient turn. A lab arm until J1 (swj_1211) has measured still + moving and coord sets the
-    // default; then this #if becomes !defined(CONTROL_AO_TURN_IGN) (the gradient turn under RR too, today's bytes).
+    // :715 "white noise", :727 no screen-space dithering, :728 no sampling pattern shared across the screen]. The
+    // gradient turn stays the default under RR too [OURS: measured, G6 12-01 (HANDOFF.md:1089-1093; testbin
+    // scratch scene_/g6/results_still_20261201_000603, results_pan_20261201_001416 verdict.txt): after RR white's
+    // AO temporal noise was worse, +8.9 SE still and +15.7 SE in a pan, its AO edge error -3.0 SE still (better) and
+    // +5.8 SE in a pan; coord kept IGN; v96 before it (RR's residual a third of white noise's, denoisers R25)]. With
+    // NRD the gradient turn is NVIDIA's own form: low-discrepancy sampling is "a must for REBLUR-based Ambient ...
+    // Occlusion" [NV: NRD README.md:903]. AO_TURN_WHITE (sh 3, swd_1211 A5): RRG's form, under RR (index 1: the band
+    // jitter takes 0). A lab arm until J1 (swj_1211) and coord set the default; a flip makes it white only where RR
+    // denoises the AO, RECONSTRUCTED && !NRD_AMBIENT (under RT_AO_REBLUR REBLUR does), CONTROL_AO_TURN_IGN = today's.
 #if defined(AO_TURN_WHITE)
     const float turn = ((flags & RECONSTRUCTED) != 0u) ? Random(uint4(id.xy, frame, DIM_AO_JITTER + 1u))
                                                        : InterleavedGradientNoise(float2(id.xy));
@@ -97,11 +101,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     // distance is AO" [NV: NRD Shaders/NRD.hlsli:55-58], each path's hitT normalized, then averaged [NV: NRD README.md
     // :333-373; NRD-Sample Shaders/TraceOpaque.cs.hlsl:741-778, :837 (OCCLUSION: the mean is the input)], a miss 1
     // (its INF hitT saturates). The normalization is REBLUR_FrontEnd_GetNormHitDist [NV: NRD.hlsli:597-602, :822-827]
-    // with the HitDistanceParameters the host gives this REBLUR (rt_d3d12.hpp "NRD REBLUR (AO)": A = the range, B = 0,
-    // C = 1; README.md:936: the same parameters both ends): t / range, and the rays end at the range, so a miss is 1.
-    // The nearest hit, so the rays are not accept-first here (the same alpha test and caps, TRACE_NEAREST_REACHING); the
-    // grass ray's hit counts at its own t. CONTROL_NRD_AO_OPEN_SHARE (tests only): the open share for NRD too, today's
-    // (ATN 11-22's [OURS], superseded 12-11 by the official-method rule). The built-in denoisers and RR keep the share.
+    // with the HitDistanceParameters the host gives this REBLUR (rt_d3d12.hpp "NRD REBLUR (AO)"; README.md:936: the
+    // same parameters both ends): t / range [OURS: A = the AO range, a player setting, where the rays end, so a miss is
+    // exactly 1 and the AO keeps a world-space radius; B = 0 (NRDSettings.h:226 asks > 0; nothing divides by it,
+    // Reblur.cpp:334, NRD.hlsli:601), C = 1; NRD's default is 3 / 0.1 / 20 (NRDSettings.h:221-231): 3 m + 0.1 viewZ].
+    // The nearest hit, so the rays are not accept-first here (the same alpha test and caps, TRACE_NEAREST_REACHING);
+    // the grass ray's hit counts at its own t (past MAX_CANDIDATES blades TRACE_NEAREST commits one untested, the same
+    // block rule as Occluded's: at most GRASS_AMBIENT_RANGE / range off). CONTROL_NRD_AO_OPEN_SHARE (tests only): the
+    // open share for NRD too, today's (ATN 11-22's [OURS], superseded 12-11 by the official-method rule). The built-in
+    // denoisers and RR keep the share.
     const bool nrd_hit_distance = (flags & NRD_AMBIENT) != 0u;
     float reached = 0.f;
 #endif
