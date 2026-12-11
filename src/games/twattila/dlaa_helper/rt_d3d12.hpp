@@ -3080,13 +3080,15 @@ class RtScene12 {
         if (template_builds + set.clusters > TEMPLATE_BUILDS && !build_templates()) break;
         for (uint32_t cluster = 0; cluster < set.clusters; ++cluster) {
           const auto& [desc_vertex, desc_vertices, desc_triangle, desc_triangles] = set.descs[cluster];
-          // Built in a local, then stored once: its bitfields' stores would read the write-combined upload memory.
+          // Built whole, then stored once: a bitfield store would read the write-combined upload memory, which Microsoft's Map
+          // remarks say to avoid (reads work but are prohibitively slow).
           NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg = {
               .triangleCount = desc_triangles,
               .vertexCount = desc_vertices,
               .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
-              .baseGeometryIndexAndFlags = static_cast<NvU32>(set.template_masked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
-                                                                                  : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
+              .baseGeometryIndexAndFlags = static_cast<NvU32>(
+                  set.template_masked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
+                                      : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
               .indexBufferStride = 1,
               .geometryIndexAndFlagsBufferStride = 4,
               .indexBuffer = set_pool_->GetGPUVirtualAddress() + ((uint64_t{set.offset} + set.clusters) * 16) + (uint64_t{desc_triangle} * 3),
@@ -9588,13 +9590,15 @@ class RtScene12 {
             new_templated_sets.push_back(&set);
             for (uint32_t cluster = 0; cluster < set.clusters; ++cluster) {
               const auto& [desc_vertex, desc_vertices, desc_triangle, desc_triangles] = set.descs[cluster];
-              // Built in a local, then stored once: its bitfields' stores would read the write-combined upload memory.
+              // Built whole, then stored once: a bitfield store would read the write-combined upload memory, which Microsoft's Map
+              // remarks say to avoid (reads work but are prohibitively slow).
               NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg = {
                   .triangleCount = desc_triangles,
                   .vertexCount = desc_vertices,
                   .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
-                  .baseGeometryIndexAndFlags = static_cast<NvU32>(masked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
-                                                                         : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
+                  .baseGeometryIndexAndFlags = static_cast<NvU32>(
+                      masked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
+                             : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
                   .indexBufferStride = 1,
                   .geometryIndexAndFlagsBufferStride = 4,
                   .indexBuffer = set_pool_->GetGPUVirtualAddress() + ((uint64_t{set.offset} + set.clusters) * 16) + (uint64_t{desc_triangle} * 3),
@@ -10382,7 +10386,8 @@ class RtScene12 {
           for (uint32_t first = 0; first < unit_triangles && cluster_count - templated_clusters < built_limit_; first += cluster_triangles) {
             const uint32_t count = std::min(cluster_triangles, unit_triangles - first);
             assert(cluster_count - compact_clusters < slot->cluster_captures);
-            // Built whole, then stored once: its bitfields' stores would read the write-combined upload memory.
+            // Built whole, then stored once: a bitfield store would read the write-combined upload memory, which Microsoft's Map
+            // remarks say to avoid (reads work but are prohibitively slow).
             args[cluster_count - compact_clusters] = {
                 .clusterId = cluster_count,
                 .triangleCount = count,
@@ -10877,14 +10882,14 @@ class RtScene12 {
       // The records' BLAS addresses (bit 0: drawn moving now, bit 1: grass, bit 2: drawn this frame: from the drawn list
       // when it holds the placed meshes (RT_DRAWN_PLACED) and is not full, else every one; bit 3: all its instances in this
       // request's placements), then the jobs. The table is built in record_blas_ and copied once: its ORs would read the
-      // write-combined upload memory, which Microsoft forbids (ID3D12Resource::Map remarks).
+      // write-combined upload memory, which Microsoft's Map remarks say to avoid (reads work but are prohibitively slow).
       CpuMark(L"BLAS table");
       std::ranges::fill(record_blas_, uint64_t{0});
       const bool drawn_known = (shared.rt_flags & dlaa_bridge::RT_DRAWN_PLACED) != 0 && drawn_count < dlaa_bridge::RT_DRAWN;
       for (const auto& [key, mesh] : meshes_) {
         if (mesh.placed) {
           record_blas_[mesh.record] = mesh.blas.address | (mesh.grass ? 2u : 0u) | ((!drawn_known || mesh.drawn_frame == scene_frame) ? 4u : 0u) | (mesh.moved ? 16u : 0u)
-                                     | (mesh.solid_cut_out ? 32u : 0u);
+                                      | (mesh.solid_cut_out ? 32u : 0u);
         }
       }
       CpuMark(L"place jobs");
@@ -10902,7 +10907,9 @@ class RtScene12 {
           mesh.moved = true;
           record_blas_[mesh.record] |= 17u;
         }
-        if ((draw.flags & dlaa_bridge::RT_PLACE_WHOLE) != 0) record_blas_[mesh.record] |= 8u;
+        if ((draw.flags & dlaa_bridge::RT_PLACE_WHOLE) != 0) {
+          record_blas_[mesh.record] |= 8u;
+        }
         const std::array<uint32_t, 8> job = {placed_drawn, draw.instances, draw.first_vertex,
                                              (mesh.foliage ? PLACE_FOLIAGE : 0u) | ((draw.flags & dlaa_bridge::RT_PLACE_HIDDEN) != 0 ? PLACE_HIDDEN : 0u)
                                                  | (mesh.grass ? PLACE_GRASS : 0u) | (mesh.solid_cut_out ? PLACE_CUT_OUT : 0u),
