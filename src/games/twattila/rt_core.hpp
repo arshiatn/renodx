@@ -182,10 +182,12 @@ struct Settings {
   // Not RTXDI's Basic alone yet, two parts of it are the helper's:
   // [OURS: Basic's second walk zeroes a neighbour whose Jacobian is outside 0.1-10 (rt_path.hlsli jacobian_cut, older code
   // shared with the spatial merge); RTXDI's GI Basic has no Jacobian term there (GI/SpatialResampling.hlsli:122-177). No
-  // measurement behind it: moves to RTXDI's form in the helper.]
-  // [OURS: Basic also turns on Validate's kept light (rt_d3d12.hpp "both or neither", 9d8b2708c); RTXDI's mode changes
-  // only the resampling normalization and has no validation pass. No measurement for the pairing: to be split in the
-  // helper.]
+  // measurement behind it: moves to RTXDI's form in the helper (R-1812's J-kept arm).]
+  // [OURS: Validate, the history's re-check with the light now (rt_path.hlsli Validate), runs in every mode: RTXDI GI has
+  // no validation pass. Off puts the light now in the stored light's place (ours); Basic and Raytraced keep the stored
+  // light (rt_d3d12.hpp "both or neither", 9d8b2708c), RTXDI GI's form: its reservoirs keep their stored radiance and
+  // never read it again (GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229). Tying that to the bias mode is ours,
+  // with no measurement: R-1847's PIC-REF (kept, refreshed, no Validate) picks.]
   uint32_t reuse_balanced = 1;
   // Importance-Sampled Torch Shadows (Experimental): two shadow rays a pixel toward the local lights, picked by their light.
   bool light_importance = false;
