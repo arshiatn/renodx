@@ -60,8 +60,11 @@ RWTexture2D<float4> nrd_reflection : register(u50);        // out (PATH_NRD, the
 // RT_RESERVOIR_COMPACT (G4): the position's bits, f16 sqrt(W) (W past f16's 65504 kept) | M; the light RGB9E5, its
 // normal | the texel's (8 + 8 octahedral, SNORM). A non-finite light or W is stored empty (W 0, M 0), never as a bright
 // or huge sample. rec_scan finds such values in a play of the 32-byte layout, where they reach the bounce. M: samples.w
-// >> 16 (G4), data.y >> 16 (32-byte; in the mode's Basic twins its low 10 bits, the age the top 6: RESERVOIR_AGE);
-// ReflectReservoirTexel's early return writes only that texture.
+// >> 16 (G4), data.y >> 16 (32-byte): M its low 10 bits, the age the top 6 (the mode's Basic twins write it: RESERVOIR_AGE;
+// every other build stores M <= 20 x 16 + 16 = 336 (GI) or 20 + 16 (Own ReSTIR) with age 0, so its mask is exact there).
+// Every load masks M (coord 12-11, Option B): the hybrid's first frame after the mode reads the mode's M, not M | age
+// << 10. CONTROL_RESERVOIR_M_UNMASKED (tests): the load before the mask, the hybrid's byte proof (its headers == the
+// parent's). ReflectReservoirTexel's early return writes only that texture.
 #if RT_RESERVOIR_COMPACT
 typedef uint4 ReservoirPoint;
 typedef uint2 ReservoirData;
@@ -1462,11 +1465,13 @@ Reservoir LoadReservoir(RWTexture2D<ReservoirPoint> samples, RWTexture2D<Reservo
   Reservoir reservoir;
   reservoir.hit = asfloat(sample_point.xyz);
   reservoir.weight = f16tof32(sample_point.w) * f16tof32(sample_point.w);
-#if defined(RESERVOIR_AGE)
+#if defined(RESERVOIR_AGE) || !defined(CONTROL_RESERVOIR_M_UNMASKED)
   reservoir.count = (float)((sample_point.w >> 16) & 1023u);
-  reservoir.age = sample_point.w >> 26;
 #else
   reservoir.count = (float)(sample_point.w >> 16);
+#endif
+#if defined(RESERVOIR_AGE)
+  reservoir.age = sample_point.w >> 26;
 #endif
   reservoir.light = float3(packed.x & 511u, (packed.x >> 9) & 511u, (packed.x >> 18) & 511u)  // RGB9E5
                     * exp2((float)(packed.x >> 27) - 24.f);
@@ -1479,11 +1484,13 @@ Reservoir LoadReservoir(RWTexture2D<ReservoirPoint> samples, RWTexture2D<Reservo
   reservoir.hit = sample_point.xyz;
   reservoir.weight = sample_point.w;
   reservoir.light = float3(f16tof32(packed.x), f16tof32(packed.x >> 16), f16tof32(packed.y));
-#if defined(RESERVOIR_AGE)
+#if defined(RESERVOIR_AGE) || !defined(CONTROL_RESERVOIR_M_UNMASKED)
   reservoir.count = (float)((packed.y >> 16) & 1023u);
-  reservoir.age = packed.y >> 26;
 #else
   reservoir.count = (float)(packed.y >> 16);
+#endif
+#if defined(RESERVOIR_AGE)
+  reservoir.age = packed.y >> 26;
 #endif
   reservoir.hit_normal = (packed.z != 0u) ? OctahedralDecode(packed.z) : 0.f;
   return reservoir;
