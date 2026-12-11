@@ -5661,14 +5661,14 @@ class RtScene12 {
         // says why once, R-1796 NIT 10); its entry and kernels after the reuse. No counter: on change only.
         if (!reflections && !unified_gi) {
           const uint32_t gi_reasons = (path_traced ? 0u : 1u) | ((unified_primary_frame_ == frame) ? 0u : 2u) | ((carried_mode == 0) ? 0u : 4u)
-                                      | (rtxdi_asked ? 8u : 0u) | (reuse_suspects ? 16u : 0u) | (probe_frame ? 32u : 0u) | (test_rows ? 64u : 0u)
+                                      | (rtxdi_asked ? 8u : 0u) | (reuse_suspects ? 16u : 0u) | ((probe_frame && !probe_twin) ? 32u : 0u) | (test_rows ? 64u : 0u)
                                       | (sharc ? 128u : 0u) | (gi_swapped ? 256u : 0u);
           const bool left = unified_gi_frame_ != UINT32_MAX && unified_gi_frame_ + 1 == frame;
           if (details_ && (left || (unified_asked && gi_reasons != unified_gi_reasons_))) {
             slow_report_ += std::format("{}[TW ray tracing] Unified mode GI {} at frame {}:{}{}{}{}{}{}{}{}{}{}.", (slow_report_.empty() ? "" : "\n"),
                                         (left ? "leaves" : "waits"), frame, (path_traced ? "" : " no paths"), (unified_asked ? "" : " not asked"),
                                         ((unified_primary_frame_ == frame) ? "" : " no primary"), ((carried_mode == 0) ? "" : " lights"),
-                                        (rtxdi_asked ? " rtxdi" : ""), (reuse_suspects ? " tests" : ""), (probe_frame ? " probe" : ""),
+                                        (rtxdi_asked ? " rtxdi" : ""), (reuse_suspects ? " tests" : ""), ((probe_frame && !probe_twin) ? " probe" : ""),
                                         (test_rows ? " rows" : ""), (sharc ? " sharc" : ""), (gi_swapped ? " swap" : ""));
           }
           unified_gi_reasons_ = (unified_asked ? gi_reasons : 0u);
