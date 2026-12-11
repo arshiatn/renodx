@@ -10,7 +10,21 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-11 11:50 (owner: coord unless named)
+## State 12-11 12:06 (owner: coord unless named)
+
+- [ ] ATN 12-11 ~12:0x: R-1681 DECIDED: RR before tone mapping (D3, RRG 3.1) = default + judging domain (def_1211 flips Attila 64's
+  row). All his in-game checks come after the whole GPU plan (+ CPU): look-gated official switches go on now (R-1815 / R-1816 /
+  R-1817). SHaRC default On (R-811) right after R-1813's zero clear; hang soak after b11 on his word. SER the RTXPT way = important
+  (R-1827, ser_1211 design). Official-method rule now in root AGENTS.md (every subagent); nv_guard check R-1828; KEEP-b source
+  check kbs_1211 (R-1829).
+- [ ] Audits DONE (coord_\audit_ours_summary_1211.md, 181 rows: ALREADY 69, KEEP-a 46, KEEP-b 16, SWITCH 49) -> rows R-1813..R-1826.
+- [ ] b11 path (R-1542): c16p 2b APPROVE WITH NITS x2 (rvc16pbs, rvc16pbo) -> c16pn_1211 NIT round (R-1830); lt9 items 11-13 (13 =
+  PerfFix step line, R-1831); c17bp chain2 gate g2 running; then 6e + stamp merger, G0b + RH42 + RHCET window.
+- [ ] GPU: rvfx12o FIX FIRST (M1 text only + S1 noise in r0, S4, S5, S6) -> one fx12 fix round after fqfx12 (Fable) lands. Running:
+  s2k1 (K0 + K1), p14rb (p14u uncapped), ku3b NS-U3 rerun (frame-pass fix), water14 (faded guide, else EnvBRDFApprox2).
+- Log: tools\tw\testbin\scratch\coord_\after_audits_1211.md; plan all_plans_1127.md (plan_check CLEAN 12:04, 1392 ids).
+
+### Earlier state 12-11 11:20 (owner: coord unless named)
 
 - [ ] ATN 12-11 ~05:5x (R-1542, R-800): b11 ready any moment (maybe tonight, on his 'run b11'); GPU plan incl. unified PT; no
   time-intensive game run while agents need builds / GPU. ATN 11:1x answered the 8 questions (plan .before_1211k: R-1542 / R-1600 /
