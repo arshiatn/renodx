@@ -2064,14 +2064,52 @@ bool RAB_GetNeighborSelectionSurface(int2 texel, out float3 normal, out float3 p
 
 // ReuseTexel's neighbour `neighbour` of texel `id`: a texel within REUSE_RADIUS (it may fall off the texels or on `id`);
 // in the REUSE_COMPATIBLE builds the one Matched ReSTIR Neighbours picked (ReuseTexel's compatible_picks).
+// The unified mode's paired arm (U3 item 4, G3; REUSE_UNIFIED_PAIRED: RENODX_TW_UNIFIED_PAIRED, the host's only while its
+// patterns are made): Falcor's paired neighbours instead, so texel b is the i-th neighbour of a exactly when a is b's
+// (texels and their deltas moved together by one transform a frame; [P26 §7]). src: Falcor
+// Source\Modules\ReSTIRPathTracing\PairedNeighborTransform.slang :37-91 (the transform: offset (15 + 14 bits of one number
+// a frame) mod the image, then mod the tile, flip x, flip y, transpose; the delta transposed, then flipped) and :97-99
+// (dx = (v & 0xFF) - 128, dy = (v >> 8) - 128), the shipped PairedReusePattern tiles (BSD-3; credits.hpp): default and
+// Lean neighborCount5-stdev5.3, Near neighborCount3-stdev2.7. deviation: the tiles packed one after another, each at its
+// own size's stride (rt_d3d12.hpp PAIRING's layout; Falcor reads 256 x 256 x index + y x size + x, :100-103), so this read
+// does not copy Falcor's index; the frame's number from Pcg4d's lane .y of (0, 0, frame, DIM_PAIR_FRAME), Falcor's from
+// a sampler seeded by the frame alone (SpatialResampling.cs.slang :129-130); deviation from [P26 §7]'s sigma (3.2 / 6.4):
+// Falcor's nearest shipped tiles (A6.2, CD13). ours: no precomputed shifts (Falcor's paired pass reads the neighbour's
+// shift as its inverse, :155-176): our inverse shift traces nothing (ReuseTarget, ReuseJacobian), so each texel computes
+// both directions itself. Every texel still reuses every frame (the transform moves the pattern, not the coverage).
 #if defined(REUSE_COMPATIBLE)
 static uint3 compatible_picks;  // the texels picked, x | y << 16 (~0: none, off the texels)
+#elif defined(UNIFIED_PT)
+RWBuffer<uint> pairing : register(u88);
+static const uint PAIRING_TILES = 8u;  // rt_d3d12.hpp's: words 0-7 the tiles' starts (uint16s after the 16 words), 8-15 sizes
 #endif
 int2 ReuseNeighbourTexel(uint2 id, uint neighbour) {
 #if defined(REUSE_COMPATIBLE)
   const uint pick = (neighbour == 0u) ? compatible_picks.x : ((neighbour == 1u) ? compatible_picks.y : compatible_picks.z);
   return (pick == ~0u) ? int2(-1, -1) : int2(pick & 0xFFFFu, pick >> 16);
 #else
+#if defined(UNIFIED_PT)
+  if ((reuse_tests & REUSE_UNIFIED_PAIRED) != 0u) {
+    const uint transform = Pcg4d(uint4(0u, 0u, frame, DIM_PAIR_FRAME)).y;
+#if defined(REUSE_NEAR)
+    const uint tile = 5u + neighbour;
+#else
+    const uint tile = neighbour;
+#endif
+    const uint size = pairing[PAIRING_TILES + tile];
+    uint2 at = (id + uint2((transform & 0x7FFFu) % bounce_width, ((transform >> 15) & 0x3FFFu) % bounce_height)) % size;
+    if ((transform & (1u << 29)) != 0u) at.x = size - 1u - at.x;
+    if ((transform & (1u << 30)) != 0u) at.y = size - 1u - at.y;
+    if ((transform & (1u << 31)) != 0u) at = at.yx;
+    const uint index = pairing[tile] + at.y * size + at.x;
+    const uint packed = (pairing[2u * PAIRING_TILES + (index >> 1)] >> ((index & 1u) * 16u)) & 0xFFFFu;
+    int2 delta = int2(packed & 0xFFu, packed >> 8) - 128;
+    if ((transform & (1u << 31)) != 0u) delta = delta.yx;
+    if ((transform & (1u << 29)) != 0u) delta.x = -delta.x;
+    if ((transform & (1u << 30)) != 0u) delta.y = -delta.y;
+    return int2(id) + delta;
+  }
+#endif
   const float angle = 6.2831853f * Random(uint4(id, frame, DIM_REUSE_NEIGHBOUR + neighbour * 2u));
   const float radius = REUSE_RADIUS * sqrt(Random(uint4(id, frame, DIM_REUSE_NEIGHBOUR + neighbour * 2u + 1u)));
   return int2(id) + int2(round(float2(cos(angle), sin(angle)) * radius));

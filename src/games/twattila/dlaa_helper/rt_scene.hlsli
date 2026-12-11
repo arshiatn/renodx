@@ -889,6 +889,8 @@ static const uint DIM_DI_TEMPORAL = 38u << 12;  // rt_di_temporal
 static const uint DIM_DI_SPATIAL = 39u << 12;   // rt_di_spatial
 static const uint DIM_DI_SPATIOTEMPORAL = 40u << 12;  // rt_di_spatiotemporal (the fused variant: its temporal tries and neighbours)
 static const uint DIM_SUBSAMPLE = 41u << 12;  // PathTraceTexel's CONTROL_SUBSAMPLE coin (U0r, unified_pt.md A2.3 row 20)
+// The unified mode's GI (U3, A2.3: the next free kinds; its -D UNIFIED_PT twins only):
+static const uint DIM_PAIR_FRAME = 42u << 12;  // ReuseNeighbourTexel's paired transform a frame (lanes 0, 0, frame: one for every texel; item 4)
 // Torch Light in Path-Traced GI's ReGIR picks (rt_path.hlsli TorchLight): its caller's seed with the kind moved up by this,
 // so each caller's kind k takes kind k + 64 of its own (every kind above stays below 64).
 static const uint TORCH_KIND_SHIFT = 64u << 12;
