@@ -919,6 +919,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // Each pair or thunk rewrite and the check site behind it are one group of one rewrite: a refusal takes out that
   // group alone and nothing of it is written. With [Attila64Plugin] StlfPairArm 0 (a test arm) the three pair rewrites
   // are only checked, and their groups stay in.
+  if ((block.rows_tried & RowBit(ROW_GAME_CODE)) == 0) {
+    // The list sort's one line of a start, here for the row left out: the sort step below has the other four.
+    loader->log("renodx_attila64: scenery sort: off (the game code row is out)");
+  }
   // The 20-byte element copy (STLF_DEFC29 and the three sites behind it, one group, then their check site): the game
   // copies an element's last 8 bytes with one load right after its callers stored them as two floats; the four sites
   // together copy the element as five dwords through edx. They leave rdx and xmm0 with other values than the game's:
@@ -1004,7 +1008,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       } else {
         loader->log("renodx_attila64: scenery sort: off (the game code row is off)");
       }
-      if (census) {
+      if (census && windows_written != 0) {
         loader->log("renodx_attila64: scenery sort census: on (each list by its window's own sort, a copy by ours; "
                     "one frame to %ls)",
                     list_sort::census.trace_path.c_str());

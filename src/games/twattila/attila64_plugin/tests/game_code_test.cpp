@@ -1234,11 +1234,24 @@ struct SortFrameCounts {
   size_t tie_lists = 0;               // lists with two equal keys that did not come in order
   std::array<size_t, 3> differ = {};  // lists not in std::stable_sort's order after: the sort, M1, M11
 };
-// Each list is built again from its keys, on instances that lie in the order of the pointers the game's lay in.
-SortFrameCounts SortFrameThroughControls(std::span<const char> frame) {
-  using SortFn = list_sort::SortPath (*)(void**, void**, uint64_t, uintptr_t, uintptr_t) noexcept;
-  constexpr std::array<SortFn, 3> SORTS = {
-      &list_sort::SortByKey50<0>, &list_sort::SortByKey50<1>, &list_sort::SortByKey50<11>};
+using FrameSortFn = list_sort::SortPath (*)(void**, void**, uint64_t, uintptr_t, uintptr_t) noexcept;
+// The sort, M1 (an insertion past equal keys) and M11 (a backward scatter).
+constexpr std::array<FrameSortFn, 3> FRAME_SORTS = {
+    &list_sort::SortByKey50<0>, &list_sort::SortByKey50<1>, &list_sort::SortByKey50<11>};
+// The file reader's exit codes: none is a count of failed checks' usual size, EXIT_SKIPPED (77) or 1.
+enum SortFileExit : int { SORT_FILE_PASS = 0, SORT_FILE_FAIL = 81, SORT_FILE_INVALID = 82 };
+// INVALID: no file, an empty one or a cut one. FAIL: the sort leaves a list out of order, or the frame holds ties
+// that came out of order and neither control differs on any list.
+[[nodiscard]] SortFileExit SortFrameVerdict(const SortFrameCounts& counts) {
+  if (!counts.whole || counts.lists == 0) return SORT_FILE_INVALID;
+  if (counts.differ[0] != 0 || (counts.tie_lists != 0 && counts.differ[1] + counts.differ[2] == 0)) {
+    return SORT_FILE_FAIL;
+  }
+  return SORT_FILE_PASS;
+}
+// Each list is built again from its keys, on instances that lie in the order of the pointers the game's lay in, and
+// goes through each of `sorts` (FRAME_SORTS; a test's own to show the verdicts).
+SortFrameCounts SortFrameThroughControls(std::span<const char> frame, const std::array<FrameSortFn, 3>& sorts) {
   const auto key_before = [](const void* left, const void* right) {
     return list_sort::KeyOf(left) < list_sort::KeyOf(right);
   };
@@ -1277,9 +1290,9 @@ SortFrameCounts SortFrameThroughControls(std::span<const char> frame) {
     if (list != expected && std::ranges::adjacent_find(expected, {}, &list_sort::KeyOf) != expected.end()) {
       ++counts.tie_lists;
     }
-    for (size_t sort = 0; sort < SORTS.size(); ++sort) {
+    for (size_t sort = 0; sort < sorts.size(); ++sort) {
       std::vector<void*> sorted = list;
-      SORTS[sort](sorted.data(), sorted.data() + sorted.size(), 0,
+      sorts[sort](sorted.data(), sorted.data() + sorted.size(), 0,
                   reinterpret_cast<uintptr_t>(&SortingListLoop<0>), reinterpret_cast<uintptr_t>(&IdleListFinal));
       if (sorted != expected) {
         ++counts.differ[sort];
@@ -1293,37 +1306,43 @@ SortFrameCounts SortFrameThroughControls(std::span<const char> frame) {
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+  // A census start's one-frame file alone, offline: no game range and no DLL (the sort is this test's own copy of
+  // list_sort.hpp). The sort must keep every list in std::stable_sort's order; where the frame holds lists with ties
+  // that came out of order, M1 or M11 must not. Exit SORT_FILE_PASS, SORT_FILE_FAIL or SORT_FILE_INVALID.
+  if (argc > 1 && std::wcscmp(argv[1], L"-sortfile") == 0) {
+    std::vector<char> frame;
+    if (argc > 2) {
+      std::ifstream frame_file(argv[2], std::ios::binary);
+      frame.assign(std::istreambuf_iterator<char>(frame_file), std::istreambuf_iterator<char>());
+    }
+    const SortFrameCounts counts = SortFrameThroughControls(frame, FRAME_SORTS);
+    std::printf("sort file: %zu bytes, %zu lists, %zu with ties that came out of order; lists not in "
+                "std::stable_sort's order after the sort %zu, after M1 %zu, after M11 %zu\n",
+                frame.size(), counts.lists, counts.tie_lists, counts.differ[0], counts.differ[1], counts.differ[2]);
+    const SortFileExit verdict = SortFrameVerdict(counts);
+    switch (verdict) {
+      case SORT_FILE_PASS:
+        std::printf("PASS: %s\n", ((counts.tie_lists != 0) ? "the controls differ on the frame's ties"
+                                                           : "no list with ties out of order, the test's own tie "
+                                                             "lists stand as the control"));
+        break;
+      case SORT_FILE_FAIL:
+        std::printf("FAIL: %s\n", ((counts.differ[0] != 0) ? "the sort leaves lists out of order"
+                                                           : "neither control differs on a frame with ties"));
+        break;
+      default: std::printf("INVALID: no one-frame file, an empty one or a cut one\n"); break;
+    }
+    return verdict;
+  }
   // First, before anything else can map there. Executable: the references are the game's own code.
   if (!ReserveGame(PAGE_EXECUTE_READWRITE)) {
     std::printf("SKIPPED: the game range 0x400000..0x527d000 is taken\n");
     return EXIT_SKIPPED;
   }
   if (argc < 3) {
-    std::printf("SKIPPED: game_code_test.exe <renodx_attila64.dll> <game ELF> [-bench | -sortfile <one-frame file>]\n");
+    std::printf("SKIPPED: game_code_test.exe <renodx_attila64.dll> <game ELF> [-bench], or game_code_test.exe "
+                "-sortfile <one-frame file>\n");
     return EXIT_SKIPPED;
-  }
-  // L-R0d, offline: a census start's one-frame file alone. The sort must keep every list in std::stable_sort's
-  // order; where the frame holds lists with ties that came out of order, M1 or M11 must not.
-  if (argc > 4 && std::wcscmp(argv[3], L"-sortfile") == 0) {
-    std::ifstream frame_file(argv[4], std::ios::binary);
-    const std::vector<char> frame{std::istreambuf_iterator<char>(frame_file), std::istreambuf_iterator<char>()};
-    const SortFrameCounts counts = SortFrameThroughControls(frame);
-    std::printf("sort file: %zu bytes, %zu lists, %zu with ties that came out of order; lists not in "
-                "std::stable_sort's order after the sort %zu, after M1 %zu, after M11 %zu\n",
-                frame.size(), counts.lists, counts.tie_lists, counts.differ[0], counts.differ[1], counts.differ[2]);
-    if (!counts.whole || counts.lists == 0) {
-      std::printf("INVALID: no one-frame file, an empty one or a cut one\n");
-      return EXIT_FAILURE;
-    }
-    if (counts.differ[0] != 0 || (counts.tie_lists != 0 && counts.differ[1] + counts.differ[2] == 0)) {
-      std::printf("FAIL: %s\n", ((counts.differ[0] != 0) ? "the sort leaves lists out of order"
-                                                         : "neither control differs on a frame with ties"));
-      return EXIT_FAILURE;
-    }
-    std::printf("PASS: %s\n", ((counts.tie_lists != 0) ? "the controls differ on the frame's ties"
-                                                       : "no list with ties out of order: T-S2's own ties stand as "
-                                                         "the control"));
-    return EXIT_SUCCESS;
   }
   GameImage image;
   if (const int mapped = MapGameElf(argv[2], &image); mapped != 0) return mapped;
@@ -2455,8 +2474,10 @@ int wmain(int argc, wchar_t** argv) {
     Expect(result == 0 && rows_are(plugin, 0, GAME_CODE, 0) && logged_line(site_line(HALF_SITE, "skipped (OFF)"))
                && logged_line(site_line(ROWS_SITE, "skipped (OFF)")) && Logged("sprites off, game code off")
                && !Logged("groups in") && near_code_used == used_before && holds_game_bytes(HALF_SITE)
-               && holds_game_bytes(ROWS_SITE),
-           "row: the install key 0 leaves the row out, and out of the rows tried, with no line for its groups");
+               && holds_game_bytes(ROWS_SITE)
+               && logged_count("renodx_attila64: scenery sort: off (the game code row is out)") == 1,
+           "row: the install key 0 leaves the row out, and out of the rows tried, with no line for its groups and "
+           "one line for the list sort");
     // G-14: a held range apart from its site (no row of the table has one yet) is compared whole, with the site
     // written or not; a range around its site is not, once the site is written. The image holds the game's bytes.
     HeldRange apart = HALF_RANGE;
@@ -2763,20 +2784,21 @@ int wmain(int argc, wchar_t** argv) {
         ++lone;
       }
       // call (0x15) or jmp (0x25) qword [rip + 2]; jmp short +8; the address.
-      const auto through_own_address = [](uint8_t opcode, uintptr_t target) {
+      // (`displacement` other than 2: the same bytes with an address that is not the window's last 8 bytes.)
+      const auto through_own_address = [](uint8_t opcode, uintptr_t target, int32_t displacement = 2) {
         std::vector<uint8_t> bytes = {0xff, opcode, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x08, 0, 0, 0, 0, 0, 0, 0, 0};
+        std::memcpy(bytes.data() + 2, &displacement, sizeof(displacement));
         std::memcpy(bytes.data() + 8, &target, sizeof(target));
         return bytes;
       };
-      // mov rax, target; call rax, or with `r9` mov r9, target; jmp r9; then the game's bytes.
-      const auto through_register = [](const Site& site, bool r9, uintptr_t target) {
+      // `load` (mov r64, imm64's two bytes: 48 b8 is rax, 49 b9 is r9), the target, `then` (ff d0 is call rax,
+      // ff e0 jmp rax, 41 ff d1 call r9, 41 ff e1 jmp r9); then the game's bytes.
+      const auto through_register = [](const Site& site, std::array<uint8_t, 2> load, uintptr_t target,
+                                       std::initializer_list<uint8_t> then) {
         std::vector<uint8_t> bytes(site.window.begin() + SITE_MARGIN, site.window.begin() + SITE_MARGIN + site.length);
-        std::vector<uint8_t> code = {0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xd0};
-        if (r9) {
-          code = {0x49, 0xb9, 0, 0, 0, 0, 0, 0, 0, 0, 0x41, 0xff, 0xe1};
-        }
-        std::memcpy(code.data() + 2, &target, sizeof(target));
-        std::ranges::copy(code, bytes.begin());
+        std::ranges::copy(load, bytes.begin());
+        std::memcpy(bytes.data() + load.size(), &target, sizeof(target));
+        std::ranges::copy(then, bytes.begin() + load.size() + sizeof(target));
         return bytes;
       };
       // The game's window with the rel32 of the call at `call_at` pointing at `target`.
@@ -2838,8 +2860,8 @@ int wmain(int argc, wchar_t** argv) {
         write_ini(true, true);
         LoneWindows second_call = others_sorts;
         second_call[0] = game_call_to(*lone_sites[0], list_sort::WINDOW_BYTES - list_sort::WINDOW_CALL_BYTES, near_code);
-        second_call[1] = through_register(*lone_sites[1], false, stand_in_code);
-        second_call[2] = through_register(*lone_sites[2], true, reinterpret_cast<uintptr_t>(relay));
+        second_call[1] = through_register(*lone_sites[1], {0x48, 0xb8}, stand_in_code, {0xff, 0xd0});
+        second_call[2] = through_register(*lone_sites[2], {0x49, 0xb9}, reinterpret_cast<uintptr_t>(relay), {0x41, 0xff, 0xe1});
         write_lone(second_call);
         const auto [plugin, result] = init_case(L"sort_others_sort_key_absent", 0);
         Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
@@ -2857,7 +2879,7 @@ int wmain(int argc, wchar_t** argv) {
         // is not PerfFix's. The windows' refusal stands, each with a line of the bytes found.
         sort_ini(true, L"1");
         const LoneWindows unknown = {through_own_address(0x15, targets[0].loop),
-                                     through_register(*lone_sites[1], false, reinterpret_cast<uintptr_t>(no_code)),
+                                     through_register(*lone_sites[1], {0x48, 0xb8}, reinterpret_cast<uintptr_t>(no_code), {0xff, 0xd0}),
                                      through_own_address(0x25, other_module_code)};
         write_lone(unknown);
         const auto [plugin, result] = init_case(L"sort_unknown_code", 0);
@@ -2883,6 +2905,92 @@ int wmain(int argc, wchar_t** argv) {
                    && lines_with("the bytes around it are not the game's either") == 1,
                "scenery sort (stand-aside): another party's shape with a changed byte behind the window is unknown "
                "code");
+      }
+      {
+        // A loaded address the next instruction does not go through: call rcx behind mov rax, jmp rax behind mov r9,
+        // call r8 behind mov rax. No branch is read, whatever the address.
+        sort_ini(true, L"1");
+        const LoneWindows other_register = {
+            through_register(*lone_sites[0], {0x48, 0xb8}, reinterpret_cast<uintptr_t>(relay), {0xff, 0xd1}),
+            through_register(*lone_sites[1], {0x49, 0xb9}, stand_in_code, {0xff, 0xe0}),
+            through_register(*lone_sites[2], {0x48, 0xb8}, reinterpret_cast<uintptr_t>(relay), {0x41, 0xff, 0xd0})};
+        write_lone(other_register);
+        const auto [plugin, result] = init_case(L"sort_other_register", 0);
+        Expect(groups_in(plugin, result, lone_sites.size(), *lone_sites[0], REFUSAL_DIFFERS)
+                   && windows_are(other_register, "skipped (DIFFERS)", "applied") && logged_count(sort_line(4)) == 1
+                   && lines_with("no branch read to 0 in nothing, perffix64 loaded: unknown code") == 3
+                   && lines_with(" holds 48 b8 ") == 2 && lines_with(" holds 49 b9 ") == 1,
+               "scenery sort (stand-aside): an address loaded into one register and a call or jmp through another "
+               "is unknown code");
+      }
+      {
+        // A call or jmp through an address that is not inside the window: far behind it, before it, and one byte
+        // past its end. Nothing outside the window is read.
+        sort_ini(true, L"1");
+        const LoneWindows far_address = {through_own_address(0x15, reinterpret_cast<uintptr_t>(relay), 0x100),
+                                         through_own_address(0x25, stand_in_code, -8),
+                                         through_own_address(0x15, reinterpret_cast<uintptr_t>(relay), 3)};
+        write_lone(far_address);
+        const auto [plugin, result] = init_case(L"sort_far_address", 0);
+        Expect(groups_in(plugin, result, lone_sites.size(), *lone_sites[0], REFUSAL_DIFFERS)
+                   && windows_are(far_address, "skipped (DIFFERS)", "applied") && logged_count(sort_line(4)) == 1
+                   && lines_with("no branch read to 0 in nothing, perffix64 loaded: unknown code") == 3
+                   && lines_with(" holds ff ") == 3,
+               "scenery sort (stand-aside): a call or jmp through an address outside the window is unknown code");
+      }
+      {
+        // A census start beside another party's sorts, with the other forms of the shapes (a jmp rel32, a jmp
+        // through rax, a call through r9): the four windows of the shared pair get census entries, the three stay
+        // that party's. 10,000 lists of 40 keys that all differ through the four: the line counts none at the three.
+        sort_ini(true, L"1");
+        WritePrivateProfileStringW(INI_SECTION, INI_SORT_CENSUS, L"1", ini_path.c_str());
+        LoneWindows other_forms = {
+            game_call_to(*lone_sites[0], 0, near_code),
+            through_register(*lone_sites[1], {0x48, 0xb8}, stand_in_code, {0xff, 0xe0}),
+            through_register(*lone_sites[2], {0x49, 0xb9}, reinterpret_cast<uintptr_t>(relay), {0x41, 0xff, 0xd1})};
+        other_forms[0][0] = 0xe9;
+        write_lone(other_forms);
+        const auto [plugin, result] = init_case(L"sort_census_others_sort", 0);
+        const bool census_beside_others =
+            result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && windows_are(other_forms, KEPT_WORDS, "applied")
+            && logged_count("renodx_attila64: scenery sort: 4 of 7 windows, 3 left to another party's sort") == 1
+            && lines_with("scenery sort census: on (") == 1 && lines_with("its first instruction goes to") == 1
+            && lines_with("its first instruction loads the address its second goes to") == 2
+            && lines_with(": another party's sort") == 3;
+        std::array<SceneryInstance, 40> items;
+        for (size_t index = 0; index < items.size(); ++index) {
+          items[index].key = (index + 1) * 0x9e3779b97f4a7c15;
+        }
+        // Every window's own functions are stand-ins, the three's too: an entry that counted for another window
+        // (control M17b) would call them.
+        for (const list_sort::WindowTargets& target : targets) {
+          WriteJump(target.loop, reinterpret_cast<void*>(&SortingListLoop<0>));
+          WriteJump(target.final_pass, reinterpret_cast<void*>(&IdleListFinal));
+        }
+        std::string census_line = "renodx_attila64: scenery sort census at 10000 lists: ";
+        for (size_t window = 0; window < WINDOWS; ++window) {
+          const Site& site = SITES[list_sort::WINDOW_LABELS[window]];
+          if (pair_of[window] == 0) {
+            list_sort::ListSortFn entry = nullptr;
+            std::memcpy(&entry, at(site.address) + 8, sizeof(entry));
+            for (size_t number = 0; number < 10'000 / shared_pair_windows; ++number) {
+              std::array<void*, 40> list;
+              for (size_t index = 0; index < list.size(); ++index) {
+                list[index] = &items[index];
+              }
+              entry(list.data(), list.data() + list.size(), 0x5a17);
+            }
+          }
+          char words[160];
+          std::snprintf(words, sizeof(words), "%#x %zu lists, 0 with ties, 0 D_key, 0 D_tie, orig stable %s%s",
+                        site.address, ((pair_of[window] == 0) ? (10'000 / shared_pair_windows) : 0),
+                        ((pair_of[window] == 0) ? "yes" : "n/a"), ((window + 1 < WINDOWS) ? "; " : ""));
+          census_line += words;
+        }
+        census_line += " | n<=32 0, in-order 0, radix 10000, packed 0, pair 10000, largest n 40";
+        Expect(census_beside_others && logged_count(census_line) == 1,
+               "scenery sort census (stand-aside): with the test arm's key the windows left to another party's sort "
+               "stay that party's and count no list (orig stable n/a), the other four count theirs");
       }
       if (stand_in != nullptr) {
         FreeLibrary(stand_in);
@@ -3307,7 +3415,7 @@ int wmain(int argc, wchar_t** argv) {
       // L-R0d's reader: that file's lists stay in order through the sort; a file of its own with ties out of order
       // (20 items for the insertion, 5,000 for the radix passes) shows M1 and M11 on one list each; a cut file is
       // not whole.
-      const SortFrameCounts frame_counts = SortFrameThroughControls(frame);
+      const SortFrameCounts frame_counts = SortFrameThroughControls(frame, FRAME_SORTS);
       std::vector<char> tie_frame(list_sort::TRACE_MAGIC.begin(), list_sort::TRACE_MAGIC.end());
       for (const uint32_t count : {uint32_t{20}, uint32_t{5000}}) {
         const std::array<uint32_t, 2> head = {SITES[list_sort::WINDOW_LABELS[0]].address, count};
@@ -3319,13 +3427,37 @@ int wmain(int argc, wchar_t** argv) {
                            reinterpret_cast<const char*>(item.data() + item.size()));
         }
       }
-      const SortFrameCounts tie_counts = SortFrameThroughControls(tie_frame);
+      const SortFrameCounts tie_counts = SortFrameThroughControls(tie_frame, FRAME_SORTS);
       Expect(frame_counts.whole && frame_counts.lists == frame_lists && frame_counts.differ[0] == 0
                  && tie_counts.whole && tie_counts.lists == 2 && tie_counts.tie_lists == 2
                  && tie_counts.differ == std::array<size_t, 3>{0, 1, 1}
-                 && !SortFrameThroughControls(std::span(tie_frame).first(tie_frame.size() - 1)).whole,
+                 && !SortFrameThroughControls(std::span(tie_frame).first(tie_frame.size() - 1), FRAME_SORTS).whole,
              "scenery sort census (L-R0d): the one-frame file's lists stay in std::stable_sort's order through the "
              "sort, and a file with ties shows M1 on its short list and M11 on its long one");
+      // The reader's verdicts: the two files above pass; a cut file, an empty one and one without the mark are
+      // invalid; the tie file fails with a wrong sort in the sort's place, and with the sort in both controls' place.
+      const auto verdict_with = [&tie_frame](int sort, int first_control, int second_control) {
+        constexpr std::array<FrameSortFn, 3> ALL = FRAME_SORTS;
+        return SortFrameVerdict(SortFrameThroughControls(tie_frame, {ALL[sort], ALL[first_control], ALL[second_control]}));
+      };
+      std::vector<char> other_mark = tie_frame;
+      other_mark[0] ^= 1;
+      Expect(SortFrameVerdict(frame_counts) == SORT_FILE_PASS && SortFrameVerdict(tie_counts) == SORT_FILE_PASS
+                 && SortFrameVerdict(SortFrameThroughControls(std::span(tie_frame).first(tie_frame.size() - 1),
+                                                              FRAME_SORTS))
+                        == SORT_FILE_INVALID
+                 && SortFrameVerdict(SortFrameThroughControls({}, FRAME_SORTS)) == SORT_FILE_INVALID
+                 && SortFrameVerdict(SortFrameThroughControls(std::span(tie_frame).first(list_sort::TRACE_MAGIC.size()),
+                                                              FRAME_SORTS))
+                        == SORT_FILE_INVALID
+                 && SortFrameVerdict(SortFrameThroughControls(other_mark, FRAME_SORTS)) == SORT_FILE_INVALID,
+             "scenery sort census (L-R0d): the reader passes whole files and calls a cut one, an empty one, one "
+             "without lists and one without the mark invalid");
+      Expect(verdict_with(1, 1, 2) == SORT_FILE_FAIL && verdict_with(2, 1, 2) == SORT_FILE_FAIL
+                 && verdict_with(0, 0, 0) == SORT_FILE_FAIL && verdict_with(0, 1, 0) == SORT_FILE_PASS
+                 && verdict_with(0, 0, 2) == SORT_FILE_PASS,
+             "scenery sort census (L-R0d): the reader fails a sort that leaves ties out of order (M1's, M11's) and a "
+             "frame with ties on which neither control differs; one control that differs is enough");
 
       // T-C1's other half, on this test's own copy of the census (its state is each binary's own): through the
       // census entries a window's lists land in that window's counts; control M20, entries that count every window

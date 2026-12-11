@@ -520,11 +520,7 @@ static void SortWithCensus(void** first, void** last, uint64_t depth, size_t win
                                                       || (KeyOf(before) == KeyOf(item) && before > item);
                                              })
                           == by_original + TIE_LIST_ITEMS;
-      if (stable) {
-        order = ORIGINAL_STABLE;
-      } else {
-        order = ORIGINAL_NOT_STABLE;
-      }
+      order = (stable ? ORIGINAL_STABLE : ORIGINAL_NOT_STABLE);
     }
     counts.original_order.store(order);
   }
@@ -547,7 +543,8 @@ static void SortWithCensus(void** first, void** last, uint64_t depth, size_t win
       if (std::chrono::steady_clock::now() >= census.trace.end) {
         census.trace.phase = TRACE_DONE;
         finished = std::move(record);
-      } else if (count >= 2 && record.size + list_bytes > TRACE_FILE_LIMIT) {
+      } else if (count >= 2 && (record.lists_left_out != 0 || record.size + list_bytes > TRACE_FILE_LIMIT)) {
+        // From the first list that no longer fits on none goes in: the file is the frame's start, whole.
         ++record.lists_left_out;
       } else if (count >= 2) {
         const std::array<uint32_t, 2> head = {SITES[WINDOW_LABELS[window]].address, static_cast<uint32_t>(count)};
@@ -669,8 +666,8 @@ static constexpr std::array<Entry, WINDOW_COUNT> ENTRIES = []<size_t... INDEX>(s
 }(std::make_index_sequence<WINDOW_COUNT>{});
 
 // Whether another party's sort stands in `window`, a list sort window whose 16 bytes CheckSite found not to be the
-// game's. PerfFix 7.7.1 sorts three of these lists himself and writes his call into their windows (a real start,
-// 12-11: those three windows differed, while the game functions they called held the game's bytes). Read only, and
+// game's. PerfFix 7.7.1 sorts three of these lists himself and writes his call into their windows (on a real start
+// those three windows differed, while the game functions they called held the game's bytes). Read only, and
 // decided by shape, with no byte of anyone's code in this file: the bytes around the window are the game's, and the
 // window's first instruction leaves the game (its second call, when the first still calls the game's loop): a call
 // or jmp rel32, a call or jmp through an address that lies in the window itself (the form this plugin writes too),
