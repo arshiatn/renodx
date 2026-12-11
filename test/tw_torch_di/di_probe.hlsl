@@ -7,7 +7,7 @@
 // light surface, as the helper's DI shades a picked light (rt_di_surface.hlsli DiLight: the surface unpacked, the
 // light's centre, visibility 1, SSAO 1), summed, stored into the DI texture of the pixel's model with
 // rt_di_shade.hlsl DiStore's rounding. The world position rebuilt from the depth plane as the game's point-light
-// shaders do (shaders/pointlight00, with view_share's render share).
+// shaders do (shaders/pointlight00, with view_share's render share). u2: the lights with a non-zero term per pixel.
 #include "../../src/games/twattila/tw_point_light.hlsli"
 
 cbuffer camera_VS_PS : register(b0) {
@@ -35,6 +35,8 @@ Texture2D<uint4> light_surface : register(t0);
 Texture2D<float> depth : register(t1);
 RWTexture2D<float3> di_light_slm : register(u0);
 RWTexture2D<float3> di_light_skin : register(u1);
+// The lights that add a non-zero term at the pixel (W3's per-pixel bar: n + 2 ulp, design 5.3).
+RWTexture2D<uint> light_counts : register(u2);
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -52,9 +54,13 @@ void main(uint3 id : SV_DispatchThreadID) {
                            inv_view_projection);
   surface.position = world.xyz / world.w;
   float3 light = 0.f;
+  uint count = 0u;
   for (uint index = 0u; index < light_count; ++index) {
-    light += TwPointLight(surface, lights[index], colours[index].rgb, false, camera_position, diffuse_scale, 1.f, false);
+    const float3 term = TwPointLight(surface, lights[index], colours[index].rgb, false, camera_position, diffuse_scale, 1.f, false);
+    light += term;
+    count += any(term != 0.f) ? 1u : 0u;
   }
+  light_counts[id.xy] = count;
   // rt_di_shade.hlsl DiStore: half the R11G11B10 ULP at the value's binade added first (6 / 6 / 5 mantissa bits).
   const float3 kept = (all(isfinite(light)) ? min(light, 65504.f) : 0.f);
   const float3 binade = exp2(floor(log2(max(kept, exp2(-14.f)))));

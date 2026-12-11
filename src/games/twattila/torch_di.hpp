@@ -175,8 +175,12 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
 
       // The checks (d_s8_1205.md 3.2): the draw's depth-stencil and channel views as the pack reads them.
       const char* failed_check = nullptr;
-      if (state->objects_failed) failed_check = "shaders";
-      if (draw.render_width == 0 || draw.render_height == 0) failed_check = "render size";
+      if (state->objects_failed) {
+        failed_check = "shaders";
+      }
+      if (draw.render_width == 0 || draw.render_height == 0) {
+        failed_check = "render size";
+      }
       ComPtr<ID3D11DepthStencilView> depth_stencil_view;
       context->OMGetRenderTargets(0, nullptr, depth_stencil_view.GetAddressOf());
       ComPtr<ID3D11Texture2D> depth_stencil;
@@ -184,7 +188,9 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
       if (depth_stencil_view != nullptr) {
         ComPtr<ID3D11Resource> resource;
         depth_stencil_view->GetResource(resource.GetAddressOf());
-        if (SUCCEEDED(resource.As(&depth_stencil))) depth_stencil->GetDesc(&live_desc);
+        if (SUCCEEDED(resource.As(&depth_stencil))) {
+          depth_stencil->GetDesc(&live_desc);
+        }
       }
       // CopyResource copies whole, same-sized, single-sample resources of one typeless group (D3D11.3 5.6.3).
       if (depth_stencil == nullptr || live_desc.Format != DXGI_FORMAT_R24G8_TYPELESS || live_desc.SampleDesc.Count != 1
@@ -206,7 +212,9 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
         channel_views[slot]->GetResource(resource.GetAddressOf());
         ComPtr<ID3D11Texture2D> channel;
         D3D11_TEXTURE2D_DESC channel_desc = {};
-        if (SUCCEEDED(resource.As(&channel))) channel->GetDesc(&channel_desc);
+        if (SUCCEEDED(resource.As(&channel))) {
+          channel->GetDesc(&channel_desc);
+        }
         const bool unorm8 = view_desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || view_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM;
         if (channel == nullptr || !unorm8 || view_desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D
             || channel_desc.MipLevels != 1 || channel_desc.SampleDesc.Count != 1 || channel_desc.Width < draw.render_width
@@ -232,11 +240,11 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
             || FAILED(device->CreateShaderResourceView(state->own_copy.Get(), &stencil_desc, state->own_stencil.GetAddressOf()))) {
           state->own_copy.Reset();
           state->own_stencil.Reset();
-          renodx::utils::log::w("[Total War] Ray tracing: Path-Traced Torch Light could not copy the depth-stencil buffer (",
-                                live_desc.Width, " x ", live_desc.Height, ").");
         }
       }
-      if (failed_check == nullptr && state->own_stencil == nullptr) failed_check = "depth-stencil copy";
+      if (failed_check == nullptr && state->own_stencil == nullptr) {
+        failed_check = "depth-stencil copy";
+      }
       state->checks_ok = (failed_check == nullptr);
       if (failed_check != nullptr && state->check_failures++ == 0) {
         renodx::utils::log::i("[Total War] Ray tracing: Path-Traced Torch Light off from the next frame: a light draw's check of the ",
@@ -272,17 +280,17 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
           context->CSSetShader(objects.pack.Get(), nullptr, 0);
           context->CSSetConstantBuffers(0, 1, objects.pack_constants.GetAddressOf());
           context->CSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.data());
-          ID3D11UnorderedAccessView* light_surface = set.light_surface;
-          context->CSSetUnorderedAccessViews(0, 1, &light_surface, nullptr);
+          context->CSSetUnorderedAccessViews(0, 1, &set.light_surface, nullptr);
           context->Dispatch((draw.render_width + 7) / 8, (draw.render_height + 7) / 8, 1);
 
           // The game's compute slots back, its unordered access view first (D3D11 drops a view of a resource still
           // bound for writing).
-          ID3D11UnorderedAccessView* game_uav_raw = game_uav.Get();
-          context->CSSetUnorderedAccessViews(0, 1, &game_uav_raw, nullptr);
+          context->CSSetUnorderedAccessViews(0, 1, game_uav.GetAddressOf(), nullptr);
           context->CSSetShaderResources(0, static_cast<UINT>(game_views.size()), game_views.data());
           for (ID3D11ShaderResourceView* view : game_views) {
-            if (view != nullptr) view->Release();
+            if (view != nullptr) {
+              view->Release();
+            }
           }
           context->CSSetConstantBuffers(0, 1, game_constants.GetAddressOf());
           context->CSSetShader(game_shader.Get(), nullptr, 0);
@@ -305,7 +313,7 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
   if (state->composited_frame == draw.frame) return;
   state->composited_frame = draw.frame;
   const auto& objects = state->objects;
-  // A sent request needs an ask, an ask a light draw that passed the checks, which include the objects.
+  // A sent request needs an ask, and an ask a prior light draw that passed the checks (the objects included).
   assert(objects.composite != nullptr);
 
   // The game's state the composite changes, put back after (the draw's targets, viewport, camera, SSAO and sampler
@@ -341,15 +349,16 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
   context->PSSetShader(objects.composite.Get(), nullptr, 0);
   context->PSSetShaderResources(DI_LIGHT_SLOT, static_cast<UINT>(set.di_light_views.size()), set.di_light_views.data());
   if (draw.render_scale != nullptr) {
-    ID3D11Buffer* render_scale = draw.render_scale;
-    context->PSSetConstantBuffers(RENDER_SCALE_SLOT, 1, &render_scale);
+    context->PSSetConstantBuffers(RENDER_SCALE_SLOT, 1, &draw.render_scale);
   }
   context->Draw(3, 0);
 
   context->PSSetConstantBuffers(RENDER_SCALE_SLOT, 1, game_render_scale.GetAddressOf());
   context->PSSetShaderResources(DI_LIGHT_SLOT, static_cast<UINT>(game_views.size()), game_views.data());
   for (ID3D11ShaderResourceView* view : game_views) {
-    if (view != nullptr) view->Release();
+    if (view != nullptr) {
+      view->Release();
+    }
   }
   context->PSSetShader(game_pixel_shader.Get(), nullptr, 0);
   context->OMSetBlendState(game_blend.Get(), game_blend_factor.data(), game_sample_mask);

@@ -56,7 +56,9 @@ $shaderMutants = @(
   @{ Name = 'rt_di_composite_m5'; Of = 'rt_di_composite.ps_5_0.hlsl'; Target = 'ps_5_0'
      Anchor = 'di_light[0].Load(texel) * ssao + di_light[1].Load(texel)'; Edit = 'di_light[1].Load(texel) * ssao + di_light[0].Load(texel)' },
   @{ Name = 'rt_di_composite_m7'; Of = 'rt_di_composite.ps_5_0.hlsl'; Target = 'ps_5_0'
-     Anchor = 's_ssao.Sample(s_ssao_s, uv / DrawRenderShare()).x'; Edit = 's_ssao.Sample(s_ssao_s, uv).x' }
+     Anchor = 's_ssao.Sample(s_ssao_s, uv / DrawRenderShare()).x'; Edit = 's_ssao.Sample(s_ssao_s, uv).x' },
+  @{ Name = 'rt_di_composite_m9'; Of = 'rt_di_composite.ps_5_0.hlsl'; Target = 'ps_5_0'
+     Anchor = 'const float2 pixel = g_vpos_texel_offset + position.xy;'; Edit = 'const float2 pixel = position.xy;' }
 )
 foreach ($mutant in $shaderMutants) {
   $text = [IO.File]::ReadAllText((Join-Path $twattila $mutant.Of))
@@ -92,7 +94,19 @@ $coreMutants = @(
   @{ N = 8; Anchor = 'if (state.lowdef_frame != NO_FRAME && frame - state.lowdef_frame <= LOWDEF_FRAMES) return Refusal::LOWDEF;'; Edit = '' },
   @{ N = 13; Anchor = 'if (state->composite_frame != draw.frame) return;'; Edit = '' },
   @{ N = 17; Anchor = 'context->CopyResource(state->own_copy.Get(), depth_stencil.Get());'; Edit = '' },
-  @{ N = 18; Anchor = 'di_flags = 0u;'; Edit = 'di_flags = dlaa_bridge::RT_DI_LIGHTS;' }
+  @{ N = 18; Anchor = 'di_flags = 0u;'; Edit = 'di_flags = dlaa_bridge::RT_DI_LIGHTS;' },
+  @{ N = 2; Anchor = 'const bool unorm8 = view_desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || view_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM;'
+     Edit = 'const bool unorm8 = true;' },
+  @{ N = 19; Anchor = '.DestBlend = D3D11_BLEND_ONE,'; Edit = '.DestBlend = D3D11_BLEND_ZERO,' },
+  @{ N = 20; Anchor = 'context->PSSetConstantBuffers(RENDER_SCALE_SLOT, 1, &draw.render_scale);'; Edit = '' },
+  @{ N = 21; Anchor = 'context->CSSetUnorderedAccessViews(0, 1, game_uav.GetAddressOf(), nullptr);'; Edit = '' },
+  @{ N = 22; Anchor = 'if (state->packed_size != std::array{draw.render_width, draw.render_height}) {'
+     Edit = 'if (state->packed_size == std::array<uint32_t, 2>{}) {' },
+  @{ N = 23; Anchor = 'if (!draw.main_view) return;'; Edit = '' },
+  @{ N = 24; Anchor = 'if (state->composited_frame == draw.frame) return;'; Edit = '' },
+  @{ N = 25; Anchor = 'if (state->light_frame != draw.frame) {'; Edit = 'if (true) {' },
+  @{ N = 26; Anchor = 'if (std::ranges::find(SLM_HIGHDEF_SHADERS, draw.shader_hash) == SLM_HIGHDEF_SHADERS.end()) return;'; Edit = '' },
+  @{ N = 28; Anchor = '|| live_desc.ArraySize != 1 || live_desc.Width'; Edit = '|| live_desc.Width' }
 )
 foreach ($mutant in $coreMutants) {
   $text = Edit-Once $core $mutant.Anchor $mutant.Edit "M$($mutant.N)"

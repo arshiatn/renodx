@@ -16,17 +16,30 @@
 //   W3      pack -> a stand-in for the helper's DI (di_probe.hlsl: TwPointLight per light, V 1, the light's centre, SSAO 1,
 //           DiStore's rounding) -> the composite, against the game's slm and skinlm shaders (the dump's 0x6426B042 /
 //           0x90981DA1) drawn with the same stencil, instanced, added: |S8 - game| <= (n + 2) ulp of R11G11B10 at the
-//           game value's binade, n lights; one light, 8 lights; and at a 50 % render against the add-on's builds of
-//           the two (shaders/pointlight00 / 01: view_share's render share, which the dump lacks).
+//           game value's binade; one light, 8 lights; and at a 50 % render against the add-on's builds of the two
+//           (shaders/pointlight00 / 01: view_share's render share, which the dump lacks). Per pixel:
+//           n = the lights with a non-zero term at that pixel (di_probe counts them); g_vpos_texel_offset 0.25; b12
+//           unbound at the callback, the frame's render share passed in LightDraw::render_scale (as the host must).
 //   W3b     the clears: a frame whose DI request lights nothing adds exactly nothing; a frame that did not ask, none.
+//   checks  one bad input each (an sRGB, a missing, a 2-mip channel view; a 2-slice, a 4x MSAA, a D32 depth-stencil;
+//           render size 0): no pack, the request with flags 0, one failure, the log naming that check.
+//   state   every slot the pack and the composite change holds the game's sentinel again after an asked frame.
+//   size    one State packing 2560 x 1440, 3840 x 2160, 2560 x 1440: each rect right, nothing outside it.
+//   guards  a frame drawing {another view's slm, skinlm, slm, a shadowed slm}: one request (at the skinlm), one
+//           composite (at the first main-view slm).
 //   C1      frames 0-7 through the core with a fake helper (writes known light only with RT_DI_LIGHTS): the ask, the
 //           pack, the request's flags, the composite and the check failures of each frame (design 5.3 [D1] table).
-// Mutants (each must FAIL its gate; CONTROL lines): M1 the stencil view on the depth plane, M2 an sRGB channel view, M3
-// the channels packed BGRA (W-S1); M4 no SSAO, M5 the DI textures swapped (W3 one light), M7 no render share (W3 50 %);
-// M6 no clear, M13 no request check (W3b); M8 no lowdef rule (lowdef); M17 no own copy, M18 the failure branch with
-// RT_DI_LIGHTS, and frame 4 left valid (C1). M1 / M6 / M8 / M13 / M17 / M18 are torch_di.hpp with that line edited
-// (run.ps1: one copy each in its own namespace, all in this one program); M3 / M4 / M5 / M7 the shader with that line
-// edited (embedded beside the add-on's).
+// W3b, guards, state and C1 draw over a base light of 0.25 (the game's lights before the composite): the composite
+// must add to it.
+// Mutants (each must FAIL its gate; CONTROL lines): M1 the stencil view on the depth plane, M3 the channels packed BGRA
+// (W-S1); M4 no SSAO, M5 the DI textures swapped, M9 no g_vpos_texel_offset (W3 one light); M7 no render share, M20 no
+// b12 bind (W3 50 %); M6 no clear, M13 no request check (W3b); M2 no 8-bit UNORM test (checks: sRGB), M28 no ArraySize
+// test (checks: 2 slices); M21 the compute UAV not put back (state); M22 the rect uploaded once (size); M23 no main-view
+// test, M24 no once-a-frame composite, M25 no once-a-frame pack, M26 no slm test (guards); M8 no lowdef rule (lowdef);
+// M17 no own copy, M18 the failure branch with RT_DI_LIGHTS, M19 the composite replaces (DestBlend ZERO), and frame 4
+// left valid (C1). M1, M2, M6, M8, M13, M17-M26 and M28 are torch_di.hpp with that line edited (run.ps1: one copy each in
+// its own namespace, all in this one program); M3, M4, M5, M7, M9 the shader with that line edited (embedded beside the
+// add-on's).
 // tests.exe <repository> <the dump's cso folder>; exit 0 when every gate passes and every control fails.
 #include <windows.h>
 #include <d3d11.h>
@@ -34,6 +47,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -43,7 +57,6 @@
 #include <functional>
 #include <iterator>
 #include <random>
-#include <set>
 #include <span>
 #include <sstream>
 #include <string>
@@ -57,12 +70,27 @@
 #include "torch_di_m13.hpp"
 #include "torch_di_m17.hpp"
 #include "torch_di_m18.hpp"
+#include "torch_di_m19.hpp"
+#include "torch_di_m2.hpp"
+#include "torch_di_m20.hpp"
+#include "torch_di_m21.hpp"
+#include "torch_di_m22.hpp"
+#include "torch_di_m23.hpp"
+#include "torch_di_m24.hpp"
+#include "torch_di_m25.hpp"
+#include "torch_di_m26.hpp"
+#include "torch_di_m28.hpp"
 #include "torch_di_m6.hpp"
 #include "torch_di_m8.hpp"
 
 extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
 extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
-extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
+// The core's last log line (the checks gate reads which check it names).
+std::string last_log;
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
+  std::printf("  log: %s\n", message);
+  last_log = message;
+}
 
 using Microsoft::WRL::ComPtr;
 
@@ -79,6 +107,12 @@ constexpr uint32_t MODEL_SKIN = 3;
 // C1's fake helper light (exact in R11G11B10): DI[0] (slm), DI[1] (skinlm).
 constexpr std::array<FLOAT, 4> FAKE_SLM = {0.5f, 0.25f, 0.125f, 0.f};
 constexpr std::array<FLOAT, 4> FAKE_SKIN = {0.0625f, 0.125f, 0.25f, 0.f};
+// The game's lights before the composite (W3b, guards, state, C1): exact in R11G11B10 (exponent 13, mantissa 0).
+constexpr std::array<FLOAT, 4> BASE = {0.25f, 0.25f, 0.25f, 0.f};
+constexpr uint32_t BASE_WORD = (13u << 6) | ((13u << 6) << 11) | ((13u << 5) << 22);
+constexpr std::array<ID3D11Buffer*, 1> NO_BUFFER = {};
+// The guards frame's second slm draw: a point-shadowed build.
+constexpr uint32_t SHADOWED_SLM_HASH = 0x593989DE;
 
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
@@ -99,6 +133,16 @@ ComPtr<ID3D11DeviceContext> context;
   };
 TORCH_DI_CORE(Real, torch_di)
 TORCH_DI_CORE(M1, torch_di_m1)
+TORCH_DI_CORE(M2, torch_di_m2)
+TORCH_DI_CORE(M19, torch_di_m19)
+TORCH_DI_CORE(M20, torch_di_m20)
+TORCH_DI_CORE(M21, torch_di_m21)
+TORCH_DI_CORE(M22, torch_di_m22)
+TORCH_DI_CORE(M23, torch_di_m23)
+TORCH_DI_CORE(M24, torch_di_m24)
+TORCH_DI_CORE(M25, torch_di_m25)
+TORCH_DI_CORE(M26, torch_di_m26)
+TORCH_DI_CORE(M28, torch_di_m28)
 TORCH_DI_CORE(M6, torch_di_m6)
 TORCH_DI_CORE(M8, torch_di_m8)
 TORCH_DI_CORE(M13, torch_di_m13)
@@ -253,7 +297,7 @@ bool MakeScene(uint32_t seed, UINT ds_width, UINT ds_height, Scene* scene) {
   scene->camera[2] = unit(-4.f, -2.f);
   std::copy(matrix.begin(), matrix.end(), scene->camera.begin() + 21 * 4);
   const std::array<float, 4> screen = {float(W), float(H), 1.f / float(W), 1.f / float(H)};
-  std::copy(screen.begin(), screen.end(), scene->camera.begin() + 27 * 4);  // c28.x g_vpos_texel_offset 0
+  std::copy(screen.begin(), screen.end(), scene->camera.begin() + 27 * 4);  // c28.x g_vpos_texel_offset 0 (W3: 0.25)
   for (int light = 0; light < 8; ++light) {
     // Over a random pixel's world point, reach 3-5 m (W3's one-light arms lit < 10 % of the frame at 1.5-4 m).
     const float ndc_x = unit(-0.6f, 0.6f);
@@ -296,6 +340,8 @@ struct Pipeline {
   std::array<ComPtr<ID3D11Texture2D>, 2> di;
   std::array<ComPtr<ID3D11UnorderedAccessView>, 2> di_uavs;
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> di_views;
+  ComPtr<ID3D11Texture2D> counts;  // di_probe's lights per pixel
+  ComPtr<ID3D11UnorderedAccessView> counts_uav;
 };
 Pipeline pipeline;
 
@@ -368,9 +414,8 @@ typename Core::SetViews Views() {
           .di_light_views = {pipeline.di_views[0].Get(), pipeline.di_views[1].Get()}};
 }
 
-void ClearTarget(ID3D11RenderTargetView* target_view = pipeline.target_view.Get()) {
-  constexpr std::array<FLOAT, 4> ZERO = {};
-  context->ClearRenderTargetView(target_view, ZERO.data());
+void ClearTarget(ID3D11RenderTargetView* target_view = pipeline.target_view.Get(), const std::array<FLOAT, 4>& colour = {}) {
+  context->ClearRenderTargetView(target_view, colour.data());
 }
 
 void ClearSurface() {
@@ -387,10 +432,11 @@ bool ProbeRequest(const Scene& scene, UINT render_width, UINT render_height, uin
   context->CSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
   const std::array<ID3D11ShaderResourceView*, 2> views = {pipeline.surface_view.Get(), scene.depth_view.Get()};
   context->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
-  const std::array<ID3D11UnorderedAccessView*, 2> uavs = {pipeline.di_uavs[0].Get(), pipeline.di_uavs[1].Get()};
+  const std::array<ID3D11UnorderedAccessView*, 3> uavs = {pipeline.di_uavs[0].Get(), pipeline.di_uavs[1].Get(),
+                                                          pipeline.counts_uav.Get()};
   context->CSSetUnorderedAccessViews(0, static_cast<UINT>(uavs.size()), uavs.data(), nullptr);
   context->Dispatch((render_width + 7) / 8, (render_height + 7) / 8, 1);
-  const std::array<ID3D11UnorderedAccessView*, 2> no_uavs = {};
+  const std::array<ID3D11UnorderedAccessView*, 3> no_uavs = {};
   context->CSSetUnorderedAccessViews(0, static_cast<UINT>(no_uavs.size()), no_uavs.data(), nullptr);
   const std::array<ID3D11ShaderResourceView*, 2> no_views = {};
   context->CSSetShaderResources(0, static_cast<UINT>(no_views.size()), no_views.data());
@@ -406,7 +452,9 @@ bool FakeRequest(uint32_t di_flags) {
 }
 
 // The core's light-draw callback at the slm draw: frame 0 makes its objects and passes the checks (no ask), frame 1
-// asks. `replace` (after frame 0): a mutant's shaders in the core's objects. Returns the light surface and the target.
+// asks. `replace` (after frame 0): a mutant's shaders in the core's objects. b12 unbound at the callback and the frame's
+// render share passed (view_share binds b12 after the pre callback: the host must pass it). Returns the light surface
+// and the target.
 struct Pass {
   std::vector<uint32_t> surface;
   std::vector<uint32_t> target;
@@ -414,11 +462,10 @@ struct Pass {
 };
 template <typename Core>
 Pass RunPass(const Scene& scene, UINT render_width, UINT render_height, bool replacement,
-             const std::function<void(typename Core::State*)>& replace, const std::function<bool(uint32_t)>& helper,
-             bool srgb_channel_2 = false) {
+             const std::function<void(typename Core::State*)>& replace, const std::function<bool(uint32_t)>& helper) {
   typename Core::State state;
   BindLightDraw(scene, false, replacement, render_width, render_height);
-  if (srgb_channel_2) context->PSSetShaderResources(1, 1, scene.channel_2_srgb.GetAddressOf());
+  context->PSSetConstantBuffers(12, 1, NO_BUFFER.data());
   const auto views = Views<Core>();
   Pass pass;
   const auto request = [&](uint32_t di_flags) {
@@ -426,13 +473,13 @@ Pass RunPass(const Scene& scene, UINT render_width, UINT render_height, bool rep
     return helper(di_flags);
   };
   Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 0, .main_view = true, .asked = false, .render_width = render_width,
-                      .render_height = render_height},
+                      .render_height = render_height, .render_scale = pipeline.render_scale.Get()},
              views, request);
   if (replace) replace(&state);
   ClearSurface();
   ClearTarget();
   Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 1, .main_view = true, .asked = true, .render_width = render_width,
-                      .render_height = render_height},
+                      .render_height = render_height, .render_scale = pipeline.render_scale.Get()},
              views, request);
   pass.surface = ReadBack(pipeline.surface.Get());
   pass.target = ReadBack(pipeline.target.Get());
@@ -465,39 +512,57 @@ PackCheck CheckPack(const Scene& scene, const std::vector<uint32_t>& surface, UI
   return check;
 }
 
-// W3's distance in R11G11B10 ULPs at the game value's binade, per rect pixel and channel.
+// W3's distance in R11G11B10 ULPs at the game value's binade, per rect pixel and channel; the bar n + 2 with n the
+// pixel's lights (`counts`, di_probe's).
 struct LightCheck {
   double max_ulp = 0.;
+  std::array<double, 9> max_ulp_by_n = {};
+  std::array<size_t, 9> lit_by_n = {};
   size_t over_bar = 0;     // values past the bar
   size_t lit = 0;          // rect pixels the game lit (any channel > 0)
   size_t lit_slm = 0;
   size_t lit_skin = 0;
+  size_t ssao_values = 0;  // distinct SSAO bytes under lit slm pixels
   size_t far_rg = 0;       // lit pixels whose R or G is >= 10x the bar off
 };
 LightCheck CheckLight(const Scene& scene, const std::vector<uint32_t>& game, const std::vector<uint32_t>& ours,
-                      UINT render_width, UINT render_height, double bar) {
+                      const std::vector<uint32_t>& counts, UINT render_width, UINT render_height) {
   LightCheck check;
+  std::array<bool, 256> ssao_seen = {};
   for (size_t y = 0; y < render_height; ++y) {
     for (size_t x = 0; x < render_width; ++x) {
       const size_t pixel = y * W + x;
+      const uint32_t n = std::min(counts[pixel], 8u);
+      const double bar = n + 2.;
       bool lit = false;
       double rg = 0.;
+      double worst = 0.;
       for (int channel = 0; channel < 3; ++channel) {
         const float g = SmallFloat(game[pixel], channel);
         const float o = SmallFloat(ours[pixel], channel);
         lit = lit || g > 0.f;
         const double ulp = (std::isfinite(g) && std::isfinite(o)) ? std::abs(double(o) - double(g)) / SmallUlp(g, channel) : 1e30;
-        check.max_ulp = std::max(check.max_ulp, ulp);
+        worst = std::max(worst, ulp);
         check.over_bar += (ulp > bar) ? 1 : 0;
-        if (channel < 2) rg = std::max(rg, ulp);
+        if (channel < 2) {
+          rg = std::max(rg, ulp);
+        }
       }
+      check.max_ulp = std::max(check.max_ulp, worst);
+      check.max_ulp_by_n[n] = std::max(check.max_ulp_by_n[n], worst);
       if (!lit) continue;
       ++check.lit;
-      check.lit_slm += ((scene.Stencil(x, y) & 3u) == MODEL_SLM) ? 1 : 0;
-      check.lit_skin += ((scene.Stencil(x, y) & 3u) == MODEL_SKIN) ? 1 : 0;
+      ++check.lit_by_n[n];
+      const uint32_t model = scene.Stencil(x, y) & 3u;
+      check.lit_slm += (model == MODEL_SLM) ? 1 : 0;
+      check.lit_skin += (model == MODEL_SKIN) ? 1 : 0;
+      if (model == MODEL_SLM) {
+        ssao_seen[scene.ssao_bytes[pixel]] = true;
+      }
       check.far_rg += (rg >= 10. * bar) ? 1 : 0;
     }
   }
+  check.ssao_values = size_t(std::ranges::count(ssao_seen, true));
   return check;
 }
 
@@ -511,6 +576,26 @@ std::vector<uint32_t> DrawGame(const Scene& scene, uint32_t light_count, bool re
   return ReadBack(pipeline.target.Get());
 }
 
+// The target after the fake helper's light composited once over the base (`added`, <= 1 ulp), or the base alone
+// (`untouched`), over the render rect (the tall target's rows below it are not drawn).
+struct TargetCheck {
+  bool added = true;
+  bool untouched = true;
+};
+TargetCheck CheckTarget(const Scene& scene, const std::vector<uint32_t>& target) {
+  TargetCheck check;
+  for (size_t pixel = 0; pixel < size_t(W) * H; ++pixel) {
+    check.untouched = check.untouched && target[pixel] == BASE_WORD;
+    const float ssao = float(scene.ssao_bytes[pixel]) / 255.f;
+    for (int channel = 0; channel < 3; ++channel) {
+      const float expected = BASE[channel] + FAKE_SLM[channel] * ssao + FAKE_SKIN[channel];
+      const float got = SmallFloat(target[pixel], channel);
+      check.added = check.added && std::abs(got - expected) <= SmallUlp(expected, channel);
+    }
+  }
+  return check;
+}
+
 // C1's frame record (design 5.3 [D1]).
 struct C1Frame {
   bool ask = false;
@@ -518,7 +603,7 @@ struct C1Frame {
   bool packed = false;    // the rect's surface = this frame's inputs
   bool sentinel = false;  // the rect's surface untouched
   bool added = false;     // the target = the fake light composited (<= 1 ulp)
-  bool untouched = false; // the target = 0 everywhere
+  bool untouched = false; // the target = the base everywhere
   bool checks_ok = false;
   uint64_t failures = 0;
   std::vector<uint32_t> surface;
@@ -555,7 +640,7 @@ std::vector<C1Frame> RunC1(const std::array<const Scene*, 8>& scenes, const ComP
     if (f == 5 || (f == 4 && bad_frame_4)) context->PSSetShaderResources(1, 1, small_view.GetAddressOf());
     frame.ask = Core::Asks(state, f);
     ClearSurface();
-    ClearTarget(target_view);
+    ClearTarget(target_view, BASE);
     const auto request = [&](uint32_t di_flags) {
       frame.requested_flags = di_flags;
       return FakeRequest(di_flags);
@@ -575,18 +660,9 @@ std::vector<C1Frame> RunC1(const std::array<const Scene*, 8>& scenes, const ComP
         }
       }
     }
-    frame.added = true;
-    frame.untouched = true;
-    // The render rect's rows (the tall target's rows below it are not drawn).
-    for (size_t pixel = 0; pixel < size_t(W) * H; ++pixel) {
-      frame.untouched = frame.untouched && target[pixel] == 0u;
-      const float ssao = float(scene.ssao_bytes[pixel]) / 255.f;
-      for (int channel = 0; channel < 3; ++channel) {
-        const float expected = FAKE_SLM[channel] * ssao + FAKE_SKIN[channel];
-        const float got = SmallFloat(target[pixel], channel);
-        frame.added = frame.added && std::abs(got - expected) <= SmallUlp(expected, channel);
-      }
-    }
+    const TargetCheck target_check = CheckTarget(scene, target);
+    frame.added = target_check.added;
+    frame.untouched = target_check.untouched;
     frame.checks_ok = state.checks_ok;
     frame.failures = state.check_failures;
   }
@@ -737,12 +813,14 @@ int main(int argc, char** argv) {
     device->CreateUnorderedAccessView(pipeline.di[i].Get(), nullptr, pipeline.di_uavs[i].GetAddressOf());
     pipeline.di_views[i] = MakeView(pipeline.di[i].Get(), DXGI_FORMAT_R11G11B10_FLOAT);
   }
+  pipeline.counts = MakeTexture(W, H, DXGI_FORMAT_R32_UINT, D3D11_BIND_UNORDERED_ACCESS);
+  if (pipeline.counts != nullptr) device->CreateUnorderedAccessView(pipeline.counts.Get(), nullptr, pipeline.counts_uav.GetAddressOf());
   if (pipeline.game[0] == nullptr || pipeline.game[1] == nullptr) return setup_failed("the game's two point-light shaders (-Cso)");
   if (pipeline.light_vs == nullptr || pipeline.replacement[0] == nullptr || pipeline.replacement[1] == nullptr
       || pipeline.probe == nullptr || pipeline.add == nullptr || pipeline.stencil_equal == nullptr || pipeline.target_view == nullptr
       || pipeline.tall_target_view == nullptr || pipeline.surface_uav == nullptr || pipeline.surface_view == nullptr
       || pipeline.di_views[0] == nullptr || pipeline.di_views[1] == nullptr
-      || pipeline.probe_constants == nullptr) {
+      || pipeline.probe_constants == nullptr || pipeline.counts_uav == nullptr) {
     return setup_failed("the test's shaders, states or textures");
   }
   const auto shader_swap = [](const std::span<const uint8_t> bytes, bool compute) {
@@ -776,8 +854,6 @@ int main(int argc, char** argv) {
     }
     const auto [m1, m1_text] = judge(RunPass<M1>(scene, W, H, false, {}, no_helper), W, H);
     control("M1 the stencil view on the depth plane (W-S1)", !m1, m1_text);
-    const auto [m2, m2_text] = judge(RunPass<Real>(scene, W, H, false, {}, no_helper, true), W, H);
-    control("M2 an sRGB view of channel 2 (W-S1)", !m2, m2_text);
     const auto [m3, m3_text] = judge(RunPass<Real>(scene, W, H, false, shader_swap(__rt_light_surface_m3, true), no_helper), W, H);
     control("M3 the channels packed BGRA (W-S1)", !m3, m3_text);
   }
@@ -786,7 +862,7 @@ int main(int argc, char** argv) {
   {
     Scene scene;
     if (!MakeScene(2, W, H, &scene)) return setup_failed("W3's scene");
-    std::set<uint8_t> ssao_values(scene.ssao_bytes.begin(), scene.ssao_bytes.end());
+    scene.camera[28 * 4] = 0.25f;  // g_vpos_texel_offset: the game's shaders, the probe and the composite add it
     struct Arm {
       const char* name;
       uint32_t lights;
@@ -797,31 +873,41 @@ int main(int argc, char** argv) {
       const UINT width = static_cast<UINT>(W * arm.share);
       const UINT height = static_cast<UINT>(H * arm.share);
       const bool replacement = arm.share < 1.f;
-      const double bar = arm.lights + 2.;
       Upload(scene, arm.hdr, arm.share, arm.lights, width, height);
       const std::vector<uint32_t> game = DrawGame(scene, arm.lights, replacement, width, height);
       const auto helper = [&](uint32_t di_flags) { return ProbeRequest(scene, width, height, di_flags); };
-      const auto s8 = [&](const std::function<void(Real::State*)>& replace) {
-        return RunPass<Real>(scene, width, height, replacement, replace, helper).target;
-      };
-      const LightCheck check = CheckLight(scene, game, s8({}), width, height, bar);
+      const std::vector<uint32_t> ours = RunPass<Real>(scene, width, height, replacement, {}, helper).target;
+      const std::vector<uint32_t> counts = ReadBack(pipeline.counts.Get());
+      const LightCheck check = CheckLight(scene, game, ours, counts, width, height);
       const size_t pixels = size_t(width) * height;
-      const bool vacuous = check.lit * 10 < pixels || ssao_values.size() < 100 || check.lit_slm == 0 || check.lit_skin == 0;
+      const bool vacuous = check.lit * 10 < pixels || check.ssao_values < 100 || check.lit_slm * 100 < pixels
+                           || check.lit_skin * 100 < pixels;
+      std::string by_n;
+      for (uint32_t n = 0; n <= arm.lights; ++n) {
+        by_n += Format(" %u: %.2f (%zu lit)", n, check.max_ulp_by_n[n], check.lit_by_n[n]);
+      }
       gate(Format("W3 %s (%s, %s)", arm.name, arm.hdr ? "HDR" : "SDR", replacement ? "the add-on's pointlight00 / 01" : "the game's 0x6426B042 / 0x90981DA1"),
            check.over_bar == 0 && !vacuous,
-           Format("max %.2f ulp (bar %.0f), %zu values past it; lit %zu of %zu pixels (slm %zu, skinlm %zu), %zu SSAO values",
-                  check.max_ulp, bar, check.over_bar, check.lit, pixels, check.lit_slm, check.lit_skin, ssao_values.size()));
-      const auto mutant = [&](const char* name, const std::span<const uint8_t> bytes) {
-        const LightCheck wrong = CheckLight(scene, game, s8(shader_swap(bytes, false)), width, height, bar);
+           Format("max %.2f ulp (bar n + 2), %zu values past it; max by n lights:%s; lit %zu of %zu pixels (slm %zu, skinlm %zu; floors 10 %% / 1 %% / 1 %%), %zu SSAO values under lit slm (floor 100)",
+                  check.max_ulp, check.over_bar, by_n.c_str(), check.lit, pixels, check.lit_slm, check.lit_skin, check.ssao_values));
+      const auto mutant = [&](const char* name, const std::vector<uint32_t>& target) {
+        const LightCheck wrong = CheckLight(scene, game, target, counts, width, height);
         control(Format("%s (W3 %s)", name, arm.name), wrong.far_rg * 100 >= wrong.lit && wrong.lit > 0,
-                Format("max %.1f ulp; %zu of %zu lit pixels R or G >= %.0f ulp off (need >= 1 %%)", wrong.max_ulp, wrong.far_rg,
-                       wrong.lit, 10. * bar));
+                Format("max %.1f ulp; %zu of %zu lit pixels R or G >= 10x the bar off (need >= 1 %%)", wrong.max_ulp, wrong.far_rg,
+                       wrong.lit));
+      };
+      const auto swapped = [&](const std::span<const uint8_t> bytes) {
+        return RunPass<Real>(scene, width, height, replacement, shader_swap(bytes, false), helper).target;
       };
       if (arm.lights == 1 && !replacement) {
-        mutant("M4 no SSAO", __rt_di_composite_m4);
-        mutant("M5 the DI textures swapped", __rt_di_composite_m5);
+        mutant("M4 no SSAO", swapped(__rt_di_composite_m4));
+        mutant("M5 the DI textures swapped", swapped(__rt_di_composite_m5));
+        mutant("M9 no g_vpos_texel_offset", swapped(__rt_di_composite_m9));
       }
-      if (replacement) mutant("M7 no render share", __rt_di_composite_m7);
+      if (replacement) {
+        mutant("M7 no render share", swapped(__rt_di_composite_m7));
+        mutant("M20 no b12 bind", RunPass<M20>(scene, width, height, replacement, {}, helper).target);
+      }
     }
   }
 
@@ -837,7 +923,7 @@ int main(int argc, char** argv) {
       const auto views = Views<Core>();
       std::array<std::vector<uint32_t>, 5> targets;
       for (uint64_t f = 0; f < 5; ++f) {
-        ClearTarget();
+        ClearTarget(pipeline.target_view.Get(), BASE);
         const bool lights = (f == 1 || f == 3);
         Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = f, .main_view = true, .asked = (f >= 1 && f <= 3), .render_width = W, .render_height = H},
                    views, [&](uint32_t di_flags) {
@@ -846,7 +932,7 @@ int main(int argc, char** argv) {
                    });
         targets[f] = ReadBack(pipeline.target.Get());
       }
-      const auto lit = [](const std::vector<uint32_t>& target) { return size_t(std::ranges::count_if(target, [](uint32_t t) { return t != 0u; })); };
+      const auto lit = [](const std::vector<uint32_t>& target) { return size_t(std::ranges::count_if(target, [](uint32_t t) { return t != BASE_WORD; })); };
       return std::array{lit(targets[1]), lit(targets[2]), lit(targets[4])};
     };
     const auto real = w3b(Real{});
@@ -858,6 +944,254 @@ int main(int argc, char** argv) {
     control("M6 no clear (W3b frame 2)", m6[1] != 0, Format("frame 2: %zu pixels changed", m6[1]));
     const auto m13 = w3b(M13{});
     control("M13 no request check (W3b frame 4)", m13[2] != 0, Format("frame 4: %zu pixels changed", m13[2]));
+
+    // checks: one bad input each at an asked first frame: no pack, flags 0, one failure, the log naming the check. The
+    // depth-stencil cases bind no target (D3D11 binds a depth-stencil view only with targets of its own kind).
+    const auto texture = [&](D3D11_TEXTURE2D_DESC desc) {
+      ComPtr<ID3D11Texture2D> made;
+      device->CreateTexture2D(&desc, nullptr, made.GetAddressOf());
+      return made;
+    };
+    const D3D11_TEXTURE2D_DESC channel_desc = {.Width = W, .Height = H, .MipLevels = 2, .ArraySize = 1,
+                                               .Format = DXGI_FORMAT_B8G8R8A8_UNORM, .SampleDesc = {.Count = 1},
+                                               .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const auto two_mips = MakeView(texture(channel_desc).Get(), DXGI_FORMAT_B8G8R8A8_UNORM);
+    const auto depth_view = [&](UINT array_size, UINT samples, DXGI_FORMAT format, DXGI_FORMAT view_format) {
+      const auto made = texture({.Width = W, .Height = H, .MipLevels = 1, .ArraySize = array_size, .Format = format,
+                                 .SampleDesc = {.Count = samples}, .Usage = D3D11_USAGE_DEFAULT,
+                                 .BindFlags = D3D11_BIND_DEPTH_STENCIL});
+      D3D11_DEPTH_STENCIL_VIEW_DESC desc = {.Format = view_format, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
+      if (array_size > 1) {
+        desc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
+        desc.Texture2DArray = {.MipSlice = 0, .FirstArraySlice = 0, .ArraySize = 1};
+      }
+      if (samples > 1) desc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMS;
+      ComPtr<ID3D11DepthStencilView> view;
+      if (made != nullptr) device->CreateDepthStencilView(made.Get(), &desc, view.GetAddressOf());
+      return view;
+    };
+    const auto two_slices = depth_view(2, 1, DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_D24_UNORM_S8_UINT);
+    const auto msaa = depth_view(1, 4, DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_D24_UNORM_S8_UINT);
+    const auto d32 = depth_view(1, 1, DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_D32_FLOAT);
+    if (two_mips == nullptr || two_slices == nullptr || msaa == nullptr || d32 == nullptr) return setup_failed("the checks' inputs");
+    struct CheckCase {
+      const char* name;
+      const char* check;
+      std::function<void()> bind;
+      UINT render_width = W;
+    };
+    const auto bind_depth = [](ID3D11DepthStencilView* view) { context->OMSetRenderTargets(0, nullptr, view); };
+    const std::array<CheckCase, 7> cases = {{
+        {"an sRGB view at t1", "channel views", [&] { context->PSSetShaderResources(1, 1, scene.channel_2_srgb.GetAddressOf()); }},
+        {"no view at t2", "channel views", [&] { context->PSSetShaderResources(2, 1, std::array<ID3D11ShaderResourceView*, 1>{}.data()); }},
+        {"a 2-mip channel at t0", "channel views", [&] { context->PSSetShaderResources(0, 1, two_mips.GetAddressOf()); }},
+        {"a 2-slice depth-stencil", "depth-stencil", [&] { bind_depth(two_slices.Get()); }},
+        {"a 4x MSAA depth-stencil", "depth-stencil", [&] { bind_depth(msaa.Get()); }},
+        {"a D32 depth-stencil", "depth-stencil", [&] { bind_depth(d32.Get()); }},
+        {"render size 0", "render size", [] {}, 0},
+    }};
+    const auto check_case = [&]<typename Core>(Core, const CheckCase& check_case) {
+      typename Core::State state;
+      BindLightDraw(scene, false, false, W, H);
+      check_case.bind();
+      ClearSurface();
+      last_log.clear();
+      uint32_t flags = UINT32_MAX;
+      Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 0, .main_view = true, .asked = true, .render_width = check_case.render_width,
+                          .render_height = H},
+                 Views<Core>(), [&](uint32_t di_flags) {
+                   flags = di_flags;
+                   return true;
+                 });
+      const std::vector<uint32_t> surface = ReadBack(pipeline.surface.Get());
+      const bool untouched = std::ranges::all_of(surface, [](uint32_t word) { return word == SENTINEL; });
+      const bool named = last_log.find(std::string("check of the ") + check_case.check + " failed") != std::string::npos;
+      return std::pair{flags == 0 && untouched && !state.checks_ok && state.check_failures == 1 && named,
+                       Format("request %s, surface %s, checks %d, failures %llu, log names \"%s\": %d",
+                              (flags == UINT32_MAX) ? "none" : Format("0x%X", flags).c_str(), untouched ? "untouched" : "WRITTEN",
+                              state.checks_ok ? 1 : 0, static_cast<unsigned long long>(state.check_failures), check_case.check,
+                              named ? 1 : 0)};
+    };
+    for (const CheckCase& bad : cases) {
+      const auto [right, text] = check_case(Real{}, bad);
+      gate(Format("checks: %s", bad.name), right, text);
+    }
+    const auto [m2, m2_text] = check_case(M2{}, cases[0]);
+    control("M2 no 8-bit UNORM test (checks: an sRGB view at t1)", !m2, m2_text);
+    const auto [m28, m28_text] = check_case(M28{}, cases[3]);
+    control("M28 no ArraySize test (checks: a 2-slice depth-stencil)", !m28, m28_text);
+
+    // state: an asked frame (pack, request, composite) with a sentinel in every slot the core changes; the same after.
+    const auto bound = [] {
+      std::vector<uintptr_t> values;
+      const auto add = [&](IUnknown* object) {
+        values.push_back(reinterpret_cast<uintptr_t>(object));
+        if (object != nullptr) object->Release();
+      };
+      ID3D11ComputeShader* compute = nullptr;
+      context->CSGetShader(&compute, nullptr, nullptr);
+      add(compute);
+      std::array<ID3D11ShaderResourceView*, 4> compute_views = {};
+      context->CSGetShaderResources(0, static_cast<UINT>(compute_views.size()), compute_views.data());
+      std::ranges::for_each(compute_views, add);
+      ID3D11UnorderedAccessView* compute_uav = nullptr;
+      context->CSGetUnorderedAccessViews(0, 1, &compute_uav);
+      add(compute_uav);
+      ID3D11Buffer* compute_constants = nullptr;
+      context->CSGetConstantBuffers(0, 1, &compute_constants);
+      add(compute_constants);
+      ID3D11VertexShader* vertex = nullptr;
+      context->VSGetShader(&vertex, nullptr, nullptr);
+      add(vertex);
+      ID3D11InputLayout* layout = nullptr;
+      context->IAGetInputLayout(&layout);
+      add(layout);
+      D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+      context->IAGetPrimitiveTopology(&topology);
+      values.push_back(topology);
+      ID3D11RasterizerState* rasterizer = nullptr;
+      context->RSGetState(&rasterizer);
+      add(rasterizer);
+      ID3D11DepthStencilState* depth = nullptr;
+      UINT reference = 0;
+      context->OMGetDepthStencilState(&depth, &reference);
+      add(depth);
+      values.push_back(reference);
+      ID3D11BlendState* blend = nullptr;
+      std::array<FLOAT, 4> factor = {};
+      UINT mask = 0;
+      context->OMGetBlendState(&blend, factor.data(), &mask);
+      add(blend);
+      for (const FLOAT value : factor) {
+        values.push_back(std::bit_cast<uint32_t>(value));
+      }
+      values.push_back(mask);
+      ID3D11PixelShader* pixel = nullptr;
+      context->PSGetShader(&pixel, nullptr, nullptr);
+      add(pixel);
+      std::array<ID3D11ShaderResourceView*, 2> di_slots = {};
+      context->PSGetShaderResources(twattila::torch_di::DI_LIGHT_SLOT, static_cast<UINT>(di_slots.size()), di_slots.data());
+      std::ranges::for_each(di_slots, add);
+      ID3D11Buffer* render_scale = nullptr;
+      context->PSGetConstantBuffers(twattila::torch_di::RENDER_SCALE_SLOT, 1, &render_scale);
+      add(render_scale);
+      return values;
+    };
+    const auto sentinel_texture = MakeTexture(16, 16, DXGI_FORMAT_R32_UINT, D3D11_BIND_UNORDERED_ACCESS);
+    ComPtr<ID3D11UnorderedAccessView> sentinel_uav;
+    device->CreateUnorderedAccessView(sentinel_texture.Get(), nullptr, sentinel_uav.GetAddressOf());
+    if (sentinel_uav == nullptr) return setup_failed("the state gate's sentinel view");
+    const auto state_case = [&]<typename Core>(Core) {
+      typename Core::State state;
+      BindLightDraw(scene, false, false, W, H);
+      context->PSSetConstantBuffers(12, 1, NO_BUFFER.data());
+      context->CSSetShader(pipeline.probe.Get(), nullptr, 0);
+      const std::array<ID3D11ShaderResourceView*, 4> compute_views = {scene.ssao_view.Get(), scene.ssao_view.Get(),
+                                                                       scene.ssao_view.Get(), scene.ssao_view.Get()};
+      context->CSSetShaderResources(0, static_cast<UINT>(compute_views.size()), compute_views.data());
+      context->CSSetUnorderedAccessViews(0, 1, sentinel_uav.GetAddressOf(), nullptr);
+      context->CSSetConstantBuffers(0, 1, pipeline.camera.GetAddressOf());
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+      constexpr std::array<FLOAT, 4> FACTOR = {0.125f, 0.25f, 0.5f, 1.f};
+      context->OMSetBlendState(pipeline.add.Get(), FACTOR.data(), 0x0F);
+      const std::array<ID3D11ShaderResourceView*, 2> di_slots = {scene.ssao_view.Get(), scene.channel_views[0].Get()};
+      context->PSSetShaderResources(twattila::torch_di::DI_LIGHT_SLOT, static_cast<UINT>(di_slots.size()), di_slots.data());
+      const auto views = Views<Core>();
+      uint32_t flags = UINT32_MAX;
+      const auto request = [&](uint32_t di_flags) {
+        flags = di_flags;
+        return FakeRequest(di_flags);
+      };
+      Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 0, .main_view = true, .render_width = W, .render_height = H,
+                          .render_scale = pipeline.render_scale.Get()},
+                 views, request);
+      const std::vector<uintptr_t> before = bound();
+      ClearTarget(pipeline.target_view.Get(), BASE);
+      Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 1, .main_view = true, .asked = true, .render_width = W, .render_height = H,
+                          .render_scale = pipeline.render_scale.Get()},
+                 views, request);
+      const std::vector<uintptr_t> after = bound();
+      size_t differ = 0;
+      for (size_t i = 0; i < before.size(); ++i) {
+        differ += (before[i] != after[i]) ? 1 : 0;
+      }
+      const bool composited = !CheckTarget(scene, ReadBack(pipeline.target.Get())).untouched;
+      return std::pair{differ == 0 && composited && flags == twattila::dlaa_bridge::RT_DI_LIGHTS,
+                       Format("%zu of %zu slot values differ after the frame; request 0x%X; composited %d", differ, before.size(), flags,
+                              composited ? 1 : 0)};
+    };
+    const auto [state_right, state_text] = state_case(Real{});
+    gate("state: the game's slots put back after pack + composite", state_right, state_text);
+    const auto [m21, m21_text] = state_case(M21{});
+    control("M21 the compute UAV not put back (state)", !m21, m21_text);
+
+    // size: one State packs 2560 x 1440, 3840 x 2160, 2560 x 1440 (the pack dispatches the draw's rect: only a rect that
+    // grows shows stale constants).
+    const auto size_case = [&]<typename Core>(Core) {
+      typename Core::State state;
+      const auto views = Views<Core>();
+      bool right = true;
+      std::string text;
+      const std::array<std::pair<UINT, UINT>, 4> rects = {{{W, H}, {2560u, 1440u}, {W, H}, {2560u, 1440u}}};
+      for (uint64_t f = 0; f < rects.size(); ++f) {
+        const auto [width, height] = rects[f];
+        BindLightDraw(scene, false, false, width, height);
+        ClearSurface();
+        Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = f, .main_view = true, .asked = f > 0, .render_width = width,
+                            .render_height = height},
+                   views, [](uint32_t) { return true; });
+        if (f == 0) continue;
+        const PackCheck check = CheckPack(scene, ReadBack(pipeline.surface.Get()), width, height);
+        right = right && check.wrong == 0 && check.outside_touched == 0;
+        text += Format("%u x %u: %zu wrong, %zu outside touched; ", width, height, check.wrong, check.outside_touched);
+      }
+      return std::pair{right, text};
+    };
+    const auto [size_right, size_text] = size_case(Real{});
+    gate("size: one State at 2560 x 1440, 3840 x 2160, 2560 x 1440", size_right, size_text);
+    const auto [m22, m22_text] = size_case(M22{});
+    control("M22 the rect uploaded once (size)", !m22, m22_text);
+
+    // guards: frame 1 draws another view's slm, then the main view's skinlm, slm and a shadowed slm: one request at the
+    // skinlm (the first main-view light draw), one composite at the first main-view slm.
+    const auto guards_case = [&]<typename Core>(Core) {
+      typename Core::State state;
+      const auto views = Views<Core>();
+      BindLightDraw(scene, false, false, W, H);
+      Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 0, .main_view = true, .render_width = W, .render_height = H}, views,
+                 [](uint32_t) { return true; });
+      ClearTarget(pipeline.target_view.Get(), BASE);
+      std::string requests;
+      int draw_index = 0;
+      const auto request = [&](uint32_t di_flags) {
+        requests += Format("%d:0x%X ", draw_index, di_flags);
+        return FakeRequest(di_flags);
+      };
+      const std::array<std::pair<uint32_t, bool>, 4> draws = {
+          {{SLM_HASH, false}, {SKIN_HASH, true}, {SLM_HASH, true}, {SHADOWED_SLM_HASH, true}}};
+      bool untouched_after_skin = false;
+      for (const auto& [hash, main_view] : draws) {
+        Core::Draw(&state, {.shader_hash = hash, .frame = 1, .main_view = main_view, .asked = true, .render_width = W, .render_height = H},
+                   views, request);
+        if (draw_index == 1) untouched_after_skin = CheckTarget(scene, ReadBack(pipeline.target.Get())).untouched;
+        ++draw_index;
+      }
+      const bool added_once = CheckTarget(scene, ReadBack(pipeline.target.Get())).added;
+      const std::string want = Format("1:0x%X ", twattila::dlaa_bridge::RT_DI_LIGHTS);
+      return std::pair{requests == want && untouched_after_skin && added_once,
+                       Format("requests (draw:flags) %s(want %s); the base alone after the skinlm %d; added once at the end %d",
+                              requests.c_str(), want.c_str(), untouched_after_skin ? 1 : 0, added_once ? 1 : 0)};
+    };
+    const auto [guards_right, guards_text] = guards_case(Real{});
+    gate("guards: one request, one composite a frame", guards_right, guards_text);
+    const auto [m23, m23_text] = guards_case(M23{});
+    control("M23 no main-view test (guards)", !m23, m23_text);
+    const auto [m24, m24_text] = guards_case(M24{});
+    control("M24 no once-a-frame composite (guards)", !m24, m24_text);
+    const auto [m25, m25_text] = guards_case(M25{});
+    control("M25 no once-a-frame pack (guards)", !m25, m25_text);
+    const auto [m26, m26_text] = guards_case(M26{});
+    control("M26 no slm test before the composite (guards)", !m26, m26_text);
   }
 
   // C1: frames 0-7.
@@ -915,6 +1249,9 @@ int main(int argc, char** argv) {
     control("M17 no own copy (C1)", !judge(RunC1<M17>(frames, small_view, true), &m17_text), m17_text);
     std::string m18_text;
     control("M18 the failure branch sends RT_DI_LIGHTS (C1)", !judge(RunC1<M18>(frames, small_view, true), &m18_text), m18_text);
+    std::string m19_text;
+    control("M19 the composite replaces the target (DestBlend ZERO; C1)", !judge(RunC1<M19>(frames, small_view, true), &m19_text),
+            m19_text);
     std::string valid_text;
     control("frame 4 with t1 left valid (C1)", !judge(RunC1<Real>(frames, small_view, false), &valid_text), valid_text);
   }
