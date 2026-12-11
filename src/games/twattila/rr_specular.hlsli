@@ -20,7 +20,8 @@ float ReflectAlphaOf(float roughness, bool squared_lobe) {
 }
 
 // Ray Reconstruction's specular albedo: F0 with its Fresnel, pre-integrated at this view and roughness. NVIDIA's DLSS-RR
-// programming guide, 4.2.1 (EnvBRDFApprox2, Ray Tracing Gems chapter 32), alpha the roughness guide's square. The shaders'
+// integration guide, 3.4.2 and its Appendix "Specular Albedo Calculation" (EnvBRDFApprox2, Ray Tracing Gems chapter 32;
+// Streamline's ProgrammingGuideDLSS_RR.md 4.2.1), alpha the roughness guide's square. The shaders'
 // own diffuse albedo keeps the bare F0: the game's sun takes it that way.
 float3 RrSpecularAlbedo(float3 f0, float linear_roughness, float n_dot_v) {
   const float alpha = linear_roughness * linear_roughness;

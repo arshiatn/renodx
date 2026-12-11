@@ -4,6 +4,17 @@
 
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, Water Ray Reconstruction Guide (2026-12-11; built only, not stamped, not installed, not run in game)
+
+- Changed (64-bit): with Ray-Traced Water Reflections on, Ray Reconstruction reads the water with NVIDIA's guide by
+  default (brighter at grazing angles, as every other surface): the DLSS-RR integration guide's specular albedo
+  (3.4.2, its Appendix "Specular Albedo Calculation").
+- New (64-bit): Water Ray Reconstruction Guide (Experimental) in the anti-aliasing's More Options, with Ray
+  Reconstruction on: NVIDIA (default), Constant (the earlier look) or Faded (NVIDIA's on still water, Constant where the
+  water moves a display pixel a frame or more, at every render scale).
+- Dev: with Faded, a traced frame (FrameTrace) writes the water's motion census, the water pixels by display pixels a
+  frame.
+
 ## Dev, Ray Reconstruction before tone mapping (2026-12-11; built only, not stamped, not installed, not run in game)
 
 - Changed: Denoise Before Tone Mapping (Experimental) is now on by default (64-bit): Ray Reconstruction cleans the
