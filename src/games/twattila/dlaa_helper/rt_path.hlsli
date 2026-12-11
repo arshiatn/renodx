@@ -1807,9 +1807,10 @@ void PathTraceTexel(uint2 id) {
     // REUSE_UNIFIED_PERMUTE_CONSTANT its control, one XOR for every texel and frame (3: the diagonal), which must not
     // beat the screen-wide form on [RR-4K]'s 2-16 px autocorrelation (else that yardstick cannot judge the arm). ours: a
     // deviation from RTXDI's screen-wide offset (Utils\ReservoirAddressing.hlsli :50-59, one number a frame; addendum
-    // (b) S11).
+    // (b) S11). The hash's top two bits (fbu3 S2): Pcg4d's lane y bits 0-1 do not mix the frame well (a block's four
+    // hops 12.6-39 % over frames, measured; bits 30-31: 22.9-27.5 %, tests\u3_offline.py), as Random drops the low 8.
     uint permute = frame;
-    if ((reuse_tests & REUSE_UNIFIED_PERMUTE_HASH) != 0u) permute = Pcg4d(uint4(previous_texel >> 1, frame, DIM_GI_PERMUTE)).y;
+    if ((reuse_tests & REUSE_UNIFIED_PERMUTE_HASH) != 0u) permute = Pcg4d(uint4(previous_texel >> 1, frame, DIM_GI_PERMUTE)).y >> 30u;
     if ((reuse_tests & REUSE_UNIFIED_PERMUTE_CONSTANT) != 0u) permute = 3u;
     if ((path_flags & PATH_PERMUTE) != 0u) previous_texel ^= uint2(permute & 1u, (permute >> 1) & 1u);
 #else
@@ -2258,17 +2259,22 @@ bool RAB_GetNeighborSelectionSurface(int2 texel, out float3 normal, out float3 p
 // in the REUSE_COMPATIBLE builds the one Matched ReSTIR Neighbours picked (ReuseTexel's compatible_picks).
 // The unified mode's paired arm (U3 item 4, G3; REUSE_UNIFIED_PAIRED: RENODX_TW_UNIFIED_PAIRED, the host's only while its
 // patterns are made): Falcor's paired neighbours instead, so texel b is the i-th neighbour of a exactly when a is b's
-// (texels and their deltas moved together by one transform a frame; [P26 §7]). src: Falcor
+// (texels and their deltas moved together by one transform a frame; [P26 §3.2]). src: Falcor
 // Source\Modules\ReSTIRPathTracing\PairedNeighborTransform.slang :37-91 (the transform: offset (15 + 14 bits of one number
 // a frame) mod the image, then mod the tile, flip x, flip y, transpose; the delta transposed, then flipped) and :97-99
 // (dx = (v & 0xFF) - 128, dy = (v >> 8) - 128), the shipped PairedReusePattern tiles (BSD-3; credits.hpp): default and
 // Lean neighborCount5-stdev5.3, Near neighborCount3-stdev2.7. deviation: the tiles packed one after another, each at its
-// own size's stride (rt_d3d12.hpp PAIRING's layout; Falcor reads 256 x 256 x index + y x size + x, :100-103), so this read
+// own size's stride (rt_d3d12.hpp PAIRING's layout; Falcor reads 256 x 256 x index + y x size + x, :102-105), so this read
 // does not copy Falcor's index; the frame's number from Pcg4d's lane .y of (0, 0, frame, DIM_PAIR_FRAME), Falcor's from
-// a sampler seeded by the frame alone (SpatialResampling.cs.slang :129-130); deviation from [P26 §7]'s sigma (3.2 / 6.4):
-// Falcor's nearest shipped tiles (A6.2, CD13). ours: no precomputed shifts (Falcor's paired pass reads the neighbour's
-// shift as its inverse, :155-176): our inverse shift traces nothing (ReuseTarget, ReuseJacobian), so each texel computes
-// both directions itself. Every texel still reuses every frame (the transform moves the pattern, not the coverage).
+// a sampler seeded by the frame alone (SpatialResampling.cs.slang :129-130), and its x offset from bits 2-14, not 0-14
+// (fbu3 S2: bits 0-1 of that lane skew over frames, bit 0 = 0.374; the offset mod a tile of <= 254 needs 8 bits); a
+// partner past the image's edge is dropped (the caller's bounds test), Falcor wraps it (applyDeltaPeriodic :113-117).
+// The tiles are wider than their labels (measured on the PNGs, fbu3 N1: per-axis sigma 7.45 / 3.65, labels x sqrt(2)),
+// so against [P26 §3.2]'s per-frame transform (:287-293) and its matched sigma 6.4 / 3.2 (:694-698) they are ~16 % wide;
+// still Falcor's nearest shipped sets (A6.2, CD13), and "+paired" changes the kernel's reach too, so Q-U3 reads the
+// pattern, not P26's halved shifts. ours: no precomputed shifts (Falcor's paired pass reads the neighbour's shift as its
+// inverse, :155-176): our inverse shift traces nothing (ReuseTarget, ReuseJacobian), so each texel computes both
+// directions itself. Every texel still reuses every frame (the transform moves the pattern, not the coverage).
 #if defined(REUSE_COMPATIBLE)
 static uint3 compatible_picks;  // the texels picked, x | y << 16 (~0: none, off the texels)
 #elif defined(UNIFIED_PT)
@@ -2289,7 +2295,7 @@ int2 ReuseNeighbourTexel(uint2 id, uint neighbour) {
     const uint tile = neighbour;
 #endif
     const uint size = pairing[PAIRING_TILES + tile];
-    uint2 at = (id + uint2((transform & 0x7FFFu) % bounce_width, ((transform >> 15) & 0x3FFFu) % bounce_height)) % size;
+    uint2 at = (id + uint2(((transform >> 2u) & 0x1FFFu) % bounce_width, ((transform >> 15) & 0x3FFFu) % bounce_height)) % size;
     if ((transform & (1u << 29)) != 0u) at.x = size - 1u - at.x;
     if ((transform & (1u << 30)) != 0u) at.y = size - 1u - at.y;
     if ((transform & (1u << 31)) != 0u) at = at.yx;
