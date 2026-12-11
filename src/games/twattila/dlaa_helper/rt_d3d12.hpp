@@ -5449,7 +5449,9 @@ class RtScene12 {
                                           std::pair{L"RENODX_TW_REUSE_VALIDATE_KEEP_CHROMA", REUSE_TEST_VALIDATE_KEEP_CHROMA},
                                           std::pair{L"RENODX_TW_REUSE_NO_HISTORY_CLAMP", REUSE_TEST_NO_HISTORY_CLAMP},
                                           std::pair{L"RENODX_TW_REUSE_VALIDATE_NO_CACHE", REUSE_TEST_VALIDATE_NO_CACHE},
-                                          std::pair{L"RENODX_TW_UNIFIED_PAIRED", REUSE_UNIFIED_PAIRED}}) {
+                                          std::pair{L"RENODX_TW_UNIFIED_PAIRED", REUSE_UNIFIED_PAIRED},
+                                          std::pair{L"RENODX_TW_UNIFIED_PERMUTE_HASH", REUSE_UNIFIED_PERMUTE_HASH},
+                                          std::pair{L"RENODX_TW_UNIFIED_PERMUTE_CONSTANT", REUSE_UNIFIED_PERMUTE_CONSTANT}}) {
             if (GetEnvironmentVariableW(name, nullptr, 0) != 0) {
               tests |= bit;
             }

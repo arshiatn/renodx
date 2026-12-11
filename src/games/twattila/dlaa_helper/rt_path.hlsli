@@ -1723,7 +1723,21 @@ void PathTraceTexel(uint2 id) {
     uint2 previous_texel = previous_pixel / bounce_scale;
     // Under Ray Reconstruction a neighbour's in its 2 x 2 texels, a different one each frame (permutation sampling: it
     // takes neighbouring texels' samples as independent).
+#if defined(UNIFIED_PT)
+    // The unified mode's arms (U3 item 5; measured, RTXDI's screen-wide form stays its default until Q-U3 and [RR-4K]
+    // pick): REUSE_UNIFIED_PERMUTE_HASH the XOR from a hash of the 2 x 2 block taken and the frame (DIM_GI_PERMUTE), so
+    // neighbouring blocks hop differently in one frame and the map stays a permutation (one XOR a block);
+    // REUSE_UNIFIED_PERMUTE_CONSTANT its control, one XOR for every texel and frame (3: the diagonal), which must not
+    // beat the screen-wide form on [RR-4K]'s 2-16 px autocorrelation (else that yardstick cannot judge the arm). ours: a
+    // deviation from RTXDI's screen-wide offset (Utils\ReservoirAddressing.hlsli :50-59, one number a frame; addendum
+    // (b) S11).
+    uint permute = frame;
+    if ((reuse_tests & REUSE_UNIFIED_PERMUTE_HASH) != 0u) permute = Pcg4d(uint4(previous_texel >> 1, frame, DIM_GI_PERMUTE)).y;
+    if ((reuse_tests & REUSE_UNIFIED_PERMUTE_CONSTANT) != 0u) permute = 3u;
+    if ((path_flags & PATH_PERMUTE) != 0u) previous_texel ^= uint2(permute & 1u, (permute >> 1) & 1u);
+#else
     if ((path_flags & PATH_PERMUTE) != 0u) previous_texel ^= uint2(frame & 1u, (frame >> 1) & 1u);
+#endif
     previous_texel = min(previous_texel, uint2(bounce_width, bounce_height) - 1u);
     Reservoir previous = LoadReservoir(reuse_samples[1u - set], reuse_data[1u - set], previous_texel);
     // Last frame's reservoir was made for a surface facing about the same way and at its depth (its texel's centre pixel;
