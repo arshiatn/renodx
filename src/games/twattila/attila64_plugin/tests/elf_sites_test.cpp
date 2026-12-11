@@ -1002,6 +1002,12 @@ int wmain(int argc, wchar_t** argv) {
   Expect(own_region >= ((api.game_hi + 0xfffff) & ~uintptr_t{0xfffff}) && own_region % OWN_REGION_BYTES == 0
              && trampoline::InJumpReach(api.game_lo, own_region + OWN_REGION_BYTES),
          "dll: the plugin's own blocks have a region of their own above the game, in reach of every site");
+  // The region is code that nothing may write: each block's write opened and closed its own bytes.
+  MEMORY_BASIC_INFORMATION own_region_memory = {};
+  Expect(own_region != 0
+             && VirtualQuery(reinterpret_cast<void*>(own_region), &own_region_memory, sizeof(own_region_memory)) != 0
+             && own_region_memory.Protect == PAGE_EXECUTE_READ && own_region_memory.RegionSize == OWN_REGION_BYTES,
+         "dll: after init the whole region is executable and not writable");
   Expect(!Logged("renodx_attila64: near code before the game code row: "),
          "dll: the blocks in front of the game code row's stubs are one run in the plugin's region (no hook block of "
          "the loader's page counts), noted for the first battle tick's compare");
@@ -1492,6 +1498,49 @@ int wmain(int argc, wchar_t** argv) {
       Expect(!Logged("contact split: off") && !Logged("PB_ENTRY_6B7F50 changed") && !Logged("PB_ENTRY_6877B0 changed"),
              "list append entries: and at the game's start");
     }
+  }
+  // The plugin's own region for its blocks near the game, where it cannot be had or runs out. No free memory in a
+  // jump's reach above the game (every free piece there reserved by the test first): one line, every block of ours
+  // left out in its step's own words, init goes on. And a region that hands out only its first 0x100 bytes (the test
+  // key's value): the blocks behind that are left out the same way.
+  for (const bool none : {true, false}) {
+    const Plugin short_of_code = copy_on_the_game_again((none ? L"own_region_none_case" : L"own_region_small_case"));
+    {
+      const std::scoped_lock lock(log_mutex);
+      log_lines.clear();
+    }
+    const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
+    std::vector<void*> reserved;
+    if (none) {
+      constexpr uintptr_t GRANULARITY = 0x10000;
+      const uintptr_t reach_end = api.game_lo + 0x80000000ull;
+      MEMORY_BASIC_INFORMATION region = {};
+      for (uintptr_t address = (api.game_hi + 0xfffff) & ~uintptr_t{0xfffff};
+           address < reach_end && VirtualQuery(reinterpret_cast<void*>(address), &region, sizeof(region)) != 0;
+           address = reinterpret_cast<uintptr_t>(region.BaseAddress) + region.RegionSize) {
+        if (region.State != MEM_FREE) continue;
+        const uintptr_t first = (reinterpret_cast<uintptr_t>(region.BaseAddress) + (GRANULARITY - 1)) & ~(GRANULARITY - 1);
+        const uintptr_t last = std::min(reinterpret_cast<uintptr_t>(region.BaseAddress) + region.RegionSize, reach_end);
+        if (first >= last) continue;
+        void* taken = VirtualAlloc(reinterpret_cast<void*>(first), last - first, MEM_RESERVE, PAGE_NOACCESS);
+        Expect(taken != nullptr, "own region: the test reserves a free piece above the game");
+        reserved.push_back(taken);
+      }
+    } else {
+      WritePrivateProfileStringW(INI_SECTION, INI_OWN_NEAR_CODE_ARM, L"256", ini_path.c_str());
+    }
+    const int result = ((short_of_code.init != nullptr) ? short_of_code.init(&api) : -1);
+    for (void* taken : reserved) {
+      VirtualFree(taken, 0, MEM_RELEASE);
+    }
+    DeleteFileW(ini_path.c_str());
+    Expect(result == 0 && Logged("near code: no free memory in reach above the game") == none
+               && Logged("near code: the plugin's own blocks at ") != none && (none || Logged(", 0x100 bytes"))
+               && Logged("NO_MEMORY")
+               && *at(0x6b7f50) == 0x41 && *at(0x6877b0) == 0x41,
+           (none ? "own region: without free memory in reach above the game the one line says so, the blocks are "
+                   "left out (NO_MEMORY) and init goes on"
+                 : "own region: a region that hands out 0x100 bytes leaves the blocks behind them out (NO_MEMORY)"));
   }
   // Between init and the game's start: one written entry's bytes back to the game's (its mask still holds the
   // written bytes' value), and in another copy one byte of the 16-bit append's function far behind its entry. Each is

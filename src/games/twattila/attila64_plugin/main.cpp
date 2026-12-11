@@ -161,10 +161,11 @@ inline constexpr auto MODULE_NAME_NARROW = [] {
 std::array<AppliedSite, SITES.size()> applied_sites = {};
 // The plugin's own blocks of code near the game (the game code row's stubs, the mid-function sites' stubs, the sprite
 // shadows row's guards, the call sites' pointer slots, the sound relay, the line-of-sight slot): one region of the
-// plugin's own, handed out front to back through LoaderApi::code_near_game's contract (`near_api` below). The
+// plugin's own, handed out front to back through LoaderApi::code_near_game's contract (init's `near_api`). The
 // loader's page is 8 KiB for its own code and every plugin's, and what was left of it no longer held these blocks
 // (loader_api.h LOADER_PAGE_BYTES): only the loader's own block for each entry hook is taken from it now. Init
-// alone asks for blocks, on one thread.
+// alone asks for blocks, on one thread. The region is never given back: its blocks run until the process ends, and an
+// init that fails after taking it leaves 64 KiB unused.
 inline constexpr size_t OWN_NEAR_CODE_BYTES = 0x10000;
 inline constexpr uintptr_t OWN_NEAR_CODE_BOUNDARY = 0x100000;
 struct OwnNearCode {
@@ -176,8 +177,6 @@ void* OwnCodeNearGame(size_t bytes) noexcept {
   if (bytes > static_cast<size_t>(own_near_code.end - own_near_code.next)) return nullptr;
   return std::exchange(own_near_code.next, own_near_code.next + bytes);
 }
-// The loader's interface with code_near_game the plugin's own: what every step that places a block of ours is given.
-LoaderApi near_api = {};
 // The PerfFix blocks init wrote its own form over (sites.h PFX_BLOCKS, by index): the game's start looks at them again.
 std::array<bool, PFX_BLOCKS.size()> pfx_written = {};
 // PFX_BLOCKS as the step and the game's start read it: through a volatile pointer, so every pin is read from the
@@ -510,7 +509,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     if (row == ROW_SOUND_GUARD
         && (site_checks[index].refusal == REFUSAL_DIFFERS || site_checks[index].refusal == REFUSAL_NEIGHBOUR)) {
       const auto range = std::ranges::find(SOUND_RANGES, SITES[index].address, &SoundRange::field);
-      if (sound_guard::OtherGuardAt(*api, SITES[index], *range)) {
+      if (sound_guard::OtherGuardAt(*api, SITES[index], *range, perffix)) {
         site_checks[index] = {};
         sound_other_guard_ranges |= 1u << (range - SOUND_RANGES.begin());
         sound_other_guard_sites[index] = true;
@@ -569,10 +568,14 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // 1 MiB boundary above the game on (where the loader's own page lies, 1.3.56: the bytes between the game's end and
   // that boundary are left as they are), the whole of it within a jmp rel32 of the game's first byte, so of every
   // site (each block's own reach is checked where it is placed, as before). Without one every block of ours is left
-  // out, each step in its own words (NO_MEMORY). The test key OwnNearCodeArm 0 takes the blocks from the loader's
-  // page instead.
-  near_api = *api;
-  const bool own_near_code_wanted = ini_int(INI_OWN_NEAR_CODE_ARM, 1) != 0;
+  // out, each step in its own words (NO_MEMORY). It is committed without write access: every block's write opens and
+  // closes its own bytes (patcher.hpp WriteNearCode), so nothing else can write the code. The test key
+  // OwnNearCodeArm 0 takes the blocks from the loader's page instead; a value above 1 is a test's too, the bytes the
+  // region hands out.
+  // The loader's interface with code_near_game the plugin's own: what every step that places a block of ours is given.
+  LoaderApi near_api = *api;
+  const int own_near_code_arm = ini_int(INI_OWN_NEAR_CODE_ARM, 1);
+  const bool own_near_code_wanted = own_near_code_arm != 0;
   if (own_near_code_wanted) {
     near_api.code_near_game = &OwnCodeNearGame;
     SYSTEM_INFO system_info = {};
@@ -582,12 +585,14 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
          own_near_code.next == nullptr && trampoline::InJumpReach(api->game_lo, base + OWN_NEAR_CODE_BYTES);
          base += granularity) {
       own_near_code.next = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(base), OWN_NEAR_CODE_BYTES,
-                                                              MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+                                                              MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READ));
     }
     if (own_near_code.next != nullptr) {
-      own_near_code.end = own_near_code.next + OWN_NEAR_CODE_BYTES;
+      own_near_code.end = own_near_code.next
+                          + ((own_near_code_arm > 1) ? std::min<size_t>(own_near_code_arm, OWN_NEAR_CODE_BYTES)
+                                                     : OWN_NEAR_CODE_BYTES);
       loader->log("renodx_attila64: near code: the plugin's own blocks at %p, %#zx bytes",
-                  static_cast<void*>(own_near_code.next), OWN_NEAR_CODE_BYTES);
+                  static_cast<void*>(own_near_code.next), static_cast<size_t>(own_near_code.end - own_near_code.next));
     } else {
       loader->log("renodx_attila64: near code: no free memory in reach above the game, the plugin's own blocks are "
                   "left out");
@@ -738,10 +743,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                                        ? cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures())
                                        : cpu_isa::IsaSupport{});
   // The game code row, after the loop's rows have their code memory and before the sprite shadows row's step: when
-  // the loader's page is full, only these two rows' stubs stay out. All of its stubs go into one piece of code memory,
-  // whole before the first site points at it, then the sites one by one; a site that fails takes its group out (the
-  // loop below takes the group's earlier sites out again) and the other groups go on. With the add-on's value key 0
-  // nothing is written and the row is in: its checks passed, and the key is the player's own.
+  // no code memory near the game is left, only these two rows' stubs stay out. All of its stubs go into one piece of
+  // code memory, whole before the first site points at it, then the sites one by one; a site that fails takes its
+  // group out (the loop below takes the group's earlier sites out again) and the other groups go on. With the
+  // add-on's value key 0 nothing is written and the row is in: its checks passed, and the key is the player's own.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
     // The stubs' form (game_code.hpp StubForm). The add-on's value key GameCodeAvx2 = 0 keeps every form past SSE2
     // out: the AVX-512 stub runs AVX2 instructions too. With it on: AVX-512 where the value key GameCodeAvx512 wants
@@ -1120,7 +1125,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
     }
     // Why no call site is written: each site's words in the log. The kernels and their slots are made only while a
-    // call site's group is in: with all of them out nothing is asked of Windows or of the loader's page.
+    // call site's group is in: with all of them out nothing is asked of Windows or for code near the game.
     const char* unwritten = nullptr;
     size_t slots_request_bytes = 0;
     const bool lrint_wanted = ini_int(INI_MATHS_LRINT_ARM, MATHS_LRINT_ARM_DEFAULT) != 0;
@@ -1151,7 +1156,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
       // The SSE4.1 forms (game_code.hpp STLF_SSE41_FORMS, the last forms: their kernels use insertps) are asked a slot
       // only with the test key's yes and then the CPU's; without one of them their sites are only checked, as a
-      // form's that the loader's page had no room for. The key first: its 0 is the way to this path on a CPU with
+      // form's that the code near the game had no room for. The key first: its 0 is the way to this path on a CPU with
       // SSE4.1, and the CPU's answer is not looked at then.
       const char* sse41_forms_off = nullptr;
       if (ini_int(INI_STLF_SSE41_ARM, 1) == 0) {
@@ -1219,7 +1224,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                      - static_cast<int64_t>(SITES[call.label].address + game_code::CALL_SITE_SLOT_END));
         });
         // Only bytes of the grant are written, and of a grant of single slots only the slots that were asked for: the
-        // bytes behind them in the loader's page are not ours.
+        // bytes behind them are not this step's.
         DWORD close_error = 0;
         if (!in_reach
             || !WriteNearCode(reinterpret_cast<uint8_t*>(slots_address), std::span(slots).first(slots_bytes),
@@ -1253,7 +1258,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     for (const CallSite& call : CALL_SITES) {
       const Site& site = SITES[call.label];
       if (group_skipped(site)) continue;
-      // A form without a slot (the loader's page had room for the forms before it only): its sites are only checked.
+      // A form without a slot (the code near the game had room for the forms before it only): its sites are only
+      // checked.
       // An atan2_lrint site without its form's slot is no such site: it is written as a plain atan2 site, through
       // atan2's slot, which every grant holds, to its atan2 window's end; the game's own tail runs behind it.
       MathsForm form = static_cast<MathsForm>(call.form);
@@ -1549,7 +1555,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   // The sound guard row's step (sound_guard.hpp), after the maths step: the last row's request for code near the game
   // of this init (only the pieces of their own behind the game code row ask later: the line-of-sight lanes, the
-  // soldier pool and the fatigue memo), so a full page of the loader's costs only this row and those pieces. Before
+  // soldier pool and the fatigue memo), so code memory that runs out costs only this row and those pieces. Before
   // the loop below, which takes the row's written sites out again when a later one failed. It refuses no other row
   // and writes nothing of theirs.
   if (sound_guard_written) {
@@ -1567,7 +1573,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   // A group is in only when all of its sites are (every row but the game code row is one group). A patch, check,
   // hand-made stub's, call or slot call site that went in before a later site of its group failed comes out again (the stub's
-  // code and the maths slots stay, unused; the loader has no call to give them back); when the loader cannot put its
+  // code and the maths slots stay, unused: code near the game is never given back); when the loader cannot put its
   // bytes back, the group stays out and its log line names the site. A call site that is out gets its contact mask's
   // own value back. A data site never comes out: its row has no other site (patcher.hpp).
   // A hook cannot come out (a mid-function site is left in like one): a refused row's hook stays in and the game keeps

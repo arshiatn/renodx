@@ -141,11 +141,15 @@ static_assert(RELAY[RELAY_JUMP] == 0xe9 && RELAY[RELAY_BYTE_ADDRESS - 2] == 0x48
 //   opcode stands in front of it): it goes where the rel32 now points;
 // - else a jump at the range's first byte (jmp rel32, or jmp [rip+0] with its 8-byte address behind it), when the 16
 //   bytes behind the site are the game's: the game's code from that place to the branch is replaced as one piece.
-// Another guard's it is when that destination is committed executable memory outside the game (a relay of someone's,
-// as ours is) and a module named perffix64.dll is loaded, the one party known to guard the mix. Anything else stays
-// unknown code, and the site's refusal stands. One line either way says what was found (the window's hash, the
-// shape, the destination and whose memory it is): the next start under another version is its own record.
-[[nodiscard]] inline bool OtherGuardAt(const LoaderApi& api, const Site& site, const SoundRange& range) {
+// Another guard's it is when PerfFix is loaded (`perffix_loaded`: init's own answer, his module or his mutex) and that
+// destination is committed executable memory outside the game that belongs to no module (a relay of someone's, as
+// ours is) or to the module named perffix64.dll. Nothing ties the relay to PerfFix beyond that: another mod's hook
+// of the same shape beside a loaded PerfFix reads the same, and the row then only stays out (it writes nothing in
+// any site once one range is held). Code in any other module's image, and anything else, stays unknown code, and the
+// site's refusal stands. One line either way says what was found (the window's hash, the shape, the destination and
+// whose memory it is): the next start under another version is its own record.
+[[nodiscard]] inline bool OtherGuardAt(const LoaderApi& api, const Site& site, const SoundRange& range,
+                                       bool perffix_loaded) {
   const auto* live = reinterpret_cast<const uint8_t*>(uintptr_t{site.address});
   const bool behind_is_games =
       std::memcmp(live + site.length, site.window.data() + SITE_MARGIN + site.length, SITE_MARGIN) == 0;
@@ -179,7 +183,8 @@ static_assert(RELAY[RELAY_JUMP] == 0xe9 && RELAY[RELAY_BYTE_ADDRESS - 2] == 0x48
     std::snprintf(owner, sizeof(owner), "the game");
   } else if (VirtualQuery(reinterpret_cast<const void*>(target), &region, sizeof(region)) != 0
              && region.State == MEM_COMMIT) {
-    code_outside_game = (region.Protect & EXECUTABLE) != 0 && (region.Protect & PAGE_GUARD) == 0;
+    code_outside_game = (region.Protect & EXECUTABLE) != 0 && (region.Protect & PAGE_GUARD) == 0
+                        && (region.Type != MEM_IMAGE || region.AllocationBase == GetModuleHandleW(L"perffix64.dll"));
     char path[MAX_PATH] = {};
     if (region.Type == MEM_IMAGE
         && GetModuleFileNameA(static_cast<HMODULE>(region.AllocationBase), path, sizeof(path)) != 0) {
@@ -190,7 +195,6 @@ static_assert(RELAY[RELAY_JUMP] == 0xe9 && RELAY[RELAY_BYTE_ADDRESS - 2] == 0x48
                     (code_outside_game ? "code outside every module" : "memory that is no code"));
     }
   }
-  const bool perffix_loaded = GetModuleHandleW(L"perffix64.dll") != nullptr;
   const bool other_guard = code_outside_game && perffix_loaded;
   api.log("renodx_attila64: sound guard: site %#x is not the game's (window %016llx): %s to %#zx in %s, perffix64 %s: %s",
           site.address,

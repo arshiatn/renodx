@@ -318,9 +318,9 @@ inline void LogChangedMaskRegions(const LoaderApi& api, const HeldRange& range,
   return std::memcmp(reinterpret_cast<const void*>(site.address), applied.bytes.data(), site.length) == 0;
 }
 
-// `bytes` into code memory of the loader's at `code`. Memory the loader maps without write access is opened for the
-// copy and closed again (the loader's own writes look after themselves); execute access stays on, since the loader's
-// own stubs share the page. False when it could not be opened, or when its first and last byte have different access
+// `bytes` into code memory near the game at `code` (the plugin's own region, or the loader's page). Memory without
+// write access is opened for the copy and closed again (the loader's own writes look after themselves); execute
+// access stays on, since other blocks share the page. False when it could not be opened, or when its first and last byte have different access
 // (one access could not be put back for both): nothing is written. *close_error: the Win32 error when it could not be
 // closed again (the bytes are in and the memory stays writable), else 0. One access is put back over the whole block:
 // a block is no bigger than a page (PAGE_BYTES).
@@ -365,10 +365,10 @@ inline void LogChangedMaskRegions(const LoaderApi& api, const HeldRange& range,
   return REFUSAL_NONE;
 }
 
-// A mid-function site CheckSite accepted: its stub (trampoline.hpp) into code memory of the loader's, then, through the
+// A mid-function site CheckSite accepted: its stub (trampoline.hpp) into code memory near the game, then, through the
 // loader, the site's jump to it (ApplyJump). On success *applied holds the trampoline (the site's instructions and the
 // jump back) and the bytes written. `handler` runs only while a bit of `gate_mask` is set in *gate. A refused site
-// keeps the game's bytes; the code memory taken for it is not given back (the loader has no call for that).
+// keeps the game's bytes; the code memory taken for it is not given back.
 static_assert(trampoline::MID_STUB_CAPACITY <= PAGE_BYTES, "a mid-function site's stub is no bigger than a page");
 [[nodiscard]] inline Refusal ApplyMidSite(const LoaderApi& api, const Site& site, trampoline::MidHandler handler,
                                           const std::atomic<uint32_t>* gate, uint32_t gate_mask, AppliedSite* applied) {

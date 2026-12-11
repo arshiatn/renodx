@@ -7612,6 +7612,50 @@ int wmain(int argc, wchar_t** argv) {
                  "sound, D11: a range replaced as one piece behind a jump to a relay outside the game (both jump "
                  "forms): the row stands aside, those two sites with another guard's bytes kept, the others the game's");
         }
+        if (stand_in != nullptr) {
+          // The jump at a range's start again, by whose memory it goes to. Range 1: to the relay, with the site's own
+          // field left the game's (only bytes in front of it differ: the site reads NEIGHBOUR, not DIFFERS). Range 2:
+          // into the image of the module named perffix64.dll. Both are another guard's. Then range 2 into another
+          // module's image: any DLL's code is not a guard's, the row is refused.
+          const SoundRange& first = SOUND_RANGES[1];
+          const SoundRange& second = SOUND_RANGES[2];
+          const std::vector<uint8_t> first_game(at(first.lo), at(first.hi));
+          const std::vector<uint8_t> second_game(at(second.lo), at(second.hi));
+          std::vector<uint8_t> first_piece(first.field - first.lo, 0xcc);
+          const auto displacement =
+              static_cast<uint32_t>(other_relay_address - (uintptr_t{first.lo} + trampoline::JUMP_BYTES));
+          first_piece[0] = 0xe9;
+          std::memcpy(first_piece.data() + 1, &displacement, sizeof(displacement));
+          const auto jump_into = [&](uintptr_t target) {
+            std::vector<uint8_t> piece(second.hi - second.lo, 0xcc);
+            constexpr std::array<uint8_t, 6> JUMP_THROUGH_NEXT_QWORD = {0xff, 0x25, 0x00, 0x00, 0x00, 0x00};
+            std::ranges::copy(JUMP_THROUGH_NEXT_QWORD, piece.begin());
+            std::memcpy(piece.data() + JUMP_THROUGH_NEXT_QWORD.size(), &target, sizeof(target));
+            also_written.emplace_back(first.lo, first_piece);
+            also_written.emplace_back(second.lo, piece);
+          };
+          jump_into(reinterpret_cast<uintptr_t>(GetProcAddress(stand_in, "attila64_plugin_init")));
+          const auto [plugin, result] = rows_case(L"sound_other_images", SOUND);
+          const bool stood_aside =
+              result == 0 && site_lines("applied (another guard's bytes kept)") == 2
+              && site_lines("applied (game's bytes kept)") == 3 && site_lines("skipped (NEIGHBOUR)") == 0
+              && found_lines("in code outside every module, perffix64 loaded: another guard's") == 1
+              && found_lines("in perffix64.dll, perffix64 loaded: another guard's") == 1
+              && Logged("(another guard; ranges 0x6)") && plugin.block->rows_applied == SOUND && relay_line()[0] == 0;
+          std::memcpy(at(first.lo), first_game.data(), first_game.size());
+          std::memcpy(at(second.lo), second_game.data(), second_game.size());
+          Expect(stood_aside,
+                 "sound, D11: a jump at a range's start with the site's own field the game's (NEIGHBOUR), and one "
+                 "into perffix64.dll's image: both another guard's, the row stands aside");
+          jump_into(reinterpret_cast<uintptr_t>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetTickCount")));
+          const auto [other_image, other_image_result] = rows_case(L"sound_other_image", SOUND);
+          const bool image_refused = refused(other_image, other_image_result, 1, "skipped (DIFFERS)")
+                                     && found_lines("perffix64 loaded: another guard's") == 1;
+          std::memcpy(at(first.lo), first_game.data(), first_game.size());
+          std::memcpy(at(second.lo), second_game.data(), second_game.size());
+          Expect(image_refused,
+                 "sound, D11: a jump into another module's image is unknown code: the row refused");
+        }
         {
           // Unknown code, with the module loaded: a branch into the game itself, a branch to memory that is no code,
           // and a branch to the relay with a byte behind the site changed too.
