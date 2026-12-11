@@ -180,12 +180,12 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // neighbour whose target is 0: no drop, no restart), and Basic's sums count that M only where it could deliver.
 // Raytraced (visibility rays) stays an arm (cost). What it does not fix (rvfx12o / fqfx12 M1, 12-11; offline model
 // tests\u3_offline.py, % of the bin's light inside r0): the cut's own handling is expectation-neutral (E1': Basic with
-// the cut = Basic without it, clamp off, J kept), but two older rules still move light there. ClampWeight (REUSE_W_CLAMP,
+// the cut = Basic without it, clamp off, J kept), but two older rules moved light there. ClampWeight (REUSE_W_CLAMP,
 // kajiya's, ours on Basic's W; RTXDI GI has no W clamp): a sample only the canonical technique can deliver gets W up to
 // (M_c + M_h) / M_c ~ 21 one-ray weights at the cap 20 x samples (RTXDI's 8: ~9), the clamp allows 10: -2.6..-2.8 %
-// at 100 m, -1.1 % at 300 m (R-1832, ATN's question). The forward Jacobian cut still DROPS its technique (RTXDI's rule:
-// PathTraceTexel's ShiftCut restarts the history, ReuseTexel's skips the neighbour): the no-cut reference +3.1 % at the
-// wall (100 m), ~+1 % left in the mode (the J rule: R-1817). Not in CONTROL_FOOTPRINT_OFF (today's bytes: the cut's
+// at 100 m, -1.1 % at 300 m; so the mode takes RTXDI's form, no W clamp (R-1832, below). The forward Jacobian cut still
+// DROPS its technique (RTXDI's rule: PathTraceTexel's ShiftCut restarts the history, ReuseTexel's skips the neighbour):
+// the no-cut reference +3.1 % at the wall (100 m), ~+1 % left in the mode (the J rule: R-1817). Not in CONTROL_FOOTPRINT_OFF (today's bytes: the cut's
 // A / B against the parent, the smoke's F1) nor in the colour-weight lab arms (UNIFIED_CW_V / _0: today's, 1 / M over
 // the shares) nor in the temporal controls (CONTROL_TEMPORAL_U58: their reservoirs keep the parent's form, rvfx12o S4).
 // MUTANT_FOOTPRINT_ONE_OVER_M: the form before R-1812 (cut = dropped, 1 / M), which must read darker inside r0
@@ -201,16 +201,17 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
     && !defined(MUTANT_FOOTPRINT_ONE_OVER_M) && !defined(UNIFIED_CW_V) && !defined(UNIFIED_CW_0) && !defined(CONTROL_TEMPORAL_U58)
 #define UNIFIED_BIAS_BASIC
 #endif
-// R-1832 (ATN's question, open; fqfx12 M1 (c), nvidia_check_brief point 6): the mode's temporal W clamp under Basic, one
-// define. 1 (the default, today's): ClampWeight on Basic's W. ours: kajiya's clamp (RESTIR_RESERVOIR_W_CLAMP; its own
-// note, rtdgi_restir_settings.hlsl :4: "causes darkening in corners") sits on kajiya's 1 / M W, not on a Basic-normalised
-// one; X08's KEEP was measured on 1 / M. 0: none, RTXDI GI Basic's own form (no W clamp; its guard is the boiling filter,
-// Source\ReSTIRGI.cpp :42-48), with the product guard. 2 (fqfx12 S1): the clamp on the 1 / M part only, W = min(sum /
-// (M_total p), limit) x M_total p_chosen / (target M_c + p_h M_h): kajiya's clamp on kajiya's quantity, Basic's factor on
-// top (equal to 0 in the offline model; W stays bounded for Reflection Reuse, which reads it). Tests: -D
-// UNIFIED_BASIC_CLAMP=0 / 2 in a control build's defines.
+// R-1832 (ATN 12-11: "RTXDI's way probably but you can measure kajiya clamp too"; fqfx12 M1 (c), nvidia_check_brief
+// point 6): the mode's temporal W clamp under Basic, one define. 0 (the default): none, RTXDI GI Basic's own form (no W
+// clamp; its guard is the boiling filter, Source\ReSTIRGI.cpp :42-48), with the product guard. 1 (a measured arm): the
+// form before 12-11, ClampWeight on Basic's W. ours: kajiya's clamp (RESTIR_RESERVOIR_W_CLAMP; its own note,
+// rtdgi_restir_settings.hlsl :4: "causes darkening in corners") sits on kajiya's 1 / M W, not on a Basic-normalised one;
+// X08's KEEP was measured on 1 / M. 2 (fqfx12 S1, an arm): the clamp on the 1 / M part only, W = min(sum / (M_total p),
+// limit) x M_total p_chosen / (target M_c + p_h M_h): kajiya's clamp on kajiya's quantity, Basic's factor on top (equal
+// to 0 in the offline model; W stays bounded for Reflection Reuse, which reads it). Tests: -D UNIFIED_BASIC_CLAMP=1 / 2
+// in a control build's defines. The hybrid and the mode's controls keep ClampWeight (they are not Basic).
 #if !defined(UNIFIED_BASIC_CLAMP)
-#define UNIFIED_BASIC_CLAMP 1
+#define UNIFIED_BASIC_CLAMP 0
 #endif
 #if defined(REUSE_TESTS)
 #define REUSE_SUSPECTS reuse_tests
@@ -1345,9 +1346,9 @@ bool ShiftCut(float jacobian, bool cut) {
 // (~0.85 m at 30 m, 60 degrees off the normal; ~2.8 m at 100 m) only the canonical technique delivers a sample. Under
 // the default twins' 1 / M that was a bias (R-1812: the contact / corner bounce darker, the light outside r0 higher by
 // the dropped technique, E = int f (1 + q m_h), and each cut restarted the history): the mode corrects it with RTXDI
-// GI's Basic (UNIFIED_BIAS_BASIC, at REUSE_SUSPECTS): the cut's own handling is then expectation-neutral, but not
-// energy-neutral as built: ClampWeight on Basic's W takes -2.6..-2.8 % of the light inside r0 at 100 m (-1.1 % at 300
-// m), and the forward Jacobian cut still drops (both named at UNIFIED_BIAS_BASIC). Noise: inside r0 only the canonical's
+// GI's Basic (UNIFIED_BIAS_BASIC, at REUSE_SUSPECTS): the cut's own handling is then expectation-neutral; ClampWeight
+// on Basic's W took -2.6..-2.8 % of the light inside r0 at 100 m (-1.1 % at 300 m), so the mode has none (R-1832's
+// arm 0), and the forward Jacobian cut still drops (both named at UNIFIED_BIAS_BASIC). Noise: inside r0 only the canonical's
 // ray a frame delivers, as rare ~10-20 x spikes (per-texel cv 3-6 x the no-cut Basic's, rvfx12o S1, offline).
 // CONTROL_FOOTPRINT_OFF: none (the parent's A / B, 1 / M too); CONTROL_BASIC_NO_FOOTPRINT: none under Basic (the cut's
 // own A / B); CONTROL_FOOTPRINT_ONE_SIDED (a control that must FAIL b_u3 :474's
