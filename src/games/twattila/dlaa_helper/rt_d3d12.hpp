@@ -5770,12 +5770,15 @@ class RtScene12 {
             releases_.push_back({.value = own_value_ + 1, .resource = std::move(upload)});
           }
         }
-        // U3 item 10's arm (RENODX_TW_UNIFIED_RTXDI_DEFAULTS): RTXDI GI's permutation off and its kept light here, the
-        // Balanced (Basic) reuse twin below; rt_reuse_bits.h names the rest.
+        // U3 item 10's arm (RENODX_TW_UNIFIED_RTXDI_DEFAULTS): RTXDI GI's permutation off, its kept light and its boiling
+        // filter (on at 0.2, Source\ReSTIRGI.cpp :42-48: our BoilTexel's strength) here, the Balanced (Basic) reuse twin
+        // below; rt_reuse_bits.h names the rest and what the arm keeps of ours. The permutation off also reads as no Ray
+        // Reconstruction to item 12's SKY_TURN_WHITE (a lab build; PATH_PERMUTE stands for it): the two arms together keep
+        // today's sky turn, so Q-U3 runs them apart.
         const bool rtxdi_defaults = unified_gi && (constants.reuse_tests & REUSE_UNIFIED_RTXDI_DEFAULTS) != 0 && reuse_balanced_pipelines_[0];
         if (rtxdi_defaults) {
           constants.flags &= ~PATH_PERMUTE;
-          constants.reuse_tests |= REUSE_TEST_VALIDATE_KEEP_LIGHT;
+          constants.reuse_tests |= REUSE_TEST_VALIDATE_KEEP_LIGHT | REUSE_TEST_BOIL;
         } else {
           constants.reuse_tests &= ~REUSE_UNIFIED_RTXDI_DEFAULTS;  // not half an arm: its W form needs the Basic twin
         }
@@ -6051,7 +6054,7 @@ class RtScene12 {
         if (reuse) {
           list->ResourceBarrier(1, &uav_barrier);
           // The boiling filter on this frame's reservoirs before their reuse (rt_path.hlsli BoilTexel; 8 x 8 groups, RTXDI's).
-          if (reuse_boil_pipeline_ && (reuse_tests & (REUSE_TEST_BOIL | REUSE_TEST_BOIL_PLANT)) != 0) {
+          if (reuse_boil_pipeline_ && (constants.reuse_tests & (REUSE_TEST_BOIL | REUSE_TEST_BOIL_PLANT)) != 0) {
             Mark(list, L"boiling filter");
             list->SetPipelineState(gi_state(reuse_boil_pipeline_.Get()));
             list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
