@@ -4,6 +4,11 @@
 
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, Ray Reconstruction before tone mapping (2026-12-11; built only, not stamped, not installed, not run in game)
+
+- Changed: Denoise Before Tone Mapping (Experimental) is now on by default (64-bit): Ray Reconstruction cleans the
+  scene's light before tone mapping, NVIDIA's order.
+
 ## Dev, faster torch shadows (2026-12-08; built only, not stamped, not installed, not run in game)
 
 - Faster: Torch and Fire Shadows at Length 240 (the default) at 100% render scale and at DLSS Balanced, up to 1.6 ms at

@@ -3600,7 +3600,7 @@ void ConfigureAddon() {
         .key = "RayReconstructionBeforeToneMap",
         .binding = &rr_before_tone_map_row,
         .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-        .default_value = 0.f,
+        .default_value = 1.f,
         .label = "Denoise Before Tone Mapping (Experimental)",
         .tooltip = "Ray Reconstruction cleans the scene's light before exposure, bloom and tone mapping (NVIDIA's order).\n"
                    "Can change dark areas.",
