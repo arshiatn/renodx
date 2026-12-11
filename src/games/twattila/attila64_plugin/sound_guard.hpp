@@ -190,6 +190,8 @@ static_assert(RELAY[RELAY_JUMP] == 0xe9 && RELAY[RELAY_BYTE_ADDRESS - 2] == 0x48
         && GetModuleFileNameA(static_cast<HMODULE>(region.AllocationBase), path, sizeof(path)) != 0) {
       const char* name = std::strrchr(path, '\\');
       std::snprintf(owner, sizeof(owner), "%s", ((name != nullptr) ? (name + 1) : path));
+    } else if (region.Type == MEM_IMAGE) {
+      std::snprintf(owner, sizeof(owner), "an image that is no loaded module");
     } else {
       std::snprintf(owner, sizeof(owner), "%s",
                     (code_outside_game ? "code outside every module" : "memory that is no code"));

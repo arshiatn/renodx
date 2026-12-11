@@ -320,10 +320,10 @@ inline void LogChangedMaskRegions(const LoaderApi& api, const HeldRange& range,
 
 // `bytes` into code memory near the game at `code` (the plugin's own region, or the loader's page). Memory without
 // write access is opened for the copy and closed again (the loader's own writes look after themselves); execute
-// access stays on, since other blocks share the page. False when it could not be opened, or when its first and last byte have different access
-// (one access could not be put back for both): nothing is written. *close_error: the Win32 error when it could not be
-// closed again (the bytes are in and the memory stays writable), else 0. One access is put back over the whole block:
-// a block is no bigger than a page (PAGE_BYTES).
+// access stays on, since other blocks share the page. False when it could not be opened, or when its first and last
+// byte have different access (one access could not be put back for both): nothing is written. *close_error: the Win32
+// error when it could not be closed again (the bytes are in and the memory stays writable), else 0. One access is put
+// back over the whole block: a block is no bigger than a page (PAGE_BYTES).
 [[nodiscard]] inline bool WriteNearCode(uint8_t* code, std::span<const uint8_t> bytes, DWORD* close_error) {
   *close_error = 0;
   MEMORY_BASIC_INFORMATION page = {};

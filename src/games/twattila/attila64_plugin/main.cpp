@@ -221,7 +221,7 @@ inline FpControl ReadFpControl() {
 // pointer slots in code near the game; nullptr = none placed. The block lives for the process: the call sites reach
 // it for as long as the game runs, so nothing frees it but init's own withdraw loop, before any game code runs.
 // maths_slot_count: the forms that got a slot, in slot order (game_code.hpp FORM_SLOT) from the first on: every form
-// but atan2_lrint, or fewer from the last one down to the maths forms alone when the loader's page had no room for more.
+// but atan2_lrint, or fewer from the last one down to the maths forms alone when the code near the game had no room.
 // maths_lrint_slot: atan2_lrint's slot, behind the other forms' in the first request's grant; nullptr: it has none.
 uint8_t* maths_kernels = nullptr;
 const uintptr_t* maths_slots = nullptr;
@@ -954,8 +954,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       value_index += mask.value_count;
     }
   };
-  // The maths kernels (game_code.hpp), the game code row's second step, after the sprite shadows row's so that a full
-  // page of the loader's costs only this step: the kernels into memory of the plugin's own, executable before anything
+  // The maths kernels (game_code.hpp), the game code row's second step, after the sprite shadows row's so that a region
+  // of ours without room costs only this step: the kernels into memory of the plugin's own, executable before anything
   // points at it; each form's pointer slot into code near the game; the call sites one by one through the loader; each
   // written site's contact mask value, before the contact split's code check below reads them. Without memory for the
   // kernels or the slots nothing is written, the sites are only checked and their groups stay in. A site the loader

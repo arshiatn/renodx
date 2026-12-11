@@ -2004,7 +2004,7 @@ static_assert(std::ranges::none_of(std::span(FORM_CALL_ONLY).first(FORM_MATHS_CO
 inline constexpr uint16_t ZIV_LEAF = 0x8c0;
 // The forms' pointer slots, by form. atan2_lrint's slot comes behind every other form's, wherever its number is: a
 // form that lands later takes the slot before it, the other forms stay the first SLOT_FORM_COUNT slots, and
-// main.cpp's step requests count those alone. So atan2_lrint never changes what the loader's page gives another
+// main.cpp's step requests count those alone. So atan2_lrint never changes what the code near the game gives another
 // form: its slot comes with a first request of its own, which asks for one slot more than the other forms have,
 // and a site of it without a slot is written as plain atan2.
 inline constexpr size_t SLOT_FORM_COUNT = FORM_COUNT - 1;

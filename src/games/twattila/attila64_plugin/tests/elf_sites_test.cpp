@@ -992,13 +992,18 @@ int wmain(int argc, wchar_t** argv) {
   // The plugin's own region, from its line: at or above the first 1 MiB boundary above the game (the bytes between
   // the game's end and that boundary are not taken), and the game's first byte reaches all of it.
   constexpr size_t OWN_REGION_BYTES = 0x10000;
-  uintptr_t own_region = 0;
-  for (const std::string& line : log_lines) {
-    constexpr std::string_view OWN_REGION_LINE = "renodx_attila64: near code: the plugin's own blocks at ";
-    if (line.starts_with(OWN_REGION_LINE) && line.ends_with(", 0x10000 bytes")) {
-      own_region = std::strtoull(line.c_str() + OWN_REGION_LINE.size(), nullptr, 16);
+  // The region's address in the last init's line that ends with `size_text`; 0: no such line.
+  const auto own_region_logged = [](std::string_view size_text) {
+    uintptr_t region = 0;
+    for (const std::string& line : log_lines) {
+      constexpr std::string_view OWN_REGION_LINE = "renodx_attila64: near code: the plugin's own blocks at ";
+      if (line.starts_with(OWN_REGION_LINE) && line.ends_with(size_text)) {
+        region = std::strtoull(line.c_str() + OWN_REGION_LINE.size(), nullptr, 16);
+      }
     }
-  }
+    return region;
+  };
+  const uintptr_t own_region = own_region_logged(", 0x10000 bytes");
   Expect(own_region >= ((api.game_hi + 0xfffff) & ~uintptr_t{0xfffff}) && own_region % OWN_REGION_BYTES == 0
              && trampoline::InJumpReach(api.game_lo, own_region + OWN_REGION_BYTES),
          "dll: the plugin's own blocks have a region of their own above the game, in reach of every site");
@@ -1502,7 +1507,8 @@ int wmain(int argc, wchar_t** argv) {
   // The plugin's own region for its blocks near the game, where it cannot be had or runs out. No free memory in a
   // jump's reach above the game (every free piece there reserved by the test first): one line, every block of ours
   // left out in its step's own words, init goes on. And a region that hands out only its first 0x100 bytes (the test
-  // key's value): the blocks behind that are left out the same way.
+  // key's value): the blocks behind that are left out the same way. That region is the first free one from the
+  // boundary up, as the test finds it before init: the search stops at the first region it gets.
   for (const bool none : {true, false}) {
     const Plugin short_of_code = copy_on_the_game_again((none ? L"own_region_none_case" : L"own_region_small_case"));
     {
@@ -1529,7 +1535,20 @@ int wmain(int argc, wchar_t** argv) {
     } else {
       WritePrivateProfileStringW(INI_SECTION, INI_OWN_NEAR_CODE_ARM, L"256", ini_path.c_str());
     }
+    uintptr_t first_free = 0;
+    MEMORY_BASIC_INFORMATION candidate = {};
+    for (uintptr_t base = (api.game_hi + 0xfffff) & ~uintptr_t{0xfffff};
+         first_free == 0 && trampoline::InJumpReach(api.game_lo, base + OWN_REGION_BYTES); base += OWN_REGION_BYTES) {
+      if (VirtualQuery(reinterpret_cast<void*>(base), &candidate, sizeof(candidate)) != 0
+          && candidate.State == MEM_FREE && candidate.RegionSize >= OWN_REGION_BYTES) {
+        first_free = base;
+      }
+    }
     const int result = ((short_of_code.init != nullptr) ? short_of_code.init(&api) : -1);
+    if (!none) {
+      Expect(first_free != 0 && own_region_logged(", 0x100 bytes") == first_free,
+             "own region: the region is the first free 64 KiB from the boundary above the game up");
+    }
     for (void* taken : reserved) {
       VirtualFree(taken, 0, MEM_RELEASE);
     }

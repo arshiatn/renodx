@@ -697,7 +697,7 @@ int wmain(int argc, wchar_t** argv) {
     Expect(forms_right, "T-P1: every row's bytes are its form's instructions on its record's slots, the block's length");
     Expect(pads_right, "T-P3: every row's pad is nops up to 18 bytes, else a jmp short to the block's end clear of "
                        "the 32-byte lines with int3 behind it");
-    // Pinned from the generator's own count (858 rows on the jmp pad, 70 with nops in front).
+    // Pinned from the generator's own count (846 rows on the jmp pad, 68 with nops in front).
     Expect(jump_pads == 846 && lead_pads == 68, "T-P3: 846 rows are on the jmp pad, 68 of them with a nop in front");
   }
   // T-P3's own rows: an 18-byte pad is nops and a 19-byte one a jmp; a jmp that would cross a 32-byte line gets one
