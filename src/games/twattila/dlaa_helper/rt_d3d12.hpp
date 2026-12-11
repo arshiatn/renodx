@@ -5671,7 +5671,8 @@ class RtScene12 {
                                                                          {gi_swapped, " swap"}}};
         uint32_t gi_reasons = 0;
         for (size_t index = 0; index < gi_terms.size(); ++index) {
-          if (gi_terms[index].first) {
+          const auto& [on, word] = gi_terms[index];
+          if (on) {
             gi_reasons |= 1u << index;
           }
         }

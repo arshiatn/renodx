@@ -2277,7 +2277,8 @@ bool RAB_GetNeighborSelectionSurface(int2 texel, out float3 normal, out float3 p
 // does not copy Falcor's index; the frame's number from Pcg4d's lane .y of (0, 0, frame, DIM_PAIR_FRAME), Falcor's from
 // a sampler seeded by the frame alone (SpatialResampling.cs.slang :129-130), and its x offset from bits 2-14, not 0-14
 // (fbu3 S2: bits 0-1 of that lane skew over frames, bit 0 = 0.374; the offset mod a tile of <= 254 needs 8 bits); a
-// partner past the image's edge is dropped (the caller's bounds test), Falcor wraps it (applyDeltaPeriodic :113-117).
+// partner past the image's edge is dropped (the caller's bounds test), as Falcor's (SpatialResampling.cs.slang :143,
+// :149-150; its applyDeltaPeriodic, :116-120, has no caller).
 // The tiles are wider than their labels (measured on the PNGs, fbu3 N1: per-axis sigma 7.45 / 3.65, labels x sqrt(2)),
 // so against [P26 §3.2]'s per-frame transform (:287-293) and its matched sigma 6.4 / 3.2 (:694-698) they are ~16 % wide;
 // still Falcor's nearest shipped sets (A6.2, CD13), and "+paired" changes the kernel's reach too, so Q-U3 reads the
