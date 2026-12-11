@@ -177,8 +177,9 @@ struct Settings {
   bool reuse_near = false;
   // Balanced ReSTIR Light (Experimental, with Path Tracing; bridge RT_PATH_REUSE_BALANCED): 0 Off; 1 Basic, RTXDI's Basic bias
   // correction in ReSTIR GI's spatial merge, a sample's stored light kept when its history is checked again; 2 Raytraced, its
-  // ray-traced bias correction instead (RT_PATH_REUSE_BALANCED_RAYTRACED too).
-  uint32_t reuse_balanced = 0;
+  // ray-traced bias correction instead (RT_PATH_REUSE_BALANCED_RAYTRACED too). Basic by default (RTXDI GI's default
+  // biasCorrectionMode, R-1817): what an add-on without the row traces with.
+  uint32_t reuse_balanced = 1;
   // Importance-Sampled Torch Shadows (Experimental): two shadow rays a pixel toward the local lights, picked by their light.
   bool light_importance = false;
   // Steady Torch Shadows (Experimental): every light a pixel reaches traced every frame, each soft ray to the same disk point.

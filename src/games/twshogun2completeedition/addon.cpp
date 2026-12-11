@@ -433,7 +433,7 @@ twattila::rt_scene::Settings RaySettings() {
   // the ray-traced Global Illumination's paths and the Global Illumination (its apply adds them).
   rays.path_ambient = rays.path_tracing && rays.light_bounce && on(rows.path_ambient);
   if (rays.path_ambient) rays.ambient_occlusion = false;
-  // Own Sky Rays (always: Balanced ReSTIR Light is Off here, twattila/rt_core.hpp R-162 (c)) and Steady Bounce Light
+  // Own Sky Rays (always: Balanced ReSTIR Light is Basic here, twattila/rt_core.hpp R-162 (c)) and Steady Bounce Light
   // (rt_sun's texel 3 w 1 and 4 w 1: its cube is the sky, in the game's units).
   rays.path_kept_cube = on(rows.path_kept_cube);
   // 3 and 4 measured as 2 in Attila (twattila/rt_scene.hpp SettingsOf): the key's older values taken as 2.
@@ -2813,8 +2813,9 @@ void ConfigureAddon() {
     if (copied != 0) renodx::utils::log::i(std::format("[Shogun 2] Settings: {} of the DLSS add-on's ([Shogun 2 DLSS]) copied into the presets.", copied));
   }
   // Rows saved at an old default cleared once (SettingsRevision 2): Auto Thickness on by default (ATN 2026-11-22) and
-  // Texture LOD bias on all textures (on since 2026-11-16, decision 11).
+  // Texture LOD bias on all textures (on since 2026-11-16, decision 11). 3: the denoiser Built-in (NRD since R-1820).
   twattila::graphics_page::ClearSavedRows(2, {"AmbientOcclusionAutoThickness", "LightBounceAutoThickness", "AntiAliasingTextureLodBiasTrilinear"});
+  twattila::graphics_page::ClearSavedRows(3, {"RayTracingDenoiser"});
 
   configured = true;
 }

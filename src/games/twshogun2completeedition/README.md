@@ -3,7 +3,8 @@
 ### NVIDIA's denoiser by default (2026-12-11; built only, not run in game)
 
 - Changed: **Ray tracing denoiser** is NRD by default and after the Ray Tracing section's Reset (was Built-in), as in the
-  other Total War games. Rows you saved stay yours.
+  other Total War games. A row saved at Built-in is cleared once.
+- Changed: Path tracing's ReSTIR GI shares its light the way NVIDIA's RTXDI does by default (Basic; no row here).
 
 ### Open items G04 (2026-11-22; built only, not run in game)
 
