@@ -232,6 +232,11 @@
 #include "rt_path_probe.h"
 #include "rt_path_probe_omm.h"
 #define RENODX_PATH_PROBE 1
+#if __has_include("rt_path_probe_unified.h")  // its UNIFIED_PT twin (with the mode's builds): the probe frame in the mode's GI
+#include "rt_path_probe_unified.h"
+#include "rt_path_probe_unified_omm.h"
+#define RENODX_PATH_PROBE_UNIFIED 1
+#endif
 #endif
 // The unified mode's CONTROL build (tests only: build.ps1 compiles it with UNIFIED_PT_CONTROL in RENODX_TW_CONTROL_DEFINES):
 // UNIFIED_KERNELS' test route.
@@ -1402,6 +1407,13 @@ class RtScene12 {
                  : MakePso(RT_PATH_PROBE, sizeof(RT_PATH_PROBE), &path_probe_pipeline_))) {
       path_probe_pipeline_.Reset();
     }
+#if defined(RENODX_PATH_PROBE_UNIFIED)
+    if (!path_probe_pipeline_
+        || !(dxr12_ ? MakePso(RT_PATH_PROBE_UNIFIED_OMM, sizeof(RT_PATH_PROBE_UNIFIED_OMM), &path_probe_unified_pipeline_)
+                    : MakePso(RT_PATH_PROBE_UNIFIED, sizeof(RT_PATH_PROBE_UNIFIED), &path_probe_unified_pipeline_))) {
+      path_probe_unified_pipeline_.Reset();
+    }
+#endif
 #endif
 #if defined(RENODX_REFERENCE)
     // RENODX_TW_REFERENCE=<paths | reflect>[,<samples a texel a frame>[,<samples a texel in all>]] (tests): the reference's run
@@ -5592,6 +5604,11 @@ class RtScene12 {
 #else
         constexpr bool probe_frame = false;
 #endif
+#if defined(RENODX_PATH_PROBE_UNIFIED) && defined(RENODX_UNIFIED_PT_PRIMARY)
+        const bool probe_twin = path_probe_unified_pipeline_ != nullptr;  // the probe frame may run the mode's GI
+#else
+        constexpr bool probe_twin = false;
+#endif
         // SHaRC Radiance Cache (bridge v18, with Path Tracing): its buffers at u6-u8, its update (a bounce texel of each
         // SHARC_BLOCK x SHARC_BLOCK) and resolve, then the paths read it (their SHaRC variant). Not the reflections: their
         // SHaRC variant hung the GPU at 4K in the harness (the 5090).
@@ -5605,7 +5622,7 @@ class RtScene12 {
         // R-797) and the mode's primary ran this frame (unified_primary_frame_: the mode's pipelines adopted, this frame's
         // route, U2's predicate). A frame whose hybrid pick has no twin runs the hybrid's GI, paths and reuse alike, never
         // one of each: Torch and Fire Light in the Light Bounce carrying its lights, the RTXDI GI contest, the tests' builds,
-        // the probe frame, the test rows' twins, SHaRC (U3's optional pairs are not built yet), a SwapStem of rt_path or
+        // the probe frame (unless its twin rt_path_probe_unified was built: K-U3's helper streams), the test rows' twins, SHaRC (U3's optional pairs are not built yet), a SwapStem of rt_path or
         // rt_reuse (a lab A/B: the twin would run in the swapped stem's place on both sides, R-1796 S2). Path Tracing SER
         // asked: the mode's compute paths, as the hybrid's with no SER library.
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
@@ -5620,7 +5637,7 @@ class RtScene12 {
         constexpr bool gi_swapped = false;  // SwapStem: recorder builds only
 #endif
         const bool unified_gi = path_traced && unified_asked && unified_primary_frame_ == frame && carried_mode == 0 && !rtxdi_asked
-                                && !reuse_suspects && !probe_frame && !test_rows && !sharc && !gi_swapped;
+                                && !reuse_suspects && (!probe_frame || probe_twin) && !test_rows && !sharc && !gi_swapped;
         // Its entry: the first frame it runs the mode after one it did not, whatever U1's mode event saw (the reset below
         // and the [K6] entry line read this one value).
         const bool unified_gi_entry = unified_gi && (unified_gi_frame_ == UINT32_MAX || unified_gi_frame_ + 1 != frame);
@@ -5963,7 +5980,14 @@ class RtScene12 {
         const bool ser = !unified_gi && !test_rows && path_ser_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
 #if defined(RENODX_PATH_PROBE)
         if (probe_frame) {
+#if defined(RENODX_PATH_PROBE_UNIFIED) && defined(RENODX_UNIFIED_PT_PRIMARY)
+          if (unified_gi && details_) {
+            gi_kernels += " rt_path_probe_unified";
+          }
+          list->SetPipelineState((unified_gi ? path_probe_unified_pipeline_ : path_probe_pipeline_).Get());
+#else
           list->SetPipelineState(path_probe_pipeline_.Get());
+#endif
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else
 #endif
@@ -14191,6 +14215,9 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> path_one_pipeline_;  // its build for one ray a texel (PATH_ONE_SAMPLE)
 #if defined(RENODX_PATH_PROBE)
   ComPtr<ID3D12PipelineState> path_probe_pipeline_;  // RENODX_TW_PATH_PROBE's (tests)
+#if defined(RENODX_PATH_PROBE_UNIFIED)
+  ComPtr<ID3D12PipelineState> path_probe_unified_pipeline_;  // its UNIFIED_PT twin (K-U3's streams in the mode's GI)
+#endif
 #endif
   ComPtr<ID3D12PipelineState> reflect_pipeline_;
   ComPtr<ID3D12PipelineState> reflect_one_pipeline_;  // its build for one sample a pixel (REFLECT_ONE_SAMPLE)
