@@ -2253,9 +2253,14 @@ void BuildRuntimeData() {
                  "Light History: the AO keeps a little of its last frames, Ray Reconstruction cleans the rest.\n"
                  "REBLUR: NVIDIA's denoiser cleans it first: steadier when moving, uses more memory, can darken corners.",
                  ambient, reconstruction),
-      ray_choice("RayTracedFasterAo", &rt_sliders.faster_ao, 0.f, "Faster AO (Experimental)", {"Off", "On"},
+      // NRD's AO only (RaySettings: NRD needs the helper's upscaler; Path-Traced AO turns the rays' AO off).
+      ray_choice("RayTracedFasterAo", &rt_sliders.faster_ao, 0.f, "Faster AO (Experimental)", off_on,
                  "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.",
-                 [] { return rt_sliders.ambient_occlusion != 0.f && (rt_sliders.denoiser != 0.f || rt_sliders.ao_reblur != 0.f); }),
+                 ambient, [] {
+                   const bool path_ambient = rt_sliders.path_tracing != 0.f && rt_sliders.light_bounce != 0.f
+                                             && shader_injection.light_bounce_strength > 0.f && rt_sliders.path_ambient != 0.f;
+                   return HelperUpscaling() && (DlssRayReconstruction() ? rt_sliders.ao_reblur : rt_sliders.denoiser) != 0.f && !path_ambient;
+                 }),
       ray_toggle("RayTracedLocalLights", &rt_sliders.local_lights, "Ray-traced point light shadows",
                  "Shadows from rays for the nearest, brightest point lights (fires, torches): what stands between them and the\n"
                  "ground or walls shades them."),

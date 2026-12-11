@@ -2706,7 +2706,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "Bounce History Check (Experimental)",
           .section = section,
-          .tooltip = "How bounce light re-checks its history. Default is closest to the reference; RTXDI skips the re-check (faster); kajiya refreshes it.",
+          .tooltip = "How bounce light checks what it kept from past frames.\n"
+                     "Default: closest to full path tracing. RTXDI: skips the check (faster). kajiya: refreshes it (only with Balanced ReSTIR Light on).",
           .labels = {"Default", "RTXDI", "kajiya"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
       },

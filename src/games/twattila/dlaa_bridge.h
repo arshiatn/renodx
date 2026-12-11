@@ -404,9 +404,10 @@ constexpr uint32_t RT_SCENE_LIGHT_GRADIENT_NOISE = 4;
 // PREFER_FAST_TRACE.
 constexpr uint32_t RT_SCENE_TLAS_FAST_BUILD = 8;
 // 16 and 32 are the helper line's (RT_SCENE_TRACE_MOTION, RT_SCENE_GRASS_NEAREST_BLOCKER): kept free here.
-// NRD Hit Distance AO (Experimental, older helpers ignore it: the open share): under NRD's AO (RT_NRD, or RT_AO_REBLUR under
-// RT_RECONSTRUCTED) each AO ray's hit distance over the AO range, averaged, as REBLUR's occlusion input (NRD.hlsli:55-58,
-// README.md:333-373), not the share of rays that escape (dlaa_helper/rt_trace.cs_6_5.hlsl, R-1820).
+// NRD hit-distance AO (the add-on's default; Faster AO clears it; older helpers ignore it: the open share): under NRD's AO
+// (RT_NRD, or RT_AO_REBLUR under RT_RECONSTRUCTED) each AO ray's hit distance over the AO range, averaged, as REBLUR's
+// occlusion input [NV: NRD.hlsli:55-58, README.md:333-373], not the share of rays that escape
+// (dlaa_helper/rt_trace.cs_6_5.hlsl, R-1820).
 constexpr uint32_t RT_SCENE_AO_HIT_DISTANCE = 64;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;

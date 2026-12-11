@@ -235,7 +235,7 @@ struct Settings {
   bool nrd = false;            // Ray Tracing Denoiser: NRD without Ray Reconstruction (dlaa_bridge.h RT_NRD)
   bool ao_reblur = false;      // AO under Ray Reconstruction: REBLUR, not the history (dlaa_bridge.h RT_AO_REBLUR)
   // Faster AO (Experimental, R-1820): off (the default), NRD's AO reads each AO ray's hit distance (bridge
-  // RT_SCENE_AO_HIT_DISTANCE) [NV NRD.hlsli:55-58, README.md:333-373]; on, the share of rays that escape
+  // RT_SCENE_AO_HIT_DISTANCE) [NV: NRD.hlsli:55-58, README.md:333-373]; on, the share of rays that escape
   // [OURS: faster (up to 4 ms in forests), slightly darker; ATN 12-11 16:49].
   bool faster_ao = false;
   bool ray_reconstruction = false;  // Ray Reconstruction is the chosen upscaler (NrdAsked before a set's first answer)

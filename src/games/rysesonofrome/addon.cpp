@@ -1512,7 +1512,9 @@ void BuildRuntimeData() {
       ray_choice("RayTracedFasterAo", &rt_sliders.faster_ao, "Faster AO (Experimental)", off_on,
                  "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.",
                  [] {
-                   return rt_sliders.ambient_occlusion != 0.f && (rt_sliders.denoiser != 0.f || rt_sliders.ao_reblur != 0.f)
+                   const bool nrd_ao = (rysesonofrome::graphics::ray_reconstruction.load() != 0) ? rt_sliders.ao_reblur != 0.f
+                                                                                                  : rt_sliders.denoiser != 0.f;
+                   return rt_sliders.ambient_occlusion != 0.f && nrd_ao && !PathAmbientWanted()
                           && rysesonofrome::graphics::requested_mode.load() != rysesonofrome::graphics::AAMode::OFF;
                  }),
       ray_choice("RayTracingOutputResolution", &rt_sliders.output_rays, "Rays a pixel (Experimental)",
