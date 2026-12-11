@@ -283,10 +283,10 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> guides_camera;
   uint64_t guides_frame = UINT64_MAX;
   // WATER_GUIDE_FADED: the water's motion, made at RewriteGuides as the AA pass makes Ray Reconstruction's (the bridge's
-  // size; the bridge's own motion is not written there: the helper's traces read it).
-  ComPtr<ID3D11Texture2D> water_motion;
-  ComPtr<ID3D11ShaderResourceView> water_motion_srv;
-  ComPtr<ID3D11UnorderedAccessView> water_motion_uav;
+  // size; the bridge's own motion is not written there: the helper's traces read it). Freed under the other guides.
+  dlaa_bridge::Texture water_motion;
+  // The bridge's size its making failed at: tried once a device and size, not each frame.
+  std::array<uint32_t, 2> water_motion_refused = {};
   uint64_t trace_motion_frame = UINT64_MAX;  // the last frame WriteTraceMotion wrote the bridge's motion
   ComPtr<ID3D11Buffer> taa_constants;
   // The target's size and format and the method: its copy, the result and the method's working storage.
@@ -694,18 +694,17 @@ inline std::vector<uint32_t> ReadCensus(ID3D11DeviceContext* native, ID3D11Unord
   ComPtr<ID3D11Resource> census;
   uav->GetResource(census.GetAddressOf());
   ComPtr<ID3D11Buffer> buffer;
+  D3D11_BUFFER_DESC desc = {};
+  if (SUCCEEDED(census.As(&buffer))) buffer->GetDesc(&desc);
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
-  D3D11_BUFFER_DESC desc = {};
+  const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_STAGING,
+                                          .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
   ComPtr<ID3D11Buffer> staging;
-  D3D11_MAPPED_SUBRESOURCE mapped = {};
-  if (SUCCEEDED(census.As(&buffer))) {
-    buffer->GetDesc(&desc);
-    const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
-    if (SUCCEEDED(device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf()))) {
-      native->CopyResource(staging.Get(), buffer.Get());
-    }
+  if (buffer && SUCCEEDED(device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf()))) {
+    native->CopyResource(staging.Get(), buffer.Get());
   }
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
   if (!staging || FAILED(native->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
     frame_trace::Mark(std::format("{}: its counts could not be read", what));
     return {};
@@ -935,6 +934,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
 inline void ReleaseStorage() {
   auto& objects = runtime.objects;
   objects.width = 0;
+  objects.water_motion = {};
   objects.color.Reset();
   objects.color_srv.Reset();
   objects.frame_texture.Reset();
@@ -2004,6 +2004,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   const std::unique_lock lock(internal::runtime.mutex);
   auto& runtime = internal::runtime;
   runtime.settings = settings;
+  if (settings.water_guide != WATER_GUIDE_FADED) runtime.objects.water_motion = {};
   // Off: its storage back.
   if (settings.method == Method::OFF && runtime.objects.width != 0) {
     internal::ReleaseStorage();
@@ -2188,37 +2189,45 @@ inline void RewriteGuides(ID3D11DeviceContext* native) {
     auto& bridge = dlaa_bridge::bridge;
     ID3D11ShaderResourceView* water_motion_view = nullptr;
     if (objects.guides_frame == runtime.frame && runtime.settings.water_guide == WATER_GUIDE_FADED && depth_view) {
+      auto& target = objects.water_motion;
       D3D11_TEXTURE2D_DESC desc = {};
-      if (objects.water_motion) objects.water_motion->GetDesc(&desc);
-      if (desc.Width != bridge.width || desc.Height != bridge.height) {
-        objects.water_motion.Reset();
-        objects.water_motion_srv.Reset();
-        objects.water_motion_uav.Reset();
-        ComPtr<ID3D11Device> device;
-        native->GetDevice(device.GetAddressOf());
-        const D3D11_TEXTURE2D_DESC motion_desc = {.Width = bridge.width, .Height = bridge.height, .MipLevels = 1, .ArraySize = 1,
-                                                  .Format = DXGI_FORMAT_R16G16_FLOAT, .SampleDesc = {.Count = 1},
-                                                  .Usage = D3D11_USAGE_DEFAULT,
-                                                  .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
-        if (FAILED(device->CreateTexture2D(&motion_desc, nullptr, objects.water_motion.GetAddressOf()))
-            || FAILED(device->CreateShaderResourceView(objects.water_motion.Get(), nullptr, objects.water_motion_srv.GetAddressOf()))
-            || FAILED(device->CreateUnorderedAccessView(objects.water_motion.Get(), nullptr, objects.water_motion_uav.GetAddressOf()))) {
-          static bool logged = false;
-          if (!logged) {
-            renodx::utils::log::w("[Total War] Anti-aliasing: could not make the water's motion (Faded: NVIDIA's water guide).");
-            logged = true;
+      if (target.texture) target.texture->GetDesc(&desc);
+      const std::array<uint32_t, 2> size = {bridge.width, bridge.height};
+      if (desc.Width != size[0] || desc.Height != size[1]) {
+        target = {};
+        if (objects.water_motion_refused != size) {
+          ComPtr<ID3D11Device> device;
+          native->GetDevice(device.GetAddressOf());
+          const D3D11_TEXTURE2D_DESC motion_desc = {.Width = size[0], .Height = size[1], .MipLevels = 1, .ArraySize = 1,
+                                                    .Format = DXGI_FORMAT_R16G16_FLOAT, .SampleDesc = {.Count = 1},
+                                                    .Usage = D3D11_USAGE_DEFAULT,
+                                                    .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
+          if (FAILED(device->CreateTexture2D(&motion_desc, nullptr, target.texture.GetAddressOf()))
+              || FAILED(device->CreateShaderResourceView(target.texture.Get(), nullptr, target.srv.GetAddressOf()))
+              || FAILED(device->CreateUnorderedAccessView(target.texture.Get(), nullptr, target.uav.GetAddressOf()))) {
+            renodx::utils::log::w(std::format("[Total War] Anti-aliasing: could not make the water's motion at {}x{}: Faded gives "
+                                              "NVIDIA's water guide there, not Constant.",
+                                              size[0], size[1]));
+            target = {};
+            objects.water_motion_refused = size;
           }
-          objects.water_motion.Reset();
-          objects.water_motion_srv.Reset();
-          objects.water_motion_uav.Reset();
         }
       }
+      // The pass's depth from its slot: rt_core's held surface_depth is a typed view of this same texture (OnReflectionDraw
+      // hands it this slot) and WriteMotion copies the texture; the rewrite_guides hook keeps its one argument for every
+      // host that shares it. In the sun light draws' depth's format only (runtime.scene_depth), or CopyDepth would
+      // make its copy again twice a frame (here and in Apply): Faded gives NVIDIA's then. No camera cut test here
+      // (WriteMotion's): a cut's one frame takes the Constant end on the water while Ray Reconstruction resets.
       ComPtr<ID3D11Resource> resource;
       depth_view->GetResource(resource.GetAddressOf());
       ComPtr<ID3D11Texture2D> depth;
-      if (objects.water_motion && SUCCEEDED(resource.As(&depth))
-          && internal::WriteMotion(native, depth.Get(), objects.water_motion_uav.Get())) {
-        water_motion_view = objects.water_motion_srv.Get();
+      D3D11_TEXTURE2D_DESC depth_desc = {};
+      if (SUCCEEDED(resource.As(&depth))) depth->GetDesc(&depth_desc);
+      D3D11_TEXTURE2D_DESC scene_desc = {};
+      if (runtime.scene_depth) runtime.scene_depth->GetDesc(&scene_desc);
+      if (target.texture && depth && depth_desc.Format == scene_desc.Format
+          && internal::WriteMotion(native, depth.Get(), target.uav.Get())) {
+        water_motion_view = target.srv.Get();
       }
     }
     if (objects.guides_frame == runtime.frame) internal::WriteGuides(native, gbuffer, water_motion_view);

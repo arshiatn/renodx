@@ -2341,8 +2341,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.linear_frame = IsHDRMode();  // t00 writes linear in the HDR modes (rrbi_ G0); SDR as before (aaf_ 11-26)
   aa_settings.rr_before_tone_map = ATTILA64 && rr_before_tone_map_row != 0.f;
   if constexpr (ATTILA64) {
-    aa_settings.water_guide = static_cast<uint32_t>(std::clamp(static_cast<int>(water_guide_row), static_cast<int>(twattila::anti_aliasing::WATER_GUIDE_NVIDIA),
-                                                               static_cast<int>(twattila::anti_aliasing::WATER_GUIDE_FADED)));
+    aa_settings.water_guide = std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)),
+                                       twattila::anti_aliasing::WATER_GUIDE_FADED);
   }
   aa_settings.stretched_debug_view = sss_settings.enabled && sss_settings.debug_view != 0;
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
@@ -3613,6 +3613,9 @@ void ConfigureAddon() {
                    "Can change dark areas.",
         .labels = {"Off", "On"},
     });
+    // Shown with Ray Reconstruction, as its other rows: only it reads the specular guide (dlaa_helper rr_d3d12's
+    // pInSpecularAlbedo). The helper's paths open the normals, diffuse albedo and roughness guides alone (rt_d3d12); the
+    // NRD and Ray Regeneration routes take no specular albedo.
     rr_inputs.push_back(new renodx::utils::settings::Setting{
         .key = "WaterRayReconstructionGuide",
         .binding = &water_guide_row,

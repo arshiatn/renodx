@@ -23,9 +23,9 @@
 //   Reflections: at least g_water_roughness). Its specular albedo by g_water_guide (anti_aliasing.hpp Settings::water_guide;
 //   F0 0.02, src: the game's ocean PS 0x2BD79C89, its specular terms 0.02 + a lobe; water's (1.33 - 1)^2 / (1.33 + 1)^2):
 //   0 NVIDIA's: F0 pre-integrated at water's roughness and this view as every other surface's (RRG 3.4.2 and its Appendix
-//   "Specular Albedo Calculation": EnvBRDFApprox2), from the float roughness as every other surface's (the roughness guide
-//   stores it in 8 bits; d_water_1210 4.11 item 4's check: equal bytes at the roughness settings but one step on Faded's
-//   mid-fade at Softer Water's 0.06).
+//   "Specular Albedo Calculation": EnvBRDFApprox2). It takes the float roughness, as every other surface's does; the
+//   roughness guide stores it in 8 bits. d_water_1210 4.11 item 4's check: equal bytes at the roughness settings, but one
+//   step apart on Faded's mid-fade at Softer Water's 0.06.
 //   1 Constant [OURS: the old guide, bare F0 (no view Fresnel), as the 8-bit guide stores 0.02 (5 / 255): kept as the
 //   default for the add-ons not ported or tested with NVIDIA's (32-bit Attila, the other games' includes, R-1565's scope)].
 //   2 Faded [OURS: d_water_1210 rev 14 4.10 / 4.11, an Experimental choice; RRG and NRD give no motion term]:
