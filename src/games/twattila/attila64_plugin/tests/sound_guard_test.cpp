@@ -292,7 +292,7 @@ int wmain() {
     clear_log();
     const size_t used_before = near_code_used;
     Expect(sound_guard::DifferingRanges(fake_ranges) == 0
-               && sound_guard::CheckGameCode(api, fake_ranges, sound_guard::NULL_PARTITION_END) && log_lines.empty(),
+               && sound_guard::CheckGameCode(api, fake_ranges, sound_guard::NULL_PARTITION_END, 0) && log_lines.empty(),
            "T10: the six ranges with the image's own hashes pass, with no line");
     bool each_range_stands_aside = true;
     bool each_control_passes = true;
@@ -309,7 +309,7 @@ int wmain() {
                       "ours left out, sites checked only",
                       range.lo, 1u << index);
         each_range_stands_aside = each_range_stands_aside
-                                  && !sound_guard::CheckGameCode(api, fake_ranges, sound_guard::NULL_PARTITION_END)
+                                  && !sound_guard::CheckGameCode(api, fake_ranges, sound_guard::NULL_PARTITION_END, 0)
                                   && log_lines.size() == 1 && log_lines.front() == line;
         *at(address) ^= 1;
       }
@@ -317,7 +317,7 @@ int wmain() {
       for (const uint32_t address : {range.lo - 1, (range.field == range.hi) ? range.hi : range.field + 1}) {
         *at(address) ^= 1;
         each_control_passes =
-            each_control_passes && sound_guard::CheckGameCode(api, fake_ranges, sound_guard::NULL_PARTITION_END);
+            each_control_passes && sound_guard::CheckGameCode(api, fake_ranges, sound_guard::NULL_PARTITION_END, 0);
         *at(address) ^= 1;
       }
     }
@@ -328,7 +328,7 @@ int wmain() {
     *at(fake_ranges[2].lo) ^= 1;
     *at(fake_ranges[5].lo) ^= 1;
     Expect(sound_guard::DifferingRanges(fake_ranges) == 0b100100
-               && !sound_guard::CheckGameCode(api, fake_ranges, sound_guard::NULL_PARTITION_END)
+               && !sound_guard::CheckGameCode(api, fake_ranges, sound_guard::NULL_PARTITION_END, 0)
                && lines_with("game code at 0x36fbb08 is not the game's (another guard; ranges 0x24)") == 1,
            "T10: two changed ranges: both bits, the first one's address");
     *at(fake_ranges[2].lo) ^= 1;
@@ -350,7 +350,7 @@ int wmain() {
   {
     // T13
     clear_log();
-    Expect(!sound_guard::CheckGameCode(api, fake_ranges, 0x20000)
+    Expect(!sound_guard::CheckGameCode(api, fake_ranges, 0x20000, 0)
                && lines_with("renodx_attila64: sound guard: this system's lowest address is 0x20000, not 0x10000: ours "
                              "left out, sites checked only")
                       == 1

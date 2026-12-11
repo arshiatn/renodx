@@ -7480,6 +7480,157 @@ int wmain(int argc, wchar_t** argv) {
                    && relay_line()[0] != 0 && !fields_are_the_games() && !Logged("SoundGuard 0"),
                "sound, D10b: the value key SoundGuard=2 installs the row as no key does, with no key line");
       }
+      {
+        // D11: another guard in the sites' own windows (PerfFix 7.7.1 in a real start: every site's field differed).
+        // The test's stand-in for such a guard's relay is one byte of executable memory outside the game; nothing
+        // here is anyone's code. `branches`: each site's field points at `target`. The row stands aside only for a
+        // shape sound_guard.hpp OtherGuardAt knows, with a module named perffix64.dll loaded; else the site's refusal
+        // stands. Each site says what was found, in one line.
+        auto* other_relay = static_cast<uint8_t*>(api.code_near_game(1));
+        *other_relay = 0xc3;
+        static uint8_t no_code[16] = {};
+        const auto plant_branches = [&](uintptr_t target) {
+          for (const Site& site : sound_sites) {
+            const auto displacement = static_cast<uint32_t>(target - (uintptr_t{site.address} + site.length));
+            std::vector<uint8_t> field(sizeof(displacement));
+            std::memcpy(field.data(), &displacement, sizeof(displacement));
+            also_written.emplace_back(site.address, field);
+          }
+        };
+        const auto found_lines = [&](const char* found) {
+          return std::ranges::count_if(sound_sites, [&](const Site& site) {
+            char start[96];
+            std::snprintf(start, sizeof(start), "renodx_attila64: sound guard: site %#x is not the game's (window ",
+                          site.address);
+            const std::shared_lock lock(log_mutex);
+            return std::ranges::any_of(log_lines, [&](const std::string& line) {
+              return line.starts_with(start) && line.ends_with(found);
+            });
+          });
+        };
+        const auto fields_point_at = [&](uintptr_t target) {
+          return std::ranges::all_of(sound_sites, [&](const Site& site) {
+            int32_t rel32 = 0;
+            std::memcpy(&rel32, at(site.address), sizeof(rel32));
+            return uintptr_t{site.address} + site.length + rel32 == target;
+          });
+        };
+        const auto refused = [&](const Plugin& plugin, int result, ptrdiff_t unknown_lines, const char* refusal) {
+          return result == 0 && plugin.block->rows_applied == 0 && (plugin.block->rows_refused & SOUND) != 0
+                 && site_lines(refusal) >= 1 && site_lines("applied (another guard's bytes kept)") == 0
+                 && found_lines(": unknown code") == unknown_lines && relay_line()[0] == 0
+                 && !Logged("is not the game's (another guard") && Logged("list warm off, sound guard off");
+        };
+        const auto other_relay_address = reinterpret_cast<uintptr_t>(other_relay);
+        {
+          // Without a module named perffix64.dll the shape alone is unknown code.
+          plant_branches(other_relay_address);
+          const auto [plugin, result] = rows_case(L"sound_other_no_module", SOUND);
+          Expect(GetModuleHandleW(L"perffix64.dll") == nullptr && refused(plugin, result, 5, "skipped (DIFFERS)")
+                     && found_lines("in code outside every module, perffix64 not loaded: unknown code") == 5
+                     && fields_point_at(other_relay_address),
+                 "sound, D11: branches to a relay outside the game without perffix64.dll: unknown code at each "
+                 "site, the row refused, nothing written");
+        }
+        const std::wstring stand_in_dir = cases_dir + L"\\perffix_stand_in_sound";
+        CreateDirectoryW(stand_in_dir.c_str(), nullptr);
+        const std::wstring stand_in_path = stand_in_dir + L"\\perffix64.dll";
+        Expect(CopyFileW(argv[1], stand_in_path.c_str(), FALSE) != FALSE, "a stand-in for PerfFix's module");
+        const HMODULE stand_in = LoadLibraryExW(stand_in_path.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
+        Expect(stand_in != nullptr, "sound, D11: the stand-in module loads");
+        {
+          // Every site's branch goes to the relay: the row stands aside for all five ranges, in one line.
+          const size_t used_before = near_code_used;
+          plant_branches(other_relay_address);
+          const auto [plugin, result] = rows_case(L"sound_other_branches", SOUND);
+          char line[192];
+          std::snprintf(line, sizeof(line),
+                        "renodx_attila64: sound guard: game code at %#x is not the game's (another guard; ranges 0x3e): "
+                        "ours left out, sites checked only",
+                        SOUND_RANGES[1].lo);
+          Expect(result == 0 && logged_count(line) == 1 && site_lines("applied (another guard's bytes kept)") == 5
+                     && found_lines("in code outside every module, perffix64 loaded: another guard's") == 5
+                     && plugin.block->rows_applied == SOUND && (plugin.block->rows_refused & SOUND) == 0
+                     && plugin.block->rows_tried == SOUND && Logged("list warm off, sound guard on")
+                     && relay_line()[0] == 0 && near_code_used == used_before && fields_point_at(other_relay_address),
+                 "sound, D11: with perffix64.dll loaded and every site's branch at a relay outside the game the row "
+                 "stands aside: one line with the five ranges, five sites with another guard's bytes kept, the row "
+                 "in, no relay of ours, no code memory, no write");
+          Expect(Logged("its branch goes to"), "sound, D11: each site's line names the shape and where it goes");
+          if (plugin.game_started != nullptr) {
+            plugin.game_started(&api);
+            Expect(plugin.block->rows_changed.load() == 0 && !Logged("changed after we patched it")
+                       && !Logged("sound guard: in"),
+                   "sound, D11: at the game's start the held sites are unchanged and the row has no line");
+          }
+        }
+        {
+          // The game's code from a range's start to its branch replaced as one piece: a jmp rel32 at the first
+          // range's start, a jmp through the next 8 bytes at the second's, int3 up to each branch's end. The other
+          // three sites are the game's.
+          std::array<std::vector<uint8_t>, 2> game_ranges;
+          for (size_t range = 1; range <= 2; ++range) {
+            const SoundRange& sound_range = SOUND_RANGES[range];
+            game_ranges[range - 1].assign(at(sound_range.lo), at(sound_range.hi));
+            std::vector<uint8_t> piece(sound_range.hi - sound_range.lo, 0xcc);
+            if (range == 1) {
+              const auto displacement =
+                  static_cast<uint32_t>(other_relay_address - (uintptr_t{sound_range.lo} + trampoline::JUMP_BYTES));
+              piece[0] = 0xe9;
+              std::memcpy(piece.data() + 1, &displacement, sizeof(displacement));
+            } else {
+              constexpr std::array<uint8_t, 6> JUMP_THROUGH_NEXT_QWORD = {0xff, 0x25, 0x00, 0x00, 0x00, 0x00};
+              std::ranges::copy(JUMP_THROUGH_NEXT_QWORD, piece.begin());
+              std::memcpy(piece.data() + JUMP_THROUGH_NEXT_QWORD.size(), &other_relay_address,
+                          sizeof(other_relay_address));
+            }
+            also_written.emplace_back(sound_range.lo, piece);
+          }
+          const auto [plugin, result] = rows_case(L"sound_other_pieces", SOUND);
+          char line[192];
+          std::snprintf(line, sizeof(line),
+                        "renodx_attila64: sound guard: game code at %#x is not the game's (another guard; ranges 0x6): "
+                        "ours left out, sites checked only",
+                        SOUND_RANGES[1].lo);
+          const bool stood_aside =
+              result == 0 && logged_count(line) == 1 && site_lines("applied (another guard's bytes kept)") == 2
+              && site_lines("applied (game's bytes kept)") == 3
+              && found_lines("in code outside every module, perffix64 loaded: another guard's") == 2
+              && Logged("a jump at its range's start goes to") && plugin.block->rows_applied == SOUND
+              && (plugin.block->rows_refused & SOUND) == 0 && relay_line()[0] == 0;
+          for (size_t range = 1; range <= 2; ++range) {
+            std::memcpy(at(SOUND_RANGES[range].lo), game_ranges[range - 1].data(), game_ranges[range - 1].size());
+          }
+          Expect(stood_aside,
+                 "sound, D11: a range replaced as one piece behind a jump to a relay outside the game (both jump "
+                 "forms): the row stands aside, those two sites with another guard's bytes kept, the others the game's");
+        }
+        {
+          // Unknown code, with the module loaded: a branch into the game itself, a branch to memory that is no code,
+          // and a branch to the relay with a byte behind the site changed too.
+          plant_branches(uintptr_t{SOUND_MIX} + 1);
+          const auto [in_game, in_game_result] = rows_case(L"sound_other_in_game", SOUND);
+          Expect(refused(in_game, in_game_result, 5, "skipped (DIFFERS)")
+                     && found_lines("in the game, perffix64 loaded: unknown code") == 5,
+                 "sound, D11: a branch that stays in the game is unknown code: the row refused");
+          plant_branches(reinterpret_cast<uintptr_t>(&no_code[0]));
+          const auto [no_code_plugin, no_code_result] = rows_case(L"sound_other_no_code", SOUND);
+          Expect(refused(no_code_plugin, no_code_result, 5, "skipped (DIFFERS)")
+                     && !Logged("in code outside every module"),
+                 "sound, D11: a branch to memory that is no code is unknown code: the row refused");
+          plant_branches(other_relay_address);
+          const uintptr_t behind_field = uintptr_t{sound_sites[0].address} + sound_sites[0].length;
+          const auto [behind, behind_result] = rows_case(L"sound_other_behind", SOUND, behind_field);
+          *at(behind_field) ^= 1;
+          Expect(refused(behind, behind_result, 1, "skipped (DIFFERS)")
+                     && found_lines("no branch read to 0 in nothing, perffix64 loaded: unknown code") == 1,
+                 "sound, D11: a branch to the relay with a changed byte behind the site is unknown code: the row "
+                 "refused");
+        }
+        if (stand_in != nullptr) {
+          FreeLibrary(stand_in);
+        }
+      }
     }
     restore_sites();
   }

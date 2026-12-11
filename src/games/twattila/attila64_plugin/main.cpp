@@ -481,6 +481,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // Every site is checked before any is written: a group goes in whole or not at all (every row but the game code row
   // is one group), and one site's bytes can lie in another's window (the shadow sizes and cascade counts).
   std::array<SiteCheck, SITES.size()> site_checks = {};
+  // The sound guard row's sites another guard holds (sound_guard.hpp OtherGuardAt), and their ranges, one bit each in
+  // SOUND_RANGES' order.
+  std::array<bool, SITES.size()> sound_other_guard_sites = {};
+  uint32_t sound_other_guard_ranges = 0;
   for (size_t index = 0; index < SITES.size(); ++index) {
     const auto row = static_cast<Row>(SITES[index].row);
     site_checks[index] = {.refusal = REFUSAL_OFF};
@@ -501,6 +505,17 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         }
       }
     }
+    // A sound guard site that another guard holds is no refusal: the row stands aside for it below (CheckGameCode),
+    // and nothing is written there.
+    if (row == ROW_SOUND_GUARD
+        && (site_checks[index].refusal == REFUSAL_DIFFERS || site_checks[index].refusal == REFUSAL_NEIGHBOUR)) {
+      const auto range = std::ranges::find(SOUND_RANGES, SITES[index].address, &SoundRange::field);
+      if (sound_guard::OtherGuardAt(*api, SITES[index], *range)) {
+        site_checks[index] = {};
+        sound_other_guard_ranges |= 1u << (range - SOUND_RANGES.begin());
+        sound_other_guard_sites[index] = true;
+      }
+    }
     if (site_checks[index].refusal != REFUSAL_NONE) {
       refuse_site(SITES[index], site_checks[index].refusal);
     }
@@ -517,9 +532,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                 "the shadow map row stays out",
                 static_cast<uint32_t>(MEDIUM_CASCADES_ADDRESS));
   }
-  // The sound guard row's own check (sound_guard.hpp), with the row tried and each of its sites the game's: whether
-  // its step below writes them. When it does not, the site loop takes them as patch sites with nothing to write
-  // (checked, the game's bytes kept) and the row is in: standing aside for another guard is no refusal.
+  // The sound guard row's own check (sound_guard.hpp), with the row tried and each of its sites the game's or another
+  // guard's: whether its step below writes them. When it does not, the site loop takes them as patch sites with
+  // nothing to write (checked, the bytes that stand there kept) and the row is in: standing aside for another guard
+  // is no refusal.
   // The add-on's value key SoundGuard (the row's install key has the same name in its own section) set to 0 is the
   // same state by the player's choice: nothing is written, the row stays in. No key, or any other number: on.
   bool sound_guard_written = false;
@@ -528,7 +544,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       SYSTEM_INFO system = {};
       GetSystemInfo(&system);
       sound_guard_written = sound_guard::CheckGameCode(
-          *api, SOUND_RANGES, reinterpret_cast<uintptr_t>(system.lpMinimumApplicationAddress));
+          *api, SOUND_RANGES, reinterpret_cast<uintptr_t>(system.lpMinimumApplicationAddress),
+          sound_other_guard_ranges);
     } else {
       loader->log("renodx_attila64: sound guard: SoundGuard 0 in [Attila64Plugin.Values], ours left out, sites "
                   "checked only");
@@ -680,7 +697,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       // check site is only ever checked. A data site with nothing to store the same.
       if (((site.kind == SITE_PATCH || site.kind == SITE_CHECK) && !size_rewritten && cascade_number == nullptr)
           || (site.kind == SITE_DATA && !animation_pages_written)) {
-        loader->log("renodx_attila64: site %s %#x: applied (game's bytes kept)", LABEL_WORDS[site.label], site.address);
+        loader->log("renodx_attila64: site %s %#x: applied (%s bytes kept)", LABEL_WORDS[site.label], site.address,
+                    (sound_other_guard_sites[index] ? "another guard's" : "game's"));
       } else {
         loader->log("renodx_attila64: site %s %#x: applied", LABEL_WORDS[site.label], site.address);
       }
