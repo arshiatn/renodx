@@ -54,6 +54,40 @@ endif()
 
 project(renodx VERSION 0.1.0 LANGUAGES CXX)
 
+# Reproducible binaries (R-1848): one commit builds the same bytes in any build folder and on every rebuild, and no
+# absolute local path goes into a binary.
+# - clang's -ffile-prefix-map: __FILE__ and debug info name sources relative to the tree (clang docs: "Remap file
+#   source paths in debug info, predefined preprocessor macros and __builtin_FILE()").
+# - /Brepro: clang-cl writes no time into objects; lld-link writes a hash of the output as the PE timestamp.
+# - /PDBALTPATH:%_PDB%: the debug directory names the PDB without its folder.
+# - SOURCE_DATE_EPOCH (reproducible-builds.org/specs/source-date-epoch): HEAD's commit time unless set. clang takes
+#   __DATE__ / __TIME__ (the add-ons' Build Date, in UTC) from it, string(TIMESTAMP) the version resource's fallback.
+#   A commit moves HEAD's reflog, which reconfigures the tree.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  find_package(Git QUIET)
+  if(NOT DEFINED ENV{SOURCE_DATE_EPOCH} AND GIT_FOUND)
+    execute_process(
+      COMMAND ${GIT_EXECUTABLE} log -1 --format=%ct
+      WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+      OUTPUT_VARIABLE RENODX_SOURCE_DATE_EPOCH
+      OUTPUT_STRIP_TRAILING_WHITESPACE)
+    execute_process(
+      COMMAND ${GIT_EXECUTABLE} rev-parse --path-format=absolute --git-path logs/HEAD
+      WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+      OUTPUT_VARIABLE RENODX_HEAD_LOG
+      OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(RENODX_SOURCE_DATE_EPOCH AND EXISTS "${RENODX_HEAD_LOG}")
+      set(ENV{SOURCE_DATE_EPOCH} ${RENODX_SOURCE_DATE_EPOCH})
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${RENODX_HEAD_LOG}")
+    endif()
+  endif()
+  if(DEFINED ENV{SOURCE_DATE_EPOCH})
+    set(CMAKE_CXX_COMPILER_LAUNCHER ${CMAKE_COMMAND} -E env SOURCE_DATE_EPOCH=$ENV{SOURCE_DATE_EPOCH})
+  endif()
+  add_compile_options(/Brepro "/clang:-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
+  add_link_options(/Brepro /PDBALTPATH:%_PDB%)
+endif()
+
 option(RENODX_BUILD_TESTS "Build D3D12 regression tests" OFF)
 if(RENODX_BUILD_TESTS)
   enable_testing()
