@@ -10,7 +10,25 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-11 12:06 (owner: coord unless named)
+## State 12-11 12:46 (owner: coord unless named)
+
+- [ ] ATN 12-11 12:2x-12:4x decisions (plan notes): picks 1-6 of the audit = official switches (R-1817 / R-1815 / R-1816 / R-1820 /
+  R-1823); stale 5 'Let's do them' (R-1826); swd Q1-Q5 (official sky form as Experimental if ours stays; SHaRC 2^22 + NVIDIA's
+  occupancy rule; SHaRC voxel rule; IGN only if it wins still + moving; async spike first); P14 = RTXPT uncapped default + our cap
+  as an Experimental row (R-801); R-1832 clamp = RTXDI form default, kajiya measured; b11 may wait (R-1542); papers CGNS + SPMIS
+  (R-1835, SPMIS design on Fable xHigh); Agility 1.619.6 go (R-1827 Q3, R-1836). Memory: official always also as Experimental.
+- [ ] Merged: def_1211 -> atn-mods d4cd9d08e (R-1681 RR before tone mapping default). Water: rev 14b FAIL (pre-written) -> NVIDIA
+  guide default; wsw_1211 add-on switch (NVIDIA / Constant / Faded Experimental row). Done today: kbs, dc4 (host 14 evidence
+  corrected), jemu (R-1834: official offsets don't fix junctions, ours stays measured), ser design (G1: SER off while SHaRC on).
+- [ ] Running: fx12b (R-1812 fix round, RTXDI default + kajiya arm + mode furnace), s2k1 (S8-H K0 + K1), nshang (NS-U3 teardown hang
+  + finish), c17bp fix round (rvc17bo M1 MS6), c16pn (c16p NITs), lt9 item 16 (fqb11d SHOULDs; fqb11d GO 0 MUST), swl1 (add-on
+  defaults), swj (J1-J4 A/Bs), swl2 (free shaders), swsa (async spike), wsw (water switch), fqp14 (P14 Fable re-check), pap
+  (CGNS design + site map), spmis (SPMIS design, Fable xHigh), agp (Agility probe).
+- [ ] b11 path: c16p 2b reviews APPROVE WITH NITS x2; c17bp reviews rvc17bs APPROVE WITH NITS / rvc17bo FIX FIRST (M1); then 6e
+  merger (S1 / S2 owner-rule fold, sites.h regenerated once) -> G0b on the merged DLL (fqb11d S-1) -> c17q / controls / dry run.
+- Log: tools\tw\testbin\scratch\coord_\after_audits_1211.md; plan all_plans_1127.md (plan_check CLEAN 12:46, 1397 ids).
+
+### Earlier state 12-11 12:06 (owner: coord unless named)
 
 - [ ] ATN 12-11 ~12:0x: R-1681 DECIDED: RR before tone mapping (D3, RRG 3.1) = default + judging domain (def_1211 flips Attila 64's
   row). All his in-game checks come after the whole GPU plan (+ CPU): look-gated official switches go on now (R-1815 / R-1816 /
