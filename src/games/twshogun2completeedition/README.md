@@ -1,5 +1,12 @@
 # RenoDX — Total War: SHOGUN 2 Complete Edition (DX11)
 
+### NRD's hit-distance AO and Faster AO (2026-12-11; built only, not run in game)
+
+- Changed: NRD's AO (**Ray tracing denoiser** NRD, or REBLUR under Ray Reconstruction) reads each AO ray's hit
+  distance, NVIDIA's input for it. Needs the new helper; older helpers keep the old AO.
+- New: **Faster AO (Experimental)** (`RayTracedFasterAo`; Off / On; default Off): the old, cheaper AO input: up to 4 ms
+  faster in forests, slightly darker on sides and under objects. Shown only while NRD's AO runs (not with Path-traced AO).
+
 ### NVIDIA's denoiser by default (2026-12-11; built only, not run in game)
 
 - Changed: **Ray tracing denoiser** is NRD by default and after the Ray Tracing section's Reset (was Built-in), as in the

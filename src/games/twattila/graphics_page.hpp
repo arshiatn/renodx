@@ -1274,7 +1274,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // Global Illumination; without it the rays' rows for it kept hidden (their saved values stay).
   if (!b.has_gi) {
     for (const auto* key : {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "PathTracingBounces",
-                            "RayTracedPathSer", "RayTracedSharc", "RayTracedReuseLean", "RayTracedReuseNear", "RayTracedReuseBalanced"}) {
+                            "RayTracedPathSer", "RayTracedSharc", "RayTracedReuseLean", "RayTracedReuseNear", "RayTracedReuseBalanced",
+                            "RayTracedBounceHistory"}) {
       page.Keep(key);
     }
   } else {
@@ -1335,6 +1336,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedReuseLean", .section = section, .shown = more_paths});
     page.Take({.match = "RayTracedReuseNear", .section = section, .shown = more_paths});
     page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_paths});
+    page.Take({.match = "RayTracedBounceHistory", .section = section, .shown = more_paths});
     page.Add(EmptyLine(section));
   }
 
@@ -1402,6 +1404,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       });
     }
     page.Take({.match = "FasterRenderLists", .section = section, .shown = more(&more_rt, always), .only_some_games = true});
+    const auto reconstructing = [b] { return b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f; };
     page.Add(new Setting{
         .key = "RayTracingDenoiser",
         .binding = &b.rt->denoiser,
@@ -1414,7 +1417,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                                       : "Cleans the ray-traced shadows, AO and Light Bounce when DLSS Ray Reconstruction is off.\n"
                                         "Built-in: the mod's own filters. NRD: NVIDIA's denoisers, steadier, uses more memory."),
         .labels = {"Built-in", "NRD"},
-        .is_visible = [more_rt_rows, b] { return more_rt_rows() && !(b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f); },
+        .is_visible = [more_rt_rows, reconstructing] { return more_rt_rows() && !reconstructing(); },
     });
     page.Add(new Setting{
         .key = "RayTracedAoReblur",
@@ -1426,9 +1429,24 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .tooltip = "Light History: the AO keeps a little of its last frames, Ray Reconstruction cleans the rest.\n"
                    "REBLUR: NVIDIA's denoiser cleans it first: steadier when moving, uses more memory, can darken corners.",
         .labels = {"Light History", "REBLUR"},
-        .is_visible = [more_rt_rows, b] {
-          return more_rt_rows() && b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f
+        .is_visible = [more_rt_rows, reconstructing, b] {
+          return more_rt_rows() && reconstructing()
                  && (b.rt->ambient_occlusion != 0.f || (b.rt->path_ambient != 0.f && b.rt->light_bounce == 2.f));
+        },
+    });
+    // NRD's AO only (Ray Tracing Denoiser NRD without Ray Reconstruction, or REBLUR under it), never with Path-Traced AO
+    // (SettingsOf turns the rays' AO off): rt_core.hpp Settings::faster_ao.
+    page.Add(new Setting{
+        .key = "RayTracedFasterAo",
+        .binding = &b.rt->faster_ao,
+        .value_type = SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Faster AO (Experimental)",
+        .section = section,
+        .tooltip = "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.",
+        .labels = {"Off", "On"},
+        .is_visible = [more_rt_rows, reconstructing, b] {
+          return more_rt_rows() && (reconstructing() ? b.rt->ao_reblur != 0.f : b.rt->denoiser != 0.f) && AoMethodOf(b) == AO_RAYS;
         },
     });
     page.Take({.match = "RayTracedLeafMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps (Leaves)", .dxr12 = true});
