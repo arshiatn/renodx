@@ -520,7 +520,8 @@ void SpmisTexel(uint2 id) {
       }
     }
 #else
-    const uint index = picks[term];
+    // Selects, not picks[term]: a dynamic index makes the three picks a local-memory array live across the loop's loads.
+    const uint index = (term == 0u) ? picks.x : ((term == 1u) ? picks.y : picks.z);
 #endif
     const uint2 member = SpmisEntry(cell, index);
 #if defined(SPMIS_PICK_INVERT)
