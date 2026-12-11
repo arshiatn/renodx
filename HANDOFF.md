@@ -10,9 +10,26 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-11 08:05 (owner: coord unless named)
+## State 12-11 09:15 (owner: coord unless named)
 
-- [ ] ATN 12-11 ~05:5x (R-1542, R-800): finish the CPU path so b11 is ready any moment (maybe tonight, on his 'run b11'); run the GPU plan,
+- [ ] ATN 12-11 ~05:5x (R-1542, R-800): b11 ready any moment (maybe tonight, on his 'run b11'); GPU plan incl. unified PT; no
+  time-intensive game run while agents need builds / GPU.
+- [ ] b11 path (R-1542): G0 reruns today: SMK PASS twice (NO_MEMORY fix holds, c16p eabe12164 plugin d7718d8d staged). RHREC
+  INVALID -> rhdx_1211: (1) stale RT helpers (v33 vs 6d add-on v34): FIXED by hst_1211 (rt_stage 1355cb6c / f901bd41, backup
+  rt_stage_backup_1211_0850); (2) sound guard refused under PerfFix 7.7.1 (his code in our windows): c16p part 2c RUNNING (no
+  restage; coord stages); (3) E5b sort lines + G0 order + R1.5 bridge check: lt9_1211 DONE (item 5 waits c16p 2c lines).
+  Next quiet window: stage c16p 2c -> b11 -G0 -From 2 (SMK + RHREC + G0 census + RH42 + RHCET) + NS-P14 + fx1810 A2 + water GPU.
+- [ ] GPU: u3p2 fix round running (2 MUST: symmetric FootprintCut, pairing LICENSE in release zip). Designs APPROVED: S8-H
+  d_s8h_1211 e5b1d86d, DIa d_dia_1211 Rev 2 (R-1811), U3d b_u3d_1211. Water: A4 r13 APPROVED (v1 + v2 PASS, b16 FAIL = scope
+  question), A5 fix round running. Merged: fx1807 + fx1808 -> atn-mods ae8068f02, nrdperf -> hab 2ecf7cd21.
+- [ ] For ATN: PT DI = helper half done, in-game half started (S8 part 1); after S8-H the unified mode always runs arm A in game
+  (+0.052 / +0.283 ms vs F at C16 / C8, as accepted in Q25); G-P14 REVIEW ruling; R-1809 CACHE_KEEP_LIMIT; R-827; NV1 forest
+  replay; PBW skipped in b11.
+- Log: tools\tw\testbin\scratch\coord_\after_audits_1211.md; plan all_plans_1127.md (plan_check CLEAN 09:1x, 1372 ids).
+
+### Earlier state 12-11 08:05 (owner: coord unless named)
+
+- [x] ATN 12-11 ~05:5x (R-1542, R-800): finish the CPU path so b11 is ready any moment (maybe tonight, on his 'run b11'); run the GPU plan,
   unified PT included. ~06:2x: no time-intensive game run while agents need builds / GPU (memory feedback_batch_game_runs).
 - [ ] b11 path (plan R-1542): first G0 (06:15) STOPPED at SMK: a real plugin bug (NO_MEMORY: the loader's 8 KiB near page is
   full with loader 1.3.56) + smoke rules that made every start INVALID. Fixed: c16p part 2a c18a0cce3 (plugin-owned 64 KiB near
