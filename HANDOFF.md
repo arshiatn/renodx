@@ -10,7 +10,7 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-11 05:0x (owner: coord unless named)
+## State 12-11 04:45 (owner: coord unless named)
 
 - [ ] RUNNING (12-11): Fable xHigh re-checks fq1783 / fq1784 / fq1785 / fq1796 / fq1798 (coord_\brief_fq5_1211.md); fixes fx1807 (CMAA2 edge),
   fx1808 (R11G11B10 copy rounding), dx1809 (PT Ambient cache design) (coord_\brief_fix3_1211.md). Log: coord_\after_audits_1211.md.
