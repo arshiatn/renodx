@@ -5487,7 +5487,8 @@ class RtScene12 {
                                           std::pair{L"RENODX_TW_UNIFIED_PERMUTE_CONSTANT", REUSE_UNIFIED_PERMUTE_CONSTANT},
                                           std::pair{L"RENODX_TW_UNIFIED_DUAL_MOTION", REUSE_UNIFIED_DUAL_MOTION},
                                           std::pair{L"RENODX_TW_UNIFIED_B6", REUSE_UNIFIED_B6},
-                                          std::pair{L"RENODX_TW_UNIFIED_RTXDI_DEFAULTS", REUSE_UNIFIED_RTXDI_DEFAULTS}}) {
+                                          std::pair{L"RENODX_TW_UNIFIED_RTXDI_DEFAULTS", REUSE_UNIFIED_RTXDI_DEFAULTS},
+                                          std::pair{L"RENODX_TW_UNIFIED_OURS", REUSE_UNIFIED_OURS}}) {
             if (GetEnvironmentVariableW(name, nullptr, 0) != 0) {
               tests |= bit;
             }
@@ -5810,6 +5811,11 @@ class RtScene12 {
           constants.reuse_tests |= REUSE_TEST_VALIDATE_KEEP_LIGHT | REUSE_TEST_BOIL;
         } else {
           constants.reuse_tests &= ~REUSE_UNIFIED_RTXDI_DEFAULTS;  // not half an arm: its W form needs the Basic twin
+        }
+        // R-1812 (fqfx12b M1): the mode's default is RTXDI GI's set, its kept light and boiling filter here (history 8
+        // and age 30: rt_path.hlsli); RENODX_TW_UNIFIED_OURS (an arm) keeps ours: Validate's relight, no filter.
+        if (unified_gi && (constants.reuse_tests & REUSE_UNIFIED_OURS) == 0) {
+          constants.reuse_tests |= REUSE_TEST_VALIDATE_KEEP_LIGHT | REUSE_TEST_BOIL;
         }
         if (unified_gi && pairing_) {
           const D3D12_UNORDERED_ACCESS_VIEW_DESC pairing_view = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
@@ -6205,7 +6211,8 @@ class RtScene12 {
             for (const auto& [bit, arm] : {std::pair{REUSE_UNIFIED_PAIRED, " +paired"}, std::pair{REUSE_UNIFIED_PERMUTE_HASH, " +permute_hash"},
                                            std::pair{REUSE_UNIFIED_PERMUTE_CONSTANT, " +permute_constant"},
                                            std::pair{REUSE_UNIFIED_DUAL_MOTION, " +dual_motion"}, std::pair{REUSE_UNIFIED_B6, " +b6"},
-                                           std::pair{REUSE_UNIFIED_RTXDI_DEFAULTS, " +rtxdi_defaults"}}) {
+                                           std::pair{REUSE_UNIFIED_RTXDI_DEFAULTS, " +rtxdi_defaults"},
+                                           std::pair{REUSE_UNIFIED_OURS, " +ours"}}) {
               if ((constants.reuse_tests & acting & bit) != 0) {
                 gi_kernels += arm;
               }

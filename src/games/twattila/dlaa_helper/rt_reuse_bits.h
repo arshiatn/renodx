@@ -76,16 +76,18 @@ RT_REUSE_BIT REUSE_UNIFIED_DUAL_MOTION = 268435456u;
 // top of the mode's Basic (R-1812).
 RT_REUSE_BIT REUSE_UNIFIED_B6 = 536870912u;
 // _RTXDI_DEFAULTS (item 10, RENODX_TW_UNIFIED_RTXDI_DEFAULTS): RTXDI GI's defaults (Source\ReSTIRGI.cpp :29-40
-// temporal, :50-59 spatial, :42-48 boiling) where ours differ and the arm can carry them: Basic bias in both merges (since
-// R-1812 the mode's default too: the arm's own parts are the rest), permutation off, the kept light and the boiling filter
-// at 0.2 (the host), history 8 (rt_path.hlsli). Its cap 8 puts a canonical-only sample's W near 9 one-ray weights, under
-// ClampWeight's 10 (the default's 20 x samples: ~21, the clamp bites; R-1832).
-// Named, not carried: maxReservoirAge 30 (ours: none), normal threshold 0.6 (ours 0.8 temporal, 0.9 spatial), depth 0.1
-// (ours: 10 %, the same), fallback sampling (ours: none), 2 neighbours within 32 pixels (ours 5 within 12 texels).
+// temporal, :50-59 spatial, :42-48 boiling) where ours differ and the arm can carry them. Since R-1812 (fix round 2,
+// fqfx12b M1) the mode's default has Basic bias in both merges, the kept light, the boiling filter at 0.2, history 8 and
+// age 30 (below): the arm's own part is permutation off.
+// Named, not carried: normal threshold 0.6 (ours 0.8 temporal, 0.9 spatial), depth 0.1 (ours: 10 %, the same), fallback
+// sampling (ours: none), 2 neighbours within 32 pixels (ours 5 within 12 texels).
 // Ours kept, RTXDI's defaults have none of them (fbu3 S6): item 3's footprint cut (P26's; compiled in), Validate's cuts
-// and its invalidity cap (the kept light is the light only), ClampWeight, and one reprojected history texel (RTXDI
-// searches 5 taps, GI\TemporalResampling.hlsli :69-133). So the arm reads "RTXDI's defaults on ours", not RTXDI GI.
+// and its invalidity cap (the kept light is the light only), and one reprojected history texel (RTXDI searches 5 taps,
+// GI\TemporalResampling.hlsli :69-133). So the arm reads "RTXDI's defaults on ours", not RTXDI GI.
 RT_REUSE_BIT REUSE_UNIFIED_RTXDI_DEFAULTS = 1073741824u;
+// _OURS (R-1812 fix round 2, RENODX_TW_UNIFIED_OURS, an arm): the mode's history as before it took RTXDI GI's set (its
+// default since fqfx12b M1): cap 20 x samples, no age limit, Validate's relight (kajiya's) and no boiling filter.
+RT_REUSE_BIT REUSE_UNIFIED_OURS = 2147483648u;
 // R-879: the old names for rt_d3d12.hpp's two uses only, until its own hunk (renames + the old switches refused) lands
 // there; that hunk deletes these two lines.
 RT_REUSE_BIT REUSE_TEST_JACOBIAN_SATURATE = REUSE_TEST_JACOBIAN_ABS;
