@@ -8,7 +8,7 @@
 $root = Resolve-Path "$PSScriptRoot\..\..\..\.."
 $out = if ($args.Count -gt 0) { $args[0] } else { Join-Path $root "build\tw_dlaa_helper" }
 # Absolute (a relative folder is the caller's): the exe's -ffile-prefix-map below needs the full path.
-$out = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).Path, $out))
+$out = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).ProviderPath, $out))
 New-Item -ItemType Directory -Force $out | Out-Null
 Set-Location $out
 # Any failed step ends the script with exit 1 (a failed -ErrorAction Stop copy alone would only end its statement).
