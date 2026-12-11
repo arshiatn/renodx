@@ -175,8 +175,8 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
 
       // The checks (d_s8_1205.md 3.2): the draw's depth-stencil and channel views as the pack reads them.
       const char* failed_check = nullptr;
-      if (state->objects_failed) failed_check = "its shaders";
-      if (draw.render_width == 0 || draw.render_height == 0) failed_check = "no render size";
+      if (state->objects_failed) failed_check = "shaders";
+      if (draw.render_width == 0 || draw.render_height == 0) failed_check = "render size";
       ComPtr<ID3D11DepthStencilView> depth_stencil_view;
       context->OMGetRenderTargets(0, nullptr, depth_stencil_view.GetAddressOf());
       ComPtr<ID3D11Texture2D> depth_stencil;
@@ -189,7 +189,7 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
       // CopyResource copies whole, same-sized, single-sample resources of one typeless group (D3D11.3 5.6.3).
       if (depth_stencil == nullptr || live_desc.Format != DXGI_FORMAT_R24G8_TYPELESS || live_desc.SampleDesc.Count != 1
           || live_desc.ArraySize != 1 || live_desc.Width < draw.render_width || live_desc.Height < draw.render_height) {
-        failed_check = "its depth-stencil";
+        failed_check = "depth-stencil";
       }
       // pointlight00's channel fetch (SampleLevel at the pixel's centre) equals the pack's Load only on one mip of an
       // 8-bit UNORM view, single-sample, at least the render size.
@@ -197,7 +197,7 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
       for (UINT slot = 0; slot < channel_views.size(); ++slot) {
         context->PSGetShaderResources(slot, 1, channel_views[slot].GetAddressOf());
         if (channel_views[slot] == nullptr) {
-          failed_check = "its channel views";
+          failed_check = "channel views";
           continue;
         }
         D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
@@ -211,7 +211,7 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
         if (channel == nullptr || !unorm8 || view_desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D
             || channel_desc.MipLevels != 1 || channel_desc.SampleDesc.Count != 1 || channel_desc.Width < draw.render_width
             || channel_desc.Height < draw.render_height) {
-          failed_check = "its channel views";
+          failed_check = "channel views";
         }
       }
       // The own copy: the live desc with shader-resource binding only (no depth-stencil bind: a copy's destination may
@@ -236,11 +236,11 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
                                 live_desc.Width, " x ", live_desc.Height, ").");
         }
       }
-      if (failed_check == nullptr && state->own_stencil == nullptr) failed_check = "its depth-stencil copy";
+      if (failed_check == nullptr && state->own_stencil == nullptr) failed_check = "depth-stencil copy";
       state->checks_ok = (failed_check == nullptr);
       if (failed_check != nullptr && state->check_failures++ == 0) {
-        renodx::utils::log::i("[Total War] Ray tracing: Path-Traced Torch Light off from the next frame: the point lights' ",
-                              failed_check, " (logged once).");
+        renodx::utils::log::i("[Total War] Ray tracing: Path-Traced Torch Light off from the next frame: a light draw's check of the ",
+                              failed_check, " failed (logged once).");
       }
 
       if (draw.asked) {
@@ -286,7 +286,7 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
           }
           context->CSSetConstantBuffers(0, 1, game_constants.GetAddressOf());
           context->CSSetShader(game_shader.Get(), nullptr, 0);
-          di_flags = RT_DI_LIGHTS;
+          di_flags = dlaa_bridge::RT_DI_LIGHTS;
         } else {
           di_flags = 0u;
         }

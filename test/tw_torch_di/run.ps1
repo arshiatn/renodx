@@ -92,7 +92,7 @@ $coreMutants = @(
   @{ N = 8; Anchor = 'if (state.lowdef_frame != NO_FRAME && frame - state.lowdef_frame <= LOWDEF_FRAMES) return Refusal::LOWDEF;'; Edit = '' },
   @{ N = 13; Anchor = 'if (state->composite_frame != draw.frame) return;'; Edit = '' },
   @{ N = 17; Anchor = 'context->CopyResource(state->own_copy.Get(), depth_stencil.Get());'; Edit = '' },
-  @{ N = 18; Anchor = 'di_flags = 0u;'; Edit = 'di_flags = RT_DI_LIGHTS;' }
+  @{ N = 18; Anchor = 'di_flags = 0u;'; Edit = 'di_flags = dlaa_bridge::RT_DI_LIGHTS;' }
 )
 foreach ($mutant in $coreMutants) {
   $text = Edit-Once $core $mutant.Anchor $mutant.Edit "M$($mutant.N)"

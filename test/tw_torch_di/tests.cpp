@@ -255,11 +255,11 @@ bool MakeScene(uint32_t seed, UINT ds_width, UINT ds_height, Scene* scene) {
   const std::array<float, 4> screen = {float(W), float(H), 1.f / float(W), 1.f / float(H)};
   std::copy(screen.begin(), screen.end(), scene->camera.begin() + 27 * 4);  // c28.x g_vpos_texel_offset 0
   for (int light = 0; light < 8; ++light) {
-    // Over a random pixel's world point, reach 1.5-4 m (most pixels inside, some outside).
+    // Over a random pixel's world point, reach 3-5 m (W3's one-light arms lit < 10 % of the frame at 1.5-4 m).
     const float ndc_x = unit(-0.6f, 0.6f);
     const float ndc_y = unit(-0.6f, 0.6f);
     const std::array<float, 4> centre = {2.f * ndc_x + offset[0] + unit(-0.5f, 0.5f), 1.5f * ndc_y + offset[1] + unit(-0.5f, 0.5f),
-                                         1.f + offset[2] - unit(0.4f, 1.6f), unit(1.5f, 4.f)};
+                                         1.f + offset[2] - unit(0.4f, 1.6f), unit(3.f, 5.f)};
     const std::array<float, 4> colour = {unit(0.f, 3.f), unit(0.f, 3.f), unit(0.f, 3.f), 1.f};
     std::copy(centre.begin(), centre.end(), scene->lights.begin() + light * 4);
     std::copy(colour.begin(), colour.end(), scene->lights.begin() + (8 + light) * 4);
@@ -868,8 +868,8 @@ int main(int argc, char** argv) {
       return setup_failed("C1's scenes");
     }
     const std::array<const Scene*, 8> frames = {&scenes[0], &scenes[0], &scenes[1], &scenes[2], &scenes[2], &scenes[2], &scenes[2], &scenes[3]};
-    const auto small = MakeTexture(W / 2, H / 2, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
-    const auto small_view = MakeView(small.Get(), DXGI_FORMAT_B8G8R8A8_UNORM);
+    const auto small_texture = MakeTexture(W / 2, H / 2, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
+    const auto small_view = MakeView(small_texture.Get(), DXGI_FORMAT_B8G8R8A8_UNORM);
     constexpr uint32_t LIGHTS = twattila::dlaa_bridge::RT_DI_LIGHTS;
     constexpr uint32_t NONE = UINT32_MAX;
     // ask, request, packed, sentinel, added, untouched, checks_ok, failures (design 5.3 [D1]).
