@@ -15,21 +15,26 @@
 //   order (key, drawable first, slot), and a head per texel.
 // - SpmisTexel (-D REUSE_SPMIS; Algorithm 2), per bounce texel c: a cell by Sec. 5.1's search (12 steps, radius 30 x
 //   1.25^k, WRS by c^); the canonical term by Eq. 18 / 19 (N~_c = 1 uniform draw over all M members, the canonical ray);
-//   N~ = 3 draws by Eq. 17 in one WRS walk, each merged with Eq. 14-16's weight; W = the weights' sum over p^ (Eq. 7).
+//   N~ = 3 draws by Eq. 17 in one WRS walk after it, each merged with Eq. 14-16's weight; W = the weights' sum over p^
+//   (Eq. 7).
 //   Sec. 4.3's factor N~ / M scales c^ and every member count where the MIS weights are evaluated. Then the final ray and
 //   the bounce as ReuseTexel's, and the result stored as next frame's history (Sec. 2.8, Alg. 2 line 20; RTXDI GI's
 //   flow): set 1 - REUSE_SET with its ray origin, count c_c + c^ (Sec. 2.5, unscaled), the kept sample's age.
 // No Jacobian clamp in SPMIS's own terms (Eq. 14 as printed: a clamped J is no change of variables); the temporal inputs
 // carry RTXDI FullSample's 1/3-3 clamp (rt_path.hlsli R-1812). SPMIS_J_CLAMP=1: that clamp in (16), (19) and w~ too, a
-// stated row (clamp(1 / J) = 1 / clamp(J): the weights still sum to 1).
+// stated row, biased by construction (both signs).
 // [OURS-1] the cell key: floor(8 log2 depth) (9 % steps, the gate's 10 %) and the normal's octahedral square in 8 x 8 (a
 // square spans about the gate's 0.9), for the paper's object id + quantised normal: no object id reaches the reuse and
 // the paper prints no quantisation; any G-buffer key is unbiased, it sets only how alike a cell's members are.
 // [OURS-2] Algorithm 1's lists per tile in groupshared memory, not GPU multimaps: its structure is only cited ([Boi21]);
 // the same sets, sums and probabilities, no hash collisions, no sort pass.
 // [OURS-3] 8 x 8 and the radius 30 in bounce texels (the paper's pixels at its one resolution, 1080p).
-// Sec. 5.1's reject test is ReuseTexel's gate (depth 10 %, n.n' >= 0.9) against the probed texel; no cell accepted in the
-// steps: the texel's own reservoir alone (m~_c = 1; the paper names no behaviour, the minimal unbiased one).
+// [OURS-1] Sec. 5.1's reject test is ReuseTexel's gate (depth 10 %, n.n' >= 0.9) against the probed texel only: the paper
+// prints no test or threshold (a cell's other members differ from c by the gate plus a bucket: quality, not bias).
+// [(a), named: spmis_design 8] no cell accepted in the steps: the texel's own reservoir alone (m~_c = 1); the paper names
+// no behaviour for an empty search, this is the minimal unbiased one.
+// [OURS] (fx12's, 4.4 N5) a weight or W that is not finite or past RP's 1e30 bound: not drawable, not merged, stored
+// empty (W 0, count 0, age 0): the temporal store's guard since fc91027b3.
 // Tests (all -D in a build of their own, never a player's; each carries an SPMIS_* define, so build.ps1's stem gate and
 // the jobs' "+spmis" rule see it):
 //   SPMIS_SCAN: no buffers, no cells pass; SpmisTexel reads each probed tile itself (SpmisSlotAt, SpmisTileCellOf: the
@@ -40,14 +45,19 @@
 //     (with PRODUCER_RAY=0: T0, Basic's all-visible assumption); SPMIS_FEEDBACK=0 ([OURS-4]: nothing stored, today's
 //     flow); SPMIS_STORE_VISIBLE (RTXDI DI's discardIfInvisible: W 0 with the count kept where the final ray fails);
 //     SPMIS_COUNT=1 (c_c + the drawn members' counts) / 2 ([OURS]: c_c + round(c^ N~ / M)); SPMIS_J_CLAMP=1;
-//     SPMIS_PICK_INVERT (Eq. 17 by a binary search of stored running sums); SPMIS_CANDIDATES=1 / 2 (Sec. 6.5's lever);
-//     SPMIS_SEARCH_STEPS=n ([OURS] row: 6); SPMIS_RADIUS=r (60); SPMIS_SEED=n (an offset of every number, S3's A/A).
+//     SPMIS_PICK_INVERT ([OURS] arm: Eq. 17 by a binary search of stored running sums, the paper draws by WRS; an own one
+//     needs a measured, reviewed gain); SPMIS_CANDIDATES=1 / 2 (Sec. 6.5's lever); SPMIS_SEARCH_STEPS=n ([OURS] row: 6);
+//     SPMIS_RADIUS=r ([OURS] arm: start radius 60 at Light Bounce Full, whose grid is 2 x the paper's 1080p); SPMIS_SEED=n (an
+//     offset of every number, S3's A/A). REUSE_TEST_NO_SPATIAL: no search (ReuseTexel's no-spatial arm).
+//   SPMIS_SCAN_MAX_TEXELS ([OURS], a TDR guard): the scan refuses a bounce grid past it (default the pb8 grid, 480 x 270):
+//     every texel NaN, which S6 counts; never black (T = D = 0 would pass S3).
 //   Mutants that must fail: SPMIS_MUTANT=1 (Eq. 15's 1 / (N~ P) left out), 3 (Sec. 4.3's factor in (16) only), 4 (c^
 //     and the member counts over the drawable members only, in (16), (18), (19) and the stored count).
-//   One-frame traces into the bounce (f16 exact to 2048): SPMIS_CELLS_TRACE=1 (M, R, c^, U) of the texel's own cell,
+//   One-frame traces into the bounce, raw (no scale), by StoredHalf (nearest, ties toward zero: exact to 2048,
+//     the nearest f16 above): SPMIS_CELLS_TRACE=1 (M, R, c^, U) of the texel's own cell,
 //     =2 (rank, start, u, V: 1 seen, 0 hidden, -1 no ray), both from the cells pass; =3 (M, R, c^, c^_R) of the cell
-//     the search chose; =4 (with SPMIS_DETERMINISTIC) the bounce's w = the members with stored weight 0 whose
-//     deterministic term is > 0 (Sec. 3.1's condition, S6: must be 0).
+//     the search chose; =4 (with SPMIS_DETERMINISTIC) rgb D's light, w = the members with stored weight 0 whose
+//     deterministic term is > 0 (Sec. 3.1's condition, S6: must be 0), a plain store (small integers: exact).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SPMIS_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SPMIS_HLSLI_
 
@@ -56,8 +66,13 @@
 #error "SPMIS needs the unified mode's Basic temporal twin without a W clamp (UNIFIED_BIAS_BASIC, UNIFIED_BASIC_CLAMP 0)"
 #endif
 #if defined(TORCHES_IN_BOUNCE) || defined(REUSE_CLAMP_TRACE) || defined(NRD_HIT_TRACE) || defined(CONTROL_NRD_CHOSEN_HIT) \
-    || defined(REUSE_LEAN) || defined(REUSE_NEAR) || defined(REUSE_COMPATIBLE) || defined(REUSE_RTXDI) || defined(REUSE_BALANCED_RAYTRACED)
-#error "SPMIS has no twin of Torch Light in the Bounce, the clamp / NRD traces, Lean / Near / Matched / RTXDI or Raytraced reuse"
+    || defined(REUSE_LEAN) || defined(REUSE_NEAR) || defined(REUSE_COMPATIBLE) || defined(REUSE_RTXDI) || defined(REUSE_BALANCED_RAYTRACED) \
+    || defined(REUSE_TESTS)
+#error "SPMIS has no twin of Torch Light in the Bounce, the clamp / NRD traces, Lean / Near / Matched / RTXDI / Raytraced reuse or REUSE_TESTS"
+#endif
+// D outside the scan feeds its own history unless told: its terms are a control, not a player's result.
+#if defined(SPMIS_DETERMINISTIC) && !defined(SPMIS_SCAN) && !defined(SPMIS_FEEDBACK)
+#error "SPMIS_DETERMINISTIC outside SPMIS_SCAN: give SPMIS_FEEDBACK explicitly"
 #endif
 #if !defined(SPMIS_PRODUCER_RAY)
 #define SPMIS_PRODUCER_RAY 1
@@ -66,7 +81,7 @@
 #define SPMIS_CANONICAL_RAY 1
 #endif
 #if !defined(SPMIS_FEEDBACK)
-#if defined(SPMIS_SCAN) || defined(SPMIS_DETERMINISTIC)
+#if defined(SPMIS_SCAN)
 #define SPMIS_FEEDBACK 0
 #else
 #define SPMIS_FEEDBACK 1
@@ -96,6 +111,9 @@
 #if !defined(SPMIS_CELLS_TRACE)
 #define SPMIS_CELLS_TRACE 0
 #endif
+#if !defined(SPMIS_SCAN_MAX_TEXELS)
+#define SPMIS_SCAN_MAX_TEXELS 129600u
+#endif
 #if SPMIS_PRODUCER_RAY < 0 || SPMIS_PRODUCER_RAY > 2 || SPMIS_COUNT < 0 || SPMIS_COUNT > 2 || SPMIS_CELLS_TRACE < 0 || SPMIS_CELLS_TRACE > 4
 #error "SPMIS_PRODUCER_RAY 0-2, SPMIS_COUNT 0-2, SPMIS_CELLS_TRACE 0-4"
 #endif
@@ -108,6 +126,10 @@
 #endif
 #if defined(SPMIS_SCAN) && (defined(REUSE_CELLS) || SPMIS_FEEDBACK != 0 || SPMIS_CELLS_TRACE == 1 || SPMIS_CELLS_TRACE == 2)
 #error "SPMIS_SCAN has no cells pass and no host flow: no REUSE_CELLS, no feedback, no SPMIS_CELLS_TRACE 1 / 2"
+#endif
+// Arms that only change the store.
+#if SPMIS_FEEDBACK == 0 && (defined(SPMIS_STORE_VISIBLE) || SPMIS_COUNT != 0)
+#error "SPMIS_STORE_VISIBLE and SPMIS_COUNT change the stored history: SPMIS_FEEDBACK 1"
 #endif
 #if SPMIS_CELLS_TRACE == 4 && !defined(SPMIS_DETERMINISTIC)
 #error "SPMIS_CELLS_TRACE=4 counts the deterministic control's terms: SPMIS_DETERMINISTIC"
@@ -194,7 +216,7 @@ SpmisSlot SpmisSlotAt(uint2 texel, bool weighed) {
   const Reservoir reservoir = LoadReservoir(reuse_samples[REUSE_SET], reuse_data[REUSE_SET], texel);
   slot.count = (uint)reservoir.count;
   if (!weighed) return slot;
-  // N1: a NaN, an inf or a weight past RP's 1e30 bound is not drawable (its count stays in c^).
+  // N1 ([OURS], fx12's): a NaN, an inf or a weight past RP's 1e30 bound is not drawable (its count stays in c^).
   const float weight = reservoir.count * ReuseTarget(origin.xyz, normal, reservoir) * reservoir.weight;
   if (!(weight > 0.f && weight < 1e30f)) return slot;
 #if SPMIS_PRODUCER_RAY == 1
@@ -297,6 +319,13 @@ uint2 SpmisEntry(SpmisCell cell, uint index) {
 
 void SpmisTexel(uint2 id) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
+#if defined(SPMIS_SCAN)
+  // [OURS] the TDR guard: up to SPMIS_SEARCH_STEPS + 1 tiles of 64 reads a texel. Past the cap, loud: NaN, never black.
+  if (bounce_width * bounce_height > SPMIS_SCAN_MAX_TEXELS) {
+    bounce[id] = asfloat(0x7FC00000u);
+    return;
+  }
+#endif
   const uint set = REUSE_SET;
   // ReuseTexel's head: the texel's position (the bounce's w), its rays' origin and normal.
   const float4 position = positions[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
@@ -325,8 +354,9 @@ void SpmisTexel(uint2 id) {
 #endif
   float search_sum = 0.f;
   float radius = (float)SPMIS_RADIUS;
+  const uint steps = ((reuse_tests & REUSE_TEST_NO_SPATIAL) != 0u) ? 0u : SPMIS_SEARCH_STEPS;
   [loop]
-  for (uint step = 0u; step < SPMIS_SEARCH_STEPS; ++step) {
+  for (uint step = 0u; step < steps; ++step) {
     const float angle = 6.2831853f * SpmisRandom(id, DIM_REUSE_NEIGHBOUR + 256u + step * 2u);
     const float reach = radius * sqrt(SpmisRandom(id, DIM_REUSE_NEIGHBOUR + 257u + step * 2u));
     radius *= 1.25f;
@@ -398,24 +428,11 @@ void SpmisTexel(uint2 id) {
   }
 #endif
 
-  // Eq. 17's N~ draws by one WRS walk over the R drawable entries (Algorithm 3's test, one Pcg4d an entry: its lanes x /
-  // y / z are the draws; Eq. 15 needs each draw's marginal P only, Appendix B, so the three are not independent and no
-  // statistic may treat them so). U and c^_R summed in entry order.
-  float total = 0.f;
-  uint drawable_counts = 0u;
-  uint3 picks = 0u;
-#if defined(SPMIS_PICK_INVERT)
-  if (cell.drawable > 0u) total = asfloat(SpmisEntry(cell, cell.drawable - 1u).y);
-#else
+  uint drawable_counts = 0u;  // c^_R: M4's counts, trace 3's
+#if SPMIS_MUTANT == 4
+  // M4 needs c^_R before the canonical term; the walk below sums it after it in every other build.
   [loop]
-  for (uint entry = 0u; entry < cell.drawable; ++entry) {
-    const uint2 member = SpmisEntry(cell, entry);
-    const float weight = asfloat(member.y);
-    drawable_counts += member.x >> 6;
-    total += weight;
-    const float3 taken = (float3)(SpmisLanes(id, DIM_REUSE_NEIGHBOUR + 512u + entry).xyz >> 8) * (1.f / 16777216.f);
-    picks = select(taken * total < weight, entry, picks);
-  }
+  for (uint entry = 0u; entry < cell.drawable; ++entry) drawable_counts += SpmisEntry(cell, entry).x >> 6;
 #endif
   // Sec. 4.3: c^' = c^ N~ / M and c_i' = c_i N~ / M where the weights are evaluated; c_c unscaled. The paper's factor as
   // printed for M < N~ too (above 1 there: variance only).
@@ -452,7 +469,11 @@ void SpmisTexel(uint2 id) {
 #if defined(SPMIS_DETERMINISTIC)
       const uint index = draw;
 #else
-      const uint index = ((SpmisLanes(id, DIM_REUSE_NEIGHBOUR + 320u + draw).y >> 8) * cell.members) >> 24;
+      // P_c = 1 / M exactly: a 24-bit lane below the largest multiple of M (the next lane past it; all four past it:
+      // p < (64 / 2^24)^4), mod M.
+      const uint4 lanes = SpmisLanes(id, DIM_REUSE_NEIGHBOUR + 320u + draw) >> 8;
+      const uint limit = (16777216u / cell.members) * cell.members;
+      const uint index = ((lanes.y < limit) ? lanes.y : ((lanes.x < limit) ? lanes.x : ((lanes.z < limit) ? lanes.z : lanes.w))) % cell.members;
 #endif
       const uint2 member = SpmisEntry(cell, index);
 #if SPMIS_MUTANT == 4
@@ -482,12 +503,34 @@ void SpmisTexel(uint2 id) {
       }
       share += draw_factor * SpmisPairwise(member_count, own.count * own_target, member_target, own_target, canonical_counts, own.count);
     }
-    // N5: a term merges only finite and below RP's bound.
+    // N5 ([OURS], fx12's): a term merges only finite and below RP's bound.
     const float weight = share * own_target * own.weight;
     if (weight > 0.f && weight < 1e30f) {
       if (Merge(combined, own, weight, SpmisRandom(id, DIM_REUSE_OWN))) combined.age = own.age;
     }
   }
+
+  // Eq. 17's N~ draws by one WRS walk over the R drawable entries, after the canonical merge (Algorithm 2's order; Algorithm
+  // 3's test, one Pcg4d an entry, its lanes x / y / z the draws). Named, not a deviation (spmis_design 8): Eq. 15 needs
+  // each draw's marginal only (App. B Eq. 20-22); no statistic may treat the three as independent. U and c^_R summed in
+  // entry order.
+  float total = 0.f;
+  uint3 picks = 0u;
+#if defined(SPMIS_PICK_INVERT)
+  if (cell.drawable > 0u) total = asfloat(SpmisEntry(cell, cell.drawable - 1u).y);
+#else
+  [loop]
+  for (uint entry = 0u; entry < cell.drawable; ++entry) {
+    const uint2 member = SpmisEntry(cell, entry);
+    const float weight = asfloat(member.y);
+#if SPMIS_MUTANT != 4
+    drawable_counts += member.x >> 6;
+#endif
+    total += weight;
+    picks = select((float3)(SpmisLanes(id, DIM_REUSE_NEIGHBOUR + 512u + entry).xyz >> 8) * (1.f / 16777216.f) * total < weight, entry,
+                   picks);
+  }
+#endif
 
   // The draws, Eq. 14-16: w~_z = 1 / (N~ P(z)) x m_z x p^(Y_z) x W_z x J, P(z) = u_z / U from the stored weights (the
   // sampler's real probability), m_z = (11a) with q_z(Y_z) = a / J (both sides x J). A cut draw is spent, not redrawn.
@@ -569,8 +612,8 @@ void SpmisTexel(uint2 id) {
     }
   }
 
-  // Eq. 7 (Algorithm 2 line 19): W = the weights' sum over p^(Y), 0 where that is 0. N5: a W that is not finite or past
-  // 1e30 is stored empty (W 0, count 0, age 0), the temporal store's rule.
+  // Eq. 7 (Algorithm 2 line 19): W = the weights' sum over p^(Y), 0 where that is 0. N5 ([OURS], fx12's): a W that is not
+  // finite or past 1e30 is stored empty (W 0, count 0, age 0), the temporal store's rule.
   const float final_target = ReuseTarget(origin, normal, combined);
   combined.weight = (final_target > 0.f) ? combined.weight / final_target : 0.f;
   const bool finite = combined.weight >= 0.f && combined.weight < 1e30f;
@@ -605,7 +648,7 @@ void SpmisTexel(uint2 id) {
 #else
   stored.count = own.count + (float)cell.counts;
 #endif
-  if (!finite) {
+  if (!finite) {  // [OURS], fx12's (N5)
     stored.count = 0.f;
     stored.age = 0u;
   }
