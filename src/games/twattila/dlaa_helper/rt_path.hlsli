@@ -1263,6 +1263,34 @@ bool ShiftCut(float jacobian, bool cut) {
   return !(jacobian > 0.1f && jacobian < 10.f) && (cut || !(jacobian > 0.f && jacobian < 1e30f));
 }
 
+#if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF)
+// The unified mode's ray-footprint criterion (U3 item 3, CD16): a reconnection from `receiver` to `sample`'s surface is
+// cut (its shift's Jacobian 0, so every caller's cut rule drops it) when the reconnection is too near for the receiver's
+// own camera footprint, the same rule in every direction a shift runs: the temporal shift (PathTraceTexel), the spatial
+// one and its inverses (ReuseTexel: the pairwise canonical at the neighbour, G1's walk). src: [P26 §4 Eq. 4a, 5]; Falcor
+// Source\Modules\ReSTIRPathTracing\ReSTIRPT.slang :224-233 (computePrimaryRayFootprint = |x0 - x1|^2 / |cos / 4 pi| as
+// shipped; getDiffusePseudoPdf = 1 / (2 pi)) and :450 (min(footprint, inverse G / pseudo pdf) >= the primary footprint
+// x threshold), Shift.slang :333-347 (the same test in the shift); threshold 0.02 / 100 (ReSTIRPT.slang :142,
+// ReSTIRPathTracing.cpp :144: P26 Eq. 5's c / 100). deviation (CD16): the pseudo pdf on both ends, never the sampling
+// pdf (at x1 that becomes PG's p_mix and a shift would need the neighbour's guide, restir_pg.md A6). ours: sigma 0 (Eq.
+// 5's hard threshold, not Falcor's drawn soft one, nearFieldDistanceSigma 0.2: a draw must be the same in every shift
+// direction and ours keeps no seed); the inverse term kept at diffuse hits as Falcor does (P26's footnote 6 skips it):
+// the min() only makes reconnection rarer, in both directions alike. A sky sample (no surface) is no reconnection: never
+// cut. CONTROL_FOOTPRINT_OFF: none (the mode's A / B); CONTROL_FOOTPRINT_FORWARD_ONLY (a mutant that must read BIAS):
+// the inverse sites without it.
+bool FootprintCut(float3 receiver, float3 receiver_normal, Reservoir sample) {
+  if (all(sample.hit_normal == 0.f)) return false;
+  const float3 to_hit = sample.hit - receiver;
+  const float squared = dot(to_hit, to_hit);
+  const float3 direction = to_hit * rsqrt(squared);
+  const float3 view = receiver - Camera();
+  const float primary = dot(view, view) / abs(0.0795774715f * dot(normalize(view), receiver_normal));  // 1 / (4 pi)
+  const float footprint = squared / (0.159154943f * abs(dot(sample.hit_normal, direction)));          // 1 / (2 pi)
+  const float inverse = squared / (0.159154943f * abs(dot(receiver_normal, direction)));
+  return !(min(footprint, inverse) >= primary * 0.0002f);
+}
+#endif
+
 // W = the weights' sum over M times `target` (the sample kept's at the receiver; 0: nothing to show).
 void Finish(inout Reservoir reservoir, float target) {
   reservoir.weight = (reservoir.count > 0.f && target > 0.f) ? reservoir.weight / (reservoir.count * target) : 0.f;
@@ -1753,7 +1781,10 @@ void PathTraceTexel(uint2 id) {
     const float4 kept_start = surface_origins[1u - set][previous_texel];
     const float3 held_origin = (kept_start.w > 0.f) ? kept_start.xyz : origin;
 #endif
-    const float jacobian = ReuseJacobian(previous, held_origin, origin);
+    float jacobian = ReuseJacobian(previous, held_origin, origin);
+#if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF)
+    if (FootprintCut(origin, normal, previous)) jacobian = 0.f;
+#endif
     if (ShiftCut(jacobian, (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u)) previous.count = 0.f;
     // deviation (ours, from the spatial merge's, whose merge target moves it): the move once, before Validate, which
     // compares the stored light with, and relights it at, this receiver's ContactShade (after it, a relit light moved twice).
@@ -2276,7 +2307,10 @@ void ReuseTexel(uint2 id) {
 #endif
     Reservoir other = LoadReservoir(reuse_samples[set], reuse_data[set], uint2(texel));
     if (other.count <= 0.f) continue;
-    const float jacobian = ReuseJacobian(other, other_origin, origin);
+    float jacobian = ReuseJacobian(other, other_origin, origin);
+#if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF)
+    if (FootprintCut(origin, normal, other)) jacobian = 0.f;
+#endif
     // G2 streams a neighbour whose shift is cut too: its sample adds nothing, but the own sample's share counts it.
     if (!pairwise && !(jacobian > 0.1f && jacobian < 10.f) && (jacobian_cut || !(jacobian > 0.f && jacobian < 1e30f))) continue;
     // The target moves `other`'s light to this receiver's ContactShade before the merge, which keeps that light (the random
@@ -2292,7 +2326,10 @@ void ReuseTexel(uint2 id) {
       // p_i(y_i) before the move; the own sample moved to that receiver (as the merge moves a sample here), 0 where cut.
       pair_targets.x = ReuseTarget(other_origin, other_normal, other);
       Reservoir own_there = own;
-      const float own_jacobian = ReuseJacobian(own, origin, other_origin);
+      float own_jacobian = ReuseJacobian(own, origin, other_origin);
+#if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF) && !defined(CONTROL_FOOTPRINT_FORWARD_ONLY)
+      if (FootprintCut(other_origin, other_normal, own)) own_jacobian = 0.f;
+#endif
       if (!ShiftCut(own_jacobian, jacobian_cut)) {
         pair_targets.z = ReuseTarget(other_origin, other_normal, origin, own_there) * own_jacobian;
       }
@@ -2340,7 +2377,10 @@ void ReuseTexel(uint2 id) {
 #endif
       Reservoir there = combined;
       float target_there = ReuseTarget(other_origin, other_normal, origin, there);
-      const float jacobian = ReuseJacobian(combined, origin, other_origin);
+      float jacobian = ReuseJacobian(combined, origin, other_origin);
+#if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF) && !defined(CONTROL_FOOTPRINT_FORWARD_ONLY)
+      if (FootprintCut(other_origin, other_normal, combined)) jacobian = 0.f;
+#endif
       if (jacobian_cut && !(jacobian > 0.1f && jacobian < 10.f)) target_there = 0.f;
       if ((REUSE_SUSPECTS & REUSE_BIAS_RAYTRACED) != 0u && target_there > 0.f) {
         const float3 to_hit = there.hit - other_origin;
