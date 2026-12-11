@@ -1878,6 +1878,8 @@ class RtScene12 {
   [[nodiscard]] uint32_t NrdOff() const { return nrd_off_.load(); }
   // rt_di_ok after this frame's last request (dlaa_bridge.h RT_DI_OK_*: what its trace request ran, the other requests' ORed in).
   [[nodiscard]] uint32_t DiOk() const { return di_ok_.load(); }
+  // The profile's rows so far to its file (the game's end: main.cpp leaks the scene, so the stream's buffer would be lost).
+  void FlushProfile() { profile_.flush(); }
   // PKG-F F0 (ours): the pools' high-water marks so far at `event` (what F2 maps): the vertex copy, the static normals
   // and UVs (first fit: up to the last free range) and a slot's dynamic share; F2's mapped memory (all five pools) and
   // the heaps' memory (held whole, mapped or not). Empty before the set's first trace.

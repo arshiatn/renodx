@@ -2260,6 +2260,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   upscaler.release();
   reconstruction.release();
   generation.release();
+  if (scene) scene->FlushProfile();
   scene.release();
   making_scene.release();
   backend.Abandon();
