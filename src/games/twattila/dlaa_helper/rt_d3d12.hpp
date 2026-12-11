@@ -5624,8 +5624,9 @@ class RtScene12 {
           return tests;
         }();
         // Balanced ReSTIR Light (RT_PATH_REUSE_BALANCED, older addons never set it) where its twins were made: Validate's
-        // kept light in the paths' constants (RTXDI's stored radiance) and the reuse's REUSE_BALANCED twin (G1 Basic), both
-        // or neither; with
+        // kept light in the paths' constants and the reuse's REUSE_BALANCED twin (G1 Basic), both or neither. The kept light
+        // is RTXDI GI's form (GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229); the Validate pass, its refresh and
+        // tying the bit to the bias mode are [OURS: no measurement; R-1847's PIC-REF picks]. With
         // RT_PATH_REUSE_BALANCED_RAYTRACED (older addons never set it) its REUSE_BALANCED_RAYTRACED twin (G1 Raytraced) where
         // those were made, else the Basic one.
         const bool balanced = (requested & dlaa_bridge::RT_PATH_REUSE_BALANCED) != 0 && reuse_balanced_pipelines_[0];
@@ -5730,8 +5731,9 @@ class RtScene12 {
                                 | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_TAIL_SKY) != 0) ? LIGHTS_TAIL_SKY : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_SHORT_RANGE) != 0) ? LIGHTS_SHORT_RANGE : 0u),
-            // Balanced ReSTIR Light's kept light (RTXDI's stored radiance): the test bit the player's paths read
-            // (rt_path.hlsli REUSE_SUSPECTS; the tests pipelines' choice stays the environment's).
+            // Balanced ReSTIR Light's kept light (RTXDI GI's stored radiance): the test bit the player's paths read
+            // (rt_path.hlsli REUSE_SUSPECTS; the tests pipelines' choice stays the environment's). Tied to the bias mode:
+            // [OURS: no measurement; R-1847's PIC-REF picks].
             .reuse_tests = reuse_tests | ((balanced && keep_light) ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
         };
         std::copy_n(shared.rt_view_projection, 16, constants.view_projection.begin());
