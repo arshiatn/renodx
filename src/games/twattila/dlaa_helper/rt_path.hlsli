@@ -1905,7 +1905,9 @@ void PathTraceTexel(uint2 id) {
     // history comes from a surface facing the same way at the reprojected point, so Talbot's weights reduce to 1 / M; the
     // bias left is the visibility domain, RTXDI's Raytraced temporal's (unified_pt.md:1771-1784, fa2 B6). No Talbot code.
 #if defined(UNIFIED_PT) && !defined(CONTROL_TEMPORAL_U58)
-    if (previous.count > 0.f && previous.weight > 0.f) {
+    // B6's history: every one found (M > 0), W 0 too (a dark or all-sky history), as RTXDI takes the correction whenever
+    // the temporal reservoir was found, whatever its weight sum (GI\TemporalResampling.hlsli :188-203; fbu3 S5).
+    if (previous.count > 0.f) {
       history_count = previous.count;
       history_start = held_origin;
       history_normal = LoadReceiverNormal(reuse_data[1u - set], previous_texel);
