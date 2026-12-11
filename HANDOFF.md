@@ -10,7 +10,22 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-11 10:40 (owner: coord unless named)
+## State 12-11 11:50 (owner: coord unless named)
+
+- [ ] ATN 12-11 ~05:5x (R-1542, R-800): b11 ready any moment (maybe tonight, on his 'run b11'); GPU plan incl. unified PT; no
+  time-intensive game run while agents need builds / GPU. ATN 11:1x answered the 8 questions (plan .before_1211k: R-1542 / R-1600 /
+  R-1809 / R-801 / R-827 / R-1636 / R-1563 / R-1565 / R-800 + new R-1812) and offered a tools re-check (memory Fable rules).
+- [ ] b11 path (R-1542): RUNNING c16p part 2b + review SHOULDs, c17bp (c17b census + c17p shapes; 3 PerfFix windows stand aside =
+  ATN's word), fqb11_1211 (Fable xHigh READ-ONLY re-check of every b11 verdict rule). lt9 items 7-9 DONE (L-R0 / L0-b fixed, RHCET
+  ready signal CAMPAIGN_TREE_ENTRY + click probe). Next window: G0b + RH42 + RHCET (one quiet start set) after c16p 2b + c17bp +
+  reviews + 6e / stamp merger.
+- [ ] GPU: U3 part 2 MERGED (hab 107dad582). Wave 2 on it, one writer per file: s2k1 (S8-H K0 + K1, bridge v35), fx12 (R-1812 U3 cut
+  bias, then R-1809), p14rb (P14 rebase + re-gates), ku3b (K-U3 + NS-U3). Fixing: fx1810c (FG focus from background launch; A / A2
+  INVALID twice), s0 (H0: flat scene 0.61 % vs 1 % bar -> per-pixel-varied surface, bar kept), wdx (water A5 pan0 FLIP WORSE
+  +1.64e-3 = real). NS-P14 PASS. Then U3d (after fx12 + p14rb + K1), DIa, K2; Fable xHigh re-checks before each merge.
+- Log: tools\tw\testbin\scratch\coord_\after_audits_1211.md; plan all_plans_1127.md (plan_check CLEAN 11:5x, 1373 ids).
+
+### Earlier state 12-11 10:40 (owner: coord unless named)
 
 - [ ] ATN 12-11 ~05:5x (R-1542, R-800): b11 ready any moment (maybe tonight, on his 'run b11'); GPU plan incl. unified PT; no
   time-intensive game run while agents need builds / GPU.
