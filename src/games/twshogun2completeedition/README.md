@@ -1,5 +1,11 @@
 # RenoDX — Total War: SHOGUN 2 Complete Edition (DX11)
 
+### NVIDIA's denoiser by default (2026-12-11; built only, not run in game)
+
+- Changed: **Ray tracing denoiser** is NRD by default and after the Ray Tracing section's Reset (was Built-in), as in the
+  other Total War games. A row saved at Built-in is cleared once.
+- Changed: Path tracing's ReSTIR GI uses RTXDI's Basic bias correction (no row here). About 0.2 ms heavier.
+
 ### Open items G04 (2026-11-22; built only, not run in game)
 
 - Changed: **PsychoV35's defaults follow the game's look**: Contrast 1.50, Shadows 1.07, Saturation 0.94, Highlight

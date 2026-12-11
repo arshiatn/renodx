@@ -177,8 +177,21 @@ struct Settings {
   bool reuse_near = false;
   // Balanced ReSTIR Light (Experimental, with Path Tracing; bridge RT_PATH_REUSE_BALANCED): 0 Off; 1 Basic, RTXDI's Basic bias
   // correction in ReSTIR GI's spatial merge, a sample's stored light kept when its history is checked again; 2 Raytraced, its
-  // ray-traced bias correction instead (RT_PATH_REUSE_BALANCED_RAYTRACED too).
-  uint32_t reuse_balanced = 0;
+  // ray-traced bias correction instead (RT_PATH_REUSE_BALANCED_RAYTRACED too). Basic by default (R-1817; Basic is RTXDI
+  // GI's default biasCorrectionMode, RTXDI-Library ReSTIRGI.cpp:38): what an add-on without the row traces with.
+  // Not RTXDI's Basic alone yet, in the helper:
+  // [OURS: Basic's second walk zeroes a neighbour whose Jacobian is outside 0.1-10 (rt_path.hlsli jacobian_cut, older code
+  // shared with the spatial merge); RTXDI's GI Basic has no Jacobian term there (GI/SpatialResampling.hlsli:122-177). No
+  // measurement behind it: moves to RTXDI's form in the helper (R-1812's J-kept arm).]
+  // [REF kajiya diffuse_validate.rgen.hlsl] Validate, the history's re-check with the light now (rt_path.hlsli Validate),
+  // runs in every mode; RTXDI GI has no validation pass. Off puts the light now in the stored light's place, kajiya's
+  // form too (its :89-90 write the re-traced radiance back); Basic and Raytraced keep the stored light (rt_d3d12.hpp
+  // "both or neither", 9d8b2708c), RTXDI GI's form: its reservoirs keep their stored radiance and never read it again
+  // (GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229).
+  // [OURS: Validate reads HitLight at the stored hit, with no 20 % hit-distance gate.]
+  // [OURS: tying the kept / refreshed choice to the bias mode, with no measurement: R-1847's PIC-REF (kept, refreshed,
+  // no Validate) picks.]
+  uint32_t reuse_balanced = 1;
   // Importance-Sampled Torch Shadows (Experimental): two shadow rays a pixel toward the local lights, picked by their light.
   bool light_importance = false;
   // Steady Torch Shadows (Experimental): every light a pixel reaches traced every frame, each soft ray to the same disk point.

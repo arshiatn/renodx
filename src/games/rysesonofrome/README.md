@@ -494,3 +494,8 @@ New: rows saved at the old defaults (both Auto Thickness rows off, Texture LOD B
 (SettingsRevision 1).
 New: the Settings Mode pages, section colours and notes from the Total War add-ons' twattila/settings_pages.hpp (same pages
 and colours as before).
+
+NVIDIA's denoiser by default (2026-12-11; built only, not run in game):
+Changed: Ray tracing denoiser is NRD by default and after the Ray Tracing section's Reset (was Built-in), as in the Total
+War games. A row saved at Built-in is cleared once.
+Changed: Path tracing's ReSTIR GI uses RTXDI's Basic bias correction (no row here). About 0.2 ms heavier.

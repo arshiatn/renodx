@@ -4,6 +4,13 @@
 
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, Balanced ReSTIR Light Basic by default (2026-12-11; built only, not stamped, not installed, not run in game)
+
+- Changed: Balanced ReSTIR Light (Experimental) is now Basic by default and in the RT/PT preset: Path Tracing's
+  ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier. A row saved at Off is cleared once; a saved Raytraced stays.
+- Changed: add-ons without the Balanced ReSTIR Light row (Ryse, Shogun 2, R.U.S.E.) path trace with Basic too.
+- Unchanged: Ray Tracing Denoiser was already NRD by default in every add-on with this page; R.U.S.E. keeps Built-in.
+
 ## Dev, Water Ray Reconstruction Guide (2026-12-11; built only, not stamped, not installed, not run in game)
 
 - Changed (64-bit): with Ray-Traced Water Reflections on, Ray Reconstruction reads the water with NVIDIA's guide by

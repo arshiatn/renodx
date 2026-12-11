@@ -2,6 +2,11 @@
 
 Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastered.addon64`.
 
+### Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game)
+
+- Unchanged here (no Path-Traced Global Illumination): only the hidden Balanced ReSTIR Light row's default (Basic)
+  changes; a row saved at Off is cleared once.
+
 ### Open items G04 (2026-11-22; built only, not run in game)
 
 - New: **Texture LOD Bias** at the game's own Resolution Scale: while DLSS / FSR / XeSS draw in Feral's upscaler's

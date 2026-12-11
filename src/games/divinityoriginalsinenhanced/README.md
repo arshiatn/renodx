@@ -81,6 +81,10 @@ Needs renodx-tw-dlaa64.exe and its DLLs next to the add-on (the full download); 
   30 degrees above the horizon).
   Not yet: reflections.
 
+Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): Balanced ReSTIR Light
+(Experimental) is now Basic by default: Path Tracing's ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier.
+A row saved at Off is cleared once; a saved Raytraced stays. Ray Tracing Denoiser is unchanged (NRD by default).
+
 ## Tests (offline, WARP)
 
 - `test/tw_divinity1/run.ps1`: the tone map 0x30A1D40D against the game's bytes: SDR (Native) exact, Extended and
