@@ -1897,9 +1897,11 @@ void PathTraceTexel(uint2 id) {
     }
     // REUSE_TEST_HISTORY_PLAIN (G0): the cap without the rays.
 #if defined(UNIFIED_PT)
-    // RTXDI GI's defaults arm (U3 item 10, REUSE_UNIFIED_RTXDI_DEFAULTS): its maxHistoryLength 8 in place of ours.
-    const float history_cap = ((reuse_tests & REUSE_UNIFIED_RTXDI_DEFAULTS) != 0u) ? 8.f : REUSE_HISTORY;
-    previous.count = min(previous.count, exp2(log2(history_cap) * (1.f - invalidity)) * (((REUSE_SUSPECTS & REUSE_TEST_HISTORY_PLAIN) != 0u) ? 1u : samples));
+    // RTXDI GI's defaults arm (U3 item 10, REUSE_UNIFIED_RTXDI_DEFAULTS): its maxHistoryLength 8 in place of ours. The
+    // select takes the folded logs (log2(8) = 3), not a log2 of the selected cap: the GPU's log2 of 20 is not the compiler's,
+    // and the arm off must keep the parent's cap bit for bit (the smoke's F1 row found it, 12-11).
+    const float history_log = ((reuse_tests & REUSE_UNIFIED_RTXDI_DEFAULTS) != 0u) ? 3.f : log2(REUSE_HISTORY);
+    previous.count = min(previous.count, exp2(history_log * (1.f - invalidity)) * (((REUSE_SUSPECTS & REUSE_TEST_HISTORY_PLAIN) != 0u) ? 1u : samples));
 #else
     previous.count = min(previous.count, exp2(log2(REUSE_HISTORY) * (1.f - invalidity)) * (((REUSE_SUSPECTS & REUSE_TEST_HISTORY_PLAIN) != 0u) ? 1u : samples));
 #endif
