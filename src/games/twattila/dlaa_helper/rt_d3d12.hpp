@@ -5636,6 +5636,12 @@ class RtScene12 {
 #else
         constexpr bool keep_light = true;
 #endif
+        // Bounce History Check (the player's row, rt_restir_flags): RTXDI's form, Validate's pass left out (REUSE_TEST_NO_VALIDATE,
+        // every bounce path's Validate; the reflections' own history keeps theirs) [REF RTXDI GI/TemporalResampling.hlsli:171,
+        // GI/Reservoir.hlsli:229]; kajiya's, its refresh in Basic too (no kept light) [REF kajiya rtdgi
+        // diffuse_validate.rgen.hlsl:89-90]. Neither: today's.
+        const bool history_rtxdi = (restir_flags & dlaa_bridge::RT_RESTIR_HISTORY_RTXDI) != 0;
+        const bool history_kajiya = (restir_flags & dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA) != 0;
         const bool torch_light = path_traced && light_count != 0 && (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0;
 #if defined(RENODX_REGIR)
         // Torch Light in Path-Traced GI's ReGIR (PT DI step 3, T2): RTXDI's onion of cells around the camera (its defaults,
@@ -5733,7 +5739,8 @@ class RtScene12 {
             // Balanced ReSTIR Light's kept light (RTXDI GI's stored radiance): the test bit the player's paths read
             // (rt_path.hlsli REUSE_SUSPECTS; the tests pipelines' choice stays the environment's). Tied to the bias mode:
             // [OURS: no measurement; R-1847's PIC-REF picks].
-            .reuse_tests = reuse_tests | ((balanced && keep_light) ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
+            .reuse_tests = reuse_tests | (history_rtxdi ? REUSE_TEST_NO_VALIDATE : 0u)
+                           | ((balanced && keep_light && !history_kajiya) ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
         };
         std::copy_n(shared.rt_view_projection, 16, constants.view_projection.begin());
         std::copy_n(previous_view_projection_.begin(), 16, constants.previous_view_projection.begin());
