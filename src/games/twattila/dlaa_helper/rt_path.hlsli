@@ -2779,6 +2779,9 @@ void ReuseTexel(uint2 id) {
 #if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF)
       if (FootprintCut(other_origin, other_normal, origin, normal, combined)) jacobian = 0.f;
 #endif
+      // [OURS: RTXDI's Basic second walk has no Jacobian term (RTXDI-Library GI/TemporalResampling.hlsli:190,
+      // SpatialResampling.hlsli:153); the cut is unmeasured; R-1847 / R-1812 J-kept arm decides.] (the hybrid's
+      // Basic, REUSE_BALANCED, and the mode's LAB_JACOBIAN_KEPT / non-Basic twins)
       if (jacobian_cut && !(jacobian > 0.1f && jacobian < 10.f)) target_there = 0.f;
 #endif
       if ((REUSE_SUSPECTS & REUSE_BIAS_RAYTRACED) != 0u && target_there > 0.f) {
