@@ -5639,9 +5639,10 @@ class RtScene12 {
         // R-797) and the mode's primary ran this frame (unified_primary_frame_: the mode's pipelines adopted, this frame's
         // route, U2's predicate). A frame whose hybrid pick has no twin runs the hybrid's GI, paths and reuse alike, never
         // one of each: Torch and Fire Light in the Light Bounce carrying its lights, the RTXDI GI contest, the tests' builds,
-        // the probe frame (unless its twin rt_path_probe_unified was built: K-U3's helper streams), the test rows' twins, SHaRC (U3's optional pairs are not built yet), a SwapStem of rt_path or
-        // rt_reuse (a lab A/B: the twin would run in the swapped stem's place on both sides, R-1796 S2). Path Tracing SER
-        // asked: the mode's compute paths, as the hybrid's with no SER library.
+        // the probe frame (unless its twin rt_path_probe_unified was built: K-U3's helper streams), the test rows' twins,
+        // SHaRC (U3's optional pairs are not built yet), a SwapStem of rt_path or rt_reuse (a lab A/B: the twin would run in
+        // the swapped stem's place on both sides, R-1796 S2). Path Tracing SER asked: the mode's compute paths, as the
+        // hybrid's with no SER library.
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
         const bool unified_asked = (restir_flags & UNIFIED_RESTIR_MODE_FLAGS) == dlaa_bridge::RT_RESTIR_UNIFIED;
 #if defined(RENODX_RECORDER)
@@ -5653,8 +5654,24 @@ class RtScene12 {
 #else
         constexpr bool gi_swapped = false;  // SwapStem: recorder builds only
 #endif
-        const bool unified_gi = path_traced && unified_asked && unified_primary_frame_ == frame && carried_mode == 0 && !rtxdi_asked
-                                && !reuse_suspects && (!probe_frame || probe_twin) && !test_rows && !sharc && !gi_swapped;
+        // The terms that keep the GI out of the mode, each with its Log Details word (one list: the predicate and the line).
+        const std::array<std::pair<bool, const char*>, 10> gi_terms = {{{!path_traced, " no paths"},
+                                                                         {!unified_asked, " not asked"},
+                                                                         {unified_primary_frame_ != frame, " no primary"},
+                                                                         {carried_mode != 0, " lights"},
+                                                                         {rtxdi_asked, " rtxdi"},
+                                                                         {reuse_suspects, " tests"},
+                                                                         {probe_frame && !probe_twin, " probe"},
+                                                                         {test_rows, " rows"},
+                                                                         {sharc, " sharc"},
+                                                                         {gi_swapped, " swap"}}};
+        uint32_t gi_reasons = 0;
+        for (size_t index = 0; index < gi_terms.size(); ++index) {
+          if (gi_terms[index].first) {
+            gi_reasons |= 1u << index;
+          }
+        }
+        const bool unified_gi = gi_reasons == 0;
         // Its entry: the first frame it runs the mode after one it did not, whatever U1's mode event saw (the reset below
         // and the [K6] entry line read this one value).
         const bool unified_gi_entry = unified_gi && (unified_gi_frame_ == UINT32_MAX || unified_gi_frame_ + 1 != frame);
@@ -5668,16 +5685,16 @@ class RtScene12 {
         // frame after a mode frame; "waits" while the mode is asked and the reasons change (so a run whose GI never enters
         // says why once, R-1796 NIT 10); its entry and kernels after the reuse. No counter: on change only.
         if (!reflections && !unified_gi) {
-          const uint32_t gi_reasons = (path_traced ? 0u : 1u) | ((unified_primary_frame_ == frame) ? 0u : 2u) | ((carried_mode == 0) ? 0u : 4u)
-                                      | (rtxdi_asked ? 8u : 0u) | (reuse_suspects ? 16u : 0u) | ((probe_frame && !probe_twin) ? 32u : 0u) | (test_rows ? 64u : 0u)
-                                      | (sharc ? 128u : 0u) | (gi_swapped ? 256u : 0u);
           const bool left = unified_gi_frame_ != UINT32_MAX && unified_gi_frame_ + 1 == frame;
           if (details_ && (left || (unified_asked && gi_reasons != unified_gi_reasons_))) {
-            slow_report_ += std::format("{}[TW ray tracing] Unified mode GI {} at frame {}:{}{}{}{}{}{}{}{}{}{}.", (slow_report_.empty() ? "" : "\n"),
-                                        (left ? "leaves" : "waits"), frame, (path_traced ? "" : " no paths"), (unified_asked ? "" : " not asked"),
-                                        ((unified_primary_frame_ == frame) ? "" : " no primary"), ((carried_mode == 0) ? "" : " lights"),
-                                        (rtxdi_asked ? " rtxdi" : ""), (reuse_suspects ? " tests" : ""), ((probe_frame && !probe_twin) ? " probe" : ""),
-                                        (test_rows ? " rows" : ""), (sharc ? " sharc" : ""), (gi_swapped ? " swap" : ""));
+            std::string words;
+            for (const auto& [on, word] : gi_terms) {
+              if (on) {
+                words += word;
+              }
+            }
+            slow_report_ += std::format("{}[TW ray tracing] Unified mode GI {} at frame {}:{}.", (slow_report_.empty() ? "" : "\n"),
+                                        (left ? "leaves" : "waits"), frame, words);
           }
           unified_gi_reasons_ = (unified_asked ? gi_reasons : 0u);
         }
