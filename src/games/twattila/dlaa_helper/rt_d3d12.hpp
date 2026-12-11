@@ -6044,6 +6044,10 @@ class RtScene12 {
           sky_size_ = sky_size;
         }
         ProfileStamp(list, slot_index, 1);
+        // Matched ReSTIR Neighbours (the reuse's pick below; out here for the [K6] line: its twins have no paired arm).
+        const bool compatible = reuse && reuse_compatible_pipeline_
+                                && ((version >= 32 && (shared.rt_restir_flags & dlaa_bridge::RT_RESTIR_COMPATIBLE) != 0)
+                                    || GetEnvironmentVariableW(L"RENODX_TW_REUSE_COMPATIBLE", nullptr, 0) != 0);
         if (reuse) {
           list->ResourceBarrier(1, &uav_barrier);
           // The boiling filter on this frame's reservoirs before their reuse (rt_path.hlsli BoilTexel; 8 x 8 groups, RTXDI's).
@@ -6092,10 +6096,7 @@ class RtScene12 {
           // Lean ReSTIR Reuse (RT_PATH_REUSE_LEAN, or RENODX_TW_REUSE_LEAN for the harness): the neighbours with fewer
           // fetches; Near ReSTIR Reuse (RT_PATH_REUSE_NEAR, RENODX_TW_REUSE_NEAR), before it: fewer, nearer ones
           // (rt_path.hlsli ReuseTexel); Matched ReSTIR Neighbours (RT_RESTIR_COMPATIBLE, RENODX_TW_REUSE_COMPATIBLE), before
-          // both: three of eight near neighbours picked by how well their surfaces match.
-          const bool compatible = reuse_compatible_pipeline_
-                                  && ((version >= 32 && (shared.rt_restir_flags & dlaa_bridge::RT_RESTIR_COMPATIBLE) != 0)
-                                      || GetEnvironmentVariableW(L"RENODX_TW_REUSE_COMPATIBLE", nullptr, 0) != 0);
+          // both (compatible, above): three of eight near neighbours picked by how well their surfaces match.
           const bool lean = reuse_lean_pipeline_
                             && ((version >= 31 && (requested & dlaa_bridge::RT_PATH_REUSE_LEAN) != 0)
                                 || GetEnvironmentVariableW(L"RENODX_TW_REUSE_LEAN", nullptr, 0) != 0);
@@ -6156,14 +6157,24 @@ class RtScene12 {
         }
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
         // Log Details: the GI's entry into the mode and a change of its kernels and arms (each mode row's window starts at the
-        // entry line and asserts the kernels and the arm it asked for; no counter).
+        // entry line and asserts the kernels and the arm it asked for; no counter). An arm is named where its code runs: the
+        // paired one in a reuse pass but Matched ReSTIR Neighbours' (whose twins have no paired branch), the permutation's
+        // with the permutation on (Ray Reconstruction on, the RTXDI defaults' arm off). A CONTROL_TEMPORAL_U58 build
+        // compiles the B6 arm out and still names it (a control helper's own runs only).
         if (unified_gi) {
           if (details_) {
+            uint32_t acting = ~0u;
+            if (!reuse || compatible) {
+              acting &= ~REUSE_UNIFIED_PAIRED;
+            }
+            if ((constants.flags & PATH_PERMUTE) == 0) {
+              acting &= ~(REUSE_UNIFIED_PERMUTE_HASH | REUSE_UNIFIED_PERMUTE_CONSTANT);
+            }
             for (const auto& [bit, arm] : {std::pair{REUSE_UNIFIED_PAIRED, " +paired"}, std::pair{REUSE_UNIFIED_PERMUTE_HASH, " +permute_hash"},
                                            std::pair{REUSE_UNIFIED_PERMUTE_CONSTANT, " +permute_constant"},
                                            std::pair{REUSE_UNIFIED_DUAL_MOTION, " +dual_motion"}, std::pair{REUSE_UNIFIED_B6, " +b6"},
                                            std::pair{REUSE_UNIFIED_RTXDI_DEFAULTS, " +rtxdi_defaults"}}) {
-              if ((constants.reuse_tests & bit) != 0) {
+              if ((constants.reuse_tests & acting & bit) != 0) {
                 gi_kernels += arm;
               }
             }
