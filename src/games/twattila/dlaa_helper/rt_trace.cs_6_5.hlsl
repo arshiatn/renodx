@@ -77,10 +77,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     // The rays spread over the hemisphere: each its band of the cosine-weighted disk's radius, the golden angle from
     // the last, the set turned per pixel by interleaved gradient noise and jittered within the bands. Less noise than
     // independent rays (Ray Reconstruction left ~20% of theirs), and what is left settles faster.
-    // dev: DLSS-RR Integration Guide 3.5, printed p17-18 (white noise under RR; X20), because v96 chose the gradient
-    // turn under RR by RR's residual (a third of white noise's, denoisers R25); it stays until the motion numbers (G6).
-    // AO_TURN_WHITE (a lab arm for G6, never a player's): under RR white noise, new each frame (index 1: the band
-    // jitter takes 0).
+    // Under Ray Reconstruction NVIDIA's form is white noise, new each frame [NV: DLSS-RR Integration Guide 3.5, rrg.txt
+    // :715 "white noise", :727 no screen-space dithering, :728 no sampling pattern shared across the screen]; the
+    // gradient turn is v96's (RR's residual a third of white noise's, still frames only; denoisers R25).
+    // AO_TURN_WHITE (sh 3, swd_1211 A5): that official form, under RR only (index 1: the band jitter takes 0);
+    // outside RR the gradient turn. A lab arm until J1 (swj_1211) has measured still + moving and coord sets the
+    // default; then this #if becomes !defined(CONTROL_AO_TURN_IGN) (the gradient turn under RR too, today's bytes).
 #if defined(AO_TURN_WHITE)
     const float turn = ((flags & RECONSTRUCTED) != 0u) ? Random(uint4(id.xy, frame, DIM_AO_JITTER + 1u))
                                                        : InterleavedGradientNoise(float2(id.xy));
