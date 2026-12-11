@@ -10,7 +10,22 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-11 13:06 (owner: coord unless named)
+## State 12-11 15:21 (owner: coord unless named)
+
+- [ ] Done since 13:06 (log coord_\after_audits_1211.md):
+  - L1 fix round: swl1_1211 80398ea7b + C2 swl1c2_1211 7c1ffab74 (HELD for L4 + L5); delta check rvl1d running, then merge.
+  - L2: NS-6 SLOWER (B1 trace +0.302 ms battle, +4.184 ms forest), RR job SAME. Merge HELD on ATN's NRD-AO cost call + the B1 picture bar.
+  - L4 swl4_1211 634e3eff7: C1 SHaRC clear PASS; rvl4s PASS, rvl4o FIX FIRST (R-1847 sides backwards, B3 inert, C6 CPU baker) -> fix round running; C5 NS-6 running.
+  - fx12b round 3 fc91027b3; fqfx12d GO WITH NOTES to K (4 MUSTs) -> round 4 running.
+  - lmu3: U3 part 2 lmem cause = 24e667612 footprint cut (neighbour normal live across the Jacobian); V5 trace FAIL 424.8 MB (bar 68.7) -> lmu3 again, h4fix running.
+  - S8-H: fqs8h MUST fixed 46a0f9700; revert of 7e48bc64e (5th file broke H-b) + H-e GBV limit + K0 with s2k1.
+  - swj J1-J4 done (J2 grass OMM 6 = ATN look); SPMIS rev 2b + SP-M + SP-J done, SP-A running; CGNS bench fix round cgjf running.
+  - c17bp Delta 1 APPROVE WITH NITS; m6e merging c16p + c17bp into the train (mutants running).
+- [ ] P14 NS: chain 3 stopped (city_before1 commit abort 55.2 GB) -> chain 4 running (p14rb_1211\chain_ns4_1211.ps1).
+- [ ] Plan: R-1846 (PT DI temporal = previous frame's light), R-1847 corrected 15:2x (kept light = RTXDI's form; Validate + refresh = ours; PIC-REF 3 arms).
+- Log: tools\tw\testbin\scratch\coord_\after_audits_1211.md; plan all_plans_1127.md (plan_check CLEAN 15:21, 1408 ids).
+
+### Earlier state 12-11 13:06 (owner: coord unless named)
 
 - [ ] ATN 12-11 12:5x-13:0x decisions (plan notes): Agility 1.621.0 (R-1836, probe: safe on 595.79, 621-only items all 0); no
   driver upgrade; parked R-1839..R-1844 (UAV on depth, fence barriers, batched copies, dump files / driver messages, LinAlg SM
