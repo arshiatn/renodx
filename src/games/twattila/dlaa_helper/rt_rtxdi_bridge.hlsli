@@ -52,7 +52,6 @@ struct RAB_LightSample {
 // The last trace's light as this trace's (rt_di_surface.hlsli DiCurrentLight: the temporal pass; the same position and
 // reach, this trace's colour).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:117 RAB_LoadLightInfo (prevFrame: the last frame's light).
-// [OURS: previous light = this trace's light; RTXDI loads the previous frame's, R-1846]
 RAB_LightInfo RAB_LoadLightInfo(uint index, bool previous) { return (RAB_LightInfo)(previous ? DiCurrentLight(index) : index); }
 #else
 RAB_LightInfo RAB_LoadLightInfo(uint index, bool previous) { return (RAB_LightInfo)index; }
