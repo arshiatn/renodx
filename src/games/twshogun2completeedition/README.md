@@ -3,7 +3,7 @@
 ### SHaRC on by default (2026-12-11; built only, not run in game)
 
 - Changed: **SHaRC radiance cache (Experimental)** is on by default, in RT/PT and after the Ray Tracing section's Reset
-  (was off). Rows you saved stay yours.
+  (was off). A row saved at Off is cleared once.
 
 ### NVIDIA's denoiser by default (2026-12-11; built only, not run in game)
 

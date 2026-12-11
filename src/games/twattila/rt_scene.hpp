@@ -2058,8 +2058,9 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                            const float* light_bounce_strength = nullptr) {
   // These rows saved at an old default (a preset saves every row, hidden ones too), cleared once in every add-on with
   // them under a revision of their own (as graphics_page.hpp's GraphicsPageRevision; before settings::Use). 1: Balanced
-  // ReSTIR Light Basic (R-1817).
+  // ReSTIR Light Basic (R-1817). 2: SHaRC Radiance Cache on (R-811).
   graphics_page::ClearSavedRows(1, {"RayTracedReuseBalanced"}, "RayTracingRowsRevision");
+  graphics_page::ClearSavedRows(2, {"RayTracedSharc"}, "RayTracingRowsRevision");
   const auto dlaa_on = [aa] { return feature_settings::Upscaling(*aa); };
   // Turned on: the Light Bounce (Lighting) on with them when it was off (they trace its light: without it they did
   // nothing, ATN 2026-10-28).

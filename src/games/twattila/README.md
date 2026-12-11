@@ -7,7 +7,7 @@
 ## Dev, SHaRC on by default (2026-12-11; built only, not stamped, not installed, not run in game)
 
 - Changed: SHaRC Radiance Cache (Experimental) is now on by default and in the RT/PT preset: with Path Tracing, NVIDIA's
-  cache for the light of what the screen does not show. Rows you saved stay yours.
+  cache for the light of what the screen does not show. A row saved at Off is cleared once.
 
 ## Dev, NVIDIA's ReSTIR GI default (2026-12-11; built only, not stamped, not installed, not run in game)
 
