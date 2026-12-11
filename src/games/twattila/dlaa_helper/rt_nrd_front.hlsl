@@ -7,9 +7,9 @@
 // the normal (from the depth as the rays' start, or the G-buffer's where a request has it) always. NRD_FRONT_SUN (SIGMA;
 // rt_trace.cs_6_5.hlsl: each pixel's ray toward a point of the sun's disk, its lit share and blocker's distance): the
 // penumbra's world radius and the share that came through what blocked it (leaves, cloth, smoke; one ray under NRD) as its
-// translucency. NRD_FRONT_AMBIENT (REBLUR's occlusion): the rays' open share as the normalized hit distance (the range is
-// its 1). NRD_FRONT_BOUNCE (REBLUR on the Light Bounce, a texel each bounce_scale render pixels): its light and hit
-// distance. NRD_FRONT_REFLECT (REBLUR on the reflections): their light and hit distance packed in place.
+// translucency. NRD_FRONT_AMBIENT (REBLUR's occlusion): the rays' mean normalized hit distance as rt_trace made it
+// (the range is its 1). NRD_FRONT_BOUNCE (REBLUR on the Light Bounce, a texel each bounce_scale render pixels): its light
+// and hit distance. NRD_FRONT_REFLECT (REBLUR on the reflections): their light and hit distance packed in place.
 // Build (build.ps1, with NRD's Shaders folder): dxc -T cs_6_5 -D NRD_FRONT_<signal> -Vn RT_NRD_FRONT_<signal>.
 #include "./rt_scene.hlsli"
 #include "NRD.hlsli"
@@ -134,9 +134,9 @@ void main(uint3 id : SV_DispatchThreadID) {
       REBLUR_FrontEnd_GetNormHitDist(hit_distance[id.xy], depth, REBLUR_HIT_DISTANCE_PARAMETERS, 1.f);
   signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(bounce[id.xy].rgb, bounce_hit, true);
 #elif defined(NRD_FRONT_AMBIENT)
-  // On purpose (ATN 11-22): the open share, not NRD's mean of min(hit, range) / range, so every blocked ray counts as a
-  // contact: the AO NRD shows is the one the built-in denoisers show (NRD's own is lighter near far blockers).
-  // [OURS: deviation from NRD.hlsli:55-58 / README.md:333-344 (ATN 11-22)]
+  // NRD's own: rt_trace's mean of each ray's normalized hit distance (min(hit, range) / range; a miss 1) [NV: NRD.hlsli
+  // :55-58 "normalized hit distance is AO", README.md:333-373], made there (rt_trace.cs_6_5.hlsl NRD_AMBIENT). Under
+  // CONTROL_NRD_AO_OPEN_SHARE (tests only) rt_trace's open share, ATN 11-22's [OURS], as before 12-11.
   signal[id.xy] = ambient[id.xy];
 #endif
 }
