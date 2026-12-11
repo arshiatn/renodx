@@ -989,7 +989,8 @@ int wmain(int argc, wchar_t** argv) {
   }();
   static_assert(OWN_CODE_BEFORE_STUBS >= game_code::LEAD_GAP_BYTES,
                 "every row's mid-function stubs cover the game code row's gap");
-  // The plugin's own region, from its line: above the game, and the game's first byte reaches all of it.
+  // The plugin's own region, from its line: at or above the first 1 MiB boundary above the game (the bytes between
+  // the game's end and that boundary are not taken), and the game's first byte reaches all of it.
   constexpr size_t OWN_REGION_BYTES = 0x10000;
   uintptr_t own_region = 0;
   for (const std::string& line : log_lines) {
@@ -998,7 +999,7 @@ int wmain(int argc, wchar_t** argv) {
       own_region = std::strtoull(line.c_str() + OWN_REGION_LINE.size(), nullptr, 16);
     }
   }
-  Expect(own_region >= api.game_hi && own_region % OWN_REGION_BYTES == 0
+  Expect(own_region >= ((api.game_hi + 0xfffff) & ~uintptr_t{0xfffff}) && own_region % OWN_REGION_BYTES == 0
              && trampoline::InJumpReach(api.game_lo, own_region + OWN_REGION_BYTES),
          "dll: the plugin's own blocks have a region of their own above the game, in reach of every site");
   Expect(!Logged("renodx_attila64: near code before the game code row: "),

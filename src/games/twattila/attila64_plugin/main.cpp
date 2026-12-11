@@ -166,6 +166,7 @@ std::array<AppliedSite, SITES.size()> applied_sites = {};
 // (loader_api.h LOADER_PAGE_BYTES): only the loader's own block for each entry hook is taken from it now. Init
 // alone asks for blocks, on one thread.
 inline constexpr size_t OWN_NEAR_CODE_BYTES = 0x10000;
+inline constexpr uintptr_t OWN_NEAR_CODE_BOUNDARY = 0x100000;
 struct OwnNearCode {
   uint8_t* next = nullptr;
   uint8_t* end = nullptr;
@@ -547,10 +548,12 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       (animation_pages >= ANIMATION_PAGES_MIN && animation_pages <= ANIMATION_PAGES_MAX);
   const bool animation_pages_written = (animation_pages_in_range && dx11_route);
   const auto animation_pages_bits = static_cast<uint32_t>(animation_pages);  // the bytes the data site gets
-  // The plugin's own region for its blocks near the game (OwnCodeNearGame): the first free 64 KiB above the game, the
-  // whole of it within a jmp rel32 of the game's first byte, so of every site (each block's own reach is checked
-  // where it is placed, as before). Without one every block of ours is left out, each step in its own words
-  // (NO_MEMORY). The test key OwnNearCodeArm 0 takes the blocks from the loader's page instead.
+  // The plugin's own region for its blocks near the game (OwnCodeNearGame): the first free 64 KiB from the first
+  // 1 MiB boundary above the game on (where the loader's own page lies, 1.3.56: the bytes between the game's end and
+  // that boundary are left as they are), the whole of it within a jmp rel32 of the game's first byte, so of every
+  // site (each block's own reach is checked where it is placed, as before). Without one every block of ours is left
+  // out, each step in its own words (NO_MEMORY). The test key OwnNearCodeArm 0 takes the blocks from the loader's
+  // page instead.
   near_api = *api;
   const bool own_near_code_wanted = ini_int(INI_OWN_NEAR_CODE_ARM, 1) != 0;
   if (own_near_code_wanted) {
@@ -558,7 +561,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     SYSTEM_INFO system_info = {};
     GetSystemInfo(&system_info);
     const uintptr_t granularity = system_info.dwAllocationGranularity;
-    for (uintptr_t base = (api->game_hi + (granularity - 1)) & ~(granularity - 1);
+    for (uintptr_t base = (api->game_hi + (OWN_NEAR_CODE_BOUNDARY - 1)) & ~(OWN_NEAR_CODE_BOUNDARY - 1);
          own_near_code.next == nullptr && trampoline::InJumpReach(api->game_lo, base + OWN_NEAR_CODE_BYTES);
          base += granularity) {
       own_near_code.next = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(base), OWN_NEAR_CODE_BYTES,
