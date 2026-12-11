@@ -6873,9 +6873,10 @@ class RtScene12 {
   static constexpr size_t MICROMAP_GPU_BAKES = 8;
   static constexpr uint32_t MICROMAP_GPU_TRIANGLES = 1u << 15;
   static constexpr UINT OMM_DESCRIPTORS = 65536;
-  // Grass's finest micromap level (leaves': 6): new grass's shadows wait for its bakes (ATN's debug28: still a visible
-  // delay), and level 6 is four times the work.
-  static constexpr int GRASS_MICROMAP_LEVEL = 5;
+  // Grass's finest micromap level, as leaves': RTXPT's MaxSubdivisionLevel 6 [NV: RTXPT Rtxpt\OpacityMicroMap\OmmBaker.h
+  // :115-117] (swd_1211 C6, host 24; 5 before, the CPU-bake era's debug28 delay). J2 (swj_1211, GPU baker, day1_battle
+  // 936): bake time x1.02 of level 5's, OMM data 204 KB -> 786 KB, the frame 0.033 ms faster.
+  static constexpr int GRASS_MICROMAP_LEVEL = 6;
   // The scene data pass's garbage count (rt_scene_data.cs_6_5.hlsl): three counts, the example's capture, its vertices.
   static constexpr UINT LEFT_OUT_BYTES = 64;
   // A request slower than this on the GPU is reported (ms), at most this many times.
