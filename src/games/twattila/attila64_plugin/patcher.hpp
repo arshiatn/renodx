@@ -15,6 +15,7 @@
 #include <cstring>
 #include <span>
 
+#include "battle_step.hpp"
 #include "loader_api.h"
 #include "plugin_block.h"
 #include "sites.h"
@@ -253,6 +254,59 @@ inline void WriteHex(std::span<char> text, std::span<const uint8_t> bytes, bool 
   if (spaced && !bytes.empty()) {
     text[(bytes.size() * step) - 1] = '\0';
   }
+}
+
+// Whether the code at `target` is another party's: where a branch goes that stands in or in front of `site`, whose
+// window CheckSite found not to be the game's (`shape`: the caller's words for the branch it read; target 0: none
+// read). Read only. Another party's it is when PerfFix is loaded (`perffix_loaded`: init's one answer for every
+// caller, his module or his mutex) and the destination is committed executable memory outside the game that belongs
+// to no module (a relay of someone's, as ours is) or to the loaded module named perffix64.dll (the module handle is
+// asked only for this, "his image": a PerfFix known by his mutex alone has no image to name). Nothing ties a relay to
+// PerfFix beyond that: another mod's hook of the same shape beside a loaded PerfFix reads the same, and ours then
+// only stands aside. Code in any other module's image, and anything else, stays unknown code and the caller's
+// refusal stands. One line either way says what was found (the window's hash with its margins, the shape, the
+// destination and whose memory it is), in the caller's words for the site (`site_words`) and for the other party
+// (`other_words`): a start under another version is its own record. Behind an unknown code line a second one holds
+// the site's own bytes as they stand (at most 16).
+[[nodiscard]] inline bool OtherCodeAt(const LoaderApi& api, const Site& site, const char* site_words,
+                                      const char* shape, uintptr_t target, bool perffix_loaded,
+                                      const char* other_words) {
+  constexpr DWORD EXECUTABLE = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+  constexpr size_t DUMP_BYTES = 16;
+  const auto* live = reinterpret_cast<const uint8_t*>(uintptr_t{site.address});
+  MEMORY_BASIC_INFORMATION region = {};
+  char owner[64] = "no memory";
+  bool code_outside_game = false;
+  if (target == 0) {
+    std::snprintf(owner, sizeof(owner), "nothing");
+  } else if (target >= api.game_lo && target < api.game_hi) {
+    std::snprintf(owner, sizeof(owner), "the game");
+  } else if (VirtualQuery(reinterpret_cast<const void*>(target), &region, sizeof(region)) != 0
+             && region.State == MEM_COMMIT) {
+    code_outside_game = (region.Protect & EXECUTABLE) != 0 && (region.Protect & PAGE_GUARD) == 0
+                        && (region.Type != MEM_IMAGE || region.AllocationBase == GetModuleHandleW(L"perffix64.dll"));
+    char path[MAX_PATH] = {};
+    if (region.Type == MEM_IMAGE
+        && GetModuleFileNameA(static_cast<HMODULE>(region.AllocationBase), path, sizeof(path)) != 0) {
+      const char* name = std::strrchr(path, '\\');
+      std::snprintf(owner, sizeof(owner), "%s", ((name != nullptr) ? (name + 1) : path));
+    } else if (region.Type == MEM_IMAGE) {
+      std::snprintf(owner, sizeof(owner), "an image that is no loaded module");
+    } else {
+      std::snprintf(owner, sizeof(owner), "%s",
+                    (code_outside_game ? "code outside every module" : "memory that is no code"));
+    }
+  }
+  const bool other_party = code_outside_game && perffix_loaded;
+  api.log("renodx_attila64: %s %#x is not the game's (window %016llx): %s to %#zx in %s, perffix64 %s: %s", site_words,
+          site.address, battle_step::Fnv1a<uint64_t>(live - SITE_MARGIN, (2 * SITE_MARGIN) + site.length), shape,
+          target, owner, (perffix_loaded ? "loaded" : "not loaded"), (other_party ? other_words : "unknown code"));
+  if (!other_party) {
+    std::array<char, (3 * DUMP_BYTES) + 1> found = {};
+    WriteHex(found, {live, std::min<size_t>(site.length, DUMP_BYTES)}, true);
+    api.log("renodx_attila64: %s %#x holds %s", site_words, site.address, found.data());
+  }
+  return other_party;
 }
 
 // A mask region of `range` in memory against its alternatives: it must be one of them as a whole (the game's own

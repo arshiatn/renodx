@@ -498,10 +498,12 @@ inline constexpr int DETAIL_POOL_DEFAULT = 1;
 // add-on has no row for it yet.
 inline constexpr wchar_t INI_OBJECT_LIST_SORT[] = L"ObjectListSort";
 inline constexpr int OBJECT_LIST_SORT_DEFAULT = 0;
-// A test arm, in [Attila64Plugin] and never written by the add-on: exactly 1 logs the first bytes of the functions
-// the list sort windows call, as this start holds them, with the loader exe's SHA-256 and the hash of PerfFix's
-// text. Reads only.
+// A test arm, in [Attila64Plugin] and never written by the add-on: exactly 1, with ObjectListSort and Faster Game CPU
+// Code on, has each written list sort window leave its list to the sort that stood there and sort a copy with ours
+// (list_sort.hpp CensusListEntry): the differences are counted per window, in one log line at the 10,000th and at the
+// 100,000th list, and one frame's lists go to SORT_CENSUS_FILE beside the loader's exe. Not for a timed start.
 inline constexpr wchar_t INI_SORT_CENSUS[] = L"SortCensus";
+inline constexpr wchar_t SORT_CENSUS_FILE[] = L"renodx_attila64_sort_lists.bin";
 // Two Shadow Cascades Under Rays for the next start, a whole number (ProfileInt): exactly 1 writes Medium's cascade
 // numbers (2, 0) over High's and Max's, anything else (0, absent) keeps the game's. The add-on writes 0 or 1 (1 only
 // with its row and the rays' shadows on). Written only on the DirectX 11 route.

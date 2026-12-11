@@ -22,7 +22,6 @@
 
 #include <windows.h>
 
-#include <bcrypt.h>
 #include <xmmintrin.h>
 
 #include <algorithm>
@@ -391,8 +390,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     return refuse(STATUS_OFF, "[Attila64Plugin] Enabled=0 in ReShade.ini");
   }
 
-  // Logged only: the loader exe's file version, PerfFix (his module, or his mutex when he is loaded under another name),
-  // and the plugins folder's other DLLs (fixed buffers: nothing here may throw into the loader).
+  // Logged only: the loader exe's file version and the plugins folder's other DLLs (fixed buffers: nothing here may
+  // throw into the loader). `perffix`, his module or his mutex when he is loaded under another name, is init's one
+  // answer on whether PerfFix is there: the log line's, and the one the site check below hands to both stand-aside
+  // rules (patcher.hpp OtherCodeAt). His version is another question (perffix_module.hpp, his module's text only).
   const auto exe_version = twattila::ModuleFileVersion(nullptr).value_or(std::array<uint16_t, 4>{});
 
   bool perffix = GetModuleHandleW(L"perffix64.dll") != nullptr;
@@ -482,8 +483,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   std::array<SiteCheck, SITES.size()> site_checks = {};
   // The sound guard row's sites another guard holds (sound_guard.hpp OtherGuardAt), and their ranges, one bit each in
   // SOUND_RANGES' order.
-  std::array<bool, SITES.size()> sound_other_guard_sites = {};
-  uint32_t sound_other_guard_ranges = 0;
+  std::array<bool, SITES.size()> other_guard_sites = {};
+  uint32_t other_guard_ranges = 0;
+  // The list sort windows that hold another party's sort (list_sort.hpp OtherSortAt).
+  std::array<bool, SITES.size()> other_sort_sites = {};
   for (size_t index = 0; index < SITES.size(); ++index) {
     const auto row = static_cast<Row>(SITES[index].row);
     site_checks[index] = {.refusal = REFUSAL_OFF};
@@ -504,15 +507,24 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         }
       }
     }
-    // A sound guard site that another guard holds is no refusal: the row stands aside for it below (CheckGameCode),
-    // and nothing is written there.
+    // Two kinds of site stand aside for another party's code in them, both by one rule (patcher.hpp OtherCodeAt, with
+    // init's own answer on PerfFix) and with nothing written there.
+    // A list sort window that holds another party's sort is no refusal: the sort's step stands aside there (the
+    // window's group is in, the list keeps that party's sort). Nothing of ours stands on the window's two game
+    // functions then, so their held ranges are not asked. Only a window whose margins are the game's (DIFFERS).
+    if (SITES[index].kind == SITE_SLOT_CALL && site_checks[index].refusal == REFUSAL_DIFFERS
+        && list_sort::OtherSortAt(*api, SITES[index], perffix)) {
+      site_checks[index] = {};
+      other_sort_sites[index] = true;
+    }
+    // A sound guard site that another guard holds is no refusal: the row stands aside for it below (CheckGameCode).
     if (row == ROW_SOUND_GUARD
         && (site_checks[index].refusal == REFUSAL_DIFFERS || site_checks[index].refusal == REFUSAL_NEIGHBOUR)) {
       const auto range = std::ranges::find(SOUND_RANGES, SITES[index].address, &SoundRange::field);
       if (sound_guard::OtherGuardAt(*api, SITES[index], *range, perffix)) {
         site_checks[index] = {};
-        sound_other_guard_ranges |= 1u << (range - SOUND_RANGES.begin());
-        sound_other_guard_sites[index] = true;
+        other_guard_ranges |= 1u << (range - SOUND_RANGES.begin());
+        other_guard_sites[index] = true;
       }
     }
     if (site_checks[index].refusal != REFUSAL_NONE) {
@@ -544,7 +556,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       GetSystemInfo(&system);
       sound_guard_written = sound_guard::CheckGameCode(
           *api, SOUND_RANGES, reinterpret_cast<uintptr_t>(system.lpMinimumApplicationAddress),
-          sound_other_guard_ranges);
+          other_guard_ranges);
     } else {
       loader->log("renodx_attila64: sound guard: SoundGuard 0 in [Attila64Plugin.Values], ours left out, sites "
                   "checked only");
@@ -703,8 +715,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       if (((site.kind == SITE_PATCH || site.kind == SITE_CHECK) && !size_rewritten && cascade_number == nullptr)
           || (site.kind == SITE_DATA && !animation_pages_written)) {
         // Two whole lines, each as one string in the file (the tests read them there).
-        loader->log((sound_other_guard_sites[index] ? "renodx_attila64: site %s %#x: applied (another guard's bytes kept)"
-                                                    : "renodx_attila64: site %s %#x: applied (game's bytes kept)"),
+        loader->log((other_guard_sites[index] ? "renodx_attila64: site %s %#x: applied (another guard's bytes kept)"
+                                              : "renodx_attila64: site %s %#x: applied (game's bytes kept)"),
                     LABEL_WORDS[site.label], site.address);
       } else {
         loader->log("renodx_attila64: site %s %#x: applied", LABEL_WORDS[site.label], site.address);
@@ -954,6 +966,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       value_index += mask.value_count;
     }
   };
+  if ((block.rows_tried & RowBit(ROW_GAME_CODE)) == 0) {
+    // The list sort's one line of a start, here for the row left out: the sort step below has the other four.
+    loader->log("renodx_attila64: scenery sort: off (the game code row is out)");
+  }
   // The maths kernels (game_code.hpp), the game code row's second step, after the sprite shadows row's so that a region
   // of ours without room costs only this step: the kernels into memory of the plugin's own, executable before anything
   // points at it; each form's pointer slot into code near the game; the call sites one by one through the loader; each
@@ -1021,20 +1037,35 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     // becomes `call qword [rip + 2]; jmp short +8` and, in its last 8 bytes, the address of that window's entry: no
     // slot and no code near the game. A window is a group of its own with the two game functions it called as its
     // held code, so one that is refused keeps the game's calls and the others go on. Written only with both value
-    // keys on; else the windows are checked and their groups stay in.
+    // keys on; else the windows are checked and their groups stay in. A window that holds another party's sort is
+    // left to it, whatever the keys say.
     {
       const bool list_sort_key = values_int(INI_OBJECT_LIST_SORT, OBJECT_LIST_SORT_DEFAULT) != 0;
       list_sort::loader_log = loader->log;
+      // The test arm SortCensus: each window that is written (below: only with both value keys on) gets its census
+      // entry, which leaves the list to the window's own game functions and sorts a copy (list_sort.hpp
+      // CensusListEntry); the one-frame file goes beside the loader's exe.
+      const bool census = ini_int(INI_SORT_CENSUS, 0) == 1;
+      if (wchar_t trace_path[PATH_CAPACITY]; census && beside_exe(SORT_CENSUS_FILE, trace_path)) {
+        list_sort::census.trace_path = trace_path;
+      }
       size_t windows_written = 0;
+      size_t windows_left = 0;
       for (const list_sort::Entry& entry : list_sort::ENTRIES) {
         const Site& site = SITES[entry.label];
         if (group_skipped(site)) continue;
+        if (other_sort_sites[entry.label]) {
+          ++windows_left;
+          loader->log("renodx_attila64: site %s %#x: checked (another party's sort kept)", LABEL_WORDS[site.label],
+                      site.address);
+          continue;
+        }
         if (!list_sort_key || !game_code_wanted) {
           loader->log("renodx_attila64: site %s %#x: checked (value 0)", LABEL_WORDS[site.label], site.address);
           continue;
         }
         std::array<uint8_t, SLOT_CALL_SITE_LENGTH> bytes = {0xff, 0x15, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x08};
-        const auto entry_address = reinterpret_cast<uintptr_t>(entry.function);
+        const auto entry_address = reinterpret_cast<uintptr_t>((census ? entry.census_function : entry.function));
         std::memcpy(bytes.data() + (bytes.size() - sizeof(entry_address)), &entry_address, sizeof(entry_address));
         if (const Refusal refusal = ApplyPatch(*api, site, bytes.data(), &applied_sites[entry.label]);
             refusal != REFUSAL_NONE) {
@@ -1048,80 +1079,18 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
       if (!list_sort_key) {
         loader->log("renodx_attila64: scenery sort: switched off");
-      } else if (game_code_wanted) {
+      } else if (game_code_wanted && windows_left == 0) {
         loader->log("renodx_attila64: scenery sort: %zu of %zu windows", windows_written, list_sort::ENTRIES.size());
+      } else if (game_code_wanted) {
+        loader->log("renodx_attila64: scenery sort: %zu of %zu windows, %zu left to another party's sort",
+                    windows_written, list_sort::ENTRIES.size(), windows_left);
+      } else {
+        loader->log("renodx_attila64: scenery sort: off (the game code row is off)");
       }
-      // The test arm SortCensus: what this start holds at the entries of the game functions the windows called,
-      // where another party's sort hooks them, with the loader exe's SHA-256 and the hash of PerfFix's text: the record
-      // a mask region's shape is entered from. Read only. The SHA-256 comes from Windows' own library, loaded for this
-      // line alone.
-      if (ini_int(INI_SORT_CENSUS, 0) == 1) {
-        char exe_sha256[(2 * 32) + 1] = "unread";
-        wchar_t exe_path[PATH_CAPACITY];
-        const DWORD exe_length = GetModuleFileNameW(nullptr, exe_path, PATH_CAPACITY);
-        const HMODULE bcrypt = LoadLibraryW(L"bcrypt.dll");
-        HANDLE exe_file = INVALID_HANDLE_VALUE;
-        if (exe_length != 0 && exe_length != PATH_CAPACITY && bcrypt != nullptr) {
-          exe_file = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-        }
-        if (exe_file != INVALID_HANDLE_VALUE) {
-          using OpenProviderFn = NTSTATUS(WINAPI*)(BCRYPT_ALG_HANDLE*, LPCWSTR, LPCWSTR, ULONG);
-          using HashFn = NTSTATUS(WINAPI*)(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, PUCHAR, ULONG, PUCHAR, ULONG);
-          using CloseProviderFn = NTSTATUS(WINAPI*)(BCRYPT_ALG_HANDLE, ULONG);
-          const auto open_provider =
-              reinterpret_cast<OpenProviderFn>(GetProcAddress(bcrypt, "BCryptOpenAlgorithmProvider"));
-          const auto hash = reinterpret_cast<HashFn>(GetProcAddress(bcrypt, "BCryptHash"));
-          const auto close_provider =
-              reinterpret_cast<CloseProviderFn>(GetProcAddress(bcrypt, "BCryptCloseAlgorithmProvider"));
-          LARGE_INTEGER exe_bytes = {};
-          const HANDLE mapping = CreateFileMappingW(exe_file, nullptr, PAGE_READONLY, 0, 0, nullptr);
-          BCRYPT_ALG_HANDLE provider = nullptr;
-          if (mapping != nullptr && open_provider != nullptr && hash != nullptr && close_provider != nullptr
-              && GetFileSizeEx(exe_file, &exe_bytes) != FALSE && exe_bytes.QuadPart <= MAXDWORD
-              && open_provider(&provider, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0) {
-            std::array<uint8_t, 32> digest = {};
-            if (void* view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0); view != nullptr) {
-              if (hash(provider, nullptr, 0, static_cast<PUCHAR>(view), static_cast<ULONG>(exe_bytes.QuadPart),
-                       digest.data(), static_cast<ULONG>(digest.size()))
-                  >= 0) {
-                WriteHex(exe_sha256, digest, false);
-              }
-              UnmapViewOfFile(view);
-            }
-            close_provider(provider, 0);
-          }
-          if (mapping != nullptr) {
-            CloseHandle(mapping);
-          }
-          CloseHandle(exe_file);
-        }
-        if (bcrypt != nullptr) {
-          FreeLibrary(bcrypt);
-        }
-        // PerfFix by the hash of his module's text (perffix_module.hpp, the identity the PerfFix blocks step pins), as
-        // that step's census names him. Found by his mutex alone he runs from a file of another name: nothing is read.
-        char perffix_identity[32] = "not loaded";
-        if (uint64_t perffix_text = 0;
-            perffix_module::PerfFixModuleState(&perffix_text) != perffix_module::PERFFIX_NOT_LOADED) {
-          std::snprintf(perffix_identity, sizeof(perffix_identity), "text %016llx", perffix_text);
-        } else if (perffix) {
-          std::snprintf(perffix_identity, sizeof(perffix_identity), "loaded under another name");
-        }
-        constexpr size_t ENTRY_BYTES = 32;
-        std::array<uintptr_t, 2 * list_sort::WINDOW_COUNT> recorded = {};
-        size_t recorded_count = 0;
-        for (const SiteLabel label : list_sort::WINDOW_LABELS) {
-          const list_sort::WindowTargets targets = list_sort::TargetsOf(SITES[label]);
-          for (const uintptr_t function : {targets.loop, targets.final_pass}) {
-            if (std::ranges::find(recorded, function) != recorded.end()) continue;
-            recorded[recorded_count] = function;
-            ++recorded_count;
-            char bytes[(3 * ENTRY_BYTES) + 1] = {};
-            WriteHex(bytes, {reinterpret_cast<const uint8_t*>(function), ENTRY_BYTES}, true);
-            loader->log("renodx_attila64: scenery sort: entry bytes %#llx: %s; exe %s; PerfFix %s",
-                        static_cast<unsigned long long>(function), bytes, exe_sha256, perffix_identity);
-          }
-        }
+      if (census && windows_written != 0) {
+        loader->log("renodx_attila64: scenery sort census: on (each list by its window's own sort, a copy by ours; "
+                    "one frame to %ls)",
+                    list_sort::census.trace_path.c_str());
       }
     }
     // Why no call site is written: each site's words in the log. The kernels and their slots are made only while a

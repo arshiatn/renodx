@@ -76,6 +76,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -919,6 +920,26 @@ constexpr std::array<list_sort::ListSortFn, 4> LIST_LOOP_FAKES = {
 constexpr std::array<list_sort::ListSortFinishFn, 4> LIST_FINAL_FAKES = {
     &RecordedListFinal<2>, &RecordedListFinal<4>, &RecordedListFinal<6>, &RecordedListFinal<8>};
 
+// The census's stand-ins for a window's own two game functions: a loop that sorts for real, as the game's does,
+// and a final pass that has nothing left to do. ORDER 0: by key, equal keys in the order they came in; 1: by key,
+// equal keys in reverse; 2: no sort at all.
+template <int ORDER>
+void ATTILA64_GAME_CALL SortingListLoop(void** first, void** last, uint64_t) noexcept {
+  if constexpr (ORDER == 1) {
+    std::reverse(first, last);
+  }
+  if constexpr (ORDER != 2) {
+    std::stable_sort(first, last, [](const void* left, const void* right) {
+      return list_sort::KeyOf(left) < list_sort::KeyOf(right);
+    });
+  }
+}
+void ATTILA64_GAME_CALL IdleListFinal(void**, void**) noexcept {}
+// The census entries with control M20 (every window counted as the first), in the windows' order.
+constexpr auto M20_CENSUS_ENTRIES = []<size_t... INDEX>(std::index_sequence<INDEX...>) {
+  return std::array<list_sort::ListSortFn, list_sort::WINDOW_COUNT>{
+      &list_sort::CensusListEntry<list_sort::WINDOW_LABELS[INDEX], 20>...};
+}(std::make_index_sequence<list_sort::WINDOW_COUNT>{});
 // The list sort's memory through its seam: counted, and none for the call list_sort_failing_allocation names (from 1;
 // 0: none fails). The number is set while no sort runs. Each block has marked bytes behind it, which a sort that
 // stays inside its buffer leaves alone (ListCanaryHeld, for the thread's last block).
@@ -1206,16 +1227,126 @@ uint32_t ListSortFailures(uint32_t tests) {
   return failed;
 }
 
+// L-R0d: the census's one-frame file (list_sort.hpp's FrameTrace) through the sort and two of its wrong variants.
+struct SortFrameCounts {
+  bool whole = false;  // the file's mark is there and its last list ends with the file
+  size_t lists = 0;
+  size_t tie_lists = 0;               // lists with two equal keys that did not come in order
+  std::array<size_t, 3> differ = {};  // lists not in std::stable_sort's order after: the sort, M1, M11
+};
+using FrameSortFn = list_sort::SortPath (*)(void**, void**, uint64_t, uintptr_t, uintptr_t) noexcept;
+// The sort, M1 (an insertion past equal keys) and M11 (a backward scatter).
+constexpr std::array<FrameSortFn, 3> FRAME_SORTS = {
+    &list_sort::SortByKey50<0>, &list_sort::SortByKey50<1>, &list_sort::SortByKey50<11>};
+// The file reader's exit codes: none is a count of failed checks' usual size, EXIT_SKIPPED (77) or 1.
+enum SortFileExit : int { SORT_FILE_PASS = 0, SORT_FILE_FAIL = 81, SORT_FILE_INVALID = 82 };
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+  // The reader of a census start's one-frame file, for the -sortfile form below and for the DLL cases' own lists.
+  // INVALID: no file, an empty one or a cut one. FAIL: the sort leaves a list out of order, or the frame holds ties
+  // that came out of order and neither control differs on any list.
+  const auto sort_frame_verdict = [](const SortFrameCounts& counts) {
+    if (!counts.whole || counts.lists == 0) return SORT_FILE_INVALID;
+    if (counts.differ[0] != 0 || (counts.tie_lists != 0 && counts.differ[1] + counts.differ[2] == 0)) {
+      return SORT_FILE_FAIL;
+    }
+    return SORT_FILE_PASS;
+  };
+  // Each list is built again from its keys, on instances that lie in the order of the pointers the game's lay in, and
+  // goes through each of `sorts` (FRAME_SORTS; a test's own to show the verdicts).
+  const auto sort_frame_through_controls = [](std::span<const char> frame,
+                                              const std::array<FrameSortFn, 3>& sorts) {
+    const auto key_before = [](const void* left, const void* right) {
+      return list_sort::KeyOf(left) < list_sort::KeyOf(right);
+    };
+    SortFrameCounts counts;
+    if (frame.size() < list_sort::TRACE_MAGIC.size()
+        || !std::equal(list_sort::TRACE_MAGIC.begin(), list_sort::TRACE_MAGIC.end(), frame.begin())) {
+      return counts;
+    }
+    size_t at = list_sort::TRACE_MAGIC.size();
+    std::vector<std::array<uint64_t, 2>> items;  // key, pointer less the list's lowest
+    std::vector<size_t> by_address;
+    std::vector<SceneryInstance> instances;
+    std::vector<void*> list;
+    std::array<uint32_t, 2> head = {};  // the window's address, the item count
+    while (frame.size() - at >= sizeof(head)) {
+      std::memcpy(head.data(), frame.data() + at, sizeof(head));
+      at += sizeof(head);
+      if ((frame.size() - at) / sizeof(items[0]) < head[1]) return counts;
+      items.resize(head[1]);
+      std::memcpy(items.data(), frame.data() + at, items.size() * sizeof(items[0]));
+      at += items.size() * sizeof(items[0]);
+      by_address.resize(items.size());
+      for (size_t index = 0; index < items.size(); ++index) {
+        by_address[index] = index;
+      }
+      std::ranges::sort(by_address, {}, [&](size_t index) { return items[index][1]; });
+      instances.assign(items.size(), {});
+      list.resize(items.size());
+      for (size_t place = 0; place < items.size(); ++place) {
+        instances[place].key = items[by_address[place]][0];
+        list[by_address[place]] = &instances[place];
+      }
+      std::vector<void*> expected = list;
+      std::stable_sort(expected.begin(), expected.end(), key_before);
+      ++counts.lists;
+      if (list != expected && std::ranges::adjacent_find(expected, {}, &list_sort::KeyOf) != expected.end()) {
+        ++counts.tie_lists;
+      }
+      for (size_t sort = 0; sort < sorts.size(); ++sort) {
+        std::vector<void*> sorted = list;
+        sorts[sort](sorted.data(), sorted.data() + sorted.size(), 0,
+                    reinterpret_cast<uintptr_t>(&SortingListLoop<0>), reinterpret_cast<uintptr_t>(&IdleListFinal));
+        if (sorted != expected) {
+          ++counts.differ[sort];
+        }
+      }
+    }
+    counts.whole = at == frame.size();
+    return counts;
+  };
+  // A census start's one-frame file alone, offline: no game range and no DLL (the sort is this test's own copy of
+  // list_sort.hpp). The sort must keep every list in std::stable_sort's order; where the frame holds lists with ties
+  // that came out of order, M1 or M11 must not. Exit SORT_FILE_PASS, SORT_FILE_FAIL or SORT_FILE_INVALID.
+  // The form of before, `<dll> <game ELF> -sortfile <file>`, reads no file and is INVALID: it must not run the whole
+  // test and end with that one's PASS line.
+  const bool old_sort_file_form = argc > 3 && std::wcscmp(argv[3], L"-sortfile") == 0;
+  if (old_sort_file_form || (argc > 1 && std::wcscmp(argv[1], L"-sortfile") == 0)) {
+    std::vector<char> frame;
+    if (!old_sort_file_form && argc > 2) {
+      std::ifstream frame_file(argv[2], std::ios::binary);
+      frame.assign(std::istreambuf_iterator<char>(frame_file), std::istreambuf_iterator<char>());
+    }
+    const SortFrameCounts counts = sort_frame_through_controls(frame, FRAME_SORTS);
+    std::printf("sort file: %zu bytes, %zu lists, %zu with ties that came out of order; lists not in "
+                "std::stable_sort's order after the sort %zu, after M1 %zu, after M11 %zu\n",
+                frame.size(), counts.lists, counts.tie_lists, counts.differ[0], counts.differ[1], counts.differ[2]);
+    const SortFileExit verdict = sort_frame_verdict(counts);
+    switch (verdict) {
+      case SORT_FILE_PASS:
+        std::printf("PASS: %s\n", ((counts.tie_lists != 0) ? "the controls differ on the frame's ties"
+                                                           : "no list with ties out of order, the test's own tie "
+                                                             "lists stand as the control"));
+        break;
+      case SORT_FILE_FAIL:
+        std::printf("FAIL: %s\n", ((counts.differ[0] != 0) ? "the sort leaves lists out of order"
+                                                           : "neither control differs on a frame with ties"));
+        break;
+      default: std::printf("INVALID: no one-frame file, an empty one or a cut one\n"); break;
+    }
+    return verdict;
+  }
   // First, before anything else can map there. Executable: the references are the game's own code.
   if (!ReserveGame(PAGE_EXECUTE_READWRITE)) {
     std::printf("SKIPPED: the game range 0x400000..0x527d000 is taken\n");
     return EXIT_SKIPPED;
   }
   if (argc < 3) {
-    std::printf("SKIPPED: game_code_test.exe <renodx_attila64.dll> <game ELF> [-bench]\n");
+    std::printf("SKIPPED: game_code_test.exe <renodx_attila64.dll> <game ELF> [-bench], or game_code_test.exe "
+                "-sortfile <one-frame file>\n");
     return EXIT_SKIPPED;
   }
   GameImage image;
@@ -1730,6 +1861,13 @@ int wmain(int argc, wchar_t** argv) {
   GetModuleFileNameW(nullptr, exe_dir_wide, MAX_PATH);
   *std::wcsrchr(exe_dir_wide, L'\\') = L'\0';
   const std::wstring cases_dir = std::wstring(exe_dir_wide) + L"\\dll_cases";
+  // PerfFix's own mutex of this process, held by the test: what init knows him by when no module is named
+  // perffix64.dll (main.cpp: his module, or his mutex). The caller closes it.
+  const auto perffix_mutex = [] {
+    wchar_t name[64];
+    std::swprintf(name, std::size(name), L"Local\\AttilaEngineFix_%lu", GetCurrentProcessId());
+    return CreateMutexW(nullptr, FALSE, name);
+  };
   const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
   CreateDirectoryW(cases_dir.c_str(), nullptr);
   std::vector<std::vector<uint8_t>> game_bytes;
@@ -2352,8 +2490,10 @@ int wmain(int argc, wchar_t** argv) {
     Expect(result == 0 && rows_are(plugin, 0, GAME_CODE, 0) && logged_line(site_line(HALF_SITE, "skipped (OFF)"))
                && logged_line(site_line(ROWS_SITE, "skipped (OFF)")) && Logged("sprites off, game code off")
                && !Logged("groups in") && near_code_used == used_before && holds_game_bytes(HALF_SITE)
-               && holds_game_bytes(ROWS_SITE),
-           "row: the install key 0 leaves the row out, and out of the rows tried, with no line for its groups");
+               && holds_game_bytes(ROWS_SITE)
+               && logged_count("renodx_attila64: scenery sort: off (the game code row is out)") == 1,
+           "row: the install key 0 leaves the row out, and out of the rows tried, with no line for its groups and "
+           "one line for the list sort");
     // G-14: a held range apart from its site (no row of the table has one yet) is compared whole, with the site
     // written or not; a range around its site is not, once the site is written. The image holds the game's bytes.
     HeldRange apart = HALF_RANGE;
@@ -2454,8 +2594,8 @@ int wmain(int argc, wchar_t** argv) {
                "scenery sort (T-G1): with no window written, game start does not look at the windows' functions");
       }
 
-      // The mask rule (patcher.hpp HeldRangeUnchanged) on tables of the test's own, as the generated ones hold no
-      // region yet: one region over the first 15 bytes of a window's function, which may be the game's, or a hook's
+      // The mask rule (patcher.hpp HeldRangeUnchanged) on tables of the test's own (the generated ones hold one
+      // start's recorded shapes): one region over the first 15 bytes of a window's function, which may be the game's, or a hook's
       // jmp rel32 over the first five, or a sort's mov rax, imm64; jmp rax; int3 x3 over all of them.
       HeldRange masked = *std::ranges::find(HELD_RANGES, true, &HeldRange::masked);
       constexpr size_t REGION_BYTES = 15;
@@ -2532,8 +2672,9 @@ int wmain(int argc, wchar_t** argv) {
     {
       // Another party's hooks at the entry of every window's two game functions before the DLL loads, the sort's key
       // on: a jmp rel32 at the shared pair's, a mov rax, imm64; jmp rax over the first 15 bytes of each other loop.
-      // The mask tables hold no shape, so every window's group is out and keeps the game's calls, and no region is
-      // named.
+      // The mask tables hold the loader's recorded shape for the shared pair's two entries, that jump, and none for
+      // the other loops: the shared pair's windows are written; each other window's group is out and keeps the
+      // game's calls, and no region is named (a range without a region has none to name).
       sort_ini(true, L"1");
       for (size_t window = 0; window < WINDOWS; ++window) {
         if (pair_of[window] == 0) {
@@ -2546,11 +2687,43 @@ int wmain(int argc, wchar_t** argv) {
         }
       }
       const auto [plugin, result] = init_case(L"sort_entries_hooked", 0);
-      Expect(groups_in(plugin, result, WINDOWS, shared_site, REFUSAL_HELD)
-                 && windows_say([](const Site&) { return "skipped (HELD)"; }) && logged_count(sort_line(0)) == 1
-                 && lines_with("held region") == 0 && *at(targets[0].loop) == 0xe9,
-             "scenery sort: with every window's functions hooked at their entry before us every window is skipped "
-             "(HELD) and keeps the game's bytes; the rest of the row is in");
+      Expect(groups_in(plugin, result, WINDOWS - shared_pair_windows, lone_site, REFUSAL_HELD)
+                 && windows_say([&](const Site& site) {
+                      return (list_sort::TargetsOf(site).loop == targets[0].loop) ? "applied" : "skipped (HELD)";
+                    })
+                 && logged_count(sort_line(shared_pair_windows)) == 1 && lines_with("held region") == 0
+                 && *at(targets[0].loop) == 0xe9,
+             "scenery sort (T-G4, recorded shapes): the loader's jump at the shared pair's two entries is accepted "
+             "and its four windows are written; a hook at another loop's entry, which has no recorded shape, takes "
+             "that window out");
+      if (plugin.game_started != nullptr) {
+        plugin.game_started(&api);
+        Expect(plugin.block->rows_changed.load() == 0 && !Logged("changed after we patched it"),
+               "game start: the written windows' functions under the recorded jump are unchanged");
+      }
+    }
+    // The recorded shape's mismatches at the shared pair: a call rel32 where the shape has the jump, at the loop's
+    // entry; the jump with another byte behind it than the game's, at the final pass's. The region holds none of
+    // its alternatives: every window of the pair is out, each with one line of the bytes found, and the others are
+    // written.
+    for (const auto& [folder, hooked, hook] :
+         {std::tuple<const wchar_t*, uintptr_t, std::vector<uint8_t>>{
+              L"sort_shape_opcode", targets[0].loop, std::vector<uint8_t>{0xe8, 0x11, 0x22, 0x33, 0x44}},
+          std::tuple<const wchar_t*, uintptr_t, std::vector<uint8_t>>{
+              L"sort_shape_tail", targets[0].final_pass,
+              std::vector<uint8_t>{0xe9, 0x11, 0x22, 0x33, 0x44,
+                                   static_cast<uint8_t>(*at(targets[0].final_pass + 5) ^ 1)}}}) {
+      sort_ini(true, L"1");
+      also_written.emplace_back(hooked, hook);
+      const auto [plugin, result] = init_case(folder, 0);
+      Expect(groups_in(plugin, result, shared_pair_windows, shared_site, REFUSAL_HELD)
+                 && windows_say([&](const Site& site) {
+                      return (list_sort::TargetsOf(site).loop == targets[0].loop) ? "skipped (HELD)" : "applied";
+                    })
+                 && logged_count(sort_line(WINDOWS - shared_pair_windows)) == 1
+                 && lines_with("held region at") == static_cast<ptrdiff_t>(shared_pair_windows),
+             "scenery sort (recorded shapes): a hook of another shape at an entry of the shared pair takes its four "
+             "windows out, each with one line of the region's bytes; the other three are written");
     }
     {
       // T-G1: a changed byte of a window's game function takes that window's group out with the sort off too.
@@ -2575,43 +2748,308 @@ int wmain(int argc, wchar_t** argv) {
       sort_ini(false, L"1");
       const auto [plugin, result] = init_case(L"sort_row_value_0", 0);
       Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
-                 && windows_say([](const Site&) { return "checked (value 0)"; }) && lines_with("scenery sort") == 0,
-             "scenery sort (T-G1): with the row's value key 0 no window is written, whatever the sort's own key");
+                 && windows_say([](const Site&) { return "checked (value 0)"; })
+                 && logged_count("renodx_attila64: scenery sort: off (the game code row is off)") == 1
+                 && lines_with("scenery sort") == 1,
+             "scenery sort (T-G1): with the row's value key 0 no window is written, whatever the sort's own key, and "
+             "one line says the sort is off");
     }
-    {
-      sort_ini(true, L"1");
+    // The test arm's key without the sort (its own key 0 or absent, or the row's value key 0): no census, the
+    // windows as without the arm.
+    for (const auto& [folder, stubs_wanted, sort_value] :
+         {std::tuple<const wchar_t*, bool, const wchar_t*>{L"sort_census_key_alone", true, L"0"},
+          std::tuple<const wchar_t*, bool, const wchar_t*>{L"sort_census_row_value_0", false, L"1"}}) {
+      sort_ini(stubs_wanted, sort_value);
       WritePrivateProfileStringW(INI_SECTION, INI_SORT_CENSUS, L"1", ini_path.c_str());
-      const auto [plugin, result] = init_case(L"sort_entry_bytes", 0);
-      Expect(result == 0 && lines_with("scenery sort: entry bytes ") == static_cast<ptrdiff_t>(2 * pairs)
-                 && lines_with("; PerfFix not loaded") == static_cast<ptrdiff_t>(2 * pairs)
-                 && lines_with("; exe unread;") == 0 && logged_count(sort_line(WINDOWS)) == 1,
-             "scenery sort: the test arm's record: a line for each of the windows' functions with the loader's hash");
+      const auto [plugin, result] = init_case(folder, 0);
+      Expect(result == 0 && windows_say([](const Site&) { return "checked (value 0)"; })
+                 && lines_with("scenery sort census") == 0
+                 && logged_count("renodx_attila64: scenery sort: switched off") == (stubs_wanted ? 1 : 0)
+                 && logged_count("renodx_attila64: scenery sort: off (the game code row is off)")
+                        == (stubs_wanted ? 0 : 1),
+             "scenery sort census: the test arm's key does nothing without the sort's two value keys");
     }
     {
-      // The record names PerfFix by his module's text hash (perffix_module.hpp): a stand-in named perffix64.dll (a copy
-      // of the plugin's DLL, mapped without its imports) whose text is no version's, unloaded after the case.
+      // The windows that hold another party's sort (list_sort.hpp OtherSortAt), with a stand-in for that party: a
+      // module named perffix64.dll (a copy of the plugin's DLL, mapped without its imports), a page of code outside
+      // every module, and the fake loader's code near the game for a rel32. The three windows of a pair of their
+      // own get that party's shapes before the DLL loads.
       const std::wstring stand_in_dir = cases_dir + L"\\perffix_stand_in";
       CreateDirectoryW(stand_in_dir.c_str(), nullptr);
       const std::wstring stand_in_path = stand_in_dir + L"\\perffix64.dll";
       Expect(CopyFileW(argv[1], stand_in_path.c_str(), FALSE) != FALSE, "a stand-in for PerfFix's module");
       const HMODULE stand_in = LoadLibraryExW(stand_in_path.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
-      uint64_t stand_in_hash = 0;
-      const bool other_version =
-          perffix_module::PerfFixModuleState(&stand_in_hash) == perffix_module::PERFFIX_OTHER_VERSION;
-      char perffix_words[64];
-      std::snprintf(perffix_words, sizeof(perffix_words), "; PerfFix text %016llx",
-                    static_cast<unsigned long long>(stand_in_hash));
-      sort_ini(true, L"1");
-      WritePrivateProfileStringW(INI_SECTION, INI_SORT_CENSUS, L"1", ini_path.c_str());
-      const auto [plugin, result] = init_case(L"sort_entry_bytes_perffix", 0);
-      Expect(stand_in != nullptr && other_version && stand_in_hash != 0 && result == 0
-                 && lines_with(perffix_words) == static_cast<ptrdiff_t>(2 * pairs)
-                 && lines_with("; PerfFix not loaded") == 0,
-             "scenery sort: the test arm's record names PerfFix by the hash of his module's text");
+      uintptr_t stand_in_code = 0;
+      if (stand_in != nullptr) {
+        stand_in_code = reinterpret_cast<uintptr_t>(GetProcAddress(stand_in, "attila64_plugin_init"));
+      }
+      auto* const relay = static_cast<uint8_t*>(
+          VirtualAlloc(nullptr, PAGE_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+      auto* const no_code =
+          static_cast<uint8_t*>(VirtualAlloc(nullptr, PAGE_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+      const auto other_module_code = reinterpret_cast<uintptr_t>(
+          GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetCurrentProcessId"));
+      const uintptr_t near_code = next_code();
+      Expect(stand_in_code != 0 && relay != nullptr && no_code != nullptr && other_module_code != 0 && near_code != 0
+                 && GetModuleHandleW(L"perffix64.dll") == stand_in,
+             "scenery sort: a stand-in for PerfFix's module, code outside every module, memory that is no code");
+      std::array<const Site*, 3> lone_sites = {};
+      for (size_t window = 0, lone = 0; window < WINDOWS; ++window) {
+        if (pair_of[window] == 0) continue;
+        lone_sites[lone] = &SITES[list_sort::WINDOW_LABELS[window]];
+        ++lone;
+      }
+      // call (0x15) or jmp (0x25) qword [rip + 2]; jmp short +8; the address.
+      // (`displacement` other than 2: the same bytes with an address that is not the window's last 8 bytes.)
+      const auto through_own_address = [](uint8_t opcode, uintptr_t target, int32_t displacement = 2) {
+        std::vector<uint8_t> bytes = {0xff, opcode, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x08, 0, 0, 0, 0, 0, 0, 0, 0};
+        std::memcpy(bytes.data() + 2, &displacement, sizeof(displacement));
+        std::memcpy(bytes.data() + 8, &target, sizeof(target));
+        return bytes;
+      };
+      // `load` (mov r64, imm64's two bytes: 48 b8 is rax, 49 b9 is r9), the target, `then` (ff d0 is call rax,
+      // ff e0 jmp rax, 41 ff d1 call r9, 41 ff e1 jmp r9); then the game's bytes.
+      const auto through_register = [](const Site& site, std::array<uint8_t, 2> load, uintptr_t target,
+                                       std::initializer_list<uint8_t> then) {
+        std::vector<uint8_t> bytes(site.window.begin() + SITE_MARGIN, site.window.begin() + SITE_MARGIN + site.length);
+        std::ranges::copy(load, bytes.begin());
+        std::memcpy(bytes.data() + load.size(), &target, sizeof(target));
+        std::ranges::copy(then, bytes.begin() + load.size() + sizeof(target));
+        return bytes;
+      };
+      // The game's window with the rel32 of the call at `call_at` pointing at `target`.
+      const auto game_call_to = [](const Site& site, size_t call_at, uintptr_t target) {
+        std::vector<uint8_t> bytes(site.window.begin() + SITE_MARGIN, site.window.begin() + SITE_MARGIN + site.length);
+        const auto displacement = static_cast<int32_t>(target - (site.address + call_at + 5));
+        std::memcpy(bytes.data() + call_at + 1, &displacement, sizeof(displacement));
+        return bytes;
+      };
+      using LoneWindows = std::array<std::vector<uint8_t>, 3>;
+      const auto write_lone = [&](const LoneWindows& windows) {
+        for (size_t lone = 0; lone < lone_sites.size(); ++lone) {
+          also_written.emplace_back(lone_sites[lone]->address, windows[lone]);
+        }
+      };
+      // Each lone window has the line `words` once and still holds `windows`' bytes; each window of the shared pair
+      // has `shared_words` once and holds our bytes exactly when that says `applied`.
+      const auto windows_are = [&](const LoneWindows& windows, const char* words, std::string_view shared_words) {
+        bool held = true;
+        for (size_t lone = 0; lone < lone_sites.size(); ++lone) {
+          held = held && logged_count(site_line(*lone_sites[lone], words)) == 1
+                 && std::memcmp(at(lone_sites[lone]->address), windows[lone].data(), windows[lone].size()) == 0;
+        }
+        for (size_t window = 0; window < WINDOWS; ++window) {
+          const Site& site = SITES[list_sort::WINDOW_LABELS[window]];
+          if (pair_of[window] != 0) continue;
+          held = held && logged_count(site_line(site, shared_words.data())) == 1
+                 && holds_game_bytes(site) != (shared_words == "applied");
+        }
+        return held;
+      };
+      const LoneWindows others_sorts = {through_own_address(0x15, reinterpret_cast<uintptr_t>(relay)),
+                                        through_own_address(0x25, stand_in_code),
+                                        game_call_to(*lone_sites[2], 0, near_code)};
+      constexpr const char* KEPT_WORDS = "checked (another party's sort kept)";
+      {
+        sort_ini(true, L"1");
+        write_lone(others_sorts);
+        const auto [plugin, result] = init_case(L"sort_others_sort", 0);
+        Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
+                   && windows_are(others_sorts, KEPT_WORDS, "applied")
+                   && logged_count("renodx_attila64: scenery sort: 4 of 7 windows, 3 left to another party's sort") == 1
+                   && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1
+                   && lines_with(": another party's sort") == 3 && lines_with("code outside every module") == 2
+                   && lines_with(" in perffix64.dll, ") == 1 && lines_with(" holds ") == 0,
+               "scenery sort (stand-aside): a window whose first instruction leaves the game for code outside every "
+               "module or for PerfFix's module, with that module loaded, is left to that party: nothing written "
+               "there, its group in, the other four written");
+        if (plugin.game_started != nullptr) {
+          plugin.game_started(&api);
+          Expect(plugin.block->rows_changed.load() == 0
+                     && logged_line(started_line(code_sites + shared_pair_windows)),
+                 "game start: the windows left to another party's sort are not looked at");
+        }
+      }
+      {
+        // The sort's key absent, and the second shape: the game's first call still there, its second call gone to
+        // that party.
+        write_ini(true, true);
+        LoneWindows second_call = others_sorts;
+        second_call[0] =
+            game_call_to(*lone_sites[0], list_sort::WINDOW_BYTES - list_sort::WINDOW_CALL_BYTES, near_code);
+        second_call[1] = through_register(*lone_sites[1], {0x48, 0xb8}, stand_in_code, {0xff, 0xd0});
+        second_call[2] =
+            through_register(*lone_sites[2], {0x49, 0xb9}, reinterpret_cast<uintptr_t>(relay), {0x41, 0xff, 0xe1});
+        write_lone(second_call);
+        const auto [plugin, result] = init_case(L"sort_others_sort_key_absent", 0);
+        Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
+                   && windows_are(second_call, KEPT_WORDS, "checked (value 0)")
+                   && logged_count("renodx_attila64: scenery sort: switched off") == 1
+                   && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1
+                   && lines_with("its second call goes to") == 1
+                   && lines_with("its first instruction loads the address its second goes to") == 2
+                   && lines_with(": another party's sort") == 3,
+               "scenery sort (stand-aside): with the sort off the windows another party's sort holds are still "
+               "named and their groups in; the shapes of a second call and of a call or jmp through a register");
+      }
+      {
+        // No other party's: the address is the game's own code, memory that is no code, or code of a module that
+        // is not PerfFix's. The windows' refusal stands, each with a line of the bytes found.
+        sort_ini(true, L"1");
+        const LoneWindows unknown = {
+            through_own_address(0x15, targets[0].loop),
+            through_register(*lone_sites[1], {0x48, 0xb8}, reinterpret_cast<uintptr_t>(no_code), {0xff, 0xd0}),
+            through_own_address(0x25, other_module_code)};
+        write_lone(unknown);
+        const auto [plugin, result] = init_case(L"sort_unknown_code", 0);
+        Expect(groups_in(plugin, result, lone_sites.size(), *lone_sites[0], REFUSAL_DIFFERS)
+                   && windows_are(unknown, "skipped (DIFFERS)", "applied") && logged_count(sort_line(4)) == 1
+                   && lines_with(": unknown code") == 3 && lines_with(" in the game, ") == 1
+                   && lines_with(" in memory that is no code, ") == 1 && lines_with(" holds ff ") == 2
+                   && lines_with(" holds 48 b8 ") == 1,
+               "scenery sort (stand-aside): a window that goes to the game's own code, to memory that is no code or "
+               "to another module's code is unknown code: skipped (DIFFERS), its bytes in the log");
+      }
+      {
+        // A changed byte behind the window: more than the window is not the game's.
+        sort_ini(true, L"1");
+        const uintptr_t behind = lone_sites[0]->address + lone_sites[0]->length + 3;
+        also_changed.push_back(static_cast<uint32_t>(behind));
+        also_written.emplace_back(lone_sites[0]->address, others_sorts[0]);
+        const auto [plugin, result] = init_case(L"sort_others_sort_margin", 0);
+        *at(behind) ^= 1;
+        Expect(groups_in(plugin, result, 1, *lone_sites[0], REFUSAL_DIFFERS)
+                   && logged_count(site_line(*lone_sites[0], "skipped (DIFFERS)")) == 1
+                   && logged_count(sort_line(WINDOWS - 1)) == 1
+                   && lines_with("the bytes around it are not the game's either") == 1,
+               "scenery sort (stand-aside): another party's shape with a changed byte behind the window is unknown "
+               "code");
+      }
+      {
+        // A loaded address the next instruction does not go through: call rcx behind mov rax, jmp rax behind mov r9,
+        // call r8 behind mov rax. No branch is read, whatever the address.
+        sort_ini(true, L"1");
+        const LoneWindows other_register = {
+            through_register(*lone_sites[0], {0x48, 0xb8}, reinterpret_cast<uintptr_t>(relay), {0xff, 0xd1}),
+            through_register(*lone_sites[1], {0x49, 0xb9}, stand_in_code, {0xff, 0xe0}),
+            through_register(*lone_sites[2], {0x48, 0xb8}, reinterpret_cast<uintptr_t>(relay), {0x41, 0xff, 0xd0})};
+        write_lone(other_register);
+        const auto [plugin, result] = init_case(L"sort_other_register", 0);
+        Expect(groups_in(plugin, result, lone_sites.size(), *lone_sites[0], REFUSAL_DIFFERS)
+                   && windows_are(other_register, "skipped (DIFFERS)", "applied") && logged_count(sort_line(4)) == 1
+                   && lines_with("no branch read to 0 in nothing, perffix64 loaded: unknown code") == 3
+                   && lines_with(" holds 48 b8 ") == 2 && lines_with(" holds 49 b9 ") == 1,
+               "scenery sort (stand-aside): an address loaded into one register and a call or jmp through another "
+               "is unknown code");
+      }
+      {
+        // A call or jmp through an address that is not inside the window: far behind it, before it, and one byte
+        // past its end. Nothing outside the window is read.
+        sort_ini(true, L"1");
+        const LoneWindows far_address = {through_own_address(0x15, reinterpret_cast<uintptr_t>(relay), 0x100),
+                                         through_own_address(0x25, stand_in_code, -8),
+                                         through_own_address(0x15, reinterpret_cast<uintptr_t>(relay), 3)};
+        write_lone(far_address);
+        const auto [plugin, result] = init_case(L"sort_far_address", 0);
+        Expect(groups_in(plugin, result, lone_sites.size(), *lone_sites[0], REFUSAL_DIFFERS)
+                   && windows_are(far_address, "skipped (DIFFERS)", "applied") && logged_count(sort_line(4)) == 1
+                   && lines_with("no branch read to 0 in nothing, perffix64 loaded: unknown code") == 3
+                   && lines_with(" holds ff ") == 3,
+               "scenery sort (stand-aside): a call or jmp through an address outside the window is unknown code");
+      }
+      {
+        // A census start beside another party's sorts, with the other forms of the shapes (a jmp rel32, a jmp
+        // through rax, a call through r9): the four windows of the shared pair get census entries, the three stay
+        // that party's. 10,000 lists of 40 keys that all differ through the four: the line counts none at the three.
+        sort_ini(true, L"1");
+        WritePrivateProfileStringW(INI_SECTION, INI_SORT_CENSUS, L"1", ini_path.c_str());
+        LoneWindows other_forms = {
+            game_call_to(*lone_sites[0], 0, near_code),
+            through_register(*lone_sites[1], {0x48, 0xb8}, stand_in_code, {0xff, 0xe0}),
+            through_register(*lone_sites[2], {0x49, 0xb9}, reinterpret_cast<uintptr_t>(relay), {0x41, 0xff, 0xd1})};
+        other_forms[0][0] = 0xe9;
+        write_lone(other_forms);
+        const auto [plugin, result] = init_case(L"sort_census_others_sort", 0);
+        const bool census_beside_others =
+            result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && windows_are(other_forms, KEPT_WORDS, "applied")
+            && logged_count("renodx_attila64: scenery sort: 4 of 7 windows, 3 left to another party's sort") == 1
+            && lines_with("scenery sort census: on (") == 1 && lines_with("its first instruction goes to") == 1
+            && lines_with("its first instruction loads the address its second goes to") == 2
+            && lines_with(": another party's sort") == 3;
+        std::array<SceneryInstance, 40> items;
+        for (size_t index = 0; index < items.size(); ++index) {
+          items[index].key = (index + 1) * 0x9e3779b97f4a7c15;
+        }
+        // Every window's own functions are stand-ins, the three's too: an entry that counted for another window
+        // (control M17b) would call them.
+        for (const list_sort::WindowTargets& target : targets) {
+          WriteJump(target.loop, reinterpret_cast<void*>(&SortingListLoop<0>));
+          WriteJump(target.final_pass, reinterpret_cast<void*>(&IdleListFinal));
+        }
+        std::string census_line = "renodx_attila64: scenery sort census at 10000 lists: ";
+        for (size_t window = 0; window < WINDOWS; ++window) {
+          const Site& site = SITES[list_sort::WINDOW_LABELS[window]];
+          if (pair_of[window] == 0) {
+            list_sort::ListSortFn entry = nullptr;
+            std::memcpy(&entry, at(site.address) + 8, sizeof(entry));
+            for (size_t number = 0; number < 10'000 / shared_pair_windows; ++number) {
+              std::array<void*, 40> list;
+              for (size_t index = 0; index < list.size(); ++index) {
+                list[index] = &items[index];
+              }
+              entry(list.data(), list.data() + list.size(), 0x5a17);
+            }
+          }
+          char words[160];
+          std::snprintf(words, sizeof(words), "%#x %zu lists, 0 with ties, 0 D_key, 0 D_tie, orig stable %s%s",
+                        site.address, ((pair_of[window] == 0) ? (10'000 / shared_pair_windows) : 0),
+                        ((pair_of[window] == 0) ? "yes" : "n/a"), ((window + 1 < WINDOWS) ? "; " : ""));
+          census_line += words;
+        }
+        census_line += " | n<=32 0, in-order 0, radix 10000, packed 0, pair 10000, largest n 40";
+        Expect(census_beside_others && logged_count(census_line) == 1,
+               "scenery sort census (stand-aside): with the test arm's key the windows left to another party's sort "
+               "stay that party's and count no list (orig stable n/a), the other four count theirs");
+      }
       if (stand_in != nullptr) {
         FreeLibrary(stand_in);
       }
+      {
+        // The same shapes without a module named perffix64.dll: nobody known to sort these lists is there.
+        sort_ini(true, L"1");
+        write_lone(others_sorts);
+        const auto [plugin, result] = init_case(L"sort_others_sort_no_module", 0);
+        Expect(GetModuleHandleW(L"perffix64.dll") == nullptr
+                   && groups_in(plugin, result, lone_sites.size(), *lone_sites[0], REFUSAL_DIFFERS)
+                   && windows_are(others_sorts, "skipped (DIFFERS)", "applied") && logged_count(sort_line(4)) == 1
+                   && lines_with("perffix64 not loaded: unknown code") == 3,
+               "scenery sort (stand-aside): without PerfFix's module the same windows are unknown code");
+      }
+      {
+        // PerfFix known by his mutex alone (no module of that name): init's one answer, so the windows whose branch
+        // goes to code outside every module are left to that party as with his module (the sound guard's sites in
+        // the same kind of start: sound_other_mutex_only).
+        const HANDLE his_mutex = perffix_mutex();
+        sort_ini(true, L"1");
+        const LoneWindows relays = {
+            through_own_address(0x15, reinterpret_cast<uintptr_t>(relay)), game_call_to(*lone_sites[1], 0, near_code),
+            through_register(*lone_sites[2], {0x49, 0xb9}, reinterpret_cast<uintptr_t>(relay), {0x41, 0xff, 0xe1})};
+        write_lone(relays);
+        const auto [plugin, result] = init_case(L"sort_others_sort_mutex_only", 0);
+        Expect(his_mutex != nullptr && GetModuleHandleW(L"perffix64.dll") == nullptr && result == 0
+                   && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && windows_are(relays, KEPT_WORDS, "applied")
+                   && logged_count("renodx_attila64: scenery sort: 4 of 7 windows, 3 left to another party's sort") == 1
+                   && lines_with("in code outside every module, perffix64 loaded: another party's sort") == 3
+                   && lines_with(" holds ") == 0,
+               "scenery sort (stand-aside): with PerfFix known by his mutex alone the windows that go to code outside "
+               "every module are left to that party, as with his module");
+        if (his_mutex != nullptr) {
+          CloseHandle(his_mutex);
+        }
+      }
     }
+    // Each window's sort entry as an offset in the DLL (every case loads a copy of its own), from the case below.
+    std::array<uintptr_t, WINDOWS> sort_entry_offsets = {};
     {
       sort_ini(true, L"1");
       const auto [plugin, result] = init_case(L"sort_on", 0);
@@ -2630,6 +3068,7 @@ int wmain(int argc, wchar_t** argv) {
       for (size_t window = 0; window < WINDOWS; ++window) {
         const uint8_t* written = at(SITES[list_sort::WINDOW_LABELS[window]].address);
         std::memcpy(&entries[window], written + 8, sizeof(entries[window]));
+        sort_entry_offsets[window] = entries[window] - reinterpret_cast<uintptr_t>(init_code.AllocationBase);
         MEMORY_BASIC_INFORMATION entry_code = {};
         windows_decode = windows_decode && window_decodes(written)
                          && VirtualQuery(reinterpret_cast<const void*>(entries[window]), &entry_code, sizeof(entry_code)) != 0
@@ -2867,6 +3306,231 @@ int wmain(int argc, wchar_t** argv) {
              "without memory it goes to that window's own two game functions");
       Expect(lines_with("went to the game's sort") == 1,
              "scenery sort: one line for the first list that went to the game's sort, none for the later ones");
+    }
+    {
+      // T-C1: the census. With the sort's key and the test arm's, each window is written with its census entry: an
+      // address of the DLL of its own, not its sort entry's.
+      wchar_t exe_path[MAX_PATH] = {};
+      GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+      std::wstring frame_path = exe_path;
+      frame_path.resize(frame_path.rfind(L'\\') + 1);
+      frame_path += SORT_CENSUS_FILE;
+      DeleteFileW(frame_path.c_str());
+      sort_ini(true, L"1");
+      WritePrivateProfileStringW(INI_SECTION, INI_SORT_CENSUS, L"1", ini_path.c_str());
+      const auto [plugin, result] = init_case(L"sort_census", 0);
+      MEMORY_BASIC_INFORMATION init_code = {};
+      VirtualQuery(reinterpret_cast<const void*>(plugin.init), &init_code, sizeof(init_code));
+      std::array<list_sort::ListSortFn, WINDOWS> census_entries = {};
+      bool census_entries_written = true;
+      for (size_t window = 0; window < WINDOWS; ++window) {
+        const uint8_t* written = at(SITES[list_sort::WINDOW_LABELS[window]].address);
+        uintptr_t entry = 0;
+        std::memcpy(&entry, written + 8, sizeof(entry));
+        census_entries[window] = reinterpret_cast<list_sort::ListSortFn>(entry);
+        census_entries_written = census_entries_written && window_decodes(written)
+                                 && entry - reinterpret_cast<uintptr_t>(init_code.AllocationBase) != sort_entry_offsets[window]
+                                 && std::ranges::count(census_entries, census_entries[window]) == 1;
+      }
+      char on_line[1400];
+      std::snprintf(on_line, sizeof(on_line),
+                    "renodx_attila64: scenery sort census: on (each list by its window's own sort, a copy by ours; one "
+                    "frame to %ls)",
+                    frame_path.c_str());
+      Expect(result == 0 && windows_say([](const Site&) { return "applied"; }) && logged_count(sort_line(WINDOWS)) == 1
+                 && logged_count(on_line) == 1 && lines_with("scenery sort census") == 1 && census_entries_written,
+             "scenery sort census (T-C1): with both keys and the test arm's every window is written with a census "
+             "entry of its own, one line");
+
+      // The windows' own functions for this case, by pair: sorts that keep equal keys in order at the shared pair
+      // and the third, one that reverses them at the second, none at all at the fourth.
+      const std::array<list_sort::ListSortFn, 4> pair_loops = {&SortingListLoop<0>, &SortingListLoop<1>,
+                                                               &SortingListLoop<0>, &SortingListLoop<2>};
+      for (size_t window = 0; window < WINDOWS; ++window) {
+        WriteJump(targets[window].loop, reinterpret_cast<void*>(pair_loops[pair_of[window]]));
+        WriteJump(targets[window].final_pass, reinterpret_cast<void*>(&IdleListFinal));
+      }
+      // Four kinds of list in turn: 40 keys that all differ, across all 64 bits, out of order (the radix passes
+      // over pairs); 20 items of three keys out of order (insertion); 10 in order; 50 items of three keys a few
+      // bits apart, out of order (the radix passes over packed words).
+      constexpr std::array<size_t, 4> KIND_ITEMS = {40, 20, 10, 50};
+      constexpr std::array<uint64_t, 3> TIE_KEYS = {7, 3, 5};
+      std::vector<SceneryInstance> items(*std::ranges::max_element(KIND_ITEMS));
+      std::vector<void*> list;
+      const auto list_of_kind = [&](size_t kind) {
+        list.resize(KIND_ITEMS[kind]);
+        for (size_t index = 0; index < list.size(); ++index) {
+          switch (kind) {
+            case 0:  items[index].key = (index + 1) * 0x9e3779b97f4a7c15; break;
+            case 1:  items[index].key = TIE_KEYS[index % TIE_KEYS.size()]; break;
+            case 2:  items[index].key = index; break;
+            default: items[index].key = 0x100 * TIE_KEYS[index % TIE_KEYS.size()]; break;
+          }
+          list[index] = &items[index];
+        }
+      };
+      constexpr uint64_t DEPTH = 0x5a17;
+      // Through each window's written address, as the game's call goes: 10,000 lists in all, each window a count
+      // of its own, the last list the 5,000th the radix passes sort.
+      constexpr std::array<size_t, WINDOWS> WINDOW_LISTS = {1000, 1100, 1200, 1300, 1400, 1500, 2500};
+      bool lists_by_original = true;
+      for (size_t window = 0; window < WINDOWS; ++window) {
+        for (size_t number = 0; number < WINDOW_LISTS[window]; ++number) {
+          list_of_kind(number % KIND_ITEMS.size());
+          std::vector<void*> by_original = list;
+          pair_loops[pair_of[window]](by_original.data(), by_original.data() + by_original.size(), DEPTH);
+          census_entries[window](list.data(), list.data() + list.size(), DEPTH);
+          lists_by_original = lists_by_original && list == by_original;
+        }
+      }
+      Expect(lists_by_original,
+             "scenery sort census (T-C1): each list comes back as its window's own two functions order it");
+      std::string census_line = "renodx_attila64: scenery sort census at 10000 lists: ";
+      for (size_t window = 0; window < WINDOWS; ++window) {
+        const size_t lists = WINDOW_LISTS[window];
+        // The census's own list at the window's first call counts too: equal keys reversed there, or no order.
+        const size_t key_differences = ((pair_of[window] == 3) ? (1 + ((lists * 3) / 4)) : 0);
+        const size_t tie_differences = ((pair_of[window] == 1) ? (1 + (lists / 2)) : 0);
+        char words[160];
+        std::snprintf(words, sizeof(words), "%#x %zu lists, %zu with ties, %zu D_key, %zu D_tie, orig stable %s%s",
+                      SITES[list_sort::WINDOW_LABELS[window]].address, lists, lists / 2, key_differences,
+                      tie_differences, ((pair_of[window] == 0 || pair_of[window] == 2) ? "yes" : "no"),
+                      ((window + 1 < WINDOWS) ? "; " : ""));
+        census_line += words;
+      }
+      census_line += " | n<=32 2500, in-order 2500, radix 5000, packed 2500, pair 2500, largest n 50";
+      Expect(logged_count(census_line) == 1 && lines_with("scenery sort census at ") == 1,
+             "scenery sort census (T-C1): the line at the 10,000th list: each window's lists, ties and differences "
+             "in its own place, whether its own sort keeps equal keys in order, and the ways the lists went");
+
+      // The one-frame file: every list that starts within the span after the 5,000th radix list (the last list
+      // above) is recorded while it fits, and the first list after the span writes the file. The same list again
+      // and again until the file's line is there: the last call wrote it, the calls before it are the frame. A
+      // census that never starts its span ends the wait after five seconds.
+      list_of_kind(0);
+      const std::vector<void*> frame_list = list;
+      size_t frame_calls = 0;
+      const auto frame_wait_end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (lines_with("scenery sort census: one frame of ") == 0
+             && std::chrono::steady_clock::now() < frame_wait_end) {
+        list = frame_list;
+        census_entries[0](list.data(), list.data() + list.size(), DEPTH);
+        ++frame_calls;
+      }
+      const size_t list_bytes = (2 * sizeof(uint32_t)) + (frame_list.size() * 2 * sizeof(uint64_t));
+      const size_t frame_lists = std::min(frame_calls - 1, (list_sort::TRACE_FILE_LIMIT - list_sort::TRACE_MAGIC.size()) / list_bytes);
+      const size_t frame_bytes = list_sort::TRACE_MAGIC.size() + (frame_lists * list_bytes);
+      char frame_line[1400];
+      std::snprintf(frame_line, sizeof(frame_line),
+                    "renodx_attila64: scenery sort census: one frame of %zu lists (%zu items, %zu bytes, %zu lists "
+                    "left out) to %ls",
+                    frame_lists, frame_lists * frame_list.size(), frame_bytes, frame_calls - 1 - frame_lists,
+                    frame_path.c_str());
+      std::vector<char> frame;
+      {
+        std::ifstream frame_file(frame_path, std::ios::binary);
+        frame.assign(std::istreambuf_iterator<char>(frame_file), std::istreambuf_iterator<char>());
+      }
+      // The file's first and last list: the window's address, the count, then each item's key and its pointer less
+      // the list's lowest.
+      const auto lowest = reinterpret_cast<uintptr_t>(*std::ranges::min_element(frame_list));
+      const auto holds_list = [&](size_t at_byte) {
+        std::array<uint32_t, 2> head = {};
+        std::memcpy(head.data(), frame.data() + at_byte, sizeof(head));
+        bool held = head[0] == SITES[list_sort::WINDOW_LABELS[0]].address && head[1] == frame_list.size();
+        for (size_t index = 0; held && index < frame_list.size(); ++index) {
+          std::array<uint64_t, 2> item = {};
+          std::memcpy(item.data(), frame.data() + at_byte + sizeof(head) + (index * sizeof(item)), sizeof(item));
+          held = item[0] == static_cast<const SceneryInstance*>(frame_list[index])->key
+                 && item[1] == reinterpret_cast<uintptr_t>(frame_list[index]) - lowest;
+        }
+        return held;
+      };
+      Expect(frame_calls > 1 && logged_count(frame_line) == 1 && frame.size() == frame_bytes && frame_lists != 0
+                 && std::equal(list_sort::TRACE_MAGIC.begin(), list_sort::TRACE_MAGIC.end(), frame.begin())
+                 && holds_list(list_sort::TRACE_MAGIC.size()) && holds_list(frame_bytes - list_bytes),
+             "scenery sort census: the one-frame file holds the lists that started in the span, as they came, up to "
+             "its size limit, and its line says how many");
+      DeleteFileW(frame_path.c_str());
+
+      // L-R0d's reader: that file's lists stay in order through the sort; a file of its own with ties out of order
+      // (20 items for the insertion, 5,000 for the radix passes) shows M1 and M11 on one list each; a cut file is
+      // not whole.
+      const SortFrameCounts frame_counts = sort_frame_through_controls(frame, FRAME_SORTS);
+      std::vector<char> tie_frame(list_sort::TRACE_MAGIC.begin(), list_sort::TRACE_MAGIC.end());
+      for (const uint32_t count : {uint32_t{20}, uint32_t{5000}}) {
+        const std::array<uint32_t, 2> head = {SITES[list_sort::WINDOW_LABELS[0]].address, count};
+        tie_frame.insert(tie_frame.end(), reinterpret_cast<const char*>(head.data()),
+                         reinterpret_cast<const char*>(head.data() + head.size()));
+        for (uint32_t index = 0; index < count; ++index) {
+          const std::array<uint64_t, 2> item = {(count - index) % 4, uint64_t{index} * sizeof(SceneryInstance)};
+          tie_frame.insert(tie_frame.end(), reinterpret_cast<const char*>(item.data()),
+                           reinterpret_cast<const char*>(item.data() + item.size()));
+        }
+      }
+      const SortFrameCounts tie_counts = sort_frame_through_controls(tie_frame, FRAME_SORTS);
+      Expect(frame_counts.whole && frame_counts.lists == frame_lists && frame_counts.differ[0] == 0
+                 && tie_counts.whole && tie_counts.lists == 2 && tie_counts.tie_lists == 2
+                 && tie_counts.differ == std::array<size_t, 3>{0, 1, 1}
+                 && !sort_frame_through_controls(std::span(tie_frame).first(tie_frame.size() - 1), FRAME_SORTS).whole,
+             "scenery sort census (L-R0d): the one-frame file's lists stay in std::stable_sort's order through the "
+             "sort, and a file with ties shows M1 on its short list and M11 on its long one");
+      // The reader's verdicts: the two files above pass; a cut file, an empty one and one without the mark are
+      // invalid; the tie file fails with a wrong sort in the sort's place, and with the sort in both controls' place.
+      const auto verdict_with = [&](int sort, int first_control, int second_control) {
+        return sort_frame_verdict(sort_frame_through_controls(
+            tie_frame, {FRAME_SORTS[sort], FRAME_SORTS[first_control], FRAME_SORTS[second_control]}));
+      };
+      std::vector<char> other_mark = tie_frame;
+      other_mark[0] ^= 1;
+      const auto verdict_of = [&](std::span<const char> file) {
+        return sort_frame_verdict(sort_frame_through_controls(file, FRAME_SORTS));
+      };
+      Expect(sort_frame_verdict(frame_counts) == SORT_FILE_PASS && sort_frame_verdict(tie_counts) == SORT_FILE_PASS
+                 && verdict_of(std::span(tie_frame).first(tie_frame.size() - 1)) == SORT_FILE_INVALID
+                 && verdict_of({}) == SORT_FILE_INVALID
+                 && verdict_of(std::span(tie_frame).first(list_sort::TRACE_MAGIC.size())) == SORT_FILE_INVALID
+                 && verdict_of(other_mark) == SORT_FILE_INVALID,
+             "scenery sort census (L-R0d): the reader passes whole files and calls a cut one, an empty one, one "
+             "without lists and one without the mark invalid");
+      Expect(verdict_with(1, 1, 2) == SORT_FILE_FAIL && verdict_with(2, 1, 2) == SORT_FILE_FAIL
+                 && verdict_with(0, 0, 0) == SORT_FILE_FAIL && verdict_with(0, 1, 0) == SORT_FILE_PASS
+                 && verdict_with(0, 0, 2) == SORT_FILE_PASS,
+             "scenery sort census (L-R0d): the reader fails a sort that leaves ties out of order (M1's, M11's) and a "
+             "frame with ties on which neither control differs; one control that differs is enough");
+
+      // T-C1's other half, on this test's own copy of the census (its state is each binary's own): through the
+      // census entries a window's lists land in that window's counts; control M20, entries that count every window
+      // as the first, puts them all into the first window's.
+      const auto own_lists = [] {
+        std::array<uint64_t, WINDOWS> lists = {};
+        for (size_t window = 0; window < WINDOWS; ++window) {
+          lists[window] = list_sort::census.windows[window].lists.load();
+        }
+        return lists;
+      };
+      std::array<uint64_t, WINDOWS> expected_lists = own_lists();
+      for (size_t window = 0; window < WINDOWS; ++window) {
+        for (size_t number = 0; number <= window; ++number) {
+          list = frame_list;
+          list_sort::ENTRIES[window].census_function(list.data(), list.data() + list.size(), DEPTH);
+          ++expected_lists[window];
+        }
+      }
+      Expect(own_lists() == expected_lists,
+             "scenery sort census (T-C1): each census entry counts into its own window's place");
+      for (size_t window = 0; window < WINDOWS; ++window) {
+        list = frame_list;
+        M20_CENSUS_ENTRIES[window](list.data(), list.data() + list.size(), DEPTH);
+        ++expected_lists[window];
+      }
+      auto all_in_first = expected_lists;
+      for (size_t window = 1; window < WINDOWS; ++window) {
+        --all_in_first[window];
+        ++all_in_first[0];
+      }
+      Expect(own_lists() != expected_lists && own_lists() == all_in_first,
+             "scenery sort census control M20: entries that pass window 0 for every window fail T-C1");
     }
     {
       // T-G3: one changed byte of one window: that window keeps the game's calls, the others are written.
@@ -7538,6 +8202,38 @@ int wmain(int argc, wchar_t** argv) {
                      && fields_point_at(other_relay_address),
                  "sound, D11: branches to a relay outside the game without perffix64.dll: unknown code at each "
                  "site, the row refused, nothing written");
+          Expect(std::ranges::all_of(sound_sites,
+                                     [&](const Site& site) {
+                                       char held_line[96];
+                                       const size_t start = std::snprintf(
+                                           held_line, sizeof(held_line),
+                                           "renodx_attila64: sound guard: site %#x holds ", site.address);
+                                       for (size_t byte = 0; byte < site.length; ++byte) {
+                                         std::snprintf(held_line + start + (3 * byte),
+                                                       sizeof(held_line) - start - (3 * byte), "%02x ",
+                                                       at(site.address)[byte]);
+                                       }
+                                       held_line[start + (3 * site.length) - 1] = '\0';
+                                       return logged_count(held_line) == 1;
+                                     }),
+                 "sound, D11: behind each unknown code line one line of the bytes the site holds");
+        }
+        {
+          // PerfFix known by his mutex alone (no module of that name): init's one answer, so the row stands aside
+          // as with his module (the list sort's windows in the same kind of start: sort_others_sort_mutex_only).
+          const HANDLE his_mutex = perffix_mutex();
+          plant_branches(other_relay_address);
+          const auto [plugin, result] = rows_case(L"sound_other_mutex_only", SOUND);
+          Expect(his_mutex != nullptr && GetModuleHandleW(L"perffix64.dll") == nullptr && result == 0
+                     && site_lines("applied (another guard's bytes kept)") == 5
+                     && found_lines("in code outside every module, perffix64 loaded: another guard's") == 5
+                     && plugin.block->rows_applied == SOUND && (plugin.block->rows_refused & SOUND) == 0
+                     && relay_line()[0] == 0 && fields_point_at(other_relay_address) && !Logged(" holds "),
+                 "sound, D11: with PerfFix known by his mutex alone the row stands aside for a relay outside the "
+                 "game, as with his module");
+          if (his_mutex != nullptr) {
+            CloseHandle(his_mutex);
+          }
         }
         const std::wstring stand_in_dir = cases_dir + L"\\perffix_stand_in_sound";
         CreateDirectoryW(stand_in_dir.c_str(), nullptr);

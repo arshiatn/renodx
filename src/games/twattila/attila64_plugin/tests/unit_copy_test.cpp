@@ -120,7 +120,6 @@ ATTILA64_GAME_CALL void* WrongOriginal(void*) noexcept {
   return nullptr;
 }
 
-constexpr size_t PAGE_BYTES = 0x1000;
 constexpr uint8_t RING_FILL = 0xee;
 // The sources: one per slot of the arena, at an odd offset of its own inside the slot; every arena byte differs from
 // its neighbours, so a copy from a wrong offset or of a wrong length shows.

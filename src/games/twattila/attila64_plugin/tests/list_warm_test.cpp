@@ -110,7 +110,6 @@ constexpr size_t PACK_INSTANCES = 32;
 constexpr size_t PACK_SLOT_BYTES = 0x140;
 alignas(64) std::array<uint8_t, PACK_INSTANCES * PACK_SLOT_BYTES> pack_arena = {};
 
-constexpr size_t PAGE_BYTES = 0x1000;
 constexpr size_t INSTANCE_BYTES = 0x108;
 // One instance per slot of the arena, at an offset of its own inside the slot.
 constexpr size_t SLOT_BYTES = 0x200;
