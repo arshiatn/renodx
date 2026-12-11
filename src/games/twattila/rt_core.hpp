@@ -177,8 +177,15 @@ struct Settings {
   bool reuse_near = false;
   // Balanced ReSTIR Light (Experimental, with Path Tracing; bridge RT_PATH_REUSE_BALANCED): 0 Off; 1 Basic, RTXDI's Basic bias
   // correction in ReSTIR GI's spatial merge, a sample's stored light kept when its history is checked again; 2 Raytraced, its
-  // ray-traced bias correction instead (RT_PATH_REUSE_BALANCED_RAYTRACED too). Basic by default (RTXDI GI's default
-  // biasCorrectionMode, R-1817): what an add-on without the row traces with.
+  // ray-traced bias correction instead (RT_PATH_REUSE_BALANCED_RAYTRACED too). Basic by default (R-1817; Basic is RTXDI
+  // GI's default biasCorrectionMode, RTXDI-Library ReSTIRGI.cpp:38): what an add-on without the row traces with.
+  // Not RTXDI's Basic alone yet, two parts of it are the helper's:
+  // [OURS: Basic's second walk zeroes a neighbour whose Jacobian is outside 0.1-10 (rt_path.hlsli jacobian_cut, older code
+  // shared with the spatial merge); RTXDI's GI Basic has no Jacobian term there (GI/SpatialResampling.hlsli:122-177). No
+  // measurement behind it: moves to RTXDI's form in the helper.]
+  // [OURS: Basic also turns on Validate's kept light (rt_d3d12.hpp "both or neither", 9d8b2708c); RTXDI's mode changes
+  // only the resampling normalization and has no validation pass. No measurement for the pairing: to be split in the
+  // helper.]
   uint32_t reuse_balanced = 1;
   // Importance-Sampled Torch Shadows (Experimental): two shadow rays a pixel toward the local lights, picked by their light.
   bool light_importance = false;

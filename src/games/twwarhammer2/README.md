@@ -1,5 +1,10 @@
 # Total War: WARHAMMER II (RenoDX HDR, ATN)
 
+### Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game)
+
+- Changed: Balanced ReSTIR Light (Experimental) is now Basic by default and in the RT/PT preset: Path Tracing's
+  ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier. A row saved at Off is cleared once; a saved Raytraced stays.
+
 ### Torch shadows under Ray Reconstruction (2026-11-28; built only, not run in game)
 
 - Fixed: **torch and fire shadows under DLSS Ray Reconstruction with more than 1 ray a pixel** (Rays a Pixel) use
