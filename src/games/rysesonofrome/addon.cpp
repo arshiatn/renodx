@@ -254,7 +254,7 @@ struct RtSliders {
   float path_kept_cube = 0.f;
   // Attila's rows (twattila/graphics_page.hpp's keys; Experimental here).
   float denoiser = 1.f;    // RayTracingDenoiser: built-in, NRD (with the helper's upscaler)
-  float sharc = 0.f;       // with path tracing
+  float sharc = 1.f;       // with path tracing
   float reuse_lean = 1.f;  // with path tracing
   float reuse_near = 1.f;  // with path tracing
   float path_ser = 0.f;    // the paths' and reflections' rays
@@ -329,7 +329,7 @@ const PresetValues& RaysReset() {
       {"PathTracingBounces", RtPtValue("PathTracingBounces")},
       {"RayTracedPathKeptCube", 0.f},
       {"RayTracingDenoiser", 1.f},
-      {"RayTracedSharc", 0.f},
+      {"RayTracedSharc", 1.f},
       {"RayTracedReuseLean", 1.f},
       {"RayTracedReuseNear", 1.f},
       {"RayTracedPathSer", 0.f},

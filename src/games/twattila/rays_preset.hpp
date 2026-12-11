@@ -43,6 +43,7 @@ inline const Values RAYS_PRESET = {
     {"RayTracedPathAmbient", 1.f},
     {"RayTracedPathSkyApart", 1.f},
     {"RayTracedReuseBalanced", 1.f},
+    {"RayTracedSharc", 1.f},
     {"RayTracedLightBounce", 2.f},
     {"light_bounce_strength", 1.f},
     {"RayTracedLightBounceRays", 1.f},

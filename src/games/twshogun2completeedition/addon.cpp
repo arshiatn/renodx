@@ -344,7 +344,7 @@ struct RaySliders {
   float light_bounce_resolution = 0.f;  // full, half, quarter
   float path_tracing = 0.f;
   float path_bounces = 1.f;
-  float sharc = 0.f;
+  float sharc = 1.f;
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
   float lights_in_bounce = 0.f;
@@ -689,7 +689,7 @@ const Values RAYS_RESET = {
     {"RayTracedLightBounceRange", 50.f},
     {"RayTracedLightBounceResolution", 0.f},
     {"PathTracingBounces", 1.f},
-    {"RayTracedSharc", 0.f},
+    {"RayTracedSharc", 1.f},
     {"RayTracedReuseLean", 1.f},
     {"RayTracedReuseNear", 1.f},
     {"RayTracedLightsInBounce", 0.f},
@@ -2313,7 +2313,7 @@ void BuildRuntimeData() {
                  "The Global Illumination's and the reflections' rays go on bouncing: lit by what the screen never saw. Heavy.", paths_enabled),
       ray_count("PathTracingBounces", &rt_sliders.path_bounces, 1.f, 2.f, "Path tracing bounces",
                 "Bounces past the first where the camera sees nothing. 1: faster, a little darker.", paths),
-      ray_choice("RayTracedSharc", &rt_sliders.sharc, 0.f, "SHaRC radiance cache (Experimental)", off_on,
+      ray_choice("RayTracedSharc", &rt_sliders.sharc, 1.f, "SHaRC radiance cache (Experimental)", off_on,
                  "NVIDIA's SHaRC for the light of what the screen does not show (more bounces off-screen, paths end sooner).", paths),
       ray_choice("RayTracedReuseLean", &rt_sliders.reuse_lean, 1.f, "Lean ReSTIR reuse", off_on,
                  "A faster ReSTIR GI for path tracing: the same look in tests.", paths),

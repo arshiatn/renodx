@@ -103,7 +103,7 @@ struct Sliders {
   float units_range = 0.f;         // metres (0: everywhere; compact unit draws)
   float batched_units = 1.f;       // Batched Unit Capture (games whose scene shaders have batch versions)
   float path_ser = 0.f;
-  float sharc = 0.f;
+  float sharc = 1.f;
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
   float reuse_balanced = 1.f;  // Balanced ReSTIR Light: Off, Basic (RTXDI GI's default bias correction), Raytraced
@@ -2644,7 +2644,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .key = "RayTracedSharc",
           .binding = &sliders->sharc,
           .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-          .default_value = 0.f,
+          .default_value = 1.f,
           .label = "SHaRC Radiance Cache (Experimental)",
           .section = section,
           .tooltip = "With Path Tracing: NVIDIA's SHaRC for the light of what the screen does not show\n"
