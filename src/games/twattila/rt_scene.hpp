@@ -107,7 +107,7 @@ struct Sliders {
   float sharc = 1.f;
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
-  float reuse_balanced = 1.f;  // Balanced ReSTIR Light: Off, Basic (RTXDI GI's default bias correction), Raytraced
+  float reuse_balanced = 1.f;
   float light_importance = 0.f;
   float light_steady = 0.f;
   float light_gradient_noise = 0.f;  // Torch Shadow Sampling: 0 NVIDIA (white noise), 1 Gradient
@@ -2058,8 +2058,12 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                            const float* light_bounce_strength = nullptr) {
   // These rows saved at an old default (a preset saves every row, hidden ones too), cleared once in every add-on with
   // them under a revision of their own (as graphics_page.hpp's GraphicsPageRevision; before settings::Use). 1: Balanced
-  // ReSTIR Light Basic (R-1817). 2: SHaRC Radiance Cache on (R-811).
-  graphics_page::ClearSavedRows(1, {"RayTracedReuseBalanced"}, "RayTracingRowsRevision");
+  // ReSTIR Light Basic (R-1817); a preset saved at Basic or Raytraced keeps its row (only Off was the old default).
+  // 2: SHaRC Radiance Cache on (R-811).
+  graphics_page::ClearSavedRows(1, {"RayTracedReuseBalanced"}, "RayTracingRowsRevision", [](const std::string& preset) {
+    float value = 0.f;
+    return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReuseBalanced", value) && value != 0.f;
+  });
   graphics_page::ClearSavedRows(2, {"RayTracedSharc"}, "RayTracingRowsRevision");
   const auto dlaa_on = [aa] { return feature_settings::Upscaling(*aa); };
   // Turned on: the Light Bounce (Lighting) on with them when it was off (they trace its light: without it they did

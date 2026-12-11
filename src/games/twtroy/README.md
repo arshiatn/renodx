@@ -1,5 +1,10 @@
 # A Total War Saga: TROY (RenoDX HDR, ATN)
 
+### Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game)
+
+- Changed: Balanced ReSTIR Light (Experimental) is now Basic by default and in the RT/PT preset: Path Tracing's
+  ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier. A row saved at Off is cleared once; a saved Raytraced stays.
+
 ### Reflections' light rounded to nearest (2026-12-11; built only, not run in game)
 
 - Fixed: the ray-traced reflections' hits read the pass's light about 0.5 % too dark (blue about 1.2 %): its copy into

@@ -2,6 +2,11 @@
 
 Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastered.addon64`.
 
+### Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game)
+
+- Changed: Balanced ReSTIR Light (Experimental) is now Basic by default and in the RT/PT preset: Path Tracing's
+  ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier. A row saved at Off is cleared once; a saved Raytraced stays.
+
 ### Open items G04 (2026-11-22; built only, not run in game)
 
 - New: **Texture LOD Bias** at the game's own Resolution Scale: while DLSS / FSR / XeSS draw in Feral's upscaler's

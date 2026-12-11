@@ -497,9 +497,9 @@ and colours as before).
 
 NVIDIA's denoiser by default (2026-12-11; built only, not run in game):
 Changed: Ray tracing denoiser is NRD by default and after the Ray Tracing section's Reset (was Built-in), as in the Total
-War games. A row saved at Built-in is cleared once (SettingsRevision 2).
-Changed: Path tracing's ReSTIR GI shares its light the way NVIDIA's RTXDI does by default (Basic; no row here).
+War games. A row saved at Built-in is cleared once.
+Changed: Path tracing's ReSTIR GI uses RTXDI's Basic bias correction (no row here). About 0.2 ms heavier.
 
 SHaRC on by default (2026-12-11; built only, not run in game):
 Changed: SHaRC radiance cache (Experimental) is on by default, in RT/PT and after the Ray Tracing section's Reset (was off).
-A row saved at Off is cleared once (SettingsRevision 3).
+A row saved at Off is cleared once.

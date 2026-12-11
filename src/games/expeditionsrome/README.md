@@ -38,6 +38,10 @@ Without it the game renders at the scaled size (4K at 175%: 2194x1234), Unreal's
 (2196x1236), and neither HDR (the tonemap output's aspect no longer matches the swap chain: it stays 8/10-bit and
 clips) nor DLSS ("Stock TAA: unsupported source/output texture layout") applies.
 
+Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): Balanced ReSTIR Light
+(Experimental) is now Basic by default: Path Tracing's ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier.
+A row saved at Off is cleared once; a saved Raytraced stays. Ray Tracing Denoiser is unchanged (NRD by default).
+
 ## Rendering modes
 
 | Mode | What it does |

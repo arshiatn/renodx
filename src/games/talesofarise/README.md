@@ -35,6 +35,10 @@ D3D12 device, `talesofarise_dlss/rt_shadows.hpp`, its outputs at the lighting pa
 `twattila/rt_scene.hpp` (as Expeditions' `ray_tracing.hpp`) is still open. Without the helper (the HDR-only download)
 Anti-Aliasing stays at the game's TAA and the rows show the full-download note.
 
+Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): Path Tracing's ReSTIR GI (Ray Tracing
+in the Helper too) now uses RTXDI's Basic bias correction; its row stays hidden. About 0.2 ms heavier. The denoiser is
+unchanged: Ray Reconstruction when it is on, NRD when it is off (row hidden).
+
 ## Rendering modes
 
 | Mode | What it does |

@@ -9,7 +9,7 @@
 
 - Changed: **Ray tracing denoiser** is NRD by default and after the Ray Tracing section's Reset (was Built-in), as in the
   other Total War games. A row saved at Built-in is cleared once.
-- Changed: Path tracing's ReSTIR GI shares its light the way NVIDIA's RTXDI does by default (Basic; no row here).
+- Changed: Path tracing's ReSTIR GI uses RTXDI's Basic bias correction (no row here). About 0.2 ms heavier.
 
 ### Open items G04 (2026-11-22; built only, not run in game)
 
