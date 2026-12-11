@@ -2828,7 +2828,10 @@ class RtScene12 {
         }
         add(chunk.data(), chunk.subspan(bake_at), std::move(bake), draw.slice);
       }
-      const bool gpu = gpu_micromaps_ && (rebake.block->rt_flags & dlaa_bridge::RT_GPU_MICROMAPS) != 0;
+      // RENODX_TW_PLAY_CPU_MICROMAPS (tests: C6's CPU-bake arm, J2 with GPU Micromap Baking off): the CPU bakes, whatever
+      // the recording's baker.
+      const bool gpu = gpu_micromaps_ && (rebake.block->rt_flags & dlaa_bridge::RT_GPU_MICROMAPS) != 0
+                       && GetEnvironmentVariableW(L"RENODX_TW_PLAY_CPU_MICROMAPS", nullptr, 0) == 0;
       if (gpu) {
         // A request's GPU bakes at most (BakeMicromapsOnGpu's budget) a list, their UVs and masks uploaded; their outputs
         // read back as the journal's (AdvanceMicromaps).
