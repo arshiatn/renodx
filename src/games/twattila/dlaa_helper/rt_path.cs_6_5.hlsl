@@ -8,14 +8,28 @@
 // ReSTIR GI's spatial reuse (ReuseTexel); with -D REFLECT_RESERVOIR Own ReSTIR's reservoirs (ReflectReservoirTexel); with
 // -D REUSE_BOIL the boiling filter on ReSTIR GI's reservoirs (BoilTexel; -I RTXDI-Library's Include); the reference
 // build's RTXDI GI contest with -D REUSE_RTXDI_PACK (RtxdiPackTexel) and -D REUSE -D REUSE_RTXDI (ReuseTexel with RTXDI's).
+// Stochastic pairwise MIS in the unified mode's GI (rt_spmis.hlsli, R-1835): -D REUSE -D REUSE_CELLS its cells pass
+// (SpmisCellsTexel), -D REUSE -D REUSE_SPMIS its spatial reuse (SpmisTexel); with -D SPMIS_SCAN (a control helper's) the
+// mode's plain Basic reuse twins run SpmisTexel's scan form, no host change.
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_path.h -Vn RT_PATH; -D REFLECT -Vn RT_REFLECT; with -T cs_6_9
 // -D OPACITY_MICROMAPS the _omm variants.
 #include "./rt_path.hlsli"
+#if defined(SPMIS_SCAN) && defined(UNIFIED_PT) && defined(REUSE) && !defined(REUSE_LEAN) && !defined(REUSE_NEAR) \
+    && !defined(REUSE_COMPATIBLE) && !defined(REUSE_BALANCED_RAYTRACED)
+#define REUSE_SPMIS
+#endif
+#if defined(REUSE_CELLS) || defined(REUSE_SPMIS)
+#include "./rt_spmis.hlsli"
+#endif
 
 [numthreads(8, 8, 1)]
 #if defined(REUSE_BOIL)
 void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
   BoilTexel(id.xy, local.xy);
+}
+#elif defined(REUSE_CELLS)
+void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
+  SpmisCellsTexel(id.xy, local.xy);
 }
 #elif defined(REUSE_RTXDI_PACK)
 void main(uint3 id : SV_DispatchThreadID) {
@@ -27,6 +41,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   ReflectPixel(id.xy);
 #elif defined(REFLECT_RESERVOIR)
   ReflectReservoirTexel(id.xy);
+#elif defined(REUSE_SPMIS)
+  SpmisTexel(id.xy);
 #elif defined(REUSE)
   ReuseTexel(id.xy);
 #elif defined(PATH_PROBE)
