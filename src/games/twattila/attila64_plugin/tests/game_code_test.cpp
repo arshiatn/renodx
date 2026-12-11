@@ -1780,6 +1780,10 @@ int wmain(int argc, wchar_t** argv) {
     skipping_code_calls = 0;
     DeleteFileW(ini_path.c_str());
     WritePrivateProfileStringW(INI_SECTION, INI_TWEAKS, L"0", ini_path.c_str());
+    // The row's blocks from the fake loader's page, which these cases count, refuse and read (the test key
+    // OwnNearCodeArm 0): the same blocks and bytes as in the plugin's own region, where the loader refuses nothing.
+    // elf_sites_test.cpp runs every row with the plugin's region, and so do the other files' DLL cases.
+    WritePrivateProfileStringW(INI_SECTION, INI_OWN_NEAR_CODE_ARM, L"0", ini_path.c_str());
     for (uint32_t row = 0; row < ROW_COUNT; ++row) {
       if (row == ROW_GAME_CODE && installed) continue;
       WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[row], L"0", ini_path.c_str());
@@ -6900,6 +6904,8 @@ int wmain(int argc, wchar_t** argv) {
                                const wchar_t* value_key = nullptr, const wchar_t* value_text = L"0") {
       DeleteFileW(ini_path.c_str());
       WritePrivateProfileStringW(INI_SECTION, INI_TWEAKS, L"0", ini_path.c_str());
+      // These cases count, refuse and read the fake loader's page (the test key OwnNearCodeArm 0).
+      WritePrivateProfileStringW(INI_SECTION, INI_OWN_NEAR_CODE_ARM, L"0", ini_path.c_str());
       for (uint32_t row = 0; row < ROW_COUNT; ++row) {
         if ((rows & RowBit(static_cast<Row>(row))) != 0) continue;
         WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[row], L"0", ini_path.c_str());
@@ -7501,6 +7507,8 @@ int wmain(int argc, wchar_t** argv) {
     const auto shadows_case = [&](const wchar_t* folder, bool unit_lod, bool build_wanted, uintptr_t changed) {
       DeleteFileW(ini_path.c_str());
       WritePrivateProfileStringW(INI_SECTION, INI_TWEAKS, L"0", ini_path.c_str());
+      // These cases count, refuse and read the fake loader's page (the test key OwnNearCodeArm 0).
+      WritePrivateProfileStringW(INI_SECTION, INI_OWN_NEAR_CODE_ARM, L"0", ini_path.c_str());
       for (uint32_t row = 0; row < ROW_COUNT; ++row) {
         if (row == ROW_SPRITE_SHADOWS || (row == ROW_UNIT_LOD && unit_lod)) continue;
         WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[row], L"0", ini_path.c_str());

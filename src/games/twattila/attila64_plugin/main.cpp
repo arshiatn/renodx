@@ -159,6 +159,24 @@ inline constexpr auto MODULE_NAME_NARROW = [] {
 }();
 
 std::array<AppliedSite, SITES.size()> applied_sites = {};
+// The plugin's own blocks of code near the game (the game code row's stubs, the mid-function sites' stubs, the sprite
+// shadows row's guards, the call sites' pointer slots, the sound relay, the line-of-sight slot): one region of the
+// plugin's own, handed out front to back through LoaderApi::code_near_game's contract (`near_api` below). The
+// loader's page is 8 KiB for its own code and every plugin's, and what was left of it no longer held these blocks
+// (loader_api.h LOADER_PAGE_BYTES): only the loader's own block for each entry hook is taken from it now. Init
+// alone asks for blocks, on one thread.
+inline constexpr size_t OWN_NEAR_CODE_BYTES = 0x10000;
+struct OwnNearCode {
+  uint8_t* next = nullptr;
+  uint8_t* end = nullptr;
+};
+OwnNearCode own_near_code;
+void* OwnCodeNearGame(size_t bytes) noexcept {
+  if (bytes > static_cast<size_t>(own_near_code.end - own_near_code.next)) return nullptr;
+  return std::exchange(own_near_code.next, own_near_code.next + bytes);
+}
+// The loader's interface with code_near_game the plugin's own: what every step that places a block of ours is given.
+LoaderApi near_api = {};
 // The PerfFix blocks init wrote its own form over (sites.h PFX_BLOCKS, by index): the game's start looks at them again.
 std::array<bool, PFX_BLOCKS.size()> pfx_written = {};
 // PFX_BLOCKS as the step and the game's start read it: through a volatile pointer, so every pin is read from the
@@ -529,7 +547,36 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       (animation_pages >= ANIMATION_PAGES_MIN && animation_pages <= ANIMATION_PAGES_MAX);
   const bool animation_pages_written = (animation_pages_in_range && dx11_route);
   const auto animation_pages_bits = static_cast<uint32_t>(animation_pages);  // the bytes the data site gets
-  // The plugin's own code near the game so far and where the first of it starts (game_code.hpp LEAD_GAP_BYTES).
+  // The plugin's own region for its blocks near the game (OwnCodeNearGame): the first free 64 KiB above the game, the
+  // whole of it within a jmp rel32 of the game's first byte, so of every site (each block's own reach is checked
+  // where it is placed, as before). Without one every block of ours is left out, each step in its own words
+  // (NO_MEMORY). The test key OwnNearCodeArm 0 takes the blocks from the loader's page instead.
+  near_api = *api;
+  const bool own_near_code_wanted = ini_int(INI_OWN_NEAR_CODE_ARM, 1) != 0;
+  if (own_near_code_wanted) {
+    near_api.code_near_game = &OwnCodeNearGame;
+    SYSTEM_INFO system_info = {};
+    GetSystemInfo(&system_info);
+    const uintptr_t granularity = system_info.dwAllocationGranularity;
+    for (uintptr_t base = (api->game_hi + (granularity - 1)) & ~(granularity - 1);
+         own_near_code.next == nullptr && trampoline::InJumpReach(api->game_lo, base + OWN_NEAR_CODE_BYTES);
+         base += granularity) {
+      own_near_code.next = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(base), OWN_NEAR_CODE_BYTES,
+                                                              MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+    }
+    if (own_near_code.next != nullptr) {
+      own_near_code.end = own_near_code.next + OWN_NEAR_CODE_BYTES;
+      loader->log("renodx_attila64: near code: the plugin's own blocks at %p, %#zx bytes",
+                  static_cast<void*>(own_near_code.next), OWN_NEAR_CODE_BYTES);
+    } else {
+      loader->log("renodx_attila64: near code: no free memory in reach above the game, the plugin's own blocks are "
+                  "left out");
+    }
+  } else {
+    loader->log("renodx_attila64: near code: OwnNearCodeArm 0, the plugin's own blocks in the loader's page");
+  }
+  // The plugin's own code near the game so far and where the first of it starts (game_code.hpp LEAD_GAP_BYTES). The
+  // loader's hook blocks count only where our blocks follow them in its page (OwnNearCodeArm 0).
   size_t near_code_ours = 0;
   const uint8_t* near_code_first = nullptr;
   const auto count_near_code = [&near_code_ours, &near_code_first](const void* taken, size_t bytes) {
@@ -554,7 +601,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     applied->original = original;
     std::memcpy(applied->bytes.data(), reinterpret_cast<const void*>(uintptr_t{site.address}), site.length);
     applied->applied = true;
-    count_near_code(original, LOADER_HOOK_BYTES);
+    if (!own_near_code_wanted) {
+      count_near_code(original, LOADER_HOOK_BYTES);
+    }
     return REFUSAL_NONE;
   };
   for (size_t index = 0; index < SITES.size(); ++index) {
@@ -597,7 +646,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     if (check.refusal == REFUSAL_NONE && site.kind == SITE_HOOK) {
       check.refusal = apply_hook(site, REPLACEMENTS[site.label], &applied_sites[index]);
     } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_MID) {
-      check.refusal = ApplyMidSite(*api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
+      check.refusal = ApplyMidSite(near_api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
                                    MID_SITE_GATES[site.label].word, MID_SITE_GATES[site.label].mask,
                                    &applied_sites[index]);
       if (check.refusal == REFUSAL_NONE) {
@@ -696,10 +745,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       // there is no smaller request to make, and the row stays out.
       size_t lead = game_code::LEAD_GAP_BYTES - std::min(game_code::LEAD_GAP_BYTES, near_code_ours);
       const size_t aligned_bytes = (game_code::BLOCK_ALIGNMENT - 1) + game_code::LAYOUT.bytes;
-      auto* memory = static_cast<uint8_t*>(api->code_near_game(lead + aligned_bytes));
+      auto* memory = static_cast<uint8_t*>(near_api.code_near_game(lead + aligned_bytes));
       if (memory == nullptr && lead != 0) {
         lead = 0;
-        memory = static_cast<uint8_t*>(api->code_near_game(aligned_bytes));
+        memory = static_cast<uint8_t*>(near_api.code_near_game(aligned_bytes));
       }
       stubs_address = (reinterpret_cast<uintptr_t>(memory) + lead + (game_code::BLOCK_ALIGNMENT - 1))
                       & ~uintptr_t{game_code::BLOCK_ALIGNMENT - 1};
@@ -758,15 +807,14 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         loader->log("renodx_attila64: site %s %#x: checked (value 0)", LABEL_WORDS[site.label], site.address);
       }
     }
-    // Where our code is, for a crash address or a profiler's samples in the loader's page (it holds the loader's own
-    // code too).
+    // Where our code is, for a crash address or a profiler's samples.
     if (stub_words_length != 0) {
       loader->log("renodx_attila64: game code stubs %#zx..%#zx (%s)", stubs_address,
                   stubs_address + game_code::LAYOUT.bytes, stub_words);
       // The plugin's earlier blocks as they are now, for the first battle tick's compare (game_code.hpp
       // LEAD_GAP_BYTES). The tick reads them on the game's main thread, so they are noted only when they are one
-      // run in front of the stubs in the loader's page and every byte up to the stubs is committed memory that can
-      // be read; anything else is not read, here or there, and said here.
+      // run in front of the stubs, no longer than the loader's page, and every byte up to the stubs is committed
+      // memory that can be read; anything else is not read, here or there, and said here.
       const auto* stubs_start = reinterpret_cast<const uint8_t*>(stubs_address);
       if (near_code_first != nullptr) {
         const char* unread = nullptr;
@@ -806,7 +854,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     const auto switch_address = reinterpret_cast<uintptr_t>(&shadow_switch.casters_skipped);
     if ((block.rows_applied & ~block.rows_refused & RowBit(ROW_UNIT_LOD)) != 0) {
       auto* memory =
-          static_cast<uint8_t*>(api->code_near_game((game_code::BLOCK_ALIGNMENT - 1) + game_code::SHADOW_GUARDS.size()));
+          static_cast<uint8_t*>(near_api.code_near_game((game_code::BLOCK_ALIGNMENT - 1) + game_code::SHADOW_GUARDS.size()));
       guards_address = (reinterpret_cast<uintptr_t>(memory) + (game_code::BLOCK_ALIGNMENT - 1))
                        & ~uintptr_t{game_code::BLOCK_ALIGNMENT - 1};
       std::array<uint8_t, game_code::SHADOW_GUARDS.size()> code = game_code::SHADOW_GUARDS;
@@ -1107,12 +1155,12 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         uint8_t* memory = nullptr;
         if (lrint_wanted) {
           slots_request_bytes = (sizeof(uintptr_t) - 1) + ((forms_asked + 1) * sizeof(uintptr_t));
-          memory = static_cast<uint8_t*>(api->code_near_game(slots_request_bytes));
+          memory = static_cast<uint8_t*>(near_api.code_near_game(slots_request_bytes));
         }
         for (size_t count = forms_asked; memory == nullptr && count >= FORM_MATHS_COUNT; --count) {
           slot_count = count;
           slots_request_bytes = (sizeof(uintptr_t) - 1) + (slot_count * sizeof(uintptr_t));
-          memory = static_cast<uint8_t*>(api->code_near_game(slots_request_bytes));
+          memory = static_cast<uint8_t*>(near_api.code_near_game(slots_request_bytes));
         }
         const auto grant = reinterpret_cast<uintptr_t>(memory);
         slots_address = (grant + (sizeof(uintptr_t) - 1)) & ~(sizeof(uintptr_t) - 1);
@@ -1484,7 +1532,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   if (sound_guard_written) {
     const auto first_skip_byte = reinterpret_cast<uintptr_t>(&sound_first_skip);
     uintptr_t relay_address = 0;
-    if (sound_guard::Install(*api, first_skip_byte, applied_sites, &relay_address) == REFUSAL_NONE) {
+    if (sound_guard::Install(near_api, first_skip_byte, applied_sites, &relay_address) == REFUSAL_NONE) {
       block.rows_applied |= RowBit(ROW_SOUND_GUARD);
       sound_guard_in = true;
       // Where our code and the byte are, as the stubs' and guards' lines say it.
@@ -1691,7 +1739,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     if (off != nullptr) {
       loader->log("renodx_attila64: line of sight lanes: off (%s), site not written", off);
     } else {
-      los_lanes::Install(*api, los_lanes::LANES, &los_placement);
+      los_lanes::Install(near_api, los_lanes::LANES, &los_placement);
     }
   }
   // The block pools (block_pool.hpp): the soldier pool (soldier_pool.hpp), then the scenery pool (rigid_pool.hpp), then

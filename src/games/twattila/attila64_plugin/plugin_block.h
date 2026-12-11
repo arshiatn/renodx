@@ -348,6 +348,9 @@ inline constexpr wchar_t INI_ENABLED[] = L"Enabled";
 inline constexpr wchar_t INI_RENDER_CORE[] = L"RenderCore";
 // A test key, 1 or more: the count of usable cores the contact split's helper cap uses in place of the CPU's.
 inline constexpr wchar_t INI_CONTACT_CORES[] = L"ContactCores";
+// A test key: 0 takes the plugin's own blocks of code near the game from the loader's page, as before the plugin had a
+// region of its own for them (main.cpp OwnCodeNearGame). Absent or any other value: the plugin's region.
+inline constexpr wchar_t INI_OWN_NEAR_CODE_ARM[] = L"OwnNearCodeArm";
 // A test key: 0 gives the game code row's SSE4.1 forms (the line-of-sight multiplies' kernels) no slot, as on a CPU
 // without SSE4.1: their sites are checked only. Absent or any other value: the CPU decides.
 inline constexpr wchar_t INI_STLF_SSE41_ARM[] = L"StlfSse41Arm";

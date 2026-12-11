@@ -1720,6 +1720,9 @@ int wmain(int argc, wchar_t** argv) {
     }
     DeleteFileW(ini_path.c_str());
     WritePrivateProfileStringW(INI_SECTION, INI_TWEAKS, L"0", ini_path.c_str());
+    // The row's blocks from the fake loader's page, emptied for every case, so two cases' sites hold the same bytes
+    // (the test key OwnNearCodeArm 0; in the plugin's own region each case's copy has a region of its own).
+    WritePrivateProfileStringW(INI_SECTION, INI_OWN_NEAR_CODE_ARM, L"0", ini_path.c_str());
     for (uint32_t other = 0; other < ROW_COUNT; ++other) {
       if (other != ROW_GAME_CODE || !row) {
         WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[other], L"0", ini_path.c_str());

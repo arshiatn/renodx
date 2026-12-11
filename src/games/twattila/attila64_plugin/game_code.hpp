@@ -2106,6 +2106,8 @@ inline constexpr std::array<uint8_t, 5> SQRT_TAIL_BYTES = {0xf3, 0x0f, 0x51, 0xc
 // subpage of data the loader writes into its page while the game runs (Intel 64 and IA-32 Architectures Optimization
 // Reference Manual, "Mixing Code and Data": no writes into the 1 KiB subpage of code that runs). Ours: the manual's
 // 2 KiB rule for fetched code is not kept, the loader's 8 KiB page has no room for it; a speed matter only.
+// In the plugin's own region (main.cpp OwnCodeNearGame) nothing is written while the game runs, and the gap is kept
+// all the same: one rule for both places.
 // The plugin's own earlier blocks in that page count toward the gap (main.cpp near_code_ours): no byte in the 1 KiB
 // subpages of the row's block is written while the game runs; ours checked (gate = imm64 pointer to the DLL's data,
 // resume / handler pointers read only, WriteNearCode only at init), the loader's 32-byte hook blocks per 1.3.28. Only

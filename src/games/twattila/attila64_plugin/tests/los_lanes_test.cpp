@@ -1598,6 +1598,8 @@ int wmain(int argc, wchar_t** argv) {
     for (const DllCase& dll_case : cases) {
       DeleteFileW(ini_path.c_str());
       WritePrivateProfileStringW(INI_SECTION, INI_TWEAKS, L"0", ini_path.c_str());
+      // The slot from the fake loader's page, which the page_full case fills (the test key OwnNearCodeArm 0).
+      WritePrivateProfileStringW(INI_SECTION, INI_OWN_NEAR_CODE_ARM, L"0", ini_path.c_str());
       for (uint32_t row = 0; row < ROW_COUNT; ++row) {
         if (row == ROW_GAME_CODE && dll_case.row) continue;
         WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[row], L"0", ini_path.c_str());

@@ -1952,6 +1952,8 @@ int wmain(int argc, wchar_t** argv) {
   };
   const auto set_ini_key_off = [&](const wchar_t* key) {
     DeleteFileW(ini_path.c_str());
+    // These cases count, refuse and read the fake loader's page (the test key OwnNearCodeArm 0).
+    WritePrivateProfileStringW(INI_SECTION, INI_OWN_NEAR_CODE_ARM, L"0", ini_path.c_str());
     for (uint32_t row = 0; row < ROW_COUNT; ++row) {
       if ((HELD_ROWS & RowBit(static_cast<Row>(row))) != 0) {
         WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[row], L"0", ini_path.c_str());
