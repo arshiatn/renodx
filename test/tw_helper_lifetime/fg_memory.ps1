@@ -85,9 +85,11 @@ try {
 }
 $test.WaitForExit()
 $text = @(Get-Content -LiteralPath $output)
-$text | Where-Object { $_ -match '^(t=|   memory:|   fg_presented:|DONE|SLOW|Prepare failed)' }
+$text | Where-Object { $_ -match '^(t=|   memory:|   fg_presented:|   focus:|DONE|SLOW|Prepare failed)' }
 # INVALID (exit 2): the data cannot carry a verdict. Frame generation must have generated in every on phase: presents
-# answered, no failure, and at least 2 frames presented per rendered frame (its next fg_presented line).
+# answered, no failure, and at least 2 frames presented per rendered frame (its next fg_presented line). DLSS-G presents
+# generated frames only while the test's window is the foreground window: an on phase whose window lost the foreground
+# on any frame (its next focus line) is no data either, with that reason.
 $invalid = New-Object Collections.Generic.List[string]
 if ($test.ExitCode -ne 0) { $invalid.Add("fg_bridge_test exit $($test.ExitCode)") }
 if ($ends.Count -ne $phases.Count) { 'INVALID: fg_bridge_test ended after {0} of {1} phases (exit {2})' -f $ends.Count, $phases.Count, $test.ExitCode; exit 2 }
@@ -99,6 +101,10 @@ for ($index = 0; $index -lt $phases.Count; ++$index) {
   $presented = @($text[($at + 1)..($text.Count - 1)] | Where-Object { $_ -match '^   fg_presented: (\d+) ' } | Select-Object -First 1)
   if ($text[$at] -notmatch ' answered +([1-9]\d*) .* failed 0 ' -or -not $presented -or [int]($presented[0] -replace '^   fg_presented: (\d+) .*$', '$1') -lt 2) {
     $invalid.Add("phase $($index + 1) ($($phases[$index])) generated no frames: $($text[$at].Trim()) / $presented")
+  }
+  $focus = @($text[($at + 1)..($text.Count - 1)] | Where-Object { $_ -match '^   focus: \d+ of \d+ ' } | Select-Object -First 1)
+  if (-not $focus -or $focus[0] -notmatch '^   focus: (\d+) of (\d+) ' -or $Matches[1] -ne $Matches[2]) {
+    $invalid.Add("phase $($index + 1) ($($phases[$index])) had no focus (frame generation needs the window in the foreground): $($focus -join '')".TrimEnd())
   }
 }
 # Each phase's memory: the median of the samples 3.5 s to 0.75 s before its line was seen (settled, still inside it).
