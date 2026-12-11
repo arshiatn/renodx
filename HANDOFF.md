@@ -10,7 +10,29 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-11 18:00 (owner: coord unless named)
+## State 12-11 20:19 (owner: coord unless named)
+
+- [ ] ATN 19:2x: unified mode default = RTXDI ReSTIR PT's form ('more accurate'). fx12p (origin fx12_1211 058e11875): PT's
+  shift / MIS (no 0.1-10 range, no 1/3-3 clamp, inverse J, unfloored J -> 0) + PT's visibility rays; GI Basic's drop =
+  CONTROL arm; PT footprint constants parked (look item, FootprintCut = paper / Falcor). Fable GO; merge rule = ACCEPT (PD
+  nearer c than GI Basic at every edge, farther nowhere; E1G = the cut's own item). Queued: fx12p-nf / u3kp / smoke (pic),
+  fx12p-ns (time; ray cost -> ATN).
+- [ ] ATN questions open (plain, for tomorrow): P14 keep NVIDIA's uncapped loop as default at +0.06 ms (Leaves-off forest)?
+  P14 forest trace lmem +0.05 MB (A spread 0.4 MB) = noise or FAIL? R-1818 Q1 Fallback F (~17 more stems, +3-5 MB, +5-10
+  min a build) OK? R-1819 Q1 sky rays under RR white noise vs our gradient (after the 25-min T4-pre); Q2 hybrid filter twin
+  + DI skip under 32 lanes; Q3 Falcor BSD blue-noise masks for SIGMA.
+- [ ] Done since 18:00: r1848 MERGED atn-mods 58c2ab0e8 (16 amd64 + 11 x86, 0 warnings). Designs rev 2 after reviews:
+  R-1818 / R-1819 / R-1824 / R-1837-38 (all MUSTs fixed). AG0 (R-1837 U0) ag0_1211 20b275a0b: both reviews APPROVE WITH
+  NITS, nits done, byte proof + 2 mutants, ag0_pic PASS; ag0_time / ag0_p1a queued; merge slot s2k1 -> AG0 -> L4.
+  R-1849 K judged (A2 / A3 MIXED, R1 OFFICIAL) + NF PASS. u3kn: item 4 not shown (edge excess = GI Basic's drop).
+  P14 chain 4: no faults; battle / city / forest faster; Q above. lkfix: gpu_lock.py Foreign() hole fixed (shared ticket
+  beside a live non-holder v1 owner); lock tests 50/50 + 60/60.
+- [ ] SPMIS: play rows need v32+ recordings (every recording predates bridge v32) -> next GPU game batch; SPMIS-p1c (S2,
+  harness only) running. Follow-up: one shared template-arg builder in rt_d3d12.hpp (:3084 / :9592) after L4 / L5.
+- [ ] 21:00 night stop (coord_\night_stop_1211.ps1): steps -> gpu_queue6_steps_tomorrow.tsv; nothing killed.
+- Log: tools\tw\testbin\scratch\coord_\after_audits_1211.md; plan all_plans_1127.md (plan_check CLEAN 20:1x, 1410 ids).
+
+### Earlier state 12-11 18:00 (owner: coord unless named)
 
 - [ ] ATN 16:45-17:10: fix_cd = official (go); NRD's AO = DEFAULT + Faster AO (Experimental) row; post-b11 order (no new
   census / analysis after b11; finish the rest, Caesar + Sol items, plugin ready; GPUD + last ride after the whole GPU plan);
