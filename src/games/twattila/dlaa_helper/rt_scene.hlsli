@@ -525,7 +525,8 @@ static const uint SURFACE_FAR_CANDIDATES = MAX_CANDIDATES;
 #else
 #define SURFACE_CAP_ON ((flags & SURFACE_CAPPED) != 0u)
 #endif
-// Off, no call's count reaches either: REACHING_LOOP's Abort and re-trace never run.
+// Off, no call's count reaches either: REACHING_LOOP's Abort and re-trace never run. Their callers read them into locals
+// before the loop (one flag read a call).
 #define SURFACE_CANDIDATES (SURFACE_CAP_ON ? MAX_CANDIDATES : 0xFFFFFFFFu)
 #define SURFACE_FAR_CANDIDATES (SURFACE_CAP_ON ? FAR_CANDIDATES : 0xFFFFFFFFu)
 #endif
@@ -540,8 +541,9 @@ static const bool SURFACE_CONTINUES = true;
 #define TRACE_SURFACE_TESTED(query, ray) TRACE_TESTED(query, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE, 32u)
 #else
 #define TRACE_SURFACE_TESTED(query, ray)                                                                    \
+  const uint query##_cap = SURFACE_FAR_CANDIDATES;                                                          \
   REACHING_LOOP(query, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE,             \
-                SURFACE_FAR_CANDIDATES, SURFACE_FAR_CANDIDATES, SURFACE_CONTINUES)
+                query##_cap, query##_cap, SURFACE_CONTINUES)
 #endif
 
 // Whether kind B's alpha-tested scene blocks a ray (no micromaps, or LEAF_MICROMAPS off): TRACE_SURFACE_TESTED's rule
@@ -562,13 +564,14 @@ static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, 
   const uint far_candidates = SURFACE_FAR_CANDIDATES;
   const bool continues = SURFACE_CONTINUES;
 #endif
+  const uint near_candidates = SURFACE_CANDIDATES;
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
   ray.TMin = 0.f;
   ray.TMax = range;
   REACHING_LOOP(query, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray,
-                scene_ray_flags, instances, SURFACE_CANDIDATES, far_candidates, continues)
+                scene_ray_flags, instances, near_candidates, far_candidates, continues)
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
