@@ -5802,9 +5802,9 @@ class RtScene12 {
         }
         // U3 item 10's arm (RENODX_TW_UNIFIED_RTXDI_DEFAULTS): RTXDI GI's permutation off here (its kept light and boiling
         // filter, on at 0.2, Source\ReSTIRGI.cpp :42-48, are the mode's default since R-1812, below; set here too so the
-        // arm stays whole beside RENODX_TW_UNIFIED_OURS); rt_reuse_bits.h names the rest and what the arm keeps of ours. The permutation off also reads as no Ray
-        // Reconstruction to item 12's SKY_TURN_WHITE (a lab build; PATH_PERMUTE stands for it): the two arms together keep
-        // today's sky turn, so Q-U3 runs them apart.
+        // arm stays whole beside RENODX_TW_UNIFIED_OURS); rt_reuse_bits.h names the rest and what the arm keeps of ours.
+        // The permutation off also reads as no Ray Reconstruction to item 12's SKY_TURN_WHITE (a lab build; PATH_PERMUTE
+        // stands for it): the two arms together keep today's sky turn, so Q-U3 runs them apart.
         const bool rtxdi_defaults = unified_gi && (constants.reuse_tests & REUSE_UNIFIED_RTXDI_DEFAULTS) != 0 && reuse_balanced_pipelines_[0];
         if (rtxdi_defaults) {
           constants.flags &= ~PATH_PERMUTE;

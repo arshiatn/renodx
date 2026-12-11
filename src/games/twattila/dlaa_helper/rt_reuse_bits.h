@@ -91,6 +91,8 @@ RT_REUSE_BIT REUSE_UNIFIED_RTXDI_DEFAULTS = 1073741824u;
 // compile the parent's twins but the host runs RTXDI GI's set (filter, kept light) in every mode build: they read the
 // parent only with this bit (RENODX_TW_UNIFIED_OURS=1; the smoke's F1, fqfx12c M3). Their twins never read it. In the
 // default build it is c43bcfcbc's default (no W clamp), not "the set before" (that is the c1 build + this bit, S6).
+// Not stable under Ray Reconstruction's permutation over 60 frames (NF r4 l49: its largest value still rising, 66 at
+// the last frame, its mean +3.2 % over frame 9): never a Q-U3 baseline without the boiling filter.
 RT_REUSE_BIT REUSE_UNIFIED_OURS = 2147483648u;
 // R-879: the old names for rt_d3d12.hpp's two uses only, until its own hunk (renames + the old switches refused) lands
 // there; that hunk deletes these two lines.
