@@ -10,7 +10,18 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-11 15:21 (owner: coord unless named)
+## State 12-11 16:04 (owner: coord unless named)
+
+- [ ] ATN 12-11 16:02: SPMIS Q1-Q4 = coord's picks (R-1835, design R.8). Open for ATN: L2 NRD-AO cost, R-1847 pick
+  (PIC-REF: today's form closest), fx12b's 4 unmeasured own choices, R-1848 build path / Brepro.
+- [ ] Done since 15:21: L1 MERGED atn-mods f2a83628e (R-1817 ticked); m6e train_1209 e83fc6501 (rvm6e APPROVE WITH NITS, lane T
+  item 17 live); S8-H H-a / H-b / H-d PASS aa4fcd729; L4 cd4ebffa7 (R-1847 PIC-REF, C6 level 6, C1 PIC-EQ PASS); fx12b r4
+  09a0f43b9; SPMIS reviews -> SP-A round 2 + SP-J2 running; CGNS judge rev 6 -> Fable fqcgj2; hx drift = appended pins file.
+- [ ] GPU queue coord_\gpu_queue3_1211.ps1: S8-H He / K0 / NDI -> fx12b nf / nf17 / smoke / u3k (NS held for lmu3) -> P14 ->
+  c5b. G0b (b11 path) after the queue, quiet box.
+- Log: tools\tw\testbin\scratch\coord_\after_audits_1211.md; plan all_plans_1127.md (plan_check CLEAN 16:02, 1409 ids).
+
+### Earlier state 12-11 15:21 (owner: coord unless named)
 
 - [ ] Done since 13:06 (log coord_\after_audits_1211.md):
   - L1 fix round: swl1_1211 80398ea7b + C2 swl1c2_1211 7c1ffab74 (HELD for L4 + L5); delta check rvl1d running, then merge.
