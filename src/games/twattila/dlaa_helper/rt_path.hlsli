@@ -3058,7 +3058,16 @@ void ReflectReservoirTexel(uint2 id) {
     if (!HistoryDepthMatches(previous_positions[uint3(held_pixel, previous_positions_slice)], position.xyz)) previous.count = 0.f;
 #endif
     float invalidity = 0.f;
+    // R-1847: REUSE_TEST_NO_VALIDATE (the host's RT_RESTIR_HISTORY_RTXDI row) skips this Validate too, as the bounce's.
+    // [REF RTXDI GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229: RTXDI's history is not re-traced]
+    // CONTROL_REFLECT_VALIDATE_UNGATED (tests): the form before, the hybrid's byte proof (build_all's H').
+#if defined(CONTROL_REFLECT_VALIDATE_UNGATED)
     if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u) invalidity = Validate(previous, origin, false);
+#else
+    if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u && (reuse_tests & REUSE_TEST_NO_VALIDATE) == 0u) {
+      invalidity = Validate(previous, origin, false);
+    }
+#endif
     previous.count = min(previous.count, exp2(log2(REUSE_HISTORY) * (1.f - invalidity)));
     if (previous.count > 0.f && LobeDensity(origin, normal, view, alpha, previous.hit) > 0.f) {
       Merge(reservoir, previous, previous.weight * previous.count, Random(uint4(pixel, frame, DIM_TEXEL_MERGE + 1u)));
