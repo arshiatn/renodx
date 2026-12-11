@@ -55,19 +55,22 @@ endif()
 project(renodx VERSION 0.1.0 LANGUAGES CXX)
 
 # Reproducible add-ons (R-1848): one commit builds the same add-on bytes in any in-tree build folder at the same depth
-# (build, build32, ...) and on every clean rebuild, apart from 20 bytes (the PE TimeDateStamp and the PDB GUID, both a
-# hash of the output under /Brepro), and no absolute local path goes into an add-on. clang-cl with Ninja only (the
-# clang-* presets): the Visual Studio generators ignore compiler launchers.
+# (build, build32, ...) and on every clean rebuild, apart from 20 bytes: the PE TimeDateStamp and the PDB GUID, both a
+# hash under lld-link /Brepro, of the output and of the PDB (which holds the build folder's paths). No absolute local
+# path goes into an add-on. clang-cl with Ninja only (the clang-* presets): the Visual Studio generators ignore compiler
+# launchers.
 # - clang's -ffile-prefix-map: __FILE__ and debug info name sources relative to the tree (clang docs: "Remap file
 #   source paths in debug info, predefined preprocessor macros and __builtin_FILE()").
 # - /Brepro: clang-cl writes no time into objects; lld-link writes a hash of the output as the PE timestamp.
 # - /PDBALTPATH:%_PDB%: the debug directory names the PDB without its folder.
-# - Build Date (__DATE__ / __TIME__) = HEAD's commit time in UTC, or SOURCE_DATE_EPOCH when the build's environment sets
-#   it (reproducible-builds.org/specs/source-date-epoch). cmake/source-date-epoch.cmake writes it to
-#   <build>/source_date_epoch.txt on every build, rewriting the file only when it changes; the launcher hands it to
-#   clang, and only the add-ons whose addon.cpp names __DATE__, __TIME__ or utils/date.hpp depend on it. So a commit
-#   recompiles those add-ons alone and reconfigures nothing (the scan runs at configure: a new user joins at the next).
-# - The version resource's fallback (string(TIMESTAMP) reads SOURCE_DATE_EPOCH): HEAD's commit time at configure, so a
+# - Build Date (__DATE__ / __TIME__) = the time of the last source commit (src, include, external, cmake,
+#   CMakeLists.txt, CMakePresets.json), UTC, or SOURCE_DATE_EPOCH when the environment sets it
+#   (reproducible-builds.org/specs/source-date-epoch). cmake/source-date-epoch.cmake writes it to
+#   <build>/source_date_epoch.txt at configure and on every build, rewriting the file only when it changes; the
+#   launcher hands it to clang, and only the add-ons whose addon.cpp names __DATE__, __TIME__ or utils/date.hpp depend
+#   on it. So a source commit recompiles those add-ons alone, any other commit (HANDOFF.md, docs) nothing, and nothing
+#   reconfigures (the scan runs at configure: a new user joins at the next).
+# - The version resource's fallback (string(TIMESTAMP) reads SOURCE_DATE_EPOCH): the same time at configure, so a
 #   commit relinks no add-on; it moves at the next configure.
 # - cmake/reproducible-compile.cmake, the add-ons' C++ launcher (RENODX_REPRO_LAUNCHER; the tools keep the plain
 #   launcher, so the shader steps that depend on them do not rerun): gives the compiler the source relative to the build
@@ -76,21 +79,17 @@ project(renodx VERSION 0.1.0 LANGUAGES CXX)
 #   arguments (relative source, SOURCE_DATE_EPOCH set), so its cache key matches what clang-cl compiles.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
   find_package(Git QUIET)
-  if(NOT DEFINED ENV{SOURCE_DATE_EPOCH} AND GIT_FOUND)
-    execute_process(
-      COMMAND ${GIT_EXECUTABLE} log -1 --format=%ct
-      WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-      OUTPUT_VARIABLE RENODX_SOURCE_DATE_EPOCH
-      OUTPUT_STRIP_TRAILING_WHITESPACE
-      ERROR_QUIET)
-    if(RENODX_SOURCE_DATE_EPOCH)
-      set(ENV{SOURCE_DATE_EPOCH} ${RENODX_SOURCE_DATE_EPOCH})
-    endif()
-  endif()
   set(RENODX_SOURCE_DATE_EPOCH_FILE ${CMAKE_BINARY_DIR}/source_date_epoch.txt)
+  set(RENODX_SOURCE_DATE_EPOCH_COMMAND
+    ${CMAKE_COMMAND} -D GIT_EXECUTABLE=${GIT_EXECUTABLE} -D RENODX_SOURCE_DIR=${CMAKE_SOURCE_DIR}
+    -D OUTPUT=${RENODX_SOURCE_DATE_EPOCH_FILE} -P ${CMAKE_SOURCE_DIR}/cmake/source-date-epoch.cmake)
+  execute_process(COMMAND ${RENODX_SOURCE_DATE_EPOCH_COMMAND})
+  file(READ ${RENODX_SOURCE_DATE_EPOCH_FILE} RENODX_SOURCE_DATE_EPOCH)
+  if(RENODX_SOURCE_DATE_EPOCH MATCHES "^[0-9]+$")
+    set(ENV{SOURCE_DATE_EPOCH} ${RENODX_SOURCE_DATE_EPOCH})
+  endif()
   add_custom_target(renodx_source_date_epoch
-    COMMAND ${CMAKE_COMMAND} -D GIT_EXECUTABLE=${GIT_EXECUTABLE} -D RENODX_SOURCE_DIR=${CMAKE_SOURCE_DIR}
-      -D OUTPUT=${RENODX_SOURCE_DATE_EPOCH_FILE} -P ${CMAKE_SOURCE_DIR}/cmake/source-date-epoch.cmake
+    COMMAND ${RENODX_SOURCE_DATE_EPOCH_COMMAND}
     BYPRODUCTS ${RENODX_SOURCE_DATE_EPOCH_FILE}
     VERBATIM)
   set(RENODX_REPRO_LAUNCHER
@@ -886,10 +885,11 @@ foreach(FILE ${ADDON_FILES})
   )
   if(RENODX_REPRO_LAUNCHER)
     set_property(TARGET ${ADDON} PROPERTY CXX_COMPILER_LAUNCHER ${RENODX_REPRO_LAUNCHER})
+    # Every add-on after the epoch file (its launcher reads it), only the Build Date users rebuild when it changes.
+    add_dependencies(${ADDON} renodx_source_date_epoch)
     file(STRINGS ${FILE} ADDON_BUILD_DATE_USE REGEX "__DATE__|__TIME__|utils/date\\.hpp" LIMIT_COUNT 1)
     if(ADDON_BUILD_DATE_USE)
       set_property(SOURCE ${FILE} APPEND PROPERTY OBJECT_DEPENDS ${RENODX_SOURCE_DATE_EPOCH_FILE})
-      add_dependencies(${ADDON} renodx_source_date_epoch)
     endif()
   endif()
 endforeach()
