@@ -268,6 +268,8 @@ static const float NEIGHBOUR_NORMAL_MIN = 0.6f;
 // estimator. LAB_JACOBIAN_KEPT (tests, R-1812's GPU bar; R-1817's measured arm, ours): a technique whose own sample
 // fails the 0.1-10 Jacobian range merges with weight 0 and keeps its M (the cut's handling) in place of RTXDI's drop,
 // and p_k takes the backward Jacobian test (the consistent form), so the cut's A / B is not also the drop's (fqfx12 S2).
+// LAB_JACOBIAN_UNCLAMPED (tests, fqfx12d M2 item 4: K-U3 "on a build without the clamp"): RTXDI's 0.1-10 rule kept,
+// its 1/3-3 clamp out, in both merges.
 #if defined(CONTROL_BASIC_NO_FOOTPRINT)
 #define CONTROL_FOOTPRINT_OFF
 #endif
@@ -2163,7 +2165,11 @@ void PathTraceTexel(uint2 id) {
 #if defined(UNIFIED_BIAS_BASIC)
     // RTXDI FullSample's clamp of a kept shift's J to 1/3-3 (RAB_SpatialHelpers.hlsli :45; RTXPT's bridge
     // RtxdiApplicationBridge.hlsli :786-797 the same); a non-positive or NaN J (LAB_JACOBIAN_KEPT's cut) stays 0.
+#if defined(LAB_JACOBIAN_UNCLAMPED)
+    jacobian = (jacobian > 0.f) ? jacobian : 0.f;
+#else
     jacobian = (jacobian > 0.f) ? clamp(jacobian, 1.f / 3.f, 3.f) : 0.f;
+#endif
 #endif
 #if defined(UNIFIED_BIAS_BASIC) && !defined(CONTROL_FOOTPRINT_OFF)
     // R-1812: a footprint-cut history merges with W 0 (nothing of it kept, so not validated) and keeps its M (no drop,
@@ -2841,7 +2847,11 @@ void ReuseTexel(uint2 id) {
 #if defined(UNIFIED_BIAS_BASIC)
     // RTXDI FullSample's clamp of a kept shift's J to 1/3-3 (RAB_SpatialHelpers.hlsli :45; RTXPT's bridge
     // RtxdiApplicationBridge.hlsli :786-797 the same); a non-positive or NaN J (LAB_JACOBIAN_KEPT's cut) stays 0.
+#if defined(LAB_JACOBIAN_UNCLAMPED)
+    jacobian = (jacobian > 0.f) ? jacobian : 0.f;
+#else
     jacobian = (jacobian > 0.f) ? clamp(jacobian, 1.f / 3.f, 3.f) : 0.f;
+#endif
 #endif
 #if defined(UNIFIED_BIAS_BASIC) && !defined(CONTROL_FOOTPRINT_OFF)
     // R-1812: a footprint-cut neighbour merges with weight 0 and keeps its M (RTXDI merges a neighbour whose target is 0
