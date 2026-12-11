@@ -6416,13 +6416,16 @@ class RtScene12 {
       // takes the next one).
       assert(slot.value == decided.trace_value);
       // The trace's GPU end (the wait the next trace on this slot would make): its buffers are this list's, its times read
-      // first (its row), then the slot is this request's.
-      WaitFor(decided.trace_value);
-      QueryPerformanceCounter(&cpu_waited);
-      ReadTimes(decided.slot);
-      slot_kind_[decided.slot] = SLOT_DI;
-      if (SUCCEEDED(slot.allocator->Reset()) && SUCCEEDED(slot.list->Reset(slot.allocator.Get(), nullptr))) {
-        recorded_slot = &slot;
+      // first (its row), then the slot is this request's. A wait that failed (WaitFor's contract: nothing recorded over
+      // it) or a scene lost meanwhile records nothing, as Trace's and Paths' (Lost after their wait): the slot keeps the
+      // trace's list and LostReport names it.
+      if (WaitFor(decided.trace_value) && !Lost()) {
+        QueryPerformanceCounter(&cpu_waited);
+        ReadTimes(decided.slot);
+        slot_kind_[decided.slot] = SLOT_DI;
+        if (SUCCEEDED(slot.allocator->Reset()) && SUCCEEDED(slot.list->Reset(slot.allocator.Get(), nullptr))) {
+          recorded_slot = &slot;
+        }
       }
     }
     if (recorded_slot != nullptr) {
