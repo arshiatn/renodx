@@ -250,8 +250,9 @@ lpfloat3 LoadSourceColor( uint2 pixelPos, int2 offset, int sampleIndex )
 #if CMAA_MSAA_SAMPLE_COUNT > 1
     lpfloat3 color = g_inColorMSReadonly.Load( int4( pixelPos, sampleIndex, 0 ), offset ).rgb;
 #else
-    // RenoDX: clamped to the frame, as Intel's Gather paths read it (g_gather_point_clamp_Sampler, luma paths 2 / 3); a
-    // Load past the frame returns 0, which made edges against black there and darkened the outermost row / column.
+    // RenoDX change (R-1807): clamped to the frame, as Intel's Gather paths read it (g_gather_point_clamp_Sampler, luma
+    // paths 2 / 3). Intel's default path 1 (ours) Loads unclamped: past the frame that returns 0, edges against black
+    // there that darkened the outermost row / column.
     uint2 size;
     g_inoutColorReadonly.GetDimensions( size.x, size.y );
     lpfloat3 color = g_inoutColorReadonly.Load( int3( clamp( int2( pixelPos ) + offset, 0, int2( size ) - 1 ), 0 ) ).rgb;

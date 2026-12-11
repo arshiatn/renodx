@@ -2154,7 +2154,8 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
   (SMAA's presets; CMAA2's edge thresholds), Extra Sharpness (CMAA2). twattila/anti_aliasing.hpp: compute after the
   tone mapper (the replaced t00-t10's on_drawn, before the UI) on its RGBA16F target at the display's size: copy ->
   SMAA 1x (smaa/SMAA.hlsl, MIT, unchanged; aa_smaa_*.cs via SMAA_CUSTOM_SL, its quality macros from the constants) or
-  CMAA2 (cmaa2/CMAA2.hlsl, Apache 2.0, marked change: CMAA2_RUNTIME_SETTINGS; on a linear BT.2020 copy, only its changed
+  CMAA2 (cmaa2/CMAA2.hlsl, Apache 2.0, marked changes: CMAA2_RUNTIME_SETTINGS; since 2026-12-11 (R-1807) LoadSourceColor clamps to the frame, as
+  Intel's Gather paths, where its default path 1 read 0 past it; on a linear BT.2020 copy, only its changed
   pixels converted back) -> copy back. WARP (tools\tw\warp_tests\aa\aa_test.cpp): only edge pixels change, wide-colour
   pixels bit-exact, CMAA2 stable over frames. Only the chosen method's storage is allocated.
 - Screen-space shadows: Softness (sss_blur.cs: 3 x 3 taps 1-3 px apart, same surface only), Contrast, Hard Shadow
