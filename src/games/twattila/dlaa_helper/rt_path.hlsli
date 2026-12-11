@@ -201,6 +201,17 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
     && !defined(MUTANT_FOOTPRINT_ONE_OVER_M) && !defined(UNIFIED_CW_V) && !defined(UNIFIED_CW_0) && !defined(CONTROL_TEMPORAL_U58)
 #define UNIFIED_BIAS_BASIC
 #endif
+// R-1832 (ATN's question, open; fqfx12 M1 (c), nvidia_check_brief point 6): the mode's temporal W clamp under Basic, one
+// define. 1 (the default, today's): ClampWeight on Basic's W. ours: kajiya's clamp (RESTIR_RESERVOIR_W_CLAMP; its own
+// note, rtdgi_restir_settings.hlsl :4: "causes darkening in corners") sits on kajiya's 1 / M W, not on a Basic-normalised
+// one; X08's KEEP was measured on 1 / M. 0: none, RTXDI GI Basic's own form (no W clamp; its guard is the boiling filter,
+// Source\ReSTIRGI.cpp :42-48), with the product guard. 2 (fqfx12 S1): the clamp on the 1 / M part only, W = min(sum /
+// (M_total p), limit) x M_total p_chosen / (target M_c + p_h M_h): kajiya's clamp on kajiya's quantity, Basic's factor on
+// top (equal to 0 in the offline model; W stays bounded for Reflection Reuse, which reads it). Tests: -D
+// UNIFIED_BASIC_CLAMP=0 / 2 in a control build's defines.
+#if !defined(UNIFIED_BASIC_CLAMP)
+#define UNIFIED_BASIC_CLAMP 1
+#endif
 #if defined(REUSE_TESTS)
 #define REUSE_SUSPECTS reuse_tests
 #elif defined(REUSE_BALANCED_RAYTRACED)
@@ -863,6 +874,15 @@ static const uint PROBE_LIGHTS_ALL = 18u;
 // L_N = E a (1 - a^N) / (1 - a). a = probe_mode's bits 16-23 / 200 (0: 0.5); both kinds stay the highest.
 static const uint PROBE_FURNACE = 19u;
 static const uint PROBE_FURNACE_REFERENCE = 20u;
+#if defined(UNIFIED_PT)
+// K-U3's mode furnace (fx12b_1211, its probe twin rt_path_probe_unified only; ku3b 12-11: k1h judged ProbeTexel's own
+// rays, not the mode): the same furnace (PROBE_FURNACE's paths, N = path_bounces + 1) run by PathTraceTexel itself, its
+// rays into the mode's reservoirs, so the bounce the K stream reads is the mode's GI (with RT_PATH_REUSE: its temporal
+// and spatial reuse, ReuseTexel writing it; ProbeTexel leaves it). Not in the closed form, so the stream turns them off
+// (both kernels read the bits, neither a suspect: the mode stays on): ContactShade (RENODX_TW_REUSE_NO_CONTACT) and
+// Validate (RENODX_TW_REUSE_NO_VALIDATE: HitLight relights from the screen or the cache, not the furnace).
+static const uint PROBE_FURNACE_MODE = 21u;
+#endif
 static const uint PROBE_REFERENCE_BOUNCES = 6u;
 // A furnace path that met nothing left the closed box (u0f_ 12-01, ours: u0a1b_'s k0 smoke lost one path in ~2e7, each
 // a whole tail of the closed form, never at its first ray): left out of the texel's mean, counted in its blue (ProbeTexel;
@@ -1576,6 +1596,9 @@ float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
 // merged with last frame's at the same surface (ReuseTexel writes the bounce).
 void PathTraceTexel(uint2 id) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
+#if defined(PATH_PROBE) && defined(UNIFIED_PT)
+  probe_running = (probe_mode & 0xFFu) == PROBE_FURNACE_MODE;  // the mode furnace: its paths are the furnace's
+#endif
   float3 normal;
   float3 origin;
   float4 position = TexelSurface(id, normal, origin);
@@ -2015,7 +2038,15 @@ void PathTraceTexel(uint2 id) {
     // :242 (denominator == 0: 0; ours > 0, which also takes a NaN to 0). Basic's denominator is ~p^2 M: two tiny factors
     // can flush their product to 0.
     const float denominator = target * targets;
+#if UNIFIED_BASIC_CLAMP == 2
+    // R-1832 arm 2: ClampWeight on the 1 / M part (Finish's W over both techniques' M), Basic's factor after it.
+    const float total = current_count + history_count;
+    reservoir.weight = (denominator > 0.f) ? reservoir.weight / (total * target) : 0.f;
+    ClampWeight(reservoir, origin, normal);
+    reservoir.weight = (denominator > 0.f) ? reservoir.weight * total * (history_taken ? history_target : target) / targets : 0.f;
+#else
     reservoir.weight = (denominator > 0.f) ? reservoir.weight * (history_taken ? history_target : target) / denominator : 0.f;
+#endif
 #else
     reservoir.weight = (target > 0.f && targets > 0.f) ? reservoir.weight * (history_taken ? history_target : target) / (target * targets) : 0.f;
 #endif
@@ -2030,7 +2061,11 @@ void PathTraceTexel(uint2 id) {
   ClampWeight(history_clamped, origin, normal);
   surface_normal[id].w = (history_clamped.weight < reservoir.weight) ? 1.f : 0.f;  // ReuseTexel reads it into the bounce
 #endif
-#if !defined(REUSE_W_CLAMP_OFF)
+#if defined(UNIFIED_BIAS_BASIC) && UNIFIED_BASIC_CLAMP == 0
+  // R-1832 arm 0: no W clamp (RTXDI GI Basic's form).
+#elif defined(UNIFIED_BIAS_BASIC) && UNIFIED_BASIC_CLAMP == 2
+  if (history_count == 0.f) ClampWeight(reservoir, origin, normal);  // with a history the Basic block clamped its 1 / M part
+#elif !defined(REUSE_W_CLAMP_OFF)
   if ((REUSE_SUSPECTS & REUSE_TEST_NO_HISTORY_CLAMP) == 0u) ClampWeight(reservoir, origin, normal);
 #endif
   StoreReservoir(reuse_samples[set], reuse_data[set], id, reservoir, normal);
@@ -2044,6 +2079,9 @@ void PathTraceTexel(uint2 id) {
 // The furnace's paths that left the box: out of rgb's mean, blue then less by 1/64 each (2/64 after a grazing hit).
 void ProbeTexel(uint2 id) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
+#if defined(UNIFIED_PT)
+  if ((probe_mode & 0xFFu) == PROBE_FURNACE_MODE) return;  // PathTraceTexel's (and the reuse's) bounce stands
+#endif
   float3 normal;
   float3 origin;
   const float4 position = TexelSurface(id, normal, origin);
