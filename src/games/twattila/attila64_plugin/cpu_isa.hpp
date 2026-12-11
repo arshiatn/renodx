@@ -94,7 +94,8 @@ inline constexpr uint32_t LEAF1_ECX_SSE41 = 1u << 19;
 
 // How an instruction-set row of the add-on's CPU page shows for a state: hidden where the CPU lacks the set, shown
 // greyed with the tooltip where Windows keeps it off, else shown and enabled. Its callers: the add-on's AVX2 rows (AVX2
-// Game Code, Faster Line Of Sight) and, through perffix_module.hpp's rule, its AVX-512 row.
+// Game Code, Faster Line Of Sight) and its AVX-512 row (through perffix_module.hpp's rule where AVX-512VL is not
+// usable).
 struct IsaRow {
   bool shown = false;
   bool enabled = false;

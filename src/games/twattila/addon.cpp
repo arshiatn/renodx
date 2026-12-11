@@ -1847,9 +1847,10 @@ constexpr float FASTER_VEGETATION_POOL_DEFAULT = (twattila::attila64_plugin::VEG
 constexpr float FASTER_DETAIL_POOL_DEFAULT = (twattila::attila64_plugin::DETAIL_POOL_DEFAULT != 0 ? 1.f : 0.f);
 float game_code_avx2_row = AVX2_GAME_CODE_DEFAULT;
 float los_lanes_row = FASTER_LINE_OF_SIGHT_DEFAULT;
-// AVX-512 Game Code and Faster Engine Fix Conversions (the port only): the plugin's forms over the float-to-integer
-// blocks the Engine Performance Fix 7.7.1 placed, at the next start (attila64_plugin_link::MirrorSwitch). On as the
-// plugin's keys.
+// AVX-512 Game Code and Faster Engine Fix Conversions (the port only), at the next start
+// (attila64_plugin_link::MirrorSwitch): the second is the plugin's forms over the float-to-integer blocks the Engine
+// Performance Fix 7.7.1 placed, the first their AVX-512 rounding form and the sprite rows' AVX-512 stub, which needs
+// no Engine Performance Fix. On as the plugin's keys.
 float game_code_avx512_row = (twattila::attila64_plugin::GAME_CODE_AVX512_DEFAULT != 0 ? 1.f : 0.f);
 float perffix_blocks_row = (twattila::attila64_plugin::PERFFIX_BLOCKS_DEFAULT != 0 ? 1.f : 0.f);
 float fatigue_memo_row = FASTER_FATIGUE_LOOKUPS_DEFAULT;
@@ -4054,7 +4055,8 @@ void ConfigureAddon() {
     // its init: attila64_plugin_link::MirrorSwitch): each shown while the plugin offers its row. The graphics preset
     // buttons leave them alone. A greyed row shows no restart note (its change does not apply). A row with an `isa_row`
     // is hidden where the CPU lacks its instruction set and greyed with that rule's tooltip where Windows keeps the
-    // set's state off or, for the two rows over the Engine Performance Fix's blocks, where its 7.7.1 is not loaded
+    // set's state off or where the Engine Performance Fix 7.7.1 is not loaded and the row needs it: Faster Engine Fix
+    // Conversions always, AVX-512 Game Code only where AVX-512VL is not usable
     // (cpu_isa.hpp IsaRowFor, perffix_module.hpp PerfFixRowFor; both read once).
     struct SwitchRow {
       const char* key = nullptr;
@@ -4083,6 +4085,12 @@ void ConfigureAddon() {
                                             : perffix_module::PerfFixRowFor(avx512f_row, perffix_state));
     const cpu_isa::IsaRow perffix_row =
         perffix_module::PerfFixRowFor(cpu_isa::IsaRowFor(cpu_isa::ISA_USABLE), perffix_state);
+    const bool perffix_771 = perffix_state == perffix_module::PERFFIX_771;
+    // Without PerfFix 7.7.1 the AVX-512 row's one piece is the sprite rows' AVX-512 stub, which AVX2 Game Code off
+    // keeps out: its tooltip says what it needs then.
+    static const std::string avx512_tooltip =
+        std::string("Uses AVX-512 for faster game code on CPUs that have it, same results.\n")
+        + (perffix_771 ? "" : "Needs AVX2 Game Code. ") + "Turn off if battles run slower. Applies after a restart.";
     const auto add_switch_row = [&cpu_rows, RESTART_TINT](const SwitchRow& row) {
       const auto shown = [plugin_row = row.plugin_row, isa_shown = row.isa_row.shown] {
         return isa_shown && GameCodeRowShown(plugin_row);
@@ -4148,18 +4156,16 @@ void ConfigureAddon() {
         .binding = &game_code_avx512_row,
         .default_value = (twattila::attila64_plugin::GAME_CODE_AVX512_DEFAULT != 0 ? 1.f : 0.f),
         .label = "AVX-512 Game Code (restart)",
-        // Without PerfFix 7.7.1 the row's one piece is the sprite rows' AVX-512 stub, which AVX2 Game Code off keeps
-        // out: the row is greyed then, and its tooltip says what it needs.
-        .tooltip = ((perffix_state == perffix_module::PERFFIX_771)
-                        ? "Uses AVX-512 for faster game code on CPUs that have it, same results.\n"
-                          "Turn off if battles run slower. Applies after a restart."
-                        : "Uses AVX-512 for faster game code on CPUs that have it, same results.\n"
-                          "Needs AVX2 Game Code. Turn off if battles run slower. Applies after a restart."),
+        .tooltip = avx512_tooltip.c_str(),
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX512,
+        // Enabled while one of the row's two pieces can apply: the sprite rows' AVX-512 stub (AVX-512VL usable, AVX2
+        // Game Code on) or the rounding form over PerfFix 7.7.1's blocks (Faster Engine Fix Conversions on).
         .is_enabled =
-            [usable = avx512_row.enabled, perffix_771 = (perffix_state == perffix_module::PERFFIX_771), game_code_on] {
-              return usable && game_code_on() && (perffix_771 || game_code_avx2_row != 0.f);
+            [usable = avx512_row.enabled, vl_usable = (isa_support.avx512vl == cpu_isa::ISA_USABLE), perffix_771,
+             game_code_on] {
+              return usable && game_code_on()
+                     && ((vl_usable && game_code_avx2_row != 0.f) || (perffix_771 && perffix_blocks_row != 0.f));
             },
         .isa_row = avx512_row,
     });
