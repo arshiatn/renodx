@@ -91,12 +91,14 @@ $text | Where-Object { $_ -match '^(t=|   memory:|   fg_presented:|DONE|SLOW|Pre
 $invalid = New-Object Collections.Generic.List[string]
 if ($test.ExitCode -ne 0) { $invalid.Add("fg_bridge_test exit $($test.ExitCode)") }
 if ($ends.Count -ne $phases.Count) { 'INVALID: fg_bridge_test ended after {0} of {1} phases (exit {2})' -f $ends.Count, $phases.Count, $test.ExitCode; exit 2 }
+# The phase lines from the finished output: a line seen in the loop can be cut (read while it was being written).
+$phaseLines = @(for ($at = 0; $at -lt $text.Count; ++$at) { if ($text[$at] -match '^t=') { $at } })
 for ($index = 0; $index -lt $phases.Count; ++$index) {
   if ($phases[$index] -notlike 'd,h,2,*') { continue }
-  $at = [Array]::IndexOf($text, $ends[$index].Line)
+  $at = $phaseLines[$index]
   $presented = @($text[($at + 1)..($text.Count - 1)] | Where-Object { $_ -match '^   fg_presented: (\d+) ' } | Select-Object -First 1)
-  if ($ends[$index].Line -notmatch ' answered +([1-9]\d*) .* failed 0 ' -or -not $presented -or [int]($presented[0] -replace '^   fg_presented: (\d+) .*$', '$1') -lt 2) {
-    $invalid.Add("phase $($index + 1) ($($phases[$index])) generated no frames: $($ends[$index].Line.Trim()) / $presented")
+  if ($text[$at] -notmatch ' answered +([1-9]\d*) .* failed 0 ' -or -not $presented -or [int]($presented[0] -replace '^   fg_presented: (\d+) .*$', '$1') -lt 2) {
+    $invalid.Add("phase $($index + 1) ($($phases[$index])) generated no frames: $($text[$at].Trim()) / $presented")
   }
 }
 # Each phase's memory: the median of the samples 3.5 s to 0.75 s before its line was seen (settled, still inside it).
