@@ -36,9 +36,10 @@ if ($BuildOnly -or -not (Test-Path -LiteralPath (Join-Path $build 'fg_bridge_tes
 }
 if ($BuildOnly) { return }
 
-$realRoot = (Resolve-Path -LiteralPath $RealHelper).Path
-foreach ($file in 'renodx-tw-dlaa64.exe', 'sl.interposer.dll', 'sl.dlss_g.dll', 'nvngx_dlssg.dll') {
-  if (-not (Test-Path -LiteralPath (Join-Path $realRoot $file))) { throw "No $file in $realRoot" }
+# A trailing backslash (tab completion) would give "$realRoot\*" two and match no helper path.
+$realRoot = (Resolve-Path -LiteralPath $RealHelper).Path.TrimEnd('\')
+foreach ($file in 'renodx-tw-dlaa64.exe', 'sl.interposer.dll', 'sl.common.dll', 'sl.dlss_g.dll', 'sl.reflex.dll', 'sl.pcl.dll', 'nvngx_dlssg.dll') {
+  if (-not (Test-Path -LiteralPath (Join-Path $realRoot $file))) { "INVALID: no $file in $realRoot"; exit 2 }
 }
 Copy-Item -LiteralPath (Join-Path $build 'fg_bridge_test.exe') -Destination $realRoot -Force
 # Phases (fg_bridge_test's backend,output,multiplier,width,height,seconds,letters): DLSS each frame (e) or Ray
@@ -57,35 +58,60 @@ $clock = [Diagnostics.Stopwatch]::StartNew()
 $samples = New-Object Collections.Generic.List[object]
 $ends = New-Object Collections.Generic.List[object]
 $helperCounters = @()
-while (-not $test.HasExited) {
-  Start-Sleep -Milliseconds 250
-  if (-not $helperCounters) {
-    $helper = Get-Process renodx-tw-dlaa64 -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$realRoot\*" } | Select-Object -First 1
-    if ($helper) {
-      $helperCounters = @((New-Object Diagnostics.PerformanceCounterCategory 'GPU Process Memory').GetInstanceNames() | Where-Object { $_ -like "pid_$($helper.Id)_*" } |
-          ForEach-Object { New-Object Diagnostics.PerformanceCounter 'GPU Process Memory', 'Dedicated Usage', $_, $true })
+try {
+  while (-not $test.HasExited) {
+    Start-Sleep -Milliseconds 250
+    if (-not $helperCounters) {
+      $helper = Get-Process renodx-tw-dlaa64 -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$realRoot\*" } | Select-Object -First 1
+      if ($helper) {
+        $helperCounters = @((New-Object Diagnostics.PerformanceCounterCategory 'GPU Process Memory').GetInstanceNames() | Where-Object { $_ -like "pid_$($helper.Id)_*" } |
+            ForEach-Object { New-Object Diagnostics.PerformanceCounter 'GPU Process Memory', 'Dedicated Usage', $_, $true })
+      }
     }
+    # A helper that ended or was started again (new pid) throws from its old counters: -1 here, looked up again next sample.
+    $helperMemory = -1
+    if ($helperCounters) {
+      try { $helperMemory = ($helperCounters | ForEach-Object { $_.NextValue() } | Measure-Object -Sum).Sum / 1MB } catch { $helperCounters = @() }
+    }
+    $samples.Add([pscustomobject]@{ At = $clock.Elapsed.TotalSeconds; Adapter = ($adapter | ForEach-Object { $_.NextValue() } | Measure-Object -Sum).Sum / 1MB; Helper = $helperMemory })
+    # A phase's line is printed right after it ends (fg_bridge_test's output is unbuffered).
+    $lines = @(Get-Content -LiteralPath $output -ErrorAction SilentlyContinue | Where-Object { $_ -match '^t=' })
+    while ($ends.Count -lt $lines.Count) { $ends.Add([pscustomobject]@{ At = $clock.Elapsed.TotalSeconds; Line = $lines[$ends.Count] }) }
   }
-  $samples.Add([pscustomobject]@{
-      At = $clock.Elapsed.TotalSeconds
-      Adapter = ($adapter | ForEach-Object { $_.NextValue() } | Measure-Object -Sum).Sum / 1MB
-      Helper = if ($helperCounters) { ($helperCounters | ForEach-Object { $_.NextValue() } | Measure-Object -Sum).Sum / 1MB } else { -1 }
-    })
-  # A phase's line is printed right after it ends (fg_bridge_test's output is unbuffered).
-  $lines = @(Get-Content -LiteralPath $output -ErrorAction SilentlyContinue | Where-Object { $_ -match '^t=' })
-  while ($ends.Count -lt $lines.Count) { $ends.Add([pscustomobject]@{ At = $clock.Elapsed.TotalSeconds; Line = $lines[$ends.Count] }) }
+} finally {
+  if (-not $test.HasExited) { Stop-Process -Id $test.Id -Force -ErrorAction SilentlyContinue; $test.WaitForExit() }
+  Get-Process renodx-tw-dlaa64 -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$realRoot\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath (Join-Path $realRoot 'fg_bridge_test.exe') -Force -ErrorAction SilentlyContinue
 }
-Get-Process renodx-tw-dlaa64 -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$realRoot\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath (Join-Path $realRoot 'fg_bridge_test.exe') -Force -ErrorAction SilentlyContinue
-Get-Content -LiteralPath $output | Where-Object { $_ -match '^(t=|   memory:|DONE|SLOW|Prepare failed)' }
-if ($ends.Count -ne $phases.Count) { throw "fg_bridge_test ended after $($ends.Count) of $($phases.Count) phases (exit $($test.ExitCode))" }
+$test.WaitForExit()
+$text = @(Get-Content -LiteralPath $output)
+$text | Where-Object { $_ -match '^(t=|   memory:|   fg_presented:|DONE|SLOW|Prepare failed)' }
+# INVALID (exit 2): the data cannot carry a verdict. Frame generation must have generated in every on phase: presents
+# answered, no failure, and at least 2 frames presented per rendered frame (its next fg_presented line).
+$invalid = New-Object Collections.Generic.List[string]
+if ($test.ExitCode -ne 0) { $invalid.Add("fg_bridge_test exit $($test.ExitCode)") }
+if ($ends.Count -ne $phases.Count) { 'INVALID: fg_bridge_test ended after {0} of {1} phases (exit {2})' -f $ends.Count, $phases.Count, $test.ExitCode; exit 2 }
+for ($index = 0; $index -lt $phases.Count; ++$index) {
+  if ($phases[$index] -notlike 'd,h,2,*') { continue }
+  $at = [Array]::IndexOf($text, $ends[$index].Line)
+  $presented = @($text[($at + 1)..($text.Count - 1)] | Where-Object { $_ -match '^   fg_presented: (\d+) ' } | Select-Object -First 1)
+  if ($ends[$index].Line -notmatch ' answered +([1-9]\d*) .* failed 0 ' -or -not $presented -or [int]($presented[0] -replace '^   fg_presented: (\d+) .*$', '$1') -lt 2) {
+    $invalid.Add("phase $($index + 1) ($($phases[$index])) generated no frames: $($ends[$index].Line.Trim()) / $presented")
+  }
+}
 # Each phase's memory: the median of the samples 3.5 s to 0.75 s before its line was seen (settled, still inside it).
 $median = { param($values) $sorted = @($values | Sort-Object); if ($sorted.Count) { $sorted[[int][Math]::Floor($sorted.Count / 2)] } else { [double]::NaN } }
 $rows = for ($index = 0; $index -lt $phases.Count; ++$index) {
   $window = @($samples | Where-Object { $_.At -ge $ends[$index].At - 3.5 -and $_.At -le $ends[$index].At - 0.75 })
-  [pscustomobject]@{ Phase = $phases[$index]; Adapter = (& $median $window.Adapter); Helper = (& $median $window.Helper) }
+  $row = [pscustomobject]@{ Phase = $phases[$index]; Adapter = (& $median $window.Adapter); Helper = (& $median $window.Helper) }
+  # The verdict reads the off phases: an empty window (NaN) or a sample without the helper's counter (-1) is no data.
+  if ($phases[$index] -like 'd,h,0,*' -and (-not $window.Count -or @($window | Where-Object { $_.Helper -lt 0 -or [double]::IsNaN($_.Adapter) }).Count)) {
+    $invalid.Add("phase $($index + 1) ($($phases[$index])) has no complete memory samples ($($window.Count) in its window)")
+  }
+  $row
 }
 $rows | ForEach-Object { '{0,-26} whole GPU {1,7:N0} MiB, helper counter {2,7:N0} MiB' -f $_.Phase, $_.Adapter, $_.Helper }
+if ($invalid.Count) { $invalid | ForEach-Object { "INVALID: $_" }; exit 2 }
 foreach ($kind in @(@{ Letters = 'e'; Name = 'beside DLSS' }, @{ Letters = 'g'; Name = 'beside Ray Reconstruction' })) {
   $off = @($rows | Where-Object { $_.Phase -eq "d,h,0,3840,2160,15,$($kind.Letters)" })
   # The first cycle apart: Streamline's first start keeps its device (11-03: +605 MiB, FG's own process = ATN's choice).
@@ -98,3 +124,4 @@ foreach ($kind in @(@{ Letters = 'e'; Name = 'beside DLSS' }, @{ Letters = 'g'; 
              else { 'no growth' }
   'Frame generation {0}, {1} more on / off cycles: helper counter {2:+0.0;-0.0} MiB a cycle, whole GPU {3:+0.0;-0.0} MiB a cycle: {4}' -f $kind.Name, ($Cycles - 1), $helperRise, $adapterRise, $reading
 }
+'PASS: frame generation generated in every on phase, the memory data is complete (the readings above are the result)'
