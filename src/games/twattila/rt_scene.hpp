@@ -108,6 +108,7 @@ struct Sliders {
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
   float reuse_balanced = 1.f;
+  float bounce_history = 0.f;  // Bounce History Check: 0 Default, 1 RTXDI, 2 kajiya
   float light_importance = 0.f;
   float light_steady = 0.f;
   float light_gradient_noise = 0.f;  // Torch Shadow Sampling: 0 NVIDIA (white noise), 1 Gradient
@@ -241,6 +242,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .reuse_lean = sliders.reuse_lean != 0.f,
       .reuse_near = sliders.reuse_near != 0.f,
       .reuse_balanced = static_cast<uint32_t>(sliders.reuse_balanced),
+      .bounce_history = static_cast<uint32_t>(sliders.bounce_history),
       .light_importance = sliders.light_importance != 0.f,
       .light_steady = sliders.light_steady != 0.f,
       .light_gradient_noise = sliders.light_gradient_noise != 0.f,
@@ -2693,6 +2695,17 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "to full path tracing, inside corners a little brighter.\n"
                      "Raytraced: more exact, heavier.",
           .labels = {"Off", "Basic", "Raytraced"},
+          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
+      },
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedBounceHistory",
+          .binding = &sliders->bounce_history,
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Bounce History Check (Experimental)",
+          .section = section,
+          .tooltip = "How bounce light re-checks its history. Default is closest to the reference; RTXDI skips the re-check (faster); kajiya refreshes it.",
+          .labels = {"Default", "RTXDI", "kajiya"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
       },
       new renodx::utils::settings::Setting{

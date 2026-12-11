@@ -107,6 +107,12 @@ constexpr uint32_t RT_RESTIR_COMPATIBLE = 1;
 constexpr uint32_t RT_RESTIR_DECORRELATE = 2;
 constexpr uint32_t RT_RESTIR_UNIFIED = 4;
 constexpr uint32_t RT_RESTIR_UNIFIED_HYBRID = 16;
+// Bounce History Check (Experimental; neither bit: today's, the kept light with Validate's re-check; older helpers ignore
+// them): RTXDI GI's form, no re-check (its temporal reuse keeps the stored radiance and never traces it again:
+// RTXDI-Library GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229); kajiya's, the re-check writing the light it
+// traced back (rtdgi diffuse_validate.rgen.hlsl:89-90). RTXDI's wins if both are set.
+constexpr uint32_t RT_RESTIR_HISTORY_RTXDI = 32;
+constexpr uint32_t RT_RESTIR_HISTORY_KAJIYA = 64;
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
 

@@ -192,6 +192,11 @@ struct Settings {
   // [OURS: tying the kept / refreshed choice to the bias mode, with no measurement: R-1847's PIC-REF (kept, refreshed,
   // no Validate) picks.]
   uint32_t reuse_balanced = 1;
+  // Bounce History Check (Experimental, with Path Tracing; bridge RT_RESTIR_HISTORY_*, R-1847): 0 Default, the form above
+  // (Validate's re-check, the light kept with Basic and Raytraced); 1 RTXDI, RTXDI GI's form, no re-check
+  // [REF RTXDI GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229]; 2 kajiya, the re-check's light written back in
+  // every mode [REF kajiya diffuse_validate.rgen.hlsl:89-90].
+  uint32_t bounce_history = 0;
   // Importance-Sampled Torch Shadows (Experimental): two shadow rays a pixel toward the local lights, picked by their light.
   bool light_importance = false;
   // Steady Torch Shadows (Experimental): every light a pixel reaches traced every frame, each soft ray to the same disk point.
@@ -4158,6 +4163,10 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .path_bounces = runtime.settings.path_bounces,
       .path_samples = runtime.settings.light_bounce_rays,
       .guides = host.guides_written(),
+      .restir_flags = runtime.settings.path_tracing
+                          ? (((runtime.settings.bounce_history == 1) ? dlaa_bridge::RT_RESTIR_HISTORY_RTXDI : 0u)
+                             | ((runtime.settings.bounce_history == 2) ? dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA : 0u))
+                          : 0u,
   };
   const bool bounced = dlaa_bridge::TraceBounce(native, request);
   const bool kept = !bounced && keep_last();
