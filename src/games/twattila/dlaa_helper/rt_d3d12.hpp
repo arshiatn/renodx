@@ -6107,9 +6107,19 @@ class RtScene12 {
           }
         }
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
-        // Log Details: the GI's entry into the mode and a change of its kernels (each mode row's window starts at the entry
-        // line and asserts the kernels its arm asked for; no counter).
+        // Log Details: the GI's entry into the mode and a change of its kernels and arms (each mode row's window starts at the
+        // entry line and asserts the kernels and the arm it asked for; no counter).
         if (unified_gi) {
+          if (details_) {
+            for (const auto& [bit, arm] : {std::pair{REUSE_UNIFIED_PAIRED, " +paired"}, std::pair{REUSE_UNIFIED_PERMUTE_HASH, " +permute_hash"},
+                                           std::pair{REUSE_UNIFIED_PERMUTE_CONSTANT, " +permute_constant"},
+                                           std::pair{REUSE_UNIFIED_DUAL_MOTION, " +dual_motion"}, std::pair{REUSE_UNIFIED_B6, " +b6"},
+                                           std::pair{REUSE_UNIFIED_RTXDI_DEFAULTS, " +rtxdi_defaults"}}) {
+              if ((constants.reuse_tests & bit) != 0) {
+                gi_kernels += arm;
+              }
+            }
+          }
           if (details_ && (unified_gi_entry || gi_kernels != unified_gi_kernels_)) {
             slow_report_ += std::format("{}[TW ray tracing] Unified mode GI {} at frame {}:{}.", (slow_report_.empty() ? "" : "\n"),
                                         (unified_gi_entry ? "enters" : "kernels"), frame, gi_kernels);

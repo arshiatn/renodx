@@ -1636,8 +1636,13 @@ void PathTraceTexel(uint2 id) {
     // PG0 A5 (b_u3_1205 4.1; restir_pg.md 3, 5 M5): the first ray's guiding weight w on its light, hit distance and
     // candidate weight, the one site PG1b (and vMF S2, pt_di_rtxdi.md R2.2 g) sets. A literal 1 in every build today:
     // x * 1 is exact in IEEE and DXC folds it (every hybrid header byte-equal: the W gate's list). Never p-hat / source
-    // density (Luminance x cos / (cos / pi) is not bit-equal to pi x Luminance).
+    // density (Luminance x cos / (cos / pi) is not bit-equal to pi x Luminance). MUTANT_FIRST_WEIGHT_LOADED (tests only,
+    // M-W): w from the constants (1 while frame < 2^31, not foldable), so the hybrid .cso list must differ.
+#if defined(MUTANT_FIRST_WEIGHT_LOADED)
+    const float first_weight = 1.f + (float)(frame >> 31);
+#else
     const float first_weight = 1.f;
+#endif
     arriving += sample_light * first_weight;
 #if !defined(TEXEL_READ_AGAIN)
     hit_sum += REBLUR_PATH_HIT(first_distance) * first_weight;
