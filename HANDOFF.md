@@ -10,7 +10,57 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-11 12:06 (owner: coord unless named)
+## State 12-11 15:21 (owner: coord unless named)
+
+- [ ] Done since 13:06 (log coord_\after_audits_1211.md):
+  - L1 fix round: swl1_1211 80398ea7b + C2 swl1c2_1211 7c1ffab74 (HELD for L4 + L5); delta check rvl1d running, then merge.
+  - L2: NS-6 SLOWER (B1 trace +0.302 ms battle, +4.184 ms forest), RR job SAME. Merge HELD on ATN's NRD-AO cost call + the B1 picture bar.
+  - L4 swl4_1211 634e3eff7: C1 SHaRC clear PASS; rvl4s PASS, rvl4o FIX FIRST (R-1847 sides backwards, B3 inert, C6 CPU baker) -> fix round running; C5 NS-6 running.
+  - fx12b round 3 fc91027b3; fqfx12d GO WITH NOTES to K (4 MUSTs) -> round 4 running.
+  - lmu3: U3 part 2 lmem cause = 24e667612 footprint cut (neighbour normal live across the Jacobian); V5 trace FAIL 424.8 MB (bar 68.7) -> lmu3 again, h4fix running.
+  - S8-H: fqs8h MUST fixed 46a0f9700; revert of 7e48bc64e (5th file broke H-b) + H-e GBV limit + K0 with s2k1.
+  - swj J1-J4 done (J2 grass OMM 6 = ATN look); SPMIS rev 2b + SP-M + SP-J done, SP-A running; CGNS bench fix round cgjf running.
+  - c17bp Delta 1 APPROVE WITH NITS; m6e merging c16p + c17bp into the train (mutants running).
+- [ ] P14 NS: chain 3 stopped (city_before1 commit abort 55.2 GB) -> chain 4 running (p14rb_1211\chain_ns4_1211.ps1).
+- [ ] Plan: R-1846 (PT DI temporal = previous frame's light), R-1847 corrected 15:2x (kept light = RTXDI's form; Validate + refresh = ours; PIC-REF 3 arms).
+- Log: tools\tw\testbin\scratch\coord_\after_audits_1211.md; plan all_plans_1127.md (plan_check CLEAN 15:21, 1408 ids).
+
+### Earlier state 12-11 13:06 (owner: coord unless named)
+
+- [ ] ATN 12-11 12:5x-13:0x decisions (plan notes): Agility 1.621.0 (R-1836, probe: safe on 595.79, 621-only items all 0); no
+  driver upgrade; parked R-1839..R-1844 (UAV on depth, fence barriers, batched copies, dump files / driver messages, LinAlg SM
+  6.10, DXR 2.0) until the GPU plan is done AND ATN updates his driver; CGNS: all 8 picks, Q4 = test both (M 3 / 5 vs paper M 1:
+  cost, noise, picture, bias) (R-1835, pap_design_1211.md sec 11). ATN at work until ~16:00.
+- [ ] Done since 12:46: c16pn 484af6988 (R-1830, gate 0 failures, mutants 67/67); pap (CGNS design); S-A (R-1821: async bar FAIL,
+  GPU time-slices the two processes; Fable fqswsa re-checking); nshang (no ngfx hang: the 180 s guard counted commit waits + the
+  table step; phase guard in ns_u3_job.ps1 + ns_fx12b_job.ps1); fx12b code (c43bcfcbc: RTXDI default, kajiya arm 1; Fable fqfx12b
+  re-checking); swl1 8fd828f11 (NRD + Basic defaults; C2 SHaRC 024e01eca HELD for L5; follow-ups running); swl2 (5 commits, NS-6
+  queued; Fable fqswl2 re-checking); wsw 845a5d6c0 (both reviews FIX FIRST: motion source M1 -> fix round running).
+- [ ] Running / queued GPU: fx12b chain (K -> NF -> NS, chain_fx12b_1211.ps1), NS-U3 resume 2, swl2 NS-6, wsw item 2, J1-J4 (swj),
+  p14rb, s2k1. CG-J (cgj_1211) writing CGNS jobs; rvpapo (Opus) pending, rvpaps (Sonnet) FIX FIRST (2 plan MUSTs) -> pap rev 2.
+- [ ] L4 inbox: tools\tw\testbin\scratch\coord_\l4_inbox_1211.md (swl2 B1 / B3 / B4 host halves, fx12b duplicate PSOs, P14 cap row).
+- [ ] b11 path unchanged: c17bp fix round -> 6e merger (fold c16p 484af6988) -> G0b -> c17q / controls / dry run; b11 waits for ATN.
+- Log: tools\tw\testbin\scratch\coord_\after_audits_1211.md; plan all_plans_1127.md (plan_check CLEAN 13:06, 1405 ids).
+
+### Earlier state 12-11 12:46 (owner: coord unless named)
+
+- [ ] ATN 12-11 12:2x-12:4x decisions (plan notes): picks 1-6 of the audit = official switches (R-1817 / R-1815 / R-1816 / R-1820 /
+  R-1823); stale 5 'Let's do them' (R-1826); swd Q1-Q5 (official sky form as Experimental if ours stays; SHaRC 2^22 + NVIDIA's
+  occupancy rule; SHaRC voxel rule; IGN only if it wins still + moving; async spike first); P14 = RTXPT uncapped default + our cap
+  as an Experimental row (R-801); R-1832 clamp = RTXDI form default, kajiya measured; b11 may wait (R-1542); papers CGNS + SPMIS
+  (R-1835, SPMIS design on Fable xHigh); Agility 1.619.6 go (R-1827 Q3, R-1836). Memory: official always also as Experimental.
+- [ ] Merged: def_1211 -> atn-mods d4cd9d08e (R-1681 RR before tone mapping default). Water: rev 14b FAIL (pre-written) -> NVIDIA
+  guide default; wsw_1211 add-on switch (NVIDIA / Constant / Faded Experimental row). Done today: kbs, dc4 (host 14 evidence
+  corrected), jemu (R-1834: official offsets don't fix junctions, ours stays measured), ser design (G1: SER off while SHaRC on).
+- [ ] Running: fx12b (R-1812 fix round, RTXDI default + kajiya arm + mode furnace), s2k1 (S8-H K0 + K1), nshang (NS-U3 teardown hang
+  + finish), c17bp fix round (rvc17bo M1 MS6), c16pn (c16p NITs), lt9 item 16 (fqb11d SHOULDs; fqb11d GO 0 MUST), swl1 (add-on
+  defaults), swj (J1-J4 A/Bs), swl2 (free shaders), swsa (async spike), wsw (water switch), fqp14 (P14 Fable re-check), pap
+  (CGNS design + site map), spmis (SPMIS design, Fable xHigh), agp (Agility probe).
+- [ ] b11 path: c16p 2b reviews APPROVE WITH NITS x2; c17bp reviews rvc17bs APPROVE WITH NITS / rvc17bo FIX FIRST (M1); then 6e
+  merger (S1 / S2 owner-rule fold, sites.h regenerated once) -> G0b on the merged DLL (fqb11d S-1) -> c17q / controls / dry run.
+- Log: tools\tw\testbin\scratch\coord_\after_audits_1211.md; plan all_plans_1127.md (plan_check CLEAN 12:46, 1397 ids).
+
+### Earlier state 12-11 12:06 (owner: coord unless named)
 
 - [ ] ATN 12-11 ~12:0x: R-1681 DECIDED: RR before tone mapping (D3, RRG 3.1) = default + judging domain (def_1211 flips Attila 64's
   row). All his in-game checks come after the whole GPU plan (+ CPU): look-gated official switches go on now (R-1815 / R-1816 /

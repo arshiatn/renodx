@@ -4,8 +4,8 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastere
 
 ### Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game)
 
-- Changed: Balanced ReSTIR Light (Experimental) is now Basic by default and in the RT/PT preset: Path Tracing's
-  ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier. A row saved at Off is cleared once; a saved Raytraced stays.
+- Unchanged here (no Path-Traced Global Illumination): only the hidden Balanced ReSTIR Light row's default (Basic)
+  changes; a row saved at Off is cleared once.
 
 ### Open items G04 (2026-11-22; built only, not run in game)
 
