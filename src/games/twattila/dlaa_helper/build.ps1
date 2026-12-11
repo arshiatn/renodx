@@ -7,6 +7,8 @@
 # and dxil.dll) into headers in that folder.
 $root = Resolve-Path "$PSScriptRoot\..\..\..\.."
 $out = if ($args.Count -gt 0) { $args[0] } else { Join-Path $root "build\tw_dlaa_helper" }
+# Absolute (a relative folder is the caller's): the exe's -ffile-prefix-map below needs the full path.
+$out = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).ProviderPath, $out))
 New-Item -ItemType Directory -Force $out | Out-Null
 Set-Location $out
 # Any failed step ends the script with exit 1 (a failed -ErrorAction Stop copy alone would only end its statement).
@@ -51,7 +53,9 @@ if ($rtxdi_found) { "RTXDI b67f61cd: found ($rtxdi)" } else { $sdk_missing += "R
 # build rt_regir_presample and its C++ (RTXDI's ReGIR.cpp, RISBufferSegmentAllocator.cpp beside main.cpp; RtxdiUtils.cpp
 # for Path-Traced Torch Light's reservoir layout and neighbour offsets).
 $regir = if ($rtxdi_found) { @('-D', 'PATH_REGIR', '-I', "$rtxdi\Include") } else { @() }
-$regir_cpp = if ($rtxdi_found) { @("-imsvc$rtxdi\Include", "$rtxdi\Source\ReGIR.cpp", "$rtxdi\Source\RISBufferSegmentAllocator.cpp", "$rtxdi\Source\RtxdiUtils.cpp") } else { @() }
+# The .cpp files relative to the tree, as main.cpp below (the exe's anonymous namespaces).
+$rtxdi_source = "$($rtxdi.Substring("$root".Length + 1))\Source"
+$regir_cpp = if ($rtxdi_found) { @("-imsvc$rtxdi\Include", "$rtxdi_source\ReGIR.cpp", "$rtxdi_source\RISBufferSegmentAllocator.cpp", "$rtxdi_source\RtxdiUtils.cpp") } else { @() }
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_trace.h" -Vn RT_TRACE "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_trace_omm.h" -Vn RT_TRACE_OMM "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_lights.h" -Vn RT_LIGHTS "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
@@ -448,10 +452,19 @@ $null = $pairing.AppendLine('}  // namespace twattila::dlaa_helper::pairing')
 Copy-Item "$PSScriptRoot\pairing\LICENSE.md" "$out\FALCOR_PAIRING_LICENSE.md" -Force -ErrorAction Stop
 # NVIDIA's Nsight Graphics SDK headers (Apache 2.0, include\nsight_graphics_sdk): main.cpp's frame boundaries for Nsight
 # Graphics, nothing without it.
+# Reproducible exe (R-1848): one commit builds the same bytes in any folder and on any rebuild. clang's
+# -ffile-prefix-map names the tree and the out folder relatively in __FILE__ (clang docs: "Remap file source paths in
+# debug info, predefined preprocessor macros and __builtin_FILE()"); /Brepro writes no time into the objects (clang-cl)
+# and a hash of the output as the PE timestamp (lld-link, clang-cl's linker here). The sources go to clang-cl relative
+# to the tree (from the tree's folder, objects and exe into $out): clang-cl names each anonymous namespace by a hash of
+# the main file's path as given, which -ffile-prefix-map does not change.
+Push-Location $root
 & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /O2 /MT /EHsc /DWIN32 /D_WINDOWS -DNOMINMAX `
+  /Brepro "/clang:-ffile-prefix-map=$root=." "/clang:-ffile-prefix-map=$out=out" `
   -D_ITERATOR_DEBUG_LEVEL=0 "-imsvc$root\include" "-imsvc$root\external\reshade" "-imsvc$root\external\DLSS\include" `
   "-imsvc$root\external\Streamline\include" @nvapi_include @omm_include @aftermath_include @fsr_include @xess_include @nrd_include @recorder_include @control_defines "/I$out" `
-  "$PSScriptRoot\main.cpp" @regir_cpp /Ferenodx-tw-dlaa64.exe /link /SUBSYSTEM:WINDOWS `
+  "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" @regir_cpp "/Fo$out/" "/Fe$out\renodx-tw-dlaa64.exe" /link /SUBSYSTEM:WINDOWS /Brepro `
   $ngx_lib @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
   delayimp.lib /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:d3d12.dll
+Pop-Location
 if ($LASTEXITCODE -ne 0) { throw "renodx-tw-dlaa64.exe failed to build (clang-cl exit $LASTEXITCODE)" }
