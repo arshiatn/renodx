@@ -1839,6 +1839,8 @@ class RtScene12 {
     rtxdi_offsets_.Reset();
     pairing_.Reset();
     pairing_failed_ = false;
+    unified_gi_frame_ = UINT32_MAX;
+    unified_gi_reasons_ = 0;
     torch_irradiance_.Reset();
     regir_cells_.Reset();
 #if defined(RENODX_RTXDI_DI)
@@ -5993,7 +5995,8 @@ class RtScene12 {
           if (unified_gi && details_) {
             gi_kernels += " rt_path_probe_unified";
           }
-          list->SetPipelineState((unified_gi ? path_probe_unified_pipeline_ : path_probe_pipeline_).Get());
+          const ComPtr<ID3D12PipelineState>& probe_pipeline = (unified_gi ? path_probe_unified_pipeline_ : path_probe_pipeline_);
+          list->SetPipelineState(probe_pipeline.Get());
 #else
           list->SetPipelineState(path_probe_pipeline_.Get());
 #endif
