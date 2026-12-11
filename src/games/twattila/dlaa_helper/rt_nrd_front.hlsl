@@ -7,9 +7,9 @@
 // the normal (from the depth as the rays' start, or the G-buffer's where a request has it) always. NRD_FRONT_SUN (SIGMA;
 // rt_trace.cs_6_5.hlsl: each pixel's ray toward a point of the sun's disk, its lit share and blocker's distance): the
 // penumbra's world radius and the share that came through what blocked it (leaves, cloth, smoke; one ray under NRD) as its
-// translucency. NRD_FRONT_AMBIENT (REBLUR's occlusion): the rays' open share as the normalized hit distance (the range is
-// its 1). NRD_FRONT_BOUNCE (REBLUR on the Light Bounce, a texel each bounce_scale render pixels): its light and hit
-// distance. NRD_FRONT_REFLECT (REBLUR on the reflections): their light and hit distance packed in place.
+// translucency. NRD_FRONT_AMBIENT (REBLUR's occlusion): the rays' mean normalized hit distance as rt_trace made it
+// (the range is its 1). NRD_FRONT_BOUNCE (REBLUR on the Light Bounce, a texel each bounce_scale render pixels): its
+// light and hit distance. NRD_FRONT_REFLECT (REBLUR on the reflections): their light and hit distance packed in place.
 // Build (build.ps1, with NRD's Shaders folder): dxc -T cs_6_5 -D NRD_FRONT_<signal> -Vn RT_NRD_FRONT_<signal>.
 #include "./rt_scene.hlsli"
 #include "NRD.hlsli"
@@ -42,6 +42,17 @@ cbuffer Bounce : register(b2) {
   uint bounce_scale;
   uint bounce_padding;
 };
+#if defined(NRD_BOUNCE_MOTION)
+// R-1814 (swd_1211 B3): the Light Bounce REBLUR's IN_MV, surface motion with the objects' ("old = new + MV", 2D
+// screen-space, non-jittered) [NV: NRD README.md:437-442], at its grid: the render pixels' motion (rt_d3d12.hpp
+// motion_, RG16F, pixels) at each texel's centre pixel, in texels (/ bounce_scale); nrd_d3d12.hpp's
+// motionVectorScale (1 / the denoiser's size) makes it uv. Shader half only: built with -D NRD_BOUNCE_MOTION once the
+// host binds both (swd_1211 L4: t16 an SRV range of its own or another free slot, u89 after PAIRING, R16G16_FLOAT
+// at the grid size, then IN_MV of the bounce signal whenever RT_SCENE_TRACE_MOTION; RENODX_TW_TEST_NRD_CAMERA_MOTION
+// keeps camera-only); until then no build defines it.
+Texture2D<float2> render_motion : register(t16);
+RWTexture2D<float2> bounce_motion : register(u89);
+#endif
 #elif defined(NRD_FRONT_REFLECT)
 Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none)
 Texture2D<float> guide_roughness : register(t14);
@@ -68,6 +79,9 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(NRD_FRONT_BOUNCE)
   if (id.x >= bounce_width || id.y >= bounce_height) return;
   const int2 pixel = min(int2(id.xy * bounce_scale + bounce_scale / 2u), int2(width, height) - 1);
+#if defined(NRD_BOUNCE_MOTION)
+  bounce_motion[id.xy] = render_motion[pixel] / (float)bounce_scale;
+#endif
 #else
   if (id.x >= width || id.y >= height) return;
   const int2 pixel = int2(id.xy);
@@ -134,9 +148,9 @@ void main(uint3 id : SV_DispatchThreadID) {
       REBLUR_FrontEnd_GetNormHitDist(hit_distance[id.xy], depth, REBLUR_HIT_DISTANCE_PARAMETERS, 1.f);
   signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(bounce[id.xy].rgb, bounce_hit, true);
 #elif defined(NRD_FRONT_AMBIENT)
-  // On purpose (ATN 11-22): the open share, not NRD's mean of min(hit, range) / range, so every blocked ray counts as a
-  // contact: the AO NRD shows is the one the built-in denoisers show (NRD's own is lighter near far blockers).
-  // [OURS: deviation from NRD.hlsli:55-58 / README.md:333-344 (ATN 11-22)]
+  // NRD's own: rt_trace's mean of each ray's normalized hit distance (min(hit, range) / range; a miss 1) [NV: NRD.hlsli
+  // :55-58 "normalized hit distance is AO", README.md:333-373], made there (rt_trace.cs_6_5.hlsl NRD_AMBIENT). Under
+  // CONTROL_NRD_AO_OPEN_SHARE (tests only) rt_trace's open share, ATN 11-22's [OURS], as before 12-11.
   signal[id.xy] = ambient[id.xy];
 #endif
 }

@@ -74,7 +74,18 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
     return;
   }
   const float3 normal = tile_normal[center_texel];
+#if defined(RR_REFLECT_RAW)
+  // #48 (R-1820, swd_1211 B4): under Ray Reconstruction (PATH_RAW) no filter and no Steadier Water clamp, the pixel's
+  // own samples (radius 0; the history writes above stay): RR is the one denoiser, given independent samples, the
+  // other denoising passes off [NV: DLSS-RR Integration Guide 3.5, rrg.txt:712-713, :756-757]. Shader half only, dead
+  // code until the host's (swd_1211 L4: neither PATH_SPECULAR_HISTORY nor PATH_REFLECT_STEADY under
+  // RT_REFLECTIONS_RAW) and water14b's verdict; then this #if becomes !defined(CONTROL_RR_REFLECT_KEPT) (today's).
+  const bool raw = (path_flags & PATH_RAW) != 0u;
+  const int radius = raw ? 0 : (int)round(saturate(sqrt(ReflectAlpha(guide_roughness[id.xy])) * 3.f) * 2.f);
+#else
+  const bool raw = false;
   const int radius = (int)round(saturate(sqrt(ReflectAlpha(guide_roughness[id.xy])) * 3.f) * 2.f);
+#endif
   const float plane_tolerance = 0.02f + 0.020003827f * position.w;
   float3 lit = 0.f;
   float share = 0.f;
@@ -97,7 +108,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
     }
   }
   float4 filtered = (weights > 0.f) ? float4((share > 0.f) ? lit / share : 0.f, share / weights) : center;
-  if (radius == 0 && (path_flags & PATH_REFLECT_STEADY) != 0u && filtered.a > 0.f) {
+  if (radius == 0 && !raw && (path_flags & PATH_REFLECT_STEADY) != 0u && filtered.a > 0.f) {
     float3 low = 65504.f;
     float3 high = 0.f;
     [loop]

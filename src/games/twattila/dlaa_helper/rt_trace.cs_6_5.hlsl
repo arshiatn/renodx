@@ -8,8 +8,9 @@
 // frame), per pixel from its world position: the sun's visibility (one ray toward the sun: 0 blocked, 1 lit; 1 for the
 // sky, planar surfaces facing away and frames without a sun; for soft shadows also the blocker's distance into
 // sun_rays, which rt_soft.cs_6_5.hlsl turns into penumbras) and the ambient visibility (cosine-weighted rays around the
-// normal, as far as the range: the share that escapes; at a quarter rate one pixel of each 2 x 2 block, another each
-// frame, traces for the block); the local lights' shadows are a pass of their own after it (rt_lights.cs_6_5.hlsl).
+// normal, as far as the range: the share that escapes, for NRD their mean normalized hit distance; at a quarter rate
+// one pixel of each 2 x 2 block, another each frame, traces for the block); the local lights' shadows are a pass of
+// their own after it (rt_lights.cs_6_5.hlsl).
 // Leaves are alpha-tested (their holes let light through); with Light Through Leaves (v11) each leaf the sun's ray
 // meets also lets LEAF_TRANSMITTANCE of it through, and each cloth or sail THIN_TRANSMITTANCE.
 // The ambient visibility is kept over frames (v11): where the last trace saw the same surface (its positions, the last
@@ -77,10 +78,16 @@ void main(uint3 id : SV_DispatchThreadID) {
     // The rays spread over the hemisphere: each its band of the cosine-weighted disk's radius, the golden angle from
     // the last, the set turned per pixel by interleaved gradient noise and jittered within the bands. Less noise than
     // independent rays (Ray Reconstruction left ~20% of theirs), and what is left settles faster.
-    // dev: DLSS-RR Integration Guide 3.5, printed p17-18 (white noise under RR; X20), because v96 chose the gradient
-    // turn under RR by RR's residual (a third of white noise's, denoisers R25); it stays until the motion numbers (G6).
-    // AO_TURN_WHITE (a lab arm for G6, never a player's): under RR white noise, new each frame (index 1: the band
-    // jitter takes 0).
+    // Under Ray Reconstruction NVIDIA's form is white noise, new each frame [NV: DLSS-RR Integration Guide 3.5, rrg.txt
+    // :715 "white noise", :727 no screen-space dithering, :728 no sampling pattern shared across the screen]. The
+    // gradient turn stays the default under RR too [OURS: measured, G6 12-01 (HANDOFF.md:1089-1093; testbin
+    // scratch scene_/g6/results_still_20261201_000603, results_pan_20261201_001416 verdict.txt): after RR white's
+    // AO temporal noise was worse, +8.9 SE still and +15.7 SE in a pan, its AO edge error -3.0 SE still (better) and
+    // +5.8 SE in a pan; coord kept IGN; v96 before it (RR's residual a third of white noise's, denoisers R25)]. With
+    // NRD the gradient turn is NVIDIA's own form: low-discrepancy sampling is "a must for REBLUR-based Ambient ...
+    // Occlusion" [NV: NRD README.md:903]. AO_TURN_WHITE (sh 3, swd_1211 A5): RRG's form, under RR (index 1: the band
+    // jitter takes 0). A lab arm until J1 (swj_1211) and coord set the default; a flip makes it white only where RR
+    // denoises the AO, RECONSTRUCTED && !NRD_AMBIENT (under RT_AO_REBLUR REBLUR does), CONTROL_AO_TURN_IGN = today's.
 #if defined(AO_TURN_WHITE)
     const float turn = ((flags & RECONSTRUCTED) != 0u) ? Random(uint4(id.xy, frame, DIM_AO_JITTER + 1u))
                                                        : InterleavedGradientNoise(float2(id.xy));
@@ -89,6 +96,23 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
     const float band_jitter = Random(uint4(id.xy, frame, DIM_AO_JITTER));
     uint escaped = 0u;
+#if !defined(CONTROL_NRD_AO_OPEN_SHARE)
+    // For NRD (REBLUR's occlusion, rt_nrd_front.hlsl) each ray's normalized hit distance, averaged: "normalized hit
+    // distance is AO" [NV: NRD Shaders/NRD.hlsli:55-58], each path's hitT normalized, then averaged [NV: NRD README.md
+    // :333-373; NRD-Sample Shaders/TraceOpaque.cs.hlsl:741-778, :837 (OCCLUSION: the mean is the input)], a miss 1
+    // (its INF hitT saturates). The normalization is REBLUR_FrontEnd_GetNormHitDist [NV: NRD.hlsli:597-602, :822-827]
+    // with the HitDistanceParameters the host gives this REBLUR (rt_d3d12.hpp "NRD REBLUR (AO)"; README.md:936: the
+    // same parameters both ends): t / range [OURS: A = the AO range, a player setting, where the rays end, so a miss is
+    // exactly 1 and the AO keeps a world-space radius; B = 0 (NRDSettings.h:226 asks > 0; nothing divides by it,
+    // Reblur.cpp:334, NRD.hlsli:601), C = 1; NRD's default is 3 / 0.1 / 20 (NRDSettings.h:221-231): 3 m + 0.1 viewZ].
+    // The nearest hit, so the rays are not accept-first here (the same alpha test and caps, TRACE_NEAREST_REACHING);
+    // the grass ray's hit counts at its own t (past MAX_CANDIDATES blades TRACE_NEAREST commits one untested, the same
+    // block rule as Occluded's: at most GRASS_AMBIENT_RANGE / range off). CONTROL_NRD_AO_OPEN_SHARE (tests only): the
+    // open share for NRD too, today's (ATN 11-22's [OURS], superseded 12-11 by the official-method rule). The built-in
+    // denoisers and RR keep the share.
+    const bool nrd_hit_distance = (flags & NRD_AMBIENT) != 0u;
+    float reached = 0.f;
+#endif
     [loop]
     for (uint ray = 0; ray < ambient_rays; ++ray) {
       const float3 direction = CosineDirection(depth_normal, ((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f));
@@ -99,13 +123,32 @@ void main(uint3 id : SV_DispatchThreadID) {
       ao_ray.Direction = direction;
       ao_ray.TMin = 0.f;
       ao_ray.TMax = ambient_range;
+#if !defined(CONTROL_NRD_AO_OPEN_SHARE)
+      if (nrd_hit_distance) {
+        // ao_ray.TMax becomes the nearest hit's t (the range: none).
+        TRACE_NEAREST_REACHING(ao_hit, ao_ray, NO_GRASS_SMOKE)
+        if (ao_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ao_ray.TMax = ao_hit.CommittedRayT();
+        if (near_grass) {
+          RayDesc grass_ray = ao_ray;
+          grass_ray.TMax = min(ao_ray.TMax, GRASS_AMBIENT_RANGE);
+          TRACE_NEAREST(grass_hit, grass_ray, GRASS_STILL)
+          if (grass_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ao_ray.TMax = grass_hit.CommittedRayT();
+        }
+        reached += ao_ray.TMax / ambient_range;
+        continue;
+      }
+#endif
       OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
       if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
           && !(near_grass && Occluded(ambient_origin, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
         ++escaped;
       }
     }
+#if defined(CONTROL_NRD_AO_OPEN_SHARE)
     ambient_visibility = (float)escaped / ambient_rays;
+#else
+    ambient_visibility = (nrd_hit_distance ? reached : (float)escaped) / ambient_rays;
+#endif
   }
   const bool kept = (flags & AMBIENT_OCCLUSION) != 0u && ambient_rays != 0u && (flags & NRD_AMBIENT) == 0u;
   if (!quarter) {
