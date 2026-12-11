@@ -1716,7 +1716,43 @@ void PathTraceTexel(uint2 id) {
         Random(uint4(id, frame, DIM_FIRST_MERGE)));
 #endif
   uint2 previous_pixel;
+#if defined(UNIFIED_PT)
+  bool history_seen = (path_flags & PATH_REUSE_HISTORY) != 0u && SeenLastFrame(position.xyz, previous_pixel);
+  // The unified mode's camera-only dual motion vectors (U3 item 6, an arm: REUSE_UNIFIED_DUAL_MOTION; the mode keeps
+  // today's reject until Q-U3 picks): where last frame showed a nearer surface (an occluder) at this one's place, the
+  // second guess takes the history from as far beside that place as the occluder has moved on the screen since (its
+  // last position, which a camera-only model holds still, seen by both cameras). The guess then passes the same normal
+  // and depth tests as the first (a unit that moved fails them: today's reject). src: Zeng et al. 2021, "Temporally
+  // Reliable Motion Vectors for Real-time Ray Tracing", via Falcor ComputeReuseMotionVector.cs.slang :69-91 (off by
+  // default there: ReSTIRPathTracing.h :96); [P26 §6.4]. deviation (CD12): camera only (no motion texture: the game's
+  // motion exists only at the upscale request, F5); the occluder taken as nearer by 10 % (HistoryDepthMatches' margin).
+  // CONTROL_DUAL_MOTION_UNTESTED (a mutant that must read worse on disocclusion recovery): the guess without the tests.
+  bool second_guess = false;
+  if (!history_seen && (path_flags & (PATH_REUSE_HISTORY | PATH_HISTORY_VALID)) == (PATH_REUSE_HISTORY | PATH_HISTORY_VALID)
+      && (reuse_tests & REUSE_UNIFIED_DUAL_MOTION) != 0u) {
+    const float4 clip = ClipOf(position.xyz, previous_view_projection);
+    const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+    if (clip.w > 0.f && all(uv >= 0.f) && all(uv < 1.f)) {
+      const uint2 first = min(uint2(uv * float2(width, height)), uint2(width, height) - 1u);
+      const float4 occluder = previous_positions[uint3(first, previous_positions_slice)];
+      const float occluder_depth = ClipOf(occluder.xyz, previous_view_projection).w;
+      const float4 occluder_now = ClipOf(occluder.xyz, view_projection);
+      if (occluder.w > 0.f && occluder_depth < 0.9f * clip.w && occluder_now.w > 0.f) {
+        const float2 occluder_pixel = (occluder_now.xy / occluder_now.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height);
+        const float2 here = float2(min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)) + 0.5f;
+        const int2 guess = int2(floor(here + (float2(first) + 0.5f - occluder_pixel)));
+        if (all(guess >= 0) && all(guess < int2(width, height))) {
+          previous_pixel = uint2(guess);
+          history_seen = true;
+          second_guess = true;
+        }
+      }
+    }
+  }
+  if (history_seen) {
+#else
   if ((path_flags & PATH_REUSE_HISTORY) != 0u && SeenLastFrame(position.xyz, previous_pixel)) {
+#endif
 #if defined(REUSE_HISTORY_TRACE)
     surface_normal[id].w = 1.f;
 #endif
@@ -1742,10 +1778,16 @@ void PathTraceTexel(uint2 id) {
     Reservoir previous = LoadReservoir(reuse_samples[1u - set], reuse_data[1u - set], previous_texel);
     // Last frame's reservoir was made for a surface facing about the same way and at its depth (its texel's centre pixel;
     // CONTROL_HISTORY_NO_DEPTH: the normal alone, today's), else a new history starts.
+#if defined(UNIFIED_PT) && defined(CONTROL_DUAL_MOTION_UNTESTED)
+    if (!second_guess && dot(LoadReceiverNormal(reuse_data[1u - set], previous_texel), normal) < 0.8f) previous.count = 0.f;
+#else
     if (dot(LoadReceiverNormal(reuse_data[1u - set], previous_texel), normal) < 0.8f) previous.count = 0.f;
+#endif
     const float4 held = previous_positions[uint3(min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u),
                                                  previous_positions_slice)];
-#if !defined(CONTROL_HISTORY_NO_DEPTH)
+#if defined(UNIFIED_PT) && defined(CONTROL_DUAL_MOTION_UNTESTED)
+    if (!second_guess && !HistoryDepthMatches(held, position.xyz)) previous.count = 0.f;
+#elif !defined(CONTROL_HISTORY_NO_DEPTH)
     if (!HistoryDepthMatches(held, position.xyz)) previous.count = 0.f;
 #endif
     // The temporal shift (X04, F-T1, F-T1K): the history's sample was made from last frame's rays' start at the texel

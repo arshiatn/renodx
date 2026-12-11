@@ -69,6 +69,8 @@ RT_REUSE_BIT REUSE_BIAS_PAIRWISE = 16777216u;
 RT_REUSE_BIT REUSE_UNIFIED_PAIRED = 33554432u;
 RT_REUSE_BIT REUSE_UNIFIED_PERMUTE_HASH = 67108864u;
 RT_REUSE_BIT REUSE_UNIFIED_PERMUTE_CONSTANT = 134217728u;
+// _DUAL_MOTION (item 6, RENODX_TW_UNIFIED_DUAL_MOTION): the history's camera-only second guess past an occluder.
+RT_REUSE_BIT REUSE_UNIFIED_DUAL_MOTION = 268435456u;
 // R-879: the old names for rt_d3d12.hpp's two uses only, until its own hunk (renames + the old switches refused) lands
 // there; that hunk deletes these two lines.
 RT_REUSE_BIT REUSE_TEST_JACOBIAN_SATURATE = REUSE_TEST_JACOBIAN_ABS;
