@@ -5738,6 +5738,8 @@ class RtScene12 {
         if (rtxdi_defaults) {
           constants.flags &= ~PATH_PERMUTE;
           constants.reuse_tests |= REUSE_TEST_VALIDATE_KEEP_LIGHT;
+        } else {
+          constants.reuse_tests &= ~REUSE_UNIFIED_RTXDI_DEFAULTS;  // not half an arm: its W form needs the Basic twin
         }
         if (unified_gi && pairing_) {
           const D3D12_UNORDERED_ACCESS_VIEW_DESC pairing_view = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
