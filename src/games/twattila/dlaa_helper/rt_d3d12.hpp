@@ -3080,23 +3080,25 @@ class RtScene12 {
         if (template_builds + set.clusters > TEMPLATE_BUILDS && !build_templates()) break;
         for (uint32_t cluster = 0; cluster < set.clusters; ++cluster) {
           const auto& [desc_vertex, desc_vertices, desc_triangle, desc_triangles] = set.descs[cluster];
-          auto& arg = template_args[template_builds];
-          arg = {};
-          arg.triangleCount = desc_triangles;
-          arg.vertexCount = desc_vertices;
-          arg.indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT;
-          arg.baseGeometryIndexAndFlags = set.template_masked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
-                                                              : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE;
-          arg.indexBufferStride = 1;
-          arg.geometryIndexAndFlagsBufferStride = 4;
-          arg.geometryIndexAndFlagsBuffer = template_geometry_->GetGPUVirtualAddress();
-          arg.indexBuffer = set_pool_->GetGPUVirtualAddress() + ((uint64_t{set.offset} + set.clusters) * 16) + (uint64_t{desc_triangle} * 3);
+          // Built in a local, then stored once: its bitfields' stores would read the write-combined upload memory.
+          NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg = {
+              .triangleCount = desc_triangles,
+              .vertexCount = desc_vertices,
+              .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
+              .baseGeometryIndexAndFlags = static_cast<NvU32>(set.template_masked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
+                                                                                  : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
+              .indexBufferStride = 1,
+              .geometryIndexAndFlagsBufferStride = 4,
+              .indexBuffer = set_pool_->GetGPUVirtualAddress() + ((uint64_t{set.offset} + set.clusters) * 16) + (uint64_t{desc_triangle} * 3),
+              .geometryIndexAndFlagsBuffer = template_geometry_->GetGPUVirtualAddress(),
+          };
           if (set.micromaps) {
             arg.opacityMicromapIndexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_32BIT;
             arg.opacityMicromapIndexBufferStride = 4;
             arg.opacityMicromapArray = set.micromaps->GetGPUVirtualAddress();
             arg.opacityMicromapIndexBuffer = set.micromap_inputs->GetGPUVirtualAddress() + set.micromap_indices + (uint64_t{desc_triangle} * 4);
           }
+          template_args[template_builds] = arg;
           template_destinations[template_builds] = templates_->GetGPUVirtualAddress() + (uint64_t{set.template_first + cluster} * template_bytes_);
           ++template_builds;
         }
@@ -9586,23 +9588,25 @@ class RtScene12 {
             new_templated_sets.push_back(&set);
             for (uint32_t cluster = 0; cluster < set.clusters; ++cluster) {
               const auto& [desc_vertex, desc_vertices, desc_triangle, desc_triangles] = set.descs[cluster];
-              auto& arg = template_args[template_builds];
-              arg = {};
-              arg.triangleCount = desc_triangles;
-              arg.vertexCount = desc_vertices;
-              arg.indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT;
-              arg.baseGeometryIndexAndFlags = masked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
-                                                     : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE;
-              arg.indexBufferStride = 1;
-              arg.geometryIndexAndFlagsBufferStride = 4;
-              arg.geometryIndexAndFlagsBuffer = template_geometry_->GetGPUVirtualAddress();
-              arg.indexBuffer = set_pool_->GetGPUVirtualAddress() + ((uint64_t{set.offset} + set.clusters) * 16) + (uint64_t{desc_triangle} * 3);
+              // Built in a local, then stored once: its bitfields' stores would read the write-combined upload memory.
+              NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg = {
+                  .triangleCount = desc_triangles,
+                  .vertexCount = desc_vertices,
+                  .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
+                  .baseGeometryIndexAndFlags = static_cast<NvU32>(masked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
+                                                                         : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
+                  .indexBufferStride = 1,
+                  .geometryIndexAndFlagsBufferStride = 4,
+                  .indexBuffer = set_pool_->GetGPUVirtualAddress() + ((uint64_t{set.offset} + set.clusters) * 16) + (uint64_t{desc_triangle} * 3),
+                  .geometryIndexAndFlagsBuffer = template_geometry_->GetGPUVirtualAddress(),
+              };
               if (set.micromaps) {
                 arg.opacityMicromapIndexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_32BIT;
                 arg.opacityMicromapIndexBufferStride = 4;
                 arg.opacityMicromapArray = set.micromaps->GetGPUVirtualAddress();
                 arg.opacityMicromapIndexBuffer = set.micromap_inputs->GetGPUVirtualAddress() + set.micromap_indices + (uint64_t{desc_triangle} * 4);
               }
+              template_args[template_builds] = arg;
               template_destinations[template_builds] = templates_->GetGPUVirtualAddress() + (uint64_t{first_template + cluster} * template_bytes_);
               ++template_builds;
             }
@@ -10378,19 +10382,20 @@ class RtScene12 {
           for (uint32_t first = 0; first < unit_triangles && cluster_count - templated_clusters < built_limit_; first += cluster_triangles) {
             const uint32_t count = std::min(cluster_triangles, unit_triangles - first);
             assert(cluster_count - compact_clusters < slot->cluster_captures);
-            auto& arg = args[cluster_count - compact_clusters];
-            arg = {};
-            arg.clusterId = cluster_count;
-            arg.triangleCount = count;
-            arg.vertexCount = count * 3;
-            arg.indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT;
-            arg.baseGeometryIndexAndFlags = cluster_count
-                                            | (masked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
-                                                      : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE);
-            arg.indexBufferStride = 1;
-            arg.vertexBufferStride = 16;
-            arg.indexBuffer = cluster_indices_->GetGPUVirtualAddress();
-            arg.vertexBuffer = vertex_buffer_->GetGPUVirtualAddress() + (uint64_t{first_vertex} + uint64_t{first} * 3) * 16;
+            // Built whole, then stored once: its bitfields' stores would read the write-combined upload memory.
+            args[cluster_count - compact_clusters] = {
+                .clusterId = cluster_count,
+                .triangleCount = count,
+                .vertexCount = count * 3,
+                .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
+                .baseGeometryIndexAndFlags = cluster_count
+                                             | (masked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
+                                                       : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
+                .indexBufferStride = 1,
+                .vertexBufferStride = 16,
+                .indexBuffer = cluster_indices_->GetGPUVirtualAddress(),
+                .vertexBuffer = vertex_buffer_->GetGPUVirtualAddress() + (uint64_t{first_vertex} + uint64_t{first} * 3) * 16,
+            };
             cluster_records[cluster_count - compact_clusters] = {(masked ? uv_offset + first * 3 : UINT32_MAX), normal_offset + first,
                                                                  slice | (record_flags << 16),
                                                                  (masked ? std::bit_cast<uint32_t>(cutoff_of(capture_flags)) : 0u)};
@@ -10871,14 +10876,14 @@ class RtScene12 {
     if (ptlas_ == nullptr && std::ranges::any_of(meshes_, [](const auto& entry) { return entry.second.placed; })) {
       // The records' BLAS addresses (bit 0: drawn moving now, bit 1: grass, bit 2: drawn this frame: from the drawn list
       // when it holds the placed meshes (RT_DRAWN_PLACED) and is not full, else every one; bit 3: all its instances in this
-      // request's placements), then the jobs.
+      // request's placements), then the jobs. The table is built in record_blas_ and copied once: its ORs would read the
+      // write-combined upload memory, which Microsoft forbids (ID3D12Resource::Map remarks).
       CpuMark(L"BLAS table");
-      auto* record_blas = reinterpret_cast<uint64_t*>(slot->jobs_data);
-      std::fill_n(record_blas, STATIC_RECORDS, uint64_t{0});
+      std::ranges::fill(record_blas_, uint64_t{0});
       const bool drawn_known = (shared.rt_flags & dlaa_bridge::RT_DRAWN_PLACED) != 0 && drawn_count < dlaa_bridge::RT_DRAWN;
       for (const auto& [key, mesh] : meshes_) {
         if (mesh.placed) {
-          record_blas[mesh.record] = mesh.blas.address | (mesh.grass ? 2u : 0u) | ((!drawn_known || mesh.drawn_frame == scene_frame) ? 4u : 0u) | (mesh.moved ? 16u : 0u)
+          record_blas_[mesh.record] = mesh.blas.address | (mesh.grass ? 2u : 0u) | ((!drawn_known || mesh.drawn_frame == scene_frame) ? 4u : 0u) | (mesh.moved ? 16u : 0u)
                                      | (mesh.solid_cut_out ? 32u : 0u);
         }
       }
@@ -10892,12 +10897,12 @@ class RtScene12 {
         }
         Mesh& mesh = found->second;
         mesh.drawn_frame = scene_frame;
-        record_blas[mesh.record] |= 4u;
+        record_blas_[mesh.record] |= 4u;
         if ((draw.flags & dlaa_bridge::RT_PLACE_MOVING) != 0) {
           mesh.moved = true;
-          record_blas[mesh.record] |= 17u;
+          record_blas_[mesh.record] |= 17u;
         }
-        if ((draw.flags & dlaa_bridge::RT_PLACE_WHOLE) != 0) record_blas[mesh.record] |= 8u;
+        if ((draw.flags & dlaa_bridge::RT_PLACE_WHOLE) != 0) record_blas_[mesh.record] |= 8u;
         const std::array<uint32_t, 8> job = {placed_drawn, draw.instances, draw.first_vertex,
                                              (mesh.foliage ? PLACE_FOLIAGE : 0u) | ((draw.flags & dlaa_bridge::RT_PLACE_HIDDEN) != 0 ? PLACE_HIDDEN : 0u)
                                                  | (mesh.grass ? PLACE_GRASS : 0u) | (mesh.solid_cut_out ? PLACE_CUT_OUT : 0u),
@@ -10917,6 +10922,7 @@ class RtScene12 {
         }
       }
       CpuMark(L"place copy");
+      std::memcpy(slot->jobs_data, record_blas_.data(), PLACE_TABLE_BYTES);
       // All this TLAS can hold: the CPU's, this request's drawn and the last dispatch's descs (the kept ones come from those,
       // so none is cut); no clear and no build past them. The last dispatch's: the newest count read (TakePlacedCount) and
       // what each trace since then drew, the most its dispatch can have added (R-948: their counts are not read yet).
@@ -14499,6 +14505,9 @@ class RtScene12 {
   bool pools_said_ = false;
   ComPtr<ID3D12Fence> fence_;
   std::unordered_map<uint64_t, Mesh> meshes_;
+  // The placed meshes' BLAS table, built here and copied whole into a slot's jobs upload; one serves every slot, as one
+  // trace records at a time.
+  std::vector<uint64_t> record_blas_ = std::vector<uint64_t>(STATIC_RECORDS);
   uint64_t builds_ = 0;
   std::vector<Release> releases_;
   // The static BLASes' pools (BlasPlace): the builds' and the compacted ones', each its chunks.
