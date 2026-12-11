@@ -4,7 +4,15 @@
 
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
-## Dev, Ray Reconstruction before tone mapping (2026-12-11; built only, not stamped, not installed, not run in game)
+## Dev, Water Ray Reconstruction Guide (2026-12-11; built only, not stamped, not installed, not run in game)
+
+- Changed (64-bit): Ray Reconstruction reads the water with NVIDIA's guide by default (brighter at grazing angles, as
+  every other surface): NVIDIA's DLSS-RR programming guide 4.2.1.
+- New (64-bit): Water Ray Reconstruction Guide (Experimental) in the anti-aliasing's More Options, with Ray
+  Reconstruction on: NVIDIA (default), Constant (the older guide) or Faded (NVIDIA's while the camera rests, Constant
+  once the water moves a display pixel a frame, at every render scale).
+- Dev: a traced frame (FrameTrace) writes the water's motion census, the water pixels by display pixels a frame.
+
 
 - Changed: Denoise Before Tone Mapping (Experimental) is now on by default (64-bit): Ray Reconstruction cleans the
   scene's light before tone mapping, NVIDIA's order.

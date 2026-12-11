@@ -1765,6 +1765,9 @@ float engine_code_row = 1.f;
 // Denoise Before Tone Mapping (Experimental, 64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp
 // Settings::rr_before_tone_map.
 float rr_before_tone_map_row = 0.f;
+// Water Ray Reconstruction Guide (Experimental, 64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp
+// Settings::water_guide in the row's order (WATER_GUIDE_NVIDIA, _CONSTANT, _FADED).
+float water_guide_row = 0.f;
 // Faster Render Lists (on by default; graphics_page.hpp): engine_code.hpp's render list push site.
 float render_lists_row = 1.f;
 // Faster Job Wake-Ups (Experimental, off; graphics_page-style row below): engine_code.hpp's job system sites.
@@ -2337,6 +2340,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
   aa_settings.linear_frame = IsHDRMode();  // t00 writes linear in the HDR modes (rrbi_ G0); SDR as before (aaf_ 11-26)
   aa_settings.rr_before_tone_map = ATTILA64 && rr_before_tone_map_row != 0.f;
+  if constexpr (ATTILA64) {
+    aa_settings.water_guide = static_cast<uint32_t>(std::clamp(static_cast<int>(water_guide_row), 0, 2));
+  }
   aa_settings.stretched_debug_view = sss_settings.enabled && sss_settings.debug_view != 0;
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
@@ -3605,6 +3611,17 @@ void ConfigureAddon() {
         .tooltip = "Ray Reconstruction cleans the scene's light before exposure, bloom and tone mapping (NVIDIA's order).\n"
                    "Can change dark areas.",
         .labels = {"Off", "On"},
+    });
+    rr_inputs.push_back(new renodx::utils::settings::Setting{
+        .key = "WaterRayReconstructionGuide",
+        .binding = &water_guide_row,
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = 0.f,
+        .label = "Water Ray Reconstruction Guide (Experimental)",
+        .tooltip = "How Ray Reconstruction reads the water's reflections.\n"
+                   "NVIDIA: NVIDIA's guide (default). Constant: the older guide.\n"
+                   "Faded: NVIDIA's while the camera rests, Constant while it moves.",
+        .labels = {"NVIDIA", "Constant", "Faded"},
     });
   }
   // Graphics 1 of 2's layout (graphics_page.hpp), then Settings Mode's pages.
