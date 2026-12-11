@@ -7488,7 +7488,14 @@ int wmain(int argc, wchar_t** argv) {
         // stands. Each site says what was found, in one line.
         auto* other_relay = static_cast<uint8_t*>(api.code_near_game(1));
         *other_relay = 0xc3;
-        static uint8_t no_code[16] = {};
+        // Data in a rel32's reach of the sites: committed, never executable.
+        uint8_t* no_code = nullptr;
+        for (uintptr_t address = (reinterpret_cast<uintptr_t>(other_relay) + 0x1ffff) & ~uintptr_t{0xffff};
+             no_code == nullptr && address < reinterpret_cast<uintptr_t>(other_relay) + 0x1000000; address += 0x10000) {
+          no_code = static_cast<uint8_t*>(
+              VirtualAlloc(reinterpret_cast<void*>(address), 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        }
+        Expect(no_code != nullptr, "sound, D11: a data page near the game");
         const auto plant_branches = [&](uintptr_t target) {
           for (const Site& site : sound_sites) {
             const auto displacement = static_cast<uint32_t>(target - (uintptr_t{site.address} + site.length));
@@ -7613,10 +7620,10 @@ int wmain(int argc, wchar_t** argv) {
           Expect(refused(in_game, in_game_result, 5, "skipped (DIFFERS)")
                      && found_lines("in the game, perffix64 loaded: unknown code") == 5,
                  "sound, D11: a branch that stays in the game is unknown code: the row refused");
-          plant_branches(reinterpret_cast<uintptr_t>(&no_code[0]));
+          plant_branches(reinterpret_cast<uintptr_t>(no_code));
           const auto [no_code_plugin, no_code_result] = rows_case(L"sound_other_no_code", SOUND);
           Expect(refused(no_code_plugin, no_code_result, 5, "skipped (DIFFERS)")
-                     && !Logged("in code outside every module"),
+                     && found_lines("in memory that is no code, perffix64 loaded: unknown code") == 5,
                  "sound, D11: a branch to memory that is no code is unknown code: the row refused");
           plant_branches(other_relay_address);
           const uintptr_t behind_field = uintptr_t{sound_sites[0].address} + sound_sites[0].length;
@@ -7626,6 +7633,9 @@ int wmain(int argc, wchar_t** argv) {
                      && found_lines("no branch read to 0 in nothing, perffix64 loaded: unknown code") == 1,
                  "sound, D11: a branch to the relay with a changed byte behind the site is unknown code: the row "
                  "refused");
+        }
+        if (no_code != nullptr) {
+          VirtualFree(no_code, 0, MEM_RELEASE);
         }
         if (stand_in != nullptr) {
           FreeLibrary(stand_in);

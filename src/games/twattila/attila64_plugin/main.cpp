@@ -697,8 +697,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       // check site is only ever checked. A data site with nothing to store the same.
       if (((site.kind == SITE_PATCH || site.kind == SITE_CHECK) && !size_rewritten && cascade_number == nullptr)
           || (site.kind == SITE_DATA && !animation_pages_written)) {
-        loader->log("renodx_attila64: site %s %#x: applied (%s bytes kept)", LABEL_WORDS[site.label], site.address,
-                    (sound_other_guard_sites[index] ? "another guard's" : "game's"));
+        // Two whole lines, each as one string in the file (the tests read them there).
+        loader->log((sound_other_guard_sites[index] ? "renodx_attila64: site %s %#x: applied (another guard's bytes kept)"
+                                                    : "renodx_attila64: site %s %#x: applied (game's bytes kept)"),
+                    LABEL_WORDS[site.label], site.address);
       } else {
         loader->log("renodx_attila64: site %s %#x: applied", LABEL_WORDS[site.label], site.address);
       }
