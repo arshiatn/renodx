@@ -63,6 +63,8 @@ project(renodx VERSION 0.1.0 LANGUAGES CXX)
 # - SOURCE_DATE_EPOCH (reproducible-builds.org/specs/source-date-epoch): HEAD's commit time unless set. clang takes
 #   __DATE__ / __TIME__ (the add-ons' Build Date, in UTC) from it, string(TIMESTAMP) the version resource's fallback.
 #   A commit moves HEAD's reflog, which reconfigures the tree.
+# - cmake/reproducible-compile.cmake, the C++ launcher: sets SOURCE_DATE_EPOCH and gives the compiler the source relative
+#   to the build folder (clang-cl's anonymous-namespace hash is of the main file's path as given).
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
   find_package(Git QUIET)
   if(NOT DEFINED ENV{SOURCE_DATE_EPOCH} AND GIT_FOUND)
@@ -81,9 +83,9 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIAN
       set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${RENODX_HEAD_LOG}")
     endif()
   endif()
-  if(DEFINED ENV{SOURCE_DATE_EPOCH})
-    set(CMAKE_CXX_COMPILER_LAUNCHER ${CMAKE_COMMAND} -E env SOURCE_DATE_EPOCH=$ENV{SOURCE_DATE_EPOCH})
-  endif()
+  set(CMAKE_CXX_COMPILER_LAUNCHER
+    ${CMAKE_COMMAND} -D RENODX_SOURCE_DIR=${CMAKE_SOURCE_DIR} -D RENODX_SOURCE_DATE_EPOCH=$ENV{SOURCE_DATE_EPOCH}
+    -P ${CMAKE_SOURCE_DIR}/cmake/reproducible-compile.cmake)
   add_compile_options(/Brepro "/clang:-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
   add_link_options(/Brepro /PDBALTPATH:%_PDB%)
 endif()

@@ -1,0 +1,38 @@
+# C++ compiler launcher for reproducible add-ons (R-1848), from the root CMakeLists.txt:
+#   cmake -D RENODX_SOURCE_DIR=<tree> -D RENODX_SOURCE_DATE_EPOCH=<seconds> -P reproducible-compile.cmake <compiler> <args>
+# - clang-cl names each anonymous namespace by a hash of the main file's path as the command line gives it (MSVC's
+#   mangling, in RTTI type names), and -ffile-prefix-map does not change that hash: the source under the tree goes to
+#   the compiler relative to the build folder, so every tree hashes the same path.
+# - SOURCE_DATE_EPOCH sets __DATE__ / __TIME__ (clang reads it from the environment).
+set(compiler_args "")
+set(launcher_args_end FALSE)
+set(source_next FALSE)
+math(EXPR last_index "${CMAKE_ARGC} - 1")
+foreach(index RANGE ${last_index})
+  set(arg "${CMAKE_ARGV${index}}")
+  if(NOT launcher_args_end)
+    if(arg STREQUAL CMAKE_CURRENT_LIST_FILE OR arg MATCHES "reproducible-compile\\.cmake$")
+      set(launcher_args_end TRUE)
+    endif()
+    continue()
+  endif()
+  if(source_next)
+    set(source_next FALSE)
+    file(TO_CMAKE_PATH "${arg}" source)
+    cmake_path(IS_PREFIX RENODX_SOURCE_DIR "${source}" NORMALIZE source_in_tree)
+    cmake_path(IS_PREFIX RENODX_SOURCE_DIR "${CMAKE_CURRENT_BINARY_DIR}" NORMALIZE build_in_tree)
+    if(source_in_tree AND build_in_tree)
+      file(RELATIVE_PATH source "${CMAKE_CURRENT_BINARY_DIR}" "${source}")
+      file(TO_NATIVE_PATH "${source}" arg)
+    endif()
+  endif()
+  if(arg STREQUAL "--")
+    set(source_next TRUE)
+  endif()
+  list(APPEND compiler_args "${arg}")
+endforeach()
+if(RENODX_SOURCE_DATE_EPOCH)
+  set(ENV{SOURCE_DATE_EPOCH} "${RENODX_SOURCE_DATE_EPOCH}")
+endif()
+execute_process(COMMAND ${compiler_args} RESULT_VARIABLE compiler_exit)
+cmake_language(EXIT ${compiler_exit})
