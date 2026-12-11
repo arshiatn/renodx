@@ -12786,8 +12786,10 @@ class RtScene12 {
     for (MicromapBake* bake : bakes) {
       Planned plan = {.bake = bake, .config = ommGpuDispatchConfigDescDefault(), .info = ommGpuPreDispatchInfoDefault()};
       ommGpuDispatchConfigDesc& config = plan.config;
-      config.bakeFlags = ommGpuBakeFlags_PerformSetupAndBake | ommGpuBakeFlags_ComputeOnly | ommGpuBakeFlags_Force32BitIndices
-                         | ommGpuBakeFlags_DisableTexCoordDeduplication;
+      // Texture-coordinate deduplication on, as RTXPT leaves it [NV: RTXPT Rtxpt\OpacityMicroMap\OmmBaker.h:123-126] and the
+      // SDK keeps it unless the coordinates are known unique (omm.h:732-734); R-1822. Its scratch comes out of the 64 MB
+      // budget below: a bake refused for it keeps its leaves alpha-tested and is logged (`why`).
+      config.bakeFlags = ommGpuBakeFlags_PerformSetupAndBake | ommGpuBakeFlags_ComputeOnly | ommGpuBakeFlags_Force32BitIndices;
       config.runtimeSamplerDesc = {.addressingMode = ommTextureAddressMode_Wrap, .filter = ommTextureFilterMode_Linear, .borderAlpha = 0.f};
       config.alphaMode = ommAlphaMode_Test;
       config.alphaTextureWidth = dlaa_bridge::RT_ATLAS_SIZE;
@@ -12827,7 +12829,10 @@ class RtScene12 {
     const auto fail_all = [&] {
       for (Planned& plan : planned) plan.bake->gpu_failed = true;
     };
-    if (planned.empty()) return;
+    if (planned.empty()) {
+      slow_report_ += std::format("{}[TW ray tracing] GPU micromap bake failed: {}.", slow_report_.empty() ? "" : "\n", why);
+      return;
+    }
     // The clamped UVs and the scratch (kept, grown: the SDK's transient pools "can be reused after baking", omm.h), the
     // request's outputs and the histograms' read-back.
     bool made = GrowBuffer(std::addressof(gpu.uvs), totals[0]);
