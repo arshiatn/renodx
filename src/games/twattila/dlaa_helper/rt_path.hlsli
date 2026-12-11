@@ -1575,6 +1575,7 @@ void PathTraceTexel(uint2 id) {
   float ray_distance;
   float3 ray_normal;
   float3 ray_light;
+  float ray_weight;
 #endif
   // NRD_HIT_CLAMP (lab helpers; off by default, ATN 12-04: judged by eye in the game batch first), D-25 G2b: REBLUR's
   // hit distance, a ray's part, each ray clamped at REBLUR's normalization f, a miss
@@ -1604,16 +1605,22 @@ void PathTraceTexel(uint2 id) {
     const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true)
                                              first_distance, first_normal)
                                 * ContactShade(first_distance);
-    arriving += sample_light;
+    // PG0 A5 (b_u3_1205 4.1; restir_pg.md 3, 5 M5): the first ray's guiding weight w on its light, hit distance and
+    // candidate weight, the one site PG1b (and vMF S2, pt_di_rtxdi.md R2.2 g) sets. A literal 1 in every build today:
+    // x * 1 is exact in IEEE and DXC folds it (every hybrid header byte-equal: the W gate's list). Never p-hat / source
+    // density (Luminance x cos / (cos / pi) is not bit-equal to pi x Luminance).
+    const float first_weight = 1.f;
+    arriving += sample_light * first_weight;
 #if !defined(TEXEL_READ_AGAIN)
-    hit_sum += REBLUR_PATH_HIT(first_distance);
+    hit_sum += REBLUR_PATH_HIT(first_distance) * first_weight;
 #endif
-    if (first_distance >= 1e29f) sky += sample_light;
+    if (first_distance >= 1e29f) sky += sample_light * first_weight;
 #if defined(TEXEL_READ_AGAIN)
     ray_direction = direction;
     ray_distance = first_distance;
     ray_normal = first_normal;
     ray_light = sample_light;
+    ray_weight = first_weight;
 #else
     // Cosine-weighted rays: the target over their density is pi times the light's luminance.
     Reservoir candidate;
@@ -1622,7 +1629,7 @@ void PathTraceTexel(uint2 id) {
     candidate.light = sample_light;
     candidate.count = 1.f;
     candidate.weight = 0.f;
-    Merge(reservoir, candidate, (first_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(sample_light) : 0.f,
+    Merge(reservoir, candidate, (first_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(sample_light) * first_weight : 0.f,
           Random(uint4(id, frame, DIM_FIRST_MERGE + path * 2u)));
 #endif
   }
@@ -1637,7 +1644,7 @@ void PathTraceTexel(uint2 id) {
 #else
   position = positions[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
 #endif
-  hit_sum = REBLUR_PATH_HIT(ray_distance);
+  hit_sum = REBLUR_PATH_HIT(ray_distance) * ray_weight;
 #endif
 #undef REBLUR_PATH_HIT
   if (sky_kept) own_sky[sky_set][id] = float4(sky / samples * subsample_scale, 1.f);
@@ -1677,7 +1684,7 @@ void PathTraceTexel(uint2 id) {
   candidate.light = ray_light;
   candidate.count = 1.f;
   candidate.weight = 0.f;
-  Merge(reservoir, candidate, (ray_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(ray_light) : 0.f,
+  Merge(reservoir, candidate, (ray_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(ray_light) * ray_weight : 0.f,
         Random(uint4(id, frame, DIM_FIRST_MERGE)));
 #endif
   uint2 previous_pixel;
