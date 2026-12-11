@@ -10,12 +10,23 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-11 04:45 (owner: coord unless named)
+## State 12-11 05:06 (owner: coord unless named)
 
-- [ ] RUNNING (12-11): Fable xHigh re-checks fq1783 / fq1784 / fq1785 / fq1796 / fq1798 (coord_\brief_fq5_1211.md); fixes fx1807 (CMAA2 edge),
-  fx1808 (R11G11B10 copy rounding), dx1809 (PT Ambient cache design) (coord_\brief_fix3_1211.md). Log: coord_\after_audits_1211.md.
-- [ ] ATN 12-11 done: R-1558 dropped (branch kept); 34 drop-candidate branches deleted (backups refs/backup/deleted_1211/*); 5 local-only
-  branches pushed. HELD for ATN's word: R-1799 + R-1801 Fable re-checks (lab / test code only, his 12-10 GPU rule).
+- [ ] ATN 12-11 ~04:55: no new agents; he restarts the PC, then we continue. CPU + GPU plans and b11 still wait for his word.
+- [ ] DONE 12-11 (log coord_\after_audits_1211.md; plan all_plans_1127.md, plan_check CLEAN):
+  - All 7 Fable xHigh re-checks (blind):
+    - R-1783 / 1784 / 1785 / 1796 / 1798 / 1799: APPROVE WITH NITS, 0 MUST;
+    - R-1801: FIX FIRST, 1 MUST in test/tw_helper_lifetime/fg_memory.ps1 (says 'no growth' even when FG never started) -> new row R-1810.
+    - SHOULDs (tests / comments) sit in each row's 12-11 05:05 note.
+    - R-1784 Pack Warm: lab missed its floor and showed no gain: parks (off by default), line for ATN.
+  - fx1807 CMAA2 edge fix: branch fx1807_1211 be263965d (4K PASS, mutant killed); NOT merged.
+  - fx1808 R11G11B10 rounding fix: branch fx1808_1211 e5c11e94e (bias -0.5 % -> ~0.1 %, mutant killed); NOT merged.
+  - dx1809 PT Ambient cache design: d_r1809_1211.md 7307d714 (reflection reads keep cells alive).
+  - R-1558 dropped (branch kept); 34 drop-candidate branches deleted (backups refs/backup/deleted_1211/*); 5 local-only branches pushed.
+- [ ] NEXT after the restart (each waits for ATN's go):
+  - reviews (Opus xHigh + Sonnet High) of fx1807 / fx1808 / d_r1809, then one fresh merger;
+  - fix lanes for R-1810 + the re-check SHOULDs.
+  - fx1807 / fx1808 worktrees hold bin / external JUNCTIONS: delete them alone first.
 
 ### Earlier state 12-10 19:42
 - [ ] ASK ATN BEFORE CONTINUING (ATN 12-10 ~18:10): the CPU + GPU plans resume only on his word; no Fable jobs until then.
