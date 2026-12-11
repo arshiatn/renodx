@@ -18,9 +18,12 @@
 #     0 / 0 / 0 / 1 / 1 / 1, fixed 0 / 0 / 0 / 0 / 0 / 1.
 #  B4 the chain acts where it should and only there: every staircase found (>= 0.99) has changed texels, no flat scene
 #     has one, no changed texel lies more than 2 px from a stored edge bit (ours: CMAA2 blends across its edges), and
-#     every changed channel is finite and inside its 3x3 neighbourhood's [min, max] in t00 (past the frame 0, as
-#     CMAA2's loads read it), widened by 2^-6 + 3 x 2^-10 relative + 2^-24 (CMAA2's R11G11B10 deferred colour and the
-#     RGBA16F stores; added 12-10).
+#     every changed channel is finite and inside its 3x3 neighbourhood's [min, max] in t00 (past the frame 0 until
+#     12-11; since R-1807 the frame's edge texel, as CMAA2.hlsl LoadSourceColor clamps), widened by 2^-6 + 3 x 2^-10
+#     relative + 2^-24 (CMAA2's R11G11B10 deferred colour and the RGBA16F stores; added 12-10).
+#  B5 (R-1807, set 12-11 before data) the frame's outermost row / column: 0 changed texels whose 3x3 on the frame is
+#     flat, every preset and feed (the old loads past the frame read 0: a flat 0.18 corner became 0.152). Mutant: the
+#     old shaders (unclamped Load) must FAIL B5.
 #  CONTROL: B1 with today's stored edges against the model on the fixed feed's working copy must be off (> 0 bits) on
 #     every preset.
 #  Exit 0 only with all of them.

@@ -17,7 +17,9 @@
  *  B2 the 1-stop 'found from' level per preset and feed within one sweep step of aaf2_'s printed model numbers;
  *  B3 the checker's false-edge shares = aaf2_'s printed ones (Medium);
  *  B4 the chain acts: it changes texels on every staircase whose edge it found, none on a flat scene, and none farther
- *     than 2 px from a stored edge; what it writes there lies inside the source's 3x3 range;
+ *     than 2 px from a stored edge; what it writes there lies inside the source's 3x3 range (past the frame: clamped);
+ *  B5 (R-1807) the frame's outermost row / column: no texel whose 3x3 on the frame is flat changes (CMAA2's loads past
+ *     the frame returned 0 before, an edge against black: a flat 0.18 corner became 0.152);
  *  CONTROL: B1 against the other feed's working copy must fail on every preset.
  * Argument: the folder with the six csos (run.ps1's). GPU by default; WARP with RENODX_TW_TEST_WARP=1 (tw_device.hpp).
  */
@@ -454,13 +456,14 @@ int main(int argc, char** argv) {
 
         // B4: what the chain changed (the result's bits against t00's), and what it wrote there: finite and inside its
         // 3x3 neighbourhood's [min, max] in t00 (CMAA2's blends are convex in the working copy, prepare / resolve
-        // monotone; past the frame 0, as CMAA2's loads read it there: D3D11 out-of-bounds loads return 0), widened by the deferred colour's R11G11B10 store (CMAA2.hlsl Pack_R11G11B10_FLOAT: f32tof16, then
+        // monotone; past the frame the frame's own edge texel, as CMAA2.hlsl LoadSourceColor clamps since R-1807), widened by the deferred colour's R11G11B10 store (CMAA2.hlsl Pack_R11G11B10_FLOAT: f32tof16, then
         // blue rounded to 5 mantissa bits, 2^-6 + 2^-10 relative) and the working copy's and result's RGBA16F stores
         // (2^-10 relative each, D3D11.3 3.2.2), 2^-24 under the halves' normals.
         constexpr double BLEND_SLACK = 1.0 / 64.0 + 3.0 / 1024.0;
         long long changed = 0;
         long long distant = 0;
         long long outside = 0;
+        long long frame_edge = 0;
         double outside_worst = 0.0;
         std::vector<int> changed_per_cell(COLUMNS * ROWS, 0);
         for (int y = 0; y < static_cast<int>(HEIGHT); ++y) {
@@ -472,11 +475,16 @@ int main(int argc, char** argv) {
             double high = 0.0;
             for (int ny = y - 1; ny <= y + 1; ++ny) {
               for (int nx = x - 1; nx <= x + 1; ++nx) {
-                const bool on_frame = nx >= 0 && ny >= 0 && nx < static_cast<int>(WIDTH) && ny < static_cast<int>(HEIGHT);
-                const double neighbour = (on_frame ? frame_values[static_cast<size_t>(ny) * WIDTH + nx] : 0.0);
+                const int clamped_x = std::clamp(nx, 0, static_cast<int>(WIDTH) - 1);
+                const int clamped_y = std::clamp(ny, 0, static_cast<int>(HEIGHT) - 1);
+                const double neighbour = frame_values[static_cast<size_t>(clamped_y) * WIDTH + clamped_x];
                 low = std::min(low, neighbour);
                 high = std::max(high, neighbour);
               }
+            }
+            // B5: a texel of the outermost row / column whose 3x3 on the frame is flat.
+            if ((x == 0 || y == 0 || x == static_cast<int>(WIDTH) - 1 || y == static_cast<int>(HEIGHT) - 1) && low == high) {
+              ++frame_edge;
             }
             const double lowest = low * (1.0 - BLEND_SLACK) - std::ldexp(1.0, -24);
             const double highest = high * (1.0 + BLEND_SLACK) + std::ldexp(1.0, -24);
@@ -524,6 +532,12 @@ int main(int argc, char** argv) {
         CHECK(distant == 0 && outside == 0 && idle == 0 && flat_changed == 0,
               "%s %s: the chain's changes (distant %lld, outside %lld, idle %d, flat %d)", PRESETS[preset], FEED_NAMES[feed],
               distant, outside, idle, flat_changed);
+        uint16_t corner = 0;
+        std::memcpy(&corner, resolved.data() + (WIDTH - 1) * 8, 2);
+        std::printf("  frame edge: %lld flat texels changed; corner (%u, 0) %.4f of t00 %.4f\n", frame_edge, WIDTH - 1,
+                    DirectX::PackedVector::XMConvertHalfToFloat(corner), frame_values[WIDTH - 1]);
+        CHECK(frame_edge == 0, "%s %s: %lld flat texels of the frame's outermost row / column changed", PRESETS[preset],
+              FEED_NAMES[feed], frame_edge);
       }
       // CONTROL: today's stored edges against the model on the fixed feed's working copy must disagree.
       const Agreement control = agree(lumas[1], stored_edges[0], THRESHOLDS[preset]);
