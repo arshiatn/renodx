@@ -896,9 +896,6 @@ static const uint DIM_PAIR_FRAME = 42u << 12;
 static const uint DIM_GI_PERMUTE = 43u << 12;
 // PathTraceTexel's RTXDI temporal search start (R-1849 arm 1, UNIFIED_RTXDI_TEMPORAL_SEARCH; lanes the texel, frame).
 static const uint DIM_GI_TEMPORAL_SEARCH = 44u << 12;
-// rt_path.hlsli PtFootprintFails' two Box-Muller numbers (lanes the sample's hit bits; pcg4d's .x and .y): ReSTIR PT's
-// per-sample footprint threshold jitter (its sample's own replay seed there).
-static const uint DIM_PT_FOOTPRINT = 45u << 12;
 // Torch Light in Path-Traced GI's ReGIR picks (rt_path.hlsli TorchLight): its caller's seed with the kind moved up by this,
 // so each caller's kind k takes kind k + 64 of its own (every kind above stays below 64).
 static const uint TORCH_KIND_SHIFT = 64u << 12;

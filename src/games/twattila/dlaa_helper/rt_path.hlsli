@@ -285,21 +285,20 @@ static const uint REUSE_MAX_AGE = 30u;
 // RTXDI ReSTIR PT's shift handling in the mode's Basic merges (ATN 12-11 19:2x): every neighbour and history found is
 // merged, its weight x its J, its M counted (PT\SpatialResampling.hlsli :199, :216-220; PT\TemporalResampling.hlsli
 // :311-313), and p_k is the target at that receiver x the inverse shift's J (:261, :277, :284; :343-359), 0 where the
-// shift is not invertible (PT\HybridShift.hlsli :144-232 ValidateInvertibilityCondition: PtFootprintFails,
-// UNIFIED_PT_FOOTPRINT) or its J is not finite (:105-108), 0 too where the reconnection is not visible (PT's
-// EvaluateReconnection: the spatial forward and inverse shifts, SpatialResampling.hlsli :157-160, and the temporal
-// inverse one, TemporalResampling.hlsli :356; UNIFIED_PT_VISIBILITY). No 0.1-10 range and no 1/3-3 clamp (both RTXDI GI
-// FullSample's, RAB_SpatialHelpers.hlsli :37-47). Coord 12-11 19:5x: PT's form whole. [OURS: `!(J < 1e30)` for PT's
-// isinf / isnan: the file's idiom, the same for every reachable J.] Our forms stay as measured arms:
-// CONTROL_UNIFIED_PT_NO_VIS (no visibility ray in the shifts), CONTROL_UNIFIED_OWN_FOOTPRINT (FootprintFails at both
-// ends); both together = 122c3657d's default.
+// shift is not invertible (PT\HybridShift.hlsli :144-232 ValidateInvertibilityCondition; ours: FootprintCut, the paper's /
+// Falcor's test, cited at FootprintFails; RTXDI's Footprint constants a later measured arm, coord 12-11 20:0x) or its J
+// is not finite (:105-108; ReuseJacobian's denominator 0 gives J 0 here, as RTXDI's unfloored division and isinf test,
+// Utils\Math.hlsli :162-165), and 0 too where the reconnection is not visible (PT's EvaluateReconnection: the spatial
+// forward and inverse shifts, SpatialResampling.hlsli :157-160, the temporal inverse one, TemporalResampling.hlsli :356;
+// UNIFIED_PT_VISIBILITY; PT's temporal forward ray is optional and off by default, Source\ReSTIRPT.cpp :74-90: none).
+// No 0.1-10 range and no 1/3-3 clamp (both RTXDI GI FullSample's, RAB_SpatialHelpers.hlsli :37-47). [OURS:
+// `!(J > 0 && J < 1e30)` for PT's isinf / isnan: also takes a finite J of 1e30 or more to 0 (PT keeps it), no case met
+// with the denominator unfloored.] CONTROL_UNIFIED_PT_NO_VIS (a measured arm): no visibility ray in the shifts, 122c3657d's
+// default but for the denominator rule.
 #if defined(UNIFIED_BIAS_BASIC) && !defined(CONTROL_UNIFIED_GI_BASIC_DROP)
 #define UNIFIED_PT_SHIFT
 #if !defined(CONTROL_UNIFIED_PT_NO_VIS)
 #define UNIFIED_PT_VISIBILITY
-#endif
-#if !defined(CONTROL_UNIFIED_OWN_FOOTPRINT)
-#define UNIFIED_PT_FOOTPRINT
 #endif
 #endif
 // R-1832 (ATN 12-11: "RTXDI's way probably but you can measure kajiya clamp too"; fqfx12 M1 (c), nvidia_check_brief
@@ -1463,6 +1462,11 @@ bool ShiftCut(float jacobian, bool cut) {
 // direction and ours keeps no seed); the inverse term kept at diffuse hits as Falcor does (P26's footnote 6 skips it):
 // the min() only makes reconnection rarer, in both directions alike. A sky sample (no surface) is no reconnection: never
 // cut. ours: the primary footprint takes the pixel's shading normal (Falcor faceN, ReSTIRPT.slang :257).
+// [OURS vs RTXDI ReSTIR PT (the mode's PT form, coord 12-11 20:0x): its Footprint mode cuts at primary x g^2, g drawn
+// Gauss(0.02, sigma 0.2 x 0.02) per sample (PT\PathReconnectibility.hlsli :44-54, Source\ReSTIRPT.cpp :56-57), a mean
+// ~4.2e-4 against Falcor's 2e-4 here, with the receiver's BRDF pdf (cos / pi) forward and the sample's rcWiPdf inverse
+// in place of the pseudo pdf, the destination end only: a cut radius ~sqrt 2 larger (a look item). Its seed is the
+// sample's replay seed, which ours does not keep. RTXDI's constants: a later measured arm.]
 // deviation (fbu3 S1): P26 uses the criterion to choose WHERE the hybrid shift reconnects (a later vertex or a random
 // replay takes the near ones, P26 :158, :316, :404) under GRIS MIS; ours reconnects at the first hit only, so it is a
 // hard cut with no fallback: inside r0 = 0.02 x the camera distance x sqrt(max(cos_hit, cos_receiver) / cos_view)
@@ -1490,39 +1494,9 @@ bool FootprintFails(float3 receiver, float3 receiver_normal, Reservoir sample) {
   return !(min(footprint, inverse) >= primary * 0.0002f);
 }
 
-// ReSTIR PT's Footprint invertibility test of a shift of `sample` to `receiver` (the mode's default, UNIFIED_PT_FOOTPRINT;
-// CONTROL_UNIFIED_OWN_FOOTPRINT: FootprintFails at both ends, above). src: RTXDI-Library PT\HybridShift.hlsli :144-232
-// (ValidateInvertibilityCondition, Footprint mode), PathReconnectibility.hlsli :29-54 (the primary footprint, the threshold
-// primary x g^2), Utils\RandomSamplerState.hlsli :93-101 (g = RTXDI_GaussRand: Box-Muller, sigma x the mean), defaults
-// Source\ReSTIRPT.cpp :56-62 (g 0.02, sigma 0.2). Cut where the forward ray footprint 1 / (|n_hit . dir| / d^2 x pdf) or
-// the inverse one 1 / (|n_receiver . dir| / d^2 x rcWiPdf) is at most the threshold (a mid-path reconnection: our first
-// hit, lit further on); pdf the receiver's BRDF sampling pdf, cos+ / pi (our cosine-sampled Lambert, 0 behind it: never
-// cut). PT's pdf-roughness test (pdf > 1 / Gauss(0.1, 0.01)^2 ~ 100) never fires for Lambert (at most 1 / pi), and its
-// pre-rc inverse term is 0 for a reconnection at the first hit (only random replay sets it): both left out. A sky sample
-// (no surface) is never cut. [OURS: g's draw hashes the sample's hit bits (PT: the sample's replay seed; ours keeps none),
-// the same in every shift direction; rcWiPdf the pseudo pdf 1 / (2 pi) (Falcor's getDiffusePseudoPdf; ours stores none);
-// this frame's camera for a history receiver (PT the previous frame's; ours keeps no previous camera position).]
-bool PtFootprintFails(float3 receiver, float3 receiver_normal, Reservoir sample) {
-  if (all(sample.hit_normal == 0.f)) return false;
-  const float3 to_hit = sample.hit - receiver;
-  const float squared = dot(to_hit, to_hit);
-  const float3 direction = to_hit * rsqrt(squared);
-  const float3 view = receiver - Camera();
-  const float2 u = float2(Pcg4d(uint4(asuint(sample.hit), DIM_PT_FOOTPRINT)).xy >> 8) * (1.f / 16777216.f);
-  const float g = 0.02f + 0.02f * 0.2f * sqrt(-2.f * log(1.f - u.x)) * cos(6.28318531f * u.y);  // 1 - u: log stays finite
-  const float threshold = dot(view, view) / abs(0.0795774715f * dot(normalize(view), receiver_normal)) * g * g;
-  const float cos_receiver = dot(receiver_normal, direction);
-  // footprint <= threshold  <=>  1 <= threshold x the footprint's reciprocal (a zero reciprocal: no cut, as PT's inf)
-  return max(abs(dot(sample.hit_normal, direction)) * max(cos_receiver, 0.f) * 0.318309886f, abs(cos_receiver) * 0.159154943f)
-         * threshold >= squared;
-}
-
-// A shift of `sample` to the receiver `to` from the one at `from` is cut. FootprintFails' forms: either order gives the same
-// answer; ReSTIR PT's (UNIFIED_PT_FOOTPRINT) tests the receiver shifted to (each direction its own shift's test).
+// A shift of `sample` between the receivers `to` and `from` (either order: the same answer) is cut.
 bool FootprintCut(float3 to, float3 to_normal, float3 from, float3 from_normal, Reservoir sample) {
-#if defined(UNIFIED_PT_FOOTPRINT)
-  return PtFootprintFails(to, to_normal, sample);
-#elif defined(CONTROL_FOOTPRINT_ONE_SIDED)
+#if defined(CONTROL_FOOTPRINT_ONE_SIDED)
   return FootprintFails(to, to_normal, sample);
 #else
   return FootprintFails(to, to_normal, sample) || FootprintFails(from, from_normal, sample);
@@ -1734,8 +1708,17 @@ float ReuseJacobian(Reservoir other, float3 other_origin, float3 origin) {
     return abs(dot(other.hit_normal, normalize(to_here))) * dot(to_other, to_other)
            / max(abs(dot(other.hit_normal, normalize(to_other))) * dot(to_here, to_here), 1e-8f);
   }
+#if defined(UNIFIED_PT_SHIFT)
+  // ReSTIR PT's (RTXDI_CalculateJacobian, Utils\Math.hlsli :153-168; PT\HybridShift.hlsli :100-108): unfloored, a zero
+  // denominator (a source cosine of 0) J 0, not a finite ~1e8 d^2 merged at full weight (fqfx12k MUST 1).
+  const float denominator = saturate(dot(other.hit_normal, normalize(to_other))) * dot(to_here, to_here);
+  return (denominator > 0.f) ? saturate(dot(other.hit_normal, normalize(to_here))) * dot(to_other, to_other) / denominator : 0.f;
+#else
+  // [OURS: the 9.998409e-9 floor (RTXDI divides unfloored and maps inf to 0, Utils\Math.hlsli :162-165): the hybrid's and
+  // the mode's controls' bytes; a zero source cosine gives a large finite J their 0.1-10 rule cuts.]
   return saturate(dot(other.hit_normal, normalize(to_here))) * dot(to_other, to_other)
          / max(saturate(dot(other.hit_normal, normalize(to_other))) * dot(to_here, to_here), 9.998409e-9f);
+#endif
 }
 
 // A history reservoir's own surface `held` (last frame's position at the pixel it was made for) at `world`'s depth in last
@@ -2294,8 +2277,9 @@ void PathTraceTexel(uint2 id) {
   // receiver (its light moved there as the shift moves it), 0 where that receiver does not see it. src: RTXDI-Library
   // Include\Rtxdi\GI\TemporalResampling.hlsli :181-209 (RAB_GetTemporalConservativeVisibility at :195 under
   // RTXDI_BIAS_CORRECTION_RAY_TRACED). deviation: the history's receiver is F-T1K's kept rays' start (surface_origins'
-  // other set, the temporal shift's own start, as its comment says) in place of RTXDI's temporal surface; the ray in
-  // this frame's scene (B6p, last frame's TLAS, waits DIa: not built).
+  // other set, the temporal shift's own start, as its comment says) in place of RTXDI's temporal surface. [OURS: the ray
+  // in this frame's scene (RTXDI's RAB_GetTemporalConservativeVisibility and PT's temporal inverse trace last frame's:
+  // we keep no previous TLAS (B6p waits DIa: not built); a mover's last-frame blocker is missed, this frame's taken.]
   // RTXDI GI's defaults arm (item 10) takes the same form with its Basic mode: no ray. R-1812 (UNIFIED_BIAS_BASIC, the
   // mode's default since 12-11): Basic for every history found, B6 adds the ray (RTXDI's own default for GI temporal,
   // Source\ReSTIRGI.cpp :38; the Basic form TemporalResampling.hlsli :182-210 and its comment at RtxdiParameters.h
@@ -2325,8 +2309,8 @@ void PathTraceTexel(uint2 id) {
     const float3 to_hit = there.hit - history_start;
 #if defined(UNIFIED_PT_VISIBILITY)
     // ReSTIR PT's temporal inverse shift traces it always (PT\TemporalResampling.hlsli :356, checkVisibility true); its
-    // forward shift none (enableVisibilityBeforeCombine off, Source\ReSTIRPT.cpp :74-90). [OURS, as B6: this frame's
-    // scene, PT the previous frame's.]
+    // forward shift none (enableVisibilityBeforeCombine off, Source\ReSTIRPT.cpp :74-90). [OURS, as B6 above: this
+    // frame's scene.]
     if (history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), length(to_hit) * 0.99f)) {
 #else
     if ((reuse_tests & REUSE_UNIFIED_B6) != 0u && history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), length(to_hit) * 0.99f)) {
@@ -3126,6 +3110,11 @@ void ReuseTexel(uint2 id) {
   bounce[id] = float4(arriving, clamp_marks);
 #elif defined(REUSE_HISTORY_TRACE)
   bounce[id] = float4(arriving, surface_normal[id].w);
+#elif defined(UNIFIED_PT) && defined(LAB_BOUNCE_STORE_NEAREST)
+  // Tests only (the mode's reference builds, fx12p R3 option A): the bounce's typed RGBA16F store rounds toward zero (D3D11
+  // FS 3.2.2; StoredHalf's note), ~half an f16 ULP under a furnace's closed form; this store rounds to the nearest half,
+  // so a K run reads the estimator, not the store. Every arm of a run takes it or none does.
+  bounce[id] = StoredHalf(float4(arriving, camera_distance));
 #elif defined(UNIFIED_PT)
   bounce[id] = float4(arriving, camera_distance);
 #else
