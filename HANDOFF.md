@@ -10,7 +10,27 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-11 09:15 (owner: coord unless named)
+## State 12-11 10:40 (owner: coord unless named)
+
+- [ ] ATN 12-11 ~05:5x (R-1542, R-800): b11 ready any moment (maybe tonight, on his 'run b11'); GPU plan incl. unified PT; no
+  time-intensive game run while agents need builds / GPU.
+- [ ] b11 path (R-1542): window g0p2d (plugin e55d7ff9 = c16p 2c, add-on 90c30bc9): SMK PASS, RHREC VALID, G0 census DONE (his
+  text hash PASS, 2770 rows 'game'); L-R0 / L0-b FAILs = check-rule errors (g0dx_1211). RH42 INVALID (CPU Set Setter missed the
+  pid; lt9 item 6 retry rule live), RHCET INVALID (click had no effect; Sol's loader turns 'camp' off because 8p hooks 0x2bac3a0).
+  RUNNING: c16p part 2b + review SHOULDs (Fable Medium), lt9 items 7-9 (L-R0, L0-b, RHCET ready signal + click probe),
+  c17bp_1211 (c17b census mode + c17p shapes, Fable Medium; 3 PerfFix-rewritten windows stand aside = 4 of 7 ours, ATN's word
+  open). Next: RH42 + RHCET rerun (g0_job -From 5) -> reviews -> 6e + stamp -> G0b -> c17q -> controls + G-1546 -> dry run.
+- [ ] GPU: NS-P14 PASS (w/o forest_n, by design). fx1810 A / A2 INVALID in the window (FG no frames: focus after the game run;
+  06:54 A PASSED) -> rerun alone after the window. merger10 RUNNING (u3p2 553422fce -> hab). s0_1211 (S8-H S0 harness H0 + H1,
+  s8h_gates.ps1, judge selftest PASS) build waits the window, then H0 bar. water_gpu_1211 running (last window job).
+  After u3p2 merge: R-1809 code, P14 rebase + Fable re-check, S8-H K0 + K1, U3d run 1, K-U3 + NS-U3, DIa, then gbp batch.
+- [ ] For ATN: PT DI = helper half done, in-game half started (S8 part 1 done, S8-H designed); after S8-H the unified mode always
+  runs arm A in game (+0.052 / +0.283 ms vs F at C16 / C8); G-P14 REVIEW ruling; R-1809 CACHE_KEEP_LIMIT; R-827; NV1 forest
+  replay; PBW skipped in b11; D1 sort scope (4 of 7 ours, PerfFix's own sorts in 3); RHCET: move 8p aside or another ready
+  signal; water A5 floor / b16 scope / guide ratio; fbu3 S1 look risk.
+- Log: tools\tw\testbin\scratch\coord_\after_audits_1211.md; plan all_plans_1127.md (plan_check CLEAN 09:1x, 1372 ids).
+
+### Earlier state 12-11 09:15 (owner: coord unless named)
 
 - [ ] ATN 12-11 ~05:5x (R-1542, R-800): b11 ready any moment (maybe tonight, on his 'run b11'); GPU plan incl. unified PT; no
   time-intensive game run while agents need builds / GPU.
