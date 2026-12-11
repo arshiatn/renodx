@@ -4640,11 +4640,17 @@ class RtScene12 {
       const bool unified_asked = (di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0;
       // The worker (a player's U1 helper has no kernel: none starts).
       if constexpr (!UNIFIED_KERNELS.empty()) {
+        // Waited for in a recording or a play, and with RENODX_TW_UNIFIED_WAIT (a test switch, any build): the mode then
+        // enters on the same frame run after run, so two runs' dumps of its arms compare.
+        static const bool unified_wait = GetEnvironmentVariableW(L"RENODX_TW_UNIFIED_WAIT", nullptr, 0) != 0;
 #if defined(RENODX_RECORDER)
-        if (Lockstep() && unified_making_.valid()) {
+        const bool wait = unified_wait || Lockstep();
+#else
+        const bool wait = unified_wait;
+#endif
+        if (wait && unified_making_.valid()) {
           unified_making_.wait();
         }
-#endif
         if (unified_making_.valid() && unified_making_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
           unified_pipelines_ = unified_making_.get();
           // All or none: a route runs only with every pipeline of it (the worker stops at the first it could not make).
