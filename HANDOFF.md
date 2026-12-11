@@ -10,9 +10,28 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-11 06:30 (owner: coord unless named)
+## State 12-11 08:05 (owner: coord unless named)
 
-- [ ] ATN 12-11 ~05:5x (after his PC restart, then asleep ~5 h): finish the CPU path so b11 is ready any moment (maybe tonight, on his
+- [ ] ATN 12-11 ~05:5x (R-1542, R-800): finish the CPU path so b11 is ready any moment (maybe tonight, on his 'run b11'); run the GPU plan,
+  unified PT included. ~06:2x: no time-intensive game run while agents need builds / GPU (memory feedback_batch_game_runs).
+- [ ] b11 path (plan R-1542): first G0 (06:15) STOPPED at SMK: a real plugin bug (NO_MEMORY: the loader's 8 KiB near page is
+  full with loader 1.3.56) + smoke rules that made every start INVALID. Fixed: c16p part 2a c18a0cce3 (plugin-owned 64 KiB near
+  region, DLL 15ce6698, gate 0 failures, A == A2) + lt8 part 2a (E5b / E5c / R3). G0 rerun QUEUED (quiet_job pid 20976, -From 2,
+  coord_\qj_g0p2a_1211.log): starts when builds / GPU drain. Then c16p part 2b pins + c17p + lt8 part 2b -> reviews -> 6e + stamp
+  -> G0b -> c17q -> controls + G-1546 -> dry run -> READY.
+- [ ] GPU (plan section 2 '12-11 06:4x refresh'; map coord_\map_gpu_1211.md):
+  - U3 part 2 (u3p2_1211 fedf37a81): gates PASS, smoke 12 / 13 (+ st A/A PASS); reviews rvu3o / rvu3s + Fable xHigh fbu3 running.
+  - S8 part 1 (PT DI in game, s8_1211 55b7d3866) done + reviewed; S8-H design refresh d_s8h_1211 (v35) in review.
+  - DIa design d_dia_1211 + U3d brief b_u3d_1211 in review (new plan row R-1811). Order: u3p2 merge -> S8-H K0 + K1 -> U3d -> DIa.
+  - merger9: fx1807 + fx1808 -> atn-mods, nrdperf -> hab (gates running). water rev 10-12: A5 FAIL on cell w (running).
+  - After G0, alone: NS-P14 (gres_1210\gq_gres_p14ns_1210.ps1), fx1810 A2; GPU game batch gbp_1211 at a wave end.
+- [ ] For ATN: PT DI = helper half done, in-game half (4b) started (S8 part 1), needed only at U7 / U10c / U8; G-P14 REVIEW
+  ruling; R-1809 CACHE_KEEP_LIMIT (8x default); R-827 escalate; NV1 forest replay; PBW skipped in b11.
+- Log: tools\tw\testbin\scratch\coord_\after_audits_1211.md; plan all_plans_1127.md (plan_check CLEAN 08:02, 1372 ids).
+
+### Earlier state 12-11 06:30 (owner: coord unless named)
+
+- [x] ATN 12-11 ~05:5x (after his PC restart, then asleep ~5 h): finish the CPU path so b11 is ready any moment (maybe tonight, on his
   'run b11'); run the GPU plan too, unified PT included. ~06:2x: no time-intensive game run while agents need builds / GPU.
 - [ ] b11 path (map coord_\map_cpu_b11_1211.md; plan R-1542): train 6d was DONE 12-10 (08f3a5213). G0 RUNNING since 06:15
   (quiet_job pid 22004). Next: c16p part 2 (pins from G0) -> reviews -> c17p / 6e + stamp -> G0b (~16 min) -> controls +
