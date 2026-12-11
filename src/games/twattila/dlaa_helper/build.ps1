@@ -242,7 +242,9 @@ foreach ($variant in $compatible) {
 # Balanced Raytraced / Matched builds, each with its OMM twin; the boiling filter, which traces nothing). No twins of
 # rt_reuse_lights* (Torch and Fire Light in the Light Bounce: the hybrid's GI runs those frames), SHaRC's, SER's or the
 # tests' (U3's optional pairs, not built yet). RTXDI builds, as the mode's primary. Part 1's twins were byte-equal
-# to the hybrid's but the boil's (R-1796 NIT 8); part 2's UNIFIED_PT blocks (items 2-6, 9, 10) differ where they compile in.
+# to the hybrid's but the boil's (R-1796 NIT 8); part 2's UNIFIED_PT blocks differ where they compile in: the path twins'
+# items 3 (temporal and B6 cuts), 5, 6, 9; the reuse twins' 3 (spatial cuts) and 4; both 10. Item 2 is in every build
+# (x 1 folds in the hybrid's: the H gate holds it byte-equal).
 $unified_gi = @(@('', 'rt_path_unified'), @('PATH_ONE_SAMPLE', 'rt_path_one_unified'), @('REUSE', 'rt_reuse_unified'),
                 @('REUSE_LEAN REUSE', 'rt_reuse_lean_unified'), @('REUSE_NEAR REUSE', 'rt_reuse_near_unified'),
                 @('REUSE_BALANCED REUSE', 'rt_reuse_balanced_unified'), @('REUSE_BALANCED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_unified'),

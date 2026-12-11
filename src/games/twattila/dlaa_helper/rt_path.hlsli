@@ -1765,9 +1765,11 @@ void PathTraceTexel(uint2 id) {
   // second guess takes the history from as far beside that place as the occluder has moved on the screen since (its
   // last position, which a camera-only model holds still, seen by both cameras). The guess then passes the same normal
   // and depth tests as the first (a unit that moved fails them: today's reject). src: Zeng et al. 2021, "Temporally
-  // Reliable Motion Vectors for Real-time Ray Tracing", via Falcor ComputeReuseMotionVector.cs.slang :69-91 (off by
+  // Reliable Motion Vectors for Real-time Ray Tracing", via Falcor ComputeReuseMotionVector.cs.slang :69-95 (off by
   // default there: ReSTIRPathTracing.h :96); [P26 §6.4]. deviation (CD12): camera only (no motion texture: the game's
-  // motion exists only at the upscale request, F5); the occluder taken as nearer by 10 % (HistoryDepthMatches' margin).
+  // motion exists only at the upscale request, F5); Falcor's off-screen branch (:77-80, the motion vector reversed) not
+  // carried (an off-screen first guess keeps today's reject). The occluder is nearer by 10 %: Falcor's own rule
+  // (ResamplingCommon.slang :237-243), also HistoryDepthMatches' margin (fbu3 N3).
   // CONTROL_DUAL_MOTION_UNTESTED (a mutant that must read worse on disocclusion recovery): the guess without the tests.
   bool second_guess = false;
   if (!history_seen && (path_flags & (PATH_REUSE_HISTORY | PATH_HISTORY_VALID)) == (PATH_REUSE_HISTORY | PATH_HISTORY_VALID)
@@ -1912,6 +1914,8 @@ void PathTraceTexel(uint2 id) {
       history_start = held_origin;
       history_normal = LoadReceiverNormal(reuse_data[1u - set], previous_texel);
     }
+    // The assignment split by the #endif: the hybrid's text stays the one Merge call it was, and DIM_HISTORY_MERGE keeps
+    // one site (h0i's count; rvu3o NIT 7).
     history_taken =
 #endif
     Merge(reservoir, previous, ReuseTarget(origin, normal, previous) * previous.weight * previous.count * jacobian,
