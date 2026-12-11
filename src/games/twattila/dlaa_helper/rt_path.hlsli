@@ -1630,9 +1630,10 @@ void PathTraceTexel(uint2 id) {
   // it in the one-ray builds (their phi order moved, 12-11 H gate). A literal 1 in every build today:
   // x * 1 is exact in IEEE and DXC folds it (every hybrid header byte-equal: the W gate's list). Never p-hat / source
   // density (Luminance x cos / (cos / pi) is not bit-equal to pi x Luminance). MUTANT_FIRST_WEIGHT_LOADED (tests only,
-  // M-W): w from the constants (1 while frame < 2^31, not foldable), so the hybrid .cso list must differ.
+  // M-W and K-U3's value mutant, fbu3 S3): w = 2 from the constants (2 while frame < 2^31, not foldable), so the hybrid
+  // .cso list must differ AND the bounce, kept sky, hit distance and W double: a K region must FAIL on it.
 #if defined(MUTANT_FIRST_WEIGHT_LOADED)
-  const float first_weight = 1.f + (float)(frame >> 31);
+  const float first_weight = 2.f - (float)(frame >> 31);
 #else
   const float first_weight = 1.f;
 #endif
