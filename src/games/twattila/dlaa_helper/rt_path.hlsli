@@ -167,11 +167,30 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // (REUSE_BALANCED: rt_reuse*_balanced, the host's choice with the row), G1 Raytraced in their REUSE_BALANCED_RAYTRACED
 // twins (rt_reuse*_balanced_raytraced: RT_PATH_REUSE_BALANCED_RAYTRACED), Validate's kept light read in the paths (the
 // host sets it with the row); the other builds read none (0: the bits' code compiled out, the shipped code to the byte).
+// R-1812 (fbu3 S1, ATN + coord 12-11: NVIDIA's own default): the unified mode's GI twins correct their bias with RTXDI
+// GI's Basic mode, its default for GI temporal, spatial and spatio-temporal (RTXDI-Library 3.2 Source\ReSTIRGI.cpp
+// :38, :54, :71; RtxdiParameters.h :35-38: 1 / M "very biased", Basic "MIS-like normalization but assume every sample
+// is visible"; Pairwise "not supported" for GI, ReSTIRGIParameters.h :39): W = the weights' sum x p_chosen / (target x
+// the sum of p_k M_k), p_k the kept sample's target at technique k's receiver, 0 where k could not deliver it (our
+// Jacobian range and item 3's footprint cut, both run backwards). Temporal: PathTraceTexel's B6 form without its ray
+// (GI\TemporalResampling.hlsli :182-200); spatial: ReuseTexel's G1 Basic (GI\SpatialResampling.hlsli :122-160). Under
+// 1 / M the footprint cut was a bias: only the canonical technique delivers a sample inside r0 (weighted M_c / M_total:
+// the contact / corner bounce darker), and the cut dropped the other technique (the light outside r0 higher, each cut
+// restarting the history). So a footprint-cut sample also merges with weight 0 and keeps its M (as RTXDI merges a
+// neighbour whose target is 0: no drop, no restart), and Basic's sums count that M only where it could deliver.
+// Raytraced (visibility rays) stays an arm (cost). Not in CONTROL_FOOTPRINT_OFF (today's bytes: the cut's A / B against
+// the parent, the smoke's F1) nor in the colour-weight lab arms (UNIFIED_CW_V / _0: today's, 1 / M over the shares).
+// MUTANT_FOOTPRINT_ONE_OVER_M: the form before R-1812 (cut = dropped, 1 / M), which must read darker inside r0
+// (fx12_1211 tests\u3_offline.py's energy rows).
+#if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF) && !defined(MUTANT_FOOTPRINT_ONE_OVER_M) && !defined(UNIFIED_CW_V) \
+    && !defined(UNIFIED_CW_0)
+#define UNIFIED_BIAS_BASIC
+#endif
 #if defined(REUSE_TESTS)
 #define REUSE_SUSPECTS reuse_tests
 #elif defined(REUSE_BALANCED_RAYTRACED)
 #define REUSE_SUSPECTS REUSE_BIAS_RAYTRACED
-#elif defined(REUSE_BALANCED)
+#elif defined(REUSE_BALANCED) || (defined(UNIFIED_BIAS_BASIC) && defined(REUSE))
 #define REUSE_SUSPECTS REUSE_BIAS_BASIC
 #elif defined(REUSE) || defined(REFLECT_RESERVOIR)
 #define REUSE_SUSPECTS 0u
@@ -1285,14 +1304,13 @@ bool ShiftCut(float jacobian, bool cut) {
 // direction and ours keeps no seed); the inverse term kept at diffuse hits as Falcor does (P26's footnote 6 skips it):
 // the min() only makes reconnection rarer, in both directions alike. A sky sample (no surface) is no reconnection: never
 // cut. ours: the primary footprint takes the pixel's shading normal (Falcor faceN, ReSTIRPT.slang :257).
-// deviation (fbu3 S1, a look risk for ATN, judged by eye): P26 uses the criterion to choose WHERE the hybrid shift
-// reconnects (a later vertex or a random replay takes the near ones, P26 :158, :316, :404) under GRIS MIS; ours
-// reconnects at the first hit only, so it is a hard cut with no fallback, and the mode's default twins weight by
-// 1 / M: inside r0 = 0.02 x the camera distance x sqrt(max(cos_hit, cos_receiver) / cos_view) only the canonical
-// technique delivers a sample (weighted M_c / M_total: the contact / corner bounce darker), outside it the dropped
-// technique's share goes to the rest (higher by Validate's own form, E = int f (1 + q m_h)); each cut also restarts
-// the history. r0 ~0.85 m at 30 m (60 degrees off the normal), ~2.8 m at 100 m. Stays on in the mode until Q-U3's E4
-// row at D >= 100 m and ATN's look (coord's word before any default change).
+// deviation (fbu3 S1): P26 uses the criterion to choose WHERE the hybrid shift reconnects (a later vertex or a random
+// replay takes the near ones, P26 :158, :316, :404) under GRIS MIS; ours reconnects at the first hit only, so it is a
+// hard cut with no fallback: inside r0 = 0.02 x the camera distance x sqrt(max(cos_hit, cos_receiver) / cos_view)
+// (~0.85 m at 30 m, 60 degrees off the normal; ~2.8 m at 100 m) only the canonical technique delivers a sample. Under
+// the default twins' 1 / M that was a bias (R-1812: the contact / corner bounce darker, the light outside r0 higher by
+// the dropped technique, E = int f (1 + q m_h), and each cut restarted the history): the mode corrects it with RTXDI
+// GI's Basic (UNIFIED_BIAS_BASIC, at REUSE_SUSPECTS), so the cut moves noise, not energy.
 // CONTROL_FOOTPRINT_OFF: none (the mode's A / B); CONTROL_FOOTPRINT_ONE_SIDED (a control that must FAIL b_u3 :474's
 // accept(A -> B) = accept(B -> A) check, and on a Balanced row read BIAS): the receiver's end alone (the form before
 // fbu3 M1).
@@ -1883,10 +1901,16 @@ void PathTraceTexel(uint2 id) {
     const float3 held_origin = (kept_start.w > 0.f) ? kept_start.xyz : origin;
 #endif
     float jacobian = ReuseJacobian(previous, held_origin, origin);
-#if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF)
+#if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF) && !defined(UNIFIED_BIAS_BASIC)
     if (FootprintCut(origin, normal, held_origin, LoadReceiverNormal(reuse_data[1u - set], previous_texel), previous)) jacobian = 0.f;
 #endif
     if (ShiftCut(jacobian, (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u)) previous.count = 0.f;
+#if defined(UNIFIED_BIAS_BASIC)
+    // R-1812: a footprint-cut history merges with W 0 (nothing of it kept, so not validated) and keeps its M (no drop,
+    // no restart); Basic below counts that M only for a kept sample the history could deliver. (The cut's own line
+    // above, the mutant's / colour arms' form, stays as it was: their bytes.)
+    if (FootprintCut(origin, normal, held_origin, LoadReceiverNormal(reuse_data[1u - set], previous_texel), previous)) previous.weight = 0.f;
+#endif
     // deviation (ours, from the spatial merge's, whose merge target moves it): the move once, before Validate, which
     // compares the stored light with, and relights it at, this receiver's ContactShade (after it, a relit light moved twice).
     ReuseTarget(origin, normal, held_origin, previous);
@@ -1924,16 +1948,23 @@ void PathTraceTexel(uint2 id) {
           Random(uint4(id, frame, DIM_HISTORY_MERGE)));
   }
 #if defined(UNIFIED_PT) && !defined(CONTROL_TEMPORAL_U58)
-  // The unified mode's B6 arm (U3 item 9; REUSE_UNIFIED_B6, RENODX_TW_UNIFIED_B6; the mode keeps 1 / M until Q-U3 shows
-  // the base reading BIAS on E4's moving rows): RTXDI GI's Raytraced temporal bias correction, W = the weights' sum x
+  // The unified mode's B6 arm (U3 item 9; REUSE_UNIFIED_B6, RENODX_TW_UNIFIED_B6; the mode's default is Basic since
+  // R-1812, below): RTXDI GI's Raytraced temporal bias correction, W = the weights' sum x
   // p_chosen / (target x (target M_current + p_history M_history)), p_history the kept sample's target at the history's
   // receiver (its light moved there as the shift moves it), 0 where that receiver does not see it. src: RTXDI-Library
   // Include\Rtxdi\GI\TemporalResampling.hlsli :181-209 (RAB_GetTemporalConservativeVisibility at :195 under
   // RTXDI_BIAS_CORRECTION_RAY_TRACED). deviation: the history's receiver is F-T1K's kept rays' start (surface_origins'
   // other set, the temporal shift's own start, as its comment says) in place of RTXDI's temporal surface; the ray in
   // this frame's scene (B6p, last frame's TLAS, waits DIa: not built).
-  // RTXDI GI's defaults arm (item 10) takes the same form with its Basic mode: no ray.
+  // RTXDI GI's defaults arm (item 10) takes the same form with its Basic mode: no ray. R-1812 (UNIFIED_BIAS_BASIC, the
+  // mode's default since 12-11): Basic for every history found, B6 adds the ray (RTXDI's own default for GI temporal,
+  // Source\ReSTIRGI.cpp :38; the Basic form TemporalResampling.hlsli :182-200 and its comment at RtxdiParameters.h
+  // :35-38: 1 / M "very biased", Basic "MIS-like normalization but assume every sample is visible").
+#if defined(UNIFIED_BIAS_BASIC)
+  if (history_count > 0.f) {
+#else
   if ((reuse_tests & (REUSE_UNIFIED_B6 | REUSE_UNIFIED_RTXDI_DEFAULTS)) != 0u && history_count > 0.f) {
+#endif
     const float target = ReuseTarget(origin, normal, reservoir);
     Reservoir there = reservoir;
     float history_target = ReuseTarget(history_start, history_normal, origin, there);
@@ -2468,12 +2499,20 @@ void ReuseTexel(uint2 id) {
     if (other.count <= 0.f) continue;
     float jacobian = ReuseJacobian(other, other_origin, origin);
 #if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF) && defined(REUSE_LEAN)
-    if (FootprintCut(origin, normal, other_origin, LoadReceiverNormal(reuse_data[set], uint2(texel)), other)) jacobian = 0.f;
+    const bool footprint_cut = FootprintCut(origin, normal, other_origin, LoadReceiverNormal(reuse_data[set], uint2(texel)), other);
 #elif defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF)
-    if (FootprintCut(origin, normal, other_origin, surface_normal[uint2(texel)].xyz, other)) jacobian = 0.f;
+    const bool footprint_cut = FootprintCut(origin, normal, other_origin, surface_normal[uint2(texel)].xyz, other);
+#endif
+#if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF) && !defined(UNIFIED_BIAS_BASIC)
+    if (footprint_cut) jacobian = 0.f;
 #endif
     // G2 streams a neighbour whose shift is cut too: its sample adds nothing, but the own sample's share counts it.
     if (!pairwise && !(jacobian > 0.1f && jacobian < 10.f) && (jacobian_cut || !(jacobian > 0.f && jacobian < 1e30f))) continue;
+#if defined(UNIFIED_BIAS_BASIC)
+    // R-1812: a footprint-cut neighbour merges with weight 0 and keeps its M (RTXDI merges a neighbour whose target is 0
+    // alike, GI\SpatialResampling.hlsli :101-117): G1's walk below counts it only for a kept sample it could deliver.
+    if (footprint_cut) jacobian = 0.f;
+#endif
     // The target moves `other`'s light to this receiver's ContactShade before the merge, which keeps that light (the random
     // number first: the order the merge's arguments had before, so the compiled shader stays the same).
     const float random = Random(uint4(id, frame, DIM_REUSE_MERGE + neighbour));
