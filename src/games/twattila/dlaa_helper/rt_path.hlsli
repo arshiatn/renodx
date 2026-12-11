@@ -1716,6 +1716,15 @@ void PathTraceTexel(uint2 id) {
         Random(uint4(id, frame, DIM_FIRST_MERGE)));
 #endif
   uint2 previous_pixel;
+#if defined(UNIFIED_PT) && !defined(CONTROL_TEMPORAL_U58)
+  // B6's arm (U3 item 9, below Finish): the two techniques' counts, the history's receiver (its kept start and normal)
+  // and which one's sample was kept.
+  const float current_count = reservoir.count;
+  float history_count = 0.f;
+  float3 history_start = 0.f;
+  float3 history_normal = 0.f;
+  bool history_taken = false;
+#endif
 #if defined(UNIFIED_PT)
   bool history_seen = (path_flags & PATH_REUSE_HISTORY) != 0u && SeenLastFrame(position.xyz, previous_pixel);
   // The unified mode's camera-only dual motion vectors (U3 item 6, an arm: REUSE_UNIFIED_DUAL_MOTION; the mode keeps
@@ -1855,10 +1864,42 @@ void PathTraceTexel(uint2 id) {
     // deviation: from G22 Eq. 36 (Talbot over {canonical, history}): 1 / M, because our target has no visibility and the
     // history comes from a surface facing the same way at the reprojected point, so Talbot's weights reduce to 1 / M; the
     // bias left is the visibility domain, RTXDI's Raytraced temporal's (unified_pt.md:1771-1784, fa2 B6). No Talbot code.
+#if defined(UNIFIED_PT) && !defined(CONTROL_TEMPORAL_U58)
+    if (previous.count > 0.f && previous.weight > 0.f) {
+      history_count = previous.count;
+      history_start = held_origin;
+      history_normal = LoadReceiverNormal(reuse_data[1u - set], previous_texel);
+    }
+    history_taken = Merge(reservoir, previous, ReuseTarget(origin, normal, previous) * previous.weight * previous.count * jacobian,
+                          Random(uint4(id, frame, DIM_HISTORY_MERGE)));
+#else
     Merge(reservoir, previous, ReuseTarget(origin, normal, previous) * previous.weight * previous.count * jacobian,
           Random(uint4(id, frame, DIM_HISTORY_MERGE)));
+#endif
   }
+#if defined(UNIFIED_PT) && !defined(CONTROL_TEMPORAL_U58)
+  // The unified mode's B6 arm (U3 item 9; REUSE_UNIFIED_B6, RENODX_TW_UNIFIED_B6; the mode keeps 1 / M until Q-U3 shows
+  // the base reading BIAS on E4's moving rows): RTXDI GI's Raytraced temporal bias correction, W = the weights' sum x
+  // p_chosen / (target x (target M_current + p_history M_history)), p_history the kept sample's target at the history's
+  // receiver (its light moved there as the shift moves it), 0 where that receiver does not see it. src: RTXDI-Library
+  // Include\Rtxdi\GI\TemporalResampling.hlsli :181-209 (RAB_GetTemporalConservativeVisibility at :195 under
+  // RTXDI_BIAS_CORRECTION_RAY_TRACED). deviation: the history's receiver is F-T1K's kept rays' start (surface_origins'
+  // other set, the temporal shift's own start, as its comment says) in place of RTXDI's temporal surface; the ray in
+  // this frame's scene (B6p, last frame's TLAS, waits DIa: not built).
+  if ((reuse_tests & REUSE_UNIFIED_B6) != 0u && history_count > 0.f) {
+    const float target = ReuseTarget(origin, normal, reservoir);
+    Reservoir there = reservoir;
+    float history_target = ReuseTarget(history_start, history_normal, origin, there);
+    const float3 to_hit = there.hit - history_start;
+    if (history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), length(to_hit) * 0.99f)) history_target = 0.f;
+    const float targets = target * current_count + history_target * history_count;
+    reservoir.weight = (target > 0.f && targets > 0.f) ? reservoir.weight * (history_taken ? history_target : target) / (target * targets) : 0.f;
+  } else {
+    Finish(reservoir, ReuseTarget(origin, normal, reservoir));
+  }
+#else
   Finish(reservoir, ReuseTarget(origin, normal, reservoir));
+#endif
 #if defined(REUSE_CLAMP_TRACE)
   Reservoir history_clamped = reservoir;
   ClampWeight(history_clamped, origin, normal);
