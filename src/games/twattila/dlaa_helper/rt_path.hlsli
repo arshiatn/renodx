@@ -289,7 +289,7 @@ static const uint REUSE_MAX_AGE = 30u;
 // Falcor's test, cited at FootprintFails; RTXDI's Footprint constants a later measured arm, coord 12-11 20:0x) or its J
 // is not finite (:105-108; ReuseJacobian's denominator 0 gives J 0 here, as RTXDI's unfloored division and isinf test,
 // Utils\Math.hlsli :162-165), and 0 too where the reconnection is not visible (PT's EvaluateReconnection: the spatial
-// forward and inverse shifts, SpatialResampling.hlsli :157-160, the temporal inverse one, TemporalResampling.hlsli :356;
+// forward and inverse shifts, SpatialResampling.hlsli :157-160, the temporal inverse one, TemporalResampling.hlsli :353;
 // UNIFIED_PT_VISIBILITY; PT's temporal forward ray is optional and off by default, Source\ReSTIRPT.cpp :74-90: none).
 // No 0.1-10 range and no 1/3-3 clamp (both RTXDI GI FullSample's, RAB_SpatialHelpers.hlsli :37-47). [OURS:
 // `!(J > 0 && J < 1e30)` for PT's isinf / isnan: also takes a finite J of 1e30 or more to 0 (PT keeps it), no case met
@@ -2308,7 +2308,7 @@ void PathTraceTexel(uint2 id) {
 #endif
     const float3 to_hit = there.hit - history_start;
 #if defined(UNIFIED_PT_VISIBILITY)
-    // ReSTIR PT's temporal inverse shift traces it always (PT\TemporalResampling.hlsli :356, checkVisibility true); its
+    // ReSTIR PT's temporal inverse shift traces it always (PT\TemporalResampling.hlsli :353, checkVisibility true); its
     // forward shift none (enableVisibilityBeforeCombine off, Source\ReSTIRPT.cpp :74-90). [OURS, as B6 above: this
     // frame's scene.]
     if (history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), length(to_hit) * 0.99f)) {
