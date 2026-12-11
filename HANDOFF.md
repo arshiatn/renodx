@@ -10,7 +10,22 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-11 16:04 (owner: coord unless named)
+## State 12-11 18:00 (owner: coord unless named)
+
+- [ ] ATN 16:45-17:10: fix_cd = official (go); NRD's AO = DEFAULT + Faster AO (Experimental) row; post-b11 order (no new
+  census / analysis after b11; finish the rest, Caesar + Sol items, plugin ready; GPUD + last ride after the whole GPU plan);
+  GPUD 0a moved to the last ride (lt10 done); 5 cost rules adopted (memory). b11 still waits for ATN's 'run b11'.
+- [ ] Done since 16:04: swl4a MERGED atn-mods ece1c725e (NRD AO default, Faster AO + Bounce History Check rows; swl4b fixed
+  rvl4ao's 3 MUSTs); swl4 helper f16dad13f HELD for L4-dedup (R-1822 speed gate, queue 7). B1PIC = EXPERIMENTAL ROW by bar
+  (ATN then made it default). fx12b NF + R17 PASS after a job fix (seeds 1/2 read the absolute entry frame; nf_fx12b /
+  nf17_fx12b / nf_r1849 fixed). CGNS BARS rev 8 663b4387 (fqcgj3 FIX FIRST -> cgjf3; job side ready, CG-A waits).
+  r1848: rv1848s + rv1848o FIX FIRST -> r1848f ceac9f8cd / b67f4955e, 5 proofs PASS -> delta rv1848d running, then merge.
+- [ ] S8-H K0 INVALID (M25p showed #1358, the layout form, not #942) -> K0b (parent control + He's id-free judge) queued.
+- [ ] GPU queue 7 (coord_\gpu_queue7_1211.ps1, steps coord_\gpu_queue6_steps.tsv): K0b, fx12b smoke / u3k, r1849 u3k / nf,
+  SPMIS-p1b, S8-H He a6 / m25c; time steps after queue 3 (NDI): P14, C5b, fx12b-ns, r1849-ns a1-a4, L4-dedup.
+- Log: tools\tw\testbin\scratch\coord_\after_audits_1211.md; plan all_plans_1127.md (plan_check CLEAN 18:00, 1410 ids).
+
+### Earlier state 12-11 16:04 (owner: coord unless named)
 
 - [ ] ATN 12-11 16:02: SPMIS Q1-Q4 = coord's picks (R-1835, design R.8). Open for ATN: L2 NRD-AO cost, R-1847 pick
   (PIC-REF: today's form closest), fx12b's 4 unmeasured own choices, R-1848 build path / Brepro.
