@@ -215,6 +215,49 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 //  - the spatial result is not fed back as the next frame's history (ReSTIRGI.cpp :207-213 feeds it): the temporal
 //    store is the history and the spatial pass writes the bounce only (the hybrid's, one reservoir store a frame);
 //    no A / B yet (Q-U3).
+// R-1849 (ATN 12-11 16:09): the four's official forms as control defines, each measured against ours (K-U3 / NF
+// picture, noise, NS cost; bars fx12_1211\STATE.md 'R-1849'); the official form becomes the default unless ours
+// measures better beyond A / A. The mode's twins only (undefined in every other build, so its bytes stay); off, every
+// twin's bytes are the parent's. [REF] each, its deviations named at its code:
+//  1 UNIFIED_RTXDI_TEMPORAL_SEARCH: RTXDI GI's temporal search, 5 taps and the fallback (GI\TemporalResampling.hlsli
+//    :57-133; Source\ReSTIRGI.cpp :33 enableFallbackSampling).
+//  2 UNIFIED_RTXDI_THRESHOLDS: normal 0.6 temporal and spatial, 2 neighbours within 32 pixels (Source\ReSTIRGI.cpp :37,
+//    :53, :56, :57; the depth threshold 0.1 is ours already, :31, :55).
+//  3 UNIFIED_RTXDI_SPATIAL_FEEDBACK: the spatial result is the next frame's history (Source\ReSTIRGI.cpp :200-213,
+//    TemporalAndSpatial: temporal 1 -> 0, spatial 0 -> 1, the next temporal reads 1): fixed roles, the temporal pass
+//    (and the boiling filter) writes set 0, the spatial pass reads it and stores its result in set 1.
+//  4 UNIFIED_RTXDI_PERMUTATION: RTXDI_ApplyPermutationSampling (Utils\ReservoirAddressing.hlsli :50-59), its number
+//    JenkinsHash(frame) (Source\ReSTIRGI.cpp :151, :164).
+#if !defined(UNIFIED_PT) || defined(REUSE_RTXDI)
+#undef UNIFIED_RTXDI_TEMPORAL_SEARCH
+#undef UNIFIED_RTXDI_THRESHOLDS
+#undef UNIFIED_RTXDI_SPATIAL_FEEDBACK
+#undef UNIFIED_RTXDI_PERMUTATION
+#endif
+#if (defined(UNIFIED_RTXDI_TEMPORAL_SEARCH) || defined(UNIFIED_RTXDI_PERMUTATION)) \
+    && (defined(CONTROL_DUAL_MOTION_UNTESTED) || defined(CONTROL_HISTORY_NO_DEPTH))
+#error "R-1849 arms 1 / 4 take the history's tests as RTXDI does: not with the untested-history controls"
+#endif
+#if defined(UNIFIED_RTXDI_SPATIAL_FEEDBACK)
+// Arm 3's roles. A recording's load (RestoreResources) zeroes set 1, the arm's history: a loaded state starts without one.
+#define RESERVOIR_OUT 0u
+#define RESERVOIR_HISTORY 1u
+#else
+#define RESERVOIR_OUT set                // the temporal pass's output, the spatial pass's input
+#define RESERVOIR_HISTORY (1u - set)     // last frame's output, the temporal pass's input
+#endif
+#if defined(UNIFIED_RTXDI_THRESHOLDS)
+static const float HISTORY_NORMAL_MIN = 0.6f;
+static const float NEIGHBOUR_NORMAL_MIN = 0.6f;
+#else
+#define HISTORY_NORMAL_MIN 0.8f
+#define NEIGHBOUR_NORMAL_MIN 0.9f
+#endif
+#if defined(UNIFIED_RTXDI_TEMPORAL_SEARCH) || defined(UNIFIED_RTXDI_PERMUTATION)
+#include "Rtxdi/RtxdiParameters.h"
+#include "Rtxdi/Utils/Math.hlsli"
+#include "Rtxdi/Utils/ReservoirAddressing.hlsli"
+#endif
 // Not in CONTROL_FOOTPRINT_OFF (the parent's twin bytes; but the host runs RTXDI GI's set, boiling filter and kept
 // light, in every mode build: such a build reads the parent only with RENODX_TW_UNIFIED_OURS=1, the smoke's F1) nor
 // in the colour-weight lab arms (UNIFIED_CW_V / _0: today's, 1 / M over the shares) nor in the temporal controls
@@ -298,7 +341,17 @@ static const uint REUSE_MAX_AGE = 30u;
 // CACHE_LIFETIME_FRAMES=<n> (CACHE_LIFETIME), CACHE_PROBES=<n> (the window), CACHE_FIND_UNROLLED (CacheFindKey's
 // unrolled select, T4's trial);
 // REUSE_W_CLAMP_OFF / REUSE_CLAMP_TRACE (X08, at REUSE_W_CLAMP). X01's and X06's are bits (rt_reuse_bits.h).
-#if defined(REUSE_NEAR)
+#if defined(UNIFIED_RTXDI_THRESHOLDS)
+// R-1849 arm 2: RTXDI GI's 2 neighbours within 32 pixels (Source\ReSTIRGI.cpp :53, :57), our texels a bounce_scale's
+// pixels. Ours kept: the random disk (RTXDI: its neighbour offset buffer, GI\SpatialResampling.hlsli :24-28, :59-65),
+// a neighbour off the screen skipped (RTXDI clamps it in, :66), the depth test against this texel's depth (RTXDI's
+// against the larger, Utils\Math.hlsli :27-31).
+static const uint REUSE_NEIGHBOURS = 2u;
+#define REUSE_RADIUS (32.f / (float)bounce_scale)
+#if defined(REUSE_COMPATIBLE)
+static const uint COMPATIBLE_CANDIDATES = 8u;
+#endif
+#elif defined(REUSE_NEAR)
 // Near ReSTIR Reuse (only its rt_reuse_near build): three neighbours within half the reach (Lean Reuse's test with these
 // scored better, its pass about half the cost).
 static const uint REUSE_NEIGHBOURS = 3u;
@@ -1658,6 +1711,29 @@ float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
 
 // Path tracing: a bounce texel's arriving light (the Light Bounce's trace output); with ReSTIR GI its paths' reservoir,
 // merged with last frame's at the same surface (ReuseTexel writes the bounce).
+#if defined(UNIFIED_RTXDI_TEMPORAL_SEARCH) || defined(UNIFIED_RTXDI_PERMUTATION)
+// R-1849 arms 1 and 4: a history tap's permutation under PATH_PERMUTE (signed: RTXDI's can leave the screen).
+int2 PermutedHistoryTexel(int2 texel) {
+  if ((path_flags & PATH_PERMUTE) == 0u) return texel;
+#if defined(UNIFIED_RTXDI_PERMUTATION)
+  RTXDI_ApplyPermutationSampling(texel, RTXDI_JenkinsHash(frame));
+  return texel;
+#else
+  // ours, the default's form (PathTraceTexel's history load)
+  uint permute = frame;
+  if ((reuse_tests & REUSE_UNIFIED_PERMUTE_HASH) != 0u) permute = Pcg4d(uint4(uint2(texel) >> 1, frame, DIM_GI_PERMUTE)).y >> 30u;
+  if ((reuse_tests & REUSE_UNIFIED_PERMUTE_CONSTANT) != 0u) permute = 3u;
+  return texel ^ int2(permute & 1u, (permute >> 1) & 1u);
+#endif
+}
+#endif
+#if defined(UNIFIED_RTXDI_TEMPORAL_SEARCH)
+// RTXDI's temporal tap offsets by index (GI\TemporalResampling.hlsli :25-29's pattern "0 4 3 / 6 x 7 / 2 5 1", the
+// values of RTXDI_CalculateTemporalResamplingOffset at radius 1, :30-42).
+static const int2 HISTORY_TAP_OFFSETS[8] = { int2(-1, -1), int2(1, 1), int2(-1, 1), int2(1, -1),
+                                             int2(0, -1), int2(0, 1), int2(-1, 0), int2(1, 0) };
+#endif
+
 void PathTraceTexel(uint2 id) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
 #if defined(PATH_PROBE) && defined(UNIFIED_PT)
@@ -1679,7 +1755,7 @@ void PathTraceTexel(uint2 id) {
   Reservoir reservoir = (Reservoir)0;
   if (position.w <= 0.f) {
     bounce[id] = 0.f;
-    if (reuse) StoreReservoir(reuse_samples[set], reuse_data[set], id, reservoir, 0.f);
+    if (reuse) StoreReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id, reservoir, 0.f);
     if (sky_kept) own_sky[sky_set][id] = 0.f;
     return;
   }
@@ -1883,7 +1959,13 @@ void PathTraceTexel(uint2 id) {
   bool history_taken = false;
 #endif
 #if defined(UNIFIED_PT)
+#if defined(UNIFIED_RTXDI_TEMPORAL_SEARCH)
+  // R-1849 arm 1: RTXDI's search runs wherever there is a history (its taps' own tests decide; SeenLastFrame's
+  // world-distance test is ours).
+  bool history_seen = (path_flags & (PATH_REUSE_HISTORY | PATH_HISTORY_VALID)) == (PATH_REUSE_HISTORY | PATH_HISTORY_VALID);
+#else
   bool history_seen = (path_flags & PATH_REUSE_HISTORY) != 0u && SeenLastFrame(position.xyz, previous_pixel);
+#endif
   // The unified mode's camera-only dual motion vectors (U3 item 6, an arm: REUSE_UNIFIED_DUAL_MOTION; the mode keeps
   // today's reject until Q-U3 picks): where last frame showed a nearer surface (an occluder) at this one's place, the
   // second guess takes the history from as far beside that place as the occluder has moved on the screen since (its
@@ -1924,6 +2006,61 @@ void PathTraceTexel(uint2 id) {
 #if defined(REUSE_HISTORY_TRACE)
     surface_normal[id].w = 1.f;
 #endif
+#if defined(UNIFIED_RTXDI_TEMPORAL_SEARCH) || defined(UNIFIED_RTXDI_PERMUTATION)
+    // R-1849 arm 1 (UNIFIED_RTXDI_TEMPORAL_SEARCH): RTXDI GI's search (GI\TemporalResampling.hlsli :57-133): the
+    // reprojected texel, 4 taps at radius 1 around it from a random start in the offset pattern (:69, :82-85), then the
+    // fallback at this texel (zero motion, :76-80); the first tap taken that has a surface (:99-102), passes the normal
+    // and depth tests (RTXDI_IsValidNeighbor, :104-113; not the fallback) and holds a reservoir (M > 0, :121-130); the
+    // permutation on the first tap under PATH_PERMUTE (:88-90; ours or arm 4's form) and always on the fallback (RTXDI's
+    // form, :88-93: "to prevent visible repeating patterns in disocclusions"). Arm 4 alone (UNIFIED_RTXDI_PERMUTATION): the first tap
+    // only. Ours kept: RTXDI's pixel is our bounce texel (the reservoirs' grid), the reprojection by the camera alone (no
+    // motion texture, F5), no material test (no material ids; RAB_AreMaterialsSimilar), the depth test's expected depth
+    // from this frame's position seen by last frame's camera (HistoryDepthMatches, RTXDI's form). A permuted tap off the
+    // screen finds no surface (RAB_GetGBufferSurface's), so the next tap.
+#if defined(UNIFIED_RTXDI_TEMPORAL_SEARCH)
+    const float4 reprojection = ClipOf(position.xyz, previous_view_projection);
+    const int2 reprojected = (reprojection.w > 0.f)
+        ? int2(clamp(floor((reprojection.xy / reprojection.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) / (float)bounce_scale), -4.f, 65536.f))
+        : int2(-4, -4);  // behind last frame's camera: the fallback alone
+    const uint search_start = uint(Random(uint4(id, frame, DIM_GI_TEMPORAL_SEARCH)) * 8.f);
+    const uint taps = 6u;
+#else
+    const int2 reprojected = int2(previous_pixel / bounce_scale);
+    const uint taps = 1u;
+#endif
+    uint2 previous_texel = uint2(clamp(reprojected, 0, int2(bounce_width, bounce_height) - 1));
+    bool found = false;
+    [loop]
+    for (uint tap = 0u; tap < taps && !found; ++tap) {
+      const bool fallback = taps > 1u && tap == taps - 1u;
+#if defined(UNIFIED_RTXDI_TEMPORAL_SEARCH)
+      int2 texel = fallback ? int2(id) : reprojected + ((tap == 0u) ? int2(0, 0) : HISTORY_TAP_OFFSETS[(search_start + tap) & 7u]);
+#else
+      int2 texel = reprojected;
+#endif
+      if (fallback) {
+        RTXDI_ApplyPermutationSampling(texel, RTXDI_JenkinsHash(frame));  // RTXDI's fallback: always, its form (:88-93)
+      } else if (tap == 0u) {
+        texel = PermutedHistoryTexel(texel);
+      }
+      if (any(texel < 0) || any(texel >= int2(bounce_width, bounce_height))) continue;
+      const float4 there = previous_positions[uint3(min(uint2(texel) * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u),
+                                                    previous_positions_slice)];
+      if (there.w <= 0.f) continue;
+      if (!fallback && (dot(LoadReceiverNormal(reuse_data[RESERVOIR_HISTORY], uint2(texel)), normal) < HISTORY_NORMAL_MIN
+                        || !HistoryDepthMatches(there, position.xyz))) {
+        continue;
+      }
+      if (LoadReservoir(reuse_samples[RESERVOIR_HISTORY], reuse_data[RESERVOIR_HISTORY], uint2(texel)).count <= 0.f) continue;
+      previous_texel = uint2(texel);
+      found = true;
+    }
+    // None found: the reprojected texel's, M 0 (the default's form when its tests fail).
+    Reservoir previous = LoadReservoir(reuse_samples[RESERVOIR_HISTORY], reuse_data[RESERVOIR_HISTORY], previous_texel);
+    if (!found) previous.count = 0.f;
+    const float4 held = previous_positions[uint3(min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u),
+                                                 previous_positions_slice)];
+#else
     uint2 previous_texel = previous_pixel / bounce_scale;
     // Under Ray Reconstruction a neighbour's in its 2 x 2 texels, a different one each frame (permutation sampling: it
     // takes neighbouring texels' samples as independent; DLSS-RR Integration Guide 310.9.16 section 3.5). [OURS] its form:
@@ -1947,13 +2084,13 @@ void PathTraceTexel(uint2 id) {
     if ((path_flags & PATH_PERMUTE) != 0u) previous_texel ^= uint2(frame & 1u, (frame >> 1) & 1u);
 #endif
     previous_texel = min(previous_texel, uint2(bounce_width, bounce_height) - 1u);
-    Reservoir previous = LoadReservoir(reuse_samples[1u - set], reuse_data[1u - set], previous_texel);
+    Reservoir previous = LoadReservoir(reuse_samples[RESERVOIR_HISTORY], reuse_data[RESERVOIR_HISTORY], previous_texel);
     // Last frame's reservoir was made for a surface facing about the same way and at its depth (its texel's centre pixel;
     // CONTROL_HISTORY_NO_DEPTH: the normal alone, today's), else a new history starts.
 #if defined(UNIFIED_PT) && defined(CONTROL_DUAL_MOTION_UNTESTED)
-    if (!second_guess && dot(LoadReceiverNormal(reuse_data[1u - set], previous_texel), normal) < 0.8f) previous.count = 0.f;
+    if (!second_guess && dot(LoadReceiverNormal(reuse_data[RESERVOIR_HISTORY], previous_texel), normal) < HISTORY_NORMAL_MIN) previous.count = 0.f;
 #else
-    if (dot(LoadReceiverNormal(reuse_data[1u - set], previous_texel), normal) < 0.8f) previous.count = 0.f;
+    if (dot(LoadReceiverNormal(reuse_data[RESERVOIR_HISTORY], previous_texel), normal) < HISTORY_NORMAL_MIN) previous.count = 0.f;
 #endif
     const float4 held = previous_positions[uint3(min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u),
                                                  previous_positions_slice)];
@@ -1962,6 +2099,7 @@ void PathTraceTexel(uint2 id) {
 #elif !defined(CONTROL_HISTORY_NO_DEPTH)
     if (!HistoryDepthMatches(held, position.xyz)) previous.count = 0.f;
 #endif
+#endif  // R-1849 arms 1 / 4
     // The temporal shift (X04, F-T1, F-T1K): the history's sample was made from last frame's rays' start at the texel
     // taken (under PATH_PERMUTE a 2 x 2 neighbour), so it moves here as the spatial merge's does: by the reconnection
     // Jacobian and its 0.1-10 cut, and its light to this receiver's ContactShade (the 4-argument ReuseTarget). That start
@@ -1996,7 +2134,7 @@ void PathTraceTexel(uint2 id) {
 #if defined(CONTROL_TEMPORAL_REBUILT_START)
     float3 held_origin = held.xyz;
     if (previous.count > 0.f && held.w > 0.f) {
-      const float3 held_normal = LoadReceiverNormal(reuse_data[1u - set], previous_texel);
+      const float3 held_normal = LoadReceiverNormal(reuse_data[RESERVOIR_HISTORY], previous_texel);
       const uint2 held_pixel = min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
       const int2 last = int2(width, height) - 1;
       Neighbours around;
@@ -2012,7 +2150,7 @@ void PathTraceTexel(uint2 id) {
 #endif
     float jacobian = ReuseJacobian(previous, held_origin, origin);
 #if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF) && !defined(UNIFIED_BIAS_BASIC)
-    if (FootprintCut(origin, normal, held_origin, LoadReceiverNormal(reuse_data[1u - set], previous_texel), previous)) jacobian = 0.f;
+    if (FootprintCut(origin, normal, held_origin, LoadReceiverNormal(reuse_data[RESERVOIR_HISTORY], previous_texel), previous)) jacobian = 0.f;
 #endif
 #if defined(UNIFIED_BIAS_BASIC) && defined(LAB_JACOBIAN_KEPT)
     if (ShiftCut(jacobian, (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u)) {
@@ -2032,7 +2170,7 @@ void PathTraceTexel(uint2 id) {
     // no restart); Basic below counts that M only for a kept sample the history could deliver. Not validated, its M
     // keeps the whole cap where a kept history's is cut by Validate's invalidity (second order, fqfx12 N3). (The cut's
     // own line above, the mutant's / colour arms' form, stays as it was: their bytes.)
-    if (previous.count > 0.f && FootprintCut(origin, normal, held_origin, LoadReceiverNormal(reuse_data[1u - set], previous_texel), previous)) {
+    if (previous.count > 0.f && FootprintCut(origin, normal, held_origin, LoadReceiverNormal(reuse_data[RESERVOIR_HISTORY], previous_texel), previous)) {
       previous.weight = 0.f;
     }
 #endif
@@ -2077,7 +2215,7 @@ void PathTraceTexel(uint2 id) {
     if (previous.count > 0.f) {
       history_count = previous.count;
       history_start = held_origin;
-      history_normal = LoadReceiverNormal(reuse_data[1u - set], previous_texel);
+      history_normal = LoadReceiverNormal(reuse_data[RESERVOIR_HISTORY], previous_texel);
     }
     // The assignment split by the #endif: the hybrid's text stays the one Merge call it was, and DIM_HISTORY_MERGE keeps
     // one site (h0i's count; rvu3o NIT 7).
@@ -2169,7 +2307,7 @@ void PathTraceTexel(uint2 id) {
 #elif !defined(REUSE_W_CLAMP_OFF)
   if ((REUSE_SUSPECTS & REUSE_TEST_NO_HISTORY_CLAMP) == 0u) ClampWeight(reservoir, origin, normal);
 #endif
-  StoreReservoir(reuse_samples[set], reuse_data[set], id, reservoir, normal);
+  StoreReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id, reservoir, normal);
   if (sky_apart) bounce[id] = float4(sky / samples, 0.f);
 }
 
@@ -2314,7 +2452,7 @@ void BoilTexel(uint2 id, uint2 local) {
   const uint set = REUSE_SET;
   const bool inside = id.x < bounce_width && id.y < bounce_height;
   Reservoir reservoir = (Reservoir)0;
-  if (inside) reservoir = LoadReservoir(reuse_samples[set], reuse_data[set], id);
+  if (inside) reservoir = LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id);
   if ((reuse_tests & REUSE_TEST_BOIL_PLANT) != 0u && all(id == uint2(bounce_width, bounce_height) / 2u)) {
 #if defined(CONTROL_BOIL_PLANT_STRONG)
     // tests: far above the 41 x threshold in most groups (x 100 can stay under it). Not in every one: the planted texel is
@@ -2326,9 +2464,9 @@ void BoilTexel(uint2 id, uint2 local) {
     reservoir.weight *= 100.f;
 #endif
 #if RT_RESERVOIR_COMPACT
-    reuse_samples[set][id] = uint4(asuint(reservoir.hit), PackWeight(reservoir.weight) | (reuse_samples[set][id].w & 0xFFFF0000u));
+    reuse_samples[RESERVOIR_OUT][id] = uint4(asuint(reservoir.hit), PackWeight(reservoir.weight) | (reuse_samples[RESERVOIR_OUT][id].w & 0xFFFF0000u));
 #else
-    reuse_samples[set][id] = float4(reservoir.hit, reservoir.weight);
+    reuse_samples[RESERVOIR_OUT][id] = float4(reservoir.hit, reservoir.weight);
 #endif
   }
 #if defined(BOIL_TWIN)
@@ -2359,10 +2497,10 @@ void BoilTexel(uint2 id, uint2 local) {
 #endif
   if (!inside || !drop || (reuse_tests & REUSE_TEST_BOIL) == 0u) return;
 #if RT_RESERVOIR_COMPACT
-  reuse_samples[set][id] = uint4(asuint(reservoir.hit), 0u);  // W 0, M 0
+  reuse_samples[RESERVOIR_OUT][id] = uint4(asuint(reservoir.hit), 0u);  // W 0, M 0
 #else
-  reuse_samples[set][id] = float4(reservoir.hit, 0.f);
-  reuse_data[set][id] = reuse_data[set][id] & uint4(~0u, 0xFFFFu, ~0u, ~0u);  // M 0
+  reuse_samples[RESERVOIR_OUT][id] = float4(reservoir.hit, 0.f);
+  reuse_data[RESERVOIR_OUT][id] = reuse_data[RESERVOIR_OUT][id] & uint4(~0u, 0xFFFFu, ~0u, ~0u);  // M 0
 #endif
 }
 #endif
@@ -2560,6 +2698,9 @@ void ReuseTexel(uint2 id) {
   const float4 position = positions[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
   if (position.w <= 0.f) {
     bounce[id] = 0.f;
+#if defined(UNIFIED_RTXDI_SPATIAL_FEEDBACK)
+    StoreReservoir(reuse_samples[RESERVOIR_HISTORY], reuse_data[RESERVOIR_HISTORY], id, (Reservoir)0, 0.f);  // RTXDI's empty one
+#endif
 #if defined(TORCHES_IN_BOUNCE)
     if ((lights_in_bounce & LIGHTS_MODE) == LIGHTS_RATIO_MODE) light_ratio[((lights_in_bounce & LIGHTS_RATIO_SET) != 0u) ? 1u : 0u][id] = 0.f;
 #endif
@@ -2598,7 +2739,7 @@ void ReuseTexel(uint2 id) {
 #endif
 #else
   const uint set = REUSE_SET;
-  const Reservoir own = LoadReservoir(reuse_samples[set], reuse_data[set], id);
+  const Reservoir own = LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id);
   // G2 (pairwise MIS): the texel's own reservoir merged last, its share known once every neighbour was streamed.
   const bool pairwise = (REUSE_SUSPECTS & REUSE_BIAS_PAIRWISE) != 0u;
   Reservoir combined = (Reservoir)0;
@@ -2620,6 +2761,9 @@ void ReuseTexel(uint2 id) {
   const bool jacobian_cut = (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u;
   uint merged = 0u;   // the neighbours merged (bits), for the bias correction's second walk
   uint chosen = ~0u;  // the one whose sample was kept (~0: the texel's own)
+#if defined(UNIFIED_RTXDI_SPATIAL_FEEDBACK) && defined(RESERVOIR_AGE)
+  uint chosen_age = own.age;  // arm 3: the stored result's age is its sample's (RTXDI_CombineGIReservoirs)
+#endif
 #if defined(REUSE_PAIRWISE_DEFENSIVE)
   float canonical_share = 1.f;  // X07's defensive arm: its own share first (PairwiseFinish)
 #else
@@ -2646,7 +2790,7 @@ void ReuseTexel(uint2 id) {
     float candidate_depth;
     if (!RAB_GetNeighborSelectionSurface(texel, candidate_normal, candidate_origin, candidate_depth)) continue;
     // The merge's own surface test first: every pick can then be merged, and "good" counts usable neighbours.
-    if (abs(candidate_depth - position.w) > 0.1f * position.w || dot(candidate_normal, normal) < 0.9f) continue;
+    if (abs(candidate_depth - position.w) > 0.1f * position.w || dot(candidate_normal, normal) < NEIGHBOUR_NORMAL_MIN) continue;
     const float score = RTXDI_PTNeighborCompatibilityScore(normal, origin, position.w, candidate_normal, candidate_origin);
     if (!(score > 0.f)) continue;
     if (score >= 0.5f) ++good;
@@ -2668,20 +2812,20 @@ void ReuseTexel(uint2 id) {
     // made for (one fetch besides the reservoir's, not the normal's and planarity's five), its rays' origin that position.
     const float4 other_position = positions[min(uint2(texel) * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
     if (other_position.w <= 0.f || abs(other_position.w - position.w) > 0.1f * position.w
-        || dot(LoadReceiverNormal(reuse_data[set], uint2(texel)), normal) < 0.9f) {
+        || dot(LoadReceiverNormal(reuse_data[RESERVOIR_OUT], uint2(texel)), normal) < NEIGHBOUR_NORMAL_MIN) {
       continue;
     }
     const float3 other_origin = other_position.xyz;
 #else
     const float4 other_surface = THIS_SURFACE_ORIGIN[uint2(texel)];
-    if (other_surface.w <= 0.f || abs(other_surface.w - position.w) > 0.1f * position.w || dot(surface_normal[uint2(texel)].xyz, normal) < 0.9f) continue;
+    if (other_surface.w <= 0.f || abs(other_surface.w - position.w) > 0.1f * position.w || dot(surface_normal[uint2(texel)].xyz, normal) < NEIGHBOUR_NORMAL_MIN) continue;
     const float3 other_origin = other_surface.xyz;
 #endif
-    Reservoir other = LoadReservoir(reuse_samples[set], reuse_data[set], uint2(texel));
+    Reservoir other = LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], uint2(texel));
     if (other.count <= 0.f) continue;
     float jacobian = ReuseJacobian(other, other_origin, origin);
 #if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF) && defined(REUSE_LEAN)
-    const bool footprint_cut = FootprintCut(origin, normal, other_origin, LoadReceiverNormal(reuse_data[set], uint2(texel)), other);
+    const bool footprint_cut = FootprintCut(origin, normal, other_origin, LoadReceiverNormal(reuse_data[RESERVOIR_OUT], uint2(texel)), other);
 #elif defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF)
     const bool footprint_cut = FootprintCut(origin, normal, other_origin, surface_normal[uint2(texel)].xyz, other);
 #endif
@@ -2710,7 +2854,7 @@ void ReuseTexel(uint2 id) {
     float4 pair_targets = 0.f;
     if (pairwise) {
 #if defined(REUSE_LEAN)
-      const float3 other_normal = LoadReceiverNormal(reuse_data[set], uint2(texel));
+      const float3 other_normal = LoadReceiverNormal(reuse_data[RESERVOIR_OUT], uint2(texel));
 #else
       const float3 other_normal = surface_normal[uint2(texel)].xyz;
 #endif
@@ -2739,6 +2883,9 @@ void ReuseTexel(uint2 id) {
       PairwiseMerge(combined, canonical_share, other, pair_targets, (float)neighbours, own.count, random);
     } else if (Merge(combined, other, target * other.weight * other.count * jacobian, random)) {
       chosen = neighbour;
+#if defined(UNIFIED_RTXDI_SPATIAL_FEEDBACK) && defined(RESERVOIR_AGE)
+      chosen_age = other.age;
+#endif
     }
 #if defined(UNIFIED_PT) && (defined(UNIFIED_CW_V) || defined(UNIFIED_CW_0))
     if (colour_weights) colour_sum += ColourShare(origin, other, target * other.weight * other.count * jacobian);
@@ -2763,7 +2910,7 @@ void ReuseTexel(uint2 id) {
       const uint2 texel = uint2(ReuseNeighbourTexel(id, neighbour));
 #if defined(REUSE_LEAN)
       const float3 other_origin = positions[min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].xyz;
-      const float3 other_normal = LoadReceiverNormal(reuse_data[set], texel);
+      const float3 other_normal = LoadReceiverNormal(reuse_data[RESERVOIR_OUT], texel);
 #else
       const float3 other_origin = THIS_SURFACE_ORIGIN[texel].xyz;
       const float3 other_normal = surface_normal[texel].xyz;
@@ -2790,7 +2937,7 @@ void ReuseTexel(uint2 id) {
         if (SURFACE_OCCLUDED(other_origin, normalize(to_hit), length(to_hit) * 0.99f)) target_there = 0.f;
       }
       if (chosen == neighbour) chosen_target = target_there;
-      targets += target_there * LoadReservoir(reuse_samples[set], reuse_data[set], texel).count;
+      targets += target_there * LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], texel).count;
     }
 #if defined(UNIFIED_BIAS_BASIC)
     // The product tested (RTXDI GI\Reservoir.hlsli :242, as the temporal one's): no clamp follows here.
@@ -2805,6 +2952,14 @@ void ReuseTexel(uint2 id) {
   const float clamp_marks = surface_normal[id].w + ((spatial_clamped.weight < combined.weight) ? 2.f : 0.f);
 #endif
   if ((REUSE_SUSPECTS & REUSE_TEST_SPATIAL_CLAMP) != 0u) ClampWeight(combined, origin, normal);
+#if defined(UNIFIED_RTXDI_SPATIAL_FEEDBACK)
+  // R-1849 arm 3: the result (W, the merged M, its light already moved to this receiver) is the next frame's history,
+  // for this texel's receiver normal (RTXDI_StoreGIReservoir in the spatial pass, Source\ReSTIRGI.cpp :207-213).
+#if defined(RESERVOIR_AGE)
+  combined.age = chosen_age;
+#endif
+  StoreReservoir(reuse_samples[RESERVOIR_HISTORY], reuse_data[RESERVOIR_HISTORY], id, combined, normal);
+#endif
 #endif
   // The chosen surface in view of this one (no light through walls); the integrand over its density.
   const float3 to_hit = combined.hit - origin;
@@ -3186,7 +3341,7 @@ void ReflectPixel(uint2 id) {
   // reservoir sample.
   if ((path_flags & PATH_REFLECT_REUSE) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA) {
     const uint set = REUSE_SET;
-    const Reservoir bounce = LoadReservoir(reuse_samples[set], reuse_data[set], min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u));
+    const Reservoir bounce = LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u));
     const float3 to_hit = bounce.hit - origin;
     const float hit_distance = length(to_hit);
     const float3 own = (weights > 0.f) ? gathered / weights : 0.f;
