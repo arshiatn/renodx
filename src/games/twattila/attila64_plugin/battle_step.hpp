@@ -2823,8 +2823,8 @@ enum ContactReason : uint8_t {
 inline constexpr std::array<const char*, CONTACT_REASON_COUNT> CONTACT_REASON_WORDS = {
     "too few task threads", "ships", "list pool", "id set", "queue lock", "unknown class", "nested",
     "game table not loaded", "environment differs", "too few cores", "floating-point state"};
-// The floating-point states another mod's checked windows give the game's integers in: a tick's MXCSR and x87 control
-// word, each under its mask, must be the wanted value.
+// The floating-point states another mod's checked windows, and our rewrites of them, give the game's integers in: a
+// tick's MXCSR and x87 control word, each under its mask, must be the wanted value.
 // The proven set (d10 3.4 item 4): x87pin's verdict of 12-06 on both mods' windows (18 of 18, with 52 path proofs).
 // MXCSR (Intel SDM Vol. 1, 10.2.3): the six exception masks (bits 7-12) set, denormals-are-zero (bit 6) off; the
 // rounding control, flush-to-zero and the sticky flags are free.
@@ -2898,8 +2898,8 @@ struct ContactState {
   // The line of the first tick with `foreign_windows` that passes the floating-point test; never cleared.
   bool foreign_line_logged = false;
   bool other_mod = false;                      // the last code check's only misses were pinned masks
-  // The last code check passed with another mod's checked bytes in a window. Written by the code checks only (init,
-  // the game's start), both before the first tick, which reads it.
+  // The last code check passed with another mod's checked bytes, or our rewrite of them, in a window. Written by the
+  // code checks only (init, the game's start), both before the first tick, which reads it.
   bool foreign_windows = false;
   bool table_off = false;                      // never cleared
   uint32_t skip_period = NO_PERIOD;            // tick / RESORT_PERIOD of a region that ended with a stop bit
@@ -2967,7 +2967,9 @@ static_assert(std::is_trivially_destructible_v<ContactItem> && std::is_trivially
 // whatever they hold: another patcher's known spots, each with its reason at CONTACT_MASKS.
 // Ours (the pin; ATN 11-27, so that the log alone says what changed): a pinned mask's own bytes must hash to one of its
 // allowed values, the contents the row's reasoning was checked for: the first is the game's, a later one another mod's
-// (`foreign_windows` after a check that held). With anything else there the row is off as for any other miss, and
+// or, the fourth, our own rewrite of the block PerfFix 7.7.1 placed there (main.cpp's PerfFix blocks step); each of
+// the later ones sets `foreign_windows` after a check that held. With anything else there the row is off as for any
+// other miss, its line's words kept as the batch's reader matches them (they list the mods, not our rewrite), and
 // every such mask gets its own line where the rest of its range is the game's.
 // deviation: from one line per refused mask, because in a range that differs it is the game's code that is not the
 // one read, not another mod's spot (memory that is not the game's at all would name all 18). The lines are written
@@ -3511,7 +3513,9 @@ inline constexpr HelperTable HELPER_TABLE;
     }
     if (!contact.foreign_line_logged) {
       contact.foreign_line_logged = true;
-      // The status word for this line only: the checked state's sticky flags are read from the log (d10 3.2).
+      // The status word for this line only: the checked state's sticky flags are read from the log (d10 3.2). The
+      // line's words are kept as the batch's reader matches them: with our rewrite of PerfFix 7.7.1's block in a
+      // window (its fourth value) the line is written too.
       uint16_t x87_status = 0;
       __asm__ volatile("fnstsw %0" : "=m"(x87_status));
       loader.log("renodx_attila64: contact split: another mod's checked windows in use (mxcsr 0x%x, x87 0x%x, sw 0x%x)",

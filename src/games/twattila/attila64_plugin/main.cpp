@@ -1611,6 +1611,12 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                                                          0x80000001, 0x7fc12345, 0xffc12345, 0x7f812345};
       using SqrtFn = float(ATTILA64_GAME_CALL*)(float) noexcept;
       bool shim_is_sqrtss = true;
+      // The probe compares values, and its inputs raise the invalid, denormal and inexact exceptions on purpose: with
+      // one of them unmasked on this thread it trapped here (MXCSR 0x1e80: at the first denormal input). So MXCSR's
+      // six exceptions are masked for the probe's length, with its rounding, flush-to-zero and denormals-are-zero
+      // bits as they are, and MXCSR is put back as it was, sticky flags too.
+      const uint32_t mxcsr = _mm_getcsr();
+      _mm_setcsr(mxcsr | _MM_MASK_MASK);
       for (const uint32_t probe_input : PROBE_INPUTS) {
         // volatile: the square root is taken by the CPU at run time, under this thread's MXCSR as the loader's is; a
         // compiler that worked it out at build time would use its own NaN rules.
@@ -1630,6 +1636,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         shim_is_sqrtss = false;
         break;
       }
+      _mm_setcsr(mxcsr);
       if (shim_is_sqrtss) {
         LARGE_INTEGER frequency = {};
         LARGE_INTEGER write_start = {};

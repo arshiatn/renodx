@@ -1079,9 +1079,10 @@ int wmain(int argc, wchar_t** argv) {
         {.folder = L"fp_precision", .xstate = xstate_e7, .avx512_off = (cpu_bit ? nullptr : no_bit_word), .x87 = 0x37f},
         {.folder = L"start_fp_state", .xstate = xstate_e7, .avx512_off = (cpu_bit ? nullptr : no_bit_word),
          .start = START_FP_STATE},
-        // Each other x87 mask bit alone (bits 1-5), an MXCSR exception unmasked (divide by zero: the rest of init
-        // runs in the case's state, and its own float code must not trap), and what does not count in MXCSR: its
-        // rounding, flush-to-zero and the six sticky flags.
+        // Each other x87 mask bit alone (bits 1-5), each MXCSR exception unmasked alone (bits 7-12: the rest of init
+        // runs in the case's state, and its own float code must not trap: the square root probe's inputs raise the
+        // invalid, denormal and inexact ones, and it masks them for its length), and what does not count in MXCSR:
+        // its rounding, flush-to-zero and the six sticky flags.
         {.folder = L"fp_x87_unmasked_1", .xstate = xstate_e7,
          .off = "floating-point state not the default (x87 0x27d, mxcsr 0x1f", .x87 = 0x27d},
         {.folder = L"fp_x87_unmasked_2", .xstate = xstate_e7,
@@ -1094,6 +1095,16 @@ int wmain(int argc, wchar_t** argv) {
          .off = "floating-point state not the default (x87 0x25f, mxcsr 0x1f", .x87 = 0x25f},
         {.folder = L"fp_mxcsr_unmasked", .xstate = xstate_e7,
          .off = "floating-point state not the default (x87 0x27f, mxcsr 0x1d", .mxcsr = 0x1d80},
+        {.folder = L"fp_mxcsr_unmasked_invalid", .xstate = xstate_e7,
+         .off = "floating-point state not the default (x87 0x27f, mxcsr 0x1f", .mxcsr = 0x1f00},
+        {.folder = L"fp_mxcsr_unmasked_denormal", .xstate = xstate_e7,
+         .off = "floating-point state not the default (x87 0x27f, mxcsr 0x1e", .mxcsr = 0x1e80},
+        {.folder = L"fp_mxcsr_unmasked_overflow", .xstate = xstate_e7,
+         .off = "floating-point state not the default (x87 0x27f, mxcsr 0x1b", .mxcsr = 0x1b80},
+        {.folder = L"fp_mxcsr_unmasked_underflow", .xstate = xstate_e7,
+         .off = "floating-point state not the default (x87 0x27f, mxcsr 0x17", .mxcsr = 0x1780},
+        {.folder = L"fp_mxcsr_unmasked_precision", .xstate = xstate_e7,
+         .off = "floating-point state not the default (x87 0x27f, mxcsr 0xf", .mxcsr = 0x0f80},
         {.folder = L"fp_mxcsr_free", .xstate = xstate_e7, .avx512_off = (cpu_bit ? nullptr : no_bit_word),
          .mxcsr = 0xffbf},
         {.folder = L"start_all_put_back_fp_state", .xstate = xstate_e7, .avx512_off = (cpu_bit ? nullptr : no_bit_word),
@@ -1200,9 +1211,17 @@ int wmain(int argc, wchar_t** argv) {
         _mm_setcsr(dll_case.mxcsr);
       }
       const int init_result = plugin.init(&api);
+      const uint32_t mxcsr_after_init = _mm_getcsr();
       set_x87_control(own_x87);
       _mm_setcsr(own_mxcsr);
       expect(init_result == 0, "init accepts the game");
+      if (dll_case.mxcsr != 0) {
+        // The square root probe ran with MXCSR's exceptions masked (an unmasked case came back at all), found the
+        // loader's function to be sqrtss in the case's rounding and denormal bits, and put MXCSR back: every bit
+        // but the sticky flags is the case's.
+        expect(lines_with(" us, shim attila64+") == 1 && (mxcsr_after_init & 0xffc0) == (dll_case.mxcsr & 0xffc0),
+               "init's square root probe runs in the case's MXCSR with its exceptions masked, and puts MXCSR back");
+      }
       refused_patch = nullptr;
 
       const uint32_t rows = plugin.block->rows_applied;
