@@ -5453,7 +5453,8 @@ class RtScene12 {
                                           std::pair{L"RENODX_TW_UNIFIED_PERMUTE_HASH", REUSE_UNIFIED_PERMUTE_HASH},
                                           std::pair{L"RENODX_TW_UNIFIED_PERMUTE_CONSTANT", REUSE_UNIFIED_PERMUTE_CONSTANT},
                                           std::pair{L"RENODX_TW_UNIFIED_DUAL_MOTION", REUSE_UNIFIED_DUAL_MOTION},
-                                          std::pair{L"RENODX_TW_UNIFIED_B6", REUSE_UNIFIED_B6}}) {
+                                          std::pair{L"RENODX_TW_UNIFIED_B6", REUSE_UNIFIED_B6},
+                                          std::pair{L"RENODX_TW_UNIFIED_RTXDI_DEFAULTS", REUSE_UNIFIED_RTXDI_DEFAULTS}}) {
             if (GetEnvironmentVariableW(name, nullptr, 0) != 0) {
               tests |= bit;
             }
@@ -5731,6 +5732,13 @@ class RtScene12 {
             releases_.push_back({.value = own_value_ + 1, .resource = std::move(upload)});
           }
         }
+        // U3 item 10's arm (RENODX_TW_UNIFIED_RTXDI_DEFAULTS): RTXDI GI's permutation off and its kept light here, the
+        // Balanced (Basic) reuse twin below; rt_reuse_bits.h names the rest.
+        const bool rtxdi_defaults = unified_gi && (constants.reuse_tests & REUSE_UNIFIED_RTXDI_DEFAULTS) != 0 && reuse_balanced_pipelines_[0];
+        if (rtxdi_defaults) {
+          constants.flags &= ~PATH_PERMUTE;
+          constants.reuse_tests |= REUSE_TEST_VALIDATE_KEEP_LIGHT;
+        }
         if (unified_gi && pairing_) {
           const D3D12_UNORDERED_ACCESS_VIEW_DESC pairing_view = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                                  .Buffer = {.NumElements = static_cast<UINT>(pairing_->GetDesc().Width / 4)}};
@@ -5738,6 +5746,8 @@ class RtScene12 {
         } else {
           constants.reuse_tests &= ~REUSE_UNIFIED_PAIRED;
         }
+#else
+        constexpr bool rtxdi_defaults = false;
 #endif
         std::memcpy(slot.paths_data, &constants, sizeof(constants));
         list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
@@ -6062,8 +6072,9 @@ class RtScene12 {
           // Raytraced; RTXDI's and the tests' have none). It also takes the place of a SwapStem("rt_reuse") swap: lab A/B jobs
           // that swap rt_reuse keep bit 28 clear.
           uint32_t balanced_mode = 0;  // the one that runs: 0 none, 1 Basic, 2 Raytraced
-          if (balanced) {
-            const bool balanced_raytraced = (requested & dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED) != 0 && reuse_balanced_raytraced_pipelines_[0];
+          if (balanced || rtxdi_defaults) {
+            const bool balanced_raytraced = !rtxdi_defaults && (requested & dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED) != 0
+                                            && reuse_balanced_raytraced_pipelines_[0];
             const std::array<BalancedTwin, 4> twins = BalancedTwins();
             const auto twin = std::ranges::find_if(twins, [&](const BalancedTwin& each) { return (this->*each.plain).Get() == reuse_state; });
             if (twin != twins.end()) {

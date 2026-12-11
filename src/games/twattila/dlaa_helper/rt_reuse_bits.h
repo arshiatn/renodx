@@ -73,6 +73,12 @@ RT_REUSE_BIT REUSE_UNIFIED_PERMUTE_CONSTANT = 134217728u;
 RT_REUSE_BIT REUSE_UNIFIED_DUAL_MOTION = 268435456u;
 // _B6 (item 9, RENODX_TW_UNIFIED_B6): the history merge's Raytraced bias correction (RTXDI GI's) in place of 1 / M.
 RT_REUSE_BIT REUSE_UNIFIED_B6 = 536870912u;
+// _RTXDI_DEFAULTS (item 10, RENODX_TW_UNIFIED_RTXDI_DEFAULTS): RTXDI GI's defaults (ReSTIRGI.cpp :28-39) where ours
+// differ and the arm can carry them: Basic bias in both merges (the host's Balanced twin for the spatial one, the B6 form
+// without its ray for the temporal one), permutation off and the kept light (the host), history 8 (rt_path.hlsli).
+// Named, not carried: maxReservoirAge 30 (ours: none), normal threshold 0.6 (ours 0.8 temporal, 0.9 spatial), depth 0.1
+// (ours: 10 %, the same), fallback sampling (ours: none), 2 neighbours within 32 pixels (ours 5 within 12 texels).
+RT_REUSE_BIT REUSE_UNIFIED_RTXDI_DEFAULTS = 1073741824u;
 // R-879: the old names for rt_d3d12.hpp's two uses only, until its own hunk (renames + the old switches refused) lands
 // there; that hunk deletes these two lines.
 RT_REUSE_BIT REUSE_TEST_JACOBIAN_SATURATE = REUSE_TEST_JACOBIAN_ABS;

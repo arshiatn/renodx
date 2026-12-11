@@ -1860,7 +1860,13 @@ void PathTraceTexel(uint2 id) {
       invalidity = Validate(previous, origin, true);
     }
     // REUSE_TEST_HISTORY_PLAIN (G0): the cap without the rays.
+#if defined(UNIFIED_PT)
+    // RTXDI GI's defaults arm (U3 item 10, REUSE_UNIFIED_RTXDI_DEFAULTS): its maxHistoryLength 8 in place of ours.
+    const float history_cap = ((reuse_tests & REUSE_UNIFIED_RTXDI_DEFAULTS) != 0u) ? 8.f : REUSE_HISTORY;
+    previous.count = min(previous.count, exp2(log2(history_cap) * (1.f - invalidity)) * (((REUSE_SUSPECTS & REUSE_TEST_HISTORY_PLAIN) != 0u) ? 1u : samples));
+#else
     previous.count = min(previous.count, exp2(log2(REUSE_HISTORY) * (1.f - invalidity)) * (((REUSE_SUSPECTS & REUSE_TEST_HISTORY_PLAIN) != 0u) ? 1u : samples));
+#endif
     // deviation: from G22 Eq. 36 (Talbot over {canonical, history}): 1 / M, because our target has no visibility and the
     // history comes from a surface facing the same way at the reprojected point, so Talbot's weights reduce to 1 / M; the
     // bias left is the visibility domain, RTXDI's Raytraced temporal's (unified_pt.md:1771-1784, fa2 B6). No Talbot code.
@@ -1886,12 +1892,15 @@ void PathTraceTexel(uint2 id) {
   // RTXDI_BIAS_CORRECTION_RAY_TRACED). deviation: the history's receiver is F-T1K's kept rays' start (surface_origins'
   // other set, the temporal shift's own start, as its comment says) in place of RTXDI's temporal surface; the ray in
   // this frame's scene (B6p, last frame's TLAS, waits DIa: not built).
-  if ((reuse_tests & REUSE_UNIFIED_B6) != 0u && history_count > 0.f) {
+  // RTXDI GI's defaults arm (item 10) takes the same form with its Basic mode: no ray.
+  if ((reuse_tests & (REUSE_UNIFIED_B6 | REUSE_UNIFIED_RTXDI_DEFAULTS)) != 0u && history_count > 0.f) {
     const float target = ReuseTarget(origin, normal, reservoir);
     Reservoir there = reservoir;
     float history_target = ReuseTarget(history_start, history_normal, origin, there);
     const float3 to_hit = there.hit - history_start;
-    if (history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), length(to_hit) * 0.99f)) history_target = 0.f;
+    if ((reuse_tests & REUSE_UNIFIED_B6) != 0u && history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), length(to_hit) * 0.99f)) {
+      history_target = 0.f;
+    }
     const float targets = target * current_count + history_target * history_count;
     reservoir.weight = (target > 0.f && targets > 0.f) ? reservoir.weight * (history_taken ? history_target : target) / (target * targets) : 0.f;
   } else {
