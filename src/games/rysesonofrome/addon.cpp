@@ -2355,8 +2355,9 @@ void ConfigureAddon() {
   }
 
   // Rows saved at an old default, cleared once before settings::Use: both Auto Thickness rows off and Texture LOD Bias on
-  // All Textures off (on since ATN 2026-11-22 and 11-17).
+  // All Textures off (on since ATN 2026-11-22 and 11-17). 2: the denoiser Built-in (NRD since R-1820).
   twattila::graphics_page::ClearSavedRows(1, {"ssao_auto_thickness", "light_bounce_auto_thickness", "AntiAliasingTextureLodBiasTrilinear"});
+  twattila::graphics_page::ClearSavedRows(2, {"RayTracingDenoiser"});
 
   configured = true;
 }

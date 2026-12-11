@@ -12,9 +12,9 @@
 ## Dev, NVIDIA's ReSTIR GI default (2026-12-11; built only, not stamped, not installed, not run in game)
 
 - Changed: Balanced ReSTIR Light (Experimental) is now Basic by default and in the RT/PT preset: Path Tracing's ReSTIR GI
-  shares its light the way NVIDIA's RTXDI does by default. Rows you saved stay yours.
+  shares its light the way NVIDIA's RTXDI does by default. A row saved at the old default is cleared once.
 - Changed: add-ons without the Ray Tracing Denoiser row use NRD when Ray Reconstruction is off (the Total War games did
-  already).
+  already); add-ons without the Balanced ReSTIR Light row (Ryse, Shogun 2, R.U.S.E.) path trace with Basic too.
 
 ## Dev, Ray Reconstruction before tone mapping (2026-12-11; built only, not stamped, not installed, not run in game)
 

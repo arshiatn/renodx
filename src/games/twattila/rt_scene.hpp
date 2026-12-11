@@ -45,6 +45,7 @@
 #include "./object_motion.hpp"
 #include "./light_bounce.hpp"
 #include "./screen_space_lights.hpp"
+#include "./settings_pages.hpp"
 #include "./ssr_hiz.hpp"
 
 // Ray tracing in the Total War games (rt_core.hpp's core with the TW games' passes and settings): at the game's ambient
@@ -2055,6 +2056,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                            bool ambient_alone = false, bool reflection_pass = false,
                            const std::string& section = feature_settings::AA_SECTION,
                            const float* light_bounce_strength = nullptr) {
+  // These rows saved at an old default (a preset saves every row, hidden ones too), cleared once in every add-on with
+  // them under a revision of their own (as graphics_page.hpp's GraphicsPageRevision; before settings::Use). 1: Balanced
+  // ReSTIR Light Basic (R-1817).
+  graphics_page::ClearSavedRows(1, {"RayTracedReuseBalanced"}, "RayTracingRowsRevision");
   const auto dlaa_on = [aa] { return feature_settings::Upscaling(*aa); };
   // Turned on: the Light Bounce (Lighting) on with them when it was off (they trace its light: without it they did
   // nothing, ATN 2026-10-28).
