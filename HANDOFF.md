@@ -10,7 +10,22 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-11 05:06 (owner: coord unless named)
+## State 12-11 06:30 (owner: coord unless named)
+
+- [ ] ATN 12-11 ~05:5x (after his PC restart, then asleep ~5 h): finish the CPU path so b11 is ready any moment (maybe tonight, on his
+  'run b11'); run the GPU plan too, unified PT included. ~06:2x: no time-intensive game run while agents need builds / GPU.
+- [ ] b11 path (map coord_\map_cpu_b11_1211.md; plan R-1542): train 6d was DONE 12-10 (08f3a5213). G0 RUNNING since 06:15
+  (quiet_job pid 22004). Next: c16p part 2 (pins from G0) -> reviews -> c17p / 6e + stamp -> G0b (~16 min) -> controls +
+  G-1546 re-freeze -> lane T part 2 + dry run -> READY. D1 full sort route, D2 skip PBW, D3 the train's add-on.
+- [ ] GPU wave 1 (map coord_\map_gpu_1211.md; plan section 2 '12-11 06:4x refresh'): u3p2 (U3 part 2), s8p1 (PT DI in game, new
+  files), water (rev 10-12) running; R-1643 / R-967 / P14 NS + gates and fx1810's A == A2 queued after G0
+  (coord_\after_g0_chain_1211.sh); fx1807 / fx1808 builds + re-runs after G0, then a merger; R-1809 code after U3 part 2.
+- [ ] GPU game batch ready (gbp_1211\run_gbp_1211.ps1, 51-80 min): runs only when no agent needs builds / GPU.
+- [ ] For ATN: PT DI = helper half done, in-game half (4b) not coded, needed only at U7 / U10c / U8; G-P14 REVIEW ruling; R-1809
+  CACHE_KEEP_LIMIT (8x default); R-827 escalate; NV1 forest replay; PBW skipped in b11.
+- [ ] Log: tools\tw\testbin\scratch\coord_\after_audits_1211.md; plan all_plans_1127.md (plan_check CLEAN 06:30).
+
+### Earlier state 12-11 05:06 (owner: coord unless named)
 
 - [ ] ATN 12-11 ~04:55: no new agents; he restarts the PC, then we continue. CPU + GPU plans and b11 still wait for his word.
 - [ ] DONE 12-11 (log coord_\after_audits_1211.md; plan all_plans_1127.md, plan_check CLEAN):
@@ -68,7 +83,7 @@
   remain wait for Fable Medium (c16p R-1597 / R-1598, SPF R-1658, leak R-1659, fill copy R-1660, Pack Warm redo R-1653, PrefetchLines fold R-1548).
   b11 = R-1542 (its compact row carries the same note).
 - [ ] b11 path state at the 12-10 09:50 pause (H3 1949; owner: coord, lane T for G0 / b11; R-1542): c12c2 2fe70f071 DONE on Opus (gate 0 fail,
-  rvc12c2o APPROVE 0/1/4 + rvc12c2s APPROVE, mutants 11 / 11; Fable High review = R-1783; carries = R-1666). Train 6d NOT started (R-1547 / R-1548;
+  rvc12c2o APPROVE 0/1/4 + rvc12c2s APPROVE, mutants 11 / 11; Fable High review = R-1783; carries = R-1666). Train 6d DONE 12-10 11:28 = train_1209 08f3a5213 (coord 12-11: this line was stale) (R-1547 / R-1548;
   recipe: merge c12c2 onto train ad078a6e1, keep-both conflicts cpu_isa.hpp / los_lanes_test.cpp:772 / elf_sites_test.cpp:971, page fit re-run
   (expect 0xe8b of 0xf40), git revert 710b56ff9 (PrefetchLines fold), regen + selftest + gate with tests in their own build dir + add-ons + G-1546
   diff; Opus High). Lane T lt7 DONE: lt7_1210\g0_job.ps1 beb5a89b (7 starts / 56 min / 3.9 GB), 6c staged (plugin 9c79ab5d), b11_1209 b01d80cb.
