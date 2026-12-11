@@ -8,7 +8,8 @@
 // frame), per pixel from its world position: the sun's visibility (one ray toward the sun: 0 blocked, 1 lit; 1 for the
 // sky, planar surfaces facing away and frames without a sun; for soft shadows also the blocker's distance into
 // sun_rays, which rt_soft.cs_6_5.hlsl turns into penumbras) and the ambient visibility (cosine-weighted rays around the
-// normal, as far as the range: the share that escapes, for NRD their mean normalized hit distance; at a quarter rate
+// normal, as far as the range: the share that escapes, in NRD_AO_HIT_DISTANCE's builds for NRD their mean normalized hit
+// distance; at a quarter rate
 // one pixel of each 2 x 2 block, another each frame, traces for the block); the local lights' shadows are a pass of
 // their own after it (rt_lights.cs_6_5.hlsl).
 // Leaves are alpha-tested (their holes let light through); with Light Through Leaves (v11) each leaf the sun's ray
@@ -96,8 +97,9 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
     const float band_jitter = Random(uint4(id.xy, frame, DIM_AO_JITTER));
     uint escaped = 0u;
-#if !defined(CONTROL_NRD_AO_OPEN_SHARE)
-    // For NRD (REBLUR's occlusion, rt_nrd_front.hlsl) each ray's normalized hit distance, averaged: "normalized hit
+#if defined(NRD_AO_HIT_DISTANCE)
+    // NRD Hit Distance AO (Experimental, dlaa_bridge.h RT_SCENE_AO_HIT_DISTANCE; rt_trace_ao_hit's builds, R-1820): for NRD
+    // (REBLUR's occlusion, rt_nrd_front.hlsl) each ray's normalized hit distance, averaged: "normalized hit
     // distance is AO" [NV: NRD Shaders/NRD.hlsli:55-58], each path's hitT normalized, then averaged [NV: NRD README.md
     // :333-373; NRD-Sample Shaders/TraceOpaque.cs.hlsl:741-778, :837 (OCCLUSION: the mean is the input)], a miss 1
     // (its INF hitT saturates). The normalization is REBLUR_FrontEnd_GetNormHitDist [NV: NRD.hlsli:597-602, :822-827]
@@ -107,9 +109,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     // Reblur.cpp:334, NRD.hlsli:601), C = 1; NRD's default is 3 / 0.1 / 20 (NRDSettings.h:221-231): 3 m + 0.1 viewZ].
     // The nearest hit, so the rays are not accept-first here (the same alpha test and caps, TRACE_NEAREST_REACHING);
     // the grass ray's hit counts at its own t (past MAX_CANDIDATES blades TRACE_NEAREST commits one untested, the same
-    // block rule as Occluded's: at most GRASS_AMBIENT_RANGE / range off). CONTROL_NRD_AO_OPEN_SHARE (tests only): the
-    // open share for NRD too, today's (ATN 11-22's [OURS], superseded 12-11 by the official-method rule). The built-in
-    // denoisers and RR keep the share.
+    // block rule as Occluded's: at most GRASS_AMBIENT_RANGE / range off). The default builds give NRD the open share
+    // too [OURS: ATN 11-22's; kept as the default 12-11 (R-1820): against a 1536-ray truth this route was closer on all
+    // 7 parts but noisier on ground, and cost +0.30 ms (battle) / +4.18 ms (forest) in NS-6 (swl2b_1211, BARS 321EC223),
+    // not a clear win: ATN's rule]. The built-in denoisers and RR keep the share.
     const bool nrd_hit_distance = (flags & NRD_AMBIENT) != 0u;
     float reached = 0.f;
 #endif
@@ -123,7 +126,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       ao_ray.Direction = direction;
       ao_ray.TMin = 0.f;
       ao_ray.TMax = ambient_range;
-#if !defined(CONTROL_NRD_AO_OPEN_SHARE)
+#if defined(NRD_AO_HIT_DISTANCE)
       if (nrd_hit_distance) {
         // ao_ray.TMax becomes the nearest hit's t (the range: none).
         TRACE_NEAREST_REACHING(ao_hit, ao_ray, NO_GRASS_SMOKE)
@@ -144,7 +147,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         ++escaped;
       }
     }
-#if defined(CONTROL_NRD_AO_OPEN_SHARE)
+#if !defined(NRD_AO_HIT_DISTANCE)
     ambient_visibility = (float)escaped / ambient_rays;
 #else
     ambient_visibility = (nrd_hit_distance ? reached : (float)escaped) / ambient_rays;

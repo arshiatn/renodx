@@ -160,6 +160,8 @@
 #include "rt_sway.h"              // dxc -Fh (build.ps1)
 #include "rt_trace.h"             // dxc -Fh (build.ps1)
 #include "rt_trace_omm.h"         // dxc -Fh (build.ps1)
+#include "rt_trace_ao_hit.h"      // dxc -Fh (build.ps1)
+#include "rt_trace_ao_hit_omm.h"  // dxc -Fh (build.ps1)
 // NVIDIA's SHaRC (NVIDIA RTX SDKs License; build.ps1 compiles its headers into these when build\downloads\sharc holds
 // them): SHaRC Radiance Cache.
 #if __has_include("rt_path_sharc.h")
@@ -1145,6 +1147,7 @@ class RtScene12 {
 #endif
     // DXR 1.2: the ray queries that use the micromaps; else (or when they fail) DXR 1.1.
     dxr12_ = dxr12_ && MakePso(RT_TRACE_OMM, sizeof(RT_TRACE_OMM), &trace_pipeline_)
+             && MakePso(RT_TRACE_AO_HIT_OMM, sizeof(RT_TRACE_AO_HIT_OMM), &trace_ao_hit_pipeline_)
              && MakePso(RT_BOUNCE_OMM, sizeof(RT_BOUNCE_OMM), &bounce_pipeline_) && MakePso(RT_PATH_OMM, sizeof(RT_PATH_OMM), &path_pipeline_)
              && MakePso(RT_REFLECT_OMM, sizeof(RT_REFLECT_OMM), &reflect_pipeline_) && MakePso(RT_REUSE_OMM, sizeof(RT_REUSE_OMM), &reuse_pipeline_)
              && MakePso(RT_REFLECT_RESERVOIR_OMM, sizeof(RT_REFLECT_RESERVOIR_OMM), &reflect_reservoir_pipeline_)
@@ -1152,6 +1155,7 @@ class RtScene12 {
              && (!QUERY_TWINS || MakePso(RT_CACHE_FILL_OMM, sizeof(RT_CACHE_FILL_OMM), &cache_fill_pipeline_));
     if (!dxr12_) {
       trace_pipeline_.Reset();
+      trace_ao_hit_pipeline_.Reset();
       bounce_pipeline_.Reset();
       path_pipeline_.Reset();
       reflect_pipeline_.Reset();
@@ -1162,6 +1166,7 @@ class RtScene12 {
       cache_fill_pipeline_.Reset();
     }
     if ((!trace_pipeline_ && !MakePso(RT_TRACE, sizeof(RT_TRACE), &trace_pipeline_))
+        || (!trace_ao_hit_pipeline_ && !MakePso(RT_TRACE_AO_HIT, sizeof(RT_TRACE_AO_HIT), &trace_ao_hit_pipeline_))
         || (!bounce_pipeline_ && !MakePso(RT_BOUNCE, sizeof(RT_BOUNCE), &bounce_pipeline_)) || !MakePso(RT_SOFT, sizeof(RT_SOFT), &soft_pipeline_)
         || !MakePso(RT_SCENE_DATA, sizeof(RT_SCENE_DATA), &scene_data_pipeline_) || !MakePso(RT_PLACE, sizeof(RT_PLACE), &place_pipeline_)
         || (!path_pipeline_ && !MakePso(RT_PATH, sizeof(RT_PATH), &path_pipeline_))
@@ -11985,7 +11990,8 @@ class RtScene12 {
       unified_primary_frame_ = frame;
     } else {
       Mark(list, L"trace");
-      list->SetPipelineState(trace_pipeline_.Get());
+      // NRD Hit Distance AO (RT_SCENE_AO_HIT_DISTANCE, under NRD's AO): rt_trace_ao_hit, NRD's hit-distance input.
+      list->SetPipelineState(((nrd_ambient && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE) != 0) ? trace_ao_hit_pipeline_ : trace_pipeline_).Get());
       if (profiling_) {
         // The profile's split: the sun's part, then the ambient's (rt_trace's PART_*), timed apart.
         list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1] | TRACE_PART_SUN, 1);
@@ -14611,6 +14617,7 @@ class RtScene12 {
   bool units_masked_ = false;  // grass among them
   ComPtr<ID3D12RootSignature> root_signature_;
   ComPtr<ID3D12PipelineState> trace_pipeline_;
+  ComPtr<ID3D12PipelineState> trace_ao_hit_pipeline_;  // NRD Hit Distance AO's (rt_trace_ao_hit)
   ComPtr<ID3D12PipelineState> soft_pipeline_;
 #if defined(RENODX_NRD)
   NrdSignal nrd_sun_;
