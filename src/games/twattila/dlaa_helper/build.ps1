@@ -448,10 +448,15 @@ $null = $pairing.AppendLine('}  // namespace twattila::dlaa_helper::pairing')
 Copy-Item "$PSScriptRoot\pairing\LICENSE.md" "$out\FALCOR_PAIRING_LICENSE.md" -Force -ErrorAction Stop
 # NVIDIA's Nsight Graphics SDK headers (Apache 2.0, include\nsight_graphics_sdk): main.cpp's frame boundaries for Nsight
 # Graphics, nothing without it.
+# Reproducible exe (R-1848): one commit builds the same bytes in any folder and on any rebuild. clang's
+# -ffile-prefix-map names the tree and the out folder relatively in __FILE__ (clang docs: "Remap file source paths in
+# debug info, predefined preprocessor macros and __builtin_FILE()"); /Brepro writes no time into the objects (clang-cl)
+# and a hash of the output as the PE timestamp (lld-link, clang-cl's linker here).
 & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /O2 /MT /EHsc /DWIN32 /D_WINDOWS -DNOMINMAX `
+  /Brepro "/clang:-ffile-prefix-map=$root=." "/clang:-ffile-prefix-map=$out=out" `
   -D_ITERATOR_DEBUG_LEVEL=0 "-imsvc$root\include" "-imsvc$root\external\reshade" "-imsvc$root\external\DLSS\include" `
   "-imsvc$root\external\Streamline\include" @nvapi_include @omm_include @aftermath_include @fsr_include @xess_include @nrd_include @recorder_include @control_defines "/I$out" `
-  "$PSScriptRoot\main.cpp" @regir_cpp /Ferenodx-tw-dlaa64.exe /link /SUBSYSTEM:WINDOWS `
+  "$PSScriptRoot\main.cpp" @regir_cpp /Ferenodx-tw-dlaa64.exe /link /SUBSYSTEM:WINDOWS /Brepro `
   $ngx_lib @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
   delayimp.lib /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:d3d12.dll
 if ($LASTEXITCODE -ne 0) { throw "renodx-tw-dlaa64.exe failed to build (clang-cl exit $LASTEXITCODE)" }
