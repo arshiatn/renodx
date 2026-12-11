@@ -510,16 +510,17 @@ bool OccludedSolid(float3 origin, float3 direction, float range) {
 // one reason was a per-ray bound against a TDR (uncapped on the densest stress, T-P14's risk rows: no frame over 84 ms,
 // 5-6 % slower than the cap there; normal views equal). The host sets it from rt_d3d12.hpp TRACE_SURFACE_CAPPED: the
 // bit of RT_NO_KEPT (host-only), which the trace's flags then never carry, as RT_START_PAST is SHEETS_MET's.
-// Lab arms (never a player's): CONTROL_SURFACE_CAPPED (the bit on in every dispatch), CONTROL_SURFACE_NO_CONTINUATION
-// (the cap without the re-trace; it implies the cap); SURFACE_CULLED_AT_CAP (option A: the re-trace at the 65th);
-// MUTANT_SURFACE_65TH (the 65th commits) and MUTANT_SURFACE_CAP_32 (a miss past 32): the mutants must fail G-P14's
-// direction rule. -D SURFACE_UNCAPPED (G-P14's old exact arm) is a no-op: the default.
+// Lab arms (never a player's): CONTROL_SURFACE_CAPPED (the bit on in every dispatch); CONTROL_SURFACE_NO_CONTINUATION
+// (the cap without the re-trace) and MUTANT_SURFACE_VISIBLE_AT_CAP (below) imply the cap; SURFACE_CULLED_AT_CAP
+// (option A: the re-trace at the 65th); MUTANT_SURFACE_65TH (the 65th commits) and MUTANT_SURFACE_CAP_32 (a miss past
+// 32): the mutants must fail G-P14's direction rule. -D SURFACE_UNCAPPED (G-P14's old exact arm) is a no-op: the
+// default.
 static const uint SURFACE_CAPPED = 64u;
 #if defined(SURFACE_CULLED_AT_CAP)
 static const uint SURFACE_CANDIDATES = MAX_CANDIDATES;
 static const uint SURFACE_FAR_CANDIDATES = MAX_CANDIDATES;
 #else
-#if defined(CONTROL_SURFACE_CAPPED) || defined(CONTROL_SURFACE_NO_CONTINUATION)
+#if defined(CONTROL_SURFACE_CAPPED) || defined(CONTROL_SURFACE_NO_CONTINUATION) || defined(MUTANT_SURFACE_VISIBLE_AT_CAP)
 #define SURFACE_CAP_ON true
 #else
 #define SURFACE_CAP_ON ((flags & SURFACE_CAPPED) != 0u)
@@ -550,16 +551,14 @@ static const bool SURFACE_CONTINUES = true;
 // rule, not always one answer (d_p14 4.8a): past FAR_CANDIDATES the two queries may meet other candidates; its near cap
 // SURFACE_CANDIDATES never acts there: the commit-aware cut needs a commit, and an accept-first search ends at its
 // first one (src: DXR spec Raytracing.md :1175 [6]). scene_ray_flags as Occluded had (dv-P5: RAY_FLAG_NONE in every
-// kernel that calls it). MUTANT_SURFACE_VISIBLE_AT_CAP (a lab arm, never a player's): the cap's rule at MAX_CANDIDATES
-// in every build, visible past it with nothing committed, no re-trace; it must fail G-P14's rule 4c. Static: a library
-// (rt_path_ser.lib_6_9) emits unused external functions too.
+// kernel that calls it). MUTANT_SURFACE_VISIBLE_AT_CAP (a lab arm, never a player's; it implies the cap): visible past
+// MAX_CANDIDATES with nothing committed, no re-trace; it must fail G-P14's rule 4c. Static: a library (rt_path_ser.lib_6_9)
+// emits unused external functions too.
 static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, uint instances) {
 #if defined(MUTANT_SURFACE_VISIBLE_AT_CAP)
-  const uint near_candidates = MAX_CANDIDATES;
   const uint far_candidates = MAX_CANDIDATES;
   const bool continues = false;
 #else
-  const uint near_candidates = SURFACE_CANDIDATES;
   const uint far_candidates = SURFACE_FAR_CANDIDATES;
   const bool continues = SURFACE_CONTINUES;
 #endif
@@ -569,7 +568,7 @@ static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, 
   ray.TMin = 0.f;
   ray.TMax = range;
   REACHING_LOOP(query, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray,
-                scene_ray_flags, instances, near_candidates, far_candidates, continues)
+                scene_ray_flags, instances, SURFACE_CANDIDATES, far_candidates, continues)
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
