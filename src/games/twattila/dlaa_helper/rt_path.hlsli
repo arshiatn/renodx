@@ -169,21 +169,36 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // host sets it with the row); the other builds read none (0: the bits' code compiled out, the shipped code to the byte).
 // R-1812 (fbu3 S1, ATN + coord 12-11: NVIDIA's own default): the unified mode's GI twins correct their bias with RTXDI
 // GI's Basic mode, its default for GI temporal, spatial and spatio-temporal (RTXDI-Library 3.2 Source\ReSTIRGI.cpp
-// :38, :54, :71; RtxdiParameters.h :35-38: 1 / M "very biased", Basic "MIS-like normalization but assume every sample
-// is visible"; Pairwise "not supported" for GI, ReSTIRGIParameters.h :39): W = the weights' sum x p_chosen / (target x
+// :38, :54, :71; RtxdiParameters.h :33, :35: 1 / M "very biased", Basic "MIS-like normalization but assume that every
+// sample is visible"; Pairwise "not supported" for GI, ReSTIRGIParameters.h :39): W = the weights' sum x p_chosen / (target x
 // the sum of p_k M_k), p_k the kept sample's target at technique k's receiver, 0 where k could not deliver it (our
 // Jacobian range and item 3's footprint cut, both run backwards). Temporal: PathTraceTexel's B6 form without its ray
-// (GI\TemporalResampling.hlsli :182-200); spatial: ReuseTexel's G1 Basic (GI\SpatialResampling.hlsli :122-160). Under
+// (GI\TemporalResampling.hlsli :182-210); spatial: ReuseTexel's G1 Basic (GI\SpatialResampling.hlsli :122-180). Under
 // 1 / M the footprint cut was a bias: only the canonical technique delivers a sample inside r0 (weighted M_c / M_total:
 // the contact / corner bounce darker), and the cut dropped the other technique (the light outside r0 higher, each cut
 // restarting the history). So a footprint-cut sample also merges with weight 0 and keeps its M (as RTXDI merges a
 // neighbour whose target is 0: no drop, no restart), and Basic's sums count that M only where it could deliver.
-// Raytraced (visibility rays) stays an arm (cost). Not in CONTROL_FOOTPRINT_OFF (today's bytes: the cut's A / B against
-// the parent, the smoke's F1) nor in the colour-weight lab arms (UNIFIED_CW_V / _0: today's, 1 / M over the shares).
+// Raytraced (visibility rays) stays an arm (cost). What it does not fix (rvfx12o / fqfx12 M1, 12-11; offline model
+// tests\u3_offline.py, % of the bin's light inside r0): the cut's own handling is expectation-neutral (E1': Basic with
+// the cut = Basic without it, clamp off, J kept), but two older rules still move light there. ClampWeight (REUSE_W_CLAMP,
+// kajiya's, ours on Basic's W; RTXDI GI has no W clamp): a sample only the canonical technique can deliver gets W up to
+// (M_c + M_h) / M_c ~ 21 one-ray weights at the cap 20 x samples (RTXDI's 8: ~9), the clamp allows 10: -2.6..-2.8 %
+// at 100 m, -1.1 % at 300 m (R-1832, ATN's question). The forward Jacobian cut still DROPS its technique (RTXDI's rule:
+// PathTraceTexel's ShiftCut restarts the history, ReuseTexel's skips the neighbour): the no-cut reference +3.1 % at the
+// wall (100 m), ~+1 % left in the mode (the J rule: R-1817). Not in CONTROL_FOOTPRINT_OFF (today's bytes: the cut's
+// A / B against the parent, the smoke's F1) nor in the colour-weight lab arms (UNIFIED_CW_V / _0: today's, 1 / M over
+// the shares) nor in the temporal controls (CONTROL_TEMPORAL_U58: their reservoirs keep the parent's form, rvfx12o S4).
 // MUTANT_FOOTPRINT_ONE_OVER_M: the form before R-1812 (cut = dropped, 1 / M), which must read darker inside r0
-// (fx12_1211 tests\u3_offline.py's energy rows).
-#if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF) && !defined(MUTANT_FOOTPRINT_ONE_OVER_M) && !defined(UNIFIED_CW_V) \
-    && !defined(UNIFIED_CW_0)
+// (fx12_1211 tests\u3_offline.py's energy rows). CONTROL_BASIC_NO_FOOTPRINT (tests, fqfx12 S3): Basic kept, the cut's
+// lines out (CONTROL_FOOTPRINT_OFF alone also falls back to 1 / M: two changes), the cut's own A / B under the mode's
+// estimator. LAB_JACOBIAN_KEPT (tests, R-1812's GPU bar): a technique whose own sample fails the 0.1-10 Jacobian range
+// merges with weight 0 and keeps its M (the cut's handling) in place of RTXDI's drop, so the cut's A / B is not also
+// the drop's (fqfx12 S2; the rule itself is R-1817's).
+#if defined(CONTROL_BASIC_NO_FOOTPRINT)
+#define CONTROL_FOOTPRINT_OFF
+#endif
+#if defined(UNIFIED_PT) && (!defined(CONTROL_FOOTPRINT_OFF) || defined(CONTROL_BASIC_NO_FOOTPRINT)) \
+    && !defined(MUTANT_FOOTPRINT_ONE_OVER_M) && !defined(UNIFIED_CW_V) && !defined(UNIFIED_CW_0) && !defined(CONTROL_TEMPORAL_U58)
 #define UNIFIED_BIAS_BASIC
 #endif
 #if defined(REUSE_TESTS)
@@ -1310,8 +1325,12 @@ bool ShiftCut(float jacobian, bool cut) {
 // (~0.85 m at 30 m, 60 degrees off the normal; ~2.8 m at 100 m) only the canonical technique delivers a sample. Under
 // the default twins' 1 / M that was a bias (R-1812: the contact / corner bounce darker, the light outside r0 higher by
 // the dropped technique, E = int f (1 + q m_h), and each cut restarted the history): the mode corrects it with RTXDI
-// GI's Basic (UNIFIED_BIAS_BASIC, at REUSE_SUSPECTS), so the cut moves noise, not energy.
-// CONTROL_FOOTPRINT_OFF: none (the mode's A / B); CONTROL_FOOTPRINT_ONE_SIDED (a control that must FAIL b_u3 :474's
+// GI's Basic (UNIFIED_BIAS_BASIC, at REUSE_SUSPECTS): the cut's own handling is then expectation-neutral, but not
+// energy-neutral as built: ClampWeight on Basic's W takes -2.6..-2.8 % of the light inside r0 at 100 m (-1.1 % at 300
+// m), and the forward Jacobian cut still drops (both named at UNIFIED_BIAS_BASIC). Noise: inside r0 only the canonical's
+// ray a frame delivers, as rare ~10-20 x spikes (per-texel cv 3-6 x the no-cut Basic's, rvfx12o S1, offline).
+// CONTROL_FOOTPRINT_OFF: none (the parent's A / B, 1 / M too); CONTROL_BASIC_NO_FOOTPRINT: none under Basic (the cut's
+// own A / B); CONTROL_FOOTPRINT_ONE_SIDED (a control that must FAIL b_u3 :474's
 // accept(A -> B) = accept(B -> A) check, and on a Balanced row read BIAS): the receiver's end alone (the form before
 // fbu3 M1).
 bool FootprintFails(float3 receiver, float3 receiver_normal, Reservoir sample) {
@@ -1904,12 +1923,22 @@ void PathTraceTexel(uint2 id) {
 #if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF) && !defined(UNIFIED_BIAS_BASIC)
     if (FootprintCut(origin, normal, held_origin, LoadReceiverNormal(reuse_data[1u - set], previous_texel), previous)) jacobian = 0.f;
 #endif
+#if defined(UNIFIED_BIAS_BASIC) && defined(LAB_JACOBIAN_KEPT)
+    if (ShiftCut(jacobian, (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u)) {
+      previous.weight = 0.f;
+      jacobian = 0.f;  // a non-finite J would make the merge's 0 a NaN
+    }
+#else
     if (ShiftCut(jacobian, (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u)) previous.count = 0.f;
-#if defined(UNIFIED_BIAS_BASIC)
+#endif
+#if defined(UNIFIED_BIAS_BASIC) && !defined(CONTROL_FOOTPRINT_OFF)
     // R-1812: a footprint-cut history merges with W 0 (nothing of it kept, so not validated) and keeps its M (no drop,
-    // no restart); Basic below counts that M only for a kept sample the history could deliver. (The cut's own line
-    // above, the mutant's / colour arms' form, stays as it was: their bytes.)
-    if (FootprintCut(origin, normal, held_origin, LoadReceiverNormal(reuse_data[1u - set], previous_texel), previous)) previous.weight = 0.f;
+    // no restart); Basic below counts that M only for a kept sample the history could deliver. Not validated, its M
+    // keeps the whole cap where a kept history's is cut by Validate's invalidity (second order, fqfx12 N3). (The cut's
+    // own line above, the mutant's / colour arms' form, stays as it was: their bytes.)
+    if (previous.count > 0.f && FootprintCut(origin, normal, held_origin, LoadReceiverNormal(reuse_data[1u - set], previous_texel), previous)) {
+      previous.weight = 0.f;
+    }
 #endif
     // deviation (ours, from the spatial merge's, whose merge target moves it): the move once, before Validate, which
     // compares the stored light with, and relights it at, this receiver's ContactShade (after it, a relit light moved twice).
@@ -1929,9 +1958,10 @@ void PathTraceTexel(uint2 id) {
 #else
     previous.count = min(previous.count, exp2(log2(REUSE_HISTORY) * (1.f - invalidity)) * (((REUSE_SUSPECTS & REUSE_TEST_HISTORY_PLAIN) != 0u) ? 1u : samples));
 #endif
-    // deviation: from G22 Eq. 36 (Talbot over {canonical, history}): 1 / M, because our target has no visibility and the
-    // history comes from a surface facing the same way at the reprojected point, so Talbot's weights reduce to 1 / M; the
-    // bias left is the visibility domain, RTXDI's Raytraced temporal's (unified_pt.md:1771-1784, fa2 B6). No Talbot code.
+    // The hybrid's (and the mode's controls'): deviation from G22 Eq. 36 (Talbot over {canonical, history}): 1 / M,
+    // because our target has no visibility and the history comes from a surface facing the same way at the reprojected
+    // point, so Talbot's weights reduce to 1 / M; the bias left is the visibility domain, RTXDI's Raytraced temporal's
+    // (unified_pt.md:1771-1784, fa2 B6). No Talbot code. The mode takes RTXDI GI's Basic below (R-1812).
 #if defined(UNIFIED_PT) && !defined(CONTROL_TEMPORAL_U58)
     // B6's history: every one found (M > 0), W 0 too (a dark or all-sky history), as RTXDI takes the correction whenever
     // the temporal reservoir was found, whatever its weight sum (GI\TemporalResampling.hlsli :188-203; fbu3 S5).
@@ -1958,8 +1988,8 @@ void PathTraceTexel(uint2 id) {
   // this frame's scene (B6p, last frame's TLAS, waits DIa: not built).
   // RTXDI GI's defaults arm (item 10) takes the same form with its Basic mode: no ray. R-1812 (UNIFIED_BIAS_BASIC, the
   // mode's default since 12-11): Basic for every history found, B6 adds the ray (RTXDI's own default for GI temporal,
-  // Source\ReSTIRGI.cpp :38; the Basic form TemporalResampling.hlsli :182-200 and its comment at RtxdiParameters.h
-  // :35-38: 1 / M "very biased", Basic "MIS-like normalization but assume every sample is visible").
+  // Source\ReSTIRGI.cpp :38; the Basic form TemporalResampling.hlsli :182-210 and its comment at RtxdiParameters.h
+  // :33, :35: 1 / M "very biased", Basic "MIS-like normalization but assume that every sample is visible").
 #if defined(UNIFIED_BIAS_BASIC)
   if (history_count > 0.f) {
 #else
@@ -1980,7 +2010,15 @@ void PathTraceTexel(uint2 id) {
       history_target = 0.f;
     }
     const float targets = target * current_count + history_target * history_count;
+#if defined(UNIFIED_BIAS_BASIC)
+    // The product tested, not its factors (rvfx12o S5, fqfx12 S6): RTXDI's RTXDI_FinalizeGIResampling, GI\Reservoir.hlsli
+    // :242 (denominator == 0: 0; ours > 0, which also takes a NaN to 0). Basic's denominator is ~p^2 M: two tiny factors
+    // can flush their product to 0.
+    const float denominator = target * targets;
+    reservoir.weight = (denominator > 0.f) ? reservoir.weight * (history_taken ? history_target : target) / denominator : 0.f;
+#else
     reservoir.weight = (target > 0.f && targets > 0.f) ? reservoir.weight * (history_taken ? history_target : target) / (target * targets) : 0.f;
+#endif
   } else {
     Finish(reservoir, ReuseTarget(origin, normal, reservoir));
   }
@@ -2507,8 +2545,12 @@ void ReuseTexel(uint2 id) {
     if (footprint_cut) jacobian = 0.f;
 #endif
     // G2 streams a neighbour whose shift is cut too: its sample adds nothing, but the own sample's share counts it.
+#if defined(UNIFIED_BIAS_BASIC) && defined(LAB_JACOBIAN_KEPT)
+    if (!(jacobian > 0.1f && jacobian < 10.f) && (jacobian_cut || !(jacobian > 0.f && jacobian < 1e30f))) jacobian = 0.f;
+#else
     if (!pairwise && !(jacobian > 0.1f && jacobian < 10.f) && (jacobian_cut || !(jacobian > 0.f && jacobian < 1e30f))) continue;
-#if defined(UNIFIED_BIAS_BASIC)
+#endif
+#if defined(UNIFIED_BIAS_BASIC) && !defined(CONTROL_FOOTPRINT_OFF)
     // R-1812: a footprint-cut neighbour merges with weight 0 and keeps its M (RTXDI merges a neighbour whose target is 0
     // alike, GI\SpatialResampling.hlsli :101-117): G1's walk below counts it only for a kept sample it could deliver.
     if (footprint_cut) jacobian = 0.f;
@@ -2590,7 +2632,12 @@ void ReuseTexel(uint2 id) {
       if (chosen == neighbour) chosen_target = target_there;
       targets += target_there * LoadReservoir(reuse_samples[set], reuse_data[set], texel).count;
     }
+#if defined(UNIFIED_BIAS_BASIC)
+    // The product tested (RTXDI GI\Reservoir.hlsli :242, as the temporal one's): no clamp follows here.
+    combined.weight = (target * targets > 0.f) ? combined.weight * chosen_target / (target * targets) : 0.f;
+#else
     combined.weight = (targets > 0.f) ? combined.weight * chosen_target / (target * targets) : 0.f;
+#endif
   }
 #if defined(REUSE_CLAMP_TRACE)
   Reservoir spatial_clamped = combined;

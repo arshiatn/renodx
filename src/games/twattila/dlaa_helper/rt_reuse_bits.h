@@ -72,12 +72,14 @@ RT_REUSE_BIT REUSE_UNIFIED_PERMUTE_HASH = 67108864u;
 RT_REUSE_BIT REUSE_UNIFIED_PERMUTE_CONSTANT = 134217728u;
 // _DUAL_MOTION (item 6, RENODX_TW_UNIFIED_DUAL_MOTION): the history's camera-only second guess past an occluder.
 RT_REUSE_BIT REUSE_UNIFIED_DUAL_MOTION = 268435456u;
-// _B6 (item 9, RENODX_TW_UNIFIED_B6): the history merge's Raytraced bias correction (RTXDI GI's) in place of 1 / M.
+// _B6 (item 9, RENODX_TW_UNIFIED_B6): the history merge's Raytraced bias correction (RTXDI GI's): the visibility ray on
+// top of the mode's Basic (R-1812).
 RT_REUSE_BIT REUSE_UNIFIED_B6 = 536870912u;
 // _RTXDI_DEFAULTS (item 10, RENODX_TW_UNIFIED_RTXDI_DEFAULTS): RTXDI GI's defaults (Source\ReSTIRGI.cpp :29-40
-// temporal, :50-59 spatial, :42-48 boiling) where ours differ and the arm can carry them: Basic bias in both merges (the
-// host's Balanced twin for the spatial one, the B6 form without its ray for the temporal one), permutation off, the kept
-// light and the boiling filter at 0.2 (the host), history 8 (rt_path.hlsli).
+// temporal, :50-59 spatial, :42-48 boiling) where ours differ and the arm can carry them: Basic bias in both merges (since
+// R-1812 the mode's default too: the arm's own parts are the rest), permutation off, the kept light and the boiling filter
+// at 0.2 (the host), history 8 (rt_path.hlsli). Its cap 8 puts a canonical-only sample's W near 9 one-ray weights, under
+// ClampWeight's 10 (the default's 20 x samples: ~21, the clamp bites; R-1832).
 // Named, not carried: maxReservoirAge 30 (ours: none), normal threshold 0.6 (ours 0.8 temporal, 0.9 spatial), depth 0.1
 // (ours: 10 %, the same), fallback sampling (ours: none), 2 neighbours within 32 pixels (ours 5 within 12 texels).
 // Ours kept, RTXDI's defaults have none of them (fbu3 S6): item 3's footprint cut (P26's; compiled in), Validate's cuts
