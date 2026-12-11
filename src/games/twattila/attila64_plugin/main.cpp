@@ -1001,6 +1001,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       } else if (game_code_wanted) {
         loader->log("renodx_attila64: scenery sort: %zu of %zu windows, %zu left to another party's sort",
                     windows_written, list_sort::ENTRIES.size(), windows_left);
+      } else {
+        loader->log("renodx_attila64: scenery sort: off (the game code row is off)");
       }
       if (census) {
         loader->log("renodx_attila64: scenery sort census: on (each list by its window's own sort, a copy by ours; "

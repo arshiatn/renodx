@@ -1227,6 +1227,69 @@ uint32_t ListSortFailures(uint32_t tests) {
   return failed;
 }
 
+// L-R0d: the census's one-frame file (list_sort.hpp's FrameTrace) through the sort and two of its wrong variants.
+struct SortFrameCounts {
+  bool whole = false;  // the file's mark is there and its last list ends with the file
+  size_t lists = 0;
+  size_t tie_lists = 0;               // lists with two equal keys that did not come in order
+  std::array<size_t, 3> differ = {};  // lists not in std::stable_sort's order after: the sort, M1, M11
+};
+// Each list is built again from its keys, on instances that lie in the order of the pointers the game's lay in.
+SortFrameCounts SortFrameThroughControls(std::span<const char> frame) {
+  using SortFn = list_sort::SortPath (*)(void**, void**, uint64_t, uintptr_t, uintptr_t) noexcept;
+  constexpr std::array<SortFn, 3> SORTS = {
+      &list_sort::SortByKey50<0>, &list_sort::SortByKey50<1>, &list_sort::SortByKey50<11>};
+  const auto key_before = [](const void* left, const void* right) {
+    return list_sort::KeyOf(left) < list_sort::KeyOf(right);
+  };
+  SortFrameCounts counts;
+  if (frame.size() < list_sort::TRACE_MAGIC.size()
+      || !std::equal(list_sort::TRACE_MAGIC.begin(), list_sort::TRACE_MAGIC.end(), frame.begin())) {
+    return counts;
+  }
+  size_t at = list_sort::TRACE_MAGIC.size();
+  std::vector<std::array<uint64_t, 2>> items;  // key, pointer less the list's lowest
+  std::vector<size_t> by_address;
+  std::vector<SceneryInstance> instances;
+  std::vector<void*> list;
+  std::array<uint32_t, 2> head = {};  // the window's address, the item count
+  while (frame.size() - at >= sizeof(head)) {
+    std::memcpy(head.data(), frame.data() + at, sizeof(head));
+    at += sizeof(head);
+    if ((frame.size() - at) / sizeof(items[0]) < head[1]) return counts;
+    items.resize(head[1]);
+    std::memcpy(items.data(), frame.data() + at, items.size() * sizeof(items[0]));
+    at += items.size() * sizeof(items[0]);
+    by_address.resize(items.size());
+    for (size_t index = 0; index < items.size(); ++index) {
+      by_address[index] = index;
+    }
+    std::ranges::sort(by_address, {}, [&](size_t index) { return items[index][1]; });
+    instances.assign(items.size(), {});
+    list.resize(items.size());
+    for (size_t place = 0; place < items.size(); ++place) {
+      instances[place].key = items[by_address[place]][0];
+      list[by_address[place]] = &instances[place];
+    }
+    std::vector<void*> expected = list;
+    std::stable_sort(expected.begin(), expected.end(), key_before);
+    ++counts.lists;
+    if (list != expected && std::ranges::adjacent_find(expected, {}, &list_sort::KeyOf) != expected.end()) {
+      ++counts.tie_lists;
+    }
+    for (size_t sort = 0; sort < SORTS.size(); ++sort) {
+      std::vector<void*> sorted = list;
+      SORTS[sort](sorted.data(), sorted.data() + sorted.size(), 0,
+                  reinterpret_cast<uintptr_t>(&SortingListLoop<0>), reinterpret_cast<uintptr_t>(&IdleListFinal));
+      if (sorted != expected) {
+        ++counts.differ[sort];
+      }
+    }
+  }
+  counts.whole = at == frame.size();
+  return counts;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -1236,8 +1299,31 @@ int wmain(int argc, wchar_t** argv) {
     return EXIT_SKIPPED;
   }
   if (argc < 3) {
-    std::printf("SKIPPED: game_code_test.exe <renodx_attila64.dll> <game ELF> [-bench]\n");
+    std::printf("SKIPPED: game_code_test.exe <renodx_attila64.dll> <game ELF> [-bench | -sortfile <one-frame file>]\n");
     return EXIT_SKIPPED;
+  }
+  // L-R0d, offline: a census start's one-frame file alone. The sort must keep every list in std::stable_sort's
+  // order; where the frame holds lists with ties that came out of order, M1 or M11 must not.
+  if (argc > 4 && std::wcscmp(argv[3], L"-sortfile") == 0) {
+    std::ifstream frame_file(argv[4], std::ios::binary);
+    const std::vector<char> frame{std::istreambuf_iterator<char>(frame_file), std::istreambuf_iterator<char>()};
+    const SortFrameCounts counts = SortFrameThroughControls(frame);
+    std::printf("sort file: %zu bytes, %zu lists, %zu with ties that came out of order; lists not in "
+                "std::stable_sort's order after the sort %zu, after M1 %zu, after M11 %zu\n",
+                frame.size(), counts.lists, counts.tie_lists, counts.differ[0], counts.differ[1], counts.differ[2]);
+    if (!counts.whole || counts.lists == 0) {
+      std::printf("INVALID: no one-frame file, an empty one or a cut one\n");
+      return EXIT_FAILURE;
+    }
+    if (counts.differ[0] != 0 || (counts.tie_lists != 0 && counts.differ[1] + counts.differ[2] == 0)) {
+      std::printf("FAIL: %s\n", ((counts.differ[0] != 0) ? "the sort leaves lists out of order"
+                                                         : "neither control differs on a frame with ties"));
+      return EXIT_FAILURE;
+    }
+    std::printf("PASS: %s\n", ((counts.tie_lists != 0) ? "the controls differ on the frame's ties"
+                                                       : "no list with ties out of order: T-S2's own ties stand as "
+                                                         "the control"));
+    return EXIT_SUCCESS;
   }
   GameImage image;
   if (const int mapped = MapGameElf(argv[2], &image); mapped != 0) return mapped;
@@ -2625,8 +2711,11 @@ int wmain(int argc, wchar_t** argv) {
       sort_ini(false, L"1");
       const auto [plugin, result] = init_case(L"sort_row_value_0", 0);
       Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
-                 && windows_say([](const Site&) { return "checked (value 0)"; }) && lines_with("scenery sort") == 0,
-             "scenery sort (T-G1): with the row's value key 0 no window is written, whatever the sort's own key");
+                 && windows_say([](const Site&) { return "checked (value 0)"; })
+                 && logged_count("renodx_attila64: scenery sort: off (the game code row is off)") == 1
+                 && lines_with("scenery sort") == 1,
+             "scenery sort (T-G1): with the row's value key 0 no window is written, whatever the sort's own key, and "
+             "one line says the sort is off");
     }
     // The test arm's key without the sort (its own key 0 or absent, or the row's value key 0): no census, the
     // windows as without the arm.
@@ -2638,7 +2727,9 @@ int wmain(int argc, wchar_t** argv) {
       const auto [plugin, result] = init_case(folder, 0);
       Expect(result == 0 && windows_say([](const Site&) { return "checked (value 0)"; })
                  && lines_with("scenery sort census") == 0
-                 && logged_count("renodx_attila64: scenery sort: switched off") == (stubs_wanted ? 1 : 0),
+                 && logged_count("renodx_attila64: scenery sort: switched off") == (stubs_wanted ? 1 : 0)
+                 && logged_count("renodx_attila64: scenery sort: off (the game code row is off)")
+                        == (stubs_wanted ? 0 : 1),
              "scenery sort census: the test arm's key does nothing without the sort's two value keys");
     }
     {
@@ -3212,6 +3303,29 @@ int wmain(int argc, wchar_t** argv) {
              "scenery sort census: the one-frame file holds the lists that started in the span, as they came, up to "
              "its size limit, and its line says how many");
       DeleteFileW(frame_path.c_str());
+
+      // L-R0d's reader: that file's lists stay in order through the sort; a file of its own with ties out of order
+      // (20 items for the insertion, 5,000 for the radix passes) shows M1 and M11 on one list each; a cut file is
+      // not whole.
+      const SortFrameCounts frame_counts = SortFrameThroughControls(frame);
+      std::vector<char> tie_frame(list_sort::TRACE_MAGIC.begin(), list_sort::TRACE_MAGIC.end());
+      for (const uint32_t count : {uint32_t{20}, uint32_t{5000}}) {
+        const std::array<uint32_t, 2> head = {SITES[list_sort::WINDOW_LABELS[0]].address, count};
+        tie_frame.insert(tie_frame.end(), reinterpret_cast<const char*>(head.data()),
+                         reinterpret_cast<const char*>(head.data() + head.size()));
+        for (uint32_t index = 0; index < count; ++index) {
+          const std::array<uint64_t, 2> item = {(count - index) % 4, uint64_t{index} * sizeof(SceneryInstance)};
+          tie_frame.insert(tie_frame.end(), reinterpret_cast<const char*>(item.data()),
+                           reinterpret_cast<const char*>(item.data() + item.size()));
+        }
+      }
+      const SortFrameCounts tie_counts = SortFrameThroughControls(tie_frame);
+      Expect(frame_counts.whole && frame_counts.lists == frame_lists && frame_counts.differ[0] == 0
+                 && tie_counts.whole && tie_counts.lists == 2 && tie_counts.tie_lists == 2
+                 && tie_counts.differ == std::array<size_t, 3>{0, 1, 1}
+                 && !SortFrameThroughControls(std::span(tie_frame).first(tie_frame.size() - 1)).whole,
+             "scenery sort census (L-R0d): the one-frame file's lists stay in std::stable_sort's order through the "
+             "sort, and a file with ties shows M1 on its short list and M11 on its long one");
 
       // T-C1's other half, on this test's own copy of the census (its state is each binary's own): through the
       // census entries a window's lists land in that window's counts; control M20, entries that count every window
