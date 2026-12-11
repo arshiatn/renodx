@@ -578,11 +578,20 @@ class RtScene12 {
         record_removal(settings.Get());
       }
       // RENODX_TW_D3D12_DEBUG (tests; D3D12\d3d12SDKLayers.dll next to D3D12Core.dll): D3D12's debug layer, its messages
-      // into the log after each request.
-      if (GetEnvironmentVariableW(L"RENODX_TW_D3D12_DEBUG", nullptr, 0) != 0) {
+      // into the log after each request. RENODX_TW_D3D12_GBV (tests): the layer with GPU-based validation, which patches
+      // the shaders to check resource states and root arguments on the GPU (a new list's states and bindings, d_s8h_1207
+      // 10.3 e) [msdocs-d3d12 using-d3d12-debug-layer-gpu-based-validation.md :13-24, :28-40]; set before the device is
+      // made. Without ID3D12Debug1 the layer runs alone (the log's start line says why).
+      const bool gpu_validation = GetEnvironmentVariableW(L"RENODX_TW_D3D12_GBV", nullptr, 0) != 0;
+      if (gpu_validation || GetEnvironmentVariableW(L"RENODX_TW_D3D12_DEBUG", nullptr, 0) != 0) {
         ComPtr<ID3D12Debug> debug;
         debug_result_ = factory->GetConfigurationInterface(DEBUG_CONFIGURATION, IID_PPV_ARGS(debug.GetAddressOf()));
-        if (SUCCEEDED(debug_result_)) debug->EnableDebugLayer();
+        if (SUCCEEDED(debug_result_)) {
+          debug->EnableDebugLayer();
+          if (ComPtr<ID3D12Debug1> debug1; gpu_validation && SUCCEEDED(gpu_validation_result_ = debug.As(&debug1))) {
+            debug1->SetEnableGPUBasedValidation(TRUE);
+          }
+        }
       }
       if (SUCCEEDED(factory->CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf())))) sdk = "Agility SDK";
       if (device_) device_.As(&info_queue_);
@@ -1591,7 +1600,13 @@ class RtScene12 {
                                                   (cluster_bytes_ + TEMPLATE_POOL_BYTES) >> 20)
                                     : std::string());
     slow_report_ = "[TW ray tracing] " + status_
-                   + (info_queue_                ? std::string(" (D3D12 debug layer on).")
+                   + (info_queue_ ? std::format(" (D3D12 debug layer on{}).",
+                                                (gpu_validation_result_ == S_OK)
+                                                    ? std::string(", GPU-based validation on")
+                                                    : (FAILED(gpu_validation_result_)
+                                                           ? std::format(", its GPU validation off: no ID3D12Debug1 (0x{:08X})",
+                                                                         static_cast<uint32_t>(gpu_validation_result_))
+                                                           : std::string()))
                       : (debug_result_ != S_FALSE) ? std::format(" (no D3D12 debug layer: 0x{:08X}).", static_cast<uint32_t>(debug_result_))
                                                    : std::string("."));
     const auto ms = [](Clock::duration took) { return std::chrono::duration_cast<std::chrono::milliseconds>(took).count(); };
@@ -14052,6 +14067,7 @@ class RtScene12 {
   bool sheets_met_ = false;
   ComPtr<ID3D12InfoQueue> info_queue_;  // RENODX_TW_D3D12_DEBUG
   HRESULT debug_result_ = S_FALSE;
+  HRESULT gpu_validation_result_ = S_FALSE;  // RENODX_TW_D3D12_GBV (S_FALSE: not asked)
   // For the log: the device's start, a slow request's report (GPU over SLOW_MS; at most SLOW_REPORTS), a garbage
   // triangle's (one in 10 s).
   std::string slow_report_;
