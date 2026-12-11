@@ -10,8 +10,14 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-10 19:42 (owner: coord unless named)
+## State 12-11 05:0x (owner: coord unless named)
 
+- [ ] RUNNING (12-11): Fable xHigh re-checks fq1783 / fq1784 / fq1785 / fq1796 / fq1798 (coord_\brief_fq5_1211.md); fixes fx1807 (CMAA2 edge),
+  fx1808 (R11G11B10 copy rounding), dx1809 (PT Ambient cache design) (coord_\brief_fix3_1211.md). Log: coord_\after_audits_1211.md.
+- [ ] ATN 12-11 done: R-1558 dropped (branch kept); 34 drop-candidate branches deleted (backups refs/backup/deleted_1211/*); 5 local-only
+  branches pushed. HELD for ATN's word: R-1799 + R-1801 Fable re-checks (lab / test code only, his 12-10 GPU rule).
+
+### Earlier state 12-10 19:42
 - [ ] ASK ATN BEFORE CONTINUING (ATN 12-10 ~18:10): the CPU + GPU plans resume only on his word; no Fable jobs until then.
 - [ ] DONE since 16:44:
   - Hang window: SHaRC 1.8.3 arms a-d PASS (no hang); R-952 keeps the geometry index buffer; WH3 9 / 9 runs no hang on buildid
