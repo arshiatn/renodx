@@ -2567,6 +2567,11 @@ void ReuseTexel(uint2 id) {
   }
   const float3 normal = surface_normal[id].xyz;
   const float3 origin = THIS_SURFACE_ORIGIN[id].xyz;
+#if defined(UNIFIED_PT)
+  // The bounce's camera distance before the neighbours (the same value): one float across their loop, not the position's
+  // three (with the footprint cut's live values the loop spilled on the 5090: lmu3_1211).
+  const float camera_distance = distance(position.xyz, Camera());
+#endif
 #if defined(REUSE_RTXDI)
   RTXDI_RuntimeParameters runtime = (RTXDI_RuntimeParameters)0;
   runtime.neighborOffsetMask = RTXDI_NEIGHBOUR_OFFSETS - 1u;
@@ -2674,18 +2679,14 @@ void ReuseTexel(uint2 id) {
 #endif
     Reservoir other = LoadReservoir(reuse_samples[set], reuse_data[set], uint2(texel));
     if (other.count <= 0.f) continue;
-    // The footprint cut before the Jacobian (the same values): the neighbour's normal is dead before it and, outside
-    // Basic, a cut neighbour skips it (after it, the cut kept that normal live across it: rt_reuse_unified spilled on
-    // the 5090, lmu3_1211).
+    float jacobian = ReuseJacobian(other, other_origin, origin);
 #if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF) && defined(REUSE_LEAN)
     const bool footprint_cut = FootprintCut(origin, normal, other_origin, LoadReceiverNormal(reuse_data[set], uint2(texel)), other);
 #elif defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF)
     const bool footprint_cut = FootprintCut(origin, normal, other_origin, surface_normal[uint2(texel)].xyz, other);
 #endif
 #if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF) && !defined(UNIFIED_BIAS_BASIC)
-    float jacobian = footprint_cut ? 0.f : ReuseJacobian(other, other_origin, origin);
-#else
-    float jacobian = ReuseJacobian(other, other_origin, origin);
+    if (footprint_cut) jacobian = 0.f;
 #endif
     // G2 streams a neighbour whose shift is cut too: its sample adds nothing, but the own sample's share counts it.
 #if defined(UNIFIED_BIAS_BASIC) && defined(LAB_JACOBIAN_KEPT)
@@ -2889,6 +2890,8 @@ void ReuseTexel(uint2 id) {
   bounce[id] = float4(arriving, clamp_marks);
 #elif defined(REUSE_HISTORY_TRACE)
   bounce[id] = float4(arriving, surface_normal[id].w);
+#elif defined(UNIFIED_PT)
+  bounce[id] = float4(arriving, camera_distance);
 #else
   bounce[id] = float4(arriving, distance(position.xyz, Camera()));
 #endif
