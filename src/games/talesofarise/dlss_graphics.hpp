@@ -3052,7 +3052,7 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
     for (const std::string_view key : {"RayTracingOutputResolution", "RayTracingRaysShadows", "RayTracingRaysAmbient", "RayTracingRaysReflections",
                                        "RayTracingRaysPaths", "RayTracedColouredShadows", "RayTracedLeafLight", "RayTracedAOQuarter",
                                        "RayTracedPathSer", "RayTracedSharc", "RayTracedReuseLean", "RayTracedReuseNear", "RayTracedReuseBalanced", "RayTracedBounceHistory", "RayTracedReflectionSamples",
-                                       "RayTracedReflectionReuse", "RayTracingDenoiser", "RayTracedAoReblur", "RayTracedLeafMicromaps",
+                                       "RayTracedReflectionReuse", "RayTracingDenoiser", "RayTracedAoReblur", "RayTracedFasterAo", "RayTracedLeafMicromaps",
                                        "RayTracedGpuMicromaps", "RayTracedFastLeafShadows", "RayTracedDebugView", "RayTracedSceneTest",
                                        "RayTracedDebugLog"}) {
       if (setting->key == key) setting->is_visible = [] { return false; };

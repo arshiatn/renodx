@@ -1433,6 +1433,22 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                  && (b.rt->ambient_occlusion != 0.f || (b.rt->path_ambient != 0.f && b.rt->light_bounce == 2.f));
         },
     });
+    // NRD's AO only (Ray Tracing Denoiser NRD without Ray Reconstruction, or REBLUR under it): rt_core.hpp Settings::faster_ao.
+    page.Add(new Setting{
+        .key = "RayTracedFasterAo",
+        .binding = &b.rt->faster_ao,
+        .value_type = SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Faster AO (Experimental)",
+        .section = section,
+        .tooltip = "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.",
+        .labels = {"Off", "On"},
+        .is_visible = [more_rt_rows, b] {
+          const bool reconstructing = b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f;
+          return more_rt_rows() && (reconstructing ? b.rt->ao_reblur != 0.f : b.rt->denoiser != 0.f)
+                 && (b.rt->ambient_occlusion != 0.f || (b.rt->path_ambient != 0.f && b.rt->light_bounce == 2.f));
+        },
+    });
     page.Take({.match = "RayTracedLeafMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps (Leaves)", .dxr12 = true});
     page.Take({.match = "RayTracedGpuMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps: GPU Baking", .dxr12 = true});
     page.Take({.match = "RayTracedFastLeafShadows", .section = section, .shown = more_rt_rows, .label = "Fast Leaf Shadows", .dxr12 = true});
