@@ -5610,11 +5610,15 @@ class RtScene12 {
         // asked: the mode's compute paths, as the hybrid's with no SER library.
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
         const bool unified_asked = (restir_flags & UNIFIED_RESTIR_MODE_FLAGS) == dlaa_bridge::RT_RESTIR_UNIFIED;
+#if defined(RENODX_RECORDER)
         const auto swapped = [&](const std::string& stem, const ComPtr<ID3D12PipelineState>& pipeline) {
           const auto base = base_pipelines_.find(stem);
           return base != base_pipelines_.end() && base->second.Get() != pipeline.Get();
         };
         const bool gi_swapped = !base_pipelines_.empty() && (swapped("rt_path", path_pipeline_) || swapped("rt_reuse", reuse_pipeline_));
+#else
+        constexpr bool gi_swapped = false;  // SwapStem: recorder builds only
+#endif
         const bool unified_gi = path_traced && unified_asked && unified_primary_frame_ == frame && carried_mode == 0 && !rtxdi_asked
                                 && !reuse_suspects && !probe_frame && !test_rows && !sharc && !gi_swapped;
         // Its entry: the first frame it runs the mode after one it did not, whatever U1's mode event saw (the reset below

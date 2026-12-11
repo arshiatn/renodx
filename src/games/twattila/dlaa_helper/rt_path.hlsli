@@ -1881,12 +1881,10 @@ void PathTraceTexel(uint2 id) {
       history_start = held_origin;
       history_normal = LoadReceiverNormal(reuse_data[1u - set], previous_texel);
     }
-    history_taken = Merge(reservoir, previous, ReuseTarget(origin, normal, previous) * previous.weight * previous.count * jacobian,
-                          Random(uint4(id, frame, DIM_HISTORY_MERGE)));
-#else
+    history_taken =
+#endif
     Merge(reservoir, previous, ReuseTarget(origin, normal, previous) * previous.weight * previous.count * jacobian,
           Random(uint4(id, frame, DIM_HISTORY_MERGE)));
-#endif
   }
 #if defined(UNIFIED_PT) && !defined(CONTROL_TEMPORAL_U58)
   // The unified mode's B6 arm (U3 item 9; REUSE_UNIFIED_B6, RENODX_TW_UNIFIED_B6; the mode keeps 1 / M until Q-U3 shows
