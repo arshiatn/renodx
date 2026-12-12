@@ -1846,7 +1846,7 @@ class RtScene12 {
     pairing_.Reset();
     pairing_failed_ = false;
     sun_blue_noise_.Reset();
-    sun_blue_noise_failed_ = false;
+    sun_blue_noise_unmade_ = false;
     unified_gi_frame_ = UINT32_MAX;
     unified_gi_reasons_ = 0;
     torch_irradiance_.Reset();
@@ -11419,16 +11419,19 @@ class RtScene12 {
     // loads its blue-noise tables once [NV: NRD-Sample NRDSample.cpp:3202-3205]: R Falcor's 128 x 128 x 64 mask, G its
     // 64 x 64 x 64 one tiled 2 x 2 (rt_blue_noise.h: four texels a word, the first in the low byte). Rows of 256 bytes and
     // slices of 32 KiB meet the copy's pitch and placement alignments as they are.
-    // R-1855's look compare (a look key, no page row): ReShade.ini beside the helper, [Total War] SigmaSunNoise=1 leaves
-    // them unmade, so SIGMA's sun samples take T5d's S0, the gradient noise (rt_sun_pixel.hlsli: t17 null); 0 or none: the masks.
-    if (!sun_blue_noise_ && !sun_blue_noise_failed_) {
-      std::wstring ini(MAX_PATH, L'\0');
-      ini.resize(GetModuleFileNameW(nullptr, ini.data(), MAX_PATH));
-      ini = ini.substr(0, ini.find_last_of(L"\\/")) + L"\\ReShade.ini";
-      if (GetPrivateProfileIntW(L"Total War", L"SigmaSunNoise", 0, ini.c_str()) == 1) {
+    // A look key (no page row): ReShade.ini beside the helper, [Total War] SigmaSunNoise=1, leaves them unmade, so
+    // SIGMA's sun samples take the gradient noise (rt_sun_pixel.hlsli: t17 null). Every other value: the masks.
+    if (!sun_blue_noise_ && !sun_blue_noise_unmade_) {
+      const UINT sun_noise = GetPrivateProfileIntW(L"Total War", L"SigmaSunNoise", 0,
+                                                   (folder_ / L"ReShade.ini").c_str());
+      if (sun_noise == 1) {
         slow_report_ += std::format("{}[TW ray tracing] NRD SIGMA's sun samples: the gradient noise (ReShade.ini [Total War] SigmaSunNoise=1).",
                                     slow_report_.empty() ? "" : "\n");
-        sun_blue_noise_failed_ = true;
+        sun_blue_noise_unmade_ = true;
+      } else if (sun_noise != 0) {
+        slow_report_ += std::format("{}[TW ray tracing] ReShade.ini [Total War] SigmaSunNoise={} is not 0 or 1: NRD SIGMA's sun samples take "
+                                    "the blue-noise masks.",
+                                    slow_report_.empty() ? "" : "\n", sun_noise);
       }
     }
 #if defined(CONTROL_SIGMA_S2B)
@@ -11438,7 +11441,7 @@ class RtScene12 {
     // [OURS: read at run time, so the test needs no rebuild after the optimizer's queued run; a default would embed it.]
     constexpr size_t S2B_BYTES = size_t{SUN_BLUE_NOISE_SIZE} * SUN_BLUE_NOISE_SIZE * 2 * 4;
     std::vector<uint8_t> s2b_tables;
-    if (!sun_blue_noise_ && !sun_blue_noise_failed_) {
+    if (!sun_blue_noise_ && !sun_blue_noise_unmade_) {
       if (std::array<char, MAX_PATH> s2b_path = {};
           GetEnvironmentVariableA("RENODX_TW_SIGMA_S2B_MASK", s2b_path.data(), static_cast<DWORD>(s2b_path.size())) != 0) {
         std::ifstream file(s2b_path.data(), std::ios::binary);
@@ -11448,7 +11451,7 @@ class RtScene12 {
         slow_report_ += std::format("{}[TW ray tracing] NRD SIGMA's blue-noise masks could not be made (S2b: RENODX_TW_SIGMA_S2B_MASK unset, "
                                     "unreadable or not {} bytes: {} read).",
                                     slow_report_.empty() ? "" : "\n", S2B_BYTES, s2b_tables.size());
-        sun_blue_noise_failed_ = true;
+        sun_blue_noise_unmade_ = true;
       } else {
         // T5d (fqbnt_1212 S5): the load is said with the table's FNV-1a 64 hash, so a judge can require it (a failed
         // load falls back to the gradient noise, S0's sampler).
@@ -11461,7 +11464,7 @@ class RtScene12 {
       }
     }
 #endif
-    if (!sun_blue_noise_ && !sun_blue_noise_failed_) {
+    if (!sun_blue_noise_ && !sun_blue_noise_unmade_) {
       constexpr uint64_t ROW_BYTES = uint64_t{SUN_BLUE_NOISE_SIZE} * 2;
       constexpr uint64_t SLICE_BYTES = ROW_BYTES * SUN_BLUE_NOISE_SIZE;
       static_assert(ROW_BYTES % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT == 0 && SLICE_BYTES % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT == 0);
@@ -11482,9 +11485,9 @@ class RtScene12 {
       }
       if (FAILED(made) || FAILED(map_result)) {
         slow_report_ += std::format("{}[TW ray tracing] NRD SIGMA's blue-noise masks could not be made (texture 0x{:08X}, upload 0x{:08X}): its sun "
-                                    "samples take the gradient noise of before until the ray tracing restarts.",
+                                    "samples take the gradient noise until the ray tracing restarts.",
                                     slow_report_.empty() ? "" : "\n", static_cast<uint32_t>(made), static_cast<uint32_t>(map_result));
-        sun_blue_noise_failed_ = true;
+        sun_blue_noise_unmade_ = true;
       } else {
 #if !defined(CONTROL_SIGMA_S2B)
         const auto texel = [](std::span<const uint32_t> mask, size_t index) { return static_cast<uint8_t>(mask[index / 4] >> ((index % 4) * 8)); };
@@ -14549,7 +14552,8 @@ class RtScene12 {
   ComPtr<ID3D12Resource> pairing_;           // the unified mode's paired-neighbour patterns (PAIRING; U3 item 4's arm)
   bool pairing_failed_ = false;              // they could not be made (said once; the arm stays off until Close)
   ComPtr<ID3D12Resource> sun_blue_noise_;    // SIGMA's sun-disk masks (SUN_BLUE_NOISE, R-1819 #5; made at the first trace)
-  bool sun_blue_noise_failed_ = false;       // not made: failed or SigmaSunNoise=1 (said once; SIGMA's samples the gradient until Close)
+  // Not made: failed, or SigmaSunNoise=1 (said once; SIGMA's samples the gradient until Close).
+  bool sun_blue_noise_unmade_ = false;
   // ReSTIR GI's and Own ReSTIR's reservoir formats (rt_path.hlsli ReservoirPoint / ReservoirData; G4:
   // RT_RESERVOIR_COMPACT).
   static constexpr DXGI_FORMAT RESERVOIR_POINTS = (RT_RESERVOIR_COMPACT ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_FLOAT);

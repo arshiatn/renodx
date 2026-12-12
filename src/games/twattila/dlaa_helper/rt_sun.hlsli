@@ -19,19 +19,18 @@ RWTexture2D<float2> sun_rays : register(u2);  // soft shadows: lit, blocker dist
 RWTexture2D<float> ambient_history[2] : register(u28);  // the ambient visibility kept over frames (v11)
 RWTexture2D<unorm float4> tint : register(u35);         // Coloured Shadows (PATH_TINT): 1 - the sun light's filter
 Texture2D<float4> guide_albedo : register(t13);          // Ray Reconstruction's diffuse albedo guide (PATH_TINT_GUIDES)
-// SIGMA's sun-disk samples (rt_sun_pixel.hlsli, NRD_SUN; the default since ATN 12-12 15:4x, "pick the official one",
-// R-1819: T5d's S1s): NVIDIA Falcor's 2Dx1D spatio-temporal blue-noise masks (blue_noise\LICENSE.md, BSD-3), uploaded
-// once by rt_d3d12.hpp: R the 128 x 128 x 64 mask, G the 64 x 64 x 64 one tiled 2 x 2, z the frame. Null (ReShade.ini
-// [Total War] SigmaSunNoise=1, R-1855's look compare, or a failed upload): the gradient noise of before (T5d's S0).
+// SIGMA's sun-disk samples (rt_sun_pixel.hlsli, NRD_SUN; the default, R-1819): NVIDIA Falcor's 2Dx1D spatio-temporal
+// blue-noise masks (blue_noise\LICENSE.md, BSD-3), uploaded once by rt_d3d12.hpp: R the 128 x 128 x 64 mask, G the
+// 64 x 64 x 64 one tiled 2 x 2, z the frame. Null (ReShade.ini [Total War] SigmaSunNoise=1, or a failed upload): the
+// gradient noise.
 Texture2DArray<float2> sun_blue_noise : register(t17);
 // The frames a cycle: NRD-Sample's 4 [NV: NRD README.md:596; NRD-Sample TraceOpaque.cs.hlsl:659,
-// RaytracingShared.hlsli:769] (T5's S1s; CONTROL_SIGMA_SPP4 named it and is this default now); it matches NRD-Sample's
-// sequence length only, not its stratification (4 consecutive slices of a 64-deep 1D blue-noise sequence are not a
-// stratified 4-point set; Sobol's first 4 points are). CONTROL_SIGMA_MASKS (tests, T5's S1): the masks' depth, 64 [OURS:
-// Falcor ships only 64-deep 2Dx1D masks]. CONTROL_SIGMA_S2B (tests, T5c / T5d's S2b, R-1853): 4 frames of our run of
-// Belcour & Heitz 2021's optimizer (rt_d3d12.hpp uploads them into this texture): Sobol's first 4 points XOR-scrambled per
-// pixel, as NRD-Sample's GetBlueNoise reads them with spp 4 (ranking 0 [OURS: the 2021 optimizer makes scrambling keys
-// only]).
+// RaytracingShared.hlsli:769] (CONTROL_SIGMA_SPP4 is a no-op: this is the default); it matches NRD-Sample's sequence
+// length only, not its stratification (4 consecutive slices of a 64-deep 1D blue-noise sequence are not a stratified
+// 4-point set; Sobol's first 4 points are). CONTROL_SIGMA_MASKS (tests, T5's S1): the masks' depth, 64 [OURS: Falcor
+// ships only 64-deep 2Dx1D masks]. CONTROL_SIGMA_S2B (tests, T5c / T5d's S2b, R-1853): 4 frames of our run of Belcour &
+// Heitz 2021's optimizer (rt_d3d12.hpp uploads them into this texture): Sobol's first 4 points XOR-scrambled per pixel,
+// as NRD-Sample's GetBlueNoise reads them with spp 4 (ranking 0 [OURS: the 2021 optimizer makes scrambling keys only]).
 #if defined(CONTROL_SIGMA_MASKS) && !defined(CONTROL_SIGMA_S2B)
 static const uint SUN_NOISE_FRAMES = 64u;
 #else
