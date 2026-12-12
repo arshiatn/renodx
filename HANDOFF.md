@@ -10,7 +10,22 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-12 07:42 (owner: coord unless named)
+## State 12-12 07:55 (owner: coord unless named)
+
+- [ ] f16 (R-1623 / R-1624) design rev 3 DONE (f16a): D5 first [OURS] (round s' up to the f16 grid), preconditions per draw
+  kind, Q1c probe rows A5 / F5 / M5 (BARS amendment 07:47 before GPU), sites #32-#36 + per-host format table, S1-S6, N1-N8.
+  Queued f16-q1c (pic). Delta reviews running: rvf16d2 (Opus xHigh), rvf16s2 (Sonnet High). Then ATN's one f16 question.
+- [ ] F16-R28 (owner: fx12 estimator lane): face 28 core residual B1-c FAIL (z -9.5, reviewer depth table).
+- [ ] f16 game-batch rows (owner: coord, next batch): Q6 census line per host, B5-c / B5-d, B2-c, B3-b / B3-c, Q5.
+- [ ] f16 D1b (owner: coord): waits r1819 / l4s releasing rt_path.hlsli + ATN D1a / D1b pick.
+- [ ] r1819-gates2 exit 5: twin c17 / c49 bit-equal PASS, T4-4 PASS, T63-0 PASS, debug layer PASS; W_* WARP rows INVALID
+  (frame 0 untraced: WARP first answer > 65 s), carried mode INVALID, GBV not in fx12. r1819 author resumed -> gates3. Data HELD.
+- [ ] shm-ns exit 5: gpu_trace -Env trap (arm var last -> 'a; ', helper takes 1 char): all 9 traces NOT READ. Job fixed (arm
+  first), dry run OK, queued shm-ns2. C5b + L4-dedup now retry on exit 6.
+- [ ] SPMIS: lane spr_1212 (Opus High) rebasing SPMIS on fx12_1211 (PT default) + S2 rev 3 bars / job (no GPU; hands back a
+  queue line).
+
+### Earlier state 12-12 07:42 (owner: coord unless named)
 
 - [ ] R-1819: T4-pre PICK Wr (NVIDIA per-ray white noise = RR default; ATN Q1 answered: no Experimental row). Fix round
   36fc69942 + C4 ab8b42cf6 (Wr under RR and NRD); rvr19d: code OK, jobs FIX FIRST (C4 gate rows T4-4 + ns c4, T4-3 NRD
