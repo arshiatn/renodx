@@ -10,7 +10,25 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-12 06:2x (owner: coord unless named)
+## State 12-12 06:48 (owner: coord unless named)
+
+- [ ] r1819: rvr19o + rvr19s FIX FIRST (recorder compile break use_ranges_ 6 vs 7; SIGMA 64-frame length untagged ->
+  T5 arm frame & 3 (tie -> NRD-Sample's 4); GI <32-lane skip tag; credit text = Falcor STBN masks, not NRD-Sample's
+  Heitz tables; mask-failure IGN fallback; harness summary mode cuts ~97 GB writes). Fix round running (r1819 author).
+  Pulled r1819-gates / t5 / ns rows from queue 7; r1819-t4pre running (builds unaffected).
+- [ ] L4s: nit commit e61765878 (both reviews' items), rvl4sd APPROVE WITH NITS; l4s-h50c PASS + l4s-e50held KEEP 2^22.
+  Merge after the swl4 / L4 merge (L4-dedup), with N1-N8 as one small commit; sharc_common.ps1:67 ENV REFUSED
+  pattern needs '(ignored)' after the l4s jobs; then queue l4s-n50 + l4s-p50ref.
+- [ ] SPMIS: S2 FAIL as written (parent stream fails absolute KSE too) -> S2R (paired T - P, fresh seeds 8-15, A/A,
+  mutants) queued SPMIS-p1s2r (~20 GPU min).
+- [ ] Merged: helper_ab_1201 d19aed544 (r1584a 5ef4aae7f byte-identical + nits_1212 R-1801 S5-S7); atn-mods 60f47347b
+  (R-1801 S4). Pushed: nits_1212_r907 24bcb8157 (R-1798, merges with r907a_1209 after b11).
+- [ ] Results: shm-bias PASS (SHaRC no added bias), shm-depth (depth 4 + resampling +0.001 % -> cost via shm-ns, then
+  ATN), AGH-P1c U2-go FAIL -> R-1838 stopped by its bar, R-1561 PASS, R-1576 superseded, R-1569 blocked (held files).
+- [ ] ATN question: R-1581 quarter-rate AO under NRD (A ignore under NRD / B NRD checkerboard design).
+- [ ] Running: r1819 fix, f16a (R-1623 f16 rounding audit -> d_f16_audit_1212.md), Sonnet rv1810s (R-1810 review).
+
+### Earlier state 12-12 06:2x (owner: coord unless named)
 
 - [ ] r1819 DONE (origin r1819_1211 from fx12_1211): 86333347d = RTXDI boiling filter 0.2 in DI temporal + spatio-
   temporal (skip under 32 lanes, O4), hybrid GI boil filter on, SKY_RAYS_WHITE lab arm (per-ray pcg4d = DLSS-RR guide
