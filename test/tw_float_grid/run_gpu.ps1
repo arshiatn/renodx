@@ -9,6 +9,10 @@
 #     read with that in mind.
 #  G2 SPECIALS: FloatGridRound on NaN, inf, over-range and the tested ties == the model, f16 / float11 / float10: 0 off.
 #  Exit 0 only with both.
+# Provenance (amendment 12-12 15:0x, lane f16f_1212, after fqf16 SHOULD 1 / rvf16s5 S2): the 14:3x amendment's text was
+#  last saved 14:43 and committed 14:47, after the WARP runs at 14:37-14:39, so "written before" cannot be checked from
+#  git or file times. Those WARP rows are information; the 5090 rows (queue 7, f16f_gpu2 / f16f_gpu3) are the judged
+#  ones. No bar was loosened.
 #
 # -OutDir: where the cso and the exe are built and run (tools\tw\testbin's subfolder); else build\tw_float_grid_test.
 # -CMakeCache: another tree's (its FXC_BIN). amd64 only. -CompileOnly: build, run nothing. -Warp (or
@@ -89,3 +93,4 @@ if ($unjudged.Count -ne 0) {
   exit 3
 }
 'float_grid GPU: ALL PASS (G1, G2)'
+exit 0

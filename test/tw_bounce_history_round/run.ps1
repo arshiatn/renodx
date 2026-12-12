@@ -16,9 +16,25 @@
 #  M-a (the rounding on the lerp's inputs, o0's store raw): o0 FAILS the FIX bound. M-b (Directional on: o0 rounded,
 #     o2 / o3's final writes raw): o2's g or o3 FAILS the FIX bound. Each, else the bar cannot see that store (FAIL).
 #  B2-b: the first frame's (no history) f16 o0 / o1 bytes as built == the CONTROL build's, Directional off and on.
-#  Information (not run): the Checkerboard arm with a 0.37 texel / frame pan.
+#  Information (not run): the Checkerboard arm with a 0.37 texel / frame pan. (Run since 12-12 15:0x: amendment 2.)
 #  Exit 0 only with all of them; 3: UNJUDGED.
 #  (B2-b is not run for rt_bounce_resolve: its first frame is a lerp with an empty history, rounded as built.)
+# Provenance (amendment 12-12 15:0x, lane f16f_1212, after fqf16 SHOULD 1 / rvf16s5 S2): the 14:3x amendment's text was
+#  last saved 14:43 and committed 14:47, after the WARP runs at 14:37-14:39, so "written before" cannot be checked from
+#  git or file times. Those WARP rows are information; the 5090 rows (queue 7, f16f_gpu2 / f16f_gpu3) are the judged
+#  ones. No bar was loosened.
+#
+# Amendment 2, 12-12 15:0x (lane f16f_1212, after fqf16 SHOULD 2; written before any run of these arms, first run after
+# this text is saved; the bars above stay as written):
+#  Kind checkerboard (Directional on, Checkerboard on, stub_checkerboard.hlsli: the camera pans 0.37 texel a frame): on
+#     odd frames the real trace (light_bounce_trace.hlsli, all 256 texels in one Checkerboard block, so all take the
+#     kept branch) stores the history into the chain's own trace targets (RGBA16F / R16F; the reference's RGBA32F /
+#     R32F), and the resolve's Checkerboard path copies and re-pins it; on even frames the traced inputs as the other
+#     kinds. Judged as resolve_sh: CONTROL B <= -5 on o0, o2's g and o3 (fqf16 P3 expects about -18.5 on o0), else that
+#     kind is UNJUDGED; FIX |B| <= 0.25 ULP and <= 5 SE on o0, o2 (g, w), o3.
+#  M-t (the trace's three Checkerboard stores raw, light_bounce_trace.hlsli): checkerboard's o0 FAILS the FIX bound.
+#  M-c (w's store raw at both pins): o2's w FAILS the FIX bound in resolve_sh and in checkerboard.
+#  Each, else that bar cannot see the store (FAIL).
 #
 # Amendment 12-12 14:3x (lane f16f_1212, after rvf16o2 M1 / rvf16s4 MUST 1-2; written before its 14:38 WARP re-run; the bars above
 # stay as written, only the reference and M-b's edit change):
@@ -52,11 +68,17 @@ $mutants = [ordered]@{
   mutant_a = @(,@('o0.rgb = BounceHistoryStored(lerp(traced.rgb, held, kept));',
                  'o0.rgb = lerp(BounceHistoryStored(traced.rgb), BounceHistoryStored(held), kept);'))
   mutant_b = @(,@('BitmaskShPinned(BounceHistoryStored(o2.xyz), BounceHistoryStored(o3),', 'BitmaskShPinned(o2.xyz, o3,'))
+  mutant_c = @(,@('o2 = float4(pinned.g, BounceHistoryStored(pinned.w));', 'o2 = float4(pinned.g, pinned.w);'))
+  mutant_t = @(@('o0 = float4(BounceHistoryStored(history.rgb), -distance);', 'o0 = float4(history.rgb, -distance);'),
+               @('o1 = BounceHistoryStored(history_sh);', 'o1 = history_sh;'),
+               @('o2 = BounceHistoryStored(history_zonal);', 'o2 = history_zonal;'))
 }
 # The reference's sources: the pin without its f16 step (bitmask_sh.hlsli).
 $edited = [ordered]@{
   mutant_a = @{ file = 'light_bounce_resolve.hlsli'; edits = $mutants['mutant_a'] }
   mutant_b = @{ file = 'light_bounce_resolve.hlsli'; edits = $mutants['mutant_b'] }
+  mutant_c = @{ file = 'light_bounce_resolve.hlsli'; edits = $mutants['mutant_c'] }
+  mutant_t = @{ file = 'light_bounce_trace.hlsli'; edits = $mutants['mutant_t'] }
   reference = @{ file = 'bitmask_sh.hlsli'; edits = @(@('light.g = f16tof32(f32tof16(g));', 'light.g = g;'),
                                                       @('light.zonal = f16tof32(f32tof16(zonal));', 'light.zonal = zonal;')) }
 }
@@ -83,22 +105,27 @@ $compile = {
   $ErrorActionPreference = 'Stop'
   if ($LASTEXITCODE -ne 0) { throw "Compile failed: $source ($($defines -join ' '))" }
 }
-$stub = (Join-Path $testRoot 'stub_light_bounce.hlsli').Replace('\', '/')
-$resolveOf = @{
-  built = (Join-Path $repairRoot 'src\games\twattila\light_bounce_resolve.hlsli')
-  control = (Join-Path $repairRoot 'src\games\twattila\light_bounce_resolve.hlsli')
-  mutant_a = (Join-Path $testBuild 'mutant_a\twattila\light_bounce_resolve.hlsli')
-  mutant_b = (Join-Path $testBuild 'mutant_b\twattila\light_bounce_resolve.hlsli')
-  reference = (Join-Path $testBuild 'reference\twattila\light_bounce_resolve.hlsli')
+$stubs = @{
+  still = (Join-Path $testRoot 'stub_light_bounce.hlsli').Replace('\', '/')
+  pan = (Join-Path $testRoot 'stub_checkerboard.hlsli').Replace('\', '/')
 }
-foreach ($arm in 'built', 'control', 'mutant_a', 'mutant_b', 'reference') {
+$arms = @('built', 'control', 'mutant_a', 'mutant_b', 'mutant_c', 'mutant_t', 'reference')
+foreach ($arm in $arms) {
+  $sources = if ($arm -in 'built', 'control') { Join-Path $repairRoot 'src\games\twattila' } else { Join-Path $testBuild "$arm\twattila" }
   $defines = if ($arm -in 'control', 'reference') { @('/D', 'CONTROL_BOUNCE_HISTORY_RAW') } else { @() }
-  foreach ($kind in 'resolve', 'resolve_sh') {
+  # kind: its stub, Directional, its shader (trace_cb: the trace on the Checkerboard kind's kept frames).
+  $kinds = [ordered]@{
+    resolve = @('still', $false, 'light_bounce_resolve.hlsli')
+    resolve_sh = @('still', $true, 'light_bounce_resolve.hlsli')
+    checkerboard = @('pan', $true, 'light_bounce_resolve.hlsli')
+    trace_cb = @('pan', $true, 'light_bounce_trace.hlsli')
+  }
+  foreach ($kind in $kinds.Keys) {
     $entry = Join-Path $testBuild "$kind.$arm.ps_5_0.hlsl"
     $lines = @()
-    if ($kind -eq 'resolve_sh') { $lines += '#define LIGHT_BOUNCE_DIRECTIONAL' }
-    $lines += "#include `"$stub`""
-    $lines += "#include `"$($resolveOf[$arm].Replace('\', '/'))`""
+    if ($kinds[$kind][1]) { $lines += '#define LIGHT_BOUNCE_DIRECTIONAL' }
+    $lines += "#include `"$($stubs[$kinds[$kind][0]])`""
+    $lines += "#include `"$((Join-Path $sources $kinds[$kind][2]).Replace('\', '/'))`""
     [System.IO.File]::WriteAllText($entry, ($lines -join "`n") + "`n")
     & $compile $entry 'ps_5_0' $defines (Join-Path $testBuild "$kind.$arm.cso")
   }
@@ -142,7 +169,8 @@ $vs = Join-Path $testBuild 'vs.cso'
 $run = {
   param($kind, $arm)
   Write-Host "== $kind $arm"
-  $output = @(& $exe $kind (Join-Path $testBuild "$kind.$arm.cso") (Join-Path $testBuild "$kind.reference.cso") $vs)
+  $traces = if ($kind -eq 'checkerboard') { @((Join-Path $testBuild "trace_cb.$arm.cso"), (Join-Path $testBuild 'trace_cb.reference.cso')) } else { @() }
+  $output = @(& $exe $kind (Join-Path $testBuild "$kind.$arm.cso") (Join-Path $testBuild "$kind.reference.cso") $vs @traces)
   $code = $LASTEXITCODE
   $output | ForEach-Object { Write-Host "  $_" }
   if ($code -ne 0) { $script:failed += "$kind $arm setup failure (exit $code)" }
@@ -155,11 +183,16 @@ $run = {
 $fixHolds = { param($r) [math]::Abs($r.b) -le 0.25 -and [math]::Abs($r.b) -le 5 * $r.se }
 try {
   $runs = @{}
-  foreach ($kind in 'resolve', 'resolve_sh', 'rt_resolve') {
-    $arms = if ($kind -eq 'rt_resolve') { @('built', 'control') } else { @('built', 'control', 'mutant_a', 'mutant_b') }
-    foreach ($arm in $arms) { $runs["$kind.$arm"] = & $run $kind $arm }
+  $armsOf = @{
+    resolve = @('built', 'control', 'mutant_a', 'mutant_b')
+    resolve_sh = @('built', 'control', 'mutant_a', 'mutant_b', 'mutant_c')
+    checkerboard = @('built', 'control', 'mutant_c', 'mutant_t')
+    rt_resolve = @('built', 'control')
   }
-  foreach ($kind in 'resolve', 'resolve_sh', 'rt_resolve') {
+  foreach ($kind in 'resolve', 'resolve_sh', 'checkerboard', 'rt_resolve') {
+    foreach ($arm in $armsOf[$kind]) { $runs["$kind.$arm"] = & $run $kind $arm }
+  }
+  foreach ($kind in 'resolve', 'resolve_sh', 'checkerboard', 'rt_resolve') {
     $main = if ($kind -eq 'rt_resolve') { 'rt_bounce_resolve_rgb' } else { 'o0_rgb' }
     $control = $runs["$kind.control"].results
     if (-not $control[$main] -or $control[$main].b -gt -5) { $unjudged += "$kind CONTROL $main B $($control[$main].b) (> -5)"; continue }
@@ -168,6 +201,14 @@ try {
       if (-not (& $fixHolds $r)) { $failed += "FIX $kind $output B $($r.b) SE $($r.se)" }
     }
     if ($kind -eq 'rt_resolve') { continue }
+    if ($kind -eq 'checkerboard') {
+      $cb = $runs['checkerboard.control'].results
+      if ($cb['o2_g'].b -gt -5 -or $cb['o3_zonal'].b -gt -5) { $unjudged += "checkerboard CONTROL o2_g B $($cb['o2_g'].b), o3 B $($cb['o3_zonal'].b) (> -5)" }
+      if (& $fixHolds $runs['checkerboard.mutant_t'].results['o0_rgb']) { $failed += 'M-t passes the FIX bound (the trace''s Checkerboard store unseen)' }
+      if (& $fixHolds $runs['checkerboard.mutant_c'].results['o2_w']) { $failed += 'M-c checkerboard passes the FIX bound (w''s store unseen)' }
+      continue
+    }
+    if ($kind -eq 'resolve_sh' -and (& $fixHolds $runs['resolve_sh.mutant_c'].results['o2_w'])) { $failed += 'M-c resolve_sh passes the FIX bound (w''s store unseen)' }
     if (& $fixHolds $runs["$kind.mutant_a"].results['o0_rgb']) { $failed += "M-a $kind passes the FIX bound (o0's store unseen)" }
     if ($runs["$kind.built"].frame1 -ne $runs["$kind.control"].frame1) { $failed += "B2-b $kind first frame differs" }
   }
@@ -189,4 +230,5 @@ if ($unjudged.Count -ne 0) {
   "UNJUDGED: $($unjudged -join '; ')"
   exit 3
 }
-'bounce_history_round: ALL PASS (CONTROL, FIX, M-a, M-b, B2-b)'
+'bounce_history_round: ALL PASS (CONTROL, FIX, M-a, M-b, M-c, M-t, B2-b; Checkerboard + pan)'
+exit 0

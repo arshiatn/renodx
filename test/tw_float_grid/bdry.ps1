@@ -3,6 +3,10 @@
 # twattila shader and its Warhammer III / Pharaoh / Troy wrappers, with the build's flags (fxc /O3 /Gec, NDEBUG,
 # __SHADER_TARGET_MAJOR / MINOR), disassembled (/Fc) without comments against the old source's.
 # Bar (design rev 4 section 3's, written before any run): identical instructions, except an abs fxc may keep on the max(x, 0) input. CPU only.
+# 12-12 15:0x (rvf16s5 S3): the listings are compared line by line in order with their counts, abs modifiers stripped
+# from both (the 14:3x form dropped every differing line with an abs or a '|').
+# Provenance (12-12 15:0x): the first diff was run by hand at 14:35 before this script and its bar text existed; the
+#  bar is the design's (rev 4), and the 15:0x stricter run is the judged one.
 # -Base: the commit holding the old source. -CMakeCache: another tree's (its FXC_BIN).
 param([string]$Base = 'b476fd828', [string]$CMakeCache = '')
 $ErrorActionPreference = 'Stop'
@@ -20,7 +24,8 @@ $disassemble = {
   & $fxc $source /T cs_5_0 /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /DNDEBUG /Gec /nologo /O3 /E main /Fc $output 2>$null | Out-Null
   $ErrorActionPreference = 'Stop'
   if ($LASTEXITCODE -ne 0) { throw "Compile failed: $source" }
-  @(Get-Content -LiteralPath $output | Where-Object { $_ -notmatch '^//' -and $_.Trim() -ne '' })
+  # Without comments, blank lines and abs modifiers (|x| -> x, the one difference the bar allows).
+  @(Get-Content -LiteralPath $output | Where-Object { $_ -notmatch '^//' -and $_.Trim() -ne '' } | ForEach-Object { $_ -replace '\|([^|]+)\|', '$1' })
 }
 try {
   $old = Join-Path $work 'old.cs_5_0.hlsl'
@@ -29,9 +34,10 @@ try {
   $failed = @()
   foreach ($game in 'twattila', 'twwarhammer3', 'twpharaohdynasties', 'twtroy') {
     $new = & $disassemble (Join-Path $repairRoot "src\games\$game\rt_light_copy.cs_5_0.hlsl") (Join-Path $work "$game.asm")
-    $differences = @(Compare-Object $reference $new | Where-Object { $_.InputObject -notmatch '\babs\b|\|' })
-    "$game`: $($new.Count) lines, $($differences.Count) differing (abs aside)"
-    if ($differences.Count -ne 0) { $failed += $game }
+    # The same instructions in the same order (line by line, case-sensitive), and the same count.
+    $differing = @(0..([math]::Max($reference.Count, $new.Count) - 1) | Where-Object { -not ($reference[$_] -ceq $new[$_]) })
+    "$game`: $($new.Count) lines (before: $($reference.Count)), $($differing.Count) differing (abs modifiers aside)"
+    if ($new.Count -ne $reference.Count -or $differing.Count -ne 0) { $failed += $game }
   }
 } finally {
   Remove-Item -LiteralPath $work -Recurse -Force
@@ -41,3 +47,4 @@ if ($failed.Count -ne 0) {
   exit 1
 }
 'B-DRY: PASS'
+exit 0

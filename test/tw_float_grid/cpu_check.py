@@ -18,6 +18,10 @@
 #  C5 top of range: d every float11 / float10 code >= 2^15, s with d + s in [largest, 65536) (64 per d): a blender whose
 #     f16 sum overflows to inf (IEEE RNE16, source RTZ16, back RTZ) stores the format's largest from FloatGridAddSource on
 #     every pair (0 inf); POWER: the form without the 65536 guard stores inf on >= 1 pair, else C5 is UNJUDGED.
+# Provenance (amendment 12-12 15:0x, lane f16f_1212, after fqf16 SHOULD 1 / rvf16s5 S2): the 14:3x amendment's text was
+#  last saved 14:43 and committed 14:47, after the WARP runs at 14:37-14:39, so "written before" cannot be checked from
+#  git or file times. Those WARP rows are information; C4 / C5 are CPU equality bars with nothing to tune; the
+#  next run on any machine is the judged one. No bar was loosened.
 # Exit 0 only with all of them. python -I cpu_check.py
 import bisect
 import math
@@ -78,8 +82,6 @@ def grid(mbits, max_code):
     e, m = c >> mbits, c & ((1 << mbits) - 1)
     g.append(math.ldexp(m, -14 - mbits) if e == 0 else math.ldexp((1 << mbits) + m, e - 15 - mbits))
   return g
-
-
 
 
 F16, F11, F10 = grid(10, 0x7BFF), grid(6, 0x7BF), grid(5, 0x3DF)

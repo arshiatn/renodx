@@ -42,7 +42,7 @@ Get-ChildItem -LiteralPath (Join-Path $repairRoot 'src\games\twattila') -File | 
   Copy-Item -Destination $mutantRoot -Force
 $gridPath = Join-Path $mutantRoot 'float_grid.hlsli'
 $grid = [System.IO.File]::ReadAllText($gridPath)
-$noStep = $grid.Replace('? ceil(step * asfloat(0x7F000000u - asuint(ulp))) * ulp : added', '? step : added')
+$noStep = $grid.Replace('? ceil(sum_step * asfloat(0x7F000000u - asuint(ulp))) * ulp : added', '? sum_step : added')
 if ($noStep -eq $grid) { throw 'The mutant edit did not apply (float_grid.hlsli changed?)' }
 [System.IO.File]::WriteAllText($gridPath, $noStep)
 
@@ -135,3 +135,4 @@ if ($unjudged.Count -ne 0) {
   exit 3
 }
 'apply_round: ALL PASS (B5-a'' per pixel / per sample / Fast MSAA, B5-edge, CONTROL, MUTANT)'
+exit 0

@@ -12,7 +12,11 @@
  * Per output channel and texel b_i = mean_t(|h16| - |h32|) / ulp16(mean_t |h32|); B = mean of b_i, SE from their spread
  * (sign-aware: negative = toward zero). Prints "RESULT <output> B <b> SE <se> N <n>" and "FRAME1 <FNV-1a>" (the first
  * frame's f16 o0 / o1 bytes, no history yet); run.ps1 holds the bars (written 12-12 13:4x before any run).
- * Arguments: <kind: resolve | resolve_sh | rt_resolve> <arm cso> <reference cso> <vs cso>. Exit 0, 2 on a setup failure.
+ * Checkerboard (12-12 15:0x, run.ps1 amendment 2): Directional on, Checkerboard on, the camera panning (stub_checkerboard.hlsli);
+ * on odd frames the real trace (its Checkerboard branch: one 16 x 16 block) writes each chain's own trace targets (f16
+ * with the arm, f32 with the reference) from its history, and the resolve copies / re-pins them; even frames as resolve_sh.
+ * Arguments: <kind: resolve | resolve_sh | checkerboard | rt_resolve> <arm cso> <reference cso> <vs cso> [<trace arm cso>
+ * <trace reference cso>: checkerboard]. Exit 0, 2 on a setup failure.
  * GPU by default; WARP with RENODX_TW_TEST_WARP=1 (tw_device.hpp).
  */
 
@@ -175,12 +179,14 @@ uint64_t Fnv(const std::vector<float>& values, uint64_t hash) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 5) {
-    std::printf("usage: bounce_history_round_gpu.exe <resolve|resolve_sh|rt_resolve> <arm cso> <reference cso> <vs cso>\n");
+  if (argc < 5 || (std::string(argv[1]) == "checkerboard" && argc < 7)) {
+    std::printf("usage: bounce_history_round_gpu.exe <resolve|resolve_sh|checkerboard|rt_resolve> <arm cso> <reference cso> <vs cso>"
+                " [<trace arm cso> <trace reference cso>]\n");
     return 2;
   }
   const std::string kind = argv[1];
-  const bool directional = (kind == "resolve_sh");
+  const bool checkerboard = (kind == "checkerboard");
+  const bool directional = (kind == "resolve_sh") || checkerboard;
   const bool compute = (kind == "rt_resolve");
   try {
     ComPtr<ID3D11Device> device;
@@ -214,6 +220,8 @@ int main(int argc, char** argv) {
       std::array<std::array<Texture, 4>, 2> targets;  // o0, o1 (frames), o2, o3; rt_resolve: resolved, positions
       ComPtr<ID3D11PixelShader> pixel;
       ComPtr<ID3D11ComputeShader> compute;
+      std::array<Texture, 3> traced;  // checkerboard: the trace's own targets (bounce, (g, w), zonal)
+      ComPtr<ID3D11PixelShader> trace;
     };
     std::array<Chain, 2> chains;
     for (int chain = 0; chain < 2; ++chain) {
@@ -225,6 +233,13 @@ int main(int argc, char** argv) {
         set[1] = Make(device.Get(), compute ? DXGI_FORMAT_R32G32B32A32_FLOAT : (half ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R32_FLOAT), bind);
         set[2] = Make(device.Get(), half ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT, bind);
         set[3] = Make(device.Get(), half ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R32_FLOAT, bind);
+      }
+      if (checkerboard) {
+        const std::vector<char> trace_code = ReadFile(argv[half ? 5 : 6]);
+        Must(device->CreatePixelShader(trace_code.data(), trace_code.size(), nullptr, chains[chain].trace.GetAddressOf()), "CreatePixelShader (trace)");
+        chains[chain].traced[0] = Make(device.Get(), half ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
+        chains[chain].traced[1] = Make(device.Get(), half ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
+        chains[chain].traced[2] = Make(device.Get(), half ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET);
       }
       if (compute) {
         Must(device->CreateComputeShader(code.data(), code.size(), nullptr, chains[chain].compute.GetAddressOf()), "CreateComputeShader");
@@ -250,6 +265,7 @@ int main(int argc, char** argv) {
     } else {
       constant_floats[5] = 1.f;    // scale
       constant_floats[6] = 0.95f;  // history
+      constant_floats[9] = checkerboard ? 1.f : 0.f;
       constant_floats[17] = directional ? 1.f : 0.f;
     }
     const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = sizeof(constant_floats), .Usage = D3D11_USAGE_DEFAULT,
@@ -290,7 +306,10 @@ int main(int argc, char** argv) {
           traced_values[texel * 4 + channel] = c * (1.f + 0.05f * Noise(texel, frame, channel)) * (1.f - 0.15f * channel);
           sh_values[texel * 4 + channel] = 0.3f * c * (1.f + 0.05f * Noise(texel, frame, channel + 4)) * ((channel == 1) ? -1.f : 1.f);
         }
-        traced_values[texel * 4 + 3] = 4.f;
+        // The trace's distance: the stub's (checkerboard: the view position's length), else 4.
+        const float texel_x = static_cast<float>(texel % SIDE) + 0.5f;
+        const float texel_y = static_cast<float>(texel / SIDE) + 0.5f;
+        traced_values[texel * 4 + 3] = checkerboard ? std::sqrt(texel_x * texel_x + texel_y * texel_y + 16.f) : 4.f;
         sh_values[texel * 4 + 3] = 0.f;
         zonal_values[texel] = 0.1f * c * (1.f + 0.05f * Noise(texel, frame, 8));
       }
@@ -303,6 +322,12 @@ int main(int argc, char** argv) {
       }
       const int write = frame & 1;
       const int read = write ^ 1;
+      // Checkerboard: odd frames are the kept block's (LB.frame's parity, 0-63).
+      const bool kept = checkerboard && (frame & 1) != 0;
+      if (checkerboard) {
+        constant_floats[7] = static_cast<float>(frame % 64);
+        context->UpdateSubresource(constants.Get(), 0, nullptr, constant_floats.data(), 0, 0);
+      }
       for (auto& chain : chains) {
         auto& out = chain.targets[write];
         auto& in = chain.targets[read];
@@ -319,13 +344,33 @@ int main(int argc, char** argv) {
           ID3D11ShaderResourceView* no_views[4] = {};
           context->CSSetShaderResources(0, 4, no_views);
         } else {
+          context->PSSetConstantBuffers(12, 1, constants.GetAddressOf());
+          context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+          context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+          context->RSSetViewports(1, &viewport);
+          if (kept) {
+            // The trace: t41 the history, t58 / t59 Directional's, into the chain's own trace targets.
+            ID3D11RenderTargetView* trace_rtvs[] = {chain.traced[0].rtv.Get(), chain.traced[1].rtv.Get(), chain.traced[2].rtv.Get()};
+            context->OMSetRenderTargets(3, trace_rtvs, nullptr);
+            context->PSSetShaderResources(41, 1, in[0].srv.GetAddressOf());
+            ID3D11ShaderResourceView* history_sh[] = {in[2].srv.Get(), in[3].srv.Get()};
+            context->PSSetShaderResources(58, 2, history_sh);
+            context->PSSetShader(chain.trace.Get(), nullptr, 0);
+            context->Draw(3, 0);
+            context->OMSetRenderTargets(0, nullptr, nullptr);
+            ID3D11ShaderResourceView* no_views[2] = {};
+            context->PSSetShaderResources(41, 1, no_views);
+            context->PSSetShaderResources(58, 2, no_views);
+          }
+          ID3D11ShaderResourceView* trace_view = kept ? chain.traced[0].srv.Get() : traced.srv.Get();
           ID3D11RenderTargetView* rtvs[] = {out[0].rtv.Get(), out[1].rtv.Get(), out[2].rtv.Get(), out[3].rtv.Get()};
           context->OMSetRenderTargets(4, rtvs, nullptr);
           // t40 the trace, t41 the history, t48 its frame counts, t56-t59 Directional's trace and history.
-          ID3D11ShaderResourceView* low[] = {traced.srv.Get(), in[0].srv.Get()};
+          ID3D11ShaderResourceView* low[] = {trace_view, in[0].srv.Get()};
           context->PSSetShaderResources(40, 2, low);
           context->PSSetShaderResources(48, 1, in[1].srv.GetAddressOf());
-          ID3D11ShaderResourceView* high[] = {traced_sh.srv.Get(), traced_zonal.srv.Get(), in[2].srv.Get(), in[3].srv.Get()};
+          ID3D11ShaderResourceView* high[] = {kept ? chain.traced[1].srv.Get() : traced_sh.srv.Get(),
+                                              kept ? chain.traced[2].srv.Get() : traced_zonal.srv.Get(), in[2].srv.Get(), in[3].srv.Get()};
           context->PSSetShaderResources(56, 4, high);
           context->PSSetConstantBuffers(12, 1, constants.GetAddressOf());
           context->PSSetShader(chain.pixel.Get(), nullptr, 0);

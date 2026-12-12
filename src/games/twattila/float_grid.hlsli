@@ -60,9 +60,10 @@ static const float3 FLOAT_GRID_R11G11B10_LARGEST = float3(65024.f, 65024.f, 6451
 // a step past the format's range (inf, NaN): the plain add.
 float3 FloatGridAddSource(float3 light, float3 added) {
   const float3 rounded = FloatGridRound(light + added, FLOAT_GRID_R11G11B10);
-  const float3 step = ((rounded == 65536.f) ? FLOAT_GRID_R11G11B10_LARGEST : rounded) - light;
-  const float3 ulp = FloatGridUlp(step, FLOAT_GRID_HALF);
-  return (light < 65536.f && abs(step) < 65536.f) ? ceil(step * asfloat(0x7F000000u - asuint(ulp))) * ulp : added;
+  const float3 sum_step = ((rounded == 65536.f) ? FLOAT_GRID_R11G11B10_LARGEST : rounded) - light;
+  const float3 ulp = FloatGridUlp(sum_step, FLOAT_GRID_HALF);
+  const float3 stepped = (abs(sum_step) < 65536.f) ? ceil(sum_step * asfloat(0x7F000000u - asuint(ulp))) * ulp : added;
+  return (light < 65536.f) ? stepped : added;
 }
 
 #endif  // SRC_GAMES_TWATTILA_FLOAT_GRID_HLSLI_

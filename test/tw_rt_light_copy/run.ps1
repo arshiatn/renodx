@@ -105,3 +105,4 @@ if ($failed.Count -ne 0) {
   exit 1
 }
 'rt_light_copy: ALL PASS (three games, mutant killed)'
+exit 0
