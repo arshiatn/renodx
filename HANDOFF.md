@@ -94,6 +94,8 @@
 - [ ] 23:4x: ms35-s3 hung 13 min holding gpu_job.lock (queue 7's `& powershell ... 2>&1 | Out-File` wrapper died on a CLIXML parse error; the job then blocked on a console write) -> stopped it (exit 1), gpu_lock.py unstick moved the dead lock, G0b RHCET started 23:47.
   QUEUE 8 replaces queue 7: coord_\gpu_queue8_1212.ps1 pid 6012 (WMI, plain -File); step output to <out> + <out>.err; same steps / state / log files.
 - [ ] R-1824 23:4x: ms35-s3 FAIL by its bar (frozen cache_keys / cache_radiance / cache_albedo differ 35 vs 50); ref_groups.bin, lights, census byte-identical, digest.frozen equal. Bar stands; Fable ruling asked with the r1858 judge check.
+- [ ] R-1542 23:5x: G0b PASS (census done on 34a3f2b9; L0-a / L0-b / L-R0a / L-R0b / L-R0d PASS; 3 PerfFix windows left to his sort; L0-c..e = pfx_census import owed). RHCET INVALID: loader click + `camp` never load the campaign (never worked; 12-11 too) -> cetc_1212 (Opus High) adding a REAL click / Return (ATN 23:5x: mouse + keyboard allowed in game batches); then an RHCET-only window. c17q_1212 (Fable Medium) flipping OBJECT_LIST_SORT_DEFAULT to 1 on train_1209 + gate; 2 reviews before merge.
+- [ ] 23:5x: queue steps released (.before_relg0b); rrb-t1 running on queue 8. R-1858 build_r3.sh running (old3 / new3 / mutant). My WMI queue start popped a visible WT tab over RHCET's game: start hidden from now on (memory).
 - [ ] R-1858 23:4x: rv1858 round 3 APPROVE (code: no findings; judge D1973B0B fine); r3b_1212 (Opus xHigh) applying SHOULD 1-2 + NIT 1-6 to judge / job / finish_r3; then the judge's Fable check; build_r3 + finish_r3 after the window.
 
 ### Earlier state 12-12 13:5x (owner: coord unless named; before ATN's PC restart)
