@@ -373,6 +373,11 @@ static const uint REUSE_MAX_AGE = 30u;
 // r49pt: 1 neighbour, RTXDI PT's default (Source\ReSTIRPT.cpp :105 numSpatialSamples = 1), the arm follows ATN's PT pick
 // (its thresholds already equal PT's: ReSTIRPT.cpp :78, :82, :106-:108).
 static const uint REUSE_NEIGHBOURS = 1u;
+// RTXDI PT's disocclusion boost: 8 neighbours while the texel's own M is under maxTemporalHistory 8 (ReSTIRPT.cpp :109,
+// :114; PT\SpatialResampling.hlsli :92-104, its non-RR branch). Our samples reconnect at the bounce hit (its
+// rcVertexLength == 2 always); [OURS] the RR branch (duplication map, :94) has no map here: the non-RR test in every cell.
+static const uint REUSE_BOOST_NEIGHBOURS = 8u;
+static const float REUSE_BOOST_HISTORY = 8.f;
 #define REUSE_RADIUS (32.f / (float)bounce_scale)
 #if defined(REUSE_COMPATIBLE)
 static const uint COMPATIBLE_CANDIDATES = 8u;
@@ -2814,7 +2819,12 @@ void ReuseTexel(uint2 id) {
 #else
   if (!pairwise) Merge(combined, own, ReuseTarget(origin, normal, own) * own.weight * own.count, Random(uint4(id, frame, DIM_REUSE_OWN)));
 #endif
+#if defined(UNIFIED_RTXDI_THRESHOLDS)
+  const uint neighbours = ((reuse_tests & REUSE_TEST_NO_SPATIAL) != 0u) ? 0u
+                          : ((own.count < REUSE_BOOST_HISTORY) ? max(REUSE_NEIGHBOURS, REUSE_BOOST_NEIGHBOURS) : REUSE_NEIGHBOURS);
+#else
   const uint neighbours = ((reuse_tests & REUSE_TEST_NO_SPATIAL) != 0u) ? 0u : REUSE_NEIGHBOURS;
+#endif
   const bool jacobian_cut = (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u;
   uint merged = 0u;   // the neighbours merged (bits), for the bias correction's second walk
   uint chosen = ~0u;  // the one whose sample was kept (~0: the texel's own)
