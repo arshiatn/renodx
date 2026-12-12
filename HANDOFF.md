@@ -10,7 +10,26 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-12 12:36 (owner: coord unless named)
+## State 12-12 13:5x (owner: coord unless named; before ATN's PC restart)
+
+- [ ] PC RESTART (ATN, once shd_1212 is done; it clears the Nsight 'counters unavailable' state). Resume: 1) restart queue 7
+  (coord_\gpu_queue7_1211.ps1, steps gpu_queue6_steps.tsv; names in gpu_queue6_state.tsv never rerun) + its Monitor;
+  2) re-add coord_\ns_after_restart_1212.tsv (l4s-n50 first: check the counters on it); 3) coord_\next_lanes_1212.md items 1-8.
+- [ ] Queue 7: f16i_gpu pending. pdm-di exit 5 INVALID (128-light rows fail 'no bits pixel with word 0'; DROP control unwired);
+  rrp_1212 PULLED; spmis_s3v2 held. l4s-p50ref PASS (40 / 50 % refs for l4s-n50).
+- [ ] Fable today: fqjdg_1212 pdm + rrp judges FIX FIRST (6 + 5 MUST; next_lanes 7); fqspr_1212 SPMIS FIX FIRST (next_lanes 6);
+  shd_1212 SHaRC depth 3 / 4 + resampling option running (R-1854).
+- [ ] r1819: SIGMA fix sigf_1212 05d377809 FIX PASS (cherry-pick 8ecaeb7bb); gates5 PASS; T5b S0 less noisy (-8 %), T5REFb S1s
+  nearer; r1819-data FAIL only T39 T-1 drift (ON drift == OFF drift) -> r1819 Fable pre-merge (next_lanes 3-5). T5 pattern
+  pick = ATN after bnt_1212 (blue-noise S2b, next_lanes 1) + the judge re-check.
+- [ ] f16: f16i_1212 done, origin/f16i_1212 c9fd278f8 (amd64 16 + x86 11 exit 0; CPU + WARP PASS; D2 M-b UNJUDGED); reviews +
+  Fable before merge (next_lanes 8); game-batch rows Q6 / B5-c / B5-d / B2-c / B3-b / B3-c / Q5.
+- [ ] SPMIS: S2R3 FAIL = finding (adds no bias). MiniSPMIS zip (ATN's download): no licence anywhere -> stay on ours (R-1835).
+  S3 / S6 need v32+ day1_low recordings (coord_\after_game_batch_1212.tsv).
+- [ ] Merge train mtr_1212 done: hab 61a887e0f (helper 0D3DD933, recorder 8BCCE404).
+- [ ] Blue noise: sampling_bluenoise_sig21 (MIT) cloned to tools\tw\refcode; Heitz 2019 tables = HAL Authorization, private only.
+
+### Earlier state 12-12 12:36 (owner: coord unless named)
 
 - [ ] Night 08:05-09:21 (usage limit until 12:3x): shm-ns2 arm C (SHaRC depth 4 + resampling) reset the GPU under Nsight
   (nvlddmkm 153 x3 08:53) -> R-1631 CLOSED at NVIDIA default; then Nsight counters unavailable -> 10 NS jobs exit 8, re-queued
