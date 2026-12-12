@@ -174,7 +174,8 @@
 #define RENODX_SHARC 1
 #endif
 // NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License; build.ps1 compiles its headers into these when build\downloads\rtxdi
-// holds its copy): ReSTIR GI's boiling filter (RENODX_TW_REUSE_BOIL, tests).
+// holds its copy): ReSTIR GI's boiling filter (the hybrid's default since R-1819 C39; RENODX_TW_REUSE_BOIL_OFF, tests: off).
+// A helper built without that copy has no filter (reuse_boil_pipeline_ null): release builds take the SDK.
 #if __has_include("rt_reuse_boil.h")
 #include "rt_reuse_boil.h"
 #define RENODX_RTXDI 1
@@ -1078,7 +1079,7 @@ class RtScene12 {
     const Clock::time_point rooms_made = Clock::now();
     // The passes: t0 the TLAS (root SRV); the table (Descriptor); b0 the settings, b1 a dispatch's (root constants); t8
     // the capture table, u6 / u7 / u8 the micromaps' buffers (root descriptors); s0 linear wrap.
-    const std::array<D3D12_DESCRIPTOR_RANGE, 7> ranges = {{
+    const std::array<D3D12_DESCRIPTOR_RANGE, TABLE_RANGES> ranges = {{
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = SRV_COUNT, .BaseShaderRegister = 1, .OffsetInDescriptorsFromTableStart = 0},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = LIGHT - SRV_COUNT, .BaseShaderRegister = 0,
          .OffsetInDescriptorsFromTableStart = SRV_COUNT},
@@ -2264,6 +2265,7 @@ class RtScene12 {
         UseName{"reuse_surface_1", SURFACE_NORMAL, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[1]); }},
         UseName{"reuse_surface_0", SURFACE_ORIGINS, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[0]); }},
         UseName{"reuse_surface_2", SURFACE_ORIGINS + 1, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[2]); }},
+        UseName{"sun_blue_noise", SUN_BLUE_NOISE, [](RtScene12* scene) { return std::addressof(scene->sun_blue_noise_); }},
         buffer("tlas", [](RtScene12* scene) { return std::addressof(scene->tlas_); }),
         buffer("tlas_scratch", [](RtScene12* scene) { return std::addressof(scene->tlas_scratch_); }),
         buffer("scratch", [](RtScene12* scene) { return std::addressof(scene->scratch_); }),
@@ -5825,7 +5827,9 @@ class RtScene12 {
         }
         // The hybrid's ReSTIR GI takes RTXDI GI's boiling filter too, at 0.2, Ray Reconstruction on or off [NV: RTXDI-Library
         // Source\ReSTIRGI.cpp:42-48; only ReSTIR PT turns it off under RR, ReSTIRPT.cpp:93-99]: a host bit, the filter's
-        // pass before the reuse (below). RENODX_TW_REUSE_BOIL_OFF (tests): today's hybrid, no filter.
+        // pass before the reuse (below). RENODX_TW_REUSE_BOIL_OFF (tests): today's hybrid, no filter. Waves under 32 lanes
+        // skip it (rt_path.hlsli BoilTexel) [OURS: (a) RTXDI's header has no form below 32 lanes (Utils\BoilingFilter.hlsli
+        // :18-21, :42); Intel / WARP keep today's GI until C39b (c39b.patch) runs the twin there; ATN 12-12 Q2].
         static const bool hybrid_boil_off = GetEnvironmentVariableW(L"RENODX_TW_REUSE_BOIL_OFF", nullptr, 0) != 0;
         if (reuse && !unified_gi && reuse_boil_pipeline_ && !hybrid_boil_off) {
           constants.reuse_tests |= REUSE_TEST_BOIL;
@@ -6740,6 +6744,8 @@ class RtScene12 {
   static_assert(DI_LIGHT - CACHE_KEYS + 10 == 82 && DI_ORIGIN - CACHE_KEYS + 10 == 84);
   static_assert(SURFACE_ORIGINS - CACHE_KEYS + 10 == 86 && PAIRING - CACHE_KEYS + 10 == 88 && SUN_BLUE_NOISE - CACHE_KEYS + 10 == 89);
   static_assert(DESCRIPTOR_COUNT == SUN_BLUE_NOISE + 1);
+  // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
+  static constexpr size_t TABLE_RANGES = 7;
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
 #else
@@ -6890,7 +6896,7 @@ class RtScene12 {
   static constexpr UINT REGIR_OFFSET = LIGHT_KINDS_OFFSET + dlaa_bridge::RT_ALL_LIGHTS;
   static_assert(REGIR_OFFSET % 16 == 0 && sizeof(ReGIR_Parameters) % 16 == 0);
   static constexpr UINT LIGHT_CONSTANT_BYTES = (REGIR_OFFSET + sizeof(ReGIR_Parameters) + 255) / 256 * 256;
-  // RTXDI's onion with its default layers (5 detail, 10 coverage: 2253 cells out to ~145 from the centre): cells of
+  // RTXDI's onion with its default layers (5 detail, 10 coverage: 2229 cells out to ~145 from the centre): cells of
   // REGIR_CELL_SIZE metres at the camera (~290 m out; past it every light picked uniformly), REGIR_LIGHTS_PER_CELL picks a
   // cell (slots past the onion write nothing) of REGIR_BUILD_SAMPLES uniform candidates each (RTXDI's default), no jitter (a
   // surface reads the one cell it lies in: the samplingJitter dev: at the paths' ReGIR parameters).
@@ -7839,6 +7845,7 @@ class RtScene12 {
   static constexpr uint32_t PAIRING_TILES = 8;
   // SIGMA's sun-disk masks (rt_sun.hlsli sun_blue_noise: R the 128 x 128 x 64 mask, G the 64 x 64 x 64 one tiled 2 x 2).
   static constexpr UINT SUN_BLUE_NOISE_SIZE = 128;
+  static constexpr UINT SUN_BLUE_NOISE_SMALL = 64;  // the second mask's side, tiled 2 x 2
   static constexpr UINT SUN_BLUE_NOISE_SLICES = 64;
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC SUN_BLUE_NOISE_VIEW = {.Format = DXGI_FORMAT_R8G8_UNORM,
                                                                           .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
@@ -11411,14 +11418,13 @@ class RtScene12 {
     // 64 x 64 x 64 one tiled 2 x 2 (rt_blue_noise.h: four texels a word, the first in the low byte). Rows of 256 bytes and
     // slices of 32 KiB meet the copy's pitch and placement alignments as they are.
     if (!sun_blue_noise_ && !sun_blue_noise_failed_) {
-      constexpr UINT SIZE = SUN_BLUE_NOISE_SIZE;
-      constexpr uint64_t ROW_BYTES = uint64_t{SIZE} * 2;
-      constexpr uint64_t SLICE_BYTES = ROW_BYTES * SIZE;
+      constexpr uint64_t ROW_BYTES = uint64_t{SUN_BLUE_NOISE_SIZE} * 2;
+      constexpr uint64_t SLICE_BYTES = ROW_BYTES * SUN_BLUE_NOISE_SIZE;
       static_assert(ROW_BYTES % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT == 0 && SLICE_BYTES % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT == 0);
-      static_assert(blue_noise::MASK_128.size() * 4 == size_t{SIZE} * SIZE * SUN_BLUE_NOISE_SLICES
-                    && blue_noise::MASK_64.size() * 16 == size_t{SIZE} * SIZE * SUN_BLUE_NOISE_SLICES);
+      static_assert(blue_noise::MASK_128.size() * 4 == size_t{SUN_BLUE_NOISE_SIZE} * SUN_BLUE_NOISE_SIZE * SUN_BLUE_NOISE_SLICES
+                    && blue_noise::MASK_64.size() * 4 == size_t{SUN_BLUE_NOISE_SMALL} * SUN_BLUE_NOISE_SMALL * SUN_BLUE_NOISE_SLICES);
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = SIZE, .Height = SIZE,
+      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = SUN_BLUE_NOISE_SIZE, .Height = SUN_BLUE_NOISE_SIZE,
                                         .DepthOrArraySize = SUN_BLUE_NOISE_SLICES, .MipLevels = 1, .Format = DXGI_FORMAT_R8G8_UNORM,
                                         .SampleDesc = {.Count = 1}};
       ComPtr<ID3D12Resource> upload = Buffer(SLICE_BYTES * SUN_BLUE_NOISE_SLICES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -11426,21 +11432,25 @@ class RtScene12 {
       const HRESULT made = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
                                                             IID_PPV_ARGS(masks.GetAddressOf()));
       void* mapped = nullptr;
-      const HRESULT map_result = upload ? upload->Map(0, nullptr, &mapped) : E_FAIL;
+      HRESULT map_result = E_FAIL;
+      if (upload) {
+        map_result = upload->Map(0, nullptr, &mapped);
+      }
       if (FAILED(made) || FAILED(map_result)) {
         slow_report_ += std::format("{}[TW ray tracing] NRD SIGMA's blue-noise masks could not be made (texture 0x{:08X}, upload 0x{:08X}): its sun "
-                                    "samples read 0 until the helper restarts.",
+                                    "samples take the gradient noise of before until the ray tracing restarts.",
                                     slow_report_.empty() ? "" : "\n", static_cast<uint32_t>(made), static_cast<uint32_t>(map_result));
         sun_blue_noise_failed_ = true;
       } else {
         const auto texel = [](std::span<const uint32_t> mask, size_t index) { return static_cast<uint8_t>(mask[index / 4] >> ((index % 4) * 8)); };
         auto* bytes = static_cast<uint8_t*>(mapped);
         for (UINT slice = 0; slice < SUN_BLUE_NOISE_SLICES; ++slice) {
-          for (UINT y = 0; y < SIZE; ++y) {
-            for (UINT x = 0; x < SIZE; ++x) {
+          for (UINT y = 0; y < SUN_BLUE_NOISE_SIZE; ++y) {
+            for (UINT x = 0; x < SUN_BLUE_NOISE_SIZE; ++x) {
               uint8_t* rg = bytes + (slice * SLICE_BYTES) + (y * ROW_BYTES) + (x * 2);
-              rg[0] = texel(blue_noise::MASK_128, (((size_t{slice} * SIZE) + y) * SIZE) + x);
-              rg[1] = texel(blue_noise::MASK_64, (((size_t{slice} * 64) + (y & 63u)) * 64) + (x & 63u));
+              rg[0] = texel(blue_noise::MASK_128, (((size_t{slice} * SUN_BLUE_NOISE_SIZE) + y) * SUN_BLUE_NOISE_SIZE) + x);
+              rg[1] = texel(blue_noise::MASK_64, (((size_t{slice} * SUN_BLUE_NOISE_SMALL) + (y % SUN_BLUE_NOISE_SMALL)) * SUN_BLUE_NOISE_SMALL)
+                                                     + (x % SUN_BLUE_NOISE_SMALL));
             }
           }
         }
@@ -11450,14 +11460,17 @@ class RtScene12 {
           const D3D12_TEXTURE_COPY_LOCATION from = {
               .pResource = upload.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
               .PlacedFootprint = {.Offset = slice * SLICE_BYTES,
-                                  .Footprint = {.Format = DXGI_FORMAT_R8G8_UNORM, .Width = SIZE, .Height = SIZE, .Depth = 1, .RowPitch = static_cast<UINT>(ROW_BYTES)}}};
+                                  .Footprint = {.Format = DXGI_FORMAT_R8G8_UNORM, .Width = SUN_BLUE_NOISE_SIZE, .Height = SUN_BLUE_NOISE_SIZE, .Depth = 1, .RowPitch = static_cast<UINT>(ROW_BYTES)}}};
           list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
         }
         const D3D12_RESOURCE_BARRIER to_read = Transition(masks.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         list->ResourceBarrier(1, &to_read);
         releases_.push_back({.value = own_value_ + 1, .resource = std::move(upload)});
         sun_blue_noise_ = std::move(masks);
-        device_->CreateShaderResourceView(sun_blue_noise_.Get(), &SUN_BLUE_NOISE_VIEW, Descriptor(SUN_BLUE_NOISE));
+        // Every table's slot (the reference's frozen one too, if it was made before them).
+        for (UINT table = 0; table < TABLES; ++table) {
+          device_->CreateShaderResourceView(sun_blue_noise_.Get(), &SUN_BLUE_NOISE_VIEW, Descriptor((table * DESCRIPTOR_COUNT) + SUN_BLUE_NOISE));
+        }
       }
     }
     // Path-Traced Torch Light (v32 RT_DI_LIGHTS, PT DI step 4c): rt_lights' LIGHTS_DI build (its DI pixels: a tile listing
@@ -14486,7 +14499,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> pairing_;           // the unified mode's paired-neighbour patterns (PAIRING; U3 item 4's arm)
   bool pairing_failed_ = false;              // they could not be made (said once; the arm stays off until Close)
   ComPtr<ID3D12Resource> sun_blue_noise_;    // SIGMA's sun-disk masks (SUN_BLUE_NOISE, R-1819 #5; made at the first trace)
-  bool sun_blue_noise_failed_ = false;       // they could not be made (said once; SIGMA's samples read 0 until Close)
+  bool sun_blue_noise_failed_ = false;       // they could not be made (said once; SIGMA's samples the gradient until Close)
   // ReSTIR GI's and Own ReSTIR's reservoir formats (rt_path.hlsli ReservoirPoint / ReservoirData; G4:
   // RT_RESERVOIR_COMPACT).
   static constexpr DXGI_FORMAT RESERVOIR_POINTS = (RT_RESERVOIR_COMPACT ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_FLOAT);
@@ -14717,7 +14730,7 @@ class RtScene12 {
   Moments moments_;
   // The resource-use log's (StartUses): the root signature's ranges and parameters, each pipeline's DXIL (KeepCode), the
   // log, its folder, file and the stems' DXIL written there.
-  std::array<D3D12_DESCRIPTOR_RANGE, 6> use_ranges_ = {};
+  std::array<D3D12_DESCRIPTOR_RANGE, TABLE_RANGES> use_ranges_ = {};
   std::array<D3D12_ROOT_PARAMETER, 13> use_parameters_ = {};
   // Locked: the unified mode's pipeline worker writes it too (MakePso), beside the request thread.
   struct UseCode {

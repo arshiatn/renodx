@@ -23,6 +23,13 @@ Texture2D<float4> guide_albedo : register(t13);          // Ray Reconstruction's
 // (blue_noise\LICENSE.md, BSD-3), uploaded once by rt_d3d12.hpp: R the 128 x 128 x 64 mask, G the 64 x 64 x 64 one tiled
 // 2 x 2, z the frame.
 Texture2DArray<float2> sun_blue_noise : register(t17);
+// Its frames a cycle: the masks' depth; CONTROL_SIGMA_SPP4 (tests, T5's S1s): NRD-Sample's 4 [NV: NRD README.md:596;
+// NRD-Sample TraceOpaque.cs.hlsl:659, RaytracingShared.hlsli:768].
+#if defined(CONTROL_SIGMA_SPP4)
+static const uint SUN_NOISE_FRAMES = 4u;
+#else
+static const uint SUN_NOISE_FRAMES = 64u;
+#endif
 
 // Coloured Shadows: the colour the sun's light took through cloth and sails on this ray (SunRay).
 static float3 sun_tint = 1.f;

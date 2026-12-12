@@ -1915,7 +1915,6 @@ void PathTraceTexel(uint2 id) {
                                                             : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u)),
                                              SKY_STRATIFIED ? frac(turn + (float)path * 0.618034f)
                                                             : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u)));
-#undef SKY_STRATIFIED
     float first_distance;
     float3 first_normal;
     const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true)
@@ -1943,6 +1942,7 @@ void PathTraceTexel(uint2 id) {
           Random(uint4(id, frame, DIM_FIRST_MERGE + path * 2u)));
 #endif
   }
+#undef SKY_STRATIFIED
 #if defined(TEXEL_READ_AGAIN)
   // D-2 P2: the texel's surface read again after its path, not held across its rays: `positions` is this dispatch's
   // SRV (the same texel, the same bits). The whole texel, not .xyz into the held vector: that kept the first load's
@@ -2481,13 +2481,16 @@ void ProbeTexel(uint2 id) {
 #endif
 
 #if defined(REUSE_BOIL)
-// The boiling filter (its rt_reuse_boil build only; RENODX_TW_REUSE_BOIL, tests): NVIDIA's RTXDI-Library 3.2 boiling filter
+// The boiling filter (its rt_reuse_boil build only; the hybrid's default since R-1819 C39, RENODX_TW_REUSE_BOIL_OFF: off):
+// NVIDIA's RTXDI-Library 3.2 boiling filter
 // (NVIDIA RTX SDKs License; build.ps1 compiles its header from the copy in build\downloads\rtxdi: not part of this file; the
 // helper's notices, credits.hpp, carry NVIDIA's sentence) on this frame's reservoirs between the paths and ReuseTexel, in
 // place: a texel whose light x W stands far above its 8 x 8 group's mean (RTXDI's GI weight) is emptied, so neither its
 // neighbours, its own bounce, next frame's history nor Reflection Reuse see it. Its groupshared sums are sized for waves of
 // 32 lanes or more (RTXDI_BOILING_FILTER_MIN_LANE_COUNT, unchecked inside): narrower waves (Intel at 8 / 16, WARP) skip
-// it, a uniform test before its barriers. REUSE_TEST_BOIL_PLANT (tests): the middle texel's W x 100 first.
+// it, a uniform test before its barriers [OURS: (a) RTXDI's header has no form below 32 lanes (Utils\BoilingFilter.hlsli
+// :18-21, :42); Intel / WARP keep today's GI until C39b runs the twin there; ATN 12-12 Q2]. REUSE_TEST_BOIL_PLANT
+// (tests): the middle texel's W x 100 first.
 // The unified mode's twin (UNIFIED_PT: rt_reuse_boil_unified; U3 item 11, unified_pt.md A00.9.7, A9.6) runs at every
 // legal wave size, no skip: src: RTXDI-Library Utils\BoilingFilter.hlsli :18-21, :37-59 (its two stages and threshold,
 // read as the reference, not copied). deviation: each wave's sums go to the slot of its own first lane's thread (64

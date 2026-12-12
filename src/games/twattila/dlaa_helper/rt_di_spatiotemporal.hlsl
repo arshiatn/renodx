@@ -209,5 +209,7 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
   // dev: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/GI/FusedResampling.hlsl:48: no store at a non-DI
   // pixel (RTXDI stores an empty reservoir there); RAB_GetGBufferSurface rejects that pixel as a neighbour or history,
   // so its old reservoir is never read.
-  if (valid) RTXDI_StoreDIReservoir(reservoir, reservoirs, id.xy, DI_SHADE_ARRAY);
+  if (valid) {
+    RTXDI_StoreDIReservoir(reservoir, reservoirs, id.xy, DI_SHADE_ARRAY);
+  }
 }

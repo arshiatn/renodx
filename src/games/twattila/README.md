@@ -6,10 +6,10 @@
 
 ## Dev, sun shadows and light reuse (2026-12-12; built only, not stamped, not installed, not run in game)
 
-- Changed: **sun shadows without Ray Reconstruction** (NRD SIGMA) take NVIDIA's blue-noise sun samples, as NVIDIA's
-  NRD sample does, instead of the older gradient pattern.
-- Changed: **Path-Traced Torch Light** and the hybrid's indirect light take RTXDI's boiling filter (NVIDIA's default),
-  which removes rare bright pixels that keep coming back.
+- Changed: **sun shadows without Ray Reconstruction** (NRD SIGMA) take blue-noise sun samples (NVIDIA Falcor's
+  spatio-temporal masks, BSD-3) instead of the older gradient pattern.
+- Changed: **Path-Traced Torch Light** and the hybrid's indirect light take RTXDI's boiling filter (on by default in
+  RTXDI), which removes rare bright pixels that keep coming back.
 - Credits: the blue-noise masks are NVIDIA Falcor's (Copyright (c) 2020 NVIDIA Corporation, BSD 3-Clause License; its
   text ships as `FALCOR_PAIRING_LICENSE.md`).
 

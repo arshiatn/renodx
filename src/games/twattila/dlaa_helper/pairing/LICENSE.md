@@ -6,10 +6,10 @@ neighbour, each tile's rows at its own size's stride, ReSTIRPathTracing.cpp :124
 paired spatial reuse.
 
 Sun shadow blue noise (R-1819 #5): the 2Dx1D spatio-temporal blue-noise masks in blue_noise\ (bn_2Dx1D_128x128x64_*.png and
-bn_2Dx1D_*.png, unchanged copies of Falcor's data/bluenoise/2Dx1D, the masks NVIDIA's NRD-Sample feeds SIGMA) are built into
-rt_blue_noise.h the same way. Credit: NVIDIA Falcor; NVIDIA NRD / NRD-Sample; E. Heitz and L. Belcour 2019, "Distributing Monte
-Carlo errors as a blue noise in screen space by permuting pixel seeds between frames". Both sets are under Falcor's licence, as in
-its LICENSE.md:
+bn_2Dx1D_*.png, unchanged copies of Falcor's data/bluenoise/2Dx1D, made with void and cluster as its readme says) are built
+into rt_blue_noise.h the same way. They are spatio-temporal blue-noise masks of the kind of Wolfe et al. 2022, "Spatiotemporal
+Blue Noise Masks". NVIDIA NRD-Sample's own form, the ranking and scrambling tables of Heitz et al. 2019, is not used. Credit:
+NVIDIA Falcor (the masks). Both sets are under Falcor's licence, as in its LICENSE.md:
 
 Copyright (c) 2020, NVIDIA CORPORATION. All rights reserved.
 Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions
