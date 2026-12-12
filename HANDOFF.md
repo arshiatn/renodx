@@ -59,6 +59,8 @@
 - [ ] R-969 18:3x: drrb fix round running (11 MUST over both reviews); then ATN Q1-Q3. R-1824: rvs35 review running (s35 91d9afa58).
 - [ ] R-1819 18:3x: c5-r4 REVIEW: STBN masks +0.014 ms on the shadow trace pass (frame +0.006, inside spread), lmem held -> ATN asked. sgdef-pixel-u4 running.
 - [ ] R-969 18:3x: design D434FEF5 fixed; rrbh_1212 building the test harness (SCALE 1 + 2, T39 -Scale1). R-1820: ttf .next files -> nsjc second re-check.
+- [ ] R-1819 18:4x ATN: keep SIGMA STBN masks on. U rows u4 PASS (C1 / C2 hold). r1819_1211 READY TO MERGE into helper_ab_1201 (next free Opus slot).
+- [ ] R-1824 18:4x: rvs35 APPROVE-WITH-FIXES (drop the clear = RTXPT, ToA row, Shogun 2 / Ryse rows) -> s35 fix round running.
 - [ ] R-1849: r49pt_1212 8e6c4752f (a2 = 1 neighbour); if a2 wins, tell ATN RR behaviour is ours + fix Matched / Near twins.
 - [ ] R-1812 newest helper for ATN's install: hab 840583426 (helper 412BE388, rec E1B68584, ref 8E48D7CC; fx12 merged).
 - [ ] Game batch (R-1623 / R-1854 / R-1835; after agents): f16-timing, shd3-S4, SPMIS S3 view 1 / S6, f16 Q6 / B5-c / B5-d / B2-c / B3-b / B3-c / Q5.
