@@ -31,6 +31,8 @@
   (cause unproven), max-slope bar blind, T39-2 fire-lit crop.
 - [ ] rrp (R-976): rrpf round 3 done (coin seed 0x5EED1212, harness A0D89B92); Fable re-check owed before rrp_1212c's word is
   used. Open: S4 helper hygiene, Rome 2 blend state. R-1847 ruling owed (unified mode vs the kajiya drop).
+- [ ] Lanes 17:1x (Max, 3 + 1 Sonnet; ATN 17:1x: agents again, RR tests always preset F = HARNESS_RR=6): sgdef fix round + M1 / S4
+  jobs (R-1819), c5t_1212 c5 NRD naming (R-1819), fqrrp3_1212 Fable rrp delta + c39 lmem (R-976 / R-1819), spd_1212 SPMIS s3v3 (R-1835).
 - [ ] R-1849: r49pt_1212 8e6c4752f (a2 = 1 neighbour); if a2 wins, tell ATN RR behaviour is ours + fix Matched / Near twins.
 - [ ] R-1812 newest helper for ATN's install: hab 840583426 (helper 412BE388, rec E1B68584, ref 8E48D7CC; fx12 merged).
 - [ ] Game batch (R-1623 / R-1854 / R-1835; after agents): f16-timing, shd3-S4, SPMIS S3 view 1 / S6, f16 Q6 / B5-c / B5-d / B2-c / B3-b / B3-c / Q5.
