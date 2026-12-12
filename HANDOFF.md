@@ -12,7 +12,7 @@
 
 ## State 12-12 16:0x (owner: coord unless named; ATN 16:0x: no NEW agents until he says; after 17:00 start nothing new)
 
-- [ ] Resume (R-1854 / R-1819 / R-1849 / R-976): queue 7 (coord_\gpu_queue7_1211.ps1 pid 23896, steps gpu_queue6_steps.tsv, state gpu_queue6_state.tsv) runs
+- [ ] Resume (R-1854 / R-1819 / R-1849 / R-976): queue 7 (coord_\gpu_queue7_1211.ps1 pid 24124 since 17:03, WMI-started, steps gpu_queue6_steps.tsv, state gpu_queue6_state.tsv) runs
   r1819-ns-c39/c63/c5/c4-r3, r1819-t39l, rrp_1212c, C5b-r4 (-Resume), l4s-n35, r1849pt-u3k / nf / ns-a1..a4, then shd3-s
   (SHaRC depth 3 + resampling hang test; 153 alone = hang) + 5 guarded follow-ups (after_shd3s_1212.tsv). Re-arm its Monitor.
 - [ ] Done 15:15-16:03: pdm-di2 (R-1572 E6 PASS; R-1632 / 1634 / 1635 ticked: RAY_TRACED stays); r1819-t5d -> S1s; data2
