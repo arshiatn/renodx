@@ -1,0 +1,132 @@
+# D5 on the GPU with the real apply (d_f16_audit_1212 rev 4, R-1623; tests.cpp): twattila/light_bounce_apply.hlsli under
+# stub_apply_host.hlsli, compiled from this tree with the build's flags (fxc: __SHADER_TARGET_MAJOR / MINOR, NDEBUG,
+# /Gec, /O3) per pixel, per sample (LIGHT_BOUNCE_MSAA) and Fast MSAA (+ LIGHT_BOUNCE_PIXEL), and the MUTANT (rev 2's
+# form: the sum's step taken as it is, no step up to the f16 grid; a copy of float_grid.hlsli). Also Q1c-N5's coverage:
+# d takes every float11 / float10 code (0, the subnormals, [32, 2^15) included).
+#
+# Bars (written 12-12 13:5x by lane f16i_1212, before any data; never loosened):
+#  B5-a' every value D5 stores == RNE_t(f32(d + s)) (s the same apply's source, d the light it found): 0 off per pixel,
+#     per sample (4x MSAA) and on Fast MSAA's equal-sample pixels.
+#  B5-edge Fast MSAA's differing-sample pixels store exactly the raw arm's bytes (today's apply): 0 off.
+#  CONTROL the raw arm (today's apply, ONE / ONE into the same light) misses RNE_t(f32(d + s)) on >= 1% of the values with
+#     s > 0 (d_f16_audit_1212 rvf16s3 NIT 6's denominator), else that mode is UNJUDGED.
+#  MUTANT (GPU only: WARP's blend has no f16 step, Q1c M5) the no-step-up form misses on >= 1 value per pixel and per
+#     sample, else B5-a' cannot see the step up (UNJUDGED).
+#  Exit 0 only with all of them; 3: UNJUDGED.
+#
+# -OutDir: where the csos and the exe are built and run (tools\tw\testbin's subfolder); else build\tw_apply_round_test.
+# -CMakeCache: another tree's (its FXC_BIN). amd64 only. -CompileOnly: build, run nothing (the dry run). -Warp (or
+# RENODX_TW_TEST_WARP=1): on WARP, no lock. Else a shared ticket of tools\tw's GPU lock (-Lock); -NoLock: the caller's.
+param([string]$OutDir = '', [string]$CMakeCache = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$CompileOnly)
+$ErrorActionPreference = 'Stop'
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$testRoot = Join-Path $repairRoot 'test\tw_apply_round'
+$testBuild = if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build\tw_apply_round_test' }
+New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
+
+$cache = @('build\CMakeCache.txt', 'build32\CMakeCache.txt') | ForEach-Object { Join-Path $repairRoot $_ } |
+         Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if ($CMakeCache) { $cache = $CMakeCache }
+if (-not $cache) { throw 'No CMakeCache.txt: pass -CMakeCache (another tree''s)' }
+$fxc = (Select-String -LiteralPath $cache -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
+
+# The mutant: twattila's shader headers with FloatGridAddSource's step up removed.
+$mutantRoot = Join-Path $testBuild 'mutant\twattila'
+New-Item -ItemType Directory -Force -Path $mutantRoot | Out-Null
+Get-ChildItem -LiteralPath (Join-Path $repairRoot 'src\games\twattila') -File | Where-Object { $_.Extension -in '.hlsli', '.h' } |
+  Copy-Item -Destination $mutantRoot -Force
+$gridPath = Join-Path $mutantRoot 'float_grid.hlsli'
+$grid = [System.IO.File]::ReadAllText($gridPath)
+$noStep = $grid.Replace('? FloatGridUp(sum - light, FLOAT_GRID_HALF) : added', '? (sum - light) : added')
+if ($noStep -eq $grid) { throw 'The mutant edit did not apply (float_grid.hlsli changed?)' }
+[System.IO.File]::WriteAllText($gridPath, $noStep)
+
+$compile = {
+  param($source, $target, $output)
+  $arguments = @($source, '/T', $target, '/D', "__SHADER_TARGET_MAJOR=$($target[3])", '/D', "__SHADER_TARGET_MINOR=$($target[5])",
+                 '/DNDEBUG', '/Gec', '/nologo', '/O3', '/E', 'main', '/Fo', $output)
+  $ErrorActionPreference = 'Continue'
+  & $fxc @arguments 2>$null | Out-Null
+  $ErrorActionPreference = 'Stop'
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed: $source" }
+}
+$stub = (Join-Path $testRoot 'stub_apply_host.hlsli').Replace('\', '/')
+$modes = [ordered]@{ pixel = @(); sample = @('#define LIGHT_BOUNCE_MSAA'); fast = @('#define LIGHT_BOUNCE_MSAA', '#define LIGHT_BOUNCE_PIXEL') }
+$applyOf = @{ built = (Join-Path $repairRoot 'src\games\twattila\light_bounce_apply.hlsli'); mutant = (Join-Path $mutantRoot 'light_bounce_apply.hlsli') }
+foreach ($arm in 'built', 'mutant') {
+  foreach ($mode in $modes.Keys) {
+    $entry = Join-Path $testBuild "apply.$mode.$arm.ps_5_0.hlsl"
+    $lines = @($modes[$mode]) + @("#include `"$stub`"", "#include `"$($applyOf[$arm].Replace('\', '/'))`"")
+    [System.IO.File]::WriteAllText($entry, ($lines -join "`n") + "`n")
+    & $compile $entry 'ps_5_0' (Join-Path $testBuild "apply.$mode.$arm.cso")
+  }
+}
+& $compile (Join-Path $testRoot 'fill.ps_5_0.hlsl') 'ps_5_0' (Join-Path $testBuild 'fill.cso')
+& $compile (Join-Path $testRoot 'unpack.ps_5_0.hlsl') 'ps_5_0' (Join-Path $testBuild 'unpack.cso')
+& $compile (Join-Path $repairRoot 'src\games\twattila\light_bounce_vs.vs_5_0.hlsl') 'vs_5_0' (Join-Path $testBuild 'vs.cso')
+
+$ErrorActionPreference = 'Continue'
+$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+$ErrorActionPreference = 'Stop'
+Set-Location -LiteralPath $testBuild
+& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /W3 `
+    "$testRoot\tests.cpp" /Fe:apply_round_gpu.exe /link d3d11.lib dxgi.lib
+if ($LASTEXITCODE -ne 0) { throw 'apply_round GPU test compile failed' }
+if ($CompileOnly) {
+  "Built $testBuild\apply_round_gpu.exe and its csos (-CompileOnly: not run)."
+  exit 0
+}
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
+if ($Warp) {
+  $env:RENODX_TW_TEST_WARP = '1'
+} elseif ($NoLock) {
+  'The GPU run under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_apply_round (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+} else {
+  "No $lockModule`: the GPU run without the lock."
+}
+$failed = @()
+$unjudged = @()
+$exe = Join-Path $testBuild 'apply_round_gpu.exe'
+$run = {
+  param($mode, $arm)
+  "== $mode $arm"
+  $output = @(& $exe $mode (Join-Path $testBuild "apply.$mode.$arm.cso") (Join-Path $testBuild 'fill.cso') (Join-Path $testBuild 'unpack.cso') (Join-Path $testBuild 'vs.cso'))
+  $code = $LASTEXITCODE
+  $output | ForEach-Object { "  $_" }
+  if ($code -eq 2) { $script:failed += "$mode $arm setup failure" }
+  $m = ($output | Select-String -Pattern '^RESULT identity_off (\d+) of (\d+) edge_off (\d+) of (\d+) control_off (\d+) of (\d+)').Matches
+  if (-not $m) { return $null }
+  $g = $m[0].Groups
+  @{ identity = [long]$g[1].Value; edge = [long]$g[3].Value; control = [long]$g[5].Value; controlOf = [long]$g[6].Value }
+}
+try {
+  foreach ($mode in $modes.Keys) {
+    $r = & $run $mode 'built'
+    if (-not $r) { continue }
+    if ($r.control -lt 0.01 * $r.controlOf) { $unjudged += "CONTROL $mode ($($r.control) of $($r.controlOf))"; continue }
+    if ($r.identity -ne 0) { $failed += "B5-a' $mode ($($r.identity) off)" }
+    if ($r.edge -ne 0) { $failed += "B5-edge $mode ($($r.edge) off)" }
+    if ($Warp -or $mode -eq 'fast') { continue }
+    $m = & $run $mode 'mutant'
+    if ($m -and $m.identity -lt 1) { $unjudged += "MUTANT $mode (the no-step-up form passes)" }
+  }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  $env:RENODX_TW_TEST_WARP = $callerWarp
+}
+if ($failed.Count -ne 0) {
+  "FAIL: $($failed -join '; ')"
+  exit 1
+}
+if ($unjudged.Count -ne 0) {
+  "UNJUDGED: $($unjudged -join '; ')"
+  exit 3
+}
+'apply_round: ALL PASS (B5-a'' per pixel / per sample / Fast MSAA, B5-edge, CONTROL, MUTANT)'
