@@ -38,6 +38,8 @@
   lmem FAIL -> fqrrp3 (Fable) rules lmem for c39 / c5 / c4. C5b-r4 INVALID (no "ReGIR cells" pass; R-1820). spmis_s3v4 queued, word held for fqsp4.
 - [ ] 17:5x: sgdef r2 45b3ffd87: 17:36 re-judged PASS (M1 + key); U rows queued (word held for fqsp4 verdict check); c5-r4 held for nsj_1212's
   R1 lmem judge. fqrrp3: rrp_1212c stands (R-969 blotches, R-970 fog blocks under RR) -> drrb_1212 design running; R-1856 new.
+- [ ] R-1820 17:5x: rgc_1212: ReGIR cells = stem rt_regir_presample, hidden by a missing PASS_OF_STEM entry + short-binding naming
+  (gpu_trace_table.py:226-231). Info: n32 / n64 = 16, n512 / j512 ~0.1 ms slower. Tool fix (map + rule + selftest) waits for an Opus slot.
 - [ ] R-1849: r49pt_1212 8e6c4752f (a2 = 1 neighbour); if a2 wins, tell ATN RR behaviour is ours + fix Matched / Near twins.
 - [ ] R-1812 newest helper for ATN's install: hab 840583426 (helper 412BE388, rec E1B68584, ref 8E48D7CC; fx12 merged).
 - [ ] Game batch (R-1623 / R-1854 / R-1835; after agents): f16-timing, shd3-S4, SPMIS S3 view 1 / S6, f16 Q6 / B5-c / B5-d / B2-c / B3-b / B3-c / Q5.
