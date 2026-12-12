@@ -6,13 +6,14 @@
 
 ## Dev, sun shadows and light reuse (2026-12-12; built only, not stamped, not installed, not run in game)
 
-- Unchanged: **sun shadows without Ray Reconstruction** (NRD SIGMA) keep the gradient sun samples; blue-noise
-  samples are in the helper as test options only, until they are measured against it.
+- Changed: **sun shadows without Ray Reconstruction** (NRD SIGMA) take NVIDIA's blue-noise sun samples (the
+  spatio-temporal masks NRD names, on NRD-Sample's 4 frames): less flicker. The older gradient samples stay for a look
+  compare: ReShade.ini `[Total War] SigmaSunNoise=1` (read when the ray tracing starts).
 - Changed: **Path-Traced Torch Light** and the hybrid's indirect light take RTXDI's boiling filter (on by default in
   RTXDI), which removes rare bright pixels that keep coming back.
 - Changed: **Own Sky Rays under DLSS Ray Reconstruction or NRD** use white noise, as NVIDIA's guides ask; with the
   built-in denoiser and FSR Ray Regeneration nothing changes.
-- Credits: the blue-noise masks (test options) are NVIDIA Falcor's (Copyright (c) 2020 NVIDIA Corporation, BSD 3-Clause License; its
+- Credits: the blue-noise masks are NVIDIA Falcor's (Copyright (c) 2020 NVIDIA Corporation, BSD 3-Clause License; its
   text ships as `FALCOR_PAIRING_LICENSE.md`).
 
 ## Dev, torch shadows under Ray Reconstruction (2026-11-28; built only, not stamped, not installed, not run in game)

@@ -11419,6 +11419,18 @@ class RtScene12 {
     // loads its blue-noise tables once [NV: NRD-Sample NRDSample.cpp:3202-3205]: R Falcor's 128 x 128 x 64 mask, G its
     // 64 x 64 x 64 one tiled 2 x 2 (rt_blue_noise.h: four texels a word, the first in the low byte). Rows of 256 bytes and
     // slices of 32 KiB meet the copy's pitch and placement alignments as they are.
+    // R-1855's look compare (a look key, no page row): ReShade.ini beside the helper, [Total War] SigmaSunNoise=1 leaves
+    // them unmade, so SIGMA's sun samples take T5d's S0, the gradient noise (rt_sun_pixel.hlsli: t17 null); 0 or none: the masks.
+    if (!sun_blue_noise_ && !sun_blue_noise_failed_) {
+      std::wstring ini(MAX_PATH, L'\0');
+      ini.resize(GetModuleFileNameW(nullptr, ini.data(), MAX_PATH));
+      ini = ini.substr(0, ini.find_last_of(L"\\/")) + L"\\ReShade.ini";
+      if (GetPrivateProfileIntW(L"Total War", L"SigmaSunNoise", 0, ini.c_str()) == 1) {
+        slow_report_ += std::format("{}[TW ray tracing] NRD SIGMA's sun samples: the gradient noise (ReShade.ini [Total War] SigmaSunNoise=1).",
+                                    slow_report_.empty() ? "" : "\n");
+        sun_blue_noise_failed_ = true;
+      }
+    }
 #if defined(CONTROL_SIGMA_S2B)
     // T5c's S2b (tests only, R-1853): the file RENODX_TW_SIGMA_S2B_MASK names holds 4 slices in this upload's layout, our
     // run of Belcour & Heitz 2021's MIT optimizer (scrambling keys for Sobol's first 4 points) made into NRD-Sample's
@@ -14537,7 +14549,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> pairing_;           // the unified mode's paired-neighbour patterns (PAIRING; U3 item 4's arm)
   bool pairing_failed_ = false;              // they could not be made (said once; the arm stays off until Close)
   ComPtr<ID3D12Resource> sun_blue_noise_;    // SIGMA's sun-disk masks (SUN_BLUE_NOISE, R-1819 #5; made at the first trace)
-  bool sun_blue_noise_failed_ = false;       // they could not be made (said once; SIGMA's samples the gradient until Close)
+  bool sun_blue_noise_failed_ = false;       // not made: failed or SigmaSunNoise=1 (said once; SIGMA's samples the gradient until Close)
   // ReSTIR GI's and Own ReSTIR's reservoir formats (rt_path.hlsli ReservoirPoint / ReservoirData; G4:
   // RT_RESERVOIR_COMPACT).
   static constexpr DXGI_FORMAT RESERVOIR_POINTS = (RT_RESERVOIR_COMPACT ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_FLOAT);
