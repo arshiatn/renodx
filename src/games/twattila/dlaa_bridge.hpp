@@ -118,6 +118,15 @@ struct BounceRequest {
   bool guides = false;
 };
 
+// A DI request (v35, Path-Traced Torch Light; the addon's at the frame's first main-view light draw, after its light-surface
+// pack): the frame and render size of the trace request that decided its pixels, RT_DI_LIGHTS (0: no pass, still answered).
+struct DiRequest {
+  uint32_t frame = 0;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t di_flags = 0;
+};
+
 // A reflections request (v8, rt_scene.hpp at the game's reflection pass): the render size, RT_REFLECTIONS and / or
 // RT_SPECULAR_OCCLUSION, the GGX samples a pixel and the surfaces their paths go on past the first, the paths' reach
 // past the first surface and the specular occlusion's (metres), this frame's view-projection, the guides written.
@@ -178,7 +187,7 @@ struct RayReconstruction {
 };
 
 // The requests' kinds (each steady or not on its own).
-enum RequestKind : size_t { EVALUATE, TRACE_SCENE, TRACE_BOUNCE, TRACE_REFLECTIONS, PRESENT_FRAME, REQUEST_KINDS };
+enum RequestKind : size_t { EVALUATE, TRACE_SCENE, TRACE_BOUNCE, TRACE_REFLECTIONS, TRACE_DI, PRESENT_FRAME, REQUEST_KINDS };
 
 // A set that went (another size, another anti-aliasing) while the game's GPU may still wait on its fence for `value`:
 // its fence for the game's thread alone (RetireFence drops it once there), the fence's shared handle for the recovery.
@@ -1462,7 +1471,7 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   // A traced frame: each request among the game's commands (requests with none between them would need one Flush only).
   if (frame_trace::Tracing()) {
     constexpr std::array<std::string_view, REQUEST_KINDS> KIND_NAMES = {"evaluate", "trace scene", "trace bounce",
-                                                                         "trace reflections", "present frame"};
+                                                                         "trace reflections", "trace DI", "present frame"};
     frame_trace::Mark(std::format("bridge request: {} (value {}, {}), its Signal flushed", KIND_NAMES[kind], bridge.value,
                                   (steady ? "steady: answer read at the next request" : "answer waited for")));
   }
@@ -1728,6 +1737,21 @@ inline bool TraceReflections(ID3D11DeviceContext* context, const ReflectRequest&
     bridge.hit_distance_filled = false;
   }
   return traced;
+}
+
+// Path-Traced Torch Light's RTXDI passes (v35) in the helper into its two DI textures (Shared::rt_di_light), for the
+// frame whose trace request decided its pixels, which the game's GPU then waits for; false: not sent (whether its passes
+// ran: rt_di_ok RT_DI_OK_LIGHTS).
+inline bool TraceDi(ID3D11DeviceContext* context, const DiRequest& request) {
+  if (!bridge.ray_tracing) return false;
+  return internal::Request(context, TRACE_DI, [&](Shared* shared) {
+    shared->fg_request = 0;
+    shared->rt_request = 4;
+    shared->rt_frame = request.frame;
+    shared->rt_width = request.width;
+    shared->rt_height = request.height;
+    shared->rt_di_flags = request.di_flags;
+  });
 }
 
 // The helper's last ray tracing status (one line).
