@@ -33,6 +33,9 @@
   used. Open: S4 helper hygiene, Rome 2 blend state. R-1847 ruling owed (unified mode vs the kajiya drop).
 - [ ] Lanes 17:1x (Max, 3 + 1 Sonnet; ATN 17:1x: agents again, RR tests always preset F = HARNESS_RR=6): sgdef fix round + M1 / S4
   jobs (R-1819), c5t_1212 c5 NRD naming (R-1819), fqrrp3_1212 Fable rrp delta + c39 lmem (R-976 / R-1819), spd_1212 SPMIS s3v3 (R-1835).
+- [ ] 17:4x state: sgdef ba32160d4 (fix round 1) clean; sgdef-pixel M1 PASS (rr + plain byte-equal), its FAIL = reader glob bug (key == S0 by hand)
+  -> sgdef round 2 running (reader fix + re-judge, U rr rows, c5 arm B plain build, S3 notes, N-R1); c5-r4 waits for it. c4-r4: +0.025 ms (PASS),
+  lmem FAIL -> fqrrp3 (Fable) rules lmem for c39 / c5 / c4. C5b-r4 INVALID (no "ReGIR cells" pass; R-1820). spmis_s3v4 queued, word held for fqsp4.
 - [ ] R-1849: r49pt_1212 8e6c4752f (a2 = 1 neighbour); if a2 wins, tell ATN RR behaviour is ours + fix Matched / Near twins.
 - [ ] R-1812 newest helper for ATN's install: hab 840583426 (helper 412BE388, rec E1B68584, ref 8E48D7CC; fx12 merged).
 - [ ] Game batch (R-1623 / R-1854 / R-1835; after agents): f16-timing, shd3-S4, SPMIS S3 view 1 / S6, f16 Q6 / B5-c / B5-d / B2-c / B3-b / B3-c / Q5.
