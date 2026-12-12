@@ -31,6 +31,9 @@
 // `traced_kept` and `held` (in) as KEPT_ARGS / HELD_INPUTS, and shows the held history: the light bit-exact as the frame
 // before's look at the held calls 13, 16 and 20 (scale 4, Denoiser, Directional; 12's and 19's screen-space histories,
 // bounce-less on this flat G-buffer, given content and shown by a non-standard draw first), with must-differ controls;
+// the held 22 with both on (21's screen-space history and SH given content the same way) smooths 21's SH, not its own
+// resolve's (empty: its rays have none; fq1798 S2, M39): its smoothed SH differs from the held 24's, whose 23 had the
+// same history with an empty SH (an empty SH smooths to the same texels whatever the frame);
 // the frame after a held one's non-standard draw on the resolve's own output, and the frame after that (no standard draw
 // between: from call 17 each call's frame is one later) the same (r907fx2: the `smoothed` F+2 case, M37).
 // Part 3 (P3, Ryse's caller): tests_ryse.cpp.
@@ -81,12 +84,12 @@ constexpr UINT RENDER_WIDTH = 3840;
 constexpr UINT RENDER_HEIGHT = 2160;
 constexpr float POISON = 4096.f;  // fp16 holds it exactly (9999 would be stored as 10000)
 // Part 2's stub: its answer, the caller's `traced_kept` and `held` (in) per call, the calls it holds.
-constexpr std::array<bool, 20> STUB_ANSWERS = {true, false, true, true, true, true, false, true, true, true,
-                                               true, false, true, true, true, true, true, false, false, true};
-constexpr std::array<bool, 20> KEPT_ARGS = {false, true, false, true, false, true, false, false, true, true,
-                                            true, true, false, true, true, true, true, false, false, false};
-constexpr std::array<bool, 20> HELD_INPUTS = {false, true, true, true, false, true, false, true, true, true,
-                                              true, true, true, true, true, true, true, false, true, true};
+constexpr std::array<bool, 24> STUB_ANSWERS = {true, false, true, true, true, true, false, true, true, true, true, false,
+                                               true, true, true, true, true, false, false, true, false, true, false, true};
+constexpr std::array<bool, 24> KEPT_ARGS = {false, true, false, true, false, true, false, false, true, true, true, true,
+                                            false, true, true, true, true, false, false, false, true, false, true, false};
+constexpr std::array<bool, 24> HELD_INPUTS = {false, true, true, true, false, true, false, true, true, true, true, true,
+                                              true, true, true, true, true, false, true, true, true, true, true, true};
 // Every pixel's view distance in part 2's G-buffer (inverse projection and view the identity, the viewport's size 0:
 // each pixel at NDC (-1, 1, depth 0.5)): the stub's rays bounce there, so the apply weighs it in (its depth test).
 constexpr float STUB_DISTANCE = 1.5f;
@@ -439,8 +442,10 @@ int main() {
     if (row.a == POISON) ++poison_seen;
     if (row.ssao_out != row.pre || row.replaced != row.pre) ++one_window_off;
   }
-  CHECK("B2", core::PATHS_KEPT_FRAMES == 1);  // the bars below are these values'; re-derive them with them
-  CHECK("H1", core::HELD_AFTER_SKY_FRAMES == 15);
+  // The bars below are these values'; re-derive them with them. Their own bar name: a changed value (M24 / M25:
+  // HELD_AFTER_SKY_FRAMES 14 / 16) must die on the sets below, not on this pin.
+  CHECK("PIN", core::PATHS_KEPT_FRAMES == 1);
+  CHECK("PIN", core::HELD_AFTER_SKY_FRAMES == 15);
   std::printf("Part 1 (PATHS_KEPT_FRAMES %llu, HELD_AFTER_SKY_FRAMES %llu):\n", core::PATHS_KEPT_FRAMES, core::HELD_AFTER_SKY_FRAMES);
   const std::set<uint64_t> expected_held = {151, 470, 521, 600, 800, 1365};
   Print("H1 held", held);
@@ -687,7 +692,7 @@ int main() {
   mock::CommandList commands;
   commands.owner = &mock_device;
   commands.native = context;
-  // The stub: on rays calls `traced` filled with the call's number at STUB_DISTANCE; held at calls 13, 16 and 20.
+  // The stub: on rays calls `traced` filled with the call's number at STUB_DISTANCE; held at calls 13, 16, 20 and 22.
   bounce::SetRayTracedTrace([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced_target,
                                bool traced_kept, bool* held) {
     kept_args.push_back(traced_kept);
@@ -702,7 +707,7 @@ int main() {
         const std::array<float, 4> colour = {static_cast<float>(call), static_cast<float>(call), static_cast<float>(call), STUB_DISTANCE};
         native->ClearRenderTargetView(view.Get(), colour.data());
       }
-      *held = (call == 13 || call == 16 || call == 20);
+      *held = (call == 13 || call == 16 || call == 20 || call == 22 || call == 24);
     }
     return rays;
   });
@@ -721,7 +726,8 @@ int main() {
   std::map<uint64_t, uint64_t> lights;
   std::map<uint64_t, float> texel_centres;
   std::map<uint64_t, uint64_t> other_draws;  // frames 17 and 18's non-standard draws (the frames after held 16)
-  std::map<uint64_t, uint64_t> shown_looks;  // 12's and 19's histories given content, shown by a non-standard draw
+  std::map<uint64_t, uint64_t> shown_looks;  // 12's, 19's and 21's histories given content, shown by a non-standard draw
+  std::map<uint64_t, uint64_t> held_smoothed_sh;  // 22's and 24's denoised SH (Directional's direction)
   const auto sun_draw = [&](const bounce::SunDraw* draw) {
     renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
         .cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = draw};
@@ -741,7 +747,7 @@ int main() {
     light_bounce.frame = (call < 17 ? call : call + 1);
     light_bounce.display_width = width;
     light_bounce.display_height = height;
-    light_bounce.denoise = (call >= 15 && call <= 17);
+    light_bounce.denoise = ((call >= 15 && call <= 17) || call >= 21);
     light_bounce.directional = bounce::internal::DIRECTIONAL_BUILT && call >= 18;
     const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(width), .Height = static_cast<float>(height), .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
@@ -760,21 +766,29 @@ int main() {
     sun_draw(&SUN);
     lights[call] = light_hash(light.Get());
     texel_centres[call] = light_bounce.settings.texel_centre;
-    // 12 and 19 (screen-space: no bounce on this flat G-buffer): their resolved history (and Directional's) given
-    // non-zero content, then a non-standard sun draw shows it (the look the held calls 13 and 20 must repeat).
-    if (call == 12 || call == 19) {
+    if (call == 22 || call == 24) {
+      held_smoothed_sh[call] = light_hash(light_bounce.objects.denoised_sh.direction.texture.Get());
+    }
+    // 12, 19, 21 and 23 (screen-space: no bounce on this flat G-buffer): their resolved history (and Directional's, 23's
+    // empty) given non-zero content, then a non-standard sun draw shows it (the look the held calls 13 and 20 must
+    // repeat; 21's with the Denoiser off for that draw, the content itself, as `denoised` was smoothed before it came).
+    if (call == 12 || call == 19 || call == 21 || call == 23) {
       auto& objects = light_bounce.objects;
       constexpr std::array<float, 4> SHOWN = {7.f, 7.f, 7.f, STUB_DISTANCE};
       constexpr std::array<float, 4> SHOWN_SH = {0.3f, 0.2f, 0.9f, 0.4f};
       constexpr std::array<float, 4> SHOWN_ZONAL = {2.f, 0.f, 0.f, 0.f};
+      constexpr std::array<float, 4> EMPTY = {};
       context->OMSetRenderTargets(0, nullptr, nullptr);
       context->ClearRenderTargetView(objects.history[objects.history_index].rtv.Get(), SHOWN.data());
       if (const auto& sh = objects.history_sh[objects.history_index]; sh.direction.rtv) {
-        context->ClearRenderTargetView(sh.direction.rtv.Get(), SHOWN_SH.data());
-        context->ClearRenderTargetView(sh.zonal.rtv.Get(), SHOWN_ZONAL.data());
+        const std::array<float, 4>& direction = (call == 23 ? EMPTY : SHOWN_SH);
+        const std::array<float, 4>& zonal = (call == 23 ? EMPTY : SHOWN_ZONAL);
+        context->ClearRenderTargetView(sh.direction.rtv.Get(), direction.data());
+        context->ClearRenderTargetView(sh.zonal.rtv.Get(), zonal.data());
       }
       context->ClearRenderTargetView(light_rtv.Get(), GAME_LIGHT.data());
       context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
+      light_bounce.denoise = false;
       sun_draw(&OTHER_SUN);
       shown_looks[call] = light_hash(light.Get());
     }
@@ -789,11 +803,12 @@ int main() {
   for (const bool stands : held_inputs) std::printf(" %d", stands ? 1 : 0);
   const auto same = [](uint64_t first, uint64_t second) { return (first == second) ? "same" : "differ"; };
   std::printf("\n  light 10 vs 11 %s; 12 vs 12's shown %s, 12's shown vs 13 %s, 13 vs 14 %s; 14 vs 15 %s, 15 vs 16 %s, 16 vs 17's other"
-              " draw %s, 17's vs 18's other draw %s; 19 vs 19's shown %s, 19's shown vs 20 %s; texel_centre after 13 %.1f, 14 %.1f\n",
+              " draw %s, 17's vs 18's other draw %s; 19 vs 19's shown %s, 19's shown vs 20 %s; 21 vs 21's shown %s, 22's smoothed SH vs 24's"
+              " %s; texel_centre after 13 %.1f, 14 %.1f\n",
               same(lights[10], lights[11]), same(lights[12], shown_looks[12]), same(shown_looks[12], lights[13]),
               same(lights[13], lights[14]), same(lights[14], lights[15]), same(lights[15], lights[16]),
               same(lights[16], other_draws[17]), same(other_draws[17], other_draws[18]), same(lights[19], shown_looks[19]), same(shown_looks[19], lights[20]),
-              texel_centres[13], texel_centres[14]);
+              same(lights[21], shown_looks[21]), same(held_smoothed_sh[22], held_smoothed_sh[24]), texel_centres[13], texel_centres[14]);
   CHECK("P2", kept_args == std::vector<bool>(KEPT_ARGS.begin(), KEPT_ARGS.end()));
   CHECK("P2", held_inputs == std::vector<bool>(HELD_INPUTS.begin(), HELD_INPUTS.end()));
   // Must differ (the controls: each look a held call repeats carries a bounce of its own).
@@ -801,6 +816,7 @@ int main() {
   CHECK("P2", shown_looks[12] != lights[12] && lights[14] != lights[13]);
   CHECK("P2", lights[15] != lights[14]);
   CHECK("P2", shown_looks[19] != lights[19]);
+  CHECK("P2", shown_looks[21] != lights[21]);
   // The held calls repeat the frame before's look bit-exact.
   CHECK("P2", lights[13] == shown_looks[12]);
   CHECK("P2", texel_centres[13] == 0.f && texel_centres[14] == 2.f);
@@ -808,6 +824,7 @@ int main() {
   CHECK("P2", other_draws[17] != lights[16]);
   CHECK("P2", other_draws[18] == other_draws[17]);
   CHECK("P2", lights[20] == shown_looks[19]);
+  CHECK("P2", held_smoothed_sh[22] != held_smoothed_sh[24]);
 
   // Part 4 (P4, the readout: d_r907_1209 10.6 / 10.13, RENODX_TW_BOUNCE_STEP=1 from run.ps1): a 4K R11G11B10 light of
   // neighbouring values in a checkerboard (1 and 1 + 1/64 in R and G, 1 + 1/32 in B: each 2 x 2 mean falls between two

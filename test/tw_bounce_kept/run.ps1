@@ -178,6 +178,9 @@ $mutantList = @(
      Old = '&& !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);'
      New = '&& !(objects.held_frame + 1 == runtime.frame && objects.traced_frame != runtime.frame);' },
   @{ Name = 'M38'; File = 'twattila\light_bounce.hpp'; Kills = 'R-907'; Old = 'constexpr UINT STEP_TILE = 64;'; New = 'constexpr UINT STEP_TILE = 32;' },
+  # fq1798 S2: the held frame with the Denoiser and Directional both on (P2's call 22) smooths the shown SH, not its resolve's.
+  @{ Name = 'M39'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
+     Old = 'const internal::ShTargets& smoothed_sh = (shows_held ? previous_sh : resolved_sh);'; New = 'const internal::ShTargets& smoothed_sh = resolved_sh;' },
   # The controls (only by -Only; each must fail the run): C1 does not build (BUILD FAILED), C2 dies on H1 alone (NOT KILLED).
   @{ Name = 'C1'; File = 'twattila\light_bounce.hpp'; Kills = 'P4'; Control = $true
      Old = 'constexpr uint32_t STEP_WINDOWS = 4;'; New = 'constexpr uint32_t STEP_WINDOWS = ;' },
