@@ -71,8 +71,13 @@
 - [ ] R-1824 19:0x: ms35_1212 merging SHaRC Detail (s35) on top of 190052013 + smoke / Nsight jobs.
 - [ ] R-969 19:1x: rrb judge A0304628 written (rrbj; 5/5 + 42/42 + 35/35); FOGTA now a full row. fqrrj_1212 (Fable) checking it + SPMIS A1C44FFA; then pin + queue rrb-t1 / rrb-t3.
 - [ ] R-1849 19:1x: u3k-v35 judged: a1 neither, a2 / a4 arm wins only, a3 both (ATN, size table); nf-v35 exit 0: NF-a / NF-c'' PASS all arms; mean a1 / a4 SAME, a2 DIFFERS at m17, a3 DIFFERS; ns-a1..a4 next.
+- [ ] 22:3x RESUME after the usage limit + PC restart (19:52): queue 7 restarted (pid 27784, WMI; Monitor re-armed); ns-a1 died 19:36.
+- [ ] R-1849 22:3x: ns-a1..a4 HELD (frame pass rt_pt_primary_f vs the v35 traces' _a = 1 frame, NOT READ) -> nsfp_1212 fixing.
+- [ ] R-1824 22:3x: SHaRC Detail MERGED: hab 45f999336 (helper 72A2E020, rec 57C69679, ref DDE0B9E6; byte gate PASS); ms35-s1 / s3 / s2 queued.
+- [ ] R-1542 22:3x: ATN: b11 in ~5-7 h on his word, after his games; b11r_1212 readying the quiet block (G0b, c17q, controls, dry run).
+- [ ] Fable API 22:3x: ATN's free monthly API = Fable only; run_api_job.ps1 reads D:\RenoDX_api\fable_key.dpapi (ATN writes it once); I start jobs.
 - [ ] R-1849: r49pt_1212 8e6c4752f (a2 = 1 neighbour); if a2 wins, tell ATN RR behaviour is ours + fix Matched / Near twins.
-- [ ] R-1812 newest helper for ATN's install: hab 840583426 (helper 412BE388, rec E1B68584, ref 8E48D7CC; fx12 merged).
+- [ ] R-1812 newest helper for ATN's install: hab 45f999336 (helper 72A2E020) once ms35-s1 smoke PASSES (was 840583426 / 412BE388).
 - [ ] Game batch (R-1623 / R-1854 / R-1835; after agents): f16-timing, shd3-S4, SPMIS S3 view 1 / S6, f16 Q6 / B5-c / B5-d / B2-c / B3-b / B3-c / Q5.
 
 ### Earlier state 12-12 13:5x (owner: coord unless named; before ATN's PC restart)
