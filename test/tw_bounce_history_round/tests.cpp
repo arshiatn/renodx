@@ -15,8 +15,10 @@
  * Checkerboard (12-12 15:0x, run.ps1 amendment 2): Directional on, Checkerboard on, the camera panning (stub_checkerboard.hlsli);
  * on odd frames the real trace (its Checkerboard branch: one 16 x 16 block) writes each chain's own trace targets (f16
  * with the arm, f32 with the reference) from its history, and the resolve copies / re-pins them; even frames as resolve_sh.
- * Arguments: <kind: resolve | resolve_sh | checkerboard | rt_resolve> <arm cso> <reference cso> <vs cso> [<trace arm cso>
- * <trace reference cso>: checkerboard]. Exit 0, 2 on a setup failure.
+ * checkerboard_shuffled (12-12 15:4x, run.ps1 amendment 3): the same with c_i of texel x 97 mod 256 (the same values, no
+ * smooth ramp between neighbours), and the noise's frame index + <noise offset> (one replicate input per offset).
+ * Arguments: <kind: resolve | resolve_sh | checkerboard | checkerboard_shuffled | rt_resolve> <arm cso> <reference cso>
+ * <vs cso> [<trace arm cso> <trace reference cso> [<noise offset>]: the checkerboard kinds]. Exit 0, 2 on a setup failure.
  * GPU by default; WARP with RENODX_TW_TEST_WARP=1 (tw_device.hpp).
  */
 
@@ -179,13 +181,15 @@ uint64_t Fnv(const std::vector<float>& values, uint64_t hash) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 5 || (std::string(argv[1]) == "checkerboard" && argc < 7)) {
-    std::printf("usage: bounce_history_round_gpu.exe <resolve|resolve_sh|checkerboard|rt_resolve> <arm cso> <reference cso> <vs cso>"
-                " [<trace arm cso> <trace reference cso>]\n");
+  if (argc < 5 || (std::string(argv[1]).starts_with("checkerboard") && argc < 7)) {
+    std::printf("usage: bounce_history_round_gpu.exe <resolve|resolve_sh|checkerboard|checkerboard_shuffled|rt_resolve> <arm cso>"
+                " <reference cso> <vs cso> [<trace arm cso> <trace reference cso> [<noise offset>]]\n");
     return 2;
   }
   const std::string kind = argv[1];
-  const bool checkerboard = (kind == "checkerboard");
+  const bool shuffled = (kind == "checkerboard_shuffled");
+  const bool checkerboard = (kind == "checkerboard") || shuffled;
+  const uint32_t noise_offset = (checkerboard && argc >= 8) ? static_cast<uint32_t>(std::stoul(argv[7])) : 0u;
   const bool directional = (kind == "resolve_sh") || checkerboard;
   const bool compute = (kind == "rt_resolve");
   try {
@@ -301,17 +305,19 @@ int main(int argc, char** argv) {
     std::vector<float> zonal_values(TEXELS);
     for (int frame = 0; frame < FRAMES; ++frame) {
       for (UINT texel = 0; texel < TEXELS; ++texel) {
-        const float c = 0.25f * std::exp2(4.f * static_cast<float>(texel) / TEXELS);
+        const UINT ramp = shuffled ? (texel * 97u) % TEXELS : texel;
+        const float c = 0.25f * std::exp2(4.f * static_cast<float>(ramp) / TEXELS);
+        const uint32_t noise_frame = static_cast<uint32_t>(frame) + noise_offset;
         for (uint32_t channel = 0; channel < 3; ++channel) {
-          traced_values[texel * 4 + channel] = c * (1.f + 0.05f * Noise(texel, frame, channel)) * (1.f - 0.15f * channel);
-          sh_values[texel * 4 + channel] = 0.3f * c * (1.f + 0.05f * Noise(texel, frame, channel + 4)) * ((channel == 1) ? -1.f : 1.f);
+          traced_values[texel * 4 + channel] = c * (1.f + 0.05f * Noise(texel, noise_frame, channel)) * (1.f - 0.15f * channel);
+          sh_values[texel * 4 + channel] = 0.3f * c * (1.f + 0.05f * Noise(texel, noise_frame, channel + 4)) * ((channel == 1) ? -1.f : 1.f);
         }
         // The trace's distance: the stub's (checkerboard: the view position's length), else 4.
         const float texel_x = static_cast<float>(texel % SIDE) + 0.5f;
         const float texel_y = static_cast<float>(texel / SIDE) + 0.5f;
         traced_values[texel * 4 + 3] = checkerboard ? std::sqrt(texel_x * texel_x + texel_y * texel_y + 16.f) : 4.f;
         sh_values[texel * 4 + 3] = 0.f;
-        zonal_values[texel] = 0.1f * c * (1.f + 0.05f * Noise(texel, frame, 8));
+        zonal_values[texel] = 0.1f * c * (1.f + 0.05f * Noise(texel, noise_frame, 8));
       }
       context->UpdateSubresource(traced.texture.Get(), 0, nullptr, traced_values.data(), SIDE * 16, 0);
       context->UpdateSubresource(traced_sh.texture.Get(), 0, nullptr, sh_values.data(), SIDE * 16, 0);

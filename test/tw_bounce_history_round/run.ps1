@@ -36,6 +36,23 @@
 #  M-c (w's store raw at both pins): o2's w FAILS the FIX bound in resolve_sh and in checkerboard.
 #  Each, else that bar cannot see the store (FAIL).
 #
+# Amendment 3, 12-12 15:4x (lane f16f_1212, the form fqf16c_1212 section 2 ruled; written before its first run; the
+# 13:4x, 14:3x and 15:0x texts stay as written):
+#  1. f16f_gpu2 (15:20, the 5090): the checkerboard FIX 5 SE leg is INVALID (unpassable for any nearest store: a beat
+#     between the smooth c_i ramp and the fixed 0.37 pan, reproduced on the CPU to four digits, fqf16c section 1). That
+#     run keeps its exit 1 and is not re-read as PASS; its other rows stand as run.
+#  2. Smooth input (kind checkerboard) stays judged on everything but that leg: CONTROL <= -5 on o0, o2's g and o3,
+#     else UNJUDGED; FIX |B| <= 0.25 ULP on o0, o2 (g, w), o3; M-t (o0) and M-c (o2's w) FAIL the 0.25 leg. B, SE and
+#     B / SE are printed as "LATTICE (information)".
+#  3. The 5 SE leg moves to kind checkerboard_shuffled (c of texel x 97 mod 256) over 8 noise inputs never run before
+#     [OURS: noise frame index + 7919 x k, k = 1..8 (fqf16c); unseen, so the result is not known when this is written].
+#     Per output, from the eight B_k: the mean and SE_rep = sd(B_k) / sqrt(8) [OURS: independent replicates give a valid
+#     SE; the per-texel SE is about 2x too small under a pan, fqf16c]. CONTROL mean <= -5 on o0, o2_g, o3, else
+#     UNJUDGED; FIX |mean| <= 0.25 ULP and |mean| <= 5 SE_rep on o0, o2 (g, w), o3; M-t (o0) and M-c (o2's w) FAIL that
+#     bound on their means. The count of 8 is part of the bar: no extra inputs after a result.
+#  -ShuffledOffsets (comma list): other offsets, for checking the loop only; such a run prints "NOT JUDGED" for the
+#     shuffled rows, they count for nothing, and it exits 4 when the rest passes (the judged run uses the default set).
+#
 # Amendment 12-12 14:3x (lane f16f_1212, after rvf16o2 M1 / rvf16s4 MUST 1-2; written before its 14:38 WARP re-run; the bars above
 # stay as written, only the reference and M-b's edit change):
 #  Reference: resolve_sh's is the CONTROL build from a copy of twattila's headers with bitmask_sh.hlsli's two
@@ -50,7 +67,8 @@
 # build\tw_bounce_history_round_test. -CMakeCache: another tree's (its FXC_BIN). amd64 only. -CompileOnly: build, run
 # nothing (the dry run). -Warp (or RENODX_TW_TEST_WARP=1): on WARP, no lock. Else a shared ticket of tools\tw's GPU lock
 # (-Lock: another lock file); -NoLock: the caller holds it.
-param([string]$OutDir = '', [string]$CMakeCache = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$CompileOnly)
+param([string]$OutDir = '', [string]$CMakeCache = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$CompileOnly,
+      [string]$ShuffledOffsets = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_bounce_history_round'
@@ -167,10 +185,11 @@ $unjudged = @()
 $exe = Join-Path $testBuild 'bounce_history_round_gpu.exe'
 $vs = Join-Path $testBuild 'vs.cso'
 $run = {
-  param($kind, $arm)
-  Write-Host "== $kind $arm"
-  $traces = if ($kind -eq 'checkerboard') { @((Join-Path $testBuild "trace_cb.$arm.cso"), (Join-Path $testBuild 'trace_cb.reference.cso')) } else { @() }
-  $output = @(& $exe $kind (Join-Path $testBuild "$kind.$arm.cso") (Join-Path $testBuild "$kind.reference.cso") $vs @traces)
+  param($kind, $arm, $offset = 0)
+  Write-Host "== $kind $arm$(if ($offset) { " (noise offset $offset)" })"
+  $shaders = $kind -replace '_shuffled$', ''
+  $traces = if ($kind -like 'checkerboard*') { @((Join-Path $testBuild "trace_cb.$arm.cso"), (Join-Path $testBuild 'trace_cb.reference.cso'), "$offset") } else { @() }
+  $output = @(& $exe $kind (Join-Path $testBuild "$shaders.$arm.cso") (Join-Path $testBuild "$shaders.reference.cso") $vs @traces)
   $code = $LASTEXITCODE
   $output | ForEach-Object { Write-Host "  $_" }
   if ($code -ne 0) { $script:failed += "$kind $arm setup failure (exit $code)" }
@@ -196,21 +215,62 @@ try {
     $main = if ($kind -eq 'rt_resolve') { 'rt_bounce_resolve_rgb' } else { 'o0_rgb' }
     $control = $runs["$kind.control"].results
     if (-not $control[$main] -or $control[$main].b -gt -5) { $unjudged += "$kind CONTROL $main B $($control[$main].b) (> -5)"; continue }
+    if ($kind -eq 'checkerboard') {
+      # Amendment 3 item 2: the 0.25 ULP leg alone; B / SE as information (the lattice beat, fqf16c).
+      foreach ($output in $runs['checkerboard.built'].results.Keys) {
+        $r = $runs['checkerboard.built'].results[$output]
+        "LATTICE (information): checkerboard $output B $($r.b) SE $($r.se) B / SE $([math]::Round($r.b / $r.se, 1))"
+        if ([math]::Abs($r.b) -gt 0.25) { $failed += "FIX checkerboard $output B $($r.b) (> 0.25 ULP)" }
+      }
+      $cb = $runs['checkerboard.control'].results
+      if ($cb['o2_g'].b -gt -5 -or $cb['o3_zonal'].b -gt -5) { $unjudged += "checkerboard CONTROL o2_g B $($cb['o2_g'].b), o3 B $($cb['o3_zonal'].b) (> -5)" }
+      if ([math]::Abs($runs['checkerboard.mutant_t'].results['o0_rgb'].b) -le 0.25) { $failed += 'M-t passes the 0.25 leg (the trace''s Checkerboard store unseen)' }
+      if ([math]::Abs($runs['checkerboard.mutant_c'].results['o2_w'].b) -le 0.25) { $failed += 'M-c checkerboard passes the 0.25 leg (w''s store unseen)' }
+      continue
+    }
     foreach ($output in $runs["$kind.built"].results.Keys) {
       $r = $runs["$kind.built"].results[$output]
       if (-not (& $fixHolds $r)) { $failed += "FIX $kind $output B $($r.b) SE $($r.se)" }
     }
     if ($kind -eq 'rt_resolve') { continue }
-    if ($kind -eq 'checkerboard') {
-      $cb = $runs['checkerboard.control'].results
-      if ($cb['o2_g'].b -gt -5 -or $cb['o3_zonal'].b -gt -5) { $unjudged += "checkerboard CONTROL o2_g B $($cb['o2_g'].b), o3 B $($cb['o3_zonal'].b) (> -5)" }
-      if (& $fixHolds $runs['checkerboard.mutant_t'].results['o0_rgb']) { $failed += 'M-t passes the FIX bound (the trace''s Checkerboard store unseen)' }
-      if (& $fixHolds $runs['checkerboard.mutant_c'].results['o2_w']) { $failed += 'M-c checkerboard passes the FIX bound (w''s store unseen)' }
-      continue
-    }
     if ($kind -eq 'resolve_sh' -and (& $fixHolds $runs['resolve_sh.mutant_c'].results['o2_w'])) { $failed += 'M-c resolve_sh passes the FIX bound (w''s store unseen)' }
     if (& $fixHolds $runs["$kind.mutant_a"].results['o0_rgb']) { $failed += "M-a $kind passes the FIX bound (o0's store unseen)" }
     if ($runs["$kind.built"].frame1 -ne $runs["$kind.control"].frame1) { $failed += "B2-b $kind first frame differs" }
+  }
+  # Amendment 3 item 3: the shuffled input over the replicate inputs (judged only with the default 8).
+  $judgedOffsets = @(1..8 | ForEach-Object { 7919 * $_ })
+  $offsets = if ($ShuffledOffsets) { @($ShuffledOffsets.Split(',') | ForEach-Object { [int]$_.Trim() }) } else { $judgedOffsets }
+  $judged = (-not $ShuffledOffsets) -and ($offsets.Count -eq 8)
+  $label = if ($judged) { 'SHUFFLED (judged, 8 unseen inputs)' } else { "SHUFFLED NOT JUDGED (check of the loop, offsets $($offsets -join ', '))" }
+  $means = @{}
+  foreach ($arm in 'built', 'control', 'mutant_c', 'mutant_t') {
+    $replicates = @(foreach ($offset in $offsets) { (& $run 'checkerboard_shuffled' $arm $offset).results })
+    $means[$arm] = @{}
+    foreach ($output in 'o0_rgb', 'o2_g', 'o2_w', 'o3_zonal') {
+      $values = @($replicates | ForEach-Object { $_[$output].b })
+      $mean = ($values | Measure-Object -Average).Average
+      $squares = ($values | ForEach-Object { ($_ - $mean) * ($_ - $mean) } | Measure-Object -Sum).Sum
+      $seRep = [math]::Sqrt($squares / [math]::Max($values.Count - 1, 1)) / [math]::Sqrt($values.Count)
+      $means[$arm][$output] = @{ b = $mean; se = $seRep }
+      "$label`: $arm $output mean $([math]::Round($mean, 4)) SE_rep $([math]::Round($seRep, 4)) n $($values.Count)"
+    }
+  }
+  $shuffledFailed = @()
+  $shuffledUnjudged = @()
+  $sc = $means['control']
+  if ($sc['o0_rgb'].b -gt -5 -or $sc['o2_g'].b -gt -5 -or $sc['o3_zonal'].b -gt -5) {
+    $shuffledUnjudged += "shuffled CONTROL means o0 $($sc['o0_rgb'].b), o2_g $($sc['o2_g'].b), o3 $($sc['o3_zonal'].b) (> -5)"
+  }
+  foreach ($output in 'o0_rgb', 'o2_g', 'o2_w', 'o3_zonal') {
+    if (-not (& $fixHolds $means['built'][$output])) { $shuffledFailed += "FIX shuffled $output mean $($means['built'][$output].b) SE_rep $($means['built'][$output].se)" }
+  }
+  if (& $fixHolds $means['mutant_t']['o0_rgb']) { $shuffledFailed += 'M-t shuffled passes the FIX bound on its mean' }
+  if (& $fixHolds $means['mutant_c']['o2_w']) { $shuffledFailed += 'M-c shuffled passes the FIX bound on its mean' }
+  if ($judged) {
+    $failed += $shuffledFailed
+    $unjudged += $shuffledUnjudged
+  } else {
+    "$label`: would be FAIL [$($shuffledFailed -join '; ')] UNJUDGED [$($shuffledUnjudged -join '; ')] (counts for nothing)"
   }
   $sh = $runs['resolve_sh.control'].results
   if ($sh['o2_g'].b -gt -5 -or $sh['o3_zonal'].b -gt -5) {
@@ -230,5 +290,9 @@ if ($unjudged.Count -ne 0) {
   "UNJUDGED: $($unjudged -join '; ')"
   exit 3
 }
-'bounce_history_round: ALL PASS (CONTROL, FIX, M-a, M-b, M-c, M-t, B2-b; Checkerboard + pan)'
+if (-not $judged) {
+  'bounce_history_round: the other rows PASS; the shuffled rows NOT JUDGED (-ShuffledOffsets): not a judged run'
+  exit 4
+}
+'bounce_history_round: ALL PASS (CONTROL, FIX, M-a, M-b, M-c, M-t, B2-b; Checkerboard + pan, smooth 0.25 leg, shuffled 8 inputs)'
 exit 0
