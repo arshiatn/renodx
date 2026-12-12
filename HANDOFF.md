@@ -65,6 +65,8 @@
   made before it misses ONCE (b3 PathConstants +4 bytes): budget the re-renders; not a regression. Then Nsight A/B of the constant read + V35 / V40 / V50.
 - [ ] R-1820 18:4x: gpu_trace_table 4F052253 + ns_u3_table 66DC9DB9 LIVE; C5b valid: 512 (RTXDI, shipped) +0.13-0.22 ms frame vs 16; 512 stays.
 - [ ] R-1819 18:4x: mr1819_1212 merging r1819 into hab. R-1849: u3k-v35 gate entered (arm A); ns-a1..a4 released.
+- [ ] R-969 19:0x: RR test harness built (rrb_s2 / rrb_s1, v35; dry runs clean); T1 / T3 wait for the rrb-2 judge (rrbj running). KEEP rrp root 20261212_165543 bins until T1.
+- [ ] R-1857 19:0x: T39 c49 at SCALE 1 queued (r1857-t39c49s1). R-1858: idr_1212 diagnosing. R-1835: spt_1212 on the exact tail rule.
 - [ ] R-1849: r49pt_1212 8e6c4752f (a2 = 1 neighbour); if a2 wins, tell ATN RR behaviour is ours + fix Matched / Near twins.
 - [ ] R-1812 newest helper for ATN's install: hab 840583426 (helper 412BE388, rec E1B68584, ref 8E48D7CC; fx12 merged).
 - [ ] Game batch (R-1623 / R-1854 / R-1835; after agents): f16-timing, shd3-S4, SPMIS S3 view 1 / S6, f16 Q6 / B5-c / B5-d / B2-c / B3-b / B3-c / Q5.
