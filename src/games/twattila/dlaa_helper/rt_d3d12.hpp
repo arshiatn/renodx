@@ -11420,18 +11420,21 @@ class RtScene12 {
     // 64 x 64 x 64 one tiled 2 x 2 (rt_blue_noise.h: four texels a word, the first in the low byte). Rows of 256 bytes and
     // slices of 32 KiB meet the copy's pitch and placement alignments as they are.
     // A look key (no page row): ReShade.ini beside the helper, [Total War] SigmaSunNoise=1, leaves them unmade, so
-    // SIGMA's sun samples take the gradient noise (rt_sun_pixel.hlsli: t17 null). Every other value: the masks.
+    // SIGMA's sun samples take the gradient noise (rt_sun_pixel.hlsli: t17 null). Every other value: the masks (read as
+    // text, so a word such as "on" is said in the log too, not read as 0).
     if (!sun_blue_noise_ && !sun_blue_noise_unmade_) {
-      const UINT sun_noise = GetPrivateProfileIntW(L"Total War", L"SigmaSunNoise", 0,
-                                                   (folder_ / L"ReShade.ini").c_str());
-      if (sun_noise == 1) {
+      std::array<wchar_t, 16> sun_noise = {};
+      GetPrivateProfileStringW(L"Total War", L"SigmaSunNoise", L"0", sun_noise.data(),
+                               static_cast<DWORD>(sun_noise.size()), (folder_ / L"ReShade.ini").c_str());
+      const std::wstring_view sun_noise_text = sun_noise.data();
+      if (sun_noise_text == L"1") {
         slow_report_ += std::format("{}[TW ray tracing] NRD SIGMA's sun samples: the gradient noise (ReShade.ini [Total War] SigmaSunNoise=1).",
                                     slow_report_.empty() ? "" : "\n");
         sun_blue_noise_unmade_ = true;
-      } else if (sun_noise != 0) {
-        slow_report_ += std::format("{}[TW ray tracing] ReShade.ini [Total War] SigmaSunNoise={} is not 0 or 1: NRD SIGMA's sun samples take "
-                                    "the blue-noise masks.",
-                                    slow_report_.empty() ? "" : "\n", sun_noise);
+      } else if (sun_noise_text != L"0") {
+        slow_report_ += std::format("{}[TW ray tracing] ReShade.ini [Total War] SigmaSunNoise is not 0 or 1: NRD SIGMA's sun samples take the "
+                                    "blue-noise masks.",
+                                    slow_report_.empty() ? "" : "\n");
       }
     }
 #if defined(CONTROL_SIGMA_S2B)
