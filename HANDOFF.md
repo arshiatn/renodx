@@ -10,7 +10,16 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-12 07:55 (owner: coord unless named)
+## State 12-12 08:1x (owner: coord unless named; usage limit hit, lanes still running)
+
+- [ ] r1819: gates2 INVALIDs were job causes -> harness r19v (HARNESS_FIRST_TRACE_ATTEMPTS) + carried rows mode 1; r1819-gates3
+  queued after t5ref. t5pixel PASS. t5ref: S1s NEARER by rule (0.4 / 255) but NEW FINDING: SIGMA penumbrae ~38 % brighter than
+  the rays' average (RR raw = ref) -> r1819 author: code read vs NRD rules + k2sun job (queue line r1819-sigk), fix after K check.
+- [ ] f16 rev 3: rvf16s2 APPROVE WITH NITS (M1 Divinity 2 reflection apply #37); rvf16d2 FIX FIRST (MSAA edges, B5-c passes when
+  D5 does nothing) -> f16a author writing rev 4. Q1c queued as is.
+- [ ] spr_1212 (SPMIS rebase + S2 rev 3) running. Monitor on queue 7 expired 08:05: re-arm next session.
+
+### Earlier state 12-12 07:55 (owner: coord unless named)
 
 - [ ] f16 (R-1623 / R-1624) design rev 3 DONE (f16a): D5 first [OURS] (round s' up to the f16 grid), preconditions per draw
   kind, Q1c probe rows A5 / F5 / M5 (BARS amendment 07:47 before GPU), sites #32-#36 + per-host format table, S1-S6, N1-N8.
