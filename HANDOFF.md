@@ -10,6 +10,21 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
+## State 12-12 06:2x (owner: coord unless named)
+
+- [ ] r1819 DONE (origin r1819_1211 from fx12_1211): 86333347d = RTXDI boiling filter 0.2 in DI temporal + spatio-
+  temporal (skip under 32 lanes, O4), hybrid GI boil filter on, SKY_RAYS_WHITE lab arm (per-ray pcg4d = DLSS-RR guide
+  3.5); 0b55d0bec = C5 Falcor 2Dx1D masks at t17 (BSD-3 + credits). White noise: our hash is fine; G6 (12-01) was
+  unfair (preset E, gradient-arm reference, whole-set white only) -> T4-pre re-tests on F. Queued r1819-t4pre / gates /
+  t5 (pic) + ns-c39 / c63 / c5 (time); r1819-data (~80 GB writes) HELD until gates PASS. Reviews rvr19o + rvr19s running.
+- [ ] r1819 open: C4 waits T4-pre (white loses -> Experimental row "White Noise Sky Rays", Off); C39b patch after T39-3;
+  4K PT ref if any row reads NEEDS REFERENCE; fire crop + torch night replay need game captures; no GBV in fx12; merge
+  conflict L4 t16 RENDER_MOTION vs C5 t17 SUN_BLUE_NOISE (keep both).
+- [ ] L4s e094fc263: rvl4so + rvl4ss APPROVE WITH NITS (0 MUST) -> nit round running (author lane). l4s-h50c /
+  e50held queued; after the swl4 / L4 merge (waits L4-dedup): queue l4s-n50 (time) + l4s-p50ref (pic).
+- [ ] fx12p: VR-T + VR-S PASS (rays brighten next to occluders, 43 % pixels differ); smoke PASS by the pre-data VOID
+  ruling. Left: fx12p-ns (time) -> ATN only if slower; then merge review. shm (R-1631 / R-1648) queued.
+
 ## State 12-12 05:4x (owner: coord unless named)
 
 - [ ] ATN 12-12 05:2x answers: R-1818 Fallback F OK; R-1819 Q1 = re-check our white noise against NVIDIA's guide, test
