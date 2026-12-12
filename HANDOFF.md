@@ -26,6 +26,9 @@
   Fable before merge (next_lanes 8); game-batch rows Q6 / B5-c / B5-d / B2-c / B3-b / B3-c / Q5.
 - [ ] SPMIS: S2R3 FAIL = finding (adds no bias). MiniSPMIS zip (ATN's download): no licence anywhere -> stay on ours (R-1835).
   S3 / S6 need v32+ day1_low recordings (coord_\after_game_batch_1212.tsv).
+- [ ] SHaRC (R-1854): shd-cold2 HANG-C 13:57: depth 4 + resampling resets the GPU without Nsight (Aftermath dump
+  D:\RenoDX_refs\aftermath\renodx-tw-dlaa64-8512-20261212_135752.nv-gpudmp); shipped depth 2 clean; shd-ns dropped.
+  Next: read the dump + step 2 (depth 3 / fp16 arms) on ATN's answer.
 - [ ] Merge train mtr_1212 done: hab 61a887e0f (helper 0D3DD933, recorder 8BCCE404).
 - [ ] Blue noise: sampling_bluenoise_sig21 (MIT) cloned to tools\tw\refcode; Heitz 2019 tables = HAL Authorization, private only.
 
