@@ -76,6 +76,9 @@
 - [ ] R-1824 22:3x: SHaRC Detail MERGED: hab 45f999336 (helper 72A2E020, rec 57C69679, ref DDE0B9E6; byte gate PASS); ms35-s1 / s3 / s2 queued.
 - [ ] R-1542 22:3x: ATN: b11 in ~5-7 h on his word, after his games; b11r_1212 readying the quiet block (G0b, c17q, controls, dry run).
 - [ ] Fable API 22:3x: ATN's free monthly API = Fable only; run_api_job.ps1 reads D:\RenoDX_api\fable_key.dpapi (ATN writes it once); I start jobs.
+- [ ] Fable API 22:4x: Bitdefender blocked the first stored-key launch (no API spend, brief quarantined). Path STOPPED until ATN adds an exception (D:\RenoDX_api + tools\tw\api_jobs) or says subscription.
+- [ ] R-969 22:4x: Fable: rrb judge FIX FIRST for T3 (M1-M3), T1 fine -> rrbjf_1212 fixing + pinning once; then queue rrb-t1 / rrb-t3. R-1835: SPMIS judge YES.
+- [ ] R-1849 22:4x: NS fixed (stale pass name; arm A intended; u3k / nf stand); ns-a1..a4 queued after ms35-s1 / s3. R-1858: r1858_1212 implementing.
 - [ ] R-1849: r49pt_1212 8e6c4752f (a2 = 1 neighbour); if a2 wins, tell ATN RR behaviour is ours + fix Matched / Near twins.
 - [ ] R-1812 newest helper for ATN's install: hab 45f999336 (helper 72A2E020) once ms35-s1 smoke PASSES (was 840583426 / 412BE388).
 - [ ] Game batch (R-1623 / R-1854 / R-1835; after agents): f16-timing, shd3-S4, SPMIS S3 view 1 / S6, f16 Q6 / B5-c / B5-d / B2-c / B3-b / B3-c / Q5.
