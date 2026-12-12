@@ -4,7 +4,7 @@
 # form: the sum's step taken as it is, no step up to the f16 grid; a copy of float_grid.hlsli). Also Q1c-N5's coverage:
 # d takes every float11 / float10 code (0, the subnormals, [32, 2^15) included).
 #
-# Bars (written 12-12 13:5x by lane f16i_1212, before any data; never loosened):
+# Bars (written 12-12 13:3x by lane f16i_1212, before any data; never loosened):
 #  B5-a' every value D5 stores == RNE_t(f32(d + s)) (s the same apply's source, d the light it found): 0 off per pixel,
 #     per sample (4x MSAA) and on Fast MSAA's equal-sample pixels.
 #  B5-edge Fast MSAA's differing-sample pixels store exactly the raw arm's bytes (today's apply): 0 off.
