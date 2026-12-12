@@ -29,6 +29,7 @@
 #include <format>
 #include <fstream>
 #include <future>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -11418,6 +11419,27 @@ class RtScene12 {
     // loads its blue-noise tables once [NV: NRD-Sample NRDSample.cpp:3202-3205]: R Falcor's 128 x 128 x 64 mask, G its
     // 64 x 64 x 64 one tiled 2 x 2 (rt_blue_noise.h: four texels a word, the first in the low byte). Rows of 256 bytes and
     // slices of 32 KiB meet the copy's pitch and placement alignments as they are.
+#if defined(CONTROL_SIGMA_S2B)
+    // T5c's S2b (tests only, R-1853): the file RENODX_TW_SIGMA_S2B_MASK names holds 4 slices in this upload's layout, our
+    // run of Belcour & Heitz 2021's MIT optimizer (scrambling keys for Sobol's first 4 points) made into NRD-Sample's
+    // GetBlueNoise values [NV: RaytracingShared.hlsli:764-775] by bnt_1212's s2b_convert.py; slice z takes slice z % 4.
+    // [OURS: read at run time, so the test needs no rebuild after the optimizer's queued run; a default would embed it.]
+    constexpr size_t S2B_BYTES = size_t{SUN_BLUE_NOISE_SIZE} * SUN_BLUE_NOISE_SIZE * 2 * 4;
+    std::vector<uint8_t> s2b_tables;
+    if (!sun_blue_noise_ && !sun_blue_noise_failed_) {
+      if (std::array<char, MAX_PATH> s2b_path = {};
+          GetEnvironmentVariableA("RENODX_TW_SIGMA_S2B_MASK", s2b_path.data(), static_cast<DWORD>(s2b_path.size())) != 0) {
+        std::ifstream file(s2b_path.data(), std::ios::binary);
+        s2b_tables.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+      }
+      if (s2b_tables.size() != S2B_BYTES) {
+        slow_report_ += std::format("{}[TW ray tracing] NRD SIGMA's blue-noise masks could not be made (S2b: RENODX_TW_SIGMA_S2B_MASK unset, "
+                                    "unreadable or not {} bytes: {} read).",
+                                    slow_report_.empty() ? "" : "\n", S2B_BYTES, s2b_tables.size());
+        sun_blue_noise_failed_ = true;
+      }
+    }
+#endif
     if (!sun_blue_noise_ && !sun_blue_noise_failed_) {
       constexpr uint64_t ROW_BYTES = uint64_t{SUN_BLUE_NOISE_SIZE} * 2;
       constexpr uint64_t SLICE_BYTES = ROW_BYTES * SUN_BLUE_NOISE_SIZE;
@@ -11443,15 +11465,21 @@ class RtScene12 {
                                     slow_report_.empty() ? "" : "\n", static_cast<uint32_t>(made), static_cast<uint32_t>(map_result));
         sun_blue_noise_failed_ = true;
       } else {
+#if !defined(CONTROL_SIGMA_S2B)
         const auto texel = [](std::span<const uint32_t> mask, size_t index) { return static_cast<uint8_t>(mask[index / 4] >> ((index % 4) * 8)); };
+#endif
         auto* bytes = static_cast<uint8_t*>(mapped);
         for (UINT slice = 0; slice < SUN_BLUE_NOISE_SLICES; ++slice) {
           for (UINT y = 0; y < SUN_BLUE_NOISE_SIZE; ++y) {
             for (UINT x = 0; x < SUN_BLUE_NOISE_SIZE; ++x) {
               uint8_t* rg = bytes + (slice * SLICE_BYTES) + (y * ROW_BYTES) + (x * 2);
+#if defined(CONTROL_SIGMA_S2B)
+              std::memcpy(rg, s2b_tables.data() + ((slice % 4) * SLICE_BYTES) + (y * ROW_BYTES) + (x * 2), 2);
+#else
               rg[0] = texel(blue_noise::MASK_128, (((size_t{slice} * SUN_BLUE_NOISE_SIZE) + y) * SUN_BLUE_NOISE_SIZE) + x);
               rg[1] = texel(blue_noise::MASK_64, (((size_t{slice} * SUN_BLUE_NOISE_SMALL) + (y % SUN_BLUE_NOISE_SMALL)) * SUN_BLUE_NOISE_SMALL)
                                                      + (x % SUN_BLUE_NOISE_SMALL));
+#endif
             }
           }
         }

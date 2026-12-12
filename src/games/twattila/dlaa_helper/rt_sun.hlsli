@@ -26,8 +26,11 @@ Texture2DArray<float2> sun_blue_noise : register(t17);
 // Its frames a cycle: the masks' depth; CONTROL_SIGMA_SPP4 (tests, T5's S1s): NRD-Sample's 4 [NV: NRD README.md:596;
 // NRD-Sample TraceOpaque.cs.hlsl:659, RaytracingShared.hlsli:768]. S1s matches NRD-Sample's sequence length only, not its
 // stratification: 4 consecutive slices of a 64-deep 1D blue-noise sequence are not a stratified 4-point set (Sobol's
-// first 4 points are); a default of 4 needs its own E_ pixel-equal pair.
-#if defined(CONTROL_SIGMA_SPP4)
+// first 4 points are); a default of 4 needs its own E_ pixel-equal pair. CONTROL_SIGMA_S2B (tests, T5c's S2b, R-1853):
+// 4 frames of our run of Belcour & Heitz 2021's optimizer (rt_d3d12.hpp uploads them into this texture): Sobol's first 4
+// points XOR-scrambled per pixel, as NRD-Sample's GetBlueNoise reads them with spp 4 (ranking 0 [OURS: the 2021
+// optimizer makes scrambling keys only]).
+#if defined(CONTROL_SIGMA_SPP4) || defined(CONTROL_SIGMA_S2B)
 static const uint SUN_NOISE_FRAMES = 4u;
 #else
 static const uint SUN_NOISE_FRAMES = 64u;
