@@ -221,8 +221,8 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // twin's bytes are the parent's. [REF] each, its deviations named at its code:
 //  1 UNIFIED_RTXDI_TEMPORAL_SEARCH: RTXDI GI's temporal search, 5 taps and the fallback (GI\TemporalResampling.hlsli
 //    :57-133; Source\ReSTIRGI.cpp :33 enableFallbackSampling).
-//  2 UNIFIED_RTXDI_THRESHOLDS: normal 0.6 temporal and spatial, 2 neighbours within 32 pixels (Source\ReSTIRGI.cpp :37,
-//    :53, :56, :57; the depth threshold 0.1 is ours already, :31, :55).
+//  2 UNIFIED_RTXDI_THRESHOLDS: RTXDI PT's (ATN's PT pick): normal 0.6 temporal and spatial, 1 neighbour within 32
+//    pixels (Source\ReSTIRPT.cpp :82, :105, :107, :108; the depth threshold 0.1 is ours already, :78, :106).
 //  3 UNIFIED_RTXDI_SPATIAL_FEEDBACK: the spatial result is the next frame's history (Source\ReSTIRGI.cpp :200-213,
 //    TemporalAndSpatial: temporal 1 -> 0, spatial 0 -> 1, the next temporal reads 1): fixed roles, the temporal pass
 //    (and the boiling filter) writes set 0, the spatial pass reads it and stores its result in set 1.
@@ -366,11 +366,13 @@ static const uint REUSE_MAX_AGE = 30u;
 // unrolled select, T4's trial);
 // REUSE_W_CLAMP_OFF / REUSE_CLAMP_TRACE (X08, at REUSE_W_CLAMP). X01's and X06's are bits (rt_reuse_bits.h).
 #if defined(UNIFIED_RTXDI_THRESHOLDS)
-// R-1849 arm 2: RTXDI GI's 2 neighbours within 32 pixels (Source\ReSTIRGI.cpp :53, :57), our texels a bounce_scale's
+// R-1849 arm 2: RTXDI PT's 1 neighbour within 32 pixels (Source\ReSTIRPT.cpp :105, :108), our texels a bounce_scale's
 // pixels. Ours kept: the random disk (RTXDI: its neighbour offset buffer, GI\SpatialResampling.hlsli :24-28, :59-65),
 // a neighbour off the screen skipped (RTXDI clamps it in, :66), the depth test against this texel's depth (RTXDI's
 // against the larger, Utils\Math.hlsli :27-31).
-static const uint REUSE_NEIGHBOURS = 2u;
+// r49pt: 1 neighbour, RTXDI PT's default (Source\ReSTIRPT.cpp :105 numSpatialSamples = 1), the arm follows ATN's PT pick
+// (its thresholds already equal PT's: ReSTIRPT.cpp :78, :82, :106-:108).
+static const uint REUSE_NEIGHBOURS = 1u;
 #define REUSE_RADIUS (32.f / (float)bounce_scale)
 #if defined(REUSE_COMPATIBLE)
 static const uint COMPATIBLE_CANDIDATES = 8u;
