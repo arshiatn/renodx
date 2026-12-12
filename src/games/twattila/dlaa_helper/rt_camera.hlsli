@@ -43,6 +43,9 @@ static const uint LIGHTS_TORCH_IRRADIANCE = 1024u;
 static const uint LIGHTS_TAIL_SKY = 2048u;
 // A paths request's (every build): Short Ray Light Fix (dlaa_bridge.h RT_PATH_SHORT_RANGE; rt_path.hlsli SHORT_RANGE_ASKED).
 static const uint LIGHTS_SHORT_RANGE = 4096u;
+// A paths request's (every build): Ray Reconstruction denoises it (dlaa_bridge.h RT_PATH_RECONSTRUCTED; rt_path.hlsli
+// the Own Sky Rays' white form, R-1819 C4).
+static const uint LIGHTS_RECONSTRUCTED = 8192u;
 #if defined(TORCHES_IN_BOUNCE)
 // lights_in_bounce in the TORCHES_IN_BOUNCE builds: its mode (bits 0-1: 1
 // a local light's sample a bounce texel, its light in the bounce; 2 the bounce only theirs, a measurement; 3 Torch and

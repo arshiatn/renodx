@@ -5603,13 +5603,15 @@ class RtScene12 {
             // keeps their shadow ratio (ratio_written below). Torch Light in Path-Traced GI (RT_PATH_TORCH_LIGHT): the
             // local lights on the screen's surfaces a path meets too (LIGHTS_IN_PATHS). Sky Light at Path End
             // (RT_PATH_TAIL_SKY, the paths' or the reflections' request): LIGHTS_TAIL_SKY. Short Ray Light Fix
-            // (RT_PATH_SHORT_RANGE): LIGHTS_SHORT_RANGE.
+            // (RT_PATH_SHORT_RANGE): LIGHTS_SHORT_RANGE. Ray Reconstruction (RT_PATH_RECONSTRUCTED, with or without ReSTIR GI):
+            // LIGHTS_RECONSTRUCTED (the Own Sky Rays' white form, R-1819 C4).
             .lights_in_bounce = carried_mode | ((ratio_written && ratio_parity_ != 0) ? 16u : 0u)
                                 | ((ratio_written && history_valid_ && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame && ratio_size_ == reuse_size) ? 32u : 0u)
                                 | (ratio_follows ? 64u : 0u)
                                 | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_TAIL_SKY) != 0) ? LIGHTS_TAIL_SKY : 0u)
-                                | (((requested & dlaa_bridge::RT_PATH_SHORT_RANGE) != 0) ? LIGHTS_SHORT_RANGE : 0u),
+                                | (((requested & dlaa_bridge::RT_PATH_SHORT_RANGE) != 0) ? LIGHTS_SHORT_RANGE : 0u)
+                                | (((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? LIGHTS_RECONSTRUCTED : 0u),
             // Balanced ReSTIR Light's kept light: the test bit the player's paths read (rt_path.hlsli REUSE_SUSPECTS; the
             // tests pipelines' choice stays the environment's).
             .reuse_tests = reuse_tests | (balanced ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
@@ -5811,8 +5813,6 @@ class RtScene12 {
         // U3 item 10's arm (RENODX_TW_UNIFIED_RTXDI_DEFAULTS): RTXDI GI's permutation off here (its kept light and boiling
         // filter, on at 0.2, Source\ReSTIRGI.cpp :42-48, are the mode's default since R-1812, below; set here too so the
         // arm stays whole beside RENODX_TW_UNIFIED_OURS); rt_reuse_bits.h names the rest and what the arm keeps of ours.
-        // The permutation off also reads as no Ray Reconstruction to item 12's SKY_TURN_WHITE (a lab build; PATH_PERMUTE
-        // stands for it): the two arms together keep today's sky turn, so Q-U3 runs them apart.
         const bool rtxdi_defaults = unified_gi && (constants.reuse_tests & REUSE_UNIFIED_RTXDI_DEFAULTS) != 0 && reuse_balanced_pipelines_[0];
         if (rtxdi_defaults) {
           constants.flags &= ~PATH_PERMUTE;
@@ -6815,6 +6815,7 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_TORCH_IRRADIANCE = 1024;
   static constexpr uint32_t LIGHTS_TAIL_SKY = 2048;  // rt_camera.hlsli: a paths or reflections request's RT_PATH_TAIL_SKY
   static constexpr uint32_t LIGHTS_SHORT_RANGE = 4096;  // rt_camera.hlsli: a paths request's RT_PATH_SHORT_RANGE
+  static constexpr uint32_t LIGHTS_RECONSTRUCTED = 8192;  // rt_camera.hlsli: a paths request's RT_PATH_RECONSTRUCTED
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
   static constexpr UINT CACHE_ENTRIES = 1u << 20;
   // rt_path.hlsli's b3.

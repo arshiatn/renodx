@@ -1845,23 +1845,16 @@ void PathTraceTexel(uint2 id) {
   // AO's, their plain mean (kept in the bounce for ReuseTexel to add).
   const bool sky_apart = (path_flags & PATH_SKY_APART) != 0u;
   const bool sky_samples = (path_flags & PATH_AMBIENT) != 0u && !sky_apart;
-  // dev: the Own Sky Rays turn is interleaved gradient noise, a knowing departure from the Ray Reconstruction guide
-  // (3.5, pp. 17-18), by analogy with rt_trace's AO turn (v96: Ray Reconstruction's residual a third of white noise's;
-  // denoisers R25 / R26); unmeasured for these rays (X20's IGN table; G6's numbers to ATN). SKY_TURN_WHITE (a lab
-  // arm, never build.ps1's; G6's numbers in motion): under Ray Reconstruction white noise instead, DIM_BAND_JITTER's
-  // free index 1. dev: the paths' constants carry no RECONSTRUCTED bit (rt_d3d12.hpp's settings word for them:
-  // TRACE_NRD_BOUNCE | RT_MICROMAPS), so PATH_PERMUTE stands for it (rt_d3d12.hpp's RT_PATH_RECONSTRUCTED ->
-  // PATH_PERMUTE with ReSTIR GI, ATN's paths): without ReSTIR GI the arm is today's turn.
-  // SKY_RAYS_WHITE (a lab arm, R-1819 T4-pre; the same PATH_PERMUTE stand-in): the guide's literal form, each ray its
-  // own two numbers, new each frame (the paths' non-apart draws, DIM_FIRST_DIRECTION) [NV: DLSS-RR Integration Guide
-  // 310.9.16 3.5 p21: "DLSS RR assumes independent samples"]; SKY_TURN_WHITE keeps the stratified set with a white turn
-  // and jitter (G6's arm).
-#if defined(SKY_TURN_WHITE)
-  const float turn = ((path_flags & PATH_PERMUTE) != 0u) ? Random(uint4(id, frame, DIM_BAND_JITTER + 1u))
-                                                         : InterleavedGradientNoise(float2(id));
-#else
+  // The Own Sky Rays' directions. Under Ray Reconstruction (LIGHTS_RECONSTRUCTED) and under NRD (PATH_NRD, the RR -> NRD
+  // route too): white noise, each ray its own two numbers, new each frame (the paths' non-apart draws,
+  // DIM_FIRST_DIRECTION) [NV: DLSS-RR Integration Guide 310.9.16 3.5 p21, "DLSS RR assumes independent samples";
+  // NRD-Sample Shared.hlsli:42 USE_BLUE_NOISE_FOR_RADIANCE 0: its radiance white]; R-1819 T4-pre
+  // (D:\RenoDX_runs\r1819_1211\t4pre\20261212_064614: PICK Wr, its residual and bias the gradient's within the A / A
+  // floors; ATN 12-12 Q1). Else (the built-in denoiser; FSR Ray Regeneration until AMD's guide is read, D-3): the
+  // stratified set, radial bands with a white jitter and golden-angle steps, turned by interleaved gradient noise
+  // [OURS: O1, (a) no official form for our own AO history; REF: Jimenez 2014]. SKY_TURN_GRADIENT (tests, T4's
+  // control): the stratified set everywhere.
   const float turn = InterleavedGradientNoise(float2(id));
-#endif
   const float band_jitter = Random(uint4(id, frame, DIM_BAND_JITTER));
   float3 sky = 0.f;
   float3 arriving = 0.f;
@@ -1902,11 +1895,12 @@ void PathTraceTexel(uint2 id) {
 #else
 #define REBLUR_PATH_HIT(distance) min(distance, first_range)
 #endif
-#if defined(SKY_RAYS_WHITE)
-  const bool sky_stratified = sky_apart && (path_flags & PATH_PERMUTE) == 0u;
-#define SKY_STRATIFIED sky_stratified
-#else
+#if defined(SKY_TURN_GRADIENT)
 #define SKY_STRATIFIED sky_apart
+#else
+  const bool sky_white = (lights_in_bounce & LIGHTS_RECONSTRUCTED) != 0u || (path_flags & PATH_NRD) != 0u;
+  const bool sky_stratified = sky_apart && !sky_white;
+#define SKY_STRATIFIED sky_stratified
 #endif
   [loop]
   for (uint path = 0u; path < samples; ++path) {
