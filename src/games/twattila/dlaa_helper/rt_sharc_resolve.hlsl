@@ -14,7 +14,13 @@
 static const uint SHARC_FRAMES = 32u;
 static const uint SHARC_STALE_FRAMES = 64u;
 
+// 256 threads a group, RTXPT's [NV: RTXPT Rtxpt\Shaders\Libraries\SHaRC\SharcResolve.hlsl:17-19]: 2^22 / 64 would be
+// 65,536 groups, past D3D12's 65,535 a dimension. The 2^21 control keeps 64. rt_d3d12.hpp SHARC_RESOLVE_THREADS.
+#if defined(CONTROL_SHARC_ENTRIES_21)
 [numthreads(64, 1, 1)]
+#else
+[numthreads(256, 1, 1)]
+#endif
 void main(uint3 id : SV_DispatchThreadID) {
   float3 previous_camera = Camera();
   if ((path_flags & PATH_HISTORY_VALID) != 0u) {
