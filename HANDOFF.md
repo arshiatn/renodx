@@ -54,6 +54,9 @@
 - [ ] R-969 18:1x: rvrrb (Sonnet) APPROVE-WITH-FIXES (3 MUST); fix round after fqrrb. R-1820: ttf_1212 running.
 - [ ] R-1849 18:2x: u3k / nf exit 8 = bridge v34 harness vs helper 840583426 (needs v35): roots 18:17 / 18:22 INVALID, never judged.
   Re-pinned to hx_v35 436D40A1; u3k-v35 + nf-v35 queued; ns-a1..a4 HELD until u3k row 1 enters.
+- [ ] R-1819 18:3x: fqrrb: sgdef judge YES-SHOULD; EKf2 PASS stands; U f_omm = idle release in a cold 12 s wait -> sgdef-pixel-u4 queued (read C1 / C2).
+- [ ] R-1857 18:3x: C39 (T39 c49) is 'PASS at Half' until re-run at SCALE 1 (one /Brepro SCALE 1 harness build serves it + d_rrb T4 / S2).
+- [ ] R-969 18:3x: drrb fix round running (11 MUST over both reviews); then ATN Q1-Q3. R-1824: rvs35 review running (s35 91d9afa58).
 - [ ] R-1849: r49pt_1212 8e6c4752f (a2 = 1 neighbour); if a2 wins, tell ATN RR behaviour is ours + fix Matched / Near twins.
 - [ ] R-1812 newest helper for ATN's install: hab 840583426 (helper 412BE388, rec E1B68584, ref 8E48D7CC; fx12 merged).
 - [ ] Game batch (R-1623 / R-1854 / R-1835; after agents): f16-timing, shd3-S4, SPMIS S3 view 1 / S6, f16 Q6 / B5-c / B5-d / B2-c / B3-b / B3-c / Q5.
