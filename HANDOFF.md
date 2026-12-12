@@ -61,6 +61,10 @@
 - [ ] R-969 18:3x: design D434FEF5 fixed; rrbh_1212 building the test harness (SCALE 1 + 2, T39 -Scale1). R-1820: ttf .next files -> nsjc second re-check.
 - [ ] R-1819 18:4x ATN: keep SIGMA STBN masks on. U rows u4 PASS (C1 / C2 hold). r1819_1211 READY TO MERGE into helper_ab_1201 (next free Opus slot).
 - [ ] R-1824 18:4x: rvs35 APPROVE-WITH-FIXES (drop the clear = RTXPT, ToA row, Shogun 2 / Ryse rows) -> s35 fix round running.
+- [ ] R-1824 18:5x: s35 cb8980c8b APPROVED (delta re-check); merges into hab after mr1819. NOTE: with this helper every cached PT reference
+  made before it misses ONCE (b3 PathConstants +4 bytes): budget the re-renders; not a regression. Then Nsight A/B of the constant read + V35 / V40 / V50.
+- [ ] R-1820 18:4x: gpu_trace_table 4F052253 + ns_u3_table 66DC9DB9 LIVE; C5b valid: 512 (RTXDI, shipped) +0.13-0.22 ms frame vs 16; 512 stays.
+- [ ] R-1819 18:4x: mr1819_1212 merging r1819 into hab. R-1849: u3k-v35 gate entered (arm A); ns-a1..a4 released.
 - [ ] R-1849: r49pt_1212 8e6c4752f (a2 = 1 neighbour); if a2 wins, tell ATN RR behaviour is ours + fix Matched / Near twins.
 - [ ] R-1812 newest helper for ATN's install: hab 840583426 (helper 412BE388, rec E1B68584, ref 8E48D7CC; fx12 merged).
 - [ ] Game batch (R-1623 / R-1854 / R-1835; after agents): f16-timing, shd3-S4, SPMIS S3 view 1 / S6, f16 Q6 / B5-c / B5-d / B2-c / B3-b / B3-c / Q5.
