@@ -249,6 +249,9 @@ Total War helper (`renodx-tw-dlaa64.exe` and its DLLs next to `EoCApp.exe`):
   only with another ray-traced effect on (2026-11-18, Attila's: alone it
   started the whole ray tracing for itself); alone it is off, the game's look,
   and at launch it installs no ray tracing (restart after turning another on).
+- Sun shadows under NRD (SIGMA) take the helper's new default, NVIDIA Falcor's
+  blue-noise masks, as in Attila; the older gradient samples: ReShade.ini
+  `[Total War] SigmaSunNoise=1` (the helper's section name in every game).
 
 Without the helper (`screen_space.hpp`, Experimental, off until a game run):
 
