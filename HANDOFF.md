@@ -26,7 +26,8 @@
 - [ ] R-1819 T39-1: Fable R4 AMENDMENT 1 (5 pairs) applied 16:05 (judge BBA71441), r1819-t39l queued. C39 cost +0.025 ms (c39-r3):
   ATN 16:2x keeps C39 ON; its lmem FAIL (same helper both arms) = bar flaw, ruling owed.
   ATN 16:3x: C63 ON too (+0.003 ms in rt_di_temporal, frame unchanged): fixes are always used.
-  r1819-t39l 16:54 FAIL: c49 PASS; c17 creep (loss 22 ppm grows ~7 ppm a 60 frames, all 5 pairs): longer-window run on agent go. Open: plant does not act
+  r1819-t39l 16:54 FAIL: c49 PASS; c17 creep (loss 22 ppm grows ~7 ppm a 60 frames, all 5 pairs): longer-window run on agent go.
+  ATN 17:0x: RR-on tests come first (c49 PASS = main result); the c17 RR-off line ranks lower. Open: plant does not act
   (cause unproven), max-slope bar blind, T39-2 fire-lit crop.
 - [ ] rrp (R-976): rrpf round 3 done (coin seed 0x5EED1212, harness A0D89B92); Fable re-check owed before rrp_1212c's word is
   used. Open: S4 helper hygiene, Rome 2 blend state. R-1847 ruling owed (unified mode vs the kajiya drop).
