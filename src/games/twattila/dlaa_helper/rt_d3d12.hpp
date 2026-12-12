@@ -4700,6 +4700,17 @@ class RtScene12 {
       TestRemove();
 #endif
     }
+    // RENODX_TW_TEST_TRACE_HOLD_MS=<ms> (the GPU harness's, R-1858): the process's 3rd trace held that long here, a kind that
+    // ran before (main.cpp's worker runs it): a cold pipeline compile's stand-in for main.cpp's idle release. Unset: never.
+    if (test_traces == 3) {
+      if (std::array<wchar_t, 16> hold = {};
+          GetEnvironmentVariableW(L"RENODX_TW_TEST_TRACE_HOLD_MS", hold.data(), static_cast<DWORD>(hold.size())) != 0) {
+        const DWORD hold_ms = std::wcstoul(hold.data(), nullptr, 10);
+        slow_report_ += std::format("{}[TW ray tracing] Test: trace {} held {} ms (RENODX_TW_TEST_TRACE_HOLD_MS).",
+                                    slow_report_.empty() ? "" : "\n", test_traces, hold_ms);
+        Sleep(hold_ms);
+      }
+    }
     // The addon's profile (RT_PROFILE): its file made again at a recording's first trace.
     const bool profiling = (shared.rt_flags & dlaa_bridge::RT_PROFILE) != 0;
     if (profiling && !profiling_) {
