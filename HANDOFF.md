@@ -10,7 +10,18 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-11 20:19 (owner: coord unless named)
+## State 12-12 05:4x (owner: coord unless named)
+
+- [ ] ATN 12-12 05:2x answers: R-1818 Fallback F OK; R-1819 Q1 = re-check our white noise against NVIDIA's guide, test
+  again (white = default; if it still loses, ours default + white noise as an Experimental row), Q2 + Q3 yes; P14 keep
+  NVIDIA's uncapped loop, 0.05 MB lmem = noise (ATN). ATN on Max (5-hour limits): max 3 subagents + 1 Sonnet.
+- [ ] Night: PC rebooted 12-11 22:04 (queue 7 gone). 21:03 fx12p-u3kp K PASS (ACCEPT); PD == PN bytes = the K box is a
+  convex empty room (no ray can be blocked) -> VR-T / VR-S jobs prove the rays. Queue 7 restarted 05:34 (pid 21288) from
+  the saved list: S8-H He a6 / m25c, VR-T, VR-S, fx12p-smoke, SPMIS-p1d, ag0_time / p1a, fx12p-ns, C5b, r1849-ns, L4-dedup.
+- [ ] Lane r1819 (Opus High): white-noise check vs NVIDIA's guide -> T4-pre job -> commit 1 (no C4) + C5 on r1819_1211
+  from fx12_1211 058e11875.
+
+### Earlier state 12-11 20:19 (owner: coord unless named)
 
 - [ ] ATN 19:2x: unified mode default = RTXDI ReSTIR PT's form ('more accurate'). fx12p (origin fx12_1211 058e11875): PT's
   shift / MIS (no 0.1-10 range, no 1/3-3 clamp, inverse J, unfloored J -> 0) + PT's visibility rays; GI Basic's drop =
