@@ -22,7 +22,8 @@
 - [ ] SIGMA default S1s = r1819_1211 6ff61d882 (key [Total War] SigmaSunNoise=1 = S0). rvsgo FIX FIRST: pixel-equal pair
   E_S1s_rr / _plain vs an S0 build of 29ea94aa8 + an S4 key row BEFORE merge; c5 gate = r1819-ns-c5-r3; one sgdef fix round
   (S1 folder_, S2 README, S3 control no-ops, N1-N5) on ATN's agent go. R-1855 = ATN's look compare after the GPU plan.
-- [ ] R-1819 T39-1: Fable R4 AMENDMENT 1 (5 pairs) applied 16:05 (judge BBA71441), r1819-t39l queued. Open: plant does not act
+- [ ] R-1819 T39-1: Fable R4 AMENDMENT 1 (5 pairs) applied 16:05 (judge BBA71441), r1819-t39l queued. C39 cost +0.025 ms (c39-r3):
+  ATN 16:2x keeps C39 ON; its lmem FAIL (same helper both arms) = bar flaw, ruling owed. Open: plant does not act
   (cause unproven), max-slope bar blind, T39-2 fire-lit crop.
 - [ ] rrp (R-976): rrpf round 3 done (coin seed 0x5EED1212, harness A0D89B92); Fable re-check owed before rrp_1212c's word is
   used. Open: S4 helper hygiene, Rome 2 blend state. R-1847 ruling owed (unified mode vs the kajiya drop).
