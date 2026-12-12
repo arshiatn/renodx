@@ -59,9 +59,10 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
     o1 = frames;
     [branch]
     if (directional) {
-      const BitmaskShLight pinned = BitmaskShPinned(o2.xyz, o3, BitmaskShFacing(geometry.normal, -position / length(position)));
-      o2 = BounceHistoryStored(float4(pinned.g, pinned.w));
-      o3 = BounceHistoryStored(pinned.zonal);
+      const BitmaskShLight pinned = BitmaskShPinned(BounceHistoryStored(o2.xyz), BounceHistoryStored(o3),
+                                                    BitmaskShFacing(geometry.normal, -position / length(position)));
+      o2 = float4(pinned.g, BounceHistoryStored(pinned.w));
+      o3 = pinned.zonal;
     }
     return;
   }
@@ -120,9 +121,12 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
   }
   [branch]
   if (directional) {
-    const BitmaskShLight pinned = BitmaskShPinned(o2.xyz, o3, BitmaskShFacing(geometry.normal, -position / length(position)));
-    // The final writes (rounded before the pin, the pin would move them off the grid again).
-    o2 = BounceHistoryStored(float4(pinned.g, pinned.w));
-    o3 = BounceHistoryStored(pinned.zonal);
+    // D2 for g and zonal: the pin takes them to f16 toward zero (f32tof16, its f16 emulation), so they go in on the f16
+    // grid to nearest and the pin keeps them; w, recomputed off the grid, at its store [OURS: X11's nearest form; the
+    // pin's f16 emulation must match the store, and the pin itself stays as the trace's and the denoiser's use it].
+    const BitmaskShLight pinned = BitmaskShPinned(BounceHistoryStored(o2.xyz), BounceHistoryStored(o3),
+                                                  BitmaskShFacing(geometry.normal, -position / length(position)));
+    o2 = float4(pinned.g, BounceHistoryStored(pinned.w));
+    o3 = pinned.zonal;
   }
 }

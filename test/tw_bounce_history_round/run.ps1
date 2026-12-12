@@ -2,7 +2,10 @@
 # (twattila/light_bounce_resolve.hlsli under stub_light_bounce.hlsli; Directional off and on) and Divinity 2's
 # rt_bounce_resolve, compiled from this tree with the build's flags (fxc: __SHADER_TARGET_MAJOR / MINOR, NDEBUG, /Gec,
 # /O3) as built, with CONTROL_BOUNCE_HISTORY_RAW (today's plain stores) and two mutants (copies of the sources). Each arm
-# runs into f16 targets beside the CONTROL build into an RGBA32F / R32F twin (the reference: no rounding step at all).
+# runs into f16 targets beside the reference build into an RGBA32F / R32F twin: the CONTROL build, for Directional with
+# the pin's f16 emulation compiled out (amendment 12-12 14:3x below), so the twin holds a true f32 history.
+# (Corrected 12-12 14:3x: this line said "the reference: no rounding step at all"; the 13:4x reference kept
+# BitmaskShPinned's f32tof16 on g / zonal, so it rounded them as the arm did and could not see their drift.)
 #
 # Bars (written 12-12 13:4x by lane f16i_1212, before any data; never loosened):
 #  CONTROL (today's stores): B <= -5 ULP on o0 (resolve, both; expected -10 at 0.95) and on rt_bounce_resolve's rgb
@@ -15,6 +18,17 @@
 #  B2-b: the first frame's (no history) f16 o0 / o1 bytes as built == the CONTROL build's, Directional off and on.
 #  Information (not run): the Checkerboard arm with a 0.37 texel / frame pan.
 #  Exit 0 only with all of them; 3: UNJUDGED.
+#  (B2-b is not run for rt_bounce_resolve: its first frame is a lerp with an empty history, rounded as built.)
+#
+# Amendment 12-12 14:3x (lane f16f_1212, after rvf16o2 M1 / rvf16s4 MUST 1-2; written before its 14:38 WARP re-run; the bars above
+# stay as written, only the reference and M-b's edit change):
+#  Reference: resolve_sh's is the CONTROL build from a copy of twattila's headers with bitmask_sh.hlsli's two
+#     f16tof32(f32tof16()) lines replaced by the value (the pin without its f16 step); resolve's the same build (no pin
+#     there); rt_bounce_resolve's the CONTROL build as before. The 12-12 13:52 runs' o2_g / o3 results used the old
+#     reference (blind on g / zonal: CONTROL +0.09 / +0.12) and judge nothing.
+#  The fix (rvf16o2 M1 (a)): the resolve rounds the pin's inputs g / zonal (the pin's f32tof16 is then exact) and w at
+#     its store. M-b is now that rounding of the pin's inputs removed (today's g / zonal, w's store kept): o2's g or o3
+#     FAILS the FIX bound, else FAIL. CONTROL on o2_g / o3 expected about -10 ULP (rvf16o2 P3 -9.96).
 #
 # -OutDir: where the csos and the exe are built and run (tools\tw\testbin's subfolder); else
 # build\tw_bounce_history_round_test. -CMakeCache: another tree's (its FXC_BIN). amd64 only. -CompileOnly: build, run
@@ -37,18 +51,24 @@ $fxc = (Select-String -LiteralPath $cache -Pattern '^FXC_BIN:FILEPATH=(.*)$').Ma
 $mutants = [ordered]@{
   mutant_a = @(,@('o0.rgb = BounceHistoryStored(lerp(traced.rgb, held, kept));',
                  'o0.rgb = lerp(BounceHistoryStored(traced.rgb), BounceHistoryStored(held), kept);'))
-  mutant_b = @(@('BounceHistoryStored(float4(pinned.g, pinned.w))', 'float4(pinned.g, pinned.w)'),
-               @('BounceHistoryStored(pinned.zonal)', 'pinned.zonal'))
+  mutant_b = @(,@('BitmaskShPinned(BounceHistoryStored(o2.xyz), BounceHistoryStored(o3),', 'BitmaskShPinned(o2.xyz, o3,'))
 }
-foreach ($mutant in $mutants.Keys) {
-  $to = Join-Path $testBuild "$mutant\twattila"
+# The reference's sources: the pin without its f16 step (bitmask_sh.hlsli).
+$edited = [ordered]@{
+  mutant_a = @{ file = 'light_bounce_resolve.hlsli'; edits = $mutants['mutant_a'] }
+  mutant_b = @{ file = 'light_bounce_resolve.hlsli'; edits = $mutants['mutant_b'] }
+  reference = @{ file = 'bitmask_sh.hlsli'; edits = @(@('light.g = f16tof32(f32tof16(g));', 'light.g = g;'),
+                                                      @('light.zonal = f16tof32(f32tof16(zonal));', 'light.zonal = zonal;')) }
+}
+foreach ($copy in $edited.Keys) {
+  $to = Join-Path $testBuild "$copy\twattila"
   New-Item -ItemType Directory -Force -Path $to | Out-Null
   Get-ChildItem -LiteralPath (Join-Path $repairRoot 'src\games\twattila') -File |
     Where-Object { $_.Extension -in '.hlsli', '.h' } | Copy-Item -Destination $to -Force
-  $path = Join-Path $to 'light_bounce_resolve.hlsli'
+  $path = Join-Path $to $edited[$copy].file
   $text = [System.IO.File]::ReadAllText($path)
-  foreach ($edit in $mutants[$mutant]) {
-    if (-not $text.Contains($edit[0])) { throw "The $mutant edit did not apply (light_bounce_resolve.hlsli changed?)" }
+  foreach ($edit in $edited[$copy].edits) {
+    if (-not $text.Contains($edit[0])) { throw "The $copy edit did not apply ($($edited[$copy].file) changed?)" }
     $text = $text.Replace($edit[0], $edit[1])
   }
   [System.IO.File]::WriteAllText($path, $text)
@@ -69,9 +89,10 @@ $resolveOf = @{
   control = (Join-Path $repairRoot 'src\games\twattila\light_bounce_resolve.hlsli')
   mutant_a = (Join-Path $testBuild 'mutant_a\twattila\light_bounce_resolve.hlsli')
   mutant_b = (Join-Path $testBuild 'mutant_b\twattila\light_bounce_resolve.hlsli')
+  reference = (Join-Path $testBuild 'reference\twattila\light_bounce_resolve.hlsli')
 }
-foreach ($arm in 'built', 'control', 'mutant_a', 'mutant_b') {
-  $defines = if ($arm -eq 'control') { @('/D', 'CONTROL_BOUNCE_HISTORY_RAW') } else { @() }
+foreach ($arm in 'built', 'control', 'mutant_a', 'mutant_b', 'reference') {
+  $defines = if ($arm -in 'control', 'reference') { @('/D', 'CONTROL_BOUNCE_HISTORY_RAW') } else { @() }
   foreach ($kind in 'resolve', 'resolve_sh') {
     $entry = Join-Path $testBuild "$kind.$arm.ps_5_0.hlsl"
     $lines = @()
@@ -85,6 +106,7 @@ foreach ($arm in 'built', 'control', 'mutant_a', 'mutant_b') {
 $rtResolve = Join-Path $repairRoot 'src\games\divinity2originalsindefinitive\rt_bounce_resolve.cs_5_0.hlsl'
 & $compile $rtResolve 'cs_5_0' @() (Join-Path $testBuild 'rt_resolve.built.cso')
 & $compile $rtResolve 'cs_5_0' @('/D', 'CONTROL_BOUNCE_HISTORY_RAW') (Join-Path $testBuild 'rt_resolve.control.cso')
+Copy-Item -LiteralPath (Join-Path $testBuild 'rt_resolve.control.cso') -Destination (Join-Path $testBuild 'rt_resolve.reference.cso') -Force
 & $compile (Join-Path $repairRoot 'src\games\twattila\light_bounce_vs.vs_5_0.hlsl') 'vs_5_0' @() (Join-Path $testBuild 'vs.cso')
 
 $ErrorActionPreference = 'Continue'
@@ -120,7 +142,7 @@ $vs = Join-Path $testBuild 'vs.cso'
 $run = {
   param($kind, $arm)
   Write-Host "== $kind $arm"
-  $output = @(& $exe $kind (Join-Path $testBuild "$kind.$arm.cso") (Join-Path $testBuild "$kind.control.cso") $vs)
+  $output = @(& $exe $kind (Join-Path $testBuild "$kind.$arm.cso") (Join-Path $testBuild "$kind.reference.cso") $vs)
   $code = $LASTEXITCODE
   $output | ForEach-Object { Write-Host "  $_" }
   if ($code -ne 0) { $script:failed += "$kind $arm setup failure (exit $code)" }
