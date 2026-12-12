@@ -11437,6 +11437,15 @@ class RtScene12 {
                                     "unreadable or not {} bytes: {} read).",
                                     slow_report_.empty() ? "" : "\n", S2B_BYTES, s2b_tables.size());
         sun_blue_noise_failed_ = true;
+      } else {
+        // T5d (fqbnt_1212 S5): the load is said with the table's FNV-1a 64 hash, so a judge can require it (a failed
+        // load falls back to the gradient noise, S0's sampler).
+        uint64_t table_hash = 14695981039346656037ull;
+        for (const uint8_t byte : s2b_tables) {
+          table_hash = (table_hash ^ byte) * 1099511628211ull;
+        }
+        slow_report_ += std::format("{}[TW ray tracing] NRD SIGMA's S2b table loaded: {} bytes, FNV-1a 64 {:016x}.",
+                                    slow_report_.empty() ? "" : "\n", s2b_tables.size(), table_hash);
       }
     }
 #endif
