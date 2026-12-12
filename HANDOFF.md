@@ -91,6 +91,10 @@
 - [ ] R-1849: r49pt_1212 8e6c4752f (a2 = 1 neighbour); if a2 wins, tell ATN RR behaviour is ours + fix Matched / Near twins.
 - [ ] R-1812 newest helper for ATN's install: hab 45f999336 (helper 72A2E020) once ms35-s1 smoke PASSES (was 840583426 / 412BE388).
 - [ ] Game batch (R-1623 / R-1854 / R-1835; after agents): f16-timing, shd3-S4, SPMIS S3 view 1 / S6, f16 Q6 / B5-c / B5-d / B2-c / B3-b / B3-c / Q5.
+- [ ] 23:4x: ms35-s3 hung 13 min holding gpu_job.lock (queue 7's `& powershell ... 2>&1 | Out-File` wrapper died on a CLIXML parse error; the job then blocked on a console write) -> stopped it (exit 1), gpu_lock.py unstick moved the dead lock, G0b RHCET started 23:47.
+  QUEUE 8 replaces queue 7: coord_\gpu_queue8_1212.ps1 pid 6012 (WMI, plain -File); step output to <out> + <out>.err; same steps / state / log files.
+- [ ] R-1824 23:4x: ms35-s3 FAIL by its bar (frozen cache_keys / cache_radiance / cache_albedo differ 35 vs 50); ref_groups.bin, lights, census byte-identical, digest.frozen equal. Bar stands; Fable ruling asked with the r1858 judge check.
+- [ ] R-1858 23:4x: rv1858 round 3 APPROVE (code: no findings; judge D1973B0B fine); r3b_1212 (Opus xHigh) applying SHOULD 1-2 + NIT 1-6 to judge / job / finish_r3; then the judge's Fable check; build_r3 + finish_r3 after the window.
 
 ### Earlier state 12-12 13:5x (owner: coord unless named; before ATN's PC restart)
 
