@@ -20,17 +20,25 @@
 //   Sec. 4.3's factor N~ / M scales c^ and every member count where the MIS weights are evaluated. Then the final ray and
 //   the bounce as ReuseTexel's, and the result stored as next frame's history (Sec. 2.8, Alg. 2 line 20; RTXDI GI's
 //   flow): set 1 - REUSE_SET with its ray origin, count c_c + c^ (Sec. 2.5, unscaled), the kept sample's age.
-// No Jacobian clamp in SPMIS's own terms (Eq. 14 as printed: a clamped J is no change of variables); the temporal inputs
-// carry RTXDI FullSample's 1/3-3 clamp (rt_path.hlsli R-1812). SPMIS_J_CLAMP=1: that clamp in (16), (19) and w~ too, a
-// stated row, biased by construction (both signs).
+// The parent is the mode's PT default (fx12p, UNIFIED_PT_SHIFT; R-1835 rebase spr_1212): the inputs are its temporal
+// pass's (ReSTIR PT's shift: no 1/3-3 clamp, the inverse shift's J and visibility ray), and SPMIS's shifts take its
+// Jacobian rule: ReuseJacobian unfloored, a J of 0 or not finite cut (PT\HybridShift.hlsli :100-108), no 0.1-10 range;
+// that is Eq. 14 as printed (a clamped J is no change of variables). Under CONTROL_UNIFIED_GI_BASIC_DROP (the RTXDI GI
+// parent) RTXDI FullSample's 0.1-10 range cuts, as before. SPMIS_J_CLAMP=1: FullSample's whole form (the 0.1-10 range and
+// the 1/3-3 clamp) in (16), (19) and w~, a stated row, biased by construction (both signs).
+// [OURS: SPMIS's p^ holds visibility by its producer ray (the member's side of every draw) and the canonical ray (the
+// member's side of Eq. 18 / 19), as SPMIS design 2.4 A3; the receiver's side of a draw is the final ray, as before the
+// rebase. The PT default's forward ray per neighbour (PT\SpatialResampling.hlsli :157-160) is not taken: N~ more rays a
+// texel, and both sides of every pairwise fraction stay one p^; an arm only on a measured need (S2 rev 3 judges T as is).]
 // [OURS-1] the cell key: floor(8 log2 depth) (9 % steps, the gate's 10 %) and the normal's octahedral square in 8 x 8 (a
 // square spans about the gate's 0.9), for the paper's object id + quantised normal: no object id reaches the reuse and
 // the paper prints no quantisation; any G-buffer key is unbiased, it sets only how alike a cell's members are.
 // [OURS-2] Algorithm 1's lists per tile in groupshared memory, not GPU multimaps: its structure is only cited ([Boi21]);
 // the same sets, sums and probabilities, no hash collisions, no sort pass.
 // [OURS-3] 8 x 8 and the radius 30 in bounce texels (the paper's pixels at its one resolution, 1080p).
-// [OURS-1] Sec. 5.1's reject test is ReuseTexel's gate (depth 10 %, n.n' >= 0.9) against the probed texel only: the paper
-// prints no test or threshold (a cell's other members differ from c by the gate plus a bucket: quality, not bias).
+// [OURS-1] Sec. 5.1's reject test is ReuseTexel's gate (depth 10 %, n.n' >= NEIGHBOUR_NORMAL_MIN: 0.9; 0.6 in R-1849's
+// UNIFIED_RTXDI_THRESHOLDS) against the probed texel only: the paper prints no test or threshold (a cell's other
+// members differ from c by the gate plus a bucket: quality, not bias).
 // [(a), named: spmis_design 8] no cell accepted in the steps: the texel's own reservoir alone (m~_c = 1); the paper names
 // no behaviour for an empty search, this is the minimal unbiased one.
 // [OURS] (fx12's, 4.4 N5) a weight or W that is not finite or past RP's 1e30 bound: not drawable, not merged, stored
@@ -127,6 +135,10 @@
 #if defined(SPMIS_SCAN) && (defined(REUSE_CELLS) || SPMIS_FEEDBACK != 0 || SPMIS_CELLS_TRACE == 1 || SPMIS_CELLS_TRACE == 2)
 #error "SPMIS_SCAN has no cells pass and no host flow: no REUSE_CELLS, no feedback, no SPMIS_CELLS_TRACE 1 / 2"
 #endif
+// SPMIS stores its own history (Alg. 2 line 20) at 1 - REUSE_SET: R-1849 arm 3's fixed sets would read another one.
+#if defined(UNIFIED_RTXDI_SPATIAL_FEEDBACK)
+#error "SPMIS has its own feedback: not with UNIFIED_RTXDI_SPATIAL_FEEDBACK"
+#endif
 // Arms that only change the store.
 #if SPMIS_FEEDBACK == 0 && (defined(SPMIS_STORE_VISIBLE) || SPMIS_COUNT != 0)
 #error "SPMIS_STORE_VISIBLE and SPMIS_COUNT change the stored history: SPMIS_FEEDBACK 1"
@@ -142,6 +154,12 @@
 #error "SPMIS_PICK_INVERT has no WRS walk: no SPMIS_MUTANT=4, no SPMIS_CELLS_TRACE=3"
 #endif
 static const uint SPMIS_CANONICAL_DRAWS = 1u;  // N~_c (Sec. 6.4)
+// ShiftCut's `cut`: the 0.1-10 range only in the RTXDI GI parent and SPMIS_J_CLAMP's row (the header).
+#if defined(UNIFIED_PT_SHIFT) && !SPMIS_J_CLAMP
+static const bool SPMIS_JACOBIAN_RANGE = false;
+#else
+static const bool SPMIS_JACOBIAN_RANGE = true;
+#endif
 static const uint SPMIS_NO_CELL = ~0u;         // a slot's key: outside the bounce texels or no surface
 
 // The cells pass's output (rt_d3d12.hpp's SPMIS buffers, the host's). Members: entry tile x 64 + rank = (slot | count
@@ -364,7 +382,7 @@ void SpmisTexel(uint2 id) {
     if (any(probe < 0) || probe.x >= (int)bounce_width || probe.y >= (int)bounce_height) continue;
     const float4 probe_surface = THIS_SURFACE_ORIGIN[uint2(probe)];
     if (probe_surface.w <= 0.f || abs(probe_surface.w - position.w) > 0.1f * position.w
-        || dot(surface_normal[uint2(probe)].xyz, normal) < 0.9f) {
+        || dot(surface_normal[uint2(probe)].xyz, normal) < NEIGHBOUR_NORMAL_MIN) {
       continue;
     }
     SpmisCell probed;
@@ -486,7 +504,7 @@ void SpmisTexel(uint2 id) {
       const float3 member_origin = THIS_SURFACE_ORIGIN[texel].xyz;
       const float3 member_normal = surface_normal[texel].xyz;
       float jacobian = ReuseJacobian(own, origin, member_origin);
-      bool cut = ShiftCut(jacobian, true);
+      bool cut = ShiftCut(jacobian, SPMIS_JACOBIAN_RANGE);
 #if !defined(CONTROL_FOOTPRINT_OFF)
       cut = cut || FootprintCut(member_origin, member_normal, origin, normal, own);
 #endif
@@ -578,7 +596,7 @@ void SpmisTexel(uint2 id) {
     const float3 member_normal = surface_normal[texel].xyz;
     const Reservoir sample = LoadReservoir(reuse_samples[set], reuse_data[set], texel);
     float jacobian = ReuseJacobian(sample, member_origin, origin);
-    bool cut = ShiftCut(jacobian, true);
+    bool cut = ShiftCut(jacobian, SPMIS_JACOBIAN_RANGE);
 #if !defined(CONTROL_FOOTPRINT_OFF)
     cut = cut || FootprintCut(origin, normal, member_origin, member_normal, sample);
 #endif
