@@ -6,6 +6,8 @@
 // R.U.S.E.'s prepared light for the helper's ray-traced Light Bounce (ray_tracing.hpp): the light leaving the surface
 // each bounce texel shows (its centre pixel of this frame's start depth): last frame's scene where that point was (the
 // bridge's colour, linear), as the helper's light lookup reads it (a texel each `scale` x `scale` render pixels).
+#include "../twattila/float_grid.hlsli"
+
 Texture2D<float> t_depth : register(t0);   // this frame's start depth
 Texture2D<float4> t_light : register(t1);  // last frame's scene as light
 RWTexture2D<float3> u_prepared : register(u0);  // R11G11B10F
@@ -28,5 +30,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float2 uv = previous.xy / previous.w * float2(0.5f, -0.5f) + 0.5f;
     if (previous.w > 0.f && all(uv >= 0.f) && all(uv < 1.f)) light = max(t_light.Load(int3(uv * size.xy, 0)).rgb, 0.f);
   }
+  // On R11G11B10F's grid to nearest even before the store, which rounds toward zero (float_grid.hlsli; R-1624).
+  // CONTROL_LIGHT_GRID_RAW (tests only): the plain store.
+#if !defined(CONTROL_LIGHT_GRID_RAW)
+  light = FloatGridRound(light, FLOAT_GRID_R11G11B10);
+#endif
   u_prepared[id.xy] = light;
 }

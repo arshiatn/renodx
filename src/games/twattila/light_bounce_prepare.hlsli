@@ -23,6 +23,7 @@
 #if defined(LIGHT_BOUNCE_DIRECTIONAL)
 #include "./bitmask_sh.hlsli"
 #endif
+#include "./float_grid.hlsli"
 #include "./light_bounce.h"
 #include "./light_bounce_history.hlsli"
 
@@ -61,6 +62,11 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : S
     [flatten]
     if (history.a > 0.010001455f) light += BounceDiffuseAlbedo(texel) * history.rgb * (LB.bounces * saturate(2.f * history.a));
   }
+  // On R11G11B10F's grid to nearest even before its store, which rounds toward zero (float_grid.hlsli; R-1624: the
+  // mean, Multi-Bounce and the diffuse bound leave it off the grid). CONTROL_LIGHT_GRID_RAW (tests only): the plain store.
+#if !defined(CONTROL_LIGHT_GRID_RAW)
+  light = FloatGridRound(light, FLOAT_GRID_R11G11B10);
+#endif
   o0 = float4(light, 0.f);
 
   // The normal octahedron-encoded, 16 bits per axis.
