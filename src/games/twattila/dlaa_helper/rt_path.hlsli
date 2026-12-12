@@ -1852,6 +1852,10 @@ void PathTraceTexel(uint2 id) {
   // free index 1. dev: the paths' constants carry no RECONSTRUCTED bit (rt_d3d12.hpp's settings word for them:
   // TRACE_NRD_BOUNCE | RT_MICROMAPS), so PATH_PERMUTE stands for it (rt_d3d12.hpp's RT_PATH_RECONSTRUCTED ->
   // PATH_PERMUTE with ReSTIR GI, ATN's paths): without ReSTIR GI the arm is today's turn.
+  // SKY_RAYS_WHITE (a lab arm, R-1819 T4-pre; the same PATH_PERMUTE stand-in): the guide's literal form, each ray its
+  // own two numbers, new each frame (the paths' non-apart draws, DIM_FIRST_DIRECTION) [NV: DLSS-RR Integration Guide
+  // 310.9.16 3.5 p21: "DLSS RR assumes independent samples"]; SKY_TURN_WHITE keeps the stratified set with a white turn
+  // and jitter (G6's arm).
 #if defined(SKY_TURN_WHITE)
   const float turn = ((path_flags & PATH_PERMUTE) != 0u) ? Random(uint4(id, frame, DIM_BAND_JITTER + 1u))
                                                          : InterleavedGradientNoise(float2(id));
@@ -1898,13 +1902,20 @@ void PathTraceTexel(uint2 id) {
 #else
 #define REBLUR_PATH_HIT(distance) min(distance, first_range)
 #endif
+#if defined(SKY_RAYS_WHITE)
+  const bool sky_stratified = sky_apart && (path_flags & PATH_PERMUTE) == 0u;
+#define SKY_STRATIFIED sky_stratified
+#else
+#define SKY_STRATIFIED sky_apart
+#endif
   [loop]
   for (uint path = 0u; path < samples; ++path) {
     const float3 direction = CosineDirection(normal,
-                                             sky_apart ? ((float)path + band_jitter) / (float)samples
-                                                       : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u)),
-                                             sky_apart ? frac(turn + (float)path * 0.618034f)
-                                                       : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u)));
+                                             SKY_STRATIFIED ? ((float)path + band_jitter) / (float)samples
+                                                            : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u)),
+                                             SKY_STRATIFIED ? frac(turn + (float)path * 0.618034f)
+                                                            : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u)));
+#undef SKY_STRATIFIED
     float first_distance;
     float3 first_normal;
     const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true)

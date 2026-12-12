@@ -5817,6 +5817,13 @@ class RtScene12 {
         if (unified_gi && (constants.reuse_tests & REUSE_UNIFIED_OURS) == 0) {
           constants.reuse_tests |= REUSE_TEST_VALIDATE_KEEP_LIGHT | REUSE_TEST_BOIL;
         }
+        // The hybrid's ReSTIR GI takes RTXDI GI's boiling filter too, at 0.2, Ray Reconstruction on or off [NV: RTXDI-Library
+        // Source\ReSTIRGI.cpp:42-48; only ReSTIR PT turns it off under RR, ReSTIRPT.cpp:93-99]: a host bit, the filter's
+        // pass before the reuse (below). RENODX_TW_REUSE_BOIL_OFF (tests): today's hybrid, no filter.
+        static const bool hybrid_boil_off = GetEnvironmentVariableW(L"RENODX_TW_REUSE_BOIL_OFF", nullptr, 0) != 0;
+        if (reuse && !unified_gi && reuse_boil_pipeline_ && !hybrid_boil_off) {
+          constants.reuse_tests |= REUSE_TEST_BOIL;
+        }
         if (unified_gi && pairing_) {
           const D3D12_UNORDERED_ACCESS_VIEW_DESC pairing_view = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                                  .Buffer = {.NumElements = static_cast<UINT>(pairing_->GetDesc().Width / 4)}};
@@ -8943,6 +8950,7 @@ class RtScene12 {
   // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/DI/ReSTIRDI.h:44 NeighborOffsetCount 8192 (review pdi4cr_ S4: 1024 had no source).
   static constexpr uint32_t DI_OFFSET_COUNT = 8192;
   static constexpr uint32_t DI_LIGHT_R11G11B10 = 32u;  // rt_di_surface.hlsli: the slm DI texture's format, the skinlm one's at the next bit
+  static constexpr uint32_t DI_NO_BOIL = 128u;  // rt_di_surface.hlsli: no boiling filter (RENODX_TW_DI_TEST=128, tests)
   static constexpr uint64_t DI_RESERVOIR_BYTES = sizeof(RTXDI_PackedDIReservoir);
   // The reservoirs' and the neighbour offsets' null views (as their buffers' kinds).
   static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC DI_RESERVOIRS_NULL = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
@@ -11534,11 +11542,12 @@ class RtScene12 {
     // or the mode's fused primary.
     [[maybe_unused]] const auto di_preamble = [&]() {
 #if defined(RENODX_RTXDI_DI)
-      // RENODX_TW_DI_TEST (tests): rt_di_surface.hlsli's test switches (the bias correction, no temporal or spatial pass).
+      // RENODX_TW_DI_TEST (tests): rt_di_surface.hlsli's test switches (the bias correction, no temporal or spatial pass, no
+      // boiling filter).
       static const uint32_t di_test = [] {
         std::array<wchar_t, 16> value = {};
         return (GetEnvironmentVariableW(L"RENODX_TW_DI_TEST", value.data(), static_cast<DWORD>(value.size())) != 0)
-                   ? static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 0)) & (DI_LIGHT_R11G11B10 - 2u)
+                   ? static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 0)) & ((DI_LIGHT_R11G11B10 - 2u) | DI_NO_BOIL)
                    : 0u;
       }();
       Mark(list, L"torch light DI");

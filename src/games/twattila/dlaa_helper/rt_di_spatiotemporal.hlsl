@@ -24,6 +24,11 @@
 #include "./rt_rtxdi_bridge.hlsli"
 #include "Rtxdi/DI/TemporalResampling.hlsli"
 #include "Rtxdi/DI/SpatialResampling.hlsli"
+// RTXDI's boiling filter at the end of the fused pass [NV: RTXPT RTXDI\SpatioTemporalResampling.hlsl:82-87], its 8 x 8
+// group (this pass's).
+#define RTXDI_ENABLE_BOILING_FILTER
+#define RTXDI_BOILING_FILTER_GROUP_SIZE 8
+#include "Rtxdi/DI/BoilingFilter.hlsli"
 #if !defined(DI_FUSED)
 #error "rt_di_spatiotemporal needs -D DI_FUSED (in its rt_di_initial and rt_di_shade builds too): one reservoir array would race"
 #endif
@@ -183,18 +188,26 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
   DiCurrentBuild(index);
   GroupMemoryBarrierWithGroupSync();
   SceneRayFlags();
-  if (id.x >= width || id.y >= height) return;
+  // rt_di_temporal's order (FullSample's): every thread reaches the boiling filter's barriers, a pixel off the screen or
+  // without a DI surface with an empty reservoir.
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
+  const bool valid = RAB_IsSurfaceValid(surface);
+  const RTXDI_ReservoirBufferParameters reservoirs = DiReservoirParameters();
+  RTXDI_DIReservoir reservoir = RTXDI_EmptyDIReservoir();
+  if (valid) {
+    reservoir = RTXDI_LoadDIReservoir(reservoirs, id.xy, DI_INITIAL_ARRAY);
+    if ((di_flags & (DI_HISTORY | DI_NO_TEMPORAL)) == DI_HISTORY) {
+      RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_SPATIOTEMPORAL));
+      reservoir = DiSpatioTemporalResampling(id.xy, surface, reservoir, rng, DiRuntimeParameters(), reservoirs, DiMotion(id.xy, surface),
+                                             DiTemporalParameters(), DiSpatialParameters());
+    }
+  }
+  // As rt_di_temporal's (its [OURS] wave test).
+  if ((di_flags & (DI_NO_TEMPORAL | DI_NO_BOIL)) == 0u && WaveGetLaneCount() >= RTXDI_BOILING_FILTER_MIN_LANE_COUNT) {
+    RTXDI_BoilingFilter(uint2(index % 8u, index / 8u), DI_BOIL_STRENGTH, reservoir);
+  }
   // dev: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/GI/FusedResampling.hlsl:48: no store at a non-DI
   // pixel (RTXDI stores an empty reservoir there); RAB_GetGBufferSurface rejects that pixel as a neighbour or history,
   // so its old reservoir is never read.
-  if (!RAB_IsSurfaceValid(surface)) return;
-  const RTXDI_ReservoirBufferParameters reservoirs = DiReservoirParameters();
-  RTXDI_DIReservoir reservoir = RTXDI_LoadDIReservoir(reservoirs, id.xy, DI_INITIAL_ARRAY);
-  if ((di_flags & (DI_HISTORY | DI_NO_TEMPORAL)) == DI_HISTORY) {
-    RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_SPATIOTEMPORAL));
-    reservoir = DiSpatioTemporalResampling(id.xy, surface, reservoir, rng, DiRuntimeParameters(), reservoirs, DiMotion(id.xy, surface),
-                                           DiTemporalParameters(), DiSpatialParameters());
-  }
-  RTXDI_StoreDIReservoir(reservoir, reservoirs, id.xy, DI_SHADE_ARRAY);
+  if (valid) RTXDI_StoreDIReservoir(reservoir, reservoirs, id.xy, DI_SHADE_ARRAY);
 }
