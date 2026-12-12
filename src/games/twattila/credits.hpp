@@ -67,8 +67,8 @@ constexpr const char* HELPER =
     "License 2.0). NVIDIA, GeForce "
     "RTX, DLSS and Reflex are trademarks and/or registered trademarks of NVIDIA Corporation. DirectX "
     "Agility SDK: Microsoft. Ray tracing: ideas from Embark Studios' kajiya (MIT) and Bustanity's "
-    "Phantom FX (MIT). Paired-neighbour reuse patterns: NVIDIA Falcor, Copyright (c) 2020 NVIDIA Corporation, BSD "
-    "3-Clause License (its text: FALCOR_PAIRING_LICENSE.md). AMD FSR: Advanced Micro Devices, Inc. (MIT License). "
+    "Phantom FX (MIT). Paired-neighbour reuse patterns and the sun shadows' blue-noise masks: NVIDIA Falcor, Copyright "
+    "(c) 2020 NVIDIA Corporation, BSD 3-Clause License (its text: FALCOR_PAIRING_LICENSE.md). AMD FSR: Advanced Micro Devices, Inc. (MIT License). "
     "XeSS: Intel Corporation (Intel Simplified Software License). Every license ships with the mod.";
 
 // The add-ons compiling the NGX SDK's header for DLSS's presets (Ryse's; Shogun 2's, which hooks the game's own DLSS

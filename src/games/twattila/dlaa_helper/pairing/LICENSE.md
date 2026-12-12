@@ -3,7 +3,13 @@ are unchanged copies of NVIDIA Falcor's Source/Modules/ReSTIRPathTracing/PairedR
 commit 759aad033ff610fb0d82c74f7e0a508d0096d5f2). build.ps1 converts them at build time into rt_pairing_patterns.h in the build
 folder (one uint16 a texel: dx = (v & 0xFF) - 128, dy = (v >> 8) - 128, PairedNeighborTransform.slang :97-99; a tile a
 neighbour, each tile's rows at its own size's stride, ReSTIRPathTracing.cpp :1248). Credit: NVIDIA Falcor, ReSTIR PT's
-paired spatial reuse. Falcor's licence, as in its LICENSE.md:
+paired spatial reuse.
+
+Sun shadow blue noise (R-1819 #5): the 2Dx1D spatio-temporal blue-noise masks in blue_noise\ (bn_2Dx1D_128x128x64_*.png and
+bn_2Dx1D_*.png, unchanged copies of Falcor's data/bluenoise/2Dx1D, the masks NVIDIA's NRD-Sample feeds SIGMA) are built into
+rt_blue_noise.h the same way. Credit: NVIDIA Falcor; NVIDIA NRD / NRD-Sample; E. Heitz and L. Belcour 2019, "Distributing Monte
+Carlo errors as a blue noise in screen space by permuting pixel seeds between frames". Both sets are under Falcor's licence, as in
+its LICENSE.md:
 
 Copyright (c) 2020, NVIDIA CORPORATION. All rights reserved.
 Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions

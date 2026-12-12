@@ -160,6 +160,8 @@
 #include "rt_sway.h"              // dxc -Fh (build.ps1)
 #include "rt_trace.h"             // dxc -Fh (build.ps1)
 #include "rt_trace_omm.h"         // dxc -Fh (build.ps1)
+// SIGMA's sun-disk masks (R-1819 #5): build.ps1's from blue_noise\*.png (NVIDIA Falcor, BSD-3: its notice in credits.hpp).
+#include "rt_blue_noise.h"
 // NVIDIA's SHaRC (NVIDIA RTX SDKs License; build.ps1 compiles its headers into these when build\downloads\sharc holds
 // them): SHaRC Radiance Cache.
 #if __has_include("rt_path_sharc.h")
@@ -1076,7 +1078,7 @@ class RtScene12 {
     const Clock::time_point rooms_made = Clock::now();
     // The passes: t0 the TLAS (root SRV); the table (Descriptor); b0 the settings, b1 a dispatch's (root constants); t8
     // the capture table, u6 / u7 / u8 the micromaps' buffers (root descriptors); s0 linear wrap.
-    const std::array<D3D12_DESCRIPTOR_RANGE, 6> ranges = {{
+    const std::array<D3D12_DESCRIPTOR_RANGE, 7> ranges = {{
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = SRV_COUNT, .BaseShaderRegister = 1, .OffsetInDescriptorsFromTableStart = 0},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = LIGHT - SRV_COUNT, .BaseShaderRegister = 0,
          .OffsetInDescriptorsFromTableStart = SRV_COUNT},
@@ -1085,8 +1087,10 @@ class RtScene12 {
         // Paths (v8): t10-t14, u10-u21; the local lights' mask (v9) u22; ReSTIR GI's reservoirs u23-u26; the fog (v11) u27.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = CACHE_KEYS - PREVIOUS_COLOR, .BaseShaderRegister = 10,
          .OffsetInDescriptorsFromTableStart = PREVIOUS_COLOR},
-        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = DESCRIPTOR_COUNT - CACHE_KEYS, .BaseShaderRegister = 10,
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = SUN_BLUE_NOISE - CACHE_KEYS, .BaseShaderRegister = 10,
          .OffsetInDescriptorsFromTableStart = CACHE_KEYS},
+        // SIGMA's sun-disk masks (R-1819 #5): t17.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 17, .OffsetInDescriptorsFromTableStart = SUN_BLUE_NOISE},
     }};
     const std::array<D3D12_ROOT_PARAMETER, 13> parameters = {{
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0}},
@@ -1839,6 +1843,8 @@ class RtScene12 {
     rtxdi_offsets_.Reset();
     pairing_.Reset();
     pairing_failed_ = false;
+    sun_blue_noise_.Reset();
+    sun_blue_noise_failed_ = false;
     unified_gi_frame_ = UINT32_MAX;
     unified_gi_reasons_ = 0;
     torch_irradiance_.Reset();
@@ -6715,6 +6721,9 @@ class RtScene12 {
     // u88 (U3 item 4): the unified mode's paired-neighbour patterns (rt_path.hlsli pairing; made at the first mode frame
     // that asks its arm, null otherwise and in builds without the mode).
     PAIRING = SURFACE_ORIGINS + 2,
+    // t17, an SRV range of its own after the UAVs (R-1819 #5): SIGMA's sun-disk blue-noise masks (rt_sun.hlsli
+    // sun_blue_noise; made at the first trace, null until then).
+    SUN_BLUE_NOISE,
     DESCRIPTOR_COUNT,
   };
   // The registers (the last UAV range starts at u10 with CACHE_KEYS).
@@ -6729,7 +6738,8 @@ class RtScene12 {
   static_assert(DI_RESERVOIRS - CACHE_KEYS + 10 == 80);
   static_assert(DI_OFFSETS - CACHE_KEYS + 10 == 81);
   static_assert(DI_LIGHT - CACHE_KEYS + 10 == 82 && DI_ORIGIN - CACHE_KEYS + 10 == 84);
-  static_assert(SURFACE_ORIGINS - CACHE_KEYS + 10 == 86 && PAIRING - CACHE_KEYS + 10 == 88 && DESCRIPTOR_COUNT - CACHE_KEYS + 10 == 89);
+  static_assert(SURFACE_ORIGINS - CACHE_KEYS + 10 == 86 && PAIRING - CACHE_KEYS + 10 == 88 && SUN_BLUE_NOISE - CACHE_KEYS + 10 == 89);
+  static_assert(DESCRIPTOR_COUNT == SUN_BLUE_NOISE + 1);
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
 #else
@@ -7827,6 +7837,13 @@ class RtScene12 {
   // The paired-neighbour patterns' tiles (Falcor's neighborCount5-stdev5.3 then neighborCount3-stdev2.7: rt_path.hlsli's
   // PAIRING_TILES) and their view (as RWBuffer<uint> pairing declares it; NumElements 1: without them).
   static constexpr uint32_t PAIRING_TILES = 8;
+  // SIGMA's sun-disk masks (rt_sun.hlsli sun_blue_noise: R the 128 x 128 x 64 mask, G the 64 x 64 x 64 one tiled 2 x 2).
+  static constexpr UINT SUN_BLUE_NOISE_SIZE = 128;
+  static constexpr UINT SUN_BLUE_NOISE_SLICES = 64;
+  static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC SUN_BLUE_NOISE_VIEW = {.Format = DXGI_FORMAT_R8G8_UNORM,
+                                                                          .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+                                                                          .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                                          .Texture2DArray = {.MipLevels = 1, .ArraySize = SUN_BLUE_NOISE_SLICES}};
   static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC NO_PAIRING = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                                   .Buffer = {.NumElements = 1}};
   // The paths' textures not shared (yet): null views, so their descriptors are always valid (the cache's too until
@@ -7857,9 +7874,10 @@ class RtScene12 {
 #else
     constexpr UINT unused_from = REF_CANDIDATE_BATCH;
 #endif
-    for (UINT descriptor = unused_from; descriptor < DESCRIPTOR_COUNT; ++descriptor) {
+    for (UINT descriptor = unused_from; descriptor < SUN_BLUE_NOISE; ++descriptor) {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
     }
+    device_->CreateShaderResourceView(sun_blue_noise_.Get(), &SUN_BLUE_NOISE_VIEW, Descriptor(SUN_BLUE_NOISE));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(REGIR_CELLS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_PAIRING, Descriptor(PAIRING));
 #if defined(RENODX_RTXDI_DI)
@@ -8431,13 +8449,15 @@ class RtScene12 {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC null_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
       for (UINT slot = 0; slot < DESCRIPTOR_COUNT; ++slot) {
         if (slot >= REF_CANDIDATE_BATCH && slot <= REF_STATE) continue;  // the reference's own outputs (both tables, below)
-        const bool written_slot = (slot >= SRV_COUNT && slot < LIGHT) || slot == BOUNCE || slot >= CACHE_KEYS;
+        const bool written_slot = (slot >= SRV_COUNT && slot < LIGHT) || slot == BOUNCE || (slot >= CACHE_KEYS && slot != SUN_BLUE_NOISE);
         if (written_slot) {
           device_->CreateUnorderedAccessView(nullptr, nullptr, &null_written, Descriptor(DESCRIPTOR_COUNT + slot));
         } else {
           device_->CreateShaderResourceView(nullptr, &null_texture, Descriptor(DESCRIPTOR_COUNT + slot));
         }
       }
+      // SIGMA's masks never change: the live ones (no frozen copy).
+      device_->CreateShaderResourceView(sun_blue_noise_.Get(), &SUN_BLUE_NOISE_VIEW, Descriptor(DESCRIPTOR_COUNT + SUN_BLUE_NOISE));
       const auto buffer_view = [](DXGI_FORMAT format, UINT elements) {
         return D3D12_SHADER_RESOURCE_VIEW_DESC{.Format = format, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                                                .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Buffer = {.NumElements = elements}};
@@ -11386,6 +11406,60 @@ class RtScene12 {
 #else
     constexpr bool torch_written = false;
 #endif
+    // SIGMA's sun-disk masks (t17, rt_sun.hlsli sun_blue_noise), made and uploaded once, at the first trace, as NRD-Sample
+    // loads its blue-noise tables once [NV: NRD-Sample NRDSample.cpp:3202-3205]: R Falcor's 128 x 128 x 64 mask, G its
+    // 64 x 64 x 64 one tiled 2 x 2 (rt_blue_noise.h: four texels a word, the first in the low byte). Rows of 256 bytes and
+    // slices of 32 KiB meet the copy's pitch and placement alignments as they are.
+    if (!sun_blue_noise_ && !sun_blue_noise_failed_) {
+      constexpr UINT SIZE = SUN_BLUE_NOISE_SIZE;
+      constexpr uint64_t ROW_BYTES = uint64_t{SIZE} * 2;
+      constexpr uint64_t SLICE_BYTES = ROW_BYTES * SIZE;
+      static_assert(ROW_BYTES % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT == 0 && SLICE_BYTES % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT == 0);
+      static_assert(blue_noise::MASK_128.size() * 4 == size_t{SIZE} * SIZE * SUN_BLUE_NOISE_SLICES
+                    && blue_noise::MASK_64.size() * 16 == size_t{SIZE} * SIZE * SUN_BLUE_NOISE_SLICES);
+      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = SIZE, .Height = SIZE,
+                                        .DepthOrArraySize = SUN_BLUE_NOISE_SLICES, .MipLevels = 1, .Format = DXGI_FORMAT_R8G8_UNORM,
+                                        .SampleDesc = {.Count = 1}};
+      ComPtr<ID3D12Resource> upload = Buffer(SLICE_BYTES * SUN_BLUE_NOISE_SLICES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      ComPtr<ID3D12Resource> masks;
+      const HRESULT made = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                            IID_PPV_ARGS(masks.GetAddressOf()));
+      void* mapped = nullptr;
+      const HRESULT map_result = upload ? upload->Map(0, nullptr, &mapped) : E_FAIL;
+      if (FAILED(made) || FAILED(map_result)) {
+        slow_report_ += std::format("{}[TW ray tracing] NRD SIGMA's blue-noise masks could not be made (texture 0x{:08X}, upload 0x{:08X}): its sun "
+                                    "samples read 0 until the helper restarts.",
+                                    slow_report_.empty() ? "" : "\n", static_cast<uint32_t>(made), static_cast<uint32_t>(map_result));
+        sun_blue_noise_failed_ = true;
+      } else {
+        const auto texel = [](std::span<const uint32_t> mask, size_t index) { return static_cast<uint8_t>(mask[index / 4] >> ((index % 4) * 8)); };
+        auto* bytes = static_cast<uint8_t*>(mapped);
+        for (UINT slice = 0; slice < SUN_BLUE_NOISE_SLICES; ++slice) {
+          for (UINT y = 0; y < SIZE; ++y) {
+            for (UINT x = 0; x < SIZE; ++x) {
+              uint8_t* rg = bytes + (slice * SLICE_BYTES) + (y * ROW_BYTES) + (x * 2);
+              rg[0] = texel(blue_noise::MASK_128, (((size_t{slice} * SIZE) + y) * SIZE) + x);
+              rg[1] = texel(blue_noise::MASK_64, (((size_t{slice} * 64) + (y & 63u)) * 64) + (x & 63u));
+            }
+          }
+        }
+        upload->Unmap(0, nullptr);
+        for (UINT slice = 0; slice < SUN_BLUE_NOISE_SLICES; ++slice) {
+          const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = masks.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = slice};
+          const D3D12_TEXTURE_COPY_LOCATION from = {
+              .pResource = upload.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+              .PlacedFootprint = {.Offset = slice * SLICE_BYTES,
+                                  .Footprint = {.Format = DXGI_FORMAT_R8G8_UNORM, .Width = SIZE, .Height = SIZE, .Depth = 1, .RowPitch = static_cast<UINT>(ROW_BYTES)}}};
+          list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        }
+        const D3D12_RESOURCE_BARRIER to_read = Transition(masks.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        list->ResourceBarrier(1, &to_read);
+        releases_.push_back({.value = own_value_ + 1, .resource = std::move(upload)});
+        sun_blue_noise_ = std::move(masks);
+        device_->CreateShaderResourceView(sun_blue_noise_.Get(), &SUN_BLUE_NOISE_VIEW, Descriptor(SUN_BLUE_NOISE));
+      }
+    }
     // Path-Traced Torch Light (v32 RT_DI_LIGHTS, PT DI step 4c): rt_lights' LIGHTS_DI build (its DI pixels: a tile listing
     // more than four lights they reach), then RTXDI's DI passes there, their light into the addon's two DI textures. With
     // Torch and Fire Shadows from the Light Bounce (mode 3) it wins in its pixels (design 2.9: rt_lights_di_bounce, their
@@ -14411,6 +14485,8 @@ class RtScene12 {
   ComPtr<ID3D12Resource> rtxdi_offsets_;     // its neighbour offsets (RTXDI_OFFSETS)
   ComPtr<ID3D12Resource> pairing_;           // the unified mode's paired-neighbour patterns (PAIRING; U3 item 4's arm)
   bool pairing_failed_ = false;              // they could not be made (said once; the arm stays off until Close)
+  ComPtr<ID3D12Resource> sun_blue_noise_;    // SIGMA's sun-disk masks (SUN_BLUE_NOISE, R-1819 #5; made at the first trace)
+  bool sun_blue_noise_failed_ = false;       // they could not be made (said once; SIGMA's samples read 0 until Close)
   // ReSTIR GI's and Own ReSTIR's reservoir formats (rt_path.hlsli ReservoirPoint / ReservoirData; G4:
   // RT_RESERVOIR_COMPACT).
   static constexpr DXGI_FORMAT RESERVOIR_POINTS = (RT_RESERVOIR_COMPACT ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_FLOAT);

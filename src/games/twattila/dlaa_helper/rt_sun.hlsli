@@ -19,6 +19,10 @@ RWTexture2D<float2> sun_rays : register(u2);  // soft shadows: lit, blocker dist
 RWTexture2D<float> ambient_history[2] : register(u28);  // the ambient visibility kept over frames (v11)
 RWTexture2D<unorm float4> tint : register(u35);         // Coloured Shadows (PATH_TINT): 1 - the sun light's filter
 Texture2D<float4> guide_albedo : register(t13);          // Ray Reconstruction's diffuse albedo guide (PATH_TINT_GUIDES)
+// SIGMA's sun-disk samples (rt_sun_pixel.hlsli, NRD_SUN): NVIDIA Falcor's 2Dx1D spatio-temporal blue-noise masks
+// (blue_noise\LICENSE.md, BSD-3), uploaded once by rt_d3d12.hpp: R the 128 x 128 x 64 mask, G the 64 x 64 x 64 one tiled
+// 2 x 2, z the frame.
+Texture2DArray<float2> sun_blue_noise : register(t17);
 
 // Coloured Shadows: the colour the sun's light took through cloth and sails on this ray (SunRay).
 static float3 sun_tint = 1.f;

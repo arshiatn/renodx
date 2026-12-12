@@ -106,11 +106,16 @@
       sun_tint = 1.f;
       float3 toward = toward_sun.xyz;
       if (on_disk) {
-        // Uniform over the sun's disk (sun_cone: the tan of its angular radius). For NRD gradient noise, 8 patterns in
-        // turn (its guide: SIGMA settles such noise far better than white). src: denoisers R27 (SIGMA's blue-noise ask;
-        // NRD_SUN only: RT_NRD is never sent under RR, so X20's white-noise rule does not reach it).
-        // NOISE_SEED_TERM: the seed's tilt reads the pixel without these frame terms (rt_scene.hlsli), so the 8-frame
-        // pattern stays.
+        // Uniform over the sun's disk (sun_cone: the tan of its angular radius). For NRD's SIGMA blue noise, as NRD-Sample
+        // [NV: NRD-Sample TraceOpaque.cs.hlsl:654-663; Shared.hlsli:25 "a must have for SIGMA"; NRD README.md:591-611,
+        // :600 names STBN]: Falcor's spatio-temporal masks (rt_sun.hlsli sun_blue_noise), one a coordinate, z the frame
+        // (each pixel 1D blue noise over z, no added rotation); the 8-bit values as bin centres, (k + 0.5) / 256, so u
+        // never reaches 0 or 1. [OURS: (a) licence: NRD-Sample's Heitz 2019 tables carry none, Falcor's masks are BSD-3
+        // (ATN 12-12, Q3); two 1-channel masks, as Falcor ships no 2-channel one] NRD_SUN only: RT_NRD is never sent under
+        // RR, so X20's white-noise rule does not reach it. NOISE_SEED_TERM: the seed moves the masks by a screen-constant
+        // offset and slice (they stay blue). CONTROL_SIGMA_IGN (tests, T5's S0): the gradient noise of before (an 8-frame
+        // offset on its 64-frame cycle).
+#if defined(CONTROL_SIGMA_IGN)
         const float2 disk = ((flags & NRD_SUN) != 0u)
 #if defined(NOISE_SEED_TERM)
                                 ? float2(InterleavedGradientNoise(float2(id.xy) + 5.588238f * float(frame & 7u) + float(ray) * 17.f, float2(id.xy)),
@@ -120,6 +125,16 @@
                                          InterleavedGradientNoise(float2(id.yx) + 9.f + 7.137f * float(frame & 7u) + float(ray) * 29.f))
 #endif
                                 : float2(Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u)), Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u + 1u)));
+#else
+#if defined(NOISE_SEED_TERM)
+        const uint3 noise_texel = uint3((id.xy + noise_seed * uint2(37u, 61u)) & 127u, (frame + noise_seed) & 63u);
+#else
+        const uint3 noise_texel = uint3(id.xy & 127u, frame & 63u);
+#endif
+        const float2 disk = ((flags & NRD_SUN) != 0u)
+                                ? sun_blue_noise[noise_texel] * (255.f / 256.f) + (0.5f / 256.f)
+                                : float2(Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u)), Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u + 1u)));
+#endif
         toward = normalize(toward + DiskPoint(toward, sun_cone, disk));
       }
       const float3 spot = (rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f;
