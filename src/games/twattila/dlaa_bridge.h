@@ -115,6 +115,12 @@ constexpr uint32_t RT_RESTIR_COMPATIBLE = 1;
 constexpr uint32_t RT_RESTIR_DECORRELATE = 2;
 constexpr uint32_t RT_RESTIR_UNIFIED = 4;
 constexpr uint32_t RT_RESTIR_UNIFIED_HYBRID = 16;
+// Bounce History Check (Experimental; neither bit: today's, the kept light with Validate's re-check; older helpers ignore
+// them): RTXDI GI's form, no re-check (its temporal reuse keeps the stored radiance and never traces it again:
+// RTXDI-Library GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229); kajiya's, the re-check writing the light it
+// traced back (rtdgi diffuse_validate.rgen.hlsl:89-90). RTXDI's wins if both are set.
+constexpr uint32_t RT_RESTIR_HISTORY_RTXDI = 32;
+constexpr uint32_t RT_RESTIR_HISTORY_KAJIYA = 64;
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
 
@@ -416,6 +422,11 @@ constexpr uint32_t RT_SCENE_TRACE_MOTION = 16;
 // nearest blade toward the sun (a second traversal of the grass), not from the first blade its ray met (R-876 fix 1b, the
 // helper's default: dlaa_helper/rt_trace.cs_6_5.hlsl).
 constexpr uint32_t RT_SCENE_GRASS_NEAREST_BLOCKER = 32;
+// NRD hit-distance AO (the add-on's default; Faster AO clears it; older helpers ignore it: the open share): under NRD's AO
+// (RT_NRD, or RT_AO_REBLUR under RT_RECONSTRUCTED) each AO ray's hit distance over the AO range, averaged, as REBLUR's
+// occlusion input [NV: NRD.hlsli:55-58, README.md:333-373], not the share of rays that escape
+// (dlaa_helper/rt_trace.cs_6_5.hlsl, R-1820).
+constexpr uint32_t RT_SCENE_AO_HIT_DISTANCE = 64;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;

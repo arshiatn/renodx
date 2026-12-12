@@ -37,15 +37,19 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 normal = SurfaceNormal(pixel, position);
   const float3 origin = RayOrigin(position, normal, Planar(pixel, position, normal));
   const uint rays = max(ambient_rays, 1u);
-  // NRD_HIT_CLAMP (lab helpers; off by default, ATN 12-04: judged by eye in the game batch first), D-25 G2b: NRD's hit
-  // distance (NRD_BOUNCE) with each ray clamped at f and a miss counted as f, f = REBLUR's normalization at roughness 1
-  // at this texel's surface (rt_scene.hlsli ReblurHitNormalization; the front's decode, rt_nrd_front.hlsl)
-  // [OFFICIAL: NRD README.md:333-344 + NRD-Sample TraceOpaque.cs.hlsl:743-778: each path's hitT normalized, then
-  // averaged; NRD.hlsli:55-58: "normalized hit distance is AO", an open ray is 1]. [OURS: clamped in metres at f and
-  // the mean stored, not the normalized mean: nrd_hit_distance stays metres (R16F) for NRD_HIT_TRACE and the front's
-  // one normalization, equal to NRD's order in real arithmetic, up to R16F's rounding.] Without it (the default): a
-  // miss counts ambient_range and hits past f are kept.
-#if defined(NRD_HIT_CLAMP)
+  // NRD's hit distance (NRD_BOUNCE; #57, R-1820, swd_1211 B2: the default since 12-11, D-25 G2b's form): each ray
+  // clamped at f and a miss counted as f, f = REBLUR's normalization at roughness 1 at this texel's surface
+  // (rt_scene.hlsli ReblurHitNormalization; the front's decode, rt_nrd_front.hlsl) [NV: NRD README.md:333-373 +
+  // NRD-Sample TraceOpaque.cs.hlsl:741-778: each path's hitT normalized, then averaged; NRD.hlsli:55-58: "normalized
+  // hit distance is AO", an open ray is 1]. [OURS: clamped in metres at f and the mean stored, not the normalized mean:
+  // f is one value a texel, so mean(min(t, f)) / f = mean(min(t, f) / f), NRD's order in real arithmetic, up to R16F's
+  // rounding (nrd_hit_distance stays metres for NRD_HIT_TRACE and the front's one normalization). And the rays end at
+  // the Light Bounce Range (TMax below), NRD's are unbounded (NRD-Sample TraceOpaque.cs.hlsl:252): where the range < f
+  // (viewZ > (range - 3) / 0.1: 30 m at a 6 m range, 470 m at 50 m) a hit in (range, f) reads as a miss, 1; such a ray
+  // brings no light either.] CONTROL_NRD_HIT_UNCLAMPED (tests only; today's before 12-11,
+  // ATN 12-04's eye order): a miss counts ambient_range and hits past f are kept. NRD_HIT_CLAMP (the old lab define)
+  // no longer changes this file. rt_path.hlsli's paths: L3 (swd_1211).
+#if !defined(CONTROL_NRD_HIT_UNCLAMPED)
   const float hit_range = ReblurHitNormalization(position.xyz, view_projection[3]);
 #endif
   float3 arriving = 0.f;
@@ -60,7 +64,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     ray.TMin = 0.f;
     ray.TMax = ambient_range;
     TRACE_SURFACE(query, ray)
-#if defined(NRD_HIT_CLAMP)
+#if !defined(CONTROL_NRD_HIT_UNCLAMPED)
     hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? min(query.CommittedRayT(), hit_range) : hit_range;
 #else
     hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : ambient_range;
@@ -78,8 +82,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     arriving += light[min(hit_pixel / bounce_scale, uint2(bounce_width, bounce_height) - 1u)];
   }
 #if defined(NRD_HIT_TRACE)
-  // Lab only (as rt_path.hlsli's): the bounce's w = REBLUR's input hit distance (with NRD_HIT_CLAMP each ray clamped at
-  // f), for T1.
+  // Lab only (as rt_path.hlsli's): the bounce's w = REBLUR's input hit distance (each ray clamped at f, unless
+  // CONTROL_NRD_HIT_UNCLAMPED), for T1.
   bounce[id.xy] = float4(arriving / rays, hit_sum / rays);
 #else
   bounce[id.xy] = float4(arriving / rays, distance(position.xyz, sun[uint2(1, 0)].xyz));

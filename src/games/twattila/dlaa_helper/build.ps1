@@ -58,6 +58,10 @@ $rtxdi_source = "$($rtxdi.Substring("$root".Length + 1))\Source"
 $regir_cpp = if ($rtxdi_found) { @("-imsvc$rtxdi\Include", "$rtxdi_source\ReGIR.cpp", "$rtxdi_source\RISBufferSegmentAllocator.cpp", "$rtxdi_source\RtxdiUtils.cpp") } else { @() }
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_trace.h" -Vn RT_TRACE "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_trace_omm.h" -Vn RT_TRACE_OMM "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
+# NRD Hit Distance AO (RT_SCENE_AO_HIT_DISTANCE, the add-on's default): rt_trace's NRD hit-distance route in builds of their
+# own, so rt_trace stays the open share to the byte (Faster AO, and older add-ons without the bit).
+Dxc -nologo -T cs_6_5 -E main -O3 -D NRD_AO_HIT_DISTANCE -Fh "$out\rt_trace_ao_hit.h" -Vn RT_TRACE_AO_HIT "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -D NRD_AO_HIT_DISTANCE -Fh "$out\rt_trace_ao_hit_omm.h" -Vn RT_TRACE_AO_HIT_OMM "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_lights.h" -Vn RT_LIGHTS "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_lights_omm.h" -Vn RT_LIGHTS_OMM "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_fog.h" -Vn RT_FOG "$PSScriptRoot\rt_fog.cs_6_5.hlsl"
@@ -391,6 +395,9 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
   "NRD: $nrd"
   $nrd_include = @("-imsvc$nrd\Include")
   $nrd_library = @("$nrd\_Bin\NRD.lib", "$nrd\_Build\_deps\shadermake-build\ShaderMakeBlob.lib")
+  # NRD_BOUNCE_MOTION (R-1814: the Light Bounce front makes its REBLUR's motion at the grid; rt_d3d12.hpp binds t16 / u89
+  # for it) is not built yet: no add-on sets RT_SCENE_TRACE_MOTION until R-1022's add-on hunk lands, so it would only add
+  # the front's t16 load / u89 store. Test builds: RENODX_TW_CONTROL_DEFINES=NRD_BOUNCE_MOTION.
   foreach ($signal in $nrd_signals) {
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FRONT_$signal" -Fh "$out\rt_nrd_front_$signal.h" -Vn "RT_NRD_FRONT_$signal" "$PSScriptRoot\rt_nrd_front.hlsl"
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FINISH_$signal" -Fh "$out\rt_nrd_finish_$signal.h" -Vn "RT_NRD_FINISH_$signal" "$PSScriptRoot\rt_nrd_finish.hlsl"

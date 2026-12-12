@@ -160,6 +160,8 @@
 #include "rt_sway.h"              // dxc -Fh (build.ps1)
 #include "rt_trace.h"             // dxc -Fh (build.ps1)
 #include "rt_trace_omm.h"         // dxc -Fh (build.ps1)
+#include "rt_trace_ao_hit.h"      // dxc -Fh (build.ps1)
+#include "rt_trace_ao_hit_omm.h"  // dxc -Fh (build.ps1)
 // NVIDIA's SHaRC (NVIDIA RTX SDKs License; build.ps1 compiles its headers into these when build\downloads\sharc holds
 // them): SHaRC Radiance Cache.
 #if __has_include("rt_path_sharc.h")
@@ -1085,7 +1087,7 @@ class RtScene12 {
     const Clock::time_point rooms_made = Clock::now();
     // The passes: t0 the TLAS (root SRV); the table (Descriptor); b0 the settings, b1 a dispatch's (root constants); t8
     // the capture table, u6 / u7 / u8 the micromaps' buffers (root descriptors); s0 linear wrap.
-    const std::array<D3D12_DESCRIPTOR_RANGE, 6> ranges = {{
+    const std::array<D3D12_DESCRIPTOR_RANGE, 7> ranges = {{
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = SRV_COUNT, .BaseShaderRegister = 1, .OffsetInDescriptorsFromTableStart = 0},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = LIGHT - SRV_COUNT, .BaseShaderRegister = 0,
          .OffsetInDescriptorsFromTableStart = SRV_COUNT},
@@ -1094,8 +1096,10 @@ class RtScene12 {
         // Paths (v8): t10-t14, u10-u21; the local lights' mask (v9) u22; ReSTIR GI's reservoirs u23-u26; the fog (v11) u27.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = CACHE_KEYS - PREVIOUS_COLOR, .BaseShaderRegister = 10,
          .OffsetInDescriptorsFromTableStart = PREVIOUS_COLOR},
-        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = DESCRIPTOR_COUNT - CACHE_KEYS, .BaseShaderRegister = 10,
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = RENDER_MOTION - CACHE_KEYS, .BaseShaderRegister = 10,
          .OffsetInDescriptorsFromTableStart = CACHE_KEYS},
+        // The Light Bounce REBLUR front's render motion (R-1814): t16.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 16, .OffsetInDescriptorsFromTableStart = RENDER_MOTION},
     }};
     const std::array<D3D12_ROOT_PARAMETER, 13> parameters = {{
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0}},
@@ -1128,7 +1132,8 @@ class RtScene12 {
         .pStaticSamplers = &sampler,
     };
     ComPtr<ID3DBlob> serialized;
-    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = DESCRIPTOR_COUNT * TABLES,
+    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                                                  .NumDescriptors = SHARC_CLEAR_VIEWS + static_cast<UINT>(SLOTS * SHARC_BUFFERS),
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
         || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
@@ -1142,6 +1147,7 @@ class RtScene12 {
 #endif
     // DXR 1.2: the ray queries that use the micromaps; else (or when they fail) DXR 1.1.
     dxr12_ = dxr12_ && MakePso(RT_TRACE_OMM, sizeof(RT_TRACE_OMM), &trace_pipeline_)
+             && MakePso(RT_TRACE_AO_HIT_OMM, sizeof(RT_TRACE_AO_HIT_OMM), &trace_ao_hit_pipeline_)
              && MakePso(RT_BOUNCE_OMM, sizeof(RT_BOUNCE_OMM), &bounce_pipeline_) && MakePso(RT_PATH_OMM, sizeof(RT_PATH_OMM), &path_pipeline_)
              && MakePso(RT_REFLECT_OMM, sizeof(RT_REFLECT_OMM), &reflect_pipeline_) && MakePso(RT_REUSE_OMM, sizeof(RT_REUSE_OMM), &reuse_pipeline_)
              && MakePso(RT_REFLECT_RESERVOIR_OMM, sizeof(RT_REFLECT_RESERVOIR_OMM), &reflect_reservoir_pipeline_)
@@ -1149,6 +1155,7 @@ class RtScene12 {
              && (!QUERY_TWINS || MakePso(RT_CACHE_FILL_OMM, sizeof(RT_CACHE_FILL_OMM), &cache_fill_pipeline_));
     if (!dxr12_) {
       trace_pipeline_.Reset();
+      trace_ao_hit_pipeline_.Reset();
       bounce_pipeline_.Reset();
       path_pipeline_.Reset();
       reflect_pipeline_.Reset();
@@ -1159,6 +1166,7 @@ class RtScene12 {
       cache_fill_pipeline_.Reset();
     }
     if ((!trace_pipeline_ && !MakePso(RT_TRACE, sizeof(RT_TRACE), &trace_pipeline_))
+        || (!trace_ao_hit_pipeline_ && !MakePso(RT_TRACE_AO_HIT, sizeof(RT_TRACE_AO_HIT), &trace_ao_hit_pipeline_))
         || (!bounce_pipeline_ && !MakePso(RT_BOUNCE, sizeof(RT_BOUNCE), &bounce_pipeline_)) || !MakePso(RT_SOFT, sizeof(RT_SOFT), &soft_pipeline_)
         || !MakePso(RT_SCENE_DATA, sizeof(RT_SCENE_DATA), &scene_data_pipeline_) || !MakePso(RT_PLACE, sizeof(RT_PLACE), &place_pipeline_)
         || (!path_pipeline_ && !MakePso(RT_PATH, sizeof(RT_PATH), &path_pipeline_))
@@ -1533,6 +1541,11 @@ class RtScene12 {
       for (const auto& [code, bytes, state, name] : sharc_pipelines) {
         if (sharc_failed_.empty() && !MakePso(code, bytes, state)) sharc_failed_ = name;
       }
+      // R-1813: the clears' CPU views (ClearUnorderedAccessViewUint takes one from a heap the shaders do not see).
+      const D3D12_DESCRIPTOR_HEAP_DESC clear_views = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = SHARC_BUFFERS};
+      if (sharc_failed_.empty() && FAILED(device_->CreateDescriptorHeap(&clear_views, IID_PPV_ARGS(sharc_clear_views_.GetAddressOf())))) {
+        sharc_failed_ = "clear views";
+      }
       if (!sharc_failed_.empty()) {
         for (const auto& sharc_pipeline : sharc_pipelines) std::get<2>(sharc_pipeline)->Reset();
       }
@@ -1812,6 +1825,8 @@ class RtScene12 {
       signal->failed = false;
     }
     nrd_bounce_hit_distance_.Reset();
+    nrd_bounce_motion_.Reset();
+    nrd_bounce_motion_failed_ = false;
     sun_toward_ = {};
     for (Slot& slot : slots_) slot.sun_copied = false;
 #endif
@@ -2277,6 +2292,10 @@ class RtScene12 {
         UseName{"reuse_surface_1", SURFACE_NORMAL, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[1]); }},
         UseName{"reuse_surface_0", SURFACE_ORIGINS, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[0]); }},
         UseName{"reuse_surface_2", SURFACE_ORIGINS + 1, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[2]); }},
+#if defined(RENODX_NRD)
+        UseName{"nrd_bounce_motion", BOUNCE_MOTION, [](RtScene12* scene) { return std::addressof(scene->nrd_bounce_motion_); }},
+#endif
+        UseName{"motion", RENDER_MOTION, [](RtScene12* scene) { return std::addressof(scene->motion_); }},
         buffer("tlas", [](RtScene12* scene) { return std::addressof(scene->tlas_); }),
         buffer("tlas_scratch", [](RtScene12* scene) { return std::addressof(scene->tlas_scratch_); }),
         buffer("scratch", [](RtScene12* scene) { return std::addressof(scene->scratch_); }),
@@ -2811,7 +2830,10 @@ class RtScene12 {
         }
         add(chunk.data(), chunk.subspan(bake_at), std::move(bake), draw.slice);
       }
-      const bool gpu = gpu_micromaps_ && (rebake.block->rt_flags & dlaa_bridge::RT_GPU_MICROMAPS) != 0;
+      // RENODX_TW_PLAY_CPU_MICROMAPS (tests: C6's CPU-bake arm, J2 with GPU Micromap Baking off): the CPU bakes, whatever
+      // the recording's baker.
+      const bool gpu = gpu_micromaps_ && (rebake.block->rt_flags & dlaa_bridge::RT_GPU_MICROMAPS) != 0
+                       && GetEnvironmentVariableW(L"RENODX_TW_PLAY_CPU_MICROMAPS", nullptr, 0) == 0;
       if (gpu) {
         // A request's GPU bakes at most (BakeMicromapsOnGpu's budget) a list, their UVs and masks uploaded; their outputs
         // read back as the journal's (AdvanceMicromaps).
@@ -4620,10 +4642,8 @@ class RtScene12 {
     // once the GPU is past this request: the old scene's voxels at
     // the same world positions would blend into the new one's for up to SHARC_STALE_FRAMES (64; R-1564). Here, before the
     // frame's Light Bounce, not in Paths: a first frame with Path Tracing off reaches no Paths request that uses SHaRC.
-    // Deviation (cite-and-deviate): SHaRC's guide clears its buffers to 0 (docs\Integration.md:28) and RTXPT clears them
-    // on a scene reload (SharcIntegration.cpp:318-330); ours makes them again, as their first use does, as committed
-    // buffers (D3D12_HEAP_FLAG_NONE: "almost always zeroed", d3d12_heap_flags.md:108): the helper binds them as root UAVs
-    // and has no clear pass or UAV descriptors for them. The recorder's census reads all three zero after it (R-1564).
+    // The Paths request that next uses SHaRC makes them again and clears them to 0 (R-1813) [NV: SHARC
+    // docs\Integration.md:28; RTXPT SharcIntegration.cpp:318-330 on a scene reload].
     if (version >= 24 && shared.rt_kept_frames == 1) {
       for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
         if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
@@ -5191,9 +5211,49 @@ class RtScene12 {
         }
       }
 #if defined(RENODX_NRD)
-      // The reflections' REBLUR is over the render pixels; the Light Bounce's over its grid's texels: camera only.
-      ID3D12Resource* const nrd_motion = (nrd_signal != nullptr && reflections) ? NrdMotion(shared) : nullptr;
-      if (nrd_motion != nullptr) textures.emplace_back(nrd_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      // REBLUR's IN_MV, surface motion with the objects' [NV: NRD README.md:437-442]: the reflections' REBLUR is over the
+      // render pixels (NrdMotion's texture). No motion this frame: none to Run, the camera's alone (a zero texture would pin
+      // the history to the screen).
+      ID3D12Resource* const render_motion = ((nrd_signal != nullptr) ? NrdMotion(shared) : nullptr);
+      ID3D12Resource* nrd_motion = (reflections ? render_motion : nullptr);
+      if (nrd_motion != nullptr) {
+        textures.emplace_back(render_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      }
+#if defined(NRD_BOUNCE_MOTION)
+      // R-1814: the Light Bounce's REBLUR is over its grid's texels: its front writes the render motion at each texel's
+      // centre pixel, in texels, into nrd_bounce_motion_ (rt_nrd_front.hlsl NRD_BOUNCE_MOTION; a test define until R-1022's
+      // add-on hunk sets RT_SCENE_TRACE_MOTION, build.ps1). t16 / u89 name motion_ and that texture once it exists; they
+      // are rewritten only when what they name changes, after the GPU is past every list that may still read them (one
+      // table for every slot). Whether this frame has motion is Run's argument alone.
+      if (nrd_signal != nullptr && !reflections) {
+        if (nrd_bounce_motion_) {
+          const D3D12_RESOURCE_DESC made = nrd_bounce_motion_->GetDesc();
+          if (made.Width < shared.rt_bounce_width || made.Height < shared.rt_bounce_height) {
+            releases_.push_back({.value = own_value_ + 1, .resource = std::move(nrd_bounce_motion_)});
+          }
+        }
+        // Made at positions_ / the scale rounded up: never smaller than the grid.
+        if (render_motion != nullptr && !nrd_bounce_motion_ && !nrd_bounce_motion_failed_
+            && !Texture(DXGI_FORMAT_R16G16_FLOAT, std::addressof(nrd_bounce_motion_), D3D12_RESOURCE_STATE_COMMON, std::max(shared.rt_bounce_scale, 1u))) {
+          nrd_bounce_motion_failed_ = true;
+          slow_report_ += std::format("{}[TW ray tracing] NRD REBLUR (Light Bounce): no memory for its motion texture: camera motion only",
+                                      slow_report_.empty() ? "" : "\n");
+        }
+        const std::array<ID3D12Resource*, 2> named = {(nrd_bounce_motion_ ? motion_.Get() : nullptr), nrd_bounce_motion_.Get()};
+        if (named != bounce_motion_views_ && WaitFor(own_value_)) {
+          device_->CreateShaderResourceView(named[0], &RENDER_MOTION_VIEW, Descriptor(RENDER_MOTION));
+          device_->CreateUnorderedAccessView(named[1], nullptr, &BOUNCE_MOTION_VIEW, Descriptor(BOUNCE_MOTION));
+          bounce_motion_views_ = named;
+        }
+        if (named == bounce_motion_views_ && named[1] != nullptr) {
+          textures.emplace_back(named[0], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+          textures.emplace_back(named[1], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          if (render_motion != nullptr) {
+            nrd_motion = named[1];
+          }
+        }
+      }
+#endif
 #endif
       std::vector<D3D12_RESOURCE_BARRIER> barriers;
       for (const auto& [resource, used] : textures) barriers.push_back(Transition(resource, D3D12_RESOURCE_STATE_COMMON, used));
@@ -5311,14 +5371,21 @@ class RtScene12 {
         if (history_valid_) flags |= PATH_HISTORY_VALID;
         if (cache_filled_) flags |= PATH_CACHE_VALID;
         // Ray Reconstruction denoises the frame: the reflections' hit distance for it (their history and filter stay: RR
-        // alone left them noisy, ATN's debug33).
+        // alone left them noisy, ATN's debug33). RR_REFLECT_RAW (#48, R-1820, swd_1211 B4; with rt_reflect_filter's half, a
+        // build define until water14b's verdict): under RR neither the history nor the Steadier Water clamp, RR the one
+        // denoiser given independent samples [NV: DLSS-RR Integration Guide 3.5, rrg.txt:712-713, :756-757].
         const bool raw = reflections && (requested & dlaa_bridge::RT_REFLECTIONS_RAW) != 0;
+#if defined(RR_REFLECT_RAW)
+        const bool rr_sole_denoiser = raw;
+#else
+        constexpr bool rr_sole_denoiser = false;
+#endif
         if (raw) flags |= PATH_RAW;
         if (reflections && (requested & dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE) != 0) flags |= PATH_SQUARED_LOBE;
         if (reflections && (requested & dlaa_bridge::RT_REFLECTIONS_FOG) != 0) flags |= PATH_REFLECT_FOG;
-        if (reflections && (requested & dlaa_bridge::RT_REFLECTIONS_STEADY) != 0) flags |= PATH_REFLECT_STEADY;
+        if (reflections && !rr_sole_denoiser && (requested & dlaa_bridge::RT_REFLECTIONS_STEADY) != 0) flags |= PATH_REFLECT_STEADY;
         if (nrd_light) flags |= PATH_NRD;
-        if (reflections && specular_history_valid_ && specular_frame_ + 1 == frame) flags |= PATH_SPECULAR_HISTORY;
+        if (reflections && !rr_sole_denoiser && specular_history_valid_ && specular_frame_ + 1 == frame) flags |= PATH_SPECULAR_HISTORY;
         // Reflection Reuse from ReSTIR GI (v19): this frame's reservoirs (the Light Bounce's request before this one used set
         // reuse_parity_ then and turned it).
         if (reflections && version >= 19 && (requested & dlaa_bridge::RT_REFLECTIONS_REUSE) != 0 && reuse_frame_ == frame) {
@@ -5503,8 +5570,13 @@ class RtScene12 {
         // _RTXDI (the reference build) RTXDI's spatial resampling in the reuse's place, its bias correction RENODX_TW_REUSE_BIAS's;
         // _VALIDATE_* Validate's parts and _NO_HISTORY_CLAMP the history's ClampWeight (part C's bisection) (rt_path.hlsli).
         // The suspects', G1's and Validate's switches (REUSE_SUSPECT_BITS) run only in the reference build's REUSE_TESTS
-        // shaders, which take the place of Near / Lean Reuse; the usual paths read only _VALIDATE_KEEP_LIGHT's (Balanced
-        // ReSTIR Light's, with its REUSE_BALANCED reuse builds), so that switch alone changes a player build's paths too.
+        // shaders, which take the place of Near / Lean Reuse; the usual paths read only _VALIDATE_KEEP_LIGHT's, so that
+        // switch alone changes a player build's paths too. The kept light is RTXDI GI's handling of the radiance (its
+        // temporal reuse keeps the stored radiance, never a re-read: GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229;
+        // rt_path.hlsli:1484-1487). Validate's pass [REF kajiya: rtdgi diffuse_validate.rgen.hlsl:82, :97-104,
+        // restir_temporal.hlsl:328] and its refresh of the light (light_now) [REF kajiya: diffuse_validate.rgen.hlsl:89-90
+        // writes the re-traced radiance; OURS: HitLight at the stored hit, no 20 % hit-distance gate]; tying the kept light
+        // to the bias mode [OURS: unmeasured; R-1847's PIC-REF (Basic + kept / + _TEST_REUSE_REFRESH / + _NO_VALIDATE) picks].
         // Without a log line: in any other build the usual shaders run;
         // with SHaRC its paths do (the reuse is the tests'), with Torch and Fire Light in the Light Bounce its reuse does
         // (the paths are the tests'). _VALIDATE_RESCALE and _VALIDATE_KEEP_CHROMA mean nothing under TORCH_REGIR (the
@@ -5560,47 +5632,70 @@ class RtScene12 {
           return tests;
         }();
         // Balanced ReSTIR Light (RT_PATH_REUSE_BALANCED, older addons never set it) where its twins were made: Validate's
-        // kept light in the paths' constants and the reuse's REUSE_BALANCED twin (G1 Basic), both or neither; with
+        // kept light in the paths' constants and the reuse's REUSE_BALANCED twin (G1 Basic), both or neither. The kept light
+        // is RTXDI GI's form (GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229); the Validate pass and its refresh
+        // are kajiya's [REF, above]; tying the bit to the bias mode is [OURS: unmeasured; R-1847's PIC-REF picks]. With
         // RT_PATH_REUSE_BALANCED_RAYTRACED (older addons never set it) its REUSE_BALANCED_RAYTRACED twin (G1 Raytraced) where
         // those were made, else the Basic one.
         const bool balanced = (requested & dlaa_bridge::RT_PATH_REUSE_BALANCED) != 0 && reuse_balanced_pipelines_[0];
+        // RENODX_TW_TEST_REUSE_REFRESH (recorder / reference builds, tests only: R-1847's PIC-REF arm): Basic without the kept
+        // light, so Validate refreshes it (light_now) as the other reuse forms do.
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+        static const bool keep_light = GetEnvironmentVariableW(L"RENODX_TW_TEST_REUSE_REFRESH", nullptr, 0) == 0;
+#else
+        constexpr bool keep_light = true;
+#endif
+        // Bounce History Check (the player's row, rt_restir_flags): RTXDI's form, Validate's pass left out (REUSE_TEST_NO_VALIDATE,
+        // every bounce path's Validate; the reflections' own history keeps theirs) [REF RTXDI GI/TemporalResampling.hlsli:171,
+        // GI/Reservoir.hlsli:229]; kajiya's, its refresh in Basic too (no kept light) [REF kajiya rtdgi
+        // diffuse_validate.rgen.hlsl:89-90]. Neither: today's.
+        const bool history_rtxdi = (restir_flags & dlaa_bridge::RT_RESTIR_HISTORY_RTXDI) != 0;
+        const bool history_kajiya = (restir_flags & dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA) != 0;
         const bool torch_light = path_traced && light_count != 0 && (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0;
 #if defined(RENODX_REGIR)
         // Torch Light in Path-Traced GI's ReGIR (PT DI step 3, T2): RTXDI's onion of cells around the camera (its defaults,
         // 5 detail and 10 coverage layers, the radii in cells: REGIR_CELL_SIZE), REGIR_LIGHTS_PER_CELL lights a cell picked
-        // uniformly from REGIR_BUILD_SAMPLES, no jitter (its dev: below); uniform outside.
+        // uniformly from REGIR_BUILD_SAMPLES, RTXDI's sampling jitter (REGIR_SAMPLING_JITTER); uniform outside.
         static const auto [onion_parameters, onion_slots] = [] {
-          rtxdi::RISBufferSegmentAllocator cells;
-          const rtxdi::ReGIRContext context({.mode = rtxdi::ReGIRMode::Onion, .lightsPerCell = REGIR_LIGHTS_PER_CELL}, cells);
-          const rtxdi::ReGIROnionCalculatedParameters calculated = context.GetReGIROnionCalculatedParameters();
-#if defined(RENODX_REFERENCE)
-          // RENODX_TW_TEST_REGIR_CELL=<metres> (reference builds, tests only: W0c FIND 2's A / B, fw2_ G5): cells of
-          // that size in place of REGIR_CELL_SIZE, read once; a player's helper has REGIR_CELL_SIZE alone.
-          const float cell_size = [] {
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+          // Tests only (read once; a player's helper has the constants alone): RENODX_TW_TEST_REGIR_CELL=<metres> (W0c FIND
+          // 2's A / B, fw2_ G5) in place of REGIR_CELL_SIZE; RENODX_TW_TEST_REGIR_LIGHTS=<n> in place of
+          // REGIR_LIGHTS_PER_CELL (1-1024: the build's dispatch stays under 65535 groups) and RENODX_TW_TEST_REGIR_JITTER=<n> in
+          // place of REGIR_SAMPLING_JITTER, in RTXDI's UI units (regirSamplingJitter; the shader gets twice it; 0 = none, the
+          // form before 12-11) (swd_1211 C5's arms). Unset or unreadable: -1.
+          const auto asked = [](const wchar_t* name) {
             std::array<wchar_t, 32> value = {};
-            const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_TEST_REGIR_CELL", value.data(),
-                                                         static_cast<DWORD>(value.size()));
-            const float asked = (length != 0 ? std::wcstof(value.data(), nullptr) : 0.f);
-            return (asked > 0.f) ? asked : REGIR_CELL_SIZE;
-          }();
+            const DWORD length = GetEnvironmentVariableW(name, value.data(), static_cast<DWORD>(value.size()));
+            return (length != 0 && length < value.size()) ? std::wcstof(value.data(), nullptr) : -1.f;
+          };
+          const float asked_cell = asked(L"RENODX_TW_TEST_REGIR_CELL");
+          const float cell_size = (asked_cell > 0.f) ? asked_cell : REGIR_CELL_SIZE;
+          const float asked_lights = asked(L"RENODX_TW_TEST_REGIR_LIGHTS");
+          const uint32_t lights_per_cell = (asked_lights >= 1.f) ? static_cast<uint32_t>(std::min(asked_lights, 1024.f)) : REGIR_LIGHTS_PER_CELL;
+          const float asked_jitter = asked(L"RENODX_TW_TEST_REGIR_JITTER");
+          const float sampling_jitter = ((asked_jitter >= 0.f) ? asked_jitter : REGIR_SAMPLING_JITTER) * 2.f;
 #else
           constexpr float cell_size = REGIR_CELL_SIZE;
+          constexpr uint32_t lights_per_cell = REGIR_LIGHTS_PER_CELL;
+          constexpr float sampling_jitter = REGIR_SAMPLING_JITTER * 2.f;
 #endif
+          rtxdi::RISBufferSegmentAllocator cells;
+          const rtxdi::ReGIRContext context({.mode = rtxdi::ReGIRMode::Onion, .lightsPerCell = lights_per_cell}, cells);
+          const rtxdi::ReGIROnionCalculatedParameters calculated = context.GetReGIROnionCalculatedParameters();
           // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:129: localLightSamplingFallbackMode UNIFORM, not
           // Power_RIS, outside the onion: b4 has no light PDF texture (at most 128 lights; rt_rtxdi_bridge.hlsli's
           // header).
-          // dev: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:523:
-          // samplingJitter 0, not RTXDI's 2 (regirSamplingJitter 1, ReGIR.h:138, doubled): a surface reads the one
-          // cell it lies in; jitter would widen each cell's build radius by (jitter + 1)
-          // (PresamplingFunctions.hlsli:197), loosening, not breaking, the volume bound. ours, unmeasured.
+          // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:523:
+          // samplingJitter = regirSamplingJitter (1, ReGIR.h:138) x 2 (swd_1211 C5 / rvl4o S4; 0 before 12-11, ours,
+          // unmeasured): each cell's build radius widens by (jitter + 1) (PresamplingFunctions.hlsli:197).
           // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:132: localLightPresamplingMode UNIFORM candidates
           // for the cells, not Power_RIS: no light PDF texture; the cells do the locality (rt_rtxdi_bridge.hlsli's
           // header).
           ReGIR_Parameters parameters = {.commonParams = {.localLightSamplingFallbackMode = REGIR_LOCAL_LIGHT_FALLBACK_MODE_UNIFORM,
                                                           .risBufferOffset = context.GetReGIRCellOffset(),
-                                                          .lightsPerCell = REGIR_LIGHTS_PER_CELL,
+                                                          .lightsPerCell = lights_per_cell,
                                                           .cellSize = cell_size,
-                                                          .samplingJitter = 0.f,
+                                                          .samplingJitter = sampling_jitter,
                                                           .localLightPresamplingMode = REGIR_LOCAL_LIGHT_PRESAMPLING_MODE_UNIFORM,
                                                           .numRegirBuildSamples = REGIR_BUILD_SAMPLES}};
           for (size_t index = 0; index < calculated.regirOnionLayers.size(); ++index) {
@@ -5650,9 +5745,11 @@ class RtScene12 {
                                 | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_TAIL_SKY) != 0) ? LIGHTS_TAIL_SKY : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_SHORT_RANGE) != 0) ? LIGHTS_SHORT_RANGE : 0u),
-            // Balanced ReSTIR Light's kept light: the test bit the player's paths read (rt_path.hlsli REUSE_SUSPECTS; the
-            // tests pipelines' choice stays the environment's).
-            .reuse_tests = reuse_tests | (balanced ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
+            // Balanced ReSTIR Light's kept light (RTXDI GI's stored radiance): the test bit the player's paths read
+            // (rt_path.hlsli REUSE_SUSPECTS; the tests pipelines' choice stays the environment's). Tied to the bias mode:
+            // [OURS: no measurement; R-1847's PIC-REF picks].
+            .reuse_tests = reuse_tests | (history_rtxdi ? REUSE_TEST_NO_VALIDATE : 0u)
+                           | ((balanced && keep_light && !history_kajiya) ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
         };
         std::copy_n(shared.rt_view_projection, 16, constants.view_projection.begin());
         std::copy_n(previous_view_projection_.begin(), 16, constants.previous_view_projection.begin());
@@ -6012,7 +6109,47 @@ class RtScene12 {
           }
         }
         for (size_t index = 0; index < sharc_buffers_.size() && sharc; ++index) {
+          const ID3D12Resource* const kept = sharc_buffers_[index].Get();
           sharc = GrowBuffer(std::addressof(sharc_buffers_[index]), uint64_t{SHARC_ENTRIES} * SHARC_STRIDES[index]);
+          if (sharc && sharc_buffers_[index].Get() != kept) {
+            sharc_uncleared_ |= 1u << index;
+          }
+        }
+        if (sharc && sharc_uncleared_ != 0) {
+          // R-1813: a buffer just made is cleared to 0 before its first update: "All buffers should be initially cleared
+          // with '0'" [NV: SHARC docs\Integration.md:28]; RTXPT clears all three [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp
+          // :477-482] (key 0: an empty slot, HashGridTypes.h:15). A committed buffer is only "almost always zeroed".
+          // TRACE_TEST_SHARC_DIRTY (tests only, R-1813's proof): filled with SHARC_DIRTY first; TRACE_TEST_SHARC_NO_CLEAR (its
+          // must-fail mutant): no clear to 0.
+          Mark(list, L"SHaRC clear");
+          const D3D12_GPU_DESCRIPTOR_HANDLE visible_start = descriptors_->GetGPUDescriptorHandleForHeapStart();
+          const D3D12_CPU_DESCRIPTOR_HANDLE hidden_start = sharc_clear_views_->GetCPUDescriptorHandleForHeapStart();
+          for (UINT index = 0; index < SHARC_BUFFERS; ++index) {
+            if ((sharc_uncleared_ & (1u << index)) == 0) continue;
+            ID3D12Resource* const buffer = sharc_buffers_[index].Get();
+            const UINT visible = SHARC_CLEAR_VIEWS + (static_cast<UINT>(slot_index) * SHARC_BUFFERS) + index;
+            const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                           .Buffer = {.NumElements = static_cast<UINT>(buffer->GetDesc().Width / 4), .Flags = D3D12_BUFFER_UAV_FLAG_RAW}};
+            const D3D12_CPU_DESCRIPTOR_HANDLE hidden = {.ptr = hidden_start.ptr + (index * descriptor_size_)};
+            device_->CreateUnorderedAccessView(buffer, nullptr, &view, hidden);
+            device_->CreateUnorderedAccessView(buffer, nullptr, &view, Descriptor(visible));
+            [[maybe_unused]] const D3D12_GPU_DESCRIPTOR_HANDLE shown = {.ptr = visible_start.ptr + (uint64_t{visible} * descriptor_size_)};
+            auto to_clear = Transition(buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            list->ResourceBarrier(1, &to_clear);
+#if defined(TRACE_TEST_SHARC_DIRTY)
+            static constexpr std::array<UINT, 4> DIRTY = {SHARC_DIRTY, SHARC_DIRTY, SHARC_DIRTY, SHARC_DIRTY};
+            list->ClearUnorderedAccessViewUint(shown, hidden, buffer, DIRTY.data(), 0, nullptr);
+            list->ResourceBarrier(1, &uav_barrier);
+#endif
+#if !defined(TRACE_TEST_SHARC_NO_CLEAR)
+            static constexpr std::array<UINT, 4> EMPTY = {};
+            list->ClearUnorderedAccessViewUint(shown, hidden, buffer, EMPTY.data(), 0, nullptr);
+#endif
+            // Back to COMMON (the census's copy before the update expects it; the update promotes it again).
+            std::swap(to_clear.Transition.StateBefore, to_clear.Transition.StateAfter);
+            list->ResourceBarrier(1, &to_clear);
+          }
+          sharc_uncleared_ = 0;
         }
         if (sharc) {
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());
@@ -6020,8 +6157,8 @@ class RtScene12 {
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, sharc_buffers_[2]->GetGPUVirtualAddress());
           if (sharc_frame_ != frame) {
 #if defined(RENODX_RECORDER)
-            // The census's copy of all three buffers. `before` (ahead of this frame's update): no access in this list yet,
-            // so they rest in COMMON (decayed after their last list, or just made); after the resolve they are in UAV.
+            // The census's copy of all three buffers. `before` (ahead of this frame's update): in COMMON (decayed after their
+            // last list, or just made and cleared, the clear above handing them back in COMMON); after the resolve in UAV.
             const auto census_copy = [&](bool before) {
               sharc_test_.readback = Buffer(SHARC_ENTRIES * (SHARC_STRIDES[0] + SHARC_STRIDES[1] + SHARC_STRIDES[2]), D3D12_HEAP_TYPE_READBACK,
                                             D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -6327,8 +6464,18 @@ class RtScene12 {
         // Its default hitDistanceParameters (NRDSettings.h: 3, 0.1, 20) must equal the front's (rt_nrd_front.hlsl
         // HIT_DISTANCE_PARAMETERS; rt_scene.hlsli REBLUR_HIT_DISTANCE_PARAMETERS after D-25 S1a).
         const nrd::ReblurSettings reblur = {};
+        // The grid's motion the front wrote (NRD_BOUNCE_MOTION builds), read through Run (its screen_motion's state).
+        const bool grid_motion = (!reflections && nrd_motion != nullptr);
+        if (grid_motion) {
+          const auto to_read = Transition(nrd_motion, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+          list->ResourceBarrier(1, &to_read);
+        }
         nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, nrd_width, nrd_height, &reblur,
                                                   nrd_motion);
+        if (grid_motion) {
+          const auto read = Transition(nrd_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          list->ResourceBarrier(1, &read);
+        }
         if (nrd_light_ran) {
           ID3D12Resource* const output = reflections ? reflection_.Get() : bounce_.Get();
           nrd_signal->denoiser->Finish(list, reflections ? nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST : nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST, positions_.Get(),
@@ -6789,9 +6936,11 @@ class RtScene12 {
   static constexpr size_t MICROMAP_GPU_BAKES = 8;
   static constexpr uint32_t MICROMAP_GPU_TRIANGLES = 1u << 15;
   static constexpr UINT OMM_DESCRIPTORS = 65536;
-  // Grass's finest micromap level (leaves': 6): new grass's shadows wait for its bakes (ATN's debug28: still a visible
-  // delay), and level 6 is four times the work.
-  static constexpr int GRASS_MICROMAP_LEVEL = 5;
+  // Grass's finest micromap level, both bakers, as leaves': RTXPT's MaxSubdivisionLevel 6 [NV: RTXPT
+  // Rtxpt\OpacityMicroMap\OmmBaker.h:115-117] (swd_1211 C6, host 24). J2 (swj_1211), by a proxy (rebake at load): GPU
+  // baker bake time x1.02 of level 5's, OMM data 204 KB -> 786 KB, the frame 0.033 ms faster; CPU baker (swl4_1211
+  // c6_cpu_bake_job, RENODX_TW_PLAY_CPU_MICROMAPS) 31.7 / 31.2 ms -> 35.8 ms = x1.13, 2.6 -> 2.9 frames at 12.4 ms.
+  static constexpr int GRASS_MICROMAP_LEVEL = 6;
   // The scene data pass's garbage count (rt_scene_data.cs_6_5.hlsl): three counts, the example's capture, its vertices.
   static constexpr UINT LEFT_OUT_BYTES = 64;
   // A request slower than this on the GPU is reported (ms), at most this many times.
@@ -6913,6 +7062,11 @@ class RtScene12 {
     // u88 (U3 item 4): the unified mode's paired-neighbour patterns (rt_path.hlsli pairing; made at the first mode frame
     // that asks its arm, null otherwise and in builds without the mode).
     PAIRING = SURFACE_ORIGINS + 2,
+    // u89 (R-1814): the Light Bounce REBLUR's IN_MV at its grid (rt_nrd_front.hlsl bounce_motion; nrd_bounce_motion_).
+    BOUNCE_MOTION,
+    // t16, an SRV range of its own after the UAVs: the render pixels' motion that front reads (render_motion; motion_).
+    // Both null without this frame's motion (NrdMotion).
+    RENDER_MOTION,
     DESCRIPTOR_COUNT,
   };
   // The registers (the last UAV range starts at u10 with CACHE_KEYS).
@@ -6927,13 +7081,21 @@ class RtScene12 {
   static_assert(DI_RESERVOIRS - CACHE_KEYS + 10 == 80);
   static_assert(DI_OFFSETS - CACHE_KEYS + 10 == 81);
   static_assert(DI_LIGHT - CACHE_KEYS + 10 == 82 && DI_ORIGIN - CACHE_KEYS + 10 == 84);
-  static_assert(SURFACE_ORIGINS - CACHE_KEYS + 10 == 86 && PAIRING - CACHE_KEYS + 10 == 88 && DESCRIPTOR_COUNT - CACHE_KEYS + 10 == 89);
+  static_assert(SURFACE_ORIGINS - CACHE_KEYS + 10 == 86 && PAIRING - CACHE_KEYS + 10 == 88 && BOUNCE_MOTION - CACHE_KEYS + 10 == 89);
+  static_assert(RENDER_MOTION == BOUNCE_MOTION + 1 && DESCRIPTOR_COUNT == RENDER_MOTION + 1);
+  // Their views (R16G16_FLOAT as rt_nrd_front.hlsl's float2; motion_ is RG16F).
+  static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC RENDER_MOTION_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                                         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                                         .Texture2D = {.MipLevels = 1}};
+  static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC BOUNCE_MOTION_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
 #else
   static constexpr UINT TABLES = 1;
 #endif
   static constexpr UINT SRV_COUNT = VISIBILITY;
+  // The AO rays' longest range: rt_trace's and the AO REBLUR's hit distance parameter A, one value (fqswl2 S6).
+  static constexpr float AMBIENT_RANGE_MAX = 100.02711f;
   // rt_path.hlsli's path flags and cache size.
   static constexpr uint32_t PATH_TRACING = 1;
   static constexpr uint32_t PATH_REFLECTIONS = 2;
@@ -7080,14 +7242,16 @@ class RtScene12 {
   static constexpr UINT LIGHT_CONSTANT_BYTES = (REGIR_OFFSET + sizeof(ReGIR_Parameters) + 255) / 256 * 256;
   // RTXDI's onion with its default layers (5 detail, 10 coverage: 2253 cells out to ~145 from the centre): cells of
   // REGIR_CELL_SIZE metres at the camera (~290 m out; past it every light picked uniformly), REGIR_LIGHTS_PER_CELL picks a
-  // cell (slots past the onion write nothing) of REGIR_BUILD_SAMPLES uniform candidates each (RTXDI's default), no jitter (a
-  // surface reads the one cell it lies in: the samplingJitter dev: at the paths' ReGIR parameters).
+  // cell (slots past the onion write nothing) of REGIR_BUILD_SAMPLES uniform candidates each (RTXDI's default), RTXDI's
+  // sampling jitter (REGIR_SAMPLING_JITTER: a surface reads a cell up to that many cells from its own).
   static constexpr float REGIR_CELL_SIZE = 2.f;
-  // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:78: 16 lights a cell, not 512: the lab cost gate's pick
-  // (B12C2, pdi3_): ReGIR cells 0.010 ms (budget 0.02) [G-1125-123]; 64 a cell x 32 samples cost 0.065 ms [G-1125-87].
-  static constexpr uint32_t REGIR_LIGHTS_PER_CELL = 16;
+  // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:78 lightsPerCell 512 (swd_1211 C5, host 31; 16 before, the
+  // lab cost gate's pick [G-1125-123]). The cells: 2253 x 512 x 8 B = 8.8 MiB. At most 128 lights: picks repeat.
+  static constexpr uint32_t REGIR_LIGHTS_PER_CELL = 512;
   // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:141 regirNumBuildSamples 8.
   static constexpr uint32_t REGIR_BUILD_SAMPLES = 8;
+  // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:138 regirSamplingJitter 1 (the shader gets twice it).
+  static constexpr float REGIR_SAMPLING_JITTER = 1.f;
 #else
   static constexpr UINT LIGHT_CONSTANT_BYTES = (LIGHT_KINDS_OFFSET + dlaa_bridge::RT_ALL_LIGHTS + 255) / 256 * 256;
 #endif
@@ -8055,11 +8219,16 @@ class RtScene12 {
 #else
     constexpr UINT unused_from = REF_CANDIDATE_BATCH;
 #endif
-    for (UINT descriptor = unused_from; descriptor < DESCRIPTOR_COUNT; ++descriptor) {
+    for (UINT descriptor = unused_from; descriptor < BOUNCE_MOTION; ++descriptor) {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
     }
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(REGIR_CELLS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_PAIRING, Descriptor(PAIRING));
+    device_->CreateUnorderedAccessView(nullptr, nullptr, &BOUNCE_MOTION_VIEW, Descriptor(BOUNCE_MOTION));
+    device_->CreateShaderResourceView(nullptr, &RENDER_MOTION_VIEW, Descriptor(RENDER_MOTION));
+#if defined(RENODX_NRD)
+    bounce_motion_views_ = {};
+#endif
 #if defined(RENODX_RTXDI_DI)
     device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_OFFSETS_NULL, Descriptor(DI_OFFSETS));
@@ -8629,7 +8798,7 @@ class RtScene12 {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC null_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
       for (UINT slot = 0; slot < DESCRIPTOR_COUNT; ++slot) {
         if (slot >= REF_CANDIDATE_BATCH && slot <= REF_STATE) continue;  // the reference's own outputs (both tables, below)
-        const bool written_slot = (slot >= SRV_COUNT && slot < LIGHT) || slot == BOUNCE || slot >= CACHE_KEYS;
+        const bool written_slot = (slot >= SRV_COUNT && slot < LIGHT) || slot == BOUNCE || (slot >= CACHE_KEYS && slot != RENDER_MOTION);
         if (written_slot) {
           device_->CreateUnorderedAccessView(nullptr, nullptr, &null_written, Descriptor(DESCRIPTOR_COUNT + slot));
         } else {
@@ -11556,7 +11725,7 @@ class RtScene12 {
             | (local_lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u) | (lights_in_bounce ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | (light_ratio ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
             | (smoke_scene ? TRACE_SMOKE : 0u) | (sheets_met_ ? TRACE_SHEETS : 0u)
             | (nrd_sun ? dlaa_bridge::RT_NRD : 0u) | (nrd_ambient ? TRACE_NRD_AMBIENT : 0u),
-        std::bit_cast<uint32_t>(std::clamp(shared.rt_ambient_range, 0.1f, 100.02711f)),
+        std::bit_cast<uint32_t>(std::clamp(shared.rt_ambient_range, 0.1f, AMBIENT_RANGE_MAX)),
         std::clamp(shared.rt_ambient_rays, 1u, 16u),
         shared.rt_width,
         shared.rt_height,
@@ -11834,7 +12003,8 @@ class RtScene12 {
       unified_primary_frame_ = frame;
     } else {
       Mark(list, L"trace");
-      list->SetPipelineState(trace_pipeline_.Get());
+      // NRD Hit Distance AO (RT_SCENE_AO_HIT_DISTANCE, under NRD's AO): rt_trace_ao_hit, NRD's hit-distance input.
+      list->SetPipelineState(((nrd_ambient && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE) != 0) ? trace_ao_hit_pipeline_ : trace_pipeline_).Get());
       if (profiling_) {
         // The profile's split: the sun's part, then the ambient's (rt_trace's PART_*), timed apart.
         list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1] | TRACE_PART_SUN, 1);
@@ -11984,10 +12154,23 @@ class RtScene12 {
     }
     bool nrd_ambient_ran = false;
 #if defined(RENODX_NRD)
-    if (nrd_ambient) {
+    // RENODX_TW_TEST_NRD_AO_RAW (recorder / reference builds, tests only: B1's truth route, many rays over held frames): no AO
+    // REBLUR, the ambient keeps rt_trace's raw mean normalized hit distance (R8; reported as denoised, so nothing else changes).
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    static const bool nrd_ao_raw = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_AO_RAW", nullptr, 0) != 0;
+#else
+    constexpr bool nrd_ao_raw = false;
+#endif
+    if (nrd_ambient && nrd_ao_raw) {
+      nrd_ambient_ran = true;
+    } else if (nrd_ambient) {
       Mark(list, L"NRD REBLUR (AO)");
-      // Its hit distance is the rays' open share of their range.
-      const nrd::ReblurSettings reblur = {.hitDistanceParameters = {.A = std::clamp(shared.rt_ambient_range, 0.1f, 100.f), .B = 0.f, .C = 1.f}};
+      // Its hit distance is rt_trace's mean of each ray's min(t, range) / range, a miss 1 (NRD's "normalized hit distance
+      // is AO" [NV: NRD.hlsli:55-58; README.md:333-344]), by the same parameters both ends.
+      // [OURS: A = the AO range, a player setting, where the rays end, so a miss is exactly 1 and the AO keeps a world-space
+      // radius; B = 0, C = 1; NRD's default is 3 m + 0.1 viewZ (NRDSettings.h:221-231). B = 0 is outside NRDSettings.h:226's
+      // "(> 0)": nothing divides by it (Reblur.cpp:334, NRD.hlsli:601).]
+      const nrd::ReblurSettings reblur = {.hitDistanceParameters = {.A = std::clamp(shared.rt_ambient_range, 0.1f, AMBIENT_RANGE_MAX), .B = 0.f, .C = 1.f}};
       nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, shared.rt_width, shared.rt_height, &reblur,
                                                    nrd_motion);
       if (nrd_ambient_ran) {
@@ -12629,8 +12812,10 @@ class RtScene12 {
     for (MicromapBake* bake : bakes) {
       Planned plan = {.bake = bake, .config = ommGpuDispatchConfigDescDefault(), .info = ommGpuPreDispatchInfoDefault()};
       ommGpuDispatchConfigDesc& config = plan.config;
-      config.bakeFlags = ommGpuBakeFlags_PerformSetupAndBake | ommGpuBakeFlags_ComputeOnly | ommGpuBakeFlags_Force32BitIndices
-                         | ommGpuBakeFlags_DisableTexCoordDeduplication;
+      // Texture-coordinate deduplication on, as RTXPT leaves it [NV: RTXPT Rtxpt\OpacityMicroMap\OmmBaker.h:123-126] and the
+      // SDK keeps it unless the coordinates are known unique (omm.h:732-734); R-1822. Its scratch comes out of the 64 MB
+      // budget below: a bake refused for it keeps its leaves alpha-tested and is logged (`why`).
+      config.bakeFlags = ommGpuBakeFlags_PerformSetupAndBake | ommGpuBakeFlags_ComputeOnly | ommGpuBakeFlags_Force32BitIndices;
       config.runtimeSamplerDesc = {.addressingMode = ommTextureAddressMode_Wrap, .filter = ommTextureFilterMode_Linear, .borderAlpha = 0.f};
       config.alphaMode = ommAlphaMode_Test;
       config.alphaTextureWidth = dlaa_bridge::RT_ATLAS_SIZE;
@@ -12670,7 +12855,10 @@ class RtScene12 {
     const auto fail_all = [&] {
       for (Planned& plan : planned) plan.bake->gpu_failed = true;
     };
-    if (planned.empty()) return;
+    if (planned.empty()) {
+      slow_report_ += std::format("{}[TW ray tracing] GPU micromap bake failed: {}.", slow_report_.empty() ? "" : "\n", why);
+      return;
+    }
     // The clamped UVs and the scratch (kept, grown: the SDK's transient pools "can be reused after baking", omm.h), the
     // request's outputs and the histograms' read-back.
     bool made = GrowBuffer(std::addressof(gpu.uvs), totals[0]);
@@ -14294,8 +14482,8 @@ class RtScene12 {
   uint64_t set_generation_ = 0;
   uint64_t micromap_logged_ = 0;                 // that line's time (GetTickCount64)
   bool micromaps_said_ = false;                  // the first bake's line
-  // The bakes' finest micromap levels: grass's, leaves' (the player's RENODX_TW_PLAY_MICROMAP_LEVEL and
-  // RENODX_TW_PLAY_LEAF_MICROMAP_LEVEL set them for its bakes, LoadRecordingState).
+  // The bakes' finest micromap levels: grass's on the GPU and the CPU baker, leaves' (the player's
+  // RENODX_TW_PLAY_MICROMAP_LEVEL sets both grass levels, RENODX_TW_PLAY_LEAF_MICROMAP_LEVEL the leaves', LoadRecordingState).
   int grass_micromap_level_ = GRASS_MICROMAP_LEVEL;
   int leaf_micromap_level_ = 6;
 #if defined(RENODX_OMM_SDK)
@@ -14442,6 +14630,7 @@ class RtScene12 {
   bool units_masked_ = false;  // grass among them
   ComPtr<ID3D12RootSignature> root_signature_;
   ComPtr<ID3D12PipelineState> trace_pipeline_;
+  ComPtr<ID3D12PipelineState> trace_ao_hit_pipeline_;  // NRD Hit Distance AO's (rt_trace_ao_hit)
   ComPtr<ID3D12PipelineState> soft_pipeline_;
 #if defined(RENODX_NRD)
   NrdSignal nrd_sun_;
@@ -14452,6 +14641,11 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> nrd_front_both_;
   bool nrd_front_both_failed_ = false;
   ComPtr<ID3D12Resource> nrd_bounce_hit_distance_;
+  // The Light Bounce REBLUR's IN_MV at its grid (BOUNCE_MOTION; R-1814, NRD_BOUNCE_MOTION builds), whether it could not be
+  // made (said once), and what t16 / u89 name now (RENDER_MOTION, BOUNCE_MOTION).
+  ComPtr<ID3D12Resource> nrd_bounce_motion_;
+  bool nrd_bounce_motion_failed_ = false;
+  std::array<ID3D12Resource*, 2> bounce_motion_views_ = {};
   std::array<float, 3> sun_toward_ = {};  // the last sun direction read back (Slot::sun_readback; 0: none yet)
 #endif
   ComPtr<ID3D12PipelineState> scene_data_pipeline_;
@@ -14558,13 +14752,23 @@ class RtScene12 {
   static constexpr uint64_t PATH_SER_RECORD = D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT;
   // SHaRC Radiance Cache (rt_sharc.hlsli; null pipelines: unavailable): the paths' SHaRC variants (the general one and
   // the one of one ray a texel, PATH_ONE_SAMPLE), its update and resolve,
-  // its buffers (SHARC_ENTRIES each of SHARC_STRIDES: the keys, a frame's sums, the resolved light; made at first use,
-  // zeroed as committed buffers are, kept while the paths use it, given back on a new scene) and the frame its update last ran.
+  // its buffers (SHARC_ENTRIES each of SHARC_STRIDES: the keys, a frame's sums, the resolved light; made at first use and
+  // cleared to 0 there (R-1813), kept while the paths use it, given back on a new scene) and the frame its update last ran.
+  // The clears' views: SHARC_BUFFERS in sharc_clear_views_ (CPU only) and, after the tables in descriptors_, SHARC_BUFFERS
+  // a slot from SHARC_CLEAR_VIEWS (a slot's own: a list still on the GPU keeps the views it cleared through).
   ComPtr<ID3D12PipelineState> sharc_path_pipeline_;
   ComPtr<ID3D12PipelineState> sharc_path_one_pipeline_;
   ComPtr<ID3D12PipelineState> sharc_update_pipeline_;
   ComPtr<ID3D12PipelineState> sharc_resolve_pipeline_;
-  std::array<ComPtr<ID3D12Resource>, 3> sharc_buffers_;
+  static constexpr UINT SHARC_BUFFERS = 3;
+  static constexpr UINT SHARC_CLEAR_VIEWS = DESCRIPTOR_COUNT * TABLES;
+  std::array<ComPtr<ID3D12Resource>, SHARC_BUFFERS> sharc_buffers_;
+  ComPtr<ID3D12DescriptorHeap> sharc_clear_views_;
+  uint32_t sharc_uncleared_ = 0;  // a bit a buffer made and not yet cleared
+#if defined(TRACE_TEST_SHARC_DIRTY)
+  // Not the census's SHARC_SENTINEL: a census that reads this read the buffers, not its own unwritten read-back.
+  static constexpr UINT SHARC_DIRTY = 0x5A5A5A5Au;
+#endif
   uint32_t sharc_frame_ = UINT32_MAX;
   std::string sharc_failed_;  // its pipeline that failed
   static constexpr uint32_t SHARC_ENTRIES = 1u << 21;  // rt_sharc.hlsli SHARC_CAPACITY
@@ -14912,7 +15116,7 @@ class RtScene12 {
   Moments moments_;
   // The resource-use log's (StartUses): the root signature's ranges and parameters, each pipeline's DXIL (KeepCode), the
   // log, its folder, file and the stems' DXIL written there.
-  std::array<D3D12_DESCRIPTOR_RANGE, 6> use_ranges_ = {};
+  std::array<D3D12_DESCRIPTOR_RANGE, 7> use_ranges_ = {};
   std::array<D3D12_ROOT_PARAMETER, 13> use_parameters_ = {};
   // Locked: the unified mode's pipeline worker writes it too (MakePso), beside the request thread.
   struct UseCode {
