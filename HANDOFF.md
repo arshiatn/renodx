@@ -46,6 +46,9 @@
 - [ ] R-1824 18:0x ATN: SHaRC scale 35 (RTXPT's value) default, 40 parked arm, 50 (SHaRC guide) control -> s35_1212 implementing
   (branch s35_1212 from hab 840583426), then Opus xHigh code review + merge to hab; V50 gate -> V35 (L5).
 - [ ] R-1819 18:0x: sgu1 done (verdict 3D344D27, 56/56, mutants 29/29); sgdef-pixel-u3 + ekf2 queued; words wait for a Fable xHigh re-check.
+- [ ] R-1819 18:1x: nsjc NO on the lmem judge .next (6 MUSTs) -> nsj fix round; ns_metrics.next swapped live; c5-r4 waits. spmis_s3v4: S3 view2 PASS.
+- [ ] R-969 / R-970 18:1x: design d_rrb_1212 done (Full bounce under RR = official fix; fog: measure first) -> rvrrb (Sonnet) + fqrrb (Fable, also sgdef 3D344D27) reviews.
+- [ ] R-1857 harness bounce scale 2 (Half) vs shipped Full: which RR words need a Full re-run (fqrrb answers).
 - [ ] R-1849: r49pt_1212 8e6c4752f (a2 = 1 neighbour); if a2 wins, tell ATN RR behaviour is ours + fix Matched / Near twins.
 - [ ] R-1812 newest helper for ATN's install: hab 840583426 (helper 412BE388, rec E1B68584, ref 8E48D7CC; fx12 merged).
 - [ ] Game batch (R-1623 / R-1854 / R-1835; after agents): f16-timing, shd3-S4, SPMIS S3 view 1 / S6, f16 Q6 / B5-c / B5-d / B2-c / B3-b / B3-c / Q5.
