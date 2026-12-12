@@ -233,11 +233,15 @@ if ($rtxdi_found) {
 # RENODX_HANG_TEST): R-1631's SHaRC arms (RENODX_TW_TEST_SHARC_ARM; on 1.6.5 depth 4 with cache resampling and the reflections'
 # SHaRC build at 4K hung the 5090): the update at depth 4 without (d4) and with (d4r) resampling, each with its ReGIR twin,
 # and the reflections' SHaRC builds; R-952's template probe needs no shader (RENODX_TW_TEST_TEMPLATE_NO_GEOMETRY).
-Remove-Item "$out\rt_hang_test_build.h", "$out\rt_sharc_update_d4*.h", "$out\rt_reflect_sharc*.h" -ErrorAction SilentlyContinue
+# R-1854's arms: d3r2 = RTXPT 1.9.0's pair, depth 3 + SHARC_RESAMPLING_DEPTH_MIN 2 (Rtxpt\Shaders\Bindings\SharcBindings.hlsli:23-26),
+# d3r2_fp16 = d3r2 + SHARC_USE_FP16=1 (SharcCommon.h:122-124) [OURS: a smaller per-thread state, a fallback only if d3r2 hangs].
+Remove-Item "$out\rt_hang_test_build.h", "$out\rt_sharc_update_d4*.h", "$out\rt_sharc_update_d3*.h", "$out\rt_reflect_sharc*.h" -ErrorAction SilentlyContinue
 if ($env:RENODX_TW_HANG_TEST_BUILD) {
-  Write-Warning 'HANG TEST BUILD (tests only, never a player''s): RENODX_TW_TEST_SHARC_ARM, RENODX_TW_TEST_TEMPLATE_NO_GEOMETRY'
-  foreach ($update in @(@('d4', '0'), @('d4r', '1'))) {
-    $defines = @('-D', 'SHARC_UPDATE=1', '-D', 'SHARC_PROPAGATION_DEPTH=4', '-D', "SHARC_ENABLE_CACHE_RESAMPLING=$($update[1])")
+  Write-Warning 'HANG TEST BUILD (tests only, never a player''s): RENODX_TW_TEST_SHARC_ARM, RENODX_TW_TEST_SHARC_RESET, RENODX_TW_TEST_TEMPLATE_NO_GEOMETRY'
+  foreach ($update in @(@('d4', 'SHARC_PROPAGATION_DEPTH=4 SHARC_ENABLE_CACHE_RESAMPLING=0'), @('d4r', 'SHARC_PROPAGATION_DEPTH=4 SHARC_ENABLE_CACHE_RESAMPLING=1'),
+                        @('d3r2', 'SHARC_PROPAGATION_DEPTH=3 SHARC_ENABLE_CACHE_RESAMPLING=1 SHARC_RESAMPLING_DEPTH_MIN=2'),
+                        @('d3r2_fp16', 'SHARC_PROPAGATION_DEPTH=3 SHARC_ENABLE_CACHE_RESAMPLING=1 SHARC_RESAMPLING_DEPTH_MIN=2 SHARC_USE_FP16=1'))) {
+    $defines = @('-D', 'SHARC_UPDATE=1') + @($update[1].Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ })
     Dxc @sharc_flags @defines -Fh "$out\rt_sharc_update_$($update[0]).h" -Vn "RT_SHARC_UPDATE_$($update[0].ToUpper())" "$PSScriptRoot\rt_sharc_update.hlsl"
     Dxc @sharc_flags @defines @regir -Fh "$out\rt_sharc_update_$($update[0])_regir.h" -Vn "RT_SHARC_UPDATE_$($update[0].ToUpper())_REGIR" "$PSScriptRoot\rt_sharc_update.hlsl"
   }

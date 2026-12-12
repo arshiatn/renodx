@@ -202,6 +202,10 @@
 #include "rt_sharc_update_d4_regir.h"
 #include "rt_sharc_update_d4r.h"
 #include "rt_sharc_update_d4r_regir.h"
+#include "rt_sharc_update_d3r2.h"
+#include "rt_sharc_update_d3r2_regir.h"
+#include "rt_sharc_update_d3r2_fp16.h"
+#include "rt_sharc_update_d3r2_fp16_regir.h"
 #define RENODX_HANG_TEST 1
 #endif
 // Matched ReSTIR Neighbours (RT_RESTIR_COMPATIBLE, RENODX_TW_REUSE_COMPATIBLE): the reuse's REUSE_COMPATIBLE builds (RTXDI's
@@ -1536,23 +1540,47 @@ class RtScene12 {
         if (sharc_failed_.empty() && !MakePso(code, bytes, state)) sharc_failed_ = name;
       }
 #if defined(RENODX_HANG_TEST)
-      // RENODX_TW_TEST_SHARC_ARM=a|b|c|d (R-1631, the GPU hang re-test of SHaRC 1.8.3): b / c the update (and its ReGIR
-      // twin) at depth 4 without / with cache resampling, d the reflections' SHaRC builds; a as shipped. A build that fails
-      // takes SHaRC away (the ready line then says which: an arm whose SHaRC never ran is no pass).
+      // RENODX_TW_TEST_SHARC_ARM=a..f (R-1631 / R-1854, the GPU hang re-tests of SHaRC 1.8.3): b / c the update (and its
+      // ReGIR twin) at depth 4 without / with cache resampling, d the reflections' SHaRC builds, e depth 3 + resampling from
+      // depth 2 (RTXPT 1.9.0's pair), f e with SHARC_USE_FP16; a as shipped. A build that fails takes SHaRC away (the ready
+      // line then says which: an arm whose SHaRC never ran is no pass).
       std::array<char, 4> arm_value = {};
       if (GetEnvironmentVariableA("RENODX_TW_TEST_SHARC_ARM", arm_value.data(), static_cast<DWORD>(arm_value.size())) == 1
-          && arm_value[0] >= 'a' && arm_value[0] <= 'd') {
+          && arm_value[0] >= 'a' && arm_value[0] <= 'f') {
         sharc_test_arm_ = arm_value[0];
       }
-      if (sharc_failed_.empty() && (sharc_test_arm_ == 'b' || sharc_test_arm_ == 'c')) {
-        const bool resampled = sharc_test_arm_ == 'c';
-        const std::span<const uint8_t> update = (resampled ? std::span<const uint8_t>(RT_SHARC_UPDATE_D4R) : std::span<const uint8_t>(RT_SHARC_UPDATE_D4));
-        const std::span<const uint8_t> update_regir = (resampled ? std::span<const uint8_t>(RT_SHARC_UPDATE_D4R_REGIR)
-                                                                 : std::span<const uint8_t>(RT_SHARC_UPDATE_D4_REGIR));
-        if (!MakePso(update.data(), update.size(), &sharc_update_pipeline_)
-            || !MakePso(update_regir.data(), update_regir.size(), &sharc_update_regir_pipeline_)) {
-          sharc_failed_ = "test arm's depth 4 update";
-        }
+      // RENODX_TW_TEST_SHARC_RESET=<frames> (R-1854): the cache's buffers given back every that many frames (new zeroed
+      // buffers at the next update), so one process makes hundreds of new caches.
+      std::array<char, 16> reset_value = {};
+      if (GetEnvironmentVariableA("RENODX_TW_TEST_SHARC_RESET", reset_value.data(), static_cast<DWORD>(reset_value.size())) != 0) {
+        sharc_test_reset_frames_ = static_cast<uint32_t>(std::max(0, std::atoi(reset_value.data())));
+      }
+      std::span<const uint8_t> test_update;
+      std::span<const uint8_t> test_update_regir;
+      switch (sharc_test_arm_) {
+        case 'b':
+          test_update = RT_SHARC_UPDATE_D4;
+          test_update_regir = RT_SHARC_UPDATE_D4_REGIR;
+          break;
+        case 'c':
+          test_update = RT_SHARC_UPDATE_D4R;
+          test_update_regir = RT_SHARC_UPDATE_D4R_REGIR;
+          break;
+        case 'e':
+          test_update = RT_SHARC_UPDATE_D3R2;
+          test_update_regir = RT_SHARC_UPDATE_D3R2_REGIR;
+          break;
+        case 'f':
+          test_update = RT_SHARC_UPDATE_D3R2_FP16;
+          test_update_regir = RT_SHARC_UPDATE_D3R2_FP16_REGIR;
+          break;
+        default:
+          break;
+      }
+      if (sharc_failed_.empty() && !test_update.empty()
+          && (!MakePso(test_update.data(), test_update.size(), &sharc_update_pipeline_)
+              || !MakePso(test_update_regir.data(), test_update_regir.size(), &sharc_update_regir_pipeline_))) {
+        sharc_failed_ = "test arm's update";
       }
       if (sharc_failed_.empty() && sharc_test_arm_ == 'd'
           && !(MakePso(RT_REFLECT_SHARC, sizeof(RT_REFLECT_SHARC), &sharc_reflect_pipeline_)
@@ -1678,10 +1706,15 @@ class RtScene12 {
     }
 #if defined(RENODX_HANG_TEST)
     if (sharc_test_arm_ != 0) {
-      constexpr std::array<const char*, 4> ARM_NAMES = {"as shipped (update depth 2, cache resampling)", "update depth 4, no cache resampling",
-                                                        "update depth 4, cache resampling", "the reflections' SHaRC builds"};
+      constexpr std::array<const char*, 6> ARM_NAMES = {"as shipped (update depth 2, cache resampling)", "update depth 4, no cache resampling",
+                                                        "update depth 4, cache resampling", "the reflections' SHaRC builds",
+                                                        "update depth 3, cache resampling from depth 2", "update depth 3, cache resampling from depth 2, fp16 weights"};
       slow_report_ += std::format("\n[TW ray tracing] Test: RENODX_TW_TEST_SHARC_ARM={}: {}{}", sharc_test_arm_, ARM_NAMES[sharc_test_arm_ - 'a'],
                                   sharc_failed_.empty() ? "" : " (no SHaRC: " + sharc_failed_ + " failed)");
+    }
+    if (sharc_test_reset_frames_ != 0) {
+      slow_report_ += std::format("\n[TW ray tracing] Test: RENODX_TW_TEST_SHARC_RESET={}: the SHaRC cache's buffers given back every {} frames", sharc_test_reset_frames_,
+                                  sharc_test_reset_frames_);
     }
     if (TestTemplateNoGeometry()) {
       slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_TEMPLATE_NO_GEOMETRY=1 (templates without their geometry index buffer)";
@@ -6020,6 +6053,20 @@ class RtScene12 {
             if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
           }
         }
+#if defined(RENODX_HANG_TEST)
+        // RENODX_TW_TEST_SHARC_RESET: given back as at a scene's start (rt_kept_frames 1), so the update below runs on new
+        // zeroed buffers; logged at the first and every 10th time (the soak's proof of how many new caches it saw).
+        if (sharc && sharc_test_reset_frames_ != 0 && sharc_buffers_[0] && sharc_frame_ != frame && frame % sharc_test_reset_frames_ == 0) {
+          for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
+            releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
+          }
+          ++sharc_test_resets_;
+          if (sharc_test_resets_ == 1 || sharc_test_resets_ % 10 == 0) {
+            slow_report_ += std::format("{}[TW ray tracing] Test: SHaRC's cache given back for the {}. time at frame {}.", (slow_report_.empty() ? "" : "\n"),
+                                        sharc_test_resets_, frame);
+          }
+        }
+#endif
         for (size_t index = 0; index < sharc_buffers_.size() && sharc; ++index) {
           sharc = GrowBuffer(std::addressof(sharc_buffers_[index]), uint64_t{SHARC_ENTRIES} * SHARC_STRIDES[index]);
         }
@@ -14418,10 +14465,13 @@ class RtScene12 {
   uint32_t sharc_frame_ = UINT32_MAX;
   std::string sharc_failed_;  // its pipeline that failed
 #if defined(RENODX_HANG_TEST)
-  // RENODX_TW_TEST_SHARC_ARM (R-1631): its arm ('a' as shipped, 'b' / 'c' the update at depth 4 without / with cache
-  // resampling, 'd' the reflections' SHaRC builds; 0 unset), the reflections' SHaRC pipelines (arm d) and the first frame
+  // RENODX_TW_TEST_SHARC_ARM (R-1631 / R-1854): its arm ('a' as shipped, 'b' / 'c' the update at depth 4 without / with
+  // cache resampling, 'd' the reflections' SHaRC builds, 'e' / 'f' depth 3 + resampling from 2 without / with fp16
+  // weights; 0 unset), the reflections' SHaRC pipelines (arm d) and the first frame
   // each arm's own work ran (logged once: the proof the arm traced with SHaRC).
   char sharc_test_arm_ = 0;
+  uint32_t sharc_test_reset_frames_ = 0;  // RENODX_TW_TEST_SHARC_RESET (R-1854); 0 off
+  uint32_t sharc_test_resets_ = 0;        // the times it gave the cache back
   ComPtr<ID3D12PipelineState> sharc_reflect_pipeline_;
   ComPtr<ID3D12PipelineState> sharc_reflect_one_pipeline_;
   bool sharc_test_ran_ = false;
