@@ -1469,7 +1469,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
   };
   // Lets go what had no request for IDLE_RELEASE up to `as_of`: a request's start (so nothing it opens or asks for is let
-  // go by it, also after an open longer than IDLE_RELEASE), else now. `woken`: the idle wait's call, no request came.
+  // go by it, also after an open longer than IDLE_RELEASE), else now. `woken`: the idle wait timed out, 1 s without a request.
   const auto release_idle = [&](std::chrono::steady_clock::time_point as_of, bool woken) {
     bool worker_busy = false;
     {
@@ -1738,7 +1738,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       finish_scene_making();
       publish_fence();
       take_shot();
-      release_idle(std::chrono::steady_clock::now(), true);
+      release_idle(std::chrono::steady_clock::now(), woken == WAIT_TIMEOUT);
       free_parked();
     }
   };

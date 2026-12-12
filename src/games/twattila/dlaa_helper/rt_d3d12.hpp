@@ -4704,7 +4704,8 @@ class RtScene12 {
     // main.cpp's worker (a kind that ran before; inline when the traces before it traced nothing): a cold pipeline compile's
     // stand-in for main.cpp's idle release. Unset: never.
     if (std::array<wchar_t, 16> hold = {};
-        test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_TRACE_HOLD_MS", hold.data(), static_cast<DWORD>(hold.size())) != 0) {
+        test_traces == 3 &&
+        GetEnvironmentVariableW(L"RENODX_TW_TEST_TRACE_HOLD_MS", hold.data(), static_cast<DWORD>(hold.size())) != 0) {
       const DWORD hold_ms = std::wcstoul(hold.data(), nullptr, 10);
       slow_report_ += std::format("{}[TW ray tracing] Test: trace {} held {} ms (RENODX_TW_TEST_TRACE_HOLD_MS).",
                                   slow_report_.empty() ? "" : "\n", test_traces, hold_ms);
