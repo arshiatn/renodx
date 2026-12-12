@@ -1469,13 +1469,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
   };
   // Lets go what had no request for IDLE_RELEASE up to `as_of`: a request's start (so nothing it opens or asks for is let
-  // go by it, also after an open longer than IDLE_RELEASE), else now.
-  const auto release_idle = [&](std::chrono::steady_clock::time_point as_of) {
-    // [OURS] A trace still on the worker is in use, not idle: the game's GPU waits for it, so no request comes meanwhile
-    // (a cold pipeline compile held one 12 s and lost the scene and Ray Reconstruction mid-request, R-1858). Idle counts
-    // from its end. NVIDIA (DLSS Programming Guide 5.5 / 5.6) and D3D12 ask only that no GPU work is in flight at a
-    // release (the fence waits); when to let go is ours. A cleared time (R-648) stays cleared.
-    if (const std::unique_lock lock(rt_work.mutex); rt_work.busy || !rt_work.pending.empty()) {
+  // go by it, also after an open longer than IDLE_RELEASE), else now. `woken`: the idle wait's call, no request came.
+  const auto release_idle = [&](std::chrono::steady_clock::time_point as_of, bool woken) {
+    bool worker_busy = false;
+    {
+      const std::unique_lock lock(rt_work.mutex);
+      worker_busy = rt_work.busy || !rt_work.pending.empty();
+    }
+    // [OURS] Woken with no request while the worker has one: the game's GPU waits for it, so nothing is idle (R-1858);
+    // the idle count starts again at the worker's end. A request's tail finds its own work on the worker: there only the
+    // scene waits (below). NVIDIA (DLSS Programming Guide 5.5 p. 54, 5.6 p. 55) and D3D12 (Microsoft's porting guide:
+    // nothing changed until the GPU has finished using it) ask only that no GPU work is in flight at a release, which the
+    // fence waits give; when to let go is ours. A cleared time (R-648) stays cleared.
+    if (worker_busy && woken) {
       for (auto* used : {&rt_used, &rr_used, &fg_used, &upscale_used}) {
         if (*used != std::chrono::steady_clock::time_point{}) {
           *used = std::max(*used, as_of);
@@ -1517,8 +1523,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         reconstruction_idle = true;
       }
     }
-    // No drain: the worker is idle (above) and only this thread gives it work.
-    if (scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE) {
+    // The worker's scene goes only with the worker idle (checked above; only this thread gives it work).
+    if (!worker_busy && scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE) {
       // Its pools' high-water marks at the end (PKG-F F0: a battle's peak), its memory line with the release's.
       if (const std::string pools = scene->PoolsLine("the idle release"); !pools.empty()) {
         LogWithTime(pools.c_str());
@@ -1732,7 +1738,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       finish_scene_making();
       publish_fence();
       take_shot();
-      release_idle(std::chrono::steady_clock::now());
+      release_idle(std::chrono::steady_clock::now(), true);
       free_parked();
     }
   };
@@ -2241,7 +2247,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       release_super_resolution("its feature made again (the one before)", false);
     }
     take_shot();
-    release_idle(last_request);
+    release_idle(last_request, false);
   }
   // WAIT_OBJECT_0 + 1: the game ended. WAIT_OBJECT_0: left above with its line.
   if (woken != WAIT_OBJECT_0 && woken != WAIT_OBJECT_0 + 1) {
