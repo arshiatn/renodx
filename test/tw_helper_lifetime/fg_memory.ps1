@@ -104,7 +104,7 @@ for ($index = 0; $index -lt $phases.Count; ++$index) {
   }
   $focus = @($text[($at + 1)..($text.Count - 1)] | Where-Object { $_ -match '^   focus: \d+ of \d+ ' } | Select-Object -First 1)
   if (-not $focus -or $focus[0] -notmatch '^   focus: (\d+) of (\d+) ' -or $Matches[1] -ne $Matches[2]) {
-    $invalid.Add("phase $($index + 1) ($($phases[$index])) had no focus (frame generation needs the window in the foreground): $($focus -join '')".TrimEnd())
+    $invalid.Add("phase $($index + 1) ($($phases[$index])) had no focus (frame generation needs the window in the foreground): $(if ($focus) { $focus -join '' } else { 'no focus line: build\tw_fg_memory\fg_bridge_test.exe predates the focus check, run fg_memory.ps1 -BuildOnly' })".TrimEnd())
   }
 }
 # Each phase's memory: the median of the samples 3.5 s to 0.75 s before its line was seen (settled, still inside it).
