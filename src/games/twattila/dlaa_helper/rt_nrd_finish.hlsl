@@ -47,7 +47,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
   }
 #if defined(NRD_FINISH_SUN)
-  const float4 shadow = denoised[id.xy] * denoised[id.xy];
+  const float4 shadow = SIGMA_BackEnd_UnpackShadow(denoised[id.xy]);  // NRD.hlsli:1022-1027: x shadow, yzw translucency
   written[id.xy] = lerp(shadow.y, 1.f, shadow.x);
 #elif defined(NRD_FINISH_AMBIENT)
   written[id.xy] = denoised[id.xy].x;
