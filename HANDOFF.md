@@ -96,7 +96,8 @@
 - [ ] R-1824 23:4x: ms35-s3 FAIL by its bar (frozen cache_keys / cache_radiance / cache_albedo differ 35 vs 50); ref_groups.bin, lights, census byte-identical, digest.frozen equal. Bar stands; Fable ruling asked with the r1858 judge check.
 - [ ] R-1542 23:5x: G0b PASS (census done on 34a3f2b9; L0-a / L0-b / L-R0a / L-R0b / L-R0d PASS; 3 PerfFix windows left to his sort; L0-c..e = pfx_census import owed). RHCET INVALID: loader click + `camp` never load the campaign (never worked; 12-11 too) -> cetc_1212 (Opus High) adding a REAL click / Return (ATN 23:5x: mouse + keyboard allowed in game batches); then an RHCET-only window. c17q_1212 (Fable Medium) flipping OBJECT_LIST_SORT_DEFAULT to 1 on train_1209 + gate; 2 reviews before merge.
 - [ ] 23:5x: queue steps released (.before_relg0b); rrb-t1 running on queue 8. R-1858 build_r3.sh running (old3 / new3 / mutant). My WMI queue start popped a visible WT tab over RHCET's game: start hidden from now on (memory).
-- [ ] R-969 00:0x: rrb-t1 exit 0: Q1 WORSE + BLOTCHES (W2h 1.7 x, W4h 4.0 x RR leftover vs W1h; bar 1.5) -> ATN Q1 asked ((a) Full under RR recommended). rrb-t3 next.
+- [ ] R-969 00:0x: rrb-t1 exit 0: Q1 WORSE + BLOTCHES (W2h 1.7 x, W4h 4.0 x RR leftover vs W1h; bar 1.5). rrb-t3 next.
+- [ ] R-969 00:1x ATN: Q1 = (a) Full under RR (official way); keep Half / Quarter + an ini test arm for Half / Quarter under RR (his check after the GPU plan). rrb-7 (Opus High) at the NEXT FREE agent slot.
 - [ ] R-1858 00:0x: r3b done (judge AF75C727, 48/48, 30/30 mutants); builds old3 79BF55EA / new3 30B3A00D / mutant B462961E pinned, byte gate PASS, dry run clean; r1858-idle HELD as #HELDFQ3C until fq3c_1213 (Fable xHigh: judge + S3 ruling) says YES.
 - [ ] R-1858 23:4x: rv1858 round 3 APPROVE (code: no findings; judge D1973B0B fine); r3b_1212 (Opus xHigh) applying SHOULD 1-2 + NIT 1-6 to judge / job / finish_r3; then the judge's Fable check; build_r3 + finish_r3 after the window.
 
