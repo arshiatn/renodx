@@ -10,7 +10,26 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-12 06:48 (owner: coord unless named)
+## State 12-12 07:42 (owner: coord unless named)
+
+- [ ] R-1819: T4-pre PICK Wr (NVIDIA per-ray white noise = RR default; ATN Q1 answered: no Experimental row). Fix round
+  36fc69942 + C4 ab8b42cf6 (Wr under RR and NRD); rvr19d: code OK, jobs FIX FIRST (C4 gate rows T4-4 + ns c4, T4-3 NRD
+  row before the next stamped helper, T5 pick AND rule, merge-note grep for LIGHTS_RECONSTRUCTED). Gates: T39-3 c17 twin
+  differs from RTXDI (test-only path) -> author root-causing; data HELD. T5: S1s beats S1; old IGN (S0) LESS noisy than
+  Falcor masks (~8 % still) -> ATN question; means NEED REFERENCE (4K PT ref job being written).
+- [ ] f16 (R-1623 / R-1624): spec + 5090 probe: D3D11 RTV / D3D12 UAV f16 + R11G11B10 stores TRUNCATE; native float16_t
+  RNE; ONE/ONE blend into R11G11B10F truncates. KEY: Attila's Light Bounce apply keeps only ~79 % of a 1-10 % bounce and
+  ~2 % below 1 % (D5); addon history -0.70 %, mips -2.1 / -4.2 % at 1/32. Design rev 3 running (D5 form + bars); then
+  ONE plain ATN question (fix with our tested rounding). D1 (bounce store) waits rt_path.hlsli + ATN D1a / D1b.
+- [ ] SPMIS: S2R FAIL as written = finding: SPMIS nearer the closed form than the GI Basic parent in all 12 regions
+  (parent +7..+12 % at edges). After the rebase on the PT default: S2 rev 3 = fx12p ACCEPT form, fresh seeds 16-23.
+- [ ] L4s final ed8eab830 (all nits, byte gate PASS, h50c + e50held PASS); merges after the swl4 / L4 merge (L4-dedup).
+- [ ] AG0 TIME FASTER (-0.5..-0.7 ms a frame, all 4 views); ag0_p1a next; merge slot s2k1 -> AG0 -> L4.
+- [ ] Merged hab 6be0fb6d2 + d18ad1547 (R-1810 + review fixes). sharc_common.ps1 ENV REFUSED fix (tools).
+- [ ] ATN questions open: R-1581 quarter-rate AO under NRD (A ignore / B NRD checkerboard); T5 sun-shadow noise (our
+  old pattern vs Falcor masks); f16 fix go (after rev 3); D1a / D1b.
+
+### Earlier state 12-12 06:48 (owner: coord unless named)
 
 - [ ] r1819: rvr19o + rvr19s FIX FIRST (recorder compile break use_ranges_ 6 vs 7; SIGMA 64-frame length untagged ->
   T5 arm frame & 3 (tie -> NRD-Sample's 4); GI <32-lane skip tag; credit text = Falcor STBN masks, not NRD-Sample's
