@@ -10,7 +10,22 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-12 08:1x (owner: coord unless named; usage limit hit, lanes still running)
+## State 12-12 12:36 (owner: coord unless named)
+
+- [ ] Night 08:05-09:21 (usage limit until 12:3x): shm-ns2 arm C (SHaRC depth 4 + resampling) reset the GPU under Nsight
+  (nvlddmkm 153 x3 08:53) -> R-1631 CLOSED at NVIDIA default; then Nsight counters unavailable -> 10 NS jobs exit 8, re-queued
+  *-r2 behind r1819-sigk (queue 7). If the first -r2 still says "counters unavailable": PC restart at a natural break (ATN rule).
+- [ ] r1819: gates3 all GPU rows PASS (carried mode too); WARP rows still frame-0 untraced -> author: 640 small harness (gates4).
+  t43 T4-3 FAIL G4a (W still bias worse than G beyond floor) -> author interprets (NRD sky pick). R-1850 SIGMA finish
+  double-count: r1819-sigk queued; fix after exit 0. r1819-data HELD.
+- [ ] f16: Q1c PASS on the 5090 (fix exact, mutant 2965 misses); rev 4 done; rvf16s3 fix check running; then ATN question.
+  Open (owners in the design): Q1c-N5, Q6 census, game-batch rows, F16-FASTEDGE, F16-D2REFL, F16-R28, D1b.
+- [ ] SPMIS: spr_1212 661759238 (P 893B41AD, T 3214D5F5, byte proof PASS); S2R3 bar = fx12p ACCEPT form (edges nearer, none
+  farther; coord ruling before data) being amended; then queue spmis_s2r3 (~17 GPU min).
+- [ ] Merge train mtr_1212 running: s2k1 -> AG0 -> L4 (L4-dedup PASS) -> L4s, then l4s-n50 / l4s-p50ref lines.
+- [ ] AGH-P1b2 U1-go FAIL -> U1 stops by its bar (R-1837). S8H-K0b PASS. ag0_p1a counted.
+
+### Earlier state 12-12 08:1x (owner: coord unless named; usage limit hit, lanes still running)
 
 - [ ] r1819: gates2 INVALIDs were job causes -> harness r19v (HARNESS_FIRST_TRACE_ATTEMPTS) + carried rows mode 1; r1819-gates3
   queued after t5ref. t5pixel PASS. t5ref: S1s NEARER by rule (0.4 / 255) but NEW FINDING: SIGMA penumbrae ~38 % brighter than
