@@ -36,7 +36,7 @@
 #  M-c (w's store raw at both pins): o2's w FAILS the FIX bound in resolve_sh and in checkerboard.
 #  Each, else that bar cannot see the store (FAIL).
 #
-# Amendment 3, 12-12 15:4x (lane f16f_1212, the form fqf16c_1212 section 2 ruled; written before its first run; the
+# Amendment 3, 12-12 15:3x (lane f16f_1212, the form fqf16c_1212 section 2 ruled; written before its first run; the
 # 13:4x, 14:3x and 15:0x texts stay as written):
 #  1. f16f_gpu2 (15:20, the 5090): the checkerboard FIX 5 SE leg is INVALID (unpassable for any nearest store: a beat
 #     between the smooth c_i ramp and the fixed 0.37 pan, reproduced on the CPU to four digits, fqf16c section 1). That

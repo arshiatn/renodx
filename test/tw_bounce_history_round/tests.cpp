@@ -15,7 +15,7 @@
  * Checkerboard (12-12 15:0x, run.ps1 amendment 2): Directional on, Checkerboard on, the camera panning (stub_checkerboard.hlsli);
  * on odd frames the real trace (its Checkerboard branch: one 16 x 16 block) writes each chain's own trace targets (f16
  * with the arm, f32 with the reference) from its history, and the resolve copies / re-pins them; even frames as resolve_sh.
- * checkerboard_shuffled (12-12 15:4x, run.ps1 amendment 3): the same with c_i of texel x 97 mod 256 (the same values, no
+ * checkerboard_shuffled (12-12 15:3x, run.ps1 amendment 3): the same with c_i of texel x 97 mod 256 (the same values, no
  * smooth ramp between neighbours), and the noise's frame index + <noise offset> (one replicate input per offset).
  * Arguments: <kind: resolve | resolve_sh | checkerboard | checkerboard_shuffled | rt_resolve> <arm cso> <reference cso>
  * <vs cso> [<trace arm cso> <trace reference cso> [<noise offset>]: the checkerboard kinds]. Exit 0, 2 on a setup failure.
