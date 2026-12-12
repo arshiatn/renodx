@@ -11,6 +11,13 @@
 #     blender modes (source RTZ / RNE / f32, sum RTZ / RNE / f32, back RTZ / RNE: rvf16d2's d5_check.py set).
 #  C3 POWER: the form without the step up (t - d) misses the 5090 model on >= 1 pair with s / d >= 16, else C2 cannot
 #     see the step up (UNJUDGED).
+# Amendment 12-12 14:3x (lane f16f_1212, after rvf16o2 NIT 1 / rvf16s4 S6; written before C4 / C5 ran; C0-C3 unchanged):
+#  C4 specials: FloatGridRound passes NaN, +-inf and |v| >= 65536 unchanged, takes 65504 to itself and 65520 (an f16 tie)
+#     to 65536 (the store saturates it), both signs, f16 / float11 / float10; FloatGridAddSource gives the plain add for a
+#     light of NaN / inf and for an added NaN / inf: 0 off.
+#  C5 top of range: d every float11 / float10 code >= 2^15, s with d + s in [largest, 65536) (64 per d): a blender whose
+#     f16 sum overflows to inf (IEEE RNE16, source RTZ16, back RTZ) stores the format's largest from FloatGridAddSource on
+#     every pair (0 inf); POWER: the form without the 65536 guard stores inf on >= 1 pair, else C5 is UNJUDGED.
 # Exit 0 only with all of them. python -I cpu_check.py
 import bisect
 import math
@@ -47,17 +54,21 @@ def round_hlsl(v, bits):
   return np.where(np.abs(v) < F32(65536.0), (np.rint(q) * ulp).astype(F32), v).astype(F32)
 
 
-def up_hlsl(v, bits):
-  v = np.asarray(v, dtype=F32)
-  ulp = ulp_hlsl(v, bits)
-  q = (v * inverse_hlsl(ulp)).astype(F32)
-  return np.where(np.abs(v) < F32(65536.0), (np.ceil(q) * ulp).astype(F32), v).astype(F32)
+LARGEST = {6: F32(65024.0), 5: F32(64512.0)}
 
 
-def add_source_hlsl(light, added, bits):
+def add_source_hlsl(light, added, bits, guard=True):
+  # FloatGridAddSource: t to nearest (65536 taken as the largest: `guard`), the step t - light up to the f16 grid.
   light = np.asarray(light, dtype=F32)
-  total = round_hlsl((light + np.asarray(added, dtype=F32)).astype(F32), bits)
-  return np.where(light < F32(65536.0), up_hlsl((total - light).astype(F32), 10), added).astype(F32)
+  added = np.asarray(added, dtype=F32)
+  with np.errstate(invalid='ignore', over='ignore'):
+    total = round_hlsl((light + added).astype(F32), bits)
+    if guard:
+      total = np.where(total == F32(65536.0), LARGEST[bits], total).astype(F32)
+    step = (total - light).astype(F32)
+    ulp = ulp_hlsl(step, 10)
+    up = (np.ceil((step * inverse_hlsl(ulp)).astype(F32)) * ulp).astype(F32)
+    return np.where((light < F32(65536.0)) & (np.abs(step) < F32(65536.0)), up, added).astype(F32)
 
 
 # The formats' grids (non-negative finite codes), as q1c_predict.py.
@@ -67,6 +78,8 @@ def grid(mbits, max_code):
     e, m = c >> mbits, c & ((1 << mbits) - 1)
     g.append(math.ldexp(m, -14 - mbits) if e == 0 else math.ldexp((1 << mbits) + m, e - 15 - mbits))
   return g
+
+
 
 
 F16, F11, F10 = grid(10, 0x7BFF), grid(6, 0x7BF), grid(5, 0x3DF)
@@ -193,7 +206,68 @@ for name, mbits, step in (('r/g', 6, 3), ('b', 5, 2)):
   if c3 == 0:
     failures.append(f'C3 {name} UNJUDGED')
 
+# C4
+c4 = 0
+nan, inf = F32(np.nan), F32(np.inf)
+for bits in (10, 6, 5):
+  for v, want in ((nan, nan), (inf, inf), (-inf, -inf), (F32(65536.0), F32(65536.0)), (F32(1e6), F32(1e6)),
+                  (F32(-1e6), F32(-1e6))):
+    got = round_hlsl(np.array([v], dtype=F32), bits)[0]
+    if not (got == want or (np.isnan(got) and np.isnan(want))):
+      c4 += 1
+      print(f'  C4 bits {bits}: {v!r} -> {got!r} want {want!r}')
+for v, want in ((65504.0, 65504.0), (65520.0, 65536.0), (-65504.0, -65504.0), (-65520.0, -65536.0)):
+  got = round_hlsl(np.array([v], dtype=F32), 10)[0]
+  if got != F32(want):
+    c4 += 1
+    print(f'  C4 f16: {v!r} -> {got!r} want {want!r}')
+for bits in (6, 5):
+  for light, added in ((nan, F32(1.0)), (inf, F32(1.0)), (F32(1.0), nan), (F32(1.0), inf), (F32(100.0), F32(1e6))):
+    got = add_source_hlsl(np.array([light], dtype=F32), np.array([added], dtype=F32), bits)[0]
+    if not (got == added or (np.isnan(got) and np.isnan(added))):
+      c4 += 1
+      print(f'  C4 add bits {bits}: light {light!r} added {added!r} -> {got!r} want the plain add {added!r}')
+print(f'C4 specials: {c4} off')
+if c4:
+  failures.append('C4')
+
+
+# C5: the IEEE-overflow blender (f16 sum past 65504 by RNE: inf).
+def to_f16_ieee(v):
+  return np.float64(np.float16(v)) if v < 65520.0 else math.inf
+
+
+for name, mbits in (('r/g', 6), ('b', 5)):
+  g = GRIDS[mbits]
+  largest = g[-1]
+  inf_fix = 0
+  inf_raw = 0
+  n = 0
+  for d in (c for c in g if c >= 32768.0):
+    for k in range(64):
+      s = f32(largest - d + (65536.0 - largest) * (k + 0.5) / 64.0)
+      if not largest <= d + s < 65536.0:
+        continue
+      n += 1
+      for guard in (True, False):
+        src = float(add_source_hlsl(np.array([d], dtype=F32), np.array([s], dtype=F32), mbits, guard)[0])
+        total = to_f16_ieee(f32(d + to_grid(F16, src, 'rtz')))
+        stored = math.inf if total == math.inf else to_grid(g, total, 'rtz')
+        if stored == math.inf:
+          if guard:
+            inf_fix += 1
+          else:
+            inf_raw += 1
+        elif guard and stored != largest:
+          inf_fix += 1
+          print(f'  C5 {name}: d {d} s {s} stored {stored} want {largest}')
+  print(f'C5 {name}: {n} pairs; with the guard {inf_fix} off (inf or not the largest); without it {inf_raw} inf')
+  if inf_fix:
+    failures.append(f'C5 {name}')
+  if inf_raw == 0:
+    failures.append(f'C5 {name} UNJUDGED')
+
 if failures:
   print('FAIL: ' + '; '.join(failures))
   sys.exit(1)
-print('ALL PASS (C0-C3)')
+print('ALL PASS (C0-C5)')

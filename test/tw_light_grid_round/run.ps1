@@ -143,3 +143,4 @@ if ($unjudged.Count -ne 0) {
   exit 3
 }
 'light_grid_round: ALL PASS (B0-B3, four kinds)'
+exit 0
