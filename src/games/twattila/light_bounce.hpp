@@ -100,7 +100,8 @@ struct SunDraw {
   UINT environment_slot = UINT_MAX;
   // D5's allow-list (d_f16_audit_1212 4): the apply's sum to nearest on an R11G11B10F light's grid at this draw. Only for
   // a draw Q6's census showed non-indexed, at most 2 triangles and over the whole viewport (a pixel drawn twice would find
-  // the first's sum), once B5-c's identity passed for it. Empty until then.
+  // the first's sum), once B5-c's identity passed for it. B5-c has no MSAA leg: a draw kind under the game's MSAA stays
+  // unlisted until one exists. Empty until then.
   bool round_apply = false;
 };
 
@@ -231,9 +232,11 @@ struct DeviceObjects {
   UINT bounce_scale = 0;
   ComPtr<ID3D11Texture2D> light_copy;
   ComPtr<ID3D11ShaderResourceView> light_copy_srv;
-  // D5 with the game's MSAA: the light's samples (the apply reads its sample's at t40); only for an R11G11B10F light.
+  // D5 with the game's MSAA: the light's samples (the apply reads its sample's at t40), made at the first rounding apply
+  // (none while D5 is off: 133 MB at 4K 4x); failed: not tried again until the textures are made again.
   ComPtr<ID3D11Texture2D> light_samples;
   ComPtr<ID3D11ShaderResourceView> light_samples_srv;
+  bool light_samples_failed = false;
   // B5-c (pass dump frames, an R11G11B10F light without MSAA): the apply's source (today's, blend off; alpha 0 where it
   // drew, 1 elsewhere) and the raw arm (today's apply added into a copy of the light as the draw left it).
   frame_history::Target apply_source;
@@ -258,17 +261,17 @@ struct DeviceObjects {
 };
 
 // Q6's census of the sun draws (d_f16_audit_1212 5): each kind logged once (its shader, indexed, vertex or index count,
-// topology, viewport size).
+// instances, topology; its first viewport with it: a viewport is not part of the kind, so the DLSS render scale and
+// resolution changes add none), at most CENSUS_KINDS kinds.
 struct CensusKind {
   uint32_t shader_hash = 0u;
   bool indexed = false;
   uint32_t count = 0u;
   uint32_t instances = 0u;
   D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
-  UINT viewport_width = 0;
-  UINT viewport_height = 0;
   bool operator==(const CensusKind&) const = default;
 };
+constexpr size_t CENSUS_KINDS = 64;
 
 struct Runtime {
   std::shared_mutex mutex;
@@ -353,6 +356,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   objects.light_copy_srv.Reset();
   objects.light_samples.Reset();
   objects.light_samples_srv.Reset();
+  objects.light_samples_failed = false;
   objects.apply_source = {};
   objects.raw_arm = {};
   objects.prepared_light = {};
@@ -457,18 +461,6 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     objects.light_copy.Reset();
     return false;
   }
-  // D5 with the game's MSAA (an R11G11B10F light alone: D5's only target).
-  if (light_desc.SampleDesc.Count > 1 && light_view_format == DXGI_FORMAT_R11G11B10_FLOAT) {
-    D3D11_TEXTURE2D_DESC samples = copy;
-    samples.SampleDesc = light_desc.SampleDesc;
-    const D3D11_SHADER_RESOURCE_VIEW_DESC samples_view = {.Format = light_view_format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS};
-    if (FAILED(device->CreateTexture2D(&samples, nullptr, objects.light_samples.GetAddressOf()))
-        || FAILED(device->CreateShaderResourceView(objects.light_samples.Get(), &samples_view, objects.light_samples_srv.GetAddressOf()))) {
-      renodx::utils::log::w("[Total War] Light Bounce: could not create its MSAA light copy: the apply adds as it is.");
-      objects.light_samples.Reset();
-      objects.light_samples_srv.Reset();
-    }
-  }
   // No bounce and no history until the first trace (alpha 0: nothing there; Directional Light Bounce's: only with it).
   constexpr float NOTHING[4] = {0.f, 0.f, 0.f, 0.f};
   for (const frame_history::Target* target :
@@ -528,20 +520,34 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     if (!internal::Prepare(native, device.Get(), light_desc, light_view.Format, scale, runtime.directional)) return {};
     auto& objects = runtime.objects;
     const auto& sun_draw = command.template GetCallbackData<T>();
-    // D5 at this draw (apply_rounding::On; with MSAA only with the samples' copy).
-    const bool round_apply = apply_rounding::On(runtime.round_apply_switch, sun_draw.round_apply, light_view.Format)
-                             && (!msaa || objects.light_samples);
+    // D5 at this draw (apply_rounding::On; with MSAA only with the samples' copy, made at the first such draw).
+    bool round_apply = apply_rounding::On(runtime.round_apply_switch, sun_draw.round_apply, light_view.Format);
+    if (round_apply && msaa && !objects.light_samples && !objects.light_samples_failed) {
+      D3D11_TEXTURE2D_DESC samples = light_desc;
+      samples.Usage = D3D11_USAGE_DEFAULT;
+      samples.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      samples.CPUAccessFlags = 0;
+      samples.MiscFlags = 0;
+      const D3D11_SHADER_RESOURCE_VIEW_DESC samples_view = {.Format = light_view.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS};
+      if (FAILED(device->CreateTexture2D(&samples, nullptr, objects.light_samples.GetAddressOf()))
+          || FAILED(device->CreateShaderResourceView(objects.light_samples.Get(), &samples_view, objects.light_samples_srv.GetAddressOf()))) {
+        renodx::utils::log::w("[Total War] Light Bounce: could not create its MSAA light copy: the apply adds as it is.");
+        objects.light_samples.Reset();
+        objects.light_samples_srv.Reset();
+        objects.light_samples_failed = true;
+      }
+    }
+    if (msaa && !objects.light_samples) {
+      round_apply = false;
+    }
     runtime.settings.round_apply = (round_apply ? 1.f : 0.f);
     UINT viewport_count = 1;
     D3D11_VIEWPORT viewport = {};
     native->RSGetViewports(&viewport_count, &viewport);
     // Q6's census (d_f16_audit_1212 5): the light's format once, each kind of sun draw once (whether the copy was taken
-    // before it this frame: a draw before it would find last frame's).
-    if (!runtime.census_target_logged) {
-      apply_rounding::LogTarget("Light Bounce", light_view.Format);
-      runtime.census_target_logged = true;
-    }
-    {
+    // before it this frame: a draw before it would find last frame's), at most CENSUS_KINDS of them.
+    apply_rounding::LogTarget("Light Bounce", light_view.Format, &runtime.census_target_logged);
+    if (runtime.census.size() < internal::CENSUS_KINDS) {
       D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
       native->IAGetPrimitiveTopology(&topology);
       internal::CensusKind kind = {
@@ -549,8 +555,6 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
           .indexed = std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>,
           .instances = command.arguments.instance_count,
           .topology = topology,
-          .viewport_width = static_cast<UINT>(viewport.Width),
-          .viewport_height = static_cast<UINT>(viewport.Height),
       };
       if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
         kind.count = command.arguments.index_count;
@@ -565,6 +569,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
             kind.shader_hash, sun_draw.standard, kind.indexed, kind.count, kind.instances, static_cast<int>(kind.topology),
             viewport.Width, viewport.Height, viewport.TopLeftX, viewport.TopLeftY, light_desc.SampleDesc.Count,
             objects.traced_frame == runtime.frame, sun_draw.round_apply));
+        if (runtime.census.size() == internal::CENSUS_KINDS) {
+          renodx::utils::log::i("[Total War] f16 census: ", internal::CENSUS_KINDS, " sun draw kinds: the census is full, later kinds are not logged.");
+        }
       }
     }
     runtime.settings.diffuse_rule = sun_draw.diffuse_rule;

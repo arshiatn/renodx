@@ -53,8 +53,8 @@ constexpr UINT VIEW_COUNT = 9;
 constexpr UINT CONSTANTS_SLOT = 10;
 constexpr UINT PREPARED_LEVELS = 6;
 // D5's allow-list entry (twattila/apply_rounding.hpp): the apply's sum to nearest on an R11G11B10F scene's grid. The
-// apply is one full-screen triangle (no pixel drawn twice) after the light copy (nothing writes the scene between);
-// listed once B5-c's identity passed here.
+// apply is one full-screen triangle (no pixel drawn twice) after the light copy (nothing writes the scene between).
+// B5-c has no leg here (its side draws are on the shared Attila path alone): unlisted until one exists.
 constexpr bool ROUND_APPLY_LISTED = false;
 
 struct PreparedTarget {
@@ -358,10 +358,7 @@ inline void Apply(ID3D11DeviceContext* context, const LightBounceConstants& cons
 
   // The apply: over the whole scene at its size, added (the bounce x albedo x strength). D5 (an R11G11B10F scene): the
   // light copy (taken after the tiled lighting, the scene's last write) as the light the blend finds.
-  if (!objects.census_logged) {
-    twattila::apply_rounding::LogTarget("Ryse Light Bounce", scene_view_desc.Format);
-    objects.census_logged = true;
-  }
+  twattila::apply_rounding::LogTarget("Ryse Light Bounce", scene_view_desc.Format, &objects.census_logged);
   const bool round_apply = twattila::apply_rounding::On(twattila::apply_rounding::ReadSwitch(), internal::ROUND_APPLY_LISTED, scene_view_desc.Format);
   settings.round_apply = (round_apply ? 1.f : 0.f);
   upload();

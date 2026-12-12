@@ -13,6 +13,11 @@
 #  MUTANT (GPU only: WARP's blend has no f16 step, Q1c M5) the no-step-up form misses on >= 1 value per pixel and per
 #     sample, else B5-a' cannot see the step up (UNJUDGED).
 #  Exit 0 only with all of them; 3: UNJUDGED.
+# Provenance (amendment 12-12 14:4x, lane f16f_1212, after rvf16s4 S4): git shows these bars first in 347088ad1 (13:46),
+#  after this test's first WARP run (13:44); c9fd278f8 (13:50) then changed the label above from 13:5x to 13:3x. Neither
+#  edit changed a bar's text. So the 13:44 WARP run is information, not a run judged by bars fixed before it; the 5090
+#  run and every later run are. 14:4x: the mutant's edit string follows float_grid.hlsli's inlined step up (the mutant
+#  itself is unchanged: the sum's step as it is).
 #
 # -OutDir: where the csos and the exe are built and run (tools\tw\testbin's subfolder); else build\tw_apply_round_test.
 # -CMakeCache: another tree's (its FXC_BIN). amd64 only. -CompileOnly: build, run nothing (the dry run). -Warp (or
@@ -37,7 +42,7 @@ Get-ChildItem -LiteralPath (Join-Path $repairRoot 'src\games\twattila') -File | 
   Copy-Item -Destination $mutantRoot -Force
 $gridPath = Join-Path $mutantRoot 'float_grid.hlsli'
 $grid = [System.IO.File]::ReadAllText($gridPath)
-$noStep = $grid.Replace('? FloatGridUp(sum - light, FLOAT_GRID_HALF) : added', '? (sum - light) : added')
+$noStep = $grid.Replace('? ceil(step * asfloat(0x7F000000u - asuint(ulp))) * ulp : added', '? step : added')
 if ($noStep -eq $grid) { throw 'The mutant edit did not apply (float_grid.hlsli changed?)' }
 [System.IO.File]::WriteAllText($gridPath, $noStep)
 

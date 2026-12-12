@@ -153,8 +153,8 @@ constexpr UINT VIEW_COUNT = 9;
 constexpr UINT VIEW_SLOT = 11;
 constexpr UINT CONSTANTS_SLOT = 12;
 // D5's allow-list entry (twattila/apply_rounding.hpp): the apply's sum to nearest on an R11G11B10F target's grid. The
-// apply is one full-screen triangle (no pixel drawn twice) after the target's copy; listed once Q6 read an R11G11B10F
-// target in a game and B5-c's identity passed there.
+// apply is one full-screen triangle (no pixel drawn twice) after the target's copy. B5-c has no leg here (its side
+// draws are on the shared Attila path alone): unlisted until Q6 reads an R11G11B10F target in a game and a B5-c exists.
 constexpr bool ROUND_APPLY_LISTED = false;
 
 struct Objects {
@@ -189,7 +189,6 @@ struct Objects {
   std::array<UINT, 2> irradiance_size = {};
   // D5: the target as the apply finds it; Q6's line logged.
   twattila::apply_rounding::TargetCopy target_copy;
-  bool census_logged = false;
 };
 static Objects objects;
 
@@ -424,14 +423,8 @@ inline ID3D11ShaderResourceView* Apply(ID3D11DeviceContext* context, const Input
   // the light copied right before it, as the blend finds it.
   bool round_apply = false;
   if (target != nullptr) {
-    D3D11_RENDER_TARGET_VIEW_DESC target_desc = {};
-    target->GetDesc(&target_desc);
-    if (!objects.census_logged) {
-      twattila::apply_rounding::LogTarget("GT-VBGI (Unreal)", target_desc.Format);
-      objects.census_logged = true;
-    }
-    round_apply = twattila::apply_rounding::On(twattila::apply_rounding::ReadSwitch(), internal::ROUND_APPLY_LISTED, target_desc.Format)
-                  && twattila::apply_rounding::CopyTarget(context1.Get(), target, inputs.render_size, &objects.target_copy);
+    round_apply = twattila::apply_rounding::RoundApply("GT-VBGI (Unreal)", internal::ROUND_APPLY_LISTED, context1.Get(), target,
+                                                       inputs.render_size, &objects.target_copy);
   }
   settings.round_apply = (round_apply ? 1.f : 0.f);
   upload();

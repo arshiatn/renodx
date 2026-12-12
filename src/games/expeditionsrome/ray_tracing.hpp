@@ -403,8 +403,8 @@ void OnSunLit(Context& command, const void*) {
   if (!state.census_logged) {
     D3D11_RENDER_TARGET_VIEW_DESC target_desc = {};
     target->GetDesc(&target_desc);
-    twattila::apply_rounding::LogTarget("Expeditions: Rome bounce add (0x7A1E0D4A, not rounded yet)", target_desc.Format);
-    state.census_logged = true;
+    twattila::apply_rounding::LogTarget("Expeditions: Rome bounce add (0x7A1E0D4A, not rounded yet)", target_desc.Format,
+                                        &state.census_logged);
   }
   ComPtr<ID3D11Resource> scene;
   target->GetResource(scene.GetAddressOf());
