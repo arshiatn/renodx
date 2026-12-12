@@ -1850,10 +1850,11 @@ void PathTraceTexel(uint2 id) {
   // DIM_FIRST_DIRECTION) [NV: DLSS-RR Integration Guide 310.9.16 3.5 p21, "DLSS RR assumes independent samples";
   // NRD-Sample Shared.hlsli:42 USE_BLUE_NOISE_FOR_RADIANCE 0: its radiance white]; R-1819 T4-pre
   // (D:\RenoDX_runs\r1819_1211\t4pre\20261212_064614: PICK Wr, its residual and bias the gradient's within the A / A
-  // floors; ATN 12-12 Q1). Else (the built-in denoiser; FSR Ray Regeneration until AMD's guide is read, D-3): the
-  // stratified set, radial bands with a white jitter and golden-angle steps, turned by interleaved gradient noise
-  // [OURS: O1, (a) no official form for our own AO history; REF: Jimenez 2014]. SKY_TURN_GRADIENT (tests, T4's
-  // control): the stratified set everywhere.
+  // floors; ATN 12-12 Q1). Else (the built-in denoiser; FSR Ray Regeneration): the stratified set, radial bands with a
+  // white jitter and golden-angle steps, turned by interleaved gradient noise [OURS: O1 (the built-in denoiser), (a) no
+  // official form for our own AO history; REF: Jimenez 2014] [OURS: D-3 (FSR Ray Regeneration), (a) AMD's sampling advice
+  // not read yet (build\downloads\fsr has no noise advice)]. SKY_TURN_GRADIENT (tests, T4's control): the stratified set
+  // everywhere.
   const float turn = InterleavedGradientNoise(float2(id));
   const float band_jitter = Random(uint4(id, frame, DIM_BAND_JITTER));
   float3 sky = 0.f;

@@ -24,7 +24,9 @@ Texture2D<float4> guide_albedo : register(t13);          // Ray Reconstruction's
 // 2 x 2, z the frame.
 Texture2DArray<float2> sun_blue_noise : register(t17);
 // Its frames a cycle: the masks' depth; CONTROL_SIGMA_SPP4 (tests, T5's S1s): NRD-Sample's 4 [NV: NRD README.md:596;
-// NRD-Sample TraceOpaque.cs.hlsl:659, RaytracingShared.hlsli:768].
+// NRD-Sample TraceOpaque.cs.hlsl:659, RaytracingShared.hlsli:768]. S1s matches NRD-Sample's sequence length only, not its
+// stratification: 4 consecutive slices of a 64-deep 1D blue-noise sequence are not a stratified 4-point set (Sobol's
+// first 4 points are); a default of 4 needs its own E_ pixel-equal pair.
 #if defined(CONTROL_SIGMA_SPP4)
 static const uint SUN_NOISE_FRAMES = 4u;
 #else

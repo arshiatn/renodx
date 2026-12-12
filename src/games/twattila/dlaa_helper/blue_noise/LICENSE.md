@@ -5,7 +5,7 @@ Falcor's readme there: void and cluster, energy only within a slice or along z; 
 pixel also 1D blue noise over z. build.ps1 converts them at build time into rt_blue_noise.h in the build folder; the helper
 uploads them once as one R8G8 128 x 128 x 64 array (R the 128 x 128 x 64 mask, G the 64 x 64 x 64 one tiled 2 x 2;
 rt_sun.hlsli sun_blue_noise). They are spatio-temporal blue-noise masks of the kind of Wolfe et al. 2022, "Spatiotemporal
-Blue Noise Masks" (the option NVIDIA NRD's README names for SIGMA's samples). NVIDIA NRD-Sample's own form, the ranking
+Blue Noise Masks" (an option NVIDIA NRD's README names beside Heitz's LDS). NVIDIA NRD-Sample's own form, the ranking
 and scrambling tables of Heitz et al. 2019, is not used. Credit: NVIDIA Falcor (the masks). Falcor's licence, as in its
 LICENSE.md:
 

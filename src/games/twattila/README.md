@@ -10,6 +10,8 @@
   spatio-temporal masks, BSD-3) instead of the older gradient pattern.
 - Changed: **Path-Traced Torch Light** and the hybrid's indirect light take RTXDI's boiling filter (on by default in
   RTXDI), which removes rare bright pixels that keep coming back.
+- Changed: **Own Sky Rays under DLSS Ray Reconstruction or NRD** use white noise, as NVIDIA's guides ask; with the
+  built-in denoiser and FSR Ray Regeneration nothing changes.
 - Credits: the blue-noise masks are NVIDIA Falcor's (Copyright (c) 2020 NVIDIA Corporation, BSD 3-Clause License; its
   text ships as `FALCOR_PAIRING_LICENSE.md`).
 
