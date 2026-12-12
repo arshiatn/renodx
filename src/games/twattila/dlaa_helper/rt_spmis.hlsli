@@ -18,18 +18,24 @@
 //   N~ = 3 draws by Eq. 17 in one WRS walk after it, each merged with Eq. 14-16's weight; W = the weights' sum over p^
 //   (Eq. 7).
 //   Sec. 4.3's factor N~ / M scales c^ and every member count where the MIS weights are evaluated. Then the final ray and
-//   the bounce as ReuseTexel's, and the result stored as next frame's history (Sec. 2.8, Alg. 2 line 20; RTXDI GI's
-//   flow): set 1 - REUSE_SET with its ray origin, count c_c + c^ (Sec. 2.5, unscaled), the kept sample's age.
+//   the bounce as ReuseTexel's, and the result stored as next frame's history (Sec. 2.8, Alg. 2 line 20): set
+//   1 - REUSE_SET with its ray origin, count c_c + c^ (Sec. 2.5, unscaled), the kept sample's age. Stored as computed
+//   (RTXDI GI's flow, the old parent's); on the PT parent the paper's p^ (Alg. 2 line 19) and PT's target give an unseen
+//   result W 0, which is SPMIS_STORE_VISIBLE's form: S4 / S5 / S7 decide (spmis_design 2.6 rule 3).
 // The parent is the mode's PT default (fx12p, UNIFIED_PT_SHIFT; R-1835 rebase spr_1212): the inputs are its temporal
 // pass's (ReSTIR PT's shift: no 1/3-3 clamp, the inverse shift's J and visibility ray), and SPMIS's shifts take its
-// Jacobian rule: ReuseJacobian unfloored, a J of 0 or not finite cut (PT\HybridShift.hlsli :100-108), no 0.1-10 range;
-// that is Eq. 14 as printed (a clamped J is no change of variables). Under CONTROL_UNIFIED_GI_BASIC_DROP (the RTXDI GI
+// Jacobian rule: ReuseJacobian unfloored, a J of 0 or not finite cut (PT\HybridShift.hlsli :100-108; also J >= 1e30:
+// the parent's [OURS], rt_path.hlsli :294-296), no 0.1-10 range. The 0.1-10 range was a narrower D(T), unbiased; the
+// 1/3-3 clamp is no change of variables (Eq. 14 has none). Under CONTROL_UNIFIED_GI_BASIC_DROP (the RTXDI GI
 // parent) RTXDI FullSample's 0.1-10 range cuts, as before. SPMIS_J_CLAMP=1: FullSample's whole form (the 0.1-10 range and
 // the 1/3-3 clamp) in (16), (19) and w~, a stated row, biased by construction (both signs).
-// [OURS: SPMIS's p^ holds visibility by its producer ray (the member's side of every draw) and the canonical ray (the
-// member's side of Eq. 18 / 19), as SPMIS design 2.4 A3; the receiver's side of a draw is the final ray, as before the
-// rebase. The PT default's forward ray per neighbour (PT\SpatialResampling.hlsli :157-160) is not taken: N~ more rays a
-// texel, and both sides of every pairwise fraction stay one p^; an arm only on a measured need (S2 rev 3 judges T as is).]
+// Visibility in p^: the producer ray (the member's side of every draw), the canonical ray (the member's side of Eq. 18 /
+// 19; SPMIS design 2.4 A3) and the forward ray per draw (the receiver's side: p^(Y_z) at c is 0 where c does not see
+// Y_z, Sec. 4.1's p^ = luminance of f; PT\SpatialResampling.hlsli :151-161, the ray at :159; the PT default's,
+// rt_path.hlsli REUSE_TEST_NEIGHBOUR_VISIBILITY under UNIFIED_PT_VISIBILITY). [OURS: SPMIS_NO_FORWARD_RAY, one ray less a
+// draw: unbiased either way (the target at c is one function in 11a and 11b), costs noise where c is partly occluded;
+// measured in S7 (cv, 99.9th percentile) and S9 (cost), the official form stays the default unless ours measures better
+// beyond A/A (R-1849's rule).]
 // [OURS-1] the cell key: floor(8 log2 depth) (9 % steps, the gate's 10 %) and the normal's octahedral square in 8 x 8 (a
 // square spans about the gate's 0.9), for the paper's object id + quantised normal: no object id reaches the reuse and
 // the paper prints no quantisation; any G-buffer key is unbiased, it sets only how alike a cell's members are.
@@ -56,7 +62,9 @@
 //     SPMIS_PICK_INVERT ([OURS] arm: Eq. 17 by a binary search of stored running sums, the paper draws by WRS; an own one
 //     needs a measured, reviewed gain); SPMIS_CANDIDATES=1 / 2 (Sec. 6.5's lever); SPMIS_SEARCH_STEPS=n ([OURS] row: 6);
 //     SPMIS_RADIUS=r ([OURS] arm: start radius 60 at Light Bounce Full, whose grid is 2 x the paper's 1080p); SPMIS_SEED=n (an
-//     offset of every number, S3's A/A). REUSE_TEST_NO_SPATIAL: no search (ReuseTexel's no-spatial arm).
+//     offset of every number, S3's A/A); SPMIS_NO_FORWARD_RAY ([OURS] arm: no forward ray per draw, the header). On the PT
+//     parent SPMIS_J_CLAMP=1 differs from T by the 0.1-10 range AND the clamp. REUSE_TEST_NO_SPATIAL: no search
+//     (ReuseTexel's no-spatial arm).
 //   SPMIS_SCAN_MAX_TEXELS ([OURS], a TDR guard): the scan refuses a bounce grid past it (default the pb8 grid, 480 x 270):
 //     every texel NaN, which S6 counts; never black (T = D = 0 would pass S3).
 //   Mutants that must fail: SPMIS_MUTANT=1 (Eq. 15's 1 / (N~ P) left out), 3 (Sec. 4.3's factor in (16) only), 4 (c^
@@ -197,7 +205,8 @@ bool SpmisVisible(float3 origin, float3 hit) {
 
 // Eq. 11's defensive pairwise fraction of one member against the canonical technique, which (11a) and (19) share:
 // front / (c^' + c_c) x numerator / (c^' x + c_c y), x the member's side, y the canonical's. The denominator tested as a
-// whole (RTXDI GI\Reservoir.hlsli :237-243; "> 0" also takes a NaN to 0).
+// whole (RTXDI GI\Reservoir.hlsli :237-243; "> 0" also takes a NaN to 0). Past 3.4e38 (c_c y with J near 1e30, no case)
+// the denominator is inf and the share reads 0, not its bounded limit.
 float SpmisPairwise(float front, float numerator, float member_side, float canonical_side, float cell_counts, float own_count) {
   const float denominator = (cell_counts + own_count) * (cell_counts * member_side + own_count * canonical_side);
   return (denominator > 0.f) ? front * numerator / denominator : 0.f;
@@ -552,7 +561,8 @@ void SpmisTexel(uint2 id) {
 
   // The draws, Eq. 14-16: w~_z = 1 / (N~ P(z)) x m_z x p^(Y_z) x W_z x J, P(z) = u_z / U from the stored weights (the
   // sampler's real probability), m_z = (11a) with q_z(Y_z) = a / J (both sides x J). A cut draw is spent, not redrawn.
-  // No ray here: every drawable member passed V in the cells pass (SPMIS_PRODUCER_RAY=2: the ray here instead).
+  // Rays: the member's side passed V in the cells pass (SPMIS_PRODUCER_RAY=2: the ray here instead); the forward ray to c
+  // below (the header).
 #if defined(SPMIS_DETERMINISTIC) && SPMIS_CELLS_TRACE == 4
   const uint terms = cell.members;
   float violations = 0.f;
@@ -607,6 +617,10 @@ void SpmisTexel(uint2 id) {
     const float member_target = ReuseTarget(member_origin, member_normal, sample);
     Reservoir moved = sample;
     const float target = ReuseTarget(origin, normal, member_origin, moved);
+#if !defined(SPMIS_NO_FORWARD_RAY)
+    // p^(Y_z) = 0 at c: the draw is spent (Eq. 14; PT\SpatialResampling.hlsli :159).
+    if (target > 0.f && !SpmisVisible(origin, moved.hit)) continue;
+#endif
 #if SPMIS_PRODUCER_RAY == 2
     if (member_target > 0.f && target > 0.f && !SpmisVisible(member_origin, sample.hit)) continue;
 #endif
@@ -655,7 +669,8 @@ void SpmisTexel(uint2 id) {
 #endif
 #if SPMIS_FEEDBACK
   // Sec. 2.5: the count = the inputs' confidences, all M members' (unscaled), capped on read by the temporal pass;
-  // StoreReservoir keeps M <= 1023 with the age. Stored as computed, before and apart from the final ray (RTXDI GI).
+  // StoreReservoir keeps M <= 1023 with the age. Stored as computed, before and apart from the final ray (RTXDI GI's flow;
+  // SPMIS_STORE_VISIBLE is the paper's and PT's form on this parent: the header).
   Reservoir stored = combined;
 #if SPMIS_COUNT == 1
   stored.count = own.count + drawn_counts;
