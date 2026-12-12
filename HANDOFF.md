@@ -20,7 +20,8 @@
 - [ ] SPMIS (R-1835): spmis_s3v3 exit 1, every view2 row "the mode left" (enters with rt_reuse_unified, the swap stem is
   rt_reuse_balanced_unified). Owner SPMIS lane, on ATN's agent go.
 - [ ] SIGMA default S1s = r1819_1211 6ff61d882 (key [Total War] SigmaSunNoise=1 = S0). rvsgo FIX FIRST: pixel-equal pair
-  E_S1s_rr / _plain vs an S0 build of 29ea94aa8 + an S4 key row BEFORE merge; c5 gate = r1819-ns-c5-r3; one sgdef fix round
+  E_S1s_rr / _plain vs an S0 build of 29ea94aa8 + an S4 key row BEFORE merge; c5 gate: c5-r3 16:34 unreadable (NRD kernels
+  unnamed in gpu_trace_table: tool fix + re-queue, on ATN's agent go); one sgdef fix round
   (S1 folder_, S2 README, S3 control no-ops, N1-N5) on ATN's agent go. R-1855 = ATN's look compare after the GPU plan.
 - [ ] R-1819 T39-1: Fable R4 AMENDMENT 1 (5 pairs) applied 16:05 (judge BBA71441), r1819-t39l queued. C39 cost +0.025 ms (c39-r3):
   ATN 16:2x keeps C39 ON; its lmem FAIL (same helper both arms) = bar flaw, ruling owed.
