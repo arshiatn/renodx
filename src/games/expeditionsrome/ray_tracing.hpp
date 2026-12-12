@@ -26,6 +26,7 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "../talesofarise_dlss/matrix.hpp"
+#include "../twattila/apply_rounding.hpp"
 #include "../twattila/dxbc.hpp"
 #include "../twattila/rt_core.hpp"
 #include "../talesofarise_dlss/constant_mirror.hpp"
@@ -144,6 +145,8 @@ struct State {
   ComPtr<ID3D11ShaderResourceView> path_ambient_switch;
   std::array<float, 16> view_projection = {};
   std::array<float, 16> previous_view_projection = {};
+  // Q6's line (#34: the scene the bounce's add goes into; D5 only if it reads R11G11B10F) logged.
+  bool census_logged = false;
   // The trace at Unreal's AO passes (OnGameAo): the last sun draw's scene depth and G-buffer A - C (their views), sun and
   // frame; the frame it was tried there, the frame it traced there, the frame the traced ambient went into the AO.
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> kept_inputs;
@@ -397,6 +400,12 @@ void OnSunLit(Context& command, const void*) {
   ComPtr<ID3D11RenderTargetView> target;
   context->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
   if (!target) return;
+  if (!state.census_logged) {
+    D3D11_RENDER_TARGET_VIEW_DESC target_desc = {};
+    target->GetDesc(&target_desc);
+    twattila::apply_rounding::LogTarget("Expeditions: Rome bounce add (0x7A1E0D4A, not rounded yet)", target_desc.Format);
+    state.census_logged = true;
+  }
   ComPtr<ID3D11Resource> scene;
   target->GetResource(scene.GetAddressOf());
   ComPtr<ID3D11Device> device;

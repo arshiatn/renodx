@@ -25,6 +25,7 @@
 #include "../../utils/hash.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/ue_light_bounce.hpp"
+#include "../twattila/apply_rounding.hpp"
 #include "../twattila/rt_core.hpp"
 #include "../twattila/rt_scene.hpp"
 #include "./dlaa.hpp"
@@ -122,6 +123,9 @@ constexpr std::array<AmbientPass, 7> AMBIENT_PASSES = {{
 }};
 // The most frames the bounce's resolve averages (Expeditions' value).
 constexpr float BOUNCE_FRAMES = 24.f;
+// D5's allow-list entry (twattila/apply_rounding.hpp): rt_bounce_apply's sum to nearest on an R11G11B10F scene's grid.
+// One full-screen triangle (no pixel drawn twice) after the scene's copy; listed once B5-c's identity passed here.
+constexpr bool BOUNCE_ROUND_APPLY_LISTED = false;
 
 struct Objects {
   ComPtr<ID3D11Device> device;
@@ -159,6 +163,10 @@ struct Bounce {
   uint64_t resolved_frame = UINT64_MAX;
   std::array<float, 16> previous_view_projection = {};
   std::unordered_map<ID3D11Resource*, ComPtr<ID3D11ShaderResourceView>> scene_views;
+  // D5: the scene as the apply finds it; Q6's lines logged (the scene's, the IBL specular's).
+  twattila::apply_rounding::TargetCopy scene_copy;
+  bool census_logged = false;
+  bool specular_census_logged = false;
   // An ambient pass's own diffuse cubes while black ones stand in (OnAmbientPass to OnAmbientPassDrawn).
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> kept_cubes;
   const AmbientPass* kept_pass = nullptr;
@@ -594,6 +602,13 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
       state.specular.Reset();
       return;
     }
+    // Q6 (#37): rt_reflect_apply blends ONE / INV_SRC_ALPHA, not D5's form (F16-D2REFL decides from this line).
+    if (!state.bounce.specular_census_logged) {
+      D3D11_RENDER_TARGET_VIEW_DESC specular_desc = {};
+      state.specular_target->GetDesc(&specular_desc);
+      twattila::apply_rounding::LogTarget("Divinity 2 rt_reflect_apply (keep-factor blend, not D5)", specular_desc.Format);
+      state.bounce.specular_census_logged = true;
+    }
   }
   const auto& objects = state.objects;
   if (objects.failed || !objects.reflect_apply) return;
@@ -840,17 +855,27 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
   bounce.resolved_index = current;
   bounce.resolved_frame = frame;
   bounce.previous_view_projection = camera.view_projection;
+  // D5 (an R11G11B10F scene, HigherPrecisionScene off): the scene copied right before the apply (nothing since the
+  // lighting wrote it: the bounce's passes write their own textures), as the blend finds it.
+  D3D11_RENDER_TARGET_VIEW_DESC target_desc = {};
+  target->GetDesc(&target_desc);
+  if (!bounce.census_logged) {
+    twattila::apply_rounding::LogTarget("Divinity 2 rt_bounce_apply", target_desc.Format);
+    bounce.census_logged = true;
+  }
+  const bool round_apply = twattila::apply_rounding::On(twattila::apply_rounding::ReadSwitch(), internal::BOUNCE_ROUND_APPLY_LISTED, target_desc.Format)
+                           && twattila::apply_rounding::CopyTarget(native, target.Get(), render_size, &bounce.scene_copy);
   const Constants apply_constants = {
       .sizes = sizes,
-      .settings = {lighting_rows.light_bounce_strength, static_cast<float>(scale)},
+      .settings = {lighting_rows.light_bounce_strength, static_cast<float>(scale), round_apply ? 1.f : 0.f},
       .rows = {camera.view[0], camera.view[1], camera.view[2], 0.f, camera.view[4], camera.view[5], camera.view[6], 0.f, camera.view[8], camera.view[9],
                camera.view[10], 0.f},
   };
   native->UpdateSubresource(objects.bounce_constants.Get(), 0, nullptr, &apply_constants, 0, 0);
-  const std::array<ID3D11ShaderResourceView*, 7> views = {bounce.resolved[current].srv.Get(), bounce.resolved_positions[current].srv.Get(),
+  const std::array<ID3D11ShaderResourceView*, 8> views = {bounce.resolved[current].srv.Get(), bounce.resolved_positions[current].srv.Get(),
                                                           bridge.rt_positions.srv.Get(), gbuffer[0].Get(),
                                                           gbuffer[1].Get(), gbuffer[2].Get(),
-                                                          gbuffer[3].Get()};
+                                                          gbuffer[3].Get(), round_apply ? bounce.scene_copy.srv.Get() : nullptr};
   internal::FullScreen(native, target.Get(), render_size, objects.bounce_apply.Get(), views, objects.bounce_constants.Get(), objects.add.Get());
 }
 

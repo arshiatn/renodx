@@ -18,12 +18,14 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <span>
 #include <type_traits>
+#include <vector>
 
 #include <include/reshade.hpp>
 
@@ -32,6 +34,7 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./apply_rounding.hpp"
 #include "./device_end.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./frame_history.hpp"
@@ -95,6 +98,10 @@ struct SunDraw {
   // Warhammer III: the slot of its environment_PS constants, its t_specular_array and its sampler (the same in its sun
   // shaders), for the sky rt_sun builds as the game's light probes see it (UINT_MAX: none).
   UINT environment_slot = UINT_MAX;
+  // D5's allow-list (d_f16_audit_1212 4): the apply's sum to nearest on an R11G11B10F light's grid at this draw. Only for
+  // a draw Q6's census showed non-indexed, at most 2 triangles and over the whole viewport (a pixel drawn twice would find
+  // the first's sum), once B5-c's identity passed for it. Empty until then.
+  bool round_apply = false;
 };
 
 // The Light Bounce sliders, as the addon's settings hold them (strength 0: off).
@@ -224,6 +231,13 @@ struct DeviceObjects {
   UINT bounce_scale = 0;
   ComPtr<ID3D11Texture2D> light_copy;
   ComPtr<ID3D11ShaderResourceView> light_copy_srv;
+  // D5 with the game's MSAA: the light's samples (the apply reads its sample's at t40); only for an R11G11B10F light.
+  ComPtr<ID3D11Texture2D> light_samples;
+  ComPtr<ID3D11ShaderResourceView> light_samples_srv;
+  // B5-c (pass dump frames, an R11G11B10F light without MSAA): the apply's source (today's, blend off; alpha 0 where it
+  // drew, 1 elsewhere) and the raw arm (today's apply added into a copy of the light as the draw left it).
+  frame_history::Target apply_source;
+  frame_history::Target raw_arm;
   PreparedTarget prepared_light;
   PreparedTarget prepared_geometry;
   UINT prepared_levels = 0;
@@ -243,6 +257,19 @@ struct DeviceObjects {
   float texel_centre = 0.f;  // the last trace's LightBounceConstants::texel_centre (its history's)
 };
 
+// Q6's census of the sun draws (d_f16_audit_1212 5): each kind logged once (its shader, indexed, vertex or index count,
+// topology, viewport size).
+struct CensusKind {
+  uint32_t shader_hash = 0u;
+  bool indexed = false;
+  uint32_t count = 0u;
+  uint32_t instances = 0u;
+  D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+  UINT viewport_width = 0;
+  UINT viewport_height = 0;
+  bool operator==(const CensusKind&) const = default;
+};
+
 struct Runtime {
   std::shared_mutex mutex;
   // Set by the addon every present.
@@ -253,6 +280,9 @@ struct Runtime {
   bool apply_per_pixel = false;  // with the game's MSAA
   bool denoise = false;
   bool directional = false;
+  apply_rounding::Switch round_apply_switch = apply_rounding::Switch::LISTED;
+  bool census_target_logged = false;
+  std::vector<CensusKind> census;
   DeviceObjects objects;
 };
 
@@ -321,6 +351,10 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   }
   objects.light_copy.Reset();
   objects.light_copy_srv.Reset();
+  objects.light_samples.Reset();
+  objects.light_samples_srv.Reset();
+  objects.apply_source = {};
+  objects.raw_arm = {};
   objects.prepared_light = {};
   objects.prepared_geometry = {};
   objects.traced = {};
@@ -423,6 +457,18 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     objects.light_copy.Reset();
     return false;
   }
+  // D5 with the game's MSAA (an R11G11B10F light alone: D5's only target).
+  if (light_desc.SampleDesc.Count > 1 && light_view_format == DXGI_FORMAT_R11G11B10_FLOAT) {
+    D3D11_TEXTURE2D_DESC samples = copy;
+    samples.SampleDesc = light_desc.SampleDesc;
+    const D3D11_SHADER_RESOURCE_VIEW_DESC samples_view = {.Format = light_view_format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS};
+    if (FAILED(device->CreateTexture2D(&samples, nullptr, objects.light_samples.GetAddressOf()))
+        || FAILED(device->CreateShaderResourceView(objects.light_samples.Get(), &samples_view, objects.light_samples_srv.GetAddressOf()))) {
+      renodx::utils::log::w("[Total War] Light Bounce: could not create its MSAA light copy: the apply adds as it is.");
+      objects.light_samples.Reset();
+      objects.light_samples_srv.Reset();
+    }
+  }
   // No bounce and no history until the first trace (alpha 0: nothing there; Directional Light Bounce's: only with it).
   constexpr float NOTHING[4] = {0.f, 0.f, 0.f, 0.f};
   for (const frame_history::Target* target :
@@ -482,6 +528,45 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     if (!internal::Prepare(native, device.Get(), light_desc, light_view.Format, scale, runtime.directional)) return {};
     auto& objects = runtime.objects;
     const auto& sun_draw = command.template GetCallbackData<T>();
+    // D5 at this draw (apply_rounding::On; with MSAA only with the samples' copy).
+    const bool round_apply = apply_rounding::On(runtime.round_apply_switch, sun_draw.round_apply, light_view.Format)
+                             && (!msaa || objects.light_samples);
+    runtime.settings.round_apply = (round_apply ? 1.f : 0.f);
+    UINT viewport_count = 1;
+    D3D11_VIEWPORT viewport = {};
+    native->RSGetViewports(&viewport_count, &viewport);
+    // Q6's census (d_f16_audit_1212 5): the light's format once, each kind of sun draw once (whether the copy was taken
+    // before it this frame: a draw before it would find last frame's).
+    if (!runtime.census_target_logged) {
+      apply_rounding::LogTarget("Light Bounce", light_view.Format);
+      runtime.census_target_logged = true;
+    }
+    {
+      D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+      native->IAGetPrimitiveTopology(&topology);
+      internal::CensusKind kind = {
+          .shader_hash = sun_draw.shader_hash,
+          .indexed = std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>,
+          .instances = command.arguments.instance_count,
+          .topology = topology,
+          .viewport_width = static_cast<UINT>(viewport.Width),
+          .viewport_height = static_cast<UINT>(viewport.Height),
+      };
+      if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
+        kind.count = command.arguments.index_count;
+      } else {
+        kind.count = command.arguments.vertex_count;
+      }
+      if (std::ranges::find(runtime.census, kind) == runtime.census.end()) {
+        runtime.census.push_back(kind);
+        renodx::utils::log::i(std::format(
+            "[Total War] f16 census: sun draw 0x{:08X} standard {} indexed {} count {} instances {} topology {} viewport {} x {} at "
+            "{}, {} msaa {} copy taken before it {} allow-listed {}",
+            kind.shader_hash, sun_draw.standard, kind.indexed, kind.count, kind.instances, static_cast<int>(kind.topology),
+            viewport.Width, viewport.Height, viewport.TopLeftX, viewport.TopLeftY, light_desc.SampleDesc.Count,
+            objects.traced_frame == runtime.frame, sun_draw.round_apply));
+      }
+    }
     runtime.settings.diffuse_rule = sun_draw.diffuse_rule;
     runtime.settings.sun_direction_first = static_cast<float>(sun_draw.sun_direction);
     runtime.settings.texel_centre = objects.texel_centre;
@@ -519,6 +604,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       pass_dump::Value("bounce.ray_traced", internal::ray_traced_trace.load() != nullptr);
       pass_dump::Value("bridge.reconstructing", dlaa_bridge::bridge.reconstructing);
       pass_dump::Value("bridge.nrd_bounce", dlaa_bridge::bridge.nrd_bounce);
+      pass_dump::Value("bounce.shader_hash", sun_draw.shader_hash);
+      pass_dump::Value("bounce.round_apply", round_apply);
       pass_dump::Resource(native, "bounce.light", light_texture.Get());
       pass_dump::Resource(native, "bounce.light_copy", objects.light_copy.Get());
       pass_dump::Resource(native, "bounce.prepared_light", objects.prepared_light.texture.Get());
@@ -570,6 +657,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     // the game's viewport / scale (no depth / stencil: every texel). The game's vertex stage, input, viewports,
     // rasterizer, depth / stencil state and targets are put back after.
     const bool sh = objects.directional;  // the passes' *_sh shaders (Time Each Pass's marks: their embed names)
+    bool light_copied = false;  // the copy taken right after this draw over its viewport (D5's refresh not needed)
     if (sun_draw.standard && objects.traced_frame != runtime.frame) {
       ComPtr<ID3D11VertexShader> game_vertex_shader;
       native->VSGetShader(game_vertex_shader.GetAddressOf(), nullptr, nullptr);
@@ -608,6 +696,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
             .back = 1,
         };
         native->CopySubresourceRegion(objects.light_copy.Get(), 0, read.left, read.top, 0, light_texture.Get(), 0, &read);
+        light_copied = static_cast<float>(read.left) <= game_viewport.TopLeftX && static_cast<float>(read.top) <= game_viewport.TopLeftY
+                       && static_cast<float>(read.right) >= game_viewport.TopLeftX + game_viewport.Width
+                       && static_cast<float>(read.bottom) >= game_viewport.TopLeftY + game_viewport.Height;
       }
       // The view's part of the prepared textures (all of them at 100%; the top-left with the DLSS render scale).
       D3D11_TEXTURE2D_DESC prepared_desc = {};
@@ -753,7 +844,40 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       objects.traced_frame = runtime.frame;
     }
     // The apply: the game's draw again (its pixels), added to the light buffer (the denoised bounce with the Denoiser).
+    // D5: the light as this draw left it at t40 (the refresh rule, d_f16_audit_1212 4: every rounding apply takes it again
+    // unless the copy was taken right after this same draw): with MSAA all its samples (D3D11 copies a multisampled
+    // resource whole), else the draw's viewport.
     inputs[internal::LIGHT_VIEW] = nullptr;
+    if (round_apply && msaa) {
+      const pass_timing::OwnPass mark(native, "light_bounce_apply_light", pass_timing::Stage::NONE);
+      native->CopyResource(objects.light_samples.Get(), light_texture.Get());
+      inputs[internal::LIGHT_VIEW] = objects.light_samples_srv.Get();
+    } else if (round_apply) {
+      if (!light_copied) {
+        const pass_timing::OwnPass mark(native, "light_bounce_apply_light", pass_timing::Stage::NONE);
+        const D3D11_BOX view = {
+            .left = static_cast<UINT>(std::max(0.f, std::floor(viewport.TopLeftX))),
+            .top = static_cast<UINT>(std::max(0.f, std::floor(viewport.TopLeftY))),
+            .front = 0,
+            .right = std::min(light_desc.Width, static_cast<UINT>(std::ceil(viewport.TopLeftX + viewport.Width))),
+            .bottom = std::min(light_desc.Height, static_cast<UINT>(std::ceil(viewport.TopLeftY + viewport.Height))),
+            .back = 1,
+        };
+        native->CopySubresourceRegion(objects.light_copy.Get(), 0, view.left, view.top, 0, light_texture.Get(), 0, &view);
+      }
+      inputs[internal::LIGHT_VIEW] = objects.light_copy_srv.Get();
+    }
+    // B5-c (d_f16_audit_1212 4; pass dump frames, an R11G11B10F light without MSAA: the dump copies no multisampled
+    // resource): the light as this draw left it into the raw arm, before the apply.
+    bool source_dump = pass_dump::Recording() && !msaa && light_view.Format == DXGI_FORMAT_R11G11B10_FLOAT;
+    if (source_dump && !objects.apply_source.texture) {
+      source_dump = frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, light_desc.Format, &objects.raw_arm)
+                    && frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                                 &objects.apply_source);
+    }
+    if (source_dump) {
+      native->CopyResource(objects.raw_arm.texture.Get(), light_texture.Get());
+    }
     inputs[internal::HISTORY_VIEW] = runtime.denoise ? objects.denoised.srv.Get() : objects.history[objects.history_index].srv.Get();
     inputs[internal::PREPARED_VIEW] = nullptr;
     // Directional Light Bounce: the texels' trace normals (light_bounce_apply.hlsli).
@@ -774,6 +898,23 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
                                                                           {"light_bounce_apply_ms_pixel", "light_bounce_apply_ms_pixel_sh"}}};
       const pass_timing::OwnPass mark(native, APPLY_NAMES[msaa ? (runtime.apply_per_pixel ? 2 : 1) : 0][sh ? 1 : 0], pass_timing::Stage::PIXEL);
       frame_history::DrawAgain(native, command.arguments);
+    }
+    // B5-c: the same draw with today's apply into the source (blend off; cleared to alpha 1, the apply writes 0 where it
+    // draws) and added into the raw arm, by the game's depth / stencil (its pixels).
+    if (source_dump) {
+      runtime.settings.round_apply = 0.f;
+      upload("bounce.constants_source");
+      constexpr std::array<FLOAT, 4> NOT_DRAWN = {0.f, 0.f, 0.f, 1.f};
+      native->ClearRenderTargetView(objects.apply_source.rtv.Get(), NOT_DRAWN.data());
+      native->OMSetBlendState(objects.replace_blend.Get(), nullptr, 0xFFFFFFFF);
+      native->OMSetRenderTargets(1, objects.apply_source.rtv.GetAddressOf(), game_depth.Get());
+      frame_history::DrawAgain(native, command.arguments);
+      native->OMSetBlendState(objects.add_blend.Get(), nullptr, 0xFFFFFFFF);
+      native->OMSetRenderTargets(1, objects.raw_arm.rtv.GetAddressOf(), game_depth.Get());
+      frame_history::DrawAgain(native, command.arguments);
+      native->OMSetRenderTargets(static_cast<UINT>(game_target_pointers.size()), game_target_pointers.data(), game_depth.Get());
+      pass_dump::Resource(native, "bounce.apply_source", objects.apply_source.texture.Get());
+      pass_dump::Resource(native, "bounce.apply_raw_arm", objects.raw_arm.texture.Get());
     }
 
     native->PSSetShader(game_shader.Get(), nullptr, 0);
@@ -806,7 +947,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
 inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   reshade::api::resource_desc display = {};
   bool diffuse_light = false;
+  apply_rounding::Switch round_apply_switch = apply_rounding::Switch::LISTED;
   if (sliders.strength > 0.f) {
+    round_apply_switch = apply_rounding::ReadSwitch();
     display = swapchain->get_device()->get_resource_desc(swapchain->get_current_back_buffer());
     // R-687's diffuse light, for ATN's A/B before any row: RENODX_TW_BOUNCE_DIFFUSE=1, read every present while the
     // Light Bounce is on, so the test hooks' env.RENODX_TW_BOUNCE_DIFFUSE switches it within one run.
@@ -837,6 +980,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   internal::runtime.display_width = display.texture.width;
   internal::runtime.display_height = display.texture.height;
   internal::runtime.apply_per_pixel = (sliders.msaa_pixel != 0.f);
+  internal::runtime.round_apply_switch = round_apply_switch;
   internal::runtime.directional = internal::DIRECTIONAL_BUILT && (sliders.directional != 0.f);
   // Ray Reconstruction or NRD denoises it (the bounce's resolve over frames stays: its texels are coarser).
   internal::runtime.denoise = (sliders.denoise != 0.f) && !dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_bounce;

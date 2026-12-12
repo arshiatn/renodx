@@ -9,16 +9,19 @@
 // lies to its plane and by their normals), times its diffuse colour as the sun pass's ambient takes it (gBuffer3.rgb,
 // DeferredDirectionalWithSSAO) and the strength. Normals: gBuffer2's stereographic view-space normal turned to the world
 // by the view's rotation transposed (the sun pass's invViewMatrix).
+#include "../twattila/float_grid.hlsli"
+
 Texture2D<float4> resolved : register(t0);            // the light arriving per bounce texel (scale x scale render pixels)
 Texture2D<float4> resolved_positions : register(t1);  // their surfaces (w: distance, 0 the sky)
 Texture2D<float4> positions : register(t2);           // the render pixels' (d1_rt_inputs)
 Texture2D<float2> normals : register(t3);             // gBuffer2: the view-space normal, stereographic / 1.7777
 Texture2D<float4> diffuse : register(t4);             // gBuffer3: the diffuse colour
 Texture2D<float> linear_depth : register(t5);         // gBuffer1: view z / far, 1 the sky
+Texture2D<float4> scene : register(t6);               // with settings.z: the scene as this apply finds it (D5)
 
 cbuffer apply : register(b0) {
   uint4 sizes;      // xy the bounce texels, zw the render size
-  float4 settings;  // x the strength, y the render pixels per bounce texel each way (1, 2 or 4)
+  float4 settings;  // x the strength, y the render pixels per bounce texel each way (1, 2 or 4), z 1: D5
   float4 view[3];   // the View's rows (its rotation in xyz)
 };
 
@@ -56,5 +59,9 @@ float4 main(float4 sv_position : SV_Position) : SV_Target {
     }
   }
   if (weights <= 1.0001435e-4f) return 0.f;
-  return float4(light / weights * diffuse.Load(int3(pixel, 0)).rgb * settings.x, 0.f);
+  const float3 added = light / weights * diffuse.Load(int3(pixel, 0)).rgb * settings.x;
+  // D5: the sum to nearest on the scene's R11G11B10F grid (float_grid.hlsli).
+  [branch]
+  if (settings.z > 0.f) return float4(FloatGridAddSource(scene.Load(int3(pixel, 0)).rgb, added), 0.f);
+  return float4(added, 0.f);
 }

@@ -23,6 +23,7 @@
 #include <embed/shaders.h>
 
 #include "../../utils/settings.hpp"
+#include "../twattila/apply_rounding.hpp"
 #include "../twattila/frame_history.hpp"
 #include "../twattila/light_bounce.h"
 #include "../twattila/light_bounce.hpp"
@@ -151,6 +152,10 @@ constexpr UINT VIEW_COUNT = 9;
 // The View at b11 (ue_light_bounce.hlsli), the Light Bounce constants at b12 (light_bounce.h).
 constexpr UINT VIEW_SLOT = 11;
 constexpr UINT CONSTANTS_SLOT = 12;
+// D5's allow-list entry (twattila/apply_rounding.hpp): the apply's sum to nearest on an R11G11B10F target's grid. The
+// apply is one full-screen triangle (no pixel drawn twice) after the target's copy; listed once Q6 read an R11G11B10F
+// target in a game and B5-c's identity passed there.
+constexpr bool ROUND_APPLY_LISTED = false;
 
 struct Objects {
   ComPtr<ID3D11Device> device;
@@ -182,6 +187,9 @@ struct Objects {
   // The add-on's own bounce (the light arriving x Strength) at the scene depth's size.
   Target irradiance;
   std::array<UINT, 2> irradiance_size = {};
+  // D5: the target as the apply finds it; Q6's line logged.
+  twattila::apply_rounding::TargetCopy target_copy;
+  bool census_logged = false;
 };
 static Objects objects;
 
@@ -412,8 +420,22 @@ inline ID3D11ShaderResourceView* Apply(ID3D11DeviceContext* context, const Input
     pass(objects.denoised, objects.denoise.Get(), nullptr);
   }
 
-  // The apply at the render size: added to the game's light, or into the add-on's own texture.
-  views[internal::LIGHT_VIEW] = nullptr;
+  // The apply at the render size: added to the game's light, or into the add-on's own texture. D5 (an R11G11B10F light):
+  // the light copied right before it, as the blend finds it.
+  bool round_apply = false;
+  if (target != nullptr) {
+    D3D11_RENDER_TARGET_VIEW_DESC target_desc = {};
+    target->GetDesc(&target_desc);
+    if (!objects.census_logged) {
+      twattila::apply_rounding::LogTarget("GT-VBGI (Unreal)", target_desc.Format);
+      objects.census_logged = true;
+    }
+    round_apply = twattila::apply_rounding::On(twattila::apply_rounding::ReadSwitch(), internal::ROUND_APPLY_LISTED, target_desc.Format)
+                  && twattila::apply_rounding::CopyTarget(context1.Get(), target, inputs.render_size, &objects.target_copy);
+  }
+  settings.round_apply = (round_apply ? 1.f : 0.f);
+  upload();
+  views[internal::LIGHT_VIEW] = (round_apply ? objects.target_copy.srv.Get() : nullptr);
   views[internal::HISTORY_VIEW] = (denoise ? objects.denoised.srv.Get() : objects.history[objects.history_index].srv.Get());
   views[internal::PREPARED_VIEW] = nullptr;
   views[internal::PREPARED_VIEW + 1] = nullptr;

@@ -22,6 +22,7 @@
 // normal (1: sharp, darker over bumps) and their blend pinned at their mean trace normal, then taken to the pixel's (0:
 // unbiased, softer); exact on a plane (shg_ design 4.1 step 5's contingency, test/tw_bounce_sh item 4).
 #include "./bitmask_sh.hlsli"
+#include "./float_grid.hlsli"
 #include "./light_bounce.h"
 #include "./light_bounce_geometry.hlsli"
 
@@ -29,6 +30,12 @@ Texture2D<float4> t_bounce : register(t41);
 // Bound by the includer's game for some draws: texel (5, 0)'s w their share of the bounce (Attila's Path-Traced Ambient on
 // its foliage: their ambient's scale, rt_sun.cs_5_0.hlsl); unbound reads 0: all of it.
 Texture2D<float4> t_bounce_share : register(t52);
+// With LB.round_apply: the light as this draw left it (the host's copy; with the game's MSAA each sample's).
+#if defined(LIGHT_BOUNCE_MSAA)
+Texture2DMS<float4> t_light_samples : register(t40);
+#else
+Texture2D<float4> t_light : register(t40);
+#endif
 Texture2D<float4> t_bounce_sh : register(t56);
 Texture2D<float> t_bounce_zonal : register(t57);
 
@@ -148,5 +155,27 @@ void main(float4 v0 : SV_Position0,
     bounce *= clamp(lerp(smooth, sharp, LB.transport) / max(y0, 0.01f * sh.brightest + 1e-6f), 0.f, 4.f);
   }
   const float share = t_bounce_share.Load(int3(5, 0, 0)).w;
-  o0 = float4(BounceDiffuseAlbedo(texel) * bounce * LB.strength * ((share > 0.f) ? share : 1.f), 0.f);
+  const float3 added = BounceDiffuseAlbedo(texel) * bounce * LB.strength * ((share > 0.f) ? share : 1.f);
+  o0 = float4(added, 0.f);
+  // D5: the sum to nearest on the light's R11G11B10F grid (FloatGridAddSource), from the light as this draw left it.
+  [branch]
+  if (LB.round_apply > 0.f) {
+#if defined(LIGHT_BOUNCE_MSAA) && defined(LIGHT_BOUNCE_PIXEL)
+    // Fast MSAA: one output for every covered sample, exact only where the samples hold the same light; elsewhere the
+    // plain add, so each sample gets exactly today's [OURS: no single output is exact for differing samples].
+    uint width, height, samples;
+    t_light_samples.GetDimensions(width, height, samples);
+    const float3 light = t_light_samples.Load(texel, 0).rgb;
+    bool same = true;
+    [loop]
+    for (uint index = 1u; index < samples; ++index) {
+      same = same && all(t_light_samples.Load(texel, index).rgb == light);
+    }
+    o0.rgb = same ? FloatGridAddSource(light, added) : added;
+#elif defined(LIGHT_BOUNCE_MSAA)
+    o0.rgb = FloatGridAddSource(t_light_samples.Load(texel, sample_index).rgb, added);
+#else
+    o0.rgb = FloatGridAddSource(t_light.Load(int3(texel, 0)).rgb, added);
+#endif
+  }
 }

@@ -9,6 +9,8 @@
 // plane and by their normals), times its diffuse colour as the game's IBL diffuse takes it (base colour x (1 - metal
 // mask), PBR.shdh DecodeGBufferData) and the strength. Normals: GBuffer1's stereographic view-space normal turned to the
 // world by the view's rotation transposed (DeferredSky's invViewMatrix).
+#include "../twattila/float_grid.hlsli"
+
 Texture2D<float4> resolved : register(t0);            // the light arriving per bounce texel (scale x scale render pixels)
 Texture2D<float4> resolved_positions : register(t1);  // their surfaces (w: distance, 0 the sky)
 Texture2D<float4> positions : register(t2);           // the render pixels' (the helper's)
@@ -16,10 +18,11 @@ Texture2D<float2> gbuffer1 : register(t3);            // the view-space normal, 
 Texture2D<float4> gbuffer2 : register(t4);            // base colour, fade
 Texture2D<float4> gbuffer3 : register(t5);            // roughness, reflectance, metal mask, shading model << 1 (/ 255)
 Texture2D<float> linear_depth : register(t6);         // 1: the far plane
+Texture2D<float4> scene : register(t7);               // with settings.z: the scene as this apply finds it (D5)
 
 cbuffer apply : register(b0) {
   uint4 sizes;      // xy the bounce texels, zw the render size
-  float4 settings;  // x the strength, y the render pixels per bounce texel each way (1, 2 or 4)
+  float4 settings;  // x the strength, y the render pixels per bounce texel each way (1, 2 or 4), z 1: D5
   float4 view[3];   // the View's rows (its rotation in xyz)
 };
 
@@ -60,5 +63,9 @@ float4 main(float4 sv_position : SV_Position) : SV_Target {
   }
   if (weights <= 1.0001435e-4f) return 0.f;
   const float3 diffuse = gbuffer2.Load(int3(pixel, 0)).rgb * (1.f - surface.z);
-  return float4(light / weights * diffuse * settings.x, 0.f);
+  const float3 added = light / weights * diffuse * settings.x;
+  // D5: the sum to nearest on the scene's R11G11B10F grid (float_grid.hlsli).
+  [branch]
+  if (settings.z > 0.f) return float4(FloatGridAddSource(scene.Load(int3(pixel, 0)).rgb, added), 0.f);
+  return float4(added, 0.f);
 }

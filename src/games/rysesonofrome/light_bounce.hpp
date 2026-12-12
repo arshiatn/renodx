@@ -20,6 +20,7 @@
 #include <embed/shaders.h>
 
 #include "../talesofarise_dlss/native_state.hpp"
+#include "../twattila/apply_rounding.hpp"
 #include "../twattila/frame_history.hpp"
 #include "../twattila/light_bounce.h"
 
@@ -51,6 +52,10 @@ constexpr UINT VIEW_COUNT = 9;
 // The constants at b10-b12: the last frame's camera, this frame's (the tiled lighting's PER_BATCH), the Light Bounce's.
 constexpr UINT CONSTANTS_SLOT = 10;
 constexpr UINT PREPARED_LEVELS = 6;
+// D5's allow-list entry (twattila/apply_rounding.hpp): the apply's sum to nearest on an R11G11B10F scene's grid. The
+// apply is one full-screen triangle (no pixel drawn twice) after the light copy (nothing writes the scene between);
+// listed once B5-c's identity passed here.
+constexpr bool ROUND_APPLY_LISTED = false;
 
 struct PreparedTarget {
   ComPtr<ID3D11Texture2D> texture;
@@ -92,6 +97,7 @@ struct Objects {
   std::array<Target, 2> history_frames;
   size_t history_index = 0;
   Target denoised;
+  bool census_logged = false;  // Q6's line (twattila/apply_rounding.hpp LogTarget)
 };
 static Objects objects;
 
@@ -350,8 +356,16 @@ inline void Apply(ID3D11DeviceContext* context, const LightBounceConstants& cons
     pass(objects.denoised, objects.denoise.Get());
   }
 
-  // The apply: over the whole scene at its size, added (the bounce x albedo x strength).
-  inputs[internal::LIGHT_VIEW] = nullptr;
+  // The apply: over the whole scene at its size, added (the bounce x albedo x strength). D5 (an R11G11B10F scene): the
+  // light copy (taken after the tiled lighting, the scene's last write) as the light the blend finds.
+  if (!objects.census_logged) {
+    twattila::apply_rounding::LogTarget("Ryse Light Bounce", scene_view_desc.Format);
+    objects.census_logged = true;
+  }
+  const bool round_apply = twattila::apply_rounding::On(twattila::apply_rounding::ReadSwitch(), internal::ROUND_APPLY_LISTED, scene_view_desc.Format);
+  settings.round_apply = (round_apply ? 1.f : 0.f);
+  upload();
+  inputs[internal::LIGHT_VIEW] = (round_apply ? objects.light_copy_srv.Get() : nullptr);
   inputs[internal::HISTORY_VIEW] = (denoise ? objects.denoised.srv.Get() : objects.history[objects.history_index].srv.Get());
   inputs[internal::PREPARED_VIEW] = nullptr;
   inputs[internal::PREPARED_VIEW + 1] = nullptr;

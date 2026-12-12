@@ -40,8 +40,10 @@ struct LightBounceConstants {
   // specular toward the camera included.
   float diffuse_light;
   float sun_direction_first;  // SunDraw::sun_direction: where lighting_VS_PS' sun direction starts (0 c0.x, 1 c0.y)
+  // 1: the apply's sum to nearest on its R11G11B10F target's grid (light_bounce_apply.hlsli; the light as the draw left it
+  // at t40); 0: added as it is (d_f16_audit_1212 D5).
+  float round_apply;
   // To a multiple of 16 bytes (D3D11 refuses other constant buffer sizes); plain floats (an HLSL array pads each one).
-  float padding0;
   float padding1;
 };
 
