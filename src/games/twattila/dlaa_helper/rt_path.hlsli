@@ -374,8 +374,13 @@ static const uint REUSE_MAX_AGE = 30u;
 // (its thresholds already equal PT's: ReSTIRPT.cpp :78, :82, :106-:108).
 static const uint REUSE_NEIGHBOURS = 1u;
 // RTXDI PT's disocclusion boost: 8 neighbours while the texel's own M is under maxTemporalHistory 8 (ReSTIRPT.cpp :109,
-// :114; PT\SpatialResampling.hlsli :92-104, its non-RR branch). Our samples reconnect at the bounce hit (its
-// rcVertexLength == 2 always); [OURS] the RR branch (duplication map, :94) has no map here: the non-RR test in every cell.
+// :113; PT\SpatialResampling.hlsli :92-104, its non-RR branch). Our samples reconnect at the bounce hit. [OURS], three
+// differences: (a) units: our M counts samples a frame and the cap is 8 x samples, so above 1 sample a frame the boost
+// window is shorter (1 sample: exact); (b) RTXDI skips the boost when the texel's own sample is empty / zero weight
+// (rcVertexLength == 2 on the combined reservoir), ours boosts on M alone; (c) RR: RTXDI's RR branch boosts on its
+// temporal pass's 'no history found' flag (PT\TemporalResampling.hlsli :439-443) and would use the M test if M did not
+// fluctuate under its duplication-based history reduction; ours has no such reduction, so the M test is used (under
+// RR ours boosts up to 7 frames after a history loss, RTXDI's on the one frame).
 static const uint REUSE_BOOST_NEIGHBOURS = 8u;
 static const float REUSE_BOOST_HISTORY = 8.f;
 #define REUSE_RADIUS (32.f / (float)bounce_scale)
