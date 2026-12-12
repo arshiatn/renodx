@@ -5748,8 +5748,8 @@ class RtScene12 {
         // RENODX_TW_SHARC_SCENE_SCALE=<scale> (tests: the A/B arms, harness and game) over Radiance Cache Detail's.
         static const float sharc_scale_test = [] {
           std::array<wchar_t, 16> value = {};
-          if (GetEnvironmentVariableW(L"RENODX_TW_SHARC_SCENE_SCALE", value.data(), static_cast<DWORD>(value.size())) == 0) return 0.f;
-          return std::wcstof(value.data(), nullptr);
+          const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_SHARC_SCENE_SCALE", value.data(), static_cast<DWORD>(value.size()));
+          return (length != 0 && length < value.size()) ? std::wcstof(value.data(), nullptr) : 0.f;
         }();
         PathConstants constants = {
             .bounce_width = render_pixels ? width : shared.rt_bounce_width,
@@ -5782,10 +5782,13 @@ class RtScene12 {
             .reuse_tests = reuse_tests | (history_rtxdi ? REUSE_TEST_NO_VALIDATE : 0u)
                            | ((balanced && keep_light && !history_kajiya) ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
             // SHaRC's scene scale, a runtime constant as RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:262]: Radiance
-            // Cache Detail's (bridge v34's rt_sharc_scene_scale; 0 from older addons and the harness: RTXPT's 35,
-            // SharcIntegration.h:46), RENODX_TW_SHARC_SCENE_SCALE over it. Within the SDK's 1-100 [NV: SHARC AGENTS.md:312].
+            // Cache Detail's (bridge v34's rt_sharc_scene_scale; 0 from older addons and the harness: RT_SHARC_SCENE_SCALE),
+            // RENODX_TW_SHARC_SCENE_SCALE over it. Within the SDK's 1-100 [NV: SHARC AGENTS.md:312]. A change keeps the cache:
+            // old voxels age out by SHaRC's stale frames [NV: SHARC include\SharcCommon.h:847-855], as under RTXPT's slider
+            // (SharcIntegration.cpp:133, no clear: :318-330).
             .sharc_scene_scale = std::clamp((sharc_scale_test > 0.f) ? sharc_scale_test
-                                                                     : ((version >= 34 && shared.rt_sharc_scene_scale > 0.f) ? shared.rt_sharc_scene_scale : 35.f),
+                                                                     : ((version >= 34 && shared.rt_sharc_scene_scale > 0.f) ? shared.rt_sharc_scene_scale
+                                                                                                                             : dlaa_bridge::RT_SHARC_SCENE_SCALE),
                                             1.f, 100.f),
         };
         std::copy_n(shared.rt_view_projection, 16, constants.view_projection.begin());
@@ -6271,14 +6274,10 @@ class RtScene12 {
             sharc_uncleared_ |= 1u << index;
           }
         }
-        // Another scene scale (Radiance Cache Detail changed): the cache's voxels were hashed at the old size, so all three
-        // buffers take R-1813's clear below (SHaRC's reset) [OURS: ATN / coord 12-12; RTXPT clears on its encoding flips and
-        // scene reloads only, SharcIntegration.cpp:318-330]. The first scale seen keeps what is there (a replay's recorded cache).
-        if (sharc && sharc_scene_scale_ != constants.sharc_scene_scale) {
-          if (sharc_scene_scale_ != 0.f) {
-            sharc_uncleared_ = (1u << SHARC_BUFFERS) - 1u;
-          }
-          sharc_scene_scale_ = constants.sharc_scene_scale;
+        // The scale SHaRC runs at, said once a change (a job's proof of its arm).
+        if (sharc && sharc_scale_reported_ != constants.sharc_scene_scale) {
+          sharc_scale_reported_ = constants.sharc_scene_scale;
+          slow_report_ += std::format("{}[TW ray tracing] sharc: scene scale {}", slow_report_.empty() ? "" : "\n", sharc_scale_reported_);
         }
         if (sharc && sharc_uncleared_ != 0) {
           // R-1813: a buffer just made is cleared to 0 before its first update: "All buffers should be initially cleared
@@ -9125,14 +9124,17 @@ class RtScene12 {
         slow_report_ += "\n[TW reference] no memory for its frozen constants: off";
         return;
       }
-      std::memcpy(constants, call.path_constants, sizeof(PathConstants));
+      // SHaRC's scene scale left out (0): the reference's paths never read it, so the scale arms share one reference.
+      PathConstants frozen_paths = *call.path_constants;
+      frozen_paths.sharc_scene_scale = 0.f;
+      std::memcpy(constants, &frozen_paths, sizeof(frozen_paths));
       std::memcpy(constants + 256, call.light_data, LIGHT_CONSTANT_BYTES);
       run.constants->Unmap(0, nullptr);
       std::array<uint32_t, 12> hashed_settings = run.frozen_settings;
       hashed_settings[0] = 0;
       run.frozen_constants.assign(reinterpret_cast<const uint8_t*>(hashed_settings.data()), reinterpret_cast<const uint8_t*>(hashed_settings.data() + 12));
-      run.frozen_constants.insert(run.frozen_constants.end(), reinterpret_cast<const uint8_t*>(call.path_constants),
-                                  reinterpret_cast<const uint8_t*>(call.path_constants + 1));
+      run.frozen_constants.insert(run.frozen_constants.end(), reinterpret_cast<const uint8_t*>(&frozen_paths),
+                                  reinterpret_cast<const uint8_t*>(&frozen_paths + 1));
       run.frozen_constants.insert(run.frozen_constants.end(), call.light_data, call.light_data + LIGHT_CONSTANT_BYTES);
       state_op(REF_OP_DIGEST_FREEZE, 0, 0);
       run.phase = ReferencePhase::SLICES;
@@ -15000,7 +15002,7 @@ class RtScene12 {
   std::array<ComPtr<ID3D12Resource>, SHARC_BUFFERS> sharc_buffers_;
   ComPtr<ID3D12DescriptorHeap> sharc_clear_views_;
   uint32_t sharc_uncleared_ = 0;  // a bit a buffer made and not yet cleared
-  float sharc_scene_scale_ = 0.f;  // the scene scale sharc_buffers_ hold (0: none seen yet)
+  float sharc_scale_reported_ = 0.f;  // the scene scale the log last said
 #if defined(TRACE_TEST_SHARC_DIRTY)
   // Not the census's SHARC_SENTINEL: a census that reads this read the buffers, not its own unwritten read-back.
   static constexpr UINT SHARC_DIRTY = 0x5A5A5A5Au;

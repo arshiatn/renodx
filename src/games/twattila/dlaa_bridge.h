@@ -731,10 +731,12 @@ struct Shared {
   uint32_t shot_format = 0;
   uint32_t shot_serial = 0;
   uint32_t shot_read = 0;
-  // The addon's (in v34's padding; an older addon and the harness leave it 0: the helper's 35): Radiance Cache Detail,
-  // SHaRC's scene scale (its voxels' 1 / size; rt_sharc.hlsli) in a Light Bounce request.
+  // The addon's (in v34's padding; an older addon and the harness leave it 0: RT_SHARC_SCENE_SCALE): Radiance Cache
+  // Detail, SHaRC's scene scale (its voxels' 1 / size; rt_sharc.hlsli) in a Light Bounce request.
   float rt_sharc_scene_scale = 0.f;
 };
+// SHaRC's default scene scale: RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46] (ATN 12-12).
+constexpr float RT_SHARC_SCENE_SCALE = 35.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {

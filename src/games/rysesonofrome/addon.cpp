@@ -256,6 +256,7 @@ struct RtSliders {
   // Attila's rows (twattila/graphics_page.hpp's keys; Experimental here).
   float denoiser = 0.f;    // RayTracingDenoiser: built-in, NRD (with the helper's upscaler)
   float sharc = 0.f;       // with path tracing
+  float sharc_detail = 0.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float reuse_lean = 1.f;  // with path tracing
   float reuse_near = 1.f;  // with path tracing
   float path_ser = 0.f;    // the paths' and reflections' rays
@@ -332,6 +333,7 @@ const PresetValues& RaysReset() {
       {"RayTracedPathKeptCube", 0.f},
       {"RayTracingDenoiser", 0.f},
       {"RayTracedSharc", 0.f},
+      {"RayTracedSharcDetail", 0.f},
       {"RayTracedReuseLean", 1.f},
       {"RayTracedReuseNear", 1.f},
       {"RayTracedPathSer", 0.f},
@@ -1481,6 +1483,8 @@ void BuildRuntimeData() {
       // Attila's (twattila/graphics_page.hpp's keys), with a ray-traced effect on.
       ray_choice("RayTracedSharc", &rt_sliders.sharc, "SHaRC radiance cache (Experimental)", off_on,
                  "NVIDIA's SHaRC for the light of what the screen does not show (more bounces off-screen, paths end sooner).", paths),
+      ray_choice("RayTracedSharcDetail", &rt_sliders.sharc_detail, "Radiance cache detail (Experimental)", {"35", "40", "50"},
+                 "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light, slower to fill. 35: NVIDIA's default.", [paths] { return paths() && rt_sliders.sharc != 0.f; }),
       ray_choice("RayTracedReuseLean", &rt_sliders.reuse_lean, "Lean ReSTIR reuse", off_on,
                  "A faster ReSTIR GI for path tracing, with the same look.", paths),
       ray_choice("RayTracedReuseNear", &rt_sliders.reuse_near, "Near ReSTIR reuse", off_on,
@@ -1765,6 +1769,7 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     // Attila's rows. NRD reads the upscaler's motion and depth: with an AA mode on only (the helper's).
     rays.path_ser = rt_sliders.path_ser != 0.f;
     rays.sharc = path_tracing && rt_sliders.sharc != 0.f;
+    rays.sharc_scene_scale = twattila::rt_scene::SharcSceneScale(rt_sliders.sharc_detail);
     rays.reuse_lean = path_tracing && rt_sliders.reuse_lean != 0.f;
     rays.reuse_near = path_tracing && rt_sliders.reuse_near != 0.f;
     rays.nrd = rt_sliders.denoiser != 0.f && rysesonofrome::graphics::requested_mode.load() != rysesonofrome::graphics::AAMode::OFF;

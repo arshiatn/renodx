@@ -242,7 +242,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .tlas_fast_build = sliders.tlas_fast_build != 0.f,
       .path_ser = sliders.path_ser != 0.f,
       .sharc = sliders.sharc != 0.f,
-      .sharc_scene_scale = std::array{35.f, 40.f, 50.f}[std::clamp(static_cast<size_t>(sliders.sharc_detail), size_t{0}, size_t{2})],
+      .sharc_scene_scale = SharcSceneScale(sliders.sharc_detail),
       .reuse_lean = sliders.reuse_lean != 0.f,
       .reuse_near = sliders.reuse_near != 0.f,
       .reuse_balanced = static_cast<uint32_t>(sliders.reuse_balanced),
@@ -2673,8 +2673,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "Radiance Cache Detail (Experimental)",
           .section = section,
-          .tooltip = "Size of the SHaRC cache's cells. Higher: smaller cells, more local detail,\n"
-                     "more cache misses. 35 is NVIDIA's own.",
+          .tooltip = "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light,\n"
+                     "slower to fill. 35: NVIDIA's default.",
           .labels = {"35", "40", "50"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->sharc != 0.f; },
       },
