@@ -105,6 +105,7 @@ struct Sliders {
   float batched_units = 1.f;       // Batched Unit Capture (games whose scene shaders have batch versions)
   float path_ser = 0.f;
   float sharc = 0.f;
+  float sharc_detail = 0.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
   float reuse_balanced = 0.f;
@@ -241,6 +242,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .tlas_fast_build = sliders.tlas_fast_build != 0.f,
       .path_ser = sliders.path_ser != 0.f,
       .sharc = sliders.sharc != 0.f,
+      .sharc_scene_scale = SharcSceneScale(sliders.sharc_detail),
       .reuse_lean = sliders.reuse_lean != 0.f,
       .reuse_near = sliders.reuse_near != 0.f,
       .reuse_balanced = static_cast<uint32_t>(sliders.reuse_balanced),
@@ -2661,6 +2663,20 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "(more bounces off-screen, paths end sooner).",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
+      },
+      // SHaRC's sceneScale: RTXPT's 35 by default [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46], a runtime value as RTXPT's
+      // (SharcIntegration.cpp:133, :262); 40 and 50 (the SDK guide's start, SHARC AGENTS.md:312) kept as options (ATN 12-12).
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedSharcDetail",
+          .binding = &sliders->sharc_detail,
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Radiance Cache Detail (Experimental)",
+          .section = section,
+          .tooltip = "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light,\n"
+                     "slower to fill. 35: NVIDIA's default.",
+          .labels = {"35", "40", "50"},
+          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->sharc != 0.f; },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedReuseLean",

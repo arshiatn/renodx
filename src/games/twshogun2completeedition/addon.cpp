@@ -344,6 +344,7 @@ struct RaySliders {
   float path_tracing = 0.f;
   float path_bounces = 1.f;
   float sharc = 0.f;
+  float sharc_detail = 0.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
   float lights_in_bounce = 0.f;
@@ -439,6 +440,7 @@ twattila::rt_scene::Settings RaySettings() {
   // 3 and 4 measured as 2 in Attila (twattila/rt_scene.hpp SettingsOf): the key's older values taken as 2.
   rays.path_bounces = count(rows.path_bounces, 1, 2);
   rays.sharc = rays.path_tracing && on(rows.sharc);
+  rays.sharc_scene_scale = twattila::rt_scene::SharcSceneScale(rows.sharc_detail);
   rays.reuse_lean = rays.path_tracing && on(rows.reuse_lean);
   rays.reuse_near = rays.path_tracing && on(rows.reuse_near);
   // Torch and Fire Light / Shadows from Path Tracing (Attila's keys; rt_core.hpp Settings::lights_in_bounce, light_ratio).
@@ -690,6 +692,7 @@ const Values RAYS_RESET = {
     {"RayTracedLightBounceResolution", 0.f},
     {"PathTracingBounces", 1.f},
     {"RayTracedSharc", 0.f},
+    {"RayTracedSharcDetail", 0.f},
     {"RayTracedReuseLean", 1.f},
     {"RayTracedReuseNear", 1.f},
     {"RayTracedLightsInBounce", 0.f},
@@ -2312,6 +2315,8 @@ void BuildRuntimeData() {
                 "Bounces past the first where the camera sees nothing. 1: faster, a little darker.", paths),
       ray_choice("RayTracedSharc", &rt_sliders.sharc, 0.f, "SHaRC radiance cache (Experimental)", off_on,
                  "NVIDIA's SHaRC for the light of what the screen does not show (more bounces off-screen, paths end sooner).", paths),
+      ray_choice("RayTracedSharcDetail", &rt_sliders.sharc_detail, 0.f, "Radiance cache detail (Experimental)", {"35", "40", "50"},
+                 "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light, slower to fill. 35: NVIDIA's default.", [paths] { return paths() && rt_sliders.sharc != 0.f; }),
       ray_choice("RayTracedReuseLean", &rt_sliders.reuse_lean, 1.f, "Lean ReSTIR reuse", off_on,
                  "A faster ReSTIR GI for path tracing: the same look in tests.", paths),
       ray_choice("RayTracedReuseNear", &rt_sliders.reuse_near, 1.f, "Near ReSTIR reuse", off_on,

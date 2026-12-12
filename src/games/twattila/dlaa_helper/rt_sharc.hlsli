@@ -6,7 +6,7 @@
 // The helper's SHaRC radiance cache (SHaRC Radiance Cache, Experimental), compiled with NVIDIA's SHaRC 1.8.3 headers
 // (NVIDIA RTX SDKs License; build.ps1 fetches them into build\downloads\sharc at build time: not part of this file; the
 // helper's notices, credits.hpp, carry NVIDIA's sentence). A world hash grid of the light leaving surfaces (voxels
-// SHARC_SCENE_SCALE's size, below), filled by sparse paths (rt_sharc_update.hlsl), merged with the frames before it
+// sharc_scene_scale's size, below), filled by sparse paths (rt_sharc_update.hlsl), merged with the frames before it
 // (rt_sharc_resolve.hlsl) and read where a Light Bounce path meets a surface the screen does not know
 // (rt_path.hlsli PathRadiance) in place of the helper's own cache (the reflections keep it: their SHaRC variant hung the
 // GPU at 4K). Its buffers sit at u6-u8 (root descriptors).
@@ -30,21 +30,14 @@ RWStructuredBuffer<uint64_t> sharc_keys : register(u6);
 RWStructuredBuffer<SharcAccumulationData> sharc_accumulated : register(u7);
 RWStructuredBuffer<SharcPackedData> sharc_resolved : register(u8);
 
-// A voxel's size: 2^L / SHARC_SCENE_SCALE m, L = clamp(floor(log2 d), 1, 511) at d m from the camera (base 2, level
+// A voxel's size: 2^L / sharc_scene_scale m, L = clamp(floor(log2 d), 1, 511) at d m from the camera (base 2, level
 // bias 0) [NV: SHARC include\HashGridCommon.h:144-159], so between d / 2s and d / s from 2 m on (2 / s below: level 1):
-// at 10 m 0.16 m (s 50), 0.20 m (s 40). SHaRC's default 50 [NV: SHARC AGENTS.md:312] (R-1824 #50), one compile-time value
-// [OURS: one shipped value, A/Bs by build, no constant-buffer change; SHaRC's tunables are "configurable", AGENTS.md:305-317].
-// SHaRC asks debug validation before a hard-coded scale (AGENTS.md:317): V50 passes before 50 ships to players.
-// CONTROL_SHARC_SCALE_40 (tests only): 40, ours before; LAB_SHARC_SCALE_35 (tests only): RTXPT's [NV: RTXPT
-// Rtxpt\Sharc\SharcIntegration.h:46].
-#if defined(CONTROL_SHARC_SCALE_40) && defined(LAB_SHARC_SCALE_35)
-#error CONTROL_SHARC_SCALE_40 and LAB_SHARC_SCALE_35: one scale arm a build
-#elif defined(CONTROL_SHARC_SCALE_40)
-static const float SHARC_SCENE_SCALE = 40.f;
-#elif defined(LAB_SHARC_SCALE_35)
-static const float SHARC_SCENE_SCALE = 35.f;
-#else
-static const float SHARC_SCENE_SCALE = 50.f;
+// at 10 m 0.23 m (s 35), 0.20 m (s 40), 0.16 m (s 50). A runtime constant as RTXPT's [NV: RTXPT
+// Rtxpt\Sharc\SharcIntegration.cpp:133, :262; SHaRC's tunables are "configurable", SHARC AGENTS.md:305-317]:
+// rt_camera.hlsli sharc_scene_scale, Radiance Cache Detail 35 (RTXPT's, dlaa_bridge.h RT_SHARC_SCENE_SCALE) / 40 / 50.
+// SHaRC asks debug validation before a hard-coded scale (AGENTS.md:317): V35 passes before 35 ships to players.
+#if defined(CONTROL_SHARC_SCALE_40) || defined(CONTROL_SHARC_SCALE_50) || defined(LAB_SHARC_SCALE_35)
+#error The SHaRC scale arms are gone: the scale is a runtime constant (Radiance Cache Detail, RENODX_TW_SHARC_SCENE_SCALE)
 #endif
 static const float SHARC_RADIANCE_SCALE = 1000.f;
 // A sample's largest luminance: the update's sums are uint32 at SHARC_RADIANCE_SCALE (4.29e6 a channel a voxel a frame),
@@ -60,7 +53,7 @@ SharcParameters Sharc() {
   SharcParameters parameters;
   parameters.hashGridParameters.cameraPosition = Camera();
   parameters.hashGridParameters.logarithmBase = SHARC_GRID_LOGARITHM_BASE;
-  parameters.hashGridParameters.sceneScale = SHARC_SCENE_SCALE;
+  parameters.hashGridParameters.sceneScale = sharc_scene_scale;
   parameters.hashGridParameters.levelBias = SHARC_GRID_LEVEL_BIAS;
   parameters.hashGridData.capacity = SHARC_CAPACITY;
   parameters.hashGridData.hashEntriesBuffer = sharc_keys;
