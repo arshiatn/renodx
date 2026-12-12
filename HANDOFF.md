@@ -49,6 +49,9 @@
 - [ ] R-1819 18:1x: nsjc NO on the lmem judge .next (6 MUSTs) -> nsj fix round; ns_metrics.next swapped live; c5-r4 waits. spmis_s3v4: S3 view2 PASS.
 - [ ] R-969 / R-970 18:1x: design d_rrb_1212 done (Full bounce under RR = official fix; fog: measure first) -> rvrrb (Sonnet) + fqrrb (Fable, also sgdef 3D344D27) reviews.
 - [ ] R-1857 harness bounce scale 2 (Half) vs shipped Full: which RR words need a Full re-run (fqrrb answers).
+- [ ] R-1819 18:20 SWAP: ns_u3_table.py C23B3F96 live (lmem R1-R4; nsjc YES-SHOULD), cgj re-pinned; c5-r4 queued after r1849pt-nf.
+- [ ] R-1824 18:1x ATN: sceneScale = Experimental 'Radiance Cache Detail' 35 (default) / 40 / 50, runtime constant like RTXPT -> s35 redirected.
+- [ ] R-969 18:1x: rvrrb (Sonnet) APPROVE-WITH-FIXES (3 MUST); fix round after fqrrb. R-1820: ttf_1212 running.
 - [ ] R-1849: r49pt_1212 8e6c4752f (a2 = 1 neighbour); if a2 wins, tell ATN RR behaviour is ours + fix Matched / Near twins.
 - [ ] R-1812 newest helper for ATN's install: hab 840583426 (helper 412BE388, rec E1B68584, ref 8E48D7CC; fx12 merged).
 - [ ] Game batch (R-1623 / R-1854 / R-1835; after agents): f16-timing, shd3-S4, SPMIS S3 view 1 / S6, f16 Q6 / B5-c / B5-d / B2-c / B3-b / B3-c / Q5.
