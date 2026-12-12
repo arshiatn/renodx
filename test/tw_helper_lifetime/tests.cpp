@@ -742,7 +742,10 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed) {
     if (start.idle_trace) {
       const std::string again = log.substr(log.find("Opened side by side (after 10 s idle): "));
       const long again_reconstruction_ms = number_after(again, ": Ray Reconstruction ");
-      const long again_scene_ms = number_after(again, ", ray tracing ");
+      // A making past SCENE_MAKING_WAIT (3 s) logs "still being made" on this line; its time comes on a later line.
+      const bool scene_made_late = again.substr(0, again.find('\n')).find("ray tracing still being made") != std::string::npos;
+      const long again_scene_ms = (scene_made_late ? number_after(again, "made on their own thread in ") : number_after(again, ", ray tracing "));
+      Check(again_scene_ms > 0, "ray tracing's time when made again (a late making's own line)");
       const auto percent = [](long again_ms, long warm_ms) { return 100.0 * (again_ms - warm_ms) / warm_ms; };
       const size_t wait = (start.idle_ms == IDLE_WAITS[0]) ? 0 : 1;
       remade_reconstruction[wait].push_back(percent(again_reconstruction_ms, reconstruction_ms));
@@ -789,22 +792,37 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed) {
   run({.name = "a warm with no request", .request = false, .idle_release = true});
   run({.name = "two sets published at once", .second_set = true});
   run({.name = "a DLSS-only set, then one with the guides and ray tracing", .upgrade = true});
-  // 1534.2's arms, in turn: made again 2 s and 12 s after the idle release, and the control (no helper for 12 s).
+  // 1534.2's arms, in turn: made again 2 s and 12 s after the idle release, and the control (no helper for 12 s). The
+  // control is judged against the two warms of its own block (the remake starts' own), so a drift over the run (GL-a)
+  // does not fall on the quiet side alone.
+  std::vector<double> quiet_vs_block_reconstruction;
+  std::vector<double> quiet_vs_block_scene;
   for (unsigned index = 0; index < remakes; ++index) {
     run({.name = "a trace request after both idle", .idle_trace = true, .idle_ms = IDLE_WAITS[0]});
     run({.name = "a trace request 12 s after both were let go", .idle_trace = true, .idle_ms = IDLE_WAITS[1]});
     run({.name = "a cold start after 12 s quiet", .quiet_ms = 12000});
+    for (const auto& [warms, quiet, percents] :
+         {std::tuple{&warmed_reconstruction, &quiet_reconstruction, &quiet_vs_block_reconstruction},
+          std::tuple{&warmed_scene, &quiet_scene, &quiet_vs_block_scene}}) {
+      Check(warms->size() >= 2 && !quiet->empty(), "the quiet block's two warms and its quiet start");
+      const double block_warm = (warms->rbegin()[0] + warms->rbegin()[1]) / 2.0;
+      percents->push_back(100.0 * (quiet->back() - block_warm) / block_warm);
+    }
   }
   run({.name = "FSR chosen", .upscaler = bridge_api::UPSCALER_FSR, .request = false});
   run({.name = "RENODX_TW_REPLAYABLE", .lead_ms = 3000, .replayable = true});
   run({.name = "the game's (request at once, skipped while warming ahead)", .first_answer_ms = 0});
-  const auto median = [](auto values) {
+  // An even count's median is the mean of its middle two (at 2 values: their mean, not the larger one).
+  const auto median = [](auto values) -> double {
+    if (values.empty()) return -1.0;
     std::ranges::sort(values);
-    return values.empty() ? typename decltype(values)::value_type(-1) : values[values.size() / 2];
+    const size_t middle = values.size() / 2;
+    if (values.size() % 2 != 0) return values[middle];
+    return (values[middle - 1] + values[middle]) / 2.0;
   };
   const auto summary = [&](const char* what, const std::vector<long>& values) {
     if (values.empty()) return;
-    std::printf("%s: n %zu, min %ld, median %ld, max %ld ms\n", what, values.size(), *std::ranges::min_element(values), median(values),
+    std::printf("%s: n %zu, min %ld, median %.1f, max %ld ms\n", what, values.size(), *std::ranges::min_element(values), median(values),
                 *std::ranges::max_element(values));
   };
   summary("first request, cold", cold_blocks);
@@ -816,15 +834,14 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed) {
   summary("ready", readies);
   summary("warm after 12 s quiet, Ray Reconstruction", quiet_reconstruction);
   summary("warm after 12 s quiet, ray tracing", quiet_scene);
-  for (const auto& [what, both, alone, quiet, remade] :
-       {std::tuple{"Ray Reconstruction", &warmed_reconstruction, &alone_reconstruction, &quiet_reconstruction, &remade_reconstruction},
-        std::tuple{"ray tracing", &warmed_scene, &alone_scene, &quiet_scene, &remade_scene}}) {
+  for (const auto& [what, both, alone, quiet_vs_block, remade] :
+       {std::tuple{"Ray Reconstruction", &warmed_reconstruction, &alone_reconstruction, &quiet_vs_block_reconstruction, &remade_reconstruction},
+        std::tuple{"ray tracing", &warmed_scene, &alone_scene, &quiet_vs_block_scene, &remade_scene}}) {
     std::printf("%s side by side vs alone: median %+.1f %% (GA4: at most +20 %%)\n", what, 100.0 * (median(*both) - median(*alone)) / median(*alone));
     // 1534.2: a remake slower than its start's warm, and a quiet start's warm not, points into the helper's process.
     std::printf("%s made again vs its start's warm: median %+.1f %% after 12 s idle, %+.1f %% after 22 s (n %zu); a cold start after 12 s "
-                "quiet vs the side-by-side warms: %+.1f %% (n %zu)\n",
-                what, median((*remade)[0]), median((*remade)[1]), (*remade)[0].size(), 100.0 * (median(*quiet) - median(*both)) / median(*both),
-                quiet->size());
+                "quiet vs its block's two warms: median %+.1f %% (n %zu)\n",
+                what, median((*remade)[0]), median((*remade)[1]), (*remade)[0].size(), median(*quiet_vs_block), quiet_vs_block->size());
   }
   std::puts("PASS: real helper starts: no failed, refused or lost open");
   return 0;
