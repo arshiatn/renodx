@@ -69,6 +69,8 @@
 - [ ] R-1857 19:0x: T39 c49 at SCALE 1 queued (r1857-t39c49s1). R-1858: idr_1212 diagnosing. R-1835: spt_1212 on the exact tail rule.
 - [ ] R-1819 19:0x: MERGED r1819 into helper_ab_1201 = 190052013 (helper B522B29A); byte gate PASS; bind smoke owed (ms35 writes it).
 - [ ] R-1824 19:0x: ms35_1212 merging SHaRC Detail (s35) on top of 190052013 + smoke / Nsight jobs.
+- [ ] R-969 19:1x: rrb judge A0304628 written (rrbj; 5/5 + 42/42 + 35/35); FOGTA now a full row. fqrrj_1212 (Fable) checking it + SPMIS A1C44FFA; then pin + queue rrb-t1 / rrb-t3.
+- [ ] R-1849 19:1x: u3k-v35 judged: a1 neither, a2 / a4 arm wins only, a3 both (ATN, size table); nf-v35 running, then ns-a1..a4.
 - [ ] R-1849: r49pt_1212 8e6c4752f (a2 = 1 neighbour); if a2 wins, tell ATN RR behaviour is ours + fix Matched / Near twins.
 - [ ] R-1812 newest helper for ATN's install: hab 840583426 (helper 412BE388, rec E1B68584, ref 8E48D7CC; fx12 merged).
 - [ ] Game batch (R-1623 / R-1854 / R-1835; after agents): f16-timing, shd3-S4, SPMIS S3 view 1 / S6, f16 Q6 / B5-c / B5-d / B2-c / B3-b / B3-c / Q5.
