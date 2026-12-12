@@ -1728,6 +1728,9 @@ int wmain(int argc, wchar_t** argv) {
         WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[other], L"0", ini_path.c_str());
       }
     }
+    // The list sort's windows (on without a key) are only checked: these cases read the game's own sorts there, and a
+    // written window holds an address of its case's copy of the DLL.
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, L"0", ini_path.c_str());
     for (const Group& other : groups) {
       if (&other == &group && pool_key >= 0) {
         WritePrivateProfileStringW(INI_VALUES_SECTION, other.key, std::to_wstring(pool_key).c_str(), ini_path.c_str());
@@ -2262,7 +2265,7 @@ int wmain(int argc, wchar_t** argv) {
     Begin(tag + "I-2 (e)");
     {
       // A refused site takes out its own group alone: the row is refused once every group is, here by the loader
-      // refusing every write of the row (the list sort's windows, only checked without their own key, hold no row).
+      // refusing every write of the row (the list sort's windows, only checked with their own key 0, hold no row).
       refused_patch = [](uintptr_t) { return true; };
       const auto [plugin, result] = load(group, true, -1, nothing);
       refused_patch = nullptr;

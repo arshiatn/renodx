@@ -493,11 +493,12 @@ inline constexpr int VEGETATION_POOL_DEFAULT = 1;
 inline constexpr wchar_t INI_DETAIL_POOL[] = L"DetailPool";
 inline constexpr int DETAIL_POOL_DEFAULT = 1;
 // Faster Scenery List Sort for the next start, a whole number (ProfileInt): the game code row's list sort windows
-// (list_sort.hpp). 0, or no key, leaves the game's own calls there (the windows are still checked); any other number
-// writes each window whose group is in, with Faster Game CPU Code not 0. Off until its census and bench have run; the
-// add-on has no row for it yet.
+// (list_sort.hpp). 0 leaves the game's own calls there (the windows are still checked; text that is no number reads
+// as 0); any other number, or no key, writes each window whose group is in, with Faster Game CPU Code not 0. A window
+// that holds another party's sort (PerfFix rewrites three) is left to it, whatever the key says. The add-on has no
+// row for it yet.
 inline constexpr wchar_t INI_OBJECT_LIST_SORT[] = L"ObjectListSort";
-inline constexpr int OBJECT_LIST_SORT_DEFAULT = 0;
+inline constexpr int OBJECT_LIST_SORT_DEFAULT = 1;
 // A test arm, in [Attila64Plugin] and never written by the add-on: exactly 1, with ObjectListSort and Faster Game CPU
 // Code on, has each written list sort window leave its list to the sort that stood there and sort a copy with ours
 // (list_sort.hpp CensusListEntry): the differences are counted per window, in one log line at the 10,000th and at the

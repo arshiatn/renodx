@@ -1936,6 +1936,8 @@ int wmain(int argc, wchar_t** argv) {
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SCENERY_POOL, L"0", ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_VEGETATION_POOL, L"0", ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_DETAIL_POOL, L"0", ini_path.c_str());
+    // The list sort's windows too (on without a key): only checked here; the sort's own cases set the key (sort_ini).
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, L"0", ini_path.c_str());
   };
   // The row installed with its value key as `stubs_wanted` says, and the list sort's own value key at `sort_value`.
   const auto sort_ini = [&](bool stubs_wanted, const wchar_t* sort_value) {
@@ -2104,7 +2106,7 @@ int wmain(int argc, wchar_t** argv) {
   // Every site of the row after an init. `words_of(site)`: the words of the site's last line, nullptr for a start
   // without a refusal: `written_words` for the sprite rows' site and the rewrites in place, `call_words` for a call
   // site, the half's site and the check site only ever checked, a list sort window checked while its own value key
-  // is absent. Each site has that line once, a `skipped` line only when those are its words (a refused site says so
+  // is 0 (write_ini). Each site has that line once, a `skipped` line only when those are its words (a refused site says so
   // once), and holds our bytes exactly when the words say so (applied, or left in: not put back, or kept for the site
   // behind it).
   const auto row_sites_are = [&](const char* written_words, const char* call_words, const auto& words_of) {
@@ -2525,8 +2527,8 @@ int wmain(int argc, wchar_t** argv) {
     VirtualProtect(at(memory), game_code::LEAD_GAP_BYTES + stubs_bytes, before, &before);
   }
 
-  // The scenery list sort's windows (list_sort.hpp ENTRIES) through the DLL's init. Without their own value key the
-  // cases above left them checked.
+  // The scenery list sort's windows (list_sort.hpp ENTRIES) through the DLL's init. With their own value key 0
+  // (write_ini) the cases above left them checked.
   std::printf("  the scenery sort's windows\n");
   {
     constexpr size_t WINDOWS = list_sort::WINDOW_COUNT;
@@ -2582,12 +2584,12 @@ int wmain(int argc, wchar_t** argv) {
 
     {
       write_ini(true, true);
-      const auto [plugin, result] = init_case(L"sort_key_absent", 0);
+      const auto [plugin, result] = init_case(L"sort_key_0", 0);
       Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
                  && windows_say([](const Site&) { return "checked (value 0)"; })
                  && logged_count("renodx_attila64: scenery sort: switched off") == 1 && lines_with("scenery sort") == 1
                  && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1,
-             "scenery sort (T-D1, T-G1): without its key the sort is off: every window checked and the game's, every "
+             "scenery sort (T-D1, T-G1): with its key 0 the sort is off: every window checked and the game's, every "
              "group in, one line");
       if (plugin.game_started != nullptr) {
         Expect(!changed_at_start(plugin, GAME_CODE, targets[0].loop + 0x40) && logged_line(started_line(code_sites)),
@@ -2728,7 +2730,7 @@ int wmain(int argc, wchar_t** argv) {
     {
       // T-G1: a changed byte of a window's game function takes that window's group out with the sort off too.
       write_ini(true, true);
-      const auto [plugin, result] = init_case(L"sort_held_key_absent", targets[lone_window].loop + 0x40);
+      const auto [plugin, result] = init_case(L"sort_held_key_0", targets[lone_window].loop + 0x40);
       Expect(groups_in(plugin, result, 1, lone_site, REFUSAL_HELD) && windows_say([&](const Site& site) {
                return (&site == &lone_site) ? "skipped (HELD)" : "checked (value 0)";
              }),
@@ -2736,13 +2738,15 @@ int wmain(int argc, wchar_t** argv) {
              "out, alone");
     }
     {
-      sort_ini(true, L"0");
-      const auto [plugin, result] = init_case(L"sort_key_0", 0);
+      // No key (OBJECT_LIST_SORT_DEFAULT): the sort is on.
+      write_ini(true, true);
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, nullptr, ini_path.c_str());
+      const auto [plugin, result] = init_case(L"sort_key_absent", 0);
       Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
-                 && windows_say([](const Site&) { return "checked (value 0)"; })
-                 && logged_count("renodx_attila64: scenery sort: switched off") == 1 && lines_with("scenery sort") == 1
+                 && windows_say([](const Site&) { return "applied"; }) && logged_count(sort_line(WINDOWS)) == 1
+                 && lines_with("scenery sort") == 1
                  && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1,
-             "scenery sort: the key written as 0 is the sort off, as without the key");
+             "scenery sort: without its key the sort is on, as with the key 1: every window written, one line");
     }
     {
       sort_ini(false, L"1");
@@ -2754,7 +2758,7 @@ int wmain(int argc, wchar_t** argv) {
              "scenery sort (T-G1): with the row's value key 0 no window is written, whatever the sort's own key, and "
              "one line says the sort is off");
     }
-    // The test arm's key without the sort (its own key 0 or absent, or the row's value key 0): no census, the
+    // The test arm's key without the sort (its own key 0, or the row's value key 0): no census, the
     // windows as without the arm.
     for (const auto& [folder, stubs_wanted, sort_value] :
          {std::tuple<const wchar_t*, bool, const wchar_t*>{L"sort_census_key_alone", true, L"0"},
@@ -2871,7 +2875,7 @@ int wmain(int argc, wchar_t** argv) {
         }
       }
       {
-        // The sort's key absent, and the second shape: the game's first call still there, its second call gone to
+        // The sort's key 0, and the second shape: the game's first call still there, its second call gone to
         // that party.
         write_ini(true, true);
         LoneWindows second_call = others_sorts;
@@ -2881,7 +2885,7 @@ int wmain(int argc, wchar_t** argv) {
         second_call[2] =
             through_register(*lone_sites[2], {0x49, 0xb9}, reinterpret_cast<uintptr_t>(relay), {0x41, 0xff, 0xe1});
         write_lone(second_call);
-        const auto [plugin, result] = init_case(L"sort_others_sort_key_absent", 0);
+        const auto [plugin, result] = init_case(L"sort_others_sort_key_0", 0);
         Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
                    && windows_are(second_call, KEPT_WORDS, "checked (value 0)")
                    && logged_count("renodx_attila64: scenery sort: switched off") == 1
@@ -6931,15 +6935,12 @@ int wmain(int argc, wchar_t** argv) {
              "group: a call site written before the refused one still runs its kernel");
     }
   }
-  // G-9: the loader refuses every patch: every written group is out and the row with them. Without the list sort's
-  // own key its windows are only checked: their groups stay in on the groups' line and hold no row (nothing of the
+  // G-9: the loader refuses every patch: every written group is out and the row with them. With the list sort's
+  // own key 0 its windows are only checked: their groups stay in on the groups' line and hold no row (nothing of the
   // row is written); with the key they are written, and so refused too. The half's line is from before the sprite
   // rows' refusal and stays; the kernels, which no site calls, are given back.
   for (const bool sort_on : {false, true}) {
-    write_ini(true, true);
-    if (sort_on) {
-      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, L"1", ini_path.c_str());
-    }
+    sort_ini(true, (sort_on ? L"1" : L"0"));
     const uintptr_t memory = next_code();
     const size_t used_before = near_code_used;
     refused_patch = [](uintptr_t) { return true; };

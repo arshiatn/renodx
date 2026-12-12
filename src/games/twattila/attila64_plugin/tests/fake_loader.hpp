@@ -630,7 +630,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     std::snprintf(applied_line, sizeof(applied_line), "renodx_attila64: site %s %#x: applied%s", LABEL_WORDS[site.label],
                   site.address, (only_checked ? " (game's bytes kept)" : ""));
     // A hand-made stub's site that is not written says why, in full: its row's install key 0, the builder's own key
-    // not 1, or (the game code row) no stub of its own. A list sort window is not written without its own value key.
+    // not 1, or (the game code row) no stub of its own. A list sort window is not written with a value key 0.
     const char* unwritten_words = "checked (check only)";
     if (held_rows_off) {
       unwritten_words = "skipped (OFF)";
@@ -658,6 +658,9 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     if (only_checked) {
       Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN, site.length) == 0,
              "each patch, check and data site keeps the game's bytes without a key");
+    } else if (site.kind == SITE_SLOT_CALL) {
+      Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), CALL_OPCODE.data(), CALL_OPCODE.size()) == 0,
+             "each written list sort window calls through a pointer of its own");
     } else if (site.kind == SITE_CALL) {
       const bool jump_entry = FORM_JUMP_ENTRY[std::ranges::find(CALL_SITES, site.label, &CallSite::label)->form];
       Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}),
