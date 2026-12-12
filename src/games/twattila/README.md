@@ -4,6 +4,13 @@
 
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, Light Bounce under Ray Reconstruction (2026-12-13; built only, not stamped, not installed, not run in game)
+
+- Changed: **Ray-Traced Light Bounce Resolution Half / Quarter under DLSS Ray Reconstruction** trace Full, as NVIDIA's
+  Ray Reconstruction guide asks (a sample in every pixel): no blotches, Full's cost. Without Ray Reconstruction nothing
+  changes. Half / Quarter stay for a look compare: ReShade.ini `[Total War] LightBounceResolutionUnderRR=1` (read once
+  at the start).
+
 ## Dev, sun shadows and light reuse (2026-12-12; built only, not stamped, not installed, not run in game)
 
 - Changed: **sun shadows without Ray Reconstruction** (NRD SIGMA) take NVIDIA Falcor's spatio-temporal blue-noise
