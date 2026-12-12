@@ -10,7 +10,27 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-12 13:5x (owner: coord unless named; before ATN's PC restart)
+## State 12-12 16:0x (owner: coord unless named; ATN 16:0x: no NEW agents until he says; after 17:00 start nothing new)
+
+- [ ] Resume (R-1854 / R-1819 / R-1849 / R-976): queue 7 (coord_\gpu_queue7_1211.ps1 pid 23896, steps gpu_queue6_steps.tsv, state gpu_queue6_state.tsv) runs
+  r1819-ns-c39/c63/c5/c4-r3, r1819-t39l, rrp_1212c, C5b-r4 (-Resume), l4s-n35, r1849pt-u3k / nf / ns-a1..a4, then shd3-s
+  (SHaRC depth 3 + resampling hang test; 153 alone = hang) + 5 guarded follow-ups (after_shd3s_1212.tsv). Re-arm its Monitor.
+- [ ] Done 15:15-16:03: pdm-di2 (R-1572 E6 PASS; R-1632 / 1634 / 1635 ticked: RAY_TRACED stays); r1819-t5d -> S1s; data2
+  FAIL only T39 c17 drift (word stands); f16f_gpu4 ALL PASS blind (f16 merge waits only for f16-timing); spmis_s2r3b PASS.
+- [ ] SPMIS (R-1835): spmis_s3v3 exit 1, every view2 row "the mode left" (enters with rt_reuse_unified, the swap stem is
+  rt_reuse_balanced_unified). Owner SPMIS lane, on ATN's agent go.
+- [ ] SIGMA default S1s = r1819_1211 6ff61d882 (key [Total War] SigmaSunNoise=1 = S0). rvsgo FIX FIRST: pixel-equal pair
+  E_S1s_rr / _plain vs an S0 build of 29ea94aa8 + an S4 key row BEFORE merge; c5 gate = r1819-ns-c5-r3; one sgdef fix round
+  (S1 folder_, S2 README, S3 control no-ops, N1-N5) on ATN's agent go. R-1855 = ATN's look compare after the GPU plan.
+- [ ] R-1819 T39-1: Fable R4 AMENDMENT 1 (5 pairs) applied 16:05 (judge BBA71441), r1819-t39l queued. Open: plant does not act
+  (cause unproven), max-slope bar blind, T39-2 fire-lit crop.
+- [ ] rrp (R-976): rrpf round 3 done (coin seed 0x5EED1212, harness A0D89B92); Fable re-check owed before rrp_1212c's word is
+  used. Open: S4 helper hygiene, Rome 2 blend state. R-1847 ruling owed (unified mode vs the kajiya drop).
+- [ ] R-1849: r49pt_1212 8e6c4752f (a2 = 1 neighbour); if a2 wins, tell ATN RR behaviour is ours + fix Matched / Near twins.
+- [ ] R-1812 newest helper for ATN's install: hab 840583426 (helper 412BE388, rec E1B68584, ref 8E48D7CC; fx12 merged).
+- [ ] Game batch (R-1623 / R-1854 / R-1835; after agents): f16-timing, shd3-S4, SPMIS S3 view 1 / S6, f16 Q6 / B5-c / B5-d / B2-c / B3-b / B3-c / Q5.
+
+### Earlier state 12-12 13:5x (owner: coord unless named; before ATN's PC restart)
 
 - [ ] PC RESTART (ATN, once shd_1212 is done; it clears the Nsight 'counters unavailable' state). Resume: 1) restart queue 7
   (coord_\gpu_queue7_1211.ps1, steps gpu_queue6_steps.tsv; names in gpu_queue6_state.tsv never rerun) + its Monitor;
