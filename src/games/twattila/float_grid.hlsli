@@ -40,4 +40,14 @@ FLOAT_GRID_FUNCTIONS(float4)
 static const float3 FLOAT_GRID_R11G11B10 = float3(6.f, 6.f, 5.f);
 static const float FLOAT_GRID_HALF = 10.f;
 
+// A Light Bounce history's RGBA16F store (the resolves, the trace's Checkerboard texels; d_f16_audit_1212 D2): to nearest
+// even, as the helper's X11 histories (StoredHalf). Stored toward zero each frame, a history blended with the share a of
+// the new frame settles 0.5 ULP / a low: -10 ULP (-0.7%) at a = 0.05. [OURS: NRD keeps plain f16 histories; X11's form
+// here.] CONTROL_BOUNCE_HISTORY_RAW (tests only): the plain store.
+#if defined(CONTROL_BOUNCE_HISTORY_RAW)
+#define BounceHistoryStored(value) (value)
+#else
+#define BounceHistoryStored(value) FloatGridRound(value, FLOAT_GRID_HALF)
+#endif
+
 #endif  // SRC_GAMES_TWATTILA_FLOAT_GRID_HLSLI_

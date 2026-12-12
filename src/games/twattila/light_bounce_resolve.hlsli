@@ -17,6 +17,7 @@
 // every blend, clip and scale, so the texel stays exact at its normal whatever the history brought (shg_ S0 12.2).
 // Game-neutral: the includer's light_bounce.hlsli first.
 #include "./bitmask_sh.hlsli"
+#include "./float_grid.hlsli"
 #include "./light_bounce.h"
 #include "./light_bounce_geometry.hlsli"
 #include "./light_bounce_history.hlsli"
@@ -59,8 +60,8 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
     [branch]
     if (directional) {
       const BitmaskShLight pinned = BitmaskShPinned(o2.xyz, o3, BitmaskShFacing(geometry.normal, -position / length(position)));
-      o2 = float4(pinned.g, pinned.w);
-      o3 = pinned.zonal;
+      o2 = BounceHistoryStored(float4(pinned.g, pinned.w));
+      o3 = BounceHistoryStored(pinned.zonal);
     }
     return;
   }
@@ -101,7 +102,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
     // Partly the same surface: fewer frames trusted.
     const float trusted = frames * saturate(2.f * history.a);
     const float kept = min(trusted / (trusted + 1.f), LB.history);
-    o0.rgb = lerp(traced.rgb, held, kept);
+    o0.rgb = BounceHistoryStored(lerp(traced.rgb, held, kept));
     o1 = min(trusted + 1.f, 32.f);
     // Directional: the history's direction and zonal amplitude as its light was clipped (at most 4 x), its g then held
     // within the 3 x 3's: per component mean +- 1.5 x spread, at least 10% of the mean light's luminance.
@@ -120,7 +121,8 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
   [branch]
   if (directional) {
     const BitmaskShLight pinned = BitmaskShPinned(o2.xyz, o3, BitmaskShFacing(geometry.normal, -position / length(position)));
-    o2 = float4(pinned.g, pinned.w);
-    o3 = pinned.zonal;
+    // The final writes (rounded before the pin, the pin would move them off the grid again).
+    o2 = BounceHistoryStored(float4(pinned.g, pinned.w));
+    o3 = BounceHistoryStored(pinned.zonal);
   }
 }

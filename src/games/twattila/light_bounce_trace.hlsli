@@ -23,6 +23,7 @@
 // amplitude (Checkerboard texels: the history's, as the bounce).
 #include "./bitmask.hlsli"
 #include "./bitmask_sh.hlsli"
+#include "./float_grid.hlsli"
 #include "./light_bounce.h"
 #include "./light_bounce_geometry.hlsli"
 #include "./light_bounce_history.hlsli"
@@ -57,9 +58,9 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
     const float4 history = BounceHistory(center.position, directional, history_sh, history_zonal);
     [branch]
     if (history.a > 0.5f) {
-      o0 = float4(history.rgb, -distance);
-      o1 = history_sh;
-      o2 = history_zonal;
+      o0 = float4(BounceHistoryStored(history.rgb), -distance);
+      o1 = BounceHistoryStored(history_sh);
+      o2 = BounceHistoryStored(history_zonal);
       return;
     }
   }
