@@ -14,7 +14,7 @@
 
 - [ ] PC RESTART (ATN, once shd_1212 is done; it clears the Nsight 'counters unavailable' state). Resume: 1) restart queue 7
   (coord_\gpu_queue7_1211.ps1, steps gpu_queue6_steps.tsv; names in gpu_queue6_state.tsv never rerun) + its Monitor;
-  2) re-add coord_\ns_after_restart_1212.tsv (l4s-n50 first: check the counters on it); 3) coord_\next_lanes_1212.md items 1-8.
+  2) re-add coord_\ns_after_restart_1212.tsv (l4s-n50 first: check the counters on it); 3) coord_\next_lanes_1212.md items 1-9 (9 = SHaRC depth 3 vs 2, ATN 12-12).
 - [ ] Queue 7: f16i_gpu pending. pdm-di exit 5 INVALID (128-light rows fail 'no bits pixel with word 0'; DROP control unwired);
   rrp_1212 PULLED; spmis_s3v2 held. l4s-p50ref PASS (40 / 50 % refs for l4s-n50).
 - [ ] Fable today: fqjdg_1212 pdm + rrp judges FIX FIRST (6 + 5 MUST; next_lanes 7); fqspr_1212 SPMIS FIX FIRST (next_lanes 6);
