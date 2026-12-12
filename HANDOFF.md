@@ -84,6 +84,9 @@
 - [ ] 22:5x queue (all #HELDG0B until the G0b window ends): ms35-s1, ms35-s3, r1858-idle, rrb-t1, rrb-t3, T39 c49 / c17 N=360, NS a1..a4, ms35-s2, shd3-*. Release = drop the '#HELDG0B ' prefix.
 - [ ] R-969 22:5x: rrb judge fixed 9A8CAF41 (job C818398E pinned); fqrrj2_1212 (Fable) delta check running; verdicts count only after its YES.
 - [ ] R-1858 22:5x: fix on origin/r1858_1212 d3eca7470 (test switch 604aec0b1), byte gate PASS; rv1858_1212 (Opus xHigh) reviewing; then the GPU test, its judge's Fable check, merge.
+- [ ] R-1858 23:0x: rv1858 FIX FIRST (MUST: bump at every request tail keeps FG / RR memory while RT runs) -> r1858_1212 fix round; r1858-idle HELD (#HELD1858).
+- [ ] R-1858 NIT 5 (owner coord): the diag's other case, an INLINE request longer than 10 s, has no fix / test yet: decide after the fix round.
+- [ ] R-969 23:0x: Fable fqrrj2 YES-SHOULD (T1 may run; T3 reading rules in coord_\fqrrj2_1212.md); rrbjs_1212 adding SHOULD 1-5 before data; that sha's Fable check bundles with the r1858 judge.
 - [ ] R-1857 22:5x: t39d: real but a settling ramp (~0.02 %, far below visible); AMENDMENT 2 N=360 for c49 + c17 at SCALE 1 queued.
 - [ ] R-1849: r49pt_1212 8e6c4752f (a2 = 1 neighbour); if a2 wins, tell ATN RR behaviour is ours + fix Matched / Near twins.
 - [ ] R-1812 newest helper for ATN's install: hab 45f999336 (helper 72A2E020) once ms35-s1 smoke PASSES (was 840583426 / 412BE388).
