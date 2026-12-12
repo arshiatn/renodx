@@ -115,6 +115,7 @@ struct BounceRequest {
   uint32_t path_flags = 0;
   uint32_t path_bounces = 2;
   uint32_t path_samples = 1;
+  float sharc_scene_scale = 0.f;  // Shared::rt_sharc_scene_scale (0: the helper's)
   bool guides = false;
 };
 
@@ -1705,6 +1706,7 @@ inline bool TraceBounce(ID3D11DeviceContext* context, const BounceRequest& reque
     shared->rt_path_flags = request.path_flags | (bridge.color_square_root ? RT_PATH_COLOR_SQUARE_ROOT : 0u);
     shared->rt_path_bounces = request.path_bounces;
     shared->rt_path_samples = request.path_samples;
+    shared->rt_sharc_scene_scale = request.sharc_scene_scale;
     shared->rt_guides = (request.guides && bridge.guides) ? 1u : 0u;
   });
 }

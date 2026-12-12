@@ -5745,6 +5745,12 @@ class RtScene12 {
         constexpr bool regir = false;
         constexpr bool torch_traced = false;
 #endif
+        // RENODX_TW_SHARC_SCENE_SCALE=<scale> (tests: the A/B arms, harness and game) over Radiance Cache Detail's.
+        static const float sharc_scale_test = [] {
+          std::array<wchar_t, 16> value = {};
+          if (GetEnvironmentVariableW(L"RENODX_TW_SHARC_SCENE_SCALE", value.data(), static_cast<DWORD>(value.size())) == 0) return 0.f;
+          return std::wcstof(value.data(), nullptr);
+        }();
         PathConstants constants = {
             .bounce_width = render_pixels ? width : shared.rt_bounce_width,
             .bounce_height = render_pixels ? height : shared.rt_bounce_height,
@@ -5775,6 +5781,12 @@ class RtScene12 {
             // [OURS: no measurement; R-1847's PIC-REF picks].
             .reuse_tests = reuse_tests | (history_rtxdi ? REUSE_TEST_NO_VALIDATE : 0u)
                            | ((balanced && keep_light && !history_kajiya) ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
+            // SHaRC's scene scale, a runtime constant as RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:262]: Radiance
+            // Cache Detail's (bridge v34's rt_sharc_scene_scale; 0 from older addons and the harness: RTXPT's 35,
+            // SharcIntegration.h:46), RENODX_TW_SHARC_SCENE_SCALE over it. Within the SDK's 1-100 [NV: SHARC AGENTS.md:312].
+            .sharc_scene_scale = std::clamp((sharc_scale_test > 0.f) ? sharc_scale_test
+                                                                     : ((version >= 34 && shared.rt_sharc_scene_scale > 0.f) ? shared.rt_sharc_scene_scale : 35.f),
+                                            1.f, 100.f),
         };
         std::copy_n(shared.rt_view_projection, 16, constants.view_projection.begin());
         std::copy_n(previous_view_projection_.begin(), 16, constants.previous_view_projection.begin());
@@ -6258,6 +6270,15 @@ class RtScene12 {
           if (sharc && sharc_buffers_[index].Get() != kept) {
             sharc_uncleared_ |= 1u << index;
           }
+        }
+        // Another scene scale (Radiance Cache Detail changed): the cache's voxels were hashed at the old size, so all three
+        // buffers take R-1813's clear below (SHaRC's reset) [OURS: ATN / coord 12-12; RTXPT clears on its encoding flips and
+        // scene reloads only, SharcIntegration.cpp:318-330]. The first scale seen keeps what is there (a replay's recorded cache).
+        if (sharc && sharc_scene_scale_ != constants.sharc_scene_scale) {
+          if (sharc_scene_scale_ != 0.f) {
+            sharc_uncleared_ = (1u << SHARC_BUFFERS) - 1u;
+          }
+          sharc_scene_scale_ = constants.sharc_scene_scale;
         }
         if (sharc && sharc_uncleared_ != 0) {
           // R-1813: a buffer just made is cleared to 0 before its first update: "All buffers should be initially cleared
@@ -7390,6 +7411,7 @@ class RtScene12 {
     uint32_t previous_positions_slice = 0;  // kept_positions_' slice with last frame's
     uint32_t lights_in_bounce = 0;  // rt_camera.hlsli LIGHTS_*: the mode (RT_PATH_LIGHTS_IN_BOUNCE 1, with RT_PATH_LIGHT_RATIO 3), the ratio's set and validity
     uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests, and RT_PATH_REUSE_BALANCED's kept light; 0: none)
+    float sharc_scene_scale = 0.f;  // rt_camera.hlsli: SHaRC's (rt_sharc.hlsli), a paths request's
 #if defined(RENODX_PATH_PROBE)
     uint32_t probe_mode = 0;  // RENODX_TW_PATH_PROBE: ProbeTexel's kind | rays a texel << 8 | furnace albedo << 16
 #endif
@@ -14978,6 +15000,7 @@ class RtScene12 {
   std::array<ComPtr<ID3D12Resource>, SHARC_BUFFERS> sharc_buffers_;
   ComPtr<ID3D12DescriptorHeap> sharc_clear_views_;
   uint32_t sharc_uncleared_ = 0;  // a bit a buffer made and not yet cleared
+  float sharc_scene_scale_ = 0.f;  // the scene scale sharc_buffers_ hold (0: none seen yet)
 #if defined(TRACE_TEST_SHARC_DIRTY)
   // Not the census's SHARC_SENTINEL: a census that reads this read the buffers, not its own unwritten read-back.
   static constexpr UINT SHARC_DIRTY = 0x5A5A5A5Au;

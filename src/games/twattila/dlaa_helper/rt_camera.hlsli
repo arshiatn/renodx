@@ -27,6 +27,13 @@ cbuffer Paths : register(b3) {
   uint previous_positions_slice;  // last frame's positions' slice of previous_positions (rt_path.hlsli)
   uint lights_in_bounce;          // Torch and Fire Light in the Light Bounce: LIGHTS_* below (rt_path.hlsli, rt_lights)
   uint reuse_tests;               // ReSTIR GI's test switches, REUSE_TEST_* (rt_reuse_bits.h; Balanced ReSTIR Light's kept light too; 0: none)
+// SHaRC's scene scale (rt_sharc.hlsli, a paths request's): declared only where read, so the other shaders' bytes stay
+// as they were; the probe builds keep its place before probe_mode (rt_d3d12.hpp PathConstants).
+#if defined(SHARC)
+  float sharc_scene_scale;
+#elif defined(PATH_PROBE)
+  float sharc_scene_scale_unread;
+#endif
 #if defined(PATH_PROBE)
   uint probe_mode;  // RENODX_TW_PATH_PROBE (tests): rt_path.hlsli ProbeTexel's mode, its rays a texel << 8
 #endif

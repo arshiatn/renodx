@@ -731,7 +731,9 @@ struct Shared {
   uint32_t shot_format = 0;
   uint32_t shot_serial = 0;
   uint32_t shot_read = 0;
-  uint32_t shot_padding = 0;
+  // The addon's (in v34's padding; an older addon and the harness leave it 0: the helper's 35): Radiance Cache Detail,
+  // SHaRC's scene scale (its voxels' 1 / size; rt_sharc.hlsli) in a Light Bounce request.
+  float rt_sharc_scene_scale = 0.f;
 };
 
 // The block's size for a version (an older addon's ends earlier).
@@ -769,7 +771,7 @@ static_assert(SharedBytes(32) == offsetof(Shared, rt_di_light) + sizeof(Shared::
               "v33 starts right after v32's block");
 static_assert(SharedBytes(33) == offsetof(Shared, rt_reflection_flags) + sizeof(uint32_t),
               "v34 starts right after v33's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, shot_padding) + sizeof(uint32_t),
+static_assert(sizeof(Shared) == offsetof(Shared, rt_sharc_scene_scale) + sizeof(float),
               "the block ends at its last field in both builds");
 
 // The helper's exit codes (not in the block: no version), each end of its own (dlaa_helper/main.cpp) and the addon's
