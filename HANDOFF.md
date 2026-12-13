@@ -87,6 +87,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   on the free API since 18:58. game_code_test.exe pid 15916 is a 0-thread zombie now (alive with 48 plugin copies 13:34-14:31).
   ATN 19:0x: subagents allowed again (Max 4 + 1); Fable jobs on the free API until it runs out; after the batch: unhold the
   GPU queue, continue the CPU + GPU plans.
+  [x] R-1819 E64-r19ctb (ab_runs\20261213_191032_Smoke): clean exit 0, recording complete 1 / 1 (frame_60482); job
+  r1819g_run_20261213_191032.txt exit 5 = UNJUDGED: full frame PASS (|on - off| 7.8e-5 < seeds 1.6e-4); fire-lit crop on / off
+  0.9970 (0.3 % darker), |on - off| 3.67e-5 > seeds 2.97e-5 -> needs the reference, reference VOID ('held frame's digest
+  moved / groups short' on all six plays) [ ] cause of the reference void (R-1819 owner box); below ATN's 1 % look line
+  either way. T63-2 not judged (no DI sender). G1C started 19:18 (d11_runs\20261213_191831_night1_cp_l960).
 - [ ] 18:5x (date 18:53) CENSUS TABLES BLOCKED (CTB1, SB, B11_PMC: PDB STOP 'no ImageId row of the game pid'; N1: MemoryError
   at the 8000 MB job cap while pickling, peak 8437 MB): the census ETLs (r42*, 13:34-14:01+) have NO ImageId / DbgId row for
   renodx_attila64.dll in the game pid, though the kernel saw it (I-DCStart / I-End at 0x7ff9ba3c0000, run folder
