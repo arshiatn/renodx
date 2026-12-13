@@ -77,6 +77,8 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 18:1x R-970 glow: Opus UPHOLD (r970g_1213\opus_check_r970g_1213.md 9B1025B7) -> QUEUED: r970g-t3bg (pic, ~15-16 min) appended to
+  gpu_queue6_steps.tsv after shd3-ns (backup .before_r970g_1213); runs after the hold + the queued steps.
 - [ ] 18:0x RECDI review = APPROVE WITH FIXES (recdi_1213\review_opus_1213.md; merges clean into hab 348284bde; plain helper unchanged).
   FINDING CONFIRMED, worse: at hab NO add-on writes rt_di_flags / rt_restir_flags / rt_light_surface / rt_di_light and TraceDi has no
   callers -> the UNIFIED PT mode (fx12, the official RTXDI / ReSTIR PT form) is NEVER asked in game; the game runs the HYBRID. s8_1211
