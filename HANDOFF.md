@@ -224,6 +224,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   vs +0.7..+1.1) and TIME REVIEW (levels +0.0002, trace +0.0043, resolve +0.0003 ms, ~4.8 us / frame) -> numbers to ATN.
 - [ ] 21:4x ms35 idle-release agent RUNNING (Opus xHigh): idle release vs in-flight requests (helper fix on ms35idle_1213 if a
   bug), uses.tsv path fix, hands back 'ms35-s1-r3'.
+- [ ] 21:4x r970g-t3bg exit 0 (queue 21:43; coord_\q6_r970g-t3bg_1.out): VERDICT R-970 glow: VISIBLE (the pre-data expectation
+  0.0121 VISIBLE, fable_r970g_1213.md :92); Z rulers read as they must (FOGZ15 VISIBLE, FOGZ02 BELOW ONE STEP); N rows CLEAN;
+  sun fog stays MARGINAL (PRINT only; ATN's eye on the clip pair after the GPU plan). 2.06 GB .bin kept for the judge re-check.
+  [ ] R-970 glow FIX DESIGN next (fog under RR; d_rrb_1212 'fog: measure first' -> measured VISIBLE): Opus xHigh + Sonnet High +
+  Fable xHigh (math), official method first (RTXDI / NRD / RR guide for participating media), then the .bin delete after the re-check.
 - [ ] 21:3x ms35-s1-r2 = exit 5 INVALID (queue 21:27; D:\RenoDX_runs\ms35_1212\s1r2_1213_211233): g_reblur / g_aohit / g_play PASS
   B1 + B4; B2 sharc scene scale 35 PASS; g_sharc exit 1 = B1 INVALID + B4 FAIL: under GBV each trace request took ~22 s (frame 0
   22206 ms, frame 1 21790 ms), the RT idle release fired 4x mid-run ('Off for 10 s ... beside the requests', 6258 -> 1861 MB),
