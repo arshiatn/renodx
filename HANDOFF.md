@@ -253,6 +253,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   Sonnet High B = APPROVE (ms35idle_1213\rv_sonnet_1213.md: no MUST; S1 one used-times array for :1485 + :2251; S2 check r3 + lifetime
   test windows (release now counts from the answer); N1 comment order). [ ] then merges into helper_ab_1201 + R-1812 install helper on r3 PASS.
   Worktree ms35idle_1213 has junctions (external\*, bin, build\downloads): delete links alone first.
+  [x] 22:1x Opus xHigh review (coord_\rv_opus_helperfix_1213.md): A a2fb01a3e APPROVE (no MUST / SHOULD; NITs comment + nested
+  test; Sonnet's SHOULD 2 = NIT); B 4656da8bb APPROVE, SHOULD 1 = pause OTHER live idle clocks during a request (FSR/XeSS
+  upscale_used + rt_used still age: GBV loop possible with FSR/XeSS FG), SHOULD 2 = merge only after the lifetime job + one GBV
+  ms35-s1 re-run; watcher proposal rightly not taken. ms35-s1-r3 HELD '#' (backup .before_r3hold_1213); ms35idle-lt running on
+  the OLD build (1B399A10). [ ] FIX ROUND RUNNING (Opus xHigh): B SHOULD 1 + one used-times array + comment, rebuild, re-pin
+  s1r3 + lifetime jobs, queue lines back; A NITs + rp rebuild. Then merges into helper_ab_1201 (order per the recdi review).
 - [ ] 22:0x W1-C RECDI FIX ROUND DONE: recdi_1213 db5a517f1 (617a607ca -> 13b6ddecf fixes -> db5a517f1 public snapshot fns), pushed,
   not merged. M1 harness FormatPlayable + lab RECORDING_FORMATS 1..2 (lab tests 43 / 43, 48 / 48; new harness_fix scene_4k
   33fd1c5d), S1a / S1b / S1c / S2 / S4 + NITs; S3 NOT taken (reason in recdi_1213\fix_round_1213.md). Byte gate PASS (headers
