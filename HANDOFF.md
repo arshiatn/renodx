@@ -263,8 +263,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   4 / 31 + mutants 21 / 21 + README judge sha (f16 lane). [ ] ship on N/A B5-d only the 'Listable' hashes (coord). [ ] f16 B5-d: one start with >= 30
   timed refreshes before any refreshing kind / MSAA (f16 lane). [ ] t16 / u89 bind smoke with the first NRD_BOUNCE_MOTION build
   (R-1022 / R-1814). [ ] g_play NRD front cause + bar; fix ms35_jobs.ps1 header (ms35 lane). [ ] use-log motion entry (SHOULD).
-- [ ] 00:1x W1-D BOIL PLANT FIX ROUND RUNNING (Opus High): E_on control + bar before data, unified twin x100 check, SHOULDs, c17
-  64-frame proof; then Fable xHigh + one Opus check of the new bar, then merge (coord).
+- [ ] 00:1x W1-D BOIL PLANT FIX ROUND (Opus High): [x] 00:2x DONE b9de97b52 on boilplant_1213 (pushed; merge-tree with
+  helper_ab_1201 clean). M1: no free reuse_tests bit -> E_on = a second shader in the same exe (env
+  RENODX_TW_REUSE_BOIL_PLANT_EMPTY; `drop = RTXDI_BoilingFilterInternal(...) || planted`), deviation for the ruling. Bar
+  written 00:17 before data (bp_fix_compare_1214.py / bp_fix_job_1214.ps1). c17 64 frames 4K PASS: P_on == E_on (0 texels,
+  summaries equal), 4 probe lines W 0 M 0 each, filter inputs 64 / 64, A/A equal, ACTS 7 texels. Byte gate PASS (176
+  player headers equal; allowed-extra list +1 test header). S1-S3 + NITs done. Builds rp A44B92D9, helper 3AA80DA0.
+  [ ] Fable xHigh ruling (boilplant_1213\fable_bpfix_1214.md) RUNNING, then one Opus check, then merge (coord).
+  [ ] M2 (owner: coord, after the merge): the unified twin rt_reuse_boil_unified (-D UNIFIED_PT -D REUSE_BOIL) still runs
+  the x100 plant and is not proven; prove it before any add-on sends unified PT (today none does).
 - [ ] 00:1x R-970 GLOW DESIGN DONE (round_notes\plan_1117\designs\d_r970_glow_1213.md CC215BB8): 'glow' = Torch and Fire Light
   in Fog (rt_fog fog_lights), not the sun fog (sun fog stays MARGINAL -> ATN's eye). RR keeps the same share; the glow arrives
   with 3-9x the noise (per-point binomial pick + squared spacing). Chosen G2: same grid / 8 rays, stratified pick + distance in
