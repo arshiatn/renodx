@@ -77,6 +77,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 18:1x R-1856 Fable = AMEND (r1856_1213\fable_r1856_1213.md 6F88BEA3; 4 MUST, 7 SHOULD; FAIL side sound, faults on PASS):
+  MUST 1 floor-scaled PASS bar on every tile (3x4 + 6x8: a patch lifting its own floor escapes J; seen 1.95x / 1.43x outside J);
+  MUST 2 cell B picture by the pair estimate, out plane at m2; MUST 3 6 seeds minimum (3 seeds miss a 1-in-3 patch 30 %); V5 to
+  seen T1 rows, drop the 6 new F1h rows; MUST 4 PASS claims the stand-ins only, composite stays open. Cost ~7 GPU min, 4.9 GB.
+  [ ] FIX ROUND (box): Sonnet MUST 1-4 + Fable MUST 1-4 into the design, then ONE Opus check of Fable's ruling.
 - [ ] 18:1x f16 READY: Fable delta = APPROVE (fable_f16g_delta_1213.md 5493ac72); P1 (delta == noise on the 1e-7 grid, 3 lines, Fable-
   tested) APPLIED after coord's own Opus check (no new agent): judge a2ce6f61 (backup .before_p1_1213), selftest 3 / 3 + 23 / 23,
   Fable's 21 / 21 killed; README pin updated. P2-P4 (validity tightenings) optional, not applied. R-1819 READY: Opus UPHOLD
