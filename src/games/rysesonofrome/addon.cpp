@@ -443,7 +443,9 @@ void BuildRuntimeData() {
                                            .thickness = shader_injection.ssao_thickness,
                                            .steps = 8.f * power_of_two(shader_injection.light_bounce_quality),
                                            .slices = power_of_two(shader_injection.light_bounce_directions),
-                                           .scale = (per_pixel ? 1.f : power_of_two(traced ? rt_sliders.light_bounce_resolution : shader_injection.light_bounce_resolution)),
+                                           .scale = (per_pixel ? 1.f
+                                                               : power_of_two(traced ? rt_sliders.light_bounce_resolution
+                                                                                     : shader_injection.light_bounce_resolution)),
                                            .history = (temporal ? 0.95f : 0.f),
                                            .frame = (temporal ? shader_injection.ssao_frame : 0.f),
                                            .bounces = shader_injection.light_bounce_multi,

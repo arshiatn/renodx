@@ -845,7 +845,7 @@ inline void SetRayTracedTrace(internal::RayTracedTrace trace) {
 
 // Whether the ray-traced Light Bounce takes a texel a render pixel whatever its own resolution says: while Ray
 // Reconstruction is requested, as it wants an independent sample in each pixel [NV: DLSS-RR Integration Guide 3.5,
-// "Sampling and Noise"] (d_rrb_1212 P1, ATN 2026-12-13 Q1 (a)). `ray_reconstruction_requested`: the request, not the
+// "Sampling and Noise"]. `ray_reconstruction_requested`: the request, not the
 // evaluated state [OURS: a refusal, the first frame or a device reset would re-make its targets]. ATN's look compare (a
 // look key, no page row; read once): ReShade.ini [Total War] LightBounceResolutionUnderRR=1 keeps Half / Quarter.
 inline bool RayTracedPerPixel(bool ray_reconstruction_requested) {

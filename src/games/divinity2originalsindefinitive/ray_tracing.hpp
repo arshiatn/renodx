@@ -310,7 +310,7 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain*, co
   // The guides for Ray Reconstruction, the paths and the reflections (Attila's: normals and roughness from the G-buffer).
   const bool ray_reconstruction = twattila::feature_settings::AaSettings(dlaa::sliders).ray_reconstruction;
   dlaa::guides = ray_reconstruction || settings.path_tracing || dlaa::reflections;
-  // The ray-traced Light Bounce per pixel on the request with the rays (dlaa.hpp's phases' terms).
+  // The ray-traced Light Bounce per pixel while Ray Reconstruction is requested with the rays on (dlaa::rays).
   if (dlaa::rays && twattila::light_bounce::RayTracedPerPixel(ray_reconstruction)) {
     settings.light_bounce_resolution = 0.f;
   }
