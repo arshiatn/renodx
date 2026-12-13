@@ -271,8 +271,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   the light's reach; arms O (official, equiangular) / P / U ([OURS]); bars before data on a new glow-only feed; T-G 22 rows
   ~4.2 GPU min + C-970g ~9 min. [ ] Fable xHigh math review -> rv_fable_r970_glow_1214.md + Sonnet High fit review ->
   rv_sonnet_r970_glow_1214.md (RUNNING), then one Opus check. [ ] ATN Q1: go for own arms P / U beside O (AGENTS rule).
-  [ ] ATN Q2: accept removing the distance banding of small far torches (look change). [ ] rrg-3: before deleting t3bg keep
-  FOGTA_fog_truth.bin + FOGTB_fog_truth.bin, record FOG4G_67000_out.bin's full sha.
+  [ ] ATN Q2: accept removing the distance banding of small far torches (look change). [x] 00:2x rrg-3: FOGTA / FOGTB
+  _fog_truth.bin copied to D:\RenoDX_runs\rrb_1212\kept_r970_1214\ + full shas of both and FOG4G_67000_out.bin
+  (sha256_1214.txt). [x] 00:2x SONNET (rv_sonnet_r970_glow_1214.md): APPROVE-WITH-FIXES; change points match 7fff86199;
+  sun plane byte-equal reachable. MUST: (1) no free flags bit (0-31 taken) and 3 arms need 2 bits -> use
+  RENODX_TW_CONTROL_DEFINES (build.ps1:24-32), default build = arm O; (2) arm O's q_k, h floor, 'big' rule are [OURS] ->
+  Q1 must say so + why U6 / V21 is deferred; (3) N = 16 escalation's kind 27 + i collides with U6's 8-20. SHOULD:
+  short-chord unit (look claim + K&F pdf), tail / firefly line in the judge, sparse-reach cost cell + 4K in C-970g, cut
+  C-O / C-P / C-U to one row, u_i / CDF rounding rule, T-G cleanup line, open_sky part 4 per arm + OMM twin.
+  [ ] Fable math review RUNNING -> then one Opus xHigh design fix round for both reviews.
 - [ ] 00:1x f16j SONNET REVIEW (f16g_1213\f16j_rv_sonnet_1213.md): APPROVE-WITH-FIXES, 0 MUST. Identity correct; precise
   at :165 costs the +0.055 ms. SHOULDs: (1) offline replay never reproduced the 39,984 in-game misses -> the in-game B5-c
   re-run is the real gate; decide its acceptance row first; reword 'driver compile' cause as inference; (2) float_grid.hlsli:63
