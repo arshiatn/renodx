@@ -280,7 +280,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (FatigueMemo default) + its FM pair needs a FatigueMemo=0 arm if run again. Empty C:\RenoDX_runs\r1590 deleted.
   Sonnet High review APPROVE (r1590\rv_sonnet_1213.md: range = the lookup's true extent per llvm-objdump; page count derived;
   no memo-ON coverage lost). [ ] S1: assert 'fatigue memo: on (' + no 'fatigue memo: off' in elf_sites_test's default start; S2
-  the lookup page stays RWX (restore or update the header rule); NITs N1-N3. Opus xHigh review RUNNING.
+  the lookup page stays RWX (restore or update the header rule); NITs N1-N3.
+  Opus xHigh (r1590\rv_opus_1213.md): test commits APPROVE-WITH-FIXES (no coverage lost; window = symbol size 0x3c; 0x360
+  derived; test change legitimate); MUST M-1 in MY base 0097973a5: no settings revision 6 clearing saved FatigueMemo (rule at
+  addon.cpp:4593-4632, precedent 0aa52626c rev 5) -> a preset from an in-between build keeps memo OFF silently (ATN's
+  ReShade.ini has none; Discord / tester packages may). S-1 plugin_block.h:524-525 comment wrong now; S-2 assert memo ON;
+  S-3 tw_unit_shadows into the standing gates. [ ] FIX ROUND RUNNING (Opus xHigh -> stg_1213\r1590b\, re-gate + re-stamp, push
+  + ff). Discord re-pin waits for its FinalDir.
+  [x] 23:30 ms35idle-lt2 (fdbf9bb5a build D3984BFC) exit 0: 'PASS: the real-helper lifetime regression'. ms35-s1-r3 next.
+  Sonnet delta of fdbf9bb5a APPROVE-WITH-FIXES (rv_sonnet_delta_1213.md: S1 say in the comment why the shift sits after
+  release_idle; S2 = r3 log check; N1 commit-message estimate). Opus delta RUNNING.
 - [ ] 23:2x HELPER ROUNDS DONE: ms35idle_1213 fdbf9bb5a (SHOULD 1: pause every live idle clock during a request, placed AFTER
   release_idle; shared used_times array; builds helper D3984BFC / rec BA6A0F3E; ms35_s1r3_job.ps1 + lifetime_job.ps1 re-pinned,
   backups .before_should1_1213, dry runs exit 0). r1819h_1213 0fb713845 (NITs, recorder only; nit_rp 64B52BEF). [x] MERGED
