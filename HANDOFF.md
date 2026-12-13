@@ -77,6 +77,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 18:2x (date 18:21) GAME BATCH WAITS FOR THE TABLES: a64_ab takes quiet_run.lock + gpu_job.lock and would pause the chains
+  (shared gpu_job tickets; a queued ticket refuses new chain starts). Tables 17 / 28 (R54S + R54SA running, 10 left -> ~19:0x-19:1x).
+  GPU queue steps after b11tbl-hold HELD with '#' (backup coord_\gpu_queue6_steps.tsv.before_batchhold_1213; the queue idles with no
+  step) [ ] unhold after the batch. C512S (coord ran): G-1 INVALID (steps 477 vs 481), G-4 PASS; S_tonight = R54V [OURS] [ ] coord
+  confirm. ETLs deleted by name (bars read): POOL2, SSE0, SQ0, FM1, PFX0, POOL1 (D: 208 -> 220 GB). No agent running since ~18:17.
 - [ ] 18:1x R-1820 Fable = AMEND (r1820s_1213\fable_r1820s_1213.md 7AE85F3F): the judge half must NOT go live as DF648122. A2: any two
   naming versions in a cell = INVALID (v1 counters move 0.013 ms between path tracing / radiance cache); A1: a flip found per trace =
   INVALID (FLIP-as-information hid a slower pass); A3: exit-6 guard checks all 64 hex, gap first. No-change proof holds (12 jobs, 40
