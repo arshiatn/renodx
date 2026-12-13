@@ -976,7 +976,8 @@ int wmain(int argc, wchar_t** argv) {
          "dll: what one game run with every row in takes of the loader's page fits what a real start leaves of it");
   // The same figure from the tables (a later hook needs no edit here): the loader's block for each hook, then the
   // soldier pool's hook, the scenery pool's, the vegetation pool's and the two detail pools' (each a step of its own
-  // behind the game code row, outside SITES). It holds only with every row in.
+  // behind the game code row, outside SITES), then the fatigue memo's two (on by default, the page's last taker). It
+  // holds only with every row in.
   constexpr size_t HOOK_BLOCKS_BYTES = [] {
     size_t bytes = 0;
     for (const Site& site : SITES) {
@@ -1034,9 +1035,11 @@ int wmain(int argc, wchar_t** argv) {
     return rows;
   }();
   Expect(plugin.block != nullptr && plugin.block->rows_applied == EVERY_ROW
-             && near_code_used - near_code_before == HOOK_BLOCKS_BYTES + (5 * LOADER_HOOK_BYTES),
+             && near_code_used - near_code_before
+                    == HOOK_BLOCKS_BYTES + ((5 + fatigue_memo::ENTRY_COUNT) * LOADER_HOOK_BYTES),
          "dll: with every row in, one game run takes of the loader's page each hook's block, the soldier pool's hook, "
-         "the scenery pool's hook, the vegetation pool's hook and the two detail pools' hooks, and nothing else");
+         "the scenery pool's hook, the vegetation pool's hook, the two detail pools' hooks and the fatigue memo's two "
+         "hooks, and nothing else");
   // The game code row's stubs, from where its first written site jumps to: in the plugin's region, right behind the
   // mid-function stubs (the region's first blocks) and its alignment, so a gap past the region's first byte.
   const Site& stub_site =

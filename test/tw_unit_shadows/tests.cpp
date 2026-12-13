@@ -1668,7 +1668,7 @@ int main(int argc, char** argv) {
       // A start that reads the key anew (the detach keeps this start's key: reset by hand) with `text` in the file.
       const auto switch_start = [](const std::string& entry, const char* text) {
         link::Uninstall();
-        for (link::internal::SwitchKey& state : link::internal::switch_keys) {
+        for (link::internal::SwitchState& state : link::internal::switch_states) {
           state.at_start.reset();
         }
         link::internal::found.store(link::Found::READY);
