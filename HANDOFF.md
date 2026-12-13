@@ -77,6 +77,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 16:5x T4 (b) Opus check = AMEND (rrb7_1213\opus_check_t4b_1213.md): Fable's judge / job RIGHT -> coord INSTALLED them
+  (t4b_judge.py AEED1B74, rrb7_t4_job.ps1 36106D03; backups .before_fable_1213; self-test exit 0). Coord-side AMENDs: disk go bar
+  198 GB on D: (CFE6A2ED stops below 150 GB); quit >= battle second 535; BLOCKER found: staged plain helper 1355cb6c is v20-v34,
+  CFE6A2ED is v35 -> a v35 helper (30B3A00D if its bridge matches, else a plain build at 45f999336). a64_ab ARM WRITER RUNNING
+  (Opus High, sole writer of a64_ab.ps1): T4 (b) arm + SPMIS day1 LOW-camera recorder + R-1819 arms (spec forwarded when done).
 - [ ] 16:5x a4 exit 4 REVIEW (m49 rt_path_one_unified +0.011 ms over A spread 0.001; all +0.003 inside 0.019) -> R-1849 decision
   agent next free slot (a1 REVIEW, a2 / a3 NOT RESOLVED, a4 REVIEW). b11tbl-hold STARTED 16:44:38 (driver pid 31952 runs the 25 left).
   R-1820 TABLES SWAPPED 16:45 (gpu_trace_table cdc5525c, ns_index 45de3350, ns_metrics 2c0e2869; backups kept); judge swap waits
