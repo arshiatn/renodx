@@ -77,6 +77,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 19:1x (date 19:10) GAME BATCH RUNNING (tables driver ended 19:02: 22 / 28 ok; CTB1, SB, B11_PMC, CETW, CAMPW = PDB STOP,
+  N1 = job cap; CS1A in its failed list is stale (re-ran ok)). [x] T4 (b) E64-rrb7t4b (ab_runs\20261213_190318_Smoke): clean
+  exit 0, no crash; judge PASS (b1 / b4 scale 2 RR off, b2 / b3 / b3q / b5 scale 1 RR on; self-tests as wanted; blobs 9.67 GB
+  deleted; rrb7_1213\t4b_judge_20261213_190318.txt) -> rrb-7 merge waits only C-969 (queue step c969-ns). a64_ab's RT check
+  marks every pkg_sol1359 R2 start void on R1.8 (the run folder loads 6 packs, no 'waving-flags pack ... not loaded' line):
+  the judges do not use it [ ] a64_ab R1.8 for Sol 1.3.59 (owner: next a64_ab writer). R-1819 E64-r19ctb started 19:10.
+  Fable kfall_1213 (census PDB fallback K1-K3, b11etl_chain.py.next 7af2e9c1, selftest 7 / 7, PMC picks {ea0811f8}) RUNNING
+  on the free API since 18:58. game_code_test.exe pid 15916 is a 0-thread zombie now (alive with 48 plugin copies 13:34-14:31).
+  ATN 19:0x: subagents allowed again (Max 4 + 1); Fable jobs on the free API until it runs out; after the batch: unhold the
+  GPU queue, continue the CPU + GPU plans.
 - [ ] 18:5x (date 18:53) CENSUS TABLES BLOCKED (CTB1, SB, B11_PMC: PDB STOP 'no ImageId row of the game pid'; N1: MemoryError
   at the 8000 MB job cap while pickling, peak 8437 MB): the census ETLs (r42*, 13:34-14:01+) have NO ImageId / DbgId row for
   renodx_attila64.dll in the game pid, though the kernel saw it (I-DCStart / I-End at 0x7ff9ba3c0000, run folder
