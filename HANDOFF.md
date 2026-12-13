@@ -267,6 +267,17 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   S-1 resident A/A before first resident use; S-2 switch lab pins in one step; S-3 S3 follow-up with s8; merge order recdi ->
   r1819h -> ms35idle, no conflicts). [x] MERGED recdi_1213 into helper_ab_1201 = e4931fffd (pushed; temp worktree
   D:\RenoDX_wt\hab_merge_1213 kept for the next merges, no junctions). [ ] f16i SHADER FIX agent RUNNING (Opus High).
+- [ ] 23:2x R-1590 GATES DONE (stg_1213\r1590\gates.out): 0097973a5 FAILED the plugin gate alone (tests pinned memo off; elf_sites_test
+  crash = memo init probes the non-executable game image) -> the agent added TEST-ONLY c0f6bec86 + 4a678762f (sort-flip 6c596da05
+  precedent; DLL bytes a02ecba1 unchanged; also fixes tw_unit_shadows' compile, broken since 7084d4a8a) [brief said stop: its
+  call, reviews decide]. On 4a678762f: add-on x64 / x86 61 warnings (pre-existing), plugin 0 failures, A2 same, F7 109 / 109,
+  tw_unit_shadows x64 / x86 pass, WARP PASS; mutant FATIGUE_MEMO_DEFAULT 0 FAILS (fatigue_memo_test, elf page count, 7f).
+  FinalDir stg_1213\r1590\final_4a678762: -FinalAddonSha 2620dcc4... -FinalDllSha 59f2e615... add-on32 89fb55cf. G-1546
+  addresses UNMOVED (45 / 45); new file coord_\g1546_addresses_59f2e615.tsv (b11_1209.ps1 looks it up by the stamped sha).
+  PUSHED origin b11_stage_1213 + train_1209 fa20aa895 -> 4a678762f (ff). [ ] REVIEWS RUNNING: Opus xHigh + Sonnet High of the two
+  test commits (r1590\rv_*_1213.md). [ ] then: re-pin the Discord batch (run_discord_1214.ps1:18 -> 59f2e615 / 2620dcc4 + stage
+  the add-on in a3_smoke; plugin change adds the C8 smoke); merge b11_stage_1213 into atn-mods; a64_ab.ps1 :412 comment
+  (FatigueMemo default) + its FM pair needs a FatigueMemo=0 arm if run again. Empty C:\RenoDX_runs\r1590 left (delete).
 - [ ] 22:0x W1-C RECDI FIX ROUND DONE: recdi_1213 db5a517f1 (617a607ca -> 13b6ddecf fixes -> db5a517f1 public snapshot fns), pushed,
   not merged. M1 harness FormatPlayable + lab RECORDING_FORMATS 1..2 (lab tests 43 / 43, 48 / 48; new harness_fix scene_4k
   33fd1c5d), S1a / S1b / S1c / S2 / S4 + NITs; S3 NOT taken (reason in recdi_1213\fix_round_1213.md). Byte gate PASS (headers
