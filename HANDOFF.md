@@ -177,7 +177,20 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   +15.9 GB growth baseline), the retry traced (nsight\runs\ns_ms35_1213_210949_battle_a1 table.txt) but gpu_trace exit 1 -> job
   stop. TIMING RUNS ALONE: c969-ns + all shd3-* lines RE-HELD (backup .before_timehold_2115); pic steps run (ms35-s1-r2 now,
   r970g-t3bg next). [ ] QUIET WINDOW after wave 1 (no agent building): add 'ms35-s2-q' (same command; state holds ms35-s2 = 8),
-  unhold c969-ns + shd3-*; [ ] why gpu_trace exited 1 after a good retry (table_code?) before ms35-s2-q.
+  unhold c969-ns + shd3-*; [x] why gpu_trace exited 1: see 21:2x.
+- [ ] 21:2x (date 21:21) CPU REPORT SENT to ATN (coord_\cpu_report_atn_1213.md, from cpu_report_facts_1213.md): whole set +5.0 %
+  steps/s both scenes; worth-it / failed / owed tables; 9 questions (PerfFixBlocks K / K-S drop, Sqrt key, KPAIR K3 only, scenery
+  pool, ObjectListSort, Cached Particle Count / Pack Warm / Unit Copy remove?, Hand-over live battle, Skip Sprite Shadow look, R-1595
+  rule). [ ] answers -> R-1590 follow-up. R-1590 FatigueMemo flip: b11_stage_1213 0097973a5 (local; PB:528 0 -> 1, add-on follows).
+  [ ] R-1590 gates + stamped FinalDir RUNNING (Opus xHigh; stg_1213\r1590\; mutant FATIGUE_MEMO_DEFAULT 0; G-1546 same / re-freeze;
+  push + ff origin/train_1209 on PASS). [ ] then merge b11_stage_1213 into atn-mods (coord; not an ancestor today) + re-pin the
+  Discord batch's add-on / DLL. ms35-s2 exit 1 CAUSE: gpu_trace_table.py's exit only (trace + table complete); the same table
+  step re-run on that trace = exit 0, same table -> a one-off under build load; ms35-s2-q as planned in the quiet window.
+  W1-B DONE (r1824g_1213\opus_check_s3b_1213.md: UPHOLD WITH CHANGES C1-C3; judge 5177F7DF 49 / 49 + 38 / 38 mutants; job
+  43D5B9CF -SelfTest 11 / 11, -DryRun READY ~120 GPU s; ref_cache.py 879B4FDA): QUEUED 'r1824-s3b' (backup
+  .before_r1824s3b_1213). Read S3b from job.code + log.txt 'S3B <word> (exit <n>)', never the queue exit alone. Fable rows:
+  [ ] R-1824 GATE field smoke (~15 GPU s or folded into the next reference job); [ ] R-1824 / R-414 LEFT_OUT drops cache_radiance
+  that same_route reads; [ ] w9har files_judge rule K note.
 - [ ] 19:1x (date 19:10) GAME BATCH RUNNING (tables driver ended 19:02: 22 / 28 ok; CTB1, SB, B11_PMC, CETW, CAMPW = PDB STOP,
   N1 = job cap; CS1A in its failed list is stale (re-ran ok)). [x] T4 (b) E64-rrb7t4b (ab_runs\20261213_190318_Smoke): clean
   exit 0, no crash; judge PASS (b1 / b4 scale 2 RR off, b2 / b3 / b3q / b5 scale 1 RR on; self-tests as wanted; blobs 9.67 GB
