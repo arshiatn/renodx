@@ -117,6 +117,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   INSTALLED 19:48 as b11etl_chain.py (sha 3702997d; backup .before_kfall_1213). Re-makes started 19:48 (rerun_job.ps1, WMI):
   CTB1, SB, B11_PMC, CETW, CAMPW (need 6 GB) + N1 (cap 12000 MB, need 13). [ ] C2: S1 also covers a64_ab's helper loop
   :5334-5344 (both removal loops after Wpr-Finish :5349-5358 for -Wpr starts) before the next -Wpr batch.
+- [ ] 19:5x (date 19:57) ATN: G1C 'needs to go further inside the city so more torches are visible in big streets' -> G1C
+  gets a NEW path + one more start in the batch (memory feedback_torch_paths_deep_city). Agent (Opus High) maps the torch
+  lights from tonight's N1 / N2 dumps (+ 12-05's, read only), picks deeper big-street goals that fit night1's battle (ends
+  ~first present + 300 s), dry runs it: S\g1c_path_1213\path_1213.md. C:\RenoDX_hold\d11_dumps_1205 KEPT until that start is
+  valid. Tables: CTB1 / CETW / CAMPW done; B11_PMC = NOT RECORDABLE (StartPMC profile: 0 DXGI / DxgKrnl events, gpu_dxg.pkl
+  empty; tbl2_tables Cap() needs presents; no bar reads PMC's counters) [ ] census bar note; SB MemoryError at 8000 MB (t1_threads)
+  -> re-queued at 12000 / need 13 after N1 (12000 / 13). Wave plan coord_\wave_1213_20.md (Sonnet survey). RUNNING: W1-A R-1820
+  Opus xHigh check + judge swap + re-pins (gates ms35-s2 / c969-ns / shd3-ns: keep those HELD until it reports), W1-S Sonnet
+  R-1819 reference-void cause (r1819g_1213\void_why_1213.md). f16 after the tables + agents; then wave 1 (W1-B..D) + unhold.
 - [ ] 19:1x (date 19:10) GAME BATCH RUNNING (tables driver ended 19:02: 22 / 28 ok; CTB1, SB, B11_PMC, CETW, CAMPW = PDB STOP,
   N1 = job cap; CS1A in its failed list is stale (re-ran ok)). [x] T4 (b) E64-rrb7t4b (ab_runs\20261213_190318_Smoke): clean
   exit 0, no crash; judge PASS (b1 / b4 scale 2 RR off, b2 / b3 / b3q / b5 scale 1 RR on; self-tests as wanted; blobs 9.67 GB
