@@ -161,6 +161,18 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (opus_check_flagpin_1213.md; 18 / 18 'on' mutants invalid). Leftovers moved to runs\20261213_202439_S2\collected_late_2043.
   Batch RESTARTED 20:48 (pid 31408). Judge only starts whose batch-log line reads 'exit 0' (finally-block problems don't reach
   start.json) [ ] Opus E5 (finally problems into start.json) after tonight.
+- [ ] 21:1x (date 21:11) f16 BATCH DONE (all 4 exit 0: S2 204852, S1 205326, S3 205811, S2b 210256) = IN-GAME BATCHES DONE.
+  B3-b control replay (b3b_ctl_20261213_210739): 1 event, light outputs DIFFER (expected). JUDGE f16g_1213\judge_20261213_2108.txt
+  = FAIL: VALID PASS; TIME prepare / apply PASS, levels +0.0002 / trace +0.0043 / resolve +0.0003 ms REVIEW (slower beyond
+  noise: to ATN, 'a fix: keep'); B5-d INVALID (0 S3 frames with a refresh copy under RENODX_TW_ROUND_APPLY=all); B5-c FAIL (S3
+  dump frame_33300 has no event of candidate kind 0x00D1F51E); B5-c unset PASS; Q6 PASS; B3-b REVIEW (R +0.299 % vs bar
+  +0.3..+0.6, B +0.292 % vs +0.7..+1.1). [ ] f16 results agent (Opus High): why S3's 'all' switch gave no refresh copy / the
+  kind's event (code or dump frame?), then f16i merge path (f16-timing Nsight A/B still owed).
+  GPU QUEUE UNHELD 21:10 (backup gpu_queue6_steps.tsv.before_unhold_2110): ms35-s2, ms35-s1-r2, c969-ns, shd3-s / -warm / -regir
+  / -p-early / -p-conv / -ns, r970g-t3bg (r1857-t39c49s1 stays '#': R-1857 ticked). WAVE 1 STARTED 21:1x (4 + 1): Sonnet CPU
+  report facts (coord_\cpu_report_facts_1213.md); Opus High a64_ab S1 + C2 + R1.8 + Discord batch prep (S\discord_1214\, do
+  NOT start); Opus High R-1819 void fix; Opus xHigh W1-B R-1824 S3b; Opus High W1-C recdi fix round. NEXT: W1-D boil plant,
+  f16 results, G1C B0 reading, R-1590 defaults (Opus xHigh, after the CPU report), R-1856, ETL SHOULDs.
 - [ ] 19:1x (date 19:10) GAME BATCH RUNNING (tables driver ended 19:02: 22 / 28 ok; CTB1, SB, B11_PMC, CETW, CAMPW = PDB STOP,
   N1 = job cap; CS1A in its failed list is stale (re-ran ok)). [x] T4 (b) E64-rrb7t4b (ab_runs\20261213_190318_Smoke): clean
   exit 0, no crash; judge PASS (b1 / b4 scale 2 RR off, b2 / b3 / b3q / b5 scale 1 RR on; self-tests as wanted; blobs 9.67 GB
