@@ -56,6 +56,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   v1 / v3-v5 compute the same as ceddd781. after_b11.md section 3 rewritten (backup .before_pdbid_1213b).
 - [ ] R-1595 ATN question (later, no b11 effect: v2 INVALID in b11): his 12-10 ~16:15 'SUM decides' (sumlive, ceddd781 / 8a311c57) vs
   b11's judge text 'SUM (recorded)' (f787b216): which rule counts for the next v2 run.
+- [ ] 15:5x LANES BACK: (1) ms35-s1-r2 QUEUED before shd3-s (ms35_1212\ms35_s1r2_job.ps1; helper new3 30B3A00D = hab 69ea14169 tree,
+  no build; Find-InLogs fixes the stale Select-String @() value; B4 = FAIL on any 'TW ray tracing Off for 10 s' line). PASS -> 30B3A00D is
+  ATN's install helper (R-1812). (2) c969-ns QUEUED after it (c969_1213\ns_c969_job.ps1: r49, rrb_s2 vs rrb_s1 on helper 30B3A00D, RR dlssd
+  310.9.16, ABBAAB, ns_u3_table 66DC9DB9; exit 4 likely = Full's cost (~+2.9 ms est.) -> numbers to ATN, Full already his pick).
+  (3) rrb-7 NITs pushed rrb7_1213 790c376f4 (code bytes = CFE6A2ED, stamps only; tests 432 PASS x86 + amd64, mutants FAIL); T4 (b) job +
+  judge 428FD4F7 got phase b3q (Quarter at Quality) = a changed judge: Fable xHigh re-check before T4 (b)'s GAME run (waits ATN's word).
+  Left: review NITs 4 / 6 / 7. (4) R-976 Rome 2 check (coord_\r976_rome2_check_1213.md): blend is on, alpha only weights it -> no shader
+  change needed; factors unlogged (one game trace with SrcBlend / DestBlend at frame_trace.hpp:305, waits ATN); optional guard at :113.
 - [ ] R-817 G1C (b11 -From 75 / the d11 path) = a GAME run: WAITS for ATN's word (no game batches on this account); needs D: >= 222 GB.
 - [x] Plan: R-020 ticked (J9: no gain, render core stays held); R-033 ship view done, siege-tower view open (no replay); plan_check CLEAN.
 - [ ] ATN questions open: J7 B-PFX FAIL (TIPW 9.24 vs PFX0 9.39 steps/s; same-batch TIPW2 9.40; ETL block time first), J11 K17 FAIL
