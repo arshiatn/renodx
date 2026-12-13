@@ -522,10 +522,10 @@ inline constexpr int ANIMATION_PAGES_MIN = 11;  // one more than the game's larg
 inline constexpr int ANIMATION_PAGES_MAX = 64;
 // Fatigue Memo for the next start, a whole number (ProfileInt): the game's fatigue-effect lookups answered from a memo
 // of the game's own answers (fatigue_memo.hpp), a piece of its own behind the game code row. 0, or no key, leaves its
-// two hooks out; any other number puts them in when the game code row is in and Faster Game CPU Code is on. Off until
-// its in-game bar has passed. The add-on writes 0 or 1 while the game code row is offered.
+// two hooks out; any other number puts them in when the game code row is in and Faster Game CPU Code is on. On since
+// its in-game bars passed (b11 FM1, T-FM2). The add-on writes 0 or 1 while the game code row is offered.
 inline constexpr wchar_t INI_FATIGUE_MEMO[] = L"FatigueMemo";
-inline constexpr int FATIGUE_MEMO_DEFAULT = 0;
+inline constexpr int FATIGUE_MEMO_DEFAULT = 1;
 // Parallel Node Clears for the next start, a whole number (ProfileInt): 0 keeps the node clears row's hook on the game's
 // own clear (the row is still checked, and in when its checks pass), any other number, or no key, splits the big lists.
 // The add-on writes 0 or 1.

@@ -1836,9 +1836,8 @@ constexpr float COLLISION_PREFETCH_DEFAULT = (twattila::attila64_plugin::CONTACT
 float contact_prefetch_row = COLLISION_PREFETCH_DEFAULT;
 // AVX2 Game Code, Faster Line Of Sight, Faster Fatigue Lookups, the Faster Soldier, Scenery, Vegetation and Detail
 // Pools and Faster Scenery List Sort (the port only): the game code row's own pieces at the next start, through the
-// engine plugin (attila64_plugin_link::MirrorSwitch). Their defaults are the plugin's keys' (today AVX2 Game Code, the
-// four pools and Faster Scenery List Sort on, Faster Line Of Sight and Faster Fatigue Lookups off until their bars
-// pass).
+// engine plugin (attila64_plugin_link::MirrorSwitch). Their defaults are the plugin's keys' (today AVX2 Game Code,
+// Faster Fatigue Lookups, the four pools and Faster Scenery List Sort on, Faster Line Of Sight off until its bars pass).
 constexpr float AVX2_GAME_CODE_DEFAULT = (twattila::attila64_plugin::GAME_CODE_AVX2_DEFAULT != 0 ? 1.f : 0.f);
 constexpr float FASTER_LINE_OF_SIGHT_DEFAULT = (twattila::attila64_plugin::LOS_LANES_DEFAULT != 0 ? 1.f : 0.f);
 constexpr float FASTER_FATIGUE_LOOKUPS_DEFAULT = (twattila::attila64_plugin::FATIGUE_MEMO_DEFAULT != 0 ? 1.f : 0.f);
