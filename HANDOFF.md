@@ -49,6 +49,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   High, .next + swap between steps), R-1847 Fable xHigh ruling (coord_\fable_r1847_1213.md, then Opus check), R-976 Rome 2 check (Sonnet).
   Queue lines come back to the coord (one writer); put ms35-s1-r2 + c969-ns before shd3-s. R-1857 TICKED (c49 + c17 PASS at Full).
   Next wave: R-976 S4 helper fixes, R-1824 GATE + S3b, R-1849 a1..a4 decision after a4 (explain a1's rt_pt_primary_a +0.065 ms first).
+- [ ] 15:4x ATN: agent cap 3 + 1 Sonnet on ALL Max accounts (the 7 + 1 running finish first; no new agent until < 3 run). Waiting for a
+  slot: Opus xHigh checks of fable_threads_bR_1213.md and fable_r1847_1213.md; R-976 S4; R-1824 GATE; ETL bar agents; R-1849 decision.
+- [x] R-1542 15:4x pool_lock_rows VERSION (coord): b11's pool bars run lt6_1210\pool_lock_rows_f787b216_pdbid.py (487dfdc7 = the judge's
+  pinned f787b216 + the PDB reader fix: END-line refusal, pid + base pairing, control 20 new format; 20 / 20 controls, 54 / 54 faults);
+  v1 / v3-v5 compute the same as ceddd781. after_b11.md section 3 rewritten (backup .before_pdbid_1213b).
+- [ ] R-1595 ATN question (later, no b11 effect: v2 INVALID in b11): his 12-10 ~16:15 'SUM decides' (sumlive, ceddd781 / 8a311c57) vs
+  b11's judge text 'SUM (recorded)' (f787b216): which rule counts for the next v2 run.
 - [ ] R-817 G1C (b11 -From 75 / the d11 path) = a GAME run: WAITS for ATN's word (no game batches on this account); needs D: >= 222 GB.
 - [x] Plan: R-020 ticked (J9: no gain, render core stays held); R-033 ship view done, siege-tower view open (no replay); plan_check CLEAN.
 - [ ] ATN questions open: J7 B-PFX FAIL (TIPW 9.24 vs PFX0 9.39 steps/s; same-batch TIPW2 9.40; ETL block time first), J11 K17 FAIL
