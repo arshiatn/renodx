@@ -77,6 +77,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 17:3x ATN: NO NEW AGENTS AFTER 18:00 (memory feedback_agent_cap_1205): running agents finish; every follow-up = a box here.
+  Then the game batch once no agent runs. Started before 18:00: ETL READERS FOR ALL REMAINING BARS (Opus xHigh, b11etl_1213\bars2\
+  read_bars.py <BAR|all>: coord runs each bar when its table lands). WH1 x86 FIXED + MERGED 8cf4e7303 (x86 test ran out of 2 GB
+  at the 4K WARP parts; linked /LARGEADDRESSAWARE; x86 WARP PASS). R-970 glow T3b READY (amendment d_rrb_1212_t3bg_1213.md A6E1E8AE,
+  judge rrb_judge_t3bg.py B786CD52, job r970g_job.ps1 4A6FF70D, ~15-16 GPU min) -> FABLE CHECK RUNNING (r970g_1213\fable_r970g_1213.md).
+  BOXES after 18:00 (no agent until ATN lifts): [ ] Opus check of Fable R-1819 (fable_r1819g_1213.md) [ ] Opus check of Fable R-1820
+  (fable_r1820s_1213.md) then judge swap + re-pins [ ] Opus check of Fable R-970 glow, then queue r970g-t3bg [ ] Fable re-check of
+  R-1824 GATE / S3b bar [ ] R-1856 design: Sonnet High + Fable xHigh reviews [ ] boil plant + recdi: Opus xHigh reviews
+  [ ] SPMIS judge selftest: the 5 tail-rule mutants [ ] R-977 / R-978 WARP tests, R-972 / R-973 (GPU-plan rows).
 - [ ] 17:3x TABLE SWAP v1 MISSED (result file and chain exit are ms apart; old driver started POOL2 17:30:02, par driver adopted
   it) -> v2: old driver 31952 SUSPENDED 17:31:29 (its chain prints ~1.2 KB < pipe buffer), stopped when POOL2 ends; then 2 at once.
   f16 Fable = AMEND (f16g_1213\fable_f16g_1213.md, 14 changes; certain INVALID: movie keys end on the loader's early "auto replay:"
