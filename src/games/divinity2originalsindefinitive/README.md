@@ -257,7 +257,10 @@ Total War helper (`renodx-tw-dlaa64.exe` and its DLLs next to `EoCApp.exe`):
   NVIDIA's Ray Reconstruction guide asks (a sample in every pixel) and as
   Attila's: Full's cost. Without Ray Reconstruction nothing changes. Half /
   Quarter stay for a look compare: ReShade.ini
-  `[Total War] LightBounceResolutionUnderRR=1` (read once at the start).
+  `[Total War] LightBounceResolutionUnderRR=1` (read once at the start). To check in game
+  (not done yet): with Half, **Time Each Pass (One Frame)** shows the ray-traced Light Bounce's
+  targets at the render size with Ray Reconstruction on, at half of it with Ray Reconstruction
+  off, and at half of it under Ray Reconstruction with the look key set.
 
 Without the helper (`screen_space.hpp`, Experimental, off until a game run):
 

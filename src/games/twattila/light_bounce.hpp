@@ -843,11 +843,24 @@ inline void SetRayTracedTrace(internal::RayTracedTrace trace) {
   internal::ray_traced_trace.store(trace);
 }
 
+// Whether the ray-traced Light Bounce takes a texel a render pixel whatever its own resolution says: while Ray
+// Reconstruction is requested, as it wants an independent sample in each pixel [NV: DLSS-RR Integration Guide 3.5,
+// "Sampling and Noise"] (d_rrb_1212 P1, ATN 2026-12-13 Q1 (a)). `ray_reconstruction_requested`: the request, not the
+// evaluated state [OURS: a refusal, the first frame or a device reset would re-make its targets]. ATN's look compare (a
+// look key, no page row; read once): ReShade.ini [Total War] LightBounceResolutionUnderRR=1 keeps Half / Quarter.
+inline bool RayTracedPerPixel(bool ray_reconstruction_requested) {
+  static const bool keep_resolution_under_rr = [] {
+    int value = 0;
+    reshade::get_config_value(nullptr, "Total War", "LightBounceResolutionUnderRR", value);
+    return value == 1;
+  }();
+  return ray_reconstruction_requested && !keep_resolution_under_rr;
+}
+
 // Every present after Update, while ray tracing traces the Light Bounce (`on`): the rays at their own resolution (1 /
 // 2^`resolution`, not the screen-space search's) and every texel each frame (no Checkerboard; ATN 2026-10-30: the
 // screen-space search's resolution and Checkerboard made the rays' light coarse and noisy). `per_pixel`: a texel a
-// render pixel whatever `resolution` says (Ray Reconstruction requested: it wants an independent sample in each pixel
-// [NV: DLSS-RR Integration Guide 3.5, "Sampling and Noise"]; d_rrb_1212 P1, ATN 2026-12-13 Q1 (a)).
+// render pixel whatever `resolution` says (RayTracedPerPixel).
 inline void SetRayTraced(bool on, float resolution, bool per_pixel = false) {
   if (!on) return;
   const std::unique_lock lock(internal::runtime.mutex);

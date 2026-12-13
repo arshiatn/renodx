@@ -291,17 +291,9 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->ray_reconstruction = aa->ray_reconstruction && aa->ray_tracing && !internal::CheapFogAlone(settings);
   aa->ray_traced_guides = settings.path_tracing || settings.reflections || settings.specular_occlusion;
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
-  // The Light Bounce through rays: at their own resolution, no Checkerboard; a texel a render pixel while Ray
-  // Reconstruction is requested [OURS: requested, not evaluated: a refusal, the first frame or a device reset would
-  // re-make its targets]. ATN's look compare (a look key, no page row; read once): ReShade.ini [Total War]
-  // LightBounceResolutionUnderRR=1 keeps Half / Quarter under it.
-  static const bool keep_resolution_under_rr = [] {
-    int value = 0;
-    reshade::get_config_value(nullptr, "Total War", "LightBounceResolutionUnderRR", value);
-    return value == 1;
-  }();
+  // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above.
   light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution,
-                             aa->ray_reconstruction && !keep_resolution_under_rr);
+                             light_bounce::RayTracedPerPixel(aa->ray_reconstruction));
   aa->water_roughness = settings.water_soft ? WATER_SOFT_ROUGHNESS : 0.f;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).
   aa->reflection_squared_lobe = settings.reflections && settings.reflection_squared_lobe;

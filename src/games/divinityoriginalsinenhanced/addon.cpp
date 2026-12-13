@@ -42,6 +42,7 @@
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/frame_trace.hpp"
 #include "../twattila/graphics_page.hpp"
+#include "../twattila/light_bounce.hpp"
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/psycho35_settings.hpp"
@@ -1110,16 +1111,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                .debug_view = aa_sliders.debug_view != 0.f,
                                .fsr_sharpness = aa.fsr_sharpness},
                               traced);
-  // The ray-traced Light Bounce at a texel a render pixel while Ray Reconstruction is requested (as Attila's
-  // rt_scene::Configure gate) [NV: DLSS-RR Integration Guide 3.5, "Sampling and Noise"] [OURS: requested, not
-  // evaluated: a refusal, the first frame or a device reset would re-make its targets]. ATN's look compare (a look key,
-  // no page row; read once): ReShade.ini [Total War] LightBounceResolutionUnderRR=1 keeps Half / Quarter under it.
-  static const bool keep_resolution_under_rr = [] {
-    int value = 0;
-    reshade::get_config_value(nullptr, "Total War", "LightBounceResolutionUnderRR", value);
-    return value == 1;
-  }();
-  if (ray_reconstruction && !keep_resolution_under_rr) {
+  // The ray-traced Light Bounce per pixel on the request SetUse gets.
+  if (twattila::light_bounce::RayTracedPerPixel(ray_reconstruction)) {
     rays.light_bounce_resolution = 0.f;
   }
   if (ray_tracing_installed) divinity::ray_tracing::Update(rays);

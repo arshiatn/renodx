@@ -2536,18 +2536,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     rays.ambient_rays *= rays_of(rt_sliders.rays_ambient);
     rays.reflection_samples *= rays_of(rt_sliders.rays_reflections);
     rays.light_bounce_rays = std::min(rays.light_bounce_rays * rays_of(rt_sliders.rays_paths), 16u);
-    // The Light Bounce through rays: a texel a render pixel while Ray Reconstruction is requested (Reconstructing():
-    // the RR row with DLSS not refused and a ray-traced effect on, Attila's rt_scene::Configure gate) [OURS: requested,
-    // not evaluated: a refusal, the first frame or a device reset would re-make its targets]. ATN's look compare (a
-    // look key, no page row; read once): ReShade.ini [Total War] LightBounceResolutionUnderRR=1 keeps Half / Quarter
-    // under it.
-    static const bool keep_resolution_under_rr = [] {
-      int value = 0;
-      reshade::get_config_value(nullptr, "Total War", "LightBounceResolutionUnderRR", value);
-      return value == 1;
-    }();
+    // Per pixel on the request (Reconstructing(): the RR row, DLSS not refused, a ray-traced effect on).
     twattila::light_bounce::SetRayTraced(rays.light_bounce, rays.light_bounce_resolution,
-                                         rays.ray_reconstruction && !keep_resolution_under_rr);
+                                         twattila::light_bounce::RayTracedPerPixel(rays.ray_reconstruction));
     twshogun2::ray_tracing::Update(rays);
   }
   reflection_passes = false;

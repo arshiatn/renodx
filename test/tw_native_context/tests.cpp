@@ -86,8 +86,8 @@ namespace action = renodx::utils::command_action;
 extern "C" __declspec(dllexport) const char* const NAME = "Native context test";
 static std::vector<std::string> log_lines;
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { log_lines.emplace_back(message); }
-// rt_scene.hpp Configure reads its look key (LightBounceResolutionUnderRR) through ReShade's: no ReShade.ini here, every key
-// absent, as ReShade answers then.
+// rt_scene.hpp Configure reads its look key (light_bounce.hpp RayTracedPerPixel: LightBounceResolutionUnderRR) through
+// ReShade's: no ReShade.ini here, every key absent, as ReShade answers then.
 extern "C" __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t* size) {
   *size = 0;
   return false;

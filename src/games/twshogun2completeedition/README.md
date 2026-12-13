@@ -6,6 +6,9 @@
   Reconstruction guide asks (a sample in every pixel) and as Attila's: Full's cost. Without Ray Reconstruction nothing
   changes. Half / Quarter stay for a look compare: ReShade.ini `[Total War] LightBounceResolutionUnderRR=1` (read once
   at the start).
+- To check in game (not done yet): with Half, **Time Each Pass (One Frame)** shows the ray-traced GI's targets at the
+  render size with Ray Reconstruction on, at half of it with Ray Reconstruction off, and at half of it under Ray
+  Reconstruction with the look key set.
 
 ### Open items G04 (2026-11-22; built only, not run in game)
 
