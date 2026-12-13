@@ -126,6 +126,17 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   -> re-queued at 12000 / need 13 after N1 (12000 / 13). Wave plan coord_\wave_1213_20.md (Sonnet survey). RUNNING: W1-A R-1820
   Opus xHigh check + judge swap + re-pins (gates ms35-s2 / c969-ns / shd3-ns: keep those HELD until it reports), W1-S Sonnet
   R-1819 reference-void cause (r1819g_1213\void_why_1213.md). f16 after the tables + agents; then wave 1 (W1-B..D) + unhold.
+- [ ] 20:1x (date 20:10) W1-A R-1820 = Opus UPHOLD (r1820s_1213\opus_check_r1820s_1213.md 64168331): Fable's naming-flip +
+  naming-versions INVALID rules + 64-hex swap guard right (labels: Fable's A1 = flip, A2 = versions; wave file / box had them
+  swapped). SWAPPED 20:07-20:09 while the queue was held: live ns judge ku3_1211\ns_u3_table.py = A3E18E24 (coord sha-checked),
+  cgj CB46782E; re-pinned ms35_jobs.ps1:63 + ns_c969_job.ps1:47 (66DC9DB9 -> A3E18E24; both dry runs exit 0); shd3 has no pin;
+  backups .before_r1820swap_1213. No-change check on 12 kept jobs: same exits / lines. ns steps MAY unhold; they stay held until
+  the batch ends (ATN's order). [ ] R-1849 tooling round takes Opus's NITs 1-6 (4 selftest gaps; table-side blind spots).
+  W1-S R-1819 VOID cause (r1819g_1213\void_why_1213.md): the harness's held frame is not held: all 7 plays digest changes 34,
+  dropped slices 3, groups 1 of 2 (judge .next :598-600 fires for all six arms); same on the v34 smoke = deterministic, harness
+  side (rt_d3d12.hpp @1c952295d :3539 / :9769 hold; digest over place_end descs :11606). [ ] FIX (wave 2, Opus High): one
+  diagnosis build (log place_end / placed_written_ / placed_since, or RENODX_TW_PLAY_TRACE_FLAGS=64,0), then the one-line
+  shader skip or the held kept-feedback skip; player rebuild + 7 GPU re-plays + re-judge; NO game run (frame_60482 complete).
 - [ ] 19:1x (date 19:10) GAME BATCH RUNNING (tables driver ended 19:02: 22 / 28 ok; CTB1, SB, B11_PMC, CETW, CAMPW = PDB STOP,
   N1 = job cap; CS1A in its failed list is stale (re-ran ok)). [x] T4 (b) E64-rrb7t4b (ab_runs\20261213_190318_Smoke): clean
   exit 0, no crash; judge PASS (b1 / b4 scale 2 RR off, b2 / b3 / b3q / b5 scale 1 RR on; self-tests as wanted; blobs 9.67 GB
