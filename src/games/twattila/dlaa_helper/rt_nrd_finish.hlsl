@@ -56,11 +56,13 @@ void main(uint3 id : SV_DispatchThreadID) {
 #elif defined(NRD_FINISH_AMBIENT)
   written[id.xy] = denoised[id.xy].x;
 #elif defined(NRD_FINISH_REFLECT)
-  // [OURS] Share 0 (no ray met): REBLUR's blur still leaves the neighbours' light there and the divide made it x 1000 (fp16:
-  // up to INF, and INF x 0 is NaN). Every composite weights the rgb by the share (rt_reflection.hlsli RtReflection), so 0 is
-  // what it adds there. NRD's own remodulation has no such case: it keeps its factors off 0 (NRD.hlsli NRD_MaterialFactors).
+  // [OURS] Share 0 (no ray met): REBLUR's blur still leaves the neighbours' light there and the divide made it x 1000 (the
+  // fp16 store clamps it at 65504, D3D11.3 functional spec 3.2.2: never INF / NaN, but a bright value nothing should read).
+  // Every composite weights the rgb by the share (rt_reflection.hlsli RtReflection), so 0 is what it adds there. NRD's own
+  // remodulation has no such case: it keeps its factors off 0 (NRD.hlsli NRD_MaterialFactors).
   const float share = written[id.xy].a;
-  const float3 light = (share > 0.f) ? (REBLUR_BackEnd_UnpackRadianceAndNormHitDist(denoised[id.xy]).rgb / max(share, 1e-3f)) : 0.f;
+  const float3 light =
+      (share > 0.f) ? (REBLUR_BackEnd_UnpackRadianceAndNormHitDist(denoised[id.xy]).rgb / max(share, 1e-3f)) : 0.f;
   written[id.xy] = float4(light, share);
 #endif
 #endif
