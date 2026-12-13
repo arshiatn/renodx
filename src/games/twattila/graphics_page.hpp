@@ -1278,7 +1278,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // Global Illumination; without it the rays' rows for it kept hidden (their saved values stay).
   if (!b.has_gi) {
     for (const auto* key : {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "PathTracingBounces",
-                            "RayTracedPathSer", "RayTracedSharc", "RayTracedReuseLean", "RayTracedReuseNear", "RayTracedReuseBalanced"}) {
+                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDetail", "RayTracedReuseLean", "RayTracedReuseNear", "RayTracedReuseBalanced"}) {
       page.Keep(key);
     }
   } else {
@@ -1335,6 +1335,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedPathSer", .section = section, .shown = more_paths, .label = "Shader Execution Reordering",
                .tooltip = (b.has_reflections ? "" : "Shader execution reordering for Path Tracing (DXR 1.2, RTX 40 / 50 series). Faster in forests, about the same elsewhere.")});
     page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache"});
+    page.Take({.match = "RayTracedSharcDetail", .section = section, .shown = more_paths, .label = "Radiance Cache Detail"});
     page.Take({.match = "RayTracedReuseLean", .section = section, .shown = more_paths});
     page.Take({.match = "RayTracedReuseNear", .section = section, .shown = more_paths});
     page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_paths});
@@ -1346,7 +1347,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .label = "Sky Light at Path End (Experimental)",
         .section = section,
         .tooltip = "The last bounce adds sky light only where the sky is open: less stray light inside buildings and\n"
-                   "under roofs. Costs a little.",
+                   "under roofs. Costs a little. Turns Shader Execution Reordering off.",
         .labels = {"Off", "On"},
         .is_visible = more_paths,
     });
@@ -1357,7 +1358,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .default_value = 0.f,
         .label = "Short Ray Light Fix (Experimental)",
         .section = section,
-        .tooltip = "Truer bounce light in narrow gaps and where walls meet the ground. Costs a little.",
+        .tooltip = "Truer bounce light in narrow gaps and where walls meet the ground. Costs a little.\n"
+                   "Turns Shader Execution Reordering off.",
         .labels = {"Off", "On"},
         .is_visible = more_paths,
     });

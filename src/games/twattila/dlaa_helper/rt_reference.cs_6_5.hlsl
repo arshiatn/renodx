@@ -236,6 +236,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   uint inside = 0u;  // REF_PATHS: hits inside a solid (RefNearest's), the primary's counted once a sample
   bool inside_start = false;
   float4 sum = 0.f;
+#if defined(REF_GAP_CENSUS)
+  uint4 camera_blocked = 0u;
+#endif
+#if defined(REF_GRASS_SET_CENSUS)
+  uint grass_set_blocked = 0u;
+#endif
 #if defined(REF_PATHS)
   const uint2 pixel = min(id.xy * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
 #else
@@ -260,6 +266,66 @@ void main(uint3 id : SV_DispatchThreadID) {
     } else {
       met = RefPrimary(pixel, position, surface, normal, inside_start, overflow) ? 1u : 0u;
       origin = RefLeavingOrigin(surface, normal, normalize(surface - Camera()), distance(surface, Camera()));
+      // R-781's lab stems (rt_reference.hlsli, RefLeavingOrigin's comment): a coverage gap's start as 14537d493's, and
+      // the census of where each start sits against the camera's view.
+#if defined(CONTROL_REF_GAP_OFFSET)
+      if (met == 0u) {
+        origin = RefOffset(surface, normal);
+      }
+#endif
+#if defined(REF_GAP_CENSUS)
+      const float3 behind = surface + normalize(surface - Camera()) * 0.01f;
+      const float3 starts[4] = {origin, RefOffset(surface, normal), behind, behind};
+      const uint masks[4] = {GRASS_STILL | NO_GRASS_SMOKE, GRASS_STILL | NO_GRASS_SMOKE, GRASS_STILL | NO_GRASS_SMOKE, ALL_INSTANCES & ~SMOKE};
+      [unroll]
+      for (uint start = 0u; start < 4u; ++start) {
+        const float3 to_camera = Camera() - starts[start];
+        const float reach = length(to_camera);
+        camera_blocked[start] = RefBlocked(starts[start], to_camera / reach, min(GRASS_AMBIENT_RANGE, reach), masks[start], overflow) ? 1u : 0u;
+      }
+#endif
+#if defined(REF_GRASS_SET_CENSUS)
+      // R-1537: from the frozen G-buffer point (not RefPrimary's re-hit), 1 cm behind (side 0) and in front (side 1) along
+      // the view ray, each instance set on its own (rt_scene.hlsli: 0x08 placed shown, 0x10 swaying, 0x20 still copies,
+      // the solids, 0 the empty control): bit side x 5 + set when its segment toward the camera is blocked. R-1537 GRC3:
+      // then NO_GRASS_SMOKE's members one by one (0x01 solids, 0x04 LEAVES, 0x40 CUT_OUTS, 0x80): bit 10 + side x 4 + member.
+      const float3 view_ray = normalize(position.xyz - Camera());
+      const float3 sides[2] = {position.xyz + view_ray * 0.01f, position.xyz - view_ray * 0.01f};
+      const uint instance_sets[9] = {0x08u, 0x10u, 0x20u, NO_GRASS_SMOKE, 0u, 0x01u, LEAVES, CUT_OUTS, 0x80u};
+      [unroll]
+      for (uint side = 0u; side < 2u; ++side) {
+        const float3 to_camera = Camera() - sides[side];
+        const float reach = length(to_camera);
+        [unroll]
+        for (uint instance_set = 0u; instance_set < 9u; ++instance_set) {
+          if (RefBlocked(sides[side], to_camera / reach, min(GRASS_AMBIENT_RANGE, reach), instance_sets[instance_set], overflow)) {
+            grass_set_blocked |= 1u << (instance_set < 5u ? side * 5u + instance_set : 5u + side * 4u + instance_set);
+          }
+        }
+      }
+#if defined(REF_PLAYER_START_CENSUS)
+      // R-1537 GRC4: the player's own start, RayOrigin from SurfaceNormal and Planar (rt_trace.cs_6_5.hlsl's sun and AO
+      // origin, rt_bounce.cs_6_5.hlsl's, the paths' and the reflections'; StartPast is a no-op in Attila 64, whose addon
+      // binds no Rays Start Past row). Bit 18 when it is blocked toward the camera within GRASS_AMBIENT_RANGE by
+      // NO_GRASS_SMOKE, 19 by the solids 0x01 alone; 20 when its ray along the normal (the AO's and the bounce's hemisphere
+      // axis) is blocked within that reach; 21 when the sun's centre ray from the sun's planar start (origin + toward the
+      // sun x SurfaceOffset, rt_trace.cs_6_5.hlsl's `start`) is, on pixels turned to a sun.
+      const float3 start_normal = SurfaceNormal(int2(pixel), position);
+      const bool start_planar = Planar(int2(pixel), position, start_normal);
+      const float3 player_start = RayOrigin(position, start_normal, start_planar);
+      const float3 to_eye = Camera() - player_start;
+      const float eye_reach = length(to_eye);
+      if (RefBlocked(player_start, to_eye / eye_reach, min(GRASS_AMBIENT_RANGE, eye_reach), NO_GRASS_SMOKE, overflow)) grass_set_blocked |= 1u << 18;
+      if (RefBlocked(player_start, to_eye / eye_reach, min(GRASS_AMBIENT_RANGE, eye_reach), 0x01u, overflow)) grass_set_blocked |= 1u << 19;
+      if (RefBlocked(player_start, start_normal, GRASS_AMBIENT_RANGE, NO_GRASS_SMOKE, overflow)) grass_set_blocked |= 1u << 20;
+      const float4 toward_sun = sun[uint2(0, 0)];
+      if (toward_sun.w != 0.f && dot(start_normal, toward_sun.xyz) > 0.f
+          && RefBlocked(start_planar ? player_start + toward_sun.xyz * SurfaceOffset(position.w) : player_start, toward_sun.xyz,
+                        GRASS_AMBIENT_RANGE, NO_GRASS_SMOKE, overflow)) {
+        grass_set_blocked |= 1u << 21;
+      }
+#endif
+#endif
     }
 #else
     if (variant == REF_SAME_START) {
@@ -292,11 +358,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 view = normalize(Camera() - surface);
     const float3 view_local = float3(dot(view, tangent), dot(view, bitangent), dot(view, normal));
 #endif
+    // The texel's and group's Sobol seeds. RefRandom hashes (texel, sample, dimension ^ the seed word), so it meets this
+    // input only for dimension 0xFFFFFFFF, which none uses.
+    const uint3 sobol_seeds = Pcg4d(uint4(id.xy, ref_c, ~(ref_e * REF_SEED_SPREAD))).xyz;
     [loop]
     for (uint sample = 0u; sample < ref_a; ++sample) {
       const uint in_group = ref_b + sample;
       const uint sample_index = ref_c * ref_d + in_group;
-      const float2 u = RefStratified(in_group, ref_d, float2(RefRandom(id.xy, sample_index, 0u), RefRandom(id.xy, sample_index, 1u)));
+      const float2 u = RefSobol(in_group, sobol_seeds);
 #if defined(REF_PATHS)
       if (variant == REF_PARTICLE || variant == REF_PARTICLE_SHADOWED) {
         sum += float4(RefParticleLight(origin, normal, variant == REF_PARTICLE_SHADOWED, u, overflow), 1.f);
@@ -354,8 +423,22 @@ void main(uint3 id : SV_DispatchThreadID) {
   // The synthetic control (REF_SCALED): the reference x ref_parameters[1].x.
   if ((ref_word & REF_SCALED) != 0u) sum.xyz *= ref_parameters[1].x;
   ref_group_sum[id.xy] = ref_group_sum[id.xy] + sum;
+  // One census owns ref_aux's lanes (the precedence below would drop another silently); the player-start bits ride the
+  // grass-set census (alone they build nothing).
+#if defined(REF_CAP_CENSUS) + defined(REF_GAP_CENSUS) + defined(REF_GRASS_SET_CENSUS) > 1
+#error "REF_CAP_CENSUS, REF_GAP_CENSUS and REF_GRASS_SET_CENSUS: one at a time"
+#endif
+#if defined(REF_PLAYER_START_CENSUS) && !defined(REF_GRASS_SET_CENSUS)
+#error "REF_PLAYER_START_CENSUS needs REF_GRASS_SET_CENSUS"
+#endif
 #if defined(REF_CAP_CENSUS)
   ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, overflow, ref_cap_near_leaks, ref_cap_far_leaks);
+#elif defined(REF_GAP_CENSUS) && defined(REF_PATHS)
+  ref_aux[id.xy] = ref_aux[id.xy] + camera_blocked * ref_a;
+#elif defined(REF_GRASS_SET_CENSUS) && defined(REF_PATHS)
+  // x met and y the census bits, each x the samples (w), so y / w decodes the bits; z the overflow. The bits are under
+  // 2^22, so y holds 1024 samples a texel at most (rt_d3d12.hpp refuses a run that asks more).
+  ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, grass_set_blocked * ref_a, overflow, ref_a);
 #else
   ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, overflow, cut, above_count + inside);
 #endif

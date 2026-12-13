@@ -19,6 +19,23 @@ RWTexture2D<float2> sun_rays : register(u2);  // soft shadows: lit, blocker dist
 RWTexture2D<float> ambient_history[2] : register(u28);  // the ambient visibility kept over frames (v11)
 RWTexture2D<unorm float4> tint : register(u35);         // Coloured Shadows (PATH_TINT): 1 - the sun light's filter
 Texture2D<float4> guide_albedo : register(t13);          // Ray Reconstruction's diffuse albedo guide (PATH_TINT_GUIDES)
+// SIGMA's sun-disk samples (rt_sun_pixel.hlsli, NRD_SUN; the default, R-1819): NVIDIA Falcor's 2Dx1D spatio-temporal
+// blue-noise masks (blue_noise\LICENSE.md, BSD-3), uploaded once by rt_d3d12.hpp: R the 128 x 128 x 64 mask, G the
+// 64 x 64 x 64 one tiled 2 x 2, z the frame. Null (ReShade.ini [Total War] SigmaSunNoise=1, or a failed upload): the
+// gradient noise.
+Texture2DArray<float2> sun_blue_noise : register(t17);
+// The frames a cycle: NRD-Sample's 4 [NV: NRD README.md:596; NRD-Sample TraceOpaque.cs.hlsl:659,
+// RaytracingShared.hlsli:769] (CONTROL_SIGMA_SPP4 is a no-op: this is the default); it matches NRD-Sample's sequence
+// length only, not its stratification (4 consecutive slices of a 64-deep 1D blue-noise sequence are not a stratified
+// 4-point set; Sobol's first 4 points are). CONTROL_SIGMA_MASKS (tests, T5's S1): the masks' depth, 64 [OURS: Falcor
+// ships only 64-deep 2Dx1D masks]. CONTROL_SIGMA_S2B (tests, T5c / T5d's S2b, R-1853): 4 frames of our run of Belcour &
+// Heitz 2021's optimizer (rt_d3d12.hpp uploads them into this texture): Sobol's first 4 points XOR-scrambled per pixel,
+// as NRD-Sample's GetBlueNoise reads them with spp 4 (ranking 0 [OURS: the 2021 optimizer makes scrambling keys only]).
+#if defined(CONTROL_SIGMA_MASKS) && !defined(CONTROL_SIGMA_S2B)
+static const uint SUN_NOISE_FRAMES = 64u;
+#else
+static const uint SUN_NOISE_FRAMES = 4u;
+#endif
 
 // Coloured Shadows: the colour the sun's light took through cloth and sails on this ray (SunRay).
 static float3 sun_tint = 1.f;
@@ -132,10 +149,13 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
         }
         if (thin) last_sheet = met;
       }
-      // TMin <= TMax always (X12): a hit within 1 cm of TMax made TMin > TMax, which the DXR spec's RayDesc rules out
-      // (src: DirectX Raytracing functional spec, RayDesc: 0 <= TMin <= TMax).
-      // An inert exact-limit guard: in every frame without a hit past 9,999.99 m the same rays.
-      ray.TMin = min(met + 0.01f, ray.TMax);
+      // Past a hit within 1 cm of TMax nothing is left: a triangle is met only where TMin < t < TMax (src: DirectX
+      // Raytracing functional spec, Ray extents: Raytracing.md:2553; TMin <= TMax: :2564). The ray stops there (X12).
+      // With the old clamp TMin = TMax, WARP met a band at ~1e4 m again on every layer (its t within 2 ULP of TMax)
+      // until THIN_HITS ran out, and the ray counted as blocked.
+      const float past = met + 0.01f;
+      if (past >= ray.TMax) return float2(lit, first);
+      ray.TMin = past;
     }
     return float2(0.f, first);
   }
@@ -191,14 +211,15 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
           if ((path_flags & PATH_TINT) != 0u) sun_tint *= ThinColour(ray.Origin + ray.Direction * layered.CommittedRayT());
         }
         if (thin) last_sheet = layered.CommittedRayT();
+        if (layered.CommittedRayT() + 0.01f >= ray.TMax) break;  // nothing left past it (X12, as above)
         if (layer + 1u == THIN_HITS) return float2(0.f, first);
-        ray.TMin = min(layered.CommittedRayT() + 0.01f, ray.TMax);  // TMin <= TMax (X12, as above)
+        ray.TMin = layered.CommittedRayT() + 0.01f;
       }
     }
   }
   const float leaf = (first_leaf >= 0.f) ? first_leaf : LeafHit(origin, direction, 0.f, 1.0e4f);
   if (leaf < 0.f) return float2(lit, first);
-  // No LeafHit whose near >= far (X12: a leaf within 1 cm of 1e4 m; an inert exact-limit guard as above).
+  // No LeafHit whose near >= far (X12: a leaf within 1 cm of 1e4 m; nothing left past it, as above).
   const bool more = (leaf > 0.02f && LeafHit(origin, direction, 0.f, leaf - 0.01f) >= 0.f)
                     || (leaf + 0.01f < 1.0e4f && LeafHit(origin, direction, leaf + 0.01f, 1.0e4f) >= 0.f);
   return float2(lit * (more ? LEAF_TRANSMITTANCE * LEAF_TRANSMITTANCE : LEAF_TRANSMITTANCE),

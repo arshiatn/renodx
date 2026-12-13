@@ -80,6 +80,8 @@ Needs renodx-tw-dlaa64.exe and its DLLs next to the add-on (the full download); 
   six-colour cube: exact facing the six axes, up to |sky - ground| / 8 off between them (R1: 0.094 of 0.81 in blue at
   30 degrees above the horizon).
   Not yet: reflections.
+- Sun shadows under NRD (SIGMA) take the helper's new default, NVIDIA Falcor's blue-noise masks, as in Attila; the older
+  gradient samples: ReShade.ini `[Total War] SigmaSunNoise=1` (the helper's section name in every game).
 
 ## Tests (offline, WARP)
 

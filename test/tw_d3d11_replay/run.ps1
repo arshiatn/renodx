@@ -45,8 +45,8 @@ foreach ($shader in Get-ChildItem -LiteralPath (Join-Path $repoRoot 'src\games\t
   if ($LASTEXITCODE -ne 0) { throw "fxc failed: $($shader.Name) with BEND_SSS_RACE_MAP" }
 }
 
-$nvapi = Join-Path $repoRoot 'build\downloads\nvapi\extracted\nvapi-main'
-if (-not (Test-Path -LiteralPath (Join-Path $nvapi 'nvapi.h'))) { $nvapi = 'D:\Dev\renodx\build\downloads\nvapi\extracted\nvapi-main' }
+$nvapi = Join-Path $repoRoot 'build\downloads\nvapi\r620_51e5aae4\extracted\nvapi-51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e'
+if (-not (Test-Path -LiteralPath (Join-Path $nvapi 'nvapi.h'))) { $nvapi = 'D:\Dev\renodx\build\downloads\nvapi\r620_51e5aae4\extracted\nvapi-51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e' }
 $nvapiLib = Join-Path $nvapi $(if ($Architecture -eq 'x86') { 'x86\nvapi.lib' } else { 'amd64\nvapi64.lib' })
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation | Out-Null

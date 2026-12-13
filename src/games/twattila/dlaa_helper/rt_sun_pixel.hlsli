@@ -106,20 +106,43 @@
       sun_tint = 1.f;
       float3 toward = toward_sun.xyz;
       if (on_disk) {
-        // Uniform over the sun's disk (sun_cone: the tan of its angular radius). For NRD gradient noise, 8 patterns in
-        // turn (its guide: SIGMA settles such noise far better than white). src: denoisers R27 (SIGMA's blue-noise ask;
-        // NRD_SUN only: RT_NRD is never sent under RR, so X20's white-noise rule does not reach it).
-        // NOISE_SEED_TERM: the seed's tilt reads the pixel without these frame terms (rt_scene.hlsli), so the 8-frame
-        // pattern stays.
-        const float2 disk = ((flags & NRD_SUN) != 0u)
+        // Uniform over the sun's disk (sun_cone: the tan of its angular radius). NRD_SUN only (RT_NRD is never sent
+        // under RR, so X20's white-noise rule does not reach it). Default (R-1819, T5d's S1s): blue noise for SIGMA
+        // [NV: NRD-Sample TraceOpaque.cs.hlsl:654-663; Shared.hlsli:25 "a must have for SIGMA"; NRD README.md:591-611,
+        // :600 names STBN] from the t17 texture (rt_sun.hlsli sun_blue_noise), one value a coordinate, z the frame; the
+        // 8-bit values as bin centres, (k + 0.5) / 256 [NV: RaytracingShared.hlsli:772], so u never reaches 0 or 1.
+        // DiskPoint takes the radius from u.x and the angle from u.y. [OURS: (a) licence: Falcor's masks are BSD-3 (ATN
+        // 12-12, Q3), NRD-Sample's Heitz et al. 2019 tables carry none. (b) robustness: without the masks (null t17,
+        // GetDimensions 0) the gradient noise, not every ray to one point.] Null t17 is also the look key (ReShade.ini
+        // [Total War] SigmaSunNoise=1, rt_d3d12.hpp): T5d's S0, gradient noise, 8 patterns in turn [OURS].
+        // NOISE_SEED_TERM: the seed moves the masks by a screen-constant offset and slice (they stay blue); the
+        // gradient's tilt reads the pixel without its frame terms (rt_scene.hlsli), so its 8-frame pattern stays.
+        // CONTROL_SIGMA_WHITE (tests, T5d's positive control W): white noise, NRD's baseline that SIGMA's blue-noise
+        // ask is measured against.
 #if defined(NOISE_SEED_TERM)
-                                ? float2(InterleavedGradientNoise(float2(id.xy) + 5.588238f * float(frame & 7u) + float(ray) * 17.f, float2(id.xy)),
-                                         InterleavedGradientNoise(float2(id.yx) + 9.f + 7.137f * float(frame & 7u) + float(ray) * 29.f, float2(id.yx)))
+#define SUN_DISK_GRADIENT float2(InterleavedGradientNoise(float2(id.xy) + 5.588238f * float(frame & 7u) + float(ray) * 17.f, float2(id.xy)), \
+                                 InterleavedGradientNoise(float2(id.yx) + 9.f + 7.137f * float(frame & 7u) + float(ray) * 29.f, float2(id.yx)))
 #else
-                                ? float2(InterleavedGradientNoise(float2(id.xy) + 5.588238f * float(frame & 7u) + float(ray) * 17.f),
-                                         InterleavedGradientNoise(float2(id.yx) + 9.f + 7.137f * float(frame & 7u) + float(ray) * 29.f))
+#define SUN_DISK_GRADIENT float2(InterleavedGradientNoise(float2(id.xy) + 5.588238f * float(frame & 7u) + float(ray) * 17.f), \
+                                 InterleavedGradientNoise(float2(id.yx) + 9.f + 7.137f * float(frame & 7u) + float(ray) * 29.f))
 #endif
-                                : float2(Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u)), Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u + 1u)));
+#define SUN_DISK_WHITE float2(Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u)), Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u + 1u)))
+#if defined(CONTROL_SIGMA_WHITE)
+        const float2 disk = SUN_DISK_WHITE;
+#else
+#if defined(NOISE_SEED_TERM)
+        const uint3 noise_texel = uint3((id.xy + noise_seed * uint2(37u, 61u)) & 127u, (frame + noise_seed) & (SUN_NOISE_FRAMES - 1u));
+#else
+        const uint3 noise_texel = uint3(id.xy & 127u, frame & (SUN_NOISE_FRAMES - 1u));
+#endif
+        uint mask_width, mask_height, mask_slices;
+        sun_blue_noise.GetDimensions(mask_width, mask_height, mask_slices);
+        const float2 disk = ((flags & NRD_SUN) != 0u)
+                                ? ((mask_width != 0u) ? (sun_blue_noise[noise_texel] * (255.f / 256.f) + (0.5f / 256.f)) : SUN_DISK_GRADIENT)
+                                : SUN_DISK_WHITE;
+#endif
+#undef SUN_DISK_WHITE
+#undef SUN_DISK_GRADIENT
         toward = normalize(toward + DiskPoint(toward, sun_cone, disk));
       }
       const float3 spot = (rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f;

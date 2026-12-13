@@ -7,9 +7,10 @@
 // (copied over the tone mapper's output); All (9) tiles the eight in a 3 x 3 grid, in their order. Sun Shadows (1),
 // Ambient Occlusion (2), Specular Occlusion (5), Fog Shadows (7) and Screen-Space AO (8: the game's AO pass, its or
 // GT-VBAO's): white open or lit, black blocked. Light Bounce (3) and Reflections (4): their light (x / (1 + x)), the
-// Light Bounce's sky dark blue. Point Light Shadows (6): redder the more of the traced lights are blocked (with Torch
-// and Fire Shadows from Path Tracing a word below the top bit is the pixel's shadow ratio: redder the less of their
-// light it lets through). Magenta: the effect made nothing this frame (off, or not traced).
+// Light Bounce's sky dark blue, the Reflections' weighted by their share as the composite (rt_reflection.hlsli). Point
+// Light Shadows (6): redder the more of the traced lights are blocked (with Torch and Fire Shadows from Path Tracing a
+// word below the top bit is the pixel's shadow ratio: redder the less of their light it lets through). Magenta: the
+// effect made nothing this frame (off, or not traced).
 Texture2D<float> sun_visibility : register(t0);
 Texture2D<float> ambient : register(t1);
 Texture2D<float4> bounce : register(t2);
@@ -47,7 +48,8 @@ float3 ViewColour(uint view, uint2 render)
       return (light.a > 0.f) ? light.rgb / (1.f + light.rgb) : float3(0.f, 0.f, 0.15f);
     }
     case 4u: {
-      const float3 reflected = reflection.Load(int3(render, 0)).rgb;
+      const float4 traced = reflection.Load(int3(render, 0));
+      const float3 reflected = traced.rgb * traced.a;
       return reflected / (1.f + reflected);
     }
     case 5u: return 0.8f * specular.Load(int3(render, 0));

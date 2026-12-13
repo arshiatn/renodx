@@ -7,6 +7,8 @@
 # and dxil.dll) into headers in that folder.
 $root = Resolve-Path "$PSScriptRoot\..\..\..\.."
 $out = if ($args.Count -gt 0) { $args[0] } else { Join-Path $root "build\tw_dlaa_helper" }
+# Absolute (a relative folder is the caller's): the exe's -ffile-prefix-map below needs the full path.
+$out = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).ProviderPath, $out))
 New-Item -ItemType Directory -Force $out | Out-Null
 Set-Location $out
 # Any failed step ends the script with exit 1 (a failed -ErrorAction Stop copy alone would only end its statement).
@@ -14,6 +16,11 @@ trap { break }
 # The old exe goes first: a failed build (a shader's or the helper's) leaves none and fails the script.
 Remove-Item "$out\renodx-tw-dlaa64.exe" -ErrorAction SilentlyContinue
 if (Test-Path "$out\renodx-tw-dlaa64.exe") { throw "$out\renodx-tw-dlaa64.exe could not be deleted (still running?)" }
+# The SDKs below sit in build\downloads (never committed); a new worktree links the main tree's. Checked before any
+# shader or the SHaRC fetch: that fetch made a real build\downloads folder, which then blocked the junction.
+if (-not (Test-Path "$root\build\downloads")) {
+  throw "No build\downloads in $root, no helper built: link the main tree's (cmd /c mklink /J `"$root\build\downloads`" <main tree>\build\downloads)"
+}
 # RENODX_TW_CONTROL_DEFINES set (names, space-separated: the fidelity fixes' CONTROL_*, rt_path.hlsli and rt_d3d12.hpp
 # BakeCutoff, NOISE_SEED_TERM: the harness seeds' IGN term, rt_scene.hlsli and rt_d3d12.hpp RENODX_TW_NOISE_SEED): every
 # shader and the helper built with them, an A / B or lab helper of its own (tests only, never a player's).
@@ -32,19 +39,29 @@ function Dxc {
 # NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/RTXDI-Library: commit
 # b67f61cd0bfa6792acbf5429bb29a68ee5cdd808) for ReSTIR GI's boiling filter and PT DI when it sits unmodified in
 # build\downloads\rtxdi\extracted\RTXDI-Library-b67f61cd (a copy of that commit, never committed here; the build never
-# fetches it). Without it the helper builds without RTXDI. The line below says which: a player's helper has it.
+# fetches it). Without it the build fails.
+# Every SDK below that is not in place is listed in $sdk_missing and fails the build before the helper's compile, with
+# all of them named: a helper built without one would lack its feature without a word (12-10: helpers built in fresh
+# worktrees, without build\downloads, shipped without RTXDI, NVAPI, OMM and Aftermath).
+$sdk_missing = @()
 $rtxdi = Join-Path $root "build\downloads\rtxdi\extracted\RTXDI-Library-b67f61cd"
 $rtxdi_found = Test-Path "$rtxdi\Include\Rtxdi\DI\Reservoir.hlsli"
-if ($rtxdi_found) { "RTXDI b67f61cd: found ($rtxdi)" } else { "RTXDI b67f61cd: NOT FOUND ($rtxdi): the helper builds without RTXDI" }
+if ($rtxdi_found) { "RTXDI b67f61cd: found ($rtxdi)" } else { $sdk_missing += "RTXDI 3.2 b67f61cd ($rtxdi)" }
 # With it Torch Light in Path-Traced GI's T1 and T2 (PT DI step 3, PATH_REGIR: rt_rtxdi_bridge.hlsli's ReGIR) in every
 # includer of rt_path.hlsli (their every function body compiled) and rt_lights' twins (TORCH_IRRADIANCE: its torch light at
 # each pixel, in builds of their own: in rt_lights it took registers from every rt_lights); its ReGIR
 # build rt_regir_presample and its C++ (RTXDI's ReGIR.cpp, RISBufferSegmentAllocator.cpp beside main.cpp; RtxdiUtils.cpp
-# for Path-Traced Torch Light's reservoir layout and neighbour offsets). Without it today's builds.
+# for Path-Traced Torch Light's reservoir layout and neighbour offsets).
 $regir = if ($rtxdi_found) { @('-D', 'PATH_REGIR', '-I', "$rtxdi\Include") } else { @() }
-$regir_cpp = if ($rtxdi_found) { @("-imsvc$rtxdi\Include", "$rtxdi\Source\ReGIR.cpp", "$rtxdi\Source\RISBufferSegmentAllocator.cpp", "$rtxdi\Source\RtxdiUtils.cpp") } else { @() }
+# The .cpp files relative to the tree, as main.cpp below (the exe's anonymous namespaces).
+$rtxdi_source = "$($rtxdi.Substring("$root".Length + 1))\Source"
+$regir_cpp = if ($rtxdi_found) { @("-imsvc$rtxdi\Include", "$rtxdi_source\ReGIR.cpp", "$rtxdi_source\RISBufferSegmentAllocator.cpp", "$rtxdi_source\RtxdiUtils.cpp") } else { @() }
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_trace.h" -Vn RT_TRACE "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_trace_omm.h" -Vn RT_TRACE_OMM "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
+# NRD Hit Distance AO (RT_SCENE_AO_HIT_DISTANCE, the add-on's default): rt_trace's NRD hit-distance route in builds of their
+# own, so rt_trace stays the open share to the byte (Faster AO, and older add-ons without the bit).
+Dxc -nologo -T cs_6_5 -E main -O3 -D NRD_AO_HIT_DISTANCE -Fh "$out\rt_trace_ao_hit.h" -Vn RT_TRACE_AO_HIT "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -D NRD_AO_HIT_DISTANCE -Fh "$out\rt_trace_ao_hit_omm.h" -Vn RT_TRACE_AO_HIT_OMM "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_lights.h" -Vn RT_LIGHTS "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_lights_omm.h" -Vn RT_LIGHTS_OMM "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_fog.h" -Vn RT_FOG "$PSScriptRoot\rt_fog.cs_6_5.hlsl"
@@ -103,10 +120,16 @@ foreach ($variant in $variants) {
   Dxc -nologo -T cs_6_9 -E main -O3 @defines @path_regir -D OPACITY_MICROMAPS -Fh "$out\$($variant[2])_omm.h" -Vn "$($variant[3])_OMM" "$PSScriptRoot\$($variant[0]).cs_6_5.hlsl"
 }
 # RENODX_TW_PATH_PROBE_BUILD set: the paths' probe build too (rt_path.hlsli ProbeTexel, tests only; a player's helper has none).
-Remove-Item "$out\rt_path_probe.h", "$out\rt_path_probe_omm.h" -ErrorAction SilentlyContinue
+# With RTXDI (the unified mode's builds), its UNIFIED_PT twin rt_path_probe_unified: the probe frame in the mode's GI
+# (K-U3's helper streams, ku3_1211: k1h / k1h7 / k1h_ctl run probe frames).
+Remove-Item "$out\rt_path_probe.h", "$out\rt_path_probe_omm.h", "$out\rt_path_probe_unified.h", "$out\rt_path_probe_unified_omm.h" -ErrorAction SilentlyContinue
 if ($env:RENODX_TW_PATH_PROBE_BUILD) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D PATH_PROBE -Fh "$out\rt_path_probe.h" -Vn RT_PATH_PROBE "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 @regir -D PATH_PROBE -D OPACITY_MICROMAPS -Fh "$out\rt_path_probe_omm.h" -Vn RT_PATH_PROBE_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+  if ($rtxdi_found) {
+    Dxc -nologo -T cs_6_5 -E main -O3 @regir -D PATH_PROBE -D UNIFIED_PT -Fh "$out\rt_path_probe_unified.h" -Vn RT_PATH_PROBE_UNIFIED "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+    Dxc -nologo -T cs_6_9 -E main -O3 @regir -D PATH_PROBE -D UNIFIED_PT -D OPACITY_MICROMAPS -Fh "$out\rt_path_probe_unified_omm.h" -Vn RT_PATH_PROBE_UNIFIED_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+  }
 }
 # The unified path tracing mode's stems (rt_d3d12.hpp UNIFIED_KERNELS): none in a player's helper yet (U1: no mode
 # kernel). UNIFIED_PT_CONTROL in RENODX_TW_CONTROL_DEFINES (tests only): its test route, an existing cheap kernel built with
@@ -163,8 +186,8 @@ Dxc -nologo -T lib_6_9 -O3 @regir -D OPACITY_MICROMAPS -D PATH_REORDER -D PATH_O
 # NVIDIA's SHaRC 1.8.3 (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/SHARC: its untagged main commit 4e21b585 "v1.8.3";
 # 1.6.5 was a release) for SHaRC Radiance Cache: fetched into build\downloads\sharc\extracted\NVIDIA-RTX-SHARC-4e21b585 when
 # missing, unmodified with NVIDIA's licence (never committed here), its headers compiled into the paths' SHaRC variants
-# (for one ray a texel too, PATH_ONE_SAMPLE), its update and resolve. Without it the helper builds without SHaRC; a SHaRC
-# shader that fails to compile fails the build. Older folders there (1.6.5's NVIDIA-RTX-SHARC-0b9f58b) stay for older trees.
+# (for one ray a texel too, PATH_ONE_SAMPLE), its update and resolve. Without it (not there and not fetched) the build
+# fails, as does a SHaRC shader that fails to compile. Older folders there (1.6.5's NVIDIA-RTX-SHARC-0b9f58b) stay for older trees.
 $sharc_commit = '4e21b585c33c83d723ca9a1e11bbb1090d145793'
 $sharc = Join-Path $root "build\downloads\sharc\extracted\NVIDIA-RTX-SHARC-$($sharc_commit.Substring(0, 8))"
 if (-not (Test-Path "$sharc\include\SharcCommon.h")) {
@@ -175,7 +198,7 @@ if (-not (Test-Path "$sharc\include\SharcCommon.h")) {
     Expand-Archive $sharc_zip (Join-Path $root "build\downloads\sharc\extracted") -Force
     Rename-Item (Join-Path $root "build\downloads\sharc\extracted\SHARC-$sharc_commit") $sharc
   } catch {
-    "SHaRC 1.8.3 could not be fetched ($_): the helper builds without SHaRC"
+    "SHaRC 1.8.3 could not be fetched ($_)"
   }
 }
 Remove-Item "$out\rt_path_sharc.h", "$out\rt_path_sharc_one.h", "$out\rt_path_sharc_rows.h", "$out\rt_path_sharc_one_rows.h", "$out\rt_sharc_update.h", "$out\rt_sharc_resolve.h" -ErrorAction SilentlyContinue
@@ -192,6 +215,8 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
     $sharc_regir = if ($sharc_shader[2] -eq 'rt_sharc_update') { @() } else { $regir }  # rt_sharc_update today's (its twin below)
     Dxc @sharc_flags @defines @sharc_regir -Fh "$out\$($sharc_shader[2]).h" -Vn $sharc_shader[3] "$PSScriptRoot\$($sharc_shader[0]).hlsl"
   }
+} else {
+  $sdk_missing += "SHaRC 1.8.3 4e21b585 ($sharc)"
 }
 # RTXDI's builds (old outputs removed first): ReSTIR GI's boiling filter (REUSE_BOIL, rt_path.hlsli BoilTexel) and
 # Torch Light in Path-Traced GI's ReGIR build (rt_regir_presample), rt_lights' twins with its T1 (TORCH_IRRADIANCE) and
@@ -219,6 +244,33 @@ foreach ($variant in $compatible) {
   $defines = $variant[0].Split(' ') | ForEach-Object { '-D', $_ }
   Dxc -nologo -T cs_6_5 -E main -O3 @defines @regir -Fh "$out\$($variant[1]).h" -Vn $variant[2] "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 @defines @regir -D OPACITY_MICROMAPS -Fh "$out\$($variant[1])_omm.h" -Vn "$($variant[2])_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+}
+# The unified mode's GI stream (unified_pt.md U3, A8.2; rt_d3d12.hpp UNIFIED_KERNELS after the primary's): -D UNIFIED_PT
+# twins of the GI kernels the mode can pick (the paths, their one ray a texel, the reuse and its Lean / Near / Balanced /
+# Balanced Raytraced / Matched builds, each with its OMM twin; the boiling filter, which traces nothing). No twins of
+# rt_reuse_lights* (Torch and Fire Light in the Light Bounce: the hybrid's GI runs those frames), SHaRC's, SER's or the
+# tests' (U3's optional pairs, not built yet). RTXDI builds, as the mode's primary. Part 1's twins were byte-equal
+# to the hybrid's but the boil's (R-1796 NIT 8); part 2's UNIFIED_PT blocks differ where they compile in: the path twins'
+# items 3 (temporal and B6 cuts), 5, 6, 9; the reuse twins' 3 (spatial cuts) and 4; both 10 and R-1812 (RTXDI GI Basic,
+# rt_path.hlsli UNIFIED_BIAS_BASIC: in the mode the *_balanced_unified twins compile to their plain twins' bytes). Item 2
+# is in every build (x 1 folds in the hybrid's: the H gate holds it byte-equal).
+$unified_gi = @(@('', 'rt_path_unified'), @('PATH_ONE_SAMPLE', 'rt_path_one_unified'), @('REUSE', 'rt_reuse_unified'),
+                @('REUSE_LEAN REUSE', 'rt_reuse_lean_unified'), @('REUSE_NEAR REUSE', 'rt_reuse_near_unified'),
+                @('REUSE_BALANCED REUSE', 'rt_reuse_balanced_unified'), @('REUSE_BALANCED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_unified'),
+                @('REUSE_BALANCED REUSE_NEAR REUSE', 'rt_reuse_near_balanced_unified'),
+                @('REUSE_BALANCED_RAYTRACED REUSE', 'rt_reuse_balanced_raytraced_unified'),
+                @('REUSE_BALANCED_RAYTRACED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_raytraced_unified'),
+                @('REUSE_BALANCED_RAYTRACED REUSE_NEAR REUSE', 'rt_reuse_near_balanced_raytraced_unified'),
+                @('REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_unified'), @('REUSE_BALANCED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced_unified'),
+                @('REUSE_BALANCED_RAYTRACED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced_raytraced_unified'))
+Remove-Item "$out\rt_path_unified*.h", "$out\rt_path_one_unified*.h", "$out\rt_reuse_*unified*.h" -ErrorAction SilentlyContinue
+if ($rtxdi_found) {
+  foreach ($gi in $unified_gi) {
+    $defines = "UNIFIED_PT $($gi[0])".Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
+    Dxc -nologo -T cs_6_5 -E main -O3 @defines @regir -Fh "$out\$($gi[1]).h" -Vn $gi[1].ToUpper() "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+    Dxc -nologo -T cs_6_9 -E main -O3 @defines @regir -D OPACITY_MICROMAPS -Fh "$out\$($gi[1])_omm.h" -Vn "$($gi[1].ToUpper())_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+  }
+  Dxc -nologo -T cs_6_5 -E main -O3 @regir -D UNIFIED_PT -D REUSE_BOIL -Fh "$out\rt_reuse_boil_unified.h" -Vn RT_REUSE_BOIL_UNIFIED "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 }
 # Path-Traced Torch Light (PT DI step 4c): rt_lights' LIGHTS_DI build (the tiles' members, the DI pixels' words), its
 # twin with T1 (rt_lights_di_torch), both with Torch and Fire Shadows from the Light Bounce (rt_lights_di_bounce,
@@ -259,71 +311,94 @@ foreach ($shader in @(@('rt_cache_fill', 'RT_CACHE_FILL'), @('rt_cache_resolve',
 Dxc -nologo -T cs_6_9 -E main -O3 @regir -D OPACITY_MICROMAPS -Fh "$out\rt_cache_fill_omm.h" -Vn RT_CACHE_FILL_OMM "$PSScriptRoot\rt_cache_fill.cs_6_5.hlsl"
 # So does the first-hit probe (RENODX_TW_PROBE, tests).
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_probe_omm.h" -Vn RT_PROBE_OMM "$PSScriptRoot\rt_probe.cs_6_5.hlsl"
-# NVIDIA's NVAPI (MIT, github.com/NVIDIA/nvapi) for RTX Mega Geometry when it sits in build\downloads\nvapi (else the
-# helper builds without it).
-$nvapi = Join-Path $root "build\downloads\nvapi\extracted\nvapi-main"
+# NVIDIA's NVAPI R620 (MIT, github.com/NVIDIA/nvapi main commit 51e5aae4, "R620-Developer SDK") for RTX Mega Geometry
+# when it sits in build\downloads\nvapi (else the build fails).
+$nvapi = Join-Path $root "build\downloads\nvapi\r620_51e5aae4\extracted\nvapi-51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e"
 $nvapi_include = @()
 $nvapi_library = @()
 if (Test-Path "$nvapi\nvapi.h") {
   $nvapi_include = @("-imsvc$nvapi")
   $nvapi_library = @("$nvapi\amd64\nvapi64.lib")
+} else {
+  $sdk_missing += "NVAPI R620 51e5aae4 ($nvapi)"
 }
 # NVIDIA's Opacity Micro-Map SDK 1.12.0 (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/Omm: its untagged main commit
 # b485825a, built from source as Release with OMM_ENABLE_PRECOMPILED_SHADERS_DXIL on and SPIR-V off; 1.12 has the CPU
 # Wrap fix for negative UVs on non-power-of-two textures) for the leaves' micromaps when it sits in
 # build\downloads\omm\extracted (bin\omm-lib.dll, include\omm.h); its omm-lib.dll (loaded at run time) ships next to the
-# helper.
+# helper (else the build fails).
 $omm = Join-Path $root "build\downloads\omm\extracted"
 $omm_include = @()
 if (Test-Path "$omm\include\omm.h") {
   $omm_include = @("-imsvc$omm\include")
   Copy-Item "$omm\bin\omm-lib.dll" $out -Force -ErrorAction Stop
+} else {
+  $sdk_missing += "Opacity Micro-Map SDK 1.12.0 ($omm)"
 }
 # NVIDIA's Nsight Aftermath SDK 2026.3 (NVIDIA SDK License with its Aftermath supplement: its DLL may ship with its
 # LICENSE, its headers and docs may not; never committed here) for RENODX_TW_AFTERMATH's GPU crash dumps (R-114, a dev
 # switch) when it sits in build\downloads\aftermath\2026.3.26197.2318 (a copy of Nsight Graphics 2026.4's
 # SDKs\NsightAftermathSDK\2026.3.26197.2318): its headers, and its GFSDK_Aftermath_Lib.x64.dll (loaded only with the
-# switch on) with that LICENSE as NSIGHT_AFTERMATH_LICENSE.txt next to the helper. Without it the helper builds without.
+# switch on) with that LICENSE as NSIGHT_AFTERMATH_LICENSE.txt next to the helper. Without it the build fails.
 $aftermath = Join-Path $root "build\downloads\aftermath\2026.3.26197.2318"
 $aftermath_include = @()
 if (Test-Path "$aftermath\include\GFSDK_Aftermath.h") {
   $aftermath_include = @("-imsvc$aftermath\include")
   Copy-Item "$aftermath\lib\x64\GFSDK_Aftermath_Lib.x64.dll" $out -Force -ErrorAction Stop
   Copy-Item "$aftermath\LICENSE" "$out\NSIGHT_AFTERMATH_LICENSE.txt" -Force -ErrorAction Stop
+} else {
+  $sdk_missing += "Nsight Aftermath SDK 2026.3.26197.2318 ($aftermath)"
 }
 # AMD's FSR SDK (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK: tag v2.4.0) when it sits in build\downloads\fsr\extracted:
-# loaded at run time, its DLLs next to the helper (else none: the helper builds without it). Its Kits\FidelityFX\docs\license.md
+# loaded at run time, its DLLs next to the helper (else the build fails). Its Kits\FidelityFX\docs\license.md
 # names the files under MIT (its notice ships with them), among them the signedbin DLLs used here and the api, upscalers and
 # framegeneration include headers; the files it does not name are under AMD's binary-only licence (no reverse engineering).
 $fsr = Join-Path $root "build\downloads\fsr\extracted\FidelityFX-SDK-2.4.0\Kits\FidelityFX"
 $fsr_include = @()
-if (Test-Path "$fsr\api\include\ffx_api.h") {
+$fsr_dlls = 'loader', 'upscaler', 'framegeneration' | ForEach-Object { "$fsr\signedbin\amd_fidelityfx_$($_)_dx12.dll" }
+if ((Test-Path "$fsr\api\include\ffx_api.h") -and ((Test-Path $fsr_dlls) -notcontains $false)) {
   $fsr_include = @("-imsvc$fsr\api\include", "-imsvc$fsr\upscalers\include", "-imsvc$fsr\framegeneration\include")
-  Copy-Item "$fsr\signedbin\amd_fidelityfx_loader_dx12.dll", "$fsr\signedbin\amd_fidelityfx_upscaler_dx12.dll", "$fsr\signedbin\amd_fidelityfx_framegeneration_dx12.dll" $out -Force -ErrorAction Stop
+  Copy-Item $fsr_dlls $out -Force -ErrorAction Stop
+} else {
+  $sdk_missing += "FSR SDK 2.4.0, ffx_api.h and its three signedbin DLLs ($fsr)"
 }
 # Intel's XeSS SDK (Intel Simplified Software License, github.com/intel/xess: its 3.0.2 release) when it sits in
-# build\downloads\xess\extracted: loaded at run time, its libxess.dll, libxess_fg.dll and libxell.dll next to the helper.
+# build\downloads\xess\extracted: loaded at run time, its libxess.dll, libxess_fg.dll and libxell.dll next to the helper
+# (else the build fails).
 $xess = Join-Path $root "build\downloads\xess\extracted"
 $xess_include = @()
-if (Test-Path "$xess\inc\xess\xess_d3d12.h") {
+$xess_dlls = 'libxess', 'libxess_fg', 'libxell' | ForEach-Object { "$xess\bin\$_.dll" }
+if ((Test-Path "$xess\inc\xess\xess_d3d12.h") -and ((Test-Path $xess_dlls) -notcontains $false)) {
   $xess_include = @("-imsvc$xess\inc")
-  Copy-Item "$xess\bin\libxess.dll", "$xess\bin\libxess_fg.dll", "$xess\bin\libxell.dll" $out -Force -ErrorAction Stop
+  Copy-Item $xess_dlls $out -Force -ErrorAction Stop
+} else {
+  $sdk_missing += "XeSS SDK 3.0.2, xess_d3d12.h and its three DLLs ($xess)"
 }
 # NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: tag v4.18.0, source only) for the Denoiser setting when it
-# sits built in build\downloads\nrd\NRD: git clone --recursive --branch v4.18.0, then cmake -S . -B _Build -G Ninja
+# sits built in build\downloads\nrd\NRD_lean: git clone --branch v4.18.0, then cmake -S . -B _Build -G Ninja
 # -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_FLAGS=-mssse3
 # -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DNRD_STATIC_LIBRARY=ON -DNRD_EMBEDS_SPIRV_SHADERS=OFF -DNRD_EMBEDS_DXBC_SHADERS=OFF
-# -DSHADERMAKE_FXC_PATH=<fxc.exe>, cmake --build _Build --target NRD. Its library goes into the helper (else the helper
-# builds without it).
-$nrd = Join-Path $root "build\downloads\nrd\NRD"
+# -DSHADERMAKE_FXC_PATH=<fxc.exe> -DNRD_SUPPORTS_CHECKERBOARD=OFF -DNRD_SUPPORTS_HISTORY_CONFIDENCE=OFF
+# -DNRD_SUPPORTS_DISOCCLUSION_THRESHOLD_MIX=OFF, cmake --build _Build --target NRD. Those three are NVIDIA's own switches
+# (its README: "prefer to disable unused functionality to increase performance") for what the helper never asks: every
+# Reblur / SigmaSettings::checkerboardMode stays OFF, CommonSettings::isHistoryConfidenceAvailable and
+# isDisocclusionThresholdMixAvailable false (no IN_*_CONFIDENCE / IN_DISOCCLUSION_THRESHOLD_MIX). Anti-firefly (REBLUR's
+# default, used) and quad intrinsics stay in. RENODX_TW_NRD_PERFORMANCE_BUILD set: build\downloads\nrd\NRD_lean_perf, the
+# same plus -DREBLUR_PERFORMANCE_MODE=ON (NVIDIA: "better performance and worse image quality"; every REBLUR: AO, Light
+# Bounce, reflections; tests only until ATN picks it). Its library goes into the helper (else the build fails).
+$nrd = Join-Path $root "build\downloads\nrd\$(if ($env:RENODX_TW_NRD_PERFORMANCE_BUILD) { 'NRD_lean_perf' } else { 'NRD_lean' })"
 $nrd_include = @()
 $nrd_library = @()
 $nrd_signals = @('SUN', 'AMBIENT', 'BOUNCE', 'REFLECT')
 foreach ($signal in $nrd_signals) { Remove-Item "$out\rt_nrd_front_$signal.h", "$out\rt_nrd_finish_$signal.h" -ErrorAction SilentlyContinue }
 Remove-Item "$out\rt_nrd_front_SUN_AMBIENT.h", "$out\rt_nrd_finish_SUN_VIEW_Z.h", "$out\rt_nrd_finish_AMBIENT_VIEW_Z.h" -ErrorAction SilentlyContinue
 if (Test-Path "$nrd\_Bin\NRD.lib") {
+  "NRD: $nrd"
   $nrd_include = @("-imsvc$nrd\Include")
   $nrd_library = @("$nrd\_Bin\NRD.lib", "$nrd\_Build\_deps\shadermake-build\ShaderMakeBlob.lib")
+  # NRD_BOUNCE_MOTION (R-1814: the Light Bounce front makes its REBLUR's motion at the grid; rt_d3d12.hpp binds t16 / u89
+  # for it) is not built yet: no add-on sets RT_SCENE_TRACE_MOTION until R-1022's add-on hunk lands, so it would only add
+  # the front's t16 load / u89 store. Test builds: RENODX_TW_CONTROL_DEFINES=NRD_BOUNCE_MOTION.
   foreach ($signal in $nrd_signals) {
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FRONT_$signal" -Fh "$out\rt_nrd_front_$signal.h" -Vn "RT_NRD_FRONT_$signal" "$PSScriptRoot\rt_nrd_front.hlsl"
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FINISH_$signal" -Fh "$out\rt_nrd_finish_$signal.h" -Vn "RT_NRD_FINISH_$signal" "$PSScriptRoot\rt_nrd_finish.hlsl"
@@ -334,13 +409,105 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
   foreach ($signal in 'SUN', 'AMBIENT') {
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FINISH_$signal" -D NRD_FINISH_VIEW_Z -Fh "$out\rt_nrd_finish_${signal}_VIEW_Z.h" -Vn "RT_NRD_FINISH_${signal}_VIEW_Z" "$PSScriptRoot\rt_nrd_finish.hlsl"
   }
+} else {
+  $sdk_missing += "NRD 4.18.0, built ($nrd\_Bin\NRD.lib)"
 }
+# NVIDIA's DLSS SDK (the external\DLSS submodule): its static NGX library and headers.
+$ngx_lib = "$root\external\DLSS\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib"
+if (-not (Test-Path $ngx_lib)) { $sdk_missing += "DLSS SDK, submodule external\DLSS ($ngx_lib)" }
+if ($sdk_missing) {
+  throw "SDK missing, no helper built (put each in place; a new worktree links the main tree's build\downloads):`n  $($sdk_missing -join "`n  ")"
+}
+# Paired-neighbour reuse patterns (unified PT U3 item 4, G3): Falcor's 16-bit greyscale PNGs in pairing\ (BSD-3, its
+# LICENSE.md there; credits.hpp's notice) into rt_pairing_patterns.h (rt_d3d12.hpp's unified mode uploads it): one uint16
+# a texel (WIC's Gray16 decode, the PNG's value), a tile a neighbour, each tile's rows at its own size's stride
+# (ReSTIRPathTracing.cpp :1248) but packed right after the last tile, not at Falcor's 256 x 256 slot a tile
+# (PairedNeighborTransform.slang :102-105 reads 256 x 256 x index + y x size + x): rt_path.hlsli's read keeps its own
+# index. The PNGs are Git LFS files: a clone without git-lfs holds pointer files, said below. BSD-3 clause 2: the licence
+# goes beside every helper built with the tiles, FALCOR_PAIRING_LICENSE.md (release_zip.py ships it; rvu3o MUST 1).
+Add-Type -AssemblyName PresentationCore
+$pairing = [System.Text.StringBuilder]::new()
+$null = $pairing.AppendLine('#pragma once').AppendLine('// Generated by build.ps1 from pairing\*.png (NVIDIA Falcor, BSD-3: pairing\LICENSE.md). Do not edit.')
+$null = $pairing.AppendLine('#include <array>').AppendLine('#include <cstdint>').AppendLine('namespace twattila::dlaa_helper::pairing {')
+foreach ($set in @(@('DEFAULT', 'neighborCount5-stdev5.3', 5), @('NEAR', 'neighborCount3-stdev2.7', 3))) {
+  $sizes = @()
+  $values = [System.Collections.Generic.List[string]]::new()
+  foreach ($tile in 0..($set[2] - 1)) {
+    $png = "$PSScriptRoot\pairing\$($set[1])\neighbor$tile.png"
+    $head = [byte[]]::new(24)
+    $reader = [System.IO.File]::OpenRead($png)
+    try { $null = $reader.Read($head, 0, 24) } finally { $reader.Dispose() }
+    if ([System.Text.Encoding]::ASCII.GetString($head).StartsWith('version https://git-lfs')) { throw "$png is a Git LFS pointer: run git lfs pull" }
+    $stream = [System.IO.File]::OpenRead($png)
+    try {
+      $frame = [System.Windows.Media.Imaging.PngBitmapDecoder]::new($stream, 'PreservePixelFormat', 'OnLoad').Frames[0]
+      if ($frame.Format -ne [System.Windows.Media.PixelFormats]::Gray16 -or $frame.PixelWidth -ne $frame.PixelHeight) {
+        throw "pairing\$($set[1])\neighbor$tile.png: not a square Gray16 PNG ($($frame.Format), $($frame.PixelWidth) x $($frame.PixelHeight))"
+      }
+      $pixels = [uint16[]]::new($frame.PixelWidth * $frame.PixelHeight)
+      $frame.CopyPixels($pixels, $frame.PixelWidth * 2, 0)
+    } finally { $stream.Dispose() }
+    $sizes += $frame.PixelWidth
+    foreach ($value in $pixels) { $values.Add(('0x{0:X4}' -f $value)) }
+  }
+  $null = $pairing.AppendLine("inline constexpr std::array<uint32_t, $($sizes.Count)> $($set[0])_SIZES = {$($sizes -join ', ')};")
+  $null = $pairing.AppendLine("inline constexpr std::array<uint16_t, $($values.Count)> $($set[0])_DELTAS = {")
+  for ($row = 0; $row -lt $values.Count; $row += 24) { $null = $pairing.AppendLine('    ' + ($values.GetRange($row, [Math]::Min(24, $values.Count - $row)) -join ', ') + ',') }
+  $null = $pairing.AppendLine('};')
+}
+$null = $pairing.AppendLine('}  // namespace twattila::dlaa_helper::pairing')
+[System.IO.File]::WriteAllText("$out\rt_pairing_patterns.h", $pairing.ToString())
+Copy-Item "$PSScriptRoot\pairing\LICENSE.md" "$out\FALCOR_PAIRING_LICENSE.md" -Force -ErrorAction Stop
+# SIGMA's sun-disk blue noise (R-1819 #5): Falcor's 2Dx1D spatio-temporal masks in blue_noise\ (BSD-3, its LICENSE.md
+# there; the shipped FALCOR_PAIRING_LICENSE.md names them too; credits.hpp's notice) into rt_blue_noise.h: the 128 x 128 x
+# 64 mask and the 64 x 64 x 64 one, each z slice's rows in turn, four 8-bit texels a uint32 (the first in the low byte;
+# WIC's Gray8 decode, the PNG's value). rt_d3d12.hpp uploads them once (rt_sun.hlsli sun_blue_noise).
+$blue = [System.Text.StringBuilder]::new()
+$null = $blue.AppendLine('#pragma once').AppendLine('// Generated by build.ps1 from blue_noise\*.png (NVIDIA Falcor, BSD-3: blue_noise\LICENSE.md). Do not edit.')
+$null = $blue.AppendLine('#include <array>').AppendLine('#include <cstdint>').AppendLine('namespace twattila::dlaa_helper::blue_noise {')
+foreach ($mask in @(@('MASK_128', 'bn_2Dx1D_128x128x64_', 128), @('MASK_64', 'bn_2Dx1D_', 64))) {
+  $size = $mask[2]
+  $bytes = [byte[]]::new($size * $size * 64)
+  foreach ($z in 0..63) {
+    $png = "$PSScriptRoot\blue_noise\$($mask[1])$z.png"
+    $head = [byte[]]::new(24)
+    $reader = [System.IO.File]::OpenRead($png)
+    try { $null = $reader.Read($head, 0, 24) } finally { $reader.Dispose() }
+    if ([System.Text.Encoding]::ASCII.GetString($head).StartsWith('version https://git-lfs')) { throw "$png is a Git LFS pointer: run git lfs pull" }
+    $stream = [System.IO.File]::OpenRead($png)
+    try {
+      $frame = [System.Windows.Media.Imaging.PngBitmapDecoder]::new($stream, 'PreservePixelFormat', 'OnLoad').Frames[0]
+      if ($frame.Format -ne [System.Windows.Media.PixelFormats]::Gray8 -or $frame.PixelWidth -ne $size -or $frame.PixelHeight -ne $size) {
+        throw "blue_noise\$($mask[1])$z.png: not a $size x $size Gray8 PNG ($($frame.Format), $($frame.PixelWidth) x $($frame.PixelHeight))"
+      }
+      $frame.CopyPixels($bytes, $size, $z * $size * $size)
+    } finally { $stream.Dispose() }
+  }
+  $words = $bytes.Length / 4
+  $null = $blue.AppendLine("inline constexpr std::array<uint32_t, $words> $($mask[0]) = {")
+  for ($row = 0; $row -lt $words; $row += 16) {
+    $line = for ($word = $row; $word -lt [Math]::Min($row + 16, $words); ++$word) { '0x{0:X8}' -f [BitConverter]::ToUInt32($bytes, $word * 4) }
+    $null = $blue.AppendLine('    ' + ($line -join ', ') + ',')
+  }
+  $null = $blue.AppendLine('};')
+}
+$null = $blue.AppendLine('}  // namespace twattila::dlaa_helper::blue_noise')
+[System.IO.File]::WriteAllText("$out\rt_blue_noise.h", $blue.ToString())
 # NVIDIA's Nsight Graphics SDK headers (Apache 2.0, include\nsight_graphics_sdk): main.cpp's frame boundaries for Nsight
 # Graphics, nothing without it.
+# Reproducible exe (R-1848): one commit builds the same bytes in any folder and on any rebuild. clang's
+# -ffile-prefix-map names the tree and the out folder relatively in __FILE__ (clang docs: "Remap file source paths in
+# debug info, predefined preprocessor macros and __builtin_FILE()"); /Brepro writes no time into the objects (clang-cl)
+# and a hash of the output as the PE timestamp (lld-link, clang-cl's linker here). The sources go to clang-cl relative
+# to the tree (from the tree's folder, objects and exe into $out): clang-cl names each anonymous namespace by a hash of
+# the main file's path as given, which -ffile-prefix-map does not change.
+Push-Location $root
 & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /O2 /MT /EHsc /DWIN32 /D_WINDOWS -DNOMINMAX `
+  /Brepro "/clang:-ffile-prefix-map=$root=." "/clang:-ffile-prefix-map=$out=out" `
   -D_ITERATOR_DEBUG_LEVEL=0 "-imsvc$root\include" "-imsvc$root\external\reshade" "-imsvc$root\external\DLSS\include" `
   "-imsvc$root\external\Streamline\include" @nvapi_include @omm_include @aftermath_include @fsr_include @xess_include @nrd_include @recorder_include @control_defines "/I$out" `
-  "$PSScriptRoot\main.cpp" @regir_cpp /Ferenodx-tw-dlaa64.exe /link /SUBSYSTEM:WINDOWS `
-  "$root\external\DLSS\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib" @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
+  "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" @regir_cpp "/Fo$out/" "/Fe$out\renodx-tw-dlaa64.exe" /link /SUBSYSTEM:WINDOWS /Brepro `
+  $ngx_lib @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
   delayimp.lib /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:d3d12.dll
+Pop-Location
 if ($LASTEXITCODE -ne 0) { throw "renodx-tw-dlaa64.exe failed to build (clang-cl exit $LASTEXITCODE)" }

@@ -7,7 +7,9 @@ param(
   # With -RealHelper: only the three late warm-ahead starts (RENODX_TW_TEST_WARM_DELAY_MS 25000, khc4 P4). Without it a
   # -RealHelper run also runs them after the cold / warm starts (R-752, khc4 n1: the default starts never catch a game
   # request that waits a short normal warm; about 27 s more).
-  [switch]$DelayedWarm
+  [switch]$DelayedWarm,
+  # Each of the remake arms (1534.2) this often; 0: one per 20 cold or warm starts, at least one.
+  [int]$Remakes = 0
 )
 $ErrorActionPreference = 'Stop'
 # renodx-tw-dlaa64.exe is 64-bit: --real is measured from a 64-bit test.
@@ -30,8 +32,9 @@ if ($RealHelper -ne '') {
   if (-not (Test-Path -LiteralPath (Join-Path $realRoot 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $realRoot" }
   Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $realRoot -Force
   Set-Location -LiteralPath $realRoot
+  $counts = @($Cold, $Warm) + @($Remakes | Where-Object { $_ -gt 0 })
   if (-not $DelayedWarm) {
-    & (Join-Path $realRoot 'helper_lifetime.exe') --real $Cold $Warm
+    & (Join-Path $realRoot 'helper_lifetime.exe') --real @counts
     if ($LASTEXITCODE -ne 0) { throw 'Real helper regression failed' }
   }
   & (Join-Path $realRoot 'helper_lifetime.exe') --real $Cold $Warm delayed

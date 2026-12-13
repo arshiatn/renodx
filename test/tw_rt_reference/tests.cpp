@@ -13,7 +13,11 @@
 //    different measure), and the microfacet normals of random u fall in each band of xi = sin^2 s as the visible-normal
 //    density says. CONTROL: the share of samples above the horizon (the helper's estimator before I5) must miss the
 //    albedo for rough lobes.
-// 6. RefStratified: the strata's centres; past the square's count, the jitter itself.
+// 6. RefSobol (Burley 2020's Owen-scrambled Sobol, R-1017) over 4096 seed sets of 512 points (a group at 4096 spp): every
+//    aligned block of 2^m points a (0,m,2)-net (m = 1..9), every value in [0, 1), each point uniform over the sets (a
+//    64-bin chi-square a dimension at points 0, 1 and 511; index 0 jointly on 16 x 16), four exact values equal to
+//    sobol_selftest.py's uint32 mirror (tools/tw/testbin/scratch/sobol_1209). CONTROLS: the index mixed by a non-nested
+//    hash first must break the nets; one scramble shared by every set must fail the uniformity.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [<dump folder>]: the dump folder gets each sampler's inputs
 // and outputs (disk.bin, cosine.bin, vndf.bin: float32 records) for tools/tw/reference/xcheck.
 #include <windows.h>
@@ -487,19 +491,83 @@ int main(int argc, char** argv) {
     }
   }
 
-  // 6. RefStratified.
+  // 6. RefSobol.
   {
-    std::printf("RefStratified\n");
-    std::vector<TestInput> inputs(70, {.u = {0.5f, 0.25f, 0.f, 0.f}});
-    const auto outputs = run(5, 70, inputs);
-    double worst = 0.0;
-    for (uint32_t index = 0; index < 70; ++index) {
-      const bool in_square = index < 64;
-      const double x = in_square ? ((index % 8) + 0.5) / 8.0 : 0.5;
-      const double y = in_square ? ((index / 8) + 0.25) / 8.0 : 0.25;
-      worst = std::max({worst, std::abs(outputs[index][0] - x), std::abs(outputs[index][1] - y)});
+    constexpr uint32_t POINTS = 512;
+    constexpr uint32_t SETS = 4096;
+    std::printf("RefSobol, %u seed sets x %u points\n", SETS, POINTS);
+    const std::vector<TestInput> none(size_t{SETS} * POINTS);
+    const auto sobol = run(5, POINTS, none);
+    // Blocks failing the (0,m,2)-net: per set, m = 1..9, every aligned block of 2^m points and each of its m + 1 shapes
+    // 2^-k x 2^-(m-k) must hold one point a cell.
+    const auto net_failures = [&](const std::vector<std::array<float, 4>>& points) {
+      int failed = 0;
+      std::vector<int> cells(POINTS);
+      for (uint32_t set = 0; set < SETS; ++set) {
+        const std::array<float, 4>* first = &points[size_t{set} * POINTS];
+        for (int m = 1; m <= 9; ++m) {
+          const uint32_t size = 1u << m;
+          for (uint32_t start = 0; start < POINTS; start += size) {
+            for (int k = 0; k <= m; ++k) {
+              std::fill_n(cells.begin(), size, 0);
+              bool net = true;
+              for (uint32_t i = start; i < start + size; ++i) {
+                const auto column = static_cast<uint32_t>(double{first[i][0]} * (1u << k));
+                const auto row = static_cast<uint32_t>(double{first[i][1]} * (1u << (m - k)));
+                net = (++cells[std::min(column * (1u << (m - k)) + row, size - 1)] == 1) && net;
+              }
+              failed += net ? 0 : 1;
+            }
+          }
+        }
+      }
+      return failed;
+    };
+    // A point's chi-square over the sets: cells of bins_x x bins_y in (u0, u1) (a bin count of 1: that dimension ignored).
+    const auto chi_square = [&](const std::vector<std::array<float, 4>>& points, uint32_t index, int bins_x, int bins_y) {
+      std::vector<double> counts(static_cast<size_t>(bins_x) * bins_y, 0.0);
+      for (uint32_t set = 0; set < SETS; ++set) {
+        const std::array<float, 4>& point = points[size_t{set} * POINTS + index];
+        const int column = std::min(static_cast<int>(double{point[0]} * bins_x), bins_x - 1);
+        const int row = std::min(static_cast<int>(double{point[1]} * bins_y), bins_y - 1);
+        counts[static_cast<size_t>(row) * bins_x + column] += 1.0;
+      }
+      const double expected = static_cast<double>(SETS) / static_cast<double>(counts.size());
+      double chi = 0.0;
+      for (const double count : counts) chi += (count - expected) * (count - expected) / expected;
+      return chi;
+    };
+    double smallest = 1.0;
+    double largest = 0.0;
+    for (const auto& value : sobol) {
+      smallest = std::min({smallest, double{value[0]}, double{value[1]}});
+      largest = std::max({largest, double{value[0]}, double{value[1]}});
     }
-    expect("70 points: 8 x 8 strata, then the jitter (largest error)", worst, 0.0, 1e-6);
+    expect("(0,m,2)-net failures, m 1..9, every aligned block", net_failures(sobol), 0.0, 0.0);
+    expect("smallest u (not below 0)", std::max(smallest, 0.0), smallest, 0.0);
+    expect("largest u (at most 1 - 2^-24: never 1)", std::min(largest, 1.0 - 1.0 / 16777216.0), largest, 0.0);
+    const double chi_limit = 4.0 * std::sqrt(2.0 * 63.0);
+    for (const uint32_t index : {0u, 1u, 511u}) {
+      expect(("point " + std::to_string(index) + " u0: chi-square of 64 bins over the sets (63 dof)").c_str(), chi_square(sobol, index, 64, 1), 63.0, chi_limit);
+      expect(("point " + std::to_string(index) + " u1: chi-square of 64 bins over the sets (63 dof)").c_str(), chi_square(sobol, index, 1, 64), 63.0, chi_limit);
+    }
+    expect("point 0 (u0, u1): chi-square of 16 x 16 cells over the sets (255 dof)", chi_square(sobol, 0, 16, 16), 255.0, 4.0 * std::sqrt(2.0 * 255.0));
+    // sobol_selftest.py's mirror (Pcg4d, RefOwenScramble, RefSobol in uint32): (set, point) -> u x 2^24.
+    const std::array<std::array<uint32_t, 4>, 4> goldens = {{{0, 0, 2416052, 5533001}, {1, 1, 1006782, 12616983}, {7, 511, 4560270, 2253154}, {4095, 300, 1004604, 3790839}}};
+    double worst_golden = 0.0;
+    for (const auto& [set, index, x, y] : goldens) {
+      const std::array<float, 4>& point = sobol[size_t{set} * POINTS + index];
+      worst_golden = std::max({worst_golden, std::abs(double{point[0]} * 16777216.0 - x), std::abs(double{point[1]} * 16777216.0 - y)});
+    }
+    expect("4 values against the uint32 mirror (largest error, units of 2^-24)", worst_golden, 0.0, 0.0);
+    // CONTROLS.
+    const int mixed_failures = net_failures(run(6, POINTS, none));
+    failures += (mixed_failures > 0) ? 0 : 1;
+    std::printf("  CONTROL: index mixed by a non-nested hash: %d net failures: %s\n", mixed_failures, (mixed_failures > 0) ? "caught (ok)" : "NOT CAUGHT (FAIL)");
+    const double shared_chi = chi_square(run(7, POINTS, none), 0, 64, 1);
+    const bool shared_caught = shared_chi > 63.0 + chi_limit;
+    failures += shared_caught ? 0 : 1;
+    std::printf("  CONTROL: one scramble in every set: point 0 u0 chi-square %.1f: %s\n", shared_chi, shared_caught ? "caught (ok)" : "NOT CAUGHT (FAIL)");
   }
   std::printf("%s (%d failed)\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED", failures);
   return (failures == 0) ? 0 : 1;

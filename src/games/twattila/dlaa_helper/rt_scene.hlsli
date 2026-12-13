@@ -440,7 +440,7 @@ static const bool TRACE_NEAREST_CONTINUES = true;
     }                                                                                                       \
   }
 #if defined(TRACE_NEAREST_UNCAPPED) || defined(CONTROL_TRACE_NEAREST_65TH)
-#define TRACE_NEAREST_REACHING(query, ray, instances) TRACE_NEAREST_PASSED(query, ray, instances)
+#define TRACE_NEAREST_REACHING(query, ray, instances) TRACE_NEAREST_PASSED(query, ray, instances, TRACE_NEAREST_CANDIDATES)
 #else
 #define TRACE_NEAREST_REACHING(query, ray, instances)                                                       \
   REACHING_LOOP(query, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, scene_ray_flags, instances,                \
@@ -850,7 +850,7 @@ static const uint DIM_PATH_RELEARN = 3u << 12;       // a vertex's CACHE_RELEARN
 static const uint DIM_PATH_LIGHTS = 4u << 12;        // a vertex's LocalLights picks (+ 0 / 1)
 static const uint DIM_FIRST_DIRECTION = 5u << 12;    // PathTraceTexel: a path's first direction (path x 2 + 0 / 1)
 static const uint DIM_FIRST_MERGE = 6u << 12;        // its sample into the reservoir (path x 2)
-static const uint DIM_BAND_JITTER = 7u << 12;        // the sky rays' band jitter (+ 1: SKY_TURN_WHITE)
+static const uint DIM_BAND_JITTER = 7u << 12;        // the sky rays' band jitter (+ 1: free; was SKY_TURN_WHITE's)
 static const uint DIM_HISTORY_MERGE = 8u << 12;      // last frame's reservoir merged
 static const uint DIM_PROBE_DIRECTION = 9u << 12;    // ProbeTexel: a ray's direction (ray x 2 + 0 / 1)
 static const uint DIM_PROBE_LIGHTS = 10u << 12;      // its LocalLights picks (ray x 2 + 0 / 1)
@@ -888,6 +888,14 @@ static const uint DIM_DI_INITIAL = 37u << 12;   // rt_di_initial: its candidates
 static const uint DIM_DI_TEMPORAL = 38u << 12;  // rt_di_temporal
 static const uint DIM_DI_SPATIAL = 39u << 12;   // rt_di_spatial
 static const uint DIM_DI_SPATIOTEMPORAL = 40u << 12;  // rt_di_spatiotemporal (the fused variant: its temporal tries and neighbours)
+static const uint DIM_SUBSAMPLE = 41u << 12;  // PathTraceTexel's CONTROL_SUBSAMPLE coin (U0r, unified_pt.md A2.3 row 20)
+// The unified mode's GI (U3, A2.3: the next free kinds; its -D UNIFIED_PT twins only):
+// ReuseNeighbourTexel's paired transform a frame (lanes 0, 0, frame: one for every texel; item 4).
+static const uint DIM_PAIR_FRAME = 42u << 12;
+// PathTraceTexel's hashed history permutation (lanes the 2 x 2 block taken, frame; item 5).
+static const uint DIM_GI_PERMUTE = 43u << 12;
+// PathTraceTexel's RTXDI temporal search start (R-1849 arm 1, UNIFIED_RTXDI_TEMPORAL_SEARCH; lanes the texel, frame).
+static const uint DIM_GI_TEMPORAL_SEARCH = 44u << 12;
 // Torch Light in Path-Traced GI's ReGIR picks (rt_path.hlsli TorchLight): its caller's seed with the kind moved up by this,
 // so each caller's kind k takes kind k + 64 of its own (every kind above stays below 64).
 static const uint TORCH_KIND_SHIFT = 64u << 12;
