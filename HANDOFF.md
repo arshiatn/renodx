@@ -81,8 +81,8 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   Sol's patch 'interface size auto (looks like 1080p)' = 3840x2160 laid out as 1920x1080, zoom 2.00 (attila64_log: R54V 09:05,
   KP0 11:25, census r42* 13:3x, T4 (b), R-1819, G1C). Campaign starts (CET / CETW: 'interface_size=100, the game's own') and
   f16_game_job (writes interface_size=100) ARE at 100 %. Sol 1.3.59 (exe d56ec7a2) everywhere. A/B arms share the setting,
-  so verdicts stand; absolute fps / ms are not ATN's 100 % setup. [ ] a64_ab + d11_capture64: write interface_size=100 into
-  every run folder (agent, after the batch; never while a game window runs) [ ] ATN: re-run anything? (coord: no)
+  so verdicts stand; absolute fps / ms are not ATN's 100 % setup. [x] ATN 19:3x: no re-runs. [x] ATN 19:4x: battles may use
+  the default UI ('if it is a hassle'), campaign stays 100 % -> no interface_size write in a64_ab battle kinds / d11 needed.
 - [ ] 19:2x (date 19:27) CENSUS PDB FIX: Fable kfall_1213 = AMEND (D:\RenoDX_api\kfall_1213\fable_kfall_1213.md; 3 MUST, 6 SHOULD).
   CORRECTION of 18:5x: the cause is NOT game_code_test.exe (a dead process object in all four dumps, ran beside nothing):
   a64_ab removes its staged files (plugin, perffix64, helper set) in the start's finally BEFORE the ETL is finished (a64_ab
@@ -99,6 +99,24 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   keys 'e 0.5' / 's 2.0' got no key-up line (0 m, 0 deg) -> script: one unchanged retry on ATN's go [ ] ATN. 12-05 d11 dumps
   kept until G1C counts. Each N's third frame came 134-162 frames after the second (dump write time) [ ] check vs '3
   consecutive frames'.
+- [ ] 19:4x (date 19:49) G1C RETRIES + CENSUS FIX INSTALLED.
+  G1C retry 1 at 100 % UI (d11_runs\20261213_193451_night1_cp_l960) VOID: no zoom / first-text line at 100 %, Space never
+  ends the intro, the replay never loaded (75 Spaces), STOP at first present + 113 s. d11_capture64.ps1 now has a64_ab :5154's
+  rule (ONE Escape at 45 s of window age below zoom 1.05; backup .before_esc100_1213; dry run ok). Its b11 step-75 pin
+  (sha D9C0A9C1) no longer matches: G1C ran alone. Per ATN 19:4x run_d11_873de15e22615833\settings.txt -> .ui100_1213 (default UI).
+  G1C retry 2 at default UI (d11_runs\20261213_194022_night1_cp_l960): N1 + N2 written again (6 dumps, 3 Time Each Pass),
+  N3 STOP again: night1's battle ENDS ~250 battle s in (battle steps stop 19:45:36 = first present + ~311 s; run 1 ~+301 s),
+  N3's rows sit at first present + 330 s; the loader echoed 'key e 0.5' / 'key s 2.0' but sent no key-down (a64_ab runs did
+  take 's'). N3 cannot fit night1 at this timing. Coord: G1C COUNTS with N1 + N2 for the B0 re-read; a turned view needs
+  N3 earlier (rows <= first present + ~290 s) if Step B wants one. [ ] B0 re-read (reach_delta.py --b0) on retry 2's N1 / N2
+  after the tables, then delete C:\RenoDX_hold\d11_dumps_1205 (ATN's yes). [x] '3 consecutive frames': reach_delta.py :423
+  runs P-R only on a true F+1 pair, so each segment = 1 P-R pair + 3 frames of per-frame counts.
+  CENSUS FIX: Opus xHigh check = UPHOLD WITH CHANGES (scratchpad opus_kfall\opus_check_kfall_1213.md): C1 (proof prints each
+  kernel row's dump line + stamp) applied -> .next3: selftest 28 / 28, mutants 28 / 28, PMC real proof = Opus's numbers
+  (I-DCStart :227837 stamp 0, I-End :67730673 0xb907ff67). Plus B11ETL_JOB_MB / B11ETL_NEED_GB (rerun_job.ps1 -JobMB / -NeedGB).
+  INSTALLED 19:48 as b11etl_chain.py (sha 3702997d; backup .before_kfall_1213). Re-makes started 19:48 (rerun_job.ps1, WMI):
+  CTB1, SB, B11_PMC, CETW, CAMPW (need 6 GB) + N1 (cap 12000 MB, need 13). [ ] C2: S1 also covers a64_ab's helper loop
+  :5334-5344 (both removal loops after Wpr-Finish :5349-5358 for -Wpr starts) before the next -Wpr batch.
 - [ ] 19:1x (date 19:10) GAME BATCH RUNNING (tables driver ended 19:02: 22 / 28 ok; CTB1, SB, B11_PMC, CETW, CAMPW = PDB STOP,
   N1 = job cap; CS1A in its failed list is stale (re-ran ok)). [x] T4 (b) E64-rrb7t4b (ab_runs\20261213_190318_Smoke): clean
   exit 0, no crash; judge PASS (b1 / b4 scale 2 RR off, b2 / b3 / b3q / b5 scale 1 RR on; self-tests as wanted; blobs 9.67 GB
