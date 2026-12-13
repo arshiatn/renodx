@@ -77,6 +77,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 18:3x (date 18:36) B11_CS1A FAILED then FIXED: q0.txt 'NONE' (its ETL has no event of the provider in tbl_q0.py's 20 s +
+  300 us slice; 30 s: 4 rows, 60 s: 30) -> tbl_q0.py tries 30 / 40 / 60 s next (same constant; CS1T unchanged 216379647083; backup
+  .before_slices_1213); old q0 / failed files renamed *.none_1213 / *.q0none_1213; rerun_job.ps1 -> CS1A ok 18:35 (1090 frames).
+  CPAIR (coord ran): G-4 PASS (T 11.49 vs pair 11.25 ms a tick, A/A 0.69; J PASS; validity VALID). ETLs deleted by name (bars
+  read): C512S, R54V, R54S, R54SA, CS1T, CS1A, CPAIR (D: 216 -> 228 GB). Tables 21 / 28 (CTB1 / SB / N1 running). ATN 18:3x: after
+  the tables run the whole game batch, then unhold the GPU queue and continue the CPU + GPU plans.
 - [ ] 18:3x (date 18:30) TABLES 4 AT ONCE (ATN 18:2x: 'cannot you run the b11 tables just at the same time?'; 18:3x: 'Ignore the 7GB
   free-RAM. Just run 4 at once'): b11etl_chain.py need 10 -> 6, start gate 15 -> 7 (peak job 4478 MB over 18 jobs; 4 x 6 = 24 <=
   gpu_lock's 31.66 - 7; backups .before_par3_1213 / .before_par4_1213); driver swapped twice without a gap (swap_par3.ps1: suspend,
