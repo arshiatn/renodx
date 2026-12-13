@@ -77,6 +77,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 17:4x R-976 S4 MERGED into helper_ab_1201 = 64ed95275 (review APPROVE WITH FIXES, no MUST; coord fixed SHOULD 1 comment +
+  lines, f9c96fbad; merged tree = f9c96fbad exactly, vs 69ea14169 only rt_nrd_finish.hlsl + rt_debug.cs_5_0.hlsl; history note: the
+  temp worktree took a stale local hab ref b52a838f2 as first parent, content verified equal). [ ] SHOULD 2: the 16 add-ons that
+  include rt_debug need a real build (x64 + x86 for TW 32-bit) before their next install. R-1824 GATE + S3b DONE (r1824g_1213
+  5de2e94d0 meta.json sharc_scene_scale; ref_cache.py 77EE8460; key test 13 / 13 + 5 / 5; S3B_BAR_1213.md C22FEB76 17:42; judge
+  .next D268D3FF 36 / 36 + 24 / 24; job .next 2A6CB409) -> FABLE re-check (fable_s3b_1213.md) + OPUS code review
+  (review_opus_gate_1213.md) RUNNING (started before 18:00). Queue line after the .next swap: r1824-s3b pic 3 6.
 - [ ] 17:4x TABLES 2 AT ONCE: POOL2 ok 17:39:44 (old driver suspended, stopped 17:39:45); par driver 30852 started KP0 17:40:05 +
   SSE0 17:41:42 (shared tickets, free RAM 17.7 / 20.2 GiB). 9 / 28 done, 19 left -> ~19:15-19:30 (hold cap 20:44).
 - [ ] 17:3x ETL BARS READ (b11etl_1213\bars\etl_bars.py selftest 39 / 39, verdicts_etl_1213.md; pools by pinned
