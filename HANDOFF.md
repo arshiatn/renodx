@@ -137,6 +137,19 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   side (rt_d3d12.hpp @1c952295d :3539 / :9769 hold; digest over place_end descs :11606). [ ] FIX (wave 2, Opus High): one
   diagnosis build (log place_end / placed_written_ / placed_since, or RENODX_TW_PLAY_TRACE_FLAGS=64,0), then the one-line
   shader skip or the held kept-feedback skip; player rebuild + 7 GPU re-plays + re-judge; NO game run (frame_60482 complete).
+- [ ] 20:2x (date 20:24) G1C DONE ON THE DEEP-CITY PATH + CENSUS READ + f16 RUNNING.
+  Path agent (S\g1c_path_1213\path_1213.md, night1_lights_map.png = torch map over ATN's minimap photo): old N1 / N2 had
+  0 torches within 100 m; the centre has 190-280. Pause try (d11_runs\20261213_201516) STOP: the loader sends command-file keys
+  on BATTLE time ('test input: second 18.1: key down 19 112'), so after 'key p' no key-up / move / unpause was ever sent
+  (memory reference_tw_ingame_testing). d11_capture64 keeps the agent's p-step code (unused; backup .before_g1cpath_1213).
+  RAN the no-pause path: -C1At 152 -CameraPath 'N1:x1,@60/100/40/22,z1,@60/100/12/12;N2:w5;N3:d3' (d11_runs\
+  20261213_201906_night1_cp_l960): N1 (64.2, 91.0) h 18.1, N2 (122.6, 57.0), N3 (101.5, 20.6); 9 dumps + 3 Time Each Pass in
+  D:\Dev\d11_dumps\d11cap64_20261213_201906_night1_cp_l960; '=== done: no problem seen'; foliage share 3.4 % (city: note only).
+  [ ] B0 re-read (reach_delta.py --b0) on its N1-N3, then delete C:\RenoDX_hold\d11_dumps_1205 (ATN's yes) [ ] older G1C dumps
+  (191831 / 194022, edge path) = keep or delete: coord after the re-read.
+  CENSUS read 20:15 (bars2\verdicts_etl2_1213.md, backup .before_census_1213): RECORDED for 6 / 7 (game GPU queue busy: N1 59.1 %
+  17.57 ms/f, CAMPW 56.0 %, B11_S5L 31.4 %, CETW 27.3 %, CTB1 / SB in the file); B11_PMC = not recordable (no GPU providers)
+  [ ] add the PMC + S3 / S5 notes. f16 batch started 20:24 (f16_batch_1213.ps1: S2, S1, S3, S2; stops at the first non-0 exit).
 - [ ] 19:1x (date 19:10) GAME BATCH RUNNING (tables driver ended 19:02: 22 / 28 ok; CTB1, SB, B11_PMC, CETW, CAMPW = PDB STOP,
   N1 = job cap; CS1A in its failed list is stale (re-ran ok)). [x] T4 (b) E64-rrb7t4b (ab_runs\20261213_190318_Smoke): clean
   exit 0, no crash; judge PASS (b1 / b4 scale 2 RR off, b2 / b3 / b3q / b5 scale 1 RR on; self-tests as wanted; blobs 9.67 GB
