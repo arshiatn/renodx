@@ -77,6 +77,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 18:3x (date 18:30) TABLES 4 AT ONCE (ATN 18:2x: 'cannot you run the b11 tables just at the same time?'; 18:3x: 'Ignore the 7GB
+  free-RAM. Just run 4 at once'): b11etl_chain.py need 10 -> 6, start gate 15 -> 7 (peak job 4478 MB over 18 jobs; 4 x 6 = 24 <=
+  gpu_lock's 31.66 - 7; backups .before_par3_1213 / .before_par4_1213); driver swapped twice without a gap (swap_par3.ps1: suspend,
+  start, stop) -> pid 34692 -MaxPar 4. DRIVER BUG FIXED first (dry run caught it): the adoption foreach matched in a Where-Object,
+  so $Matches held only the last chain's job and CS1A would have started twice (backup .before_matchfix_1213). Tables 20 / 28.
+  R1554 (coord ran): G-1 INVALID (battle steps 460 vs 480; window V 4.14 vs S 6.47 ms/f, N 0.19), G-4 FAIL under the stricter N
+  [OURS], PASS under G-1's N; S_tonight = R54SA.
 - [ ] 18:2x (date 18:21) GAME BATCH WAITS FOR THE TABLES: a64_ab takes quiet_run.lock + gpu_job.lock and would pause the chains
   (shared gpu_job tickets; a queued ticket refuses new chain starts). Tables 17 / 28 (R54S + R54SA running, 10 left -> ~19:0x-19:1x).
   GPU queue steps after b11tbl-hold HELD with '#' (backup coord_\gpu_queue6_steps.tsv.before_batchhold_1213; the queue idles with no
