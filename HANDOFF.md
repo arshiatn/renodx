@@ -289,7 +289,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   + ff). Discord re-pin waits for its FinalDir.
   [x] 23:30 ms35idle-lt2 (fdbf9bb5a build D3984BFC) exit 0: 'PASS: the real-helper lifetime regression'. ms35-s1-r3 next.
   Sonnet delta of fdbf9bb5a APPROVE-WITH-FIXES (rv_sonnet_delta_1213.md: S1 say in the comment why the shift sits after
-  release_idle; S2 = r3 log check; N1 commit-message estimate). Opus delta RUNNING.
+  release_idle; S2 = r3 log check; N1 commit-message estimate).
+  Opus delta (rv_opus_delta_1213.md) APPROVE-WITH-FIXES, MUST 1: FG's present request holds the slot wait + Present + the next
+  frame's Reflex sleep (fg_d3d12.hpp:457 / :583 / :598), so pausing ALL clocks for every run makes paced-FG idle releases take
+  30-60 s+ (several GB held). Fix: pause the other clocks only for runs > LONG_RUN 1 s [OURS]. ms35-s1-r3 (D3984BFC) RUNNING
+  since 23:31: kept (same behaviour for its > 1 s runs = evidence). [ ] MUST 1 ROUND RUNNING (Opus xHigh): new commit, rebuild,
+  NEW job copies ms35_s1r4_job.ps1 + lifetime lt3, queue lines 'ms35idle-lt3' / 'ms35-s1-r4' back; merge gate = lt3 + r4.
 - [ ] 23:2x HELPER ROUNDS DONE: ms35idle_1213 fdbf9bb5a (SHOULD 1: pause every live idle clock during a request, placed AFTER
   release_idle; shared used_times array; builds helper D3984BFC / rec BA6A0F3E; ms35_s1r3_job.ps1 + lifetime_job.ps1 re-pinned,
   backups .before_should1_1213, dry runs exit 0). r1819h_1213 0fb713845 (NITs, recorder only; nit_rp 64B52BEF). [x] MERGED
