@@ -238,7 +238,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] f16i SHADER FIX (Opus High): integer centre-texel compare + precise 'added' / D5 sum, rebuild, new pin; then [ ] f16 game
   re-run all 4 starts (~27 min, ~3.7 GB) in a batch window + B3-b re-play. B3-b REVIEW (R +0.2992 % vs +0.3..+0.6, B +0.2922 %
   vs +0.7..+1.1) and TIME REVIEW (levels +0.0002, trace +0.0043, resolve +0.0003 ms, ~4.8 us / frame) -> numbers to ATN.
-  [ ] 22:0x Fable xHigh RUNNING on P1 / P2 + the ms35 B3 bar (t16 render_motion unbound in g_uses) -> coord_\fable_f16p_b3_1213.md.
+  [x] 23:54 Fable coord_\fable_f16p_b3_1213.md (a35e970c): P1 = (b) tightened [OURS]: B5-d N/A (INFO, never PASS) only with proof
+  (0 refresh rows, 1 apply + 1 light_copy row a frame, every sun draw rounds + takes the copy), else INVALID; 0.05 ms bar kept;
+  (a) rejected (another mark, chosen after its number), (c) owed before any refreshing kind / MSAA is listed. P2 approved (print
+  only; re-judge identical). B5-c bar unchanged (PINS['new'] only). ms35 B3: the bar was wrong about the BUILD: no built shader
+  binds t16 (0 / 179 headers; NRD_BOUNCE_MOTION not built; null view) -> new B3: t17 tightened (bound stem + sun_blue_noise),
+  t16 N/A unless a built header binds it, INVALID if headers unreadable [OURS]; patch targets r4's job. Side findings: g_play's
+  NRD front not proven to run (0 'NRD REBLUR (Light Bounce)' lines in r2 / r3); use-log motion entry over a null view. [ ] Opus
+  xHigh check + apply RUNNING (coord_\opus_check_f16p_b3_1213.md), then un-hold ms35-s1-r4. [ ] f16 B5-d: one start with >= 30
+  timed refreshes before any refreshing kind / MSAA (f16 lane). [ ] t16 / u89 bind smoke with the first NRD_BOUNCE_MOTION build
+  (R-1022 / R-1814). [ ] g_play NRD front cause + bar; fix ms35_jobs.ps1 header (ms35 lane). [ ] use-log motion entry (SHOULD).
 - [ ] 21:5x ms35 IDLE RELEASE = HELPER BUG (R-1858's open inline case, HANDOFF NIT 5): the 10 s count starts at the last request's
   START (main.cpp:1970 / :1993 / :2000), checked at each request tail (:2250) + 1 s wakes (:1741); R-1858's guard (:1484-1491) only
   covers queued work, so an inline request (a kind's first / first after a reopen) counts its run as idle. GBV ~20 s inline
