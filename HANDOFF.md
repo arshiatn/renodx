@@ -63,7 +63,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (3) rrb-7 NITs pushed rrb7_1213 790c376f4 (code bytes = CFE6A2ED, stamps only; tests 432 PASS x86 + amd64, mutants FAIL); T4 (b) job +
   judge 428FD4F7 got phase b3q (Quarter at Quality) = a changed judge: Fable xHigh re-check before T4 (b)'s GAME run (waits ATN's word).
   Left: review NITs 4 / 6 / 7. (4) R-976 Rome 2 check (coord_\r976_rome2_check_1213.md): blend is on, alpha only weights it -> no shader
-  change needed; factors unlogged (one game trace with SrcBlend / DestBlend at frame_trace.hpp:305, waits ATN); optional guard at :113.
+  change needed; factors unlogged (one game trace with SrcBlend / DestBlend at frame_trace.hpp:305; ATN 16:1x: AFTER the whole CPU + GPU plan, once all works in Attila); optional guard at :113.
 - [ ] 16:0x (cap now 4 + 1 Sonnet on ALL Max accounts, ATN 15:5x). r1849pt-ns-a2 exit 2 = NOT RESOLVED: moved passes PASS
   (rt_reuse_unified -0.017 / -0.020 ms, rt_path_one_unified +0.000), m17 / m49 "all" totals overlap (-0.016 / -0.091 ms, A spread
   0.086 / 0.137) -> numbers to ATN after a4; a3 started 16:02. TABLES: driver re-started 16:04 (pid 29420; backup
