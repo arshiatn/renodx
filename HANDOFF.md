@@ -308,7 +308,8 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   8f179b3cd (S-1..S-3, NITs); b11_stage_1213 pushed, train_1209 ff 4a678762f -> 8f179b3cd. Mutant fm0 fails 3 plugin
   tests + tw_unit_shadows 7f; WARP PASS (dump on D:, C: had 149 GB < pass_dump's 150: later WARP runs dump to D:). Final
   stg_1213\r1590b\final_8f179b3c: add-on 26025c24, DLL fa472a28, add-on32 1cffdb17; G-1546 45 rows same
-  (coord_\g1546_addresses_fa472a28.tsv). [ ] Opus xHigh + Sonnet High delta reviews RUNNING (r1590b\rv_*_delta_1214.md).
+  (coord_\g1546_addresses_fa472a28.tsv). [x] 00:3x Sonnet delta APPROVE (0 MUST; SHOULD: F7 case from revision 2 with
+  FatigueMemo=0 for the 3/4 -> 5 -> 6 chain; share the ON_LINE address literal; NITs). [ ] Opus xHigh delta RUNNING.
   [ ] then re-pin discord_1214 :18 to final_8f179b3c (DLL fa472a28, add-on 26025c24), stage the add-on in a3_smoke
   (backup), dry run; merge b11_stage_1213 into atn-mods (coord).
 - [x] 00:15 ms35-s1-r4 STARTED on queue 9 (pin 66B6FD29 / 9B56D394). [x] 00:24 exit 0: B1 0 errors + B4 0 'Off for 10 s'
