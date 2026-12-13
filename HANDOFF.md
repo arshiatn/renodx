@@ -77,6 +77,8 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 16:3x SAVE POINT (ATN: save everything before his 5 h limit): RESUME FILE coord_\resume_1213_1630.md = detached runs, the
+  3 session waiters (die with the session: re-run their commands at the queue hold), the 4 running agents + output files, monitors.
 - [ ] 16:30 ATN: NO NEW SUBAGENTS until he says (memory feedback_agent_cap_1205); the 4 running finish: Fable t4b re-check
   (rrb7_1213\fable_t4b_1213.md), Opus A3 picker + A4 reader (b11etl_1213), Opus f16 game job (scratch\f16g_1213), Opus SPMIS
   recorder + judge .next (spmis_1211). PARKED until he lifts it (each needs an agent): the one Opus check of fable_t4b; T4 (b)
