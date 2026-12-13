@@ -77,6 +77,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 17:3x ETL BARS READ (b11etl_1213\bars\etl_bars.py selftest 39 / 39, verdicts_etl_1213.md; pools by pinned
+  pool_lock_rows_f787b216_pdbid.py 487dfdc7): R-1552 v1 FAIL T-1552 (ours 2.500 ms/f vs 0.50 x pair 2.454; L-1 / G-1 37 / 37 / M-1b /
+  T-LOCK pass). R-1602 v3 FAIL T-1602 (ours 0.382 vs pair - A/A 0.324; L-3 / M-1b / T-LOCK3 pass; decal 8 samples). PKG-I T-I4 / T-I5
+  INVALID: tbl2_names.py:322 lacks decal-dirt|billboard (d_pkgi step 19) -> [ ] AFTER the last table (never while chains run): add
+  it, re-make POOL3's tables (tbl2_tables only, no game), re-read T-I4 / T-I5. B-PFX: G-P3 PASS (his 1.115 vs ours 0.863 ms/f, T
+  0.081), G-P4k FAIL, G-P4s FAIL (11 / 1000 frames, T 112); A/A = Poisson only. PFX0 9.39 vs TIPW 9.24 is inside TIPW / TIPW2's 0.16:
+  NO PerfFixBlocks 0 speedup in the ETL. [ ] these numbers go to ATN in the round report (R-1590 defaults step reads them).
 - [ ] 17:3x ATN: NO NEW AGENTS AFTER 18:00 (memory feedback_agent_cap_1205): running agents finish; every follow-up = a box here.
   Then the game batch once no agent runs. Started before 18:00: ETL READERS FOR ALL REMAINING BARS (Opus xHigh, b11etl_1213\bars2\
   read_bars.py <BAR|all>: coord runs each bar when its table lands). WH1 x86 FIXED + MERGED 8cf4e7303 (x86 test ran out of 2 GB
