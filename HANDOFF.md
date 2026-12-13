@@ -77,6 +77,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 17:2x SAVE POINT (usage limit): RUNNING agents (files they write): Fable f16 re-check (f16g_1213\fable_f16g_1213.md) -> one
+  Opus check; Opus SPMIS ruling check + 1 GPU-min play (spmis_1211\opus_check_judge_fix_1213.md); Fable R-1819 re-check
+  (r1819g_1213\fable_r1819g_1213.md) -> one Opus check; Sonnet plant (r1819g_1213\plant_why_1213.md); Opus ETL bars R-1552 /
+  R-1602 / B-PFX (b11etl_1213\bars\verdicts_etl_1213.md). a64_ab PART C DONE (sha 4B9D21B1; arms E64-r19ctb, E64-r19n1, own
+  helper pins, no E64-dlaa first for own-helper lines; R2 refuses -PerfFix but pkg_sol1359 carries perffix64.dll 9ed953ce).
+  Detached: queue pid 21364 (b11tbl-hold), table driver pid 31952 (7 / 28 done). Batch: T4 (b) + G1C READY; f16, SPMIS, R-1819
+  wait for their checks; run once no agent runs (resume file coord_\resume_1213_1630.md).
 - [ ] 17:2x PORTS FIXED: d6ddbbfb8 (helper -> twattila/rt_core.hpp:280 rt_scene::RayTracedLightBouncePerPixel, pure move + rename;
   6 add-ons build: twattila EB0BDF32, Shogun 2 CBE3BC0B, Ryse 45C212F3, Expeditions FBEDC48D, Div 1 870040A2, Div 2 A60AA7A4;
   tw_bounce_rr 864 PASS + 4 mutants FAIL; tw_native_context PASS x86 + amd64) + coord 3c48eed30 (Ryse line in clang-format's layout;
