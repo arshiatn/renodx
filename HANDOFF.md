@@ -10,6 +10,37 @@
 - Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
+## State 12-13 15:3x: ACCOUNT SWITCH (owner: coord unless named)
+
+ATN 15:2x: switching to his OTHER Max account: agent cap 8 + 1 Sonnet; NO game batches / game runs until he says to continue
+the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). The GPU queue (no game) and analysis go on.
+
+- [x] R-1542 b11 DONE incl. the End Turn rerun (r6, 14:37): CET1-3 42.47 / 42.60 / 42.52 s (median 42.5, spread 0.1), CETW valid 43.50 s.
+- [ ] R-1542 GPU QUEUE RELEASED 14:39 (#HELDB11 prefixes removed, backup coord_\gpu_queue6_steps.tsv.before_relb11_1213); queue 9 pid 21364
+  runs: r1849pt-ns-a1 exit 4 = REVIEW (changed pass rt_path_one_unified +0.005 / +0.006 ms over A spread 0.001; untouched rt_pt_primary_a
+  B +0.065 ms on equal bytes, A spread 0.000 incl. the A trace after the 7-min table pause -> not the pause); a2 started 15:09; a3, a4, ms35-s2,
+  shd3-* (6) follow. After a4: one agent applies BARS_r1849pt.md's decision rule to a1..a4 together (REVIEW = numbers to ATN).
+- [ ] R-1542 AFTER-BATCH ETL TABLES (scratch\b11etl_1213\; owner coord): driver b11etl_driver.ps1 (28 jobs; runs a job only BETWEEN GPU
+  queue steps, 15:1x edit, backup .before_gap_1213) is STOPPED (15:21) until the PDB fix lands. Done: B11_TIPW / B11_TIPW2 dumps (good) but
+  their TABLES ARE WRONG (plugin frames named from the default 11-30 PDB 7ba94663). Fable xHigh ruling fable_pdbid_1213.md: REJECT the
+  file-identity amendment; cause = te_1204\rsds_find.py drops the DbgId/RSDS rows (filters on the module file name; the rows hold the
+  PDB name); MUST M1-M7 (finder pairs ImageId + DbgId by pid + base, scoped to the game pid; .done only with the batch PDB in T0 pdbs; re-make
+  TIPW / TIPW2; no game run ever ordered by a missing row). RUNNING at the switch: Opus xHigh check of the ruling + Opus High fix agent;
+  their briefs + output checks: b11etl_1213\briefs_running_1213.md (re-run a missing one fresh). Then restart the driver (WMI Create,
+  ShowWindow 0). Dead game_code_test.exe pid 15916 (0 threads, mut_m0 build) sits in the traces: never feeds a pick; reboot frees it.
+- [ ] R-1542 then the ETL BARS (b11_judge.txt 'ETL (after the batch)' lines; after_b11.md; per-bar 'names needed' table in
+  fable_pdbid_1213.md): pools (T-1552 / T-1602 / T-1595 / T-LOCK*), R-1554 G-1 / G-4, c-512S, T-FM, KPAIR K1-K3, c12c H1-H3 (LOS thread:
+  TIPW's T0 los_tid null -> own thread pick), CPAIR G-4 (cs1_rows.py, needs tables), T-SQ, B-PFX G-P3 / G-P4 (ATN's PerfFixBlocks question:
+  TIPW 9.24 vs PFX0 9.39), B-R G-R3 / G-R4, R-1546 read, census GPU busy (CTB1 / SB / N1 / CAMPW / CETW / PMC / S5L). Up to 8 + 1 agents.
+- [ ] R-1542 DELETES (ATN 14:2x 'Yes, both'): after a job's table is made with the right PDB AND its bars are read, delete its ETL in
+  D:\RenoDX_WPR by name; KEEP TIPW (102402) / TIPW2 (102947) / D1PW (123510) / D1PW2 (124045) and the pre-12-13 ETLs; the INVALID POOL2
+  (124623) and CETW (133052) ETLs go too. The 12-05 night1 d11 dumps (13 + 16 GB) were MOVED (not deleted) 15:0x to
+  C:\RenoDX_hold\d11_dumps_1205\ (robocopy /MOVE, 0 failed; nothing reads them); delete them there once G1C's re-record is valid. D: 179 GB free.
+- [ ] R-817 G1C (b11 -From 75 / the d11 path) = a GAME run: WAITS for ATN's word (no game batches on this account); needs D: >= 222 GB.
+- [x] Plan: R-020 ticked (J9: no gain, render core stays held); R-033 ship view done, siege-tower view open (no replay); plan_check CLEAN.
+- [ ] ATN questions open: J7 B-PFX FAIL (TIPW 9.24 vs PFX0 9.39 steps/s; same-batch TIPW2 9.40; ETL block time first), J11 K17 FAIL
+  (CachedParticleCount stays Off), J13 c-SQ L-3 FAIL, R-1849pt a1 REVIEW (after a1..a4).
+
 ## State 12-12 16:0x (owner: coord unless named; ATN 16:0x: no NEW agents until he says; after 17:00 start nothing new)
 
 - [ ] Resume (R-1854 / R-1819 / R-1849 / R-976): queue 7 (coord_\gpu_queue7_1211.ps1 pid 24124 since 17:03, WMI-started, steps gpu_queue6_steps.tsv, state gpu_queue6_state.tsv) runs
