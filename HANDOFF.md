@@ -285,11 +285,23 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   re-run is the real gate; decide its acceptance row first; reword 'driver compile' cause as inference; (2) float_grid.hlsli:63
   precise also reaches Divinity 1 + 2 apply shaders, unbuilt + unmeasured -> build + time both or split the header change;
   (3) '--time unchanged' false (D5 dumps now time D5). NITs: replay.cpp:2106 parens, --exact noise, cost number in commit.
-  [ ] Opus review RUNNING; then one fix round (f16 lane).
+  [x] 00:2x OPUS (f16j_rv_opus_1213.md): APPROVE-WITH-FIXES. M1: drop `precise` from the shared FloatGridAddSource
+  (redundant for Attila, costs Divinity 1 / 2 unmeasured). M2: apply's `precise added` (+0.055 ms, +20 %, shared by 15
+  add-ons) stays a re-run test arm only; no merge / release until all 6 variants are timed and ATN agrees. S1: >= 77 %
+  of leftover misses are not ties -> likely driver compiling one DXBC two ways; identity alone likely still FAILS in game.
+  S5: re-run = S3 only with final (PASS) + old d80717b25 (must FAIL even-even = positive control) + q1 identity-only (info).
+  S6 cheaper option for Fable / ATN: same-invocation check target + max(product, 0) barrier ([OURS]). S4: replay source
+  draws opt-in (disk). [ ] 00:3x f16j FIX ROUND RUNNING (Opus High): M1 + Divinity byte proof, fxc facts, replay S4 /
+  NITs, builds final + q1 (64 + 32), tw_apply_round, cost per variant, re-run job / judge (3 S3 starts, positive
+  control rule, backups .before_f16j2_1214), selftest + mutants + dry runs. [ ] then Fable xHigh on the changed judge
+  rules + one Opus check, then the game re-run with no subagent running (coord).
 - [ ] 00:1x R-1590 FIX ROUND gates so far: render_mt defaults 180 ok; mutant r6 FAILS as it must; add-ons 61 warnings; plugin
   0 failures, A2 same bytes eaa946b4; tw_unit_shadows x64 / x86 pass; F7 111 / 111 incl. revision-6 cases; F7 mutant r6 FAILS
   as it must. [ ] mutant fm0 plugin run (running 00:16), WARP, stamp, push (agent).
-- [x] 00:15 ms35-s1-r4 STARTED on queue 9 (pin 66B6FD29 / 9B56D394).
+- [x] 00:15 ms35-s1-r4 STARTED on queue 9 (pin 66B6FD29 / 9B56D394). [x] 00:24 exit 0: B1 0 errors + B4 0 'Off for 10 s'
+  on g_reblur / g_sharc / g_aohit / g_play, B2 PASS, PASS B3 t17, N/A B3 t16. [x] 00:2x MERGED ms35idle_1213 0370835cb into
+  helper_ab_1201 = 41aca4c70 (pushed). [ ] next: one rec / plain / rp build at 41aca4c70, lab pin switch (S-2) to
+  harness_fix scene_4k 33fd1c5d, R-1819 held-frame re-play on the tip, R-1812 install helper for ATN (coord).
 - [ ] 21:5x ms35 IDLE RELEASE = HELPER BUG (R-1858's open inline case, HANDOFF NIT 5): the 10 s count starts at the last request's
   START (main.cpp:1970 / :1993 / :2000), checked at each request tail (:2250) + 1 s wakes (:1741); R-1858's guard (:1484-1491) only
   covers queued work, so an inline request (a kind's first / first after a reopen) counts its run as idle. GBV ~20 s inline
