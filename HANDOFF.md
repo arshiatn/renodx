@@ -191,6 +191,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   .before_r1824s3b_1213). Read S3b from job.code + log.txt 'S3B <word> (exit <n>)', never the queue exit alone. Fable rows:
   [ ] R-1824 GATE field smoke (~15 GPU s or folded into the next reference job); [ ] R-1824 / R-414 LEFT_OUT drops cache_radiance
   that same_route reads; [ ] w9har files_judge rule K note.
+- [ ] 21:3x DISCORD BATCH READY (S\discord_1214\: run_discord_1214.ps1 + README.md; ONLY on ATN's word, before 13:00 12-14):
+  old R-847 showcase kinds a = Attila 64, b = + PerfFix, c = + plugin, d = + ReShade + add-on; pkg_sol1359 (exe d56ec7a2, PerfFix
+  9ed953ce), 4K, default battle UI, c / d loader cap off. Default sb + ctb 8 starts ~38 min 1.2 GB; -WithN1 12 starts ~54 min.
+  HOLD THE GPU QUEUE FIRST (a64_ab waits <= 30 min for the lock). Dry runs dry_20261213_212126 / _212202 exit 0. [ ] RE-PIN after
+  R-1590: line 18 $PIN (now plugin eb53a5fe + add-on 39063288 = fa20aa895) + stage the new add-on in a3_smoke (a new plugin adds
+  the C8 smoke, +6.4 min). a64_ab.ps1 ada0ea2e (backup .before_wprfix_1213 4b9d21b1): S1 + C2 unstage after the Wpr-Finish merge;
+  R1.8 = f16 E3 pin for PerfFix arms. BUT pkg_sol1359 R2 E64-* arms run WITHOUT PerfFix -> still VOID (r19ctb checked).
+  [ ] Fable xHigh RUNNING -> coord_\fable_r18_1213.md (Q1 the port + -Analyze side effect on old PerfFix 7.5 starts; Q2 R2: PerfFix
+  on E64 arms per ATN's 'newest Sol + PerfFix ALWAYS' / [OURS] witness / keep void), then ONE Opus xHigh check.
 - [ ] 19:1x (date 19:10) GAME BATCH RUNNING (tables driver ended 19:02: 22 / 28 ok; CTB1, SB, B11_PMC, CETW, CAMPW = PDB STOP,
   N1 = job cap; CS1A in its failed list is stale (re-ran ok)). [x] T4 (b) E64-rrb7t4b (ab_runs\20261213_190318_Smoke): clean
   exit 0, no crash; judge PASS (b1 / b4 scale 2 RR off, b2 / b3 / b3q / b5 scale 1 RR on; self-tests as wanted; blobs 9.67 GB
