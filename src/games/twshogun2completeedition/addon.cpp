@@ -2307,7 +2307,8 @@ void BuildRuntimeData() {
                  "How far its rays look for light.", bounce),
       ray_choice("RayTracedLightBounceResolution", &rt_sliders.light_bounce_resolution, 0.f, "Ray-traced GI resolution", {"Full", "Half", "Quarter"},
                  "Its own resolution (the Global Illumination's Resolution and Checkerboard no longer apply to it).\n"
-                 "Full: sharpest, about 4x Half's cost.",
+                 "Full: sharpest, about 4x Half's cost.\n"
+                 "Full is used while Ray Reconstruction is on.",
                  bounce),
       ray_toggle("PathTracing", &rt_sliders.path_tracing, "Path tracing",
                  "The Global Illumination's and the reflections' rays go on bouncing: lit by what the screen never saw. Heavy.", paths_enabled),
@@ -2535,7 +2536,18 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     rays.ambient_rays *= rays_of(rt_sliders.rays_ambient);
     rays.reflection_samples *= rays_of(rt_sliders.rays_reflections);
     rays.light_bounce_rays = std::min(rays.light_bounce_rays * rays_of(rt_sliders.rays_paths), 16u);
-    twattila::light_bounce::SetRayTraced(rays.light_bounce, rays.light_bounce_resolution);
+    // The Light Bounce through rays: a texel a render pixel while Ray Reconstruction is requested (Reconstructing():
+    // the RR row with DLSS not refused and a ray-traced effect on, Attila's rt_scene::Configure gate) [OURS: requested,
+    // not evaluated: a refusal, the first frame or a device reset would re-make its targets]. ATN's look compare (a
+    // look key, no page row; read once): ReShade.ini [Total War] LightBounceResolutionUnderRR=1 keeps Half / Quarter
+    // under it.
+    static const bool keep_resolution_under_rr = [] {
+      int value = 0;
+      reshade::get_config_value(nullptr, "Total War", "LightBounceResolutionUnderRR", value);
+      return value == 1;
+    }();
+    twattila::light_bounce::SetRayTraced(rays.light_bounce, rays.light_bounce_resolution,
+                                         rays.ray_reconstruction && !keep_resolution_under_rr);
     twshogun2::ray_tracing::Update(rays);
   }
   reflection_passes = false;

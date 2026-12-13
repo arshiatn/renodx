@@ -307,7 +307,21 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain*, co
   dlaa::reflections = settings.reflections || settings.specular_occlusion;
   dlaa::rays = settings.sun_shadows || settings.ambient_occlusion || settings.light_bounce || dlaa::reflections;
   // The guides for Ray Reconstruction, the paths and the reflections (Attila's: normals and roughness from the G-buffer).
-  dlaa::guides = twattila::feature_settings::AaSettings(dlaa::sliders).ray_reconstruction || settings.path_tracing || dlaa::reflections;
+  const bool ray_reconstruction = twattila::feature_settings::AaSettings(dlaa::sliders).ray_reconstruction;
+  dlaa::guides = ray_reconstruction || settings.path_tracing || dlaa::reflections;
+  // The ray-traced Light Bounce at a texel a render pixel while Ray Reconstruction is requested (with the rays, as
+  // dlaa.hpp's phases and Attila's rt_scene::Configure gate) [NV: DLSS-RR Integration Guide 3.5, "Sampling and Noise"]
+  // [OURS: requested, not evaluated: a refusal, the first frame or a device reset would re-make its targets]. ATN's
+  // look compare (a look key, no page row; read once): ReShade.ini [Total War] LightBounceResolutionUnderRR=1 keeps
+  // Half / Quarter under it.
+  static const bool keep_resolution_under_rr = [] {
+    int value = 0;
+    reshade::get_config_value(nullptr, "Total War", "LightBounceResolutionUnderRR", value);
+    return value == 1;
+  }();
+  if (dlaa::rays && ray_reconstruction && !keep_resolution_under_rr) {
+    settings.light_bounce_resolution = 0.f;
+  }
   twattila::rt_scene::Update(settings);
   guides_written.store(false, std::memory_order_relaxed);
   const std::unique_lock lock(state.mutex);

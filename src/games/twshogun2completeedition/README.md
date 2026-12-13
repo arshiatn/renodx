@@ -1,5 +1,12 @@
 # RenoDX — Total War: SHOGUN 2 Complete Edition (DX11)
 
+### Light Bounce under Ray Reconstruction (2026-12-13; built only, not run in game)
+
+- Changed: **Ray-traced GI resolution** Half / Quarter under DLSS Ray Reconstruction trace Full, as NVIDIA's Ray
+  Reconstruction guide asks (a sample in every pixel) and as Attila's: Full's cost. Without Ray Reconstruction nothing
+  changes. Half / Quarter stay for a look compare: ReShade.ini `[Total War] LightBounceResolutionUnderRR=1` (read once
+  at the start).
+
 ### Open items G04 (2026-11-22; built only, not run in game)
 
 - Changed: **PsychoV35's defaults follow the game's look**: Contrast 1.50, Shadows 1.07, Saturation 0.94, Highlight

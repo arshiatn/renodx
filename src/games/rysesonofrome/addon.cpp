@@ -431,6 +431,19 @@ void BuildRuntimeData() {
     renodx::utils::directx::TryNativeFromReShadeProxy(&context);
     if (ray_tracing_installed) rysesonofrome::ray_tracing::RestoreLightingInputs(context);
     const bool traced = ray_tracing_installed && (rt_sliders.light_bounce != 0.f || rt_sliders.path_tracing != 0.f);
+    const float resolution = (traced ? rt_sliders.light_bounce_resolution : shader_injection.light_bounce_resolution);
+    // Traced: a texel a render pixel while Ray Reconstruction is requested (CurrentUse(): the RR row with DLSS chosen
+    // and not refused and a ray-traced effect on, Attila's rt_scene::Configure gate) [NV: DLSS-RR Integration Guide
+    // 3.5, "Sampling and Noise"] [OURS: requested, not evaluated: a refusal, the first frame or a device reset would
+    // re-make its targets]. ATN's look compare (a look key, no page row; read once): ReShade.ini [Ryse AA]
+    // LightBounceResolutionUnderRR=1 keeps Half / Quarter under it.
+    static const bool keep_resolution_under_rr = [] {
+      int value = 0;
+      reshade::get_config_value(nullptr, "Ryse AA", "LightBounceResolutionUnderRR", value);
+      return value == 1;
+    }();
+    const bool per_pixel = traced && rysesonofrome::upscaling::CurrentUse().ray_reconstruction != 0
+                           && !keep_resolution_under_rr;
     const bool temporal = shader_injection.light_bounce_temporal != 0.f;
     rysesonofrome::light_bounce::Apply(context,
                                        {
@@ -439,7 +452,7 @@ void BuildRuntimeData() {
                                            .thickness = shader_injection.ssao_thickness,
                                            .steps = 8.f * power_of_two(shader_injection.light_bounce_quality),
                                            .slices = power_of_two(shader_injection.light_bounce_directions),
-                                           .scale = power_of_two(traced ? rt_sliders.light_bounce_resolution : shader_injection.light_bounce_resolution),
+                                           .scale = (per_pixel ? 1.f : power_of_two(resolution)),
                                            .history = (temporal ? 0.95f : 0.f),
                                            .frame = (temporal ? shader_injection.ssao_frame : 0.f),
                                            .bounces = shader_injection.light_bounce_multi,
@@ -1428,7 +1441,8 @@ void BuildRuntimeData() {
           .label = "Ray-Traced Light Bounce Resolution",
           .section = "Ray Tracing (Experimental)",
           .tooltip = "Its own resolution (the screen-space Light Bounce's resolution and Checkerboard no longer apply to it).\n"
-                     "Full: sharpest, about 4x Half's cost.",
+                     "Full: sharpest, about 4x Half's cost.\n"
+                     "Full is used while Ray Reconstruction is on.",
           .labels = {"Full", "Half", "Quarter"},
           .is_enabled = [] { return rt_sliders.light_bounce != 0.f || rt_sliders.path_tracing != 0.f; },
           .is_visible = twattila::dlaa_bridge::HelperInstalled,

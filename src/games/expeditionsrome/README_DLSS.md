@@ -11,6 +11,13 @@ Performance and Custom upscaling**, not frame generation or a finished release. 
 game's actual 1–100% Screen Percentage; native 100% uses DLAA. Temporal
 Upscaling must be on below 100%. The Temporal Upscaling-off path is not enabled.
 
+### Light Bounce under Ray Reconstruction (2026-12-13; built only, not run in game)
+
+- Changed: **Ray-Traced Light Bounce Resolution** Half / Quarter under DLSS Ray Reconstruction trace Full, as NVIDIA's
+  Ray Reconstruction guide asks (a sample in every pixel) and as Attila's: Full's cost. Without Ray Reconstruction
+  nothing changes. Half / Quarter stay for a look compare: ReShade.ini `[Total War] LightBounceResolutionUnderRR=1` (read
+  once at the start).
+
 ### Open items G09 (2026-11-22; built only, not run in game)
 
 - New: a WARP test (`tests/sun_light_texel.cpp`) runs the game's sun light shader (0xC38C91CD) and proves the sun light

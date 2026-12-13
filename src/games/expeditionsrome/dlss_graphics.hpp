@@ -1305,6 +1305,7 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     const auto& rays = ray_tracing_settings;
     const bool any_rays = ray_tracing_installed
                           && (rays.sun_shadows || rays.ambient_occlusion || rays.light_bounce || rays.reflections || rays.specular_occlusion);
+    const bool ray_reconstruction = any_rays && aa.ray_reconstruction;
     std::array<uint32_t, 2> size;
     {
       const std::shared_lock lock(state.mutex);
@@ -1315,12 +1316,25 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
         .guides = ray_tracing_installed && (rays.reflections || rays.specular_occlusion || rays.path_tracing),
         .reflections = ray_tracing_installed && (rays.reflections || rays.specular_occlusion),
         .upscaler = upscaling ? requested_upscaler.load() + 1 : 0u,
-        .ray_reconstruction = (any_rays && aa.ray_reconstruction) ? aa.ray_reconstruction_preset + 1 : 0u,
+        .ray_reconstruction = ray_reconstruction ? aa.ray_reconstruction_preset + 1 : 0u,
         .frame_format = twattila::frame_generation::Format(),
         .frame_backend = aa.frame_backend,
         .width = size[0],
         .height = size[1],
     });
+    // The ray-traced Light Bounce at a texel a render pixel while Ray Reconstruction is requested (as Attila's
+    // rt_scene::Configure gate) [NV: DLSS-RR Integration Guide 3.5, "Sampling and Noise"] [OURS: requested, not
+    // evaluated: a refusal, the first frame or a device reset would re-make its targets]. ATN's look compare (a look
+    // key, no page row; read once): ReShade.ini [Total War] LightBounceResolutionUnderRR=1 keeps Half / Quarter under
+    // it.
+    static const bool keep_resolution_under_rr = [] {
+      int value = 0;
+      reshade::get_config_value(nullptr, "Total War", "LightBounceResolutionUnderRR", value);
+      return value == 1;
+    }();
+    if (ray_reconstruction && !keep_resolution_under_rr) {
+      ray_tracing_settings.light_bounce_resolution = 0.f;
+    }
   }
   if (ray_tracing_installed) expeditionsrome::dlss::ray_tracing::Update(ray_tracing_settings, ray_traced_bounce_strength);
   const auto mode = requested_mode.load();

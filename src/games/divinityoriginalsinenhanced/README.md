@@ -82,6 +82,10 @@ Needs renodx-tw-dlaa64.exe and its DLLs next to the add-on (the full download); 
   Not yet: reflections.
 - Sun shadows under NRD (SIGMA) take the helper's new default, NVIDIA Falcor's blue-noise masks, as in Attila; the older
   gradient samples: ReShade.ini `[Total War] SigmaSunNoise=1` (the helper's section name in every game).
+- Ray-Traced Light Bounce Resolution Half / Quarter under DLSS Ray Reconstruction trace Full (2026-12-13; built only, not
+  run in game), as NVIDIA's Ray Reconstruction guide asks (a sample in every pixel) and as Attila's: Full's cost. Without
+  Ray Reconstruction nothing changes. Half / Quarter stay for a look compare: ReShade.ini
+  `[Total War] LightBounceResolutionUnderRR=1` (read once at the start).
 
 ## Tests (offline, WARP)
 
