@@ -150,6 +150,17 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   CENSUS read 20:15 (bars2\verdicts_etl2_1213.md, backup .before_census_1213): RECORDED for 6 / 7 (game GPU queue busy: N1 59.1 %
   17.57 ms/f, CAMPW 56.0 %, B11_S5L 31.4 %, CETW 27.3 %, CTB1 / SB in the file); B11_PMC = not recordable (no GPU providers)
   [ ] add the PMC + S3 / S5 notes. f16 batch started 20:24 (f16_batch_1213.ps1: S2, S1, S3, S2; stops at the first non-0 exit).
+- [ ] 20:4x (date 20:50) ATN ASLEEP (20:4x): 'keep going and finish the f16 game batch, then a FULL REPORT of what was worth
+  it and what failed for our CPU stuff (worth-it ones ON by default), then continue the GPU plan'. Wake-up crons (session-only):
+  23:21, 04:22, 09:23 (check paused / stopped runs + agents, continue). Tomorrow BEFORE 13:00 ONLY ON ATN'S WORD: short Discord
+  batch, attila64 vs + PerfFix vs + our plugin vs + add-on (memory project_discord_compare_1214) [ ] prepare + dry run overnight.
+  f16 first try: S2 exit 1 = INVALID (no data fault: 51 Time Each Pass files): (1) Flag Wave pin wanted Sol's old 'waving-flags'
+  line, which no Sol 1.3.40+ prints (0 of 480 logs); (2) ReShade.log still held at collect. Coord patch -> Fable xHigh
+  (subscription) AMEND E1-E4 (f16g_1213\fable_flagpin_1213.md: every flag-wave line must be PerfFix's exact off line, once)
+  -> applied verbatim (f16_game_job.ps1 2bdf778d; backups .before_flagpin_1213 / .before_fableflag_1213) -> Opus xHigh UPHOLD
+  (opus_check_flagpin_1213.md; 18 / 18 'on' mutants invalid). Leftovers moved to runs\20261213_202439_S2\collected_late_2043.
+  Batch RESTARTED 20:48 (pid 31408). Judge only starts whose batch-log line reads 'exit 0' (finally-block problems don't reach
+  start.json) [ ] Opus E5 (finally problems into start.json) after tonight.
 - [ ] 19:1x (date 19:10) GAME BATCH RUNNING (tables driver ended 19:02: 22 / 28 ok; CTB1, SB, B11_PMC, CETW, CAMPW = PDB STOP,
   N1 = job cap; CS1A in its failed list is stale (re-ran ok)). [x] T4 (b) E64-rrb7t4b (ab_runs\20261213_190318_Smoke): clean
   exit 0, no crash; judge PASS (b1 / b4 scale 2 RR off, b2 / b3 / b3q / b5 scale 1 RR on; self-tests as wanted; blobs 9.67 GB
