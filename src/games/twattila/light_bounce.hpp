@@ -851,7 +851,8 @@ inline void SetRayTracedTrace(internal::RayTracedTrace trace) {
 inline void SetRayTraced(bool on, float resolution, bool per_pixel = false) {
   if (!on) return;
   const std::unique_lock lock(internal::runtime.mutex);
-  internal::runtime.settings.scale = internal::PowerOfTwo((per_pixel ? 0.f : (resolution - frame_history::EffectSteps())), 3.f);
+  internal::runtime.settings.scale =
+      internal::PowerOfTwo((per_pixel ? 0.f : (resolution - frame_history::EffectSteps())), 3.f);
   internal::runtime.settings.checkerboard = 0.f;
 }
 
