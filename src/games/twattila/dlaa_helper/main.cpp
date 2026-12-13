@@ -758,6 +758,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   auto rr_used = rt_used;
   auto fg_used = rt_used;
   auto upscale_used = rt_used;
+  const std::array used_times = {&rt_used, &rr_used, &fg_used, &upscale_used};
   bool generation_resources = false;
   bool streamline_used = false;
   // A GPU reset took frame generation's Streamline device and the addon starts a fresh helper (`restartable`): this one
@@ -1482,7 +1483,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // nothing changed until the GPU has finished using it) ask only that no GPU work is in flight at a release, which the
     // fence waits give; when to let go is ours. A cleared time (R-648) stays cleared.
     if (worker_busy && woken) {
-      for (auto* used : {&rt_used, &rr_used, &fg_used, &upscale_used}) {
+      for (auto* used : used_times) {
         if (*used != std::chrono::steady_clock::time_point{}) {
           *used = std::max(*used, as_of);
         }
@@ -2243,21 +2244,21 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // After the answer: what this request uses is not idle (its kind's time set above), and what goes holds up no answer
     // but the next request's (R-118: Ray Reconstruction's release held the answer to the DLSS request that found it idle;
     // the made-again feature's flush held it ~91 ms).
-    // [OURS] Nor was it idle while the request ran here: the times it set (from its start on) count from its answer, so an
-    // inline request of 20 s (a kind's first on a new device under GPU-based validation) is no idle time for the next
-    // request of another kind (ms35-s1r2: each frame's Ray Reconstruction request let ray tracing go after its traces).
-    // When to let go is ours, as the worker's end above (R-1858).
-    const auto answered_at = std::chrono::steady_clock::now();
-    for (auto* used : {&rt_used, &rr_used, &fg_used, &upscale_used}) {
-      if (*used >= last_request) {
-        *used = answered_at;
-      }
-    }
     if (super_resolution_made_again) {
       release_super_resolution("its feature made again (the one before)", false);
     }
     take_shot();
     release_idle(last_request, false);
+    // [OURS] A request's run here is no idle time (R-1858, ms35-s1r2): what it set restarts now, the others skip the run
+    // (a cleared one stays). Not a longer IDLE_RELEASE: it holds memory longer and a long inline run still outlasts it.
+    const auto handled_at = std::chrono::steady_clock::now();
+    for (auto* used : used_times) {
+      if (*used >= last_request) {
+        *used = handled_at;
+      } else if (*used != std::chrono::steady_clock::time_point{}) {
+        *used += handled_at - last_request;
+      }
+    }
   }
   // WAIT_OBJECT_0 + 1: the game ended. WAIT_OBJECT_0: left above with its line.
   if (woken != WAIT_OBJECT_0 && woken != WAIT_OBJECT_0 + 1) {
