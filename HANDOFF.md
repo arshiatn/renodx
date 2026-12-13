@@ -254,7 +254,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   binds t16 (0 / 179 headers; NRD_BOUNCE_MOTION not built; null view) -> new B3: t17 tightened (bound stem + sun_blue_noise),
   t16 N/A unless a built header binds it, INVALID if headers unreadable [OURS]; patch targets r4's job. Side findings: g_play's
   NRD front not proven to run (0 'NRD REBLUR (Light Bounce)' lines in r2 / r3); use-log motion entry over a null view. [ ] Opus
-  xHigh check + apply RUNNING (coord_\opus_check_f16p_b3_1213.md), then un-hold ms35-s1-r4. [ ] f16 B5-d: one start with >= 30
+  xHigh check (coord_\opus_check_f16p_b3_1213.md): P1 UPHOLD WITH CHANGES (N/A also needs every census kind of the dump frame's
+  hashes 'standard true ... copy taken before it false', else INVALID; the row names what may be listed: only 0xC64DB947; prints
+  apply S3 - S1 +0.0082 ms; +2 mutants), P2 + B5-c UPHOLD, B3 UPHOLD WITH CHANGES (separate 'PASS B3 t17' + 'N/A B3 t16'; use-log
+  motion fix = MUST before any t16 smoke counts), OPT.1 applied. LIVE: f16_game_judge.py 1051fde1, README 162ac3ae,
+  ms35_s1r4_job.ps1 65f953e5 (backups .before_fablep_1213); judge selftest 4 / 31, mutants 21 / 21, 21:08 re-judge FAIL B5-c /
+  B5-d INFO; r4 -DryRun exit 0. [x] 00:1x ms35-s1-r4 UN-HELD (backup .before_r4unhold_1214). [ ] after PINS['new']: selftest
+  4 / 31 + mutants 21 / 21 + README judge sha (f16 lane). [ ] ship on N/A B5-d only the 'Listable' hashes (coord). [ ] f16 B5-d: one start with >= 30
   timed refreshes before any refreshing kind / MSAA (f16 lane). [ ] t16 / u89 bind smoke with the first NRD_BOUNCE_MOTION build
   (R-1022 / R-1814). [ ] g_play NRD front cause + bar; fix ms35_jobs.ps1 header (ms35 lane). [ ] use-log motion entry (SHOULD).
 - [ ] 21:5x ms35 IDLE RELEASE = HELPER BUG (R-1858's open inline case, HANDOFF NIT 5): the 10 s count starts at the last request's
