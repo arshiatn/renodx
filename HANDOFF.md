@@ -241,7 +241,8 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   ms35_s1r3_job.ps1: uses path as logged; pins 1B399A10 / 20A7D1C1; bars unchanged). B3 likely FAILs in r3 (g_uses: t16
   render_motion 0 srv rows, no NRD front pass in that play) -> [ ] Fable on B3. [ ] watcher proposal (harness Answer() refreshes
   fence_completed) open. REVIEWS RUNNING: Opus xHigh (A = R-1819 a2fb01a3e, B = 4656da8bb -> coord_\rv_opus_helperfix_1213.md),
-  Sonnet High (B -> ms35idle_1213\rv_sonnet_1213.md). [ ] then merges into helper_ab_1201 + R-1812 install helper on r3 PASS.
+  Sonnet High B = APPROVE (ms35idle_1213\rv_sonnet_1213.md: no MUST; S1 one used-times array for :1485 + :2251; S2 check r3 + lifetime
+  test windows (release now counts from the answer); N1 comment order). [ ] then merges into helper_ab_1201 + R-1812 install helper on r3 PASS.
   Worktree ms35idle_1213 has junctions (external\*, bin, build\downloads): delete links alone first.
 - [ ] 22:0x W1-C RECDI FIX ROUND DONE: recdi_1213 db5a517f1 (617a607ca -> 13b6ddecf fixes -> db5a517f1 public snapshot fns), pushed,
   not merged. M1 harness FormatPlayable + lab RECORDING_FORMATS 1..2 (lab tests 43 / 43, 48 / 48; new harness_fix scene_4k
