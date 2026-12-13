@@ -302,7 +302,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   :2259-2270 request_run; Sonnet S1 comment) pushed; builds helper_0370835cb 66B6FD29 / rec_0370835cb 9B56D394 (build script
   got -Suffix; r3's builds untouched). New jobs ms35_s1r4_job.ps1 + lifetime_job_lt3.ps1 (dry runs exit 0). QUEUED
   ms35idle-lt3; '#ms35-s1-r4' HELD until Fable's B3 ruling (a changed bar changes r4's job) (backup .before_lt3_1213). Delta
-  checks of 0370835cb by both reviewers RUNNING. [ ] later in-game row: MFG + cap, PT off in the menu, time to 'Off for 10 s'.
+  checks of 0370835cb: Opus APPROVE + Sonnet APPROVE (Delta 2 sections; NITs only). [ ] later in-game row: MFG + cap, PT off in the menu, time to 'Off for 10 s'.
 - [ ] 23:2x HELPER ROUNDS DONE: ms35idle_1213 fdbf9bb5a (SHOULD 1: pause every live idle clock during a request, placed AFTER
   release_idle; shared used_times array; builds helper D3984BFC / rec BA6A0F3E; ms35_s1r3_job.ps1 + lifetime_job.ps1 re-pinned,
   backups .before_should1_1213, dry runs exit 0). r1819h_1213 0fb713845 (NITs, recorder only; nit_rp 64B52BEF). [x] MERGED
