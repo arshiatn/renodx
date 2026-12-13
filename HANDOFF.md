@@ -323,6 +323,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   sun fog stays MARGINAL (PRINT only; ATN's eye on the clip pair after the GPU plan). 2.06 GB .bin kept for the judge re-check.
   [ ] R-970 glow FIX DESIGN next (fog under RR; d_rrb_1212 'fog: measure first' -> measured VISIBLE): Opus xHigh + Sonnet High +
   Fable xHigh (math), official method first (RTXDI / NRD / RR guide for participating media), then the .bin delete after the re-check.
+  [ ] 23:4x R-970 GLOW DESIGN RUNNING (Opus xHigh -> round_notes\plan_1117\designs\d_r970_glow_1213.md); then Sonnet High + Fable xHigh.
 - [ ] 21:3x ms35-s1-r2 = exit 5 INVALID (queue 21:27; D:\RenoDX_runs\ms35_1212\s1r2_1213_211233): g_reblur / g_aohit / g_play PASS
   B1 + B4; B2 sharc scene scale 35 PASS; g_sharc exit 1 = B1 INVALID + B4 FAIL: under GBV each trace request took ~22 s (frame 0
   22206 ms, frame 1 21790 ms), the RT idle release fired 4x mid-run ('Off for 10 s ... beside the requests', 6258 -> 1861 MB),
