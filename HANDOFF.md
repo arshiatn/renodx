@@ -259,6 +259,8 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   ms35-s1 re-run; watcher proposal rightly not taken. ms35-s1-r3 HELD '#' (backup .before_r3hold_1213); ms35idle-lt running on
   the OLD build (1B399A10). [ ] FIX ROUND RUNNING (Opus xHigh): B SHOULD 1 + one used-times array + comment, rebuild, re-pin
   s1r3 + lifetime jobs, queue lines back; A NITs + rp rebuild. Then merges into helper_ab_1201 (order per the recdi review).
+  [x] 22:12 ms35idle-lt (OLD build 1B399A10) exit 0: 'PASS: the real-helper lifetime regression' (all 10 rows, incl. 12 s quiet
+  remakes and the 20 s answer wait); re-run on the SHOULD-1 build as ms35idle-lt2.
 - [ ] 22:0x W1-C RECDI FIX ROUND DONE: recdi_1213 db5a517f1 (617a607ca -> 13b6ddecf fixes -> db5a517f1 public snapshot fns), pushed,
   not merged. M1 harness FormatPlayable + lab RECORDING_FORMATS 1..2 (lab tests 43 / 43, 48 / 48; new harness_fix scene_4k
   33fd1c5d), S1a / S1b / S1c / S2 / S4 + NITs; S3 NOT taken (reason in recdi_1213\fix_round_1213.md). Byte gate PASS (headers
