@@ -61,7 +61,7 @@
 //   after the frame (Map on the render thread: the immediate context is not free-threaded), hashed and written by a
 //   worker. At most 512 MB of staging in flight (the oldest read first when more is needed). x86: each subresource read
 //   at once, above 16 MB in strips of rows (depth whole), each Map only with a free block twice its size.
-// - Guards: under 150 GB free on the folder's disk stops the dump; less than 2 GB of the video memory budget left skips
+// - Guards: under 50 GB free on the folder's disk stops the dump; less than 2 GB of the video memory budget left skips
 //   the frame (a GPU reset ends the 64-bit port's session); a deferred context is skipped. Multisampled resources are
 //   named, not copied.
 // - A frame folder holds blobs\, manifest.json and uses.tsv (lab\dead_outputs.py's columns; rtv / dsv kinds), then
@@ -79,7 +79,7 @@ constexpr uint32_t POLL_PRESENTS = 30;
 constexpr size_t POOL_BYTES = size_t{512} << 20;
 constexpr size_t STRIP_BYTES = size_t{16} << 20;
 constexpr size_t BACKLOG_BYTES = size_t{2} << 30;
-constexpr uint64_t FREE_DISK_BYTES = uint64_t{150} << 30;
+constexpr uint64_t FREE_DISK_BYTES = uint64_t{50} << 30;
 constexpr uint64_t VIDEO_MEMORY_MARGIN = uint64_t{2} << 30;
 constexpr const wchar_t* MARKER = L"renodx_pass_dump_now";
 
@@ -971,7 +971,7 @@ inline void Present(ID3D11DeviceContext* native) {
   std::error_code space_error;
   const auto space = std::filesystem::space(state.root, space_error);
   if (space_error || space.available < FREE_DISK_BYTES) {
-    Log(std::format("stopped: {} GB free on the dump folder's disk (needs 150)", (space_error ? uintmax_t{0} : (space.available >> 30))));
+    Log(std::format("stopped: {} GB free on the dump folder's disk (needs {})", (space_error ? uintmax_t{0} : (space.available >> 30)), FREE_DISK_BYTES >> 30));
     state.armed = 0;
     return;
   }
