@@ -3571,8 +3571,9 @@ class RtScene12 {
     // from consecutive frames of one block as it does live: its parities turn, its history-valid bits are on (each
     // history's frame the one before), light_previous is the identity (the same lights) and the previous positions and
     // view-projection are the current ones (the same inputs). Only the scene's keep decisions stay at the held frame
-    // (playback_.held_frames; Record's scene_frame: the meshes' drawn frames, rt_place's stamps and expiry ages), so no
-    // kept instance ages, expires or is released while it is held, and the scene digest stays the held frame's.
+    // (playback_.held_frames; Record's scene_frame: the meshes' drawn frames, rt_place's stamps and expiry ages) and so do
+    // its slots (the last played pass's: the units' records), so no kept instance ages, expires or is released while it is
+    // held, and the scene digest stays the held frame's.
     std::array<wchar_t, 16> hold_value = {};
     const uint32_t hold = static_cast<uint32_t>(std::max(
         (GetEnvironmentVariableW(L"RENODX_TW_PLAY_HOLD", hold_value.data(), static_cast<DWORD>(hold_value.size())) != 0) ? _wtoi(hold_value.data()) : 0, 0));
@@ -3649,11 +3650,22 @@ class RtScene12 {
                                       - playback_.requests.begin();
     uint32_t played = 0;
     std::string flags;  // the masked requests' flags as recorded and as played
+    // Each held frame starts on the slot the last frame's first request took in the last played pass, so the units' cluster
+    // record base (first_cluster_record, the CPU instances' InstanceID) and the scene digest repeat the held frame's; two
+    // requests a frame on SLOTS slots would move them every held frame (R-1819).
+    size_t held_frame_slot = next_slot_;
     for (uint32_t loop = 0; loop < loops + hold; ++loop) {
       const bool held = loop >= loops;
       const uint32_t frame_offset = (held ? ((loops - 1) * pass_frames) + (loop - loops + 1) : (loop * pass_frames));
       playback_.held_frames = (held ? (loop - loops + 1) : 0u);
       for (size_t index = (held ? last_frame_request : 0); index < PlaybackRequests(); ++index) {
+        if (index == last_frame_request) {
+          if (held) {
+            next_slot_ = held_frame_slot;
+          } else {
+            held_frame_slot = next_slot_;
+          }
+        }
         const auto edit = [&](dlaa_bridge::Shared* block) {
           const uint32_t recorded_flags = std::exchange(block->rt_flags, (block->rt_flags & ~trace_masks.second) | trace_masks.first);
           const uint32_t recorded_path_flags = std::exchange(block->rt_path_flags, (block->rt_path_flags & ~path_masks.second) | path_masks.first);
