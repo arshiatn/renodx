@@ -238,6 +238,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] f16i SHADER FIX (Opus High): integer centre-texel compare + precise 'added' / D5 sum, rebuild, new pin; then [ ] f16 game
   re-run all 4 starts (~27 min, ~3.7 GB) in a batch window + B3-b re-play. B3-b REVIEW (R +0.2992 % vs +0.3..+0.6, B +0.2922 %
   vs +0.7..+1.1) and TIME REVIEW (levels +0.0002, trace +0.0043, resolve +0.0003 ms, ~4.8 us / frame) -> numbers to ATN.
+  [x] 00:0x (12-14) f16j SHADER FIX on f16i_1212: daebbbd9d (replay tool: D5 as dumped, --exact B5-c outputs) + 80364c006 (centre
+  texel on plane by integer identity, light_bounce_apply.hlsli:58-64, branchless; `precise` added :167 + FloatGridAddSource sum
+  float_grid.hlsli:63-64, shared with Divinity's rt_bounce_apply). Both causes confirmed in source / asm; the offline replay does
+  NOT reproduce the game misses (0 old / 0 new). Cost: apply 0.278 -> 0.333 ms at 4K (+0.055, all from precise; identity free)
+  = a fix: ON, cost to ATN. Builds addon64 39d404d5 / addon32 8a0a7804 (S\build\f16j\). Re-run ready: f16_game_job.ps1.next
+  (:48 pin), pins.txt line 5, README pins, judge PINS['new'] :64 -> 39d404d5 (pin, not bar); commit < 32 GB + D: >= 158 GB
+  (pass_dump 150 GB floor in this build). [ ] reviews RUNNING (Opus xHigh -> f16j_rv_opus_1213.md incl. precise keep /
+  narrow; Sonnet High -> f16j_rv_sonnet_1213.md). [ ] then pins + judge A/B patch, then the f16 game re-run (4 starts ~27 min
+  ~3.7 GB) in a batch window with no subagent running.
   [x] 23:54 Fable coord_\fable_f16p_b3_1213.md (a35e970c): P1 = (b) tightened [OURS]: B5-d N/A (INFO, never PASS) only with proof
   (0 refresh rows, 1 apply + 1 light_copy row a frame, every sun draw rounds + takes the copy), else INVALID; 0.05 ms bar kept;
   (a) rejected (another mark, chosen after its number), (c) owed before any refreshing kind / MSAA is listed. P2 approved (print
