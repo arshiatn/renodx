@@ -281,7 +281,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   Sonnet High review APPROVE (r1590\rv_sonnet_1213.md: range = the lookup's true extent per llvm-objdump; page count derived;
   no memo-ON coverage lost). [ ] S1: assert 'fatigue memo: on (' + no 'fatigue memo: off' in elf_sites_test's default start; S2
   the lookup page stays RWX (restore or update the header rule); NITs N1-N3. Opus xHigh review RUNNING.
-- [ ] 23:3x HELPER ROUNDS DONE: ms35idle_1213 fdbf9bb5a (SHOULD 1: pause every live idle clock during a request, placed AFTER
+- [ ] 23:2x HELPER ROUNDS DONE: ms35idle_1213 fdbf9bb5a (SHOULD 1: pause every live idle clock during a request, placed AFTER
   release_idle; shared used_times array; builds helper D3984BFC / rec BA6A0F3E; ms35_s1r3_job.ps1 + lifetime_job.ps1 re-pinned,
   backups .before_should1_1213, dry runs exit 0). r1819h_1213 0fb713845 (NITs, recorder only; nit_rp 64B52BEF). [x] MERGED
   r1819h into helper_ab_1201 = 7fff86199 (pushed). QUEUE (backup .before_lt2_1213): ms35idle-lt2 then ms35-s1-r3 (unheld; gate:
