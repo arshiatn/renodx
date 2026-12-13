@@ -243,6 +243,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   fence_completed) open. REVIEWS RUNNING: Opus xHigh (A = R-1819 a2fb01a3e, B = 4656da8bb -> coord_\rv_opus_helperfix_1213.md),
   Sonnet High (B -> ms35idle_1213\rv_sonnet_1213.md). [ ] then merges into helper_ab_1201 + R-1812 install helper on r3 PASS.
   Worktree ms35idle_1213 has junctions (external\*, bin, build\downloads): delete links alone first.
+- [ ] 22:0x W1-C RECDI FIX ROUND DONE: recdi_1213 db5a517f1 (617a607ca -> 13b6ddecf fixes -> db5a517f1 public snapshot fns), pushed,
+  not merged. M1 harness FormatPlayable + lab RECORDING_FORMATS 1..2 (lab tests 43 / 43, 48 / 48; new harness_fix scene_4k
+  33fd1c5d), S1a / S1b / S1c / S2 / S4 + NITs; S3 NOT taken (reason in recdi_1213\fix_round_1213.md). Byte gate PASS (headers
+  equal; plain exe = the same 61 line-shift places as 617a607ca) + plain_text_gate.py (plain code identical at 69ea14169 /
+  617a607ca / db5a517f1). Proof A / B / C / C0 / D PASS (D:\RenoDX_runs\recdi_fix_1213, recording kept). Builds rec FA365FB1,
+  plain DA1F36E9, rp 2C540BDE. [ ] Opus xHigh DELTA REVIEW RUNNING (recdi_1213\rv_opus_delta_1213.md: S1b GPU-proof ruling, S3
+  ruling, 2 NITs, merge order with r1819h / ms35idle). [ ] merges into helper_ab_1201 (coord). [ ] S1b resident A/A GPU proof
+  (frame_3, DI on, both seed orders). [ ] lab pins / build roots -> harness_fix scene_4k 33fd1c5d (coord decides when).
 - [ ] 21:4x r970g-t3bg exit 0 (queue 21:43; coord_\q6_r970g-t3bg_1.out): VERDICT R-970 glow: VISIBLE (the pre-data expectation
   0.0121 VISIBLE, fable_r970g_1213.md :92); Z rulers read as they must (FOGZ15 VISIBLE, FOGZ02 BELOW ONE STEP); N rows CLEAN;
   sun fog stays MARGINAL (PRINT only; ATN's eye on the clip pair after the GPU plan). 2.06 GB .bin kept for the judge re-check.
