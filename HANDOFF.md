@@ -64,6 +64,17 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   judge 428FD4F7 got phase b3q (Quarter at Quality) = a changed judge: Fable xHigh re-check before T4 (b)'s GAME run (waits ATN's word).
   Left: review NITs 4 / 6 / 7. (4) R-976 Rome 2 check (coord_\r976_rome2_check_1213.md): blend is on, alpha only weights it -> no shader
   change needed; factors unlogged (one game trace with SrcBlend / DestBlend at frame_trace.hpp:305, waits ATN); optional guard at :113.
+- [ ] 16:0x (cap now 4 + 1 Sonnet on ALL Max accounts, ATN 15:5x). r1849pt-ns-a2 exit 2 = NOT RESOLVED: moved passes PASS
+  (rt_reuse_unified -0.017 / -0.020 ms, rt_path_one_unified +0.000), m17 / m49 "all" totals overlap (-0.016 / -0.091 ms, A spread
+  0.086 / 0.137) -> numbers to ATN after a4; a3 started 16:02. TABLES: driver re-started 16:04 (pid 29420; backup
+  b11etl_driver.ps1.before_hold_1213) and queue step b11tbl-hold (b11etl_1213\b11tbl_hold.ps1, after a4) holds the GPU queue while
+  the 26 left jobs run back to back (~6.5 min each; ends on driver.done / driver.stopped / driver gone / 4 h). Fable A3 + A4 DONE
+  (b11etl_1213\fable_threads_bR_1213.md): step / LOS = jobs on pool threads that swap, picks by probe step time + 0xdcbec0 samples
+  [OURS] with validity tests; B-R by return address; G-R4 not judged in b11 (both arms PerfFix's sort). Its ONE Opus xHigh check
+  RUNNING -> b11etl_1213\opus_check_threads_bR_1213.md; then a picker + reader writer. Sonnet High review of ports_rr_1213 DONE
+  (ports_rr_1213\rv_sonnet_1213.md: APPROVE-WITH-FIXES, no MUST; SHOULD 1 = one shared ini-read helper for the 6 copies, SHOULD 2 =
+  one-line comments); one fix round after the Opus review. RUNNING: Opus xHigh ports review, Opus xHigh R-1820 re-check, Opus xHigh
+  check of the R-1847 ruling.
 - [ ] R-817 G1C (b11 -From 75 / the d11 path) = a GAME run: WAITS for ATN's word (no game batches on this account); needs D: >= 222 GB.
 - [x] Plan: R-020 ticked (J9: no gain, render core stays held); R-033 ship view done, siege-tower view open (no replay); plan_check CLEAN.
 - [ ] ATN questions open: J7 B-PFX FAIL (TIPW 9.24 vs PFX0 9.39 steps/s; same-batch TIPW2 9.40; ETL block time first), J11 K17 FAIL
