@@ -15548,12 +15548,14 @@ class RtScene12 {
   std::vector<std::pair<const wchar_t*, LARGE_INTEGER>> cpu_marks_;
   std::string profile_counts_;
 #if defined(RENODX_RECORDER)
+
+ public:
   // The CPU state a reset gives back beside the fields: each static mesh's last drawn frame and moved flag, the soft
   // shadows' rays' last use, the Mega Geometry room's requests since Open, each NRD denoiser's last frame's fields and use,
   // Path-Traced Torch Light's last frames and size and the unified mode's (its last trace's and path requests' rows, the
   // primary's and the GI's last frames), so a reset's first frame continues the snapshot's frame, never the last block's
   // (DI history, mode entry, events; their GPU histories: SaveResources). Here, after the unified mode's members: it keeps
-  // their types.
+  // their types (public: rt_serve.h's snapshot calls them).
   struct Objects {
     std::vector<std::tuple<uint64_t, uint32_t, bool>> meshes;
     uint32_t sun_rays_used = 0;
@@ -15651,6 +15653,7 @@ class RtScene12 {
 #endif
   }
 
+ private:
   // The recorder's (last: destroyed first, its writer waited for in the destructor). The journal while RENODX_TW_RECORD was
   // set at Initialize: the static meshes' vertices, their micromap bakes and the cluster sets', by key.
   bool journal_on_ = false;
