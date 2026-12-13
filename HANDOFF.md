@@ -77,6 +77,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 17:4x BOIL PLANT FIXED 2d78df3fd (boilplant_1213; proof: planted reservoir was W 0 / M 4 / light 0; whole valid reservoir now,
+  reference builds + hybrid only, unified twin keeps x100; byte gate PASS; c17 64 frames: filter OFF moves 7 texels max 4.88, filter
+  ON W 0 / M 0 but 4 texels differ max 1.6e-4) -> OPUS xHIGH REVIEW RUNNING (review_opus_1213.md). R-1856 DESIGN DONE
+  (r1856_1213\d_r1856_1213.md 72FC46F8, bars 17:48; ~6 GPU min, 4.6 GB; pilot: F1h patchy 7.7x, W1h / RB1 not) -> SONNET High +
+  FABLE xHigh reviews RUNNING. Tables: KP0 + SSE0 done (11 / 28). Agents started before 18:00 only.
 - [ ] 17:4x R-976 S4 MERGED into helper_ab_1201 = 64ed95275 (review APPROVE WITH FIXES, no MUST; coord fixed SHOULD 1 comment +
   lines, f9c96fbad; merged tree = f9c96fbad exactly, vs 69ea14169 only rt_nrd_finish.hlsl + rt_debug.cs_5_0.hlsl; history note: the
   temp worktree took a stale local hab ref b52a838f2 as first parent, content verified equal). [ ] SHOULD 2: the 16 add-ons that
