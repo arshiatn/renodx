@@ -11,7 +11,8 @@
 // earlier lerp(y, 1, x) counted the lit share twice (2v - v^2: R-1850, sigk 12-12 +37 / 255 in the penumbra) into the
 // visibility. NRD_FINISH_AMBIENT (REBLUR's occlusion) into the ambient. NRD_FINISH_BOUNCE (REBLUR) into the bounce's rgb,
 // its w (the texel's distance from the camera, 0 the sky) kept. NRD_FINISH_REFLECT (REBLUR, on the light x the share that
-// met) back to the light of what met into the reflection's rgb, its a (the share, the helper's filter's) kept.
+// met) back to the light of what met into the reflection's rgb (0 where nothing met), its a (the share, the helper's
+// filter's) kept.
 // Build (build.ps1, with NRD's Shaders folder): dxc -T cs_6_5 -D NRD_FINISH_<signal> -Vn RT_NRD_FINISH_<signal>.
 #include "NRD.hlsli"
 
@@ -55,8 +56,12 @@ void main(uint3 id : SV_DispatchThreadID) {
 #elif defined(NRD_FINISH_AMBIENT)
   written[id.xy] = denoised[id.xy].x;
 #elif defined(NRD_FINISH_REFLECT)
+  // [OURS] Share 0 (no ray met): REBLUR's blur still leaves the neighbours' light there and the divide made it x 1000 (fp16:
+  // up to INF, and INF x 0 is NaN). Every composite weights the rgb by the share (rt_reflection.hlsli RtReflection), so 0 is
+  // what it adds there. NRD's own remodulation has no such case: it keeps its factors off 0 (NRD.hlsli NRD_MaterialFactors).
   const float share = written[id.xy].a;
-  written[id.xy] = float4(REBLUR_BackEnd_UnpackRadianceAndNormHitDist(denoised[id.xy]).rgb / max(share, 1e-3f), share);
+  const float3 light = (share > 0.f) ? (REBLUR_BackEnd_UnpackRadianceAndNormHitDist(denoised[id.xy]).rgb / max(share, 1e-3f)) : 0.f;
+  written[id.xy] = float4(light, share);
 #endif
 #endif
 }
