@@ -75,7 +75,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (ports_rr_1213\rv_sonnet_1213.md: APPROVE-WITH-FIXES, no MUST; SHOULD 1 = one shared ini-read helper for the 6 copies, SHOULD 2 =
   one-line comments); one fix round after the Opus review. RUNNING: Opus xHigh ports review, Opus xHigh R-1820 re-check, Opus xHigh
   check of the R-1847 ruling.
-- [ ] R-817 G1C (b11 -From 75 / the d11 path) = a GAME run: WAITS for ATN's word (no game batches on this account); needs D: >= 222 GB.
+- [ ] R-817 G1C (b11 -From 75 / the d11 path) = a GAME run: WAITS for ATN's word (no game batches on this account); needs D: >= 222 GB TODAY = pass_dump's own 150 GB stop + 72 GB
+  worst dump. ATN 16:2x: the floor is 50 GB (memory feedback_disk_use; missed in the 11-28 sweep). FIX (owner: next free Opus slot):
+  src/games/twattila/pass_dump.hpp:82 FREE_DISK_BYTES 150 -> 50 (+ :64 comment, :974 log) and tools\tw\attila64\d11\d11_capture64.ps1
+  :30 / :32 / :253 / :601 / :829 150 -> 50; rebuild + re-stage the d11 add-on (attila64_present\d11_stage, today 0ab54c8d07d303e5) with only
+  that change; dry run. Then G1C needs 122 GB (D: 220 free): no ETL delete needed first. In coord_\game_batch_1213.md (batch prep).
 - [x] Plan: R-020 ticked (J9: no gain, render core stays held); R-033 ship view done, siege-tower view open (no replay); plan_check CLEAN.
 - [ ] ATN questions open: J7 B-PFX FAIL (TIPW 9.24 vs PFX0 9.39 steps/s; same-batch TIPW2 9.40; ETL block time first), J11 K17 FAIL
   (CachedParticleCount stays Off), J13 c-SQ L-3 FAIL, R-1849pt a1 REVIEW (after a1..a4).
