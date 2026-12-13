@@ -77,6 +77,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 17:3x SPMIS Opus check = AMEND (spmis_1211\opus_check_judge_fix_1213.md): Fable's REJECT stands (live judge A1C44FFA stays;
+  its selftest misses 5 tail-rule mutants = test gap). PLAY PROOF: v34 d1lrrec recording -> "Unified mode GI waits at frame 61290:
+  no primary.", no "enters" (recording: Log Details off, NO light surface). -> SPMIS view-1 rows + the d1lowrec game start HELD
+  (out of tonight's batch unless the fix lands). Coord pick = option A: RECDI LANE RUNNING (Opus High, D:\RenoDX_wt\recdi_1213 from
+  hab 69ea14169): recorder saves the DI light surface, player rebuilds DI textures; also unblocks R-1819 T63-2. [ ] Opus xHigh review
+  after. [ ] SPMIS judge selftest: add the 5 tail-rule mutants (test only). c39-r3 RE-JUDGED (r1819g_1213\c39r3_rejudge_1213.md):
+  under R1 = REVIEW (frame +0.025 ms = the cost ATN accepted 12-12; rt_di_initial n/a clears the lmem FAIL); the record keeps the
+  old FAIL only by the judge's date gate (job 16:04 < rule 17:44). C39 stays ON (ATN).
 - [ ] 17:2x ATN (Ultra account): NO agent cap; don't forget stopped / paused jobs; FINISH THE b11 TABLES. -> memory updated. TABLES
   2 AT ONCE: b11etl_1213\b11etl_driver_par.ps1 (pid 30852, MaxPar 2, same jobs / chain / hold-only rule, adopts running chains)
   started 17:22; swap_old_driver.ps1 stops the old driver 31952 the moment D1PW2 writes its result (killing it mid-chain would
