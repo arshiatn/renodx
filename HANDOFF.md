@@ -77,6 +77,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 16:30 ATN: NO NEW SUBAGENTS until he says (memory feedback_agent_cap_1205); the 4 running finish: Fable t4b re-check
+  (rrb7_1213\fable_t4b_1213.md), Opus A3 picker + A4 reader (b11etl_1213), Opus f16 game job (scratch\f16g_1213), Opus SPMIS
+  recorder + judge .next (spmis_1211). PARKED until he lifts it (each needs an agent): the one Opus check of fable_t4b; T4 (b)
+  start wrapper; Fable re-checks of r1820s_1213\fix_1213.md (ns_u3 S1 / S2) and of the SPMIS judge fix; R-1819 captures job;
+  R-1849 a1..a4 decision; ETL bar agents; R-1856 design; R-1847 NS re-pose; R-976 S4; R-1824 GATE. Ports: re-review (Sonnet)
+  APPROVE, its NITs fixed by coord ed84f52eb (Tales NIT moot: dlss_graphics.hpp:2988 erases RayTracedLightBounceResolution -> Full).
+  Waiting at the queue hold (b11tbl-hold after a4): ports build + tests, d11 add-on 50 GB re-stage, R-1820 tables swap (my waiters).
 - [ ] 16:2x GAME BATCH PREP (ATN 16:2x: prepare; he says 'run it' himself on the other account; Rome 2 trace after the whole
   CPU + GPU plan): list coord_\game_batch_1213.md (Sonnet survey + coord note). Batch A = T4 (b) + G1C (2 starts, ~27 min);
   Batch B = f16 block (4 starts) + SPMIS day1_low recorder (1) + R-1819 captures (2). Next free slots go to the prep lanes, in order:
