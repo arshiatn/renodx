@@ -227,8 +227,19 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] f16i SHADER FIX (Opus High): integer centre-texel compare + precise 'added' / D5 sum, rebuild, new pin; then [ ] f16 game
   re-run all 4 starts (~27 min, ~3.7 GB) in a batch window + B3-b re-play. B3-b REVIEW (R +0.2992 % vs +0.3..+0.6, B +0.2922 %
   vs +0.7..+1.1) and TIME REVIEW (levels +0.0002, trace +0.0043, resolve +0.0003 ms, ~4.8 us / frame) -> numbers to ATN.
-- [ ] 21:4x ms35 idle-release agent RUNNING (Opus xHigh): idle release vs in-flight requests (helper fix on ms35idle_1213 if a
-  bug), uses.tsv path fix, hands back 'ms35-s1-r3'.
+- [ ] 22:0x ms35 IDLE RELEASE = HELPER BUG (R-1858's open inline case, HANDOFF NIT 5): the 10 s count starts at the last request's
+  START (main.cpp:1970 / :1993 / :2000), checked at each request tail (:2250) + 1 s wakes (:1741); R-1858's guard (:1484-1491) only
+  covers queued work, so an inline request (a kind's first / first after a reopen) counts its run as idle. GBV ~20 s inline
+  trace -> the RR tail released RT -> new device re-patches -> loop; the stale fence_completed (published at request start + 1 s
+  wakes) then tripped the add-on's 30 s watcher (dlaa_bridge.hpp:581-623). Live game: rare one-off (cold first compile > 10 s ->
+  RT off ~2 s, histories lost). FIX ms35idle_1213 4656da8bb (pushed; from helper_ab_1201 348284bde; main.cpp 10 lines [OURS]:
+  at each request tail the used times this request set move to the answer time). Builds: helper 1B399A10, rec 20A7D1C1
+  (ms35idle_1213\build\). QUEUED (backup .before_ms35idle_1213): ms35idle-lt (lifetime test, ~4 GPU min), ms35-s1-r3 (new job
+  ms35_s1r3_job.ps1: uses path as logged; pins 1B399A10 / 20A7D1C1; bars unchanged). B3 likely FAILs in r3 (g_uses: t16
+  render_motion 0 srv rows, no NRD front pass in that play) -> [ ] Fable on B3. [ ] watcher proposal (harness Answer() refreshes
+  fence_completed) open. REVIEWS RUNNING: Opus xHigh (A = R-1819 a2fb01a3e, B = 4656da8bb -> coord_\rv_opus_helperfix_1213.md),
+  Sonnet High (B -> ms35idle_1213\rv_sonnet_1213.md). [ ] then merges into helper_ab_1201 + R-1812 install helper on r3 PASS.
+  Worktree ms35idle_1213 has junctions (external\*, bin, build\downloads): delete links alone first.
 - [ ] 21:4x r970g-t3bg exit 0 (queue 21:43; coord_\q6_r970g-t3bg_1.out): VERDICT R-970 glow: VISIBLE (the pre-data expectation
   0.0121 VISIBLE, fable_r970g_1213.md :92); Z rulers read as they must (FOGZ15 VISIBLE, FOGZ02 BELOW ONE STEP); N rows CLEAN;
   sun fog stays MARGINAL (PRINT only; ATN's eye on the clip pair after the GPU plan). 2.06 GB .bin kept for the judge re-check.
