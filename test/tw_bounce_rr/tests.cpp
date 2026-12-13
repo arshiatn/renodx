@@ -1,14 +1,15 @@
 // The ray-traced Light Bounce's texel size under Ray Reconstruction (d_rrb_1212 T4 (a), plan line rrb-7, R-969 P1): through
 // rt_scene::Configure, as the add-on calls it every present after light_bounce::Update, every (Ray-Traced Light Bounce
-// Resolution 0-2, the render scale's effect steps 0-2, Ray Reconstruction requested yes / no, NRD's bounce yes / no):
-// - not requested: the size of 45f999336's formula, 2^clamp(resolution - steps, 0, 3), and the denoise flag of Update's
-//   (the Denoiser row on, neither Ray Reconstruction evaluating nor NRD's bounce);
-// - requested: a texel a render pixel (size 1), the denoise flag the same;
-// - the ray-traced bounce off: the screen-space trace's size (Update's) in every case, requested or not (Configure drops
-//   the request then: no ray-traced effect);
+// Resolution 0-2, the render scale's effect steps 0-2, Ray Reconstruction requested yes / no and evaluated yes / no on its
+// own, NRD's bounce yes / no, the rays: the bounce's / none / the sun shadows' alone):
+// - not requested: the size of 45f999336's formula, 2^clamp(resolution - steps, 0, 3);
+// - requested: a texel a render pixel (size 1), whatever the bridge evaluated (the gate's input is the request);
+// - the denoise flag Update's: the Denoiser row on, neither Ray Reconstruction evaluating nor NRD's bounce;
+// - the ray-traced bounce off: the screen-space trace's size (Update's) in every case. With no other ray effect Configure
+//   drops the request; with the sun shadows' rays it keeps it, and SetRayTraced's early return must leave the size alone;
 // - `look` (ReShade.ini [Total War] LightBounceResolutionUnderRR=1, ATN's look key): every case the not-requested size.
-// The Checkerboard stays off while the rays trace. run.ps1 also builds a mutant of rt_scene.hpp (the gate without its
-// Ray Reconstruction term) that must FAIL.
+// The Checkerboard stays off while the rays trace. run.ps1 also builds two mutants of rt_scene.hpp that must FAIL: the gate
+// without its Ray Reconstruction term (forced on), and the gate on the evaluated state (dlaa_bridge's `reconstructing`).
 // tests.exe [look]
 #include <windows.h>
 
@@ -29,7 +30,8 @@ __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; 
 __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
 __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
 // As ReShade's (source/addon.cpp): one element and its null, the size the count copied; only the look key is set.
-__declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char* section, const char* key, char* value, size_t* size) {
+__declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char* section, const char* key, char* value,
+                                                 size_t* size) {
   if (!look_key || std::strcmp(section, "Total War") != 0 || std::strcmp(key, "LightBounceResolutionUnderRR") != 0) {
     *size = 0;
     return false;
@@ -52,8 +54,10 @@ int main(int argc, char** argv) {
   look_key = (argc > 1 && std::strcmp(argv[1], "look") == 0);
   // Effect steps 0 / 1 / 2: DLAA (100 %), Quality (66.7 %), Ultra Performance (33.3 %) with Effects at Output Resolution on.
   constexpr float SHARES[3] = {1.f, 2.f / 3.f, 1.f / 3.f};
-  // The screen-space trace's Resolution (Update's), apart from every ray-traced one: its size 8 at every step here.
+  // The screen-space trace's Resolution (Update's), apart from every ray-traced one: its size 8 / 4 / 2 by steps here.
   constexpr float SCREEN_RESOLUTION = 3.f;
+  // The rays: the bounce's, none, the sun shadows' alone (the bounce off).
+  enum Rays : int { BOUNCE, NONE, SUN_ALONE, RAYS_COUNT };
   int cases = 0;
   int failures = 0;
   for (int steps = 0; steps < 3; ++steps) {
@@ -63,41 +67,51 @@ int main(int argc, char** argv) {
       std::printf("FAIL: share %.4f gives %g effect steps, not %d\n", SHARES[steps], measured_steps, steps);
       return 2;
     }
-    for (int rays = 0; rays < 2; ++rays) {
+    for (int rays = 0; rays < RAYS_COUNT; ++rays) {
       for (int resolution = 0; resolution < 3; ++resolution) {
         for (int requested = 0; requested < 2; ++requested) {
-          for (int nrd = 0; nrd < 2; ++nrd) {
-            twattila::dlaa_bridge::bridge.reconstructing = (requested != 0);
-            twattila::dlaa_bridge::bridge.nrd_bounce = (nrd != 0);
-            bounce::Update(nullptr, {.resolution = SCREEN_RESOLUTION, .checkerboard = 1.f, .denoise = 1.f});
-            twattila::rt_scene::Settings settings = {.light_bounce = (rays != 0), .light_bounce_resolution = static_cast<float>(resolution)};
-            twattila::anti_aliasing::Settings aa = {.ray_reconstruction = (requested != 0)};
-            twattila::rt_scene::Configure(settings, &aa);
-            const auto& runtime = bounce::internal::runtime;
-            const float old_size = std::exp2(std::clamp(static_cast<float>(resolution - steps), 0.f, 3.f));
-            const float screen_size = std::exp2(std::clamp(SCREEN_RESOLUTION - static_cast<float>(steps), 0.f, 3.f));
-            float want_size = screen_size;
-            if (rays != 0) {
-              want_size = ((requested != 0 && !look_key) ? 1.f : old_size);
-            }
-            const bool want_denoise = (requested == 0 && nrd == 0);
-            const float want_checkerboard = ((rays != 0) ? 0.f : 1.f);
-            // Configure's clamp: no ray-traced effect here without the bounce's rays, so no Ray Reconstruction either.
-            const bool want_request = (requested != 0 && rays != 0);
-            const bool pass = runtime.settings.scale == want_size && runtime.denoise == want_denoise
-                              && runtime.settings.checkerboard == want_checkerboard && aa.ray_reconstruction == want_request;
-            ++cases;
-            if (!pass) {
-              ++failures;
-              std::printf("FAIL steps %d rays %d resolution %d requested %d nrd %d: size %g (want %g), denoise %d (want %d), checkerboard %g (want %g), request %d\n",
-                          steps, rays, resolution, requested, nrd, runtime.settings.scale, want_size, runtime.denoise ? 1 : 0,
-                          want_denoise ? 1 : 0, runtime.settings.checkerboard, want_checkerboard, aa.ray_reconstruction ? 1 : 0);
+          for (int evaluated = 0; evaluated < 2; ++evaluated) {
+            for (int nrd = 0; nrd < 2; ++nrd) {
+              twattila::dlaa_bridge::bridge.reconstructing = (evaluated != 0);
+              twattila::dlaa_bridge::bridge.nrd_bounce = (nrd != 0);
+              bounce::Update(nullptr, {.resolution = SCREEN_RESOLUTION, .checkerboard = 1.f, .denoise = 1.f});
+              twattila::rt_scene::Settings settings = {
+                  .sun_shadows = (rays == SUN_ALONE),
+                  .light_bounce = (rays == BOUNCE),
+                  .light_bounce_resolution = static_cast<float>(resolution),
+              };
+              twattila::anti_aliasing::Settings aa = {.ray_reconstruction = (requested != 0)};
+              twattila::rt_scene::Configure(settings, &aa);
+              const auto& runtime = bounce::internal::runtime;
+              const float old_size = std::exp2(std::clamp(static_cast<float>(resolution - steps), 0.f, 3.f));
+              const float screen_size = std::exp2(std::clamp(SCREEN_RESOLUTION - static_cast<float>(steps), 0.f, 3.f));
+              float want_size = screen_size;
+              if (rays == BOUNCE) {
+                want_size = ((requested != 0 && !look_key) ? 1.f : old_size);
+              }
+              const bool want_denoise = (evaluated == 0 && nrd == 0);
+              const float want_checkerboard = ((rays == BOUNCE) ? 0.f : 1.f);
+              // Configure's clamp: Ray Reconstruction only with a ray-traced effect to denoise.
+              const bool want_request = (requested != 0 && rays != NONE);
+              const bool pass = runtime.settings.scale == want_size && runtime.denoise == want_denoise
+                                && runtime.settings.checkerboard == want_checkerboard
+                                && aa.ray_reconstruction == want_request;
+              ++cases;
+              if (!pass) {
+                ++failures;
+                std::printf("FAIL steps %d rays %d resolution %d requested %d evaluated %d nrd %d: size %g (want %g), "
+                            "denoise %d (want %d), checkerboard %g (want %g), request %d (want %d)\n",
+                            steps, rays, resolution, requested, evaluated, nrd, runtime.settings.scale, want_size,
+                            runtime.denoise ? 1 : 0, want_denoise ? 1 : 0, runtime.settings.checkerboard,
+                            want_checkerboard, aa.ray_reconstruction ? 1 : 0, want_request ? 1 : 0);
+              }
             }
           }
         }
       }
     }
   }
-  std::printf("tw_bounce_rr%s: %d cases, %d failed: %s\n", look_key ? " (look key)" : "", cases, failures, failures ? "FAIL" : "PASS");
+  std::printf("tw_bounce_rr%s: %d cases, %d failed: %s\n", look_key ? " (look key)" : "", cases, failures,
+              failures ? "FAIL" : "PASS");
   return failures ? 1 : 0;
 }

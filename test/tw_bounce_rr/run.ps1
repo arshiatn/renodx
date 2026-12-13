@@ -1,8 +1,9 @@
 # The ray-traced Light Bounce's texel size under Ray Reconstruction (tests.cpp; d_rrb_1212 T4 (a)): on the CPU, no GPU, no
 # lock. rt_scene.hpp includes the add-on's embedded shaders: build renodx-twattila first (build\twattila.include for amd64,
-# build32\twattila.include for x86). Run as x86 and amd64. Three runs: the gate table, the same with the look key
-# (LightBounceResolutionUnderRR=1), and a mutant of rt_scene.hpp (the gate without its Ray Reconstruction term: a copy of
-# the headers in the test folder, the repository untouched) that must FAIL.
+# build32\twattila.include for x86). Run as x86 and amd64. Four runs: the gate table, the same with the look key
+# (LightBounceResolutionUnderRR=1), and two mutants of rt_scene.hpp that must FAIL (a copy of the headers in the test
+# folder, the repository untouched): the gate without its Ray Reconstruction term (forced on), and the gate on the
+# evaluated state (dlaa_bridge's `reconstructing`, the design's rejected input).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -28,22 +29,29 @@ Build-Test $repairRoot 'bounce_rr.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Light Bounce RR test failed' }
 & (Join-Path $testBuild 'bounce_rr.exe') look
 if ($LASTEXITCODE -ne 0) { throw 'Light Bounce RR test failed (look key)' }
-# The mutant: the headers' copy (src\games and src\utils, src\mods: the C++ headers rt_scene.hpp reaches), its gate's RR term
-# dropped. Exactly one gate line must match, else the mutant tests nothing.
-$mutantRoot = Join-Path $testBuild 'mutant'
-if (Test-Path -LiteralPath $mutantRoot) { Remove-Item -LiteralPath $mutantRoot -Recurse -Force }
-foreach ($folder in 'src\games\twattila', 'src\games\twrome2', 'src\games\talesofarise_dlss', 'src\utils', 'src\mods') {
-  & robocopy (Join-Path $repairRoot $folder) (Join-Path $mutantRoot $folder) *.hpp *.h /S /NFL /NDL /NJH /NJS /NP | Out-Null
-  if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
-}
-$scene = Join-Path $mutantRoot 'src\games\twattila\rt_scene.hpp'
+# The mutants: the headers' copy (src\games and src\utils, src\mods: the C++ headers rt_scene.hpp reaches), its gate
+# rewritten. Exactly one gate line must match, else the mutant tests nothing.
 $gate = 'aa->ray_reconstruction && !resolution_under_reconstruction'
-$text = [IO.File]::ReadAllText($scene)
-if (([regex]::Matches($text, [regex]::Escape($gate))).Count -ne 1) { throw "The gate '$gate' is not in rt_scene.hpp exactly once" }
-[IO.File]::WriteAllText($scene, $text.Replace($gate, '!resolution_under_reconstruction'))
-Build-Test $mutantRoot 'bounce_rr_mutant.exe'
-& (Join-Path $testBuild 'bounce_rr_mutant.exe') | Select-Object -Last 1
-$mutantExit = $LASTEXITCODE
-Remove-Item -LiteralPath $mutantRoot -Recurse -Force
-if ($mutantExit -ne 1) { throw "The mutant (the gate without its RR term) did not FAIL (exit $mutantExit): the test does not see the gate" }
-'Mutant failed as it must.'
+$mutants = [ordered]@{
+  forced_on = '!resolution_under_reconstruction'
+  evaluated = 'dlaa_bridge::bridge.reconstructing && !resolution_under_reconstruction'
+}
+$mutantRoot = Join-Path $testBuild 'mutant'
+foreach ($mutant in $mutants.GetEnumerator()) {
+  if (Test-Path -LiteralPath $mutantRoot) { Remove-Item -LiteralPath $mutantRoot -Recurse -Force }
+  foreach ($folder in 'src\games\twattila', 'src\games\twrome2', 'src\games\talesofarise_dlss', 'src\utils', 'src\mods') {
+    & robocopy (Join-Path $repairRoot $folder) (Join-Path $mutantRoot $folder) *.hpp *.h /S /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
+  }
+  $scene = Join-Path $mutantRoot 'src\games\twattila\rt_scene.hpp'
+  $text = [IO.File]::ReadAllText($scene)
+  if (([regex]::Matches($text, [regex]::Escape($gate))).Count -ne 1) { throw "The gate '$gate' is not in rt_scene.hpp exactly once" }
+  [IO.File]::WriteAllText($scene, $text.Replace($gate, $mutant.Value))
+  $exe = "bounce_rr_mutant_$($mutant.Key).exe"
+  Build-Test $mutantRoot $exe
+  & (Join-Path $testBuild $exe) | Select-Object -Last 1
+  $mutantExit = $LASTEXITCODE
+  Remove-Item -LiteralPath $mutantRoot -Recurse -Force
+  if ($mutantExit -ne 1) { throw "The mutant $($mutant.Key) did not FAIL (exit $mutantExit): the test does not see the gate" }
+  "Mutant $($mutant.Key) failed as it must."
+}
