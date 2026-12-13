@@ -261,6 +261,8 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   ms35_s1r4_job.ps1 65f953e5 (backups .before_fablep_1213); judge selftest 4 / 31, mutants 21 / 21, 21:08 re-judge FAIL B5-c /
   B5-d INFO; r4 -DryRun exit 0. [x] 00:1x ms35-s1-r4 UN-HELD (backup .before_r4unhold_1214). [ ] after PINS['new']: selftest
   4 / 31 + mutants 21 / 21 + README judge sha (f16 lane). [ ] ship on N/A B5-d only the 'Listable' hashes (coord). [ ] f16 B5-d: one start with >= 30
+- [ ] 00:1x W1-D BOIL PLANT FIX ROUND RUNNING (Opus High): E_on control + bar before data, unified twin x100 check, SHOULDs, c17
+  64-frame proof; then Fable xHigh + one Opus check of the new bar, then merge (coord).
   timed refreshes before any refreshing kind / MSAA (f16 lane). [ ] t16 / u89 bind smoke with the first NRD_BOUNCE_MOTION build
   (R-1022 / R-1814). [ ] g_play NRD front cause + bar; fix ms35_jobs.ps1 header (ms35 lane). [ ] use-log motion entry (SHOULD).
 - [ ] 21:5x ms35 IDLE RELEASE = HELPER BUG (R-1858's open inline case, HANDOFF NIT 5): the 10 s count starts at the last request's
