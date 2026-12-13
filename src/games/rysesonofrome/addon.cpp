@@ -433,8 +433,8 @@ void BuildRuntimeData() {
     if (ray_tracing_installed) rysesonofrome::ray_tracing::RestoreLightingInputs(context);
     const bool traced = ray_tracing_installed && (rt_sliders.light_bounce != 0.f || rt_sliders.path_tracing != 0.f);
     // Traced: per pixel on the request (CurrentUse(): the last UpdateHelper's, the RR row with DLSS chosen).
-    const bool per_pixel = traced && twattila::rt_scene::RayTracedLightBouncePerPixel(
-                                         rysesonofrome::upscaling::CurrentUse().ray_reconstruction != 0);
+    const bool per_pixel =
+        traced && twattila::rt_scene::RayTracedLightBouncePerPixel(rysesonofrome::upscaling::CurrentUse().ray_reconstruction != 0);
     const bool temporal = shader_injection.light_bounce_temporal != 0.f;
     rysesonofrome::light_bounce::Apply(context,
                                        {
