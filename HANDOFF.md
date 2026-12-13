@@ -205,7 +205,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   r1819h_1213 (pushed; rt_d3d12.hpp PlayRecording, recorder builds only: held frames restore next_slot_) [OURS: pin slots, not a
   looser digest]; player fix_rp FC6B876B. 7 re-plays: 0 changes, digest equal; judge (pin D651205C) R1819 crop PASS (exit 0):
   full frame PASS; crop |d_on| 0.0002487 vs |d_off| 0.000224 + floor 2.497e-5 (margin ~0.1 %; reference-free ~1 %) -> PASS is
-  PASS (any-gain rule; numbers to ATN). [ ] reviews: Sonnet High RUNNING (rv_sonnet_1213.md), Opus xHigh next slot; [ ] then
+  PASS (any-gain rule; numbers to ATN). [ ] reviews: Sonnet High APPROVE (rv_sonnet_1213.md: no MUST; SHOULD 1-2 = comment text + the pinned slot depends on LOOPS; NIT 1-3), Opus xHigh next slot, then one NIT round; [ ] then
   merge into helper_ab_1201 + re-pin r1819g_1213\r1819g_job.ps1 (still new3_rp 01D98892) to the merged player. Diag runs
   D:\RenoDX_runs\r1819h_1213\crop\*_diagL0 / _diagL1 (~0.8 GB, reference pictures: keep).
 - [x] 21:3x 12-07 numbers for b11's unmeasured rows (coord_\cpu_1207_rows_facts_1213.md): Hand-over +6.4..+7.0 % / Stage B +5.9 %
