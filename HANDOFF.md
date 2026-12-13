@@ -211,7 +211,19 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
 - [x] 21:3x 12-07 numbers for b11's unmeasured rows (coord_\cpu_1207_rows_facts_1213.md): Hand-over +6.4..+7.0 % / Stage B +5.9 %
   steps/s; Effects on All Cores off = -5.9 % fps (default Automatic); Node Clears / List Warm inside noise (ON by ATN 12-07); 8
   effect rows, Skip Sprite Shadow, LOS lanes never measured in game; R-848 ABCBCA result not found. Added to ATN's CPU report.
-- [ ] 21:3x f16 RESULTS agent RUNNING (Opus High -> f16g_1213\results_1213\): B5-c / B5-d cause, fix, re-run need, B3-b / TIME.
+- [ ] 21:4x f16 RESULTS (f16g_1213\results_1213\; env reached the add-on: round_apply 1.0 in S3's constants). B5-d INVALID = the
+  plan expected a refresh the code never does (f16i d80717b25 light_bounce.hpp :667 / :706-708 mark a full-viewport copy, :862-873
+  skip the refresh; sun draw 0xC64DB947 copies 3840x2160; 0x00D1F51E drew once, before battle s 40) -> judge reason :217 wrong.
+  [ ] Fable xHigh on proposal_f16g_judge_1213.txt P1 (a) judge on light_bounce_light_copy 0.0286 ms [OURS] / (b) N/A / (c) a
+  force switch + S3 start; P2 print the failing candidate hash (B5-c text :287-296 reads as if 0x00D1F51E failed). B5-c FAIL is
+  REAL: 0xC64DB947 misses 39,984 texels (0.60 %; 98 % even x / y, 83 % non-planar windows): #1 BounceTexelOnPlane
+  (light_bounce_apply.hlsli :56-58, loop :74) centre texel test 0 <= 0.35 x 0 flips on a non-bit-identical rebuilt position;
+  #2 'added' not reused in the D5 sum (fxc mad). => with D5 on ~0.6 % of the screen (creases / edges) gets another bounce.
+  [ ] f16i SHADER FIX (Opus High): integer centre-texel compare + precise 'added' / D5 sum, rebuild, new pin; then [ ] f16 game
+  re-run all 4 starts (~27 min, ~3.7 GB) in a batch window + B3-b re-play. B3-b REVIEW (R +0.2992 % vs +0.3..+0.6, B +0.2922 %
+  vs +0.7..+1.1) and TIME REVIEW (levels +0.0002, trace +0.0043, resolve +0.0003 ms, ~4.8 us / frame) -> numbers to ATN.
+- [ ] 21:4x ms35 idle-release agent RUNNING (Opus xHigh): idle release vs in-flight requests (helper fix on ms35idle_1213 if a
+  bug), uses.tsv path fix, hands back 'ms35-s1-r3'.
 - [ ] 21:3x ms35-s1-r2 = exit 5 INVALID (queue 21:27; D:\RenoDX_runs\ms35_1212\s1r2_1213_211233): g_reblur / g_aohit / g_play PASS
   B1 + B4; B2 sharc scene scale 35 PASS; g_sharc exit 1 = B1 INVALID + B4 FAIL: under GBV each trace request took ~22 s (frame 0
   22206 ms, frame 1 21790 ms), the RT idle release fired 4x mid-run ('Off for 10 s ... beside the requests', 6258 -> 1861 MB),
