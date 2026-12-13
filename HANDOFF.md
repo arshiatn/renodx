@@ -75,6 +75,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (ports_rr_1213\rv_sonnet_1213.md: APPROVE-WITH-FIXES, no MUST; SHOULD 1 = one shared ini-read helper for the 6 copies, SHOULD 2 =
   one-line comments); one fix round after the Opus review. RUNNING: Opus xHigh ports review, Opus xHigh R-1820 re-check, Opus xHigh
   check of the R-1847 ruling.
+- [ ] 16:4x GAME BATCH PREP (ATN 16:2x: prepare; he says 'run it' himself on the other account; Rome 2 trace after the whole
+  CPU + GPU plan): list coord_\game_batch_1213.md (Sonnet survey + coord note). Batch A = T4 (b) + G1C (2 starts, ~27 min);
+  Batch B = f16 block (4 starts) + SPMIS day1_low recorder (1) + R-1819 captures (2). Next free slots go to the prep lanes, in order:
+  [ ] T4 (b) start wrapper + helper pin (Opus Medium, after fable_t4b_1213.md + its one Opus check);
+  [ ] f16 game job + pins + baseline b476fd828 build (Opus High + Medium; bars already dated in d_f16_audit_1212.md 4-5 / fqf16_1212.md);
+  [ ] SPMIS day1_low v35 recorder job (Opus High) + judge SHOULD fix (FrameSkip gap rows, cite line) -> Fable xHigh + one Opus check;
+  fix after_game_batch_1212.tsv root -> p1_s3v4_4195f7a39 (coord);
+  [ ] R-1819 T39-2 / T63-2 recorder starts + crop job + judge amendment (Opus High) -> Fable xHigh + one Opus check.
 - [ ] R-817 G1C (b11 -From 75 / the d11 path) = a GAME run: WAITS for ATN's word (no game batches on this account); needs D: >= 222 GB TODAY = pass_dump's own 150 GB stop + 72 GB
   worst dump. ATN 16:2x: the floor is 50 GB (memory feedback_disk_use; missed in the 11-28 sweep). FIX (owner: next free Opus slot):
   src/games/twattila/pass_dump.hpp:82 FREE_DISK_BYTES 150 -> 50 (+ :64 comment, :974 log) and tools\tw\attila64\d11\d11_capture64.ps1
