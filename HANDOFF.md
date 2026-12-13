@@ -77,6 +77,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 16:5x a4 exit 4 REVIEW (m49 rt_path_one_unified +0.011 ms over A spread 0.001; all +0.003 inside 0.019) -> R-1849 decision
+  agent next free slot (a1 REVIEW, a2 / a3 NOT RESOLVED, a4 REVIEW). b11tbl-hold STARTED 16:44:38 (driver pid 31952 runs the 25 left).
+  R-1820 TABLES SWAPPED 16:45 (gpu_trace_table cdc5525c, ns_index 45de3350, ns_metrics 2c0e2869; backups kept); judge swap waits
+  for the Fable re-check. d11 add-on RE-STAGED 16:48 (873de15e..., 50 GB guard; dry run ok: D: needs 50 + 72) -> G1C READY.
+  A3 / A4 tools DONE (b11etl_1213\a3_roles.py 46b737ac 27 / 27, a4_br.py faf7a1d0 33 / 33; roles in b11etl_1213\roles: TIPW /
+  TIPW2 / PFX0 VALID, = Fable's numbers; G-R3c holds; G-R3 waits SORT0 tables; G-R4 NOT JUDGED); left: the per-bar readers (guard /
+  t_member / j_member / load_roles) = the ETL bar lane. [ ] PORTS BUILD FAILS (ed84f52eb, twattila missing, log cut to 25 lines):
+  coord debugging with a twattila-only build (ports_rr_1213\build_dbg_twattila.ps1). Fable SPMIS judge re-check RUNNING.
 - [ ] 16:4x SPMIS prep DONE (spmis_1211\jobs\spmis_rec_day1low.ps1; judge .next 2BFC73FD, selftest 193 / 193, mutants 82 / 82,
   note judge_fix_1213.md; TSV root fixed; spmis_p1_job.ps1 now refuses wrong-bridge recordings, backup .before_rec1213). Coord: helper
   pin = 02011DAA (def_4195f7a39_rp, bridge v34: the S3 players refuse v35 30B3A00D). Camera: BARS view1 = day1_low 1598 (low grass
