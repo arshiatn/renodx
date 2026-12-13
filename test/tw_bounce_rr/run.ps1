@@ -31,10 +31,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Light Bounce RR test failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Light Bounce RR test failed (look key)' }
 # The mutants: the headers' copy (src\games and src\utils, src\mods: the C++ headers rt_scene.hpp reaches), its gate
 # rewritten. Exactly one gate line must match, else the mutant tests nothing.
-$gate = 'light_bounce::RayTracedPerPixel(aa->ray_reconstruction)'
+$gate = 'RayTracedLightBouncePerPixel(aa->ray_reconstruction)'
 $mutants = [ordered]@{
-  forced_on = 'light_bounce::RayTracedPerPixel(true)'
-  evaluated = 'light_bounce::RayTracedPerPixel(dlaa_bridge::bridge.reconstructing)'
+  forced_on = 'RayTracedLightBouncePerPixel(true)'
+  evaluated = 'RayTracedLightBouncePerPixel(dlaa_bridge::bridge.reconstructing)'
 }
 $mutantRoot = Join-Path $testBuild 'mutant'
 foreach ($mutant in $mutants.GetEnumerator()) {

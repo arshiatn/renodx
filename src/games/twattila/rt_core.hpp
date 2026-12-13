@@ -272,6 +272,20 @@ inline bool RaysBesideSpecularOcclusion(const Settings& settings) {
          || settings.fog_shadows;
 }
 
+// Whether the ray-traced Light Bounce takes a texel a render pixel whatever its own resolution says: while Ray
+// Reconstruction is requested, as it wants an independent sample in each pixel [NV: DLSS-RR Integration Guide 3.5,
+// "Sampling and Noise"]. `ray_reconstruction_requested`: the request, not the evaluated state [OURS: a refusal, the
+// first frame or a device reset would re-make its targets]. ATN's look compare (a look key, no page row; read once):
+// ReShade.ini [Total War] LightBounceResolutionUnderRR=1 keeps Half / Quarter.
+inline bool RayTracedLightBouncePerPixel(bool ray_reconstruction_requested) {
+  static const bool keep_resolution_under_rr = [] {
+    int value = 0;
+    reshade::get_config_value(nullptr, "Total War", "LightBounceResolutionUnderRR", value);
+    return value == 1;
+  }();
+  return ray_reconstruction_requested && !keep_resolution_under_rr;
+}
+
 // A game vertex shader whose main-view draws are in the scene, and its capture version; the terrain's draws are in it
 // only in the frames that draw them, dynamic ones (units) are captured every frame, foliage (leaves: their capture
 // version also gives the UV) is alpha-tested against its diffuse map's alpha (the pixel shader's t0, or `mask_slot`;

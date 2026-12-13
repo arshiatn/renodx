@@ -293,7 +293,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above.
   light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution,
-                             light_bounce::RayTracedPerPixel(aa->ray_reconstruction));
+                             RayTracedLightBouncePerPixel(aa->ray_reconstruction));
   aa->water_roughness = settings.water_soft ? WATER_SOFT_ROUGHNESS : 0.f;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).
   aa->reflection_squared_lobe = settings.reflections && settings.reflection_squared_lobe;

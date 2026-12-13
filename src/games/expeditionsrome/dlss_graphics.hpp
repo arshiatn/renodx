@@ -57,9 +57,9 @@
 #include "../twattila/feature_settings.hpp"
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/graphics_page.hpp"
-#include "../twattila/light_bounce.hpp"
 #include "../twattila/lighting_settings.hpp"
 #include "../twattila/pass_timing.hpp"
+#include "../twattila/rt_core.hpp"
 
 // The former DLSS add-on (renodx-expeditionsrome_dlss.addon64, one add-on with the HDR part since the UE4 merge round):
 // DLAA / DLSS (with Ray Reconstruction), FSR or XeSS at Unreal's TAA, frame generation and the ray tracing, all through
@@ -1324,7 +1324,7 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
         .height = size[1],
     });
     // The ray-traced Light Bounce per pixel on the request SetUse gets.
-    if (twattila::light_bounce::RayTracedPerPixel(ray_reconstruction)) {
+    if (twattila::rt_scene::RayTracedLightBouncePerPixel(ray_reconstruction)) {
       ray_tracing_settings.light_bounce_resolution = 0.f;
     }
   }

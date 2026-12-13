@@ -57,10 +57,10 @@
 #include "../twattila/credits.hpp"
 #include "../twattila/device_loss.hpp"
 #include "../twattila/draw_dispatch.hpp"
-#include "../twattila/light_bounce.hpp"
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/rays_preset.hpp"
+#include "../twattila/rt_core.hpp"
 #include "../twattila/settings_pages.hpp"
 // RENODX_TW_PROFILE's action: rt_core's Record Ray Tracing Profile (this add-on has no Total War ray-tracing scene).
 #define RENODX_TEST_HOOKS_PROFILE twattila::rt_scene::StartProfile
@@ -433,7 +433,7 @@ void BuildRuntimeData() {
     if (ray_tracing_installed) rysesonofrome::ray_tracing::RestoreLightingInputs(context);
     const bool traced = ray_tracing_installed && (rt_sliders.light_bounce != 0.f || rt_sliders.path_tracing != 0.f);
     // Traced: per pixel on the request (CurrentUse(): the last UpdateHelper's, the RR row with DLSS chosen).
-    const bool per_pixel = traced && twattila::light_bounce::RayTracedPerPixel(
+    const bool per_pixel = traced && twattila::rt_scene::RayTracedLightBouncePerPixel(
                                          rysesonofrome::upscaling::CurrentUse().ray_reconstruction != 0);
     const bool temporal = shader_injection.light_bounce_temporal != 0.f;
     rysesonofrome::light_bounce::Apply(context,

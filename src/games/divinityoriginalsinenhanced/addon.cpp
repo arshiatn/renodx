@@ -42,11 +42,11 @@
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/frame_trace.hpp"
 #include "../twattila/graphics_page.hpp"
-#include "../twattila/light_bounce.hpp"
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/reflex.hpp"
+#include "../twattila/rt_core.hpp"
 #include "../twattila/rt_scene.hpp"
 #include "../twattila/test_hooks.hpp"
 #include "./ray_tracing.hpp"
@@ -1112,7 +1112,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                .fsr_sharpness = aa.fsr_sharpness},
                               traced);
   // The ray-traced Light Bounce per pixel on the request SetUse gets.
-  if (twattila::light_bounce::RayTracedPerPixel(ray_reconstruction)) {
+  if (twattila::rt_scene::RayTracedLightBouncePerPixel(ray_reconstruction)) {
     rays.light_bounce_resolution = 0.f;
   }
   if (ray_tracing_installed) divinity::ray_tracing::Update(rays);

@@ -46,6 +46,7 @@
 #include "../twattila/lighting_settings.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/rays_preset.hpp"
+#include "../twattila/rt_core.hpp"
 #include "../twattila/settings_pages.hpp"
 #include "../twattila/texture_lod_bias.hpp"
 #include "../twwarhammer2/line_sweep_ao.hpp"
@@ -2538,7 +2539,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     rays.light_bounce_rays = std::min(rays.light_bounce_rays * rays_of(rt_sliders.rays_paths), 16u);
     // Per pixel on the request (Reconstructing(): the RR row, DLSS not refused, a ray-traced effect on).
     twattila::light_bounce::SetRayTraced(rays.light_bounce, rays.light_bounce_resolution,
-                                         twattila::light_bounce::RayTracedPerPixel(rays.ray_reconstruction));
+                                         twattila::rt_scene::RayTracedLightBouncePerPixel(rays.ray_reconstruction));
     twshogun2::ray_tracing::Update(rays);
   }
   reflection_passes = false;

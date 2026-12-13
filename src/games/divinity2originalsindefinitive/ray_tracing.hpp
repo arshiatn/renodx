@@ -25,7 +25,6 @@
 #include "../../utils/hash.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/ue_light_bounce.hpp"
-#include "../twattila/light_bounce.hpp"
 #include "../twattila/rt_core.hpp"
 #include "../twattila/rt_scene.hpp"
 #include "./dlaa.hpp"
@@ -311,7 +310,7 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain*, co
   const bool ray_reconstruction = twattila::feature_settings::AaSettings(dlaa::sliders).ray_reconstruction;
   dlaa::guides = ray_reconstruction || settings.path_tracing || dlaa::reflections;
   // The ray-traced Light Bounce per pixel while Ray Reconstruction is requested with the rays on (dlaa::rays).
-  if (dlaa::rays && twattila::light_bounce::RayTracedPerPixel(ray_reconstruction)) {
+  if (dlaa::rays && twattila::rt_scene::RayTracedLightBouncePerPixel(ray_reconstruction)) {
     settings.light_bounce_resolution = 0.f;
   }
   twattila::rt_scene::Update(settings);
