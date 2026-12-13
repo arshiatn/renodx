@@ -322,8 +322,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (ride the next plugin round). [x] 00:4x MERGED b11_stage_1213 8f179b3cd into atn-mods = 21ea39869 (121 commits,
   merge-tree clean; pushed). [x] 00:4x discord_1214 :18 re-pinned to final_8f179b3c (DLL fa472a28, add-on 26025c24;
   backup .before_r1590pin_1214); staged via gbo_1204\stage_swap.ps1 -Tag r1590_final (old files in
-  stage_backup_20261214_004814_r1590_final; a3_smoke add-on backup .before_r1590_1214). [ ] dry run RUNNING
-  (dry_r1590pin_1214.out); a new plugin build needs the C8 smoke 'SMK' first (coord, on ATN's word only).
+  stage_backup_20261214_004814_r1590_final; a3_smoke add-on backup .before_r1590_1214). [x] 00:48 DRY RUN OK
+  (dry_r1590pin_1214.out): 9 starts (SMK + SB a-d + CTB a-d), ~44 min + 1 min, 1.5 GB on C:; the new plugin adds SMK. Runs
+  ONLY on ATN's word, GPU queue held first. [ ] 00:4x USAGE LIMIT: agents left running (f16j fix round, Fable R-970 math,
+  Opus boil plant check + apply); 04:22 wake-up resumes them. [ ] Opus S-1: render_mt_defaults into stg_1213\gates.sh (coord).
 - [x] 00:15 ms35-s1-r4 STARTED on queue 9 (pin 66B6FD29 / 9B56D394). [x] 00:24 exit 0: B1 0 errors + B4 0 'Off for 10 s'
   on g_reblur / g_sharc / g_aohit / g_play, B2 PASS, PASS B3 t17, N/A B3 t16. [x] 00:2x MERGED ms35idle_1213 0370835cb into
   helper_ab_1201 = 41aca4c70 (pushed). [ ] next: one rec / plain / rp build at 41aca4c70, lab pin switch (S-2) to
