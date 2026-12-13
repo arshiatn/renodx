@@ -173,7 +173,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   report facts (coord_\cpu_report_facts_1213.md); Opus High a64_ab S1 + C2 + R1.8 + Discord batch prep (S\discord_1214\, do
   NOT start); Opus High R-1819 void fix; Opus xHigh W1-B R-1824 S3b; Opus High W1-C recdi fix round. NEXT: W1-D boil plant,
   f16 results, G1C B0 reading, R-1590 defaults (Opus xHigh, after the CPU report), R-1856, ETL SHOULDs.
-- [ ] 21:1x (date 21:16) ms35-s2 exit 8 (21:11): its first Nsight trace's ngfx attach timed out while wave 1 built (commit 33 GB,
+- [ ] 21:1x (date 21:12) ms35-s2 exit 8 (21:11): its first Nsight trace's ngfx attach timed out while wave 1 built (commit 33 GB,
   +15.9 GB growth baseline), the retry traced (nsight\runs\ns_ms35_1213_210949_battle_a1 table.txt) but gpu_trace exit 1 -> job
   stop. TIMING RUNS ALONE: c969-ns + all shd3-* lines RE-HELD (backup .before_timehold_2115); pic steps run (ms35-s1-r2 now,
   r970g-t3bg next). [ ] QUIET WINDOW after wave 1 (no agent building): add 'ms35-s2-q' (same command; state holds ms35-s2 = 8),
