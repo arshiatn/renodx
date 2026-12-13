@@ -261,6 +261,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   s1r3 + lifetime jobs, queue lines back; A NITs + rp rebuild. Then merges into helper_ab_1201 (order per the recdi review).
   [x] 22:12 ms35idle-lt (OLD build 1B399A10) exit 0: 'PASS: the real-helper lifetime regression' (all 10 rows, incl. 12 s quiet
   remakes and the 20 s answer wait); re-run on the SHOULD-1 build as ms35idle-lt2.
+- [ ] 23:2x WAKE-UP (5-hour limit hit ~22:2x; reset 23:20): queue 9 alive (pid 21364), GPU free, no game, only the 0-thread
+  zombie game_code_test 15916. 3 agents stopped by the limit RESUMED (SendMessage): R-1590 gates, helper fix rounds (ms35idle
+  SHOULD 1 + r1819h NITs), Fable f16 P1 / P2 + ms35 B3. recdi DELTA REVIEW APPROVE (recdi_1213\rv_opus_delta_1213.md: no MUST;
+  S-1 resident A/A before first resident use; S-2 switch lab pins in one step; S-3 S3 follow-up with s8; merge order recdi ->
+  r1819h -> ms35idle, no conflicts). [x] MERGED recdi_1213 into helper_ab_1201 = e4931fffd (pushed; temp worktree
+  D:\RenoDX_wt\hab_merge_1213 kept for the next merges, no junctions). [ ] f16i SHADER FIX agent RUNNING (Opus High).
 - [ ] 22:0x W1-C RECDI FIX ROUND DONE: recdi_1213 db5a517f1 (617a607ca -> 13b6ddecf fixes -> db5a517f1 public snapshot fns), pushed,
   not merged. M1 harness FormatPlayable + lab RECORDING_FORMATS 1..2 (lab tests 43 / 43, 48 / 48; new harness_fix scene_4k
   33fd1c5d), S1a / S1b / S1c / S2 / S4 + NITs; S3 NOT taken (reason in recdi_1213\fix_round_1213.md). Byte gate PASS (headers
