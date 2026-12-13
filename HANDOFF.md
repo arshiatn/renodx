@@ -77,6 +77,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 17:5x R-1824 GATE MERGED into hab = 348284bde (Opus APPROVE, no MUST; SHOULD: the next reference run checks meta's
+  sharc_scene_scale vs the log's 'sharc: scene scale' line). RECDI DONE 617a607ca (recording format 1 -> 2: DI request, light surface,
+  DI textures recorded; player rebuilds them; byte gate PASS; harness proof: frame_3 play "waits 3, enters 4" like live). FINDING
+  (to verify): at hab no add-on builds a light surface / sends RT_DI_LIGHTS (add-on half only on s8_1211 68e1167b1, no host wiring)
+  -> in game the unified PT mode cannot enter even live -> SPMIS view-1 (in-game) waits for S8, or moves to v35 harness recordings
+  (frame_3) / option B (BARS change = Fable). OPUS xHIGH REVIEW RUNNING (recdi_1213\review_opus_1213.md, verifies the finding).
+  [ ] SPMIS view-1 route: ATN / Fable after the review (box).
 - [ ] 17:4x BOIL PLANT FIXED 2d78df3fd (boilplant_1213; proof: planted reservoir was W 0 / M 4 / light 0; whole valid reservoir now,
   reference builds + hybrid only, unified twin keeps x100; byte gate PASS; c17 64 frames: filter OFF moves 7 texels max 4.88, filter
   ON W 0 / M 0 but 4 texels differ max 1.6e-4) -> OPUS xHIGH REVIEW RUNNING (review_opus_1213.md). R-1856 DESIGN DONE
