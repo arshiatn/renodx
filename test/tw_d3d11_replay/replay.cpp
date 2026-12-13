@@ -1092,6 +1092,9 @@ static std::optional<size_t> InstallShaderLog(ID3D11Device* hooked_device, ID3D1
 static json settings_override;
 // --chain 2 (3.5, S10): 1 while the second run of a chain replays (its host inputs alone set again, the frame one on).
 static int chain_run = 0;
+// --exact: bounce.sun_draw's B5-c draws (light_bounce.hpp's source_dump: the apply's source and raw arm, made under
+// pass_dump::Recording() alone) when its dump holds them, as outputs; never in --time (they are not the apply's work).
+static bool b5c_source = false;
 
 // An event's --settings / --case values; null: none.
 static const json* CaseOf(const std::string& event_name) {
@@ -2099,6 +2102,9 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
   runtime.apply_per_pixel = Value(event, "bounce.apply_per_pixel") != 0.0;
   runtime.denoise = Value(event, "bounce.denoise") != 0.0;
   runtime.directional = Value(event, "bounce.directional") != 0.0;
+  // D5 as the dumped draw chose it (apply_rounding::On; a dump from before the value: off, as then).
+  runtime.round_apply_switch = (Value(event, "bounce.round_apply") != 0.0) ? twattila::apply_rounding::Switch::ALL
+                                                                           : twattila::apply_rounding::Switch::RAW;
   Replayed out = {.replayed = true};
   if (const auto value = case_value("apply_per_pixel")) {
     runtime.apply_per_pixel = *value != 0.f;
@@ -2169,12 +2175,20 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
                                     .diffuse_rule = settings.diffuse_rule};
   bool posted = false;
   const uint64_t traced_before = objects.traced_frame;
+  // No dump frame is open here, so Recording() alone switches the source draws on (every pass_dump site returns early).
+  const bool source_draws = b5c_source && Find(frame, event, "after", "bounce.apply_source") != nullptr;
+  dump::internal::recording.store(source_draws);
   Stamp(0);
   const bool bypass = RunDraw(bounce::OnSunDraw, sun_draw, event["host"]["draw"], &posted);
   Stamp(1);
+  dump::internal::recording.store(false);
   dump::internal::checking.store(false);
   out.mismatches = dump::internal::state.mismatches;
   out.outputs.back().second = objects.previous_camera.Get();  // KeepCamera's (made again when the camera's size differs)
+  if (source_draws) {
+    out.outputs.insert(out.outputs.end(), {{"bounce.apply_source", objects.apply_source.texture.Get()},
+                                           {"bounce.apply_raw_arm", objects.raw_arm.texture.Get()}});
+  }
   out.checks = {{"bypass returned", bypass}, {"traced_frame == frame", objects.traced_frame == runtime.frame}};
   // Its passes' names (light_bounce.hpp:588-762; the *_sh ones with Directional Light Bounce, single-sampled here).
   const std::string sh = (objects.directional ? "_sh" : "");
@@ -4220,6 +4234,7 @@ int main(int argc, char** argv) {
   if (const auto path = option("--exact"); !path.empty()) {
     Frame frame;
     if (!LoadFrame(path, &frame)) return 1;
+    b5c_source = true;
     const bool all = Exact(frame, option("--out"), option("--against"));
     PrintDebugMessages();
     return all ? 0 : 1;
