@@ -77,6 +77,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 18:0x ETL READERS READY (b11etl_1213\bars2\read_bars.py 33c7059d, selftest 46 / 46; README 91be058e; verdicts_etl2_1213.md):
+  POOL2 T-1595 / T-LOCK2 / SUM PASS but the row stays INVALID (R-1595 golden never judged). T-FM2 PASS. KPAIR K1-K3 INVALID (pair below
+  each floor: the windows end just before the pair's cost, 940 samples on 0xa4fecc; a re-written window = new bar -> Fable box).
+  C12C kernel control + H1-H3 PASS. T-SQ PASS (J13 still FAIL on L-3; T-SQ2 loss -2.21 ms/f vs A/A 1.27, recorded). B-R G-R3 NOT PASS,
+  G-R3c holds, G-R4 NOT JUDGED. R-1546 BELOW THE BAR, FASTER (Q1 applies) [ ] coord ruling: its address file sha is in no merge note.
+  COORD RUNS as tables land: R1554 (R54V / R54S / R54SA), C512S, CPAIR (CS1T / CS1A / CPAIR), CENSUS (CTB1 / SB / N1 / S5L / PMC /
+  CAMPW / CETW): python -I -B ...\bars2\read_bars.py <BAR> --md ...\bars2\verdicts_etl2_1213.md. Tables 15 / 28.
 - [ ] 17:5x BOIL PLANT review = APPROVE WITH FIXES (boilplant_1213\review_opus_1213.md; merges clean onto 64ed95275; production bytes
   unchanged; the plant is a valid wiring test of RTXDI's filter). Residual explained: the drop sets M 0 where no-plant keeps M 4 (ReuseTexel
   + history count M), so byte equality with N_on can never pass. [ ] FIX ROUND (box, no agent after 18:00): MUST forced-empty control
