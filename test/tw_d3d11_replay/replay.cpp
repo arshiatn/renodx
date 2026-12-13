@@ -36,6 +36,8 @@
 //     the open OwnPass (3.6, S6)
 //   --crumbs (--exact, never --time): each draw-hosted replay's passes one at a time, a "crumb" line as each finishes
 //     (Crumb); --debug-layer (never --time): the D3D11 debug layer on, its errors and warnings printed ("debug" lines)
+//   --b5c-source (--exact): bounce.sun_draw also runs its B5-c source draws and writes bounce.apply_source /
+//     bounce.apply_raw_arm to --out, when its dump holds them
 //   replay.exe --profile [<exe name> ...]                            the driver profile's filtering keys (NVAPI DRS, read only)
 // Replayed: sss.compute (screen_space_shadows' Compute), ssr.build / ssr.resolve (ssr_hiz), ao_filter.filter, and the
 // draw-hosted ones (d3d11_draw_replay.md 3): ao.draw and bounce.sun_draw through the modules' own callbacks (the tests'
@@ -1092,8 +1094,9 @@ static std::optional<size_t> InstallShaderLog(ID3D11Device* hooked_device, ID3D1
 static json settings_override;
 // --chain 2 (3.5, S10): 1 while the second run of a chain replays (its host inputs alone set again, the frame one on).
 static int chain_run = 0;
-// --exact: bounce.sun_draw's B5-c draws (light_bounce.hpp's source_dump: the apply's source and raw arm, made under
-// pass_dump::Recording() alone) when its dump holds them, as outputs; never in --time (they are not the apply's work).
+// --exact --b5c-source: bounce.sun_draw's B5-c draws (light_bounce.hpp's source_dump: the apply's source and raw arm, made
+// under pass_dump::Recording() alone) when its dump holds them, as outputs (about 166 MB more per bounce event at 4K, so
+// only when asked); never in --time (they are not the apply's work).
 static bool b5c_source = false;
 
 // An event's --settings / --case values; null: none.
@@ -2103,8 +2106,8 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
   runtime.denoise = Value(event, "bounce.denoise") != 0.0;
   runtime.directional = Value(event, "bounce.directional") != 0.0;
   // D5 as the dumped draw chose it (apply_rounding::On; a dump from before the value: off, as then).
-  runtime.round_apply_switch = (Value(event, "bounce.round_apply") != 0.0) ? twattila::apply_rounding::Switch::ALL
-                                                                           : twattila::apply_rounding::Switch::RAW;
+  runtime.round_apply_switch = ((Value(event, "bounce.round_apply") != 0.0) ? twattila::apply_rounding::Switch::ALL
+                                                                            : twattila::apply_rounding::Switch::RAW);
   Replayed out = {.replayed = true};
   if (const auto value = case_value("apply_per_pixel")) {
     runtime.apply_per_pixel = *value != 0.f;
@@ -2168,7 +2171,8 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
     Restore(frame, out.outputs[index].second, Find(frame, event, "before", out.outputs[index].first));
   }
 
-  Expect(frame, event, {"bounce.constants", "bounce.constants_prepare", "bounce.constants_trace"});
+  // bounce.constants_source: checked only when the B5-c source draws upload it.
+  Expect(frame, event, {"bounce.constants", "bounce.constants_prepare", "bounce.constants_trace", "bounce.constants_source"});
   const bounce::SunDraw sun_draw = {.standard = Value(event, "bounce.standard") != 0.0,
                                     .gbuffer_slot = static_cast<UINT>(Value(event, "bounce.gbuffer_slot")),
                                     .camera_slot = static_cast<UINT>(Value(event, "bounce.camera_slot")),
@@ -4234,7 +4238,7 @@ int main(int argc, char** argv) {
   if (const auto path = option("--exact"); !path.empty()) {
     Frame frame;
     if (!LoadFrame(path, &frame)) return 1;
-    b5c_source = true;
+    b5c_source = std::ranges::find(arguments, "--b5c-source") != arguments.end();
     const bool all = Exact(frame, option("--out"), option("--against"));
     PrintDebugMessages();
     return all ? 0 : 1;
