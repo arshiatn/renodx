@@ -261,10 +261,28 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   ms35_s1r4_job.ps1 65f953e5 (backups .before_fablep_1213); judge selftest 4 / 31, mutants 21 / 21, 21:08 re-judge FAIL B5-c /
   B5-d INFO; r4 -DryRun exit 0. [x] 00:1x ms35-s1-r4 UN-HELD (backup .before_r4unhold_1214). [ ] after PINS['new']: selftest
   4 / 31 + mutants 21 / 21 + README judge sha (f16 lane). [ ] ship on N/A B5-d only the 'Listable' hashes (coord). [ ] f16 B5-d: one start with >= 30
-- [ ] 00:1x W1-D BOIL PLANT FIX ROUND RUNNING (Opus High): E_on control + bar before data, unified twin x100 check, SHOULDs, c17
-  64-frame proof; then Fable xHigh + one Opus check of the new bar, then merge (coord).
   timed refreshes before any refreshing kind / MSAA (f16 lane). [ ] t16 / u89 bind smoke with the first NRD_BOUNCE_MOTION build
   (R-1022 / R-1814). [ ] g_play NRD front cause + bar; fix ms35_jobs.ps1 header (ms35 lane). [ ] use-log motion entry (SHOULD).
+- [ ] 00:1x W1-D BOIL PLANT FIX ROUND RUNNING (Opus High): E_on control + bar before data, unified twin x100 check, SHOULDs, c17
+  64-frame proof; then Fable xHigh + one Opus check of the new bar, then merge (coord).
+- [ ] 00:1x R-970 GLOW DESIGN DONE (round_notes\plan_1117\designs\d_r970_glow_1213.md CC215BB8): 'glow' = Torch and Fire Light
+  in Fog (rt_fog fog_lights), not the sun fog (sun fog stays MARGINAL -> ATN's eye). RR keeps the same share; the glow arrives
+  with 3-9x the noise (per-point binomial pick + squared spacing). Chosen G2: same grid / 8 rays, stratified pick + distance in
+  the light's reach; arms O (official, equiangular) / P / U ([OURS]); bars before data on a new glow-only feed; T-G 22 rows
+  ~4.2 GPU min + C-970g ~9 min. [ ] Fable xHigh math review -> rv_fable_r970_glow_1214.md + Sonnet High fit review ->
+  rv_sonnet_r970_glow_1214.md (RUNNING), then one Opus check. [ ] ATN Q1: go for own arms P / U beside O (AGENTS rule).
+  [ ] ATN Q2: accept removing the distance banding of small far torches (look change). [ ] rrg-3: before deleting t3bg keep
+  FOGTA_fog_truth.bin + FOGTB_fog_truth.bin, record FOG4G_67000_out.bin's full sha.
+- [ ] 00:1x f16j SONNET REVIEW (f16g_1213\f16j_rv_sonnet_1213.md): APPROVE-WITH-FIXES, 0 MUST. Identity correct; precise
+  at :165 costs the +0.055 ms. SHOULDs: (1) offline replay never reproduced the 39,984 in-game misses -> the in-game B5-c
+  re-run is the real gate; decide its acceptance row first; reword 'driver compile' cause as inference; (2) float_grid.hlsli:63
+  precise also reaches Divinity 1 + 2 apply shaders, unbuilt + unmeasured -> build + time both or split the header change;
+  (3) '--time unchanged' false (D5 dumps now time D5). NITs: replay.cpp:2106 parens, --exact noise, cost number in commit.
+  [ ] Opus review RUNNING; then one fix round (f16 lane).
+- [ ] 00:1x R-1590 FIX ROUND gates so far: render_mt defaults 180 ok; mutant r6 FAILS as it must; add-ons 61 warnings; plugin
+  0 failures, A2 same bytes eaa946b4; tw_unit_shadows x64 / x86 pass; F7 111 / 111 incl. revision-6 cases; F7 mutant r6 FAILS
+  as it must. [ ] mutant fm0 plugin run (running 00:16), WARP, stamp, push (agent).
+- [x] 00:15 ms35-s1-r4 STARTED on queue 9 (pin 66B6FD29 / 9B56D394).
 - [ ] 21:5x ms35 IDLE RELEASE = HELPER BUG (R-1858's open inline case, HANDOFF NIT 5): the 10 s count starts at the last request's
   START (main.cpp:1970 / :1993 / :2000), checked at each request tail (:2250) + 1 s wakes (:1741); R-1858's guard (:1484-1491) only
   covers queued work, so an inline request (a kind's first / first after a reopen) counts its run as idle. GBV ~20 s inline
