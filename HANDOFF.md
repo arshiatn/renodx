@@ -191,6 +191,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   .before_r1824s3b_1213). Read S3b from job.code + log.txt 'S3B <word> (exit <n>)', never the queue exit alone. Fable rows:
   [ ] R-1824 GATE field smoke (~15 GPU s or folded into the next reference job); [ ] R-1824 / R-414 LEFT_OUT drops cache_radiance
   that same_route reads; [ ] w9har files_judge rule K note.
+  [x] 21:5x r1824-s3b DONE: job.code 0, log 'S3B PASS (exit 0)' (D:\RenoDX_runs\r1824g_1213\s3b_1213_215326; judge selftest 49):
+  'full' on the harness quality scene renders ONE reference at SHaRC scene scales 35 / 40 / 50 (ref DDE0B9E6); same_route and
+  recorded scenes need their own rows. [ ] R-1824 next: those rows + the 3 Fable rows above.
 - [ ] 21:3x DISCORD BATCH READY (S\discord_1214\: run_discord_1214.ps1 + README.md; ONLY on ATN's word, before 13:00 12-14):
   old R-847 showcase kinds a = Attila 64, b = + PerfFix, c = + plugin, d = + ReShade + add-on; pkg_sol1359 (exe d56ec7a2, PerfFix
   9ed953ce), 4K, default battle UI, c / d loader cap off. Default sb + ctb 8 starts ~38 min 1.2 GB; -WithN1 12 starts ~54 min.
