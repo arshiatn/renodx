@@ -1701,8 +1701,9 @@ int main(int argc, char** argv) {
                {SOUND, "SoundGuard", "abc", false}, {AVX2, "GameCodeAvx2", nullptr, true},
                {AVX2, "GameCodeAvx2", "0", false}, {AVX2, "GameCodeAvx2", "2", true},
                {LOS, "LineOfSightLanes", nullptr, false}, {LOS, "LineOfSightLanes", "1", true},
-               {LOS, "LineOfSightLanes", "2", true}, {MEMO, "FatigueMemo", nullptr, false},
-               {MEMO, "FatigueMemo", "2", true}, {POOL, "SoldierPool", nullptr, true}, {POOL, "SoldierPool", "0", false},
+               {LOS, "LineOfSightLanes", "2", true}, {MEMO, "FatigueMemo", nullptr, true},
+               {MEMO, "FatigueMemo", "0", false}, {MEMO, "FatigueMemo", "2", true},
+               {POOL, "SoldierPool", nullptr, true}, {POOL, "SoldierPool", "0", false},
                {POOL, "SoldierPool", "2", true}, {PREFETCH, "ContactPrefetch", nullptr, true},
                {PREFETCH, "ContactPrefetch", "0", false}, {PREFETCH, "ContactPrefetch", "2", true}}) {
         const std::string entry = std::string("Attila64Plugin.Values|") + name;

@@ -4,7 +4,7 @@
  */
 
 // The plugin's sites against the game file itself: maps the Linux build's load segments at their addresses (read and
-// write; executed only around the sprite site, last), applies the loader's stack-check rewrite, and checks the build
+// write; executed only in the fatigue lookup, which the DLL's init probes, and around the sprite site, last), applies the loader's stack-check rewrite, and checks the build
 // id and every site's window, the hook, the patch or the mid-function stub through the fake loader, controls that
 // must be refused, the shadow row's instructions, the rest pack's call, the grass and sprite rows' layout facts and
 // camera getters, each engine value's static constructor call (tweaks.h: the object, its name and its default), and
@@ -29,6 +29,7 @@
 #include <utility>
 #include <vector>
 
+#include "../fatigue_memo.h"
 #include "../game_code.hpp"
 #include "../hooks.hpp"
 #include "../loader_api.h"
@@ -940,6 +941,15 @@ int wmain(int argc, wchar_t** argv) {
   // code); its bit is not in the default, so its lane says off.
   constexpr uint32_t HAND_OVER_OFF = uint32_t{ENGINE_OFF} << ENGINE_HAND_OVER_SHIFT;
   constexpr uint32_t HAND_OVER_DIFFERS = uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_HAND_OVER_SHIFT;
+  // The fatigue memo is on by default, and its init step probes the game's lookup through the loader's original: that
+  // function (a leaf: its entry, then its body, the memo's first held code) is executable for this init and the
+  // copies' below.
+  constexpr uint32_t LOOKUP = fatigue_memo::ENTRY_SITES[fatigue_memo::ENTRY_LOOKUP].address;
+  static_assert(fatigue_memo::HELD_CODE[0].lo == LOOKUP + fatigue_memo::ENTRY_BYTES);
+  DWORD lookup_protection = 0;
+  Expect(VirtualProtect(at(LOOKUP), fatigue_memo::HELD_CODE[0].hi - LOOKUP, PAGE_EXECUTE_READWRITE, &lookup_protection)
+             != FALSE,
+         "fatigue memo: the game's lookup executable for the init's probe");
   const Plugin plugin = ExpectPluginDll(api, argv[1], false, ENGINE_NOT_USED_YET, ENGINE_NOT_USED_YET, ENGINE_OFF);
   Expect(!Logged("battle step: "), "battle step: init finds the code that was read");
   Expect(!Logged("contact split: ") && plugin.block != nullptr

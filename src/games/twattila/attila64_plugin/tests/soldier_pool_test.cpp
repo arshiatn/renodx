@@ -1732,6 +1732,10 @@ int wmain(int argc, wchar_t** argv) {
     // written window holds an address of its case's copy of the DLL. The I-2 (w) cases of our list sort's windows
     // delete the key in `change`.
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, L"0", ini_path.c_str());
+    // The fatigue memo (on without a key; fatigue_memo_test.cpp has its cases) hooks two of the game's functions behind
+    // the pools, in blocks whose place moves with the pools' own: off, so a case's game code is its pools' and rows'.
+    // The init order case below sets the key in `change`.
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FATIGUE_MEMO, L"0", ini_path.c_str());
     for (const Group& other : groups) {
       if (&other == &group && pool_key >= 0) {
         WritePrivateProfileStringW(INI_VALUES_SECTION, other.key, std::to_wstring(pool_key).c_str(), ini_path.c_str());
