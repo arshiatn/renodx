@@ -77,6 +77,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 17:5x f16 Opus check = AMEND, ALL 14 APPLIED (f16g_1213\opus_check_f16g_1213.md; change 6: noise = |S2a - S2b| for every
+  family; change 9: per-row INVALID + validity checks; job 87274b00, judge 81e8ec4f, mutants 06fa4157; selftest 2 / 2 + 23 / 23; Fable's
+  21 / 21 killed; dry runs exit 0). Batch f16 = S2, S1, S3, S2 ~27 min, ~6.4 GB (16.8 worst); stop if the first S2 is INVALID; B3-b GPU
+  step after. FABLE DELTA RE-CHECK of changes 6 / 9 RUNNING (fable_f16g_delta_1213.md, started 17:53) -> f16 joins the batch on
+  APPROVE.
 - [ ] 17:5x R-1856 Sonnet review = APPROVE WITH FIXES (r1856_1213\review_sonnet_1213.md): MUST 1 PASS may not close R-1856 (the
   composite is in neither W1h nor RB1: scope the wording, keep a composite arm open); MUST 2 add PI_F <= 1.5 over J_F; MUST 3 judge
   T1's F1h_s0 / s1 (known patch) and require FAIL (-6 rows); MUST 4 negative control F1_s7..s9 must not FAIL. [ ] FIX ROUND (box:
