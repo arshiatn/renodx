@@ -495,14 +495,15 @@ inline constexpr int DETAIL_POOL_DEFAULT = 1;
 // Faster Scenery List Sort for the next start, a whole number (ProfileInt): the game code row's list sort windows
 // (list_sort.hpp). 0 leaves the game's own calls there (the windows are still checked; text that is no number reads
 // as 0); any other number, or no key, writes each window whose group is in, with Faster Game CPU Code not 0. A window
-// that holds another party's sort (PerfFix rewrites three) is left to it, whatever the key says. The add-on has no
-// row for it yet.
+// that holds another party's sort (PerfFix rewrites three) is left to it, whatever the key says. The add-on writes 0
+// or 1 while the game code row is offered (a hand-written line is written back to the row's value).
 inline constexpr wchar_t INI_OBJECT_LIST_SORT[] = L"ObjectListSort";
 inline constexpr int OBJECT_LIST_SORT_DEFAULT = 1;
-// A test arm, in [Attila64Plugin] and never written by the add-on: exactly 1, with ObjectListSort and Faster Game CPU
-// Code on, has each written list sort window leave its list to the sort that stood there and sort a copy with ours
-// (list_sort.hpp CensusListEntry): the differences are counted per window, in one log line at the 10,000th and at the
-// 100,000th list, and one frame's lists go to SORT_CENSUS_FILE beside the loader's exe. Not for a timed start.
+// A test arm, in [Attila64Plugin] and never written by the add-on: exactly 1, with ObjectListSort (not 0, or no key)
+// and Faster Game CPU Code on, has each written list sort window leave its list to the sort that stood there and sort
+// a copy with ours (list_sort.hpp CensusListEntry): the differences are counted per window, in one log line at the
+// 10,000th and at the 100,000th list, and one frame's lists go to SORT_CENSUS_FILE beside the loader's exe. Not for a
+// timed start.
 inline constexpr wchar_t INI_SORT_CENSUS[] = L"SortCensus";
 inline constexpr wchar_t SORT_CENSUS_FILE[] = L"renodx_attila64_sort_lists.bin";
 // Two Shadow Cascades Under Rays for the next start, a whole number (ProfileInt): exactly 1 writes Medium's cascade

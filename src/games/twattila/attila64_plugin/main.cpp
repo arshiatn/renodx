@@ -1036,13 +1036,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     // The scenery list sorts (list_sort.hpp): each window, the game's two calls of its own sort of one draw list,
     // becomes `call qword [rip + 2]; jmp short +8` and, in its last 8 bytes, the address of that window's entry: no
     // slot and no code near the game. A window is a group of its own with the two game functions it called as its
-    // held code, so one that is refused keeps the game's calls and the others go on. Written only with both value
-    // keys on; else the windows are checked and their groups stay in. A window that holds another party's sort is
-    // left to it, whatever the keys say.
+    // held code, so one that is refused keeps the game's calls and the others go on. Written only with neither value
+    // key 0; else the windows are checked and their groups stay in. A window that holds another party's sort is left
+    // to it, whatever the keys say.
     {
       const bool list_sort_key = values_int(INI_OBJECT_LIST_SORT, OBJECT_LIST_SORT_DEFAULT) != 0;
       list_sort::loader_log = loader->log;
-      // The test arm SortCensus: each window that is written (below: only with both value keys on) gets its census
+      // The test arm SortCensus: each window that is written (below: only with neither value key 0) gets its census
       // entry, which leaves the list to the window's own game functions and sorts a copy (list_sort.hpp
       // CensusListEntry); the one-frame file goes beside the loader's exe.
       const bool census = ini_int(INI_SORT_CENSUS, 0) == 1;
