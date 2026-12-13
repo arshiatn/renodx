@@ -77,7 +77,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
-- [ ] 17:3x SPMIS Opus check = AMEND (spmis_1211\opus_check_judge_fix_1213.md): Fable's REJECT stands (live judge A1C44FFA stays;
+- [ ] 17:2x SPMIS Opus check = AMEND (spmis_1211\opus_check_judge_fix_1213.md): Fable's REJECT stands (live judge A1C44FFA stays;
   its selftest misses 5 tail-rule mutants = test gap). PLAY PROOF: v34 d1lrrec recording -> "Unified mode GI waits at frame 61290:
   no primary.", no "enters" (recording: Log Details off, NO light surface). -> SPMIS view-1 rows + the d1lowrec game start HELD
   (out of tonight's batch unless the fix lands). Coord pick = option A: RECDI LANE RUNNING (Opus High, D:\RenoDX_wt\recdi_1213 from
