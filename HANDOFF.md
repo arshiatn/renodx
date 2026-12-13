@@ -77,6 +77,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 18:1x R-1820 Fable = AMEND (r1820s_1213\fable_r1820s_1213.md 7AE85F3F): the judge half must NOT go live as DF648122. A2: any two
+  naming versions in a cell = INVALID (v1 counters move 0.013 ms between path tracing / radiance cache); A1: a flip found per trace =
+  INVALID (FLIP-as-information hid a slower pass); A3: exit-6 guard checks all 64 hex, gap first. No-change proof holds (12 jobs, 40
+  traces). Patched files copied to r1820s_1213\fable_patch_1213\ (judge A3E18E24 60 / 60, cgj CB46782E, swap 3FD769A7, diffs +
+  apply script). [ ] ONE Opus check (box), then the judge swap in a gap with no ns step + re-pin ms35_jobs.ps1:63 / ns_c969_job.ps1:47
+  to the new judge sha. Queued ns steps (ms35-s2, c969-ns, shd3-ns) still read the OLD live judge 66DC9DB9 meanwhile.
 - [ ] 18:1x R-1856 Fable = AMEND (r1856_1213\fable_r1856_1213.md 6F88BEA3; 4 MUST, 7 SHOULD; FAIL side sound, faults on PASS):
   MUST 1 floor-scaled PASS bar on every tile (3x4 + 6x8: a patch lifting its own floor escapes J; seen 1.95x / 1.43x outside J);
   MUST 2 cell B picture by the pair estimate, out plane at m2; MUST 3 6 seeds minimum (3 seeds miss a 1-in-3 patch 30 %); V5 to
