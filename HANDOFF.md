@@ -36,6 +36,19 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   D:\RenoDX_WPR by name; KEEP TIPW (102402) / TIPW2 (102947) / D1PW (123510) / D1PW2 (124045) and the pre-12-13 ETLs; the INVALID POOL2
   (124623) and CETW (133052) ETLs go too. The 12-05 night1 d11 dumps (13 + 16 GB) were MOVED (not deleted) 15:0x to
   C:\RenoDX_hold\d11_dumps_1205\ (robocopy /MOVE, 0 failed; nothing reads them); delete them there once G1C's re-record is valid. D: 179 GB free.
+- [ ] 15:4x RESUMED on the other account (ATN: no in-game batches until he says; GPU plan on; 8 + 1). PDB fix DONE: Opus xHigh check of
+  Fable's ruling = AMEND (b11etl_1213\opus_check_pdbid_1213.md: A1 bad tables misnamed the pool as PickCores; A2 after_b11 section 3 stale;
+  A3 thread rule missing (los_tid null, Sol's workers all sol-other); A4 B-R needs a reader on the right PDB). Fix agent: rsds_find pairs by
+  pid + base (--pids, END line, selftest), pick by game-pid GUID + file cross-check, .done only on M5; T0 now stamps plugin / add-on PDB GUIDs;
+  B11_TIPW / TIPW2 re-made right (PoolEntry 1.80 / 1.72 ms/f, TakeBatch, no _setmbcp_nolock). Driver RESTARTED 15:37 (pid 30260; re-stamps
+  TIPW / TIPW2, then PFX0..CETW between queue steps). Running: fix agent items 2-3 (pool_lock_rows END / pid pairing; after_b11 section 3 +
+  which pool_lock_rows version: judge pins f787b216 = lt6 .before_sumlive, current ceddd781: coord decides); Fable xHigh A3 thread rule +
+  A4 B-R reader (fable_threads_bR_1213.md), then one Opus xHigh check.
+- [ ] 15:4x GPU LANES (coord_\gpu_ready_1213.md): ms35-s1-r2 job (R-1812 / R-1824, Opus Medium), c969-ns Nsight job (R-969, Opus High),
+  rrb-7 NITs (Opus Medium), ports under RR = requested state (R-969 SHOULD 3, Opus xHigh, branch ports_rr_1213), R-1820 tool items (Opus
+  High, .next + swap between steps), R-1847 Fable xHigh ruling (coord_\fable_r1847_1213.md, then Opus check), R-976 Rome 2 check (Sonnet).
+  Queue lines come back to the coord (one writer); put ms35-s1-r2 + c969-ns before shd3-s. R-1857 TICKED (c49 + c17 PASS at Full).
+  Next wave: R-976 S4 helper fixes, R-1824 GATE + S3b, R-1849 a1..a4 decision after a4 (explain a1's rt_pt_primary_a +0.065 ms first).
 - [ ] R-817 G1C (b11 -From 75 / the d11 path) = a GAME run: WAITS for ATN's word (no game batches on this account); needs D: >= 222 GB.
 - [x] Plan: R-020 ticked (J9: no gain, render core stays held); R-033 ship view done, siege-tower view open (no replay); plan_check CLEAN.
 - [ ] ATN questions open: J7 B-PFX FAIL (TIPW 9.24 vs PFX0 9.39 steps/s; same-batch TIPW2 9.40; ETL block time first), J11 K17 FAIL
