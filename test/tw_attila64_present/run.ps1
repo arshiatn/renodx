@@ -340,13 +340,27 @@ $listWarmCases = [ordered]@{
   plugin_list_warm_default = @{ plugin = '1 524291 0 2 524291'; ini = @(); offered = '0x80003'; tried = '0x80003' }
   plugin_list_warm_refused = @{ plugin = '1 3 0 2 524291'; ini = @('ListWarm=0'); offered = '0x3'; tried = '0x80003' }
 }
+# The port's settings revision 6 (Faster Fatigue Lookups on by default, R-1590) the same way, through the game code
+# row's Faster Fatigue Lookups (rows 0x403): FatigueMemo=0 saved, as by a build whose row was Off by default, the key
+# absent (on). plugin_fatigue_memo_revision_6: the ini at revision 5: the saved Off is cleared once, the row at its
+# default On: nothing written. plugin_fatigue_memo_saved_off: revision 6 already run: the saved Off stays, 0 written
+# against this start's 1.
+$fatigueMemoValue = '[Total War] 64-bit Attila: engine value FatigueMemo'
+$fatigueMemoCases = [ordered]@{
+  plugin_fatigue_memo_revision_6 = @{ plugin = '1 1027 0 2 1027'; ini = @('FatigueMemo=0'); revision = 5; offered = '0x403'
+                                      tried = '0x403' }
+  plugin_fatigue_memo_saved_off = @{ plugin = '1 1027 0 2 1027'; ini = @('FatigueMemo=0'); revision = 6; offered = '0x403'
+                                     tried = '0x403'; value = "${fatigueMemoValue}: 0x0 at the next start (this start: 0x1)" }
+}
 foreach ($group in @(@($gameCodeValue, $gameCodeCases), @($spriteShadowValue, $spriteShadowCases),
-                     @($nodeClearsValue, $nodeClearsCases), @($listWarmValue, $listWarmCases))) {
+                     @($nodeClearsValue, $nodeClearsCases), @($listWarmValue, $listWarmCases),
+                     @($fatigueMemoValue, $fatigueMemoCases))) {
   $valueLine, $restartCases = $group
   foreach ($name in $restartCases.Keys) {
     $restartRow = $restartCases[$name]
     $table[$name] = @{
       addon = 'current'; args = 'd3d11 fixed upgraded plugin'; encoding = 0; plugin = $restartRow.plugin; ini = $restartRow.ini
+      revision = $restartRow.revision
       lines = @($identity, $mapped, "[Total War] 64-bit Attila: engine plugin ready, rows offered $($restartRow.offered)",
                 "[Total War] 64-bit Attila: engine plugin rows tried $($restartRow.tried)") + @($restartRow.value | Where-Object { $_ }) + $upgraded
       forbid = @('engine plugin not installed', 'callbacks registered', 'engine scales active', 'engine plugin notices') +

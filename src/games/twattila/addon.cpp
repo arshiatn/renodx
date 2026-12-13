@@ -4597,7 +4597,7 @@ bool AttachAddon() {
   // by default. 2, the 11-28 batch's defaults: Effects on All Cores Automatic, Keep Render Core Free on. 3, Building
   // Model Detail Distance's start value copied from Grass Detail Distance (below). 4, Soldier Part Detail Distance's from
   // Model Detail Distance (below). 5, Skip the Game's Shadow Map Work on (after 3 / 4: ClearSavedRows raises the
-  // revision they test). A later port default change takes the next number.
+  // revision they test). 6, Faster Fatigue Lookups on. A later port default change takes the next number.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracingDenoiser", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured"});
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
                                               "DrawRecordingColourB", "DrawRecordingFamilies", "AnimationRowsWorkers", "ParallelInstanceFill",
@@ -4630,6 +4630,7 @@ bool AttachAddon() {
       reshade::set_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", 4);
     }
     twattila::graphics_page::ClearSavedRows(5, {"RayTracedSkipShadowPass"}, "Attila64SettingsRevision");
+    twattila::graphics_page::ClearSavedRows(6, {"FatigueMemo"}, "Attila64SettingsRevision");
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);

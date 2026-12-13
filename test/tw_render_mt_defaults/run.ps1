@@ -126,6 +126,12 @@ $rev3_write = $text.IndexOf('reshade::set_config_value(nullptr, global.c_str(), 
 $revision_skip = if ($rev4_copy -ge 0) { $text.IndexOf('if (saved >= revision) continue;', $rev4_copy, [StringComparison]::Ordinal) } else { -1 }
 Check ($rev3 -ge 0 -and $rev3 -lt $rev3_copy -and $rev3_copy -lt $rev4_copy -and $rev4_copy -lt $revision_skip -and $revision_skip -lt $rev3_write `
        -and $rev3_write -lt $text.IndexOf('renodx::utils::settings::Use(DLL_PROCESS_ATTACH', [StringComparison]::Ordinal)) 'Grass / Model Detail Distance copied once (Attila64SettingsRevision 3 / 4) before settings::Use'
+# The port's revisions 5 (Skip the Game's Shadow Map Work on) and 6 (Faster Fatigue Lookups on, R-1590): a saved Off
+# cleared once each, after revisions 3 / 4 (ClearSavedRows raises the key they test), 6 the port's last before
+# settings::Use.
+$rev5 = $text.IndexOf('twattila::graphics_page::ClearSavedRows(5, {"RayTracedSkipShadowPass"}, "Attila64SettingsRevision");', [StringComparison]::Ordinal)
+Check ($rev3_write -ge 0 -and $rev5 -gt $rev3_write `
+       -and $text -match 'ClearSavedRows\(5, \{"RayTracedSkipShadowPass"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(6, \{"FatigueMemo"\}, "Attila64SettingsRevision"\);\s*\}\s*renodx::utils::settings::Use\(DLL_PROCESS_ATTACH') 'RayTracedSkipShadowPass (Attila64SettingsRevision 5), then FatigueMemo (6) cleared once on the port, after 3 / 4, before settings::Use'
 Check ($port_clear -ge 0 -and $port_clear -lt $text.IndexOf('renodx::utils::settings::Use(DLL_PROCESS_ATTACH', [StringComparison]::Ordinal)) 'the port clear before settings::Use'
 Check ($text.Contains('renodx::utils::log::i("[Total War] Fewer Constant Uploads: on.");')) 'Fewer Constant Uploads once-line'
 Check ($text.Contains("`n    fewer_constant_uploads_logged = false;`n")) 'Fewer Constant Uploads once-flag reset at detach'
@@ -187,7 +193,7 @@ Check ($text -match '\(twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED \?
 # Sound Guard (R-012, d_sound_1208, the port only): a fix, on by default ([Attila64Plugin.Values] SoundGuard, absent = on); its
 # row masked out of KNOWN_ROWS (a refusal raises no note); the add-on never names the install section (coord ruling 12-09).
 Check ($link -match '(?s)inline constexpr uint32_t KNOWN_ROWS = [^;]*~plugin::RowBit\(plugin::ROW_SOUND_GUARD\);') 'the sound guard row out of KNOWN_ROWS'
-Check ($link.Contains('inline constexpr auto SOUND_GUARD_KEY = Narrow(plugin::INI_SOUND_GUARD);') -and $link.Contains('{.name = SOUND_GUARD_KEY.data(), .row = plugin::ROW_SOUND_GUARD, .absent = 1},')) 'SoundGuard mirrored as its [Attila64Plugin.Values] key, absent = on'
+Check ($link.Contains('inline constexpr auto SOUND_GUARD_KEY = Narrow(plugin::INI_SOUND_GUARD);') -and $link -match '\{\.restart_switch = RestartSwitch::SOUND_GUARD,\s+\.name = SOUND_GUARD_KEY\.data\(\), \.row = plugin::ROW_SOUND_GUARD, \.absent = 1\},') 'SoundGuard mirrored as its [Attila64Plugin.Values] key, absent = on'
 Check (-not ($link -match 'plugin::INI_SECTION\b|ROW_INI_KEYS') -and -not ($text -match 'attila64_plugin::INI_SECTION\b|ROW_INI_KEYS|"Attila64Plugin"')) 'the add-on never names the install section or the install keys'
 Check ($text -match '(?m)^float sound_guard_row = 1\.f;' -and $text -match '(?s)\.key = "SoundGuard",\s+\.binding = &sound_guard_row,\s+\.default_value = 1\.f,') 'SoundGuard starts On (default 1)'
 # The game code row's pieces on the CPU page (the port only): each row's key, binding, plugin row and restart switch, its
@@ -217,10 +223,10 @@ Check ($prefetch.Contains('.binding = &contact_prefetch_row,') -and $prefetch.Co
        -and $prefetch.Contains('.is_enabled = [] { return multithreaded_collisions_row != 0.f; },')) 'ContactPrefetch row: binding, default, the contact split row, RestartSwitch::CONTACT_PREFETCH, greyed without Multithreaded Collisions'
 Check ($text.Contains('constexpr float COLLISION_PREFETCH_DEFAULT = (twattila::attila64_plugin::CONTACT_PREFETCH_DEFAULT != 0 ? 1.f : 0.f);') `
        -and $text -match '(?m)^float contact_prefetch_row = COLLISION_PREFETCH_DEFAULT;' -and $text -match 'RestartSwitch::CONTACT_PREFETCH,\s+contact_prefetch_row != 0\.f\);') 'ContactPrefetch starts at the plugin''s CONTACT_PREFETCH_DEFAULT, mirrored to RestartSwitch::CONTACT_PREFETCH'
-Check ($link.Contains('{.name = CONTACT_PREFETCH_KEY.data(), .row = plugin::ROW_CONTACT_SPLIT, .absent = plugin::CONTACT_PREFETCH_DEFAULT},')) 'ContactPrefetch mirrored by the contact split row, absent = the plugin''s default'
-# An AVX2 row's tooltip: IsaRowFor's only where it has one (none without the CPU bit: the row is hidden; a null text
-# would end ConfigureAddon on such a CPU).
-Check ($text -match '\.tooltip = \(\(row\.needs_avx2 && avx2_row\.greyed_tooltip != nullptr\) \? avx2_row\.greyed_tooltip\s+: row\.tooltip\),') 'an AVX2 row takes IsaRowFor''s greyed tooltip only when it has one'
+Check ($link -match '\{\.restart_switch = RestartSwitch::CONTACT_PREFETCH,\s+\.name = CONTACT_PREFETCH_KEY\.data\(\), \.row = plugin::ROW_CONTACT_SPLIT, \.absent = plugin::CONTACT_PREFETCH_DEFAULT\},') 'ContactPrefetch mirrored by the contact split row, absent = the plugin''s default'
+# An instruction set row's tooltip: its IsaRow's only where it has one (none without the CPU bit: the row is hidden; a
+# null text would end ConfigureAddon on such a CPU).
+Check ($text -match '\.tooltip = \(\(row\.isa_row\.greyed_tooltip != nullptr\) \? row\.isa_row\.greyed_tooltip : row\.tooltip\),') 'an instruction set row takes its IsaRow''s greyed tooltip only when it has one'
 Check ((Read-Source 'addon.cpp') -match '(?s)\.key = "KeepRenderCoreFree",.{0,300}?\.label = "Keep Render Core Free \(Experimental\)",\s+\.section = "Graphics \(Experimental\)",') 'KeepRenderCoreFree 32-bit label and section unchanged'
 Check ((Read-Source 'worker_pool.hpp') -match 'constexpr uint32_t MIN_GAME_CPUS = 8;') 'MIN_GAME_CPUS 8'
 # Automatic L1 (inside its row, which stays Off above): parallel from 20000 effect instances, serial below 16000, never below
