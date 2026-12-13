@@ -77,6 +77,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 16:43 ATN: agent cap 4 + 1 for EVERYTHING (batch prep first, GPU plan too while the b11 tables run). ATN asked: are the
+  good CPU rows still going ON by default? YES = R-1590 "defaults by b11's numbers" (ATN 12-11 17:05) + R-846 + memory
+  feedback_cpu_rows_on. [ ] R-1590 DEFAULTS STEP (owner coord, after the b11 ETL bars are read): every plugin / add-on CPU row
+  with steps/s up beyond A/A (or fps up with steps/s not lower) -> ON by default (gates: same battle results, no crash, same
+  picture); fps up + steps/s down -> ATN with numbers. Waiting for ATN first: J7 B-PFX FAIL (PerfFixBlocks), J11 K17 FAIL
+  (CachedParticleCount Off), J13 c-SQ L-3 FAIL; Battle Hand-over + Stage B after his live battle (R-840 item 3).
 - [ ] 16:41 ATN: "Run those too of course" = new agents allowed for the BATCH PREP (4 + 1; GPU-plan lanes still wait). Started:
   Opus xHigh check of fable_t4b_1213.md -> rrb7_1213\opus_check_t4b_1213.md (+ the a64_ab arm list). Next as slots free, in order:
   [ ] T4 (b) a64_ab arm + apply the checked judge / job (Opus High); [ ] R-1819 T39-2 / T63-2 capture job + crop judge amendment
