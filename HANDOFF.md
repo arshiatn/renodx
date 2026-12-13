@@ -227,7 +227,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] f16i SHADER FIX (Opus High): integer centre-texel compare + precise 'added' / D5 sum, rebuild, new pin; then [ ] f16 game
   re-run all 4 starts (~27 min, ~3.7 GB) in a batch window + B3-b re-play. B3-b REVIEW (R +0.2992 % vs +0.3..+0.6, B +0.2922 %
   vs +0.7..+1.1) and TIME REVIEW (levels +0.0002, trace +0.0043, resolve +0.0003 ms, ~4.8 us / frame) -> numbers to ATN.
-- [ ] 22:0x ms35 IDLE RELEASE = HELPER BUG (R-1858's open inline case, HANDOFF NIT 5): the 10 s count starts at the last request's
+- [ ] 21:5x ms35 IDLE RELEASE = HELPER BUG (R-1858's open inline case, HANDOFF NIT 5): the 10 s count starts at the last request's
   START (main.cpp:1970 / :1993 / :2000), checked at each request tail (:2250) + 1 s wakes (:1741); R-1858's guard (:1484-1491) only
   covers queued work, so an inline request (a kind's first / first after a reopen) counts its run as idle. GBV ~20 s inline
   trace -> the RR tail released RT -> new device re-patches -> loop; the stale fence_completed (published at request start + 1 s
