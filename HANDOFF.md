@@ -212,6 +212,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   steps/s; Effects on All Cores off = -5.9 % fps (default Automatic); Node Clears / List Warm inside noise (ON by ATN 12-07); 8
   effect rows, Skip Sprite Shadow, LOS lanes never measured in game; R-848 ABCBCA result not found. Added to ATN's CPU report.
 - [ ] 21:3x f16 RESULTS agent RUNNING (Opus High -> f16g_1213\results_1213\): B5-c / B5-d cause, fix, re-run need, B3-b / TIME.
+- [ ] 21:3x ms35-s1-r2 = exit 5 INVALID (queue 21:27; D:\RenoDX_runs\ms35_1212\s1r2_1213_211233): g_reblur / g_aohit / g_play PASS
+  B1 + B4; B2 sharc scene scale 35 PASS; g_sharc exit 1 = B1 INVALID + B4 FAIL: under GBV each trace request took ~22 s (frame 0
+  22206 ms, frame 1 21790 ms), the RT idle release fired 4x mid-run ('Off for 10 s ... beside the requests', 6258 -> 1861 MB),
+  then 'GPU work did not move for 30 s' -> watcher ended the helper (0xE0000010) on frame 4. B3 g_uses INVALID: uses.tsv path
+  doubled ('uses_2\uses.tsv\uses.tsv'; job bug). => 30B3A00D is NOT yet ATN's install helper (R-1812). [ ] NEXT SLOT (Opus
+  High): does the idle release fire while a request is in flight (helper bug -> fix) or only because GBV makes 22 s requests
+  (job design -> Fable; bars never loosened); fix the uses path; then 'ms35-s1-r3'.
 - [ ] 19:1x (date 19:10) GAME BATCH RUNNING (tables driver ended 19:02: 22 / 28 ok; CTB1, SB, B11_PMC, CETW, CAMPW = PDB STOP,
   N1 = job cap; CS1A in its failed list is stale (re-ran ok)). [x] T4 (b) E64-rrb7t4b (ab_runs\20261213_190318_Smoke): clean
   exit 0, no crash; judge PASS (b1 / b4 scale 2 RR off, b2 / b3 / b3q / b5 scale 1 RR on; self-tests as wanted; blobs 9.67 GB
