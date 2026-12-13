@@ -1939,7 +1939,8 @@ int wmain(int argc, wchar_t** argv) {
     // The list sort's windows too (on without a key): only checked here; the sort's own cases set the key (sort_ini).
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, L"0", ini_path.c_str());
   };
-  // The row installed with its value key as `stubs_wanted` says, and the list sort's own value key at `sort_value`.
+  // The row installed with its value key as `stubs_wanted` says, and the list sort's own value key at `sort_value`
+  // (nullptr: no key, the sort's default).
   const auto sort_ini = [&](bool stubs_wanted, const wchar_t* sort_value) {
     write_ini(true, stubs_wanted);
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, sort_value, ini_path.c_str());
@@ -2106,9 +2107,9 @@ int wmain(int argc, wchar_t** argv) {
   // Every site of the row after an init. `words_of(site)`: the words of the site's last line, nullptr for a start
   // without a refusal: `written_words` for the sprite rows' site and the rewrites in place, `call_words` for a call
   // site, the half's site and the check site only ever checked, a list sort window checked while its own value key
-  // is 0 (write_ini). Each site has that line once, a `skipped` line only when those are its words (a refused site says so
-  // once), and holds our bytes exactly when the words say so (applied, or left in: not put back, or kept for the site
-  // behind it).
+  // is 0 (write_ini). Each site has that line once, a `skipped` line only when those are its words (a refused site
+  // says so once), and holds our bytes exactly when the words say so (applied, or left in: not put back, or kept for
+  // the site behind it).
   const auto row_sites_are = [&](const char* written_words, const char* call_words, const auto& words_of) {
     return std::ranges::all_of(SITES, [&](const Site& site) {
       if (site.row != ROW_GAME_CODE) return true;
@@ -2739,14 +2740,25 @@ int wmain(int argc, wchar_t** argv) {
     }
     {
       // No key (OBJECT_LIST_SORT_DEFAULT): the sort is on.
-      write_ini(true, true);
-      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, nullptr, ini_path.c_str());
+      sort_ini(true, nullptr);
       const auto [plugin, result] = init_case(L"sort_key_absent", 0);
       Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
                  && windows_say([](const Site&) { return "applied"; }) && logged_count(sort_line(WINDOWS)) == 1
                  && lines_with("scenery sort") == 1
                  && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1,
              "scenery sort: without its key the sort is on, as with the key 1: every window written, one line");
+    }
+    // The key's text as GetPrivateProfileIntW reads it (plugin_block.h INI_OBJECT_LIST_SORT): text that is no number
+    // is 0, the sort off; an empty value is read as no key, the sort on.
+    for (const auto& [folder, sort_value, on] :
+         {std::tuple<const wchar_t*, const wchar_t*, bool>{L"sort_key_text", L"on", false},
+          std::tuple<const wchar_t*, const wchar_t*, bool>{L"sort_key_empty", L"", true}}) {
+      sort_ini(true, sort_value);
+      const auto [plugin, result] = init_case(folder, 0);
+      Expect(result == 0 && windows_say([on](const Site&) { return (on ? "applied" : "checked (value 0)"); })
+                 && logged_count((on ? sort_line(WINDOWS) : "renodx_attila64: scenery sort: switched off")) == 1
+                 && lines_with("scenery sort") == 1,
+             "scenery sort: the key's text: no number is 0 (off), an empty value is no key (on)");
     }
     {
       sort_ini(false, L"1");
@@ -2761,7 +2773,7 @@ int wmain(int argc, wchar_t** argv) {
     // The test arm's key without the sort (its own key 0, or the row's value key 0): no census, the
     // windows as without the arm.
     for (const auto& [folder, stubs_wanted, sort_value] :
-         {std::tuple<const wchar_t*, bool, const wchar_t*>{L"sort_census_key_alone", true, L"0"},
+         {std::tuple<const wchar_t*, bool, const wchar_t*>{L"sort_census_sort_key_0", true, L"0"},
           std::tuple<const wchar_t*, bool, const wchar_t*>{L"sort_census_row_value_0", false, L"1"}}) {
       sort_ini(stubs_wanted, sort_value);
       WritePrivateProfileStringW(INI_SECTION, INI_SORT_CENSUS, L"1", ini_path.c_str());
@@ -2855,7 +2867,8 @@ int wmain(int argc, wchar_t** argv) {
                                         game_call_to(*lone_sites[2], 0, near_code)};
       constexpr const char* KEPT_WORDS = "checked (another party's sort kept)";
       {
-        sort_ini(true, L"1");
+        // No key, the sort's default: a player's start beside PerfFix.
+        sort_ini(true, nullptr);
         write_lone(others_sorts);
         const auto [plugin, result] = init_case(L"sort_others_sort", 0);
         Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
@@ -3061,7 +3074,7 @@ int wmain(int argc, wchar_t** argv) {
                  && windows_say([](const Site&) { return "applied"; }) && logged_count(sort_line(WINDOWS)) == 1
                  && lines_with("scenery sort") == 1
                  && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1,
-             "scenery sort: with both value keys every window is written, one line");
+             "scenery sort: with the sort's key 1 (and the row's on) every window is written, one line");
 
       // T-B1: each written window read back, its last 8 bytes an address in the DLL's code that no window of
       // another pair has (the linker may fold the entries of one pair's windows into one: the same code).
@@ -3312,15 +3325,15 @@ int wmain(int argc, wchar_t** argv) {
              "scenery sort: one line for the first list that went to the game's sort, none for the later ones");
     }
     {
-      // T-C1: the census. With the sort's key and the test arm's, each window is written with its census entry: an
-      // address of the DLL of its own, not its sort entry's.
+      // T-C1: the census. With the sort on (no key, its default) and the test arm's key, each window is written with
+      // its census entry: an address of the DLL of its own, not its sort entry's.
       wchar_t exe_path[MAX_PATH] = {};
       GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
       std::wstring frame_path = exe_path;
       frame_path.resize(frame_path.rfind(L'\\') + 1);
       frame_path += SORT_CENSUS_FILE;
       DeleteFileW(frame_path.c_str());
-      sort_ini(true, L"1");
+      sort_ini(true, nullptr);
       WritePrivateProfileStringW(INI_SECTION, INI_SORT_CENSUS, L"1", ini_path.c_str());
       const auto [plugin, result] = init_case(L"sort_census", 0);
       MEMORY_BASIC_INFORMATION init_code = {};
@@ -4613,8 +4626,8 @@ int wmain(int argc, wchar_t** argv) {
       }
     }
     {
-      // Every group of the row out but the list sort's windows, which are only checked and hold no row (the loader
-      // refuses each patch): the row is out before the step.
+      // Every group of the row out but the list sort's windows, which are only checked (their key 0, write_ini) and
+      // hold no row (the loader refuses each patch): the row is out before the step.
       write_ini(true, true);
       refused_patch = [](uintptr_t) { return true; };
       const auto [plugin, result] = init_case(L"sqrt_row_refused", 0);
@@ -6937,7 +6950,7 @@ int wmain(int argc, wchar_t** argv) {
   }
   // G-9: the loader refuses every patch: every written group is out and the row with them. With the list sort's
   // own key 0 its windows are only checked: their groups stay in on the groups' line and hold no row (nothing of the
-  // row is written); with the key they are written, and so refused too. The half's line is from before the sprite
+  // row is written); with the key 1 they are written, and so refused too. The half's line is from before the sprite
   // rows' refusal and stays; the kernels, which no site calls, are given back.
   for (const bool sort_on : {false, true}) {
     sort_ini(true, (sort_on ? L"1" : L"0"));

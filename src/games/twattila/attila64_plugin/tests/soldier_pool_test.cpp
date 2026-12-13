@@ -1729,7 +1729,8 @@ int wmain(int argc, wchar_t** argv) {
       }
     }
     // The list sort's windows (on without a key) are only checked: these cases read the game's own sorts there, and a
-    // written window holds an address of its case's copy of the DLL.
+    // written window holds an address of its case's copy of the DLL. The I-2 (w) cases of our list sort's windows
+    // delete the key in `change`.
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, L"0", ini_path.c_str());
     for (const Group& other : groups) {
       if (&other == &group && pool_key >= 0) {
@@ -2550,6 +2551,29 @@ int wmain(int argc, wchar_t** argv) {
       Check(short_run_is(POOLS[1], on[0]) && short_run_is(POOLS[2], true),
             "the rigid list runs ours only behind sorts that passed; the decal list runs ours");
     }
+    // Without the ObjectListSort key (the sort on by default) the init writes the four windows itself, each with the
+    // address of its list sort entry (list_sort.hpp): the start probes the rigid list through our sort.
+    Begin("rigid I-2 (w) our list sort's windows (no ObjectListSort key)");
+    const auto [plugin, result] = load(group, true, -1, [&ini_path] {
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, nullptr, ini_path.c_str());
+    });
+    Check(result == 0 && LinesWith(applied_line(group)) == 1
+              && LinesWith("renodx_attila64: scenery sort: 7 of 7 windows") == 1
+              && std::ranges::all_of(RIGID_WINDOWS, [](uintptr_t window) {
+                   return std::memcmp(At8(window), REWRITE_HEAD.data(), REWRITE_HEAD.size()) == 0;
+                 }),
+          "the init puts the hook in and writes every list sort window");
+    if (plugin.game_started != nullptr) {
+      plugin.game_started(&api);
+      const std::array<bool, 2> on = {true, true};
+      Check(LinesWith(start_line(group, on, "R5")) == 1 && LinesWith(line_of(group, "probes: ")) == 1
+                && LinesWith(line_of(group, "the rigid list's sort call at ")) == 0
+                && LinesWith(line_of(group, "the rigid list sort orders by address (")) == 0
+                && LinesWith(line_of(group, "game code differs (")) == 0
+                && LinesWith(line_of(group, "not used after game start")) == 0,
+            "the probes line says R5: the four windows call our sort, which keeps the order free of addresses");
+      Check(short_run_is(POOLS[1], true) && short_run_is(POOLS[2], true), "both lists run ours");
+    }
   }
 
   // I-2 (w), the detail pools: the list's one sort call window as the start reads it, and the compare of a later
@@ -2562,7 +2586,16 @@ int wmain(int argc, wchar_t** argv) {
       continue;
     }
     const Pool& pool = *group.pools[0];
-    enum Window : uint8_t { WINDOW_GAME, WINDOW_REWRITTEN, WINDOW_REWRITTEN_BY_ADDRESS, WINDOW_GARBAGE, WINDOW_OTHER_CALL };
+    // WINDOW_OUR_SORT: no ObjectListSort key (the sort on by default), so the init writes the window with the address
+    // of its list sort entry (list_sort.hpp), a known rewrite.
+    enum Window : uint8_t {
+      WINDOW_GAME,
+      WINDOW_REWRITTEN,
+      WINDOW_REWRITTEN_BY_ADDRESS,
+      WINDOW_GARBAGE,
+      WINDOW_OTHER_CALL,
+      WINDOW_OUR_SORT
+    };
     enum Later : uint8_t { LATER_NONE, LATER_ENTRY_BYTE, LATER_WINDOW };
     struct WindowCase {
       const char* name;
@@ -2574,11 +2607,13 @@ int wmain(int argc, wchar_t** argv) {
       const char* word;  // the first start's word; nullptr: the list is off
       bool decal_dirt_only;
     };
-    constexpr std::array<WindowCase, 9> WINDOW_CASES = {{
+    constexpr std::array<WindowCase, 10> WINDOW_CASES = {{
         {.name = "I-2 (w) T-PS-P another stable sort at the entries", .window = WINDOW_GAME, .entries_stand_in = true,
          .mode = SORT_TWO_METHODS, .second_start = false, .later = LATER_NONE, .word = "game", .decal_dirt_only = true},
         {.name = "I-2 (w) T-PS-R window rewritten", .window = WINDOW_REWRITTEN, .entries_stand_in = false, .mode = SORT_STABLE,
          .second_start = false, .later = LATER_NONE, .word = "game + R5", .decal_dirt_only = false},
+        {.name = "I-2 (w) T-PS-R our list sort's window", .window = WINDOW_OUR_SORT, .entries_stand_in = false,
+         .mode = SORT_STABLE, .second_start = true, .later = LATER_NONE, .word = "game + R5", .decal_dirt_only = true},
         {.name = "I-2 (w) T-PS-R the rewrite's fallback orders by address", .window = WINDOW_REWRITTEN, .entries_stand_in = true,
          .mode = SORT_TIES_BY_ADDRESS, .second_start = false, .later = LATER_NONE, .word = nullptr, .decal_dirt_only = true},
         {.name = "I-2 (w) T-PA the rewrite orders by address", .window = WINDOW_REWRITTEN_BY_ADDRESS, .entries_stand_in = false,
@@ -2608,8 +2643,15 @@ int wmain(int argc, wchar_t** argv) {
         continue;
       }
       Begin(pool.name + std::string(window_case.name));
-      const auto [plugin, result] = load(group, true, -1, nothing);
-      Check(result == 0 && LinesWith(applied_line(group)) == 1, "the init puts the hook in");
+      const auto [plugin, result] = load(group, true, -1, [&window_case, &ini_path] {
+        if (window_case.window == WINDOW_OUR_SORT) {
+          WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, nullptr, ini_path.c_str());
+        }
+      });
+      Check(result == 0 && LinesWith(applied_line(group)) == 1
+                && (window_case.window != WINDOW_OUR_SORT
+                    || std::memcmp(At8(group.window), REWRITE_HEAD.data(), REWRITE_HEAD.size()) == 0),
+            "the init puts the hook in (and, without the ObjectListSort key, writes the list's sort call window)");
       if (plugin.game_started == nullptr) {
         continue;
       }
@@ -2618,6 +2660,7 @@ int wmain(int argc, wchar_t** argv) {
         case WINDOW_REWRITTEN_BY_ADDRESS: rewrite(reinterpret_cast<void*>(&TestAddressEntry)); break;
         case WINDOW_GARBAGE:              *At8(group.window + 6) ^= 0x10; break;  // the first move's opcode: no register move
         case WINDOW_OTHER_CALL:           At<int32_t>(At8(group.window), 1) += 0x40; break;  // a target behind the sort's entry
+        case WINDOW_OUR_SORT:
         case WINDOW_GAME:                 break;
       }
       if (window_case.entries_stand_in) {
@@ -2635,7 +2678,10 @@ int wmain(int argc, wchar_t** argv) {
                                         || (window_case.entries_stand_in && window_case.mode == SORT_TIES_BY_ADDRESS));
       const std::string probes_line = line_of(group, "probes: ") + (on ? window_case.word : "off");
       Check(LinesWith(probes_line) == 1 && LinesWith(line_of(group, "probes: ")) == 1
-                && LinesWith(line_of(group, "probes: game + R5")) == ((on && window_case.window == WINDOW_REWRITTEN) ? 1u : 0u)
+                && LinesWith(line_of(group, "probes: game + R5"))
+                       == ((on && (window_case.window == WINDOW_REWRITTEN || window_case.window == WINDOW_OUR_SORT))
+                               ? 1u
+                               : 0u)
                 && LinesWith(unknown_line) == (known ? 0u : 1u) && LinesWith(address_line) == (by_address ? 1u : 0u)
                 && LinesWith(changed_line) == 0 && LinesWith(line_of(group, "game code differs (")) == 0
                 && LinesWith(line_of(group, "not used after game start")) == 0,

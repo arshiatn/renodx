@@ -618,6 +618,10 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   size_t sites_in = 0;
   constexpr std::array<uint8_t, 2> CALL_OPCODE = {0xff, 0x15};  // call qword ptr [rip + disp32]
   constexpr std::array<uint8_t, 2> JUMP_OPCODE = {0xff, 0x25};  // jmp qword ptr [rip + disp32]: a jump entry form's
+  // A written list sort window's head (rigid_pool::REWRITTEN_SORT_HEAD): call qword ptr [rip + 2]; jmp short +8.
+  constexpr std::array<uint8_t, 8> SORT_WINDOW_HEAD = {0xff, 0x15, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x08};
+  MEMORY_BASIC_INFORMATION plugin_code = {};
+  VirtualQuery(reinterpret_cast<const void*>(plugin.init), &plugin_code, sizeof(plugin_code));
   for (const Site& site : SITES) {
     // A rewrite in place (the game code row's patches) is written by its row's step, like a call site.
     const auto code_patch = std::ranges::find(CODE_PATCHES, site.label, &CodePatch::label);
@@ -630,14 +634,13 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     std::snprintf(applied_line, sizeof(applied_line), "renodx_attila64: site %s %#x: applied%s", LABEL_WORDS[site.label],
                   site.address, (only_checked ? " (game's bytes kept)" : ""));
     // A hand-made stub's site that is not written says why, in full: its row's install key 0, the builder's own key
-    // not 1, or (the game code row) no stub of its own. A list sort window is not written with a value key 0.
+    // not 1, or (the game code row) no stub of its own. A list sort window is written: no ReShade.ini here is no key,
+    // and without a key the sort is on (OBJECT_LIST_SORT_DEFAULT), so a window that is not has no words here.
     const char* unwritten_words = "checked (check only)";
     if (held_rows_off) {
       unwritten_words = "skipped (OFF)";
     } else if (site.label == LABEL_SHADOW_BUILD) {
       unwritten_words = "checked (SpriteShadowBuild not 1)";
-    } else if (site.kind == SITE_SLOT_CALL) {
-      unwritten_words = "checked (value 0)";
     }
     char unwritten_line[112];
     std::snprintf(unwritten_line, sizeof(unwritten_line), "renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label],
@@ -659,8 +662,14 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
       Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN, site.length) == 0,
              "each patch, check and data site keeps the game's bytes without a key");
     } else if (site.kind == SITE_SLOT_CALL) {
-      Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), CALL_OPCODE.data(), CALL_OPCODE.size()) == 0,
-             "each written list sort window calls through a pointer of its own");
+      const auto* written = reinterpret_cast<const uint8_t*>(uintptr_t{site.address});
+      uintptr_t entry = 0;
+      std::memcpy(&entry, written + SORT_WINDOW_HEAD.size(), sizeof(entry));
+      MEMORY_BASIC_INFORMATION entry_code = {};
+      Expect(std::memcmp(written, SORT_WINDOW_HEAD.data(), SORT_WINDOW_HEAD.size()) == 0
+                 && VirtualQuery(reinterpret_cast<const void*>(entry), &entry_code, sizeof(entry_code)) != 0
+                 && entry_code.AllocationBase == plugin_code.AllocationBase,
+             "each written list sort window calls through its last 8 bytes, an address in the plugin's module");
     } else if (site.kind == SITE_CALL) {
       const bool jump_entry = FORM_JUMP_ENTRY[std::ranges::find(CALL_SITES, site.label, &CallSite::label)->form];
       Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}),
