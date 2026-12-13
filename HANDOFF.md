@@ -75,7 +75,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (ports_rr_1213\rv_sonnet_1213.md: APPROVE-WITH-FIXES, no MUST; SHOULD 1 = one shared ini-read helper for the 6 copies, SHOULD 2 =
   one-line comments); one fix round after the Opus review. RUNNING: Opus xHigh ports review, Opus xHigh R-1820 re-check, Opus xHigh
   check of the R-1847 ruling.
-- [ ] 16:4x GAME BATCH PREP (ATN 16:2x: prepare; he says 'run it' himself on the other account; Rome 2 trace after the whole
+- [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
+  PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 16:2x GAME BATCH PREP (ATN 16:2x: prepare; he says 'run it' himself on the other account; Rome 2 trace after the whole
   CPU + GPU plan): list coord_\game_batch_1213.md (Sonnet survey + coord note). Batch A = T4 (b) + G1C (2 starts, ~27 min);
   Batch B = f16 block (4 starts) + SPMIS day1_low recorder (1) + R-1819 captures (2). Next free slots go to the prep lanes, in order:
   [ ] T4 (b) start wrapper + helper pin (Opus Medium, after fable_t4b_1213.md + its one Opus check);
