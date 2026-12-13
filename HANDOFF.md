@@ -77,6 +77,8 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 17:4x TABLES 2 AT ONCE: POOL2 ok 17:39:44 (old driver suspended, stopped 17:39:45); par driver 30852 started KP0 17:40:05 +
+  SSE0 17:41:42 (shared tickets, free RAM 17.7 / 20.2 GiB). 9 / 28 done, 19 left -> ~19:15-19:30 (hold cap 20:44).
 - [ ] 17:3x ETL BARS READ (b11etl_1213\bars\etl_bars.py selftest 39 / 39, verdicts_etl_1213.md; pools by pinned
   pool_lock_rows_f787b216_pdbid.py 487dfdc7): R-1552 v1 FAIL T-1552 (ours 2.500 ms/f vs 0.50 x pair 2.454; L-1 / G-1 37 / 37 / M-1b /
   T-LOCK pass). R-1602 v3 FAIL T-1602 (ours 0.382 vs pair - A/A 0.324; L-3 / M-1b / T-LOCK3 pass; decal 8 samples). PKG-I T-I4 / T-I5
