@@ -291,7 +291,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   of leftover misses are not ties -> likely driver compiling one DXBC two ways; identity alone likely still FAILS in game.
   S5: re-run = S3 only with final (PASS) + old d80717b25 (must FAIL even-even = positive control) + q1 identity-only (info).
   S6 cheaper option for Fable / ATN: same-invocation check target + max(product, 0) barrier ([OURS]). S4: replay source
-  draws opt-in (disk). [ ] 00:3x f16j FIX ROUND RUNNING (Opus High): M1 + Divinity byte proof, fxc facts, replay S4 /
+  draws opt-in (disk). [ ] 00:2x f16j FIX ROUND RUNNING (Opus High): M1 + Divinity byte proof, fxc facts, replay S4 /
   NITs, builds final + q1 (64 + 32), tw_apply_round, cost per variant, re-run job / judge (3 S3 starts, positive
   control rule, backups .before_f16j2_1214), selftest + mutants + dry runs. [ ] then Fable xHigh on the changed judge
   rules + one Opus check, then the game re-run with no subagent running (coord).
