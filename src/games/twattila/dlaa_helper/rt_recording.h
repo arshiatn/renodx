@@ -21,7 +21,19 @@ namespace twattila::dlaa_helper::recording {
 
 constexpr uint32_t MAGIC = 0x43525754;  // "TWRC"
 // The files' own layout; the snapshot's fields are checked one by one by their names and sizes (FileHeader::layout).
-constexpr uint32_t FORMAT = 1;
+// Format 2 (recdi_1213): Path-Traced Torch Light's DI request (request 4, request_<frame>_<index>_di.bin) and, while the
+// addon asks it (RT_DI_LIGHTS), the light surface and the two DI textures (rt_d3d12.hpp RecordRequest), so a player opens
+// them as the addon's and the unified mode's primary runs as live. A format-1 player refuses format 2 (it would play a DI
+// request as a Light Bounce request); a format-2 player plays format 1, and refuses a trace that asks DI on a recording
+// without them, in a play and in a resident (PlayRequest).
+// "Plays as live" means the same pattern, not the same frames: a play's first frame runs the hybrid (the unified mode's
+// pipeline worker starts at the first trace that asks for the mode), its DI history starts cold (state.bin holds no DI
+// rows) and the unified GI enters with its entry reset. The frame_3 recording's play waits at frame 3 and enters at 4,
+// where the live frame 3 was in the mode since frame 1. A comparison of a play with the recording's own outputs skips
+// the first played frame, or compares held frames (RENODX_TW_PLAY_HOLD).
+constexpr uint32_t FORMAT = 2;
+constexpr uint32_t OLDEST_FORMAT = 1;
+[[nodiscard]] constexpr bool FormatPlayable(uint32_t format) { return format >= OLDEST_FORMAT && format <= FORMAT; }
 // The oldest recorded block an edit may lift to a newer field's version (rt_serve.h ApplyField; the player refuses
 // older): every Shared field past v31's block reads its absent value as its default initializer. A conservative floor
 // (the lab recordings' version): no v31 field is known to break a lift from v30 either (rt_light_tile_row and
@@ -54,7 +66,7 @@ struct FileHeader {
   uint32_t shared_bytes = 0;    // the writing helper's sizeof(dlaa_bridge::Shared), not a request's CHUNK_BLOCK bytes
   uint64_t layout = 0;          // a hash of the snapshot's field names and sizes (state.bin)
   uint32_t frame = 0;           // the request's frame (state.bin: the first recorded frame)
-  uint32_t request = 0;         // 1 trace, 2 Light Bounce, 3 reflections (state.bin: 0)
+  uint32_t request = 0;         // 1 trace, 2 Light Bounce, 3 reflections, 4 DI (format 2; state.bin: 0)
   char helper[64] = {};         // the writing helper's build (its exe's time stamp and size)
 };
 
