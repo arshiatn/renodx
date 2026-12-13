@@ -12,6 +12,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <span>
 
@@ -30,7 +31,9 @@
 // Ours, and why: PerfFix (all rights reserved) guards the same case and nothing of it is used here; the callers, the
 // mix's registers and the bound are read from the game's file and from Windows' documented address space. PerfFix
 // 7.5 writes at the mix's entry and 7.7.1 lists five more places on the callers' side, so with another guard's bytes
-// in any of SOUND_RANGES this row writes nothing (CheckGameCode).
+// in any of SOUND_RANGES this row writes nothing (CheckGameCode). 7.7.1's writes reach the sites' own windows (a real
+// start, 12-11: all five sites differed): a site whose branch to the mix another guard holds counts as such a range
+// (OtherGuardAt), by the shape of what stands there and never by its bytes.
 namespace twattila::attila64_plugin::sound_guard {
 
 // The end of Windows' null-pointer partition (Microsoft Learn, "Virtual Address Space": no allocation below 64 KB), the
@@ -69,6 +72,10 @@ static_assert(std::ranges::none_of(SITES, [](const Site& site) {
   return site.address - SITE_MARGIN < SOUND_MIX_END + SITE_MARGIN
          && site.address + site.length + SITE_MARGIN > SOUND_MIX - SITE_MARGIN;
 }), "no site's window meets the mix or the 16 bytes around it");
+// Each site is the field of a range of its own (OtherGuardAt reads a site's range).
+static_assert(std::ranges::all_of(SITES, [](const Site& site) {
+  return site.row != ROW_SOUND_GUARD || std::ranges::count(SOUND_RANGES, site.address, &SoundRange::field) == 1;
+}), "each of the sound guard row's sites is the field of exactly one range");
 inline constexpr size_t RELAY_JUMP = 0x12;
 inline constexpr size_t RELAY_BYTE_ADDRESS = 0x19;
 static_assert(RELAY[RELAY_JUMP] == 0xe9 && RELAY[RELAY_BYTE_ADDRESS - 2] == 0x48 && RELAY[RELAY_BYTE_ADDRESS - 1] == 0xb8);
@@ -108,24 +115,61 @@ static_assert(RELAY[RELAY_JUMP] == 0xe9 && RELAY[RELAY_BYTE_ADDRESS - 2] == 0x48
 // False, each with one line, when the relay's bound is not this system's (`minimum_address`: GetSystemInfo's
 // lpMinimumApplicationAddress) or when a range is not the game's: another guard was here first, and the row's sites
 // are then only checked. The line names the first range that differs and all of them as a mask in table order.
-// A site's own 16-byte windows are CheckSite's, and bytes of another guard there refuse the row instead. For the
-// places PerfFix 7.7.1 lists, a write would have to be longer than 18 bytes at 0x36f9260, 37 at 0x36fbb08, 43 at
-// 0x3726170, 72 at 0x3726222 or 45 at 0x37262f0 to reach a window: a 5- or 14-byte jump at any of them stays in the
-// ranges here.
+// A site's own 16-byte windows are CheckSite's: bytes there that are not the game's refuse the row, unless they are
+// another guard's by OtherGuardAt, whose ranges the caller passes as `other_guard_ranges` (one bit each in table
+// order): they count as ranges that differ, whatever their hash says (a range's hash leaves its site's field out).
 [[nodiscard]] inline bool CheckGameCode(const LoaderApi& api, std::span<const SoundRange> ranges,
-                                        uintptr_t minimum_address) {
+                                        uintptr_t minimum_address, uint32_t other_guard_ranges) {
   if (minimum_address != NULL_PARTITION_END) {
     api.log("renodx_attila64: sound guard: this system's lowest address is %#zx, not %#zx: ours left out, sites checked "
             "only",
             minimum_address, NULL_PARTITION_END);
     return false;
   }
-  const uint32_t differing = DifferingRanges(ranges);
+  const uint32_t differing = DifferingRanges(ranges) | other_guard_ranges;
   if (differing == 0) return true;
   api.log("renodx_attila64: sound guard: game code at %#x is not the game's (another guard; ranges %#x): ours left out, "
           "sites checked only",
           ranges[std::countr_zero(differing)].lo, differing);
   return false;
+}
+
+// Whether another guard holds the branch to the mix at `site`, whose window CheckSite found not to be the game's
+// (`range`: the site's own, from the place PerfFix 7.7.1 lists to the branch's end). Read only, and decided by shape,
+// with no byte of anyone's code in this file:
+// - the branch itself, when everything of the window but its rel32 is the game's (so the game's own call or jmp
+//   opcode stands in front of it): it goes where the rel32 now points;
+// - else a jump at the range's first byte (jmp rel32, or jmp [rip+0] with its 8-byte address behind it), when the 16
+//   bytes behind the site are the game's: the game's code from that place to the branch is replaced as one piece.
+// Whose code that destination is, and the line that says what was found: patcher.hpp OtherCodeAt, the one rule this
+// row and the list sort's windows share (`perffix_loaded`: init's own answer, his module or his mutex). The row then
+// only stays out: it writes nothing in any site once one range is held.
+[[nodiscard]] inline bool OtherGuardAt(const LoaderApi& api, const Site& site, const SoundRange& range,
+                                       bool perffix_loaded) {
+  const auto* live = reinterpret_cast<const uint8_t*>(uintptr_t{site.address});
+  const bool behind_is_games =
+      std::memcmp(live + site.length, site.window.data() + SITE_MARGIN + site.length, SITE_MARGIN) == 0;
+  const bool front_is_games = std::memcmp(live - SITE_MARGIN, site.window.data(), SITE_MARGIN) == 0;
+  const auto* range_start = reinterpret_cast<const uint8_t*>(uintptr_t{range.lo});
+  const char* shape = "no branch read";
+  uintptr_t target = 0;
+  if (front_is_games && behind_is_games) {
+    int32_t displacement = 0;
+    std::memcpy(&displacement, live, sizeof(displacement));
+    shape = "its branch goes";
+    target = uintptr_t{site.address} + site.length + displacement;
+  } else if (behind_is_games && range_start[0] == 0xe9) {
+    int32_t displacement = 0;
+    std::memcpy(&displacement, range_start + 1, sizeof(displacement));
+    shape = "a jump at its range's start goes";
+    target = uintptr_t{range.lo} + trampoline::JUMP_BYTES + displacement;
+  } else if (constexpr std::array<uint8_t, 6> JUMP_THROUGH_NEXT_QWORD = {0xff, 0x25, 0x00, 0x00, 0x00, 0x00};
+             behind_is_games
+             && std::memcmp(range_start, JUMP_THROUGH_NEXT_QWORD.data(), JUMP_THROUGH_NEXT_QWORD.size()) == 0) {
+    shape = "a jump at its range's start goes";
+    std::memcpy(&target, range_start + JUMP_THROUGH_NEXT_QWORD.size(), sizeof(target));
+  }
+  return OtherCodeAt(api, site, "sound guard: site", shape, target, perffix_loaded, "another guard's");
 }
 
 // The row's step, once CheckGameCode and every site's CheckSite passed: exactly the relay's bytes of code near the

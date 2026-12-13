@@ -696,6 +696,39 @@ int wmain() {
            "H10: each hook's first-call line once");
   }
 
+  // H10b: the tick hook's store for Pack Warm's sample (hooks.hpp PackSample, the test key PackWarmSample): while the
+  // sample is armed each tick stores the game's tick number, the dword at battle +0x64570 (a literal here; the words
+  // around it hold other numbers), and passes the call on; not armed (no key, or after the sample's close), nothing
+  // is stored.
+  {
+    hand_over::state = {.measuring = false, .frequency = FREQUENCY};
+    std::vector<uint8_t> tick_battle(0x64570 + (2 * sizeof(uint32_t)));
+    const auto set_words = [&](uint32_t tick) {
+      const std::array<uint32_t, 5> words = {0x1111, 0x2222, 0x3333, tick, 0x5555};  // +0x64564 .. +0x64574
+      std::memcpy(tick_battle.data() + 0x64564, words.data(), sizeof(words));
+    };
+    tick_battle.resize(0x64564 + (5 * sizeof(uint32_t)));
+    const auto tick_once = [&] {
+      tick_calls = {};
+      return TickEntry(tick_battle.data(), &tick_record) == TICK_RESULT && tick_calls.calls == 1
+             && tick_calls.battle == tick_battle.data() && tick_calls.tick_record == &tick_record;
+    };
+    pack_sample = {};
+    set_words(2798);
+    const bool unarmed_passed_on = tick_once();
+    Expect(unarmed_passed_on && pack_sample.tick == 0, "H10b: not armed, the tick hook stores nothing");
+    pack_sample = {.armed = true, .start_tick = 2798};
+    const bool first_passed_on = tick_once();
+    const uint32_t first_stored = pack_sample.tick;
+    set_words(2799);
+    Expect(first_passed_on && tick_once() && first_stored == 2798 && pack_sample.tick == 2799,
+           "H10b: armed, each tick stores the game's tick number (battle +0x64570) and passes the call on");
+    pack_sample.armed = false;
+    set_words(2800);
+    Expect(tick_once() && pack_sample.tick == 2799, "H10b: after the sample's close the tick hook stores nothing");
+    pack_sample = {};
+  }
+
   // H11: the step hook's stamps. The control first: with no part wanted the battle core's step start leaves the
   // process's CPU sets alone, so the hook can run here.
   {

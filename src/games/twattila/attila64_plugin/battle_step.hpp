@@ -22,6 +22,7 @@
 #include <type_traits>
 #include <xmmintrin.h>
 
+#include "../prefetch.hpp"
 #include "loader_api.h"
 #include "plugin_block.h"
 
@@ -703,6 +704,43 @@ enum ContactDrop : uint8_t {
   DROP_COUNT
 };
 inline constexpr size_t TASK_MANAGER_THREADS = 0x38;  // a uint32_t
+inline constexpr size_t CACHE_LINE_BYTES = 64;
+// The contact split's prefetches (R-1548): the apply prefetches the object APPLY_AHEAD places on and the records of
+// its first APPLY_RECORDS kept nodes; detect the object DETECT_AHEAD places on and the cell entries of the one
+// DETECT_AHEAD / 2 on, and in a chain the next node's record and the node behind it. A prefetch writes nothing and
+// cannot fault (Intel SDM PREFETCHh, AMD APM PREFETCHlevel), so no result depends on one. The distances are the
+// contact bench's screen picks (its screen pass alone sets them at run time). PREFETCH_PARTS is the parts a build holds
+// (a confirm cell of the bench builds its own, the others compiled out) and a start prefetches, less prefetch_parts'.
+inline constexpr uint32_t PART_APPLY = 1u << 0;
+inline constexpr uint32_t PART_DETECT_OBJECTS = 1u << 1;
+inline constexpr uint32_t PART_DETECT_CHAIN = 1u << 2;
+inline constexpr uint32_t APPLY_RECORDS = 2;
+#if (defined(CONTACT_BENCH_KNOBS) || defined(CONTACT_BENCH_PARTS)) && !defined(CONTACT_BENCH)
+#error "CONTACT_BENCH_KNOBS and CONTACT_BENCH_PARTS belong to a CONTACT_BENCH build of battle_step_test.cpp"
+#endif
+#if defined(CONTACT_BENCH) && (defined(CONTACT_BENCH_KNOBS) == defined(CONTACT_BENCH_PARTS))
+#error "a CONTACT_BENCH build sets exactly one of CONTACT_BENCH_KNOBS and CONTACT_BENCH_PARTS"
+#endif
+#if defined(CONTACT_BENCH_KNOBS)
+inline uint32_t APPLY_AHEAD = 2;
+inline uint32_t DETECT_AHEAD = 2;
+#else
+inline constexpr uint32_t APPLY_AHEAD = 2;
+inline constexpr uint32_t DETECT_AHEAD = 2;
+#endif
+#if defined(CONTACT_BENCH_PARTS)
+inline constexpr uint32_t PREFETCH_PARTS = CONTACT_BENCH_PARTS;
+#else
+inline constexpr uint32_t PREFETCH_PARTS = PART_APPLY | PART_DETECT_OBJECTS | PART_DETECT_CHAIN;
+#endif
+// Every cache line the bytes [start, start + bytes) touch, once, in address order.
+static void PrefetchLines(const void* start, size_t bytes) noexcept {
+  const auto first_byte = reinterpret_cast<uintptr_t>(start);
+  for (uintptr_t line = first_byte & ~uintptr_t{CACHE_LINE_BYTES - 1}; line < first_byte + bytes;
+       line += CACHE_LINE_BYTES) {
+    PrefetchRead(reinterpret_cast<const void*>(line));
+  }
+}
 struct ContactNode {
   uint32_t kind = 0;
   uint32_t id = 0;
@@ -863,25 +901,28 @@ struct ContactEntry {
 // ours (deviation: from 3.6's one line per mask, because the 18 reasons are one sentence): a reason stands once,
 // above the run of masks it holds for.
 inline constexpr auto CONTACT_MASKS = std::to_array<ContactMask>({
-    // another mod (PerfFix 7.5 / 7.7.1, x87 rounding fix) replaces the float -> int block here, in place: the same integer for every float32 input under the checked FP state, its own stack slots, registers dead after it (d10)
-    {.start = 0x773ba6, .size = 36, .value_count = 3},
-    {.start = 0x773bf4, .size = 36, .value_count = 3},
-    {.start = 0x776c6c, .size = 36, .value_count = 3},
-    {.start = 0x776cbb, .size = 36, .value_count = 3},
-    {.start = 0x78c91d, .size = 36, .value_count = 3},
-    {.start = 0x78c96b, .size = 36, .value_count = 3},
-    {.start = 0x78c9b1, .size = 36, .value_count = 3},
-    {.start = 0x78c9f6, .size = 36, .value_count = 3},
-    {.start = 0x796ce1, .size = 60, .value_count = 3},
+    // our own push_back entry: the same memory and registers as the game's for every input (F1's flags aside, no reader); its kernel is stateless and re-entrant
+    {.start = 0x6877b0, .size = 6, .value_count = 1},
+    {.start = 0x6b7f50, .size = 6, .value_count = 1},
+    // another mod (PerfFix 7.5 / 7.7.1, x87 rounding fix) replaces the float -> int block here, in place: the same integer for every float32 input under the checked FP state, its own stack slots, registers dead after it (d10); or our rewrite of his block (R-1597, in place, the same integer, rax dead (M))
+    {.start = 0x773ba6, .size = 36, .value_count = 4},
+    {.start = 0x773bf4, .size = 36, .value_count = 4},
+    {.start = 0x776c6c, .size = 36, .value_count = 4},
+    {.start = 0x776cbb, .size = 36, .value_count = 4},
+    {.start = 0x78c91d, .size = 36, .value_count = 4},
+    {.start = 0x78c96b, .size = 36, .value_count = 4},
+    {.start = 0x78c9b1, .size = 36, .value_count = 4},
+    {.start = 0x78c9f6, .size = 36, .value_count = 4},
+    {.start = 0x796ce1, .size = 60, .value_count = 4},
     {.start = 0x796d4b, .size = 60, .value_count = 3},
-    {.start = 0x796db5, .size = 60, .value_count = 3},
-    {.start = 0x796e1b, .size = 60, .value_count = 3},
-    {.start = 0x7dfe8d, .size = 36, .value_count = 3},
-    {.start = 0x7dfedc, .size = 36, .value_count = 3},
-    {.start = 0x7dff2a, .size = 36, .value_count = 3},
-    {.start = 0x7dff75, .size = 36, .value_count = 3},
-    {.start = 0x7e0683, .size = 36, .value_count = 3},
-    {.start = 0x7e06cd, .size = 36, .value_count = 3},
+    {.start = 0x796db5, .size = 60, .value_count = 4},
+    {.start = 0x796e1b, .size = 60, .value_count = 4},
+    {.start = 0x7dfe8d, .size = 36, .value_count = 4},
+    {.start = 0x7dfedc, .size = 36, .value_count = 4},
+    {.start = 0x7dff2a, .size = 36, .value_count = 4},
+    {.start = 0x7dff75, .size = 36, .value_count = 4},
+    {.start = 0x7e0683, .size = 36, .value_count = 4},
+    {.start = 0x7e06cd, .size = 36, .value_count = 4},
     // our own x87 maths site: the same float for every input; its kernel reads and writes the caller's stack only and writes no FP control
     {.start = 0x846f6f, .size = 12, .value_count = 1},
     {.start = 0x847073, .size = 12, .value_count = 1},
@@ -892,27 +933,31 @@ inline constexpr auto CONTACT_MASKS = std::to_array<ContactMask>({
 
 // The pin (ours; ATN 11-27): a pinned mask's allowed values, in the masks' order. First the game's (from the game
 // file), then PerfFix 7.5's and 7.7.1's (each from a run's log line, never from its files).
-// One of our own x87 maths sites holds one value, the game's: the bytes written there depend on where the loader's
-// code page lies, so the plugin's init stores their hash over it in its run-time copy (main.cpp).
+// A fourth value is our own rewrite of the block PerfFix 7.7.1 placed there (the generator's encoder; the
+// plugin's gives the same bytes).
+// One of our own x87 maths sites or push_back entries holds one value, the game's: the bytes written there depend
+// on where the loader's code page lies, so the plugin's init stores their hash over it in its run-time copy (main.cpp).
 inline constexpr auto CONTACT_MASK_VALUES = std::to_array<uint64_t>({
-    0x55531ace933876c4, 0x70e83e6d1e406f93, 0x55dff2e69dd956f2,  // 0x773ba6
-    0x55531ace933876c4, 0x70e83e6d1e406f93, 0x55dff2e69dd956f2,  // 0x773bf4
-    0xf5c052d4f067c394, 0x54b5736cf1a6f163, 0x1ea276eb07d8500a,  // 0x776c6c
-    0xf5c052d4f067c394, 0x54b5736cf1a6f163, 0x1ea276eb07d8500a,  // 0x776cbb
-    0x7e941fe1e1ecbb64, 0x4cf40bd417e02f03, 0x58a39bf65ddc5932,  // 0x78c91d
-    0x7e941fe1e1ecbb64, 0x4cf40bd417e02f03, 0x58a39bf65ddc5932,  // 0x78c96b
-    0x7e941fe1e1ecbb64, 0x4cf40bd417e02f03, 0x58a39bf65ddc5932,  // 0x78c9b1
-    0x7e941fe1e1ecbb64, 0x4cf40bd417e02f03, 0x58a39bf65ddc5932,  // 0x78c9f6
-    0x6b0d2025cb862f06, 0xfde0bad51b629e90, 0x7628203e49485f06,  // 0x796ce1
+    0xfe94e7447ef08d04,  // 0x6877b0
+    0xfe94e8447ef08eb7,  // 0x6b7f50
+    0x55531ace933876c4, 0x70e83e6d1e406f93, 0x55dff2e69dd956f2, 0x6179ee969174e5b4,  // 0x773ba6
+    0x55531ace933876c4, 0x70e83e6d1e406f93, 0x55dff2e69dd956f2, 0x6179ee969174e5b4,  // 0x773bf4
+    0xf5c052d4f067c394, 0x54b5736cf1a6f163, 0x1ea276eb07d8500a, 0x51c4b7df7457a2bd,  // 0x776c6c
+    0xf5c052d4f067c394, 0x54b5736cf1a6f163, 0x1ea276eb07d8500a, 0x51c4b7df7457a2bd,  // 0x776cbb
+    0x7e941fe1e1ecbb64, 0x4cf40bd417e02f03, 0x58a39bf65ddc5932, 0xdfdfd7a839fedb76,  // 0x78c91d
+    0x7e941fe1e1ecbb64, 0x4cf40bd417e02f03, 0x58a39bf65ddc5932, 0xdfdfd7a839fedb76,  // 0x78c96b
+    0x7e941fe1e1ecbb64, 0x4cf40bd417e02f03, 0x58a39bf65ddc5932, 0xdfdfd7a839fedb76,  // 0x78c9b1
+    0x7e941fe1e1ecbb64, 0x4cf40bd417e02f03, 0x58a39bf65ddc5932, 0xdfdfd7a839fedb76,  // 0x78c9f6
+    0x6b0d2025cb862f06, 0xfde0bad51b629e90, 0x7628203e49485f06, 0x3ba77177245e33d5,  // 0x796ce1
     0x6b0d2025cb862f06, 0xfde0bad51b629e90, 0x6b0d2025cb862f06,  // 0x796d4b
-    0x6b0d2025cb862f06, 0xfde0bad51b629e90, 0x7628203e49485f06,  // 0x796db5
-    0x6b0d2025cb862f06, 0xfde0bad51b629e90, 0x7628203e49485f06,  // 0x796e1b
-    0x3d919fdcfa3ceca4, 0xfaa4fd17198eaa23, 0x699d3e4d5d5c6ef2,  // 0x7dfe8d
-    0x3d919fdcfa3ceca4, 0xfaa4fd17198eaa23, 0x699d3e4d5d5c6ef2,  // 0x7dfedc
-    0x3d919fdcfa3ceca4, 0xfaa4fd17198eaa23, 0x699d3e4d5d5c6ef2,  // 0x7dff2a
-    0x3d919fdcfa3ceca4, 0xfaa4fd17198eaa23, 0x699d3e4d5d5c6ef2,  // 0x7dff75
-    0x22f775a34fce1104, 0x5ed4575eb83eea53, 0x7fa9f42079bc39b2,  // 0x7e0683
-    0x22f775a34fce1104, 0x5ed4575eb83eea53, 0x7fa9f42079bc39b2,  // 0x7e06cd
+    0x6b0d2025cb862f06, 0xfde0bad51b629e90, 0x7628203e49485f06, 0x3ba77177245e33d5,  // 0x796db5
+    0x6b0d2025cb862f06, 0xfde0bad51b629e90, 0x7628203e49485f06, 0x3ba77177245e33d5,  // 0x796e1b
+    0x3d919fdcfa3ceca4, 0xfaa4fd17198eaa23, 0x699d3e4d5d5c6ef2, 0xf79d128b9e0288f2,  // 0x7dfe8d
+    0x3d919fdcfa3ceca4, 0xfaa4fd17198eaa23, 0x699d3e4d5d5c6ef2, 0xf79d128b9e0288f2,  // 0x7dfedc
+    0x3d919fdcfa3ceca4, 0xfaa4fd17198eaa23, 0x699d3e4d5d5c6ef2, 0xf79d128b9e0288f2,  // 0x7dff2a
+    0x3d919fdcfa3ceca4, 0xfaa4fd17198eaa23, 0x699d3e4d5d5c6ef2, 0xf79d128b9e0288f2,  // 0x7dff75
+    0x22f775a34fce1104, 0x5ed4575eb83eea53, 0x7fa9f42079bc39b2, 0x76030efed00e8768,  // 0x7e0683
+    0x22f775a34fce1104, 0x5ed4575eb83eea53, 0x7fa9f42079bc39b2, 0x76030efed00e8768,  // 0x7e06cd
     0x865bc922003b75d4,  // 0x846f6f
     0x865bc922003b75d4,  // 0x847073
     0x865bc922003b75d4,  // 0x84718f
@@ -941,11 +986,11 @@ inline constexpr auto CONTACT_RANGES = std::to_array<ContactRange>({
     {.value = 0x2d8e242793e83e46, .start = 0x668ab0, .size = 0x40},
     {.value = 0xf909f9e7e1ef28bf, .start = 0x668af0, .size = 0x4b},
     {.value = 0xd751eb1f7d72921c, .start = 0x681660, .size = 0x120},
-    {.value = 0x7e4e3b1815cf5340, .start = 0x6877b0, .size = 0xb1},
+    {.value = 0xbe8ff6ead70aae8b, .start = 0x6877b0, .size = 0xb1, .mask_count = 1},
     {.value = 0x2ec1a8f7095e528a, .start = 0x68ab30, .size = 0x4},
     {.value = 0xd7272999297b49e5, .start = 0x6a4c20, .size = 0x155},
     {.value = 0x66545aee1b1e05be, .start = 0x6a8010, .size = 0x12e},
-    {.value = 0x90b774c9bf1883e0, .start = 0x6b7f50, .size = 0x122},
+    {.value = 0xb4f21536c842e716, .start = 0x6b7f50, .size = 0x122, .mask_count = 1},
     {.value = 0x06b8a57ec70d3767, .start = 0x6b8080, .size = 0x13c},
     {.value = 0x927e1a6bdc7697f2, .start = 0x6e6030, .size = 0x13c},
     {.value = 0x4042fdbb65bfeef4, .start = 0x6e88f5, .size = 0x108},
@@ -1132,13 +1177,13 @@ inline constexpr std::array<uint16_t, 2441> CONTACT_RANGE_CHECKS = {
     0xf9d4, 0x5d1d, 0x1635, 0x27d5, 0x9ee9, 0xcd24, 0xdea8, 0xd8bc, 0x492b, 0x7cb0, 0x3025, 0x524b,
     0xcb1c, 0x6bed, 0xfe59, 0x3678, 0x80dc, 0x3e46, 0xa539, 0xe0bf, 0x5eae, 0x9302, 0x28bf, 0xe556,
     0x1328, 0xefee, 0xf322, 0xc13f, 0x89c2, 0x0625, 0x1ac0, 0xfaa5, 0xca2f, 0x962a, 0xaad8, 0xde6a,
-    0x427e, 0x4e1a, 0x7ce3, 0x42b2, 0x921c, 0x480f, 0xac71, 0x54ca, 0xc5b0, 0xbc08, 0x836b, 0x1328,
-    0x055e, 0x5db3, 0xfcc4, 0x3f03, 0x5340, 0x528a, 0x998e, 0x6e3f, 0x7f3b, 0x31f4, 0x984d, 0x023a,
+    0x427e, 0x4e1a, 0x7ce3, 0x42b2, 0x921c, 0x78ca, 0x938c, 0x1b43, 0xb441, 0xcfd5, 0x8066, 0x29a1,
+    0x2783, 0x7c22, 0x8711, 0xc30a, 0xae8b, 0x528a, 0x998e, 0x6e3f, 0x7f3b, 0x31f4, 0x984d, 0x023a,
     0x8769, 0xf044, 0x3ad7, 0x8581, 0x9c60, 0x3208, 0xdc90, 0xc0c4, 0x0c9f, 0x9ed0, 0x7fd9, 0xcffb,
     0x12da, 0xcae7, 0xa740, 0x49e5, 0xe556, 0x05e8, 0x617b, 0xafff, 0xc7e3, 0xb4fc, 0x3e97, 0x9e2e,
-    0x5fce, 0x73f0, 0x87b0, 0x9bdd, 0x6d84, 0xdb2d, 0x3f55, 0x2b20, 0x716b, 0xc8bf, 0x05be, 0x8873,
-    0xc98f, 0x057d, 0x5fde, 0xa197, 0x88a8, 0x4372, 0xc188, 0x6c63, 0x8b06, 0xc9ea, 0x7fb6, 0x2def,
-    0x3b91, 0x5b4c, 0x107c, 0x1216, 0x22ce, 0x83e0, 0xe556, 0x301b, 0xfdc5, 0xa0da, 0x443f, 0xe2af,
+    0x5fce, 0x73f0, 0x87b0, 0x9bdd, 0x6d84, 0xdb2d, 0x3f55, 0x2b20, 0x716b, 0xc8bf, 0x05be, 0x5b29,
+    0x4aad, 0x6cf3, 0xa4a4, 0x63d1, 0xbd2a, 0xae44, 0x30fe, 0xd5f5, 0x9398, 0xf490, 0xbd40, 0x81ed,
+    0xba1b, 0x904e, 0xe296, 0x9eac, 0xa2b4, 0xe716, 0xe556, 0x301b, 0xfdc5, 0xa0da, 0x443f, 0xe2af,
     0x32ea, 0x4ab1, 0xd509, 0x9786, 0x6d3b, 0x04f0, 0x104f, 0xa6ff, 0xb20a, 0x8936, 0xd674, 0x5906,
     0x1512, 0x3767, 0xe556, 0x301b, 0xfdc5, 0xa0da, 0x443f, 0x4c3f, 0x299b, 0xe080, 0xf2b4, 0x84d7,
     0xd312, 0xfa6d, 0x3132, 0x482e, 0xfbcb, 0x53fa, 0x6238, 0xef9b, 0x3083, 0x97f2, 0xbbb2, 0x3e8d,
@@ -2778,8 +2823,8 @@ enum ContactReason : uint8_t {
 inline constexpr std::array<const char*, CONTACT_REASON_COUNT> CONTACT_REASON_WORDS = {
     "too few task threads", "ships", "list pool", "id set", "queue lock", "unknown class", "nested",
     "game table not loaded", "environment differs", "too few cores", "floating-point state"};
-// The floating-point states another mod's checked windows give the game's integers in: a tick's MXCSR and x87 control
-// word, each under its mask, must be the wanted value.
+// The floating-point states another mod's checked windows, and our rewrites of them, give the game's integers in: a
+// tick's MXCSR and x87 control word, each under its mask, must be the wanted value.
 // The proven set (d10 3.4 item 4): x87pin's verdict of 12-06 on both mods' windows (18 of 18, with 52 path proofs).
 // MXCSR (Intel SDM Vol. 1, 10.2.3): the six exception masks (bits 7-12) set, denormals-are-zero (bit 6) off; the
 // rounding control, flush-to-zero and the sticky flags are free.
@@ -2846,12 +2891,15 @@ struct ContactState {
   std::atomic<uint32_t> reasons_logged = 0;    // bit per ContactReason
   std::atomic<uint32_t> original_ticks = 0;    // the ticks a reason or the skip latch left to the game's loop
   std::atomic<uint32_t> cores_key = 0;         // the ContactCores test key, written at init; 0: no key
+  // The PART_ bits that prefetch: 0 from init on when the add-on's value key ContactPrefetch is 0 (main.cpp). Written
+  // while no tick runs (init; the bench and tests between ticks); a tick's apply and each participant's share read it.
+  uint32_t prefetch_parts = PREFETCH_PARTS;
   bool code_line_logged = false;
   // The line of the first tick with `foreign_windows` that passes the floating-point test; never cleared.
   bool foreign_line_logged = false;
   bool other_mod = false;                      // the last code check's only misses were pinned masks
-  // The last code check passed with another mod's checked bytes in a window. Written by the code checks only (init,
-  // the game's start), both before the first tick, which reads it.
+  // The last code check passed with another mod's checked bytes, or our rewrite of them, in a window. Written by the
+  // code checks only (init, the game's start), both before the first tick, which reads it.
   bool foreign_windows = false;
   bool table_off = false;                      // never cleared
   uint32_t skip_period = NO_PERIOD;            // tick / RESORT_PERIOD of a region that ended with a stop bit
@@ -2919,7 +2967,9 @@ static_assert(std::is_trivially_destructible_v<ContactItem> && std::is_trivially
 // whatever they hold: another patcher's known spots, each with its reason at CONTACT_MASKS.
 // Ours (the pin; ATN 11-27, so that the log alone says what changed): a pinned mask's own bytes must hash to one of its
 // allowed values, the contents the row's reasoning was checked for: the first is the game's, a later one another mod's
-// (`foreign_windows` after a check that held). With anything else there the row is off as for any other miss, and
+// or, the fourth, our own rewrite of the block PerfFix 7.7.1 placed there (main.cpp's PerfFix blocks step); each of
+// the later ones sets `foreign_windows` after a check that held. With anything else there the row is off as for any
+// other miss, its line's words kept as the batch's reader matches them (they list the mods, not our rewrite), and
 // every such mask gets its own line where the rest of its range is the game's.
 // deviation: from one line per refused mask, because in a range that differs it is the game's code that is not the
 // one read, not another mod's spot (memory that is not the game's at all would name all 18). The lines are written
@@ -3025,6 +3075,7 @@ static uint32_t RunRegionShare(uint32_t slot) noexcept {
   const double addition = std::fabs(double{contact.radius_addition});
   const double margin = contact.reach_margin;
   std::array<uint64_t, DROP_COUNT> drops = {};
+  const uint32_t prefetch_parts = contact.prefetch_parts & PREFETCH_PARTS;
   uint32_t next_node = 0;  // the next free node of this participant's block, and the block's end
   uint32_t block_end = 0;
   uint32_t chunks_done = 0;
@@ -3036,6 +3087,22 @@ static uint32_t RunRegionShare(uint32_t slot) noexcept {
     const uint32_t chunk_end = std::min((chunk + 1) * CHUNK_OBJECTS, contact.object_count);
     for (uint32_t place = chunk * CHUNK_OBJECTS; place < chunk_end; ++place) {
       void* const object = contact.objects[place];
+      // The object DETECT_AHEAD places on in this chunk: every line detect reads of it. Then the cell entries of the
+      // one half as far on, whose own lines are in by now: the two fields the game's walk reads of every list member,
+      // used as an address only.
+      if ((prefetch_parts & PART_DETECT_OBJECTS) != 0) {
+        if (place + DETECT_AHEAD < chunk_end) {
+          PrefetchLines(contact.objects[place + DETECT_AHEAD], OBJECT_CELL_COUNT + sizeof(uint32_t));
+        }
+        if (place + (DETECT_AHEAD / 2) < chunk_end) {
+          void* const near_object = contact.objects[place + (DETECT_AHEAD / 2)];
+          const uint8_t* const near_cells = At<uint8_t*>(near_object, OBJECT_CELLS);
+          PrefetchRead(near_cells + CELL_HEAD);
+          if (At<uint32_t>(near_object, OBJECT_CELL_COUNT) > 1) {
+            PrefetchRead(near_cells + CELL_BYTES + CELL_HEAD);
+          }
+        }
+      }
       ContactItem& item = contact_items[place];
       item = {.object = object};
       // The table test read the manager's environment; a walk reads the object's.
@@ -3107,6 +3174,15 @@ static uint32_t RunRegionShare(uint32_t slot) noexcept {
         void* const entry = At<uint8_t*>(object, OBJECT_CELLS) + (cell * CELL_BYTES);
         for (void* node = *At<void**>(entry, CELL_HEAD); node != nullptr && !pool_full;
              node = At<void*>(node, offsetof(ContactNode, next))) {
+          // The next node's record and the node behind it, read here only as addresses: detect reads both fields
+          // itself one node later, and nothing stores into them while the region is open.
+          void* const next = At<void*>(node, offsetof(ContactNode, next));
+          if (next != nullptr && (prefetch_parts & PART_DETECT_CHAIN) != 0) {
+            void* const next_record = At<void*>(next, offsetof(ContactNode, record));
+            PrefetchLines(next_record, RECORD_RADIUS + sizeof(float));
+            PrefetchRead(static_cast<const uint8_t*>(next_record) + RECORD_TIE);
+            PrefetchRead(At<void*>(next, offsetof(ContactNode, next)));
+          }
           if (node == entry) continue;
           const uint32_t id = At<uint32_t>(node, offsetof(ContactNode, id));
           const uint32_t word = (id >> 5) % ID_SET_WORDS;
@@ -3437,7 +3513,9 @@ inline constexpr HelperTable HELPER_TABLE;
     }
     if (!contact.foreign_line_logged) {
       contact.foreign_line_logged = true;
-      // The status word for this line only: the checked state's sticky flags are read from the log (d10 3.2).
+      // The status word for this line only: the checked state's sticky flags are read from the log (d10 3.2). The
+      // line's words are kept as the batch's reader matches them: with our rewrite of PerfFix 7.7.1's block in a
+      // window (its fourth value) the line is written too.
       uint16_t x87_status = 0;
       __asm__ volatile("fnstsw %0" : "=m"(x87_status));
       loader.log("renodx_attila64: contact split: another mod's checked windows in use (mxcsr 0x%x, x87 0x%x, sw 0x%x)",
@@ -3564,6 +3642,7 @@ inline constexpr HelperTable HELPER_TABLE;
     return ((link != nullptr) ? uint64_t{At<uint32_t>(link, FENCE_COUNT)} : FENCE_NO_MANAGER);
   };
   const auto object_step = reinterpret_cast<ContactObjectFn>(CONTACT_OBJECT_STEP);
+  const bool apply_prefetches = (contact.prefetch_parts & PREFETCH_PARTS & PART_APPLY) != 0;
   bool plain_rest = false;  // the game's walk for every object from here on
   bool fence_fired = false;
   if (At<uint32_t>(manager, CONTACT_OBJECT_COUNT) != 0) {
@@ -3571,6 +3650,21 @@ inline constexpr HelperTable HELPER_TABLE;
     uint32_t place = 0;
     do {
       void* const object = *cursor;
+      // The object APPLY_AHEAD places on: the lines the game's function reads of it, and for a fast one the records
+      // of its first kept nodes (ours, through the kept chain: a block's last node leads into another block). Nothing
+      // once the rest of the tick is the game's own walk.
+      if (apply_prefetches && !plain_rest && place + APPLY_AHEAD < object_count) {
+        const ContactItem& ahead = contact_items[place + APPLY_AHEAD];
+        PrefetchLines(static_cast<const uint8_t*>(ahead.object) + OBJECT_ID,
+                      OBJECT_CELL_COUNT + sizeof(uint32_t) - OBJECT_ID);
+        if (ahead.mode == CONTACT_FAST && ahead.node_count != 0) {
+          const ContactNode* kept = &contact_nodes[ahead.first_node];
+          for (uint32_t listed_record = 0; listed_record < APPLY_RECORDS && kept != nullptr; ++listed_record) {
+            PrefetchLines(kept->record, RECORD_TIE + sizeof(uint32_t));
+            kept = kept->next;
+          }
+        }
+      }
       const bool known = !plain_rest && place < object_count && contact_items[place].object == object;
       if (known && contact_items[place].mode == CONTACT_FAST) {
         const ContactItem& item = contact_items[place];

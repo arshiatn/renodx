@@ -760,6 +760,25 @@ int wmain(int argc, wchar_t** argv) {
                && (cpu_isa::SupportedIsa(features).avx2 == cpu_isa::ISA_USABLE) == (ymm_state && windows_avx && windows_avx2),
            "C-G: the CPU reader's bits and its answer are Windows' own (IsProcessorFeaturePresent, "
            "GetEnabledXStateFeatures)");
+    // The same for AVX-512F: Windows reports it only with the opmask and both ZMM states on.
+    constexpr uint64_t ZMM_STATE = XSTATE_MASK_LEGACY_SSE | XSTATE_MASK_AVX | XSTATE_MASK_AVX512;
+    const bool zmm_state = (enabled_state & ZMM_STATE) == ZMM_STATE;
+    const bool windows_avx512f = IsProcessorFeaturePresent(PF_AVX512F_INSTRUCTIONS_AVAILABLE) != FALSE;
+    std::printf("cpu reader: Windows: AVX-512F %d, its states %d\n", windows_avx512f, zmm_state);
+    Expect((!zmm_state
+            || (features.max_leaf >= 7 && (features.leaf7_ebx & cpu_isa::LEAF7_EBX_AVX512F) != 0) == windows_avx512f)
+               && (cpu_isa::SupportedIsa(features).avx512f == cpu_isa::ISA_USABLE) == (zmm_state && windows_avx512f),
+           "C-G: the CPU reader's AVX-512F bit and its answer are Windows' own");
+    // AVX-512VL: Windows has no name of its own for it, so the answer is checked against the reader's bit and the two
+    // answers above.
+    const bool vl_bit = features.max_leaf >= 7 && (features.leaf7_ebx & cpu_isa::LEAF7_EBX_AVX512VL) != 0;
+    std::printf("cpu reader: AVX-512VL bit %d, its answer %d\n", vl_bit, cpu_isa::SupportedIsa(features).avx512vl);
+    Expect((cpu_isa::SupportedIsa(features).avx512vl == cpu_isa::ISA_USABLE)
+               == (zmm_state && windows_avx512f && windows_avx && windows_avx2 && vl_bit),
+           "C-G: the CPU reader's AVX-512VL answer is Windows' AVX-512F and AVX2 with the CPU's VL bit");
+    Expect((cpu_isa::SupportedIsa(features).sse41 == cpu_isa::ISA_USABLE)
+               == (IsProcessorFeaturePresent(PF_SSE4_1_INSTRUCTIONS_AVAILABLE) != FALSE),
+           "C-G: the CPU reader's SSE4.1 answer is Windows' own (IsProcessorFeaturePresent)");
     if (failures != 0) {
       std::printf("FAIL: %d checks, %d failure(s)\n", checks, failures);
       return failures;
@@ -817,12 +836,88 @@ int wmain(int argc, wchar_t** argv) {
     static_assert(SupportedIsa({.max_leaf = 7, .leaf1_ecx = ~FULL.leaf1_ecx, .leaf7_ebx = ~FULL.leaf7_ebx,
                                 .enabled_state = 0xe7}).avx2 == cpu_isa::ISA_NO_CPU_BIT,
                   "every other CPU bit is not the two");
+    static_assert(SupportedIsa({.max_leaf = 7, .leaf1_ecx = FULL.leaf1_ecx, .leaf7_ebx = 0,
+                                .enabled_state = XSTATE_MASK_LEGACY_SSE}).avx2 == cpu_isa::ISA_NO_CPU_BIT,
+                  "the AVX2 bit and the AVX state both missing: the CPU bit is asked first");
     static_assert(SupportedIsa({}).avx2 == cpu_isa::ISA_NO_CPU_BIT);
+    // SSE4.1 is leaf 1's ECX bit 19 alone (the bit written out here, not the header's name for it): no leaf 7, no
+    // system state.
+    static_assert(SupportedIsa({.max_leaf = 7, .leaf1_ecx = ~uint32_t{0}, .leaf7_ebx = ~uint32_t{0},
+                                .enabled_state = ~uint64_t{0}}).sse41 == cpu_isa::ISA_USABLE);
+    static_assert(SupportedIsa({.max_leaf = 7, .leaf1_ecx = ~uint32_t{0x00080000}, .leaf7_ebx = ~uint32_t{0},
+                                .enabled_state = ~uint64_t{0}}).sse41 == cpu_isa::ISA_NO_CPU_BIT,
+                  "every other bit is not bit 19");
+    static_assert(SupportedIsa({.leaf1_ecx = 0x00080000}).sse41 == cpu_isa::ISA_USABLE, "bit 19 alone is enough");
+    static_assert(SupportedIsa(FULL).sse41 == cpu_isa::ISA_NO_CPU_BIT
+                  && SupportedIsa({}).sse41 == cpu_isa::ISA_NO_CPU_BIT);
     static_assert(!cpu_isa::IsaRowFor(cpu_isa::ISA_NO_CPU_BIT).shown);
     static_assert(cpu_isa::IsaRowFor(cpu_isa::ISA_NO_SYSTEM_STATE).shown
                   && !cpu_isa::IsaRowFor(cpu_isa::ISA_NO_SYSTEM_STATE).enabled
                   && cpu_isa::IsaRowFor(cpu_isa::ISA_NO_SYSTEM_STATE).greyed_tooltip != nullptr);
     static_assert(cpu_isa::IsaRowFor(cpu_isa::ISA_USABLE).shown && cpu_isa::IsaRowFor(cpu_isa::ISA_USABLE).enabled);
+    // AVX-512F: the CPU's bit, then the SSE, AVX, opmask, ZMM_Hi256 and Hi16_ZMM states.
+    constexpr uint64_t ZMM_STATE = XSTATE_MASK_LEGACY_SSE | XSTATE_MASK_AVX | XSTATE_MASK_AVX512;
+    static_assert(ZMM_STATE == 0xe6);
+    constexpr auto avx512f = [](uint32_t max_leaf, uint32_t leaf7_ebx, uint64_t enabled_state) {
+      return SupportedIsa({.max_leaf = max_leaf, .leaf7_ebx = leaf7_ebx, .enabled_state = enabled_state}).avx512f;
+    };
+    constexpr uint32_t BIT = cpu_isa::LEAF7_EBX_AVX512F;
+    static_assert(BIT == 1u << 16);
+    static_assert(avx512f(7, BIT, ZMM_STATE) == cpu_isa::ISA_USABLE);
+    static_assert(avx512f(7, BIT, 0xe7) == cpu_isa::ISA_USABLE);
+    static_assert(avx512f(6, BIT, ZMM_STATE) == cpu_isa::ISA_NO_CPU_BIT);
+    static_assert(avx512f(7, ~BIT, ZMM_STATE) == cpu_isa::ISA_NO_CPU_BIT);
+    static_assert(avx512f(7, BIT, ZMM_STATE & ~(uint64_t{1} << 5)) == cpu_isa::ISA_NO_SYSTEM_STATE, "the opmask state");
+    static_assert(avx512f(7, BIT, ZMM_STATE & ~(uint64_t{1} << 6)) == cpu_isa::ISA_NO_SYSTEM_STATE, "ZMM_Hi256");
+    static_assert(avx512f(7, BIT, ZMM_STATE & ~(uint64_t{1} << 7)) == cpu_isa::ISA_NO_SYSTEM_STATE, "Hi16_ZMM");
+    static_assert(avx512f(7, BIT, ZMM_STATE & ~XSTATE_MASK_AVX) == cpu_isa::ISA_NO_SYSTEM_STATE);
+    static_assert(avx512f(7, BIT, ZMM_STATE & ~XSTATE_MASK_LEGACY_SSE) == cpu_isa::ISA_NO_SYSTEM_STATE);
+    static_assert(avx512f(7, BIT, 0x7) == cpu_isa::ISA_NO_SYSTEM_STATE && avx512f(7, BIT, 0x67) == cpu_isa::ISA_NO_SYSTEM_STATE);
+    static_assert(avx512f(7, ~BIT, 0x7) == cpu_isa::ISA_NO_CPU_BIT,
+                  "the CPU's bit is asked first: without it and without the states the CPU lacks the set");
+    static_assert(SupportedIsa(FULL).avx512f == cpu_isa::ISA_NO_CPU_BIT && SupportedIsa(FULL).avx2 == cpu_isa::ISA_USABLE
+                  && SupportedIsa({.max_leaf = 7, .leaf7_ebx = BIT, .enabled_state = ZMM_STATE}).avx2
+                         == cpu_isa::ISA_NO_CPU_BIT,
+                  "each set by its own bits");
+    // AVX-512VL: AVX-512F usable, then AVX2 usable, then the CPU's VL bit; the reason is the first one missing.
+    constexpr uint32_t VL = cpu_isa::LEAF7_EBX_AVX512VL;
+    static_assert(VL == 1u << 31);
+    constexpr uint32_t ALL7 = cpu_isa::LEAF7_EBX_AVX2 | BIT | VL;
+    constexpr auto avx512vl = [](uint32_t max_leaf, uint32_t leaf1_ecx, uint32_t leaf7_ebx, uint64_t enabled_state) {
+      return SupportedIsa({.max_leaf = max_leaf, .leaf1_ecx = leaf1_ecx, .leaf7_ebx = leaf7_ebx,
+                           .enabled_state = enabled_state}).avx512vl;
+    };
+    constexpr uint32_t AVX = cpu_isa::LEAF1_ECX_AVX;
+    static_assert(avx512vl(7, AVX, ALL7, ZMM_STATE) == cpu_isa::ISA_USABLE);
+    static_assert(avx512vl(7, AVX, ALL7, 0xe7) == cpu_isa::ISA_USABLE);
+    static_assert(avx512vl(7, ~0u, ~0u, ~uint64_t{0}) == cpu_isa::ISA_USABLE);
+    static_assert(avx512vl(6, AVX, ALL7, ZMM_STATE) == cpu_isa::ISA_NO_CPU_BIT);
+    static_assert(avx512vl(7, AVX, ALL7 & ~VL, ZMM_STATE) == cpu_isa::ISA_NO_CPU_BIT, "the VL bit");
+    static_assert(avx512vl(7, AVX, ALL7 & ~BIT, ZMM_STATE) == cpu_isa::ISA_NO_CPU_BIT, "the AVX-512F bit");
+    static_assert(avx512vl(7, AVX, ALL7 & ~cpu_isa::LEAF7_EBX_AVX2, ZMM_STATE) == cpu_isa::ISA_NO_CPU_BIT
+                  && SupportedIsa({.max_leaf = 7, .leaf1_ecx = AVX, .leaf7_ebx = ALL7 & ~cpu_isa::LEAF7_EBX_AVX2,
+                                   .enabled_state = ZMM_STATE}).avx512f == cpu_isa::ISA_USABLE,
+                  "the AVX2 bit: AVX-512F alone is not enough");
+    static_assert(avx512vl(7, 0, ALL7, ZMM_STATE) == cpu_isa::ISA_NO_CPU_BIT, "the AVX bit");
+    static_assert(avx512vl(7, ~AVX, ~ALL7, ~uint64_t{0}) == cpu_isa::ISA_NO_CPU_BIT, "every other CPU bit is not the four");
+    static_assert(avx512vl(7, AVX, ALL7, ZMM_STATE & ~XSTATE_MASK_LEGACY_SSE) == cpu_isa::ISA_NO_SYSTEM_STATE);
+    static_assert(avx512vl(7, AVX, ALL7, ZMM_STATE & ~XSTATE_MASK_AVX) == cpu_isa::ISA_NO_SYSTEM_STATE);
+    static_assert(avx512vl(7, AVX, ALL7, ZMM_STATE & ~(uint64_t{1} << 5)) == cpu_isa::ISA_NO_SYSTEM_STATE, "the opmask state");
+    static_assert(avx512vl(7, AVX, ALL7, ZMM_STATE & ~(uint64_t{1} << 6)) == cpu_isa::ISA_NO_SYSTEM_STATE, "ZMM_Hi256");
+    static_assert(avx512vl(7, AVX, ALL7, ZMM_STATE & ~(uint64_t{1} << 7)) == cpu_isa::ISA_NO_SYSTEM_STATE, "Hi16_ZMM");
+    static_assert(avx512vl(7, AVX, ALL7, 0x7) == cpu_isa::ISA_NO_SYSTEM_STATE
+                  && avx512vl(7, AVX, ALL7, 0x67) == cpu_isa::ISA_NO_SYSTEM_STATE && avx512vl(7, AVX, ALL7, 0x3) == cpu_isa::ISA_NO_SYSTEM_STATE);
+    static_assert(avx512vl(7, AVX, ALL7 & ~BIT, 0x7) == cpu_isa::ISA_NO_CPU_BIT,
+                  "the AVX-512F bit and its states both missing: the CPU bit is asked first");
+    static_assert(avx512vl(7, AVX, ALL7 & ~VL, 0x7) == cpu_isa::ISA_NO_SYSTEM_STATE,
+                  "AVX-512F's reason comes before the VL bit's");
+    static_assert(avx512vl(7, AVX, ALL7 & ~(VL | cpu_isa::LEAF7_EBX_AVX2), 0x7) == cpu_isa::ISA_NO_SYSTEM_STATE,
+                  "AVX-512F's reason comes before AVX2's");
+    static_assert(SupportedIsa({}).avx512vl == cpu_isa::ISA_NO_CPU_BIT && cpu_isa::IsaSupport{}.avx512vl == cpu_isa::ISA_NO_CPU_BIT);
+    static_assert(SupportedIsa({.max_leaf = 7, .leaf1_ecx = AVX, .leaf7_ebx = ALL7, .enabled_state = ZMM_STATE}).avx2
+                          == cpu_isa::ISA_USABLE
+                      && avx512f(7, ALL7, ZMM_STATE) == cpu_isa::ISA_USABLE && avx512f(7, ALL7 & ~VL, ZMM_STATE) == cpu_isa::ISA_USABLE,
+                  "the VL bit changes neither other answer");
   }
 
   // Another image's bytes are never run.
@@ -1503,6 +1598,8 @@ int wmain(int argc, wchar_t** argv) {
     for (const DllCase& dll_case : cases) {
       DeleteFileW(ini_path.c_str());
       WritePrivateProfileStringW(INI_SECTION, INI_TWEAKS, L"0", ini_path.c_str());
+      // The slot from the fake loader's page, which the page_full case fills (the test key OwnNearCodeArm 0).
+      WritePrivateProfileStringW(INI_SECTION, INI_OWN_NEAR_CODE_ARM, L"0", ini_path.c_str());
       for (uint32_t row = 0; row < ROW_COUNT; ++row) {
         if (row == ROW_GAME_CODE && dll_case.row) continue;
         WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[row], L"0", ini_path.c_str());
@@ -1510,9 +1607,14 @@ int wmain(int argc, wchar_t** argv) {
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_LOS_LANES, dll_case.lanes, ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_GAME_CODE_AVX2, dll_case.avx2, ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, dll_case.game_code, ini_path.c_str());
-      // The soldier pool asks the loader's page for its hook behind this step (soldier_pool_test.cpp has its cases):
-      // off here, so the page the default case took is what the cases count.
+      // The soldier pool, the scenery pool, the vegetation pool and the two detail pools ask the loader's page for their
+      // hooks behind this step (soldier_pool_test.cpp has their cases), and so does the fatigue memo (on without a key;
+      // fatigue_memo_test.cpp has its cases): off here, so the page the default case took is what the cases count.
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SOLDIER_POOL, L"0", ini_path.c_str());
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SCENERY_POOL, L"0", ini_path.c_str());
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_VEGETATION_POOL, L"0", ini_path.c_str());
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_DETAIL_POOL, L"0", ini_path.c_str());
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FATIGUE_MEMO, L"0", ini_path.c_str());
       if (dll_case.changed != 0) *at(dll_case.changed) ^= 1;
       const std::wstring directory = cases_dir + L"\\" + dll_case.folder;
       CreateDirectoryW(directory.c_str(), nullptr);
@@ -1529,7 +1631,7 @@ int wmain(int argc, wchar_t** argv) {
       }
       const size_t near_at_start = near_code_used;
       if (dll_case.page_full) {
-        near_code_used = (32 * LOADER_NEAR_CODE_BYTES) - default_near_bytes - 8;
+        near_code_used = FAKE_NEAR_CODE_BYTES - default_near_bytes - 8;
       }
       std::snprintf(what, sizeof(what), "T-1d, the DLL, case %ls: init accepts the game", dll_case.folder);
       Expect(plugin.init(&api) == 0, what);
@@ -1537,7 +1639,7 @@ int wmain(int argc, wchar_t** argv) {
         std::snprintf(what, sizeof(what), "T-1d (h), the DLL: every other step got its code memory (%zu bytes, as the "
                                            "default case)",
                       default_near_bytes);
-        Expect(near_code_used == (32 * LOADER_NEAR_CODE_BYTES) - 8 && default_near_bytes != 0, what);
+        Expect(near_code_used == FAKE_NEAR_CODE_BYTES - 8 && default_near_bytes != 0, what);
         near_code_used = near_at_start + default_near_bytes;
       }
       const uint32_t rows = plugin.block->rows_applied;

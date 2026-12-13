@@ -66,7 +66,7 @@ enum Status : uint32_t {
 };
 
 // One per feature; bit (1 << row) in rows_applied, rows_refused, rows_changed, rows_tried and hooks_wanted. Append only.
-// Reserved, no value yet: Cached Particle Count and Exit Job Drain (parked).
+// Reserved, no value yet: Exit Job Drain (parked).
 enum Row : uint32_t {
   ROW_BONE_FLUSH,      // before the game packs its animation textures: the add-on flushes its unit records
   ROW_PASS_DRAW,       // each scene node's draw into a view: the add-on may skip the game's shadow-map work
@@ -105,6 +105,12 @@ enum Row : uint32_t {
   // patch sites, restart-only; the same output for every mix with buffers. With another guard's bytes in the game
   // code it stands beside, its sites are only checked and the row counts as in.
   ROW_SOUND_GUARD,
+  // Cached Particle Count: the effects node's visible particle sum once per node and generation instead of once per
+  // view (hooks.hpp ParticleSumEntry). Three entry hooks, restart-only; the game's own number either way.
+  ROW_PARTICLE_SUM,
+  // Unit Copy: the soldier and rigid write tasks' copies into the drawing ring done by the plugin (hooks.hpp
+  // CopyRecords). Restart-only; the same bytes.
+  ROW_UNIT_COPY,
   ROW_COUNT
 };
 
@@ -342,12 +348,28 @@ inline constexpr wchar_t INI_ENABLED[] = L"Enabled";
 inline constexpr wchar_t INI_RENDER_CORE[] = L"RenderCore";
 // A test key, 1 or more: the count of usable cores the contact split's helper cap uses in place of the CPU's.
 inline constexpr wchar_t INI_CONTACT_CORES[] = L"ContactCores";
+// A test key: 0 takes the plugin's own blocks of code near the game from the loader's page, as before the plugin had a
+// region of its own for them (main.cpp OwnCodeNearGame). Absent or 1: the plugin's region. Above 1: the region hands
+// out only that many bytes.
+inline constexpr wchar_t INI_OWN_NEAR_CODE_ARM[] = L"OwnNearCodeArm";
+// A test key: 0 gives the game code row's SSE4.1 forms (the line-of-sight multiplies' kernels) no slot, as on a CPU
+// without SSE4.1: their sites are checked only. Absent or any other value: the CPU decides.
+inline constexpr wchar_t INI_STLF_SSE41_ARM[] = L"StlfSse41Arm";
+// A test key, 1..7: the PART_ bits of battle_step.hpp the contact split prefetches, of the build's PREFETCH_PARTS (the
+// bench's pair for one part); no key, or ContactPrefetch 0, changes nothing; any other value is said and changes nothing.
+inline constexpr wchar_t INI_CONTACT_PREFETCH_PARTS_ARM[] = L"ContactPrefetchPartsArm";
 // A test key: 1 prints the hand-over row's 1000-tick line, and its trace lines while the row's switch is on (the
 // bench's kinds, pkge_design.md 12.4); it changes nothing else.
 inline constexpr wchar_t INI_HAND_OVER_MEASURE[] = L"HandOverMeasure";
 // A test key: 2 sets CORE_HAND_OVER_POINT_2 at init with the row in (the bench's k = 3 kind, pkge_design.md 12.4); any
 // other value changes nothing.
 inline constexpr wchar_t INI_HAND_OVER_POINTS[] = L"HandOverPoints";
+// A test key: 0 leaves the game code row's three store-forward pair rewrites (STLF_3004F8B, STLF_3020033, STLF_AC356A)
+// checked only, their groups in (the bench's pair for them); any other value, or no key, writes them.
+inline constexpr wchar_t INI_STLF_PAIR_ARM[] = L"StlfPairArm";
+// A test key: 0 keeps the sprite rows' AVX-512 stub out with GameCodeAvx512 on (the next form down is placed: the
+// bench's pair for that stub alone, on one DLL); any other value, or no key, changes nothing.
+inline constexpr wchar_t INI_SPRITE_ROWS_AVX512_ARM[] = L"SpriteRowsAvx512Arm";
 inline constexpr wchar_t INI_TWEAKS[] = L"Tweaks";  // check and publish the engine values at all
 // Absent: no change (Off); 0 Off, 1 Automatic, 2 On: sets CORE_EFFECTS / CORE_EFFECTS_AUTO at init (an A/B without the
 // add-on).
@@ -361,7 +383,7 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"ParallelEffects", L"BattleStep", L"ContactSplit",
                                                            L"SpriteShadows", L"SoldierParts", L"HandOver",
                                                            L"AnimPages", L"NodeClears", L"ListWarm",
-                                                           L"SoundGuard"};
+                                                           L"SoundGuard", L"ParticleSum", L"UnitCopy"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The restart-only values the add-on writes and the plugin reads at init.
 inline constexpr wchar_t INI_VALUES_SECTION[] = L"Attila64Plugin.Values";
@@ -415,10 +437,28 @@ inline constexpr wchar_t INI_FASTER_GAME_CODE[] = L"FasterGameCpuCode";
 inline constexpr int FASTER_GAME_CODE_DEFAULT = 1;
 // AVX2 Game Code for the next start, a whole number (ProfileInt): 0 keeps every piece of ours that needs AVX2 out
 // (the game's code, or our form without it, runs instead), any other number, or no key, uses them where the CPU and
-// Windows have AVX2 (cpu_isa.hpp). Today's one reader is the line-of-sight lanes. The add-on writes 0 or 1 while the
-// game code row is offered.
+// Windows have AVX2 (cpu_isa.hpp). Its readers: the sprite rows' stub (game_code.hpp; with 0 its SSE2 form is
+// placed) and the line-of-sight lanes. The add-on writes 0 or 1 while the game code row is offered.
 inline constexpr wchar_t INI_GAME_CODE_AVX2[] = L"GameCodeAvx2";
 inline constexpr int GAME_CODE_AVX2_DEFAULT = 1;
+// AVX-512 Game Code for the next start, a whole number (ProfileInt): 0 keeps every piece of ours that needs AVX-512
+// out, any other number, or no key, uses them where the CPU and Windows have what the piece needs (cpu_isa.hpp). Its
+// readers: the PerfFix blocks step's rounding form (AVX-512F) and the sprite rows' stub (game_code.hpp; AVX-512VL
+// with AVX2: with 0 its AVX2 or SSE2 form is placed; it needs GameCodeAvx2 on as well). The add-on writes 0 or 1
+// while the game code row is offered.
+inline constexpr wchar_t INI_GAME_CODE_AVX512[] = L"GameCodeAvx512";
+inline constexpr int GAME_CODE_AVX512_DEFAULT = 1;
+// Faster Engine Fix Conversions for the next start, a whole number (ProfileInt): the PerfFix blocks step (main.cpp),
+// a piece of its own behind the game code row. 0 leaves every float-to-integer block PerfFix 7.7.1 placed as it is;
+// any other number, or no key, writes our forms over the ones the table pins, when the game code row is in, PerfFix
+// 7.7.1 is loaded and Faster Game CPU Code is on. The add-on writes 0 or 1 while the game code row is offered.
+inline constexpr wchar_t INI_PERFFIX_BLOCKS[] = L"PerfFixBlocks";
+inline constexpr int PERFFIX_BLOCKS_DEFAULT = 1;
+// A test arm, in [Attila64Plugin] and never written by the add-on: exactly 1 has the PerfFix blocks step write one
+// line per block of its table to PERFFIX_CENSUS_FILE beside the loader's exe (the block's bytes as the game's or
+// not) and no block.
+inline constexpr wchar_t INI_PERFFIX_CENSUS[] = L"PerfFixCensus";
+inline constexpr wchar_t PERFFIX_CENSUS_FILE[] = L"renodx_attila64_perffix_census.tsv";
 // Faster Line Of Sight for the next start, a whole number (ProfileInt): the line-of-sight lanes (los_lanes.hpp), a
 // piece of its own behind the game code row. 0, or no key, leaves its site unwritten; any other number writes it
 // when the game code row is in, Faster Game CPU Code is on and AVX2 Game Code is usable. Off until its timing bars
@@ -431,6 +471,41 @@ inline constexpr int LOS_LANES_DEFAULT = 0;
 // writes 0 or 1 while the game code row is offered (a hand-written line is written back to the row's value).
 inline constexpr wchar_t INI_SOLDIER_POOL[] = L"SoldierPool";
 inline constexpr int SOLDIER_POOL_DEFAULT = 1;
+// Scenery Pool for the next start, a whole number (ProfileInt): 0 writes no hook at the game's pool of rigid and decal
+// draw items (the game's own allocator runs; text that is no number reads as 0), any other number, or no key, writes
+// it. Only with the game code row in and Faster Game CPU Code not 0 (with that key 0 the pool is off and says so in
+// the log). The add-on writes 0 or 1 while the game code row is offered (a hand-written line is written back to the
+// row's value).
+inline constexpr wchar_t INI_SCENERY_POOL[] = L"SceneryPool";
+inline constexpr int SCENERY_POOL_DEFAULT = 1;
+// Vegetation Pool for the next start, a whole number (ProfileInt): 0 writes no hook at the game's pool of tree and
+// bush draw items (the game's own allocator runs; text that is no number reads as 0), any other number, or no key,
+// writes it. Only with the game code row in and Faster Game CPU Code not 0 (with that key 0 the pool is off and says
+// so in the log). The add-on writes 0 or 1 while the game code row is offered (a hand-written line is written back to
+// the row's value).
+inline constexpr wchar_t INI_VEGETATION_POOL[] = L"VegetationPool";
+inline constexpr int VEGETATION_POOL_DEFAULT = 1;
+// Detail Pool for the next start, a whole number (ProfileInt): 0 writes no hook at the game's two pools of ground
+// dirt decal and billboard draw items (the game's own allocators run; text that is no number reads as 0), any other
+// number, or no key, writes both. Only with the game code row in and Faster Game CPU Code not 0 (with that key 0 the
+// pools are off and say so in the log). The add-on writes 0 or 1 while the game code row is offered (a hand-written
+// line is written back to the row's value).
+inline constexpr wchar_t INI_DETAIL_POOL[] = L"DetailPool";
+inline constexpr int DETAIL_POOL_DEFAULT = 1;
+// Faster Scenery List Sort for the next start, a whole number (ProfileInt): the game code row's list sort windows
+// (list_sort.hpp). 0 leaves the game's own calls there (the windows are still checked; text that is no number reads
+// as 0); any other number, or no key, writes each window whose group is in, with Faster Game CPU Code not 0. A window
+// that holds another party's sort (PerfFix rewrites three) is left to it, whatever the key says. The add-on writes 0
+// or 1 while the game code row is offered (a hand-written line is written back to the row's value).
+inline constexpr wchar_t INI_OBJECT_LIST_SORT[] = L"ObjectListSort";
+inline constexpr int OBJECT_LIST_SORT_DEFAULT = 1;
+// A test arm, in [Attila64Plugin] and never written by the add-on: exactly 1, with ObjectListSort (not 0, or no key)
+// and Faster Game CPU Code on, has each written list sort window leave its list to the sort that stood there and sort
+// a copy with ours (list_sort.hpp CensusListEntry): the differences are counted per window, in one log line at the
+// 10,000th and at the 100,000th list, and one frame's lists go to SORT_CENSUS_FILE beside the loader's exe. Not for a
+// timed start.
+inline constexpr wchar_t INI_SORT_CENSUS[] = L"SortCensus";
+inline constexpr wchar_t SORT_CENSUS_FILE[] = L"renodx_attila64_sort_lists.bin";
 // Two Shadow Cascades Under Rays for the next start, a whole number (ProfileInt): exactly 1 writes Medium's cascade
 // numbers (2, 0) over High's and Max's, anything else (0, absent) keeps the game's. The add-on writes 0 or 1 (1 only
 // with its row and the rays' shadows on). Written only on the DirectX 11 route.
@@ -446,11 +521,11 @@ inline constexpr wchar_t INI_ANIMATION_PAGES[] = L"AnimationPages";
 inline constexpr int ANIMATION_PAGES_MIN = 11;  // one more than the game's largest own count
 inline constexpr int ANIMATION_PAGES_MAX = 64;
 // Fatigue Memo for the next start, a whole number (ProfileInt): the game's fatigue-effect lookups answered from a memo
-// of the game's own answers (fatigue_memo.hpp), a piece of its own behind the game code row. 0, or no key, leaves its
-// two hooks out; any other number puts them in when the game code row is in and Faster Game CPU Code is on. Off until
-// its in-game bar has passed. The add-on writes 0 or 1 while the game code row is offered.
+// of the game's own answers (fatigue_memo.hpp), a piece of its own behind the game code row. 0 leaves its two hooks
+// out; any other number, or no key, puts them in when the game code row is in and Faster Game CPU Code is on. On since
+// its in-game bars passed (b11 FM1, T-FM2). The add-on writes 0 or 1 while the game code row is offered.
 inline constexpr wchar_t INI_FATIGUE_MEMO[] = L"FatigueMemo";
-inline constexpr int FATIGUE_MEMO_DEFAULT = 0;
+inline constexpr int FATIGUE_MEMO_DEFAULT = 1;
 // Parallel Node Clears for the next start, a whole number (ProfileInt): 0 keeps the node clears row's hook on the game's
 // own clear (the row is still checked, and in when its checks pass), any other number, or no key, splits the big lists.
 // The add-on writes 0 or 1.
@@ -460,7 +535,43 @@ inline constexpr int PARALLEL_NODE_CLEARS_DEFAULT = 1;
 // is still checked, and in when its checks pass), any other number, or no key, prefetches. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_LIST_WARM[] = L"ListWarm";
 inline constexpr int LIST_WARM_DEFAULT = 1;
+// Collision Prefetch for the next start, a whole number (ProfileInt): 0 prefetches nothing in the contact split row's
+// tick (the split itself stays as its switch says), any other number, or no key, prefetches. The add-on writes 0 or 1.
+inline constexpr wchar_t INI_CONTACT_PREFETCH[] = L"ContactPrefetch";
+inline constexpr int CONTACT_PREFETCH_DEFAULT = 1;
+// Pack Warm for the next start, a whole number (ProfileInt): 0, or no key, prefetches nothing in the bone flush row's
+// hook, any other number prefetches. Off until the game's own numbers have judged it: its offline lab could not reach
+// its floor (the lab's model and the floor disagree on how the game's pack misses), so the test key's sample of a
+// real battle comes first. The add-on writes 0 or 1.
+inline constexpr wchar_t INI_PACK_WARM[] = L"PackWarm";
+inline constexpr int PACK_WARM_DEFAULT = 0;
+// A test key of [Attila64Plugin.Values], the ini alone (ProfileInt), read once at init: the game's tick number at which
+// the pack hook's one sample of Pack Warm's reach starts (hooks.hpp PackSample; it needs the hand over row); 0, or no
+// key, takes none.
+inline constexpr wchar_t INI_PACK_WARM_SAMPLE[] = L"PackWarmSample";
 inline constexpr wchar_t INI_SOUND_GUARD[] = L"SoundGuard";
+// Cached Particle Count for the next start, a whole number (ProfileInt): 0, or no key, leaves the particle sum row's
+// three hooks passing every call on (the row is still checked, and in when its checks pass); any other number answers
+// a view's second sum of one generation from the first (hooks.hpp ParticleSumEntry). Off until its check run has
+// passed. The add-on writes 0 or 1.
+inline constexpr wchar_t INI_CACHED_PARTICLE_COUNT[] = L"CachedParticleCount";
+inline constexpr int CACHED_PARTICLE_COUNT_DEFAULT = 0;
+// Unit Copy for the next start, a whole number (ProfileInt): 0, or no key, keeps the game's own copies in the unit copy
+// row's hooks (the row is still checked, and in when its checks pass), any other number copies in the plugin. Off
+// until its in-game bar has passed. The add-on writes 0 or 1.
+inline constexpr wchar_t INI_UNIT_COPY[] = L"UnitCopy";
+inline constexpr int UNIT_COPY_DEFAULT = 0;
+// A test key of [Attila64Plugin.Values], the ini alone (ProfileInt), read once at init: how many of the first write
+// tasks the unit copy checks against the game's own copy (hooks.hpp CheckedCopy), 0..UNIT_COPY_CHECK_MAX; 0, or no
+// key, checks none.
+inline constexpr wchar_t INI_UNIT_COPY_CHECK[] = L"UnitCopyCheck";
+inline constexpr int UNIT_COPY_CHECK_MAX = 65536;
+// A test arm of [Attila64Plugin], the ini alone (ProfileInt), read once at init: 0 writes the atan2 sites that have an
+// int tail (the form atan2_lrint, game_code.hpp) as plain atan2 sites and places the kernels without that form's two
+// edits; any other number, or no key, uses the form. The same results either way; Faster Game CPU Code 0 turns it off
+// with the rest of the row.
+inline constexpr wchar_t INI_MATHS_LRINT_ARM[] = L"MathsLrintArm";
+inline constexpr int MATHS_LRINT_ARM_DEFAULT = 1;
 
 static_assert(std::ranges::find(ROW_INI_KEYS, nullptr) == std::end(ROW_INI_KEYS), "an install key for every row");
 static_assert(std::is_standard_layout_v<PassMeasure> && sizeof(PassMeasure) == 16);
