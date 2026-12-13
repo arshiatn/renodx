@@ -77,6 +77,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 18:0x RECDI review = APPROVE WITH FIXES (recdi_1213\review_opus_1213.md; merges clean into hab 348284bde; plain helper unchanged).
+  FINDING CONFIRMED, worse: at hab NO add-on writes rt_di_flags / rt_restir_flags / rt_light_surface / rt_di_light and TraceDi has no
+  callers -> the UNIFIED PT mode (fx12, the official RTXDI / ReSTIR PT form) is NEVER asked in game; the game runs the HYBRID. s8_1211
+  adds only torch_di.hpp, no host wiring. Before 617a607ca no recording play could enter the mode either: earlier unified-env plays
+  ran the hybrid. Harness runs (v35 harness sends DI) did run unified. -> [ ] ATN: in-game unified needs S8 host wiring (plan item).
+  [ ] FIX ROUND (box): MUST harness recording_mode.hpp:133 + lab.py:124 / :2119 hard-code format 1 -> FormatPlayable / accept 1..2;
+  SHOULD resident DI time uncounted (no SERVE_START), reset does not restore DI / unified state, RecordRequest uses DI members outside
+  the RTXDI guard; then merge recdi into hab. [ ] SPMIS view-1 route (S8 first, or v35 harness recordings, or option B = BARS).
 - [ ] 18:0x ETL READERS READY (b11etl_1213\bars2\read_bars.py 33c7059d, selftest 46 / 46; README 91be058e; verdicts_etl2_1213.md):
   POOL2 T-1595 / T-LOCK2 / SUM PASS but the row stays INVALID (R-1595 golden never judged). T-FM2 PASS. KPAIR K1-K3 INVALID (pair below
   each floor: the windows end just before the pair's cost, 940 samples on 0xa4fecc; a re-written window = new bar -> Fable box).
