@@ -269,7 +269,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   written 00:17 before data (bp_fix_compare_1214.py / bp_fix_job_1214.ps1). c17 64 frames 4K PASS: P_on == E_on (0 texels,
   summaries equal), 4 probe lines W 0 M 0 each, filter inputs 64 / 64, A/A equal, ACTS 7 texels. Byte gate PASS (176
   player headers equal; allowed-extra list +1 test header). S1-S3 + NITs done. Builds rp A44B92D9, helper 3AA80DA0.
-  [ ] Fable xHigh ruling (boilplant_1213\fable_bpfix_1214.md) RUNNING, then one Opus check, then merge (coord).
+  [x] 00:4x FABLE (fable_bpfix_1214.md): bar UPHOLD WITH CHANGES (as written a drop-everything filter or a write that
+  leaves the plant in the image passes -> A1 plant stored in this run, A2 nothing else dropped, A3 image effect <= 1 % [OURS],
+  A4 ACTS on all 64 frames, A5 known FAILs pinned, A6 E_on2 marks, A7 >= 42 derived (k >= 41), A8 claim scope; all hold on
+  the existing run, no new GPU run); E_on sibling shader UPHOLD WITH CHANGES (B1 record the 4-instruction static diff, B3
+  comment); merge hybrid-only = yes; byte gate safe. Older MUST: the drop write keeps hit / light / normal where RTXDI
+  empties it, untagged [OURS]. [ ] 00:4x Opus xHigh check + apply RUNNING (bp_fix_compare_1214b.py, re-judge, comments,
+  A9 RR-on pair if cheap), then merge into helper_ab_1201 (coord).
   [ ] M2 (owner: coord, after the merge): the unified twin rt_reuse_boil_unified (-D UNIFIED_PT -D REUSE_BOIL) still runs
   the x100 plant and is not proven; prove it before any add-on sends unified PT (today none does).
 - [ ] 00:1x R-970 GLOW DESIGN DONE (round_notes\plan_1117\designs\d_r970_glow_1213.md CC215BB8): 'glow' = Torch and Fire Light
@@ -309,9 +315,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   tests + tw_unit_shadows 7f; WARP PASS (dump on D:, C: had 149 GB < pass_dump's 150: later WARP runs dump to D:). Final
   stg_1213\r1590b\final_8f179b3c: add-on 26025c24, DLL fa472a28, add-on32 1cffdb17; G-1546 45 rows same
   (coord_\g1546_addresses_fa472a28.tsv). [x] 00:3x Sonnet delta APPROVE (0 MUST; SHOULD: F7 case from revision 2 with
-  FatigueMemo=0 for the 3/4 -> 5 -> 6 chain; share the ON_LINE address literal; NITs). [ ] Opus xHigh delta RUNNING.
-  [ ] then re-pin discord_1214 :18 to final_8f179b3c (DLL fa472a28, add-on 26025c24), stage the add-on in a3_smoke
-  (backup), dry run; merge b11_stage_1213 into atn-mods (coord).
+  FatigueMemo=0 for the 3/4 -> 5 -> 6 chain; share the ON_LINE address literal; NITs). [x] 00:4x Opus xHigh delta APPROVE
+  (0 MUST; not adopting Sonnet SHOULD-1: plugin_building_copy_once / a7_soldier_copy already fail on a moved clear). [ ]
+  Opus S-1: add test\tw_render_mt_defaults\run.ps1 to the standing stage gates (it was red 12-10..12-14 unnoticed) +
+  confirm S-3's tw_unit_shadows step is in them (coord). [ ] NITs: -cmatch, isa_row pin, F7 read-back of revision 6
+  (ride the next plugin round). [x] 00:4x MERGED b11_stage_1213 8f179b3cd into atn-mods = 21ea39869 (121 commits,
+  merge-tree clean; pushed). [x] 00:4x discord_1214 :18 re-pinned to final_8f179b3c (DLL fa472a28, add-on 26025c24;
+  backup .before_r1590pin_1214); staged via gbo_1204\stage_swap.ps1 -Tag r1590_final (old files in
+  stage_backup_20261214_004814_r1590_final; a3_smoke add-on backup .before_r1590_1214). [ ] dry run RUNNING
+  (dry_r1590pin_1214.out); a new plugin build needs the C8 smoke 'SMK' first (coord, on ATN's word only).
 - [x] 00:15 ms35-s1-r4 STARTED on queue 9 (pin 66B6FD29 / 9B56D394). [x] 00:24 exit 0: B1 0 errors + B4 0 'Off for 10 s'
   on g_reblur / g_sharc / g_aohit / g_play, B2 PASS, PASS B3 t17, N/A B3 t16. [x] 00:2x MERGED ms35idle_1213 0370835cb into
   helper_ab_1201 = 41aca4c70 (pushed). [ ] next: one rec / plain / rp build at 41aca4c70, lab pin switch (S-2) to
