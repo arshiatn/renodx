@@ -77,6 +77,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 17:2x R-1849pt a1..a4 DECIDED by the bars (r49pt_1212\decision_a1a4_1213.md, facts_a1a4_1213.md): every arm NS REVIEW /
+  NOT RESOLVED -> BARS:156 "ATN decides" for all four; no re-run due; nothing flips. [ ] ATN: a1 temporal search (+0.006 ms, K
+  neither), a2 PT thresholds (K arm wins, faster rt_reuse -0.02, all overlap; BARS:54-62 notes), a3 spatial feedback (K both, size
+  table), a4 permutation (K arm wins, +0.011 ms). [ ] TOOLING (owner coord, GPU-plan lane): 6 / 54 NS traces had a slow transient
+  (utilisation down, same clock; NOT the ETL tables, timing checked) -> log per-process GPU engine use during traces + a re-take
+  rule pre-stated in the NEXT bars (Fable xHigh).
 - [ ] 17:0x (date 17:05) b11 tables 5 done + D1PW running (16:58; ~7 min each, ~23 left -> ~19:45); queue held on b11tbl-hold.
   a64_ab ARM WRITER DONE A + B (T4 (b) arm E64-rrb7t4b, SPMIS d1lowrec); part C waits for the R-1819 spec. PORTS FIX RUNNING (Opus
   xHigh, helper -> rt_core.hpp). R-1849 FACT SHEET RUNNING (Sonnet, r49pt_1212\facts_a1a4_1213.md) -> then the Opus decision.
