@@ -77,6 +77,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 17:5x BOIL PLANT review = APPROVE WITH FIXES (boilplant_1213\review_opus_1213.md; merges clean onto 64ed95275; production bytes
+  unchanged; the plant is a valid wiring test of RTXDI's filter). Residual explained: the drop sets M 0 where no-plant keeps M 4 (ReuseTexel
+  + history count M), so byte equality with N_on can never pass. [ ] FIX ROUND (box, no agent after 18:00): MUST forced-empty control
+  arm E_on, P_on must byte-equal it (stated before the run; Fable + Opus check); MUST before claiming the shipped path: unified twin
+  still x100; SHOULD probe prints the filter-input count, braces at :6559, log a failed Map. Then merge into hab. R-970 glow: Fable
+  APPROVE (fable_r970g_1213.md B885A8E1) -> Opus check RUNNING (started 17:56). Tables 13 / 28 (SQ0, FM1 done).
 - [ ] 17:5x R-1819 Fable = AMEND (r1819g_1213\fable_r1819g_1213.md; patch fable_patch\: judge D651205C 84 / 84 + 52 / 52, job 571E0411
   parsed only): void-reference fallback APPROVED; 6F55649A passed 9 wrong inputs; crop-only gate vs design full frame; warm mask ->
   no-lights reference play (not smoke-tested); TRIM: drop E64-r19n1 -> 1 start (E64-r19ctb) ~5-6 min 3.8 GB; MUST tie recording to
