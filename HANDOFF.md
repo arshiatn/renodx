@@ -77,6 +77,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 17:2x ATN (Ultra account): NO agent cap; don't forget stopped / paused jobs; FINISH THE b11 TABLES. -> memory updated. TABLES
+  2 AT ONCE: b11etl_1213\b11etl_driver_par.ps1 (pid 30852, MaxPar 2, same jobs / chain / hold-only rule, adopts running chains)
+  started 17:22; swap_old_driver.ps1 stops the old driver 31952 the moment D1PW2 writes its result (killing it mid-chain would
+  break the chain's stdout pipe). NOTE: b11tbl-hold caps at 4 h = 20:44:38 (then exit 3): re-add a hold step if tables remain.
+  5 stopped agents RESUMED (Fable f16, Opus SPMIS check, Fable R-1819, ETL bars, plant). Plant DONE (r1819g_1213\plant_why_1213.md:
+  BoilTexel scales an empty reservoir -> 0). NEW LANES (rules file coord_\agent_rules_1213.md): Fable R-1820 S1 / S2 re-check,
+  R-976 S4 (Opus High), R-1824 GATE + S3b (Opus xHigh), R-1856 design (Opus xHigh), R-970 glow T3b (Opus High), c39-r3 offline
+  re-judge (Opus Medium), WH1 x86 diagnosis (Opus Medium), boil plant prove + fix (Opus High). 12 agents running.
 - [ ] 17:2x SAVE POINT (usage limit): RUNNING agents (files they write): Fable f16 re-check (f16g_1213\fable_f16g_1213.md) -> one
   Opus check; Opus SPMIS ruling check + 1 GPU-min play (spmis_1211\opus_check_judge_fix_1213.md); Fable R-1819 re-check
   (r1819g_1213\fable_r1819g_1213.md) -> one Opus check; Sonnet plant (r1819g_1213\plant_why_1213.md); Opus ETL bars R-1552 /
