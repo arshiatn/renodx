@@ -8921,7 +8921,11 @@ class RtScene12 {
       const std::array<std::pair<D3D12_GPU_VIRTUAL_ADDRESS, uint32_t>, 2> lanes = {{{call.instance_descs, call.instances}, {records_->GetGPUVirtualAddress(), (CLUSTER_RECORDS + 3) / 4}}};
       for (uint32_t lane = 0; lane < lanes.size(); ++lane) {
         const auto& [address, elements] = lanes[lane];
-        if (elements == 0) continue;
+        static const int diag_lane = [] {
+          std::array<wchar_t, 8> value = {};
+          return (GetEnvironmentVariableW(L"RENODX_TW_DIAG_DIGEST_LANE", value.data(), static_cast<DWORD>(value.size())) != 0) ? _wtoi(value.data()) : -1;
+        }();
+        if (elements == 0 || (diag_lane >= 0 && static_cast<int>(lane) != diag_lane)) continue;
         list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, address);
         set_words({lane, elements, 0u, 0u, 0u, 0u, 0u, 0u});
         list->Dispatch((elements + 63) / 64, 1, 1);
@@ -11665,6 +11669,13 @@ class RtScene12 {
       instance_descs = written->GetGPUVirtualAddress();
       tlas_instances = place_end;
       placed_last_ = 1 - placed_last_;
+#if defined(RENODX_RECORDER)
+      if (playback_.held_frames != 0) {
+        slow_report_ += std::format("{}[TW diag] held {} frame {} slot {} units_record {} smoke_record {} cpu {} drawn {} written {} since {} place_end {}",
+                                    (slow_report_.empty() ? "" : "\n"), playback_.held_frames, frame, slot_index, units_record_, smoke_record,
+                                    instance_count, placed_drawn, placed_written_, placed_since, place_end);
+      }
+#endif
     }
     if (vertex_end != 0) {
       const auto vertices_written = Transition(vertex_buffer_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
