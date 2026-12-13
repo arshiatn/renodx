@@ -77,6 +77,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 17:5x R-1819 Fable = AMEND (r1819g_1213\fable_r1819g_1213.md; patch fable_patch\: judge D651205C 84 / 84 + 52 / 52, job 571E0411
+  parsed only): void-reference fallback APPROVED; 6F55649A passed 9 wrong inputs; crop-only gate vs design full frame; warm mask ->
+  no-lights reference play (not smoke-tested); TRIM: drop E64-r19n1 -> 1 start (E64-r19ctb) ~5-6 min 3.8 GB; MUST tie recording to
+  replay. -> OPUS CHECK + APPLY + SMOKE RUNNING (opus_check_r1819g_1213.md, started 17:54).
 - [ ] 17:5x f16 Opus check = AMEND, ALL 14 APPLIED (f16g_1213\opus_check_f16g_1213.md; change 6: noise = |S2a - S2b| for every
   family; change 9: per-row INVALID + validity checks; job 87274b00, judge 81e8ec4f, mutants 06fa4157; selftest 2 / 2 + 23 / 23; Fable's
   21 / 21 killed; dry runs exit 0). Batch f16 = S2, S1, S3, S2 ~27 min, ~6.4 GB (16.8 worst); stop if the first S2 is INVALID; B3-b GPU
