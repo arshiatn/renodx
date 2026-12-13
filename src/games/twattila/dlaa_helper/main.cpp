@@ -748,16 +748,23 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   std::chrono::steady_clock::time_point scene_making_started;
   SceneMaking scene_made;  // the last making taken
   bool scene_tried = false;  // `scene` came from a making: a failed one is tried again inline when opened, as before
-  // Ray tracing's and Ray Reconstruction's devices let go after IDLE_RELEASE without a request of theirs (gigabytes of the
-  // GPU's memory: 15 GB stayed after RT/PT was turned off, 7.5 GB with it never on, ATN 2026-11-01), opened again with
-  // their next one (the addon then captures its scene again: rt_device). FSR's and XeSS's too. Frame generation's resources, swap chain and window
-  // too, once its set has no textures of it: turned off in the settings, not ReShade's menu open (1.5 GB stayed; ~0.6 GB of
-  // it, Streamline and its device, still does: FreeResources).
+  // Ray tracing's and Ray Reconstruction's devices let go after IDLE_RELEASE idle without a request of theirs
+  // (gigabytes of the GPU's memory: 15 GB stayed after RT/PT was turned off, 7.5 GB with it never on, ATN 2026-11-01),
+  // opened again with their next one (the addon then captures its scene again: rt_device). FSR's and XeSS's too. Frame
+  // generation's resources, swap chain and window too, once its set has no textures of it: turned off in the settings,
+  // not ReShade's menu open (1.5 GB stayed; ~0.6 GB of it, Streamline and its device, still does: FreeResources).
+  // Idle leaves out the worker's runs (release_idle's wake, R-1858) and request runs longer than LONG_RUN (their tail).
   constexpr auto IDLE_RELEASE = std::chrono::seconds(10);
+  // [OURS] A frame's present, its Reflex / XeLL sleep included, stays far below LONG_RUN and pauses nothing (frame
+  // generation paced to a cap would stretch IDLE_RELEASE to minutes); the inline runs it is for (a ~20 s trace, a > 10 s
+  // FSR / XeSS remake under GPU-based validation) are far above it. A kind still asked would go only after 10 or more
+  // shorter runs between two of its own requests (each kind is asked every frame, a frame has at most ~6 requests).
+  constexpr auto LONG_RUN = std::chrono::seconds(1);
   auto rt_used = std::chrono::steady_clock::now();
   auto rr_used = rt_used;
   auto fg_used = rt_used;
   auto upscale_used = rt_used;
+  const std::array used_times = {&rt_used, &rr_used, &fg_used, &upscale_used};
   bool generation_resources = false;
   bool streamline_used = false;
   // A GPU reset took frame generation's Streamline device and the addon starts a fresh helper (`restartable`): this one
@@ -1468,8 +1475,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       log_memory("DLSS let go", false);
     }
   };
-  // Lets go what had no request for IDLE_RELEASE up to `as_of`: a request's start (so nothing it opens or asks for is let
-  // go by it, also after an open longer than IDLE_RELEASE), else now. `woken`: the idle wait timed out, 1 s without a request.
+  // Lets go what was idle for IDLE_RELEASE up to `as_of`: a request's start (so nothing it opens or asks for is let go
+  // by it, also after an open longer than IDLE_RELEASE), else now. `woken`: the idle wait timed out, 1 s without a
+  // request.
   const auto release_idle = [&](std::chrono::steady_clock::time_point as_of, bool woken) {
     bool worker_busy = false;
     {
@@ -1482,7 +1490,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // nothing changed until the GPU has finished using it) ask only that no GPU work is in flight at a release, which the
     // fence waits give; when to let go is ours. A cleared time (R-648) stays cleared.
     if (worker_busy && woken) {
-      for (auto* used : {&rt_used, &rr_used, &fg_used, &upscale_used}) {
+      for (auto* used : used_times) {
         if (*used != std::chrono::steady_clock::time_point{}) {
           *used = std::max(*used, as_of);
         }
@@ -1496,7 +1504,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         logged_release(what.c_str(), [&] { owner.reset(); });
       });
     };
-    // Why it goes: a request of another upscaler cleared its time (R-648), else IDLE_RELEASE without one.
+    // Why it goes: a request of another upscaler cleared its time (R-648), else IDLE_RELEASE idle.
     const auto release_reason = [](std::chrono::steady_clock::time_point used) {
       return (used == std::chrono::steady_clock::time_point{}) ? "not asked by this set (another upscaler took over)" : "off for 10 s";
     };
@@ -2248,6 +2256,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     take_shot();
     release_idle(last_request, false);
+    // [OURS] What this request set restarts now; a run longer than LONG_RUN is no idle time for the others (R-1858; a
+    // cleared one stays). After release_idle: its check measures only to the request's start, so the run counts only
+    // for later checks. Not a longer IDLE_RELEASE: it holds memory longer and a long inline run still outlasts it.
+    const auto handled_at = std::chrono::steady_clock::now();
+    const auto request_run = handled_at - last_request;
+    for (auto* used : used_times) {
+      if (*used >= last_request) {
+        *used = handled_at;
+      } else if (request_run > LONG_RUN && *used != std::chrono::steady_clock::time_point{}) {
+        *used += request_run;
+      }
+    }
   }
   // WAIT_OBJECT_0 + 1: the game ended. WAIT_OBJECT_0: left above with its line.
   if (woken != WAIT_OBJECT_0 && woken != WAIT_OBJECT_0 + 1) {
