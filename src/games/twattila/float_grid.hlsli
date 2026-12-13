@@ -59,7 +59,9 @@ static const float3 FLOAT_GRID_R11G11B10_LARGEST = float3(65024.f, 65024.f, 6451
 // albedo x bounce x strength) and with the true light: the host's copy right after the target's last write. A light or
 // a step past the format's range (inf, NaN): the plain add.
 float3 FloatGridAddSource(float3 light, float3 added) {
-  const float3 rounded = FloatGridRound(light + added, FLOAT_GRID_R11G11B10);
+  // precise: the f32 sum of `added` as the caller writes it (no mad with its product; tw_apply_round's identity).
+  precise const float3 sum = light + added;
+  const float3 rounded = FloatGridRound(sum, FLOAT_GRID_R11G11B10);
   const float3 sum_step = ((rounded == 65536.f) ? FLOAT_GRID_R11G11B10_LARGEST : rounded) - light;
   const float3 ulp = FloatGridUlp(sum_step, FLOAT_GRID_HALF);
   const float3 stepped = (abs(sum_step) < 65536.f) ? ceil(sum_step * asfloat(0x7F000000u - asuint(ulp))) * ulp : added;

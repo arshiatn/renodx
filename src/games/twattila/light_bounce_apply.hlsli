@@ -52,17 +52,20 @@ struct BounceShSum {
 };
 
 // Whether bounce texel `neighbour`'s surface (at its sample pixel, LB.texel_centre into its block of `scale` pixels) lies
-// on the plane through `position` facing `normal`: within about 20 degrees of it.
-bool BounceTexelOnPlane(int2 neighbour, int scale, float3 position, float3 normal) {
-  const float3 to_texel = BounceViewPosition(neighbour * scale + (int)LB.texel_centre) - position;
-  return abs(dot(to_texel, normal)) <= 0.35f * length(to_texel);
+// on the plane through pixel `texel`'s `position` facing `normal`: within about 20 degrees of it. The pixel's own sample
+// lies on it by identity: rebuilt from depth again its position need not be `position` bit for bit (the driver may fuse
+// each rebuild's mad / dp4 / div its own way), and 0 <= 0.35 x 0 then held in one draw and not in another.
+bool BounceTexelOnPlane(int2 neighbour, int scale, int2 texel, float3 position, float3 normal) {
+  const int2 sample_pixel = neighbour * scale + (int)LB.texel_centre;
+  const float3 to_texel = BounceViewPosition(sample_pixel) - position;
+  return all(sample_pixel == texel) || abs(dot(to_texel, normal)) <= 0.35f * length(to_texel);
 }
 
 // The bounce texels first..last weighed by their distance from `at` and by how close their depth is to `distance` (rgb x
 // weight, weight); with `on_plane` only those on the pixel's plane (BounceTexelOnPlane). Directional: `sh` (`facing`:
 // the pixel's normal turned toward the view, as the trace's).
-float4 BounceWindowSum(int2 first, int2 last, float2 at, float distance, bool on_plane, int scale, float3 position, float3 normal,
-                       float3 facing, out BounceShSum sh) {
+float4 BounceWindowSum(int2 first, int2 last, float2 at, float distance, bool on_plane, int scale, int2 texel, float3 position,
+                       float3 normal, float3 facing, out BounceShSum sh) {
   float4 sum = 0.f;
   sh = (BounceShSum)0;
   [loop]
@@ -75,7 +78,7 @@ float4 BounceWindowSum(int2 first, int2 last, float2 at, float distance, bool on
       const float near = exp2(-0.25f * dot(offset, offset));
       const float similar = saturate(1.f - abs(bounce.a - distance) / (0.030001808f * distance));
       const float weight = (bounce.a > 0.f) ? (near * similar) : 0.f;
-      if (!on_plane || BounceTexelOnPlane(neighbour, scale, position, normal)) {
+      if (!on_plane || BounceTexelOnPlane(neighbour, scale, texel, position, normal)) {
         sum += float4(bounce.rgb, 1.f) * weight;
         [branch]
         if (BOUNCE_DIRECTIONAL && weight > 0.f) {
@@ -131,15 +134,17 @@ void main(float4 v0 : SV_Position0,
   // degrees changed nothing; at rt_lights' 0.2 (11 degrees) it doubled the noise elsewhere. The window's four corner
   // texels first: all on the plane, no crease crosses it and every texel counts (each texel's own test on every pixel cost
   // the apply 0.14 -> 0.33 ms at 4K, the corners 0.19). None on the plane: all of them, as before.
-  const bool window_planar = BounceTexelOnPlane(first, scale, position, normal) && BounceTexelOnPlane(int2(last.x, first.y), scale, position, normal)
-                             && BounceTexelOnPlane(int2(first.x, last.y), scale, position, normal) && BounceTexelOnPlane(last, scale, position, normal);
+  const bool window_planar = BounceTexelOnPlane(first, scale, texel, position, normal)
+                             && BounceTexelOnPlane(int2(last.x, first.y), scale, texel, position, normal)
+                             && BounceTexelOnPlane(int2(first.x, last.y), scale, texel, position, normal)
+                             && BounceTexelOnPlane(last, scale, texel, position, normal);
   const float3 facing = BitmaskShFacing(normal, -position / distance);
   float4 kept = 0.f;
   BounceShSum sh = (BounceShSum)0;
   [branch]
-  if (!window_planar) kept = BounceWindowSum(first, last, at, distance, true, scale, position, normal, facing, sh);
+  if (!window_planar) kept = BounceWindowSum(first, last, at, distance, true, scale, texel, position, normal, facing, sh);
   [branch]
-  if (!(kept.a > 0.f)) kept = BounceWindowSum(first, last, at, distance, false, scale, position, normal, facing, sh);
+  if (!(kept.a > 0.f)) kept = BounceWindowSum(first, last, at, distance, false, scale, texel, position, normal, facing, sh);
   float3 bounce = (kept.a > 0.f) ? (kept.rgb / kept.a) : 0.f;
   // Directional: at the pixel's normal (`facing`).
   [branch]
@@ -155,7 +160,9 @@ void main(float4 v0 : SV_Position0,
     bounce *= clamp(lerp(smooth, sharp, LB.transport) / max(y0, 0.01f * sh.brightest + 1e-6f), 0.f, 4.f);
   }
   const float share = t_bounce_share.Load(int3(5, 0, 0)).w;
-  const float3 added = BounceDiffuseAlbedo(texel) * bounce * LB.strength * ((share > 0.f) ? share : 1.f);
+  // precise: D5's sum takes this same value, as the plain apply writes it (fxc fused the product into the sum's mad);
+  // fxc carries it to every operation `added` depends on, so no draw's compile may fuse or reorder them its own way.
+  precise const float3 added = BounceDiffuseAlbedo(texel) * bounce * LB.strength * ((share > 0.f) ? share : 1.f);
   o0 = float4(added, 0.f);
   // D5: the sum to nearest on the light's R11G11B10F grid (FloatGridAddSource), from the light as this draw left it.
   [branch]
