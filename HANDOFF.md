@@ -77,6 +77,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 17:0x (date 17:05) b11 tables 5 done + D1PW running (16:58; ~7 min each, ~23 left -> ~19:45); queue held on b11tbl-hold.
+  a64_ab ARM WRITER DONE A + B (T4 (b) arm E64-rrb7t4b, SPMIS d1lowrec); part C waits for the R-1819 spec. PORTS FIX RUNNING (Opus
+  xHigh, helper -> rt_core.hpp). R-1849 FACT SHEET RUNNING (Sonnet, r49pt_1212\facts_a1a4_1213.md) -> then the Opus decision.
 - [ ] 17:0x f16 GAME JOB READY (scratch\f16g_1213; 3 starts ~20 min, ~6 GB typ / 16.3 worst; pins f16i 58df3079, baseline
   b476fd828 68b4d8c6 (D:\RenoDX_wt\f16base_1213), CONTROL replay.exe 9e38e321 (D:\RenoDX_wt\f16ctl_1213, uncommitted define);
   judge selftest 1 PASS + 8 / 8 mutants; Q5 NOT covered (needs a RT / PT start); f16i add-on stops < 150 GB -> D: >= 158). Fable xHigh
