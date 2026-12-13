@@ -338,6 +338,7 @@
 #include <DirectXPackedVector.h>
 
 #include "rt_reuse_boil_plant.h"
+#include "rt_reuse_boil_plant_empty.h"
 #define RENODX_BOIL_PLANT 1
 #endif
 // The bridge recorder (tests only: build.ps1 writes rt_recorder_build.h with RENODX_TW_RECORDER_BUILD set): RENODX_TW_RECORD's
@@ -1321,8 +1322,13 @@ class RtScene12 {
     }
 #endif
 #if defined(RENODX_BOIL_PLANT)
-    // Its whole plant (none: the plant bit runs rt_reuse_boil's x 100).
-    if (!MakePso(RT_REUSE_BOIL_PLANT, sizeof(RT_REUSE_BOIL_PLANT), &reuse_boil_plant_pipeline_)) {
+    // Its whole plant (none: the plant bit runs rt_reuse_boil's x 100), or with RENODX_TW_REUSE_BOIL_PLANT_EMPTY (tests)
+    // its forced-empty control: the same plant, dropped always by the filter's own write (rt_path.hlsli BOIL_PLANT_EMPTY).
+    // A build of its own: reuse_tests has no free bit.
+    boil_plant_empty_ = GetEnvironmentVariableW(L"RENODX_TW_REUSE_BOIL_PLANT_EMPTY", nullptr, 0) != 0;
+    const std::span<const unsigned char> plant_code =
+        (boil_plant_empty_ ? std::span<const unsigned char>(RT_REUSE_BOIL_PLANT_EMPTY) : std::span<const unsigned char>(RT_REUSE_BOIL_PLANT));
+    if (!MakePso(plant_code.data(), plant_code.size(), &reuse_boil_plant_pipeline_)) {
       reuse_boil_plant_pipeline_.Reset();
     }
 #endif
@@ -6546,27 +6552,37 @@ class RtScene12 {
           if (reuse_boil_pipeline_ && (constants.reuse_tests & (REUSE_TEST_BOIL | REUSE_TEST_BOIL_PLANT)) != 0) {
             ID3D12PipelineState* boil_state = gi_state(reuse_boil_pipeline_.Get());
 #if defined(RENODX_BOIL_PLANT)
-            // The hybrid's whole plant (rt_path.hlsli BOIL_PLANT_WHOLE) and its probe (tests): the plant's 8 x 8 group of
-            // this frame's reservoirs copied before and after the filter every 16th frame, said once a slot's list has come
-            // round (the middle texel's W, M, light and hit; the group's non-zero texels and their mean light x W, the
-            // filter's input). The unified mode keeps its twin's x 100.
+            // The hybrid's whole plant (rt_path.hlsli BOIL_PLANT_WHOLE, or its forced-empty control) and its probe (tests):
+            // the plant's 8 x 8 group of this frame's reservoirs copied before and after the filter every 16th frame and its
+            // rays' origins before it, said once a slot's list has come round: the middle texel's W, M, light and hit; the
+            // group's stored non-zero texels and their mean light x W; and the filter's input count, the texels that enter
+            // its mean non-zero (a stored non-zero weight or a surface: the plant's weight-1 fillers and the plant itself).
+            // The unified mode keeps its twin's x 100.
             const bool plant = reuse_boil_plant_pipeline_ && !unified_gi && (constants.reuse_tests & REUSE_TEST_BOIL_PLANT) != 0;
             const uint32_t plant_x = shared.rt_bounce_width / 2;
             const uint32_t plant_y = shared.rt_bounce_height / 2;
             const uint32_t group_x = plant_x & ~7u;
             const uint32_t group_y = plant_y & ~7u;
-            constexpr uint64_t PROBE_REGION = uint64_t{D3D12_TEXTURE_DATA_PITCH_ALIGNMENT} * 8;  // 8 rows of 8 texels
-            if (plant) boil_state = reuse_boil_plant_pipeline_.Get();
+            // Read-back regions of 8 rows of 8 texels: before the filter its points, data and origins, after it its points
+            // and data.
+            constexpr uint64_t PROBE_REGION = uint64_t{D3D12_TEXTURE_DATA_PITCH_ALIGNMENT} * 8;
+            constexpr size_t PROBE_BEFORE_REGIONS = 3;
+            constexpr uint64_t PROBE_REGIONS = PROBE_BEFORE_REGIONS + 2;
+            if (plant) {
+              boil_state = reuse_boil_plant_pipeline_.Get();
+            }
             if (boil_probe_frame_ != UINT32_MAX && frame > boil_probe_frame_ + SLOTS) {
-              const D3D12_RANGE read = {.Begin = 0, .End = 4 * PROBE_REGION};
+              const D3D12_RANGE read = {.Begin = 0, .End = PROBE_REGIONS * PROBE_REGION};
               void* mapped = nullptr;
-              if (SUCCEEDED(boil_probe_readback_->Map(0, &read, &mapped))) {
-                std::string said = std::format("{}[TW ray tracing] Boil plant probe, frame {}, texel {} {}:", (slow_report_.empty() ? "" : "\n"),
-                                               boil_probe_frame_, plant_x, plant_y);
+              if (const HRESULT mapped_result = boil_probe_readback_->Map(0, &read, &mapped); SUCCEEDED(mapped_result)) {
+                std::string said = std::format("{}[TW ray tracing] Boil plant probe{}, frame {}, texel {} {}:", (slow_report_.empty() ? "" : "\n"),
+                                               (boil_plant_empty_ ? " (the forced-empty control)" : ""), boil_probe_frame_, plant_x, plant_y);
+                const uint8_t* origins = static_cast<const uint8_t*>(mapped) + (2 * PROBE_REGION);
                 for (const uint64_t stage : {0, 1}) {
-                  const uint8_t* samples = static_cast<const uint8_t*>(mapped) + (stage * 2 * PROBE_REGION);
+                  const uint8_t* samples = static_cast<const uint8_t*>(mapped) + (stage * PROBE_BEFORE_REGIONS * PROBE_REGION);
                   const uint8_t* data = samples + PROBE_REGION;
                   uint32_t non_zero = 0;
+                  uint32_t filter_inputs = 0;
                   float group_sum = 0.f;
                   std::string middle;
                   for (uint32_t y = 0; y < 8; ++y) {
@@ -6576,6 +6592,7 @@ class RtScene12 {
                       std::array<float, 3> light = {};
                       float weight = point[3];
                       uint32_t count = 0;
+                      // rt_path.hlsli LoadReservoir's layout.
                       if constexpr (RT_RESERVOIR_COMPACT != 0) {
                         std::array<uint32_t, 2> packed = {};
                         std::memcpy(packed.data(), data + (y * D3D12_TEXTURE_DATA_PITCH_ALIGNMENT) + (x * sizeof(packed)), sizeof(packed));
@@ -6599,46 +6616,71 @@ class RtScene12 {
                         ++non_zero;
                         group_sum += filter_weight;
                       }
+                      std::array<float, 4> origin = {};
+                      std::memcpy(origin.data(), origins + (y * D3D12_TEXTURE_DATA_PITCH_ALIGNMENT) + (x * sizeof(origin)), sizeof(origin));
+                      if (filter_weight > 0.f || origin[3] > 0.f) {
+                        ++filter_inputs;
+                      }
                       if (group_x + x == plant_x && group_y + y == plant_y) {
-                        middle = std::format("W {:.6g} M {} light {:.4g} {:.4g} {:.4g} hit {:.3f} {:.3f} {:.3f}", weight, count, light[0], light[1],
-                                             light[2], point[0], point[1], point[2]);
+                        middle = std::format("W {:.6g} M {} light {:.4g} {:.4g} {:.4g} hit {:.3f} {:.3f} {:.3f}", weight, count,
+                                             light[0], light[1], light[2], point[0], point[1], point[2]);
                       }
                     }
                   }
-                  said += std::format(" {} {}, the group's non-zero {} of 64 (mean light x W {:.6g});", ((stage == 0) ? "before the filter" : "after it"),
+                  said += std::format(" {} {}, the group's non-zero {} of 64 (mean light x W {:.6g})", ((stage == 0) ? "before the filter" : "after it"),
                                       middle, non_zero, ((non_zero > 0) ? group_sum / static_cast<float>(non_zero) : 0.f));
+                  if (stage == 0) {
+                    said += std::format(", the filter's non-zero inputs {} of 64", filter_inputs);
+                  }
+                  said += ';';
                 }
                 const D3D12_RANGE written = {};
                 boil_probe_readback_->Unmap(0, &written);
                 slow_report_ += said;
+              } else {
+                slow_report_ += std::format("{}[TW ray tracing] Boil plant probe, frame {}: its read-back could not be mapped (0x{:08X})",
+                                            (slow_report_.empty() ? "" : "\n"), boil_probe_frame_, static_cast<uint32_t>(mapped_result));
               }
               boil_probe_frame_ = UINT32_MAX;
             }
             if (plant && !boil_probe_readback_) {
-              boil_probe_readback_ = Buffer(4 * PROBE_REGION, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+              boil_probe_readback_ = Buffer(PROBE_REGIONS * PROBE_REGION, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE,
+                                            D3D12_RESOURCE_STATE_COPY_DEST);
             }
             const bool probe = plant && boil_probe_readback_ && boil_probe_frame_ == UINT32_MAX && frame % 16 == 0;
-            const std::array<ID3D12Resource*, 2> reservoirs = {reuse_samples_[reuse_parity_].Get(), reuse_data_[reuse_parity_].Get()};
+            // This frame's set of the reservoirs and of the rays' origins (rt_path.hlsli THIS_SURFACE_ORIGIN: surface_origins
+            // [REUSE_SET], reuse_surface_ [0] or [2]).
+            const std::array<ID3D12Resource*, PROBE_BEFORE_REGIONS> sources = {
+                reuse_samples_[reuse_parity_].Get(), reuse_data_[reuse_parity_].Get(), reuse_surface_[(reuse_parity_ == 0) ? 0 : 2].Get()};
+            constexpr std::array<DXGI_FORMAT, PROBE_BEFORE_REGIONS> SOURCE_FORMATS = {RESERVOIR_POINTS, RESERVOIR_DATA,
+                                                                                     DXGI_FORMAT_R32G32B32A32_FLOAT};
             const auto copy_group = [&](uint64_t stage) {
-              std::array<D3D12_RESOURCE_BARRIER, 2> barriers = {
-                  Transition(reservoirs[0], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
-                  Transition(reservoirs[1], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)};
-              list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+              const size_t copied = ((stage == 0) ? PROBE_BEFORE_REGIONS : 2);
+              std::array<D3D12_RESOURCE_BARRIER, PROBE_BEFORE_REGIONS> barriers = {};
+              for (size_t index = 0; index < copied; ++index) {
+                barriers[index] = Transition(sources[index], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+              }
+              list->ResourceBarrier(static_cast<UINT>(copied), barriers.data());
               const D3D12_BOX group = {.left = group_x, .top = group_y, .front = 0, .right = group_x + 8, .bottom = group_y + 8, .back = 1};
-              for (const uint64_t index : {0, 1}) {
+              for (size_t index = 0; index < copied; ++index) {
                 const D3D12_TEXTURE_COPY_LOCATION to = {
                     .pResource = boil_probe_readback_.Get(),
                     .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                    .PlacedFootprint = {.Offset = ((stage * 2) + index) * PROBE_REGION,
-                                        .Footprint = {.Format = ((index == 0) ? RESERVOIR_POINTS : RESERVOIR_DATA), .Width = 8, .Height = 8, .Depth = 1, .RowPitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT}},
+                    .PlacedFootprint = {.Offset = ((stage * PROBE_BEFORE_REGIONS) + index) * PROBE_REGION,
+                                        .Footprint = {.Format = SOURCE_FORMATS[index],
+                                                      .Width = 8,
+                                                      .Height = 8,
+                                                      .Depth = 1,
+                                                      .RowPitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT}},
                 };
-                const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = reservoirs[index], .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
+                const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = sources[index], .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                                          .SubresourceIndex = 0};
                 list->CopyTextureRegion(&to, 0, 0, 0, &from, &group);
               }
               for (D3D12_RESOURCE_BARRIER& barrier : barriers) {
                 std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
               }
-              list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+              list->ResourceBarrier(static_cast<UINT>(copied), barriers.data());
             };
             if (probe) {
               copy_group(0);
@@ -15372,12 +15414,13 @@ class RtScene12 {
   std::array<ComPtr<ID3D12PipelineState>, 4> reuse_balanced_pipelines_;
   std::array<ComPtr<ID3D12PipelineState>, 4> reuse_balanced_raytraced_pipelines_;
   uint32_t balanced_logged_ = 0;  // the Balanced ReSTIR Light mode at its last log line (0 none, 1 Basic, 2 Raytraced)
-  ComPtr<ID3D12PipelineState> path_tests_pipeline_;   // the paths' build with ReSTIR GI's test switches (REUSE_TESTS)
-  ComPtr<ID3D12PipelineState> reuse_tests_pipeline_;  // the reuse's (REUSE_TESTS)
-  ComPtr<ID3D12PipelineState> reuse_boil_pipeline_;  // its boiling filter (REUSE_BOIL; RTXDI builds)
+  ComPtr<ID3D12PipelineState> path_tests_pipeline_;        // the paths' build with ReSTIR GI's test switches (REUSE_TESTS)
+  ComPtr<ID3D12PipelineState> reuse_tests_pipeline_;       // the reuse's (REUSE_TESTS)
+  ComPtr<ID3D12PipelineState> reuse_boil_pipeline_;        // its boiling filter (REUSE_BOIL; RTXDI builds)
   ComPtr<ID3D12PipelineState> reuse_boil_plant_pipeline_;  // its whole plant (BOIL_PLANT_WHOLE; reference builds)
-  // The plant probe (tests): the plant's 8 x 8 group of this frame's reservoirs before and after the filter, its frame
-  // (UINT32_MAX: no copy in flight).
+  bool boil_plant_empty_ = false;                          // that pipeline is the forced-empty control's (BOIL_PLANT_EMPTY)
+  // The plant probe (tests): the plant's 8 x 8 group of this frame's reservoirs before and after the filter and of its
+  // rays' origins before it, its frame (UINT32_MAX: no copy in flight).
   ComPtr<ID3D12Resource> boil_probe_readback_;
   uint32_t boil_probe_frame_ = UINT32_MAX;
   // Torch Light in Path-Traced GI (PT DI step 3; RTXDI builds): the ReGIR build, its cells (u76), rt_lights' torch light at
