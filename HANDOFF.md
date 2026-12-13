@@ -77,6 +77,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 17:5x R-1856 Sonnet review = APPROVE WITH FIXES (r1856_1213\review_sonnet_1213.md): MUST 1 PASS may not close R-1856 (the
+  composite is in neither W1h nor RB1: scope the wording, keep a composite arm open); MUST 2 add PI_F <= 1.5 over J_F; MUST 3 judge
+  T1's F1h_s0 / s1 (known patch) and require FAIL (-6 rows); MUST 4 negative control F1_s7..s9 must not FAIL. [ ] FIX ROUND (box:
+  after the Fable review + ATN lifts the agent stop).
 - [ ] 17:5x R-1824 GATE MERGED into hab = 348284bde (Opus APPROVE, no MUST; SHOULD: the next reference run checks meta's
   sharc_scene_scale vs the log's 'sharc: scene scale' line). RECDI DONE 617a607ca (recording format 1 -> 2: DI request, light surface,
   DI textures recorded; player rebuilds them; byte gate PASS; harness proof: frame_3 play "waits 3, enters 4" like live). FINDING
