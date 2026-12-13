@@ -8688,6 +8688,7 @@ class RtScene12 {
     std::array<uint32_t, 12> frozen_settings = {};  // at the freeze
     std::array<uint32_t, 2> mesh_hash = {};          // the digest's CPU half (the meshes' keys, sizes, kinds, micromaps, builds)
     std::array<uint32_t, 2> frozen_mesh_hash = {};
+    float frozen_sharc_scene_scale = 0.f;  // the paths request's at the freeze (meta.json's sharc_scene_scale)
     ComPtr<ID3D12PipelineState> accumulate;
     ComPtr<ID3D12PipelineState> census;
     ComPtr<ID3D12PipelineState> digest;
@@ -8861,6 +8862,7 @@ class RtScene12 {
       std::memcpy(&light_count, run.frozen_constants.data() + sizeof(run.frozen_settings) + sizeof(PathConstants) + LIGHT_COUNT_OFFSET, sizeof(light_count));
       std::ofstream(run.folder / "meta.json", std::ios::trunc) << std::format(
           "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n"
+          "  \"sharc_scene_scale\": {},\n"
           "  \"direct\": {},\n  \"light_disk\": {},\n  \"candidate\": \"{}\",\n  \"cap_census\": {},\n  \"census_built\": \"{}\",\n"
           "  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
           "  \"samples\": {{\"slice\": {}, \"total\": {}, \"groups\": {}, \"per_group\": {}}},\n"
@@ -8872,7 +8874,7 @@ class RtScene12 {
           "\"changes_in_window\": {}, \"dropped_slices\": {}, \"groups_done\": {}, \"group_slices\": [{}]}},\n"
           "  \"frozen\": {{{}, \"constants\": \"{:016x}\"}},\n  \"files\": {{{}\n  }},\n  \"written\": [{}]\n}}\n",
           (run.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[run.variant], run.scale,
-          run.direct, run.light_disk,
+          run.frozen_sharc_scene_scale, run.direct, run.light_disk,
           REF_CANDIDATES[(run.effect == ReferenceEffect::PATHS) ? run.candidate : REF_SOURCE_SPECULAR_OCCLUSION],
           REF_AUX_CENSUS == "cap", REF_AUX_CENSUS, REF_BREAKS[run.code_break],
           (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
@@ -9170,9 +9172,11 @@ class RtScene12 {
         slow_report_ += "\n[TW reference] no memory for its frozen constants: off";
         return;
       }
-      // SHaRC's scene scale left out (0): the reference's paths never read it, so the scale arms share one reference.
+      // SHaRC's scene scale left out of the frozen b3 (0): no reference pass reads it (build.ps1 compiles them without
+      // SHARC). The candidate's SHaRC hits still change the radiance cache a reference may read (same_route's HitLight),
+      // so meta.json records the scale apart and ref_cache.py's key takes it (R-1824).
       PathConstants frozen_paths = *call.path_constants;
-      frozen_paths.sharc_scene_scale = 0.f;
+      run.frozen_sharc_scene_scale = std::exchange(frozen_paths.sharc_scene_scale, 0.f);
       std::memcpy(constants, &frozen_paths, sizeof(frozen_paths));
       std::memcpy(constants + 256, call.light_data, LIGHT_CONSTANT_BYTES);
       run.constants->Unmap(0, nullptr);
