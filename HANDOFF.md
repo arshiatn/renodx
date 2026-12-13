@@ -77,6 +77,17 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 18:1x f16 READY: Fable delta = APPROVE (fable_f16g_delta_1213.md 5493ac72); P1 (delta == noise on the 1e-7 grid, 3 lines, Fable-
+  tested) APPLIED after coord's own Opus check (no new agent): judge a2ce6f61 (backup .before_p1_1213), selftest 3 / 3 + 23 / 23,
+  Fable's 21 / 21 killed; README pin updated. P2-P4 (validity tightenings) optional, not applied. R-1819 READY: Opus UPHOLD
+  (opus_check_r1819g_1213.md 68A52E4A): judge r1819_judge.py.next D651205C (84 / 84, 52 / 52), job r1819g_job.ps1 571E0411
+  (backups .before_fable_1213); smoke: with-lights + no-lights plays exit 0, flags 77273 vs 69081 as predicted; dry runs refuse
+  only the missing recording. ONE start: a64_ab -Arms E64-r19ctb (~5-6 min, 3.8 GB); judge: r1819g_job.ps1 -Burning
+  D:\RenoDX_archive\recordings\a64_<batch>\1_E64-r19ctb\frame_<N>. [ ] T63-2 PARKED (no add-on sends RT_DI_LIGHTS; S8 host wiring
+  first). COORD LINE: R2 arms run without the -PerfFix flag (a64_ab rule: PerfFix only with -R1); they measure RT / PT pictures and
+  sizes, not CPU; pkg_sol1359 (carries perffix64.dll 9ed953ce) is the package. GAME BATCH (after the b11 tables, f16 timing needs a
+  quiet PC; hold the GPU queue): 1 T4 (b) E64-rrb7t4b (D: >= 198 GB), 2 f16 S2 / S1 / S3 / S2 (~27 min), 3 R-1819 E64-r19ctb,
+  4 G1C. SPMIS view-1 OUT.
 - [ ] 18:0x R-970 glow: Opus UPHOLD (r970g_1213\opus_check_r970g_1213.md 9B1025B7) -> QUEUED: r970g-t3bg (pic, ~15-16 min) appended to
   gpu_queue6_steps.tsv after shd3-ns (backup .before_r970g_1213); runs after the hold + the queued steps.
 - [ ] 18:0x RECDI review = APPROVE WITH FIXES (recdi_1213\review_opus_1213.md; merges clean into hab 348284bde; plain helper unchanged).
