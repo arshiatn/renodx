@@ -2243,6 +2243,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // After the answer: what this request uses is not idle (its kind's time set above), and what goes holds up no answer
     // but the next request's (R-118: Ray Reconstruction's release held the answer to the DLSS request that found it idle;
     // the made-again feature's flush held it ~91 ms).
+    // [OURS] Nor was it idle while the request ran here: the times it set (from its start on) count from its answer, so an
+    // inline request of 20 s (a kind's first on a new device under GPU-based validation) is no idle time for the next
+    // request of another kind (ms35-s1r2: each frame's Ray Reconstruction request let ray tracing go after its traces).
+    // When to let go is ours, as the worker's end above (R-1858).
+    const auto answered_at = std::chrono::steady_clock::now();
+    for (auto* used : {&rt_used, &rr_used, &fg_used, &upscale_used}) {
+      if (*used >= last_request) {
+        *used = answered_at;
+      }
+    }
     if (super_resolution_made_again) {
       release_super_resolution("its feature made again (the one before)", false);
     }
