@@ -77,6 +77,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 17:3x TABLE SWAP v1 MISSED (result file and chain exit are ms apart; old driver started POOL2 17:30:02, par driver adopted
+  it) -> v2: old driver 31952 SUSPENDED 17:31:29 (its chain prints ~1.2 KB < pipe buffer), stopped when POOL2 ends; then 2 at once.
+  f16 Fable = AMEND (f16g_1213\fable_f16g_1213.md, 14 changes; certain INVALID: movie keys end on the loader's early "auto replay:"
+  line; S2 twice; 9 / 21 mutants pass) -> OPUS CHECK + APPLY RUNNING (opus_check_f16g_1213.md). R-976 S4 DONE 361783c7d
+  (r976s4_1213: only rt_nrd_finish_REFLECT.h of 176 helper embeds changed; add-on rt_debug view 4 rgb x a; helper 1FAE4D89) ->
+  OPUS xHIGH REVIEW RUNNING.
 - [ ] 17:2x SPMIS Opus check = AMEND (spmis_1211\opus_check_judge_fix_1213.md): Fable's REJECT stands (live judge A1C44FFA stays;
   its selftest misses 5 tail-rule mutants = test gap). PLAY PROOF: v34 d1lrrec recording -> "Unified mode GI waits at frame 61290:
   no primary.", no "enters" (recording: Log Details off, NO light surface). -> SPMIS view-1 rows + the d1lowrec game start HELD
