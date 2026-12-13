@@ -77,6 +77,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 17:2x PORTS FIXED: d6ddbbfb8 (helper -> twattila/rt_core.hpp:280 rt_scene::RayTracedLightBouncePerPixel, pure move + rename;
+  6 add-ons build: twattila EB0BDF32, Shogun 2 CBE3BC0B, Ryse 45C212F3, Expeditions FBEDC48D, Div 1 870040A2, Div 2 A60AA7A4;
+  tw_bounce_rr 864 PASS + 4 mutants FAIL; tw_native_context PASS x86 + amd64) + coord 3c48eed30 (Ryse line in clang-format's layout;
+  coord read the whole delta). [ ] ports merge after rrb-7 merges. R-1819 PREP DONE (r1819g_1213: arm_spec, job F1C539D6, judge
+  .next 6F55649A 56 / 56 + 21 / 21; player new3_rp 01D98892; T63-2 NOT capturable: no RT_DI_LIGHTS, player has no DI textures) ->
+  spec forwarded to the a64_ab arm writer (part C); FABLE xHigh RE-CHECK RUNNING (fable_r1819g_1213.md), then one Opus check.
+  SPMIS: Fable REJECTS judge .next 2BFC73FD (A1C44FFA stays; FrameSkip false fail does not exist) + BLOCKER: 4195f7a39 players
+  zero the DI texture handles -> a recording play may never enter the mode. OPUS CHECK RUNNING (+ one ~1 GPU min play on the v34
+  d1lrrec recording to prove it). Sonnet: why the boil plant changes no byte (r1819g_1213\plant_why_1213.md). Tables 7 / 28.
 - [ ] 17:1x R-1849pt a1..a4 DECIDED by the bars (r49pt_1212\decision_a1a4_1213.md, facts_a1a4_1213.md): every arm NS REVIEW /
   NOT RESOLVED -> BARS:156 "ATN decides" for all four; no re-run due; nothing flips. [ ] ATN: a1 temporal search (+0.006 ms, K
   neither), a2 PT thresholds (K arm wins, faster rt_reuse -0.02, all overlap; BARS:54-62 notes), a3 spatial feedback (K both, size
