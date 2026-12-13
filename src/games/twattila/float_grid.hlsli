@@ -57,15 +57,20 @@ static const float3 FLOAT_GRID_R11G11B10_LARGEST = float3(65024.f, 65024.f, 6451
 // that lies in [t, t + 1 f16 ULP of t), which every blender mode stores as t (Q1c F5; tw_float_grid's C2). t - light is
 // exact in f32 up to 2^-24 of t, which the blender's sum to f16 absorbs. Exact only for `added` >= 0 (every apply's:
 // albedo x bounce x strength) and with the true light: the host's copy right after the target's last write. A light or
-// a step past the format's range (inf, NaN): the plain add.
-float3 FloatGridAddSource(float3 light, float3 added) {
-  // precise: the f32 sum of `added` as the caller writes it (no mad with its product; tw_apply_round's identity).
-  precise const float3 sum = light + added;
+// a step past the format's range (inf, NaN): the plain add. `sum`: light + added as the caller computes it. To match bit
+// for bit a check draw that writes `added` alone, the caller makes `sum` precise (D3D11.3 22.19.2): a precise `added`
+// alone does not stop fxc from fusing its last product into a mad with the sum (fxc /Fc, f16j2_1214).
+float3 FloatGridAddSum(float3 light, float3 added, float3 sum) {
   const float3 rounded = FloatGridRound(sum, FLOAT_GRID_R11G11B10);
   const float3 sum_step = ((rounded == 65536.f) ? FLOAT_GRID_R11G11B10_LARGEST : rounded) - light;
   const float3 ulp = FloatGridUlp(sum_step, FLOAT_GRID_HALF);
   const float3 stepped = (abs(sum_step) < 65536.f) ? ceil(sum_step * asfloat(0x7F000000u - asuint(ulp))) * ulp : added;
   return (light < 65536.f) ? stepped : added;
+}
+
+// FloatGridAddSum of the plain sum (no check draw to match).
+float3 FloatGridAddSource(float3 light, float3 added) {
+  return FloatGridAddSum(light, added, light + added);
 }
 
 #endif  // SRC_GAMES_TWATTILA_FLOAT_GRID_HLSLI_
