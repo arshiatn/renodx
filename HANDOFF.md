@@ -77,6 +77,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 18:5x (date 18:53) CENSUS TABLES BLOCKED (CTB1, SB, B11_PMC: PDB STOP 'no ImageId row of the game pid'; N1: MemoryError
+  at the 8000 MB job cap while pickling, peak 8437 MB): the census ETLs (r42*, 13:34-14:01+) have NO ImageId / DbgId row for
+  renodx_attila64.dll in the game pid, though the kernel saw it (I-DCStart / I-End at 0x7ff9ba3c0000, run folder
+  plugins\renodx_attila64.dll, size 0x5d03000; stacks resolve into it). In the same traces game_code_test.exe (pid 15916, a
+  harness test, NOT quiet) loaded another plugin build (pdb b70cee2b, same name, same size) 48 times: WPR's merge wrote
+  ImageId rows only for those. I-DCStart's TimeDateStamp is 0, so only path + size + the staged sha (run.txt) identify
+  the file. [ ] FIX = a new PDB rule (identify by the kernel row's path = the staged path in run.txt + size = the staged file
+  whose sha = start.json) -> Fable xHigh re-check + one Opus check (no agent after 18:00: ATN's word); [ ] N1 rerun with
+  GTP_JOB_MB 12000; [ ] check which starts ran beside game_code_test.exe (CPU contention: census GPU busy + CETW).
 - [ ] 18:3x (date 18:36) B11_CS1A FAILED then FIXED: q0.txt 'NONE' (its ETL has no event of the provider in tbl_q0.py's 20 s +
   300 us slice; 30 s: 4 rows, 60 s: 30) -> tbl_q0.py tries 30 / 40 / 60 s next (same constant; CS1T unchanged 216379647083; backup
   .before_slices_1213); old q0 / failed files renamed *.none_1213 / *.q0none_1213; rerun_job.ps1 -> CS1A ok 18:35 (1090 frames).
