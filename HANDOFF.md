@@ -77,6 +77,22 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 19:3x (date 19:33) CENSUS PDB FIX: Fable kfall_1213 = AMEND (D:\RenoDX_api\kfall_1213\fable_kfall_1213.md; 3 MUST, 6 SHOULD).
+  CORRECTION of 18:5x: the cause is NOT game_code_test.exe (a dead process object in all four dumps, ran beside nothing):
+  a64_ab removes its staged files (plugin, perffix64, helper set) in the start's finally BEFORE the ETL is finished (a64_ab
+  :5291-5299 vs :5353), so WPR's merge writes no ImageId / DbgId rows for them; S5L kept its rows (its stop came 53 s before
+  the exit). The I-End row DOES carry the stamp 0xb907ff67 (I-DCStart 0). Applied in b11etl_chain.py.next2: M1 (K3 also
+  kernel TimeDateStamp = the file's; Fable's kfix.py edits verbatim), M2 (text), M3 (selftest 28 / 28; Fable's 13 surviving
+  mutants + M1 / S2 = 28 / 28 killed, scratchpad kmut2.py), S2 (an ImageId row at the kernel base = STOP). PMC real data:
+  picks {ea0811f8} by the fallback; CS1T proof byte-equal. Opus xHigh check RUNNING (19:3x). Then: install, re-make CTB1 /
+  SB / PMC / CETW / CAMPW, N1 with a higher job cap. [ ] S1 a64_ab: run the staged-file removal after the ETL settles
+  (a64_ab writer) [ ] S3 helper rows missing too (default PDB right only by sha 1355cb6c; tbl2_names :359 wording) [ ] S4
+  plant pick_pdbs gate cases [ ] S5 census quiet note from T1_other_procs.csv (SB: claude.exe 0.94 % missed by A8) [ ] S6
+  R-1542 End Turn: CETW 43.50 s is WPR-on (+0.97 s vs 42.47 / 42.60 / 42.52 no-WPR): label it or read the three.
+  G1C (d11_runs\20261213_191831_night1_cp_l960): N1 + N2 frames written (6 dumps, 3 Time Each Pass files); N3 STOP: camera
+  keys 'e 0.5' / 's 2.0' got no key-up line (0 m, 0 deg) -> script: one unchanged retry on ATN's go [ ] ATN. 12-05 d11 dumps
+  kept until G1C counts. Each N's third frame came 134-162 frames after the second (dump write time) [ ] check vs '3
+  consecutive frames'.
 - [ ] 19:1x (date 19:10) GAME BATCH RUNNING (tables driver ended 19:02: 22 / 28 ok; CTB1, SB, B11_PMC, CETW, CAMPW = PDB STOP,
   N1 = job cap; CS1A in its failed list is stale (re-ran ok)). [x] T4 (b) E64-rrb7t4b (ab_runs\20261213_190318_Smoke): clean
   exit 0, no crash; judge PASS (b1 / b4 scale 2 RR off, b2 / b3 / b3q / b5 scale 1 RR on; self-tests as wanted; blobs 9.67 GB
