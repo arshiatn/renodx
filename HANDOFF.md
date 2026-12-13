@@ -198,8 +198,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   R-1590: line 18 $PIN (now plugin eb53a5fe + add-on 39063288 = fa20aa895) + stage the new add-on in a3_smoke (a new plugin adds
   the C8 smoke, +6.4 min). a64_ab.ps1 ada0ea2e (backup .before_wprfix_1213 4b9d21b1): S1 + C2 unstage after the Wpr-Finish merge;
   R1.8 = f16 E3 pin for PerfFix arms. BUT pkg_sol1359 R2 E64-* arms run WITHOUT PerfFix -> still VOID (r19ctb checked).
-  [ ] Fable xHigh RUNNING -> coord_\fable_r18_1213.md (Q1 the port + -Analyze side effect on old PerfFix 7.5 starts; Q2 R2: PerfFix
-  on E64 arms per ATN's 'newest Sol + PerfFix ALWAYS' / [OURS] witness / keep void), then ONE Opus xHigh check.
+  [x] Fable xHigh coord_\fable_r18_1213.md: Q1 AMEND (A1 MUST: key the pin on start.json perffix_sha, not $a.PerfFix; the port
+  voided the real 7.5 start 20261128_063231_Smoke\1_B64P-tr under -Analyze); S1 + C2 UPHOLD. Q2: (a) PerfFix TWINS B64P-r19ctb /
+  -r19n1 / -rrb7t4b for new starts (A2 MUST; not comparable with E64 refs: one twin baseline on pkg_sol1359), (c) the 12-13 E64
+  starts + 16 Sol 1.3.40 ones stay void (data kept), (b) [OURS] witness REJECTED. A3 / A4 SHOULD (A4 refuses RT runs without
+  -PerfFix on pinned packages). [ ] Opus xHigh check + apply RUNNING (coord_\opus_check_r18_1213.md; re-pins r1819g / rrb7 arm
+  names; Discord dry run again). [ ] ATN round report: R2 RT arms now run with PerfFix; 2 E64 starts void. [ ] -AB ray kinds
+  (w3lr / d1lr / rec, nb*w3p / nb*d1p) have no Flag Wave check: own ruling. [ ] first -Wpr start: run.txt 'removed' after 'settled'.
 - [ ] 21:3x R-1819 VOID CAUSE + FIX (S\r1819h_1213\): the held frame's trace took slot 2, 1, 0 (SLOTS 3, 2 requests a frame) and
   the units' InstanceID = CLUSTER_RECORDS + slot * MAX_CLUSTERS is digested -> period-3 digest changes. Fix a2fb01a3e on
   r1819h_1213 (pushed; rt_d3d12.hpp PlayRecording, recorder builds only: held frames restore next_slot_) [OURS: pin slots, not a
