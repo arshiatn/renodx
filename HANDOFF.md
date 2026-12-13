@@ -77,7 +77,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
-- [ ] 17:2x R-1849pt a1..a4 DECIDED by the bars (r49pt_1212\decision_a1a4_1213.md, facts_a1a4_1213.md): every arm NS REVIEW /
+- [ ] 17:1x R-1849pt a1..a4 DECIDED by the bars (r49pt_1212\decision_a1a4_1213.md, facts_a1a4_1213.md): every arm NS REVIEW /
   NOT RESOLVED -> BARS:156 "ATN decides" for all four; no re-run due; nothing flips. [ ] ATN: a1 temporal search (+0.006 ms, K
   neither), a2 PT thresholds (K arm wins, faster rt_reuse -0.02, all overlap; BARS:54-62 notes), a3 spatial feedback (K both, size
   table), a4 permutation (K arm wins, +0.011 ms). [ ] TOOLING (owner coord, GPU-plan lane): 6 / 54 NS traces had a slow transient
