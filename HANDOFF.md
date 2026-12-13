@@ -77,6 +77,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check of the R-1847 ruling.
 - [ ] 16:2x (date-checked 16:25; the two commits labelled 16:4x were 16:2x) r1849pt-ns-a3 exit 2 = NOT RESOLVED: moved passes
   PASS (rt_reuse_unified +0.016 ms inside A spread 0.071; rt_path_one / boil +0.000), m17 all +0.017 ms (A spread 0.246); a4 next.
+- [ ] 16:4x SPMIS prep DONE (spmis_1211\jobs\spmis_rec_day1low.ps1; judge .next 2BFC73FD, selftest 193 / 193, mutants 82 / 82,
+  note judge_fix_1213.md; TSV root fixed; spmis_p1_job.ps1 now refuses wrong-bridge recordings, backup .before_rec1213). Coord: helper
+  pin = 02011DAA (def_4195f7a39_rp, bridge v34: the S3 players refuse v35 30B3A00D). Camera: BARS view1 = day1_low 1598 (low grass
+  camera) -> keep the design: ONE a64_ab writer adds (a) the T4 (b) arm (opus_check_t4b list), (b) a day1 LOW-camera recorder
+  kind for SPMIS, (c) R-1819's two recorder arms (spec from the running R-1819 agent). [ ] SPMIS judge .next: Fable xHigh + one Opus.
 - [ ] 16:43 ATN: agent cap 4 + 1 for EVERYTHING (batch prep first, GPU plan too while the b11 tables run). ATN asked: are the
   good CPU rows still going ON by default? YES = R-1590 "defaults by b11's numbers" (ATN 12-11 17:05) + R-846 + memory
   feedback_cpu_rows_on. [ ] R-1590 DEFAULTS STEP (owner coord, after the b11 ETL bars are read): every plugin / add-on CPU row
