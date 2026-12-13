@@ -205,7 +205,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   voided the real 7.5 start 20261128_063231_Smoke\1_B64P-tr under -Analyze); S1 + C2 UPHOLD. Q2: (a) PerfFix TWINS B64P-r19ctb /
   -r19n1 / -rrb7t4b for new starts (A2 MUST; not comparable with E64 refs: one twin baseline on pkg_sol1359), (c) the 12-13 E64
   starts + 16 Sol 1.3.40 ones stay void (data kept), (b) [OURS] witness REJECTED. A3 / A4 SHOULD (A4 refuses RT runs without
-  -PerfFix on pinned packages). [x] 22:1x Opus xHigh UPHOLD WITH CHANGES (coord_\opus_check_r18_1213.md): A1-A4 + C1 (A4 before
+  -PerfFix on pinned packages). [x] 22:0x Opus xHigh UPHOLD WITH CHANGES (coord_\opus_check_r18_1213.md): A1-A4 + C1 (A4 before
   the -Smoke -R<n> rule), C2 (dry-run note names both witnesses), C3 (-PerfFix -R2 without -Arms refused), C4 (RT smoke arms no
   -AB kind). a64_ab.ps1 LIVE c3fc6785 (backup .before_r18amend_1213 = ada0ea2e). 42 + 35 cases, D1-D9 + X1 / X2 as wanted
   (discord_1214\r18_dry\); -Analyze of 20261128_063231_Smoke\1_B64P-tr = 'the start counts' again (on copies). Discord -DryRun
@@ -238,7 +238,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] f16i SHADER FIX (Opus High): integer centre-texel compare + precise 'added' / D5 sum, rebuild, new pin; then [ ] f16 game
   re-run all 4 starts (~27 min, ~3.7 GB) in a batch window + B3-b re-play. B3-b REVIEW (R +0.2992 % vs +0.3..+0.6, B +0.2922 %
   vs +0.7..+1.1) and TIME REVIEW (levels +0.0002, trace +0.0043, resolve +0.0003 ms, ~4.8 us / frame) -> numbers to ATN.
-  [ ] 22:1x Fable xHigh RUNNING on P1 / P2 + the ms35 B3 bar (t16 render_motion unbound in g_uses) -> coord_\fable_f16p_b3_1213.md.
+  [ ] 22:0x Fable xHigh RUNNING on P1 / P2 + the ms35 B3 bar (t16 render_motion unbound in g_uses) -> coord_\fable_f16p_b3_1213.md.
 - [ ] 21:5x ms35 IDLE RELEASE = HELPER BUG (R-1858's open inline case, HANDOFF NIT 5): the 10 s count starts at the last request's
   START (main.cpp:1970 / :1993 / :2000), checked at each request tail (:2250) + 1 s wakes (:1741); R-1858's guard (:1484-1491) only
   covers queued work, so an inline request (a kind's first / first after a reopen) counts its run as idle. GBV ~20 s inline
