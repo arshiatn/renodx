@@ -200,6 +200,18 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   R1.8 = f16 E3 pin for PerfFix arms. BUT pkg_sol1359 R2 E64-* arms run WITHOUT PerfFix -> still VOID (r19ctb checked).
   [ ] Fable xHigh RUNNING -> coord_\fable_r18_1213.md (Q1 the port + -Analyze side effect on old PerfFix 7.5 starts; Q2 R2: PerfFix
   on E64 arms per ATN's 'newest Sol + PerfFix ALWAYS' / [OURS] witness / keep void), then ONE Opus xHigh check.
+- [ ] 21:3x R-1819 VOID CAUSE + FIX (S\r1819h_1213\): the held frame's trace took slot 2, 1, 0 (SLOTS 3, 2 requests a frame) and
+  the units' InstanceID = CLUSTER_RECORDS + slot * MAX_CLUSTERS is digested -> period-3 digest changes. Fix a2fb01a3e on
+  r1819h_1213 (pushed; rt_d3d12.hpp PlayRecording, recorder builds only: held frames restore next_slot_) [OURS: pin slots, not a
+  looser digest]; player fix_rp FC6B876B. 7 re-plays: 0 changes, digest equal; judge (pin D651205C) R1819 crop PASS (exit 0):
+  full frame PASS; crop |d_on| 0.0002487 vs |d_off| 0.000224 + floor 2.497e-5 (margin ~0.1 %; reference-free ~1 %) -> PASS is
+  PASS (any-gain rule; numbers to ATN). [ ] reviews: Sonnet High RUNNING (rv_sonnet_1213.md), Opus xHigh next slot; [ ] then
+  merge into helper_ab_1201 + re-pin r1819g_1213\r1819g_job.ps1 (still new3_rp 01D98892) to the merged player. Diag runs
+  D:\RenoDX_runs\r1819h_1213\crop\*_diagL0 / _diagL1 (~0.8 GB, reference pictures: keep).
+- [x] 21:3x 12-07 numbers for b11's unmeasured rows (coord_\cpu_1207_rows_facts_1213.md): Hand-over +6.4..+7.0 % / Stage B +5.9 %
+  steps/s; Effects on All Cores off = -5.9 % fps (default Automatic); Node Clears / List Warm inside noise (ON by ATN 12-07); 8
+  effect rows, Skip Sprite Shadow, LOS lanes never measured in game; R-848 ABCBCA result not found. Added to ATN's CPU report.
+- [ ] 21:3x f16 RESULTS agent RUNNING (Opus High -> f16g_1213\results_1213\): B5-c / B5-d cause, fix, re-run need, B3-b / TIME.
 - [ ] 19:1x (date 19:10) GAME BATCH RUNNING (tables driver ended 19:02: 22 / 28 ok; CTB1, SB, B11_PMC, CETW, CAMPW = PDB STOP,
   N1 = job cap; CS1A in its failed list is stale (re-ran ok)). [x] T4 (b) E64-rrb7t4b (ab_runs\20261213_190318_Smoke): clean
   exit 0, no crash; judge PASS (b1 / b4 scale 2 RR off, b2 / b3 / b3q / b5 scale 1 RR on; self-tests as wanted; blobs 9.67 GB
