@@ -2502,11 +2502,14 @@ class RtScene12 {
       return false;
     }
     std::memcpy(&header, data.data(), sizeof(header));
-    if (header.magic != recording::MAGIC || !recording::FormatPlayable(header.format) || header.bridge_version < dlaa_bridge::OLDEST_VERSION
-        || header.bridge_version > dlaa_bridge::VERSION || header.layout != RecordingLayout()) {
-      *why = std::format("state.bin is another build's (format {} bridge v{} layout {:016X}, written by {}; this helper: formats {} to {} bridge v{} layout {:016X})",
-                         header.format, header.bridge_version, header.layout, std::string_view(header.helper, strnlen(header.helper, sizeof(header.helper))),
-                         recording::OLDEST_FORMAT, recording::FORMAT, dlaa_bridge::VERSION, RecordingLayout());
+    if (header.magic != recording::MAGIC || !recording::FormatPlayable(header.format)
+        || header.bridge_version < dlaa_bridge::OLDEST_VERSION || header.bridge_version > dlaa_bridge::VERSION
+        || header.layout != RecordingLayout()) {
+      *why = std::format(
+          "state.bin is another build's (format {} bridge v{} layout {:016X}, written by {}; this helper: formats {} to {} "
+          "bridge v{} layout {:016X})",
+          header.format, header.bridge_version, header.layout, std::string_view(header.helper, strnlen(header.helper, sizeof(header.helper))),
+          recording::OLDEST_FORMAT, recording::FORMAT, dlaa_bridge::VERSION, RecordingLayout());
       return false;
     }
     // Its chunks by name (fields, resources) and kind (meshes, sets).
@@ -3296,10 +3299,10 @@ class RtScene12 {
     for (const auto* resources : {&first.resources, &state.resources}) {
       for (const auto& [name, bytes] : *resources) {
         uint64_t* handle = nullptr;
-        if (const auto entry = std::ranges::find(PLAYER_HANDLES, std::string_view(name), [](const auto& entry) { return std::string_view(entry.first); });
+        if (const auto entry = std::ranges::find(PLAYER_HANDLES, std::string_view(name), [](const auto& row) { return std::string_view(row.first); });
             entry != PLAYER_HANDLES.end()) {
           handle = &playback_.handles[entry - PLAYER_HANDLES.begin()];
-        } else if (const auto di_light = std::ranges::find(DI_LIGHT_NAMES, std::string_view(name), [](const char* entry) { return std::string_view(entry); });
+        } else if (const auto di_light = std::ranges::find(DI_LIGHT_NAMES, std::string_view(name), [](const char* row) { return std::string_view(row); });
                    di_light != DI_LIGHT_NAMES.end()) {
           handle = &playback_.di_light_handles[di_light - DI_LIGHT_NAMES.begin()];
         }
@@ -3401,7 +3404,7 @@ class RtScene12 {
   // texture's first texel, toward the sun, replaced after), its block as recorded but its frame `frame_offset` later
   // (`edit` changes it), then its trace (`before_trace` first: Nsight's frame boundary), its Light Bounce or reflections, or
   // its DI request (format 2).
-  // False: a copy failed or the device was lost (`report` says).
+  // False: a copy failed, an edit or a DI ask was refused, or the device was lost (`report` says).
   bool PlayRequest(size_t index, uint32_t frame_offset, const std::function<void(dlaa_bridge::Shared*)>& edit, const std::array<float, 4>* sun,
                    const std::function<void()>& before_trace, std::string* report) {
     const PlaybackRequest& request = playback_.requests[index];
@@ -3444,6 +3447,24 @@ class RtScene12 {
       *report = std::format("{}: an edit lifts its v{} block to v{} (only from v{} on)",
                             request.path.filename().string(), playback_.version, block->version,
                             recording::OLDEST_LIFTED_VERSION);
+      return false;
+    }
+    // A trace that asks Path-Traced Torch Light (RT_DI_LIGHTS) or the unified mode's primary (RT_DI_UNIFIED with neither its
+    // primary nor its DI back to the hybrid: the primary needs DI, Trace's unified_primary), as recorded or as an edit (the
+    // player's RENODX_TW_PLAY_DI_FLAGS, the resident's field edits) plays it, needs a v35 recording with the light surface
+    // and the DI textures (format 2, recorded while the addon asked DI). Without them neither runs and the unified GI waits
+    // every frame (" no primary"): refused, never played with them zeroed.
+    const bool di_recorded = playback_.version >= 35 && playback_.textures.contains("light_surface")
+                             && std::ranges::find(playback_.di_light_handles, uint64_t{0}) == playback_.di_light_handles.end();
+    const bool primary = (block->rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0
+                         && (block->rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED_HYBRID_PRIMARY | dlaa_bridge::RT_DI_UNIFIED_HYBRID_DI)) == 0;
+    if (request.header.request == 1 && !di_recorded && (primary || (block->rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0)) {
+      *report = std::format(
+          "{} asks {} (DI flags 0x{:X} as played), which needs a recorded light surface and DI textures; the recording has none "
+          "(format {}, bridge v{}: a recorder before format 2, a block below v35 or Path-Traced Torch Light off at its first "
+          "request): refused, not played without them",
+          request.path.filename().string(), primary ? "the unified mode's primary" : "Path-Traced Torch Light", block->rt_di_flags,
+          request.header.format, playback_.version);
       return false;
     }
     const uint32_t version = std::max(playback_.version, block->version);
@@ -3528,32 +3549,6 @@ class RtScene12 {
     const std::pair<uint32_t, uint32_t> path_masks = masks(L"RENODX_TW_PLAY_PATH_FLAGS");
     const std::pair<uint32_t, uint32_t> di_masks = masks(L"RENODX_TW_PLAY_DI_FLAGS");
     const std::pair<uint32_t, uint32_t> restir_masks = masks(L"RENODX_TW_PLAY_RESTIR_FLAGS");
-    // A played trace that asks Path-Traced Torch Light (RT_DI_LIGHTS) or the unified mode's primary (RT_DI_UNIFIED with
-    // neither its primary nor its DI back to the hybrid: the primary needs DI, Trace's unified_primary) needs a v35 recording
-    // with the light surface and the DI textures (format 2, recorded while the addon asked DI). Without them neither runs and
-    // the unified GI waits every frame (" no primary"): refused, never played with them zeroed.
-    if (playback_.version < 35 || !playback_.textures.contains("light_surface")
-        || std::ranges::find(playback_.di_light_handles, uint64_t{0}) != playback_.di_light_handles.end()) {
-      for (const PlaybackRequest& request : playback_.requests) {
-        uint32_t recorded = 0;
-        if (request.header.request != 1) continue;
-        if (request.block_bytes >= offsetof(dlaa_bridge::Shared, rt_di_flags) + sizeof(recorded)) {
-          std::memcpy(&recorded, request.data.data() + offsetof(dlaa_bridge::Shared, rt_di_flags), sizeof(recorded));
-        }
-        const uint32_t played = (recorded & ~di_masks.second) | di_masks.first;
-        const bool primary = (played & dlaa_bridge::RT_DI_UNIFIED) != 0
-                             && (played & (dlaa_bridge::RT_DI_UNIFIED_HYBRID_PRIMARY | dlaa_bridge::RT_DI_UNIFIED_HYBRID_DI)) == 0;
-        if (primary || (played & dlaa_bridge::RT_DI_LIGHTS) != 0) {
-          *report = std::format(
-              "{} asks {} (DI flags 0x{:X} as played), which needs a recorded light surface and DI textures; the recording has "
-              "none (format {}, bridge v{}: a recorder before format 2, a block below v35 or Path-Traced Torch Light off at its "
-              "first request): refused, not played without them",
-              request.path.filename().string(), primary ? "the unified mode's primary" : "Path-Traced Torch Light", played,
-              request.header.format, playback_.version);
-          return false;
-        }
-      }
-    }
     // RENODX_TW_PLAY_RAYS=<n> (tests: multi-ray timing, R-047 / R-886): every request's Light Bounce Rays and path samples
     // n, as the addon's one setting sends both (the recordings ask 1). Unset: as recorded.
     std::optional<uint32_t> rays;
@@ -3737,8 +3732,19 @@ class RtScene12 {
     ComPtr<ID3D12Resource> copy;
     std::vector<uint8_t> bytes;
   };
-  // The made ResourceRows of `names` and every NRD denoiser's history (between requests, resting in their states) copied
-  // into `saved`: a copy each in video memory with `vram`, else read back; `*bytes` their size. False: `why` says why.
+#if defined(RENODX_RTXDI_DI)
+  // Path-Traced Torch Light's histories (between requests, resting in their states; null until its first request and after
+  // ExpireHistory), which no ResourceRows row holds (a row would change RecordingLayout and refuse every older state.bin).
+  std::array<SavedResource, 4> DiHistories() const {
+    return {{{.name = "di_reservoirs", .resource = di_reservoirs_.Get(), .state = D3D12_RESOURCE_STATE_COMMON},
+             {.name = "light_surface_previous", .resource = light_surface_previous_.Get(), .state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS},
+             {.name = "di_origin_0", .resource = di_origin_[0].Get(), .state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS},
+             {.name = "di_origin_1", .resource = di_origin_[1].Get(), .state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS}}};
+  }
+#endif
+  // The made ResourceRows of `names`, every NRD denoiser's history and Path-Traced Torch Light's (between requests, resting
+  // in their states) copied into `saved`: a copy each in video memory with `vram`, else read back; `*bytes` their size.
+  // False: `why` says why.
   bool SaveResources(const std::vector<std::string_view>& names, bool vram, std::vector<SavedResource>* saved, uint64_t* bytes, std::string* why) {
     saved->clear();
     *bytes = 0;
@@ -3754,6 +3760,11 @@ class RtScene12 {
       for (size_t index = 0; index < history.size(); ++index) {
         saved->push_back({.name = std::format("nrd{}_{}", signal, index), .resource = history[index].first, .state = history[index].second});
       }
+    }
+#endif
+#if defined(RENODX_RTXDI_DI)
+    for (SavedResource& history : DiHistories()) {
+      if (history.resource != nullptr) saved->push_back(std::move(history));
     }
 #endif
     ID3D12GraphicsCommandList4* list = RecorderList();
@@ -3965,7 +3976,8 @@ class RtScene12 {
   }
 
   // What a reset must find as the snapshot left it (order-free): the static meshes and cluster sets, the GPU resources
-  // (each one's place and size), the pools' free ranges and pending frees, the NRD denoisers.
+  // (each one's place and size), the pools' free ranges and pending frees, the NRD denoisers, Path-Traced Torch Light's
+  // histories (made or released since: a reset would copy into another or a released resource).
   uint64_t Structure() {
     std::vector<uint64_t> parts;
     const auto add = [&](const auto& value) { parts.push_back(HashBytes(std::as_bytes(std::span(&value, 1)))); };
@@ -3994,72 +4006,10 @@ class RtScene12 {
       }
     }
 #endif
+#if defined(RENODX_RTXDI_DI)
+    for (const SavedResource& history : DiHistories()) add(reinterpret_cast<uintptr_t>(history.resource));
+#endif
     return HashBytes(std::as_bytes(std::span(parts)));
-  }
-
-  // The CPU state a reset gives back beside the fields: each static mesh's last drawn frame and moved flag, the soft
-  // shadows' rays' last use, the Mega Geometry room's requests since Open, each NRD denoiser's last frame's fields and use.
-  struct Objects {
-    std::vector<std::tuple<uint64_t, uint32_t, bool>> meshes;
-    uint32_t sun_rays_used = 0;
-    uint32_t room_requests = 0;
-#if defined(RENODX_NRD)
-    std::array<std::optional<std::pair<Nrd12::Kept, uint32_t>>, 4> nrd;
-    // A play's recorded denoisers not made yet (EnsureNrd takes each at its first request): their last frames.
-    std::array<std::optional<uint32_t>, 4> recorded_nrd;
-#endif
-  };
-  // Objects of this scene between requests; the last trace's placed instances' counter taken (as SaveRecordingState takes
-  // it) and the units' BLAS built anew at the next trace (a refit is not the build), here and at each reset.
-  Objects SaveObjects() {
-    TakePlacedCount(own_value_);
-    units_layout_.clear();
-    units_refits_ = 0;
-    Objects objects;
-    for (const auto& [key, mesh] : meshes_) objects.meshes.emplace_back(key, mesh.drawn_frame, mesh.moved);
-    objects.sun_rays_used = sun_rays_used_;
-    objects.room_requests = room_requests_;
-#if defined(RENODX_NRD)
-    for (size_t signal = 0; signal < NrdSignals().size(); ++signal) {
-      const NrdSignal& nrd = *NrdSignals()[signal];
-      if (nrd.denoiser) objects.nrd[signal] = std::pair{nrd.denoiser->Saved(), nrd.used_frame};
-      if (recorded_nrd_[signal]) objects.recorded_nrd[signal] = recorded_nrd_[signal]->kept.last_frame;
-    }
-#endif
-    return objects;
-  }
-  // `objects` given back (Structure unchanged), their frames `shift` later (UINT32_MAX: none, kept).
-  void RestoreObjects(const Objects& objects, uint32_t shift) {
-    const auto shifted = [&](uint32_t frame) { return (frame == UINT32_MAX) ? frame : frame + shift; };
-    for (Slot& slot : slots_) {
-      slot.placed_value = 0;
-    }
-    units_layout_.clear();
-    units_refits_ = 0;
-    for (const auto& [key, drawn_frame, moved] : objects.meshes) {
-      Mesh& mesh = meshes_.at(key);
-      mesh.drawn_frame = shifted(drawn_frame);
-      mesh.moved = moved;
-    }
-    sun_rays_used_ = shifted(objects.sun_rays_used);
-    room_requests_ = objects.room_requests;
-#if defined(RENODX_NRD)
-    for (size_t signal = 0; signal < NrdSignals().size(); ++signal) {
-      // R-714: a recorded denoiser's last frame moves with the rest (RENODX_TW_PLAY_FRAME_OFFSET's reset comes before
-      // the first request makes it; unshifted, every seeded play restarted NRD on its first frame).
-#if !defined(CONTROL_R714_UNSHIFTED)  // the control play's build (RENODX_TW_CONTROL_DEFINES): the bug back
-      if (recorded_nrd_[signal] && objects.recorded_nrd[signal]) {
-        recorded_nrd_[signal]->kept.last_frame = shifted(*objects.recorded_nrd[signal]);
-      }
-#endif
-      NrdSignal& nrd = *NrdSignals()[signal];
-      if (!nrd.denoiser || !objects.nrd[signal]) continue;
-      Nrd12::Kept kept = objects.nrd[signal]->first;
-      kept.last_frame = shifted(kept.last_frame);
-      nrd.denoiser->Restore(kept);
-      nrd.used_frame = shifted(objects.nrd[signal]->second);
-    }
-#endif
   }
 
   // The frame stamps' ranges RestoreResources read back, before and after its shift (the player's report line; engaged by
@@ -6890,6 +6840,9 @@ class RtScene12 {
       }
       auto* list = slot.list.Get();
       StampSlot(list, slot_index);
+#if defined(RENODX_RECORDER)
+      ServeStamp(list, SERVE_START);
+#endif
       Stamp(list, slot_index * STAMPS + 4);
       const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
       // A new list's root signature and bindings are undefined until set [msdocs-d3d12 using-a-root-signature.md :21, :33]:
@@ -14761,10 +14714,12 @@ class RtScene12 {
   // texture's rows it copied), its kind's shared outputs and at the last recorded frame its kind's histories, copied on the
   // queue after its list and before its fence value (the addon's next writes wait for that); a trace's scene digest: its
   // TLAS's descs with each BLAS named (a mesh by its key) order-free, the static records, the meshes and sets.
-  // Path-Traced Torch Light (format 2, while the block asks RT_DI_LIGHTS): the DI request's inputs are the light surface
-  // alone (the addon writes nothing else between a frame's trace and its DI request) and its outputs the two DI textures
-  // (no ResourceRows row: one would change RecordingLayout and refuse every older state.bin); the recording's first request
-  // also holds the light surface and the DI textures, from which the player makes its own (LoadPlayback).
+  // Path-Traced Torch Light (format 2, while the block asks RT_DI_LIGHTS; RTXDI builds): the DI request's inputs are the
+  // light surface alone (the addon writes nothing else between a frame's trace and its DI request; recorded there, a
+  // changed guide would leave the next frame's requests, where the harness's recording mode takes each frame's view) and
+  // its outputs the two DI textures (no ResourceRows row: one would change RecordingLayout and refuse every older
+  // state.bin); the recording's first request also holds the light surface and the DI textures, from which the player
+  // makes its own (LoadPlayback).
   void RecordRequest(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data, uint32_t request) {
     const uint32_t frame = shared.rt_frame;
     if (!recording_.on || frame < recording_.first || frame > recording_.last) return;
@@ -14777,7 +14732,6 @@ class RtScene12 {
     constexpr std::array<const char*, 5> KINDS = {"", "trace", "bounce", "reflections", "di"};
     const std::string stem = std::format("{}_{}_{}", named, recording_.index++, KINDS[request]);
     ++recording_.requests;
-    const bool di_recorded = light_surface_ && di_light_[0] && di_light_[1] && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
     ID3D12GraphicsCommandList4* list = RecorderList();
     if (list == nullptr) {
       recording_.notes += stem + " (no command list); ";
@@ -14791,11 +14745,15 @@ class RtScene12 {
       return;
     }
     constexpr D3D12_RESOURCE_STATES COMMON = D3D12_RESOURCE_STATE_COMMON;
+#if defined(RENODX_RTXDI_DI)
+    const bool di_recorded = light_surface_ && di_light_[0] && di_light_[1] && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
+#endif
     std::vector<uint8_t> chunks;
     std::vector<Readback> inputs;
     if (recording_.inputs) {
       AddChunk(&chunks, recording::CHUNK_BLOCK, "block", std::as_bytes(std::span(&shared, 1)).first(dlaa_bridge::SharedBytes(version)));
       if (!cluster_data.empty()) AddChunk(&chunks, recording::CHUNK_SETS, "sets", std::as_bytes(cluster_data));
+#if defined(RENODX_RTXDI_DI)
       if (di_recorded && (request == 4 || recording_.requests == 1)) {
         CopyToReadback(list, "light_surface", light_surface_.Get(), COMMON, &inputs);
       }
@@ -14804,6 +14762,7 @@ class RtScene12 {
           CopyToReadback(list, DI_LIGHT_NAMES[index], di_light_[index].Get(), COMMON, &inputs);
         }
       }
+#endif
       if (request == 1 && recorded_vertex_end_ != 0) {
         CopyToReadback(list, "vertices", vertices_.Get(), COMMON, &inputs, 0, 0,
                        (recorded_vertex_end_ + dlaa_bridge::RT_TRANSFER_WIDTH - 1) / dlaa_bridge::RT_TRANSFER_WIDTH);
@@ -14828,11 +14787,13 @@ class RtScene12 {
         CopyToReadback(list, resource.name, resource.member->Get(), resource.state, &outputs, resource.offset, resource.bytes);
       }
     }
+#if defined(RENODX_RTXDI_DI)
     if (outputs_kept && di_recorded && request == 4) {
       for (size_t index = 0; index < DI_LIGHT_NAMES.size(); ++index) {
         CopyToReadback(list, DI_LIGHT_NAMES[index], di_light_[index].Get(), COMMON, &outputs);
       }
     }
+#endif
     std::vector<Readback> digest_reads;
     std::vector<D3D12_RAYTRACING_INSTANCE_DESC> descs;
     std::unordered_map<uint64_t, uint64_t> blas_names;
@@ -15587,6 +15548,109 @@ class RtScene12 {
   std::vector<std::pair<const wchar_t*, LARGE_INTEGER>> cpu_marks_;
   std::string profile_counts_;
 #if defined(RENODX_RECORDER)
+  // The CPU state a reset gives back beside the fields: each static mesh's last drawn frame and moved flag, the soft
+  // shadows' rays' last use, the Mega Geometry room's requests since Open, each NRD denoiser's last frame's fields and use,
+  // Path-Traced Torch Light's last frames and size and the unified mode's (its last trace's and path requests' rows, the
+  // primary's and the GI's last frames), so a reset's first frame continues the snapshot's frame, never the last block's
+  // (DI history, mode entry, events; their GPU histories: SaveResources). Here, after the unified mode's members: it keeps
+  // their types.
+  struct Objects {
+    std::vector<std::tuple<uint64_t, uint32_t, bool>> meshes;
+    uint32_t sun_rays_used = 0;
+    uint32_t room_requests = 0;
+#if defined(RENODX_NRD)
+    std::array<std::optional<std::pair<Nrd12::Kept, uint32_t>>, 4> nrd;
+    // A play's recorded denoisers not made yet (EnsureNrd takes each at its first request): their last frames.
+    std::array<std::optional<uint32_t>, 4> recorded_nrd;
+#endif
+#if defined(RENODX_RTXDI_DI)
+    uint32_t di_frame = UINT32_MAX;
+    std::array<uint32_t, 2> di_trace_size = {};
+    uint32_t di_decided_frame = UINT32_MAX;
+#endif
+    uint32_t unified_primary_frame = UINT32_MAX;
+    uint32_t unified_gi_frame = UINT32_MAX;
+    uint32_t unified_gi_reasons = 0;
+    std::string unified_gi_kernels;
+    UnifiedLast unified_last;
+    std::array<UnifiedPathRows, 2> unified_path_rows = {};
+  };
+  // Objects of this scene between requests; the last trace's placed instances' counter taken (as SaveRecordingState takes
+  // it) and the units' BLAS built anew at the next trace (a refit is not the build), here and at each reset.
+  Objects SaveObjects() {
+    TakePlacedCount(own_value_);
+    units_layout_.clear();
+    units_refits_ = 0;
+    Objects objects;
+    for (const auto& [key, mesh] : meshes_) objects.meshes.emplace_back(key, mesh.drawn_frame, mesh.moved);
+    objects.sun_rays_used = sun_rays_used_;
+    objects.room_requests = room_requests_;
+#if defined(RENODX_RTXDI_DI)
+    objects.di_frame = di_frame_;
+    objects.di_trace_size = di_trace_size_;
+    objects.di_decided_frame = di_decided_frame_;
+#endif
+    objects.unified_primary_frame = unified_primary_frame_;
+    objects.unified_gi_frame = unified_gi_frame_;
+    objects.unified_gi_reasons = unified_gi_reasons_;
+    objects.unified_gi_kernels = unified_gi_kernels_;
+    objects.unified_last = unified_last_;
+    objects.unified_path_rows = unified_path_rows_;
+#if defined(RENODX_NRD)
+    for (size_t signal = 0; signal < NrdSignals().size(); ++signal) {
+      const NrdSignal& nrd = *NrdSignals()[signal];
+      if (nrd.denoiser) objects.nrd[signal] = std::pair{nrd.denoiser->Saved(), nrd.used_frame};
+      if (recorded_nrd_[signal]) objects.recorded_nrd[signal] = recorded_nrd_[signal]->kept.last_frame;
+    }
+#endif
+    return objects;
+  }
+  // `objects` given back (Structure unchanged), their frames `shift` later (UINT32_MAX: none, kept).
+  void RestoreObjects(const Objects& objects, uint32_t shift) {
+    const auto shifted = [&](uint32_t frame) { return (frame == UINT32_MAX) ? frame : frame + shift; };
+    for (Slot& slot : slots_) {
+      slot.placed_value = 0;
+    }
+    units_layout_.clear();
+    units_refits_ = 0;
+    for (const auto& [key, drawn_frame, moved] : objects.meshes) {
+      Mesh& mesh = meshes_.at(key);
+      mesh.drawn_frame = shifted(drawn_frame);
+      mesh.moved = moved;
+    }
+    sun_rays_used_ = shifted(objects.sun_rays_used);
+    room_requests_ = objects.room_requests;
+#if defined(RENODX_RTXDI_DI)
+    di_frame_ = shifted(objects.di_frame);
+    di_trace_size_ = objects.di_trace_size;
+    di_decided_frame_ = shifted(objects.di_decided_frame);
+#endif
+    unified_primary_frame_ = shifted(objects.unified_primary_frame);
+    unified_gi_frame_ = shifted(objects.unified_gi_frame);
+    unified_gi_reasons_ = objects.unified_gi_reasons;
+    unified_gi_kernels_ = objects.unified_gi_kernels;
+    unified_last_ = objects.unified_last;
+    unified_last_.frame = shifted(unified_last_.frame);
+    unified_path_rows_ = objects.unified_path_rows;
+#if defined(RENODX_NRD)
+    for (size_t signal = 0; signal < NrdSignals().size(); ++signal) {
+      // R-714: a recorded denoiser's last frame moves with the rest (RENODX_TW_PLAY_FRAME_OFFSET's reset comes before
+      // the first request makes it; unshifted, every seeded play restarted NRD on its first frame).
+#if !defined(CONTROL_R714_UNSHIFTED)  // the control play's build (RENODX_TW_CONTROL_DEFINES): the bug back
+      if (recorded_nrd_[signal] && objects.recorded_nrd[signal]) {
+        recorded_nrd_[signal]->kept.last_frame = shifted(*objects.recorded_nrd[signal]);
+      }
+#endif
+      NrdSignal& nrd = *NrdSignals()[signal];
+      if (!nrd.denoiser || !objects.nrd[signal]) continue;
+      Nrd12::Kept kept = objects.nrd[signal]->first;
+      kept.last_frame = shifted(kept.last_frame);
+      nrd.denoiser->Restore(kept);
+      nrd.used_frame = shifted(objects.nrd[signal]->second);
+    }
+#endif
+  }
+
   // The recorder's (last: destroyed first, its writer waited for in the destructor). The journal while RENODX_TW_RECORD was
   // set at Initialize: the static meshes' vertices, their micromap bakes and the cluster sets', by key.
   bool journal_on_ = false;
