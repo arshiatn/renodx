@@ -21,7 +21,14 @@ namespace twattila::dlaa_helper::recording {
 
 constexpr uint32_t MAGIC = 0x43525754;  // "TWRC"
 // The files' own layout; the snapshot's fields are checked one by one by their names and sizes (FileHeader::layout).
-constexpr uint32_t FORMAT = 1;
+// Format 2 (recdi_1213): Path-Traced Torch Light's DI request (request 4, request_<frame>_<index>_di.bin) and, while the
+// addon asks it (RT_DI_LIGHTS), the light surface and the two DI textures (rt_d3d12.hpp RecordRequest), so a player opens
+// them as the addon's and the unified mode's primary runs as live. A format-1 player refuses format 2 (it would play a DI
+// request as a Light Bounce request); a format-2 player plays format 1, and refuses a play that asks DI on a recording
+// without them (PlayRecording).
+constexpr uint32_t FORMAT = 2;
+constexpr uint32_t OLDEST_FORMAT = 1;
+inline bool FormatPlayable(uint32_t format) { return format >= OLDEST_FORMAT && format <= FORMAT; }
 // The oldest recorded block an edit may lift to a newer field's version (rt_serve.h ApplyField; the player refuses
 // older): every Shared field past v31's block reads its absent value as its default initializer. A conservative floor
 // (the lab recordings' version): no v31 field is known to break a lift from v30 either (rt_light_tile_row and
@@ -54,7 +61,7 @@ struct FileHeader {
   uint32_t shared_bytes = 0;    // the writing helper's sizeof(dlaa_bridge::Shared), not a request's CHUNK_BLOCK bytes
   uint64_t layout = 0;          // a hash of the snapshot's field names and sizes (state.bin)
   uint32_t frame = 0;           // the request's frame (state.bin: the first recorded frame)
-  uint32_t request = 0;         // 1 trace, 2 Light Bounce, 3 reflections (state.bin: 0)
+  uint32_t request = 0;         // 1 trace, 2 Light Bounce, 3 reflections, 4 DI (format 2; state.bin: 0)
   char helper[64] = {};         // the writing helper's build (its exe's time stamp and size)
 };
 

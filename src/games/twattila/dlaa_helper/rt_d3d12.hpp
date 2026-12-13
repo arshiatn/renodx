@@ -2502,11 +2502,11 @@ class RtScene12 {
       return false;
     }
     std::memcpy(&header, data.data(), sizeof(header));
-    if (header.magic != recording::MAGIC || header.format != recording::FORMAT || header.bridge_version < dlaa_bridge::OLDEST_VERSION
+    if (header.magic != recording::MAGIC || !recording::FormatPlayable(header.format) || header.bridge_version < dlaa_bridge::OLDEST_VERSION
         || header.bridge_version > dlaa_bridge::VERSION || header.layout != RecordingLayout()) {
-      *why = std::format("state.bin is another build's (format {} bridge v{} layout {:016X}, written by {}; this helper: format {} bridge v{} layout {:016X})",
+      *why = std::format("state.bin is another build's (format {} bridge v{} layout {:016X}, written by {}; this helper: formats {} to {} bridge v{} layout {:016X})",
                          header.format, header.bridge_version, header.layout, std::string_view(header.helper, strnlen(header.helper, sizeof(header.helper))),
-                         recording::FORMAT, dlaa_bridge::VERSION, RecordingLayout());
+                         recording::OLDEST_FORMAT, recording::FORMAT, dlaa_bridge::VERSION, RecordingLayout());
       return false;
     }
     // Its chunks by name (fields, resources) and kind (meshes, sets).
@@ -3274,9 +3274,8 @@ class RtScene12 {
     }
     std::memcpy(&playback_.version, first.block.data(), sizeof(playback_.version));
     std::vector<HANDLE> opened;
-    // The player's shared texture of PLAYER_HANDLES' entry `handle` as `texture` describes it; false: every made handle closed.
-    const auto make = [&](auto handle, const recording::TextureHeader& texture) {
-      const std::string name = handle->first;
+    // The player's shared texture `name` as `texture` describes it, its handle into `handle`; false: every made handle closed.
+    const auto make = [&](const std::string& name, const recording::TextureHeader& texture, uint64_t* handle) {
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
       const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = texture.width, .Height = texture.height,
                                         .DepthOrArraySize = static_cast<UINT16>(texture.slices / std::max(texture.mips, 1u)),
@@ -3291,16 +3290,23 @@ class RtScene12 {
         return false;
       }
       opened.push_back(shared_handle);
-      playback_.handles[handle - PLAYER_HANDLES.begin()] = reinterpret_cast<uint64_t>(shared_handle);
+      *handle = reinterpret_cast<uint64_t>(shared_handle);
       return true;
     };
     for (const auto* resources : {&first.resources, &state.resources}) {
       for (const auto& [name, bytes] : *resources) {
-        const auto handle = std::ranges::find(PLAYER_HANDLES, std::string_view(name), [](const auto& entry) { return std::string_view(entry.first); });
+        uint64_t* handle = nullptr;
+        if (const auto entry = std::ranges::find(PLAYER_HANDLES, std::string_view(name), [](const auto& entry) { return std::string_view(entry.first); });
+            entry != PLAYER_HANDLES.end()) {
+          handle = &playback_.handles[entry - PLAYER_HANDLES.begin()];
+        } else if (const auto di_light = std::ranges::find(DI_LIGHT_NAMES, std::string_view(name), [](const char* entry) { return std::string_view(entry); });
+                   di_light != DI_LIGHT_NAMES.end()) {
+          handle = &playback_.di_light_handles[di_light - DI_LIGHT_NAMES.begin()];
+        }
         recording::TextureHeader texture = {};
-        if (handle == PLAYER_HANDLES.end() || playback_.textures.contains(name) || bytes.size() < sizeof(texture)) continue;
+        if (handle == nullptr || playback_.textures.contains(name) || bytes.size() < sizeof(texture)) continue;
         std::memcpy(&texture, bytes.data(), sizeof(texture));
-        if (!make(handle, texture)) return false;
+        if (!make(name, texture, handle)) return false;
       }
     }
     // Ours (NS-U0r): a trace that read no vertex rows (a harness scene of static meshes only: Record's recorded_vertex_end_ 0)
@@ -3308,8 +3314,9 @@ class RtScene12 {
     // read by nothing (the played blocks' vertex_end stays 0).
     if (const auto vertices = std::ranges::find(PLAYER_HANDLES, &dlaa_bridge::Shared::rt_vertices, [](const auto& entry) { return entry.second; });
         playback_.handles[vertices - PLAYER_HANDLES.begin()] == 0
-        && !make(vertices, {.format = DXGI_FORMAT_R32G32B32A32_FLOAT, .width = dlaa_bridge::RT_TRANSFER_WIDTH,
-                            .height = dlaa_bridge::RT_TRANSFER_HEIGHT, .slices = 1, .mips = 1})) {
+        && !make(vertices->first,
+                 {.format = DXGI_FORMAT_R32G32B32A32_FLOAT, .width = dlaa_bridge::RT_TRANSFER_WIDTH, .height = dlaa_bridge::RT_TRANSFER_HEIGHT, .slices = 1, .mips = 1},
+                 &playback_.handles[vertices - PLAYER_HANDLES.begin()])) {
       return false;
     }
     playback_.requests.resize(requests.size());
@@ -3392,7 +3399,8 @@ class RtScene12 {
 
   // The loaded playback's request `index` (LoadPlayback): its inputs copied into the shared textures (`sun`: the sun
   // texture's first texel, toward the sun, replaced after), its block as recorded but its frame `frame_offset` later
-  // (`edit` changes it), then its trace (`before_trace` first: Nsight's frame boundary) or its Light Bounce or reflections.
+  // (`edit` changes it), then its trace (`before_trace` first: Nsight's frame boundary), its Light Bounce or reflections, or
+  // its DI request (format 2).
   // False: a copy failed or the device was lost (`report` says).
   bool PlayRequest(size_t index, uint32_t frame_offset, const std::function<void(dlaa_bridge::Shared*)>& edit, const std::array<float, 4>* sun,
                    const std::function<void()>& before_trace, std::string* report) {
@@ -3439,11 +3447,16 @@ class RtScene12 {
       return false;
     }
     const uint32_t version = std::max(playback_.version, block->version);
-    if (request.header.request == 1) {
-      before_trace();
-      Trace(*block, version, std::span<const uint8_t>(request.data).subspan(request.block_bytes));
-    } else {
-      Paths(*block, version, request.header.request == 3);
+    switch (request.header.request) {
+      case 1:
+        before_trace();
+        Trace(*block, version, std::span<const uint8_t>(request.data).subspan(request.block_bytes));
+        break;
+      case 4:
+        Di(*block);
+        break;
+      default:
+        Paths(*block, version, request.header.request == 3);
     }
     if (Lost()) {
       *report = std::format("the device was lost at {}", request.path.filename().string());
@@ -3515,6 +3528,32 @@ class RtScene12 {
     const std::pair<uint32_t, uint32_t> path_masks = masks(L"RENODX_TW_PLAY_PATH_FLAGS");
     const std::pair<uint32_t, uint32_t> di_masks = masks(L"RENODX_TW_PLAY_DI_FLAGS");
     const std::pair<uint32_t, uint32_t> restir_masks = masks(L"RENODX_TW_PLAY_RESTIR_FLAGS");
+    // A played trace that asks Path-Traced Torch Light (RT_DI_LIGHTS) or the unified mode's primary (RT_DI_UNIFIED with
+    // neither its primary nor its DI back to the hybrid: the primary needs DI, Trace's unified_primary) needs a v35 recording
+    // with the light surface and the DI textures (format 2, recorded while the addon asked DI). Without them neither runs and
+    // the unified GI waits every frame (" no primary"): refused, never played with them zeroed.
+    if (playback_.version < 35 || !playback_.textures.contains("light_surface")
+        || std::ranges::find(playback_.di_light_handles, uint64_t{0}) != playback_.di_light_handles.end()) {
+      for (const PlaybackRequest& request : playback_.requests) {
+        uint32_t recorded = 0;
+        if (request.header.request != 1) continue;
+        if (request.block_bytes >= offsetof(dlaa_bridge::Shared, rt_di_flags) + sizeof(recorded)) {
+          std::memcpy(&recorded, request.data.data() + offsetof(dlaa_bridge::Shared, rt_di_flags), sizeof(recorded));
+        }
+        const uint32_t played = (recorded & ~di_masks.second) | di_masks.first;
+        const bool primary = (played & dlaa_bridge::RT_DI_UNIFIED) != 0
+                             && (played & (dlaa_bridge::RT_DI_UNIFIED_HYBRID_PRIMARY | dlaa_bridge::RT_DI_UNIFIED_HYBRID_DI)) == 0;
+        if (primary || (played & dlaa_bridge::RT_DI_LIGHTS) != 0) {
+          *report = std::format(
+              "{} asks {} (DI flags 0x{:X} as played), which needs a recorded light surface and DI textures; the recording has "
+              "none (format {}, bridge v{}: a recorder before format 2, a block below v35 or Path-Traced Torch Light off at its "
+              "first request): refused, not played without them",
+              request.path.filename().string(), primary ? "the unified mode's primary" : "Path-Traced Torch Light", played,
+              request.header.format, playback_.version);
+          return false;
+        }
+      }
+    }
     // RENODX_TW_PLAY_RAYS=<n> (tests: multi-ray timing, R-047 / R-886): every request's Light Bounce Rays and path samples
     // n, as the addon's one setting sends both (the recordings ask 1). Unset: as recorded.
     std::optional<uint32_t> rays;
@@ -6937,6 +6976,9 @@ class RtScene12 {
       ID3D12CommandList* lists[] = {recorded_slot->list.Get()};
       queue_->ExecuteCommandLists(1, lists);
     }
+#if defined(RENODX_RECORDER)
+    RecordRequest(shared, shared.version, {}, 4);
+#endif
     if (fence_) {
       queue_->Signal(fence_.Get(), shared.value + 1);
     }
@@ -14124,10 +14166,10 @@ class RtScene12 {
       return false;
     }
     std::memcpy(&file->header, file->data.data(), sizeof(file->header));
-    if (file->header.magic != recording::MAGIC || file->header.format != recording::FORMAT || file->header.bridge_version < dlaa_bridge::OLDEST_VERSION
+    if (file->header.magic != recording::MAGIC || !recording::FormatPlayable(file->header.format) || file->header.bridge_version < dlaa_bridge::OLDEST_VERSION
         || file->header.bridge_version > dlaa_bridge::VERSION) {
-      *report = std::format("{} is another build's (format {}, bridge v{}; this helper: {}, v{})", path.string(), file->header.format,
-                            file->header.bridge_version, recording::FORMAT, dlaa_bridge::VERSION);
+      *report = std::format("{} is another build's (format {}, bridge v{}; this helper: formats {} to {}, v{})", path.string(), file->header.format,
+                            file->header.bridge_version, recording::OLDEST_FORMAT, recording::FORMAT, dlaa_bridge::VERSION);
       return false;
     }
     for (uint64_t at = sizeof(file->header);;) {
@@ -14156,25 +14198,39 @@ class RtScene12 {
     size_t block_bytes = 0;
     std::vector<std::pair<ID3D12Resource*, Staged>> inputs;
   };
-  // The block's handles by the shared textures' names (the recorded inputs' and outputs').
-  static constexpr std::array<std::pair<const char*, uint64_t dlaa_bridge::Shared::*>, 21> PLAYER_HANDLES = {{
-      {"vertices", &dlaa_bridge::Shared::rt_vertices},     {"positions", &dlaa_bridge::Shared::rt_positions},
-      {"sun", &dlaa_bridge::Shared::rt_sun},               {"visibility", &dlaa_bridge::Shared::rt_visibility},
-      {"ambient", &dlaa_bridge::Shared::rt_ambient},       {"atlas", &dlaa_bridge::Shared::rt_atlas},
-      {"light", &dlaa_bridge::Shared::rt_light},           {"bounce", &dlaa_bridge::Shared::rt_bounce},
-      {"light_mask", &dlaa_bridge::Shared::rt_light_mask}, {"fog", &dlaa_bridge::Shared::rt_fog},
-      {"fog_lights", &dlaa_bridge::Shared::rt_fog_lights}, {"tint", &dlaa_bridge::Shared::rt_tint},
-      {"color", &dlaa_bridge::Shared::color},              {"normals", &dlaa_bridge::Shared::normals},
-      {"albedo", &dlaa_bridge::Shared::diffuse_albedo},    {"roughness", &dlaa_bridge::Shared::roughness},
-      {"reflection", &dlaa_bridge::Shared::rt_reflection}, {"specular", &dlaa_bridge::Shared::rt_specular},
-      {"hit_distance", &dlaa_bridge::Shared::rr_hit_distance}, {"specular_albedo", &dlaa_bridge::Shared::specular_albedo},
+  // The block's handles by the shared textures' names (the recorded inputs' and outputs'; the light surface: format 2).
+  static constexpr std::array<std::pair<const char*, uint64_t dlaa_bridge::Shared::*>, 22> PLAYER_HANDLES = {{
+      {"vertices", &dlaa_bridge::Shared::rt_vertices},
+      {"positions", &dlaa_bridge::Shared::rt_positions},
+      {"sun", &dlaa_bridge::Shared::rt_sun},
+      {"visibility", &dlaa_bridge::Shared::rt_visibility},
+      {"ambient", &dlaa_bridge::Shared::rt_ambient},
+      {"atlas", &dlaa_bridge::Shared::rt_atlas},
+      {"light", &dlaa_bridge::Shared::rt_light},
+      {"bounce", &dlaa_bridge::Shared::rt_bounce},
+      {"light_mask", &dlaa_bridge::Shared::rt_light_mask},
+      {"fog", &dlaa_bridge::Shared::rt_fog},
+      {"fog_lights", &dlaa_bridge::Shared::rt_fog_lights},
+      {"tint", &dlaa_bridge::Shared::rt_tint},
+      {"color", &dlaa_bridge::Shared::color},
+      {"normals", &dlaa_bridge::Shared::normals},
+      {"albedo", &dlaa_bridge::Shared::diffuse_albedo},
+      {"roughness", &dlaa_bridge::Shared::roughness},
+      {"reflection", &dlaa_bridge::Shared::rt_reflection},
+      {"specular", &dlaa_bridge::Shared::rt_specular},
+      {"hit_distance", &dlaa_bridge::Shared::rr_hit_distance},
+      {"specular_albedo", &dlaa_bridge::Shared::specular_albedo},
       {"motion", &dlaa_bridge::Shared::motion},
+      {"light_surface", &dlaa_bridge::Shared::rt_light_surface},
   }};
+  // The two DI textures' names (format 2; Shared::rt_di_light's elements, which have no member pointer of their own).
+  static constexpr std::array<const char*, 2> DI_LIGHT_NAMES = {"di_light_0", "di_light_1"};
   // The loaded playback: the player's shared textures by name and their handles (PLAYER_HANDLES' order), the requests in
   // frame order, the bridge version, the first and last recorded frames.
   struct Playback {
     std::unordered_map<std::string, ComPtr<ID3D12Resource>> textures;
     std::array<uint64_t, PLAYER_HANDLES.size()> handles = {};
+    std::array<uint64_t, DI_LIGHT_NAMES.size()> di_light_handles = {};
     std::vector<PlaybackRequest> requests;
     uint32_t version = 0;
     uint32_t first_frame = 0;
@@ -14203,10 +14259,11 @@ class RtScene12 {
     for (size_t index = 0; index < PLAYER_HANDLES.size(); ++index) {
       block.get()->*PLAYER_HANDLES[index].second = playback_.handles[index];
     }
-    // No recorded light surface or DI textures (v32): the recording process's handle numbers would open the player's own.
-    block->rt_light_surface = 0;
-    block->rt_di_light[0] = 0;
-    block->rt_di_light[1] = 0;
+    // The light surface (PLAYER_HANDLES) and the DI textures as the player made them from a format-2 recording; 0 without them
+    // (the recording process's handle numbers would open the player's own).
+    for (size_t index = 0; index < DI_LIGHT_NAMES.size(); ++index) {
+      block->rt_di_light[index] = playback_.di_light_handles[index];
+    }
     block->rt_frame += frame_offset;
     // At a render scale (PlayAtScale) the sizes the addon publishes there: every kind's active size, the Light Bounce's at
     // scale 1 (light_bounce.hpp: PowerOfTwo(resolution - EffectSteps(), 3), clamped at 2^0), and the trace's
@@ -14409,7 +14466,8 @@ class RtScene12 {
     if (playback_.report_bytes == 0) playback_.report_bytes = why->size();
     std::vector<uint8_t> remapped;
     if (playback_.render_size[0] != 0) {
-      constexpr std::array<std::string_view, 7> PER_PIXEL = {"positions", "normals", "albedo", "roughness", "specular_albedo", "color", "light"};
+      constexpr std::array<std::string_view, 10> PER_PIXEL = {"positions", "normals", "albedo", "roughness", "specular_albedo",
+                                                              "color", "light", "light_surface", "di_light_0", "di_light_1"};
       const D3D12_RESOURCE_DESC positions = playback_.textures.at("positions")->GetDesc();
       recording::TextureHeader texture = {};
       if (bytes.size() >= sizeof(texture)) std::memcpy(&texture, bytes.data(), sizeof(texture));
@@ -14699,10 +14757,14 @@ class RtScene12 {
   std::array<NrdSignal*, 4> NrdSignals() { return {&nrd_sun_, &nrd_ambient_, &nrd_bounce_, &nrd_reflections_}; }
 #endif
 
-  // A recorded frame's request (RecordFrames; Trace, Paths): its block and new sets' data, the inputs it read (the vertex
+  // A recorded frame's request (RecordFrames; Trace, Paths, Di): its block and new sets' data, the inputs it read (the vertex
   // texture's rows it copied), its kind's shared outputs and at the last recorded frame its kind's histories, copied on the
   // queue after its list and before its fence value (the addon's next writes wait for that); a trace's scene digest: its
   // TLAS's descs with each BLAS named (a mesh by its key) order-free, the static records, the meshes and sets.
+  // Path-Traced Torch Light (format 2, while the block asks RT_DI_LIGHTS): the DI request's inputs are the light surface
+  // alone (the addon writes nothing else between a frame's trace and its DI request) and its outputs the two DI textures
+  // (no ResourceRows row: one would change RecordingLayout and refuse every older state.bin); the recording's first request
+  // also holds the light surface and the DI textures, from which the player makes its own (LoadPlayback).
   void RecordRequest(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data, uint32_t request) {
     const uint32_t frame = shared.rt_frame;
     if (!recording_.on || frame < recording_.first || frame > recording_.last) return;
@@ -14712,8 +14774,10 @@ class RtScene12 {
     }
     // Named by the recording's frame (a resident's dump: its played frames are past the recording's, Recording::name_shift).
     const uint32_t named = frame - recording_.name_shift;
-    const std::string stem = std::format("{}_{}_{}", named, recording_.index++, (request == 1) ? "trace" : ((request == 2) ? "bounce" : "reflections"));
+    constexpr std::array<const char*, 5> KINDS = {"", "trace", "bounce", "reflections", "di"};
+    const std::string stem = std::format("{}_{}_{}", named, recording_.index++, KINDS[request]);
     ++recording_.requests;
+    const bool di_recorded = light_surface_ && di_light_[0] && di_light_[1] && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
     ID3D12GraphicsCommandList4* list = RecorderList();
     if (list == nullptr) {
       recording_.notes += stem + " (no command list); ";
@@ -14732,6 +14796,14 @@ class RtScene12 {
     if (recording_.inputs) {
       AddChunk(&chunks, recording::CHUNK_BLOCK, "block", std::as_bytes(std::span(&shared, 1)).first(dlaa_bridge::SharedBytes(version)));
       if (!cluster_data.empty()) AddChunk(&chunks, recording::CHUNK_SETS, "sets", std::as_bytes(cluster_data));
+      if (di_recorded && (request == 4 || recording_.requests == 1)) {
+        CopyToReadback(list, "light_surface", light_surface_.Get(), COMMON, &inputs);
+      }
+      if (di_recorded && recording_.requests == 1) {
+        for (size_t index = 0; index < DI_LIGHT_NAMES.size(); ++index) {
+          CopyToReadback(list, DI_LIGHT_NAMES[index], di_light_[index].Get(), COMMON, &inputs);
+        }
+      }
       if (request == 1 && recorded_vertex_end_ != 0) {
         CopyToReadback(list, "vertices", vertices_.Get(), COMMON, &inputs, 0, 0,
                        (recorded_vertex_end_ + dlaa_bridge::RT_TRANSFER_WIDTH - 1) / dlaa_bridge::RT_TRANSFER_WIDTH);
@@ -14741,7 +14813,9 @@ class RtScene12 {
                {"positions", positions_.Get()}, {"sun", sun_.Get()}, {"light", light_.Get()}, {"color", previous_color_.Get()},
                {"normals", guide_normals_.Get()}, {"albedo", guide_albedo_.Get()}, {"roughness", guide_roughness_.Get()},
                {"specular_albedo", guide_specular_albedo_.Get()}, {"motion", NrdMotion(shared)}}) {
-        if (input != nullptr) CopyToReadback(list, name, input, COMMON, &inputs);
+        if (input != nullptr && request != 4) {
+          CopyToReadback(list, name, input, COMMON, &inputs);
+        }
       }
     }
     // RENODX_TW_PLAY_HOLD_OUTPUTS' filter: after the index (the bounce file stays _1_bounce) and the list (still submitted, so
@@ -14752,6 +14826,11 @@ class RtScene12 {
       if (outputs_kept && (resource.written_by & (1u << request)) != 0 && *resource.member
           && (resource.output || (recording_.histories && frame == recording_.last))) {
         CopyToReadback(list, resource.name, resource.member->Get(), resource.state, &outputs, resource.offset, resource.bytes);
+      }
+    }
+    if (outputs_kept && di_recorded && request == 4) {
+      for (size_t index = 0; index < DI_LIGHT_NAMES.size(); ++index) {
+        CopyToReadback(list, DI_LIGHT_NAMES[index], di_light_[index].Get(), COMMON, &outputs);
       }
     }
     std::vector<Readback> digest_reads;
