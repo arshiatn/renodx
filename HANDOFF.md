@@ -360,6 +360,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   = 80364c006's). S1 comment costs, S2 one --b5c-source replay run, NITs. Re-run builds stay valid (shader bytes). [ ]
   04:3x f16j3 FIX ROUND RUNNING (Opus High): define gate + byte proofs + tw_apply_round + S2 replay + NITs, builds
   f16j3_off / f16j3_on; re-run pins untouched.
+  [x] 04:5x f16j3 DONE (f16i_1212 -> 8809afb24, pushed, not merged): c269c8e6d precise behind CONTROL_BOUNCE_APPLY_PRECISE
+  (float_grid.hlsli; FloatGridAddSum folded back into FloatGridAddSource; comment with both costs); 8809afb24 replay
+  refusals + 'not replayed' line. Byte proofs over 15 embedding add-ons (1608 shaders): off = q1, on = 80364c006;
+  Divinity own apply = d80717b25. tw_apply_round ALL PASS, MUTANT fails. S2 replay --b5c-source: no constants mismatch.
+  Builds f16j3_off 993b8770 / 32: 7d1afff4 (blobs = f16q1), f16j3_on e0c6b72b / 32: 60b0e1d3 (blobs = f16j2: the
+  re-run verdict carries over). [ ] 04:5x Opus xHigh + Sonnet High delta reviews RUNNING (f16j3_rv_*_1214.md).
   [x] 04:4x FABLE re-run rules (fable_f16j2_rules_1214.md): DO NOT START YET; a broken final can PASS 6 ways, a 2-texel control
   validates. C1 same conditions on PASS, C2 same view (masks <= 1 % [OURS]), C3 uncovered-changed = 0, C4 control floors
   (>= 37 misses, >= 7 off own texel, alpha 0.001 [OURS]), C5 cache history (final counts only with a valid S3q FAIL or a
