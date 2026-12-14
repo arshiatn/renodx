@@ -621,6 +621,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   reuse +1.01 ms, radiance cache +0.32, boil +0.15 -> the ms to ATN). [ ] Sonnet High reader read_ms35_c969_1214.md (both
   jobs print 0 / 4 / 1 / 5: coincidence or one table read twice?). Queue: r1856 running 16:20, then f16-apply + f16-bind (pic,
   secs; .before_f16q_1214); shd3-* + f16a6_time held for the B1 rebuild. Monitor re-armed. PC restart NOT needed for the GPU.
+- [x] 16:3x READ (coord_\read_ms35_c969_1214.md, Sonnet): same 0/4/1/5 = a fixed exit-code legend, not counts (ms35_jobs.ps1:412,
+  ns_c969_job.ps1:202). C-969: Full under RR = +2.33 ms (10.35 -> 12.68 ms, +22 %; reuse +1.01, path +0.84, radiance +0.32, boil
+  +0.15; design expected <= ~2.9) -> ATN Q2 (keep Full default, recommended). ms35 S2: cost 0; forest SHaRC lmem FAIL by one
+  0.1 MB print step (10.9 vs 10.8; A traces differ 0.2 MB) -> FAIL stands (no tolerance) [ ] Fable ruling / higher-resolution
+  lmem print with the next judge round. Harness notes: legend prints like counts; bar (a) REVIEW on 2 us when A spread <= 1 us;
+  lmem 0.1 MB resolution >= 10 MB; '(i) work' fires on 0.001 M rays. REPORT UPDATED + SENT 16:2x (coord_\report_atn_1214.md).
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
