@@ -546,6 +546,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   Discord 'arrows' row from its own ctb starts; ~69.5 min, 1.3 GB; B1 build (sqrt key + PerfFixBlocks w/o K / K-S) by 19:30 or
   fallback; B2 defaults build after. [ ] coord ADD-BACK running (Pack Warm + Unit Copy ctb start, Node Clears / List Warm
   re-measure) [ ] then Sonnet High review + Fable xHigh bars [ ] Opus check [ ] script lane + B1 [ ] dry runs by ~19:30.
+- [x] 14:4x f16 REVIEW FIXES DONE (code_a6_1214.md 'Review fixes 12-14'; f16i_1212 tip 388682b87 pushed): barrier tagged
+  [OURS] + 'does' wording; HALFUP ties only, MUTANT-FUSE (GPU); a6_check 4c27bcc4; judge c45ad7fe 19 / 19 + 92 / 92; README
+  f0f90caa. Pins eff106ce / ba162bd9 STAND (1608 / 1608 cso equal). GPU OWED: apply_round on the 5090, a6_replay_checks -Check
+  bind, f16a6_time (cost INFO; ATN sets the bar), A6 start, -Check players. Steam LOGGED OFF 12:08 ('user initiated',
+  disconnected by remote host; no agent ran then) -> the runner starts it non-elevated.
+- [x] 14:4x R-1856 FABLE CODE-Q = AMEND (fable_r1856_code_q_1214.md 86BBA701; 5 MUST: N1 Anders-Huber geometric mean + PASS
+  clause (f), pairs plant per half-bin, Q1 case, V5 PI_F >= 2 each, follow needs a VALID main verdict; no GPU rerun). [ ] ONE
+  Opus check + apply RUNNING (d_r1856_1214b.md, judge / job edits). Fable rrg-1f RESUMED.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
