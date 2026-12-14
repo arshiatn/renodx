@@ -585,6 +585,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   crash rule by signature; Steam log-in check (ActiveUser). 17-18 starts ~81 min (~88 worst) + Discord ~45 = 2 h 06-13.
   Part A told; PART B LANE STARTED (pd_read.py + selftest 45 groups + H table + screen by ~18:00; judge by ~20:00; O1 / O2 /
   O4). Coord: restart by 18:30, B1 vs fallback at 19:00. Note for ATN: starts run on CPU sets 12 (logical 0-11) as always.
+- [x] 15:5x ATN: (a) why 12 threads? ANSWER: not an Attila limit; CacheAFFINITY = logical 0-15, and our plugin's Keep Battle
+  Core Free + Keep Render Core Free each take one whole core out of the process default CPU sets (battle_core.hpp:25-33), so
+  the rest reads 12. (b) Discord: ADD 4 vs 8 vs 16 thread arms for the FULL arm -> sent to the part A lane AFTER its pre-Discord
+  work (one writer of a64_ab / runners; CPU Set Setter config read only; launch-side affinity + the plugin's CPU-set line as
+  proof). (c) ATN restarts the PC himself in 1-3 h. (d) TV off ~07:45 vs the 09:34 / 09:36 timeouts: no display / monitor PnP
+  event since 07:30 and 9 clean traces 09:25-09:34 -> TV unlikely; most likely Nsight + driver state as on 12-12.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
