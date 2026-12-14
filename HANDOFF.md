@@ -616,6 +616,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   4 B1 commits + both reviews' MUSTs + S2 (Engine Fix Conversions row needs AVX-512) / S4 (grey-out test) -> resume the B1 agent
   when the Opus review lands (cap 3+1). S1 (a64_ab SqrtInPlace row) sent to part A. shd3-* RE-HELD for the rebuild
   (.before_rehold_b1r); c969-ns-r running 16:14, r1856 next.
+- [x] 16:2x ATN HOME, switched to his other Max account (limit hit 16:1x stopped B1 / part A / Fable at 429). RESUMED all
+  three by SendMessage. DRIVER CHECK FULLY PASSED: c969-ns-r ran every trace too (exit 4 = REVIEW: Full under RR slower, e.g.
+  reuse +1.01 ms, radiance cache +0.32, boil +0.15 -> the ms to ATN). [ ] Sonnet High reader read_ms35_c969_1214.md (both
+  jobs print 0 / 4 / 1 / 5: coincidence or one table read twice?). Queue: r1856 running 16:20, then f16-apply + f16-bind (pic,
+  secs; .before_f16q_1214); shd3-* + f16a6_time held for the B1 rebuild. Monitor re-armed. PC restart NOT needed for the GPU.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
