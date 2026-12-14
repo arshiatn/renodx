@@ -981,6 +981,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   A/A <= 0.0024). Bytes (ulp_r1862_1214.py / .out): final light differs in 31 / 75 / 35 of 8.29 M texels, max 7 / 11 / 6 ulp
   (R11G11B10, max rel 8-10 %); f32 added: p50 1-2 ulp, p99 3-11, rare outliers to rel 1.0, 0 sign flips. ATN's condition not met
   -> ATN Q: official precise (+0.06 ms) or an f64-reference check first. f16a6-time started 21:01.
+  [ ] ATN 21:3x: "f64 check first" -> ONE Opus xHigh CPU analysis at the next free slot (cap full at 21:3x): f64 reference of
+  `added` (light_bounce_apply.hlsli :162-207) + the final FloatGridAddSource for every texel where a6 and precise differ
+  (bytes in D:\RenoDX_runs\r1862_1214\bytes, dump f16g_1213 S3 frame_33300 / S1 frame_32910); ours ships only if it is as
+  close as the official form, else the official form ships (plan R-1862)
   [ ] landing after pre-Discord + Discord: back up a64_ab.pre_cpatch_1214.ps1, live = 34d48f2c, patch -p1 -> 56f99081, run_batches
   :38 $AB = '56f99081', runner -DryRun, then a NEW chain -StartAt caesar -CaesarGo
 - [ ] 20:2x R-1856 rev 2 DONE (r1856_1213\d_r1856fix_1214.md 4E100817, answers FB21F5B6): 13 MUST fixed, 0 refused, 19 SHOULD + 12
