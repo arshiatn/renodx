@@ -918,6 +918,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] line j fix round after the Opus review: Sonnet M1 $K / M2 $log + S1-S5 + Opus items + mut_ru1 DLL + 5th control start in
   run_cpatch_1214.ps1 (+ chain Caesar numbers: 5 starts) [ ] R-970 rrg-4r ONE Opus fix round at the next free slot
   [ ] R-1856 rev 2 -> Fable xHigh bars check -> ONE Opus check
+- [x] 20:1x R-1861 LINE j OPUS = FIX FIRST (cpatch_1214\rv_opus_linej_1214.md; 6 MUST): confirms Sonnet M1 ($K / $k) + M2 ($log /
+  $script:LOG); M3 the patch's -PerfFix* options leak into a64_ab's LR gate (re-reads another batch's w3lrrec smoke with this job's
+  options -> LR refuses P / P2 in a real run); M4 runner dry run accepts "(dry run: said, not refused)" lines; M5 Game-Running counts
+  dead 0-thread processes; M6 C-G6 hash in Run-Start's finally can throw. Stray dry-run file ab_runs\20261213_083934_AB\
+  1_B64P-w3lrrec\perffix_census_join.txt (ours, 19:27, a FAIL line) REMOVED by name. [ ] FIX ROUND RUNNING (Opus High ->
+  fix_linej_1214.md): both reviews + case-clash sweep + offline start-loop proof + mut_ru1 DLL + 5th control start (Q-B yes)
+  [ ] delta check after it [ ] coord: chain Caesar numbers for 5 starts; land patch after pre-Discord + Discord (new sha)
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
