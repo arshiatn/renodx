@@ -651,6 +651,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
 - [x] 16:4x FABLE pd_read = AMEND (fable_pd_read_1214.md 8a84dad2; 6 MUST: B-KEEP line, confirm INVALID, no-bar wording,
   DECIDED vs PROBABLE worse, three-way golden (the one looser spot), 12 [OURS] tags; rulings 3 (a)-(c) uphold part B) [ ] ONE
   Opus xHigh check + apply RUNNING (new pd_read sha8 -> part A re-pin + dry runs).
+- [x] 16:51 INSTALLED attila64 v3 + helper122 (tw_install --install: 'Installed and checked', ATN's files unchanged): add-on
+  35d1097c (atn-mods 21ea39869), plugin fa472a28 (earlier b11 stamp reused; unstamped eaa946b4 swapped into build\attila64_plugin
+  for the install only, restored), helper122 36681e37. Next free attila64 v4, helper 123. Memory updated.
+- [x] 16:49 R-1856 WITH FOLLOW-UP = FAIL: cell A PASS; cell B m1 NOT RESOLVED (12 seeds), B m2 picture FAIL (PI6 4.552 >= 3.0 on
+  6x8 r0c1, seed 205000; |J| 3), flicker NOT RESOLVED. Design 7 'FAIL on cell B only (RB1)': the patches come from the trace's
+  own reuse -> FIX LANE on the guide's ReSTIR items (permutation sampling reach; randomise the temporal reuse step) against
+  RTXDI's defaults [NV: guide 3.5], plus the composite arm. [ ] fix lane (Opus High) in the GPU order when a slot frees.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
