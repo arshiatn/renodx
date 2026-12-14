@@ -704,6 +704,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   plain) + 3-way timing; exit 0 PASS / 2 bytes / 3 time / 5 both / 4 INVALID; dry run 0, self-test PASS, time judge reproduces
   precise +0.0554 / +0.0830 ms. QUEUED HELD '#r1862' (time, overnight with shd3 / f16a6-time). RULE NOTE: the agent committed
   once with hooks off by mistake (only LFS post-commit, run by hand rc 0) -> told agents again: never skip hooks.
+- [x] 17:1x PRE-DISCORD BATCH READY: b1r-f7 F7 111 / 111 passed (exit 0). Dry run on B1r exit 0 (dry_coord_b1r.out): plugin
+  e0f6ffb3 + add-on e03c8c27 = B1 final_3531359c, exe d56ec7a2 (pkg_sol1359), h a4b0ebff, pd_read 382ab1a1, a64_ab 34d48f2c,
+  runner 48205f00. COMMAND: run_prediscord_1214.ps1 -PluginDll <P\b1\final_3531359c\renodx_attila64.dll>. ON ATN'S WORD (20-22):
+  [ ] no build tools running (agents pause builds) [ ] stop GPU queue 9 (pid 13020, mine; the runner refuses while it runs)
+  [ ] start the runner detached (WMI, ShowWindow 0; it starts Steam non-elevated) + Monitor [ ] after: judge, defaults B2 (+ N-D1),
+  re-pin + Discord only on ATN's word [ ] restart queue 9 for the overnight timing (r1862, f16a6-time, shd3-*).
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
