@@ -330,6 +330,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   unconditional -> a merge ships +0.055 ms; trim the comment, gate it in code or keep the branch unmerged), S2 corner
   comment wrong (> half a texel, not a texel). NITs: sum contract prose only, stale FloatGridAddSource name in
   tw_apply_round / tw_float_grid, --b5c-source silently ignored without --exact, f16_b3b_replay.ps1 lacks the flag.
+  [x] 04:3x OPUS f16j2 (f16j2_rv_opus_1214.md): APPROVE-WITH-FIXES; fxc claims re-checked from the csos (literal M1 = mad +
+  o0 from r2; committed = 0 mad, o0 + D5 one precise r1); split justified while caller-side precise exists. MUST M1:
+  precise unconditional -> a merge ships it to 15 add-ons; fix = CONTROL_BOUNCE_APPLY_PRECISE define (off = q1 bytes, on
+  = 80364c006's). S1 comment costs, S2 one --b5c-source replay run, NITs. Re-run builds stay valid (shader bytes). [ ]
+  04:3x f16j3 FIX ROUND RUNNING (Opus High): define gate + byte proofs + tw_apply_round + S2 replay + NITs, builds
+  f16j3_off / f16j3_on; re-run pins untouched.
   [ ] ATN: +20 % plain / +14 % SH apply cost of `precise` (15 add-ons) before any merge; MSAA timing owed.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
