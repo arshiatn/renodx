@@ -1058,6 +1058,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] 00:54 R970G-Q3 exit 1: SURVIVED 4 / 5 (m14 / b4 / b2 / b3 KILLED; b5 SURVIVED: REF loop < 63u gave mean / reference
   0.99959, not the predicted -1.6 %). Tree restored byte-equal (clean). Per opus_rrg6_check, Q3 closes rrg-4m and is NOT a Q4
   gate. Sonnet High reader running (S\r970g_1213\read_q3b5_1215.md: why b5 survived + a replacement mutant). Queue 9 idle.
+  [x] 01:0x R-1856 rev 4 + D0 DONE (r1856_1213\author_rev4_d0_1214.md): design 240D8F7D (rev 3 .before_fix3 0B9CA1FA), answers
+  C33BCEB3; MUST A (P2 (e) in, pending Fable look r1856fix-13b, not coded) + MUST B (FX21 / FX21e / mutant 23) + rulings + S-1..S-6
+  + N2-N6 in. d0_r1856.py 981CA6FB, out d0_r1856_1215.out 8801D83A: self-test 34 / 34 fixtures, 29 / 29 mutants killed (mutant 19
+  fixed + killers FX4 / FX15b added beyond the design). D0 on the real rows: word T, route Q on all four sets (FAIL tile = the
+  removed mask mean, not RR's leftover; R1 byte-equal, R2 3.1e-12); D3 not needed (r1856fix-6 dropped on this result).
+  NEXT (owner coord): r1856fix-1c = Fable xHigh look + ONE Opus check of D0 (script, self-test, output; points: the added
+  killers, the '(gain f ...)' print) -> then ATN Q1 with D0's T; r1856fix-4a (judge entry, all but (e)) may start;
+  r1856fix-7 waits for (e). [ ] 01:0x Caesar RU1 fix agent (Opus xHigh) STARTED -> cpatch_1214\fix3_ru1_1215.md.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
