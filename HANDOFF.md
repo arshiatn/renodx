@@ -867,6 +867,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
 - [x] 19:2x WAKE-UP CHECK: nothing stopped. GPU queue 9 alive (pid 13020), idle since 17:45 (lines held: focus rule); 3 agents
   running (ReShade fix round, Caesar SHOULD fixes + line j, one fork 12 min old: asked for its task); no game, no build slot held,
   free RAM 23 GB. Next (focus rule): tonight's chain on ATN's word; ReShade + Caesar rounds; cleanup deletes on ATN's yes.
+- [x] 19:2x RESHADE FIX ROUND DONE (reshade69_1214\rs69_fix_1214.md; tip 13869898c pushed, NOT merged): M1 swap plan all 17
+  folders (Divinity 1 + 2 use dxgi.dll; Attila 32 frozen 6.8 + API 18) + tw_install gate (new tools\tw\reshade_api.py reads the
+  add-on API from its ReShadeRegisterAddon call; refuses higher API / unreadable / mixed; 36 atn-mods builds = 18 allowed in 17 folders,
+  36 branch builds = 21 refused; backup tw_install.py.before_rs69_1214); M2 suites 22 / 22 x64 + x86 on 6.9.0, load proof 8 / 8 at 4K;
+  smoke69_a64.ps1 written (swaps a3_smoke staging only; run AFTER the chain: -Check, -DryRun, run). 6 SHOULD commits; builds 21 + 15
+  0 errors. [ ] Opus xHigh delta review RUNNING (rv2_opus_rs69_1214.md) [ ] smoke69 after the chain [ ] merge after sdk_1214
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
