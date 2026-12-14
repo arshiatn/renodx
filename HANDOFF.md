@@ -492,6 +492,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   the BARRIER (~3 ALU, no precise). [ ] f16 A6 CODE LANE RUNNING (Opus xHigh, 13 items, f16i_1212 worktree; code_a6_1214.md)
   [ ] then Opus xHigh + Sonnet High code reviews [ ] barrier cost at 4K + the A6 start (GPU, after the restart).
   R-1856 code lane RUNNING (Opus xHigh; r1856_judge.py / r1856_job.ps1; code_r1856_1214.md).
+- [x] 09:4x ms35 ARM PROOF FIXED (ms35_1212\fix_armproof_1214.md; ms35_jobs.ps1 05253571, backup .before_armproof_1214):
+  cause = play mode drains helper reports only after PlayRecording returns (main.cpp:406); ngfx kills the player after
+  capture -> never written. Fix: untraced 'proof_b' play of arm B first (exit 0 + 'Played' + 'scene scale 50' else INVALID 5;
+  ~40 s GPU, < 1 MB); per trace: SHaRC pass in table + exe sha = arm pin (A 007CE480, B 57C69679) + env line (B scale 50;, A
+  none). Offline replay on s2_1214_092528: 10 / 10 OK, swapped arms 10 / 10 refused; dry run exit 0. [ ] Fable xHigh + ONE
+  Opus check of the changed validity rules (batch with the next judge checks; GPU held anyway) [ ] then 'ms35-s2-a' queue line.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
