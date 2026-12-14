@@ -332,9 +332,9 @@
 #include "rt_reuse_rtxdi_pack.h"
 #define RENODX_RTXDI_GI 1
 #endif
+#if defined(RENODX_REFERENCE) && defined(RENODX_RTXDI) && __has_include("rt_reuse_boil_plant.h")
 // The boiling filter's whole plant (RENODX_TW_REUSE_BOIL_PLANT's hybrid build, tests; build.ps1 compiles it with
 // RENODX_TW_REFERENCE_BUILD set and the RTXDI copy found): rt_path.hlsli BOIL_PLANT_WHOLE, and its probe's readback.
-#if defined(RENODX_REFERENCE) && defined(RENODX_RTXDI) && __has_include("rt_reuse_boil_plant.h")
 #include <DirectXPackedVector.h>
 
 #include "rt_reuse_boil_plant.h"
@@ -6551,8 +6551,8 @@ class RtScene12 {
           list->ResourceBarrier(1, &uav_barrier);
           // The boiling filter on this frame's reservoirs before their reuse (rt_path.hlsli BoilTexel; 8 x 8 groups, RTXDI's).
           if (reuse_boil_pipeline_ && (constants.reuse_tests & (REUSE_TEST_BOIL | REUSE_TEST_BOIL_PLANT)) != 0) {
-            ID3D12PipelineState* boil_state = gi_state(reuse_boil_pipeline_.Get());
 #if defined(RENODX_BOIL_PLANT)
+            ID3D12PipelineState* boil_state = gi_state(reuse_boil_pipeline_.Get());
             // The hybrid's whole plant (rt_path.hlsli BOIL_PLANT_WHOLE, or its forced-empty control) and its probe (tests):
             // the plant's 8 x 8 group of this frame's reservoirs copied before and after the filter every 16th frame and its
             // rays' origins before it, said once a slot's list has come round: the middle texel's W, M, light and hit; the
@@ -6688,7 +6688,11 @@ class RtScene12 {
             }
 #endif
             Mark(list, L"boiling filter");
+#if defined(RENODX_BOIL_PLANT)
             list->SetPipelineState(boil_state);
+#else
+            list->SetPipelineState(gi_state(reuse_boil_pipeline_.Get()));
+#endif
             list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
             list->ResourceBarrier(1, &uav_barrier);
 #if defined(RENODX_BOIL_PLANT)
@@ -15470,15 +15474,17 @@ class RtScene12 {
   std::array<ComPtr<ID3D12PipelineState>, 4> reuse_balanced_pipelines_;
   std::array<ComPtr<ID3D12PipelineState>, 4> reuse_balanced_raytraced_pipelines_;
   uint32_t balanced_logged_ = 0;  // the Balanced ReSTIR Light mode at its last log line (0 none, 1 Basic, 2 Raytraced)
-  ComPtr<ID3D12PipelineState> path_tests_pipeline_;        // the paths' build with ReSTIR GI's test switches (REUSE_TESTS)
-  ComPtr<ID3D12PipelineState> reuse_tests_pipeline_;       // the reuse's (REUSE_TESTS)
-  ComPtr<ID3D12PipelineState> reuse_boil_pipeline_;        // its boiling filter (REUSE_BOIL; RTXDI builds)
+  ComPtr<ID3D12PipelineState> path_tests_pipeline_;   // the paths' build with ReSTIR GI's test switches (REUSE_TESTS)
+  ComPtr<ID3D12PipelineState> reuse_tests_pipeline_;  // the reuse's (REUSE_TESTS)
+  ComPtr<ID3D12PipelineState> reuse_boil_pipeline_;  // its boiling filter (REUSE_BOIL; RTXDI builds)
+#if defined(RENODX_BOIL_PLANT)
   ComPtr<ID3D12PipelineState> reuse_boil_plant_pipeline_;  // its whole plant (BOIL_PLANT_WHOLE; reference builds)
   bool boil_plant_empty_ = false;                          // that pipeline is the forced-empty control's (BOIL_PLANT_EMPTY)
   // The plant probe (tests): the plant's 8 x 8 group of this frame's reservoirs before and after the filter and of its
   // rays' origins before it, its frame (UINT32_MAX: no copy in flight).
   ComPtr<ID3D12Resource> boil_probe_readback_;
   uint32_t boil_probe_frame_ = UINT32_MAX;
+#endif
   // Torch Light in Path-Traced GI (PT DI step 3; RTXDI builds): the ReGIR build, its cells (u76), rt_lights' torch light at
   // the render pixels (u75, made while the row asked within HISTORY_FRAMES), the last paths request that asked and
   // the last trace that wrote it.
