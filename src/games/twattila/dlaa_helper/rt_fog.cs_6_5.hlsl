@@ -18,6 +18,29 @@
 RWTexture2D<unorm float> fog : register(u27);
 RWTexture2D<float4> fog_lights : register(u34);
 
+#if defined(FOG_GLOW_TESTS)
+// The glow's test hook (d_r970_glow 3.9 [OURS: unit hooks, in REUSE_TESTS's form]): compiled by
+// test/tw_rt_open_sky/tests.cpp only, never by build.ps1 (a helper's root signature binds none of it). A forced field
+// below 0 keeps the shipped value; else forced_xi / forced_eta replace Random's output (before xi's clamp, so the clamp is
+// tested too), forced_cap X's Newton cap (only a forced cap runs the at-cap point), and forced_ray replaces every texel's
+// camera ray, sky and wall alike, by the sky's expression right after the ray branch (range, last, glowing and everything
+// after stay the branch's own: rule T).
+cbuffer FogGlowTests : register(b6) {
+  float forced_xi;
+  float forced_eta;
+  float forced_cap;
+  float forced_ray;
+};
+// Per texel and sample i, two rows at (texel x N + i) x 2: (k, t, ta, tb) and (n_k, C_(k-1), C_k, u_i). k 32: a dropped
+// sample (must never appear); k 33: a texel with no light in reach (u_i written, the rest 0). The pick arms only.
+RWStructuredBuffer<float4> fog_glow_samples : register(u96);
+// Per texel: the ray branch's own (direction, range), before forced_ray (rule R).
+RWStructuredBuffer<float4> fog_glow_ray : register(u97);
+#define FOG_GLOW_FORCED(value, forced) (((forced) >= 0.f) ? (forced) : (value))
+#else
+#define FOG_GLOW_FORCED(value, forced) (value)
+#endif
+
 static const uint FOG_SAMPLES = 8u;
 static const float FOG_RANGE = 400.f;      // metres along the camera's ray at most
 static const float FOG_SUN_RANGE = 1000.f;  // metres toward the sun
@@ -140,6 +163,15 @@ float GlowMixWeight(GlowChordOf chord, float3 equiangular, float equiangular_sha
 }
 #endif
 
+// The sky's camera ray through a pixel: the line through the camera where its clip planes (x = ndc.x w, y = ndc.y w) meet,
+// toward w > 0; .w its unnormalised length (0: no ray). The sky branch's, and the test hook's forced_ray.
+float4 SkyRay(uint2 pixel) {
+  const float2 ndc = (float2(pixel) + 0.5f) / float2(width, height) * float2(2.f, -2.f) + float2(-1.f, 1.f);
+  const float3 along = cross(view_projection[0].xyz - ndc.x * view_projection[3].xyz, view_projection[1].xyz - ndc.y * view_projection[3].xyz);
+  const float along_length = length(along);
+  return float4(along / max(along_length, 1e-30f) * ((dot(along, view_projection[3].xyz) < 0.f) ? -1.f : 1.f), along_length);
+}
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= (width + 3u) / 4u || id.y >= (height + 3u) / 4u) return;
@@ -169,15 +201,18 @@ void main(uint3 id : SV_DispatchThreadID) {
     range = min(surface_distance, FOG_RANGE);
     last = surface_distance - min(SurfaceOffset(surface_distance), 0.5f * surface_distance);
   } else {
-    // The sky's camera ray through the texel's pixel: the line through the camera where its clip planes (x = ndc.x w,
-    // y = ndc.y w) meet, toward w > 0. Sky texels got no glow and no shafts while the hills a km away beside them got the
-    // first FOG_RANGE's (the horizon lighter than the sky, DEBUG44 (d)). No camera registers: the sky as before (sun 1).
-    const float2 ndc = (float2(pixel) + 0.5f) / float2(width, height) * float2(2.f, -2.f) + float2(-1.f, 1.f);
-    const float3 along = cross(view_projection[0].xyz - ndc.x * view_projection[3].xyz, view_projection[1].xyz - ndc.y * view_projection[3].xyz);
-    const float along_length = length(along);
-    direction = along / max(along_length, 1e-30f) * ((dot(along, view_projection[3].xyz) < 0.f) ? -1.f : 1.f);
-    range = (along_length > 0.f) ? FOG_RANGE : 0.f;
+    // The sky's camera ray through the texel's pixel. Sky texels got no glow and no shafts while the hills a km away
+    // beside them got the first FOG_RANGE's (the horizon lighter than the sky, DEBUG44 (d)). No camera registers: the sky
+    // as before (sun 1).
+    const float4 sky_ray = SkyRay(pixel);
+    direction = sky_ray.xyz;
+    range = (sky_ray.w > 0.f) ? FOG_RANGE : 0.f;
   }
+#if defined(FOG_GLOW_TESTS)
+  const uint texel = id.y * ((width + 3u) / 4u) + id.x;
+  fog_glow_ray[texel] = float4(direction, range);
+  if (forced_ray >= 0.f) direction = SkyRay(pixel).xyz;
+#endif
   const bool glowing = (flags & FOG_LIGHTS) != 0u && light_count != 0u && range > 0.f;
   if (!glowing && (flags & FOG_LIGHTS) != 0u) fog_lights[id.xy] = 0.f;
   if (range <= 0.f || (toward_sun.w == 0.f && !glowing)) {
@@ -238,12 +273,21 @@ void main(uint3 id : SV_DispatchThreadID) {
     total += q;
     last_light = light;
   }
+#if defined(FOG_GLOW_TESTS)
+  if (total <= 0.f) {
+    const float xi = min(FOG_GLOW_FORCED(Random(uint4(id.xy, frame, DIM_FOG_JITTER + 1u)), forced_xi), 1.f - 9.5367432e-7f);
+    for (uint sample_index = 0u; sample_index < FOG_GLOW_SAMPLES; ++sample_index) {
+      fog_glow_samples[(texel * FOG_GLOW_SAMPLES + sample_index) * 2u] = float4(33.f, 0.f, 0.f, 0.f);
+      fog_glow_samples[(texel * FOG_GLOW_SAMPLES + sample_index) * 2u + 1u] = float4(0.f, 0.f, 0.f, (sample_index + xi) / FOG_GLOW_SAMPLES);
+    }
+  }
+#endif
   if (total > 0.f) {
     // Stratified (systematic) picks with one coin a texel [Veach 1997 2.7.1; PBRT-v4 8.5]: sample i at
     // u_i = (i + xi) / N takes the light whose running share brackets it, C_(k-1) <= u_i < C_k, so light k gets
     // floor or ceil of N p_k consecutive samples. The clamp keeps i + xi below i + 1 in floats (Random's largest,
     // 1 - 2^-24, would round 7 + xi to 8).
-    const float xi = min(Random(uint4(id.xy, frame, DIM_FOG_JITTER + 1u)), 1.f - 9.5367432e-7f);
+    const float xi = min(FOG_GLOW_FORCED(Random(uint4(id.xy, frame, DIM_FOG_JITTER + 1u)), forced_xi), 1.f - 9.5367432e-7f);
     float share = 0.f;  // C_k, the running share
     uint next = 0u;     // the first sample not yet placed
 #if defined(FOG_GLOW_ARM_M)
@@ -276,7 +320,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       for (uint sample_index = first; sample_index < next; ++sample_index) {
         // The light's samples re-stratified in its own CDF [OURS: a combination of the two textbook stratifications,
         // Veach 1997 2.7.1]; each sample's coin of its own (eta and xi: other dimensions).
-        const float eta = Random(uint4(id.xy, frame, DIM_FOG_JITTER + 2u + sample_index));
+        const float eta = FOG_GLOW_FORCED(Random(uint4(id.xy, frame, DIM_FOG_JITTER + 2u + sample_index)), forced_eta);
 #if defined(FOG_GLOW_ARM_M)
         const uint stratum = sample_index - first;
         float t;
@@ -288,7 +332,12 @@ void main(uint3 id : SV_DispatchThreadID) {
           t = chord.ta + (stratum - equiangular_count + eta) / (count - equiangular_count) * (chord.tb - chord.ta);
         }
 #else
-        const float t = GlowFalloffInverse(chord, (sample_index - first + eta) / count, 24u);
+        const float t = GlowFalloffInverse(chord, (sample_index - first + eta) / count, (uint)FOG_GLOW_FORCED(24.f, forced_cap));
+#endif
+#if defined(FOG_GLOW_TESTS)
+        fog_glow_samples[(texel * FOG_GLOW_SAMPLES + sample_index) * 2u] = float4(light, t, chord.ta, chord.tb);
+        fog_glow_samples[(texel * FOG_GLOW_SAMPLES + sample_index) * 2u + 1u] =
+            float4(count, share_before, share, (sample_index + xi) / FOG_GLOW_SAMPLES);
 #endif
         const float3 at = camera + direction * min(t, last);
         const float3 to_light = lights[light].xyz - at;
@@ -312,6 +361,12 @@ void main(uint3 id : SV_DispatchThreadID) {
         glow += light_colours[light].rgb * (weight * SmokeTransmittance(at, toward_light, ray_reach, 2u));
       }
     }
+#if defined(FOG_GLOW_TESTS)
+    for (uint dropped = next; dropped < FOG_GLOW_SAMPLES; ++dropped) {
+      fog_glow_samples[(texel * FOG_GLOW_SAMPLES + dropped) * 2u] = float4(32.f, 0.f, 0.f, 0.f);
+      fog_glow_samples[(texel * FOG_GLOW_SAMPLES + dropped) * 2u + 1u] = float4(0.f, 0.f, 0.f, (dropped + xi) / FOG_GLOW_SAMPLES);
+    }
+#endif
   }
   fog_lights[id.xy] = float4(glow / (FOG_GLOW_SAMPLES * range), 0.f);
 #endif
