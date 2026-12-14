@@ -451,8 +451,9 @@ inline constexpr int GAME_CODE_AVX512_DEFAULT = 1;
 // Faster Engine Fix Conversions for the next start, a whole number (ProfileInt): the PerfFix blocks step (main.cpp),
 // a piece of its own behind the game code row. 0 leaves every float-to-integer block PerfFix 7.7.1 placed as it is;
 // any other number, or no key, writes our rounding form (A1) over his rounding blocks the table pins, when the game
-// code row is in, PerfFix 7.7.1 is loaded and Faster Game CPU Code is on; his chop blocks (the table's K and K-S rows)
-// stay his. The add-on writes 0 or 1 while the game code row is offered.
+// code row is in, PerfFix 7.7.1 is loaded, Faster Game CPU Code is on, the CPU and Windows have AVX-512F and
+// GameCodeAvx512 is not 0; his chop blocks (the table's K and K-S rows) stay his. The add-on writes 0 or 1 while the
+// game code row is offered.
 inline constexpr wchar_t INI_PERFFIX_BLOCKS[] = L"PerfFixBlocks";
 inline constexpr int PERFFIX_BLOCKS_DEFAULT = 1;
 // A test arm, in [Attila64Plugin] and never written by the add-on: exactly 1 has the PerfFix blocks step write one

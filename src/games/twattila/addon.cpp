@@ -4093,8 +4093,8 @@ void ConfigureAddon() {
     const cpu_isa::IsaRow avx512_row = ((isa_support.avx512vl == cpu_isa::ISA_USABLE)
                                             ? avx512f_row
                                             : perffix_module::PerfFixRowFor(avx512f_row, perffix_state));
-    const cpu_isa::IsaRow perffix_row =
-        perffix_module::PerfFixRowFor(cpu_isa::IsaRowFor(cpu_isa::ISA_USABLE), perffix_state);
+    // Faster Engine Fix Conversions writes the rounding form alone, which needs AVX-512F.
+    const cpu_isa::IsaRow perffix_row = perffix_module::PerfFixRowFor(avx512f_row, perffix_state);
     const bool perffix_771 = perffix_state == perffix_module::PERFFIX_771;
     // Without PerfFix 7.7.1 the AVX-512 row's one piece is the sprite rows' AVX-512 stub, which AVX2 Game Code off
     // keeps out: its tooltip says what it needs then.
@@ -4185,10 +4185,13 @@ void ConfigureAddon() {
         .default_value = (twattila::attila64_plugin::PERFFIX_BLOCKS_DEFAULT != 0 ? 1.f : 0.f),
         .label = "Faster Engine Fix Conversions (restart)",
         .tooltip = "Faster versions of the Engine Performance Fix's float-to-integer code. Same results.\n"
-                   "Applies after a restart.",
+                   "Needs Faster Game CPU Code and AVX-512 Game Code. Applies after a restart.",
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PERFFIX_BLOCKS,
-        .is_enabled = [usable = perffix_row.enabled, game_code_on] { return usable && game_code_on(); },
+        .is_enabled =
+            [usable = perffix_row.enabled, game_code_on] {
+              return usable && game_code_on() && game_code_avx512_row != 0.f;
+            },
         .isa_row = perffix_row,
     });
     add_switch_row({
