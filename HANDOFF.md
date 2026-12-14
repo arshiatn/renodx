@@ -949,6 +949,18 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   C5b-r4, a64_ab d1lowrec, water, agh, uslp jobs read them); they go once each job reads a 64-bit recording
   [x] new rule (ATN 20:1x): a merged + pushed branch -> its worktree, local branch and origin branch are deleted in the same step
   (memory feedback_delete_merged_branches)
+- [ ] 20:2x R-1861 LINE j FIX ROUND DONE (cpatch_1214\fix_linej_1214.md): all 8 MUST + SHOULDs fixed; runner 76c0e47e, patch
+  0105c236 (34d48f2c -> 56f99081, patch -p1 and git apply agree), pins 2abc664d, census_expect_ru1 6214bd12; mut_ru1 DLL efed8455
+  (flds 0x773BA6 {ru-sae}, hottest A1 block 33 %); start-loop proof PASS 12 / 12; dry run on the patched copy stops at a64_ab F12 /
+  LR until the pre-Discord SMK + REC run (expected). Chain re-numbered (run_batches_1214.ps1 6d8fa331, .before_c5_1214):
+  header 5 starts, Gate-Stage caesar 13.1, plan text ~42 min / 12.8 GB peak / 1.8 GB kept; chain dry run OK.
+  [ ] delta reviews running: Opus xHigh (rv2_opus_linej_1214.md) + Sonnet High (rv2_sonnet_linej_1214.md)
+  [ ] landing after pre-Discord + Discord: back up a64_ab.pre_cpatch_1214.ps1, live = 34d48f2c, patch -p1 -> 56f99081, run_batches
+  :38 $AB = '56f99081', runner -DryRun, then a NEW chain -StartAt caesar -CaesarGo
+- [ ] 20:2x R-1856 rev 2 DONE (r1856_1213\d_r1856fix_1214.md 4E100817, answers FB21F5B6): 13 MUST fixed, 0 refused, 19 SHOULD + 12
+  NIT; GPU plan ~14 min (6 builds) + up to 19 min conditional; NEW ATN Q4 (which NVIDIA source rules ReSTIR GI under RR: RTXDI GI
+  8 / age 30 + boiling on vs RTXDI PT RR 20 / no age; permutation off in both vs RR guide p.22). [ ] Fable xHigh bars check
+  RUNNING (fable2_r1856fix_1214.md) [ ] then ONE Opus check [ ] D0 script after both; GPU runs after the cleanup
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
