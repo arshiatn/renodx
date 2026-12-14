@@ -434,9 +434,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   144.2 GB; log runs\rerun_*.log. [x] 05:38 S3o exit 0 (runs\20261214_053337_S3o, dump D:\RenoDX_runs\f16g_1213\
   dump_20261214_053337_S3o); judge --control exit 5: R-CONTROL INVALID — the OLD build PASSED B5-c today (1 candidate
   row, 1 D5 draw judged, 0 FAIL): the 12-13 failure (39,984 misses) did not recur. Batch stopped by rule 1; not
-  retried unchanged. [ ] 05:4x Fable xHigh RUNNING (fable_ctl_invalid_1214.md): why it passed (12-13 S3 vs today: draws
+  retried unchanged. [ ] 05:3x Fable xHigh RUNNING (fable_ctl_invalid_1214.md): why it passed (12-13 S3 vs today: draws
   judged, frame, compile state, env), the next batch form, + PART B rule on tw_apply_round's new B5-own bar; then one
-  Opus check. [ ] f16j4 code reviews after that ruling. [ ] 05:4x R-970 Opus check + apply of Fable's delta RUNNING
+  Opus check. [ ] f16j4 code reviews after that ruling. [ ] 05:3x R-970 Opus check + apply of Fable's delta RUNNING
   (d_r970_glow_1214b.md).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
   CONTROL_BOUNCE_APPLY_PRECISE)? Decide after the re-run's q1 word; MSAA timing owed.
