@@ -673,6 +673,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
 - [x] 17:0x SDK INVENTORY DONE (coord_\sdk_versions_1214.md): behind = Agility 1.621.0, ReShade 6.9.0 (12-13), DXC 1.10.2611,
   PresentMon 2.6.1, VENDORED external/Streamline 2.12.0 -> 2.14.16, external/DLSS 310.7.0 -> 310.9.16, external/reshade 6.7.3 ->
   6.9.0 (repo rule: ATN's explicit OK asked). Rest current. R-1863 row updated. Sonnet B1r delta review RESUMED.
+- [x] 17:0x B1r OPUS DELTA = SHIP B1r, no MUST (rv_opus_b1_1214.md 'Delta'): M-1 / S-1 / N-1 / N-2 / S-4 closed. N-D1 (the AVX-512
+  and PerfFix rows can lock each other from a hand-edited / old ini; real AVX-512 CPUs have a way out) -> FIX WITH B2: drop
+  `&& perffix_blocks_row != 0.f` from the AVX-512 row's is_enabled (addon.cpp:4178) + one rmd check. N-D2 / N-D3 open; S-2 K / K-S
+  pins before Caesar's zip. [ ] Sonnet delta. R-1862 barrier proof implementer STARTED (Opus High, scratch\r1862_1214).
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
