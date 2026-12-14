@@ -961,6 +961,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   NIT; GPU plan ~14 min (6 builds) + up to 19 min conditional; NEW ATN Q4 (which NVIDIA source rules ReSTIR GI under RR: RTXDI GI
   8 / age 30 + boiling on vs RTXDI PT RR 20 / no age; permutation off in both vs RR guide p.22). [ ] Fable xHigh bars check
   RUNNING (fable2_r1856fix_1214.md) [ ] then ONE Opus check [ ] D0 script after both; GPU runs after the cleanup
+- [ ] 20:3x R-970 rrg-4r FIX ROUND DONE (r970g_1213\fix_rrg4r_1214.md; delta note designs\d_r970_rrg4r_fix_1214.md): branch
+  r970g_1214 tip d4668b0e7 pushed (775be120a, cb24df6b3, d4668b0e7), NOT merged; Fable 5 / 5 MUST, rulings a-f followed; S3
+  APPLIED before any GPU run (GlowChord NaN / inf guard = the only DXIL change; REF byte-equal); helpers B d41db823, B-M 6025d949,
+  B-PX 600c95a3, test exe x64 E462053D / x86 280BE2AB, 0 warnings; WARP part 4 + part 6 smoke PASS both arches, mutants 10 / 10
+  killed; judge g970 C2FB5D26, tg_job A14AD9E9. Queue lines READY but held (no new GPU job until the cleanup is done, ATN 20:1x):
+  R970G-Q1, Q2 (final), Q3 -> q3_mutants_rrg4r.ps1 (q3_mutant14 superseded), R970G5-Q5r; Q4 waits for Fable rrg-6 + Q5r.
+  [ ] Fable xHigh rrg-6 check RUNNING (fable_rrg6_1214.md) [ ] queue lines after it + after the cleanup
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
