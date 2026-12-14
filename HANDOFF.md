@@ -699,6 +699,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   -GateStaged: the batch's own SMK gates B1r). Discord dry run STOPPED on 'a game window runs' = the b1r-f7 queue step's game
   start (F7 runs a real start, R-1590 form); Discord stays pinned to the fallback until B2 re-pins it. [ ] dry run with -PluginDll
   after F7 ends.
+- [x] 17:1x R-1862 JOB READY (r1862_1214\r1862_notes.md; branch r1862_1214 406e5f25f = test-only CONTROL_BOUNCE_APPLY_NO_BARRIER,
+  players' csos byte-equal): exes base ff1689c0 / a6 ff5d888d / precise d6f5c5e5; job = bytes (player + b5c modes, d5 / d5_sh /
+  plain) + 3-way timing; exit 0 PASS / 2 bytes / 3 time / 5 both / 4 INVALID; dry run 0, self-test PASS, time judge reproduces
+  precise +0.0554 / +0.0830 ms. QUEUED HELD '#r1862' (time, overnight with shd3 / f16a6-time). RULE NOTE: the agent committed
+  once with hooks off by mistake (only LFS post-commit, run by hand rc 0) -> told agents again: never skip hooks.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
