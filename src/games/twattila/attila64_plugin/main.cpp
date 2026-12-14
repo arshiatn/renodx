@@ -1634,8 +1634,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     uintptr_t shim = 0;
     std::memcpy(&shim, reinterpret_cast<const void*>(uintptr_t{SQRT_GOT}), sizeof(shim));
     // Its own value key, SqrtInPlace, beside the row's: with it 0 the game keeps calling the loader's function.
-    const bool sqrt_wanted = values_int(INI_SQRT_IN_PLACE, SQRT_IN_PLACE_DEFAULT) != 0;
-    if (!game_code_wanted || !sqrt_wanted) {
+    if (!game_code_wanted || values_int(INI_SQRT_IN_PLACE, SQRT_IN_PLACE_DEFAULT) == 0) {
       size_t checked = 0;
       for (const SqrtTable& table : SQRT_TABLES) {
         for (const uint32_t address : table.sites) {
@@ -2587,13 +2586,12 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
     }
     loader->log("renodx_attila64: game started: sqrt sites %zu of %zu unchanged", sqrt_unchanged, sqrt_written);
   }
-  // The PerfFix blocks init wrote: each still ours, or, a rounding block only, the game's own again: PerfFix's watcher
-  // thread writes the game's blocks back over his rounding blocks when a thread's floating-point state is not the
-  // default, and the game's block is right in every state; it never puts a chop block back. Anything else counts as
+  // The PerfFix blocks init wrote (his rounding blocks only: init leaves his chop blocks his): each still ours, or the
+  // game's own again: PerfFix's watcher thread writes the game's blocks back over his rounding blocks when a thread's
+  // floating-point state is not the default, and the game's block is right in every state. Anything else counts as
   // changed, and the row with it (shown only). Both ours and put-back rounding blocks: his put-back ran into init's
   // writes, and the line says so. This thread's own state is read as init read its thread's: a rounding block of ours
-  // under another state than the default gives other integers than the game's, so the row counts as changed too
-  // (with only chop blocks of ours standing the state is not asked: they differ from the game's by a trap alone).
+  // under another state than the default gives other integers than the game's, so the row counts as changed too.
   if (std::ranges::count(pfx_written, true) != 0) {
     size_t ours = 0;
     size_t rounding_ours = 0;
