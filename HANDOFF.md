@@ -516,6 +516,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   scale var set). Queue line '#ms35-s2-a' ADDED HELD at :128 (backup .before_s2a_1014). AFTER THE RESTART: unhold ms35-s2-a,
   add 'c969-ns-r' (c969-ns's command), unhold shd3-*, restart queue 9, re-arm its Monitor; first clean re-run of forest_a2 +
   r49_a1 = the TDR check.
+- [x] 10:2x f16 A6 CODE DONE (f16g_1213\code_a6_1214.md; f16i_1212 tip b471c1b36 pushed, NOT merged): barrier 3760de33e, A6
+  export at SV_Target1 in every build 0d410dd59, pass_dump 50 GB stop, tw_apply_round items, a6_check.py; builds x64 eff106ce /
+  x86 ba162bd9 (S\build\a6\). WARP ALL PASS (5 modes; ties 6144 / 6144; 4 new mutants not blind); BARRIER 0 off; bytes:
+  1559 / 1608 equal, the 49 = apply variants; add-ons embed the judged applies. Judge a41911ea (15 / 15 + 87 / 87), job 46efb166
+  (closed parts exit 2), README 2703402e. [ ] REVIEWS RUNNING: Opus xHigh rv_opus_a6_1214.md + Sonnet High rv_sonnet_a6_1214.md
+  (range 7b2c4c98c^..b471c1b36, incl. the owed f16j4 review). GPU OWED (after the restart): tw_apply_round on the 5090 (secs),
+  f16a6_time.ps1 barrier + export cost at 4K (mins), then the A6 game start (D: >= 58.2 GB). BLOCKER: Steam runs ELEVATED
+  since the 07:38 boot (pid 13036, path unreadable) -> ATN restarts Steam non-elevated (or the PC restart fixes it).
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
