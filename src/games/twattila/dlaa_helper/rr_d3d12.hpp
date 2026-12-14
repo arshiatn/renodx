@@ -21,7 +21,7 @@
 
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers.h>
-#include <nvsdk_ngx_helpers_dlssd.h>
+#include <nvsdk_ngx_helpers_dlssd_d3d.h>
 
 #include "../../talesofarise_dlss/ngx_backend.hpp"
 #include "./gpu_completion.hpp"
