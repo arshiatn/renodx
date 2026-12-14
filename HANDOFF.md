@@ -677,6 +677,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   and PerfFix rows can lock each other from a hand-edited / old ini; real AVX-512 CPUs have a way out) -> FIX WITH B2: drop
   `&& perffix_blocks_row != 0.f` from the AVX-512 row's is_enabled (addon.cpp:4178) + one rmd check. N-D2 / N-D3 open; S-2 K / K-S
   pins before Caesar's zip. [ ] Sonnet delta. R-1862 barrier proof implementer STARTED (Opus High, scratch\r1862_1214).
+- [x] 17:0x B1r SONNET DELTA = SHIP AS IS (M1 closed: 10 files, B1's only). DECISION 19:00 item settled early: tonight runs B1r
+  (prediscord_1214\b1\final_3531359c), NOT the fallback fa472a28. [ ] after the pd_read Opus apply: coord re-runs both dry runs
+  (runner picks final_3531359c; pins the new pd_read sha8), then the batch waits for ATN's word (20:00-22:00).
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
