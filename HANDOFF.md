@@ -452,6 +452,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (ms35-s2's command) before c969-ns; c969-ns + shd3-s / -warm / -regir / -p-early / -p-conv / -ns UNHELD. A game run
   waits for the GPU lock. Re-hold before any build-heavy agent or ATN's Discord batch. [ ] results: ms35-s2-q -> R-1824 L5
   (slower = ATN); c969-ns -> Full's cost to ATN, then rrb-7 merge -> ports merge; shd3-* -> R-1854 depth 3 note.
+- [ ] 06:1x ms35-s2-q exit 8 in 1 min (06:14-06:15): gpu_trace.ps1 exit 1 on the first trace (ns_ms35_1214_061405_battle_a1,
+  commit 24 GB, no build running) -> NOT a build-load one-off. c969-ns + shd3-* RE-HELD (backup .before_rehold_0616). [ ] cause
+  (read coord_\q6_ms35-s2-q_1.out + the trace folder) before any unhold. R-1856 fix round RUNNING (Opus xHigh, text only,
+  r1856_1213\d_r1856_1214.md + opus_check_fable_r1856_1214.md). USAGE LIMIT 06:1x: agents resume by SendMessage after reset.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
