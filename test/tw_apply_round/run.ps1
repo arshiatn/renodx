@@ -8,7 +8,7 @@
 #  mutant    rev 2's form (the sum's step taken as it is, no step up to the f16 grid; a copy of float_grid.hlsli), with
 #            the define
 #  nobarrier the player without the fusion barrier (max() on `added`, a copy of light_bounce_apply.hlsli): the player
-#            run's twin for BARRIER, never run alone
+#            run's twin for BARRIER; alone only in "share" for MUTANT-FUSE (GPU, 12-14 14:3x below)
 #  halfup / exportmut / plainmut  the new bars' mutants (12-14 09:5x below), each one edit of a copy, without the define
 # Also Q1c-N5's coverage: d takes every float11 / float10 code (0, the subnormals, [32, 2^15) included).
 #
@@ -31,7 +31,8 @@
 #  - "share" is a mode for B5-a' and CONTROL (built arm); the MUTANT stays per pixel and per sample.
 #  - The player arm, every mode: CONTROL and B5-edge as above (its raw arm is its own compile; Fast MSAA's edge pixels
 #    add `added` plainly in both draws). B5-own: every value D5 stores lies within [RNE_t(f32(d + s - u)),
-#    RNE_t(f32(d + s + u))], u s's f32 ULP: the right rounding of its own sum, which without `precise` may be fxc's mad
+#    RNE_t(f32(d + s + u))], u s's f32 ULP (superseded: 09:5x B-M1 below narrows +-u to +-0.5 ULP): the right
+#    rounding of its own sum, which without `precise` may be fxc's mad
 #    (the exact product x share + d, within 0.5 ULP of s of d + s): 0 off. B5-a' is information only for it: without
 #    `precise` D5 need not add the source draw's `added` bit for bit (expected to miss in "share"; B5-c's finding).
 #  - MUTANT also misses B5-own on >= 1 value per pixel and per sample, else B5-own cannot see the step up (UNJUDGED).
@@ -42,8 +43,8 @@
 #  before 25ede4832 (05:19:29). No bar text changed between them (that diff touches this header's mode text and
 #  tests.cpp only). So the 05:1x line "before any data of its arm and mode" is not true for share's present input.
 # Amendment 12-14 09:5x (lane f16a6_1214: fable_ctl_invalid_1214 B-M1 / B-M2 / B-S1 / B-N1 and A6, opus_check_fable_ctl_1214
-#  code items 4-9; written before any run of this tree; only tightens: no bar above is loosened, and the first run
-#  under it is the judged one):
+#  code items 4-9; written before any GPU run of this tree; only tightens: no bar above is loosened; the first 5090 run
+#  under it is the judged one, and WARP runs are information, as 12-12's provenance above says):
 #  - B-M1: B5-own's width is +-0.5 ULP of s, [RNE_t(f32(d + s - u / 2)), RNE_t(f32(d + s + u / 2))] (was +-u: twice its
 #    reason; a fused sum is RN(d + P) with |P - s| <= u / 2).
 #  - With the fusion barrier in the shipped apply (light_bounce_apply.hlsli, max() on `added`): the player arm's bar is
@@ -72,6 +73,11 @@
 #  folder since deleted), had every bar above but the mutants' bullet, and showed 0 off on each. That bullet came after it
 #  (new UNJUDGED routes only) and first ran on WARP at 10:02 (f16a6_1214\f16a6_build_apply_round_warp.log: ALL PASS, none
 #  of the four blind). No GPU run yet: the 5090 run (with the GPU-only MUTANT) is the next.
+# Amendment 12-14 14:3x (lane f16rv_1214: rv_opus_a6_1214 S2 / S3; written before any run of it; only tightens):
+#  - MUTANT-HALFUP counts the tie values only (tie_off), as its text above says; it counted every value (identity).
+#  - MUTANT-FUSE (GPU only, like MUTANT: WARP need not fuse a mad): the nobarrier arm alone in "share" misses B5-a' on
+#    >= 1 tie value (tie_off) with every tie value as built, else "share" is UNJUDGED: it must see the fused mad it is
+#    for (the base apply's DXBC fused it: mad r1.xyz, r1.xyzx, r1.wwww, r0.xyzx; 3,210 off in gpu2.log).
 #
 # -OutDir: where the csos and the exe are built and run (tools\tw\testbin's subfolder); else build\tw_apply_round_test.
 # -CMakeCache: another tree's (its FXC_BIN). amd64 only. -CompileOnly: build, run nothing (the dry run). -Warp (or
@@ -224,7 +230,13 @@ try {
     # The new bars' mutants (GPU and WARP).
     if ($mode -eq 'tie') {
       $m = & $run $mode 'halfup' $null
-      if ($m -and $m.identity -lt 1) { $unjudged += "MUTANT-HALFUP (half up passes B5-a' on the ties: $($m.identity) off)" }
+      if ($m -and $m.tieOff -lt 1) { $unjudged += "MUTANT-HALFUP (half up passes B5-a' on the ties: $($m.tieOff) off)" }
+    }
+    if ($mode -eq 'share' -and -not $Warp) {
+      $m = & $run $mode 'nobarrier' $null
+      if ($m -and (-not $m.tiesBuilt -or $m.tieOff -lt 1)) {
+        $unjudged += "MUTANT-FUSE (share without the barrier passes B5-a' on the ties: $($m.tieOff) off, $($m.ties) of $($m.tiesOf) built)"
+      }
     }
     if ($mode -in 'share', 'tie') {
       $m = & $run $mode 'plainmut' $null
@@ -254,6 +266,6 @@ if ($unjudged.Count -ne 0) {
   "UNJUDGED: $($unjudged -join '; ')"
   exit 3
 }
-'apply_round: ALL PASS (B5-a'' (built and player) per pixel / per sample / Fast MSAA / share / tie, B5-edge, A6, A6-bind, BARRIER, the ties, CONTROL, MUTANT' +
+'apply_round: ALL PASS (B5-a'' (built and player) per pixel / per sample / Fast MSAA / share / tie, B5-edge, A6, A6-bind, BARRIER, the ties, CONTROL, MUTANT, MUTANT-FUSE' +
   $(if ($Warp) { ' (not on WARP)' } else { '' }) + ', MUTANT-HALFUP / -EXPORT / -PLAIN / -TIES)'
 exit 0

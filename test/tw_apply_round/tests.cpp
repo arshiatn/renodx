@@ -26,14 +26,16 @@
  *  - with a twin apply (argument 6: the same apply without the fusion barrier): its source and raw arm too;
  *  - D5: the apply with LB.round_apply 1 added into the light (RT1 unbound: the players' form);
  *  - A6: D5 again into a third filled light with the export e at RT1 (RGBA32F, cleared to alpha 1, blend off; the host's
- *    dump-frame form, light_bounce.hpp).
+ *    dump-frame form, light_bounce.hpp; under MSAA too, which the host never binds: extra coverage).
  * Per channel value (sample) the reference RNE_t(f32(d + s)) (t float11 / float10, saturating). Prints "RESULT
  * identity_off <n> of <m> edge_off <e> of <f> control_off <c> of <k> own_off <o> of <m> export_off <x> of <m> bind_off
  * <b> of <v> plain_off <p> of <q> ties <t> of <u> lower <l> tie_off <i>":
  *  identity_off D5's values off the reference (Fast MSAA: on the equal-sample pixels); edge_off Fast MSAA's
  *  differing-sample pixels' values off the raw arm's bytes; control_off the raw arm's values off the reference where
  *  s > 0; own_off D5's values (as identity_off's) outside RNE_t(f32(d + s')) for every s' within half an f32 ULP of s
- *  (B-M1): the rounding of D5's own sum, fused or not; export_off A6's values (as identity_off's) off RNE_t(f32(d + e))
+ *  (B-M1): the rounding of D5's own sum, fused or not (half the ULP above s: at a power of two the low side spans one
+ *  ULP of the binade below, and B1's interval still holds; B5-own is information only since the barrier);
+ *  export_off A6's values (as identity_off's) off RNE_t(f32(d + e))
  *  or not covered by the export (e.a != 0); bind_off A6's stored values that differ from D5's (the export bound or not);
  *  plain_off the twin's source and raw-arm values (s's 4 channels bit for bit, the raw arm's 3) that differ from this
  *  apply's (0 of 0 without a twin); ties / lower / tie_off: valid tie values, those whose reference is the lower code,
