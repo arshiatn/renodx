@@ -21,8 +21,14 @@
 // 5. Wave 3's fixes (the same in either mode: fixed values hold, each control fails them): ReuseTexel's Jacobian behind
 //    a thin card (X06) and its target past FirstRange (X02); StoredHalf's f16 stores (X11, f16_store.cs_6_5.hlsl);
 //    rt_trace.cs_6_5.hlsl's sun ray through cloth at its 1e4 m limit (X12).
-// Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding.
-// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now] [parts: digits, default 12345]
+// 6. The glow's shader unit (d_r970_glow_1214e 6.6 (c) (i)-(viii) and d_r970_rrg4r_fix_1214's (ix); exact only): every glow
+//    arm's mean against a CPU quadrature over texel sets in part 4's view (frames doubled to a 0.1 % standard error), the
+//    hook's records ((iii), (v), (vi)), PX's own rules, a NaN light, and the mean rule's self-test.
+//    RENODX_TW_GLOW_UNIT_FRAMES=n: n frames a mean case (a WARP smoke run, never a pass); RENODX_TW_GLOW_CASES=iii,v,...:
+//    those cases only (self, i, ii, iii, iv, v, vi, viii, ix; mutant runs, never a pass). RENODX_TW_GLOW_ARMS=X,M,PX,REF:
+//    those arms only in parts 4 and 6 (never a pass).
+// Parts 1-3 and 5: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding.
+// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now] [parts: digits, default 123456]
 // exact (default; the helper since its fixes): the exact values must hold, and today's must fail somewhere (CONTROL).
 // now: the old helper's values must hold, and the exact ones must fail somewhere in each part (CONTROL: the bias seen).
 #include <windows.h>
@@ -40,6 +46,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <string>
@@ -120,7 +127,7 @@ int main(int argc, char** argv) {
   const std::string dxc_folder = argv[2];
   const bool expect_exact = argc <= 3 || std::string(argv[3]) != "now";
   // [parts]: the parts to run (digits; default all), e.g. 4 for the fog alone.
-  const std::string parts = (argc > 4) ? argv[4] : "12345";
+  const std::string parts = (argc > 4) ? argv[4] : "123456";
   const auto run_part = [&](char part) { return parts.find(part) != std::string::npos; };
   int failures = 0;
 #define CHECK(x)                                                \
@@ -955,6 +962,7 @@ int main(int argc, char** argv) {
       ID3D12Resource* sun = nullptr;
       std::vector<Row> lights;
       std::vector<Row> colours;
+      std::array<uint32_t, 32> kinds = {};  // rt_scene.hlsli light_kinds: a byte a light, 1 linear (0: smooth)
     };
     // The hook's forced fields (below 0: the shipped value).
     struct Forced {
@@ -1027,6 +1035,7 @@ int main(int argc, char** argv) {
       set_constant(pass, "Lights", "lights", glow_scene.lights.data(), glow_scene.lights.size() * sizeof(Row));
       set_uint(pass, "Lights", "light_count", static_cast<uint32_t>(glow_scene.lights.size()));
       set_constant(pass, "Lights", "light_colours", glow_scene.colours.data(), glow_scene.colours.size() * sizeof(Row));
+      set_constant(pass, "Lights", "light_kinds", glow_scene.kinds.data(), sizeof(glow_scene.kinds));
       // (Today's fog has no camera registers: its sky needs none.)
       if (pass->mapped.contains("Paths")) set_constant(pass, "Paths", "view_projection", view_projection.data(), sizeof(view_projection));
       if (pass->mapped.contains("FogGlowTests")) {
@@ -1035,7 +1044,7 @@ int main(int argc, char** argv) {
         set_float(pass, "FogGlowTests", "forced_cap", forced.cap);
         set_float(pass, "FogGlowTests", "forced_ray", forced.ray);
       }
-      const uint64_t cleared = (record_size > 0) ? record_size : samples_size;
+      const uint64_t cleared = ((record_size > 0) ? record_size : samples_size);
       if (records_samples) list->CopyBufferRegion(samples_buffer.Get(), record_offset, samples_sentinel.Get(), record_offset, cleared);
       if (records_rays) list->CopyBufferRegion(rays_buffer.Get(), 0, rays_sentinel.Get(), 0, rays_size);
       FogRun run;
@@ -1051,30 +1060,14 @@ int main(int argc, char** argv) {
       std::memcpy(&bits, &value, 4);
       return bits;
     };
-    // A texel-frame's record rows, both sides (a FAIL's or rule P's print).
-    const auto print_rows = [&](const char* why, uint32_t frame, size_t texel, const FogRun& at_sky, const FogRun& at_wall) {
-      std::printf("  %s: frame %u texel (%zu, %zu); sky share %u glow (%.6g %.6g %.6g), wall share %u glow (%.6g %.6g %.6g)\n", why, frame,
-                  texel % fog_width, texel / fog_width, at_sky.shares[texel], half_at(at_sky.glow, texel * 4), half_at(at_sky.glow, texel * 4 + 1),
-                  half_at(at_sky.glow, texel * 4 + 2), at_wall.shares[texel], half_at(at_wall.glow, texel * 4), half_at(at_wall.glow, texel * 4 + 1),
-                  half_at(at_wall.glow, texel * 4 + 2));
-      if (at_sky.samples.empty() || at_wall.samples.empty()) return;
-      for (uint32_t sample = 0; sample < GLOW_SAMPLES; ++sample) {
-        const size_t index = (texel * GLOW_SAMPLES + sample) * 2;
-        const Row sky_pick = row_at(at_sky.samples, index);
-        const Row sky_cdf = row_at(at_sky.samples, index + 1);
-        const Row wall_pick = row_at(at_wall.samples, index);
-        const Row wall_cdf = row_at(at_wall.samples, index + 1);
-        std::printf("    sample %u sky (k %g t %.9g ta %.9g tb %.9g n %g C %.9g %.9g u %.9g) wall (k %g t %.9g ta %.9g tb %.9g n %g C %.9g %.9g u %.9g)\n",
-                    sample, sky_pick[0], sky_pick[1], sky_pick[2], sky_pick[3], sky_cdf[0], sky_cdf[1], sky_cdf[2], sky_cdf[3], wall_pick[0],
-                    wall_pick[1], wall_pick[2], wall_pick[3], wall_cdf[0], wall_cdf[1], wall_cdf[2], wall_cdf[3]);
-      }
-    };
-    // The record's invariants (d_r970_glow 3.9), checked before any rule reads it: every texel here is glowing, so a
-    // sentinel row, a u_i outside its stratum, a u_i outside its light's [C_(k-1), C_k) or an n_k not its rows' count is
-    // a broken record. The last-light rule: the texel's highest picked light may hold u_i >= C_k when its C_k is within
-    // 2^-20 of 1 (the running sum rounded below 1). Returns false at the first broken texel.
+    // The record's invariants (d_r970_glow 3.9), checked before any rule reads it, over the texels the record holds (the
+    // whole buffer, or whole rows read back): every texel here is glowing, so a sentinel row, a u_i outside its stratum, a
+    // u_i outside its light's [C_(k-1), C_k) or an n_k not its rows' count is a broken record. The last-light rule
+    // (d_r970_rrg4r_fix S11): the texel's highest picked light may hold u_i >= C_k when its C_k is within 2^-20 of 1 (the
+    // running sum rounded below 1). Returns false at the first broken texel (its index in the record).
     const auto record_holds = [&](const std::vector<uint8_t>& samples, size_t* broken_texel) {
-      for (size_t texel = 0; texel < fog_texels; ++texel) {
+      const size_t record_texels = samples.size() / (GLOW_SAMPLES * 2 * sizeof(Row));
+      for (size_t texel = 0; texel < record_texels; ++texel) {
         std::array<int, 34> counts = {};
         int highest = -1;
         bool no_light = false;
@@ -1170,8 +1163,24 @@ int main(int argc, char** argv) {
         const FogRun& at_sky = runs.plain_sky;
         const FogRun& hook_wall = runs.hook_wall;
         const FogRun& hook_sky = runs.hook_sky;
+        // A texel-frame's values and record rows, both sides (a FAIL's or rule P's print).
         const auto print = [&](const char* why, size_t texel, const FogRun& sky_side, const FogRun& wall_side) {
-          if (!quiet) print_rows(why, frame, texel, sky_side, wall_side);
+          if (quiet) return;
+          std::printf("  %s: frame %u texel (%zu, %zu); sky share %u glow (%.6g %.6g %.6g), wall share %u glow (%.6g %.6g %.6g)\n", why, frame,
+                      texel % fog_width, texel / fog_width, sky_side.shares[texel], half_at(sky_side.glow, texel * 4), half_at(sky_side.glow, texel * 4 + 1),
+                      half_at(sky_side.glow, texel * 4 + 2), wall_side.shares[texel], half_at(wall_side.glow, texel * 4), half_at(wall_side.glow, texel * 4 + 1),
+                      half_at(wall_side.glow, texel * 4 + 2));
+          if (sky_side.samples.empty() || wall_side.samples.empty()) return;
+          for (uint32_t sample = 0; sample < GLOW_SAMPLES; ++sample) {
+            const size_t index = (texel * GLOW_SAMPLES + sample) * 2;
+            const Row sky_pick = row_at(sky_side.samples, index);
+            const Row sky_cdf = row_at(sky_side.samples, index + 1);
+            const Row wall_pick = row_at(wall_side.samples, index);
+            const Row wall_cdf = row_at(wall_side.samples, index + 1);
+            std::printf("    sample %u sky (k %g t %.9g ta %.9g tb %.9g n %g C %.9g %.9g u %.9g) wall (k %g t %.9g ta %.9g tb %.9g n %g C %.9g %.9g u %.9g)\n",
+                        sample, sky_pick[0], sky_pick[1], sky_pick[2], sky_pick[3], sky_cdf[0], sky_cdf[1], sky_cdf[2], sky_cdf[3], wall_pick[0],
+                        wall_pick[1], wall_pick[2], wall_pick[3], wall_cdf[0], wall_cdf[1], wall_cdf[2], wall_cdf[3]);
+          }
         };
         if (expect_exact) {
           // The hook only writes: its fog and glow equal the plain build's bit for bit, else no rule reads it.
@@ -1197,6 +1206,7 @@ int main(int argc, char** argv) {
               tally->largest_ray_gap = gap;
               tally->largest_ray_texel = texel;
             }
+            // 2^-20 [OURS: about 4.5 x a correct arm's largest gap, C 2.09e-7; d_r970_glow 6.6 (a) rule R].
             tally->ray_fails += (gap > 9.5367431640625e-7) ? 1 : 0;
           }
           // Rule T: the forced-ray twin, sky and wall, byte for byte on every texel (fog, glow, every record row).
@@ -1208,7 +1218,9 @@ int main(int argc, char** argv) {
               const size_t first_row = texel * GLOW_SAMPLES * 2 * sizeof(Row);
               equal = equal && std::memcmp(runs.forced_sky.samples.data() + first_row, runs.forced_wall.samples.data() + first_row, GLOW_SAMPLES * 2 * sizeof(Row)) == 0;
             }
-            if (!equal && tally->twin_differ < 4) print("rule T: the forced twin differs", texel, runs.forced_sky, runs.forced_wall);
+            if (!equal && tally->twin_differ < 4) {
+              print("rule T: the forced twin differs", texel, runs.forced_sky, runs.forced_wall);
+            }
             tally->twin_differ += equal ? 0 : 1;
           }
         }
@@ -1246,7 +1258,9 @@ int main(int argc, char** argv) {
               const Row wall_cdf = row_at(hook_wall.samples, index + 1);
               const Row sky_cdf = row_at(hook_sky.samples, index + 1);
               if (wall_pick[0] == 32.f || sky_pick[0] == 32.f) {
-                if (tally->dropped < 4) print("k 32: a dropped sample", texel, hook_sky, hook_wall);
+                if (tally->dropped < 4) {
+                  print("k 32: a dropped sample", texel, hook_sky, hook_wall);
+                }
                 ++tally->dropped;
               }
               same_coins = same_coins && bits_of(wall_cdf[3]) == bits_of(sky_cdf[3]);
@@ -1273,7 +1287,9 @@ int main(int argc, char** argv) {
               flip_gap = std::max(flip_gap, lower_end - higher_start);
             }
             if (!check1) {
-              if (tally->check1_fails < 4) print("check 1: the same pick's C apart > 2^-16", texel, hook_sky, hook_wall);
+              if (tally->check1_fails < 4) {
+                print("check 1: the same pick's C apart > 2^-16", texel, hook_sky, hook_wall);
+              }
               ++tally->check1_fails;
             }
           }
@@ -1284,7 +1300,9 @@ int main(int argc, char** argv) {
               ++tally->flips;
               tally->largest_flip_gap = std::max(tally->largest_flip_gap, flip_gap);
             } else {
-              if (tally->flip_fails < 8) print("FAIL flip rule", texel, hook_sky, hook_wall);
+              if (tally->flip_fails < 8) {
+                print("FAIL flip rule", texel, hook_sky, hook_wall);
+              }
               ++tally->flip_fails;
             }
             continue;
@@ -1292,12 +1310,18 @@ int main(int argc, char** argv) {
           // Rule P: a same-pick miss (REF: any miss), the coins and check 1 holding; the run's count and each texel's
           // once are read after the frames.
           if (arm.picks && !(same_coins && check1)) {
-            if (tally->same_pick_fails < 8) print("FAIL rule P (coins or check 1)", texel, hook_sky, hook_wall);
+            if (tally->same_pick_fails < 8) {
+              print("FAIL rule P (coins or check 1)", texel, hook_sky, hook_wall);
+            }
             ++tally->same_pick_fails;
             continue;
           }
           // Printed while the run is inside rule P's count (a FAIL's first 32 too, not a fault's every texel-frame).
-          if (tally->same_pick_glow + tally->same_pick_share < 32) print("rule P: a same-pick miss", texel, arm.picks ? hook_sky : at_sky, arm.picks ? hook_wall : at_wall);
+          if (tally->same_pick_glow + tally->same_pick_share < 32) {
+            const FogRun& sky_side = (arm.picks ? hook_sky : at_sky);
+            const FogRun& wall_side = (arm.picks ? hook_wall : at_wall);
+            print("rule P: a same-pick miss", texel, sky_side, wall_side);
+          }
           tally->same_pick_glow += glow_miss ? 1 : 0;
           tally->same_pick_share += share_miss ? 1 : 0;
           ++tally->same_pick_texels[texel];
@@ -1317,9 +1341,10 @@ int main(int argc, char** argv) {
         if (tally.twin_differ > 0) failed->push_back("rule T: the forced twin differs on " + std::to_string(tally.twin_differ) + " texel-frames");
         if (tally.ray_fails > 0) failed->push_back("rule R: " + std::to_string(tally.ray_fails) + " texel-frames' rays more than 2^-20 apart");
         if (tally.same_pick_fails > 0) failed->push_back("rule P's coins or check 1 on " + std::to_string(tally.same_pick_fails) + " texel-frames");
+        // 31 [OURS: the design's 2^-16 of the run's 2 073 600 texel-frames; d_r970_glow 6.6 (a) rule P item 3].
         if (same_pick_count > 31) failed->push_back("rule P: " + std::to_string(same_pick_count) + " same-pick misses (at most 31)");
         if (repeated_texels > 0) failed->push_back("rule P: " + std::to_string(repeated_texels) + " texels with two same-pick misses");
-        const char* word = !tally.invalid.empty() ? "INVALID" : (failed->empty() ? "PASS" : "FAIL");
+        const char* word = (!tally.invalid.empty() ? "INVALID" : (failed->empty() ? "PASS" : "FAIL"));
         return std::string(word);
       };
       Verdict fog_verdict;
@@ -1341,10 +1366,15 @@ int main(int argc, char** argv) {
             runs.hook_sky = fog_run(&hooked, sky_scene, frame, {}, true);
             runs.forced_wall = fog_run(&hooked, wall_scene, frame, {.ray = 0.f}, true);
             runs.forced_sky = fog_run(&hooked, sky_scene, frame, {.ray = 0.f}, true);
+            CHECK(!runs.hook_wall.glow.empty() && !runs.hook_sky.glow.empty() && !runs.forced_wall.glow.empty() && !runs.forced_sky.glow.empty());
           }
+          // A lost device leaves a run's planes empty (fog_run): stop before judge_frame indexes them (Fable rrg-4r N11).
+          CHECK(!runs.plain_wall.glow.empty() && !runs.plain_sky.glow.empty());
           judge_frame(arm, frame, runs, false, &tally);
           const bool kept = expect_exact && frame == 1 && (std::string(arm.label) == "glow arm X" || std::string(arm.label) == "glow arm REF");
-          if (kept) first_frames[arm.label] = std::move(runs);
+          if (kept) {
+            first_frames[arm.label] = std::move(runs);
+          }
         }
         darkest_wall = std::min(darkest_wall, tally.darkest_wall);
         brightest_wall = std::max(brightest_wall, tally.brightest_wall);
@@ -1523,7 +1553,9 @@ int main(int argc, char** argv) {
             std::vector<uint8_t>* samples = sky_side ? &runs.hook_sky.samples : &runs.hook_wall.samples;
             set_row(samples, (texels[5] * GLOW_SAMPLES + 3) * 2, {32.f, 0.f, 0.f, 0.f});
             recount(samples, texels[5]);
-            if (missing) miss(&runs, texels[5]);
+            if (missing) {
+              miss(&runs, texels[5]);
+            }
             const std::string name = std::string("7 k 32 on the ") + (sky_side ? "sky" : "wall") + (missing ? ", a miss" : ", inside tolerance");
             expect(name.c_str(), word_of(arm_x, {&runs}), "FAIL");
           }
@@ -1636,17 +1668,23 @@ int main(int argc, char** argv) {
       }
       conclude("4 the fog's sky texels", fog_verdict, true);
     }
-    // Part 6: the glow's shader unit (d_r970_glow_1214e 6.6 (c) (i)-(viii) [OURS: unit cases; no source gives them]) in
-    // part 4's view, every arm, no sun, nothing smoked. A case that reads a mean takes it over a texel set fixed by a
-    // geometric rule (under 1024 texels: INVALID), against each texel's CPU quadrature of 3.1's estimand (Gauss-Legendre,
-    // the CPU's own segment-quad visibility; never the shader's F or J), from 1024 frames doubled until every set's
-    // standard error is <= 0.1 % (frames 1, 2, ... cumulative; cap 16384, then INVALID); a judged mean within 0.5 %.
-    // RENODX_TW_GLOW_UNIT_FRAMES=n: a smoke run of n frames a case (WARP), printed SMOKE and never a pass.
+    // Part 6: the glow's shader unit (d_r970_glow_1214e 6.6 (c) (i)-(viii), with d_r970_rrg4r_fix_1214's (ix) and changes
+    // [OURS: unit cases; no source gives them]) in part 4's view, every arm, no sun, nothing smoked. A case that reads a mean
+    // takes it over a texel set fixed by a geometric rule (under 1024 texels: INVALID), against each texel's CPU quadrature
+    // of 3.1's estimand (Gauss-Legendre, the CPU's own segment-quad visibility; never the shader's F or J), from 1024 frames
+    // doubled until every set's standard error is <= 0.1 % (frames 1, 2, ... cumulative; cap 16384, then INVALID); a judged
+    // mean within 0.5 %. RENODX_TW_GLOW_UNIT_FRAMES=n: a smoke run of n frames a mean case (WARP), printed SMOKE and never a
+    // pass. RENODX_TW_GLOW_CASES (e.g. "iii,v"): those cases only (mutant runs); never a pass.
     if (run_part('6') && expect_exact) {
       uint32_t smoke_frames = 0;
       if (char value[16] = {}; GetEnvironmentVariableA("RENODX_TW_GLOW_UNIT_FRAMES", value, sizeof(value)) > 0) {
         smoke_frames = static_cast<uint32_t>(std::strtoul(value, nullptr, 10));
       }
+      std::string wanted_cases;
+      if (char value[64] = {}; GetEnvironmentVariableA("RENODX_TW_GLOW_CASES", value, sizeof(value)) > 0) {
+        wanted_cases = std::string(",") + value + ",";
+      }
+      const auto run_case = [&](const char* id) { return wanted_cases.empty() || wanted_cases.find(std::string(",") + id + ",") != std::string::npos; };
       bool units_hold = true;
       bool units_valid = true;
       const auto unit_line = [&](bool valid, bool holds, const std::string& line) {
@@ -1654,6 +1692,117 @@ int main(int argc, char** argv) {
         units_hold = units_hold && holds;
         std::printf("%s %s\n", !valid ? "INVALID" : (holds ? "PASS" : "FAIL"), line.c_str());
       };
+      // The mean rule over named texel sets (texel, reference, h / w).
+      struct TexelSet {
+        std::string name;
+        std::vector<size_t> texels;
+        std::vector<double> reference;
+        std::vector<double> h_over_w;
+      };
+      struct MeanWord {
+        bool valid = false;
+        bool holds = false;
+        uint32_t frames = 0;
+        std::string line;
+      };
+      // The mean rule (6.6 (c)): a set under 1024 texels is INVALID; frames from 1024, doubled until every set's SE <= 0.1 %
+      // (the per-frame set means' standard deviation / sqrt(frames), over the reference mean; cap 16384, then INVALID); a
+      // judged set's mean within 0.5 % of its reference. add_frame(frame, &sums, &spikes) adds one frame's per-set glow sums
+      // (lum3) and largest texel values: a case's dispatch, or the self-test's crafted frames. `smoke` > 0: that many frames,
+      // never judged. One word a set.
+      const auto mean_rule = [&](const std::string& name, const std::vector<TexelSet>& sets, uint32_t smoke, const auto& add_frame) {
+        std::vector<MeanWord> words;
+        for (const TexelSet& set : sets) {
+          if (set.texels.size() < 1024) {
+            words.push_back({.line = name + " set " + set.name + ": " + std::to_string(set.texels.size()) + " texels (< 1024)"});
+          }
+        }
+        if (!words.empty()) return words;
+        std::vector<double> reference(sets.size(), 0.0);
+        for (size_t index = 0; index < sets.size(); ++index) {
+          reference[index] = std::accumulate(sets[index].reference.begin(), sets[index].reference.end(), 0.0) / sets[index].texels.size();
+        }
+        std::vector<double> mean_sum(sets.size(), 0.0);
+        std::vector<double> mean_squares(sets.size(), 0.0);
+        std::vector<double> total(sets.size(), 0.0);
+        std::vector<double> spike(sets.size(), 0.0);
+        const auto standard_error = [&](size_t index, uint32_t frames) {
+          const double mean = mean_sum[index] / frames;
+          const double variance = std::max(mean_squares[index] / frames - mean * mean, 0.0) * frames / std::max(frames - 1.0, 1.0);
+          return std::sqrt(variance / frames) / reference[index];
+        };
+        uint32_t frames = 0;
+        uint32_t target = ((smoke > 0) ? smoke : 1024);
+        std::vector<double> sums(sets.size(), 0.0);
+        while (true) {
+          for (; frames < target; ++frames) {
+            std::fill(sums.begin(), sums.end(), 0.0);
+            add_frame(frames + 1, &sums, &spike);
+            for (size_t index = 0; index < sets.size(); ++index) {
+              const double mean = sums[index] / sets[index].texels.size();
+              mean_sum[index] += mean;
+              mean_squares[index] += mean * mean;
+              total[index] += sums[index];
+            }
+          }
+          if (smoke > 0) break;
+          bool settled = true;
+          for (size_t index = 0; index < sets.size(); ++index) settled = settled && standard_error(index, frames) <= 1e-3;
+          if (settled || frames >= 16384) break;
+          target = frames * 2;
+        }
+        for (size_t index = 0; index < sets.size(); ++index) {
+          const TexelSet& set = sets[index];
+          const double reference_sum = std::accumulate(set.reference.begin(), set.reference.end(), 0.0);
+          double squares = 0.0;
+          double weighted_h = 0.0;
+          for (size_t i = 0; i < set.texels.size(); ++i) {
+            squares += set.reference[i] * set.reference[i];
+            weighted_h += set.reference[i] * set.h_over_w[i];
+          }
+          const double mean = mean_sum[index] / frames;
+          const double error = standard_error(index, frames);
+          char line[400];
+          std::snprintf(line, sizeof(line), "%s set %s: %zu texels, glow-weighted h / w %.3f, N_eff %.0f, spike %.2e; %u frames, SE %.4f %%; "
+                        "mean / reference %.5f (bar 0.5 %%)%s", name.c_str(), set.name.c_str(), set.texels.size(), weighted_h / reference_sum,
+                        reference_sum * reference_sum / squares, spike[index] / std::max(total[index], 1e-30), frames, 100.0 * error,
+                        mean / reference[index], (smoke > 0) ? " SMOKE (not judged)" : "");
+          words.push_back({.valid = smoke == 0 && error <= 1e-3, .holds = std::abs(mean / reference[index] - 1.0) <= 5e-3, .frames = frames, .line = line});
+        }
+        return words;
+      };
+      // The mean rule's self-test (6.6 (c) data cases 12 and 13; d_r970_rrg4r_fix M4): crafted frames whose set mean is
+      // 1 + offset + spread (-1)^frame against a reference of 1 (SE = spread / sqrt(frames - 1) at an even count), each
+      // giving the word and the frame count named. CPU only.
+      if (run_case("self")) {
+        const auto word_of = [&](size_t texels, double offset, double spread) {
+          TexelSet set = {.name = "crafted"};
+          set.texels.resize(texels);
+          set.reference.assign(texels, 1.0);
+          set.h_over_w.assign(texels, 0.5);
+          const MeanWord word = mean_rule("self-test", {set}, 0, [&](uint32_t frame, std::vector<double>* sums, std::vector<double>*) {
+            const double sign = (((frame & 1u) != 0u) ? 1.0 : -1.0);
+            (*sums)[0] = static_cast<double>(texels) * (1.0 + offset + sign * spread);
+          })[0];
+          return std::string(!word.valid ? "INVALID" : (word.holds ? "PASS" : "FAIL")) + " at " + std::to_string(word.frames);
+        };
+        size_t cases_off = 0;
+        const auto expect = [&](const char* name, const std::string& got, const char* wanted) {
+          const bool holds = got == wanted;
+          cases_off += holds ? 0 : 1;
+          std::printf("  self-test %s: %s (expected %s)%s\n", name, got.c_str(), wanted, holds ? "" : " MISMATCH");
+        };
+        const double frames_1023 = std::sqrt(1023.0);
+        expect("12 a set of 1023 texels", word_of(1023, 0.0, 0.0), "INVALID at 0");
+        expect("12 a set of 1024 texels", word_of(1024, 0.0, 0.0), "PASS at 1024");
+        expect("13 SE 0.101 % at 1024 frames", word_of(1024, 0.0, 0.00101 * frames_1023), "PASS at 2048");
+        expect("13 SE 0.099 % at 1024 frames", word_of(1024, 0.0, 0.00099 * frames_1023), "PASS at 1024");
+        expect("13 SE above 0.1 % at 16384 frames", word_of(1024, 0.0, 0.2), "INVALID at 16384");
+        expect("13 a FAIL at SE <= 0.1 % is final", word_of(1024, 0.01, 0.0), "FAIL at 1024");
+        expect("the bar: 0.49 % off", word_of(1024, 0.0049, 0.0), "PASS at 1024");
+        expect("the bar: 0.51 % off", word_of(1024, -0.0051, 0.0), "FAIL at 1024");
+        unit_line(true, cases_off == 0, "the mean rule's self-test (data cases 12, 13): " + std::to_string(cases_off) + " cases off");
+      }
       // No sun (its w 0), and a scene of one far triangle where nothing blocks.
       std::vector<std::array<float, 4>> dark_sun = sun;
       dark_sun[0][3] = 0.f;
@@ -1679,11 +1828,12 @@ int main(int argc, char** argv) {
       quad(&far_triangle, {0.0, -5000.0, -5000.0}, {1.0, 0.0, 0.0}, {0.0, 0.0, 1.0});
       const Scene open_scene = build_scene(far_triangle);
 
-      // The CPU side. A light: its point, reach (max(w, 1e-3)) and colour; every light here falls off smooth (squared).
+      // The CPU side. A light: its point, reach (max(w, 1e-3)), colour and falloff (smooth unless linear).
       struct CpuLight {
         Vec3 at;
         double reach = 1.0;
         std::array<double, 3> colour = {};
+        bool linear = false;
       };
       // An occluder quad: centre, half-axes (as `quad`).
       struct CpuQuad {
@@ -1715,38 +1865,6 @@ int main(int argc, char** argv) {
         gauss_x[i] = x;
         gauss_w[i] = 2.0 / ((1.0 - x * x) * derivative * derivative);
       }
-      // Whether the segment from `from` toward `light` (stopping LIGHT_CLEARANCE before it, at most half the way: the
-      // shader's shadow ray) meets a quad (Moller-Trumbore on its two triangles).
-      const auto segment_blocked = [&](const Vec3& from, const Vec3& light, const std::vector<CpuQuad>& quads) {
-        const Vec3 to = {light.x - from.x, light.y - from.y, light.z - from.z};
-        const double length = std::sqrt(Dot(to, to));
-        if (length <= 1e-3) return true;
-        const double reach = length - std::min(0.5, 0.5 * length);
-        const Vec3 direction = {to.x / length, to.y / length, to.z / length};
-        for (const CpuQuad& occluder : quads) {
-          const auto corner = [&](double a, double b) {
-            return Vec3{occluder.centre.x + a * occluder.u.x + b * occluder.v.x, occluder.centre.y + a * occluder.u.y + b * occluder.v.y,
-                        occluder.centre.z + a * occluder.u.z + b * occluder.v.z};
-          };
-          const std::array<std::array<Vec3, 3>, 2> triangles = {{{corner(-1, -1), corner(1, -1), corner(1, 1)}, {corner(-1, -1), corner(1, 1), corner(-1, 1)}}};
-          for (const auto& triangle : triangles) {
-            const Vec3 edge1 = {triangle[1].x - triangle[0].x, triangle[1].y - triangle[0].y, triangle[1].z - triangle[0].z};
-            const Vec3 edge2 = {triangle[2].x - triangle[0].x, triangle[2].y - triangle[0].y, triangle[2].z - triangle[0].z};
-            const Vec3 p = Cross(direction, edge2);
-            const double determinant = Dot(edge1, p);
-            if (std::abs(determinant) < 1e-14) continue;
-            const Vec3 offset = {from.x - triangle[0].x, from.y - triangle[0].y, from.z - triangle[0].z};
-            const double a = Dot(offset, p) / determinant;
-            if (a < 0.0 || a > 1.0) continue;
-            const Vec3 q = Cross(offset, edge1);
-            const double b = Dot(direction, q) / determinant;
-            if (b < 0.0 || a + b > 1.0) continue;
-            const double t = Dot(edge2, q) / determinant;
-            if (t > 0.0 && t < reach) return true;
-          }
-        }
-        return false;
-      };
       // A texel's camera ray (its pixel's, as the shader's) and range / last on a sky (0) or a wall `wall_distance` out.
       struct CpuRay {
         Vec3 direction;
@@ -1781,25 +1899,47 @@ int main(int argc, char** argv) {
         chord.tb = std::min(chord.s0 + half, ray.range);
         return chord;
       };
-      const auto falloff_at = [&](const CpuChord& chord, const CpuLight& light, double t) {
-        const double closeness = std::clamp(1.0 - std::sqrt(chord.h * chord.h + (t - chord.s0) * (t - chord.s0)) / light.reach, 0.0, 1.0);
-        return closeness * closeness;
-      };
-      const auto gauss = [&](double a, double b, const auto& integrand) {
-        double sum = 0.0;
-        for (int i = 0; i < GAUSS; ++i) sum += gauss_w[i] * integrand(0.5 * (a + b) + 0.5 * (b - a) * gauss_x[i]);
-        return 0.5 * (b - a) * sum;
-      };
       // The integral of one light's falloff x visibility over its chord: split at s0 and at every visibility edge (256
-      // probes, each change bisected to 1e-10 m); `edges` counts the changes (a case's set rule reads it).
+      // probes, each change bisected to 1e-10 m), 32-point Gauss-Legendre on each piece; `edges` counts the changes (a
+      // case's set rule reads it). Visibility: the segment from camera + direction x min(t, last) toward the light, stopping
+      // LIGHT_CLEARANCE before it (at most half the way: the shader's shadow ray), against the quads (Moller-Trumbore on
+      // their two triangles).
       const auto light_integral = [&](const CpuRay& ray, const CpuLight& light, const std::vector<CpuQuad>& quads, int* edges) {
         const CpuChord chord = chord_of(ray, light);
         *edges = 0;
         if (chord.tb <= chord.ta) return 0.0;
         const auto visible = [&](double t) {
+          if (quads.empty()) return true;
           const double clamped = std::min(t, ray.last);
-          const Vec3 at = {camera.x + ray.direction.x * clamped, camera.y + ray.direction.y * clamped, camera.z + ray.direction.z * clamped};
-          return quads.empty() || !segment_blocked(at, light.at, quads);
+          const Vec3 from = {camera.x + ray.direction.x * clamped, camera.y + ray.direction.y * clamped, camera.z + ray.direction.z * clamped};
+          const Vec3 to = {light.at.x - from.x, light.at.y - from.y, light.at.z - from.z};
+          const double length = std::sqrt(Dot(to, to));
+          if (length <= 1e-3) return false;
+          const double reach = length - std::min(0.5, 0.5 * length);
+          const Vec3 direction = {to.x / length, to.y / length, to.z / length};
+          for (const CpuQuad& occluder : quads) {
+            const auto corner = [&](double a, double b) {
+              return Vec3{occluder.centre.x + a * occluder.u.x + b * occluder.v.x, occluder.centre.y + a * occluder.u.y + b * occluder.v.y,
+                          occluder.centre.z + a * occluder.u.z + b * occluder.v.z};
+            };
+            const std::array<std::array<Vec3, 3>, 2> triangles = {{{corner(-1, -1), corner(1, -1), corner(1, 1)}, {corner(-1, -1), corner(1, 1), corner(-1, 1)}}};
+            for (const auto& triangle : triangles) {
+              const Vec3 edge1 = {triangle[1].x - triangle[0].x, triangle[1].y - triangle[0].y, triangle[1].z - triangle[0].z};
+              const Vec3 edge2 = {triangle[2].x - triangle[0].x, triangle[2].y - triangle[0].y, triangle[2].z - triangle[0].z};
+              const Vec3 p = Cross(direction, edge2);
+              const double determinant = Dot(edge1, p);
+              if (std::abs(determinant) < 1e-14) continue;
+              const Vec3 offset = {from.x - triangle[0].x, from.y - triangle[0].y, from.z - triangle[0].z};
+              const double a = Dot(offset, p) / determinant;
+              if (a < 0.0 || a > 1.0) continue;
+              const Vec3 q = Cross(offset, edge1);
+              const double b = Dot(direction, q) / determinant;
+              if (b < 0.0 || a + b > 1.0) continue;
+              const double t_hit = Dot(edge2, q) / determinant;
+              if (t_hit > 0.0 && t_hit < reach) return false;
+            }
+          }
+          return true;
         };
         std::vector<double> cuts = {chord.ta};
         constexpr int PROBES = 256;
@@ -1830,19 +1970,16 @@ int main(int argc, char** argv) {
         std::sort(cuts.begin(), cuts.end());
         double sum = 0.0;
         for (size_t piece = 0; piece + 1 < cuts.size(); ++piece) {
-          if (cuts[piece + 1] <= cuts[piece] || !visible(0.5 * (cuts[piece] + cuts[piece + 1]))) continue;
-          sum += gauss(cuts[piece], cuts[piece + 1], [&](double t) { return falloff_at(chord, light, t); });
+          const double a = cuts[piece];
+          const double b = cuts[piece + 1];
+          if (b <= a || !visible(0.5 * (a + b))) continue;
+          for (int i = 0; i < GAUSS; ++i) {
+            const double t = 0.5 * (a + b) + 0.5 * (b - a) * gauss_x[i];
+            const double closeness = std::clamp(1.0 - std::sqrt(chord.h * chord.h + (t - chord.s0) * (t - chord.s0)) / light.reach, 0.0, 1.0);
+            sum += 0.5 * (b - a) * gauss_w[i] * (light.linear ? closeness : (closeness * closeness));
+          }
         }
         return sum;
-      };
-      // A texel's reference glow (lum3) over its range.
-      const auto reference_of = [&](const CpuRay& ray, const std::vector<CpuLight>& case_lights, const std::vector<CpuQuad>& quads) {
-        double sum = 0.0;
-        for (const CpuLight& light : case_lights) {
-          int edges = 0;
-          sum += lum3(light.colour[0], light.colour[1], light.colour[2]) * light_integral(ray, light, quads, &edges);
-        }
-        return sum / ray.range;
       };
       const auto rows_of = [](const std::vector<CpuLight>& case_lights) {
         std::vector<Row> rows;
@@ -1853,6 +1990,14 @@ int main(int argc, char** argv) {
         std::vector<Row> rows;
         for (const CpuLight& light : case_lights) rows.push_back({static_cast<float>(light.colour[0]), static_cast<float>(light.colour[1]), static_cast<float>(light.colour[2]), 0.f});
         return rows;
+      };
+      // rt_scene.hlsli light_kinds: a byte a light, 1 linear (bridge RT_LIGHT_*).
+      const auto kinds_of = [](const std::vector<CpuLight>& case_lights) {
+        std::array<uint32_t, 32> kinds = {};
+        for (size_t light = 0; light < case_lights.size(); ++light) {
+          if (case_lights[light].linear) kinds[light >> 2] |= 1u << ((light & 3u) * 8u);
+        }
+        return kinds;
       };
       const auto glow_lum3 = [&](const std::vector<uint8_t>& glow, size_t texel) {
         return lum3(half_at(glow, texel * 4), half_at(glow, texel * 4 + 1), half_at(glow, texel * 4 + 2));
@@ -1867,90 +2012,33 @@ int main(int argc, char** argv) {
         hook_defines.push_back(L"FOG_GLOW_TESTS");
         CHECK(make_pass(L"rt_fog.cs_6_5.hlsl", hook_defines, &hook_passes[index]));
       }
+      // An arm's index, arms.size() when RENODX_TW_GLOW_ARMS left it out (its cases are skipped: a filtered run never passes).
       const auto arm_index = [&](const char* label) {
         for (size_t index = 0; index < arms.size(); ++index) {
           if (std::string(arms[index].label) == label) return index;
         }
-        std::printf("FAIL: no %s\n", label);
-        std::exit(1);
+        return arms.size();
       };
 
-      // The mean rule over named texel sets (texel, reference, h / w) for one arm.
-      struct TexelSet {
-        std::string name;
-        std::vector<size_t> texels;
-        std::vector<double> reference;
-        std::vector<double> h_over_w;
-      };
       const auto judge_means = [&](const std::string& case_name, size_t arm, const GlowScene& glow_scene, const std::vector<TexelSet>& sets) {
-        bool valid = true;
-        for (const TexelSet& set : sets) {
-          if (set.texels.size() < 1024) {
-            unit_line(false, false, case_name + " " + arms[arm].label + " set " + set.name + ": " + std::to_string(set.texels.size()) + " texels (< 1024)");
-            valid = false;
+        const auto add_frame = [&](uint32_t frame, std::vector<double>* sums, std::vector<double>* spikes) {
+          const FogRun run = fog_run(&plain_passes[arm], glow_scene, frame, {}, false);
+          if (run.glow.empty()) {
+            std::printf("FAIL: the device was lost\n");
+            std::exit(1);
           }
-        }
-        if (!valid) return;
-        std::vector<double> mean_sum(sets.size(), 0.0);
-        std::vector<double> mean_squares(sets.size(), 0.0);
-        std::vector<double> total(sets.size(), 0.0);
-        std::vector<double> spike(sets.size(), 0.0);
-        uint32_t frames = 0;
-        uint32_t target = (smoke_frames > 0) ? smoke_frames : 1024;
-        while (true) {
-          for (; frames < target; ++frames) {
-            const FogRun run = fog_run(&plain_passes[arm], glow_scene, frames + 1, {}, false);
-            if (run.glow.empty()) {
-              std::printf("FAIL: the device was lost\n");
-              std::exit(1);
-            }
-            for (size_t index = 0; index < sets.size(); ++index) {
-              double sum = 0.0;
-              for (const size_t texel : sets[index].texels) {
-                const double value = glow_lum3(run.glow, texel);
-                sum += value;
-                spike[index] = std::max(spike[index], value);
-              }
-              const double mean = sum / sets[index].texels.size();
-              mean_sum[index] += mean;
-              mean_squares[index] += mean * mean;
-              total[index] += sum;
-            }
-          }
-          if (smoke_frames > 0) break;
-          bool settled = true;
           for (size_t index = 0; index < sets.size(); ++index) {
-            const double reference = std::accumulate(sets[index].reference.begin(), sets[index].reference.end(), 0.0) / sets[index].texels.size();
-            const double mean = mean_sum[index] / frames;
-            const double variance = std::max(mean_squares[index] / frames - mean * mean, 0.0) * frames / (frames - 1.0);
-            settled = settled && std::sqrt(variance / frames) / reference <= 1e-3;
+            for (const size_t texel : sets[index].texels) {
+              const double value = glow_lum3(run.glow, texel);
+              (*sums)[index] += value;
+              (*spikes)[index] = std::max((*spikes)[index], value);
+            }
           }
-          if (settled || frames >= 16384) break;
-          target = frames * 2;
-        }
-        for (size_t index = 0; index < sets.size(); ++index) {
-          const TexelSet& set = sets[index];
-          const double reference_sum = std::accumulate(set.reference.begin(), set.reference.end(), 0.0);
-          double squares = 0.0;
-          double weighted_h = 0.0;
-          for (size_t i = 0; i < set.texels.size(); ++i) {
-            squares += set.reference[i] * set.reference[i];
-            weighted_h += set.reference[i] * set.h_over_w[i];
-          }
-          const double reference = reference_sum / set.texels.size();
-          const double mean = mean_sum[index] / frames;
-          const double variance = std::max(mean_squares[index] / frames - mean * mean, 0.0) * frames / std::max(frames - 1.0, 1.0);
-          const double error = std::sqrt(variance / frames) / reference;
-          char line[400];
-          std::snprintf(line, sizeof(line), "%s %s set %s: %zu texels, glow-weighted h / w %.3f, N_eff %.0f, spike %.2e; %u frames, SE %.4f %%; "
-                        "mean / reference %.5f (bar 0.5 %%)%s", case_name.c_str(), arms[arm].label, set.name.c_str(), set.texels.size(),
-                        weighted_h / reference_sum, reference_sum * reference_sum / squares, spike[index] / std::max(total[index], 1e-30), frames,
-                        100.0 * error, mean / reference, (smoke_frames > 0) ? " SMOKE (not judged)" : "");
-          const bool judged = smoke_frames == 0 && error <= 1e-3;
-          unit_line(judged, std::abs(mean / reference - 1.0) <= 5e-3, line);
-        }
+        };
+        for (const MeanWord& word : mean_rule(case_name + " " + arms[arm].label, sets, smoke_frames, add_frame)) unit_line(word.valid, word.holds, word.line);
       };
-      // A case's sets from a rule: set index by texel (-1: none), its h / w for the print.
+      // A case's sets from a rule: set index by texel (-1: none), its h / w for the print; each texel's reference glow
+      // (lum3) over its range.
       const auto sets_by_rule = [&](const std::vector<std::string>& names, double wall_distance, const std::vector<CpuLight>& case_lights,
                                     const std::vector<CpuQuad>& quads, const auto& rule) {
         std::vector<TexelSet> sets(names.size());
@@ -1960,26 +2048,34 @@ int main(int argc, char** argv) {
           double h_over_w = 0.0;
           const int index = rule(ray, &h_over_w);
           if (index < 0) continue;
+          double reference = 0.0;
+          for (const CpuLight& light : case_lights) {
+            int edges = 0;
+            reference += lum3(light.colour[0], light.colour[1], light.colour[2]) * light_integral(ray, light, quads, &edges);
+          }
           sets[index].texels.push_back(texel);
-          sets[index].reference.push_back(reference_of(ray, case_lights, quads));
+          sets[index].reference.push_back(reference / ray.range);
           sets[index].h_over_w.push_back(h_over_w);
         }
         return sets;
       };
       const auto centre_direction = pixel_direction(fog_width / 2 * 4 + 2, fog_height / 2 * 4 + 2);
 
-      // (i) one light 50 m out, reach 10, sky behind: every texel whose ray holds the whole chord. (vii): REF too.
-      {
-        const std::vector<CpuLight> case_lights = {{.at = {camera.x + forward.x * 50.0, camera.y + forward.y * 50.0, camera.z + forward.z * 50.0},
-                                                    .reach = 10.0, .colour = {3.0, 2.0, 1.0}}};
-        const GlowScene glow_scene = {.positions = sky_texture.Get(), .tlas = open_scene.tlas.Get(), .sun = dark_sun_texture.Get(),
-                                      .lights = rows_of(case_lights), .colours = colours_of(case_lights)};
-        const std::vector<TexelSet> sets = sets_by_rule({"whole chord"}, 0.0, case_lights, {}, [&](const CpuRay& ray, double* h_over_w) {
-          const CpuChord chord = chord_of(ray, case_lights[0]);
-          *h_over_w = chord.h / case_lights[0].reach;
-          return (chord.h < case_lights[0].reach && chord.s0 - std::sqrt(100.0 - chord.h * chord.h) > 0.0 && chord.tb < ray.range) ? 0 : -1;
-        });
-        for (size_t arm = 0; arm < arms.size(); ++arm) judge_means("(i) full chord", arm, glow_scene, sets);
+      // (i) one light 50 m out, reach 10, sky behind: every texel whose ray holds the whole chord; smooth, and linear
+      // (d_r970_rrg4r_fix S1: the linear F, J and slope). (vii): REF too.
+      if (run_case("i")) {
+        for (const bool linear : {false, true}) {
+          const std::vector<CpuLight> case_lights = {{.at = {camera.x + forward.x * 50.0, camera.y + forward.y * 50.0, camera.z + forward.z * 50.0},
+                                                      .reach = 10.0, .colour = {3.0, 2.0, 1.0}, .linear = linear}};
+          const GlowScene glow_scene = {.positions = sky_texture.Get(), .tlas = open_scene.tlas.Get(), .sun = dark_sun_texture.Get(),
+                                        .lights = rows_of(case_lights), .colours = colours_of(case_lights), .kinds = kinds_of(case_lights)};
+          const std::vector<TexelSet> sets = sets_by_rule({"whole chord"}, 0.0, case_lights, {}, [&](const CpuRay& ray, double* h_over_w) {
+            const CpuChord chord = chord_of(ray, case_lights[0]);
+            *h_over_w = chord.h / case_lights[0].reach;
+            return (chord.h < case_lights[0].reach && chord.s0 - std::sqrt(100.0 - chord.h * chord.h) > 0.0 && chord.tb < ray.range) ? 0 : -1;
+          });
+          for (size_t arm = 0; arm < arms.size(); ++arm) judge_means(linear ? "(i) full chord, linear" : "(i) full chord", arm, glow_scene, sets);
+        }
       }
       // (ii) 32 lights, reach 5, colour (3, 2, 1) x 512, 200 m out toward the centres of 8 x 4 screen cells, 400 m sky
       // rays: three sets by h / w (T_0.3 [0.2, 0.4], T_0.89 [0.86, 0.93), T_0.93 [0.93, 0.99]); a texel in two
@@ -1994,7 +2090,7 @@ int main(int argc, char** argv) {
       }
       const GlowScene cells_scene = {.positions = sky_texture.Get(), .tlas = open_scene.tlas.Get(), .sun = dark_sun_texture.Get(),
                                      .lights = rows_of(cell_lights), .colours = colours_of(cell_lights)};
-      {
+      if (run_case("ii")) {
         size_t in_two = 0;
         const std::vector<TexelSet> sets = sets_by_rule({"T_0.3", "T_0.89", "T_0.93"}, 0.0, cell_lights, {}, [&](const CpuRay& ray, double* h_over_w) {
           int within = 0;
@@ -2012,35 +2108,52 @@ int main(int argc, char** argv) {
         });
         std::printf("(ii) texels within two reaches: %zu (left out)\n", in_two);
         for (size_t arm = 0; arm < arms.size(); ++arm) judge_means("(ii) short chords", arm, cells_scene, sets);
-        // Printed, no bar: the hook's [ta, tb] against the CPU's chord, over its length (X's record, frame 1).
-        const FogRun run = fog_run(&hook_passes[arm_index("glow arm X")], cells_scene, 1, {}, true);
-        for (const TexelSet& set : sets) {
-          double largest = 0.0;
-          for (const size_t texel : set.texels) {
-            const Row pick = row_at(run.samples, texel * GLOW_SAMPLES * 2);
-            if (pick[0] >= 32.f) continue;
-            const CpuChord chord = chord_of(texel_ray(texel, 0.0), cell_lights[static_cast<size_t>(pick[0])]);
-            largest = std::max(largest, std::max(std::abs(pick[2] - chord.ta), std::abs(pick[3] - chord.tb)) / (chord.tb - chord.ta));
+        // Printed, no bar: the hook's [ta, tb] against the CPU's chord, over its length (X's record, frame 1); the hook
+        // build's frame equals the plain build's (3.9), else INVALID.
+        if (const size_t x_arm = arm_index("glow arm X"); x_arm < arms.size()) {
+          const FogRun run = fog_run(&hook_passes[x_arm], cells_scene, 1, {}, true);
+          const FogRun plain = fog_run(&plain_passes[x_arm], cells_scene, 1, {}, false);
+          CHECK(!run.glow.empty() && !plain.glow.empty());
+          if (run.glow != plain.glow || run.shares != plain.shares) unit_line(false, false, "(ii)'s print: the hook build's frame 1 is not the plain build's");
+          for (const TexelSet& set : sets) {
+            double largest = 0.0;
+            for (const size_t texel : set.texels) {
+              const Row pick = row_at(run.samples, texel * GLOW_SAMPLES * 2);
+              if (pick[0] >= 32.f) continue;
+              const CpuChord chord = chord_of(texel_ray(texel, 0.0), cell_lights[static_cast<size_t>(pick[0])]);
+              largest = std::max(largest, std::max(std::abs(pick[2] - chord.ta), std::abs(pick[3] - chord.tb)) / (chord.tb - chord.ta));
+            }
+            std::printf("(ii) set %s: the hook's [ta, tb] against the CPU chord, largest gap / length %.3e\n", set.name.c_str(), largest);
           }
-          std::printf("(ii) set %s: the hook's [ta, tb] against the CPU chord, largest gap / length %.3e\n", set.name.c_str(), largest);
         }
       }
-      // (viii) a half-shadowed chord, every arm: one light (reach 5) 1.5 m off the centre texel's ray at s0 15 m, a wall
-      // 30 m out; an occluder quad 0.75 m off the ray (0.75 m from the light: past LIGHT_CLEARANCE) hides it from the ray
-      // beyond t_e, at 0.25 and at 0.75 of the centre texel's chord; every texel whose chord the occluder cuts.
-      {
+      // (viii) a half-shadowed chord, every arm: one light (reach 5) 1.5 m off the centre texel's ray at s0, a wall 30 m
+      // out; an occluder quad 0.75 m off the ray (0.75 m from the light: past LIGHT_CLEARANCE) hides it from the ray beyond
+      // t_e, at a share of the centre texel's chord; every texel whose chord the occluder cuts. s0 15 m, t_e at 0.25 and
+      // 0.75 (smooth) and at 0.25 linear (d_r970_rrg4r_fix S1); s0 27 m, t_e at 0.25, the wall inside the chord (the
+      // centre texel's [22.2, 31.8] clipped at the range 30; min(t, last) read: S2).
+      if (run_case("viii")) {
         const Vec3 world_up = {0.0, 1.0, 0.0};
         const Vec3 off_ray = Normalize({world_up.x - centre_direction.x * Dot(world_up, centre_direction),
                                         world_up.y - centre_direction.y * Dot(world_up, centre_direction),
                                         world_up.z - centre_direction.z * Dot(world_up, centre_direction)});
         const Vec3 side = Cross(centre_direction, off_ray);
-        const std::vector<CpuLight> case_lights = {{.at = {camera.x + centre_direction.x * 15.0 + off_ray.x * 1.5, camera.y + centre_direction.y * 15.0 + off_ray.y * 1.5,
-                                                           camera.z + centre_direction.z * 15.0 + off_ray.z * 1.5},
-                                                    .reach = 5.0, .colour = {3.0, 2.0, 1.0}}};
         const double half_chord = std::sqrt(25.0 - 1.5 * 1.5);
-        for (const double share : {0.25, 0.75}) {
-          const double edge = (15.0 - half_chord) + share * 2.0 * half_chord;
-          const double cut = 0.5 * (edge + 15.0);  // where the segment from the edge's point to the light crosses 0.75 m
+        struct HalfShadowed {
+          double s0;
+          double share;
+          bool linear;
+          const char* name;
+        };
+        for (const HalfShadowed& config : {HalfShadowed{15.0, 0.25, false, "(viii) half-shadowed at 0.25"}, HalfShadowed{15.0, 0.75, false, "(viii) half-shadowed at 0.75"},
+                                           HalfShadowed{15.0, 0.25, true, "(viii) half-shadowed at 0.25, linear"},
+                                           HalfShadowed{27.0, 0.25, false, "(viii) wall inside the chord, half-shadowed at 0.25"}}) {
+          const std::vector<CpuLight> case_lights = {{.at = {camera.x + centre_direction.x * config.s0 + off_ray.x * 1.5, camera.y + centre_direction.y * config.s0 + off_ray.y * 1.5,
+                                                             camera.z + centre_direction.z * config.s0 + off_ray.z * 1.5},
+                                                      .reach = 5.0, .colour = {3.0, 2.0, 1.0}, .linear = config.linear}};
+          const double chord_start = config.s0 - half_chord;
+          const double edge = chord_start + config.share * (std::min(config.s0 + half_chord, 30.0) - chord_start);
+          const double cut = 0.5 * (edge + config.s0);  // where the segment from the edge's point to the light crosses 0.75 m
           const std::vector<CpuQuad> quads = {{.centre = {camera.x + centre_direction.x * (cut + 20.0) + off_ray.x * 0.75,
                                                           camera.y + centre_direction.y * (cut + 20.0) + off_ray.y * 0.75,
                                                           camera.z + centre_direction.z * (cut + 20.0) + off_ray.z * 0.75},
@@ -2050,23 +2163,22 @@ int main(int argc, char** argv) {
           quad(&occluder, quads[0].centre, quads[0].u, quads[0].v);
           const Scene occluder_scene = build_scene(occluder);
           const GlowScene glow_scene = {.positions = near_wall_texture.Get(), .tlas = occluder_scene.tlas.Get(), .sun = dark_sun_texture.Get(),
-                                        .lights = rows_of(case_lights), .colours = colours_of(case_lights)};
+                                        .lights = rows_of(case_lights), .colours = colours_of(case_lights), .kinds = kinds_of(case_lights)};
+          size_t clipped = 0;
           const std::vector<TexelSet> sets = sets_by_rule({"cut chords"}, 30.0, case_lights, quads, [&](const CpuRay& ray, double* h_over_w) {
             int edges = 0;
             light_integral(ray, case_lights[0], quads, &edges);
-            *h_over_w = chord_of(ray, case_lights[0]).h / case_lights[0].reach;
+            const CpuChord chord = chord_of(ray, case_lights[0]);
+            *h_over_w = chord.h / case_lights[0].reach;
+            clipped += (edges > 0 && chord.tb >= ray.range) ? 1 : 0;
             return (edges > 0) ? 0 : -1;
           });
-          char name[64];
-          std::snprintf(name, sizeof(name), "(viii) half-shadowed at %.2f", share);
-          for (size_t arm = 0; arm < arms.size(); ++arm) judge_means(name, arm, glow_scene, sets);
+          std::printf("%s: %zu of the set's texels end their chord at the wall\n", config.name, clipped);
+          for (size_t arm = 0; arm < arms.size(); ++arm) judge_means(config.name, arm, glow_scene, sets);
         }
       }
-      // (iv) a light blocked along its whole chord (a 1.2 m box around it) beside a visible one, both reach 8, 40 m out
-      // and 6 m apart: PX equals the visible light's own mean every frame (the blocked adds exactly 0) where the visible
-      // one is big (CPU p >= 0.2), within 2^-10 (FP16's storage and J's float32 error) where its h / w <= 0.93 [OURS: past
-      // 0.93 J's float error grows to 14 % at h / w 0.994 (smoke), a float effect, not the rule's]; X's mean within 0.5 %.
-      // Texels: rays across both chords, outside the box, the visible light seen along its whole chord.
+      // (iv)'s pair (also (v)'s, (vi)'s and (ix)'s): a light blocked along its whole chord (a 1.2 m box around it) beside a
+      // visible one, both reach 8, 40 m out and 6 m apart.
       std::vector<CpuLight> pair_lights = {{.at = {camera.x + forward.x * 40.0 + right.x * 3.0, camera.y + forward.y * 40.0 + right.y * 3.0, camera.z + forward.z * 40.0 + right.z * 3.0},
                                             .reach = 8.0, .colour = {3.0, 2.0, 1.0}},
                                            {.at = {camera.x + forward.x * 40.0 - right.x * 3.0, camera.y + forward.y * 40.0 - right.y * 3.0, camera.z + forward.z * 40.0 - right.z * 3.0},
@@ -2083,9 +2195,15 @@ int main(int argc, char** argv) {
       const Scene box_scene = build_scene(box_triangles);
       const GlowScene pair_scene = {.positions = sky_texture.Get(), .tlas = box_scene.tlas.Get(), .sun = dark_sun_texture.Get(),
                                     .lights = rows_of(pair_lights), .colours = colours_of(pair_lights)};
-      std::vector<double> visible_alone(fog_texels, -1.0);  // the visible light's own reference where the texel is in the set
-      std::vector<double> big_share(fog_texels, 0.0);       // the visible light's CPU pick probability
-      {
+      // (iv): PX equals the visible light's own mean every frame (the blocked adds exactly 0) where the visible one is big
+      // (CPU p >= 0.2), within 2^-10 where its h / w <= 0.93 [OURS, float rules (d_r970_rrg4r_fix S6): a toward-zero FP16
+      // store reaches 8.5e-4 at (3, 2, 1), J's float32 error 5e-5 at h / w 0.93; past 0.93 J's float error grows to 14 % at
+      // h / w 0.994, a float effect, not the rule's]; on the same texels at every h / w, each frame within one FP16 step of
+      // frame 1's value (S6: J's float error cancels there); X's and PX's means within 0.5 %. Texels: rays across both
+      // chords, outside the box, the visible light seen along its whole chord.
+      if (run_case("iv")) {
+        std::vector<double> visible_alone(fog_texels, -1.0);  // the visible light's own reference where the texel is in the set
+        std::vector<double> big_share(fog_texels, 0.0);       // the visible light's CPU pick probability
         const std::vector<TexelSet> sets = sets_by_rule({"both chords"}, 0.0, pair_lights, box, [&](const CpuRay& ray, double* h_over_w) {
           const CpuChord seen = chord_of(ray, pair_lights[0]);
           const CpuChord hidden = chord_of(ray, pair_lights[1]);
@@ -2106,39 +2224,69 @@ int main(int argc, char** argv) {
           visible_alone[texel] = sets[0].reference[i];
           big_share[texel] = seen / (seen + hidden);
         }
-        judge_means("(iv) blocked beside visible", arm_index("glow arm X"), pair_scene, sets);
-        const size_t px = arm_index("glow arm PX");
-        size_t judged = 0;
-        size_t off = 0;
-        double worst = 0.0;
-        size_t worst_texel = 0;
-        const uint32_t frames = (smoke_frames > 0) ? smoke_frames : 1024;
-        for (uint32_t frame = 1; frame <= frames; ++frame) {
-          const FogRun run = fog_run(&plain_passes[px], pair_scene, frame, {}, false);
-          for (const size_t texel : sets[0].texels) {
-            if (big_share[texel] < 0.2 || chord_of(texel_ray(texel, 0.0), pair_lights[0]).h > 0.93 * pair_lights[0].reach) continue;
-            ++judged;
-            const double ratio = glow_lum3(run.glow, texel) / visible_alone[texel];
-            if (std::abs(ratio - 1.0) > worst) {
-              worst = std::abs(ratio - 1.0);
-              worst_texel = texel;
-            }
-            off += (std::abs(ratio - 1.0) > 9.765625e-4) ? 1 : 0;  // 2^-10: FP16's storage and J's float error
-          }
+        for (const char* label : {"glow arm X", "glow arm PX"}) {
+          if (const size_t arm = arm_index(label); arm < arms.size()) judge_means("(iv) blocked beside visible", arm, pair_scene, sets);
         }
-        const CpuRay worst_ray = texel_ray(worst_texel, 0.0);
-        std::printf("(iv) PX's worst texel (%zu, %zu): the visible light's p %.4f, h %.4f, its chord [%.4f, %.4f]; the hidden light's h %.4f\n",
-                    worst_texel % fog_width, worst_texel / fog_width, big_share[worst_texel], chord_of(worst_ray, pair_lights[0]).h,
-                    chord_of(worst_ray, pair_lights[0]).ta, chord_of(worst_ray, pair_lights[0]).tb, chord_of(worst_ray, pair_lights[1]).h);
-        char line[300];
-        std::snprintf(line, sizeof(line), "(iv) PX: the visible light's own mean every frame where it is big: %zu texel-frames, %zu off by more "
-                      "than 2^-10 (worst %.2e)%s", judged, off, worst, (smoke_frames > 0) ? " SMOKE (not judged)" : "");
-        unit_line(smoke_frames == 0 && judged > 0, off == 0, line);
+        if (const size_t px = arm_index("glow arm PX"); px < arms.size()) {
+          size_t judged = 0;
+          size_t off = 0;
+          size_t steady_judged = 0;
+          size_t unsteady = 0;
+          double worst = 0.0;
+          size_t worst_texel = 0;
+          std::vector<std::array<uint16_t, 3>> first_bits(sets[0].texels.size());
+          const uint32_t frames = ((smoke_frames > 0) ? smoke_frames : 1024);
+          for (uint32_t frame = 1; frame <= frames; ++frame) {
+            const FogRun run = fog_run(&plain_passes[px], pair_scene, frame, {}, false);
+            CHECK(!run.glow.empty());
+            for (size_t i = 0; i < sets[0].texels.size(); ++i) {
+              const size_t texel = sets[0].texels[i];
+              if (big_share[texel] < 0.2) continue;
+              bool steady = true;
+              for (int channel = 0; channel < 3; ++channel) {
+                uint16_t bits = 0;
+                std::memcpy(&bits, run.glow.data() + texel * 8 + channel * 2, 2);
+                if (frame == 1) {
+                  first_bits[i][channel] = bits;
+                } else {
+                  steady = steady && std::abs(int{bits} - int{first_bits[i][channel]}) <= 1;
+                }
+              }
+              if (frame > 1) {
+                ++steady_judged;
+                unsteady += steady ? 0 : 1;
+              }
+              if (sets[0].h_over_w[i] > 0.93) continue;
+              ++judged;
+              const double ratio = glow_lum3(run.glow, texel) / visible_alone[texel];
+              if (std::abs(ratio - 1.0) > worst) {
+                worst = std::abs(ratio - 1.0);
+                worst_texel = texel;
+              }
+              off += (std::abs(ratio - 1.0) > 9.765625e-4) ? 1 : 0;  // 2^-10: FP16's storage and J's float error
+            }
+          }
+          const CpuRay worst_ray = texel_ray(worst_texel, 0.0);
+          std::printf("(iv) PX's worst texel (%zu, %zu): the visible light's p %.4f, h %.4f, its chord [%.4f, %.4f]; the hidden light's h %.4f\n",
+                      worst_texel % fog_width, worst_texel / fog_width, big_share[worst_texel], chord_of(worst_ray, pair_lights[0]).h,
+                      chord_of(worst_ray, pair_lights[0]).ta, chord_of(worst_ray, pair_lights[0]).tb, chord_of(worst_ray, pair_lights[1]).h);
+          char line[300];
+          std::snprintf(line, sizeof(line), "(iv) PX: the visible light's own mean every frame where it is big: %zu texel-frames, %zu off by more "
+                        "than 2^-10 (worst %.2e)%s", judged, off, worst, (smoke_frames > 0) ? " SMOKE (not judged)" : "");
+          unit_line(smoke_frames == 0 && judged > 0, off == 0, line);
+          std::snprintf(line, sizeof(line), "(iv) PX: within one FP16 step of its frame-1 value every frame where the visible light is big (every h / w): "
+                        "%zu texel-frames, %zu off%s", steady_judged, unsteady, (smoke_frames > 0) ? " SMOKE (not judged)" : "");
+          unit_line(smoke_frames == 0 && steady_judged > 0, unsteady == 0, line);
+        }
       }
-      // (iii) near passes: lights (reach 1) 20 m along three texels' rays at h 1 mm, 5 cm and 0.999 (J about 5e-7 m):
-      // every frame finite; every sample's t inside [ta, tb] (the hook's record, every arm with a pdf); X / PX every frame
-      // <= (Q / R) max(c / lum). The same at a forced cap of 2 (X, PX): t inside and finite (no mean read there).
-      {
+      // (iii) near passes: lights (reach 1) 20 m along three texels' rays at h 1 mm, 5 cm and 0.999: every frame finite;
+      // every sample's t inside [ta, tb] (the hook's record, every arm with a pdf); X every frame <= (Q / R) max(c / lum),
+      // PX x (1 + m / N) (d_r970_rrg4r_fix M1), M's largest printed; the hook build's un-forced frames equal the plain
+      // build's bit for bit and the record's invariants hold on every hooked frame (M3), else INVALID. The same at a forced
+      // cap of 2 (X, PX) and at a forced eta of 0 and 1 - 2^-24 (X, M, PX: y = 0 and 1 on each light's end samples, where M's
+      // clamp acts, S4; 4 frames [OURS: every frame puts y at both ends of every light]): t inside and finite, no mean or
+      // bound read there.
+      if (run_case("iii")) {
         std::vector<CpuLight> near_lights;
         const std::array<std::pair<int, double>, 3> passes = {{{0, 0.001}, {40, 0.05}, {-40, 0.999}}};
         for (const auto& [shift, h] : passes) {
@@ -2151,85 +2299,152 @@ int main(int argc, char** argv) {
         }
         const GlowScene near_scene = {.positions = sky_texture.Get(), .tlas = open_scene.tlas.Get(), .sun = dark_sun_texture.Get(),
                                       .lights = rows_of(near_lights), .colours = colours_of(near_lights)};
-        // The texels with a chord, their CPU bound (Q / R) max(c / lum) per channel.
+        // The texels with a chord: X's bound (Q / R) max(c / lum) per channel, and PX's factor 1 + m / N with m = min(big
+        // runs, small runs) of the texel's lights with a chord in light order, big = N p_k >= 1 + 2^-16 (PX's rule). A light
+        // within the float window of the margin counts either way, the largest m kept [OURS: float rule: the CPU's p_k against
+        // the shader's float32 one: J's float32 error, at most 1.7e-5 m a light (Fable rrg-4r N12), doubled, plus the CDF's
+        // 2^-20].
         std::vector<size_t> chord_texels;
         std::vector<std::array<double, 3>> bound;
+        std::vector<double> px_factor;
+        size_t mixed_texels = 0;
         for (size_t texel = 0; texel < fog_texels; ++texel) {
           const CpuRay ray = texel_ray(texel, 0.0);
           double total = 0.0;
+          double luminances = 0.0;
           std::array<double, 3> ratio = {};
+          std::vector<double> weights;  // q_k of the lights with a chord, in light order
           for (const CpuLight& light : near_lights) {
             const CpuChord chord = chord_of(ray, light);
             if (chord.tb <= chord.ta) continue;
             int edges = 0;
             const double luminance = 0.2126 * light.colour[0] + 0.7152 * light.colour[1] + 0.0722 * light.colour[2];
-            total += luminance * light_integral(ray, light, {}, &edges);
+            weights.push_back(luminance * light_integral(ray, light, {}, &edges));
+            total += weights.back();
+            luminances += luminance;
             for (int channel = 0; channel < 3; ++channel) ratio[channel] = std::max(ratio[channel], light.colour[channel] / luminance);
           }
           if (total <= 0.0) continue;
+          const double window = GLOW_SAMPLES * (9.5367431640625e-7 + 2.0 * 1.7e-5 * luminances / total);
+          std::vector<int> kinds;  // 1 big, 0 small, -1 either
+          for (const double q : weights) {
+            const double over = GLOW_SAMPLES * q / total - (1.0 + 1.52587890625e-5);
+            kinds.push_back((over >= window) ? 1 : ((over < -window) ? 0 : -1));
+          }
+          const size_t either = static_cast<size_t>(std::count(kinds.begin(), kinds.end(), -1));
+          CHECK(either <= 16);
+          size_t m = 0;
+          for (uint32_t choice = 0; choice < (1u << either); ++choice) {
+            std::array<size_t, 2> runs = {};
+            int previous = -1;
+            uint32_t bit = 0;
+            for (const int kind : kinds) {
+              int resolved = kind;
+              if (kind < 0) {
+                resolved = static_cast<int>((choice >> bit) & 1u);
+                ++bit;
+              }
+              runs[resolved] += (resolved != previous) ? 1 : 0;
+              previous = resolved;
+            }
+            m = std::max(m, std::min(runs[0], runs[1]));
+          }
+          mixed_texels += (m > 0) ? 1 : 0;
           chord_texels.push_back(texel);
           bound.push_back({total / ray.range * ratio[0], total / ray.range * ratio[1], total / ray.range * ratio[2]});
+          px_factor.push_back(1.0 + static_cast<double>(m) / GLOW_SAMPLES);
         }
         const size_t first_row = chord_texels.front() / fog_width;
         const size_t last_row = chord_texels.back() / fog_width;
         const uint64_t record_offset = first_row * fog_width * GLOW_SAMPLES * 2 * sizeof(Row);
         const uint64_t record_size = (last_row - first_row + 1) * fog_width * GLOW_SAMPLES * 2 * sizeof(Row);
-        std::printf("(iii) %zu texels with a chord, rows %zu-%zu read back\n", chord_texels.size(), first_row, last_row);
+        std::printf("(iii) %zu texels with a chord (%zu with m > 0: PX's bound x (1 + m / N) there), rows %zu-%zu read back\n", chord_texels.size(),
+                    mixed_texels, first_row, last_row);
+        struct NearRun {
+          float cap;
+          float eta;
+          const char* name;
+        };
         for (size_t arm = 0; arm < arms.size(); ++arm) {
-          for (const float cap : {-1.f, 2.f}) {
-            const bool inverts = std::string(arms[arm].label) == "glow arm X" || std::string(arms[arm].label) == "glow arm PX";
-            if (cap > 0.f && !inverts) continue;
+          const std::string label = arms[arm].label;
+          const bool inverts = label == "glow arm X" || label == "glow arm PX";
+          const bool has_pdf = arms[arm].picks;  // X, M, PX
+          for (const NearRun& near_run : {NearRun{-1.f, -1.f, ""}, NearRun{2.f, -1.f, " at a forced cap of 2"}, NearRun{-1.f, 0.f, " at a forced eta of 0"},
+                                          NearRun{-1.f, 1.f - 5.9604644775390625e-8f, " at a forced eta of 1 - 2^-24"}}) {
+            const bool forced_cap = near_run.cap > 0.f;
+            const bool forced_eta = near_run.eta >= 0.f;
+            if ((forced_cap && !inverts) || (forced_eta && !has_pdf)) continue;
+            const bool unforced = !forced_cap && !forced_eta;
             size_t not_finite = 0;
             size_t outside = 0;
             size_t over = 0;
-            double largest_share = 0.0;  // the largest glow / bound
-            const uint32_t frames = (smoke_frames > 0) ? smoke_frames : 1024;
+            size_t twin_differ = 0;
+            size_t record_broken = 0;
+            double largest_share = 0.0;  // the largest glow / its arm's bound (M: / X's bound, printed)
+            const uint32_t frames = (forced_eta ? 4 : ((smoke_frames > 0) ? smoke_frames : 1024));
             for (uint32_t frame = 1; frame <= frames; ++frame) {
               // The record (pick arms) over the chord texels' rows only, its sentinel there.
-              const FogRun run = fog_run(&hook_passes[arm], near_scene, frame, {.cap = cap}, arms[arm].picks, record_offset, record_size);
+              const FogRun run = fog_run(&hook_passes[arm], near_scene, frame, {.eta = near_run.eta, .cap = near_run.cap}, arms[arm].picks, record_offset,
+                                         record_size);
               CHECK(!run.glow.empty());
+              if (unforced) {
+                const FogRun plain = fog_run(&plain_passes[arm], near_scene, frame, {}, false);
+                CHECK(!plain.glow.empty());
+                twin_differ += (plain.glow != run.glow || plain.shares != run.shares) ? 1 : 0;
+              }
               for (size_t texel = 0; texel < fog_texels; ++texel) {
                 for (int channel = 0; channel < 3; ++channel) not_finite += std::isfinite(half_at(run.glow, texel * 4 + channel)) ? 0 : 1;
               }
-              if (inverts && cap < 0.f) {
+              if (unforced && (inverts || has_pdf)) {
                 for (size_t i = 0; i < chord_texels.size(); ++i) {
+                  const double factor = ((label == "glow arm PX") ? px_factor[i] : 1.0);
                   for (int channel = 0; channel < 3; ++channel) {
                     const double value = half_at(run.glow, chord_texels[i] * 4 + channel);
-                    over += (value > bound[i][channel] * (1.0 + 1.953125e-3) + 1e-6) ? 1 : 0;
-                    largest_share = std::max(largest_share, value / bound[i][channel]);
+                    // Slack [OURS: float rules (d_r970_rrg4r_fix S5)]: 2^-9 relative, 4 x FP16's half step (the store's
+                    // rounding); 1e-6 absolute, about 4 x J's float32 error's reach into the bound here (2 lights x 2.14 x
+                    // 1.7e-5 m / 400 m x 1.40 = 2.6e-7; Fable rrg-4r N10 / N12).
+                    over += (inverts && value > bound[i][channel] * factor * (1.0 + 1.953125e-3) + 1e-6) ? 1 : 0;
+                    largest_share = std::max(largest_share, value / (bound[i][channel] * factor));
                   }
                 }
               }
               if (!arms[arm].picks) continue;
-              const std::vector<uint8_t>& rows = run.samples;
+              size_t broken = 0;
+              record_broken += record_holds(run.samples, &broken) ? 0 : 1;
               for (const size_t texel : chord_texels) {
                 for (uint32_t sample = 0; sample < GLOW_SAMPLES; ++sample) {
-                  const Row pick = row_at(rows, ((texel - first_row * fog_width) * GLOW_SAMPLES + sample) * 2);
+                  const Row pick = row_at(run.samples, ((texel - first_row * fog_width) * GLOW_SAMPLES + sample) * 2);
                   if (pick[0] >= 32.f) continue;
                   not_finite += std::isfinite(pick[1]) ? 0 : 1;
                   outside += (pick[1] < pick[2] || pick[1] > pick[3]) ? 1 : 0;
                 }
               }
             }
-            // The bound is read for X's weight uncapped only (X, PX); the other runs print "-".
-            char line[300];
+            const std::string share_text = ((unforced && (inverts || has_pdf)) ? std::to_string(largest_share) : std::string("-"));
+            char line[400];
             std::snprintf(line, sizeof(line), "(iii) near passes %s%s: %u frames; %zu not finite, %zu samples' t outside [ta, tb], %zu channels over "
-                          "(Q / R) max(c / lum) (largest glow / bound %s)%s", arms[arm].label, (cap > 0.f) ? " at a forced cap of 2" : "", frames,
-                          not_finite, outside, over,
-                          ((inverts && cap < 0.f) ? std::to_string(largest_share) : std::string("-")).c_str(), (smoke_frames > 0) ? " SMOKE (not judged)" : "");
-            unit_line(smoke_frames == 0, not_finite == 0 && outside == 0 && over == 0, line);
+                          "the bound (largest glow / bound %s%s); hook = plain on %s, record %s%s", label.c_str(), near_run.name, frames, not_finite,
+                          outside, over, share_text.c_str(), (label == "glow arm M") ? ", X's bound, printed" : "",
+                          unforced ? ((twin_differ == 0) ? "every frame" : "NOT every frame") : "- (forced)",
+                          !arms[arm].picks ? "-" : ((record_broken == 0) ? "holds" : "BROKEN"),
+                          (!forced_eta && smoke_frames > 0) ? " SMOKE (not judged)" : "");
+            unit_line((forced_eta || smoke_frames == 0) && twin_differ == 0 && record_broken == 0, not_finite == 0 && outside == 0 && over == 0, line);
           }
         }
       }
       // (v) PX: at a forced xi of 0 and 1 - 2^-20, every big light (CPU p >= 0.13 on (iv)'s pair, the box gone from the
-      // reading: n_k counts the picks) gets >= 1 sample; and with no big light (32 lights 1 m apart 40 m out, reach 10:
-      // CPU p < 0.12 for every light) PX's glow is X's bit for bit (stands in for the PX-S row).
-      {
-        const size_t px = arm_index("glow arm PX");
+      // reading: n_k counts the picks) gets >= 1 sample, the record's invariants holding (else INVALID, M3); and with no big
+      // light (32 lights 1 m apart 40 m out, reach 10: CPU p < 0.12 for every light) PX's glow is X's bit for bit (stands
+      // in for the PX-S row).
+      if (const size_t px = arm_index("glow arm PX"); run_case("v") && px < arms.size() && arm_index("glow arm X") < arms.size()) {
         size_t judged = 0;
         size_t missed = 0;
+        bool records_hold = true;
         for (const float xi : {0.f, 1.f - 9.5367431640625e-7f}) {
           const FogRun run = fog_run(&hook_passes[px], pair_scene, 1, {.xi = xi}, true);
+          CHECK(!run.glow.empty());
+          size_t broken = 0;
+          records_hold = records_hold && record_holds(run.samples, &broken);
           for (size_t texel = 0; texel < fog_texels; ++texel) {
             const CpuRay ray = texel_ray(texel, 0.0);
             double q_sum = 0.0;
@@ -2248,8 +2463,8 @@ int main(int argc, char** argv) {
             }
           }
         }
-        unit_line(judged > 0, missed == 0, "(v) PX: big lights at a forced xi of 0 and 1 - 2^-20: " + std::to_string(judged) + " judged, " +
-                                               std::to_string(missed) + " without a sample");
+        unit_line(judged > 0 && records_hold, missed == 0, "(v) PX: big lights at a forced xi of 0 and 1 - 2^-20: " + std::to_string(judged) + " judged, " +
+                                                              std::to_string(missed) + " without a sample; record " + (records_hold ? "holds" : "BROKEN"));
         std::vector<CpuLight> crowd;
         for (int row_index = 0; row_index < 4; ++row_index) {
           for (int column = 0; column < 8; ++column) {
@@ -2264,6 +2479,7 @@ int main(int argc, char** argv) {
                                        .lights = rows_of(crowd), .colours = colours_of(crowd)};
         const FogRun as_x = fog_run(&plain_passes[arm_index("glow arm X")], crowd_scene, 1, {}, false);
         const FogRun as_px = fog_run(&plain_passes[px], crowd_scene, 1, {}, false);
+        CHECK(!as_x.glow.empty() && !as_px.glow.empty());
         size_t compared = 0;
         size_t differ = 0;
         for (size_t texel = 0; texel < fog_texels; ++texel) {
@@ -2284,13 +2500,14 @@ int main(int argc, char** argv) {
       // (vi) floats at a forced xi of 1 - 2^-20 and 1 - 2^-24 (Random's largest, which the clamp maps), every pick arm, on
       // (ii)'s and (iv)'s scenes: the record's invariants (no k 32, the n_k, the last-light rule, every u_i in its stratum)
       // and u_i = (i + min(xi, 1 - 2^-20)) / N bit for bit.
-      for (size_t arm = 0; arm < arms.size(); ++arm) {
+      for (size_t arm = 0; arm < arms.size() && run_case("vi"); ++arm) {
         if (!arms[arm].picks) continue;
         for (const GlowScene* glow_scene : {&cells_scene, &pair_scene}) {
           for (const float xi : {1.f - 9.5367431640625e-7f, 1.f - 5.9604644775390625e-8f}) {
             const FogRun run = fog_run(&hook_passes[arm], *glow_scene, 1, {.xi = xi}, true);
+            CHECK(!run.glow.empty());
             size_t broken = 0;
-            bool holds = record_holds(run.samples, &broken);
+            const bool holds = record_holds(run.samples, &broken);
             size_t dropped_samples = 0;
             size_t u_off = 0;
             const float clamped = std::min(xi, 1.f - 9.5367431640625e-7f);
@@ -2309,7 +2526,30 @@ int main(int argc, char** argv) {
           }
         }
       }
-      const bool passed = units_valid && units_hold && smoke_frames == 0;
+      // (ix) a light with a NaN position (d_r970_rrg4r_fix S3): (iv)'s pair with a third light at NaN, last; every arm's glow
+      // equals the pair's bit for bit and is finite (no chord: q 0; REF's falloff 0), one frame, plain builds.
+      if (run_case("ix")) {
+        GlowScene nan_scene = pair_scene;
+        const float not_a_number = std::numeric_limits<float>::quiet_NaN();
+        nan_scene.lights.push_back({not_a_number, not_a_number, not_a_number, 8.f});
+        nan_scene.colours.push_back({3.f, 2.f, 1.f, 0.f});
+        for (size_t arm = 0; arm < arms.size(); ++arm) {
+          const FogRun pair = fog_run(&plain_passes[arm], pair_scene, 1, {}, false);
+          const FogRun with_nan = fog_run(&plain_passes[arm], nan_scene, 1, {}, false);
+          CHECK(!pair.glow.empty() && !with_nan.glow.empty());
+          size_t differ = 0;
+          size_t not_finite = 0;
+          for (size_t texel = 0; texel < fog_texels; ++texel) {
+            differ += (std::memcmp(pair.glow.data() + texel * 8, with_nan.glow.data() + texel * 8, 8) != 0) ? 1 : 0;
+            for (int channel = 0; channel < 3; ++channel) not_finite += std::isfinite(half_at(with_nan.glow, texel * 4 + channel)) ? 0 : 1;
+          }
+          unit_line(true, differ == 0 && not_finite == 0, std::string("(ix) a NaN light beside (iv)'s pair, ") + arms[arm].label + ": " + std::to_string(differ) +
+                                                              " texels differ from the pair's, " + std::to_string(not_finite) + " channels not finite");
+        }
+      }
+      const bool filtered = arms_filtered || !wanted_cases.empty();
+      if (filtered) std::printf("FAIL 6: RENODX_TW_GLOW_ARMS or RENODX_TW_GLOW_CASES set (a mutant run), never a pass\n");
+      const bool passed = units_valid && units_hold && smoke_frames == 0 && !filtered;
       std::printf("%s 6 the glow's shader unit (d_r970_glow 6.6 (c))%s\n", passed ? "PASS" : (units_valid ? "FAIL" : "INVALID"),
                   (smoke_frames > 0) ? ": SMOKE run, not judged" : "");
       if (!passed) ++failures;
