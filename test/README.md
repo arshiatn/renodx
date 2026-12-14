@@ -15,7 +15,7 @@ then run the registered CTest tests.
   descriptor set 0. Explicit non-default descriptor sets remain unchanged.
 
 The runtime tests use native D3D12 or Vulkan helpers and ReShade addon callbacks
-or GPU readback. ReShade 6.7.3 is pinned by SHA-256. A matching
+or GPU readback. ReShade 6.9.0 is pinned by SHA-256. A matching
 `bin/ReShade64.dll` is used when available; otherwise the official addon
 package is downloaded and extracted when the test suite is built.
 
