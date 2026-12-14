@@ -304,6 +304,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   visible). [x] 05:1x MERGED boilplant_pb_1214 03db4b6b3 into helper_ab_1201 = b19e66ae0 (pushed; tree 35eb80e21 = the
   pb builds' tree; LOOKs stated in the message). [ ] 05:1x R-1812 ROUND RUNNING (Opus Medium): rec gate vs a 41aca4c70
   rec, stamped install helper from 95DAB1A7, zip in Downloads + ATN's tw_install command.
+  [x] 05:1x DONE: rec gate pb_rec vs 41aca4c70 rec D0542B38 PASS (179 / 179 headers, same size, line shifts + PE only).
+  helper122 stamped 36681E37 from plain 95DAB1A7 ('attila64 v3 helper122'; scan verifies); simulated tw_install dry run
+  clean. Zip C:\Users\arshi\Downloads\renodx-tw-helper122_95DAB1A7_20261214.zip (C8473A41, 145.7 MB; staging
+  S\r1812_1214\pkg\). Helper bridge 35 accepts 20..35. [ ] ATN: (1) rename build\tw_dlaa_helper122 ->
+  tw_dlaa_helper122.aside-1208, (2) extract the zip into D:\Dev\renodx, (3) rebuild build\Release\renodx-twattila.addon64
+  at atn-mods HEAD (tw_install refuses the 12-08 one), (4) game closed: tw_install.py --helper 122 attila64=3, then
+  --install. Writes into D:\Dev\renodx\build are permission-blocked for agents (not worked around).
   [ ] M2 (R-1819, owner coord): unified twin's boiling filter has no known-answer drop test; blocks any 'filter tested'
   claim for unified mode / the twin (C39b 8 / 16 lanes) and S8 (no add-on turns unified PT on before M2 passes). Code: drop
   the #error in rt_path.hlsli BoilTexel, twin takes filter_weight as boil_weight + `|| planted` after its 2nd barrier,
