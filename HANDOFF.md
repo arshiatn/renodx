@@ -967,12 +967,19 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   lines RELEASED into queue 9 (pid 13020; gpu_queue6_steps.tsv.before_rel_1214): r1862, f16a6-time, shd3-s / warm / regir /
   p-early / p-conv / ns (no build slot held, free RAM 21 GB, no game). Monitor on gpu_queue7_1211.log. When ATN says go: let the
   running step end (or stop between steps), stop queue 9, then the chain prerequisites.
+  [x] 20:5x r1862 exit 4 in 5 s = job bug: Enter-GpuLock -Kind exclusive -NeedRamGb 10 -> gpu_lock.py exit 2 (needs belong to
+  shared tickets only). Fixed (r1862_job.ps1.before_lockfix_1214: -NeedRamGb dropped, still exclusive), the failed run's empty
+  time\ removed, re-queued as r1862-r2 (.before_r1862r2_1214): started 20:51. f16a6_time / shd3 lock calls checked: fine.
   [ ] landing after pre-Discord + Discord: back up a64_ab.pre_cpatch_1214.ps1, live = 34d48f2c, patch -p1 -> 56f99081, run_batches
   :38 $AB = '56f99081', runner -DryRun, then a NEW chain -StartAt caesar -CaesarGo
 - [ ] 20:2x R-1856 rev 2 DONE (r1856_1213\d_r1856fix_1214.md 4E100817, answers FB21F5B6): 13 MUST fixed, 0 refused, 19 SHOULD + 12
   NIT; GPU plan ~14 min (6 builds) + up to 19 min conditional; NEW ATN Q4 (which NVIDIA source rules ReSTIR GI under RR: RTXDI GI
-  8 / age 30 + boiling on vs RTXDI PT RR 20 / no age; permutation off in both vs RR guide p.22). [ ] Fable xHigh bars check
-  RUNNING (fable2_r1856fix_1214.md) [ ] then ONE Opus check [ ] D0 script after both; GPU runs after the cleanup
+  8 / age 30 + boiling on vs RTXDI PT RR 20 / no age; permutation off in both vs RR guide p.22). [x] Fable xHigh bars check
+  (fable2_r1856fix_1214.md CA70AF32) = APPROVE WITH FIXES, 4 MUST (T3 left-out tiles fall through to T; T2 / T4a seed gain reads
+  T+OWN / OWN -> least-squares line out first; 4.2 NEW IN ARM word; 4.3 P2 no-op reads WORSE 20-97 % -> rev 1 median + shifted-
+  pairing null), 13 SHOULD, 8 NIT, Q4 source corrections (PT RR profile 3 extra steps incl. firefly :97; guide 3.5 names ReSTIR
+  GI; DI permutation on :61; sample defaults PT under RR). [ ] rev 3 RUNNING (Opus xHigh; MUSTs as written, .before_fix2)
+  [ ] then ONE Opus check r1856fix-14 (rev 3 + Fable's ruling) [ ] D0 script after it; ATN Q1-Q4 after D0
 - [ ] 20:3x R-970 rrg-4r FIX ROUND DONE (r970g_1213\fix_rrg4r_1214.md; delta note designs\d_r970_rrg4r_fix_1214.md): branch
   r970g_1214 tip d4668b0e7 pushed (775be120a, cb24df6b3, d4668b0e7), NOT merged; Fable 5 / 5 MUST, rulings a-f followed; S3
   APPLIED before any GPU run (GlowChord NaN / inf guard = the only DXIL change; REF byte-equal); helpers B d41db823, B-M 6025d949,
