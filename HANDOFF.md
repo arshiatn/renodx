@@ -575,6 +575,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   forms); arrows window B 95..120 reproduced on 19 starts; false ON flips 15 % -> 5.7 % (model). [ ] ONE Opus check + apply
   RUNNING (opus_check_prediscord_1214.md -> d_prediscord_1214b.md + script spec parts A / B) [ ] part A (a64_ab + runner) and
   part B (pd_read.py + offline re-reads) lanes. Report copy: coord_\report_atn_1214.md.
+- [x] 15:1x R-1856 READY (opus_check_fable_code_q_1214.md 850D05B9: all 5 MUST upheld; N1 = Anders & Huber 2010 eq. 5;
+  every new PASS inside the 09:35 PASS): design d_r1856_1214b.md 124B7324, judge 932CB2FC (48 / 48, 42 / 42), job A6AB513E;
+  t1 exit 0; dry run 0. Queue line '#r1856' ADDED HELD :129 (backup .before_r1856_1520). PART A LANE STARTED (Opus xHigh:
+  a64_ab kinds / arms / keys / Want array + run_prediscord_1214.ps1; switches to d_prediscord_1214b.md when it lands).
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
