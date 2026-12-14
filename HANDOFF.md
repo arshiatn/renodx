@@ -463,7 +463,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   frames). The 21:2x 'table exit one-off' reading was WRONG. FIX: loop var -> $nsOut (backup .before_outcase_1214; 5877f66e ->
   1d7312be; parse 0; dry run exit 0). c969 / shd3 jobs use $Results: not affected. Queue: 'ms35-s2-r' added before c969-ns,
   c969-ns + shd3-* UNHELD (backup .before_s2r_0925); QUEUE 9 RESTARTED (WMI pid 13020). [ ] results as in the 06:1x line.
-- [x] 09:3x R-970 1214c DONE (designs\d_r970_glow_1214c.md 37BB846E; 1214b unchanged): Sonnet MUST-1..3 + S-1..S-7 + N1-N7 all
+- [x] 09:2x R-970 1214c DONE (designs\d_r970_glow_1214c.md 37BB846E; 1214b unchanged): Sonnet MUST-1..3 + S-1..S-7 + N1-N7 all
   UPHELD, no bar literal moved. New ATN question Q5 (N = 16 test). Recommended totals 36 rows ~7.6 GPU min ~3.6 GB. [ ] Fable
   xHigh delta check of the new / changed bar rules RUNNING (rv_fable_r970_1214c_delta.md; S-1 bands + stop rule, S-4 pick-flip
   pass, MUST-1 INVALID line) -> ONE Opus check -> ATN's Q3 / Q1 / Q2 / Q5.
