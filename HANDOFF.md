@@ -986,8 +986,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (fable2_r1856fix_1214.md CA70AF32) = APPROVE WITH FIXES, 4 MUST (T3 left-out tiles fall through to T; T2 / T4a seed gain reads
   T+OWN / OWN -> least-squares line out first; 4.2 NEW IN ARM word; 4.3 P2 no-op reads WORSE 20-97 % -> rev 1 median + shifted-
   pairing null), 13 SHOULD, 8 NIT, Q4 source corrections (PT RR profile 3 extra steps incl. firefly :97; guide 3.5 names ReSTIR
-  GI; DI permutation on :61; sample defaults PT under RR). [ ] rev 3 RUNNING (Opus xHigh; MUSTs as written, .before_fix2)
-  [ ] then ONE Opus check r1856fix-14 (rev 3 + Fable's ruling) [ ] D0 script after it; ATN Q1-Q4 after D0
+  GI; DI permutation on :61; sample defaults PT under RR). [x] rev 3 DONE 21:07 (d_r1856fix_1214.md 0B9CA1FA, answers 8A2A7996):
+  4 MUST word for word, 13 / 13 SHOULD, 8 / 8 NIT; open: MUST 2 strict vs loose reading (edge case) for the Opus check.
+  [ ] ONE Opus check r1856fix-14 RUNNING (opus14_r1856fix_1214.md) [ ] D0 script (1a) + fixb entry (4a) after it; ATN Q1-Q4
+  after D0
 - [ ] 20:3x R-970 rrg-4r FIX ROUND DONE (r970g_1213\fix_rrg4r_1214.md; delta note designs\d_r970_rrg4r_fix_1214.md): branch
   r970g_1214 tip d4668b0e7 pushed (775be120a, cb24df6b3, d4668b0e7), NOT merged; Fable 5 / 5 MUST, rulings a-f followed; S3
   APPLIED before any GPU run (GlowChord NaN / inf guard = the only DXIL change; REF byte-equal); helpers B d41db823, B-M 6025d949,
