@@ -963,6 +963,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   join rewrite on re-read, S3 PRECONDITION NOT MET ignored in dry check)
   [ ] 20:4x ONE Opus xHigh fix round RUNNING (cpatch_1214\fix2_linej_1214.md): M1 strict REAL-divergence rule + ru1_xtick proof
   case, S1-S3, Sonnet SHOULD 2 (-Analyze on fixture copies, nothing in ab_runs), NITs; patch sha + $AB pin change (S2)
+- [ ] 20:4x ATN: tonight's chain NOT YET ("finish everything needed for the batches, continue the GPU stuff for now"). Timing
+  lines RELEASED into queue 9 (pid 13020; gpu_queue6_steps.tsv.before_rel_1214): r1862, f16a6-time, shd3-s / warm / regir /
+  p-early / p-conv / ns (no build slot held, free RAM 21 GB, no game). Monitor on gpu_queue7_1211.log. When ATN says go: let the
+  running step end (or stop between steps), stop queue 9, then the chain prerequisites.
   [ ] landing after pre-Discord + Discord: back up a64_ab.pre_cpatch_1214.ps1, live = 34d48f2c, patch -p1 -> 56f99081, run_batches
   :38 $AB = '56f99081', runner -DryRun, then a NEW chain -StartAt caesar -CaesarGo
 - [ ] 20:2x R-1856 rev 2 DONE (r1856_1213\d_r1856fix_1214.md 4E100817, answers FB21F5B6): 13 MUST fixed, 0 refused, 19 SHOULD + 12
