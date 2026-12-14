@@ -680,6 +680,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
 - [x] 17:0x B1r SONNET DELTA = SHIP AS IS (M1 closed: 10 files, B1's only). DECISION 19:00 item settled early: tonight runs B1r
   (prediscord_1214\b1\final_3531359c), NOT the fallback fa472a28. [ ] after the pd_read Opus apply: coord re-runs both dry runs
   (runner picks final_3531359c; pins the new pd_read sha8), then the batch waits for ATN's word (20:00-22:00).
+- [x] 17:0x ATN: +3 agents NOW, then back to 3 + 1 (memory). Vendored SDK headers: YES. Last ride: use the Linux ELF's names
+  (R-1860 row updated). STARTED 17:03: SDK update lane (Opus xHigh, branch sdk_1214 -> helper 123; scratch\sdk_1214\sdk_notes.md),
+  R-1856 fix design (Opus xHigh, r1856_1213\d_r1856fix_1214.md), R-970 code lane (Opus High, branch r970g_1214). Running with them:
+  pd_read Opus apply, Caesar design, R-1862. Timing steps HELD for the builds + ATN's batch (.before_hold_eve_1214): shd3-*,
+  f16a6-time -> overnight after the batches; b1r-f7 (pic) running.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
