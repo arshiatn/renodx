@@ -539,6 +539,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   Discord. ATN starts it ~20-21. [ ] DESIGN RUNNING (Opus xHigh, prediscord_1214\d_prediscord_1214.md) -> Sonnet High + Fable
   xHigh (bars) -> scripts + builds + dry runs by ~19:30. REPORT SENT 14:2x (scratchpad report_atn_1214_1100.md). PC RESTART
   myself when nothing runs (12-12 rule) before tonight; then steam -shutdown / -silent, queue 9 + ms35-s2-a + c969-ns-r + shd3.
+- [x] 14:4x PRE-DISCORD DESIGN DONE (prediscord_1214\d_prediscord_1214.md; evidence\ ctb_bins.py, pd_metrics.py): arrows window
+  = battle s 95..120 on all 17 ctb starts (b11's 60..120 mark was wrong); Stage B = ContactSplit (ON for players since 12-06;
+  b11 ran it OFF); the 8 effect prefetch rows are 32-bit only; Prepare helpers 7 = -0.83 ms frame time on W3R (Sol's switch).
+  Stress replay 6 starts + ctb line c 7 starts (B 20..125), offline O1-O4 (KPAIR per K, sqrt window, Detail Pool, R-1595 pair),
+  Discord 'arrows' row from its own ctb starts; ~69.5 min, 1.3 GB; B1 build (sqrt key + PerfFixBlocks w/o K / K-S) by 19:30 or
+  fallback; B2 defaults build after. [ ] coord ADD-BACK running (Pack Warm + Unit Copy ctb start, Node Clears / List Warm
+  re-measure) [ ] then Sonnet High review + Fable xHigh bars [ ] Opus check [ ] script lane + B1 [ ] dry runs by ~19:30.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
