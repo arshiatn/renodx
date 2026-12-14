@@ -2550,15 +2550,20 @@ inline constexpr auto OnCommandAction = []<typename T, typename Context>(
             native_cmd_list->SetGraphicsRootUnorderedAccessView(
                 first_view_push.layout_param,
                 context.cmd_list->get_device()->get_resource_view_gpu_address(descriptor_views[0]));
-          } else
-#endif
-          {
+          } else {
             context.cmd_list->push_descriptors(
                 descriptor_stages,
                 state.pipeline_details->injection_layout,
                 first_view_push.layout_param,
                 update);
           }
+#else
+          context.cmd_list->push_descriptors(
+              descriptor_stages,
+              state.pipeline_details->injection_layout,
+              first_view_push.layout_param,
+              update);
+#endif
 
           span_begin = span_end;
         }

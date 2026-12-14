@@ -3491,24 +3491,39 @@ static void OnBindRenderTargetsAndDepthStencil(
   internal::WithCommandListState(handle, [&](auto& state) { state.BindRenderTargetsAndDepthStencil(count, rtvs, dsv); });
 }
 
-static bool OnBeginRenderPass(
+#if RESHADE_API_VERSION >= 20
+#define RENODX_RENDER_PASS_RETURN_TYPE  bool
+#define RENODX_RENDER_PASS_RETURN_VALUE false;
+#else
+#define RENODX_RENDER_PASS_RETURN_TYPE  void
+#define RENODX_RENDER_PASS_RETURN_VALUE ;
+#endif
+
+static RENODX_RENDER_PASS_RETURN_TYPE OnBeginRenderPass(
     reshade::api::command_list* cmd_list,
     uint32_t count,
     const reshade::api::render_pass_render_target_desc* render_targets,
-    const reshade::api::render_pass_depth_stencil_desc* depth_stencil,
-    reshade::api::render_pass_flags) {
+    const reshade::api::render_pass_depth_stencil_desc* depth_stencil
+#if RESHADE_API_VERSION >= 20
+    ,
+    reshade::api::render_pass_flags
+#endif
+) {
   const auto* handle = internal::GetCommandListStateHandle(cmd_list);
-  if (handle == nullptr) return false;
+  if (handle == nullptr) return RENODX_RENDER_PASS_RETURN_VALUE;
   internal::WithCommandListState(handle, [&](auto& state) { state.BeginRenderPass(count, render_targets, depth_stencil); });
-  return false;
+  return RENODX_RENDER_PASS_RETURN_VALUE;
 }
 
-static bool OnEndRenderPass(reshade::api::command_list* cmd_list) {
+static RENODX_RENDER_PASS_RETURN_TYPE OnEndRenderPass(reshade::api::command_list* cmd_list) {
   const auto* handle = internal::GetCommandListStateHandle(cmd_list);
-  if (handle == nullptr) return false;
+  if (handle == nullptr) return RENODX_RENDER_PASS_RETURN_VALUE;
   internal::WithCommandListState(handle, [](auto& state) { state.EndRenderPass(); });
-  return false;
+  return RENODX_RENDER_PASS_RETURN_VALUE;
 }
+
+#undef RENODX_RENDER_PASS_RETURN_TYPE
+#undef RENODX_RENDER_PASS_RETURN_VALUE
 
 static void OnBindPipelineStates(
     reshade::api::command_list* cmd_list,
