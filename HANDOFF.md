@@ -322,6 +322,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   positive control, tail metric, float rules, coins (U6 part 1 also reads kind 27 0-7 on u6f_fog), units O / P. Models kept
   in r970g_1213\rv970_fable_1214\. [ ] 04:2x Opus xHigh check of Fable + design fix round for both reviews RUNNING ->
   opus_check_fable_r970_1214.md + d_r970_glow_1214.md + Q1-Q3 for ATN.
+  [x] 05:0x DONE: opus_check_fable_r970_1214.md (447C8598; Fable's numbers reproduced; M1-M4 upheld with changes; arm F
+  rejected for a new official arm X: pick by exact unshadowed glow + each distance from the light's own falloff CDF via
+  pbrt-v4 NewtonBisection); d_r970_glow_1214.md (11203703). Arms: X default (official?), O print-only, REF integral
+  reference (CONTROL builds), M only if Q3 = b / c, PX [OURS] only after Q1 = a; switched by RENODX_TW_CONTROL_DEFINES;
+  coins all kind 26. Model noise vs today: X 0.30 / far 0.00 / stress 0.38; PX 0.04 / 0.06 / 0.38; O 0.77 / 0.13 / 0.59.
+  T-G 27 rows ~5.5 GPU min ~2.7 GB (Q1 = b: 19 rows ~3.9 min); C-970g ~9 min far cell. FOG4G_67000.txt now kept too
+  (kept_r970_1214, d1fdba2b). [ ] 05:0x Fable xHigh delta review RUNNING (rv_fable_r970_delta_1214.md), then one Opus check.
+  [ ] ATN Q1 (PX own arm, recommended yes), Q2 (look change, recommended accept + eye check rrg-11), Q3 (X official?,
+  recommended yes).
   [ ] ATN Q2: accept removing the distance banding of small far torches (look change). [x] 00:2x rrg-3: FOGTA / FOGTB
   _fog_truth.bin copied to D:\RenoDX_runs\rrb_1212\kept_r970_1214\ + full shas of both and FOG4G_67000_out.bin
   (sha256_1214.txt). [x] 00:2x SONNET (rv_sonnet_r970_glow_1214.md): APPROVE-WITH-FIXES; change points match 7fff86199;
