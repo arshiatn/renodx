@@ -579,6 +579,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   every new PASS inside the 09:35 PASS): design d_r1856_1214b.md 124B7324, judge 932CB2FC (48 / 48, 42 / 42), job A6AB513E;
   t1 exit 0; dry run 0. Queue line '#r1856' ADDED HELD :129 (backup .before_r1856_1520). PART A LANE STARTED (Opus xHigh:
   a64_ab kinds / arms / keys / Want array + run_prediscord_1214.ps1; switches to d_prediscord_1214b.md when it lands).
+- [x] 15:2x PRE-DISCORD OPUS CHECK DONE (opus_check_prediscord_1214.md de38d4d2 -> d_prediscord_1214b.md 7a41abbb; bars frozen
+  15:2x): all MUSTs upheld (Fable M2 / M4, Sonnet M2 with changes); PWUC1 numbers only (R-1784 S2 open; switch
+  -PackWarmS2Closed off); B2 = constants only (hand-over 3, LOS 1); SqrtInPlace in B1 with its page row or waits; SMK first;
+  crash rule by signature; Steam log-in check (ActiveUser). 17-18 starts ~81 min (~88 worst) + Discord ~45 = 2 h 06-13.
+  Part A told; PART B LANE STARTED (pd_read.py + selftest 45 groups + H table + screen by ~18:00; judge by ~20:00; O1 / O2 /
+  O4). Coord: restart by 18:30, B1 vs fallback at 19:00. Note for ATN: starts run on CPU sets 12 (logical 0-11) as always.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
