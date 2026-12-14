@@ -442,7 +442,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (viii) needs >= 1024 cut texels x >= 1024 frames with SE <= 0.1 % (one texel can't pass); M2 glow-only lines; M3 X =
   [OURS, derived, no tuned constant], recommendation Q3 = b (measure X vs official M first; a CPU model is no win); Newton
   cap 24 (+< 0.01 ms E); far truth rows 0.25 %; GA band kept (centring would loosen). Totals Q3 = b + Q1 = a: 36 rows ~7.5
-  GPU min ~3.0 GB; then C-970g ~9.2 min. [ ] 06:0x Sonnet wiring review rrg-1s RUNNING (rv_sonnet_r970_1214b.md).
+  GPU min ~3.0 GB; then C-970g ~9.2 min. [x] 06:0x Sonnet wiring review rrg-1s (rv_sonnet_r970_1214b.md):
+  APPROVE-WITH-FIXES; cites match b19e66ae0, arm switch rides RENODX_TW_CONTROL_DEFINES like existing CONTROL_*, coins
+  free. MUST: validity line names a string no log prints (use 'Ray tracing ready (DXR 1.2: opacity micromaps'); units
+  need a test-only define (REUSE_TESTS precedent); rrg-8r's grep can't prove X removed if X loses. SHOULD: units (ii) /
+  (vii) texel sets, disk recount ~3.3 GB, Q3 = a row counts, differing-texel rule before data, optional O / C rows, split
+  plan lines, one chord function. [ ] 06:0x design text round RUNNING (d_r970_glow_1214c.md, Opus High).
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
