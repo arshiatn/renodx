@@ -1031,6 +1031,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (7) shd3 results (shd3_1212\read_shd3_results_1214.md): s / warm / regir PASS (0 hangs in 130 cold starts), p-early SAME,
   p-conv MIXED, ns: SHaRC +0.055 ms (+47 %, frame +0.033 ms = +0.7 %), local-lights lmem FAIL 0.171 vs 0.111 MB (cause none
   found) -> 4 ATN questions (row or park R-1854; lmem accept / re-judge / re-measure; S-4 replay wanted?).
+  [x] 21:54 dead lock moved (gpu_job.lock.stale-28968-20261214_215437). CHAIN STARTED 21:54:43 hidden (WMI pid 10088; Discord =
+  default B1r + winners' keys): batches_1214\run_20261214_215443\chain.log; pre = 17 starts ~76 min. Monitor on the log.
+  Agents + GPU queue wait until the chain ends (ATN's order). Note to (1): opus_rrg6_check_1214.md was written in full before
+  the stop (21:42): APPROVE WITH FIXES, 0 MUST, 4 SHOULD (SHOULD 1 = open_sky_gpu.ps1 tree re-check after the run), 6 NIT.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
