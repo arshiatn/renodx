@@ -1045,6 +1045,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   $AB = 'dfc69d4e' (.before_land_1215); run_cpatch -DryRun: CPATCH_1214 DRY RUN OK (5 kinds VALID, golden negative control =
   REAL divergence). [ ] 00:21 CAESAR STAGE STARTED (-StartAt caesar -CaesarGo, WMI pid 26844, run_20261215_002114\chain.log;
   5 starts ~42 min). Then: agents (1)-(3), queue 9 restart (Q3 rerun), R-1862 f64 check.
+  [x] 00:51 CAESAR STAGE: O1 / P / P2 / O2 VALID, C-G1 / C-G6 PASS, P census C-G3 PASS (ours_a1 2325 / 2325, his_771_chop 340 /
+  340, other 0); their numbers stand. RU1 (golden control) STOPPED INVALID (exit 3, run_20261215_002114\caesar.out.txt): C-G1
+  'contact split in' missing. CAUSE (coord): RU1's one mutated block is at 0x773BA6 (= the hottest A1 block, flds {ru-sae}),
+  which is a window our plugin's contact split checks -> 'contact split: off (another mod changed the game code at 0x773ba6:
+  hash 0x24fa5625e1411e54 ...)' (by design). So RU1 ran with contact split OFF and its C-G2 divergence (tick 100 vs O1) is
+  confounded. [ ] FIX (Opus xHigh, next free slot; owner coord): move RU1's mutant to a block outside every plugin-checked
+  window (contact split's 17 + any other), rebuild mut_ru1, census_expect_ru1 + pins, proof, Sonnet High re-check; then ONE
+  RU1 start (+ its golden vs O1). Then Caesar's package (after all game batches, feedback_sol_messages).
+  [x] 00:5x agents RESUMED: R-1856 rev 4 + D0 (Opus), Fable P2 (e) look; NEW R-1862 f64 check (Opus xHigh, S\r1862_1214\f64_1215\).
+  (1) R-970 Opus check needs no resume (file complete). Queue 9 RESTARTED hidden (WMI pid 21872): only R970G-Q3 left.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
