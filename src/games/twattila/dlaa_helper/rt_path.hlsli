@@ -2490,10 +2490,11 @@ void ProbeTexel(uint2 id) {
 // mostly the sky's, their reservoirs W 0 / M 0: R-1819), so it plants a whole one instead: the middle texel's surface
 // gets a sample straight off it (light 1, M 1) at 10000 x its group's mean weight, and every other empty surface texel of
 // its 8 x 8 group enters the filter's mean at weight 1 (its input only, never stored), so the filter must drop the plant
-// when at least 42 of the group's 64 texels are surfaces or hold a non-zero weight (k >= 41 others: P (k - 40) > 41 S)
-// [OURS: a test input; RTXDI has no plant]. BOIL_PLANT_EMPTY (its forced-empty control, rt_reuse_boil_plant_empty; the
-// host's for RENODX_TW_REUSE_BOIL_PLANT_EMPTY): the same plant and filter inputs, the plant dropped always by the
-// filter's own write, so a plant run byte-equal to it says the filter dropped the plant on every frame (W1-D, 12-14).
+// when at least 42 of the group's 64 texels are surfaces or hold a non-zero weight (k >= 41 others: P (k - 40) > 41 S).
+// BOIL_PLANT_EMPTY (its forced-empty control, rt_reuse_boil_plant_empty; the host's for
+// RENODX_TW_REUSE_BOIL_PLANT_EMPTY): the same plant and filter inputs, the plant dropped always by the filter's own
+// write, so a plant run byte-equal to it says the filter dropped the plant on every frame (W1-D, 12-14) [OURS: test
+// inputs, the plant and its control; RTXDI has neither].
 // The unified mode's twin (UNIFIED_PT: rt_reuse_boil_unified; U3 item 11, unified_pt.md A00.9.7, A9.6) runs at every
 // legal wave size, no skip: src: RTXDI-Library Utils\BoilingFilter.hlsli :18-21, :37-59 (its two stages and threshold,
 // read as the reference, not copied). deviation: each wave's sums go to the slot of its own first lane's thread (64
@@ -2603,6 +2604,8 @@ void BoilTexel(uint2 id, uint2 local) {
   GroupMemoryBarrierWithGroupSync();
   const bool drop = boil_weight > boil_mean * (10.f / BOIL_STRENGTH - 9.f);
 #elif defined(BOIL_PLANT_EMPTY)
+  // The filter's call stays the left operand: every lane must run its barriers and wave sums (`planted || ...` would
+  // skip them on the plant's lane).
   const bool drop = RTXDI_BoilingFilterInternal(local, BOIL_STRENGTH, filter_weight) || planted;
 #elif defined(BOIL_PLANT_WHOLE)
   const bool drop = RTXDI_BoilingFilterInternal(local, BOIL_STRENGTH, filter_weight);
@@ -2610,6 +2613,11 @@ void BoilTexel(uint2 id, uint2 local) {
   const bool drop = RTXDI_BoilingFilterInternal(local, BOIL_STRENGTH, Luminance(reservoir.light) * reservoir.weight);
 #endif
   if (!inside || !drop || (reuse_tests & REUSE_TEST_BOIL) == 0u) return;
+  // Emptied as W 0, M 0 (its age too); the sample's hit, light and hit normal stay [OURS: RTXDI's GI empties the whole
+  // reservoir (GI\BoilingFilter.hlsli:29-30, GI\Reservoir.hlsli:172-180), but its validity is M != 0 (:245-248) and
+  // every reader here gates on M or W before the payload counts (the history search, Merge's weight, ReuseTexel's
+  // neighbours, Reflection Reuse's W), so the payload is never read; boilplant_1213's A3 measured it inert in the
+  // bounce]. The receiver normal stays: the texel's surface (RTXDI's G-buffer), not its reservoir.
 #if RT_RESERVOIR_COMPACT
   reuse_samples[RESERVOIR_OUT][id] = uint4(asuint(reservoir.hit), 0u);  // W 0, M 0
 #else
