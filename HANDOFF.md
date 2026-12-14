@@ -1002,9 +1002,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [x] Fable xHigh rrg-6 (fable_rrg6_1214.md F40ABDE8) = APPROVE WITH FIXES, 1 MUST (queue scripts: tree pin covers HEAD only;
   git status exits 128 on the junctions -> dirty src / test must be INVALID unless Q3's own mutants; Q3 checks a clean tree
   first), 4 SHOULD, 9 NIT; all 5 old MUSTs fixed, every changed bar HOLDS, S3 = the only DXIL change (own DXC compiles). Q5r
-  QUEUED 21:0x (gpu_queue6_steps.tsv.before_q5r_1214). [ ] MUST 1 fix round RUNNING (Opus xHigh, fix_rrg6_1214.md) -> then Q1,
-  Q2 lines; Q3 after Q2 amd64 PASS [ ] before Q4: Q5r CLEAN, Q1 + Q2 PASS incl. (ix), ONE Opus check of fable_rrg6, tg_job
-  -DryRun 0 on the day
+  QUEUED 21:0x (gpu_queue6_steps.tsv.before_q5r_1214). [x] 21:2x MUST 1 fix DONE (fix_rrg6_1214.md ECC9A644): status call
+  --ignore-submodules=all + exit check, dirty src / test INVALID unless -AllowDirty (Q3 mutants only), Q3 clean-tree check
+  (killed-Q3 case proven on a scratch worktree), 5 / 5 SHOULD-2 mutants KILLED on WARP (mutant 10 seen by M only: written
+  limit); scripts open_sky_gpu 46670726, q_common 8BF16AB9, q1 DF46571A, q2 C63CC5BE, q3 3BD7BE11, delta 46D661DA; dry runs
+  Q1 / Q2 / Q3 / tg_job 0. R970G-Q1, Q2, Q3 (gate: Q2 ended 0) QUEUED after Q5r (.before_q123_1214).
+  [ ] ONE Opus check of fable_rrg6 + the fix diff RUNNING (opus_rrg6_check_1214.md; incl. S3 contingency ruling, N3)
+  [ ] before Q4: Q5r CLEAN + RTA32 truth line, Q1 + Q2 amd64 PASS incl. (ix), the Opus check, tg_job -DryRun 0 on the day, N3
+  decision. Q3 killed mid-run = mutant left in rt_fog: restore to HEAD by hand.
 - [x] 21:04 f16a6-time exit 0: barrier cost (info, no bar) d5 a6 - base +0.0026 ms (+0.9 %), A/A 0.0009; shd3-* next.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
