@@ -511,6 +511,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   env holds HARNESS_ / RENODX_TW_ / RT_EXTRA_ / RENODX_NS_ vars; SHOULD-1 whole env-line compare (9 wrong lines pass today),
   SHOULD-2 busy = exit 6, SHOULD-3 shared start guard, SHOULD-4 header. [ ] ONE Opus check + apply RUNNING
   (opus_check_armproof_1214.md) -> 'ms35-s2-a' queue line after the restart.
+- [x] 10:2x ms35 ARM-PROOF OPUS CHECK DONE (ms35_1212\opus_check_armproof_1214.md): all items UPHELD (4 with change); job
+  30EF3A2F (backup .before_fablearm_1214); replays traces 57 / 57, proof_b 18 / 18, MUST-1 8 / 8; dry run 0 (exit 7 with a
+  scale var set). Queue line '#ms35-s2-a' ADDED HELD at :128 (backup .before_s2a_1014). AFTER THE RESTART: unhold ms35-s2-a,
+  add 'c969-ns-r' (c969-ns's command), unhold shd3-*, restart queue 9, re-arm its Monitor; first clean re-run of forest_a2 +
+  r49_a1 = the TDR check.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
