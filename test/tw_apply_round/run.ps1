@@ -68,6 +68,10 @@
 #    built. A6-bind has none: no shader edit can tell whether RT1 is bound.
 #  - B-N1: tests.cpp's exit follows the arm's bars (B5-a', B5-edge, A6, A6-bind, BARRIER, the ties): a run whose exit
 #    disagrees with its counts is a FAIL ("exit"); 2 a setup failure.
+#  Provenance (12-14 10:2x, the same lane): the first run under this amendment, on WARP between 09:58 and 10:00 (its
+#  folder since deleted), had every bar above but the mutants' bullet, and showed 0 off on each. That bullet came after it
+#  (new UNJUDGED routes only) and first ran on WARP at 10:02 (f16a6_1214\f16a6_build_apply_round_warp.log: ALL PASS, none
+#  of the four blind). No GPU run yet: the 5090 run (with the GPU-only MUTANT) is the next.
 #
 # -OutDir: where the csos and the exe are built and run (tools\tw\testbin's subfolder); else build\tw_apply_round_test.
 # -CMakeCache: another tree's (its FXC_BIN). amd64 only. -CompileOnly: build, run nothing (the dry run). -Warp (or
