@@ -685,6 +685,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   R-1856 fix design (Opus xHigh, r1856_1213\d_r1856fix_1214.md), R-970 code lane (Opus High, branch r970g_1214). Running with them:
   pd_read Opus apply, Caesar design, R-1862. Timing steps HELD for the builds + ATN's batch (.before_hold_eve_1214): shd3-*,
   f16a6-time -> overnight after the batches; b1r-f7 (pic) running.
+- [x] 17:0x CAESAR DESIGN DONE (cpatch_1214\d_cpatch_1214.md c6446372): (1) A1 in his rounding fix GO (-0.25 ms/f step); (2) our
+  scenery sort in his 3 windows ONLY IF the offline bench D-C1 (~4 min) shows it faster (stable sorts: same order; G-R3 ours 1.208
+  vs Sol 1.091 ms/f); (3) CORRECTION: our 68 x87 sites = our own atan2 / sin / cos maths, '2850 of 2850 equal' = HIS fix stays
+  whole -> offer on his yes. Section 0: nothing else belongs in his plugin. BLOCKER: only his 7.5 source on disk -> Q2 download
+  his 7.7.1 source (JSa25/AttilaCPUPerfFix) = ATN's go asked; C-B0 .text hash 0x92cc93e872da306a proves it. Q1-Q7 + R-1745 in the
+  report (coord_\report_atn_1214.md, sent). [ ] Sonnet High review RUNNING (rv_sonnet_cpatch_1214.md) [ ] Fable xHigh (bars /
+  tests) when under 3 + 1 [ ] one Opus check.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
