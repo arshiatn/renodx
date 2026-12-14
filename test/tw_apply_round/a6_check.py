@@ -19,8 +19,10 @@
 #  NOT-D5  on draws with bounce.round_apply false: stored == the raw arm's bytes on 100 % of the texels (b5c_check's row).
 #  A sun draw with the check copies and without the export, or the reverse: UNJUDGED.
 #  Information (CROSS, A-M5 6): texels where the check draw's s differs from e (any channel), texels beyond +-0.5 f32 ULP
-#  of e, the largest relative difference |s - e| / e, NaN export channels.
-# Exit 0 all rows pass (>= 1 D5 draw judged); 1 any FAIL; 3 nothing judged or any UNJUDGED; 4 b5c_check.py not the pin.
+#  of e, the largest relative difference |s - e| / e, NaN export channels. The A6 row also prints the export's covered
+#  NaN / inf channels (12-14 14:3x, rv_sonnet_a6_1214 S5): such a FAIL is not a rounding miss.
+# Exit 0 all rows pass (>= 1 D5 draw judged); 1 any FAIL; 3 nothing judged or any UNJUDGED; 4 b5c_check.py not the pin;
+# 5 a crash (any exception, its last line 'a6_check: crashed'; the judge reads every exit but 0 / 1 / 3 as INVALID).
 # python -I a6_check.py <frame folder>
 import hashlib
 import importlib.util
@@ -79,6 +81,7 @@ def main():
     e, s = export[..., :3], source[..., :3]
     mask = np.repeat(covered[..., None], 3, -1)
     a6_off = int(np.count_nonzero((stored != nearest(e))[mask]))
+    nonfinite = int(np.count_nonzero(~np.isfinite(e[mask])))
     xor = int(np.count_nonzero(covered ^ check_covered))
     positive = np.repeat(check_covered[..., None], 3, -1) & (s > 0)
     raw_off = int(np.count_nonzero((raw != nearest(s))[positive]))
@@ -90,7 +93,7 @@ def main():
     failed += verdict == 'FAIL'
     unjudged += verdict == 'UNJUDGED'
     print(f'A6 {kind}: {int(np.count_nonzero(covered))} texels the export covers, D5 off its export {a6_off}; COVER xor {xor} texels; CONTROL raw off {raw_off} '
-          f'({share:.2%} of the check\'s channels with s > 0); uncovered changed {uncovered_off} -> {verdict}')
+          f'({share:.2%} of the check\'s channels with s > 0); uncovered changed {uncovered_off}; NaN / inf export channels {nonfinite} -> {verdict}')
     both = covered & check_covered
     with np.errstate(invalid='ignore', divide='ignore'):
       differs = (s.view(np.uint32) != e.view(np.uint32)) & both[..., None]
@@ -107,4 +110,9 @@ def main():
 
 
 if __name__ == '__main__':
-  sys.exit(main())
+  try:
+    code = main()
+  except Exception as error:
+    print(f'a6_check: crashed ({type(error).__name__}: {error}) -> exit 5')
+    code = 5
+  sys.exit(code)
