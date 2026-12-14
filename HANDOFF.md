@@ -485,6 +485,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   passes only by an ABSENT line (blind). Opus High fix lane RUNNING (ms35_1212\fix_armproof_1214.md; positive proof per arm,
   dry run only). R-1856 FIX ROUND DONE (r1856_1213\d_r1856_1214.md 68293DD1, opus_check_fable_r1856_1214.md 4210C023; 31
   rows ~7.5 GPU min ~5.4 GB; optional Fable look N1-N4 = plan line r1856-0) [ ] r1856 judge / job code lane (Opus xHigh).
+- [x] 09:4x f16 OPUS CHECK DONE (f16g_1213\opus_check_fable_ctl_1214.md fd09bef2): Part A + B UPHELD (5 with changes, 0
+  rejected; Fable's scripts re-run byte-equal; cause = 'never a D5 rounding failure' SHOWN for the misses, mechanism INFERRED).
+  Applied: README 261462f7 (CLOSED f16j2 form + A6 rules 1-9), f16_rerun_1214.ps1 dd3018c8 (refusal at top). Disk: trims
+  give 157.69 < 158: no unblock; the A6 pin on 4015f5955's pass_dump needs D: >= 58 GB. ATN recs: (a) q1 one start NO; (b) take
+  the BARRIER (~3 ALU, no precise). [ ] f16 A6 CODE LANE RUNNING (Opus xHigh, 13 items, f16i_1212 worktree; code_a6_1214.md)
+  [ ] then Opus xHigh + Sonnet High code reviews [ ] barrier cost at 4K + the A6 start (GPU, after the restart).
+  R-1856 code lane RUNNING (Opus xHigh; r1856_judge.py / r1856_job.ps1; code_r1856_1214.md).
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
