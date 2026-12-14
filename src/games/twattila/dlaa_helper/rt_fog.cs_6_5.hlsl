@@ -105,8 +105,8 @@ GlowChordOf GlowChord(uint light, float3 camera, float3 direction, float range) 
   chord.h = length(to_light - chord.s0 * direction);
   chord.reach = max(lights[light].w, 1e-3f);
   chord.linear_falloff = LightLinear(light);
-  // Written so a NaN or infinite light position fails it too: no chord, as FogLightAt's saturate gave such a light (h NaN
-  // would pass `h >= reach` and FMax / FMin would make [0, range] its chord).
+  // Written so a NaN or infinite light position takes it too: no chord, as FogLightAt's saturate gave such a light (a NaN
+  // h is false in `h >= reach`, and FMax / FMin would then make [0, range] its chord with q > 0).
   if (!(chord.h < chord.reach)) return chord;
   const float half_chord = sqrt((chord.reach - chord.h) * (chord.reach + chord.h));
   chord.ta = max(chord.s0 - half_chord, 0.f);
