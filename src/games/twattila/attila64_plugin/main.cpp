@@ -243,8 +243,8 @@ inline constexpr std::array<SqrtTable, 2> SQRT_TABLES = {{
     {.sites = SQRT_CALLS, .game_opcode = 0xe8, .bytes = game_code::SQRT_CALL_BYTES},
     {.sites = SQRT_TAIL_JUMPS, .game_opcode = 0xe9, .bytes = game_code::SQRT_TAIL_BYTES},
 }};
-// How many of them init wrote, for the game-start check; 0 = none (the row out, the value 0, a first check that
-// failed).
+// How many of them init wrote, for the game-start check; 0 = none (the row out, the value 0, SqrtInPlace 0, a first
+// check that failed).
 size_t sqrt_written = 0;
 // The sound guard's relay is in and its sites point at it (sound_guard.hpp), for the game-start check.
 bool sound_guard_in = false;
@@ -1630,7 +1630,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     // What the game's calls reach: the loader binds the import's slot to its own function before it loads a plugin.
     uintptr_t shim = 0;
     std::memcpy(&shim, reinterpret_cast<const void*>(uintptr_t{SQRT_GOT}), sizeof(shim));
-    if (!game_code_wanted) {
+    // Its own value key, SqrtInPlace, beside the row's: with it 0 the game keeps calling the loader's function.
+    const bool sqrt_wanted = values_int(INI_SQRT_IN_PLACE, SQRT_IN_PLACE_DEFAULT) != 0;
+    if (!game_code_wanted || !sqrt_wanted) {
       size_t checked = 0;
       for (const SqrtTable& table : SQRT_TABLES) {
         for (const uint32_t address : table.sites) {
@@ -1640,7 +1642,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
           }
         }
       }
-      loader->log("renodx_attila64: game code: sqrt sites %zu of %zu checked (value 0)", checked, site_count);
+      loader->log("renodx_attila64: game code: sqrt sites %zu of %zu checked (%s)", checked, site_count,
+                  (game_code_wanted ? "SqrtInPlace 0" : "value 0"));
     } else if (std::memcmp(reinterpret_cast<const void*>(uintptr_t{SQRT_PLT}), SQRT_PLT_BYTES.data(),
                            SQRT_PLT_BYTES.size())
                    != 0

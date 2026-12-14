@@ -27,6 +27,7 @@
 #include <initializer_list>
 #include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -956,6 +957,27 @@ int wmain(int argc, wchar_t** argv) {
   const Plugin plugin = ExpectPluginDll(api, argv[1], false, ENGINE_NOT_USED_YET, ENGINE_NOT_USED_YET, ENGINE_OFF);
   Expect(Logged("renodx_attila64: fatigue memo: on (0x1e79490, 0x265bad0; block ") && !Logged("fatigue memo: off"),
          "fatigue memo: on in the default start (its probe of the game's lookup passed)");
+  // The square root sites as a start left them: how many hold game_code.hpp's bytes (`ours`), or the game's own call
+  // or jmp to the import's PLT entry, through which the game calls the loader's function.
+  constexpr size_t SQRT_SITE_COUNT = SQRT_CALLS.size() + SQRT_TAIL_JUMPS.size();
+  const auto sqrt_sites_holding = [&](bool ours) {
+    size_t count = 0;
+    for (const auto& [sites, opcode, written] :
+         {std::tuple{std::span<const uint32_t>(SQRT_CALLS), uint8_t{0xe8}, game_code::SQRT_CALL_BYTES},
+          std::tuple{std::span<const uint32_t>(SQRT_TAIL_JUMPS), uint8_t{0xe9}, game_code::SQRT_TAIL_BYTES}}) {
+      for (const uint32_t address : sites) {
+        const bool holds_ours = std::memcmp(at(address), written.data(), written.size()) == 0;
+        const bool holds_games = *at(address) == opcode && address + written.size() + word_at(address + 1) == SQRT_PLT;
+        count += ((ours ? holds_ours : holds_games) ? 1 : 0);
+      }
+    }
+    return count;
+  };
+  char sqrt_line[128];
+  std::snprintf(sqrt_line, sizeof(sqrt_line), "renodx_attila64: game code: sqrt sites %zu of %zu written in ",
+                SQRT_SITE_COUNT, SQRT_SITE_COUNT);
+  Expect(Logged(sqrt_line) && sqrt_sites_holding(true) == SQRT_SITE_COUNT,
+         "sqrt: the default start (SqrtInPlace on without a key) writes every site with game_code.hpp's bytes");
   Expect(!Logged("battle step: "), "battle step: init finds the code that was read");
   Expect(!Logged("contact split: ") && plugin.block != nullptr
              && plugin.block->engine_status.load()
@@ -1520,6 +1542,33 @@ int wmain(int argc, wchar_t** argv) {
       unwritten.game_started(&api);
       Expect(!Logged("contact split: off") && !Logged("PB_ENTRY_6B7F50 changed") && !Logged("PB_ENTRY_6877B0 changed"),
              "list append entries: and at the game's start");
+    }
+  }
+  // The square root step with its own value key 0 (the add-on's Faster Square Roots off): every site counted and left
+  // as the game's call or jmp to the import's PLT entry, so the game calls the loader's function there as it does
+  // without the plugin; the row stays in, and the game's start says nothing of the sites.
+  {
+    const Plugin unwritten = copy_on_the_game_again(L"sqrt_key_0_case");
+    {
+      const std::scoped_lock lock(log_mutex);
+      log_lines.clear();
+    }
+    const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SQRT_IN_PLACE, L"0", ini_path.c_str());
+    const int result = ((unwritten.init != nullptr) ? unwritten.init(&api) : -1);
+    DeleteFileW(ini_path.c_str());
+    std::snprintf(sqrt_line, sizeof(sqrt_line),
+                  "renodx_attila64: game code: sqrt sites %zu of %zu checked (SqrtInPlace 0)", SQRT_SITE_COUNT,
+                  SQRT_SITE_COUNT);
+    Expect(result == 0 && Logged(sqrt_line) && !Logged("sqrt sites not written") && !Logged(" us, shim attila64+")
+               && sqrt_sites_holding(false) == SQRT_SITE_COUNT && sqrt_sites_holding(true) == 0
+               && unwritten.block != nullptr && (unwritten.block->rows_applied & RowBit(ROW_GAME_CODE)) != 0,
+           "sqrt: with SqrtInPlace 0 every site is counted and keeps the game's call to the loader's function, the "
+           "game code row in");
+    if (result == 0) {
+      unwritten.game_started(&api);
+      Expect(!Logged("game started: sqrt sites") && !Logged("sqrt sites changed"),
+             "sqrt: with SqrtInPlace 0 the game's start says nothing of the sites");
     }
   }
   // The plugin's own region for its blocks near the game, where it cannot be had or runs out. No free memory in a

@@ -459,6 +459,13 @@ inline constexpr int PERFFIX_BLOCKS_DEFAULT = 1;
 // not) and no block.
 inline constexpr wchar_t INI_PERFFIX_CENSUS[] = L"PerfFixCensus";
 inline constexpr wchar_t PERFFIX_CENSUS_FILE[] = L"renodx_attila64_perffix_census.tsv";
+// Faster Square Roots for the next start, a whole number (ProfileInt): the game code row's last step, the game's calls
+// of the C library's square root as sqrtss in place (game_code.hpp SQRT_CALL_BYTES). 0 leaves every site calling the
+// loader's function (the sites are still counted; text that is no number reads as 0); any other number, or no key,
+// writes them when the game code row is in and Faster Game CPU Code is on. The add-on writes 0 or 1 while the game
+// code row is offered.
+inline constexpr wchar_t INI_SQRT_IN_PLACE[] = L"SqrtInPlace";
+inline constexpr int SQRT_IN_PLACE_DEFAULT = 1;
 // Faster Line Of Sight for the next start, a whole number (ProfileInt): the line-of-sight lanes (los_lanes.hpp), a
 // piece of its own behind the game code row. 0, or no key, leaves its site unwritten; any other number writes it
 // when the game code row is in, Faster Game CPU Code is on and AVX2 Game Code is usable. Off until its timing bars
