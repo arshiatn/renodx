@@ -36,8 +36,9 @@
 //     the open OwnPass (3.6, S6)
 //   --crumbs (--exact, never --time): each draw-hosted replay's passes one at a time, a "crumb" line as each finishes
 //     (Crumb); --debug-layer (never --time): the D3D11 debug layer on, its errors and warnings printed ("debug" lines)
-//   --b5c-source (--exact): bounce.sun_draw also runs its B5-c source draws and writes bounce.apply_source /
-//     bounce.apply_raw_arm to --out, when its dump holds them
+//   --b5c-source (--exact, never --time): bounce.sun_draw also runs its B5-c source draws when its dump holds them:
+//     their constants checked, bounce.apply_source / bounce.apply_raw_arm judged as its other outputs and written to
+//     --out; without it they are not replayed (one line says so)
 //   replay.exe --profile [<exe name> ...]                            the driver profile's filtering keys (NVAPI DRS, read only)
 // Replayed: sss.compute (screen_space_shadows' Compute), ssr.build / ssr.resolve (ssr_hiz), ao_filter.filter, and the
 // draw-hosted ones (d3d11_draw_replay.md 3): ao.draw and bounce.sun_draw through the modules' own callbacks (the tests'
@@ -2172,7 +2173,8 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
   }
 
   // bounce.constants_source: checked only when the B5-c source draws upload it.
-  Expect(frame, event, {"bounce.constants", "bounce.constants_prepare", "bounce.constants_trace", "bounce.constants_source"});
+  Expect(frame, event,
+         {"bounce.constants", "bounce.constants_prepare", "bounce.constants_trace", "bounce.constants_source"});
   const bounce::SunDraw sun_draw = {.standard = Value(event, "bounce.standard") != 0.0,
                                     .gbuffer_slot = static_cast<UINT>(Value(event, "bounce.gbuffer_slot")),
                                     .camera_slot = static_cast<UINT>(Value(event, "bounce.camera_slot")),
@@ -2673,6 +2675,9 @@ static bool Exact(const Frame& frame, const fs::path& out, const fs::path& again
       continue;
     }
     ++replayed_count;
+    if (name == "bounce.sun_draw" && !b5c_source && Find(frame, event, "after", "bounce.apply_source") != nullptr) {
+      std::printf("  %s: bounce.apply_source in the dump, not replayed (--b5c-source)\n", label.c_str());
+    }
     // Against the dump (H0); --settings' and --case's events changed what the dump has: shown, not counted.
     const bool dump_counts = CaseOf(name) == nullptr;
     if (!Check(dump_counts ? label : label + " (settings changed: not counted)", frame, event, replayed, [&](const std::string& output) {
@@ -4191,6 +4196,11 @@ int main(int argc, char** argv) {
   log_shaders = std::ranges::find(arguments, "--log-shaders") != arguments.end();
   crumbs = std::ranges::find(arguments, "--crumbs") != arguments.end();
   const bool debug_layer = std::ranges::find(arguments, "--debug-layer") != arguments.end();
+  b5c_source = std::ranges::find(arguments, "--b5c-source") != arguments.end();
+  if (b5c_source && (option("--exact").empty() || !option("--time").empty())) {
+    std::printf("--b5c-source: --exact only, never --time (refused)\n");
+    return 2;
+  }
   for (const auto& [flag, on] : {std::pair{"--log-shaders", log_shaders}, std::pair{"--crumbs", crumbs}, std::pair{"--debug-layer", debug_layer}}) {
     if (on && !option("--time").empty()) {
       std::printf("%s: never with --time (its CPU time between draws)\n", flag);
@@ -4238,7 +4248,6 @@ int main(int argc, char** argv) {
   if (const auto path = option("--exact"); !path.empty()) {
     Frame frame;
     if (!LoadFrame(path, &frame)) return 1;
-    b5c_source = std::ranges::find(arguments, "--b5c-source") != arguments.end();
     const bool all = Exact(frame, option("--out"), option("--against"));
     PrintDebugMessages();
     return all ? 0 : 1;
