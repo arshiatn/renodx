@@ -1035,6 +1035,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   default B1r + winners' keys): batches_1214\run_20261214_215443\chain.log; pre = 17 starts ~76 min. Monitor on the log.
   Agents + GPU queue wait until the chain ends (ATN's order). Note to (1): opus_rrg6_check_1214.md was written in full before
   the stop (21:42): APPROVE WITH FIXES, 0 MUST, 4 SHOULD (SHOULD 1 = open_sky_gpu.ps1 tree re-check after the run), 6 NIT.
+  [x] 23:16 PRE-DISCORD DONE (81.5 min; prediscord_1214\runs\20261214_215444: verdicts_prediscord.txt, atn_table.md): HON ON
+  (only winner -> HandOver=1 key); LOS1 not decided on 2 starts (+confirm start WLOS1c), no flip; PWUC1 probable loss, Off;
+  HOFF keep ON (+ confirm pair next batch); KP0 keep ON suggestion (+ confirm pair next batch); NCLW0 keep ON; PH7 P4 PROBABLE
+  g / N 1.11, W3R ~0.8 ms frame gain p ~ 0.02, steps equal (Sol's switch -> ATN); RC0 hold stays. Numbers to ATN.
+  [x] 00:19 DISCORD DONE (63.2 min; discord_1214\run_20261214_231617): 12 / 12 valid (SBA 6.97, SBB 7.50, SBC 10.89, SBD 10.94,
+  CTBA 9.91, CTBB 10.44, CTBC 10.51, CTBD 10.50, SBD8 6.35, SBD4 5.02, CTBD8 9.88, CTBD4 8.35 steps/s). BATCHES_1214 DONE.
+  [x] 00:20 CAESAR PATCH LANDED: a64_ab.pre_cpatch_1214.ps1 (34d48f2c) + patch 47760795 -> a64_ab.ps1 dfc69d4e; run_batches :38
+  $AB = 'dfc69d4e' (.before_land_1215); run_cpatch -DryRun: CPATCH_1214 DRY RUN OK (5 kinds VALID, golden negative control =
+  REAL divergence). [ ] 00:21 CAESAR STAGE STARTED (-StartAt caesar -CaesarGo, WMI pid 26844, run_20261215_002114\chain.log;
+  5 starts ~42 min). Then: agents (1)-(3), queue 9 restart (Q3 rerun), R-1862 f64 check.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
