@@ -757,6 +757,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (h122 798 -> 763 -> 389); helper's own counter 1070 MiB and private 942 MiB EQUAL on both; R-970's 2 WARP rt_open_sky ran
   beside it. FAIL stands; NO MERGE. Queued sdk-h123-rr2 (unchanged RR re-run, 1 try, .before_sdkrr2_1214) to see if it
   reproduces. If it does: diagnose Agility 1.621.0 vs headers (h122 exe on 1.621.0) at the next free Opus slot.
+- [x] 17:4x sdk-h123-sr PASS (4 / 4). sdk-h123-fg verdict 'PASS' but B5 VOID on 3 of 4 DLSS phases: the bar needs
+  'running' > 0 and that column reads 0 on BOTH helpers in every phase, while both status lines say 'Frame generation: 2 / 4
+  frames presented per rendered frame' -> FG is NOT proven by its bars (B5 keys on the wrong column). [ ] after Fable part B:
+  fix B5 (written before new data, Fable-checked), then a fresh FG run. Merge still blocked (RR FAIL + FG unproven).
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
