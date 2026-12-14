@@ -408,7 +408,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   test. Cause note: 12-13 raw arm R11G11B10F agrees with the RGBA32F check; only round_apply 1 differs, in game only.
   Scripts kept in f16g_1213\fable_f16j2_rules_scripts\. [ ] 04:4x Opus xHigh check + apply RUNNING
   (opus_check_f16j2_rules_1214.md; backups .before_fablerr_1214), then the re-run with no subagent running (coord).
-  [x] 05:2x OPUS CHECK DONE: C1 tighter (same event set, every value but 3 counters, also S3f2 / S3q / S3q2), C2, C3, C4
+  [x] 05:1x OPUS CHECK DONE: C1 tighter (same event set, every value but 3 counters, also S3f2 / S3q / S3q2), C2, C3, C4
   with the off-texel floor 11 (two-count conditional binomial, Przyborowski-Wilenski 1940; 7 was the wrong test) + exact
   binomial vs the start's own chance share, C5 (A) tightened, C6 q1 word (PASS needs S3q + S3q2), C7 boot time + driver
   line, C8 decision table, C9; S2 rejected (would loosen). Live: judge 6f9ffc42, job 1265025d (parts S3q2 / S3f2), README
