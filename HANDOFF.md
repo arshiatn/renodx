@@ -343,6 +343,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (kept_r970_1214, d1fdba2b). [ ] 05:0x Fable xHigh delta review RUNNING (rv_fable_r970_delta_1214.md), then one Opus check.
   [ ] ATN Q1 (PX own arm, recommended yes), Q2 (look change, recommended accept + eye check rrg-11), Q3 (X official?,
   recommended yes).
+  [x] 05:3x FABLE DELTA (rv_fable_r970_delta_1214.md D7A08507): APPROVE-WITH-FIXES; X unbiased (closed form = quadrature
+  to 6e-14), REF + merge right (REF noise 9.6e-5 vs 0.00098), coins free, model numbers reproduced. MUST: M1 no unit
+  tests X's inverse CDF (add unit viii: half-shadowed chord, edges at 0.25 / 0.75); M2 two far-cell lines on in_mean incl.
+  fog colour -> on in_mean - REF0; M3 X is ours by derivation (tag [OURS, derived, no tuned constant], Q3 before Q1).
+  SHOULD: Newton cap 8 -> 24 (binds 0.4-0.9 %), clamp estimand same in X and REF, REF shares no code, far cell smaller
+  than described, 5 truth= rows for the far cell, S3 bands right. [ ] after the f16 re-run: one Opus check + apply
+  (design text), then Q1-Q3 to ATN (Q3 first).
   [ ] ATN Q2: accept removing the distance banding of small far torches (look change). [x] 00:2x rrg-3: FOGTA / FOGTB
   _fog_truth.bin copied to D:\RenoDX_runs\rrb_1212\kept_r970_1214\ + full shas of both and FOG4G_67000_out.bin
   (sha256_1214.txt). [x] 00:2x SONNET (rv_sonnet_r970_glow_1214.md): APPROVE-WITH-FIXES; change points match 7fff86199;
@@ -422,8 +429,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   line, C8 decision table, C9; S2 rejected (would loosen). Live: judge 6f9ffc42, job 1265025d (parts S3q2 / S3f2), README
   d0e50c42 (block dated 05:1x, before data); selftest 13 / 13 + 68 / 68, mutants 21 / 21; dry runs all exit 0; 12-13
   control PASS (778 off-texel). D: 162 GB: 3 starts fit (158 floor); a 4th needs ~1.3 GB freed, a 5th ~3.1 GB. Runner
-  f16g_1213\f16_rerun_1214.ps1 (S3o -> --control, S3f -> --rerun, S3q -> judge, stop; parse ok). [ ] start it detached
-  (WMI, ShowWindow 0) once f16j4 + Fable R-970 finish and no subagent runs; commit < 32 GB (coord).
+  f16g_1213\f16_rerun_1214.ps1 (S3o -> --control, S3f -> --rerun, S3q -> judge, stop; parse ok). [x] 05:33 STARTED
+  detached (WMI pid 22300, ShowWindow 0) with no subagent running; commit 23.9 GB, free RAM 18.5 GB, D: 162.3 GB, C:
+  144.2 GB; log runs\rerun_*.log. [ ] results -> rules 3-5 (S3q2 / S3f2) (coord).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
   CONTROL_BOUNCE_APPLY_PRECISE)? Decide after the re-run's q1 word; MSAA timing owed.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
