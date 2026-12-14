@@ -743,6 +743,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   before its game starts this time. Path: Fable (running) -> ONE Opus check + apply -> implementer (C-B0 build identity first,
   D-C0 / D-C1, patches, C-A1b / z / g / w, C-So; Opus High) -> code reviews (Opus xHigh + Sonnet High) -> stage the 3-start
   arm in the batch runner -> [ ] ask ATN's go. ReShade 6.9 headers question asked 17:3x.
+- [x] 17:4x ATN: ReShade headers 'MIGRATE NOW' (6.9.0, API 21; every add-on then needs ReShade 6.9.0+; memory + R-1863 rs-1..6).
+  Brief coord_\brief_reshade69_1214.md (Opus xHigh code lane, branch reshade69_1214). [ ] START at the next free Opus slot.
+  Tonight's batches stay on the 6.7.3-header add-ons + ReShade 6.8.0.2155; runtime swap per game + merge AFTER the batches.
+- [x] 17:3x R-1856 FIX DESIGN SONNET REVIEW = GO WITH CHANGES (rv_sonnet_r1856fix_1214.md; 4 MUST / 9 SHOULD / 6 NIT): section 1
+  recomputes; RTXDI cites real; M1 Q1(b) amendment must list what it stops seeing + which PASS clause moves; M2 BETTER = 3 sd has
+  no formula; M3 history 20 / no age = NVIDIA's RR PT profile (ReSTIRPT.cpp:87 / :89) -> F-B3's GI profile is itself [OURS],
+  Q3 / Q4 follow; M4 D0 gates miss the T1 + T2 / T3-fails row and small-m offsets. [ ] Fable bars check (running) [ ] ONE
+  Opus fix round on both.
+- [x] 17:31 sdk-h123-rt SMOKE PASS (14 PASS, 0 FAIL, 0 VOID: DXR 1.2 + Agility on h123, OMM CPU / GPU, SER, SHaRC, DXR 1.1
+  fallback, removal). [ ] rr / sr / fg.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
