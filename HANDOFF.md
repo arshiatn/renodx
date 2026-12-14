@@ -809,6 +809,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   gpu_lock free, ATN logged in to Steam. START: WMI hidden Create of the chain (command in batches_notes.md); Monitor by polling
   latest_run.txt; end lines 'BATCHES_1214 DONE' / 'STOPPED'. [ ] ATN: Discord on B1r + winners' keys (default) or B2 build first
   (-StopAfterJudge, +50-70 min)? [ ] Caesar's a64_ab edit (R-1861 j) only AFTER pre + Discord, then re-pin + dry run.
+- [x] 18:2x R-970 rrg-4r FABLE = FIX FIRST (r970g_1213\fable_rrg4r_1214.md e1263970; 5 MUST / 12 SHOULD / 12 NIT): arm maths right,
+  hook clean, no shader MUST. M1 (iii)'s bound is X's only (PX: x (1 + m / N), ruling c), M2 M's odd-count coin untagged, M3 (iii)
+  hook checks missing, M4 rrg-4m mutants / data cases owed, M5 no GPU script for part 6 / x86 (told the rrg-5 lane: its Q1-Q3
+  scripts). Rulings a-f: clamp keep, helpers keep until rrg-8r, (iv) limit + last-light reading accepted with design text, x86 =
+  second compile only. S3 NaN light in GlowChord = the only DXIL change: decide before GPU runs. [ ] ONE Opus fix round = ON HOLD
+  (focus rule) [ ] rrg-1c Kulla & Fajardo fetch (download = ATN's go).
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
