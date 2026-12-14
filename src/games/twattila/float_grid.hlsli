@@ -45,12 +45,14 @@ static const float FLOAT_GRID_HALF = 10.f;
 #define BounceHistoryStored(value) FloatGridRound(value, FLOAT_GRID_HALF)
 #endif
 
-// CONTROL_BOUNCE_APPLY_PRECISE (B5-c test builds only): the bounce apply's `added` and FloatGridAddSource's sum precise
-// (D3D11.3 22.19.2), so D5 adds bit for bit the `added` that B5-c's check draw writes alone: fxc marks every operation
-// they depend on precise, so no compile may fuse or reorder them its own way. Likely main cause of the two draws'
-// `added` differing without it (an inference): the driver's two native compiles of the apply, D5's add draw and the
-// check's replace draw; fxc's mad of `added`'s last product into the sum is the smaller one. Cost at 4K (sun draw, D5
-// on): plain 0.278 -> 0.334 ms (+0.0554 ms, +19.9 %), SH 0.587 -> 0.670 ms (+0.083 ms, +14.1 %); MSAA not timed.
+// CONTROL_BOUNCE_APPLY_PRECISE (test builds only: B5-c's re-run and tw_apply_round; it makes every FloatGridAddSource
+// caller's sum precise, Divinity 1 / 2's own applies too, whose `added` stays plain): the bounce apply's `added` and
+// FloatGridAddSource's sum precise (D3D11.3 22.19.2), so D5 adds bit for bit the `added` that B5-c's check draw writes
+// alone: fxc marks every operation they depend on precise, so no compile may fuse or reorder them its own way. Likely
+// main cause of the two draws' `added` differing without it (an inference): the driver's two native compiles of the
+// apply, D5's add draw and the check's replace draw; fxc's mad of `added`'s last product into the sum is likely the
+// smaller one (also an inference). Cost at 4K (the apply pass, D5 on): plain 0.278 -> 0.334 ms (+0.0554 ms, +19.9 %),
+// SH 0.587 -> 0.670 ms (+0.083 ms, +14.1 %); MSAA not timed.
 #if defined(CONTROL_BOUNCE_APPLY_PRECISE)
 #define BOUNCE_APPLY_PRECISE precise
 #else

@@ -55,7 +55,7 @@ struct BounceShSum {
 // on the plane through pixel `texel`'s `position` facing `normal`: within about 20 degrees of it. The pixel's own sample
 // lies on it by identity: rebuilt from depth again its position need not be `position` bit for bit (the driver may fuse
 // each rebuild's mad / dp4 / div its own way), and 0 <= 0.35 x 0 then held in one draw and not in another. Only
-// BounceWindowSum's texels can be the pixel's own: the window's corners lie a texel or more from it.
+// BounceWindowSum's texels can be the pixel's own: the window's corners are never the pixel's own texel.
 bool BounceTexelOnPlane(int2 neighbour, int scale, int2 texel, float3 position, float3 normal) {
   const int2 sample_pixel = neighbour * scale + (int)LB.texel_centre;
   const float3 to_texel = BounceViewPosition(sample_pixel) - position;
@@ -161,7 +161,7 @@ void main(float4 v0 : SV_Position0,
     bounce *= clamp(lerp(smooth, sharp, LB.transport) / max(y0, 0.01f * sh.brightest + 1e-6f), 0.f, 4.f);
   }
   const float share = t_bounce_share.Load(int3(5, 0, 0)).w;
-  // BOUNCE_APPLY_PRECISE: B5-c test builds only (float_grid.hlsli).
+  // BOUNCE_APPLY_PRECISE: test builds only (B5-c's re-run, tw_apply_round; float_grid.hlsli).
   BOUNCE_APPLY_PRECISE const float3 added =
       BounceDiffuseAlbedo(texel) * bounce * LB.strength * ((share > 0.f) ? share : 1.f);
   o0 = float4(added, 0.f);
