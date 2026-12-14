@@ -91,6 +91,7 @@ enum class RestartSwitch : uint8_t {
   PERFFIX_BLOCKS,
   DETAIL_POOL,
   OBJECT_LIST_SORT,
+  SQRT_IN_PLACE,
   COUNT
 };
 
@@ -174,6 +175,7 @@ inline constexpr auto GAME_CODE_AVX512_KEY = Narrow(plugin::INI_GAME_CODE_AVX512
 inline constexpr auto PERFFIX_BLOCKS_KEY = Narrow(plugin::INI_PERFFIX_BLOCKS);
 inline constexpr auto DETAIL_POOL_KEY = Narrow(plugin::INI_DETAIL_POOL);
 inline constexpr auto OBJECT_LIST_SORT_KEY = Narrow(plugin::INI_OBJECT_LIST_SORT);
+inline constexpr auto SQRT_IN_PLACE_KEY = Narrow(plugin::INI_SQRT_IN_PLACE);
 
 // A restart-only engine value a row writes, by its slot's index: the row's Tweak points `value` at `bits`, where
 // engine_tweaks' Apply writes the slider's bits; the restart mirror copies them, clamped, into ReShade.ini.
@@ -273,6 +275,10 @@ inline constexpr SwitchKey SWITCH_KEYS[] = {
      .name = OBJECT_LIST_SORT_KEY.data(),
      .row = plugin::ROW_GAME_CODE,
      .absent = plugin::OBJECT_LIST_SORT_DEFAULT},
+    {.restart_switch = RestartSwitch::SQRT_IN_PLACE,
+     .name = SQRT_IN_PLACE_KEY.data(),
+     .row = plugin::ROW_GAME_CODE,
+     .absent = plugin::SQRT_IN_PLACE_DEFAULT},
 };
 static_assert(std::size(SWITCH_KEYS) == static_cast<size_t>(RestartSwitch::COUNT) && [] {
   for (size_t index = 0; index < std::size(SWITCH_KEYS); ++index) {
@@ -1030,11 +1036,11 @@ inline void MirrorAnimationPages(int pages) {
 // Shadow Builds, Parallel Node Clears, List Warm, Sound Guard, Collision Prefetch, Cached Particle Count, Faster Unit
 // Data Copy, and the game code row's AVX2 Game Code, Faster Line Of Sight, AVX-512 Game Code, Faster Engine Fix
 // Conversions, Faster Fatigue Lookups, Faster Soldier Pool, Faster Scenery Pool, Faster Vegetation Pool, Faster
-// Detail Pool and Faster Scenery List Sort) for the next start into its ReShade.ini [Attila64Plugin.Values] key, which
-// the plugin reads at its init. Only while the plugin offers the row (a row that is not offered leaves its key
-// alone, as Faster Game CPU Code's). Read once (text that is no plain decimal number stays unmirrored and is written
-// back as 0 / 1), then written only when it differs, with one log line per write. Pending: the row against the key this
-// start read. The plugin reads these keys on every route, so no DX11 exception.
+// Detail Pool, Faster Scenery List Sort and Faster Square Roots) for the next start into its ReShade.ini
+// [Attila64Plugin.Values] key, which the plugin reads at its init. Only while the plugin offers the row (a row that is
+// not offered leaves its key alone, as Faster Game CPU Code's). Read once (text that is no plain decimal number stays
+// unmirrored and is written back as 0 / 1), then written only when it differs, with one log line per write. Pending:
+// the row against the key this start read. The plugin reads these keys on every route, so no DX11 exception.
 inline void MirrorSwitch(RestartSwitch restart_switch, bool on) {
   namespace plugin = internal::plugin;
   const std::unique_lock lock(internal::mutex);

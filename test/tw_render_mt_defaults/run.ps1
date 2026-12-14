@@ -203,7 +203,8 @@ $pieces = @(
   @('GameCodeAvx2', 'game_code_avx2_row', 'AVX2_GAME_CODE_DEFAULT', 'GAME_CODE_AVX2', 'GAME_CODE_AVX2_DEFAULT'),
   @('LineOfSightLanes', 'los_lanes_row', 'FASTER_LINE_OF_SIGHT_DEFAULT', 'LOS_LANES', 'LOS_LANES_DEFAULT'),
   @('FatigueMemo', 'fatigue_memo_row', 'FASTER_FATIGUE_LOOKUPS_DEFAULT', 'FATIGUE_MEMO', 'FATIGUE_MEMO_DEFAULT'),
-  @('SoldierPool', 'soldier_pool_row', 'FASTER_SOLDIER_POOL_DEFAULT', 'SOLDIER_POOL', 'SOLDIER_POOL_DEFAULT'))
+  @('SoldierPool', 'soldier_pool_row', 'FASTER_SOLDIER_POOL_DEFAULT', 'SOLDIER_POOL', 'SOLDIER_POOL_DEFAULT'),
+  @('SqrtInPlace', 'sqrt_in_place_row', 'FASTER_SQUARE_ROOTS_DEFAULT', 'SQRT_IN_PLACE', 'SQRT_IN_PLACE_DEFAULT'))
 foreach ($piece in $pieces) {
   $key, $binding, $default, $switch, $pluginDefault = $piece
   $row = Block ".key = ""$key""," "`n    });"
