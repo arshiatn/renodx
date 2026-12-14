@@ -1417,6 +1417,8 @@ inline reshade::api::resource_view_desc PopulateUnknownResourceViewDesc(
       // Not all resources support null descriptor initialization.
       switch (resource_desc.type) {
         case reshade::api::resource_type::buffer:
+          // Since ReShade 6.8 (API 20), format::unknown marks a structured view (count / stride in place of
+          // size). This desc only describes the view: the view clone paths skip buffers.
           new_desc.type = reshade::api::resource_view_type::buffer;
           new_desc.format = reshade::api::format::unknown;
           break;

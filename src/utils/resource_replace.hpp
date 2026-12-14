@@ -183,6 +183,7 @@ inline std::string_view UploadPathName(UploadPath path) {
   return "unknown";
 }
 
+// Keeps the pre-6.8 heap names so the devkit MCP output stays stable.
 inline std::string_view MemoryHeapName(reshade::api::memory_heap heap) {
   switch (heap) {
     case reshade::api::memory_heap::unknown:
