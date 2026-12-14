@@ -945,8 +945,8 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   utl2_1209, swl2_1211, hx_1211, nrdfix_1209, u2m_1209, g1643_1211 (R-1565 / R-1593 / S8-H / smoke harness / R-1643);
   refl39f_gq1 / gq2, w8har_gq / gq_b, w9fix_1208 (R-478); l4s_1212 (L4s merge recorded); water14 kept folders (R-1565);
   fx12b u3k1849 / nf1849 / run*1849_* (R-1849); KEEP-NOW items as their rows close
-  [ ] 32-bit tw_recordings (D:\Dev\tw_recordings, 13 views ~116 GB) STAY for now: the GPU harness's test scenes (ms35, l4s,
-  C5b-r4, a64_ab d1lowrec, water, agh, uslp jobs read them); they go once each job reads a 64-bit recording
+  [x] 32-bit tw_recordings (D:\Dev\tw_recordings, 13 views ~116 GB): ATN 20:3x KEEP them; a 64-bit view is recorded only if /
+  when a job needs one (plan R-1864 f)
   [x] new rule (ATN 20:1x): a merged + pushed branch -> its worktree, local branch and origin branch are deleted in the same step
   (memory feedback_delete_merged_branches)
 - [ ] 20:2x R-1861 LINE j FIX ROUND DONE (cpatch_1214\fix_linej_1214.md): all 8 MUST + SHOULDs fixed; runner 76c0e47e, patch
