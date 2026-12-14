@@ -325,6 +325,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   per start (165 now); judge 8 / 8 + 45 / 45 mutants, 21 / 21; R-CONTROL on 12-13 data PASS (98.1 % own texel); dry runs
   exit 0. [ ] 04:2x Fable xHigh on the re-run rules (fable_f16j2_rules_1214.md) + Opus xHigh / Sonnet High code reviews
   (f16j2_rv_*_1214.md) RUNNING; then one Opus check of Fable; then the re-run with no subagent running (coord).
+  [x] 04:3x SONNET f16j2 (f16j2_rv_sonnet_1214.md): APPROVE-WITH-FIXES, 0 MUST; callers right (FloatGridAddSum 2, AddSource
+  = Divinity 1 / 2 only), --exact unchanged without the flag. SHOULD: S1 the merge gate is only a comment (precise is
+  unconditional -> a merge ships +0.055 ms; trim the comment, gate it in code or keep the branch unmerged), S2 corner
+  comment wrong (> half a texel, not a texel). NITs: sum contract prose only, stale FloatGridAddSource name in
+  tw_apply_round / tw_float_grid, --b5c-source silently ignored without --exact, f16_b3b_replay.ps1 lacks the flag.
   [ ] ATN: +20 % plain / +14 % SH apply cost of `precise` (15 add-ons) before any merge; MSAA timing owed.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
