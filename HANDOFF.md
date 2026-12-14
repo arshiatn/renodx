@@ -795,6 +795,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   untagged (20 / no age = RTXDI RR profile), F-B1 alone is not RTXDI's form (permutation inside the 5-tap search). D0 must not run
   before MUST 1-3. KEEP ALL of D:\RenoDX_runs\r1856_1214 (cell B's 21 rows = amendment control; C0_out.bin + C0_rr_out_std.bin
   read by V5b) -> r1856fix-0's delete step is VOID. [ ] ONE Opus fix round (Sonnet 4 + Fable 9) = ON HOLD (focus rule).
+- [x] 18:1x CAESAR OPUS CHECK + APPLY DONE (cpatch_1214\opus_check_cpatch_1214.md 38598a65; design rev 2 fb4efeb3, rev 1 kept as
+  .before_opus_1214): 14 MUSTs, 13 upheld + Fable M5 partly (drift bar 3 x max(H, S)); M1 confirmed (his build reproducible, C-B0 =
+  his SHA-256 9ed953ce... + FNV), M8 confirmed (7.7.1 NOPs the final pass: old Q5 void). Test = 4 starts (O1, P, Q, O2). STARTED:
+  implementer (Opus xHigh: C-B0 -> D-C0 / D-C1 -> patches -> offline gates -> staged DLL + pins for the chain's Caesar stage;
+  impl_cpatch_1214.md) + line k H freeze (Opus Medium, h_cpatch.tsv). [ ] ATN: Q-A 4 starts (rec yes), Q-B golden control start
+  (rec send without), Q-C Intel SDE download ~0.2 GB (rec yes) -> in the cleanup report's question list.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
