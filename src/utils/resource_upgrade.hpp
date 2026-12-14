@@ -350,6 +350,7 @@ inline reshade::api::resource CloneResource(
         | (resource_info->clone_target->usage_set & ~resource_info->clone_target->usage_unset));
   }
   if (new_desc.heap == reshade::api::memory_heap::custom
+      || new_desc.heap == reshade::api::memory_heap::gpu_upload
       || (is_vulkan && new_desc.heap == reshade::api::memory_heap::unknown)) {
     new_desc.heap = reshade::api::memory_heap::default_;
   }

@@ -757,7 +757,8 @@ static ProxySharedResourcePair GetProxySharedResourcePair(
       static_cast<uint32_t>(new_desc.usage)
       | static_cast<uint32_t>(reshade::api::resource_usage::copy_source
                               | reshade::api::resource_usage::copy_dest));
-  if (new_desc.heap == reshade::api::memory_heap::custom) {
+  if (new_desc.heap == reshade::api::memory_heap::custom
+      || new_desc.heap == reshade::api::memory_heap::gpu_upload) {
     new_desc.heap = reshade::api::memory_heap::default_;
   }
   if (new_desc.type == reshade::api::resource_type::surface) {
