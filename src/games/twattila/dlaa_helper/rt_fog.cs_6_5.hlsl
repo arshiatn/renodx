@@ -18,50 +18,92 @@
 RWTexture2D<unorm float> fog : register(u27);
 RWTexture2D<float4> fog_lights : register(u34);
 
-// The local lights' light at a point of the fog: one light picked by what it gives there (its colour's brightness times
-// its shader's falloff, rt_scene.hlsli LightLinear; reservoir sampling with one number), weighted back by its odds,
-// through a shadow ray that the smoke it meets dims. Its shadow ray and the sun's below are kind A (D-3 O-3, R-711):
-// OCCLUDED_KIND_A.
-float3 FogLightAt(float3 at, float u) {
-  float total = 0.f;
-  uint picked = 32u;
-  float picked_weight = 0.f;
-  [loop]
-  for (uint light = 0u; light < min(light_count, 32u); ++light) {
-    const float falloff = saturate(1.f - (distance(lights[light].xyz, at) / max(lights[light].w, 1.0002842e-3f)));
-    const float weight = dot(light_colours[light].rgb, float3(0.2126f, 0.7152f, 0.0722f))
-                         * (LightLinear(light) ? falloff : (falloff * falloff));
-    if (weight <= 0.f) continue;
-    total += weight;
-    const float keep = weight / total;
-    if (u < keep) {
-      picked = light;
-      picked_weight = weight;
-      u /= keep;
-    } else {
-      u = (u - keep) / (1.f - keep);
-    }
-  }
-  if (picked == 32u) return 0.f;
-  const float3 to_light = lights[picked].xyz - at;
-  const float light_distance = length(to_light);
-  const float reach = light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance);
-  if (light_distance <= 1e-3f || OCCLUDED_KIND_A(at, to_light / light_distance, reach, NO_GRASS_SMOKE)) {
-    return 0.f;
-  }
-  const float falloff = saturate(1.f - (light_distance / max(lights[picked].w, 1e-3f)));
-  // The smoke apart (rt_scene.hlsli SmokeTransmittance): a fog sample's ray counts 2 that dim it, 4 met at most (its rays
-  // are as many as the sun's; here, not along the quads' normal, the chord's share is only near enough).
-  if (LightLinear(picked)) {
-    return light_colours[picked].rgb * (falloff * total / picked_weight * SmokeTransmittance(at, to_light / light_distance, reach, 2u));
-  }
-  return light_colours[picked].rgb
-         * (falloff * falloff * total / picked_weight * SmokeTransmittance(at, to_light / light_distance, reach, 2u));
-}
-
 static const uint FOG_SAMPLES = 8u;
 static const float FOG_RANGE = 400.f;      // metres along the camera's ray at most
 static const float FOG_SUN_RANGE = 1000.f;  // metres toward the sun
+// The glow's samples a texel: one shadow ray and one smoke ray each (a CONTROL build may set 16, d_r970_glow 6.8).
+#ifndef FOG_GLOW_SAMPLES
+static const uint FOG_GLOW_SAMPLES = 8u;
+#endif
+static const float3 FOG_GLOW_LUMINANCE = float3(0.2126f, 0.7152f, 0.0722f);  // BT.709's, the pick weights' brightness
+
+// The integral of one light's falloff along the camera's ray, F_k(x) (x metres past the ray's closest point to the light,
+// `h` metres from it; d_r970_glow 3.2 step 1): with d = sqrt(h^2 + x^2) and A(x) = (x d + h^2 asinh(x / h)) / 2, linear
+// 1 - d / w integrates to x - A / w, smooth (1 - d / w)^2 to x - 2 A / w + (h^2 x + x^3 / 3) / w^2. asinh as
+// sign(x) log((|x| + d) / h); under h 1e-6 m the h^2 asinh term is below 1e-11 m and dropped.
+float GlowFalloffIntegral(float x, float h, float reach, bool linear_falloff) {
+  const float d = sqrt(h * h + x * x);
+  const float asinh_term = (h >= 1e-6f) ? (h * h * ((x < 0.f) ? -1.f : 1.f) * log((abs(x) + d) / h)) : 0.f;
+  const float area = 0.5f * (x * d + asinh_term);
+  if (linear_falloff) return x - area / reach;
+  return x - 2.f * area / reach + (h * h * x + x * x * x / 3.f) / (reach * reach);
+}
+
+// One light's chord on a texel's camera ray [0, range] (d_r970_glow 3.2 step 1): where its reach crosses the ray, the
+// falloff's exact integral J_k there and the pick weight q_k = its colour's brightness x J_k [OURS, derived: the marginal on
+// the light of Lin, Wyman and Yuksel 2021's (Volumetric ReSTIR) unshadowed target, summed exactly over the chord; no tuned
+// constant]. One function for the sum of the weights, the picks and the weights (no second copy of the chord or of J).
+struct GlowChordOf {
+  float h;              // the ray's closest distance to the light (metres): length(v - s0 dir), not sqrt(|v|^2 - s0^2)
+  float s0;             // that point's distance along the ray
+  float reach;          // max(w, 1e-3), for the chord, the weight and the value alike
+  bool linear_falloff;  // LightLinear
+  float ta;             // the chord, [max(s0 - L, 0), min(s0 + L, range)]
+  float tb;
+  float start;          // F_k(ta - s0)
+  float integral;       // J_k, at least 2^-24 (tb - ta): rounding may erase it on a chord, which must keep q > 0
+  float q;              // the pick weight; 0: no chord (or a colour of no brightness)
+};
+GlowChordOf GlowChord(uint light, float3 camera, float3 direction, float range) {
+  GlowChordOf chord = (GlowChordOf)0;
+  const float3 to_light = lights[light].xyz - camera;
+  chord.s0 = dot(to_light, direction);
+  chord.h = length(to_light - chord.s0 * direction);
+  chord.reach = max(lights[light].w, 1e-3f);
+  chord.linear_falloff = LightLinear(light);
+  if (chord.h >= chord.reach) return chord;
+  const float half_chord = sqrt((chord.reach - chord.h) * (chord.reach + chord.h));
+  chord.ta = max(chord.s0 - half_chord, 0.f);
+  chord.tb = min(chord.s0 + half_chord, range);
+  if (chord.tb <= chord.ta) return chord;
+  chord.start = GlowFalloffIntegral(chord.ta - chord.s0, chord.h, chord.reach, chord.linear_falloff);
+  chord.integral = max(GlowFalloffIntegral(chord.tb - chord.s0, chord.h, chord.reach, chord.linear_falloff) - chord.start,
+                       5.9604645e-8f * (chord.tb - chord.ta));
+  chord.q = dot(light_colours[light].rgb, FOG_GLOW_LUMINANCE) * chord.integral;
+  return chord;
+}
+
+// The distance whose share of the chord's falloff integral is y: F_k(t - s0) - F_k(ta - s0) = y J_k on [ta, tb], so t is
+// drawn by the light's own falloff on its chord [OURS, derived: Kulla and Fajardo 2012's rule (the pdf follows the light's
+// falloff along the ray; their equiangular pdf is that rule for 1 / d^2) applied to the game's falloff; no tuned constant;
+// d_r970_glow 2.2, ATN Q3]. Inverted by NewtonBisection [pbrt-v4 util/math.h:661-694, as SampleSmoothStep
+// util/sampling.h:294-303]: from pbrt's linear start, stop at |F - y J| < 1e-5 J or a bracket under 1e-4 m. Float rules
+// (3.2 step 3): a falloff of 0 or less at a point bisects as an explicit test (pbrt relies on a NaN compare after a
+// division by 0; rt_fog builds -O3 without -Gis); at most `cap` evaluations, then the next point the iteration would
+// evaluate (the Newton point strictly inside the bracket, else the midpoint): never outside [ta, tb].
+float GlowFalloffInverse(GlowChordOf chord, float y, uint cap) {
+  const float target = y * chord.integral;
+  float low = chord.ta;
+  float high = chord.tb;
+  float t = chord.ta + y * (chord.tb - chord.ta);
+  [loop]
+  for (uint evaluation = 1u;; ++evaluation) {
+    if (!(low < t && t < high)) t = 0.5f * (low + high);
+    const float x = t - chord.s0;
+    const float error = GlowFalloffIntegral(x, chord.h, chord.reach, chord.linear_falloff) - chord.start - target;
+    const float near = saturate(1.f - sqrt(chord.h * chord.h + x * x) / chord.reach);
+    const float slope = chord.linear_falloff ? near : (near * near);
+    if (error < 0.f) {
+      low = t;
+    } else {
+      high = t;
+    }
+    if (high - low < 1e-4f || abs(error) < 1e-5f * chord.integral) return t;
+    const float newton = (slope > 0.f) ? (t - error / slope) : (0.5f * (low + high));
+    if (evaluation >= cap) return (low < newton && newton < high) ? newton : (0.5f * (low + high));
+    t = newton;
+  }
+}
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -109,7 +151,6 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   const float jitter = Random(uint4(id.xy, frame, DIM_FOG_JITTER));
   float lit = 0.f;
-  float3 glow = 0.f;
   float weights = 0.f;
   [loop]
   for (uint index = 0u; index < FOG_SAMPLES; ++index) {
@@ -119,9 +160,59 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (toward_sun.w != 0.f && !OCCLUDED_KIND_A(at, toward_sun.xyz, FOG_SUN_RANGE, NO_GRASS_SMOKE)) {
       lit += along * SmokeTransmittance(at, toward_sun.xyz, FOG_SUN_RANGE, 2u);
     }
-    if (glowing) glow += along * FogLightAt(at, Random(uint4(id.xy, frame, DIM_FOG_LIGHT + index)));
     weights += along;
   }
   fog[id.xy] = (weights > 0.f && toward_sun.w != 0.f) ? lit / weights : 1.f;
-  if (glowing) fog_lights[id.xy] = float4((weights > 0.f) ? glow / weights : 0.f, 0.f);
+  if (!glowing) return;
+  // The glow: (1 / range) x the sum over the lights of the integral over the ray of colour x falloff at t x shadow and
+  // smoke from camera + direction x min(t, last) (d_r970_glow 3.1: the falloff at a sample's own distance; its rays leave
+  // from the clamped point [Hillaire 2015, above]). FOG_GLOW_SAMPLES samples, one shadow ray and one smoke ray each.
+  // The sum of the pick weights over the first 32 lights; the last light with a weight takes the samples past the
+  // others' (its running sum may round below 1: no sample is dropped).
+  float total = 0.f;
+  uint last_light = 0u;
+  [loop]
+  for (uint light = 0u; light < min(light_count, 32u); ++light) {
+    const float q = GlowChord(light, camera, direction, range).q;
+    if (q <= 0.f) continue;
+    total += q;
+    last_light = light;
+  }
+  float3 glow = 0.f;
+  if (total > 0.f) {
+    // Stratified (systematic) picks with one coin a texel [Veach 1997 2.7.1; PBRT-v4 8.5]: sample i at
+    // u_i = (i + xi) / N takes the light whose running share brackets it, C_(k-1) <= u_i < C_k, so light k gets
+    // floor or ceil of N p_k consecutive samples. The clamp keeps i + xi below i + 1 in floats (Random's largest,
+    // 1 - 2^-24, would round 7 + xi to 8).
+    const float xi = min(Random(uint4(id.xy, frame, DIM_FOG_JITTER + 1u)), 1.f - 9.5367432e-7f);
+    float share = 0.f;  // C_k, the running share
+    uint next = 0u;     // the first sample not yet placed
+    [loop]
+    for (uint light = 0u; light <= last_light && next < FOG_GLOW_SAMPLES; ++light) {
+      const GlowChordOf chord = GlowChord(light, camera, direction, range);
+      if (chord.q <= 0.f) continue;
+      share += chord.q / total;
+      const uint first = next;
+      while (next < FOG_GLOW_SAMPLES && (light == last_light || (next + xi) / FOG_GLOW_SAMPLES < share)) ++next;
+      const float luminance = dot(light_colours[light].rgb, FOG_GLOW_LUMINANCE);
+      [loop]
+      for (uint sample_index = first; sample_index < next; ++sample_index) {
+        // The light's samples re-stratified in its own falloff's CDF [OURS: a combination of the two textbook
+        // stratifications, Veach 1997 2.7.1]; each sample's coin of its own (eta and xi: other dimensions).
+        const float eta = Random(uint4(id.xy, frame, DIM_FOG_JITTER + 2u + sample_index));
+        const float t = GlowFalloffInverse(chord, (sample_index - first + eta) / (next - first), 24u);
+        const float3 at = camera + direction * min(t, last);
+        const float3 to_light = lights[light].xyz - at;
+        const float light_distance = length(to_light);
+        const float3 toward_light = to_light / light_distance;
+        const float ray_reach = light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance);
+        if (light_distance <= 1e-3f || OCCLUDED_KIND_A(at, toward_light, ray_reach, NO_GRASS_SMOKE)) continue;
+        // One-light weight c f V T / (N p_k pdf) [PBRT-v3 14.3.1; pbrt-v4 lightsamplers.h:26-63] with p_k = q_k / Q and
+        // pdf = f / J_k: (Q / lum_k) c V T. Bounded, and exact in luminance where nothing is shadowed or smoked. The smoke
+        // apart (rt_scene.hlsli SmokeTransmittance): 2 counted that dim it, 4 met at most, as the sun's rays.
+        glow += light_colours[light].rgb * (total / luminance * SmokeTransmittance(at, toward_light, ray_reach, 2u));
+      }
+    }
+  }
+  fog_lights[id.xy] = float4(glow / (FOG_GLOW_SAMPLES * range), 0.f);
 }
