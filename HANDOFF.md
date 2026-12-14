@@ -801,6 +801,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   implementer (Opus xHigh: C-B0 -> D-C0 / D-C1 -> patches -> offline gates -> staged DLL + pins for the chain's Caesar stage;
   impl_cpatch_1214.md) + line k H freeze (Opus Medium, h_cpatch.tsv). [ ] ATN: Q-A 4 starts (rec yes), Q-B golden control start
   (rec send without), Q-C Intel SDE download ~0.2 GB (rec yes) -> in the cleanup report's question list.
+- [x] 18:2x BATCH CHAIN READY (scratch\batches_1214\run_batches_1214.ps1 50a8d5a8; batches_notes.md): stages pre (pre-Discord runner
+  unchanged, B1r) -> winners (winners_1214.txt from pd_read's 'VERDICT HON/LOS1: ON') -> discord (run_discord_1214.ps1 31366b33,
+  re-pinned to B1r, new -PluginKeys; backup .before_chain_1214) -> caesar (only -CaesarGo + cpatch runner + patched DLL + package).
+  Dry run exit 0 (dry_20261214_181536, WMI-hidden). ~2 h 25 (worst 2 h 38), ~3.2 GB; saves the B2 build between batches (B2 for
+  players after Discord: winners + N-D1 + N-D2). BEFORE START: stop queue 9 (pid 13020), no build agents running, free RAM >= 12 GB,
+  gpu_lock free, ATN logged in to Steam. START: WMI hidden Create of the chain (command in batches_notes.md); Monitor by polling
+  latest_run.txt; end lines 'BATCHES_1214 DONE' / 'STOPPED'. [ ] ATN: Discord on B1r + winners' keys (default) or B2 build first
+  (-StopAfterJudge, +50-70 min)? [ ] Caesar's a64_ab edit (R-1861 j) only AFTER pre + Discord, then re-pin + dry run.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
