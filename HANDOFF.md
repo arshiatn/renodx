@@ -840,6 +840,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   KEEP-CLASS-CURRENT 239, KEEP-CLASS-OUTDATED 706 (33 old a64 recordings 241, u0 RR-310.7-era refs ~130, live_proof 104, ...).
   tools\tw\bench is a junction into D:\RenoDX_archive\tw_moved_1125\bench (a64_ab reads its timing files). Refute pass RUNNING
   (data_refute.md). Then the report for ATN.
+- [x] 18:5x R-1861 IMPLEMENTER DONE (cpatch_1214\impl_cpatch_1214.md): C-B0 + C-B0c PASS byte for byte; D-C1 MISS (our sort
+  -35.5 % on the real layout) -> item 3 / patch 02 OUT; patch 01 (A1) every offline gate PASS, every mutant fires; C-A1s NOT RUN
+  (Q-C SDE open). Staged DLL d34e7074 (cpatch_1214\build\patched), package pkg_sol1359_cpp (plugins\perffix64.dll = d34e7074,
+  MANIFEST names it). Chain fix: run_batches_1214.ps1 Caesar check now reads $C_PKG\plugins\perffix64.dll (sha8 475d2b59,
+  backup .before_cpkg_1214); chain dry run exit 0 (Caesar stage "runner missing" until line j).
+  [ ] line i RUNNING: Opus xHigh rv_opus_p01_1214.md + Sonnet High rv_sonnet_p01_1214.md
+  [ ] line j (Opus High): run_cpatch_1214.ps1 + a64_ab patch as a separate file; coord lands the a64_ab edit only AFTER tonight's
+  pre-Discord + Discord stages, then re-pin + dry run  [ ] ATN: Q-A 4 starts, Q-B golden control, Q-C SDE, go for Caesar's starts
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
