@@ -503,6 +503,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   selftest cases / mutants; S1-S7, 10 NITs; no 6.3 bar moved; S-1 stop rule bias-free (0 / 32000 false FAILs). [ ] ONE Opus
   xHigh check + apply -> d_r970_glow_1214d.md RUNNING. [ ] ms35 arm-proof FABLE check RUNNING (ms35_1212\fable_armproof_1214.md)
   -> ONE Opus check -> 'ms35-s2-a' line after the restart.
+- [x] 10:1x R-970 OPUS CHECK DONE (designs\opus_check_fable_r970_1214c_1214.md 74A69772): M1 / M3 UPHOLD WITH CHANGE, M2
+  UPHOLD, all 7 SHOULD + 10 NIT upheld -> d_r970_glow_1214d.md 55A5B1F3; recommended totals unchanged (36 rows ~7.6 GPU min ~3.6
+  GB). New risk sized: part 4 sky-vs-wall can FAIL a CORRECT arm by chance at a roof shadow edge (~36-59 %) -> plan line rrg-1f.
+  [ ] FABLE rrg-1f look RUNNING (rv_fable_r970_rrg1f_1214.md) -> ONE Opus check, before rrg-4u runs. ATN Q3 / Q1 / Q2 / Q5 open.
+- [x] 10:1x ms35 ARM-PROOF FABLE = AMEND (ms35_1212\fable_armproof_1214.md 2af520a5): MUST-1 refuse (exit 7) when the job's own
+  env holds HARNESS_ / RENODX_TW_ / RT_EXTRA_ / RENODX_NS_ vars; SHOULD-1 whole env-line compare (9 wrong lines pass today),
+  SHOULD-2 busy = exit 6, SHOULD-3 shared start guard, SHOULD-4 header. [ ] ONE Opus check + apply RUNNING
+  (opus_check_armproof_1214.md) -> 'ms35-s2-a' queue line after the restart.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
