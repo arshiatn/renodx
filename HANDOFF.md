@@ -1019,6 +1019,18 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] before Q4: Q5r CLEAN + RTA32 truth line, Q1 + Q2 amd64 PASS incl. (ix), the Opus check, tg_job -DryRun 0 on the day, N3
   decision. Q3 killed mid-run = mutant left in rt_fog: restore to HEAD by hand.
 - [x] 21:04 f16a6-time exit 0: barrier cost (info, no bar) d5 a6 - base +0.0026 ms (+0.9 %), A/A 0.0009; shd3-* next.
+- [ ] 21:5x 5-HOUR LIMIT (~21:4x) + ATN ACCOUNT SWITCH + PC RESTART (boot 21:45). ATN: start the game batches NOW, then the
+  paused / stopped agents, then the GPU plan. PAUSED / STOPPED (none needed by the batches; owner coord):
+  (1) R-970 Opus check of fable_rrg6 + fix (agent a9cbb13bb11195839) -> resume after the batches (SendMessage; else fresh).
+  (2) Fable xHigh P2 (e) look (agent a39186bb701cc7a54) -> resume.
+  (3) R-1856 rev 4 + D0 script (agent a4f70260f7bdd9152): part 1 done (rev 4 sha 240D8F7D), part 2 = D0 script -> resume.
+  (4) R970G-Q3 killed by the restart inside mutant b3: rt_fog.cs_6_5.hlsl restored to HEAD by hand (r970g_1214 clean at
+  d4668b0e7); no Q3 line in gpu_queue6_state.tsv -> it re-runs when queue 9 restarts (after the batches). Q2 exit 0 (21:42).
+  (5) GPU queue 9 (pid 13020) died with the restart; gpu_lock dead holder 28968 (Q3) -> unstick at 10 min.
+  (6) R-1862 f64 check: not started -> first Opus slot after the batches.
+  (7) shd3 results (shd3_1212\read_shd3_results_1214.md): s / warm / regir PASS (0 hangs in 130 cold starts), p-early SAME,
+  p-conv MIXED, ns: SHaRC +0.055 ms (+47 %, frame +0.033 ms = +0.7 %), local-lights lmem FAIL 0.171 vs 0.111 MB (cause none
+  found) -> 4 ATN questions (row or park R-1854; lmem accept / re-judge / re-measure; S-4 replay wanted?).
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
