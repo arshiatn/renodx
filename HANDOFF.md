@@ -854,6 +854,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   `== custom` checks; S3 README "never mix old add-ons". [ ] FIX ROUND RUNNING (Opus xHigh -> reshade69_1214\rs69_fix_1214.md):
   both reviews, tw_install gate (backup .before_rs69_1214), runtime suites, 6.9 smoke job written not run  [ ] 6.9 smoke AFTER
   tonight's batches  [ ] merge sdk_1214 first, reshade69 after  [ ] per-game swaps (ReShade + add-on together) after the batches
+- [x] 19:1x R-1861 LINE i DONE: Opus = SHIP WITH FIXES 0 MUST / 3 SHOULD (rv_opus_p01_1214.md: own 2^32 + capstone decode of all
+  2325 rows PASS, zmm16 unused in .text, no branch into blocks); Sonnet = SHIP 0 MUST / 6 SHOULD (rv_sonnet_p01_1214.md: own SDM encoder
+  = pfx_rows 2325 / 2325). [ ] Opus High round RUNNING: SHOULD fixes (harness + README for Caesar; DLL d34e7074 must not move) +
+  line j run_cpatch_1214.ps1 + a64_ab_cpatch_1214.patch (separate file; dry run refuses until landed) -> impl2_cpatch_1214.md
+- [x] 19:1x CLEANUP REPORT SENT (coord_\cleanup_1214\cleanup_report_1214.md; refutes wt_refute.md + data_refute.md + coord scan5 of
+  12-10+ scripts moved 7 more runs out of safe). NOTHING DELETED. Lists: wt_safe_1214.txt (258 worktrees 118.9 GB + 151 items 1.4),
+  safe_data_1214.txt (126 runs 81.0 GB). Correction: WPR 131521 is the first VALID CAMPW start (not void): keep with b11 ETLs.
+  [ ] ATN: section 1 (~212 GB) [ ] section 2 (after my copy / patch / link steps) [ ] section 3 picks (old AB recordings 233,
+  u0r_rec 64.7, bench ETLs 48.8, fx12b partial, w8pt 31, g5_a15b 13, ...) [ ] hs_1204_base / tt630_1204 lost commits
+  [ ] astra (Codex) [ ] Haskell toolchain is ATN's  [ ] B0 re-read then RenoDX_hold + older G1C dumps (after the batch)
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
