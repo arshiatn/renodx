@@ -627,6 +627,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   0.1 MB print step (10.9 vs 10.8; A traces differ 0.2 MB) -> FAIL stands (no tolerance) [ ] Fable ruling / higher-resolution
   lmem print with the next judge round. Harness notes: legend prints like counts; bar (a) REVIEW on 2 us when A spread <= 1 us;
   lmem 0.1 MB resolution >= 10 MB; '(i) work' fires on 0.001 M rays. REPORT UPDATED + SENT 16:2x (coord_\report_atn_1214.md).
+- [x] 16:2x R-1856 main 16:28 exit 0: cell A PASS, cell B NOT RESOLVED (picture |J| 5 < 8, 6 tiles left out, W 1.034; flicker |J| 7
+  < 8) -> R-1856 NOT RESOLVED -> design 7's pre-written follow-up QUEUED: r1856-fBm1 / r1856-fBm2 (-Part follow -Cell B, root
+  main_20261214_162041; .before_r1856f_1214). Still NOT RESOLVED after it = info + clip pair for ATN's eye after the GPU plan.
+- [x] 16:2x PART A DONE (part_a_1214.md): a64_ab 34d48f2c (SqrtInPlace in PLUGIN_KEYS / ADDON_MIRROR; -GameAffinity), runner
+  run_prediscord_1214.ps1 48205f00 (refuses final_e57f76b0), run_discord_1214.ps1 fb801799 (thread arms SBD8 / SBD4 / CTBD8 /
+  CTBD4: 13 starts ~69 min 2.10 GB; fixed a one-folder string bug that would have stopped after cell 1). Dry runs exit 0. At 8 / 4
+  threads the plugin takes no cores (MIN_CORES 8) and the contact split falls back (needs 7). [ ] re-run both dry runs after B1r
+  is staged; GPU queue must hold no gpu_job.lock at batch start. R-970 rrg-1f ONE Opus xHigh check STARTED (-> 1214e).
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
