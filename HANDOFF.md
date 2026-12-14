@@ -925,6 +925,30 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   1_B64P-w3lrrec\perffix_census_join.txt (ours, 19:27, a FAIL line) REMOVED by name. [ ] FIX ROUND RUNNING (Opus High ->
   fix_linej_1214.md): both reviews + case-clash sweep + offline start-loop proof + mut_ru1 DLL + 5th control start (Q-B yes)
   [ ] delta check after it [ ] coord: chain Caesar numbers for 5 starts; land patch after pre-Discord + Discord (new sha)
+- [x] 20:1x C-A1s SDE DONE (cpatch_1214\sde_cpatch_1214.md): Intel SDE 10.17.0 (Intel Simplified Software License, 244 MB in
+  cpatch_1214\sde\): -hsw 0 A1 blocks, image = R0; -icx 2325, image = R2; verdicts.txt 197defcb 42 lines ALL PASS; DLL unchanged.
+  R-970 rrg-4r ONE Opus xHigh fix round STARTED (r970g_1213\fix_rrg4r_1214.md; worktree r970g_1214; no queue edits).
+- [ ] 20:2x CLEANUP RUN. ATN 20:1x: sections 1 + 2 = yes, 3 / 4 / 5 = my picks, astra + the Codex worktree go, the 3 unused 32-bit
+  tw_recordings go; PRIORITY = cleanup + tonight's batch needs; running GPU work goes on, NO new GPU job until the cleanup is done.
+  coord_\cleanup_1214\do_cleanup_1214.py (build / dry / run: links alone first + link-target check (abort on change), keep guard,
+  in-use check, save-before-delete check); 2 dry runs clean (718 deletes, 16 saves, 0 refused / in use). RUN detached pid 23400
+  20:20 (cleanup_run_1214.log, cleanup_log_1214.tsv). Saved first in saved_1214\: notes of o3 / a8s2 / rpl / hgfix / fx1810;
+  patches shc_, gbo_tip, u1w_parent, u1w_u1, w1_vex_1207, Codex 83a6 (ffxvi); w1_hcp_1207 out\F_* (R-1837 input); keep refs
+  refs/backup/deleted_1214/{shc_, hs_1204_base, tt630_1204, codex_83a6}. Job scripts repointed (.before_cleanup_1214):
+  fx12_1211 u3k_fx12b / u3k_r1849 + r49pt u3k_r1849pt -> git -C D:\Dev\renodx; s8h_gates $repo -> D:\Dev\renodx; ms35idle
+  lifetime jobs $Tree -> hab_merge_1213 (test\tw_helper_lifetime identical to 0370835cb).
+  [ ] after the run: log check (0 errors, keep paths present), worktree prune, R-514 tick, d_agility_heaps_1211.md:12 path ->
+  saved_1214\w1_hcp_1207\out, freed GB to ATN; then GPU work may start again
+  [ ] LATER deletes, each on its trigger (my picks, ATN 20:1x): a64_20261130_224137_AB (R-063 T3 run or dropped); 17 pre-b11 WPR
+  ETLs + 131521 + the 10 b11 ETLs (R-1542 ETL bars closed); C:\RenoDX_hold\d11_dumps_1205 + G1C dumps 12-13 19:18 / 19:40 (after
+  the B0 re-read); p14_1207 + p14rb_1211 (ATN's R-801 ruling); s8h_1211 runs (R-828); vpm_1207 + _fogp6 (R-816); watera3_1210,
+  utl2_1209, swl2_1211, hx_1211, nrdfix_1209, u2m_1209, g1643_1211 (R-1565 / R-1593 / S8-H / smoke harness / R-1643);
+  refl39f_gq1 / gq2, w8har_gq / gq_b, w9fix_1208 (R-478); l4s_1212 (L4s merge recorded); water14 kept folders (R-1565);
+  fx12b u3k1849 / nf1849 / run*1849_* (R-1849); KEEP-NOW items as their rows close
+  [ ] 32-bit tw_recordings (D:\Dev\tw_recordings, 13 views ~116 GB) STAY for now: the GPU harness's test scenes (ms35, l4s,
+  C5b-r4, a64_ab d1lowrec, water, agh, uslp jobs read them); they go once each job reads a 64-bit recording
+  [x] new rule (ATN 20:1x): a merged + pushed branch -> its worktree, local branch and origin branch are deleted in the same step
+  (memory feedback_delete_merged_branches)
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
