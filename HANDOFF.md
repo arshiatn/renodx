@@ -384,7 +384,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (CMake fixed fxc flags; RENODX_TW_CONTROL_DEFINES only the helper), byte claims re-checked. SHOULD: no GPU test judges
   the player form (define off) -> name the standing fxc_all compare or add a compile-only off arm. NITs: Divinity comment
   clause, CONTROL_BUILD.txt marker on define-on builds, comment wording, duplicate --time refusal, corner sentence.
-  [ ] Opus xHigh delta RUNNING (f16j3_rv_opus_1214.md).
+  [x] 05:0x OPUS delta APPROVE-WITH-FIXES (0 MUST): no committed path gives players precise; fold correct (sum computed
+  inside, no unenforced parameter); byte proofs re-checked. S1 the shipped (define-off) form never runs tw_apply_round;
+  S2 the scratch control build patches the shared worktree (killed mid-build = define left in) + no CONTROL_BUILD.txt;
+  N2 --self-test bypass, N4 t52 unbound (share 1) hides a fused mad. [ ] 05:0x f16j4 ROUND RUNNING (Opus High): off arm +
+  share 0.7 mode in tw_apply_round, replay N2, comment NITs, control builds in a detached worktree + marker, byte proofs.
   [x] 04:4x FABLE re-run rules (fable_f16j2_rules_1214.md): DO NOT START YET; a broken final can PASS 6 ways, a 2-texel control
   validates. C1 same conditions on PASS, C2 same view (masks <= 1 % [OURS]), C3 uncovered-changed = 0, C4 control floors
   (>= 37 misses, >= 7 off own texel, alpha 0.001 [OURS]), C5 cache history (final counts only with a valid S3q FAIL or a
@@ -392,7 +396,8 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   test. Cause note: 12-13 raw arm R11G11B10F agrees with the RGBA32F check; only round_apply 1 differs, in game only.
   Scripts kept in f16g_1213\fable_f16j2_rules_scripts\. [ ] 04:4x Opus xHigh check + apply RUNNING
   (opus_check_f16j2_rules_1214.md; backups .before_fablerr_1214), then the re-run with no subagent running (coord).
-  [ ] ATN: +20 % plain / +14 % SH apply cost of `precise` (15 add-ons) before any merge; MSAA timing owed.
+  [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
+  CONTROL_BOUNCE_APPLY_PRECISE)? Decide after the re-run's q1 word; MSAA timing owed.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
