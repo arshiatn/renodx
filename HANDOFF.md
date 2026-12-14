@@ -961,8 +961,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   branches untested in a64_ab); Opus SHIP WITH FIXES 1 MUST (rv2_opus_linej_1214.md: M1 = the same, PROVEN: X tick moved only ->
   "no final-state verdict" -> runner DONE "RU1 differs"; S1 RU1 desync INVALID, S2 patched a64_ab :4031 unguarded census Sha +
   join rewrite on re-read, S3 PRECONDITION NOT MET ignored in dry check)
-  [ ] 20:4x ONE Opus xHigh fix round RUNNING (cpatch_1214\fix2_linej_1214.md): M1 strict REAL-divergence rule + ru1_xtick proof
-  case, S1-S3, Sonnet SHOULD 2 (-Analyze on fixture copies, nothing in ab_runs), NITs; patch sha + $AB pin change (S2)
+  [x] 21:0x fix round 2 DONE (cpatch_1214\fix2_linej_1214.md d9f9359d): M1 strict REAL-divergence rule (ru1_xtick now STOPS;
+  76c0e47e ended DONE on it), S1 RU1 INVALID row = info only, S2 patch guard + write-once join, S3 dry PRECONDITION rule, NITs;
+  runner eb52ae2e, patch 47760795, patched a64_ab dfc69d4e, pins ec105133; proof PASS 19 cases; a64_ab -Analyze on fixture
+  copies 6 / 6 (nothing in ab_runs, 61121 entries unchanged); dry run stops at F12 as expected. LANDING NUMBERS NOW: live
+  34d48f2c + patch 47760795 -> dfc69d4e; run_batches :38 $AB = 'dfc69d4e' (replaces 56f99081); Gate 13.1 + plan text unchanged.
+  [ ] Sonnet High re-check RUNNING (rv3_sonnet_linej_1214.md)
 - [ ] 20:4x ATN: tonight's chain NOT YET ("finish everything needed for the batches, continue the GPU stuff for now"). Timing
   lines RELEASED into queue 9 (pid 13020; gpu_queue6_steps.tsv.before_rel_1214): r1862, f16a6-time, shd3-s / warm / regir /
   p-early / p-conv / ns (no build slot held, free RAM 21 GB, no game). Monitor on gpu_queue7_1211.log. When ATN says go: let the
