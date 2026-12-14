@@ -456,6 +456,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   commit 24 GB, no build running) -> NOT a build-load one-off. c969-ns + shd3-* RE-HELD (backup .before_rehold_0616). [ ] cause
   (read coord_\q6_ms35-s2-q_1.out + the trace folder) before any unhold. R-1856 fix round RUNNING (Opus xHigh, text only,
   r1856_1213\d_r1856_1214.md + opus_check_fable_r1856_1214.md). USAGE LIMIT 06:1x: agents resume by SendMessage after reset.
+- [x] 09:2x PC SHUT DOWN ~07:30 (ATN, by accident; boot 07:38): queue 9 gone, 09:23 wake-up replaced. ATN 07:43: wake-ups
+  14:22 + 19:24 SET (+ 10:47 for his 11:00 report); Fable f16 ruling, R-970 1214c, R-1856 fix round RESUMED (SendMessage).
+- [x] 09:2x ms35-s2 / -s2-q EXIT 8 CAUSE FOUND: ms35_jobs.ps1:280 '$out' (Nsight folder) clobbered '$Out' (run folder; PS names
+  ignore case) -> the code file went to a missing <nsight run>\ns_logs -> read as exit 1. Both traces were GOOD (ngfx exit 0, 4
+  frames). The 21:2x 'table exit one-off' reading was WRONG. FIX: loop var -> $nsOut (backup .before_outcase_1214; 5877f66e ->
+  1d7312be; parse 0; dry run exit 0). c969 / shd3 jobs use $Results: not affected. Queue: 'ms35-s2-r' added before c969-ns,
+  c969-ns + shd3-* UNHELD (backup .before_s2r_0925); QUEUE 9 RESTARTED (WMI pid 13020). [ ] results as in the 06:1x line.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
