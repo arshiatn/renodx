@@ -558,6 +558,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   confirm slot) + NCLW0 (Node Clears / List Warm off, stress); ctb block first; 16-18 starts ~78 min + Discord ~45 = ~2 h 03.
   [ ] FABLE xHigh bars (fable_prediscord_1214.md) + SONNET High wiring (rv_sonnet_prediscord_1214.md) RUNNING [ ] Opus check
   [ ] B1 build lane (sqrt own key + PerfFixBlocks w/o K / K-S; Opus xHigh) at the next free slot [ ] script lane + dry runs.
+- [x] 14:5x B1 BUILD LANE STARTED (Opus xHigh; worktree prediscord_b1_1214 from atn-mods; prediscord_1214\b1_build_1214.md;
+  stamped gated FinalDir by 19:15). R-970 rrg-1f FABLE = AMEND (designs\rv_fable_r970_rrg1f_1214.md 53E59ABA): a correct X FAILs
+  part 4 by chance ~64 % (REF 61 %, M 33 %); fix = forced_ray twin with byte equality (rule T) + same-pick cap 31 / run (rule P);
+  3 MUST, no 6.3 literal moves. [ ] ONE Opus check -> 1214e WAITS for a slot (tonight's batch first).
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
