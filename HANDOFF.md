@@ -663,6 +663,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   the next free slot. ATN: 'use the newest versions always' (memory feedback_newest_sdks): SL 2.14.16 + DLSS 310.9.16 newest
   (GitHub, 2026-10-16); AGILITY 1.621.0 (2026-12-02) > our 1.619.6 -> R-1863 [ ] Sonnet inventory of every SDK RUNNING
   (coord_\sdk_versions_1214.md) [ ] update lane after it. Caesar candidates list asked of the cpatch design agent (list only).
+- [x] 16:58 B1r DONE: prediscord_b1r_1214 3531359c0 on 8f179b3cd (pushed, not merged); FinalDir prediscord_1214\b1\final_3531359c:
+  DLL e0f6ffb3 (unstamped 016ccbf7), addon64 e03c8c27 (d9f763ff), addon32 a7f9c769 (27503c39). Picks ef3db9f52 / 6f69298af /
+  2b317fdb1 / 83cae6481 + 37bf17c5c (Engine Fix Conversions grey-out, S-1 / S2) + 0c074aa11 (S4 test) + 3531359c0 (N-1 code, N-2).
+  Gates 19 ok: rmd 189, mutants 8 / 8, a1 0 diff, add-ons, plugin gate 30,550, unit shadows, no water-guide / atn-mods strings.
+  WARP self test FAIL only by the base's 150 GB pass-dump stop (C: 141 / D: 147 GB free); with the 50 GB line (ATN's floor,
+  atn-mods' value) 0 failures -> ACCEPTED. [ ] Opus delta review RESUMED (rv_opus_b1_1214.md 'Delta'), Sonnet delta after the
+  SDK inventory. Queue: b1r-f7 (pic) + f16a6-time added, shd3-* UNHELD (.before_b1rf7_1214); hold the rest at ~19:30 for ATN.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
