@@ -602,6 +602,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
 - [x] 16:1x ATN: the final last ride's census also checks whether render, battle, draw and the other single-thread work can
   be multithreaded -> plan row R-1860 (after R-1859; backup all_plans_1127.md.before_r1860). plan_check: 1421 ids, 2 old
   problems (R-1542 / R-1590 named in the b11_stage merge commit while open by design).
+- [x] 16:1x PART B DONE (B-1 15:51, B-2 16:10, B-3 16:09; part_b_status.txt 16:11): pd_read.py 8de0284b (--make-h / --screen /
+  --judge / --check), selftest f13346df 69 / 69 + 106 / 106 mutants (44 / 44 groups; 39 = --discord later), h_1214.tsv
+  a4b0ebff, read_bars.py d450f910 (O1 / O2; .before_pd1214). O1: K1 / K2 / K3 PASS on the new window. O2: no LOSS on any row
+  (no ATN ask). O4: R-1595 key-off start STILL OPEN (starts end at ticks 4220 / 4756 / 4672; common ticks match).
+  [ ] Fable xHigh judge check fable_pd_read_1214.md (+ rulings: 3 literal readings, B-KEEP wording, R-1595 tick) -> ONE Opus
+  xHigh check applies. [ ] after Discord: --discord + mutant 39, O3.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
