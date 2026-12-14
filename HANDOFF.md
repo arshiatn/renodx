@@ -991,8 +991,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   pairing null), 13 SHOULD, 8 NIT, Q4 source corrections (PT RR profile 3 extra steps incl. firefly :97; guide 3.5 names ReSTIR
   GI; DI permutation on :61; sample defaults PT under RR). [x] rev 3 DONE 21:07 (d_r1856fix_1214.md 0B9CA1FA, answers 8A2A7996):
   4 MUST word for word, 13 / 13 SHOULD, 8 / 8 NIT; open: MUST 2 strict vs loose reading (edge case) for the Opus check.
-  [ ] ONE Opus check r1856fix-14 RUNNING (opus14_r1856fix_1214.md) [ ] D0 script (1a) + fixb entry (4a) after it; ATN Q1-Q4
-  after D0
+  [x] 21:2x Opus check r1856fix-14 (opus14_r1856fix_1214.md DFE85754) = APPROVE WITH FIXES, 2 MUST: A = P2 not at / above rev 1
+  on tiles at base-now level < 0.30 (tile-wide static per-seed level seen by no word) -> new P2 (e) PA statistic, needs a short
+  Fable look; B = FX21 on FX2 + FX21e + mutant 23 (self-test rows). Ruling 1: strict MUST 2 reading stands (no 2nd Fable round);
+  Ruling 2: accept, fix reason text. 6 SHOULD, 6 NIT. GO 1a once MUST B is in; 4a except P2 (e); r1856fix-7 waits for (e).
+  [ ] RUNNING: Opus xHigh rev 4 + D0 script 1a (author_rev4_d0_1214.md); Fable xHigh look at P2 (e) (fable3_p2e_1214.md)
+  [ ] then 4a fixb judge entry incl. (e) -> r1856fix-5 check -> fixB GPU run (r1856fix-7); ATN Q1-Q4 after D0
 - [ ] 20:3x R-970 rrg-4r FIX ROUND DONE (r970g_1213\fix_rrg4r_1214.md; delta note designs\d_r970_rrg4r_fix_1214.md): branch
   r970g_1214 tip d4668b0e7 pushed (775be120a, cb24df6b3, d4668b0e7), NOT merged; Fable 5 / 5 MUST, rulings a-f followed; S3
   APPLIED before any GPU run (GlowChord NaN / inf guard = the only DXIL change; REF byte-equal); helpers B d41db823, B-M 6025d949,
