@@ -670,6 +670,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   WARP self test FAIL only by the base's 150 GB pass-dump stop (C: 141 / D: 147 GB free); with the 50 GB line (ATN's floor,
   atn-mods' value) 0 failures -> ACCEPTED. [ ] Opus delta review RESUMED (rv_opus_b1_1214.md 'Delta'), Sonnet delta after the
   SDK inventory. Queue: b1r-f7 (pic) + f16a6-time added, shd3-* UNHELD (.before_b1rf7_1214); hold the rest at ~19:30 for ATN.
+- [x] 17:0x SDK INVENTORY DONE (coord_\sdk_versions_1214.md): behind = Agility 1.621.0, ReShade 6.9.0 (12-13), DXC 1.10.2611,
+  PresentMon 2.6.1, VENDORED external/Streamline 2.12.0 -> 2.14.16, external/DLSS 310.7.0 -> 310.9.16, external/reshade 6.7.3 ->
+  6.9.0 (repo rule: ATN's explicit OK asked). Rest current. R-1863 row updated. Sonnet B1r delta review RESUMED.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
