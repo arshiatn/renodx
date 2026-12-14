@@ -529,6 +529,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   1.993 < 2.0 (bimodal tile levels; plant hit a middle tile, median moved 28.5 %); V5 + V6 picture hold. [ ] FABLE ruling on
   code_questions_1214.md Q1-Q5 RUNNING (fable_r1856_code_q_1214.md) -> ONE Opus check -> judge re-pin -> queue line 'r1856 pic
   2 6 ...r1856_job.ps1 -Part main' (after the restart).
+- [x] 14:2x USAGE RESET 14:20; AGENT CAP NOW 3 + 1 (ATN 12-14). Resumed: Opus f16 review (DONE: APPROVE WITH FIXES, 1 MUST =
+  tag the barrier [OURS] + 'does' wording, 8 SHOULD; rv_opus_a6_1214.md 33ef6ede), Fable R-1856 Q1-Q5 (running). Fable rrg-1f
+  DEFERRED (cap; R-970 waits on ATN's Q answers anyway). [ ] f16 REVIEW FIX ROUND RUNNING (Opus xHigh; code_a6_1214.md 'review
+  fixes 12-14'). Barrier = [OURS] vs official precise -> ATN's OK needed (asked).
+- [x] 14:2x ATN ANSWERED last night's CPU questions + NEW PLAN (memory project_discord_compare_1214.md): pre-Discord CPU batch
+  FIRST (ctesiphon_burning ~10000-arrows phase + stress replay; open / off rows, 12-07 rows, Prepare helpers 3 -> 7, KPAIR K1 /
+  K2 / all, Sqrt own key, R-1595 key-off start, Hand-over + Stage B off vs on; min / avg / max + stutter), defaults step, THEN
+  Discord. ATN starts it ~20-21. [ ] DESIGN RUNNING (Opus xHigh, prediscord_1214\d_prediscord_1214.md) -> Sonnet High + Fable
+  xHigh (bars) -> scripts + builds + dry runs by ~19:30. REPORT SENT 14:2x (scratchpad report_atn_1214_1100.md). PC RESTART
+  myself when nothing runs (12-12 rule) before tonight; then steam -shutdown / -silent, queue 9 + ms35-s2-a + c969-ns-r + shd3.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
