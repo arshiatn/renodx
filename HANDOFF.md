@@ -275,7 +275,20 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   the existing run, no new GPU run); E_on sibling shader UPHOLD WITH CHANGES (B1 record the 4-instruction static diff, B3
   comment); merge hybrid-only = yes; byte gate safe. Older MUST: the drop write keeps hit / light / normal where RTXDI
   empties it, untagged [OURS]. [ ] 00:4x Opus xHigh check + apply RUNNING (bp_fix_compare_1214b.py, re-judge, comments,
-  A9 RR-on pair if cheap), then merge into helper_ab_1201 (coord).
+  A9 RR-on pair if cheap), then merge into helper_ab_1201 (coord). [x] 04:3x OPUS CHECK (opus_check_bpfix_1214.md): all
+  UPHOLD (A2 precondition -> VOID); kept payload tagged [OURS] (every reader gates on M / W; zeroing = player byte change,
+  not done). bp_fix_compare_1214b.py re-judge of fix_20261214_002510 PASS, selftest 29 / 29; A9 RR-on c49 PASS (1.68e-3 vs
+  0.01); 87a990d86 comment-only, byte gate PASS (player + reference headers, exes equal). [x] 04:3x MERGED boilplant_1213
+  87a990d86 into helper_ab_1201 = d5fc73532 (pushed; tree 66fa700e8). [ ] 04:3x HELPER TIP ROUND RUNNING (Opus High):
+  rec / plain / rp builds at d5fc73532 + byte check vs 66B6FD29, lab pins -> scene_4k 33fd1c5d (S-2) + resident A/A (S-1),
+  R-1819 held-frame re-play, R-1812 install helper zip for ATN if the plain code carries ms35-s1-r4's PASS.
+  [ ] M2 (R-1819, owner coord): unified twin's boiling filter has no known-answer drop test; blocks any 'filter tested'
+  claim for unified mode / the twin (C39b 8 / 16 lanes) and S8 (no add-on turns unified PT on before M2 passes). Code: drop
+  the #error in rt_path.hlsli BoilTexel, twin takes filter_weight as boil_weight + `|| planted` after its 2nd barrier,
+  reference builds twin plant / plant-empty headers, host picks them when unified_gi. Bar = bp_fix_compare_1214b.py A1-A8
+  before the run in unified mode + B1 static diff; must-keep arm (kept plant stays W > 0, M 1; its empty run differs);
+  CONTROL_BOIL_TWIN P_on == hybrid P_on at 32 lanes, one commit; wave sizes named; byte gate (rt_reuse_boil_unified.h
+  unchanged, no new player header). Hybrid must-keep arm lands with it.
   [ ] M2 (owner: coord, after the merge): the unified twin rt_reuse_boil_unified (-D UNIFIED_PT -D REUSE_BOIL) still runs
   the x100 plant and is not proven; prove it before any add-on sends unified PT (today none does).
 - [ ] 00:1x R-970 GLOW DESIGN DONE (round_notes\plan_1117\designs\d_r970_glow_1213.md CC215BB8): 'glow' = Torch and Fire Light
