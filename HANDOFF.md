@@ -438,11 +438,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   judged, frame, compile state, env), the next batch form, + PART B rule on tw_apply_round's new B5-own bar; then one
   Opus check. [ ] f16j4 code reviews after that ruling. [ ] 05:3x R-970 Opus check + apply of Fable's delta RUNNING
   (d_r970_glow_1214b.md).
-  [x] 05:4x R-970 APPLY DONE: opus_check_fable_r970_delta_1214.md (5CAF5B51) + d_r970_glow_1214b.md (C77F8847). M1 unit
+  [x] 06:0x R-970 APPLY DONE: opus_check_fable_r970_delta_1214.md (5CAF5B51) + d_r970_glow_1214b.md (C77F8847). M1 unit
   (viii) needs >= 1024 cut texels x >= 1024 frames with SE <= 0.1 % (one texel can't pass); M2 glow-only lines; M3 X =
   [OURS, derived, no tuned constant], recommendation Q3 = b (measure X vs official M first; a CPU model is no win); Newton
   cap 24 (+< 0.01 ms E); far truth rows 0.25 %; GA band kept (centring would loosen). Totals Q3 = b + Q1 = a: 36 rows ~7.5
-  GPU min ~3.0 GB; then C-970g ~9.2 min. [ ] 05:4x Sonnet wiring review rrg-1s RUNNING (rv_sonnet_r970_1214b.md).
+  GPU min ~3.0 GB; then C-970g ~9.2 min. [ ] 06:0x Sonnet wiring review rrg-1s RUNNING (rv_sonnet_r970_1214b.md).
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
