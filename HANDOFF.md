@@ -314,8 +314,18 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   S6 cheaper option for Fable / ATN: same-invocation check target + max(product, 0) barrier ([OURS]). S4: replay source
   draws opt-in (disk). [ ] 00:2x f16j FIX ROUND RUNNING (Opus High): M1 + Divinity byte proof, fxc facts, replay S4 /
   NITs, builds final + q1 (64 + 32), tw_apply_round, cost per variant, re-run job / judge (3 S3 starts, positive
-  control rule, backups .before_f16j2_1214), selftest + mutants + dry runs. [ ] then Fable xHigh on the changed judge
-  rules + one Opus check, then the game re-run with no subagent running (coord).
+  control rule, backups .before_f16j2_1214), selftest + mutants + dry runs. [x] 04:2x DONE (f16i_1212 pushed to
+  7e92bb084, not merged): bfcac95db = literal M1 FAILS in fxc (caller's precise ignored: `mad` fused into the D5 sum,
+  o0 from another register) -> FloatGridAddSum(light, added, sum) with the caller's `precise sum`; FloatGridAddSource
+  plain for Divinity (rt_bounce_apply / d1_ byte-equal to d80717b25; Divinity's 7 embedded twattila apply copies differ
+  through 80364c006); final DXBC = 80364c006's (178). fxc: 0 mad in all 6 variants, o0 + D5 read one precise register.
+  7e92bb084 = replay --b5c-source opt-in + NITs. tw_apply_round ALL PASS. COST 4K: plain +0.0554 ms (+19.9 %), _sh
+  +0.083 ms (+14.1 %); 4 MSAA variants untimed (replay can't run MSAA). Builds final 26806a32 / 32: ad01f523, q1 382db7ed
+  / fcd9fc53. Re-run = parts S3o (old, positive control) / S3f (final, must PASS) / S3q (q1, info), ~21 min, D: >= 158 GB
+  per start (165 now); judge 8 / 8 + 45 / 45 mutants, 21 / 21; R-CONTROL on 12-13 data PASS (98.1 % own texel); dry runs
+  exit 0. [ ] 04:2x Fable xHigh on the re-run rules (fable_f16j2_rules_1214.md) + Opus xHigh / Sonnet High code reviews
+  (f16j2_rv_*_1214.md) RUNNING; then one Opus check of Fable; then the re-run with no subagent running (coord).
+  [ ] ATN: +20 % plain / +14 % SH apply cost of `precise` (15 add-ons) before any merge; MSAA timing owed.
 - [ ] 00:1x R-1590 FIX ROUND gates so far: render_mt defaults 180 ok; mutant r6 FAILS as it must; add-ons 61 warnings; plugin
   0 failures, A2 same bytes eaa946b4; tw_unit_shadows x64 / x86 pass; F7 111 / 111 incl. revision-6 cases; F7 mutant r6 FAILS
   as it must. [x] 00:3x DONE: 5378f4b80 (Attila64SettingsRevision 6 clears a saved FatigueMemo, addon.cpp:4633) +
