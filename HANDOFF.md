@@ -608,6 +608,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (no ATN ask). O4: R-1595 key-off start STILL OPEN (starts end at ticks 4220 / 4756 / 4672; common ticks match).
   [ ] Fable xHigh judge check fable_pd_read_1214.md (+ rulings: 3 literal readings, B-KEEP wording, R-1595 tick) -> ONE Opus
   xHigh check applies. [ ] after Discord: --discord + mutant 39, O3.
+- [x] 16:1x DRIVER CHECK PASSED: ms35-s2-a ran all 10 traces, no nvlddmkm event (exit 1 = its bar verdict: ns_u3 0 PASS /
+  4 REVIEW / 1 FAIL (forest SHaRC lmem B 10.9 vs A max 10.8 MB) / 5 INVALID) [ ] judge that read later. r1856 + shd3-* UNHELD
+  (.before_unhold_1614); c969-ns-r next. USAGE LIMIT hit 16:1x: agents (part A, B1 Opus + Sonnet reviews, Fable pd_read) left running.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
