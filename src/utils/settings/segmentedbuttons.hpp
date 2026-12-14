@@ -213,11 +213,7 @@ inline bool SegmentedButtons(
   const float border_size = std::max(style.FrameBorderSize, 1.f);
   for (int index = 1; index < option_count; ++index) {
     const float x = frame_min.x + (segment_width * index);
-    draw_list->AddLine(
-        ImVec2(x, frame_min.y),
-        ImVec2(x, frame_max.y),
-        border_color,
-        border_size);
+    draw_list->AddLineV(x, frame_min.y, frame_max.y, border_color, border_size);
   }
   draw_list->AddRect(
       frame_min,
