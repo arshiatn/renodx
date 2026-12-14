@@ -788,6 +788,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   data_report.md: runs / refs / recordings / WPR / D:\Dev dumps agent). Measured: C:\RenoDX_runs 249 GB, D:\RenoDX_runs 308,
   D:\RenoDX_refs 447, D:\RenoDX_archive 443 (recordings 381), D:\RenoDX_WPR 113, D:\RenoDX_wt 97, .claude\worktrees 35,
   D:\Dev\tw_recordings 130, D:\Dev\d11_dumps 41, C:\RenoDX_hold 28. NOTHING deleted before ATN's per-item yes.
+- [x] 18:1x R-1856 FIX DESIGN FABLE = FIX FIRST (r1856_1213\fable_r1856fix_1214.md; 9 MUST / 10 SHOULD / 6 NIT): section 1's
+  maths right (exact identity + hat; c_k is the missing term for m2 main); MUSTs: D0 outcomes incomplete + T3 unpinned, D0 can read
+  T with a real patch (add T4), D0 needs self-test (FX1-FX11 + 16 mutants listed), 'band below 3.0' passes a no-op, 4.3 can call a
+  worse arm SAME / BETTER, 4.4 looser than BARS_r1849pt :127-129, Q1 (b) forms are loosenings (9 conditions), RR-profile choice
+  untagged (20 / no age = RTXDI RR profile), F-B1 alone is not RTXDI's form (permutation inside the 5-tap search). D0 must not run
+  before MUST 1-3. KEEP ALL of D:\RenoDX_runs\r1856_1214 (cell B's 21 rows = amendment control; C0_out.bin + C0_rr_out_std.bin
+  read by V5b) -> r1856fix-0's delete step is VOID. [ ] ONE Opus fix round (Sonnet 4 + Fable 9) = ON HOLD (focus rule).
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
