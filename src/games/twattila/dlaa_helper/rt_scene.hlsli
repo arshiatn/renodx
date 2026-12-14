@@ -871,8 +871,10 @@ static const uint DIM_AO_JITTER = 23u << 12;         // rt_trace: Ray-Traced AO'
 static const uint DIM_LIGHT_DISK = 24u << 12;        // rt_lights: a ray's point of a light's disk (light x 16 + ray x 2 + 0 / 1)
                                                      // under RR its X20 threshold (+ 2048 + light) and turn (+ 2176)
 static const uint DIM_LIGHT_IMPORTANCE = 25u << 12;  // rt_lights: the importance picks' start (lanes the 8 x 8 block's)
-static const uint DIM_FOG_JITTER = 26u << 12;        // rt_fog: the points' jitter
-static const uint DIM_FOG_LIGHT = 27u << 12;         // rt_fog: a point's light pick (point)
+static const uint DIM_FOG_JITTER = 26u << 12;        // rt_fog: the sun points' jitter (0), the glow's pick offset (1),
+                                                     // its distances (2-17), M's coin (18), the reference's points
+                                                     // (64-127)
+static const uint DIM_FOG_LIGHT = 27u << 12;         // U6's (Volumetric ReSTIR, later); rt_fog reads none of it
 static const uint DIM_BOUNCE_DIRECTION = 28u << 12;  // rt_bounce: a ray's direction (ray x 2 + 0 / 1)
 static const uint DIM_SHARC_PICK = 29u << 12;        // rt_sharc_update: the block's texel (0 / 1)
 static const uint DIM_SHARC_FIRST = 30u << 12;       // its first direction (0 / 1)

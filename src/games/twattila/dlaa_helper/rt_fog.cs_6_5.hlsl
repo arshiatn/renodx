@@ -9,8 +9,11 @@
 // sun (dimmed by the smoke it meets). The games' fog pass (twattila/rt_fog.hlsli) dims the sun's share of its colour by
 // it: light shafts through gaps, the fog in shadow darker. A sky texel marches its camera ray FOG_RANGE far, as a
 // surface beyond it does. Frames without a sun: 1. Noise moves every frame (DLAA / DLSS settle it). With FOG_LIGHTS (v18)
-// the local lights' light at the same points into fog_lights (rgb): torches and fires glowing in the fog, their shafts
-// and shadows too (rt_fog.hlsli adds it to the fog's colour).
+// the local lights' light along the same ray into fog_lights (rgb): torches and fires glowing in the fog, their shafts
+// and shadows too (rt_fog.hlsli adds it to the fog's colour). It has samples of its own (R-970, d_r970_glow): lights
+// picked, stratified with one coin, by their exact unshadowed glow along the ray [OURS, derived: Volumetric ReSTIR's
+// target summed over the chord], and each sample's distance drawn from its light's own falloff on its chord [OURS,
+// derived: Kulla and Fajardo 2012's rule for the game's falloff], each weighted back as one light [PBRT-v3 14.3.1].
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_fog.h -Vn RT_FOG; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_FOG_OMM.
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
