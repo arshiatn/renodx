@@ -714,6 +714,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
   CONTROL_BOUNCE_APPLY_PRECISE)? Decide after the re-run's q1 word; MSAA timing owed.
+- [x] 17:2x CAESAR SONNET REVIEW = GO WITH CHANGES (cpatch_1214\rv_sonnet_cpatch_1214.md), 4 MUST: M1 the controls can't
+  fire as written; M2 evidence standard (DECIDED >= 3N or a confirm start) + a confirm start; M3 runner / golden / importer keyed on
+  the PerfFix sha; M4 licence: zip to Caesar alone by DM, scrub paths, repo clean check. [ ] Fable xHigh (bars / tests) when a slot
+  frees [ ] ONE Opus xHigh check applies Sonnet M1-M4 + Fable [ ] ATN's go: download his 7.7.1 source. Stray unscoped
+  `grep -rl ... tools` (pid 5700, 11 min, a design agent's) STOPPED 17:19; all 3 lanes told: named folders only.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
