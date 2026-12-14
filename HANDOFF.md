@@ -562,6 +562,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   stamped gated FinalDir by 19:15). R-970 rrg-1f FABLE = AMEND (designs\rv_fable_r970_rrg1f_1214.md 53E59ABA): a correct X FAILs
   part 4 by chance ~64 % (REF 61 %, M 33 %); fix = forced_ray twin with byte equality (rule T) + same-pick cap 31 / run (rule P);
   3 MUST, no 6.3 literal moves. [ ] ONE Opus check -> 1214e WAITS for a slot (tonight's batch first).
+- [x] 14:5x PRE-DISCORD SONNET = APPROVE WITH FIXES (prediscord_1214\rv_sonnet_prediscord_1214.md d1ccdfc7): M1 NCLW0 keys
+  wrong section (player Off = ParallelNodeClears / ListWarm in [Attila64Plugin.Values]; a64_ab has no ParallelNodeClears row),
+  M2 B2 adds add-on code (Pack Warm has no add-on row; sqrt page row) -> into B1 or its own review, M3 Want = one regex
+  (needs an array; PackWarm=1 prints nothing -> hook line). 12 SHOULD (O4 via analyze_d0 --golden, ATN starts Discord, AW
+  mid-tick, crash rule, restart by ~18:30 + Ensure-Steam gbo_common.ps1:254, pre-build flips). Script work ~5-6 h wall:
+  CRITICAL PATH. [ ] a64_ab + runner lane (Opus xHigh) at the next free slot; pd_read.py after the Fable + Opus check.
+  Fallback build = fa472a28 (R-1590) unless B1 stamped by ~19:00.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
