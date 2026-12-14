@@ -297,6 +297,8 @@ static void ReplayPushDescriptors(
     const reshade::api::descriptor_table_update& update) {
   cmd_list->push_descriptors(stages, layout, layout_param, update);
 
+#if RESHADE_API_VERSION < 21
+  // ReShade 6.9.0 (API 21) binds this root descriptor with SetGraphicsRootUnorderedAccessView itself.
   if (update.type == reshade::api::descriptor_type::buffer_unordered_access_view
       && update.binding == 0u
       && update.array_offset == 0u
@@ -330,6 +332,7 @@ static void ReplayPushDescriptors(
       native_cmd_list->SetGraphicsRootUnorderedAccessView(layout_param, gpu_address);
     }
   }
+#endif
 }
 
 struct PushedDescriptorSlots {
@@ -3488,20 +3491,23 @@ static void OnBindRenderTargetsAndDepthStencil(
   internal::WithCommandListState(handle, [&](auto& state) { state.BindRenderTargetsAndDepthStencil(count, rtvs, dsv); });
 }
 
-static void OnBeginRenderPass(
+static bool OnBeginRenderPass(
     reshade::api::command_list* cmd_list,
     uint32_t count,
     const reshade::api::render_pass_render_target_desc* render_targets,
-    const reshade::api::render_pass_depth_stencil_desc* depth_stencil) {
+    const reshade::api::render_pass_depth_stencil_desc* depth_stencil,
+    reshade::api::render_pass_flags) {
   const auto* handle = internal::GetCommandListStateHandle(cmd_list);
-  if (handle == nullptr) return;
+  if (handle == nullptr) return false;
   internal::WithCommandListState(handle, [&](auto& state) { state.BeginRenderPass(count, render_targets, depth_stencil); });
+  return false;
 }
 
-static void OnEndRenderPass(reshade::api::command_list* cmd_list) {
+static bool OnEndRenderPass(reshade::api::command_list* cmd_list) {
   const auto* handle = internal::GetCommandListStateHandle(cmd_list);
-  if (handle == nullptr) return;
+  if (handle == nullptr) return false;
   internal::WithCommandListState(handle, [](auto& state) { state.EndRenderPass(); });
+  return false;
 }
 
 static void OnBindPipelineStates(

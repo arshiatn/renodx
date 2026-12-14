@@ -351,7 +351,7 @@ inline reshade::api::resource CloneResource(
   }
   if (new_desc.heap == reshade::api::memory_heap::custom
       || (is_vulkan && new_desc.heap == reshade::api::memory_heap::unknown)) {
-    new_desc.heap = reshade::api::memory_heap::gpu_only;
+    new_desc.heap = reshade::api::memory_heap::default_;
   }
 
   // New: Force Texture2D if surface
@@ -1788,7 +1788,7 @@ inline reshade::api::resource ResolveTextureTransferBridge(
   });
   if (!bridge_desc.has_value()) return {0u};
   bridge_desc->texture.format = target->old_format;
-  bridge_desc->heap = reshade::api::memory_heap::gpu_only;
+  bridge_desc->heap = reshade::api::memory_heap::default_;
   bridge_desc->usage = reshade::api::resource_usage::copy_source
                        | reshade::api::resource_usage::copy_dest;
   bridge_desc->flags = reshade::api::resource_flags::none;
