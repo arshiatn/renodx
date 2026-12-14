@@ -401,6 +401,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   S2 the scratch control build patches the shared worktree (killed mid-build = define left in) + no CONTROL_BUILD.txt;
   N2 --self-test bypass, N4 t52 unbound (share 1) hides a fused mad. [ ] 05:0x f16j4 ROUND RUNNING (Opus High): off arm +
   share 0.7 mode in tw_apply_round, replay N2, comment NITs, control builds in a detached worktree + marker, byte proofs.
+  [x] 05:2x f16j4 DONE (f16i_1212 -> 25ede4832, pushed): comments 7b2c4c98c, replay --self-test refusal 071085b8a,
+  tw_apply_round a117dd1b7 + 25ede4832 (arms built / player (define off) / mutant; new 'share' mode with exact f32 ties;
+  NEW BAR B5-own (D5 stores the right rounding of its own sum, fused or not) written 05:1x before data; B5-a' info for
+  the player arm). ALL PASS: built identity 0 in every mode incl. share; player misses 3210 ties in share (fused mad
+  visible, info); mutant fails identity + own. Byte proofs at 25ede4832: off = q1 1608 / 1608, on = 80364c006 1608 /
+  1608. Control builds now in a detached worktree + CONTROL_BUILD.txt; markers added by coord to build\f16j2 +
+  build\f16j3_on (S3f dry run still exit 0). [ ] B5-own is a new bar -> Fable xHigh + one Opus check; code reviews of
+  7b2c4c98c..25ede4832 (after the game re-run; batch needs no subagent).
   [x] 04:4x FABLE re-run rules (fable_f16j2_rules_1214.md): DO NOT START YET; a broken final can PASS 6 ways, a 2-texel control
   validates. C1 same conditions on PASS, C2 same view (masks <= 1 % [OURS]), C3 uncovered-changed = 0, C4 control floors
   (>= 37 misses, >= 7 off own texel, alpha 0.001 [OURS]), C5 cache history (final counts only with a valid S3q FAIL or a
