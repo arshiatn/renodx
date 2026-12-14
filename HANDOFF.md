@@ -891,6 +891,26 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   19d72c9f (no-ReShade folder refused unless --first), tw_install.py 02126f8e; gate proof re-run PASS; order smoke69 PASS -> rs-4 ->
   rs-5. Plan lines added to R-1863 (all_plans backup .before_rs69v2; plan_check 1424 ids, 2 old problems). [ ] rs-4g smoke69 after
   the chain [ ] merge sdk_1214 then reshade69 [ ] rs-19..rs-27 + G2 / G4 / G6 / G7 + N8 (in R-1863)
+- [x] 19:5x R-1861 LINE j SONNET = FIX FIRST (cpatch_1214\rv_sonnet_linej_1214.md; 2 MUST / 5 SHOULD): a64_ab patch SOUND
+  (applies 34d48f2c -> 9193e56b; no-parameter callers unchanged). Runner start loop (dry runs never enter it): M1 $K vs loop $k
+  (PS case-insensitive) breaks C-G1 on a good O1; M2 $log overwrites $script:LOG -> exit 1 after start 1. S1 replay test with a
+  stubbed Invoke-A64; S2 -A64Ab / -GateStaged allowed on real runs + no sha pin of the a64_ab it runs; S3 hard kill leaves the
+  patched DLL (end state = no perffix64.dll in the run folder); S4 census self-test controls; S5 2>&1 under EAP Stop (-Golden).
+- [ ] 20:0x SAVE (ATN switches to his MAX account: cap 3 + 1 Sonnet; scope = CPU work needed for the game batches + GPU plans,
+  plus tonight's batches / ReShade / Caesar). STATE: no game, no build slot, GPU queue 9 alive + idle (pid 13020, lines held);
+  agent running at the switch: Opus xHigh line j review (cpatch_1214\rv_opus_linej_1214.md; agent a5bcd79cf1adfd78a: resume by
+  SendMessage if the switch stopped it, never a duplicate). NEXT, in order:
+  [ ] (1) after the Opus line j review: ONE Opus High fix round on both line j reviews (Sonnet M1 $K, M2 $log, S1-S5 + Opus items),
+  then a short delta check; the a64_ab patch lands only AFTER tonight's pre-Discord + Discord stages (back up, patch -p1 ->
+  9193e56b, re-pin $AB run_batches :38, runner -DryRun)
+  [ ] (2) tonight's chain on ATN's word: stop queue 9 (pid 13020), no build agent running, free RAM >= 12 GB, gpu_lock free, ATN
+  logged in to Steam; start run_batches_1214.ps1 detached (WMI, ShowWindow 0) + polling Monitor on batches_1214\latest_run.txt;
+  then judge, B2 for players, smoke69 (rs-4g), Caesar with -StartAt caesar -CaesarGo on ATN's go; restart queue 9 overnight
+  [ ] (3) cleanup deletes only on ATN's per-item yes (cleanup_report_1214.md sections 1-4)
+  [ ] (4) CPU work for the game batches + GPU plans within 3 + 1 (ON HOLD lanes: R-1856 fix round, R-970 rrg-4r fix + rrg-6 Fable
+  + Q5r / Q1-Q4, helper 123 smoke reader fix + merge, ms35 lmem ruling, f16 / R-1862 timing)
+  ATN questions open: go for tonight's chain + Discord on B1r + keys (default) or B2 first; Caesar Q-A 4 starts, Q-B golden control
+  (rec without), Q-C Intel SDE (rec yes), go for Caesar's starts; cleanup sections 1 / 2 / 3, hs_1204_base + tt630_1204, astra.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
