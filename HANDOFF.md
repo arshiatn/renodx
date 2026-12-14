@@ -994,7 +994,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   B-PX 600c95a3, test exe x64 E462053D / x86 280BE2AB, 0 warnings; WARP part 4 + part 6 smoke PASS both arches, mutants 10 / 10
   killed; judge g970 C2FB5D26, tg_job A14AD9E9. Queue lines READY but held (no new GPU job until the cleanup is done, ATN 20:1x):
   R970G-Q1, Q2 (final), Q3 -> q3_mutants_rrg4r.ps1 (q3_mutant14 superseded), R970G5-Q5r; Q4 waits for Fable rrg-6 + Q5r.
-  [ ] Fable xHigh rrg-6 check RUNNING (fable_rrg6_1214.md) [ ] queue lines after it + after the cleanup
+  [x] Fable xHigh rrg-6 (fable_rrg6_1214.md F40ABDE8) = APPROVE WITH FIXES, 1 MUST (queue scripts: tree pin covers HEAD only;
+  git status exits 128 on the junctions -> dirty src / test must be INVALID unless Q3's own mutants; Q3 checks a clean tree
+  first), 4 SHOULD, 9 NIT; all 5 old MUSTs fixed, every changed bar HOLDS, S3 = the only DXIL change (own DXC compiles). Q5r
+  QUEUED 21:0x (gpu_queue6_steps.tsv.before_q5r_1214). [ ] MUST 1 fix round RUNNING (Opus xHigh, fix_rrg6_1214.md) -> then Q1,
+  Q2 lines; Q3 after Q2 amd64 PASS [ ] before Q4: Q5r CLEAN, Q1 + Q2 PASS incl. (ix), ONE Opus check of fable_rrg6, tg_job
+  -DryRun 0 on the day
+- [x] 21:04 f16a6-time exit 0: barrier cost (info, no bar) d5 a6 - base +0.0026 ms (+0.9 %), A/A 0.0009; shd3-* next.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
