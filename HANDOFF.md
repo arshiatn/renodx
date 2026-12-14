@@ -753,6 +753,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   Opus fix round on both.
 - [x] 17:31 sdk-h123-rt SMOKE PASS (14 PASS, 0 FAIL, 0 VOID: DXR 1.2 + Agility on h123, OMM CPU / GPU, SER, SHaRC, DXR 1.1
   fallback, removal). [ ] rr / sr / fg.
+- [x] 17:35 sdk-h123-rr SMOKE FAIL (11 PASS, 1 FAIL): rr_release 'no memory kept by sets' h123 1672 -> 1231 -> 1626 MiB settled
+  (h122 798 -> 763 -> 389); helper's own counter 1070 MiB and private 942 MiB EQUAL on both; R-970's 2 WARP rt_open_sky ran
+  beside it. FAIL stands; NO MERGE. Queued sdk-h123-rr2 (unchanged RR re-run, 1 try, .before_sdkrr2_1214) to see if it
+  reproduces. If it does: diagnose Agility 1.621.0 vs headers (h122 exe on 1.621.0) at the next free Opus slot.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
