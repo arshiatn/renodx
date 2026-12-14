@@ -49,12 +49,13 @@ static const float FLOAT_GRID_HALF = 10.f;
 // caller's sum precise, Divinity 1 / 2's own applies too, whose `added` stays plain): the bounce apply's `added` and
 // FloatGridAddSource's sum precise (D3D11.3 22.19.2), so D5 adds bit for bit the `added` that B5-c's check draw writes
 // alone: fxc marks every operation they depend on precise, so no compile may fuse or reorder them its own way. The two
-// draws' `added` split on 12-13 (fable_ctl_invalid_1214 A2) by round_apply: D5's round_apply 1 draw against the
-// round_apply 0 draws. The raw arm, with D5's blend, R11G11B10F target and one target like the game's, followed the
-// check draw, so blend and format were not it. The cause is an inference (no other recorded input differed): the
-// driver's native code for the round_apply 1 path in that start. The bounce apply's fusion barrier (max() on `added`,
-// light_bounce_apply.hlsli) keeps a mad of its last product out of D5's sum in every build. Cost at 4K (the apply pass,
-// D5 on): plain 0.278 -> 0.334 ms (+0.0554 ms, +19.9 %), SH 0.587 -> 0.670 ms (+0.083 ms, +14.1 %); MSAA not timed.
+// draws' `added` split on 12-13 by round_apply: D5's round_apply 1 draw against the round_apply 0 draws. The raw arm,
+// with D5's blend, R11G11B10F target and one target like the game's, followed the check draw, so blend and format were
+// not it. The cause is an inference (no other recorded input differed): the driver's native code for the round_apply 1
+// path in that start. Players' builds have no `precise`: the bounce apply's fusion barrier (max() on `added`,
+// light_bounce_apply.hlsli, [OURS] there) makes fxc compile mul -> max -> add, no mad of its last product into D5's sum.
+// Cost of `precise` at 4K (the apply pass, D5 on): plain 0.278 -> 0.334 ms (+0.0554 ms, +19.9 %), SH 0.587 -> 0.670 ms
+// (+0.083 ms, +14.1 %); MSAA not timed.
 #if defined(CONTROL_BOUNCE_APPLY_PRECISE)
 #define BOUNCE_APPLY_PRECISE precise
 #else

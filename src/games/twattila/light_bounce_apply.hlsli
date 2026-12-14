@@ -162,15 +162,22 @@ void main(float4 v0 : SV_Position0,
     bounce *= clamp(lerp(smooth, sharp, LB.transport) / max(y0, 0.01f * sh.brightest + 1e-6f), 0.f, 4.f);
   }
   const float share = t_bounce_share.Load(int3(5, 0, 0)).w;
-  // BOUNCE_APPLY_PRECISE: test builds only (B5-c's re-run, tw_apply_round; float_grid.hlsli). max(): a fusion barrier
-  // (f16j_rv_opus_1213 S6): no compile, fxc's or the driver's, may fuse the last product into D5's sum below (a mad), so
-  // D5 adds exactly this `added`. The identity for every `added` >= 0 (each factor is); NaN -> 0.
+  // BOUNCE_APPLY_PRECISE: test builds only (B5-c's re-run, tw_apply_round; float_grid.hlsli). max(): a fusion barrier, so
+  // D5 adds exactly this `added`: fxc does compile mul -> max -> add, no mad of the last product into D5's sum below.
+  // [OURS: in place of `precise` (D3D11.3 22.19.2), which cost the apply +19.9 % plain / +14.1 % SH at 4K. Under
+  // refactoringAllowed (22.3.2) a driver may still rewrite it into a mad: that shows as an A6 / B5-a' FAIL, never as a
+  // false PASS.] The identity for `added` >= 0, which every factor is: the albedo (UNORM G-buffer channels and their
+  // 1 - x in every includer), the bounce (non-negative weights and lerps of non-negative texels), the SH gain (clamped to
+  // [0, 4] above), LB.strength (every host skips the draw unless > 0) and share (> 0, or 1). Its only value changes:
+  // NaN -> 0, and -0 may come back +0 (D3D11.3 3.1.3.2), which makes no difference after the add.
   BOUNCE_APPLY_PRECISE const float3 added =
       max(BounceDiffuseAlbedo(texel) * bounce * LB.strength * ((share > 0.f) ? share : 1.f), 0.f);
   o0 = float4(added, 0.f);
-  // A6's export (fable_ctl_invalid_1214 A6.1): this invocation's own `added`, the very value D5 adds below. Compiled into
-  // every build, so the judged bytes are the players'; only a pass dump frame's host binds a target there (Total War:
-  // light_bounce.hpp), every other draw has none at SV_Target1 and the write goes nowhere.
+  // A6's export: this invocation's own `added`, the very value D5 adds below. Compiled into every build, so the judged
+  // bytes are the players'. The host's contract (D3D11.3 4.1.6, 17.6, 17.15): nothing bound at RT1, or RT1 masked
+  // (IndependentBlendEnable, write mask 0; a float format: an integer RT1 is unverified), and no SRC1 blend factor.
+  // Total War binds the export at RT1 in pass dump frames only and masks the game's RT1..7 otherwise (light_bounce.hpp);
+  // Ryse's and the UE hosts bind one target.
   o1 = float4(added, 0.f);
   // D5: the sum to nearest on the light's R11G11B10F grid (FloatGridAddSource), from the light as this draw left it.
   [branch]

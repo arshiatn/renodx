@@ -886,7 +886,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     // B5-c (d_f16_audit_1212 4; pass dump frames, an R11G11B10F light without MSAA: the dump copies no multisampled
     // resource): the light as this draw left it into the raw arm, before the apply.
     bool source_dump = pass_dump::Recording() && !msaa && light_view.Format == DXGI_FORMAT_R11G11B10_FLOAT;
-    // Made together, the export last (its view: all three made).
+    // Made together; the export's view is made last, so it marks all three made.
     if (source_dump && !objects.apply_export.srv) {
       source_dump = frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, light_desc.Format, &objects.raw_arm)
                     && frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R32G32B32A32_FLOAT,
@@ -907,8 +907,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       sh_inputs = {bounce_sh.direction.srv.Get(), bounce_sh.zonal.srv.Get(), nullptr, nullptr};
       native->PSSetShaderResources(internal::SH_VIEWS_SLOT, internal::SH_VIEW_COUNT, sh_inputs.data());
     }
-    // A6 (fable_ctl_invalid_1214 A6.1): in a dump frame the apply draw itself (this one, D5's when it rounds) also writes
-    // its own `added` (SV_Target1) unblended into the export: cleared to alpha 1, the apply writes 0 where it draws.
+    // A6: in a dump frame the apply draw itself (this one, D5's when it rounds) also writes its own `added` (SV_Target1)
+    // unblended into the export: cleared to alpha 1, the apply writes 0 where it draws.
     constexpr std::array<FLOAT, 4> NOT_DRAWN = {0.f, 0.f, 0.f, 1.f};
     if (source_dump) {
       native->ClearRenderTargetView(objects.apply_export.rtv.Get(), NOT_DRAWN.data());
