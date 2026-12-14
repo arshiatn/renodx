@@ -815,6 +815,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   scripts). Rulings a-f: clamp keep, helpers keep until rrg-8r, (iv) limit + last-light reading accepted with design text, x86 =
   second compile only. S3 NaN light in GlowChord = the only DXIL change: decide before GPU runs. [ ] ONE Opus fix round = ON HOLD
   (focus rule) [ ] rrg-1c Kulla & Fajardo fetch (download = ATN's go).
+- [x] 18:3x RESHADE 6.9 rs-1 DONE (reshade69_1214 pushed, 6 commits 2c5bcfbc7..391d709e2; rs69_notes.md): external/reshade -> 6090e31e
+  (include/ + deps/ byte-equal to d0331901 = the release build); API 21 port in 19 files; AddRect fix (segmentedbuttons.hpp:222 /
+  :230); README line in 16 games; all 21 x64 + 15 x86 add-ons 0 errors; load proof: API 21 add-on registers in 6.9.0.2243, refused
+  by 6.8.0.2155; old API 18 add-on loads on both. Main repo submodule still 6.7.3 (checked: worktree's external\reshade is a real
+  checkout, no junction). HAZARD: old API 18 add-on on the 6.9 runtime in D3D12 games likely crashes -> swap ReShade + add-on
+  together; never mix old / new RenoDX add-ons. STARTED rs-2 Opus xHigh review (rv_opus_rs69_1214.md) + rs-3 Sonnet High
+  (rv_sonnet_rs69_1214.md). [ ] merge sdk_1214 first, then reshade69 after reviews + tonight's batches [ ] per-game swaps rs-5..11.
+- [x] 18:3x WORKTREE REFUTE (cleanup_1214\wt_refute.md): 411 / 425 survive; REFUTED hab_merge_1213 (helper_ab_1201 checkout,
+  keep), shc_ (156 uncommitted SHaRC lab lines: save patch), hs_1204_base (3 commits in no ref), tt630_1204 (1 commit in no ref);
+  10 conditional (copy untracked notes / close R-514 box / re-queued job scripts). Data inventory still running.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
