@@ -1,6 +1,6 @@
 # Total War: WARHAMMER (RenoDX HDR, ATN)
 
-Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on).
+Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on). Remove RenoDX add-ons made for older ReShade versions from the game folder first: never mix old and new RenoDX add-ons.
 
 ### Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game)
 

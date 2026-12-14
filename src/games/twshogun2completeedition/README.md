@@ -1,6 +1,6 @@
 # RenoDX — Total War: SHOGUN 2 Complete Edition (DX11)
 
-Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on).
+Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on). Remove RenoDX add-ons made for older ReShade versions from the game folder first: never mix old and new RenoDX add-ons.
 
 ### NRD's hit-distance AO and Faster AO (2026-12-11; built only, not run in game)
 
