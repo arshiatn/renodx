@@ -16,12 +16,13 @@
 //    stratified integral). Exact: 1.
 // 4. The fog's sky texels (dlaa_helper/rt_fog.cs_6_5.hlsl with FOG_LIGHTS): the same view all sky, then all a wall 1000 m
 //    away (past FOG_RANGE), a roof shading part of each march from the sun and two lights. Today: a sky texel sun 1, no
-//    glow. Exact: the wall's values (the same march), within the storage's rounding.
+//    glow. Exact: the wall's values (the same march), within the storage's rounding, for every glow arm (X, M, PX, REF)
+//    by d_r970_glow_1214e 6.6 (a)'s flip rule and rules T, R and P, read through the FOG_GLOW_TESTS hook.
 // 5. Wave 3's fixes (the same in either mode: fixed values hold, each control fails them): ReuseTexel's Jacobian behind
 //    a thin card (X06) and its target past FirstRange (X02); StoredHalf's f16 stores (X11, f16_store.cs_6_5.hlsl);
 //    rt_trace.cs_6_5.hlsl's sun ray through cloth at its 1e4 m limit (X12).
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding.
-// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
+// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now] [parts: digits, default 12345]
 // exact (default; the helper since its fixes): the exact values must hold, and today's must fail somewhere (CONTROL).
 // now: the old helper's values must hold, and the exact ones must fail somewhere in each part (CONTROL: the bias seen).
 #include <windows.h>
@@ -111,12 +112,15 @@ struct Stats {
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("usage: tests.exe <repository> <dxc folder> [exact | now]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> [exact | now] [parts]\n");
     return 2;
   }
   const std::string repository = argv[1];
   const std::string dxc_folder = argv[2];
   const bool expect_exact = argc <= 3 || std::string(argv[3]) != "now";
+  // [parts]: the parts to run (digits; default all), e.g. 4 for the fog alone.
+  const std::string parts = (argc > 4) ? argv[4] : "12345";
+  const auto run_part = [&](char part) { return parts.find(part) != std::string::npos; };
   int failures = 0;
 #define CHECK(x)                                                \
   do {                                                          \
@@ -422,6 +426,13 @@ int main(int argc, char** argv) {
                                                         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                         .RaytracingAccelerationStructure = {.Location = bound.at("scene")->GetGPUVirtualAddress()}};
           device->CreateShaderResourceView(nullptr, &view, handle);
+        } else if (bind.Type == D3D_SIT_UAV_RWSTRUCTURED) {
+          // NumSamples holds a structured buffer's stride.
+          const UINT elements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / bind.NumSamples) : 1u;
+          const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_UNKNOWN,
+                                                         .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                         .Buffer = {.NumElements = elements, .StructureByteStride = bind.NumSamples}};
+          device->CreateUnorderedAccessView(resource, nullptr, &view, handle);
         } else if (bind.Type == D3D_SIT_UAV_RWTYPED) {
           D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
           if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
@@ -558,7 +569,7 @@ int main(int argc, char** argv) {
   // foot at the distance that gives its n.v, each at its own azimuth.
   const std::array<double, 6> roughnesses = {0.0, 0.25, 0.5, 0.75, 0.85, 1.0};
   const std::array<double, 7> view_cosines = {0.999, 0.7, 0.5, 0.3, 0.2, 0.1, 0.05};
-  {
+  if (run_part('1')) {
     const uint32_t cell_width = WIDTH / static_cast<uint32_t>(roughnesses.size());
     const uint32_t cell_height = HEIGHT / static_cast<uint32_t>(view_cosines.size());
     std::vector<std::array<float, 4>> positions(size_t{WIDTH} * HEIGHT);
@@ -696,7 +707,7 @@ int main(int argc, char** argv) {
 
   // Part 3: PathTraceTexel's sky on open surfaces. A patch a normal, 100 m from the camera against its normal, on its own
   // quad (2 m), the patches apart beyond the 10 m the paths look.
-  {
+  if (run_part('3')) {
     std::vector<Vec3> surface_normals = {{1.0, 0.0, 0.0}, {-1.0, 0.0, 0.0}, {0.0, 0.0, 1.0}, {0.0, 1.0, 0.0}, {0.0, -1.0, 0.0}};
     for (const double tilt : {15.0, 30.0, 45.0, 60.0, 75.0}) {
       for (const double azimuth : {0.0, 30.0, 45.0, 60.0, 90.0}) {
@@ -867,11 +878,13 @@ int main(int argc, char** argv) {
     conclude("3 Path-Traced Ambient's sky on open surfaces", sky_verdict, true);
   }
 
-  // Part 4: the fog's sky texels (rt_fog.cs_6_5.hlsl: the sun's shafts and, with FOG_LIGHTS, the torches' light along each
+  // Part 4: the fog's sky texels (rt_fog.cs_6_5.hlsl: the sun's shafts and, with FOG_LIGHTS, the torches' glow along each
   // camera ray, FOG_RANGE 400 m). The same view twice: every pixel the sky, then every pixel a wall 1000 m away (past
   // FOG_RANGE: the same march). A roof 30 m up over the first 300 m shades part of each march from the sun and the two
-  // lights. Today: a sky texel sun 1, no glow. Exact: the wall's values (the same rays), within the storage's rounding.
-  {
+  // lights. Today: a sky texel sun 1, no glow. Exact: the wall's values (the same rays), within the storage's rounding,
+  // for each glow arm (d_r970_glow_1214e 6.6 (a)): X (the default build), M, PX and the reference, each through its hook
+  // build (FOG_GLOW_TESTS) too, judged by the flip rule and rules T, R and P (dated 2026-12-14, before any run).
+  if (run_part('4')) {
     // The fog a quarter of the view each way (960 x 540).
     constexpr uint32_t FOG_FRAMES = 4;
     const uint32_t fog_width = (WIDTH + 3) / 4;
@@ -928,66 +941,366 @@ int main(int argc, char** argv) {
     std::vector<std::array<float, 3>> roof;
     quad(&roof, {0.0, 30.0, 150.0}, {40.0, 0.0, 0.0}, {0.0, 0.0, 150.0});
     const Scene roof_scene = build_scene(roof);
-    Pass fog;
-    CHECK(make_pass(L"rt_fog.cs_6_5.hlsl", {}, &fog));
     constexpr uint32_t FOG_LIGHTS = 512u;
     const std::array<std::array<float, 4>, 2> lights = {{{0.f, 25.f, 80.f, 120.f}, {-20.f, 5.f, 200.f, 60.f}}};
     const std::array<std::array<float, 4>, 2> light_colours = {{{8.f, 5.f, 2.f, 0.f}, {3.f, 3.f, 6.f, 0.f}}};
-    // One frame of the fog over `positions`: its sun share (0-1) and the glow's red, green, blue a texel.
-    const auto fog_frame = [&](ID3D12Resource* positions, uint32_t frame) {
-      bind_pass(&fog, {{"scene", roof_scene.tlas.Get()}, {"positions", positions}, {"sun", sun_texture.Get()}, {"fog", fog_texture.Get()},
-                       {"fog_lights", fog_lights_texture.Get()}});
-      set_uint(&fog, "Settings", "width", WIDTH);
-      set_uint(&fog, "Settings", "height", HEIGHT);
-      set_uint(&fog, "Settings", "frame", frame);
-      set_uint(&fog, "Settings", "flags", FOG_LIGHTS);
-      set_constant(&fog, "Lights", "lights", lights.data(), sizeof(lights));
-      set_uint(&fog, "Lights", "light_count", static_cast<uint32_t>(lights.size()));
-      set_constant(&fog, "Lights", "light_colours", light_colours.data(), sizeof(light_colours));
-      // (Today's fog has no camera registers: its sky needs none.)
-      if (fog.mapped.contains("Paths")) set_constant(&fog, "Paths", "view_projection", view_projection.data(), sizeof(view_projection));
-      std::vector<std::array<double, 4>> values(size_t{fog_width} * fog_height);
-      if (!dispatch(&fog, fog_width, fog_height)) return values;
-      const std::vector<uint8_t> shares = read(fog_texture.Get(), 1);
-      const std::vector<uint8_t> glow = read(fog_lights_texture.Get(), 8);
-      for (size_t texel = 0; texel < values.size(); ++texel) {
-        values[texel] = {shares[texel] / 255.0, half_at(glow, texel * 4), half_at(glow, texel * 4 + 1), half_at(glow, texel * 4 + 2)};
-      }
-      return values;
+
+    // The hook's records (rt_fog.cs_6_5.hlsl FOG_GLOW_TESTS): per texel and sample two rows (k, t, ta, tb),
+    // (n_k, C_(k-1), C_k, u_i), and per texel the ray branch's (direction, range); each cleared to its sentinel (k -1,
+    // range -1) before every dispatch.
+    using Row = std::array<float, 4>;
+    constexpr uint32_t GLOW_SAMPLES = 8;  // rt_fog.cs_6_5.hlsl FOG_GLOW_SAMPLES
+    const size_t fog_texels = size_t{fog_width} * fog_height;
+    const uint64_t samples_size = fog_texels * GLOW_SAMPLES * 2 * sizeof(Row);
+    const uint64_t rays_size = fog_texels * sizeof(Row);
+    ComPtr<ID3D12Resource> samples_buffer = buffer(samples_size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    ComPtr<ID3D12Resource> rays_buffer = buffer(rays_size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    ComPtr<ID3D12Resource> samples_sentinel = upload(std::vector<Row>(samples_size / sizeof(Row), Row{-1.f, 0.f, 0.f, 0.f}).data(), samples_size);
+    ComPtr<ID3D12Resource> rays_sentinel = upload(std::vector<Row>(rays_size / sizeof(Row), Row{0.f, 0.f, 0.f, -1.f}).data(), rays_size);
+    CHECK(samples_buffer != nullptr && rays_buffer != nullptr && samples_sentinel != nullptr && rays_sentinel != nullptr);
+    const auto read_buffer = [&](ID3D12Resource* source) {
+      const uint64_t size = source->GetDesc().Width;
+      ComPtr<ID3D12Resource> readback = buffer(size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+      list->CopyBufferRegion(readback.Get(), 0, source, 0, size);
+      std::vector<uint8_t> bytes(size);
+      if (!execute()) return bytes;
+      void* mapped = nullptr;
+      readback->Map(0, nullptr, &mapped);
+      std::memcpy(bytes.data(), mapped, size);
+      readback->Unmap(0, nullptr);
+      return bytes;
     };
+    const auto row_at = [](const std::vector<uint8_t>& bytes, size_t index) {
+      Row value;
+      std::memcpy(value.data(), bytes.data() + index * sizeof(Row), sizeof(Row));
+      return value;
+    };
+    const auto has_binding = [](Pass* pass, const char* name) {
+      D3D12_SHADER_INPUT_BIND_DESC bind = {};
+      return SUCCEEDED(pass->reflection->GetResourceBindingDescByName(name, &bind));
+    };
+    // One frame of the fog over `positions`: its raw planes (R8 sun share, RGBA16F glow) and, in a hook build, its
+    // records. forced_ray >= 0: every texel's ray is the sky's expression (rule T's twin).
+    struct FogRun {
+      std::vector<uint8_t> shares;
+      std::vector<uint8_t> glow;
+      std::vector<uint8_t> samples;
+      std::vector<uint8_t> rays;
+    };
+    const auto fog_run = [&](Pass* pass, ID3D12Resource* positions, uint32_t frame, float forced_ray) {
+      std::map<std::string, ID3D12Resource*> bound = {{"scene", roof_scene.tlas.Get()}, {"positions", positions}, {"sun", sun_texture.Get()},
+                                                      {"fog", fog_texture.Get()}, {"fog_lights", fog_lights_texture.Get()}};
+      const bool records_samples = has_binding(pass, "fog_glow_samples");
+      const bool records_rays = has_binding(pass, "fog_glow_ray");
+      if (records_samples) bound["fog_glow_samples"] = samples_buffer.Get();
+      if (records_rays) bound["fog_glow_ray"] = rays_buffer.Get();
+      bind_pass(pass, bound);
+      set_uint(pass, "Settings", "width", WIDTH);
+      set_uint(pass, "Settings", "height", HEIGHT);
+      set_uint(pass, "Settings", "frame", frame);
+      set_uint(pass, "Settings", "flags", FOG_LIGHTS);
+      set_constant(pass, "Lights", "lights", lights.data(), sizeof(lights));
+      set_uint(pass, "Lights", "light_count", static_cast<uint32_t>(lights.size()));
+      set_constant(pass, "Lights", "light_colours", light_colours.data(), sizeof(light_colours));
+      // (Today's fog has no camera registers: its sky needs none.)
+      if (pass->mapped.contains("Paths")) set_constant(pass, "Paths", "view_projection", view_projection.data(), sizeof(view_projection));
+      if (pass->mapped.contains("FogGlowTests")) {
+        set_float(pass, "FogGlowTests", "forced_xi", -1.f);
+        set_float(pass, "FogGlowTests", "forced_eta", -1.f);
+        set_float(pass, "FogGlowTests", "forced_cap", -1.f);
+        set_float(pass, "FogGlowTests", "forced_ray", forced_ray);
+      }
+      if (records_samples) list->CopyBufferRegion(samples_buffer.Get(), 0, samples_sentinel.Get(), 0, samples_size);
+      if (records_rays) list->CopyBufferRegion(rays_buffer.Get(), 0, rays_sentinel.Get(), 0, rays_size);
+      FogRun run;
+      if (!execute() || !dispatch(pass, fog_width, fog_height)) return run;
+      run.shares = read(fog_texture.Get(), 1);
+      run.glow = read(fog_lights_texture.Get(), 8);
+      if (records_samples) run.samples = read_buffer(samples_buffer.Get());
+      if (records_rays) run.rays = read_buffer(rays_buffer.Get());
+      return run;
+    };
+    const auto bits_of = [](float value) {
+      uint32_t bits;
+      std::memcpy(&bits, &value, 4);
+      return bits;
+    };
+    // A texel-frame's record rows, both sides (a FAIL's or rule P's print).
+    const auto print_rows = [&](const char* why, uint32_t frame, size_t texel, const FogRun& at_sky, const FogRun& at_wall) {
+      std::printf("  %s: frame %u texel (%zu, %zu); sky share %u glow (%.6g %.6g %.6g), wall share %u glow (%.6g %.6g %.6g)\n", why, frame,
+                  texel % fog_width, texel / fog_width, at_sky.shares[texel], half_at(at_sky.glow, texel * 4), half_at(at_sky.glow, texel * 4 + 1),
+                  half_at(at_sky.glow, texel * 4 + 2), at_wall.shares[texel], half_at(at_wall.glow, texel * 4), half_at(at_wall.glow, texel * 4 + 1),
+                  half_at(at_wall.glow, texel * 4 + 2));
+      if (at_sky.samples.empty() || at_wall.samples.empty()) return;
+      for (uint32_t sample = 0; sample < GLOW_SAMPLES; ++sample) {
+        const size_t index = (texel * GLOW_SAMPLES + sample) * 2;
+        const Row sky_pick = row_at(at_sky.samples, index);
+        const Row sky_cdf = row_at(at_sky.samples, index + 1);
+        const Row wall_pick = row_at(at_wall.samples, index);
+        const Row wall_cdf = row_at(at_wall.samples, index + 1);
+        std::printf("    sample %u sky (k %g t %.9g ta %.9g tb %.9g n %g C %.9g %.9g u %.9g) wall (k %g t %.9g ta %.9g tb %.9g n %g C %.9g %.9g u %.9g)\n",
+                    sample, sky_pick[0], sky_pick[1], sky_pick[2], sky_pick[3], sky_cdf[0], sky_cdf[1], sky_cdf[2], sky_cdf[3], wall_pick[0],
+                    wall_pick[1], wall_pick[2], wall_pick[3], wall_cdf[0], wall_cdf[1], wall_cdf[2], wall_cdf[3]);
+      }
+    };
+    // The record's invariants (d_r970_glow 3.9), checked before any rule reads it: every texel here is glowing, so a
+    // sentinel row, a u_i outside its stratum, a u_i outside its light's [C_(k-1), C_k) or an n_k not its rows' count is
+    // a broken record. The last-light rule: the texel's highest picked light may hold u_i >= C_k when its C_k is within
+    // 2^-20 of 1 (the running sum rounded below 1). Returns false at the first broken texel.
+    const auto record_holds = [&](const std::vector<uint8_t>& samples, size_t* broken_texel) {
+      for (size_t texel = 0; texel < fog_texels; ++texel) {
+        std::array<int, 34> counts = {};
+        int highest = -1;
+        bool no_light = false;
+        for (uint32_t sample = 0; sample < GLOW_SAMPLES; ++sample) {
+          const float k = row_at(samples, (texel * GLOW_SAMPLES + sample) * 2)[0];
+          const bool known = k == std::floor(k) && k >= 0.f && k <= 33.f;
+          if (!known) {
+            *broken_texel = texel;
+            return false;
+          }
+          ++counts[static_cast<int>(k)];
+          if (k < 32.f) highest = std::max(highest, static_cast<int>(k));
+          no_light = no_light || k == 33.f;
+        }
+        if (no_light && counts[33] != static_cast<int>(GLOW_SAMPLES)) {
+          *broken_texel = texel;
+          return false;
+        }
+        for (uint32_t sample = 0; sample < GLOW_SAMPLES; ++sample) {
+          const size_t index = (texel * GLOW_SAMPLES + sample) * 2;
+          const int k = static_cast<int>(row_at(samples, index)[0]);
+          const Row cdf = row_at(samples, index + 1);
+          const float u = cdf[3];
+          bool holds = u >= static_cast<float>(sample) / GLOW_SAMPLES && u < static_cast<float>(sample + 1) / GLOW_SAMPLES;
+          if (k < 32) {
+            const bool last_light = k == highest && cdf[2] >= 1.f - 9.5367432e-7f;
+            holds = holds && cdf[1] <= u && (u < cdf[2] || last_light) && cdf[0] == static_cast<float>(counts[k]);
+          }
+          if (!holds) {
+            *broken_texel = texel;
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+
+    struct GlowArm {
+      const char* label;
+      std::vector<std::wstring> defines;
+      bool picks;          // writes the sample record (REF has no picks)
+      double model_misses; // the same-pick class's expected misses a run (C, d_r970_glow 6.6 (a))
+    };
+    std::vector<GlowArm> arms = {{"glow arm X", {}, true, 1.02}, {"glow arm M", {L"FOG_GLOW_ARM_M"}, true, 0.40},
+                                 {"glow arm PX", {L"FOG_GLOW_ARM_PX"}, true, 1.02}, {"glow arm REF", {L"FOG_GLOW_REFERENCE"}, false, 0.95}};
+    // Today's helper (now): its one glow, no arms and no hook.
+    if (!expect_exact) arms.resize(1);
     Verdict fog_verdict;
     double darkest_wall = 1.0;
     double brightest_wall = 0.0;
-    double sun_apart = 0.0;    // the sky texels' sun share from the wall's, at most
-    double glow_apart = 0.0;   // the glow's, relative to the wall's
-    size_t not_today = 0;
-    size_t not_exact = 0;
-    for (uint32_t frame = 1; frame <= FOG_FRAMES; ++frame) {
-      const auto at_wall = fog_frame(wall_texture.Get(), frame);
-      const auto at_sky = fog_frame(sky_texture.Get(), frame);
-      for (size_t texel = 0; texel < at_wall.size(); ++texel) {
-        darkest_wall = std::min(darkest_wall, at_wall[texel][0]);
-        brightest_wall = std::max(brightest_wall, at_wall[texel][1]);
-        // The share: a step of R8_UNORM; the glow: two of FP16's steps.
-        bool today = std::abs(at_sky[texel][0] - 1.0) <= 0.5 / 255.0;
-        bool exact = std::abs(at_sky[texel][0] - at_wall[texel][0]) <= 1.5 / 255.0;
-        sun_apart = std::max(sun_apart, std::abs(at_sky[texel][0] - at_wall[texel][0]));
-        for (int channel = 1; channel < 4; ++channel) {
-          today = today && at_sky[texel][channel] == 0.0;
-          exact = exact && std::abs(at_sky[texel][channel] - at_wall[texel][channel]) <= 2e-3 * at_wall[texel][channel] + 1e-5;
-          glow_apart = std::max(glow_apart, std::abs(at_sky[texel][channel] - at_wall[texel][channel]) / std::max(at_wall[texel][channel], 1e-5));
+    for (const GlowArm& arm : arms) {
+      Pass plain;
+      Pass hooked;
+      CHECK(make_pass(L"rt_fog.cs_6_5.hlsl", arm.defines, &plain));
+      std::vector<std::wstring> hook_defines = arm.defines;
+      hook_defines.push_back(L"FOG_GLOW_TESTS");
+      if (expect_exact) CHECK(make_pass(L"rt_fog.cs_6_5.hlsl", hook_defines, &hooked));
+      std::vector<std::string> invalid;  // why the arm's rules cannot be read
+      std::vector<std::string> failed;   // the rules' FAIL lines
+      double sun_apart = 0.0;            // the sky texels' sun share from the wall's, at most
+      double glow_apart = 0.0;           // the glow's, relative to the wall's
+      size_t not_today = 0;
+      size_t not_exact = 0;
+      size_t flips = 0;
+      size_t flip_fails = 0;
+      size_t check1_fails = 0;
+      size_t dropped = 0;
+      size_t twin_differ = 0;
+      size_t ray_fails = 0;
+      size_t same_pick_glow = 0;
+      size_t same_pick_share = 0;
+      size_t same_pick_fails = 0;
+      double largest_flip_gap = 0.0;
+      double largest_same_pick_c = 0.0;
+      double largest_ray_gap = 0.0;
+      size_t largest_ray_texel = 0;
+      bool forced_sky_is_plain = true;
+      std::map<size_t, int> same_pick_texels;  // rule P: texel -> its same-pick texel-frames
+      for (uint32_t frame = 1; frame <= FOG_FRAMES; ++frame) {
+        const FogRun at_wall = fog_run(&plain, wall_texture.Get(), frame, -1.f);
+        const FogRun at_sky = fog_run(&plain, sky_texture.Get(), frame, -1.f);
+        FogRun hook_wall;
+        FogRun hook_sky;
+        if (expect_exact) {
+          hook_wall = fog_run(&hooked, wall_texture.Get(), frame, -1.f);
+          hook_sky = fog_run(&hooked, sky_texture.Get(), frame, -1.f);
+          // The hook only writes: its fog and glow equal the plain build's bit for bit, else no rule reads it.
+          if (hook_wall.shares != at_wall.shares || hook_wall.glow != at_wall.glow || hook_sky.shares != at_sky.shares || hook_sky.glow != at_sky.glow) {
+            invalid.push_back("frame " + std::to_string(frame) + ": the hook build's fog or glow is not the plain build's");
+          }
+          size_t broken = 0;
+          if (arm.picks && (!record_holds(hook_wall.samples, &broken) || !record_holds(hook_sky.samples, &broken))) {
+            invalid.push_back("frame " + std::to_string(frame) + ": a broken record at texel " + std::to_string(broken));
+          }
+          // Rule R: the plain pair's two rays (the ray record, before forced_ray) within 2^-20, in double from the floats.
+          for (size_t texel = 0; texel < fog_texels; ++texel) {
+            const Row wall_ray = row_at(hook_wall.rays, texel);
+            const Row sky_ray = row_at(hook_sky.rays, texel);
+            if (wall_ray[3] < 0.f || sky_ray[3] < 0.f) {
+              invalid.push_back("frame " + std::to_string(frame) + ": a ray record left at its sentinel, texel " + std::to_string(texel));
+              break;
+            }
+            double gap = 0.0;
+            for (int axis = 0; axis < 3; ++axis) gap += (double{sky_ray[axis]} - double{wall_ray[axis]}) * (double{sky_ray[axis]} - double{wall_ray[axis]});
+            gap = std::sqrt(gap);
+            if (gap > largest_ray_gap) {
+              largest_ray_gap = gap;
+              largest_ray_texel = texel;
+            }
+            ray_fails += (gap > 9.5367431640625e-7) ? 1 : 0;
+          }
+          // Rule T: the forced-ray twin, sky and wall, byte for byte on every texel (fog, glow, every record row).
+          const FogRun forced_wall = fog_run(&hooked, wall_texture.Get(), frame, 0.f);
+          const FogRun forced_sky = fog_run(&hooked, sky_texture.Get(), frame, 0.f);
+          forced_sky_is_plain = forced_sky_is_plain && forced_sky.shares == at_sky.shares && forced_sky.glow == at_sky.glow;
+          for (size_t texel = 0; texel < fog_texels; ++texel) {
+            bool equal = forced_sky.shares[texel] == forced_wall.shares[texel] &&
+                         std::memcmp(forced_sky.glow.data() + texel * 8, forced_wall.glow.data() + texel * 8, 8) == 0;
+            if (arm.picks) {
+              const size_t first_row = texel * GLOW_SAMPLES * 2 * sizeof(Row);
+              equal = equal && std::memcmp(forced_sky.samples.data() + first_row, forced_wall.samples.data() + first_row, GLOW_SAMPLES * 2 * sizeof(Row)) == 0;
+            }
+            if (!equal && twin_differ < 4) print_rows("rule T: the forced twin differs", frame, texel, forced_sky, forced_wall);
+            twin_differ += equal ? 0 : 1;
+          }
         }
-        not_today += today ? 0 : 1;
-        not_exact += exact ? 0 : 1;
+        for (size_t texel = 0; texel < fog_texels; ++texel) {
+          const double wall_share = at_wall.shares[texel] / 255.0;
+          const double sky_share = at_sky.shares[texel] / 255.0;
+          darkest_wall = std::min(darkest_wall, wall_share);
+          brightest_wall = std::max(brightest_wall, half_at(at_wall.glow, texel * 4));
+          // The share: a step of R8_UNORM; the glow: two of FP16's steps.
+          bool today = std::abs(sky_share - 1.0) <= 0.5 / 255.0;
+          const bool share_miss = std::abs(sky_share - wall_share) > 1.5 / 255.0;
+          bool glow_miss = false;
+          sun_apart = std::max(sun_apart, std::abs(sky_share - wall_share));
+          for (int channel = 0; channel < 3; ++channel) {
+            const double sky_glow = half_at(at_sky.glow, texel * 4 + channel);
+            const double wall_glow = half_at(at_wall.glow, texel * 4 + channel);
+            today = today && sky_glow == 0.0;
+            glow_miss = glow_miss || std::abs(sky_glow - wall_glow) > 2e-3 * wall_glow + 1e-5;
+            glow_apart = std::max(glow_apart, std::abs(sky_glow - wall_glow) / std::max(wall_glow, 1e-5));
+          }
+          not_today += today ? 0 : 1;
+          not_exact += (share_miss || glow_miss) ? 1 : 0;
+          if (!expect_exact) continue;
+          // The plain pair's picks, from the hook pair's records (equal to the plain pair's by the check above).
+          bool picks_differ = false;
+          bool same_coins = true;
+          bool check1 = true;
+          bool flip_edges = true;
+          double flip_gap = 0.0;
+          if (arm.picks) {
+            for (uint32_t sample = 0; sample < GLOW_SAMPLES; ++sample) {
+              const size_t index = (texel * GLOW_SAMPLES + sample) * 2;
+              const Row wall_pick = row_at(hook_wall.samples, index);
+              const Row sky_pick = row_at(hook_sky.samples, index);
+              const Row wall_cdf = row_at(hook_wall.samples, index + 1);
+              const Row sky_cdf = row_at(hook_sky.samples, index + 1);
+              if (wall_pick[0] == 32.f || sky_pick[0] == 32.f) {
+                if (dropped < 4) print_rows("k 32: a dropped sample", frame, texel, hook_sky, hook_wall);
+                ++dropped;
+              }
+              same_coins = same_coins && bits_of(wall_cdf[3]) == bits_of(sky_cdf[3]);
+              if (wall_pick[0] == sky_pick[0]) {
+                if (wall_pick[0] >= 32.f) continue;
+                // Check 1: the same light's edges within 2^-16 on both sides [OURS, d_r970_glow 6.6 (a)].
+                const double apart = std::max(std::abs(double{wall_cdf[1]} - sky_cdf[1]), std::abs(double{wall_cdf[2]} - sky_cdf[2]));
+                largest_same_pick_c = std::max(largest_same_pick_c, apart);
+                check1 = check1 && apart <= 1.52587890625e-5;
+                continue;
+              }
+              picks_differ = true;
+              // The flip rule's item 3: a the lower light (side P), b the higher (side Q); u_i between Q's C_(b-1) and
+              // P's C_a, within 2^-16.
+              if (wall_pick[0] >= 32.f || sky_pick[0] >= 32.f) {
+                flip_edges = false;
+                continue;
+              }
+              const bool sky_lower = sky_pick[0] < wall_pick[0];
+              const double lower_end = sky_lower ? sky_cdf[2] : wall_cdf[2];
+              const double higher_start = sky_lower ? wall_cdf[1] : sky_cdf[1];
+              const double u = sky_cdf[3];
+              flip_edges = flip_edges && higher_start <= u && u < lower_end && lower_end - higher_start <= 1.52587890625e-5;
+              flip_gap = std::max(flip_gap, lower_end - higher_start);
+            }
+            if (!check1) {
+              if (check1_fails < 4) print_rows("check 1: the same pick's C apart > 2^-16", frame, texel, hook_sky, hook_wall);
+              ++check1_fails;
+            }
+          }
+          if (!share_miss && !glow_miss) continue;
+          if (picks_differ) {
+            // A flip passes only as a CDF-boundary flip; no flip excuses a share miss.
+            const bool passes = !share_miss && same_coins && flip_edges && check1;
+            if (passes) {
+              ++flips;
+              largest_flip_gap = std::max(largest_flip_gap, flip_gap);
+            } else {
+              if (flip_fails < 8) print_rows("FAIL flip rule", frame, texel, hook_sky, hook_wall);
+              ++flip_fails;
+            }
+            continue;
+          }
+          // Rule P: a same-pick miss (REF: any miss), the coins and check 1 holding; the run's count and each texel's
+          // once are read after the frames.
+          const bool candidate = !arm.picks || (same_coins && check1);
+          if (!candidate) {
+            if (same_pick_fails < 8) print_rows("FAIL rule P (coins or check 1)", frame, texel, hook_sky, hook_wall);
+            ++same_pick_fails;
+            continue;
+          }
+          same_pick_glow += glow_miss ? 1 : 0;
+          same_pick_share += share_miss ? 1 : 0;
+          ++same_pick_texels[texel];
+          print_rows("rule P: a same-pick miss", frame, texel, arm.picks ? hook_sky : at_sky, arm.picks ? hook_wall : at_wall);
+        }
       }
+      fog_verdict.now_holds = fog_verdict.now_holds && not_today == 0;
+      std::printf("fog %s: %u x %u texels x %u frames; sky texels against the wall's: sun share %.4f apart at most, glow %.5f (relative); "
+                  "%zu texel-frames not today's (sun 1, no glow), %zu outside today's tolerance\n",
+                  arm.label, fog_width, fog_height, FOG_FRAMES, sun_apart, glow_apart, not_today, not_exact);
+      if (!expect_exact) {
+        fog_verdict.exact_holds = fog_verdict.exact_holds && not_exact == 0;
+        continue;
+      }
+      size_t same_pick_count = 0;
+      size_t repeated_texels = 0;
+      for (const auto& [texel, count] : same_pick_texels) {
+        same_pick_count += static_cast<size_t>(count);
+        repeated_texels += (count > 1) ? 1 : 0;
+      }
+      if (dropped > 0) failed.push_back(std::to_string(dropped) + " samples with k 32 (dropped)");
+      if (check1_fails > 0) failed.push_back("check 1 on " + std::to_string(check1_fails) + " texel-frames");
+      if (flip_fails > 0) failed.push_back("the flip rule on " + std::to_string(flip_fails) + " texel-frames");
+      if (twin_differ > 0) failed.push_back("rule T: the forced twin differs on " + std::to_string(twin_differ) + " texel-frames");
+      if (ray_fails > 0) failed.push_back("rule R: " + std::to_string(ray_fails) + " texel-frames' rays more than 2^-20 apart");
+      if (same_pick_fails > 0) failed.push_back("rule P's coins or check 1 on " + std::to_string(same_pick_fails) + " texel-frames");
+      if (same_pick_count > 31) failed.push_back("rule P: " + std::to_string(same_pick_count) + " same-pick misses (at most 31)");
+      if (repeated_texels > 0) failed.push_back("rule P: " + std::to_string(repeated_texels) + " texels with two same-pick misses");
+      const char* word = !invalid.empty() ? "INVALID" : (failed.empty() ? "PASS" : "FAIL");
+      std::printf("%s %s: flips %zu (largest gap %.3g), largest same-pick C apart %.3g; same-pick misses %zu (glow %zu, share %zu; model %.2f glow, "
+                  "0-0.28 share); rule R's largest gap %.3g at texel (%zu, %zu); forced sky = plain sky %s; rule T differs on %zu texel-frames\n",
+                  word, arm.label, flips, largest_flip_gap, largest_same_pick_c, same_pick_count, same_pick_glow, same_pick_share, arm.model_misses,
+                  largest_ray_gap, largest_ray_texel % fog_width, largest_ray_texel / fog_width, forced_sky_is_plain ? "yes" : "no", twin_differ);
+      for (const std::string& line : invalid) std::printf("  INVALID %s: %s\n", arm.label, line.c_str());
+      for (const std::string& line : failed) std::printf("  FAIL %s: %s\n", arm.label, line.c_str());
+      fog_verdict.exact_holds = fog_verdict.exact_holds && invalid.empty() && failed.empty();
     }
     // The scene shades and lights the marches (else the parts' values would agree by nothing there).
     CHECK(darkest_wall < 0.9 && brightest_wall > 0.01);
-    fog_verdict.now_holds = not_today == 0;
-    fog_verdict.exact_holds = not_exact == 0;
-    std::printf("fog: %u x %u texels x %u frames; the wall's sun share down to %.4f, its glow (red) up to %.4f; sky texels against the wall's: "
-                "sun share %.4f apart at most, glow %.5f (relative); %zu texel-frames not today's (sun 1, no glow), %zu not the wall's\n",
-                fog_width, fog_height, FOG_FRAMES, darkest_wall, brightest_wall, sun_apart, glow_apart, not_today, not_exact);
+    std::printf("fog: the wall's sun share down to %.4f, its glow (red) up to %.4f\n", darkest_wall, brightest_wall);
     conclude("4 the fog's sky texels", fog_verdict, true);
   }
 
@@ -1015,7 +1328,7 @@ int main(int argc, char** argv) {
   // the sheet pick is shown to run. No case: LeafHit's guard (needs a LEAVES-mask instance, build_scene makes mask 1
   // only). No CONTROL of either loop's stop: the old clamp's repeat hit is outside the triangle rule TMin < t < TMax
   // (DXR functional spec, Ray extents), not a value a device must show (the GPU never met a band at 1e4).
-  {
+  if (run_part('5')) {
     constexpr float STEP = 0.05f;
     constexpr uint32_t REUSE_FRAMES = 16;
     constexpr uint32_t REUSE_TEST_JACOBIAN_SATURATE = 4096u;  // rt_reuse_bits.h (X06: today's abs)
