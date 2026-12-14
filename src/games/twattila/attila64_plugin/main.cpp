@@ -1373,8 +1373,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // engine rows' code checks, which then read the final bytes (the contact masks over his blocks take ours as a
   // value). His init ran before ours (the loader's file-name order) and no game code runs yet, so no thread is inside
   // a block. Each block is judged alone by its bytes in memory: his pinned bytes are written over; the game's own and
-  // anything else are left, and so are his where the block has no form or its form's instruction set is off. The step
-  // refuses no row, takes no memory and nothing of it is put back: the game code row's bits stay its groups' alone.
+  // anything else are left, and so are his where the block has no form, a chop form (K, K-S: never written, see the
+  // loop) or its form's instruction set is off. The step refuses no row, takes no memory and nothing of it is put
+  // back: the game code row's bits stay its groups' alone.
   // Same results, and the floating-point state they hold in (ReadFpControl above): our forms give the game's block's
   // integer for every float in the default state only; with another x87 rounding mode, denormals-are-zero or an
   // unmasked exception a rounding form differs (the chop forms differ only by a trap). Which state the game's threads
@@ -1467,7 +1468,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
     } else {
       // The rounding form needs AVX-512F: the game code row's one CPU read (`isa`, above; this branch is reached
-      // only with that row tried, so the read was made). The chop forms are SSE.
+      // only with that row tried, so the read was made).
       const char* avx512_off = nullptr;
       if (values_int(INI_GAME_CODE_AVX512, GAME_CODE_AVX512_DEFAULT) == 0) {
         avx512_off = "the key";
@@ -1495,7 +1496,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
           }
         } else if (!pinned_his) {
           ++games_own;
-        } else if (pfx.form == PFX_FORM_NONE || (avx512_off != nullptr && PfxFormRounds(pfx.form))) {
+        } else if (!PfxFormRounds(pfx.form) || avx512_off != nullptr) {
+          // His chop blocks (the table's K and K-S rows) stay his: the b11 runs found our chop forms no faster than
+          // his (ETL G-P4k, G-P4s), only the rounding form (A1) is.
           ++his_kept;
         } else if (api->patch(pfx.fld, live.bytes.data() + pfx.store_back, game_code::EncodePfxBlock(pfx).bytes.data(),
                               pfx.length)
