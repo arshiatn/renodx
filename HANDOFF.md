@@ -764,6 +764,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
 - [x] 17:45 sdk-h123-rr2 (unchanged re-run) PASS 12 / 12: release memory 647 -> 646 -> 646 (h123) vs 654 (h122). Record = 1 FAIL
   + 1 PASS: the first FAIL did not reproduce; its 'helper GPU' reading swung 1313 -> 1841 -> 1624 MiB within 1 s (noisy
   per-process measure). [ ] the merge decision goes to the Fable part B result + the B5 fix; no merge before then.
+- [x] 17:5x APP RESTART ~17:50 stopped all agents; Fable Caesar had hit the old account's 5-hour limit after writing part A
+  (fable_cpatch_1214.md: FIX FIRST, 10 MUST / 9 SHOULD / 8 NIT, Sonnet's 4 MUST agreed). ATN 17:5x: ULTRA account (no cap) +
+  'pick up the stopped agents' + 'make the game batches ready, I say when'. RESUMED: R-1856 Fable bars check, Fable part B
+  (smoke bars). R-970 code lane resumed -> DONE (r970g_1214 bd4a84eb3, base helper_ab_1201; rrg-4..4m done on WARP; PX over
+  (iii)'s bound ~1/N = design fix; Q1-Q3 GPU lines; rrg-5* not started). STARTED: Caesar ONE Opus check + apply (Sonnet 4 + Fable
+  10 MUST + answers; opus_check_cpatch_1214.md), ReShade 6.9 migration (brief_reshade69_1214.md), Fable rrg-4r read
+  (fable_rrg4r_1214.md), R-970 rrg-5* + Q1-Q3 job scripts (Opus High, r970g5_1214), batch readiness (Opus xHigh,
+  scratch\batches_1214: chain pre-Discord -> judge -> Discord -> Caesar behind -CaesarGo). [ ] tick rrg-4..4m boxes in the
+  design when merging the lane notes.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
