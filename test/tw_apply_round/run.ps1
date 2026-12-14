@@ -1,9 +1,12 @@
 # D5 on the GPU with the real apply (d_f16_audit_1212 rev 4, R-1623; tests.cpp): twattila/light_bounce_apply.hlsli under
 # stub_apply_host.hlsli, compiled from this tree with the build's flags (fxc: __SHADER_TARGET_MAJOR / MINOR, NDEBUG,
-# /Gec, /O3) and CONTROL_BOUNCE_APPLY_PRECISE (B5-c's test form, float_grid.hlsli; both arms), per pixel, per sample
-# (LIGHT_BOUNCE_MSAA) and Fast MSAA (+ LIGHT_BOUNCE_PIXEL), and the MUTANT (rev 2's
-# form: the sum's step taken as it is, no step up to the f16 grid; a copy of float_grid.hlsli). Also Q1c-N5's coverage:
-# d takes every float11 / float10 code (0, the subnormals, [32, 2^15) included).
+# /Gec, /O3), per pixel, per sample (LIGHT_BOUNCE_MSAA), Fast MSAA (+ LIGHT_BOUNCE_PIXEL) and "share" (per pixel, t52's
+# share 0.7: there a mad of `added`'s last product into D5's sum can show; at share 1 it is exact). Three arms:
+#  built   with CONTROL_BOUNCE_APPLY_PRECISE (B5-c's test form, float_grid.hlsli)
+#  player  without it: the form the add-ons ship
+#  mutant  rev 2's form (the sum's step taken as it is, no step up to the f16 grid; a copy of float_grid.hlsli), with
+#          the define
+# Also Q1c-N5's coverage: d takes every float11 / float10 code (0, the subnormals, [32, 2^15) included).
 #
 # Bars (written 12-12 13:3x by lane f16i_1212, before any data; never loosened):
 #  B5-a' every value D5 stores == RNE_t(f32(d + s)) (s the same apply's source, d the light it found): 0 off per pixel,
@@ -19,6 +22,15 @@
 #  edit changed a bar's text. So the 13:44 WARP run is information, not a run judged by bars fixed before it; the 5090
 #  run and every later run are. 14:4x: the mutant's edit string follows float_grid.hlsli's inlined step up (the mutant
 #  itself is unchanged: the sum's step as it is).
+# Amendment 12-14 05:1x (lane f16i_1212, f16j4; f16j3 reviews Opus S1 / N4, Sonnet S1), before any data of its arm and
+#  mode; no bar above loosened (they judge the built arm, as before):
+#  - "share" is a mode for B5-a' and CONTROL (built arm); the MUTANT stays per pixel and per sample.
+#  - The player arm, every mode: CONTROL and B5-edge as above (its raw arm is its own compile; Fast MSAA's edge pixels
+#    add `added` plainly in both draws). B5-own: every value D5 stores lies within [RNE_t(f32(d + s - u)),
+#    RNE_t(f32(d + s + u))], u s's f32 ULP: the right rounding of its own sum, which without `precise` may be fxc's mad
+#    (the exact product x share + d, within 0.5 ULP of s of d + s): 0 off. B5-a' is information only for it: without
+#    `precise` D5 need not add the source draw's `added` bit for bit (expected to miss in "share"; B5-c's finding).
+#  - MUTANT also misses B5-own on >= 1 value per pixel and per sample, else B5-own cannot see the step up (UNJUDGED).
 #
 # -OutDir: where the csos and the exe are built and run (tools\tw\testbin's subfolder); else build\tw_apply_round_test.
 # -CMakeCache: another tree's (its FXC_BIN). amd64 only. -CompileOnly: build, run nothing (the dry run). -Warp (or
@@ -57,12 +69,15 @@ $compile = {
   if ($LASTEXITCODE -ne 0) { throw "Compile failed: $source" }
 }
 $stub = (Join-Path $testRoot 'stub_apply_host.hlsli').Replace('\', '/')
-$modes = [ordered]@{ pixel = @(); sample = @('#define LIGHT_BOUNCE_MSAA'); fast = @('#define LIGHT_BOUNCE_MSAA', '#define LIGHT_BOUNCE_PIXEL') }
-$applyOf = @{ built = (Join-Path $repairRoot 'src\games\twattila\light_bounce_apply.hlsli'); mutant = (Join-Path $mutantRoot 'light_bounce_apply.hlsli') }
-foreach ($arm in 'built', 'mutant') {
+$modes = [ordered]@{ pixel = @(); sample = @('#define LIGHT_BOUNCE_MSAA'); fast = @('#define LIGHT_BOUNCE_MSAA', '#define LIGHT_BOUNCE_PIXEL');
+                     share = @() }
+$apply = (Join-Path $repairRoot 'src\games\twattila\light_bounce_apply.hlsli').Replace('\', '/')
+$armLines = @{ built = @('#define CONTROL_BOUNCE_APPLY_PRECISE'); player = @(); mutant = @('#define CONTROL_BOUNCE_APPLY_PRECISE') }
+$applyOf = @{ built = $apply; player = $apply; mutant = (Join-Path $mutantRoot 'light_bounce_apply.hlsli').Replace('\', '/') }
+foreach ($arm in $armLines.Keys) {
   foreach ($mode in $modes.Keys) {
     $entry = Join-Path $testBuild "apply.$mode.$arm.ps_5_0.hlsl"
-    $lines = @('#define CONTROL_BOUNCE_APPLY_PRECISE') + @($modes[$mode]) + @("#include `"$stub`"", "#include `"$($applyOf[$arm].Replace('\', '/'))`"")
+    $lines = @($armLines[$arm]) + @($modes[$mode]) + @("#include `"$stub`"", "#include `"$($applyOf[$arm])`"")
     [System.IO.File]::WriteAllText($entry, ($lines -join "`n") + "`n")
     & $compile $entry 'ps_5_0' (Join-Path $testBuild "apply.$mode.$arm.cso")
   }
@@ -102,26 +117,39 @@ $unjudged = @()
 $exe = Join-Path $testBuild 'apply_round_gpu.exe'
 $run = {
   param($mode, $arm)
-  "== $mode $arm"
+  "== $mode $arm" | Out-Host
   $output = @(& $exe $mode (Join-Path $testBuild "apply.$mode.$arm.cso") (Join-Path $testBuild 'fill.cso') (Join-Path $testBuild 'unpack.cso') (Join-Path $testBuild 'vs.cso'))
   $code = $LASTEXITCODE
-  $output | ForEach-Object { "  $_" }
+  $output | ForEach-Object { "  $_" } | Out-Host
   if ($code -eq 2) { $script:failed += "$mode $arm setup failure" }
-  $m = ($output | Select-String -Pattern '^RESULT identity_off (\d+) of (\d+) edge_off (\d+) of (\d+) control_off (\d+) of (\d+)').Matches
+  $pattern = '^RESULT identity_off (\d+) of (\d+) edge_off (\d+) of (\d+) control_off (\d+) of (\d+) own_off (\d+) of (\d+)'
+  $m = ($output | Select-String -Pattern $pattern).Matches
   if (-not $m) { return $null }
   $g = $m[0].Groups
-  @{ identity = [long]$g[1].Value; edge = [long]$g[3].Value; control = [long]$g[5].Value; controlOf = [long]$g[6].Value }
+  @{ identity = [long]$g[1].Value; edge = [long]$g[3].Value; control = [long]$g[5].Value; controlOf = [long]$g[6].Value; own = [long]$g[7].Value }
+}
+# CONTROL, then the arm's identity row ($row: B5-a' identity, B5-own own) and B5-edge; false when the mode is unjudged.
+$judge = {
+  param($mode, $arm, $bar, $row)
+  $r = & $run $mode $arm
+  if (-not $r) { return $false }
+  if ($r.control -lt 0.01 * $r.controlOf) {
+    $script:unjudged += "CONTROL $mode $arm ($($r.control) of $($r.controlOf))"
+    return $false
+  }
+  if ($r[$row] -ne 0) { $script:failed += "$bar $mode $arm ($($r[$row]) off)" }
+  if ($r.edge -ne 0) { $script:failed += "B5-edge $mode $arm ($($r.edge) off)" }
+  return $true
 }
 try {
   foreach ($mode in $modes.Keys) {
-    $r = & $run $mode 'built'
-    if (-not $r) { continue }
-    if ($r.control -lt 0.01 * $r.controlOf) { $unjudged += "CONTROL $mode ($($r.control) of $($r.controlOf))"; continue }
-    if ($r.identity -ne 0) { $failed += "B5-a' $mode ($($r.identity) off)" }
-    if ($r.edge -ne 0) { $failed += "B5-edge $mode ($($r.edge) off)" }
-    if ($Warp -or $mode -eq 'fast') { continue }
+    $judged = & $judge $mode 'built' "B5-a'" 'identity'
+    & $judge $mode 'player' 'B5-own' 'own' | Out-Null
+    if (-not $judged -or $Warp -or ($mode -in 'fast', 'share')) { continue }
     $m = & $run $mode 'mutant'
-    if ($m -and $m.identity -lt 1) { $unjudged += "MUTANT $mode (the no-step-up form passes)" }
+    if ($m -and ($m.identity -lt 1 -or $m.own -lt 1)) {
+      $unjudged += "MUTANT $mode (the no-step-up form passes: identity $($m.identity), own $($m.own) off)"
+    }
   }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
@@ -135,5 +163,5 @@ if ($unjudged.Count -ne 0) {
   "UNJUDGED: $($unjudged -join '; ')"
   exit 3
 }
-'apply_round: ALL PASS (B5-a'' per pixel / per sample / Fast MSAA, B5-edge, CONTROL, MUTANT)'
+'apply_round: ALL PASS (B5-a'' per pixel / per sample / Fast MSAA / share, B5-own (player), B5-edge, CONTROL, MUTANT)'
 exit 0

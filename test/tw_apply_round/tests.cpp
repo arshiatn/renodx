@@ -5,19 +5,22 @@
  * D5 on the GPU with the real apply (d_f16_audit_1212 rev 4, R-1623; lane f16i_1212): twattila/light_bounce_apply.hlsli
  * built by run.ps1 through stub_apply_host.hlsli (a flat surface, albedo 1) as the add-ons build it: per pixel
  * (light_bounce_apply), per sample under 4x MSAA (light_bounce_apply_ms) and once per pixel under 4x MSAA (Fast MSAA,
- * light_bounce_apply_ms_pixel). An R11G11B10F light of 128 x 64 pixels (x 4 samples) filled with d: every float11 /
- * float10 code (0, the subnormals, up to the largest; channels and samples decorrelated; under Fast MSAA every other
- * pixel's samples all equal); bounce texels log-uniform 2^-12..2^13 (some 0). The host's order: the light copied (a
- * multisampled copy under MSAA) to t40, then
+ * light_bounce_apply_ms_pixel); "share": per pixel with t52's share 0.7 (texel (5, 0).w; elsewhere unbound: 1), so a
+ * mad of `added`'s last product into D5's sum can differ from the source's `added`. An R11G11B10F light of 128 x 64
+ * pixels (x 4 samples) filled with d: every float11 / float10 code (0, the subnormals, up to the largest; channels and
+ * samples decorrelated; under Fast MSAA every other pixel's samples all equal); bounce texels log-uniform 2^-12..2^13
+ * (some 0). The host's order: the light copied (a multisampled copy under MSAA) to t40, then
  *  - the source s: the apply with LB.round_apply 0, blend off, into an RGBA32F twin (its own sample count);
  *  - the raw arm: the apply with LB.round_apply 0 added (ONE / ONE, the host's blend) into a second filled light;
  *  - D5: the apply with LB.round_apply 1 added into the light.
  * Per channel value (sample) the reference RNE_t(f32(d + s)) (t float11 / float10, saturating). Prints
- * "RESULT identity_off <n> of <m> edge_off <e> of <f> control_off <c> of <k>": identity_off D5's values off the reference
- * (Fast MSAA: on the equal-sample pixels), edge_off Fast MSAA's differing-sample pixels' values off the raw arm's bytes,
- * control_off the raw arm's values off the reference where s > 0. run.ps1 holds the bars (12-12 13:5x, before data).
- * Arguments: <mode: pixel | sample | fast> <apply cso> <fill cso> <unpack cso> <vs cso>. Exit 0 (identity_off and
- * edge_off 0), 1, 2 on a setup failure. GPU by default; WARP with RENODX_TW_TEST_WARP=1 (tw_device.hpp).
+ * "RESULT identity_off <n> of <m> edge_off <e> of <f> control_off <c> of <k> own_off <o> of <m>": identity_off D5's
+ * values off the reference (Fast MSAA: on the equal-sample pixels), edge_off Fast MSAA's differing-sample pixels'
+ * values off the raw arm's bytes, control_off the raw arm's values off the reference where s > 0, own_off D5's values
+ * (as identity_off's) outside RNE_t(f32(d + s')) for every s' within one f32 ULP of s: the rounding of D5's own sum,
+ * fused or not. run.ps1 holds the bars. Arguments: <mode: pixel | sample | fast | share> <apply cso> <fill cso>
+ * <unpack cso> <vs cso>. Exit 0 (identity_off and edge_off 0), 1, 2 on a setup failure. GPU by default; WARP with
+ * RENODX_TW_TEST_WARP=1 (tw_device.hpp).
  */
 
 #include <windows.h>
@@ -82,11 +85,12 @@ struct Readback {
 
 int main(int argc, char** argv) {
   if (argc < 6) {
-    std::printf("usage: apply_round_gpu.exe <pixel|sample|fast> <apply cso> <fill cso> <unpack cso> <vs cso>\n");
+    std::printf("usage: apply_round_gpu.exe <pixel|sample|fast|share> <apply cso> <fill cso> <unpack cso> <vs cso>\n");
     return 2;
   }
   const std::string mode = argv[1];
-  const UINT samples = (mode == "pixel") ? 1 : 4;
+  const bool share = (mode == "share");
+  const UINT samples = (mode == "pixel" || share) ? 1 : 4;
   const bool fast = (mode == "fast");
   try {
     ComPtr<ID3D11Device> device;
@@ -159,6 +163,10 @@ int main(int argc, char** argv) {
     const ComPtr<ID3D11Texture2D> light_copy = texture(WIDTH, DXGI_FORMAT_R11G11B10_FLOAT, samples, D3D11_BIND_SHADER_RESOURCE, nullptr);
     const ComPtr<ID3D11Texture2D> source = texture(WIDTH, DXGI_FORMAT_R32G32B32A32_FLOAT, samples, target_bind, nullptr);
     const ComPtr<ID3D11Texture2D> unpacked = texture(table_width, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, D3D11_BIND_RENDER_TARGET, nullptr);
+    // "share": t52's texel (5, 0).w 0.7 (8 x HEIGHT texels, only (5, 0) read).
+    std::vector<float> share_row(static_cast<size_t>(8) * HEIGHT * 4, 0.f);
+    share_row[5 * 4 + 3] = 0.7f;
+    const ComPtr<ID3D11Texture2D> share_texture = texture(8, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, D3D11_BIND_SHADER_RESOURCE, share_row.data());
 
     // Constants: the Light Bounce's at b12 (strength 1, scale 1; round_apply at float 22), the fill / unpack's at b0.
     std::array<float, 24> light_bounce = {};
@@ -206,6 +214,8 @@ int main(int argc, char** argv) {
     ID3D11ShaderResourceView* no_views[2] = {};
     context->PSSetShaderResources(0, 1, no_views);
     context->PSSetShaderResources(40, 2, apply_views);
+    const ComPtr<ID3D11ShaderResourceView> share_view = (share ? srv(share_texture.Get()) : nullptr);
+    context->PSSetShaderResources(52, 1, share_view.GetAddressOf());
     context->PSSetConstantBuffers(12, 1, constants.GetAddressOf());
     const auto set_round = [&](bool on) {
       light_bounce[22] = on ? 1.f : 0.f;
@@ -286,6 +296,7 @@ int main(int argc, char** argv) {
     long long edge_judged = 0;
     long long control_off = 0;
     long long control_judged = 0;
+    long long own_off = 0;
     for (UINT y = 0; y < HEIGHT; ++y) {
       for (UINT x = 0; x < table_width; ++x) {
         const size_t value = static_cast<size_t>(y) * table_width + x;
@@ -299,6 +310,10 @@ int main(int argc, char** argv) {
           }
           if (equal) {
             ++identity_judged;
+            const double ulp = std::nextafter(s[at], INFINITY) - s[at];
+            const double lowest = NearestEven(static_cast<float>(d[at] + (s[at] - ulp)), FRACTION_BITS[channel]);
+            const double highest = NearestEven(static_cast<float>(d[at] + (s[at] + ulp)), FRACTION_BITS[channel]);
+            own_off += (stored[at] < lowest || stored[at] > highest) ? 1 : 0;
             if (stored[at] != reference) {
               if (identity_off < 3) {
                 std::printf("  %c at (%u, %u): d %.9g s %.9g stored %.9g, nearest %.9g\n", "RGB"[channel], x, y, d[at], s[at], stored[at], reference);
@@ -313,10 +328,10 @@ int main(int argc, char** argv) {
       }
     }
     std::printf("%s: D5 off the nearest-even sum %lld of %lld; edge values off the raw arm %lld of %lld; raw arm off the "
-                "nearest-even sum %lld of %lld with s > 0\n",
-                mode.c_str(), identity_off, identity_judged, edge_off, edge_judged, control_off, control_judged);
-    std::printf("RESULT identity_off %lld of %lld edge_off %lld of %lld control_off %lld of %lld\n", identity_off, identity_judged, edge_off,
-                edge_judged, control_off, control_judged);
+                "nearest-even sum %lld of %lld with s > 0; D5 off the rounding of its own sum %lld\n",
+                mode.c_str(), identity_off, identity_judged, edge_off, edge_judged, control_off, control_judged, own_off);
+    std::printf("RESULT identity_off %lld of %lld edge_off %lld of %lld control_off %lld of %lld own_off %lld of %lld\n", identity_off,
+                identity_judged, edge_off, edge_judged, control_off, control_judged, own_off, identity_judged);
     return (identity_off == 0 && edge_off == 0) ? 0 : 1;
   } catch (const std::exception& error) {
     std::printf("SETUP FAILURE: %s\n", error.what());
