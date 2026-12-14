@@ -957,7 +957,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (flds 0x773BA6 {ru-sae}, hottest A1 block 33 %); start-loop proof PASS 12 / 12; dry run on the patched copy stops at a64_ab F12 /
   LR until the pre-Discord SMK + REC run (expected). Chain re-numbered (run_batches_1214.ps1 6d8fa331, .before_c5_1214):
   header 5 starts, Gate-Stage caesar 13.1, plan text ~42 min / 12.8 GB peak / 1.8 GB kept; chain dry run OK.
-  [ ] delta reviews running: Opus xHigh (rv2_opus_linej_1214.md) + Sonnet High (rv2_sonnet_linej_1214.md)
+  [x] delta reviews: Sonnet SHIP WITH FIXES 0 MUST (rv2_sonnet_linej_1214.md: SHOULD 1 RU1 control too loose, SHOULD 2 Probe-Check
+  branches untested in a64_ab); Opus SHIP WITH FIXES 1 MUST (rv2_opus_linej_1214.md: M1 = the same, PROVEN: X tick moved only ->
+  "no final-state verdict" -> runner DONE "RU1 differs"; S1 RU1 desync INVALID, S2 patched a64_ab :4031 unguarded census Sha +
+  join rewrite on re-read, S3 PRECONDITION NOT MET ignored in dry check)
+  [ ] 20:4x ONE Opus xHigh fix round RUNNING (cpatch_1214\fix2_linej_1214.md): M1 strict REAL-divergence rule + ru1_xtick proof
+  case, S1-S3, Sonnet SHOULD 2 (-Analyze on fixture copies, nothing in ab_runs), NITs; patch sha + $AB pin change (S2)
   [ ] landing after pre-Discord + Discord: back up a64_ab.pre_cpatch_1214.ps1, live = 34d48f2c, patch -p1 -> 56f99081, run_batches
   :38 $AB = '56f99081', runner -DryRun, then a NEW chain -StartAt caesar -CaesarGo
 - [ ] 20:2x R-1856 rev 2 DONE (r1856_1213\d_r1856fix_1214.md 4E100817, answers FB21F5B6): 13 MUST fixed, 0 refused, 19 SHOULD + 12
