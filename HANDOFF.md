@@ -591,6 +591,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   work (one writer of a64_ab / runners; CPU Set Setter config read only; launch-side affinity + the plugin's CPU-set line as
   proof). (c) ATN restarts the PC himself in 1-3 h. (d) TV off ~07:45 vs the 09:34 / 09:36 timeouts: no display / monitor PnP
   event since 07:30 and 9 clean traces 09:25-09:34 -> TV unlikely; most likely Nsight + driver state as on 12-12.
+- [x] 15:59 ATN allows a GPU driver restart. pnputil device restart needs admin (never) -> Win+Ctrl+Shift+B graphics reset
+  sent 15:59, nvidia-smi fine. CHECK: queue unheld ms35-s2-a + added c969-ns-r (backup .before_drvcheck_1214); ms35-s2-a
+  started 16:01:38 (its first ~25 s overlapped B1's WARP self test, ended 16:02:02). [ ] pass -> unhold r1856 + shd3-*;
+  timeout -> hold all until ATN's PC restart.
+- [x] 16:03 B1 DONE: final_e57f76b0 (prediscord_b1_1214 bb6a06027 / e299bd8e1 / 6a09967d4 / e57f76b0e, pushed, not merged);
+  gates 11 ok, mutants 5 / 5; SqrtInPlace key + CPU-page row; K / K-S skipped by a step rule (not pins '-'; review item).
+  [ ] reviews running: Opus xHigh rv_opus_b1_1214.md + Sonnet High rv_sonnet_b1_1214.md (cut-off 19:00).
+  [ ] F7 GPU run (f7_gpu.sh -Stage b1\f7 -NoBuild) after the driver check.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
