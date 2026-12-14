@@ -1164,7 +1164,12 @@ static void OnInitResourceView(
         break;
       case reshade::api::resource_type::buffer:
         s << ", buffer offset: " << desc.buffer.offset;
-        s << ", buffer size: " << desc.buffer.size;
+        if (desc.format == reshade::api::format::unknown) {
+          s << ", structured count: " << desc.buffer.structured.count;
+          s << ", structured stride: " << desc.buffer.structured.stride;
+        } else {
+          s << ", buffer size: " << desc.buffer.size;
+        }
         break;
       case reshade::api::resource_type::texture_1d:
       case reshade::api::resource_type::texture_2d:
