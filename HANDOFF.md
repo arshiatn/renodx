@@ -848,7 +848,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] line i RUNNING: Opus xHigh rv_opus_p01_1214.md + Sonnet High rv_sonnet_p01_1214.md
   [ ] line j (Opus High): run_cpatch_1214.ps1 + a64_ab patch as a separate file; coord lands the a64_ab edit only AFTER tonight's
   pre-Discord + Discord stages, then re-pin + dry run  [ ] ATN: Q-A 4 starts, Q-B golden control, Q-C SDE, go for Caesar's starts
-- [x] 19:0x RESHADE rs-2 OPUS = SHIP WITH FIXES (rv_opus_rs69_1214.md; 2 MUST / 5 SHOULD / 10 NIT): M1 = Sonnet M1 (swap plan 8 of 17
+- [x] 18:5x RESHADE rs-2 OPUS = SHIP WITH FIXES (rv_opus_rs69_1214.md; 2 MUST / 5 SHOULD / 10 NIT): M1 = Sonnet M1 (swap plan 8 of 17
   folders; tw_install checks ReShade only for attila64); M2 no real-API run yet (runtime suites from 391d709e2 + one a64_ab smoke on
   6.9 with an API-21 twattila build before rs-4). Root-UAV guard exact (crosire 8c5e0a5f not in 6.8.0). S2 gpu_upload next to 3
   `== custom` checks; S3 README "never mix old add-ons". [ ] FIX ROUND RUNNING (Opus xHigh -> reshade69_1214\rs69_fix_1214.md):
