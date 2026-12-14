@@ -937,8 +937,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   refs/backup/deleted_1214/{shc_, hs_1204_base, tt630_1204, codex_83a6}. Job scripts repointed (.before_cleanup_1214):
   fx12_1211 u3k_fx12b / u3k_r1849 + r49pt u3k_r1849pt -> git -C D:\Dev\renodx; s8h_gates $repo -> D:\Dev\renodx; ms35idle
   lifetime jobs $Tree -> hab_merge_1213 (test\tw_helper_lifetime identical to 0370835cb).
-  [ ] after the run: log check (0 errors, keep paths present), worktree prune, R-514 tick, d_agility_heaps_1211.md:12 path ->
-  saved_1214\w1_hcp_1207\out, freed GB to ATN; then GPU work may start again
+  [x] 20:4x DONE (run 1 stopped 20:32 on a false link-target alarm: r835w_1207\build32 pointed into its own folder; check fixed to
+  skip links into the item; run 2 20:32-20:40): 718 / 718 deleted, 0 errors (3 FAIL = re-run saves of worktrees run 1 had already
+  saved + removed), keep paths all present, worktree prune 274 entries (17 worktrees left = main + keeps), main external\ intact.
+  FREED ~696 GB: C: 115 -> 226 GB free, D: 139 -> 718, E: 105 -> 111. R-514 ticked; d_agility_heaps_1211.md REC path ->
+  saved_1214\w1_hcp_1207\out (.before_cleanup_1214). GPU work may start again (held lines wait for their own triggers).
   [ ] LATER deletes, each on its trigger (my picks, ATN 20:1x): a64_20261130_224137_AB (R-063 T3 run or dropped); 17 pre-b11 WPR
   ETLs + 131521 + the 10 b11 ETLs (R-1542 ETL bars closed); C:\RenoDX_hold\d11_dumps_1205 + G1C dumps 12-13 19:18 / 19:40 (after
   the B0 re-read); p14_1207 + p14rb_1211 (ATN's R-801 ruling); s8h_1211 runs (R-828); vpm_1207 + _fogp6 (R-816); watera3_1210,
