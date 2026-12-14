@@ -554,6 +554,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
 - [x] 14:4x R-1856 FABLE CODE-Q = AMEND (fable_r1856_code_q_1214.md 86BBA701; 5 MUST: N1 Anders-Huber geometric mean + PASS
   clause (f), pairs plant per half-bin, Q1 case, V5 PI_F >= 2 each, follow needs a VALID main verdict; no GPU rerun). [ ] ONE
   Opus check + apply RUNNING (d_r1856_1214b.md, judge / job edits). Fable rrg-1f RESUMED.
+- [x] 14:4x PRE-DISCORD ADD-BACK DONE (d_prediscord_1214.md cf79377a): PWUC1 (Pack Warm + Unit Copy ctb, golden in the
+  confirm slot) + NCLW0 (Node Clears / List Warm off, stress); ctb block first; 16-18 starts ~78 min + Discord ~45 = ~2 h 03.
+  [ ] FABLE xHigh bars (fable_prediscord_1214.md) + SONNET High wiring (rv_sonnet_prediscord_1214.md) RUNNING [ ] Opus check
+  [ ] B1 build lane (sqrt own key + PerfFixBlocks w/o K / K-S; Opus xHigh) at the next free slot [ ] script lane + dry runs.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
