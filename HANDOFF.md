@@ -970,6 +970,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [x] 20:5x r1862 exit 4 in 5 s = job bug: Enter-GpuLock -Kind exclusive -NeedRamGb 10 -> gpu_lock.py exit 2 (needs belong to
   shared tickets only). Fixed (r1862_job.ps1.before_lockfix_1214: -NeedRamGb dropped, still exclusive), the failed run's empty
   time\ removed, re-queued as r1862-r2 (.before_r1862r2_1214): started 20:51. f16a6_time / shd3 lock calls checked: fine.
+  [ ] 21:00 R-1862 RESULT exit 2 = BYTES FAIL, TIME PASS. Time: precise - a6 = +0.059 / +0.088 / +0.059 ms (d5 / d5_sh / plain;
+  A/A <= 0.0024). Bytes (ulp_r1862_1214.py / .out): final light differs in 31 / 75 / 35 of 8.29 M texels, max 7 / 11 / 6 ulp
+  (R11G11B10, max rel 8-10 %); f32 added: p50 1-2 ulp, p99 3-11, rare outliers to rel 1.0, 0 sign flips. ATN's condition not met
+  -> ATN Q: official precise (+0.06 ms) or an f64-reference check first. f16a6-time started 21:01.
   [ ] landing after pre-Discord + Discord: back up a64_ab.pre_cpatch_1214.ps1, live = 34d48f2c, patch -p1 -> 56f99081, run_batches
   :38 $AB = '56f99081', runner -DryRun, then a NEW chain -StartAt caesar -CaesarGo
 - [ ] 20:2x R-1856 rev 2 DONE (r1856_1213\d_r1856fix_1214.md 4E100817, answers FB21F5B6): 13 MUST fixed, 0 refused, 19 SHOULD + 12
