@@ -161,9 +161,11 @@ void main(float4 v0 : SV_Position0,
     bounce *= clamp(lerp(smooth, sharp, LB.transport) / max(y0, 0.01f * sh.brightest + 1e-6f), 0.f, 4.f);
   }
   const float share = t_bounce_share.Load(int3(5, 0, 0)).w;
-  // BOUNCE_APPLY_PRECISE: test builds only (B5-c's re-run, tw_apply_round; float_grid.hlsli).
+  // BOUNCE_APPLY_PRECISE: test builds only (B5-c's re-run, tw_apply_round; float_grid.hlsli). max(): a fusion barrier
+  // (f16j_rv_opus_1213 S6): no compile, fxc's or the driver's, may fuse the last product into D5's sum below (a mad), so
+  // D5 adds exactly this `added`. The identity for every `added` >= 0 (each factor is); NaN -> 0.
   BOUNCE_APPLY_PRECISE const float3 added =
-      BounceDiffuseAlbedo(texel) * bounce * LB.strength * ((share > 0.f) ? share : 1.f);
+      max(BounceDiffuseAlbedo(texel) * bounce * LB.strength * ((share > 0.f) ? share : 1.f), 0.f);
   o0 = float4(added, 0.f);
   // D5: the sum to nearest on the light's R11G11B10F grid (FloatGridAddSource), from the light as this draw left it.
   [branch]
