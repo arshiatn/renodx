@@ -299,6 +299,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   PASS, rec headers 179 / 179, rp 197 / 197 headers + exe +4 line shift only + plant blobs = proof's -> no GPU re-proof.
   [ ] 05:0x Opus xHigh + Sonnet High reviews RUNNING (boilplant_pb_1214\rv_*_1214.md); then merge into helper_ab_1201 +
   R-1812 zip from 95DAB1A7 (ms35-s1-r4 carries over by the exe gate) (coord).
+  [x] 05:1x Sonnet APPROVE (0 MUST / SHOULD); Opus APPROVE (0 MUST; S1 rec exe never gated vs a 41aca4c70 rec: LOOK vs
+  0370835cb size + vs tip runs, both explained; N1-N3 style; note gi_state() logs in unified mode, so the reorder was
+  visible). [x] 05:1x MERGED boilplant_pb_1214 03db4b6b3 into helper_ab_1201 = b19e66ae0 (pushed; tree 35eb80e21 = the
+  pb builds' tree; LOOKs stated in the message). [ ] 05:1x R-1812 ROUND RUNNING (Opus Medium): rec gate vs a 41aca4c70
+  rec, stamped install helper from 95DAB1A7, zip in Downloads + ATN's tw_install command.
   [ ] M2 (R-1819, owner coord): unified twin's boiling filter has no known-answer drop test; blocks any 'filter tested'
   claim for unified mode / the twin (C39b 8 / 16 lanes) and S8 (no add-on turns unified PT on before M2 passes). Code: drop
   the #error in rt_path.hlsli BoilTexel, twin takes filter_weight as boil_weight + `|| planted` after its 2nd barrier,
