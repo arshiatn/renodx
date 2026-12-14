@@ -692,6 +692,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   his 7.7.1 source (JSa25/AttilaCPUPerfFix) = ATN's go asked; C-B0 .text hash 0x92cc93e872da306a proves it. Q1-Q7 + R-1745 in the
   report (coord_\report_atn_1214.md, sent). [ ] Sonnet High review RUNNING (rv_sonnet_cpatch_1214.md) [ ] Fable xHigh (bars /
   tests) when under 3 + 1 [ ] one Opus check.
+- [x] 17:0x pd_read OPUS APPLY DONE: 6 / 6 MUST upheld + applied (M5 tighter), S1 rows 1-6 / S2 / S7 done; pd_read 382ab1a1,
+  selftest 81990cac (101 / 101, 137 / 137 mutants), read_bars 79abd3a9 (tags), h_1214 a4b0ebff unchanged; opus_check_fable_pd_read_1214.md.
+  Coord dry run 17:07 exit 0 but on the FALLBACK -> B1r STAGED 17:09: a3_smoke add-on = e03c8c27 (fallback kept as
+  renodx-twattila.addon64.fallback_26025c24_1214); ATN's command gets -PluginDll <P\b1\final_3531359c\renodx_attila64.dll> (no
+  -GateStaged: the batch's own SMK gates B1r). Discord dry run STOPPED on 'a game window runs' = the b1r-f7 queue step's game
+  start (F7 runs a real start, R-1590 form); Discord stays pinned to the fallback until B2 re-pins it. [ ] dry run with -PluginDll
+  after F7 ends.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
