@@ -524,6 +524,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (range 7b2c4c98c^..b471c1b36, incl. the owed f16j4 review). GPU OWED (after the restart): tw_apply_round on the 5090 (secs),
   f16a6_time.ps1 barrier + export cost at 4K (mins), then the A6 game start (D: >= 58.2 GB). BLOCKER: Steam runs ELEVATED
   since the 07:38 boot (pid 13036, path unreadable) -> ATN restarts Steam non-elevated (or the PC restart fixes it).
+- [x] 10:2x R-1856 CODE DONE (r1856_1213\code_r1856_1214.md): judge r1856_judge.py 6C3C88B3 (34 / 34, 31 / 31 mutants), job
+  r1856_job.ps1 37FB94EF (dry run 0; no case-twin vars). T1 judge exit 5 = INVALID V6 (d): cell A flicker plant reads 1 / D
+  1.993 < 2.0 (bimodal tile levels; plant hit a middle tile, median moved 28.5 %); V5 + V6 picture hold. [ ] FABLE ruling on
+  code_questions_1214.md Q1-Q5 RUNNING (fable_r1856_code_q_1214.md) -> ONE Opus check -> judge re-pin -> queue line 'r1856 pic
+  2 6 ...r1856_job.ps1 -Part main' (after the restart).
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
