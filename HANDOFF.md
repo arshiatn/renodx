@@ -635,6 +635,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   CTBD4: 13 starts ~69 min 2.10 GB; fixed a one-folder string bug that would have stopped after cell 1). Dry runs exit 0. At 8 / 4
   threads the plugin takes no cores (MIN_CORES 8) and the contact split falls back (needs 7). [ ] re-run both dry runs after B1r
   is staged; GPU queue must hold no gpu_job.lock at batch start. R-970 rrg-1f ONE Opus xHigh check STARTED (-> 1214e).
+- [x] 16:3x f16 GPU: f16-apply ALL PASS on the 5090 (B5-a', B5-edge, A6, A6-bind, BARRIER, ties, CONTROL, every MUTANT); f16-bind:
+  0 ERROR / CORRUPTION, 2 x the expected unbound-RTV warning, 14 x WARNING #410 (Query End without GetData = the replay tool's own
+  queries, not the binding); output compare FAIL = information (S3o dumped by the old pin d80717b25), as the script says.
+  [ ] f16a6_time (timing, after the B1 rebuild) [ ] A6 game start (a game run: with tonight's batches) [ ] -Check players.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
