@@ -778,6 +778,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   123 FG bar fix + merge, ms35 / f16 / R-1862 timing. Batch time not set yet. NEXT BIG TASK: folder cleanup on C / D / E from
   ATN's pictures (merged / unmerged / old; deletes per item on his yes; keep PT refs, Nsight traces, recordings, iq_refs;
   junctions removed alone first). Note: 'Fable waits for 21:20' was the OLD Max account's 5-hour limit; on Ultra Fable runs now.
+- [x] 18:1x FABLE PART B (helper 123 smoke bars, fable_smoke_h123_1214.md) = FIX FIRST, 7 MUST: B5 VOID by construction (DLSS =
+  backend 0), B1 passes a mid-run crash (exit 1 'SOME FAILED'), RR rows lack HARNESS_RR (RR never ran in 3 of 4), B2 texts match
+  failure lines, device-loss words not matched, VOID never blocks PASS, add-on side has no row. So h123's smoke PASS is NOT a pass.
+  ON HOLD (ATN's focus rule): [ ] smoke reader fix + new RR / FG / add-on rows [ ] merge. Caesar part A also had: ATN questions
+  (4th start ~7 min / golden control start or waiver / Intel SDE download or README line / Q5 void in 7.7.1) -> in the report.
+- [x] 18:1x ATN: CLEANUP REPORT before he is back (~19:45-20:15): what still needs merging, what can go, which 'keep' items are
+  outdated. Inventory: coord_\cleanup_1214\ (wt_verdicts.tsv / wt_report.md: worktrees + branches agent; data_verdicts.tsv /
+  data_report.md: runs / refs / recordings / WPR / D:\Dev dumps agent). Measured: C:\RenoDX_runs 249 GB, D:\RenoDX_runs 308,
+  D:\RenoDX_refs 447, D:\RenoDX_archive 443 (recordings 381), D:\RenoDX_WPR 113, D:\RenoDX_wt 97, .claude\worktrees 35,
+  D:\Dev\tw_recordings 130, D:\Dev\d11_dumps 41, C:\RenoDX_hold 28. NOTHING deleted before ATN's per-item yes.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
