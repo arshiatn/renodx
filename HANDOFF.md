@@ -773,7 +773,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (fable_rrg4r_1214.md), R-970 rrg-5* + Q1-Q3 job scripts (Opus High, r970g5_1214), batch readiness (Opus xHigh,
   scratch\batches_1214: chain pre-Discord -> judge -> Discord -> Caesar behind -CaesarGo). [ ] tick rrg-4..4m boxes in the
   design when merging the lane notes.
-- [x] 18:0x ATN: let the 7 running agents finish; AFTER THAT only (1) tonight's game batches, (2) ReShade 6.9 migration, (3) Caesar's
+- [x] 17:5x ATN: let the 7 running agents finish; AFTER THAT only (1) tonight's game batches, (2) ReShade 6.9 migration, (3) Caesar's
   game batch (if needed). HOLD everything else: R-1856 Opus fix round (after its Fable), R-970 rrg-4r / rrg-5 follow-ups, helper
   123 FG bar fix + merge, ms35 / f16 / R-1862 timing. Batch time not set yet. NEXT BIG TASK: folder cleanup on C / D / E from
   ATN's pictures (merged / unmerged / old; deletes per item on his yes; keep PT refs, Nsight traces, recordings, iq_refs;
