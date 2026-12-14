@@ -284,6 +284,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   the light's reach; arms O (official, equiangular) / P / U ([OURS]); bars before data on a new glow-only feed; T-G 22 rows
   ~4.2 GPU min + C-970g ~9 min. [ ] Fable xHigh math review -> rv_fable_r970_glow_1214.md + Sonnet High fit review ->
   rv_sonnet_r970_glow_1214.md (RUNNING), then one Opus check. [ ] ATN Q1: go for own arms P / U beside O (AGENTS rule).
+  [x] 00:5x FABLE (rv_fable_r970_glow_1214.md 075D9FA9): APPROVE-WITH-FIXES; O / P / U unbiased, CV claims hold. MUST:
+  M1 reference = today's estimator's mean, not the integral (bias ~0.0028 vs the 0.00392 bar -> integral reference arm);
+  M2 arms ranked on one regime (far-torch cell reverses O / P / U; 4th arm O + uniform pdf); M3 energy bar 1 % ~30x looser
+  than the feed -> 0.25 % region + every tile, every arm; M4 Q1 inaccurate (O has own q_k; cost-only reason; uniform pdf
+  has an official origin). SHOULD: arms F ([OURS] floored equiangular) + M (official balance heuristic), 5 seeds, two-sided
+  positive control, tail metric, float rules, coins (U6 part 1 also reads kind 27 0-7 on u6f_fog), units O / P. Models kept
+  in r970g_1213\rv970_fable_1214\. [ ] 04:2x Opus xHigh check of Fable + design fix round for both reviews RUNNING ->
+  opus_check_fable_r970_1214.md + d_r970_glow_1214.md + Q1-Q3 for ATN.
   [ ] ATN Q2: accept removing the distance banding of small far torches (look change). [x] 00:2x rrg-3: FOGTA / FOGTB
   _fog_truth.bin copied to D:\RenoDX_runs\rrb_1212\kept_r970_1214\ + full shas of both and FOG4G_67000_out.bin
   (sha256_1214.txt). [x] 00:2x SONNET (rv_sonnet_r970_glow_1214.md): APPROVE-WITH-FIXES; change points match 7fff86199;
@@ -324,8 +332,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   backup .before_r1590pin_1214); staged via gbo_1204\stage_swap.ps1 -Tag r1590_final (old files in
   stage_backup_20261214_004814_r1590_final; a3_smoke add-on backup .before_r1590_1214). [x] 00:48 DRY RUN OK
   (dry_r1590pin_1214.out): 9 starts (SMK + SB a-d + CTB a-d), ~44 min + 1 min, 1.5 GB on C:; the new plugin adds SMK. Runs
-  ONLY on ATN's word, GPU queue held first. [ ] 00:4x USAGE LIMIT: agents left running (f16j fix round, Fable R-970 math,
-  Opus boil plant check + apply); 04:22 wake-up resumes them. [ ] Opus S-1: render_mt_defaults into stg_1213\gates.sh (coord).
+  ONLY on ATN's word, GPU queue held first. [x] 00:5x USAGE LIMIT stopped the f16j fix round + the boil plant Opus check;
+  [x] 04:2x both resumed (SendMessage). [x] 04:2x Opus S-1: step 'rmd' (tw_render_mt_defaults) added to stg_1213\gates.sh
+  after 'us' (backup .before_rmd_1214; bash -n ok); one run on b11_stage_1213 8f179b3cd: 180 ok, 0 FAIL.
 - [x] 00:15 ms35-s1-r4 STARTED on queue 9 (pin 66B6FD29 / 9B56D394). [x] 00:24 exit 0: B1 0 errors + B4 0 'Off for 10 s'
   on g_reblur / g_sharc / g_aohit / g_play, B2 PASS, PASS B3 t17, N/A B3 t16. [x] 00:2x MERGED ms35idle_1213 0370835cb into
   helper_ab_1201 = 41aca4c70 (pushed). [ ] next: one rec / plain / rp build at 41aca4c70, lab pin switch (S-2) to
