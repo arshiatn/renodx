@@ -864,6 +864,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] ATN: section 1 (~212 GB) [ ] section 2 (after my copy / patch / link steps) [ ] section 3 picks (old AB recordings 233,
   u0r_rec 64.7, bench ETLs 48.8, fx12b partial, w8pt 31, g5_a15b 13, ...) [ ] hs_1204_base / tt630_1204 lost commits
   [ ] astra (Codex) [ ] Haskell toolchain is ATN's  [ ] B0 re-read then RenoDX_hold + older G1C dumps (after the batch)
+- [x] 19:2x WAKE-UP CHECK: nothing stopped. GPU queue 9 alive (pid 13020), idle since 17:45 (lines held: focus rule); 3 agents
+  running (ReShade fix round, Caesar SHOULD fixes + line j, one fork 12 min old: asked for its task); no game, no build slot held,
+  free RAM 23 GB. Next (focus rule): tonight's chain on ATN's word; ReShade + Caesar rounds; cleanup deletes on ATN's yes.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
