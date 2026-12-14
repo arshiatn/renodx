@@ -639,6 +639,18 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   0 ERROR / CORRUPTION, 2 x the expected unbound-RTV warning, 14 x WARNING #410 (Query End without GetData = the replay tool's own
   queries, not the binding); output compare FAIL = information (S3o dumped by the old pin d80717b25), as the script says.
   [ ] f16a6_time (timing, after the B1 rebuild) [ ] A6 game start (a game run: with tonight's batches) [ ] -Check players.
+- [x] 16:4x ATN ANSWERS: batch start = he says when, ~20:00-22:00. R-969: keep Full default (my pick). R-970: Q3 (b) measure X vs
+  M first, Q1 (a) build PX, Q2 (a) accept (it is a fix), Q5 (b) run 16 samples, he decides with the numbers -> design FINAL
+  d_r970_glow_1214e.md C797F7A4 (Opus check of Fable rrg-1f 16:4x: T upheld, P + our stricter rule R [OURS], cases 32 / 33;
+  section 8 byte-equal; opus_check_fable_r970_rrg1f_1214.md F19B543E; R gets its Fable read in rrg-4r) [ ] R-970 code lane in
+  the GPU order. f16: q1 start = NO (skipped); barrier question answered in chat, his OK on [OURS] barrier pending. Skip Sprite
+  Shadow eye check = after the GPU plans. Battle Hand-over: if tonight does not settle it -> ask ATN. CAESAR: offer A1 forms +
+  x87 rounding fix + our scenery sort INSIDE his code (3 of 7 lists), test it; NOT the Soldier Pool -> plan row R-1861, design
+  lane STARTED (Opus xHigh, scratch\cpatch_1214\d_cpatch_1214.md). INSTALL: ATN says I install myself (memory updated):
+  helper122 aside-1208 + zip extracted (95DAB1A7) [ ] add-on rebuild at HEAD running [ ] tw_install dry run + --install.
+- [x] 16:4x FABLE pd_read = AMEND (fable_pd_read_1214.md 8a84dad2; 6 MUST: B-KEEP line, confirm INVALID, no-bar wording,
+  DECIDED vs PROBABLE worse, three-way golden (the one looser spot), 12 [OURS] tags; rulings 3 (a)-(c) uphold part B) [ ] ONE
+  Opus xHigh check + apply RUNNING (new pd_read sha8 -> part A re-pin + dry runs).
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
