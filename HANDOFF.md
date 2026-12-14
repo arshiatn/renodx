@@ -1055,6 +1055,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   RU1 start (+ its golden vs O1). Then Caesar's package (after all game batches, feedback_sol_messages).
   [x] 00:5x agents RESUMED: R-1856 rev 4 + D0 (Opus), Fable P2 (e) look; NEW R-1862 f64 check (Opus xHigh, S\r1862_1214\f64_1215\).
   (1) R-970 Opus check needs no resume (file complete). Queue 9 RESTARTED hidden (WMI pid 21872): only R970G-Q3 left.
+  [ ] 00:54 R970G-Q3 exit 1: SURVIVED 4 / 5 (m14 / b4 / b2 / b3 KILLED; b5 SURVIVED: REF loop < 63u gave mean / reference
+  0.99959, not the predicted -1.6 %). Tree restored byte-equal (clean). Per opus_rrg6_check, Q3 closes rrg-4m and is NOT a Q4
+  gate. Sonnet High reader running (S\r970g_1213\read_q3b5_1215.md: why b5 survived + a replacement mutant). Queue 9 idle.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
