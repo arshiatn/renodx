@@ -886,6 +886,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   Chain numbers updated (Caesar 4 starts, gate 10.5 GB, +~28 min; run_batches 24799969, backup .before_cnum_1214), dry run OK.
   [ ] line j reviews RUNNING (Opus xHigh rv_opus_linej_1214.md + Sonnet High rv_sonnet_linej_1214.md) [ ] AFTER pre-Discord +
   Discord: back up a64_ab, patch -p1 -> 9193e56b, re-pin $AB :38, runner -DryRun  [ ] ATN: go for Caesar's 4 starts, Q-B, Q-C
+- [x] 19:5x RESHADE rv2 FIXES DONE (no repo change; tip still 13869898c): smoke69_a64.ps1 ca81ba9b (per-file restore + marker +
+  -Restore, refuses on gpu_job.lock / quiet_run.lock, needs BATCHES_1214 DONE or -AfterChain; sandbox self-test 3 / 3), reshade_api.py
+  19d72c9f (no-ReShade folder refused unless --first), tw_install.py 02126f8e; gate proof re-run PASS; order smoke69 PASS -> rs-4 ->
+  rs-5. Plan lines added to R-1863 (all_plans backup .before_rs69v2; plan_check 1424 ids, 2 old problems). [ ] rs-4g smoke69 after
+  the chain [ ] merge sdk_1214 then reshade69 [ ] rs-19..rs-27 + G2 / G4 / G6 / G7 + N8 (in R-1863)
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
