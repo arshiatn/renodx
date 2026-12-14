@@ -1,7 +1,8 @@
 # D5 on the GPU with the real apply (d_f16_audit_1212 rev 4, R-1623; tests.cpp): twattila/light_bounce_apply.hlsli under
 # stub_apply_host.hlsli, compiled from this tree with the build's flags (fxc: __SHADER_TARGET_MAJOR / MINOR, NDEBUG,
 # /Gec, /O3), per pixel, per sample (LIGHT_BOUNCE_MSAA), Fast MSAA (+ LIGHT_BOUNCE_PIXEL) and "share" (per pixel, t52's
-# share 0.7: there a mad of `added`'s last product into D5's sum can show; at share 1 it is exact). Three arms:
+# share 0.7 on built f32 ties, tests.cpp: there a mad of `added`'s last product into D5's sum shows; at share 1 it is
+# exact). Three arms:
 #  built   with CONTROL_BOUNCE_APPLY_PRECISE (B5-c's test form, float_grid.hlsli)
 #  player  without it: the form the add-ons ship
 #  mutant  rev 2's form (the sum's step taken as it is, no step up to the f16 grid; a copy of float_grid.hlsli), with

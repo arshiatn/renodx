@@ -5,11 +5,16 @@
  * D5 on the GPU with the real apply (d_f16_audit_1212 rev 4, R-1623; lane f16i_1212): twattila/light_bounce_apply.hlsli
  * built by run.ps1 through stub_apply_host.hlsli (a flat surface, albedo 1) as the add-ons build it: per pixel
  * (light_bounce_apply), per sample under 4x MSAA (light_bounce_apply_ms) and once per pixel under 4x MSAA (Fast MSAA,
- * light_bounce_apply_ms_pixel); "share": per pixel with t52's share 0.7 (texel (5, 0).w; elsewhere unbound: 1), so a
- * mad of `added`'s last product into D5's sum can differ from the source's `added`. An R11G11B10F light of 128 x 64
- * pixels (x 4 samples) filled with d: every float11 / float10 code (0, the subnormals, up to the largest; channels and
- * samples decorrelated; under Fast MSAA every other pixel's samples all equal); bounce texels log-uniform 2^-12..2^13
- * (some 0). The host's order: the light copied (a multisampled copy under MSAA) to t40, then
+ * light_bounce_apply_ms_pixel); "share": per pixel with t52's share 0.7 (texel (5, 0).w; elsewhere unbound: 1) on
+ * built ties (below), where a mad of `added`'s last product into D5's sum shows. An R11G11B10F light of 128 x 64 pixels
+ * (x 4 samples) filled with d: every float11 / float10 code (0, the subnormals, up to the largest; channels and samples
+ * decorrelated; under Fast MSAA every other pixel's samples all equal); bounce texels log-uniform 2^-12..2^13 (some 0).
+ * "share"'s ties: on the pixels of even x and y, d each channel's smallest subnormal and the pixel's own texel alone in
+ * its window (every other texel's alpha 0: weight 0), whose b makes s = RNE_f32(b x 0.7) = M, a midpoint of the
+ * format's grid in the binade where d is half of M's f32 ULP, with b x 0.7 > M exactly. An unfused sum is the f32 tie
+ * M + d, which rounds to M (even); a fused mad's lies above it and rounds up, and the format rounds that up where M's
+ * own tie goes to the even code below (about half). Elsewhere d as above and the bounce of the ties' texels. The host's
+ * order: the light copied (a multisampled copy under MSAA) to t40, then
  *  - the source s: the apply with LB.round_apply 0, blend off, into an RGBA32F twin (its own sample count);
  *  - the raw arm: the apply with LB.round_apply 0 added (ONE / ONE, the host's blend) into a second filled light;
  *  - D5: the apply with LB.round_apply 1 added into the light.
@@ -119,11 +124,12 @@ int main(int argc, char** argv) {
         const size_t value = static_cast<size_t>(y) * table_width + x;
         // Fast MSAA: every other pixel's samples all hold sample 0's light.
         const size_t source = (fast && ((x / samples + y) & 1u) == 0) ? (value - (x % samples)) : value;
+        const bool tie = share && (x % 2u) == 0 && (y % 2u) == 0;
         for (int channel = 0; channel < 3; ++channel) {
           const int bits = FRACTION_BITS[channel];
           const uint32_t codes = 31u << bits;
           const auto code = static_cast<uint32_t>((source * (channel == 0 ? 1u : (channel == 1 ? 7u : 13u)) + channel * 101u) % codes);
-          table[value * 4 + channel] = static_cast<float>(Decode(code, bits));
+          table[value * 4 + channel] = static_cast<float>(Decode(tie ? 1u : code, bits));
         }
         table[value * 4 + 3] = 1.f;
       }
@@ -131,8 +137,28 @@ int main(int argc, char** argv) {
     // The bounce texels: log-uniform 2^-12..2^13 per channel (one in 16 black), alpha 10 (the surface's distance).
     std::mt19937 random(1212);
     std::uniform_real_distribution<float> exponent(-12.f, 13.f);
+    // "share": only the ties' texels, each channel's b for a random midpoint M (see the header).
     std::vector<float> bounce(static_cast<size_t>(WIDTH) * HEIGHT * 4);
     for (size_t texel = 0; texel < static_cast<size_t>(WIDTH) * HEIGHT; ++texel) {
+      if (share) {
+        const bool tie = (texel % WIDTH) % 2u == 0 && (texel / WIDTH) % 2u == 0;
+        for (int channel = 0; channel < 3 && tie; ++channel) {
+          const int bits = FRACTION_BITS[channel];
+          // Above 32 b's steps (x 0.7) can pass over M's half ULP: then another M.
+          float b = 0.f;
+          while (b == 0.f) {
+            const double midpoint = std::ldexp(static_cast<double>((1u << bits) + random() % (1u << bits)) + 0.5, 10 - 2 * bits);
+            float candidate = std::nextafter(std::nextafter(static_cast<float>(midpoint / 0.7), 0.f), 0.f);
+            for (int step = 0; step < 5 && b == 0.f; ++step, candidate = std::nextafter(candidate, INFINITY)) {
+              const double product = double{candidate} * double{0.7f};
+              if (product > midpoint && static_cast<float>(product) == midpoint) b = candidate;
+            }
+          }
+          bounce[texel * 4 + channel] = b;
+        }
+        bounce[texel * 4 + 3] = tie ? 10.f : 0.f;
+        continue;
+      }
       const bool black = (random() % 16u) == 0;
       for (int channel = 0; channel < 3; ++channel) bounce[texel * 4 + channel] = black ? 0.f : std::exp2(exponent(random));
       bounce[texel * 4 + 3] = 10.f;
