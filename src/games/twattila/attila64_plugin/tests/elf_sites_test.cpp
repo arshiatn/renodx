@@ -967,7 +967,9 @@ int wmain(int argc, wchar_t** argv) {
           std::tuple{std::span<const uint32_t>(SQRT_TAIL_JUMPS), uint8_t{0xe9}, game_code::SQRT_TAIL_BYTES}}) {
       for (const uint32_t address : sites) {
         const bool holds_ours = std::memcmp(at(address), written.data(), written.size()) == 0;
-        const bool holds_games = *at(address) == opcode && address + written.size() + word_at(address + 1) == SQRT_PLT;
+        // The rel32 from the site's end, in the game's 32-bit address arithmetic (it wraps below the site).
+        const uint32_t target = address + static_cast<uint32_t>(written.size()) + word_at(address + 1);
+        const bool holds_games = *at(address) == opcode && target == SQRT_PLT;
         count += ((ours ? holds_ours : holds_games) ? 1 : 0);
       }
     }
