@@ -467,6 +467,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   UPHELD, no bar literal moved. New ATN question Q5 (N = 16 test). Recommended totals 36 rows ~7.6 GPU min ~3.6 GB. [ ] Fable
   xHigh delta check of the new / changed bar rules RUNNING (rv_fable_r970_1214c_delta.md; S-1 bands + stop rule, S-4 pick-flip
   pass, MUST-1 INVALID line) -> ONE Opus check -> ATN's Q3 / Q1 / Q2 / Q5.
+- [x] 09:2x f16 FABLE RULING (f16g_1213\fable_ctl_invalid_1214.md; scripts fable_ctl_1214\): R-CONTROL INVALID STANDS. Cause =
+  the TWO-DRAW ORACLE, not D5: the old own-texel plane test flips on rounding noise; 12-13 the D5 draw (round_apply 1) split from
+  the check draw on ~9 % of windows, today 0 (check draw 100 % equal across runs; raw arm followed it 1782 / 1782); left = driver
+  compile state (inferred). A-M1 f16j2 re-run form CLOSED; A-M3 PASS routes withdrawn; A-M4 no start-count fix (13 starts);
+  A-M5 next form: s from D5's own invocation + fusion barrier max(product, 0) in the shipped form. 'precise' has NO player value.
+  B5-own UPHOLD WITH CHANGES (B-M1 +-0.5 ULP, B-M2 share control, B-M3 provenance). Disk: D: 155 GB < 158 per start.
+  [ ] ONE Opus xHigh check + apply text RUNNING (opus_check_fable_ctl_1214.md) [ ] code lane (Opus xHigh) after it
+  [ ] ATN: q1 pin on one start without control? B5-own as a listing bar if no barrier?
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
