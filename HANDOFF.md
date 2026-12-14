@@ -825,6 +825,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
 - [x] 18:3x WORKTREE REFUTE (cleanup_1214\wt_refute.md): 411 / 425 survive; REFUTED hab_merge_1213 (helper_ab_1201 checkout,
   keep), shc_ (156 uncommitted SHaRC lab lines: save patch), hs_1204_base (3 commits in no ref), tt630_1204 (1 commit in no ref);
   10 conditional (copy untracked notes / close R-514 box / re-queued job scripts). Data inventory still running.
+- [x] 18:3x R-970 LANE 2 DONE (r970g_1213\code_r970g5_1214.md; scratch only, worktree r970g5_1214 at bd4a84eb3): rrg-5 harness patch
+  (harness rrg 81455DA5, reproducible), rrg-5j judge g970 A6282BE1 (selftest 75 / 75, mutants 55 / 55, dated before data), rrg-5t
+  job T-G tg_job.ps1, rrg-5m merge, rrg-5d dry + simulated run (caught 2 job bugs). Queue lines READY, NOT QUEUED (focus rule):
+  R970G5-Q5r rrg5_smoke.ps1 (~35 s), R970G-Q1 q1_open_sky_p4.ps1 (~1 min), R970G-Q2 q2_open_sky_p6.ps1 (2-14 min; PRE-M1 not
+  final), R970G-Q3 q3_mutant14.ps1, R970G-Q4 tg_job.ps1 (after rrg-4r fix round + rrg-6 Fable on g970 + Q5r). [ ] tick rrg-5 / 5j
+  / 5s / 5t / 5m / 5d in the design when the R-970 work resumes.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
