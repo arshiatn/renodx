@@ -878,6 +878,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (notes said M2 done). S1 smoke69 restore per-file try/catch + marker + -Restore; S2 refuse while gpu_job.lock held + -AfterChain;
   S3 reshade_api refuses a folder with no ReShade unless --first; S4 rollback reverts pins + ReShadePreset.ini; S5 plan lines.
   [ ] lane resumed for these (no a64_ab edit) [ ] coord adds its plan-line block to all_plans (rs-19..rs-27, smoke gate, N8)
+- [x] 19:4x R-1861 SHOULD FIXES + LINE j DONE (cpatch_1214\impl2_cpatch_1214.md): DLL unchanged d34e7074 (rebuilt after the
+  comment NIT); verdicts.txt 778d1df6 ALL PASS (25 gates, 15 controls fire; new C-A1d Capstone 5.0.7 decode 2325 / 2325; xstate
+  cases g7-g11; real negative reader paths; watch_d / watch_e boundary); patch 01 now 272e7de5 (comment only); package\README_A1.txt
+  + scrub_list.txt; harness README_NOT_FOR_REPO. Runner run_cpatch_1214.ps1 2a7dfeac: live dry run exit 3 "a64_ab patch not landed";
+  patched copy VALID (needs B1r's C8 smoke from pre-Discord SMK). a64_ab_cpatch_1214.patch 4ff16a50 (34d48f2c -> 9193e56b).
+  Chain numbers updated (Caesar 4 starts, gate 10.5 GB, +~28 min; run_batches 24799969, backup .before_cnum_1214), dry run OK.
+  [ ] line j reviews RUNNING (Opus xHigh rv_opus_linej_1214.md + Sonnet High rv_sonnet_linej_1214.md) [ ] AFTER pre-Discord +
+  Discord: back up a64_ab, patch -p1 -> 9193e56b, re-pin $AB :38, runner -DryRun  [ ] ATN: go for Caesar's 4 starts, Q-B, Q-C
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
