@@ -498,7 +498,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   ~40 s GPU, < 1 MB); per trace: SHaRC pass in table + exe sha = arm pin (A 007CE480, B 57C69679) + env line (B scale 50;, A
   none). Offline replay on s2_1214_092528: 10 / 10 OK, swapped arms 10 / 10 refused; dry run exit 0. [ ] Fable xHigh + ONE
   Opus check of the changed validity rules (batch with the next judge checks; GPU held anyway) [ ] then 'ms35-s2-a' queue line.
-- [x] 09:5x R-970 FABLE 1214c DELTA = AMEND (designs\rv_fable_r970_1214c_delta.md 5A1BD0DD): M1 S-4 flip rule can hide a
+- [x] 09:4x R-970 FABLE 1214c DELTA = AMEND (designs\rv_fable_r970_1214c_delta.md 5A1BD0DD): M1 S-4 flip rule can hide a
   bug 3 ways (exact replacement text; mutant: sky glow / 1.01), M2 unit (ii) upper band -> [0.86, 0.93) + [0.93, 0.99], M3 17
   selftest cases / mutants; S1-S7, 10 NITs; no 6.3 bar moved; S-1 stop rule bias-free (0 / 32000 false FAILs). [ ] ONE Opus
   xHigh check + apply -> d_r970_glow_1214d.md RUNNING. [ ] ms35 arm-proof FABLE check RUNNING (ms35_1212\fable_armproof_1214.md)
