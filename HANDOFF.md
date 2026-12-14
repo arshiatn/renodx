@@ -725,6 +725,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   age 30; ~14 GPU-min + 3 lab builds. Plan lines r1856fix-0..12 in R-1856. KEEP main_20261214_162041 bins (6.4 GB) until D0.
   [ ] Sonnet High review RUNNING (rv_sonnet_r1856fix_1214.md) [ ] Fable xHigh bars check RUNNING (fable_r1856fix_1214.md)
   [ ] one Opus fix round [ ] D0 [ ] ATN Q1-Q4 with D0's word. Caesar Fable check: next free slot.
+- [x] 17:2x ATN ANSWERED THE 7 CAESAR QUESTIONS (cpatch_1214\atn_answers_1214.md DAE522CB; R-1861 row): 7.7.1 source
+  FETCHED 17:26 (testbin\attila64_1124\perffix_src_771, v7.7.1 0f1cac8f0fb6, 163 files, SOURCE.txt; his LICENSE = all rights
+  reserved: read / build / run for own use, patched builds to him ONLY). x87 maths = NO port: zip carries our code + numbers
+  (R-1861 p dropped). Licence MIT + Sol 1.3.28 notice (code came from Sol's MIT 1.3.28; 1.3.35+ closed; tests stay on 1.3.59).
+  Final-pass skip not in v1; test = 3 starts in the CPU batch after pre-Discord; row text later; PFP0 in notes: all YES.
+  RULE (memory): Sol + Caesar packages ONCE after ALL tonight's game batches; ATN sends. [ ] Caesar Fable xHigh at a free slot
+  [ ] ONE Opus check: Sonnet M1-M4 + Fable + answers [ ] C-B0 rebuild check on perffix_src_771.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
