@@ -569,6 +569,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   mid-tick, crash rule, restart by ~18:30 + Ensure-Steam gbo_common.ps1:254, pre-build flips). Script work ~5-6 h wall:
   CRITICAL PATH. [ ] a64_ab + runner lane (Opus xHigh) at the next free slot; pd_read.py after the Fable + Opus check.
   Fallback build = fa472a28 (R-1590) unless B1 stamped by ~19:00.
+- [x] 15:1x PRE-DISCORD FABLE = AMEND (prediscord_1214\fable_prediscord_1214.md 5cbe15de; scripts kept in fable_pd_scripts\):
+  7 MUST (one evidence standard DECIDED / PROBABLE; confirm slot by gain / H; V3 never INVALIDs an arm; tick line B >= 125 +
+  quit B 131; step-cost overlap weights, H 1.0 ms; ContactSplit-on H pair 20261213_114724 / 115258; O2 loss >= 3 x A/A both
+  forms); arrows window B 95..120 reproduced on 19 starts; false ON flips 15 % -> 5.7 % (model). [ ] ONE Opus check + apply
+  RUNNING (opus_check_prediscord_1214.md -> d_prediscord_1214b.md + script spec parts A / B) [ ] part A (a64_ab + runner) and
+  part B (pd_read.py + offline re-reads) lanes. Report copy: coord_\report_atn_1214.md.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
