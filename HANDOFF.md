@@ -408,6 +408,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   test. Cause note: 12-13 raw arm R11G11B10F agrees with the RGBA32F check; only round_apply 1 differs, in game only.
   Scripts kept in f16g_1213\fable_f16j2_rules_scripts\. [ ] 04:4x Opus xHigh check + apply RUNNING
   (opus_check_f16j2_rules_1214.md; backups .before_fablerr_1214), then the re-run with no subagent running (coord).
+  [x] 05:2x OPUS CHECK DONE: C1 tighter (same event set, every value but 3 counters, also S3f2 / S3q / S3q2), C2, C3, C4
+  with the off-texel floor 11 (two-count conditional binomial, Przyborowski-Wilenski 1940; 7 was the wrong test) + exact
+  binomial vs the start's own chance share, C5 (A) tightened, C6 q1 word (PASS needs S3q + S3q2), C7 boot time + driver
+  line, C8 decision table, C9; S2 rejected (would loosen). Live: judge 6f9ffc42, job 1265025d (parts S3q2 / S3f2), README
+  d0e50c42 (block dated 05:1x, before data); selftest 13 / 13 + 68 / 68, mutants 21 / 21; dry runs all exit 0; 12-13
+  control PASS (778 off-texel). D: 162 GB: 3 starts fit (158 floor); a 4th needs ~1.3 GB freed, a 5th ~3.1 GB. Runner
+  f16g_1213\f16_rerun_1214.ps1 (S3o -> --control, S3f -> --rerun, S3q -> judge, stop; parse ok). [ ] start it detached
+  (WMI, ShowWindow 0) once f16j4 + Fable R-970 finish and no subagent runs; commit < 32 GB (coord).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
   CONTROL_BOUNCE_APPLY_PRECISE)? Decide after the re-run's q1 word; MSAA timing owed.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
