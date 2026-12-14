@@ -38,7 +38,8 @@
 //     (Crumb); --debug-layer (never --time): the D3D11 debug layer on, its errors and warnings printed ("debug" lines)
 //   --b5c-source (--exact, never --time or --self-test): bounce.sun_draw also runs its B5-c source draws when its dump
 //     holds them: their constants checked, bounce.apply_source / bounce.apply_raw_arm judged as its other outputs and
-//     written to --out; without it they are not replayed (one line says so)
+//     written to --out; without it they are not replayed (one line says so). It also makes and binds A6's export
+//     (bounce.apply_export) at RT1 of the D5 draw, as the host does in dump frames, but does not compare it yet
 //   replay.exe --profile [<exe name> ...]                            the driver profile's filtering keys (NVAPI DRS, read only)
 // Replayed: sss.compute (screen_space_shadows' Compute), ssr.build / ssr.resolve (ssr_hiz), ao_filter.filter, and the
 // draw-hosted ones (d3d11_draw_replay.md 3): ao.draw and bounce.sun_draw through the modules' own callbacks (the tests'
