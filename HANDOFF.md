@@ -349,6 +349,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   = 80364c006's). S1 comment costs, S2 one --b5c-source replay run, NITs. Re-run builds stay valid (shader bytes). [ ]
   04:3x f16j3 FIX ROUND RUNNING (Opus High): define gate + byte proofs + tw_apply_round + S2 replay + NITs, builds
   f16j3_off / f16j3_on; re-run pins untouched.
+  [x] 04:4x FABLE re-run rules (fable_f16j2_rules_1214.md): DO NOT START YET; a broken final can PASS 6 ways, a 2-texel control
+  validates. C1 same conditions on PASS, C2 same view (masks <= 1 % [OURS]), C3 uncovered-changed = 0, C4 control floors
+  (>= 37 misses, >= 7 off own texel, alpha 0.001 [OURS]), C5 cache history (final counts only with a valid S3q FAIL or a
+  2nd S3f PASS), C6 q1 judged word (+ S3q2 to drop precise), C7 one block (same driver, <= 2 h [OURS]), C8 scope, C9 self
+  test. Cause note: 12-13 raw arm R11G11B10F agrees with the RGBA32F check; only round_apply 1 differs, in game only.
+  Scripts kept in f16g_1213\fable_f16j2_rules_scripts\. [ ] 04:4x Opus xHigh check + apply RUNNING
+  (opus_check_f16j2_rules_1214.md; backups .before_fablerr_1214), then the re-run with no subagent running (coord).
   [ ] ATN: +20 % plain / +14 % SH apply cost of `precise` (15 add-ons) before any merge; MSAA timing owed.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
