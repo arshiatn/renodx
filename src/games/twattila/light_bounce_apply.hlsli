@@ -170,8 +170,15 @@ void main(float4 v0 : SV_Position0,
   // 1 - x in every includer), the bounce (non-negative weights and lerps of non-negative texels), the SH gain (clamped to
   // [0, 4] above), LB.strength (every host skips the draw unless > 0) and share (> 0, or 1). Its only value changes:
   // NaN -> 0, and -0 may come back +0 (D3D11.3 3.1.3.2), which makes no difference after the add.
+  // CONTROL_BOUNCE_APPLY_NO_BARRIER (test builds only: R-1862's replay_precise, with CONTROL_BOUNCE_APPLY_PRECISE): the
+  // official form alone, `precise` without the barrier, judged byte for byte and timed against the players' barrier.
+#if defined(CONTROL_BOUNCE_APPLY_NO_BARRIER)
+  BOUNCE_APPLY_PRECISE const float3 added =
+      BounceDiffuseAlbedo(texel) * bounce * LB.strength * ((share > 0.f) ? share : 1.f);
+#else
   BOUNCE_APPLY_PRECISE const float3 added =
       max(BounceDiffuseAlbedo(texel) * bounce * LB.strength * ((share > 0.f) ? share : 1.f), 0.f);
+#endif
   o0 = float4(added, 0.f);
   // A6's export: this invocation's own `added`, the very value D5 adds below. Compiled into every build, so the judged
   // bytes are the players'. The host's contract (D3D11.3 4.1.6, 17.6, 17.15): nothing bound at RT1, or RT1 masked
