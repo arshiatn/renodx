@@ -1071,6 +1071,8 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   b5r = REF's sum / 65 (rt_fog :272 anchor unique; -1.54 % = 3.1 x the bar) in q3_mutants_rrg4r.ps1 (.before_b5r_1215; header
   line fixed; -DryRun -Only b5r pins ok). [ ] Queued R970G-Q3b (-Only b5r) on queue 9 (.before_q3b_1215). rrg-4m closes on
   b5r KILLED. Design texts d_r970_glow_1214b/c/e still say -1.6 % (fix with the next R-970 design edit).
+  [x] 00:58 R970G-Q3b exit 0: b5r KILLED (REF (i) 0.98421 / linear 0.98430 = the prediction to 4 digits); tree clean.
+  rrg-4m CLOSED: Q3 = 5 / 5 killed (m14, b4, b2, b3 at 00:54 + b5r). Queue 9 idle.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
