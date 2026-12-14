@@ -475,6 +475,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   B5-own UPHOLD WITH CHANGES (B-M1 +-0.5 ULP, B-M2 share control, B-M3 provenance). Disk: D: 155 GB < 158 per start.
   [ ] ONE Opus xHigh check + apply text RUNNING (opus_check_fable_ctl_1214.md) [ ] code lane (Opus xHigh) after it
   [ ] ATN: q1 pin on one start without control? B5-own as a listing bar if no barrier?
+- [ ] 09:3x TWO GPU TIMEOUTS under Nsight: nvlddmkm 153 at 09:34:33 (ms35-s2-r forest_a2, rec_hab; trace itself complete,
+  4 frames, 83.6 ms) and 09:36:43 (c969-ns r49_a1, rrb_s2 harness) -> both jobs SAFETY STOP exit 8. 9 ms35 traces 09:25-09:34
+  clean. WER 206 x 1001 at 09:34:40 = old backlog flush (178 x 141), not today. No other GPU job; Wallpaper Engine + NVIDIA
+  Broadcast up since the 07:38 boot. Like 12-12 (reset -> Nsight broken until restart). shd3-* RE-HELD 09:37 (backup
+  .before_tdrhold_0938; shd3-s had not started). ALL GPU JOBS HELD until a PC restart (ATN's OK: a restart ends this session +
+  its wake-ups). [ ] root cause after the restart (one clean re-run of forest_a2 + r49_a1 first).
+- [ ] 09:3x ms35 S2 ARM PROOF BUG: every play log 57 B (only the DRED line) -> arm B 'NOT READ (no scene scale 50)', arm A
+  passes only by an ABSENT line (blind). Opus High fix lane RUNNING (ms35_1212\fix_armproof_1214.md; positive proof per arm,
+  dry run only). R-1856 FIX ROUND DONE (r1856_1213\d_r1856_1214.md 68293DD1, opus_check_fable_r1856_1214.md 4210C023; 31
+  rows ~7.5 GPU min ~5.4 GB; optional Fable look N1-N4 = plan line r1856-0) [ ] r1856 judge / job code lane (Opus xHigh).
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
