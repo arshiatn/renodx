@@ -2176,7 +2176,7 @@ int main(int argc, char** argv) {
         std::unordered_map<uint64_t, uint64_t> sizes;
         reshade::api::device_api get_api() const override { return reshade::api::device_api::d3d9; }
         reshade::api::resource_desc get_resource_desc(reshade::api::resource resource) const override {
-          return {sizes.at(resource.handle), reshade::api::memory_heap::cpu_to_gpu, reshade::api::resource_usage::vertex_buffer};
+          return {sizes.at(resource.handle), reshade::api::memory_heap::upload, reshade::api::resource_usage::vertex_buffer};
         }
       } game_device;
       mock::CommandList proxy_list;
