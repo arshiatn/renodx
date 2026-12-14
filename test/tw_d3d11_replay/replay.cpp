@@ -36,9 +36,9 @@
 //     the open OwnPass (3.6, S6)
 //   --crumbs (--exact, never --time): each draw-hosted replay's passes one at a time, a "crumb" line as each finishes
 //     (Crumb); --debug-layer (never --time): the D3D11 debug layer on, its errors and warnings printed ("debug" lines)
-//   --b5c-source (--exact, never --time): bounce.sun_draw also runs its B5-c source draws when its dump holds them:
-//     their constants checked, bounce.apply_source / bounce.apply_raw_arm judged as its other outputs and written to
-//     --out; without it they are not replayed (one line says so)
+//   --b5c-source (--exact, never --time or --self-test): bounce.sun_draw also runs its B5-c source draws when its dump
+//     holds them: their constants checked, bounce.apply_source / bounce.apply_raw_arm judged as its other outputs and
+//     written to --out; without it they are not replayed (one line says so)
 //   replay.exe --profile [<exe name> ...]                            the driver profile's filtering keys (NVAPI DRS, read only)
 // Replayed: sss.compute (screen_space_shadows' Compute), ssr.build / ssr.resolve (ssr_hiz), ao_filter.filter, and the
 // draw-hosted ones (d3d11_draw_replay.md 3): ao.draw and bounce.sun_draw through the modules' own callbacks (the tests'
@@ -4197,8 +4197,8 @@ int main(int argc, char** argv) {
   crumbs = std::ranges::find(arguments, "--crumbs") != arguments.end();
   const bool debug_layer = std::ranges::find(arguments, "--debug-layer") != arguments.end();
   b5c_source = std::ranges::find(arguments, "--b5c-source") != arguments.end();
-  if (b5c_source && (option("--exact").empty() || !option("--time").empty())) {
-    std::printf("--b5c-source: --exact only, never --time (refused)\n");
+  if (b5c_source && (option("--exact").empty() || !option("--time").empty() || !option("--self-test").empty())) {
+    std::printf("--b5c-source: --exact only, never --time or --self-test (refused)\n");
     return 2;
   }
   for (const auto& [flag, on] : {std::pair{"--log-shaders", log_shaders}, std::pair{"--crumbs", crumbs}, std::pair{"--debug-layer", debug_layer}}) {
