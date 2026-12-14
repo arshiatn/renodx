@@ -221,6 +221,7 @@ struct DeviceObjects {
   ComPtr<ID3D11PixelShader> apply_msaa_pixel;
   ComPtr<ID3D11BlendState> replace_blend;
   ComPtr<ID3D11BlendState> add_blend;
+  ComPtr<ID3D11BlendState> export_blend;  // add_blend with A6's export at RT1 unblended (pass dump frames)
   ComPtr<ID3D11RasterizerState> rasterizer;
   ComPtr<ID3D11DepthStencilState> no_depth;
   ComPtr<ID3D11Buffer> constants;
@@ -238,9 +239,11 @@ struct DeviceObjects {
   ComPtr<ID3D11ShaderResourceView> light_samples_srv;
   bool light_samples_failed = false;
   // B5-c (pass dump frames, an R11G11B10F light without MSAA): the apply's source (today's, blend off; alpha 0 where it
-  // drew, 1 elsewhere) and the raw arm (today's apply added into a copy of the light as the draw left it).
+  // drew, 1 elsewhere) and the raw arm (today's apply added into a copy of the light as the draw left it). A6: the export,
+  // the apply draw's own `added` at its SV_Target1 (blend off; alpha 0 where it drew, 1 elsewhere).
   frame_history::Target apply_source;
   frame_history::Target raw_arm;
+  frame_history::Target apply_export;
   PreparedTarget prepared_light;
   PreparedTarget prepared_geometry;
   UINT prepared_levels = 0;
@@ -311,7 +314,9 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     objects.device = device;
     D3D11_BLEND_DESC replace = {};
     replace.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-    D3D11_BLEND_DESC add = {};
+    // Independent: the apply's SV_Target1 (A6's export) never writes into a target the game has bound beside its light
+    // (RT1..7 write nothing); export: RT1 the export, unblended.
+    D3D11_BLEND_DESC add = {.IndependentBlendEnable = TRUE};
     add.RenderTarget[0] = {
         .BlendEnable = TRUE,
         .SrcBlend = D3D11_BLEND_ONE,
@@ -323,6 +328,8 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
         .RenderTargetWriteMask = static_cast<UINT8>(D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN
                                                     | D3D11_COLOR_WRITE_ENABLE_BLUE),
     };
+    D3D11_BLEND_DESC with_export = add;
+    with_export.RenderTarget[1].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
     const D3D11_RASTERIZER_DESC rasterizer = {
         .FillMode = D3D11_FILL_SOLID,
         .CullMode = D3D11_CULL_NONE,
@@ -339,6 +346,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
         || FAILED(device->CreatePixelShader(__light_bounce_levels.data(), __light_bounce_levels.size(), nullptr, objects.levels.GetAddressOf()))
         || FAILED(device->CreateBlendState(&replace, objects.replace_blend.GetAddressOf()))
         || FAILED(device->CreateBlendState(&add, objects.add_blend.GetAddressOf()))
+        || FAILED(device->CreateBlendState(&with_export, objects.export_blend.GetAddressOf()))
         || FAILED(device->CreateRasterizerState(&rasterizer, objects.rasterizer.GetAddressOf()))
         || FAILED(device->CreateDepthStencilState(&no_depth, objects.no_depth.GetAddressOf()))
         || FAILED(device->CreateBuffer(&constants, nullptr, objects.constants.GetAddressOf()));
@@ -359,6 +367,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   objects.light_samples_failed = false;
   objects.apply_source = {};
   objects.raw_arm = {};
+  objects.apply_export = {};
   objects.prepared_light = {};
   objects.prepared_geometry = {};
   objects.traced = {};
@@ -877,10 +886,13 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     // B5-c (d_f16_audit_1212 4; pass dump frames, an R11G11B10F light without MSAA: the dump copies no multisampled
     // resource): the light as this draw left it into the raw arm, before the apply.
     bool source_dump = pass_dump::Recording() && !msaa && light_view.Format == DXGI_FORMAT_R11G11B10_FLOAT;
-    if (source_dump && !objects.apply_source.texture) {
+    // Made together, the export last (its view: all three made).
+    if (source_dump && !objects.apply_export.srv) {
       source_dump = frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, light_desc.Format, &objects.raw_arm)
                     && frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R32G32B32A32_FLOAT,
-                                                 &objects.apply_source);
+                                                 &objects.apply_source)
+                    && frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                                 &objects.apply_export);
     }
     if (source_dump) {
       native->CopyResource(objects.raw_arm.texture.Get(), light_texture.Get());
@@ -895,7 +907,17 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       sh_inputs = {bounce_sh.direction.srv.Get(), bounce_sh.zonal.srv.Get(), nullptr, nullptr};
       native->PSSetShaderResources(internal::SH_VIEWS_SLOT, internal::SH_VIEW_COUNT, sh_inputs.data());
     }
-    native->OMSetBlendState(objects.add_blend.Get(), nullptr, 0xFFFFFFFF);
+    // A6 (fable_ctl_invalid_1214 A6.1): in a dump frame the apply draw itself (this one, D5's when it rounds) also writes
+    // its own `added` (SV_Target1) unblended into the export: cleared to alpha 1, the apply writes 0 where it draws.
+    constexpr std::array<FLOAT, 4> NOT_DRAWN = {0.f, 0.f, 0.f, 1.f};
+    if (source_dump) {
+      native->ClearRenderTargetView(objects.apply_export.rtv.Get(), NOT_DRAWN.data());
+      const std::array<ID3D11RenderTargetView*, 2> apply_targets = {game_target_pointers[0], objects.apply_export.rtv.Get()};
+      native->OMSetRenderTargets(static_cast<UINT>(apply_targets.size()), apply_targets.data(), game_depth.Get());
+      native->OMSetBlendState(objects.export_blend.Get(), nullptr, 0xFFFFFFFF);
+    } else {
+      native->OMSetBlendState(objects.add_blend.Get(), nullptr, 0xFFFFFFFF);
+    }
     const ComPtr<ID3D11PixelShader>& apply =
         (msaa ? (runtime.apply_per_pixel ? objects.apply_msaa_pixel : objects.apply_msaa) : objects.apply);
     native->PSSetShader(apply.Get(), nullptr, 0);
@@ -911,7 +933,6 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     if (source_dump) {
       runtime.settings.round_apply = 0.f;
       upload("bounce.constants_source");
-      constexpr std::array<FLOAT, 4> NOT_DRAWN = {0.f, 0.f, 0.f, 1.f};
       native->ClearRenderTargetView(objects.apply_source.rtv.Get(), NOT_DRAWN.data());
       native->OMSetBlendState(objects.replace_blend.Get(), nullptr, 0xFFFFFFFF);
       native->OMSetRenderTargets(1, objects.apply_source.rtv.GetAddressOf(), game_depth.Get());
@@ -922,6 +943,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       native->OMSetRenderTargets(static_cast<UINT>(game_target_pointers.size()), game_target_pointers.data(), game_depth.Get());
       pass_dump::Resource(native, "bounce.apply_source", objects.apply_source.texture.Get());
       pass_dump::Resource(native, "bounce.apply_raw_arm", objects.raw_arm.texture.Get());
+      pass_dump::Resource(native, "bounce.apply_export", objects.apply_export.texture.Get());
     }
 
     native->PSSetShader(game_shader.Get(), nullptr, 0);

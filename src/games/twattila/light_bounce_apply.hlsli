@@ -111,7 +111,8 @@ void main(float4 v0 : SV_Position0,
 #if defined(LIGHT_BOUNCE_MSAA) && !defined(LIGHT_BOUNCE_PIXEL)
           uint sample_index : SV_SampleIndex,
 #endif
-          out float4 o0 : SV_Target0) {
+          out float4 o0 : SV_Target0,
+          out float4 o1 : SV_Target1) {
 #if defined(LIGHT_BOUNCE_MSAA) && !defined(LIGHT_BOUNCE_PIXEL)
   bounce_sample = sample_index;
 #endif
@@ -167,6 +168,10 @@ void main(float4 v0 : SV_Position0,
   BOUNCE_APPLY_PRECISE const float3 added =
       max(BounceDiffuseAlbedo(texel) * bounce * LB.strength * ((share > 0.f) ? share : 1.f), 0.f);
   o0 = float4(added, 0.f);
+  // A6's export (fable_ctl_invalid_1214 A6.1): this invocation's own `added`, the very value D5 adds below. Compiled into
+  // every build, so the judged bytes are the players'; only a pass dump frame's host binds a target there (Total War:
+  // light_bounce.hpp), every other draw has none at SV_Target1 and the write goes nowhere.
+  o1 = float4(added, 0.f);
   // D5: the sum to nearest on the light's R11G11B10F grid (FloatGridAddSource), from the light as this draw left it.
   [branch]
   if (LB.round_apply > 0.f) {
