@@ -599,6 +599,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   gates 11 ok, mutants 5 / 5; SqrtInPlace key + CPU-page row; K / K-S skipped by a step rule (not pins '-'; review item).
   [ ] reviews running: Opus xHigh rv_opus_b1_1214.md + Sonnet High rv_sonnet_b1_1214.md (cut-off 19:00).
   [ ] F7 GPU run (f7_gpu.sh -Stage b1\f7 -NoBuild) after the driver check.
+- [x] 16:1x ATN: the final last ride's census also checks whether render, battle, draw and the other single-thread work can
+  be multithreaded -> plan row R-1860 (after R-1859; backup all_plans_1127.md.before_r1860). plan_check: 1421 ids, 2 old
+  problems (R-1542 / R-1590 named in the b11_stage merge commit while open by design).
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
