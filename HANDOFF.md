@@ -873,6 +873,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   36 branch builds = 21 refused; backup tw_install.py.before_rs69_1214); M2 suites 22 / 22 x64 + x86 on 6.9.0, load proof 8 / 8 at 4K;
   smoke69_a64.ps1 written (swaps a3_smoke staging only; run AFTER the chain: -Check, -DryRun, run). 6 SHOULD commits; builds 21 + 15
   0 errors. [ ] Opus xHigh delta review RUNNING (rv2_opus_rs69_1214.md) [ ] smoke69 after the chain [ ] merge after sdk_1214
+- [x] 19:4x RESHADE DELTA REVIEW = APPROVE WITH FIXES (rv2_opus_rs69_1214.md; 1 MUST / 5 SHOULD / 9 NIT): code commits exact;
+  gate fails closed, version map = upstream tags, 72 LTO builds read right. M1: merge order must be smoke69 PASS -> rs-4 -> rs-5
+  (notes said M2 done). S1 smoke69 restore per-file try/catch + marker + -Restore; S2 refuse while gpu_job.lock held + -AfterChain;
+  S3 reshade_api refuses a folder with no ReShade unless --first; S4 rollback reverts pins + ReShadePreset.ini; S5 plan lines.
+  [ ] lane resumed for these (no a64_ab edit) [ ] coord adds its plan-line block to all_plans (rs-19..rs-27, smoke gate, N8)
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
