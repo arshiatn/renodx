@@ -56,6 +56,9 @@ static const float3 FOG_GLOW_LUMINANCE = float3(0.2126f, 0.7152f, 0.0722f);  // 
 // the build is X. FOG_GLOW_ARM_M: the official distance pdfs mixed (the arm X must beat, ATN Q3 = b); FOG_GLOW_ARM_PX: X
 // with the bright lights' own mean (ATN Q1 = a); FOG_GLOW_REFERENCE: the integral itself, for the tests' bars. One at a
 // time: a build with two would silently be one of them.
+#if defined(FOG_GLOW_ARM_O)
+#error "rt_fog: there is no glow arm O (ATN Q3 = b: not built)"
+#endif
 #if defined(FOG_GLOW_ARM_M) + defined(FOG_GLOW_ARM_PX) + defined(FOG_GLOW_REFERENCE) > 1
 #error "rt_fog: at most one glow arm define"
 #endif
@@ -102,7 +105,9 @@ GlowChordOf GlowChord(uint light, float3 camera, float3 direction, float range) 
   chord.h = length(to_light - chord.s0 * direction);
   chord.reach = max(lights[light].w, 1e-3f);
   chord.linear_falloff = LightLinear(light);
-  if (chord.h >= chord.reach) return chord;
+  // Written so a NaN or infinite light position fails it too: no chord, as FogLightAt's saturate gave such a light (h NaN
+  // would pass `h >= reach` and FMax / FMin would make [0, range] its chord).
+  if (!(chord.h < chord.reach)) return chord;
   const float half_chord = sqrt((chord.reach - chord.h) * (chord.reach + chord.h));
   chord.ta = max(chord.s0 - half_chord, 0.f);
   chord.tb = min(chord.s0 + half_chord, range);
@@ -118,7 +123,8 @@ GlowChordOf GlowChord(uint light, float3 camera, float3 direction, float range) 
 // drawn by the light's own falloff on its chord [OURS, derived: Kulla and Fajardo 2012's rule (the pdf follows the light's
 // falloff along the ray; their equiangular pdf is that rule for 1 / d^2) applied to the game's falloff; no tuned constant;
 // d_r970_glow 2.2, ATN Q3]. Inverted by NewtonBisection [pbrt-v4 util/math.h:661-694, as SampleSmoothStep
-// util/sampling.h:294-303]: from pbrt's linear start, stop at |F - y J| < 1e-5 J or a bracket under 1e-4 m. Float rules
+// util/sampling.h:294-303]: from pbrt's linear start, stop at |F - y J| < 1e-5 J or a bracket under 1e-4 m [OURS: float
+// rules; pbrt's are 1e-6 absolute on both]. Float rules
 // (3.2 step 3): a falloff of 0 or less at a point bisects as an explicit test (pbrt relies on a NaN compare after a
 // division by 0; rt_fog builds -O3 without -Gis); at most `cap` evaluations, then the next point the iteration would
 // evaluate (the Newton point strictly inside the bracket, else the midpoint): never outside [ta, tb].
@@ -294,7 +300,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     float share = 0.f;  // C_k, the running share
     uint next = 0u;     // the first sample not yet placed
 #if defined(FOG_GLOW_ARM_M)
-    // M's one coin a texel, shared by every light with an odd count: each light's estimate is unbiased given it.
+    // M's one coin a texel, shared by every light with an odd count, draws the odd sample's technique [OURS: an odd count
+    // cannot split in half; the coin gives each technique n_k / 2 samples on average, the design's "half the samples
+    // each"; any fixed split is unbiased too (Veach 1997 9.2), so the coin is the only own part]: each light's estimate is
+    // unbiased given it.
     const float mix_coin = Random(uint4(id.xy, frame, DIM_FOG_JITTER + FOG_GLOW_COIN_MIX));
 #endif
     [loop]
@@ -310,7 +319,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(FOG_GLOW_ARM_M)
       // M: floor(n_k / 2) samples equiangular [Kulla and Fajardo 2012], the rest uniform on [ta, tb] (free-flight
       // sampling's no-extinction limit [Falcor HomogeneousVolumeSampler.slang:110; pbrt-v4 media.h:768]); an odd count's
-      // extra sample by the coin; one sample alone: the one-sample model, 1/2 each [Veach 1997 9.2.4].
+      // extra sample by the coin [OURS, above]; one sample alone: the one-sample model, 1/2 each [Veach 1997 9.2.4].
       const uint equiangular_count = count / 2u + ((((count & 1u) != 0u) && mix_coin < 0.5f) ? 1u : 0u);
       const float equiangular_share = (count == 1u) ? 0.5f : (float(equiangular_count) / count);
       const float3 equiangular = GlowEquiangular(chord);
@@ -329,7 +338,9 @@ void main(uint3 id : SV_DispatchThreadID) {
         float t;
         if (stratum < equiangular_count) {
           const float y = (stratum + eta) / equiangular_count;
-          // Clamped: tan's rounding may step past the chord's end [a float rule, as X's "never outside [ta, tb]"].
+          // Clamped: tan's rounding may step past the chord's end [a float rule, as X's "never outside [ta, tb]": exact
+          // maths keeps t inside; in float32 it misses only at y = 1 or an end angle, up to 0.66 m on a ray through the
+          // light (h' 1e-4, w 40), under 1e-7 of samples (Fable rrg-4r ruling a)].
           t = clamp(chord.s0 + equiangular.x * tan(equiangular.y + y * (equiangular.z - equiangular.y)), chord.ta, chord.tb);
         } else {
           t = chord.ta + (stratum - equiangular_count + eta) / (count - equiangular_count) * (chord.tb - chord.ta);
