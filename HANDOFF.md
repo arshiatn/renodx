@@ -431,7 +431,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   control PASS (778 off-texel). D: 162 GB: 3 starts fit (158 floor); a 4th needs ~1.3 GB freed, a 5th ~3.1 GB. Runner
   f16g_1213\f16_rerun_1214.ps1 (S3o -> --control, S3f -> --rerun, S3q -> judge, stop; parse ok). [x] 05:33 STARTED
   detached (WMI pid 22300, ShowWindow 0) with no subagent running; commit 23.9 GB, free RAM 18.5 GB, D: 162.3 GB, C:
-  144.2 GB; log runs\rerun_*.log. [ ] results -> rules 3-5 (S3q2 / S3f2) (coord).
+  144.2 GB; log runs\rerun_*.log. [x] 05:38 S3o exit 0 (runs\20261214_053337_S3o, dump D:\RenoDX_runs\f16g_1213\
+  dump_20261214_053337_S3o); judge --control exit 5: R-CONTROL INVALID — the OLD build PASSED B5-c today (1 candidate
+  row, 1 D5 draw judged, 0 FAIL): the 12-13 failure (39,984 misses) did not recur. Batch stopped by rule 1; not
+  retried unchanged. [ ] 05:4x Fable xHigh RUNNING (fable_ctl_invalid_1214.md): why it passed (12-13 S3 vs today: draws
+  judged, frame, compile state, env), the next batch form, + PART B rule on tw_apply_round's new B5-own bar; then one
+  Opus check. [ ] f16j4 code reviews after that ruling. [ ] 05:4x R-970 Opus check + apply of Fable's delta RUNNING
+  (d_r970_glow_1214b.md).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
   CONTROL_BOUNCE_APPLY_PRECISE)? Decide after the re-run's q1 word; MSAA timing owed.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
