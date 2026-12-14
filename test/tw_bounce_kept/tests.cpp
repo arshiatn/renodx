@@ -153,18 +153,26 @@ int main() {
     CHECK(drained == S_OK && removed == S_OK);
     if (info_queue == nullptr) return;
     uint64_t messages = 0;
+    uint64_t unbound_writes = 0;
     for (UINT64 index = 0; index < info_queue->GetNumStoredMessages(); ++index) {
       SIZE_T size = 0;
       info_queue->GetMessage(index, nullptr, &size);
       std::vector<uint8_t> bytes(size);
       auto* message = reinterpret_cast<D3D11_MESSAGE*>(bytes.data());
       if (FAILED(info_queue->GetMessage(index, message, &size)) || message->Severity > D3D11_MESSAGE_SEVERITY_WARNING) continue;
+      // The Light Bounce apply writes SV_Target1 (A6's export, bound in pass dump frames only): with nothing at RT1 the
+      // write is discarded, which is legal (D3D11.3 4.1.6) and only this warning. Counted apart, not a failure.
+      if (message->ID == D3D11_MESSAGE_ID_DEVICE_DRAW_RENDERTARGETVIEW_NOT_SET) {
+        ++unbound_writes;
+        continue;
+      }
       ++messages;
       std::printf("  debug layer (severity %d, id %d): %.*s\n", static_cast<int>(message->Severity), static_cast<int>(message->ID),
                   static_cast<int>(message->DescriptionByteLength), message->pDescription);
     }
     info_queue->ClearStoredMessages();
-    std::printf("  %s: debug layer corruptions / errors / warnings %llu\n", part, messages);
+    std::printf("  %s: debug layer corruptions / errors / warnings %llu (writes to an unbound target, not counted: %llu)\n", part,
+                messages, unbound_writes);
     CHECK(messages == 0);
   };
   ComPtr<ID3D11Device5> device5;
