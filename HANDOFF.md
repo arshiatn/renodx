@@ -848,6 +848,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] line i RUNNING: Opus xHigh rv_opus_p01_1214.md + Sonnet High rv_sonnet_p01_1214.md
   [ ] line j (Opus High): run_cpatch_1214.ps1 + a64_ab patch as a separate file; coord lands the a64_ab edit only AFTER tonight's
   pre-Discord + Discord stages, then re-pin + dry run  [ ] ATN: Q-A 4 starts, Q-B golden control, Q-C SDE, go for Caesar's starts
+- [x] 19:0x RESHADE rs-2 OPUS = SHIP WITH FIXES (rv_opus_rs69_1214.md; 2 MUST / 5 SHOULD / 10 NIT): M1 = Sonnet M1 (swap plan 8 of 17
+  folders; tw_install checks ReShade only for attila64); M2 no real-API run yet (runtime suites from 391d709e2 + one a64_ab smoke on
+  6.9 with an API-21 twattila build before rs-4). Root-UAV guard exact (crosire 8c5e0a5f not in 6.8.0). S2 gpu_upload next to 3
+  `== custom` checks; S3 README "never mix old add-ons". [ ] FIX ROUND RUNNING (Opus xHigh -> reshade69_1214\rs69_fix_1214.md):
+  both reviews, tw_install gate (backup .before_rs69_1214), runtime suites, 6.9 smoke job written not run  [ ] 6.9 smoke AFTER
+  tonight's batches  [ ] merge sdk_1214 first, reshade69 after  [ ] per-game swaps (ReShade + add-on together) after the batches
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
