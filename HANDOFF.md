@@ -326,6 +326,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   exit 0. [ ] 04:2x Fable xHigh on the re-run rules (fable_f16j2_rules_1214.md) + Opus xHigh / Sonnet High code reviews
   (f16j2_rv_*_1214.md) RUNNING; then one Opus check of Fable; then the re-run with no subagent running (coord).
   [ ] ATN: +20 % plain / +14 % SH apply cost of `precise` (15 add-ons) before any merge; MSAA timing owed.
+- [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
+  f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
+  slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
+  (wave 2.1), R-1856 fix round (2.4); c969-ns / shd3 timing steps wait for a quiet window.
 - [ ] 00:1x R-1590 FIX ROUND gates so far: render_mt defaults 180 ok; mutant r6 FAILS as it must; add-ons 61 warnings; plugin
   0 failures, A2 same bytes eaa946b4; tw_unit_shadows x64 / x86 pass; F7 111 / 111 incl. revision-6 cases; F7 mutant r6 FAILS
   as it must. [x] 00:3x DONE: 5378f4b80 (Attila64SettingsRevision 6 clears a saved FatigueMemo, addon.cpp:4633) +
