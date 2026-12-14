@@ -658,6 +658,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   6x8 r0c1, seed 205000; |J| 3), flicker NOT RESOLVED. Design 7 'FAIL on cell B only (RB1)': the patches come from the trace's
   own reuse -> FIX LANE on the guide's ReSTIR items (permutation sampling reach; randomise the temporal reuse step) against
   RTXDI's defaults [NV: guide 3.5], plus the composite arm. [ ] fix lane (Opus High) in the GPU order when a slot frees.
+- [x] 16:5x ATN: BARRIER = yes, IF 100 % sure it is not broken vs the official `precise` AND faster -> R-1862 proof job (barrier
+  vs precise byte equality on every replay frame / variant + same-run base / barrier / precise timing at 4K) [ ] implementer at
+  the next free slot. ATN: 'use the newest versions always' (memory feedback_newest_sdks): SL 2.14.16 + DLSS 310.9.16 newest
+  (GitHub, 2026-10-16); AGILITY 1.621.0 (2026-12-02) > our 1.619.6 -> R-1863 [ ] Sonnet inventory of every SDK RUNNING
+  (coord_\sdk_versions_1214.md) [ ] update lane after it. Caesar candidates list asked of the cpatch design agent (list only).
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
