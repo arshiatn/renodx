@@ -293,6 +293,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   on the tip PASS, outputs byte-equal to the 12-13 thin-margin run (crop margin ~2.7e-7). R-1812 zip NOT made. [ ] 04:5x
   BOIL PLANT PLAYER-BYTES FIX RUNNING (Opus xHigh, boilplant_pb_1214): guard the 4 members + restore order so plain =
   D823F611 / 66B6FD29 by exe gate -> ms35-s1-r4's PASS carries over -> R-1812 zip; reviews Opus + Sonnet; then merge.
+  [x] 05:0x DONE 03db4b6b3 on boilplant_pb_1214 (pushed; merge-tree = ff, tree 35eb80e21): 4 members under
+  RENODX_BOIL_PLANT, player Mark -> SetPipelineState(gi_state) under #else. Builds plain 95DAB1A7, rec D7256E1D, rp
+  C73A8D93 (0 warnings). Plain vs 66B6FD29 + D823F611 PASS (same size, line shifts + PE only, no marks), plain text
+  PASS, rec headers 179 / 179, rp 197 / 197 headers + exe +4 line shift only + plant blobs = proof's -> no GPU re-proof.
+  [ ] 05:0x Opus xHigh + Sonnet High reviews RUNNING (boilplant_pb_1214\rv_*_1214.md); then merge into helper_ab_1201 +
+  R-1812 zip from 95DAB1A7 (ms35-s1-r4 carries over by the exe gate) (coord).
   [ ] M2 (R-1819, owner coord): unified twin's boiling filter has no known-answer drop test; blocks any 'filter tested'
   claim for unified mode / the twin (C39b 8 / 16 lanes) and S8 (no add-on turns unified PT on before M2 passes). Code: drop
   the #error in rt_path.hlsli BoilTexel, twin takes filter_weight as boil_weight + `|| planted` after its 2nd barrier,
