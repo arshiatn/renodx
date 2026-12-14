@@ -611,6 +611,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
 - [x] 16:1x DRIVER CHECK PASSED: ms35-s2-a ran all 10 traces, no nvlddmkm event (exit 1 = its bar verdict: ns_u3 0 PASS /
   4 REVIEW / 1 FAIL (forest SHaRC lmem B 10.9 vs A max 10.8 MB) / 5 INVALID) [ ] judge that read later. r1856 + shd3-* UNHELD
   (.before_unhold_1614); c969-ns-r next. USAGE LIMIT hit 16:1x: agents (part A, B1 Opus + Sonnet reviews, Fable pd_read) left running.
+- [x] 16:1x B1 SONNET REVIEW = ship after MUSTs (rv_sonnet_b1_1214.md): M1 add-ons built on atn-mods e9e380185, not the spec's
+  8f179b3cd (~15 twattila commits: denoise / NRD / AO defaults; H baselines not comparable). [ ] B1 REBUILD on 8f179b3cd + the
+  4 B1 commits + both reviews' MUSTs + S2 (Engine Fix Conversions row needs AVX-512) / S4 (grey-out test) -> resume the B1 agent
+  when the Opus review lands (cap 3+1). S1 (a64_ab SqrtInPlace row) sent to part A. shd3-* RE-HELD for the rebuild
+  (.before_rehold_b1r); c969-ns-r running 16:14, r1856 next.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
