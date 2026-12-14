@@ -1,5 +1,7 @@
 # Total War: ROME REMASTERED (RenoDX HDR, ATN)
 
+Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on).
+
 Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastered.addon64`.
 
 ### Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game)

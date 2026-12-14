@@ -1,5 +1,7 @@
 # RenoDX — Tales of Arise (UE4 4.21, DX11)
 
+Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on).
+
 The game has no HDR option; RenoDX outputs HDR10/scRGB through a swap chain proxy. Built from the
 Expeditions: Rome mod: its CombineLUTs is the same UE 4.21 shader (only two HDR output-device branches differ),
 and the post-tonemap handling is the same.

@@ -1,7 +1,10 @@
 # Total War: ATTILA (RenoDX HDR, ATN)
 
+Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on).
+
 ## Next release: notes draft
 
+- Requires ReShade 6.9.0 or newer with add-on support.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
 ## Dev, Bounce History Check and Faster AO (2026-12-11; built only, not stamped, not installed, not run in game)

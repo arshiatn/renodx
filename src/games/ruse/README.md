@@ -1,5 +1,7 @@
 # RenoDX — R.U.S.E.
 
+Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on).
+
 R.U.S.E. renders with D3D9 (64-bit). RenoDX keeps the game's packed 10-bit scene targets, draws the game's frame into an
 FP16 clone of its 8-bit back buffer and presents it through a DX11 HDR swap chain (the device proxy). Turn the in-game
 HDR setting on: that path renders the 10-bit scene with bloom that the final post (`0x232EB5DF` and its permutations)

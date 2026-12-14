@@ -1,5 +1,7 @@
 # Total War Saga: THRONES OF BRITANNIA (RenoDX HDR, ATN)
 
+Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on).
+
 ## Dev, Balanced ReSTIR Light Basic by default (2026-12-11; built only, not stamped, not installed, not run in game)
 
 - Changed: Balanced ReSTIR Light (Experimental) is now Basic by default and in the RT/PT preset: Path Tracing's

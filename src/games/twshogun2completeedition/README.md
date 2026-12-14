@@ -1,5 +1,7 @@
 # RenoDX — Total War: SHOGUN 2 Complete Edition (DX11)
 
+Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on).
+
 ### NRD's hit-distance AO and Faster AO (2026-12-11; built only, not run in game)
 
 - Changed: NRD's AO (**Ray tracing denoiser** NRD, or REBLUR under Ray Reconstruction) reads each AO ray's hit
