@@ -732,6 +732,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   Final-pass skip not in v1; test = 3 starts in the CPU batch after pre-Discord; row text later; PFP0 in notes: all YES.
   RULE (memory): Sol + Caesar packages ONCE after ALL tonight's game batches; ATN sends. [ ] Caesar Fable xHigh at a free slot
   [ ] ONE Opus check: Sonnet M1-M4 + Fable + answers [ ] C-B0 rebuild check on perffix_src_771.
+- [x] 17:2x SDK PHASE 1 DONE (R-1863; sdk_1214\sdk_notes.md): Agility 1.621.0, DLSS SDK 310.9.16, Streamline 2.14.16 headers;
+  branches sdk_1214 59b558b76 + sdk_1214_helper d8ac27133 (pushed, NOT merged); helper 123 plain 44E473D4; add-ons 0 errors.
+  QUEUED 17:28 sdk-h123-rt / rr / sr / fg (pic, untimed, ~18 min; .before_sdkh123_1214). Caesar Fable xHigh STARTED 17:29
+  (fable_cpatch_1214.md) + smoke bars part B (fable_smoke_h123_1214.md, bars only). [ ] smoke PASS + Fable -> merge (helper ->
+  helper_ab_1201, sdk_1214 -> atn-mods) [ ] after merge: harness D3D12 + job pins 37FA1428 -> 1.621.0, Tales D3D12Core,
+  test_sweep path, toa_rt_tests rebuild, stamp + install helper 123 [ ] ATN: ReShade 6.9 headers (HELD; asked) [ ] phase 2.
+  Worktree sdk_1214h links external\DLSS + Streamline into sdk_1214: remove links alone before deleting.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
