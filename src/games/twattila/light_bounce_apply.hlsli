@@ -161,14 +161,11 @@ void main(float4 v0 : SV_Position0,
     bounce *= clamp(lerp(smooth, sharp, LB.transport) / max(y0, 0.01f * sh.brightest + 1e-6f), 0.f, 4.f);
   }
   const float share = t_bounce_share.Load(int3(5, 0, 0)).w;
-  // precise, with D5's `sum` below (B5-c: D5's sum and the check draw's plain write take this value bit for bit; D3D11.3
-  // 22.19.2): fxc marks every operation they depend on precise, so no compile may fuse or reorder them its own way.
-  // Likely main cause (an inference): the driver's two native compiles of this one shader, D5's add draw and the check's
-  // replace draw; fxc's mad of the last product into the sum is the smaller one. Cost: apply 0.278 -> 0.333 ms at 4K
-  // (no MSAA / SH). The B5-c re-run's arm: not for merge or release before all six variants are timed and ATN agrees.
-  precise const float3 added = BounceDiffuseAlbedo(texel) * bounce * LB.strength * ((share > 0.f) ? share : 1.f);
+  // BOUNCE_APPLY_PRECISE: B5-c test builds only (float_grid.hlsli).
+  BOUNCE_APPLY_PRECISE const float3 added =
+      BounceDiffuseAlbedo(texel) * bounce * LB.strength * ((share > 0.f) ? share : 1.f);
   o0 = float4(added, 0.f);
-  // D5: the sum to nearest on the light's R11G11B10F grid (FloatGridAddSum), from the light as this draw left it.
+  // D5: the sum to nearest on the light's R11G11B10F grid (FloatGridAddSource), from the light as this draw left it.
   [branch]
   if (LB.round_apply > 0.f) {
 #if defined(LIGHT_BOUNCE_MSAA) && defined(LIGHT_BOUNCE_PIXEL)
@@ -182,14 +179,11 @@ void main(float4 v0 : SV_Position0,
     for (uint index = 1u; index < samples; ++index) {
       same = same && all(t_light_samples.Load(texel, index).rgb == light);
     }
+    o0.rgb = same ? FloatGridAddSource(light, added) : added;
 #elif defined(LIGHT_BOUNCE_MSAA)
-    const float3 light = t_light_samples.Load(texel, sample_index).rgb;
-    const bool same = true;
+    o0.rgb = FloatGridAddSource(t_light_samples.Load(texel, sample_index).rgb, added);
 #else
-    const float3 light = t_light.Load(int3(texel, 0)).rgb;
-    const bool same = true;
+    o0.rgb = FloatGridAddSource(t_light.Load(int3(texel, 0)).rgb, added);
 #endif
-    precise const float3 sum = light + added;
-    o0.rgb = same ? FloatGridAddSum(light, added, sum) : added;
   }
 }

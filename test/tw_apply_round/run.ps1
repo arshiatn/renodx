@@ -1,6 +1,7 @@
 # D5 on the GPU with the real apply (d_f16_audit_1212 rev 4, R-1623; tests.cpp): twattila/light_bounce_apply.hlsli under
 # stub_apply_host.hlsli, compiled from this tree with the build's flags (fxc: __SHADER_TARGET_MAJOR / MINOR, NDEBUG,
-# /Gec, /O3) per pixel, per sample (LIGHT_BOUNCE_MSAA) and Fast MSAA (+ LIGHT_BOUNCE_PIXEL), and the MUTANT (rev 2's
+# /Gec, /O3) and CONTROL_BOUNCE_APPLY_PRECISE (B5-c's test form, float_grid.hlsli; both arms), per pixel, per sample
+# (LIGHT_BOUNCE_MSAA) and Fast MSAA (+ LIGHT_BOUNCE_PIXEL), and the MUTANT (rev 2's
 # form: the sum's step taken as it is, no step up to the f16 grid; a copy of float_grid.hlsli). Also Q1c-N5's coverage:
 # d takes every float11 / float10 code (0, the subnormals, [32, 2^15) included).
 #
@@ -61,7 +62,7 @@ $applyOf = @{ built = (Join-Path $repairRoot 'src\games\twattila\light_bounce_ap
 foreach ($arm in 'built', 'mutant') {
   foreach ($mode in $modes.Keys) {
     $entry = Join-Path $testBuild "apply.$mode.$arm.ps_5_0.hlsl"
-    $lines = @($modes[$mode]) + @("#include `"$stub`"", "#include `"$($applyOf[$arm].Replace('\', '/'))`"")
+    $lines = @('#define CONTROL_BOUNCE_APPLY_PRECISE') + @($modes[$mode]) + @("#include `"$stub`"", "#include `"$($applyOf[$arm].Replace('\', '/'))`"")
     [System.IO.File]::WriteAllText($entry, ($lines -join "`n") + "`n")
     & $compile $entry 'ps_5_0' (Join-Path $testBuild "apply.$mode.$arm.cso")
   }

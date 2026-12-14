@@ -45,6 +45,18 @@ static const float FLOAT_GRID_HALF = 10.f;
 #define BounceHistoryStored(value) FloatGridRound(value, FLOAT_GRID_HALF)
 #endif
 
+// CONTROL_BOUNCE_APPLY_PRECISE (B5-c test builds only): the bounce apply's `added` and FloatGridAddSource's sum precise
+// (D3D11.3 22.19.2), so D5 adds bit for bit the `added` that B5-c's check draw writes alone: fxc marks every operation
+// they depend on precise, so no compile may fuse or reorder them its own way. Likely main cause of the two draws'
+// `added` differing without it (an inference): the driver's two native compiles of the apply, D5's add draw and the
+// check's replace draw; fxc's mad of `added`'s last product into the sum is the smaller one. Cost at 4K (sun draw, D5
+// on): plain 0.278 -> 0.334 ms (+0.0554 ms, +19.9 %), SH 0.587 -> 0.670 ms (+0.083 ms, +14.1 %); MSAA not timed.
+#if defined(CONTROL_BOUNCE_APPLY_PRECISE)
+#define BOUNCE_APPLY_PRECISE precise
+#else
+#define BOUNCE_APPLY_PRECISE
+#endif
+
 // The largest finite values of R11G11B10_FLOAT's channels (float11 65024, float10 64512).
 static const float3 FLOAT_GRID_R11G11B10_LARGEST = float3(65024.f, 65024.f, 64512.f);
 
@@ -57,20 +69,14 @@ static const float3 FLOAT_GRID_R11G11B10_LARGEST = float3(65024.f, 65024.f, 6451
 // that lies in [t, t + 1 f16 ULP of t), which every blender mode stores as t (Q1c F5; tw_float_grid's C2). t - light is
 // exact in f32 up to 2^-24 of t, which the blender's sum to f16 absorbs. Exact only for `added` >= 0 (every apply's:
 // albedo x bounce x strength) and with the true light: the host's copy right after the target's last write. A light or
-// a step past the format's range (inf, NaN): the plain add. `sum`: light + added as the caller computes it. To match bit
-// for bit a check draw that writes `added` alone, the caller makes `sum` precise (D3D11.3 22.19.2): a precise `added`
-// alone does not stop fxc from fusing its last product into a mad with the sum (fxc /Fc, f16j2_1214).
-float3 FloatGridAddSum(float3 light, float3 added, float3 sum) {
+// a step past the format's range (inf, NaN): the plain add.
+float3 FloatGridAddSource(float3 light, float3 added) {
+  BOUNCE_APPLY_PRECISE const float3 sum = light + added;
   const float3 rounded = FloatGridRound(sum, FLOAT_GRID_R11G11B10);
   const float3 sum_step = ((rounded == 65536.f) ? FLOAT_GRID_R11G11B10_LARGEST : rounded) - light;
   const float3 ulp = FloatGridUlp(sum_step, FLOAT_GRID_HALF);
   const float3 stepped = (abs(sum_step) < 65536.f) ? ceil(sum_step * asfloat(0x7F000000u - asuint(ulp))) * ulp : added;
   return (light < 65536.f) ? stepped : added;
-}
-
-// FloatGridAddSum of the plain sum (no check draw to match).
-float3 FloatGridAddSource(float3 light, float3 added) {
-  return FloatGridAddSum(light, added, light + added);
 }
 
 #endif  // SRC_GAMES_TWATTILA_FLOAT_GRID_HLSLI_
