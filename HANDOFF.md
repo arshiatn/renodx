@@ -719,6 +719,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   the PerfFix sha; M4 licence: zip to Caesar alone by DM, scrub paths, repo clean check. [ ] Fable xHigh (bars / tests) when a slot
   frees [ ] ONE Opus xHigh check applies Sonnet M1-M4 + Fable [ ] ATN's go: download his 7.7.1 source. Stray unscoped
   `grep -rl ... tools` (pid 5700, 11 min, a design agent's) STOPPED 17:19; all 3 lanes told: named folders only.
+- [x] 17:2x R-1856 FIX DESIGN DONE (r1856_1213\d_r1856fix_1214.md ACCD5969, Opus xHigh, 19 min): cell B's FAIL tile most likely =
+  the pairs statistic reading the seeds' frame means on near-black tiles (arithmetic; D0 = zero-GPU check confirms); hab_ref is an
+  old helper (no boiling filter, gradient sky) -> base = b19e66ae0; arms F-B1 permutation (RTXDI 4x4 moving) + F-B3 history 8 /
+  age 30; ~14 GPU-min + 3 lab builds. Plan lines r1856fix-0..12 in R-1856. KEEP main_20261214_162041 bins (6.4 GB) until D0.
+  [ ] Sonnet High review RUNNING (rv_sonnet_r1856fix_1214.md) [ ] Fable xHigh bars check RUNNING (fable_r1856fix_1214.md)
+  [ ] one Opus fix round [ ] D0 [ ] ATN Q1-Q4 with D0's word. Caesar Fable check: next free slot.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
