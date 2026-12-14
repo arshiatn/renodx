@@ -831,6 +831,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   R970G5-Q5r rrg5_smoke.ps1 (~35 s), R970G-Q1 q1_open_sky_p4.ps1 (~1 min), R970G-Q2 q2_open_sky_p6.ps1 (2-14 min; PRE-M1 not
   final), R970G-Q3 q3_mutant14.ps1, R970G-Q4 tg_job.ps1 (after rrg-4r fix round + rrg-6 Fable on g970 + Q5r). [ ] tick rrg-5 / 5j
   / 5s / 5t / 5m / 5d in the design when the R-970 work resumes.
+- [x] 18:4x RESHADE rs-3 SONNET = SHIP WITH FIXES (rv_sonnet_rs69_1214.md; 1 MUST / 7 SHOULD / 7 NIT): port complete, render-pass
+  handlers inert on D3D9/10/11. M1: swap plan covers 8 of 16 add-ons (Pharaoh, Rome II, Thrones, WH1, WH2, Rome Remastered, Troy,
+  R.U.S.E., Attila 32 missing) + tw_install gate refusing API-21 add-ons on ReShade < 6.9. SHOULDs: delete dead < 21 blocks, other
+  RenoDX add-ons in game folders, proxy names / rollback / Sol package note, 7 unchecked test TUs, AddLine blur (AddLineV), devkit
+  structured size print, tw_install 6.8.0.2155 strings. [ ] Opus rs-2 (running) [ ] ONE Opus xHigh fix round on both.
+- [x] 18:4x DATA INVENTORY DONE (cleanup_1214\data_report.md / data_verdicts.tsv): 1761 GiB: REMOVE 195, UNSURE 262, KEEP-NOW 361,
+  KEEP-CLASS-CURRENT 239, KEEP-CLASS-OUTDATED 706 (33 old a64 recordings 241, u0 RR-310.7-era refs ~130, live_proof 104, ...).
+  tools\tw\bench is a junction into D:\RenoDX_archive\tw_moved_1125\bench (a64_ab reads its timing files). Refute pass RUNNING
+  (data_refute.md). Then the report for ATN.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
