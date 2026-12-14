@@ -966,7 +966,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   runner eb52ae2e, patch 47760795, patched a64_ab dfc69d4e, pins ec105133; proof PASS 19 cases; a64_ab -Analyze on fixture
   copies 6 / 6 (nothing in ab_runs, 61121 entries unchanged); dry run stops at F12 as expected. LANDING NUMBERS NOW: live
   34d48f2c + patch 47760795 -> dfc69d4e; run_batches :38 $AB = 'dfc69d4e' (replaces 56f99081); Gate 13.1 + plan text unchanged.
-  [ ] Sonnet High re-check RUNNING (rv3_sonnet_linej_1214.md)
+  [x] 21:1x Sonnet High re-check (rv3_sonnet_linej_1214.md) = SHIP, 0 MUST, 0 SHOULD, 5 NIT (N1 regex could be narrower: left,
+  Opus's MUST text kept; N4 for landing: write-once join -> to re-judge a start, delete its perffix_census_join.txt first).
+  CAESAR STAGE READY for the chain: land after pre-Discord + Discord (34d48f2c + 47760795 -> dfc69d4e, :38 pin, runner -DryRun,
+  NEW chain -StartAt caesar -CaesarGo).
 - [ ] 20:4x ATN: tonight's chain NOT YET ("finish everything needed for the batches, continue the GPU stuff for now"). Timing
   lines RELEASED into queue 9 (pid 13020; gpu_queue6_steps.tsv.before_rel_1214): r1862, f16a6-time, shd3-s / warm / regir /
   p-early / p-conv / ns (no build slot held, free RAM 21 GB, no game). Monitor on gpu_queue7_1211.log. When ATN says go: let the
