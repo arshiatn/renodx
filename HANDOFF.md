@@ -282,6 +282,17 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   87a990d86 into helper_ab_1201 = d5fc73532 (pushed; tree 66fa700e8). [ ] 04:3x HELPER TIP ROUND RUNNING (Opus High):
   rec / plain / rp builds at d5fc73532 + byte check vs 66B6FD29, lab pins -> scene_4k 33fd1c5d (S-2) + resident A/A (S-1),
   R-1819 held-frame re-play, R-1812 install helper zip for ATN if the plain code carries ms35-s1-r4's PASS.
+  [x] 04:5x HELPER TIP DONE (S\hab_tip_1214\): builds plain 76938851, rec 23619187, rp 6FD33D92 (0 warnings). Plain exe NOT
+  = 66B6FD29 (+512 B): 41aca4c70's plain D823F611 PASSES vs 66B6FD29, so recdi / r1819h / ms35idle change no player code;
+  the boil plant merge put 4 plant-only members + a gi_state() / Mark order change into the player exe (its byte gate
+  checked headers only). Lab: copy into D:\Dev\renodx\build DENIED by the permission check (not retried); lab.py
+  BUILD_ROOTS / RECORDING_ROOTS add hab_tip_1214\build + recdi_1213\build (harness_fix scene_4k 33fd1c5d) + the kept
+  frame_3 recording (backup lab.py.before_habtip_1214); lab tests 48 / 48 + 43 / 43; old harness_v35 scene job refused.
+  S-1 resident A/A INVALID (bounce output can't show it: control hashes equal); logs show S1b (tip enters unified once,
+  +634 MB DI histories) -> [ ] S-1 gate OPEN: next try needs a DI-fed output + a continuation kind. R-1819 held-frame
+  on the tip PASS, outputs byte-equal to the 12-13 thin-margin run (crop margin ~2.7e-7). R-1812 zip NOT made. [ ] 04:5x
+  BOIL PLANT PLAYER-BYTES FIX RUNNING (Opus xHigh, boilplant_pb_1214): guard the 4 members + restore order so plain =
+  D823F611 / 66B6FD29 by exe gate -> ms35-s1-r4's PASS carries over -> R-1812 zip; reviews Opus + Sonnet; then merge.
   [ ] M2 (R-1819, owner coord): unified twin's boiling filter has no known-answer drop test; blocks any 'filter tested'
   claim for unified mode / the twin (C39b 8 / 16 lanes) and S8 (no add-on turns unified PT on before M2 passes). Code: drop
   the #error in rt_path.hlsli BoilTexel, twin takes filter_weight as boil_weight + `|| planted` after its 2nd barrier,
