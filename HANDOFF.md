@@ -448,6 +448,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   need a test-only define (REUSE_TESTS precedent); rrg-8r's grep can't prove X removed if X loses. SHOULD: units (ii) /
   (vii) texel sets, disk recount ~3.3 GB, Q3 = a row counts, differing-texel rule before data, optional O / C rows, split
   plan lines, one chord function. [ ] 06:0x design text round RUNNING (d_r970_glow_1214c.md, Opus High).
+- [x] 06:1x QUIET WINDOW (no agent builds; 2 read-only agents): queue file backup .before_quiet_1214; 'ms35-s2-q' added
+  (ms35-s2's command) before c969-ns; c969-ns + shd3-s / -warm / -regir / -p-early / -p-conv / -ns UNHELD. A game run
+  waits for the GPU lock. Re-hold before any build-heavy agent or ATN's Discord batch. [ ] results: ms35-s2-q -> R-1824 L5
+  (slower = ATN); c969-ns -> Full's cost to ATN, then rrb-7 merge -> ports merge; shd3-* -> R-1854 depth 3 note.
   [ ] ATN Q3 (X default? recommended b = measure vs M first), Q1 (PX, recommended yes), Q2 (look change, recommended
   accept + eye check rrg-11). [ ] rrg-1c fetch Kulla & Fajardo 2012 (download = ATN's go).
   [ ] ATN: should `precise` ever ship to players (+20 % plain / +14 % SH apply, 15 add-ons; off by default now behind
