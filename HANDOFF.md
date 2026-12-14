@@ -761,6 +761,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   'running' > 0 and that column reads 0 on BOTH helpers in every phase, while both status lines say 'Frame generation: 2 / 4
   frames presented per rendered frame' -> FG is NOT proven by its bars (B5 keys on the wrong column). [ ] after Fable part B:
   fix B5 (written before new data, Fable-checked), then a fresh FG run. Merge still blocked (RR FAIL + FG unproven).
+- [x] 17:45 sdk-h123-rr2 (unchanged re-run) PASS 12 / 12: release memory 647 -> 646 -> 646 (h123) vs 654 (h122). Record = 1 FAIL
+  + 1 PASS: the first FAIL did not reproduce; its 'helper GPU' reading swung 1313 -> 1841 -> 1624 MiB within 1 s (noisy
+  per-process measure). [ ] the merge decision goes to the Fable part B result + the B5 fix; no merge before then.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
