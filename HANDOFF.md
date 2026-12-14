@@ -911,6 +911,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   + Q5r / Q1-Q4, helper 123 smoke reader fix + merge, ms35 lmem ruling, f16 / R-1862 timing)
   ATN questions open: go for tonight's chain + Discord on B1r + keys (default) or B2 first; Caesar Q-A 4 starts, Q-B golden control
   (rec without), Q-C Intel SDE (rec yes), go for Caesar's starts; cleanup sections 1 / 2 / 3, hs_1204_base + tt630_1204, astra.
+- [x] 20:0x MAX ACCOUNT (cap 3 + 1 Sonnet). ATN: Caesar "Sure" = GO for the 4 starts + Q-B 5th control start (mut_ru1 must read
+  differs; plan line R-1861 v) + Q-C Intel SDE (cpatch_1214\atn_answers_1214.md e75ad6f8). ATN is reading the cleanup report.
+  Agents (3): Opus line j review RESUMED after the restart (rv_opus_linej_1214.md); C-A1s SDE lane (Opus Medium, cpatch_1214\sde\,
+  sde_cpatch_1214.md); R-1856 ONE Opus xHigh fix round (r1856_1213\d_r1856fix_1214.md rev 2 + answers_r1856fix_1214.md).
+  [ ] line j fix round after the Opus review: Sonnet M1 $K / M2 $log + S1-S5 + Opus items + mut_ru1 DLL + 5th control start in
+  run_cpatch_1214.ps1 (+ chain Caesar numbers: 5 starts) [ ] R-970 rrg-4r ONE Opus fix round at the next free slot
+  [ ] R-1856 rev 2 -> Fable xHigh bars check -> ONE Opus check
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
