@@ -1729,6 +1729,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   a normal BLAS beside the clusters; KATs K1-K6, Attila byte check, Nsight gate (~13 GPU min). [ ] Fable xHigh bars check +
   one Opus check. [ ] ATN Q1-Q4 (0x08 / normal BLAS / fix always on / S-a row). [x] NEW plan row R-1868 (S-a, P3: compact
   drawn grass has no still copy for AO). Plan 1429 ids, 2 old problems.
+  [x] 12:16 R-1856 FIX-10 FABLE CHECK = AMEND ($7.18; D:\RenoDX_api\r1856fix10\api_final_20261215_115910.md, extra cases
+  xcases.py / cmp.py there): M1 the O / L split loses mixed / half-tile faults (0 / 40 vs 1214b 35-40 / 40) -> add reading
+  C (1214b minus the clamped line), no no-op cost; M2 L1 also loses one-seed levels aligned with m (~4.5 own sd at K 6, one
+  sign) -> ATN must see that text; M3 a no-op can FAIL through the clamp's lower end (inert today) -> option (b) + control
+  print, (a) to ATN; S1-S6 (self-test kills, C6, correlated noise, order, cell A helper sha, [OURS] tags); NITs. tau 0.01
+  not tuned; GPU plan holds. [x] 12:16 rev 2 by the design agent (resumed). [ ] one Opus check of rev 2 + Fable's ruling.
+  [x] 12:16 R-1867 FABLE CHECK STARTED on the free API (brief api_jobs\briefs\r1867.md, -Usd 7, pid 39180). Free API spent
+  $82.07 of $89.52 (+ r1867 <= $7); after it: Fable on the subscription.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
