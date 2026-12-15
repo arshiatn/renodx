@@ -1974,7 +1974,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   + powershell) = my WMI-hidden `cmd /c powershell -ExecutionPolicy Bypass -File q1b_job.ps1 > log 2>&1` launch (ATN's
   screenshot). Nothing else blocked; the 18:52 Bash-background start ran fine. Rule saved: no hidden cmd wrapper on
   launches (memory feedback_bitdefender_test_exes); no exception asked.
-  [x] 19:1x ATN: "Sure go for it" (R-1867 reword) + "After our 5 hour limit gets reached, I restart my pc then switch to my
+  [x] 19:0x ATN: "Sure go for it" (R-1867 reword) + "After our 5 hour limit gets reached, I restart my pc then switch to my
   Ultra account". Coord wrote D\r1867_bar_amend_1215.md (POST-DATA: K1p' with a base+PTLAS control; B2a no-grass with
   a 3-run repeat rule [OURS]; B2b default scene, index-shift bar + print). Fable xHigh check STARTED (subscription;
   -> D\fable_r1867_amend_1215.md; ATN's asked task = extra agent). [ ] ONE Opus check, then the implementer reruns
