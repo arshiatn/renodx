@@ -1935,6 +1935,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   route A + option S per D\opus_r1867_check_1215.md sections 3 / 5 / 7; worktree r1867_1215 from origin/helper_ab_1201
   e6e2eb7c3; KATs + B1-B3 + Nsight cost, ~17-19 GPU min) and fix-10 10e ONE Opus xHigh check (-> S\opus_fix10e_check_1215.md,
   13 items, #3 tie-break after data + #5 L2 cliff first). [ ] after hand-backs: R-1867 code review + merge -> hab; 10g run.
+  [x] 18:3x R-1872 MERGED atn-mods 9f335d6f1 (fast-forward; spfix_1215b: soldier_pool + game_code + patcher tests free
+  their DLL copies via tests/fake_loader.hpp; peaks 38,077 / 17,158 / 14,068 -> 870 / 804 / 451 MiB; -Test -Elf 24 PASS);
+  9 links removed alone (scan 0), worktree removed, spfix_1215 local + origin spfix_1215 / spfix_1215b deleted; plan R-1872
+  ticked (backup .before_r1872_1215). 3 failed-attempt dumps (390 MB) deleted by name; KEPT soldier_pool_test.exe.49684.dmp
+  (4.3 GB, 12:13 root-cause evidence; deletable on ATN's word). New zombies 58092 / 29308 / 67000 (+ the 4 old) -> ATN's
+  Task Manager or the PC shutdown. MERGE ROUND DONE except held items -> work resumes at 3 + 1 (ATN 17:5x).
+  [x] 18:3x STARTED P14 hash-rule re-gates on m9_hab_1215 b32f0da8a (Opus High; d_p14 5.2: header check + 4K byte proof +
+  G-P14 rows, T-P14 / NS-P14 if timed bytes moved) -> then my push b32f0da8a:helper_ab_1201. Running: R-1867 implementer,
+  fix-10 10e check, P14 re-gates (3 + 1 full).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
