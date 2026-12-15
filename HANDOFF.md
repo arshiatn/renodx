@@ -2017,6 +2017,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   per path; exact default-scene output bar. Its section 5 texts pass on the kept runs. Finding: two output states, base
   and fix alike, only SmokeTransmittance callers move (not R-1867's) -> own plan row after the Opus check.
   [ ] ONE Opus xHigh check STARTED -> D\opus_r1867_amend_check_1215.md; then apply, implementer reruns, Nsight cost, merge.
+  [x] 19:3x ATN 19:39 picked R-1863 (a): helper fix. [ ] Implementer (Opus High) STARTED on sdk_1214_helper (D:\RenoDX_wt\
+  sdk_1214h): OMM GPU pipelines' s0 via a sampler descriptor table from the SDK's staticSamplers [OURS], helper 124,
+  debug-layer check, bake equality vs h122, smoke rows rt_omm_gpu / rt_debug / rr_debug (reader 27697978) ->
+  sdk_1214\omm_fix_1215.md. Then code review + merge. [ ] Upstream report to NVIDIA-RTX/OMM: draft only, posted on ATN's
+  yes. [ ] M7 Tales rows + NIT #989 still owed before sdk_1214 -> atn-mods.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
