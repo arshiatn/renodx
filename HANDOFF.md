@@ -1484,6 +1484,17 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   'hybrid' but in reference builds it also turns the unified filter off (rt_d3d12.hpp :181 / :6073, rt_path.hlsli
   :2479, local hybrid_boil_off) -> one sentence. S2 (before C39b): record WaveGetLaneCount() of the plant group (the
   probe prints the device range). N1-N6. [ ] K4 ruling -> this reviewer checks it -> implementer: S1 + K4'' + fresh rerun.
+  [x] 07:48 R-970 V21 DELTA OPUS CHECK = GO WITH FIXES (r970g_1213\opus_v21d_check_1215.md; 16 min): first check's M2 / M3 /
+  M5 / M6 closed, M1 in substance, M4 partly. 5 MUST (text / rule, +0..3 rows): N1 route C official BY INFERENCE (no guide
+  text on fog in either edition; p22 text already in Dec 2025) + DOF exclusion [OURS]; N2 C-V' cells at exactly 1.25 x the
+  model noise; N3 V3 on every synthetic / layer row + no-op / x0.5 self-tests; N4 remedy refs pass D1b + REF-c / C-W-c
+  rows; N5 V' clamp tagged + INVALID rule. S-a..S-i. Numbers reproduce (recursion r 2.5: 0.719 / 0.417; delta's 0.75 /
+  0.43 ~4 % high). No new design round. [x] 07:5x coord erratum r970g_1213\erratum_v21d_1215.md (N1-N5 + S-a..S-h
+  adopted; S-i). [x] 07:5x STARTED rrv-4 CPU model (Opus High; r970g_1213\rrv4_1215\): D8 occluders vs Q4, sim_v21 3 arms
+  x M / Q / k / r x Talbot / pairwise, exact L(Q), built arm + ray cost, shared neighbour rule. Then rrv-1 harness + rrv-2
+  judge (beside), rrv-3 job, rrv-5 Fable + Opus bars check, rrv-6 queue, rrv-7 decision.
+  [x] 07:48 FREE API r1865 = Fable xHigh design delta: unified PT takes RTXDI's ReSTIR PT RR profile (3 SDK steps) as
+  default (brief api_jobs\briefs\r1865.md, WMI pid 19760, cap $20) -> ONE Opus check.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
