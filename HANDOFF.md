@@ -1169,6 +1169,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [x] 02:2x ATN: the reboot = KB5143579 security update, Windows restart scheduled 21.12 21:30; 'You don't really need to wait
   for a restart' -> the batch goes ahead tonight with an explicit logged override (the Opus review specifies it); Steam OK (pid
   8760, the gate passed RU1 at 01:43). Fable: free API FIRST for every NEW Fable job, subscription once it runs out (memory).
+  [x] 02:3x Opus xHigh review (prediscord_1214\rv_opus_confirm_1215.md) = SHIP WITH FIXES: design rules met (own bracket, like-for-
+  like base, nothing pooled / loosened); mirror order + no re-run sound; old path = old 17 steps; -NoCapture works; last night's
+  captures fell before the window (numbers stand); ~54-57 min, 0.9 GB. MUST M1 -AllowRebootPending switch (default off, logged);
+  M2 after any reboot mid-batch start anew, never -From (Windows predicts a 03:15-06:15 restart window, but
+  NoAutoRebootWithLoggedOnUsers = 1 is set); OS still .10248, same binaries as last night. SHOULD S1-S6 (S2 = one uncounted W3R
+  warm-up before WA1 as the design had; S3 run_state.txt; S4 TiWorker wait; S5 SteamAPI_Init check). [ ] Opus High fixer
+  running (prediscord_1214\rvfix_1215.md), then a solo re-check, then the batch with NO agent running (rev 5 author + Fable F1
+  check finish first). 06:51 wake-up cron set (ATN 02:3x; session-only).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
