@@ -1607,6 +1607,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   32 + tw_bounce_rr / tw_indirect_counts / tw_native_context x86 + amd64 (Opus Medium agent RUNNING) -> push hab, delete
   rrb7_1213 -> then ports_rr_1213 merge (R-969 SHOULD 3). r1856fix-7-ns HELD meanwhile (timing alone;
   .before_hold7ns_1215); unhold after the build agent ends.
+  [x] 08:58 R-1856 r1856fix-7-fixB DONE, exit 0 (6.6 min; root D:\RenoDX_runs\r1856fix_1215\fixb_20261215_085209; queue out
+  coord_\q6_r1856fix-7-fixB_1.out; V2 19 / 19 rows hold; repeat sigma_R 0): fb12 = WORSE + LEVEL CHANGE (P1 F L +0.551,
+  PT +0.369, PM +0.382 vs bar ~0.02; P2 (a) F / PT / PM, (b) PM; P3 -2.22 % level); fb3 = WORSE + LEVEL CHANGE (P1 F +0.408,
+  PT +0.130, PM +0.130; P2 (a) PM; P3 +1.54 %); BAND both: NOTHING TO FIX (base-now has no own part left on the FAIL tile).
+  By 4.5: ours stays with the measured reason, numbers + LEVEL CHANGE -> ATN's look call (Q2 / Q3); 8c NOT triggered;
+  F-B12 WORSE -> 8b (F-B1 alone) TRIGGERED. [x] 09:0x 8b prep agent STARTED (Opus Medium: build fb1 plain + ref at
+  a20e3d957, byte check, pins + moves re-pin, dry runs, queue lines back). r1856fix-7-ns stays HELD until both build agents
+  end (timing alone). [ ] r1856fix-8 read after ns + 8b.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
