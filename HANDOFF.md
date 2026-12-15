@@ -1886,6 +1886,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   13 rows 2.2 GPU min 2.16 GB). 13 not-as-written items for 10e, incl. #3 (h) / (i) tie-break changed AFTER seeing the kept
   sets (validity plants only) and #5 L2 cliff reads FAIL under 'a' (not 16 / 84). [ ] 10e ONE Opus check at the next
   free slot, then 10g. [x] rrv-5 Opus check STARTED (-> S\opus_rrv5_check_1215.md). Queue: R-1867 implementer, 10e.
+  [x] 17:2x ATN Q9 (U3d): KEEP Half / Quarter bounce in unified mode as our own row [OURS] (no NVIDIA equivalent under RR);
+  "we probably will drop it after I check everything in the game ... if RR can do its magic" -> passed to the U3d Opus
+  check. [ ] ATN's in-game look of Half / Quarter bounce under RR in unified mode (after the CPU + GPU plans, R-840 rule),
+  then keep / drop it there.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
