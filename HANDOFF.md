@@ -1841,6 +1841,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] installs: attila64 v3 + helper122 (12-14 16:51) lag 4 atn-mods + 3 hab merges and still write K / K-S -> install the
   newest stamped Attila 64 + helper after merger 9 (and again after R-1682). [ ] worktrees: x87_1208, aa_1204 merged ->
   links alone, remove, delete branches (merger 9). [ ] R-1877 r162f / r162h rows; R-930 64 lights -> ATN.
+  [x] 17:1x MERGER ROUND 9 STARTED (Opus xHigh; merger9_1215\): R-1863 sdk_1214 / sdk_1214_helper, R-801 p14u_1211, the
+  merge-after-b11 four, cleanup x87_1208 / aa_1204; R-1682 NOT in it (prep agent after). [x] 17:1x R-970 RRV-5 FABLE =
+  AMEND (fable_rrv5_1215.md 5AF9BDDB): M1 V4 L-GA would make stage 0 INVALID; M2 any in-job skip = INVALID (V7 missing);
+  M3 V3 low edge 0.9401 not 0.95; M4 N4 SE 3-5 x too wide; M5 tags (shared vs exclusive GPU lock); S1 18 / 23 extra
+  mutations unnoticed. -> judge author resumed to apply + re-pin the job. [ ] one Opus check after. [x] ATN asked: send Sol
+  the crash dump? -> the only dump (attila64_crash.dmp 12-07 01:24, 1.3.56, null read in the game's sound mix) went to Sol
+  in v1 and is covered by our Sound Guard + Caesar's guard; no newer dump in attila64\ or CrashDumps -> not resent.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
