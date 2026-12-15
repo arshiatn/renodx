@@ -1233,6 +1233,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   = ATTILA_PREPARE_HELPERS 7 v 3: ~0.8 ms frames, steps equal; HON default on +0.32 steps/s), Caesar = placeholder until RU1-2.
   Inline in the morning report; ATN sends them with the packages after all batches. [ ] R-1866 NEW plan row: HON default ON
   for the release (HAND_OVER_ROW_MEASURED + plugin HandOver default 1; Opus xHigh code at the next free slot).
+- [ ] 04:0x R-970 CAUSE READ DONE (r970g_1213\cause_q4_1215.md): 71-82 % of each new arm's error is a FIXED per-pixel error made
+  INSIDE RR (same every seed; still blotches + a red shift on the red wall; input unbiased; zero input noise = zero error):
+  fixed / random GA 0.0093 / 0.0076, M 0.0091 / 0.0059, X 0.0096 / 0.0055, PX 0.0065 / 0.0030. Prediction misses: RR treated as
+  linear (it leaves 23-30 %, not 16-19 %) + the CPU noise model lacked the boxes / smoke occluders (x1.4 M / X, x5 PX). Ruled
+  out: reference, sun-fog march, jitter, upsample, tiles, estimator bias, light count. For V21: reuse lowers input noise but
+  NOT RR's fixed error, and correlated noise may worsen RR; ~10-15 x less noise would be needed. Measure first (RR response
+  map, neutral-albedo control, per-pixel row, judge fixed / random / flicker). Coord: the RR guide has a Transparency Overlay
+  input (ProgrammingGuideDLSS_RR.md 4.1.10) = maybe the official route for fog. [ ] Fable xHigh design r970v21 on the FREE
+  API (brief api_jobs\briefs\r970v21.md: official RR route first, then V21, stage 0 measurements + bars; WMI pid 2948, cap
+  $30, out D:\RenoDX_api\r970v21) -> then ONE Opus check -> ATN.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
