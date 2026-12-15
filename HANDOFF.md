@@ -1791,6 +1791,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [x] 12:38 CAESAR ZIP notes 1(d) DROPPED (his put-back suspends every thread, x87.c:141-160; agent read it): Downloads
   zip = 65 entries, 388,060 B, sha 5ba13d14; testzip OK, byte-equal to stage_1215b, scrub clean; old 6929b0e5 ->
   cpatch_1214\package\zip_before_1d_1215.zip. Caesar's package is READY (ATN sends once, with Sol's).
+  [x] 13:0x R-1869 CPU TOOLTIPS DONE on branch cputips_1215 cb28c1b91 (base 758cd9200; addon.cpp + tw_render_mt_defaults
+  run.ps1 only): every CPU-page row 'what / + / -' with sourced numbers; add-on 64 90afdeaa, 32 d621b8d2 (no CPU page in 32);
+  tw_render_mt_defaults all match; static_checks 0; 9 links (external\* + bin) in its worktree. [ ] rebase on merge_b1r_1215
+  + Faster Square Roots tooltip (draft in hand-back), then coord reads + merges. CORRECTION: the 03:52 'HOFF' arm is
+  Multithreaded Collisions OFF (ContactSplit 0 vs base nbnw3rsb, HandOver absent in both): -6.0 % steps, 1.9 % faster frames;
+  Hand-over alone (12-14 HON) = +0.32 steps/s (+3.3 %), frame time unchanged -> ATN's 'keep it on' = Multithreaded
+  Collisions stays on; Sol message hand-over line reverted to 'frame time unchanged' (backup .before_revert_hoff_1215).
+  Also confirm_1215.md: the 12-14 / 12-15 batches ran plugin B1r e0f6ffb3 (HON via ini) -> the B1r merge matches the data.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
