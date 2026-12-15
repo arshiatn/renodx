@@ -1647,6 +1647,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   first before any delete. Plan R-969 [~] (.before_r969m_1215; open: ATN's Half / Quarter-under-RR look after the GPU plan;
   ports install with the next stamped builds). [x] 09:09 r1856fix-7-ns + 8b-ns UNHELD (.before_unhold7ns_1215): run after
   8b-fb1, one at a time.
+  [x] 09:11 R-1856 r1856fix-8b-fb1 DONE exit 0 (4.2 min; same root; verdict_fixb_before_fb1.json kept by the job): fb1 =
+  WORSE + LEVEL CHANGE (P1 F L +0.500, PT +0.274, PM +0.278; P2 (a) F / PT, (b) PM; P3 -2.16 %); band NOTHING TO FIX. So
+  RTXDI's permutation alone carries most of F-B12's harm (fb12 F +0.551 / PT +0.369). Nsight 7-ns then 8b-ns next.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
