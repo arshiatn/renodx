@@ -1468,6 +1468,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   first). [ ] Shogun 2 / Ryse rows: no settings test, in-game look = ATN's call.
   [x] 07:3x STARTED (3 of 3 with M2 + R-970 delta check): R-1856 ONE Opus xHigh check of Fable 5b + apply rev 7 where
   upheld (r1856_1213\opus_fix5b_check_1215.md, rev7_apply_1215.md; backups .before_rev7_1215) -> 4b.
+  [x] 07:35 R-1819 M2 = VOID (scratch\m2boil_1215\m2_report_1215.md; branch m2boil_1215 bb50a462b pushed, not merged;
+  worktree D:\RenoDX_wt\m2boil_1215 has junctions): bars m2_compare_1215.py 0b85e2c8 pinned 07:29:15 before data. U-A
+  (1214b A1-A8 in unified mode) PASS; twin ran (mode frames 1-61); must-keep K1-K3 / K5 / K6 yes both modes; parity yes
+  (two shaders); waves 32 only; byte gate PASS (178 player headers equal, 199 ref equal, +6 names); B1 = 4 added
+  instructions. VOID only by its own K4 ('before W 0' on every kept-plant line): a kept plant enters history, frames 16 /
+  32 / 48 read before-W 31-37, M 2. Proposed K4' (inputs >= 42; before W 0 on frame 0 only; M <= 2, light 1 1 1 later).
+  Harness rebuilt at bridge v35 (m2h 0A51F6B0; r19w = v34 never enters unified). [x] 07:36 FREE API m2k4 = Fable xHigh
+  K4 ruling (brief api_jobs\briefs\m2k4.md, WMI pid 28456, cap $15) -> ONE Opus check (the code reviewer, by
+  SendMessage) -> FRESH rerun (no pass from the VOID run). [x] 07:3x STARTED Opus xHigh code review of m2boil_1215
+  (rv_opus_m2_1215.md). Then merge into helper_ab_1201 after the rerun passes.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
