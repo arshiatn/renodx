@@ -1114,6 +1114,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   I have the Caesar, Sol and Discord tables / texts ready (inline texts, feedback_sol_messages). [ ] next CPU batch: LOS1 extra
   starts + HOFF / KP0 confirm pairs (owner coord). [ ] Texts for ATN: Caesar package (after RU1), Sol message (PH7 numbers,
   HON), Discord table (12 starts) (owner coord).
+  [x] 01:4x Caesar RU1 fix review (cpatch_1214\rv4_sonnet_ru1_1215.md) = SHIP, 0 MUST; SHOULD 1 kept-O1 check skips plugin_keys /
+  add-on / replay / elf / tw_set shas (a mismatch only wastes a start); 2 fix3's "one block only" claim: .text differs 211 KB
+  (x87.o install recompiled +21 B), the written image = R2 + one opcode byte; 3 windows_b1r.py HOOK_BYTES 5 v 6 merge (one
+  window 1 byte late, no census row there). [ ] After R970G-Q4 ends: stop queue 9 (pid 21872), ONE RU1 start via the chain
+  with the wrapper, then restart queue 9.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
