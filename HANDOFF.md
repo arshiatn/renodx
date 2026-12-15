@@ -76,6 +76,11 @@
   city lmem +0.15 MB; merge on his ruling (R-801). ATN 21:2x: 'give me every question then I decide everything' -> one numbered
   list of every open ATN question (3 Opus readers, coord merge) (R-1879).
 
+- [x] 12-15 22:0x ATN's question list SENT (scratch\hcw_1215\q\atn_questions_1215.md + merge_map.tsv: 381 reader lines -> 29 Q + Q30 (350
+  merged branches), 75 looks after both plans, 198 closed by rules / earlier answers, 15 unsure); [ ] his answers -> rows (R-1879).
+- [ ] R-1867 round 2 fdb5084dc: Fable xHigh cache-judge check (free API r1867cj) -> ONE Opus check; delta review; cost re-run; then
+  test merge into helper_ab_1201. Next game batch: + WH3 drawn-grass key check (~2.5 min, designs\r1867_ingame_check_1215.md) (R-1867).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
