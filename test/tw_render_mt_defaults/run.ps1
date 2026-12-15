@@ -204,23 +204,32 @@ Check ($link.Contains('inline constexpr auto SOUND_GUARD_KEY = Narrow(plugin::IN
 Check (-not ($link -match 'plugin::INI_SECTION\b|ROW_INI_KEYS') -and -not ($text -match 'attila64_plugin::INI_SECTION\b|ROW_INI_KEYS|"Attila64Plugin"')) 'the add-on never names the install section or the install keys'
 Check ($text -match '(?m)^float sound_guard_row = 1\.f;' -and $text -match '(?s)\.key = "SoundGuard",\s+\.binding = &sound_guard_row,\s+\.default_value = 1\.f,') 'SoundGuard starts On (default 1)'
 # The game code row's pieces on the CPU page (the port only): each row's key, binding, plugin row and restart switch, its
-# binding mirrored to that switch, and one default for the binding and the row taken from the plugin's own constant.
-# Key, binding, the add-on's default constant, RestartSwitch, the plugin's default constant.
+# binding mirrored to that switch, one default for the binding and the row taken from the plugin's own constant, and its
+# grey-out (every piece greys while Faster Game CPU Code is off).
+# Key, binding, the add-on's default constant, RestartSwitch, the plugin's default constant, the row's is_enabled text.
 $pieces = @(
-  @('GameCodeAvx2', 'game_code_avx2_row', 'AVX2_GAME_CODE_DEFAULT', 'GAME_CODE_AVX2', 'GAME_CODE_AVX2_DEFAULT'),
-  @('LineOfSightLanes', 'los_lanes_row', 'FASTER_LINE_OF_SIGHT_DEFAULT', 'LOS_LANES', 'LOS_LANES_DEFAULT'),
-  @('FatigueMemo', 'fatigue_memo_row', 'FASTER_FATIGUE_LOOKUPS_DEFAULT', 'FATIGUE_MEMO', 'FATIGUE_MEMO_DEFAULT'),
-  @('SoldierPool', 'soldier_pool_row', 'FASTER_SOLDIER_POOL_DEFAULT', 'SOLDIER_POOL', 'SOLDIER_POOL_DEFAULT'))
+  @('GameCodeAvx2', 'game_code_avx2_row', 'AVX2_GAME_CODE_DEFAULT', 'GAME_CODE_AVX2', 'GAME_CODE_AVX2_DEFAULT', 'return avx2_usable && game_code_on(); },'),
+  @('LineOfSightLanes', 'los_lanes_row', 'FASTER_LINE_OF_SIGHT_DEFAULT', 'LOS_LANES', 'LOS_LANES_DEFAULT', 'return avx2_usable && game_code_on() && game_code_avx2_row != 0.f;'),
+  @('FatigueMemo', 'fatigue_memo_row', 'FASTER_FATIGUE_LOOKUPS_DEFAULT', 'FATIGUE_MEMO', 'FATIGUE_MEMO_DEFAULT', '.is_enabled = game_code_on,'),
+  @('SoldierPool', 'soldier_pool_row', 'FASTER_SOLDIER_POOL_DEFAULT', 'SOLDIER_POOL', 'SOLDIER_POOL_DEFAULT', '.is_enabled = game_code_on,'),
+  @('SqrtInPlace', 'sqrt_in_place_row', 'FASTER_SQUARE_ROOTS_DEFAULT', 'SQRT_IN_PLACE', 'SQRT_IN_PLACE_DEFAULT', '.is_enabled = game_code_on,'))
 foreach ($piece in $pieces) {
-  $key, $binding, $default, $switch, $pluginDefault = $piece
+  $key, $binding, $default, $switch, $pluginDefault, $enabled = $piece
   $row = Block ".key = ""$key""," "`n    });"
   Check ($row.Contains(".binding = &$binding,") -and $row.Contains(".default_value = $default,") `
          -and $row.Contains('.plugin_row = PluginRow::GAME_CODE,') `
          -and $row.Contains(".restart_switch = twattila::attila64_plugin_link::RestartSwitch::$switch,")) "$key row: binding, default $default, the game code row, RestartSwitch::$switch"
+  Check ($row.Contains($enabled)) "$key row greyed by: $enabled"
   Check ($text.Contains("constexpr float $default = (twattila::attila64_plugin::$pluginDefault != 0 ? 1.f : 0.f);") `
          -and $text -match "(?m)^float $binding = $default;") "$key starts at $default, the plugin's $pluginDefault"
   Check ($text -match "RestartSwitch::$switch,\s+$binding != 0\.f\);") "$key's binding mirrored to RestartSwitch::$switch"
 }
+# Faster Engine Fix Conversions writes the rounding form A1 alone: hidden without AVX-512F, greyed where Windows keeps it
+# off, without PerfFix 7.7.1, or while Faster Game CPU Code or AVX-512 Game Code is off.
+$perffixBlocks = Block '.key = "PerfFixBlocks",' "`n    });"
+Check ($text.Contains('const cpu_isa::IsaRow perffix_row = perffix_module::PerfFixRowFor(avx512f_row, perffix_state);') `
+       -and $perffixBlocks.Contains('.isa_row = perffix_row,') `
+       -and $perffixBlocks.Contains('return usable && game_code_on() && game_code_avx512_row != 0.f;')) 'PerfFixBlocks row: the AVX-512F row''s rule, greyed while Faster Game CPU Code or AVX-512 Game Code is off'
 # Collision Prefetch (R-1548, the port only): the contact split row's ContactPrefetch key, its default the plugin's, greyed
 # while Multithreaded Collisions is off.
 $prefetch = Block '.key = "ContactPrefetch",' "`n    });"

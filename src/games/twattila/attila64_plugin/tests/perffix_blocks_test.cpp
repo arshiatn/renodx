@@ -1019,7 +1019,7 @@ int wmain(int argc, wchar_t** argv) {
       bool row = true;                          // the game code row's install key
       bool row_refused = false;                 // every group of the row out
       bool census = false;
-      bool patch_refused = false;               // the loader refuses the write at the K block
+      bool patch_refused = false;               // the loader refuses the write at the floor block
       DWORD64 (WINAPI* xstate)() = nullptr;     // the copy's GetEnabledXStateFeatures (nullptr: kernel32's)
       const char* off = nullptr;                // the step's "nothing written" word (nullptr: it writes)
       const char* avx512_off = nullptr;         // the line's AVX-512 word (nullptr: the rounding form is written)
@@ -1211,7 +1211,7 @@ int wmain(int argc, wchar_t** argv) {
         expect(SwapImport(plugin, "GetEnabledXStateFeatures", reinterpret_cast<void*>(dll_case.xstate)),
                "C-I: the copy imports GetEnabledXStateFeatures");
       }
-      refused_block = (dll_case.patch_refused ? PFX_BLOCKS[plants[PLANT_K]].fld : 0);
+      refused_block = (dll_case.patch_refused ? PFX_BLOCKS[plants[PLANT_FLOOR]].fld : 0);
       refused_patch = [](uintptr_t at) { return at == refused_block; };
       if (dll_case.x87 != 0) {
         set_x87_control(dll_case.x87);
@@ -1268,7 +1268,7 @@ int wmain(int argc, wchar_t** argv) {
                               : 0);
       }
       const bool rounding_written = dll_case.avx512_off == nullptr;
-      const bool k_written = !dll_case.patch_refused;
+      const bool floor_written = rounding_written && !dll_case.patch_refused;
       if (dll_case.off != nullptr) {
         char line[160];
         std::snprintf(line, sizeof(line), "perffix blocks: %s", dll_case.off);
@@ -1323,28 +1323,30 @@ int wmain(int argc, wchar_t** argv) {
         file.close();
         DeleteFileW(census_path.c_str());
       } else {
-        // I-P1, I-P3, C-I: the pinned blocks with a form are written, each one alone; the line's counts are exact.
-        expect(ours(PLANT_K) == k_written && ours(PLANT_KS) && ours(PLANT_FLOOR) == rounding_written
+        // I-P1, I-P3, C-I: the pinned blocks with the rounding form are written, each one alone; his chop blocks (K,
+        // K-S) stay his, pinned or not; the line's counts are exact.
+        expect(untouched(PLANT_K) && untouched(PLANT_KS) && ours(PLANT_FLOOR) == floor_written
                    && ours(PLANT_CEIL) == rounding_written && untouched(PLANT_NO_FORM) && untouched(PLANT_STORE)
-                   && untouched(PLANT_OTHER) && (k_written || untouched(PLANT_K))
-                   && (rounding_written || (untouched(PLANT_FLOOR) && untouched(PLANT_CEIL)))
-                   && spans_changed == (k_written ? 1u : 0u) + 1 + (rounding_written ? 2u : 0u),
-               "exactly the pinned blocks whose form may be used are written, with the encoder's bytes");
+                   && untouched(PLANT_OTHER) && (floor_written || untouched(PLANT_FLOOR))
+                   && (rounding_written || untouched(PLANT_CEIL))
+                   && spans_changed == (floor_written ? 1u : 0u) + (rounding_written ? 1u : 0u),
+               "exactly the pinned blocks whose rounding form may be used are written, with the encoder's bytes; no "
+               "chop block (K, K-S) is written");
         char avx512_words[64] = {};
         if (dll_case.avx512_off != nullptr) {
           std::snprintf(avx512_words, sizeof(avx512_words), ", AVX-512 off: %s", dll_case.avx512_off);
         }
         char line[400];
         std::snprintf(line, sizeof(line),
-                      "perffix blocks: PerfFix 7.7.1 (text %016llx): A1 %d of %td written, K %d of %td written, K-S 1 of "
+                      "perffix blocks: PerfFix 7.7.1 (text %016llx): A1 %d of %td written, K 0 of %td written, K-S 0 of "
                       "%td written, the game's own %zu, his kept %d, changed 2 (first %#x), write failed %d%s",
-                      stand_in_hash, (rounding_written ? 2 : 0),
+                      stand_in_hash, (floor_written ? 1 : 0) + (rounding_written ? 1 : 0),
                       std::ranges::count(PFX_BLOCKS, PFX_FORM_A1_FLOOR, &PfxBlock::form)
                           + std::ranges::count(PFX_BLOCKS, PFX_FORM_A1_CEIL, &PfxBlock::form),
-                      (k_written ? 1 : 0), std::ranges::count(PFX_BLOCKS, PFX_FORM_K, &PfxBlock::form),
+                      std::ranges::count(PFX_BLOCKS, PFX_FORM_K, &PfxBlock::form),
                       std::ranges::count(PFX_BLOCKS, PFX_FORM_KS, &PfxBlock::form), PFX_BLOCKS.size() - PLANT_COUNT,
-                      (rounding_written ? 1 : 3), std::min(PFX_BLOCKS[plants[PLANT_STORE]].fld, PFX_BLOCKS[plants[PLANT_OTHER]].fld),
-                      (k_written ? 0 : 1), avx512_words);
+                      (rounding_written ? 3 : 5), std::min(PFX_BLOCKS[plants[PLANT_STORE]].fld, PFX_BLOCKS[plants[PLANT_OTHER]].fld),
+                      ((rounding_written && !floor_written) ? 1 : 0), avx512_words);
         const std::shared_lock lock(log_mutex);
         const bool line_exact = std::ranges::count_if(log_lines, [&line](const std::string& logged) {
           return logged == std::string("renodx_attila64: ") + line;
@@ -1358,14 +1360,14 @@ int wmain(int argc, wchar_t** argv) {
           const PfxBlock& block = PFX_BLOCKS[plants[plant]];
           std::memcpy(At(block.fld), mapped.data() + (block.fld - GAME_LO), block.length);
         };
-        const char* line = "perffix blocks at game start: 4 ours, 0 put back by PerfFix, 0 changed";
+        const char* line = "perffix blocks at game start: 2 ours, 0 put back by PerfFix, 0 changed";
         bool row_changed = false;
         bool line_goes_on = false;
         char changed_line[160];
         switch (dll_case.start) {
           case START_FP_STATE:
             // The game's start on a thread that rounds up: the rounding blocks of ours give other integers there.
-            line = "perffix blocks at game start: 4 ours, 0 put back by PerfFix, 0 changed, floating-point state not the "
+            line = "perffix blocks at game start: 2 ours, 0 put back by PerfFix, 0 changed, floating-point state not the "
                    "default (x87 0xa7f, mxcsr 0x1f";
             line_goes_on = true;
             row_changed = true;
@@ -1375,33 +1377,29 @@ int wmain(int argc, wchar_t** argv) {
           case START_ALL_PUT_BACK_FP_STATE:
             games_block(PLANT_FLOOR);
             games_block(PLANT_CEIL);
-            line = "perffix blocks at game start: 2 ours, 2 put back by PerfFix, 0 changed";
+            line = "perffix blocks at game start: 0 ours, 2 put back by PerfFix, 0 changed";
             if (dll_case.start == START_ALL_PUT_BACK_FP_STATE) {
-              // Only chop blocks of ours stand: the thread's state is not asked.
+              // No block of ours stands: the thread's state is not asked.
               set_x87_control(0xa7f);
             }
             break;
           case START_ONE_PUT_BACK:
             games_block(PLANT_CEIL);
-            line = "perffix blocks at game start: 3 ours, 1 put back by PerfFix, 0 changed, partly put back";
+            line = "perffix blocks at game start: 1 ours, 1 put back by PerfFix, 0 changed, partly put back";
             break;
           case START_K_GAMES:
           case START_KS_GAMES:
-          case START_RANDOM: {
-            size_t plant = PLANT_FLOOR;
-            if (dll_case.start == START_RANDOM) {
-              *At(PFX_BLOCKS[plants[plant]].fld + 3) ^= 0x21;
-            } else {
-              plant = ((dll_case.start == START_K_GAMES) ? PLANT_K : PLANT_KS);
-              games_block(plant);
-            }
+            // His chop block with the game's bytes again: not ours, so the game's start does not look at it.
+            games_block((dll_case.start == START_K_GAMES) ? PLANT_K : PLANT_KS);
+            break;
+          case START_RANDOM:
+            *At(PFX_BLOCKS[plants[PLANT_FLOOR]].fld + 3) ^= 0x21;
             std::snprintf(changed_line, sizeof(changed_line),
-                          "perffix blocks at game start: 3 ours, 0 put back by PerfFix, 1 changed (first %#x)",
-                          PFX_BLOCKS[plants[plant]].fld);
+                          "perffix blocks at game start: 1 ours, 0 put back by PerfFix, 1 changed (first %#x)",
+                          PFX_BLOCKS[plants[PLANT_FLOOR]].fld);
             line = changed_line;
             row_changed = true;
             break;
-          }
           default: break;
         }
         plugin.game_started(&api);

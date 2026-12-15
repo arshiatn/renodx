@@ -243,8 +243,8 @@ inline constexpr std::array<SqrtTable, 2> SQRT_TABLES = {{
     {.sites = SQRT_CALLS, .game_opcode = 0xe8, .bytes = game_code::SQRT_CALL_BYTES},
     {.sites = SQRT_TAIL_JUMPS, .game_opcode = 0xe9, .bytes = game_code::SQRT_TAIL_BYTES},
 }};
-// How many of them init wrote, for the game-start check; 0 = none (the row out, the value 0, a first check that
-// failed).
+// How many of them init wrote, for the game-start check; 0 = none (the row out, the value 0, SqrtInPlace 0, a first
+// check that failed).
 size_t sqrt_written = 0;
 // The sound guard's relay is in and its sites point at it (sound_guard.hpp), for the game-start check.
 bool sound_guard_in = false;
@@ -1373,8 +1373,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // engine rows' code checks, which then read the final bytes (the contact masks over his blocks take ours as a
   // value). His init ran before ours (the loader's file-name order) and no game code runs yet, so no thread is inside
   // a block. Each block is judged alone by its bytes in memory: his pinned bytes are written over; the game's own and
-  // anything else are left, and so are his where the block has no form or its form's instruction set is off. The step
-  // refuses no row, takes no memory and nothing of it is put back: the game code row's bits stay its groups' alone.
+  // anything else are left, and so are his where the block has no form, a chop form (K, K-S: never written, see the
+  // loop) or its form's instruction set is off. The step refuses no row, takes no memory and nothing of it is put
+  // back: the game code row's bits stay its groups' alone.
   // Same results, and the floating-point state they hold in (ReadFpControl above): our forms give the game's block's
   // integer for every float in the default state only; with another x87 rounding mode, denormals-are-zero or an
   // unmasked exception a rounding form differs (the chop forms differ only by a trap). Which state the game's threads
@@ -1467,7 +1468,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
     } else {
       // The rounding form needs AVX-512F: the game code row's one CPU read (`isa`, above; this branch is reached
-      // only with that row tried, so the read was made). The chop forms are SSE.
+      // only with that row tried, so the read was made).
       const char* avx512_off = nullptr;
       if (values_int(INI_GAME_CODE_AVX512, GAME_CODE_AVX512_DEFAULT) == 0) {
         avx512_off = "the key";
@@ -1495,7 +1496,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
           }
         } else if (!pinned_his) {
           ++games_own;
-        } else if (pfx.form == PFX_FORM_NONE || (avx512_off != nullptr && PfxFormRounds(pfx.form))) {
+        } else if (!PfxFormRounds(pfx.form) || avx512_off != nullptr) {
+          // His chop blocks (the table's K and K-S rows) stay his: the b11 runs found our chop forms no faster than
+          // his (ETL G-P4k, G-P4s), only the rounding form (A1) is.
           ++his_kept;
         } else if (api->patch(pfx.fld, live.bytes.data() + pfx.store_back, game_code::EncodePfxBlock(pfx).bytes.data(),
                               pfx.length)
@@ -1630,7 +1633,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     // What the game's calls reach: the loader binds the import's slot to its own function before it loads a plugin.
     uintptr_t shim = 0;
     std::memcpy(&shim, reinterpret_cast<const void*>(uintptr_t{SQRT_GOT}), sizeof(shim));
-    if (!game_code_wanted) {
+    // Its own value key, SqrtInPlace, beside the row's: with it 0 the game keeps calling the loader's function.
+    if (!game_code_wanted || values_int(INI_SQRT_IN_PLACE, SQRT_IN_PLACE_DEFAULT) == 0) {
       size_t checked = 0;
       for (const SqrtTable& table : SQRT_TABLES) {
         for (const uint32_t address : table.sites) {
@@ -1640,7 +1644,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
           }
         }
       }
-      loader->log("renodx_attila64: game code: sqrt sites %zu of %zu checked (value 0)", checked, site_count);
+      loader->log("renodx_attila64: game code: sqrt sites %zu of %zu checked (%s)", checked, site_count,
+                  (game_code_wanted ? "SqrtInPlace 0" : "value 0"));
     } else if (std::memcmp(reinterpret_cast<const void*>(uintptr_t{SQRT_PLT}), SQRT_PLT_BYTES.data(),
                            SQRT_PLT_BYTES.size())
                    != 0
@@ -2580,13 +2585,12 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
     }
     loader->log("renodx_attila64: game started: sqrt sites %zu of %zu unchanged", sqrt_unchanged, sqrt_written);
   }
-  // The PerfFix blocks init wrote: each still ours, or, a rounding block only, the game's own again: PerfFix's watcher
-  // thread writes the game's blocks back over his rounding blocks when a thread's floating-point state is not the
-  // default, and the game's block is right in every state; it never puts a chop block back. Anything else counts as
+  // The PerfFix blocks init wrote (his rounding blocks only: init leaves his chop blocks his): each still ours, or the
+  // game's own again: PerfFix's watcher thread writes the game's blocks back over his rounding blocks when a thread's
+  // floating-point state is not the default, and the game's block is right in every state. Anything else counts as
   // changed, and the row with it (shown only). Both ours and put-back rounding blocks: his put-back ran into init's
   // writes, and the line says so. This thread's own state is read as init read its thread's: a rounding block of ours
-  // under another state than the default gives other integers than the game's, so the row counts as changed too
-  // (with only chop blocks of ours standing the state is not asked: they differ from the game's by a trap alone).
+  // under another state than the default gives other integers than the game's, so the row counts as changed too.
   if (std::ranges::count(pfx_written, true) != 0) {
     size_t ours = 0;
     size_t rounding_ours = 0;
