@@ -1696,6 +1696,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   hab e6e2eb7c3 changed no dlaa_helper file. ATN Q1 (a) / Q3 (a) / Q4 (a) / Q5 (b) / Q6 (a) / Q7 (a) + S8 / Q2 info. [ ] applier
   (Opus xHigh) writes the final brief after ATN's answers; judge code gets its own Fable + Opus check (the NF text is
   Opus-authored). [x] 09:4x rrv-2 JUDGE STARTED (Opus High; new r970g_1213\judge\g970v_judge.py, g970_judge.py unchanged).
+  [x] 09:55 R-970 rrv-1 HARNESS DONE (Opus High, 22 min; report r970g_1213\harness_rrv\rrv1_report_1215.md, saved by coord):
+  tw_rt_harness_rrv.exe 2AF36DB1 (/Brepro twice equal), patch harness_patch_rrv.py 44b0147f, rrg rebuild 81455DA5 = rrg;
+  V1 / V2 bit-equal to Q4 (GA_s1 85A5C114, REF DF135971); synth parts W / K / V / P + do / layer / cbt / compose / albedo=grey /
+  pedestal=traced / nom / outlum3; prints match expected factors (W 0.9895, V20 wt-1 0.9680 vs rec_unit 0.9689, T20 0.6883 vs
+  0.6893); 10 [OURS] readings listed (V3 on V' rows at wt-1 pixels -> sent to rrv-2); GPU 2.0 min, 1.74 GB written + deleted.
+  [x] 09:5x R-1865 APPLIER STARTED (Opus xHigh; b_u3d_1215.md in place, backup .before_apply_1215) on the recommended picks,
+  each pick-dependent place marked '[pending ATN Qn]'. [ ] rrv-3 job (Opus Medium) after rrv-2.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
