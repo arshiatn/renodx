@@ -70,7 +70,11 @@
   28c665def, helper 125 BC36447C all smoke parts PASS, hab_merge_1213 junctions -> sdk_1214 externals (R-1863); R-1867 review APPROVE
   WITH NITS, fix round + 2-version BLAS running (R-1867); PFXA + CS1P staged, SDR seed done, batch 34 starts ~207 min + M7 b (R-1876);
   ms35lmem FAIL stands (Fable + Opus), ATN's pick (R-1824 / R-811). Memory: next free helper tag 126; free API ~$5.21 left.
-- [ ] IN FLIGHT 12-15 21:1x (owner: coord): R-1867 fix round (R-1867); P14 forest re-time alone (R-801); the full report to ATN (R-1879).
+- [ ] IN FLIGHT 12-15 21:1x (owner: coord): R-1867 fix round (R-1867); the full report to ATN (R-1879).
+
+- [x] 12-15 21:2x P14 forest re-time alone = PASS (-0.084 ms; the first +0.089 ms REVIEW was contention); costs for ATN: T0nb +0.01 ms,
+  city lmem +0.15 MB; merge on his ruling (R-801). ATN 21:2x: 'give me every question then I decide everything' -> one numbered
+  list of every open ATN question (3 Opus readers, coord merge) (R-1879).
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
