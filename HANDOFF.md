@@ -1902,6 +1902,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] O-S1 reference-tile 0.26 % case + mutant; [ ] O-S2 pin N4's factor from below (clean_extra 0.00073 or MC unit);
   [ ] O-S3 record: tiles read ~3.8 true SE (looser than G, not stricter); [ ] O-S4 header: shared synth seeds -> clean
   guard looser side (~2.1 % / 1.4 % rms); [ ] NITs J:65 '~6-8 %', duplicate D1a case, job header 6.06 GB / ~6.5 min.
+  [x] 17:4x R-1865 U3d OPUS CHECK = AMEND, APPLIED to the design (D\opus_u3d_check_1215.md f8b93b6d; b_u3d_1215.md a1e0f76a,
+  backup .before_fablecheck_1215 574c2635): 11 AGREE / 10 AMEND / 0 DISAGREE; all SHOULD + NIT taken; L3 print-only (5-bit
+  age), L2 via prevPos, judged arms set enableVisibilityBeforeCombine = 1 (official), Q judges i + 0; Q8 (b) staged in 2
+  merges (RR route + rows first; NRD / FSR / none after U10, bars 5.11); Q10 (c) row table in section 0; Q9 = keep
+  [OURS] 26. Budget merge 1 ~337 GPU min (worst 348), all ~420; VRAM +1.675 GB gross / +1.14 net at 4K DLAA. Brief
+  rewrite + implementer WAIT for ATN's word (merge-only rule). [ ] ATN 9.6: (1) off-RR Light Bounce default Half (twin
+  runs) vs Full (NVIDIA's way, look + cost); (2) Balanced ReSTIR Light Basic on the module route: no-op (SDK default) vs
+  map like Raytraced; (3) frame time est. +1..4 ms at 4K DLAA, NS bar 0.15 / 0.45 ms stays (likely over).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
