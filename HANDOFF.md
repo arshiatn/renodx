@@ -1408,6 +1408,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   xHigh check of the fix + the S-A ruling (brief api_jobs\briefs\r1856fix5b.md, WMI pid 11652, cap $25) -> ONE Opus check
   -> 4b (judge frozen from 4b's dry run) -> r1856fix-7 GPU. [ ] SHOULD 6 weak pins, Fable's 5 NITs + Opus grid-3 NIT (coord,
   after 5b); helper per-arm log line (r1856fix-4b).
+  [x] 07:0x STARTED (3 of 3 with line m + a64_ab S1): R-1819 M2 = the unified twin's boil known-answer drop test (Opus
+  High GPU implementer; spec boilplant_1213\opus_check_bpfix_1214.md :59-73; worktree D:\RenoDX_wt\m2boil_1215 branch
+  m2boil_1215 from origin/helper_ab_1201 d8868d295; bars before data; report scratch\m2boil_1215\m2_report_1215.md) -> Opus
+  review -> merge into helper_ab_1201. Unblocks S8 (an add-on may send unified PT only after M2 passes).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
