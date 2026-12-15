@@ -848,3 +848,7 @@ size; then:
   DLSS Performance, 0.34 ms at DLAA with the rays in run_124955) is skipped while the rays' AO or Path-Traced Ambient
   traced the last frame: its readers (lighting00-05 t5, toon00-09 t6; census in tools/nontw/tales/tales.tsv) read t41
   then. GT-VBAO off under them too (one AO method).
+- SDK round 2026-12-15 (R-1863): **Agility SDK 1.621.0** (D3D12SDKVersion 621, d3d12_device.hpp): the D3D12 folder
+  next to the add-on needs 1.621.0's D3D12Core.dll (an older one makes no device: DXR 1.1, the status line says so).
+  GPU test (rt_shadows_test.cpp from this tree, Agility 1.621.0): DXR 1.1 path OK; DXR 1.2 "Opacity micromaps and
+  SER path: OK" (status "DXR 1.2: opacity micromaps; Agility SDK").
