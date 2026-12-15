@@ -1558,6 +1558,18 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   has junctions. [x] 08:2x STARTED r1856fix-4b (Opus High; fixB + Nsight jobs, verdict pin 9E050C46 constant, per-arm
   line refusal, dry runs; report r1856_1213\r1856fix_4b_1215.md; queue lines handed to coord). [ ] Opus xHigh code
   review of r1856fix_1215 at the next free slot, before r1856fix-7.
+  [x] 08:3x R-1865 OPUS CHECK = GO WITH FIXES (designs\opus_r1865_check_1215.md): every SDK cite, 'one set', the numbers
+  (cap 9 / 6 / 1; 5.29 x; p = 1 at 15.6; 15 x bound) and 'nothing built' (no decorrelation / duplication code on hab
+  02a4d8a52 or any branch) hold; rt_d3d12 cite = :6067-6071. MUST 1: a broken step passes the listed bars -> W-G6g planted-ID
+  cap 1 / 9 / 20 exact (+ strength-1.0 control), W-G6h planted-age vs offline model, firefly plant at 6 x (>= 37 non-zero)
+  and 5 x, a >= 30 x plant must come out at exactly 15 x. MUST 2: NF-U3d's control vs A0000.3's refusal -> compile-time
+  control build = R-1812's exact arm (incl. relight + permutation); 'not rising' + A/A band numbers before data. SHOULD 12
+  (two ages -> one SDK age; switch reads its own RR bit, not PATH_PERMUTE; spatial boost not built; Q2 = info line by
+  R-1849's rule; budget ~720 / 1440 agent min; re-run M2 after the filter refactor; d_g6's 8 ATN Qs carried; new Q6 player
+  row in unified mode). NEXT: b_u3d_1215 brief (Opus xHigh, text only, 60 / 120) on hab 02a4d8a52, drafted with picks,
+  final at ATN's answers (Q1 / Q3 / Q4 / Q5 / Q6 + the S8 line); code waits for r1856fix_1215's outcome; then bars /
+  judge (Fable xHigh + one Opus check). [x] 08:3x STARTED Opus xHigh code review of r1856fix_1215 lab arms
+  (r1856_1213\rv_opus_r1856fix_1215.md), before r1856fix-7.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
