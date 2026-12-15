@@ -1327,6 +1327,19 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   hunks grow by one key / row; keep rt_core Settings' member order = SettingsOf (C++20 designated initializers). [ ] S-5
   (owner coord, later): Shogun 2 + Ryse always send depth 2 and R-1847's Bounce History bit: wire both rows (~4 lines a game).
   The 12-14 soak bound belongs to shd3's old bytes, not the shipped ones (S-4 battle replay stays for the release game batch).
+- [ ] 05:1x r1856fix-5 ONE Opus check = AMEND (r1856_1213\opus_fix5_check_1215.md 0C03F31A; self-tests reproduce; E-f alone =
+  KeyError('PA') J:2706): Fable's 3 MUSTs + (e3) ruling stand. MUST 1 word = REVIEW 'grid unread' (fixture: an arm WORSE (b)
+  reads no word once its grid has no J_F tile; PT has no V6; widen Fable's text). MUST 2 = INVALID (R2). MUST 3: E9 exact
+  list (also kills (e3)'s base-now half), E10b (Fable's E10 misses the lift mutant), E6b ((e4) left-out half). NEW MUST 4:
+  no case kills the arm result wiring (J:2737-2742; any of 10 result lines dropped survives). NEW MUST 5: a black 6 x 8 tile
+  in an arm reads SAME exit 0 (leaves the common lit mask) -> REVIEW 'pixels lost'. S-A for Fable: P2 (a) / (b) on PT read
+  the six's residue under the 'no own part' line (strict side; an exemption = its own Fable round). SHOULDs: pin 2.1 + 4.1,
+  'arm acted' check, NaN sigma_R, 4b contract needs d_r1856_1214b.md + rrp_judge.py, 'gain f' fires on noise. [ ] FIX ROUND
+  (Opus xHigh: rev 6 ~9 text items, fixb-block code only, ~20 new mutants, re-pin FIXB_TEXTS) -> Fable xHigh check of the
+  fix (free API; incl. S-A) -> ONE Opus check -> 4b (judge frozen from 4b's dry run).
+- [ ] 05:10 RU1-2 STARTED (no agent running; chain WMI pid 28396, batches_1214\run_20261215_051056; -StartAt caesar -CaesarGo
+  -CaesarRunner run_cpatch_ru1only_1215.ps1 on the landed F1 runner d3a87c03; rule: ru1_2_prediction_1215.md edece1b0).
+  Monitor on. After it: a64_ab HandOver fix (R-1866 S1), R-1854 fix round, R-1856 fix round, V21 Opus check (cap 3).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
