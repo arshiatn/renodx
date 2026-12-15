@@ -2005,6 +2005,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] Fable nod on the moved M3 b bar (status read from the harness line) STARTED -> sdk_1214\fable_m3b_nod_1215.md.
   [ ] sdk_1214 -> atn-mods still owes M7: Tales DXR 1.2 at 1.621.0 (toa_rt_tests + test_sweep.py) + one DLSS start in the
   add-on. [ ] NIT: debug-layer #989 CheckFeatureSupport -> CheckFeatureSupport1.
+  [x] 19:3x R-907 GPU G1 at d02b10c97 PASS amd64 + x86 (5090 4K, debug layer; r907pm_1215\g1_pm_results, job
+  g1_r907pm_job.ps1, 1.3 GPU min): every row = 7071c8882's run; new only R-1798's P2 calls 21-24 (bar 22 != 24).
+  [ ] MERGER STARTED (Opus High): atn-mods moved 242 commits since f0b2acc05 (rt_core.hpp +121 / -5), so the merge is
+  built + tested first: temp branch r907m_1215 in the r907pm_1215 worktree, amd64 + x86 Release, WARP tests, G1 again
+  (g1_r907m_job.ps1), hashes. Then I merge into atn-mods, push, delete r907a_1209 / nits_1212_r907 / r907pm_1215 /
+  r907m_1215 + worktree (links alone first).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
