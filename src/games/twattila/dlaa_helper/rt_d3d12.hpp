@@ -13228,18 +13228,21 @@ class RtScene12 {
       return false;
     }
     auto& gpu = omm_gpu_;
-    // [OURS] R-1863: the SDK hands its samplers over as static ones, but its shaders declare them as an unbounded array
-    // (omm_platform.hlsli: SamplerState s_samplers[] : register(s0)), which Agility 1.621.0 refuses to map to static
-    // samplers (CreateComputePipelineState E_INVALIDARG: "Resource arrays must be mapped to descriptor tables"). The same
-    // sampler states go into a shader-visible sampler heap instead, each at its register, behind an unbounded s0 table
-    // (the shader's range is unbounded: a bounded table would not cover it).
+    // [OURS] R-1863: the SDK hands its samplers over as static ones (omm.h staticSamplers), but its shaders declare them as
+    // an unbounded array (omm_platform.hlsli: SamplerState s_samplers[] : register(s0)). The D3D12 spec never allowed that
+    // mapping [DirectX-Specs d3d/ResourceBinding.md:1042 "Arrays of static samplers are not permitted"]; Agility 1.621.0
+    // enforces it (CreateComputePipelineState E_INVALIDARG: "Resource arrays must be mapped to descriptor tables"). So the
+    // same sampler states go into a shader-visible sampler heap, each at its register, behind an unbounded s0 table, the
+    // spec's method for sampler arrays (the shader's range is unbounded: a bounded table would not cover it).
     uint32_t sampler_count = 0;
     for (uint32_t index = 0; index < info->staticSamplersNum; ++index) {
       sampler_count = std::max(sampler_count, info->staticSamplers[index].registerIndex + 1);
     }
-    const D3D12_DESCRIPTOR_HEAP_DESC sampler_heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, .NumDescriptors = sampler_count,
+    const D3D12_DESCRIPTOR_HEAP_DESC sampler_heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
+                                                          .NumDescriptors = sampler_count,
                                                           .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-    if (sampler_count != 0 && FAILED(device_->CreateDescriptorHeap(&sampler_heap_desc, IID_PPV_ARGS(gpu.sampler_heap.GetAddressOf())))) {
+    if (sampler_count != 0
+        && FAILED(device_->CreateDescriptorHeap(&sampler_heap_desc, IID_PPV_ARGS(gpu.sampler_heap.GetAddressOf())))) {
       *why = std::format("its sampler heap ({} samplers)", sampler_count);
       return false;
     }
@@ -13254,15 +13257,15 @@ class RtScene12 {
         case ommTextureAddressMode_MirrorOnce: address = D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE; break;
         default:                               break;
       }
-      const float border_alpha = (sampler.desc.borderAlpha > 0.5f) ? 1.0f : 0.0f;
       const D3D12_SAMPLER_DESC sampler_desc = {
-          .Filter = (sampler.desc.filter == ommTextureFilterMode_Nearest) ? D3D12_FILTER_MIN_MAG_MIP_POINT : D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+          .Filter = (sampler.desc.filter == ommTextureFilterMode_Nearest) ? D3D12_FILTER_MIN_MAG_MIP_POINT
+                                                                          : D3D12_FILTER_MIN_MAG_MIP_LINEAR,
           .AddressU = address,
           .AddressV = address,
           .AddressW = address,
           .MaxAnisotropy = 1,
           .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
-          .BorderColor = {0.0f, 0.0f, 0.0f, border_alpha},
+          .BorderColor = {0.0f, 0.0f, 0.0f, (sampler.desc.borderAlpha > 0.5f) ? 1.0f : 0.0f},
           .MaxLOD = D3D12_FLOAT32_MAX};
       device_->CreateSampler(&sampler_desc, {.ptr = gpu.sampler_heap->GetCPUDescriptorHandleForHeapStart().ptr
                                                     + (uint64_t{sampler.registerIndex} * sampler_size)});
@@ -13308,7 +13311,8 @@ class RtScene12 {
         parameters.push_back({.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
                               .DescriptorTable = {.NumDescriptorRanges = 1, .pDescriptorRanges = &sampler_range}});
       }
-      const D3D12_ROOT_SIGNATURE_DESC root_desc = {.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data()};
+      const D3D12_ROOT_SIGNATURE_DESC root_desc = {.NumParameters = static_cast<UINT>(parameters.size()),
+                                                   .pParameters = parameters.data()};
       ComPtr<ID3DBlob> serialized;
       ComPtr<ID3DBlob> errors;
       if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), errors.GetAddressOf()))
@@ -13603,6 +13607,8 @@ class RtScene12 {
     states[gpu.uvs.Get()] = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     const D3D12_CPU_DESCRIPTOR_HANDLE cpu_start = gpu.heap->GetCPUDescriptorHandleForHeapStart();
     const D3D12_GPU_DESCRIPTOR_HANDLE gpu_start = gpu.heap->GetGPUDescriptorHandleForHeapStart();
+    const D3D12_GPU_DESCRIPTOR_HANDLE sampler_start =
+        (gpu.sampler_heap ? gpu.sampler_heap->GetGPUDescriptorHandleForHeapStart() : D3D12_GPU_DESCRIPTOR_HANDLE{});
     const auto state_for = [&](ID3D12Resource* resource, D3D12_RESOURCE_STATES needed) {
       const auto tracked = states.find(resource);
       if (tracked == states.end() || tracked->second == needed) return;
@@ -13743,7 +13749,7 @@ class RtScene12 {
           list->SetPipelineState(pipeline.state.Get());
           if (pipeline.table >= 0) list->SetComputeRootDescriptorTable(pipeline.table, {.ptr = gpu_start.ptr + (uint64_t{entry.table} * descriptor_size_)});
           if (pipeline.samplers >= 0) {
-            list->SetComputeRootDescriptorTable(pipeline.samplers, gpu.sampler_heap->GetGPUDescriptorHandleForHeapStart());
+            list->SetComputeRootDescriptorTable(pipeline.samplers, sampler_start);
           }
           if (pipeline.global >= 0) {
             list->SetComputeRootConstantBufferView(pipeline.global, globals->GetGPUVirtualAddress() + (entry.index * globals_stride));
