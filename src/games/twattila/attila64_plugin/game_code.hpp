@@ -2212,8 +2212,10 @@ inline constexpr size_t PFX_PAD_NOPS_LONGEST = 18;
 // leaves the decoded-code cache on the cores it names). Nothing for a block without a form.
 [[nodiscard]] constexpr PfxCode EncodePfxBlock(const PfxBlock& block) {
   PfxCode code = {};
+  // R-1876 control PFXA = M-PFXg (d_pfx_1208 9.2 G-P2a): {ru-sae} in place of {rd-sae} at the floor block 0x77b785
+  // (picked from b11 TIPW's samples, ctl_1213\pfxa_cs1p_1215.md): a wrong result for every non-integral input.
   switch (block.form) {
-    case PFX_FORM_A1_FLOOR: code = EncodeA1(block.source_offset, block.result_offset, false); break;
+    case PFX_FORM_A1_FLOOR: code = EncodeA1(block.source_offset, block.result_offset, block.fld == 0x77b785); break;
     case PFX_FORM_A1_CEIL:  code = EncodeA1(block.source_offset, block.result_offset, true); break;
     case PFX_FORM_K:        code = EncodeK(block.source_offset, block.result_offset); break;
     case PFX_FORM_KS:
