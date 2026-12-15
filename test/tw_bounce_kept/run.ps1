@@ -62,6 +62,17 @@ function Test-StaticBars([string]$Root) {
       [int]$stepTile.Groups[1].Value -ne [int]$stepThreads.Groups[1].Value * [int]$stepTexels.Groups[1].Value) {
     $failed += "R-907 step tile: STEP_TILE $($stepTile.Groups[1].Value), the shader's $($stepThreads.Groups[1].Value) x $($stepTexels.Groups[1].Value) (want equal)"
   }
+  # The step's roundings: STEP_RELATIVE's count = STEP_TEXELS^2 adds in a thread + log2(STEP_THREADS^2) tree levels
+  # (an 8 x 8 split keeps STEP_TILE 64 but rounds 70 times).
+  $stepRelative = [regex]::Match((Get-Content -LiteralPath (Join-Path $games 'twattila\light_bounce.hpp') -Raw), 'constexpr double STEP_RELATIVE = (\d+)\.0 / 16777216\.0;')
+  if ($stepThreads.Success -and $stepTexels.Success) {
+    $groupThreads = [int]$stepThreads.Groups[1].Value * [int]$stepThreads.Groups[1].Value
+    $levels = [Math]::Log($groupThreads, 2)
+    $roundings = [int]$stepTexels.Groups[1].Value * [int]$stepTexels.Groups[1].Value + $levels
+    if (-not $stepRelative.Success -or $levels -ne [Math]::Floor($levels) -or [int]$stepRelative.Groups[1].Value -ne $roundings) {
+      $failed += "R-907 step roundings: STEP_RELATIVE $($stepRelative.Groups[1].Value) x 2^-24, the shader's $($stepTexels.Groups[1].Value)^2 + log2($groupThreads) = $roundings (want equal)"
+    }
+  }
   $shown = & $count (& $code (Join-Path $games 'rysesonofrome\light_bounce.hpp')) 'history_shown'
   if ($shown -ne 4) { $failed += "R-907 Ryse history_shown lines: $shown (want 4: field, reset, input, set)" }
   if ((& $count (& $code (Join-Path $games 'twattila\rt_scene.hpp')) 'if \(!internal::PathsReplaceAmbientNow\(\)\) return \{\};') -ne 1) {
@@ -181,6 +192,9 @@ $mutantList = @(
   # fq1798 S2: the held frame with the Denoiser and Directional both on (P2's call 22) smooths the shown SH, not its resolve's.
   @{ Name = 'M39'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
      Old = 'const internal::ShTargets& smoothed_sh = (shows_held ? previous_sh : resolved_sh);'; New = 'const internal::ShTargets& smoothed_sh = resolved_sh;' },
+  # rv907fx2o NIT 3: an 8 x 8 split keeps STEP_TILE 64 (the tile bar passes) but rounds 64 + 6 times, not STEP_RELATIVE's 24.
+  @{ Name = 'M40'; File = 'twattila\light_bounce_step.cs_5_0.hlsl'; Kills = 'R-907'
+     Old = '#define STEP_THREADS 16'; New = '#define STEP_THREADS 8'; Old2 = '#define STEP_TEXELS 4'; New2 = '#define STEP_TEXELS 8' },
   # The controls (only by -Only; each must fail the run): C1 does not build (BUILD FAILED), C2 dies on H1 alone (NOT KILLED).
   @{ Name = 'C1'; File = 'twattila\light_bounce.hpp'; Kills = 'P4'; Control = $true
      Old = 'constexpr uint32_t STEP_WINDOWS = 4;'; New = 'constexpr uint32_t STEP_WINDOWS = ;' },
