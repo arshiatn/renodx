@@ -1841,14 +1841,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] installs: attila64 v3 + helper122 (12-14 16:51) lag 4 atn-mods + 3 hab merges and still write K / K-S -> install the
   newest stamped Attila 64 + helper after merger 9 (and again after R-1682). [ ] worktrees: x87_1208, aa_1204 merged ->
   links alone, remove, delete branches (merger 9). [ ] R-1877 r162f / r162h rows; R-930 64 lights -> ATN.
-  [x] 17:1x MERGER ROUND 9 STARTED (Opus xHigh; merger9_1215\): R-1863 sdk_1214 / sdk_1214_helper, R-801 p14u_1211, the
-  merge-after-b11 four, cleanup x87_1208 / aa_1204; R-1682 NOT in it (prep agent after). [x] 17:1x R-970 RRV-5 FABLE =
+  [x] 17:0x MERGER ROUND 9 STARTED (Opus xHigh; merger9_1215\): R-1863 sdk_1214 / sdk_1214_helper, R-801 p14u_1211, the
+  merge-after-b11 four, cleanup x87_1208 / aa_1204; R-1682 NOT in it (prep agent after). [x] 17:0x R-970 RRV-5 FABLE =
   AMEND (fable_rrv5_1215.md 5AF9BDDB): M1 V4 L-GA would make stage 0 INVALID; M2 any in-job skip = INVALID (V7 missing);
   M3 V3 low edge 0.9401 not 0.95; M4 N4 SE 3-5 x too wide; M5 tags (shared vs exclusive GPU lock); S1 18 / 23 extra
   mutations unnoticed. -> judge author resumed to apply + re-pin the job. [ ] one Opus check after. [x] ATN asked: send Sol
   the crash dump? -> the only dump (attila64_crash.dmp 12-07 01:24, 1.3.56, null read in the game's sound mix) went to Sol
   in v1 and is covered by our Sound Guard + Caesar's guard; no newer dump in attila64\ or CrashDumps -> not resent.
-  [x] 17:3x R-1872 ROOT CAUSE = TEST HARNESS (a): soldier_pool_test loads 408 pinned plugin copies (~91 MiB commit each,
+  [x] 17:0x R-1872 ROOT CAUSE = TEST HARNESS (a): soldier_pool_test loads 408 pinned plugin copies (~91 MiB commit each,
   .data 80 MiB contact_nodes) -> 38 GB commit; a busy PC's commit limit refused the test's own 75 MB vector -> bad_alloc ->
   abort (Event 26 5 s before). Pool code not involved; players 0. Fix spfix_1215 0ce4579fe (unpin import swap + CaseCopy
   FreeLibrary; 6460 checks; repro 5 / 5 old abort, 0 / 200 fixed; peak 38,077 -> 870 MiB). [ ] same fix for game_code_test
