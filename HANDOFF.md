@@ -102,6 +102,10 @@
   first: -Force copies now fail, deletes / new links work; undo icacls /remove:d *S-1-1-0, list masters_acl_1215.txt). [ ] every game
   batch: python -I ...\disk_1215\hardlink\check_masters.py first (owner: coord) (R-1886).
 
+- [ ] 12-15 23:3x R-1867 cache judge: Fable AMEND + Opus AMEND applied (87c8e2055, judge A5B5B52B, 26 / 26), diff check MATCH; post-data
+  stricter C2 clause named to ATN. READY on a quiet PC: gate_chain.ps1 (KATs fix4 40A57749, then the cost gate; exit 0 = merge
+  requirement holds), then test merge into helper_ab_1201 (owner: coord) (R-1867).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
