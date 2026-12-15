@@ -1615,6 +1615,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   F-B12 WORSE -> 8b (F-B1 alone) TRIGGERED. [x] 09:0x 8b prep agent STARTED (Opus Medium: build fb1 plain + ref at
   a20e3d957, byte check, pins + moves re-pin, dry runs, queue lines back). r1856fix-7-ns stays HELD until both build agents
   end (timing alone). [ ] r1856fix-8 read after ns + 8b.
+  [x] 09:02 R-1865 b_u3d_1215 DRAFT DONE (designs\b_u3d_1215.md 18ea3c74, 546 lines, 21 min, text only): delta 3.2 items
+  1-6, both Opus MUSTs, 12 SHOULDs; FORM CHANGE flagged (RTXDI profile + arm 3 + G6 in RR-only builds -D UNIFIED_PT_RR, 29
+  headers; header byte check replaces W0-a's ~2 h WARP run); tests W-G6g / W-G6h / W-G6i / M2f + NF (control = R-1812's arm
+  at compile time, must FAIL); hab corrections (DIM_DECORRELATE 45, u90-u95 + own null lines, cb static_assert); R-1856
+  conflict on rt_path.hlsli age lines; ~785 / 1570 agent min, GPU ~225 min, ~12 GB peak, VRAM +132.7 MB. ATN: Q1 permutation
+  under RR (a) off, Q3 hybrid row (a) not, Q4 FSR (a) non-RR, Q5 (b) twin first, Q6 (a) no row, S8 info, Q2 info.
+  [ ] owners for d_g6 Q5 (own specular decorrelation, later: coord) + Q7 (U8 R0 vs R1 vs R1 + profile: coord, with U8).
+  [x] 09:03 FREE API bu3d = Fable xHigh check of the draft (bars / tests / math / form / R-1856 news; brief
+  api_jobs\briefs\bu3d.md, WMI pid 28204, cap $12) -> ONE Opus check -> ATN's answers -> final brief.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
