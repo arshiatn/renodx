@@ -1812,6 +1812,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [x] 13:3x ATN: DROP Pack Warm -> NEW row R-1873 (after the B1r merge). R-1867 Q1: ATN asked whether S fixes the old
   'grass dark in the first seconds' -> answered (likely in the drawn-grass games, not Attila; proof = K4 + his look).
   [x] 13:3x 7-DAY DROPPED-ITEMS AUDIT agent STARTED (Opus High, read-only; out coord_\dropped_audit_1215.md).
+  [x] 13:4x B1r MERGED into atn-mods b9ccf0e39 (merge_b1r_1215 6127be5ee, no conflicts; code = the tested merge): plugin
+  d221b48a, add-on 64 0f883bda, 32 bb810c77; -Test -Elf 0 failures (all ELF tests ran), tw_render_mt_defaults 192 / 192;
+  no path writes K / K-S. The Discord run + both pre-Discord batches ran B1r's plugin e0f6ffb3 (A1 2325 / 2325, K 0, K-S 0)
+  = the merged plugin. Merge agent slip: one commit with -c core.hooksPath= (skips hooks; it ran git lfs post-commit by
+  hand; pre-push ran) -> noted, not repeated. Worktrees merge_b1r_1215 + D:\RenoDX_wt\prediscord_b1r_1214: 9 + 9 links
+  removed alone (rescan 0), worktrees removed, branches deleted local + origin. [x] tooltips agent: rebase + Square Roots
+  tooltip + R-1873 Pack Warm drop -> cputips2_1215. R-1867 Q1 -> S (ATN: 'what NVIDIA does, do that').
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
