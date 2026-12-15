@@ -1579,6 +1579,17 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   rt_path* headers -> before shipping any arm: RR-off rows bit-equal vs base + NRD / AMD Nsight cost. Before-ship list in
   the review (one source of truth, neutral names, settle RR off = r1856fix-18, N2 / N4, ATN Q4).
   [x] 08:4x STARTED b_u3d_1215 DRAFT brief (Opus xHigh, text only; designs\b_u3d_1215.md; ATN Q1 / Q3-Q6 + S8 line first).
+  [x] 08:47 R-970 rrv-4 DONE (r970g_1213\rrv4_1215\rrv4_table_1215.md 86c1b7ba; bars written 07:54 before output; 58 min):
+  D8 FAILED BY ONE TILE after the one fix round (geometry: leaf card, sail, boxes; G M 0.560 / X 0.401 / PX 0.290 = measured;
+  35 / 36 tiles; miss = PX tile 3 0.058 vs 0.078, -26 % vs 25 %, real, cause unknown) -> by the bars no target quotable.
+  Unit check PASS (recursion reproduces 0.672 / 0.366, 0.719 / 0.417). sim_v21 (3 arms, M / Q / k / r, Talbot / pairwise):
+  NO official V21 configuration reaches 0.01 (colour) or 0.0039 (overlay): best official 0.043 (temporal only Q 32, 3 ray
+  units), 0.047 (r 2.5 Q 20, 15 units); real reservoirs carry a ~0.05 per-frame spatial floor (domain shift between texel
+  rays; shared-ray self-test reproduces the ideal recursion); all-unshadowed chain 0.34-0.40; M 16 / 32 no gain; [OURS-P]
+  exact-shadow temporal 0.017. Shape agreement fails for every spatial cell. Built arm: none -> QE (levers: per-pixel
+  reservoirs, froxel volume, ATN's eye). Pruning (~24 rows, ~4.5 GPU min) only if D8 may stand. [x] 08:48 FREE API r970d8 =
+  Fable xHigh ruling on the D8 miss + the spatial floor + which stage 0 rows still decide + QE timing (brief
+  api_jobs\briefs\r970d8.md, WMI pid 11744, cap $15) -> ONE Opus check.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
