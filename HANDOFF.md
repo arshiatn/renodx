@@ -1825,6 +1825,22 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   block), R-1872 soldier_pool_test abort (repro loop). [x] 16:5x all 6 resumed by message. State: atn-mods 736fc0d65 (B1r
   in); Caesar zip READY (5ba13d14); Sol v2 waits for R-1872 + R-1873, then re-package; ATN sends both when fully done.
   Open ATN items: none (R-1867 S, Pack Warm drop, fix-10 Q-A / Q-D, Q8-Q10 NVIDIA's way all answered).
+  [x] 17:0x 7-DAY DROPPED AUDIT DONE (Opus High, read-only; coord_\dropped_audit_1215.md): 15 real drops. Verified:
+  hab 470 ahead / atn-mods 1217 ahead since 3aad16721 (12-04). Boxes (owner coord unless named):
+  [ ] 1 R-1682 / R-1874 hab -> atn-mods (merger 9 first, then a prep agent: GF7 / GF8 + merged tree + header compare).
+  [ ] 2 R-1863 sdk_1214 -> atn-mods, sdk_1214_helper -> hab (merger 9); reshade69_1214 after smoke69 (game run, next
+  batch); helper tag clash: the sdk lane built a 'helper 123' = the next free install tag -> next install uses 124.
+  [ ] 3 f16i_1212 (35 commits): A6 game start never ran (next batch); R-1862 barrier only on f16i (plan tick wrong).
+  [ ] 4 merge-after-b11: R-907 / R-1798 (r907a_1209 + nits_1212_r907), R-942 (r942_1209 READY), R-088 / R-690 (as_1204),
+  R-776 / R-919 / R-903 (w9tool_1208) -> merger 9 checks each one's review / gate, merges or reports.
+  [ ] 5 R-801 p14u_1211 -> hab (ATN chose NVIDIA's uncapped loop 12-11, cost + lmem accepted 12-12; fqp14 MUST 1 close?).
+  [ ] 6 R-1824 L5 'ms35 lmem ruling' held -> blocks R-811 SHaRC default On (R-1813 done) -> resume the ruling.
+  [ ] 7 N-D1 / N-D2 -> NEW R-1875. [ ] 8 R-1542 follow-up batch -> NEW R-1876 (ATN's go).
+  [ ] 9 small: R-1588 rt_sun zero-init on atn-mods; G1C B0 re-read + the ~28 GB C:\RenoDX_hold\d11_dumps_1205 delete (ATN's
+  word on the delete); Opus E5 (:163); PKG-I tbl2_names fix (:2085); R-1824 same_route rows + 3 Fable rows (:192-196).
+  [ ] installs: attila64 v3 + helper122 (12-14 16:51) lag 4 atn-mods + 3 hab merges and still write K / K-S -> install the
+  newest stamped Attila 64 + helper after merger 9 (and again after R-1682). [ ] worktrees: x87_1208, aa_1204 merged ->
+  links alone, remove, delete branches (merger 9). [ ] R-1877 r162f / r162h rows; R-930 64 lights -> ATN.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
