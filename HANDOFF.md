@@ -1747,6 +1747,18 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   BLAS = same picture; A low risk, Attila bytes equal, avoids the unsorted-cluster trap (smoke 3.6 -> 194 ms, WH3 grass 225
   vs 5 ms); B shader change. NVIDIA public docs (web read 12:2x: vk_animated_clusters README, RTXMG ClusterTess.md): CLAS
   for frequently changing meshes, but triangles must be spatially grouped; static -> triangle BLAS. Pick A stands.
+  [x] 12:2x R-970 RRV-3 JOB DONE (Opus Medium): r970g_1213\rrv_job.ps1 6640B733 (judge-driven, u1_common Invoke-Row,
+  shared -Busy lock); -DryRun 59 rows 11.1 GPU min, ~10.2 GB written / ~6.2 GB kept to the verdict; -Simulate 12 / 12 cases
+  as expected (rrv_job_dryrun.txt / rrv_job_simulate.txt); [OURS] V1 / V2 after row 2, exits 7 / 3, pro-rata budget;
+  incident: a self-restarting -Simulate spawned ~645 powershell (RAM 0.2 GB free), agent ended only those, fixed (guard).
+  [x] 12:3x RRV-5 FABLE xHigh STARTED (subscription; free API $4.38 left): judge 8457E604 + job 6640B733 -> fable_rrv5_1215.md.
+  [ ] one Opus check after it. [ ] rrv-6 queue (RAM check: needs free RAM, refuses exit 7 below it).
+  [x] 12:1x R-1867 FABLE CHECK = AMEND ($3.07; D:\RenoDX_api\r1867\api_final_20261215_121651.md): finding / route / place
+  hold; M1 K2-K6 signal / ROI / se, M2 K4 no-op kill, M3 leaf quad + capture order, M4 smoke pointer :11202, M5 K6 refit
+  on P1, M6 Nsight sigma from 3 A runs; S1 option S (clusters_ ? 0x10 : 0x08, no AO pop on NVIDIA) may re-ask ATN's Q1;
+  S2 ShowsGrass / 2.5 m reach / K2b. Free API spent $85.14 of $89.52. [x] 12:3x one OPUS CHECK STARTED (Opus xHigh ->
+  designs\opus_r1867_check_1215.md). [x] 12:2x R-1871 Discord table in the old 12-07 form (late_1207\results_1207.md +
+  r847_showcase.png): texts_1215\discord_oldform_1215.md, 2 messages (931 / 771 chars); PNGs in the old style requested.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
