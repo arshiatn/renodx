@@ -1177,6 +1177,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   warm-up before WA1 as the design had; S3 run_state.txt; S4 TiWorker wait; S5 SteamAPI_Init check). [ ] Opus High fixer
   running (prediscord_1214\rvfix_1215.md), then a solo re-check, then the batch with NO agent running (rev 5 author + Fable F1
   check finish first). 06:51 wake-up cron set (ATN 02:3x; session-only).
+- [ ] 02:36 R-1856 REV 5 ROUND DONE (r1856_1213\author_rev5_1215.md 744ED523): design 48EA0541 (P2 (e) final, R3 left-out tie,
+  FX15b / mutants 19a + 19b, D0 result paragraph, ATN 02:09 decisions), answers 6A4F5159, D0 575A17F2 (suffix rule, R3 assert;
+  rerun 34 / 34 + 30 / 30, word T route Q unchanged), judge E107E82D (7 lines re-pinned inside fixb; old 2093 lines byte-equal;
+  48 / 48 + 42 / 42, fixb-selftest 31 / 31 + 36 / 36, fixb-dry exit 0). r1856fix-6 DROPPED on D0. Q4 = CONFIRMED by ATN 02:1x
+  (GI defaults; the agent still listed it pending). [ ] r1856fix-5 (Fable xHigh code check on the FREE API first + ONE Opus
+  check; open ruling: (e3) tiles 'both read, no own part in neither') AFTER the confirm batch (no agent during the batch).
+  [ ] later rounds: gain-line bound (Fable 1c S6 / Opus p2e S5), PM's 6 % miss on bright tiles. [ ] ATN (morning): Q2 / Q3
+  reading (a 0.01 ms-class cost needs no second answer; bigger cost, LEVEL CHANGE or REVIEW goes to him first); does Q2 also
+  cover R-1849 a4 / a1 (r1856fix-16)?
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
