@@ -1447,6 +1447,18 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   base-now's empty grid. MUST 3: fixtures before 4b for (c)'s G clause, P1 median, base-now b, sigma_R row, V1 pin / env.
   [ ] NEXT (first free slot after the R-970 delta check): ONE Opus xHigh check of the 5b ruling (its 7-point list) + apply
   rev 7 where upheld (judge + design + fixtures + re-pins) -> 4b. Free API spent $40.33 of $89.52.
+  [x] 07:32 CAESAR LINE M DONE (cpatch_1214\linem_1215\verdicts_linem_1215.md e2639973; 38 min; H sha8 2e2515c7 = pin;
+  self-test on b11's tables reproduces 111.228): C-G1 / C-G2 / C-G3 / C-G6 PASS; C-G5 not run (patch 02 out). C-G4 (T)
+  NOISY = no word: per 1,000 frames O1 1335.17, P 909.26, P2 819.75, O2 946.48; |O1 - O2| 388.69 > 3 x max(H 111.23,
+  S_AA 45.50) = 333.69 (J pick NOISY too); recorded g / N P 0.60, P2 0.83. Guards: step-thread samples PROBABLE FASTER
+  (g / N 1.08), steps/s NOISY (O1 9.807 / O2 9.620; P 9.792, P2 9.803). O1's excess sits in a few blocks over every 5 s
+  slice (cause unknown). -> numbers to ATN; README keeps b11's PROBABLE; nothing blocks patch 01 (no SLOWER, no guard
+  stop). [x] 07:3x coord: ab.md :55-58 updated with the 12-15 numbers (backup package\ab.md.before_linem_1215); zip
+  REBUILT C:\Users\arshi\Downloads\PerfFix771_A1_patch_for_Caesar_20261215.zip sha256 9816615f..., 420,553 B, 70
+  entries = staging, scrub 0 hits (old zip kept package\zip_before_linem_1215.zip); package_1215.md has an update
+  section. ETLs read -> 4 deleted by name (D:\RenoDX_WPR\attila_wpr_20261215_0023/0028/0034/0039*; D: 695 GB free); kept:
+  the first RU1's ETL (004525, INVALID start) + new dumps / tables 4.1 GB in D:\RenoDX_refs\lastride\{dumps,tables}\CP_*.
+  [ ] ATN: send the zip + Discord text (package_1215.md) to Caesar himself.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
