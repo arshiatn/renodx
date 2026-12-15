@@ -1980,6 +1980,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   -> D\fable_r1867_amend_1215.md; ATN's asked task = extra agent). [ ] ONE Opus check, then the implementer reruns
   K1p' / B2a / B2b + the Nsight cost report on r1867_1215, then code review + merge -> hab. After the limit: PC restart,
   Ultra: resume stopped agents by SendMessage (running: P14 re-gates, R-1863 smoke fix, R-907, R-1867 Fable check).
+  [x] 19:2x LIMIT hit ~19:1x, app restarted; ATN on ULTRA (no cap): "finish the paused / stopped stuffs" first, then his
+  list; GPU plan + game batches wait for his word (he may play / turn off tonight). RESUMED: R-1863 smoke fix, R-907 pre-merge,
+  R-1867 amendment Fable check; P14 re-gates hand-back = T-P14 T0nb SLOWER (+0.0100 ms on 8 / 8 pairs, fb 0.25 vs 0.24;
+  header check / 4K byte proof PASS, G-P14 REVIEW = 12-08 class) -> my ruling: FAIL stands (no bar move), P14 = always-on
+  fix -> cost to ATN with NS-P14 beside it -> NS-P14 started (p14rg_ns.ps1 -Set ns, ~30 GPU min). Deleted
+  CrashDumps\soldier_pool_test.exe.49684.dmp (4.3 GB, ATN's word). STARTED: hcw_1215 cleanup audit (snapshots H 0853d2785 /
+  P 903e44d9; brief scratch\hcw_1215\brief.md; auditors P1-P6, H1-H3, C0 other-plan-files census), Discord v2 agent (n per
+  cell, archer window min 1-2, GPU busy / wait, threads table, n>=3 re-run batch folded with R-1876 prepared NOT started),
+  disk + unmerged inventory (scratch\disk_1215\inventory.md, read-only). [ ] after the audits: ONE apply writer, then an
+  independent checker + a fresh 'anything lost?' check (12-10 method); lines added to HANDOFF after the snapshot carry over.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
