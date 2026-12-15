@@ -1139,6 +1139,18 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   pairs, like-for-like base), RU1 cause (Opus xHigh). Queue 9 stopped (01:43) until the confirm batch is done. Order: batch
   review (Sonnet) -> batch run with NO agent running -> paused items (R-1856 4a -> r1856fix-5, design rev 5 author, R-970 cause
   read, Caesar RU1) -> queue 9 restart + GPU plan.
+- [ ] 02:09 ATN's answers (owner coord unless named):
+  - R-1854 shd3: SHIP DEPTH 3 AS AN OPTION if not much work (depth-3 shaders exist as rt_sharc_update_d3r2*.h on shd3_1212; work
+    = a second PSO + an RT-page setting, off by default + tests + Nsight) -> GPU plan line, Opus High implementer. lmem FAIL: not
+    depth 3 (local lights is not a changed pass: ms 0.428 v 0.427, regs and rays equal, A's own traces 0.058-0.111 v E
+    0.100-0.179 overlap) = trace noise under a no-tolerance bar; re-read in the option's Nsight check. S-4 replay: skipped
+    (option, ATN's eye).
+  - R-1856: Q1 (b) two-part statistic; Q2 adopt F-B12 (official RTXDI form; "the 0.016 ms is worth it"); Q3 measure, adopt
+    the official 8 / 30 unless WORSE; Q4: ATN asked GI vs PT -> explained 02:1x, my pick GI defaults for the GI path (PT's
+    RR profile belongs to the unified PT path); [ ] ATN confirms Q4.
+  - R-970: cause read approved (why M / X / PX gain 11-41 % v predicted) -> Opus xHigh at the next free slot; then U6 / C3.
+  - Reviews: NO Sonnet reviewer beside Opus / Fable from now (memory feedback_designs_opus); Sonnet = readers + solo small
+    re-checks. The confirm batch's review = Opus xHigh alone.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
