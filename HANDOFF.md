@@ -1362,6 +1362,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   QUEUE 9 RESTARTED (WMI pid 24104): R1854-smoke, R1854-smoke-regir (-Twin), R1854-ns (~11 GPU min). Monitor on. Then merge
   helper -> helper_ab_1201, add-on -> atn-mods (with N-4 / N-5 NITs on the add-on branch if trivial). [ ] Caesar package
   build RUNNING (Opus High; cpatch_1214\package\package_1215.md; zip to Downloads; Discord text).
+  [x] 05:3x R-1854 GPU: R1854-smoke exit 0 (6 / 6, 0 hangs, debug none new; bounce A 1.010 / E 1.070 ms), R1854-smoke-regir
+  exit 0 (4 / 4, both E logs 'its ReGIR twin from frame 0'; A 1.060 / E 1.090), R1854-ns exit 1 = COST REPORT (S-6, not a gate):
+  all +0.062 ms (+1.4 %), SHaRC +0.057 ms (+45 % of the pass, A 0.126 -> 0.183), no hang under Nsight; the one (b) FAIL =
+  rt_path_sharc_one lmem 349.8 v 349.7 MB (lmem / M rays A 106.8-107.0, B 107.0: the same per ray; the changed stem is
+  rt_sharc_update_d3r2 only) = outside SHaRC -> 'not caused by the row' per the pre-data rule. [x] MERGED: helper ff
+  helper_ab_1201 b19e66ae0 -> d8868d295 (worktree hab_merge_1213, pushed); add-on c501a6c3c into atn-mods (pushed). Worktrees
+  r1854_1215 / r1854a_1215 removed (19 junctions removed alone first, targets intact), branches deleted local + origin.
+  [ ] ATN: depth-3 cost +0.06 ms (off by default; option row 'Radiance Cache Depth'). [ ] Add-on NITs N-4 (README cost
+  number) / N-5 (tooltip) + S-5 Shogun 2 / Ryse wiring (owner coord, later).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
