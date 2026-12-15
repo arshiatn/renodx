@@ -1703,6 +1703,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   0.6893); 10 [OURS] readings listed (V3 on V' rows at wt-1 pixels -> sent to rrv-2); GPU 2.0 min, 1.74 GB written + deleted.
   [x] 09:5x R-1865 APPLIER STARTED (Opus xHigh; b_u3d_1215.md in place, backup .before_apply_1215) on the recommended picks,
   each pick-dependent place marked '[pending ATN Qn]'. [ ] rrv-3 job (Opus Medium) after rrv-2.
+  [x] 11:50 the 5-hour limit (~09:56) had stopped the fix-10 design, the U3d applier and the rrv-2 judge; all 3 resumed
+  by message at 11:50.
+  [x] 11:55 CAESAR ZIP WITHOUT OUR MATHS (ATN 11:5x: only what belongs in his code): x87_maths\ (our plugin's atan2 /
+  sincos, R-912..914), the CORE-MATH notice and the Discord maths sentence removed (scratchpad caesar_nomaths.py);
+  Downloads\PerfFix771_A1_patch_for_Caesar_20261215.zip = 65 entries, 388,168 B, sha 6929b0e5; every entry = stage_1215b,
+  testzip OK, scrub = only our MIT copyright lines; old 70-entry zip = cpatch_1214\package\zip_before_nomaths_1215.zip.
+  [ ] ATN sends it (once, with Sol's). [ ] Sol v2 package: stamped plugin from atn-mods, v2 README, '16 V-cache threads'.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
