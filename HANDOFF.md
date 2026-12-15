@@ -48,6 +48,17 @@
   lb7ctbcw / lb7ctbdw WPR kinds for -WprVolley + d without zz_capture if no check needs it (R-1876). [ ] after the batch: zip
   of tables + legend + both replay files in Downloads; Sol / Caesar messages in Claude's own voice (R-1885).
 
+- [x] 12-15 20:4x BATCH PREP (a64_ab not in git; backups .before_wprvolley_1215 / .before_sdr_1215): lb7ctbcw / lb7ctbdw WPR kinds
+  (-WprVolley unblocked); zz_capture out of d (NoZz; idle cost < 1 us a frame, not d's 2.3 ms); d32 cell (both CCDs, n = 2) via the
+  job's 'D32 CPU RULE SWITCH' block (test exe rule only -> All, schtasks End / Run CPUSetSetter per ATN 12-07, restore in finally +
+  marker file); 31 starts ~168 min (33 / ~180 min with -WprVolley + 3.4 GB ETL on D:); PFXA control exists now (+SMK / REC ~18 min),
+  CS1T / CS1P / CS1A blocked until CS1P. [ ] d = the add-on's full SDR button setup (Rendering Mode SDR + preset + Output SDR, coord
+  pick: Output SDR alone keeps nearly all HDR10 GPU work) being seeded (R-1876).
+- [ ] 12-15 20:3x CLEANUP CHECKER = FIX FIRST (scratch\hcw_1215\hcw_check.md): MUST 1 R-1542 compact lost 'tpl step 19' + 'check
+  R-1546's 3 tooling edits'; MUST 2 the 16 per-game ARCHIVED plans' prose 'not done / left / pending' lists unchecked (troy:217
+  water clarity / caustics, wh1:258 Fog Strength, thrones:121 twins B pending) + the 5 C0-173 files -> one re-check row + ARCHIVED
+  lines; SHOULD R-026 'nothing since v1'; NITs. Fix round after the fresh check (live-file edits, never a rebuild) (R-1879).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
