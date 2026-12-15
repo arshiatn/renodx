@@ -1662,6 +1662,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   in tools\tw\nsight\runs, nsfb_1215_0912_*): fb12 REVIEW (rt_path_one_omm +0.107..+0.109 ms on 1.214; all +0.084..+0.113 ms,
   NOT RESOLVED by r1849pt; held lmem B 0 vs A 1166.7 MB, information), fb3 REVIEW (rt_path_one_omm +0.009..+0.011 ms; all
   -0.018..+0.029). 8b-ns (fb1) running next.
+  [x] 09:29 R-1856 r1856fix-8b-ns DONE exit 4 = REVIEW (6 traces, 0 flagged; D:\RenoDX_runs\r1856fix_1215\ns_fixb_1215_0924):
+  fb1 rt_path_one_omm +0.017 ms, all +0.018 (NOT RESOLVED) -> F-B12's +0.107 ms is mostly the temporal search.
+  [x] 09:3x r1856fix-8 READ (coord): all three RTXDI arms WORSE + LEVEL CHANGE, band NOTHING TO FIX, cost REVIEW -> by 4.5
+  ours stays (measured reason recorded), no arm ships, r1856fix_1215 never merges, 8c not triggered; ATN gets the numbers +
+  the LEVEL CHANGE look call (his Q2 'adopt F-B12' / Q3 'unless WORSE' were before data). Plan row noted
+  (.before_r1856r8_1215). fixB bins (2.94 GB) KEPT until ATN's look call. [ ] fixb_job.ps1 self-test case :131 -> fb123 (low).
+  [x] 09:3x DROPPED ITEM FOUND + STARTED: r1856fix-10 (cell B statistic amendment, live since ATN's Q1 (b) 02:09, never
+  started) -> Opus xHigh design (S\r1856_1213\d_r1856fix10_1215.md) -> Fable xHigh bars + one Opus check -> run on the
+  reserved FRAME0s. [ ] open R-1856 lines: -9 (motion), -16, -17, -18 (owner coord, after -10's design).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
