@@ -6,7 +6,8 @@
 // DLAA (anti_aliasing.hpp, dlaa_bridge.hpp): NVIDIA's inputs from the tone mapper's output (t0, signed; Attila's t00
 // writes it linear, rrbi_ G0; aa.hlsli AaFrameLinear: the lit scene before it) and the scene's depth (t1): the colour (u0:
 // squared, sign kept; to 2.2 with aa.hlsli AaFrameGamma22; as it is with TW_AA_FRAME_LINEAR or AaFrameLinear; in BT.2020
-// so wide colours stay positive), the depth (u1), and the motion in pixels to where each pixel was last frame (u2, x right, y down):
+// so wide colours stay positive; beyond BT.2020: 0, signed with TW_DLAA_SIGNED_FEED), the depth (u1), and the motion
+// in pixels to where each pixel was last frame (u2, x right, y down):
 // objects' own where their depth is the final one (t3 / t4: written by the game's draws themselves, object_motion.hpp
 // in-draw; else t2: drawn again, motion.hlsli MotionTexel), the rest the camera's, from the depth and both frames'
 // cameras without the jitter (the game has no motion vectors of its own); 0 after a reset.
@@ -18,6 +19,16 @@
 // 1 linear (Pharaoh / Troy: their ACES fits end without a root). Game copies define it first.
 #ifndef TW_AA_FRAME_LINEAR
 #define TW_AA_FRAME_LINEAR 0
+#endif
+
+// R-942: 1 gives NVIDIA the colours beyond BT.2020 (a negative channel) signed: linear as they are, or the odd root
+// sign(x) sqrt(|x|) that aa_dlaa_finish's sign-kept square (dlaa *= abs(dlaa)) undoes; 0 (default) clips them to 0.
+// Off: R-942's A/B (12-09, HARNESS_RR, synthetic BT.2020 patches, r942_rr.py): Ray Reconstruction does not carry the
+// sign through (transfer 0.005); DLSS SR / DLAA not measured. NVIDIA's DLSS guide 310.6.0 section 3.1.2 (Streamline
+// SDK 2.14.16 docs, p9) bounds LDR input to 0..1 and lets HDR input take "all luminance values" without an upper bound;
+// it says nothing of negatives. Nothing defines it: an on build needs /D TW_DLAA_SIGNED_FEED=1.
+#ifndef TW_DLAA_SIGNED_FEED
+#define TW_DLAA_SIGNED_FEED 0
 #endif
 
 Texture2D<float4> t_current : register(t0);
@@ -44,8 +55,13 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const float3 bt2020 = mul(float3x3(0.6274040f, 0.3292820f, 0.0433136f,
                                      0.0690970f, 0.9195400f, 0.0113612f,
                                      0.0163916f, 0.0880132f, 0.8955950f), bt709);
+#if TW_DLAA_SIGNED_FEED
+  const float3 colour = isfinite(bt2020) ? bt2020 : 0.f;  // non-finite: 0 (the default's max() zeroes NaN)
+  t_rw_color[pixel] = float4(g_dlaa_debug.w != 0.f ? sign(colour) * sqrt(abs(colour)) : colour, current.a);
+#else
   const float3 colour = max(bt2020, 0.f);
   t_rw_color[pixel] = float4(g_dlaa_debug.w != 0.f ? sqrt(colour) : colour, current.a);
+#endif
   const float depth = t_depth.Load(int3(pixel, 0));
   t_rw_depth[pixel] = depth;
 
