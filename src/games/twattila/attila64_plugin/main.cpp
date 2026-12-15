@@ -1995,10 +1995,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   // The engine rows: each one's lane of engine_status from here on (not 0: the add-on shows the row), and its switch.
   // Its install key 0 left the site out above, 1 sets the row's bit for a start without the add-on, anything else
-  // keeps the build's default (the battle step's and the contact split's defaults hold their bits, so their key 1
-  // changes nothing and no test can tell it from no key; the hand-over row's does not). A row runs only with its
-  // sites in and the game's code as read (checked again at the game's start); with the key 0 nothing is read and no
-  // line is written.
+  // keeps the build's default (every engine row's default holds its bit, so key 1 changes nothing and no test can tell
+  // it from no key). A row runs only with its sites in and the game's code as read (checked again at the game's
+  // start); with the key 0 nothing is read and no line is written.
   for (const EngineRow& engine : ENGINE_ROWS) {
     const int install_key = ini_int(ROW_INI_KEYS[engine.row], -1);
     if (install_key == 1) {

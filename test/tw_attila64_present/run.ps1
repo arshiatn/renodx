@@ -440,23 +440,31 @@ $effectsCases['plugin_contact_split_shown_off'] = @{ plugin = '1 8195 0 2 8195 0
 $effectsCases['plugin_contact_split_shown_on'] = @{ plugin = '1 8195 0 2 8195 0 0 5 0 0 1025'
                                                     ini = @('MultithreadedCollisions=1'); bits = 61; line = "$collisions on"
                                                     forbid = @("$collisions off") }
-# Battle Hand-over (P8, A8 SHOULD-2): a v2 block offering ROW_HAND_OVER (rows 0x10003). While the row is hidden
-# (HAND_OVER_ROW_MEASURED false) the add-on writes no CORE_HAND_OVER_POINT 64, so a saved value waits.
-# plugin_hand_over_hidden_on: core_wanted 69 (HandOver=1, lane NOT_USED_YET), BattleHandOver=0 saved: 117, no line.
-# plugin_hand_over_hidden_off: core_wanted 5 (lane OFF), BattleHandOver=1 saved: 53, no line.
-# When HAND_OVER_ROW_MEASURED flips to true, this pair becomes a shown pair as Collisions' above, in the flip's commit.
+# Battle Hand-over (P8, A8 SHOULD-2): a v2 block offering ROW_HAND_OVER (rows 0x10003). The row shows
+# (HAND_OVER_ROW_MEASURED true, ATN 12-15 after the 12-14 batch), its default On (CORE_WANTED_DEFAULT holds
+# CORE_HAND_OVER_POINT 64), so its value is written as that bit, against the plugin's initial bit. The port's settings
+# revision 7 clears a BattleHandOver saved before it once (every 64-bit preset saved the greyed row's Off).
+# plugin_hand_over_revision_7: core_wanted 5 (lane OFF), BattleHandOver=0 saved at revision 6: cleared, the row at its
+# default On: 117, its "on" line. plugin_hand_over_saved_off: revision 7 already run, core_wanted 69 (lane NOT_USED_YET),
+# BattleHandOver=0 saved: the Off stays: 53, its "off" line. plugin_hand_over_saved_on: revision 7, core_wanted 5 (lane
+# OFF), BattleHandOver=1 saved: 117, its "on" line.
 $handOver = '[Total War] 64-bit Attila: Battle Hand-over'
-$effectsCases['plugin_hand_over_hidden_on'] = @{ plugin = '1 65539 0 2 65539 0 0 69 0 0 65537'
-                                                 ini = @('BattleHandOver=0'); bits = 117; forbid = @($handOver) }
-$effectsCases['plugin_hand_over_hidden_off'] = @{ plugin = '1 65539 0 2 65539 0 0 5 0 0 262145'
-                                                  ini = @('BattleHandOver=1'); bits = 53; forbid = @($handOver) }
+$effectsCases['plugin_hand_over_revision_7'] = @{ plugin = '1 65539 0 2 65539 0 0 5 0 0 262145'
+                                                  ini = @('BattleHandOver=0'); revision = 6; bits = 117; line = "$handOver on"
+                                                  forbid = @("$handOver off") }
+$effectsCases['plugin_hand_over_saved_off'] = @{ plugin = '1 65539 0 2 65539 0 0 69 0 0 65537'
+                                                 ini = @('BattleHandOver=0'); revision = 7; bits = 53; line = "$handOver off"
+                                                 forbid = @("$handOver on") }
+$effectsCases['plugin_hand_over_saved_on'] = @{ plugin = '1 65539 0 2 65539 0 0 5 0 0 262145'
+                                                ini = @('BattleHandOver=1'); revision = 7; bits = 117; line = "$handOver on"
+                                                forbid = @("$handOver off") }
 foreach ($name in $effectsCases.Keys) {
   $case = $effectsCases[$name]
   $rows = ($case.plugin -split ' ')[1]
   $offered = '0x{0:x}' -f [int]$rows
   $table[$name] = @{
     addon = 'current'; args = "d3d11 fixed upgraded plugin core_wanted_$($case.bits)"; encoding = 0; plugin = $case.plugin; ini = $case.ini
-    no_revision = $case.no_revision
+    no_revision = $case.no_revision; revision = $case.revision
     lines = @($identity, $mapped, "[Total War] 64-bit Attila: engine plugin ready, rows offered $offered",
               "[Total War] 64-bit Attila: engine plugin rows tried $offered") + @($case.line | Where-Object { $_ }) + $upgraded
     forbid = @('engine plugin not installed', 'callbacks registered', 'engine plugin notices') + @($case.forbid | Where-Object { $_ }) +

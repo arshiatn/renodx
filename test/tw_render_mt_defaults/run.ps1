@@ -126,12 +126,12 @@ $rev3_write = $text.IndexOf('reshade::set_config_value(nullptr, global.c_str(), 
 $revision_skip = if ($rev4_copy -ge 0) { $text.IndexOf('if (saved >= revision) continue;', $rev4_copy, [StringComparison]::Ordinal) } else { -1 }
 Check ($rev3 -ge 0 -and $rev3 -lt $rev3_copy -and $rev3_copy -lt $rev4_copy -and $rev4_copy -lt $revision_skip -and $revision_skip -lt $rev3_write `
        -and $rev3_write -lt $text.IndexOf('renodx::utils::settings::Use(DLL_PROCESS_ATTACH', [StringComparison]::Ordinal)) 'Grass / Model Detail Distance copied once (Attila64SettingsRevision 3 / 4) before settings::Use'
-# The port's revisions 5 (Skip the Game's Shadow Map Work on) and 6 (Faster Fatigue Lookups on, R-1590): a saved Off
-# cleared once each, after revisions 3 / 4 (ClearSavedRows raises the key they test), 6 the port's last before
-# settings::Use.
+# The port's revisions 5 (Skip the Game's Shadow Map Work on), 6 (Faster Fatigue Lookups on, R-1590) and 7 (Battle
+# Hand-over on, R-1866): a saved Off cleared once each, after revisions 3 / 4 (ClearSavedRows raises the key they test),
+# 7 the port's last before settings::Use.
 $rev5 = $text.IndexOf('twattila::graphics_page::ClearSavedRows(5, {"RayTracedSkipShadowPass"}, "Attila64SettingsRevision");', [StringComparison]::Ordinal)
 Check ($rev3_write -ge 0 -and $rev5 -gt $rev3_write `
-       -and $text -match 'ClearSavedRows\(5, \{"RayTracedSkipShadowPass"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(6, \{"FatigueMemo"\}, "Attila64SettingsRevision"\);\s*\}\s*renodx::utils::settings::Use\(DLL_PROCESS_ATTACH') 'RayTracedSkipShadowPass (Attila64SettingsRevision 5), then FatigueMemo (6) cleared once on the port, after 3 / 4, before settings::Use'
+       -and $text -match 'ClearSavedRows\(5, \{"RayTracedSkipShadowPass"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(6, \{"FatigueMemo"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(7, \{"BattleHandOver"\}, "Attila64SettingsRevision"\);\s*\}\s*renodx::utils::settings::Use\(DLL_PROCESS_ATTACH') 'RayTracedSkipShadowPass (Attila64SettingsRevision 5), FatigueMemo (6), then BattleHandOver (7) cleared once on the port, after 3 / 4, before settings::Use'
 Check ($port_clear -ge 0 -and $port_clear -lt $text.IndexOf('renodx::utils::settings::Use(DLL_PROCESS_ATTACH', [StringComparison]::Ordinal)) 'the port clear before settings::Use'
 Check ($text.Contains('renodx::utils::log::i("[Total War] Fewer Constant Uploads: on.");')) 'Fewer Constant Uploads once-line'
 Check ($text.Contains("`n    fewer_constant_uploads_logged = false;`n")) 'Fewer Constant Uploads once-flag reset at detach'
@@ -164,7 +164,7 @@ Check ($text.Contains('&& twattila::attila64_plugin_link::AnimationPagesPending(
 Check ($text.Contains('constexpr float KEEP_RENDER_CORE_DEFAULT = ((ATTILA64 && twattila::attila64_plugin_link::RENDER_CORE_DEFAULT) ? 1.f : 0.f);')) 'KeepRenderCoreFree default: the plugin''s CORE_RENDER bit on the port, 0 on 32-bit'
 Check ((Read-Source 'attila64_plugin_link.hpp') -match '(?s)inline constexpr bool RENDER_CORE_DEFAULT =\s+\(attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_RENDER\) != 0;') 'RENDER_CORE_DEFAULT from CORE_WANTED_DEFAULT & CORE_RENDER'
 Check ($text -match '(?m)^constexpr bool RENDER_CORE_ROW_MEASURED = true;') 'RENDER_CORE_ROW_MEASURED true (the port row shown since its A/B)'
-Check ((Read-Source 'attila64_plugin\plugin_block.h').Contains('inline constexpr uint32_t CORE_WANTED_DEFAULT = CORE_BATTLE | CORE_RENDER | CORE_STEP | CORE_SPLIT;')) 'CORE_WANTED_DEFAULT: battle core, render core, battle step, contact split'
+Check ((Read-Source 'attila64_plugin\plugin_block.h') -match 'inline constexpr uint32_t CORE_WANTED_DEFAULT =\s+CORE_BATTLE \| CORE_RENDER \| CORE_STEP \| CORE_SPLIT \| CORE_HAND_OVER_POINT;') 'CORE_WANTED_DEFAULT: battle core, render core, battle step, contact split, hand-over point'
 Check ($text.Contains('{.match = "KeepRenderCoreFree", .plugin_row = PluginRow::CPU_PLACEMENT},')) 'KeepRenderCoreFree in GAME_CODE_ROWS with PluginRow::CPU_PLACEMENT'
 $rc = Block 'const auto render_core = std::ranges::find(settings, "KeepRenderCoreFree", &renodx::utils::settings::Setting::key);' "`n        });"
 Check ($rc.Contains('render_core_row->label = "Keep Render Core Free";') -and $rc.Contains('render_core_row->section = CPU_SECTION;') `
@@ -186,9 +186,16 @@ Check ($eac.Contains('.binding = &effects_on_all_cores_row,') -and $eac.Contains
 Check ($text -match '(?m)^constexpr bool CONTACT_SPLIT_ROW_MEASURED = true;' -and $text.Contains('constexpr float MULTITHREADED_COLLISIONS_DEFAULT = (twattila::attila64_plugin_link::CONTACT_SPLIT_DEFAULT ? 1.f : 0.f);') -and $text -match '(?m)^float multithreaded_collisions_row = MULTITHREADED_COLLISIONS_DEFAULT;') 'MultithreadedCollisions shown, starts at the plugin default'
 Check ($text -match '(?s)\.key = "MultithreadedCollisions",.{0,200}?\.default_value = MULTITHREADED_COLLISIONS_DEFAULT,') 'MultithreadedCollisions default the plugin''s'
 Check ($text.Contains('(CONTACT_SPLIT_ROW_MEASURED ? std::optional<bool>(multithreaded_collisions_row != 0.f) : std::nullopt),')) 'MultithreadedCollisions written to the plugin (link Update) only once measured'
-# Battle Hand-over (P8, the port only): hidden until G-E2 + ATN's live battle; no CORE_HAND_OVER_POINT write and its row masked out of KNOWN_ROWS while hidden.
+# Battle Hand-over (P8, the port only): shown since the 12-14 batch (R-1866, ATN 12-15), its default the plugin's (On);
+# its row in KNOWN_ROWS once measured (the mask goes with the flag); no CORE_HAND_OVER_POINT write while not measured.
 $link = Read-Source 'attila64_plugin_link.hpp'
-Check ($link -match '(?m)^inline constexpr bool HAND_OVER_ROW_MEASURED = false;' -and $link.Contains('~(HAND_OVER_ROW_MEASURED ? 0u : plugin::RowBit(plugin::ROW_HAND_OVER))')) 'HAND_OVER_ROW_MEASURED false in the link; the hand-over row out of KNOWN_ROWS while hidden'
+Check ($link -match '(?m)^inline constexpr bool HAND_OVER_ROW_MEASURED = true;' -and $link.Contains('~(HAND_OVER_ROW_MEASURED ? 0u : plugin::RowBit(plugin::ROW_HAND_OVER))')) 'HAND_OVER_ROW_MEASURED true in the link; the hand-over row masked out of KNOWN_ROWS only while not measured'
+Check ($link -match '(?s)inline constexpr bool HAND_OVER_DEFAULT =\s+\(attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_HAND_OVER_POINT\) != 0;') 'HAND_OVER_DEFAULT from CORE_WANTED_DEFAULT & CORE_HAND_OVER_POINT'
+Check ($text.Contains('constexpr float BATTLE_HAND_OVER_DEFAULT = (twattila::attila64_plugin_link::HAND_OVER_DEFAULT ? 1.f : 0.f);') -and $text -match '(?m)^float battle_hand_over_row = BATTLE_HAND_OVER_DEFAULT;') 'BattleHandOver starts at the plugin default'
+$hon = Block '.key = "BattleHandOver",' "`n    });"
+Check ($hon.Contains('.binding = &battle_hand_over_row,') -and $hon.Contains('.default_value = BATTLE_HAND_OVER_DEFAULT,') `
+       -and $hon.Contains('.measured = twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED,') `
+       -and $hon.Contains('.tooltip = "Hands a finished battle step to the frame sooner. Less slow motion in big battles. Single player only.",')) 'BattleHandOver row: binding, default the plugin''s, measured flag, player tooltip'
 Check ($text -match '\(twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED \? std::optional<bool>\(battle_hand_over_row != 0\.f\)\s+: std::nullopt\)\);') 'BattleHandOver written to the plugin (link Update) only once measured'
 # Sound Guard (R-012, d_sound_1208, the port only): a fix, on by default ([Attila64Plugin.Values] SoundGuard, absent = on); its
 # row masked out of KNOWN_ROWS (a refusal raises no note); the add-on never names the install section (coord ruling 12-09).

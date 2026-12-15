@@ -528,7 +528,7 @@ inline constexpr uint32_t HELD_ROWS = [] {
 // other bytes to write. A hand-made stub's site is in with our jump, or only checked (its stub not built).
 // `step_lane` and `split_lane`: what the battle step row's and the contact split row's checks of the game's code must
 // find on this image (both rows' bits are in the build's default: NOT_USED_YET on the game's code); `hand_over_lane`
-// the same for the hand-over row (its bit is not in the default: OFF on the game's code).
+// the same for the hand-over row (its first point's bit is in the default too: NOT_USED_YET on the game's code).
 static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, bool held_rows_off,
                               EngineState step_lane, EngineState split_lane, EngineState hand_over_lane) {
   const Plugin plugin = LoadPlugin(dll_path);
@@ -693,7 +693,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   char started[64];
   std::snprintf(started, sizeof(started), "game started: %zu sites unchanged", sites_in);
   Expect(shared->rows_changed.load() == 0 && Logged(started), "game start finds every site unchanged");
-  // The hand-over row, in by default with its switch off: its init line, the task fetch's line at the game's start, a
+  // The hand-over row, in by default with its switch on: its init line, the task fetch's line at the game's start, a
   // code line only where this image is not the game's code, and no first call (no game code ran).
   const auto lines_with = [](const char* text) {
     const std::shared_lock lock(log_mutex);
@@ -701,7 +701,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
                                  [text](const std::string& line) { return line.find(text) != std::string::npos; });
   };
   Expect(lines_with("hand-over: ") == ((hand_over_lane == ENGINE_CODE_DIFFERS) ? 3 : 2)
-             && lines_with("renodx_attila64: hand-over: sites in (switch off, measure off)") == 1
+             && lines_with("renodx_attila64: hand-over: sites in (switch on, measure off)") == 1
              && lines_with("renodx_attila64: hand-over: task fetch ") == 1
              && lines_with("renodx_attila64: hand-over: game code differs (")
                     == ((hand_over_lane == ENGINE_CODE_DIFFERS) ? 1 : 0)

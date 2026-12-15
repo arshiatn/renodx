@@ -809,6 +809,28 @@ int main(int argc, char** argv) {
     CHECK(block.core_wanted.load() == (plugin::CORE_BATTLE | plugin::CORE_RENDER));
     block.render_core_status.store(0);
     link::Update(both, true, link::RENDER_CORE_DEFAULT);
+    // Battle Hand-over (R-1866): shown, its default the plugin's (On); CORE_HAND_OVER_POINT written only while the
+    // plugin offers ROW_HAND_OVER, only that bit, once per change of the row, so a saved Off clears the plugin's
+    // default bit; not measured (nullopt) leaves it alone.
+    CHECK(link::HAND_OVER_ROW_MEASURED && link::HAND_OVER_DEFAULT);
+    const auto hand_over_present = [&](std::optional<bool> hand_over) {
+      link::Update(both, true, link::RENDER_CORE_DEFAULT, 0, link::BATTLE_STEP_DEFAULT, std::nullopt, hand_over);
+    };
+    block.core_wanted.store(plugin::CORE_STEP);
+    hand_over_present(link::HAND_OVER_DEFAULT);
+    CHECK(block.core_wanted.load() == plugin::CORE_STEP);
+    block.rows_applied |= plugin::RowBit(plugin::ROW_HAND_OVER);
+    hand_over_present(link::HAND_OVER_DEFAULT);
+    CHECK(block.core_wanted.load() == (plugin::CORE_STEP | plugin::CORE_HAND_OVER_POINT));
+    block.core_wanted.store(plugin::CORE_WANTED_DEFAULT);
+    hand_over_present(false);
+    CHECK(block.core_wanted.load() == (plugin::CORE_WANTED_DEFAULT & ~plugin::CORE_HAND_OVER_POINT));
+    block.core_wanted.store(plugin::CORE_WANTED_DEFAULT);
+    hand_over_present(false);
+    CHECK(block.core_wanted.load() == plugin::CORE_WANTED_DEFAULT);
+    hand_over_present(std::nullopt);
+    CHECK(block.core_wanted.load() == plugin::CORE_WANTED_DEFAULT);
+    block.rows_applied = both;
     block.core_wanted.store(plugin::CORE_BATTLE | plugin::CORE_RENDER);
     block.bytes = static_cast<uint32_t>(plugin::BlockBytes(1));
     link::Update(both, false, !link::RENDER_CORE_DEFAULT);
@@ -940,7 +962,9 @@ int main(int argc, char** argv) {
         "Battle Core Free writes only CORE_BATTLE, once per change, none on a v1 block, again after a detach; Keep "
         "Render Core Free only CORE_RENDER, on and off, none with RenderCore=0 or on a v1 block, its first present only "
         "off its default; Multithreaded Collisions hidden: CORE_SPLIT untouched either way, shown: set / cleared once "
-        "per change, not offered: untouched; Batched Unit Capture's runs-here: BONE_FLUSH registered and the last "
+        "per change, not offered: untouched; Battle Hand-over shown, default On: CORE_HAND_OVER_POINT set at its "
+        "default and cleared by a saved Off, once per change, not offered or not measured: untouched; Batched Unit "
+        "Capture's runs-here: BONE_FLUSH registered and the last "
         "BeforePack on this thread (another thread, a shrink, Unregister, a new registration before its first pack and "
         "a late pack after the stop: false)\n");
     // 7d. The engine values on the port (FindTweaks, MirrorRestartValues): each Tweak gets the plugin's checked value
@@ -1135,6 +1159,9 @@ int main(int argc, char** argv) {
       CHECK(link::OptionsRefused());
       values_block.rows_applied = plugin::RowBit(plugin::ROW_LIST_WARM);
       CHECK(!link::OptionsRefused());
+      // R-1866: the hand-over row, shown since its batch, is a known row: tried and refused, it raises the note.
+      values_block.rows_tried |= plugin::RowBit(plugin::ROW_HAND_OVER);
+      CHECK((link::internal::KNOWN_ROWS & plugin::RowBit(plugin::ROW_HAND_OVER)) != 0 && link::OptionsRefused());
       values_block.rows_tried = 0;
       values_block.rows_applied = 0;
       // A v1 block: found, no values, no mirror writes.
@@ -1163,7 +1190,7 @@ int main(int argc, char** argv) {
           "its values, nothing applied, its restart cell cleared: a saved key kept, no note); the mirror writes a changed key once with one line, clamped (top, "
           "NaN low, float top); plan 2.3's four pending cases; Loader Frame Cap pending / not pending; a bad key "
           "rewritten; Tweaks=0 and a v1 block without values; T12 the sound guard refused: no note (another known "
-          "row: the note); Uninstall resets\n");
+          "row: the note; the hand-over row, measured, is one); Uninstall resets\n");
     }
     // 7e. The start files' reader (Sol's settings_get, S28 picker.c:54-70): the last line of a name counts, the name in
     //     either case and followed by '=', the value not trimmed and cut at CR / LF; no file or no line: none. The

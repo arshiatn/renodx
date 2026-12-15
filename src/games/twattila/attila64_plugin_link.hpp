@@ -57,8 +57,8 @@ enum class Found : uint8_t {
   NOT_LOADED,     // in <exe dir>\plugins\ but not loaded (the loader's log says why)
 };
 
-// Keep Battle Core Free's, Keep Render Core Free's, Faster Battle Step's and Multithreaded Collisions' defaults: the
-// plugin's initial core_wanted bits.
+// Keep Battle Core Free's, Keep Render Core Free's, Faster Battle Step's, Multithreaded Collisions' and Battle
+// Hand-over's defaults: the plugin's initial core_wanted bits.
 inline constexpr bool BATTLE_CORE_DEFAULT =
     (attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_BATTLE) != 0;
 inline constexpr bool RENDER_CORE_DEFAULT =
@@ -67,10 +67,12 @@ inline constexpr bool BATTLE_STEP_DEFAULT =
     (attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_STEP) != 0;
 inline constexpr bool CONTACT_SPLIT_DEFAULT =
     (attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_SPLIT) != 0;
-// src: p8.md 8.1 / 8.3: Battle Hand-over's row works and its status line shows only once G-E2 passed and ATN played a
-// live battle with it (pkge_design.md Q2); until then the row shows greyed out reading Off (ATN 12-09) and the add-on
-// writes no CORE_HAND_OVER_POINT. Here, not in addon.cpp, because KNOWN_ROWS reads it too.
-inline constexpr bool HAND_OVER_ROW_MEASURED = false;
+inline constexpr bool HAND_OVER_DEFAULT =
+    (attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_HAND_OVER_POINT) != 0;
+// src: p8.md 8.1 / 8.3: Battle Hand-over's row works and its status line shows only once its batch measured it
+// (pkge_design.md Q2; true since the 12-14 batch, ATN 12-15); until then the row shows greyed out reading Off (ATN
+// 12-09) and the add-on writes no CORE_HAND_OVER_POINT. Here, not in addon.cpp, because KNOWN_ROWS reads it too.
+inline constexpr bool HAND_OVER_ROW_MEASURED = true;
 
 // The restart-only on / off rows whose [Attila64Plugin.Values] key the plugin reads at its init (MirrorSwitch).
 enum class RestartSwitch : uint8_t {
@@ -136,10 +138,10 @@ static_assert(std::ranges::any_of(plugin::TWEAKS, [](const plugin::TweakEntry& e
 }), "tweaks.h lists the loader's effect value");
 // The rows whose refusal raises the "could not turn on every engine option" note: all but the CPU row (refused, its rows
 // hide and the plugin's log says why) and the hand-over row while HAND_OVER_ROW_MEASURED is false (no line on the page
-// yet, its switch off for every player) and the sound guard row (a fix, not an option: refused, the game's own sound
+// then) and the sound guard row (a fix, not an option: refused, the game's own sound
 // code runs and the plugin's log says why; its stand-aside beside another guard is not a refusal).
-// deviation: from p8.md 8.3 (A8 removes the mask), because the hand-over row stays greyed out until G-E2 and ATN's
-// battle: its mask goes with the flag.
+// deviation: from p8.md 8.3 (A8 removes the mask), because the hand-over row stayed greyed out until its batch: its
+// mask goes with the flag.
 inline constexpr uint32_t KNOWN_ROWS = ((1u << plugin::ROW_COUNT) - 1u) & ~plugin::RowBit(plugin::ROW_CPU_PLACEMENT) &
                                        ~(HAND_OVER_ROW_MEASURED ? 0u : plugin::RowBit(plugin::ROW_HAND_OVER)) &
                                        ~plugin::RowBit(plugin::ROW_SOUND_GUARD);

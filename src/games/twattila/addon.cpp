@@ -1816,9 +1816,11 @@ float multithreaded_collisions_row = MULTITHREADED_COLLISIONS_DEFAULT;
 // BATTLE_STEP_ROW_MEASURED does): the row and its status line show only once the batch measured it (true since the
 // 12-06 batch's G-E1), and while hidden the add-on writes no CORE_SPLIT (rp1a_ S1).
 constexpr bool CONTACT_SPLIT_ROW_MEASURED = true;
-// Battle Hand-over (the port only, Experimental, Off): the 64-bit engine plugin's hand-over point, its
-// CORE_HAND_OVER_POINT core_wanted bit (attila64_plugin_link::Update).
-float battle_hand_over_row = 0.f;
+// Battle Hand-over (the port only, Experimental): the 64-bit engine plugin's hand-over point, its CORE_HAND_OVER_POINT
+// core_wanted bit (attila64_plugin_link::Update). Its default is the plugin's: On (ATN 12-15 after the 12-14 batch,
+// +3 % battle steps, frame times unchanged).
+constexpr float BATTLE_HAND_OVER_DEFAULT = (twattila::attila64_plugin_link::HAND_OVER_DEFAULT ? 1.f : 0.f);
+float battle_hand_over_row = BATTLE_HAND_OVER_DEFAULT;
 // Loader Frame Cap (the port only, off: ATN 11-26): the 64-bit loader's 240 fps cap at the next start, through the
 // engine plugin (attila64_plugin_link::MirrorRestartValues).
 float loader_frame_cap_row = 0.f;
@@ -4041,10 +4043,12 @@ void ConfigureAddon() {
         .measured = CONTACT_SPLIT_ROW_MEASURED,
     });
     // src: p8.md 8.3 (name, tooltip, prefix). deviation: from its `Off` / `Safe` choices, because the plugin has one
-    // point (Safe) and no Full: the engine rows' Off / On, On being the Safe point.
+    // point (Safe) and no Full: the engine rows' Off / On, On being the Safe point. The default the plugin's (On, ATN
+    // 12-15).
     add_engine_row({
         .key = "BattleHandOver",
         .binding = &battle_hand_over_row,
+        .default_value = BATTLE_HAND_OVER_DEFAULT,
         .label = "Battle Hand-over (Experimental)",
         .tooltip = "Hands a finished battle step to the frame sooner. Less slow motion in big battles. Single player only.",
         .plugin_row = PluginRow::HAND_OVER,
@@ -4621,7 +4625,9 @@ bool AttachAddon() {
   // by default. 2, the 11-28 batch's defaults: Effects on All Cores Automatic, Keep Render Core Free on. 3, Building
   // Model Detail Distance's start value copied from Grass Detail Distance (below). 4, Soldier Part Detail Distance's from
   // Model Detail Distance (below). 5, Skip the Game's Shadow Map Work on (after 3 / 4: ClearSavedRows raises the
-  // revision they test). 6, Faster Fatigue Lookups on. A later port default change takes the next number.
+  // revision they test). 6, Faster Fatigue Lookups on. 7, Battle Hand-over on (no player could set it before: its row
+  // was hidden, then greyed reading Off, so a saved Off is the old default's). A later port default change takes the
+  // next number.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracingDenoiser", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured"});
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
                                               "DrawRecordingColourB", "DrawRecordingFamilies", "AnimationRowsWorkers", "ParallelInstanceFill",
@@ -4655,6 +4661,7 @@ bool AttachAddon() {
     }
     twattila::graphics_page::ClearSavedRows(5, {"RayTracedSkipShadowPass"}, "Attila64SettingsRevision");
     twattila::graphics_page::ClearSavedRows(6, {"FatigueMemo"}, "Attila64SettingsRevision");
+    twattila::graphics_page::ClearSavedRows(7, {"BattleHandOver"}, "Attila64SettingsRevision");
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
