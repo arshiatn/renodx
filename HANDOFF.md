@@ -1503,6 +1503,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   Rerun = all 11 rows one run ~4 GPU min, same pins, dry run on the kept folder first. Open causes: PT DI 'no bits pixel'
   FAIL + U1 0x3 line (is DI served?). [x] 07:5x implementer RESUMED: reissue judge + dry run + S1 comment, STOP before
   GPU -> ONE Opus check (code reviewer) -> fresh run -> merge into helper_ab_1201.
+  [x] 07:5x M2 JUDGE REISSUED (m2_compare_1215.py ece185fe..., in bars_1215.sha 07:53:57 before any fresh run; v1 kept as
+  m2_compare_1215_v1.py): K4'' a-d verbatim, K3b, FAIL lists pinned (9 u / 8 h), DI claim 'asked, not claimed served'.
+  Labelled DRY RUN on the kept folder: judge exit 0, selftest 30 / 30, all 11 named mutants flip their clause; d within
+  0.0002 %. S1 comment-only commit 02a4d8a52 (rt_d3d12.hpp :181 / :6073; rt_path.hlsli:2479 left as is), byte gate PASS
+  (178 / 205 headers equal, exes differ only in line constants + PE time). Tip m2boil_1215 02a4d8a52. [x] 07:5x ONE Opus
+  check of ruling + judge RUNNING (the code reviewer; appends 'K4 ruling check' to rv_opus_m2_1215.md) -> fresh 11-row run.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
