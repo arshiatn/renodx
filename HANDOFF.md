@@ -1956,6 +1956,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   and no run root (cause unknown); rerun 18:5x in the background with output (run_10g_1215b.log). [ ] then 10g follow-up if
   NOT RESOLVED, then 10h word to ATN with the erratum's one line. NITs for the next judge change: 'L_r = 1 under a' wording,
   '#2 plant = fb_draw's form' wording.
+  [x] 19:0x R-1856 10g DONE (2nd start, background with output; the 18:51 detached start left an empty log and no root:
+  cause not found, the WMI + cmd redirect form) 18:52-18:59, 107 s GPU; selftest 84 / 46 PASS; every validity line ok.
+  10h WORD: R-1856 (Q1b) = FAIL (12-15 18:58) through cell B m2 FLICKER (PI_F 2.584 >= 2.0; 6x8 r1c5, dark, under the band,
+  seed 247000) = the base-now flicker section 9 named; picture (Q1b) NOT RESOLVED; R-1856 (1214b) = FAIL, 12-14 16:49.
+  No follow-up (cell B already FAIL). Plan R-1856 noted + NEW R-1878 (that tile's flicker, Opus xHigh design first; waits
+  for ATN's GPU-plan order). Roots kept until R-1878 decides (r1856q1b_1215 2.1 GB, r1856_1214 6.4 GB). [ ] tell ATN the
+  word + the erratum line (done in chat 19:0x).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
