@@ -1875,6 +1875,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   U3d Opus check + apply. Waiting for a slot: R-1867 implementer (Opus High, route A + option S, D\opus_r1867_check_1215.md
   sections 3 + 5). Tonight on Ultra: R-1876 batch, full plan + HANDOFF cleanup, then the ONE package each (Sol / Caesar /
   Discord).
+  [x] 17:2x R-970 rrv-5 M1-M5 APPLIED (g970v_judge.py C18BFFED, rrv_job.ps1 2D5617EE pins it; selftest 36 / 101 / 91 PASS;
+  DryRun 59 rows 11.1 GPU min, 6.06 GB kept; Simulate 12 / 12 OK; job now takes the EXCLUSIVE quiet-run lock (exit 6 =
+  refused); S1 18 mutants added; D9-T NIT done; 5 stub folders deleted, 13 new stubs 1710xx). [ ] ONE Opus check (Fable's
+  9 points, fable_rrv5_1215.md) at the next free slot (cap 4 + 1 full: merger 9, fix-10, R-1872, U3d check), then rrv-6.
+  Queue order for free slots: rrv-5 Opus check, R-1867 implementer.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
