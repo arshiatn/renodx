@@ -1399,6 +1399,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   re-pin dfc69d4e chains; backups .before_ho_1215; r1866_1215\fix_s1_ab_1215.md). FREE API: r970v21d = Fable xHigh author
   delta for the V21 Opus check's M1-M6 + S1-S14 + row table + 3.7 order + ATN questions (brief api_jobs\briefs\r970v21d.md,
   WMI pid 7020, cap $25, out D:\RenoDX_api\r970v21d) -> ONE Opus check of the delta -> rrv-4 CPU model.
+  [x] 07:02 R-1856 FIX ROUND DONE (r1856_1213\fix5_round_1215.md 28A85486; coord re-hashed): judge r1856_judge.py E107E82D
+  -> C8C272DF (insertions only in the fixb block + docstring; 2093 old lines byte-equal 932CB2FC), design d_r1856fix_1214.md
+  48EA0541 -> B217A005 (rev 6), D0 575A17F2 unchanged; FIXB_TEXTS 2.1 86B22340, 4.1-4.3 47A99114, 4.5 8B6D051F. fixb
+  self-test 46 / 46 + 57 / 57 mutants (21 new; a crash = SURVIVED), old 48 / 48 + 42 / 42, D0 34 / 34 + 30 / 30. MUST 1-5 +
+  (e3) + SHOULD 1-5, 7, S-B done; 7 own choices tagged [OURS code]. S-A NOT decided (PT normed on all six tiles on real B m2
+  -> E9 / E10 / E10b read WORSE by PT (a) / (b): strict side; an exemption = rev 7). [x] 07:03 FREE API r1856fix5b = Fable
+  xHigh check of the fix + the S-A ruling (brief api_jobs\briefs\r1856fix5b.md, WMI pid 11652, cap $25) -> ONE Opus check
+  -> 4b (judge frozen from 4b's dry run) -> r1856fix-7 GPU. [ ] SHOULD 6 weak pins, Fable's 5 NITs + Opus grid-3 NIT (coord,
+  after 5b); helper per-arm log line (r1856fix-4b).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
