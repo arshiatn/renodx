@@ -1688,6 +1688,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   V21 supplemental (NVIDIA page link, 22.9 MB, kept r970g_1213\v21sup_1215\): Algorithm 1 stores the reservoir AFTER the
   spatial pass; Alg. 5 MIS = generalized balance with confidence M (Talbot form) -> design + sim_v21 order confirmed. NGX
   pInResponsivityMask = dlssd.h :223 / :524 (R16F / R8 SNORM). [ ] low: Kulla + Fajardo 2012, guide edition vs rrg.txt.
+  [x] 09:45 R-1865 OPUS CHECK of the bu3d Fable check = AMEND (designs\opus_bu3d_check_1215.md, saved by coord): Fable's AMEND
+  upheld (numbers re-derived); Fable's NF fix REPLACED (MO1: R-1812's correct rows rose 5 / 5, so 'all six rising' fails a
+  correct build -> NF against the CONTROL_RR_PROFILE_OFF build after frame 60, NF-d +-0.9 %, positive control first, power
+  or UNJUDGED); MO2 Q7 = PT's whole neighbour set ([OURS] 13-15); SO1 RR rows a texel per render pixel (R-969); final bar
+  texts for W0 / W-G6g / W-G6h / M2f / W-G6i / NF / RR / NS in its section 3; GPU ~270 min (worst ~305), VRAM +116.1 MB;
+  hab e6e2eb7c3 changed no dlaa_helper file. ATN Q1 (a) / Q3 (a) / Q4 (a) / Q5 (b) / Q6 (a) / Q7 (a) + S8 / Q2 info. [ ] applier
+  (Opus xHigh) writes the final brief after ATN's answers; judge code gets its own Fable + Opus check (the NF text is
+  Opus-authored). [x] 09:4x rrv-2 JUDGE STARTED (Opus High; new r970g_1213\judge\g970v_judge.py, g970_judge.py unchanged).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
