@@ -1658,6 +1658,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   S1-S8 (one duplication map -16.6 MB, 27 RR twins, W0 dumps 12 hybrid modes ~5 min, R-1856 text: no wait, U3d base = hab tip
   e6e2eb7c3). GPU +~19 (NF) +~35 (Q7 arm) min. Fable had no git (read hab_merge_1213). [x] 09:23 ONE Opus xHigh check
   STARTED (report by hand-back) -> applier (Opus xHigh) after ATN's answers incl. Q7.
+  [x] 09:23 R-1856 r1856fix-7-ns DONE exit 4 = REVIEW (11 min; 9 traces + the planned re-take round, 3 flagged; traces kept
+  in tools\tw\nsight\runs, nsfb_1215_0912_*): fb12 REVIEW (rt_path_one_omm +0.107..+0.109 ms on 1.214; all +0.084..+0.113 ms,
+  NOT RESOLVED by r1849pt; held lmem B 0 vs A 1166.7 MB, information), fb3 REVIEW (rt_path_one_omm +0.009..+0.011 ms; all
+  -0.018..+0.029). 8b-ns (fb1) running next.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
