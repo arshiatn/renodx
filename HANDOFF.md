@@ -1994,6 +1994,17 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   d02b10c97 tests.cpp width; 10.13 notes in d_r907_1209.md, backup .before_r907pm); WARP amd64 mutants 40 / 40 killed by
   name; G1 WARP amd64 + x86 PASS; merge-tree vs atn-mods clean. [ ] GPU G1 on d02b10c97 (agent resumed, re-pinned copy of
   g1_r907fx_job.ps1), then I merge r907pm_1215 -> atn-mods + delete r907a_1209 / nits_1212_r907 / r907pm_1215 + worktree.
+  [x] 19:3x R-1863 SMOKE FIX DONE (sdk_1214\smoke_fix_1215.md; reader 27697978 frozen before data; selftest 83 / 83 + 42 / 42
+  mutants; 21 GPU runs 4.1 min): SDK may NOT merge: RT FAIL (rt_omm_gpu B2: helper 123 OMM GPU baker OFF, 'pipeline 12
+  omm_rasterize_cs_r.cs state 0x80070057'; rt_debug B8), RR FAIL (rr_debug B8, same), SR PASS, FG PASS (DLSS phases now
+  judged). Cause: Agility 1.621.0 refuses OMM's `SamplerState s_samplers[] : register(s0)` mapped to static samplers
+  (unbounded range must be a descriptor table); 1.619.6 accepted it; helper silently falls back to CPU bake (17 / 17 DXR 1.2
+  rows). [ ] ATN: (a) helper fix = s0 via a sampler descriptor table built from the SDK's static sampler list [OURS], rerun
+  rt_omm_gpu / rt_debug / rr_debug + bake equality vs 122 (my pick, + report upstream to NVIDIA-RTX/OMM); (b) keep Agility
+  1.619.6 (drop 292e7c58d), merge DLSS 310.9.16 + SL 2.14.16 now; (c) merge as is = GPU baker off (drops a feature: no).
+  [ ] Fable nod on the moved M3 b bar (status read from the harness line) STARTED -> sdk_1214\fable_m3b_nod_1215.md.
+  [ ] sdk_1214 -> atn-mods still owes M7: Tales DXR 1.2 at 1.621.0 (toa_rt_tests + test_sweep.py) + one DLSS start in the
+  add-on. [ ] NIT: debug-layer #989 CheckFeatureSupport -> CheckFeatureSupport1.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
