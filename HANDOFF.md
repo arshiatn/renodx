@@ -1915,6 +1915,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   'default -> Full' row applies; (2) Basic = the module's NVIDIA default, tooltip says no change under the module; (3)
   my pick: NS bar unchanged, a read over goes to ATN with numbers, Q5 (a) stands. [ ] the brief rewrite + U3d
   implementer still WAIT for ATN's word (merge-only rule).
+  [x] 17:5x ATN: "After the merging stuffs finish, we continue our work again. With 3+1 subagents again" -> once merger 9
+  (+ cputips2) and the spfix_1215 merge land, the waiting queue resumes at 3 + 1 Sonnet: R-1867 implementer, fix-10 10e
+  Opus check, U3d brief + implementer, rrv-6 prep (SHOULD batch first), R-1874 / R-1682 prep, R-1824 L5, R-1875.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
