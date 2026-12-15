@@ -174,6 +174,7 @@
 #include "rt_path_sharc_one_rows.h"
 #include "rt_sharc_resolve.h"
 #include "rt_sharc_update.h"
+#include "rt_sharc_update_d3r2.h"
 #define RENODX_SHARC 1
 #endif
 // NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License; build.ps1 compiles its headers into these when build\downloads\rtxdi
@@ -195,6 +196,7 @@
 #include "rt_lights_torch_omm.h"
 #include "rt_regir_presample.h"
 #if defined(RENODX_SHARC)
+#include "rt_sharc_update_d3r2_regir.h"
 #include "rt_sharc_update_regir.h"
 #endif
 #define RENODX_REGIR 1
@@ -6329,6 +6331,32 @@ class RtScene12 {
           sharc_scale_reported_ = constants.sharc_scene_scale;
           slow_report_ += std::format("{}[TW ray tracing] sharc: scene scale {}", slow_report_.empty() ? "" : "\n", sharc_scale_reported_);
         }
+#if defined(RENODX_SHARC)
+        // Radiance Cache Depth 3 (rt_restir_flags RT_RESTIR_SHARC_DEPTH_3): the update at propagation depth 3 with cache
+        // resampling from depth 2 [NV: RTXPT 1.9.0 Rtxpt\Shaders\Bindings\SharcBindings.hlsli:23-26], made on the first
+        // request that asks (not at start for every player, as Grazing-Angle Reflections'), with its ReGIR twin where today's
+        // update has one, all or none; none: depth 2, said once. Unasked, today's update runs (the same buffers either way).
+        const bool sharc_depth_asked = sharc && (restir_flags & dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3) != 0;
+        if (sharc_depth_asked && !sharc_depth_tried_) {
+          sharc_depth_tried_ = true;
+          bool made = MakePso(RT_SHARC_UPDATE_D3R2, sizeof(RT_SHARC_UPDATE_D3R2), &sharc_update_depth_pipeline_);
+#if defined(RENODX_REGIR)
+          if (made && sharc_update_regir_pipeline_) {
+            made = MakePso(RT_SHARC_UPDATE_D3R2_REGIR, sizeof(RT_SHARC_UPDATE_D3R2_REGIR), &sharc_update_depth_regir_pipeline_);
+          }
+#endif
+          if (!made) {
+            sharc_update_depth_pipeline_.Reset();
+            sharc_update_depth_regir_pipeline_.Reset();
+            slow_report_ += std::format("{}[TW ray tracing] sharc: Radiance Cache Depth 3 off, its update builds failed.", (slow_report_.empty() ? "" : "\n"));
+          }
+        }
+#endif
+        const bool sharc_depth_3 = sharc_depth_asked && sharc_update_depth_pipeline_;
+        if (sharc && sharc_depth_3 != sharc_depth_reported_) {
+          sharc_depth_reported_ = sharc_depth_3;
+          slow_report_ += std::format("{}[TW ray tracing] sharc: propagation depth {}", (slow_report_.empty() ? "" : "\n"), (sharc_depth_3 ? 3 : 2));
+        }
         if (sharc && sharc_uncleared_ != 0) {
           // R-1813: a buffer just made is cleared to 0 before its first update: "All buffers should be initially cleared
           // with '0'" [NV: SHARC docs\Integration.md:28]; RTXPT clears all three [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp
@@ -6451,7 +6479,9 @@ class RtScene12 {
             const uint32_t blocks_x = (shared.rt_bounce_width + SHARC_BLOCK - 1) / SHARC_BLOCK;
             const uint32_t blocks_y = (shared.rt_bounce_height + SHARC_BLOCK - 1) / SHARC_BLOCK;
             Mark(list, L"SHaRC");
-            const ComPtr<ID3D12PipelineState>& update_state = ((regir && sharc_update_regir_pipeline_) ? sharc_update_regir_pipeline_ : sharc_update_pipeline_);
+            const ComPtr<ID3D12PipelineState>& plain_update = (sharc_depth_3 ? sharc_update_depth_pipeline_ : sharc_update_pipeline_);
+            const ComPtr<ID3D12PipelineState>& regir_update = (sharc_depth_3 ? sharc_update_depth_regir_pipeline_ : sharc_update_regir_pipeline_);
+            const ComPtr<ID3D12PipelineState>& update_state = ((regir && regir_update) ? regir_update : plain_update);
             list->SetPipelineState(update_state.Get());
             list->Dispatch((blocks_x + 7) / 8, (blocks_y + 7) / 8, 1);
             list->ResourceBarrier(1, &uav_barrier);
@@ -15387,6 +15417,12 @@ class RtScene12 {
   ComPtr<ID3D12DescriptorHeap> sharc_clear_views_;
   uint32_t sharc_uncleared_ = 0;  // a bit a buffer made and not yet cleared
   float sharc_scale_reported_ = 0.f;  // the scene scale the log last said
+  // Radiance Cache Depth 3's update and its ReGIR twin (made on the first request that asks; null: not asked yet, or
+  // their builds failed), whether they were tried, and the depth the log last said (false: 2).
+  ComPtr<ID3D12PipelineState> sharc_update_depth_pipeline_;
+  ComPtr<ID3D12PipelineState> sharc_update_depth_regir_pipeline_;
+  bool sharc_depth_tried_ = false;
+  bool sharc_depth_reported_ = false;
 #if defined(TRACE_TEST_SHARC_DIRTY)
   // Not the census's SHARC_SENTINEL: a census that reads this read the buffers, not its own unwritten read-back.
   static constexpr UINT SHARC_DIRTY = 0x5A5A5A5Au;

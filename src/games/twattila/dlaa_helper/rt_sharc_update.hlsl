@@ -17,7 +17,8 @@
 // -D SHARC_PROPAGATION_DEPTH=2 -enable-16bit-types -Fh rt_sharc_update.h -Vn RT_SHARC_UPDATE.
 // Its twin with -D PATH_REGIR (rt_sharc_update_regir.h, DXR 1.2) takes T2's torch light as the paths do; without the
 // twin's PSO this plain update runs and keeps LocalLights' (the first 32 lights) while the paths take T2's (up to 128):
-// rt_d3d12.hpp's fallback.
+// rt_d3d12.hpp's fallback. Radiance Cache Depth 3 (bridge RT_RESTIR_SHARC_DEPTH_3) builds both at -D SHARC_PROPAGATION_DEPTH=3
+// -D SHARC_ENABLE_CACHE_RESAMPLING=1 -D SHARC_RESAMPLING_DEPTH_MIN=2 (rt_sharc_update_d3r2.h, _d3r2_regir.h; RTXPT 1.9.0's pair).
 #include "./rt_path.hlsli"
 
 static const uint SHARC_BLOCK = 5u;   // rt_d3d12.hpp SHARC_BLOCK: 4% of the texels a frame (SHaRC's guide)
