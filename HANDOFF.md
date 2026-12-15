@@ -1800,6 +1800,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   Collisions stays on; Sol message hand-over line reverted to 'frame time unchanged' (backup .before_revert_hoff_1215).
   Also confirm_1215.md: the 12-14 / 12-15 batches ran plugin B1r e0f6ffb3 (HON via ini) -> the B1r merge matches the data.
   [x] 13:0x ATN R-1867 Q2 = A (normal BLAS; 'go for it'); the running Opus check told. [ ] implementer after the check.
+  [x] 13:1x R-1867 OPUS CHECK = AMEND (designs\opus_r1867_check_1215.md): Fable M1 / M2 / M3 / M4 / M6 amended (absolute bands
+  + control ROI; K4 0.2 m base 0.008 / fix 0.16 (0x08) or 1.0 (0x10); cut-out quad; 3 more ordering fixes; Nsight = cost
+  report), M5 / S2 / S3 / S5 / S6 upheld, S4 rejected; own N1 (K1 via HARNESS_FIRST_HIT probe), N2 (units_masked OR keeps
+  Attila byte-equal), N3-N5; S1: option S wins (no AO pop on NVIDIA). [ ] ATN Q1 again: S or R (pick S). [ ] implementer
+  (Opus High) on route A after it. [ ] low: lab.py:118 allowlists NO_CLUSTERS but the helper reads RENODX_TW_NO_CLUSTERS
+  (owner coord: check the mapping).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
