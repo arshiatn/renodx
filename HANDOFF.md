@@ -1590,6 +1590,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   reservoirs, froxel volume, ATN's eye). Pruning (~24 rows, ~4.5 GPU min) only if D8 may stand. [x] 08:48 FREE API r970d8 =
   Fable xHigh ruling on the D8 miss + the spatial floor + which stage 0 rows still decide + QE timing (brief
   api_jobs\briefs\r970d8.md, WMI pid 11744, cap $15) -> ONE Opus check.
+  [x] 08:5x R-1856 4b DONE (Opus High; report r1856_1213\r1856fix_4b_1215.md C912A813): jobs_4b_1215\ fixb_common.ps1
+  5313AF1B, fixb_job.ps1 3271E460, ns_fixb_job.ps1 4039442A, ns_fixb_word.py 4DA5E303; design rev 7 ADBFD38A; picture dry
+  run 0 (19 rows, 3.5 GPU min, 3.15 GB), Nsight dry run 0 (9 traces, 10 + 3 min), refusal self-test 26 / 26. My rulings on
+  its 3 asks: (1) by-stem counters (ns_metrics.py --by-stem) accepted, rule unchanged; (2) -NoDred DROPPED so the cell
+  matches 4.4 literally (C-969 ran with DRED on, same for both arms); (3) raw dumps kept until r1856fix-8. [x] 08:52
+  QUEUED on GPU queue 9 (steps backup gpu_queue6_steps.tsv.before_r1856fix7_1215): r1856fix-7-fixB [pic] STARTED 08:52
+  (child pid 25328), then r1856fix-7-ns [time] (fb12, fb3, DRED on). -> fixB judge, Nsight word, 8b / 8c.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
