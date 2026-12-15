@@ -1393,6 +1393,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   patch out, 35.5 % slower). Nothing of Caesar's in the repo (git grep / log -S clean). Discord text in package_1215.md.
   HOLD THE ZIP until LINE M (d_cpatch_1214.md 5.1 step 11: C-G1..C-G6 tables + words from the 4 kept ETLs of
   run_20261215_002216; the outcome rule names C-G4's word). [ ] line m (Opus High) starts now.
+  [x] 06:5x STARTED (cap 3 of 3 with R-1856's fix round): line m (Opus High; ETLs D:\RenoDX_WPR\attila_wpr_20261215_
+  0023/0028/0034/0039*_AB_1_B64P-nbnw3rsbw.etl; out cpatch_1214\linem_1215\verdicts_linem_1215.md; the coord deletes the 4
+  ETLs by name after reading); R-1866 S1 a64_ab fix (Opus High; plugin-default detection, offline proof on kept logs + mutant,
+  re-pin dfc69d4e chains; backups .before_ho_1215; r1866_1215\fix_s1_ab_1215.md). FREE API: r970v21d = Fable xHigh author
+  delta for the V21 Opus check's M1-M6 + S1-S14 + row table + 3.7 order + ATN questions (brief api_jobs\briefs\r970v21d.md,
+  WMI pid 7020, cap $25, out D:\RenoDX_api\r970v21d) -> ONE Opus check of the delta -> rrv-4 CPU model.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
