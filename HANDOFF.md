@@ -1990,7 +1990,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   cell, archer window min 1-2, GPU busy / wait, threads table, n>=3 re-run batch folded with R-1876 prepared NOT started),
   disk + unmerged inventory (scratch\disk_1215\inventory.md, read-only). [ ] after the audits: ONE apply writer, then an
   independent checker + a fresh 'anything lost?' check (12-10 method); lines added to HANDOFF after the snapshot carry over.
-  [x] 19:3x R-907 PRE-MERGE LIST DONE: r907pm_1215 d02b10c97 pushed (= nits_1212_r907 + b63d24e15 STEP_RELATIVE pin + M40,
+  [x] 19:2x R-907 PRE-MERGE LIST DONE: r907pm_1215 d02b10c97 pushed (= nits_1212_r907 + b63d24e15 STEP_RELATIVE pin + M40,
   d02b10c97 tests.cpp width; 10.13 notes in d_r907_1209.md, backup .before_r907pm); WARP amd64 mutants 40 / 40 killed by
   name; G1 WARP amd64 + x86 PASS; merge-tree vs atn-mods clean. [ ] GPU G1 on d02b10c97 (agent resumed, re-pinned copy of
   g1_r907fx_job.ps1), then I merge r907pm_1215 -> atn-mods + delete r907a_1209 / nits_1212_r907 / r907pm_1215 + worktree.
