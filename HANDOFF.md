@@ -1495,6 +1495,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   judge (beside), rrv-3 job, rrv-5 Fable + Opus bars check, rrv-6 queue, rrv-7 decision.
   [x] 07:48 FREE API r1865 = Fable xHigh design delta: unified PT takes RTXDI's ReSTIR PT RR profile (3 SDK steps) as
   default (brief api_jobs\briefs\r1865.md, WMI pid 19760, cap $20) -> ONE Opus check.
+  [x] 07:5x M2 FABLE K4 RULING (free API $5.86, 13 min; m2boil_1215\fable_k4_1215.md cc5ee11e) = K4 MIS-SPECIFIED, no twin /
+  history / probe defect (a plant kept on f-1 is f's history: before = M 2, light 1 1 1, W = W(f-1) / 2; hybrid = the
+  existing 10 pi clamp 31.4159). K4' REJECTED (breaks KE_on, M <= 2 admits M 0 / 1, W free). K4'' a-d: inputs >= 42; W 0
+  M 1 where no plant can be in history (all KE_on + K_on f0); K_on f16 / 32 / 48 kept-history state (+ hybrid W <= 31.42);
+  after-W within 0.5 % of 40 x S / k (holds to 6 digits on all 8 kept lines). 11 mutants; pinned FAIL-name lists; K3b.
+  Rerun = all 11 rows one run ~4 GPU min, same pins, dry run on the kept folder first. Open causes: PT DI 'no bits pixel'
+  FAIL + U1 0x3 line (is DI served?). [x] 07:5x implementer RESUMED: reissue judge + dry run + S1 comment, STOP before
+  GPU -> ONE Opus check (code reviewer) -> fresh run -> merge into helper_ab_1201.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
