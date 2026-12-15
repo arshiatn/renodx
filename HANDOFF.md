@@ -1724,6 +1724,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   split (GA 0.00927 / 0.00761, X 0.00959 / 0.00547); plan-print 66 rows, 7 SKIPPED (S5), <= 59 run (57 if C-T20 skips);
   11 [OURS] readings (all stricter) for rrv-5. [x] 12:0x RRV-3 JOB STARTED (Opus Medium): S\rrv_job.ps1 + -DryRun /
   -Simulate. [ ] rrv-5 Fable xHigh (judge + job; free API has ~$2.6 left after r1856fix10 -> subscription) + one Opus check.
+  [x] 12:08 R-1867 DESIGN DONE (Opus High, 10 min; designs\d_r1867_1215.md b6c24cdd): drawn grass reaches the units'
+  SOLID_INSTANCE in Rome II / WH1-3 / Troy / Pharaoh (+ Shogun 2 / Troy shadow-pass grass); pick GRASS_INSTANCE 0x08, on MG
+  a normal BLAS beside the clusters; KATs K1-K6, Attila byte check, Nsight gate (~13 GPU min). [ ] Fable xHigh bars check +
+  one Opus check. [ ] ATN Q1-Q4 (0x08 / normal BLAS / fix always on / S-a row). [x] NEW plan row R-1868 (S-a, P3: compact
+  drawn grass has no still copy for AO). Plan 1429 ids, 2 old problems.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
