@@ -1424,6 +1424,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   analysing an e0f6ffb3 run after a new plugin is staged needs -PluginDll = that start's DLL; on a new plugin an Off arm
   needs HandOver=0 (pdchoff / HOFF nbnw3r become switch-on). [ ] the first real new-plugin start confirms (owner coord).
   Plan R-1866: open = NITs only.
+  [x] 07:1x STARTED (3 of 3 with line m + M2): NITs + S-5 (Opus xHigh code; worktree D:\RenoDX_wt\nits_1215 branch
+  nits_1215 from origin/atn-mods; report scratch\nits_1215\report_nits_1215.md): R-1866 NIT 1-6, R-1854 N-4 (README cost
+  +0.06 ms) / N-5 (tooltip), S-5 = Shogun 2 + Ryse wiring of R-1847 Bounce History + R-1854 Radiance Cache Depth (off by
+  default, as Attila). Builds 64 + 32-bit. -> Opus review -> merge into atn-mods.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
