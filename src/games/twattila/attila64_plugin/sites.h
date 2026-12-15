@@ -142,7 +142,6 @@ enum SiteLabel : uint8_t {
   LABEL_SOUND_CALL_3,
   LABEL_SOUND_CALL_4,
   LABEL_SOUND_CALL_5,
-  LABEL_PB_COPY_7465FE,
   LABEL_STLF_3004F8B,
   LABEL_STLF_END_3004F94,
   LABEL_STLF_3020033,
@@ -159,7 +158,6 @@ enum SiteLabel : uint8_t {
   LABEL_STLF_DEFC3E,
   LABEL_STLF_DEFC4A,
   LABEL_STLF_END_DEFC53,
-  LABEL_SORT_ENTRY_75A366,
   LABEL_PARTICLE_PASS,
   LABEL_PARTICLE_EPOCH,
   LABEL_PARTICLE_SUM,
@@ -170,8 +168,6 @@ enum SiteLabel : uint8_t {
   LABEL_SORT_CALL_35142DD,
   LABEL_SORT_CALL_350E86D,
   LABEL_SORT_CALL_351A97D,
-  LABEL_PB_ENTRY_6B7F50,
-  LABEL_PB_ENTRY_6877B0,
   LABEL_RIGID_WRITE_ENTRY,
   LABEL_STLF_DCD0EB,
   LABEL_STLF_DCD785,
@@ -206,15 +202,14 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "X87_SINCOS_3498C3B", "X87_ATAN_I16_AC3911", "X87_SIN_AC395E", "X87_SIN_AC3988",
     "X87_SIN_AC39A7", "CELL_COPY_3064CFB", "CELL_COPY_3064D08", "CELL_JMP_3064D14",
     "SORT_RESULT_75A3AB", "SORT_RESULT_75A49E", "SOUND_CALL_1", "SOUND_CALL_2",
-    "SOUND_CALL_3", "SOUND_CALL_4", "SOUND_CALL_5", "PB_COPY_7465FE",
-    "STLF_3004F8B", "STLF_END_3004F94", "STLF_3020033", "STLF_END_302003C",
-    "STLF_AC356A", "STLF_END_AC3573", "STLF_7825E5", "STLF_END_7825F1",
-    "STLF_782685", "STLF_END_782691", "STLF_34F37F6", "STLF_DEFC29",
-    "STLF_DEFC32", "STLF_DEFC3E", "STLF_DEFC4A", "STLF_END_DEFC53",
-    "SORT_ENTRY_75A366", "PARTICLE_PASS", "PARTICLE_EPOCH", "PARTICLE_SUM",
-    "SORT_CALL_351233D", "SORT_CALL_32A97F6", "SORT_CALL_32AC9DD", "SORT_CALL_341F0ED",
-    "SORT_CALL_35142DD", "SORT_CALL_350E86D", "SORT_CALL_351A97D", "PB_ENTRY_6B7F50",
-    "PB_ENTRY_6877B0", "RIGID_WRITE_ENTRY", "STLF_DCD0EB", "STLF_DCD785",
+    "SOUND_CALL_3", "SOUND_CALL_4", "SOUND_CALL_5", "STLF_3004F8B",
+    "STLF_END_3004F94", "STLF_3020033", "STLF_END_302003C", "STLF_AC356A",
+    "STLF_END_AC3573", "STLF_7825E5", "STLF_END_7825F1", "STLF_782685",
+    "STLF_END_782691", "STLF_34F37F6", "STLF_DEFC29", "STLF_DEFC32",
+    "STLF_DEFC3E", "STLF_DEFC4A", "STLF_END_DEFC53", "PARTICLE_PASS",
+    "PARTICLE_EPOCH", "PARTICLE_SUM", "SORT_CALL_351233D", "SORT_CALL_32A97F6",
+    "SORT_CALL_32AC9DD", "SORT_CALL_341F0ED", "SORT_CALL_35142DD", "SORT_CALL_350E86D",
+    "SORT_CALL_351A97D", "RIGID_WRITE_ENTRY", "STLF_DCD0EB", "STLF_DCD785",
     "STLF_DCD83E",
 };
 
@@ -258,7 +253,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 145> SITES = {{
+inline constexpr std::array<Site, 141> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -1703,19 +1698,6 @@ inline constexpr std::array<Site, 145> SITES = {{
         },
     },
     {
-        .address = 0x7465fe,
-        .length = 10,
-        .row = ROW_GAME_CODE,
-        .label = LABEL_PB_COPY_7465FE,
-        .kind = SITE_CALL,
-        .group = LABEL_PB_COPY_7465FE,
-        .window = {
-            0x0c, 0xf3, 0x0f, 0x11, 0x44, 0x08, 0x0c, 0x49, 0x8b, 0x56, 0x30, 0x48, 0x89, 0x54, 0x08, 0x30,
-            0x41, 0x0f, 0x10, 0x46, 0x10, 0x41, 0x0f, 0x10, 0x4e, 0x20, 0x0f, 0x11, 0x4c, 0x08, 0x20, 0x0f,
-            0x11, 0x44, 0x08, 0x10, 0x41, 0xff, 0x47, 0x04, 0x48, 0x83, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        },
-    },
-    {
         .address = 0x3004f8b,
         .length = 9,
         .row = ROW_GAME_CODE,
@@ -1924,19 +1906,6 @@ inline constexpr std::array<Site, 145> SITES = {{
         },
     },
     {
-        .address = 0x75a366,
-        .length = 6,
-        .row = ROW_GAME_CODE,
-        .label = LABEL_SORT_ENTRY_75A366,
-        .kind = SITE_CALL,
-        .group = LABEL_SORT_ENTRY_75A366,
-        .window = {
-            0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x30, 0x49, 0x89, 0xcf, 0x49, 0x89, 0xf6, 0x48, 0x89, 0xfb,
-            0x4c, 0x8b, 0x23, 0x49, 0x8b, 0x07, 0x48, 0x89, 0x03, 0x4d, 0x89, 0x27, 0xf3, 0x41, 0x0f, 0x10,
-            0x06, 0xf3, 0x0f, 0x11, 0x43, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        },
-    },
-    {
         .address = 0x3108cd0,
         .length = 5,
         .row = ROW_PARTICLE_SUM,
@@ -2067,32 +2036,6 @@ inline constexpr std::array<Site, 145> SITES = {{
         },
     },
     {
-        .address = 0x6b7f50,
-        .length = 6,
-        .row = ROW_GAME_CODE,
-        .label = LABEL_PB_ENTRY_6B7F50,
-        .kind = SITE_CALL,
-        .group = LABEL_PB_ENTRY_6B7F50,
-        .window = {
-            0xc6, 0x87, 0x19, 0x01, 0x00, 0x00, 0x00, 0xc3, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
-            0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x53, 0x50, 0x49, 0x89, 0xf6, 0x49, 0x89, 0xff, 0x41, 0x8b,
-            0x17, 0x41, 0x8b, 0x4f, 0x04, 0x39, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        },
-    },
-    {
-        .address = 0x6877b0,
-        .length = 6,
-        .row = ROW_GAME_CODE,
-        .label = LABEL_PB_ENTRY_6877B0,
-        .kind = SITE_CALL,
-        .group = LABEL_PB_ENTRY_6877B0,
-        .window = {
-            0xc3, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
-            0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x49, 0x89, 0xf6, 0x48, 0x89, 0xfb, 0x8b,
-            0x53, 0x08, 0x85, 0xd2, 0x74, 0x5c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        },
-    },
-    {
         .address = 0x354cfe0,
         .length = 5,
         .row = ROW_UNIT_COPY,
@@ -2146,7 +2089,7 @@ inline constexpr std::array<Site, 145> SITES = {{
     },
 }};
 
-enum MathsForm : uint8_t { FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN, FORM_SORT_RESULT, FORM_PB_ENT, FORM_STLF_34F37F6, FORM_SORT_ENTRY, FORM_ATAN2_LRINT, FORM_PB_U16, FORM_PB_PTR, FORM_STLF_DCD0EB, FORM_STLF_DCD785, FORM_STLF_DCD83E, FORM_COUNT };
+enum MathsForm : uint8_t { FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN, FORM_SORT_RESULT, FORM_STLF_34F37F6, FORM_ATAN2_LRINT, FORM_STLF_DCD0EB, FORM_STLF_DCD785, FORM_STLF_DCD83E, FORM_COUNT };
 // The first forms are R-912's x87 maths forms: every grant of pointer slots holds theirs. FORM_CALL_ONLY marks the
 // call-only forms: a site of 6 bytes, the call alone, with no jmp short and no words, or of 6 bytes and one nop
 // of CALL_PADS. Every other form has a latch and a word in the `x87 maths used` line. atan2_lrint is an atan2
@@ -2154,15 +2097,8 @@ enum MathsForm : uint8_t { FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN, FOR
 inline constexpr size_t FORM_MATHS_COUNT = 4;
 // sort_result: the game's rsp displacement of the 8 bytes its site loads (its kernel reads them as two dwords).
 inline constexpr uint8_t SORT_RESULT_SLOT = 0x28;
-inline constexpr std::array<const char*, FORM_COUNT> FORM_WORDS = {"atan2", "sincos", "atan_i16", "sin", "sort_result", "pb_ent", "stlf_34f37f6", "sort_entry", "atan2_lrint", "pb_u16", "pb_ptr", "stlf_dcd0eb", "stlf_dcd785", "stlf_dcd83e"};
-inline constexpr std::array<bool, FORM_COUNT> FORM_CALL_ONLY = {false, false, false, false, true, true, true, true, false, true, true, true, true, true};
-// FORM_JUMP_ENTRY marks the call-only forms whose site is a function's first 6 bytes (three pushes), written as
-// a jmp through the slot (ff 25) instead of a call: the kernel does the function's fast path and returns to
-// the function's caller, or does the three pushes and jumps back to the site's end (the form's _BACK), into
-// the game's own code. Such a site's held range is its whole function.
-inline constexpr std::array<bool, FORM_COUNT> FORM_JUMP_ENTRY = {false, false, false, false, false, false, false, false, false, true, true, false, false, false};
-inline constexpr uint64_t PB_U16_BACK = 0x6b7f56;
-inline constexpr uint64_t PB_PTR_BACK = 0x6877b6;
+inline constexpr std::array<const char*, FORM_COUNT> FORM_WORDS = {"atan2", "sincos", "atan_i16", "sin", "sort_result", "stlf_34f37f6", "atan2_lrint", "stlf_dcd0eb", "stlf_dcd785", "stlf_dcd83e"};
+inline constexpr std::array<bool, FORM_COUNT> FORM_CALL_ONLY = {false, false, false, false, true, true, false, true, true, true};
 inline constexpr uint32_t LRINT_SCALE_ADDRESS = 0x379335c;
 // A call-only site longer than its call: the one nop that fills it, by the nop's length (Intel SDM Vol. 2B NOP,
 // the recommended multi-byte sequences). The site's kernel returns onto it.
@@ -2189,7 +2125,7 @@ struct CallSite {
   uint32_t window_end = 0;
   uint32_t plain_end = 0;
 };
-inline constexpr std::array<CallSite, 78> CALL_SITES = {{
+inline constexpr std::array<CallSite, 74> CALL_SITES = {{
     {.label = LABEL_X87_ATAN2_846F6F, .form = FORM_ATAN2_LRINT, .word_count = 2, .words = {12, 8}, .window_end = 0x846f99, .plain_end = 0x846f7d},
     {.label = LABEL_X87_ATAN2_847073, .form = FORM_ATAN2_LRINT, .word_count = 2, .words = {12, 8}, .window_end = 0x84709d, .plain_end = 0x847081},
     {.label = LABEL_X87_ATAN2_84718F, .form = FORM_ATAN2_LRINT, .word_count = 2, .words = {12, 8}, .window_end = 0x8471b9, .plain_end = 0x84719d},
@@ -2260,11 +2196,7 @@ inline constexpr std::array<CallSite, 78> CALL_SITES = {{
     {.label = LABEL_X87_SIN_AC39A7, .form = FORM_SIN, .word_count = 1, .words = {100}, .window_end = 0xac39b1},
     {.label = LABEL_SORT_RESULT_75A3AB, .form = FORM_SORT_RESULT, .word_count = 0, .words = {}, .window_end = 0x75a3c0},
     {.label = LABEL_SORT_RESULT_75A49E, .form = FORM_SORT_RESULT, .word_count = 0, .words = {}, .window_end = 0x75a4b5},
-    {.label = LABEL_PB_COPY_7465FE, .form = FORM_PB_ENT, .word_count = 0, .words = {}, .window_end = 0x746608},
     {.label = LABEL_STLF_34F37F6, .form = FORM_STLF_34F37F6, .word_count = 0, .words = {}, .window_end = 0x34f37fd},
-    {.label = LABEL_SORT_ENTRY_75A366, .form = FORM_SORT_ENTRY, .word_count = 0, .words = {}, .window_end = 0x75a36c},
-    {.label = LABEL_PB_ENTRY_6B7F50, .form = FORM_PB_U16, .word_count = 0, .words = {}, .window_end = 0x6b8072},
-    {.label = LABEL_PB_ENTRY_6877B0, .form = FORM_PB_PTR, .word_count = 0, .words = {}, .window_end = 0x687861},
     {.label = LABEL_STLF_DCD0EB, .form = FORM_STLF_DCD0EB, .word_count = 0, .words = {}, .window_end = 0xdcd0f5},
     {.label = LABEL_STLF_DCD785, .form = FORM_STLF_DCD785, .word_count = 0, .words = {}, .window_end = 0xdcd795},
     {.label = LABEL_STLF_DCD83E, .form = FORM_STLF_DCD83E, .word_count = 0, .words = {}, .window_end = 0xdcd84e},
@@ -2340,7 +2272,7 @@ struct HeldRange {
   uint64_t span_hash = 0;
   uint64_t whole_hash = 0;
 };
-inline constexpr std::array<HeldRange, 96> HELD_RANGES = {{
+inline constexpr std::array<HeldRange, 92> HELD_RANGES = {{
     {.lo = 0x3009b90, .hi = 0x3009c43, .row = ROW_GAME_CODE, .label = LABEL_HALF_ENTRY, .span_hash = 0x60bdddb446795942, .whole_hash = 0xeb2efd4ede0b8a3a},
     {.lo = 0x32d9d49, .hi = 0x32da032, .row = ROW_GAME_CODE, .label = LABEL_SPRITE_ROWS, .span_hash = 0x8d9bee2c05a30924, .whole_hash = 0x71aed05d902f839e},
     {.lo = 0x32d93a0, .hi = 0x32d9593, .row = ROW_SPRITE_SHADOWS, .label = LABEL_SPRITE_SHADOWS, .span_hash = 0xcaff5de53229ebd4, .whole_hash = 0x7e8cfae6157847ac},
@@ -2415,11 +2347,7 @@ inline constexpr std::array<HeldRange, 96> HELD_RANGES = {{
     {.lo = 0xac39a7, .hi = 0xac39b1, .row = ROW_GAME_CODE, .label = LABEL_X87_SIN_AC39A7, .span_hash = 0xcbf29ce484222325, .whole_hash = 0x227563820e1022f2},
     {.lo = 0x75a3ab, .hi = 0x75a3c0, .row = ROW_GAME_CODE, .label = LABEL_SORT_RESULT_75A3AB, .span_hash = 0x060422836caabf73, .whole_hash = 0xdb6528816d8d0fdf},
     {.lo = 0x75a49e, .hi = 0x75a4b5, .row = ROW_GAME_CODE, .label = LABEL_SORT_RESULT_75A49E, .span_hash = 0x8879f65a149b8741, .whole_hash = 0x1aa3624556be8c9d},
-    {.lo = 0x7465fe, .hi = 0x746608, .row = ROW_GAME_CODE, .label = LABEL_PB_COPY_7465FE, .span_hash = 0xcbf29ce484222325, .whole_hash = 0x0fdfdf339be1c1ad},
     {.lo = 0x34f37f6, .hi = 0x34f37fd, .row = ROW_GAME_CODE, .label = LABEL_STLF_34F37F6, .span_hash = 0xcbf29ce484222325, .whole_hash = 0xc37861bd58b63de1},
-    {.lo = 0x75a366, .hi = 0x75a36c, .row = ROW_GAME_CODE, .label = LABEL_SORT_ENTRY_75A366, .span_hash = 0xcbf29ce484222325, .whole_hash = 0xfaa1c3fbee7471b2},
-    {.lo = 0x6b7f50, .hi = 0x6b8072, .row = ROW_GAME_CODE, .label = LABEL_PB_ENTRY_6B7F50, .span_hash = 0x831535c9fd19da7e, .whole_hash = 0x90b774c9bf1883e0},
-    {.lo = 0x6877b0, .hi = 0x687861, .row = ROW_GAME_CODE, .label = LABEL_PB_ENTRY_6877B0, .span_hash = 0xb78d96aee3f343e3, .whole_hash = 0x7e4e3b1815cf5340},
     {.lo = 0xdcd0eb, .hi = 0xdcd0f5, .row = ROW_GAME_CODE, .label = LABEL_STLF_DCD0EB, .span_hash = 0xcbf29ce484222325, .whole_hash = 0x9185baf6a6fefe41},
     {.lo = 0xdcd785, .hi = 0xdcd795, .row = ROW_GAME_CODE, .label = LABEL_STLF_DCD785, .span_hash = 0xcbf29ce484222325, .whole_hash = 0xab1391b0d22bfdb5},
     {.lo = 0xdcd83e, .hi = 0xdcd84e, .row = ROW_GAME_CODE, .label = LABEL_STLF_DCD83E, .span_hash = 0xcbf29ce484222325, .whole_hash = 0xd9e6b730cb6503d5},

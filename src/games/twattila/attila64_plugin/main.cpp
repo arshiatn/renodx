@@ -32,7 +32,6 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
-#include <limits>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -40,9 +39,6 @@
 #include <utility>
 
 #include "../module_version.hpp"
-#if defined(CONTACT_BENCH)
-#error "CONTACT_BENCH is the contact bench's define (battle_step_test.cpp): the DLL is never built with it"
-#endif
 #include "battle_core.hpp"
 #include "battle_step.hpp"
 #include "block_pool.hpp"
@@ -977,9 +973,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // kernels or the slots nothing is written, the sites are only checked and their groups stay in. A site the loader
   // refuses is out alone (a call site is a group of its own) and the later ones go on. With the add-on's value key 0
   // nothing is written, as for the row's stubs.
-  // The block also holds the call-only forms' kernels (sort result, entry copy, 16-byte copy, sort entry, the three
-  // line-of-sight multiplies: their sites are the call alone, or the call and one nop), each with a slot of its own
-  // behind the maths forms'.
+  // The block also holds the call-only forms' kernels (sort result, 16-byte copy, the three line-of-sight
+  // multiplies: their sites are the call alone, or the call and one nop), each with a slot of its own behind the maths
+  // forms'.
   // First the row's rewrites in place (sites.h CODE_PATCHES). They need no kernel and no slot, so they go in with or
   // without the kernels.
   // The line-of-sight cell copy (two sites that follow each other, CELL_COPY_3064CFB then CELL_COPY_3064D08): the
@@ -1247,12 +1243,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       // call qword ptr [rip + displacement]: the form's slot. A maths form's site then jmp short: the window's end,
       // and the words; a call-only form's site is the call alone, its kernel returns behind it: into the game's next
       // instruction, or (a site longer than the call) onto the one nop of sites.h CALL_PADS that fills its length.
-      // A jump entry form's site is jmp qword ptr [rip + displacement] instead: its kernel returns to the function's
-      // caller, or jumps behind the site.
       std::array<uint8_t, CALL_SITE_LONGEST> bytes = {0xff, 0x15};
-      if (FORM_JUMP_ENTRY[call.form]) {
-        bytes[1] = 0x25;
-      }
       const auto displacement =
           static_cast<int32_t>(reinterpret_cast<uintptr_t>(slot)
                                - (uintptr_t{site.address} + game_code::CALL_SITE_SLOT_END));
@@ -1282,11 +1273,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
     // Where the kernels are, for a crash address or a profiler's samples (they are in no module): the maths kernels
     // and their sites, then the sort result kernel alone, which a profile counts with the sort's own function, then
-    // the append kernels: three places, the 16-bit list's, the pointer list's and the entry copy's, a 0 for the place
-    // of a form without a written site, and what the slots took; then the store-forward kernels, one place a kernel
-    // in the forms' order (the 16-byte copy's, then the three line-of-sight multiplies'), a 0 for the place of a form
-    // without a written site; then the sort entry kernel alone, which a profile counts with the sort's own function
-    // as well.
+    // the store-forward kernels, one place a kernel in the forms' order (the 16-byte copy's, then the three
+    // line-of-sight multiplies'), a 0 for the place of a form without a written site.
     if (const size_t maths_sites_written =
             std::reduce(sites_written.begin(), sites_written.begin() + FORM_MATHS_COUNT)
             + sites_written[FORM_ATAN2_LRINT];
@@ -1305,14 +1293,6 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       if (sites_written[form] == 0) return 0;
       return reinterpret_cast<uintptr_t>(maths_kernels) + game_code::MATHS_ENTRIES[form];
     };
-    if (sites_written[FORM_PB_U16] + sites_written[FORM_PB_PTR] + sites_written[FORM_PB_ENT] != 0) {
-      loader->log(
-          "renodx_attila64: game code: push_back kernels %#zx %#zx %#zx (%zu, %zu, %zu bytes; slots asked %zu B, "
-          "granted %zu of %zu forms)",
-          kernel(FORM_PB_U16), kernel(FORM_PB_PTR), kernel(FORM_PB_ENT), game_code::PB_U16_KERNEL.size(),
-          game_code::PB_PTR_KERNEL.size(), game_code::PB_ENT_KERNEL.size(), slots_request_bytes, maths_slot_count,
-          game_code::SLOT_FORM_COUNT);
-    }
     if (sites_written[FORM_STLF_34F37F6] + sites_written[FORM_STLF_DCD0EB] + sites_written[FORM_STLF_DCD785]
             + sites_written[FORM_STLF_DCD83E]
         != 0) {
@@ -1320,11 +1300,6 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                   kernel(FORM_STLF_34F37F6), kernel(FORM_STLF_DCD0EB), kernel(FORM_STLF_DCD785),
                   kernel(FORM_STLF_DCD83E), game_code::STLF_34F37F6_KERNEL.size(), game_code::STLF_DCD0EB_KERNEL.size(),
                   game_code::STLF_DCD785_KERNEL.size(), game_code::STLF_DCD83E_KERNEL.size());
-    }
-    if (sites_written[FORM_SORT_ENTRY] != 0) {
-      loader->log("renodx_attila64: game code: sort entry kernel %#zx (%zu bytes)",
-                  reinterpret_cast<uintptr_t>(maths_kernels) + game_code::SORT_ENTRY_ENTRY,
-                  game_code::SORT_ENTRY_KERNEL.size());
     }
     if (sites_written[FORM_ATAN2_LRINT] != 0) {
       loader->log("renodx_attila64: game code: lrint kernel %#zx (%zu bytes), slot %#zx",
@@ -2090,20 +2065,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
   }
   // A test key: the core count the contact split's helper cap uses in place of the CPU's. With the row's site in,
-  // whatever its code check said; nothing else reads the key. And the row's value key, as the list warm row's: 0 keeps
-  // the split and prefetches nothing; else the parts test key picks the parts that prefetch.
+  // whatever its code check said; nothing else reads the key.
   if ((block.rows_applied & RowBit(ROW_CONTACT_SPLIT)) != 0) {
-    if (values_int(INI_CONTACT_PREFETCH, CONTACT_PREFETCH_DEFAULT) == 0) {
-      battle_step::contact.prefetch_parts = 0;
-      loader->log("renodx_attila64: contact split: ContactPrefetch 0, nothing is prefetched");
-    } else if (const int parts_arm = ini_int(INI_CONTACT_PREFETCH_PARTS_ARM, std::numeric_limits<int>::min());
-               parts_arm >= 1 && parts_arm <= 7) {
-      battle_step::contact.prefetch_parts = static_cast<uint32_t>(parts_arm) & battle_step::PREFETCH_PARTS;
-      loader->log("renodx_attila64: contact split: ContactPrefetchPartsArm %d, prefetch parts %u", parts_arm,
-                  battle_step::contact.prefetch_parts);
-    } else if (parts_arm != std::numeric_limits<int>::min()) {
-      loader->log("renodx_attila64: contact split: ContactPrefetchPartsArm=%d is not 1..7 (no change)", parts_arm);
-    }
     if (const int cores_key = ini_int(INI_CONTACT_CORES, 0); cores_key > 0) {
       battle_step::contact.cores_key.store(static_cast<uint32_t>(cores_key), std::memory_order_relaxed);
       loader->log("renodx_attila64: contact split: test key ContactCores=%d", cores_key);

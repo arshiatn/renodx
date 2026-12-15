@@ -14,8 +14,7 @@
 # the game's address range taken, those are SKIPPED and say so in the last line); the exit code is the number of failures. -Bench has
 # game_code_test time its code instead of its long runs (every input of the half and of each of the sprite rows'
 # lanes, about 15 minutes on four threads) and soldier_pool_test time the game's allocator against the pool's
-# (about 3 minutes, alone on a quiet PC): a -Bench run is no gate. It also builds the contact bench's exes
-# (battle_step_bench*.exe) and runs none of them.
+# (about 3 minutes, alone on a quiet PC): a -Bench run is no gate.
 param([string]$Out = '', [switch]$Test, [string]$TestOut = '', [string]$Elf = '', [switch]$Bench)
 $root = Resolve-Path "$PSScriptRoot\..\..\..\.."
 if (-not $Out) { $Out = Join-Path $root "build\attila64_plugin" }
@@ -196,19 +195,6 @@ foreach ($name in @('list_warm_test', 'unit_copy_test')) {
   Remove-Item "$TestOut\${name}_o2.exe" -ErrorAction SilentlyContinue
   & $clang @flags "$PSScriptRoot\tests\$name.cpp" "/Fe$TestOut\${name}_o2.exe" /link kernel32.lib
   if ($LASTEXITCODE -ne 0) { throw "${name}_o2.exe failed to build (clang-cl exit $LASTEXITCODE)" }
-}
-# -Bench: the contact bench's exes too (battle_step_test.cpp built with CONTACT_BENCH), with the DLL's flags: the screen
-# pass's (distances and parts at run time), then one per confirm cell (the shipped distances; the cell's parts, C3 the
-# parts that ship). None is run here: the bench's runner times them alone on a quiet PC.
-if ($Bench) {
-  foreach ($cell in @(@('', '-DCONTACT_BENCH_KNOBS'), @('_C0', '-DCONTACT_BENCH_PARTS=0'),
-                      @('_C1', '-DCONTACT_BENCH_PARTS=1'), @('_C2a', '-DCONTACT_BENCH_PARTS=2'),
-                      @('_C2b', '-DCONTACT_BENCH_PARTS=4'), @('_C3', '-DCONTACT_BENCH_PARTS=7'))) {
-    $bench_exe = "$TestOut\battle_step_bench$($cell[0]).exe"
-    Remove-Item $bench_exe -ErrorAction SilentlyContinue
-    & $clang @flags '-DCONTACT_BENCH' $cell[1] "$PSScriptRoot\tests\battle_step_test.cpp" "/Fe$bench_exe" /link kernel32.lib
-    if ($LASTEXITCODE -ne 0) { throw "$bench_exe failed to build (clang-cl exit $LASTEXITCODE)" }
-  }
 }
 & "$TestOut\patcher_test.exe" "$Out\renodx_attila64.dll"
 $failures = $LASTEXITCODE

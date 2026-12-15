@@ -348,13 +348,9 @@ int wmain(int argc, wchar_t** argv) {
       // fild word [rsp + d] df /0, each with an 8- or 32-bit offset; fpatan d9 f3, fsincos d9 fb. The table's words
       // are those offsets in the kernel's order, its end the window's. The call-only form sort_result: the 8-byte
       // load of [rsp + SORT_RESULT_SLOT] into xmm2, then a float load into xmm0 and one into xmm1 from one base. The
-      // call-only form pb_ent: the two 16-byte loads of [r14 + 0x10] and [r14 + 0x20] into xmm0 and xmm1, all written.
-      // The call-only form stlf_34f37f6: the 16-byte load of [r14] into xmm0 and its store to [rax], all written.
-      // The call-only form sort_entry: the 8-byte loads of [rbx] into r12 and of [r15] into rax, all written.
+      // call-only form stlf_34f37f6: the 16-byte load of [r14] into xmm0 and its store to [rax], all written.
       // The call-only forms stlf_dcd0eb, stlf_dcd785 and stlf_dcd83e: mulps xmm0, [rsp + d] and movaps [rsp + d], xmm0
       // with d = 0x50, 0xa0 and 0x90, all written.
-      // A jump entry form (pb_u16, pb_ptr): push r15; push r14; push r12 or r13 at a function's entry, all written;
-      // the window goes on to the function's end, which this walk does not decode: the held range's hashes pin it.
       const CallSite& call = *std::ranges::find(CALL_SITES, site.label, &CallSite::label);
       const HeldRange& range = *std::ranges::find(HELD_RANGES, site.label, &HeldRange::label);
       uint32_t cursor = site.address;
@@ -411,27 +407,11 @@ int wmain(int argc, wchar_t** argv) {
         const bool fsin = opcode(0xfe);
         const int32_t result = slot(FSTP);
         shape = fsin && call.word_count == 1 && in == call.words[0] && result == in;
-      } else if (call.form == FORM_PB_ENT) {
-        constexpr std::array<uint8_t, 10> ENTRY_LOADS = {0x41, 0x0f, 0x10, 0x46, 0x10, 0x41, 0x0f, 0x10, 0x4e, 0x20};
-        shape = std::memcmp(at(cursor), ENTRY_LOADS.data(), ENTRY_LOADS.size()) == 0 && call.word_count == 0;
-        cursor += ENTRY_LOADS.size();
-        written_bytes = ENTRY_LOADS.size();
       } else if (call.form == FORM_STLF_34F37F6) {
         constexpr std::array<uint8_t, 7> COPY = {0x41, 0x0f, 0x10, 0x06, 0x0f, 0x11, 0x00};
         shape = std::memcmp(at(cursor), COPY.data(), COPY.size()) == 0 && call.word_count == 0;
         cursor += COPY.size();
         written_bytes = COPY.size();
-      } else if (FORM_JUMP_ENTRY[call.form]) {
-        const std::array<uint8_t, 6> pushes = {0x41, 0x57, 0x41, 0x56, 0x41,
-                                               static_cast<uint8_t>((call.form == FORM_PB_U16) ? 0x54 : 0x55)};
-        shape = std::memcmp(at(cursor), pushes.data(), pushes.size()) == 0 && call.word_count == 0;
-        cursor = call.window_end;
-        written_bytes = pushes.size();
-      } else if (call.form == FORM_SORT_ENTRY) {
-        constexpr std::array<uint8_t, 6> ENTITY_LOADS = {0x4c, 0x8b, 0x23, 0x49, 0x8b, 0x07};
-        shape = std::memcmp(at(cursor), ENTITY_LOADS.data(), ENTITY_LOADS.size()) == 0 && call.word_count == 0;
-        cursor += ENTITY_LOADS.size();
-        written_bytes = ENTITY_LOADS.size();
       } else if (call.form == FORM_STLF_DCD0EB || call.form == FORM_STLF_DCD785 || call.form == FORM_STLF_DCD83E) {
         struct Multiply {
           MathsForm form = FORM_COUNT;
@@ -987,15 +967,6 @@ int wmain(int argc, wchar_t** argv) {
                     == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT)
                         | HAND_OVER_WAITS),
          "contact split: init and the game's start find the code that was read");
-  // The two list append entries lie in functions the contact split reads: each written entry (a jmp through its
-  // form's slot, six bytes that hold this run's slot address) passes that check as ours, at init and at the game's
-  // start, only with its written bytes' value stored in its mask's place.
-  Expect(Logged("renodx_attila64: site PB_ENTRY_6B7F50 0x6b7f50: applied")
-             && Logged("renodx_attila64: site PB_ENTRY_6877B0 0x6877b0: applied") && *at(0x6b7f50) == 0xff
-             && *at(0x6b7f51) == 0x25 && *at(0x6877b0) == 0xff && *at(0x6877b1) == 0x25
-             && !Logged("PB_ENTRY_6B7F50 changed") && !Logged("PB_ENTRY_6877B0 changed"),
-         "list append entries: both written as a jmp through a slot in the default start, and the contact split's "
-         "check holds with them");
   Expect(!Logged("hand-over: game code differs") && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: applied")
              && Logged("renodx_attila64: site HANDOVER_POINT_2 0x574c8c: applied"),
          "hand-over: init and the game's start find the code that was read, both points' stubs are in on the game's "
@@ -1509,49 +1480,10 @@ int wmain(int argc, wchar_t** argv) {
                && mixed.block->engine_status.load() == LANES_UNUSED && !Logged("contact split: off"),
            "mask mix: a refused call site keeps the game's mask value beside the written sites' and the contact "
            "split's code check passes at init");
-    // The refused site comes before the two list append entries, which are written all the same.
-    Expect(refused.address != 0x6b7f50 && refused.address != 0x6877b0
-               && Logged("renodx_attila64: site PB_ENTRY_6B7F50 0x6b7f50: applied")
-               && Logged("renodx_attila64: site PB_ENTRY_6877B0 0x6877b0: applied"),
-           "mask mix: with an earlier call site refused both list append entries are written");
     if (mixed_result == 0) {
       mixed.game_started(&api);
       Expect(mixed.block->engine_status.load() == LANES_UNUSED && !Logged("contact split: off"),
              "mask mix: the check passes at the game's start too");
-    }
-  }
-  // The list append entries' masks where the entries are not written: their forms without a slot (the loader's page
-  // gives the eight forms before them their slots: the requests for 14, 13, 12, 11, 10 and 9 slots refused), and the
-  // add-on's value key 0. The masks keep the game's values over the game's bytes, and the check passes at init and at
-  // the game's start.
-  for (const bool no_slots : {true, false}) {
-    const Plugin unwritten = copy_on_the_game_again((no_slots ? L"entry_no_slot_case" : L"entry_value_0_case"));
-    {
-      const std::scoped_lock lock(log_mutex);
-      log_lines.clear();
-    }
-    const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
-    if (no_slots) {
-      // The slots from the fake loader's page, which refuses them (the test key OwnNearCodeArm 0).
-      WritePrivateProfileStringW(INI_SECTION, INI_OWN_NEAR_CODE_ARM, L"0", ini_path.c_str());
-      refused_code = [](size_t n) { return n == 119 || n == 111 || n == 103 || n == 95 || n == 87 || n == 79; };
-    } else {
-      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, L"0", ini_path.c_str());
-    }
-    const int result = ((unwritten.init != nullptr) ? unwritten.init(&api) : -1);
-    refused_code = nullptr;
-    DeleteFileW(ini_path.c_str());
-    const char* words = (no_slots ? "checked (check only)" : "checked (value 0)");
-    Expect(result == 0 && Logged((std::string("renodx_attila64: site PB_ENTRY_6B7F50 0x6b7f50: ") + words).c_str())
-               && Logged((std::string("renodx_attila64: site PB_ENTRY_6877B0 0x6877b0: ") + words).c_str())
-               && Logged("slots asked 71 B, granted 8 of 13 forms)") == no_slots && *at(0x6b7f50) == 0x41
-               && *at(0x6877b0) == 0x41 && !Logged("contact split: off"),
-           "list append entries: without a slot for their forms, or with the value key 0, they are only checked and "
-           "the contact split's check passes on the game's bytes at init");
-    if (result == 0) {
-      unwritten.game_started(&api);
-      Expect(!Logged("contact split: off") && !Logged("PB_ENTRY_6B7F50 changed") && !Logged("PB_ENTRY_6877B0 changed"),
-             "list append entries: and at the game's start");
     }
   }
   // The square root step with its own value key 0 (the add-on's Faster Square Roots off): every site counted and left
@@ -1632,37 +1564,10 @@ int wmain(int argc, wchar_t** argv) {
     DeleteFileW(ini_path.c_str());
     Expect(result == 0 && Logged("near code: no free memory in reach above the game") == none
                && Logged("near code: the plugin's own blocks at ") != none && (none || Logged(", 0x100 bytes"))
-               && Logged("NO_MEMORY")
-               && *at(0x6b7f50) == 0x41 && *at(0x6877b0) == 0x41,
+               && Logged("NO_MEMORY"),
            (none ? "own region: without free memory in reach above the game the one line says so, the blocks are "
                    "left out (NO_MEMORY) and init goes on"
                  : "own region: a region that hands out 0x100 bytes leaves the blocks behind them out (NO_MEMORY)"));
-  }
-  // Between init and the game's start: one written entry's bytes back to the game's (its mask still holds the
-  // written bytes' value), and in another copy one byte of the 16-bit append's function far behind its entry. Each is
-  // found at the game's start: the site's line, and the contact split's line with the place (the entry by its mask,
-  // as code nobody checked; the byte behind it as the game's code).
-  for (const bool entry_back : {true, false}) {
-    const Plugin changed = copy_on_the_game_again((entry_back ? L"entry_back_case" : L"entry_function_case"));
-    {
-      const std::scoped_lock lock(log_mutex);
-      log_lines.clear();
-    }
-    const int result = ((changed.init != nullptr) ? changed.init(&api) : -1);
-    Expect(result == 0 && Logged("renodx_attila64: site PB_ENTRY_6B7F50 0x6b7f50: applied") && !Logged("contact split: off"),
-           "list append entries: a copy's init writes the entry and the check holds");
-    if (result != 0) continue;
-    if (entry_back) {
-      std::memcpy(at(0x6b7f50), SITES[LABEL_PB_ENTRY_6B7F50].window.data() + SITE_MARGIN, 6);
-    } else {
-      *at(0x6b7f69) ^= 1;
-    }
-    changed.game_started(&api);
-    Expect(Logged("renodx_attila64: site PB_ENTRY_6B7F50 changed after we patched it") && !Logged("PB_ENTRY_6877B0 changed")
-               && Logged((entry_back ? "renodx_attila64: contact split: off (another mod changed the game code at 0x6b7f50: hash 0x"
-                                     : "renodx_attila64: contact split: off (game code differs at 0x6b7f50+0x10)")),
-           "list append entries: the entry's bytes set back, or a byte of its function changed, after init is found "
-           "at the game's start by the site's line and the contact split's");
   }
 
   // Two Shadow Cascades Under Rays on the game file, each case a copy's init on the file mapped again (a ReShade.ini

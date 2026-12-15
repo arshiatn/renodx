@@ -617,7 +617,6 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
          "the sound guard row: its relay's line, or its stand-aside line");
   size_t sites_in = 0;
   constexpr std::array<uint8_t, 2> CALL_OPCODE = {0xff, 0x15};  // call qword ptr [rip + disp32]
-  constexpr std::array<uint8_t, 2> JUMP_OPCODE = {0xff, 0x25};  // jmp qword ptr [rip + disp32]: a jump entry form's
   // A written list sort window's head (rigid_pool::REWRITTEN_SORT_HEAD): call qword ptr [rip + 2]; jmp short +8.
   constexpr std::array<uint8_t, 8> SORT_WINDOW_HEAD = {0xff, 0x15, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x08};
   MEMORY_BASIC_INFORMATION plugin_code = {};
@@ -671,11 +670,8 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
                  && entry_code.AllocationBase == plugin_code.AllocationBase,
              "each written list sort window calls through its last 8 bytes, an address in the plugin's module");
     } else if (site.kind == SITE_CALL) {
-      const bool jump_entry = FORM_JUMP_ENTRY[std::ranges::find(CALL_SITES, site.label, &CallSite::label)->form];
-      Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}),
-                         (jump_entry ? JUMP_OPCODE : CALL_OPCODE).data(), CALL_OPCODE.size())
-                 == 0,
-             "each call site calls through a pointer slot (a jump entry form's jumps through it)");
+      Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), CALL_OPCODE.data(), CALL_OPCODE.size()) == 0,
+             "each call site calls through a pointer slot");
     } else if (rewritten) {
       Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), code_patch->bytes.data(), site.length) == 0,
              "each rewrite in place holds its bytes");

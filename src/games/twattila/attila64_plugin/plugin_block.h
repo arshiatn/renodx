@@ -357,9 +357,6 @@ inline constexpr wchar_t INI_OWN_NEAR_CODE_ARM[] = L"OwnNearCodeArm";
 // A test key: 0 gives the game code row's SSE4.1 forms (the line-of-sight multiplies' kernels) no slot, as on a CPU
 // without SSE4.1: their sites are checked only. Absent or any other value: the CPU decides.
 inline constexpr wchar_t INI_STLF_SSE41_ARM[] = L"StlfSse41Arm";
-// A test key, 1..7: the PART_ bits of battle_step.hpp the contact split prefetches, of the build's PREFETCH_PARTS (the
-// bench's pair for one part); no key, or ContactPrefetch 0, changes nothing; any other value is said and changes nothing.
-inline constexpr wchar_t INI_CONTACT_PREFETCH_PARTS_ARM[] = L"ContactPrefetchPartsArm";
 // A test key: 1 prints the hand-over row's 1000-tick line, and its trace lines while the row's switch is on (the
 // bench's kinds, pkge_design.md 12.4); it changes nothing else.
 inline constexpr wchar_t INI_HAND_OVER_MEASURE[] = L"HandOverMeasure";
@@ -548,6 +545,8 @@ inline constexpr wchar_t INI_LIST_WARM[] = L"ListWarm";
 inline constexpr int LIST_WARM_DEFAULT = 1;
 // Collision Prefetch for the next start, a whole number (ProfileInt): 0 prefetches nothing in the contact split row's
 // tick (the split itself stays as its switch says), any other number, or no key, prefetches. The add-on writes 0 or 1.
+// R-1876 control CS1P (the parent build without R-1548 / R-1549): no code of this DLL reads it; the add-on's mirror
+// keeps the name.
 inline constexpr wchar_t INI_CONTACT_PREFETCH[] = L"ContactPrefetch";
 inline constexpr int CONTACT_PREFETCH_DEFAULT = 1;
 // Pack Warm for the next start, a whole number (ProfileInt): 0, or no key, prefetches nothing in the bone flush row's
