@@ -144,7 +144,7 @@ $gc = Block 'const auto game_code = std::ranges::find(settings, "FasterGameCpuCo
 Check ($gc.Contains('game_code_row->label = "Faster Game CPU Code (restart)";') -and $gc.Contains('game_code_row->section = CPU_SECTION;') `
        -and $gc.Contains('game_code_row->is_visible = [] { return GameCodeRowShown(PluginRow::GAME_CODE); };') `
        -and $gc.Contains('.label = RESTART_NOW,') -and $gc.Contains('return row->is_visible() && twattila::attila64_plugin_link::GameCodePending();')) 'FasterGameCpuCode on the CPU page: (restart) label, shown by its row, restart note'
-Check ($gc.Contains("game_code_row->tooltip = `"Faster versions of some of the game's own CPU code (sprite soldiers), same results.`";")) 'FasterGameCpuCode port tooltip (one sentence)'
+Check ($gc.Contains("game_code_row->tooltip = `"Faster versions of some of the game's own CPU code (sprite soldiers), same results.\n`"`n                             `"+ Less CPU time in big battles. - Patches the game's code: if the game crashes, try it Off.`";")) 'FasterGameCpuCode port tooltip (what it does, then + and -)'
 Check ($text -match 'MirrorRestartValues\(loader_frame_cap_row != 0\.f, static_cast<int>\(shadow_map_size\),\s+engine_code_row != 0\.f\);') 'FasterGameCpuCode mirrored for the next start'
 Check ((Read-Source 'graphics_page.hpp') -match '(?s)\.key = "FasterGameCpuCode",.{0,300}?\.label = "Faster Game CPU Code",') 'FasterGameCpuCode 32-bit label unchanged'
 # R-038 (the 64-bit port only): the big battle fix is the engine plugin's animation pages row, a row and key of its own
@@ -195,7 +195,7 @@ Check ($text.Contains('constexpr float BATTLE_HAND_OVER_DEFAULT = (twattila::att
 $hon = Block '.key = "BattleHandOver",' "`n    });"
 Check ($hon.Contains('.binding = &battle_hand_over_row,') -and $hon.Contains('.default_value = BATTLE_HAND_OVER_DEFAULT,') `
        -and $hon.Contains('.measured = twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED,') `
-       -and $hon.Contains('.tooltip = "Hands a finished battle step to the frame sooner. Less slow motion in big battles. Single player only.",')) 'BattleHandOver row: binding, default the plugin''s, measured flag, player tooltip'
+       -and $hon.Contains(".tooltip = `"Hands a finished battle step to the frame sooner. Single player only.\n`"`n                   `"+ About 3% faster battles, same frame times. - Experimental: report crashes.`",")) 'BattleHandOver row: binding, default the plugin''s, measured flag, player tooltip'
 Check ($text -match '\(twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED \? std::optional<bool>\(battle_hand_over_row != 0\.f\)\s+: std::nullopt\)\);') 'BattleHandOver written to the plugin (link Update) only once measured'
 # Sound Guard (R-012, d_sound_1208, the port only): a fix, on by default ([Attila64Plugin.Values] SoundGuard, absent = on); its
 # row masked out of KNOWN_ROWS (a refusal raises no note); the add-on never names the install section (coord ruling 12-09).
