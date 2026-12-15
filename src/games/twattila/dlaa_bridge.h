@@ -113,6 +113,10 @@ constexpr uint32_t RT_RESTIR_UNIFIED_HYBRID = 16;
 // traced back (rtdgi diffuse_validate.rgen.hlsl:89-90). RTXDI's wins if both are set.
 constexpr uint32_t RT_RESTIR_HISTORY_RTXDI = 32;
 constexpr uint32_t RT_RESTIR_HISTORY_KAJIYA = 64;
+// With RT_PATH_SHARC, Radiance Cache Depth 3 (Experimental; older helpers ignore it: depth 2): SHaRC's update carries its
+// light back along 3 path vertices with cache resampling from depth 2, RTXPT 1.9.0's pair (SharcBindings.hlsli:23-26),
+// not SHaRC's default depth 2 (SharcCommon.h:94-99); the same buffers.
+constexpr uint32_t RT_RESTIR_SHARC_DEPTH_3 = 128;
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
 

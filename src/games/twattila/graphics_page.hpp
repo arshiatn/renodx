@@ -1274,7 +1274,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // Global Illumination; without it the rays' rows for it kept hidden (their saved values stay).
   if (!b.has_gi) {
     for (const auto* key : {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "PathTracingBounces",
-                            "RayTracedPathSer", "RayTracedSharc", "RayTracedReuseLean", "RayTracedReuseNear", "RayTracedReuseBalanced",
+                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedReuseLean", "RayTracedReuseNear", "RayTracedReuseBalanced",
                             "RayTracedBounceHistory"}) {
       page.Keep(key);
     }
@@ -1333,6 +1333,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .tooltip = (b.has_reflections ? "" : "Shader execution reordering for Path Tracing (DXR 1.2, RTX 40 / 50 series). Faster in forests, about the same elsewhere."),
                .dxr12 = true});
     page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache", .dxr12 = true});
+    page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});
     page.Take({.match = "RayTracedReuseLean", .section = section, .shown = more_paths});
     page.Take({.match = "RayTracedReuseNear", .section = section, .shown = more_paths});
     page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_paths});
