@@ -1848,6 +1848,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   mutations unnoticed. -> judge author resumed to apply + re-pin the job. [ ] one Opus check after. [x] ATN asked: send Sol
   the crash dump? -> the only dump (attila64_crash.dmp 12-07 01:24, 1.3.56, null read in the game's sound mix) went to Sol
   in v1 and is covered by our Sound Guard + Caesar's guard; no newer dump in attila64\ or CrashDumps -> not resent.
+  [x] 17:3x R-1872 ROOT CAUSE = TEST HARNESS (a): soldier_pool_test loads 408 pinned plugin copies (~91 MiB commit each,
+  .data 80 MiB contact_nodes) -> 38 GB commit; a busy PC's commit limit refused the test's own 75 MB vector -> bad_alloc ->
+  abort (Event 26 5 s before). Pool code not involved; players 0. Fix spfix_1215 0ce4579fe (unpin import swap + CaseCopy
+  FreeLibrary; 6460 checks; repro 5 / 5 old abort, 0 / 200 fixed; peak 38,077 -> 870 MiB). [ ] same fix for game_code_test
+  (181 copies) + patcher_test (142) on spfix_1215 (agent resumed), then I merge -> atn-mods. [ ] 4 zombie WER clones of the
+  repro (pids 76024 / 89168 / 36024 / 56608, ~18 GB commit, Access denied) -> reboot when no agent runs, ATN's call.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
