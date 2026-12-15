@@ -1371,6 +1371,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   r1854_1215 / r1854a_1215 removed (19 junctions removed alone first, targets intact), branches deleted local + origin.
   [ ] ATN: depth-3 cost +0.06 ms (off by default; option row 'Radiance Cache Depth'). [ ] Add-on NITs N-4 (README cost
   number) / N-5 (tooltip) + S-5 Shogun 2 / Ryse wiring (owner coord, later).
+  [x] 05:3x R-1866 S2 F7 on the GPU (f7_gpu.sh, add-on 49ff6538 from the branch build): plugin_hand_over_revision_7 /
+  saved_off / saved_on PASS, 'F7: 3 passed, 0 failed of 3'. Worktree r1866_1215 removed (9 junctions alone first, targets
+  intact), branch deleted local + origin. Open for R-1866: a64_ab HandOver fix (S1) + NITs.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
