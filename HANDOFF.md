@@ -54,10 +54,17 @@
   marker file); 31 starts ~168 min (33 / ~180 min with -WprVolley + 3.4 GB ETL on D:); PFXA control exists now (+SMK / REC ~18 min),
   CS1T / CS1P / CS1A blocked until CS1P. [ ] d = the add-on's full SDR button setup (Rendering Mode SDR + preset + Output SDR, coord
   pick: Output SDR alone keeps nearly all HDR10 GPU work) being seeded (R-1876).
-- [ ] 12-15 20:3x CLEANUP CHECKER = FIX FIRST (scratch\hcw_1215\hcw_check.md): MUST 1 R-1542 compact lost 'tpl step 19' + 'check
+- [x] 12-15 20:3x CLEANUP CHECKER = FIX FIRST (scratch\hcw_1215\hcw_check.md; FIXED 21:1x, box below): MUST 1 R-1542 compact lost 'tpl step 19' + 'check
   R-1546's 3 tooling edits'; MUST 2 the 16 per-game ARCHIVED plans' prose 'not done / left / pending' lists unchecked (troy:217
   water clarity / caustics, wh1:258 Fog Strength, thrones:121 twins B pending) + the 5 C0-173 files -> one re-check row + ARCHIVED
   lines; SHOULD R-026 'nothing since v1'; NITs. Fix round after the fresh check (live-file edits, never a rebuild) (R-1879).
+- [x] 12-15 21:1x CLEANUP FIX ROUND DONE (scratch\hcw_1215\fix_1215.md: one line per finding of hcw_check + fresh_check; plan_check
+  1477 ids / the 2 old problems; plan diff vs .before_hcwfix2_1215 LOST 0): MUST 1 R-1542 OPEN (15) lt7 carry 6 (tbl2_names step 19
+  never landed) + (16) R-1546's tooling (likely done, b11_judge.txt:48-50); MUST 2: the 16 archived per-game plans + 5 C0-173 files
+  read line by line (398 items: 183 done, 75 homed, 43 moot, 97 open) -> R-1901..R-1915, headers reworded / ARCHIVED; fresh: recdi
+  S-3 -> R-807, sun fog clip pair -> R-840 (33), R-1861 F2 + row text, R-846 (2), R-1623 Q1c-N5, R-828 H0, R-1874 GF8, R-1547
+  T-GAIN, R-1602, R-969 / R-1819 void starts; SHOULD R-026; NITs. [ ] ATN Q R-1916 (won't-get features of the archived plans + WH3
+  calls) goes into the full report to ATN (owner coord, R-1879).
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
