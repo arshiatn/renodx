@@ -1799,6 +1799,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   Hand-over alone (12-14 HON) = +0.32 steps/s (+3.3 %), frame time unchanged -> ATN's 'keep it on' = Multithreaded
   Collisions stays on; Sol message hand-over line reverted to 'frame time unchanged' (backup .before_revert_hoff_1215).
   Also confirm_1215.md: the 12-14 / 12-15 batches ran plugin B1r e0f6ffb3 (HON via ini) -> the B1r merge matches the data.
+  [x] 13:0x ATN R-1867 Q2 = A (normal BLAS; 'go for it'); the running Opus check told. [ ] implementer after the check.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
