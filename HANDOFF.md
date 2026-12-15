@@ -1759,6 +1759,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   S2 ShowsGrass / 2.5 m reach / K2b. Free API spent $85.14 of $89.52. [x] 12:3x one OPUS CHECK STARTED (Opus xHigh ->
   designs\opus_r1867_check_1215.md). [x] 12:2x R-1871 Discord table in the old 12-07 form (late_1207\results_1207.md +
   r847_showcase.png): texts_1215\discord_oldform_1215.md, 2 messages (931 / 771 chars); PNGs in the old style requested.
+  [x] 12:3x R-1871 PNGs DONE (texts_1215\discord_1215_main.png / _threads.png, draw_discord_1215.py; old script unchanged)
+  and sent to ATN. [x] 12:29 R-1865 U3D REWRITTEN FOR Q5 (a) (designs\b_u3d_1215.md 574c2635, 480 lines; backup
+  .before_atn_1215 = cd83fdb7 twin plan): U3d = U9-0 bridge (RAB_* on PathRadiance / TraceSurface) then U9n RTXDI ReSTIR PT
+  module under RR (GetDefaultReSTIRPT*Params(true) + Medium preset); twin stays on NRD / FSR / no-denoiser, Half / Quarter,
+  other reuse rows; 27 RR twins + G6 code + W-G6a-i + M2f dropped; bars B1-B14 changed / new (5.10); GPU ~300 min (worst
+  ~335), VRAM +1.67 GB at 4K DLAA; ~985 / 1970 agent min all in. [ ] ATN Q8 / Q9 / Q10 (picks (a) / (a) / (a)).
+  [ ] Fable xHigh (subscription) + one Opus check of 5.10 at the next free GPU-plan slot (3 + 1 full now).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
