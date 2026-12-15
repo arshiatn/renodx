@@ -1159,6 +1159,26 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] 02:14 rev 5 author round STARTED (Opus xHigh; S\author_rev5_1215.md): design rev 5 (P2 (e) final + S2 / S3 / S5, D0
   SHOULDs, ATN's Q1-Q3 decisions, Q4 pending), D0 suffix + left_seeds assert, judge re-pins + all self-tests. Then r1856fix-5
   (Fable xHigh check of fixb code + one Opus check), then 4b job part, then r1856fix-7 GPU.
+- [ ] 02:2x CONFIRM BATCH BUILT (prediscord_1214\confirm_1215.md, plan confirm_1215_plan.tsv 715bf78c; runner 1e713eed -StartList,
+  chain ac568ac7 -PreList, .before_confirm_1215 backups; both dry runs OK; nothing started): 11 starts ~55 min ~0.9 GB; LOS1 new
+  pair in a new bracket (2 W3R + 1 CTB), HOFF / KP0 new pairs on W3R; [OURS] mirror order. Finding: last night's W3R starts were
+  captured against the design (~2.5 GB avoidable writes; numbers stand) -> -NoCapture now. [ ] Opus xHigh review running
+  (rv_opus_confirm_1215.md, the only reviewer). BLOCKED: Windows Update reboot pending (WU + CBS keys) -> runner preflight exit 3.
+  ATN 02:2x: restart ONLY while he is awake and no agent runs (memory feedback_pc_restart_allowed) -> [ ] ATN restarts in the
+  morning and writes 'continue'; then Steam check, chain -DryRun -PreList, batch with no agent running (owner ATN -> coord).
+- [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
+  :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
+  diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
+  identical. Fix F1 [OURS] (runner-only): RU1 also passes on 'DIVERGES at N; LOS differ' when the A/A LOS guard holds (P, P2,
+  O2 same through N, one with LOS ticks differing). Files: aa_los_guard.py 80212e4a, run_cpatch_ru1b_1215.patch 5477feb2
+  (f19119f3 -> 6bcb0b20), proof PASS 24 + 3 cases; offline re-judge of tonight's RU1 = HOLDS 3 / 3 -> no new start needed.
+  [ ] Fable xHigh check RUNNING (ru1b_1215\fable_f1_1215.md), then ONE Opus check; UPHOLD -> land + record PASS (F1); REJECT ->
+  new block design, nothing to Caesar. [ ] later: det_pair wording + design section 8 for every lane (judge change).
+- [ ] 02:2x ATN 02:1x: Q4 CONFIRMED (GI path = ReSTIR GI official settings); new plan row R-1865: unified PT uses RTXDI's ReSTIR
+  PT RR profile incl. its 3 SDK steps (duplicate-history thinning, stagnant-sample breakup, firefly replacement). R-970: no more
+  own arms -> cause read (Opus xHigh, next free slot), then Volumetric ReSTIR [V21] = U6 (R-1605) as a Fable xHigh design (rows
+  prefixed, plan .before_atn0215_1215, plan_check 1426 ids, same 2 old problems). Free API for Fable allowed again ($89.52,
+  auto-reload off; memory feedback_fable_review_end). Queue 9: all 159 steps run, stays stopped until a new GPU step exists.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
