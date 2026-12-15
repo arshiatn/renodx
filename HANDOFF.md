@@ -1890,6 +1890,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   "we probably will drop it after I check everything in the game ... if RR can do its magic" -> passed to the U3d Opus
   check. [ ] ATN's in-game look of Half / Quarter bounce under RR in unified mode (after the CPU + GPU plans, R-840 rule),
   then keep / drop it there.
+  [x] 17:3x ATN: "finish the merger round and the current subagents. After that, we only continue and finish the merger
+  rounds until I tell you" -> running agents finish (merger 9 + cputips2 queued, R-1872 unpin ext on spfix_1215, U3d Opus
+  check, rrv-5 Opus check); NO new non-merge agent. WAITING for ATN's word: R-1867 implementer, fix-10 10e Opus check +
+  10g, rrv-6, R-1824 L5, R-1875. Merge-only queue after: spfix_1215 -> atn-mods, R-1874 / R-1682 prep + hab -> atn-mods,
+  branch / worktree cleanup.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
