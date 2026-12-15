@@ -1718,6 +1718,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   marks). [ ] ATN: Q1 / Q3-Q7 + W-G6g tolerance (1e-5 two-sided, or also the draft's 1e-6 one-sided). [ ] implementer.
   [x] 11:58 SOL V2 PACKAGE agent STARTED (Opus High): stamped plugin from atn-mods HEAD, v2 README, Discord text fix.
   [x] 12:00 R-1867 agent STARTED (Opus High): which TW games draw grass as SOLID_INSTANCE + mask design (d_r1867_1215.md).
+  [x] 12:01 R-970 RRV-2 JUDGE DONE (Opus High, ~2 h 10 incl. the limit pause): r970g_1213\judge\g970v_judge.py 8457E604
+  (1712 lines; loads g970_judge.py C2FB5D26 by pinned bytes; pins erratum E5120709, rec_unit 10533383, 17 Q4 files);
+  self-test selftest_g970v.txt 226AA37F = 32 / 32 units, 76 / 76 cases, 63 / 63 mutants killed; q4check reproduces Q4's
+  split (GA 0.00927 / 0.00761, X 0.00959 / 0.00547); plan-print 66 rows, 7 SKIPPED (S5), <= 59 run (57 if C-T20 skips);
+  11 [OURS] readings (all stricter) for rrv-5. [x] 12:0x RRV-3 JOB STARTED (Opus Medium): S\rrv_job.ps1 + -DryRun /
+  -Simulate. [ ] rrv-5 Fable xHigh (judge + job; free API has ~$2.6 left after r1856fix10 -> subscription) + one Opus check.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
