@@ -92,7 +92,7 @@
   memory note corrected; agent checks the 36 masters vs journal.tsv, finds risky stagers, guards them, adds
   disk_1215\hardlink\check_masters.py for every pre-batch check (owner: coord) (R-1886).
 
-- [ ] 12-15 22:3x R-1867 round 3 DONE ab2f53d40 (pushed, not merged): helper fix4 40A57749 (0 warnings), CPU self-tests 48 / 48 + 12 / 12 +
+- [ ] 12-15 22:2x R-1867 round 3 DONE ab2f53d40 (pushed, not merged): helper fix4 40A57749 (0 warnings), CPU self-tests 48 / 48 + 12 / 12 +
   place_dlls safety 11 checks. READY on a quiet PC (one chain, ~7 GPU min + 14 CPU min, 1.4 GB): powershell -NoProfile -ExecutionPolicy
   Bypass -File D:\Dev\renodx\.claude\worktrees\r1867_1215\test\tw_r1867\gate_chain.ps1 (KATs, then cost if both judges clean); then the
   Fable cache-judge ruling (r1867cj) + ONE Opus check, then test merge into helper_ab_1201 (owner: coord) (R-1867).
