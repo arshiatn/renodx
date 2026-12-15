@@ -1438,6 +1438,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   history 20 (yes + flicker row), QD guide blend for the red wall (yes, eye), QE no-step fallback (pick: ATN's eye first).
   Not done: RTX Remix source read (WebFetch denied in the API job) -> rrv-0a. [ ] ONE Opus xHigh check of the delta at the
   next free slot -> rrv-4 CPU model (Opus High). Free API spent so far $29.46 (+ r1856fix5b running).
+  [x] 07:26 R-1856 FABLE 5b DONE (free API $10.87, 22 min; r1856_1213\fable_fix5b_1215.md 721ab930) = AMEND: fix round
+  exact on all MUSTs, no bar loosened, 8 own choices sound + tagged; self-tests reproduce (46/46 + 57/57, 48/48 + 42/42, D0
+  34/34 + 30/30, all 21 new mutants die by reading). S-A = rev 7 'another form': PT's (a) / (b) on a tile 2.1 calls 'no
+  own part' IN THE ARM read REVIEW, not WORSE (tiles of X / null / (a) unchanged -> no arm turns SAME / BETTER, only WORSE can
+  fall; E8 2.1's own limit plane reads WORSE today X 4.933 v 0.851); E9 stays WORSE; F / PM unchanged; exact 4.3 text +
+  D:822 / :825 / :878 + code J:2575-2583 / :2793-2800 + 4 mutants + 1 F case. MUST 2: 'grid unread' has no killer on PT /
+  base-now's empty grid. MUST 3: fixtures before 4b for (c)'s G clause, P1 median, base-now b, sigma_R row, V1 pin / env.
+  [ ] NEXT (first free slot after the R-970 delta check): ONE Opus xHigh check of the 5b ruling (its 7-point list) + apply
+  rev 7 where upheld (judge + design + fixtures + re-pins) -> 4b. Free API spent $40.33 of $89.52.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
