@@ -8,12 +8,12 @@
 # Merge requirement (r1867_fix_1215.md 10.3, MUST 2): both steps on the fix build, step 1 at SUMMARY 0 FAIL, 0 INVALID
 # for both judges and step 2's table passing the unchanged gate (P1 and P2 scene build B <= A + max(0.10 ms, 2 sigma),
 # total B <= A + 2 sigma; cost_table.py's gate column).
-# Log: D:\RenoDX_runs\r1867_1215\chain_<stamp>.log (UTF-8). Exit 0 = both steps ran and every gate row PASSes, 1 = a
-# judge not clean (no cost job), 2 = a gate row FAILs or the table has none (no merge), 3 = refused (no pin, the cache
-# judge not the pinned one, the prefix taken, the lock not free), 4 = no KAT folder.
+# Log: D:\RenoDX_runs\r1867_1215\chain_<stamp>.log (UTF-8). Exit 0 = both steps ran and all 8 gate rows PASS, 1 = a
+# judge not clean (no cost job), 2 = cost_table.py failed, not 8 gate rows (P1 and P2, 4 each) or a gate row FAILs (no
+# merge), 3 = refused (no pin, the cache judge not the pinned one, the prefix taken, the lock not free), 4 = no KAT folder.
 param([string]$FixHelper = 'tw_dlaa_helper_fix4', [string]$FixPin = '40A57749', [string]$Prefix = 'r1867h_', [double]$TimeoutS = 240)
 $ErrorActionPreference = 'Stop'
-$CacheJudgeSha8 = '9F03308A'
+$CacheJudgeSha8 = 'A5B5B52B'
 $root = 'D:\RenoDX_runs\r1867_1215'
 $runs = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\nsight\runs'
 $log = Join-Path $root "chain_$(Get-Date -Format 'yyyyMMdd_HHmmss').log"
@@ -43,8 +43,9 @@ $code = Step 'cost_job.ps1' @{ FixHelper = $FixHelper; Scratch = 'r1867g_'; Pref
 if ($code -eq 5) { Say 'cost_job.ps1: the exclusive lock was not free in time, nothing ran (exit 5)'; exit 3 }
 $table = Join-Path $root "${Prefix}table.txt"
 & python -I (Join-Path $PSScriptRoot 'cost_table.py') $runs $Prefix | Out-File -Encoding utf8 $table
+$tableCode = $LASTEXITCODE
 $gate = @(Get-Content $table | Where-Object { $_ -match '\s(PASS|FAIL)\b' })
 $gate | ForEach-Object { Say $_ }
 Say "done: $($kat.FullName), $table"
-if (-not $gate -or ($gate -match '\sFAIL\b')) { Say "cost gate: $(@($gate -match '\sFAIL\b').Count) FAIL of $($gate.Count) rows: no merge (MUST 2)"; exit 2 }
+if ($tableCode -ne 0 -or $gate.Count -ne 8 -or ($gate -match '\sFAIL\b')) { Say "cost gate: $(@($gate -match '\sFAIL\b').Count) FAIL of $($gate.Count) rows: no merge (MUST 2)"; exit 2 }
 Say "cost gate: $($gate.Count) rows PASS; with step 1 clean, the merge requirement holds"

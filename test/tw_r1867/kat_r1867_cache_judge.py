@@ -1,11 +1,13 @@
-"""R-1867 fix round 2 judge: the drawn grass's BLAS versions after the frozen judge's frames (review_r1867_fix_1215.md
-SHOULD 3). The frozen kat_r1867_judge.py (3e9aa3c0) still judges frames 64..100 of the same runs; this file reads only
-kat_fix_P1 / kat_fix_P2's drawn grass status word ("(drawn grass <word>; ...", the frozen judge's regex) of frames 95..123
-of the extended harness (testbin\\scratch\\r1867g_, kat_r1867.hpp: G = 96; G + 6 A's strip back, G + 8 A's key 302 -> 312,
-G + 10..13 and G + 16..25 no drawn grass, LAST = G + 27), run with RENODX_TW_TEST_DRAWN_GRASS_RELEASE=8.
+"""R-1867 fix round 2 judge, amended 12-15 (fable_r1867_cache_judge_1215.md 5.1): the drawn grass's BLAS versions after
+the frozen judge's frames (review_r1867_fix_1215.md SHOULD 3). The frozen kat_r1867_judge.py (3e9aa3c0) still judges
+frames 64..100 of the same runs; this file reads only kat_fix_P1 / kat_fix_P2 / kat_fix_P1_ptlas's traced drawn grass
+status word ("(drawn grass <word>; ...", the frozen judge's regex; the PTLAS run prints P1) and each run's _helper.log.
+It needs every frame 64..123 (64..95 the steady window), judges 101..123 and prints 95..123, of the extended harness
+(testbin\\scratch\\r1867g_, kat_r1867.hpp: G = 96; G + 6 A's strip back, G + 8 A's key 302 -> 312, G + 10..13 and
+G + 16..25 no drawn grass, LAST = G + 27), run with RENODX_TW_TEST_DRAWN_GRASS_RELEASE=8.
 
 Usage: python -I kat_r1867_cache_judge.py <fix helper sha8> <job folder>
-Bars, per path P1 / P2 (frames):
+Bars, per path P1 / P2 / P1_ptlas (frames):
   C1 returning layout: 101, 102, 103 refitted (the steady layout's version refits after 6 frames of another layout).
   C2 same counts, other key: 104 rebuilt, 105 refitted (A's key changes, every vertex count stays).
   C3 short gap kept: 106..109 none, 110 and 111 refitted (4 frames without drawn grass < 8: the version stays).
