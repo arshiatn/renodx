@@ -1464,8 +1464,8 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   / N-5 (tooltip), S-5 Shogun 2 + Ryse rows Radiance Cache Depth + Bounce History Check (off by default; rt_core already
   sends both bits with PT; R.U.S.E. none). Builds 64 (twattila, ryse, shogun2) + 32 (twattila, rome2, thrones) exit 0;
   plugin tests 0 failures, tw_unit_shadows amd64 + x86, tw_sharc_depth_row, tw_render_mt_defaults pass. Plan R-1866 [x],
-  R-1854 note. [ ] worktree nits_1215 + branch delete after the agent's leftover background work ends (junctions alone
-  first). [ ] Shogun 2 / Ryse rows: no settings test, in-game look = ATN's call.
+  R-1854 note. [x] 07:5x worktree nits_1215 removed (9 junctions removed alone first, targets intact) + branch deleted
+  local + origin. [ ] Shogun 2 / Ryse rows: no settings test, in-game look = ATN's call.
   [x] 07:3x STARTED (3 of 3 with M2 + R-970 delta check): R-1856 ONE Opus xHigh check of Fable 5b + apply rev 7 where
   upheld (r1856_1213\opus_fix5b_check_1215.md, rev7_apply_1215.md; backups .before_rev7_1215) -> 4b.
   [x] 07:35 R-1819 M2 = VOID (scratch\m2boil_1215\m2_report_1215.md; branch m2boil_1215 bb50a462b pushed, not merged;
