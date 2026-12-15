@@ -105,6 +105,7 @@ struct Sliders {
   float batched_units = 1.f;       // Batched Unit Capture (games whose scene shaders have batch versions)
   float path_ser = 0.f;
   float sharc = 0.f;
+  float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
   float reuse_balanced = 1.f;
@@ -240,6 +241,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .tlas_fast_build = sliders.tlas_fast_build != 0.f,
       .path_ser = sliders.path_ser != 0.f,
       .sharc = sliders.sharc != 0.f,
+      .sharc_depth_3 = sliders.sharc_depth != 0.f,
       .reuse_lean = sliders.reuse_lean != 0.f,
       .reuse_near = sliders.reuse_near != 0.f,
       .reuse_balanced = static_cast<uint32_t>(sliders.reuse_balanced),
@@ -2663,6 +2665,18 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "(more bounces off-screen, paths end sooner).",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
+      },
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedSharcDepth",
+          .binding = &sliders->sharc_depth,
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Radiance Cache Depth (Experimental)",
+          .section = section,
+          .tooltip = "How far back along each path SHaRC passes the light it learns.\n"
+                     "3: a hair closer to full path tracing, slightly heavier.",
+          .labels = {"2", "3"},
+          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->sharc != 0.f; },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedReuseLean",

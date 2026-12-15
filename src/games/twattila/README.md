@@ -4,6 +4,12 @@
 
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, Radiance Cache Depth (2026-12-15; built only, not stamped, not installed, not run in game)
+
+- New: **Radiance Cache Depth (Experimental)** (`RayTracedSharcDepth`; 2 / 3; default 2), with SHaRC Radiance Cache:
+  3 passes SHaRC's learned light back one path step further (NVIDIA RTXPT's setting). In tests a hair closer to full
+  path tracing, about 0.03 ms heavier at 4K. Needs the new helper; older helpers stay at 2.
+
 ## Dev, Bounce History Check and Faster AO (2026-12-11; built only, not stamped, not installed, not run in game)
 
 - New: **Bounce History Check (Experimental)** (`RayTracedBounceHistory`; Default / RTXDI / kajiya; default Default):
