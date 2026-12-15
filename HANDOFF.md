@@ -1854,6 +1854,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   FreeLibrary; 6460 checks; repro 5 / 5 old abort, 0 / 200 fixed; peak 38,077 -> 870 MiB). [ ] same fix for game_code_test
   (181 copies) + patcher_test (142) on spfix_1215 (agent resumed), then I merge -> atn-mods. [ ] 4 zombie WER clones of the
   repro (pids 76024 / 89168 / 36024 / 56608, ~18 GB commit, Access denied) -> reboot when no agent runs, ATN's call.
+  [x] 17:1x ATN: (1) Sol, Discord, Caesar got NOTHING since v1 (12-07): ONE package each with everything new, built from
+  the merged head after tonight's batch. [ ] build them then (Sol zip + message, Caesar zip, Discord tables + text).
+  (2) R-1876 R-1542 follow-up CPU batch (PFXA + CS1T / CS1P) = GO TONIGHT on ATN's ULTRA account. [ ] run it there.
+  (3) Tonight on Ultra: full cleanup of all plan .md + HANDOFF (hcw method, 'anything forgotten?' check). [ ] do it.
+  (4) Cap 5 + 1 Sonnet on this Max account until its 5-hour limit; then ATN turns the PC off (frees the 4 zombies, which
+  he may also end in Task Manager). [x] 17:1x tooltips + Pack Warm drop (cputips2_1215 4783901fd, gates PASS) reviewed
+  by me -> merger 9's queue. [ ] merged + branch / worktree cleanup.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
