@@ -1970,6 +1970,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check, named as a post-data change) then rerun + the Nsight cost report? [ ] P1 vis / fog run-to-run flake: own finding
   (cf. fqp14's RE-PIN flake). [ ] KAT mode + HARNESS_DRAWN_GRASS_FLIP / NO_GRASS_CARD from scratch\r1867_\harness_src into
   tools\tw\rt_harness with the merge. Worktree r1867_1215 + 10 links KEPT for the rerun.
+  [x] 19:0x CAUSE of the empty 18:51 10g start: Bitdefender Advanced Threat Defense blocked it as 'Malware cmd.exe' (+ conhost
+  + powershell) = my WMI-hidden `cmd /c powershell -ExecutionPolicy Bypass -File q1b_job.ps1 > log 2>&1` launch (ATN's
+  screenshot). Nothing else blocked; the 18:52 Bash-background start ran fine. Rule saved: no hidden cmd wrapper on
+  launches (memory feedback_bitdefender_test_exes); no exception asked.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
