@@ -1186,6 +1186,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] later rounds: gain-line bound (Fable 1c S6 / Opus p2e S5), PM's 6 % miss on bright tiles. [ ] ATN (morning): Q2 / Q3
   reading (a 0.01 ms-class cost needs no second answer; bigger cost, LEVEL CHANGE or REVIEW goes to him first); does Q2 also
   cover R-1849 a4 / a1 (r1856fix-16)?
+- [ ] 02:4x CAESAR RU1 F1: Fable xHigh = AMEND (cpatch_1214\ru1b_1215\fable_f1_1215.md da28645e; 4 MUST, 7 SHOULD, 3 NIT): cause
+  confirmed by its own re-parse of the 417 dumps (352 golden-state dumps, 0 rand / entity-hash differences, 352 distinct LOS lists);
+  F1 = a correction, not a loosening (ATN's 'must read differs' bar unchanged; only rv2 M1's text took over the wrong label). Power:
+  the 3 guard arms alone give a worst-case false pass of 10.5 %, the 352-dump baseline 0.10 %. Code holes: a dump with no L lines counts as
+  'LOS differ'; one arm passes; a duplicate label drops an arm. MUST: refuse no-L dumps; all 3 arms + no duplicate / O1 labels;
+  drop the 'not that timing input' phrase + pin los_baseline_1215.txt 22513687; record as a change (runner :79-81 / :396 text,
+  both readings in C-G2 + HANDOFF, pass only from the amended guard after a proof re-run, F2 checkbox). Main SHOULD: one
+  confirming RU1 start in the next game batch (~7 min, 2.6 GB; prediction written). Note: it rm -rf'd two throwaway scratchpad
+  folders (fx, pt) of finished agents; nothing under tools\ or the repo. [ ] ONE Opus xHigh check running
+  (ru1b_1215\opus_f1_check_1215.md), then the MUST fixer after the confirm batch, then the RU1 confirming start (game).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
