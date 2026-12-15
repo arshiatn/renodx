@@ -32,6 +32,14 @@
 - [ ] The 12-15 cleanup moved every open item into the plan: 86 OPEN notes in 41 rows + 22 new rows R-1879..R-1900 (plan 12.14; ONE
   package each = R-1885, SmokeTransmittance = R-1880, r1862_1214 = R-1884); 87 rows compacted, 35 ticked, 81 done lines archived.
 
+- [x] 12-15 20:2x HELD NOTES IN (scratch\hcw_1215\coord_pending_1215.md, now in their rows): R-907 MERGED dc91ccff8 + branches / worktree gone (R-907);
+  R-1863 OMM fix c3b358311 + review APPROVE WITH NITS, finish round running (R-1863); R-1867 Opus check AMEND, rerun running (R-1867);
+  P14 NS-P14 done, forest re-time next (R-801); disk SAFE 57.85 GB deleted + DLL hard links +339 GB C: / +56 GB D: (R-1886);
+  Discord v3 redo n = 2 + five columns + legend, R-1876 builds running, batch ~01:00-02:00 on ATN's word (R-1876); ms35lmem Fable on
+  the free API (R-1824). Memory: next free helper tag 125.
+- [ ] 12-15 20:2x cleanup CHECKS RUNNING (owner: coord): independent checker -> scratch\hcw_1215\hcw_check.md and fresh 'anything
+  lost?' -> scratch\hcw_1215\fresh_check.md, both on frozen copies (after_*_e4cd.md); then fixes, then the full report to ATN (R-1879).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
