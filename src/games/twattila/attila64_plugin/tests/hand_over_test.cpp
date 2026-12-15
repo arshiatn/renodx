@@ -992,9 +992,12 @@ int wmain() {
     Point(TICKED);
     Expect(calls.empty(), "T-H5: a handler without a battle: no game call");
   }
-  // The switch off is every player's path: the hook loads nothing through its handler (here memory without access),
-  // calls the game's function and leaves the frame as handed over, the lane off.
+  // The switch off (a player's Off; the build's default holds the first point's bit, ATN 12-15, and not the
+  // second's): the hook loads nothing through its handler (here memory without access), calls the game's function and
+  // leaves the frame as handed over, the lane off.
   {
+    Expect((CORE_WANTED_DEFAULT & CORE_HAND_OVER_POINT) != 0 && (CORE_WANTED_DEFAULT & CORE_HAND_OVER_POINT_2) == 0,
+           "T-H12: the build's default holds the first point's bit (the row on), not the second's");
     StartPointGame(false);
     block.core_wanted.store(0);
     calls.clear();

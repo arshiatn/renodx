@@ -2297,7 +2297,7 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   // The hand-over row: its two entry hooks, its two points' mid-function sites and the 1000-tick line. In by default
-  // with its switch off. This image is not the game's code, so the row's code check fails at every init with the row in
+  // with its switch on (the first point's; the second's off). This image is not the game's code, so the row's code check fails at every init with the row in
   // (lane "code differs", one line) and the row's switch can never act here: tests\hand_over_test.cpp has the points.
   {
     const Site& check_site = SITES[LABEL_CHECK_ENTRY];
@@ -2366,21 +2366,24 @@ int wmain(int argc, wchar_t** argv) {
       plugin.block->core_wanted.fetch_and(~(CORE_BATTLE | CORE_RENDER));
     };
 
-    // No key: the row is in, its switch off, nothing measures.
+    // No key: the row is in, its switch on (the first point's bit in the build's default, ATN 12-15; the second's
+    // not), nothing measures.
     {
       const auto [plugin, result] = hand_over_case(L"hand_over_default", {}, nullptr, LABEL_COUNT);
       Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && plugin.block->rows_tried == ALL_ROWS
                  && (ALL_ROWS & hand_over) != 0 && plugin.block->rows_refused == OFF_ROWS
-                 && plugin.block->core_wanted.load() == CORE_WANTED_DEFAULT && all_in()
+                 && plugin.block->core_wanted.load() == CORE_WANTED_DEFAULT
+                 && (CORE_WANTED_DEFAULT & (CORE_HAND_OVER_POINT | CORE_HAND_OVER_POINT_2)) == CORE_HAND_OVER_POINT
+                 && all_in()
                  && Logged("renodx_attila64: site CHECK_ENTRY 0xce75f0: applied")
                  && Logged("renodx_attila64: site TICK_ENTRY 0xb99870: applied")
                  && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: applied")
                  && Logged("renodx_attila64: site HANDOVER_POINT_2 0x574c8c: applied") && site_lines() == 4
                  && Logged(", hand over on") && lane_of(plugin) == ENGINE_CODE_DIFFERS && Logged(CODE_LINE)
-                 && Logged("renodx_attila64: hand-over: sites in (switch off, measure off)") && hand_over_lines() == 2
+                 && Logged("renodx_attila64: hand-over: sites in (switch on, measure off)") && hand_over_lines() == 2
                  && !Logged("test key HandOverPoints"),
-             "hand-over: without a key the row's four sites are in, both switches off (no test key line), the lane and "
-             "the line for this image's code");
+             "hand-over: without a key the row's four sites are in, the first point's switch on and the second's off "
+             "(no test key line), the lane and the line for this image's code");
       // The node clears row is in here too, and its init check fails on this image: the game's start takes init's
       // result, so it neither checks again (no second line) nor makes a pool.
       const auto node_clears_lines = [] {
@@ -2424,8 +2427,8 @@ int wmain(int argc, wchar_t** argv) {
       Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && plugin.block->rows_tried == ALL_ROWS
                  && plugin.block->rows_refused == HELD_ROWS && plugin.block->core_wanted.load() == CORE_WANTED_DEFAULT
                  && all_in() && Logged(", hand over on") && Logged(CODE_LINE)
-                 && Logged("renodx_attila64: hand-over: sites in (switch off, measure on)") && hand_over_lines() == 2,
-             "hand-over: HandOverMeasure=1 only turns the measuring on: the sites in, the switch off");
+                 && Logged("renodx_attila64: hand-over: sites in (switch on, measure on)") && hand_over_lines() == 2,
+             "hand-over: HandOverMeasure=1 only turns the measuring on: the sites in, the switch at its default (on)");
       start_game(plugin);
       Expect(Logged("renodx_attila64: hand-over: task fetch 0x6e88f0: other bytes 48 89 5c 24 08")
                  && hand_over_lines() == 3,
@@ -2457,17 +2460,17 @@ int wmain(int argc, wchar_t** argv) {
                  && !Logged("HANDOVER_POINT_1: first call"),
              "hand-over: the model update's hook passes the call on; both hooks say their first call");
     }
-    // HandOver=1 alone: the row's switch set, no measuring; the task fetch holds the game's bytes. The code check
-    // fails on this image, so the lane is "code differs" and the hooks pass every call on.
+    // HandOver=1 alone: the row's switch on (the build's default holds its bit), no measuring; the task fetch holds the
+    // game's bytes. The code check fails on this image, so the lane is "code differs" and the hooks pass every call on.
     {
       std::memcpy(at(hand_over::FETCH_ENTRY), hand_over::FETCH_ENTRY_BYTES.data(), hand_over::FETCH_ENTRY_BYTES.size());
       const auto [plugin, result] =
           hand_over_case(L"hand_over_on", {ROW_INI_KEYS[ROW_HAND_OVER]}, nullptr, LABEL_COUNT);
       Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && all_in()
-                 && plugin.block->core_wanted.load() == (CORE_WANTED_DEFAULT | CORE_HAND_OVER_POINT)
+                 && plugin.block->core_wanted.load() == CORE_WANTED_DEFAULT
                  && lane_of(plugin) == ENGINE_CODE_DIFFERS && Logged(CODE_LINE)
                  && Logged("renodx_attila64: hand-over: sites in (switch on, measure off)") && hand_over_lines() == 2,
-             "hand-over: HandOver=1 sets the row's switch, without measuring");
+             "hand-over: HandOver=1 keeps the row's switch on (the build's default), without measuring");
       start_game(plugin);
       bool passed_on = step_once() && step_returned_here();
       for (int call = 0; call < 1000; ++call) {
@@ -2622,19 +2625,19 @@ int wmain(int argc, wchar_t** argv) {
       {
         const auto [plugin, result] = points_case(L"hand_over_points_on", L"1", L"2");
         Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && all_in()
-                   && plugin.block->core_wanted.load()
-                          == (CORE_WANTED_DEFAULT | CORE_HAND_OVER_POINT | CORE_HAND_OVER_POINT_2)
+                   && plugin.block->core_wanted.load() == (CORE_WANTED_DEFAULT | CORE_HAND_OVER_POINT_2)
                    && Logged("renodx_attila64: hand-over: sites in (switch on, measure off)") && key_lines() == 1
                    && hand_over_lines() == 3,
-               "hand-over: HandOver=1 with HandOverPoints=2 sets both points' bits, the key's line once");
+               "hand-over: HandOver=1 with HandOverPoints=2 holds both points' bits, the key's line once");
       }
       {
         const auto [plugin, result] = points_case(L"hand_over_points_alone", nullptr, L"2");
         Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && all_in()
                    && plugin.block->core_wanted.load() == (CORE_WANTED_DEFAULT | CORE_HAND_OVER_POINT_2)
-                   && Logged("renodx_attila64: hand-over: sites in (switch off, measure off)") && key_lines() == 1
+                   && Logged("renodx_attila64: hand-over: sites in (switch on, measure off)") && key_lines() == 1
                    && hand_over_lines() == 3,
-               "hand-over: HandOverPoints=2 alone sets only the second point's bit: the row's switch stays off");
+               "hand-over: HandOverPoints=2 alone adds only the second point's bit: the row's switch stays at its "
+               "default (on)");
       }
       for (const auto& [folder, points_key] :
            {std::pair<const wchar_t*, const wchar_t*>{L"hand_over_points_0", L"0"},
@@ -2642,7 +2645,7 @@ int wmain(int argc, wchar_t** argv) {
             std::pair<const wchar_t*, const wchar_t*>{L"hand_over_points_3", L"3"}}) {
         const auto [plugin, result] = points_case(folder, L"1", points_key);
         Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && all_in()
-                   && plugin.block->core_wanted.load() == (CORE_WANTED_DEFAULT | CORE_HAND_OVER_POINT)
+                   && plugin.block->core_wanted.load() == CORE_WANTED_DEFAULT
                    && key_lines() == 0 && hand_over_lines() == 2,
                "hand-over: HandOverPoints 0, 1 or 3 changes nothing: no bit, no line");
       }
@@ -2662,7 +2665,7 @@ int wmain(int argc, wchar_t** argv) {
       const auto [plugin, result] =
           hand_over_case(L"hand_over_no_core", {INI_HAND_OVER_MEASURE}, ROW_INI_KEYS[ROW_CPU_PLACEMENT], LABEL_COUNT);
       Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_CPU_PLACEMENT)) && all_in()
-                 && Logged("renodx_attila64: hand-over: sites in (switch off, measure on)")
+                 && Logged("renodx_attila64: hand-over: sites in (switch on, measure on)")
                  && Logged("renodx_attila64: hand-over: the battle core row is not in: wait, h and other threads print -")
                  && hand_over_lines() == 3,
              "hand-over: measuring without the battle core row says what the line will lack");

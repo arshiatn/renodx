@@ -90,7 +90,7 @@ enum Row : uint32_t {
   ROW_SOLDIER_PARTS,
   // Battle Hand-over (Experimental): the tick function's and the model update's entry hooks and the two points inside
   // the frame's draw (core_wanted CORE_HAND_OVER_POINT, and CORE_HAND_OVER_POINT_2 for the second; engine_status).
-  // Install key HandOver.
+  // Install key HandOver (no key: as 1, the first point on; 0: the row out).
   ROW_HAND_OVER,
   // The big battle fix: how many pages the game's animation cache has, a value in the game's data stored at init
   // (INI_ANIMATION_PAGES). One data site, restart-only.
@@ -150,15 +150,17 @@ inline constexpr uint32_t CORE_SPLIT = 1u << 3;   // Multithreaded Collisions (t
 // reader sees a stop that was not chosen.
 inline constexpr uint32_t CORE_EFFECTS = 1u << 4;       // Effects on All Cores
 inline constexpr uint32_t CORE_EFFECTS_AUTO = 1u << 5;  // ... only in big battles (Automatic)
-// The hand-over row's first point, live: its site's stub and the model update's hook read it at every call. Off by
+// The hand-over row's first point, live: its site's stub and the model update's hook read it at every call. On by
 // default.
 inline constexpr uint32_t CORE_HAND_OVER_POINT = 1u << 6;
 // The hand-over row's second point (k = 3, P9), live: its site's stub reads it at every call. Off by default; it acts
 // only with CORE_HAND_OVER_POINT (without that bit the model update's hook leaves every frame handed over).
 inline constexpr uint32_t CORE_HAND_OVER_POINT_2 = 1u << 7;
 // The parts on by default are a release step (this constant), not a layout change: the battle core, the render
-// core (PK2P S-C, 11-28), the battle step and the contact split (ATN 12-06, after the batch's G-E1).
-inline constexpr uint32_t CORE_WANTED_DEFAULT = CORE_BATTLE | CORE_RENDER | CORE_STEP | CORE_SPLIT;
+// core (PK2P S-C, 11-28), the battle step, the contact split (ATN 12-06, after the batch's G-E1) and the hand-over
+// row's first point (ATN 12-15, after the 12-14 batch).
+inline constexpr uint32_t CORE_WANTED_DEFAULT =
+    CORE_BATTLE | CORE_RENDER | CORE_STEP | CORE_SPLIT | CORE_HAND_OVER_POINT;
 
 // One state list for both core status words; 0 = not built. The render part has its own state and error. A render
 // failure or yield never ends the battle part. A shared (process-level) end or gate ends both, and the render word then

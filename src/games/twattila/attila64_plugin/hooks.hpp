@@ -1067,7 +1067,7 @@ static ATTILA64_GAME_CALL void* ModelUpdateEntry(void* result, void* handler) {
     }
     loader->log("renodx_attila64: hand-over: stash dropped (another battle)");
   }
-  // The switch off: every player's path. Nothing here loads through `handler`.
+  // The switch off (the row Off, or the code not as read). Nothing here loads through `handler`.
   const bool code_read = hand_over::code_read.load(std::memory_order_relaxed);
   if (!code_read || (block.core_wanted.load(std::memory_order_relaxed) & CORE_HAND_OVER_POINT) == 0) {
     // Ours: a frame's top that was not watched gets no point (R1 holds when the switch turns on between the top and
