@@ -1305,6 +1305,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   new tests + 4 / 3 CONTROL mutants pass. GPU steps written, NOT queued: R1854-smoke (~1 min), R1854-smoke-regir (~1 min),
   R1854-ns (~9 min Nsight A E x3, lmem re-read). [ ] Opus xHigh review running (r1854_1215\rv_opus_r1854_1215.md) -> queue
   the 3 steps (queue 9 restart) -> merge helper -> helper_ab_1201, add-on -> atn-mods (1-line hand merge note graphics_page.hpp).
+- [x] 04:5x R-1866 Opus review = MERGE WITH FIXES, 0 MUST (r1866_1215\rv_opus_r1866_1215.md): default flip correct; revision 7
+  RIGHT (history: row never settable; SaveSettings writes hidden rows; a later Off survives); refusal note wanted (HandOver=0
+  never tries the row); MP refusal confirmed (hooks.hpp:1081-1085, T-H9); F7 bits 117 / 53 / 117 verified. MERGED 6ee8d61db
+  into atn-mods (pushed). [ ] S1 (owner coord, AFTER RU1-2 because a64_ab dfc69d4e is pinned there): a64_ab.ps1 assumes
+  hand-over on only with HandOver=1 (:2902 $hoSw, :2904, :2937, :2952 $fcWant, :4386) and pdchoff (:1586) 'absent = off' ->
+  with a new plugin every start fails E10: treat any HandOver except '0' as on, pdchoff HandOver='0', re-pin the chains.
+  [ ] S2 F7's 3 new cases (revision_7 / saved_off / saved_on) at the next GPU window, before install / release. [ ] NITs
+  1-7 (README release-notes line for the new default, comments) with the next touch. Worktree r1866_1215 + branches stay
+  until F7 ran (then delete: junctions alone first, local + origin branch).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
