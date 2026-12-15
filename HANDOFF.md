@@ -2039,6 +2039,17 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   from Git Bash run_api_job.ps1 threw on an empty CLAUDE_CODE_DISABLE_CRON (Remove-Item) before any API call ->
   SetEnvironmentVariable + a 'variables left' throw (.before_envnull_1215); start API jobs by WMI (clean environment).
   [x] 19:4x memory: next free helper tag 125 (123 = sdk lane, 124 = OMM fix).
+  [x] 19:5x CLEANUP AUDITS 8 of 10 (P1, P6 done; P3 / P4 running). P6: 350 of 443 origin branches merged but never
+  deleted (ATN 12-14 rule) -> list + ASK ATN before a mass delete; swl1c2_1211 4a24b6de8 (SHaRC default) belongs to R-811;
+  R-1813 reset-frame clear cost unmeasured; R-1788..R-1792 Fable Medium coding jobs never ran. P1: Rome II Hue Clip look
+  (NEEDS_ATN_MISSING); A-29 / A-34 / A-37 approved but not in code.
+  [x] 19:5x DISCORD V2 DONE (texts_1215\discord_v2_1215.md 1,579 + 730 chars; _main.png / _threads.png sent to ATN;
+  discord_v2_1215\): n = 1 every cell (one start each); archer window = battle s 95-120 (5 lowest 5 s bins, same on all 6
+  ctb starts; ~1:28-2:32 wall); GPU busy / wait from PresentMon (CPU-bound: volley GPU busy 21-32 %); threads table = d / d8 /
+  d4 (16 / 8 / 4). Re-run n>=3 PREPARED, NOT STARTED: run_discord_v2_1215.ps1 (20 starts ~99 min, 1.2 GB C:; dry run exit
+  0); R-1876 folded in but BLOCKED (PFXA + CS1P builds missing: PFXA code block from TIPW data, CS1P commit set R-1548 /
+  R-1549). [ ] ATN: pins (a) keep 12-14 (pick) / (b) merged head; threads n = 2 (pick) / 3; R-1876 builds lane first (pick)
+  or later. Finding for ATN: volley d (ReShade + add-on) 3.0 fps below c (~6 sigma, +2.3 ms CPU busy).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
