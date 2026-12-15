@@ -245,7 +245,8 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 //    start and the zero-motion fallback, the permutation on the first tap and the fallback [NV:
 //    GI\TemporalResampling.hlsli:57-133; Source\ReSTIRGI.cpp:33], run wherever there is a history (as arm 1).
 // F-B2 (the search alone) is not an arm (3.2): refused. The unified twins keep their own arms (UNIFIED_PT: no mapping).
-#if !defined(UNIFIED_PT) && !defined(REUSE_RTXDI)
+// Only the builds with RTXDI's include path (PATH_REGIR: every caller of PathTraceTexel, build.ps1) take it.
+#if !defined(UNIFIED_PT) && !defined(REUSE_RTXDI) && defined(PATH_REGIR)
 #if defined(HYBRID_RTXDI_TEMPORAL_SEARCH) && !defined(HYBRID_RTXDI_PERMUTATION)
 #error "HYBRID_RTXDI_TEMPORAL_SEARCH is F-B12's half: with HYBRID_RTXDI_PERMUTATION (F-B2 alone is not an arm)"
 #endif
