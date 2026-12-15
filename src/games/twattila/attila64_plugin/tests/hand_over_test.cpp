@@ -996,8 +996,9 @@ int wmain() {
   // second's): the hook loads nothing through its handler (here memory without access), calls the game's function and
   // leaves the frame as handed over, the lane off.
   {
-    Expect((CORE_WANTED_DEFAULT & CORE_HAND_OVER_POINT) != 0 && (CORE_WANTED_DEFAULT & CORE_HAND_OVER_POINT_2) == 0,
-           "T-H12: the build's default holds the first point's bit (the row on), not the second's");
+    static_assert(
+        (CORE_WANTED_DEFAULT & CORE_HAND_OVER_POINT) != 0 && (CORE_WANTED_DEFAULT & CORE_HAND_OVER_POINT_2) == 0,
+        "T-H12: the build's default holds the first point's bit (the row on), not the second's");
     StartPointGame(false);
     block.core_wanted.store(0);
     calls.clear();

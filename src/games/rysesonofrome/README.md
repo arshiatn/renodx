@@ -505,3 +505,10 @@ Changed: NRD's AO (Ray tracing denoiser NRD, or REBLUR under Ray Reconstruction)
 NVIDIA's input for it. Needs the new helper; older helpers keep the old AO.
 New: Faster AO (Experimental) (RayTracedFasterAo; Off / On; default Off): the old, cheaper AO input: up to 4 ms faster
 in forests, slightly darker on sides and under objects. Shown only while NRD's AO runs (not with Path-traced AO).
+
+Radiance Cache Depth and Bounce History Check (2026-12-15; built only, not run in game):
+New: Radiance Cache Depth (Experimental) (RayTracedSharcDepth; 2 / 3; default 2), with SHaRC radiance cache: 3 passes
+SHaRC's learned light back one path step further (NVIDIA RTXPT's setting). In Attila's tests the same in early frames
+and mixed once settled; about 0.06 ms heavier at 4K on an RTX 5090. Needs the new helper; older helpers stay at 2.
+New: Bounce History Check (Experimental) (RayTracedBounceHistory; Default / RTXDI / kajiya; default Default): how path
+tracing's bounce light checks what it kept from past frames. RTXDI skips the check (faster); kajiya refreshes it.

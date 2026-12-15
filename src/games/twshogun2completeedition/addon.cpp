@@ -346,8 +346,10 @@ struct RaySliders {
   float path_tracing = 0.f;
   float path_bounces = 1.f;
   float sharc = 0.f;
+  float sharc_depth = 0.f;  // Radiance cache depth: 0 SHaRC's 2, 1 3
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
+  float bounce_history = 0.f;  // Bounce history check: 0 Default, 1 RTXDI, 2 kajiya
   float lights_in_bounce = 0.f;
   float light_ratio = 0.f;
   float light_ratio_follow = 0.f;
@@ -441,8 +443,12 @@ twattila::rt_scene::Settings RaySettings() {
   // 3 and 4 measured as 2 in Attila (twattila/rt_scene.hpp SettingsOf): the key's older values taken as 2.
   rays.path_bounces = count(rows.path_bounces, 1, 2);
   rays.sharc = rays.path_tracing && on(rows.sharc);
+  // Attila's Radiance Cache Depth and Bounce History Check (rt_core's RT_RESTIR_SHARC_DEPTH_3, RT_RESTIR_HISTORY_*; sent
+  // with path tracing only).
+  rays.sharc_depth_3 = rays.sharc && on(rows.sharc_depth);
   rays.reuse_lean = rays.path_tracing && on(rows.reuse_lean);
   rays.reuse_near = rays.path_tracing && on(rows.reuse_near);
+  rays.bounce_history = count(rows.bounce_history, 0, 2);
   // Torch and Fire Light / Shadows from Path Tracing (Attila's keys; rt_core.hpp Settings::lights_in_bounce, light_ratio).
   rays.lights_in_bounce = on(rows.lights_in_bounce);
   rays.light_ratio = on(rows.light_ratio);
@@ -693,8 +699,10 @@ const Values RAYS_RESET = {
     {"RayTracedLightBounceResolution", 0.f},
     {"PathTracingBounces", 1.f},
     {"RayTracedSharc", 0.f},
+    {"RayTracedSharcDepth", 0.f},
     {"RayTracedReuseLean", 1.f},
     {"RayTracedReuseNear", 1.f},
+    {"RayTracedBounceHistory", 0.f},
     {"RayTracedLightsInBounce", 0.f},
     {"RayTracedLightShadowRatio", 0.f},
     {"RayTracedLightRatioFollow", 0.f},
@@ -2326,10 +2334,19 @@ void BuildRuntimeData() {
                 "Bounces past the first where the camera sees nothing. 1: faster, a little darker.", paths),
       ray_choice("RayTracedSharc", &rt_sliders.sharc, 0.f, "SHaRC radiance cache (Experimental)", off_on,
                  "NVIDIA's SHaRC for the light of what the screen does not show (more bounces off-screen, paths end sooner).", paths),
+      ray_choice("RayTracedSharcDepth", &rt_sliders.sharc_depth, 0.f, "Radiance cache depth (Experimental)", {"2", "3"},
+                 "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default.\n"
+                 "3: in tests the same at first, mixed once settled; slightly heavier.",
+                 [paths] { return paths() && rt_sliders.sharc != 0.f; }),
       ray_choice("RayTracedReuseLean", &rt_sliders.reuse_lean, 1.f, "Lean ReSTIR reuse", off_on,
                  "A faster ReSTIR GI for path tracing: the same look in tests.", paths),
       ray_choice("RayTracedReuseNear", &rt_sliders.reuse_near, 1.f, "Near ReSTIR reuse", off_on,
                  "A faster ReSTIR GI for path tracing: fewer, nearer neighbours share their light (also a little cleaner).", paths),
+      ray_choice("RayTracedBounceHistory", &rt_sliders.bounce_history, 0.f, "Bounce history check (Experimental)",
+                 {"Default", "RTXDI", "kajiya"},
+                 "How bounce light checks what it kept from past frames.\n"
+                 "Default: closest to full path tracing. RTXDI: skips the check (faster). kajiya: refreshes it.",
+                 paths),
       // Attila's torch rows from Path Tracing (graphics_page.hpp's): with Ray-traced point light shadows on.
       ray_choice("RayTracedLightsInBounce", &rt_sliders.lights_in_bounce, 0.f, "Torch and fire light from path tracing (Experimental)", off_on,
                  "Torches and fires lit by the path-traced Global Illumination instead of their own shadow rays: faster with many fires.\n"

@@ -1,5 +1,15 @@
 # RenoDX — Total War: SHOGUN 2 Complete Edition (DX11)
 
+### Radiance cache depth and Bounce history check (2026-12-15; built only, not run in game)
+
+- New: **Radiance cache depth (Experimental)** (`RayTracedSharcDepth`; 2 / 3; default 2), with SHaRC radiance cache:
+  3 passes SHaRC's learned light back one path step further (NVIDIA RTXPT's setting). In Attila's tests the same in
+  early frames and mixed once settled; about 0.06 ms heavier at 4K on an RTX 5090. Needs the new helper; older helpers
+  stay at 2.
+- New: **Bounce history check (Experimental)** (`RayTracedBounceHistory`; Default / RTXDI / kajiya; default Default):
+  how path tracing's bounce light checks what it kept from past frames. RTXDI skips the check (faster); kajiya
+  refreshes it.
+
 ### NRD's hit-distance AO and Faster AO (2026-12-11; built only, not run in game)
 
 - Changed: NRD's AO (**Ray tracing denoiser** NRD, or REBLUR under Ray Reconstruction) reads each AO ray's hit

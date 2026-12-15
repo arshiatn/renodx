@@ -253,11 +253,13 @@ struct RtSliders {
   float path_ambient = 0.f;  // Path-Traced Ambient (ray_tracing.hpp): the paths' sky for the game's probes' ambient
   float path_kept_cube = 0.f;
   // Attila's rows (twattila/graphics_page.hpp's keys; Experimental here).
-  float denoiser = 1.f;    // RayTracingDenoiser: built-in, NRD (with the helper's upscaler)
-  float sharc = 0.f;       // with path tracing
-  float reuse_lean = 1.f;  // with path tracing
-  float reuse_near = 1.f;  // with path tracing
-  float path_ser = 0.f;    // the paths' and reflections' rays
+  float denoiser = 1.f;        // RayTracingDenoiser: built-in, NRD (with the helper's upscaler)
+  float sharc = 0.f;           // with path tracing
+  float sharc_depth = 0.f;     // Radiance Cache Depth, with SHaRC: 0 SHaRC's 2, 1 3
+  float reuse_lean = 1.f;      // with path tracing
+  float reuse_near = 1.f;      // with path tracing
+  float bounce_history = 0.f;  // Bounce History Check, with path tracing: 0 Default, 1 RTXDI, 2 kajiya
+  float path_ser = 0.f;        // the paths' and reflections' rays
   float output_rays = 0.f;  // Rays a Pixel: 1, Match Output, 2-8
   float rays_shadows = 1.f;
   float rays_ambient = 1.f;
@@ -331,8 +333,10 @@ const PresetValues& RaysReset() {
       {"RayTracedPathKeptCube", 0.f},
       {"RayTracingDenoiser", 1.f},
       {"RayTracedSharc", 0.f},
+      {"RayTracedSharcDepth", 0.f},
       {"RayTracedReuseLean", 1.f},
       {"RayTracedReuseNear", 1.f},
+      {"RayTracedBounceHistory", 0.f},
       {"RayTracedPathSer", 0.f},
       {"RayTracingOutputResolution", 0.f},
       {"RayTracingRaysShadows", 1.f},
@@ -1477,10 +1481,19 @@ void BuildRuntimeData() {
       // Attila's (twattila/graphics_page.hpp's keys), with a ray-traced effect on.
       ray_choice("RayTracedSharc", &rt_sliders.sharc, "SHaRC radiance cache (Experimental)", off_on,
                  "NVIDIA's SHaRC for the light of what the screen does not show (more bounces off-screen, paths end sooner).", paths),
+      ray_choice("RayTracedSharcDepth", &rt_sliders.sharc_depth, "Radiance Cache Depth (Experimental)", {"2", "3"},
+                 "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default.\n"
+                 "3: in tests the same at first, mixed once settled; slightly heavier.",
+                 [paths] { return paths() && rt_sliders.sharc != 0.f; }),
       ray_choice("RayTracedReuseLean", &rt_sliders.reuse_lean, "Lean ReSTIR reuse", off_on,
                  "A faster ReSTIR GI for path tracing, with the same look.", paths),
       ray_choice("RayTracedReuseNear", &rt_sliders.reuse_near, "Near ReSTIR reuse", off_on,
                  "A faster ReSTIR GI for path tracing: fewer, nearer neighbours share their light (also a little cleaner).", paths),
+      ray_choice("RayTracedBounceHistory", &rt_sliders.bounce_history, "Bounce History Check (Experimental)",
+                 {"Default", "RTXDI", "kajiya"},
+                 "How bounce light checks what it kept from past frames.\n"
+                 "Default: closest to full path tracing. RTXDI: skips the check (faster). kajiya: refreshes it.",
+                 paths),
       ray_choice("RayTracedPathSer", &rt_sliders.path_ser, "Path tracing SER (Experimental)", off_on,
                  "Shader execution reordering for path tracing and ray-traced reflections (DXR 1.2, RTX 40 / 50 series): may be faster.",
                  [] { return rt_sliders.light_bounce != 0.f || rt_sliders.reflections != 0.f; }),
@@ -1768,8 +1781,10 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     // Attila's rows. NRD reads the upscaler's motion and depth: with an AA mode on only (the helper's).
     rays.path_ser = rt_sliders.path_ser != 0.f;
     rays.sharc = path_tracing && rt_sliders.sharc != 0.f;
+    rays.sharc_depth_3 = rays.sharc && rt_sliders.sharc_depth != 0.f;
     rays.reuse_lean = path_tracing && rt_sliders.reuse_lean != 0.f;
     rays.reuse_near = path_tracing && rt_sliders.reuse_near != 0.f;
+    rays.bounce_history = static_cast<uint32_t>(std::clamp(rt_sliders.bounce_history, 0.f, 2.f));
     rays.nrd = rt_sliders.denoiser != 0.f && rysesonofrome::graphics::requested_mode.load() != rysesonofrome::graphics::AAMode::OFF;
     rays.ao_reblur = rt_sliders.ao_reblur != 0.f;
     rays.faster_ao = rt_sliders.faster_ao != 0.f;
