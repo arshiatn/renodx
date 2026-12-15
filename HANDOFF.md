@@ -2022,6 +2022,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   debug-layer check, bake equality vs h122, smoke rows rt_omm_gpu / rt_debug / rr_debug (reader 27697978) ->
   sdk_1214\omm_fix_1215.md. Then code review + merge. [ ] Upstream report to NVIDIA-RTX/OMM: draft only, posted on ATN's
   yes. [ ] M7 Tales rows + NIT #989 still owed before sdk_1214 -> atn-mods.
+  [x] 19:4x R-1863 FABLE NOD on the moved M3 b bar: YES (sdk_1214\fable_m3b_nod_1215.md): same witness, not weaker; all 7
+  MUSTs in reader 27697978; its re-run over 9 folders = same verdicts, 0 VOID. Added to the OMM fix: ALL FOUR parts rerun
+  on helper 124 (~18 GPU min), rr_release alone (its 12-15 memory check judged nothing). NIT: reader :291 Contains ->
+  exact match, only if the reader is reopened before new data.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
