@@ -1264,6 +1264,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   -> land (patch; live -> d3a87c03) -> real-wrapper dry run -> record commit (d_cpatch_1214.md :373 C-G2 row text: f1_land
   section 8; h_cpatch.tsv pins it, coord's call) -> RU1-2 start (game, no agent running). [ ] F2 (det_pair wording + design
   section 8 for every lane = judge change, later; owner coord). Errata for fable_f1 / cause_ru1b listed in f1_land.
+- [ ] 04:31 R-970 V21 FABLE DESIGN (free API, $13.23, 21 min; r970g_1213\fable_v21_design_1215.md a054e001): NVIDIA's RR guides
+  have no fog rule, but by their rules a transparent effect belongs in the Transparency Overlay ('not denoised', RRG 3.4.10)
+  = ROUTE 1: the glow leaves RR's colour (removes RR's fixed error) but must arrive clean -> V21 denoises it (today's 8 points
+  as candidates, shadow in the target, temporal cap Q, 3 neighbours, Talbot MIS; no M / X / PX code). Plumbing exists (bridge
+  RR_EXTRA_PARTICLE_LAYER, helper pInTransparencyLayer, harness HARNESS_RR_EXTRA, WH3 rows); Attila writes no layer yet.
+  E: at the paper's Q = 4 noise 0.024 vs one step 0.0039 -> history length + candidate quality decide. STAGE 0 FIRST (no
+  shader): 52 harness rows ~9.8 GPU min < 0.4 GB peak + CPU model check; bars written now; judge g970v prints fixed / random /
+  flicker; if nothing reaches one step, nothing is built and ATN picks (QE). ATN questions QA-QG (my-pick lines in section 8).
+  [ ] ONE Opus xHigh check at the next free slot (queue: r1856fix-5 Opus check first, then this). Free API spent: $21.45
+  of $89.52 (~$68 left).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
