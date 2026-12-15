@@ -2297,8 +2297,9 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   // The hand-over row: its two entry hooks, its two points' mid-function sites and the 1000-tick line. In by default
-  // with its switch on (the first point's; the second's off). This image is not the game's code, so the row's code check fails at every init with the row in
-  // (lane "code differs", one line) and the row's switch can never act here: tests\hand_over_test.cpp has the points.
+  // with its switch on (the first point's; the second's off). This image is not the game's code, so the row's code
+  // check fails at every init with the row in (lane "code differs", one line) and the row's switch can never act here:
+  // tests\hand_over_test.cpp has the points.
   {
     const Site& check_site = SITES[LABEL_CHECK_ENTRY];
     const Site& tick_site = SITES[LABEL_TICK_ENTRY];

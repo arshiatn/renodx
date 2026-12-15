@@ -137,9 +137,9 @@ static_assert(std::ranges::any_of(plugin::TWEAKS, [](const plugin::TweakEntry& e
   return entry.loader_writes && entry.name == EFFECTS_SLOT;
 }), "tweaks.h lists the loader's effect value");
 // The rows whose refusal raises the "could not turn on every engine option" note: all but the CPU row (refused, its rows
-// hide and the plugin's log says why) and the hand-over row while HAND_OVER_ROW_MEASURED is false (no line on the page
-// then) and the sound guard row (a fix, not an option: refused, the game's own sound
-// code runs and the plugin's log says why; its stand-aside beside another guard is not a refusal).
+// hide and the plugin's log says why), the hand-over row while HAND_OVER_ROW_MEASURED is false (no line on the page
+// then) and the sound guard row (a fix, not an option: refused, the game's own sound code runs and the plugin's log
+// says why; its stand-aside beside another guard is not a refusal).
 // deviation: from p8.md 8.3 (A8 removes the mask), because the hand-over row stayed greyed out until its batch: its
 // mask goes with the flag.
 inline constexpr uint32_t KNOWN_ROWS = ((1u << plugin::ROW_COUNT) - 1u) & ~plugin::RowBit(plugin::ROW_CPU_PLACEMENT) &
@@ -700,9 +700,11 @@ inline void Update(uint32_t rows_wanted, bool battle_core, bool render_core, uin
     write_core_bit(plugin::CORE_SPLIT, *contact_split, plugin::ROW_CONTACT_SPLIT, "Multithreaded Collisions");
     internal::contact_split_written = contact_split;
   }
-  // Battle Hand-over the same way (src: p8.md 8.3, Multithreaded Collisions' form): CORE_HAND_OVER_POINT only while the
-  // row works, so the plugin's HandOver key holds for a bench arm, and only while the plugin offers ROW_HAND_OVER. The
-  // point's stub and the model update's hook read the bit at their next call.
+  // Battle Hand-over the same way (src: p8.md 8.3, Multithreaded Collisions' form). While HAND_OVER_ROW_MEASURED is
+  // true, the add-on owns CORE_HAND_OVER_POINT from its first present (hand_over_written starts at nullopt, so that
+  // present writes the row's value). Only the plugin's HandOver=0 keeps it from writing: the row is then not offered.
+  // A bench Off arm must use HandOver=0; HandOver=1 or no key is overwritten by the row. The point's stub and the
+  // model update's hook read the bit at their next call.
   if (hand_over.has_value() && BlockV2() && (RowsOffered() & plugin::RowBit(plugin::ROW_HAND_OVER)) != 0
       && internal::hand_over_written != hand_over) {
     write_core_bit(plugin::CORE_HAND_OVER_POINT, *hand_over, plugin::ROW_HAND_OVER, "Battle Hand-over");
