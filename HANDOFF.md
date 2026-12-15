@@ -1083,6 +1083,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   +0-1 point per arm; detection WORSE 27 / 64 / 80 / 93 / 100 % at 1-5 own sd, blocked 95-100 %); self-test E0-E7 + 6 mutants.
   4a told to code (e) from section 5 (plan: after 13b). [ ] 01:1x ONE Opus xHigh check of that ruling running
   (S\opus_p2e_check_1215.md); then (e) text into the design (rev 5) and r1856fix-5 (Fable + Opus check of the fixb code).
+- [ ] 01:1x ATN: cap back to 3 + 1 Sonnet once the 5 running agents finish (memory updated).
+  [x] 01:2x R-1862 f64 CHECK = OURS SHIPS (r1862_1214\f64_1215\f64_r1862_1215.md; plan R-1862 ticked, .before_r1862f64_1215):
+  a6 no worse than precise at max / p99 / mean on the final light in all 3 cases; d5_sh mean a near tie (spec RTZ reference);
+  precise leans bright, a6 random; barrier stays. One 30 s replay (exclusive lock, 23 / 23 byte-equal), 0.02 GB kept.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
