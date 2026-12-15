@@ -85,10 +85,10 @@
   ready on a quiet PC: cost_job.ps1 -FixHelper tw_dlaa_helper_fix3 -Scratch r1867g_ -Prefix r1867h_ -FirstSight -TimeoutS 240 (~4 GPU
   min + ~14 min tables, 1.4 GB C:), then cost_table.py ... r1867h_ (designs\r1867_fix_1215.md 9.8) (R-1867).
 
-- [ ] 12-15 22:2x R-1867 round 2 delta review = APPROVE WITH NITS (designs\review_r1867_fix2_1215.md); round 3 (recorder used_frame,
+- [ ] 12-15 22:1x R-1867 round 2 delta review = APPROVE WITH NITS (designs\review_r1867_fix2_1215.md); round 3 (recorder used_frame,
   place_dlls try/finally, NITs) running before the held KAT + cost chain; owed: NIT 3's two HLSL comments (rt_scene.hlsli:239,
   rt_reference.cs_6_5.hlsl:294) in the next HLSL round (owner: coord) (R-1867).
-- [ ] 12-15 22:2x HARD-LINK SAFETY (review finding: PS 5.1 Copy-Item -Force writes THROUGH a link into the read-only master):
+- [ ] 12-15 22:1x HARD-LINK SAFETY (review finding: PS 5.1 Copy-Item -Force writes THROUGH a link into the read-only master):
   memory note corrected; agent checks the 36 masters vs journal.tsv, finds risky stagers, guards them, adds
   disk_1215\hardlink\check_masters.py for every pre-batch check (owner: coord) (R-1886).
 
