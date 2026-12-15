@@ -2026,6 +2026,19 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   MUSTs in reader 27697978; its re-run over 9 folders = same verdicts, 0 VOID. Added to the OMM fix: ALL FOUR parts rerun
   on helper 124 (~18 GPU min), rr_release alone (its 12-15 memory check judged nothing). NIT: reader :291 Contains ->
   exact match, only if the reader is reopened before new data.
+  [x] 19:4x CLEANUP AUDITS 6 of 10 DONE (hcw_1215\H1 / H2 / H3 / P2 / P5 / C0 .tsv; P1 / P3 / P4 / P6 running). Top finds:
+  ~76 OPEN_MISSING across H1-H3 (R-1824 L5 lmem ruling + same_route / 3 Fable rows, R-1862 barrier only on unmerged
+  f16i_1212, R-1849 a1..a4 ATN pick, one-package-each row, rrv lane not in P, R-969 Tales bounce scale ungated under RR);
+  C0: 8 plan files to FOLD (no R-id missing), 7 KEEP (live pointers); merged branches never deleted (ms35idle_1213,
+  recdi_1213, r1819h_1213, boilplant*, ts_pl_1210, sobol_1209, gref_1209, nvapi_1209, r1858_1212, vexfix_1210, w1_vex_1207,
+  fx1807 / fx1808_1211). Apply writer after the last auditor.
+  [x] 19:4x ATN: 'use the free API for one of the fable stuffs and finish the remaining 10,92$; if it doesn't finish, we
+  continue the rest on subscription'. [ ] FABLE xHigh ms35lmem STARTED on the free API (R-1824 L5 forest SHaRC lmem FAIL
+  10.9 vs 10.8 at a 0.1 MB print step: ruling A / B / C; brief api_jobs\briefs\ms35lmem.md, -NoCap, WMI pid 21196 ->
+  D:\RenoDX_api\ms35lmem); credit out -> finish as a Fable subagent on the subscription; then ONE Opus check. Runner fix:
+  from Git Bash run_api_job.ps1 threw on an empty CLAUDE_CODE_DISABLE_CRON (Remove-Item) before any API call ->
+  SetEnvironmentVariable + a 'variables left' throw (.before_envnull_1215); start API jobs by WMI (clean environment).
+  [x] 19:4x memory: next free helper tag 125 (123 = sdk lane, 124 = OMM fix).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
