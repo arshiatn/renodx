@@ -4762,7 +4762,7 @@ class RtScene12 {
     if (profiling && !profiling_) {
       profile_ = std::ofstream(folder_ / L"tw_rt_profile_helper.csv", std::ios::trunc);
       profile_ << "request,frame,kind,cpu_wait_ms,cpu_record_ms,cpu_submit_ms,dynamic_mtriangles,terrain_mtriangles,grass_mtriangles,"
-                  "clusters,templated,compact_draws,sets,new_sets,template_builds,meshes,new_blases,micromaps_built,micromaps_waiting,"
+                  "drawn_grass,clusters,templated,compact_draws,sets,new_sets,template_builds,meshes,new_blases,micromaps_built,micromaps_waiting,"
                   "instances,placed,cluster_room,static_blas_mb,gpu_scene_ms,gpu_clusters_ms,gpu_tlas_ms,gpu_trace_ms,gpu_paths_ms,"
                   "gpu_a_ms,gpu_b_ms,gpu_c_ms,gpu_d_ms,gpu_bakes,gpu_bakes_ms,cpu_record_parts\n";
     }
@@ -7286,10 +7286,10 @@ class RtScene12 {
   // Tracing", "Dynamic BLASes": refits degrade the BVH, so rebuild periodically).
   static constexpr uint32_t UNITS_REBUILD_FRAMES = 30;
   // R-1867: the drawn grass's BLAS versions, each refitted while the frame's drawn grass has its layout (the same best
-  // practices, "Dynamic BLASes": an update may not change the topology, so keep separate BLAS versions per topology; a
-  // new layout rebuilds the least recently used one) [OURS: 2. Reason: the guide names the method, not a count; two
-  // cover a draw set that alternates between two layouts (a draw toggling at the frustum edge or between compact and
-  // drawn), and each version is one more BLAS of the drawn grass's size in memory].
+  // practices, "Dynamic BLASes": an update may not change the topology, so keep separate BLAS versions per topology)
+  // [OURS: 2, a new layout rebuilding an empty or the least recently used one. Reason: the guide names neither a count
+  // nor an eviction; two cover draws alternating between two layouts (frustum edge, compact vs drawn), least recently
+  // used keeps the last frame's, and each version is one more BLAS of the drawn grass's size in memory].
   static constexpr size_t DRAWN_GRASS_VERSIONS = 2;
   static constexpr UINT DYNAMIC_TRIANGLES = dlaa_bridge::RT_DYNAMIC_TRIANGLES;
   // Mega Geometry: the units' captured triangles in clusters of this many (three vertices each, up to 256 a cluster), a
@@ -10765,16 +10765,17 @@ class RtScene12 {
       const auto drawn_grass = [&](uint32_t record_flags, uint32_t capture_flags) {
         return (record_flags & RECORD_MASKED) != 0 && (capture_flags & dlaa_bridge::RT_GRASS) != 0 && !sun_alone(record_flags, capture_flags);
       };
-      // Each capture's part, taken once: 0 the rest, 1 the drawn grass, 2 the sun-alone captures.
-      std::vector<uint32_t> capture_part(capture_count, 0u);
+      // Each capture's part, taken once, in the captures' order (the rest, the drawn grass, the sun-alone captures).
+      enum class CapturePart : uint32_t { REST, DRAWN_GRASS, SUN_ALONE };
+      std::vector<CapturePart> capture_part(capture_count, CapturePart::REST);
       for (uint32_t index = 0; index < capture_count; ++index) {
         const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
         if ((capture.flags & dlaa_bridge::RT_DYNAMIC) == 0 || placements[index].record == UINT32_MAX) continue;
         const uint32_t record_flags = RecordFlags(capture, placements[index].masked, version);
         if (sun_alone(record_flags, capture.flags)) {
-          capture_part[index] = 2;
+          capture_part[index] = CapturePart::SUN_ALONE;
         } else if (drawn_grass(record_flags, capture.flags)) {
-          capture_part[index] = 1;
+          capture_part[index] = CapturePart::DRAWN_GRASS;
         }
       }
       std::vector<uint32_t> capture_order(capture_count);
@@ -11008,7 +11009,8 @@ class RtScene12 {
       std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> unit_geometries;
       std::vector<uint64_t> unit_layout;  // their vertices (bit 31: alpha-tested)
       // The drawn grass's: each draw's vertices word and its key, so a version built for other draws with the same counts
-      // is never refitted to these (R-1867).
+      // rebuilds, never refits to these (R-1867; the best practices' "Rebuild BLASes after large deformations": other
+      // draws in the same vertices are one).
       std::vector<uint64_t> drawn_grass_layout;
       // Each unit draw's first vertex, triangles, normals, record flags, UVs, atlas slice and flags (Mega Geometry's clusters).
       std::vector<std::array<uint32_t, 7>> unit_sources;
@@ -11080,7 +11082,7 @@ class RtScene12 {
           unit_sources.push_back({capture.first_vertex, capture.vertex_count / 3, placement.normal_offset,
                                   RecordFlags(capture, placement.masked, version), placement.uv_offset,
                                   (version >= 6) ? shared.rt_capture_slices[index] : 0u, capture.flags});
-          if (capture_part[index] == 1) {
+          if (capture_part[index] == CapturePart::DRAWN_GRASS) {
             drawn_grass_layout.insert(drawn_grass_layout.end(), {layout_word, capture.key});
             drawn_grass_triangles += capture.vertex_count / 3;
           } else {
@@ -11252,15 +11254,17 @@ class RtScene12 {
         units_built = build_dynamic(&units_, unit_geometries.data(), unit_count, &unit_layout, &units_refitted);
       }
       if (drawn_grass_count != 0) {
-        // The version built for this layout refits; a layout none holds rebuilds the least recently used one
-        // (DRAWN_GRASS_VERSIONS).
-        auto version = std::ranges::find(drawn_grass_, drawn_grass_layout, &DynamicBlas::layout);
-        if (version == drawn_grass_.end()) {
-          version = std::ranges::min_element(drawn_grass_, std::ranges::less{}, &DynamicBlas::used_frame);
+        // The version built for this layout refits; a layout none holds rebuilds an empty one, else the least recently
+        // used one (DRAWN_GRASS_VERSIONS).
+        auto drawn_grass_slot = std::ranges::find(drawn_grass_, drawn_grass_layout, &DynamicBlas::layout);
+        if (drawn_grass_slot == drawn_grass_.end()) {
+          drawn_grass_slot = std::ranges::min_element(drawn_grass_, std::ranges::less{}, [](const DynamicBlas& held) {
+            return std::pair{held.blas != nullptr, held.used_frame};
+          });
         }
-        if (build_dynamic(std::to_address(version), unit_geometries.data() + unit_count, drawn_grass_count, &drawn_grass_layout,
-                          &drawn_grass_refitted)) {
-          drawn_grass_version = std::to_address(version);
+        if (build_dynamic(std::to_address(drawn_grass_slot), unit_geometries.data() + unit_count, drawn_grass_count,
+                          &drawn_grass_layout, &drawn_grass_refitted)) {
+          drawn_grass_version = std::to_address(drawn_grass_slot);
         }
       }
       // The smoke: built anew each request (its particles change), for its rays' traversal; Smoke BLAS Fast Build
@@ -11856,7 +11860,8 @@ class RtScene12 {
     }
     // R-1867: the drawn grass in the grass's group, which the solids' rays (NO_GRASS) pass [OURS, ATN's S1 pick: with Mega
     // Geometry the swaying grass's group, as the same grass's compact draws (no contact shade on either: no shade that
-    // comes and goes as its cluster set gets ready); without it GRASS_INSTANCE, the bridge's RT_GRASS contract].
+    // comes and goes as its cluster set gets ready); without it GRASS_INSTANCE, the bridge's RT_GRASS contract]. Its
+    // partitioned TLAS place is the smoke's (SMOKE_PLACE), free there: the smoke is in a TLAS of its own (below).
     if (drawn_grass_version != nullptr && instance_count < MAX_INSTANCES) {
       AddInstance(slot, &instance_count, drawn_grass_version->blas->GetGPUVirtualAddress(), drawn_grass_record, true, nullptr, SMOKE_PLACE,
                   clusters_ ? GRASS_SWAY_INSTANCE : GRASS_INSTANCE);
@@ -13043,11 +13048,17 @@ class RtScene12 {
       return true;
     });
     // The drawn grass's versions unused for as long go too (R-1867: a burst of first-sight draws held its size for the
-    // session).
-    for (DynamicBlas& version : drawn_grass_) {
-      if (!version.blas || version.used_frame + RELEASE_FRAMES >= scene_frame) continue;
-      releases_.push_back({.value = own_value_ + 1, .resource = std::move(version.blas)});
-      version = {};
+    // session). RENODX_TW_TEST_DRAWN_GRASS_RELEASE=<frames> (the GPU harness's KAT): that many. Unset: RELEASE_FRAMES.
+    static const uint32_t drawn_grass_release_frames = [] {
+      std::array<wchar_t, 16> frames = {};
+      return (GetEnvironmentVariableW(L"RENODX_TW_TEST_DRAWN_GRASS_RELEASE", frames.data(), static_cast<DWORD>(frames.size())) != 0)
+                 ? std::clamp(static_cast<uint32_t>(std::wcstoul(frames.data(), nullptr, 10)), 1u, RELEASE_FRAMES)
+                 : RELEASE_FRAMES;
+    }();
+    for (DynamicBlas& held : drawn_grass_) {
+      if (!held.blas || held.used_frame + drawn_grass_release_frames >= scene_frame) continue;
+      releases_.push_back({.value = own_value_ + 1, .resource = std::move(held.blas)});
+      held = {};
     }
     if (!details_) return true;
     std::string denoisers;
@@ -13055,12 +13066,13 @@ class RtScene12 {
     denoisers = std::format("{}{}{}{}", nrd_denoised ? ", NRD SIGMA" : "", nrd_ambient ? ", NRD AO" : "", nrd_bounce_.denoiser ? ", NRD Light Bounce" : "",
                             nrd_reflections_.denoiser ? ", NRD reflections" : "");
 #endif
-    // The drawn grass's word early: the bridge's status line holds 255 characters.
+    // The drawn grass's word early: the bridge's status line holds 255 characters. In the profile too (R-1867: whether a
+    // game's drawn grass keys repeat, so its versions refit).
     const bool dynamic_built = units_built || units_clustered || drawn_grass_version != nullptr;
+    const char* drawn_grass_word = (drawn_grass_version != nullptr) ? (drawn_grass_refitted ? "refitted" : "rebuilt") : "none";
     status_ = std::format("Ray tracing ({}{}): every frame {:.2f} M triangles (drawn grass {}; terrain {:.2f}, grass and leaves {:.2f}; {}) | {} meshes ({} new, {} "
                           "micromaps, {} MB), {} + {} placed instances ({} with those kept){}, {:.1f} M triangles",
-                          dxr12_ ? "DXR 1.2" : "DXR 1.1", denoisers, static_cast<double>(dynamic_built ? dynamic_triangles : 0u) / 1.0e6,
-                          (drawn_grass_version != nullptr) ? (drawn_grass_refitted ? "refitted" : "rebuilt") : "none",
+                          dxr12_ ? "DXR 1.2" : "DXR 1.1", denoisers, static_cast<double>(dynamic_built ? dynamic_triangles : 0u) / 1.0e6, drawn_grass_word,
                           static_cast<double>(dynamic_built ? terrain_triangles : 0u) / 1.0e6,
                           static_cast<double>(dynamic_built ? grass_triangles : 0u) / 1.0e6,
                           units_clustered ? std::format("{} clusters ({} from templates), {} compact draws of {} sets", clusters_built, templated_built,
@@ -13069,11 +13081,11 @@ class RtScene12 {
                           meshes_.size(), built, micromaps_built, bytes >> 20, instance_count, placed_drawn, placed_written_,
                           ptlas_ != nullptr ? std::format(" (partitioned TLAS: {} changed)", ptlas_changes) : std::string(),
                           static_cast<double>(triangles) / 1.0e6);
-    profile_counts_ = std::format(",{:.3f},{:.3f},{:.3f},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+    profile_counts_ = std::format(",{:.3f},{:.3f},{:.3f},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                                   static_cast<double>((units_built || units_clustered) ? dynamic_triangles : 0u) / 1.0e6,
                                   static_cast<double>((units_built || units_clustered) ? terrain_triangles : 0u) / 1.0e6,
-                                  static_cast<double>((units_built || units_clustered) ? grass_triangles : 0u) / 1.0e6, clusters_built, templated_built,
-                                  compact_drawn, sets_.size(), new_set_count, template_builds, meshes_.size(), built, micromaps_built,
+                                  static_cast<double>((units_built || units_clustered) ? grass_triangles : 0u) / 1.0e6, drawn_grass_word, clusters_built,
+                                  templated_built, compact_drawn, sets_.size(), new_set_count, template_builds, meshes_.size(), built, micromaps_built,
                                   micromap_reads_.size() + micromap_queue_.size() + micromaps_baked_.size(), instance_count, placed_drawn,
                                   cluster_room_, bytes >> 20);
     if (slot->stamped) {
@@ -15174,9 +15186,9 @@ class RtScene12 {
         if (cluster_blases_[blas]) blas_names[cluster_blases_[blas]->GetGPUVirtualAddress()] = 0xC1A5000000000000ull + blas;
       }
       if (units_.blas) blas_names[units_.blas->GetGPUVirtualAddress()] = 0x0417500000000000ull;
-      for (size_t version = 0; version < drawn_grass_.size(); ++version) {
-        if (drawn_grass_[version].blas) {
-          blas_names[drawn_grass_[version].blas->GetGPUVirtualAddress()] = 0xD4A3600000000000ull + version;
+      for (size_t drawn_grass_slot = 0; drawn_grass_slot < drawn_grass_.size(); ++drawn_grass_slot) {
+        if (drawn_grass_[drawn_grass_slot].blas) {
+          blas_names[drawn_grass_[drawn_grass_slot].blas->GetGPUVirtualAddress()] = 0xD4A3600000000000ull + drawn_grass_slot;
         }
       }
       if (smoke_blas_) blas_names[smoke_blas_->GetGPUVirtualAddress()] = 0x5303E00000000000ull;
@@ -15924,7 +15936,7 @@ class RtScene12 {
   // The addon's ray tracing profile (RT_PROFILE, Record Ray Tracing Profile): each request's line into
   // tw_rt_profile_helper.csv in the helper's folder (made again at a recording's first trace), the last Record's counts
   // (PROFILE_COUNTS fields).
-  static constexpr size_t PROFILE_COUNTS = 17;
+  static constexpr size_t PROFILE_COUNTS = 18;
   std::filesystem::path folder_;
   std::ofstream profile_;
   bool profiling_ = false;
@@ -15961,16 +15973,6 @@ class RtScene12 {
     UnifiedLast unified_last;
     std::array<UnifiedPathRows, 2> unified_path_rows = {};
   };
-  // The dynamic BLASes (the units', the drawn grass's versions) built anew at the next trace here as in the player (a
-  // refit's BVH is not the build's): at a recording's save and load, the objects' save and restore.
-  void ForgetDynamicBlases() {
-    units_.layout.clear();
-    units_.refits = 0;
-    for (DynamicBlas& version : drawn_grass_) {
-      version.layout.clear();
-      version.refits = 0;
-    }
-  }
   // Objects of this scene between requests; the last trace's placed instances' counter taken (as SaveRecordingState takes
   // it) and the dynamic BLASes forgotten, here and at each reset.
   Objects SaveObjects() {
@@ -16046,6 +16048,18 @@ class RtScene12 {
   }
 
  private:
+  // The dynamic BLASes (the units', the drawn grass's versions) built anew at the next trace here as in the player (a
+  // refit's BVH is not the build's): at a recording's save and load, the objects' save and restore. Their used_frame
+  // stays (not in Objects): with no layout kept each version rebuilds, so the one a trace takes and when one goes
+  // change which buffer holds the BLAS, not the trace.
+  void ForgetDynamicBlases() {
+    units_.layout.clear();
+    units_.refits = 0;
+    for (DynamicBlas& held : drawn_grass_) {
+      held.layout.clear();
+      held.refits = 0;
+    }
+  }
   // The recorder's (last: destroyed first, its writer waited for in the destructor). The journal while RENODX_TW_RECORD was
   // set at Initialize: the static meshes' vertices, their micromap bakes and the cluster sets', by key.
   bool journal_on_ = false;

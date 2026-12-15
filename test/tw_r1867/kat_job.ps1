@@ -13,7 +13,11 @@
 # only, no raw dumps), job.log (pins, judge sha, one line per run), judge.txt (the frozen judge's verdict).
 # The extra runs come from the frozen judge's NEED lines (B2a (iii): 3 base runs at a time up to 12; B2b (2): 1 fix default
 # run at a time up to 3).
-param([string]$Only = '', [string]$FixHelper = 'tw_dlaa_helper_fix', [string]$FixPin = '0CECE050', [string]$Scratch = 'r1867_')
+# R-1867 fix round 2 (12-15 21:4x): -Cache (with -Scratch r1867g_, the KAT frames past G + 4) sets
+# RENODX_TW_TEST_DRAWN_GRASS_RELEASE=8 in the KAT runs (logged as job.log's "release switch" line) and runs
+# kat_r1867_cache_judge.py after the frozen judge (cache_judge.txt). The runtime DLLs are hard links to the read-only
+# masters of the 12-15 dedupe where one exists (place_dlls.py), else copies.
+param([string]$Only = '', [string]$FixHelper = 'tw_dlaa_helper_fix', [string]$FixPin = '0CECE050', [string]$Scratch = 'r1867_', [switch]$Cache)
 $ErrorActionPreference = 'Stop'
 $JudgeSha8 = '3E9AA3C0'
 $tw = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw'
@@ -21,6 +25,7 @@ $scratch = Join-Path $tw "testbin\scratch\$Scratch"
 $root = 'D:\RenoDX_runs\r1867_1215'
 $wt = 'D:\Dev\renodx\.claude\worktrees\r1867_1215'
 $judge = Join-Path $PSScriptRoot 'kat_r1867_judge.py'
+$placeDlls = Join-Path $PSScriptRoot 'place_dlls.py'
 $helpers = @{ base = '66682DF3'; fix = $FixPin.ToUpper() }
 $folders = @{ base = 'tw_dlaa_helper_base'; fix = $FixHelper }
 $runDirs = @{ base = 'run_base'; fix = 'run_' + ($FixHelper -replace '^tw_dlaa_helper_', '') }
@@ -38,12 +43,13 @@ Say "judge $sha (frozen)"
 foreach ($arm in @('base', 'fix')) {
   $run = Join-Path $root $runDirs[$arm]
   New-Item -ItemType Directory -Force (Join-Path $run 'D3D12') | Out-Null
-  Copy-Item (Join-Path $scratch 'bin\tw_rt_harness.exe') $run -Force
-  Copy-Item 'D:\Dev\renodx\build\tw_rt_harness\D3D12\D3D12Core.dll' (Join-Path $run 'D3D12') -Force
-  Copy-Item 'D:\Dev\renodx\build\tw_rt_harness\nvngx_dlss.dll' $run -Force
-  Copy-Item 'C:\Users\arshi\Documents\Nvidia(myself)\streamline-sdk-v2.14.16\bin\x64\nvngx_dlssd.dll' $run -Force
   $helper = Join-Path $wt "build\$($folders[$arm])"
-  Copy-Item (Join-Path $helper 'renodx-tw-dlaa64.exe'), (Join-Path $helper '*.dll') $run -Force
+  Copy-Item (Join-Path $scratch 'bin\tw_rt_harness.exe'), (Join-Path $helper 'renodx-tw-dlaa64.exe') $run -Force
+  & python -I $placeDlls (Join-Path $run 'D3D12') 'D:\Dev\renodx\build\tw_rt_harness\D3D12\D3D12Core.dll' | ForEach-Object { Say $_ }
+  if ($LASTEXITCODE -ne 0) { Say "place_dlls.py failed: stop"; exit 3 }
+  & python -I $placeDlls $run 'D:\Dev\renodx\build\tw_rt_harness\nvngx_dlss.dll' 'C:\Users\arshi\Documents\Nvidia(myself)\streamline-sdk-v2.14.16\bin\x64\nvngx_dlssd.dll' `
+    @(Get-ChildItem (Join-Path $helper '*.dll') | ForEach-Object { $_.FullName }) | ForEach-Object { Say $_ }
+  if ($LASTEXITCODE -ne 0) { Say "place_dlls.py failed: stop"; exit 3 }
   $hsha = (Get-FileHash (Join-Path $run 'renodx-tw-dlaa64.exe') -Algorithm SHA256).Hash.Substring(0, 8)
   Say "pin $arm helper $hsha harness $((Get-FileHash (Join-Path $run 'tw_rt_harness.exe') -Algorithm SHA256).Hash.Substring(0, 8)) dlssd $((Get-FileHash (Join-Path $run 'nvngx_dlssd.dll') -Algorithm SHA256).Hash.Substring(0, 8))"
   if ($hsha -ne $helpers[$arm]) { Say "$arm helper $hsha is not $($helpers[$arm]): stop"; exit 3 }
@@ -69,6 +75,10 @@ $runs = @(
 foreach ($path in @('P1', 'P2')) { foreach ($k in 1..3) { foreach ($arm in @('base', 'fix')) { $runs += , (B2 "b2a_${arm}_${path}_$k" $arm $path $false) } } }
 foreach ($path in @('P1', 'P2')) { foreach ($arm in @('base', 'fix')) { $runs += , (B2 "b2b_${arm}_${path}_1" $arm $path $true) } }
 if ($Only) { $wanted = $Only -split ','; $runs = @($runs | Where-Object { $wanted -contains $_[0] }) }
+if ($Cache) {
+  foreach ($r in $runs) { if ($r[0] -like 'kat_*') { $r[3] += 'RENODX_TW_TEST_DRAWN_GRASS_RELEASE=8' } }
+  Say 'release switch RENODX_TW_TEST_DRAWN_GRASS_RELEASE=8 (the KAT runs)'
+}
 
 function Run-One($r) {
   $name, $arm, $harness_args, $envs = $r
@@ -131,4 +141,5 @@ try {
   Say 'lock released'
 }
 & python -I @judgeArgs $out | Tee-Object -FilePath (Join-Path $out 'judge.txt')
+if ($Cache) { & python -I (Join-Path $PSScriptRoot 'kat_r1867_cache_judge.py') $helpers.fix $out | Tee-Object -FilePath (Join-Path $out 'cache_judge.txt') }
 Say "done: $out"

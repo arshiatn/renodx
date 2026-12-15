@@ -24,18 +24,21 @@ function Say([string]$line) { $text = "$(Get-Date -Format 'HH:mm:ss') $line"; $t
 $env:RENODX_TW_KEEP_FREE_GB = '50'
 
 $folders = @{ base = 'tw_dlaa_helper_base'; fix = $FixHelper }
+$placeDlls = Join-Path $PSScriptRoot 'place_dlls.py'
 if ($MemoryOld) { $folders.old = $MemoryOld }
 $runDirs = @{}
 foreach ($arm in $folders.Keys) {
   $runDirs[$arm] = Join-Path $root ('ns_' + ($folders[$arm] -replace '^tw_dlaa_helper_', ''))
   $run = $runDirs[$arm]
   New-Item -ItemType Directory -Force (Join-Path $run 'D3D12') | Out-Null
-  Copy-Item (Join-Path $tw "testbin\scratch\$Scratch\bin\tw_rt_harness.exe") $run -Force
-  Copy-Item 'D:\Dev\renodx\build\tw_rt_harness\D3D12\D3D12Core.dll' (Join-Path $run 'D3D12') -Force
-  Copy-Item 'D:\Dev\renodx\build\tw_rt_harness\nvngx_dlss.dll' $run -Force
-  Copy-Item 'C:\Users\arshi\Documents\Nvidia(myself)\streamline-sdk-v2.14.16\bin\x64\nvngx_dlssd.dll' $run -Force
   $helper = Join-Path $wt "build\$($folders[$arm])"
-  Copy-Item (Join-Path $helper 'renodx-tw-dlaa64.exe'), (Join-Path $helper '*.dll') $run -Force
+  Copy-Item (Join-Path $tw "testbin\scratch\$Scratch\bin\tw_rt_harness.exe"), (Join-Path $helper 'renodx-tw-dlaa64.exe') $run -Force
+  # The runtime DLLs: hard links to the read-only masters of the 12-15 dedupe where one exists, else copies (place_dlls.py).
+  & python -I $placeDlls (Join-Path $run 'D3D12') 'D:\Dev\renodx\build\tw_rt_harness\D3D12\D3D12Core.dll' | ForEach-Object { Say $_ }
+  if ($LASTEXITCODE -ne 0) { Say "place_dlls.py failed: stop"; exit 3 }
+  & python -I $placeDlls $run 'D:\Dev\renodx\build\tw_rt_harness\nvngx_dlss.dll' 'C:\Users\arshi\Documents\Nvidia(myself)\streamline-sdk-v2.14.16\bin\x64\nvngx_dlssd.dll' `
+    @(Get-ChildItem (Join-Path $helper '*.dll') | ForEach-Object { $_.FullName }) | ForEach-Object { Say $_ }
+  if ($LASTEXITCODE -ne 0) { Say "place_dlls.py failed: stop"; exit 3 }
   Say "pin $arm helper $((Get-FileHash (Join-Path $run 'renodx-tw-dlaa64.exe') -Algorithm SHA256).Hash.Substring(0, 8)) harness $((Get-FileHash (Join-Path $run 'tw_rt_harness.exe') -Algorithm SHA256).Hash.Substring(0, 8)) dlssd $((Get-FileHash (Join-Path $run 'nvngx_dlssd.dll') -Algorithm SHA256).Hash.Substring(0, 8))"
 }
 
