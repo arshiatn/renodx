@@ -1166,6 +1166,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (rv_opus_confirm_1215.md, the only reviewer). BLOCKED: Windows Update reboot pending (WU + CBS keys) -> runner preflight exit 3.
   ATN 02:2x: restart ONLY while he is awake and no agent runs (memory feedback_pc_restart_allowed) -> [ ] ATN restarts in the
   morning and writes 'continue'; then Steam check, chain -DryRun -PreList, batch with no agent running (owner ATN -> coord).
+  [x] 02:2x ATN: the reboot = KB5143579 security update, Windows restart scheduled 21.12 21:30; 'You don't really need to wait
+  for a restart' -> the batch goes ahead tonight with an explicit logged override (the Opus review specifies it); Steam OK (pid
+  8760, the gate passed RU1 at 01:43). Fable: free API FIRST for every NEW Fable job, subscription once it runs out (memory).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
