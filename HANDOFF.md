@@ -81,6 +81,10 @@
 - [ ] R-1867 round 2 fdb5084dc: Fable xHigh cache-judge check (free API r1867cj) -> ONE Opus check; delta review; cost re-run; then
   test merge into helper_ab_1201. Next game batch: + WH3 drawn-grass key check (~2.5 min, designs\r1867_ingame_check_1215.md) (R-1867).
 
+- [ ] 12-15 22:0x ATN is gaming: GPU jobs held. R-1867 cost job on 31987720 stopped at 22:05 = VOID (kept, r1867g_* + VOID.txt);
+  ready on a quiet PC: cost_job.ps1 -FixHelper tw_dlaa_helper_fix3 -Scratch r1867g_ -Prefix r1867h_ -FirstSight -TimeoutS 240 (~4 GPU
+  min + ~14 min tables, 1.4 GB C:), then cost_table.py ... r1867h_ (designs\r1867_fix_1215.md 9.8) (R-1867).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
