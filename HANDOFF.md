@@ -1286,7 +1286,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   runs (now: cmake / fxc / ninja from R-1866 + R-1854 = 'not quiet'). [ ] F2 later (owner coord): delta SHOULD 1 strict
   LOS chain (a duplicated L line fooled the gap check offline), SHOULD 2 missing start.json + full shas, NITs, det_pair
   wording + design section 8 for every lane.
-- [ ] 04:5x R-1866 CODE DONE (scratch\r1866_1215\code_r1866_1215.md): branch r1866_1215 tip cc05a2b25 (base 54a58abad, pushed, NOT
+- [ ] 04:4x R-1866 CODE DONE (scratch\r1866_1215\code_r1866_1215.md): branch r1866_1215 tip cc05a2b25 (base 54a58abad, pushed, NOT
   merged): CORE_WANTED_DEFAULT holds CORE_HAND_OVER_POINT (point 2 off), HAND_OVER_ROW_MEASURED true + HAND_OVER_DEFAULT,
   addon BATTLE_HAND_OVER_DEFAULT; settings REVISION 7 clears a saved BattleHandOver once (deviation from my brief: every
   saved 0 today is the old hidden default, never a player's choice; an Off saved after the update survives). Builds addon64
