@@ -307,7 +307,12 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain*, co
   dlaa::reflections = settings.reflections || settings.specular_occlusion;
   dlaa::rays = settings.sun_shadows || settings.ambient_occlusion || settings.light_bounce || dlaa::reflections;
   // The guides for Ray Reconstruction, the paths and the reflections (Attila's: normals and roughness from the G-buffer).
-  dlaa::guides = twattila::feature_settings::AaSettings(dlaa::sliders).ray_reconstruction || settings.path_tracing || dlaa::reflections;
+  const bool ray_reconstruction = twattila::feature_settings::AaSettings(dlaa::sliders).ray_reconstruction;
+  dlaa::guides = ray_reconstruction || settings.path_tracing || dlaa::reflections;
+  // The ray-traced Light Bounce per pixel while Ray Reconstruction is requested with the rays on (dlaa::rays).
+  if (dlaa::rays && twattila::rt_scene::RayTracedLightBouncePerPixel(ray_reconstruction)) {
+    settings.light_bounce_resolution = 0.f;
+  }
   twattila::rt_scene::Update(settings);
   guides_written.store(false, std::memory_order_relaxed);
   const std::unique_lock lock(state.mutex);

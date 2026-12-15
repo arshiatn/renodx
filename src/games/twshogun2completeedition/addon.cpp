@@ -46,6 +46,7 @@
 #include "../twattila/lighting_settings.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/rays_preset.hpp"
+#include "../twattila/rt_core.hpp"
 #include "../twattila/settings_pages.hpp"
 #include "../twattila/texture_lod_bias.hpp"
 #include "../twwarhammer2/line_sweep_ao.hpp"
@@ -2307,7 +2308,8 @@ void BuildRuntimeData() {
                  "How far its rays look for light.", bounce),
       ray_choice("RayTracedLightBounceResolution", &rt_sliders.light_bounce_resolution, 0.f, "Ray-traced GI resolution", {"Full", "Half", "Quarter"},
                  "Its own resolution (the Global Illumination's Resolution and Checkerboard no longer apply to it).\n"
-                 "Full: sharpest, about 4x Half's cost.",
+                 "Full: sharpest, about 4x Half's cost.\n"
+                 "Full is used while Ray Reconstruction is on.",
                  bounce),
       ray_toggle("PathTracing", &rt_sliders.path_tracing, "Path tracing",
                  "The Global Illumination's and the reflections' rays go on bouncing: lit by what the screen never saw. Heavy.", paths_enabled),
@@ -2535,7 +2537,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     rays.ambient_rays *= rays_of(rt_sliders.rays_ambient);
     rays.reflection_samples *= rays_of(rt_sliders.rays_reflections);
     rays.light_bounce_rays = std::min(rays.light_bounce_rays * rays_of(rt_sliders.rays_paths), 16u);
-    twattila::light_bounce::SetRayTraced(rays.light_bounce, rays.light_bounce_resolution);
+    // Per pixel on the request (Reconstructing(): the RR row, DLSS not refused, a ray-traced effect on).
+    twattila::light_bounce::SetRayTraced(rays.light_bounce, rays.light_bounce_resolution,
+                                         twattila::rt_scene::RayTracedLightBouncePerPixel(rays.ray_reconstruction));
     twshogun2::ray_tracing::Update(rays);
   }
   reflection_passes = false;

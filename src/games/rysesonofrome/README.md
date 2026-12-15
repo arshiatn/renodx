@@ -494,3 +494,12 @@ New: rows saved at the old defaults (both Auto Thickness rows off, Texture LOD B
 (SettingsRevision 1).
 New: the Settings Mode pages, section colours and notes from the Total War add-ons' twattila/settings_pages.hpp (same pages
 and colours as before).
+
+Light Bounce under Ray Reconstruction (2026-12-13; built only, not run in game):
+Changed: **Ray-Traced Light Bounce Resolution** Half / Quarter under DLSS Ray Reconstruction trace Full, as NVIDIA's Ray
+Reconstruction guide asks (a sample in every pixel) and as Attila's: Full's cost. Without Ray Reconstruction nothing
+changes. Half / Quarter stay for a look compare: ReShade.ini `[Total War] LightBounceResolutionUnderRR=1` (the Total War
+add-ons' section, read once at the start).
+To check in game (not done yet): with Half, **Time Each Pass (One Frame)** shows the ray-traced Light Bounce's targets
+at the render size with Ray Reconstruction on, at half of it with Ray Reconstruction off, and at half of it under Ray
+Reconstruction with the look key set.
