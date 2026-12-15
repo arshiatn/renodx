@@ -1374,6 +1374,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [x] 05:3x R-1866 S2 F7 on the GPU (f7_gpu.sh, add-on 49ff6538 from the branch build): plugin_hand_over_revision_7 /
   saved_off / saved_on PASS, 'F7: 3 passed, 0 failed of 3'. Worktree r1866_1215 removed (9 junctions alone first, targets
   intact), branch deleted local + origin. Open for R-1866: a64_ab HandOver fix (S1) + NITs.
+  [ ] R-1866 S1 a64_ab fix NOT a one-liner (coord read a64_ab dfc69d4e :1586 / :2902-2904 / :2937 / :2952 / :4386): the
+  review's 'any HandOver except 0 = on' is right only for plugins built from atn-mods >= 6ee8d61db; the pinned e0f6ffb3 (all
+  of tonight's batches) still defaults OFF, so a key-absent start must expect the PLUGIN's default (from the staged DLL, as
+  Plugin-Check's $hoSites, or its own init line), and pdchoff (ContactSplit=0, sites absent) stays as is. -> Opus High at the
+  next free slot: plugin-default detection + both cases proven offline on kept logs (old e0f6ffb3 starts read as before; a
+  new-plugin start with no key expects 'switch on'), then re-pin $AB in run_batches_1214 / every chain that pins dfc69d4e.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
