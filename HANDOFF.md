@@ -1841,13 +1841,83 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] installs: attila64 v3 + helper122 (12-14 16:51) lag 4 atn-mods + 3 hab merges and still write K / K-S -> install the
   newest stamped Attila 64 + helper after merger 9 (and again after R-1682). [ ] worktrees: x87_1208, aa_1204 merged ->
   links alone, remove, delete branches (merger 9). [ ] R-1877 r162f / r162h rows; R-930 64 lights -> ATN.
-  [x] 17:1x MERGER ROUND 9 STARTED (Opus xHigh; merger9_1215\): R-1863 sdk_1214 / sdk_1214_helper, R-801 p14u_1211, the
-  merge-after-b11 four, cleanup x87_1208 / aa_1204; R-1682 NOT in it (prep agent after). [x] 17:1x R-970 RRV-5 FABLE =
+  [x] 17:0x MERGER ROUND 9 STARTED (Opus xHigh; merger9_1215\): R-1863 sdk_1214 / sdk_1214_helper, R-801 p14u_1211, the
+  merge-after-b11 four, cleanup x87_1208 / aa_1204; R-1682 NOT in it (prep agent after). [x] 17:0x R-970 RRV-5 FABLE =
   AMEND (fable_rrv5_1215.md 5AF9BDDB): M1 V4 L-GA would make stage 0 INVALID; M2 any in-job skip = INVALID (V7 missing);
   M3 V3 low edge 0.9401 not 0.95; M4 N4 SE 3-5 x too wide; M5 tags (shared vs exclusive GPU lock); S1 18 / 23 extra
   mutations unnoticed. -> judge author resumed to apply + re-pin the job. [ ] one Opus check after. [x] ATN asked: send Sol
   the crash dump? -> the only dump (attila64_crash.dmp 12-07 01:24, 1.3.56, null read in the game's sound mix) went to Sol
   in v1 and is covered by our Sound Guard + Caesar's guard; no newer dump in attila64\ or CrashDumps -> not resent.
+  [x] 17:0x R-1872 ROOT CAUSE = TEST HARNESS (a): soldier_pool_test loads 408 pinned plugin copies (~91 MiB commit each,
+  .data 80 MiB contact_nodes) -> 38 GB commit; a busy PC's commit limit refused the test's own 75 MB vector -> bad_alloc ->
+  abort (Event 26 5 s before). Pool code not involved; players 0. Fix spfix_1215 0ce4579fe (unpin import swap + CaseCopy
+  FreeLibrary; 6460 checks; repro 5 / 5 old abort, 0 / 200 fixed; peak 38,077 -> 870 MiB). [ ] same fix for game_code_test
+  (181 copies) + patcher_test (142) on spfix_1215 (agent resumed), then I merge -> atn-mods. [ ] 4 zombie WER clones of the
+  repro (pids 76024 / 89168 / 36024 / 56608, ~18 GB commit, Access denied) -> reboot when no agent runs, ATN's call.
+  [x] 17:1x ATN: (1) Sol, Discord, Caesar got NOTHING since v1 (12-07): ONE package each with everything new, built from
+  the merged head after tonight's batch. [ ] build them then (Sol zip + message, Caesar zip, Discord tables + text).
+  (2) R-1876 R-1542 follow-up CPU batch (PFXA + CS1T / CS1P) = GO TONIGHT on ATN's ULTRA account. [ ] run it there.
+  (3) Tonight on Ultra: full cleanup of all plan .md + HANDOFF (hcw method, 'anything forgotten?' check). [ ] do it.
+  (4) Cap 5 + 1 Sonnet on this Max account until its 5-hour limit; then ATN turns the PC off (frees the 4 zombies, which
+  he may also end in Task Manager). [x] 17:1x tooltips + Pack Warm drop (cputips2_1215 4783901fd, gates PASS) reviewed
+  by me -> merger 9's queue. [ ] merged + branch / worktree cleanup.
+  [x] 17:1x R-1865 U3d FABLE xHIGH CHECK = AMEND (D\fable_u3d_module_1215.md 2f0862e2): 9 MUST / 12 SHOULD / 7 NIT; B1 + B11
+  stand; new B15 L-U3d (11 identities on SDK buffers, ~8 GPU min); arms 0 / u need thinning OFF (biased +0.17..-2.7 %);
+  2 mutants are identities / unbuildable -> replaced; NVIDIA's way: Q8 (b) NRD on non-RR (F does; +1.59 GB gross), Q10 (c)
+  rows set the module's own parameters (both at once), Q9 no NVIDIA equivalent of Half / Quarter bounce under RR -> ATN.
+  NS 0.15 / 0.45 ms likely over (+1..4 ms est.). [ ] ONE Opus xHigh check + apply (started 17:1x -> D\opus_u3d_check_1215.md,
+  design backup .before_fablecheck_1215). [ ] ATN: Q9. [ ] R-1867 implementer at the next free slot (cap 5 + 1 full).
+  [x] 17:1x ATN ended the 4 zombies: same pids still listed, 0 threads, 0 MB private now (freed); commit 39.4 / 59.7 GB.
+  ATN: cap 4 + 1 Sonnet from now; the Max limit should hit before 18:00, then he switches to ULTRA (no cap).
+  SAVE for the switch - agents running (resume by SendMessage if the limit stops them): a89bb0d9449260efe merger 9
+  (+ cputips2_1215 queued); ac697349a0577e0ba fix-10 10a / 10b / 10c code; abc490ab6315ae1e6 rrv-5 M1-M5 apply;
+  ae1c9cf28a91c04a7 R-1872 unpin fix for game_code_test + patcher_test on spfix_1215 (then merge); a15e8472813375993
+  U3d Opus check + apply. Waiting for a slot: R-1867 implementer (Opus High, route A + option S, D\opus_r1867_check_1215.md
+  sections 3 + 5). Tonight on Ultra: R-1876 batch, full plan + HANDOFF cleanup, then the ONE package each (Sol / Caesar /
+  Discord).
+  [x] 17:1x R-970 rrv-5 M1-M5 APPLIED (g970v_judge.py C18BFFED, rrv_job.ps1 2D5617EE pins it; selftest 36 / 101 / 91 PASS;
+  DryRun 59 rows 11.1 GPU min, 6.06 GB kept; Simulate 12 / 12 OK; job now takes the EXCLUSIVE quiet-run lock (exit 6 =
+  refused); S1 18 mutants added; D9-T NIT done; 5 stub folders deleted, 13 new stubs 1710xx). [ ] ONE Opus check (Fable's
+  9 points, fable_rrv5_1215.md) at the next free slot (cap 4 + 1 full: merger 9, fix-10, R-1872, U3d check), then rrv-6.
+  Queue order for free slots: rrv-5 Opus check, R-1867 implementer.
+  [x] 17:1x R-1856 FIX-10 10a / 10b / 10c DONE (S\fix10_code_1215.md 8571D487; judge 957E483B, insert-only, BYTE PROOF PASS;
+  q1b-selftest 84 / 84 + 46 / 46 mutants; old selftests hold; model 207 / 210 (3 = X7b under 'a'); control EXIT 0 clamp a:
+  Q1b = NOT RESOLVED on every kept set, all stop at (d) |J*| 3-5 < 8; job q1b_job.ps1 FF628CFC selftest 17 / 17, DryRun
+  13 rows 2.2 GPU min 2.16 GB). 13 not-as-written items for 10e, incl. #3 (h) / (i) tie-break changed AFTER seeing the kept
+  sets (validity plants only) and #5 L2 cliff reads FAIL under 'a' (not 16 / 84). [ ] 10e ONE Opus check at the next
+  free slot, then 10g. [x] rrv-5 Opus check STARTED (-> S\opus_rrv5_check_1215.md). Queue: R-1867 implementer, 10e.
+  [x] 17:2x ATN Q9 (U3d): KEEP Half / Quarter bounce in unified mode as our own row [OURS] (no NVIDIA equivalent under RR);
+  "we probably will drop it after I check everything in the game ... if RR can do its magic" -> passed to the U3d Opus
+  check. [ ] ATN's in-game look of Half / Quarter bounce under RR in unified mode (after the CPU + GPU plans, R-840 rule),
+  then keep / drop it there.
+  [x] 17:3x ATN: "finish the merger round and the current subagents. After that, we only continue and finish the merger
+  rounds until I tell you" -> running agents finish (merger 9 + cputips2 queued, R-1872 unpin ext on spfix_1215, U3d Opus
+  check, rrv-5 Opus check); NO new non-merge agent. WAITING for ATN's word: R-1867 implementer, fix-10 10e Opus check +
+  10g, rrv-6, R-1824 L5, R-1875. Merge-only queue after: spfix_1215 -> atn-mods, R-1874 / R-1682 prep + hab -> atn-mods,
+  branch / worktree cleanup.
+  [x] 17:3x R-970 rrv-5 OPUS CHECK = PASS, no MUST, rrv-6 MAY start (S\opus_rrv5_check_1215.md A96C5C44; selftest 36 / 101 / 91
+  reproduced; M1-M5 + S1 / S2 + NITs done; fixture change in M4 confirmed a fixture fix; 3 / 5 hand mutants killed, 2
+  survivors on the strict side). rrv-6 WAITS for ATN's word (merge-only rule). Open, owner = rrv author, apply as one
+  batch before rrv-6 (then re-pin JOB:4 / :42 + selftest / DryRun / Simulate): [ ] Fable S3-S8 + 6 NITs (fable_rrv5_1215.md);
+  [ ] O-S1 reference-tile 0.26 % case + mutant; [ ] O-S2 pin N4's factor from below (clean_extra 0.00073 or MC unit);
+  [ ] O-S3 record: tiles read ~3.8 true SE (looser than G, not stricter); [ ] O-S4 header: shared synth seeds -> clean
+  guard looser side (~2.1 % / 1.4 % rms); [ ] NITs J:65 '~6-8 %', duplicate D1a case, job header 6.06 GB / ~6.5 min.
+  [x] 17:3x R-1865 U3d OPUS CHECK = AMEND, APPLIED to the design (D\opus_u3d_check_1215.md f8b93b6d; b_u3d_1215.md a1e0f76a,
+  backup .before_fablecheck_1215 574c2635): 11 AGREE / 10 AMEND / 0 DISAGREE; all SHOULD + NIT taken; L3 print-only (5-bit
+  age), L2 via prevPos, judged arms set enableVisibilityBeforeCombine = 1 (official), Q judges i + 0; Q8 (b) staged in 2
+  merges (RR route + rows first; NRD / FSR / none after U10, bars 5.11); Q10 (c) row table in section 0; Q9 = keep
+  [OURS] 26. Budget merge 1 ~337 GPU min (worst 348), all ~420; VRAM +1.675 GB gross / +1.14 net at 4K DLAA. Brief
+  rewrite + implementer WAIT for ATN's word (merge-only rule). [ ] ATN 9.6: (1) off-RR Light Bounce default Half (twin
+  runs) vs Full (NVIDIA's way, look + cost); (2) Balanced ReSTIR Light Basic on the module route: no-op (SDK default) vs
+  map like Raytraced; (3) frame time est. +1..4 ms at 4K DLAA, NS bar 0.15 / 0.45 ms stays (likely over).
+  [x] 17:5x ATN ANSWERED U3d 9.6 (written into b_u3d_1215.md 9.6 -> f567c06f, backup .before_atn96_1215 a1e0f76a): (1) Light
+  Bounce Resolution default = FULL on every route (NVIDIA's way), Half / Quarter stay options (twin, [OURS] 26); 9.5's
+  'default -> Full' row applies; (2) Basic = the module's NVIDIA default, tooltip says no change under the module; (3)
+  my pick: NS bar unchanged, a read over goes to ATN with numbers, Q5 (a) stands. [ ] the brief rewrite + U3d
+  implementer still WAIT for ATN's word (merge-only rule).
+  [x] 17:5x ATN: "After the merging stuffs finish, we continue our work again. With 3+1 subagents again" -> once merger 9
+  (+ cputips2) and the spfix_1215 merge land, the waiting queue resumes at 3 + 1 Sonnet: R-1867 implementer, fix-10 10e
+  Opus check, U3d brief + implementer, rrv-6 prep (SHOULD batch first), R-1874 / R-1682 prep, R-1824 L5, R-1875.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
