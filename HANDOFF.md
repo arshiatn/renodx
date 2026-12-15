@@ -1918,6 +1918,19 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [x] 17:5x ATN: "After the merging stuffs finish, we continue our work again. With 3+1 subagents again" -> once merger 9
   (+ cputips2) and the spfix_1215 merge land, the waiting queue resumes at 3 + 1 Sonnet: R-1867 implementer, fix-10 10e
   Opus check, U3d brief + implementer, rrv-6 prep (SHOULD batch first), R-1874 / R-1682 prep, R-1824 L5, R-1875.
+  [x] 18:1x MERGER 9 DONE (report inline; notes testbin\scratch\merger9_1215\): atn-mods -> 00dc57dff = R-942 b7b437c4d,
+  as_1204 (R-088 / R-690) d1fd37728, cputips2 (R-1869 + R-1873) c80e097ac; amd64 21 + x86 15 Release OK, 0 new warnings;
+  addon64 277AF0C5 / addon32 6FAF560C; plugin 9183FD25 -Test -Elf 0 failures; tw_render_mt_defaults 192 / 192; 5
+  worktrees' links removed (rescan 0) + worktrees removed; branches r942_1209 / as_1204 / cputips(2)_1215 / x87_1208 /
+  aa_1204 deleted local + origin. Plan rows ticked (backup all_plans_1127.md.before_m9_1215; plan_check 2 problems).
+  [ ] R-801 HELD: p14u merged into hab as m9_hab_1215 b32f0da8a (pushed as its own branch); d_p14 5.2 hash rule: 118
+  timed kernels + 4 new variants changed -> header check + 4K byte proof + G-P14 rows, then T-P14 / NS-P14 (Nsight,
+  alone) before `git push origin b32f0da8a:helper_ab_1201` (my ruling: the merger's corrected byte classification is
+  right, the 5.2 re-gates are owed). [ ] R-1863 sdk: Opus fix of the smoke reader (Fable B 7 MUST) + fresh RR / FG / add-on
+  smoke rows, then merge. [ ] reshade69 after smoke69. [ ] R-907 pre-merge list (10.13 NITs, 38-mutant sweep, roundings pin,
+  tests.cpp:795). [ ] w9tool: code review + conflict + sweep_r776.py. [ ] NIT (as_1204 test owner): tw_sssr_hits x86 R3
+  aborts 0xc0000409 at 4K (LARGEADDRESSAWARE or amd64-only R3). [ ] merger 9 hit the report-file write block: report
+  lives in this entry + merger9_1215\STATE.md. Merge queue left: spfix_1215 (R-1872 agent still running).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
