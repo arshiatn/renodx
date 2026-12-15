@@ -1223,6 +1223,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   2.73 / 4.79) but DECIDED worse on steps (P1 -0.59 steps/s of ~9.8 = -6 %, g / N 9.85 / 9.86) -> judge: ASK ATN, today's ON
   stays; my pick KEEP ON (feedback_cpu_rows_on: steps first). KP0 not decided (P1 -0.50 / -0.50, P2 0.34 / -0.95) -> keeps
   today's ON. [ ] ATN: HOFF keep ON (my pick) vs off for ~1.9 % frame time at -6 % steps; LOS1 / KP0 numbers (owner ATN).
+- [ ] 03:54 PAUSED ITEMS RESUMED (cap 3 + 1): (1) Caesar RU1 F1 landing steps 1-4 (Opus xHigh; cpatch_1214\ru1b_1215\f1_land_1215.md:
+  guard MUSTs + B, evidence script (MUST C), runner patch beside f19119f3, proof re-run, RU1-2 prediction + dry run) -> then
+  ONE Opus xHigh delta check -> land -> RU1-2 start (game, no agent). (2) R-970 cause read (Opus xHigh; r970g_1213\cause_q4_1215.md,
+  incl. what Volumetric ReSTIR fixes and does not). (3) r1856fix-5 Fable xHigh code check on the FREE API (run_api_job.ps1
+  -Name r1856fix5, brief api_jobs\briefs\r1856fix5.md, WMI pid 29568, claude 30592, out D:\RenoDX_api\r1856fix5, cap $25) -> then
+  ONE Opus check. Queue 9 stays stopped (no steps).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
