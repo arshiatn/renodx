@@ -1949,6 +1949,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   changed GPU rows; -> sdk_1214\smoke_fix_1215.md) and R-907 pre-merge list (Opus Medium; 10.13 NITs, 38-mutant WARP sweep,
   STEP_RELATIVE pin, tests.cpp:795 width, G1 WARP, merge-tree check). Running 5: R-1867, 10e, P14 re-gates, R-1863, R-907;
   refill afterwards only up to 2 + 1 Sonnet.
+  [x] 18:5x R-1856 fix-10 10e OPUS CHECK = PASS, no MUST, 10g may run (S\opus_fix10e_check_1215.md AF197A76; q1b-selftest 84 /
+  46 PASS, BYTE PROOF PASS; 17 items ACCEPT incl. #3 tie-break = validity-plant placement, no word can move; #5 judge right:
+  L2 cliff reads FAIL under 'a' (stricter)). Erratum written outside the pinned sections: S\erratum_fix10_1215.md (S1 /
+  S2 / S3). [ ] 10g main run (q1b_job.ps1, 13 rows, E 2.2 GPU min) - first detached start 18:51 ended with an empty log
+  and no run root (cause unknown); rerun 18:5x in the background with output (run_10g_1215b.log). [ ] then 10g follow-up if
+  NOT RESOLVED, then 10h word to ATN with the erratum's one line. NITs for the next judge change: 'L_r = 1 under a' wording,
+  '#2 plant = fb_draw's form' wording.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
