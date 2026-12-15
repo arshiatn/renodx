@@ -1520,6 +1520,18 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   origin/helper_ab_1201 d8868d295; F-B12 + F-B3 hybrid arms gated on RR, default / NRD / AMD bytes unchanged, per-arm
   switch log line, 6 lab builds; report r1856_1213\r1856fix_3abc_1215.md). [ ] r1856fix-4b job (Opus High) at the next
   free slot -> r1856fix-7 GPU (fixB ~3.5 min + Nsight ~13 min).
+  [x] 08:00 R-1865 FABLE DELTA DONE (free API $6.37, 11 min; round_notes\plan_1117\designs\d_r1865_delta_1215.md 4ce95be3):
+  the SDK's RR profile = ONE set (RTXDI-Library b67f61c ReSTIRPT.cpp:38-115 + FullSample --preset.dlssRR): history 20, age
+  rejection off, duplicate-history thinning (duplication-map count -> temporal cap), Stagnancy breakup (smoothed age ->
+  swap to the preserved initial sample), firefly replacement (group test at 0.7 -> forced swap + 15 x bound), temporal
+  boiling filter OFF. U's 'arm D1f' had 2 of 3 steps + none of the switches. RTXPT's bundled RTXDI (a14e079c) is older,
+  no RR profile. NOTHING BUILT (no decorrelation / duplication symbol; RT_RESTIR_DECORRELATE has no reader). Must switch
+  whole ('20, no age, no filter' alone = R-1812's unstable state). One filter function, two uses (0.2 empties w/o RR = M2;
+  0.7 flags with RR = new test M2f). Next: M2 merge -> b_u3d_1215 brief (Opus xHigh) -> bars / judge (Opus xHigh, Fable +
+  Opus check) -> U3d code (Opus High) ~520 / 1040 agent min, 190-220 GPU min, ~25 GB. S8 rule: unified + RR only after U3d
+  + M2f. ATN Q1-Q5 (permutation off in unified+RR; history = final spatial reservoir; hybrid Decorrelation row not on the
+  hybrid; FSR RR-regen = non-RR profile; profile on today's twin now, U9 module later): picks a x 5. [ ] ONE Opus check of
+  the delta at the next free slot. Free API spent $52.56 of $89.52.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
