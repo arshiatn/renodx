@@ -1248,6 +1248,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   R-1854 SHaRC depth-3 option (Opus High, size gate first = 'park it' if more than PSO + setting + wiring; worktree
   D:\RenoDX_wt\r1854_1215 from helper_ab_1201; report scratch\r1854_1215\code_r1854_1215.md) -> Opus review -> GPU proof +
   Nsight via queue 9 -> merge into helper_ab_1201.
+- [ ] 04:13 r1856fix-5 FABLE (free API, $8.22, 19 min; r1856_1213\fable_fix5_1215.md eec63ff5) = AMEND: fixb codes rev 5's bars
+  statistic by statistic; MUST 1 a grid with no shared J_F tile reads nothing -> an arm can read SAME (fix: REVIEW 'grid
+  unread' + text line + fixture + mutant); MUST 2 an INVALID-D0 set still gives band evidence (fix: run.fail R2 or 'band not
+  read' + REVIEW); MUST 3 three (e) clauses no test kills incl. (e5)'s A half = the six's only real path (E9 / E10, mutant
+  E-f dies by KeyError). (e3) tile set = what the bar says, not a loosening (move the sentence, re-pin, E10). SHOULDs: pin
+  2.1, 8b / 8c lit mask, 'arm acted' check, NaN sigmas. Self-tests all pass on its run. [ ] ONE Opus xHigh check at the next
+  free subscription slot (cap 3 of 3 now), then the fix round, then 4b. Free API spent so far: $8.22 (r970v21 running, cap $30).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
