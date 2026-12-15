@@ -1127,7 +1127,18 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [x] 01:4x Opus D0 check (r1856_1213\opus_d0_check_1215.md 393163BF) = UPHOLD, 0 MUST, 4 SHOULD: word plain T, route Q, D3 not
   needed, SAFE TO SEND (SHOULD 1 = Q1's plain line, done in the ATN text); SHOULD 2 = Fable SHOULD 1-4 + 2.1 text in one author
   edit after the send; SHOULD 3 -> sent to 4a; SHOULD 4 = d0_r1856.py:89 loader line (blocks any D0 rerun once fixb lands;
-  coord). [ ] r1856fix-2: ATN Q1-Q4 sent 01:4x (design 7, recommendations).
+  coord). [x] d0_r1856.py loader fixed (SHOULD 4: 136f08ef, .before_loader_1215; tested on the .before_fixb_1215 backup:
+  word T, route Q). [ ] r1856fix-2: ATN Q1-Q4 sent 01:57 (design 7, recommendations) with every other open question.
+- [ ] 01:49 CAESAR RU1 (0x8026d0) exit 3 'inconclusive': C-G1 / C-G3 / C-G6 PASS (contact split in), golden vs O1 'state
+  DIVERGES at tick 2100; LOS issue ticks differ first at tick 1806 -> the game's own frame-timing input'. P / P2 / O2 vs O1 all
+  'same' (00:45), so LOS ticks do not move between equal builds: likely the attribution rule misreads a state change of ours.
+  Opus xHigh cause agent running (cpatch_1214\ru1b_1215\cause_ru1b_1215.md; a rule change = Fable + Opus check).
+- [ ] 01:5x ATN on his OTHER Max account (cap 3 + 1), then asleep: "do the game batches you asked for, then the paused /
+  stopped items, then the GPU plan". The previous account hit its WEEKLY limit (4a stopped 01:4x; resumed here). Running:
+  4a resume (Opus), confirm-batch builder (Opus xHigh, prediscord_1214\confirm_1215.md: LOS1 more starts + HOFF / KP0 confirm
+  pairs, like-for-like base), RU1 cause (Opus xHigh). Queue 9 stopped (01:43) until the confirm batch is done. Order: batch
+  review (Sonnet) -> batch run with NO agent running -> paused items (R-1856 4a -> r1856fix-5, design rev 5 author, R-970 cause
+  read, Caesar RU1) -> queue 9 restart + GPU plan.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
