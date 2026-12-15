@@ -1650,6 +1650,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [x] 09:11 R-1856 r1856fix-8b-fb1 DONE exit 0 (4.2 min; same root; verdict_fixb_before_fb1.json kept by the job): fb1 =
   WORSE + LEVEL CHANGE (P1 F L +0.500, PT +0.274, PM +0.278; P2 (a) F / PT, (b) PM; P3 -2.16 %); band NOTHING TO FIX. So
   RTXDI's permutation alone carries most of F-B12's harm (fb12 F +0.551 / PT +0.369). Nsight 7-ns then 8b-ns next.
+  [x] 09:22 R-1865 FREE API bu3d DONE ($8.72; free API now $74.89 of $89.52): Fable xHigh = AMEND (designs\fable_bu3d_1215.md
+  efe37da4): form change + SDK mapping + stored-M reading RIGHT; MUST M1 NF-r fails a correct build 34-82 % -> six seed sets
+  'all six rising' (1.6 % a view), NF-d on steady windows; M2 W-G6h frame 1 / flagged texels -> arm s, frames 2-8; M3 W-G6g
+  equality + count-6 plant, W-G6i circular -> absolute W_r + DIM_FIRST_DIRECTION+1 control; M4 [OURS] 13 spatial set (5 / 12
+  texels vs PT's 1 / 32 px: thinning 55 % vs 16 %, swap 2.3 x rarer) -> compile-time pair + NEW ATN Q7 (pick (a) PT's set).
+  S1-S8 (one duplication map -16.6 MB, 27 RR twins, W0 dumps 12 hybrid modes ~5 min, R-1856 text: no wait, U3d base = hab tip
+  e6e2eb7c3). GPU +~19 (NF) +~35 (Q7 arm) min. Fable had no git (read hab_merge_1213). [x] 09:23 ONE Opus xHigh check
+  STARTED (report by hand-back) -> applier (Opus xHigh) after ATN's answers incl. Q7.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
