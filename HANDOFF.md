@@ -1100,6 +1100,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   <dir>' + wrapper run_cpatch_ru1only_1215.ps1 3872b4b0 (chain -CaesarRunner); proof 945136ca PASS 24 cases, anproof 6 / 6,
   dry runs OK. [ ] Sonnet High review running (cpatch_1214\rv4_sonnet_ru1_1215.md). Then: stop queue 9 (idle, pid 21872), ONE RU1
   start via the chain: run_batches_1214.ps1 -StartAt caesar -CaesarGo -CaesarRunner <wrapper>, then restart queue 9.
+  [x] 01:33 Opus check of Fable P2 (e) = AMEND (r1856_1213\opus_p2e_check_1215.md): MUST 1 (e5) must not read a tile under 2.1's
+  'no own part' line in the arm (all six band tiles of D0's K 6 main set are there); MUST 2 E4 cannot kill its mutant -> new E4
+  + E8 + 2 mutant lines; S1 / S4 into 4a; S2 / S3 / S5 = author edits (design rev 5). GO to code -> sent to 4a (check wins over
+  section 5 where they differ). [ ] Design rev 5 author round (P2 (e) final text + S2 / S3 / S5 + Fable D0 SHOULD 2 / 5) after
+  the Opus D0 check.
+  [x] 01:3x R-970 Q4 GO (opus_rrg6_check section 6): Q5r CLEAN; Q1 / Q2 PASS with DXC 1.9.2609.5 / exe E462053D / tree
+  d4668b0e7 / RTX 5090, Q2 (ix) PASS X / M / PX / REF, Q1 rules' self-test 0 cases off; tg_job -DryRun exit 0 (pins none
+  missing, judge self-test 0, PLAN OK 36 rows); g970 C2FB5D26. [ ] R970G-Q4 (T-G, ~6.7 GPU min, ~3.5 GB peak) QUEUED on queue 9
+  (.before_q4_1215); Monitor on.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
