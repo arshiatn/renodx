@@ -2341,13 +2341,15 @@ void PathTraceTexel(uint2 id) {
 #else
     const float history_log = ((reuse_tests & REUSE_UNIFIED_RTXDI_DEFAULTS) != 0u) ? 3.f : log2(REUSE_HISTORY);
 #endif
-#elif defined(HYBRID_RTXDI_HISTORY)
-    // F-B3: RTXDI GI's 8 under Ray Reconstruction (the folded log, as the mode's select above), RR off today's 20.
-    const float history_log = ((path_flags & PATH_PERMUTE) != 0u) ? 3.f : log2(REUSE_HISTORY);
-#else
-    const float history_log = log2(REUSE_HISTORY);
-#endif
     previous.count = min(previous.count, exp2(history_log * (1.f - invalidity)) * (((REUSE_SUSPECTS & REUSE_TEST_HISTORY_PLAIN) != 0u) ? 1u : samples));
+#elif defined(HYBRID_RTXDI_HISTORY)
+    // F-B3: RTXDI GI's 8 under Ray Reconstruction (the folded log, as the mode's select above), RR off today's 20. The
+    // default's line below is kept as its own text: one shared history_log line moved the hybrid's headers.
+    const float history_log = ((path_flags & PATH_PERMUTE) != 0u) ? 3.f : log2(REUSE_HISTORY);
+    previous.count = min(previous.count, exp2(history_log * (1.f - invalidity)) * (((REUSE_SUSPECTS & REUSE_TEST_HISTORY_PLAIN) != 0u) ? 1u : samples));
+#else
+    previous.count = min(previous.count, exp2(log2(REUSE_HISTORY) * (1.f - invalidity)) * (((REUSE_SUSPECTS & REUSE_TEST_HISTORY_PLAIN) != 0u) ? 1u : samples));
+#endif
 #if defined(RESERVOIR_AGE)
     // RTXDI GI's age (GI\TemporalResampling.hlsli :161-165): the kept sample a frame older, a history past
     // REUSE_MAX_AGE dropped (REUSE_UNIFIED_OURS: kept, ours; F-B3 in the hybrid: under Ray Reconstruction only).
