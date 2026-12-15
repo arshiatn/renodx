@@ -21,6 +21,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "../loader_api.h"
@@ -510,6 +511,54 @@ static bool SwapImport(const Plugin& plugin, const char* name, void* stand_in) {
   }
   return swapped;
 }
+
+// The plugin pins its module at init (the loader never unloads a plugin). A test's copy per case runs with this
+// stand-in behind its GetModuleHandleExW import (LoadUnpinnedPlugin), which leaves the pin out, so that CaseCopy frees
+// the copy at the case's end: a loaded copy charges its writable image (about 91 MiB, mostly zero pages) to the
+// process's commit, and soldier_pool_test's 408 pinned copies held 37 GiB, so a busy PC's commit limit refused an
+// allocation of the test's own (std::bad_alloc, an abort).
+static BOOL WINAPI UnpinnedModuleHandle(DWORD flags, LPCWSTR name, HMODULE* module) {
+  if ((flags & GET_MODULE_HANDLE_EX_FLAG_PIN) != 0) {
+    flags = (flags & ~GET_MODULE_HANDLE_EX_FLAG_PIN) | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+  }
+  return GetModuleHandleExW(flags, name, module);
+}
+
+// LoadPlugin for a copy that a CaseCopy holds: the copy's pin left out.
+static Plugin LoadUnpinnedPlugin(const wchar_t* dll_path) {
+  const Plugin plugin = LoadPlugin(dll_path);
+  Expect(plugin.init == nullptr
+             || SwapImport(plugin, "GetModuleHandleExW", reinterpret_cast<void*>(&UnpinnedModuleHandle)),
+         "the copy's GetModuleHandleExW import is the stand-in that leaves the pin out");
+  return plugin;
+}
+
+// A case's copy of the plugin DLL (LoadUnpinnedPlugin) and its init's result (-1: not loaded), freed when the case's
+// scope ends. It has one owner: a helper that returns what its case saw moves the copy out with it, so that the copy
+// stays loaded while the caller still calls it. A copy whose battle core is active stays loaded: its watchdog timer,
+// armed then, calls the copy's code. (The plugin's one thread of its own, the node clears pool, needs its row in and
+// its code check passed at the game's start: no case that holds a CaseCopy has both.)
+struct CaseCopy {
+  Plugin plugin;
+  int result;
+
+  CaseCopy(const Plugin& loaded, int init_result) : plugin(loaded), result(init_result) {}
+  CaseCopy(CaseCopy&& other) noexcept : plugin(std::exchange(other.plugin, Plugin{})), result(other.result) {}
+
+  ~CaseCopy() {
+    if (plugin.init == nullptr
+        || ((plugin.block->core_status.load() >> CORE_STATE_SHIFT) & CORE_FIELD_MASK) == CORE_ACTIVE) {
+      return;
+    }
+    constexpr DWORD BY_ADDRESS = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    const auto address = reinterpret_cast<LPCWSTR>(plugin.init);
+    HMODULE module = nullptr;
+    GetModuleHandleExW(BY_ADDRESS, address, &module);
+    FreeLibrary(module);
+    Expect(GetModuleHandleExW(BY_ADDRESS, address, &module) == FALSE,
+           "the case's copy of the plugin DLL is unloaded at its end");
+  }
+};
 
 // The rows whose hand-made stubs stand on held game code (sites.h HELD_RANGES): the game code row and the sprite
 // shadows row.

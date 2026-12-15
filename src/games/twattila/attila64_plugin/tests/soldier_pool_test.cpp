@@ -1157,36 +1157,6 @@ struct Group {
   bool rewrite_known = false;
 };
 
-// The plugin pins its module at init (the loader never unloads a plugin). A case's copy runs with this stand-in behind
-// its GetModuleHandleExW import, which leaves the pin out, so the copy is freed at the case's end: a loaded copy
-// charges its writable image (about 91 MiB, mostly zero pages) to the process's commit, and a run's 408 copies held
-// 37 GiB, so a busy PC's commit limit refused an allocation of the test's own (std::bad_alloc, an abort).
-BOOL WINAPI UnpinnedModuleHandle(DWORD flags, LPCWSTR name, HMODULE* module) {
-  if ((flags & GET_MODULE_HANDLE_EX_FLAG_PIN) != 0) {
-    flags = (flags & ~GET_MODULE_HANDLE_EX_FLAG_PIN) | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-  }
-  return GetModuleHandleExW(flags, name, module);
-}
-
-// A case's copy of the plugin DLL and its init's result (-1: not loaded), freed when the case's scope ends.
-struct CaseCopy {
-  Plugin plugin;
-  int result = -1;
-
-  ~CaseCopy() {
-    if (plugin.init == nullptr) {
-      return;
-    }
-    constexpr DWORD BY_ADDRESS = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-    const auto address = reinterpret_cast<LPCWSTR>(plugin.init);
-    HMODULE module = nullptr;
-    GetModuleHandleExW(BY_ADDRESS, address, &module);
-    FreeLibrary(module);
-    Check(GetModuleHandleExW(BY_ADDRESS, address, &module) == FALSE,
-          "the case's copy of the plugin DLL is unloaded at its end");
-  }
-};
-
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -1781,17 +1751,14 @@ int wmain(int argc, wchar_t** argv) {
     // A copy per case, not a hard link: the system's loader gives two paths of one file the same module, with the
     // globals of the case before.
     Check(CopyFileW(argv[1], target.c_str(), FALSE) != FALSE, "a copy of the plugin DLL");
-    const Plugin plugin = LoadPlugin(target.c_str());
-    Check(plugin.init == nullptr
-              || SwapImport(plugin, "GetModuleHandleExW", reinterpret_cast<void*>(&UnpinnedModuleHandle)),
-          "the copy's GetModuleHandleExW import is the stand-in that leaves the pin out");
+    const Plugin plugin = LoadUnpinnedPlugin(target.c_str());
     {
       const std::scoped_lock lock(log_mutex);
       log_lines.clear();
     }
     const int result = ((plugin.init != nullptr) ? plugin.init(&api) : -1);
     DeleteFileW(ini_path.c_str());
-    return CaseCopy{.plugin = plugin, .result = result};
+    return CaseCopy(plugin, result);
   };
   const auto nothing = [] {};
   const auto holds_game_bytes = [](const Group& group) {

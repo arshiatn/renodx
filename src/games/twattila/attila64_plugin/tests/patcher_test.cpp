@@ -1956,7 +1956,7 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring dll_path = copy_plugin(folder, file_name);
     const HMODULE loaded = LoadLibraryW(dll_path.c_str());
     const DWORD load_error = (loaded != nullptr) ? DWORD{ERROR_SUCCESS} : GetLastError();
-    const Plugin plugin = (loaded != nullptr) ? LoadPlugin(dll_path.c_str()) : Plugin{};
+    const Plugin plugin = (loaded != nullptr) ? LoadUnpinnedPlugin(dll_path.c_str()) : Plugin{};
     if (loaded != nullptr) {
       FreeLibrary(loaded);  // LoadPlugin holds its own reference
     }
@@ -1969,7 +1969,8 @@ int wmain(int argc, wchar_t** argv) {
     }
     log_lines.clear();
     loader_sites.clear();
-    return std::pair{plugin, (plugin.init != nullptr) ? plugin.init(&case_api) : -1};
+    // Freed when the caller's binding of it goes out of scope.
+    return CaseCopy(plugin, ((plugin.init != nullptr) ? plugin.init(&case_api) : -1));
   };
   const auto status_of = [](const Plugin& plugin) {
     return (plugin.block != nullptr) ? plugin.block->status.load(std::memory_order_acquire) : uint32_t{STATUS_LOADING};
@@ -2985,9 +2986,10 @@ int wmain(int argc, wchar_t** argv) {
       uintptr_t init_byte = 0;
       uintptr_t start_byte = 0;
     };
-    // What the case's start left: the row's lines so far, and what each site does when called.
+    // What the case's start left: the row's lines so far, and what each site does when called; the case's copy, which
+    // the caller still calls.
     struct CopySeen {
-      Plugin plugin;
+      CaseCopy copy;
       bool init_ok = false;
       int64_t lines_at_init = 0;
       int64_t differs_at_init = 0;
@@ -3011,8 +3013,9 @@ int wmain(int argc, wchar_t** argv) {
       if (copy.init_byte != 0) {
         *at(copy.init_byte) ^= 1;
       }
-      const auto [plugin, result] = init_copy(copy.folder, MODULE_NAME, api);
-      CopySeen seen = {.plugin = plugin, .init_ok = (result == 0 && status_of(plugin) == STATUS_READY)};
+      CopySeen seen = {.copy = init_copy(copy.folder, MODULE_NAME, api)};
+      const Plugin& plugin = seen.copy.plugin;
+      seen.init_ok = seen.copy.result == 0 && status_of(plugin) == STATUS_READY;
       seen.lines_at_init = lines_with("unit copy: ");
       seen.differs_at_init = lines_with(DIFFERS);
       if (copy.start_byte != 0) {
@@ -3035,9 +3038,9 @@ int wmain(int argc, wchar_t** argv) {
       const CopySeen seen = copy_case({.folder = L"unit_copy_on", .value = L"1"});
       const bool no_line_at_init = seen.lines_at_init == 0;
       write_executes();
-      seen.plugin.game_started(&api);
+      seen.copy.plugin.game_started(&api);
       fake_executes();
-      Expect(seen.init_ok && (seen.plugin.block->rows_applied & copy_row) != 0 && no_line_at_init && Logged(", unit copy on")
+      Expect(seen.init_ok && (seen.copy.plugin.block->rows_applied & copy_row) != 0 && no_line_at_init && Logged(", unit copy on")
                  && Logged("renodx_attila64: site RIGID_WRITE_ENTRY 0x354cfe0: applied") && lines_with(ON_BOTH) == 1
                  && lines_with("unit copy: ") == 2 && seen.soldier == SEEN_LIVE && seen.rigid == SEEN_LIVE
                  && call_site(true) == SEEN_LIVE && call_site(false) == SEEN_LIVE
@@ -3071,7 +3074,7 @@ int wmain(int argc, wchar_t** argv) {
     // P4 the value key 0, and no value key (the default is 0): the row is in, its line says so, both sites pass on.
     for (const CopyCase& copy : {CopyCase{.folder = L"unit_copy_value_0", .value = L"0"}, CopyCase{.folder = L"unit_copy_no_value"}}) {
       const CopySeen seen = copy_case(copy);
-      Expect(seen.init_ok && (seen.plugin.block->rows_applied & copy_row) != 0 && lines_with(VALUE_0) == 1
+      Expect(seen.init_ok && (seen.copy.plugin.block->rows_applied & copy_row) != 0 && lines_with(VALUE_0) == 1
                  && lines_with("unit copy: ") == 1 && Logged("renodx_attila64: site RIGID_WRITE_ENTRY 0x354cfe0: applied")
                  && Logged(", unit copy on") && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_PASSED_ON
                  && UNIT_COPY_DEFAULT == 0,
@@ -3093,7 +3096,7 @@ int wmain(int argc, wchar_t** argv) {
       char changed_line[96];
       std::snprintf(changed_line, sizeof(changed_line), "renodx_attila64: site %s changed after we patched it", LABEL_WORDS[label]);
       Expect(seen.init_ok && Logged(changed_line) && lines_with(SITE_CHANGED) == 1 && lines_with("unit copy: ") == 1
-                 && (seen.plugin.block->rows_changed.load() & (copy_row | RowBit(ROW_LIST_WARM))) == RowBit(static_cast<Row>(SITES[label].row))
+                 && (seen.copy.plugin.block->rows_changed.load() & (copy_row | RowBit(ROW_LIST_WARM))) == RowBit(static_cast<Row>(SITES[label].row))
                  && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_PASSED_ON,
              "unit copy P6: a hook site of the two changed after we patched it keeps the game's copies in both, with "
              "the row's line");
@@ -3102,7 +3105,7 @@ int wmain(int argc, wchar_t** argv) {
     // site (the list warm row's hook, in) passes on.
     {
       const CopySeen seen = copy_case({.folder = L"unit_copy_row_out", .value = L"1", .off_key = ROW_INI_KEYS[ROW_UNIT_COPY]});
-      Expect(seen.init_ok && (seen.plugin.block->rows_applied & copy_row) == 0
+      Expect(seen.init_ok && (seen.copy.plugin.block->rows_applied & copy_row) == 0
                  && Logged("renodx_attila64: site RIGID_WRITE_ENTRY 0x354cfe0: skipped (OFF)") && Logged(", unit copy off")
                  && Logged("renodx_attila64: site LIST_WARM_ENTRY 0x354ca10: applied") && lines_with("unit copy: ") == 0
                  && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_PASSED_ON,
@@ -3118,7 +3121,7 @@ int wmain(int argc, wchar_t** argv) {
           Logged("renodx_attila64: unit copy: check: differs (size 120, record 0 of a soldier task), the game's copies run");
       const auto* soldier_record = reinterpret_cast<const PairsRecord*>(SOLDIER_WRITE_RECORD);
       write_executes();
-      seen.plugin.game_started(&api);
+      seen.copy.plugin.game_started(&api);
       fake_executes();
       Expect(seen.init_ok && key_line && check_line && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_PASSED_ON
                  && soldier_record->calls == 1 && lines_with(ON_BOTH) == 1 && call_site(true) == SEEN_PASSED_ON

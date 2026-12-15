@@ -1958,7 +1958,8 @@ int wmain(int argc, wchar_t** argv) {
     }
   };
   // The game's bytes back but for one bit of the byte at `changed` (0: none), one DLL copy loaded, the log emptied;
-  // the copy and its init's result (-1: not loaded).
+  // the copy, freed when the caller's binding of it goes out of scope (CaseCopy), and its init's result (-1: not
+  // loaded).
   const auto init_case = [&](const wchar_t* folder, uintptr_t changed) {
     for (size_t index = 0; index < HELD_RANGES.size(); ++index) {
       std::memcpy(at(HELD_RANGES[index].lo - SITE_MARGIN), game_bytes[index].data(), game_bytes[index].size());
@@ -1988,7 +1989,7 @@ int wmain(int argc, wchar_t** argv) {
     CreateDirectoryW(directory.c_str(), nullptr);
     const std::wstring target = directory + L"\\" + MODULE_NAME;
     Expect(CopyFileW(argv[1], target.c_str(), FALSE) != FALSE, "a copy of the plugin DLL");
-    const Plugin plugin = LoadPlugin(target.c_str());
+    const Plugin plugin = LoadUnpinnedPlugin(target.c_str());
     // One import of this copy pointed at a stand-in, when a case asked for it (fake_loader.hpp SwapImport); a case
     // checks that it took by swapped_import == nullptr.
     if (swapped_import != nullptr && plugin.init != nullptr && SwapImport(plugin, swapped_import, import_stand_in)) {
@@ -1998,7 +1999,7 @@ int wmain(int argc, wchar_t** argv) {
       const std::scoped_lock lock(log_mutex);
       log_lines.clear();
     }
-    return std::pair{plugin, ((plugin.init != nullptr) ? plugin.init(&api) : -1)};
+    return CaseCopy(plugin, ((plugin.init != nullptr) ? plugin.init(&api) : -1));
   };
   const auto logged_line = [](const std::string& line) {
     const std::shared_lock lock(log_mutex);
@@ -6879,7 +6880,7 @@ int wmain(int argc, wchar_t** argv) {
 
   // An init that leaves one call site's group out, `site`'s with `refusal` (`changed`: the byte changed before the
   // init, and back after it; 0: none): the site says so once and is the game's, every other group is in, the kernels
-  // and their slots are placed and stay. The copy, and whether all of that held.
+  // and their slots are placed and stay. The copy (moved out: the caller still calls it), and whether all of that held.
   const auto call_group_out = [&](const wchar_t* folder, uint32_t patch_mask, uint32_t code_mask, uintptr_t changed,
                                   const Site& site, Refusal refusal) {
     write_ini(true, true);
@@ -6887,35 +6888,36 @@ int wmain(int argc, wchar_t** argv) {
     failing_code_calls = code_mask;
     const uintptr_t memory = next_code();
     const size_t used_before = near_code_used;
-    const auto [plugin, result] = init_case(folder, changed);
+    CaseCopy copy = init_case(folder, changed);
     if (changed != 0) {
       *at(changed) ^= 1;
     }
     const std::string skipped = std::string("skipped (") + REFUSAL_WORDS[refusal] + ")";
-    return std::pair{plugin, failing_patch_calls == 0 && groups_in(plugin, result, 1, site, refusal)
-                                 && row_sites_are("applied", "applied",
-                                                  [&](const Site& other) -> const char* {
-                                                    return (other.label == site.label) ? skipped.c_str() : nullptr;
-                                                  })
-                                 && Logged("x87 maths slots 0x") && kernels_stand(memory)
-                                 && near_code_used - used_before == ROW_NEAR_CODE};
+    const bool out_alone = failing_patch_calls == 0 && groups_in(copy.plugin, copy.result, 1, site, refusal)
+                           && row_sites_are("applied", "applied",
+                                            [&](const Site& other) -> const char* {
+                                              return (other.label == site.label) ? skipped.c_str() : nullptr;
+                                            })
+                           && Logged("x87 maths slots 0x") && kernels_stand(memory)
+                           && near_code_used - used_before == ROW_NEAR_CODE;
+    return std::pair{std::move(copy), out_alone};
   };
   {
     // G-2: a byte of a call site's held game code right behind its own bytes (its compare window covers it).
-    const auto [plugin, out_alone] = call_group_out(
+    const auto [copy, out_alone] = call_group_out(
         L"group_call_held", 0, 0, GROUP_CALL_SITE.address + GROUP_CALL_SITE.length, GROUP_CALL_SITE, REFUSAL_NEIGHBOUR);
     Expect(out_alone, "group: a changed byte of a call site's held code refuses that site alone; every other call "
                       "site is applied, the kernels placed");
-    if (out_alone && plugin.game_started != nullptr) {
+    if (out_alone && copy.plugin.game_started != nullptr) {
       const auto started_with = [&](uintptr_t changed) {
         {
           const std::scoped_lock lock(log_mutex);
           log_lines.clear();
         }
         *at(changed) ^= 1;
-        plugin.game_started(&api);
+        copy.plugin.game_started(&api);
         *at(changed) ^= 1;
-        return plugin.block->rows_changed.load();
+        return copy.plugin.block->rows_changed.load();
       };
       // G-13 c, then b (the changed word stays set).
       Expect(started_with(GROUP_CALL_RANGE.hi - 1) == 0 && !Logged("changed after we patched it"),
@@ -6967,8 +6969,8 @@ int wmain(int argc, wchar_t** argv) {
   {
     // G-5: the loader refuses the third call site: the two before it and every one behind it are applied, and the
     // kernels they call stay.
-    const auto [plugin, out_alone] = call_group_out(L"maths_site_refused", 1U << (FIRST_CALL_SITE + GROUP_CALL), 0, 0,
-                                                    GROUP_CALL_SITE, REFUSAL_WRITE_FAILED);
+    const auto [copy, out_alone] = call_group_out(L"maths_site_refused", 1U << (FIRST_CALL_SITE + GROUP_CALL), 0, 0,
+                                                  GROUP_CALL_SITE, REFUSAL_WRITE_FAILED);
     Expect(out_alone, "group: a call site the loader refuses is out alone; the call sites behind it are still "
                       "written and the block stays");
     if (out_alone) {
@@ -7387,7 +7389,7 @@ int wmain(int argc, wchar_t** argv) {
   {
     // A byte of the 16-byte copy's site changed before the init: that call site alone is out, with a 0 for its
     // kernel's place in the store-forward kernels' line.
-    const auto [plugin, out_alone] =
+    const auto [copy, out_alone] =
         call_group_out(L"stlf_copy16_differs", 0, 0, copy16_site.address + game_code::CALL_SITE_SLOT_END, copy16_site,
                        REFUSAL_DIFFERS);
     Expect(out_alone && Logged("game code: stlf kernels 0 0x") && copy_windows_hold(COPY_ALL),
@@ -7511,7 +7513,7 @@ int wmain(int argc, wchar_t** argv) {
         std::tuple{L"sort_entry_margin", entry_site.address - (SITE_MARGIN / 2), REFUSAL_NEIGHBOUR}}) {
     // A byte of the site, or of the margin in front of it, changed before the init: the site alone is out, with no
     // kernel line of its form; the form keeps its slot, which the game's start still looks at.
-    const auto [plugin, out_alone] = call_group_out(folder, 0, 0, changed, entry_site, refusal);
+    const auto [copy, out_alone] = call_group_out(folder, 0, 0, changed, entry_site, refusal);
     const auto [slots, kernels] = maths_placed();
     uintptr_t entry = 0;
     if (out_alone) {
@@ -7521,27 +7523,28 @@ int wmain(int argc, wchar_t** argv) {
                && entry == kernels + game_code::SORT_ENTRY_ENTRY,
            "sort entry: the site with other bytes, or behind a changed byte, is out alone in its own words, with no "
            "kernel line; its form's slot is written all the same");
-    if (out_alone && plugin.game_started != nullptr) {
-      Expect(entry_slot_changed(plugin), "sort entry, game start: the slot of a form whose site is out is looked at");
+    if (out_alone && copy.plugin.game_started != nullptr) {
+      Expect(entry_slot_changed(copy.plugin),
+             "sort entry, game start: the slot of a form whose site is out is looked at");
     }
   }
   {
     // The loader refuses a call site in front of it in the table, the first one and then the sort result's second:
     // that site alone is out, the sort entry site behind it is written through its slot, and the block stays.
-    const auto [first_plugin, first_out] = call_group_out(L"sort_entry_first_call_refused", 1U << FIRST_CALL_SITE, 0, 0,
-                                                          SITES[CALL_SITES[0].label], REFUSAL_WRITE_FAILED);
+    const auto [first_copy, first_out] = call_group_out(L"sort_entry_first_call_refused", 1U << FIRST_CALL_SITE, 0, 0,
+                                                        SITES[CALL_SITES[0].label], REFUSAL_WRITE_FAILED);
     Expect(first_out && entry_site_written(),
            "sort entry: the first call site refused by the loader stops no later one: the sort entry site is written");
     refused_patch = [](uintptr_t at) { return at == SITES[LABEL_SORT_RESULT_75A49E].address; };
-    const auto [sort_plugin, sort_out] = call_group_out(L"sort_entry_sort_result_refused", 0, 0, 0,
-                                                        SITES[LABEL_SORT_RESULT_75A49E], REFUSAL_WRITE_FAILED);
+    const auto [sort_copy, sort_out] = call_group_out(L"sort_entry_sort_result_refused", 0, 0, 0,
+                                                      SITES[LABEL_SORT_RESULT_75A49E], REFUSAL_WRITE_FAILED);
     refused_patch = nullptr;
     Expect(sort_out && entry_site_written() && Logged("sort result kernel"),
            "sort entry: the sort result's second site refused by the loader is out alone: its first site and the "
            "sort entry site are written");
     refused_patch = [](uintptr_t at) { return at == SITES[LABEL_SORT_ENTRY_75A366].address; };
-    const auto [entry_plugin, entry_out] = call_group_out(L"sort_entry_refused", 0, 0, 0, entry_site,
-                                                          REFUSAL_WRITE_FAILED);
+    const auto [entry_copy, entry_out] = call_group_out(L"sort_entry_refused", 0, 0, 0, entry_site,
+                                                        REFUSAL_WRITE_FAILED);
     refused_patch = nullptr;
     Expect(entry_out && holds_game_bytes(entry_site) && !Logged("sort entry kernel") && Logged("sort result kernel"),
            "sort entry: its own site refused by the loader is out alone, the game's bytes, with no kernel line");
