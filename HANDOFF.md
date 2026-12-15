@@ -1489,8 +1489,8 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   text on fog in either edition; p22 text already in Dec 2025) + DOF exclusion [OURS]; N2 C-V' cells at exactly 1.25 x the
   model noise; N3 V3 on every synthetic / layer row + no-op / x0.5 self-tests; N4 remedy refs pass D1b + REF-c / C-W-c
   rows; N5 V' clamp tagged + INVALID rule. S-a..S-i. Numbers reproduce (recursion r 2.5: 0.719 / 0.417; delta's 0.75 /
-  0.43 ~4 % high). No new design round. [x] 07:5x coord erratum r970g_1213\erratum_v21d_1215.md (N1-N5 + S-a..S-h
-  adopted; S-i). [x] 07:5x STARTED rrv-4 CPU model (Opus High; r970g_1213\rrv4_1215\): D8 occluders vs Q4, sim_v21 3 arms
+  0.43 ~4 % high). No new design round. [x] 07:4x coord erratum r970g_1213\erratum_v21d_1215.md (N1-N5 + S-a..S-h
+  adopted; S-i). [x] 07:4x STARTED rrv-4 CPU model (Opus High; r970g_1213\rrv4_1215\): D8 occluders vs Q4, sim_v21 3 arms
   x M / Q / k / r x Talbot / pairwise, exact L(Q), built arm + ray cost, shared neighbour rule. Then rrv-1 harness + rrv-2
   judge (beside), rrv-3 job, rrv-5 Fable + Opus bars check, rrv-6 queue, rrv-7 decision.
   [x] 07:48 FREE API r1865 = Fable xHigh design delta: unified PT takes RTXDI's ReSTIR PT RR profile (3 SDK steps) as
