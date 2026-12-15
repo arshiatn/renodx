@@ -1624,6 +1624,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] owners for d_g6 Q5 (own specular decorrelation, later: coord) + Q7 (U8 R0 vs R1 vs R1 + profile: coord, with U8).
   [x] 09:03 FREE API bu3d = Fable xHigh check of the draft (bars / tests / math / form / R-1856 news; brief
   api_jobs\briefs\bu3d.md, WMI pid 28204, cap $12) -> ONE Opus check -> ATN's answers -> final brief.
+  [x] 09:06 R-1856 8b PREP DONE (Opus Medium, 6 min): fb1 plain 3FF09CFB / ref EDB05C2B (a20e3d957, /Brepro); byte check PASS
+  (byte_check_r1856fix_1215_8b.out: 14 rt_path* stems moved = fb12's; unified / NRD / reflections 0); pins EC48450C, moves
+  7DF55B58 ($PinsFileSha in fixb_common.ps1:13 + ns_fixb_job.ps1:56 re-pinned; backups *.before_8b_1215; judge 9E050C46
+  unchanged); dry runs fixb -Arm fb1 0 (6 rows; self-tests 48 / 42, 55 / 74) and ns -Arm fb1 0 (6 traces). [ ] low:
+  fixb_job.ps1 -SelfTest 25 / 26 (case 'fb1 ref, not built' :131 now holds since fb1 is built) -> point it at fb123 AFTER
+  r1856fix-8 (no job edit mid-lane; owner coord). [x] 09:06 QUEUED r1856fix-8b-fb1 [pic] STARTED (child pid 29916;
+  .before_r1856fix8b_1215; the job copies verdict_fixb.json to verdict_fixb_before_fb1.json itself) + #r1856fix-8b-ns HELD
+  with #r1856fix-7-ns until the build agent ends (timing alone).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
