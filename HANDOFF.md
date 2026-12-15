@@ -1151,6 +1151,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   - R-970: cause read approved (why M / X / PX gain 11-41 % v predicted) -> Opus xHigh at the next free slot; then U6 / C3.
   - Reviews: NO Sonnet reviewer beside Opus / Fable from now (memory feedback_designs_opus); Sonnet = readers + solo small
     re-checks. The confirm batch's review = Opus xHigh alone.
+  [x] 02:1x R-1856 r1856fix-4a DONE (r1856_1213\fixb_4a_1215.md 113BA33B): judge 02AE7767 (insertions only, 2093 / 2093 old
+  lines byte-equal; backup 932CB2FC); entries fixb / fixb-dry / fixb-selftest; old self-test 48 / 48 + 42 / 42, fixb-selftest
+  31 / 31 cases + 36 / 36 mutants, fixb-dry exit 0; P2 (e) coded from fable3 section 5 + opus_p2e_check (3 [OURS code] points);
+  D0 check SHOULD 3 in. Open: section pins (FIXB_TEXTS) + D0_SHA break on any design / D0 edit; main / follow re-judges run
+  the .before_fixb_1215 backup; (d) REVIEWs a pixel-equal-in-both tile (for r1856fix-5); full-res run time unmeasured.
+  [ ] 02:14 rev 5 author round STARTED (Opus xHigh; S\author_rev5_1215.md): design rev 5 (P2 (e) final + S2 / S3 / S5, D0
+  SHOULDs, ATN's Q1-Q3 decisions, Q4 pending), D0 suffix + left_seeds assert, judge re-pins + all self-tests. Then r1856fix-5
+  (Fable xHigh check of fixb code + one Opus check), then 4b job part, then r1856fix-7 GPU.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
