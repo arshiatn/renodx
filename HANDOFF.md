@@ -1710,6 +1710,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   Downloads\PerfFix771_A1_patch_for_Caesar_20261215.zip = 65 entries, 388,168 B, sha 6929b0e5; every entry = stage_1215b,
   testzip OK, scrub = only our MIT copyright lines; old 70-entry zip = cpatch_1214\package\zip_before_nomaths_1215.zip.
   [ ] ATN sends it (once, with Sol's). [ ] Sol v2 package: stamped plugin from atn-mods, v2 README, '16 V-cache threads'.
+  [x] 11:57 R-1856 FIX-10 DESIGN DONE (r1856_1213\d_r1856fix10_1215.md CEEC89CE; model q1b_model_1215\): word 'R-1856
+  (Q1b)' beside 1214b's FAIL; O + L parts on affected tiles (tau >= 0.01); L1 / L2 loosenings for ATN; likely NOT
+  RESOLVED; 13 rows ~2.2 GPU-min. [x] 11:59 Fable xHigh bars check STARTED on the free API (r1856fix10, -Usd 12, pid 9528).
+  [ ] one Opus check after it. [ ] ATN: Q-A (L1 / L2 one by one), Q-B (helper base-now FE10C8F1), Q-C (cell A compose).
+  [x] 11:58 R-1865 U3D BRIEF FINAL on the recommended picks (designs\b_u3d_1215.md cd83fdb7, 813 lines; '[pending ATN Qn]'
+  marks). [ ] ATN: Q1 / Q3-Q7 + W-G6g tolerance (1e-5 two-sided, or also the draft's 1e-6 one-sided). [ ] implementer.
+  [x] 11:58 SOL V2 PACKAGE agent STARTED (Opus High): stamped plugin from atn-mods HEAD, v2 README, Discord text fix.
+  [x] 12:00 R-1867 agent STARTED (Opus High): which TW games draw grass as SOLID_INSTANCE + mask design (d_r1867_1215.md).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
