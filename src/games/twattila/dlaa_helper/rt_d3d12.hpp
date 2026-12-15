@@ -13013,16 +13013,17 @@ class RtScene12 {
     denoisers = std::format("{}{}{}{}", nrd_denoised ? ", NRD SIGMA" : "", nrd_ambient ? ", NRD AO" : "", nrd_bounce_.denoiser ? ", NRD Light Bounce" : "",
                             nrd_reflections_.denoiser ? ", NRD reflections" : "");
 #endif
+    // The drawn grass's word early: the bridge's status line holds 255 characters.
     const bool dynamic_built = units_built || units_clustered || drawn_built;
-    status_ = std::format("Ray tracing ({}{}): every frame {:.2f} M triangles (terrain {:.2f}, grass and leaves {:.2f}; {}; drawn grass {}) | {} meshes ({} new, {} "
+    status_ = std::format("Ray tracing ({}{}): every frame {:.2f} M triangles (drawn grass {}; terrain {:.2f}, grass and leaves {:.2f}; {}) | {} meshes ({} new, {} "
                           "micromaps, {} MB), {} + {} placed instances ({} with those kept){}, {:.1f} M triangles",
                           dxr12_ ? "DXR 1.2" : "DXR 1.1", denoisers, static_cast<double>(dynamic_built ? dynamic_triangles : 0u) / 1.0e6,
+                          drawn_built ? (drawn_refitted ? "refitted" : "rebuilt") : "none",
                           static_cast<double>(dynamic_built ? terrain_triangles : 0u) / 1.0e6,
                           static_cast<double>(dynamic_built ? grass_triangles : 0u) / 1.0e6,
                           units_clustered ? std::format("{} clusters ({} from templates), {} compact draws of {} sets", clusters_built, templated_built,
                                                         compact_drawn, sets_.size())
                                           : (units_built ? (units_refitted ? "refitted" : "rebuilt") : "none"),
-                          drawn_built ? (drawn_refitted ? "refitted" : "rebuilt") : "none",
                           meshes_.size(), built, micromaps_built, bytes >> 20, instance_count, placed_drawn, placed_written_,
                           ptlas_ != nullptr ? std::format(" (partitioned TLAS: {} changed)", ptlas_changes) : std::string(),
                           static_cast<double>(triangles) / 1.0e6);
