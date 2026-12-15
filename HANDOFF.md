@@ -1743,6 +1743,10 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   = picks, Q2 pros / cons + NVIDIA guidance asked (design agent resumed). ATN 12:1x 'use extra subagents for them': NEW
   rows + agents R-1869 CPU tooltips pros / cons (Opus xHigh, branch cputips_1215), R-1870 CPU vs PerfFix scope double
   check (Opus xHigh), R-1871 Discord table in the old form (Opus Medium). Plan 1432 ids, 2 old problems.
+  [x] 12:2x R-1867 Q2 FOR ATN appended (designs\d_r1867_1215.md, backup .before_q2_1215): A normal BLAS vs B 5th cluster
+  BLAS = same picture; A low risk, Attila bytes equal, avoids the unsorted-cluster trap (smoke 3.6 -> 194 ms, WH3 grass 225
+  vs 5 ms); B shader change. NVIDIA public docs (web read 12:2x: vk_animated_clusters README, RTXMG ClusterTess.md): CLAS
+  for frequently changing meshes, but triangles must be spatially grouped; static -> triangle BLAS. Pick A stands.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
