@@ -1671,6 +1671,17 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [x] 09:3x DROPPED ITEM FOUND + STARTED: r1856fix-10 (cell B statistic amendment, live since ATN's Q1 (b) 02:09, never
   started) -> Opus xHigh design (S\r1856_1213\d_r1856fix10_1215.md) -> Fable xHigh bars + one Opus check -> run on the
   reserved FRAME0s. [ ] open R-1856 lines: -9 (motion), -16, -17, -18 (owner coord, after -10's design).
+  [x] 09:30 R-970 OPUS CHECK of the D8 ruling = AMEND (r970g_1213\opus_d8_check_1215.md, saved by coord): D8 FAILED upheld
+  (localisation + grass cause reproduced: t3 PX 0.0776 vs 0.0778 with the quarter); MUST M1: C-T20 at N2's exact 0.1952 x 2,
+  NOT 0.25 and NOT the [OURS] 0.12 pair; S1-S7 (S2 / S3 QE wording; S4 D8' data rule; S5 trim 7 block-F rows; S7 side
+  finding). Rulings: pruning refusal UPHELD, QE after stage 0 UPHELD, block F never skips on C-V' alone UPHELD. [x] 09:32
+  ERRATUM ADDENDUM appended (erratum_v21d_1215.md 51b87802 -> e5120709, .before_d8_1215): M1 + D9-T + S5 ADOPTED (coord:
+  those 7 rows feed only 3.7 step 5, which cannot fire with D8 failed; re-run ~1.3 GPU min if a D8' opens it) -> rows 57-59,
+  <= 11.1 GPU min. [x] 09:33 rrv-1 HARNESS STARTED (Opus High; new tree r970g_1213\harness_rrv\, rrg untouched; V1 / V2
+  bit-equal vs rrg). [ ] rrv-2 judge (Opus High) at the next free slot, [ ] rrv-3 job (Opus Medium), [ ] rrv-0a Remix read
+  (coord, gates rrv-7), [ ] rrv-5 Fable + Opus, rrv-6 queue, rrv-7 + QE to ATN. [x] 09:33 S7 -> NEW plan row R-1867 (drawn
+  grass RT_DYNAMIC | RT_GRASS in SOLID_INSTANCE meets NO_GRASS rays; Rome II / WH-style captures; Attila unaffected; owner
+  coord, TW helper lane; .before_r1867_1215; plan_check 1428 ids, 2 old problems).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
