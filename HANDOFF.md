@@ -1412,6 +1412,18 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   High GPU implementer; spec boilplant_1213\opus_check_bpfix_1214.md :59-73; worktree D:\RenoDX_wt\m2boil_1215 branch
   m2boil_1215 from origin/helper_ab_1201 d8868d295; bars before data; report scratch\m2boil_1215\m2_report_1215.md) -> Opus
   review -> merge into helper_ab_1201. Unblocks S8 (an add-on may send unified PT only after M2 passes).
+  [x] 07:1x R-1866 S1 a64_ab FIX DONE (r1866_1215\fix_s1_ab_1215.md; proofs fix_s1_proof\): a64_ab dfc69d4e -> 243f2e44
+  (backup .before_ho_1215; coord read the 20-line diff: fine). Plugin-Has reads the staged DLL's plugin block image (version
+  2, size, 32 zero bytes, core_wanted; exactly one match, else off) -> $EpHoOn = bit 6: e0f6ffb3 / eb53a5fe / fa472a28 0x0f,
+  69af7980 (R-1866) 0x4f. E10 switch = HandOver=1 or (row in and $EpHoOn); pdchoff unchanged. Offline: 6 old starts (confirm
+  pdca / nbnw3r HOFF / nbnw3rpdkp0, pre-Discord pdchoff / pdchon, b11 nbnw3r) read byte-equal E10 lines; new-plugin start =
+  SYNTHETIC fixture (F7 logs not kept) passes with 'switch on'; old AB on it FAILS (mutant); cross-DLL checks fail as they
+  should. Re-pinned: run_batches_1214 :42 (4007b02f -> cab930ad), run_cpatch_1214 :67 + .f1_1215 :67 (d3a87c03 ->
+  50594e42), ru1b_1215\patched\run_cpatch_1214 :62 (6bcb0b20 -> 6c5c5e2d); pins_cpatch_1214.tsv :6 comment still says
+  dfc69d4e (tsv itself pinned a8bf6a0e: leave). run_batches -DryRun exit 0 (batches_1214\dry_20261215_070803). NOTES: re-
+  analysing an e0f6ffb3 run after a new plugin is staged needs -PluginDll = that start's DLL; on a new plugin an Off arm
+  needs HandOver=0 (pdchoff / HOFF nbnw3r become switch-on). [ ] the first real new-plugin start confirms (owner coord).
+  Plan R-1866: open = NITs only.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
