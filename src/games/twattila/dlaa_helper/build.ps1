@@ -301,11 +301,17 @@ if ($rtxdi_found) {
 }
 # The reference build's RTXDI GI contest (RENODX_TW_REUSE_RTXDI; rt_path.hlsli RtxdiPackTexel, ReuseTexel with REUSE_RTXDI)
 # and the boiling filter's whole plant (RENODX_TW_REUSE_BOIL_PLANT's hybrid build, rt_path.hlsli BOIL_PLANT_WHOLE) with
-# its forced-empty control (RENODX_TW_REUSE_BOIL_PLANT_EMPTY, BOIL_PLANT_EMPTY).
-Remove-Item "$out\rt_reuse_rtxdi_pack.h", "$out\rt_reuse_rtxdi.h", "$out\rt_reuse_rtxdi_omm.h", "$out\rt_reuse_boil_plant.h", "$out\rt_reuse_boil_plant_empty.h" -ErrorAction SilentlyContinue
+# its forced-empty control (RENODX_TW_REUSE_BOIL_PLANT_EMPTY, BOIL_PLANT_EMPTY), the kept plant (RENODX_TW_REUSE_BOIL_PLANT_KEEP,
+# BOIL_PLANT_KEEP) with its control, and the unified mode's twins of the four (-D UNIFIED_PT, *_unified_plant*).
+Remove-Item "$out\rt_reuse_rtxdi_pack.h", "$out\rt_reuse_rtxdi.h", "$out\rt_reuse_rtxdi_omm.h", "$out\rt_reuse_boil_plant*.h" -ErrorAction SilentlyContinue
 if ($rtxdi_found -and $env:RENODX_TW_REFERENCE_BUILD) {
-  Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REUSE_BOIL -D BOIL_PLANT_WHOLE -Fh "$out\rt_reuse_boil_plant.h" -Vn RT_REUSE_BOIL_PLANT "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-  Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REUSE_BOIL -D BOIL_PLANT_WHOLE -D BOIL_PLANT_EMPTY -Fh "$out\rt_reuse_boil_plant_empty.h" -Vn RT_REUSE_BOIL_PLANT_EMPTY "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+  foreach ($mode in @(@('', 'rt_reuse_boil_plant'), @('UNIFIED_PT', 'rt_reuse_boil_unified_plant'))) {
+    foreach ($plant in @(@('', ''), @('BOIL_PLANT_EMPTY', '_empty'), @('BOIL_PLANT_KEEP', '_keep'), @('BOIL_PLANT_KEEP BOIL_PLANT_EMPTY', '_keep_empty'))) {
+      $defines = "$($mode[0]) REUSE_BOIL BOIL_PLANT_WHOLE $($plant[0])".Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
+      $name = "$($mode[1])$($plant[1])"
+      Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -Fh "$out\$name.h" -Vn $name.ToUpper() "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+    }
+  }
   Dxc -nologo -T cs_6_5 -E main -O3 -D REUSE_RTXDI_PACK -I "$rtxdi\Include" -Fh "$out\rt_reuse_rtxdi_pack.h" -Vn RT_REUSE_RTXDI_PACK "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -D REUSE -D REUSE_TESTS -D REUSE_RTXDI -I "$rtxdi\Include" -Fh "$out\rt_reuse_rtxdi.h" -Vn RT_REUSE_RTXDI "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 -D REUSE -D REUSE_TESTS -D REUSE_RTXDI -D OPACITY_MICROMAPS -I "$rtxdi\Include" -Fh "$out\rt_reuse_rtxdi_omm.h" -Vn RT_REUSE_RTXDI_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"

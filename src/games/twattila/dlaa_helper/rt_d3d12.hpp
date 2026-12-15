@@ -335,12 +335,19 @@
 #define RENODX_RTXDI_GI 1
 #endif
 #if defined(RENODX_REFERENCE) && defined(RENODX_RTXDI) && __has_include("rt_reuse_boil_plant.h")
-// The boiling filter's whole plant (RENODX_TW_REUSE_BOIL_PLANT's hybrid build, tests; build.ps1 compiles it with
-// RENODX_TW_REFERENCE_BUILD set and the RTXDI copy found): rt_path.hlsli BOIL_PLANT_WHOLE, and its probe's readback.
+// The boiling filter's whole plant (RENODX_TW_REUSE_BOIL_PLANT's builds, tests; build.ps1 compiles them with
+// RENODX_TW_REFERENCE_BUILD set and the RTXDI copy found): rt_path.hlsli BOIL_PLANT_WHOLE, its controls and the unified
+// mode twin's, and its probe's readback.
 #include <DirectXPackedVector.h>
 
 #include "rt_reuse_boil_plant.h"
 #include "rt_reuse_boil_plant_empty.h"
+#include "rt_reuse_boil_plant_keep.h"
+#include "rt_reuse_boil_plant_keep_empty.h"
+#include "rt_reuse_boil_unified_plant.h"
+#include "rt_reuse_boil_unified_plant_empty.h"
+#include "rt_reuse_boil_unified_plant_keep.h"
+#include "rt_reuse_boil_unified_plant_keep_empty.h"
 #define RENODX_BOIL_PLANT 1
 #endif
 // The bridge recorder (tests only: build.ps1 writes rt_recorder_build.h with RENODX_TW_RECORDER_BUILD set): RENODX_TW_RECORD's
@@ -1324,14 +1331,30 @@ class RtScene12 {
     }
 #endif
 #if defined(RENODX_BOIL_PLANT)
-    // Its whole plant (none: the plant bit runs rt_reuse_boil's x 100), or with RENODX_TW_REUSE_BOIL_PLANT_EMPTY (tests)
-    // its forced-empty control: the same plant, dropped always by the filter's own write (rt_path.hlsli BOIL_PLANT_EMPTY).
-    // A build of its own: reuse_tests has no free bit.
+    // Its whole plant and the unified mode twin's (none: the plant bit runs rt_reuse_boil's or its twin's x 100), with
+    // RENODX_TW_REUSE_BOIL_PLANT_KEEP (tests) the plant RTXDI's math keeps (rt_path.hlsli BOIL_PLANT_KEEP), and with
+    // RENODX_TW_REUSE_BOIL_PLANT_EMPTY (tests) their forced-empty control: the same plant, dropped always by the filter's
+    // own write (BOIL_PLANT_EMPTY). Builds of their own: reuse_tests has no free bit.
     boil_plant_empty_ = GetEnvironmentVariableW(L"RENODX_TW_REUSE_BOIL_PLANT_EMPTY", nullptr, 0) != 0;
-    const std::span<const unsigned char> plant_code =
-        (boil_plant_empty_ ? std::span<const unsigned char>(RT_REUSE_BOIL_PLANT_EMPTY) : std::span<const unsigned char>(RT_REUSE_BOIL_PLANT));
+    boil_plant_keep_ = GetEnvironmentVariableW(L"RENODX_TW_REUSE_BOIL_PLANT_KEEP", nullptr, 0) != 0;
+    // [plant, empty, keep, keep + empty] x [hybrid, unified twin]
+    const std::array<std::array<std::span<const unsigned char>, 2>, 4> plant_codes = {{
+        {RT_REUSE_BOIL_PLANT, RT_REUSE_BOIL_UNIFIED_PLANT},
+        {RT_REUSE_BOIL_PLANT_EMPTY, RT_REUSE_BOIL_UNIFIED_PLANT_EMPTY},
+        {RT_REUSE_BOIL_PLANT_KEEP, RT_REUSE_BOIL_UNIFIED_PLANT_KEEP},
+        {RT_REUSE_BOIL_PLANT_KEEP_EMPTY, RT_REUSE_BOIL_UNIFIED_PLANT_KEEP_EMPTY},
+    }};
+    const auto& [plant_code, plant_unified_code] = plant_codes[(boil_plant_keep_ ? 2 : 0) + (boil_plant_empty_ ? 1 : 0)];
     if (!MakePso(plant_code.data(), plant_code.size(), &reuse_boil_plant_pipeline_)) {
       reuse_boil_plant_pipeline_.Reset();
+    }
+    if (!MakePso(plant_unified_code.data(), plant_unified_code.size(), &reuse_boil_plant_unified_pipeline_)) {
+      reuse_boil_plant_unified_pipeline_.Reset();
+    }
+    // The probe's wave sizes (the filter's groupshared sums depend on them).
+    if (D3D12_FEATURE_DATA_D3D12_OPTIONS1 options1 = {};
+        SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &options1, sizeof(options1)))) {
+      boil_wave_lanes_ = {options1.WaveLaneCountMin, options1.WaveLaneCountMax};
     }
 #endif
 #if defined(RENODX_REGIR)
@@ -6054,6 +6077,12 @@ class RtScene12 {
         if (reuse && !unified_gi && reuse_boil_pipeline_ && !hybrid_boil_off) {
           constants.reuse_tests |= REUSE_TEST_BOIL;
         }
+#if defined(RENODX_BOIL_PLANT)
+        // The plant's tests (reference builds): the switch leaves the mode's filter off too (the twin's plant-only rows).
+        if (unified_gi && hybrid_boil_off) {
+          constants.reuse_tests &= ~REUSE_TEST_BOIL;
+        }
+#endif
         if (unified_gi && pairing_) {
           const D3D12_UNORDERED_ACCESS_VIEW_DESC pairing_view = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                                  .Buffer = {.NumElements = static_cast<UINT>(pairing_->GetDesc().Width / 4)}};
@@ -6591,13 +6620,15 @@ class RtScene12 {
           if (reuse_boil_pipeline_ && (constants.reuse_tests & (REUSE_TEST_BOIL | REUSE_TEST_BOIL_PLANT)) != 0) {
 #if defined(RENODX_BOIL_PLANT)
             ID3D12PipelineState* boil_state = gi_state(reuse_boil_pipeline_.Get());
-            // The hybrid's whole plant (rt_path.hlsli BOIL_PLANT_WHOLE, or its forced-empty control) and its probe (tests):
-            // the plant's 8 x 8 group of this frame's reservoirs copied before and after the filter every 16th frame and its
-            // rays' origins before it, said once a slot's list has come round: the middle texel's W, M, light and hit; the
-            // group's stored non-zero texels and their mean light x W; and the filter's input count, the texels that enter
-            // its mean non-zero (a stored non-zero weight or a surface: the plant's weight-1 fillers and the plant itself).
-            // The unified mode keeps its twin's x 100.
-            const bool plant = reuse_boil_plant_pipeline_ && !unified_gi && (constants.reuse_tests & REUSE_TEST_BOIL_PLANT) != 0;
+            // The whole plant (rt_path.hlsli BOIL_PLANT_WHOLE, its keep or forced-empty builds; the unified mode's frames
+            // the twin's) and its probe (tests): the plant's 8 x 8 group of this frame's reservoirs copied before and after
+            // the filter every 16th frame and its rays' origins before it, said once a slot's list has come round: the middle
+            // texel's W, M, light and hit; the group's stored non-zero texels and their mean light x W; and the filter's
+            // input count, the texels that enter its mean non-zero (a stored non-zero weight or a surface: the plant's
+            // weight-1 fillers and the plant itself).
+            ID3D12PipelineState* const plant_pipeline =
+                (unified_gi ? reuse_boil_plant_unified_pipeline_.Get() : reuse_boil_plant_pipeline_.Get());
+            const bool plant = plant_pipeline != nullptr && (constants.reuse_tests & REUSE_TEST_BOIL_PLANT) != 0;
             const uint32_t plant_x = shared.rt_bounce_width / 2;
             const uint32_t plant_y = shared.rt_bounce_height / 2;
             const uint32_t group_x = plant_x & ~7u;
@@ -6608,7 +6639,7 @@ class RtScene12 {
             constexpr size_t PROBE_BEFORE_REGIONS = 3;
             constexpr uint64_t PROBE_REGIONS = PROBE_BEFORE_REGIONS + 2;
             if (plant) {
-              boil_state = reuse_boil_plant_pipeline_.Get();
+              boil_state = plant_pipeline;
             }
             if (boil_probe_frame_ != UINT32_MAX && frame > boil_probe_frame_ + SLOTS) {
               const D3D12_RANGE read = {.Begin = 0, .End = PROBE_REGIONS * PROBE_REGION};
@@ -6673,6 +6704,8 @@ class RtScene12 {
                   }
                   said += ';';
                 }
+                said += std::format(" Waves of {} to {} lanes.{}{}", boil_wave_lanes_[0], boil_wave_lanes_[1],
+                                    (boil_probe_unified_ ? " The unified twin's plant." : ""), (boil_plant_keep_ ? " The kept plant (x 40)." : ""));
                 const D3D12_RANGE written = {};
                 boil_probe_readback_->Unmap(0, &written);
                 slow_report_ += said;
@@ -6737,6 +6770,7 @@ class RtScene12 {
             if (probe) {
               copy_group(1);
               boil_probe_frame_ = frame;
+              boil_probe_unified_ = unified_gi;
             }
 #endif
           }
@@ -15524,12 +15558,16 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> reuse_tests_pipeline_;  // the reuse's (REUSE_TESTS)
   ComPtr<ID3D12PipelineState> reuse_boil_pipeline_;  // its boiling filter (REUSE_BOIL; RTXDI builds)
 #if defined(RENODX_BOIL_PLANT)
-  ComPtr<ID3D12PipelineState> reuse_boil_plant_pipeline_;  // its whole plant (BOIL_PLANT_WHOLE; reference builds)
-  bool boil_plant_empty_ = false;                          // that pipeline is the forced-empty control's (BOIL_PLANT_EMPTY)
+  ComPtr<ID3D12PipelineState> reuse_boil_plant_pipeline_;          // its whole plant (BOIL_PLANT_WHOLE; reference builds)
+  ComPtr<ID3D12PipelineState> reuse_boil_plant_unified_pipeline_;  // the unified mode twin's (rt_reuse_boil_unified_plant*)
+  bool boil_plant_empty_ = false;                                  // those are the forced-empty control's (BOIL_PLANT_EMPTY)
+  bool boil_plant_keep_ = false;                                   // those plant what RTXDI's math keeps (BOIL_PLANT_KEEP)
+  std::array<uint32_t, 2> boil_wave_lanes_ = {};                   // the device's wave lanes, min and max (the probe's line)
   // The plant probe (tests): the plant's 8 x 8 group of this frame's reservoirs before and after the filter and of its
-  // rays' origins before it, its frame (UINT32_MAX: no copy in flight).
+  // rays' origins before it, its frame (UINT32_MAX: no copy in flight) and whether the twin's plant ran there.
   ComPtr<ID3D12Resource> boil_probe_readback_;
   uint32_t boil_probe_frame_ = UINT32_MAX;
+  bool boil_probe_unified_ = false;
 #endif
   // Torch Light in Path-Traced GI (PT DI step 3; RTXDI builds): the ReGIR build, its cells (u76), rt_lights' torch light at
   // the render pixels (u75, made while the row asked within HISTORY_FRAMES), the last paths request that asked and

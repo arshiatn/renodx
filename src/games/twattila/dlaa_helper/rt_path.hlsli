@@ -2485,16 +2485,20 @@ void ProbeTexel(uint2 id) {
 // 32 lanes or more (RTXDI_BOILING_FILTER_MIN_LANE_COUNT, unchecked inside): narrower waves (Intel at 8 / 16, WARP) skip
 // it, a uniform test before its barriers [OURS: (a) RTXDI's header has no form below 32 lanes (Utils\BoilingFilter.hlsli
 // :18-21, :42); Intel / WARP keep today's GI until C39b runs the twin there; ATN 12-12 Q2]. REUSE_TEST_BOIL_PLANT
-// (tests): the middle texel's W x 100 first. BOIL_PLANT_WHOLE (the reference build's rt_reuse_boil_plant, the hybrid's
-// only; the host takes it for REUSE_TEST_BOIL_PLANT): x 100 left an empty reservoir empty (the T39 scenes' bounce is
+// (tests): the middle texel's W x 100 first. BOIL_PLANT_WHOLE (the reference build's rt_reuse_boil_plant and, for the
+// unified mode's twin, rt_reuse_boil_unified_plant; the host takes it for REUSE_TEST_BOIL_PLANT): x 100 left an empty
+// reservoir empty (the T39 scenes' bounce is
 // mostly the sky's, their reservoirs W 0 / M 0: R-1819), so it plants a whole one instead: the middle texel's surface
 // gets a sample straight off it (light 1, M 1) at 10000 x its group's mean weight, and every other empty surface texel of
 // its 8 x 8 group enters the filter's mean at weight 1 (its input only, never stored), so the filter must drop the plant
 // when at least 42 of the group's 64 texels are surfaces or hold a non-zero weight (k >= 41 others: P (k - 40) > 41 S).
 // BOIL_PLANT_EMPTY (its forced-empty control, rt_reuse_boil_plant_empty; the host's for
 // RENODX_TW_REUSE_BOIL_PLANT_EMPTY): the same plant and filter inputs, the plant dropped always by the filter's own
-// write, so a plant run byte-equal to it says the filter dropped the plant on every frame (W1-D, 12-14) [OURS: test
-// inputs, the plant and its control; RTXDI has neither].
+// write, so a plant run byte-equal to it says the filter dropped the plant on every frame (W1-D, 12-14). BOIL_PLANT_KEEP
+// (the must-keep arm, rt_reuse_boil_plant_keep*; RENODX_TW_REUSE_BOIL_PLANT_KEEP): the plant at 40 x its group's mean
+// instead, which RTXDI's math keeps at any group (40 (k + 1) > 41 (k + 40) never holds), so the filter must keep it and
+// its forced-empty run must differ (R-1819 M2, 12-15) [OURS: test inputs, the plants and their control; RTXDI has
+// none].
 // The unified mode's twin (UNIFIED_PT: rt_reuse_boil_unified; U3 item 11, unified_pt.md A00.9.7, A9.6) runs at every
 // legal wave size, no skip: src: RTXDI-Library Utils\BoilingFilter.hlsli :18-21, :37-59 (its two stages and threshold,
 // read as the reference, not copied). deviation: each wave's sums go to the slot of its own first lane's thread (64
@@ -2502,7 +2506,8 @@ void ProbeTexel(uint2 id) {
 // 64 in order, because HLSL promises no lane <-> thread layout (R-1796 S1: RTXDI's slot = thread / lanes assumes waves
 // of consecutive threads; a driver packing waves by rows or quads would share slots and leave others unwritten) and
 // every legal wave (4 to 128 lanes, DirectX-Specs HLSL_SM_6_6_WaveSize.md :50-54) must run it. The sums are RTXDI's at
-// any layout: at 32 lanes w0 + w1 with zeros between (adding 0 is exact), so the same drops.
+// any layout: at 32 lanes w0 + w1 with zeros between (adding 0 is exact), so the same drops. Its plants take the same
+// filter inputs (filter_weight) and their control ORs `planted` after the twin's second barrier.
 // CONTROL_BOIL_TWIN (tests, a control build): the hybrid's rt_reuse_boil built with the twin's code, for item 11 (a)'s
 // 5090 row (the twin bit-equal to RTXDI's filter at 32 lanes, mode off on both sides).
 #if defined(UNIFIED_PT) || defined(CONTROL_BOIL_TWIN)
@@ -2517,9 +2522,6 @@ groupshared float boil_mean;
 #include "Rtxdi/Utils/BoilingFilter.hlsli"
 #endif
 #if defined(BOIL_PLANT_WHOLE)
-#if defined(BOIL_TWIN)
-#error "BOIL_PLANT_WHOLE is the hybrid's (RTXDI's filter) plant only"
-#endif
 groupshared float boil_plant_weights[64];  // the plant group's filter inputs, a slot a thread (the middle texel's 0)
 #endif
 static const float BOIL_STRENGTH = 0.2f;  // RTXDI's (0, 1]: a texel above (10 / 0.2 - 9 =) 41 x its group's mean
@@ -2556,7 +2558,12 @@ void BoilTexel(uint2 id, uint2 local) {
       reservoir.hit = origin + normal * min(0.5f, 0.5f * FirstRange());
       reservoir.hit_normal = -normal;
       reservoir.light = 1.f;
-      reservoir.weight = 10000.f * ((counted > 0u) ? others / (float)counted : 1.f);
+#if defined(BOIL_PLANT_KEEP)
+      const float plant_scale = 40.f;
+#else
+      const float plant_scale = 10000.f;
+#endif
+      reservoir.weight = plant_scale * ((counted > 0u) ? others / (float)counted : 1.f);
       reservoir.count = 1.f;
       StoreReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id, reservoir, normal);
       filter_weight = Luminance(reservoir.light) * reservoir.weight;
@@ -2583,7 +2590,11 @@ void BoilTexel(uint2 id, uint2 local) {
 #if defined(BOIL_TWIN)
   // The group's mean non-zero weight: each wave's sum and count in its first lane's slot (every other slot 0), then
   // thread 0 adds the 64.
+#if defined(BOIL_PLANT_WHOLE)
+  const float boil_weight = filter_weight;
+#else
   const float boil_weight = Luminance(reservoir.light) * reservoir.weight;
+#endif
   const uint group_index = local.x + local.y * 8u;
   const float wave_weight = WaveActiveSum(boil_weight);
   const uint wave_count = WaveActiveCountBits(boil_weight > 0.f);
@@ -2602,7 +2613,11 @@ void BoilTexel(uint2 id, uint2 local) {
     boil_mean = (group_count > 0u) ? group_weight / (float)group_count : 0.f;
   }
   GroupMemoryBarrierWithGroupSync();
+#if defined(BOIL_PLANT_EMPTY)
+  const bool drop = (boil_weight > boil_mean * (10.f / BOIL_STRENGTH - 9.f)) || planted;
+#else
   const bool drop = boil_weight > boil_mean * (10.f / BOIL_STRENGTH - 9.f);
+#endif
 #elif defined(BOIL_PLANT_EMPTY)
   // The filter's call stays the left operand: every lane must run its barriers and wave sums (`planted || ...` would
   // skip them on the plant's lane).
