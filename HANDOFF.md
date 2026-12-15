@@ -1092,6 +1092,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   3 keep mutant 19 both forms; 4 assert left_seeds == judge left; 5 carry what T4 clean rests on; 6 before r1856fix-7: flag f
   outside 0..1, a bound = MUST 2 form change = own round), 9 NIT. [ ] NEXT: ONE Opus xHigh check of D0 + this ruling (points:
   the suffix ruling, SHOULD 6) when fewer than 3 agents run (cap 3 + 1; running: RU1 fix, 4a, P2 (e) Opus check).
+  [x] 01:3x Opus D0 check STARTED (S\opus_d0_check_1215.md).
+  [x] 01:3x CAESAR RU1 FIX DONE (cpatch_1214\fix3_ru1_1215.md): new RU1 block 0x8026d0 (SOFT_COLLISION_OBJECT::fill_object_lists,
+  2nd hottest A1 block; clear of all 3689 windows + 4411 literals of B1r, windows_b1r.tsv fa67288d; only 17 A1 blocks sit in
+  windows, all contact masks); DLL 057aeb74 (.text 4e8288e9c029bae5), census_expect_ru1 2367058f, pins a8bf6a0e; preflight
+  window_guard.py 567c9b62 (P / P2 / RU1); C-G1 prints the 'contact split: off' cause; runner f19119f3 '-Only RU1 -O1Start
+  <dir>' + wrapper run_cpatch_ru1only_1215.ps1 3872b4b0 (chain -CaesarRunner); proof 945136ca PASS 24 cases, anproof 6 / 6,
+  dry runs OK. [ ] Sonnet High review running (cpatch_1214\rv4_sonnet_ru1_1215.md). Then: stop queue 9 (idle, pid 21872), ONE RU1
+  start via the chain: run_batches_1214.ps1 -StartAt caesar -CaesarGo -CaesarRunner <wrapper>, then restart queue 9.
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
