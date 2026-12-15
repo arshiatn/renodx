@@ -802,13 +802,15 @@ int main() {
   std::printf("\n  its held inputs:");
   for (const bool stands : held_inputs) std::printf(" %d", stands ? 1 : 0);
   const auto same = [](uint64_t first, uint64_t second) { return (first == second) ? "same" : "differ"; };
-  std::printf("\n  light 10 vs 11 %s; 12 vs 12's shown %s, 12's shown vs 13 %s, 13 vs 14 %s; 14 vs 15 %s, 15 vs 16 %s, 16 vs 17's other"
-              " draw %s, 17's vs 18's other draw %s; 19 vs 19's shown %s, 19's shown vs 20 %s; 21 vs 21's shown %s, 22's smoothed SH vs 24's"
-              " %s; texel_centre after 13 %.1f, 14 %.1f\n",
+  std::printf("\n  light 10 vs 11 %s; 12 vs 12's shown %s, 12's shown vs 13 %s, 13 vs 14 %s; 14 vs 15 %s, 15 vs 16 %s,"
+              " 16 vs 17's other draw %s, 17's vs 18's other draw %s; 19 vs 19's shown %s, 19's shown vs 20 %s;"
+              " 21 vs 21's shown %s, 22's smoothed SH vs 24's %s; texel_centre after 13 %.1f, 14 %.1f\n",
               same(lights[10], lights[11]), same(lights[12], shown_looks[12]), same(shown_looks[12], lights[13]),
               same(lights[13], lights[14]), same(lights[14], lights[15]), same(lights[15], lights[16]),
-              same(lights[16], other_draws[17]), same(other_draws[17], other_draws[18]), same(lights[19], shown_looks[19]), same(shown_looks[19], lights[20]),
-              same(lights[21], shown_looks[21]), same(held_smoothed_sh[22], held_smoothed_sh[24]), texel_centres[13], texel_centres[14]);
+              same(lights[16], other_draws[17]), same(other_draws[17], other_draws[18]),
+              same(lights[19], shown_looks[19]), same(shown_looks[19], lights[20]),
+              same(lights[21], shown_looks[21]), same(held_smoothed_sh[22], held_smoothed_sh[24]),
+              texel_centres[13], texel_centres[14]);
   CHECK("P2", kept_args == std::vector<bool>(KEPT_ARGS.begin(), KEPT_ARGS.end()));
   CHECK("P2", held_inputs == std::vector<bool>(HELD_INPUTS.begin(), HELD_INPUTS.end()));
   // Must differ (the controls: each look a held call repeats carries a bounce of its own).
