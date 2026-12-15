@@ -1895,6 +1895,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   check, rrv-5 Opus check); NO new non-merge agent. WAITING for ATN's word: R-1867 implementer, fix-10 10e Opus check +
   10g, rrv-6, R-1824 L5, R-1875. Merge-only queue after: spfix_1215 -> atn-mods, R-1874 / R-1682 prep + hab -> atn-mods,
   branch / worktree cleanup.
+  [x] 17:3x R-970 rrv-5 OPUS CHECK = PASS, no MUST, rrv-6 MAY start (S\opus_rrv5_check_1215.md A96C5C44; selftest 36 / 101 / 91
+  reproduced; M1-M5 + S1 / S2 + NITs done; fixture change in M4 confirmed a fixture fix; 3 / 5 hand mutants killed, 2
+  survivors on the strict side). rrv-6 WAITS for ATN's word (merge-only rule). Open, owner = rrv author, apply as one
+  batch before rrv-6 (then re-pin JOB:4 / :42 + selftest / DryRun / Simulate): [ ] Fable S3-S8 + 6 NITs (fable_rrv5_1215.md);
+  [ ] O-S1 reference-tile 0.26 % case + mutant; [ ] O-S2 pin N4's factor from below (clean_extra 0.00073 or MC unit);
+  [ ] O-S3 record: tiles read ~3.8 true SE (looser than G, not stricter); [ ] O-S4 header: shared synth seeds -> clean
+  guard looser side (~2.1 % / 1.4 % rms); [ ] NITs J:65 '~6-8 %', duplicate D1a case, job header 6.06 GB / ~6.5 min.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
