@@ -1766,6 +1766,17 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   other reuse rows; 27 RR twins + G6 code + W-G6a-i + M2f dropped; bars B1-B14 changed / new (5.10); GPU ~300 min (worst
   ~335), VRAM +1.67 GB at 4K DLAA; ~985 / 1970 agent min all in. [ ] ATN Q8 / Q9 / Q10 (picks (a) / (a) / (a)).
   [ ] Fable xHigh (subscription) + one Opus check of 5.10 at the next free GPU-plan slot (3 + 1 full now).
+  [x] 12:4x SOL V2 PACKAGE READY (Opus High; report sol_v2_1215\report_sol_v2_1215.md, saved by coord): Downloads\
+  RenoDX_Attila64_Plugin_v2_for_Sol_20261215.zip 269,711 B sha 868db1e9; release plugin from 6eaa74b2d (code = F7's 69af7980,
+  .text equal), privately recorded; README v2 + LICENSE (+ Sol 1.3.28 sort and CORE-MATH notices); -Test -Elf: run 2 all
+  PASS, run 1 soldier_pool_test ABORT at 'vegetation I-2 (g)' (0xC0000409; 1 of 7 runs). Message fixed (16 V-cache; coord:
+  hand-over 'frame time unchanged' -> '~0.9 ms (~2 %) slower', backup .before_hoff_1215). [x] NEW row R-1872 + agent
+  (Opus xHigh, branch spfix_1215): root-cause the abort; harness bug or real pool bug; Sol's send waits for it.
+  [x] 12:33 R-1856 FIX-10 REV 2 (d_r1856fix10_1215.md E3D33C1A, 455 lines; runner rev2_runs.py copied to q1b_model_1215):
+  M1 reading C (X1 / X2 / X3 / X8b FAIL 100 / 100 / 100 / 85), M2 L1 text, M3 clamp [r, 1] default + (a) [0, 1] dated as a
+  switch (X4b no-op FAIL 100 / 100 under (b), PASS under (a)) -> new ATN Q-D (pick (a)); no-ops 0 / 500 FAIL; cell A 12-14
+  PASS ran on hab_ref 79043FD5. [x] 12:4x 10a judge + 10b control + 10c dry STARTED (Opus xHigh). [ ] 10e Opus check.
+  [ ] ATN Q-A (re-asked with M2's text) / Q-D.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
