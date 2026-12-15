@@ -1274,6 +1274,18 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   flicker; if nothing reaches one step, nothing is built and ATN picks (QE). ATN questions QA-QG (my-pick lines in section 8).
   [ ] ONE Opus xHigh check at the next free slot (queue: r1856fix-5 Opus check first, then this). Free API spent: $21.45
   of $89.52 (~$68 left).
+- [x] 04:4x CAESAR RU1 F1 LANDED: Opus xHigh delta check = LAND, 0 MUST (cpatch_1214\ru1b_1215\opus_f1_delta_1215.md 5ff8ea2c:
+  patch -> d3a87c03 verified, 21 adversarial guard cases exit 2, evidence re-run same bytes 394580b8, M-FMf2 citations hold,
+  pass rule written before data). Live run_cpatch_1214.ps1 f19119f3 -> d3a87c03 (patch 99d3752c; backup .before_f1_1215);
+  guard ffd6b476, baseline 22513687, evidence c17328e2 / 394580b8 pinned in the runner. SHOULD 3 added BEFORE the start:
+  ru1_2_prediction_1215.md 80e6f0d9 -> edece1b0 (one start only; a 'same' is never outvoted; bytes in force named; backup
+  .before_s3_1215). Record (both readings, C-G2): rv2 M1 alone = INCONCLUSIVE (the LOS clause); F1 = a state divergence
+  with the A/A LOS guard holding -> tonight's 01:49 RU1 = 'consistent under F1', NOT the pass; the pass = RU1-2's DONE line.
+  d_cpatch_1214.md :373 left as is (pinned by the frozen h_cpatch.tsv); this entry is the C-G2 record. Real-wrapper dry run
+  OK (all 6 golden pins, kept O1 VALID, A/A 3 of 3, dry RU1 VALID, CPATCH_1214 DRY RUN OK). [ ] RU1-2 START once no build
+  runs (now: cmake / fxc / ninja from R-1866 + R-1854 = 'not quiet'). [ ] F2 later (owner coord): delta SHOULD 1 strict
+  LOS chain (a duplicated L line fooled the gap check offline), SHOULD 2 missing start.json + full shas, NITs, det_pair
+  wording + design section 8 for every lane.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
