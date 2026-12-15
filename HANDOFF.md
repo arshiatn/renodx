@@ -1286,6 +1286,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   runs (now: cmake / fxc / ninja from R-1866 + R-1854 = 'not quiet'). [ ] F2 later (owner coord): delta SHOULD 1 strict
   LOS chain (a duplicated L line fooled the gap check offline), SHOULD 2 missing start.json + full shas, NITs, det_pair
   wording + design section 8 for every lane.
+- [ ] 04:5x R-1866 CODE DONE (scratch\r1866_1215\code_r1866_1215.md): branch r1866_1215 tip cc05a2b25 (base 54a58abad, pushed, NOT
+  merged): CORE_WANTED_DEFAULT holds CORE_HAND_OVER_POINT (point 2 off), HAND_OVER_ROW_MEASURED true + HAND_OVER_DEFAULT,
+  addon BATTLE_HAND_OVER_DEFAULT; settings REVISION 7 clears a saved BattleHandOver once (deviation from my brief: every
+  saved 0 today is the old hidden default, never a player's choice; an Off saved after the update survives). Builds addon64
+  49ff6538 / addon32 64307f5b / plugin 69af7980 (exit 0); plugin -Test -Elf 24 PASS, tw_unit_shadows x86 + amd64 pass,
+  render_mt_defaults match (control on old addon.cpp 3 mismatches), static_checks 0. NOT run: 3 new F7 GPU cases (117 / 53
+  / 117). [ ] Opus xHigh review running (r1866_1215\rv_opus_r1866_1215.md) -> F7 via queue -> merge into atn-mods.
+  [ ] 04:4x r1856fix-5 ONE Opus check running (r1856_1213\opus_fix5_check_1215.md). Queue: R-970 V21 design Opus check.
+  RU1-2 runs in the first window with NO agent running (after R-1854 / fix-5 check / R-1866 review end).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
