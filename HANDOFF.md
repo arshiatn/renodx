@@ -17,12 +17,12 @@
 
 - [ ] 12-15 ~19:2x ATN (Ultra, no agent cap): "Let's finish these first then I tell you to continue the GPU plan": first the paused / stopped work
   and his list; the GPU plan, R-1878, the U3d implementer (R-1865), rrv-6 (R-970) and the game batches (R-1876 incl.) wait for his word (owner: coord).
-- [ ] IN FLIGHT 12-15 ~20:1x (owner: coord): R-907 part A MERGED atn-mods dc91ccff8 19:57 (left: branch / worktree deletes, links alone first;
+- [x] IN FLIGHT 12-15 ~20:1x (owner: coord): R-907 part A MERGED atn-mods dc91ccff8 19:57 (left: branch / worktree deletes, links alone first;
   R-907); R-1863 OMM helper fix (Opus High on sdk_1214_helper -> helper 124, all four smoke parts rerun, code review, merge; M7 Tales rows + NIT #989
   before sdk_1214 -> atn-mods; R-1863); R-1867 ONE Opus xHigh check of the amendment (then apply, reruns, Nsight cost, merge; R-1867); ms35lmem
   Fable xHigh on the free API (R-1824 L5; then ONE Opus check; gates R-811); P14 NS-P14 (~30 GPU min; then the always-on fix cost to ATN; R-801);
   disk + unmerged inventory written (scratch\disk_1215\inventory.md; SAFE deletes = coord; ASK = R-1886).
-- [ ] NEXT (owner: coord): the independent checker (Opus xHigh, read only) + a fresh 'anything lost?' check of this cleanup, fixes from both
+- [x] NEXT (owner: coord): the independent checker (Opus xHigh, read only) + a fresh 'anything lost?' check of this cleanup, fixes from both
   (R-1879); the coord's held notes (scratch\hcw_1215\coord_pending_1215.md) go in after this commit.
 - [ ] ATN's open questions (plan 10 (add) '12-15 cleanup' list): Discord v2 re-run pins (a) / (b), threads n = 2 / 3, R-1876 builds lane
   first or later (R-1876); merged branches mass delete (R-1882, list scratch\hcw_1215\merged_branches_1215.txt) + the never-merge /
@@ -37,14 +37,14 @@
   P14 NS-P14 done, forest re-time next (R-801); disk SAFE 57.85 GB deleted + DLL hard links +339 GB C: / +56 GB D: (R-1886);
   Discord v3 redo n = 2 + five columns + legend, R-1876 builds running, batch ~01:00-02:00 on ATN's word (R-1876); ms35lmem Fable on
   the free API (R-1824). Memory: next free helper tag 125.
-- [ ] 12-15 20:2x cleanup CHECKS RUNNING (owner: coord): independent checker -> scratch\hcw_1215\hcw_check.md and fresh 'anything
+- [x] 12-15 20:2x cleanup CHECKS RUNNING (owner: coord): independent checker -> scratch\hcw_1215\hcw_check.md and fresh 'anything
   lost?' -> scratch\hcw_1215\fresh_check.md, both on frozen copies (after_*_e4cd.md); then fixes, then the full report to ATN (R-1879).
 
 - [x] 12-15 20:2x DISCORD V3 PREPARED (texts_1215\discord_v3_1215.md + _main / _threads PNG + CSV; job discord_v2_1215\
   run_discord_v2_1215.ps1, dry run exit 0): 26 fresh starts (2 a cell, 3 for ctb c / d) ~131 min, 1.56 GB C:; 12-14 = drift
   check only (fresh range +- 2 sigma [OURS]); five new columns from existing logs (CPU ms, 0.1 % low, stutters > 2.5x median
   [OURS], peak RAM, load s), grouped + legend (messages 1,719 / 1,012 / 1,769 chars). d (12-14): HDR10 + CPU rows, NO ray
-  tracing, no helper, DLSS off, zz_capture.addon64 loaded (test add-on players don't have). [ ] a64_ab prep (Opus High):
+  tracing, no helper, DLSS off, zz_capture.addon64 loaded (test add-on players don't have). [x] a64_ab prep (Opus High):
   lb7ctbcw / lb7ctbdw WPR kinds for -WprVolley + d without zz_capture if no check needs it (R-1876). [ ] after the batch: zip
   of tables + legend + both replay files in Downloads; Sol / Caesar messages in Claude's own voice (R-1885).
 
@@ -52,7 +52,7 @@
   (-WprVolley unblocked); zz_capture out of d (NoZz; idle cost < 1 us a frame, not d's 2.3 ms); d32 cell (both CCDs, n = 2) via the
   job's 'D32 CPU RULE SWITCH' block (test exe rule only -> All, schtasks End / Run CPUSetSetter per ATN 12-07, restore in finally +
   marker file); 31 starts ~168 min (33 / ~180 min with -WprVolley + 3.4 GB ETL on D:); PFXA control exists now (+SMK / REC ~18 min),
-  CS1T / CS1P / CS1A blocked until CS1P. [ ] d = the add-on's full SDR button setup (Rendering Mode SDR + preset + Output SDR, coord
+  CS1T / CS1P / CS1A blocked until CS1P. [x] d = the add-on's full SDR button setup (Rendering Mode SDR + preset + Output SDR, coord
   pick: Output SDR alone keeps nearly all HDR10 GPU work) being seeded (R-1876).
 - [x] 12-15 20:3x CLEANUP CHECKER = FIX FIRST (scratch\hcw_1215\hcw_check.md; FIXED 21:1x, box below): MUST 1 R-1542 compact lost 'tpl step 19' + 'check
   R-1546's 3 tooling edits'; MUST 2 the 16 per-game ARCHIVED plans' prose 'not done / left / pending' lists unchecked (troy:217
@@ -65,6 +65,12 @@
   S-3 -> R-807, sun fog clip pair -> R-840 (33), R-1861 F2 + row text, R-846 (2), R-1623 Q1c-N5, R-828 H0, R-1874 GF8, R-1547
   T-GAIN, R-1602, R-969 / R-1819 void starts; SHOULD R-026; NITs. [ ] ATN Q R-1916 (won't-get features of the archived plans + WH3
   calls) goes into the full report to ATN (owner coord, R-1879).
+
+- [x] 12-15 21:1x HELD NOTES 2 IN (scratch\hcw_1215\coord_pending_1215.md 'Held 20:46', now in their rows): helper MERGED helper_ab_1201
+  28c665def, helper 125 BC36447C all smoke parts PASS, hab_merge_1213 junctions -> sdk_1214 externals (R-1863); R-1867 review APPROVE
+  WITH NITS, fix round + 2-version BLAS running (R-1867); PFXA + CS1P staged, SDR seed done, batch 34 starts ~207 min + M7 b (R-1876);
+  ms35lmem FAIL stands (Fable + Opus), ATN's pick (R-1824 / R-811). Memory: next free helper tag 126; free API ~$5.21 left.
+- [ ] IN FLIGHT 12-15 21:1x (owner: coord): R-1867 fix round (R-1867); P14 forest re-time alone (R-801); the full report to ATN (R-1879).
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
