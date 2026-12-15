@@ -6023,6 +6023,37 @@ class RtScene12 {
         constexpr bool unified_gi = false;
         const auto gi_state = [](ID3D12PipelineState* hybrid) { return hybrid; };
 #endif
+#if defined(HYBRID_RTXDI_PERMUTATION) || defined(HYBRID_RTXDI_HISTORY)
+        // R-1856's fix lane arms (rt_path.hlsli HYBRID_RTXDI_*; lab builds only): the hybrid's first frame with the arm's
+        // gate open (Ray Reconstruction), said once with the arm's name and switches (the job's per-row proof).
+        if (!hybrid_arm_said_ && reuse && !unified_gi && (constants.flags & PATH_PERMUTE) != 0) {
+          hybrid_arm_said_ = true;
+          constexpr std::string_view HYBRID_ARM = "fb"
+#if defined(HYBRID_RTXDI_PERMUTATION)
+                                                  "1"
+#endif
+#if defined(HYBRID_RTXDI_TEMPORAL_SEARCH)
+                                                  "2"
+#endif
+#if defined(HYBRID_RTXDI_HISTORY)
+                                                  "3"
+#endif
+              ;
+          constexpr std::string_view HYBRID_ARM_SWITCHES = ""
+#if defined(HYBRID_RTXDI_PERMUTATION)
+                                                           " HYBRID_RTXDI_PERMUTATION"
+#endif
+#if defined(HYBRID_RTXDI_TEMPORAL_SEARCH)
+                                                           " HYBRID_RTXDI_TEMPORAL_SEARCH"
+#endif
+#if defined(HYBRID_RTXDI_HISTORY)
+                                                           " HYBRID_RTXDI_HISTORY"
+#endif
+              ;
+          slow_report_ += std::format("{}[TW ray tracing] r1856fix arm {}:{} (hybrid ReSTIR GI under Ray Reconstruction) from frame {}",
+                                      (slow_report_.empty() ? "" : "\n"), HYBRID_ARM, HYBRID_ARM_SWITCHES, frame);
+        }
+#endif
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
         // U3 item 4's arm (RENODX_TW_UNIFIED_PAIRED: REUSE_UNIFIED_PAIRED; the mode's reuse keeps its random neighbours until
         // Q-U3 names a default): Falcor's paired-neighbour patterns, uploaded at the first mode frame that asks and kept
@@ -15633,6 +15664,9 @@ class RtScene12 {
   bool sharc_depth_tried_ = false;
   bool sharc_depth_reported_ = false;
   bool sharc_depth_twin_said_ = false;
+#if defined(HYBRID_RTXDI_PERMUTATION) || defined(HYBRID_RTXDI_HISTORY)
+  bool hybrid_arm_said_ = false;  // R-1856's fix lane arm line said (lab builds only)
+#endif
 #if defined(TRACE_TEST_SHARC_DIRTY)
   // Not the census's SHARC_SENTINEL: a census that reads this read the buffers, not its own unwritten read-back.
   static constexpr UINT SHARC_DIRTY = 0x5A5A5A5Au;
