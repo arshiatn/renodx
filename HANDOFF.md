@@ -106,6 +106,14 @@
   stricter C2 clause named to ATN. READY on a quiet PC: gate_chain.ps1 (KATs fix4 40A57749, then the cost gate; exit 0 = merge
   requirement holds), then test merge into helper_ab_1201 (owner: coord) (R-1867).
 
+- [x] 12-16 00:3x ATN answered all 30 (scratch\hcw_1215\q\atn_answers_1216.md; recorded in the plan, q\answers_applied_1216.md; new rows
+  R-1917..R-1922; Q8 rule in section 0 (add)); memory: API jobs capped at credit left minus $1, runner refuses -NoCap (ATN 12-16).
+- [x] 12-16 00:3x R-1867 gate chain on fix4 PASSED (P1 -1.892 ms, P2 -0.566 ms, 8 / 8 gate rows); branch deletes DONE (358 origin /
+  362 local, 0 errors; R-1921); NVIDIA + Sol drafts and the Q7 / Q10 / Q11 / Q14 / Q24 answers sent to ATN (R-1917, R-1918, R-1922).
+- [ ] 12-16 00:34 GAME BATCH RUNNING (owner: coord): Discord v3 -WprVolley (34 starts + 2 WPR, ~3.6 h, pid 15756, run_20261216_003452),
+  then R-1863 M7b Tales + R-1867 WH3 key check; after it: R-1867 merge (helper 126 + smoke), disk deletes per Q28 (R-1920), Discord
+  zip + packages (R-1885), then the GPU plan (R-1878, R-1865, R-970) (R-1876).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
