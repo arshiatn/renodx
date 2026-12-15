@@ -1819,6 +1819,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   hand; pre-push ran) -> noted, not repeated. Worktrees merge_b1r_1215 + D:\RenoDX_wt\prediscord_b1r_1214: 9 + 9 links
   removed alone (rescan 0), worktrees removed, branches deleted local + origin. [x] tooltips agent: rebase + Square Roots
   tooltip + R-1873 Pack Warm drop -> cputips2_1215. R-1867 Q1 -> S (ATN: 'what NVIDIA does, do that').
+  [x] 16:51 SAVE (ATN: 'save everything before the 5-hour limit'): the limit hit ~13:5x and stopped 6 agents, all work
+  saved in their transcripts: 7-day dropped audit (read-only), tooltips rebase + R-1873 Pack Warm drop (worktree
+  cputips_1215, mid-change), rrv-5 Fable, U3d 5.10 Fable (+ NVIDIA's way for Q8-Q10), fix-10 10a judge code (mid self-test
+  block), R-1872 soldier_pool_test abort (repro loop). [x] 16:5x all 6 resumed by message. State: atn-mods 736fc0d65 (B1r
+  in); Caesar zip READY (5ba13d14); Sol v2 waits for R-1872 + R-1873, then re-package; ATN sends both when fully done.
+  Open ATN items: none (R-1867 S, Pack Warm drop, fix-10 Q-A / Q-D, Q8-Q10 NVIDIA's way all answered).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
