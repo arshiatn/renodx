@@ -1,22 +1,31 @@
 # R-1867 rerun 12-15 (opus_r1867_amend_check_1215.md section 5): K1p' 4 runs, B2a 12 (+ up to 18 base), B2b 4 (+ up to
 # 4 fix default), one job, one harness, under one shared GPU lock (correctness work, no timing). 4K, RR preset F (HARNESS_RR=6
 # in B2; the KAT mode sets its own RR).
-#   powershell -NoProfile -ExecutionPolicy Bypass -File kat_job.ps1 [-Only <name,...>]
+#   powershell -NoProfile -ExecutionPolicy Bypass -File kat_job.ps1 [-Only <name,...>] [-FixHelper <build folder> -FixPin <sha8>]
+#     [-Scratch <testbin\scratch folder>]
+# R-1867 fix round (12-15 21:0x): -FixHelper / -FixPin name a later fix build (run folder run_<its suffix>), judged by the
+# frozen judge through judge_pinned.py (only its fix pin set to -FixPin); -Scratch names the staged harness's folder
+# (r1867f_: HARNESS_DRAWN_GRASS_FLIP=3 added, every other mode as r1867_'s). KAT P2 (RENODX_TW_NO_CLUSTERS) runs after
+# K1p's four, for K1' / K2-K6 on P2 (the drawn grass's versions and the units' BLAS both refit there).
 # Run folders D:\RenoDX_runs\r1867_1215\run_base / run_fix (the staged harness, helpers base 66682DF3 / fix 0CECE050, D3D12Core
 # and nvngx_dlss from build\tw_rt_harness, nvngx_dlssd 310.9.16 from the Streamline SDK). Outputs in
 # D:\RenoDX_runs\r1867_1215\kat_<stamp>\: <run>.txt (harness stdout), <run>_helper.log, probe .rays / .hits, B2's .dig (digests
 # only, no raw dumps), job.log (pins, judge sha, one line per run), judge.txt (the frozen judge's verdict).
 # The extra runs come from the frozen judge's NEED lines (B2a (iii): 3 base runs at a time up to 12; B2b (2): 1 fix default
 # run at a time up to 3).
-param([string]$Only = '')
+param([string]$Only = '', [string]$FixHelper = 'tw_dlaa_helper_fix', [string]$FixPin = '0CECE050', [string]$Scratch = 'r1867_')
 $ErrorActionPreference = 'Stop'
 $JudgeSha8 = '3E9AA3C0'
 $tw = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw'
-$scratch = Join-Path $tw 'testbin\scratch\r1867_'
+$scratch = Join-Path $tw "testbin\scratch\$Scratch"
 $root = 'D:\RenoDX_runs\r1867_1215'
 $wt = 'D:\Dev\renodx\.claude\worktrees\r1867_1215'
 $judge = Join-Path $PSScriptRoot 'kat_r1867_judge.py'
-$helpers = @{ base = '66682DF3'; fix = '0CECE050' }
+$helpers = @{ base = '66682DF3'; fix = $FixPin.ToUpper() }
+$folders = @{ base = 'tw_dlaa_helper_base'; fix = $FixHelper }
+$runDirs = @{ base = 'run_base'; fix = 'run_' + ($FixHelper -replace '^tw_dlaa_helper_', '') }
+# The frozen judge, or (another fix build) the frozen judge with its fix pin set to that build's.
+$judgeArgs = if ($helpers.fix -eq '0CECE050') { @($judge) } else { @((Join-Path $PSScriptRoot 'judge_pinned.py'), $helpers.fix) }
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
 $out = Join-Path $root "kat_$stamp"
 New-Item -ItemType Directory -Force $out | Out-Null
@@ -27,13 +36,13 @@ $sha = (Get-FileHash $judge -Algorithm SHA256).Hash.Substring(0, 8)
 if ($sha -ne $JudgeSha8) { Say "judge $sha is not the frozen ${JudgeSha8}: stop"; exit 3 }
 Say "judge $sha (frozen)"
 foreach ($arm in @('base', 'fix')) {
-  $run = Join-Path $root "run_$arm"
+  $run = Join-Path $root $runDirs[$arm]
   New-Item -ItemType Directory -Force (Join-Path $run 'D3D12') | Out-Null
   Copy-Item (Join-Path $scratch 'bin\tw_rt_harness.exe') $run -Force
   Copy-Item 'D:\Dev\renodx\build\tw_rt_harness\D3D12\D3D12Core.dll' (Join-Path $run 'D3D12') -Force
   Copy-Item 'D:\Dev\renodx\build\tw_rt_harness\nvngx_dlss.dll' $run -Force
   Copy-Item 'C:\Users\arshi\Documents\Nvidia(myself)\streamline-sdk-v2.14.16\bin\x64\nvngx_dlssd.dll' $run -Force
-  $helper = Join-Path $wt "build\tw_dlaa_helper_$arm"
+  $helper = Join-Path $wt "build\$($folders[$arm])"
   Copy-Item (Join-Path $helper 'renodx-tw-dlaa64.exe'), (Join-Path $helper '*.dll') $run -Force
   $hsha = (Get-FileHash (Join-Path $run 'renodx-tw-dlaa64.exe') -Algorithm SHA256).Hash.Substring(0, 8)
   Say "pin $arm helper $hsha harness $((Get-FileHash (Join-Path $run 'tw_rt_harness.exe') -Algorithm SHA256).Hash.Substring(0, 8)) dlssd $((Get-FileHash (Join-Path $run 'nvngx_dlssd.dll') -Algorithm SHA256).Hash.Substring(0, 8))"
@@ -53,7 +62,9 @@ $runs = @(
   @('kat_base_P1', 'base', '', @("HARNESS_KAT_R1867=$out\kat_base_P1")),
   @('kat_fix_P1', 'fix', '', @("HARNESS_KAT_R1867=$out\kat_fix_P1")),
   @('kat_base_P1_ptlas', 'base', '', @("HARNESS_KAT_R1867=$out\kat_base_P1_ptlas", 'RENODX_TW_PTLAS=1')),
-  @('kat_fix_P1_ptlas', 'fix', '', @("HARNESS_KAT_R1867=$out\kat_fix_P1_ptlas", 'RENODX_TW_PTLAS=1'))
+  @('kat_fix_P1_ptlas', 'fix', '', @("HARNESS_KAT_R1867=$out\kat_fix_P1_ptlas", 'RENODX_TW_PTLAS=1')),
+  @('kat_base_P2', 'base', '', @("HARNESS_KAT_R1867=$out\kat_base_P2", 'RENODX_TW_NO_CLUSTERS=1')),
+  @('kat_fix_P2', 'fix', '', @("HARNESS_KAT_R1867=$out\kat_fix_P2", 'RENODX_TW_NO_CLUSTERS=1'))
 )
 foreach ($path in @('P1', 'P2')) { foreach ($k in 1..3) { foreach ($arm in @('base', 'fix')) { $runs += , (B2 "b2a_${arm}_${path}_$k" $arm $path $false) } } }
 foreach ($path in @('P1', 'P2')) { foreach ($arm in @('base', 'fix')) { $runs += , (B2 "b2b_${arm}_${path}_1" $arm $path $true) } }
@@ -61,7 +72,7 @@ if ($Only) { $wanted = $Only -split ','; $runs = @($runs | Where-Object { $wante
 
 function Run-One($r) {
   $name, $arm, $harness_args, $envs = $r
-  $run = Join-Path $root "run_$arm"
+  $run = Join-Path $root $runDirs[$arm]
   $freeGb = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
   while ($freeGb -lt 7) { Say "free RAM $([math]::Round($freeGb, 1)) GB < 7: waiting"; Start-Sleep 30; $freeGb = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB }
   $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -103,7 +114,7 @@ try {
   if (-not $Only) {
     # The frozen judge's NEED lines: B2a extra base runs, then B2b extra fix default runs, until none is left.
     for ($round = 0; $round -lt 8; $round++) {
-      $need = @(& python -I $judge $out | Where-Object { $_ -match '^NEED ' })
+      $need = @(& python -I @judgeArgs $out | Where-Object { $_ -match '^NEED ' })
       if (-not $need) { break }
       foreach ($line in $need) {
         Say $line
@@ -119,5 +130,5 @@ try {
   Exit-GpuLock -Record $record
   Say 'lock released'
 }
-& python -I $judge $out | Tee-Object -FilePath (Join-Path $out 'judge.txt')
+& python -I @judgeArgs $out | Tee-Object -FilePath (Join-Path $out 'judge.txt')
 Say "done: $out"

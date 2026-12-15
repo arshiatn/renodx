@@ -1,6 +1,8 @@
 """R-1867 cost report from cost_job.ps1's six runs (tools\\tw\\nsight\\runs\\r1867_<P>_<A|B|A2>).
 
-Usage: python cost_table.py <nsight runs folder>
+Usage: python cost_table.py <nsight runs folder> [<prefix> (r1867)]
+R-1867 fix round (12-15): <prefix>_P1_B3 when it exists (the fix with three drawn grass layouts in turn, cost_job.ps1
+-FirstSight) is printed beside B as B3 and B3 - A: reported, not gated.
 Two sources a run:
 - Nsight GPU Trace table (table.txt): GPU ms a frame by pass over the traced frames, and "all".
 - The helper's own D3D12 timestamps (the harness's per-frame "GPU ms: scene .. TLAS .. trace .. bounce .. reflections ..
@@ -16,6 +18,7 @@ import statistics
 import sys
 
 RUNS = sys.argv[1]
+PREFIX = sys.argv[2] if len(sys.argv) > 2 else "r1867"
 STAGES = ("scene", "TLAS", "trace", "bounce", "reflections", "DI")
 SCENE_PASSES = ("clusters (NVAPI)", "AS builds (BLAS, TLAS)", "place", "sway", "compact", "scene data")
 
@@ -49,21 +52,25 @@ def helper(name):
 
 
 for path in ("P1", "P2"):
-    names = {tag: f"r1867_{path}_{tag}" for tag in ("A", "B", "A2")}
+    names = {tag: f"{PREFIX}_{path}_{tag}" for tag in ("A", "B", "A2", "B3") if tag != "B3" or os.path.exists(os.path.join(RUNS, f"{PREFIX}_{path}_B3", "table.txt"))}
     tables = {tag: table(n) for tag, n in names.items()}
     helpers = {tag: helper(n) for tag, n in names.items()}
+    first_sight = "B3" in names
     print(f"== {path}: Nsight frames traced A {tables['A'][1]}, B {tables['B'][1]}, A' {tables['A2'][1]}; helper frames A {helpers['A'][1]}, "
-          f"B {helpers['B'][1]}, A' {helpers['A2'][1]}; status B {helpers['B'][2][:3]}")
-    print(f"{'row':28} {'A':>8} {'Aprime':>8} {'B':>8} {'B-A':>8} {'noise':>7} opus     {'2sig':>7} gate")
+          f"B {helpers['B'][1]}, A' {helpers['A2'][1]}; status B {helpers['B'][2][:3]}" +
+          (f"; B3 (three layouts, reported) traced {tables['B3'][1]}, helper frames {helpers['B3'][1]}, status {helpers['B3'][2][:3]}" if first_sight else ""))
+    print(f"{'row':28} {'A':>8} {'Aprime':>8} {'B':>8} {'B-A':>8} {'noise':>7} opus     {'2sig':>7} {'gate':14}" + (f" {'B3':>8} {'B3-A':>8}" if first_sight else ""))
     rows = [(r, "nsight") for r in tables["A"][0] if r in tables["B"][0] and r in tables["A2"][0]]
     rows += [(s, "median") for s in STAGES + ("sum",)] + [(s, "max") for s in ("scene", "sum")]
     for row, kind in rows:
         if kind == "nsight":
             a, a2, b = (tables[t][0][row] for t in ("A", "A2", "B"))
+            b3 = tables["B3"][0].get(row) if first_sight else None
             label = row
         else:
             i = 0 if kind == "median" else 1
             a, a2, b = (helpers[t][0][row][i] for t in ("A", "A2", "B"))
+            b3 = helpers["B3"][0][row][i] if first_sight else None
             label = f"helper {row} {kind}"
         mean_a = (a + a2) / 2
         noise = max(abs(a - a2), 0.01 * mean_a)
@@ -75,4 +82,5 @@ for path in ("P1", "P2"):
             gate = "PASS" if b <= mean_a + sig2 else "FAIL"
         elif row in ("scene build (Nsight)",) or (kind == "median" and row == "scene"):
             gate = ("PASS" if b <= mean_a + max(0.10, sig2) else "FAIL") + ("" if path == "P1" else " (P2: noise only)")
-        print(f"{label:28} {a:8.3f} {a2:8.3f} {b:8.3f} {d:+8.3f} {noise:7.3f} {opus:8} {sig2:7.3f} {gate}")
+        print(f"{label:28} {a:8.3f} {a2:8.3f} {b:8.3f} {d:+8.3f} {noise:7.3f} {opus:8} {sig2:7.3f} {gate:14}" +
+              (f" {b3:8.3f} {b3 - mean_a:+8.3f}" if b3 is not None else ""))
