@@ -1570,6 +1570,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   final at ATN's answers (Q1 / Q3 / Q4 / Q5 / Q6 + the S8 line); code waits for r1856fix_1215's outcome; then bars /
   judge (Fable xHigh + one Opus check). [x] 08:2x STARTED Opus xHigh code review of r1856fix_1215 lab arms
   (r1856_1213\rv_opus_r1856fix_1215.md), before r1856fix-7.
+  [x] 08:4x R-1856 ARMS CODE REVIEW = RUN, 0 MUST (r1856_1213\rv_opus_r1856fix_1215.md F0C1533B): every arm = RTXDI's exact
+  form (offset table recomputed; RTXPT's copy and b67f61cd differ only in names / comments); RR gate sound (PATH_PERMUTE only
+  from RT_PATH_RECONSTRUCTED, sent only for bridge.reconstructing && !nrd_ask_bounce: NRD / AMD never get it; RR-off
+  values = today's line by line); age in M's top 6 bits safe (max 65535; every reader masks); all 6 exe shas re-hashed =
+  pins. S1 / S2 / S4 sent to the 4b agent (exact per-arm line incl. switches; base rows' own RR-on proof; design section 6
+  names hab 02a4d8a52 + pins file). [ ] S3 (owner coord): 'NRD / AMD bytes unchanged' NOT met at byte level for the 14 shared
+  rt_path* headers -> before shipping any arm: RR-off rows bit-equal vs base + NRD / AMD Nsight cost. Before-ship list in
+  the review (one source of truth, neutral names, settle RR off = r1856fix-18, N2 / N4, ATN Q4).
+  [x] 08:4x STARTED b_u3d_1215 DRAFT brief (Opus xHigh, text only; designs\b_u3d_1215.md; ATN Q1 / Q3-Q6 + S8 line first).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
