@@ -40,6 +40,14 @@
 - [ ] 12-15 20:2x cleanup CHECKS RUNNING (owner: coord): independent checker -> scratch\hcw_1215\hcw_check.md and fresh 'anything
   lost?' -> scratch\hcw_1215\fresh_check.md, both on frozen copies (after_*_e4cd.md); then fixes, then the full report to ATN (R-1879).
 
+- [x] 12-15 20:2x DISCORD V3 PREPARED (texts_1215\discord_v3_1215.md + _main / _threads PNG + CSV; job discord_v2_1215\
+  run_discord_v2_1215.ps1, dry run exit 0): 26 fresh starts (2 a cell, 3 for ctb c / d) ~131 min, 1.56 GB C:; 12-14 = drift
+  check only (fresh range +- 2 sigma [OURS]); five new columns from existing logs (CPU ms, 0.1 % low, stutters > 2.5x median
+  [OURS], peak RAM, load s), grouped + legend (messages 1,719 / 1,012 / 1,769 chars). d (12-14): HDR10 + CPU rows, NO ray
+  tracing, no helper, DLSS off, zz_capture.addon64 loaded (test add-on players don't have). [ ] a64_ab prep (Opus High):
+  lb7ctbcw / lb7ctbdw WPR kinds for -WprVolley + d without zz_capture if no check needs it (R-1876). [ ] after the batch: zip
+  of tables + legend + both replay files in Downloads; Sol / Caesar messages in Claude's own voice (R-1885).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
