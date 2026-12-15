@@ -1243,6 +1243,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   input (ProgrammingGuideDLSS_RR.md 4.1.10) = maybe the official route for fog. [ ] Fable xHigh design r970v21 on the FREE
   API (brief api_jobs\briefs\r970v21.md: official RR route first, then V21, stage 0 measurements + bars; WMI pid 2948, cap
   $30, out D:\RenoDX_api\r970v21) -> then ONE Opus check -> ATN.
+- [ ] 04:1x STARTED (subscription 3 of 3; the 2 Fable jobs run on the free API): R-1866 HON default ON (Opus xHigh code,
+  worktree D:\RenoDX_wt\r1866_1215 from atn-mods; report scratch\r1866_1215\code_r1866_1215.md) -> Opus review -> merge.
+  R-1854 SHaRC depth-3 option (Opus High, size gate first = 'park it' if more than PSO + setting + wiring; worktree
+  D:\RenoDX_wt\r1854_1215 from helper_ab_1201; report scratch\r1854_1215\code_r1854_1215.md) -> Opus review -> GPU proof +
+  Nsight via queue 9 -> merge into helper_ab_1201.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
