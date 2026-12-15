@@ -32,11 +32,12 @@ foreach ($arm in $folders.Keys) {
   $run = $runDirs[$arm]
   New-Item -ItemType Directory -Force (Join-Path $run 'D3D12') | Out-Null
   $helper = Join-Path $wt "build\$($folders[$arm])"
-  Copy-Item (Join-Path $tw "testbin\scratch\$Scratch\bin\tw_rt_harness.exe"), (Join-Path $helper 'renodx-tw-dlaa64.exe') $run -Force
-  # The runtime DLLs: hard links to the read-only masters of the 12-15 dedupe where one exists, else copies (place_dlls.py).
+  # Every staged file through place_dlls.py: the runtime DLLs as hard links to the read-only masters of the 12-15 dedupe
+  # where one exists, the rest copies; never Copy-Item -Force onto a name that may be a link (round 2 review SHOULD 3).
   & python -I $placeDlls (Join-Path $run 'D3D12') 'D:\Dev\renodx\build\tw_rt_harness\D3D12\D3D12Core.dll' | ForEach-Object { Say $_ }
   if ($LASTEXITCODE -ne 0) { Say "place_dlls.py failed: stop"; exit 3 }
-  & python -I $placeDlls $run 'D:\Dev\renodx\build\tw_rt_harness\nvngx_dlss.dll' 'C:\Users\arshi\Documents\Nvidia(myself)\streamline-sdk-v2.14.16\bin\x64\nvngx_dlssd.dll' `
+  & python -I $placeDlls $run (Join-Path $tw "testbin\scratch\$Scratch\bin\tw_rt_harness.exe") (Join-Path $helper 'renodx-tw-dlaa64.exe') `
+    'D:\Dev\renodx\build\tw_rt_harness\nvngx_dlss.dll' 'C:\Users\arshi\Documents\Nvidia(myself)\streamline-sdk-v2.14.16\bin\x64\nvngx_dlssd.dll' `
     @(Get-ChildItem (Join-Path $helper '*.dll') | ForEach-Object { $_.FullName }) | ForEach-Object { Say $_ }
   if ($LASTEXITCODE -ne 0) { Say "place_dlls.py failed: stop"; exit 3 }
   Say "pin $arm helper $((Get-FileHash (Join-Path $run 'renodx-tw-dlaa64.exe') -Algorithm SHA256).Hash.Substring(0, 8)) harness $((Get-FileHash (Join-Path $run 'tw_rt_harness.exe') -Algorithm SHA256).Hash.Substring(0, 8)) dlssd $((Get-FileHash (Join-Path $run 'nvngx_dlssd.dll') -Algorithm SHA256).Hash.Substring(0, 8))"

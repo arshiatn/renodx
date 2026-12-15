@@ -15,8 +15,9 @@
 # run at a time up to 3).
 # R-1867 fix round 2 (12-15 21:4x): -Cache (with -Scratch r1867g_, the KAT frames past G + 4) sets
 # RENODX_TW_TEST_DRAWN_GRASS_RELEASE=8 in the KAT runs (logged as job.log's "release switch" line) and runs
-# kat_r1867_cache_judge.py after the frozen judge (cache_judge.txt). The runtime DLLs are hard links to the read-only
-# masters of the 12-15 dedupe where one exists (place_dlls.py), else copies.
+# kat_r1867_cache_judge.py after the frozen judge (cache_judge.txt). Every staged file goes through place_dlls.py: the
+# runtime DLLs are hard links to the read-only masters of the 12-15 dedupe where one exists, the rest copies, never a
+# Copy-Item -Force onto a name that may be a link (it writes through into the master; round 2 review SHOULD 3).
 param([string]$Only = '', [string]$FixHelper = 'tw_dlaa_helper_fix', [string]$FixPin = '0CECE050', [string]$Scratch = 'r1867_', [switch]$Cache)
 $ErrorActionPreference = 'Stop'
 $JudgeSha8 = '3E9AA3C0'
@@ -44,10 +45,10 @@ foreach ($arm in @('base', 'fix')) {
   $run = Join-Path $root $runDirs[$arm]
   New-Item -ItemType Directory -Force (Join-Path $run 'D3D12') | Out-Null
   $helper = Join-Path $wt "build\$($folders[$arm])"
-  Copy-Item (Join-Path $scratch 'bin\tw_rt_harness.exe'), (Join-Path $helper 'renodx-tw-dlaa64.exe') $run -Force
   & python -I $placeDlls (Join-Path $run 'D3D12') 'D:\Dev\renodx\build\tw_rt_harness\D3D12\D3D12Core.dll' | ForEach-Object { Say $_ }
   if ($LASTEXITCODE -ne 0) { Say "place_dlls.py failed: stop"; exit 3 }
-  & python -I $placeDlls $run 'D:\Dev\renodx\build\tw_rt_harness\nvngx_dlss.dll' 'C:\Users\arshi\Documents\Nvidia(myself)\streamline-sdk-v2.14.16\bin\x64\nvngx_dlssd.dll' `
+  & python -I $placeDlls $run (Join-Path $scratch 'bin\tw_rt_harness.exe') (Join-Path $helper 'renodx-tw-dlaa64.exe') 'D:\Dev\renodx\build\tw_rt_harness\nvngx_dlss.dll' `
+    'C:\Users\arshi\Documents\Nvidia(myself)\streamline-sdk-v2.14.16\bin\x64\nvngx_dlssd.dll' `
     @(Get-ChildItem (Join-Path $helper '*.dll') | ForEach-Object { $_.FullName }) | ForEach-Object { Say $_ }
   if ($LASTEXITCODE -ne 0) { Say "place_dlls.py failed: stop"; exit 3 }
   $hsha = (Get-FileHash (Join-Path $run 'renodx-tw-dlaa64.exe') -Algorithm SHA256).Hash.Substring(0, 8)

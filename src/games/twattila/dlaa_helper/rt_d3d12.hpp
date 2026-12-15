@@ -574,6 +574,21 @@ class RtScene12 {
     if (std::string why; !ReadWholeNumber("RENODX_TW_NOISE_SEED", &noise_seed, &why)) return Fail(why);
     noise_seed_ = noise_seed.value_or(0u);
 #endif
+    // RENODX_TW_TEST_DRAWN_GRASS_RELEASE=<frames> (the GPU harness's KAT, R-1867): the drawn grass's versions released
+    // after that many unused frames (Record), 1..RELEASE_FRAMES. Unset: RELEASE_FRAMES. Anything else: RELEASE_FRAMES,
+    // and the ready line says it was ignored.
+    std::string drawn_grass_release_note;
+    if (std::optional<uint32_t> frames;
+        !ReadWholeNumber("RENODX_TW_TEST_DRAWN_GRASS_RELEASE", &frames, &drawn_grass_release_note)) {
+      drawn_grass_release_note = std::format(" {}: ignored.", drawn_grass_release_note);
+    } else if (frames && (*frames == 0 || *frames > RELEASE_FRAMES)) {
+      drawn_grass_release_note = std::format(" RENODX_TW_TEST_DRAWN_GRASS_RELEASE {} is not 1..{}: ignored.", *frames,
+                                             RELEASE_FRAMES);
+    } else if (frames) {
+      drawn_grass_release_frames_ = *frames;
+      drawn_grass_release_note = std::format(" Drawn grass versions released after {} unused frames"
+                                             " (RENODX_TW_TEST_DRAWN_GRASS_RELEASE).", *frames);
+    }
     if (adapter_identity.VendorId != 0x10DE && !any_gpu) {
       status_ = "Ray tracing needs an NVIDIA RTX GPU";
       return false;
@@ -1682,6 +1697,7 @@ class RtScene12 {
                                 ms(di_took));
 #endif
     slow_report_ += probe_note;
+    slow_report_ += drawn_grass_release_note;
 #if defined(RENODX_AFTERMATH)
     slow_report_ += aftermath_note;
 #endif
@@ -11010,7 +11026,7 @@ class RtScene12 {
       std::vector<uint64_t> unit_layout;  // their vertices (bit 31: alpha-tested)
       // The drawn grass's: each draw's vertices word and its key, so a version built for other draws with the same counts
       // rebuilds, never refits to these (R-1867; the best practices' "Rebuild BLASes after large deformations": other
-      // draws in the same vertices are one).
+      // draws with the same counts are one).
       std::vector<uint64_t> drawn_grass_layout;
       // Each unit draw's first vertex, triangles, normals, record flags, UVs, atlas slice and flags (Mega Geometry's clusters).
       std::vector<std::array<uint32_t, 7>> unit_sources;
@@ -13048,17 +13064,11 @@ class RtScene12 {
       return true;
     });
     // The drawn grass's versions unused for as long go too (R-1867: a burst of first-sight draws held its size for the
-    // session). RENODX_TW_TEST_DRAWN_GRASS_RELEASE=<frames> (the GPU harness's KAT): that many. Unset: RELEASE_FRAMES.
-    static const uint32_t drawn_grass_release_frames = [] {
-      std::array<wchar_t, 16> frames = {};
-      return (GetEnvironmentVariableW(L"RENODX_TW_TEST_DRAWN_GRASS_RELEASE", frames.data(), static_cast<DWORD>(frames.size())) != 0)
-                 ? std::clamp(static_cast<uint32_t>(std::wcstoul(frames.data(), nullptr, 10)), 1u, RELEASE_FRAMES)
-                 : RELEASE_FRAMES;
-    }();
-    for (DynamicBlas& held : drawn_grass_) {
-      if (!held.blas || held.used_frame + drawn_grass_release_frames >= scene_frame) continue;
-      releases_.push_back({.value = own_value_ + 1, .resource = std::move(held.blas)});
-      held = {};
+    // session; drawn_grass_release_frames_: RELEASE_FRAMES, or the KAT's switch, Initialize).
+    for (DynamicBlas& idle : drawn_grass_) {
+      if (!idle.blas || idle.used_frame + drawn_grass_release_frames_ >= scene_frame) continue;
+      releases_.push_back({.value = own_value_ + 1, .resource = std::move(idle.blas)});
+      idle = {};
     }
     if (!details_) return true;
     std::string denoisers;
@@ -15344,6 +15354,7 @@ class RtScene12 {
   };
   DynamicBlas units_;                                          // the units' without Mega Geometry
   std::array<DynamicBlas, DRAWN_GRASS_VERSIONS> drawn_grass_;  // grass captured as drawn, both paths (R-1867), by layout
+  uint32_t drawn_grass_release_frames_ = RELEASE_FRAMES;       // unused frames before a version goes (Initialize)
   // The smoke's BLAS (built each request; Mega Geometry's in cluster_blases_[3]).
   ComPtr<ID3D12Resource> smoke_blas_;
   uint64_t smoke_bytes_ = 0;
@@ -15954,6 +15965,7 @@ class RtScene12 {
   // their types (public: rt_serve.h's snapshot calls them).
   struct Objects {
     std::vector<std::tuple<uint64_t, uint32_t, bool>> meshes;
+    std::array<uint32_t, DRAWN_GRASS_VERSIONS> drawn_grass_frames = {};  // each drawn grass version's used_frame
     uint32_t sun_rays_used = 0;
     uint32_t room_requests = 0;
 #if defined(RENODX_NRD)
@@ -15980,6 +15992,7 @@ class RtScene12 {
     ForgetDynamicBlases();
     Objects objects;
     for (const auto& [key, mesh] : meshes_) objects.meshes.emplace_back(key, mesh.drawn_frame, mesh.moved);
+    std::ranges::transform(drawn_grass_, objects.drawn_grass_frames.begin(), &DynamicBlas::used_frame);
     objects.sun_rays_used = sun_rays_used_;
     objects.room_requests = room_requests_;
 #if defined(RENODX_RTXDI_DI)
@@ -16013,6 +16026,11 @@ class RtScene12 {
       Mesh& mesh = meshes_.at(key);
       mesh.drawn_frame = shifted(drawn_frame);
       mesh.moved = moved;
+    }
+    // R-1867: a reset goes back in frames (the resident's seed 0 replays the same frame numbers), so the versions' last
+    // block's stamps would rank them wrong (least recently used) until the frames pass them.
+    for (size_t index = 0; index < DRAWN_GRASS_VERSIONS; ++index) {
+      drawn_grass_[index].used_frame = shifted(objects.drawn_grass_frames[index]);
     }
     sun_rays_used_ = shifted(objects.sun_rays_used);
     room_requests_ = objects.room_requests;
@@ -16049,9 +16067,8 @@ class RtScene12 {
 
  private:
   // The dynamic BLASes (the units', the drawn grass's versions) built anew at the next trace here as in the player (a
-  // refit's BVH is not the build's): at a recording's save and load, the objects' save and restore. Their used_frame
-  // stays (not in Objects): with no layout kept each version rebuilds, so the one a trace takes and when one goes
-  // change which buffer holds the BLAS, not the trace.
+  // refit's BVH is not the build's): at a recording's save and load, the objects' save and restore. The versions'
+  // used_frame goes with the objects (Objects drawn_grass_frames, shifted at a restore).
   void ForgetDynamicBlases() {
     units_.layout.clear();
     units_.refits = 0;

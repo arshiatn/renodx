@@ -9,7 +9,7 @@
 # helper and its omm-lib.dll go in for the start: a fresh backup right before, restored and hash-checked after (also on a
 # failure). run_game.ps1 -Game wh3 does every WH3 pre / post step (wh3_common.ps1: ATN's files, the test ini, logs).
 #   powershell -NoProfile -ExecutionPolicy Bypass -File ingame_wh3_job.ps1 [-HelperFolder <build folder>] [-HelperPin <sha8>] [-Clusters]
-param([string]$HelperFolder = 'D:\Dev\renodx\.claude\worktrees\r1867_1215\build\tw_dlaa_helper_fix3', [string]$HelperPin = '31987720',
+param([string]$HelperFolder = 'D:\Dev\renodx\.claude\worktrees\r1867_1215\build\tw_dlaa_helper_fix4', [string]$HelperPin = '40A57749',
       [switch]$Clusters)
 $ErrorActionPreference = 'Stop'
 $game = 'C:\Program Files (x86)\Steam\steamapps\common\Total War WARHAMMER III'
@@ -20,10 +20,13 @@ $backup = "D:\RenoDX_runs\r1867_1215\wh3_backup_$(Get-Date -Format 'yyyyMMdd_HHm
 $pin = (Get-FileHash (Join-Path $HelperFolder 'renodx-tw-dlaa64.exe')).Hash.Substring(0, 8)
 if ($pin -ne $HelperPin) { "helper $pin is not ${HelperPin}: stop"; exit 3 }
 if (Get-Process -Name 'Warhammer3', 'renodx-tw-dlaa64' -ErrorAction SilentlyContinue | Where-Object { $_.Threads.Count -gt 0 }) { 'a game or helper runs: stop'; exit 2 }
-New-Item -ItemType Directory -Force $backup | Out-Null
+# Copy-Item -Force writes THROUGH a hard link into its master (round 2 review SHOULD 3): the game's files must be plain.
+$links = & python -I -c 'import os, sys; print(max(os.stat(p).st_nlink for p in sys.argv[1:]))' @($files | ForEach-Object { Join-Path $game $_ })
+if ([int]$links -ne 1) { "a game file to swap is a hard link ($links links): stop"; exit 3 }
+New-Item -ItemType Directory $backup | Out-Null
 $before = @{}
 foreach ($file in $files) {
-  Copy-Item (Join-Path $game $file) $backup -Force
+  Copy-Item (Join-Path $game $file) $backup
   $before[$file] = (Get-FileHash (Join-Path $game $file)).Hash
 }
 "backup $backup; helper $pin in for the start"
@@ -39,15 +42,21 @@ try {
 } finally {
   # The helper quits with the game: its exe is free once it is gone.
   for ($waited = 0; $waited -lt 60 -and (Get-Process -Name 'renodx-tw-dlaa64' -ErrorAction SilentlyContinue | Where-Object { $_.Threads.Count -gt 0 }); $waited++) { Start-Sleep 1 }
+  # Each file on its own: one failure never keeps the other from going back; every failure is named.
+  $failed = @()
   foreach ($file in $files) {
-    Copy-Item (Join-Path $backup $file) $game -Force
-    $restored = (Get-FileHash (Join-Path $game $file)).Hash -eq $before[$file]
-    "$file restored: $restored"
+    try {
+      Copy-Item (Join-Path $backup $file) $game -Force -ErrorAction Stop
+      if ((Get-FileHash (Join-Path $game $file)).Hash -ne $before[$file]) { $failed += "$file (hash differs)" }
+    } catch { $failed += "$file ($($_.Exception.Message))" }
   }
+  if ($failed) { "NOT RESTORED from ${backup}: $($failed -join '; ')"; exit 5 }
+  'restored: ' + ($files -join ', ')
 }
 if (-not (Test-Path $profileCsv)) { "no $profileCsv (the profile did not run)"; exit 4 }
-# The counts: trace requests only (bounce / reflections lines have no scene).
-$words = @(Import-Csv $profileCsv | Where-Object { $_.kind -eq 'trace' } | ForEach-Object { $_.drawn_grass })
+# The counts: trace requests with counts only (bounce / reflections lines have no scene; a trace not recorded leaves the
+# field empty).
+$words = @(Import-Csv $profileCsv | Where-Object { $_.kind -eq 'trace' -and $_.drawn_grass -ne '' } | ForEach-Object { $_.drawn_grass })
 $counts = $words | Group-Object | ForEach-Object { "$($_.Name) $($_.Count)" }
 $drawn = @($words | Where-Object { $_ -ne 'none' }).Count
 $rebuilt = @($words | Where-Object { $_ -eq 'rebuilt' }).Count
