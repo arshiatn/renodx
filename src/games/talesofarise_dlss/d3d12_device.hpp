@@ -54,7 +54,7 @@ inline std::string Create(ID3D11Device* device11, Device* device) {
 }
 
 // The Agility SDK version shipped in the add-on's D3D12 folder (D3D12Core.dll, Microsoft's redistributable).
-constexpr UINT AGILITY_SDK_VERSION = 619;
+constexpr UINT AGILITY_SDK_VERSION = 621;
 constexpr GUID SDK_CONFIGURATION = {0x7cda6aca, 0xa03e, 0x49c8, {0x94, 0x58, 0x03, 0x34, 0xd2, 0x0e, 0x07, 0xce}};
 
 // As Create, with the Agility SDK's D3D12Core.dll from `folder` (DXR 1.2: opacity micromaps and shader execution

@@ -19,6 +19,7 @@
 #include <cassert>
 #include <charconv>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -7244,7 +7245,7 @@ class RtScene12 {
   }
 
  private:
-  static constexpr UINT AGILITY_SDK_VERSION = 619;
+  static constexpr UINT AGILITY_SDK_VERSION = 621;
   static constexpr GUID SDK_CONFIGURATION = {0x7cda6aca, 0xa03e, 0x49c8, {0x94, 0x58, 0x03, 0x34, 0xd2, 0x0e, 0x07, 0xce}};
   static constexpr GUID DRED_CONFIGURATION = {0x4a75bbc4, 0x9ff4, 0x4ad8, {0x9f, 0x18, 0xab, 0xae, 0x84, 0xdc, 0x5f, 0xf2}};
   static constexpr GUID DEBUG_CONFIGURATION = {0xf2352aeb, 0xdd84, 0x49fe, {0xb9, 0x7b, 0xa9, 0xdc, 0xfd, 0xcc, 0x1b, 0x4f}};  // CLSID_D3D12Debug
@@ -7982,7 +7983,7 @@ class RtScene12 {
     decltype(&ommGpuGetStaticResourceData) gpu_static_data = nullptr;
   };
   // GPU Micromap Baking (MakeGpuBaker, BakeMicromapsOnGpu): the OMM SDK's compute pipelines (root signatures from its
-  // descriptions: a table of its ranges, the global constants' CBV, its own root constants, its static samplers; the
+  // descriptions: a table of its ranges, the global constants' CBV, its own root constants, a table of its samplers; the
   // raster ones are not made: bakes run ComputeOnly), its descriptors (a ring), the indirect dispatch's signature, the
   // corners' indices (ours are not indexed: 0, 1, 2...), its static buffers, the scratch it asks for (kept, grown), the
   // masks' copies (an atlas slice each: its alpha texture) and the bakes' clamped UVs.
@@ -7993,11 +7994,13 @@ class RtScene12 {
       int table = -1;     // its root parameters (-1: none)
       int constants = -1;
       int global = -1;
+      int samplers = -1;
       UINT constant_count = 0;
     };
     std::vector<Pipeline> pipelines;
     uint32_t globals_bytes = 0;  // the global constants' largest size
     ComPtr<ID3D12DescriptorHeap> heap;
+    ComPtr<ID3D12DescriptorHeap> sampler_heap;  // the SDK's samplers, each at its register (null: it has none)
     UINT next = 0;
     ComPtr<ID3D12CommandSignature> dispatch;
     ComPtr<ID3D12Resource> indices;
@@ -13285,7 +13288,7 @@ class RtScene12 {
 
 #if defined(RENODX_OMM_SDK)
   // GPU Micromap Baking: the OMM SDK's compute pipelines as D3D12 ones (each a table of its descriptor ranges, the global
-  // constants' CBV, the dispatches' own root constants, the SDK's static samplers), the descriptor ring, the indirect
+  // constants' CBV, the dispatches' own root constants, a table of the SDK's samplers), the descriptor ring, the indirect
   // dispatch's signature, the corners' indices and the SDK's static buffers; false: it stays off (the CPU bakes go on),
   // `why` says what failed (the status line).
   bool MakeGpuBaker(std::string* why) {
@@ -13298,7 +13301,26 @@ class RtScene12 {
       *why = "no pipeline descriptions";
       return false;
     }
-    std::vector<D3D12_STATIC_SAMPLER_DESC> samplers;
+    auto& gpu = omm_gpu_;
+    // [OURS] R-1863: the SDK hands its samplers over as static ones (omm.h staticSamplers), but its shaders declare them as
+    // an unbounded array (omm_platform.hlsli: SamplerState s_samplers[] : register(s0)). The D3D12 spec never allowed that
+    // mapping [DirectX-Specs d3d/ResourceBinding.md:1042 "Arrays of static samplers are not permitted"]; Agility 1.621.0
+    // enforces it (CreateComputePipelineState E_INVALIDARG: "Resource arrays must be mapped to descriptor tables"). So the
+    // same sampler states go into a shader-visible sampler heap, each at its register, behind an unbounded s0 table, the
+    // spec's method for sampler arrays (the shader's range is unbounded: a bounded table would not cover it).
+    uint32_t sampler_count = 0;
+    for (uint32_t index = 0; index < info->staticSamplersNum; ++index) {
+      sampler_count = std::max(sampler_count, info->staticSamplers[index].registerIndex + 1);
+    }
+    const D3D12_DESCRIPTOR_HEAP_DESC sampler_heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
+                                                          .NumDescriptors = sampler_count,
+                                                          .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    if (sampler_count != 0
+        && FAILED(device_->CreateDescriptorHeap(&sampler_heap_desc, IID_PPV_ARGS(gpu.sampler_heap.GetAddressOf())))) {
+      *why = std::format("its sampler heap ({} samplers)", sampler_count);
+      return false;
+    }
+    const UINT sampler_size = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
     for (uint32_t index = 0; index < info->staticSamplersNum; ++index) {
       const ommGpuStaticSamplerDesc& sampler = info->staticSamplers[index];
       D3D12_TEXTURE_ADDRESS_MODE address = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -13309,18 +13331,21 @@ class RtScene12 {
         case ommTextureAddressMode_MirrorOnce: address = D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE; break;
         default:                               break;
       }
-      samplers.push_back({.Filter = (sampler.desc.filter == ommTextureFilterMode_Nearest) ? D3D12_FILTER_MIN_MAG_MIP_POINT : D3D12_FILTER_MIN_MAG_MIP_LINEAR,
-                          .AddressU = address,
-                          .AddressV = address,
-                          .AddressW = address,
-                          .MaxAnisotropy = 1,
-                          .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
-                          .BorderColor = (sampler.desc.borderAlpha > 0.5f) ? D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK
-                                                                           : D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK,
-                          .MaxLOD = D3D12_FLOAT32_MAX,
-                          .ShaderRegister = sampler.registerIndex});
+      const D3D12_SAMPLER_DESC sampler_desc = {
+          .Filter = (sampler.desc.filter == ommTextureFilterMode_Nearest) ? D3D12_FILTER_MIN_MAG_MIP_POINT
+                                                                          : D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+          .AddressU = address,
+          .AddressV = address,
+          .AddressW = address,
+          .MaxAnisotropy = 1,
+          .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
+          .BorderColor = {0.0f, 0.0f, 0.0f, (sampler.desc.borderAlpha > 0.5f) ? 1.0f : 0.0f},
+          .MaxLOD = D3D12_FLOAT32_MAX};
+      device_->CreateSampler(&sampler_desc, {.ptr = gpu.sampler_heap->GetCPUDescriptorHandleForHeapStart().ptr
+                                                    + (uint64_t{sampler.registerIndex} * sampler_size)});
     }
-    auto& gpu = omm_gpu_;
+    const D3D12_DESCRIPTOR_RANGE sampler_range = {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, .NumDescriptors = UINT_MAX,
+                                                  .BaseShaderRegister = 0, .OffsetInDescriptorsFromTableStart = 0};
     gpu.pipelines.resize(info->pipelineNum);
     for (uint32_t index = 0; index < info->pipelineNum; ++index) {
       // The raster ones are not needed: the bakes run ComputeOnly.
@@ -13355,10 +13380,13 @@ class RtScene12 {
         parameters.push_back({.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
                               .Constants = {.ShaderRegister = info->localConstantBufferDesc.registerIndex, .Num32BitValues = made.constant_count}});
       }
+      if (gpu.sampler_heap) {
+        made.samplers = static_cast<int>(parameters.size());
+        parameters.push_back({.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+                              .DescriptorTable = {.NumDescriptorRanges = 1, .pDescriptorRanges = &sampler_range}});
+      }
       const D3D12_ROOT_SIGNATURE_DESC root_desc = {.NumParameters = static_cast<UINT>(parameters.size()),
-                                                   .pParameters = parameters.data(),
-                                                   .NumStaticSamplers = static_cast<UINT>(samplers.size()),
-                                                   .pStaticSamplers = samplers.data()};
+                                                   .pParameters = parameters.data()};
       ComPtr<ID3DBlob> serialized;
       ComPtr<ID3DBlob> errors;
       if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), errors.GetAddressOf()))
@@ -13599,8 +13627,8 @@ class RtScene12 {
     // as their outputs and transient pools are places of their own (bake after bake, a barrier after each of ~11 small
     // dispatches, left the GPU mostly idle). A step whose states clash with another's in its stage waits for a wave of
     // its own.
-    ID3D12DescriptorHeap* heaps[] = {gpu.heap.Get()};
-    list->SetDescriptorHeaps(1, heaps);
+    ID3D12DescriptorHeap* heaps[] = {gpu.heap.Get(), gpu.sampler_heap.Get()};
+    list->SetDescriptorHeaps(gpu.sampler_heap ? 2 : 1, heaps);
     size_t stages = 0;
     for (size_t index = 0; index < planned.size(); ++index) {
       Planned& plan = planned[index];
@@ -13653,6 +13681,8 @@ class RtScene12 {
     states[gpu.uvs.Get()] = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     const D3D12_CPU_DESCRIPTOR_HANDLE cpu_start = gpu.heap->GetCPUDescriptorHandleForHeapStart();
     const D3D12_GPU_DESCRIPTOR_HANDLE gpu_start = gpu.heap->GetGPUDescriptorHandleForHeapStart();
+    const D3D12_GPU_DESCRIPTOR_HANDLE sampler_start =
+        (gpu.sampler_heap ? gpu.sampler_heap->GetGPUDescriptorHandleForHeapStart() : D3D12_GPU_DESCRIPTOR_HANDLE{});
     const auto state_for = [&](ID3D12Resource* resource, D3D12_RESOURCE_STATES needed) {
       const auto tracked = states.find(resource);
       if (tracked == states.end() || tracked->second == needed) return;
@@ -13792,6 +13822,9 @@ class RtScene12 {
           list->SetComputeRootSignature(pipeline.root.Get());
           list->SetPipelineState(pipeline.state.Get());
           if (pipeline.table >= 0) list->SetComputeRootDescriptorTable(pipeline.table, {.ptr = gpu_start.ptr + (uint64_t{entry.table} * descriptor_size_)});
+          if (pipeline.samplers >= 0) {
+            list->SetComputeRootDescriptorTable(pipeline.samplers, sampler_start);
+          }
           if (pipeline.global >= 0) {
             list->SetComputeRootConstantBufferView(pipeline.global, globals->GetGPUVirtualAddress() + (entry.index * globals_stride));
           }
