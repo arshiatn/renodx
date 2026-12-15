@@ -1,0 +1,57 @@
+# The ray-traced Light Bounce's texel size under Ray Reconstruction (tests.cpp; d_rrb_1212 T4 (a)): on the CPU, no GPU, no
+# lock. rt_scene.hpp includes the add-on's embedded shaders: build renodx-twattila first (build\twattila.include for amd64,
+# build32\twattila.include for x86). Run as x86 and amd64. Four runs: the gate table, the same with the look key
+# (LightBounceResolutionUnderRR=1), and two mutants of rt_scene.hpp that must FAIL (a copy of the headers in the test
+# folder, the repository untouched): the gate without its Ray Reconstruction term (forced on), and the gate on the
+# evaluated state (dlaa_bridge's `reconstructing`, the design's rejected input).
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64')
+$ErrorActionPreference = 'Stop'
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$testRoot = Join-Path $repairRoot 'test\tw_bounce_rr'
+$external = Join-Path $repairRoot 'external'
+if (-not (Get-ChildItem -LiteralPath (Join-Path $external 'reshade') -Force -ErrorAction SilentlyContinue)) { $external = 'D:\Dev\renodx\external' }
+$embed = Join-Path $repairRoot $(if ($Architecture -eq 'x86') { 'build32\twattila.include' } else { 'build\twattila.include' })
+if (-not (Test-Path -LiteralPath (Join-Path $embed 'embed\shaders.h'))) { throw "No $embed\embed\shaders.h: build renodx-twattila ($Architecture) first" }
+$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
+# Test programs only in the maintainer's excluded folder.
+$testBuild = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_bounce_rr_$Architecture"
+New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
+Set-Location -LiteralPath $testBuild
+$triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+$detoursArch = if ($Architecture -eq 'x86') { 'X86' } else { 'X64' }
+function Build-Test([string]$SourceRoot, [string]$Exe) {
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O1 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $SourceRoot /I $embed /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$testRoot\tests.cpp" /Fe:$Exe /link /OPT:REF /OPT:ICF "$external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw "Light Bounce RR test compile failed ($Exe)" }
+}
+Build-Test $repairRoot 'bounce_rr.exe'
+& (Join-Path $testBuild 'bounce_rr.exe')
+if ($LASTEXITCODE -ne 0) { throw 'Light Bounce RR test failed' }
+& (Join-Path $testBuild 'bounce_rr.exe') look
+if ($LASTEXITCODE -ne 0) { throw 'Light Bounce RR test failed (look key)' }
+# The mutants: the headers' copy (src\games and src\utils, src\mods: the C++ headers rt_scene.hpp reaches), its gate
+# rewritten. Exactly one gate line must match, else the mutant tests nothing.
+$gate = 'aa->ray_reconstruction && !keep_resolution_under_rr'
+$mutants = [ordered]@{
+  forced_on = '!keep_resolution_under_rr'
+  evaluated = 'dlaa_bridge::bridge.reconstructing && !keep_resolution_under_rr'
+}
+$mutantRoot = Join-Path $testBuild 'mutant'
+foreach ($mutant in $mutants.GetEnumerator()) {
+  if (Test-Path -LiteralPath $mutantRoot) { Remove-Item -LiteralPath $mutantRoot -Recurse -Force }
+  foreach ($folder in 'src\games\twattila', 'src\games\twrome2', 'src\games\talesofarise_dlss', 'src\utils', 'src\mods') {
+    & robocopy (Join-Path $repairRoot $folder) (Join-Path $mutantRoot $folder) *.hpp *.h /S /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
+  }
+  $scene = Join-Path $mutantRoot 'src\games\twattila\rt_scene.hpp'
+  $text = [IO.File]::ReadAllText($scene)
+  if (([regex]::Matches($text, [regex]::Escape($gate))).Count -ne 1) { throw "The gate '$gate' is not in rt_scene.hpp exactly once" }
+  [IO.File]::WriteAllText($scene, $text.Replace($gate, $mutant.Value))
+  $exe = "bounce_rr_mutant_$($mutant.Key).exe"
+  Build-Test $mutantRoot $exe
+  & (Join-Path $testBuild $exe) | Select-Object -Last 1
+  $mutantExit = $LASTEXITCODE
+  Remove-Item -LiteralPath $mutantRoot -Recurse -Force
+  if ($mutantExit -ne 1) { throw "The mutant $($mutant.Key) did not FAIL (exit $mutantExit): the test does not see the gate" }
+  "Mutant $($mutant.Key) failed as it must."
+}

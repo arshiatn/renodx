@@ -3,13 +3,16 @@
 # shaders: build renodx-twattila.addon32 in build32 first (build32\twattila.include). Run as x86 and amd64.
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -Warp
 # (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+# -OutDir: where the test program is built and run (test programs only in the maintainer's excluded folder: testbin by
+# default).
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Lock = '', [switch]$Warp, [switch]$NoLock,
+      [string]$OutDir = (Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_indirect_counts_$Architecture"))
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_indirect_counts'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
-$testBuild = Join-Path $repairRoot "build\tw_indirect_counts_test_$Architecture"
+$testBuild = $OutDir
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }

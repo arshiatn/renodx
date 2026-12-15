@@ -502,6 +502,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       pass_dump::Value("bounce.history_index", objects.history_index);
       pass_dump::Value("bounce.sh_traced", objects.sh_traced);
       pass_dump::Value("bounce.texel_centre", objects.texel_centre);
+      pass_dump::Value("bounce.scale", objects.bounce_scale);
       pass_dump::Value("bounce.standard", sun_draw.standard);
       pass_dump::Value("bounce.gbuffer_slot", sun_draw.gbuffer_slot);
       pass_dump::Value("bounce.camera_slot", sun_draw.camera_slot);
@@ -844,11 +845,14 @@ inline void SetRayTracedTrace(internal::RayTracedTrace trace) {
 
 // Every present after Update, while ray tracing traces the Light Bounce (`on`): the rays at their own resolution (1 /
 // 2^`resolution`, not the screen-space search's) and every texel each frame (no Checkerboard; ATN 2026-10-30: the
-// screen-space search's resolution and Checkerboard made the rays' light coarse and noisy).
-inline void SetRayTraced(bool on, float resolution) {
+// screen-space search's resolution and Checkerboard made the rays' light coarse and noisy). `per_pixel`: a texel a
+// render pixel whatever `resolution` says (Ray Reconstruction requested: it wants an independent sample in each pixel
+// [NV: DLSS-RR Integration Guide 3.5, "Sampling and Noise"]; d_rrb_1212 P1, ATN 2026-12-13 Q1 (a)).
+inline void SetRayTraced(bool on, float resolution, bool per_pixel = false) {
   if (!on) return;
   const std::unique_lock lock(internal::runtime.mutex);
-  internal::runtime.settings.scale = internal::PowerOfTwo(resolution - frame_history::EffectSteps(), 3.f);
+  internal::runtime.settings.scale =
+      internal::PowerOfTwo((per_pixel ? 0.f : (resolution - frame_history::EffectSteps())), 3.f);
   internal::runtime.settings.checkerboard = 0.f;
 }
 
