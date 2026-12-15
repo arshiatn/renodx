@@ -1295,6 +1295,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   / 117). [ ] Opus xHigh review running (r1866_1215\rv_opus_r1866_1215.md) -> F7 via queue -> merge into atn-mods.
   [ ] 04:4x r1856fix-5 ONE Opus check running (r1856_1213\opus_fix5_check_1215.md). Queue: R-970 V21 design Opus check.
   RU1-2 runs in the first window with NO agent running (after R-1854 / fix-5 check / R-1866 review end).
+- [ ] 04:4x R-1854 CODE DONE (scratch\r1854_1215\code_r1854_1215.md): size gate PASSED (depth 3 = shader defines only, same 3
+  buffers, no new resources). TWO branches (the bit rides in rt_restir_flags, which only atn-mods' add-on writes, as R-1847):
+  helper r1854_1215 tip 9b58eb260 (from helper_ab_1201 b19e66ae0) + add-on r1854a_1215 tip 868ef179a (from atn-mods cb50809ae);
+  bridge bit RT_RESTIR_SHARC_DEPTH_3 = 128 on both. Depth-3 PSO pair made lazily on the first request, all or none; RTXPT
+  1.9.0's depth 3 + resample from 2. Row 'Radiance Cache Depth (Experimental)' 2 / 3, default 2, GI page More Options; ToA
+  hidden; Ryse / Shogun 2 / RUSE not wired (as R-1847). Off headers byte-identical to helper_ab_1201 (tw_sharc_depth pins it).
+  Builds exit 0 (helper 8E6580CC; twattila b4b5ea94, wh3 eb1a1d0d, toa 0b336878, x86 28648764; staged harness F5D440C7);
+  new tests + 4 / 3 CONTROL mutants pass. GPU steps written, NOT queued: R1854-smoke (~1 min), R1854-smoke-regir (~1 min),
+  R1854-ns (~9 min Nsight A E x3, lmem re-read). [ ] Opus xHigh review running (r1854_1215\rv_opus_r1854_1215.md) -> queue
+  the 3 steps (queue 9 restart) -> merge helper -> helper_ab_1201, add-on -> atn-mods (1-line hand merge note graphics_page.hpp).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
