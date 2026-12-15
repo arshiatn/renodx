@@ -1229,7 +1229,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   incl. what Volumetric ReSTIR fixes and does not). (3) r1856fix-5 Fable xHigh code check on the FREE API (run_api_job.ps1
   -Name r1856fix5, brief api_jobs\briefs\r1856fix5.md, WMI pid 29568, claude 30592, out D:\RenoDX_api\r1856fix5, cap $25) -> then
   ONE Opus check. Queue 9 stays stopped (no steps).
-  [x] 04:0x texts drafted (scratch\texts_1215\texts_for_atn_1215.md): Discord table (sb / ctb x a-d + threads), Sol message (PH7
+  [x] 03:5x texts drafted (scratch\texts_1215\texts_for_atn_1215.md): Discord table (sb / ctb x a-d + threads), Sol message (PH7
   = ATTILA_PREPARE_HELPERS 7 v 3: ~0.8 ms frames, steps equal; HON default on +0.32 steps/s), Caesar = placeholder until RU1-2.
   Inline in the morning report; ATN sends them with the packages after all batches. [ ] R-1866 NEW plan row: HON default ON
   for the release (HAND_OVER_ROW_MEASURED + plugin HandOver default 1; Opus xHigh code at the next free slot).
