@@ -1255,6 +1255,15 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   E-f dies by KeyError). (e3) tile set = what the bar says, not a loosening (move the sentence, re-pin, E10). SHOULDs: pin
   2.1, 8b / 8c lit mask, 'arm acted' check, NaN sigmas. Self-tests all pass on its run. [ ] ONE Opus xHigh check at the next
   free subscription slot (cap 3 of 3 now), then the fix round, then 4b. Free API spent so far: $8.22 (r970v21 running, cap $30).
+- [ ] 04:3x CAESAR RU1 F1 STEPS 1-4 DONE (cpatch_1214\ru1b_1215\f1_land_1215.md e6288322; nothing landed, no game): guard
+  ffd6b476 (no-L, exactly P / P2 / O2, equal-sha256, replay sha, build match, LOS-log chain gap [OURS]), evidence
+  los_evidence_1215.py c17328e2 -> .txt 394580b8 (352 / 352 golden, M-FMf2 label, p <= 0.85 %, 3 arms alone <= 63 %), runner
+  copy run_cpatch_1214.f1_1215.ps1 d3a87c03 = patch 99d3752c on live f19119f3; PROOF PASS 31 / 31 runner + 17 / 17 guard
+  cases (6.6 min); offline on tonight = HOLDS 3 / 3 = 'consistent under F1', not the pass; RU1-2 rule frozen
+  (ru1_2_prediction_1215.md 80e6f0d9); F1-bytes dry run OK. [ ] Opus xHigh delta check RUNNING (ru1b_1215\opus_f1_delta_1215.md)
+  -> land (patch; live -> d3a87c03) -> real-wrapper dry run -> record commit (d_cpatch_1214.md :373 C-G2 row text: f1_land
+  section 8; h_cpatch.tsv pins it, coord's call) -> RU1-2 start (game, no agent running). [ ] F2 (det_pair wording + design
+  section 8 for every lane = judge change, later; owner coord). Errata for fable_f1 / cause_ru1b listed in f1_land.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
