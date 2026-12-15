@@ -1632,6 +1632,21 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   r1856fix-8 (no job edit mid-lane; owner coord). [x] 09:06 QUEUED r1856fix-8b-fb1 [pic] STARTED (child pid 29916;
   .before_r1856fix8b_1215; the job copies verdict_fixb.json to verdict_fixb_before_fb1.json itself) + #r1856fix-8b-ns HELD
   with #r1856fix-7-ns until the build agent ends (timing alone).
+  [x] 09:07 R-970 FREE API r970d8 DONE ($7.07; free API now $66.17 of $89.52): RULING D8 STANDS FAILED (r970g_1213\
+  fable_d8_1215.md 4f74c017): the miss is a geometry gap all 4 arms share (harness grass card tw_rt_harness.cpp:2604-2619
+  missing from scene.py; with it tile 3 PX 0.0778 = Q4's), a diagnostic, not a 2nd fix round; sim_v21 windows skip tiles 0 / 3
+  and misstate measured arms +7..+21 % on G; spatial floor REAL (paper Fig. 14 / 15; perfect reservoirs give 68-79 % of the
+  model's Q 32 noise; not our texel layout). Nothing pruned (64-66 rows at the fallback ladder; block F always runs);
+  recommended [OURS] C-T20 at 0.12 x 2 (+23 s); QE to ATN AFTER stage 0 (rrv-7), model table 'not quotable'. [x] 09:08 ONE
+  Opus xHigh check STARTED (11 points of its section 4 + C-T20 / pruning / QE / rrv-2 / rrv-3 rulings; report by hand-back).
+  [x] 09:08 R-969 MERGED: build agent MERGE OK (14 min): 7499667d1 (rrb-7) + e6e2eb7c3 (ports_rr_1213, clean) builds exit 0
+  (twattila 64 B26B5623 / 32 F84B8411, Shogun 2 3AC82841, Ryse 4FFFA6EE, Expeditions 866B3C18, Div 1 A8BA1E71, Div 2
+  BAF2EFA2); tw_bounce_rr 864 PASS + 4 mutants FAIL, tw_native_context + tw_indirect_counts PASS x86 + amd64. PUSHED
+  helper_ab_1201 02a4d8a52 -> e6e2eb7c3. rrb7_1213 worktree: 10 links removed alone, worktree removed; rrb7_1213 +
+  ports_rr_1213 deleted local + origin. hab_merge_1213 now has 9 junctions (external\* + bin) + build\ / build32\: links
+  first before any delete. Plan R-969 [~] (.before_r969m_1215; open: ATN's Half / Quarter-under-RR look after the GPU plan;
+  ports install with the next stamped builds). [x] 09:09 r1856fix-7-ns + 8b-ns UNHELD (.before_unhold7ns_1215): run after
+  8b-fb1, one at a time.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
