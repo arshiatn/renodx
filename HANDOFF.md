@@ -1777,6 +1777,17 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   switch (X4b no-op FAIL 100 / 100 under (b), PASS under (a)) -> new ATN Q-D (pick (a)); no-ops 0 / 500 FAIL; cell A 12-14
   PASS ran on hab_ref 79043FD5. [x] 12:4x 10a judge + 10b control + 10c dry STARTED (Opus xHigh). [ ] 10e Opus check.
   [ ] ATN Q-A (re-asked with M2's text) / Q-D.
+  [x] 12:4x R-1870 PERFFIX SCOPE CHECK DONE (Opus xHigh; cpatch_1214\perffix_scope_check_1215.md): only A1 belongs in his
+  code (already patch 01); x87 maths / AVX2 / AVX-512 stubs / LOS / pools / hand-over / LOD = 0 bytes of his -> ours; own
+  byte sweep of his 2,850 blocks: our only writes on his bytes = A1 2325 + K / K-S 324. DROPPED ITEM FOUND: B1r
+  (origin/prediscord_b1r_1214 3531359c0: A1-only 6f69298af, SqrtInPlace key, Faster Square Roots row, greying, tests) was
+  reviewed 12-14 but NEVER MERGED -> atn-mods (main.cpp ~:1498) and the first Sol v2 DLL still write K / K-S over his 324
+  chop blocks. [x] 12:5x MERGE AGENT STARTED (Opus xHigh, branch merge_b1r_1215; builds 64 / 32, -Test -Elf; which build
+  the Discord run used). [x] first Sol v2 zip moved out of Downloads -> sol_v2_1215\zip_superseded_kks_1215.zip.
+  [ ] coord fast-forwards atn-mods after reading. [ ] Sol v2 re-packaged from the merged HEAD (after R-1872). [ ] tooltips
+  branch rebased on it (told). [ ] Caesar zip notes 1(d) reworded (his put-back suspends every thread, x87.c:141-150).
+  [ ] ATN: drop Pack Warm (off; hooks his anim-loop prefetch's function, same fields). [ ] Detail Pool probe vs his sort
+  (black box). [ ] R-1861 o row text once his release has A1.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
