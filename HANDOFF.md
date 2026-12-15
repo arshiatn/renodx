@@ -1806,6 +1806,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   Attila byte-equal), N3-N5; S1: option S wins (no AO pop on NVIDIA). [ ] ATN Q1 again: S or R (pick S). [ ] implementer
   (Opus High) on route A after it. [ ] low: lab.py:118 allowlists NO_CLUSTERS but the helper reads RENODX_TW_NO_CLUSTERS
   (owner coord: check the mapping).
+  [x] 13:2x ATN: U3d Q8-Q10 = NVIDIA's suggestion (Q10: 'why cannot we have both' = reuse rows on official module presets?)
+  -> passed to the running U3d Fable check (af2.. 'NVIDIA's way' section); fix-10 Q-A = accept, Q-D = (a) -> passed to the
+  10a code agent; Sol + Caesar: ATN sends them later, when everything is fully done. [ ] ATN: R-1867 Q1 S / R, Pack Warm.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
