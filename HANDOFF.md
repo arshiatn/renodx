@@ -1478,6 +1478,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   K4 ruling (brief api_jobs\briefs\m2k4.md, WMI pid 28456, cap $15) -> ONE Opus check (the code reviewer, by
   SendMessage) -> FRESH rerun (no pass from the VOID run). [x] 07:3x STARTED Opus xHigh code review of m2boil_1215
   (rv_opus_m2_1215.md). Then merge into helper_ab_1201 after the rerun passes.
+  [x] 07:47 M2 CODE REVIEW = MERGE WITH FIXES, 0 MUST (m2boil_1215\rv_opus_m2_1215.md): player exe byte-identical except
+  PE time + line constants (106 B, shifts = hunk shifts), 178 / 199 + 6 headers re-hashed; shader = spec; 41 vs 40
+  margin safe (kept plant 24.85 x the filter's mean at k 63). S1 (this merge): RENODX_TW_REUSE_BOIL_OFF comments say
+  'hybrid' but in reference builds it also turns the unified filter off (rt_d3d12.hpp :181 / :6073, rt_path.hlsli
+  :2479, local hybrid_boil_off) -> one sentence. S2 (before C39b): record WaveGetLaneCount() of the plant group (the
+  probe prints the device range). N1-N6. [ ] K4 ruling -> this reviewer checks it -> implementer: S1 + K4'' + fresh rerun.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
