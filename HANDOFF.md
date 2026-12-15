@@ -1348,6 +1348,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   2324, his_771_chop 340 / 340, ru1_mut 1 / 1, other 0; PerfFix compare same 37 lines. RECORD (C-G2): rv2 M1 alone =
   INCONCLUSIVE (the LOS clause); F1 = PASS. THE GOLDEN CONTROL IS PROVEN -> R-1861's test is complete: [ ] Caesar's package +
   text (owner coord; patched builds ONLY to Caesar; Sol + Caesar packages once, after all game batches = now).
+- [ ] 05:2x RUNNING (cap 3): R-1856 fix round (Opus xHigh; r1856_1213\fix5_round_1215.md; S-A left for the next Fable round),
+  R-1854 helper fix round (Opus High; r1854_1215\fix_r1854_1215.md), R-970 V21 Opus check (r970g_1213\opus_v21_check_1215.md).
+  NEXT SLOTS: (1) Caesar package build (Opus High: d_cpatch_1214.md section 4 + package\scrub_list.txt + README_A1.txt +
+  tonight's results O1 / P / P2 / O2 / RU1-2; zip to Downloads for ATN; patched builds ONLY to Caesar) + its Discord text;
+  (2) a64_ab HandOver fix (R-1866 S1) + chain re-pins; (3) F7 3 cases + R1854 GPU steps on queue 9. Sol's package waits for
+  F7 (the new plugin 69af7980 ships hand-over ON).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
