@@ -1867,6 +1867,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   rows set the module's own parameters (both at once), Q9 no NVIDIA equivalent of Half / Quarter bounce under RR -> ATN.
   NS 0.15 / 0.45 ms likely over (+1..4 ms est.). [ ] ONE Opus xHigh check + apply (started 17:1x -> D\opus_u3d_check_1215.md,
   design backup .before_fablecheck_1215). [ ] ATN: Q9. [ ] R-1867 implementer at the next free slot (cap 5 + 1 full).
+  [x] 17:2x ATN ended the 4 zombies: same pids still listed, 0 threads, 0 MB private now (freed); commit 39.4 / 59.7 GB.
+  ATN: cap 4 + 1 Sonnet from now; the Max limit should hit before 18:00, then he switches to ULTRA (no cap).
+  SAVE for the switch - agents running (resume by SendMessage if the limit stops them): a89bb0d9449260efe merger 9
+  (+ cputips2_1215 queued); ac697349a0577e0ba fix-10 10a / 10b / 10c code; abc490ab6315ae1e6 rrv-5 M1-M5 apply;
+  ae1c9cf28a91c04a7 R-1872 unpin fix for game_code_test + patcher_test on spfix_1215 (then merge); a15e8472813375993
+  U3d Opus check + apply. Waiting for a slot: R-1867 implementer (Opus High, route A + option S, D\opus_r1867_check_1215.md
+  sections 3 + 5). Tonight on Ultra: R-1876 batch, full plan + HANDOFF cleanup, then the ONE package each (Sol / Caesar /
+  Discord).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
