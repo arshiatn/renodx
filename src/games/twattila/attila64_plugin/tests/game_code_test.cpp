@@ -4627,6 +4627,34 @@ int wmain(int argc, wchar_t** argv) {
         Expect(!Logged("sqrt sites"), "sqrt: value 0, no line at game start");
       }
     }
+    std::printf("  sqrt: its own value key, 0 and 1\n");
+    for (const bool in_place : {false, true}) {
+      write_ini(true, true);
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SQRT_IN_PLACE, (in_place ? L"1" : L"0"), ini_path.c_str());
+      const auto [plugin, result] = init_case((in_place ? L"sqrt_key_1" : L"sqrt_key_0"), 0);
+      if (in_place) {
+        Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
+                   && logged_like(text("renodx_attila64: game code: sqrt sites %zu of %zu written in ", SQRT_SITE_COUNT,
+                                       SQRT_SITE_COUNT),
+                                  text(" us, shim attila64+%#zx", shim_offset))
+                   && sqrt_sites_with(true) == SQRT_SITE_COUNT,
+               "sqrt: SqrtInPlace 1 writes every site, as without the key");
+      } else {
+        Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
+                   && logged_line(text("renodx_attila64: game code: sqrt sites %zu of %zu checked (SqrtInPlace 0)",
+                                       SQRT_SITE_COUNT, SQRT_SITE_COUNT))
+                   && !Logged("sqrt sites not written") && none_written(),
+               "sqrt: SqrtInPlace 0 counts the sites and writes none: each still calls the loader's function, the row "
+               "in");
+      }
+      if (plugin.game_started != nullptr) {
+        start_lines_clear(plugin);
+        const bool start_line = logged_line(text("renodx_attila64: game started: sqrt sites %zu of %zu unchanged",
+                                                 SQRT_SITE_COUNT, SQRT_SITE_COUNT));
+        Expect((in_place ? start_line : !Logged("sqrt sites")) && plugin.block->rows_changed.load() == 0,
+               "sqrt: game start checks the written sites with SqrtInPlace 1, and says nothing with 0");
+      }
+    }
     {
       // Every group of the row out but the list sort's windows, which are only checked (their key 0, write_ini) and
       // hold no row (the loader refuses each patch): the row is out before the step.

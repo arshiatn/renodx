@@ -1840,9 +1840,10 @@ float sound_guard_row = 1.f;
 constexpr float COLLISION_PREFETCH_DEFAULT = (twattila::attila64_plugin::CONTACT_PREFETCH_DEFAULT != 0 ? 1.f : 0.f);
 float contact_prefetch_row = COLLISION_PREFETCH_DEFAULT;
 // AVX2 Game Code, Faster Line Of Sight, Faster Fatigue Lookups, the Faster Soldier, Scenery, Vegetation and Detail
-// Pools and Faster Scenery List Sort (the port only): the game code row's own pieces at the next start, through the
-// engine plugin (attila64_plugin_link::MirrorSwitch). Their defaults are the plugin's keys' (today AVX2 Game Code,
-// Faster Fatigue Lookups, the four pools and Faster Scenery List Sort on, Faster Line Of Sight off until its bars pass).
+// Pools, Faster Scenery List Sort and Faster Square Roots (the port only): the game code row's own pieces at the next
+// start, through the engine plugin (attila64_plugin_link::MirrorSwitch). Their defaults are the plugin's keys' (today
+// AVX2 Game Code, Faster Fatigue Lookups, the four pools, Faster Scenery List Sort and Faster Square Roots on, Faster
+// Line Of Sight off until its bars pass).
 constexpr float AVX2_GAME_CODE_DEFAULT = (twattila::attila64_plugin::GAME_CODE_AVX2_DEFAULT != 0 ? 1.f : 0.f);
 constexpr float FASTER_LINE_OF_SIGHT_DEFAULT = (twattila::attila64_plugin::LOS_LANES_DEFAULT != 0 ? 1.f : 0.f);
 constexpr float FASTER_FATIGUE_LOOKUPS_DEFAULT = (twattila::attila64_plugin::FATIGUE_MEMO_DEFAULT != 0 ? 1.f : 0.f);
@@ -1852,6 +1853,7 @@ constexpr float FASTER_VEGETATION_POOL_DEFAULT = (twattila::attila64_plugin::VEG
 constexpr float FASTER_DETAIL_POOL_DEFAULT = (twattila::attila64_plugin::DETAIL_POOL_DEFAULT != 0 ? 1.f : 0.f);
 constexpr float FASTER_SCENERY_LIST_SORT_DEFAULT =
     (twattila::attila64_plugin::OBJECT_LIST_SORT_DEFAULT != 0 ? 1.f : 0.f);
+constexpr float FASTER_SQUARE_ROOTS_DEFAULT = (twattila::attila64_plugin::SQRT_IN_PLACE_DEFAULT != 0 ? 1.f : 0.f);
 float game_code_avx2_row = AVX2_GAME_CODE_DEFAULT;
 float los_lanes_row = FASTER_LINE_OF_SIGHT_DEFAULT;
 // AVX-512 Game Code and Faster Engine Fix Conversions (the port only), at the next start
@@ -1866,6 +1868,7 @@ float scenery_pool_row = FASTER_SCENERY_POOL_DEFAULT;
 float vegetation_pool_row = FASTER_VEGETATION_POOL_DEFAULT;
 float detail_pool_row = FASTER_DETAIL_POOL_DEFAULT;
 float object_list_sort_row = FASTER_SCENERY_LIST_SORT_DEFAULT;
+float sqrt_in_place_row = FASTER_SQUARE_ROOTS_DEFAULT;
 // Faster Unit Data Copy (the port only): the unit copy row at the next start, through the engine plugin
 // (attila64_plugin_link::MirrorSwitch). Off as the plugin's key, until its in-game bar passes.
 float unit_copy_row = 0.f;
@@ -2573,6 +2576,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    detail_pool_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::OBJECT_LIST_SORT,
                                                    object_list_sort_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SQRT_IN_PLACE,
+                                                   sqrt_in_place_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::UNIT_COPY,
                                                    unit_copy_row != 0.f);
       // The scale rows' hooks, folded as the 32-bit hooks fold them (graphics_hooks.hpp OnUnitDistances, its battle
@@ -4116,8 +4121,8 @@ void ConfigureAddon() {
     const cpu_isa::IsaRow avx512_row = ((isa_support.avx512vl == cpu_isa::ISA_USABLE)
                                             ? avx512f_row
                                             : perffix_module::PerfFixRowFor(avx512f_row, perffix_state));
-    const cpu_isa::IsaRow perffix_row =
-        perffix_module::PerfFixRowFor(cpu_isa::IsaRowFor(cpu_isa::ISA_USABLE), perffix_state);
+    // Faster Engine Fix Conversions writes the rounding form alone, which needs AVX-512F.
+    const cpu_isa::IsaRow perffix_row = perffix_module::PerfFixRowFor(avx512f_row, perffix_state);
     const bool perffix_771 = perffix_state == perffix_module::PERFFIX_771;
     // Without PerfFix 7.7.1 the AVX-512 row's one piece is the sprite rows' AVX-512 stub, which AVX2 Game Code off
     // keeps out: its tooltip says what it needs then.
@@ -4208,11 +4213,25 @@ void ConfigureAddon() {
         .default_value = (twattila::attila64_plugin::PERFFIX_BLOCKS_DEFAULT != 0 ? 1.f : 0.f),
         .label = "Faster Engine Fix Conversions (restart)",
         .tooltip = "Faster versions of the Engine Performance Fix's float-to-integer code. Same results.\n"
-                   "Applies after a restart.",
+                   "Needs Faster Game CPU Code and AVX-512 Game Code. Applies after a restart.",
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PERFFIX_BLOCKS,
-        .is_enabled = [usable = perffix_row.enabled, game_code_on] { return usable && game_code_on(); },
+        .is_enabled =
+            [usable = perffix_row.enabled, game_code_on] {
+              return usable && game_code_on() && game_code_avx512_row != 0.f;
+            },
         .isa_row = perffix_row,
+    });
+    add_switch_row({
+        .key = "SqrtInPlace",
+        .binding = &sqrt_in_place_row,
+        .default_value = FASTER_SQUARE_ROOTS_DEFAULT,
+        .label = "Faster Square Roots (restart)",
+        .tooltip = "The game's square roots run as one CPU instruction instead of a library call. Same results.\n"
+                   "Needs Faster Game CPU Code. Applies after a restart.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SQRT_IN_PLACE,
+        .is_enabled = game_code_on,
     });
     add_switch_row({
         .key = "FatigueMemo",

@@ -54,7 +54,7 @@ enum ModuleState : uint8_t { PERFFIX_NOT_LOADED, PERFFIX_OTHER_VERSION, PERFFIX_
 // How a CPU-page row that needs PerfFix 7.7.1 shows: the instruction-set row's own rule first (cpu_isa.hpp IsaRowFor:
 // hidden where the CPU lacks the set, greyed with Windows' text where Windows keeps it off), then greyed with this
 // text without PerfFix 7.7.1. A row without an instruction set passes IsaRowFor(ISA_USABLE). Its callers: the add-on's
-// AVX-512 Game Code and Faster Engine Fix Conversions rows.
+// AVX-512 Game Code and Faster Engine Fix Conversions rows, both with the AVX-512F row.
 [[nodiscard]] constexpr cpu_isa::IsaRow PerfFixRowFor(cpu_isa::IsaRow isa_row, ModuleState state) {
   if (!isa_row.shown || !isa_row.enabled || state == PERFFIX_771) return isa_row;
   return {.shown = true, .enabled = false, .greyed_tooltip = "Needs PerfFix 7.7.1."};
