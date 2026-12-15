@@ -1314,6 +1314,19 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [ ] S2 F7's 3 new cases (revision_7 / saved_off / saved_on) at the next GPU window, before install / release. [ ] NITs
   1-7 (README release-notes line for the new default, comments) with the next touch. Worktree r1866_1215 + branches stay
   until F7 ran (then delete: junctions alone first, local + origin branch).
+- [ ] 05:0x R-1854 Opus review (r1854_1215\rv_opus_r1854_1215.md): helper r1854_1215 = MERGE WITH FIXES (0 code MUST), add-on
+  r1854a_1215 = MERGE. Off = today verified (headers re-hashed); lazy PSOs fine; cache kept on a depth toggle = RTXPT's rule
+  (SharcIntegration.cpp:318-329); method verified in tools\nvsdk\RTXPT v.1.9.0 SharcBindings.hlsli:23 / :26 (same SHaRC commit
+  4e21b585). M-1 (job): R1854-smoke-regir cannot prove the depth-3 ReGIR twin ran ('propagation depth 3' prints for the plain
+  update too) -> a once-per-scene twin line in the helper + a -Twin rule in r1854_cold.ps1 (code in the review), rebuild,
+  byte test, re-pin all 3 jobs. S-1 move sharc_depth_asked out of #if (rt_d3d12.hpp:6339 / :6355); S-2 pin the twin pick in
+  tw_sharc_depth (2 mutants passed it); S-3 cited comment on keeping the cache; S-6 write R1854-ns's exit meaning before data
+  (cost report for ATN, not a gate; the lmem bar re-read). [ ] Fix round (Opus High) AFTER RU1-2 -> queue the 3 steps (~11
+  GPU min) -> merge both (helper -> helper_ab_1201, add-on -> atn-mods). MERGE NOTE (S-4): a later atn-mods <-> helper_ab_1201
+  cross-merge gets 3 NEW hunks (rt_scene.hpp :108 / :244, rt_core.hpp :174-177) + the existing graphics_page.hpp / Tales
+  hunks grow by one key / row; keep rt_core Settings' member order = SettingsOf (C++20 designated initializers). [ ] S-5
+  (owner coord, later): Shogun 2 + Ryse always send depth 2 and R-1847's Bounce History bit: wire both rows (~4 lines a game).
+  The 12-14 soak bound belongs to shd3's old bytes, not the shipped ones (S-4 battle replay stays for the release game batch).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
