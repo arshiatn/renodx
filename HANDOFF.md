@@ -1944,6 +1944,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   [x] 18:3x STARTED P14 hash-rule re-gates on m9_hab_1215 b32f0da8a (Opus High; d_p14 5.2: header check + 4K byte proof +
   G-P14 rows, T-P14 / NS-P14 if timed bytes moved) -> then my push b32f0da8a:helper_ab_1201. Running: R-1867 implementer,
   fix-10 10e check, P14 re-gates (3 + 1 full).
+  [x] 18:4x ATN: "run 2 more subagents for now but the limit should be 2+1 after the subagents finish" -> STARTED: R-1863
+  smoke reader fix (Opus xHigh; Fable's 7 MUST / 8 SHOULD / 6 NIT, reader self-test, re-read kept outputs, only the new /
+  changed GPU rows; -> sdk_1214\smoke_fix_1215.md) and R-907 pre-merge list (Opus Medium; 10.13 NITs, 38-mutant WARP sweep,
+  STEP_RELATIVE pin, tests.cpp:795 width, G1 WARP, merge-tree check). Running 5: R-1867, 10e, P14 re-gates, R-1863, R-907;
+  refill afterwards only up to 2 + 1 Sonnet.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
