@@ -1867,7 +1867,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   rows set the module's own parameters (both at once), Q9 no NVIDIA equivalent of Half / Quarter bounce under RR -> ATN.
   NS 0.15 / 0.45 ms likely over (+1..4 ms est.). [ ] ONE Opus xHigh check + apply (started 17:1x -> D\opus_u3d_check_1215.md,
   design backup .before_fablecheck_1215). [ ] ATN: Q9. [ ] R-1867 implementer at the next free slot (cap 5 + 1 full).
-  [x] 17:2x ATN ended the 4 zombies: same pids still listed, 0 threads, 0 MB private now (freed); commit 39.4 / 59.7 GB.
+  [x] 17:1x ATN ended the 4 zombies: same pids still listed, 0 threads, 0 MB private now (freed); commit 39.4 / 59.7 GB.
   ATN: cap 4 + 1 Sonnet from now; the Max limit should hit before 18:00, then he switches to ULTRA (no cap).
   SAVE for the switch - agents running (resume by SendMessage if the limit stops them): a89bb0d9449260efe merger 9
   (+ cputips2_1215 queued); ac697349a0577e0ba fix-10 10a / 10b / 10c code; abc490ab6315ae1e6 rrv-5 M1-M5 apply;
@@ -1875,7 +1875,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   U3d Opus check + apply. Waiting for a slot: R-1867 implementer (Opus High, route A + option S, D\opus_r1867_check_1215.md
   sections 3 + 5). Tonight on Ultra: R-1876 batch, full plan + HANDOFF cleanup, then the ONE package each (Sol / Caesar /
   Discord).
-  [x] 17:2x R-970 rrv-5 M1-M5 APPLIED (g970v_judge.py C18BFFED, rrv_job.ps1 2D5617EE pins it; selftest 36 / 101 / 91 PASS;
+  [x] 17:1x R-970 rrv-5 M1-M5 APPLIED (g970v_judge.py C18BFFED, rrv_job.ps1 2D5617EE pins it; selftest 36 / 101 / 91 PASS;
   DryRun 59 rows 11.1 GPU min, 6.06 GB kept; Simulate 12 / 12 OK; job now takes the EXCLUSIVE quiet-run lock (exit 6 =
   refused); S1 18 mutants added; D9-T NIT done; 5 stub folders deleted, 13 new stubs 1710xx). [ ] ONE Opus check (Fable's
   9 points, fable_rrv5_1215.md) at the next free slot (cap 4 + 1 full: merger 9, fix-10, R-1872, U3d check), then rrv-6.
