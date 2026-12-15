@@ -10,9 +10,14 @@ Bars, per path P1 / P2 (frames):
   C2 same counts, other key: 104 rebuilt, 105 refitted (A's key changes, every vertex count stays).
   C3 short gap kept: 106..109 none, 110 and 111 refitted (4 frames without drawn grass < 8: the version stays).
   C4 release: 112..121 none, 122 rebuilt, 123 refitted (10 frames without drawn grass > 8: the version went).
-INVALID (every bar of that path): no run file, not "DONE <P> traced 124 of 124", a frame 64..123 without a status, the job's
-fix pin not <sha8>, base and fix on other harnesses, no "release switch RENODX_TW_TEST_DRAWN_GRASS_RELEASE=8" line in
-job.log; C1 also when the steady window's last rebuild is before frame 67 (its version's 30th refit would fall in 102..103).
+INVALID (every bar of that path): no run file, lines of another path, a frame 64..123 without a traced status in a run
+that says "DONE <P> traced 124 of 124", a run that ended at or before frame 100, the job's fix pin not <sha8>, a harness
+other than 1D80247B, no "release switch RENODX_TW_TEST_DRAWN_GRASS_RELEASE=8" line in job.log, no "released after 8
+unused frames" in the run's helper log; C1 also when the steady window's last rebuild is before frame 67 (its version's
+30th refit would fall in 102..103); C2 also when it is frame 67 (a key-blind build would rebuild at 104 for its 30th
+refit, not for the key); both when the steady window has no rebuild.
+A run whose first frame without a traced status is in 101..123 (no full DONE): the bar holding that frame FAILs, the bars
+before it are judged, the bars after it are INVALID.
 Exit 0 = all PASS, 1 = a FAIL, 2 = INVALID only.
 """
 import os
@@ -22,6 +27,7 @@ import sys
 G = 96
 LAST = G + 27
 RELEASE = 8
+HARNESS = "1D80247B"
 BARS = {
     "C1 returning layout": {101: "refitted", 102: "refitted", 103: "refitted"},
     "C2 same counts, other key": {104: "rebuilt", 105: "refitted"},
@@ -33,36 +39,49 @@ pin, folder = sys.argv[1].upper(), sys.argv[2]
 log = open(os.path.join(folder, "job.log"), encoding="utf-8", errors="replace").read() if os.path.exists(os.path.join(folder, "job.log")) else ""
 pins = {m[1]: (m[2].upper(), m[3].upper()) for m in re.finditer(r"pin (base|fix) helper (\w+) harness (\w+)", log)}
 job_problems = [] if pins.get("fix", ("",))[0] == pin else [f"fix pin {pins.get('fix', ('none',))[0]} (want {pin})"]
-if len({h for _, h in pins.values()}) != 1:
-    job_problems.append(f"harness pins {pins}")
-if f"release switch RENODX_TW_TEST_DRAWN_GRASS_RELEASE={RELEASE}" not in log:
+if {h for _, h in pins.values()} != {HARNESS}:
+    job_problems.append(f"harness pins {pins} (want {HARNESS})")
+if not re.search(rf"release switch RENODX_TW_TEST_DRAWN_GRASS_RELEASE={RELEASE}\b", log):
     job_problems.append(f"no release switch {RELEASE} line in job.log")
 print(f"cache judge; job {os.path.basename(os.path.normpath(folder))}, pins {pins}")
 
 verdicts = []
-for path in ("P1", "P2"):
+for path in ("P1", "P2", "P1_ptlas"):
     run = os.path.join(folder, f"kat_fix_{path}.txt")
+    label = path.split("_")[0]
     status, done = {}, None
     for line in open(run, encoding="utf-8", errors="replace") if os.path.exists(run) else []:
-        m = re.match(r"KAT1867 STATUS \w+ frame (\d+) traced \d+ \|.*\(drawn grass (\w+); ", line)
+        m = re.match(rf"KAT1867 STATUS {label} frame (\d+) traced 1 \|.*\(drawn grass (\w+); ", line)
         if m:
             status[int(m[1])] = m[2]
-        m = re.match(r"KAT1867 DONE \w+ traced (\d+) of (\d+)", line)
+        m = re.match(rf"KAT1867 DONE {label} traced (\d+) of (\d+)", line)
         if m:
             done = (int(m[1]), int(m[2]))
     problems = list(job_problems)
-    if done != (LAST + 1, LAST + 1):
-        problems.append(f"done {done} (want traced {LAST + 1} of {LAST + 1})")
+    helper_log = os.path.join(folder, f"kat_fix_{path}_helper.log")
+    if f"released after {RELEASE} unused frames" not in (open(helper_log, encoding="utf-8", errors="replace").read() if os.path.exists(helper_log) else ""):
+        problems.append(f"no 'released after {RELEASE} unused frames' in kat_fix_{path}_helper.log")
     missing = [f for f in range(64, LAST + 1) if f not in status]
-    if missing:
+    died = missing[0] if missing and missing[0] > G + 4 and done != (LAST + 1, LAST + 1) else None
+    if died is None and done != (LAST + 1, LAST + 1):
+        problems.append(f"done {done} (want traced {LAST + 1} of {LAST + 1})")
+    if died is None and missing:
         problems.append(f"no status for frames {missing[:5]}{'...' if len(missing) > 5 else ''}")
     rebuilds = [f for f in range(64, G) if status.get(f) == "rebuilt"]
     words = " ".join(f"{f}:{status.get(f, '?')[:4]}" for f in range(95, LAST + 1))
     print(f"        {path} frames 95..{LAST}: {words}; steady rebuilds {rebuilds}")
     for name, want in BARS.items():
-        own = problems + ([f"last steady rebuild {rebuilds[-1:] or 'none'} (want >= 67)"] if name.startswith("C1") and (not rebuilds or rebuilds[-1] < 67) else [])
+        own = list(problems)
+        if name.startswith("C1") and (not rebuilds or rebuilds[-1] < 67):
+            own.append(f"last steady rebuild {rebuilds[-1:] or 'none'} (want >= 67)")
+        if name.startswith("C2") and (not rebuilds or rebuilds[-1] == 67):
+            own.append(f"last steady rebuild {rebuilds[-1:] or 'none'} (want one, not 67)")
+        if died is not None and died < min(want):
+            own.append(f"no traced status from frame {died}")
         if own:
             verdict, detail = "INVALID", "; ".join(own)
+        elif died is not None and died <= max(want):
+            verdict, detail = "FAIL", f"no traced status from frame {died} (done {done})"
         else:
             wrong = [f"{f}:{status[f]} (want {w})" for f, w in want.items() if status[f] != w]
             verdict, detail = ("FAIL", ", ".join(wrong)) if wrong else ("PASS", ", ".join(f"{f}:{w[:4]}" for f, w in want.items()))

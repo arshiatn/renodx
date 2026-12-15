@@ -30,6 +30,7 @@ foreach ($file in $files) {
   $before[$file] = (Get-FileHash (Join-Path $game $file)).Hash
 }
 "backup $backup; helper $pin in for the start"
+$started = Get-Date
 try {
   foreach ($file in $files) { Copy-Item (Join-Path $HelperFolder $file) $game -Force }
   # In this process, as wh3_batch5\p7_r2.ps1 calls it (the start arguments' quotes stay whole; no native argument passing).
@@ -53,12 +54,28 @@ try {
   if ($failed) { "NOT RESTORED from ${backup}: $($failed -join '; ')"; exit 5 }
   'restored: ' + ($files -join ', ')
 }
-if (-not (Test-Path $profileCsv)) { "no $profileCsv (the profile did not run)"; exit 4 }
-# The counts: trace requests with counts only (bounce / reflections lines have no scene; a trace not recorded leaves the
-# field empty).
-$words = @(Import-Csv $profileCsv | Where-Object { $_.kind -eq 'trace' -and $_.drawn_grass -ne '' } | ForEach-Object { $_.drawn_grass })
+if (-not (Test-Path $profileCsv) -or (Get-Item $profileCsv).LastWriteTime -lt $started) { "INVALID $label`: no $profileCsv written by this start (the profile did not run)"; exit 4 }
+# The verdict (r1867_ingame_check_1215.md "Reading it", set before data). Trace requests only: bounce / reflections lines
+# have no scene; a trace not recorded leaves the field empty.
+$rows = @(Import-Csv $profileCsv | Where-Object { $_.kind -eq 'trace' })
+$problems = @()
+if (-not $rows -or $rows[0].PSObject.Properties.Name -notcontains 'drawn_grass') { $problems += 'no trace row or no drawn_grass column' }
+$words = @($rows | ForEach-Object { $_.drawn_grass } | Where-Object { $_ })
+$odd = @($words | Where-Object { @('refitted', 'rebuilt', 'none') -notcontains $_ } | Select-Object -Unique)
+if ($odd) { $problems += "words $($odd -join ', ')" }
+$drawn = @($words | Where-Object { $_ -ne 'none' })
+$rebuilt = @($drawn | Where-Object { $_ -eq 'rebuilt' }).Count
+$clustered = @($rows | Where-Object { $_.clusters -and $_.clusters -ne '0' }).Count
+if ($Clusters -and $clustered -eq 0) { $problems += 'no trace row with clusters (not path (b))' }
+if (-not $Clusters -and $clustered -ne 0) { $problems += "$clustered trace rows with clusters (not path (a))" }
+if (-not $Clusters -and $drawn.Count -lt 310) { $problems += "$($drawn.Count) traces with drawn grass (want >= 310)" }
 $counts = $words | Group-Object | ForEach-Object { "$($_.Name) $($_.Count)" }
-$drawn = @($words | Where-Object { $_ -ne 'none' }).Count
-$rebuilt = @($words | Where-Object { $_ -eq 'rebuilt' }).Count
-"DRAWN GRASS $label`: $($words.Count) traces: $($counts -join ', '); rebuilt $rebuilt of $drawn with drawn grass" +
-  $(if ($drawn) { " ($([math]::Round(100.0 * $rebuilt / $drawn, 1)) %)" } else { '' })
+$line = "DRAWN GRASS $label`: $($words.Count) traces: $($counts -join ', '); rebuilt $rebuilt of $($drawn.Count) with drawn grass"
+if ($problems) { "INVALID $line; $($problems -join '; ')"; exit 6 }
+if ($Clusters) { "REPORT $line, of $($rows.Count) trace rows (path (b): first-sight draws only, no bar)"; exit 0 }
+$share = 100.0 * $rebuilt / $drawn.Count
+$sixths = @(0..5 | ForEach-Object {
+    $part = @($drawn[[int][math]::Floor($drawn.Count * $_ / 6)..([int][math]::Floor($drawn.Count * ($_ + 1) / 6) - 1)])
+    100.0 * @($part | Where-Object { $_ -eq 'rebuilt' }).Count / $part.Count })
+$verdict = if ($share -ge 50) { 'CHURN' } elseif ($share -le 10 -and -not @($sixths | Where-Object { $_ -gt 10 })) { 'REPEAT' } else { 'REVIEW' }
+"$verdict $line ($([math]::Round($share, 1)) %; by sixth $(($sixths | ForEach-Object { "$([math]::Round($_, 1))" }) -join ' / ') %)"

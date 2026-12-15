@@ -79,6 +79,7 @@ if ($Only) { $wanted = $Only -split ','; $runs = @($runs | Where-Object { $wante
 if ($Cache) {
   foreach ($r in $runs) { if ($r[0] -like 'kat_*') { $r[3] += 'RENODX_TW_TEST_DRAWN_GRASS_RELEASE=8' } }
   Say 'release switch RENODX_TW_TEST_DRAWN_GRASS_RELEASE=8 (the KAT runs)'
+  Say "cache judge $((Get-FileHash (Join-Path $PSScriptRoot 'kat_r1867_cache_judge.py') -Algorithm SHA256).Hash.Substring(0, 8))"
 }
 
 function Run-One($r) {
