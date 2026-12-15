@@ -110,9 +110,17 @@
   R-1917..R-1922; Q8 rule in section 0 (add)); memory: API jobs capped at credit left minus $1, runner refuses -NoCap (ATN 12-16).
 - [x] 12-16 00:3x R-1867 gate chain on fix4 PASSED (P1 -1.892 ms, P2 -0.566 ms, 8 / 8 gate rows); branch deletes DONE (358 origin /
   362 local, 0 errors; R-1921); NVIDIA + Sol drafts and the Q7 / Q10 / Q11 / Q14 / Q24 answers sent to ATN (R-1917, R-1918, R-1922).
-- [ ] 12-16 00:34 GAME BATCH RUNNING (owner: coord): Discord v3 -WprVolley (34 starts + 2 WPR, ~3.6 h, pid 15756, run_20261216_003452),
+- [x] 12-16 00:34 GAME BATCH STOPPED 00:38 on ATN's word (agents were running; reruns fresh, see below). Was: Discord v3 -WprVolley (34 starts + 2 WPR, ~3.6 h, pid 15756, run_20261216_003452),
   then R-1863 M7b Tales + R-1867 WH3 key check; after it: R-1867 merge (helper 126 + smoke), disk deletes per Q28 (R-1920), Discord
   zip + packages (R-1885), then the GPU plan (R-1878, R-1865, R-970) (R-1876).
+
+- [x] 12-16 00:5x NVIDIA reports POSTED (NVIDIA/nvapi#33, NVIDIA-RTX/OMM#103, NVIDIA-RTX/SHARC#10, Streamline #86 comment); forum 5-7 wait
+  for ATN's NVIDIA forum login in the browser pane (R-1917). Sol record fixed: only the 12-09 sort note reached Sol and he answered;
+  v1 / crash log / 5 questions never sent -> a first send in Sol's package (R-1918). Q10 park, Q11 go / later / answered, Q14 picks,
+  Q24 backup on the Desktop (R-1922 done).
+- [ ] 12-16 00:5x NEXT (owner: coord): when the R-1878 + R-938 design agents hand back: check_masters, Discord v3 -WprVolley fresh (no agent
+  during it), M7b Tales, R-1867 WH3 key check; then R-1867 merge (helper 126), P14 merge, disk deletes (R-1920), Discord zip + packages
+  (R-1885); then the GPU plan: unified PT + PT DI + RT / PT first, parallel within the RAM floors (R-1876, R-1865).
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
