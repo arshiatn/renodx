@@ -2673,8 +2673,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "Radiance Cache Depth (Experimental)",
           .section = section,
-          .tooltip = "How far back along each path SHaRC passes the light it learns.\n"
-                     "3: a hair closer to full path tracing, slightly heavier.",
+          .tooltip = "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default.\n"
+                     "3: in tests the same at first, mixed once settled; slightly heavier.",
           .labels = {"2", "3"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->sharc != 0.f; },
       },
