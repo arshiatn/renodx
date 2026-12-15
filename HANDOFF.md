@@ -1380,6 +1380,19 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   Plugin-Check's $hoSites, or its own init line), and pdchoff (ContactSplit=0, sites absent) stays as is. -> Opus High at the
   next free slot: plugin-default detection + both cases proven offline on kept logs (old e0f6ffb3 starts read as before; a
   new-plugin start with no key expects 'switch on'), then re-pin $AB in run_batches_1214 / every chain that pins dfc69d4e.
+- [ ] 06:5x (date 06:52) WAKE-UP (ATN's 06:51 cron; ATN asleep: no PC restart). [x] R-970 V21 ONE Opus check DONE
+  (r970g_1213\opus_v21_check_1215.md) = GO WITH FIXES, 6 MUST: M1 the newer Aug 2026 guide PDF says pre-denoise + keep in
+  colour -> re-derive the route order; M2 D1 judges against per-route clean references; M3 D2 needs an SE rule; M4 extend the
+  test-level ladders; M5 V rows need the design's own recursion; M6 untagged own choices. [ ] -> Fable author delta for M1-M6
+  + the revised row table (free API) -> ONE Opus check -> rrv-4 CPU model first -> rrv-1..7.
+  [x] 2 agents stopped by the 5-h limit RESUMED 06:51 (SendMessage): R-1856 fix round (rev 6; its partial work = unreviewed)
+  and Caesar's package. [x] CAESAR PACKAGE DONE (cpatch_1214\package\package_1215.md; stage_1215 outside the repo):
+  C:\Users\arshi\Downloads\PerfFix771_A1_patch_for_Caesar_20261215.zip sha256 96671fbb..., 413,387 B, 70 files, zipcheck
+  PASS. Coord re-scrub of every file: 0 local path / account / testbin / .claude hits; the 5 name hits are the MIT copyright
+  lines 'ArshiaTN' (public handle, ours). CPU named Zen 4 (7950X3D; README_A1 said Zen 5). Sol 1.3.28 notice left out (sort
+  patch out, 35.5 % slower). Nothing of Caesar's in the repo (git grep / log -S clean). Discord text in package_1215.md.
+  HOLD THE ZIP until LINE M (d_cpatch_1214.md 5.1 step 11: C-G1..C-G6 tables + words from the 4 kept ETLs of
+  run_20261215_002216; the outcome rule names C-G4's word). [ ] line m (Opus High) starts now.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
