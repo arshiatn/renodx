@@ -1597,6 +1597,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   matches 4.4 literally (C-969 ran with DRED on, same for both arms); (3) raw dumps kept until r1856fix-8. [x] 08:52
   QUEUED on GPU queue 9 (steps backup gpu_queue6_steps.tsv.before_r1856fix7_1215): r1856fix-7-fixB [pic] STARTED 08:52
   (child pid 25328), then r1856fix-7-ns [time] (fb12, fb3, DRED on). -> fixB judge, Nsight word, 8b / 8c.
+  [x] 08:5x R-1813 = ALREADY DONE since 12-11 (agent found it; nothing built): b869977a7 in helper_ab_1201 clears every new
+  SHaRC buffer to 0 before its first update (rt_d3d12.hpp :6394-6429; Integration.md:28, RTXPT :477-482); KAT swl4_1211
+  PASS (clear 0 filled, mutant 2097152), debug layer 0 errors, byte gate + c1eq 0 above noise. Plan row TICKED
+  (.before_r1813_1215; plan_check 1427 ids, 2 old problems). [ ] low: reset-frame clear cost unmeasured (est ~0.1 ms once per
+  reset, steady 0) -> one-trace Nsight A/B with the next helper Nsight batch (owner coord).
+  [x] 08:5x DROPPED ITEM FOUND: rrb-7 (R-969, bounce at Full under RR) was cleared for merge by ATN 12-14 16:4x ('keep Full')
+  but never merged. Trial merge clean -> LOCAL merge 7499667d1 in D:\RenoDX_wt\hab_merge_1213 (NOT pushed). [ ] build 64 /
+  32 + tw_bounce_rr / tw_indirect_counts / tw_native_context x86 + amd64 (Opus Medium agent RUNNING) -> push hab, delete
+  rrb7_1213 -> then ports_rr_1213 merge (R-969 SHOULD 3). r1856fix-7-ns HELD meanwhile (timing alone;
+  .before_hold7ns_1215); unhold after the build agent ends.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
