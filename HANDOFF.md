@@ -1459,14 +1459,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   section. ETLs read -> 4 deleted by name (D:\RenoDX_WPR\attila_wpr_20261215_0023/0028/0034/0039*; D: 695 GB free); kept:
   the first RU1's ETL (004525, INVALID start) + new dumps / tables 4.1 GB in D:\RenoDX_refs\lastride\{dumps,tables}\CP_*.
   [ ] ATN: send the zip + Discord text (package_1215.md) to Caesar himself.
-  [x] 07:4x NITs + S-5 DONE + MERGED 59e837874 (nits_1215 tip a73346b6b; report scratch\nits_1215\report_nits_1215.md
+  [x] 07:3x NITs + S-5 DONE + MERGED 59e837874 (nits_1215 tip a73346b6b; report scratch\nits_1215\report_nits_1215.md
   saved by the coord; coord review = full diff read): R-1866 NIT 1-6 (NIT 4 mutant-checked), R-1854 N-4 (README +0.06 ms)
   / N-5 (tooltip), S-5 Shogun 2 + Ryse rows Radiance Cache Depth + Bounce History Check (off by default; rt_core already
   sends both bits with PT; R.U.S.E. none). Builds 64 (twattila, ryse, shogun2) + 32 (twattila, rome2, thrones) exit 0;
   plugin tests 0 failures, tw_unit_shadows amd64 + x86, tw_sharc_depth_row, tw_render_mt_defaults pass. Plan R-1866 [x],
   R-1854 note. [ ] worktree nits_1215 + branch delete after the agent's leftover background work ends (junctions alone
   first). [ ] Shogun 2 / Ryse rows: no settings test, in-game look = ATN's call.
-  [x] 07:4x STARTED (3 of 3 with M2 + R-970 delta check): R-1856 ONE Opus xHigh check of Fable 5b + apply rev 7 where
+  [x] 07:3x STARTED (3 of 3 with M2 + R-970 delta check): R-1856 ONE Opus xHigh check of Fable 5b + apply rev 7 where
   upheld (r1856_1213\opus_fix5b_check_1215.md, rev7_apply_1215.md; backups .before_rev7_1215) -> 4b.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
