@@ -1203,6 +1203,19 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   ~59-62 min, ~1.0 GB); old-path runner dry run = the review's line for line. Coord read the diff (42 + 14 lines): old gate
   rows have Role = Scene = 'gate', so :255's Role test keeps the old path. [ ] START once the Opus F1 check ends (no agent
   running): chain -PreList confirm_1215_plan.tsv -AllowRebootPending, WMI detached, Monitor; after a reboot: same command anew.
+- [ ] 02:5x CAESAR RU1 F1: ONE Opus xHigh check = AMEND (ru1b_1215\opus_f1_check_1215.md 597a2153): all numbers re-derived with its
+  own parser (352 golden dumps identical on 3749 ticks; pair rates 98.3 / 42.6 / 7.5 / 5.3 / 0.41 / 0.055 / 0.011 %; 276 / 276 batch
+  VERDICTs 'same state'). Beyond Fable: (1) Fable's 'FM1' = b11's FM0 control mutant M-FMf2, registered 'must differ' before data
+  and passed in b11, yet det_pair labels it 'frame-timing' = the strongest pre-tonight proof the clause is wrong; (2) honest figure
+  p <= 0.85 % (the 352 were gathered after tonight's reading); 3 arms alone 63 %; (3) P / P2 run patch 01, not O1's code (docstring).
+  RULING: F1 lands for FUTURE readings; tonight's RU1 = 'consistent under F1', NOT the pass ('never loosened after data') -> MUST A
+  one confirming RU1 start (pass rule + prediction committed first; ~7 min, 2.6 GB). MUST B refuse equal-sha256 dumps (one start
+  under two labels / O1 as an arm passed); MUST C durable evidence script + output pinned. SHOULD 4 LOS-log gap, SHOULD 5 replay
+  sha. Landing order (owner coord, AFTER the confirm batch): guard fix (Fable M1 / M2 + B + M3a text + SHOULDs) -> evidence file
+  -> runner patch on f19119f3 -> proof re-run + offline 'consistent' record -> one Opus xHigh delta check -> land + HANDOFF / C-G2
+  + RU1-2 prediction + F2 box, commit -> RU1-2 start (-Only RU1 vs the kept O1, dry first; its DONE = the recorded pass).
+- [ ] 02:54 CONFIRM BATCH STARTED (chain WMI pid 23968, batches_1214\run_20261215_025451; runner runs\20261215_025452; 12 starts,
+  ~57-62 min; reboot-pending note logged; Steam ActiveUser logged in, pid 8760). Monitor on. No agent runs.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
