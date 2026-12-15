@@ -235,6 +235,28 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 #undef UNIFIED_RTXDI_SPATIAL_FEEDBACK
 #undef UNIFIED_RTXDI_PERMUTATION
 #endif
+// R-1856's fix lane (d_r1856fix_1214.md 3.2; lab arms, control defines, never a player's): the hybrid's ReSTIR GI takes
+// R-1849 arms 4 and 1's code above under Ray Reconstruction (PATH_PERMUTE: the RR state), RR off today's one tap:
+//  HYBRID_RTXDI_PERMUTATION (F-B1; arm 4's code): RTXDI_ApplyPermutationSampling on the first history tap
+//    [NV: Utils\ReservoirAddressing.hlsli:50-59], its number JenkinsHash(frame) [NV: Source\ReSTIRGI.cpp:151, :164], in
+//    place of the 2 x 2 XOR; a hop off the screen finds no surface, so no history (RTXDI's off-screen test [NV: RTXPT
+//    Rtxpt\RTXDI\SurfaceData.hlsli:56-60; GI\TemporalResampling.hlsli:98-103]: the tap is signed, never the hybrid's
+//    unsigned wrap). Alone it is [OURS: a diagnostic, F-B1; RTXDI's form is the pair].
+//  HYBRID_RTXDI_TEMPORAL_SEARCH (with it, F-B12; arm 1's code): RTXDI GI's search, 5 taps at radius 1 from a random
+//    start and the zero-motion fallback, the permutation on the first tap and the fallback [NV:
+//    GI\TemporalResampling.hlsli:57-133; Source\ReSTIRGI.cpp:33], run wherever there is a history (as arm 1).
+// F-B2 (the search alone) is not an arm (3.2): refused. The unified twins keep their own arms (UNIFIED_PT: no mapping).
+#if !defined(UNIFIED_PT) && !defined(REUSE_RTXDI)
+#if defined(HYBRID_RTXDI_TEMPORAL_SEARCH) && !defined(HYBRID_RTXDI_PERMUTATION)
+#error "HYBRID_RTXDI_TEMPORAL_SEARCH is F-B12's half: with HYBRID_RTXDI_PERMUTATION (F-B2 alone is not an arm)"
+#endif
+#if defined(HYBRID_RTXDI_TEMPORAL_SEARCH)
+#define UNIFIED_RTXDI_TEMPORAL_SEARCH
+#endif
+#if defined(HYBRID_RTXDI_PERMUTATION)
+#define UNIFIED_RTXDI_PERMUTATION
+#endif
+#endif
 #if (defined(UNIFIED_RTXDI_TEMPORAL_SEARCH) || defined(UNIFIED_RTXDI_PERMUTATION)) \
     && (defined(CONTROL_DUAL_MOTION_UNTESTED) || defined(CONTROL_HISTORY_NO_DEPTH))
 #error "R-1849 arms 1 / 4 take the history's tests as RTXDI does: not with the untested-history controls"
@@ -281,6 +303,16 @@ static const float NEIGHBOUR_NORMAL_MIN = 0.6f;
 // older is dropped; GI\Reservoir.hlsli :79, :230: the age stored and taken with the sample). M and the age share M's
 // 16 bits (M <= 1023: at most 20 x 16 + 16 = 336 in any arm, 8 x 16 + 16 in the default; age <= 63) in both layouts.
 #define RESERVOIR_AGE
+#endif
+// R-1856's fix lane, F-B3 (HYBRID_RTXDI_HISTORY; a lab arm, d_r1856fix_1214.md 3.1-3.2): RTXDI GI's maxHistoryLength 8
+// and maxReservoirAge 30 [NV: Source\ReSTIRGI.cpp:35-36; GI\TemporalResampling.hlsli:158-165] in the hybrid under Ray
+// Reconstruction (PATH_PERMUTE), RR off today's 20 and no age (PathTraceTexel). The age is stored as the mode's (M's
+// top 6 bits) in the GI builds; the reflections' and the RTXDI contest's builds keep theirs (GI's M is masked on load).
+#if defined(HYBRID_RTXDI_HISTORY) && !defined(UNIFIED_PT) && !defined(REFLECT) && !defined(REFLECT_RESERVOIR) \
+    && !defined(REUSE_RTXDI) && !defined(REUSE_RTXDI_PACK)
+#define RESERVOIR_AGE
+#endif
+#if defined(RESERVOIR_AGE)
 static const uint REUSE_MAX_AGE = 30u;
 #endif
 // RTXDI ReSTIR PT's shift handling in the mode's Basic merges (ATN 12-11 19:2x): every neighbour and history found is
@@ -2105,6 +2137,11 @@ void PathTraceTexel(uint2 id) {
     }
   }
   if (history_seen) {
+#elif defined(UNIFIED_RTXDI_TEMPORAL_SEARCH)
+  // F-B12 (HYBRID_RTXDI_TEMPORAL_SEARCH): under Ray Reconstruction RTXDI's search runs wherever there is a history, as arm
+  // 1's (its taps' own tests decide); RR off, today's test and tap.
+  const bool rtxdi_search = (path_flags & (PATH_PERMUTE | PATH_HISTORY_VALID)) == (PATH_PERMUTE | PATH_HISTORY_VALID);
+  if ((path_flags & PATH_REUSE_HISTORY) != 0u && (rtxdi_search || SeenLastFrame(position.xyz, previous_pixel))) {
 #else
   if ((path_flags & PATH_REUSE_HISTORY) != 0u && SeenLastFrame(position.xyz, previous_pixel)) {
 #endif
@@ -2124,11 +2161,17 @@ void PathTraceTexel(uint2 id) {
     // screen finds no surface (RAB_GetGBufferSurface's), so the next tap.
 #if defined(UNIFIED_RTXDI_TEMPORAL_SEARCH)
     const float4 reprojection = ClipOf(position.xyz, previous_view_projection);
-    const int2 reprojected = (reprojection.w > 0.f)
+    int2 reprojected = (reprojection.w > 0.f)
         ? int2(clamp(floor((reprojection.xy / reprojection.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) / (float)bounce_scale), -4.f, 65536.f))
         : int2(-4, -4);  // behind last frame's camera: the fallback alone
     const uint search_start = uint(Random(uint4(id, frame, DIM_GI_TEMPORAL_SEARCH)) * 8.f);
-    const uint taps = 6u;
+    uint taps = 6u;
+#if !defined(UNIFIED_PT)
+    if (!rtxdi_search) {  // F-B12, RR off: today's one tap at SeenLastFrame's pixel
+      reprojected = int2(previous_pixel / bounce_scale);
+      taps = 1u;
+    }
+#endif
 #else
     const int2 reprojected = int2(previous_pixel / bounce_scale);
     const uint taps = 1u;
@@ -2305,15 +2348,22 @@ void PathTraceTexel(uint2 id) {
 #else
     const float history_log = ((reuse_tests & REUSE_UNIFIED_RTXDI_DEFAULTS) != 0u) ? 3.f : log2(REUSE_HISTORY);
 #endif
-    previous.count = min(previous.count, exp2(history_log * (1.f - invalidity)) * (((REUSE_SUSPECTS & REUSE_TEST_HISTORY_PLAIN) != 0u) ? 1u : samples));
+#elif defined(HYBRID_RTXDI_HISTORY)
+    // F-B3: RTXDI GI's 8 under Ray Reconstruction (the folded log, as the mode's select above), RR off today's 20.
+    const float history_log = ((path_flags & PATH_PERMUTE) != 0u) ? 3.f : log2(REUSE_HISTORY);
 #else
-    previous.count = min(previous.count, exp2(log2(REUSE_HISTORY) * (1.f - invalidity)) * (((REUSE_SUSPECTS & REUSE_TEST_HISTORY_PLAIN) != 0u) ? 1u : samples));
+    const float history_log = log2(REUSE_HISTORY);
 #endif
+    previous.count = min(previous.count, exp2(history_log * (1.f - invalidity)) * (((REUSE_SUSPECTS & REUSE_TEST_HISTORY_PLAIN) != 0u) ? 1u : samples));
 #if defined(RESERVOIR_AGE)
     // RTXDI GI's age (GI\TemporalResampling.hlsli :161-165): the kept sample a frame older, a history past
-    // REUSE_MAX_AGE dropped (REUSE_UNIFIED_OURS: kept, ours).
+    // REUSE_MAX_AGE dropped (REUSE_UNIFIED_OURS: kept, ours; F-B3 in the hybrid: under Ray Reconstruction only).
     ++previous.age;
+#if defined(UNIFIED_PT)
     if (previous.age > REUSE_MAX_AGE && (reuse_tests & REUSE_UNIFIED_OURS) == 0u) previous.count = 0.f;
+#else
+    if (previous.age > REUSE_MAX_AGE && (path_flags & PATH_PERMUTE) != 0u) previous.count = 0.f;
+#endif
 #endif
     // The hybrid's (and the mode's controls'): deviation from G22 Eq. 36 (Talbot over {canonical, history}): 1 / M,
     // because our target has no visibility and the history comes from a surface facing the same way at the reprojected
@@ -2330,6 +2380,8 @@ void PathTraceTexel(uint2 id) {
     // The assignment split by the #endif: the hybrid's text stays the one Merge call it was, and DIM_HISTORY_MERGE keeps
     // one site (h0i's count; rvu3o NIT 7).
     history_taken =
+#elif defined(RESERVOIR_AGE)
+    const bool history_taken =  // F-B3 in the hybrid: the kept sample's age (below)
 #endif
     Merge(reservoir, previous, ReuseTarget(origin, normal, previous) * previous.weight * previous.count * jacobian,
           Random(uint4(id, frame, DIM_HISTORY_MERGE)));
