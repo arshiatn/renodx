@@ -1509,6 +1509,17 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   0.0002 %. S1 comment-only commit 02a4d8a52 (rt_d3d12.hpp :181 / :6073; rt_path.hlsli:2479 left as is), byte gate PASS
   (178 / 205 headers equal, exes differ only in line constants + PE time). Tip m2boil_1215 02a4d8a52. [x] 07:5x ONE Opus
   check of ruling + judge RUNNING (the code reviewer; appends 'K4 ruling check' to rv_opus_m2_1215.md) -> fresh 11-row run.
+  [x] 07:58 R-1856 5b OPUS CHECK + REV 7 APPLIED (r1856_1213\opus_fix5b_check_1215.md 241E02CD, rev7_apply_1215.md; coord
+  re-hashed): AMEND = S-A upheld (+1 [OURS] sentence), MUST 2 upheld, MUST 3 + 1 fixture, SHOULD 1-4 applied; nothing beyond
+  Fable's text. S-A tested on every fixture arm (112 readings): only E8 / E10 / E10b move WORSE -> REVIEW, no arm changes
+  blocked / not blocked; E9 stays WORSE. Judge C8C272DF -> 9E050C46 (2093 old lines byte-equal 932CB2FC), design rev 7
+  8F73C9B8, D0 575A17F2; FIXB_TEXTS 2.1 86B22340, 4.1-4.3 9647478C, 4.5 22BA9AD5; fixb-selftest 55 / 55 + 74 / 74, old
+  48 / 48 + 42 / 42, fixb-dry 0, D0 34 / 34 + 30 / 30. 4b's verdict pin = 9E050C46 (a job constant). Open (coord, later):
+  Fable's 'can wait' pins, NITs, SHOULD 5 (verdict_fixb.json overwritten), r1856fix-8b trigger vs S-A REVIEW.
+  [x] 07:5x STARTED r1856fix-3a / 3b / 3c (Opus High; worktree D:\RenoDX_wt\r1856fix_1215 branch r1856fix_1215 from
+  origin/helper_ab_1201 d8868d295; F-B12 + F-B3 hybrid arms gated on RR, default / NRD / AMD bytes unchanged, per-arm
+  switch log line, 6 lab builds; report r1856_1213\r1856fix_3abc_1215.md). [ ] r1856fix-4b job (Opus High) at the next
+  free slot -> r1856fix-7 GPU (fixB ~3.5 min + Nsight ~13 min).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
