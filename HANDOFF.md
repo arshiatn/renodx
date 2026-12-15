@@ -1340,6 +1340,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
 - [ ] 05:10 RU1-2 STARTED (no agent running; chain WMI pid 28396, batches_1214\run_20261215_051056; -StartAt caesar -CaesarGo
   -CaesarRunner run_cpatch_ru1only_1215.ps1 on the landed F1 runner d3a87c03; rule: ru1_2_prediction_1215.md edece1b0).
   Monitor on. After it: a64_ab HandOver fix (R-1866 S1), R-1854 fix round, R-1856 fix round, V21 Opus check (cap 3).
+  [x] 05:16 RU1-2 = PASS (the frozen rule, ru1_2_prediction_1215.md edece1b0): chain exit 0 (6.0 min, C: 0.28 GB, D: 1.97 GB;
+  batches_1214\run_20261215_051056, cpatch_1214\run_20261215_051114\results.tsv): 'CPATCH_1214 DONE: RU1 only ... C-G1 / C-G3 /
+  C-G6 PASS (game code 93 of 93 groups), RU1 a state divergence (LOS clause; the A/A LOS guard holds: F1) (the golden sees one
+  hot floor block rounding up), its negative control a REAL divergence'. RU1 diverges at tick 2100 again (prediction (a) held),
+  LOS first differs 1808; guard HOLDS 3 of 3 (P / P2 1809, O2 1806; all same state over 3749 ticks); census ours_a1 2324 /
+  2324, his_771_chop 340 / 340, ru1_mut 1 / 1, other 0; PerfFix compare same 37 lines. RECORD (C-G2): rv2 M1 alone =
+  INCONCLUSIVE (the LOS clause); F1 = PASS. THE GOLDEN CONTROL IS PROVEN -> R-1861's test is complete: [ ] Caesar's package +
+  text (owner coord; patched builds ONLY to Caesar; Sol + Caesar packages once, after all game batches = now).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
