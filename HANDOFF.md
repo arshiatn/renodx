@@ -1910,6 +1910,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   rewrite + implementer WAIT for ATN's word (merge-only rule). [ ] ATN 9.6: (1) off-RR Light Bounce default Half (twin
   runs) vs Full (NVIDIA's way, look + cost); (2) Balanced ReSTIR Light Basic on the module route: no-op (SDK default) vs
   map like Raytraced; (3) frame time est. +1..4 ms at 4K DLAA, NS bar 0.15 / 0.45 ms stays (likely over).
+  [x] 17:5x ATN ANSWERED U3d 9.6 (written into b_u3d_1215.md 9.6 -> f567c06f, backup .before_atn96_1215 a1e0f76a): (1) Light
+  Bounce Resolution default = FULL on every route (NVIDIA's way), Half / Quarter stay options (twin, [OURS] 26); 9.5's
+  'default -> Full' row applies; (2) Basic = the module's NVIDIA default, tooltip says no change under the module; (3)
+  my pick: NS bar unchanged, a read over goes to ATN with numbers, Q5 (a) stands. [ ] the brief rewrite + U3d
+  implementer still WAIT for ATN's word (merge-only rule).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
