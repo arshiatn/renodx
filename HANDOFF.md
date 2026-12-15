@@ -88,7 +88,7 @@
 - [ ] 12-15 22:1x R-1867 round 2 delta review = APPROVE WITH NITS (designs\review_r1867_fix2_1215.md); round 3 (recorder used_frame,
   place_dlls try/finally, NITs) running before the held KAT + cost chain; owed: NIT 3's two HLSL comments (rt_scene.hlsli:239,
   rt_reference.cs_6_5.hlsl:294) in the next HLSL round (owner: coord) (R-1867).
-- [ ] 12-15 22:1x HARD-LINK SAFETY (review finding: PS 5.1 Copy-Item -Force writes THROUGH a link into the read-only master):
+- [x] 12-15 22:1x HARD-LINK SAFETY (review finding: PS 5.1 Copy-Item -Force writes THROUGH a link into the read-only master):
   memory note corrected; agent checks the 36 masters vs journal.tsv, finds risky stagers, guards them, adds
   disk_1215\hardlink\check_masters.py for every pre-batch check (owner: coord) (R-1886).
 
@@ -96,6 +96,11 @@
   place_dlls safety 11 checks. READY on a quiet PC (one chain, ~7 GPU min + 14 CPU min, 1.4 GB): powershell -NoProfile -ExecutionPolicy
   Bypass -File D:\Dev\renodx\.claude\worktrees\r1867_1215\test\tw_r1867\gate_chain.ps1 (KATs, then cost if both judges clean); then the
   Fable cache-judge ruling (r1867cj) + ONE Opus check, then test merge into helper_ab_1201 (owner: coord) (R-1867).
+
+- [x] 12-15 22:3x HARD-LINK SAFETY DONE (scratch\disk_1215\hardlink\safety_1215.md): 36 masters = journal sha256, read-only, 0 bad;
+  20 job stagers guarded with hl_guard.py (backups .before_hlguard_1215); coord added Everyone DENY (WD,AD) on the 36 masters (tested
+  first: -Force copies now fail, deletes / new links work; undo icacls /remove:d *S-1-1-0, list masters_acl_1215.txt). [ ] every game
+  batch: python -I ...\disk_1215\hardlink\check_masters.py first (owner: coord) (R-1886).
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
