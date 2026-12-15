@@ -1737,6 +1737,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   not tuned; GPU plan holds. [x] 12:16 rev 2 by the design agent (resumed). [ ] one Opus check of rev 2 + Fable's ruling.
   [x] 12:16 R-1867 FABLE CHECK STARTED on the free API (brief api_jobs\briefs\r1867.md, -Usd 7, pid 39180). Free API spent
   $82.07 of $89.52 (+ r1867 <= $7); after it: Fable on the subscription.
+  [x] 12:1x-12:20 ATN ANSWERS (12-15 ~12:1x): Caesar: more in-game tests only if needed (coord: not needed, correctness
+  proven, speed stays 'probable'); HOFF: hand-over stays ON; R-1865 Q1 (a) / Q3 (a) / Q4 (a) / Q5 (a) RTXDI module FIRST /
+  Q6 (a) / Q7 (a) (applier resumed for Q5 (a)); fix-10 Q-A / B / C = picks (Q-A re-asked after rev 2); R-1867 Q1 / Q3 / Q4
+  = picks, Q2 pros / cons + NVIDIA guidance asked (design agent resumed). ATN 12:1x 'use extra subagents for them': NEW
+  rows + agents R-1869 CPU tooltips pros / cons (Opus xHigh, branch cputips_1215), R-1870 CPU vs PerfFix scope double
+  check (Opus xHigh), R-1871 Discord table in the old form (Opus Medium). Plan 1432 ids, 2 old problems.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
