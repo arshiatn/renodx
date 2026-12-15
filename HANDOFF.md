@@ -1682,6 +1682,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   (coord, gates rrv-7), [ ] rrv-5 Fable + Opus, rrv-6 queue, rrv-7 + QE to ATN. [x] 09:33 S7 -> NEW plan row R-1867 (drawn
   grass RT_DYNAMIC | RT_GRASS in SOLID_INSTANCE meets NO_GRASS rays; Rome II / WH-style captures; Attila unaffected; owner
   coord, TW helper lane; .before_r1867_1215; plan_check 1428 ids, 2 old problems).
+  [x] 09:3x R-970 rrv-0a DONE (core) (r970g_1213\rrv0a_remix_1215.md bba65722): RTX Remix (dxvk-remix main, web-fetch read)
+  composites its froxel volumetrics INTO DLSS-RR's input colour (composite output = RR colour input; no responsivity / bias
+  mask for RR) -> route C has a shipped NVIDIA precedent, routes L / A keep [OURS]; QE (c) froxel volume = official option.
+  V21 supplemental (NVIDIA page link, 22.9 MB, kept r970g_1213\v21sup_1215\): Algorithm 1 stores the reservoir AFTER the
+  spatial pass; Alg. 5 MIS = generalized balance with confidence M (Talbot form) -> design + sim_v21 order confirmed. NGX
+  pInResponsivityMask = dlssd.h :223 / :524 (R16F / R8 SNORM). [ ] low: Kulla + Fajardo 2012, guide edition vs rrg.txt.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
