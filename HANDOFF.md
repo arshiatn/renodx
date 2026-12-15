@@ -1109,6 +1109,11 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   d4668b0e7 / RTX 5090, Q2 (ix) PASS X / M / PX / REF, Q1 rules' self-test 0 cases off; tg_job -DryRun exit 0 (pins none
   missing, judge self-test 0, PLAN OK 36 rows); g970 C2FB5D26. [ ] R970G-Q4 (T-G, ~6.7 GPU min, ~3.5 GB peak) QUEUED on queue 9
   (.before_q4_1215); Monitor on.
+- [ ] 01:36 ATN back on his other Max account (cap 3 + 1). ATN's answers: (1) HON ON: yes; (2) LOS1: more starts in the next
+  batch; (3) HOFF + KP0 confirm pairs in the next batch; (4) PH7 / Sol / Caesar / Discord: ATN sends everything himself once
+  I have the Caesar, Sol and Discord tables / texts ready (inline texts, feedback_sol_messages). [ ] next CPU batch: LOS1 extra
+  starts + HOFF / KP0 confirm pairs (owner coord). [ ] Texts for ATN: Caesar package (after RU1), Sol message (PH7 numbers,
+  HON), Discord table (12 starts) (owner coord).
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
