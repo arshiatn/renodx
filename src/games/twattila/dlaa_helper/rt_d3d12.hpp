@@ -2358,7 +2358,8 @@ class RtScene12 {
         buffer("smoke_tlas", [](RtScene12* scene) { return std::addressof(scene->smoke_tlas_); }),
         buffer("smoke_tlas_scratch", [](RtScene12* scene) { return std::addressof(scene->smoke_tlas_scratch_); }),
         buffer("placed_scratch", [](RtScene12* scene) { return std::addressof(scene->placed_scratch_); }),
-        buffer("units_blas", [](RtScene12* scene) { return std::addressof(scene->units_blas_); }),
+        buffer("units_blas", [](RtScene12* scene) { return std::addressof(scene->units_.blas); }),
+        buffer("drawn_grass_blas", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_.blas); }),
         buffer("smoke_blas", [](RtScene12* scene) { return std::addressof(scene->smoke_blas_); }),
         nvapi("clas", [](RtScene12* scene) { return std::addressof(scene->clas_); }),
         nvapi("clas_addresses", [](RtScene12* scene) { return std::addressof(scene->clas_addresses_); }),
@@ -2431,10 +2432,10 @@ class RtScene12 {
     }
     *refused = false;
     TakePlacedCount(own_value_);
-    // The units' BLAS (without Mega Geometry) built anew at the next trace here as in the player (a refit's BVH is not
-    // the build's).
-    units_layout_.clear();
-    units_refits_ = 0;
+    // The units' BLAS (without Mega Geometry) and the drawn grass's built anew at the next trace here as in the player (a
+    // refit's BVH is not the build's).
+    units_.Forget();
+    drawn_grass_.Forget();
     std::vector<uint8_t> chunks;
     std::apply([&](const auto&... field) { (AddChunk(&chunks, recording::CHUNK_FIELD, field.first, std::as_bytes(std::span(&(this->*field.second), 1))), ...); },
                RecordedFields());
@@ -2734,9 +2735,10 @@ class RtScene12 {
       std::memcpy(free.data(), fields["pending_set_frees"].data() + at, 16);
       pending_set_frees_.push_back({.value = 0, .offset = free[0], .units = free[1], .template_first = free[2], .templates = free[3]});
     }
-    // The units' BLAS (without Mega Geometry) is built at the first trace (the live one refitted its own).
-    units_layout_.clear();
-    units_refits_ = 0;
+    // The units' BLAS (without Mega Geometry) and the drawn grass's are built at the first trace (the live one refitted
+    // its own).
+    units_.Forget();
+    drawn_grass_.Forget();
 #if defined(RENODX_NRD)
     // NRD's denoisers as recorded, kept until EnsureNrd makes each one here.
     for (size_t signal = 0; signal < recorded_nrd_.size(); ++signal) {
@@ -7375,6 +7377,10 @@ class RtScene12 {
   // cluster BLAS (MAX_INSTANCES + its index), this many a partition; a slot's upload buffer: the write arguments (104
   // bytes each), then the operation (room for 64 bytes) and its count.
   static constexpr uint32_t PTLAS_INSTANCES = MAX_INSTANCES + CLUSTER_BLASES;
+  // R-1867 [OURS: the PTLAS buffers keep their size]: the drawn grass's BLAS takes the smoke cluster run's place, which
+  // never enters the partitioned TLAS (the smoke's desc sits past instance_count).
+  static constexpr uint32_t DRAWN_GRASS_PLACE = MAX_INSTANCES + 3;
+  static_assert(DRAWN_GRASS_PLACE < PTLAS_INSTANCES);
   static constexpr uint32_t PTLAS_PARTITION_SIZE = 256;
   static constexpr uint64_t PTLAS_WRITES_OFFSET = 0;
   static constexpr uint64_t PTLAS_OPS_OFFSET = uint64_t{PTLAS_INSTANCES} * 104;
@@ -10154,6 +10160,9 @@ class RtScene12 {
     bool units_built = false;
     bool units_refitted = false;
     bool units_clustered = false;  // Mega Geometry's cluster BLAS built for them
+    bool drawn_built = false;      // the drawn grass's BLAS (R-1867: grass captured as drawn, both paths)
+    bool drawn_refitted = false;
+    uint32_t drawn_record = 0;     // its first capture's record
     bool smoke_built = false;      // the smoke's BLAS (SMOKE_INSTANCE)
     bool smoke_clustered = false;  // or its cluster BLAS
     std::array<bool, CLUSTER_BLASES> cluster_built = {};  // the cluster BLASes built (units_clustered: the first three's)
@@ -10741,15 +10750,23 @@ class RtScene12 {
       // there): smoke captured before another unit had no smoke shading. A hit's record is its instance's plus its
       // geometry index (rt_scene.hlsli), so the units' records are renumbered in that order and their geometries pushed
       // in it (`capture_order`); a frame whose sun-alone captures already end the units keeps its order.
+      // R-1867 (a bug fix): grass captured as drawn (`drawn_grass`) between the rest and the sun-alone captures, so it
+      // reaches a BLAS of its own (GRASS_INSTANCE or GRASS_SWAY_INSTANCE: the solids' rays pass it); without it the order
+      // is the one above.
       const auto sun_alone = [](uint32_t record_flags, uint32_t capture_flags) {
         return (record_flags & RECORD_SMOKE) != 0 || (capture_flags & dlaa_bridge::RT_SUN_ONLY) != 0;
       };
+      const auto drawn_grass = [&](uint32_t record_flags, uint32_t capture_flags) {
+        return (record_flags & RECORD_MASKED) != 0 && (capture_flags & dlaa_bridge::RT_GRASS) != 0 && !sun_alone(record_flags, capture_flags);
+      };
       std::vector<uint32_t> capture_order(capture_count);
       std::iota(capture_order.begin(), capture_order.end(), 0u);
-      std::ranges::stable_partition(capture_order, [&](uint32_t index) {
+      std::ranges::stable_sort(capture_order, std::ranges::less{}, [&](uint32_t index) {
         const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
-        return (capture.flags & dlaa_bridge::RT_DYNAMIC) == 0 || placements[index].record == UINT32_MAX
-               || !sun_alone(RecordFlags(capture, placements[index].masked, version), capture.flags);
+        if ((capture.flags & dlaa_bridge::RT_DYNAMIC) == 0 || placements[index].record == UINT32_MAX) return 0;
+        const uint32_t record_flags = RecordFlags(capture, placements[index].masked, version);
+        if (sun_alone(record_flags, capture.flags)) return 2;
+        return drawn_grass(record_flags, capture.flags) ? 1 : 0;
       });
       uint32_t unit_record = STATIC_RECORDS + static_cast<uint32_t>(slot_index) * dlaa_bridge::RT_CAPTURES;
       for (const uint32_t index : capture_order) {
@@ -11044,9 +11061,12 @@ class RtScene12 {
           if (units_record == UINT32_MAX) units_record = placement.record;
           unit_geometries.push_back(geometries[index]);
           unit_layout.push_back((capture.vertex_count / 3 * 3) | (placement.masked ? 0x80000000u : 0u));
-          unit_sources.push_back({capture.first_vertex, capture.vertex_count / 3, placement.normal_offset, RecordFlags(capture, placement.masked, version),
+          const uint32_t record_flags = RecordFlags(capture, placement.masked, version);
+          unit_sources.push_back({capture.first_vertex, capture.vertex_count / 3, placement.normal_offset, record_flags,
                                   placement.uv_offset, (version >= 6) ? shared.rt_capture_slices[index] : 0u, capture.flags});
-          units_masked = units_masked || placement.masked;
+          // The drawn grass in its own BLAS leaves the rest forced opaque when nothing else of it is masked (R-1867 N2:
+          // only it left out, so frames without drawn grass keep their flags).
+          units_masked = units_masked || (placement.masked && !drawn_grass(record_flags, capture.flags));
           dynamic_triangles += capture.vertex_count / 3;
           if (placement.masked) grass_triangles += capture.vertex_count / 3;
           if ((capture.flags & dlaa_bridge::RT_TERRAIN) != 0) terrain_triangles += capture.vertex_count / 3;
@@ -11152,40 +11172,58 @@ class RtScene12 {
         --unit_count;
       }
       const size_t smoke_count = unit_sources.size() - unit_count;
-      // The smoke's records follow the units' captures' (one each, in capture order).
-      smoke_record = units_record + static_cast<uint32_t>(unit_count);
+      // R-1867: the drawn grass before them in a BLAS of its own on both paths [OURS: a DXR BLAS in place of clusters,
+      // as the smoke's: its captures come unsorted, in draw order, so clusters made from them would span the field like
+      // the smoke's (3.6 -> 194 ms); the cluster runs stay as Attila's sway shader counts them].
+      const size_t drawn_end = unit_count;
+      while (unit_count != 0 && drawn_grass(unit_sources[unit_count - 1][3], unit_sources[unit_count - 1][6])) {
+        --unit_count;
+      }
+      const size_t drawn_count = drawn_end - unit_count;
+      // The drawn grass's and the smoke's records follow the units' captures' (one each, in capture order).
+      drawn_record = units_record + static_cast<uint32_t>(unit_count);
+      smoke_record = drawn_record + static_cast<uint32_t>(drawn_count);
+      std::vector<uint32_t> drawn_layout(unit_layout.begin() + static_cast<ptrdiff_t>(unit_count), unit_layout.begin() + static_cast<ptrdiff_t>(drawn_end));
       unit_layout.resize(unit_count);
-      // The units: refitted in place while the request's unit draws are those of the last build (without Mega Geometry).
-      if (unit_count != 0 && !clusters_) {
-        const bool refit = units_blas_ && unit_layout == units_layout_ && units_refits_ < UNITS_REBUILD_FRAMES;
+      // A BLAS of these draws refitted in place while they are those of its last build (rebuilt every
+      // UNITS_REBUILD_FRAMES); false: no room for it.
+      const auto build_dynamic = [&](DynamicBlas* dynamic, const D3D12_RAYTRACING_GEOMETRY_DESC* first_geometry, size_t count,
+                                     std::vector<uint32_t>* layout, bool* refitted) {
+        const bool refit = dynamic->blas && *layout == dynamic->layout && dynamic->refits < UNITS_REBUILD_FRAMES;
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
             .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
             .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
                      | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE,
-            .NumDescs = static_cast<UINT>(unit_count),
+            .NumDescs = static_cast<UINT>(count),
             .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
-            .pGeometryDescs = unit_geometries.data(),
+            .pGeometryDescs = first_geometry,
         };
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
         device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
-        if (!refit && info.ResultDataMaxSizeInBytes > units_bytes_) {
-          if (units_blas_) releases_.push_back({.value = own_value_ + 1, .resource = std::move(units_blas_)});
-          units_bytes_ = info.ResultDataMaxSizeInBytes + info.ResultDataMaxSizeInBytes / 4;
-          units_blas_ = Buffer(units_bytes_, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                               D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-          if (!units_blas_) units_bytes_ = 0;
+        if (!refit && info.ResultDataMaxSizeInBytes > dynamic->bytes) {
+          if (dynamic->blas) releases_.push_back({.value = own_value_ + 1, .resource = std::move(dynamic->blas)});
+          dynamic->bytes = info.ResultDataMaxSizeInBytes + info.ResultDataMaxSizeInBytes / 4;
+          dynamic->blas = Buffer(dynamic->bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                 D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+          if (!dynamic->blas) dynamic->bytes = 0;
         }
-        if (units_blas_) {
-          if (refit) inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
-          builds.push_back({.desc = {.DestAccelerationStructureData = units_blas_->GetGPUVirtualAddress(), .Inputs = inputs,
-                                     .SourceAccelerationStructureData = refit ? units_blas_->GetGPUVirtualAddress() : 0,
-                                     .ScratchAccelerationStructureData = scratch_needed}});
-          scratch_needed = Align(scratch_needed + (refit ? info.UpdateScratchDataSizeInBytes : info.ScratchDataSizeInBytes), 256);
-          units_refits_ = refit ? units_refits_ + 1 : 0;
-          units_layout_ = std::move(unit_layout);
-          units_built = true;
-          units_refitted = refit;
-        }
+        if (!dynamic->blas) return false;
+        if (refit) inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+        builds.push_back({.desc = {.DestAccelerationStructureData = dynamic->blas->GetGPUVirtualAddress(), .Inputs = inputs,
+                                   .SourceAccelerationStructureData = refit ? dynamic->blas->GetGPUVirtualAddress() : 0,
+                                   .ScratchAccelerationStructureData = scratch_needed}});
+        scratch_needed = Align(scratch_needed + (refit ? info.UpdateScratchDataSizeInBytes : info.ScratchDataSizeInBytes), 256);
+        dynamic->refits = refit ? dynamic->refits + 1 : 0;
+        dynamic->layout = std::move(*layout);
+        *refitted = refit;
+        return true;
+      };
+      // The units without Mega Geometry (with it: its clusters, below).
+      if (unit_count != 0 && !clusters_) {
+        units_built = build_dynamic(&units_, unit_geometries.data(), unit_count, &unit_layout, &units_refitted);
+      }
+      if (drawn_count != 0) {
+        drawn_built = build_dynamic(&drawn_grass_, unit_geometries.data() + unit_count, drawn_count, &drawn_layout, &drawn_refitted);
       }
       // The smoke: built anew each request (its particles change), for its rays' traversal; Smoke BLAS Fast Build
       // (RT_SCENE_SMOKE_FAST_BUILD, or RENODX_TW_SMOKE_FAST_BUILD for the harness) for a fast build (262,144 particles at
@@ -11199,7 +11237,7 @@ class RtScene12 {
                                  : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE),
             .NumDescs = static_cast<UINT>(smoke_count),
             .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
-            .pGeometryDescs = unit_geometries.data() + unit_count,
+            .pGeometryDescs = unit_geometries.data() + unit_count + drawn_count,
         };
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
         device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
@@ -11764,6 +11802,7 @@ class RtScene12 {
                                   (slow_report_.empty() ? "" : "\n"), meshes_.size(), bytes >> 20, chunks, BLAS_CHUNK_BYTES >> 20,
                                   separate_bytes >> 20);
     }
+    bool dynamic_added = false;  // the frame's dynamic triangles in the TLAS (the units' or the drawn grass's instance)
     if (units_clustered) {
       // The rest's cluster BLASes (solid but for swaying leaves) and the grass's.
       for (const size_t blas : {size_t{0}, size_t{1}, size_t{2}}) {
@@ -11771,15 +11810,27 @@ class RtScene12 {
         AddInstance(slot, &instance_count, cluster_blases_[blas]->GetGPUVirtualAddress(), units_record_, blas == 1 || units_masked_, nullptr,
                     MAX_INSTANCES + static_cast<uint32_t>(blas), (blas == 1) ? GRASS_SWAY_INSTANCE : SOLID_INSTANCE);
       }
-      triangles += dynamic_triangles;
+      dynamic_added = true;
     } else if (units_built && instance_count < MAX_INSTANCES) {
-      AddInstance(slot, &instance_count, units_blas_->GetGPUVirtualAddress(), units_record_, units_masked_, nullptr, MAX_INSTANCES, SOLID_INSTANCE);
+      AddInstance(slot, &instance_count, units_.blas->GetGPUVirtualAddress(), units_record_, units_masked_, nullptr, MAX_INSTANCES, SOLID_INSTANCE);
+      dynamic_added = true;
+    }
+    // R-1867: the drawn grass in the grass's group, which the solids' rays (NO_GRASS) pass [OURS, ATN's S1 pick: with Mega
+    // Geometry the swaying grass's group, as the same grass's compact draws (no contact shade on either: no shade that
+    // comes and goes as its cluster set gets ready); without it GRASS_INSTANCE, the bridge's RT_GRASS contract].
+    if (drawn_built && instance_count < MAX_INSTANCES) {
+      AddInstance(slot, &instance_count, drawn_grass_.blas->GetGPUVirtualAddress(), drawn_record, true, nullptr, DRAWN_GRASS_PLACE,
+                  clusters_ ? GRASS_SWAY_INSTANCE : GRASS_INSTANCE);
+      dynamic_added = true;
+    }
+    if (dynamic_added) {
       triangles += dynamic_triangles;
     }
     // The smoke in a TLAS of its own (built after the scene's), its instance the slot's last desc (the CPU's stay far below):
     // its rays (rt_scene.hlsli SmokeTransmittance) walked the scene's TLAS too, ~150 K placed instances in ATN's archer
     // battle (2026-11-01), and its overlapping particles widened the scene's for every ray. Its desc is past instance_count,
-    // so its place (MAX_INSTANCES + 3) never enters the partitioned TLAS.
+    // so its place (MAX_INSTANCES + 3, which the drawn grass's instance shares: DRAWN_GRASS_PLACE) never enters the
+    // partitioned TLAS.
     const bool smoke_scene = (smoke_built || smoke_clustered) && smoke_tlas_ && smoke_tlas_scratch_ && instance_count < MAX_INSTANCES - 1;
     if (smoke_scene) {
       UINT smoke_desc = MAX_INSTANCES - 1;
@@ -12962,14 +13013,16 @@ class RtScene12 {
     denoisers = std::format("{}{}{}{}", nrd_denoised ? ", NRD SIGMA" : "", nrd_ambient ? ", NRD AO" : "", nrd_bounce_.denoiser ? ", NRD Light Bounce" : "",
                             nrd_reflections_.denoiser ? ", NRD reflections" : "");
 #endif
-    status_ = std::format("Ray tracing ({}{}): every frame {:.2f} M triangles (terrain {:.2f}, grass and leaves {:.2f}; {}) | {} meshes ({} new, {} "
+    const bool dynamic_built = units_built || units_clustered || drawn_built;
+    status_ = std::format("Ray tracing ({}{}): every frame {:.2f} M triangles (terrain {:.2f}, grass and leaves {:.2f}; {}; drawn grass {}) | {} meshes ({} new, {} "
                           "micromaps, {} MB), {} + {} placed instances ({} with those kept){}, {:.1f} M triangles",
-                          dxr12_ ? "DXR 1.2" : "DXR 1.1", denoisers, static_cast<double>((units_built || units_clustered) ? dynamic_triangles : 0u) / 1.0e6,
-                          static_cast<double>((units_built || units_clustered) ? terrain_triangles : 0u) / 1.0e6,
-                          static_cast<double>((units_built || units_clustered) ? grass_triangles : 0u) / 1.0e6,
+                          dxr12_ ? "DXR 1.2" : "DXR 1.1", denoisers, static_cast<double>(dynamic_built ? dynamic_triangles : 0u) / 1.0e6,
+                          static_cast<double>(dynamic_built ? terrain_triangles : 0u) / 1.0e6,
+                          static_cast<double>(dynamic_built ? grass_triangles : 0u) / 1.0e6,
                           units_clustered ? std::format("{} clusters ({} from templates), {} compact draws of {} sets", clusters_built, templated_built,
                                                         compact_drawn, sets_.size())
                                           : (units_built ? (units_refitted ? "refitted" : "rebuilt") : "none"),
+                          drawn_built ? (drawn_refitted ? "refitted" : "rebuilt") : "none",
                           meshes_.size(), built, micromaps_built, bytes >> 20, instance_count, placed_drawn, placed_written_,
                           ptlas_ != nullptr ? std::format(" (partitioned TLAS: {} changed)", ptlas_changes) : std::string(),
                           static_cast<double>(triangles) / 1.0e6);
@@ -15077,7 +15130,8 @@ class RtScene12 {
       for (size_t blas = 0; blas < CLUSTER_BLASES; ++blas) {
         if (cluster_blases_[blas]) blas_names[cluster_blases_[blas]->GetGPUVirtualAddress()] = 0xC1A5000000000000ull + blas;
       }
-      if (units_blas_) blas_names[units_blas_->GetGPUVirtualAddress()] = 0x0417500000000000ull;
+      if (units_.blas) blas_names[units_.blas->GetGPUVirtualAddress()] = 0x0417500000000000ull;
+      if (drawn_grass_.blas) blas_names[drawn_grass_.blas->GetGPUVirtualAddress()] = 0xD4A3600000000000ull;
       if (smoke_blas_) blas_names[smoke_blas_->GetGPUVirtualAddress()] = 0x5303E00000000000ull;
     }
     const uint64_t value = SubmitRecorderList(list);
@@ -15219,9 +15273,21 @@ class RtScene12 {
   std::future<std::unique_ptr<PlacedRoom>> placed_growing_;
   std::string room_note_;  // the status's: a room that found no memory
   ComPtr<ID3D12PipelineState> place_pipeline_;
-  // The units' BLAS (refitted in place), the vertex counts of its draws at its last build, refits since.
-  ComPtr<ID3D12Resource> units_blas_;
-  uint64_t units_bytes_ = 0;
+  // A BLAS of the frame's dynamic draws, refitted in place: its buffer, the vertex counts of its draws at its last build
+  // (the top bit: alpha-tested), refits since.
+  struct DynamicBlas {
+    ComPtr<ID3D12Resource> blas;
+    uint64_t bytes = 0;
+    std::vector<uint32_t> layout;
+    uint32_t refits = 0;
+    // Built anew at the next trace (a refit's BVH is not the build's).
+    void Forget() {
+      layout.clear();
+      refits = 0;
+    }
+  };
+  DynamicBlas units_;        // the units' without Mega Geometry
+  DynamicBlas drawn_grass_;  // grass captured as drawn, both paths (R-1867)
   // The smoke's BLAS (built each request; Mega Geometry's in cluster_blases_[3]).
   ComPtr<ID3D12Resource> smoke_blas_;
   uint64_t smoke_bytes_ = 0;
@@ -15318,8 +15384,6 @@ class RtScene12 {
   ComPtr<ID3D12Resource> probe_rays_;
   ComPtr<ID3D12Resource> probe_hits_;
   ComPtr<ID3D12PipelineState> probe_pipeline_;
-  std::vector<uint32_t> units_layout_;
-  uint32_t units_refits_ = 0;
   uint32_t units_record_ = 0;
   bool units_masked_ = false;  // grass among them
   ComPtr<ID3D12RootSignature> root_signature_;
@@ -15854,11 +15918,12 @@ class RtScene12 {
     std::array<UnifiedPathRows, 2> unified_path_rows = {};
   };
   // Objects of this scene between requests; the last trace's placed instances' counter taken (as SaveRecordingState takes
-  // it) and the units' BLAS built anew at the next trace (a refit is not the build), here and at each reset.
+  // it) and the units' and the drawn grass's BLASes built anew at the next trace (a refit is not the build), here and at
+  // each reset.
   Objects SaveObjects() {
     TakePlacedCount(own_value_);
-    units_layout_.clear();
-    units_refits_ = 0;
+    units_.Forget();
+    drawn_grass_.Forget();
     Objects objects;
     for (const auto& [key, mesh] : meshes_) objects.meshes.emplace_back(key, mesh.drawn_frame, mesh.moved);
     objects.sun_rays_used = sun_rays_used_;
@@ -15889,8 +15954,8 @@ class RtScene12 {
     for (Slot& slot : slots_) {
       slot.placed_value = 0;
     }
-    units_layout_.clear();
-    units_refits_ = 0;
+    units_.Forget();
+    drawn_grass_.Forget();
     for (const auto& [key, drawn_frame, moved] : objects.meshes) {
       Mesh& mesh = meshes_.at(key);
       mesh.drawn_frame = shifted(drawn_frame);
