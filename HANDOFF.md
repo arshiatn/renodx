@@ -1788,6 +1788,9 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   branch rebased on it (told). [ ] Caesar zip notes 1(d) reworded (his put-back suspends every thread, x87.c:141-150).
   [ ] ATN: drop Pack Warm (off; hooks his anim-loop prefetch's function, same fields). [ ] Detail Pool probe vs his sort
   (black box). [ ] R-1861 o row text once his release has A1.
+  [x] 12:38 CAESAR ZIP notes 1(d) DROPPED (his put-back suspends every thread, x87.c:141-160; agent read it): Downloads
+  zip = 65 entries, 388,060 B, sha 5ba13d14; testzip OK, byte-equal to stage_1215b, scrub clean; old 6929b0e5 ->
+  cpatch_1214\package\zip_before_1d_1215.zip. Caesar's package is READY (ATN sends once, with Sol's).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
