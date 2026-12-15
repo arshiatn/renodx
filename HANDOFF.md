@@ -1532,6 +1532,12 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   + M2f. ATN Q1-Q5 (permutation off in unified+RR; history = final spatial reservoir; hybrid Decorrelation row not on the
   hybrid; FSR RR-regen = non-RR profile; profile on today's twin now, U9 module later): picks a x 5. [ ] ONE Opus check of
   the delta at the next free slot. Free API spent $52.56 of $89.52.
+  [x] 08:04 M2 K4 OPUS CHECK = UPHOLD, 0 MUST (rv_opus_m2_1215.md 'K4 ruling check'): clauses c / d re-derived (d worst
+  3e-6 vs 0.5 %), judge code = K4'' text, FAIL pins + K3b upheld, 'W 0' kept on all ten lines it can hold, pins unchanged
+  (ECE185FE in bars_1215.sha 07:53:57, no fresh run before), S1 gate sound. S-K1 (not blocking): a dropped kept plant reads
+  VOID + K1 NO lines (VOID outranks NO) -> report sentence; C39b's copy judges d only where K1 holds. NIT: clause-d 41/40
+  mutant (open: would move the pinned sha). [x] 08:0x GO to the implementer: fresh 11-row run as pinned + --selftest on
+  the fresh root; PASS only if both exit 0 and 30 / 30; old folder kept. Then coord merges m2boil_1215 into helper_ab_1201.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
