@@ -1538,6 +1538,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   VOID + K1 NO lines (VOID outranks NO) -> report sentence; C39b's copy judges d only where K1 holds. NIT: clause-d 41/40
   mutant (open: would move the pinned sha). [x] 08:0x GO to the implementer: fresh 11-row run as pinned + --selftest on
   the fresh root; PASS only if both exit 0 and 30 / 30; old folder kept. Then coord merges m2boil_1215 into helper_ab_1201.
+  [x] 08:09 R-1819 M2 PASS (fresh run D:\RenoDX_runs\m2boil_1215\m2_20261215_080431, 4.5 GPU min, ~45 MB; judge ece185fe
+  VERDICT PASS exit 0; --selftest on the fresh root 30 of 30; all 11 summaries byte-equal to the kept run): U-A PASS, twin
+  ran, K1-K3 / K3b / K4'' a-d (d within 0.0002 %) / K5 / K6 yes both modes, PAR yes, waves 32 only. [x] 08:1x MERGED: hab
+  ff d8868d295 -> 02a4d8a52 (worktree hab_merge_1213, pushed); worktree m2boil_1215 removed (9 junctions alone first,
+  targets intact), branch deleted local + origin; r1856fix_1215 agent told to rebase. Plan R-1819 noted. S8 may now pass
+  M2's gate for the NON-RR profile; unified + RR waits for U3d + M2f (R-1865). Open: S2 (wave lane count, before C39b),
+  N1-N6, clause-d 41/40 mutant, DI 'asked, not claimed served'.
+  [x] 08:1x STARTED ONE Opus xHigh check of the R-1865 delta (designs\opus_r1865_check_1215.md).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
