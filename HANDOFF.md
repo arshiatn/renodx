@@ -1428,6 +1428,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   nits_1215 from origin/atn-mods; report scratch\nits_1215\report_nits_1215.md): R-1866 NIT 1-6, R-1854 N-4 (README cost
   +0.06 ms) / N-5 (tooltip), S-5 = Shogun 2 + Ryse wiring of R-1847 Bounce History + R-1854 Radiance Cache Depth (off by
   default, as Attila). Builds 64 + 32-bit. -> Opus review -> merge into atn-mods.
+  [x] 07:14 R-970 V21 FABLE DELTA DONE (free API $8.01, 19 min; D:\RenoDX_api\r970v21d -> r970g_1213\fable_v21_delta_1215.md
+  785f0280): M1-M6 all ACCEPTED. Route order FLIPPED by the Aug 2026 guide PDF: official default = glow stays in RR's colour,
+  noise cut by V21 with randomised reuse (guide p22; pre-denoise p23); Transparency Overlay = route L, [OURS], second, needs a
+  measured reason + ATN's go. D1 per-route clean refs (REF-P required); D2 on out-mean planes + SE rule; ladders bracket
+  targets; V rows = the design's own recursion (old noise table 1.5-3.3 x pessimistic, withdrawn); official target
+  (unshadowed candidates, shadow at reuse) = default arm. Stage 0 = 63 rows ~11.9 GPU min at 4K (44 rows if official route
+  passes early). ATN Qs restated (asked WITH stage 0's numbers): QA lever order (pick: more candidates, then history 20), QB
+  history 20 (yes + flicker row), QD guide blend for the red wall (yes, eye), QE no-step fallback (pick: ATN's eye first).
+  Not done: RTX Remix source read (WebFetch denied in the API job) -> rrv-0a. [ ] ONE Opus xHigh check of the delta at the
+  next free slot -> rrv-4 CPU model (Opus High). Free API spent so far $29.46 (+ r1856fix5b running).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
