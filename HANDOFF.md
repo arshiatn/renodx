@@ -1216,6 +1216,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   + RU1-2 prediction + F2 box, commit -> RU1-2 start (-Only RU1 vs the kept O1, dry first; its DONE = the recorded pass).
 - [ ] 02:54 CONFIRM BATCH STARTED (chain WMI pid 23968, batches_1214\run_20261215_025451; runner runs\20261215_025452; 12 starts,
   ~57-62 min; reboot-pending note logged; Steam ActiveUser logged in, pid 8760). Monitor on. No agent runs.
+  [x] 03:52 CONFIRM BATCH DONE (57.2 min, C: 1.35 GB; runs\20261215_025452\verdicts_prediscord.txt): 12 / 12 exit 0 + AB valid,
+  every start 'switch off' (HON off) + 'SteamAPI_Init answered 1'; no TiWorker wait; B-DRIFT not NOISY (w3r P1 0.048 v 0.180, ctb
+  P3 0.811 v 1.640); goldens all 'same'. VERDICTS: LOS1 not decided on two starts (P1 g / N -0.14 / -0.05, P2 0.73 / 0.39; CTB
+  P3 0.13, P4 0.01) -> stays OFF, numbers to ATN. HOFF: the off arm is DECIDED faster on frame time (P2 g 0.94 ms of ~50, g / N
+  2.73 / 4.79) but DECIDED worse on steps (P1 -0.59 steps/s of ~9.8 = -6 %, g / N 9.85 / 9.86) -> judge: ASK ATN, today's ON
+  stays; my pick KEEP ON (feedback_cpu_rows_on: steps first). KP0 not decided (P1 -0.50 / -0.50, P2 0.34 / -0.95) -> keeps
+  today's ON. [ ] ATN: HOFF keep ON (my pick) vs off for ~1.9 % frame time at -6 % steps; LOS1 / KP0 numbers (owner ATN).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
