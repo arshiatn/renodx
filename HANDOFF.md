@@ -1073,6 +1073,16 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   b5r KILLED. Design texts d_r970_glow_1214b/c/e still say -1.6 % (fix with the next R-970 design edit).
   [x] 00:58 R970G-Q3b exit 0: b5r KILLED (REF (i) 0.98421 / linear 0.98430 = the prediction to 4 digits); tree clean.
   rrg-4m CLOSED: Q3 = 5 / 5 killed (m14, b4, b2, b3 at 00:54 + b5r). Queue 9 idle.
+- [ ] 00:59 ATN: AGENT CAP 5 + 1 Sonnet (memory feedback_agent_cap_1205). Started: r1856fix-1c Fable xHigh look at D0
+  (S\fable_d0_1215.md; then ONE Opus check), r1856fix-4a Opus xHigh fixb judge entry (S\fixb_4a_1215.md; r1856_judge.py
+  .before_fixb_1215). Open ATN questions (sent 01:0x): HON on OK?, LOS1 more starts?, HOFF / KP0 confirm pairs?, PH7 to Sol?,
+  shd3 row or park / lmem / S-4 replay.
+  [x] 01:0x r1856fix-13b Fable P2 (e) look = ACCEPT WITH TEXT (r1856_1213\fable3_p2e_1214.md 90FF09E3): rev 4's (e) had 3
+  defects (detection falls with the level: tile drops out of the arm's PA; false WORSE on level-prone base-now; (b)'s 1.5 x
+  uncalibrated on PA's ~13 tiles); final (e1)-(e5) in its section 5 (false WORSE 0 of 480 no-op, 1-3 % level-prone; REVIEW
+  +0-1 point per arm; detection WORSE 27 / 64 / 80 / 93 / 100 % at 1-5 own sd, blocked 95-100 %); self-test E0-E7 + 6 mutants.
+  4a told to code (e) from section 5 (plan: after 13b). [ ] 01:1x ONE Opus xHigh check of that ruling running
+  (S\opus_p2e_check_1215.md); then (e) text into the design (rev 5) and r1856fix-5 (Fable + Opus check of the fixb code).
 - [x] 04:24 WAKE-UP CHECK (04:22 cron): 5 agents running (boil plant Opus check + apply, R-970 Opus check + design fix,
   f16j2 Fable rules + Opus / Sonnet code reviews) = cap; GPU queue 9 alive and idle (last ms35-s1-r4 0); no game; no build
   slots held; C: 151 GB, D: 166 GB free. Next as slots free: helper follow-ups after the boil plant merge, census ETL bars
