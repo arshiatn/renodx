@@ -3,11 +3,12 @@
 // it dispatches the update made at start from build.ps1's unchanged depth-2 build. Checked:
 // - dlaa_bridge.h: RT_RESTIR_SHARC_DEPTH_3 is one bit, apart from every other RT_RESTIR_* and path guiding's kept 8.
 // - rt_d3d12.hpp: the start's SHaRC pipelines hold today's update and no depth-3 build; the depth-3 builds are made only
-//   inside the asked-and-untried block; the dispatch picks them only with sharc_depth_3, which needs the bit.
+//   inside the asked-and-untried block; the dispatch picks them only with sharc_depth_3, which needs the bit; the twin
+//   is made only beside today's twin, dispatched with torch light, and its first dispatch is said once.
 // - build.ps1: today's update and its ReGIR twin still built at SHARC_PROPAGATION_DEPTH=2.
 // - With two helper build folders (base, new): rt_sharc_update.h and rt_sharc_update_regir.h byte-identical (today's DXIL).
 // CONTROL: each source rule against a mutant (the bit ignored, the depth-3 update made at start, the depth-2 build
-// changed) must fail.
+// changed, today's ReGIR twin dispatched at depth 3, the depth-3 twin made without today's) must fail.
 // tests.exe <repository> [<base helper build> <new helper build>]: exit 0 when every check passes and every CONTROL fails.
 #include <cstdio>
 #include <fstream>
@@ -45,13 +46,17 @@ constexpr std::string_view ASKED = "const bool sharc_depth_asked = sharc && (res
 constexpr std::string_view DEPTH_ON = "const bool sharc_depth_3 = sharc_depth_asked && sharc_update_depth_pipeline_;";
 constexpr std::string_view PLAIN_PICK = "(sharc_depth_3 ? sharc_update_depth_pipeline_ : sharc_update_pipeline_)";
 constexpr std::string_view REGIR_PICK = "(sharc_depth_3 ? sharc_update_depth_regir_pipeline_ : sharc_update_regir_pipeline_)";
+constexpr std::string_view TWIN_PICK = "((regir && regir_update) ? regir_update : plain_update)";
+constexpr std::string_view TWIN_GUARD = "if (made && sharc_update_regir_pipeline_) {";
+constexpr std::string_view TWIN_SAID = "if (!sharc_depth_twin_said_ && sharc_depth_3 && regir && regir_update) {";
 constexpr std::string_view START_UPDATE = "{RT_SHARC_UPDATE, sizeof(RT_SHARC_UPDATE), &sharc_update_pipeline_, \"update\"},";
 constexpr std::string_view BUILD_UPDATE = "@('rt_sharc_update', 'SHARC_UPDATE=1 SHARC_PROPAGATION_DEPTH=2', 'rt_sharc_update', 'RT_SHARC_UPDATE'),";
 constexpr std::string_view BUILD_UPDATE_REGIR =
     "Dxc @sharc_flags -D SHARC_UPDATE=1 -D SHARC_PROPAGATION_DEPTH=2 @regir -Fh \"$out\\rt_sharc_update_regir.h\" -Vn RT_SHARC_UPDATE_REGIR \"$PSScriptRoot\\rt_sharc_update.hlsl\"";
 
 // rt_d3d12.hpp's rules: the depth-3 builds made once each, both after the asked-and-untried block's start; the start's
-// SHaRC list holds today's update; the bit decides the pick.
+// SHaRC list holds today's update; the bit decides the pick; depth 3 with torch light dispatches the depth-3 twin, made
+// only where today's twin exists (else the plain depth-3 update, today's fallback), its first dispatch said once.
 bool HelperRules(const std::string& host) {
   const size_t asked_block = host.find(ASKED_BLOCK);
   const size_t make_depth = host.find(MAKE_DEPTH);
@@ -60,7 +65,9 @@ bool HelperRules(const std::string& host) {
          && Count(host, "RT_SHARC_UPDATE_D3R2,") == 1 && Count(host, "RT_SHARC_UPDATE_D3R2_REGIR,") == 1
          && asked_block != std::string::npos && make_depth > asked_block && make_depth_regir > asked_block
          && Count(host, START_UPDATE) == 1 && host.find(START_UPDATE) < asked_block && Count(host, ASKED) == 1 && Count(host, DEPTH_ON) == 1
-         && Count(host, PLAIN_PICK) == 1 && Count(host, REGIR_PICK) == 1;
+         && Count(host, PLAIN_PICK) == 1 && Count(host, REGIR_PICK) == 1 && Count(host, TWIN_PICK) == 1
+         && Count(host, TWIN_GUARD) == 1 && host.find(TWIN_GUARD) > asked_block && host.find(TWIN_GUARD) < make_depth_regir
+         && Count(host, TWIN_SAID) == 1 && host.find(TWIN_SAID) > host.find(TWIN_PICK);
 }
 
 bool BuildRules(const std::string& build) {
@@ -93,9 +100,13 @@ int main(int argc, char** argv) {
   const bool control_start = !HelperRules(Replaced(host, START_UPDATE, "{RT_SHARC_UPDATE_D3R2, sizeof(RT_SHARC_UPDATE_D3R2), &sharc_update_pipeline_, \"update\"},"));
   const bool control_pick = !HelperRules(Replaced(host, PLAIN_PICK, "(true ? sharc_update_depth_pipeline_ : sharc_update_pipeline_)"));
   const bool control_build = !BuildRules(Replaced(build, BUILD_UPDATE, "@('rt_sharc_update', 'SHARC_UPDATE=1 SHARC_PROPAGATION_DEPTH=3', 'rt_sharc_update', 'RT_SHARC_UPDATE'),"));
-  const bool controls_ok = control_bit && control_start && control_pick && control_build;
-  std::printf("%s CONTROL: bit ignored %s, depth 3 at start %s, pick forced %s, depth-2 build changed %s (each must fail)\n", controls_ok ? "PASS" : "FAIL",
-              control_bit ? "fails" : "PASSES", control_start ? "fails" : "PASSES", control_pick ? "fails" : "PASSES", control_build ? "fails" : "PASSES");
+  // The review's mutants (12-15): depth 3 with torch light dispatching today's depth-2 twin; the twin made without today's.
+  const bool control_twin_pick = !HelperRules(Replaced(host, TWIN_PICK, "((regir && regir_update) ? sharc_update_regir_pipeline_ : plain_update)"));
+  const bool control_twin_guard = !HelperRules(Replaced(host, TWIN_GUARD, "if (made) {"));
+  const bool controls_ok = control_bit && control_start && control_pick && control_build && control_twin_pick && control_twin_guard;
+  std::printf("%s CONTROL: bit ignored %s, depth 3 at start %s, pick forced %s, depth-2 build changed %s, today's twin picked %s, twin made without today's %s (each must fail)\n",
+              controls_ok ? "PASS" : "FAIL", control_bit ? "fails" : "PASSES", control_start ? "fails" : "PASSES", control_pick ? "fails" : "PASSES",
+              control_build ? "fails" : "PASSES", control_twin_pick ? "fails" : "PASSES", control_twin_guard ? "fails" : "PASSES");
 
   bool bytes_ok = true;
   if (argc == 4) {
