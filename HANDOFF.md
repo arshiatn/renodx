@@ -1196,6 +1196,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   confirming RU1 start in the next game batch (~7 min, 2.6 GB; prediction written). Note: it rm -rf'd two throwaway scratchpad
   folders (fx, pt) of finished agents; nothing under tools\ or the repo. [ ] ONE Opus xHigh check running
   (ru1b_1215\opus_f1_check_1215.md), then the MUST fixer after the confirm batch, then the RU1 confirming start (game).
+- [x] 02:5x CONFIRM BATCH FIXES DONE (prediscord_1214\rvfix_1215.md): runner c3df9e5b, chain 4007b02f (pins runner + list), list
+  0e679942 (+ WWARM uncounted W3R warm-up before WA1), plan d05c2b27; .before_rvfix_1215 backups. M1 -AllowRebootPending (logged),
+  M2 / S3 run_state.txt (-From only into a matching folder; 6 / 6 scratch cases), S4 TiWorker wait <= 10 min, S5 STEAM FLAG lines
+  (18 / 18 on last night's starts), S2 pd_read ignores WWARM (same judge output). Chain dry run dry_20261215_024024 OK (12 starts,
+  ~59-62 min, ~1.0 GB); old-path runner dry run = the review's line for line. Coord read the diff (42 + 14 lines): old gate
+  rows have Role = Scene = 'gate', so :255's Role test keeps the old path. [ ] START once the Opus F1 check ends (no agent
+  running): chain -PreList confirm_1215_plan.tsv -AllowRebootPending, WMI detached, Monitor; after a reboot: same command anew.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
