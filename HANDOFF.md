@@ -1546,6 +1546,18 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   M2's gate for the NON-RR profile; unified + RR waits for U3d + M2f (R-1865). Open: S2 (wave lane count, before C39b),
   N1-N6, clause-d 41/40 mutant, DI 'asked, not claimed served'.
   [x] 08:1x STARTED ONE Opus xHigh check of the R-1865 delta (designs\opus_r1865_check_1215.md).
+  [x] 08:1x R-1856 r1856fix-3a / 3b / 3c DONE (r1856_1213\r1856fix_3abc_1215.md; 26 min): branch r1856fix_1215 a20e3d957
+  (pushed, NOT for merge: lab arms) rebased on hab 02a4d8a52. F-B12 = HYBRID_RTXDI_PERMUTATION + HYBRID_RTXDI_TEMPORAL_SEARCH
+  (rt_path.hlsli:237-260; RTXDI ReservoirAddressing :50-59, GI TemporalResampling :57-133, off-screen :98-103); F-B3 =
+  HYBRID_RTXDI_HISTORY 8 / age 30 (age in M's top 6 bits); every arm acts only under RR (PATH_PERMUTE); search alone =
+  #error; fb1 alone [OURS] diagnostic. Per-arm log line rt_d3d12.hpp:6010-6040 ('[TW ray tracing] r1856fix arm <arm>: ...
+  from frame <n>'). Byte check PASS (player 178 headers = m2s build; ref 202 equal; arms move only rt_path* (+2 for fb3)).
+  Pins pins_r1856fix_1215.tsv 5B7DB18E: base E0DF1408 / FE10C8F1, fb12 B0C5DF7B / F20A2D66, fb3 8625C47E / 8F3DF84E
+  (plain / ref); fb1 / fb123 on demand (8b / 8c). Moves file F1B7EEE8. NOT MET: NRD / AMD byte-equality only by the RR gate
+  read in code (rt_path* serve all three paths). 1.6 GB of builds (design said 0.6). Worktree D:\RenoDX_wt\r1856fix_1215
+  has junctions. [x] 08:1x STARTED r1856fix-4b (Opus High; fixB + Nsight jobs, verdict pin 9E050C46 constant, per-arm
+  line refusal, dry runs; report r1856_1213\r1856fix_4b_1215.md; queue lines handed to coord). [ ] Opus xHigh code
+  review of r1856fix_1215 at the next free slot, before r1856fix-7.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
