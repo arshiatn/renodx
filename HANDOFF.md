@@ -1963,6 +1963,13 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   No follow-up (cell B already FAIL). Plan R-1856 noted + NEW R-1878 (that tile's flicker, Opus xHigh design first; waits
   for ATN's GPU-plan order). Roots kept until R-1878 decides (r1856q1b_1215 2.1 GB, r1856_1214 6.4 GB). [ ] tell ATN the
   word + the erratum line (done in chat 19:0x).
+  [x] 19:0x R-1867 IMPLEMENTER STOPPED at KAT / B gates (r1867_1215 e2d38e777 pushed, rt_d3d12.hpp +123 / -57; base 66682df3 /
+  fix 0cece050): K1 masks, K2, K2b, K3, K4, K5, K6, B1, B3 PASS; K1p + B2 FAIL AS WORDED (K1p: PTLAS place 0 / unit id
+  1068032 in base too; B2: default scene HAS drawn grass, key 7; key-7-empty rerun P2 bit-equal, P1 20 / 20 first hits but
+  vis / fog not repeatable base vs base). Coord ruling: INVALID as worded. [ ] ATN: reword K1p' / B2' (Fable xHigh + ONE Opus
+  check, named as a post-data change) then rerun + the Nsight cost report? [ ] P1 vis / fog run-to-run flake: own finding
+  (cf. fqp14's RE-PIN flake). [ ] KAT mode + HARNESS_DRAWN_GRASS_FLIP / NO_GRASS_CARD from scratch\r1867_\harness_src into
+  tools\tw\rt_harness with the merge. Worktree r1867_1215 + 10 links KEPT for the rerun.
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
