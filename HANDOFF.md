@@ -1354,6 +1354,14 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   tonight's results O1 / P / P2 / O2 / RU1-2; zip to Downloads for ATN; patched builds ONLY to Caesar) + its Discord text;
   (2) a64_ab HandOver fix (R-1866 S1) + chain re-pins; (3) F7 3 cases + R1854 GPU steps on queue 9. Sol's package waits for
   F7 (the new plugin 69af7980 ships hand-over ON).
+  [x] 05:2x R-1854 helper fix round DONE (r1854_1215\fix_r1854_1215.md): tip d8868d295 (pushed, not merged); M-1 twin line
+  (rt_d3d12.hpp:6488-6492) + -Twin rule (r1854_cold.ps1 :56 / :220, header :9-13 before data); S-1 / S-2 (2 review mutants now
+  fail) / S-3 cited comment / S-6 ns exit = cost report (r1854_ns_job.ps1:7-16) / N-1..3. Helper 2213EB4E; off headers still
+  FF927323 / 4B149545; tw_sharc_depth all pass + 6 controls fail; jobs re-pinned (cold DF1E5A00, ns 02C26A06), 3 dry runs exit
+  0. Coord read the diff (30 lines): fine. [x] 05:23 3 steps APPENDED (coord_\gpu_queue6_steps.tsv, .before_r1854_1215) and
+  QUEUE 9 RESTARTED (WMI pid 24104): R1854-smoke, R1854-smoke-regir (-Twin), R1854-ns (~11 GPU min). Monitor on. Then merge
+  helper -> helper_ab_1201, add-on -> atn-mods (with N-4 / N-5 NITs on the add-on branch if trivial). [ ] Caesar package
+  build RUNNING (Opus High; cpatch_1214\package\package_1215.md; zip to Downloads; Discord text).
 - [ ] 02:19 CAESAR RU1 CAUSE DONE (cpatch_1214\ru1b_1215\cause_ru1b_1215.md 255b31eb): the LOS clause (analyze_d0.py det_pair
   :612-621, design section 8) tests position, not cause: all 352 golden-state dumps have different LOS issue lists, none
   diverged; RU1 = O1 through tick 2000, then rand differs on 1622 / 3749 ticks, entity hash 17 / 37, both X hashes; P / P2 / O2
