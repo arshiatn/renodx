@@ -2011,7 +2011,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   built + tested first: temp branch r907m_1215 in the r907pm_1215 worktree, amd64 + x86 Release, WARP tests, G1 again
   (g1_r907m_job.ps1), hashes. Then I merge into atn-mods, push, delete r907a_1209 / nits_1212_r907 / r907pm_1215 /
   r907m_1215 + worktree (links alone first).
-  [x] 19:4x R-1867 AMENDMENT FABLE CHECK: AMEND 5 MUST / 5 SHOULD / 4 NIT (D\fable_r1867_amend_1215.md deb5d097): K1p'
+  [x] 19:3x R-1867 AMENDMENT FABLE CHECK: AMEND 5 MUST / 5 SHOULD / 4 NIT (D\fable_r1867_amend_1215.md deb5d097): K1p'
   misread (InstanceID equal under PTLAS; only InstanceIndex / place differ); K1 units-place needs K1'; B2a repeat rule not
   computable from digests -> exact 8-sha256 state match; B2b keeps InstanceID / place / PrimitiveIndex / front face, one N
   per path; exact default-scene output bar. Its section 5 texts pass on the kept runs. Finding: two output states, base
