@@ -246,6 +246,13 @@
 #include "rt_path_probe_unified.h"
 #include "rt_path_probe_unified_omm.h"
 #define RENODX_PATH_PROBE_UNIFIED 1
+#if __has_include("rt_pt_bridge_lab.h")  // U9-0's lab kernel (the same builds): RENODX_TW_PT_BRIDGE
+#include "rt_pt_bridge_lab.h"
+#include "rt_pt_bridge_lab_identity.h"
+#include "rt_pt_bridge_lab_identity_omm.h"
+#include "rt_pt_bridge_lab_omm.h"
+#define RENODX_PT_BRIDGE_LAB 1
+#endif
 #endif
 #endif
 // The unified mode's CONTROL build (tests only: build.ps1 compiles it with UNIFIED_PT_CONTROL in RENODX_TW_CONTROL_DEFINES):
@@ -1498,6 +1505,23 @@ class RtScene12 {
                     : MakePso(RT_PATH_PROBE_UNIFIED, sizeof(RT_PATH_PROBE_UNIFIED), &path_probe_unified_pipeline_))) {
       path_probe_unified_pipeline_.Reset();
     }
+#if defined(RENODX_PT_BRIDGE_LAB)
+    // RENODX_TW_PT_BRIDGE=<1 | 2> (tests; U9-0, b_u3d_1215 5.4 K-U9-0): the probe frame in the mode's GI runs the ReSTIR PT
+    // bridge's lab kernel (rt_pt_bridge_lab.cs_6_5.hlsl) in rt_path_probe_unified's place: 1 its K stream, 2 the identity
+    // shift. Other values or unset: none made.
+    if (std::array<wchar_t, 8> asked = {};
+        path_probe_unified_pipeline_
+        && GetEnvironmentVariableW(L"RENODX_TW_PT_BRIDGE", asked.data(), static_cast<DWORD>(asked.size())) != 0
+        && (asked[0] == L'1' || asked[0] == L'2')) {
+      if (!((asked[0] == L'2')
+                ? (dxr12_ ? MakePso(RT_PT_BRIDGE_LAB_IDENTITY_OMM, sizeof(RT_PT_BRIDGE_LAB_IDENTITY_OMM), &pt_bridge_pipeline_)
+                          : MakePso(RT_PT_BRIDGE_LAB_IDENTITY, sizeof(RT_PT_BRIDGE_LAB_IDENTITY), &pt_bridge_pipeline_))
+                : (dxr12_ ? MakePso(RT_PT_BRIDGE_LAB_OMM, sizeof(RT_PT_BRIDGE_LAB_OMM), &pt_bridge_pipeline_)
+                          : MakePso(RT_PT_BRIDGE_LAB, sizeof(RT_PT_BRIDGE_LAB), &pt_bridge_pipeline_)))) {
+        pt_bridge_pipeline_.Reset();
+      }
+    }
+#endif
 #endif
 #endif
 #if defined(RENODX_REFERENCE)
@@ -6590,11 +6614,18 @@ class RtScene12 {
 #if defined(RENODX_PATH_PROBE)
         if (probe_frame) {
 #if defined(RENODX_PATH_PROBE_UNIFIED) && defined(RENODX_UNIFIED_PT_PRIMARY)
-          if (unified_gi && details_) {
-            gi_kernels += " rt_path_probe_unified";
+          ID3D12PipelineState* unified_probe = path_probe_unified_pipeline_.Get();
+          std::string_view unified_stem = " rt_path_probe_unified";
+#if defined(RENODX_PT_BRIDGE_LAB)
+          if (pt_bridge_pipeline_) {
+            unified_probe = pt_bridge_pipeline_.Get();
+            unified_stem = " rt_pt_bridge_lab";
           }
-          const ComPtr<ID3D12PipelineState>& probe_pipeline = (unified_gi ? path_probe_unified_pipeline_ : path_probe_pipeline_);
-          list->SetPipelineState(probe_pipeline.Get());
+#endif
+          if (unified_gi && details_) {
+            gi_kernels += unified_stem;
+          }
+          list->SetPipelineState(unified_gi ? unified_probe : path_probe_pipeline_.Get());
 #else
           list->SetPipelineState(path_probe_pipeline_.Get());
 #endif
@@ -15598,6 +15629,9 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> path_probe_pipeline_;  // RENODX_TW_PATH_PROBE's (tests)
 #if defined(RENODX_PATH_PROBE_UNIFIED)
   ComPtr<ID3D12PipelineState> path_probe_unified_pipeline_;  // its UNIFIED_PT twin (K-U3's streams in the mode's GI)
+#if defined(RENODX_PT_BRIDGE_LAB)
+  ComPtr<ID3D12PipelineState> pt_bridge_pipeline_;  // RENODX_TW_PT_BRIDGE's lab kernel (tests; U9-0), in that twin's place
+#endif
 #endif
 #endif
   ComPtr<ID3D12PipelineState> reflect_pipeline_;

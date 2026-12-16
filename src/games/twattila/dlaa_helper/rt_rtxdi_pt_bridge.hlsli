@@ -46,6 +46,10 @@
 #error "ReSTIR PT's bridge needs RTXDI (PATH_REGIR) and no other RAB_Surface (PATH_DI, REUSE_RTXDI)"
 #endif
 
+// The PT bodies (b_u3d_1215 3.1; the three PT DI keeps as stubs among them) only in the unified mode's builds: PT DI's
+// headers keep their bytes.
+#if defined(UNIFIED_PT)
+
 #define RAB_Surface RabRegirSurface
 #define RAB_LightSample RabRegirLightSample
 #define RAB_EmptyLightSample RabRegirEmptyLightSample
@@ -587,5 +591,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     CacheAdd(unseen_position, unseen_normal, (radiance - radiance_before) / unseen_throughput);
   }
 }
+
+#else
+#error "ReSTIR PT's bridge: the unified mode's builds only (-D UNIFIED_PT)"
+#endif  // UNIFIED_PT
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_RTXDI_PT_BRIDGE_HLSLI_
