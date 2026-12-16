@@ -2053,85 +2053,61 @@ constexpr auto OnCampaignDraw = []<typename Context>(Context&) -> renodx::utils:
 
 // Path-Traced Torch Light on the 64-bit port (torch_di.hpp, design d_s8_1205.md 3.2-3.6): its light-draw state, asked
 // by each trace request (rt_core.hpp Host::torch_di_ask) and fed every point-light draw (the 40 light shaders, any view:
-// a lowdef one in any view stops the next asks), under the ray tracing's lock.
+// a lowdef one in any view stops the next asks), under the ray tracing's lock. The composite reads the slm draw's own
+// b12 (view_share's command-wide callback runs before this shader-hash one: command_action runs command-wide callbacks
+// first).
 static twattila::torch_di::State torch_di_state;
-// The composite's render share (render_scale.hlsli's b12: the slm draw's viewport over its target, for its SSAO read),
-// its own: view_share binds the light draw's b12 in its own callback, which may run after this one. Under the ray
-// tracing's lock.
-struct TorchDiShare {
-  Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;
-  std::array<float, 4> uploaded = {};
-};
-static TorchDiShare torch_di_share;
 
 constexpr auto OnTorchDiLightDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  twattila::rt_scene::TorchDiLightDraw([&](uint64_t frame, bool asked) {
+  twattila::rt_scene::TorchDiLightDraw([&](uint64_t frame, bool asked, const auto& trace_di) {
     auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&native);
     if (native == nullptr) return;
     const auto& bridge = twattila::dlaa_bridge::bridge;
     const auto render_size = twattila::rt_scene::TW_HOST.render_size();
-    ID3D11Buffer* render_scale = nullptr;
-    if (asked && std::ranges::find(twattila::torch_di::SLM_HIGHDEF_SHADERS, command.matched_shader_hash) != twattila::torch_di::SLM_HIGHDEF_SHADERS.end()) {
-      D3D11_VIEWPORT viewport = {};
-      UINT viewport_count = 1;
-      native->RSGetViewports(&viewport_count, &viewport);
-      Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target;
-      native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
-      Microsoft::WRL::ComPtr<ID3D11Resource> resource;
-      if (target != nullptr) {
-        target->GetResource(resource.GetAddressOf());
-      }
-      if (Microsoft::WRL::ComPtr<ID3D11Texture2D> texture; viewport_count != 0 && resource != nullptr && SUCCEEDED(resource.As(&texture))) {
-        D3D11_TEXTURE2D_DESC desc = {};
-        texture->GetDesc(&desc);
-        const std::array<float, 4> share = {viewport.Width / static_cast<float>(desc.Width), viewport.Height / static_cast<float>(desc.Height), 0.f, 0.f};
-        if (torch_di_share.buffer == nullptr) {
-          Microsoft::WRL::ComPtr<ID3D11Device> device;
-          native->GetDevice(device.GetAddressOf());
-          const D3D11_BUFFER_DESC buffer_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-          device->CreateBuffer(&buffer_desc, nullptr, torch_di_share.buffer.GetAddressOf());
-          torch_di_share.uploaded = {};
-        }
-        if (torch_di_share.buffer != nullptr && share != torch_di_share.uploaded) {
-          native->UpdateSubresource(torch_di_share.buffer.Get(), 0, nullptr, share.data(), 0, 0);
-          torch_di_share.uploaded = share;
-        }
-        render_scale = torch_di_share.buffer.Get();
-      }
-    }
     twattila::torch_di::OnLightDraw(
         &torch_di_state, native,
         {.shader_hash = command.matched_shader_hash, .frame = frame, .main_view = twattila::frame_history::MainViewport(native),
-         .asked = asked, .render_width = render_size[0], .render_height = render_size[1], .render_scale = render_scale},
+         .asked = asked, .render_width = render_size[0], .render_height = render_size[1]},
         {.light_surface = bridge.rt_light_surface.uav.Get(),
          .di_light_uavs = {bridge.rt_di_light[0].uav.Get(), bridge.rt_di_light[1].uav.Get()},
          .di_light_views = {bridge.rt_di_light[0].srv.Get(), bridge.rt_di_light[1].srv.Get()}},
         [&](uint32_t di_flags) {
-          return twattila::dlaa_bridge::TraceDi(native, {.frame = static_cast<uint32_t>(frame), .width = render_size[0],
-                                                         .height = render_size[1], .di_flags = di_flags});
-        });
+          return trace_di(native, {.frame = static_cast<uint32_t>(frame), .width = render_size[0], .height = render_size[1],
+                                   .di_flags = di_flags});
+        },
+        [&](const char* name) { return twattila::pass_timing::OwnPass(native, name, twattila::pass_timing::Stage::NONE); });
   });
   return {};
 };
 
-// Host::torch_di_ask: the light draws' verdict, each reason logged once a session.
+// Host::torch_di_ask: the light draws' verdict. A low-detail draw is logged once a session; no light draw yet is the
+// session's start, and a failed check has OnLightDraw's own line.
 bool TorchDiAsk(uint64_t frame) {
-  static std::array<bool, 4> logged = {};
-  const twattila::torch_di::Refusal refusal = twattila::torch_di::AskRefusal(torch_di_state, frame);
-  if (refusal == twattila::torch_di::Refusal::NONE) return true;
-  if (!std::exchange(logged[static_cast<size_t>(refusal)], true)) {
-    constexpr std::array<const char*, 4> WHY = {"", "no main-view light draw seen yet", "the last light draw's checks failed",
-                                                "a low-detail light draw"};
-    renodx::utils::log::i("[Total War] Ray tracing: Path-Traced Torch Light off this frame: ", WHY[static_cast<size_t>(refusal)],
-                          " (logged once).");
+  static bool lowdef_logged = false;
+  switch (twattila::torch_di::AskRefusal(torch_di_state, frame)) {
+    case twattila::torch_di::Refusal::NONE:
+      return true;
+    case twattila::torch_di::Refusal::LOWDEF:
+      if (!std::exchange(lowdef_logged, true)) {
+        renodx::utils::log::i("[Total War] Ray tracing: Path-Traced Torch Light off this frame: a low-detail light draw (logged once).");
+      }
+      return false;
+    case twattila::torch_di::Refusal::NO_LIGHT_DRAW:
+    case twattila::torch_di::Refusal::CHECKS_FAILED:
+      return false;
   }
   return false;
 }
 
-// The device's objects go with it; the checks start again on the next device's first light draw.
-void OnTorchDiDestroyDevice(reshade::api::device*) {
+// The game's device is going away: the objects made on it go with it; the checks start again on the next device's first
+// light draw (another API's or device's end, a start-up capability device's, changes nothing).
+void OnTorchDiDestroyDevice(reshade::api::device* device) {
+  if (device->get_api() != reshade::api::device_api::d3d11) return;
+  auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   const std::unique_lock lock(torch_di_state.mutex);
+  if (torch_di_state.light_device != native) return;
   torch_di_state.objects = {};
   torch_di_state.objects_failed = false;
   torch_di_state.packed_size = {};
@@ -2140,7 +2116,7 @@ void OnTorchDiDestroyDevice(reshade::api::device*) {
   torch_di_state.copied_desc = {};
   torch_di_state.checks_ok = false;
   torch_di_state.light_frame = twattila::torch_di::NO_FRAME;
-  torch_di_share = {};
+  torch_di_state.light_device = nullptr;
 }
 
 // Grass Height Distance's fade (grass_fade.hpp): Attila's grass pixel shaders and their TDD twins.
@@ -4864,6 +4840,7 @@ bool AttachAddon() {
   if constexpr (ATTILA64) {
     host.flushes_unit_captures = twattila::attila64_plugin_link::UnitFlushRunsHere;
     host.unit_flush_offered = twattila::attila64_plugin_link::UnitFlushOffered;
+    // With the page's `.torch_di = ATTILA64` (the row) and the light-draw callbacks below: this host packs the light surface.
     host.torch_di_ask = TorchDiAsk;
   } else {
     host.flushes_unit_captures = twattila::graphics_hooks::PacksHooked;
@@ -4979,6 +4956,16 @@ void DetachAddon() {
   twattila::graphics_hooks::shadow_map::Uninstall();
   renodx::utils::command_action::Unregister(OnCampaignDraw);
   renodx::utils::command_action::Unregister(OnGrassDumpDraw);
+  renodx::utils::command_action::Unregister(OnTorchDiLightDraw);
+  if constexpr (ATTILA64) {
+    // One line at the session's end (S-S8: the check failures <= the run's loads + resizes); the game's exit included,
+    // which unloads the add-on with the device alive (no destroy_device).
+    const std::shared_lock lock(torch_di_state.mutex);
+    if (torch_di_state.light_frame != twattila::torch_di::NO_FRAME || torch_di_state.check_failures != 0) {
+      renodx::utils::log::i(std::format("[Total War] Ray tracing: Path-Traced Torch Light: {} light draws failed their checks this session.",
+                                        torch_di_state.check_failures));
+    }
+  }
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
   twattila::anti_aliasing::Uninstall();
   twattila::frame_generation::Uninstall();

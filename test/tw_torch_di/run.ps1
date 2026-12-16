@@ -98,7 +98,6 @@ $coreMutants = @(
   @{ N = 2; Anchor = 'const bool unorm8 = view_desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || view_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM;'
      Edit = 'const bool unorm8 = true;' },
   @{ N = 19; Anchor = '.DestBlend = D3D11_BLEND_ONE,'; Edit = '.DestBlend = D3D11_BLEND_ZERO,' },
-  @{ N = 20; Anchor = 'context->PSSetConstantBuffers(RENDER_SCALE_SLOT, 1, &draw.render_scale);'; Edit = '' },
   @{ N = 21; Anchor = 'context->CSSetUnorderedAccessViews(0, 1, game_uav.GetAddressOf(), nullptr);'; Edit = '' },
   @{ N = 22; Anchor = 'if (state->packed_size != std::array{draw.render_width, draw.render_height}) {'
      Edit = 'if (state->packed_size == std::array<uint32_t, 2>{}) {' },

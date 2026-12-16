@@ -1213,9 +1213,13 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     }
     return true;
   };
-  std::array<wchar_t, 4> no_surface = {};
-  const bool light_surface = GetEnvironmentVariableW(L"RENODX_TW_DI_NO_SURFACE", no_surface.data(), static_cast<DWORD>(no_surface.size())) != 1
-                             || no_surface[0] != L'1';
+  bool make_light_surface = false;
+  if (torch_di) {
+    std::array<wchar_t, 4> no_surface = {};
+    make_light_surface = GetEnvironmentVariableW(L"RENODX_TW_DI_NO_SURFACE", no_surface.data(),
+                                                 static_cast<DWORD>(no_surface.size())) != 1
+                         || no_surface[0] != L'1';
+  }
   HANDLE fence_handle = nullptr;
   const bool made = make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.color, &shared.color)
                     && make(DXGI_FORMAT_R32_FLOAT, &bridge.depth, &shared.depth)
@@ -1245,7 +1249,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     && (!(reflections || hit_distance_fill)
                         || make(DXGI_FORMAT_R16_FLOAT, &bridge.rr_hit_distance, &shared.rr_hit_distance))
                     && (!torch_di
-                        || ((!light_surface || make(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_light_surface, &shared.rt_light_surface))
+                        || ((!make_light_surface || make(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_light_surface, &shared.rt_light_surface))
                             && make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.rt_di_light[0], &shared.rt_di_light[0])
                             && make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.rt_di_light[1], &shared.rt_di_light[1])))
                     && make_extra()

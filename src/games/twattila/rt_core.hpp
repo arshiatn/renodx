@@ -790,6 +790,8 @@ struct Costs {
   int64_t capture_ticks = 0;
   int64_t trace_ticks = 0;
   int64_t terrain_wait_ticks = 0;  // of trace_ticks: waiting for the GPU to count the terrain's triangles
+  int64_t torch_di_ticks = 0;      // Path-Traced Torch Light's light-draw callbacks (TorchDiLightDraw)
+  int64_t di_request_ticks = 0;    // of torch_di_ticks: its DI requests (TraceDi)
   uint32_t frames = 0;
   double passes_ms = 0.0;
   double waiting_ms = 0.0;
@@ -819,6 +821,8 @@ struct Profile {
   LARGE_INTEGER presented = {};
   int64_t capture_ticks = 0;
   int64_t trace_ticks = 0;
+  int64_t torch_di_ticks = 0;
+  int64_t di_request_ticks = 0;
   int64_t answer_ticks = 0;
   int64_t present_answer_ticks = 0;
   int64_t set_ticks = 0;
@@ -4059,9 +4063,13 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.di_frame = ((traced && di_ask) ? runtime.frame : UINT64_MAX);
   // This request's answer came with the last DI request's: whether that one ran the passes (logged at each change).
   if (runtime.settings.torch_di) {
-    const bool di_ok = traced && (dlaa_bridge::bridge.shared->rt_di_ok & dlaa_bridge::RT_DI_OK_LIGHTS) != 0u;
+    // The helper may be writing it for this request already (a steady request returns before its answer).
+    const bool di_ok = traced
+                       && (std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_acquire)
+                           & dlaa_bridge::RT_DI_OK_LIGHTS) != 0u;
     if (di_ok != std::exchange(runtime.di_ok, di_ok)) {
-      renodx::utils::log::i(std::format("[Total War] Ray tracing: Path-Traced Torch Light {} in the helper.", di_ok ? "runs" : "does not run"));
+      renodx::utils::log::i(std::format("[Total War] Ray tracing: Path-Traced Torch Light {} in the helper.",
+                                        (di_ok ? "runs" : "does not run")));
     }
   }
   // The address space's chain: a steady request returns before its answer (read at the next request).
@@ -5041,7 +5049,7 @@ inline void Update(const Settings& settings) {
     QueryPerformanceFrequency(&frequency);
     const auto ms = [&](int64_t ticks) { return static_cast<double>(ticks) * 1000.0 / static_cast<double>(frequency.QuadPart); };
     const int64_t set_ticks = runtime.set_ticks.load();
-    profile.file << std::format("{},{:.2f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{}\n",
+    profile.file << std::format("{},{:.2f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{:.3f},{:.3f}\n",
                                 runtime.frame - 1, ms(now.QuadPart - profile.started.QuadPart), ms(now.QuadPart - profile.presented.QuadPart),
                                 ms(costs.capture_ticks - profile.capture_ticks), ms(costs.trace_ticks - profile.trace_ticks),
                                 ms(dlaa_bridge::bridge.answer_ticks - profile.answer_ticks), ms(set_ticks - profile.set_ticks), runtime.set_builds,
@@ -5050,12 +5058,16 @@ inline void Update(const Settings& settings) {
                                 static_cast<double>(costs.no_room - profile.no_room) / 1.0e6, profile.counts[5],
                                 (runtime.traced_frame + 1 == runtime.frame) ? 1 : 0, profile.gpu_frame, profile.passes_ms, profile.waiting_ms,
                                 ms(dlaa_bridge::bridge.present_answer_ticks - profile.present_answer_ticks), profile.part_ms[0],
-                                profile.part_ms[1], profile.part_ms[2], profile.part_ms[3], profile.light_order);
+                                profile.part_ms[1], profile.part_ms[2], profile.part_ms[3], profile.light_order,
+                                ms((costs.torch_di_ticks - profile.torch_di_ticks) - (costs.di_request_ticks - profile.di_request_ticks)),
+                                ms(costs.di_request_ticks - profile.di_request_ticks));
     profile.counts = {};
     profile.light_order = 0;
     profile.presented = now;
     profile.capture_ticks = costs.capture_ticks;
     profile.trace_ticks = costs.trace_ticks;
+    profile.torch_di_ticks = costs.torch_di_ticks;
+    profile.di_request_ticks = costs.di_request_ticks;
     profile.answer_ticks = dlaa_bridge::bridge.answer_ticks;
     profile.present_answer_ticks = dlaa_bridge::bridge.present_answer_ticks;
     profile.set_ticks = set_ticks;
@@ -5195,6 +5207,8 @@ inline void Update(const Settings& settings) {
     costs = {};
     runtime.profile.capture_ticks = 0;
     runtime.profile.trace_ticks = 0;
+    runtime.profile.torch_di_ticks = 0;
+    runtime.profile.di_request_ticks = 0;
     runtime.profile.left_out = 0;
     runtime.profile.no_room = 0;
     runtime.new_static_time = now;
@@ -5350,12 +5364,15 @@ inline void StartProfile() {
   }
   profile.file << "frame,time_ms,frame_ms,capture_ms,trace_ms,answer_wait_ms,set_worker_ms,sets_started,captures,compact_draws,placements,"
                   "new_sets,captured_mtexels,dynamic_mtexels,left_out_mtexels,no_room_mtexels,lights,traced,gpu_frame,gpu_passes_ms,"
-                  "gpu_helper_wait_ms,present_pacing_ms,gpu_vertices_ms,gpu_smoke_ms,gpu_positions_ms,gpu_lights_ms,light_order\n";
+                  "gpu_helper_wait_ms,present_pacing_ms,gpu_vertices_ms,gpu_smoke_ms,gpu_positions_ms,gpu_lights_ms,light_order,"
+                  "torch_di_light_draws_ms,torch_di_request_ms\n";
   profile.end_time = GetTickCount64() + internal::PROFILE_MS;
   QueryPerformanceCounter(&profile.started);
   profile.presented = profile.started;
   profile.capture_ticks = runtime.costs.capture_ticks;
   profile.trace_ticks = runtime.costs.trace_ticks;
+  profile.torch_di_ticks = runtime.costs.torch_di_ticks;
+  profile.di_request_ticks = runtime.costs.di_request_ticks;
   profile.answer_ticks = dlaa_bridge::bridge.answer_ticks;
   profile.present_answer_ticks = dlaa_bridge::bridge.present_answer_ticks;
   profile.set_ticks = runtime.set_ticks.load();
@@ -5386,8 +5403,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
 
 // Path-Traced Torch Light at one of the host's point-light draws (torch_di.hpp OnLightDraw): under the runtime's lock,
 // so its DI request never interleaves with the other bridge requests, while the row is on with Ray Reconstruction and the
-// set holds its textures: `light_draw(frame, asked)`, `asked` when this frame's trace request carried RT_DI_LIGHTS.
-// Nothing otherwise (no COM call with the row off).
+// set holds its textures: `light_draw(frame, asked, trace_di)`, `asked` when this frame's trace request carried
+// RT_DI_LIGHTS, `trace_di(native, request)` its DI request (dlaa_bridge::TraceDi). Nothing otherwise (no COM call with the
+// row off). The profile times the callback and, of it, the DI request (design d_s8_1205.md 5.8: the part timer, C1).
 template <typename LightDraw>
 void TorchDiLightDraw(const LightDraw& light_draw) {
   auto& runtime = internal::runtime;
@@ -5396,7 +5414,12 @@ void TorchDiLightDraw(const LightDraw& light_draw) {
       || !dlaa_bridge::bridge.torch_di) {
     return;
   }
-  light_draw(runtime.frame, runtime.di_frame == runtime.frame);
+  const internal::CpuTime timed(runtime.timed ? &runtime.costs.torch_di_ticks : nullptr);
+  light_draw(runtime.frame, runtime.di_frame == runtime.frame,
+             [&](ID3D11DeviceContext* native, const dlaa_bridge::DiRequest& request) {
+               const internal::CpuTime requested(runtime.timed ? &runtime.costs.di_request_ticks : nullptr);
+               return dlaa_bridge::TraceDi(native, request);
+             });
 }
 
 // Batched Unit Capture: before the game writes the bones its unit draws read again (Host::flushes_unit_captures: Attila's

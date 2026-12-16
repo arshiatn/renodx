@@ -19,7 +19,8 @@
 //           game value's binade; one light, 8 lights; and at a 50 % render against the add-on's builds of the two
 //           (shaders/pointlight00 / 01: view_share's render share, which the dump lacks). Per pixel:
 //           n = the lights with a non-zero term at that pixel (di_probe counts them); g_vpos_texel_offset 0.25; b12
-//           unbound at the callback, the frame's render share passed in LightDraw::render_scale (as the host must).
+//           bound with the frame's render share before the callback, as view_share's command-wide callback binds it
+//           before the host's shader-hash one.
 //   W3b     the clears: a frame whose DI request lights nothing adds exactly nothing; a frame that did not ask, none.
 //   checks  one bad input each (an sRGB, a missing, a 2-mip channel view; a 2-slice, a 4x MSAA, a D32 depth-stencil;
 //           render size 0): no pack, the request with flags 0, one failure, the log naming that check.
@@ -32,14 +33,14 @@
 // W3b, guards, state and C1 draw over a base light of 0.25 (the game's lights before the composite): the composite
 // must add to it.
 // Mutants (each must FAIL its gate; CONTROL lines): M1 the stencil view on the depth plane, M3 the channels packed BGRA
-// (W-S1); M4 no SSAO, M5 the DI textures swapped, M9 no g_vpos_texel_offset (W3 one light); M7 no render share, M20 no
-// b12 bind (W3 50 %); M6 no clear, M13 no request check (W3b); M2 no 8-bit UNORM test (checks: sRGB), M28 no ArraySize
+// (W-S1); M4 no SSAO, M5 the DI textures swapped, M9 no g_vpos_texel_offset (W3 one light); M7 no render share, M20 the
+// host's b12 not bound (W3 50 %); M6 no clear, M13 no request check (W3b); M2 no 8-bit UNORM test (checks: sRGB), M28 no ArraySize
 // test (checks: 2 slices); M21 the compute UAV not put back (state); M22 the rect uploaded once (size); M23 no main-view
 // test, M24 no once-a-frame composite, M25 no once-a-frame pack, M26 no slm test (guards); M8 no lowdef rule (lowdef);
 // M17 no own copy, M18 the failure branch with RT_DI_LIGHTS, M19 the composite replaces (DestBlend ZERO), and frame 4
-// left valid (C1). M1, M2, M6, M8, M13, M17-M26 and M28 are torch_di.hpp with that line edited (run.ps1: one copy each in
-// its own namespace, all in this one program); M3, M4, M5, M7, M9 the shader with that line edited (embedded beside the
-// add-on's).
+// left valid (C1). M1, M2, M6, M8, M13, M17-M19, M21-M26 and M28 are torch_di.hpp with that line edited (run.ps1: one copy
+// each in its own namespace, all in this one program); M3, M4, M5, M7, M9 the shader with that line edited (embedded
+// beside the add-on's); M20 this test's host.
 // tests.exe <repository> <the dump's cso folder>; exit 0 when every gate passes and every control fails.
 #include <windows.h>
 #include <d3d11.h>
@@ -72,7 +73,6 @@
 #include "torch_di_m18.hpp"
 #include "torch_di_m19.hpp"
 #include "torch_di_m2.hpp"
-#include "torch_di_m20.hpp"
 #include "torch_di_m21.hpp"
 #include "torch_di_m22.hpp"
 #include "torch_di_m23.hpp"
@@ -128,14 +128,13 @@ ComPtr<ID3D11DeviceContext> context;
     }                                                                                                            \
     template <typename RequestDi>                                                                                \
     static void Draw(State* state, const LightDraw& draw, const SetViews& views, const RequestDi& request_di) { \
-      twattila::ns::OnLightDraw(state, context.Get(), draw, views, request_di);                                  \
+      twattila::ns::OnLightDraw(state, context.Get(), draw, views, request_di, [](const char*) { return 0; });    \
     }                                                                                                            \
   };
 TORCH_DI_CORE(Real, torch_di)
 TORCH_DI_CORE(M1, torch_di_m1)
 TORCH_DI_CORE(M2, torch_di_m2)
 TORCH_DI_CORE(M19, torch_di_m19)
-TORCH_DI_CORE(M20, torch_di_m20)
 TORCH_DI_CORE(M21, torch_di_m21)
 TORCH_DI_CORE(M22, torch_di_m22)
 TORCH_DI_CORE(M23, torch_di_m23)
@@ -452,9 +451,9 @@ bool FakeRequest(uint32_t di_flags) {
 }
 
 // The core's light-draw callback at the slm draw: frame 0 makes its objects and passes the checks (no ask), frame 1
-// asks. `replace` (after frame 0): a mutant's shaders in the core's objects. b12 unbound at the callback and the frame's
-// render share passed (view_share binds b12 after the pre callback: the host must pass it). Returns the light surface
-// and the target.
+// asks. `replace` (after frame 0): a mutant's shaders in the core's objects. `bind_share`: b12 holds the frame's render
+// share at the callback (view_share's command-wide callback binds it first); false: unbound (M20). Returns the light
+// surface and the target.
 struct Pass {
   std::vector<uint32_t> surface;
   std::vector<uint32_t> target;
@@ -462,10 +461,11 @@ struct Pass {
 };
 template <typename Core>
 Pass RunPass(const Scene& scene, UINT render_width, UINT render_height, bool replacement,
-             const std::function<void(typename Core::State*)>& replace, const std::function<bool(uint32_t)>& helper) {
+             const std::function<void(typename Core::State*)>& replace, const std::function<bool(uint32_t)>& helper,
+             bool bind_share = true) {
   typename Core::State state;
   BindLightDraw(scene, false, replacement, render_width, render_height);
-  context->PSSetConstantBuffers(12, 1, NO_BUFFER.data());
+  context->PSSetConstantBuffers(12, 1, bind_share ? pipeline.render_scale.GetAddressOf() : NO_BUFFER.data());
   const auto views = Views<Core>();
   Pass pass;
   const auto request = [&](uint32_t di_flags) {
@@ -473,13 +473,13 @@ Pass RunPass(const Scene& scene, UINT render_width, UINT render_height, bool rep
     return helper(di_flags);
   };
   Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 0, .main_view = true, .asked = false, .render_width = render_width,
-                      .render_height = render_height, .render_scale = pipeline.render_scale.Get()},
+                      .render_height = render_height},
              views, request);
   if (replace) replace(&state);
   ClearSurface();
   ClearTarget();
   Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 1, .main_view = true, .asked = true, .render_width = render_width,
-                      .render_height = render_height, .render_scale = pipeline.render_scale.Get()},
+                      .render_height = render_height},
              views, request);
   pass.surface = ReadBack(pipeline.surface.Get());
   pass.target = ReadBack(pipeline.target.Get());
@@ -906,7 +906,7 @@ int main(int argc, char** argv) {
       }
       if (replacement) {
         mutant("M7 no render share", swapped(__rt_di_composite_m7));
-        mutant("M20 no b12 bind", RunPass<M20>(scene, width, height, replacement, {}, helper).target);
+        mutant("M20 the host's b12 not bound", RunPass<Real>(scene, width, height, replacement, {}, helper, false).target);
       }
     }
   }
@@ -1073,7 +1073,7 @@ int main(int argc, char** argv) {
       context->PSGetShaderResources(twattila::torch_di::DI_LIGHT_SLOT, static_cast<UINT>(di_slots.size()), di_slots.data());
       std::ranges::for_each(di_slots, add);
       ID3D11Buffer* render_scale = nullptr;
-      context->PSGetConstantBuffers(twattila::torch_di::RENDER_SCALE_SLOT, 1, &render_scale);
+      context->PSGetConstantBuffers(12, 1, &render_scale);
       add(render_scale);
       return values;
     };
@@ -1102,13 +1102,11 @@ int main(int argc, char** argv) {
         flags = di_flags;
         return FakeRequest(di_flags);
       };
-      Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 0, .main_view = true, .render_width = W, .render_height = H,
-                          .render_scale = pipeline.render_scale.Get()},
+      Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 0, .main_view = true, .render_width = W, .render_height = H},
                  views, request);
       const std::vector<uintptr_t> before = bound();
       ClearTarget(pipeline.target_view.Get(), BASE);
-      Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 1, .main_view = true, .asked = true, .render_width = W, .render_height = H,
-                          .render_scale = pipeline.render_scale.Get()},
+      Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 1, .main_view = true, .asked = true, .render_width = W, .render_height = H},
                  views, request);
       const std::vector<uintptr_t> after = bound();
       size_t differ = 0;
