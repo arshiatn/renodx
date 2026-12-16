@@ -171,15 +171,15 @@ inline bool ThinInScene() {
 }
 }  // namespace internal
 
-// `light_bounce_strength`: the game's Light Bounce (its rays and paths replace the Light Bounce's trace; off, nothing to
-// trace for them, so they keep ray tracing off).
-// `game_render_scale` above 0: the render's scale where the game owns it (else the rows').
 // Path-Traced Torch Light on with Ray Reconstruction (its gate): it lights the torches then, so Torch and Fire Light from
 // Path Tracing is off (SettingsOf) and greyed (graphics_page.hpp).
 inline bool TorchDiOn(const Sliders& sliders, bool ray_reconstruction) {
   return sliders.torch_di != 0.f && ray_reconstruction;
 }
 
+// `light_bounce_strength`: the game's Light Bounce (its rays and paths replace the Light Bounce's trace; off, nothing to
+// trace for them, so they keep ray tracing off).
+// `game_render_scale` above 0: the render's scale where the game owns it (else the rows').
 inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSliders& aa, float light_bounce_strength, float game_render_scale = 0.f) {
   const bool dlaa = feature_settings::Upscaling(aa);
   const bool bounce = light_bounce_strength > 0.f && dlaa;

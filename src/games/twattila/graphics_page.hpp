@@ -924,7 +924,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       // The two rows show greyed under the other GI methods, so their "Needs" line can be read.
       const auto path_gi = [b] { return GiMethodOf(b) == GI_PATHS; };
       const auto more_path_lights = [more_lights, path_gi] { return more_lights() && path_gi(); };
-      const auto torch_di_on = [b] { return rt_scene::TorchDiOn(*b.rt, b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f); };
+      // Ray Reconstruction as the mapping runs it (DLSS refused: off), as rt_scene::SettingsOf reads it.
+      const auto ray_reconstruction = [b] { return feature_settings::AaSettings(*b.aa).ray_reconstruction; };
+      const auto torch_di_on = [b, ray_reconstruction] { return rt_scene::TorchDiOn(*b.rt, ray_reconstruction()); };
       page.Add(new Setting{
           .key = "RayTracedLightsInBounce",
           .binding = b.lights_in_bounce,
@@ -932,10 +934,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "Torch and Fire Light from Path Tracing (Experimental)",
           .section = section,
-          .tooltip = "Torches and fires lit by the path-traced Light Bounce instead of their own shadow rays: faster with many fires.\n"
-                     "Noisier (most at Half resolution), without the torches' highlights; follows Light Bounce Strength.\n"
-                     "Needs Global Illumination's Path-Traced (ReSTIR GI).\n"
-                     "Not used with Path-Traced Torch Light on: that lights these torches then.",
+          .tooltip = std::string("Torches and fires lit by the path-traced Light Bounce instead of their own shadow rays: faster with many fires.\n"
+                                 "Noisier (most at Half resolution), without the torches' highlights; follows Light Bounce Strength.\n"
+                                 "Needs Global Illumination's Path-Traced (ReSTIR GI).")
+                     + (b.torch_di ? "\nNot used with Path-Traced Torch Light on: that lights these torches then." : ""),
           .labels = {"Off", "On"},
           .is_enabled = [path_gi, torch_di_on] { return path_gi() && !torch_di_on(); },
           .is_visible = more_lights,
@@ -989,7 +991,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .tooltip = "The torches' and fires' direct light from a few sampled rays a pixel where many overlap,\n"
                        "instead of one ray to each fire. Needs Ray Reconstruction; a little grain where fires crowd.",
             .labels = {"Off", "On"},
-            .is_enabled = [b] { return b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f; },
+            .is_enabled = ray_reconstruction,
             .is_visible = more_lights,
         });
       }
