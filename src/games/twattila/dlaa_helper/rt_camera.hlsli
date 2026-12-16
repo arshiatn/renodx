@@ -46,8 +46,8 @@ static const uint LIGHTS_TORCH_IRRADIANCE = 1024u;
 // A paths or reflections request's (every build; path_flags has no free bit): Sky Light at Path End (dlaa_bridge.h
 // RT_PATH_TAIL_SKY; rt_path.hlsli PathRadiance's tail).
 static const uint LIGHTS_TAIL_SKY = 2048u;
-// A paths request's (every build): Short Ray Light Fix (dlaa_bridge.h RT_PATH_SHORT_RANGE; rt_path.hlsli SHORT_RANGE_ASKED).
-static const uint LIGHTS_SHORT_RANGE = 4096u;
+// Bit 4096 retired (R-575 (b)'s Short Ray Light Fix; since R-938 the short-segment rule is every build's, rt_path.hlsli
+// CacheReach).
 // A paths request's (every build): Ray Reconstruction denoises it (dlaa_bridge.h RT_PATH_RECONSTRUCTED; rt_path.hlsli
 // the Own Sky Rays' white form, R-1819 C4).
 static const uint LIGHTS_RECONSTRUCTED = 8192u;
