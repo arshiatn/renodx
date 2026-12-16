@@ -397,14 +397,14 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     ray.TMax = PtRange(from);
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-    // ours: the context records a segment between surface points (RAB_GetSurfaceWorldPos): from `from`'s position to
-    // the hit, its direction's lobe density for the pdf (a cosine lobe's base colour / pdf is the same in every
-    // direction, so the throughput keeps its factor). PathRadiance's rays start off the surface (SurfaceOffset,
-    // LeavingOrigin: R-593's escapes), FullSample's at ulp offsets (RAB_PathTracer.hlsli:146-159): with the traced ray's
-    // own start and direction the shift's Jacobian and reconnection (from surface points, HybridShift.hlsli:80-111)
-    // would differ from the initial path's by about offset / distance, so the identity shift (K-U9-0) would not return
-    // the stored target. Traced first: the context's reconnection analysis reads the recorded segment (it reads no
-    // trace result, InitialSamplingPathTracerContext.hlsli:60-122).
+    // [OURS] (U9-0, new): the context records a segment between surface points (RAB_GetSurfaceWorldPos): from `from`'s
+    // position to the hit, its direction's lobe density for the pdf (a cosine lobe's base colour / pdf is the same in
+    // every direction, so the throughput keeps its factor). PathRadiance's rays start off the surface (SurfaceOffset,
+    // LeavingOrigin: R-593's escapes), FullSample's at ulp offsets (RAB_PathTracer.hlsli:146-159): with the traced
+    // ray's own start and direction the shift's Jacobian and reconnection (from surface points,
+    // HybridShift.hlsli:80-111) would differ from the initial path's by about offset / distance, so the identity shift
+    // (K-U9-0) would not return the stored target. Traced first: the context's reconnection analysis reads the recorded
+    // segment (it reads no trace result, InitialSamplingPathTracerContext.hlsli:60-122).
     float3 hit_position = 0.f;
     RAB_RayPayload payload = (RAB_RayPayload)0;
     RayDesc segment = ray;
