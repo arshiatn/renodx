@@ -154,6 +154,11 @@
 - [ ] 12-16 07:5x OPEN (owner: coord): ATN's answers; U3d readings re-check + brief text edits (agent running); next game batch on ATN's word;
   helper 126 install at round end; D938 rev 2.2 B-1 text vs R-1815 9.0 cross-check.
 
+- [x] 12-16 09:2x Since ATN's 'please continue': R-1815 (a) coded (r1815_1216, byte gate PASS, P-1 5 / 6 PASS, X1 mask = ATN Q 36); U9-0 bridge
+  (u9_0_1216, review CHANGES, fix round running); U3d judge 021e1041b (398 tests); R-1876 analysis (ATN Q 34-35); R-938 rev 2.3; R-1815 rev 2.1.
+- [ ] 12-16 09:2x U9-0 M4 (owner: U9-0 implementer, after the rebase onto R-1815 + R-938): factor the bridge's RAB_PathTrace copy of
+  PathRadiance / LocalLight / TorchLight into shared pieces (tagged [OURS, temporary copy] until then); hybrid headers stay byte-equal.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
