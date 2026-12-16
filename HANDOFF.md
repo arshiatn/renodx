@@ -202,6 +202,7 @@
 - [ ] U6f design f9d81954 done (Remix presets, camera-cut reset, 128-frame); Fable check running, then the assumption dry run; ATN's U6f questions after the check. Owner: coord.
 - [ ] ATN 11:1x: every plan in all_plans -> paper rows R-1925..R-1939 added as section 12.15 (NOW / GPU-plan slot / PARKED after GPU + CPU), 2.14 index + section 7 order line; R-955 suggested up into unified PT step 2; plan_check 1500 ids. Slots = suggestion, ATN to confirm. Owner: ATN.
 - [ ] R-1878 (b): the far gap was the reference's light model, not range; same_route matches the far region; ours 8.4 % dark whole frame vs the matched reference. Test-row checks failed as written -> stopped; ATN asked: run the 3 arms (~1.5 GPU-min) with the 2 checks named as deviations. Owner: ATN.
+- [ ] ATN 11:1x: R-1815 forest cost accepted (fix); reflection switch + after-RR measure go (R-1815 agent resumed), then coord merges; flicker ppd 66 + fixed 60 Hz (coord pick on ATN's screen data). Open: R-1878 arms on same_route, paper slots. Owner: coord / ATN.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
