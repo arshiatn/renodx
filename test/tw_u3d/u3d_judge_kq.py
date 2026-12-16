@@ -41,7 +41,8 @@ Job folder (besides job.log and dumps_<build>.tsv, u3d_common): runs and builds 
 - <prefix>_<run>_<scene>_helper.log (prefix k / q; one launch a run and scene): read through u3d_common.run_problems
   (the one run rule, 5.0 / S1 / A1): a module run's every kernels line is "+pt_module set=rr row=<row> arm=<arm>", one
   entry, no "leaves" / "waits" before entry + the json's "frames", no "RR profile off"; a ctl / U9-0 run has a kernels
-  line and no +pt_module. The judged runs of one scene (the cell: B9 u9_0 + mut_depth_m1; B10 the five judged runs; B12
+  line and no +pt_module; a B9 K run (builds u9_0, mut_depth_m1) also names rt_pt_bridge_lab in a kernels line and
+  rt_path_probe_unified in none (J-e: the lab kernel ran, not the twin's fall-back). The judged runs of one scene (the cell: B9 u9_0 + mut_depth_m1; B10 the five judged runs; B12
   i, 0, fc, ctl, mut_vis1; B7 the three T-starve runs) share one entry frame and one first "leaves" frame (5.0, F1).
   Stated runs (u3d_t, u3d_s, u3d_fc, q t) are checked by the rule and printed, not in a cell.
 - identity_<build>.json (B9, u9_0 and mut_replay_seed): {"build": <the file's build> (F5, M4's rule), "classes": {"rc2"
@@ -142,17 +143,28 @@ if bar in ("B9", "B10"):
     job += [] if isinstance(bars.get("unit_offset"), int) else ["bars name no integer unit_offset ([OURS] 25's rule, S13)"]
 
 LOGS = {}
+# J-e (step-2 ruling F4, its Opus check: MUST): B9's K runs ran the lab kernel. A lab PSO that fails leaves the probe frame
+# to rt_path_probe_unified (rt_d3d12.hpp:1508-1530 at 1fe17113f), whose k1h is also 0.9375; the probe frame's kernels text
+# names the lab's stem in its place (rt_d3d12.hpp:6613-6626). The job reads every seed's log; the judge reads seed 0's.
+LAB_BUILDS, LAB_STEM, TWIN_STEM = ("u9_0", "mut_depth_m1"), "rt_pt_bridge_lab", "rt_path_probe_unified"
 
 
 def log_check(run, scene):
     """(problems, entry frame, first leaves frame) of <prefix>_<run>_<scene>_helper.log by the one run rule (M4, S1, A1),
-    with the run's mode-frame count from its json's "frames" (F1)."""
+    with the run's mode-frame count from its json's "frames" (F1); a B9 K run's also by J-e's stem rule."""
     if (run, scene) not in LOGS:
-        prefix, _, arm, row, kind = RUNS[run]
+        prefix, build, arm, row, kind = RUNS[run]
         name = f"{prefix}_{run}_{scene}_helper.log"
         frames = (load(f"k_{run}.json" if prefix == "k" else f"q_{run}_{scene}.json") or {}).get("frames")
+        log = uc.text(os.path.join(folder, name))
         LOGS[run, scene] = ([], None, None) if kind is None else uc.run_problems(
-            uc.text(os.path.join(folder, name)), name, module=("rr", row, arm) if kind == MODULE else None, frames=frames)
+            log, name, module=("rr", row, arm) if kind == MODULE else None, frames=frames)
+        if build in LAB_BUILDS and log:
+            stems = [(k["frame"], k["names"]) for k in uc.kernel_lines(log)]
+            if not any(LAB_STEM in names for _, names in stems):
+                LOGS[run, scene][0].append(f"{name}: no kernels line names {LAB_STEM}: the lab kernel did not run (J-e)")
+            LOGS[run, scene][0].extend(f"{name}: kernels line at frame {frame} names {TWIN_STEM}: the twin ran, not the lab kernel (J-e)"
+                                       for frame, names in stems if TWIN_STEM in names)
     return LOGS[run, scene]
 
 

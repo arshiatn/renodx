@@ -12,7 +12,8 @@ no_bars_pin. The follow-ups of opus_u3d_judge_fix_check_1216.md (section 4): the
 chance_b_*, exact_floor_off: a judge copy with one u3d_common.ATN line replaced, u3d_selftest_copy.py), F1 (mid_leave,
 mid_leave_cell_all, k_leave_differs, k_no_frames), F3 (vis1_arm_fc_own_bias), F4 (x103_other_floor), F5
 (identity_wrong_build), F6 (row_word_unknown), F7 (no_job_pin, job_pin_twice), F8 (chance_b_no_rerun), F10
-(exact_floor_off); MUTANTS: one judge edit a fix, each must turn >= 1 of its cases WRONG (killed). The AT FLOOR / BIAS
+(exact_floor_off); the step-2 ruling's J-e (b9_no_lab_stem, b9_twin_stem: B9's K runs ran the lab kernel); MUTANTS: one
+judge edit a fix, each must turn >= 1 of its cases WRONG (killed). The AT FLOOR / BIAS
 rule and the log form are written here from Opus M7 and hab's rt_d3d12.hpp:6919, not taken from the judge.
 
 Usage: python -I -B u3d_kq_selftest.py <empty temp folder>
@@ -60,10 +61,12 @@ FLOOR = 0.002
 
 
 def mode_log(run, entry=5, extra="", leave=400):
-    """A helper log in hab's form (rt_d3d12.hpp:6919-6920 at 639058461) with the U3d build's module tokens."""
+    """A helper log in hab's form (rt_d3d12.hpp:6919-6920 at 639058461) with the U3d build's module tokens; B9's K runs
+    (builds u9_0, mut_depth_m1) carry the probe frame's lab stem (rt_d3d12.hpp:6613-6626 at 1fe17113f; J-e)."""
     build, arm, row, module = RUNTAB[run]
+    lab = " rt_pt_bridge_lab" if build in ("u9_0", "mut_depth_m1") else ""
     tail = f"rt_pt_initial rt_pt_temporal rt_pt_spatial rt_pt_final +pt_module set=rr row={row} arm={arm}" if module else \
-        "rt_path_one_unified rt_reuse_boil_unified rt_reuse_unified"
+        f"rt_path_one_unified rt_reuse_boil_unified rt_reuse_unified{lab}"
     return (f"[TW ray tracing] Unified mode GI waits at frame 0: no primary.\n"
             f"[TW ray tracing] Unified mode GI enters at frame {entry}: {tail}.\n{extra}"
             f"[TW ray tracing] Unified mode GI leaves at frame {leave}: no primary.\n")
@@ -368,6 +371,12 @@ CASES = {
     "row_word_unknown": (set_row("q_i_lights500.json", "mean", "open", verdict="MAYBE"), None, None, {"B12 i lights500": "INVALID"}),
     "no_job_pin": (None, None, lambda log: log.replace("06:00:00 pin job kq_job.ps1 C0FFEE01\n", ""), ALL_INVALID),
     "job_pin_twice": (None, None, lambda log: log + "06:00:01 pin job kq_job.ps1 C0FFEE02\n", ALL_INVALID),
+    # J-e (step-2 ruling F4; its Opus check: MUST): B9's K runs name the lab kernel's stem, never the twin's fall-back
+    "b9_no_lab_stem": (lambda f: f.__setitem__("k_u9_0_k1h_helper.log", mode_log("u9_0").replace(" rt_pt_bridge_lab", "")), None, None,
+                       {"B9 u9_0 k1h": "INVALID"}),
+    "b9_twin_stem": (lambda f: f.__setitem__("k_mut_depth_m1_k1h_helper.log", mode_log(
+        "mut_depth_m1", extra="[TW ray tracing] Unified mode GI kernels at frame 9: rt_path_one_unified rt_reuse_unified rt_path_probe_unified.\n")),
+        None, None, {"B9 control MUTANT_BRIDGE_DEPTH_M1 k1h": "INVALID"}),
 }
 # mutant: (judge edits, the cases that must kill it); one a follow-up fix (F11: "a mutant per fix that the new cases kill")
 MUTANTS = {
@@ -389,6 +398,9 @@ MUTANTS = {
                             '''return ("FAIL", " (no re-run)", None)''')], ("chance_b_no_rerun",)),
     "F10_bit_equality": ([("u3d_judge_kq.py", '''word = "UNJUDGED" if se == 0 and not floor > 0 else''', '''word = "UNJUDGED" if se == 0 and not declared else''')],
                          ("exact_floor_off",)),
+    "Je_stem_unread": ([("u3d_judge_kq.py", '''        if build in LAB_BUILDS and log:''', '''        if False:''')], ("b9_no_lab_stem", "b9_twin_stem")),
+    "Je_twin_unread": ([("u3d_judge_kq.py", '''for frame, names in stems if TWIN_STEM in names)''', '''for frame, names in stems if False)''')],
+                       ("b9_twin_stem",)),
 }
 
 def wrong_of(changes, got):
