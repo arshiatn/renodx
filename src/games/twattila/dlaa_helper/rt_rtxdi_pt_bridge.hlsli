@@ -262,15 +262,18 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 }
 
 // The light a reconnected vertex at `position` sends (`radiance`) as `surface` takes it: its lobe's base colour / pi x
-// the cosine (RAB_SurfaceEvaluateBrdfPdf's share), at the primary surface ContactShade by the segment's length
-// (PathTraceTexel's: ContactShade(first_distance) on its paths' light).
+// the cosine (RAB_SurfaceEvaluateBrdfPdf's share), at the primary surface ContactShade by the vertex's distance from
+// the surface's ray start (PathTraceTexel's and ProbeTexel's ContactShade(first_distance), the traced RayT from
+// TexelSurface's origin: rt_path.hlsli:1168, :2464; ReuseTarget's from each start, :1377-1386). C4 (step-2 ruling
+// check N1): RAB_PathTrace's ContactShade takes the same expression on the same stored values (the hit and
+// `from.origin`), so the identity shift stays exact.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_LightSampling.hlsli:96
 // RAB_GetPTSampleTargetPdfForSurface (the reflected radiance, BSDF x cosine).
 float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_Surface surface) {
   const float3 to_vertex = position - surface.position;
   const float vertex_distance = length(to_vertex);
   const float lobe = RAB_SurfaceEvaluateBrdfPdf(surface, to_vertex / max(vertex_distance, 1e-6f));
-  const float contact = RAB_IsSurfaceValid(surface) ? ContactShade(vertex_distance) : 1.f;
+  const float contact = RAB_IsSurfaceValid(surface) ? ContactShade(distance(position, surface.origin)) : 1.f;
   // precise: the initial path's and the shift's targets must contract alike (K-U9-0's identity, relative 1e-5).
   precise const float3 target = max(surface.albedo * radiance * (lobe * contact), 0.f);
   return target;
@@ -492,13 +495,21 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       }
       break;
     }
-    // ContactShade on the first segment's light (PathTraceTexel's), before the context records the vertex: the
-    // replay's prefix throughput (HybridShiftPathTracerContext.hlsli:174) holds it too. Not in the furnace (ProbeTexel's
-    // 1 there: K1's closed form has no contact factor).
+    // ContactShade on the first segment's light, by the hit's distance from the ray's start (PathTraceTexel's
+    // ContactShade(first_distance), the RayT from TexelSurface's origin: rt_path.hlsli:1168, :2464; at the primary
+    // surface `ray.Origin` is `from.origin`, no pass-through there), before the context records the vertex: the
+    // replay's prefix throughput (HybridShiftPathTracerContext.hlsli:174) holds it too. C4 (step-2 ruling check N1):
+    // not the recorded segment's length from the surface point ([OURS] 30's), which made contacts brighter than the
+    // twin's (+13 % at 20 m, +35 % at 50 m view depth); distance(), not CommittedRayT():
+    // RAB_GetPTSampleTargetPdfForSurface recomputes this expression from the stored hit and origin, and CommittedRayT()
+    // differs from it by about ulp(world position) / RayT. Not in the furnace (ProbeTexel's 1 there: K1's closed form
+    // has no contact factor).
 #if defined(PATH_PROBE)
-    if (RAB_IsSurfaceValid(from) && !ProbeFurnace()) ctx.MultiplyPathThroughput(ContactShade(payload.hit_distance));
+    if (RAB_IsSurfaceValid(from) && !ProbeFurnace()) {
+      ctx.MultiplyPathThroughput(ContactShade(distance(hit_position, from.origin)));
+    }
 #else
-    if (RAB_IsSurfaceValid(from)) ctx.MultiplyPathThroughput(ContactShade(payload.hit_distance));
+    if (RAB_IsSurfaceValid(from)) ctx.MultiplyPathThroughput(ContactShade(distance(hit_position, from.origin)));
 #endif
     RAB_Surface surface = RAB_EmptySurface();
     surface.position = hit_position;
@@ -531,7 +542,13 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     // gate (R-938's CacheReach adds distance to it). Bias row: Q-U3d near walls (short segments).
     const bool relearn = RTXDI_GetNextRandom(random.replayRandomSamplerState) < CACHE_RELEARN;
     float3 light_there;
-    bool screen = HitLight(surface.position, surface.normal, light_there, !relearn && query.CommittedRayT() >= CacheCellSize(surface.position));
+    // PathRadiance's gate (rt_path.hlsli:1192) with its probe macros (both true in a player's helper, :1037-1038):
+    // PROBE_SCREEN at the vertex (RTXDI depth 2 = PathRadiance's vertex 0, PathTracerState.hlsli:158), PROBE_CACHE
+    // (none at PROBE_ESTIMATOR_NO_CACHE). K-U9-0's equivalence cell at PROBE_REFERENCE (no screen, no cache,
+    // :1027-1031) needs both (step-2 ruling F1 / C1, its check N3).
+    const bool cache_asked = PROBE_CACHE() && !relearn && query.CommittedRayT() >= CacheCellSize(surface.position);
+    bool screen = PROBE_SCREEN(ctx.GetBounceDepth() - 2u)
+                  && HitLight(surface.position, surface.normal, light_there, cache_asked);
 #if defined(SHARC)
     if (!screen) {
       const SharcHitData sharc_hit = {surface.position, surface.normal};
