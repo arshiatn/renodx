@@ -208,6 +208,8 @@
 - [ ] R-1878 arms on the matched reference: F-B3 closest (-6.93 % vs ours -8.40 %), F-B12 / F-B1 farthest; F-B3 = look A/B (1.32x flicker); NEW R-1940 hybrid GI dark bias 7-10 % (GPU plan, after the batch). ATN asked. Owner: ATN.
 - [x] R-1927 text fixes DONE (unified_pt, critic, nvg_report row 41, d_rrb, smoke design; Remix cites -> 2b11a1a code lines; stale facts). Owner: coord.
 - [ ] R-1941 Q-S2-2 A/B on ATN's two street recordings (ours vs NVIDIA's ray start: leak count + Nsight cost) after the batch; if official leaks: park + watch newer SDKs. Owner: coord.
+- [x] R-1815 merged: helper_ab_1201 -> acc95e6da, atn-mods e4de5c7d0; branches + worktrees deleted. LEFT: ATN's look on the after-RR reflection clips (looks round). Owner: coord.
+- [ ] S8 timing Fable check: 6 MUST (decision rule, G3 frames, recorder twin Agility, self-tests, tags); G3 likely ~0.4 ms vs 0.10 bar; S8 riders move to the next batch. R-1940 -> re-read R-1878's 4 arms after the fix (ATN 11:2x). Owner: coord.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
