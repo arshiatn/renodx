@@ -130,6 +130,12 @@
   (to ~04:40) -> M7b Tales + R-1867 WH3 key check -> agents: R-1867 merge (helper 126 + smoke), P14 merge, disk deletes (R-1920),
   Discord zip, Sol first-send draft (R-1918), R-1878 / R-938 reviews, GPU plan unified PT + PT DI first (RAM floors). No PC restart.
 
+- [x] 12-16 04:02 Discord v3 batch DONE (run_20261216_005840): 30 Discord starts + 2 WPR valid; SBD32_r1 INVALID (check bug: line d keeps
+  logical 12-15, so -GameAffinity 0xFFFFFFFF read 0xFFFF0FFF) -> d32 skipped; PFXA refused (order bug: all gates first, F12 reads the
+  newest smoke = CS1P's) -> R-1876 rows skipped; dv2_read crashed ($first clobbered $FIRST). Fixed (.before_fix_1216): d32 without
+  -GameAffinity, gates per row, -OnlyCells; tables rebuilt (dv2_cells.tsv, 18 cells).
+- [ ] 12-16 04:05 RERUN (owner: coord): -OnlyCells SBD32,CTBD32 + the 4 R-1876 rows, pid 36884, ~1 h 45 min; then M7b + R-1867 WH3 check.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
