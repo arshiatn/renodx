@@ -167,6 +167,16 @@
 - [ ] U9-0 fix round done: origin/u9_0_1216 1fe17113f (M1-M4 + SHOULDs; H PASS; smoke runs). Rebase onto R-1815 + R-938 + M4 factoring + HitLight reads CacheReach: after both land. Owner: coord.
 - [ ] Non-Attila in-game batches (A-29, R-1923, M7b) wait until the GPU + CPU plans are done (ATN 09:3x). Owner: coord.
 
+### 12-16 10:4x coord: results, accidental stop, new rules
+
+- [ ] ATN stopped every agent by accident ~10:24; five restarted as new agents from their files (R-1815 B-3 + rest, R-1878 2', Opus check of the U3d ruling, R-938 build, S8 census). Owner: coord.
+- [ ] R-1878: Q10' YES-SS -> 6.4 + 2' + reset-96 + F-B1: patch lives in RR history (H3); ours' fixed 4-frame XOR breaks RR 3.5 but every official arm reads WORSE whole frame; F-B12 not default (R1878-4). PT-reference level check, then ATN's close / keep question. 19.4 GPU-min. Owner: coord.
+- [ ] R-970: re-anchored (ED40D0B5 -> BB725252): route L + white route open; QE -> froxel. Owner: coord.
+- [ ] Froxel research: newest Remix rebuilt its fog 2025-26; no NVIDIA SDK does fog. ATN: U6f goes ahead on the 2025+ Remix form, far fog = both arms. U6f design agent running. Owner: coord.
+- [ ] ATN rules 12-16: designs = Opus writes + one Fable check + assumption dry run; GPU questions in Nsight (S8 timing -> Nsight); newest Remix only, SDK default first; batch trim. Remix audit, S8 Nsight design and batch trim agents running. Owner: coord.
+- [ ] NVIDIA RTR papers: 156 read, 16 HIGH / 22 MED (S\coord_1216\nv_rtr_papers_1216.md); five deep reads running (splatting, tex LOD + hashed alpha, flicker metric, MCMC / conditional, samplers + LOD UVs). Owner: coord.
+- [ ] R-1924 gpu_trace -D3D12Dir DONE; R-1876 follow-up DONE (J13 PASS, WPR pair step ready, 5.2 GB ETLs pruned). Owner: coord.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
