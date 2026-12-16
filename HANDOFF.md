@@ -159,6 +159,14 @@
 - [ ] 12-16 09:2x U9-0 M4 (owner: U9-0 implementer, after the rebase onto R-1815 + R-938): factor the bridge's RAB_PathTrace copy of
   PathRadiance / LocalLight / TorchLight into shared pieces (tagged [OURS, temporary copy] until then); hybrid headers stay byte-equal.
 
+### 12-16 09:4x coord: ATN's 09:3x answers in work
+
+- [ ] Answers recorded: S\coord_1216\atn_answers_1216_0930.md; plan notes on 14 rows; U3d brief section 12 (864e7fc7). Owner: coord.
+- [ ] GPU go sent: R-1878 part B / C / A (harness agent), R-970 judge re-anchor (copy of the judge, rrv-J0 anchors), R-1815 P-1 re-judge with the box-geometry mask + B-1..B-4 + add-on row removal on r1815_addon_1216. Owner: those agents.
+- [ ] New agents: R-938 code on r938_1216 (from r1815_1216; GPU on my go), TOOL-1 gpu_trace -D3D12Dir, R-1876 masked L-3 + WPR pair batch step + ETL prune, Attila-only batch prep (S\batch_attila_1216, NOT started; ATN 09:3x later: in-game only what code / Nsight / refs cannot verify), Fable ruling on U3d step-2 items (then one Opus check). Owner: coord.
+- [ ] U9-0 fix round done: origin/u9_0_1216 1fe17113f (M1-M4 + SHOULDs; H PASS; smoke runs). Rebase onto R-1815 + R-938 + M4 factoring + HitLight reads CacheReach: after both land. Owner: coord.
+- [ ] Non-Attila in-game batches (A-29, R-1923, M7b) wait until the GPU + CPU plans are done (ATN 09:3x). Owner: coord.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
