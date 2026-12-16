@@ -204,6 +204,7 @@
 - [ ] R-1878 (b): the far gap was the reference's light model, not range; same_route matches the far region; ours 8.4 % dark whole frame vs the matched reference. Test-row checks failed as written -> stopped; ATN asked: run the 3 arms (~1.5 GPU-min) with the 2 checks named as deviations. Owner: ATN.
 - [ ] ATN 11:1x: R-1815 forest cost accepted (fix); reflection switch + after-RR measure go (R-1815 agent resumed), then coord merges; flicker ppd 66 + fixed 60 Hz (coord pick on ATN's screen data). Open: R-1878 arms on same_route, paper slots. Owner: coord / ATN.
 - [ ] ATN 11:2x: R-1878 arms on same_route go (agent resumed); paper slots confirmed -> NOW rows started: R-1925 flicker reader (CPU), R-1927 text fixes; R-1926 waits for the next U3d round. Owner: coord.
+- [ ] ATN 11:2x: running agents finish, then the Attila batch runs (no agents during it), then the GPU plan resumes. Owner: coord.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
