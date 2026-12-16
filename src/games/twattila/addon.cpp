@@ -1187,6 +1187,9 @@ std::atomic_bool identity_read = false;
 // Engine Performance Fix's FrameBridge upscaling and its waving flags as this start has them (read with the image).
 std::atomic_bool framebridge_on = false;
 std::atomic_bool waving_flags_on = false;
+// The add-on set FrameBridge upscaling to Off in settings.txt for the next start (beside this mod's helper). Not reset
+// at detach: at most one write per start.
+std::atomic_bool framebridge_off_next_start = false;
 // The CPU page's start files (Sol's settings.txt, the Engine Performance Fix's heapfix.ini; their owners read them only
 // at the game's start): their rows as this start read them (the first present) and as the files are now (read again
 // when the page opens and after each write attempt of the page).
@@ -2509,6 +2512,22 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                                        twattila::dlaa_bridge::HelperInstalled()),
             .fix_applied = twattila::start_files::FixRows(exe_dir / L"heapfix.ini"),
         };
+        // FrameBridge upscaling reading On beside this mod's helper (ATN 12-16: "Just turn it off. Ours is better."):
+        // its Off written once, the CPU page's write, before the page has rows (none of its writes beside it). Sol's
+        // loader reads it at the next start; his start window can still turn it on again.
+        if (const auto upscaling =
+                std::ranges::find_if(applied.settings_applied, &twattila::start_files::FileRow::off_only);
+            upscaling != applied.settings_applied.end() && !framebridge_off_next_start) {
+          twattila::start_files::FileRow off = *upscaling;
+          off.value = 0;
+          if (twattila::start_files::Write(exe_dir / L"settings.txt", twattila::start_files::FileKind::SETTINGS_TXT, off)
+              != twattila::start_files::WriteResult::FAILED) {
+            framebridge_off_next_start = true;
+            renodx::utils::log::i("[Total War] 64-bit Attila: FrameBridge upscaling set to Off in settings.txt from the next start (it clashes with this mod's DLSS)");
+          } else {
+            renodx::utils::log::w("[Total War] 64-bit Attila: could not set FrameBridge upscaling to Off in settings.txt (in use or read-only)");
+          }
+        }
         const std::unique_lock lock(start_files_state.mutex);
         start_files_state.rows = std::move(applied);
       }
@@ -3801,7 +3820,7 @@ void ConfigureAddon() {
                    }));
     }
     // Engine Performance Fix's FrameBridge upscaling (beside this mod's helper) and its waving flags, as this start has
-    // them: warnings at the top of General.
+    // them: warnings at the top of General. FrameBridge's warning gives way to its note once the add-on set it to Off.
     settings.insert(
         std::ranges::find(settings, "General", &renodx::utils::settings::Setting::section),
         {
@@ -3809,7 +3828,14 @@ void ConfigureAddon() {
                 "FrameBridge upscaling is on: untick Upscaling in the start window. It clashes with this mod's DLSS and "
                 "frame generation.",
                 "General", twattila::graphics_page::WARNING_TINT,
-                [] { return framebridge_on.load(std::memory_order_relaxed) && twattila::dlaa_bridge::HelperInstalled(); }),
+                [] {
+                  return framebridge_on.load(std::memory_order_relaxed) && twattila::dlaa_bridge::HelperInstalled()
+                         && !framebridge_off_next_start.load(std::memory_order_relaxed);
+                }),
+            twattila::graphics_page::Note(
+                "FrameBridge upscaling is turned off from the next start: it clashes with this mod's DLSS.",
+                "General", twattila::graphics_page::NOTICE_TINT,
+                [] { return framebridge_off_next_start.load(std::memory_order_relaxed); }),
             twattila::graphics_page::Note(
                 "Waving flags (Engine Performance Fix) is on: flags and props smear with DLSS, FSR, XeSS and TAA. Untick "
                 "Waving flags in the start window.",
@@ -4416,8 +4442,9 @@ void ConfigureAddon() {
                     });
     // The Engine Performance Fix's heapfix.ini and Sol's settings.txt (C8 plan 8; semi-automatic, ATN 11-27): one
     // custom row per file draws its rows (start_files.hpp), as the file is now: the file's other keys are known only
-    // once it is read. A row writes its file only on a player's change; its owner reads it at the next start, so each
-    // row whose reading differs from this start's has the restart note.
+    // once it is read. A row writes its file only on a player's change (the add-on itself writes only FrameBridge's Off
+    // beside this mod's helper, at the first present); its owner reads it at the next start, so each row whose reading
+    // differs from this start's has the restart note.
     constexpr const char* FIX_SECTION = "Engine Performance Fix (heapfix.ini, restart the game)";
     constexpr const char* START_WINDOW_SECTION = "64-bit Attila Start Window (settings.txt, restart the game)";
     const auto draw_start_file = [](bool fix) {
