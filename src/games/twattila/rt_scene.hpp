@@ -2707,9 +2707,9 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 1.f,
           .label = "Balanced ReSTIR Light (Experimental)",
           .section = section,
-          .tooltip = "ReSTIR GI shares its neighbours' light more evenly: units closer in brightness\n"
-                     "to full path tracing, inside corners a little brighter.\n"
-                     "Raytraced: more exact, heavier.",
+          .tooltip = "Basic: ReSTIR GI keeps each sample's stored light when it re-checks it,\n"
+                     "as NVIDIA's RTXDI does.\n"
+                     "Raytraced: the same, and neighbours share their light more exactly. Heavier.",
           .labels = {"Off", "Basic", "Raytraced"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
       },
