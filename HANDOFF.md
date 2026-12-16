@@ -126,6 +126,10 @@
   29148, run_20261216_005840, ~219 min of starts (36 + SMK for PFXA / CS1P); check_masters 36 / 0 bad; R-1878 + R-938 designs done
   (D\d_r1878_1216.md, D\d_r938_1216.md; reviews after the batches); forum reports skipped (ATN). Then M7b Tales + R-1867 WH3 check.
 
+- [ ] 12-16 01:0x ATN asleep; wants the report + ALL questions ready ~08:25 (owner: coord; one-shot check-in 08:07). Night order: the batch
+  (to ~04:40) -> M7b Tales + R-1867 WH3 key check -> agents: R-1867 merge (helper 126 + smoke), P14 merge, disk deletes (R-1920),
+  Discord zip, Sol first-send draft (R-1918), R-1878 / R-938 reviews, GPU plan unified PT + PT DI first (RAM floors). No PC restart.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
