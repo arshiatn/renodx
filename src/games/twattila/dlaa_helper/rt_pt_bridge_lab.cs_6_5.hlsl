@@ -13,7 +13,10 @@
 //   rays that stayed in (a furnace ray that left the box is dropped), minus (0, 0, left marks / 64) (1 a ray that left,
 //   2 after a grazing hit), w = kept rays / rays. The probe mode's furnace kinds (PROBE_FURNACE,
 //   PROBE_FURNACE_REFERENCE) make every surface the furnace's (K1's closed form, U :1721), no ContactShade; the
-//   estimator kinds (PROBE_ESTIMATOR, _NO_CACHE) run the scene's light. Other probe kinds are ProbeTexel's only.
+//   camera-ray kinds run the scene's light as ProbeTexel's do (rt_path.hlsli:2440): PROBE_ESTIMATOR, _NO_CACHE and
+//   PROBE_REFERENCE (no screen, no cache, PROBE_REFERENCE_BOUNCES: the bridge's HitLight gate takes PROBE_SCREEN /
+//   PROBE_CACHE as PathRadiance's). K-U9-0's equivalence cells: kinds 8 and 10 against rt_path_probe_unified. Other
+//   probe kinds are ProbeTexel's only.
 // - Identity (RENODX_TW_PT_BRIDGE=2, -D PT_LAB_IDENTITY): one initial path a texel with the scene's light, then
 //   RTXDI_ComputeHybridShift of its reservoir onto its own surface, evaluated as the temporal pass does
 //   (PT\TemporalResampling.hlsli:228-245, :297-317), twice. The bounce: r its class (0 no path, 1 rcVertexLength 2,
