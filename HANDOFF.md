@@ -177,6 +177,11 @@
 - [ ] NVIDIA RTR papers: 156 read, 16 HIGH / 22 MED (S\coord_1216\nv_rtr_papers_1216.md); five deep reads running (splatting, tex LOD + hashed alpha, flicker metric, MCMC / conditional, samplers + LOD UVs). Owner: coord.
 - [ ] R-1924 gpu_trace -D3D12Dir DONE; R-1876 follow-up DONE (J13 PASS, WPR pair step ready, 5.2 GB ETLs pruned). Owner: coord.
 
+### 12-16 10:4x ATN: running agents finish; then deep reads + audits only
+
+- [ ] ATN (10:4x, on a 90-min train): "let the current subagents keep working, save handoff and plan then and only work on the deep read and audits for now ... I can tell you later to continue the GPU plan later again". So: running agents finish their current step (R-1815 B-tests, R-938 build to 'ready for GPU', S8 census + batch trim, S8 Nsight design, U6f design, Opus check of the U3d ruling); NO new GPU-plan step starts (R-938 GPU tests, U9-0 rebase, R-1878 PT refs, U3d judge round, batch start) until ATN says. Work now: the five paper deep reads + the Remix audit, then one paper-to-plan map. Owner: coord.
+- [ ] Open ATN questions: R-1878 PT refs first (~5 GPU-min) or close; batch start after trim; Q-S2-1 / Q-S2-2 after the Opus check. Owner: coord.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
