@@ -1,7 +1,9 @@
 """U3d judge for bars B7 (T-starve), B9 (K-U9-0), B10 (K-U9n) and B12 (Q-U3d) (b_u3d_1215.md 5.3, 5.4, 5.6; R-1865; fix
 round of fable_u3d_judge_1216.md / opus_u3d_judge_check_1216.md: M3-M8, S7, S12-S14, reading 5; follow-ups F1, F3-F8, F10
 of opus_u3d_judge_fix_check_1216.md; step-2 round J-a..J-g of fable_u3d_step2_ruling_1216.md as amended by its Opus check
-opus_u3d_step2_ruling_check_1216.md: N = PathTracingBounces + 1, k1h_ctl for k1, the identity floor, the equivalence).
+opus_u3d_step2_ruling_check_1216.md: N = PathTracingBounces + 1, k1h_ctl for k1, the identity floor, the equivalence; delta
+round of fable_u3d_judge_delta_1216.md as amended by its Opus check opus_u3d_judge_delta_check_1216.md: M1 one texel set S a
+cell (R7.4 amended), M2 non-finite texels (R7.4a), S1-S3, S6-S8, N4, X2).
 
 Usage: python -I u3d_judge_kq.py <B7|B9|B10|B12> <pins.json> <bars.json> <job folder>
 pins.json: u3d_common's pins file (+ "bias_tool": <sha8> only when u3d_common.ATN["q_word_from_numbers"] is False).
@@ -15,20 +17,23 @@ bars.json (sha-pinned before data: job.log's "pin bars <sha8>", checked; its sha
               | "not a K scene for the module"},  # B9: each scene's GI-stream value, stated before data (k1, k1_ctl: R2)
    "identity": {"scene": "<harness scene + env>", "min_count": {"rcgt2": <int >= 1000>}, ...},   # B9 (R4 (d))
    "eq": {"build": "u9_0", "streams": {"bridge": {"stem": "rt_pt_bridge_lab", ...}, "twin": {"stem": "rt_path_probe_unified",
-          ...}}, "scene": "<lit scene + env>", "cells": {"<cell>": {"probe_kind": <int>, "bounces": <int: the PATH_BOUNCES
-          its paths read>, ...}}, "seeds": 8, "tiles": [6, 4], "min_texels": 4096, "min_tiles": 12, "bound_se": 5.0,
-          "power_scale": 1.02},                  # B9's equivalence (R7); a missing number = the code's
+          ...}}, "scene": {"env": "<lit scene env>", ...}, "cells": {"<cell>": {"probe_kind": <int>, "bounces": <int: the
+          PATH_BOUNCES its paths read>, "env": "<cell env>", ...}}, "seeds": 8, "tiles": [6, 4], "min_texels": 4096,
+          "min_tiles": 12, "bound_se": 5.0, "power_scale": 1.02},   # B9's equivalence (R7); a missing number = the code's;
+                                                 # exactly one RENODX_TW_PATH_PROBE=<probe_kind>,<rays 1-94> token a cell
+                                                 # across the scene, cell and stream envs (Fable S3, Opus check S3)
    "pt_di_dumps": ["<dump name>", ...],          # B7 checks 1-3 (PT DI's dumps)
    "output": "helper", "torch_mask": "torch_lit", "bias_metric": "mean", "error_metric": "relMSE",
    "q_scenes": [...],                            # B12: the brief's six are in code (below); the bars may add, never drop
    "e4_occluded_masks": {"<E4 scene>": ["<mask>", ...]}}   # B12's control masks, named before data, every E4 scene
-  A text value of "identity" or "eq" (keys without a leading _) still holding a "<...>" placeholder = INVALID: the job
-  author writes the scenes and envs before the pin (step-2 ruling 3.2) [OURS: a bars file pinned with its scene unwritten
-  states nothing].
+  A text value of "identity" or "eq" (keys without a leading _; a string, or a string in a list: Opus check X2) still
+  holding a "<letter...>" placeholder (Opus check S8: "1 << 27 ... ->" is text) = INVALID: the job author writes the
+  scenes and envs before the pin (step-2 ruling 3.2) [OURS: a bars file pinned with its scene unwritten states nothing].
 Minimum sets in code (M3; the bars file may add or tighten, never drop or loosen: that = INVALID): K1 scenes k1h (N 4),
 k1h7 (7) and the k1h_ctl control (against k1h, n 4, its own value too: R2); identity rcgt2 >= 1000 paths (R4 (d));
-equivalence cells at probe kinds 8 (PROBE_ESTIMATOR) and 10 (PROBE_REFERENCE: Opus N3), >= 8 seeds, the 6 x 4 tiles,
->= 4096 texels, >= 12 judged tiles, bound <= 5.00 SE, power scale <= 1.02 (R7); B12 scenes e4_1, e4_2, e4_3, e4_4,
+equivalence cells at probe kinds 8 (PROBE_ESTIMATOR) and 10 (PROBE_REFERENCE: Opus N3), >= 8 seeds, the 6 x 4 tiles and
+4096 texels a judged tile (both fixed: raising min_texels turns judged tiles empty, a loosening: Fable S1), >= 12 judged
+tiles, bound <= 5.00 SE, power scale <= 1.02 (R7); B12 scenes e4_1, e4_2, e4_3, e4_4,
 lights500, e6 (5.6: E4 x 4 + lights500 + E6); B7 scenes t_starve_3, t_starve_crowded.
 
 Job folder (besides job.log and dumps_<build>.tsv, u3d_common): runs and builds (u3d_common.BUILDS):
@@ -65,12 +70,16 @@ Job folder (besides job.log and dumps_<build>.tsv, u3d_common): runs and builds 
   | "rcgt2" | "light": {"count": n, "max_rel_target": x, "max_abs_jacobian_m1": y}}, "round_trip": {"paths": n,
   "mismatches": m}, "saturated": {<class>: n}, "nonfinite": {<class>: n}} (the converter's FP16 read: R4 (b), Opus N7).
 - eq_<stream>.json (B9, stream bridge / twin; eq_<stream>_rerun.json: a FAIL cell's one re-run, fresh seeds): {"build":
-  "u9_0", "stream", "stem" (the stream's), "seeds": [ids, one list for both streams], "frames": the launch's mode-frame
-  count, "cells": {"<cell>": {"probe_kind", "path_tracing_bounces" (the bars cell's), "mask_sha8": sha8 of the cell's
-  texel mask (w > 0; one mask at every seed, the converter's check), "tiles": {"<x>_<y>" (x 0-5 across, y 0-3 down: the
-  6 x 4 tiles of the bounce texels, bounce_width x bounce_height, Opus N9): {"texels": n (w > 0), "values": [the tile's
-  mean K scalar (k_table.py's BT.709 Y) a seed], "rgb": [[r, g, b] a seed] (optional: INFO only, Opus N11)}}}}}.
-  [OURS: probe_kind and mask_sha8 tie each cell's numbers to its bars cell and make R7.4's equal texel sets checkable.]
+  "u9_0", "stream", "stem" (the stream's), "seeds": [ids, one distinct list for both streams], "frames": the launch's
+  mode-frame count, "cells": {"<cell>": {"probe_kind", "path_tracing_bounces" (the bars cell's), "mask_sha8": 8 upper-case
+  hex digits, the sha8 of the cell's texel set S (R7.4 as amended: the texels finite and not all zero at >= 1 seed of either
+  stream; one converter call cuts both streams' jsons with it), "tiles": {"<x>_<y>" (x 0-5 across, y 0-3 down: the 6 x 4
+  tiles of the bounce texels, bounce_width x bounce_height, Opus N9): {"texels": |S in the tile|, "values": [a seed: the K
+  scalar (k_table.py's BT.709 Y) summed over the tile's texels of S finite at that seed / texels], "nonfinite": [a seed:
+  the tile's texels, every one, in S or not, with a non-finite r, g, b or w (R7.4a)], "rgb": [[r, g, b] a seed] (optional:
+  INFO only, Opus N11)}}}}}.
+  [OURS: probe_kind is the job's label, tied to the launch by the bars env check (Fable S3) and by the plan check (its eq
+  rows merge the scene, cell and stream envs); mask_sha8 proves both jsons were cut with one S.]
 Rules:
 - Every judged number finite (M5): K region values, depths, identity numbers, round-trip paths and mismatches, Q rows'
   a / b / floor; else INVALID. Each rule reads "pass only if x <= bound".
@@ -95,18 +104,28 @@ Rules:
   moves only the replay's seed, rt_rtxdi_pt_bridge.hlsli:410-413; N8 names rcgt2, [OURS] all three classes: the same
   reason holds for each); a saturated or non-finite texel breaks its class (5.0: a non-finite SDK-written float at a
   valid texel = FAIL, R4 (b)).
-- B9 equivalence (R7 as amended by Opus N3, N6, N9, N11, N12; part of B9): per cell, the bridge stream against the twin
-  stream at the same seeds; a tile with < min_texels texels in the bridge is empty (printed, not judged); a judged tile
-  passes iff |mean_b - mean_t| <= bound_se x sqrt(SE_b^2 + SE_t^2) (unpaired, K >= 8 a stream [OURS] (ruling 4, Opus
-  N12): conservative, the shared per-seed state only costs power, which the power control checks); SE_b = SE_t = 0 =
-  UNJUDGED (never bit equality); the twin x power_scale must read FAIL by the same rule, else the tile is UNJUDGED, but a
-  tile's FAIL stands whatever its power control reads (N6). Cell: FAIL if a tile fails; UNJUDGED under min_tiles judged
-  tiles or with an unjudged tile; else PASS; its power item PASS iff the control reads FAIL in every judged tile (>=
-  min_tiles). INVALID: a stem, seed list, texel mask or texel count that differs, a bridge value bit-equal to the twin's
-  at the same seed and judged tile (the key did not take, R7.1) [OURS: empty tiles are not compared], a missing cell,
-  tile or value.
+- B9 equivalence (R7 as amended by Opus N3, N6, N9, N11, N12, and R7.4 / R7.4a by the Opus check of 12-16; part of B9):
+  per cell, the bridge stream against the twin stream at the same seeds, both cut with one texel set S (R7.4: a texel that
+  one stream lights and the other leaves dark is judged as light by the tile rule, FAIL, not INVALID [OURS, test design:
+  the tile rule and the power control are unchanged by one common scale, so the shared count moves no word]); a tile with
+  < 4096 texels is empty (printed, not judged); a judged tile passes iff |mean_b - mean_t| <= bound_se x sqrt(SE_b^2 +
+  SE_t^2) (unpaired, K >= 8 a stream [OURS] (ruling 4, Opus N12): conservative, the shared per-seed state only costs
+  power, which the power control checks); SE_b = SE_t = 0 = UNJUDGED (never bit equality); one SE 0 cannot PASS (one
+  sample, not K >= 8: UNJUDGED, a FAIL stands; Fable S2); the twin x power_scale must read FAIL by the same rule, else the
+  tile is UNJUDGED, but a tile's FAIL stands whatever its power control reads (N6). Cell: FAIL if a tile fails; UNJUDGED
+  under min_tiles judged tiles or with an unjudged tile; else PASS; its power item PASS iff the control reads FAIL in
+  every judged tile (>= min_tiles). Non-finite texels (R7.4a) and problems, in this order (Opus check 2.2): (1) the job's,
+  the bars' or the bridge's own problem (its json's build / stream / stem / kind / bounces, its log, its seeds, a malformed
+  tile, value or nonfinite) = INVALID; (2) else a bridge count > 0 in any tile (empty ones too) at any seed = FAIL with
+  the count, tiles and seeds (5.0, R4 (b)), whatever the twin's json, the tile rule or the power control reads (a
+  non-finite FAIL is no chance word: its re-run is printed, the word stays); (3) else any other problem = INVALID; (4)
+  else a twin count > 0 = both items INVALID with the count (the reference stream is broken: a twin defect for ATN); (5)
+  else the tile rule. The power item is INVALID on any problem or a twin count, else as computed. Other problems: a seed
+  list, texel set (mask_sha8, 8 hex digits) or tile texel count that differs (not cut with one S), a bridge value
+  bit-equal to the twin's at the same seed and judged tile (the key did not take, R7.1) [OURS: empty tiles are not
+  compared], the cell's entry rule, a missing or malformed twin json, cell, tile, value or count.
 - B10: the key-blind check is gone (Opus N5): the grey furnace is noise-free through the module, so correct arms read
-  the same K values; B5's per-arm parameter uploads (u3d_judge_units.py) prove the arms were read (printed).
+  the same K values; the arms' parameter uploads are judged by B5 (u3d_judge_units.py), not here (Fable S6).
 - Q word (M7; 5.6 and 5.3 check 4, under u3d_common.ATN["q_word_from_numbers"]): the judge decides from each row's
   numbers. Error rows (relMSE, FLIP: lower is better, against the reference): AT FLOOR iff b <= 2 x floor (gpu_gate.py's
   rule applied to the arm); signed rows (mean over a mask): AT FLOOR iff |b - a| <= 2 x floor (gto B.5: within 2 x the
@@ -130,6 +149,7 @@ A control that does not fire makes its item UNJUDGED (5.0), never PASS. Exit cod
 import json
 import math
 import os
+import re
 import statistics
 import sys
 
@@ -151,7 +171,9 @@ EQ_STEMS = {"bridge": "rt_pt_bridge_lab", "twin": "rt_path_probe_unified"}  # R7
 EQ_KINDS = (8, 10)  # R7.2 + Opus N3: PROBE_ESTIMATOR, PROBE_REFERENCE (no screen, no cache: every copied rule each vertex)
 EQ_GRID = (6, 4)  # R7.4 [OURS] (ruling 4: fixed before data, not tuned to a picture; 24 tiles keep the K rule's family size)
 EQ_TILES = [f"{x}_{y}" for y in range(EQ_GRID[1]) for x in range(EQ_GRID[0])]
-EQ_MIN = {"seeds": 8, "min_texels": 4096, "min_tiles": 12}  # R7.4 / R7.5 [OURS] (ruling 4): the bars may raise these
+EQ_MIN = {"seeds": 8, "min_tiles": 12}  # R7.5 [OURS] (ruling 4): the bars may raise these
+EQ_TEXELS = 4096  # R7.4 [OURS] (ruling 4): fixed like the tiles (Fable S1: raising it turns judged tiles empty, a loosening)
+EQ_RAYS = 94  # RENODX_TW_PATH_PROBE's rays a texel a frame: 1-94 (Opus check S3; rays above 94 stop there)
 EQ_MAX = {"bound_se": BOUND, "power_scale": 1.02}  # R7.5 / R7.6 [OURS] (ruling 4; 1.02 = 5.4's K-U9n number): may lower
 Q_MIN = ("e4_1", "e4_2", "e4_3", "e4_4", "lights500", "e6")  # 5.6 (M3, Opus: + E6)
 T_SCENES = ("t_starve_3", "t_starve_crowded")  # 5.3 (U :530)
@@ -286,7 +308,7 @@ def k_run(name, scene, ref, n=None, unit=True):
         return [f"no scene {scene} in k_{name}.json"], None
     problems = json_problems(name, run, f"k_{name}.json") + log_check(name, scene)[0]
     seeds = run.get("seeds", [])
-    problems += [] if len(seeds) >= 8 else [f"k_{name} K {len(seeds)} seeds (want >= 8)"]
+    problems += [] if len(seeds) >= 8 and len(set(map(str, seeds))) == len(seeds) else [f"k_{name} K seeds {seeds!r} (want >= 8 distinct, N4)"]
     regs = sc.get("regions", {})
     if not ref:
         problems.append(f"no c6 regions for scene {scene}")
@@ -379,13 +401,14 @@ def k1_refs():
 
 
 def unfilled(block, where):
-    """Problems for a bars text value still holding a "<...>" placeholder (keys with a leading _ are notes; docstring)."""
+    """Problems for a bars text value (a string, or a string in a list: Opus check X2) still holding a "<letter...>"
+    placeholder (keys with a leading _ are notes; docstring; S8: "1 << 27 ... ->" is text, not a placeholder)."""
     out = []
     for key, x in block.items():
         if isinstance(x, dict):
             out += unfilled(x, f"{where}.{key}")
-        elif isinstance(x, str) and "<" in x and not key.startswith("_"):
-            out.append(f"bars {where}.{key} is still a placeholder ({x[:48]!r}): written before the pin (step-2 ruling 3.2)")
+        elif not key.startswith("_") and any(isinstance(s, str) and re.search(r"<[A-Za-z][^<>]*>", s) for s in (x if isinstance(x, list) else [x])):
+            out.append(f"bars {where}.{key} is still a placeholder ({str(x)[:48]!r}): written before the pin (step-2 ruling 3.2)")
     return out
 
 
@@ -393,11 +416,13 @@ def eq_rules():
     """(problems, numbers, cells) of bars "eq" against R7's minimums in code: the bars may tighten, never loosen (M3)."""
     eq = bars.get("eq") if isinstance(bars.get("eq"), dict) else {}
     cells = eq.get("cells") if isinstance(eq.get("cells"), dict) else {}
-    rules = {**EQ_MIN, **EQ_MAX, **{k: eq[k] for k in (*EQ_MIN, *EQ_MAX) if k in eq}}
+    rules = {**EQ_MIN, **EQ_MAX, "min_texels": EQ_TEXELS, **{k: eq[k] for k in (*EQ_MIN, *EQ_MAX, "min_texels") if k in eq}}
     streams = eq.get("streams") if isinstance(eq.get("streams"), dict) else {}
     problems = ([] if eq else ["bars name no eq block (R7: the equivalence, written before data)"]) + unfilled(eq, "eq")
     problems += [f"bars eq {k} {rules[k]!r} is not an integer >= R7's {d} (the bars may raise it, never lower it)"
                  for k, d in EQ_MIN.items() if not (isinstance(rules[k], int) and not isinstance(rules[k], bool) and rules[k] >= d)]
+    problems += [] if type(rules["min_texels"]) is int and rules["min_texels"] == EQ_TEXELS else \
+        [f"bars eq min_texels {rules['min_texels']!r} is not R7.4's {EQ_TEXELS} (fixed like the tiles: raising it turns judged tiles empty, Fable S1)"]
     problems += [f"bars eq {k} {rules[k]!r} is not in ({1.0 if k == 'power_scale' else 0.0}, {d}] (R7: the bars may lower it, never"
                  " raise it)" for k, d in EQ_MAX.items() if not (uc.finite(rules[k]) and (1.0 if k == "power_scale" else 0.0) < rules[k] <= d)]
     problems += [] if eq.get("tiles", list(EQ_GRID)) == list(EQ_GRID) else [f"bars eq tiles {eq.get('tiles')} (want R7.4's {list(EQ_GRID)})"]
@@ -408,47 +433,65 @@ def eq_rules():
                  if not isinstance(x, dict) or not all(isinstance(x.get(k), int) and not isinstance(x.get(k), bool) for k in ("probe_kind", "bounces"))]
     kinds = [x.get("probe_kind") for x in cells.values() if isinstance(x, dict)]
     problems += [f"bars eq cells {sorted(cells)}: none at probe kind {k} (R7.2, Opus N3: kinds {EQ_KINDS} in code)" for k in EQ_KINDS if k not in kinds]
+    # Fable S3 / Opus check S3: probe_kind is the job's label (the helper logs no kind); the bars env that launches the cell
+    # holds exactly one RENODX_TW_PATH_PROBE=<probe_kind>,<rays> across the scene, cell and stream envs (the plan check ties
+    # each eq row's env to these).
+    shared = " ".join(str(x.get("env", "")) for x in (eq.get("scene"), *streams.values()) if isinstance(x, dict))
+    for c, x in ((c, x if isinstance(x, dict) else {}) for c, x in cells.items()):
+        probes = [t for t in f"{shared} {x.get('env', '')}".split() if t.startswith("RENODX_TW_PATH_PROBE=")]
+        form = re.fullmatch(r"RENODX_TW_PATH_PROBE=(\d+),(\d+)", probes[0]) if len(probes) == 1 else None
+        problems += [] if form and int(form[1]) == x.get("probe_kind") and 1 <= int(form[2]) <= EQ_RAYS else \
+            [f"bars eq cell {c}: env tokens {probes} (want exactly one RENODX_TW_PATH_PROBE=<probe_kind {x.get('probe_kind')}>,<rays 1-{EQ_RAYS}>"
+             " across the scene, cell and stream envs: Fable S3)"]
     return problems, rules, cells
 
 
 def eq_cell(cell, spec, rules, again=""):
-    """(problems, tile rows [(tile, word, |b - t|, bound)], empty tiles, power-silent tiles, seeds, R / G / B note) of one
-    equivalence cell (R7) in eq_<stream><again>.json and its two logs (docstring's rule)."""
-    problems, got = [], {}
+    """(own, other, counts, tile rows [(tile, word, |b - t|, bound)], empty tiles, power-silent tiles, seeds, R / G / B note)
+    of one equivalence cell (R7) in eq_<stream><again>.json and its two logs (docstring's rule). R7.4a's order (Opus check
+    2.2): own = the bridge's own problems, other = every other problem, counts = {stream: [(tile, seed, n)]} of non-finite
+    texels of a stream whose json is well formed (all 24 tiles, empty ones too, every seed)."""
+    own, other, got = [], [], {}
     for stream, stem in EQ_STEMS.items():
+        mine = own if stream == "bridge" else other
         name = f"eq_{stream}{again}.json"
         body = load(name)
         cells = body.get("cells") if isinstance(body, dict) and isinstance(body.get("cells"), dict) else {}
         c = cells.get(cell)
         if not isinstance(c, dict):
-            problems.append(f"no {name}" if body is None else f"{name} has no cell {cell}")
+            mine.append(f"no {name}" if body is None else f"{name} has no cell {cell}")
             continue
         seeds, tiles = body.get("seeds"), c.get("tiles") if isinstance(c.get("tiles"), dict) else {}
-        problems += [f"{name} names {k} {body.get(k)!r} (want {w!r}; M4 / F5's rule)" for k, w in
-                     (("build", "u9_0"), ("stream", stream), ("stem", stem)) if body.get(k) != w]
-        problems += [f"{name} cell {cell} {k} {c.get(k)!r} (want the bars cell's {b} {spec.get(b)!r})" for k, b in
-                     (("probe_kind", "probe_kind"), ("path_tracing_bounces", "bounces")) if c.get(k) != spec.get(b)]
-        problems += log_check(stream + again, cell)[0]
+        mine += [f"{name} names {k} {body.get(k)!r} (want {w!r}; M4 / F5's rule)" for k, w in
+                 (("build", "u9_0"), ("stream", stream), ("stem", stem)) if body.get(k) != w]
+        mine += [f"{name} cell {cell} {k} {c.get(k)!r} (want the bars cell's {b} {spec.get(b)!r})" for k, b in
+                 (("probe_kind", "probe_kind"), ("path_tracing_bounces", "bounces")) if c.get(k) != spec.get(b)]
+        mine += log_check(stream + again, cell)[0]
         if not (isinstance(seeds, list) and len(seeds) >= rules["seeds"] and len(set(map(str, seeds))) == len(seeds)):
-            problems.append(f"{name}: seeds {seeds!r} (want >= {rules['seeds']} distinct ones, R7.5)")
+            mine.append(f"{name}: seeds {seeds!r} (want >= {rules['seeds']} distinct ones, R7.5)")
         elif set(tiles) - set(EQ_TILES):
-            problems.append(f"{name} cell {cell}: tiles {sorted(set(tiles) - set(EQ_TILES))[:4]} outside the 6 x 4 grid {EQ_TILES[0]} .. {EQ_TILES[-1]} (R7.4)")
+            mine.append(f"{name} cell {cell}: tiles {sorted(set(tiles) - set(EQ_TILES))[:4]} outside the 6 x 4 grid {EQ_TILES[0]} .. {EQ_TILES[-1]} (R7.4)")
         else:
             bad = [t for t in EQ_TILES if not (isinstance(tiles.get(t), dict) and isinstance(tiles[t].get("texels"), int) and tiles[t]["texels"] >= 0
                                                and isinstance(tiles[t].get("values"), list) and len(tiles[t]["values"]) == len(seeds)
-                                               and uc.finite(*tiles[t]["values"]))]
+                                               and uc.finite(*tiles[t]["values"])
+                                               and isinstance(tiles[t].get("nonfinite"), list) and len(tiles[t]["nonfinite"]) == len(seeds)
+                                               and all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in tiles[t]["nonfinite"]))]
             if bad:
-                problems.append(f"{name} cell {cell}: {len(bad)} tiles ({bad[:4]}) missing or without a texel count and one finite value a seed (M5)")
+                mine.append(f"{name} cell {cell}: {len(bad)} tiles ({bad[:4]}) missing or without a texel count, one finite value and one"
+                            " non-negative integer nonfinite count a seed (M5, R7.4a)")
             else:
                 got[stream] = (seeds, c.get("mask_sha8"), tiles)
-    problems += cell_problems(cell, [f"{s}{again}" for s in EQ_STEMS])
+    other += cell_problems(cell, [f"{s}{again}" for s in EQ_STEMS])
+    counts = {s: [(t, ids[i], n) for t in EQ_TILES for i, n in enumerate(tiles[t]["nonfinite"]) if n] for s, (ids, _, tiles) in got.items()}
     if len(got) < 2:
-        return problems + ([] if problems else ["a stream without numbers"]), [], [], [], [], ""
+        return own, other + ([] if own or other else ["a stream without numbers"]), counts, [], [], [], [], "not read (one stream without numbers)"
     (sb, mb, tb), (st, mt, tt) = got["bridge"], got["twin"]
-    problems += [] if sb == st else [f"the streams' seeds differ ({sb} / {st}): one seed list, the key the only change (R7.1)"]
-    problems += [] if isinstance(mb, str) and mb == mt else [f"cell {cell}: texel masks {mb!r} / {mt!r} differ or missing (R7.4)"]
+    other += [] if sb == st else [f"the streams' seeds differ ({sb} / {st}): one seed list, the key the only change (R7.1)"]
+    other += [] if isinstance(mb, str) and re.fullmatch("[0-9A-F]{8}", mb) and mb == mt else \
+        [f"cell {cell}: texel set mask_sha8 {mb!r} / {mt!r} differ or not 8 upper-case hex digits (R7.4: not cut with one S; Fable S7)"]
     differ = [t for t in EQ_TILES if tb[t]["texels"] != tt[t]["texels"]]
-    problems += [f"cell {cell}: texel counts differ in tiles {differ[:4]} (R7.4: equal texel sets)"] if differ else []
+    other += [f"cell {cell}: texel counts differ in tiles {differ[:4]} (R7.4: not cut with one S)"] if differ else []
     rows, empty, silent, rgb = [], [], [], {}
     scale, bound = rules["power_scale"], rules["bound_se"]
     for t in EQ_TILES:
@@ -456,12 +499,12 @@ def eq_cell(cell, spec, rules, again=""):
             empty.append(t)
             continue
         vb, vt = tb[t]["values"], tt[t]["values"]
-        problems += [f"cell {cell} tile {t}: a bridge value equals the twin's bit for bit at the same seed (the key did not take,"
-                     " R7.1)"] if any(x == y for x, y in zip(vb, vt)) else []
+        other += [f"cell {cell} tile {t}: a bridge value equals the twin's bit for bit at the same seed (the key did not take,"
+                  " R7.1)"] if any(x == y for x, y in zip(vb, vt)) else []
         (m_b, e_b), (m_t, e_t) = mean_se(vb), mean_se(vt)
         diff, lim = abs(m_b - m_t), bound * math.hypot(e_b, e_t)
         fires = abs(m_b - scale * m_t) > bound * math.hypot(e_b, scale * e_t)  # R7.6: the twin x power_scale reads FAIL
-        word = "UNJUDGED" if e_b == e_t == 0 else "FAIL" if diff > lim else "PASS" if fires else "UNJUDGED"  # N6: a FAIL stands
+        word = "UNJUDGED" if e_b == e_t == 0 else "FAIL" if diff > lim else "UNJUDGED" if 0 in (e_b, e_t) else "PASS" if fires else "UNJUDGED"  # N6: a FAIL stands; S2
         rows.append((t, word, diff, lim))
         silent += [] if fires else [t]
         for side, data in (("b", tb[t].get("rgb")), ("t", tt[t].get("rgb"))):  # Opus N11: INFO only, no word
@@ -476,7 +519,7 @@ def eq_cell(cell, spec, rules, again=""):
                 r = abs(m_b - m_t) / (bound * math.hypot(e_b, e_t)) if e_b or e_t else 0.0 if m_b == m_t else math.inf
                 worst[ch] = max(worst.get(ch, (-1.0, "")), (r, t))
         note = "largest |b - t| / bound a channel (no word): " + ", ".join(f"{ch} {r:.3g} (tile {t})" for ch, (r, t) in worst.items())
-    return problems, rows, empty, silent, sb, note
+    return own, other, counts, rows, empty, silent, sb, note
 
 
 def eq_verdict(rows, empty, rules):
@@ -490,29 +533,56 @@ def eq_verdict(rows, empty, rules):
                   + (f"; worst tile {worst[0]} |b - t| {worst[2]:.4g}, bound {worst[3]:.4g}" if worst else ""))
 
 
+def eq_words(parts, rules, first=()):
+    """(word, detail, power word, power detail) of one cell from eq_cell's parts by R7.4a's order (docstring; Opus check
+    2.2): `first` (the job's and the bars' problems) and the bridge's own problems INVALID; a bridge non-finite count FAIL;
+    any other problem INVALID; a twin non-finite count INVALID (both items); else the tile rule. The power item: INVALID on
+    any problem or a twin count, else as computed."""
+    own, other, counts, rows, empty, silent, _, _ = parts
+    own = [*first, *own]
+    if own:
+        return "INVALID", "; ".join(own), "INVALID", "; ".join(own)
+    seen = {s: f"{sum(n for *_, n in found)} non-finite texels in the {s} stream (tiles {sorted({t for t, *_ in found})[:6]}, seeds"
+               f" {sorted({k for _, k, _ in found}, key=str)})" for s, found in counts.items() if found}
+    blocked = other + ([seen["twin"] + ": the reference stream is broken (R7.4a: a twin defect, to ATN)"] if "twin" in seen else [])
+    if "bridge" in seen:
+        word, text = "FAIL", "; ".join(seen.values()) + " (R7.4a, 5.0: a non-finite SDK-written float at a texel = FAIL, whatever the twin's" \
+            " json or the tile rule reads)" + "".join(f"; also {p}" for p in other)
+    elif blocked:
+        return "INVALID", "; ".join(blocked), "INVALID", "; ".join(blocked)
+    else:
+        word, text = eq_verdict(rows, empty, rules)
+    if blocked:
+        return word, text, "INVALID", "; ".join(blocked)
+    return word, text, "PASS" if len(rows) >= rules["min_tiles"] and not silent else "UNJUDGED", \
+        (f"the twin x {rules['power_scale']} reads FAIL in {len(rows) - len(silent)} of {len(rows)} judged tiles (want every one,"
+         f" >= {rules['min_tiles']} judged; N6: a tile's FAIL stands); silent {silent or 'none'}")
+
+
 def eq_item(cell, spec, rules, problems):
-    """B9's equivalence item and power item of one cell (R7; a FAIL's one re-run: ATN 7.4 as K's)."""
-    more, rows, empty, silent, seeds, note = eq_cell(cell, spec, rules)
-    problems = job + problems + more
+    """B9's equivalence item and power item of one cell (R7, R7.4a; a tile FAIL's one re-run: ATN 7.4 as K's)."""
+    parts = eq_cell(cell, spec, rules)
+    word, text, power, power_text = eq_words(parts, rules, job + problems)
     item = f"B9 eq {cell}"
-    if problems:
-        v.add("INVALID", item, "; ".join(problems))
-        return v.add("INVALID", f"{item} power", "; ".join(problems))
-    word, text = eq_verdict(rows, empty, rules)
+    if word == "INVALID":
+        v.add(word, item, text)
+        return v.add(power, f"{item} power", power_text)
     note_rerun, info = "", None
     if word == "FAIL":
-        redo = eq_cell(cell, spec, rules, "_rerun") if any(load(f"eq_{s}_rerun.json") is not None for s in EQ_STEMS) else None
-        if redo is not None:
-            again_word, again_text = eq_verdict(redo[1], redo[2], rules)
-            redo = (redo[0], again_word, redo[4], again_text)
-        word, note_rerun, info = chance(redo, seeds)
+        redo = None
+        if any(load(f"eq_{s}_rerun.json") is not None for s in EQ_STEMS):
+            again = eq_cell(cell, spec, rules, "_rerun")
+            again_word, again_text, *_ = eq_words(again, rules)
+            redo = ([again_text] if again_word == "INVALID" else [], again_word, again[6], again_text)
+        if parts[2].get("bridge"):  # R7.4a: a non-finite FAIL is no chance word; its re-run is printed, the word stays
+            info = redo and f"{redo[1]}: {redo[3]} (fresh seeds; no word: R7.4a)"
+        else:
+            word, note_rerun, info = chance(redo, parts[6])
     v.add(word, item, text + note_rerun)
     if info:
         v.info(f"{item} re-run", info)
-    v.info(f"{item} R / G / B", note)
-    return v.add("PASS" if len(rows) >= rules["min_tiles"] and not silent else "UNJUDGED", f"{item} power",
-                 f"the twin x {rules['power_scale']} reads FAIL in {len(rows) - len(silent)} of {len(rows)} judged tiles (want every one,"
-                 f" >= {rules['min_tiles']} judged; N6: a tile's FAIL stands); silent {silent or 'none'}")
+    v.info(f"{item} R / G / B", parts[7])
+    return v.add(power, f"{item} power", power_text)
 
 
 def q_word(row):
@@ -703,7 +773,7 @@ elif bar == "B10":
             k_item(name, scene, refs[scene], n, power=True, cell=runs)
         k_item(name, K1_CTL["scene"], ref_of(K1_CTL["scene"]), K1_CTL["n"], power=True, cell=runs)
     v.info("B10 arms read", "no key-blind check on the furnace (Opus N5): it is noise-free through the module, so correct arms / rows"
-           " read equal K values; B5's per-arm parameter uploads (u3d_judge_units.py) prove the switches were read")
+           " read equal K values; the arms' parameter uploads are judged by B5 (u3d_judge_units.py), not here (Fable S6)")
     k_control(K1_CTL["scene"], "u3d_0", K1_CTL["scene"], refs.get(K1_CTL["against"], {}), lambda rows, _: words(rows) == "FAIL")
     for name in ("u3d_t", "u3d_s", "u3d_fc"):  # stated, no bar
         for scene, n in K1.items():

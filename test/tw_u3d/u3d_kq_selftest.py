@@ -16,9 +16,14 @@ k_no_frames), F3 (vis1_arm_fc_own_bias), F4 (x103_other_floor), F5 (identity_wro
 unit_offset 3); J-b (k1h_ctl_*, b10_k1h_ctl_no_fire, k1_ctl_still_run, bars_k1_control_*, arm_u_is_arm_0_n5: Opus N4 /
 N5); J-c (identity_rcgt2_*, identity_bars_*, identity_counts_differ, identity_nonfinite / _saturated / _no_saturated,
 identity_missing_mut); J-d (eq_*: R7 with Opus N3 / N6 / N9 / N11; partial runs eq_twin_missing, eq_cell_missing,
-eq_seeds_7, eq_tiles_short, eq_no_log read INVALID); J-f (rates_printed). MUTANTS: one judge edit a rule, each must turn
->= 1 of its cases WRONG (killed). The AT FLOOR / BIAS rule, the log form and the equivalence numbers are written here from
-Opus M7, hab's rt_d3d12.hpp:6919 and the ruling's R7, not taken from the judge.
+eq_seeds_7, eq_tiles_short, eq_no_log read INVALID); J-f (rates_printed). The delta round (fable_u3d_judge_delta_1216.md +
+opus_u3d_judge_delta_check_1216.md section 7): M2 / R7.4a (eq_*nonfinite*: the bridge's count FAIL, the twin's INVALID,
+the order of 2.2; partial runs eq_bridge_nonfinite_twin_missing (FAIL stands), eq_bridge_nonfinite_wrong_stem / _no_log,
+eq_bridge_missing, eq_twin_nonfinite_bridge_missing read INVALID), S1 (eq_bars_raise_texels), S2 (eq_one_side_se0*), S3
+(eq_bars_env_*), S7 (eq_mask_sha8_*), S8 / X2 (bars_text_shift, eq_bars_placeholder_in_list), N4 (k_seeds_repeat).
+MUTANTS: one judge edit a rule, each must turn >= 1 of its cases WRONG (killed); a kill through a judge crash counts only
+for a mutant on CRASH_KILLS with its reason (Fable S5). The AT FLOOR / BIAS rule, the log form and the equivalence numbers
+are written here from Opus M7, hab's rt_d3d12.hpp:6919 and the ruling's R7, not taken from the judge.
 
 Usage: python -I -B u3d_kq_selftest.py <empty temp folder>
 """
@@ -69,10 +74,13 @@ GOOD_BARS = {"k1": {"E": 1.0, "a": 0.5, "scenes": {"k1h": 4, "k1h7": 7},
                           "saturated": 6.5504, "fp16_step": "next value up (round toward zero)"},
              "eq": {"build": "u9_0", "streams": {"bridge": {"env": "RENODX_TW_PT_BRIDGE=1", "stem": STEM["bridge"]},
                                                  "twin": {"env": "", "stem": STEM["twin"]}},
-                    "scene": "lights500, sun on (planted)", "seeds": 8, "frames": 148, "tiles": [6, 4], "min_texels": 4096,
-                    "min_tiles": 12, "bound_se": 5.0, "power_scale": 1.02, "_why": "x < y in a note is not a placeholder",
-                    "cells": {"est": {"probe_kind": 8, "bounces": 1, "lights": "TORCH_REGIR on (planted)"},
-                              "ref": {"probe_kind": 10, "bounces": 6, "lights": "TORCH_REGIR off (planted)"}}},
+                    "scene": {"name": "quality, sun on (planted)", "env": "HARNESS_REFERENCE=1 HARNESS_REF_LIGHTS=40"}, "seeds": 8,
+                    "frames": 148, "tiles": [6, 4], "min_texels": 4096, "min_tiles": 12, "bound_se": 5.0, "power_scale": 1.02,
+                    "_why": "x < y in a note is not a placeholder", "unguarded": ["CacheAdd: no probe adds (planted)"],
+                    "cells": {"est": {"probe_kind": 8, "bounces": 1, "env": "RENODX_TW_PATH_PROBE=8,4 HARNESS_PATH_BOUNCES=1",
+                                      "lights": "TORCH_REGIR on (planted)"},
+                              "ref": {"probe_kind": 10, "bounces": 6, "env": "RENODX_TW_PATH_PROBE=10,4 HARNESS_REF_NO_AMBIENT=1",
+                                      "lights": "TORCH_REGIR off (planted)"}}},
              "pt_di_dumps": ["ptdi_reservoirs", "ptdi_shade"], "output": "helper", "torch_mask": "torch_lit",
              "bias_metric": "mean", "error_metric": "relMSE", "q_scenes": list(Q_SCENES),
              "e4_occluded_masks": {s: ["occ"] for s in E4}}
@@ -106,11 +114,13 @@ def add_k(files, run, scenes, shift=0, seeds=None):
 
 def eq_body(stream, shift, seeds=None, sd=1e-3):
     """eq_<stream>.json in the judge's form: tile i's mean m = 0.5 + 0.01 i at spread sd (the mean is m exactly; the twin x
-    1.02 lies ~8 bounds away, a 1.02 bridge ~8 bounds out); texels 86400 (a quarter-res 640 x 540 tile), 100 in EMPTY."""
+    1.02 lies ~8 bounds away, a 1.02 bridge ~8 bounds out); texels 86400 (a quarter-res 640 x 540 tile), 100 in EMPTY; no
+    non-finite texel (R7.4a's count, 0 at every seed)."""
     seeds = seeds or list(range(8))
     cells = {c: {"probe_kind": k, "path_tracing_bounces": b, "mask_sha8": "ABCDEF01",
                  "tiles": {t: {"texels": 100 if t in EMPTY else 86400,
-                               "values": [(0.5 + 0.01 * i) * (1 + sd * Z[(j + shift) % 8]) for j in range(len(seeds))]}
+                               "values": [(0.5 + 0.01 * i) * (1 + sd * Z[(j + shift) % 8]) for j in range(len(seeds))],
+                               "nonfinite": [0] * len(seeds)}
                            for i, t in enumerate(TILES)}} for c, (k, b) in EQ_CELLS.items()}
     return {"build": "u9_0", "stream": stream, "stem": STEM[stream], "seeds": seeds, "frames": FRAMES, "cells": cells}
 
@@ -288,6 +298,11 @@ def classes_of(build, **kw):
 def scale_eq(stream, cell, by):
     """Scales every tile value of one stream's cell (a 1.02 bridge: R7.10's planted bias)."""
     return lambda f: [t.update(values=[by * x for x in t["values"]]) for t in tiles_of(f, stream, cell).values()]
+
+
+def nonfinite(stream, cell, tile, index, n):
+    """Sets one stream's non-finite count of one tile at the seed `index` to n (R7.4a)."""
+    return lambda f: tiles_of(f, stream, cell)[tile]["nonfinite"].__setitem__(index, n)
 
 
 ALL_INVALID = {f"*{b}": "INVALID" for b in BARS}
@@ -497,7 +512,7 @@ CASES = {
     "eq_rgb_info": (lambda f: [t.update(rgb=[[x, x, x] for x in t["values"]]) for s in STEM for c in EQ_CELLS for t in tiles_of(f, s, c).values()],
                     None, None, {"!B9": "largest |b - t| / bound a channel (no word)"}),
     "eq_bars_kind9": (lambda f: [f[f"eq_{s}.json"]["cells"]["ref"].update(probe_kind=9) for s in STEM],
-                      lambda b: b["eq"]["cells"]["ref"].update(probe_kind=9), None, EQ),
+                      lambda b: b["eq"]["cells"]["ref"].update(probe_kind=9, env="RENODX_TW_PATH_PROBE=9,4 HARNESS_REF_NO_AMBIENT=1"), None, EQ),
     "eq_bars_loosen": (None, lambda b: b["eq"].update(bound_se=6.0), None, EQ),
     "eq_bars_lower_texels": (None, lambda b: b["eq"].update(min_texels=100), None, EQ),
     "eq_bars_seeds_raise": (None, lambda b: b["eq"].update(seeds=10), None, EQ),
@@ -507,6 +522,54 @@ CASES = {
     # J-f: the family rates printed with the ruling's numbers (R2, R7.8, Opus N10)
     "rates_printed": (None, None, None, {"!B9": ("36 regions", "7.5 % (union bound over 48 tiles", "R / G / B not in both jsons"),
                                          "!B10": "24.6 % (180 regions"}),
+    # ---- delta round (fable_u3d_judge_delta_1216.md + opus_u3d_judge_delta_check_1216.md section 7) ----
+    # M2 / R7.4a: the bridge's non-finite count FAILs with its count, tiles and seeds (empty tiles too); the twin's reads INVALID
+    "eq_bridge_nonfinite": (nonfinite("bridge", "est", "2_1", 2, 3), None, None,
+                            {"B9 eq est": "FAIL", "!B9": "3 non-finite texels in the bridge stream (tiles ['2_1'], seeds [2])"}),
+    "eq_twin_nonfinite": (nonfinite("twin", "est", "2_1", 2, 3), None, None, {**EQ_EST, "!B9": "3 non-finite texels in the twin stream"}),
+    "eq_both_nonfinite": (chain(nonfinite("bridge", "est", "2_1", 2, 3), nonfinite("twin", "est", "4_2", 5, 1)), None, None,
+                          {"B9 eq est": "FAIL", "B9 eq est power": "INVALID"}),
+    "eq_nonfinite_empty_tile": (nonfinite("bridge", "est", "5_3", 0, 1), None, None, {"B9 eq est": "FAIL"}),
+    "eq_no_nonfinite": (lambda f: tiles_of(f, "bridge", "est")["1_2"].pop("nonfinite"), None, None, EQ_EST),
+    "eq_nonfinite_negative": (nonfinite("bridge", "est", "1_2", 4, -1), None, None, EQ_EST),
+    "eq_nonfinite_float": (nonfinite("bridge", "est", "1_2", 4, 0.5), None, None, EQ_EST),
+    "eq_nonfinite_bool": (nonfinite("bridge", "est", "1_2", 4, True), None, None, EQ_EST),
+    "eq_nonfinite_short": (lambda f: tiles_of(f, "bridge", "est")["1_2"].update(nonfinite=[0] * 7), None, None, EQ_EST),
+    "eq_twin_nonfinite_short": (lambda f: tiles_of(f, "twin", "ref")["0_0"].update(nonfinite=[0] * 7), None, None, EQ_REF),
+    # partial runs (2.2): a bridge count stands without the twin; without a valid bridge json / log no word but INVALID
+    "eq_bridge_nonfinite_twin_missing": (chain(nonfinite("bridge", "est", "2_1", 2, 3), lambda f: f.__setitem__("eq_twin.json", None)), None, None,
+                                         {**EQ_REF, "B9 eq est": "FAIL", "B9 eq est power": "INVALID"}),
+    "eq_bridge_nonfinite_wrong_stem": (chain(nonfinite("bridge", "est", "2_1", 2, 3), lambda f: f["eq_bridge.json"].update(stem=STEM["twin"])),
+                                       None, None, EQ),
+    "eq_bridge_nonfinite_no_log": (chain(nonfinite("bridge", "est", "2_1", 2, 3), lambda f: f.__setitem__("eq_bridge_est_helper.log", None)),
+                                   None, None, EQ_EST),
+    "eq_bridge_missing": (lambda f: f.__setitem__("eq_bridge.json", None), None, None, EQ),
+    "eq_twin_nonfinite_bridge_missing": (chain(nonfinite("twin", "est", "2_1", 2, 3), lambda f: f.__setitem__("eq_bridge.json", None)),
+                                         None, None, EQ),
+    # S1: min_texels exactly 4096 (raising it drops judged tiles); the other minimums may still rise, never fall
+    "eq_bars_raise_texels": (None, lambda b: b["eq"].update(min_texels=6000), None, EQ),
+    "eq_bars_lower_tiles": (None, lambda b: b["eq"].update(min_tiles=11), None, EQ),
+    # S2: one stream with SE 0 in a judged tile cannot PASS (one sample); a FAIL stands
+    "eq_one_side_se0": (lambda f: tiles_of(f, "bridge", "est")["3_2"].update(values=[0.65] * 8), None, None, {"B9 eq est": "UNJUDGED"}),
+    "eq_one_side_se0_far": (lambda f: tiles_of(f, "bridge", "est")["3_2"].update(values=[0.65 * 1.01] * 8), None, None, {"B9 eq est": "FAIL"}),
+    # S3: exactly one RENODX_TW_PATH_PROBE=<probe_kind>,<rays 1-94> token a cell across the scene, cell and stream envs
+    "eq_bars_env_kind": (None, lambda b: b["eq"]["cells"]["est"].update(env="RENODX_TW_PATH_PROBE=9,4 HARNESS_PATH_BOUNCES=1"), None, EQ),
+    "eq_bars_env_no_probe": (None, lambda b: b["eq"]["cells"]["ref"].update(env="HARNESS_REF_NO_AMBIENT=1"), None, EQ),
+    "eq_bars_env_two_probes": (None, lambda b: b["eq"]["cells"]["est"].update(env="RENODX_TW_PATH_PROBE=8,4 HARNESS_PATH_BOUNCES=1 RENODX_TW_PATH_PROBE=9,4"),
+                               None, EQ),
+    "eq_bars_env_rays": (None, lambda b: b["eq"]["cells"]["est"].update(env="RENODX_TW_PATH_PROBE=8,95 HARNESS_PATH_BOUNCES=1"), None, EQ),
+    # S7: the cell's mask_sha8 is 8 upper-case hex digits in both jsons, and equal
+    "eq_mask_sha8_empty": (lambda f: [f[f"eq_{s}.json"]["cells"]["est"].update(mask_sha8="") for s in STEM], None, None, EQ_EST),
+    "eq_mask_sha8_not_hex": (lambda f: [f[f"eq_{s}.json"]["cells"]["est"].update(mask_sha8="abcdef01") for s in STEM], None, None, EQ_EST),
+    # S8 / X2: "1 << 27 ... ->" is text, not a placeholder; a placeholder inside a list is one
+    "bars_text_shift": (None, lambda b: b["eq"]["cells"]["est"].update(lights="RT_PATH_TORCH_LIGHT 1 << 27 in the flags: torch_light -> LIGHTS_IN_PATHS"),
+                        None, {}),
+    "eq_bars_placeholder_in_list": (None, lambda b: b["eq"].update(unguarded=["CacheAdd: stated", "<the pass-through line, written before the pin>"]),
+                                    None, EQ),
+    # N4: K seeds distinct (as the eq's)
+    "k_seeds_repeat": (lambda f: f["k_u9_0.json"].update(seeds=[0] * 8), None, None,
+                       {"B9 u9_0 k1h": "INVALID", "B9 u9_0 k1h7": "INVALID", "B9 u9_0 k1h_ctl": "INVALID", "B9 u9_0 k2loc": "INVALID",
+                        "B9 control k1h_ctl": "INVALID"}),
 }
 # mutant: (judge edits, the cases that must kill it); one a rule (F11: "a mutant per fix that the new cases kill")
 KQ = "u3d_judge_kq.py"
@@ -557,12 +620,12 @@ MUTANTS = {
     "Jc_marks_unread": ([(KQ, ''' and not (marks["saturated"] or {}).get(c) and not (marks["nonfinite"] or {}).get(c))}''', ''')}''')],
                         ("identity_nonfinite", "identity_saturated")),
     "Jc_marks_optional": ([(KQ, '''for k, m in marks.items() if ident is not None''', '''for k, m in marks.items() if False''')], ("identity_no_saturated",)),
-    "Jc_placeholder_unread": ([(KQ, '''elif isinstance(x, str) and "<" in x and not key.startswith("_"):''', '''elif False:''')],
+    "Jc_placeholder_unread": ([(KQ, '''elif not key.startswith("_") and any(''', '''elif False and any(''')],
                               ("identity_bars_placeholder", "eq_bars_placeholder")),
     # J-d
     "Jd_power_unread": ([(KQ, '''else "PASS" if fires else "UNJUDGED"  # N6''', '''else "PASS"  # N6''')], ("eq_power_silent_tile",)),
-    "Jd_n6_reversed": ([(KQ, '''word = "UNJUDGED" if e_b == e_t == 0 else "FAIL" if diff > lim else "PASS" if fires else "UNJUDGED"''',
-                         '''word = "UNJUDGED" if e_b == e_t == 0 or not fires else "FAIL" if diff > lim else "PASS"''')], ("eq_bridge_x102",)),
+    "Jd_n6_reversed": ([(KQ, '''word = "UNJUDGED" if e_b == e_t == 0 else "FAIL" if diff > lim else''',
+                         '''word = "UNJUDGED" if e_b == e_t == 0 or not fires else "FAIL" if diff > lim else''')], ("eq_bridge_x102",)),
     "Jd_se0_bit_equality": ([(KQ, '''word = "UNJUDGED" if e_b == e_t == 0 else "FAIL" if diff > lim''', '''word = "FAIL" if diff > lim''')],
                             ("eq_se0_tile",)),
     "Jd_bit_equal_unread": ([(KQ, '''" R7.1)"] if any(x == y for x, y in zip(vb, vt)) else []''', '''" R7.1)"] if False else []''')], ("eq_bit_equal",)),
@@ -570,9 +633,9 @@ MUTANTS = {
                          ("eq_11_tiles",)),
     "Jd_min_texels_off": ([(KQ, '''if tb[t]["texels"] < rules["min_texels"]:''', '''if False:''')], ("eq_11_tiles",)),
     "Jd_texels_unread": ([(KQ, '''differ = [t for t in EQ_TILES if tb[t]["texels"] != tt[t]["texels"]]''', '''differ = []''')], ("eq_texels_differ",)),
-    "Jd_mask_unread": ([(KQ, '''if isinstance(mb, str) and mb == mt else''', '''if True else''')], ("eq_mask_differs",)),
+    "Jd_mask_unread": ([(KQ, '''re.fullmatch("[0-9A-F]{8}", mb) and mb == mt else''', '''re.fullmatch("[0-9A-F]{8}", mb) else''')], ("eq_mask_differs",)),
     "Jd_seeds_min_off": ([(KQ, '''len(seeds) >= rules["seeds"] and''', '''len(seeds) >= 2 and''')], ("eq_seeds_7", "eq_bars_seeds_raise")),
-    "Jd_seeds_same_unread": ([(KQ, '''problems += [] if sb == st else''', '''problems += [] if True else''')], ("eq_seeds_differ",)),
+    "Jd_seeds_same_unread": ([(KQ, '''other += [] if sb == st else''', '''other += [] if True else''')], ("eq_seeds_differ",)),
     "Jd_skip_absent_cells": ([(KQ, '''    for name, spec in sorted(cells.items()):''',
                                '''    for name, spec in sorted(x for x in cells.items() if all(x[0] in ((load(f"eq_{s}.json") or {}).get("cells") or {}) for s in EQ_STEMS)):''')],
                              ("eq_cell_missing", "eq_twin_missing")),
@@ -582,18 +645,43 @@ MUTANTS = {
     "Jd_kind_unread": ([(KQ, '''(("probe_kind", "probe_kind"), ("path_tracing_bounces", "bounces")) if c.get(k) != spec.get(b)]''',
                          '''(("probe_kind", "probe_kind"), ("path_tracing_bounces", "bounces")) if False]''')], ("eq_kind_wrong", "eq_bounces_wrong")),
     "Jd_tiles_extra_unread": ([(KQ, '''elif set(tiles) - set(EQ_TILES):''', '''elif False:''')], ("eq_tiles_extra",)),
-    "Jd_value_finite_unread": ([(KQ, '''and uc.finite(*tiles[t]["values"]))]''', '''and True)]''')], ("eq_value_nan",)),
-    "Jd_logs_unread": ([(KQ, '''        problems += log_check(stream + again, cell)[0]''', '''        problems += []''')], ("eq_no_log", "eq_bridge_no_lab")),
-    "Jd_cell_rule_unread": ([(KQ, '''    problems += cell_problems(cell, [f"{s}{again}" for s in EQ_STEMS])''', '''    problems += []''')], ("eq_entry_differs",)),
-    "Jd_rerun_unread": ([(KQ, '''redo = eq_cell(cell, spec, rules, "_rerun") if any(load(f"eq_{s}_rerun.json") is not None for s in EQ_STEMS) else None''',
-                          '''redo = None''')], ("eq_fail_rerun",)),
+    "Jd_value_finite_unread": ([(KQ, '''and uc.finite(*tiles[t]["values"])''', '''and True''')], ("eq_value_nan",)),
+    "Jd_logs_unread": ([(KQ, '''        mine += log_check(stream + again, cell)[0]''', '''        mine += []''')], ("eq_no_log", "eq_bridge_no_lab")),
+    "Jd_cell_rule_unread": ([(KQ, '''    other += cell_problems(cell, [f"{s}{again}" for s in EQ_STEMS])''', '''    other += []''')], ("eq_entry_differs",)),
+    "Jd_rerun_unread": ([(KQ, '''        if any(load(f"eq_{s}_rerun.json") is not None for s in EQ_STEMS):''', '''        if False:''')], ("eq_fail_rerun",)),
     "Jd_bars_kinds_unread": ([(KQ, '''for k in EQ_KINDS if k not in kinds]''', '''for k in EQ_KINDS if False]''')], ("eq_bars_kind9",)),
     "Jd_bars_max_unread": ([(KQ, '''if not (uc.finite(rules[k]) and (1.0 if k == "power_scale" else 0.0) < rules[k] <= d)]''', '''if not uc.finite(rules[k])]''')],
                            ("eq_bars_loosen",)),
     "Jd_bars_min_unread": ([(KQ, '''if not (isinstance(rules[k], int) and not isinstance(rules[k], bool) and rules[k] >= d)]''', '''if not isinstance(rules[k], int)]''')],
-                           ("eq_bars_lower_texels",)),
+                           ("eq_bars_lower_tiles",)),
     "Jd_bars_stem_unread": ([(KQ, '''if not isinstance(streams.get(s), dict) or streams[s].get("stem") != stem]''', '''if False]''')], ("eq_bars_stem_wrong",)),
+    # delta round (opus_u3d_judge_delta_check_1216.md section 7, item 15, + one a further rule of the round)
+    "Jd_nonfinite_unread": ([(KQ, '''for i, n in enumerate(tiles[t]["nonfinite"]) if n]''', '''for i, n in enumerate(tiles[t]["nonfinite"]) if False]''')],
+                            ("eq_bridge_nonfinite", "eq_twin_nonfinite")),
+    "Jd_twin_nonfinite_fails": ([(KQ, '''    if "bridge" in seen:''', '''    if seen:''')], ("eq_twin_nonfinite",)),
+    "Jd_nonfinite_judged_tiles_only": ([(KQ, '''for t in EQ_TILES for i, n in enumerate(tiles[t]["nonfinite"]) if n]''',
+                                         '''for t in EQ_TILES if tiles[t]["texels"] >= rules["min_texels"] for i, n in enumerate(tiles[t]["nonfinite"]) if n]''')],
+                                       ("eq_nonfinite_empty_tile",)),
+    "Jd_bridge_nonfinite_needs_twin": ([(KQ, '''    if "bridge" in seen:''', '''    if "bridge" in seen and not other:''')], ("eq_bridge_nonfinite_twin_missing",)),
+    "Jd_nonfinite_before_own": ([(KQ, '''    if own:''', '''    if own and not counts.get("bridge"):''')], ("eq_bridge_nonfinite_wrong_stem", "eq_bridge_nonfinite_no_log")),
+    "Jd_nonfinite_form_unread": ([(KQ, '''and all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in tiles[t]["nonfinite"])''', '''and True''')],
+                                 ("eq_nonfinite_negative", "eq_nonfinite_float", "eq_nonfinite_bool")),
+    "Jd_nonfinite_length_unread": ([(KQ, '''len(tiles[t]["nonfinite"]) == len(seeds)''', '''True''')], ("eq_nonfinite_short", "eq_twin_nonfinite_short")),
+    "Jd_min_texels_raise_ok": ([(KQ, '''rules["min_texels"] == EQ_TEXELS''', '''rules["min_texels"] >= EQ_TEXELS''')], ("eq_bars_raise_texels",)),
+    "Jd_one_side_se0_pass": ([(KQ, '''else "UNJUDGED" if 0 in (e_b, e_t) else''', '''else''')], ("eq_one_side_se0",)),
+    "Jd_env_kind_unread": ([(KQ, '''int(form[1]) == x.get("probe_kind") and ''', '''''')], ("eq_bars_env_kind",)),
+    "Jd_env_probe_count_unread": ([(KQ, '''if len(probes) == 1 else None''', '''if probes else None''')], ("eq_bars_env_two_probes",)),
+    "Jd_env_rays_unread": ([(KQ, ''' and 1 <= int(form[2]) <= EQ_RAYS''', '''''')], ("eq_bars_env_rays",)),
+    "Jd_mask_format_unread": ([(KQ, '''isinstance(mb, str) and re.fullmatch("[0-9A-F]{8}", mb) and mb == mt''', '''mb == mt''')],
+                              ("eq_mask_sha8_empty", "eq_mask_sha8_not_hex")),
+    "Jc_placeholder_any_lt": ([(KQ, '''re.search(r"<[A-Za-z][^<>]*>", s)''', '''"<" in s''')], ("bars_text_shift",)),
+    "Jc_placeholder_lists_unread": ([(KQ, '''for s in (x if isinstance(x, list) else [x])''', '''for s in [x]''')], ("eq_bars_placeholder_in_list",)),
+    "K_seeds_distinct_unread": ([(KQ, '''len(seeds) >= 8 and len(set(map(str, seeds))) == len(seeds) else''', '''len(seeds) >= 8 else''')], ("k_seeds_repeat",)),
 }
+# Fable S5: a mutant whose edit makes the judge crash reads INVALID (exit 2), which differs from a case's map, so it would
+# look killed; a crash counts as a kill only for a mutant named here with its reason.
+CRASH_KILLS = {"Jd_value_finite_unread": "a NaN tile value reaches statistics.stdev, which raises: the judge's crash reads INVALID, exit 2"
+                                         " (u3d_common N3), never PASS"}
 
 
 def wrong_of(changes, got):
@@ -631,11 +719,15 @@ for case, (edit, bars_edit, log_edit, changes, *opts) in CASES.items():
     print(f"{'ok' if not wrong else 'WRONG':5} {case}" + ("" if not wrong else ": " + " | ".join(wrong)))
 survived = 0
 for mutant, (edits, cases) in MUTANTS.items():
-    killed = []
+    killed, crashed = [], []
     for case in cases:
         folder = sc.mutant_folder(folders[case][0], mutant)
-        killed += [case] if wrong_of(CASES[case][3], run(folder, sc.judge_copy(HERE, folder, (CASES[case][4:] or [{}])[0].get("judge", []) + edits))) else []
-    survived += not killed
-    print(f"{'ok' if killed else 'WRONG':5} mutant {mutant}: " + (f"killed by {killed}" if killed else f"SURVIVED {list(cases)}"))
+        got = run(folder, sc.judge_copy(HERE, folder, (CASES[case][4:] or [{}])[0].get("judge", []) + edits))
+        if wrong_of(CASES[case][3], got):
+            (crashed if any("judge: crash" in out for *_, out in got.values()) else killed).append(case)
+    ok = bool(killed) or bool(crashed) and mutant in CRASH_KILLS
+    survived += not ok
+    print(f"{'ok' if ok else 'WRONG':5} mutant {mutant}: " + (f"killed by {killed}" if killed else f"killed by crash {crashed} (named: {CRASH_KILLS[mutant]})"
+                                                              if ok else f"killed by crash {crashed} only, not named in CRASH_KILLS" if crashed else f"SURVIVED {list(cases)}"))
 print(f"{len(CASES) + 1 - failed} of {len(CASES) + 1} cases as expected; {len(MUTANTS) - survived} of {len(MUTANTS)} mutants killed")
 sys.exit(1 if failed or survived else 0)
