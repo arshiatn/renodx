@@ -200,6 +200,7 @@
 - [ ] R-1815 B-tests done (results file); ATN asked: forest +0.25 ms bounce pass (pick accept), reflections after RR switch + ~5 GPU-min (needs GPU word). Merge after answers. Owner: ATN, then coord.
 - [ ] Batch NOT ready: Agility 619 in the helper stage vs helper 126's 621 -> fix agent running; S8 timing design 5cee87ce (N-DI old PASS void) -> Fable check running, then P0 / P2 / P1. Owner: coord.
 - [ ] U6f design f9d81954 done (Remix presets, camera-cut reset, 128-frame); Fable check running, then the assumption dry run; ATN's U6f questions after the check. Owner: coord.
+- [ ] ATN 11:1x: every plan in all_plans -> paper rows R-1925..R-1939 added as section 12.15 (NOW / GPU-plan slot / PARKED after GPU + CPU), 2.14 index + section 7 order line; R-955 suggested up into unified PT step 2; plan_check 1500 ids. Slots = suggestion, ATN to confirm. Owner: ATN.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
