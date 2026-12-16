@@ -43,7 +43,7 @@ when every gate passes and every control fails.
 | M5 | rt_di_composite: DI[0] / DI[1] swapped | W3 one light, as M4 |
 | M9 | rt_di_composite: no `g_vpos_texel_offset` | W3 one light, as M4 |
 | M7 | rt_di_composite: no render share on the SSAO | W3 50 %, as M4 |
-| M20 | the test host binds no b12 before the callback (view_share's bind left out) | W3 50 %, as M4 |
+| M20 | the test host binds no b12 before the callback (view_share's bind left out): fails exactly as M7, which proves the composite takes its share from b12 (that b12 holds the slm draw's share in the game is command_action's order, command-wide callbacks first) | W3 50 %, as M4 |
 | M2 | torch_di.hpp: the 8-bit UNORM view test removed | checks: an sRGB view at t1 |
 | M28 | torch_di.hpp: the depth-stencil's ArraySize test removed | checks: a 2-slice depth-stencil (the copy's view then fails: the log names the wrong check) |
 | M21 | torch_di.hpp: the compute UAV not put back | state |

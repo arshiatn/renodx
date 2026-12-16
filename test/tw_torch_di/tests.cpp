@@ -40,7 +40,8 @@
 // M17 no own copy, M18 the failure branch with RT_DI_LIGHTS, M19 the composite replaces (DestBlend ZERO), and frame 4
 // left valid (C1). M1, M2, M6, M8, M13, M17-M19, M21-M26 and M28 are torch_di.hpp with that line edited (run.ps1: one copy
 // each in its own namespace, all in this one program); M3, M4, M5, M7, M9 the shader with that line edited (embedded
-// beside the add-on's); M20 this test's host.
+// beside the add-on's); M20 this test's host: it fails exactly as M7, so the composite takes its share from b12 (in the
+// game b12 holds the slm draw's share by command_action's order, command-wide callbacks first).
 // tests.exe <repository> <the dump's cso folder>; exit 0 when every gate passes and every control fails.
 #include <windows.h>
 #include <d3d11.h>

@@ -109,9 +109,10 @@ struct State {
   uint64_t composite_frame = NO_FRAME;  // the frame whose DI request was sent: its composite is due
   uint64_t composited_frame = NO_FRAME;
   uint64_t check_failures = 0;  // main-view first light draws that failed the checks (S-S8 prints it)
+  bool any_light_draw = false;  // since the add-on loaded, destroy_device kept (the host's session-end line)
   bool copy_failure_logged = false;
-  // The device of the last first light draw, the objects' and the own copy's (no reference, only compared: the host's
-  // destroy_device filter).
+  // The device of the last main-view first light draw (no reference, only compared: the host's destroy_device filter).
+  // The objects' and the own copy's only while one device lives at a time (Attila 64: one, never released).
   const ID3D11Device* light_device = nullptr;
 };
 
@@ -129,13 +130,14 @@ struct State {
 // DI request (`request_di(rt_di_flags)`: true when the request went out, the game's queue waiting on the helper); at
 // the frame's first main-view slm draw after a sent request, the composite. Called on every light draw (any view: a
 // lowdef draw in any view stops the next asks). `mark_pass(name)` returns a scope object around each own pass (the
-// host's pass_timing::OwnPass; the tests' no-op).
+// host's pass_timing::OwnPass, with the profile's part timer around the copy and the clears + pack; the tests' no-op).
 template <typename RequestDi, typename MarkPass>
 void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& draw, const SetViews& set,
                  const RequestDi& request_di, const MarkPass& mark_pass) {
   std::optional<uint32_t> di_flags;
   {
     std::unique_lock lock(state->mutex);
+    state->any_light_draw = true;
     if (std::ranges::find(LOWDEF_SHADERS, draw.shader_hash) != LOWDEF_SHADERS.end()) {
       state->lowdef_frame = draw.frame;
     }
@@ -275,7 +277,7 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
           const auto copy_mark = mark_pass("rt_di_depth_copy");
           context->CopyResource(state->own_copy.Get(), depth_stencil.Get());
         }
-        const auto pack_mark = mark_pass("rt_light_surface");
+        const auto pack_mark = mark_pass("rt_di_clears_pack");
         constexpr std::array<FLOAT, 4> ZERO = {};
         for (ID3D11UnorderedAccessView* di_light : set.di_light_uavs) {
           context->ClearUnorderedAccessViewFloat(di_light, ZERO.data());

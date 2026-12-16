@@ -789,9 +789,9 @@ struct DeviceObjects {
 struct Costs {
   int64_t capture_ticks = 0;
   int64_t trace_ticks = 0;
-  int64_t terrain_wait_ticks = 0;  // of trace_ticks: waiting for the GPU to count the terrain's triangles
-  int64_t torch_di_ticks = 0;      // Path-Traced Torch Light's light-draw callbacks (TorchDiLightDraw)
-  int64_t di_request_ticks = 0;    // of torch_di_ticks: its DI requests (TraceDi)
+  int64_t terrain_wait_ticks = 0;   // of trace_ticks: waiting for the GPU to count the terrain's triangles
+  int64_t torch_di_part_ticks = 0;  // Path-Traced Torch Light's own copy, clears and pack (TorchDiLightDraw)
+  int64_t di_request_ticks = 0;     // its DI requests (TraceDi)
   uint32_t frames = 0;
   double passes_ms = 0.0;
   double waiting_ms = 0.0;
@@ -821,7 +821,7 @@ struct Profile {
   LARGE_INTEGER presented = {};
   int64_t capture_ticks = 0;
   int64_t trace_ticks = 0;
-  int64_t torch_di_ticks = 0;
+  int64_t torch_di_part_ticks = 0;
   int64_t di_request_ticks = 0;
   int64_t answer_ticks = 0;
   int64_t present_answer_ticks = 0;
@@ -5059,14 +5059,14 @@ inline void Update(const Settings& settings) {
                                 (runtime.traced_frame + 1 == runtime.frame) ? 1 : 0, profile.gpu_frame, profile.passes_ms, profile.waiting_ms,
                                 ms(dlaa_bridge::bridge.present_answer_ticks - profile.present_answer_ticks), profile.part_ms[0],
                                 profile.part_ms[1], profile.part_ms[2], profile.part_ms[3], profile.light_order,
-                                ms((costs.torch_di_ticks - profile.torch_di_ticks) - (costs.di_request_ticks - profile.di_request_ticks)),
+                                ms(costs.torch_di_part_ticks - profile.torch_di_part_ticks),
                                 ms(costs.di_request_ticks - profile.di_request_ticks));
     profile.counts = {};
     profile.light_order = 0;
     profile.presented = now;
     profile.capture_ticks = costs.capture_ticks;
     profile.trace_ticks = costs.trace_ticks;
-    profile.torch_di_ticks = costs.torch_di_ticks;
+    profile.torch_di_part_ticks = costs.torch_di_part_ticks;
     profile.di_request_ticks = costs.di_request_ticks;
     profile.answer_ticks = dlaa_bridge::bridge.answer_ticks;
     profile.present_answer_ticks = dlaa_bridge::bridge.present_answer_ticks;
@@ -5207,7 +5207,7 @@ inline void Update(const Settings& settings) {
     costs = {};
     runtime.profile.capture_ticks = 0;
     runtime.profile.trace_ticks = 0;
-    runtime.profile.torch_di_ticks = 0;
+    runtime.profile.torch_di_part_ticks = 0;
     runtime.profile.di_request_ticks = 0;
     runtime.profile.left_out = 0;
     runtime.profile.no_room = 0;
@@ -5371,7 +5371,7 @@ inline void StartProfile() {
   profile.presented = profile.started;
   profile.capture_ticks = runtime.costs.capture_ticks;
   profile.trace_ticks = runtime.costs.trace_ticks;
-  profile.torch_di_ticks = runtime.costs.torch_di_ticks;
+  profile.torch_di_part_ticks = runtime.costs.torch_di_part_ticks;
   profile.di_request_ticks = runtime.costs.di_request_ticks;
   profile.answer_ticks = dlaa_bridge::bridge.answer_ticks;
   profile.present_answer_ticks = dlaa_bridge::bridge.present_answer_ticks;
@@ -5403,9 +5403,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
 
 // Path-Traced Torch Light at one of the host's point-light draws (torch_di.hpp OnLightDraw): under the runtime's lock,
 // so its DI request never interleaves with the other bridge requests, while the row is on with Ray Reconstruction and the
-// set holds its textures: `light_draw(frame, asked, trace_di)`, `asked` when this frame's trace request carried
-// RT_DI_LIGHTS, `trace_di(native, request)` its DI request (dlaa_bridge::TraceDi). Nothing otherwise (no COM call with the
-// row off). The profile times the callback and, of it, the DI request (design d_s8_1205.md 5.8: the part timer, C1).
+// set holds its textures: `light_draw(frame, asked, trace_di, time_part)`, `asked` when this frame's trace request
+// carried RT_DI_LIGHTS, `trace_di(native, request)` its DI request (dlaa_bridge::TraceDi, the profile's C1 timer),
+// `time_part(part)` a scope object adding its CPU time to the profile's part timer when `part` (design d_s8_1205.md
+// 5.8: the host's own copy, clears and pack). Nothing otherwise (no COM call with the row off).
 template <typename LightDraw>
 void TorchDiLightDraw(const LightDraw& light_draw) {
   auto& runtime = internal::runtime;
@@ -5414,11 +5415,13 @@ void TorchDiLightDraw(const LightDraw& light_draw) {
       || !dlaa_bridge::bridge.torch_di) {
     return;
   }
-  const internal::CpuTime timed(runtime.timed ? &runtime.costs.torch_di_ticks : nullptr);
   light_draw(runtime.frame, runtime.di_frame == runtime.frame,
              [&](ID3D11DeviceContext* native, const dlaa_bridge::DiRequest& request) {
                const internal::CpuTime requested(runtime.timed ? &runtime.costs.di_request_ticks : nullptr);
                return dlaa_bridge::TraceDi(native, request);
+             },
+             [&](bool part) {
+               return internal::CpuTime((runtime.timed && part) ? &runtime.costs.torch_di_part_ticks : nullptr);
              });
 }
 

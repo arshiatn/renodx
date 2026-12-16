@@ -2053,13 +2053,12 @@ constexpr auto OnCampaignDraw = []<typename Context>(Context&) -> renodx::utils:
 
 // Path-Traced Torch Light on the 64-bit port (torch_di.hpp, design d_s8_1205.md 3.2-3.6): its light-draw state, asked
 // by each trace request (rt_core.hpp Host::torch_di_ask) and fed every point-light draw (the 40 light shaders, any view:
-// a lowdef one in any view stops the next asks), under the ray tracing's lock. The composite reads the slm draw's own
-// b12 (view_share's command-wide callback runs before this shader-hash one: command_action runs command-wide callbacks
-// first).
+// a lowdef one in any view stops the next asks), under the ray tracing's lock. The composite's b12: torch_di.hpp's
+// composite.
 static twattila::torch_di::State torch_di_state;
 
 constexpr auto OnTorchDiLightDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  twattila::rt_scene::TorchDiLightDraw([&](uint64_t frame, bool asked, const auto& trace_di) {
+  twattila::rt_scene::TorchDiLightDraw([&](uint64_t frame, bool asked, const auto& trace_di, const auto& time_part) {
     auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&native);
     if (native == nullptr) return;
@@ -2076,7 +2075,16 @@ constexpr auto OnTorchDiLightDraw = []<typename Context>(Context& command) -> re
           return trace_di(native, {.frame = static_cast<uint32_t>(frame), .width = render_size[0], .height = render_size[1],
                                    .di_flags = di_flags});
         },
-        [&](const char* name) { return twattila::pass_timing::OwnPass(native, name, twattila::pass_timing::Stage::NONE); });
+        [&](const char* name) {
+          // The profile's part timer (design 5.8): the own copy and the clears + pack, not the composite (GPU bars).
+          struct TimedPass {
+            twattila::pass_timing::OwnPass mark;
+            decltype(time_part(false)) part;
+          };
+          const std::string_view pass = name;
+          return TimedPass{.mark = twattila::pass_timing::OwnPass(native, name, twattila::pass_timing::Stage::NONE),
+                           .part = time_part(pass == "rt_di_depth_copy" || pass == "rt_di_clears_pack")};
+        });
   });
   return {};
 };
@@ -4958,10 +4966,10 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(OnGrassDumpDraw);
   renodx::utils::command_action::Unregister(OnTorchDiLightDraw);
   if constexpr (ATTILA64) {
-    // One line at the session's end (S-S8: the check failures <= the run's loads + resizes); the game's exit included,
-    // which unloads the add-on with the device alive (no destroy_device).
+    // One line at the session's end once a light draw came with the row on (S-S8: the check failures <= the run's loads
+    // + resizes); the game's exit included, which unloads the add-on with the device alive (no destroy_device).
     const std::shared_lock lock(torch_di_state.mutex);
-    if (torch_di_state.light_frame != twattila::torch_di::NO_FRAME || torch_di_state.check_failures != 0) {
+    if (torch_di_state.any_light_draw) {
       renodx::utils::log::i(std::format("[Total War] Ray tracing: Path-Traced Torch Light: {} light draws failed their checks this session.",
                                         torch_di_state.check_failures));
     }
