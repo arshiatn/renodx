@@ -148,6 +148,12 @@
 - [ ] 12-16 07:0x AGENTS (owner: coord): S8 fix round (R-807); Fable check R-1815; Fable delta check R-1878 rev 2 + harness switch / judge
   wrapper / dry run; Opus check of the U3d judge ruling (R-1865); rrv jitter check (R-970). Report to ATN 08:25.
 
+- [x] 12-16 08:0x Night done: R-1878 rev 2.1 + correct-jitter harness + dry run ALL HOLD (part B waits for ATN); R-970 rrv-J0 rerun (judge
+  re-anchor = ATN Q); R-938 rev 2.2; R-1815 rev 2 (both endings; ATN Q-A before code); S8 code done (b00b43c9c, reviews OK, builds + gates
+  pass); U3d judge fix round 412efe38e (339 self-tests). Report + 33 questions sent to ATN: tools\tw\testbin\scratch\coord_1216\ATN_report_1216_0825.md.
+- [ ] 12-16 08:0x OPEN (owner: coord): ATN's answers; U3d readings re-check + brief text edits (agent running); next game batch on ATN's word;
+  helper 126 install at round end; D938 rev 2.2 B-1 text vs R-1815 9.0 cross-check.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
