@@ -142,6 +142,12 @@
 - [ ] 12-16 05:5x AGENTS (owner: coord): helper merge R-1867 + P14 -> helper 126; U3d brief + judge (R-1865); S8 PT DI wiring (R-807);
   Fable checks of R-1878 / R-938; disk deletes R-1920. Report + all questions to ATN at 08:25 (check-in 08:07).
 
+- [x] 12-16 07:0x Done since 05:5x: R-1878 J0 (PARTIAL: R-1856 FAIL words + fixB void, harness told RR an unapplied jitter; same mismatch in
+  R-969 / R-970 harness plans) + rev 2 (36e264cd); R-938 rev 2.1 (a36c4bfa) + pre-trace (+0.15-0.18 ms in game, first hit); R-1815 design
+  (b8e82c77); S8 key review (2 MUST, 9 SHOULD); rrv-6 stage 0 (R-970); U3d judge Fable check (9 MUST); new row R-1924 (gpu_trace Agility 621).
+- [ ] 12-16 07:0x AGENTS (owner: coord): S8 fix round (R-807); Fable check R-1815; Fable delta check R-1878 rev 2 + harness switch / judge
+  wrapper / dry run; Opus check of the U3d judge ruling (R-1865); rrv jitter check (R-970). Report to ATN 08:25.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
