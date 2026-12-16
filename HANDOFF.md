@@ -230,6 +230,8 @@
 - [ ] 18:0x: R-1885 next Attila game batch adds Caesar F8 check (back up attila64\plugins\perffix64.dll, copy build\a1_f8\perffix64.dll, HDR start, F8, screenshot + log line "F8 panel ... ready over the game's frames", restore; plugin PerfFix rows off). Owner: coord.
 - [ ] 18:0x: R-1865: U3d K job ran (k_run.md): B9 13 PASS / 1 FAIL eq est (bridge +1.7-2.7 % brighter than twin in kind 8 box tiles, seeds 8-15 same); root-cause agent running -> u3d_c4_1216\est_rootcause.md. Owner: coord.
 - [ ] 16:5x: R-938 GPU run B2 stop root-caused (junction 4,416 < 10,000 floor); resumed pid 7832 -From B3 -Hold B2n; after it ends: apply the B-2 band ruling (fable_r938_b2_junction_1216 + Opus A1-A4), CPU re-judge B-2, then B-2n (~210 GPU-s). Owner: coord.
+- [x] 18:1x: R-827 / R-970 / R-838 / R-1885 / R-1871: ATN answered the evening questions: all picks except Q4 (Sol / Caesar texts: still reading) and Q7 (next game batch: he tells). ATN plays games tonight from ~21-22h: then no GPU jobs, max 2 build / test agents, until he says done. Owner: coord.
+- [ ] 18:1x: R-938 run after resume: B4 PASS; B6 INVALID (judge floor: 32-52 % of seen receivers with a non-zero C bounce, "grid read wrong?"); B1_rest INVALID only from n1 census over_fp16 on candidate_m2 (float32 statistic; Fable ruling running -> designs\fable_r938_n1_census_1216.md); c4 / c5 need MORE replicates (R 3). Finisher agent: B-2 band ruling, B-6 root cause, re-judges, GPU follow-ups before 21h. Owner: coord.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
