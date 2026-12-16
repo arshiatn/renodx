@@ -252,6 +252,7 @@
 - [ ] 19:0x: R-1865: S3 U9-0 rebase onto hab 54551a45c (u9_0r_1216) + C2 (M4 factoring, per-function mutants): start after R-1941's verdict (official ray start may change [OURS] 30) and within the 2 build-agent cap while ATN plays; GPU (bytes ~15 + K ~21 GPU-min) only after ATN's done. Owner: coord.
 
 ## Working with ATN
+- 12-16 19:0x ATN: agent cap 3 + 1 Sonnet on the Ultra account too, once the 8 agents running at 19:0x finish (no new start until fewer than 3 run), until he lifts it (memory feedback_agent_cap_1205).
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
 - Read `docs/CXX_STYLE.md` before C++ edits (designated initializers, local lambdas, no single-use helpers).
