@@ -26,13 +26,14 @@
 //  - NEE's local lights (FullSample Medium: Power_RIS, 4 samples, UserInterface.cpp:391-394): TorchLight's pick
 //    (TORCH_REGIR's cell, TORCH_CANDIDATES streamed by what each gives; else LocalLights' two picks among the first
 //    32), plus the sun (SunLit), as PathRadiance's UnseenLight.
-// [OURS, temporary copy] (U9-0, R-1865 review M4): RAB_PathTrace below repeats PathRadiance's per-vertex rules (sky,
+// [OURS] 31 (temporary copy; U9-0, R-1865 review M4): RAB_PathTrace below repeats PathRadiance's per-vertex rules (sky,
 // HitLight / SHaRC gate, tail, CacheAdd) and the pick loops of LocalLight and TorchLight instead of calling them.
 // Reason: the context needs its Record* calls between PathRadiance's steps (a vertex, its NEE candidates, its emission,
 // each with its pdf), and PathRadiance has no entry points for them yet; R-1815 and R-938 both edit that region of
 // rt_path.hlsli, so the factoring into shared pieces (torch pick, local-light pick, sky term, HitLight gate) waits for
 // U9-0's rebase onto them (HANDOFF line, coordinator). Until then any change to those rules in rt_path.hlsli must be
-// made here too; K-U9-0's equivalence bar (the bridge's K stream against rt_path_probe_unified) guards the copy.
+// made here too; K-U9-0's equivalence cells (the bridge's K stream against rt_path_probe_unified at probe kinds 8 and
+// 10) guard the copy. Ends at the factoring commit, which U9-0's merge needs.
 // Path length (the unit rule, [OURS] 25): RTXDI counts the primary surface as vertex 1, a path's surfaces from 2
 // (PathTracerState.hlsli:158) and a light sample as a vertex of its own (InitialSamplingPathTracerContext.hlsli:200-203);
 // the depth convention and its counts at PT_MAX_BOUNCE_DEPTH below.
@@ -78,9 +79,10 @@ static const uint PT_SUN_LIGHT = PT_POINT_LIGHTS;
 // reference kinds) a path from the primary surface (RTXDI depth 1) meets b + 1 surfaces past it (depths 2 .. b + 2,
 // PathRadiance's vertices 0 .. b), each with its NEE (the last one's light vertex at path length b + 3 =
 // maxBounceDepth) and the last one's open shade as its tail, no ray past it. The furnace counts those b + 1 surfaces:
-// K1's N = b + 1 (k1h: b 3, N 4; k1h7: 6, 7). RTXPT's count for the same paths (PathTracer.hlsli:36-41, :85: a path
-// stops scattering once its diffuse bounces pass DiffuseBounceCount, the surface it then meets still lit by NEE) is
-// DiffuseBounceCount = b + 1 (its default 2 = our Bounces 1).
+// K1's N = b + 1 (k1h: b 3, N 4; k1h7: 6, 7). RTXPT's count for the same paths (PathTracer.hlsli:36-41: a path stops
+// once its diffuse bounces pass DiffuseBounceCount; NEE runs at the primary and at DiffuseBounceCount more surfaces,
+// the hit after the last counted scatter takes emission only, PathTracerHandleHit.hlsli:396-414) is
+// DiffuseBounceCount = b + 1 (its default 2 = our Bounces 1, SampleUI.h:226).
 // MUTANT_BRIDGE_DEPTH_M1 (K-U9-0's control, tests only): the mapping one short (k1h then reads E a (1 - a^3) / (1 - a)
 // = 0.875 at a = 0.5 instead of N = 4's 0.9375).
 #if defined(MUTANT_BRIDGE_DEPTH_M1)
@@ -438,16 +440,20 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     ray.TMax = PtRange(from);
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-    // [OURS] 30 (U9-0; bias row: Q-U3d on a junction-heavy scene): the context records a segment between surface points (RAB_GetSurfaceWorldPos): from `from`'s
+    // [OURS] 30 (U9-0): the context records a segment between surface points (RAB_GetSurfaceWorldPos): from `from`'s
     // position to the hit, its direction's lobe density for the pdf (a cosine lobe's base colour / pdf is the same in
-    // every direction, so the throughput keeps its factor). PathRadiance's rays start off the surface (SurfaceOffset,
-    // LeavingOrigin: R-593's escapes), FullSample's at ulp offsets (RAB_PathTracer.hlsli:146-159): with the traced
-    // ray's own start and direction the shift's Jacobian and reconnection (from surface points,
-    // HybridShift.hlsli:80-111) would differ from the initial path's by about offset / distance, so the identity shift
-    // (K-U9-0) would not return the stored target. Traced first: the context's reconnection analysis reads the recorded
-    // segment (it reads no trace result, InitialSamplingPathTracerContext.hlsli:60-122). Its bias: the pdf is the
-    // segment direction's, not the drawn one's (about offset / distance apart), and the break below drops grazing paths
-    // at junctions (dark there).
+    // every direction, so the throughput keeps its factor). Reason: PathRadiance's rays start off the surface
+    // (SurfaceOffset, LeavingOrigin: R-593's escapes; the official 4-ulp start leaks there again, R-810's read),
+    // FullSample's at ulp offsets (RAB_PathTracer.hlsli:146-159): with the traced ray's own start and direction the
+    // shift's Jacobian and reconnection (from surface points, HybridShift.hlsli:80-111) would differ from the initial
+    // path's by about offset / distance, so the identity shift (K-U9-0) would not return the stored target. Traced
+    // first: the context's reconnection analysis reads the recorded segment (it reads no trace result,
+    // InitialSamplingPathTracerContext.hlsli:60-122). Cost: the recorded pdf is the segment direction's, about
+    // offset / distance from the drawn one's; it enters the shifts only (the throughput keeps its factor; emission and
+    // NEE take MIS weight 1, InitialSamplingPathTracerContext.hlsli:176, RAB_GetMISWeightForNEE above). ContactShade is
+    // measured from the ray's start, as the twin's (C4, below), not along this segment. The break below fires only at a
+    // degenerate segment (step-2 ruling check N2). Bias rows: Q-U3d's `junction` mask (b_u3d_1215 5.6) and U9n's Q;
+    // K-U9-0's equivalence cells guard [OURS] 31's copy, not this rule.
     float3 hit_position = 0.f;
     RAB_RayPayload payload = (RAB_RayPayload)0;
     RayDesc segment = ray;
@@ -463,7 +469,11 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       ray_sample.outPdf = RAB_SurfaceEvaluateBrdfPdf(from, segment.Direction);
       ray_sample.brdfTimesNoL = from.albedo * ray_sample.outPdf;
       ctx.SetBrdfRaySample(ray_sample);
-      // A hit that the offsets put behind `from`'s lobe (a grazing ray at a junction): no segment to record.
+      // A hit behind `from`'s plane (segment pdf 0): no segment to record. A start off the surface along its normal
+      // (a planar pixel's, LeavingOrigin's off a path surface: rt_scene.hlsli:819-821, :852-854) lies in front of that
+      // plane and the cosine draw keeps n.dir >= 0, so this fires only where the start was moved toward the camera
+      // (RayOrigin's non-planar start, StartPast: rt_camera.hlsli:122-136) at a primary pixel whose (guide) normal
+      // faces away from the camera. Rare edge pixels, not junctions.
       if (!(payload.hit_distance > 0.f) || !ctx.ValidContinuationRayBrdfOverPdf()) break;
     }
     ctx.SetContinuationRay(segment);
