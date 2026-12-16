@@ -214,9 +214,11 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   AlphaPasses((query).CandidateInstanceID() + (query).CandidateGeometryIndex(), (query).CandidatePrimitiveIndex(), (query).CandidateTriangleBarycentrics())
 
 // Alpha-tested surfaces a ray toward a light meets at most before it counts as blocked (dense grass at a grazing angle:
-// each ray's cost bounded). Still so in Occluded, TRACE_NEAREST and their callers outside the trace pass; the trace
-// pass's sun, ambient and Light Through Leaves rays (OCCLUDED_REACHING) and the layers (TRACE_NEAREST_REACHING) go on
-// to FAR_CANDIDATES instead, and so do the kind-A rays outside the trace pass (OCCLUDED_KIND_A).
+// each ray's cost bounded). Still so in Occluded, TRACE_NEAREST, the smoke's cards and their callers outside the trace
+// pass (NearestBlocker stops there too, with the nearest pass so far); the trace pass's sun, ambient and Light Through
+// Leaves rays (OCCLUDED_REACHING), the layers (TRACE_NEAREST_REACHING) and the kind-A rays outside the trace pass
+// (OCCLUDED_KIND_A) go on to FAR_CANDIDATES instead; the Light Bounce's, the paths' and the reflections' alpha-tested
+// rays (TRACE_SURFACE_TESTED) are uncapped (capped only under SURFACE_CAPPED, an Experimental row).
 static const uint MAX_CANDIDATES = 64u;
 // The far cap of REACHING_LOOP's callers (G1-C dv1: 256 from G1's window crossings, a 4x bound a call).
 static const uint FAR_CANDIDATES = 256u;
@@ -338,7 +340,7 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
   }
 
 // An alpha-tested query's nearest passed hit (its query, committed): past `candidates` alpha-tested surfaces it ends
-// with the nearest passed so far. TRACE_NEAREST_PASSED and TRACE_SURFACE_TESTED.
+// with the nearest passed so far. TRACE_NEAREST_PASSED.
 #define TRACE_TESTED(query, ray, ray_flags, instances, candidates)        \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;                 \
   query.TraceRayInline(scene, (ray_flags), (instances), (ray));           \
@@ -355,8 +357,8 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
 
 // TRACE_NEAREST for NRD's blocker distance (rt_trace's NearestBlocker; the soft sun and the sheets' and the leaves'
 // layers take TRACE_NEAREST_REACHING, this only in its lab arms; under RR or hard shadows the sun takes
-// OCCLUDED_REACHING): past MAX_CANDIDATES alpha-tested surfaces the query ends with the nearest passed so far, as
-// TRACE_SURFACE_TESTED does (Q5 row 7 (4), cost_caps_q5.md: the last counting committed the 65th candidate and every
+// OCCLUDED_REACHING): past MAX_CANDIDATES alpha-tested surfaces the query ends with the nearest passed so far, the one
+// caller left that ends there (Q5 row 7 (4), cost_caps_q5.md: the last counting committed the 65th candidate and every
 // later one, a blocker where none passed and the wrong NRD / soft-shadow distance). CONTROL_TRACE_NEAREST_65TH:
 // TRACE_NEAREST, as before. TRACE_NEAREST_UNCAPPED (a lab arm for G1 and D-3, never a player's): TRACE_NEAREST_PASSED
 // and OCCLUDED_REACHING without either cap, the exact alpha test along the ray: the reference the fixes and
@@ -382,6 +384,7 @@ static const uint TRACE_NEAREST_FAR_CANDIDATES = FAR_CANDIDATES;
 // - OCCLUDED_REACHING, accept-first as Occluded (blocked or not): the trace pass's sun under RR or hard shadows, Light
 //   Through Leaves' rays (LeafHit's too) and the ambient's. The first commit ends an accept-first search (DXR spec), so
 //   there the commit-aware cut below never sees a committed hit: only the far cap acts.
+// - TRACE_SURFACE_TESTED (P14, below), with its own values: the Light Bounce's, the paths' and the reflections' rays.
 // A call with nothing committed by candidate `near_cap` + 1 goes on alpha-testing up to `far_cap`; still nothing
 // there, its query is traced once more (`continues`) with the alpha-tested surfaces culled (one Proceed): a solid one.
 // Calls that committed something by then, or met <= `near_cap`, are as TRACE_NEAREST_PASSED (OCCLUDED_REACHING: as
@@ -389,7 +392,8 @@ static const uint TRACE_NEAREST_FAR_CANDIDATES = FAR_CANDIDATES;
 // micromaps: Opacity Micromaps (Leaves) off or no DXR 1.2), toward the uncapped test. Smoke is not among them since
 // D-3 O-1 (5b625728c, rt_d3d12.hpp): every sun-alone capture is in the smoke's BLAS (SMOKE), which no caller's mask
 // includes.
-// Cost a call: up to 4x the alpha tests and one culled traversal; the layer loops call it up to THIN_HITS times a ray.
+// Cost a capped call: up to 4x the alpha tests and one culled traversal; the layer loops call it up to THIN_HITS times
+// a ray. TRACE_SURFACE_TESTED's default has no cap: its cost is the scene's.
 // Cut-outs without a baked micromap past the far cap are culled by the re-trace: still lit there. NearestBlocker (a
 // distance only, after its callers set visibility; grass) keeps TRACE_NEAREST_PASSED; the grass rays,
 // SmokeTransmittance and Occluded elsewhere keep MAX_CANDIDATES. The callers' contract (S3): ray_flags never holds
@@ -495,35 +499,112 @@ bool OccludedSolid(float3 origin, float3 direction, float range) {
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS);
 }
 
+// TRACE_SURFACE's alpha-tested query (no micromaps, or LEAF_MICROMAPS off): uncapped by default, NVIDIA's way (P14,
+// ATN 12-11: audit_ours_designs_1211 #29). Every candidate is alpha-tested and every pass committed, so the call keeps
+// the nearest pass, as RTXPT's scatter ray (src: RTXPT Rtxpt\Shaders\PathTracerBridgeDonut.hlsli :156-182,
+// traceScatterRay's `while (rayQuery.Proceed())`) and RTXDI's final visibility (src: RTXDI
+// Samples\FullSample\...\RAB_VisibilityTest.hlsli :107-121, GetFinalVisibility's loop) do. The old rule (the 65th
+// candidate on as a miss: the sky in the paths and reflections, no light in the Light Bounce) is gone.
+// SURFACE_CAPPED (flags; ATN 12-11: an Experimental row to compare both at the end, off by default): P14's cap
+// (d_p14_1205 option C + rev 12-08 P14C), the nearest pass up to FAR_CANDIDATES, then the culled re-trace. [OURS] its
+// one reason was a per-ray bound against a TDR (uncapped on the densest stress, T-P14's risk rows: no frame over 84 ms,
+// 5-6 % slower than the cap there; normal views equal). The host sets it from rt_d3d12.hpp TRACE_SURFACE_CAPPED: the
+// bit of RT_NO_KEPT (host-only), which the trace's flags then never carry, as RT_START_PAST is SHEETS_MET's.
+// Lab arms (never a player's): CONTROL_SURFACE_CAPPED (the bit on in every dispatch); CONTROL_SURFACE_NO_CONTINUATION
+// (the cap without the re-trace) and MUTANT_SURFACE_VISIBLE_AT_CAP (below) imply the cap; SURFACE_CULLED_AT_CAP
+// (option A: the re-trace at the 65th); MUTANT_SURFACE_65TH (the 65th commits) and MUTANT_SURFACE_CAP_32 (a miss past
+// 32): the mutants must fail G-P14's direction rule. -D SURFACE_UNCAPPED (G-P14's old exact arm) is a no-op: the
+// default.
+static const uint SURFACE_CAPPED = 64u;
+#if defined(SURFACE_CULLED_AT_CAP)
+static const uint SURFACE_CANDIDATES = MAX_CANDIDATES;
+static const uint SURFACE_FAR_CANDIDATES = MAX_CANDIDATES;
+#else
+#if defined(CONTROL_SURFACE_CAPPED) || defined(CONTROL_SURFACE_NO_CONTINUATION) || defined(MUTANT_SURFACE_VISIBLE_AT_CAP)
+#define SURFACE_CAP_ON true
+#else
+#define SURFACE_CAP_ON ((flags & SURFACE_CAPPED) != 0u)
+#endif
+// Off, no call's count reaches either: REACHING_LOOP's Abort and re-trace never run. Their callers read them into locals
+// before the loop (one flag read a call).
+#define SURFACE_CANDIDATES (SURFACE_CAP_ON ? MAX_CANDIDATES : 0xFFFFFFFFu)
+#define SURFACE_FAR_CANDIDATES (SURFACE_CAP_ON ? FAR_CANDIDATES : 0xFFFFFFFFu)
+#endif
+#if defined(CONTROL_SURFACE_NO_CONTINUATION)
+static const bool SURFACE_CONTINUES = false;
+#else
+static const bool SURFACE_CONTINUES = true;
+#endif
+#if defined(MUTANT_SURFACE_65TH)
+#define TRACE_SURFACE_TESTED(query, ray) TRACE_NEAREST(query, ray, NO_GRASS_SMOKE)
+#elif defined(MUTANT_SURFACE_CAP_32)
+#define TRACE_SURFACE_TESTED(query, ray) TRACE_TESTED(query, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE, 32u)
+#else
+#define TRACE_SURFACE_TESTED(query, ray)                                                                    \
+  const uint query##_cap = SURFACE_FAR_CANDIDATES;                                                          \
+  REACHING_LOOP(query, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE,             \
+                query##_cap, query##_cap, SURFACE_CONTINUES)
+#endif
+
+// Whether kind B's alpha-tested scene blocks a ray (no micromaps, or LEAF_MICROMAPS off): TRACE_SURFACE_TESTED's rule
+// as an accept-first query, so a sample is validated under the rule that made it (X09, Lin et al. 2022). Uncapped, it
+// is RTXPT's visibility ray (src: RTXPT Rtxpt\Shaders\PathTracerBridgeDonut.hlsli :119-142, traceVisibilityRay:
+// accept-first, no cap) and tests every candidate up to the sample, as the sample's ray did. Under SURFACE_CAPPED one
+// rule, not always one answer (d_p14 4.8a): past FAR_CANDIDATES the two queries may meet other candidates; its near cap
+// SURFACE_CANDIDATES never acts there: the commit-aware cut needs a commit, and an accept-first search ends at its
+// first one (src: DXR spec Raytracing.md :1175 [6]). scene_ray_flags as Occluded had (dv-P5: RAY_FLAG_NONE in every
+// kernel that calls it). MUTANT_SURFACE_VISIBLE_AT_CAP (a lab arm, never a player's; it implies the cap): visible past
+// MAX_CANDIDATES with nothing committed, no re-trace; it must fail G-P14's rule 4c. Static: a library (rt_path_ser.lib_6_9)
+// emits unused external functions too.
+static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, uint instances) {
+#if defined(MUTANT_SURFACE_VISIBLE_AT_CAP)
+  const uint far_candidates = MAX_CANDIDATES;
+  const bool continues = false;
+#else
+  const uint far_candidates = SURFACE_FAR_CANDIDATES;
+  const bool continues = SURFACE_CONTINUES;
+#endif
+  const uint near_candidates = SURFACE_CANDIDATES;
+  RayDesc ray;
+  ray.Origin = origin;
+  ray.Direction = direction;
+  ray.TMin = 0.f;
+  ray.TMax = range;
+  REACHING_LOOP(query, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray,
+                scene_ray_flags, instances, near_candidates, far_candidates, continues)
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+
 // Whether TRACE_SURFACE's surfaces block a ray (the smoke and the grass left out): the visibility of the samples its rays
 // found, the paths' and the reflections' (their validation, reuse, shift and final rays). src: Lin et al. 2022, "Generalized
 // Resampled Importance Sampling" (one target function in every domain: a sample tested by another visibility than the one
 // that made it biases its reuse; critic X09, fidelity rt_core F8 / B1). With opacity micromaps OccludedSolid (TRACE_SURFACE's
 // culled query and its cut-outs' alpha test, X10: the leaves' solid micro-triangles block, their unknown ones not), where
 // Occluded's alpha test let every leaf block: under canopies a reused sample's light went dark that the paths saw lit.
-// Else Occluded (TRACE_SURFACE's alpha test; past MAX_CANDIDATES it blocks where TRACE_SURFACE keeps its nearest so far, a
-// chosen cost). Where the leaves have no micromaps (LEAF_MICROMAPS off) Occluded, as TRACE_SURFACE alpha-tests them there.
-// CONTROL_VISIBILITY_ALPHA_TESTED: Occluded in every build, as before; CONTROL_SURFACE_LEAVES_CULLED: OccludedSolid without
-// leaf micromaps too. A macro where it is one call: the call each site made before, so a build without micromaps (and the
-// controls) compiles to the same bytes.
+// Else SurfaceTestedOccluded (TRACE_SURFACE's alpha test, uncapped as its rays; under SURFACE_CAPPED their cap and
+// re-trace too, d_p14_1205), also where the leaves have no micromaps (LEAF_MICROMAPS off), as TRACE_SURFACE
+// alpha-tests them there. CONTROL_VISIBILITY_ALPHA_TESTED: Occluded in every build, as before X10;
+// CONTROL_SURFACE_LEAVES_CULLED: OccludedSolid without leaf micromaps too. A macro where it is one call: the call each
+// site made before, so the controls compile to the same bytes.
 #if defined(OPACITY_MICROMAPS) && !defined(CONTROL_VISIBILITY_ALPHA_TESTED) && !defined(CONTROL_SURFACE_LEAVES_CULLED)
 bool SurfaceOccluded(float3 origin, float3 direction, float range) {
-  if ((flags & LEAF_MICROMAPS) == 0u) return Occluded(origin, direction, range, NO_GRASS_SMOKE);
+  if ((flags & LEAF_MICROMAPS) == 0u) return SurfaceTestedOccluded(origin, direction, range, NO_GRASS_SMOKE);
   return OccludedSolid(origin, direction, range);
 }
 #define SURFACE_OCCLUDED(origin, direction, range) SurfaceOccluded((origin), (direction), (range))
 #elif defined(OPACITY_MICROMAPS) && !defined(CONTROL_VISIBILITY_ALPHA_TESTED)
 #define SURFACE_OCCLUDED(origin, direction, range) OccludedSolid((origin), (direction), (range))
-#else
+#elif defined(CONTROL_VISIBILITY_ALPHA_TESTED)
 #define SURFACE_OCCLUDED(origin, direction, range) Occluded((origin), (direction), (range), NO_GRASS_SMOKE)
+#else
+#define SURFACE_OCCLUDED(origin, direction, range) SurfaceTestedOccluded((origin), (direction), (range), NO_GRASS_SMOKE)
 #endif
 
 // The nearest surface along a ray of the Light Bounce, its paths or the reflections (its query, committed:
 // CommittedStatus says whether one was; the smoke left out). With opacity micromaps solid surfaces only, the leaves'
 // solid parts among them (an alpha test for every candidate nearer than the hit, grass by the dozen, made them cost up
 // to 30 ms a frame, ATN 2026-10-29), and the solid cut-outs where their alpha test passes (X10, below); else
-// alpha-tested, at most MAX_CANDIDATES (TRACE_SURFACE_TESTED; with micromaps too where the leaves have none).
-#define TRACE_SURFACE_TESTED(query, ray) TRACE_TESTED(query, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE, MAX_CANDIDATES)
+// alpha-tested, uncapped (TRACE_SURFACE_TESTED; with micromaps too where the leaves have none).
 #if defined(OPACITY_MICROMAPS) && !defined(CONTROL_SURFACE_CUT_OUTS_CULLED)
 // TRACE_SURFACE's hit with opacity micromaps, read as a RayQuery's committed one (its callers' query.Committed*()).
 struct SurfaceHit {
