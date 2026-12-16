@@ -122,6 +122,10 @@
   during it), M7b Tales, R-1867 WH3 key check; then R-1867 merge (helper 126), P14 merge, disk deletes (R-1920), Discord zip + packages
   (R-1885); then the GPU plan: unified PT + PT DI + RT / PT first, parallel within the RAM floors (R-1876, R-1865).
 
+- [ ] 12-16 00:58 GAME BATCH RERUN STARTED (owner: coord; ATN: no agent of any kind until it ends): Discord v3 -WprVolley, WMI pid
+  29148, run_20261216_005840, ~219 min of starts (36 + SMK for PFXA / CS1P); check_masters 36 / 0 bad; R-1878 + R-938 designs done
+  (D\d_r1878_1216.md, D\d_r938_1216.md; reviews after the batches); forum reports skipped (ATN). Then M7b Tales + R-1867 WH3 check.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
