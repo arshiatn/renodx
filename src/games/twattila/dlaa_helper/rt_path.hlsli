@@ -1128,7 +1128,11 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
+#if defined(LAB_RAY_START) && LAB_RAY_START == 2
+    ray.TMin = (vertex == 0u) ? 0.f : 1e-5f;  // R-1941 lab: the RTXDI sample's continuation TMin (rt_scene.hlsli)
+#else
     ray.TMin = 0.f;
+#endif
     ray.TMax = (vertex == 0u) ? range : bounce_range;
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
@@ -1258,7 +1262,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       if (abs(dot(direction, normal)) < PROBE_GRAZING) {
         probe_grazed = true;
       }
-      origin = LeavingOrigin(surface, direction, offset, query.CommittedRayT());
+      origin = PATH_START(position, normal, surface, direction, offset, query.CommittedRayT());
       direction = CosineDirection(normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                   Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
       continue;
@@ -1292,7 +1296,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       const float3 tail_direction = CosineDirection(tail_through ? -normal : normal,
                                                     Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                                     Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
-      if (SURFACE_OCCLUDED(tail_through ? behind : LeavingOrigin(surface, direction, offset, query.CommittedRayT()), tail_direction,
+      if (SURFACE_OCCLUDED(tail_through ? PATH_BEHIND(position, normal, behind) : PATH_START(position, normal, surface, direction, offset, query.CommittedRayT()), tail_direction,
                            FirstRange())) {
         tail_open = 0.f;
       }
@@ -1356,7 +1360,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     radiance += throughput * emitted;
     throughput *= albedo;
     const bool through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
-    origin = through ? behind : LeavingOrigin(surface, direction, offset, query.CommittedRayT());
+    origin = through ? PATH_BEHIND(position, normal, behind) : PATH_START(position, normal, surface, direction, offset, query.CommittedRayT());
     leaving_normal = through ? -normal : normal;
     direction = CosineDirection(leaving_normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                 Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));

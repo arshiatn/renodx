@@ -44,7 +44,11 @@ void main(uint3 block : SV_DispatchThreadID) {
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
+#if defined(LAB_RAY_START) && LAB_RAY_START == 2
+    ray.TMin = (vertex == 0u) ? 0.f : 1e-5f;  // R-1941 lab: the RTXDI sample's continuation TMin (rt_scene.hlsli)
+#else
     ray.TMin = 0.f;
+#endif
     ray.TMax = bounce_range;
     TRACE_SURFACE(query, ray)
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
@@ -69,7 +73,7 @@ void main(uint3 block : SV_DispatchThreadID) {
                                        uint4(id, frame, DIM_SHARC_LIGHTS + vertex * 2u));
     if (!SharcUpdateHit(sharc, state, sharc_hit, SharcInput(direct), Random(uint4(id, frame, DIM_SHARC_HIT + vertex * 2u)))) break;
     SharcSetThroughput(state, albedo);
-    origin = LeavingOrigin(surface, direction, offset, query.CommittedRayT());
+    origin = PATH_START(position, hit_normal, surface, direction, offset, query.CommittedRayT());
     leaving_normal = hit_normal;
     direction = CosineDirection(hit_normal, Random(uint4(id, frame, DIM_SHARC_DIRECTION + vertex * 2u)), Random(uint4(id, frame, DIM_SHARC_DIRECTION + vertex * 2u + 1u)));
   }

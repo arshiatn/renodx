@@ -820,6 +820,32 @@ float3 LeavingOrigin(float3 off_surface, float3 incoming, float offset, float hi
   return off_surface - incoming * min(0.5f * offset, 0.5f * hit_distance);
 }
 
+// R-1941 lab arms (tests only: build.ps1 RENODX_TW_CONTROL_DEFINES; unset: today's starts, the macros below expand to
+// them): a path's next ray from a surface it met starts at NVIDIA's official point instead of LeavingOrigin / `behind`.
+// LAB_RAY_START=1: RTXPT 1.9.0 ComputeRayOrigin, its world-space overload (src: Rtxpt/Shaders/PathTracer/
+// PathTracerHelpers.hlsli:27-38, from Remix ray_utilities.h calculateRayOffset): 4 fp32 ulps of max(1/1024, max|p|)
+// along the face normal on the side the ray leaves, TMin 0. LAB_RAY_START=2: the RTXDI 3.2 sample's AdjustRayOrigin
+// (src: Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:146-159,
+// Waechter and Binder) and its continuation ray's TMin 1e-5 (:161-172). Deviations, forced by our inputs: the hit point
+// comes from origin + t (both expect barycentrics) and the error scale is the point's alone (no vertex pool for RTXPT's
+// triangle extent, PathTracerSurfaceBridgeDonut.hlsli:306-308).
+#if defined(LAB_RAY_START)
+float3 OfficialRayStart(float3 position, float3 normal) {
+#if LAB_RAY_START == 2
+  const int3 steps = int3(normal * (3.f * 256.f));
+  const float3 stepped = asfloat(asint(position) + select(position < 0.f, -steps, steps));
+  return select(abs(position) < (1.f / 16.f), position + normal * (3.f / 65536.f), stepped);
+#else
+  return position + normal * (max(1.f / 1024.f, max(abs(position.x), max(abs(position.y), abs(position.z)))) * (4.f / 8388608.f));
+#endif
+}
+#define PATH_START(position, normal, surface, incoming, offset, hit_distance) OfficialRayStart(position, normal)
+#define PATH_BEHIND(position, normal, behind) OfficialRayStart(position, -(normal))
+#else
+#define PATH_START(position, normal, surface, incoming, offset, hit_distance) LeavingOrigin(surface, incoming, offset, hit_distance)
+#define PATH_BEHIND(position, normal, behind) (behind)
+#endif
+
 // Whether the four neighbours lie on the pixel's surface (`normal`: its plane): not a corner, crack or edge, where the
 // normal from the depth can be wrong.
 bool PlanarOf(float4 position, float3 normal, Neighbours neighbours) {
