@@ -188,6 +188,7 @@
 - [ ] ATN Q-S2-1 (module depth, pick a) / Q-S2-2 ([OURS] 30 ray start, pick a) asked 10:5x. Owner: ATN.
 - [ ] Deep read MCMC / Conditional ReSTIR (S\coord_1216\deep_mcmc_conditional_1216.md): MCMC = LATER conditional U9n arm (T1-T3); Conditional = NO; RR boiling-filter note for the next U3d / U9n design round (R-1865). Owner: coord.
 - [ ] Ray cones (LATER, look call for ATN) / hashed alpha (NO) deep read done; alpha-test 'gap' was wrong (RTXPT also reads mip 0). Owner: coord.
+- [ ] R-1878 PT refs (3.9 GPU-min): whole frame F-B12 closest by 1.75 pp of ~19 %; near ground ours closest (0.1 % vs 1.1 %); the reference misses the feed's far light (ranges 10 m / 2 m). Pick: keep ours. ATN asked. Check other PT-ref judges for the same far-range blind spot. Owner: coord.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
