@@ -368,6 +368,10 @@ template <typename PTContextType>
 void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI_PathTracerRandomContext random,
                    inout RAB_PathTracerUserData user_data) {
   const bool initial = user_data.path_type == RTXDI_PTPathTraceInvocationType_Initial;
+#if defined(MUTANT_REPLAY_SEED)
+  // K-U9-0's control (b_u3d_1215 5.4): a replay one draw off its seed walks another path (must break the "> 2" class).
+  if (!initial) RTXDI_GetNextRandom(random.replayRandomSamplerState);
+#endif
   const float4 shade = float4(KeptShade(), light_kept[1].w);  // w: the sun's light known
   // The radiance cache's add (PathRadiance's): an initial path's first surface nobody saw and the light found past it.
   float3 radiance = 0.f;

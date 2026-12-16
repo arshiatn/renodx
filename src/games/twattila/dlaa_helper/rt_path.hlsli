@@ -1319,6 +1319,10 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     CacheAdd(unseen_position, unseen_normal, (radiance - radiance_before) / unseen_throughput);
   }
 #endif
+#if defined(MUTANT_BRIDGE_PATHRADIANCE) && defined(UNIFIED_PT)
+  // U9-0's control (tests only; b_u3d_1215 5.1 W0 / B3): the mode's PathRadiance x 1.0625 must move the unified routes' dumps.
+  radiance *= 1.0625f;
+#endif
   return radiance;
 }
 
