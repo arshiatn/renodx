@@ -136,6 +136,12 @@
   -GameAffinity, gates per row, -OnlyCells; tables rebuilt (dv2_cells.tsv, 18 cells).
 - [ ] 12-16 04:05 RERUN (owner: coord): -OnlyCells SBD32,CTBD32 + the 4 R-1876 rows, pid 36884, ~1 h 45 min; then M7b + R-1867 WH3 check.
 
+- [x] 12-16 05:5x Game runs DONE: Discord v3 all valid after reruns (30 + 2 WPR + 4 d32 + 4 R-1876 controls; 4 script bugs fixed, one
+  post-data validity change named to ATN; R-1876); zip Downloads\attila64_discord_v3_1216.zip. WH3 patched by Steam 12-09 (buildid
+  27229048): R-1867 key check not run, new row R-1923. M7b Tales not run (needs computer-use grant = ATN awake).
+- [ ] 12-16 05:5x AGENTS (owner: coord): helper merge R-1867 + P14 -> helper 126; U3d brief + judge (R-1865); S8 PT DI wiring (R-807);
+  Fable checks of R-1878 / R-938; disk deletes R-1920. Report + all questions to ATN at 08:25 (check-in 08:07).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
