@@ -211,6 +211,7 @@
 - [x] R-1815 merged: helper_ab_1201 -> acc95e6da, atn-mods e4de5c7d0; branches + worktrees deleted. LEFT: ATN's look on the after-RR reflection clips (looks round). Owner: coord.
 - [ ] S8 timing Fable check: 6 MUST (decision rule, G3 frames, recorder twin Agility, self-tests, tags); G3 likely ~0.4 ms vs 0.10 bar; S8 riders move to the next batch. R-1940 -> re-read R-1878's 4 arms after the fix (ATN 11:2x). Owner: coord.
 - [ ] U6f Fable check: 7 MUST (visibility reuse not RTXDI's, cell-centre pick loses light, dark bias unstated, camera cut 1 frame late in game, depth offset units, equal time, lag bar unmeasurable) -> v3 text pass after the batch; U6f questions after v3. Owner: coord.
+- [ ] R-1925 TED reader built (a24819fb), self-test PASS, print only: within-scene only (no adaptation), paper vs code alpha / beta mismatch, pair form not worst case; ATN asked: stimuli.mat download (230.8 MB), pair vs video cube; ColorVideoVDP (MIT, HDR-aware) as the next compare. Owner: ATN / coord.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
