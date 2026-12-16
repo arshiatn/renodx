@@ -740,8 +740,13 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
 // f23d665ca, whose TorchLight covers every light), not a fixed 32, because a fixed 32 would cut 8 of night40's 40
 // lights that the T2 candidate sums: a bias by construction, not a finding.
 // Every surface two-sided, as the helper's HitNormal (RefNearest's `inside` unused: the route model, not the integral).
+// R-938's control build keeps the signature and code before R-938 (its DXIL R-1815's: B-H), so no `old_route` there.
+#if defined(CONTROL_CONTACT_SHADE)
+float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, float first_range, uint2 texel, uint sample_index, inout uint overflow) {
+#else
 float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, float first_range, bool old_route, uint2 texel, uint sample_index,
                         inout uint overflow) {
+#endif
   float3 radiance = 0.f;
   float3 throughput = 1.f;
   float3 leaving_normal = 0.f;  // past the first vertex: the surface the ray left
@@ -768,7 +773,11 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
       break;
     }
     const float3 hit = origin + direction * hit_distance;
+#if defined(CONTROL_CONTACT_SHADE)
+    if (vertex == 0u) throughput *= RefContactShade(hit_distance);
+#else
     if (old_route && vertex == 0u) throughput *= RefContactShade(hit_distance);
+#endif
 #if defined(PATH_SEGMENT)
     const bool relearn = vertex <= path_bounces && RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
 #else
