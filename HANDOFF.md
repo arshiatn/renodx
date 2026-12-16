@@ -192,6 +192,7 @@
 - [ ] Flicker metric TED = ADOPT as one shared reader (new bars + prints only); waits for ATN's ppd + frame-rate picks, the paper's units and CPU checks on the kept u0 frames. Volumetric papers: no change to U6f's method, edits sent to the U6f design agent. Owner: coord.
 - [ ] Remix audit done (23 items, 0 old-over-SDK picks): U6f grid = Remix presets (Ultra 1/4 x 48), camera-cut reset, cap 2, 128-frame only -> sent to the U6f design agent; R-323 order-free matching when it un-parks; docs-page cites -> code lines. Owner: coord.
 - [ ] Paper-to-plan map done (S\coord_1216\paper_plan_map_1216.md): 15 verdicts in pick order + sweep / audit notes on R-1835, R-1863, R-804, R-856, R-1865. ATN asked: flicker ppd + frame rate. Owner: coord.
+- [ ] R-938 ready for GPU (5d871c432, B-H PASS, bars 3100B463, judge 143299A8, ~116 GPU-min); waits for ATN's GPU word. Owed: judge check (Fable + Opus), B-4 harness switches (merge gate), B-6 reader. Owner: coord.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
