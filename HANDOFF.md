@@ -182,6 +182,13 @@
 - [ ] ATN (10:4x, on a 90-min train): "let the current subagents keep working, save handoff and plan then and only work on the deep read and audits for now ... I can tell you later to continue the GPU plan later again". So: running agents finish their current step (R-1815 B-tests, R-938 build to 'ready for GPU', S8 census + batch trim, S8 Nsight design, U6f design, Opus check of the U3d ruling); NO new GPU-plan step starts (R-938 GPU tests, U9-0 rebase, R-1878 PT refs, U3d judge round, batch start) until ATN says. Work now: the five paper deep reads + the Remix audit, then one paper-to-plan map. Owner: coord.
 - [ ] Open ATN questions: R-1878 PT refs first (~5 GPU-min) or close; batch start after trim; Q-S2-1 / Q-S2-2 after the Opus check. Owner: coord.
 
+### 12-16 10:5x coord: U3d Opus check, MCMC deep read
+
+- [ ] Opus check of the U3d step-2 ruling (designs\opus_u3d_step2_ruling_check_1216.md 58ce0bc8): 7 AGREE / 6 AMEND / 0 REJECT. New MUST N1 = code fix C4 (contact shade from the ray start on both sides) before any equivalence data; J-e MUST, kind-10 cell, converter FP16 step, [OURS] 30 texts. Waits for ATN's GPU-plan go. Owner: coord.
+- [ ] ATN Q-S2-1 (module depth, pick a) / Q-S2-2 ([OURS] 30 ray start, pick a) asked 10:5x. Owner: ATN.
+- [ ] Deep read MCMC / Conditional ReSTIR (S\coord_1216\deep_mcmc_conditional_1216.md): MCMC = LATER conditional U9n arm (T1-T3); Conditional = NO; RR boiling-filter note for the next U3d / U9n design round (R-1865). Owner: coord.
+- [ ] Ray cones (LATER, look call for ATN) / hashed alpha (NO) deep read done; alpha-test 'gap' was wrong (RTXPT also reads mip 0). Owner: coord.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
