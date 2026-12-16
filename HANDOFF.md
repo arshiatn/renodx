@@ -261,6 +261,7 @@
 - [ ] 19:2x: R-1865: SAVE (ATN 19:2x): running at save = U6f helper half, U6f harness rig, Fable B-6 / B-7 ruling, S2 R-955 design, S5 U4 / U5 brief; they finish, then nothing new until ATN's 23:00 word -> burst S\coord_1216\queue_2300_1216.md (A1 Fable U9n check ready now; A2 / A3 / B1 / B2 when their inputs hand back; C phase 2s; D paper designs R-1930 / R-1931 + R-1929 zero-cost check; E S3 code only on his yes). Open ATN items: Q-U9n-1 (pick b), R-938 B-1 numbers + B-3 call + 40-torch look, Sol / Caesar texts, next game batch. Owner: coord.
 
 ## Working with ATN
+- 12-16 19:3x ATN: Ultra NO agent cap again (19:0x 3 + 1 removed); nothing new until his ~23:00 word, then launch everything in queue_2300_1216.md.
 - 12-16 19:2x ATN: NO new agents until his 23:00 word; the running ones finish. At his word: launch every ready row of S\coord_1216\queue_2300_1216.md at once (Fable / Opus checks, rulings, reviews, design text; code only on his yes; GPU only after he's done gaming) to use the weekly before the 24:00 reset. Else 3 + 1 (memory feedback_agent_cap_1205).
 - 12-16 19:0x ATN: agent cap 3 + 1 Sonnet on the Ultra account too, once the 8 agents running at 19:0x finish (no new start until fewer than 3 run), until he lifts it (memory feedback_agent_cap_1205).
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
