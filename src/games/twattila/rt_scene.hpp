@@ -2779,8 +2779,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .label = "Path Tracing Bounces",
           .section = section,
           .tooltip = "How many more surfaces a light path follows where the camera sees nothing (behind you, behind walls).\n"
-                     "What is on screen already carries every bounce, so there is little to see: at 2, slightly darker light\n"
-                     "out of closed-in places.",
+                     "What is on screen already carries every bounce, so there is little to see: at 2, a little more light\n"
+                     "under roofs and in closed-in places.",
           .min = 1.f,
           .max = 2.f,
           .format = "%d",
