@@ -235,6 +235,7 @@
 - [ ] 18:2x: R-1865: U9n MUST write Path-Traced Ambient own_sky (rt_path.hlsli:1961) or keep PathTraceTexel once its module host replaces it in the player frame (est_rootcause.md: else open-sky brightening beside occluders). Est fix (test-only lab kernel) + K re-run agent running. Owner: coord (U9n design).
 - [ ] 18:4x: R-1885: ATN 18:3x: FrameBridge = just turn it off -> add-on writes upscaling=0 in Sol's settings.txt while our DLSS helper is installed (agent fb_off_1216 running; merge after review). Texts v3 (Sol 1880 / Caesar 1579 chars: no credit ask to Caesar; Caesar told our plugin already writes A1 over 7.7.1 and steps aside on other versions). Caesar zip credit line removed (sha d396f860); Sol zip README + crash section (sha d29be94a). Owner: coord.
 - [ ] 18:4x: R-1885: keep the PDB of every shipped plugin / add-on build (crash dumps from players need it); measured build PDB: S\prediscord_1214\b1\final_3531359c\renodx_attila64.pdb. Owner: coord.
+- [ ] 18:5x: R-1885: ATN 18:5x: the 12-07 crash goes in Sol's zip (crash_1.3.56: dump + log; 1.3.56, no PerfFix, no plugin; sound code Attila+36ff893, call chain via the PerfFix / Sound Guard spot) + a crash paragraph in Sol's text (v4, 1989 chars). Sol zip sha 00a4f760 (1,032,286 B). Copy-ready texts: Downloads\Sol_message_20261216.txt / Caesar_message_20261216.txt. ATN sends everything when back home (after his OK on the texts). Owner: ATN.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
