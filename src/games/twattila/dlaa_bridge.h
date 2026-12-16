@@ -391,10 +391,9 @@ constexpr uint32_t RT_PATH_REUSE_BALANCED_RAYTRACED = 1u << 29;
 // Retired (R-1815): Sky Light at Path End's bit. No add-on sends it since the row went (a path now ends with one more
 // ray, RTXPT's way); older add-ons may, and the helper's test-rows builds still read it. The value stays taken.
 constexpr uint32_t RT_PATH_TAIL_SKY = 1u << 30;
-// Short Ray Light Fix (Experimental; a path-traced Light Bounce request's, older helpers ignore it): a path's first surface
-// nearer than 0.3 m takes the paths' own light (its sun and lights, the path going on), not the screen's, which lacks that
-// face's own bounce at a narrow gap or junction; ReSTIR GI keeps such a sample's stored light (R-575 (b),
-// dlaa_helper/rt_path.hlsli SHORT_RANGE).
+// Retired (R-938): Short Ray Light Fix's bit. No add-on sends it since the row went; helpers from R-938 on ignore it (a
+// path segment within the cache's reach takes no screen or cache answer at every vertex, always on); older add-ons may
+// send it. The value stays taken.
 constexpr uint32_t RT_PATH_SHORT_RANGE = 1u << 31;
 // Reflection flags (Shared::rt_reflection_flags, a reflections request's; older helpers ignore them). Grazing-Angle
 // Reflections (Experimental): a pixel's lobe turned toward the view up to n.v 0.05, not 1e-3 (the helper's reflection

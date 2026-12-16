@@ -3053,7 +3053,7 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
                                        "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDetail", "RayTracedReuseLean", "RayTracedReuseNear", "RayTracedReuseBalanced", "RayTracedReflectionSamples",
                                        "RayTracedReflectionReuse", "RayTracingDenoiser", "RayTracedAoReblur", "RayTracedLeafMicromaps",
                                        "RayTracedGpuMicromaps", "RayTracedFastLeafShadows", "RayTracedDebugView", "RayTracedSceneTest",
-                                       "RayTracedDebugLog", "RayTracedGrassShadowFix", "RayTracedPathShortRange"}) {
+                                       "RayTracedDebugLog", "RayTracedGrassShadowFix"}) {
       if (setting->key == key) setting->is_visible = [] { return false; };
     }
     if (setting->key.empty() && setting->label == "Record Ray Tracing Profile (30 s)") setting->is_visible = [] { return false; };
