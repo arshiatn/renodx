@@ -226,6 +226,8 @@
 - [x] 16:0x: R-1940 DONE: Basic fix merged (helper_ab_1201 54551a45c, +0.185 ms pass, gain under Near +0.25 / +1.10 / +0.20 pp), tooltip merged (atn-mods c5f8476a2), game census found no hidden solids; R-1878 final: ours stays default. Owner: coord.
 - [ ] F-B3 look A/B (R-1878; r1940_arms_* lab worktrees kept, 2.5 GB) in the looks round. Owner: ATN.
 - [ ] 16:3x: R-938 GPU run STARTED 16:37 detached (pid 40540, run_r938_gpu_1216.ps1 on r938c_1216 0edc5dfd1 = r938b on helper 54551a45c; 17 builds re-pinned, byte gate only R-1940 headers; ~131.5 GPU-min + 8.4 if B-3 recheck, ~43 GB; B-7 skipped = BLOCKED, needs helper control build) -> progress r938_1216\gpu_run_1216\progress.log; judge after. U3d delta fix round (single writer) running: fixes + pre-pin reads + re-pin + K job. Owner: coord.
+- [ ] 17:4x: R-1885 / R-1925 / R-1871: ATN 12-16 evening asks: h5py 3.16.0 installed (user site; read stimuli.mat with python -E -P), TED vs stimuli check running; Discord legend PNG done (Downloads\attila64_discord_v3b_1216.zip, sha 74161c3f); Sol + Caesar texts v2 (S\coord_1216\sol_caesar_msgs_1216b.md, Sol 1781 / Caesar 1318 chars, NOT sent: ATN OKs + sends); Sol zip (measured plugin e0f6ffb3 + README + LICENSE + tables) README agent running; Caesar F8 fix + new zip agent running; report S\coord_1216\atn_report_1216_eve.md. Owner: coord.
+- [ ] 16:5x: R-938 GPU run B2 stop root-caused (junction 4,416 < 10,000 floor); resumed pid 7832 -From B3 -Hold B2n; after it ends: apply the B-2 band ruling (fable_r938_b2_junction_1216 + Opus A1-A4), CPU re-judge B-2, then B-2n (~210 GPU-s). Owner: coord.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
