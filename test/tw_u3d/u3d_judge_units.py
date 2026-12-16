@@ -1,32 +1,51 @@
 """U3d judge for B1 (look-key rows), B5 (P-U3d parameters), B6 (smoke, resets, removal) and B8 (VRAM census):
-b_u3d_1215.md 5.0, 5.3 and 5.10 (R-1865). Conventions and exit codes: u3d_common.py.
+b_u3d_1215.md 5.0, 5.3 and 5.10 (R-1865). Conventions, job.log pins (S5: judge, u3d_common, bars and pins sha8s
+before data), the mode lines and the one run rule: u3d_common.py.
 
 Usage: python -I u3d_judge_units.py <B1|B5|B6|B8> <pins.json> <bars.json> <job folder>
 
-bars.json (pinned by sha before data; the judge prints its sha8):
+bars.json (pinned by sha before data; the judge prints its sha8). The sets the brief fixes are minimums in code (M3):
+the bars file may add to them, never drop.
   "sdk": {"restirpt_cpp": <path>, "user_interface_cpp": <path>}  B5 refuses (INVALID) other bytes than 0099490C / A881DEE8
-  "unit_offset": n            [OURS] 25: maxBounceDepth = PathTracingBounces + n (written before data)
+  "unit_offset": n            [OURS] 25: maxBounceDepth = PathTracingBounces + n (written before data; one key for B5 and
+                              the kq judge's B9, S13)
   "neighbor_offset_count": n  the PT offsets buffer's count (F: NeighborOffsetCount, 2 B an offset, RG8_SNORM)
-  "arms": [...], "rows": [...]          B5's dumps (arms of 3.2's harness, reuse rows of section 0)
-  "key_runs": [...], "module_runs": [...]   B1: runs made with LightBounceResolutionUnderRR=1 / with the key unset
-  "events": [...], "smoke_run", "control_run", "lookkey_run", "moving_run"   B6
-  "census": {"<label>": [w, h], ...}, "prev_gbuffer_bytes_per_texel": 0 when the previous G-buffer exists already  B8
+  "b5_cell": {"render": [w, h], "rays": n, "bounces": n}   the job's declared cell: the dumps' render.* / player.* must
+                              equal it (N8)
+  "arms": [...], "rows": [...]          B5's dumps; minimum arms fc, s, 0, u, t, i; rows matched, near, lean, raytraced,
+                              basic (3.2's harness, section 0's Q10 (c) rows; arm n is on ATN's ask)
+  "key_runs": [...], "module_runs": [...]   B1: runs made with LightBounceResolutionUnderRR=1 / with the key unset;
+                              minimum one of each
+  "events": [...], "smoke_run", "control_run", "lookkey_run", "moving_run"   B6; minimum events: entry, cut, size,
+                              stream, scene, gap, new_scene (A10.1, hab UNIFIED_EVENT_*), rr_away_back, removal,
+                              recording_load, row_switch (Medium <-> Fast)
+  "census": {"<label>": [w, h], ...}, "prev_gbuffer_bytes_per_texel": 0 when the previous G-buffer exists already  B8;
+                              minimum 1080p 1920 x 1080, 1440p 2560 x 1440, 4k 3840 x 2160, each also "_matched"
 
 Job folder (besides job.log, u3d_common's contract):
-  B1: <run>_helper.log; a run with the key on logs "LightBounceResolutionUnderRR=1" once when the helper reads it.
+  B1: <run>_helper.log; the helper logs "LightBounceResolutionUnderRR=<0|1>" when it reads the key; the last such line
+      is the run's key (N9; none = unset). Key runs: every kernels line names its twin (+gi_twin=), no +pt_module.
+      Module runs: every kernels line +pt_module set=rr. A line against that is the bar's FAIL; the run's structure
+      (one entry, no leaves inside, a line without set / row / arm) is the one run rule's INVALID.
   B5: params_<arm>_<row>_f<1|3>.txt (build u3d) and params_ctl_medium_f<1|3>.txt (build ctl_nonrr): the bytes uploaded
       to the GPU after every setter, one "name = value" a line: RTXDI_PTParameters' members by path (reservoirBuffer.*,
       bufferIndices.*, initialSampling.*, decorrelation.*, reconnection.*, temporalResampling.*, hybridShift.*,
       boilingFilter.*, spatialResampling.*; pads left out), runtime.neighborOffsetMask / activeCheckerboardField /
       frameIndex, and four host lines: render.width, render.height, player.rays, player.bounces. Floats as decimals
-      of the float32 bytes, enums as their integers.
-  B6: <run>_helper.log with the lab readback's lines "PTSMOKE event=<name> frame=<n> maxM0=<m> maxM2=<m>" (the first
-      module frame after each event), "PTSMOKE nonfinite=<count>" (once at the run's end) and the module's memory line
-      "[TW ray tracing] pt_module memory ..." (once).
-  B8: census_<label>[_matched]_helper.log: "PTALLOC render <w>x<h>", "PTALLOC <resource> <bytes>" for reservoirs,
-      dup_map, smoothed_0, smoothed_1, sample_ids, pt_neighbor_offsets, selection (Matched only), prev_gbuffer (when
-      new), and "PTALLOC twin_gi_reservoirs <bytes> <allocated|released>". Bytes are the logical sizes (a buffer's
-      byte width; a texture's width x height x texel bytes); a heap size may follow as "heap=<bytes>" (printed).
+      of the float32 bytes, enums as their integers. A value that is no number = INVALID; a non-finite float = FAIL
+      (it is not the table's).
+  B6: <run>_helper.log with the lab readback's lines "PTSMOKE event=<name> frame=<n> maxM0=<m> maxM2=<m> maxDup=<d>
+      maxSmooth=<s>" (the first module frame after each event; maxDup / maxSmooth = the largest duplication-map byte and
+      smoothed-map value read before that frame's passes: the reset list's maps, S2), "PTSMOKE nonfinite=<count>"
+      (once at the run's end) and the module's memory line "[TW ray tracing] pt_module memory ..." (once). The smoke and
+      control runs leave and enter the module by design (RR away and back, a recording load): their events are their
+      non-vacuity, so the one-entry rule is not applied to them; their mode lines must parse.
+  B8: census_<label>[_matched]_helper.log: the run's kernels line (+pt_module set=rr row=medium / matched arm=fc),
+      "PTALLOC render <w>x<h>", "PTALLOC <resource> <bytes>" for reservoirs, dup_map, smoothed_0, smoothed_1,
+      sample_ids, pt_neighbor_offsets, selection (Matched only), prev_gbuffer (when new), and "PTALLOC
+      twin_gi_reservoirs <bytes> <allocated|released>". Bytes are the logical sizes (a buffer's byte width; a texture's
+      width x height x texel bytes); a heap size may follow as "heap=<bytes>" (printed). A module resource logged twice,
+      or the twin "allocated" twice without "released" between, is a double allocation: FAIL (S3).
 """
 import math
 import os
@@ -34,31 +53,49 @@ import re
 import struct
 import sys
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from u3d_common import Verdicts, kernel_lines, load_pins, pin_problems, sha256_file, text  # noqa: E402
+import u3d_common as uc  # noqa: E402
+
+REQUIRED_ARMS, REQUIRED_ROWS = ("fc", "s", "0", "u", "t", "i"), ("matched", "near", "lean", "raytraced", "basic")
+REQUIRED_EVENTS = ("entry", "cut", "size", "stream", "scene", "gap", "new_scene", "rr_away_back", "removal", "recording_load",
+                   "row_switch")
+REQUIRED_CENSUS = {"1080p": [1920, 1080], "1440p": [2560, 1440], "4k": [3840, 2160]}
+KEY = re.compile(r"LightBounceResolutionUnderRR=(\d+)")
 
 bar, pins_path, bars_path, folder = sys.argv[1].upper(), sys.argv[2], sys.argv[3], sys.argv[4]
-pins, pins_sha = load_pins(pins_path)
-bars, bars_sha = load_pins(bars_path)
-v = Verdicts(f"u3d units judge {bar}; job {os.path.basename(os.path.normpath(folder))}, pins {pins_sha}, bars {bars_sha}")
-log = lambda run: text(os.path.join(folder, f"{run}_helper.log"))  # noqa: E731
+pins, pins_sha = uc.load_pins(pins_path)
+bars, bars_sha = uc.load_pins(bars_path)
+v = uc.Verdicts(f"u3d units judge {bar}; job {os.path.basename(os.path.normpath(folder))}, pins {pins_sha}, bars {bars_sha}")
+job = uc.file_pin_problems(folder, __file__, bars_path, pins_path)
+log = lambda run: uc.text(os.path.join(folder, f"{run}_helper.log"))  # noqa: E731
+
+
+def merged(required, extra):
+    """The brief's minimum, then the bars file's additions (M3: the bars may add, never drop)."""
+    return list(required) + [x for x in extra or () if x not in required]
+
 
 if bar == "B1":
     # 5.0 (Opus check 3, changed for Q9 (a)): key rows run the twin, name it, no " +pt_module"; module rows need the key
-    # unset and show " +pt_module" with its set, row and arm (non-vacuity, 5.0).
-    problems = pin_problems(folder, pins, ["u3d"])
-    for run in bars["key_runs"] + bars["module_runs"]:
-        lines, key = kernel_lines(log(run)), "LightBounceResolutionUnderRR=1" in log(run)
-        if not lines:
-            v.add("INVALID", f"B1 {run}", "no kernels line (run missing or did not start)")
-        elif run in bars["key_runs"]:
-            v.judge(f"B1 {run}", problems + ([] if key else ["the key is not logged on"]),
-                    [f"kernels line '{k['names']}' {'+pt_module' if k['module'] else 'names no twin'}" for k in lines
-                     if k["module"] or not k["twin"]], f"twin {sorted({k['twin'] for k in lines})}, no +pt_module")
+    # unset and show " +pt_module" with its set (rr), row and arm (non-vacuity, 5.0).
+    problems = job + uc.pin_problems(folder, pins, ["u3d"])
+    key_runs, module_runs = bars.get("key_runs") or [], bars.get("module_runs") or []
+    if not key_runs or not module_runs:  # M3: at least one key run and one module run
+        v.add("INVALID", "B1 runs", f"key runs {key_runs}, module runs {module_runs} (want >= 1 of each)")
+    for run in key_runs + module_runs:
+        body = log(run)
+        structure, _ = uc.run_problems(body, run, module=uc.ANY)
+        lines, keys = uc.kernel_lines(body), KEY.findall(body)
+        key = bool(keys) and keys[-1] == "1"  # N9: the last key line
+        if run in key_runs:
+            v.judge(f"B1 {run}", problems + structure + ([] if key else ["the key is not logged on (last key line)"]),
+                    [f"kernels line '{k['tail']}' {'+pt_module' if '+pt_module' in k['tail'] else 'names no twin'}" for k in lines
+                     if "+pt_module" in k["tail"] or not k["twin"]], f"twin {sorted({k['twin'] for k in lines}, key=str)}, no +pt_module")
         else:
-            v.judge(f"B1 {run}", problems, (["run with the key on"] if key else []) +
-                    [f"kernels line '{k['names']}' without +pt_module" for k in lines if not k["module"]],
-                    f"+pt_module {sorted({(k['set'], k['row'], k['arm']) for k in lines})}, key unset")
+            v.judge(f"B1 {run}", problems + structure, (["run with the key on"] if key else []) +
+                    [f"kernels line '{k['tail']}' without +pt_module set=rr" for k in lines if not k["module"] or k["set"] != "rr"],
+                    f"+pt_module {sorted({(k['set'], k['row'], k['arm']) for k in lines}, key=str)}, key unset")
 
 elif bar == "B5":
     def jenkins(a):  # L Source\RtxdiUtils.cpp:182-192 (ReSTIRPT.cpp:207, :240: uniformRandomNumber = JenkinsHash(frameIndex))
@@ -69,12 +106,21 @@ elif bar == "B5":
         return a
 
     def parse(name):
-        rows = {}
-        for line in text(os.path.join(folder, name)).splitlines():
+        """({field: value}, [problems]): ints as ints, decimals as floats; a value that is no number is a problem."""
+        rows, bad = {}, []
+        for line in uc.text(os.path.join(folder, name)).splitlines():
             key, sep, value = line.partition("=")
-            if sep:
-                rows[key.strip()] = float(value) if "." in value or "e" in value.lower() else int(value)
-        return rows
+            if not sep:
+                continue
+            value = value.strip()
+            try:
+                rows[key.strip()] = int(value)
+            except ValueError:
+                try:
+                    rows[key.strip()] = float(value)
+                except ValueError:
+                    bad.append(f"{name}: {key.strip()} = '{value}' is no number")
+        return rows, bad
 
     # The shipped set (fc, all rows off), literals with their source: L = ReSTIRPT.cpp (0099490C), F = UserInterface.cpp
     # (A881DEE8), F SceneRenderer.cpp:992-997 (age rejection off whenever a duplication map is needed).
@@ -128,17 +174,24 @@ elif bar == "B5":
         # Lean = F Fast's module fields (:366-383): Temporal mode; L:264-269 (slots alternate on frameIndex & 1)
         "lean": {"spatialResampling.numDisocclusionBoostSamples": 2},
     }
+    cell = bars.get("b5_cell") or {}
+    render, rays, bounces, offsets = cell.get("render"), cell.get("rays"), cell.get("bounces"), bars.get("neighbor_offset_count")
+    declared = isinstance(render, list) and len(render) == 2 and all(isinstance(x, int) and x > 0 for x in render + [rays, bounces]) \
+        and isinstance(bars.get("unit_offset"), int) and isinstance(offsets, int) and offsets > 0
+    HOST = {"render.width": render[0], "render.height": render[1], "player.rays": rays, "player.bounces": bounces} if declared else {}
 
     def expected(arm, row, got):
-        want = BASE | DELTA[arm] | DELTA[row] | {k: got[k] for k in got if k.split(".")[0] in ("render", "player")}  # host inputs
-        w, h, f = got.get("render.width", 0), got.get("render.height", 0), got.get("runtime.frameIndex", 0)
-        depth = got.get("player.bounces", -99) + bars["unit_offset"]  # [OURS] 25's unit rule
-        want |= {"initialSampling.numInitialSamples": got.get("player.rays", -1), "initialSampling.maxBounceDepth": depth,
+        """The table for (arm, row) at the declared cell (N8: the host inputs are the job's, not the dump's)."""
+        want = BASE | DELTA[arm] | DELTA[row] | HOST
+        f = got.get("runtime.frameIndex", 0)
+        f = f if isinstance(f, int) else 0
+        w, h, depth = HOST["render.width"], HOST["render.height"], HOST["player.bounces"] + bars["unit_offset"]  # [OURS] 25's rule
+        want |= {"initialSampling.numInitialSamples": HOST["player.rays"], "initialSampling.maxBounceDepth": depth,
                  "initialSampling.maxRcVertexLength": depth + 1, "hybridShift.maxBounceDepth": depth,  # F :396, :2274
                  "hybridShift.maxRcVertexLength": depth + 1,  # F :2280-2284 (library default 3 / 5, L:70-71)
                  "reservoirBuffer.reservoirBlockRowPitch": -(-w // 16) * 256,  # RtxdiUtils.cpp:127-138, block 16
                  "reservoirBuffer.reservoirArrayPitch": -(-w // 16) * 256 * -(-h // 16),
-                 "runtime.neighborOffsetMask": bars["neighbor_offset_count"] - 1,
+                 "runtime.neighborOffsetMask": offsets - 1,
                  "temporalResampling.uniformRandomNumber": jenkins(f), "runtime.frameIndex": f}
         if row == "lean":  # L:264-269
             want |= {"bufferIndices.initialPathTracerOutputBufferIndex": f & 1, "bufferIndices.temporalResamplingInputBufferIndex": 1 - (f & 1),
@@ -146,17 +199,27 @@ elif bar == "B5":
                      "bufferIndices.spatialResamplingOutputBufferIndex": 0, "bufferIndices.finalShadingInputBufferIndex": f & 1}
         return want
 
-    same = lambda a, b: struct.pack("<f", a) == struct.pack("<f", b) if isinstance(a, float) or isinstance(b, float) else a == b  # noqa: E731
+    def same(a, b):
+        """Equal uploads: floats by their float32 bytes (a non-finite float equals nothing); ints exactly."""
+        if isinstance(a, float) or isinstance(b, float):
+            return uc.finite(a, b) and struct.pack("<f", a) == struct.pack("<f", b)
+        return a == b
+
     diff = lambda a, b: sorted(k for k in a.keys() | b.keys() if k not in a or k not in b or not same(a[k], b[k]))  # noqa: E731
-    problems = pin_problems(folder, pins, ["u3d", "ctl_nonrr"])
+    problems = job + uc.pin_problems(folder, pins, ["u3d", "ctl_nonrr"])
+    problems += [] if declared else ["bars: b5_cell {render: [w, h], rays, bounces}, unit_offset or neighbor_offset_count not"
+                                     " declared as positive integers (N8)"]
     for key, want in (("restirpt_cpp", "0099490C"), ("user_interface_cpp", "A881DEE8")):
         path = bars.get("sdk", {}).get(key, "")
-        if not os.path.exists(path) or sha256_file(path)[:8].upper() != want:
+        if uc.sha8(path) != want:
             problems.append(f"{key} {path or 'not named'} is not sha8 {want} (the table's source)")
-    fc = parse("params_fc_medium_f1.txt")
-    for arm, row in [(a, "medium") for a in bars["arms"]] + [("fc", r) for r in bars["rows"] if r != "medium"]:
-        f1, f3 = parse(f"params_{arm}_{row}_f1.txt"), parse(f"params_{arm}_{row}_f3.txt")
-        own = problems + [f"no params_{arm}_{row}_f{n}.txt" for n, d in ((1, f1), (3, f3)) if not d]
+    fc, _ = parse("params_fc_medium_f1.txt")
+    items = [(a, "medium") for a in merged(REQUIRED_ARMS, bars.get("arms"))] + \
+        [("fc", r) for r in merged(REQUIRED_ROWS, bars.get("rows")) if r != "medium"]
+    for arm, row in items:
+        (f1, bad1), (f3, bad3) = parse(f"params_{arm}_{row}_f1.txt"), parse(f"params_{arm}_{row}_f3.txt")
+        own = problems + bad1 + bad3 + [f"no params_{arm}_{row}_f{n}.txt" for n, d in ((1, f1), (3, f3)) if not d]
+        own += [] if arm in uc.ARMS and arm in DELTA and row in uc.ROWS and row in DELTA else [f"unknown arm {arm} or row {row}"]
         if not own and f3.get("runtime.frameIndex") != f1.get("runtime.frameIndex", -9) + 2:
             own.append(f"frame indices {f1.get('runtime.frameIndex')} / {f3.get('runtime.frameIndex')} are not module frames 1 / 3")
         wrong = [] if own else [f"f{n} {k}: {d.get(k)} (want {expected(arm, row, d).get(k)})" for n, d in ((1, f1), (3, f3))
@@ -167,8 +230,9 @@ elif bar == "B5":
                 f"{len(f1)} fields as the table; differs from fc in {diff(f1, fc) if fc else '?'}")
     # Control: the (false) set under RR differs from the table in exactly the 8 RR fields (L:48-49, :87-89, :98, :112-113);
     # judged against the literal table, not against the fc dump, so a wrong fc does not move the control's verdict.
-    ctl = parse("params_ctl_medium_f1.txt")
-    own, want = list(problems) + ([] if ctl else ["no params_ctl_medium_f1.txt"]), expected("fc", "medium", ctl) if ctl else {}
+    ctl, bad = parse("params_ctl_medium_f1.txt")
+    own = list(problems) + bad + ([] if ctl else ["no params_ctl_medium_f1.txt"])
+    want = expected("fc", "medium", ctl) if not own else {}
     if own:
         v.add("INVALID", "B5 control CONTROL_PT_PARAMS_NONRR", "; ".join(own))
     elif not diff(ctl, want):
@@ -179,62 +243,94 @@ elif bar == "B5":
 
 elif bar == "B6":
     # 5.3 smoke (d_g6 9.7 on the module route); the observable (Fable S4): on the first module frame after each event
-    # max(M0) = max(M2); the lab control keeping the history across a cut reads max(M0) > max(M2).
-    EVENT = re.compile(r"PTSMOKE event=(\S+) frame=(\d+) maxM0=(\d+) maxM2=(\d+)")
-    problems = pin_problems(folder, pins, ["u3d", "ctl_keep_history"])
-    smoke, control = log(bars["smoke_run"]), log(bars["control_run"])
-    events = {m[1]: (int(m[3]), int(m[4])) for m in EVENT.finditer(smoke)}
-    rows = {k["row"] for k in kernel_lines(smoke) if k["module"]}
+    # max(M0) = max(M2) >= 1 (no history taken, something sampled) and the reset list's maps read 0 (S2); the lab control
+    # keeping the history across a cut reads max(M0) > max(M2).
+    EVENT = re.compile(r"PTSMOKE event=(\S+) (.*)$", re.M)
+    FIELDS = re.compile(r"^frame=(\d+) maxM0=(\d+) maxM2=(\d+) maxDup=(\d+) maxSmooth=(\S+)$")
+    problems = job + uc.pin_problems(folder, pins, ["u3d", "ctl_keep_history"])
+    smoke_run, control_run = bars.get("smoke_run"), bars.get("control_run")
+    smoke, control = log(smoke_run), log(control_run)
+
+    def events_of(body, name):
+        """({event: (m0, m2, dup, smooth)}, problems): a line in another form or an event logged twice = a problem."""
+        out, bad = {}, []
+        for m in EVENT.finditer(body):
+            f = FIELDS.match(m[2].strip())
+            if not f:
+                bad.append(f"{name}: PTSMOKE event={m[1]} line '{m[2].strip()}' not in the form of the contract")
+            elif m[1] in out:
+                bad.append(f"{name}: event {m[1]} logged twice (S2)")
+            else:
+                out[m[1]] = (int(f[2]), int(f[3]), int(f[4]), float(f[5]) if re.fullmatch(r"[-+0-9.eE]+|nan|inf", f[5]) else math.nan)
+        return out, bad
+
+    events, own = events_of(smoke, "smoke")
+    own = problems + own + [f"no event line for {e}" for e in merged(REQUIRED_EVENTS, bars.get("events")) if e not in events]
+    own += [f"{e}: max(M2) {x[1]} (want >= 1: nothing was sampled)" for e, x in events.items() if x[1] < 1]
+    for run, body in ((smoke_run, smoke), (control_run, control)):
+        own += [f"{run}: {k['problem']}" for k in uc.kernel_lines(body) if k["problem"]] + ([] if body else [f"{run}: no helper log"])
+    rows = {k["row"] for k in uc.kernel_lines(smoke) if k["module"]}
     nonfinite = [int(n) for n in re.findall(r"PTSMOKE nonfinite=(\d+)", smoke)]
-    own = problems + [f"no event line for {e}" for e in bars["events"] if e not in events]
     own += [] if nonfinite else ["no 'PTSMOKE nonfinite=' line (run did not end)"]
     own += [] if {"medium", "lean"} <= rows else [f"module rows {sorted(r for r in rows if r)} (want medium and lean: the row switch)"]
-    fails = [f"{e}: max(M0) {m0} != max(M2) {m2} (history taken)" for e, (m0, m2) in events.items() if m0 != m2]
+    fails = [f"{e}: max(M0) {x[0]} != max(M2) {x[1]} (history taken)" for e, x in events.items() if x[0] != x[1]]
+    fails += [f"{e}: maxDup {x[2]}, maxSmooth {x[3]} (want 0: the maps not reset)" for e, x in events.items() if x[2] or not x[3] == 0]
     fails += [f"{sum(nonfinite)} non-finite texels"] if sum(nonfinite) else []
     fails += [f"memory line {smoke.count('pt_module memory')} times (want once)"] if smoke.count("pt_module memory") != 1 else []
-    for run, want_module in ((bars["lookkey_run"], False), (bars["moving_run"], True)):
-        lines = kernel_lines(log(run))
-        if not lines:
-            own.append(f"{run}: no kernels line")
-        elif any(k["module"] != want_module for k in lines) or not want_module and not all(k["twin"] for k in lines):
+    for run, want_module in ((bars.get("lookkey_run"), False), (bars.get("moving_run"), True)):
+        structure, _ = uc.run_problems(log(run), run, module=uc.ANY)
+        own += structure
+        lines = uc.kernel_lines(log(run))
+        if lines and (any(("+pt_module" in k["tail"]) != want_module for k in lines) or not want_module and not all(k["twin"] for k in lines)):
             fails.append(f"{run}: {'the twin runs' if want_module else 'the module runs or the twin is not named'}")
-    caught = [e for e, m0, m2 in ((m[1], int(m[3]), int(m[4])) for m in EVENT.finditer(control)) if m0 > m2]
-    if own:
-        v.add("INVALID", "B6 smoke", "; ".join(own))
-    elif fails:
-        v.add("FAIL", "B6 smoke", "; ".join(fails))
-    elif not caught:
-        v.add("UNJUDGED", "B6 smoke", "the keep-history control reads max(M0) = max(M2) at every event: it did not fire")
-    else:
-        v.add("PASS", "B6 smoke", f"{len(events)} events start empty, rows {sorted(rows)}, 0 non-finite, memory line once;"
-              f" control caught at {caught}")
+    ctl_events, bad = events_of(control, "control")
+    own += bad
+    caught = [e for e, x in ctl_events.items() if x[0] > x[1]]
+    v.judge("B6 smoke", own, fails, f"{len(events)} events start empty with the maps at 0, rows {sorted(rows)}, 0 non-finite,"
+            f" memory line once; control caught at {caught}",
+            silent=[] if caught else ["the keep-history control reads max(M0) = max(M2) at every event: it did not fire"])
 
 elif bar == "B8":
-    # 5.3 census (Fable S5): the CPU formula = the helper's allocation log to the byte.
+    # 5.3 census (Fable S5): the CPU formula = the helper's allocation log to the byte; one allocation a resource (S3).
     ALLOC = re.compile(r"PTALLOC (\S+) (\d+)(?: (allocated|released))?(?: heap=(\d+))?")
-    problems = pin_problems(folder, pins, ["u3d"])
-    for label, (w, h) in bars["census"].items():
+    problems = job + uc.pin_problems(folder, pins, ["u3d"])
+    census = dict(REQUIRED_CENSUS)
+    for label, size in (bars.get("census") or {}).items():
+        if label in census and census[label] != size:
+            problems.append(f"bars census {label} {size} is not the brief's {census[label]}")
+        census.setdefault(label, size)
+    offsets = bars.get("neighbor_offset_count")
+    problems += [] if isinstance(offsets, int) and offsets > 0 else ["bars: neighbor_offset_count not a positive integer"]
+    for label, (w, h) in census.items():
         pitch = -(-w // 16) * 256 * -(-h // 16)  # RtxdiUtils.cpp:127-138 (block 16)
         texels = w * h
         want = {"reservoirs": pitch * 3 * 64,  # F RtxdiResources.cpp:175-177; ReSTIRPTParameters.h:62-73 (64 B), ReSTIRPT.h:24 (3)
                 "dup_map": texels * 2, "smoothed_0": texels * 2, "smoothed_1": texels * 2,  # F RenderTargets.cpp:133-143
-                "sample_ids": texels * 4, "pt_neighbor_offsets": bars["neighbor_offset_count"] * 2}  # F RtxdiResources.cpp:113
+                "sample_ids": texels * 4, "pt_neighbor_offsets": (offsets or 0) * 2}  # F RtxdiResources.cpp:113
         if bars.get("prev_gbuffer_bytes_per_texel"):
             want["prev_gbuffer"] = texels * bars["prev_gbuffer_bytes_per_texel"]
         for matched in ("", "_matched"):
             run = f"census_{label}{matched}"
             body = log(run)
-            got = {m[1]: (int(m[2]), m[3], m[4]) for m in ALLOC.finditer(body)}
+            structure, _ = uc.run_problems(body, run, module=("rr", "matched" if matched else "medium", "fc"))
+            got = {}
+            for m in ALLOC.finditer(body):
+                got.setdefault(m[1], []).append((int(m[2]), m[3], m[4]))
             need = want | ({"selection": pitch * 4 * 4} if matched else {})  # F RtxdiResources.cpp:184-185 (4 neighbours, 4 B)
-            twin, _ = got.pop("twin_gi_reservoirs", None), got.pop("render", None)
-            own = problems + ([] if f"PTALLOC render {w}x{h}" in body else [f"no 'PTALLOC render {w}x{h}' line"])
-            own += [] if twin and twin[1] else ["no twin_gi_reservoirs state line"]
-            wrong = [f"{k}: {got[k][0] if k in got else 'missing'} (want {n})" for k, n in need.items() if got.get(k, (None,))[0] != n]
+            twin, _ = got.pop("twin_gi_reservoirs", []), got.pop("render", None)
+            renders = set(re.findall(r"PTALLOC render (\d+x\d+)", body))
+            own = problems + structure + ([] if renders == {f"{w}x{h}"} else [f"render lines {sorted(renders)} (want one {w}x{h})"])
+            own += [] if twin and all(t[1] for t in twin) else ["no twin_gi_reservoirs state line"]
+            wrong = [f"{k}: {got[k][0][0] if k in got else 'missing'} (want {n})" for k, n in need.items() if got.get(k, [(None,)])[0][0] != n]
             wrong += [f"unexpected {k}" for k in got if k not in need]
-            if twin and twin[1] == "allocated" and twin[0] != texels * 64:  # 2 x 32 B a texel (5.3, 6)
-                wrong.append(f"twin_gi_reservoirs {twin[0]} allocated (want {texels * 64})")
+            wrong += [f"{k} allocated {len(x)} times (S3)" for k, x in got.items() if len(x) > 1]
+            wrong += [f"twin_gi_reservoirs allocated twice without released between (S3)" for a, b in zip(twin, twin[1:])
+                      if a[1] == b[1] == "allocated"]
+            last = twin[-1] if twin else None
+            if last and last[1] == "allocated" and last[0] != texels * 64:  # 2 x 32 B a texel (5.3, 6)
+                wrong.append(f"twin_gi_reservoirs {last[0]} allocated (want {texels * 64})")
             v.judge(f"B8 {run}", own, wrong, f"{sum(need.values()):,} B module ({sum(need.values()) / 1e9:.3f} GB), twin"
-                    f" {twin[1] if twin else '?'}; heap sizes {sum(int(g[2]) for g in got.values() if g[2]) or 'not logged'}")
+                    f" {last[1] if last else '?'}; heap sizes {sum(int(g[0][2]) for g in got.values() if g[0][2]) or 'not logged'}")
 else:
-    sys.exit(f"bar {bar}: B1, B5, B6 or B8")
+    v.add("INVALID", f"bar {bar}", "unknown bar (B1, B5, B6 or B8)")
 v.finish()
