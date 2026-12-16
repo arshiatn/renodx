@@ -39,6 +39,9 @@
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
+#if !defined(PT_LAB_IDENTITY)
+  PathTraceTexel(id.xy);  // rt_path_probe_unified's frame (rt_path.cs_6_5.hlsl:33-34): own_sky and the radiance cache as in the twin's launches
+#endif
   probe_running = true;  // ProbeKind(): the probe mode's kind (the furnace's, PATH_BOUNCES's reference depth)
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
   if (!RAB_IsSurfaceValid(surface)) {
