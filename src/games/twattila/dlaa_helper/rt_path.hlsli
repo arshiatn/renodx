@@ -1060,11 +1060,13 @@ float FirstRange();  // below (R-117 (b)'s tail ray); the other builds keep hab'
 #define TAIL_OPEN_TIMES
 #endif
 // R-1815 (d_r1815_1216.md rev 2 (a)): a path's last surface that nothing answers (no screen, own cache or SHaRC) adds its
-// own sun and lights, then one more ray: a miss brings the sky, a hit the screen's, the own cache's or SHaRC's answer
-// under the same length gates, else nothing (PATH_SEGMENT: PATH_VERTICES = PATH_BOUNCES + 1). src: RTXPT 1.9.0
-// PathTracerHandleHit.hlsli:361-376 (the cache asked at the stopping hit), :396-414 (then clean truncation), PathTracer.hlsli
-// :36-41; SHaRC 1.8.3 Integration.md:143. dev: the segment's sky at MIS weight 1 (our sky has no NEE, escaping rays only).
-// The controls keep hab's loop bound (the same tokens).
+// own sun and lights, then one more ray: a miss brings the sky, a hit a known answer, else nothing (PATH_SEGMENT:
+// PATH_VERTICES = PATH_BOUNCES + 1). src: RTXPT 1.9.0 PathTracerHandleHit.hlsli:361-376 (SHaRC asked at the stopping hit,
+// past its voxel diagonal), :396-414 (then clean truncation), PathTracer.hlsli:36-41; SHaRC 1.8.3 Integration.md:143.
+// dev: the segment's sky at MIS weight 1 (our sky has no NEE, escaping rays only). ours (existing): the segment's hit also
+// takes HitLight's routes, as every hit does: the screen's light (no length gate until R-938) and the own cache's (from a
+// cell's size away, SHaRC's rule); the screen holds a seen surface's whole light at no ray, and a surface past
+// bounce_range reads as sky as at every vertex. The controls keep hab's loop bound (the same tokens).
 #if defined(CONTROL_PATH_TAIL_KEPT) || defined(MUTANT_TAIL_X3) || defined(LAB_PATH_END_NO_SEGMENT)
 #define PATH_VERTICES PATH_BOUNCES
 #define RELEARN_VERTEX_AND
@@ -1232,7 +1234,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     }
 #endif
 #if defined(PATH_SEGMENT)
-    // The extra segment's hit: the screen's or a cache's answer above, else nothing (no NEE, no emission, no next ray).
+    // The extra segment's hit: SHaRC's answer above (RTXPT's), the screen's or the own cache's (ours, existing: HitLight's
+    // routes at every hit), else nothing (no NEE, no emission, no next ray).
     if (vertex > PATH_BOUNCES) break;
 #endif
     const float3 albedo = HitAlbedo(position, normal);
