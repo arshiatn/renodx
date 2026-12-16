@@ -312,7 +312,7 @@ struct FileRow {
   std::optional<std::string> text;  // the file's value; none: not in the file
   bool editable = false;
   // Writes only its first choice (Off): FrameBridge's upscaling while on beside our helper (ATN: "FrameBridge shown
-  // forced off with our helper").
+  // forced off with our helper"). The add-on writes its Off once at the first present (ATN 12-16).
   bool off_only = false;
 
   // The same reading as `other` (the pending note: the file now against this start's): another spelling of the same
@@ -576,7 +576,8 @@ enum class WriteResult : uint8_t {
 };
 
 // Writes `row`'s value (an editable row's: a choice's index or the count) into `file`, its owner's way. Only a
-// player's change writes, and no other key is removed.
+// player's change writes (and the add-on's one Off of an off_only row at the first present), and no other key is
+// removed.
 // - settings.txt: Sol's settings_put (S28 picker.c:72-92): no write when the value is already the same (strcmp); else
 //   every non-empty line not naming the key kept in order (the key's older lines and empty lines go), `key=value`
 //   appended, each line ended with CRLF as his text-mode fopen "w" writes "\n". Sol's own write keeps 31 lines; this
