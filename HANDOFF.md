@@ -225,6 +225,7 @@
 - [ ] 15:4x: R-1940 follow-up: S0 = harness hidden test solids (not game), arms on valid starts: ours stays default; spatial Basic fix r1940_basic_1216 54551a45c (+0.185 ms pass, reported to ATN), final 4-arm re-run + Balanced tooltip (r1940_tip_1216) running, then merge to helper_ab_1201; game-recording hidden-solid census running. R-938: Opus check done (5 AGREE / 4 AMEND), judge-fix round running (single writer; sun 30 [OURS] + twin-row mask for B-4). U3d: judge 419345b28 + job round done, Fable delta check running, then re-pin + K job. Owner: coord.
 - [x] 16:0x: R-1940 DONE: Basic fix merged (helper_ab_1201 54551a45c, +0.185 ms pass, gain under Near +0.25 / +1.10 / +0.20 pp), tooltip merged (atn-mods c5f8476a2), game census found no hidden solids; R-1878 final: ours stays default. Owner: coord.
 - [ ] F-B3 look A/B (R-1878; r1940_arms_* lab worktrees kept, 2.5 GB) in the looks round. Owner: ATN.
+- [ ] 16:3x: R-938 GPU run STARTED 16:37 detached (pid 40540, run_r938_gpu_1216.ps1 on r938c_1216 0edc5dfd1 = r938b on helper 54551a45c; 17 builds re-pinned, byte gate only R-1940 headers; ~131.5 GPU-min + 8.4 if B-3 recheck, ~43 GB; B-7 skipped = BLOCKED, needs helper control build) -> progress r938_1216\gpu_run_1216\progress.log; judge after. U3d delta fix round (single writer) running: fixes + pre-pin reads + re-pin + K job. Owner: coord.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
