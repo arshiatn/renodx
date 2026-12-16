@@ -2,7 +2,48 @@
 
 ## Next release: notes draft
 
+- Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
+
+## Dev, Radiance Cache Depth (2026-12-15; built only, not stamped, not installed, not run in game)
+
+- New: **Radiance Cache Depth (Experimental)** (`RayTracedSharcDepth`; 2 / 3; default 2), with SHaRC Radiance Cache:
+  3 passes SHaRC's learned light back one path step further (NVIDIA RTXPT's setting). In tests the same in early
+  frames and mixed once settled; about 0.06 ms heavier at 4K on an RTX 5090. Needs the new helper; older helpers stay
+  at 2.
+
+## Dev, Bounce History Check and Faster AO (2026-12-11; built only, not stamped, not installed, not run in game)
+
+- New: **Bounce History Check (Experimental)** (`RayTracedBounceHistory`; Default / RTXDI / kajiya; default Default):
+  how bounce light checks what it kept from past frames. RTXDI skips the check (faster); kajiya refreshes it (only
+  with Balanced ReSTIR Light on).
+- Changed: NRD's AO (Ray Tracing Denoiser NRD, or REBLUR under Ray Reconstruction) reads each AO ray's hit distance,
+  NVIDIA's input for it. Needs the new helper; older helpers keep the old AO.
+- New: **Faster AO (Experimental)** (`RayTracedFasterAo`; Off / On; default Off): the old, cheaper AO input: up to 4 ms
+  faster in forests, slightly darker on sides and under objects. Shown only while NRD's AO runs (not with Path-Traced AO).
+
+## Dev, Balanced ReSTIR Light Basic by default (2026-12-11; built only, not stamped, not installed, not run in game)
+
+- Changed: Balanced ReSTIR Light (Experimental) is now Basic by default and in the RT/PT preset: Path Tracing's
+  ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier. A row saved at Off is cleared once; a saved Raytraced stays.
+- Changed: add-ons without the Balanced ReSTIR Light row (Ryse, Shogun 2, R.U.S.E.) path trace with Basic too.
+- Unchanged: Ray Tracing Denoiser was already NRD by default in every add-on with this page; R.U.S.E. keeps Built-in.
+
+## Dev, Water Ray Reconstruction Guide (2026-12-11; built only, not stamped, not installed, not run in game)
+
+- Changed (64-bit): with Ray-Traced Water Reflections on, Ray Reconstruction reads the water with NVIDIA's guide by
+  default (brighter at grazing angles, as every other surface): the DLSS-RR integration guide's specular albedo
+  (3.4.2, its Appendix "Specular Albedo Calculation").
+- New (64-bit): Water Ray Reconstruction Guide (Experimental) in the anti-aliasing's More Options, with Ray
+  Reconstruction on: NVIDIA (default), Constant (the earlier look) or Faded (NVIDIA's on still water, Constant where the
+  water moves a display pixel a frame or more, at every render scale).
+- Dev: with Faded, a traced frame (FrameTrace) writes the water's motion census, the water pixels by display pixels a
+  frame.
+
+## Dev, Ray Reconstruction before tone mapping (2026-12-11; built only, not stamped, not installed, not run in game)
+
+- Changed: Denoise Before Tone Mapping (Experimental) is now on by default (64-bit): Ray Reconstruction cleans the
+  scene's light before tone mapping, NVIDIA's order.
 
 ## Dev, faster torch shadows (2026-12-08; built only, not stamped, not installed, not run in game)
 
@@ -2154,7 +2195,8 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
   (SMAA's presets; CMAA2's edge thresholds), Extra Sharpness (CMAA2). twattila/anti_aliasing.hpp: compute after the
   tone mapper (the replaced t00-t10's on_drawn, before the UI) on its RGBA16F target at the display's size: copy ->
   SMAA 1x (smaa/SMAA.hlsl, MIT, unchanged; aa_smaa_*.cs via SMAA_CUSTOM_SL, its quality macros from the constants) or
-  CMAA2 (cmaa2/CMAA2.hlsl, Apache 2.0, marked change: CMAA2_RUNTIME_SETTINGS; on a linear BT.2020 copy, only its changed
+  CMAA2 (cmaa2/CMAA2.hlsl, Apache 2.0, marked changes: CMAA2_RUNTIME_SETTINGS; since 2026-12-11 (R-1807) LoadSourceColor clamps to the frame, as
+  Intel's Gather paths, where its default path 1 read 0 past it; on a linear BT.2020 copy, only its changed
   pixels converted back) -> copy back. WARP (tools\tw\warp_tests\aa\aa_test.cpp): only edge pixels change, wide-colour
   pixels bit-exact, CMAA2 stable over frames. Only the chosen method's storage is allocated.
 - Screen-space shadows: Softness (sss_blur.cs: 3 x 3 taps 1-3 px apart, same surface only), Contrast, Hard Shadow

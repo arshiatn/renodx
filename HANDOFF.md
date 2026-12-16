@@ -1,90 +1,140 @@
 # Handoff (RenoDX, ATN's mods): live log
 
-**How this file works (ATN 12-01 cleanup; 12-10 weekly cleanup hcw_1210):**
-- THE plan = C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\round_notes\all_plans_1127.md (the ONE plan file): every open task (section 0
-  rules, 10 / 10 (add) ATN questions incl. A-01..A-63, 11 HANDOFF audit items, 12 rows R-001..R-1782 incl. 12.13 = items the 12-10 cleanup recovered,
-  13 = the Fable queue). Work from the plan; this file is only the running log of the current round.
-- History: HANDOFF_ARCHIVE_3.md = this file exactly as it was at 5f0927b4d (12-01..12-10, 1,965 lines; 'H3 <line>' pointers); HANDOFF_ARCHIVE_2.md =
-  this file at bf9fd581c (12-01, 27,865 lines; 'H <line>' pointers); HANDOFF_ARCHIVE.md (11-15). Plan history: round_notes\all_plans_history.md (done
-  rows), all_plans_rowhistory_1210.md (old row texts + stale blocks of the 12-10 cleanup), all_plans_history_1201.md.
-- Audit that made this cut: tools\tw\testbin\scratch\hcw_1210\ (10 TSVs, compact\, STATE_apply.md: every open item has a home); 12-01: scratch\hca_\.
+**How this file works (ATN 12-01 cleanup; weekly cleanups hcw_1210 (12-10) + hcw_1215 (12-15)):**
+- THE plan = C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\round_notes\all_plans_1127.md (the ONE plan file; ATN 12-15: no other plan .md, the old
+  ones start with 'ARCHIVED 12-15 (hcw_1215)' or 'DATA for ...'): every open task (section 0 rules, 10 / 10 (add) ATN questions incl. A-01..A-63, 11 HANDOFF
+  audit items, 12 rows R-001..R-1900 incl. 12.13 / 12.14 = items the 12-10 / 12-15 cleanups recovered, 13 = the Fable queue). Work from the plan; this
+  file is only the running log of the current round.
+- History: HANDOFF_ARCHIVE_4.md = this file exactly as it was at 0853d2785 (12-10..12-15, 2,929 lines; 'H4 <line>' pointers) + at its end, from H4 2933,
+  the 70 lines added 12-15 19:2x-19:5x (git 0853d2785..9c9e1896a); HANDOFF_ARCHIVE_3.md = this file at 5f0927b4d (12-01..12-10; 'H3 <line>');
+  HANDOFF_ARCHIVE_2.md = this file at bf9fd581c (12-01; 'H <line>'); HANDOFF_ARCHIVE.md (11-15). Plan history: round_notes\all_plans_history.md (done
+  rows), all_plans_rowhistory_1215.md + all_plans_rowhistory_1210.md (old row texts + stale blocks of the two cleanups), all_plans_history_1201.md.
+- Audit that made this cut: tools\tw\testbin\scratch\hcw_1215\ (10 TSVs, compact\, hcw15_items.py, STATE_apply.md: every open item has a home);
+  12-10: scratch\hcw_1210\; 12-01: scratch\hca_\.
 - New hand-backs / decisions: append under 'Current round' below AND add / close the plan line, then commit + push.
 
-## State 12-11 05:06 (owner: coord unless named)
+## Current round (12-15 weekly cleanup, Ultra)
 
-- [ ] ATN 12-11 ~04:55: no new agents; he restarts the PC, then we continue. CPU + GPU plans and b11 still wait for his word.
-- [ ] DONE 12-11 (log coord_\after_audits_1211.md; plan all_plans_1127.md, plan_check CLEAN):
-  - All 7 Fable xHigh re-checks (blind):
-    - R-1783 / 1784 / 1785 / 1796 / 1798 / 1799: APPROVE WITH NITS, 0 MUST;
-    - R-1801: FIX FIRST, 1 MUST in test/tw_helper_lifetime/fg_memory.ps1 (says 'no growth' even when FG never started) -> new row R-1810.
-    - SHOULDs (tests / comments) sit in each row's 12-11 05:05 note.
-    - R-1784 Pack Warm: lab missed its floor and showed no gain: parks (off by default), line for ATN.
-  - fx1807 CMAA2 edge fix: branch fx1807_1211 be263965d (4K PASS, mutant killed); NOT merged.
-  - fx1808 R11G11B10 rounding fix: branch fx1808_1211 e5c11e94e (bias -0.5 % -> ~0.1 %, mutant killed); NOT merged.
-  - dx1809 PT Ambient cache design: d_r1809_1211.md 7307d714 (reflection reads keep cells alive).
-  - R-1558 dropped (branch kept); 34 drop-candidate branches deleted (backups refs/backup/deleted_1211/*); 5 local-only branches pushed.
-- [ ] NEXT after the restart (each waits for ATN's go):
-  - reviews (Opus xHigh + Sonnet High) of fx1807 / fx1808 / d_r1809, then one fresh merger;
-  - fix lanes for R-1810 + the re-check SHOULDs.
-  - fx1807 / fx1808 worktrees hold bin / external JUNCTIONS: delete them alone first.
+- [ ] 12-15 ~19:2x ATN (Ultra, no agent cap): "Let's finish these first then I tell you to continue the GPU plan": first the paused / stopped work
+  and his list; the GPU plan, R-1878, the U3d implementer (R-1865), rrv-6 (R-970) and the game batches (R-1876 incl.) wait for his word (owner: coord).
+- [x] IN FLIGHT 12-15 ~20:1x (owner: coord): R-907 part A MERGED atn-mods dc91ccff8 19:57 (left: branch / worktree deletes, links alone first;
+  R-907); R-1863 OMM helper fix (Opus High on sdk_1214_helper -> helper 124, all four smoke parts rerun, code review, merge; M7 Tales rows + NIT #989
+  before sdk_1214 -> atn-mods; R-1863); R-1867 ONE Opus xHigh check of the amendment (then apply, reruns, Nsight cost, merge; R-1867); ms35lmem
+  Fable xHigh on the free API (R-1824 L5; then ONE Opus check; gates R-811); P14 NS-P14 (~30 GPU min; then the always-on fix cost to ATN; R-801);
+  disk + unmerged inventory written (scratch\disk_1215\inventory.md; SAFE deletes = coord; ASK = R-1886).
+- [x] NEXT (owner: coord): the independent checker (Opus xHigh, read only) + a fresh 'anything lost?' check of this cleanup, fixes from both
+  (R-1879); the coord's held notes (scratch\hcw_1215\coord_pending_1215.md) go in after this commit.
+- [ ] ATN's open questions (plan 10 (add) '12-15 cleanup' list): Discord v2 re-run pins (a) / (b), threads n = 2 / 3, R-1876 builds lane
+  first or later (R-1876); merged branches mass delete (R-1882, list scratch\hcw_1215\merged_branches_1215.txt) + the never-merge /
+  unmerged ones (R-1883); U3d dropped G6 code + 27 RR twins + W-G6a-i: keep or drop (R-1881); R-1849pt a1..a4 (R-1849); Rome II
+  Hue Clip look (R-1887); disk ASK list (R-1886); R-954 Flush-off A/B (R-1890). Answered 12-15 19:39: Agility 1.621.0 OMM = (a)
+  the helper fix (R-1863).
+- [ ] The 12-15 cleanup moved every open item into the plan: 86 OPEN notes in 41 rows + 22 new rows R-1879..R-1900 (plan 12.14; ONE
+  package each = R-1885, SmokeTransmittance = R-1880, r1862_1214 = R-1884); 87 rows compacted, 35 ticked, 81 done lines archived.
 
-### Earlier state 12-10 19:42
-- [ ] ASK ATN BEFORE CONTINUING (ATN 12-10 ~18:10): the CPU + GPU plans resume only on his word; no Fable jobs until then.
-- [ ] DONE since 16:44:
-  - Hang window: SHaRC 1.8.3 arms a-d PASS (no hang); R-952 keeps the geometry index buffer; WH3 9 / 9 runs no hang on buildid
-    27229048 (likely cured by the game update / driver).
-  - hg + hgfix: a fresh helper after a GPU reset brings DLSS FG back. Focused 4K proofs: GENERATING yes, FRESH-HELPER, RR_new and STORM
-    PASS. Merged into hab d39ae7c5c. Its add-on half reaches atn-mods with item (1).
-  - Unmerged sort (uaudit_1210, Opus xHigh): 98 branches. Merger round 8 (Opus xHigh) merged all 7 MERGE NOW branches:
-    - atn-mods 180159bd2: w1_vex + fixes, wh3so switches;
-    - hab d39ae7c5c: gop, ml1, g117, hgfix.
-  - Fable blind test (R-1794) on R-1797: High and xHigh both said "drop SAFE". xHigh found a real wall-base bias that High called noise.
-    ATN: 7 re-checks, all Fable xHigh (R-1783-85, R-1796 / 98 / 99, R-1801). Future GPU lanes get one only where needed (RT / PT / unified
-    PT / shader math).
-  - Water:
-    - route B b1 MATCH;
-    - PT Ambient settle cause = the radiance-cache 1800-frame cell drop (+1.4 % over ~30-34 s in a frozen frame);
-    - route A: ours == truth on the screen route; the A4 FAIL is judge masks;
-    - design rev 12 2efbf9ea APPROVED by rvwater9; its implementation waits for ATN's go.
-- [ ] ATN's word needed:
-  - drop R-1558 (Fable: SAFE; branch kept);
-  - delete 36 drop candidates + 11 stale branches;
-  - push the 5 local-only branches (ho_g07, ho_g05, ho_g05_v31_wip, ho_g18_sky, q5c_1201);
-  - fixes:
-    - CMAA2 edge darkening (off-frame loads read 0: 0.18 -> 0.152 at the frame's border);
-    - the R11G11B10 light copy truncation in WH3 / Pharaoh / Troy (reflections -0.5 %, blue -1.2 %);
-    - the PT Ambient cell-lifetime drift.
-- [ ] WAITS: b11 (R-1542) for the 7 Fable xHigh re-checks + ATN's 'run b11'; CPU implementations for Fable Medium; water rev 12 implementation;
-  d2r power on / off timing row (R-852).
-- [ ] Rules added 12-10: Debug build trees under tools\tw\testbin\scratch\<lane>\ (Bitdefender flagged a worktree Debug embed_file.exe);
-  the unmerged sort + its mergers on Opus xHigh; the test window always on top and refocused every frame.
-- [ ] Logs: tools\tw\testbin\scratch\coord_\after_audits_1210.md (every event); plan all_plans_1127.md (plan_check CLEAN 19:42).
+- [x] 12-15 20:2x HELD NOTES IN (scratch\hcw_1215\coord_pending_1215.md, now in their rows): R-907 MERGED dc91ccff8 + branches / worktree gone (R-907);
+  R-1863 OMM fix c3b358311 + review APPROVE WITH NITS, finish round running (R-1863); R-1867 Opus check AMEND, rerun running (R-1867);
+  P14 NS-P14 done, forest re-time next (R-801); disk SAFE 57.85 GB deleted + DLL hard links +339 GB C: / +56 GB D: (R-1886);
+  Discord v3 redo n = 2 + five columns + legend, R-1876 builds running, batch ~01:00-02:00 on ATN's word (R-1876); ms35lmem Fable on
+  the free API (R-1824). Memory: next free helper tag 125.
+- [x] 12-15 20:2x cleanup CHECKS RUNNING (owner: coord): independent checker -> scratch\hcw_1215\hcw_check.md and fresh 'anything
+  lost?' -> scratch\hcw_1215\fresh_check.md, both on frozen copies (after_*_e4cd.md); then fixes, then the full report to ATN (R-1879).
 
-## Current round (12-10 weekly cleanup -> b11)
+- [x] 12-15 20:2x DISCORD V3 PREPARED (texts_1215\discord_v3_1215.md + _main / _threads PNG + CSV; job discord_v2_1215\
+  run_discord_v2_1215.ps1, dry run exit 0): 26 fresh starts (2 a cell, 3 for ctb c / d) ~131 min, 1.56 GB C:; 12-14 = drift
+  check only (fresh range +- 2 sigma [OURS]); five new columns from existing logs (CPU ms, 0.1 % low, stutters > 2.5x median
+  [OURS], peak RAM, load s), grouped + legend (messages 1,719 / 1,012 / 1,769 chars). d (12-14): HDR10 + CPU rows, NO ray
+  tracing, no helper, DLSS off, zz_capture.addon64 loaded (test add-on players don't have). [x] a64_ab prep (Opus High):
+  lb7ctbcw / lb7ctbdw WPR kinds for -WprVolley + d without zz_capture if no check needs it (R-1876). [ ] after the batch: zip
+  of tables + legend + both replay files in Downloads; Sol / Caesar messages in Claude's own voice (R-1885).
 
-- [ ] 12-10 ~10:50 ATN (owner: coord): b11 is POSTPONED until the Fable reviews of the b11-path rows in plan section 13 (R-1783, R-1784, R-1785, R-1786, R-1787) are done after ATN's
-  Fable reset AND ATN says 'run b11'. Meanwhile as many GPU + CPU items in parallel as resources allow, ONE Opus xHigh merger per wave (merge backlog
-  R-1782). ~11:00: ONE plan file only: the Fable queue lives in plan section 13 (coord_\fable_queue_1210.md is a pointer now); the implementations that
-  remain wait for Fable Medium (c16p R-1597 / R-1598, SPF R-1658, leak R-1659, fill copy R-1660, Pack Warm redo R-1653, PrefetchLines fold R-1548).
-  b11 = R-1542 (its compact row carries the same note).
-- [ ] b11 path state at the 12-10 09:50 pause (H3 1949; owner: coord, lane T for G0 / b11; R-1542): c12c2 2fe70f071 DONE on Opus (gate 0 fail,
-  rvc12c2o APPROVE 0/1/4 + rvc12c2s APPROVE, mutants 11 / 11; Fable High review = R-1783; carries = R-1666). Train 6d NOT started (R-1547 / R-1548;
-  recipe: merge c12c2 onto train ad078a6e1, keep-both conflicts cpu_isa.hpp / los_lanes_test.cpp:772 / elf_sites_test.cpp:971, page fit re-run
-  (expect 0xe8b of 0xf40), git revert 710b56ff9 (PrefetchLines fold), regen + selftest + gate with tests in their own build dir + add-ons + G-1546
-  diff; Opus High). Lane T lt7 DONE: lt7_1210\g0_job.ps1 beb5a89b (7 starts / 56 min / 3.9 GB), 6c staged (plugin 9c79ab5d), b11_1209 b01d80cb.
-  Then: G0 + rehearsal (census + sample, PerfFixCensus=1) -> c16p pins (Fable Medium, R-1786) -> control DLLs (SQ0 = revert 6357158fc, PBW) -> stamp
-  -> G-1546 re-freeze (R-1546) -> backups -> b11 on ATN's word.
-- [x] DONE 12-10 10:40 / 10:41 (R-1667 closed): BLOCKER for every probe start (owner: coord): collide_d0.py A13 hits tests\soldier_pool_test.cpp:72-73 -> files under tests\ = host test
-  ('# info', no hit), then lane T's G0 dry run again (R-1667).
-- [ ] after ATN's 12-10 PC restart (owner: coord): CPU Set Setter one instance with the attila64 play-exe rule; GPU chain restarts only when jobs
-  are queued (R-1668: rule loaded after the 10:20 reboot, chains ran 11:19 / 13:02; only the one-instance check is left).
-- [ ] GPU items now (ATN ~10:50 'as many GPU + CPU items in parallel as resources allow'; owner: coord; builds / GPU jobs not during b11):
-  R-1558 Reflection Reuse C1-C3 code, R-907 merge + proof, R-1590 stage 0a, R-1593 tooling.
-- [ ] merges (owner: ONE Opus xHigh merger per wave): merge backlog R-1782 (branch / sha / gate per item) + helper_ab_1201 -> atn-mods R-1682 +
-  PC3b R-1661 (HELD for GC9 + GC3).
-- [ ] open ATN questions (owner: ATN; listed in plan 10 (add) under '12-10 cleanup'): R-1665, R-1669, R-1681, R-1712, R-1732, R-1734, R-1745, R-1747, R-1753, R-1754, R-838, R-1552, R-1658 (restored by the 12-10 fix), R-1805, R-1806 (12-10 final round); plus the A- rows still open in 10 (add).
-- [ ] the 12-10 audit's H-only open items are plan rows now (12.13: R-1661..R-1782; delete offers = R-1689, installs = R-1735); work them from the plan,
-  no boxes here (the plan is THE task list).
+- [x] 12-15 20:4x BATCH PREP (a64_ab not in git; backups .before_wprvolley_1215 / .before_sdr_1215): lb7ctbcw / lb7ctbdw WPR kinds
+  (-WprVolley unblocked); zz_capture out of d (NoZz; idle cost < 1 us a frame, not d's 2.3 ms); d32 cell (both CCDs, n = 2) via the
+  job's 'D32 CPU RULE SWITCH' block (test exe rule only -> All, schtasks End / Run CPUSetSetter per ATN 12-07, restore in finally +
+  marker file); 31 starts ~168 min (33 / ~180 min with -WprVolley + 3.4 GB ETL on D:); PFXA control exists now (+SMK / REC ~18 min),
+  CS1T / CS1P / CS1A blocked until CS1P. [x] d = the add-on's full SDR button setup (Rendering Mode SDR + preset + Output SDR, coord
+  pick: Output SDR alone keeps nearly all HDR10 GPU work) being seeded (R-1876).
+- [x] 12-15 20:3x CLEANUP CHECKER = FIX FIRST (scratch\hcw_1215\hcw_check.md; FIXED 21:1x, box below): MUST 1 R-1542 compact lost 'tpl step 19' + 'check
+  R-1546's 3 tooling edits'; MUST 2 the 16 per-game ARCHIVED plans' prose 'not done / left / pending' lists unchecked (troy:217
+  water clarity / caustics, wh1:258 Fog Strength, thrones:121 twins B pending) + the 5 C0-173 files -> one re-check row + ARCHIVED
+  lines; SHOULD R-026 'nothing since v1'; NITs. Fix round after the fresh check (live-file edits, never a rebuild) (R-1879).
+- [x] 12-15 21:1x CLEANUP FIX ROUND DONE (scratch\hcw_1215\fix_1215.md: one line per finding of hcw_check + fresh_check; plan_check
+  1477 ids / the 2 old problems; plan diff vs .before_hcwfix2_1215 LOST 0): MUST 1 R-1542 OPEN (15) lt7 carry 6 (tbl2_names step 19
+  never landed) + (16) R-1546's tooling (likely done, b11_judge.txt:48-50); MUST 2: the 16 archived per-game plans + 5 C0-173 files
+  read line by line (398 items: 183 done, 75 homed, 43 moot, 97 open) -> R-1901..R-1915, headers reworded / ARCHIVED; fresh: recdi
+  S-3 -> R-807, sun fog clip pair -> R-840 (33), R-1861 F2 + row text, R-846 (2), R-1623 Q1c-N5, R-828 H0, R-1874 GF8, R-1547
+  T-GAIN, R-1602, R-969 / R-1819 void starts; SHOULD R-026; NITs. [ ] ATN Q R-1916 (won't-get features of the archived plans + WH3
+  calls) goes into the full report to ATN (owner coord, R-1879).
+
+- [x] 12-15 21:1x HELD NOTES 2 IN (scratch\hcw_1215\coord_pending_1215.md 'Held 20:46', now in their rows): helper MERGED helper_ab_1201
+  28c665def, helper 125 BC36447C all smoke parts PASS, hab_merge_1213 junctions -> sdk_1214 externals (R-1863); R-1867 review APPROVE
+  WITH NITS, fix round + 2-version BLAS running (R-1867); PFXA + CS1P staged, SDR seed done, batch 34 starts ~207 min + M7 b (R-1876);
+  ms35lmem FAIL stands (Fable + Opus), ATN's pick (R-1824 / R-811). Memory: next free helper tag 126; free API ~$5.21 left.
+- [ ] IN FLIGHT 12-15 21:1x (owner: coord): R-1867 fix round (R-1867); the full report to ATN (R-1879).
+
+- [x] 12-15 21:2x P14 forest re-time alone = PASS (-0.084 ms; the first +0.089 ms REVIEW was contention); costs for ATN: T0nb +0.01 ms,
+  city lmem +0.15 MB; merge on his ruling (R-801). ATN 21:2x: 'give me every question then I decide everything' -> one numbered
+  list of every open ATN question (3 Opus readers, coord merge) (R-1879).
+
+- [x] 12-15 22:0x ATN's question list SENT (scratch\hcw_1215\q\atn_questions_1215.md + merge_map.tsv: 381 reader lines -> 29 Q + Q30 (350
+  merged branches), 75 looks after both plans, 198 closed by rules / earlier answers, 15 unsure); [ ] his answers -> rows (R-1879).
+- [ ] R-1867 round 2 fdb5084dc: Fable xHigh cache-judge check (free API r1867cj) -> ONE Opus check; delta review; cost re-run; then
+  test merge into helper_ab_1201. Next game batch: + WH3 drawn-grass key check (~2.5 min, designs\r1867_ingame_check_1215.md) (R-1867).
+
+- [ ] 12-15 22:0x ATN is gaming: GPU jobs held. R-1867 cost job on 31987720 stopped at 22:05 = VOID (kept, r1867g_* + VOID.txt);
+  ready on a quiet PC: cost_job.ps1 -FixHelper tw_dlaa_helper_fix3 -Scratch r1867g_ -Prefix r1867h_ -FirstSight -TimeoutS 240 (~4 GPU
+  min + ~14 min tables, 1.4 GB C:), then cost_table.py ... r1867h_ (designs\r1867_fix_1215.md 9.8) (R-1867).
+
+- [ ] 12-15 22:1x R-1867 round 2 delta review = APPROVE WITH NITS (designs\review_r1867_fix2_1215.md); round 3 (recorder used_frame,
+  place_dlls try/finally, NITs) running before the held KAT + cost chain; owed: NIT 3's two HLSL comments (rt_scene.hlsli:239,
+  rt_reference.cs_6_5.hlsl:294) in the next HLSL round (owner: coord) (R-1867).
+- [x] 12-15 22:1x HARD-LINK SAFETY (review finding: PS 5.1 Copy-Item -Force writes THROUGH a link into the read-only master):
+  memory note corrected; agent checks the 36 masters vs journal.tsv, finds risky stagers, guards them, adds
+  disk_1215\hardlink\check_masters.py for every pre-batch check (owner: coord) (R-1886).
+
+- [ ] 12-15 22:2x R-1867 round 3 DONE ab2f53d40 (pushed, not merged): helper fix4 40A57749 (0 warnings), CPU self-tests 48 / 48 + 12 / 12 +
+  place_dlls safety 11 checks. READY on a quiet PC (one chain, ~7 GPU min + 14 CPU min, 1.4 GB): powershell -NoProfile -ExecutionPolicy
+  Bypass -File D:\Dev\renodx\.claude\worktrees\r1867_1215\test\tw_r1867\gate_chain.ps1 (KATs, then cost if both judges clean); then the
+  Fable cache-judge ruling (r1867cj) + ONE Opus check, then test merge into helper_ab_1201 (owner: coord) (R-1867).
+
+- [x] 12-15 22:3x HARD-LINK SAFETY DONE (scratch\disk_1215\hardlink\safety_1215.md): 36 masters = journal sha256, read-only, 0 bad;
+  20 job stagers guarded with hl_guard.py (backups .before_hlguard_1215); coord added Everyone DENY (WD,AD) on the 36 masters (tested
+  first: -Force copies now fail, deletes / new links work; undo icacls /remove:d *S-1-1-0, list masters_acl_1215.txt). [ ] every game
+  batch: python -I ...\disk_1215\hardlink\check_masters.py first (owner: coord) (R-1886).
+
+- [ ] 12-15 23:3x R-1867 cache judge: Fable AMEND + Opus AMEND applied (87c8e2055, judge A5B5B52B, 26 / 26), diff check MATCH; post-data
+  stricter C2 clause named to ATN. READY on a quiet PC: gate_chain.ps1 (KATs fix4 40A57749, then the cost gate; exit 0 = merge
+  requirement holds), then test merge into helper_ab_1201 (owner: coord) (R-1867).
+
+- [x] 12-16 00:3x ATN answered all 30 (scratch\hcw_1215\q\atn_answers_1216.md; recorded in the plan, q\answers_applied_1216.md; new rows
+  R-1917..R-1922; Q8 rule in section 0 (add)); memory: API jobs capped at credit left minus $1, runner refuses -NoCap (ATN 12-16).
+- [x] 12-16 00:3x R-1867 gate chain on fix4 PASSED (P1 -1.892 ms, P2 -0.566 ms, 8 / 8 gate rows); branch deletes DONE (358 origin /
+  362 local, 0 errors; R-1921); NVIDIA + Sol drafts and the Q7 / Q10 / Q11 / Q14 / Q24 answers sent to ATN (R-1917, R-1918, R-1922).
+- [x] 12-16 00:34 GAME BATCH STOPPED 00:38 on ATN's word (agents were running; reruns fresh, see below). Was: Discord v3 -WprVolley (34 starts + 2 WPR, ~3.6 h, pid 15756, run_20261216_003452),
+  then R-1863 M7b Tales + R-1867 WH3 key check; after it: R-1867 merge (helper 126 + smoke), disk deletes per Q28 (R-1920), Discord
+  zip + packages (R-1885), then the GPU plan (R-1878, R-1865, R-970) (R-1876).
+
+- [x] 12-16 00:5x NVIDIA reports POSTED (NVIDIA/nvapi#33, NVIDIA-RTX/OMM#103, NVIDIA-RTX/SHARC#10, Streamline #86 comment); forum 5-7 wait
+  for ATN's NVIDIA forum login in the browser pane (R-1917). Sol record fixed: only the 12-09 sort note reached Sol and he answered;
+  v1 / crash log / 5 questions never sent -> a first send in Sol's package (R-1918). Q10 park, Q11 go / later / answered, Q14 picks,
+  Q24 backup on the Desktop (R-1922 done).
+- [ ] 12-16 00:5x NEXT (owner: coord): when the R-1878 + R-938 design agents hand back: check_masters, Discord v3 -WprVolley fresh (no agent
+  during it), M7b Tales, R-1867 WH3 key check; then R-1867 merge (helper 126), P14 merge, disk deletes (R-1920), Discord zip + packages
+  (R-1885); then the GPU plan: unified PT + PT DI + RT / PT first, parallel within the RAM floors (R-1876, R-1865).
+
+- [ ] 12-16 00:58 GAME BATCH RERUN STARTED (owner: coord; ATN: no agent of any kind until it ends): Discord v3 -WprVolley, WMI pid
+  29148, run_20261216_005840, ~219 min of starts (36 + SMK for PFXA / CS1P); check_masters 36 / 0 bad; R-1878 + R-938 designs done
+  (D\d_r1878_1216.md, D\d_r938_1216.md; reviews after the batches); forum reports skipped (ATN). Then M7b Tales + R-1867 WH3 check.
+
+- [ ] 12-16 01:0x ATN asleep; wants the report + ALL questions ready ~08:25 (owner: coord; one-shot check-in 08:07). Night order: the batch
+  (to ~04:40) -> M7b Tales + R-1867 WH3 key check -> agents: R-1867 merge (helper 126 + smoke), P14 merge, disk deletes (R-1920),
+  Discord zip, Sol first-send draft (R-1918), R-1878 / R-938 reviews, GPU plan unified PT + PT DI first (RAM floors). No PC restart.
+
+- [x] 12-16 04:02 Discord v3 batch DONE (run_20261216_005840): 30 Discord starts + 2 WPR valid; SBD32_r1 INVALID (check bug: line d keeps
+  logical 12-15, so -GameAffinity 0xFFFFFFFF read 0xFFFF0FFF) -> d32 skipped; PFXA refused (order bug: all gates first, F12 reads the
+  newest smoke = CS1P's) -> R-1876 rows skipped; dv2_read crashed ($first clobbered $FIRST). Fixed (.before_fix_1216): d32 without
+  -GameAffinity, gates per row, -OnlyCells; tables rebuilt (dv2_cells.tsv, 18 cells).
+- [ ] 12-16 04:05 RERUN (owner: coord): -OnlyCells SBD32,CTBD32 + the 4 R-1876 rows, pid 36884, ~1 h 45 min; then M7b + R-1867 WH3 check.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder

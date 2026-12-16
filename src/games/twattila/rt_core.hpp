@@ -171,14 +171,36 @@ struct Settings {
   bool path_ser = false;
   // SHaRC Radiance Cache (Experimental, with Path Tracing): NVIDIA's SHaRC for what the screen does not know.
   bool sharc = false;
+  // Radiance Cache Depth 3 (Experimental, with SHaRC; bridge RT_RESTIR_SHARC_DEPTH_3): SHaRC's update at propagation depth 3
+  // with cache resampling from depth 2, RTXPT 1.9.0's pair [NV: RTXPT Rtxpt\Shaders\Bindings\SharcBindings.hlsli:23-26];
+  // off: SHaRC's default depth 2 [NV: SHARC include\SharcCommon.h:94-99].
+  bool sharc_depth_3 = false;
   // Lean ReSTIR Reuse (Experimental, with Path Tracing; helper112, bridge RT_PATH_REUSE_LEAN): ReSTIR GI's reuse with fewer fetches.
   bool reuse_lean = false;
   // Near ReSTIR Reuse (Experimental, with Path Tracing; bridge RT_PATH_REUSE_NEAR): three neighbours within half the reach.
   bool reuse_near = false;
   // Balanced ReSTIR Light (Experimental, with Path Tracing; bridge RT_PATH_REUSE_BALANCED): 0 Off; 1 Basic, RTXDI's Basic bias
   // correction in ReSTIR GI's spatial merge, a sample's stored light kept when its history is checked again; 2 Raytraced, its
-  // ray-traced bias correction instead (RT_PATH_REUSE_BALANCED_RAYTRACED too).
-  uint32_t reuse_balanced = 0;
+  // ray-traced bias correction instead (RT_PATH_REUSE_BALANCED_RAYTRACED too). Basic by default (R-1817; Basic is RTXDI
+  // GI's default biasCorrectionMode, RTXDI-Library ReSTIRGI.cpp:38): what an add-on without the row traces with.
+  // Not RTXDI's Basic alone yet, in the helper:
+  // [OURS: Basic's second walk zeroes a neighbour whose Jacobian is outside 0.1-10 (rt_path.hlsli jacobian_cut, older code
+  // shared with the spatial merge); RTXDI's GI Basic has no Jacobian term there (GI/SpatialResampling.hlsli:122-177). No
+  // measurement behind it: moves to RTXDI's form in the helper (R-1812's J-kept arm).]
+  // [REF kajiya diffuse_validate.rgen.hlsl] Validate, the history's re-check with the light now (rt_path.hlsli Validate),
+  // runs in every mode; RTXDI GI has no validation pass. Off puts the light now in the stored light's place, kajiya's
+  // form too (its :89-90 write the re-traced radiance back); Basic and Raytraced keep the stored light (rt_d3d12.hpp
+  // "both or neither", 9d8b2708c), RTXDI GI's form: its reservoirs keep their stored radiance and never read it again
+  // (GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229).
+  // [OURS: Validate reads HitLight at the stored hit, with no 20 % hit-distance gate.]
+  // [OURS: tying the kept / refreshed choice to the bias mode, with no measurement: R-1847's PIC-REF (kept, refreshed,
+  // no Validate) picks.]
+  uint32_t reuse_balanced = 1;
+  // Bounce History Check (Experimental, with Path Tracing; bridge RT_RESTIR_HISTORY_*, R-1847): 0 Default, the form above
+  // (Validate's re-check, the light kept with Basic and Raytraced); 1 RTXDI, RTXDI GI's form, no re-check
+  // [REF RTXDI GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229]; 2 kajiya, the re-check's light written back in
+  // every mode [REF kajiya diffuse_validate.rgen.hlsl:89-90].
+  uint32_t bounce_history = 0;
   // Importance-Sampled Torch Shadows (Experimental): two shadow rays a pixel toward the local lights, picked by their light.
   bool light_importance = false;
   // Steady Torch Shadows (Experimental): every light a pixel reaches traced every frame, each soft ray to the same disk point.
@@ -216,6 +238,10 @@ struct Settings {
   uint32_t smoke_quality = 1;
   bool nrd = false;            // Ray Tracing Denoiser: NRD without Ray Reconstruction (dlaa_bridge.h RT_NRD)
   bool ao_reblur = false;      // AO under Ray Reconstruction: REBLUR, not the history (dlaa_bridge.h RT_AO_REBLUR)
+  // Faster AO (Experimental, R-1820): off (the default), NRD's AO reads each AO ray's hit distance (bridge
+  // RT_SCENE_AO_HIT_DISTANCE) [NV: NRD.hlsli:55-58, README.md:333-373]; on, the share of rays that escape
+  // [OURS: faster (up to 4 ms in forests), slightly darker; ATN 12-11 16:49].
+  bool faster_ao = false;
   bool ray_reconstruction = false;  // Ray Reconstruction is the chosen upscaler (NrdAsked before a set's first answer)
   bool start_past = false;     // dlaa_bridge.h RT_START_PAST
   bool sheets_unselfed = false;  // dlaa_bridge.h RT_SHEETS_UNSELFED
@@ -843,6 +869,12 @@ constexpr uint64_t AMBIENT_REPLACED_FRAMES = 30;
 // holds (HISTORY_SHARE). Under AMBIENT_REPLACED_FRAMES: a kept run never resets PathFrames.
 constexpr uint64_t PATHS_KEPT_FRAMES = dlaa_bridge::PATH_KEEP_LIGHT_FRAMES - 1;
 
+// A held Light Bounce (TraceLightBounce `held`) repeats the frame before: the caller's history, which keeps HISTORY_SHARE
+// (0.95) of the paths' sky each resolve where nothing clamps it (thin and noisy texels). Held only after this many of
+// the caller's resolves (its calls) without the sky: 0.95^15 of it left, under the 0.95 x the rest that the frame's later
+// draws would lack without the hold (ours, one steady texel); the frame after a held one is today's.
+constexpr uint64_t HELD_AFTER_SKY_FRAMES = 15;
+
 // The paths' run at a Light Bounce request: one frame more while they were traced within AMBIENT_REPLACED_FRAMES
 // (`bounced_frame`: the last), else none. Path-Traced Ambient waits for PATH_AMBIENT_FRAMES of it: one missed frame no
 // longer gives the game's ambient back for those 150 frames (test/tw_path_frames).
@@ -1091,6 +1123,13 @@ struct Runtime {
   uint64_t bounced_frame = UINT64_MAX;    // the frame the Light Bounce was traced (a texel each `bounce_scale` pixels)
   UINT bounce_scale = 1;
   std::array<UINT, 2> bounce_size = {};   // its texels (a keep needs the same with the same scale: TraceLightBounce)
+  // The Light Bounce's calls (its caller's resolves) since the last that gave it the paths' sky (traced with
+  // RT_PATH_AMBIENT, or kept); none (UINT64_MAX) while the caller's history holds no sky (made again: TraceLightBounce
+  // `held`). Calls, not presents: the history only moves at a resolve.
+  uint64_t plain_resolves = UINT64_MAX;
+  // The Light Bounce's last call, traced or not, and its texels and scale: a held bounce shows that call's history.
+  uint64_t bounce_call_frame = UINT64_MAX;
+  std::array<UINT, 3> bounce_call_layout = {};
   // The last frame whose Light Bounce took the rays' bounce: traced, or kept (TraceLightBounce, PATHS_KEPT_FRAMES).
   uint64_t applied_bounce_frame = UINT64_MAX;
   uint64_t reflected_frame = UINT64_MAX;  // the frame the reflections were asked for
@@ -1102,6 +1141,9 @@ struct Runtime {
   // the scale from its ambient cube to the screen's light meanwhile), the paths' frames so far.
   bool path_ambient_on = false;
   uint32_t path_frames = 0;
+  // PathsReplaceAmbientNow's answer: taken at the present (Update), turned on by the Light Bounce's trace for the draws
+  // after it unless that bounce is held (TraceLightBounce).
+  bool paths_replace = false;
   uint64_t ambient_off_frame = UINT64_MAX;     // Path-Traced Ambient: the frame objects.ambient_lighting was copied in
   ID3D11Buffer* ambient_off_source = nullptr;  // from this buffer of the game's (compared only)
   ComPtr<ID3D11Buffer> ambient_game_lighting;  // the game's, put back after the draw at ambient_slot
@@ -1281,11 +1323,10 @@ inline bool RaysBounceLately() {
 }
 
 // Path-Traced Ambient takes the game's ambient out (rt_scene OnPathAmbientDraw, ao_skip GameSsaoOut, Ryse's and Shogun 2's
-// hosts): the row on (path_ambient_on is TraceLightBounce's, after the frame's AO pass: the present that turns the row
-// off keeps the game's AO and ambient), after its warm-up (path_ambient_on), the rays' bounce applied this frame or the
-// last (RaysBounceLately: traced, or kept within PATHS_KEPT_FRAMES). Under the lock.
+// hosts): the frame's answer from its present (Update: the row, the paths' warm-up, the rays' bounce this frame or the
+// last), turned on by the Light Bounce's trace for the draws after it unless held (TraceLightBounce). Under the lock.
 inline bool PathsReplaceAmbientNow() {
-  return runtime.settings.path_ambient && runtime.path_ambient_on && RaysBounceLately();
+  return runtime.paths_replace;
 }
 
 // The row's ray-traced AO with the rays traced lately, or the paths taking the game's ambient out
@@ -1297,10 +1338,9 @@ inline bool AmbientReplacedNow() {
   return rays || PathsReplaceAmbientNow();
 }
 
-// ambient_replaced from what AmbientReplacedNow reads, under the lock after each write of it: the settings and the frame
-// (Update), traced_frame (Trace), path_ambient_on (TraceLightBounce, Update's new helper scene), applied_bounce_frame
-// (TraceLightBounce's trace; its keep only extends a window that was open, so the answer stays); nothing else writes
-// or resets them.
+// ambient_replaced from what AmbientReplacedNow reads, under the lock after each write of it: the settings, the frame
+// and paths_replace (Update), traced_frame (Trace), TraceLightBounce's trace (paths_replace); nothing else writes or
+// resets them.
 inline void PublishAmbientReplaced() {
   ambient_replaced.store(AmbientReplacedNow(), std::memory_order_release);
 }
@@ -3993,7 +4033,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       // RT_SCENE_LIGHT_BITS: every host's light shaders read the mask through rt_local_lights.hlsli.
       .scene_flags = (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u) | dlaa_bridge::RT_SCENE_LIGHT_BITS
                      | ((runtime.settings.light_gradient_noise && dlaa_bridge::bridge.reconstructing) ? dlaa_bridge::RT_SCENE_LIGHT_GRADIENT_NOISE : 0u)
-                     | (runtime.settings.tlas_fast_build ? dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD : 0u),
+                     | (runtime.settings.tlas_fast_build ? dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD : 0u)
+                     | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE),
       .leaf_cutoff = leaf_cutoff,
   };
   part_done(3);
@@ -4082,9 +4123,30 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
 // (PATHS_KEPT_FRAMES). A miss is no trace this frame (the early return: no rays this frame, the helper gone) or a
 // request the helper refused; a steady request returns true before its answer (dlaa_bridge Request), so its refusal
 // shows only at the next one.
+// `held` (light_bounce.hpp's callers): in, the caller's history holds its traces since its targets were made (false: made
+// again, empty); out, this frame shows that history, its last frame's bounce, and the sky goes on screen at the next
+// present. Null (the direct callers): never held.
 inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepared_light, UINT width, UINT height, UINT scale,
-                             ID3D11Texture2D* traced, bool traced_kept = false) {
+                             ID3D11Texture2D* traced, bool traced_kept = false, bool* held = nullptr) {
   const std::unique_lock lock(runtime.mutex);
+  const std::array<UINT, 3> layout = {width, height, scale};
+  const bool history_stands = (held != nullptr && *held);
+  const bool can_hold = history_stands && runtime.bounce_call_frame + 1 == runtime.frame
+                        && runtime.bounce_call_layout == layout;
+  if (held != nullptr) {
+    *held = false;
+    // Its history made again: no paths' sky in it.
+    if (!history_stands) {
+      runtime.plain_resolves = UINT64_MAX;
+    }
+  }
+  // The caller's resolves since its last sky before this call's; this call's counted (its sky sets 0 below).
+  const uint64_t resolves_since_sky = runtime.plain_resolves;
+  if (runtime.plain_resolves != UINT64_MAX) {
+    ++runtime.plain_resolves;
+  }
+  runtime.bounce_call_frame = runtime.frame;
+  runtime.bounce_call_layout = layout;
   // This frame's readers before the bounce took the game's ambient out (the first sun draws, the AO chain, Ryse's
   // lighting): a miss keeps the rays' last bounce for them when laid out as this one would be (its texels and scale:
   // the DLSS render scale moves them without a new target). Taken before path_ambient_on's recompute below (the
@@ -4097,6 +4159,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
     if (runtime.frame - runtime.bounced_frame <= PATHS_KEPT_FRAMES) {
       runtime.applied_bounce_frame = runtime.frame;
     }
+    runtime.plain_resolves = 0;  // its bounce brought the paths' sky: a keep needs `replacing`
     return true;
   };
   auto& bridge = dlaa_bridge::bridge;
@@ -4108,7 +4171,12 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   native->CopySubresourceRegion(bridge.rt_light.texture.Get(), 0, 0, 0, 0, prepared_light, 0, &region);
   runtime.path_frames = PathFrames(runtime.path_frames, runtime.settings.path_tracing, runtime.bounced_frame, runtime.frame);
   runtime.path_ambient_on = runtime.settings.path_ambient && runtime.path_frames >= PATH_AMBIENT_FRAMES;
-  PublishAmbientReplaced();
+  // The paths' sky starts while this frame's readers kept the game's ambient (the warm-up's last frame, the row turned
+  // on, the paths back after misses): a caller whose history was resolved last frame, laid out as now, shows it again,
+  // and the sky goes on screen at the next present with the readers. Not while that history still holds the last sky
+  // (HELD_AFTER_SKY_FRAMES resolves): this bounce goes on screen now, as the readers after it.
+  const bool hold = can_hold && !replacing && runtime.path_ambient_on
+                    && (resolves_since_sky == UINT64_MAX || resolves_since_sky >= HELD_AFTER_SKY_FRAMES);
   const dlaa_bridge::BounceRequest request = {
       .frame = static_cast<uint32_t>(runtime.frame),
       .width = runtime.traced_size[0],
@@ -4145,6 +4213,11 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .path_bounces = runtime.settings.path_bounces,
       .path_samples = runtime.settings.light_bounce_rays,
       .guides = host.guides_written(),
+      .restir_flags = runtime.settings.path_tracing
+                          ? (((runtime.settings.bounce_history == 1) ? dlaa_bridge::RT_RESTIR_HISTORY_RTXDI : 0u)
+                             | ((runtime.settings.bounce_history == 2) ? dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA : 0u)
+                             | ((runtime.settings.sharc && runtime.settings.sharc_depth_3) ? dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3 : 0u))
+                          : 0u,
   };
   const bool bounced = dlaa_bridge::TraceBounce(native, request);
   const bool kept = !bounced && keep_last();
@@ -4159,9 +4232,26 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   native->CopySubresourceRegion(traced, 0, 0, 0, 0, bridge.rt_bounce.texture.Get(), 0, &region);
   runtime.bounced_frame = runtime.frame;
   runtime.applied_bounce_frame = runtime.frame;
+  if (runtime.path_ambient_on) {
+    runtime.plain_resolves = 0;
+  }
+  // The draws after this bounce show it, so they take the game's ambient out with its sky; a held one waits for the
+  // next present.
+  runtime.paths_replace = runtime.path_ambient_on && !hold;
   PublishAmbientReplaced();
   runtime.bounce_scale = scale;
   runtime.bounce_size = {width, height};
+  if (held != nullptr) {
+    *held = hold;
+  }
+  // Each held frame (rare: the warm-up's end, the row turned on, the paths back), for the picture line's readout
+  // (light_bounce RENODX_TW_BOUNCE_STEP): its history's calls since the sky, the dwell its window is judged on.
+  if (hold) {
+    renodx::utils::log::i("[Total War] Light Bounce: held (the paths' sky from the next present), ",
+                          (resolves_since_sky == UINT64_MAX ? std::string("no sky in its history")
+                                                            : std::format("{} calls since the sky", resolves_since_sky)),
+                          ".");
+  }
   return true;
 }
 
@@ -4817,7 +4907,6 @@ inline void Update(const Settings& settings) {
                                       runtime.frame - runtime.address_space_release, device_end::AddressSpace()));
     runtime.address_space_release = 0;
   }
-  internal::PublishAmbientReplaced();
   // Capture's depth-stencil view read again next frame: none of the game's held past its frame (a resize's old depth goes).
   runtime.depth_seen = {};
   internal::light_frame.store((runtime.frame << 1) | uint64_t{settings.local_lights}, std::memory_order_relaxed);
@@ -4832,7 +4921,6 @@ inline void Update(const Settings& settings) {
     // (AmbientReplacedNow).
     runtime.path_frames = 0;
     runtime.path_ambient_on = false;
-    internal::PublishAmbientReplaced();
     runtime.known.clear();
     runtime.short_keys.clear();
     for (auto& [set_key, mesh] : runtime.cluster_meshes) mesh.sent = false;
@@ -4855,6 +4943,10 @@ inline void Update(const Settings& settings) {
       }
     }
   }
+  // Path-Traced Ambient's answer for this frame (PathsReplaceAmbientNow), after a new helper scene's reset; then the
+  // published one.
+  runtime.paths_replace = runtime.settings.path_ambient && runtime.path_ambient_on && internal::RaysBounceLately();
+  internal::PublishAmbientReplaced();
   // Off for longer than the helper's IDLE_RELEASE: its scene is gone and nothing points at these, the addon's memory and
   // its hold on the game's mask textures back.
   if (internal::Enabled() || dlaa_bridge::bridge.ray_tracing) {

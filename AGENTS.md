@@ -44,6 +44,12 @@ For human discoverability, `.agents/skills/README.md` summarizes the skills and 
 - Before planning, reviewing, creating, or editing RenoDX-authored C++ under
     `src/`, read `docs/CXX_STYLE.md` in full and follow it. A reference to this
     guide in the prompt is not a substitute for loading its contents.
+- Rendering and denoising methods (ray tracing, path tracing, ReSTIR, caches, denoisers, DLSS / RR inputs): use the
+    official method by default, meaning the NVIDIA SDK's default (RTXDI, RTXPT, SHaRC, NRD, OMM, DLSS / RR guides) or the
+    paper's method, and cite it. Use an own method only when no official one exists, or when a measured, reviewed result
+    beats it. In that case, ask the maintainer before writing code. A cost or noise estimate alone never justifies an own
+    method. Designs and reviews tag own choices `[OURS]` with the reason; a reviewer reports an untagged or unjustified
+    own choice as a MUST.
 
 - Do not change global CMake presets, CI workflows, vendored dependencies, or external submodules without explicit approval.
 - Prefer existing project abstractions over new framework-style layers.

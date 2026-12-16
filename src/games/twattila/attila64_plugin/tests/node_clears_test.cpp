@@ -1325,7 +1325,7 @@ int wmain(int argc, wchar_t** argv) {
     Expect(dll_bytes.find("\0node clears\0"sv) != std::string::npos
                && dll_bytes.find("\0NODE_CLEARS_ENTRY\0"sv) != std::string::npos,
            "N18: the DLL file holds the row's word and its site's word as whole strings");
-    Expect(ROW_NODE_CLEARS == 18 && ROW_COUNT == 21 && std::wstring_view(ROW_INI_KEYS[ROW_NODE_CLEARS]) == L"NodeClears"
+    Expect(ROW_NODE_CLEARS == 18 && ROW_COUNT == 23 && std::wstring_view(ROW_INI_KEYS[ROW_NODE_CLEARS]) == L"NodeClears"
                && SITES[LABEL_NODE_CLEARS_ENTRY].address == node_clears::NODE_CLEAR
                && SITES[LABEL_NODE_CLEARS_ENTRY].length == node_clears::HOOK_BYTES
                && SITES[LABEL_NODE_CLEARS_ENTRY].row == ROW_NODE_CLEARS && SITES[LABEL_NODE_CLEARS_ENTRY].kind == SITE_HOOK,
@@ -1627,8 +1627,14 @@ int wmain(int argc, wchar_t** argv) {
     plugin.game_started(&api);
     // The same rule in the same process: the DLL's pool is as large as this file's, beside it.
     Expect(LinesWith(pool_line) == 1 && LinesWith("node clears: ") == 1
-               // The soldier pool's line is its unbuilt object's (fake_loader.hpp); no other row has one.
-               && LinesWith("game code differs") == LinesWith("soldier pool: game code differs (0x52700d0+0x8)")
+               // The soldier pool's, the scenery pool's, the vegetation pool's and the two detail pools' lines are their unbuilt objects'
+               // (fake_loader.hpp); no other row has one.
+               && LinesWith("game code differs")
+                      == LinesWith("soldier pool: game code differs (0x52700d0+0x8)")
+                             + LinesWith("scenery pool: game code differs (0x525be78+0x8)")
+                             + LinesWith("vegetation pool: game code differs (0x526ff08+0x8)")
+                             + LinesWith("decal-dirt pool: game code differs (0x526fdd8+0x8)")
+                             + LinesWith("billboard pool: game code differs (0x526ffa0+0x8)")
                && named_threads() == 2 * node_clears::state.pool_threads,
            "G4: the start checks the code again and makes the pool: its line, once, and its named threads");
     Begin("G4 after the start");

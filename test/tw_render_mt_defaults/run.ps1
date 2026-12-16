@@ -84,6 +84,8 @@ foreach ($key in 'DrawRecordingStage', 'DrawRecordingDepthA', 'DrawRecordingColo
 Check ((Read-Source 'worker_pool.hpp') -match 'constexpr uint32_t DEFAULT_SPIN_US = 3;') 'pool spin 3 us'
 # Faster Game CPU Code (graphics_page.hpp's row, addon.cpp's binding) on; RENODX_TW_ANIMATION_SCHEDULE unset: stream.
 Check ((Read-Source 'graphics_page.hpp') -match '(?s)\.key = "FasterGameCpuCode",.{0,200}?\.default_value = 1\.f,' -and $text -match '(?m)^float engine_code_row = 1\.f;') 'FasterGameCpuCode default 1'
+# Faster Unit Data Copy: the row, its binding and the plugin's own default for a missing key agree (0 until its bar).
+Check ($text -match '(?s)\.key = "UnitCopy",\s+\.binding = &unit_copy_row,\s+\.default_value = 0\.f,' -and $text -match '(?m)^float unit_copy_row = 0\.f;' -and (Read-Source 'attila64_plugin\plugin_block.h') -match '(?m)^inline constexpr int UNIT_COPY_DEFAULT = 0;\r?$') 'UnitCopy default 0 (row, binding, plugin key)'
 Check ((Read-Source 'animation_rows.hpp').Contains('(text == "bulk" ? Schedule::BULK : Schedule::STREAM)')) 'animation schedule stream unless bulk'
 # FCA item 1 (a bug fix, no row): the CPUs the game may use (the bench's env, else cpu_sets::Update every present), the pool's
 # room from BudgetWorkers (none below 8 CPUs), every pool user's stage gated by it (L1 in its three places, C's worker stages
@@ -124,6 +126,12 @@ $rev3_write = $text.IndexOf('reshade::set_config_value(nullptr, global.c_str(), 
 $revision_skip = if ($rev4_copy -ge 0) { $text.IndexOf('if (saved >= revision) continue;', $rev4_copy, [StringComparison]::Ordinal) } else { -1 }
 Check ($rev3 -ge 0 -and $rev3 -lt $rev3_copy -and $rev3_copy -lt $rev4_copy -and $rev4_copy -lt $revision_skip -and $revision_skip -lt $rev3_write `
        -and $rev3_write -lt $text.IndexOf('renodx::utils::settings::Use(DLL_PROCESS_ATTACH', [StringComparison]::Ordinal)) 'Grass / Model Detail Distance copied once (Attila64SettingsRevision 3 / 4) before settings::Use'
+# The port's revisions 5 (Skip the Game's Shadow Map Work on), 6 (Faster Fatigue Lookups on, R-1590) and 7 (Battle
+# Hand-over on, R-1866): a saved Off cleared once each, after revisions 3 / 4 (ClearSavedRows raises the key they test),
+# 7 the port's last before settings::Use.
+$rev5 = $text.IndexOf('twattila::graphics_page::ClearSavedRows(5, {"RayTracedSkipShadowPass"}, "Attila64SettingsRevision");', [StringComparison]::Ordinal)
+Check ($rev3_write -ge 0 -and $rev5 -gt $rev3_write `
+       -and $text -match 'ClearSavedRows\(5, \{"RayTracedSkipShadowPass"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(6, \{"FatigueMemo"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(7, \{"BattleHandOver"\}, "Attila64SettingsRevision"\);\s*\}\s*renodx::utils::settings::Use\(DLL_PROCESS_ATTACH') 'RayTracedSkipShadowPass (Attila64SettingsRevision 5), FatigueMemo (6), then BattleHandOver (7) cleared once on the port, after 3 / 4, before settings::Use'
 Check ($port_clear -ge 0 -and $port_clear -lt $text.IndexOf('renodx::utils::settings::Use(DLL_PROCESS_ATTACH', [StringComparison]::Ordinal)) 'the port clear before settings::Use'
 Check ($text.Contains('renodx::utils::log::i("[Total War] Fewer Constant Uploads: on.");')) 'Fewer Constant Uploads once-line'
 Check ($text.Contains("`n    fewer_constant_uploads_logged = false;`n")) 'Fewer Constant Uploads once-flag reset at detach'
@@ -136,7 +144,7 @@ $gc = Block 'const auto game_code = std::ranges::find(settings, "FasterGameCpuCo
 Check ($gc.Contains('game_code_row->label = "Faster Game CPU Code (restart)";') -and $gc.Contains('game_code_row->section = CPU_SECTION;') `
        -and $gc.Contains('game_code_row->is_visible = [] { return GameCodeRowShown(PluginRow::GAME_CODE); };') `
        -and $gc.Contains('.label = RESTART_NOW,') -and $gc.Contains('return row->is_visible() && twattila::attila64_plugin_link::GameCodePending();')) 'FasterGameCpuCode on the CPU page: (restart) label, shown by its row, restart note'
-Check ($gc.Contains("game_code_row->tooltip = `"Faster versions of some of the game's own CPU code (sprite soldiers), same results.`";")) 'FasterGameCpuCode port tooltip (one sentence)'
+Check ($gc.Contains("game_code_row->tooltip = `"Faster versions of some of the game's own CPU code (sprite soldiers), same results.\n`"`n                             `"+ Less CPU time in big battles. - Patches the game's code: if the game crashes, try it Off.`";")) 'FasterGameCpuCode port tooltip (what it does, then + and -)'
 Check ($text -match 'MirrorRestartValues\(loader_frame_cap_row != 0\.f, static_cast<int>\(shadow_map_size\),\s+engine_code_row != 0\.f\);') 'FasterGameCpuCode mirrored for the next start'
 Check ((Read-Source 'graphics_page.hpp') -match '(?s)\.key = "FasterGameCpuCode",.{0,300}?\.label = "Faster Game CPU Code",') 'FasterGameCpuCode 32-bit label unchanged'
 # R-038 (the 64-bit port only): the big battle fix is the engine plugin's animation pages row, a row and key of its own
@@ -156,7 +164,7 @@ Check ($text.Contains('&& twattila::attila64_plugin_link::AnimationPagesPending(
 Check ($text.Contains('constexpr float KEEP_RENDER_CORE_DEFAULT = ((ATTILA64 && twattila::attila64_plugin_link::RENDER_CORE_DEFAULT) ? 1.f : 0.f);')) 'KeepRenderCoreFree default: the plugin''s CORE_RENDER bit on the port, 0 on 32-bit'
 Check ((Read-Source 'attila64_plugin_link.hpp') -match '(?s)inline constexpr bool RENDER_CORE_DEFAULT =\s+\(attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_RENDER\) != 0;') 'RENDER_CORE_DEFAULT from CORE_WANTED_DEFAULT & CORE_RENDER'
 Check ($text -match '(?m)^constexpr bool RENDER_CORE_ROW_MEASURED = true;') 'RENDER_CORE_ROW_MEASURED true (the port row shown since its A/B)'
-Check ((Read-Source 'attila64_plugin\plugin_block.h').Contains('inline constexpr uint32_t CORE_WANTED_DEFAULT = CORE_BATTLE | CORE_RENDER | CORE_STEP | CORE_SPLIT;')) 'CORE_WANTED_DEFAULT: battle core, render core, battle step, contact split'
+Check ((Read-Source 'attila64_plugin\plugin_block.h') -match 'inline constexpr uint32_t CORE_WANTED_DEFAULT =\s+CORE_BATTLE \| CORE_RENDER \| CORE_STEP \| CORE_SPLIT \| CORE_HAND_OVER_POINT;') 'CORE_WANTED_DEFAULT: battle core, render core, battle step, contact split, hand-over point'
 Check ($text.Contains('{.match = "KeepRenderCoreFree", .plugin_row = PluginRow::CPU_PLACEMENT},')) 'KeepRenderCoreFree in GAME_CODE_ROWS with PluginRow::CPU_PLACEMENT'
 $rc = Block 'const auto render_core = std::ranges::find(settings, "KeepRenderCoreFree", &renodx::utils::settings::Setting::key);' "`n        });"
 Check ($rc.Contains('render_core_row->label = "Keep Render Core Free";') -and $rc.Contains('render_core_row->section = CPU_SECTION;') `
@@ -178,37 +186,63 @@ Check ($eac.Contains('.binding = &effects_on_all_cores_row,') -and $eac.Contains
 Check ($text -match '(?m)^constexpr bool CONTACT_SPLIT_ROW_MEASURED = true;' -and $text.Contains('constexpr float MULTITHREADED_COLLISIONS_DEFAULT = (twattila::attila64_plugin_link::CONTACT_SPLIT_DEFAULT ? 1.f : 0.f);') -and $text -match '(?m)^float multithreaded_collisions_row = MULTITHREADED_COLLISIONS_DEFAULT;') 'MultithreadedCollisions shown, starts at the plugin default'
 Check ($text -match '(?s)\.key = "MultithreadedCollisions",.{0,200}?\.default_value = MULTITHREADED_COLLISIONS_DEFAULT,') 'MultithreadedCollisions default the plugin''s'
 Check ($text.Contains('(CONTACT_SPLIT_ROW_MEASURED ? std::optional<bool>(multithreaded_collisions_row != 0.f) : std::nullopt),')) 'MultithreadedCollisions written to the plugin (link Update) only once measured'
-# Battle Hand-over (P8, the port only): hidden until G-E2 + ATN's live battle; no CORE_HAND_OVER_POINT write and its row masked out of KNOWN_ROWS while hidden.
+# Battle Hand-over (P8, the port only): shown since the 12-14 batch (R-1866, ATN 12-15), its default the plugin's (On);
+# its row in KNOWN_ROWS once measured (the mask goes with the flag); no CORE_HAND_OVER_POINT write while not measured.
 $link = Read-Source 'attila64_plugin_link.hpp'
-Check ($link -match '(?m)^inline constexpr bool HAND_OVER_ROW_MEASURED = false;' -and $link.Contains('~(HAND_OVER_ROW_MEASURED ? 0u : plugin::RowBit(plugin::ROW_HAND_OVER))')) 'HAND_OVER_ROW_MEASURED false in the link; the hand-over row out of KNOWN_ROWS while hidden'
+Check ($link -match '(?m)^inline constexpr bool HAND_OVER_ROW_MEASURED = true;' -and $link.Contains('~(HAND_OVER_ROW_MEASURED ? 0u : plugin::RowBit(plugin::ROW_HAND_OVER))')) 'HAND_OVER_ROW_MEASURED true in the link; the hand-over row masked out of KNOWN_ROWS only while not measured'
+Check ($link -match '(?s)inline constexpr bool HAND_OVER_DEFAULT =\s+\(attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_HAND_OVER_POINT\) != 0;') 'HAND_OVER_DEFAULT from CORE_WANTED_DEFAULT & CORE_HAND_OVER_POINT'
+Check ($text.Contains('constexpr float BATTLE_HAND_OVER_DEFAULT = (twattila::attila64_plugin_link::HAND_OVER_DEFAULT ? 1.f : 0.f);') -and $text -match '(?m)^float battle_hand_over_row = BATTLE_HAND_OVER_DEFAULT;') 'BattleHandOver starts at the plugin default'
+$hon = Block '.key = "BattleHandOver",' "`n    });"
+Check ($hon.Contains('.binding = &battle_hand_over_row,') -and $hon.Contains('.default_value = BATTLE_HAND_OVER_DEFAULT,') `
+       -and $hon.Contains('.measured = twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED,') `
+       -and $hon.Contains(".tooltip = `"Hands a finished battle step to the frame sooner. Single player only.\n`"`n                   `"+ About 3% faster battles, same frame times. - Experimental: report crashes.`",")) 'BattleHandOver row: binding, default the plugin''s, measured flag, player tooltip'
 Check ($text -match '\(twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED \? std::optional<bool>\(battle_hand_over_row != 0\.f\)\s+: std::nullopt\)\);') 'BattleHandOver written to the plugin (link Update) only once measured'
 # Sound Guard (R-012, d_sound_1208, the port only): a fix, on by default ([Attila64Plugin.Values] SoundGuard, absent = on); its
 # row masked out of KNOWN_ROWS (a refusal raises no note); the add-on never names the install section (coord ruling 12-09).
 Check ($link -match '(?s)inline constexpr uint32_t KNOWN_ROWS = [^;]*~plugin::RowBit\(plugin::ROW_SOUND_GUARD\);') 'the sound guard row out of KNOWN_ROWS'
-Check ($link.Contains('inline constexpr auto SOUND_GUARD_KEY = Narrow(plugin::INI_SOUND_GUARD);') -and $link.Contains('{.name = SOUND_GUARD_KEY.data(), .row = plugin::ROW_SOUND_GUARD, .absent = 1},')) 'SoundGuard mirrored as its [Attila64Plugin.Values] key, absent = on'
+Check ($link.Contains('inline constexpr auto SOUND_GUARD_KEY = Narrow(plugin::INI_SOUND_GUARD);') -and $link -match '\{\.restart_switch = RestartSwitch::SOUND_GUARD,\s+\.name = SOUND_GUARD_KEY\.data\(\), \.row = plugin::ROW_SOUND_GUARD, \.absent = 1\},') 'SoundGuard mirrored as its [Attila64Plugin.Values] key, absent = on'
 Check (-not ($link -match 'plugin::INI_SECTION\b|ROW_INI_KEYS') -and -not ($text -match 'attila64_plugin::INI_SECTION\b|ROW_INI_KEYS|"Attila64Plugin"')) 'the add-on never names the install section or the install keys'
 Check ($text -match '(?m)^float sound_guard_row = 1\.f;' -and $text -match '(?s)\.key = "SoundGuard",\s+\.binding = &sound_guard_row,\s+\.default_value = 1\.f,') 'SoundGuard starts On (default 1)'
 # The game code row's pieces on the CPU page (the port only): each row's key, binding, plugin row and restart switch, its
-# binding mirrored to that switch, and one default for the binding and the row taken from the plugin's own constant.
-# Key, binding, the add-on's default constant, RestartSwitch, the plugin's default constant.
+# binding mirrored to that switch, one default for the binding and the row taken from the plugin's own constant, and its
+# grey-out (every piece greys while Faster Game CPU Code is off).
+# Key, binding, the add-on's default constant, RestartSwitch, the plugin's default constant, the row's is_enabled text.
 $pieces = @(
-  @('GameCodeAvx2', 'game_code_avx2_row', 'AVX2_GAME_CODE_DEFAULT', 'GAME_CODE_AVX2', 'GAME_CODE_AVX2_DEFAULT'),
-  @('LineOfSightLanes', 'los_lanes_row', 'FASTER_LINE_OF_SIGHT_DEFAULT', 'LOS_LANES', 'LOS_LANES_DEFAULT'),
-  @('FatigueMemo', 'fatigue_memo_row', 'FASTER_FATIGUE_LOOKUPS_DEFAULT', 'FATIGUE_MEMO', 'FATIGUE_MEMO_DEFAULT'),
-  @('SoldierPool', 'soldier_pool_row', 'FASTER_SOLDIER_POOL_DEFAULT', 'SOLDIER_POOL', 'SOLDIER_POOL_DEFAULT'))
+  @('GameCodeAvx2', 'game_code_avx2_row', 'AVX2_GAME_CODE_DEFAULT', 'GAME_CODE_AVX2', 'GAME_CODE_AVX2_DEFAULT', 'return avx2_usable && game_code_on(); },'),
+  @('LineOfSightLanes', 'los_lanes_row', 'FASTER_LINE_OF_SIGHT_DEFAULT', 'LOS_LANES', 'LOS_LANES_DEFAULT', 'return avx2_usable && game_code_on() && game_code_avx2_row != 0.f;'),
+  @('FatigueMemo', 'fatigue_memo_row', 'FASTER_FATIGUE_LOOKUPS_DEFAULT', 'FATIGUE_MEMO', 'FATIGUE_MEMO_DEFAULT', '.is_enabled = game_code_on,'),
+  @('SoldierPool', 'soldier_pool_row', 'FASTER_SOLDIER_POOL_DEFAULT', 'SOLDIER_POOL', 'SOLDIER_POOL_DEFAULT', '.is_enabled = game_code_on,'),
+  @('SqrtInPlace', 'sqrt_in_place_row', 'FASTER_SQUARE_ROOTS_DEFAULT', 'SQRT_IN_PLACE', 'SQRT_IN_PLACE_DEFAULT', '.is_enabled = game_code_on,'))
 foreach ($piece in $pieces) {
-  $key, $binding, $default, $switch, $pluginDefault = $piece
+  $key, $binding, $default, $switch, $pluginDefault, $enabled = $piece
   $row = Block ".key = ""$key""," "`n    });"
   Check ($row.Contains(".binding = &$binding,") -and $row.Contains(".default_value = $default,") `
          -and $row.Contains('.plugin_row = PluginRow::GAME_CODE,') `
          -and $row.Contains(".restart_switch = twattila::attila64_plugin_link::RestartSwitch::$switch,")) "$key row: binding, default $default, the game code row, RestartSwitch::$switch"
+  Check ($row.Contains($enabled)) "$key row greyed by: $enabled"
   Check ($text.Contains("constexpr float $default = (twattila::attila64_plugin::$pluginDefault != 0 ? 1.f : 0.f);") `
          -and $text -match "(?m)^float $binding = $default;") "$key starts at $default, the plugin's $pluginDefault"
   Check ($text -match "RestartSwitch::$switch,\s+$binding != 0\.f\);") "$key's binding mirrored to RestartSwitch::$switch"
 }
-# An AVX2 row's tooltip: IsaRowFor's only where it has one (none without the CPU bit: the row is hidden; a null text
-# would end ConfigureAddon on such a CPU).
-Check ($text -match '\.tooltip = \(\(row\.needs_avx2 && avx2_row\.greyed_tooltip != nullptr\) \? avx2_row\.greyed_tooltip\s+: row\.tooltip\),') 'an AVX2 row takes IsaRowFor''s greyed tooltip only when it has one'
+# Faster Engine Fix Conversions writes the rounding form A1 alone: hidden without AVX-512F, greyed where Windows keeps it
+# off, without PerfFix 7.7.1, or while Faster Game CPU Code or AVX-512 Game Code is off.
+$perffixBlocks = Block '.key = "PerfFixBlocks",' "`n    });"
+Check ($text.Contains('const cpu_isa::IsaRow perffix_row = perffix_module::PerfFixRowFor(avx512f_row, perffix_state);') `
+       -and $perffixBlocks.Contains('.isa_row = perffix_row,') `
+       -and $perffixBlocks.Contains('return usable && game_code_on() && game_code_avx512_row != 0.f;')) 'PerfFixBlocks row: the AVX-512F row''s rule, greyed while Faster Game CPU Code or AVX-512 Game Code is off'
+# Collision Prefetch (R-1548, the port only): the contact split row's ContactPrefetch key, its default the plugin's, greyed
+# while Multithreaded Collisions is off.
+$prefetch = Block '.key = "ContactPrefetch",' "`n    });"
+Check ($prefetch.Contains('.binding = &contact_prefetch_row,') -and $prefetch.Contains('.default_value = COLLISION_PREFETCH_DEFAULT,') `
+       -and $prefetch.Contains('.plugin_row = PluginRow::CONTACT_SPLIT,') `
+       -and $prefetch.Contains('.restart_switch = twattila::attila64_plugin_link::RestartSwitch::CONTACT_PREFETCH,') `
+       -and $prefetch.Contains('.is_enabled = [] { return multithreaded_collisions_row != 0.f; },')) 'ContactPrefetch row: binding, default, the contact split row, RestartSwitch::CONTACT_PREFETCH, greyed without Multithreaded Collisions'
+Check ($text.Contains('constexpr float COLLISION_PREFETCH_DEFAULT = (twattila::attila64_plugin::CONTACT_PREFETCH_DEFAULT != 0 ? 1.f : 0.f);') `
+       -and $text -match '(?m)^float contact_prefetch_row = COLLISION_PREFETCH_DEFAULT;' -and $text -match 'RestartSwitch::CONTACT_PREFETCH,\s+contact_prefetch_row != 0\.f\);') 'ContactPrefetch starts at the plugin''s CONTACT_PREFETCH_DEFAULT, mirrored to RestartSwitch::CONTACT_PREFETCH'
+Check ($link -match '\{\.restart_switch = RestartSwitch::CONTACT_PREFETCH,\s+\.name = CONTACT_PREFETCH_KEY\.data\(\), \.row = plugin::ROW_CONTACT_SPLIT, \.absent = plugin::CONTACT_PREFETCH_DEFAULT\},') 'ContactPrefetch mirrored by the contact split row, absent = the plugin''s default'
+# An instruction set row's tooltip: its IsaRow's only where it has one (none without the CPU bit: the row is hidden; a
+# null text would end ConfigureAddon on such a CPU).
+Check ($text -match '\.tooltip = \(\(row\.isa_row\.greyed_tooltip != nullptr\) \? row\.isa_row\.greyed_tooltip : row\.tooltip\),') 'an instruction set row takes its IsaRow''s greyed tooltip only when it has one'
 Check ((Read-Source 'addon.cpp') -match '(?s)\.key = "KeepRenderCoreFree",.{0,300}?\.label = "Keep Render Core Free \(Experimental\)",\s+\.section = "Graphics \(Experimental\)",') 'KeepRenderCoreFree 32-bit label and section unchanged'
 Check ((Read-Source 'worker_pool.hpp') -match 'constexpr uint32_t MIN_GAME_CPUS = 8;') 'MIN_GAME_CPUS 8'
 # Automatic L1 (inside its row, which stays Off above): parallel from 20000 effect instances, serial below 16000, never below

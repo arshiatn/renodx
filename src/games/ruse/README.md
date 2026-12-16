@@ -106,6 +106,9 @@ try whose last frame wasn't recorded whole shows the game's shadows that frame. 
 viewport (not the sprite atlas or the bloom, which draw into the pre-pass's target); the replay leaves out vertex
 shaders that read fewer than c0-c3 (the camera pass's quad).
 
+Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): path tracing's ReSTIR GI now uses
+RTXDI's Basic bias correction (no row here). About 0.2 ms heavier. The denoiser stays Built-in.
+
 ## Postprocess, effects, video and UI
 
 All seven final post permutations use `shaders/postprocess.hlsli` with the game's register bindings, blur kernels,

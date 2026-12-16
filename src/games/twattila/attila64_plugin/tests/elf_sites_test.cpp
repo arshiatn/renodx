@@ -4,11 +4,12 @@
  */
 
 // The plugin's sites against the game file itself: maps the Linux build's load segments at their addresses (read and
-// write; executed only around the sprite site, last), applies the loader's stack-check rewrite, and checks the build
-// id and every site's window, the hook, the patch or the mid-function stub through the fake loader, controls that
-// must be refused, the shadow row's instructions, the rest pack's call, the grass and sprite rows' layout facts and
-// camera getters, each engine value's static constructor call (tweaks.h: the object, its name and its default), and
-// the built DLL's init.
+// write; made executable only where the game's code runs, and from then on: the fatigue lookup's page from the default
+// start's init (each DLL init with the memo on probes the lookup), later the sprite site's and the hand-over points'
+// code), applies the loader's stack-check rewrite, and checks the build id and every site's window, the hook, the
+// patch or the mid-function stub through the fake loader, controls that must be refused, the shadow row's
+// instructions, the rest pack's call, the grass and sprite rows' layout facts and camera getters, each engine value's
+// static constructor call (tweaks.h: the object, its name and its default), and the built DLL's init.
 // elf_sites_test.exe <renodx_attila64.dll> <game ELF> [-mutant M-SQq]; SKIPPED (exit 77, reported by build.ps1 as not
 // run) without the ELF or when the game's range is taken. -mutant M-SQq moves one square root site by a byte: the
 // sites' own check must then fail (its control, run by hand).
@@ -26,9 +27,11 @@
 #include <initializer_list>
 #include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
+#include "../fatigue_memo.h"
 #include "../game_code.hpp"
 #include "../hooks.hpp"
 #include "../loader_api.h"
@@ -112,7 +115,8 @@ int wmain(int argc, wchar_t** argv) {
     }
     for (const auto& ranges : {std::span<const battle_step::CodeRange>(battle_step::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(hand_over::CODE_RANGES),
-                               std::span<const battle_step::CodeRange>(node_clears::CODE_RANGES)}) {
+                               std::span<const battle_step::CodeRange>(node_clears::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(UNIT_COPY_CODE_RANGES)}) {
       for (const battle_step::CodeRange& range : ranges) {
         outside_ours = outside_ours && outside(range.address, range.address + range.length);
       }
@@ -318,7 +322,16 @@ int wmain(int argc, wchar_t** argv) {
              "the data site back at zero");
       continue;
     }
-    if (site.kind == SITE_PATCH) {
+    if (site.kind == SITE_PATCH || site.kind == SITE_SLOT_CALL) {
+      if (site.kind == SITE_SLOT_CALL) {
+        // A list sort window: the two game functions it calls are held apart from it, whole.
+        Expect(std::ranges::count(HELD_RANGES, site.label, &HeldRange::label) == 2
+                   && std::ranges::all_of(HELD_RANGES, [&site](const HeldRange& range) {
+                        return range.label != site.label
+                               || (range.masked && HeldRangeUnchanged(range, false) && HeldRangeUnchanged(range, true));
+                      }),
+               "the list sort window's two game functions are held apart from it, with the game's bytes");
+      }
       // Any other bytes do for the write and its way back.
       std::array<uint8_t, SITE_MAX_LENGTH> other = {};
       for (size_t index = 0; index < site.length; ++index) {
@@ -336,6 +349,12 @@ int wmain(int argc, wchar_t** argv) {
       // are those offsets in the kernel's order, its end the window's. The call-only form sort_result: the 8-byte
       // load of [rsp + SORT_RESULT_SLOT] into xmm2, then a float load into xmm0 and one into xmm1 from one base. The
       // call-only form pb_ent: the two 16-byte loads of [r14 + 0x10] and [r14 + 0x20] into xmm0 and xmm1, all written.
+      // The call-only form stlf_34f37f6: the 16-byte load of [r14] into xmm0 and its store to [rax], all written.
+      // The call-only form sort_entry: the 8-byte loads of [rbx] into r12 and of [r15] into rax, all written.
+      // The call-only forms stlf_dcd0eb, stlf_dcd785 and stlf_dcd83e: mulps xmm0, [rsp + d] and movaps [rsp + d], xmm0
+      // with d = 0x50, 0xa0 and 0x90, all written.
+      // A jump entry form (pb_u16, pb_ptr): push r15; push r14; push r12 or r13 at a function's entry, all written;
+      // the window goes on to the function's end, which this walk does not decode: the held range's hashes pin it.
       const CallSite& call = *std::ranges::find(CALL_SITES, site.label, &CallSite::label);
       const HeldRange& range = *std::ranges::find(HELD_RANGES, site.label, &HeldRange::label);
       uint32_t cursor = site.address;
@@ -362,12 +381,31 @@ int wmain(int argc, wchar_t** argv) {
       bool shape = false;
       // A maths form's site: the call, the jmp short and its words. A call-only form's: its instructions' bytes.
       size_t written_bytes = 8 + (2 * size_t{call.word_count});
-      if (call.form == FORM_ATAN2 || call.form == FORM_ATAN_I16) {
+      if (call.form == FORM_ATAN2 || call.form == FORM_ATAN_I16 || call.form == FORM_ATAN2_LRINT) {
         const int32_t y = slot(FLD);
-        const int32_t x = ((call.form == FORM_ATAN2) ? slot(FLD) : slot(FLD, 0xdf));
+        const int32_t x = ((call.form == FORM_ATAN_I16) ? slot(FLD, 0xdf) : slot(FLD));
         const bool fpatan = opcode(0xf3);
         const int32_t result = slot(FSTP);
         shape = fpatan && call.word_count == 2 && y == call.words[0] && x == call.words[1] && result == y;
+        if (call.form == FORM_ATAN2_LRINT) {
+          // The atan2 window ends at plain_end; behind it the int tail on the same slots: movss xmm0, [rsp + y];
+          // mulss xmm0, [rip + d] (the float at LRINT_SCALE_ADDRESS); movss [rsp + y], xmm0; fld dword [rsp + y];
+          // fistp dword [rsp + x].
+          const auto prefix = [&](uint8_t first, uint8_t second) {
+            const bool found = *at(cursor) == first && *at(cursor + 1) == second;
+            cursor += 2;
+            return found;
+          };
+          const bool window_ends = cursor == call.plain_end;
+          const bool load = prefix(0xf3, 0x0f) && slot(0, 0x10) == y;
+          const bool multiply = prefix(0xf3, 0x0f) && *at(cursor) == 0x59 && *at(cursor + 1) == 0x05
+                                && cursor + 6 + word_at(cursor + 2) == LRINT_SCALE_ADDRESS;
+          cursor += 6;
+          const bool store = prefix(0xf3, 0x0f) && slot(0, 0x11) == y;
+          const int32_t converted = slot(FLD);
+          const int32_t stored = slot(FSTP, 0xdb);
+          shape = shape && window_ends && load && multiply && store && converted == y && stored == x;
+        }
       } else if (call.form == FORM_SIN) {
         const int32_t in = slot(FLD);
         const bool fsin = opcode(0xfe);
@@ -378,6 +416,43 @@ int wmain(int argc, wchar_t** argv) {
         shape = std::memcmp(at(cursor), ENTRY_LOADS.data(), ENTRY_LOADS.size()) == 0 && call.word_count == 0;
         cursor += ENTRY_LOADS.size();
         written_bytes = ENTRY_LOADS.size();
+      } else if (call.form == FORM_STLF_34F37F6) {
+        constexpr std::array<uint8_t, 7> COPY = {0x41, 0x0f, 0x10, 0x06, 0x0f, 0x11, 0x00};
+        shape = std::memcmp(at(cursor), COPY.data(), COPY.size()) == 0 && call.word_count == 0;
+        cursor += COPY.size();
+        written_bytes = COPY.size();
+      } else if (FORM_JUMP_ENTRY[call.form]) {
+        const std::array<uint8_t, 6> pushes = {0x41, 0x57, 0x41, 0x56, 0x41,
+                                               static_cast<uint8_t>((call.form == FORM_PB_U16) ? 0x54 : 0x55)};
+        shape = std::memcmp(at(cursor), pushes.data(), pushes.size()) == 0 && call.word_count == 0;
+        cursor = call.window_end;
+        written_bytes = pushes.size();
+      } else if (call.form == FORM_SORT_ENTRY) {
+        constexpr std::array<uint8_t, 6> ENTITY_LOADS = {0x4c, 0x8b, 0x23, 0x49, 0x8b, 0x07};
+        shape = std::memcmp(at(cursor), ENTITY_LOADS.data(), ENTITY_LOADS.size()) == 0 && call.word_count == 0;
+        cursor += ENTITY_LOADS.size();
+        written_bytes = ENTITY_LOADS.size();
+      } else if (call.form == FORM_STLF_DCD0EB || call.form == FORM_STLF_DCD785 || call.form == FORM_STLF_DCD83E) {
+        struct Multiply {
+          MathsForm form = FORM_COUNT;
+          uint8_t length = 0;
+          std::array<uint8_t, 16> bytes = {};
+        };
+        static constexpr std::array<Multiply, 3> MULTIPLIES = {{
+            {.form = FORM_STLF_DCD0EB,
+             .length = 10,
+             .bytes = {0x0f, 0x59, 0x44, 0x24, 0x50, 0x0f, 0x29, 0x44, 0x24, 0x50}},
+            {.form = FORM_STLF_DCD785,
+             .length = 16,
+             .bytes = {0x0f, 0x59, 0x84, 0x24, 0xa0, 0x00, 0x00, 0x00, 0x0f, 0x29, 0x84, 0x24, 0xa0, 0x00, 0x00, 0x00}},
+            {.form = FORM_STLF_DCD83E,
+             .length = 16,
+             .bytes = {0x0f, 0x59, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00, 0x0f, 0x29, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00}},
+        }};
+        const Multiply& multiply = *std::ranges::find(MULTIPLIES, call.form, &Multiply::form);
+        shape = std::memcmp(at(cursor), multiply.bytes.data(), multiply.length) == 0 && call.word_count == 0;
+        cursor += multiply.length;
+        written_bytes = multiply.length;
       } else if (call.form == FORM_SORT_RESULT) {
         constexpr std::array<uint8_t, 6> RESULT_LOAD = {0xf3, 0x0f, 0x7e, 0x54, 0x24, SORT_RESULT_SLOT};
         const bool result_load = std::memcmp(at(cursor), RESULT_LOAD.data(), RESULT_LOAD.size()) == 0;
@@ -737,57 +812,211 @@ int wmain(int argc, wchar_t** argv) {
              && *at(0x354ca33 + 3) == BODY_LIST && *at(0x354ca39 + 3) == LIST_ITEMS
              && word_at(0x354ca28 + 2) < SOLDIER_INSTANCE_BYTES,
          "list warm: each offset of hooks.hpp is the operand of the write task's own instruction");
+  // The particle sum row's facts (hooks.hpp ParticleSum's note), read from the game's file. Its three sites' own
+  // bytes are the windows the site checks compare with the file.
+  {
+    static_assert(SITES[LABEL_PARTICLE_PASS].address == 0x3108cd0 && SITES[LABEL_PARTICLE_EPOCH].address == 0x32fc4f0
+                  && SITES[LABEL_PARTICLE_SUM].address == 0x32fba50);
+    // push rbp; push r15; push r14: three whole instructions at each site.
+    static constexpr std::array<uint8_t, 5> PUSHES = {0x55, 0x41, 0x57, 0x41, 0x56};
+    static_assert(std::ranges::all_of(std::array{LABEL_PARTICLE_PASS, LABEL_PARTICLE_EPOCH, LABEL_PARTICLE_SUM}, [](SiteLabel label) {
+      const Site& site = SITES[label];
+      return site.kind == SITE_HOOK && site.length == PUSHES.size() && site.group == LABEL_PARTICLE_PASS
+             && std::equal(PUSHES.begin(), PUSHES.end(), site.window.begin() + SITE_MARGIN);
+    }));
+    const auto calls = [&](uintptr_t address, uintptr_t target) {
+      return *at(address) == 0xe8 && address + 5 + static_cast<int32_t>(word_at(address + 1)) == target;
+    };
+    Expect(calls(0x32fd01c, SITES[LABEL_PARTICLE_SUM].address),
+           "particle sum: the node's draw into a view calls the sum (its one live caller)");
+    // cmp byte [rip + disp32], 0 at 0x32fba64, the sum's first test.
+    Expect(*at(0x32fba64) == 0x80 && *at(0x32fba65) == 0x3d && *at(0x32fba6a) == 0
+               && 0x32fba6b + static_cast<int32_t>(word_at(0x32fba66)) == PARTICLE_DEBUG_FLAG,
+           "particle sum: the sum's first test reads the debug byte the hook passes on");
+    constexpr std::array<uint8_t, 3> UPDATE_SLOT_CALL = {0xff, 0x50, 0x70};  // call [rax + 0x70]
+    Expect(calls(0x31055c4, 0x30b6170) && calls(0x30b61f9, 0x30b5e20)
+               && std::equal(UPDATE_SLOT_CALL.begin(), UPDATE_SLOT_CALL.end(), at(0x30b5f36))
+               && calls(0x31055d9, SITES[LABEL_PARTICLE_PASS].address) && 0x31055d9 + 5 == FRAME_PASS_RETURN,
+           "particle sum: the frame's render updates every node through slot +0x70, then calls the view pass; "
+           "FRAME_PASS_RETURN is behind that call");
+    uint64_t update_slot = 0;
+    std::memcpy(&update_slot, at(0x3c3ce40), sizeof(update_slot));
+    Expect(update_slot == SITES[LABEL_PARTICLE_EPOCH].address,
+           "particle sum: the effects node's slot +0x70 holds the node update, the epoch's site");
+  }
+  // The unit copy row: each offset is the operand of the game's own instruction in the soldier or the rigid write
+  // task; both executes hash as hooks.hpp says, and one changed byte of each copy call is found; the tests' copies of
+  // the two executes (fake_loader.hpp) are the game's bytes.
+  Expect(*at(0x354cfe7 + 2) == TASK_RANGE_FIRST && *at(0x354cfea + 3) == TASK_RANGE_END && *at(0x354cff3 + 3) == TASK_BODY
+             && *at(0x354ca30 + 2) == 0x03 && *at(0x354cff7 + 2) == 0x1e && BODY_TARGET == 0
+             && word_at(0x354cffa + 3) == TARGET_RIGID_RECORDS && word_at(0x354d035 + 3) == TARGET_RIGID_RECORDS
+             && *at(0x354d005 + 3) == TARGET_RING_MEMORY && *at(0x354d040 + 3) == TARGET_RING_MEMORY
+             && *at(0x354ca4f + 3) == TARGET_RING_MEMORY && *at(0x354d009 + 2) == TARGET_RECORD_BYTES
+             && *at(0x354d044 + 2) == TARGET_RECORD_BYTES && *at(0x354ca44 + 2) == TARGET_RECORD_BYTES
+             && *at(0x354ca49 + 2) == BODY_FIRST_RING_INDEX && word_at(0x354ca28 + 2) == SOLDIER_RECORD_OFFSET
+             && SOLDIER_RECORD_OFFSET + UNIT_RECORD_SIZES.front() <= SOLDIER_INSTANCE_BYTES,
+         "unit copy: each offset of hooks.hpp is the operand of a write task's own instruction");
+  {
+    const auto hashes_hold = [&] {
+      return std::ranges::all_of(UNIT_COPY_CODE_RANGES, [&](const battle_step::CodeRange& range) {
+        return battle_step::Fnv1a<uint64_t>(at(range.address), range.length) == range.hash;
+      });
+    };
+    bool changes_found = hashes_hold();
+    for (const uintptr_t copy_call : {uintptr_t{0x354ca53}, uintptr_t{0x354d014}, uintptr_t{0x354d04f}}) {
+      changes_found = changes_found && *at(copy_call) == 0xe8
+                      && static_cast<uint32_t>(copy_call + 5 + word_at(copy_call + 1)) == 0x409c60;
+      *at(copy_call + 4) ^= 1;
+      changes_found = changes_found && !hashes_hold();
+      *at(copy_call + 4) ^= 1;
+    }
+    // The ranges end with each execute's ret, and the byte behind each is outside (padding).
+    for (const battle_step::CodeRange& range : UNIT_COPY_CODE_RANGES) {
+      changes_found = changes_found && *at(range.address + range.length - 1) == 0xc3;
+      *at(range.address + range.length) ^= 1;
+      changes_found = changes_found && hashes_hold();
+      *at(range.address + range.length) ^= 1;
+    }
+    Expect(changes_found && hashes_hold(),
+           "unit copy: both write tasks' executes hash as read, each of the three copy calls is a call of the game's "
+           "one memcpy import, and a changed byte of any is found");
+    Expect(std::memcmp(at(UNIT_COPY_CODE_RANGES[0].address), SOLDIER_WRITE_CODE.data(), SOLDIER_WRITE_CODE.size()) == 0
+               && UNIT_COPY_CODE_RANGES[0].length == SOLDIER_WRITE_CODE.size()
+               && std::memcmp(at(UNIT_COPY_CODE_RANGES[1].address), RIGID_WRITE_CODE.data(), RIGID_WRITE_CODE.size()) == 0
+               && UNIT_COPY_CODE_RANGES[1].length == RIGID_WRITE_CODE.size(),
+           "unit copy: the tests' copies of both executes are the game file's bytes");
+  }
 
   WriteTweakObjects();
-  // Every row in: one game run's code near the game fits what the loader's own code leaves of its page at the
-  // loader's worst (LOADER_OWN_NEAR_CODE_BYTES, read from loader 1.3.28's source: about 0x720 bytes of its own
-  // requests and 32 bytes for each of its 77 hooks, 0x10c0 with every one on; about 3 KiB in a default start). So
-  // 0xf40 are ours. The game code row's gap is only the part of LEAD_GAP_BYTES that the plugin's earlier blocks (each
-  // hook's, each mid-function site's stub) do not cover: none of it in this run, which is the run that takes the most
-  // (with rows off the gap grows by at most what those rows no longer take). The sprite shadows row asks last.
-  constexpr size_t LOADER_OWN_NEAR_CODE_BYTES = 0x10c0;
+  // Every row in: what one game run takes of the loader's page fits what is left of it in a real start. Measured
+  // (12-11, loader 1.3.56 with attila_8p64 1.6.14 and its shadow refresh 2): 0x1390 bytes are taken before this
+  // plugin's init, so 0xc70 are ours at most (the figure read from loader 1.3.28's source, 0x10c0 with every hook of
+  // its own on, left out the other plugin and was too low). The plugin takes its hooks' blocks from the page and
+  // nothing else: its own blocks lie in its own region (main.cpp OwnCodeNearGame). With them in the page (the test
+  // key OwnNearCodeArm 0, the plugin before 12-11) this run took 0xe8b bytes and did not fit.
+  constexpr size_t LOADER_OWN_NEAR_CODE_BYTES = 0x1390;
   WriteLoaderGuards();
   const size_t near_code_before = near_code_used;
-  const auto near_code_first = reinterpret_cast<uintptr_t>(api.code_near_game(0));
   // The battle step row reads the game's own code here: as it expects, with no line. The contact split row too, at
   // init and again at the game's start, with every site of ours in; its bit is in the build's default, so its lane
   // waits for the first tick. The hand-over row the same (hand_over.hpp CODE_RANGES and TABLE_WORDS on the game's own
-  // code); its bit is not in the default, so its lane says off.
-  constexpr uint32_t HAND_OVER_OFF = uint32_t{ENGINE_OFF} << ENGINE_HAND_OVER_SHIFT;
+  // code); its first point's bit is in the default too (ATN 12-15), so its lane waits as well.
+  constexpr uint32_t HAND_OVER_WAITS = uint32_t{ENGINE_NOT_USED_YET} << ENGINE_HAND_OVER_SHIFT;
   constexpr uint32_t HAND_OVER_DIFFERS = uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_HAND_OVER_SHIFT;
-  const Plugin plugin = ExpectPluginDll(api, argv[1], false, ENGINE_NOT_USED_YET, ENGINE_NOT_USED_YET, ENGINE_OFF);
+  // The fatigue memo is on by default, and its init step probes the game's lookup through the loader's original. The
+  // lookup is a leaf: its entry, then its body (the memo's first held code), which ends with its one ret. Its page
+  // (VirtualProtect is page-granular; no other site of the plugin lies in it) stays executable from this init on, the
+  // copies' inits below included.
+  constexpr uint32_t LOOKUP = fatigue_memo::ENTRY_SITES[fatigue_memo::ENTRY_LOOKUP].address;
+  static_assert(fatigue_memo::HELD_CODE[0].lo == LOOKUP + fatigue_memo::ENTRY_BYTES);
+  Expect(*at(fatigue_memo::HELD_CODE[0].hi - 1) == 0xc3, "fatigue memo: the lookup's held code ends with its ret");
+  DWORD lookup_protection = 0;
+  Expect(VirtualProtect(at(LOOKUP), fatigue_memo::HELD_CODE[0].hi - LOOKUP, PAGE_EXECUTE_READWRITE, &lookup_protection)
+             != FALSE,
+         "fatigue memo: the game's lookup executable for the init's probe");
+  const Plugin plugin =
+      ExpectPluginDll(api, argv[1], false, ENGINE_NOT_USED_YET, ENGINE_NOT_USED_YET, ENGINE_NOT_USED_YET);
+  Expect(Logged("renodx_attila64: fatigue memo: on (0x1e79490, 0x265bad0; block ") && !Logged("fatigue memo: off"),
+         "fatigue memo: on in the default start (its probe of the game's lookup passed)");
+  // The square root sites as a start left them: how many hold game_code.hpp's bytes (`ours`), or the game's own call
+  // or jmp to the import's PLT entry, through which the game calls the loader's function.
+  constexpr size_t SQRT_SITE_COUNT = SQRT_CALLS.size() + SQRT_TAIL_JUMPS.size();
+  const auto sqrt_sites_holding = [&](bool ours) {
+    size_t count = 0;
+    for (const auto& [sites, opcode, written] :
+         {std::tuple{std::span<const uint32_t>(SQRT_CALLS), uint8_t{0xe8}, game_code::SQRT_CALL_BYTES},
+          std::tuple{std::span<const uint32_t>(SQRT_TAIL_JUMPS), uint8_t{0xe9}, game_code::SQRT_TAIL_BYTES}}) {
+      for (const uint32_t address : sites) {
+        const bool holds_ours = std::memcmp(at(address), written.data(), written.size()) == 0;
+        // The rel32 from the site's end, in the game's 32-bit address arithmetic (it wraps below the site).
+        const uint32_t target = address + static_cast<uint32_t>(written.size()) + word_at(address + 1);
+        const bool holds_games = *at(address) == opcode && target == SQRT_PLT;
+        count += ((ours ? holds_ours : holds_games) ? 1 : 0);
+      }
+    }
+    return count;
+  };
+  char sqrt_line[128];
+  std::snprintf(sqrt_line, sizeof(sqrt_line), "renodx_attila64: game code: sqrt sites %zu of %zu written in ",
+                SQRT_SITE_COUNT, SQRT_SITE_COUNT);
+  Expect(Logged(sqrt_line) && sqrt_sites_holding(true) == SQRT_SITE_COUNT,
+         "sqrt: the default start (SqrtInPlace on without a key) writes every site with game_code.hpp's bytes");
   Expect(!Logged("battle step: "), "battle step: init finds the code that was read");
   Expect(!Logged("contact split: ") && plugin.block != nullptr
              && plugin.block->engine_status.load()
                     == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT)
-                        | HAND_OVER_OFF),
+                        | HAND_OVER_WAITS),
          "contact split: init and the game's start find the code that was read");
+  // The two list append entries lie in functions the contact split reads: each written entry (a jmp through its
+  // form's slot, six bytes that hold this run's slot address) passes that check as ours, at init and at the game's
+  // start, only with its written bytes' value stored in its mask's place.
+  Expect(Logged("renodx_attila64: site PB_ENTRY_6B7F50 0x6b7f50: applied")
+             && Logged("renodx_attila64: site PB_ENTRY_6877B0 0x6877b0: applied") && *at(0x6b7f50) == 0xff
+             && *at(0x6b7f51) == 0x25 && *at(0x6877b0) == 0xff && *at(0x6877b1) == 0x25
+             && !Logged("PB_ENTRY_6B7F50 changed") && !Logged("PB_ENTRY_6877B0 changed"),
+         "list append entries: both written as a jmp through a slot in the default start, and the contact split's "
+         "check holds with them");
   Expect(!Logged("hand-over: game code differs") && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: applied")
              && Logged("renodx_attila64: site HANDOVER_POINT_2 0x574c8c: applied"),
          "hand-over: init and the game's start find the code that was read, both points' stubs are in on the game's "
          "bytes");
-  std::printf("  code near the game: %#zx bytes\n", near_code_used - near_code_before);
+  std::printf("  the loader's page: %#zx bytes taken, %#zx left for us in a real start\n",
+              near_code_used - near_code_before, LOADER_NEAR_CODE_BYTES - LOADER_OWN_NEAR_CODE_BYTES);
   Expect(near_code_used - near_code_before <= LOADER_NEAR_CODE_BYTES - LOADER_OWN_NEAR_CODE_BYTES,
-         "dll: one game run's code near the game, the game code row's too, fits the loader's page");
-  // The same figure from the tables (a later hook or mid-function site needs no edit here): the loader's block for
-  // each hook, each mid-function site's stub, no gap behind them, then the game code row's stubs and the sprite
-  // shadows row's guards, each with its alignment slack, then the x87 maths sites' pointer slots: one whole 64-byte
-  // line with its slack (main.cpp's request while the page has room for it), then the soldier pool's hook (a step of
-  // its own behind the game code row, outside SITES). It holds only with every row in.
-  constexpr size_t MATHS_SLOTS_REQUEST = 63 + 64;
-  constexpr size_t NEAR_CODE_BEFORE_STUBS = [] {
+         "dll: what one game run with every row in takes of the loader's page fits what a real start leaves of it");
+  // The same figure from the tables (a later hook needs no edit here): the loader's block for each hook, then the
+  // soldier pool's hook, the scenery pool's, the vegetation pool's and the two detail pools' (each a step of its own
+  // behind the game code row, outside SITES), then the fatigue memo's two (on by default, the page's last taker). It
+  // holds only with every row in.
+  constexpr size_t HOOK_BLOCKS_BYTES = [] {
     size_t bytes = 0;
     for (const Site& site : SITES) {
       if (site.kind == SITE_HOOK) {
         bytes += LOADER_HOOK_BYTES;
-      } else if (site.kind == SITE_MID) {
+      }
+    }
+    return bytes;
+  }();
+  // The plugin's own blocks in front of the game code row's stubs: each mid-function site's stub, which cover the
+  // row's gap (with rows off the gap's lead grows by at most what those rows no longer take).
+  constexpr size_t OWN_CODE_BEFORE_STUBS = [] {
+    size_t bytes = 0;
+    for (const Site& site : SITES) {
+      if (site.kind == SITE_MID) {
         bytes += trampoline::MID_STUB_FIXED_BYTES + site.length;
       }
     }
     return bytes;
   }();
-  static_assert(NEAR_CODE_BEFORE_STUBS >= game_code::LEAD_GAP_BYTES,
-                "every row's hooks and stubs cover the game code row's gap: the run with every row in takes the most");
+  static_assert(OWN_CODE_BEFORE_STUBS >= game_code::LEAD_GAP_BYTES,
+                "every row's mid-function stubs cover the game code row's gap");
+  // The plugin's own region, from its line: at or above the first 1 MiB boundary above the game (the bytes between
+  // the game's end and that boundary are not taken), and the game's first byte reaches all of it.
+  constexpr size_t OWN_REGION_BYTES = 0x10000;
+  // The region's address in the last init's line that ends with `size_text`; 0: no such line.
+  const auto own_region_logged = [](std::string_view size_text) {
+    uintptr_t region = 0;
+    for (const std::string& line : log_lines) {
+      constexpr std::string_view OWN_REGION_LINE = "renodx_attila64: near code: the plugin's own blocks at ";
+      if (line.starts_with(OWN_REGION_LINE) && line.ends_with(size_text)) {
+        region = std::strtoull(line.c_str() + OWN_REGION_LINE.size(), nullptr, 16);
+      }
+    }
+    return region;
+  };
+  const uintptr_t own_region = own_region_logged(", 0x10000 bytes");
+  Expect(own_region >= ((api.game_hi + 0xfffff) & ~uintptr_t{0xfffff}) && own_region % OWN_REGION_BYTES == 0
+             && trampoline::InJumpReach(api.game_lo, own_region + OWN_REGION_BYTES),
+         "dll: the plugin's own blocks have a region of their own above the game, in reach of every site");
+  // The region is code that nothing may write: each block's write opened and closed its own bytes.
+  MEMORY_BASIC_INFORMATION own_region_memory = {};
+  Expect(own_region != 0
+             && VirtualQuery(reinterpret_cast<void*>(own_region), &own_region_memory, sizeof(own_region_memory)) != 0
+             && own_region_memory.Protect == PAGE_EXECUTE_READ && own_region_memory.RegionSize == OWN_REGION_BYTES,
+         "dll: after init the whole region is executable and not writable");
+  Expect(!Logged("renodx_attila64: near code before the game code row: "),
+         "dll: the blocks in front of the game code row's stubs are one run in the plugin's region (no hook block of "
+         "the loader's page counts), noted for the first battle tick's compare");
   constexpr uint32_t EVERY_ROW = [] {
     uint32_t rows = 0;
     for (const Site& site : SITES) {
@@ -797,22 +1026,27 @@ int wmain(int argc, wchar_t** argv) {
   }();
   Expect(plugin.block != nullptr && plugin.block->rows_applied == EVERY_ROW
              && near_code_used - near_code_before
-                    == NEAR_CODE_BEFORE_STUBS + (game_code::BLOCK_ALIGNMENT - 1) + game_code::LAYOUT.bytes
-                           + (game_code::BLOCK_ALIGNMENT - 1) + game_code::SHADOW_GUARDS.size() + MATHS_SLOTS_REQUEST
-                           + LOADER_HOOK_BYTES + sound_guard::RELAY.size(),
-         "dll: with every row in, one game run's code near the game is each hook's block, each mid-function stub, the "
-         "game code row's stubs with no gap, the sprite shadows row's guards, the maths sites' pointer slots, the "
-         "soldier pool's hook and the sound guard's relay");
-  // The game code row's stubs, from where its first written site jumps to: a gap past the plugin's first block.
+                    == HOOK_BLOCKS_BYTES + ((5 + fatigue_memo::ENTRY_COUNT) * LOADER_HOOK_BYTES),
+         "dll: with every row in, one game run takes of the loader's page each hook's block, the soldier pool's hook, "
+         "the scenery pool's hook, the vegetation pool's hook, the two detail pools' hooks and the fatigue memo's two "
+         "hooks, and nothing else");
+  // The game code row's stubs, from where its first written site jumps to: in the plugin's region, right behind the
+  // mid-function stubs (the region's first blocks) and its alignment, so a gap past the region's first byte.
   const Site& stub_site =
-      *std::ranges::find_if(SITES, [](const Site& site) { return !game_code::STUBS[site.label].code.empty(); });
+      *std::ranges::find_if(SITES, [](const Site& site) {
+        return !game_code::STUBS[game_code::STUB_FORM_SSE2][site.label].code.empty();
+      });
   int32_t stub_jump = 0;
   std::memcpy(&stub_jump, at(stub_site.address + 1), sizeof(stub_jump));
-  Expect(*at(stub_site.address) == 0xe9
-             && stub_site.address + trampoline::JUMP_BYTES + stub_jump - game_code::LAYOUT.offsets[stub_site.label]
-                        - near_code_first
-                    >= game_code::LEAD_GAP_BYTES,
-         "dll: the game code row's stubs are at least its gap past the plugin's first code near the game");
+  const uintptr_t stubs_address =
+      stub_site.address + trampoline::JUMP_BYTES + stub_jump - game_code::LAYOUT.offsets[stub_site.label];
+  Expect(*at(stub_site.address) == 0xe9 && own_region != 0
+             && stubs_address
+                    == ((own_region + OWN_CODE_BEFORE_STUBS + (game_code::BLOCK_ALIGNMENT - 1))
+                        & ~uintptr_t{game_code::BLOCK_ALIGNMENT - 1})
+             && stubs_address - own_region >= game_code::LEAD_GAP_BYTES,
+         "dll: the game code row's stubs are in the plugin's own region, right behind the mid-function stubs, at "
+         "least the row's gap past the region's first byte");
   Expect(!Logged("grass draw: "), "grass draw: init finds the code that was read, the early return is on");
 
   // The sprite site in the game's own code, with the DLL's stub and handler: a bed enters where the game loads the
@@ -994,8 +1228,14 @@ int wmain(int argc, wchar_t** argv) {
           log_lines, [&](const std::string& line) { return line.find(first_call) != std::string::npos; });
     };
     Block* shared = plugin.block;
+    // The default start holds the first point's bit (the row on by default, ATN 12-15) and not the second's; each run
+    // starts from it with its own bit clear, so its gate is closed.
+    const uint32_t wanted_default = shared->core_wanted.load();
+    Expect(((wanted_default & run.bit) != 0) == (run.label == LABEL_HANDOVER_POINT_1),
+           named("the default start: the first point's bit in core_wanted, the second's not").c_str());
+    shared->core_wanted.store(wanted_default & ~run.bit);
     Expect(point_once() && first_calls() == 0,
-           named("the default start, the gate closed: the game's two instructions, no call of the handler").c_str());
+           named("the gate closed: the game's two instructions, no call of the handler").c_str());
     const uint32_t scales_before = shared->scales_active.exchange(~0u);
     const uint32_t wanted_before = shared->core_wanted.exchange(~run.bit);
     Expect(point_once() && first_calls() == 0,
@@ -1010,6 +1250,7 @@ int wmain(int argc, wchar_t** argv) {
     shared->core_wanted.store(wanted_before);
     Expect((wanted_before & run.bit) == 0 && point_once() && first_calls() == 1,
            named("the bit clear again closes the gate").c_str());
+    shared->core_wanted.store(wanted_default);
   }
 
   // The engine rows at the game's start, each case on another copy of the DLL (its own module and globals, in its own
@@ -1062,7 +1303,7 @@ int wmain(int argc, wchar_t** argv) {
     Expect(second.init != nullptr && second.init(&api) == 0
                && second.block->engine_status.load()
                       == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT)
-                          | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT) | HAND_OVER_OFF),
+                          | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT) | HAND_OVER_WAITS),
            "battle step, contact split: a second copy's init on the game file mapped again");
     DeleteFileW(ini_path.c_str());
     Expect(second.block != nullptr && second.block->core_wanted.load() == CORE_WANTED_DEFAULT
@@ -1148,9 +1389,17 @@ int wmain(int argc, wchar_t** argv) {
   // its game start: the row's lane says another mod, with one line per window; the battle step's lane is its own.
   for (const bool before_init : {true, false}) {
     const Plugin pinned = copy_on_the_game_again((before_init ? L"other_mod_init_case" : L"other_mod_start_case"));
+    // The other mod's windows by their key (the masks with more than one allowed value), not by their place: our own
+    // sites' masks stand among them in the list.
     const auto change_windows = [&] {
-      *at(battle_step::CONTACT_MASKS[0].start + 5) ^= 1;
-      *at(battle_step::CONTACT_MASKS[4].start + 5) ^= 1;
+      size_t window = 0;
+      for (const battle_step::ContactMask& mask : battle_step::CONTACT_MASKS) {
+        if (mask.value_count <= 1) continue;
+        if (window == 0 || window == 4) {
+          *at(mask.start + 5) ^= 1;
+        }
+        ++window;
+      }
     };
     {
       const std::scoped_lock lock(log_mutex);
@@ -1162,7 +1411,7 @@ int wmain(int argc, wchar_t** argv) {
     Expect(pinned.init != nullptr && pinned.init(&api) == 0
                && pinned.block->engine_status.load()
                       == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{(before_init ? ENGINE_OTHER_MOD : ENGINE_NOT_USED_YET)} << ENGINE_SPLIT_SHIFT)
-                          | HAND_OVER_OFF),
+                          | HAND_OVER_WAITS),
            "pin: a copy's init, the contact split's lane 'another mod' with a window changed before it");
     if (pinned.init != nullptr) {
       if (!before_init) {
@@ -1171,7 +1420,7 @@ int wmain(int argc, wchar_t** argv) {
       pinned.game_started(&api);
       Expect(pinned.block->engine_status.load()
                      == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_OTHER_MOD} << ENGINE_SPLIT_SHIFT)
-                         | HAND_OVER_OFF)
+                         | HAND_OVER_WAITS)
                  && Logged("renodx_attila64: contact split: off (another mod changed the game code at 0x773ba6: hash 0x")
                  && Logged("renodx_attila64: contact split: off (another mod changed the game code at 0x78c91d: hash 0x")
                  && Logged("is not one this plugin checked (the game's, PerfFix 7.5's or 7.7.1's))")
@@ -1210,7 +1459,7 @@ int wmain(int argc, wchar_t** argv) {
     std::snprintf(written_line, sizeof(written_line), "site %s %#x: applied", LABEL_WORDS[written.label],
                   written.address);
     constexpr uint32_t LANES_UNUSED = (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT)
-                                      | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT) | HAND_OVER_OFF;
+                                      | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT) | HAND_OVER_WAITS;
     static uintptr_t refused_address = 0;
     refused_address = refused.address;
     refused_patch = [](uintptr_t at) { return at == refused_address; };
@@ -1220,11 +1469,160 @@ int wmain(int argc, wchar_t** argv) {
                && mixed.block->engine_status.load() == LANES_UNUSED && !Logged("contact split: off"),
            "mask mix: a refused call site keeps the game's mask value beside the written sites' and the contact "
            "split's code check passes at init");
+    // The refused site comes before the two list append entries, which are written all the same.
+    Expect(refused.address != 0x6b7f50 && refused.address != 0x6877b0
+               && Logged("renodx_attila64: site PB_ENTRY_6B7F50 0x6b7f50: applied")
+               && Logged("renodx_attila64: site PB_ENTRY_6877B0 0x6877b0: applied"),
+           "mask mix: with an earlier call site refused both list append entries are written");
     if (mixed_result == 0) {
       mixed.game_started(&api);
       Expect(mixed.block->engine_status.load() == LANES_UNUSED && !Logged("contact split: off"),
              "mask mix: the check passes at the game's start too");
     }
+  }
+  // The list append entries' masks where the entries are not written: their forms without a slot (the loader's page
+  // gives the eight forms before them their slots: the requests for 14, 13, 12, 11, 10 and 9 slots refused), and the
+  // add-on's value key 0. The masks keep the game's values over the game's bytes, and the check passes at init and at
+  // the game's start.
+  for (const bool no_slots : {true, false}) {
+    const Plugin unwritten = copy_on_the_game_again((no_slots ? L"entry_no_slot_case" : L"entry_value_0_case"));
+    {
+      const std::scoped_lock lock(log_mutex);
+      log_lines.clear();
+    }
+    const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
+    if (no_slots) {
+      // The slots from the fake loader's page, which refuses them (the test key OwnNearCodeArm 0).
+      WritePrivateProfileStringW(INI_SECTION, INI_OWN_NEAR_CODE_ARM, L"0", ini_path.c_str());
+      refused_code = [](size_t n) { return n == 119 || n == 111 || n == 103 || n == 95 || n == 87 || n == 79; };
+    } else {
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, L"0", ini_path.c_str());
+    }
+    const int result = ((unwritten.init != nullptr) ? unwritten.init(&api) : -1);
+    refused_code = nullptr;
+    DeleteFileW(ini_path.c_str());
+    const char* words = (no_slots ? "checked (check only)" : "checked (value 0)");
+    Expect(result == 0 && Logged((std::string("renodx_attila64: site PB_ENTRY_6B7F50 0x6b7f50: ") + words).c_str())
+               && Logged((std::string("renodx_attila64: site PB_ENTRY_6877B0 0x6877b0: ") + words).c_str())
+               && Logged("slots asked 71 B, granted 8 of 13 forms)") == no_slots && *at(0x6b7f50) == 0x41
+               && *at(0x6877b0) == 0x41 && !Logged("contact split: off"),
+           "list append entries: without a slot for their forms, or with the value key 0, they are only checked and "
+           "the contact split's check passes on the game's bytes at init");
+    if (result == 0) {
+      unwritten.game_started(&api);
+      Expect(!Logged("contact split: off") && !Logged("PB_ENTRY_6B7F50 changed") && !Logged("PB_ENTRY_6877B0 changed"),
+             "list append entries: and at the game's start");
+    }
+  }
+  // The square root step with its own value key 0 (the add-on's Faster Square Roots off): every site counted and left
+  // as the game's call or jmp to the import's PLT entry, so the game calls the loader's function there as it does
+  // without the plugin; the row stays in, and the game's start says nothing of the sites.
+  {
+    const Plugin unwritten = copy_on_the_game_again(L"sqrt_key_0_case");
+    {
+      const std::scoped_lock lock(log_mutex);
+      log_lines.clear();
+    }
+    const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SQRT_IN_PLACE, L"0", ini_path.c_str());
+    const int result = ((unwritten.init != nullptr) ? unwritten.init(&api) : -1);
+    DeleteFileW(ini_path.c_str());
+    std::snprintf(sqrt_line, sizeof(sqrt_line),
+                  "renodx_attila64: game code: sqrt sites %zu of %zu checked (SqrtInPlace 0)", SQRT_SITE_COUNT,
+                  SQRT_SITE_COUNT);
+    Expect(result == 0 && Logged(sqrt_line) && !Logged("sqrt sites not written") && !Logged(" us, shim attila64+")
+               && sqrt_sites_holding(false) == SQRT_SITE_COUNT && sqrt_sites_holding(true) == 0
+               && unwritten.block != nullptr && (unwritten.block->rows_applied & RowBit(ROW_GAME_CODE)) != 0,
+           "sqrt: with SqrtInPlace 0 every site is counted and keeps the game's call to the loader's function, the "
+           "game code row in");
+    if (result == 0) {
+      unwritten.game_started(&api);
+      Expect(!Logged("game started: sqrt sites") && !Logged("sqrt sites changed"),
+             "sqrt: with SqrtInPlace 0 the game's start says nothing of the sites");
+    }
+  }
+  // The plugin's own region for its blocks near the game, where it cannot be had or runs out. No free memory in a
+  // jump's reach above the game (every free piece there reserved by the test first): one line, every block of ours
+  // left out in its step's own words, init goes on. And a region that hands out only its first 0x100 bytes (the test
+  // key's value): the blocks behind that are left out the same way. That region is the first free one from the
+  // boundary up, as the test finds it before init: the search stops at the first region it gets.
+  for (const bool none : {true, false}) {
+    const Plugin short_of_code = copy_on_the_game_again((none ? L"own_region_none_case" : L"own_region_small_case"));
+    {
+      const std::scoped_lock lock(log_mutex);
+      log_lines.clear();
+    }
+    const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
+    std::vector<void*> reserved;
+    if (none) {
+      constexpr uintptr_t GRANULARITY = 0x10000;
+      const uintptr_t reach_end = api.game_lo + 0x80000000ull;
+      MEMORY_BASIC_INFORMATION region = {};
+      for (uintptr_t address = (api.game_hi + 0xfffff) & ~uintptr_t{0xfffff};
+           address < reach_end && VirtualQuery(reinterpret_cast<void*>(address), &region, sizeof(region)) != 0;
+           address = reinterpret_cast<uintptr_t>(region.BaseAddress) + region.RegionSize) {
+        if (region.State != MEM_FREE) continue;
+        const uintptr_t first = (reinterpret_cast<uintptr_t>(region.BaseAddress) + (GRANULARITY - 1)) & ~(GRANULARITY - 1);
+        const uintptr_t last = std::min(reinterpret_cast<uintptr_t>(region.BaseAddress) + region.RegionSize, reach_end);
+        if (first >= last) continue;
+        void* taken = VirtualAlloc(reinterpret_cast<void*>(first), last - first, MEM_RESERVE, PAGE_NOACCESS);
+        Expect(taken != nullptr, "own region: the test reserves a free piece above the game");
+        reserved.push_back(taken);
+      }
+    } else {
+      WritePrivateProfileStringW(INI_SECTION, INI_OWN_NEAR_CODE_ARM, L"256", ini_path.c_str());
+    }
+    uintptr_t first_free = 0;
+    MEMORY_BASIC_INFORMATION candidate = {};
+    for (uintptr_t base = (api.game_hi + 0xfffff) & ~uintptr_t{0xfffff};
+         first_free == 0 && trampoline::InJumpReach(api.game_lo, base + OWN_REGION_BYTES); base += OWN_REGION_BYTES) {
+      if (VirtualQuery(reinterpret_cast<void*>(base), &candidate, sizeof(candidate)) != 0
+          && candidate.State == MEM_FREE && candidate.RegionSize >= OWN_REGION_BYTES) {
+        first_free = base;
+      }
+    }
+    const int result = ((short_of_code.init != nullptr) ? short_of_code.init(&api) : -1);
+    if (!none) {
+      Expect(first_free != 0 && own_region_logged(", 0x100 bytes") == first_free,
+             "own region: the region is the first free 64 KiB from the boundary above the game up");
+    }
+    for (void* taken : reserved) {
+      VirtualFree(taken, 0, MEM_RELEASE);
+    }
+    DeleteFileW(ini_path.c_str());
+    Expect(result == 0 && Logged("near code: no free memory in reach above the game") == none
+               && Logged("near code: the plugin's own blocks at ") != none && (none || Logged(", 0x100 bytes"))
+               && Logged("NO_MEMORY")
+               && *at(0x6b7f50) == 0x41 && *at(0x6877b0) == 0x41,
+           (none ? "own region: without free memory in reach above the game the one line says so, the blocks are "
+                   "left out (NO_MEMORY) and init goes on"
+                 : "own region: a region that hands out 0x100 bytes leaves the blocks behind them out (NO_MEMORY)"));
+  }
+  // Between init and the game's start: one written entry's bytes back to the game's (its mask still holds the
+  // written bytes' value), and in another copy one byte of the 16-bit append's function far behind its entry. Each is
+  // found at the game's start: the site's line, and the contact split's line with the place (the entry by its mask,
+  // as code nobody checked; the byte behind it as the game's code).
+  for (const bool entry_back : {true, false}) {
+    const Plugin changed = copy_on_the_game_again((entry_back ? L"entry_back_case" : L"entry_function_case"));
+    {
+      const std::scoped_lock lock(log_mutex);
+      log_lines.clear();
+    }
+    const int result = ((changed.init != nullptr) ? changed.init(&api) : -1);
+    Expect(result == 0 && Logged("renodx_attila64: site PB_ENTRY_6B7F50 0x6b7f50: applied") && !Logged("contact split: off"),
+           "list append entries: a copy's init writes the entry and the check holds");
+    if (result != 0) continue;
+    if (entry_back) {
+      std::memcpy(at(0x6b7f50), SITES[LABEL_PB_ENTRY_6B7F50].window.data() + SITE_MARGIN, 6);
+    } else {
+      *at(0x6b7f69) ^= 1;
+    }
+    changed.game_started(&api);
+    Expect(Logged("renodx_attila64: site PB_ENTRY_6B7F50 changed after we patched it") && !Logged("PB_ENTRY_6877B0 changed")
+               && Logged((entry_back ? "renodx_attila64: contact split: off (another mod changed the game code at 0x6b7f50: hash 0x"
+                                     : "renodx_attila64: contact split: off (game code differs at 0x6b7f50+0x10)")),
+           "list append entries: the entry's bytes set back, or a byte of its function changed, after init is found "
+           "at the game's start by the site's line and the contact split's");
   }
 
   // Two Shadow Cascades Under Rays on the game file, each case a copy's init on the file mapped again (a ReShade.ini
@@ -1285,10 +1683,11 @@ int wmain(int argc, wchar_t** argv) {
     SetEnvironmentVariableA(tweaks::ROUTE_VARIABLE, nullptr);
   }
 
-  // The hand-over row on the game file. The first init above put its four sites in with no key (lane off, no code
-  // line). Here each case is a copy's init on the file mapped again, with a ReShade.ini beside this exe for the one
-  // init: the test key only adds the measuring; the install key 1 sets the row's switch (the lane waits); one byte of
-  // the code the unit stands on changed before the init is the lane "code differs" with the row's line.
+  // The hand-over row on the game file. The first init above put its four sites in with no key (the switch on, the
+  // lane waiting, no code line). Here each case is a copy's init on the file mapped again, with a ReShade.ini beside
+  // this exe for the one init: the test key only adds the measuring; the install key 1 keeps the row's switch on (the
+  // build's default holds its bit); one byte of the code the unit stands on changed before the init is the lane "code
+  // differs" with the row's line.
   {
     const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
     const auto lane_of = [](const Plugin& copy) {
@@ -1324,14 +1723,14 @@ int wmain(int argc, wchar_t** argv) {
     {
       const Plugin copy = copy_on_the_game_again(L"hand_over_measure");
       const bool init_ran = init_with(copy, INI_HAND_OVER_MEASURE, 0);
-      Expect(init_ran && all_in(copy) && lane_of(copy) == ENGINE_OFF
+      Expect(init_ran && all_in(copy) && lane_of(copy) == ENGINE_NOT_USED_YET
                  && copy.block->core_wanted.load() == CORE_WANTED_DEFAULT
-                 && Logged("renodx_attila64: hand-over: sites in (switch off, measure on)")
+                 && Logged("renodx_attila64: hand-over: sites in (switch on, measure on)")
                  && !Logged("the battle core row is not in") && !Logged("hand-over: game code differs"),
              "hand-over on the game file: HandOverMeasure=1 only adds the measuring to the default");
       if (init_ran) {
         copy.game_started(&api);
-        Expect(copy.block->rows_changed.load() == 0 && lane_of(copy) == ENGINE_OFF
+        Expect(copy.block->rows_changed.load() == 0 && lane_of(copy) == ENGINE_NOT_USED_YET
                    && Logged("renodx_attila64: hand-over: task fetch 0x6e88f0: the game's bytes")
                    && !Logged("hand-over: game code differs"),
                "hand-over on the game file: the task fetch holds the bytes that were read, the code check holds again");
@@ -1341,10 +1740,12 @@ int wmain(int argc, wchar_t** argv) {
       const Plugin copy = copy_on_the_game_again(L"hand_over_on");
       const bool init_ran = init_with(copy, ROW_INI_KEYS[ROW_HAND_OVER], 0);
       Expect(init_ran && all_in(copy) && lane_of(copy) == ENGINE_NOT_USED_YET
-                 && copy.block->core_wanted.load() == (CORE_WANTED_DEFAULT | CORE_HAND_OVER_POINT)
+                 && (CORE_WANTED_DEFAULT & CORE_HAND_OVER_POINT) != 0
+                 && copy.block->core_wanted.load() == CORE_WANTED_DEFAULT
                  && Logged("renodx_attila64: hand-over: sites in (switch on, measure off)")
                  && !Logged("hand-over: game code differs"),
-             "hand-over on the game file: HandOver=1 sets the switch, the lane waits for the first hand-over");
+             "hand-over on the game file: HandOver=1 keeps the switch on (the build's default holds it), the lane waits "
+             "for the first hand-over");
     }
     {
       const Plugin copy = copy_on_the_game_again(L"hand_over_points");
@@ -1356,7 +1757,7 @@ int wmain(int argc, wchar_t** argv) {
       }();
       Expect(init_ran && all_in(copy) && lane_of(copy) == ENGINE_NOT_USED_YET
                  && copy.block->core_wanted.load()
-                        == (CORE_WANTED_DEFAULT | CORE_HAND_OVER_POINT | CORE_HAND_OVER_POINT_2)
+                        == (CORE_WANTED_DEFAULT | CORE_HAND_OVER_POINT_2)
                  && Logged("renodx_attila64: hand-over: sites in (switch on, measure off)") && key_lines == 1
                  && !Logged("hand-over: game code differs"),
              "hand-over on the game file: HandOver=1 with HandOverPoints=2 sets both points' bits, the key's line "
@@ -1371,10 +1772,31 @@ int wmain(int argc, wchar_t** argv) {
       const bool init_ran = init_with(copy, nullptr, changed);
       Expect(init_ran && all_in(copy) && lane_of(copy) == ENGINE_CODE_DIFFERS
                  && Logged("renodx_attila64: hand-over: game code differs (")
-                 && Logged("renodx_attila64: hand-over: sites in (switch off, measure off)"),
+                 && Logged("renodx_attila64: hand-over: sites in (switch on, measure off)"),
              "hand-over on the game file: a changed byte of the code the unit stands on is the lane 'code differs', "
              "with the row's line; the sites stay in");
     }
+  }
+
+  // The unit copy row on the game file: with its value key 1 a copy's init and game start find both executes as read
+  // and turn the copy on; the first init above (no key) says the game's copies run.
+  {
+    const Plugin copy = copy_on_the_game_again(L"unit_copy_on");
+    const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_UNIT_COPY, L"1", ini_path.c_str());
+    {
+      const std::scoped_lock lock(log_mutex);
+      log_lines.clear();
+    }
+    const bool init_ran = (copy.init != nullptr && copy.init(&api) == 0);
+    DeleteFileW(ini_path.c_str());
+    if (init_ran) {
+      copy.game_started(&api);
+    }
+    Expect(init_ran && Logged("renodx_attila64: site RIGID_WRITE_ENTRY 0x354cfe0: applied") && Logged(", unit copy on")
+               && Logged("renodx_attila64: unit copy: on (soldiers and objects)") && !Logged("unit copy: game code differs")
+               && copy.block->rows_changed.load() == 0,
+           "unit copy on the game file: UnitCopy=1 is live after the game's start, both executes as read");
   }
 
   // The build check on the game file: one byte of the build id changed, and a copy's init refuses the game and

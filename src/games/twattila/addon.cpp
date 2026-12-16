@@ -55,6 +55,7 @@
 #include "./anti_aliasing.hpp"
 #include "./ao_pass.hpp"
 #include "./attila64_plugin/cpu_isa.hpp"
+#include "./attila64_plugin/perffix_module.hpp"
 #include "./attila64_plugin_link.hpp"
 #include "./buffer_pool.hpp"
 #include "./cpu_sets.hpp"
@@ -1247,6 +1248,8 @@ enum class PluginRow : uint8_t {
   NODE_CLEARS = twattila::attila64_plugin::ROW_NODE_CLEARS,
   LIST_WARM = twattila::attila64_plugin::ROW_LIST_WARM,
   SOUND_GUARD = twattila::attila64_plugin::ROW_SOUND_GUARD,
+  PARTICLE_SUM = twattila::attila64_plugin::ROW_PARTICLE_SUM,
+  UNIT_COPY = twattila::attila64_plugin::ROW_UNIT_COPY,
   TWEAKS = 0xFE,
   NONE = 0xFF,
 };
@@ -1304,7 +1307,8 @@ constexpr std::array<GameCodeRow, 46> GAME_CODE_ROWS = {{
     {.match = "AnimationRowsWorkers"},
     {.match = "ParallelEffectUpdate"},
     {.match = "ParallelEffectSpawns"},
-    {.match = "CachedParticleCount"},
+    // The port's Cached Particle Count is the plugin's particle sum row (the CPU page's row holds this key there).
+    {.match = "CachedParticleCount", .plugin_row = PluginRow::PARTICLE_SUM},
     {.match = "DrawRecordingStage"},
     {.match = "DrawRecordingFamilies"},
     {.match = "ParallelInstanceFill"},
@@ -1765,6 +1769,9 @@ float engine_code_row = 1.f;
 // Denoise Before Tone Mapping (Experimental, 64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp
 // Settings::rr_before_tone_map.
 float rr_before_tone_map_row = 0.f;
+// Water Ray Reconstruction Guide (Experimental, 64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp
+// Settings::water_guide in the row's order (WATER_GUIDE_NVIDIA, _CONSTANT, _FADED).
+float water_guide_row = 0.f;
 // Faster Render Lists (on by default; graphics_page.hpp): engine_code.hpp's render list push site.
 float render_lists_row = 1.f;
 // Faster Job Wake-Ups (Experimental, off; graphics_page-style row below): engine_code.hpp's job system sites.
@@ -1809,9 +1816,11 @@ float multithreaded_collisions_row = MULTITHREADED_COLLISIONS_DEFAULT;
 // BATTLE_STEP_ROW_MEASURED does): the row and its status line show only once the batch measured it (true since the
 // 12-06 batch's G-E1), and while hidden the add-on writes no CORE_SPLIT (rp1a_ S1).
 constexpr bool CONTACT_SPLIT_ROW_MEASURED = true;
-// Battle Hand-over (the port only, Experimental, Off): the 64-bit engine plugin's hand-over point, its
-// CORE_HAND_OVER_POINT core_wanted bit (attila64_plugin_link::Update).
-float battle_hand_over_row = 0.f;
+// Battle Hand-over (the port only, Experimental): the 64-bit engine plugin's hand-over point, its CORE_HAND_OVER_POINT
+// core_wanted bit (attila64_plugin_link::Update). Its default is the plugin's: On (ATN 12-15 after the 12-14 batch,
+// +3 % battle steps, frame times unchanged).
+constexpr float BATTLE_HAND_OVER_DEFAULT = (twattila::attila64_plugin_link::HAND_OVER_DEFAULT ? 1.f : 0.f);
+float battle_hand_over_row = BATTLE_HAND_OVER_DEFAULT;
 // Loader Frame Cap (the port only, off: ATN 11-26): the 64-bit loader's 240 fps cap at the next start, through the
 // engine plugin (attila64_plugin_link::MirrorRestartValues).
 float loader_frame_cap_row = 0.f;
@@ -1826,22 +1835,49 @@ float list_warm_row = 1.f;
 // Sound Guard (the port only, on: a fix): the sound guard row's relay at the next start, through the engine plugin
 // (attila64_plugin_link::MirrorSwitch). On as the plugin's key.
 float sound_guard_row = 1.f;
-// AVX2 Game Code, Faster Line Of Sight, Faster Fatigue Lookups and Faster Soldier Pool (the port only): the game code
-// row's own pieces at the next start, through the engine plugin (attila64_plugin_link::MirrorSwitch). Their defaults
-// are the plugin's keys' (today AVX2 Game Code and Faster Soldier Pool on, the other two off until their bars pass).
+// Collision Prefetch (the port only): the contact split row's prefetches at the next start, through the engine plugin
+// (attila64_plugin_link::MirrorSwitch). Its default is the plugin's key's (on, R-1548).
+constexpr float COLLISION_PREFETCH_DEFAULT = (twattila::attila64_plugin::CONTACT_PREFETCH_DEFAULT != 0 ? 1.f : 0.f);
+float contact_prefetch_row = COLLISION_PREFETCH_DEFAULT;
+// AVX2 Game Code, Faster Line Of Sight, Faster Fatigue Lookups, the Faster Soldier, Scenery, Vegetation and Detail
+// Pools, Faster Scenery List Sort and Faster Square Roots (the port only): the game code row's own pieces at the next
+// start, through the engine plugin (attila64_plugin_link::MirrorSwitch). Their defaults are the plugin's keys' (today
+// AVX2 Game Code, Faster Fatigue Lookups, the four pools, Faster Scenery List Sort and Faster Square Roots on, Faster
+// Line Of Sight off until its bars pass).
 constexpr float AVX2_GAME_CODE_DEFAULT = (twattila::attila64_plugin::GAME_CODE_AVX2_DEFAULT != 0 ? 1.f : 0.f);
 constexpr float FASTER_LINE_OF_SIGHT_DEFAULT = (twattila::attila64_plugin::LOS_LANES_DEFAULT != 0 ? 1.f : 0.f);
 constexpr float FASTER_FATIGUE_LOOKUPS_DEFAULT = (twattila::attila64_plugin::FATIGUE_MEMO_DEFAULT != 0 ? 1.f : 0.f);
 constexpr float FASTER_SOLDIER_POOL_DEFAULT = (twattila::attila64_plugin::SOLDIER_POOL_DEFAULT != 0 ? 1.f : 0.f);
+constexpr float FASTER_SCENERY_POOL_DEFAULT = (twattila::attila64_plugin::SCENERY_POOL_DEFAULT != 0 ? 1.f : 0.f);
+constexpr float FASTER_VEGETATION_POOL_DEFAULT = (twattila::attila64_plugin::VEGETATION_POOL_DEFAULT != 0 ? 1.f : 0.f);
+constexpr float FASTER_DETAIL_POOL_DEFAULT = (twattila::attila64_plugin::DETAIL_POOL_DEFAULT != 0 ? 1.f : 0.f);
+constexpr float FASTER_SCENERY_LIST_SORT_DEFAULT =
+    (twattila::attila64_plugin::OBJECT_LIST_SORT_DEFAULT != 0 ? 1.f : 0.f);
+constexpr float FASTER_SQUARE_ROOTS_DEFAULT = (twattila::attila64_plugin::SQRT_IN_PLACE_DEFAULT != 0 ? 1.f : 0.f);
 float game_code_avx2_row = AVX2_GAME_CODE_DEFAULT;
 float los_lanes_row = FASTER_LINE_OF_SIGHT_DEFAULT;
+// AVX-512 Game Code and Faster Engine Fix Conversions (the port only), at the next start
+// (attila64_plugin_link::MirrorSwitch): the second is the plugin's forms over the float-to-integer blocks the Engine
+// Performance Fix 7.7.1 placed, the first their AVX-512 rounding form and the sprite rows' AVX-512 stub, which needs
+// no Engine Performance Fix. On as the plugin's keys.
+float game_code_avx512_row = (twattila::attila64_plugin::GAME_CODE_AVX512_DEFAULT != 0 ? 1.f : 0.f);
+float perffix_blocks_row = (twattila::attila64_plugin::PERFFIX_BLOCKS_DEFAULT != 0 ? 1.f : 0.f);
 float fatigue_memo_row = FASTER_FATIGUE_LOOKUPS_DEFAULT;
 float soldier_pool_row = FASTER_SOLDIER_POOL_DEFAULT;
+float scenery_pool_row = FASTER_SCENERY_POOL_DEFAULT;
+float vegetation_pool_row = FASTER_VEGETATION_POOL_DEFAULT;
+float detail_pool_row = FASTER_DETAIL_POOL_DEFAULT;
+float object_list_sort_row = FASTER_SCENERY_LIST_SORT_DEFAULT;
+float sqrt_in_place_row = FASTER_SQUARE_ROOTS_DEFAULT;
+// Faster Unit Data Copy (the port only): the unit copy row at the next start, through the engine plugin
+// (attila64_plugin_link::MirrorSwitch). Off as the plugin's key, until its in-game bar passes.
+float unit_copy_row = 0.f;
 // The restart notes' text: UI 4K Mod Compatibility's, and the port's audio and Loader Frame Cap notes.
 constexpr const char* RESTART_NOW = "Restart the game now to apply this!";
 // Parallel Effect Update (Experimental, off): effect_update.hpp, the game's effect update on the worker pool. Parallel Effect Spawns
 // (off, needs the row above): its particle spawns on the pool too. Cached Particle Count (off): engine_code.hpp's visible particle sum
-// once per update of a node instead of once per view.
+// once per update of a node instead of once per view; on the port the engine plugin's particle sum row at the next start
+// (attila64_plugin_link::MirrorSwitch), off as the plugin's key until its check run has passed.
 float effect_update_row = 0.f;
 float effect_spawns_row = 0.f;
 float particle_count_row = 0.f;
@@ -2337,6 +2373,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
   aa_settings.linear_frame = IsHDRMode();  // t00 writes linear in the HDR modes (rrbi_ G0); SDR as before (aaf_ 11-26)
   aa_settings.rr_before_tone_map = ATTILA64 && rr_before_tone_map_row != 0.f;
+  if constexpr (ATTILA64) {
+    aa_settings.water_guide = std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)),
+                                       twattila::anti_aliasing::WATER_GUIDE_FADED);
+  }
   aa_settings.stretched_debug_view = sss_settings.enabled && sss_settings.debug_view != 0;
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
@@ -2512,14 +2552,34 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    list_warm_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOUND_GUARD,
                                                    sound_guard_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::CONTACT_PREFETCH,
+                                                   contact_prefetch_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(
+          twattila::attila64_plugin_link::RestartSwitch::CACHED_PARTICLE_COUNT, particle_count_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX2,
                                                    game_code_avx2_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::LOS_LANES,
                                                    los_lanes_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX512,
+                                                   game_code_avx512_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::PERFFIX_BLOCKS,
+                                                   perffix_blocks_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::FATIGUE_MEMO,
                                                    fatigue_memo_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOLDIER_POOL,
                                                    soldier_pool_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SCENERY_POOL,
+                                                   scenery_pool_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::VEGETATION_POOL,
+                                                   vegetation_pool_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::DETAIL_POOL,
+                                                   detail_pool_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::OBJECT_LIST_SORT,
+                                                   object_list_sort_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SQRT_IN_PLACE,
+                                                   sqrt_in_place_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::UNIT_COPY,
+                                                   unit_copy_row != 0.f);
       // The scale rows' hooks, folded as the 32-bit hooks fold them (graphics_hooks.hpp OnUnitDistances, its battle
       // budget 1 until Big Battle Fix; engine_code.hpp's 1 / Model Detail squared); the other scales neutral.
       std::array<float, plugin::SCALE_COUNT> scales = plugin::NEUTRAL_SCALES;
@@ -3252,6 +3312,8 @@ void ConfigureAddon() {
           .is_enabled = [] { return effect_update_row != 0.f; },
           .is_visible = [] { return false; },
       },
+      // The 32-bit add-on's row only (frozen): the port binds this key once, to its CPU page's row (ConfigureAddon).
+#if !defined(_WIN64)
       new renodx::utils::settings::Setting{
           .key = "CachedParticleCount",
           .binding = &particle_count_row,
@@ -3263,6 +3325,7 @@ void ConfigureAddon() {
           .labels = {"Off", "On"},
           .is_visible = [] { return false; },
       },
+#endif
 #if defined(TWATTILA_DRAW_RECORDING)
       new renodx::utils::settings::Setting{
           .key = "DrawRecordingStage",
@@ -3566,7 +3629,7 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbao = true, .gtvbgi = true, .auto_thickness = true, .bend = true, .smaa = true,
-                                               .cmaa2 = true, .sssr = true, .detours = true}),
+                                               .cmaa2 = true, .sssr = true, .detours = true, .core_math = ATTILA64}),
           .section = "About",
       },
       new renodx::utils::settings::Setting{
@@ -3600,11 +3663,24 @@ void ConfigureAddon() {
         .key = "RayReconstructionBeforeToneMap",
         .binding = &rr_before_tone_map_row,
         .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-        .default_value = 0.f,
+        .default_value = 1.f,
         .label = "Denoise Before Tone Mapping (Experimental)",
         .tooltip = "Ray Reconstruction cleans the scene's light before exposure, bloom and tone mapping (NVIDIA's order).\n"
                    "Can change dark areas.",
         .labels = {"Off", "On"},
+    });
+    // Shown with Ray Reconstruction, as its other rows: only it reads the specular guide (dlaa_helper rr_d3d12's
+    // pInSpecularAlbedo). The helper's paths open the normals, diffuse albedo and roughness guides alone (rt_d3d12); the
+    // NRD and Ray Regeneration routes take no specular albedo.
+    rr_inputs.push_back(new renodx::utils::settings::Setting{
+        .key = "WaterRayReconstructionGuide",
+        .binding = &water_guide_row,
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = 0.f,
+        .label = "Water Ray Reconstruction Guide (Experimental)",
+        .tooltip = "How Ray Reconstruction treats the water's reflections (with Ray-Traced Water Reflections on).\n"
+                   "NVIDIA: brighter at grazing angles. Constant: the earlier look. Faded: NVIDIA on still water, the earlier look on moving water.",
+        .labels = {"NVIDIA", "Constant", "Faded"},
     });
   }
   // Graphics 1 of 2's layout (graphics_page.hpp), then Settings Mode's pages.
@@ -3743,7 +3819,8 @@ void ConfigureAddon() {
     // The CPU page (Settings Mode 3), its section "CPU": every CPU row of this mod on the port, new CPU rows too (live
     // rows plain, a restart-only one with "(restart)" in its label and its restart note after it, a row live one way and
     // restart-only the other with "(restart)" in its label and its tooltip saying which: Fewer Constant Uploads). Then
-    // the Engine Performance Fix's and the start window's sections (their files' rows, below).
+    // the Engine Performance Fix's and the start window's sections (their files' rows, below). Each row's tooltip (ATN
+    // 12-15): what it does, then a "+" line with its gain and "-" with its cost or risk; numbers only where measured.
     constexpr const char* CPU_SECTION = "CPU";
     std::vector<renodx::utils::settings::Setting*> cpu_rows;
     // Keep Battle Core Free and its status line, while the plugin offers the CPU row and built its battle part (state 0:
@@ -3765,8 +3842,8 @@ void ConfigureAddon() {
                 .default_value = KEEP_BATTLE_CORE_DEFAULT,
                 .label = "Keep Battle Core Free",
                 .section = CPU_SECTION,
-                .tooltip = "Big battles can run faster: the battle simulation gets a CPU core to itself. Same picture.\n"
-                           "Changes take effect at once. If it says stopped, restart the game to try again.",
+                .tooltip = "The battle simulation gets a CPU core to itself (8+ cores). If it says stopped, restart the game.\n"
+                           "+ Big battles can run faster. - The rest of the game gets one core fewer: fps can drop a little.",
                 .labels = {"Off", "On"},
                 .is_visible = battle_core_shown,
             },
@@ -3809,8 +3886,8 @@ void ConfigureAddon() {
     settings.erase(render_core);
     render_core_row->label = "Keep Render Core Free";
     render_core_row->section = CPU_SECTION;
-    render_core_row->tooltip = "Can raise the frame rate in big battles: the render thread gets a CPU core to itself. Same picture.\n"
-                               "Changes take effect at once. If it says stopped, restart the game to try again.";
+    render_core_row->tooltip = "The render thread gets a CPU core to itself (8+ cores). If it says stopped, restart the game.\n"
+                               "+ Can raise fps in big battles. - No gain in our latest tests; the rest of the game gets one core fewer.";
     render_core_row->is_visible = [render_core_shown, render_core_state] {
       return render_core_shown() && render_core_state() != plugin::CORE_OFF_INI;
     };
@@ -3869,8 +3946,8 @@ void ConfigureAddon() {
         .default_value = EFFECTS_ON_ALL_CORES_DEFAULT,
         .label = "Effects on All Cores (Experimental)",
         .section = CPU_SECTION,
-        .tooltip = "Runs battle effects on all CPU cores. Faster in big battles; small effect details can change.\n"
-                   "Automatic: only in big battles.",
+        .tooltip = "Runs battle effects on all CPU cores. Automatic: only in big battles.\n"
+                   "+ About 6% higher fps in big battles. - Small effect details can change; more CPU threads busy.",
         .labels = {"Off", "Automatic", "On"},
         .is_visible = [] {
           return GameCodeRowShown(PluginRow::PARALLEL_EFFECTS)
@@ -3951,33 +4028,39 @@ void ConfigureAddon() {
         .binding = &faster_battle_step_row,
         .default_value = FASTER_BATTLE_STEP_DEFAULT,
         .label = "Faster Battle Step",
-        .tooltip = "Speeds up how units steer around each other in big battles. Same battle results.",
+        .tooltip = "Speeds up how units steer around each other in big battles. Same battle results.\n"
+                   "+ Less slow motion in big battles. - Uses a little more memory.",
         .plugin_row = PluginRow::BATTLE_STEP,
         .lane_shift = plugin::ENGINE_STEP_SHIFT,
         .texts = &BATTLE_STEP_TEXTS,
         .status_prefix = "Battle step",
         .measured = BATTLE_STEP_ROW_MEASURED,
     });
-    // src: PK8 Stage B 14 (name, tooltip; the texts in CONTACT_SPLIT_TEXTS); the default the plugin's (On, ATN 12-06).
+    // src: PK8 Stage B 14 (name, the tooltip's first line; the texts in CONTACT_SPLIT_TEXTS); the default the plugin's
+    // (On, ATN 12-06).
     add_engine_row({
         .key = "MultithreadedCollisions",
         .binding = &multithreaded_collisions_row,
         .default_value = MULTITHREADED_COLLISIONS_DEFAULT,
         .label = "Multithreaded Collisions (Experimental)",
-        .tooltip = "Checks soldier collisions on more CPU threads. Same battle results.",
+        .tooltip = "Checks soldier collisions on more CPU threads. Same battle results.\n"
+                   "+ About 6% faster battles. - About 2% lower fps; more CPU threads busy.",
         .plugin_row = PluginRow::CONTACT_SPLIT,
         .lane_shift = plugin::ENGINE_SPLIT_SHIFT,
         .texts = &CONTACT_SPLIT_TEXTS,
         .status_prefix = "Collisions",
         .measured = CONTACT_SPLIT_ROW_MEASURED,
     });
-    // src: p8.md 8.3 (name, tooltip, prefix). deviation: from its `Off` / `Safe` choices, because the plugin has one
-    // point (Safe) and no Full: the engine rows' Off / On, On being the Safe point.
+    // src: p8.md 8.3 (name, the tooltip's first line, prefix). deviation: from its `Off` / `Safe` choices, because the
+    // plugin has one point (Safe) and no Full: the engine rows' Off / On, On being the Safe point. The default the
+    // plugin's (On, ATN 12-15).
     add_engine_row({
         .key = "BattleHandOver",
         .binding = &battle_hand_over_row,
+        .default_value = BATTLE_HAND_OVER_DEFAULT,
         .label = "Battle Hand-over (Experimental)",
-        .tooltip = "Hands a finished battle step to the frame sooner. Less slow motion in big battles. Single player only.",
+        .tooltip = "Hands a finished battle step to the frame sooner. Single player only.\n"
+                   "+ About 3% faster battles, same frame times. - Experimental: report crashes.",
         .plugin_row = PluginRow::HAND_OVER,
         .lane_shift = plugin::ENGINE_HAND_OVER_SHIFT,
         .texts = &HAND_OVER_TEXTS,
@@ -3987,6 +4070,8 @@ void ConfigureAddon() {
     // The renderer's CPU row (its 32-bit place: Graphics 2 of 2). Fewer Driver Waits stays there, hidden (GAME_CODE_ROWS).
     const auto moved = std::ranges::find(settings, "FewerConstantUploads", &renodx::utils::settings::Setting::key);
     (*moved)->section = CPU_SECTION;
+    (*moved)->tooltip = "The mod's shader settings go to the GPU once a frame instead of before every draw. Same results.\n"
+                        "+ Less graphics driver work on the render thread. - No clear gain in our test; Off needs a restart.";
     cpu_rows.push_back(*moved);
     settings.erase(moved);
     // The game code row (its 32-bit place: Ray Tracing's More Options), restart-only: the plugin writes its code at its
@@ -3996,7 +4081,8 @@ void ConfigureAddon() {
     settings.erase(game_code);
     game_code_row->label = "Faster Game CPU Code (restart)";
     game_code_row->section = CPU_SECTION;
-    game_code_row->tooltip = "Faster versions of some of the game's own CPU code (sprite soldiers), same results.";
+    game_code_row->tooltip = "Faster versions of some of the game's own CPU code (sprite soldiers), same results.\n"
+                             "+ Less CPU time in big battles. - Patches the game's code: if the game crashes, try it Off.";
     game_code_row->is_visible = [] { return GameCodeRowShown(PluginRow::GAME_CODE); };
     cpu_rows.insert(cpu_rows.end(),
                     {
@@ -4013,9 +4099,11 @@ void ConfigureAddon() {
                     });
     // The restart-only on / off rows and their restart notes (the plugin reads their [Attila64Plugin.Values] keys at
     // its init: attila64_plugin_link::MirrorSwitch): each shown while the plugin offers its row. The graphics preset
-    // buttons leave them alone. A greyed row shows no restart note (its change does not apply). An AVX2 row
-    // (`needs_avx2`) is hidden where the CPU lacks AVX2 and greyed with IsaRowFor's tooltip where Windows keeps its
-    // state off (read once).
+    // buttons leave them alone. A greyed row shows no restart note (its change does not apply). A row with an `isa_row`
+    // is hidden where the CPU lacks its instruction set and greyed with that rule's tooltip where Windows keeps the
+    // set's state off or where the Engine Performance Fix 7.7.1 is not loaded and the row needs it: Faster Engine Fix
+    // Conversions always, AVX-512 Game Code only where AVX-512VL is not usable
+    // (cpu_isa.hpp IsaRowFor, perffix_module.hpp PerfFixRowFor; both read once).
     struct SwitchRow {
       const char* key = nullptr;
       float* binding = nullptr;
@@ -4025,13 +4113,33 @@ void ConfigureAddon() {
       PluginRow plugin_row = PluginRow::NONE;
       twattila::attila64_plugin_link::RestartSwitch restart_switch = twattila::attila64_plugin_link::RestartSwitch::COUNT;
       std::function<bool()> is_enabled = [] { return true; };
-      bool needs_avx2 = false;
+      twattila::attila64_plugin::cpu_isa::IsaRow isa_row = {.shown = true, .enabled = true};
     };
     namespace cpu_isa = twattila::attila64_plugin::cpu_isa;
+    namespace perffix_module = twattila::attila64_plugin::perffix_module;
     const cpu_isa::IsaSupport isa_support = cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures());
     const cpu_isa::IsaRow avx2_row = cpu_isa::IsaRowFor(isa_support.avx2);
-    const auto add_switch_row = [&cpu_rows, RESTART_TINT, avx2_row](const SwitchRow& row) {
-      const auto shown = [plugin_row = row.plugin_row, isa_shown = !row.needs_avx2 || avx2_row.shown] {
+    const perffix_module::ModuleState perffix_state = perffix_module::PerfFixModuleState();
+    constexpr std::array<const char*, 3> PERFFIX_STATE_WORDS = {"not loaded", "another version", "7.7.1"};
+    static_assert(perffix_module::PERFFIX_771 == PERFFIX_STATE_WORDS.size() - 1 && perffix_module::PERFFIX_NOT_LOADED == 0);
+    renodx::utils::log::i("[Total War] 64-bit Attila: perffix module: ", PERFFIX_STATE_WORDS[perffix_state]);
+    // AVX-512 Game Code: the sprite rows' AVX-512 stub needs no PerfFix, so where AVX-512VL is usable the row is the
+    // instruction set's own; else its one piece is the PerfFix blocks' rounding form, which needs PerfFix 7.7.1.
+    const cpu_isa::IsaRow avx512f_row = cpu_isa::IsaRowFor(isa_support.avx512f);
+    const cpu_isa::IsaRow avx512_row = ((isa_support.avx512vl == cpu_isa::ISA_USABLE)
+                                            ? avx512f_row
+                                            : perffix_module::PerfFixRowFor(avx512f_row, perffix_state));
+    // Faster Engine Fix Conversions writes the rounding form alone, which needs AVX-512F.
+    const cpu_isa::IsaRow perffix_row = perffix_module::PerfFixRowFor(avx512f_row, perffix_state);
+    const bool perffix_771 = perffix_state == perffix_module::PERFFIX_771;
+    // Without PerfFix 7.7.1 the AVX-512 row's one piece is the sprite rows' AVX-512 stub, which AVX2 Game Code off
+    // keeps out: its tooltip says what it needs then.
+    static const std::string avx512_tooltip =
+        std::string("Uses AVX-512 for faster game code on CPUs that have it, same results.")
+        + (perffix_771 ? "" : " Needs AVX2 Game Code.")
+        + "\n+ A little less CPU time (4.1 -> 3.8 ms a frame). - Some CPUs slow down with it: turn off if battles run slower.";
+    const auto add_switch_row = [&cpu_rows, RESTART_TINT](const SwitchRow& row) {
+      const auto shown = [plugin_row = row.plugin_row, isa_shown = row.isa_row.shown] {
         return isa_shown && GameCodeRowShown(plugin_row);
       };
       cpu_rows.insert(cpu_rows.end(),
@@ -4043,8 +4151,7 @@ void ConfigureAddon() {
                               .default_value = row.default_value,
                               .label = row.label,
                               .section = CPU_SECTION,
-                              .tooltip = ((row.needs_avx2 && avx2_row.greyed_tooltip != nullptr) ? avx2_row.greyed_tooltip
-                                                                                                 : row.tooltip),
+                              .tooltip = ((row.isa_row.greyed_tooltip != nullptr) ? row.isa_row.greyed_tooltip : row.tooltip),
                               .labels = {"Off", "On"},
                               .is_enabled = row.is_enabled,
                               .is_visible = shown,
@@ -4069,35 +4176,80 @@ void ConfigureAddon() {
         .binding = &game_code_avx2_row,
         .default_value = AVX2_GAME_CODE_DEFAULT,
         .label = "AVX2 Game Code (restart)",
-        .tooltip = "Lets the faster game code use AVX2 on CPUs that have it.\n"
-                   "Needs Faster Game CPU Code. Applies after a restart.",
+        .tooltip = "Lets the faster game code use AVX2 on CPUs that have it. Needs Faster Game CPU Code.\n"
+                   "+ Sprite soldiers: 6.5 -> 4.1 ms of CPU time a frame, same results. - No faster battles or fps on its own.",
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX2,
         .is_enabled = [avx2_usable = avx2_row.enabled, game_code_on] { return avx2_usable && game_code_on(); },
-        .needs_avx2 = true,
+        .isa_row = avx2_row,
     });
     add_switch_row({
         .key = "LineOfSightLanes",
         .binding = &los_lanes_row,
         .default_value = FASTER_LINE_OF_SIGHT_DEFAULT,
         .label = "Faster Line Of Sight (restart)",
-        .tooltip = "Speeds up the game's visibility checks with AVX2. Same results.\n"
-                   "Needs Faster Game CPU Code and AVX2 Game Code. Applies after a restart.",
+        .tooltip = "Speeds up the game's visibility checks with AVX2. Needs Faster Game CPU Code and AVX2 Game Code.\n"
+                   "+ The checks run about 4x faster, same results. - No faster battles or fps in our game tests.",
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::LOS_LANES,
         .is_enabled =
             [avx2_usable = avx2_row.enabled, game_code_on] {
               return avx2_usable && game_code_on() && game_code_avx2_row != 0.f;
             },
-        .needs_avx2 = true,
+        .isa_row = avx2_row,
+    });
+    add_switch_row({
+        .key = "GameCodeAvx512",
+        .binding = &game_code_avx512_row,
+        .default_value = (twattila::attila64_plugin::GAME_CODE_AVX512_DEFAULT != 0 ? 1.f : 0.f),
+        .label = "AVX-512 Game Code (restart)",
+        .tooltip = avx512_tooltip.c_str(),
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX512,
+        // Enabled while one of the row's two pieces can apply: the sprite rows' AVX-512 stub (AVX-512VL usable, AVX2
+        // Game Code on) or the rounding form over PerfFix 7.7.1's blocks (Faster Engine Fix Conversions on).
+        .is_enabled =
+            [usable = avx512_row.enabled, vl_usable = (isa_support.avx512vl == cpu_isa::ISA_USABLE), perffix_771,
+             game_code_on] {
+              return usable && game_code_on()
+                     && ((vl_usable && game_code_avx2_row != 0.f) || (perffix_771 && perffix_blocks_row != 0.f));
+            },
+        .isa_row = avx512_row,
+    });
+    add_switch_row({
+        .key = "PerfFixBlocks",
+        .binding = &perffix_blocks_row,
+        .default_value = (twattila::attila64_plugin::PERFFIX_BLOCKS_DEFAULT != 0 ? 1.f : 0.f),
+        .label = "Faster Engine Fix Conversions (restart)",
+        .tooltip = "A faster form of the Engine Performance Fix's float-to-integer blocks on AVX-512 CPUs. Same results.\n"
+                   "+ About 0.25 ms less battle-thread time a frame. - No faster battles on its own in our tests.\n"
+                   "Steps aside once the fix ships the same form. Needs Faster Game CPU Code and AVX-512 Game Code.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PERFFIX_BLOCKS,
+        .is_enabled =
+            [usable = perffix_row.enabled, game_code_on] {
+              return usable && game_code_on() && game_code_avx512_row != 0.f;
+            },
+        .isa_row = perffix_row,
+    });
+    add_switch_row({
+        .key = "SqrtInPlace",
+        .binding = &sqrt_in_place_row,
+        .default_value = FASTER_SQUARE_ROOTS_DEFAULT,
+        .label = "Faster Square Roots (restart)",
+        .tooltip = "The game's square roots run as one CPU instruction instead of a library call. Needs Faster Game CPU Code.\n"
+                   "+ About 1.1 ms a frame of library calls gone, same results. - No faster battles in our tests; its gain is still open.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SQRT_IN_PLACE,
+        .is_enabled = game_code_on,
     });
     add_switch_row({
         .key = "FatigueMemo",
         .binding = &fatigue_memo_row,
         .default_value = FASTER_FATIGUE_LOOKUPS_DEFAULT,
         .label = "Faster Fatigue Lookups (restart)",
-        .tooltip = "Remembers the game's fatigue lookups instead of searching again. Same results.\n"
-                   "Needs Faster Game CPU Code. Applies after a restart.",
+        .tooltip = "Remembers the game's fatigue lookups instead of searching again. Needs Faster Game CPU Code.\n"
+                   "+ The lookups take about a third less time, same results. - Uses a little more memory.",
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::FATIGUE_MEMO,
         .is_enabled = game_code_on,
@@ -4107,10 +4259,55 @@ void ConfigureAddon() {
         .binding = &soldier_pool_row,
         .default_value = FASTER_SOLDIER_POOL_DEFAULT,
         .label = "Faster Soldier Pool (restart)",
-        .tooltip = "Less waiting between cores while the game sets up soldiers. Same results.\n"
-                   "Needs Faster Game CPU Code. Applies after a restart.",
+        .tooltip = "Less waiting between cores while the game sets up soldiers. Needs Faster Game CPU Code.\n"
+                   "+ Halves the soldier pool's CPU time (4.9 -> 2.5 ms a frame), same results. - Uses a little more memory.",
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOLDIER_POOL,
+        .is_enabled = game_code_on,
+    });
+    add_switch_row({
+        .key = "SceneryPool",
+        .binding = &scenery_pool_row,
+        .default_value = FASTER_SCENERY_POOL_DEFAULT,
+        .label = "Faster Scenery Pool (restart)",
+        .tooltip = "Faster setup of buildings, props and ground decals in battles. Needs Faster Game CPU Code.\n"
+                   "+ A little less CPU time, same results. - Gain within our measuring noise; uses a little more memory.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SCENERY_POOL,
+        .is_enabled = game_code_on,
+    });
+    add_switch_row({
+        .key = "VegetationPool",
+        .binding = &vegetation_pool_row,
+        .default_value = FASTER_VEGETATION_POOL_DEFAULT,
+        .label = "Faster Vegetation Pool (restart)",
+        .tooltip = "Faster tree and bush setup in battles. Needs Faster Game CPU Code.\n"
+                   "+ A little less CPU time (2.75 -> 2.60 ms a frame), same results. - Uses a little more memory.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::VEGETATION_POOL,
+        .is_enabled = game_code_on,
+    });
+    add_switch_row({
+        .key = "DetailPool",
+        .binding = &detail_pool_row,
+        .default_value = FASTER_DETAIL_POOL_DEFAULT,
+        .label = "Faster Detail Pool (restart)",
+        .tooltip = "Faster setup of ground dirt decals and far-away flat models in battles. Needs Faster Game CPU Code.\n"
+                   "+ Built to cut CPU time, same results. - Not measured in game yet; uses a little more memory.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::DETAIL_POOL,
+        .is_enabled = game_code_on,
+    });
+    // src: d_r1600_1208.md 6 (key, label, the tooltip's first line; default On as the plugin's).
+    add_switch_row({
+        .key = "ObjectListSort",
+        .binding = &object_list_sort_row,
+        .default_value = FASTER_SCENERY_LIST_SORT_DEFAULT,
+        .label = "Faster Scenery List Sort (restart)",
+        .tooltip = "Sorts the draw lists of buildings, props, trees, cloth and ground decals. Needs Faster Game CPU Code.\n"
+                   "+ Built to sort faster, same order and picture. - No speed gain in our game tests; uses a little more memory.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::OBJECT_LIST_SORT,
         .is_enabled = game_code_on,
     });
     add_switch_row({
@@ -4119,7 +4316,7 @@ void ConfigureAddon() {
         .default_value = 0.f,
         .label = "Skip Sprite Shadow Builds (Experimental, restart)",
         .tooltip = "With ray-traced sun shadows: the game builds no sprite soldiers for its unused shadow map.\n"
-                   "Less CPU work in big battles. Applies after a restart.",
+                   "+ Less CPU work in big battles. - Not checked in game yet: a stale sprite soldier may show.",
         .plugin_row = PluginRow::SPRITE_SHADOWS,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SPRITE_SHADOW_BUILD,
     });
@@ -4129,7 +4326,7 @@ void ConfigureAddon() {
         .default_value = 1.f,
         .label = "Parallel Node Clears (restart)",
         .tooltip = "Clears the game's big scene lists on several cores.\n"
-                   "Less CPU time per frame in big battles. Applies after a restart.",
+                   "+ Less main-thread time (0.67 -> 0.53 ms a frame). - More CPU threads busy; no faster battles or fps.",
         .plugin_row = PluginRow::NODE_CLEARS,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PARALLEL_NODE_CLEARS,
     });
@@ -4139,9 +4336,42 @@ void ConfigureAddon() {
         .default_value = 1.f,
         .label = "List Warm (restart)",
         .tooltip = "Loads soldier data early, before the game draws it.\n"
-                   "Less CPU time per frame in big battles. Applies after a restart.",
+                   "+ Can cut CPU waiting in big battles. - No clear gain in our tests.",
         .plugin_row = PluginRow::LIST_WARM,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::LIST_WARM,
+    });
+    // Greyed while Multithreaded Collisions is off: the prefetches run inside the split's tick.
+    add_switch_row({
+        .key = "ContactPrefetch",
+        .binding = &contact_prefetch_row,
+        .default_value = COLLISION_PREFETCH_DEFAULT,
+        .label = "Collision Prefetch (restart)",
+        .tooltip = "Loads collision data a moment early. Same results. Needs Multithreaded Collisions.\n"
+                   "+ Can make large battles faster. - Its own gain is not measured yet.",
+        .plugin_row = PluginRow::CONTACT_SPLIT,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::CONTACT_PREFETCH,
+        .is_enabled = [] { return multithreaded_collisions_row != 0.f; },
+    });
+    // The 32-bit row's key (hidden there, not built here): one key, this row. Off until its check run has passed.
+    add_switch_row({
+        .key = "CachedParticleCount",
+        .binding = &particle_count_row,
+        .default_value = 0.f,
+        .label = "Cached Particle Count (Experimental, restart)",
+        .tooltip = "Counts effect particles once per frame. Only helps with the game's Distortion option on.\n"
+                   "+ Less CPU work with Distortion on. - Tiny gain in our test (0.02 ms a frame); experimental.",
+        .plugin_row = PluginRow::PARTICLE_SUM,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::CACHED_PARTICLE_COUNT,
+    });
+    add_switch_row({
+        .key = "UnitCopy",
+        .binding = &unit_copy_row,
+        .default_value = 0.f,
+        .label = "Faster Unit Data Copy (restart)",
+        .tooltip = "Copies unit draw data with faster code. Same picture.\n"
+                   "+ Built to cut CPU time in big battles. - No gain in our tests; slightly slower in one.",
+        .plugin_row = PluginRow::UNIT_COPY,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::UNIT_COPY,
     });
     add_switch_row({
         .key = "SoundGuard",
@@ -4149,7 +4379,7 @@ void ConfigureAddon() {
         .default_value = 1.f,
         .label = "Sound Guard (restart)",
         .tooltip = "Stops a crash when a huge battle runs out of sound memory.\n"
-                   "Applies after a restart.",
+                   "+ No crash. - The sound that does not fit stays silent.",
         .plugin_row = PluginRow::SOUND_GUARD,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOUND_GUARD,
     });
@@ -4169,8 +4399,8 @@ void ConfigureAddon() {
                             .default_value = 0.f,
                             .label = "Loader Frame Cap (restart)",
                             .section = CPU_SECTION,
-                            .tooltip = "The 64-bit loader's own 240 fps cap. Off: no loader cap; use V-Sync or\n"
-                                       "Frame Rate Limit (Graphics 1 of 2) instead. Applies after a restart.",
+                            .tooltip = "The 64-bit loader's own 240 fps cap. Off: use V-Sync or Frame Rate Limit (Graphics 1 of 2).\n"
+                                       "+ Menus and light scenes stay at 240 fps or below (less heat). - No fps above 240.",
                             .labels = {"Off", "On"},
                             .is_visible = loader_frame_cap_shown,
                         },
@@ -4424,7 +4654,9 @@ bool AttachAddon() {
   // by default. 2, the 11-28 batch's defaults: Effects on All Cores Automatic, Keep Render Core Free on. 3, Building
   // Model Detail Distance's start value copied from Grass Detail Distance (below). 4, Soldier Part Detail Distance's from
   // Model Detail Distance (below). 5, Skip the Game's Shadow Map Work on (after 3 / 4: ClearSavedRows raises the
-  // revision they test). A later port default change takes the next number.
+  // revision they test). 6, Faster Fatigue Lookups on. 7, Battle Hand-over on (no player could set it before: its row
+  // was hidden, then greyed reading Off, so a saved Off is the old default's). A later port default change takes the
+  // next number.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracingDenoiser", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured"});
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
                                               "DrawRecordingColourB", "DrawRecordingFamilies", "AnimationRowsWorkers", "ParallelInstanceFill",
@@ -4457,6 +4689,8 @@ bool AttachAddon() {
       reshade::set_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", 4);
     }
     twattila::graphics_page::ClearSavedRows(5, {"RayTracedSkipShadowPass"}, "Attila64SettingsRevision");
+    twattila::graphics_page::ClearSavedRows(6, {"FatigueMemo"}, "Attila64SettingsRevision");
+    twattila::graphics_page::ClearSavedRows(7, {"BattleHandOver"}, "Attila64SettingsRevision");
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);

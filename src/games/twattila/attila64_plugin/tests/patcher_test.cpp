@@ -704,7 +704,11 @@ int wmain(int argc, wchar_t** argv) {
                && REPLACEMENTS[LABEL_CHECK_ENTRY] == reinterpret_cast<void*>(&ModelUpdateEntry)
                && REPLACEMENTS[LABEL_TICK_ENTRY] == reinterpret_cast<void*>(&TickEntry)
                && REPLACEMENTS[LABEL_NODE_CLEARS_ENTRY] == reinterpret_cast<void*>(&NodeClearsEntry)
-               && REPLACEMENTS[LABEL_LIST_WARM_ENTRY] == reinterpret_cast<void*>(&ListWarmEntry),
+               && REPLACEMENTS[LABEL_LIST_WARM_ENTRY] == reinterpret_cast<void*>(&ListWarmEntry)
+               && REPLACEMENTS[LABEL_PARTICLE_PASS] == reinterpret_cast<void*>(&ParticlePassEntry)
+               && REPLACEMENTS[LABEL_PARTICLE_EPOCH] == reinterpret_cast<void*>(&ParticleEpochEntry)
+               && REPLACEMENTS[LABEL_PARTICLE_SUM] == reinterpret_cast<void*>(&ParticleSumEntry)
+               && REPLACEMENTS[LABEL_RIGID_WRITE_ENTRY] == reinterpret_cast<void*>(&RigidWriteEntry),
            "labels: each holds its own hook");
     Expect(LABEL_STEP_ENTRY == 2 && SITES[LABEL_STEP_ENTRY].row == ROW_CPU_PLACEMENT
                && SITES[ROW_BONE_FLUSH].label == LABEL_PACK_ENTRY && SITES[ROW_PASS_DRAW].label == LABEL_VIEW_DRAW_ENTRY
@@ -1849,7 +1853,10 @@ int wmain(int argc, wchar_t** argv) {
   std::printf("  hooks: the test's copy\n");
   write_game();
   for (const Site& site : SITES) {
-    if (site.kind == SITE_PATCH || site.kind == SITE_CHECK || site.kind == SITE_DATA || site.kind == SITE_CALL) continue;
+    if (site.kind == SITE_PATCH || site.kind == SITE_CHECK || site.kind == SITE_DATA || site.kind == SITE_CALL
+        || site.kind == SITE_SLOT_CALL) {
+      continue;
+    }
     if (site.kind == SITE_MID) {
       AppliedSite applied;
       Expect(ApplyMidSite(api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
@@ -1931,6 +1938,8 @@ int wmain(int argc, wchar_t** argv) {
   };
   const auto set_ini_key_off = [&](const wchar_t* key) {
     DeleteFileW(ini_path.c_str());
+    // These cases count, refuse and read the fake loader's page (the test key OwnNearCodeArm 0).
+    WritePrivateProfileStringW(INI_SECTION, INI_OWN_NEAR_CODE_ARM, L"0", ini_path.c_str());
     for (uint32_t row = 0; row < ROW_COUNT; ++row) {
       if ((HELD_ROWS & RowBit(static_cast<Row>(row))) != 0) {
         WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[row], L"0", ini_path.c_str());
@@ -1947,7 +1956,7 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring dll_path = copy_plugin(folder, file_name);
     const HMODULE loaded = LoadLibraryW(dll_path.c_str());
     const DWORD load_error = (loaded != nullptr) ? DWORD{ERROR_SUCCESS} : GetLastError();
-    const Plugin plugin = (loaded != nullptr) ? LoadPlugin(dll_path.c_str()) : Plugin{};
+    const Plugin plugin = (loaded != nullptr) ? LoadUnpinnedPlugin(dll_path.c_str()) : Plugin{};
     if (loaded != nullptr) {
       FreeLibrary(loaded);  // LoadPlugin holds its own reference
     }
@@ -1960,7 +1969,8 @@ int wmain(int argc, wchar_t** argv) {
     }
     log_lines.clear();
     loader_sites.clear();
-    return std::pair{plugin, (plugin.init != nullptr) ? plugin.init(&case_api) : -1};
+    // Freed when the caller's binding of it goes out of scope.
+    return CaseCopy(plugin, ((plugin.init != nullptr) ? plugin.init(&case_api) : -1));
   };
   const auto status_of = [](const Plugin& plugin) {
     return (plugin.block != nullptr) ? plugin.block->status.load(std::memory_order_acquire) : uint32_t{STATUS_LOADING};
@@ -1977,6 +1987,19 @@ int wmain(int argc, wchar_t** argv) {
            "dll: the file holds the render core's reserve text as a whole string");
     Expect(dll_bytes.find("\0renodx_attila64: render thread %lu\0"sv) != std::string::npos,
            "dll: the file holds the render thread's line as a whole string");
+    // The particle sum row's value key as the DLL reads it (UTF-16, a zero before and after) and its line's text: the
+    // batch tool refuses the row's check run on a DLL without the key and reads the counters from that line.
+    std::string wide_key(2, '\0');
+    for (const wchar_t letter : INI_CACHED_PARTICLE_COUNT) {
+      wide_key += static_cast<char>(letter);
+      wide_key += '\0';
+    }
+    Expect(dll_bytes.find(wide_key) != std::string::npos
+               && dll_bytes.find("\0renodx_attila64: cached particle count: epochs %llu, frames %llu, hits %llu, misses %llu, "
+                                 "mismatches %llu, nodes %td%s\0"sv)
+                      != std::string::npos
+               && dll_bytes.find("\0, saved %.4f ms/f\0"sv) != std::string::npos,
+           "dll: the file holds the CachedParticleCount key and the particle sum row's line as whole strings");
     // The game code row's word, for the batch tool's game-code arm (tests\game_code_test.cpp has the row itself).
     Expect(dll_bytes.find("\0game code\0"sv) != std::string::npos,
            "dll: the file holds the row's word \"game code\" as a whole string");
@@ -2010,6 +2033,23 @@ int wmain(int argc, wchar_t** argv) {
                                                   (mode_key.size() + 1) * sizeof(wchar_t)))
                       != std::string::npos,
            "dll: the file holds the parallel effects row's word as a whole string, and the EffectsMode key");
+    // The unit copy row: its word, its two on lines and its check line's start for the batch tool, and both keys.
+    const std::wstring_view copy_key(INI_UNIT_COPY);
+    const std::wstring_view copy_check_key(INI_UNIT_COPY_CHECK);
+    Expect(dll_bytes.find("\0unit copy\0"sv) != std::string::npos
+               && dll_bytes.find("\0renodx_attila64: unit copy: on (soldiers and objects)\0"sv) != std::string::npos
+               && dll_bytes.find("\0renodx_attila64: unit copy: on (objects only: list warm row out)\0"sv)
+                      != std::string::npos
+               && dll_bytes.find("\0renodx_attila64: unit copy: check: %u tasks (soldier %u, objects %u), record sizes"sv)
+                      != std::string::npos
+               && dll_bytes.find("\0renodx_attila64: unit copy: test key UnitCopyCheck=%d\0"sv) != std::string::npos
+               && dll_bytes.find(std::string_view(reinterpret_cast<const char*>(copy_key.data()),
+                                                  (copy_key.size() + 1) * sizeof(wchar_t)))
+                      != std::string::npos
+               && dll_bytes.find(std::string_view(reinterpret_cast<const char*>(copy_check_key.data()),
+                                                  (copy_check_key.size() + 1) * sizeof(wchar_t)))
+                      != std::string::npos,
+           "dll: the file holds the unit copy row's word, its on and check lines and its two keys");
   }
 
   const auto render_state_of = [](const Block* shared) {
@@ -2155,6 +2195,38 @@ int wmain(int argc, wchar_t** argv) {
            "dll: the ContactCores key's line comes once with the contact split's site in and a count of 1 or more, else not");
   }
 
+  // The ContactPrefetchPartsArm test key, with the contact split's site in: 6 puts parts 6 in the split's field (its
+  // line says the field), 8 and -1 are said and change nothing, ContactPrefetch 0 wins over it. No key: no line (parts 7).
+  for (const auto& [case_name, parts_key, prefetch_key, key_line] :
+       {std::tuple{L"contact_parts_arm_absent", static_cast<const wchar_t*>(nullptr), static_cast<const wchar_t*>(nullptr),
+                   static_cast<const char*>(nullptr)},
+        std::tuple{L"contact_parts_arm_6", L"6", static_cast<const wchar_t*>(nullptr),
+                   "renodx_attila64: contact split: ContactPrefetchPartsArm 6, prefetch parts 6"},
+        std::tuple{L"contact_parts_arm_8", L"8", static_cast<const wchar_t*>(nullptr),
+                   "renodx_attila64: contact split: ContactPrefetchPartsArm=8 is not 1..7 (no change)"},
+        std::tuple{L"contact_parts_arm_minus_1", L"-1", static_cast<const wchar_t*>(nullptr),
+                   "renodx_attila64: contact split: ContactPrefetchPartsArm=-1 is not 1..7 (no change)"},
+        std::tuple{L"contact_parts_arm_6_prefetch_0", L"6", L"0",
+                   "renodx_attila64: contact split: ContactPrefetch 0, nothing is prefetched"}}) {
+    set_ini_key_off(nullptr);
+    WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[ROW_CONTACT_SPLIT], L"1", ini_path.c_str());
+    if (parts_key != nullptr) {
+      WritePrivateProfileStringW(INI_SECTION, INI_CONTACT_PREFETCH_PARTS_ARM, parts_key, ini_path.c_str());
+    }
+    if (prefetch_key != nullptr) {
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_CONTACT_PREFETCH, prefetch_key, ini_path.c_str());
+    }
+    write_game();
+    const auto [plugin, result] = init_copy(case_name, MODULE_NAME, api);
+    const auto prefetch_lines = std::ranges::count_if(log_lines, [](const std::string& line) {
+      return line.find("contact split: ContactPrefetch") != std::string::npos;
+    });
+    Expect(result == 0 && prefetch_lines == ((key_line != nullptr) ? 1 : 0)
+               && (key_line == nullptr || std::ranges::count(log_lines, std::string(key_line)) == 1),
+           "dll: ContactPrefetchPartsArm=6 puts parts 6 in the contact split's field with its line once; no key, no line");
+  }
+  set_ini_key_off(nullptr);
+
   // The EffectsMode key: the two effect bits at init with the mode's line, and the DLL's walk hook through the site.
   // 2 (On): the first walk stores 1 in the game's flag; 0 then puts the loader's value back, once.
   for (const int mode_key : {1, 2, 0, 7}) {
@@ -2212,8 +2284,9 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   // The hand-over row: its two entry hooks, its two points' mid-function sites and the 1000-tick line. In by default
-  // with its switch off. This image is not the game's code, so the row's code check fails at every init with the row in
-  // (lane "code differs", one line) and the row's switch can never act here: tests\hand_over_test.cpp has the points.
+  // with its switch on (the first point's; the second's off). This image is not the game's code, so the row's code
+  // check fails at every init with the row in (lane "code differs", one line) and the row's switch can never act here:
+  // tests\hand_over_test.cpp has the points.
   {
     const Site& check_site = SITES[LABEL_CHECK_ENTRY];
     const Site& tick_site = SITES[LABEL_TICK_ENTRY];
@@ -2281,21 +2354,24 @@ int wmain(int argc, wchar_t** argv) {
       plugin.block->core_wanted.fetch_and(~(CORE_BATTLE | CORE_RENDER));
     };
 
-    // No key: the row is in, its switch off, nothing measures.
+    // No key: the row is in, its switch on (the first point's bit in the build's default, ATN 12-15; the second's
+    // not), nothing measures.
     {
       const auto [plugin, result] = hand_over_case(L"hand_over_default", {}, nullptr, LABEL_COUNT);
       Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && plugin.block->rows_tried == ALL_ROWS
                  && (ALL_ROWS & hand_over) != 0 && plugin.block->rows_refused == OFF_ROWS
-                 && plugin.block->core_wanted.load() == CORE_WANTED_DEFAULT && all_in()
+                 && plugin.block->core_wanted.load() == CORE_WANTED_DEFAULT
+                 && (CORE_WANTED_DEFAULT & (CORE_HAND_OVER_POINT | CORE_HAND_OVER_POINT_2)) == CORE_HAND_OVER_POINT
+                 && all_in()
                  && Logged("renodx_attila64: site CHECK_ENTRY 0xce75f0: applied")
                  && Logged("renodx_attila64: site TICK_ENTRY 0xb99870: applied")
                  && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: applied")
                  && Logged("renodx_attila64: site HANDOVER_POINT_2 0x574c8c: applied") && site_lines() == 4
                  && Logged(", hand over on") && lane_of(plugin) == ENGINE_CODE_DIFFERS && Logged(CODE_LINE)
-                 && Logged("renodx_attila64: hand-over: sites in (switch off, measure off)") && hand_over_lines() == 2
+                 && Logged("renodx_attila64: hand-over: sites in (switch on, measure off)") && hand_over_lines() == 2
                  && !Logged("test key HandOverPoints"),
-             "hand-over: without a key the row's four sites are in, both switches off (no test key line), the lane and "
-             "the line for this image's code");
+             "hand-over: without a key the row's four sites are in, the first point's switch on and the second's off "
+             "(no test key line), the lane and the line for this image's code");
       // The node clears row is in here too, and its init check fails on this image: the game's start takes init's
       // result, so it neither checks again (no second line) nor makes a pool.
       const auto node_clears_lines = [] {
@@ -2339,8 +2415,8 @@ int wmain(int argc, wchar_t** argv) {
       Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && plugin.block->rows_tried == ALL_ROWS
                  && plugin.block->rows_refused == HELD_ROWS && plugin.block->core_wanted.load() == CORE_WANTED_DEFAULT
                  && all_in() && Logged(", hand over on") && Logged(CODE_LINE)
-                 && Logged("renodx_attila64: hand-over: sites in (switch off, measure on)") && hand_over_lines() == 2,
-             "hand-over: HandOverMeasure=1 only turns the measuring on: the sites in, the switch off");
+                 && Logged("renodx_attila64: hand-over: sites in (switch on, measure on)") && hand_over_lines() == 2,
+             "hand-over: HandOverMeasure=1 only turns the measuring on: the sites in, the switch at its default (on)");
       start_game(plugin);
       Expect(Logged("renodx_attila64: hand-over: task fetch 0x6e88f0: other bytes 48 89 5c 24 08")
                  && hand_over_lines() == 3,
@@ -2372,17 +2448,17 @@ int wmain(int argc, wchar_t** argv) {
                  && !Logged("HANDOVER_POINT_1: first call"),
              "hand-over: the model update's hook passes the call on; both hooks say their first call");
     }
-    // HandOver=1 alone: the row's switch set, no measuring; the task fetch holds the game's bytes. The code check
-    // fails on this image, so the lane is "code differs" and the hooks pass every call on.
+    // HandOver=1 alone: the row's switch on (the build's default holds its bit), no measuring; the task fetch holds the
+    // game's bytes. The code check fails on this image, so the lane is "code differs" and the hooks pass every call on.
     {
       std::memcpy(at(hand_over::FETCH_ENTRY), hand_over::FETCH_ENTRY_BYTES.data(), hand_over::FETCH_ENTRY_BYTES.size());
       const auto [plugin, result] =
           hand_over_case(L"hand_over_on", {ROW_INI_KEYS[ROW_HAND_OVER]}, nullptr, LABEL_COUNT);
       Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && all_in()
-                 && plugin.block->core_wanted.load() == (CORE_WANTED_DEFAULT | CORE_HAND_OVER_POINT)
+                 && plugin.block->core_wanted.load() == CORE_WANTED_DEFAULT
                  && lane_of(plugin) == ENGINE_CODE_DIFFERS && Logged(CODE_LINE)
                  && Logged("renodx_attila64: hand-over: sites in (switch on, measure off)") && hand_over_lines() == 2,
-             "hand-over: HandOver=1 sets the row's switch, without measuring");
+             "hand-over: HandOver=1 keeps the row's switch on (the build's default), without measuring");
       start_game(plugin);
       bool passed_on = step_once() && step_returned_here();
       for (int call = 0; call < 1000; ++call) {
@@ -2537,19 +2613,19 @@ int wmain(int argc, wchar_t** argv) {
       {
         const auto [plugin, result] = points_case(L"hand_over_points_on", L"1", L"2");
         Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && all_in()
-                   && plugin.block->core_wanted.load()
-                          == (CORE_WANTED_DEFAULT | CORE_HAND_OVER_POINT | CORE_HAND_OVER_POINT_2)
+                   && plugin.block->core_wanted.load() == (CORE_WANTED_DEFAULT | CORE_HAND_OVER_POINT_2)
                    && Logged("renodx_attila64: hand-over: sites in (switch on, measure off)") && key_lines() == 1
                    && hand_over_lines() == 3,
-               "hand-over: HandOver=1 with HandOverPoints=2 sets both points' bits, the key's line once");
+               "hand-over: HandOver=1 with HandOverPoints=2 holds both points' bits, the key's line once");
       }
       {
         const auto [plugin, result] = points_case(L"hand_over_points_alone", nullptr, L"2");
         Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && all_in()
                    && plugin.block->core_wanted.load() == (CORE_WANTED_DEFAULT | CORE_HAND_OVER_POINT_2)
-                   && Logged("renodx_attila64: hand-over: sites in (switch off, measure off)") && key_lines() == 1
+                   && Logged("renodx_attila64: hand-over: sites in (switch on, measure off)") && key_lines() == 1
                    && hand_over_lines() == 3,
-               "hand-over: HandOverPoints=2 alone sets only the second point's bit: the row's switch stays off");
+               "hand-over: HandOverPoints=2 alone adds only the second point's bit: the row's switch stays at its "
+               "default (on)");
       }
       for (const auto& [folder, points_key] :
            {std::pair<const wchar_t*, const wchar_t*>{L"hand_over_points_0", L"0"},
@@ -2557,7 +2633,7 @@ int wmain(int argc, wchar_t** argv) {
             std::pair<const wchar_t*, const wchar_t*>{L"hand_over_points_3", L"3"}}) {
         const auto [plugin, result] = points_case(folder, L"1", points_key);
         Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && all_in()
-                   && plugin.block->core_wanted.load() == (CORE_WANTED_DEFAULT | CORE_HAND_OVER_POINT)
+                   && plugin.block->core_wanted.load() == CORE_WANTED_DEFAULT
                    && key_lines() == 0 && hand_over_lines() == 2,
                "hand-over: HandOverPoints 0, 1 or 3 changes nothing: no bit, no line");
       }
@@ -2577,7 +2653,7 @@ int wmain(int argc, wchar_t** argv) {
       const auto [plugin, result] =
           hand_over_case(L"hand_over_no_core", {INI_HAND_OVER_MEASURE}, ROW_INI_KEYS[ROW_CPU_PLACEMENT], LABEL_COUNT);
       Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_CPU_PLACEMENT)) && all_in()
-                 && Logged("renodx_attila64: hand-over: sites in (switch off, measure on)")
+                 && Logged("renodx_attila64: hand-over: sites in (switch on, measure on)")
                  && Logged("renodx_attila64: hand-over: the battle core row is not in: wait, h and other threads print -")
                  && hand_over_lines() == 3,
              "hand-over: measuring without the battle core row says what the line will lack");
@@ -2657,6 +2733,13 @@ int wmain(int argc, wchar_t** argv) {
                && Logged(", list warm off") == (row == ROW_LIST_WARM)
                && Logged(", list warm on") == (row != ROW_LIST_WARM),
            "dll: the list warm row's key 0 is its site's skipped (OFF) line and its word off in the rows line");
+    Expect(Logged("renodx_attila64: site RIGID_WRITE_ENTRY 0x354cfe0: skipped (OFF)") == (row == ROW_UNIT_COPY)
+               && Logged("renodx_attila64: site RIGID_WRITE_ENTRY 0x354cfe0: applied") == (row != ROW_UNIT_COPY)
+               && Logged(", unit copy off") == (row == ROW_UNIT_COPY) && Logged(", unit copy on") == (row != ROW_UNIT_COPY)
+               && Logged("renodx_attila64: unit copy: UnitCopy 0 in [Attila64Plugin.Values], the game's copies run")
+                      == (row != ROW_UNIT_COPY),
+           "dll: the unit copy row's key 0 is its site's skipped (OFF) line and its word off in the rows line; with "
+           "the row in and no value key, its one line says the game's copies run");
     Expect(Logged("renodx_attila64: site PAIRS_ENTRY 0x79a690: skipped (OFF)") == (row == ROW_BATTLE_STEP)
                && Logged(", battle step off") == (row == ROW_BATTLE_STEP)
                && Logged(", battle step on") == (row != ROW_BATTLE_STEP),
@@ -2681,16 +2764,18 @@ int wmain(int argc, wchar_t** argv) {
   }
   set_ini_key_off(nullptr);
 
-  // The two value keys that keep a row in and its work off: ListWarm and ParallelNodeClears of [Attila64Plugin.Values].
-  // 0 is said in one line of the key's own row; any other number, or no key, says nothing. Both rows stay in either
-  // way (the add-on's page offers a row only while it is in).
+  // The three value keys that keep a row in and its work off: ListWarm, ParallelNodeClears and ContactPrefetch of
+  // [Attila64Plugin.Values]. 0 is said in one line of the key's own row; any other number, or no key, says nothing.
+  // Every row stays in either way (the add-on's page offers a row only while it is in).
   {
     constexpr const char* LIST_WARM_LINE =
         "renodx_attila64: list warm: ListWarm 0 in [Attila64Plugin.Values], nothing is prefetched";
     constexpr const char* NODE_CLEARS_LINE =
         "renodx_attila64: node clears: ParallelNodeClears 0, the game's own clears run";
+    constexpr const char* CONTACT_PREFETCH_LINE =
+        "renodx_attila64: contact split: ContactPrefetch 0, nothing is prefetched";
     const auto value_key_case = [&](const wchar_t* folder, const wchar_t* key, const wchar_t* key_text,
-                                    bool list_warm_line, bool node_clears_line) {
+                                    bool list_warm_line, bool node_clears_line, bool contact_prefetch_line) {
       set_ini_key_off(nullptr);
       if (key != nullptr) {
         WritePrivateProfileStringW(INI_VALUES_SECTION, key, key_text, ini_path.c_str());
@@ -2699,18 +2784,351 @@ int wmain(int argc, wchar_t** argv) {
       const auto [plugin, result] = init_copy(folder, MODULE_NAME, api);
       return result == 0 && plugin.block->rows_applied == ALL_ROWS && Logged(", node clears on")
              && Logged(", list warm on") && Logged(LIST_WARM_LINE) == list_warm_line
-             && Logged(NODE_CLEARS_LINE) == node_clears_line;
+             && Logged(NODE_CLEARS_LINE) == node_clears_line && Logged(CONTACT_PREFETCH_LINE) == contact_prefetch_line;
     };
-    Expect(value_key_case(L"work_keys_absent", nullptr, nullptr, false, false),
-           "dll: without the two value keys neither row says its work is off");
-    Expect(value_key_case(L"list_warm_value_0", INI_LIST_WARM, L"0", true, false),
-           "dll: ListWarm=0 keeps the list warm row in, with its line; the node clears row says nothing");
-    Expect(value_key_case(L"list_warm_value_2", INI_LIST_WARM, L"2", false, false),
+    Expect(value_key_case(L"work_keys_absent", nullptr, nullptr, false, false, false),
+           "dll: without the three value keys no row says its work is off");
+    Expect(value_key_case(L"list_warm_value_0", INI_LIST_WARM, L"0", true, false, false),
+           "dll: ListWarm=0 keeps the list warm row in, with its line; the other rows say nothing");
+    Expect(value_key_case(L"list_warm_value_2", INI_LIST_WARM, L"2", false, false, false),
            "dll: ListWarm=2 is on, as no key");
-    Expect(value_key_case(L"node_clears_value_0", INI_PARALLEL_NODE_CLEARS, L"0", false, true),
-           "dll: ParallelNodeClears=0 keeps the node clears row in, with its line; the list warm row says nothing");
-    Expect(value_key_case(L"node_clears_value_2", INI_PARALLEL_NODE_CLEARS, L"2", false, false),
+    Expect(value_key_case(L"node_clears_value_0", INI_PARALLEL_NODE_CLEARS, L"0", false, true, false),
+           "dll: ParallelNodeClears=0 keeps the node clears row in, with its line; the other rows say nothing");
+    Expect(value_key_case(L"node_clears_value_2", INI_PARALLEL_NODE_CLEARS, L"2", false, false, false),
            "dll: ParallelNodeClears=2 is on, as no key");
+    Expect(value_key_case(L"contact_prefetch_value_0", INI_CONTACT_PREFETCH, L"0", false, false, true),
+           "dll: ContactPrefetch=0 keeps every row in, with its line; the other rows say nothing");
+    Expect(value_key_case(L"contact_prefetch_value_2", INI_CONTACT_PREFETCH, L"2", false, false, false),
+           "dll: ContactPrefetch=2 is on, as no key");
+    set_ini_key_off(nullptr);
+  }
+
+  // The particle sum row: its value key CachedParticleCount of [Attila64Plugin.Values] (off without it) and the check
+  // mode's variable, each said in the row's one line, with the row and its three hooks in either way; then its three
+  // sites, which go in whole or not at all.
+  {
+    constexpr std::array<SiteLabel, 3> PARTICLE_LABELS = {LABEL_PARTICLE_PASS, LABEL_PARTICLE_EPOCH, LABEL_PARTICLE_SUM};
+    const std::string off_line = "renodx_attila64: cached particle count: off, the game's own sum runs (CachedParticleCount "
+                                 "in [Attila64Plugin.Values])";
+    const std::string on_line =
+        "renodx_attila64: cached particle count: on (CachedParticleCount in [Attila64Plugin.Values])";
+    const auto key_case = [&](const wchar_t* folder, const wchar_t* key_text, const wchar_t* check_variable,
+                              const std::string& line) {
+      set_ini_key_off(nullptr);
+      if (key_text != nullptr) {
+        WritePrivateProfileStringW(INI_VALUES_SECTION, INI_CACHED_PARTICLE_COUNT, key_text, ini_path.c_str());
+      }
+      SetEnvironmentVariableW(L"RENODX_TW_COUNT_CHECK", check_variable);
+      write_game();
+      const auto [plugin, result] = init_copy(folder, MODULE_NAME, api);
+      SetEnvironmentVariableW(L"RENODX_TW_COUNT_CHECK", nullptr);
+      const bool hooks_in = std::ranges::all_of(PARTICLE_LABELS, [&](SiteLabel label) {
+        return *at(SITES[label].address) == 0xe9;
+      });
+      const std::shared_lock lock(log_mutex);
+      return result == 0 && plugin.block->rows_applied == ALL_ROWS && hooks_in && std::ranges::count(log_lines, line) == 1
+             && std::ranges::count_if(log_lines, [](const std::string& logged) {
+                  return logged.starts_with("renodx_attila64: cached particle count:");
+                }) == 1;
+    };
+    Expect(key_case(L"particle_sum_absent", nullptr, nullptr, off_line),
+           "dll: without CachedParticleCount the particle sum row is in, its hooks in, and its line says off");
+    Expect(key_case(L"particle_sum_0", L"0", L"1", off_line),
+           "dll: CachedParticleCount=0 is off, also with the check mode's variable set");
+    Expect(key_case(L"particle_sum_1", L"1", nullptr, on_line), "dll: CachedParticleCount=1 is on");
+    Expect(key_case(L"particle_sum_2", L"2", nullptr, on_line), "dll: CachedParticleCount=2 is on, as 1");
+    Expect(key_case(L"particle_sum_check", L"1", L"1", on_line + ", check mode (RENODX_TW_COUNT_CHECK)"),
+           "dll: CachedParticleCount=1 with RENODX_TW_COUNT_CHECK set is on in check mode");
+    // T9: one site of the three with a changed byte: that site says so, the other two stay the game's (skipped by the
+    // row), and the row is out without its line.
+    const auto site_line = [](SiteLabel label, const char* words) {
+      char line[128];
+      std::snprintf(line, sizeof(line), "renodx_attila64: site %s %#x: %s", LABEL_WORDS[label], SITES[label].address, words);
+      return std::string(line);
+    };
+    for (const SiteLabel changed : PARTICLE_LABELS) {
+      set_ini_key_off(nullptr);
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_CACHED_PARTICLE_COUNT, L"1", ini_path.c_str());
+      write_game();
+      *at(SITES[changed].address) ^= 1;
+      const std::wstring folder = L"particle_sum_site_" + std::to_wstring(changed);
+      const auto [plugin, result] = init_copy(folder.c_str(), MODULE_NAME, api);
+      const bool others_out = std::ranges::all_of(PARTICLE_LABELS, [&](SiteLabel label) {
+        return label == changed
+               || (site_untouched(SITES[label]) && Logged(site_line(label, "skipped (ROW)").c_str()));
+      });
+      Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_PARTICLE_SUM))
+                 && plugin.block->rows_refused == (RowBit(ROW_PARTICLE_SUM) | OFF_ROWS) && plugin.block->rows_tried == ALL_ROWS
+                 && Logged(site_line(changed, "skipped (DIFFERS)").c_str()) && others_out && Logged(", particle sum off")
+                 && !Logged("cached particle count:"),
+             "T9 dll: a changed byte at one of the particle sum row's three sites keeps all three out, the row off");
+    }
+    // The sum's hook refused by the loader after both epochs went in (a hook cannot come out): the sum's site stays
+    // the game's and the row is out; the two epochs left in only count. The sum's site is the row's last for this.
+    {
+      const auto hooks_before = static_cast<uint32_t>(std::ranges::count_if(SITES, [](const Site& site) {
+        return site.kind == SITE_HOOK && (ALL_ROWS & RowBit(static_cast<Row>(site.row))) != 0
+               && site.label < LABEL_PARTICLE_SUM;
+      }));
+      set_ini_key_off(nullptr);
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_CACHED_PARTICLE_COUNT, L"1", ini_path.c_str());
+      write_game();
+      failing_hook_calls = 1u << hooks_before;
+      const auto [plugin, result] = init_copy(L"particle_sum_no_hook", MODULE_NAME, api);
+      Expect(hooks_before < 32 && failing_hook_calls == 0 && result == 0
+                 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_PARTICLE_SUM))
+                 && site_untouched(SITES[LABEL_PARTICLE_SUM]) && *at(SITES[LABEL_PARTICLE_PASS].address) == 0xe9
+                 && *at(SITES[LABEL_PARTICLE_EPOCH].address) == 0xe9
+                 && Logged(site_line(LABEL_PARTICLE_SUM, "skipped (NO_MEMORY)").c_str()) && Logged(", particle sum off")
+                 && !Logged("cached particle count:"),
+             "dll: the sum's hook refused behind both epochs leaves the sum the game's and the row out");
+      failing_hook_calls = 0;
+    }
+    set_ini_key_off(nullptr);
+  }
+
+  // The unit copy row (hooks.hpp CopyRecords): when its two hooks copy, seen through the sites themselves. The fake
+  // game holds both write tasks' executes as the game file does (fake_loader.hpp), so the row's code check passes at
+  // init and at the game's start; a case changes one byte of a copy call, a site or a key. After the start each
+  // execute's code behind its hook's five bytes is replaced by a fake that counts its call and returns null (the check
+  // no longer reads it), and each site is called on a fake task of two records: live = the ring holds both records
+  // and the fake execute was not called; passed on = the fake execute was called once and the ring is untouched.
+  {
+    constexpr uintptr_t SOLDIER_EXECUTE = 0x354ca15;
+    constexpr uintptr_t RIGID_EXECUTE = 0x354cfe5;
+    constexpr uintptr_t SOLDIER_WRITE_RECORD = 0x6f0020;  // a PairsRecord each: the task and the calls
+    constexpr uintptr_t RIGID_WRITE_RECORD = 0x6f0030;
+    constexpr uintptr_t SOLDIER_COPY_CALL = SOLDIER_EXECUTE + 0x3e;
+    constexpr uintptr_t RIGID_COPY_CALL = RIGID_EXECUTE + 0x2f;
+    constexpr uintptr_t RIGID_COPY_CALL_2 = RIGID_EXECUTE + 0x6a;
+    Expect(SOLDIER_EXECUTE == SITES[LABEL_LIST_WARM_ENTRY].address + 5 && RIGID_EXECUTE == SITES[LABEL_RIGID_WRITE_ENTRY].address + 5
+               && SOLDIER_WRITE_CODE[0x3e] == 0xe8 && RIGID_WRITE_CODE[0x2f] == 0xe8 && RIGID_WRITE_CODE[0x6a] == 0xe8
+               && UNIT_COPY_CODE_RANGES[0].address == SOLDIER_EXECUTE && UNIT_COPY_CODE_RANGES[0].length == SOLDIER_WRITE_CODE.size()
+               && UNIT_COPY_CODE_RANGES[1].address == RIGID_EXECUTE && UNIT_COPY_CODE_RANGES[1].length == RIGID_WRITE_CODE.size(),
+           "unit copy: the fake executes are the two ranges the row checks, with the three copy calls where the cases "
+           "change them");
+    const auto write_executes = [&] {
+      std::memcpy(at(SOLDIER_EXECUTE), SOLDIER_WRITE_CODE.data(), SOLDIER_WRITE_CODE.size());
+      std::memcpy(at(RIGID_EXECUTE), RIGID_WRITE_CODE.data(), RIGID_WRITE_CODE.size());
+    };
+    // mov rax, record; mov [rax], rdi; inc dword [rax+8]; pop r14 / r15 / rbp (the site's three pushes); xor eax, eax;
+    // ret.
+    const auto write_fake_execute = [&](uintptr_t execute, uintptr_t record) {
+      uint8_t* code = at(execute);
+      const auto emit = [&](std::initializer_list<uint8_t> bytes) { code = std::copy(bytes.begin(), bytes.end(), code); };
+      emit({0x48, 0xb8});
+      std::memcpy(code, &record, sizeof(record));
+      code += sizeof(record);
+      emit({0x48, 0x89, 0x38, 0xff, 0x40, 0x08, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0x31, 0xc0, RET});
+    };
+    // The fake task of each site: the range [0, 2), two sources whose bytes differ everywhere, the soldier task's
+    // records 120 bytes at +0x88 of its instances, the rigid task's 112 bytes; a ring of two records.
+    std::array<std::array<uint8_t, 0x108>, 2> instances = {};
+    for (size_t instance = 0; instance < instances.size(); ++instance) {
+      for (size_t place = 0; place < instances[instance].size(); ++place) {
+        instances[instance][place] = static_cast<uint8_t>((instance * 97) + (place * 13) + 1);
+      }
+    }
+    const std::array<const uint8_t*, 2> sources = {instances[0].data(), instances[1].data()};
+    alignas(8) std::array<uint8_t, 0x48> task = {};
+    alignas(8) std::array<uint8_t, 0x18> body = {};
+    alignas(8) std::array<uint8_t, 0x10> list = {};
+    alignas(8) std::array<uint8_t, 0xd8> target = {};
+    std::array<uint8_t, 2 * 120> ring = {};
+    const auto store = [](uint8_t* base, size_t offset, auto value) { std::memcpy(base + offset, &value, sizeof(value)); };
+    store(task.data(), 0x30, uint32_t{0});
+    store(task.data(), 0x34, uint32_t{2});
+    store(task.data(), 0x40, body.data());
+    store(body.data(), 0x0, target.data());
+    store(body.data(), 0x8, list.data());
+    store(list.data(), 0x8, sources.data());
+    store(target.data(), 0x78, ring.data());
+    store(target.data(), 0xd0, sources.data());
+    enum Seen { SEEN_LIVE, SEEN_PASSED_ON, SEEN_OTHER };
+    const auto call_site = [&](bool soldier) {
+      const uint32_t record_bytes = (soldier ? 120 : 112);
+      store(target.data(), 0x74, record_bytes);
+      ring.fill(0xee);
+      auto* record = reinterpret_cast<PairsRecord*>(soldier ? SOLDIER_WRITE_RECORD : RIGID_WRITE_RECORD);
+      *record = {};
+      const SiteLabel label = (soldier ? LABEL_LIST_WARM_ENTRY : LABEL_RIGID_WRITE_ENTRY);
+      const void* const result = reinterpret_cast<TaskExecuteFn>(uintptr_t{SITES[label].address})(task.data());
+      const size_t source_offset = (soldier ? 0x88 : 0);
+      const bool copied = std::memcmp(ring.data(), sources[0] + source_offset, record_bytes) == 0
+                          && std::memcmp(ring.data() + record_bytes, sources[1] + source_offset, record_bytes) == 0
+                          && std::ranges::all_of(std::span(ring).subspan(2 * size_t{record_bytes}),
+                                                 [](uint8_t byte) { return byte == 0xee; });
+      const bool untouched = std::ranges::all_of(ring, [](uint8_t byte) { return byte == 0xee; });
+      if (result != nullptr) return SEEN_OTHER;
+      if (copied && record->calls == 0) return SEEN_LIVE;
+      if (untouched && record->calls == 1 && record->manager == task.data()) return SEEN_PASSED_ON;
+      return SEEN_OTHER;
+    };
+    const auto lines_with = [](const char* text) {
+      const std::shared_lock lock(log_mutex);
+      return std::ranges::count_if(log_lines,
+                                   [text](const std::string& line) { return line.find(text) != std::string::npos; });
+    };
+    constexpr const char* ON_BOTH = "renodx_attila64: unit copy: on (soldiers and objects)";
+    constexpr const char* ON_RIGID = "renodx_attila64: unit copy: on (objects only: list warm row out)";
+    constexpr const char* DIFFERS = "renodx_attila64: unit copy: game code differs (";
+    constexpr const char* VALUE_0 =
+        "renodx_attila64: unit copy: UnitCopy 0 in [Attila64Plugin.Values], the game's copies run";
+    constexpr const char* SITE_CHANGED = "renodx_attila64: unit copy: off (site changed after we patched it)";
+    // What a case sets before its init (`value`: the UnitCopy value key's text, nullptr none; `off_key`: an install
+    // key at 0; `init_byte`: a byte of the game's code changed before init) and between init and the game's start
+    // (`start_byte`; restored behind the start, so that a changed site can be called again).
+    struct CopyCase {
+      const wchar_t* folder = nullptr;
+      const wchar_t* value = nullptr;
+      const wchar_t* off_key = nullptr;
+      const wchar_t* check = nullptr;
+      uintptr_t init_byte = 0;
+      uintptr_t start_byte = 0;
+    };
+    // What the case's start left: the row's lines so far, and what each site does when called; the case's copy, which
+    // the caller still calls.
+    struct CopySeen {
+      CaseCopy copy;
+      bool init_ok = false;
+      int64_t lines_at_init = 0;
+      int64_t differs_at_init = 0;
+      Seen soldier = SEEN_OTHER;
+      Seen rigid = SEEN_OTHER;
+    };
+    const auto fake_executes = [&] {
+      write_fake_execute(SOLDIER_EXECUTE, SOLDIER_WRITE_RECORD);
+      write_fake_execute(RIGID_EXECUTE, RIGID_WRITE_RECORD);
+    };
+    const auto copy_case = [&](const CopyCase& copy) {
+      set_ini_key_off(copy.off_key);
+      if (copy.value != nullptr) {
+        WritePrivateProfileStringW(INI_VALUES_SECTION, INI_UNIT_COPY, copy.value, ini_path.c_str());
+      }
+      if (copy.check != nullptr) {
+        WritePrivateProfileStringW(INI_VALUES_SECTION, INI_UNIT_COPY_CHECK, copy.check, ini_path.c_str());
+      }
+      write_game();
+      write_executes();
+      if (copy.init_byte != 0) {
+        *at(copy.init_byte) ^= 1;
+      }
+      CopySeen seen = {.copy = init_copy(copy.folder, MODULE_NAME, api)};
+      const Plugin& plugin = seen.copy.plugin;
+      seen.init_ok = seen.copy.result == 0 && status_of(plugin) == STATUS_READY;
+      seen.lines_at_init = lines_with("unit copy: ");
+      seen.differs_at_init = lines_with(DIFFERS);
+      if (copy.start_byte != 0) {
+        *at(copy.start_byte) ^= 1;
+      }
+      plugin.game_started(&api);
+      if (copy.start_byte != 0) {
+        *at(copy.start_byte) ^= 1;
+      }
+      fake_executes();
+      seen.soldier = call_site(true);
+      seen.rigid = call_site(false);
+      return seen;
+    };
+    const uint32_t copy_row = RowBit(ROW_UNIT_COPY);
+
+    // P1 on: the value key 1 on the game's code. One on line, at the start; both sites copy. A second start changes
+    // nothing and says nothing.
+    {
+      const CopySeen seen = copy_case({.folder = L"unit_copy_on", .value = L"1"});
+      const bool no_line_at_init = seen.lines_at_init == 0;
+      write_executes();
+      seen.copy.plugin.game_started(&api);
+      fake_executes();
+      Expect(seen.init_ok && (seen.copy.plugin.block->rows_applied & copy_row) != 0 && no_line_at_init && Logged(", unit copy on")
+                 && Logged("renodx_attila64: site RIGID_WRITE_ENTRY 0x354cfe0: applied") && lines_with(ON_BOTH) == 1
+                 && lines_with("unit copy: ") == 2 && seen.soldier == SEEN_LIVE && seen.rigid == SEEN_LIVE
+                 && call_site(true) == SEEN_LIVE && call_site(false) == SEEN_LIVE
+                 && Logged("renodx_attila64: unit copy: ring memory protect ")
+                 && Logged("renodx_attila64: RIGID_WRITE_ENTRY: first call (thread ")
+                 && Logged("renodx_attila64: LIST_WARM_ENTRY: first call (thread "),
+             "unit copy P1: UnitCopy=1 on the game's code goes live at the game's start, with one line; both sites "
+             "copy, the ring's line comes once, and a second start changes nothing");
+    }
+    // P2 a copy call changed before init (the soldier task's, then the rigid task's first): the differs line at init,
+    // none at the start (init's result is taken), no on line; both sites pass on.
+    for (const CopyCase& copy : {CopyCase{.folder = L"unit_copy_init_differs", .value = L"1", .init_byte = SOLDIER_COPY_CALL + 1},
+                                 CopyCase{.folder = L"unit_copy_init_differs_2", .value = L"1", .init_byte = RIGID_COPY_CALL + 1}}) {
+      const CopySeen seen = copy_case(copy);
+      Expect(seen.init_ok && seen.differs_at_init == 1 && lines_with(DIFFERS) == 1 && lines_with("unit copy: ") == 1
+                 && Logged(", unit copy on") && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_PASSED_ON,
+             "unit copy P2: a copy call that is not the game's at init keeps the game's copies, with one line; the "
+             "start does not check again");
+    }
+    // P3 a copy call changed between init and the start (each of the three): the differs line at the start, no on
+    // line; both sites pass on.
+    for (const CopyCase& copy : {CopyCase{.folder = L"unit_copy_start_differs", .value = L"1", .start_byte = RIGID_COPY_CALL + 1},
+                                 CopyCase{.folder = L"unit_copy_start_differs_2", .value = L"1", .start_byte = RIGID_COPY_CALL_2 + 1},
+                                 CopyCase{.folder = L"unit_copy_start_differs_3", .value = L"1", .start_byte = SOLDIER_COPY_CALL + 1}}) {
+      const CopySeen seen = copy_case(copy);
+      Expect(seen.init_ok && seen.lines_at_init == 0 && lines_with(DIFFERS) == 1 && lines_with("unit copy: ") == 1
+                 && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_PASSED_ON,
+             "unit copy P3: a copy call changed after init is found at the game's start, with the row's line, and the "
+             "game's copies run");
+    }
+    // P4 the value key 0, and no value key (the default is 0): the row is in, its line says so, both sites pass on.
+    for (const CopyCase& copy : {CopyCase{.folder = L"unit_copy_value_0", .value = L"0"}, CopyCase{.folder = L"unit_copy_no_value"}}) {
+      const CopySeen seen = copy_case(copy);
+      Expect(seen.init_ok && (seen.copy.plugin.block->rows_applied & copy_row) != 0 && lines_with(VALUE_0) == 1
+                 && lines_with("unit copy: ") == 1 && Logged("renodx_attila64: site RIGID_WRITE_ENTRY 0x354cfe0: applied")
+                 && Logged(", unit copy on") && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_PASSED_ON
+                 && UNIT_COPY_DEFAULT == 0,
+             "unit copy P4: UnitCopy=0, or no value key, keeps the row in and the game's copies running, with its line");
+    }
+    // P5 the list warm row out (its install key 0): the rigid task alone is copied, and the on line says so.
+    {
+      const CopySeen seen = copy_case({.folder = L"unit_copy_list_warm_out", .value = L"1", .off_key = ROW_INI_KEYS[ROW_LIST_WARM]});
+      Expect(seen.init_ok && Logged("renodx_attila64: site LIST_WARM_ENTRY 0x354ca10: skipped (OFF)") && lines_with(ON_RIGID) == 1
+                 && lines_with("unit copy: ") == 2 && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_LIVE,
+             "unit copy P5: without the list warm row the rigid site alone copies, and the on line says objects only");
+    }
+    // P6 a hook site of the two changed between init and the start (the last byte of our jump): the row's off line,
+    // no on line; both sites pass on (the changed byte is put back behind the start, so the site can be called).
+    for (const SiteLabel label : {LABEL_RIGID_WRITE_ENTRY, LABEL_LIST_WARM_ENTRY}) {
+      const CopySeen seen = copy_case({.folder = ((label == LABEL_RIGID_WRITE_ENTRY) ? L"unit_copy_site_changed" : L"unit_copy_site_changed_2"),
+                                       .value = L"1",
+                                       .start_byte = uintptr_t{SITES[label].address} + 4});
+      char changed_line[96];
+      std::snprintf(changed_line, sizeof(changed_line), "renodx_attila64: site %s changed after we patched it", LABEL_WORDS[label]);
+      Expect(seen.init_ok && Logged(changed_line) && lines_with(SITE_CHANGED) == 1 && lines_with("unit copy: ") == 1
+                 && (seen.copy.plugin.block->rows_changed.load() & (copy_row | RowBit(ROW_LIST_WARM))) == RowBit(static_cast<Row>(SITES[label].row))
+                 && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_PASSED_ON,
+             "unit copy P6: a hook site of the two changed after we patched it keeps the game's copies in both, with "
+             "the row's line");
+    }
+    // P7 the row's own install key 0 with the value key 1: its site is skipped, the row says nothing, and the soldier
+    // site (the list warm row's hook, in) passes on.
+    {
+      const CopySeen seen = copy_case({.folder = L"unit_copy_row_out", .value = L"1", .off_key = ROW_INI_KEYS[ROW_UNIT_COPY]});
+      Expect(seen.init_ok && (seen.copy.plugin.block->rows_applied & copy_row) == 0
+                 && Logged("renodx_attila64: site RIGID_WRITE_ENTRY 0x354cfe0: skipped (OFF)") && Logged(", unit copy off")
+                 && Logged("renodx_attila64: site LIST_WARM_ENTRY 0x354ca10: applied") && lines_with("unit copy: ") == 0
+                 && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_PASSED_ON,
+             "unit copy P7: with the row's install key 0 nothing copies, whatever the value key says");
+    }
+    // P8 the test key and a second start: UnitCopyCheck=1 checks the first task against the game's execute, here the
+    // fake one, which writes nothing: a difference, with its line, and the copy is off. A second start on the game's
+    // code does not turn it on again (live is set at the first start only).
+    {
+      const CopySeen seen = copy_case({.folder = L"unit_copy_check_differs", .value = L"1", .check = L"1"});
+      const bool key_line = Logged("renodx_attila64: unit copy: test key UnitCopyCheck=1");
+      const bool check_line =
+          Logged("renodx_attila64: unit copy: check: differs (size 120, record 0 of a soldier task), the game's copies run");
+      const auto* soldier_record = reinterpret_cast<const PairsRecord*>(SOLDIER_WRITE_RECORD);
+      write_executes();
+      seen.copy.plugin.game_started(&api);
+      fake_executes();
+      Expect(seen.init_ok && key_line && check_line && seen.soldier == SEEN_PASSED_ON && seen.rigid == SEEN_PASSED_ON
+                 && soldier_record->calls == 1 && lines_with(ON_BOTH) == 1 && call_site(true) == SEEN_PASSED_ON
+                 && call_site(false) == SEEN_PASSED_ON && lines_with("unit copy: check: ") == 1,
+             "unit copy P8: a checked task that differs from the game's execute ends the copy with its line, and a "
+             "second start does not turn it on again");
+    }
     set_ini_key_off(nullptr);
   }
 

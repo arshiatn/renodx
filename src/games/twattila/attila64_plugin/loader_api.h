@@ -36,7 +36,10 @@ struct LoaderApi {
 // What one entry hook takes of the memory code_near_game hands out: the loader's block for it (read from loader
 // 1.3.28's source).
 inline constexpr size_t LOADER_HOOK_BYTES = 32;
-// The loader's page: all the memory code_near_game hands out in one game run, one piece (the same source).
+// The loader's page: all the memory code_near_game hands out in one game run, one piece (the same source). The loader's
+// own code and every plugin's share it: loader 1.3.56 with attila_8p64 1.6.14 had taken 0x1390 bytes of it before this
+// plugin's init (measured, 12-11, shadow refresh 2), so the plugin takes its hooks' blocks from it and nothing else
+// (main.cpp OwnCodeNearGame).
 inline constexpr size_t LOADER_PAGE_BYTES = 0x2000;
 static_assert(offsetof(LoaderApi, api_version) == 0);
 static_assert(offsetof(LoaderApi, engine_version) == 8);

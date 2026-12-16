@@ -37,9 +37,12 @@ if ($Warp) {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
-  # Tee-Object -FilePath writes UTF-16 in PowerShell 5.1 (R-107): keep the lines, write them as UTF-8.
-  & (Join-Path $testBuild 'point_light.exe') $repairRoot $Cso $Bin | Tee-Object -Variable runLines
-  $runLines | Set-Content -Encoding utf8 -LiteralPath (Join-Path $testBuild 'last_run.txt')  # a cmdlet: $LASTEXITCODE stays the test's
+  # last_run.txt as UTF-8 (Tee-Object -FilePath writes UTF-16 in PowerShell 5.1, R-107), removed first and written line by
+  # line: a run ended from outside leaves its own lines (never the run before's "ALL OK"), and a detached run can be watched.
+  $lastRun = Join-Path $testBuild 'last_run.txt'
+  Remove-Item -LiteralPath $lastRun -ErrorAction SilentlyContinue
+  # Cmdlets in the pipeline: $LASTEXITCODE stays the test's.
+  & (Join-Path $testBuild 'point_light.exe') $repairRoot $Cso $Bin | ForEach-Object { $_; Add-Content -Encoding utf8 -LiteralPath $lastRun -Value $_ }
   if ($LASTEXITCODE -ne 0) { throw 'point-light test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

@@ -32,8 +32,10 @@
 //   (Detours' DetourCopyInstruction, MinHook's HDE). Our sites are generated offline, and the generator refuses a site
 //   with a RIP-relative operand, a branch, a branch target, a jump-table entry or a landing pad in its bytes, so the
 //   copy is the bytes as they are.
-// - the memory is the loader's (LoaderApi::code_near_game), not a search for a free region within 2 GB as theirs, and
-//   the site's bytes are written by the loader (LoaderApi::patch): the plugin never writes game code itself.
+// - the memory comes through LoaderApi::code_near_game, and the site's bytes are written by the loader
+//   (LoaderApi::patch): the plugin never writes game code itself. Deviation since 12-11: the plugin's init hands the
+//   stubs a region of its own behind that function (main.cpp OwnCodeNearGame: the first free 64 KiB above the game,
+//   a search as theirs), because the loader's one 8 KiB page no longer holds them beside the loader's own code.
 // - a gate in front of the stub: while none of the handler's bits of its gate word is set the game's own instructions
 //   run after 13 instructions that keep every register and flag, with no call. The site of the first user runs once
 //   per soldier and frame; SafetyHook's stub always saves everything.

@@ -322,6 +322,7 @@ struct RaySliders {
   float ambient_rays = 2.f;
   float ambient_quarter = 0.f;
   float ao_reblur = 0.f;  // AO under Ray Reconstruction: Light History, REBLUR
+  float faster_ao = 0.f;  // Faster AO: NRD's AO from the share of escaping rays (rt_core's faster_ao)
   float local_lights = 0.f;
   float light_softness = 0.25f;
   float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128
@@ -345,8 +346,10 @@ struct RaySliders {
   float path_tracing = 0.f;
   float path_bounces = 1.f;
   float sharc = 0.f;
+  float sharc_depth = 0.f;  // Radiance cache depth: 0 SHaRC's 2, 1 3
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
+  float bounce_history = 0.f;  // Bounce history check: 0 Default, 1 RTXDI, 2 kajiya
   float lights_in_bounce = 0.f;
   float light_ratio = 0.f;
   float light_ratio_follow = 0.f;
@@ -354,7 +357,7 @@ struct RaySliders {
   float path_ambient = 0.f;
   float path_kept_cube = 0.f;
   float path_ser = 0.f;
-  float denoiser = 0.f;  // Built-in, NRD
+  float denoiser = 1.f;  // Built-in, NRD
   float micromaps = 0.f;
   float gpu_micromaps = 1.f;
   float fast_leaves = 0.f;
@@ -395,6 +398,7 @@ twattila::rt_scene::Settings RaySettings() {
   rays.ambient_quarter = on(rows.ambient_quarter);
   // Attila's AO under Ray Reconstruction: 1 REBLUR (RT_AO_REBLUR, only while Ray Reconstruction runs), 0 the light history.
   rays.ao_reblur = on(rows.ao_reblur);
+  rays.faster_ao = on(rows.faster_ao);
   rays.reflections = on(rows.reflections);
   rays.specular_occlusion = on(rows.specular_occlusion);
   rays.water_reflections = on(rows.water_reflections);
@@ -433,14 +437,18 @@ twattila::rt_scene::Settings RaySettings() {
   // the ray-traced Global Illumination's paths and the Global Illumination (its apply adds them).
   rays.path_ambient = rays.path_tracing && rays.light_bounce && on(rows.path_ambient);
   if (rays.path_ambient) rays.ambient_occlusion = false;
-  // Own Sky Rays (always: Balanced ReSTIR Light is Off here, twattila/rt_core.hpp R-162 (c)) and Steady Bounce Light
+  // Own Sky Rays (always: Balanced ReSTIR Light is Basic here, twattila/rt_core.hpp R-162 (c)) and Steady Bounce Light
   // (rt_sun's texel 3 w 1 and 4 w 1: its cube is the sky, in the game's units).
   rays.path_kept_cube = on(rows.path_kept_cube);
   // 3 and 4 measured as 2 in Attila (twattila/rt_scene.hpp SettingsOf): the key's older values taken as 2.
   rays.path_bounces = count(rows.path_bounces, 1, 2);
   rays.sharc = rays.path_tracing && on(rows.sharc);
+  // Attila's Radiance Cache Depth and Bounce History Check (rt_core's RT_RESTIR_SHARC_DEPTH_3, RT_RESTIR_HISTORY_*; sent
+  // with path tracing only).
+  rays.sharc_depth_3 = rays.sharc && on(rows.sharc_depth);
   rays.reuse_lean = rays.path_tracing && on(rows.reuse_lean);
   rays.reuse_near = rays.path_tracing && on(rows.reuse_near);
+  rays.bounce_history = count(rows.bounce_history, 0, 2);
   // Torch and Fire Light / Shadows from Path Tracing (Attila's keys; rt_core.hpp Settings::lights_in_bounce, light_ratio).
   rays.lights_in_bounce = on(rows.lights_in_bounce);
   rays.light_ratio = on(rows.light_ratio);
@@ -667,6 +675,7 @@ const Values RAYS_RESET = {
     {"RayTracedSheetsUnselfed", 1.f},
     {"RayTracedGrassShadowRange", 0.f},
     {"RayTracedAoReblur", 0.f},
+    {"RayTracedFasterAo", 0.f},
     {"RayTracedLightGlow", 0.f},
     {"RayTracedSmokeShadows", 0.f},
     {"RayTracedSmokeQuality", 1.f},
@@ -690,15 +699,17 @@ const Values RAYS_RESET = {
     {"RayTracedLightBounceResolution", 0.f},
     {"PathTracingBounces", 1.f},
     {"RayTracedSharc", 0.f},
+    {"RayTracedSharcDepth", 0.f},
     {"RayTracedReuseLean", 1.f},
     {"RayTracedReuseNear", 1.f},
+    {"RayTracedBounceHistory", 0.f},
     {"RayTracedLightsInBounce", 0.f},
     {"RayTracedLightShadowRatio", 0.f},
     {"RayTracedLightRatioFollow", 0.f},
     {"RayTracedPathTorchLight", 0.f},
     {"RayTracedPathKeptCube", 0.f},
     {"RayTracedPathSer", 0.f},
-    {"RayTracingDenoiser", 0.f},
+    {"RayTracingDenoiser", 1.f},
     {"RayTracedLeafMicromaps", 0.f},
     {"RayTracedGpuMicromaps", 1.f},
     {"RayTracedFastLeafShadows", 0.f},
@@ -2250,6 +2261,14 @@ void BuildRuntimeData() {
                  "Light History: the AO keeps a little of its last frames, Ray Reconstruction cleans the rest.\n"
                  "REBLUR: NVIDIA's denoiser cleans it first: steadier when moving, uses more memory, can darken corners.",
                  ambient, reconstruction),
+      // NRD's AO only (RaySettings: NRD needs the helper's upscaler; Path-Traced AO turns the rays' AO off).
+      ray_choice("RayTracedFasterAo", &rt_sliders.faster_ao, 0.f, "Faster AO (Experimental)", off_on,
+                 "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.",
+                 ambient, [] {
+                   const bool path_ambient = rt_sliders.path_tracing != 0.f && rt_sliders.light_bounce != 0.f
+                                             && shader_injection.light_bounce_strength > 0.f && rt_sliders.path_ambient != 0.f;
+                   return HelperUpscaling() && (DlssRayReconstruction() ? rt_sliders.ao_reblur : rt_sliders.denoiser) != 0.f && !path_ambient;
+                 }),
       ray_toggle("RayTracedLocalLights", &rt_sliders.local_lights, "Ray-traced point light shadows",
                  "Shadows from rays for the nearest, brightest point lights (fires, torches): what stands between them and the\n"
                  "ground or walls shades them."),
@@ -2315,10 +2334,19 @@ void BuildRuntimeData() {
                 "Bounces past the first where the camera sees nothing. 1: faster, a little darker.", paths),
       ray_choice("RayTracedSharc", &rt_sliders.sharc, 0.f, "SHaRC radiance cache (Experimental)", off_on,
                  "NVIDIA's SHaRC for the light of what the screen does not show (more bounces off-screen, paths end sooner).", paths),
+      ray_choice("RayTracedSharcDepth", &rt_sliders.sharc_depth, 0.f, "Radiance cache depth (Experimental)", {"2", "3"},
+                 "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default.\n"
+                 "3: in tests the same at first, mixed once settled; slightly heavier.",
+                 [paths] { return paths() && rt_sliders.sharc != 0.f; }),
       ray_choice("RayTracedReuseLean", &rt_sliders.reuse_lean, 1.f, "Lean ReSTIR reuse", off_on,
                  "A faster ReSTIR GI for path tracing: the same look in tests.", paths),
       ray_choice("RayTracedReuseNear", &rt_sliders.reuse_near, 1.f, "Near ReSTIR reuse", off_on,
                  "A faster ReSTIR GI for path tracing: fewer, nearer neighbours share their light (also a little cleaner).", paths),
+      ray_choice("RayTracedBounceHistory", &rt_sliders.bounce_history, 0.f, "Bounce history check (Experimental)",
+                 {"Default", "RTXDI", "kajiya"},
+                 "How bounce light checks what it kept from past frames.\n"
+                 "Default: closest to full path tracing. RTXDI: skips the check (faster). kajiya: refreshes it.",
+                 paths),
       // Attila's torch rows from Path Tracing (graphics_page.hpp's): with Ray-traced point light shadows on.
       ray_choice("RayTracedLightsInBounce", &rt_sliders.lights_in_bounce, 0.f, "Torch and fire light from path tracing (Experimental)", off_on,
                  "Torches and fires lit by the path-traced Global Illumination instead of their own shadow rays: faster with many fires.\n"
@@ -2348,7 +2376,7 @@ void BuildRuntimeData() {
                  "Faster in forests, about the same elsewhere.",
                  paths_enabled),
       // With a ray-traced effect on.
-      ray_choice("RayTracingDenoiser", &rt_sliders.denoiser, 0.f, "Ray tracing denoiser (Experimental)", {"Built-in", "NRD"},
+      ray_choice("RayTracingDenoiser", &rt_sliders.denoiser, 1.f, "Ray tracing denoiser (Experimental)", {"Built-in", "NRD"},
                  "Cleans the ray-traced shadows, AO, Global Illumination and reflections (with the helper's upscaler).\n"
                  "Built-in: the mod's own filters. NRD: NVIDIA's denoisers, steadier, uses more memory.",
                  {}, [any_rays] { return any_rays() && HelperUpscaling() && !DlssRayReconstruction(); }),
@@ -2813,8 +2841,11 @@ void ConfigureAddon() {
     if (copied != 0) renodx::utils::log::i(std::format("[Shogun 2] Settings: {} of the DLSS add-on's ([Shogun 2 DLSS]) copied into the presets.", copied));
   }
   // Rows saved at an old default cleared once (SettingsRevision 2): Auto Thickness on by default (ATN 2026-11-22) and
-  // Texture LOD bias on all textures (on since 2026-11-16, decision 11).
+  // Texture LOD bias on all textures (on since 2026-11-16, decision 11). 3: the denoiser Built-in (NRD since R-1820).
+  // Kept after the [Shogun 2 DLSS] copy above: these raise SettingsRevision past 1, which would skip that copy, and
+  // they clear what it brings in at an old default.
   twattila::graphics_page::ClearSavedRows(2, {"AmbientOcclusionAutoThickness", "LightBounceAutoThickness", "AntiAliasingTextureLodBiasTrilinear"});
+  twattila::graphics_page::ClearSavedRows(3, {"RayTracingDenoiser"});
 
   configured = true;
 }

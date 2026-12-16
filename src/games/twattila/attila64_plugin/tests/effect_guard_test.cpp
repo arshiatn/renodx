@@ -6,8 +6,12 @@
 // The parallel effects row without a game: the check that an entry holds the loader's own hook (patcher.hpp
 // LoaderHooked), on hooks written as the loader writes them in both of its layouts; then the walk hook as shipped
 // (hooks.hpp EffectWalkEntry) on fake effect tables, with a fake walk for the game's and a fake key compare at the
-// game's address: the modes, the Automatic rule, the limits, the stores of the game's flag and the log lines.
-// effect_guard_test.exe; exit code = failures.
+// game's address: the modes, the Automatic rule, the limits, the stores of the game's flag and the log lines. Then the
+// particle sum row's three hooks as shipped (hooks.hpp ParticleSumEntry and its two epochs) on fake originals: hits and
+// misses by node and generation, both epochs on every thread, the sum's thread, the sentinel, check mode, the game's
+// debug mode and the row's line.
+// effect_guard_test.exe [-bench]; exit code = failures. -bench times the particle sum row's hooks instead (batch
+// medians against the bars printed with them; a timing run, no gate).
 
 #include <windows.h>
 
@@ -17,6 +21,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <span>
 #include <string>
 #include <string_view>
@@ -92,6 +97,48 @@ struct FakeNode {
   }
 };
 
+// The particle sum row's three game functions: what each got. The sum is `base` plus the node's first byte (the
+// cases' nodes are bytes holding their index), so a kept sum of another node or of an older `base` shows; `slow` has it
+// take longer than the clock's step, as the game's walk does.
+struct SumRecord {
+  uint32_t calls = 0;
+  uint32_t base = 0;
+  bool slow = false;
+};
+SumRecord sum_record;
+ATTILA64_GAME_CALL uint32_t GameSum(const uint8_t* node) noexcept {
+  ++sum_record.calls;
+  if (sum_record.slow) {
+    LARGE_INTEGER start = {};
+    LARGE_INTEGER now = {};
+    QueryPerformanceCounter(&start);
+    do {
+      QueryPerformanceCounter(&now);
+    } while (now.QuadPart - start.QuadPart < 4);
+  }
+  return sum_record.base + *node;
+}
+struct PassRecord {
+  uint32_t calls = 0;
+  const void* render = nullptr;
+  const void* context = nullptr;
+  const void* viewport = nullptr;
+  uintptr_t face = 0;
+};
+PassRecord pass_record;
+ATTILA64_GAME_CALL void GamePass(void* render, void* context, const void* viewport, uintptr_t face) noexcept {
+  pass_record = {.calls = pass_record.calls + 1, .render = render, .context = context, .viewport = viewport, .face = face};
+}
+struct UpdateRecord {
+  uint32_t calls = 0;
+  const uint8_t* node = nullptr;
+  float step = 0.f;
+};
+UpdateRecord update_record;
+ATTILA64_GAME_CALL void GameUpdate(uint8_t* node, float step) noexcept {
+  update_record = {.calls = update_record.calls + 1, .node = node, .step = step};
+}
+
 size_t LoggedCount(std::string_view text) {
   return static_cast<size_t>(
       std::ranges::count_if(log_lines, [&](const std::string& line) { return line.find(text) != std::string::npos; }));
@@ -100,7 +147,7 @@ size_t LoggedCount(std::string_view text) {
 }  // namespace
 }  // namespace twattila::attila64_plugin::test
 
-int wmain() {
+int wmain(int argc, wchar_t** argv) {
   using namespace twattila::attila64_plugin;
   using namespace twattila::attila64_plugin::test;
 
@@ -424,6 +471,332 @@ int wmain() {
   Expect(key_gives(0, 7, 0, (std::string("parallel effects mode Off (ini EffectsMode)") + ADDON_SETS_IT).c_str())
              && Logged("renodx_attila64: parallel effects: EffectsMode=7 is not 0, 1 or 2 (no change)"),
          "key: an unknown value changes nothing and says so");
+
+  // The particle sum row. The game's view pass, node update and sum are the fakes above. The frame's own call of the
+  // pass is a caller written into the fake game so that its call returns to FRAME_PASS_RETURN: sub rsp, 8;
+  // mov rax, the pass hook; call rax; (FRAME_PASS_RETURN:) add rsp, 8; ret.
+  originals[LABEL_PARTICLE_PASS] = reinterpret_cast<void*>(&GamePass);
+  originals[LABEL_PARTICLE_EPOCH] = reinterpret_cast<void*>(&GameUpdate);
+  originals[LABEL_PARTICLE_SUM] = reinterpret_cast<void*>(&GameSum);
+  constexpr std::array<uint8_t, 4> CALLER_HEAD = {0x48, 0x83, 0xec, 0x08};
+  constexpr std::array<uint8_t, 5> CALLER_TAIL = {0x48, 0x83, 0xc4, 0x08, 0xc3};
+  constexpr size_t CALLER_JUMP_BYTES = 12;  // write_jump's mov rax, imm64 and its two-byte jmp rax, here a call rax
+  uint8_t* frame_caller = at(FRAME_PASS_RETURN - CALLER_JUMP_BYTES - CALLER_HEAD.size());
+  std::memcpy(frame_caller, CALLER_HEAD.data(), CALLER_HEAD.size());
+  write_jump(frame_caller + CALLER_HEAD.size(), reinterpret_cast<uint64_t>(&ParticlePassEntry));
+  *at(FRAME_PASS_RETURN - 1) = 0xd0;  // call rax
+  std::memcpy(at(FRAME_PASS_RETURN), CALLER_TAIL.data(), CALLER_TAIL.size());
+  FlushInstructionCache(GetCurrentProcess(), frame_caller, CALLER_HEAD.size() + CALLER_JUMP_BYTES + CALLER_TAIL.size());
+  std::array<uint8_t, 8> sum_nodes = {0, 1, 2, 3, 4, 5, 6, 7};
+  std::array<uint8_t, 4> pass_arguments = {};
+  // A pass with the frame's return address, or (other_pass) with one inside this test; true when the game's pass ran
+  // once with the hook's arguments.
+  const auto pass_from = [&](ViewPassFn caller) {
+    const uint32_t calls_before = pass_record.calls;
+    caller(&pass_arguments[0], &pass_arguments[1], &pass_arguments[2], 0x1234567800000005);
+    return pass_record.calls == calls_before + 1 && pass_record.render == &pass_arguments[0]
+           && pass_record.context == &pass_arguments[1] && pass_record.viewport == &pass_arguments[2]
+           && pass_record.face == 0x1234567800000005;
+  };
+  const auto frame = [&] { return pass_from(reinterpret_cast<ViewPassFn>(frame_caller)); };
+  const auto other_pass = [&] { return pass_from(reinterpret_cast<ViewPassFn>(&ParticlePassEntry)); };
+  const auto node_update = [&](size_t index) {
+    const uint32_t calls_before = update_record.calls;
+    ParticleEpochEntry(&sum_nodes[index], 0.125f);
+    return update_record.calls == calls_before + 1 && update_record.node == &sum_nodes[index] && update_record.step == 0.125f;
+  };
+  // The hook's answer for sum_nodes[index] while the game's sum would be base + index.
+  const auto sum_at = [&](size_t index, uint32_t base) {
+    sum_record.base = base;
+    return ParticleSumEntry(&sum_nodes[index]);
+  };
+  // A fresh start of the game with the row's hooks in: the value key and the check mode as init applies them.
+  const auto sum_start = [&](bool wanted, bool check) {
+    particle_sum = {};
+    particle_generation.store(1);
+    particle_sum_thread.store(0);
+    particle_thread_logged.store(false);
+    sum_record = {};
+    *at(PARTICLE_DEBUG_FLAG) = 0;
+    log_lines.clear();
+    ApplyParticleSumKey(wanted, check);
+  };
+  const auto counters_are = [&](uint64_t hits, uint64_t misses, uint64_t mismatches) {
+    return particle_sum.hits == hits && particle_sum.misses == misses && particle_sum.mismatches == mismatches;
+  };
+  constexpr std::string_view SUM_ON_LINE =
+      "renodx_attila64: cached particle count: on (CachedParticleCount in [Attila64Plugin.Values])";
+  constexpr std::string_view SUM_OFF_LINE =
+      "renodx_attila64: cached particle count: off, the game's own sum runs (CachedParticleCount in [Attila64Plugin.Values])";
+
+  if (argc > 1 && std::wcscmp(argv[1], L"-bench") == 0) {
+    // C17 (bars written before data, d_pkgg17_1210.md 7.4): batch medians, BENCH_BATCHES batches of BENCH_CALLS
+    // calls, the clock read per batch; the hooks through pointers the compiler cannot see through, their originals the
+    // fakes above (they return at once), as in the game but for the site's own jump. Floor: the hit path timed twice.
+    constexpr size_t BENCH_BATCHES = 1000;
+    constexpr size_t BENCH_CALLS = 1000;
+    LARGE_INTEGER frequency = {};
+    QueryPerformanceFrequency(&frequency);
+    volatile ParticleSumFn sum_hook = reinterpret_cast<ParticleSumFn>(&ParticleSumEntry);
+    volatile NodeUpdateFn update_hook = reinterpret_cast<NodeUpdateFn>(&ParticleEpochEntry);
+    volatile ViewPassFn pass_hook = reinterpret_cast<ViewPassFn>(&ParticlePassEntry);
+    volatile ViewPassFn frame_hook = reinterpret_cast<ViewPassFn>(frame_caller);
+    volatile uint32_t sink = 0;
+    // The median batch's nanoseconds per call of `call(index)`.
+    const auto median_ns = [&](auto&& call) {
+      std::array<int64_t, BENCH_BATCHES> batches = {};
+      for (int64_t& batch : batches) {
+        LARGE_INTEGER start = {};
+        LARGE_INTEGER end = {};
+        QueryPerformanceCounter(&start);
+        for (size_t index = 0; index < BENCH_CALLS; ++index) {
+          call(index);
+        }
+        QueryPerformanceCounter(&end);
+        batch = end.QuadPart - start.QuadPart;
+      }
+      std::ranges::nth_element(batches, batches.begin() + (BENCH_BATCHES / 2));
+      return static_cast<double>(batches[BENCH_BATCHES / 2]) * 1e9 / static_cast<double>(frequency.QuadPart)
+             / static_cast<double>(BENCH_CALLS);
+    };
+    int failed_bars = 0;
+    const auto bar = [&](const char* what, double ns, double limit) {
+      const bool pass = ns <= limit;
+      failed_bars += (pass ? 0 : 1);
+      std::printf("C17 %s: %.2f ns a call (bar <= %.0f): %s\n", what, ns, limit, (pass ? "PASS" : "FAIL"));
+    };
+    sum_start(true, false);
+    frame();
+    for (size_t index = 0; index < EFFECT_NODE_LIMIT; ++index) {
+      sum_at(index, 100);
+    }
+    const auto hit = [&](size_t index) { sink = sink + sum_hook(&sum_nodes[index % EFFECT_NODE_LIMIT]); };
+    const double first_hits = median_ns(hit);
+    const double second_hits = median_ns(hit);
+    bar("B1 hit path, 4 nodes (every 256th hit runs the fake sum)", first_hits, 30.);
+    std::printf("C17 floor: the hit path again %.2f ns a call (A/A difference %.2f ns)\n", second_hits,
+                second_hits - first_hits);
+    // A miss needs a new generation: a plain store before each call, in the timed loop (it is part of neither path).
+    uint64_t bench_generation = particle_generation.load();
+    bar("B2 miss: lookup, store and the call around a fake sum (with one generation store)",
+        median_ns([&](size_t index) {
+          particle_generation.store(++bench_generation, std::memory_order_relaxed);
+          sink = sink + sum_hook(&sum_nodes[index % EFFECT_NODE_LIMIT]);
+        }),
+        30.);
+    bar("B3 node-update epoch", median_ns([&](size_t /*index*/) { update_hook(&sum_nodes[0], 0.f); }), 10.);
+    bar("B3 pass epoch, a pass that is not the frame's",
+        median_ns([&](size_t /*index*/) { pass_hook(nullptr, nullptr, nullptr, 0); }), 10.);
+    log_lines.clear();
+    const double frame_ns = median_ns([&](size_t /*index*/) { frame_hook(nullptr, nullptr, nullptr, 0); });
+    std::printf("C17 report only: the frame's pass (its caller here, the thread compare, the frame count and %zu log "
+                "lines in the run) %.2f ns a call\n",
+                LoggedCount("cached particle count: epochs"), frame_ns);
+    sum_start(false, false);
+    std::printf("C17 report only: the key off, the sum hook passing on %.2f ns a call\n",
+                median_ns([&](size_t index) { sink = sink + sum_hook(&sum_nodes[index % EFFECT_NODE_LIMIT]); }));
+    std::printf("%s: C17, %d failed bar(s) (B4, the game's bytes with the row's install key 0: patcher_test's row "
+                "loop)\n",
+                ((failed_bars == 0) ? "PASS" : "FAIL"), failed_bars);
+    return failed_bars;
+  }
+
+  // The value key at init: its line, the check mode only with the key on.
+  sum_start(true, false);
+  Expect(particle_sum.on && !particle_sum.check && log_lines.size() == 1 && log_lines[0] == SUM_ON_LINE,
+         "sum key: on, its line");
+  sum_start(false, true);
+  Expect(!particle_sum.on && !particle_sum.check && log_lines.size() == 1 && log_lines[0] == SUM_OFF_LINE,
+         "sum key: off, its line; the check mode is not taken without the key");
+  sum_start(true, true);
+  Expect(particle_sum.on && particle_sum.check && log_lines.size() == 1
+             && log_lines[0] == std::string(SUM_ON_LINE) + ", check mode (RENODX_TW_COUNT_CHECK)",
+         "sum key: on in check mode, its line");
+  // The key off: every call is the game's, nothing is counted or kept, and no thread is taken.
+  sum_start(false, false);
+  Expect(frame() && sum_at(0, 10) == 10 && sum_at(0, 20) == 20 && sum_record.calls == 2 && counters_are(0, 0, 0)
+             && particle_sum.frames == 0 && particle_sum_thread.load() == 0 && particle_sum.sums[0].node == nullptr,
+         "sum key off: the game's own sum at every call, no frame counted, nothing kept");
+
+  // T1: two more sums of one node in one generation are answered from the first; the line at FIRST_LINE_FRAMES frames
+  // reads the counters (2 hits and 1 miss: a line with the two swapped differs).
+  sum_start(true, false);
+  Expect(frame() && particle_sum_thread.load() == GetCurrentThreadId() && sum_at(3, 10) == 13 && sum_at(3, 20) == 13
+             && sum_at(3, 30) == 13 && sum_record.calls == 1 && counters_are(2, 1, 0),
+         "T1 sum: three sums of a node in one generation, one call of the game's sum and its value");
+  bool frames_pass = true;
+  while (particle_sum.frames < FIRST_LINE_FRAMES - 1) {
+    frames_pass = frames_pass && frame();
+  }
+  Expect(frames_pass && LoggedCount("cached particle count: epochs") == 0, "T15 line: none before its first frame count");
+  // Epochs: the key's own bump and one per pass.
+  Expect(frame() && particle_sum.frames == FIRST_LINE_FRAMES
+             && log_lines.back()
+                    == "renodx_attila64: cached particle count: epochs 1025, frames 1024, hits 2, misses 1, mismatches 0, nodes 1",
+         "T1 sum: the line at 1024 frames reads epochs, frames, hits 2, misses 1, mismatches 0, nodes 1");
+  while (particle_sum.frames < (2 * FIRST_LINE_FRAMES) - 1) {
+    frames_pass = frames_pass && frame();
+  }
+  Expect(frames_pass && LoggedCount("cached particle count: epochs") == 1 && frame()
+             && LoggedCount("cached particle count: epochs") == 2
+             && log_lines.back().starts_with("renodx_attila64: cached particle count: epochs 2049, frames 2048, hits 2,"),
+         "T15 line: the next one at the doubled frame count, none between");
+  // Check mode: the line every CHECK_LINE_FRAMES frames, with the saved time, so a killed run's last line is near its end.
+  sum_start(true, true);
+  frames_pass = true;
+  while (particle_sum.frames < CHECK_LINE_FRAMES - 1) {
+    frames_pass = frames_pass && frame();
+  }
+  Expect(frames_pass && LoggedCount("cached particle count: epochs") == 0 && frame()
+             && log_lines.back()
+                    == "renodx_attila64: cached particle count: epochs 257, frames 256, hits 0, misses 0, mismatches 0, nodes 0, "
+                       "saved 0.0000 ms/f",
+         "T15 line: check mode writes it at 256 frames, with the saved time");
+  while (particle_sum.frames < 2 * CHECK_LINE_FRAMES) {
+    frames_pass = frames_pass && frame();
+  }
+  Expect(frames_pass && LoggedCount("cached particle count: epochs") == 2
+             && log_lines.back().starts_with("renodx_attila64: cached particle count: epochs 513, frames 512, "),
+         "T15 line: check mode writes it every 256 frames");
+
+  // T2: a node update between two sums starts a generation.
+  sum_start(true, false);
+  Expect(frame() && sum_at(0, 10) == 10 && node_update(0) && sum_at(0, 20) == 20 && sum_record.calls == 2
+             && counters_are(0, 2, 0),
+         "T2 sum: a node update between two sums, the game's sum again");
+  // T3: each node has its own entry.
+  sum_start(true, false);
+  Expect(frame() && sum_at(1, 10) == 11 && sum_at(2, 20) == 22 && sum_at(1, 30) == 11 && sum_at(2, 40) == 22
+             && sum_record.calls == 2 && counters_are(2, 2, 0),
+         "T3 sum: two nodes in turn in one generation, each answered from its own sum");
+  // T4: a new node takes an entry of an older generation, never one of this generation while an older one is left.
+  // With more nodes in one generation than entries, the line once and never another node's sum.
+  sum_start(true, false);
+  Expect(frame() && sum_at(0, 100) == 100 && sum_at(1, 100) == 101 && node_update(0) && sum_at(2, 200) == 202
+             && sum_at(3, 200) == 203 && sum_record.calls == 4,
+         "T4 sum: two nodes kept in one generation, two in the next");
+  Expect(sum_at(4, 300) == 304 && sum_record.calls == 5 && particle_sum.sums[0].node == &sum_nodes[4]
+             && sum_at(2, 300) == 202 && sum_at(3, 300) == 203 && sum_record.calls == 5 && log_lines.size() == 1,
+         "T4 sum: a fifth node takes the first entry of the older generation; this generation's two still answer, no line");
+  Expect(sum_at(1, 400) == 401 && sum_record.calls == 6 && particle_sum.sums[1].node == &sum_nodes[1] && log_lines.size() == 1,
+         "T4 sum: a kept node of an older generation is summed again into its own entry");
+  // Nodes 1, 2 and 3 answer from this generation's sums (bases 400, 300 and 200); 0 and 4 take each other's entry.
+  constexpr std::array<uint32_t, 5> FIVE_SUMS = {500, 401, 202, 203, 504};
+  bool five_right = true;
+  for (int round = 0; round < 3; ++round) {
+    for (size_t index = 0; index < FIVE_SUMS.size(); ++index) {
+      five_right = five_right && sum_at(index, 500) == FIVE_SUMS[index];
+    }
+  }
+  Expect(five_right && sum_record.calls == 6 + 6
+             && LoggedCount("renodx_attila64: cached particle count: more than 4 nodes in one pass, the others are summed again") == 1
+             && log_lines.size() == 2,
+         "T4 sum: five nodes in one generation, three answered, two summed again, never another node's sum; one line");
+
+  // T5: a sum on another thread than the frame's is the game's own and keeps nothing.
+  sum_start(true, false);
+  Expect(frame() && sum_at(0, 10) == 10, "T5 sum: the frame's thread keeps a sum");
+  uint32_t other_value = 0;
+  std::thread([&] { other_value = sum_at(0, 20); }).join();
+  Expect(other_value == 20 && sum_record.calls == 2 && counters_are(0, 1, 0) && sum_at(0, 30) == 10 && sum_record.calls == 2,
+         "T5 sum: another thread's sum is the game's, not counted and not kept; the frame's thread still answers its own");
+  // The sum's thread is the thread of the frame's own pass: a pass that is not the frame's (a load-time thread's
+  // render-target pass) and its sums take no thread, and the frames' thread keeps its sums afterwards.
+  sum_start(true, false);
+  bool load_pass = false;
+  std::thread([&] { load_pass = other_pass() && sum_at(0, 20) == 20 && sum_at(0, 30) == 30; }).join();
+  Expect(load_pass && particle_sum_thread.load() == 0 && particle_sum.frames == 0 && counters_are(0, 0, 0)
+             && sum_at(0, 40) == 40 && sum_record.calls == 3,
+         "T5 sum: a pass that is not the frame's, on another thread before any frame, takes no thread and keeps nothing");
+  Expect(frame() && particle_sum_thread.load() == GetCurrentThreadId() && particle_sum.frames == 1 && sum_at(0, 50) == 50
+             && sum_at(0, 60) == 50 && sum_record.calls == 4,
+         "T5 sum: the first frame's thread is the sum's thread and keeps its sums");
+  bool other_frame = false;
+  std::thread([&] { other_frame = frame() && sum_at(0, 70) == 70 && frame(); }).join();
+  Expect(other_frame && particle_sum_thread.load() == GetCurrentThreadId() && particle_sum.frames == 1,
+         "T5 sum: a frame on another thread afterwards is not counted and takes no thread");
+  Expect(LoggedCount("renodx_attila64: cached particle count: a frame's pass ran on thread ") == 1
+             && LoggedCount(": sums on other threads are the game's own") == 1,
+         "T5 line: frames on another thread write one line");
+
+  // T6: check mode runs the game's sum on every hit, returns it, counts a difference and times the sum; one line for
+  // the first difference, the cache stays on.
+  sum_start(true, true);
+  Expect(frame() && sum_at(0, 10) == 10 && particle_sum.saved_qpc == 0, "T6 check: a miss is not timed");
+  sum_record.slow = true;
+  Expect(sum_at(0, 10) == 10 && sum_record.calls == 2 && counters_are(1, 1, 0) && particle_sum.saved_qpc > 0
+             && log_lines.size() == 1,
+         "T6 check: a hit runs the game's sum too and adds its time; equal values are no mismatch");
+  Expect(sum_at(0, 20) == 20 && sum_record.calls == 3 && counters_are(2, 1, 1) && !particle_sum.ended
+             && log_lines.back() == "renodx_attila64: cached particle count: the game's sum is 20, the kept one 10",
+         "T6 check: a changed value is a counted mismatch, the game's value is returned, one line");
+  Expect(sum_at(0, 20) == 20 && counters_are(3, 1, 2) && log_lines.size() == 2,
+         "T6 check: the next mismatch is counted without a second line");
+
+  // T7: going into the row starts a generation.
+  sum_start(true, false);
+  Expect(frame() && sum_at(0, 10) == 10, "T7 sum: a kept sum");
+  ApplyParticleSumKey(true, false);
+  Expect(sum_at(0, 20) == 20 && sum_record.calls == 2, "T7 sum: going into the row again, the kept sum does not answer");
+
+  // T10: a node update on another thread starts a generation too.
+  sum_start(true, false);
+  Expect(frame() && sum_at(0, 10) == 10, "T10 sum: a kept sum");
+  bool other_update = false;
+  std::thread([&] { other_update = node_update(0); }).join();
+  Expect(other_update && sum_at(0, 20) == 20 && sum_record.calls == 2,
+         "T10 sum: a node update on another thread between two sums, the game's sum again");
+
+  // T11: every view pass starts a generation; only the frame's own (its return address) counts a frame.
+  sum_start(true, false);
+  Expect(frame() && sum_at(0, 10) == 10 && other_pass() && particle_sum.frames == 1 && sum_at(0, 20) == 20
+             && sum_record.calls == 2,
+         "T11 sum: a pass that is not the frame's between two sums, the game's sum again and no frame counted");
+  Expect(frame() && particle_sum.frames == 2 && sum_at(0, 30) == 30 && sum_record.calls == 3,
+         "T11 sum: the frame's pass counts a frame and starts a generation");
+
+  // T12: the sentinel. Every SENTINEL_HITS-th hit runs the game's sum too; equal, nothing changes and no clock is
+  // read; different, the mismatch is counted, the game's value returned, one line, and the cache is off for good.
+  sum_start(true, false);
+  bool hits_kept = frame() && sum_at(0, 10) == 10;
+  for (uint64_t hit = 1; hit < SENTINEL_HITS; ++hit) {
+    hits_kept = hits_kept && sum_at(0, 20) == 10;
+  }
+  Expect(hits_kept && sum_record.calls == 1 && counters_are(SENTINEL_HITS - 1, 1, 0), "T12 sentinel: 255 hits without the game's sum");
+  Expect(sum_at(0, 10) == 10 && sum_record.calls == 2 && counters_are(SENTINEL_HITS, 1, 0) && !particle_sum.ended
+             && particle_sum.saved_qpc == 0 && log_lines.size() == 1,
+         "T12 sentinel: the 256th hit runs the game's sum; equal, the cache stays on and no time is taken");
+  for (uint64_t hit = 1; hit < SENTINEL_HITS; ++hit) {
+    hits_kept = hits_kept && sum_at(0, 20) == 10;
+  }
+  Expect(hits_kept && sum_record.calls == 2 && sum_at(0, 20) == 20 && sum_record.calls == 3
+             && counters_are(2 * SENTINEL_HITS, 1, 1) && particle_sum.ended
+             && log_lines.back()
+                    == "renodx_attila64: cached particle count: the game's sum is 20, the kept one 10: off for this session"
+             && log_lines.size() == 2,
+         "T12 sentinel: a changed value at the 512th hit is a counted mismatch, the game's value, one line");
+  Expect(sum_at(0, 30) == 30 && sum_at(0, 40) == 40 && frame() && sum_at(0, 50) == 50 && sum_at(0, 60) == 60
+             && sum_record.calls == 7 && counters_are(2 * SENTINEL_HITS, 1, 1) && log_lines.size() == 2,
+         "T12 sentinel: every later call is the game's own sum");
+
+  // T13: the game's debug mode (its byte set) is the game's own sum, nothing kept or counted.
+  sum_start(true, false);
+  *at(PARTICLE_DEBUG_FLAG) = 1;
+  Expect(frame() && sum_at(0, 10) == 10 && sum_at(0, 20) == 20 && sum_record.calls == 2 && counters_are(0, 0, 0)
+             && particle_sum.sums[0].node == nullptr,
+         "T13 sum: with the debug byte set, the game's sum at every call and nothing kept");
+  *at(PARTICLE_DEBUG_FLAG) = 0;
+  Expect(sum_at(0, 30) == 30 && sum_at(0, 40) == 30 && sum_record.calls == 3, "T13 sum: the byte clear again, sums are kept");
+
+  // T14: the effect walk's hook starts a generation too (the walk's second way in passes no node update's entry).
+  sum_start(true, false);
+  effects_offered.store(false);
+  Expect(frame() && sum_at(0, 10) == 10 && walk(0) && sum_at(0, 20) == 20 && sum_record.calls == 2,
+         "T14 sum: an effect walk between two sums, the game's sum again");
+  start(OTHER_BITS | CORE_EFFECTS, 0);
+  effects_offered.store(true);
+  Expect(sum_at(0, 30) == 20 && walk(0) && sum_at(0, 30) == 30 && sum_record.calls == 3,
+         "T14 sum: an offered effect walk between two sums, the game's sum again");
 
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
   return failures;

@@ -13,7 +13,10 @@
 // pointer, the slots hold exactly those answers under the generation's tag, and a hit calls no lookup. Then the free
 // handler (its original a recorder): a new table at the same address, a free in the middle of a fill, a free while
 // the gate is clear, a generation that wraps, an answer and a table that do not fit in 48 bits, the gate clear, keys
-// past the slots. Eight threads of 10^6 random lookups each.
+// past the slots. A lost adoption, staged in one thread: a data breakpoint on the owner word traps behind the handler's
+// load, and the trap stores a rival adopter's word in front of the handler's compare-exchange (another table: the
+// lookup passes through and the rival stays; the same table: the lookup goes on as a fill). Eight threads of 10^6
+// random lookups each.
 // The install, through copies of the built DLL (dll_cases\memo_*, a ReShade.ini next to this exe for the keys): both
 // hooks and the on line, every way out of the step (the key, the row out or refused, the game's code, the loader's
 // page, a refused hook, a hook claimed and not written, an original that does not answer as the game's lookup), the
@@ -136,6 +139,36 @@ std::shared_mutex bench_mutex;
 const void* ATTILA64_GAME_CALL LockedLookupEntry(const void* table, uint32_t fatigue, uint32_t stat) {
   const std::shared_lock lock(bench_mutex);
   return memo::LookupEntry(table, fatigue, stat);
+}
+
+// A rival adopter between the handler's load of the owner word and its compare-exchange, with no second thread and no
+// timing: a data breakpoint on the word traps behind the instruction that touched it (Intel SDM Vol. 3B 18.2, debug
+// registers), and the trap's handler stores the rival's word. The debug registers are written through an exception's
+// context record: ARM_OWNER_TRAP is raised to set the breakpoint, the first trap takes it off again.
+inline constexpr DWORD ARM_OWNER_TRAP = 0xe0001550;
+uint64_t rival_owner = 0;
+int owner_traps = 0;
+LONG CALLBACK RivalAdopter(EXCEPTION_POINTERS* info) {
+  CONTEXT* context = info->ContextRecord;
+  switch (info->ExceptionRecord->ExceptionCode) {
+    case ARM_OWNER_TRAP:
+      context->Dr0 = reinterpret_cast<uintptr_t>(&memo::state.owner);
+      // DR7: breakpoint 0 on for this thread (L0), on a read or a write (R/W0 = 11) of 8 bytes (LEN0 = 10).
+      context->Dr7 = 0x000b0001;
+      context->ContextFlags |= CONTEXT_DEBUG_REGISTERS;
+      return EXCEPTION_CONTINUE_EXECUTION;
+    case EXCEPTION_SINGLE_STEP:
+      // The first trap is the handler's load. The breakpoint is still set while this runs, so the rival's store traps
+      // too, inside this call: that second trap is only counted.
+      if (++owner_traps == 1) {
+        memo::state.owner.store(rival_owner);
+        context->Dr7 = 0;
+        context->ContextFlags |= CONTEXT_DEBUG_REGISTERS;
+      }
+      return EXCEPTION_CONTINUE_EXECUTION;
+    default:
+      return EXCEPTION_CONTINUE_SEARCH;
+  }
 }
 
 // A loader whose trampoline comes back through rax (the tests' own FakeHook comes back by a jmp rel32, as loader
@@ -556,6 +589,35 @@ int wmain(int argc, wchar_t** argv) {
            "bounds: stats 32..63 at fatigue 0..15 pass through and change nothing behind the slot array");
   }
 
+  std::printf("  a lost adoption\n");
+  {
+    void* const rival_adopter = AddVectoredExceptionHandler(1, &RivalAdopter);
+    first.Fill(&table);
+    second.Fill(&other);
+    const std::atomic<uint64_t>& slot = memo::state.slots[(24 * memo::FATIGUE_COUNT) + 3];
+    // A new generation without a table, then one lookup of `table` whose load of the owner word is followed by the
+    // rival's adoption of `rival`.
+    const auto lookup_behind_rival = [&](const Table* rival) {
+      memo::TablesFreeEntry(nullptr);
+      owner_traps = 0;
+      rival_owner = memo::state.owner.load() | reinterpret_cast<uintptr_t>(rival);
+      RaiseException(ARM_OWNER_TRAP, 0, 0, nullptr);
+      return hooked(&table, 3, 24);
+    };
+    const void* passed_answer = lookup_behind_rival(&other);
+    Expect(owner_traps == 2,
+           "a lost adoption: the breakpoint on the owner word trapped behind the handler's load, and once more on the "
+           "rival's store");
+    Expect(passed_answer == reference(&table, 3, 24) && memo::state.owner.load() == rival_owner && slot.load() == 0,
+           "a lost adoption, the rival another table: the game's answer, the rival's table stays the owner, nothing "
+           "stored");
+    const void* filled_answer = lookup_behind_rival(&table);
+    Expect(owner_traps == 2 && filled_answer == reference(&table, 3, 24) && memo::state.owner.load() == rival_owner
+               && slot.load() == ((rival_owner & ~memo::POINTER_MASK) | reinterpret_cast<uintptr_t>(filled_answer)),
+           "a lost adoption, the rival the same table: the lookup goes on as a fill under the rival's word");
+    RemoveVectoredExceptionHandler(rival_adopter);
+  }
+
   std::printf("  threads\n");
   {
     memo::TablesFreeEntry(nullptr);
@@ -690,19 +752,19 @@ int wmain(int argc, wchar_t** argv) {
            && lines_with("fatigue memo: ") == 1;
   };
 
-  std::printf("  install: off by its key, on with it\n");
+  std::printf("  install: off by its key 0, on with any other number and without the key\n");
   std::vector<std::string> lines_without;
   int requests_ahead = 0;
   int hooks_ahead = 0;
   {
-    write_ini(nullptr, true);
+    write_ini(L"0", true);
     // How many requests for the loader's page, and how many hook calls, this whole init makes without the memo: the
     // fake shifts each mask once a call, and a bit this high refuses none of them. The memo's own come right behind
     // them only while its step is the init's last taker, so the cases below that refuse "the next request" also
     // hold that order (the second guard beside build.ps1's memo-last-taker).
     failing_code_calls = 0x80000000;
     failing_hook_calls = 0x80000000;
-    const auto [plugin, result] = init_case(L"memo_no_key", 0);
+    const auto [plugin, result] = init_case(L"memo_key_0", 0);
     requests_ahead = std::countl_zero(failing_code_calls);
     hooks_ahead = std::countl_zero(failing_hook_calls);
     failing_code_calls = 0;
@@ -712,12 +774,7 @@ int wmain(int argc, wchar_t** argv) {
            "the requests for the loader's page and the hook calls ahead of the memo's are counted");
     Expect(result == 0 && rows_are(plugin, GAME_CODE, 0) && start_game(plugin) && off_line("FatigueMemo 0")
                && holds_game_bytes(memo::ENTRY_TABLES_FREE) && holds_game_bytes(memo::ENTRY_LOOKUP),
-           "install: without its key the memo is off, both sites the game's, nothing at the game's start");
-    write_ini(L"0", true);
-    const auto [plugin_0, result_0] = init_case(L"memo_key_0", 0);
-    Expect(result_0 == 0 && start_game(plugin_0) && off_line("FatigueMemo 0")
-               && holds_game_bytes(memo::ENTRY_TABLES_FREE) && holds_game_bytes(memo::ENTRY_LOOKUP),
-           "install: FatigueMemo 0 the same");
+           "install: FatigueMemo 0: the memo is off, both sites the game's, nothing at the game's start");
   }
   {
     write_ini(L"1", true);
@@ -740,6 +797,16 @@ int wmain(int argc, wchar_t** argv) {
     Expect(start_game(plugin) && rows_are(plugin, GAME_CODE, 0) && lines_with("fatigue memo: ") == 2
                && entry_equal(&second),
            "game start: both sites and the held code unchanged, no line");
+  }
+  {
+    // No key: FATIGUE_MEMO_DEFAULT, the memo on.
+    write_ini(nullptr, true);
+    const auto [plugin, result] = init_case(L"memo_no_key", 0);
+    Expect(result == 0 && rows_are(plugin, GAME_CODE, 0) && lines_with(ON_LINE) == 1
+               && lines_with("fatigue memo: ") == 1 && *at(TABLES_FREE) == 0xe9 && *at(LOOKUP) == 0xe9
+               && row_lines() == lines_without,
+           "install: without its key the memo is on, both hooks in, the rows and every site's line as without the "
+           "memo");
   }
   std::printf("  install: the ways out\n");
   {

@@ -107,6 +107,16 @@ constexpr uint32_t RT_RESTIR_COMPATIBLE = 1;
 constexpr uint32_t RT_RESTIR_DECORRELATE = 2;
 constexpr uint32_t RT_RESTIR_UNIFIED = 4;
 constexpr uint32_t RT_RESTIR_UNIFIED_HYBRID = 16;
+// Bounce History Check (Experimental; neither bit: today's, the kept light with Validate's re-check; older helpers ignore
+// them): RTXDI GI's form, no re-check (its temporal reuse keeps the stored radiance and never traces it again:
+// RTXDI-Library GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229); kajiya's, the re-check writing the light it
+// traced back (rtdgi diffuse_validate.rgen.hlsl:89-90). RTXDI's wins if both are set.
+constexpr uint32_t RT_RESTIR_HISTORY_RTXDI = 32;
+constexpr uint32_t RT_RESTIR_HISTORY_KAJIYA = 64;
+// With RT_PATH_SHARC, Radiance Cache Depth 3 (Experimental; older helpers ignore it: depth 2): SHaRC's update carries its
+// light back along 3 path vertices with cache resampling from depth 2, RTXPT 1.9.0's pair (SharcBindings.hlsli:23-26),
+// not SHaRC's default depth 2 (SharcCommon.h:94-99); the same buffers.
+constexpr uint32_t RT_RESTIR_SHARC_DEPTH_3 = 128;
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
 
@@ -397,6 +407,12 @@ constexpr uint32_t RT_SCENE_LIGHT_GRADIENT_NOISE = 4;
 // TLAS Build: Fast Build (older helpers ignore it: always fast build): the TLAS built PREFER_FAST_BUILD, not
 // PREFER_FAST_TRACE.
 constexpr uint32_t RT_SCENE_TLAS_FAST_BUILD = 8;
+// 16 and 32 are the helper line's (RT_SCENE_TRACE_MOTION, RT_SCENE_GRASS_NEAREST_BLOCKER): kept free here.
+// NRD hit-distance AO (the add-on's default; Faster AO clears it; older helpers ignore it: the open share): under NRD's AO
+// (RT_NRD, or RT_AO_REBLUR under RT_RECONSTRUCTED) each AO ray's hit distance over the AO range, averaged, as REBLUR's
+// occlusion input [NV: NRD.hlsli:55-58, README.md:333-373], not the share of rays that escape
+// (dlaa_helper/rt_trace.cs_6_5.hlsl, R-1820).
+constexpr uint32_t RT_SCENE_AO_HIT_DISTANCE = 64;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;

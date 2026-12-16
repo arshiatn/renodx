@@ -1,0 +1,66 @@
+# C++ compiler launcher for reproducible add-ons (R-1848), the add-ons' CXX_COMPILER_LAUNCHER (root CMakeLists.txt):
+#   cmake -D RENODX_SOURCE_DIR=<tree> -D RENODX_SOURCE_DATE_EPOCH_FILE=<file> -P reproducible-compile.cmake --
+#     [<launcher> ...] <compiler> <args> -- <source>
+# - clang-cl names each anonymous namespace by a hash of the main file's path as the command line gives it (MSVC's
+#   mangling, in RTTI type names), and -ffile-prefix-map does not change that hash: the source under the tree goes to
+#   the compiler relative to the build folder, so every in-tree build folder at the same depth hashes the same path.
+# - SOURCE_DATE_EPOCH (the file's, from source-date-epoch.cmake) sets __DATE__ / __TIME__ (clang reads it from the
+#   environment).
+# - The command goes through a CMake list: an argument with ";" or an unbalanced "[" / "]" would not come back the
+#   same, so it stops the build.
+set(compiler_args "")
+set(launcher_args_end FALSE)
+set(source_next FALSE)
+set(source_seen FALSE)
+math(EXPR last_index "${CMAKE_ARGC} - 1")
+foreach(index RANGE ${last_index})
+  set(arg "${CMAKE_ARGV${index}}")
+  # The compiler's command follows cmake's own "--" after the script (else cmake parses its -D options).
+  if(NOT launcher_args_end)
+    if(arg STREQUAL "--" AND script_seen)
+      set(launcher_args_end TRUE)
+    elseif(arg MATCHES "reproducible-compile\\.cmake$")
+      set(script_seen TRUE)
+    endif()
+    continue()
+  endif()
+  string(REGEX REPLACE "[^[]" "" open_brackets "${arg}")
+  string(REGEX REPLACE "[^]]" "" close_brackets "${arg}")
+  string(LENGTH "${open_brackets}" open_count)
+  string(LENGTH "${close_brackets}" close_count)
+  if(arg MATCHES ";" OR NOT open_count EQUAL close_count)
+    message(FATAL_ERROR "reproducible-compile: an argument with ';' or unbalanced '[' / ']' cannot pass: ${arg}")
+  endif()
+  if(source_next)
+    set(source_next FALSE)
+    set(source_seen TRUE)
+    file(TO_CMAKE_PATH "${arg}" source)
+    cmake_path(IS_PREFIX RENODX_SOURCE_DIR "${source}" NORMALIZE source_in_tree)
+    cmake_path(IS_PREFIX RENODX_SOURCE_DIR "${CMAKE_CURRENT_BINARY_DIR}" NORMALIZE build_in_tree)
+    if(source_in_tree AND build_in_tree)
+      file(RELATIVE_PATH source "${CMAKE_CURRENT_BINARY_DIR}" "${source}")
+      file(TO_NATIVE_PATH "${source}" arg)
+    endif()
+  endif()
+  if(arg STREQUAL "--")
+    set(source_next TRUE)
+  endif()
+  # A trailing backslash (/Fd<folder>\) would escape the list's ";" and join the next argument: end it with "/" instead.
+  if(arg MATCHES "\\\\$")
+    string(APPEND arg "/")
+  endif()
+  list(APPEND compiler_args "${arg}")
+endforeach()
+if(NOT source_seen)
+  message(WARNING "reproducible-compile: no '--' before the source, so its path stays as given (absolute)")
+endif()
+if(EXISTS "${RENODX_SOURCE_DATE_EPOCH_FILE}")
+  file(READ "${RENODX_SOURCE_DATE_EPOCH_FILE}" epoch)
+  if(epoch MATCHES "^[0-9]+$")
+    set(ENV{SOURCE_DATE_EPOCH} "${epoch}")
+  endif()
+endif()
+execute_process(COMMAND ${compiler_args} RESULT_VARIABLE compiler_exit)
+if(NOT compiler_exit EQUAL 0)
+  message(FATAL_ERROR "reproducible-compile: the compiler exited with ${compiler_exit}")
+endif()

@@ -70,7 +70,6 @@ ATTILA64_GAME_CALL void* WrongOriginal(void*) noexcept {
   return nullptr;
 }
 
-constexpr size_t PAGE_BYTES = 0x1000;
 constexpr size_t INSTANCE_BYTES = 0x108;
 // One instance per slot of the arena, at an offset of its own inside the slot.
 constexpr size_t SLOT_BYTES = 0x200;

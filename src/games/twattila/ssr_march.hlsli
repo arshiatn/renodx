@@ -15,17 +15,28 @@
 Texture2D<float> t_ssr_hiz : register(t10);
 
 // A level's texel; one past its last row or column (FidelityFX halves the size without rounding down) is the last.
+// The level's size from level 0's by D3D's mip rule (max(size >> level, 1)): the same for every level the pyramid has
+// (a load past its last level reads 0 either way), and the march's loop no longer asks for it every step.
 float FFX_SSSR_LoadDepth(int2 pixel, int mip)
 {
   uint width, height, levels;
-  t_ssr_hiz.GetDimensions(mip, width, height, levels);
-  const int2 size = int2(width, height);
+  t_ssr_hiz.GetDimensions(0, width, height, levels);
+  const int2 size = int2(max(uint2(width, height) >> mip, 1u));
   if (all(pixel <= size)) pixel = min(pixel, size - 1);
   return t_ssr_hiz.Load(int3(pixel, mip));
 }
 
 #define FFX_SSSR_NO_WAVE_OPS
 #include "./ffx_sssr/ffx_sssr.h"
+
+// The thickness a hit may lie behind the surface it lands on (FFX_SSSR_ValidateHit's depth_buffer_thickness), from the
+// hit's distance from the camera and `ray_step` (how far the ray's distance from the camera grows over the pixel
+// diagonal before its hit: about 1.41 texels on axis-aligned rays). [OURS: 0.25 m + 2 % of the hit's distance; AMD
+// keeps a constant (ffx_sssr.h "Add constant in linear space ..."); R-690's G1 sweep (test/tw_sssr_hits) measures it
+// against other forms.] Test builds define their own; the default ignores `ray_step`.
+#ifndef SSR_HIT_THICKNESS
+#define SSR_HIT_THICKNESS(hit_distance, ray_step) (0.25f + 0.02f * (hit_distance))
+#endif
 
 // The pyramid is there (built this frame) and the setting is on.
 bool SsrHierarchicalReady()
@@ -57,6 +68,8 @@ float SsrTrace(float3 origin, float3 direction, float3 direction_world, uint max
   const float texel = length(1.f / screen_size) / max(length(direction.xy), 1e-6f);
   float before = max(along - texel, 0.f);
   float after = along;
+  // SSR_NO_REFINEMENT (test only, R-690's G2): no halvings, the hit at `along` with today's rounding.
+#ifndef SSR_NO_REFINEMENT
   [unroll]
   for (int halving = 0; halving < 4; ++halving)
   {
@@ -66,9 +79,14 @@ float SsrTrace(float3 origin, float3 direction, float3 direction_world, uint max
     after = behind ? middle : after;
     before = behind ? before : middle;
   }
+#endif
   hit = origin + direction * after;
-  const float thickness = 0.25f + 0.02f * length(FFX_SSSR_ScreenSpaceToViewSpace(hit) - camera);
-  return FFX_SSSR_ValidateHit(hit, origin.xy, direction_world, screen_size, thickness);
+  return FFX_SSSR_ValidateHit(
+      hit, origin.xy, direction_world, screen_size,
+      SSR_HIT_THICKNESS(
+          length(FFX_SSSR_ScreenSpaceToViewSpace(hit) - camera),
+          abs(length(FFX_SSSR_ScreenSpaceToViewSpace(hit) - camera)
+              - length(FFX_SSSR_ScreenSpaceToViewSpace(origin + direction * max(along - texel, 0.f)) - camera))));
 }
 
 #endif  // SRC_GAMES_TWATTILA_SSR_MARCH_HLSLI_

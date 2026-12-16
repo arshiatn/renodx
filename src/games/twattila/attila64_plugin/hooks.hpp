@@ -62,7 +62,7 @@ static uint8_t* shadow_guard_switch = nullptr;
 // their address in the kernels' code, and what TickEntry has logged of them (the game's main thread only).
 static game_code::MathsLatches maths_latches;
 struct MathsLogged {
-  std::array<uint8_t, FORM_MATHS_COUNT> used = {};
+  std::array<uint8_t, FORM_COUNT> used = {};
   bool fp_state = false;
 };
 static MathsLogged maths_logged;
@@ -95,9 +95,18 @@ static NearCodeWatch near_code_watch;
 // frame above its site catches (gate 33f6f10). The soldier pool's entry (soldier_pool.hpp PoolEntry, a site and step of
 // its own) passes on by a tail call; its kernel calls the game's thread index virtual and, when it takes blocks, the
 // game's heap under a frame of ours, and no frame above its site catches (gate 353dd70: the entry and its one caller,
-// the soldier add function 0x34185f0). So the hook bodies need no landing pads, and every function they call
-// is noexcept. The list warm hook calls no game code before its tail call; its prefetch is an inline builtin
-// (prefetcht0), not a call.
+// the soldier add function 0x34185f0). The scenery pool's entry (rigid_pool.hpp RigidPoolEntry) the same, on the same
+// kernel (block_pool.hpp): gate 33937a0, the entry and its callers, the ten add functions of the rigid and the decal
+// list. The vegetation pool's entry (vegetation_pool.hpp VegetationEntry) the same: gate 3542c30, the entry and its
+// callers, the grass add function and the two vegetation add functions. The detail pools' two entries
+// (detail_pool.hpp DecalDirtPoolEntry, BillboardPoolEntry) the same: gates 3547020 and 3541130, each entry and its
+// callers, the two decal-dirt add functions and the billboard add function. So the hook bodies need no landing
+// pads, and every function they call is noexcept. The list warm and rigid write hooks call no game code before their
+// tail call but on the test key UnitCopyCheck's first tasks, where the game's execute runs under their frame and calls
+// only its memcpy import (read: 0x354ca10 and 0x354cfe0 call nothing else; gate 354cfe0); their copy and prefetch are
+// inline code of ours (movups, prefetcht0) and, for a record size the game's types do not have, the C library's
+// memcpy. The particle sum row's two epoch hooks leave no frame either; its sum hook keeps one around the game's sum on
+// a miss and on a checked hit, and no frame above its site catches (gate 32fba50).
 using PackFn = bool(ATTILA64_GAME_CALL*)(void* self, void* context, bool flag, void* list, uint32_t first,
                                          uint32_t* cursor, uint32_t count, uint32_t* written) noexcept;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
@@ -126,6 +135,11 @@ using CampaignTreeFn = void*(ATTILA64_GAME_CALL*)(const uint8_t* node, const uin
 using EffectWalkFn = void(ATTILA64_GAME_CALL*)(uint8_t* node, float first_float, float second_float) noexcept;
 // The game's compare of two counted strings (lengths, then bytes): it only reads, and the order does not matter.
 using EffectKeyEqualFn = bool(ATTILA64_GAME_CALL*)(const void* key, const void* other) noexcept;
+// The view pass (the render's context, viewport and cube face; `face` a whole register so that it reaches the game as it
+// came), an effects node's update and its visible particle sum.
+using ViewPassFn = void(ATTILA64_GAME_CALL*)(void* render, void* context, const void* viewport, uintptr_t face) noexcept;
+using NodeUpdateFn = void(ATTILA64_GAME_CALL*)(uint8_t* node, float step) noexcept;
+using ParticleSumFn = uint32_t(ATTILA64_GAME_CALL*)(const uint8_t* node) noexcept;
 // The tick function returns the tick's result, a dword.
 using TickFn = uint32_t(ATTILA64_GAME_CALL*)(uint8_t* battle, void* tick_record) noexcept;
 using ModelUpdateFn = hand_over::ModelUpdateFn;
@@ -139,7 +153,35 @@ inline constexpr size_t TASK_BODY = 0x40;         // (0x354ca24)
 inline constexpr size_t BODY_LIST = 0x8;          // (0x354ca33)
 inline constexpr size_t LIST_ITEMS = 0x8;         // the instance pointers (0x354ca39)
 inline constexpr size_t SOLDIER_INSTANCE_BYTES = 0x108;  // the task copies its bytes 0x88..0xff
-inline constexpr size_t CACHE_LINE_BYTES = 64;
+// The write tasks' target (body +0x0 in both tasks): the record size and the mapped memory of its ring writer. Record
+// i goes to memory + (i - first ring index) x size, the product in 32 bits as the game's imul. The rigid instances'
+// write task (0x354cfe0) has the same range and body offsets; its records are a pointer array of the target, and its
+// first ring index is 0.
+inline constexpr size_t BODY_TARGET = 0x0;             // (0x354ca30, 0x354cff7)
+inline constexpr size_t BODY_FIRST_RING_INDEX = 0x10;  // uint32_t, the soldier task only (0x354ca49)
+inline constexpr size_t TARGET_RECORD_BYTES = 0x74;    // uint32_t (0x354ca44, 0x354d009, 0x354d044)
+inline constexpr size_t TARGET_RING_MEMORY = 0x78;     // (0x354ca4f, 0x354d005, 0x354d040)
+inline constexpr size_t TARGET_RIGID_RECORDS = 0xd0;   // the rigid task's record pointers (0x354cffa, 0x354d035)
+inline constexpr size_t SOLDIER_RECORD_OFFSET = 0x88;  // the record inside a soldier instance (0x354ca28)
+// [OURS: the look-ahead of Ainsworth and Jones, "Software Prefetching for Indirect Memory Accesses", CGO 2017; the
+// count is the lab cell's pick.]
+inline constexpr uint32_t PREFETCH_RECORDS_AHEAD = 8;
+// The record sizes of the game's soldier and rigid types (read from the game's ELF): CopyRecords has an inline copy
+// for each, and the check line names the ones it saw in this order.
+inline constexpr std::array<uint32_t, 7> UNIT_RECORD_SIZES = {120, 112, 108, 64, 56, 28, 16};
+// The game code the unit copy stands in for, as FNV-1a (64 bits) of its bytes in memory: each write task's execute
+// after the bytes its hook replaces up to its ret, the three copy calls included (another party's call there fails
+// the check, and the game's code runs as it is).
+inline constexpr std::array<battle_step::CodeRange, 2> UNIT_COPY_CODE_RANGES = {{
+    {.address = 0x354ca10 + battle_step::HOOK_BYTES, .length = 0x58, .hash = 0x925b917fc496c93c},
+    {.address = 0x354cfe0 + battle_step::HOOK_BYTES, .length = 0x83, .hash = 0x2e8709e1da4e710b},
+}};
+static_assert(SITES[LABEL_LIST_WARM_ENTRY].address == 0x354ca10 && SITES[LABEL_RIGID_WRITE_ENTRY].address == 0x354cfe0
+              && SITES[LABEL_LIST_WARM_ENTRY].length == battle_step::HOOK_BYTES
+              && SITES[LABEL_RIGID_WRITE_ENTRY].length == battle_step::HOOK_BYTES);
+// The test key UnitCopyCheck reads a task's ring bytes back only up to this many (the ring may be uncached memory,
+// slow to read); a bigger task runs the game's execute unchecked.
+inline constexpr size_t UNIT_COPY_CHECK_TASK_BYTES = size_t{1} << 20;
 
 inline constexpr size_t NODE_ENABLED_OFFSET = 0x28;             // a byte; the game returns at once when it is 0
 inline constexpr size_t VIEW_KIND_SLOT = 0x80 / sizeof(void*);  // the view's pass kind, a virtual
@@ -399,6 +441,58 @@ static std::atomic_bool effect_thread_logged = false;
 // at the game's start (main.cpp). Without it the hook only calls the game's walk.
 static std::atomic_bool effects_offered = false;
 
+// ROW_PARTICLE_SUM (Cached Particle Count), its three hooks' state. An effects node's draw into a view asks the game
+// for the node's visible particle sum (the sum's one live caller, 0x32fd01c): a walk over every effect instance and
+// emitter. With the game's Distortion option on, two views of one frame's pass ask, on unchanged effects; the sum's
+// hook answers the second from the first [ours: the 32-bit add-on's Cached Particle Count (engine_code.hpp), with a
+// table per node, a second epoch and a sentinel].
+// - The generation: one number for the process, moved by a relaxed add on every thread at the start of every view pass
+//   (ParticlePassEntry), at every update of an effects node (ParticleEpochEntry) and at every effect walk
+//   (EffectWalkEntry: the walk's second way in skips the node update's entry). A kept sum answers only its own node in
+//   its own generation, so never across a pass or an update. It starts at 1: 0 marks an empty entry.
+// - The table: one entry per effects node, EFFECT_NODE_LIMIT of them on purpose (EffectWalk's fact: a battle has few).
+//   Plain values of one thread, the thread of the frame's own pass: the pass hook's call whose return address is
+//   FRAME_PASS_RETURN (not the first sum's thread, which could be a load-time thread's render-target pass and would
+//   then lock the frames' thread out). A sum on another thread, in the game's debug mode (PARTICLE_DEBUG_FLAG, the
+//   sum's own first test: it then answers from another object) or after a sentinel mismatch is the game's alone and
+//   keeps nothing. The thread is taken once: a frame's pass on another thread afterwards writes one line.
+// - The sentinel [ours]: every SENTINEL_HITS-th hit also runs the game's sum; a difference ends the cache for the
+//   session with one line. It is a sample: a stale hit that repeats is found within SENTINEL_HITS hits, a single one
+//   with 1 in SENTINEL_HITS; a stale answer lives until the next epoch (one pass at most) and its caller clamps it. In
+//   check mode every hit runs the game's sum, which is returned, a difference is counted, and the sum's time goes into
+//   saved_qpc (normal mode reads no clock).
+// - The line: the counters go to the log from the pass hook at a frame count: in check mode every CHECK_LINE_FRAMES
+//   frames, else at FIRST_LINE_FRAMES frames and at each doubling after it [ours: the game has no battle-end call to
+//   hook and a bench ends its run by ending the process, so the line cannot wait for an end; a killed check run's last
+//   line lacks fewer than CHECK_LINE_FRAMES frames, and a long session writes about twenty lines]. Log only: nothing
+//   reads the counters for a UI.
+inline constexpr uintptr_t FRAME_PASS_RETURN = 0x31055de;    // behind the frame's own call of the view pass (0x31055d9)
+inline constexpr uintptr_t PARTICLE_DEBUG_FLAG = 0x526318a;  // a byte: the sum tests it first (0x32fba64)
+inline constexpr uint64_t SENTINEL_HITS = 256;
+inline constexpr uint64_t CHECK_LINE_FRAMES = 256;
+inline constexpr uint64_t FIRST_LINE_FRAMES = 1024;
+struct DrawnSum {
+  const uint8_t* node = nullptr;
+  uint64_t generation = 0;  // 0: empty
+  uint32_t value = 0;
+};
+struct ParticleSum {
+  bool on = false;     // the add-on's value key CachedParticleCount; final at init
+  bool check = false;  // check mode (RENODX_TW_COUNT_CHECK); final at init
+  bool ended = false;  // a sentinel mismatch: the game's sum alone from then on
+  bool node_limit_logged = false;
+  uint64_t frames = 0;  // the frame's own passes on the sum's thread
+  uint64_t hits = 0;
+  uint64_t misses = 0;
+  uint64_t mismatches = 0;
+  int64_t saved_qpc = 0;  // check mode: the time of the game's sums that ran on hits
+  std::array<DrawnSum, EFFECT_NODE_LIMIT> sums = {};
+};
+static ParticleSum particle_sum;
+static std::atomic<uint64_t> particle_generation = 1;
+static std::atomic<DWORD> particle_sum_thread = 0;
+static std::atomic_bool particle_thread_logged = false;
+
 // The calling site's own line (a row with several sites shows which of them the game called).
 static void LogFirstCall(SiteLabel label) noexcept {
   if (first_call_logged[label].load(std::memory_order_relaxed) || first_call_logged[label].exchange(true)) return;
@@ -486,35 +580,239 @@ static ATTILA64_GAME_CALL void* StepTaskEntry(void* task) {
   return result;
 }
 
-// False from init on when the add-on's value key ListWarm is 0 (main.cpp): the list warm row's hook then only passes
-// the task on.
+// False from init on when the add-on's value key ListWarm is 0 (main.cpp): the list warm row's hook then prefetches
+// nothing.
 static bool list_warm_prefetches = true;
+// The unit copy row (ROW_UNIT_COPY). start_pending: the row is in, its value key is not 0, init's code check held and
+// no game start has taken it yet (main.cpp). live: both write hooks copy; set at the first game start only, cleared
+// for the session by a check that found a difference. checks_left: the test key UnitCopyCheck's tasks not taken yet
+// (signed: a taker past the last leaves it below 0). Each is a flag of its own, read relaxed once per task.
+struct UnitCopy {
+  std::atomic<bool> start_pending = false;
+  std::atomic<bool> live = false;
+  std::atomic<bool> ring_logged = false;
+  std::atomic<int32_t> checks_left = 0;
+};
+static UnitCopy unit_copy;
+// What the test key's checked tasks found, summed when each finishes: a one-shot trace of the first tasks, nothing on
+// an unchecked task's path.
+struct UnitCopyTally {
+  uint32_t finished = 0;
+  uint32_t soldier_tasks = 0;
+  uint32_t unchecked = 0;
+  uint32_t sizes_seen = 0;       // a bit per UNIT_RECORD_SIZES entry, the bit behind them for any other size
+  uint64_t bytes_read_back = 0;
+  int64_t read_back_ticks = 0;   // QueryPerformanceCounter, summed over the tasks
+  bool differs = false;
+};
+struct UnitCopyCheck {
+  std::shared_mutex mutex;
+  UnitCopyTally tally;
+  uint32_t wanted = 0;  // the test key's count, set at init
+};
+static UnitCopyCheck unit_copy_check;
+
+// Every cache line of [start, start + bytes), once, rising. The lines are counted: a walk by address would not end for
+// a range at the top of the address space. A prefetch writes nothing and cannot fault (Intel SDM PREFETCHh, AMD APM
+// PREFETCHlevel).
+static void PrefetchLines(uintptr_t start, size_t bytes) noexcept {
+  const uintptr_t first_line = start & ~uintptr_t{battle_step::CACHE_LINE_BYTES - 1};
+  const size_t lines = (start - first_line + bytes + battle_step::CACHE_LINE_BYTES - 1) / battle_step::CACHE_LINE_BYTES;
+  for (size_t line = 0; line < lines; ++line) {
+    PrefetchRead(reinterpret_cast<const void*>(first_line + (line * battle_step::CACHE_LINE_BYTES)));
+  }
+}
+
+// ROW_UNIT_COPY: a write task's copy as the game's loop does it: record `index` from sources[index] + source_offset to
+// ring + (index - first_ring_index) x record_bytes, the product in 32 bits as the game's imul. No call per record: the
+// game's record sizes are copies the compiler must expand inline (a std::memcpy per case is merged back into one call).
+// Records in index order, as the game's loop. The record PREFETCH_RECORDS_AHEAD ahead is prefetched [Ainsworth and
+// Jones, CGO 2017]. The sfence orders the stores before the task's completion (the ring may be write-combined memory,
+// whose stores are weakly ordered: Intel SDM Vol. 3A 11.3.1). A function of its own, not a lambda of CopyTaskRecords:
+// the lab builds this text as its kernel (lab_kernel.py cuts it) and gate3.py reads it by name: its second caller.
+static void CopyRecords(uint8_t* ring, const uint8_t* const* sources, size_t source_offset, uint32_t first, uint32_t end,
+                        uint32_t first_ring_index, uint32_t record_bytes) noexcept {
+  for (uint32_t index = first; index < end; ++index) {
+    if (end - index > PREFETCH_RECORDS_AHEAD) {
+      PrefetchLines(reinterpret_cast<uintptr_t>(sources[index + PREFETCH_RECORDS_AHEAD]) + source_offset, record_bytes);
+    }
+    uint8_t* destination = ring + static_cast<uint32_t>((index - first_ring_index) * record_bytes);
+    const uint8_t* source = sources[index] + source_offset;
+    // UNIT_RECORD_SIZES, each with a constant size (the builtin takes no other); any other size is copied too.
+    switch (record_bytes) {
+      case 120:
+        __builtin_memcpy_inline(destination, source, 120);
+        break;
+      case 112:
+        __builtin_memcpy_inline(destination, source, 112);
+        break;
+      case 108:
+        __builtin_memcpy_inline(destination, source, 108);
+        break;
+      case 64:
+        __builtin_memcpy_inline(destination, source, 64);
+        break;
+      case 56:
+        __builtin_memcpy_inline(destination, source, 56);
+        break;
+      case 28:
+        __builtin_memcpy_inline(destination, source, 28);
+        break;
+      case 16:
+        __builtin_memcpy_inline(destination, source, 16);
+        break;
+      default:
+        std::memcpy(destination, source, record_bytes);
+        break;
+    }
+  }
+  _mm_sfence();
+}
+
+// Whether both write tasks' executes in memory are the code that was read: at init, and again at the game's start
+// (another party may write after our init).
+[[nodiscard]] static bool CheckUnitCopyCode(const LoaderApi& api) noexcept {
+  return battle_step::CheckCodeRanges(UNIT_COPY_CODE_RANGES, {},
+                                      "renodx_attila64: unit copy: game code differs (%#x+%#x)", api);
+}
+
+// A live write task's range, for both write hooks: copied by CopyRecords, and the game's execute does not run (null
+// is what it returns, 0x354ca60 and 0x354d05b). The first call logs the ring's pages, once. A task the test key
+// UnitCopyCheck takes is checked instead: its range goes into a block of ours, then the game's execute runs as an
+// ordinary call and writes the ring, then each record at its ring address is compared with the block's. The task that
+// finishes the key's count logs the check's one line (no check still runs by then); a difference logs its own line
+// and ends the unit copy for the session. The line's read-back time tells the ring's cache type, which its pages'
+// protection does not: uncached memory reads many times slower than a block of ours.
+static void* CopyTaskRecords(void* task, SiteLabel label, uint8_t* ring, const uint8_t* const* sources,
+                             size_t source_offset, uint32_t first, uint32_t end, uint32_t first_ring_index,
+                             uint32_t record_bytes) noexcept {
+  if (!unit_copy.ring_logged.load(std::memory_order_relaxed) && !unit_copy.ring_logged.exchange(true)) {
+    MEMORY_BASIC_INFORMATION pages = {};
+    VirtualQuery(ring, &pages, sizeof(pages));
+    loader->log("renodx_attila64: unit copy: ring memory protect %#lx, type %#lx (its pages, not its cache type)",
+                pages.Protect, pages.Type);
+  }
+  if (unit_copy.checks_left.load(std::memory_order_relaxed) <= 0
+      || unit_copy.checks_left.fetch_sub(1, std::memory_order_relaxed) <= 0) {
+    CopyRecords(ring, sources, source_offset, first, end, first_ring_index, record_bytes);
+    return nullptr;
+  }
+  const size_t block_bytes = size_t{end - first} * record_bytes;
+  uint8_t* block = nullptr;
+  if (block_bytes != 0 && block_bytes <= UNIT_COPY_CHECK_TASK_BYTES) {
+    block = static_cast<uint8_t*>(VirtualAlloc(nullptr, block_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+  }
+  if (block != nullptr) {
+    CopyRecords(block, sources, source_offset, first, end, first, record_bytes);
+  }
+  void* const result = reinterpret_cast<TaskExecuteFn>(originals[label])(task);
+  uint32_t differing_record = end;  // `end`: none
+  LARGE_INTEGER read_start = {};
+  LARGE_INTEGER read_end = {};
+  if (block != nullptr) {
+    QueryPerformanceCounter(&read_start);
+    for (uint32_t index = first; index < end; ++index) {
+      if (std::memcmp(ring + static_cast<uint32_t>((index - first_ring_index) * record_bytes),
+                      block + (size_t{index - first} * record_bytes), record_bytes)
+          != 0) {
+        differing_record = index;
+        break;
+      }
+    }
+    QueryPerformanceCounter(&read_end);
+    VirtualFree(block, 0, MEM_RELEASE);
+  }
+  const bool soldier_task = (label == LABEL_LIST_WARM_ENTRY);
+  UnitCopyTally tally;
+  {
+    const std::unique_lock lock(unit_copy_check.mutex);
+    UnitCopyTally* sum = &unit_copy_check.tally;
+    ++sum->finished;
+    sum->soldier_tasks += soldier_task ? 1 : 0;
+    sum->differs = sum->differs || differing_record != end;
+    if (block != nullptr) {
+      sum->sizes_seen |= 1u << (std::ranges::find(UNIT_RECORD_SIZES, record_bytes) - UNIT_RECORD_SIZES.begin());
+      sum->bytes_read_back += block_bytes;
+      sum->read_back_ticks += read_end.QuadPart - read_start.QuadPart;
+    } else {
+      ++sum->unchecked;
+    }
+    tally = *sum;
+  }
+  if (differing_record != end) {
+    unit_copy.live.store(false, std::memory_order_relaxed);
+    loader->log("renodx_attila64: unit copy: check: differs (size %u, record %u of a %s task), the game's copies run",
+                record_bytes, differing_record, (soldier_task ? "soldier" : "rigid"));
+  } else if (tally.finished == unit_copy_check.wanted && !tally.differs) {
+    char sizes[48] = {};
+    size_t sizes_length = 0;
+    for (size_t size = 0; size < UNIT_RECORD_SIZES.size(); ++size) {
+      if ((tally.sizes_seen & (1u << size)) != 0) {
+        sizes_length += std::max(0, std::snprintf(sizes + sizes_length, sizeof(sizes) - sizes_length, " %u",
+                                                  UNIT_RECORD_SIZES[size]));
+      }
+    }
+    LARGE_INTEGER frequency = {};
+    QueryPerformanceFrequency(&frequency);
+    loader->log("renodx_attila64: unit copy: check: %u tasks (soldier %u, objects %u), record sizes%s%s, 0 differ, "
+                "%llu KB read back in %lld ms, %u unchecked",
+                tally.finished, tally.soldier_tasks, tally.finished - tally.soldier_tasks, sizes,
+                (((tally.sizes_seen >> UNIT_RECORD_SIZES.size()) != 0) ? " other" : ""),
+                static_cast<unsigned long long>(tally.bytes_read_back / 1024),
+                static_cast<long long>((tally.read_back_ticks * 1000) / frequency.QuadPart), tally.unchecked);
+  }
+  return result;
+}
+
 // ROW_LIST_WARM: before the game's write task copies its range, every cache line of each instance in the range is
 // prefetched on this thread, so that the drawing thread's draw loop over the same range, right after the write, gets
 // them from this core's L2 by a transfer inside the core complex (or from its L3 after an eviction) instead of memory
 // [OURS: helper-thread prefetching (Collins et al., ISCA 2001) placed in the game's own parallel phase]. It reads only
-// what the game's task reads next; a prefetch writes nothing and cannot fault (Intel SDM PREFETCHh, AMD APM
-// PREFETCHlevel). Then the game's task with its own frame (a tail call).
+// what the game's task reads next. Then, while the unit copy is live (ROW_UNIT_COPY), the range is copied here and the
+// game's execute does not run; else the game's task with its own frame (a tail call).
 static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
   LogFirstCall(LABEL_LIST_WARM_ENTRY);
   const uint32_t first = battle_step::At<uint32_t>(task, TASK_RANGE_FIRST);
   const uint32_t end = battle_step::At<uint32_t>(task, TASK_RANGE_END);
-  // The game reads the body only for a range that is not empty (0x354ca22); `<` keeps this loop bounded where the
-  // game's `!=` would not.
-  if (list_warm_prefetches && first < end) {
+  const bool copies = unit_copy.live.load(std::memory_order_relaxed);
+  // The game reads the body only for a range that is not empty (0x354ca22); `<` keeps these loops bounded where the
+  // game's `!=` would not, and a reversed range runs the game's own code.
+  if (first < end && (list_warm_prefetches || copies)) {
     void* body = battle_step::At<void*>(task, TASK_BODY);
     void* list = battle_step::At<void*>(body, BODY_LIST);
-    void* const* const instances = battle_step::At<void**>(list, LIST_ITEMS);
-    for (uint32_t index = first; index < end; ++index) {
-      const auto instance = reinterpret_cast<uintptr_t>(instances[index]);
-      // Each line the instance's bytes touch, once: 5 lines at 8-byte alignment, 6 at worst.
-      for (uintptr_t line = instance & ~uintptr_t{CACHE_LINE_BYTES - 1}; line < instance + SOLDIER_INSTANCE_BYTES;
-           line += CACHE_LINE_BYTES) {
-        PrefetchRead(reinterpret_cast<const void*>(line));
+    const uint8_t* const* const instances = battle_step::At<const uint8_t* const*>(list, LIST_ITEMS);
+    if (list_warm_prefetches) {
+      for (uint32_t index = first; index < end; ++index) {
+        // 5 lines at 8-byte alignment, 6 at worst.
+        PrefetchLines(reinterpret_cast<uintptr_t>(instances[index]), SOLDIER_INSTANCE_BYTES);
       }
+    }
+    if (copies) {
+      void* target = battle_step::At<void*>(body, BODY_TARGET);
+      return CopyTaskRecords(task, LABEL_LIST_WARM_ENTRY, battle_step::At<uint8_t*>(target, TARGET_RING_MEMORY),
+                             instances, SOLDIER_RECORD_OFFSET, first, end,
+                             battle_step::At<uint32_t>(body, BODY_FIRST_RING_INDEX),
+                             battle_step::At<uint32_t>(target, TARGET_RECORD_BYTES));
     }
   }
   [[clang::musttail]] return reinterpret_cast<TaskExecuteFn>(originals[LABEL_LIST_WARM_ENTRY])(task);
+}
+
+// ROW_UNIT_COPY: the rigid instances' write task (all rigid types share it). While the unit copy is live its range is
+// copied here and the game's execute does not run; else the game's task with its own frame (a tail call). The game
+// reads the body only for a range that is not empty (0x354cff1), and a reversed range runs the game's own code.
+static ATTILA64_GAME_CALL void* RigidWriteEntry(void* task) {
+  LogFirstCall(LABEL_RIGID_WRITE_ENTRY);
+  const uint32_t first = battle_step::At<uint32_t>(task, TASK_RANGE_FIRST);
+  const uint32_t end = battle_step::At<uint32_t>(task, TASK_RANGE_END);
+  if (first < end && unit_copy.live.load(std::memory_order_relaxed)) {
+    void* body = battle_step::At<void*>(task, TASK_BODY);
+    void* target = battle_step::At<void*>(body, BODY_TARGET);
+    return CopyTaskRecords(task, LABEL_RIGID_WRITE_ENTRY, battle_step::At<uint8_t*>(target, TARGET_RING_MEMORY),
+                           battle_step::At<const uint8_t* const*>(target, TARGET_RIGID_RECORDS), 0, first, end, 0,
+                           battle_step::At<uint32_t>(target, TARGET_RECORD_BYTES));
+  }
+  [[clang::musttail]] return reinterpret_cast<TaskExecuteFn>(originals[LABEL_RIGID_WRITE_ENTRY])(task);
 }
 
 // ROW_HAND_OVER. The tick function, on the game's main thread: the first one compares the near code init noted, once;
@@ -533,14 +831,16 @@ static ATTILA64_GAME_CALL uint32_t TickEntry(uint8_t* battle, void* tick_record)
   }
   // The maths kernels' latches (game_code.hpp): which forms' fast paths have stored a result, whenever that changed
   // (at most one line a form), and once the FP state of a call that missed the fast path's gate.
-  std::array<uint8_t, FORM_MATHS_COUNT> maths_used = {};
-  for (size_t form = 0; form < FORM_MATHS_COUNT; ++form) {
+  std::array<uint8_t, FORM_COUNT> maths_used = {};
+  for (size_t form = 0; form < FORM_COUNT; ++form) {
     maths_used[form] = maths_latches.used[form].load(std::memory_order_relaxed);
   }
   if (maths_used != maths_logged.used) {
     maths_logged.used = maths_used;
-    loader->log("renodx_attila64: game code: x87 maths used (atan2 %d, sincos %d, atan_i16 %d, sin %d)",
-                maths_used[FORM_ATAN2], maths_used[FORM_SINCOS], maths_used[FORM_ATAN_I16], maths_used[FORM_SIN]);
+    // atan2_lrint last: with it on, the battle step's atan2 sites set it and only the display's set atan2.
+    loader->log("renodx_attila64: game code: x87 maths used (atan2 %d, sincos %d, atan_i16 %d, sin %d, atan2_lrint %d)",
+                maths_used[FORM_ATAN2], maths_used[FORM_SINCOS], maths_used[FORM_ATAN_I16], maths_used[FORM_SIN],
+                maths_used[FORM_ATAN2_LRINT]);
   }
   if (!maths_logged.fp_state && maths_latches.fp_state_seen.load(std::memory_order_relaxed) != 0) {
     maths_logged.fp_state = true;
@@ -627,7 +927,7 @@ static ATTILA64_GAME_CALL void* ModelUpdateEntry(void* result, void* handler) {
     }
     loader->log("renodx_attila64: hand-over: stash dropped (another battle)");
   }
-  // The switch off: every player's path. Nothing here loads through `handler`.
+  // The switch off (the row Off, or the code not as read). Nothing here loads through `handler`.
   const bool code_read = hand_over::code_read.load(std::memory_order_relaxed);
   if (!code_read || (block.core_wanted.load(std::memory_order_relaxed) & CORE_HAND_OVER_POINT) == 0) {
     // Ours: a frame's top that was not watched gets no point (R1 holds when the switch turns on between the top and
@@ -1382,6 +1682,8 @@ static void ApplyEffectsModeKey(Block* shared, int key) noexcept {
 // parallel flag for this walk (EffectWalk's note), then the game's walk with its own frame.
 static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float, float second_float) {
   LogFirstCall(LABEL_EFFECT_WALK_ENTRY);
+  // The particle sum row's generation (ParticleSum's note): a walk entered by its second way in has passed no epoch.
+  particle_generation.fetch_add(1, std::memory_order_relaxed);
   bool on_walk_thread = false;
   if (effects_offered.load(std::memory_order_acquire)) {
     const DWORD thread = GetCurrentThreadId();
@@ -1485,6 +1787,120 @@ static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float,
                                                                                              second_float);
 }
 
+// The add-on's value key CachedParticleCount and the check mode at init, with the particle sum row's hooks in, and
+// the row's line. Going in starts a generation of its own, so nothing kept before it can answer.
+static void ApplyParticleSumKey(bool wanted, bool check) noexcept {
+  particle_sum.on = wanted;
+  particle_sum.check = wanted && check;
+  particle_generation.fetch_add(1, std::memory_order_relaxed);
+  loader->log("renodx_attila64: cached particle count: %s (CachedParticleCount in [Attila64Plugin.Values])%s",
+              (wanted ? "on" : "off, the game's own sum runs"),
+              (particle_sum.check ? ", check mode (RENODX_TW_COUNT_CHECK)" : ""));
+}
+
+// ROW_PARTICLE_SUM: the view pass's entry, on any thread: every pass starts a generation (ParticleSum's note). The
+// frame's own pass on the sum's thread also counts a frame and, at its frame counts, writes the row's line. Then the
+// game's pass with its own frame.
+static ATTILA64_GAME_CALL void ParticlePassEntry(void* render, void* context, const void* viewport, uintptr_t face) {
+  LogFirstCall(LABEL_PARTICLE_PASS);
+  particle_generation.fetch_add(1, std::memory_order_relaxed);
+  if (particle_sum.on && reinterpret_cast<uintptr_t>(__builtin_return_address(0)) == FRAME_PASS_RETURN) {
+    const DWORD thread = GetCurrentThreadId();
+    DWORD frame_thread = particle_sum_thread.load(std::memory_order_relaxed);
+    // The first frame's thread becomes the sum's thread. Lost to another thread's frame, frame_thread is that thread's.
+    if (frame_thread == 0 && particle_sum_thread.compare_exchange_strong(frame_thread, thread)) {
+      frame_thread = thread;
+    }
+    if (frame_thread == thread) {
+      ParticleSum* sum = &particle_sum;
+      ++sum->frames;
+      if (sum->check ? (sum->frames % CHECK_LINE_FRAMES == 0)
+                     : (sum->frames >= FIRST_LINE_FRAMES && std::has_single_bit(sum->frames))) {
+        char saved[48] = "";
+        if (sum->check) {
+          LARGE_INTEGER frequency = {};
+          QueryPerformanceFrequency(&frequency);
+          std::snprintf(saved, sizeof(saved), ", saved %.4f ms/f",
+                        static_cast<double>(sum->saved_qpc) * 1000.0 / static_cast<double>(frequency.QuadPart)
+                            / static_cast<double>(sum->frames));
+        }
+        loader->log("renodx_attila64: cached particle count: epochs %llu, frames %llu, hits %llu, misses %llu, "
+                    "mismatches %llu, nodes %td%s",
+                    particle_generation.load(std::memory_order_relaxed) - 1, sum->frames, sum->hits, sum->misses,
+                    sum->mismatches,
+                    std::ranges::count_if(sum->sums, [](const DrawnSum& kept) { return kept.node != nullptr; }), saved);
+      }
+    } else if (!particle_thread_logged.load(std::memory_order_relaxed) && !particle_thread_logged.exchange(true)) {
+      loader->log("renodx_attila64: cached particle count: a frame's pass ran on thread %lu, the sums' thread is %lu: "
+                  "sums on other threads are the game's own",
+                  thread, frame_thread);
+    }
+  }
+  [[clang::musttail]] return reinterpret_cast<ViewPassFn>(originals[LABEL_PARTICLE_PASS])(render, context, viewport,
+                                                                                         face);
+}
+
+// ROW_PARTICLE_SUM: an effects node's update, on any thread: it starts a generation, then the game's update with its
+// own frame. (Here and not at the walk: in one scene mode the update changes instances without entering the walk.)
+static ATTILA64_GAME_CALL void ParticleEpochEntry(uint8_t* node, float step) {
+  LogFirstCall(LABEL_PARTICLE_EPOCH);
+  particle_generation.fetch_add(1, std::memory_order_relaxed);
+  [[clang::musttail]] return reinterpret_cast<NodeUpdateFn>(originals[LABEL_PARTICLE_EPOCH])(node, step);
+}
+
+// ROW_PARTICLE_SUM: the effects node's visible particle sum (ParticleSum's note). A hit returns the number the game
+// computed for this node in this generation; everything else is the game's own sum, under this frame except where the
+// row keeps nothing (a tail call there).
+static ATTILA64_GAME_CALL uint32_t ParticleSumEntry(const uint8_t* node) {
+  const auto original = reinterpret_cast<ParticleSumFn>(originals[LABEL_PARTICLE_SUM]);
+  LogFirstCall(LABEL_PARTICLE_SUM);
+  ParticleSum* sum = &particle_sum;
+  if (!sum->on || GetCurrentThreadId() != particle_sum_thread.load(std::memory_order_relaxed) || sum->ended
+      || *reinterpret_cast<const uint8_t*>(PARTICLE_DEBUG_FLAG) != 0) {
+    [[clang::musttail]] return original(node);
+  }
+  const uint64_t generation = particle_generation.load(std::memory_order_relaxed);
+  auto kept = std::ranges::find(sum->sums, node, &DrawnSum::node);
+  if (kept != sum->sums.end() && kept->generation == generation) {
+    ++sum->hits;
+    if (!sum->check && sum->hits % SENTINEL_HITS != 0) return kept->value;
+    LARGE_INTEGER start = {};
+    if (sum->check) {
+      QueryPerformanceCounter(&start);
+    }
+    const uint32_t games_value = original(node);
+    if (sum->check) {
+      LARGE_INTEGER end = {};
+      QueryPerformanceCounter(&end);
+      sum->saved_qpc += end.QuadPart - start.QuadPart;
+    }
+    if (games_value != kept->value) {
+      ++sum->mismatches;
+      // Check mode goes on and counts; a player's session ends the cache here.
+      sum->ended = !sum->check;
+      if (sum->mismatches == 1) {
+        loader->log("renodx_attila64: cached particle count: the game's sum is %u, the kept one %u%s", games_value,
+                    kept->value, (sum->check ? "" : ": off for this session"));
+      }
+    }
+    return games_value;
+  }
+  ++sum->misses;
+  const uint32_t value = original(node);
+  if (kept == sum->sums.end()) {
+    // A new node takes the entry kept longest ago (the first of equals). One of this generation means more nodes in
+    // one pass than entries: only hits are lost (a hit still needs its node and generation).
+    kept = std::ranges::min_element(sum->sums, {}, &DrawnSum::generation);
+    if (kept->generation == generation && !sum->node_limit_logged) {
+      sum->node_limit_logged = true;
+      loader->log("renodx_attila64: cached particle count: more than %zu nodes in one pass, the others are summed again",
+                  EFFECT_NODE_LIMIT);
+    }
+  }
+  *kept = {.node = node, .generation = generation, .value = value};
+  return value;
+}
+
 // Each hook site's hook and each mid-function site's handler, by SiteLabel; a patch site has none (patcher_test checks
 // that each label holds its own).
 static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
@@ -1508,6 +1924,10 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[POINT_LABELS[1]] = reinterpret_cast<void*>(&HandOverPointHandler<1>);
   hooks[LABEL_NODE_CLEARS_ENTRY] = reinterpret_cast<void*>(&NodeClearsEntry);
   hooks[LABEL_LIST_WARM_ENTRY] = reinterpret_cast<void*>(&ListWarmEntry);
+  hooks[LABEL_PARTICLE_PASS] = reinterpret_cast<void*>(&ParticlePassEntry);
+  hooks[LABEL_PARTICLE_EPOCH] = reinterpret_cast<void*>(&ParticleEpochEntry);
+  hooks[LABEL_PARTICLE_SUM] = reinterpret_cast<void*>(&ParticleSumEntry);
+  hooks[LABEL_RIGID_WRITE_ENTRY] = reinterpret_cast<void*>(&RigidWriteEntry);
   return hooks;
 }();
 // Each mid-function site's gate: its handler is called only while a bit of `mask` is set in *word (the sprite site's

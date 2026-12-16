@@ -45,6 +45,7 @@
 #include "./object_motion.hpp"
 #include "./light_bounce.hpp"
 #include "./screen_space_lights.hpp"
+#include "./settings_pages.hpp"
 #include "./ssr_hiz.hpp"
 
 // Ray tracing in the Total War games (rt_core.hpp's core with the TW games' passes and settings): at the game's ambient
@@ -104,9 +105,11 @@ struct Sliders {
   float batched_units = 1.f;       // Batched Unit Capture (games whose scene shaders have batch versions)
   float path_ser = 0.f;
   float sharc = 0.f;
+  float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
-  float reuse_balanced = 0.f;
+  float reuse_balanced = 1.f;
+  float bounce_history = 0.f;  // Bounce History Check: 0 Default, 1 RTXDI, 2 kajiya
   float light_importance = 0.f;
   float light_steady = 0.f;
   float light_gradient_noise = 0.f;  // Torch Shadow Sampling: 0 NVIDIA (white noise), 1 Gradient
@@ -130,8 +133,9 @@ struct Sliders {
   float smoke_quality = 1.f;
   float smoke_fast_build = 0.f;  // SmokeFastBuildRow's (every game's graphics page)
   float tlas_fast_build = 0.f;   // TLAS Build (graphics_page.hpp's row): 0 Fast Trace, 1 Fast Build
-  float denoiser = 0.f;  // Ray Tracing Denoiser (Attila's page): Built-in, NRD
+  float denoiser = 1.f;  // Ray Tracing Denoiser (Attila's page): Built-in, NRD
   float ao_reblur = 1.f;  // AO under Ray Reconstruction: Light History, REBLUR (games without graphics_page's row keep v34's REBLUR)
+  float faster_ao = 0.f;  // Faster AO (graphics_page's row): NRD's AO from the share of escaping rays
   float start_past = 0.f;  // Rays Start Past Hidden Shapes (Bindings::rays_start_past)
   float sheets_unselfed = 1.f;  // Smooth Banner Shadows (Bindings::rays_sheets_unselfed): on (DEBUG44's steps on sails)
   float light_bounce = 0.f;  // the Light Bounce's tracer: 0 its own (screen space), 1 rays, 2 paths
@@ -237,9 +241,11 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .tlas_fast_build = sliders.tlas_fast_build != 0.f,
       .path_ser = sliders.path_ser != 0.f,
       .sharc = sliders.sharc != 0.f,
+      .sharc_depth_3 = sliders.sharc_depth != 0.f,
       .reuse_lean = sliders.reuse_lean != 0.f,
       .reuse_near = sliders.reuse_near != 0.f,
       .reuse_balanced = static_cast<uint32_t>(sliders.reuse_balanced),
+      .bounce_history = static_cast<uint32_t>(sliders.bounce_history),
       .light_importance = sliders.light_importance != 0.f,
       .light_steady = sliders.light_steady != 0.f,
       .light_gradient_noise = sliders.light_gradient_noise != 0.f,
@@ -255,6 +261,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .smoke_quality = static_cast<uint32_t>(sliders.smoke_quality),
       .nrd = sliders.denoiser != 0.f,
       .ao_reblur = sliders.ao_reblur != 0.f,
+      .faster_ao = sliders.faster_ao != 0.f,
       .ray_reconstruction = feature_settings::AaSettings(aa).ray_reconstruction,
       .start_past = sliders.start_past != 0.f,
       .sheets_unselfed = sliders.sheets_unselfed != 0.f,
@@ -2055,6 +2062,13 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                            bool ambient_alone = false, bool reflection_pass = false,
                            const std::string& section = feature_settings::AA_SECTION,
                            const float* light_bounce_strength = nullptr) {
+  // These rows saved at an old default (a preset saves every row, hidden ones too), cleared once in every add-on with
+  // them under a revision of their own (as graphics_page.hpp's GraphicsPageRevision; before settings::Use). 1: Balanced
+  // ReSTIR Light Basic (R-1817); a preset saved at Basic or Raytraced keeps its row (only Off was the old default).
+  graphics_page::ClearSavedRows(1, {"RayTracedReuseBalanced"}, "RayTracingRowsRevision", [](const std::string& preset) {
+    float value = 0.f;
+    return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReuseBalanced", value) && value != 0.f;
+  });
   const auto dlaa_on = [aa] { return feature_settings::Upscaling(*aa); };
   // Turned on: the Light Bounce (Lighting) on with them when it was off (they trace its light: without it they did
   // nothing, ATN 2026-10-28).
@@ -2653,6 +2667,18 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
       },
       new renodx::utils::settings::Setting{
+          .key = "RayTracedSharcDepth",
+          .binding = &sliders->sharc_depth,
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Radiance Cache Depth (Experimental)",
+          .section = section,
+          .tooltip = "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default.\n"
+                     "3: in tests the same at first, mixed once settled; slightly heavier.",
+          .labels = {"2", "3"},
+          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->sharc != 0.f; },
+      },
+      new renodx::utils::settings::Setting{
           .key = "RayTracedReuseLean",
           .binding = &sliders->reuse_lean,
           .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
@@ -2678,13 +2704,25 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .key = "RayTracedReuseBalanced",
           .binding = &sliders->reuse_balanced,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 0.f,
+          .default_value = 1.f,
           .label = "Balanced ReSTIR Light (Experimental)",
           .section = section,
           .tooltip = "ReSTIR GI shares its neighbours' light more evenly: units closer in brightness\n"
                      "to full path tracing, inside corners a little brighter.\n"
                      "Raytraced: more exact, heavier.",
           .labels = {"Off", "Basic", "Raytraced"},
+          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
+      },
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedBounceHistory",
+          .binding = &sliders->bounce_history,
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Bounce History Check (Experimental)",
+          .section = section,
+          .tooltip = "How bounce light checks what it kept from past frames.\n"
+                     "Default: closest to full path tracing. RTXDI: skips the check (faster). kajiya: refreshes it (only with Balanced ReSTIR Light on).",
+          .labels = {"Default", "RTXDI", "kajiya"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
       },
       new renodx::utils::settings::Setting{

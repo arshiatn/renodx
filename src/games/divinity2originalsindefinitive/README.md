@@ -278,6 +278,10 @@ No RT/PT (Recommended) turns GT-VBAO, GT-VBGI and Bend on, as Attila's does.
 
 Not yet: render scale below 100%, the game's settings above its maximum.
 
+Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): Balanced ReSTIR Light
+(Experimental) is now Basic by default: Path Tracing's ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier.
+A row saved at Off is cleared once; a saved Raytraced stays. Ray Tracing Denoiser is unchanged (NRD by default).
+
 ## Data runs and installing
 
 - **Trace One Frame** (Advanced, Debug), `renodx_trace_now` next to the exe or

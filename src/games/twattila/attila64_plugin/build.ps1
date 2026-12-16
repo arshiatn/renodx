@@ -8,13 +8,14 @@
 # it into the loader's plugins folder under exactly this name.
 # -Test also builds the tests into -TestOut and runs them (patcher_test, tweaks_test, elf_sites_test, game_code_test,
 # battle_step_test, node_clears_test and soldier_pool_test with the DLL, battle_core_test, model_lods_test,
-# trampoline_test, effect_guard_test, hand_over_test, list_warm_test and sound_guard_test on their own;
-# elf_sites_test, game_code_test, fatigue_memo_test and the game-file parts of battle_step_test, node_clears_test and
-# soldier_pool_test with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with
+# trampoline_test, effect_guard_test, hand_over_test, list_warm_test, unit_copy_test and sound_guard_test on their own;
+# elf_sites_test, game_code_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of battle_step_test,
+# node_clears_test and soldier_pool_test with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with
 # the game's address range taken, those are SKIPPED and say so in the last line); the exit code is the number of failures. -Bench has
 # game_code_test time its code instead of its long runs (every input of the half and of each of the sprite rows'
 # lanes, about 15 minutes on four threads) and soldier_pool_test time the game's allocator against the pool's
-# (about 3 minutes, alone on a quiet PC): a -Bench run is no gate.
+# (about 3 minutes, alone on a quiet PC): a -Bench run is no gate. It also builds the contact bench's exes
+# (battle_step_bench*.exe) and runs none of them.
 param([string]$Out = '', [switch]$Test, [string]$TestOut = '', [string]$Elf = '', [switch]$Bench)
 $root = Resolve-Path "$PSScriptRoot\..\..\..\.."
 if (-not $Out) { $Out = Join-Path $root "build\attila64_plugin" }
@@ -176,21 +177,39 @@ New-Item -ItemType Directory -Force $TestOut | Out-Null
 Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
                         'trampoline_test', 'game_code_test', 'los_lanes_test', 'effect_guard_test', 'hand_over_test',
-                        'list_warm_test', 'sound_guard_test', 'battle_step_test', 'node_clears_test',
-                        'fatigue_memo_test', 'soldier_pool_test')) {
+                        'list_warm_test', 'unit_copy_test', 'sound_guard_test', 'battle_step_test',
+                        'node_clears_test',
+                        'fatigue_memo_test', 'soldier_pool_test', 'perffix_blocks_test')) {
   Remove-Item "$TestOut\$name.exe" -ErrorAction SilentlyContinue
   # tweaks_test takes the C library as a DLL, as the loader exe does: the frame cap goes through that library's getenv.
   $test_flags = if ($name -eq 'tweaks_test') { $flags -replace '^/MT$', '/MD' } else { $flags }
   # list_warm_test without the optimizer: every load the hook's source asks for is then in the test's code, and one it
   # may not make ends the test even where the optimizer drops it as unused (an empty range's body).
-  if ($name -eq 'list_warm_test') { $test_flags = $flags -replace '^/O2$', '/Od' }
+  # unit_copy_test the same: a load of a pointer its task may not follow is then in the test's code.
+  if ($name -in @('list_warm_test', 'unit_copy_test')) { $test_flags = $flags -replace '^/O2$', '/Od' }
   & $clang @test_flags "$PSScriptRoot\tests\$name.cpp" "/Fe$TestOut\$name.exe" /link kernel32.lib
   if ($LASTEXITCODE -ne 0) { throw "$name.exe failed to build (clang-cl exit $LASTEXITCODE)" }
 }
 # list_warm_test once more with the optimizer, as the DLL is built: its line checks then run on the compiler's own loop.
-Remove-Item "$TestOut\list_warm_test_o2.exe" -ErrorAction SilentlyContinue
-& $clang @flags "$PSScriptRoot\tests\list_warm_test.cpp" "/Fe$TestOut\list_warm_test_o2.exe" /link kernel32.lib
-if ($LASTEXITCODE -ne 0) { throw "list_warm_test_o2.exe failed to build (clang-cl exit $LASTEXITCODE)" }
+# unit_copy_test too: its byte checks then run on the copies the compiler expanded.
+foreach ($name in @('list_warm_test', 'unit_copy_test')) {
+  Remove-Item "$TestOut\${name}_o2.exe" -ErrorAction SilentlyContinue
+  & $clang @flags "$PSScriptRoot\tests\$name.cpp" "/Fe$TestOut\${name}_o2.exe" /link kernel32.lib
+  if ($LASTEXITCODE -ne 0) { throw "${name}_o2.exe failed to build (clang-cl exit $LASTEXITCODE)" }
+}
+# -Bench: the contact bench's exes too (battle_step_test.cpp built with CONTACT_BENCH), with the DLL's flags: the screen
+# pass's (distances and parts at run time), then one per confirm cell (the shipped distances; the cell's parts, C3 the
+# parts that ship). None is run here: the bench's runner times them alone on a quiet PC.
+if ($Bench) {
+  foreach ($cell in @(@('', '-DCONTACT_BENCH_KNOBS'), @('_C0', '-DCONTACT_BENCH_PARTS=0'),
+                      @('_C1', '-DCONTACT_BENCH_PARTS=1'), @('_C2a', '-DCONTACT_BENCH_PARTS=2'),
+                      @('_C2b', '-DCONTACT_BENCH_PARTS=4'), @('_C3', '-DCONTACT_BENCH_PARTS=7'))) {
+    $bench_exe = "$TestOut\battle_step_bench$($cell[0]).exe"
+    Remove-Item $bench_exe -ErrorAction SilentlyContinue
+    & $clang @flags '-DCONTACT_BENCH' $cell[1] "$PSScriptRoot\tests\battle_step_test.cpp" "/Fe$bench_exe" /link kernel32.lib
+    if ($LASTEXITCODE -ne 0) { throw "$bench_exe failed to build (clang-cl exit $LASTEXITCODE)" }
+  }
+}
 & "$TestOut\patcher_test.exe" "$Out\renodx_attila64.dll"
 $failures = $LASTEXITCODE
 # The engine values, the graphics route and the loader's frame cap; it removes the ReShade.ini and the note it wrote.
@@ -215,6 +234,12 @@ $failures += $LASTEXITCODE
 & "$TestOut\list_warm_test.exe"
 $failures += $LASTEXITCODE
 & "$TestOut\list_warm_test_o2.exe"
+$failures += $LASTEXITCODE
+# The unit copy row's two hooks on fake write tasks: the ring bytes against the game's loop, the tasks passed on, the
+# look-ahead prefetch and the test key's checked tasks.
+& "$TestOut\unit_copy_test.exe"
+$failures += $LASTEXITCODE
+& "$TestOut\unit_copy_test_o2.exe"
 $failures += $LASTEXITCODE
 # The sound guard row's relay on a fake mix, and its check and step on a fake image at the game's addresses.
 & "$TestOut\sound_guard_test.exe"
@@ -243,7 +268,7 @@ if ($memo_end -lt 0 -or ([regex]::Matches($memo_text, '->hook\(')).Count -ne 1 `
 }
 # The tests on the game file exit with 77 when they did not run (tests\fake_loader.hpp EXIT_SKIPPED).
 $elf_results = @()
-foreach ($name in @('elf_sites_test', 'game_code_test', 'los_lanes_test', 'fatigue_memo_test')) {
+foreach ($name in @('elf_sites_test', 'game_code_test', 'los_lanes_test', 'fatigue_memo_test', 'perffix_blocks_test')) {
   $elf_arguments = if ($Elf) { @("$Out\renodx_attila64.dll", $Elf) } else { @() }
   if ($Bench -and $Elf -and $name -eq 'game_code_test') { $elf_arguments += '-bench' }
   & "$TestOut\$name.exe" @elf_arguments
@@ -269,13 +294,15 @@ foreach ($variant in @('', 'stand-down', 'no-pool', 'pool-of-2', 'key-0')) {
   if ($LASTEXITCODE -eq 77) { $clears_skipped = $true } else { $failures += $LASTEXITCODE }
 }
 $clears_result = if ($clears_skipped) { 'node_clears_test game file SKIPPED' } else { 'node_clears_test ran' }
-# The soldier pool against the game's allocator of soldier instances; the same 77 when its game-file part did not
-# run, 124 for a hung case. With -Bench its timing arms run instead of its cases.
+# The soldier pool, the scenery pool and the vegetation pool against the game's allocators of soldier, rigid, decal
+# and vegetation draw items; the same 77 when its game-file part did not run, 124 for a hung case. With -Bench its
+# timing arms run instead of its cases. Its DLL copies (one per case, dll_cases) are deleted after the run.
 $pool_arguments = @("$Out\renodx_attila64.dll")
 if ($Elf) { $pool_arguments += $Elf }
 if ($Bench) { $pool_arguments += '-bench' }
 & "$TestOut\soldier_pool_test.exe" @pool_arguments
 $pool_result = if ($LASTEXITCODE -eq 77) { 'soldier_pool_test game file SKIPPED' } else { 'soldier_pool_test ran' }
 if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
+Remove-Item -Recurse -Force "$TestOut\dll_cases" -ErrorAction SilentlyContinue
 "tests: $failures failure(s), $($elf_results -join ', '), $step_result, $clears_result, $pool_result"
 exit $failures

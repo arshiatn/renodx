@@ -1,5 +1,28 @@
 # RenoDX — Total War: SHOGUN 2 Complete Edition (DX11)
 
+### Radiance cache depth and Bounce history check (2026-12-15; built only, not run in game)
+
+- New: **Radiance cache depth (Experimental)** (`RayTracedSharcDepth`; 2 / 3; default 2), with SHaRC radiance cache:
+  3 passes SHaRC's learned light back one path step further (NVIDIA RTXPT's setting). In Attila's tests the same in
+  early frames and mixed once settled; about 0.06 ms heavier at 4K on an RTX 5090. Needs the new helper; older helpers
+  stay at 2.
+- New: **Bounce history check (Experimental)** (`RayTracedBounceHistory`; Default / RTXDI / kajiya; default Default):
+  how path tracing's bounce light checks what it kept from past frames. RTXDI skips the check (faster); kajiya
+  refreshes it.
+
+### NRD's hit-distance AO and Faster AO (2026-12-11; built only, not run in game)
+
+- Changed: NRD's AO (**Ray tracing denoiser** NRD, or REBLUR under Ray Reconstruction) reads each AO ray's hit
+  distance, NVIDIA's input for it. Needs the new helper; older helpers keep the old AO.
+- New: **Faster AO (Experimental)** (`RayTracedFasterAo`; Off / On; default Off): the old, cheaper AO input: up to 4 ms
+  faster in forests, slightly darker on sides and under objects. Shown only while NRD's AO runs (not with Path-traced AO).
+
+### NVIDIA's denoiser by default (2026-12-11; built only, not run in game)
+
+- Changed: **Ray tracing denoiser** is NRD by default and after the Ray Tracing section's Reset (was Built-in), as in the
+  other Total War games. A row saved at Built-in is cleared once.
+- Changed: Path tracing's ReSTIR GI uses RTXDI's Basic bias correction (no row here). About 0.2 ms heavier.
+
 ### Open items G04 (2026-11-22; built only, not run in game)
 
 - Changed: **PsychoV35's defaults follow the game's look**: Contrast 1.50, Shadows 1.07, Saturation 0.94, Highlight

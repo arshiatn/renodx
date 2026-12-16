@@ -116,6 +116,7 @@ struct BounceRequest {
   uint32_t path_bounces = 2;
   uint32_t path_samples = 1;
   bool guides = false;
+  uint32_t restir_flags = 0;  // Shared::rt_restir_flags: RT_RESTIR_*
 };
 
 // A reflections request (v8, rt_scene.hpp at the game's reflection pass): the render size, RT_REFLECTIONS and / or
@@ -1569,6 +1570,7 @@ inline bool TraceBounce(ID3D11DeviceContext* context, const BounceRequest& reque
     shared->rt_path_bounces = request.path_bounces;
     shared->rt_path_samples = request.path_samples;
     shared->rt_guides = (request.guides && bridge.guides) ? 1u : 0u;
+    shared->rt_restir_flags = request.restir_flags;
   });
 }
 
