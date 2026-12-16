@@ -191,6 +191,7 @@
 - [ ] R-1878 PT refs (3.9 GPU-min): whole frame F-B12 closest by 1.75 pp of ~19 %; near ground ours closest (0.1 % vs 1.1 %); the reference misses the feed's far light (ranges 10 m / 2 m). Pick: keep ours. ATN asked. Check other PT-ref judges for the same far-range blind spot. Owner: coord.
 - [ ] Flicker metric TED = ADOPT as one shared reader (new bars + prints only); waits for ATN's ppd + frame-rate picks, the paper's units and CPU checks on the kept u0 frames. Volumetric papers: no change to U6f's method, edits sent to the U6f design agent. Owner: coord.
 - [ ] Remix audit done (23 items, 0 old-over-SDK picks): U6f grid = Remix presets (Ultra 1/4 x 48), camera-cut reset, cap 2, 128-frame only -> sent to the U6f design agent; R-323 order-free matching when it un-parks; docs-page cites -> code lines. Owner: coord.
+- [ ] Paper-to-plan map done (S\coord_1216\paper_plan_map_1216.md): 15 verdicts in pick order + sweep / audit notes on R-1835, R-1863, R-804, R-856, R-1865. ATN asked: flicker ppd + frame rate. Owner: coord.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
