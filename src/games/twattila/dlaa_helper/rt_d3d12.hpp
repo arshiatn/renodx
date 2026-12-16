@@ -1528,6 +1528,13 @@ class RtScene12 {
       reference_.variant = (variant_found != REF_VARIANTS.end())
                                ? static_cast<uint32_t>(variant_found - REF_VARIANTS.begin())
                                : 0u;
+#if defined(CONTROL_CONTACT_SHADE)
+      // R-938's control (tests only): its `same_route` is the route model before R-938 (rt_reference.hlsli), so
+      // `same_route_old` runs as it (that build's shader has no variant 9).
+      if (REF_VARIANTS[reference_.variant] == "same_route_old") {
+        reference_.variant = static_cast<uint32_t>(std::ranges::find(REF_VARIANTS, "same_route") - REF_VARIANTS.begin());
+      }
+#endif
       // A value longer than its buffer (GetEnvironmentVariableA returns the size it needs, the buffer's bytes
       // undefined: its last one zeroed for the refusal's line) or not in its table reads as unknown (the table's
       // size): no run (ReferenceRequest).
@@ -3454,8 +3461,7 @@ class RtScene12 {
         return word;
       };
       playback_.torch_light = playback_.torch_light || (block_word(offsetof(dlaa_bridge::Shared, rt_path_flags)) & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0;
-      playback_.test_rows = playback_.test_rows || (block_word(offsetof(dlaa_bridge::Shared, rt_path_flags))
-                                                    & (dlaa_bridge::RT_PATH_TAIL_SKY | dlaa_bridge::RT_PATH_SHORT_RANGE)) != 0;
+      playback_.test_rows = playback_.test_rows || (block_word(offsetof(dlaa_bridge::Shared, rt_path_flags)) & dlaa_bridge::RT_PATH_TAIL_SKY) != 0;
       playback_.di = playback_.di || (block_word(offsetof(dlaa_bridge::Shared, rt_di_flags)) & dlaa_bridge::RT_DI_LIGHTS) != 0;
       progress(static_cast<uint32_t>((index + 1) * 100 / requests.size()));
     }
@@ -4283,7 +4289,7 @@ class RtScene12 {
       twin->stem_swapped = true;
       // The DXIL does not say its defines: said whenever the rows could be asked (the twin made, or a loaded request's bits).
       if (twin->twin || playback_.test_rows) {
-        slow_report_ += std::format("{}[TW ray tracing] SwapStem {}: Sky Light at Path End / Short Ray Light Fix run only if this DXIL is a "
+        slow_report_ += std::format("{}[TW ray tracing] SwapStem {}: Sky Light at Path End runs only if this DXIL is a "
                                     "PATH_TEST_ROWS build (the rows' twin stays out while the stem is swapped).",
                                     (slow_report_.empty() ? "" : "\n"), stem);
       }
@@ -5526,10 +5532,11 @@ class RtScene12 {
           graze_logged_ = graze;
           slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: {}.", (slow_report_.empty() ? "" : "\n"), (graze ? "on" : "off"));
         }
-        // The test rows (Sky Light at Path End, Short Ray Light Fix): the paths' and reflections' PATH_TEST_ROWS twins, made
-        // on the first request that asks (a cold shader cache compiles them here, like Grazing-Angle Reflections'), then
-        // swapped in while a request asks and out while one does not; a failed build: the rows off, said once.
-        bool test_rows = !rows_failed_ && (requested & (dlaa_bridge::RT_PATH_TAIL_SKY | dlaa_bridge::RT_PATH_SHORT_RANGE)) != 0;
+        // The test row (Sky Light at Path End; R-575 (b)'s Short Ray Light Fix left with R-938, its bit ignored): the paths'
+        // and reflections' PATH_TEST_ROWS twins, made on the first request that asks (a cold shader cache compiles them
+        // here, like Grazing-Angle Reflections'), then swapped in while a request asks and out while one does not; a failed
+        // build: the row off, said once.
+        bool test_rows = !rows_failed_ && (requested & dlaa_bridge::RT_PATH_TAIL_SKY) != 0;
         if (test_rows) {
           const std::chrono::steady_clock::time_point rows_started = std::chrono::steady_clock::now();
           size_t rows_made = 0;
@@ -5544,7 +5551,7 @@ class RtScene12 {
             }
           }
           if (rows_made != 0 || rows_failed_) {
-            slow_report_ += std::format("{}[TW ray tracing] Sky Light at Path End / Short Ray Light Fix: {}", (slow_report_.empty() ? "" : "\n"),
+            slow_report_ += std::format("{}[TW ray tracing] Sky Light at Path End: {}", (slow_report_.empty() ? "" : "\n"),
                                         rows_failed_ ? std::string("off, their builds failed.")
                                                      : std::format("{} builds made in {} ms.", rows_made,
                                                                    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - rows_started).count()));
@@ -5857,15 +5864,14 @@ class RtScene12 {
             // Torch and Fire Light in the Light Bounce: ReuseTexel shades the lights' samples (the paths with ReSTIR GI), or
             // keeps their shadow ratio (ratio_written below). Torch Light in Path-Traced GI (RT_PATH_TORCH_LIGHT): the
             // local lights on the screen's surfaces a path meets too (LIGHTS_IN_PATHS). Sky Light at Path End
-            // (RT_PATH_TAIL_SKY, the paths' or the reflections' request): LIGHTS_TAIL_SKY. Short Ray Light Fix
-            // (RT_PATH_SHORT_RANGE): LIGHTS_SHORT_RANGE. Ray Reconstruction (RT_PATH_RECONSTRUCTED, with or without ReSTIR GI):
-            // LIGHTS_RECONSTRUCTED (the Own Sky Rays' white form, R-1819 C4).
+            // (RT_PATH_TAIL_SKY, the paths' or the reflections' request): LIGHTS_TAIL_SKY. Ray Reconstruction
+            // (RT_PATH_RECONSTRUCTED, with or without ReSTIR GI): LIGHTS_RECONSTRUCTED (the Own Sky Rays' white form, R-1819
+            // C4). RT_PATH_SHORT_RANGE (an older add-on's Short Ray Light Fix) is ignored: since R-938 the rule is always on.
             .lights_in_bounce = carried_mode | ((ratio_written && ratio_parity_ != 0) ? 16u : 0u)
                                 | ((ratio_written && history_valid_ && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame && ratio_size_ == reuse_size) ? 32u : 0u)
                                 | (ratio_follows ? 64u : 0u)
                                 | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_TAIL_SKY) != 0) ? LIGHTS_TAIL_SKY : 0u)
-                                | (((requested & dlaa_bridge::RT_PATH_SHORT_RANGE) != 0) ? LIGHTS_SHORT_RANGE : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? LIGHTS_RECONSTRUCTED : 0u),
             // Balanced ReSTIR Light's kept light (RTXDI GI's stored radiance): the test bit the player's paths read
             // (rt_path.hlsli REUSE_SUSPECTS; the tests pipelines' choice stays the environment's). Tied to the bias mode:
@@ -7707,7 +7713,6 @@ class RtScene12 {
   // screen hits
   static constexpr uint32_t LIGHTS_TORCH_IRRADIANCE = 1024;
   static constexpr uint32_t LIGHTS_TAIL_SKY = 2048;  // rt_camera.hlsli: a paths or reflections request's RT_PATH_TAIL_SKY
-  static constexpr uint32_t LIGHTS_SHORT_RANGE = 4096;  // rt_camera.hlsli: a paths request's RT_PATH_SHORT_RANGE
   static constexpr uint32_t LIGHTS_RECONSTRUCTED = 8192;  // rt_camera.hlsli: a paths request's RT_PATH_RECONSTRUCTED
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
   static constexpr UINT CACHE_ENTRIES = 1u << 20;
@@ -8854,7 +8859,8 @@ class RtScene12 {
   // request (a slice on a frame whose digest is not the freeze frame's is dropped and counted); then every sum, the frozen
   // inputs (their hashes) and the state into `folder`: meta.json, census.json, a .bin a texture (rows packed).
   // RENODX_TW_REF_SETTLE (S, 150), _FRAMES (K, 384, a multiple of 16), _GROUPS (G, 8), _SEED, _VARIANT (full, same_start,
-  // furnace, lout, contact, same_route, contact_sky, particle, particle_shadowed: rt_reference.hlsli REF_*), _SCALE
+  // furnace, lout, contact, same_route, contact_sky, particle, particle_shadowed, same_route_old: rt_reference.hlsli
+  // REF_*), _SCALE
   // (the synthetic control: the reference x it), _BREAK (the code-break control: the reference wrong in one known way,
   // REF_BREAKS; a name not there: no run), _INSIDE (count, the default: hits inside a solid counted; dark: they end
   // their paths too, REF_INSIDE_DARK; else no run), _FURNACE (<albedo>,<light>), _LIGHT_DISK (1: each local light's ray
@@ -8906,8 +8912,8 @@ class RtScene12 {
   static constexpr std::array<std::string_view, 6> REF_CANDIDATES = {
       "bounce", "reflection", "specular_occlusion", "visibility", "ambient", "fog"};
   static constexpr uint64_t REF_GROUP_PICTURES_MAX = uint64_t{1920} * 1080;  // grids up to this keep each group's mean (G3)
-  static constexpr std::array<std::string_view, 9> REF_VARIANTS = {
-      "full", "same_start", "furnace", "lout", "contact", "same_route", "contact_sky", "particle", "particle_shadowed"};
+  static constexpr std::array<std::string_view, 10> REF_VARIANTS = {
+      "full", "same_start", "furnace", "lout", "contact", "same_route", "contact_sky", "particle", "particle_shadowed", "same_route_old"};
   // REF_CENSUS's outputs (rt_reference.hlsli REF_OUT_*).
   static constexpr std::array<std::string_view, 12> REF_OUTPUTS = {"bounce", "reflection", "specular", "own_sky_0", "own_sky_1", "reuse_0", "reuse_1",
                                                                   "fog_lights", "ref_mean", "candidate_mean", "ref_m2", "candidate_m2"};
@@ -14608,7 +14614,7 @@ class RtScene12 {
     // twins run in its place once it plays (SwapStem refuses a swap of rt_lights from the load on).
     bool torch_light = false;
     bool di = false;
-    bool test_rows = false;  // a loaded request asks RT_PATH_TAIL_SKY or RT_PATH_SHORT_RANGE (SwapStem's line)
+    bool test_rows = false;  // a loaded request asks RT_PATH_TAIL_SKY (SwapStem's line)
     // RENODX_TW_PLAY_RENDER_SCALE's (PlayAtScale): the render size (0 x 0: as recorded), RT_AMBIENT_QUARTER cleared in the
     // traces' blocks, its log line (empty: the variable unset), the load report's length before that line, the inputs
     // remapped (StageRequestInput), the requests they came in and the requests staged at the last one.
@@ -15840,7 +15846,7 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> cache_fill_pipeline_;
   ComPtr<ID3D12PipelineState> cache_resolve_pipeline_;
   ComPtr<ID3D12PipelineState> reflect_filter_pipeline_;
-  // The test rows' twins (Sky Light at Path End, Short Ray Light Fix: build.ps1's PATH_TEST_ROWS builds) of each pipeline
+  // The test row's twins (Sky Light at Path End: build.ps1's PATH_TEST_ROWS builds) of each pipeline
   // they change: its twin's code (shader model 6.5 / with micromaps), the pipeline, the twin once made (the first request
   // that asks) and whether the pipeline holds the twin's code now (the two swap places; both stay alive, so a list
   // recorded earlier keeps its own). Not made: the pipeline's own is null (its build failed or not made yet).

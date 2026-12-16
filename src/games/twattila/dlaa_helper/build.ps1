@@ -83,7 +83,7 @@ Dxc -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT_RESERVOIR -D OPACITY_MICROMA
 # picture in fewer registers; Balanced ReSTIR Light's reuse (REUSE_BALANCED: G1 Basic, since R-1940 the plain builds' bytes;
 # REUSE_BALANCED_RAYTRACED: G1 Raytraced) as each of the four reuse builds; Grazing-Angle Reflections' twins of the reflections, of their one sample a pixel and of
 # Own ReSTIR's reservoirs (rt_path.hlsli BACK_FACING_COSINE at 0.05, RTXPT's; the builds above keep 1e-3).
-# The test rows' twins (PATH_TEST_ROWS: Sky Light at Path End and Short Ray Light Fix, rt_path.hlsli): of the paths, of
+# The test rows' twins (PATH_TEST_ROWS: Sky Light at Path End, rt_path.hlsli): of the paths, of
 # their one ray a texel and of every reflection build above (with SHaRC its paths' below), made on the first request
 # that asks (rt_d3d12.hpp rows_twins_), so every other build stays hab's code.
 # RENODX_TW_REFERENCE_BUILD set: ReSTIR GI's test switches' too (REUSE_TESTS: the paths and the

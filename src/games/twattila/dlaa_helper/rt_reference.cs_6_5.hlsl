@@ -375,9 +375,19 @@ void main(uint3 id : SV_DispatchThreadID) {
         float3 leaving = RefSunLight() * max(dot(normal, sun[uint2(0, 0)].xyz), 0.f) * RefSunVisibility(origin, normal, u, overflow);
         if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) leaving += RefLights(origin, normal, 128u, true, u, overflow);
         sum += float4(screen_albedo * leaving, 1.f);
+#if defined(CONTROL_CONTACT_SHADE)
       } else if (variant == REF_SAME_ROUTE) {
-        // The helper's route model: two-sided as its HitNormal (an inside start lit as the helper lights it).
-        sum += float4(direct + RefRouteIncoming(origin, RefCosineDirection(normal, u), normal, first_range, id.xy, sample_index, overflow), 1.f);
+        // The helper's route model: two-sided as its HitNormal (an inside start lit as the helper lights it). R-938's
+        // control: the route model before R-938 (rt_d3d12.hpp asks `same_route` for `same_route_old` here).
+        sum += float4(direct + RefRouteIncoming(origin, RefCosineDirection(normal, u), normal, first_range, true, id.xy, sample_index, overflow), 1.f);
+#else
+      } else if (variant == REF_SAME_ROUTE || variant == REF_SAME_ROUTE_OLD) {
+        // The helper's route model: two-sided as its HitNormal (an inside start lit as the helper lights it); R-938's
+        // (`same_route`) or the one before it (`same_route_old`).
+        sum += float4(direct + RefRouteIncoming(origin, RefCosineDirection(normal, u), normal, first_range, variant == REF_SAME_ROUTE_OLD, id.xy,
+                                                sample_index, overflow),
+                      1.f);
+#endif
       } else if (inside_start && (ref_word & REF_INSIDE_DARK) != 0u) {
         // The camera's ray met a solid's back face: the texel's surface is inside it, no light (RefNearest's `inside`).
         sum.w += 1.f;

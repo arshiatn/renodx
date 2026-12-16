@@ -340,17 +340,22 @@ static const uint REUSE_MAX_AGE = 30u;
 #define REUSE_SUSPECTS (reuse_tests & REUSE_TEST_VALIDATE_KEEP_LIGHT)
 #endif
 // gi_route_1208 (w8pt_1208, ATN Q50 (c)): new routes behind their own defines, today's route the default until each is
-// proven (then the default, today's a CONTROL_* define): PATH_SHORT_RANGE=<m> (R-575 (b), a path's first vertex, with
-// Validate's rule; 0.3 = CONTACT_RANGE). Since 12-09 it and R-117 (b)'s tail ray are also a request's own choice in the
-// test-rows builds (PATH_TEST_ROWS, build.ps1's *_rows twins, made on the first request that asks): Short Ray Light Fix
-// (LIGHTS_SHORT_RANGE, at CONTACT_RANGE) and Sky Light at Path End (LIGHTS_TAIL_SKY); every other build keeps hab's code
-// there, so its DXIL stays hab's (nrdlook_1209's gate: the runtime test cost 5.8 %). R-103 (b)'s PATH_SKY_REVALIDATE was
-// dropped (ATN 12-08). R-1815 (d_r1815_1216.md rev 2 (a)) ends PathRadiance's paths the official way and removed R-117
-// (b)'s lab define PATH_TAIL_SKY with its arms LAB_TAIL_OPEN and MUTANT_TAIL_COIN. Lab arms and controls (tests only):
-// CONTROL_PATH_TAIL_KEPT (hab's path end: every build's DXIL hab's), MUTANT_TAIL_X3 (R-1815's must-fail: hab's tail x 3,
-// no segment), LAB_PATH_END_NO_SEGMENT (N0: the last surface's own sun and lights, no segment), MUTANT_SHORT_NO_DIRECT
-// (C4: a continued short hit drops its own sun and lights), LAB_SHORT_NO_VALIDATE_RULE (JN / C8: R-575 (b) without
-// Validate's rule).
+// proven (then the default, today's a CONTROL_* define). Since 12-09 R-117 (b)'s tail ray is also a request's own choice
+// in the test-rows builds (PATH_TEST_ROWS, build.ps1's *_rows twins, made on the first request that asks): Sky Light at
+// Path End (LIGHTS_TAIL_SKY); every other build keeps its code there (nrdlook_1209's gate: the runtime test cost 5.8 %).
+// R-103 (b)'s PATH_SKY_REVALIDATE was dropped (ATN 12-08). R-1815 (d_r1815_1216.md rev 2 (a)) ends PathRadiance's paths
+// the official way and removed R-117 (b)'s lab define PATH_TAIL_SKY with its arms LAB_TAIL_OPEN and MUTANT_TAIL_COIN.
+// R-938 (d_r938_1216.md rev 2.3) put the short-segment rule at every vertex (CacheReach) in place of ContactShade and of
+// R-575 (b)'s first-vertex rule (Short Ray Light Fix, PATH_SHORT_RANGE, MUTANT_SHORT_NO_DIRECT, LAB_SHORT_NO_VALIDATE_RULE:
+// removed). Lab arms and controls (tests only): CONTROL_PATH_TAIL_KEPT (hab's path end: every build's DXIL hab's),
+// MUTANT_TAIL_X3 (R-1815's must-fail: hab's tail x 3, no segment), LAB_PATH_END_NO_SEGMENT (N0: the last surface's own sun
+// and lights, no segment); CONTROL_CONTACT_SHADE (R-938's control: ContactShade and the routes' gates before R-938, every
+// build's DXIL R-1815's but the test-rows twins'), CONTROL_SHARC_UPDATE_SCREEN_ANY (rt_sharc_update.hlsl's screen answer at
+// any length), LAB_SCREEN_REACH_FIXED=<m> (the screen's reach alone, at most the caches': T03 0.3; 0 the mutant, the fade
+// off and the screen at any length), LAB_REACH_FIXED=<m> (every answer's reach: TFAR 6.93), LAB_SHORT_FIRST_VERTEX (TV0:
+// the rule at a path's first vertex only), LAB_SHORT_SEEN_NEE (SEEN: a seen short hit's sun from the screen's traced
+// visibility), MUTANT_SHORT_VALIDATE_REREAD (Validate re-reads short samples), SHORT_RULE_TRACE=1 / 2 (the rule's
+// one-frame trace stems, PathTraceTexel).
 // The fidelity fixes' controls (11-26 wave 3; -D in a build of its own: a lab stem swap, the WARP tests, or a whole control
 // helper from build.ps1 with RENODX_TW_CONTROL_DEFINES, which it announces; one build A / B against the shipped one,
 // never a player's): CONTROL_TARGET_PAST_RANGE (X02, ReuseTarget), CONTROL_HISTORY_NO_DEPTH
@@ -427,7 +432,9 @@ static const float LIGHT_FIT_Y = 64.f;
 static const float LIGHT_FIT_MAX_Y = 16.f;
 static const float LIGHT_FIT_BLEND = 0.1f;
 static const float UNSEEN_ALBEDO = 0.35f;
+#if defined(CONTROL_CONTACT_SHADE)
 static const float CONTACT_RANGE = 0.3f;  // metres (ContactShade)
+#endif
 static const float SEEN_FACE = 0.25f;  // SeenNow: a hit's normal within 75 degrees of the pixel's
 static const float ROUGH_LIMIT = 0.75f;  // rougher surfaces keep the game's reflection: only their occlusion is traced
 static const float MAX_SPECULAR_FRAMES = 12.f;
@@ -456,9 +463,39 @@ float CacheCellSize(float3 world) {
   return CACHE_CELL * exp2(level);
 }
 
+#if !defined(CONTROL_CONTACT_SHADE)
+// R-938 (d_r938_1216.md rev 2.3 4.1, 4.5): the active cache's reach at a hit, its voxel's diagonal. A path segment no longer
+// than it takes no screen, cache or SHaRC answer: its hit takes the unseen route (its own sun and lights, the path going
+// on). The Light Bounce's SHaRC builds take SHaRC's voxel, every other build the own cache's cell (the reflections' too:
+// they never define SHARC, rt_sharc.hlsli). src: SHaRC 1.8.3 docs\Integration.md:143 ("If the path segment length is less
+// than a voxel size ... continue tracing") and AGENTS.md:515-535 (its sample's gate: t > voxel x sqrt 3). dev: RTXPT
+// 1.9.0's cone gate (the ray cone wider than TerminateThreshold 3.5 voxels, PathTracerSHaRC.hlsli:260-276,
+// SharcIntegration.h:60) not taken: ATN's R-1816 Q3 sets SHaRC's length rule (RTXPT's is the stricter). Our cell under
+// that rule takes SHaRC's code form (the diagonal, `>`), no longer a cell's edge (`>=`). LAB_REACH_FIXED=<m> (tests
+// only, TFAR): every answer's reach fixed.
+float CacheReach(float3 position) {
+#if defined(LAB_REACH_FIXED)
+  return (float)LAB_REACH_FIXED;
+#elif defined(SHARC)
+  return SharcVoxelSize(position) * 1.7320508f;
+#else
+  return CacheCellSize(position) * 1.7320508f;
+#endif
+}
+// The screen's reach (PathRadiance, Validate, rt_sharc_update.hlsl): CacheReach's. LAB_SCREEN_REACH_FIXED=<m> (tests only:
+// T03 0.3, the mutant 0) the screen's alone, at most the caches' (HitLight asks the screen first, so a screen reach past
+// the caches' would skip their answer too).
+#if defined(LAB_SCREEN_REACH_FIXED)
+#define SCREEN_REACH(position) ((float)LAB_SCREEN_REACH_FIXED)
+#else
+#define SCREEN_REACH(position) CacheReach(position)
+#endif
+#endif
+
 // A cell's slot and key: its place and size, and the face its surface turns to (the normal's dominant axis and sign). Cells
-// are 0.5 to 2 m where Total War's camera looks: by place alone a step's face in shade, a wall's back, took the light of
-// the sunlit top or front beside it wherever the screen didn't see them (ATN: Path Tracing too bright out of sight).
+// are 0.25 m within 20 m of the camera and 2 to 8 m across a battle view (its texels' median distance 220-245 m: 4 m cells,
+// d_r938_1216.md 7.1): by place alone a step's face in shade, a wall's back, took the light of the sunlit top or front
+// beside it wherever the screen didn't see them (ATN: Path Tracing too bright out of sight).
 void CacheCell(float3 world, float3 normal, out uint slot, out uint key) {
   const float size = CacheCellSize(world);
   const float3 magnitude = abs(normal);
@@ -1008,8 +1045,9 @@ static const uint PROBE_FURNACE_REFERENCE = 20u;
 // rays, not the mode): the same furnace (PROBE_FURNACE's paths, N = path_bounces + 1) run by PathTraceTexel itself, its
 // rays into the mode's reservoirs, so the bounce the K stream reads is the mode's GI (with RT_PATH_REUSE: its temporal
 // and spatial reuse, ReuseTexel writing it; ProbeTexel leaves it). Not in the closed form, so the stream turns them off
-// (both kernels read the bits, neither a suspect: the mode stays on): ContactShade (RENODX_TW_REUSE_NO_CONTACT) and
-// Validate (RENODX_TW_REUSE_NO_VALIDATE: HitLight relights from the screen or the cache, not the furnace).
+// (both kernels read the bits, neither a suspect: the mode stays on): Validate (RENODX_TW_REUSE_NO_VALIDATE: HitLight
+// relights from the screen or the cache, not the furnace) and, in R-938's control build, ContactShade
+// (RENODX_TW_REUSE_NO_CONTACT; R-938 removed the fade).
 static const uint PROBE_FURNACE_MODE = 21u;
 #endif
 static const uint PROBE_REFERENCE_BOUNCES = 6u;
@@ -1050,10 +1088,16 @@ bool ProbeScreen(uint vertex) {
 #endif
 
 // R-117 (b)'s tail (TAIL_SKY_ASKED): a request's Sky Light at Path End in the test-rows builds, every request with
-// MUTANT_TAIL_X3; R-575 (b)'s short first rays (SHORT_RANGE_ASKED): every request at PATH_SHORT_RANGE's metres in its lab
-// builds, a request's Short Ray Light Fix at CONTACT_RANGE in the test-rows builds.
+// MUTANT_TAIL_X3.
 #if defined(PATH_TAIL_SKY) || defined(LAB_TAIL_OPEN) || defined(MUTANT_TAIL_COIN)
 #error "R-1815 removed this lab define: use CONTROL_PATH_TAIL_KEPT (hab's path end) or MUTANT_TAIL_X3"
+#endif
+#if defined(PATH_SHORT_RANGE) || defined(MUTANT_SHORT_NO_DIRECT) || defined(LAB_SHORT_NO_VALIDATE_RULE)
+#error "R-938 removed this lab define: use CONTROL_CONTACT_SHADE (the routes before R-938), LAB_SCREEN_REACH_FIXED=<m> or MUTANT_SHORT_VALIDATE_REREAD"
+#endif
+#if defined(CONTROL_CONTACT_SHADE) && (defined(LAB_SCREEN_REACH_FIXED) || defined(LAB_REACH_FIXED) || defined(LAB_SHORT_FIRST_VERTEX) \
+                                       || defined(LAB_SHORT_SEEN_NEE) || defined(MUTANT_SHORT_VALIDATE_REREAD) || defined(SHORT_RULE_TRACE))
+#error "R-938's arms act on its rule: none with CONTROL_CONTACT_SHADE"
 #endif
 #if defined(MUTANT_TAIL_X3) || defined(PATH_TEST_ROWS)
 float FirstRange();  // below (R-117 (b)'s tail ray); the other builds keep hab's function order, so their DXIL stays hab's
@@ -1071,9 +1115,11 @@ float FirstRange();  // below (R-117 (b)'s tail ray); the other builds keep hab'
 // PATH_VERTICES = PATH_BOUNCES + 1). src: RTXPT 1.9.0 PathTracerHandleHit.hlsli:361-376 (SHaRC asked at the stopping hit,
 // past its voxel diagonal), :396-414 (then clean truncation), PathTracer.hlsli:36-41; SHaRC 1.8.3 Integration.md:143.
 // dev: the segment's sky at MIS weight 1 (our sky has no NEE, escaping rays only). ours (existing): the segment's hit also
-// takes HitLight's routes, as every hit does: the screen's light (no length gate until R-938) and the own cache's (from a
-// cell's size away, SHaRC's rule); the screen holds a seen surface's whole light at no ray, and a surface past
-// bounce_range reads as sky as at every vertex. The controls keep hab's loop bound (the same tokens).
+// takes HitLight's routes, as every hit does: the screen's light and the own cache's, both past CacheReach since R-938
+// (CONTROL_CONTACT_SHADE: the screen at any length, the own cache from a cell's size away); the screen holds a seen
+// surface's whole light at no ray, and a surface past bounce_range reads as sky as at every vertex. A segment hit within
+// its reach ends with nothing (the segment has no unseen route): RTXPT's form, its SHaRC gated and no NEE at the stopping
+// vertex (PathTracerHandleHit.hlsli:361-376 before :396-414). The controls keep hab's loop bound (the same tokens).
 #if defined(CONTROL_PATH_TAIL_KEPT) || defined(MUTANT_TAIL_X3) || defined(LAB_PATH_END_NO_SEGMENT)
 #define PATH_VERTICES PATH_BOUNCES
 #define RELEARN_VERTEX_AND
@@ -1084,30 +1130,22 @@ float FirstRange();  // below (R-117 (b)'s tail ray); the other builds keep hab'
 // RTXPT's reason for not depositing the stopping vertex (PathTracerSHaRC.hlsli:186-189). So the segment never relearns.
 #define RELEARN_VERTEX_AND vertex <= PATH_BOUNCES &&
 #endif
-#if defined(PATH_SHORT_RANGE) || defined(PATH_TEST_ROWS)
-#define SHORT_GO_ON(value) value,
-#if defined(PATH_SHORT_RANGE)
-#define SHORT_RANGE_ASKED true
-static const float SHORT_RANGE = PATH_SHORT_RANGE;
-#else
-#define SHORT_RANGE_ASKED ((lights_in_bounce & LIGHTS_SHORT_RANGE) != 0u)
-static const float SHORT_RANGE = CONTACT_RANGE;
-#endif
-#else
-#define SHORT_GO_ON(value)
-#endif
-#if defined(SHORT_RANGE_ASKED) || defined(MUTANT_SHORT_NO_DIRECT)
-#define SCREEN_ROUTE_AND screen_route &&
-#else
-#define SCREEN_ROUTE_AND
+#if defined(SHORT_RULE_TRACE)
+// R-938's one-frame trace (SHORT_RULE_TRACE=1 / 2, lab builds only, no live counter): PathRadiance marks a Light Bounce
+// texel's first path (path 0), PathTraceTexel writes the marks into the bounce output in place of its light. Marks: 1 the
+// rule sent the path's first surface past the screen (a short segment), 2 its second, 4 the path's second ray met a
+// surface. short_rule_first: the first segment's length, its hit's camera distance, the screen's reach used there.
+static uint short_rule_marks = 0u;
+static float3 short_rule_first = 0.f;
 #endif
 
 // The light arriving along a ray (`first_distance`: how far its first surface is, 1e30: none; `first_normal` its normal;
 // `sky_calibration`: SkyCalibration's, for the sky it meets first; `path`: its path id, rt_scene.hlsli DIM_*; `may_relearn`:
-// CACHE_RELEARN of its hits leave the cache out; `short_go_on`: with SHORT_RANGE_ASKED a first surface nearer than
-// SHORT_RANGE skips the screen's light, the Light Bounce's paths and the probe's camera rays that stand for them).
+// CACHE_RELEARN of its hits leave the cache out; `short_go_on`: its first surface within its reach skips the screen's
+// light too, as every later one does (R-938: the Light Bounce's paths and the probe's camera rays that stand for them;
+// false: the reflections' and the probe's light-leaving rays, whose first surface keeps the screen at any length).
 float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_calibration, uint2 seed, uint path, bool may_relearn,
-                    SHORT_GO_ON(bool short_go_on) out float first_distance, out float3 first_normal) {
+                    bool short_go_on, out float first_distance, out float3 first_normal) {
   first_distance = 1e30f;
   first_normal = 0.f;
   float3 radiance = 0.f;
@@ -1145,7 +1183,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // dev: RTXPT sets the hit group's shader table index (its materials' closest-hit records); ours has no hit group
     // records, and a HitObject from a RayQuery with none set needs no valid record (0027 "MaybeReorderThread with
     // HitObject"), so the sort is the hit's own (implementation-defined); the hint is ours, the unseen route's branch.
-    // CONTROL_SER_FIRST_HINT: the hint alone at a path's first surface, no HitObject (before X13).
+    // CONTROL_SER_FIRST_HINT: the hint alone at a path's first surface, no HitObject (before X13). R-938: the unseen route
+    // is also every surface within its reach (CacheReach), so the bit is "off the screen or short" (CONTROL_CONTACT_SHADE:
+    // off the screen alone).
 #if defined(PATH_REORDER) && defined(CONTROL_SER_FIRST_HINT)
     if (vertex == 0u && hit) {
       const float4 clip = ClipOf(origin + direction * query.CommittedRayT(), view_projection);
@@ -1161,7 +1201,12 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #else
       const dx::HitObject hit_object = dx::HitObject::FromRayQuery(query);  // TRACE_SURFACE's RayQuery itself
 #endif
+#if defined(CONTROL_CONTACT_SHADE)
       dx::MaybeReorderThread(hit_object, (clip.w <= 0.f || any(uv < 0.f) || any(uv >= 1.f)) ? 1u : 0u, 1u);
+#else
+      const bool short_segment = query.CommittedRayT() <= SCREEN_REACH(origin + direction * query.CommittedRayT());
+      dx::MaybeReorderThread(hit_object, (clip.w <= 0.f || any(uv < 0.f) || any(uv >= 1.f) || short_segment) ? 1u : 0u, 1u);
+#endif
     }
 #endif
     if (!hit) {
@@ -1204,22 +1249,46 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // followed a change, the count of bounces among them (ATN: Bounces showed nothing). Not the reflections': a mirror's one
     // ray a frame, no history, no filter, showed each re-rolled hit as a warm dot jumping about a paused picture (ATN: water).
     const bool relearn = may_relearn && RELEARN_VERTEX_AND Random(uint4(seed, frame, DIM_PATH_RELEARN + path * 32u + vertex * 2u)) < CACHE_RELEARN;
-    // No cached answer for a ray shorter than its cell (as SHaRC's): the cell may be the ray's own start's.
+    // No cached answer for a ray within its reach (SHaRC's rule): the cell may be the ray's own start's.
     // The Light Bounce's paths (`may_relearn`): a first surface the screen answers keeps its normal too. Without it ReSTIR GI
-    // moved such a sample with a Jacobian of 1 and without ContactShade's re-scale, as if it were the sky (PT DI step 2's
-    // reference suite, G0). The reflections' keep none (their Validate asks the screen alone of them).
+    // moved such a sample with a Jacobian of 1 (and, before R-938, without ContactShade's re-scale), as if it were the sky
+    // (PT DI step 2's reference suite, G0). The reflections' keep none (their Validate asks the screen alone of them).
     if (vertex == 0u && may_relearn) first_normal = normal;
-    // R-575 (b) (gi_route_1208.md 3.2): a first surface nearer than SHORT_RANGE skips the screen's light, which lacks
-    // that face's own bounce (at a concave junction mostly the receiver's), and takes the unseen route: its own sun and
-    // lights, the path going on. src: NVIDIA SHaRC docs Integration.md:143 (no cached answer for a segment shorter than
-    // its voxel), RTXPT PathTracerSHaRC.hlsli:272-276, Mueller et al. 2021 (NRC) sec. 3.4, Fig. 12; ours: the screen
-    // route under that rule, the threshold ContactShade's CONTACT_RANGE (where reference round 2 put part of the gap).
-#if defined(SHORT_RANGE_ASKED)
-    const bool screen_route = !(SHORT_RANGE_ASKED && short_go_on && vertex == 0u && query.CommittedRayT() < SHORT_RANGE);
-#elif defined(MUTANT_SHORT_NO_DIRECT)
-    const bool screen_route = true;
+#if defined(CONTROL_CONTACT_SHADE)
+    if (PROBE_SCREEN(vertex) && HitLight(position, normal, light_there, PROBE_CACHE() && !relearn && query.CommittedRayT() >= CacheCellSize(position))) {
+#else
+    // R-938 (d_r938_1216.md rev 2.3 4.1): a segment no longer than its reach takes no screen, cache or SHaRC answer. Its hit
+    // takes the unseen route below: its own sun and lights by shadow rays, which see the receiver, and the path goes on.
+    // The screen's light there did not know the receiver (it lacks that face's own bounce, at a junction mostly the
+    // receiver's, and the receiver's shadow on it: ATN's debug36 glow), and ContactShade's fade that hid it is gone.
+    // src: RTXPT 1.9.0's NEE at every hit before the next ray (PathTracerHandleHit.hlsli:396-414, PathTracerNEE.hlsli:
+    // 173-189: a visibility ray toward each light sample through the whole scene) and SHaRC 1.8.3's short segments going on
+    // (docs\Integration.md:143); Mueller et al. 2021 (NRC) sec. 3.4: tracing on "recovers contact shadows and local ambient
+    // occlusion". [OURS O1: the screen's light counts as a cache under SHaRC's rule (NVIDIA has no screen route): SeenNow's
+    // own tolerance, 5 cm + 2 % of the depth, is a quantization of the same size (7.0 m x sqrt 3 at 200 m vs the cell's
+    // 6.93 m), and one reach for every answer: the screen's exact light skipped but a cache's averaged one taken would make
+    // no sense.] [OURS O2: a reflection's first surface (`short_go_on` false) keeps the screen at any length: the
+    // reflections never had the fade, and a mirror's first hit wants the screen's texture detail (ATN Q3).]
+    const float segment = query.CommittedRayT();
+    const float reach = CacheReach(position);
+#if defined(LAB_SHORT_FIRST_VERTEX)
+    // TV0 (tests only): the rule at a path's first surface alone; past it the gates before R-938 (the screen at any length,
+    // the own cache from a cell's size away; SHaRC's below is the same either way).
+    const bool cache_allowed = (vertex == 0u) ? (segment > reach) : (segment >= CacheCellSize(position));
+    const bool screen_allowed = vertex > 0u || !short_go_on || segment > SCREEN_REACH(position);
+#else
+    const bool cache_allowed = segment > reach;
+    const bool screen_allowed = segment > SCREEN_REACH(position) || (vertex == 0u && !short_go_on);
 #endif
-    if (SCREEN_ROUTE_AND PROBE_SCREEN(vertex) && HitLight(position, normal, light_there, PROBE_CACHE() && !relearn && query.CommittedRayT() >= CacheCellSize(position))) {
+#if defined(SHORT_RULE_TRACE)
+    if (path == 0u && vertex <= 1u) {
+      if (!screen_allowed) short_rule_marks |= 1u << vertex;
+      if (vertex == 0u) short_rule_first = float3(segment, distance(position, Camera()), SCREEN_REACH(position));
+      if (vertex == 1u) short_rule_marks |= 4u;
+    }
+#endif
+    if (screen_allowed && PROBE_SCREEN(vertex) && HitLight(position, normal, light_there, PROBE_CACHE() && !relearn && cache_allowed)) {
+#endif
       radiance += throughput * light_there;
 #if defined(PATH_PROBE)
       if (vertex == 0u) {
@@ -1233,9 +1302,13 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     if (vertex == 0u) first_normal = normal;
 #if defined(SHARC)
     // SHaRC Radiance Cache: what the screen does not know from SHaRC (by the surface's normal; not for a ray shorter than
-    // its voxel's diagonal, SHaRC 1.8.3's rule; false: responsive lighting not skipped, it is off).
+    // its voxel's diagonal, SHaRC 1.8.3's rule, CacheReach's; false: responsive lighting not skipped, it is off).
     const SharcHitData sharc_hit = {position, normal};
+#if defined(CONTROL_CONTACT_SHADE)
     if (query.CommittedRayT() > SharcVoxelSize(position) * 1.7320508f && SharcGetCachedRadiance(Sharc(), sharc_hit, light_there, false)) {
+#else
+    if (segment > reach && SharcGetCachedRadiance(Sharc(), sharc_hit, light_there, false)) {
+#endif
       radiance += throughput * light_there;
       break;
     }
@@ -1245,7 +1318,18 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // routes at every hit), else nothing (no NEE, no emission, no next ray).
     if (vertex > PATH_BOUNCES) break;
 #endif
+#if defined(LAB_SHORT_SEEN_NEE)
+    // SEEN (tests only; d_r938_1216.md 4.3, A11) [OURS: an arm only; the default stays the shadow ray, and ATN is asked
+    // only if it wins]: a short hit the screen shows (with the game's sun light and this frame's traced visibility) takes
+    // the G-buffer's base colour and the sun by the traced visibility at its pixel (SeenDiffuseLight's sun part), no
+    // shadow ray, then the same continuation: the texture's colour kept, and grass seen (the trace pass's masks). At far
+    // hits SeenNow's 2 % may hand a neighbouring surface's visibility (4 m at 200 m).
+    uint2 seen_pixel;
+    const bool seen_short = !screen_allowed && SunLightGiven() && (path_flags & PATH_SUN_TRACED) != 0u && SeenNow(position, normal, seen_pixel);
+    const float3 albedo = (seen_short && (path_flags & PATH_GUIDES) != 0u) ? guide_albedo[seen_pixel].rgb : HitAlbedo(position, normal);
+#else
     const float3 albedo = HitAlbedo(position, normal);
+#endif
     const float offset = SurfaceOffset(distance(position, Camera()));
     const float3 surface = position + normal * offset;
 #if defined(PATH_PROBE)
@@ -1269,12 +1353,20 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     const uint record_flags = records[record_index].z >> 16;
     const float transmittance = ((record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED) ? LEAF_TRANSMITTANCE : (((record_flags & RECORD_THIN) != 0u) ? THIN_TRANSMITTANCE : 0.f);
     const float3 behind = position - normal * offset;
+#if defined(LAB_SHORT_SEEN_NEE)
+    float3 emitted;
+    if (seen_short) {
+      emitted = SunLit(surface, behind, normal, albedo, 0.f, traced_visibility[seen_pixel]);
+      if ((path_flags & PATH_LOCAL_LIGHTS) != 0u && !(SeenLightRelit() && !TORCH_LIGHT_IN_PATHS)) {
+        emitted += albedo * TorchLight(surface, normal, uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u));
+      }
+    } else {
+      emitted = UnseenLight(surface, behind, normal, albedo, transmittance, uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u));
+    }
+#else
     const float3 emitted = UnseenLight(surface, behind, normal, albedo, transmittance,
-                                       uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u))
-#if defined(MUTANT_SHORT_NO_DIRECT)
-                           * (screen_route ? 1.f : 0.f)
+                                       uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u));
 #endif
-        ;
     // R-117 (b) (gi_route_1208.md 3.1, ATN Q50), Sky Light at Path End: the tail's open share. At the last vertex the path
     // adds its surface's base colour x KeptShade, the light of an open surface in shade (ATN's debug29 unseen-surface
     // model); inside a closed space the truth is ~0 (closed harness boxes x9.46 at 1 bounce). V: the ray the loop traces
@@ -1401,13 +1493,16 @@ float FirstRange() {
   return ((path_flags & PATH_AMBIENT) != 0u) ? min(bounce_range, sky_range) : bounce_range;
 }
 
-// What a camera ray meets right beside its start lies in that start's own shade, which the light it brings back does not
-// know: the underside of a dead body saw the ground under it as lit as the open ground, the body's lower edges glowed in
-// the shade and no contact shadow showed (ATN's debug36 list).
+#if defined(CONTROL_CONTACT_SHADE)
+// R-938's control (the fade before R-938): what a camera ray meets right beside its start lies in that start's own shade,
+// which the light it brings back does not know: the underside of a dead body saw the ground under it as lit as the open
+// ground, the body's lower edges glowed in the shade and no contact shadow showed (ATN's debug36 list). Since R-938 such
+// a hit takes no screen or cache answer (PathRadiance's rule): its shadow rays see the receiver.
 float ContactShade(float hit_distance) {
   if ((reuse_tests & REUSE_TEST_NO_CONTACT) != 0u) return 1.f;
   return saturate(hit_distance / CONTACT_RANGE);
 }
+#endif
 
 // The target function at a receiver: the sample's light (luminance) by the cosine toward it (the integrand without 1/pi),
 // for a sample made at this receiver (its own, its history: the merges' and Finish's). 0 for a surface sample past this
@@ -1423,18 +1518,18 @@ float ReuseTarget(float3 receiver, float3 receiver_normal, Reservoir reservoir) 
   return Luminance(reservoir.light) * max(dot(receiver_normal, normalize(reservoir.hit - receiver)), 0.f);
 }
 
-// The same target for a sample made from another start (`sample_origin`: a neighbour's rays' start), whose light first moves
-// to this receiver's ContactShade, kept in `reservoir` so the merge and the shading use the target's integrand: its light
-// carried ContactShade at the neighbour's distance to the hit (a sample beside the neighbour's start, far from this one,
-// stayed dark here; one beside this start lit it as if far). A surface's only (the sky's carried none); not in Lean Reuse,
-// whose neighbour origin is its position, not its rays' start. REUSE_TEST_SKY_DIRECTION (G0): a sky sample (no surface, at
-// its first ray's reach) moves too, as the same direction from this receiver (a point seen at another angle from here).
+// The same target for a sample made from another start (`sample_origin`: a neighbour's rays' start). Since R-938 a sample's
+// light is its hit's own leaving light whatever the start (no ContactShade on it), so a surface's moves as it is (RTXDI
+// GI's spatial reuse: the stored radiance, the receiver's Jacobian and target). REUSE_TEST_SKY_DIRECTION (G0): a sky sample
+// (no surface, at its first ray's reach) moves, as the same direction from this receiver (a point seen at another angle
+// from here). CONTROL_CONTACT_SHADE: the light also moves to this receiver's ContactShade, kept in `reservoir` (not in
+// Lean Reuse, whose neighbour origin is its position, not its rays' start).
 float ReuseTarget(float3 receiver, float3 receiver_normal, float3 sample_origin, inout Reservoir reservoir) {
   if ((REUSE_SUSPECTS & REUSE_TEST_SKY_DIRECTION) != 0u && all(reservoir.hit_normal == 0.f)
       && distance(reservoir.hit, sample_origin) >= 0.999f * FirstRange()) {
     reservoir.hit = receiver + (reservoir.hit - sample_origin);
   }
-#if !defined(REUSE_LEAN)
+#if defined(CONTROL_CONTACT_SHADE) && !defined(REUSE_LEAN)
   const float contact_there = ContactShade(distance(reservoir.hit, sample_origin));
   if (any(reservoir.hit_normal != 0.f) && contact_there > 1e-3f) {
     reservoir.light *= ContactShade(distance(reservoir.hit, receiver)) / contact_there;
@@ -1696,45 +1791,54 @@ float4 StoredHalf(float4 value) {
 
 // Validation of last frame's reservoir from `origin`: its light now (where the screen or the cache knows it; not with
 // TORCH_REGIR) takes the stored light's place, and a change shortens the history (bright changes dimmed until they
-// settle). The change (0: none, 1: all of the history goes). `contact`: its light in ContactShade's.
+// settle). The change (0: none, 1: all of the history goes). `bounce`: a Light Bounce sample (the reflections' false).
 // A sample out of view now keeps its history (X01): the final ray (ReuseTexel's, ReflectPixel's) shades it 0. src: Lin et
 // al. 2022, "Generalized Resampled Importance Sampling" (GRIS), as fidelity restir_gi_sharc_fog.md B1 derives it: dropping
 // a technique by its own sample's visibility biases, E = int f (1 + q m_h), q = P(occluded), m_h ~ 20 / 21. The drop stays
 // as the control: REUSE_TEST_VALIDATE_DROP's bit selects it (RENODX_TW_REUSE_VALIDATE_DROP, rt_d3d12.hpp).
-float Validate(inout Reservoir previous, float3 origin, bool contact) {
+float Validate(inout Reservoir previous, float3 origin, bool bounce) {
   const float3 to_hit = previous.hit - origin;
   const float hit_distance = length(to_hit);
   if (hit_distance <= 9.999733e-4f || ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_DROP) != 0u && SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f))) {
     previous.count = 0.f;
     return 0.f;
   }
-  // A contact sample without a normal is the Light Bounce's sky sample (Own Sky Rays off; a path's surface sample keeps its
+  // A bounce sample without a normal is the Light Bounce's sky sample (Own Sky Rays off; a path's surface sample keeps its
   // normal): it keeps its light. HitLight would take a surface the screen shows beside its reach point for it (no sun), or
   // where none, OpenSky(normalize(0)): NaN, a W-clamp firefly.
-  if (contact && all(previous.hit_normal == 0.f)) return 0.f;
-  // R-575 (b)'s rule: a bounce sample nearer than SHORT_RANGE came by the unseen route, which HitLight does not take,
-  // so it keeps its stored light, count and weight, as the sky sample does and as TORCH_REGIR keeps its light. src:
-  // RTXDI-Library GI/TemporalResampling.hlsli:172, GI/Reservoir.hlsli:229 (the stored radiance kept, never re-read);
-  // ours: the distance test. Its risk: a light change at such a hit ages out by REUSE_HISTORY only.
-#if defined(SHORT_RANGE_ASKED) && !defined(LAB_SHORT_NO_VALIDATE_RULE)
-  if (SHORT_RANGE_ASKED && contact && any(previous.hit_normal != 0.f) && hit_distance < SHORT_RANGE) return 0.f;
+  if (bounce && all(previous.hit_normal == 0.f)) return 0.f;
+#if !defined(CONTROL_CONTACT_SHADE) && !defined(MUTANT_SHORT_VALIDATE_REREAD)
+  // R-938: a bounce sample within this receiver's reach of the screen (PathRadiance's rule) keeps its stored light, count
+  // and weight, as the sky sample does: HitLight would hand the screen's light the rule refused. The split is by this
+  // receiver's distance, not by how the sample was made; after R-938 the stored light is the hit's leaving light either
+  // way, so it is the target's domain. src: RTXDI-Library GI/TemporalResampling.hlsli:172-175, GI/Reservoir.hlsli:229 (the
+  // stored radiance kept, never re-read). [OURS O3: the distance split; residual: after camera motion a sample the screen
+  // made from farther, now within reach, is kept, not re-read; a light change there ages out by REUSE_HISTORY only.]
+  // MUTANT_SHORT_VALIDATE_REREAD (tests only): such samples re-read too.
+  if (bounce && hit_distance <= SCREEN_REACH(previous.hit)) return 0.f;
 #endif
-  // The cache's answer at the face of its stored normal, from a cell's size away at least (a reflection sample the screen
-  // answered stored none: no face to look up).
+  // The cache's answer at the face of its stored normal, from its reach away (R-938's rule; CONTROL_CONTACT_SHADE: a cell's
+  // size; a reflection sample the screen answered stored none: no face to look up).
   float3 light_now;
   const bool cached = (REUSE_SUSPECTS & REUSE_TEST_VALIDATE_NO_CACHE) == 0u && dot(previous.hit_normal, previous.hit_normal) > 0.f
+#if defined(CONTROL_CONTACT_SHADE)
                       && hit_distance >= CacheCellSize(previous.hit);
-  // Such a sample under Path-Traced Ambient's sun light (the reflections', `contact` false; the screen's answer lit by
+#else
+                      && hit_distance > CacheReach(previous.hit);
+#endif
+  // Such a sample under Path-Traced Ambient's sun light (the reflections', `bounce` false; the screen's answer lit by
   // the normal, SeenDiffuseLight: without one no sun, and Attila's open sky NaN): the screen's normal where it shows it now.
   float3 hit_normal = previous.hit_normal;
   uint2 seen_pixel;
-  if (!contact && all(hit_normal == 0.f) && SeenLightRelit() && SeenNow(previous.hit, hit_normal, seen_pixel)) {
+  if (!bounce && all(hit_normal == 0.f) && SeenLightRelit() && SeenNow(previous.hit, hit_normal, seen_pixel)) {
     hit_normal = PixelNormal(seen_pixel, positions[seen_pixel]);
   }
   if (!HitLight(previous.hit, hit_normal, light_now, cached)) return 0.f;
-  if (contact) {
+#if defined(CONTROL_CONTACT_SHADE)
+  if (bounce) {
     light_now *= ContactShade(hit_distance);
   }
+#endif
   const float3 change = abs(previous.light - light_now) / max(previous.light + light_now, 1e-3f);
   const float ratio = Luminance(previous.light) / max(Luminance(light_now), 1e-8f);
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_NO_CUTS) == 0u) {
@@ -1973,9 +2077,12 @@ void PathTraceTexel(uint2 id) {
                                                             : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u)));
     float first_distance;
     float3 first_normal;
-    const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true)
-                                             first_distance, first_normal)
+#if defined(CONTROL_CONTACT_SHADE)
+    const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, true, first_distance, first_normal)
                                 * ContactShade(first_distance);
+#else
+    const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, true, first_distance, first_normal);
+#endif
     arriving += sample_light * first_weight;
 #if !defined(TEXEL_READ_AGAIN)
     hit_sum += REBLUR_PATH_HIT(first_distance) * first_weight;
@@ -1999,6 +2106,22 @@ void PathTraceTexel(uint2 id) {
 #endif
   }
 #undef SKY_STRATIFIED
+#if defined(SHORT_RULE_TRACE)
+  // R-938's one-frame trace (tests only, lab builds; d_r938_1216.md 4.3, B-M and B-5): the texel's first path's rule in the
+  // bounce output (RGBA16F) in place of its light, nothing after (no reservoir; ReuseTexel leaves it). 0: the first ray met
+  // no surface. SHORT_RULE_TRACE=2 (B-5's views): the marks (1: the first surface took no screen answer, 2: the second, 4:
+  // the second ray met a surface), the first segment's length, its hit's camera distance, the screen's reach there.
+  // SHORT_RULE_TRACE=1 (B-M's float32 check): the length and the distance as a half and the half of what is left (about 22
+  // bits each), signed by marks 1 (x) and 2 (z); the reach the judge computes from the distance.
+#if SHORT_RULE_TRACE == 2
+  bounce[id] = float4((float)short_rule_marks, short_rule_first);
+#else
+  const float2 high = f16tof32(f32tof16(short_rule_first.xy));
+  const float2 marked = float2(((short_rule_marks & 1u) != 0u) ? -1.f : 1.f, ((short_rule_marks & 2u) != 0u) ? -1.f : 1.f);
+  bounce[id] = float4(high.x * marked.x, short_rule_first.x - high.x, high.y * marked.y, short_rule_first.y - high.y);
+#endif
+  return;
+#endif
 #if defined(TEXEL_READ_AGAIN)
   // D-2 P2: the texel's surface read again after its path, not held across its rays: `positions` is this dispatch's
   // SRV (the same texel, the same bits). The whole texel, not .xyz into the held vector: that kept the first load's
@@ -2207,19 +2330,20 @@ void PathTraceTexel(uint2 id) {
 #endif  // R-1849 arms 1 / 4
     // The temporal shift (X04, F-T1, F-T1K): the history's sample was made from last frame's rays' start at the texel
     // taken (under PATH_PERMUTE a 2 x 2 neighbour), so it moves here as the spatial merge's does: by the reconnection
-    // Jacobian and its 0.1-10 cut, and its light to this receiver's ContactShade (the 4-argument ReuseTarget). That start
-    // is the one kept (surface_origins' other set, written by that texel's paths last frame), so each move divides by the
-    // factor the light carries and the moves telescope: in a held frame the stored light stays bit for bit (J, an fp32
-    // rcp and mul, may land 1 ulp off 1 and reaches W alone, bounded), in motion f16 rounding per move.
+    // Jacobian and its 0.1-10 cut (the 4-argument ReuseTarget: since R-938 a surface's light moves as it is, a sky
+    // sample's direction under REUSE_TEST_SKY_DIRECTION; CONTROL_CONTACT_SHADE: its light to this receiver's ContactShade,
+    // each move dividing by the factor the light carries, so the moves telescope: in a held frame the stored light stays
+    // bit for bit, J, an fp32 rcp and mul, may land 1 ulp off 1 and reaches W alone, bounded; in motion f16 rounding per
+    // move). That start is the one kept (surface_origins' other set, written by that texel's paths last frame).
     // src: RTXDI-Library GI/TemporalResampling.hlsli:98 (the temporal surface: the permuted pixel's previous G-buffer,
     // kept, not rebuilt) and :151-156 (RTXDI_CalculateJacobian from it, weightSum x J); RTXDI FullSample
     // RAB_SpatialHelpers.hlsli:37-47 (RAB_ValidateGISampleWithJacobian: 0.1-10, then J clamped to 1/3-3: the mode's
     // Basic twins take both, below; the hybrid and the non-Basic twins the range alone); Ouyang et al. 2021 Eq. 11
     // (the radiance stored at
-    // the sample's point, the target at the receiver). ours: the rays' start in place of RTXDI's surface position, and
-    // ContactShade is receiver-dependent, so it moves with the shift: the stored light carries it at its own start's
-    // distance (J3 D4: the permuted hop, with this texel's offset on the neighbour's position and no move, carried all of
-    // X10's excess; at centimetre cut-out hits on depth edges by inference). One start feeds the Jacobian and the move.
+    // the sample's point, the target at the receiver). ours: the rays' start in place of RTXDI's surface position (J3
+    // D4, with the receiver-dependent ContactShade before R-938: the permuted hop, with this texel's offset on the
+    // neighbour's position and no move, carried all of X10's excess; at centimetre cut-out hits on depth edges by
+    // inference). One start feeds the Jacobian and the move.
     // ours: no kept start (w 0: a set not written since it was made, or set 1 after a recording's state was loaded:
     // only set 0, u58's texture, is recorded, and RestoreResources zeroes set 1) takes this frame's start, J 1 and no
     // move, in place of RTXDI's drop when the previous surface is missing (:100-103): the history passed the normal and
@@ -2284,8 +2408,9 @@ void PathTraceTexel(uint2 id) {
       previous.weight = 0.f;
     }
 #endif
-    // deviation (ours, from the spatial merge's, whose merge target moves it): the move once, before Validate, which
-    // compares the stored light with, and relights it at, this receiver's ContactShade (after it, a relit light moved twice).
+    // deviation (ours, from the spatial merge's, whose merge target moves it): the move once, before Validate. Since R-938
+    // it moves a sky sample's direction alone (REUSE_TEST_SKY_DIRECTION); CONTROL_CONTACT_SHADE: Validate compares the
+    // stored light with, and relights it at, this receiver's ContactShade (after it, a relit light moved twice).
     ReuseTarget(origin, normal, held_origin, previous);
 #endif
     float invalidity = 0.f;
@@ -2511,16 +2636,20 @@ void ProbeTexel(uint2 id) {
     float3 first_normal;
     if (camera_rays) {
       const float3 direction = CosineDirection(normal, Random(uint4(id, frame, DIM_PROBE_DIRECTION + ray * 2u)), Random(uint4(id, frame, DIM_PROBE_DIRECTION + ray * 2u + 1u)));
-      const float3 arriving = PathRadiance(origin, direction, first_range, sky_calibration, id, 33u + ray, true, SHORT_GO_ON(true) first_distance, first_normal);
+      const float3 arriving = PathRadiance(origin, direction, first_range, sky_calibration, id, 33u + ray, true, true, first_distance, first_normal);
       if (probe_left != 0u) {
         left_marks += (float)probe_left;
         continue;
       }
+#if defined(CONTROL_CONTACT_SHADE)
       sum += arriving * (ProbeFurnace() ? 1.f : ContactShade(first_distance));
+#else
+      sum += arriving;
+#endif
       valid += 1.f;
       continue;
     }
-    const float3 light_leaving = PathRadiance(position.xyz + normal * 0.05f, -normal, 0.1f, 1.f, id, 33u + ray, true, SHORT_GO_ON(false) first_distance, first_normal);
+    const float3 light_leaving = PathRadiance(position.xyz + normal * 0.05f, -normal, 0.1f, 1.f, id, 33u + ray, true, false, first_distance, first_normal);
     const bool met = first_distance > 0.03f && first_distance < 0.07f;
     if (!met || (kind == PROBE_SEEN && !probe_seen) || (kind != PROBE_SEEN && probe_seen)) continue;
     valid += 1.f;
@@ -2708,8 +2837,9 @@ void BoilTexel(uint2 id, uint2 local) {
 // NVIDIA's RTXDI-Library 3.2 spatial resampling (NVIDIA RTX SDKs License; build.ps1 compiles its headers from the copy in
 // build\downloads\rtxdi: not part of this file; the helper's notices, credits.hpp, carry NVIDIA's sentence) in ReuseTexel's
 // place on the same reservoirs: RtxdiPackTexel writes this frame's in its format (u73) and its neighbour offsets (u74),
-// ReuseTexel then calls RTXDI_GISpatialResampling with our surfaces, target (without ContactShade's move: no sample origin
-// in its interface; REUSE_TEST_NO_CONTACT matches the two), Jacobian cut and visibility, its bias correction from
+// ReuseTexel then calls RTXDI_GISpatialResampling with our surfaces, target (since R-938 ours too: no ContactShade's move;
+// CONTROL_CONTACT_SHADE: without it, no sample origin in its interface, REUSE_TEST_NO_CONTACT matching the two), Jacobian
+// cut and visibility, its bias correction from
 // RENODX_TW_REUSE_BIAS (0 off, 1 Basic, 2 Raytraced), and shades its pick as ours.
 #include "Rtxdi/GI/ReSTIRGIParameters.h"
 RWStructuredBuffer<RTXDI_PackedGIReservoir> rtxdi_gi_reservoirs : register(u73);
@@ -2893,6 +3023,9 @@ float3 ColourShare(float3 origin, Reservoir candidate, float weight) {
 // bounce.
 void ReuseTexel(uint2 id) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
+#if defined(SHORT_RULE_TRACE)
+  return;  // PathTraceTexel's trace stays in the bounce output
+#endif
   const float4 position = positions[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
   if (position.w <= 0.f) {
     bounce[id] = 0.f;
@@ -3051,8 +3184,9 @@ void ReuseTexel(uint2 id) {
     // alike, GI\SpatialResampling.hlsli :101-117): G1's walk below counts it only for a kept sample it could deliver.
     if (footprint_cut) jacobian = 0.f;
 #endif
-    // The target moves `other`'s light to this receiver's ContactShade before the merge, which keeps that light (the random
-    // number first: the order the merge's arguments had before, so the compiled shader stays the same).
+    // The target moves `other`'s sample before the merge, which keeps it (a sky sample's direction under
+    // REUSE_TEST_SKY_DIRECTION; CONTROL_CONTACT_SHADE: its light to this receiver's ContactShade). The random number first:
+    // the order the merge's arguments had before, so the compiled shader stays the same.
     const float random = Random(uint4(id, frame, DIM_REUSE_MERGE + neighbour));
     float4 pair_targets = 0.f;
     if (pairwise) {
@@ -3404,7 +3538,7 @@ void ReflectReservoirTexel(uint2 id) {
   if (dot(normal, direction) > 0.f) {
     float first_distance;
     float3 first_normal;
-    const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, pixel, 32u, false, SHORT_GO_ON(false) first_distance, first_normal);
+    const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, pixel, 32u, false, false, first_distance, first_normal);
     if (first_distance < 1e29f) {
       Reservoir candidate;
       candidate.hit = origin + direction * first_distance;
@@ -3532,7 +3666,7 @@ void ReflectPixel(uint2 id) {
     if (traced) {
       float first_distance;
       float3 first_normal;
-      const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal);
+      const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, id, 16u + sample, false, false, first_distance, first_normal);
       if (first_distance < 1e29f) {
         gathered += ThroughFog(sample_light, origin, origin + direction * first_distance) * weight;
         weights += weight;
@@ -3569,11 +3703,16 @@ void ReflectPixel(uint2 id) {
     // re-read is ours [OURS: the two requests' lights are in different domains (the prepared light vs the game's light
     // buffer); RTXDI's GI keeps the stored radiance, GI/Reservoir.hlsli:229, for one request]. The
     // harness known answer carried the bounce's light (red vs green; HANDOFF "REFLECTION REUSE 'FROM ReSTIR GI' FIX").
-    // CONTROL_REFLECT_REUSE_STORED_LIGHT: the stored light, as before.
+    // CONTROL_REFLECT_REUSE_STORED_LIGHT: the stored light, as before. R-938: the screen at any length, as a reflection
+    // ray's first surface ([OURS O2]), the cache past its reach (CONTROL_CONTACT_SHADE: from a cell's size away).
     float3 reused_light = bounce.light;
     if ((path_flags & PATH_LIGHT_FINAL) != 0u && bounce.weight > 0.f && any(bounce.hit_normal != 0.f)) {
       float3 light_now;
+#if defined(CONTROL_CONTACT_SHADE)
       if (HitLight(bounce.hit, bounce.hit_normal, light_now, hit_distance >= CacheCellSize(bounce.hit))) {
+#else
+      if (HitLight(bounce.hit, bounce.hit_normal, light_now, hit_distance > CacheReach(bounce.hit))) {
+#endif
         reused_light = light_now;
       }
     }
