@@ -124,8 +124,9 @@ static const uint REF_BATCH = 16u;
 // surface under the screen route's cut: G5), `contact` (`full` with the helper's ContactShade on the first ray: the model
 // variant that tells that named model delta from the estimator, I2), `same_route` (`contact` with the helper's route model:
 // a surface the screen or the cache knows sends their light, an unseen one its sun (one ray to the centre) and its first
-// 32 lights and goes on path_bounces surfaces, ending as its base colour x KeptShade; past the first vertex the sky is
-// SkyLight's x SkyCalibration at the surface left; the design's 1.2: the candidate against it is the estimator alone,
+// 32 lights and goes on path_bounces surfaces; the last surface's own sun and lights, then one more ray (RTXPT; R-1815,
+// rt_path.hlsli PATH_SEGMENT; CONTROL_PATH_TAIL_KEPT: ending as its base colour x KeptShade); past the first vertex the sky
+// is SkyLight's x SkyCalibration at the surface left; the design's 1.2: the candidate against it is the estimator alone,
 // `contact` against it the routes' model), `contact_sky` (`contact` with the helper's sky past the first vertex,
 // PathRadiance's SkyLight x SkyCalibration: the sky model alone, Kept Cube's or the learned scale's).
 static const uint REF_FULL = 0u;
@@ -714,7 +715,9 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
 // the first ray; a surface the screen shows (or the cache knows, but CACHE_RELEARN of them, from a cell's size away)
 // sends HitLight's; an unseen one SunLit's (its one ray to the sun's centre) and its first TORCH_LIGHT_COUNT lights
 // (where UnseenLight takes them: their exact sum, LocalLights' two picks' mean or T2's TorchLight) and goes on
-// path_bounces surfaces, the last x KeptShade.
+// path_bounces surfaces: the last surface's own sun and lights, then one more ray (RTXPT; R-1815, rt_path.hlsli
+// PATH_SEGMENT: its miss the sky, its hit HitLight without relearn, else nothing; CONTROL_PATH_TAIL_KEPT and
+// MUTANT_TAIL_X3: the last x KeptShade, hab's; LAB_PATH_END_NO_SEGMENT: no more ray).
 // src: reference_suite.md 1.1 ("Light choice": `same_route` keeps the helper's light set, `full` sums all 128) and 1.2
 // (each route's cut). ours: the set is the helper's TORCH_LIGHT_COUNT (rt_path.hlsli: 32; 128 under T2, PT DI step 3
 // f23d665ca, whose TorchLight covers every light), not a fixed 32, because a fixed 32 would cut 8 of night40's 40
@@ -728,7 +731,11 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
   const bool unseen_lights = (path_flags & PATH_LOCAL_LIGHTS) != 0u
                              && !(SunLightGiven() && (path_flags & (PATH_LIGHT | PATH_LIGHT_FINAL)) == PATH_LIGHT && !TORCH_LIGHT_IN_PATHS);
   [loop]
+#if defined(PATH_SEGMENT)
+  for (uint vertex = 0u; vertex <= path_bounces + 1u; ++vertex) {  // rt_path.hlsli PATH_VERTICES: the extra segment too
+#else
   for (uint vertex = 0u; vertex <= path_bounces; ++vertex) {
+#endif
     const uint dimension = 8u + vertex * 8u;
     float hit_distance;
     uint record_index;
@@ -744,7 +751,11 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     }
     const float3 hit = origin + direction * hit_distance;
     if (vertex == 0u) throughput *= ContactShade(hit_distance);
+#if defined(PATH_SEGMENT)
+    const bool relearn = vertex <= path_bounces && RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
+#else
     const bool relearn = RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
+#endif
     float3 light_there;
     if (HitLight(hit, normal, light_there, !relearn && hit_distance >= CacheCellSize(hit))) {
 #if !defined(CONTROL_REF_SEEN_TORCH_T2)
@@ -754,6 +765,9 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
       radiance += throughput * light_there;
       break;
     }
+#if defined(PATH_SEGMENT)
+    if (vertex > path_bounces) break;  // the extra segment's hit: the screen's or the cache's answer above, else nothing
+#endif
     const float3 albedo = HitAlbedo(hit, normal);
     const float transmittance = RefTransmittance(record_index);
     float3 emitted = SunLit(RefOffset(hit, normal), RefOffset(hit, -normal), normal, albedo, transmittance, -1.f);
@@ -761,10 +775,17 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
       const float2 light_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
       emitted += albedo * RefLights(RefOffset(hit, normal), normal, TORCH_LIGHT_COUNT, true, light_point, overflow);
     }
+#if defined(CONTROL_PATH_TAIL_KEPT) || defined(MUTANT_TAIL_X3)
     if (vertex == path_bounces) {
       radiance += throughput * (emitted + albedo * shade);
       break;
     }
+#elif defined(LAB_PATH_END_NO_SEGMENT)
+    if (vertex == path_bounces) {
+      radiance += throughput * emitted;
+      break;
+    }
+#endif
     radiance += throughput * emitted;
     throughput *= albedo;
     const bool through = transmittance > 0.f && RefRandom(texel, sample_index, dimension + 5u) < transmittance;

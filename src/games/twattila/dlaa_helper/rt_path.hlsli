@@ -333,15 +333,17 @@ static const uint REUSE_MAX_AGE = 30u;
 #define REUSE_SUSPECTS (reuse_tests & REUSE_TEST_VALIDATE_KEEP_LIGHT)
 #endif
 // gi_route_1208 (w8pt_1208, ATN Q50 (c)): new routes behind their own defines, today's route the default until each is
-// proven (then the default, today's a CONTROL_* define): PATH_TAIL_SKY (R-117 (b), PathRadiance's last vertex),
-// PATH_SHORT_RANGE=<m> (R-575 (b), its first vertex, with Validate's rule; 0.3 = CONTACT_RANGE). Since 12-09 both are
-// also a request's own choice in the test-rows builds (PATH_TEST_ROWS, build.ps1's *_rows twins, made on the first request
-// that asks): Sky Light at Path End (LIGHTS_TAIL_SKY) and Short Ray Light Fix (LIGHTS_SHORT_RANGE, at CONTACT_RANGE);
-// every other build keeps hab's code, so its DXIL stays hab's (nrdlook_1209's gate: the runtime test cost 5.8 %). R-103 (b)'s
-// PATH_SKY_REVALIDATE was dropped (ATN 12-08). Their lab arms and controls (gi_route_1208.md 4.1, tests only):
-// LAB_TAIL_OPEN=<0|1> (C1 / C2 / JZ: the tail's open share forced, no ray), MUTANT_TAIL_X3 (C5: today's tail x 3),
-// MUTANT_TAIL_COIN (C6: a per-frame coin, p 0.5, no ray), MUTANT_SHORT_NO_DIRECT (C4: a continued short hit drops its
-// own sun and lights), LAB_SHORT_NO_VALIDATE_RULE (JN / C8: R-575 (b) without Validate's rule).
+// proven (then the default, today's a CONTROL_* define): PATH_SHORT_RANGE=<m> (R-575 (b), a path's first vertex, with
+// Validate's rule; 0.3 = CONTACT_RANGE). Since 12-09 it and R-117 (b)'s tail ray are also a request's own choice in the
+// test-rows builds (PATH_TEST_ROWS, build.ps1's *_rows twins, made on the first request that asks): Short Ray Light Fix
+// (LIGHTS_SHORT_RANGE, at CONTACT_RANGE) and Sky Light at Path End (LIGHTS_TAIL_SKY); every other build keeps hab's code
+// there, so its DXIL stays hab's (nrdlook_1209's gate: the runtime test cost 5.8 %). R-103 (b)'s PATH_SKY_REVALIDATE was
+// dropped (ATN 12-08). R-1815 (d_r1815_1216.md rev 2 (a)) ends PathRadiance's paths the official way and removed R-117
+// (b)'s lab define PATH_TAIL_SKY with its arms LAB_TAIL_OPEN and MUTANT_TAIL_COIN. Lab arms and controls (tests only):
+// CONTROL_PATH_TAIL_KEPT (hab's path end: every build's DXIL hab's), MUTANT_TAIL_X3 (R-1815's must-fail: hab's tail x 3,
+// no segment), LAB_PATH_END_NO_SEGMENT (N0: the last surface's own sun and lights, no segment), MUTANT_SHORT_NO_DIRECT
+// (C4: a continued short hit drops its own sun and lights), LAB_SHORT_NO_VALIDATE_RULE (JN / C8: R-575 (b) without
+// Validate's rule).
 // The fidelity fixes' controls (11-26 wave 3; -D in a build of its own: a lab stem swap, the WARP tests, or a whole control
 // helper from build.ps1 with RENODX_TW_CONTROL_DEFINES, which it announces; one build A / B against the shipped one,
 // never a player's): CONTROL_TARGET_PAST_RANGE (X02, ReuseTarget), CONTROL_HISTORY_NO_DEPTH
@@ -970,7 +972,7 @@ static const uint PROBE_UNSEEN = 2u;
 static const uint PROBE_EMITTED = 3u;   // the unseen route's part: the surface's own sun and local lights
 static const uint PROBE_SKY = 4u;       // the sky its path goes on to
 static const uint PROBE_SURFACES = 5u;  // surfaces past it the screen or the cache knew
-static const uint PROBE_DEEPER = 6u;    // surfaces past it nobody knew: their own light, the last one's base colour x shade
+static const uint PROBE_DEEPER = 6u;    // surfaces past it nobody knew: their own light (and hab's tail where kept)
 static const uint PROBE_UNSEEN_NO_CACHE = 7u;
 static const uint PROBE_ESTIMATOR = 8u;
 static const uint PROBE_ESTIMATOR_NO_CACHE = 9u;
@@ -1040,19 +1042,38 @@ bool ProbeScreen(uint vertex) {
 #define PATH_BOUNCES path_bounces
 #endif
 
-// R-117 (b)'s tail ray (TAIL_SKY_ASKED): every request in its lab builds, a request's Sky Light at Path End in the
-// test-rows builds; R-575 (b)'s short first rays (SHORT_RANGE_ASKED): every request at PATH_SHORT_RANGE's metres in its lab
+// R-117 (b)'s tail (TAIL_SKY_ASKED): a request's Sky Light at Path End in the test-rows builds, every request with
+// MUTANT_TAIL_X3; R-575 (b)'s short first rays (SHORT_RANGE_ASKED): every request at PATH_SHORT_RANGE's metres in its lab
 // builds, a request's Short Ray Light Fix at CONTACT_RANGE in the test-rows builds.
-#if defined(PATH_TAIL_SKY) || defined(MUTANT_TAIL_X3) || defined(MUTANT_TAIL_COIN) || defined(PATH_TEST_ROWS)
-float FirstRange();  // below (R-117 (b)'s tail ray); the off build keeps hab's function order, so its DXIL stays hab's
+#if defined(PATH_TAIL_SKY) || defined(LAB_TAIL_OPEN) || defined(MUTANT_TAIL_COIN)
+#error "R-1815 removed this lab define: use CONTROL_PATH_TAIL_KEPT (hab's path end) or MUTANT_TAIL_X3"
+#endif
+#if defined(MUTANT_TAIL_X3) || defined(PATH_TEST_ROWS)
+float FirstRange();  // below (R-117 (b)'s tail ray); the other builds keep hab's function order, so their DXIL stays hab's
 #define TAIL_OPEN_TIMES * tail_open
-#if defined(PATH_TEST_ROWS) && !defined(PATH_TAIL_SKY) && !defined(MUTANT_TAIL_X3) && !defined(MUTANT_TAIL_COIN)
+#if defined(PATH_TEST_ROWS) && !defined(MUTANT_TAIL_X3)
 #define TAIL_SKY_ASKED ((lights_in_bounce & LIGHTS_TAIL_SKY) != 0u)
 #else
 #define TAIL_SKY_ASKED true
 #endif
 #else
 #define TAIL_OPEN_TIMES
+#endif
+// R-1815 (d_r1815_1216.md rev 2 (a)): a path's last surface that nothing answers (no screen, own cache or SHaRC) adds its
+// own sun and lights, then one more ray: a miss brings the sky, a hit the screen's, the own cache's or SHaRC's answer
+// under the same length gates, else nothing (PATH_SEGMENT: PATH_VERTICES = PATH_BOUNCES + 1). src: RTXPT 1.9.0
+// PathTracerHandleHit.hlsli:361-376 (the cache asked at the stopping hit), :396-414 (then clean truncation), PathTracer.hlsli
+// :36-41; SHaRC 1.8.3 Integration.md:143. dev: the segment's sky at MIS weight 1 (our sky has no NEE, escaping rays only).
+// The controls keep hab's loop bound (the same tokens).
+#if defined(CONTROL_PATH_TAIL_KEPT) || defined(MUTANT_TAIL_X3) || defined(LAB_PATH_END_NO_SEGMENT)
+#define PATH_VERTICES PATH_BOUNCES
+#define RELEARN_VERTEX_AND
+#else
+#define PATH_SEGMENT
+#define PATH_VERTICES (PATH_BOUNCES + 1u)
+// ours: CACHE_RELEARN has no SDK counterpart; a relearned segment hit would end with nothing and train its cell dark,
+// RTXPT's reason for not depositing the stopping vertex (PathTracerSHaRC.hlsli:186-189). So the segment never relearns.
+#define RELEARN_VERTEX_AND vertex <= PATH_BOUNCES &&
 #endif
 #if defined(PATH_SHORT_RANGE) || defined(PATH_TEST_ROWS)
 #define SHORT_GO_ON(value) value,
@@ -1094,7 +1115,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
   float3 radiance_before = 0.f;
 #endif
   [loop]
-  for (uint vertex = 0u; vertex <= PATH_BOUNCES; ++vertex) {
+  for (uint vertex = 0u; vertex <= PATH_VERTICES; ++vertex) {
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
@@ -1173,7 +1194,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // kept them until it was dropped, as only a path that found no light there adds to it. The light from out of sight never
     // followed a change, the count of bounces among them (ATN: Bounces showed nothing). Not the reflections': a mirror's one
     // ray a frame, no history, no filter, showed each re-rolled hit as a warm dot jumping about a paused picture (ATN: water).
-    const bool relearn = may_relearn && Random(uint4(seed, frame, DIM_PATH_RELEARN + path * 32u + vertex * 2u)) < CACHE_RELEARN;
+    const bool relearn = may_relearn && RELEARN_VERTEX_AND Random(uint4(seed, frame, DIM_PATH_RELEARN + path * 32u + vertex * 2u)) < CACHE_RELEARN;
     // No cached answer for a ray shorter than its cell (as SHaRC's): the cell may be the ray's own start's.
     // The Light Bounce's paths (`may_relearn`): a first surface the screen answers keeps its normal too. Without it ReSTIR GI
     // moved such a sample with a Jacobian of 1 and without ContactShade's re-scale, as if it were the sky (PT DI step 2's
@@ -1210,6 +1231,10 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       break;
     }
 #endif
+#if defined(PATH_SEGMENT)
+    // The extra segment's hit: the screen's or a cache's answer above, else nothing (no NEE, no emission, no next ray).
+    if (vertex > PATH_BOUNCES) break;
+#endif
     const float3 albedo = HitAlbedo(position, normal);
     const float offset = SurfaceOffset(distance(position, Camera()));
     const float3 surface = position + normal * offset;
@@ -1240,22 +1265,18 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
                            * (screen_route ? 1.f : 0.f)
 #endif
         ;
-    // R-117 (b) (gi_route_1208.md 3.1, ATN Q50): the tail's open share. At the last vertex the path adds its surface's
-    // base colour x KeptShade, the light of an open surface in shade (ATN's debug29 unseen-surface model); inside a
-    // closed space the truth is ~0 (closed harness boxes x9.46 at 1 bounce). V: the ray the loop would trace next (its
-    // origin, leaf / cloth pass and direction draws, unused at the last vertex today) finds no surface within
-    // FirstRange, PT Ambient's open-sky reach (a deviation from the next ray's bounce_range: the tail stands for its
-    // open shade). ours: no NVIDIA tracer has a tail model (RTXPT PathTracerHandleHit.hlsli:395-414 truncates cleanly,
-    // arm C2); V is the paths' own visibility, SURFACE_OCCLUDED.
+    // R-117 (b) (gi_route_1208.md 3.1, ATN Q50), Sky Light at Path End: the tail's open share. At the last vertex the path
+    // adds its surface's base colour x KeptShade, the light of an open surface in shade (ATN's debug29 unseen-surface
+    // model); inside a closed space the truth is ~0 (closed harness boxes x9.46 at 1 bounce). V: the ray the loop traces
+    // next (its origin, leaf / cloth pass and direction draws: the extra segment's) finds no surface within FirstRange,
+    // PT Ambient's open-sky reach (a deviation from the next ray's bounce_range: the tail stands for its open shade).
+    // ours: no NVIDIA tracer has a tail model (RTXPT PathTracerHandleHit.hlsli:395-414 truncates cleanly); V is the
+    // paths' own visibility, SURFACE_OCCLUDED. Asked, it takes the extra segment's place (R-1815, below).
 #if defined(TAIL_SKY_ASKED)
     float tail_open = 1.f;
     if (vertex == PATH_BOUNCES && TAIL_SKY_ASKED) {
 #if defined(MUTANT_TAIL_X3)
       tail_open = 3.f;
-#elif defined(MUTANT_TAIL_COIN)
-      tail_open = (Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u + 1u)) < 0.5f) ? 1.f : 0.f;
-#elif defined(LAB_TAIL_OPEN)
-      tail_open = LAB_TAIL_OPEN;
 #else
       const bool tail_through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
       const float3 tail_direction = CosineDirection(tail_through ? -normal : normal,
@@ -1274,9 +1295,21 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     } else {
       probe_deeper += throughput * emitted;
     }
+#if defined(CONTROL_PATH_TAIL_KEPT)
     if (vertex == PATH_BOUNCES) probe_deeper += throughput * albedo * shade.rgb TAIL_OPEN_TIMES;
+#elif defined(TAIL_SKY_ASKED)
+    if (vertex == PATH_BOUNCES && TAIL_SKY_ASKED) probe_deeper += throughput * albedo * shade.rgb * tail_open;
 #endif
+#endif
+    // N0 (LAB_PATH_END_NO_SEGMENT) takes branch (b)'s cache rule: the cut vertex is not deposited (RTXPT's training skips
+    // the stopping vertex, PathTracerSHaRC.hlsli:186-189), unless a request's Sky Light at Path End ends the path there.
+#if defined(LAB_PATH_END_NO_SEGMENT) && defined(TAIL_SKY_ASKED)
+    if (!unseen && (vertex < PATH_BOUNCES || TAIL_SKY_ASKED)) {
+#elif defined(LAB_PATH_END_NO_SEGMENT)
+    if (!unseen && vertex < PATH_BOUNCES) {
+#else
     if (!unseen) {
+#endif
       unseen = true;
 #if defined(UNSEEN_IN_GROUP)
       const UnseenSurface first_unseen = {position, normal, throughput, radiance};
@@ -1288,10 +1321,28 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       radiance_before = radiance;
 #endif
     }
+#if defined(CONTROL_PATH_TAIL_KEPT)
     if (vertex == PATH_BOUNCES) {
       radiance += throughput * (emitted + albedo * shade.rgb TAIL_OPEN_TIMES);
       break;
     }
+#else
+#if defined(TAIL_SKY_ASKED)
+    // hab's tail (MUTANT_TAIL_X3's x 3, Sky Light at Path End's x V) in the extra segment's place, never beside it: the
+    // tail stands for the sky that segment brings (opus X5).
+    if (vertex == PATH_BOUNCES && TAIL_SKY_ASKED) {
+      radiance += throughput * (emitted + albedo * shade.rgb * tail_open);
+      break;
+    }
+#endif
+#if defined(LAB_PATH_END_NO_SEGMENT)
+    if (vertex == PATH_BOUNCES) {
+      radiance += throughput * emitted;
+      break;
+    }
+#endif
+#endif
+    // The last vertex (PATH_SEGMENT) goes on as every other: its draws below aim the extra segment.
     radiance += throughput * emitted;
     throughput *= albedo;
     const bool through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
