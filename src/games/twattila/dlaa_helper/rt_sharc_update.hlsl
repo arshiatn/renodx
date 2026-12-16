@@ -56,7 +56,15 @@ void main(uint3 block : SV_DispatchThreadID) {
     const float3 hit_normal = HitNormal(record_index, query.CommittedPrimitiveIndex(), direction, query.CommittedObjectToWorld3x4());
     const SharcHitData sharc_hit = {position, hit_normal};
     float3 known;
+    // R-938 (d_r938_1216.md 4.1, A13): a segment within its reach takes no screen or cache answer, as the paths' (rt_path.hlsli
+    // PathRadiance): its surface takes the unseen route below and the path goes on. src: SHaRC 1.8.3 docs\Integration.md:143
+    // (a segment shorter than a voxel goes on tracing). An official form at ~0.01 ms (4 % of the texels), so in without
+    // asking (ATN 12-16). CONTROL_CONTACT_SHADE / CONTROL_SHARC_UPDATE_SCREEN_ANY (tests only): the screen at any length.
+#if defined(CONTROL_CONTACT_SHADE) || defined(CONTROL_SHARC_UPDATE_SCREEN_ANY)
     if (HitLight(position, hit_normal, known)) {
+#else
+    if (query.CommittedRayT() > SCREEN_REACH(position) && HitLight(position, hit_normal, known)) {
+#endif
       SharcUpdateHit(sharc, state, sharc_hit, SharcInput(known), Random(uint4(id, frame, DIM_SHARC_HIT + vertex * 2u)));
       break;
     }

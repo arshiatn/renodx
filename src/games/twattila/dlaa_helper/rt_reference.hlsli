@@ -121,14 +121,17 @@ static const uint REF_BATCH = 16u;
 // A slice's variants (its word's low byte): `full` (the effect's integral, the reference's own start and the game's values),
 // `same_start` (the effect's own start and normal: isolates everything after the start), `furnace` (every surface albedo
 // ref_parameters[0].x, lit by ref_parameters[0].y, no sun, sky or lights: G1), `lout` (the light leaving each texel's own
-// surface under the screen route's cut: G5), `contact` (`full` with the helper's ContactShade on the first ray: the model
-// variant that tells that named model delta from the estimator, I2), `same_route` (`contact` with the helper's route model:
-// a surface the screen or the cache knows sends their light, an unseen one its sun (one ray to the centre) and its first
-// 32 lights and goes on path_bounces surfaces; the last surface's own sun and lights, then one more ray (RTXPT; R-1815,
-// rt_path.hlsli PATH_SEGMENT; CONTROL_PATH_TAIL_KEPT: ending as its base colour x KeptShade); past the first vertex the sky
-// is SkyLight's x SkyCalibration at the surface left; the design's 1.2: the candidate against it is the estimator alone,
-// `contact` against it the routes' model), `contact_sky` (`contact` with the helper's sky past the first vertex,
-// PathRadiance's SkyLight x SkyCalibration: the sky model alone, Kept Cube's or the learned scale's).
+// surface under the screen route's cut: G5), `contact` (`full` with the helper's ContactShade before R-938 on the first
+// ray, RefContactShade: the model variant that tells that named model delta from the estimator, I2), `same_route` (the
+// helper's route model: a surface the screen or the cache knows sends their light, since R-938 only past its reach
+// (CacheReach), an unseen one its sun (one ray to the centre) and its first 32 lights and goes on path_bounces surfaces;
+// the last surface's own sun and lights, then one more ray (RTXPT; R-1815, rt_path.hlsli PATH_SEGMENT;
+// CONTROL_PATH_TAIL_KEPT: ending as its base colour x KeptShade); past the first vertex the sky is SkyLight's x
+// SkyCalibration at the surface left; the design's 1.2: the candidate against it is the estimator alone, `contact`
+// against it the routes' model; CONTROL_CONTACT_SHADE: `same_route_old`'s), `contact_sky` (`contact` with the helper's
+// sky past the first vertex, PathRadiance's SkyLight x SkyCalibration: the sky model alone, Kept Cube's or the learned
+// scale's), `same_route_old` (the route model before R-938, d_r938_1216.md 4.2: the fade on the first ray and a known
+// answer at any length, the cache from a cell's size away; rt_d3d12.hpp asks `same_route` for it in R-938's control).
 static const uint REF_FULL = 0u;
 static const uint REF_SAME_START = 1u;
 static const uint REF_FURNACE = 2u;
@@ -141,6 +144,7 @@ static const uint REF_CONTACT_SKY = 6u;
 // (i) unshadowed, `particle_shadowed` (ii) x RefLightReaches' visibility (RefParticleLight).
 static const uint REF_PARTICLE = 7u;
 static const uint REF_PARTICLE_SHADOWED = 8u;
+static const uint REF_SAME_ROUTE_OLD = 9u;
 // Its synthetic control (the word's bit 8): the reference x ref_parameters[1].x.
 static const uint REF_SCALED = 256u;
 // The word's bit 9 (RENODX_TW_REF_DIRECT): each sample also brings the texel's own direct light of the first BOUNCE_LIGHTS
@@ -644,6 +648,18 @@ float3 RefEmitted(float3 hit, float3 normal, uint record_index, float3 albedo, b
   return albedo * emitted;
 }
 
+// The helper's fade before R-938 (rt_path.hlsli ContactShade, CONTROL_CONTACT_SHADE's) for the model variants that keep it
+// in every build: `contact`, `contact_sky`, `same_route_old` (d_r938_1216.md 4.2) [OURS O5: the reference's own copy, so
+// the control's models stay]. R-938's control build takes the helper's own.
+#if defined(CONTROL_CONTACT_SHADE)
+#define RefContactShade ContactShade
+#else
+float RefContactShade(float hit_distance) {
+  if ((reuse_tests & REUSE_TEST_NO_CONTACT) != 0u) return 1.f;
+  return saturate(hit_distance / 0.3f);
+}
+#endif
+
 // The light arriving at `origin` along `direction` (the integral's Li): Russian roulette after REF_ROULETTE_FROM vertices,
 // REF_MAX_VERTICES at most (a path cut there counted in `cut`); one sun disk point and every local light at each vertex;
 // an escape brings the game's sky at the surface it left (RefSky; none from the first ray without Path-Traced Ambient,
@@ -651,7 +667,7 @@ float3 RefEmitted(float3 hit, float3 normal, uint record_index, float3 albedo, b
 // the furnace's box has no sky); a hit `inside` a solid (RefNearest's) is counted in `inside` and, with REF_INSIDE_DARK,
 // ends it with no light there.
 // The first ray reaches `first_range` (the integral's), the rest 10 km. `contact`: the
-// first ray's hit's light (and all beyond it) x ContactShade (the `contact` variant). `helper_sky`: past the first vertex
+// first ray's hit's light (and all beyond it) x RefContactShade (the `contact` variant). `helper_sky`: past the first vertex
 // the sky as the helper's paths take it (PathRadiance: SkyLight x SkyCalibration at the surface left; `contact_sky`).
 float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float first_range, bool furnace, bool contact, bool helper_sky,
                    uint2 texel, uint sample_index, inout uint overflow, inout uint cut, inout uint inside) {
@@ -678,7 +694,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
       if ((ref_word & REF_INSIDE_DARK) != 0u) break;
     }
     const float3 hit = origin + direction * hit_distance;
-    if (contact && vertex == 0u) throughput *= ContactShade(hit_distance);
+    if (contact && vertex == 0u) throughput *= RefContactShade(hit_distance);
     const float3 albedo = furnace ? ref_parameters[0].xxx : HitAlbedo(hit, normal);
     const float2 sun_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
     radiance += throughput * RefEmitted(hit, normal, record_index, albedo, furnace, sun_point, overflow);
@@ -711,9 +727,10 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
 // `same_route`'s light arriving at `origin` along `direction`: the helper's route model (rt_path.hlsli PathRadiance's, the
 // design's 1.2) with the reference's own numbers, starts and uncapped visibility. An escape: the sky as SkyLight x
 // SkyCalibration at the surface the ray left (the first ray's at `origin_normal`, blocked by grass within
-// GRASS_AMBIENT_RANGE); a hit x ContactShade on
-// the first ray; a surface the screen shows (or the cache knows, but CACHE_RELEARN of them, from a cell's size away)
-// sends HitLight's; an unseen one SunLit's (its one ray to the sun's centre) and its first TORCH_LIGHT_COUNT lights
+// GRASS_AMBIENT_RANGE); a surface the screen shows (or the cache knows, but CACHE_RELEARN of them) past its reach
+// (rt_path.hlsli PathRadiance's rule since R-938: SCREEN_REACH, CacheReach) sends HitLight's; `old_route`
+// (`same_route_old`; CONTROL_CONTACT_SHADE's `same_route`): the first ray's hit x RefContactShade and HitLight's at any
+// length, the cache from a cell's size away; an unseen one SunLit's (its one ray to the sun's centre) and its first TORCH_LIGHT_COUNT lights
 // (where UnseenLight takes them: their exact sum, LocalLights' two picks' mean or T2's TorchLight) and goes on
 // path_bounces surfaces: the last surface's own sun and lights, then one more ray (RTXPT; R-1815, rt_path.hlsli
 // PATH_SEGMENT: its miss the sky, its hit HitLight without relearn, else nothing; CONTROL_PATH_TAIL_KEPT and
@@ -723,7 +740,8 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
 // f23d665ca, whose TorchLight covers every light), not a fixed 32, because a fixed 32 would cut 8 of night40's 40
 // lights that the T2 candidate sums: a bias by construction, not a finding.
 // Every surface two-sided, as the helper's HitNormal (RefNearest's `inside` unused: the route model, not the integral).
-float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, float first_range, uint2 texel, uint sample_index, inout uint overflow) {
+float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, float first_range, bool old_route, uint2 texel, uint sample_index,
+                        inout uint overflow) {
   float3 radiance = 0.f;
   float3 throughput = 1.f;
   float3 leaving_normal = 0.f;  // past the first vertex: the surface the ray left
@@ -750,14 +768,19 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
       break;
     }
     const float3 hit = origin + direction * hit_distance;
-    if (vertex == 0u) throughput *= ContactShade(hit_distance);
+    if (old_route && vertex == 0u) throughput *= RefContactShade(hit_distance);
 #if defined(PATH_SEGMENT)
     const bool relearn = vertex <= path_bounces && RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
 #else
     const bool relearn = RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
 #endif
     float3 light_there;
+#if defined(CONTROL_CONTACT_SHADE)
     if (HitLight(hit, normal, light_there, !relearn && hit_distance >= CacheCellSize(hit))) {
+#else
+    if (old_route ? HitLight(hit, normal, light_there, !relearn && hit_distance >= CacheCellSize(hit))
+                  : (hit_distance > SCREEN_REACH(hit) && HitLight(hit, normal, light_there, !relearn && hit_distance > CacheReach(hit)))) {
+#endif
 #if !defined(CONTROL_REF_SEEN_TORCH_T2)
       overflow += ref_seen_overflow;
       ref_seen_overflow = 0u;
