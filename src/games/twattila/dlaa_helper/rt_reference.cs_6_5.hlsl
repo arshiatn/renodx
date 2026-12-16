@@ -379,7 +379,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       } else if (variant == REF_SAME_ROUTE) {
         // The helper's route model: two-sided as its HitNormal (an inside start lit as the helper lights it). R-938's
         // control: the route model before R-938 (rt_d3d12.hpp asks `same_route` for `same_route_old` here).
-        sum += float4(direct + RefRouteIncoming(origin, RefCosineDirection(normal, u), normal, first_range, true, id.xy, sample_index, overflow), 1.f);
+        sum += float4(direct + RefRouteIncoming(origin, RefCosineDirection(normal, u), normal, first_range, id.xy, sample_index, overflow), 1.f);
 #else
       } else if (variant == REF_SAME_ROUTE || variant == REF_SAME_ROUTE_OLD) {
         // The helper's route model: two-sided as its HitNormal (an inside start lit as the helper lights it); R-938's
