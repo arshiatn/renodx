@@ -238,6 +238,7 @@
 - [ ] 18:5x: R-1885: ATN 18:5x: the 12-07 crash goes in Sol's zip (crash_1.3.56: dump + log; 1.3.56, no PerfFix, no plugin; sound code Attila+36ff893, call chain via the PerfFix / Sound Guard spot) + a crash paragraph in Sol's text (v4, 1989 chars). Sol zip sha 00a4f760 (1,032,286 B). Copy-ready texts: Downloads\Sol_message_20261216.txt / Caesar_message_20261216.txt. ATN sends everything when back home (after his OK on the texts). Owner: ATN.
 - [x] 19:0x: R-1926 DONE = conforms (boiling filter ON 0.2 = official ReSTIR GI default, RR-blind like NVIDIA's samples; U9n takes the whole ReSTIR PT RR set if its reservoirs become PT-shaped). ATN 18:5x: paper designs may be Fable xHigh writes + one Opus check + dry run. Owner: coord.
 - [ ] 19:0x: R-938 finish round done (finish_1216.md): B-2 NAMED 14/16, B-2n NAMED 6/6, B-1 R4 done (INVALID only n1); n1 Opus check running; B-6 floor + B-7 spec Fable ruling running (designs\fable_r938_b6_b7_1216.md) then Opus check, then B-6 re-judge (reader) + B-7 build / run after ATN's games. Owner: coord.
+- [x] 19:1x: R-1885: FrameBridge auto-off MERGED (fb_off_1216 5fa6f42d7 -> atn-mods 83ca9caf8; addon64 + addon32 + tw_start_files PASS; worktree, local + origin branch deleted). Open check (next game batch or S28 source): whether Sol's S28 start window rewrites settings.txt at start (worst case our write has no effect and the old warning shows). Owner: coord.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
