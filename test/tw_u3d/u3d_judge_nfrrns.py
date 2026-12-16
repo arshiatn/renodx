@@ -1,5 +1,6 @@
 """U3d judge for B11 (NF-U3d), B13 (RR-U3d) and B14 (NS-U3d): b_u3d_1215.md 5.5, 5.7, 5.8 and 5.9 (R-1865); fix round of
-fable_u3d_judge_1216.md / opus_u3d_judge_check_1216.md (M2, M3, M5 / A3, M9, S1, S10, S11, A1, A4, N3).
+fable_u3d_judge_1216.md / opus_u3d_judge_check_1216.md (M2, M3, M5 / A3, M9, S1, S10, S11, A1, A4, N3); follow-ups F1, F7,
+F9 of opus_u3d_judge_fix_check_1216.md.
 
 Usage: python -I u3d_judge_nfrrns.py <nf|rr|ns> <pins.json> <job folder>
 Lines, pins, logs and exit codes: u3d_common.py (0 PASS, 1 FAIL, 2 INVALID, 3 UNJUDGED; a crash or no verdict line =
@@ -9,11 +10,15 @@ from u3d_common.ATN only: "rr_families" (7.3), "chance" (7.4), "ns_off_two_sided
 Helper logs: every run names its helper log; each is read by u3d_common.run_problems (the one run rule, S1 + A1 + M2):
 a module run logs hab's mode line with " +pt_module set=rr row=<row> arm=<arm>" in every enters / kernels line (the
 default row, all reuse rows off = F Medium, is "medium"); a control-build, parent or off-route run has a kernels line
-and no "+pt_module" (the parent: hab's own line). One "enters" line a run, no "RR profile off" line; the runs of one cell
-share their entry frame (5.0). A run off that = INVALID for its bars. Every judged number must be finite (M5).
+and no "+pt_module" (the parent: hab's own line). One "enters" line a run, no "leaves" / "waits" before entry + the
+run's mode-frame count (F1: NF 120; RR the row's "frames"; NS from the capture window), no "RR profile off" line; the runs
+of one cell share their entry frame and their first "leaves" frame (5.0). A run off that = INVALID for its bars. Every
+judged number must be finite (M5).
 
 nf (B11; 5.5 + its notes). Builds u3d and ctl (CONTROL_RR_PROFILE_OFF of the same commit).
-  nf_summary.jsonl: nf_fx12b.ps1's summarise output, one JSON a row (a row named twice: the last line, its re-run), with
+  nf_summary.jsonl: nf_fx12b.ps1's summarise output, one JSON a row (a row named twice: the last line, its re-run, is
+  judged; the first try stays in the file and must show an "entry" that differs from its cell's, else INVALID; a row
+  named three times = INVALID: 5.0's one re-run is for an entry mismatch only, F9), with
   "entry" (the helper log's entry frame: it must equal the log's "enters" frame) and "per_frame" extended to [frame,
   mean luminance of the finite texels, largest finite value, non-finite texels, InvalidPixelGuard hits], one entry a
   mode frame in order (mode frame k = entry k), every value finite (else INVALID). Rows "<arm>_<view>_<set>": arm
@@ -45,7 +50,8 @@ nf (B11; 5.5 + its notes). Builds u3d and ctl (CONTROL_RR_PROFILE_OFF of the sam
 
 rr (B13; 5.7 with d_g6 9.5's rules). Builds u3d, ctl, mut_tile_rng (MUTANT_PT_TILE_RNG).
   rr_runs.jsonl: one JSON a run: {"build", "arm", "column": D1 / D3, "mode": dlaa / quality, "scene" (c5's 7),
-  "set": A / B, "seed": 0-2, "log": "<helper log>", "metrics": {<the run's metrics.json, c5's form + the families>}}.
+  "set": A / B, "seed": 0-2, "frames": the run's mode-frame count (F1), "log": "<helper log>", "metrics": {<the run's
+  metrics.json, c5's form + the families>}}.
   The profile (u3d, fc, row medium) and the control (ctl, arm "ctl") run every column x mode x scene x set x seed; arm u
   (u3d, u) and the mutant (mut_tile_rng, u) run D1, dlaa, pins "rr_control_scene" (default cornell), set A, seeds 0-2.
   A run named twice, a malformed line or an unknown arm = INVALID.
@@ -66,7 +72,9 @@ ns (B14; 5.8). Builds u3d, ctl, parent.
   ns_rows.tsv: "cell<TAB>build<TAB>arm<TAB>row<TAB>run<TAB>pass<TAB>ms<TAB>helper log" a line, one a trace and pass;
   cell perf (4K Performance) / dlaa (4K DLAA) on the RR route, nrd / none off it, nrd_rerun / none_rerun = the off
   route's 3 more traces an arm (ATN 7.4); arm and row "-" for ctl, parent and off-route runs; pass "all" = the frame's
-  GPU time; ms a finite number (else INVALID). ns_regs.tsv: "kernel<TAB>registers<TAB>spill bytes", every module
+  GPU time; ms a finite number (else INVALID). job.log: one "pin ns_capture <first traced helper frame> <count>" line
+  (5.13's entry proof; F1): every trace's log needs entry <= first - 60 and no "leaves" / "waits" / second "enters" line
+  at or before first + count (its mode-frame count: first + count + 1 - entry). ns_regs.tsv: "kernel<TAB>registers<TAB>spill bytes", every module
   kernel and _omm twin: pins "module_kernels" names >= 10 before data (6 kernels + 3 _omm twins + the selection kernel,
   3.2; M3), each with a row; an empty ns_regs.tsv = INVALID.
   On (perf / dlaa): median(all) of (u3d, fc, medium) - median(all) of ctl <= 0.15 / 0.45 ms, else FAIL (to ATN).
@@ -117,8 +125,9 @@ pinned = uc.pin_problems(folder, pins, BUILDS) + uc.file_pin_problems(folder, __
 _logs = {}
 
 
-def log_check(log, want, frames=None):
-    """(problems, entry frame) of one helper log by u3d_common's one run rule; want = (set, row, arm) or None."""
+def log_check(log, want, frames):
+    """(problems, entry frame, first leaves frame) of one helper log by u3d_common's one run rule; want = (set, row, arm)
+    or None; frames = the run's mode-frame count (F1)."""
     key = (log, want, frames)
     if key not in _logs:
         body = uc.text(os.path.join(folder, log)) if isinstance(log, str) and log else ""
@@ -142,12 +151,13 @@ if bar == "nf":
     NF_ARMS = {"judged": ("judged", ("rr", "medium", "fc")), "arm0": ("judged", ("rr", "medium", "0")),
                "armt": ("judged", ("rr", "medium", "t")), "ref": ("control", None), "pos": ("control", None),
                "rerun": ("rerun", ("rr", "medium", "fc")), "rerunref": ("rerun", None)}
-    rows, malformed = {}, []
+    rows, tries, targets, malformed = {}, {}, {}, []
     for i, line in enumerate(uc.text(os.path.join(folder, "nf_summary.jsonl")).splitlines(), 1):
         if line.strip():
             try:
                 row = json.loads(line)
-                rows[str(row["row"])] = row  # a row named twice: its re-run (the last line) is judged
+                rows[str(row["row"])] = row  # a row named twice: its re-run (the last line) is judged (F9 below)
+                tries.setdefault(str(row["row"]), []).append(row)
             except (ValueError, KeyError, TypeError):
                 malformed.append(f"nf_summary.jsonl line {i} is not a JSON row with 'row' (N3)")
     problems = {(view, s): list(pinned) + malformed + ([] if rows else ["no nf_summary.jsonl rows"])
@@ -162,11 +172,11 @@ if bar == "nf":
                 problems[key].append(f"row name {name!r} is not <arm>_<view>_<set> (N3)")
             continue
         side, want = NF_ARMS[arm]
-        target = rerun_problems[view] if side == "rerun" else problems[view, side]
+        target = targets[name] = rerun_problems[view] if side == "rerun" else problems[view, side]
         pf = row.get("per_frame") if isinstance(row, dict) else None
-        logged, entry = log_check(f"{name}_helper.log", want, NF_FRAMES)
+        logged, entry, leave = log_check(f"{name}_helper.log", want, NF_FRAMES)
         own = list(logged)
-        entries[view][name] = entry
+        entries[view][name] = (entry, leave)
         if not isinstance(pf, list) or len(pf) != NF_FRAMES:
             own.insert(0, f"{name}: {len(pf) if isinstance(pf, list) else 'no'} mode frames (want {NF_FRAMES})")
         elif not all(isinstance(f, list) and len(f) == 5 and uc.finite(*f) and f[3] >= 0 and f[4] >= 0 for f in pf):
@@ -189,6 +199,12 @@ if bar == "nf":
             "R": math.inf if any(f[3] + f[4] for f in pf[60:120]) else big[1] / big[0], "D": mean["111"] / mean["61"]}
         print(f"         {name}: R {s['R']:.4f}, D {s['D']:.5f}, mean(120) / mean(9) {ratio(mean['120'], mean['9']):.5f}, "
               f"mean(91-120) / mean(31-60) {ratio(mean['91'], mean['31']):.5f}, non-finite or guard frames {bad[:5]}")
+    for name, lines in tries.items():  # F9: one re-run a row, and only for an entry mismatch (5.0, 5.13)
+        cell = {m[0] for m in entries[name.split("_")[1]].values() if m[0] is not None} if name in targets else set()
+        first = lines[0].get("entry") if isinstance(lines[0], dict) else None
+        if name in targets and len(lines) > 1 and (len(lines) > 2 or not uc.finite(first) or first in cell):
+            add_once(targets[name], [f"{name}: {len(lines)} lines, first try's entry {first!r} (cell {sorted(cell)}): 5.0's one re-run"
+                                     " is for an entry mismatch only (F9)"])
     for view in VIEWS:
         differ = uc.entry_problems(entries[view], f"NF {view}")  # 5.0: one entry frame a cell (one re-run, else UNJUDGED)
         for side in ("judged", "control"):
@@ -297,9 +313,9 @@ elif bar == "rr":
     groups, entries = {}, {}
     for r in runs:
         key, where = (r["build"], r["arm"]), "control" if r["arm"] == "u" else r["column"]
-        own, entry = log_check(r.get("log"), want_log[key])
+        own, *mark = log_check(r.get("log"), want_log[key], r.get("frames"))
         add_once(problems[where], own)
-        entries.setdefault((r["column"], r["mode"], r["scene"]), {})[str(r.get("log"))] = entry
+        entries.setdefault((r["column"], r["mode"], r["scene"]), {})[str(r.get("log"))] = tuple(mark)
         g = groups.setdefault((key, r["column"], r["mode"], r["scene"], r["set"]), {})
         if r["seed"] in g:
             problems[where].append(f"{' '.join(key)} {r['column']} {r['mode']} {r['scene']} set {r['set']} seed {r['seed']} twice")
@@ -395,6 +411,11 @@ else:
     if not lines:
         for c in CELLS:
             problems[c].append("no ns_rows.tsv rows")
+    capture = set(re.findall(r"\bpin ns_capture (\d+) (\d+)\s*$", uc.text(os.path.join(folder, "job.log")), re.M))
+    first, count = map(int, next(iter(capture))) if len(capture) == 1 else (None, None)
+    if first is None:
+        for c in CELLS:
+            problems[c].append(f"job.log holds {len(capture)} distinct 'pin ns_capture <first> <count>' lines (want one: 5.13, F1)")
 
     def home(cell):
         """The problem list a cell's rows report to (a *_rerun cell: its off route's re-run list)."""
@@ -420,10 +441,13 @@ else:
         slot[run] = ms
         logs[cell, build, arm, row, run] = log
     entries = {}
-    for (cell, build, arm, row, run), log in logs.items():
-        own, entry = log_check(log, ("rr", row, arm) if build == "u3d" and cell in BUDGET else None)
-        add_once(home(cell), own)
-        entries.setdefault(cell, {})[log] = entry
+    for (cell, build, arm, row, run), log in logs.items():  # 5.13's entry proof: entry <= first - 60, mode through first + count
+        enters = [k["frame"] for k in uc.mode_lines(uc.text(os.path.join(folder, log)) if log else "") if k["word"] == "enters"]
+        frames = first + count + 1 - enters[0] if first is not None and len(enters) == 1 else None
+        own, *mark = log_check(log, ("rr", row, arm) if build == "u3d" and cell in BUDGET else None, frames)
+        late = [f"{log}: entry {enters[0]} after the capture's first frame {first} - 60 (5.13)"] if frames is not None and enters[0] > first - 60 else []
+        add_once(home(cell), own + late)
+        entries.setdefault(cell, {})[log] = tuple(mark)
     for cell, e in entries.items():  # 5.0: the runs of a cell share their entry frame
         add_once(home(cell), uc.entry_problems(e, f"NS {cell}"))
     for group, passes in times.items():

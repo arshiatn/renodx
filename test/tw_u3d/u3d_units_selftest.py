@@ -6,7 +6,11 @@ Usage: python -I -B u3d_units_selftest.py <empty temp folder>
 Exit 0 when every case gives its expected verdicts and exit code. B5's table is typed here from b_u3d_1215.md 5.3, not
 imported from the judge, so a wrong literal in either reads WRONG. The helper logs use hab's own mode line
 (rt_d3d12.hpp:6919-6920 at 639058461) with the U3d build's tokens; HAB_LOG is a block of a real helper log.
-Fix-round cases (Fable M2-M5, S2-S5, N3, N8, N9; Opus A1, A2): each plants the hole the 12-16 checks found.
+Fix-round cases (Fable M2-M5, S2-S5, N3, N8, N9; Opus A1, A2): each plants the hole the 12-16 checks found. The fix
+check's follow-ups (opus_u3d_judge_fix_check_1216.md section 4): F1 (b1_mid_leave, b1_no_run_frames, b6_lookkey_mid_leave,
+b8_mid_leave; common_frames_required, common_cell_marks), F2 (b6_unexplained_reentry, b6_off_line; the good smoke log
+re-enters on three event frames), F7 (b1_no_job_pin); MUTANTS: one judge edit a fix, each must turn >= 1 of its cases
+WRONG (killed, u3d_selftest_copy.py).
 """
 import hashlib
 import json
@@ -15,21 +19,25 @@ import struct
 import subprocess
 import sys
 
+sys.dont_write_bytecode = True
 TEMP = sys.argv[1]
 HERE = os.path.dirname(os.path.abspath(__file__))
 JUDGE = os.path.join(HERE, "u3d_judge_units.py")
+sys.path.insert(0, HERE)
+import u3d_selftest_copy as sc  # noqa: E402
 SDK = {"restirpt_cpp": "D:/Dev/renodx/build/downloads/rtxdi/extracted/RTXDI-Library-b67f61cd/Source/ReSTIRPT.cpp",
        "user_interface_cpp": "C:/Users/arshi/.claude/projects/D--Dev-renodx/tools/nvsdk/RTXDI/Samples/FullSample/Source/UserInterface.cpp"}
 BUILDS = {"u3d": "AAAA0001", "ctl_nonrr": "AAAA0002", "ctl_keep_history": "AAAA0003"}
 PINS = {"builds": BUILDS, "harness": "1D80247B", "dlssd": "B49435AE"}
-GOOD_LOG = "".join(f"06:00:00 pin {b} helper {h} harness 1D80247B dlssd B49435AE\n" for b, h in BUILDS.items())
+GOOD_LOG = "".join(f"06:00:00 pin {b} helper {h} harness 1D80247B dlssd B49435AE\n" for b, h in BUILDS.items()) + \
+    "06:00:00 pin job units_job.ps1 C0FFEE01\n"  # F7
 ARMS, ROWS = ["fc", "s", "0", "u", "t", "i"], ["medium", "matched", "near", "lean", "raytraced", "basic"]
 EVENTS = ["entry", "cut", "size", "stream", "scene", "gap", "new_scene", "rr_away_back", "removal", "recording_load", "row_switch"]
 CENSUS = {"1080p": [1920, 1080], "1440p": [2560, 1440], "4k": [3840, 2160]}
 BARS = {"sdk": SDK, "unit_offset": 0, "neighbor_offset_count": 8192, "b5_cell": {"render": [1920, 1080], "rays": 1, "bounces": 3},
         "arms": ARMS, "rows": ROWS, "key_runs": ["key_half"], "module_runs": ["mod_a", "mod_b"], "events": EVENTS,
         "smoke_run": "smoke", "control_run": "keep", "lookkey_run": "key_half", "moving_run": "moving", "census": CENSUS,
-        "prev_gbuffer_bytes_per_texel": 0}
+        "prev_gbuffer_bytes_per_texel": 0, "run_frames": 100}  # F1: the side runs' mode-frame count
 # A real helper log's block (hab's form, Log Details on): waits before the entry, the entry's kernels line, the replay's end.
 HAB_LOG = ("[TW ray tracing] Unified mode GI waits at frame 0: no primary.\n"
            "[TW ray tracing] Static BLASes: 5 meshes, 0 MB in 2 pool chunks of 32 MB (as buffers of their own 0 MB).\n"
@@ -111,8 +119,11 @@ def kernels(module=True, row="medium", arm="fc", twin="rt_path_one_unified", fra
     return f"[TW ray tracing] Unified mode GI {word} at frame {frame}: {tail}.\n"
 
 
+EV_FRAME = {e: 20 + 10 * i for i, e in enumerate(EVENTS)}  # the helper frame of each event's first module frame
+
+
 def smoke_line(event, m0=1, m2=1, dup=0, smooth="0", tail=None):
-    return f"PTSMOKE event={event} " + (tail or f"frame=1 maxM0={m0} maxM2={m2} maxDup={dup} maxSmooth={smooth}") + "\n"
+    return f"PTSMOKE event={event} " + (tail or f"frame={EV_FRAME.get(event, 1)} maxM0={m0} maxM2={m2} maxDup={dup} maxSmooth={smooth}") + "\n"
 
 
 def census_log(w, h, matched=False):
@@ -123,7 +134,10 @@ def census_log(w, h, matched=False):
             + (f"PTALLOC selection {pitch * 16}\n" if matched else ""))
 
 
-SMOKE = (kernels() + "".join(smoke_line(e) for e in EVENTS) + kernels(row="lean", word="kernels", frame=40)
+LEAVE = "[TW ray tracing] Unified mode GI leaves at frame {}: no primary.\n"
+# F2: RR away and back, the removal and the recording load re-enter on their events' frames (hab :5953)
+REENTER = "".join(LEAVE.format(EV_FRAME[e] - 5) + kernels(frame=EV_FRAME[e]) for e in ("rr_away_back", "removal", "recording_load"))
+SMOKE = (kernels() + "".join(smoke_line(e) for e in EVENTS) + kernels(row="lean", word="kernels", frame=40) + REENTER
          + "[TW ray tracing] pt_module memory 1.675 GB\nPTSMOKE nonfinite=0\n")
 
 
@@ -298,6 +312,26 @@ CASES = {
                                     + f"PTALLOC twin_gi_reservoirs 0 released\nPTALLOC twin_gi_reservoirs {3840 * 2160 * 64} allocated\n"}), {}),
     "b8_no_kernels_line": ("B8", write("b8_no_kernels_line", files={"census_1440p_matched_helper.log": census_log(2560, 1440, True).split("\n", 1)[1]}),
                            {"census_1440p_matched": "INVALID"}),  # S1
+    # ---- the fix check's follow-ups (opus_u3d_judge_fix_check_1216.md section 4) ----
+    "b1_mid_leave": ("B1", write("b1_mid_leave", files={"mod_a_helper.log": kernels() + LEAVE.format(20)}), {"mod_a": "INVALID"}),  # F1
+    "b1_no_run_frames": ("B1", write("b1_no_run_frames", bars={k: x for k, x in BARS.items() if k != "run_frames"}), ALL("B1")),  # F1
+    "b6_lookkey_mid_leave": ("B6", write("b6_lookkey_mid_leave", files={"key_half_helper.log": kernels(False) + LEAVE.format(20)}),
+                             {"smoke": "INVALID"}),  # F1 (B6's side runs)
+    "b8_mid_leave": ("B8", write("b8_mid_leave", files={"census_1080p_helper.log": census_log(1920, 1080) + LEAVE.format(20)}),
+                     {"census_1080p": "INVALID"}),  # F1
+    "b6_unexplained_reentry": ("B6", write("b6_unexplained_reentry", files={"smoke_helper.log": SMOKE + LEAVE.format(125) + kernels(frame=130)}),
+                               {"smoke": "INVALID"}),  # F2: 130 is no event's frame
+    "b6_off_line": ("B6", write("b6_off_line", files={"smoke_helper.log": SMOKE + "[TW ray tracing] RR profile off: pt_reservoirs\n"}),
+                    {"smoke": "FAIL"}),  # F2: a piece lost at an event
+    "b1_no_job_pin": ("B1", write("b1_no_job_pin", log=GOOD_LOG.replace("06:00:00 pin job units_job.ps1 C0FFEE01\n", "")), ALL("B1")),  # F7
+}
+# mutant: (judge edits, the cases that must kill it); one a follow-up fix (F11: "a mutant per fix that the new cases kill")
+MUTANTS = {
+    "F1_side_frames_ignored": ([("u3d_common.py", "return counts.get(run) if isinstance(counts, dict) else counts", "return 1")],
+                               ("b1_mid_leave", "b6_lookkey_mid_leave", "b8_mid_leave")),
+    "F2_reentry_free": ([("u3d_judge_units.py", "[1:] if f not in frames]", "[1:] if False]")], ("b6_unexplained_reentry",)),
+    "F2_off_line_free": ([("u3d_judge_units.py", "for m in uc.OFF_LINE.findall(smoke)]", "for m in []]")], ("b6_off_line",)),
+    "F7_job_pin_optional": ([("u3d_common.py", "problems += [] if jobs else [", "problems += [] if True else [")], ("b1_no_job_pin",)),
 }
 
 # u3d_common's shared rules, run directly (each a snippet with its expected output word and exit code).
@@ -309,12 +343,20 @@ SNIPPETS = {
     "common_finite": ("import u3d_common as uc, math; assert uc.finite(1, 2.5) and not uc.finite(math.nan) and not uc.finite(None)"
                       " and not uc.finite(True) and not uc.finite(math.inf) and uc.not_finite({'a': 1, 'b': None}) == ['b']; print('finite ok')",
                       "finite ok", 0),  # M5
-    "common_hab_line": ("import u3d_common as uc; log = open(r'%s').read(); k = uc.kernel_lines(log); p, e = uc.run_problems(log, 'hab');"
+    "common_hab_line": ("import u3d_common as uc; log = open(r'%s').read(); k = uc.kernel_lines(log); p, e, l = uc.run_problems(log, 'hab', frames=212);"
                         " assert len(k) == 1 and not k[0]['module'] and k[0]['names'] == ['rt_path_one_unified', 'rt_reuse_boil_unified',"
-                        " 'rt_reuse_unified'] and p == [] and e == 186, (k, p, e);"
-                        " assert uc.run_problems(log, 'hab', frames=300)[0], 'leaves inside 300 frames';"
-                        " assert uc.run_problems(log, 'hab', module=('rr', None, None))[0], 'twin read as module'; print('hab ok')",
-                        "hab ok", 0),  # M2 / A1 on a real log block
+                        " 'rt_reuse_unified'] and p == [] and e == 186 and l == 398, (k, p, e, l);"
+                        " assert uc.run_problems(log, 'hab', frames=213)[0], 'leaves inside 213 frames';"
+                        " assert uc.run_problems(log, 'hab', module=('rr', None, None), frames=212)[0], 'twin read as module'; print('hab ok')",
+                        "hab ok", 0),  # M2 / A1 on a real log block (398 - 186 = 212 mode frames)
+    "common_frames_required": ("import u3d_common as uc; log = open(r'%s').read();"
+                               " assert all('mode-frame count' in ' '.join(uc.run_problems(log, 'hab', frames=n)[0]) for n in (None, 0, True, 2.5));"
+                               " print('frames ok')", "frames ok", 0),  # F1: the count is part of the rule
+    "common_cell_marks": ("import u3d_common as uc; assert uc.entry_problems({'a': (5, 400), 'b': (5, 400), 'c': (None, None)}, 'x') == [];"
+                          " p = uc.entry_problems({'a': (5, 400), 'b': (5, 410)}, 'x'); assert len(p) == 1 and 'leaves' in p[0], p;"
+                          " p = uc.entry_problems({'a': (5, 400), 'b': (5, None)}, 'x'); assert len(p) == 1, p;"
+                          " p = uc.entry_problems({'a': (5, 400), 'b': (6, 401)}, 'x'); assert len(p) == 2, p; print('marks ok')",
+                          "marks ok", 0),  # F1: one entry frame and one first leaves frame a cell
 }
 
 failed = 0
@@ -327,9 +369,13 @@ for case, (code_text, want_text, want_code) in SNIPPETS.items():
     failed += not ok
     print(f"{'ok' if ok else 'WRONG':5} {case}: exit {result.returncode} (want {want_code})"
           + ("" if ok else f"; stdout {result.stdout[-400:]}; stderr {result.stderr[-400:]}"))
-for case, (bar, folder, expected, *items) in CASES.items():
-    result = subprocess.run([sys.executable, "-I", "-B", JUDGE, bar, os.path.join(folder, "pins.json"), os.path.join(folder, "bars.json"), folder],
-                            capture_output=True, text=True)
+
+
+def check(case, folder, judge):
+    """(as expected, detail) of one case's job folder judged by the judge files in `judge`."""
+    bar, _, expected, *items = CASES[case]
+    result = subprocess.run([sys.executable, "-I", "-B", os.path.join(judge, "u3d_judge_units.py"), bar, os.path.join(folder, "pins.json"),
+                             os.path.join(folder, "bars.json"), folder], capture_output=True, text=True)
     got = {}
     for line in result.stdout.splitlines():
         head, _, _ = line.partition(":")
@@ -339,9 +385,21 @@ for case, (bar, folder, expected, *items) in CASES.items():
     want = {i: expected.get(i, "PASS") for i in (items[0] if items else ITEMS[bar])}
     code = max((EXIT[w] for w in want.values() if w in EXIT), key=lambda c: {1: 3, 2: 2, 3: 1}[c], default=0) if want else 2
     ok = got == want and result.returncode == code
+    return ok, f"exit {result.returncode} (want {code})" + ("" if ok else f"; got {got}; want {want}; stdout {result.stdout[-600:]}; stderr {result.stderr[-300:]}")
+
+
+for case, (bar, folder, *_) in CASES.items():
+    ok, detail = check(case, folder, HERE)
     failed += not ok
-    print(f"{'ok' if ok else 'WRONG':5} {case}: exit {result.returncode} (want {code})"
-          + ("" if ok else f"; got {got}; want {want}; stdout {result.stdout[-600:]}; stderr {result.stderr[-300:]}"))
+    print(f"{'ok' if ok else 'WRONG':5} {case}: {detail}")
+survived = 0
+for mutant, (edits, cases) in MUTANTS.items():
+    killed = []
+    for case in cases:
+        folder = sc.mutant_folder(CASES[case][1], mutant)
+        killed += [] if check(case, folder, sc.judge_copy(HERE, folder, edits))[0] else [case]
+    survived += not killed
+    print(f"{'ok' if killed else 'WRONG':5} mutant {mutant}: " + (f"killed by {killed}" if killed else f"SURVIVED {list(cases)}"))
 total = len(CASES) + len(SNIPPETS)
-print(f"{total - failed} of {total} cases as expected")
-sys.exit(1 if failed else 0)
+print(f"{total - failed} of {total} cases as expected; {len(MUTANTS) - survived} of {len(MUTANTS)} mutants killed")
+sys.exit(1 if failed or survived else 0)

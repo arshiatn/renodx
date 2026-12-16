@@ -4,10 +4,15 @@ Key-blind cases: a positive control equal to the reference (no power), a tiled-c
 whose helper never ran the module, the module on the NRD route, a floor from the smaller A/A. Fix-round cases (Fable /
 Opus checks of 12-16): hab's real mode line (M2), the one run rule (S1 + A1), non-finite numbers (M5), missing metric
 families and None metrics (M9), empty lists (M3), the reference with a guard frame (S10 (a)), the [OURS] NF-d power rule
-(S10 (b)), the information re-runs (ATN 7.4 (a)), the judge pins (S5).
+(S10 (b)), the information re-runs (ATN 7.4 (a)), the judge pins (S5). The fix check's follow-ups
+(opus_u3d_judge_fix_check_1216.md section 4): the ATN switch-off paths (nf_chance_b_*, ns_off_faster_default /
+ns_two_sided_faster, ns_chance_b_*, rr_families_b_*: a judge copy with one u3d_common.ATN line replaced,
+u3d_selftest_copy.py), F1 (rr_mid_leave, rr_leave_differs, rr_no_frames, ns_leaves_*, ns_entry_late, ns_no_capture_pin,
+nf_leave_differs), F7 (nf_no_job_pin), F9 (nf_rerun_same_entry, nf_row_three_times); MUTANTS: one judge edit a fix, each
+must turn >= 1 of its cases WRONG (killed).
 
 Usage: python -I -B u3d_nfrrns_selftest.py <empty temp folder>
-Exit 0 when every case gives its expected verdicts, exit code and printed lines.
+Exit 0 when every case gives its expected verdicts, exit code and printed lines and every mutant is killed.
 """
 import copy
 import hashlib
@@ -16,9 +21,12 @@ import os
 import subprocess
 import sys
 
+sys.dont_write_bytecode = True
 TEMP = sys.argv[1]
 HERE = os.path.dirname(os.path.abspath(__file__))
 JUDGE = os.path.join(HERE, "u3d_judge_nfrrns.py")
+sys.path.insert(0, HERE)
+import u3d_selftest_copy as sc  # noqa: E402
 SHA = {"u3d": "11111111", "ctl": "22222222", "mut_tile_rng": "55555555", "parent": "66666666"}
 KERNELS = ["rt_pt_initial", "rt_pt_initial_omm", "rt_pt_temporal", "rt_pt_temporal_omm", "rt_pt_spatial", "rt_pt_spatial_omm",
            "rt_pt_dup_count", "rt_pt_dup_smooth", "rt_pt_final", "rt_pt_select"]
@@ -42,21 +50,26 @@ def pins_file(name, pins):
 PINS_PATH, PINS_SHA = pins_file("pins.json", PINS)
 PINS9_PATH, PINS9_SHA = pins_file("pins9.json", {**PINS, "module_kernels": KERNELS[:-1]})
 FILE_PINS = (f"pin judge u3d_judge_nfrrns.py {sha8(JUDGE)}\n"
-             f"pin judge u3d_common.py {sha8(os.path.join(HERE, 'u3d_common.py'))}\n")
+             f"pin judge u3d_common.py {sha8(os.path.join(HERE, 'u3d_common.py'))}\npin job nfrrns_job.ps1 C0FFEE01\n")  # F7
+END = object()  # leave=END: the replay's end, 130 frames after the entry (NF / RR rows); None: no leaves line (NS traces)
 
 
-def module(row="medium", arm="fc", frame=2, extra="", inside=""):
+def leaves(frame, leave):
+    return "" if leave is None else f"[TW ray tracing] Unified mode GI leaves at frame {frame + 130 if leave is END else leave}: no primary.\n"
+
+
+def module(row="medium", arm="fc", frame=2, extra="", inside="", leave=END):
     """hab's mode lines (rt_d3d12.hpp:6919-6920 at 639058461) with the U3d build's module tokens; `inside` sits between the
-    entry and the leaves line (the replay's end, 130 frames after the entry)."""
+    entry and the leaves line."""
     return ("[TW ray tracing] Unified mode GI waits at frame 0: no primary.\n"
             f"[TW ray tracing] Unified mode GI enters at frame {frame}: rt_pt_initial rt_pt_temporal rt_pt_spatial rt_pt_final"
-            f" +pt_module set=rr row={row} arm={arm}{extra}.\n{inside}"
-            f"[TW ray tracing] Unified mode GI leaves at frame {frame + 130}: no primary.\n")
+            f" +pt_module set=rr row={row} arm={arm}{extra}.\n{inside}" + leaves(frame, leave))
 
 
-def twin(frame=2):
+def twin(frame=2, leave=END):
     return ("[TW ray tracing] Unified mode GI waits at frame 0: no primary.\n"
-            f"[TW ray tracing] Unified mode GI enters at frame {frame}: rt_path_one_unified rt_reuse_boil_unified rt_reuse_unified.\n")
+            f"[TW ray tracing] Unified mode GI enters at frame {frame}: rt_path_one_unified rt_reuse_boil_unified rt_reuse_unified.\n"
+            + leaves(frame, leave))
 
 
 # hab's real block, copied from a helper log (nspt_pt_1212_1427_m17_a1_helper.log lines 22, 32-33)
@@ -65,10 +78,10 @@ HAB_REAL = ("[TW ray tracing] Unified mode GI waits at frame 0: no primary.\n"
             "[TW ray tracing] Unified mode GI enters at frame 186: rt_path_one_unified rt_reuse_boil_unified rt_reuse_unified.\n")
 
 
-def job(case, files, pin_edit=None, pins_sha=PINS_SHA):
+def job(case, files, pin_edit=None, pins_sha=PINS_SHA, extra_log=""):
     folder = os.path.join(TEMP, case)
     os.makedirs(folder)
-    log = FILE_PINS + f"pin pins {pins_sha}\n" + "".join(f"pin {b} helper {s} harness 33333333 dlssd 44444444\n" for b, s in SHA.items())
+    log = FILE_PINS + f"pin pins {pins_sha}\n" + "".join(f"pin {b} helper {s} harness 33333333 dlssd 44444444\n" for b, s in SHA.items()) + extra_log
     open(os.path.join(folder, "job.log"), "w").write(log.replace(*pin_edit) if pin_edit else log)
     for name, body in files.items():
         open(os.path.join(folder, name), "w").write(body)
@@ -135,7 +148,7 @@ def rr_job(case, plants=(), skip=(), logs=None, pin_edit=None, base=BASE, post=N
                     if (pb, pa, pc, pm, psc) == (build, arm, column, mode, sc) and ps in (s, "*"):
                         metrics[metric] += add + (seed - 1) * spread
                 run = {"build": build, "arm": arm, "column": column, "mode": mode, "scene": sc, "set": s, "seed": seed,
-                       "log": f"{build}_{arm}.log", "metrics": metrics}
+                       "frames": 120, "log": f"{build}_{arm}.log", "metrics": metrics}
                 if post:
                     post(run)
                 runs.append(run)
@@ -157,7 +170,10 @@ GOOD_RR = (WIN, TILE, ("u3d", "u", "D1", "dlaa", "cornell", "A", "noise_acorr_2"
 
 
 # ---- ns: ns_rows.tsv + ns_regs.tsv ----------------------------------------------------------------------------------
-def ns_job(case, edit=None, regs_edit=None, logs=None, pin_edit=None, frame=2, parent_log=None, pins_sha=PINS_SHA):
+CAPTURE = "pin ns_capture 601 4\n"  # 5.13: the traced helper frames 601-604 (F1)
+
+
+def ns_job(case, edit=None, regs_edit=None, logs=None, pin_edit=None, frame=2, parent_log=None, pins_sha=PINS_SHA, capture=CAPTURE):
     rows = {}  # (cell, build, arm, row, run) -> {pass: ms}
     for cell, extra in (("perf", 0.10), ("dlaa", 0.40)):
         for run in range(3):
@@ -178,10 +194,10 @@ def ns_job(case, edit=None, regs_edit=None, logs=None, pin_edit=None, frame=2, p
     if regs_edit:
         files["ns_regs.tsv"] = regs_edit(files["ns_regs.tsv"])
     for c, b, a, r, _ in rows:
-        files.setdefault(f"ns_{c}_{b}_{a}_{r}.log", module(row=r, arm=a, frame=frame) if b == "u3d" and c in ("perf", "dlaa") else
-                         parent_log if b == "parent" and parent_log else twin(frame))
+        files.setdefault(f"ns_{c}_{b}_{a}_{r}.log", module(row=r, arm=a, frame=frame, leave=None) if b == "u3d" and c in ("perf", "dlaa") else
+                         parent_log if b == "parent" and parent_log else twin(frame, leave=None))
     files.update({k: v for k, v in logs.items() if isinstance(k, str)})
-    return job(case, files, pin_edit, pins_sha)
+    return job(case, files, pin_edit, pins_sha, capture)
 
 
 def slower_rerun(r):
@@ -191,6 +207,18 @@ def slower_rerun(r):
     for run in range(3):
         for build in ("parent", "u3d"):
             r["nrd_rerun", build, "-", "-", run] = {"all": 8.0 + 0.02 * run, "rt_path_one_unified": 1.0 + 0.01 * run + (0.05 if build == "u3d" else 0), "nrd": 0.4}
+
+
+def rerun_inside(r):
+    """ns_off_slower's pass, then 3 more traces an arm on the NRD route (nrd_rerun) inside the parent's spread."""
+    slower_rerun(r)
+    for run in range(3):
+        r["nrd_rerun", "u3d", "-", "-", run]["rt_path_one_unified"] -= 0.05
+
+
+def nrd_logs(leave):
+    """Every NRD-route trace (parent and u3d) logs one file that leaves at `leave`."""
+    return {("nrd", "parent", "-", "-"): "nrd_leave.log", ("nrd", "u3d", "-", "-"): "nrd_leave.log", "nrd_leave.log": twin(leave=leave)}
 
 
 def every(bar, verdict="INVALID", labels=None):
@@ -213,6 +241,14 @@ def pos_drift(view, sets):
 UNJ = lambda bar: every(bar, "UNJUDGED")  # noqa: E731
 NF3 = lambda view, word="INVALID": {f"B11 {r} {view}": word for r in ("NF-a", "NF-r", "NF-d")}  # noqa: E731
 TWIN_LATER = "[TW ray tracing] Unified mode GI kernels at frame 50: rt_path_one_unified rt_reuse_unified +gi_twin=rt_path_one_unified.\n"
+CHANCE_B = [sc.atn("chance", '"a"', '"b"')]
+DRIFT = lambda rows: [nf_set("still", "A", big_late=10.5, drift=1.02)(rows), nf_set("still", "B", big_late=9.9, drift=1.02)(rows)]  # noqa: E731
+RERUN_GH = lambda drift=1.0: lambda rows: [rows.__setitem__(f"{a}_still_{s}", frames(drift=drift if a == "rerun" else 1.0))  # noqa: E731
+                                           for a in ("rerun", "rerunref") for s in "GH"]
+FIRST_TRY = lambda entry: json.dumps({"row": "judged_still_A", "entry": entry, "per_frame": frames(count=90)}) + "\n"  # noqa: E731
+FASTER = lambda r: [r[k].__setitem__("rt_path_one_unified", r[k]["rt_path_one_unified"] - 0.05) for k in r if k[:2] == ("nrd", "u3d")]  # noqa: E731
+SLOWER = lambda r: [r[k].__setitem__("rt_path_one_unified", r[k]["rt_path_one_unified"] + 0.05) for k in r if k[:2] == ("nrd", "u3d")]  # noqa: E731
+RR4 = {f"B13 {c} {n}": "INVALID" for c in ("D1", "D3") for n in ("autocorrelation", "not worse")}
 # case: (bar, folder, {label: verdict} for the lines that differ from PASS, exit code[, {"pins": path, "stdout": [text]}])
 CASES = {
     "nf_good": ("nf", nf_job("nf_good"), {}, 0),
@@ -237,8 +273,8 @@ CASES = {
     "nf_module_absent": ("nf", nf_job("nf_module_absent", logs={f"judged_{w}_{s}": twin() for w in ("still", "pan") for s in "AB"}),
                          every("nf", labels=LABELS["nf"][:6]), 2),
     "nf_ref_ran_module": ("nf", nf_job("nf_ref_ran_module", logs={"ref_pan_C": module(arm="fc")}), NF3("pan"), 2),
-    "nf_rerun_last_line": ("nf", nf_job("nf_rerun_last_line", extra=json.dumps({"row": "judged_still_A", "entry": 2,
-                                                                                "per_frame": frames(count=90)}) + "\n"), {}, 0),
+    # F9: the first try (entry 3, its cell's 2: the one re-run for an entry mismatch) stays in the file; the last line is judged
+    "nf_rerun_last_line": ("nf", nf_job("nf_rerun_last_line", extra=FIRST_TRY(3)), {}, 0),
     "nf_wrong_pin": ("nf", nf_job("nf_wrong_pin", pin_edit=("helper 22222222", "helper 2222222F")), every("nf"), 2),
     "nf_no_summary": ("nf", job("nf_no_summary", {}), every("nf"), 2),
     # fix round
@@ -246,9 +282,10 @@ CASES = {
     "nf_judged_later_twin": ("nf", nf_job("nf_judged_later_twin", logs={"judged_still_A": module(inside=TWIN_LATER)}), NF3("still"), 2),
     "nf_judged_rr_off": ("nf", nf_job("nf_judged_rr_off", logs={"judged_pan_B": module(inside="[TW ray tracing] RR profile off: pt_reservoirs\n")}),
                          NF3("pan"), 2),
-    "nf_leaves_inside": ("nf", nf_job("nf_leaves_inside", logs={"judged_still_B": twin().replace("rt_path_one_unified rt_reuse_boil_unified rt_reuse_unified",
+    "nf_leaves_inside": ("nf", nf_job("nf_leaves_inside", logs={"judged_still_B": twin(leave=None).replace("rt_path_one_unified rt_reuse_boil_unified rt_reuse_unified",
                                                                 "rt_pt_initial +pt_module set=rr row=medium arm=fc")
-                                                                + "[TW ray tracing] Unified mode GI leaves at frame 60: no primary.\n"}), NF3("still"), 2),
+                                                                + "[TW ray tracing] Unified mode GI leaves at frame 60: no primary.\n"}),
+                         every("nf"), 2),  # changed by design (F1): the still cell's first leaves frames differ, so its control side too
     "nf_reentry": ("nf", nf_job("nf_reentry", logs={"judged_pan_A": module() + module(frame=140)}), NF3("pan"), 2),
     "nf_entry_differs": ("nf", nf_job("nf_entry_differs", entries={"judged_pan_A": 3}), NF3("pan"), 2),
     "nf_summary_entry_mismatch": ("nf", nf_job("nf_summary_entry_mismatch", summary_entries={"judged_pan_A": 5}), NF3("pan"), 2),
@@ -311,11 +348,11 @@ CASES = {
     "ns_module_on_nrd": ("ns", ns_job("ns_module_on_nrd", lambda r: [r[k].__setitem__("rt_pt_spatial", 0.3) for k in r if k[:2] == ("nrd", "u3d")]),
                          {"B14 off nrd": "FAIL"}, 1),
     "ns_module_log_on_none": ("ns", ns_job("ns_module_log_on_none", logs={("none", "u3d", "-", "-"): "none_u3d_module.log",
-                                                                          "none_u3d_module.log": module(arm="fc")}),
+                                                                          "none_u3d_module.log": module(arm="fc", leave=None)}),
                               {"B14 off none": "INVALID"}, 2),
     "ns_two_traces": ("ns", ns_job("ns_two_traces", lambda r: r.pop(("perf", "ctl", "-", "-", 2))), {"B14 on perf": "INVALID"}, 2),
     "ns_arm_blind": ("ns", ns_job("ns_arm_blind", logs={("perf", "u3d", "s", "medium"): "perf_s.log",
-                                                       "perf_s.log": module(arm="fc")}), {"B14 on perf": "INVALID"}, 2),
+                                                       "perf_s.log": module(arm="fc", leave=None)}), {"B14 on perf": "INVALID"}, 2),
     "ns_missing_kernel": ("ns", ns_job("ns_missing_kernel", regs_edit=lambda t: t.replace("rt_pt_dup_smooth\t71\t0\n", "")),
                           {"B14 registers": "INVALID"}, 2),
     "ns_wrong_pin": ("ns", ns_job("ns_wrong_pin", pin_edit=("helper 66666666", "helper 66666660")), every("ns"), 2),
@@ -333,19 +370,88 @@ CASES = {
                                       "rt_path_one_unified +0.050 ms > spread 0.020"]}),
     "ns_bad_row": ("ns", ns_job("ns_bad_row", edit=lambda r: r.__setitem__(("perf", "ctl", "-", "-", 3), {"all": "ten"})),
                    {"B14 on perf": "INVALID"}, 2),
+    # ---- the fix check's follow-ups (opus_u3d_judge_fix_check_1216.md section 4) ----
+    # ATN switch-off paths (one u3d_common.ATN line replaced in a judge copy)
+    "nf_chance_b_rerun_pass": ("nf", nf_job("nf_chance_b_rerun_pass", lambda rows: [DRIFT(rows), RERUN_GH()(rows)]), {}, 0,
+                               {"judge": CHANCE_B, "stdout": ["the fixed repeat (ATN 7.4 (b)): re-run sets"]}),
+    "nf_chance_b_no_rerun": ("nf", nf_job("nf_chance_b_no_rerun", DRIFT), {"B11 NF-d still": "INVALID"}, 2, {"judge": CHANCE_B}),
+    "nf_chance_b_rerun_fail": ("nf", nf_job("nf_chance_b_rerun_fail", lambda rows: [DRIFT(rows), RERUN_GH(1.02)(rows)]),
+                               {"B11 NF-d still": "FAIL"}, 1, {"judge": CHANCE_B}),
+    "ns_off_faster_default": ("ns", ns_job("ns_off_faster_default", FASTER), {}, 0,
+                              {"stdout": ["INFO     B14 off nrd: rt_path_one_unified faster -0.050 ms beyond the spread 0.020"]}),
+    "ns_two_sided_faster": ("ns", ns_job("ns_two_sided_faster", FASTER), {"B14 off nrd": "FAIL"}, 1,
+                            {"judge": [sc.atn("ns_off_two_sided", "False", "True")]}),
+    "ns_chance_b_rerun_inside": ("ns", ns_job("ns_chance_b_rerun_inside", rerun_inside), {}, 0,
+                                 {"judge": CHANCE_B, "stdout": ["the fixed repeat (ATN 7.4 (b)) reads inside"]}),
+    "ns_chance_b_no_rerun": ("ns", ns_job("ns_chance_b_no_rerun", SLOWER), {"B14 off nrd": "INVALID"}, 2, {"judge": CHANCE_B}),
+    "rr_families_b_missing": ("rr", rr_job("rr_families_b_missing", GOOD_RR), RR4, 2, {"judge": [sc.atn("rr_families", '"a"', '"b"')]}),
+    "rr_families_b_good": ("rr", rr_job("rr_families_b_good", GOOD_RR, base=BASE | {"disocc_0": 0.03, "lag_0": 0.05}), {}, 0,
+                           {"judge": [sc.atn("rr_families", '"a"', '"b"')]}),
+    # F1: RR's "frames", NS's capture window, NF's first leaves frame
+    "rr_mid_leave": ("rr", rr_job("rr_mid_leave", GOOD_RR, logs={"u3d_fc.log": module(arm="fc", leave=20), "ctl_ctl.log": twin(leave=20),
+                                                                 "u3d_u.log": module(arm="u", leave=20), "mut_tile_rng_u.log": module(arm="u", leave=20)}),
+                     every("rr"), 2),
+    "rr_leave_differs": ("rr", rr_job("rr_leave_differs", GOOD_RR, logs={"u3d_fc.log": module(arm="fc", leave=140)}), every("rr"), 2),
+    "rr_no_frames": ("rr", rr_job("rr_no_frames", GOOD_RR, post=lambda r: r.pop("frames") if (r["build"], r["column"], r["mode"], r["scene"],
+                                                                                         r["set"], r["seed"]) == ("u3d", "D3", "quality", "fog", "A", 1) else None),
+                     {"B13 D3 autocorrelation": "INVALID", "B13 D3 not worse": "INVALID"}, 2),
+    "ns_leaves_in_capture": ("ns", ns_job("ns_leaves_in_capture", logs={("nrd", "u3d", "-", "-"): "nrd_u3d_leave.log",
+                                                                        "nrd_u3d_leave.log": twin(leave=602)}), {"B14 off nrd": "INVALID"}, 2),
+    "ns_leaves_in_capture_all": ("ns", ns_job("ns_leaves_in_capture_all", logs=nrd_logs(602)), {"B14 off nrd": "INVALID"}, 2),
+    "ns_leaves_at_capture_end": ("ns", ns_job("ns_leaves_at_capture_end", logs=nrd_logs(605)), {"B14 off nrd": "INVALID"}, 2),  # 5.13: "at or before"
+    "ns_leaves_after_capture": ("ns", ns_job("ns_leaves_after_capture", logs=nrd_logs(606)), {}, 0),
+    "ns_entry_late": ("ns", ns_job("ns_entry_late", frame=545), every("ns", labels=LABELS["ns"][:4]), 2),  # 5.13: entry <= first - 60
+    "ns_no_capture_pin": ("ns", ns_job("ns_no_capture_pin", capture=""), every("ns", labels=LABELS["ns"][:4]), 2),
+    "nf_leave_differs": ("nf", nf_job("nf_leave_differs", logs={"judged_pan_A": module(leave=140)}), NF3("pan"), 2),
+    # F7, F9
+    "nf_no_job_pin": ("nf", nf_job("nf_no_job_pin", pin_edit=("pin job nfrrns_job.ps1 C0FFEE01\n", "")), every("nf"), 2),
+    "nf_rerun_same_entry": ("nf", nf_job("nf_rerun_same_entry", extra=FIRST_TRY(2)), NF3("still"), 2),
+    "nf_row_three_times": ("nf", nf_job("nf_row_three_times", extra=FIRST_TRY(3) * 2), NF3("still"), 2),
+}
+# mutant: (judge edits, the cases that must kill it); one a follow-up fix (F11: "a mutant per fix that the new cases kill")
+MUTANTS = {
+    "F1_rr_frames_ignored": ([("u3d_judge_nfrrns.py", 'log_check(r.get("log"), want_log[key], r.get("frames"))', 'log_check(r.get("log"), want_log[key], 1)')],
+                             ("rr_mid_leave", "rr_no_frames")),
+    "F1_ns_capture_ignored": ([("u3d_judge_nfrrns.py", "frames = first + count + 1 - enters[0] if", "frames = 1 if")], ("ns_leaves_in_capture_all",)),
+    "F1_ns_capture_end_exclusive": ([("u3d_judge_nfrrns.py", "frames = first + count + 1 - enters[0] if", "frames = first + count - enters[0] if")],
+                                    ("ns_leaves_at_capture_end",)),
+    "F1_ns_entry_unchecked": ([("u3d_judge_nfrrns.py", "if frames is not None and enters[0] > first - 60 else []", "if False else []")], ("ns_entry_late",)),
+    "F1_leaves_not_compared": ([("u3d_common.py", '''for i, what in ((0, "entry frames"), (1, "first 'leaves' frames (mode-frame counts)"))''',
+                                 '''for i, what in ((0, "entry frames"),)''')], ("rr_leave_differs", "nf_leave_differs")),
+    "F7_job_pin_optional": ([("u3d_common.py", "problems += [] if jobs else [", "problems += [] if True else [")], ("nf_no_job_pin",)),
+    "F9_last_line_wins": ([("u3d_judge_nfrrns.py", "if name in targets and len(lines) > 1 and (len(lines) > 2 or not uc.finite(first) or first in cell):",
+                            "if False:")], ("nf_rerun_same_entry", "nf_row_three_times")),
 }
 
-failed = 0
-for case, (bar, folder, expected, code, *more) in CASES.items():
+def check(case, folder, judge):
+    """(as expected, detail) of one case's job folder judged by the judge files in `judge`."""
+    bar, _, expected, code, *more = CASES[case]
     extras = more[0] if more else {}
-    result = subprocess.run([sys.executable, "-I", "-B", JUDGE, bar, extras.get("pins", PINS_PATH), folder], capture_output=True, text=True)
+    result = subprocess.run([sys.executable, "-I", "-B", os.path.join(judge, "u3d_judge_nfrrns.py"), bar, extras.get("pins", PINS_PATH), folder],
+                            capture_output=True, text=True)
     got = {line.split(":")[0][9:]: line.split()[0] for line in result.stdout.splitlines()
            if line.split()[:1] and line.split()[0] in ("PASS", "FAIL", "INVALID", "UNJUDGED") and ":" in line}
     want = {label: expected.get(label, "PASS") for label in LABELS[bar]}
     missing = [t for t in extras.get("stdout", []) if t not in result.stdout]
     ok = got == want and result.returncode == code and not missing
+    return ok, f"exit {result.returncode} (want {code})" + ("" if ok else f"\n      got {got}\n      want {want}\n      missing text {missing}\n"
+                                                                     f"{result.stdout[-2500:]}{result.stderr[-1500:]}")
+
+
+failed = 0
+for case, (bar, folder, expected, code, *more) in CASES.items():
+    judge = sc.judge_copy(HERE, folder, more[0]["judge"]) if more and more[0].get("judge") else HERE
+    ok, detail = check(case, folder, judge)
     failed += not ok
-    print(f"{'ok' if ok else 'WRONG':5} {case}: exit {result.returncode} (want {code})" +
-          ("" if ok else f"\n      got {got}\n      want {want}\n      missing text {missing}\n{result.stdout[-2500:]}{result.stderr[-1500:]}"))
-print(f"{len(CASES) - failed} of {len(CASES)} cases as expected")
-sys.exit(1 if failed else 0)
+    print(f"{'ok' if ok else 'WRONG':5} {case}: {detail}")
+survived = 0
+for mutant, (edits, cases) in MUTANTS.items():
+    killed = []
+    for case in cases:
+        folder = sc.mutant_folder(CASES[case][1], mutant)
+        more = CASES[case][4:]
+        killed += [case] if not check(case, folder, sc.judge_copy(HERE, folder, (more[0].get("judge", []) if more else []) + edits))[0] else []
+    survived += not killed
+    print(f"{'ok' if killed else 'WRONG':5} mutant {mutant}: " + (f"killed by {killed}" if killed else f"SURVIVED {list(cases)}"))
+print(f"{len(CASES) - failed} of {len(CASES)} cases as expected; {len(MUTANTS) - survived} of {len(MUTANTS)} mutants killed")
+sys.exit(1 if failed or survived else 0)

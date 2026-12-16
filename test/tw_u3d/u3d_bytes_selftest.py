@@ -2,10 +2,13 @@
 including key-blind builds (a hidden-piece switch or an arm switch the build ignores) and mutants that must fire.
 Fix-round cases (Fable S6, S15, N6, N7, M3; Opus A1, M2): the judged set is the compiled kernel headers (Dxc -Fh), the
 three PT bodies' #if polarity, comment edits judged on the comment-stripped code, PT DI's bridge source, W0's count and
-minimum, the silent partial mutant, hab's mode lines and the one run rule, the file pins.
+minimum, the silent partial mutant, hab's mode lines and the one run rule, the file pins. The fix check's follow-ups
+(opus_u3d_judge_fix_check_1216.md section 4): the ATN switch-off path b4_iii_unjudged (a judge copy with one
+u3d_common.ATN line replaced, u3d_selftest_copy.py), F1 (b4_all_leave_early, b4_leave_differs, b4_no_run_frames), F7
+(no_job_pin); MUTANTS: one judge edit a fix, each must turn >= 1 of its cases WRONG (killed).
 
 Usage: python -I -B u3d_bytes_selftest.py <empty temp folder>
-Exit 0 when every case gives its expected verdict per bar line and its exit code.
+Exit 0 when every case gives its expected verdict per bar line and its exit code and every mutant is killed.
 """
 import copy
 import hashlib
@@ -14,9 +17,11 @@ import os
 import subprocess
 import sys
 
+sys.dont_write_bytecode = True
 TEMP = sys.argv[1]
 HERE = os.path.dirname(os.path.abspath(__file__))
-JUDGE = os.path.join(HERE, "u3d_judge_bytes.py")
+sys.path.insert(0, HERE)
+import u3d_selftest_copy as sc  # noqa: E402
 DIR = "src/games/twattila/dlaa_helper/"
 BRIDGE = DIR + "rt_rtxdi_pt_bridge.hlsli"
 PTDI = DIR + "rt_rtxdi_bridge.hlsli"
@@ -90,7 +95,8 @@ def good(stage):
                                                              "control": "mut_pathradiance_pathradiance" if stage == "u9_0" else "ctl_any_route"}, "h": h},
              "headers": {"parent": parent_h, build: build_h}, "logs": {}, "file_pins": None}
     state["src"][(build, PTDI)] = state["src"][("parent", PTDI)]
-    state["joblog"] = "".join(f"21:00:00 pin {b} helper {state['pins']['builds'][b]} harness 1D80247B dlssd B49435AE\n" for b in builds)
+    state["joblog"] = "".join(f"21:00:00 pin {b} helper {state['pins']['builds'][b]} harness 1D80247B dlssd B49435AE\n" for b in builds) + \
+        "21:00:00 pin job bytes_job.ps1 C0FFEE01\n"  # F7
     base = {n: sha("dump", n) for n in W0 + RR + A3}
     d = {r: dict(base) for r in ("parent", "parent_rerun", build)}
     if stage == "u9_0":
@@ -101,6 +107,7 @@ def good(stage):
         d["mut_pathradiance_tracesurface"] = base | {"hyb_01": sha("m3")}
     else:
         state["bars"]["a3"] = {"dumps": A3, "pieces": PIECES, "alloc_piece": "pt_reservoirs", "arms": ARMS, "rows": ROWS}
+        state["bars"]["run_frames"] = 100  # F1: B4's runs' mode-frame count
         d["ctl_any_route"] = base | {"unified_nrd": sha("any")}
         d["ctl"] = dict(base)
         d["full"] = base | {"rr_view_a": sha("full a"), "rr_view_b": sha("full b")}
@@ -259,13 +266,32 @@ CASES = {
     "old_build_key": ("u9n", lambda s: s["pins"]["builds"].update(partial=s["pins"]["builds"].pop("mut_partial")) or
                       s.update(joblog=s["joblog"].replace("pin mut_partial ", "pin partial ")), {b: "INVALID" for b in ALL9}, 2),
     "crash_bad_bars": ("u9_0", set_(["bars", "w0", "dumps"], 5), {}, 2, "INVALID  judge: crash"),
+    # ---- the fix check's follow-ups (opus_u3d_judge_fix_check_1216.md section 4) ----
+    "b4_iii_unjudged": ("u9n", None, {"B4 A0000.3 (iii) twin clause": "UNJUDGED"}, 3),  # ATN Q-J6 off (JUDGE_EDITS)
+    "b4_all_leave_early": ("u9n", lambda s: s["logs"].update({r: b + mode("no primary", 30, "leaves") for r, b in s["logs"].items()}),
+                           {b: "INVALID" for b in ALL9}, 2),  # F1: every run leaves at 30, inside its 100 mode frames
+    "b4_leave_differs": ("u9n", lambda s: s["logs"].update(full=s["logs"]["full"] + mode("no primary", 200, "leaves")),
+                         {b: "INVALID" for b in ALL9}, 2),  # F1: one first leaves frame a cell
+    "b4_no_run_frames": ("u9n", lambda s: s["bars"].pop("run_frames"), {b: "INVALID" for b in ALL9}, 2),  # F1
+    "no_job_pin": ("u9_0", lambda s: s.update(joblog=s["joblog"].replace("21:00:00 pin job bytes_job.ps1 C0FFEE01\n", "")), all_("u9_0"), 2),  # F7
+}
+JUDGE_EDITS = {"b4_iii_unjudged": [sc.atn("b4_iii_twin_clause", '"INFO"', '"UNJUDGED"')]}  # case: edits of its judge copy
+# mutant: (judge edits, the cases that must kill it); one a follow-up fix (F11: "a mutant per fix that the new cases kill")
+MUTANTS = {
+    "F1_side_frames_ignored": ([("u3d_common.py", "return counts.get(run) if isinstance(counts, dict) else counts", "return 1")], ("b4_all_leave_early",)),
+    "F1_leaves_not_compared": ([("u3d_common.py", '''for i, what in ((0, "entry frames"), (1, "first 'leaves' frames (mode-frame counts)"))''',
+                                 '''for i, what in ((0, "entry frames"),)''')], ("b4_leave_differs",)),
+    "F1_count_optional": ([("u3d_common.py", "    problems += [] if counted else [", "    problems += [] if True else [")], ("b4_no_run_frames",)),
+    "F7_job_pin_optional": ([("u3d_common.py", "problems += [] if jobs else [", "problems += [] if True else [")], ("no_job_pin",)),
 }
 
-failed = 0
-for name, (stage, edit, expected, code, *must) in CASES.items():
-    folder = write(name, case(stage, edit or (lambda s: None)))
-    result = subprocess.run([sys.executable, "-I", "-B", JUDGE, os.path.join(folder, "pins.json"), os.path.join(folder, "bars.json"), folder],
-                            capture_output=True, text=True)
+
+
+def check(name, folder, judge):
+    """(as expected, detail) of one case's job folder judged by the judge files in `judge`."""
+    stage, _, expected, code, *must = CASES[name]
+    result = subprocess.run([sys.executable, "-I", "-B", os.path.join(judge, "u3d_judge_bytes.py"), os.path.join(folder, "pins.json"),
+                             os.path.join(folder, "bars.json"), folder], capture_output=True, text=True)
     got = {}
     for line in result.stdout.splitlines():
         word, _, rest = line.partition(" ")
@@ -273,9 +299,24 @@ for name, (stage, edit, expected, code, *must) in CASES.items():
             got[rest.strip().split(": ", 1)[0]] = word
     want = {bar: "PASS" for bar in EVERY[stage]} | expected if not name.startswith("crash") else {b: "PASS" for b in got} | {"judge": "INVALID"}
     ok = got == want and result.returncode == code and all(m in result.stdout for m in must)
+    return ok, f"exit {result.returncode} (want {code})" + (
+        "" if ok else f"; differs {[(b, got.get(b), want.get(b)) for b in sorted(set(got) | set(want)) if got.get(b) != want.get(b)]}\n"
+                      f"{result.stdout}{result.stderr[-800:]}")
+
+
+failed, folders = 0, {}
+for name, (stage, edit, *_) in CASES.items():
+    folders[name] = write(name, case(stage, edit or (lambda s: None)))
+    ok, detail = check(name, folders[name], sc.judge_copy(HERE, folders[name], JUDGE_EDITS[name]) if name in JUDGE_EDITS else HERE)
     failed += not ok
-    print(f"{'ok' if ok else 'WRONG':5} {name}: exit {result.returncode} (want {code})"
-          + ("" if ok else f"; differs {[(b, got.get(b), want.get(b)) for b in sorted(set(got) | set(want)) if got.get(b) != want.get(b)]}\n"
-                           f"{result.stdout}{result.stderr[-800:]}"))
-print(f"{len(CASES) - failed} of {len(CASES)} cases as expected")
-sys.exit(1 if failed else 0)
+    print(f"{'ok' if ok else 'WRONG':5} {name}: {detail}")
+survived = 0
+for mutant, (edits, cases) in MUTANTS.items():
+    killed = []
+    for name in cases:
+        folder = sc.mutant_folder(folders[name], mutant)
+        killed += [] if check(name, folder, sc.judge_copy(HERE, folder, JUDGE_EDITS.get(name, []) + edits))[0] else [name]
+    survived += not killed
+    print(f"{'ok' if killed else 'WRONG':5} mutant {mutant}: " + (f"killed by {killed}" if killed else f"SURVIVED {list(cases)}"))
+print(f"{len(CASES) - failed} of {len(CASES)} cases as expected; {len(MUTANTS) - survived} of {len(MUTANTS)} mutants killed")
+sys.exit(1 if failed or survived else 0)

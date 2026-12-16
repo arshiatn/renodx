@@ -21,7 +21,8 @@ with its lab readback switch RENODX_TW_PT_LIVENESS, which compacts SDK-written b
 Job contract (u3d_common): job.log pins this judge, u3d_common.py, the pins file and every build before data; each run's
 lu_<run>_helper.log (Log Details on) passes u3d_common.run_problems with the run's set, row and arm and 60 module frames
 (every kernels line a module line of that set / row / arm, one entry, no "leaves" / "waits" before entry + 60, no "RR
-profile off" line); all runs share one entry frame (5.0).
+profile off" line); all runs share one entry frame and one first "leaves" frame (5.0; F1); job.log pins >= 1 job
+script (F7).
 
 Dump contract: one numpy file a run and module frame, lu_<run>_f<frame>.npz. H x W = the viewport (render size);
 Ha x Wa >= H x W = the textures' allocated size.
@@ -137,11 +138,12 @@ JOB = uc.file_pin_problems(folder, __file__, None, pins_path)
 
 
 def load(run):
-    """({frame: arrays}, problems, faults, entry) of one run: its pin, its log, every dump's fields and buffer indices.
+    """({frame: arrays}, problems, faults, (entry, first leaves frame)) of one run: its pin, its log, every dump's fields and
+    buffer indices.
     Faults are build faults of the run (wrong mode indices, non-finite SDK fields, maps made where none may be)."""
     build, arm, row, route, frames = RUNS[run]
     problems = list(JOB) + uc.pin_problems(folder, pins, [build])
-    own, entry = uc.run_problems(uc.text(os.path.join(folder, f"lu_{run}_helper.log")), f"lu_{run}_helper.log",
+    own, *mark = uc.run_problems(uc.text(os.path.join(folder, f"lu_{run}_helper.log")), f"lu_{run}_helper.log",
                                  module=(route, row, arm), frames=MODULE_FRAMES)
     problems += own
     faults, dumps = [], {}
@@ -190,7 +192,7 @@ def load(run):
         problems.append("frames of other sizes")
     if row == "lean" and len({int(d["bufidx"][2]) for d in dumps.values()}) != len(dumps):
         faults.append("Fast's temporal output slot does not alternate (ReSTIRPT.cpp:264-269; N4)")
-    return dumps, problems, faults, entry
+    return dumps, problems, faults, tuple(mark)
 
 
 R = {run: load(run) for run in RUNS}

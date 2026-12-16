@@ -1,6 +1,7 @@
 """U3d judge for B1 (look-key rows), B5 (P-U3d parameters), B6 (smoke, resets, removal) and B8 (VRAM census):
-b_u3d_1215.md 5.0, 5.3 and 5.10 (R-1865). Conventions, job.log pins (S5: judge, u3d_common, bars and pins sha8s
-before data), the mode lines and the one run rule: u3d_common.py.
+b_u3d_1215.md 5.0, 5.3, 5.10 and 5.13 (R-1865; follow-ups F1, F2, F7 of opus_u3d_judge_fix_check_1216.md). Conventions,
+job.log pins (S5: judge, u3d_common, bars and pins sha8s before data; F7: job scripts), the mode lines and the one run
+rule: u3d_common.py.
 
 Usage: python -I u3d_judge_units.py <B1|B5|B6|B8> <pins.json> <bars.json> <job folder>
 
@@ -21,6 +22,8 @@ the bars file may add to them, never drop.
                               recording_load, row_switch (Medium <-> Fast)
   "census": {"<label>": [w, h], ...}, "prev_gbuffer_bytes_per_texel": 0 when the previous G-buffer exists already  B8;
                               minimum 1080p 1920 x 1080, 1440p 2560 x 1440, 4k 3840 x 2160, each also "_matched"
+  "run_frames": n | {"<run>": n}   the mode-frame count of B1's runs, B6's look-key and moving runs and B8's runs (F1,
+                              5.13; u3d_common.run_frames): no "leaves" / "waits" before entry + n; none = INVALID
 
 Job folder (besides job.log, u3d_common's contract):
   B1: <run>_helper.log; the helper logs "LightBounceResolutionUnderRR=<0|1>" when it reads the key; the last such line
@@ -39,7 +42,9 @@ Job folder (besides job.log, u3d_common's contract):
       smoothed-map value read before that frame's passes: the reset list's maps, S2), "PTSMOKE nonfinite=<count>"
       (once at the run's end) and the module's memory line "[TW ray tracing] pt_module memory ..." (once). The smoke and
       control runs leave and enter the module by design (RR away and back, a recording load): their events are their
-      non-vacuity, so the one-entry rule is not applied to them; their mode lines must parse.
+      non-vacuity, so the one-entry rule is not applied to them; their mode lines must parse, and in the smoke run each
+      "enters" after the first sits on a PTSMOKE event's frame= (the helper's frame index), else INVALID (an unexplained
+      re-entry); an "RR profile off" line in the smoke run = FAIL (a piece lost at an event: the recovery list, A10.1; F2).
   B8: census_<label>[_matched]_helper.log: the run's kernels line (+pt_module set=rr row=medium / matched arm=fc),
       "PTALLOC render <w>x<h>", "PTALLOC <resource> <bytes>" for reservoirs, dup_map, smoothed_0, smoothed_1,
       sample_ids, pt_neighbor_offsets, selection (Matched only), prev_gbuffer (when new), and "PTALLOC
@@ -85,7 +90,7 @@ if bar == "B1":
         v.add("INVALID", "B1 runs", f"key runs {key_runs}, module runs {module_runs} (want >= 1 of each)")
     for run in key_runs + module_runs:
         body = log(run)
-        structure, _ = uc.run_problems(body, run, module=uc.ANY)
+        structure = uc.run_problems(body, run, module=uc.ANY, frames=uc.run_frames(bars, run))[0]
         lines, keys = uc.kernel_lines(body), KEY.findall(body)
         key = bool(keys) and keys[-1] == "1"  # N9: the last key line
         if run in key_runs:
@@ -252,7 +257,7 @@ elif bar == "B6":
     smoke, control = log(smoke_run), log(control_run)
 
     def events_of(body, name):
-        """({event: (m0, m2, dup, smooth)}, problems): a line in another form or an event logged twice = a problem."""
+        """({event: (m0, m2, dup, smooth, frame)}, problems): a line in another form or an event logged twice = a problem."""
         out, bad = {}, []
         for m in EVENT.finditer(body):
             f = FIELDS.match(m[2].strip())
@@ -261,7 +266,8 @@ elif bar == "B6":
             elif m[1] in out:
                 bad.append(f"{name}: event {m[1]} logged twice (S2)")
             else:
-                out[m[1]] = (int(f[2]), int(f[3]), int(f[4]), float(f[5]) if re.fullmatch(r"[-+0-9.eE]+|nan|inf", f[5]) else math.nan)
+                out[m[1]] = (int(f[2]), int(f[3]), int(f[4]), float(f[5]) if re.fullmatch(r"[-+0-9.eE]+|nan|inf", f[5]) else math.nan,
+                             int(f[1]))
         return out, bad
 
     events, own = events_of(smoke, "smoke")
@@ -269,6 +275,9 @@ elif bar == "B6":
     own += [f"{e}: max(M2) {x[1]} (want >= 1: nothing was sampled)" for e, x in events.items() if x[1] < 1]
     for run, body in ((smoke_run, smoke), (control_run, control)):
         own += [f"{run}: {k['problem']}" for k in uc.kernel_lines(body) if k["problem"]] + ([] if body else [f"{run}: no helper log"])
+    frames = {x[4] for x in events.values()}  # F2: a re-entry sits on an event's frame (hab :5953: a gap, a removal, a load)
+    own += [f"smoke: 'enters' at frame {f} on no PTSMOKE event's frame (an unexplained re-entry: F2)"
+            for f in [k["frame"] for k in uc.mode_lines(smoke) if k["word"] == "enters"][1:] if f not in frames]
     rows = {k["row"] for k in uc.kernel_lines(smoke) if k["module"]}
     nonfinite = [int(n) for n in re.findall(r"PTSMOKE nonfinite=(\d+)", smoke)]
     own += [] if nonfinite else ["no 'PTSMOKE nonfinite=' line (run did not end)"]
@@ -277,9 +286,9 @@ elif bar == "B6":
     fails += [f"{e}: maxDup {x[2]}, maxSmooth {x[3]} (want 0: the maps not reset)" for e, x in events.items() if x[2] or not x[3] == 0]
     fails += [f"{sum(nonfinite)} non-finite texels"] if sum(nonfinite) else []
     fails += [f"memory line {smoke.count('pt_module memory')} times (want once)"] if smoke.count("pt_module memory") != 1 else []
+    fails += [f"smoke: 'RR profile off: {m}' (a piece lost at an event: the recovery list; F2)" for m in uc.OFF_LINE.findall(smoke)]
     for run, want_module in ((bars.get("lookkey_run"), False), (bars.get("moving_run"), True)):
-        structure, _ = uc.run_problems(log(run), run, module=uc.ANY)
-        own += structure
+        own += uc.run_problems(log(run), run, module=uc.ANY, frames=uc.run_frames(bars, run))[0]
         lines = uc.kernel_lines(log(run))
         if lines and (any(("+pt_module" in k["tail"]) != want_module for k in lines) or not want_module and not all(k["twin"] for k in lines)):
             fails.append(f"{run}: {'the twin runs' if want_module else 'the module runs or the twin is not named'}")
@@ -312,7 +321,7 @@ elif bar == "B8":
         for matched in ("", "_matched"):
             run = f"census_{label}{matched}"
             body = log(run)
-            structure, _ = uc.run_problems(body, run, module=("rr", "matched" if matched else "medium", "fc"))
+            structure = uc.run_problems(body, run, module=("rr", "matched" if matched else "medium", "fc"), frames=uc.run_frames(bars, run))[0]
             got = {}
             for m in ALLOC.finditer(body):
                 got.setdefault(m[1], []).append((int(m[2]), m[3], m[4]))

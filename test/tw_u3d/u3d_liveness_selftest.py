@@ -4,7 +4,10 @@ a recount with a viewport test), each bar's own break, the mutants and the contr
 non-vacuity, pins, missing files; and the fix round's holes (fable_u3d_judge_1216.md M1 / M5 / S1 / S4 / S5 / S9 / N3 / N4
 / N5, opus_u3d_judge_check_1216.md M1 / M2 / A1): arms u and 0 with equal buffers, the arms' p formulas, maps where none
 may be, non-finite fields, the pan run, hab's real mode lines (leaves, re-entry, entry frames, a missing or an extra
-token), judge pins, doubled pins, wrong buffer indices, a crash.
+token), judge pins, doubled pins, wrong buffer indices, a crash. The fix check's follow-ups
+(opus_u3d_judge_fix_check_1216.md section 4): the ATN switch-off path l11_digest_* (a judge copy with one u3d_common.ATN
+line replaced, u3d_selftest_copy.py), F1 (leave_differs: one first leaves frame for all runs), F7 (no_job_pin); MUTANTS:
+one judge edit a fix, each must turn >= 1 of its cases WRONG (killed).
 
 Usage: python -I u3d_liveness_selftest.py <empty temp folder>
 The planted state is 64 x 48 texels in a 64 x 64 texture (the padding rows hold sample IDs, so a viewport-tested recount
@@ -22,9 +25,12 @@ import sys
 
 import numpy as np
 
+sys.dont_write_bytecode = True
 TEMP = sys.argv[1]
 HERE = os.path.dirname(os.path.abspath(__file__))
 JUDGE = os.path.join(HERE, "u3d_judge_liveness.py")
+sys.path.insert(0, HERE)
+import u3d_selftest_copy as sc  # noqa: E402
 H, W, HA, WA = 48, 64, 64, 64
 BUILDS = {"u3d": "1A2B3C4D", "ctl_nonrr": "5E6F7A8B", "mut_dup0": "9C0D1E2F", "mut_smooth": "3A4B5C6D", "mut_nodefine": "7E8F9A0B"}
 HARNESS, DLSSD = "1D80247B", "B49435AE"
@@ -195,7 +201,8 @@ def make_run(folder, run, knobs, made):
 PINS = os.path.join(TEMP, "pins.json")
 json.dump({"builds": BUILDS, "harness": HARNESS, "dlssd": DLSSD}, open(PINS, "w"))
 FILE_PINS = (f"21:00:00 pin judge u3d_judge_liveness.py {sha8(JUDGE)}\n"
-             f"21:00:00 pin judge u3d_common.py {sha8(os.path.join(HERE, 'u3d_common.py'))}\n21:00:00 pin pins {sha8(PINS)}\n")
+             f"21:00:00 pin judge u3d_common.py {sha8(os.path.join(HERE, 'u3d_common.py'))}\n21:00:00 pin pins {sha8(PINS)}\n"
+             "21:00:00 pin job liveness_job.ps1 C0FFEE01\n")  # F7
 
 
 def write(case, log_edit=None, every_run=None, after=None, **plants):
@@ -293,7 +300,9 @@ CASES = {  # case: (folder, {bar: verdict} for the bars not PASS (CRASH: exactly
     "pan_count_at_texel": (write("pan_count_at_texel", fc_pan={"count_at_texel": True}), {("L2", "fc"): "FAIL"}, 1),
     "invalid_texel_big_w": (write("invalid_texel_big_w", fc={"post": edit("w", 40, lambda a: a.__setitem__((1, 2, 2), 1000))}), {}, 0),
     "leaves_inside": (write("leaves_inside", fc={"log_edit": lambda log: log.replace("leaves at frame 73", "leaves at frame 41")}),
-                      every(FC), 2),
+                      every(BARS), 2),  # changed by design (F1): fc's first leaves frame differs from the other runs', so all
+    "leaves_inside_all": (write("leaves_inside_all", every_run={"log_edit": lambda log: log.replace("leaves at frame 73", "leaves at frame 41")}),
+                          every(BARS), 2),  # the 60-frame rule alone (one first leaves frame for all)
     "second_enters": (write("second_enters", fc={"log_edit": lambda log: log + f"{ENTER} 90: rt_pt_initial +pt_module set=rr row=medium arm=fc.\n"}),
                       every(FC), 2),
     "entry_differs": (write("entry_differs", matched={"entry": 13}), every(BARS), 2),
@@ -312,11 +321,28 @@ CASES = {  # case: (folder, {bar: verdict} for the bars not PASS (CRASH: exactly
                   every(BARS), 2),
     "ts_indices_wrong": (write("ts_indices_wrong", fc={"post": edit("bufidx", 60, lambda b: b.__setitem__(5, 0))}), every(FC, "FAIL"), 1),
     "crash_unreadable": (write("crash_unreadable", after=garbage("lu_matched_f40.npz")), CRASH, 2),
+    # ---- the fix check's follow-ups (opus_u3d_judge_fix_check_1216.md section 4) ----
+    "l11_digest_good": (write("l11_digest_good"), {}, 0),  # ATN Q-J2 off (JUDGE_EDITS): the frame-40 digests
+    "l11_digest_s_is_fc": (write("l11_digest_s_is_fc", s={"copy_of": "fc"}), {("L9", "fc"): "FAIL", ("L11", "arms"): "FAIL"}, 1),  # s holds fc's flags too
+    "leave_differs": (write("leave_differs", matched={"log_edit": lambda log: log.replace("leaves at frame 73", "leaves at frame 80")}),
+                      every(BARS), 2),  # F1: one first leaves frame for all runs (80 is after matched's 60 mode frames)
+    "no_job_pin": (write("no_job_pin", log_edit=lambda log: log.replace("21:00:00 pin job liveness_job.ps1 C0FFEE01\n", "")), every(BARS), 2),  # F7
+}
+L11_DIGEST = [sc.atn("l11_by_p", "True", "False")]
+JUDGE_EDITS = {"l11_digest_good": L11_DIGEST, "l11_digest_s_is_fc": L11_DIGEST}  # case: edits of its judge copy
+# mutant: (judge edits, the cases that must kill it); one a follow-up fix (F11: "a mutant per fix that the new cases kill")
+MUTANTS = {
+    "F1_leaves_not_compared": ([("u3d_common.py", '''for i, what in ((0, "entry frames"), (1, "first 'leaves' frames (mode-frame counts)"))''',
+                                 '''for i, what in ((0, "entry frames"),)''')], ("leave_differs",)),
+    "F7_job_pin_optional": ([("u3d_common.py", "problems += [] if jobs else [", "problems += [] if True else [")], ("no_job_pin",)),
 }
 
-failed = 0
-for case, (folder, expected, code) in CASES.items():
-    result = subprocess.run([sys.executable, "-I", "-B", JUDGE, PINS, folder], capture_output=True, text=True)
+
+
+def check(case, folder, judge):
+    """(as expected, detail) of one case's job folder judged by the judge files in `judge`."""
+    _, expected, code = CASES[case]
+    result = subprocess.run([sys.executable, "-I", "-B", os.path.join(judge, "u3d_judge_liveness.py"), PINS, folder], capture_output=True, text=True)
     got = {}
     for line in result.stdout.splitlines():
         parts = line.split()
@@ -324,9 +350,23 @@ for case, (folder, expected, code) in CASES.items():
             got[(parts[1].rstrip(":"), parts[2].rstrip(":"))] = parts[0]
     want = dict(expected) if expected is CRASH else {b: expected.get(b, "PASS") for b in BARS}
     ok = got == want and result.returncode == code
+    return ok, f"exit {result.returncode} (want {code})" + (
+        "" if ok else f"; differs {[(b, got.get(b), want.get(b)) for b in sorted(set(got) | set(want)) if got.get(b) != want.get(b)]}"
+                      f"\n{result.stdout}{result.stderr}")
+
+
+failed = 0
+for case, (folder, *_) in CASES.items():
+    ok, detail = check(case, folder, sc.judge_copy(HERE, folder, JUDGE_EDITS[case]) if case in JUDGE_EDITS else HERE)
     failed += not ok
-    print(f"{'ok' if ok else 'WRONG':5} {case}: exit {result.returncode} (want {code})"
-          + ("" if ok else f"; differs {[(b, got.get(b), want.get(b)) for b in sorted(set(got) | set(want)) if got.get(b) != want.get(b)]}"
-                           f"\n{result.stdout}{result.stderr}"))
-print(f"{len(CASES) - failed} of {len(CASES)} cases as expected")
-sys.exit(1 if failed else 0)
+    print(f"{'ok' if ok else 'WRONG':5} {case}: {detail}")
+survived = 0
+for mutant, (edits, cases) in MUTANTS.items():
+    killed = []
+    for case in cases:
+        folder = sc.mutant_folder(CASES[case][0], mutant)
+        killed += [] if check(case, folder, sc.judge_copy(HERE, folder, JUDGE_EDITS.get(case, []) + edits))[0] else [case]
+    survived += not killed
+    print(f"{'ok' if killed else 'WRONG':5} mutant {mutant}: " + (f"killed by {killed}" if killed else f"SURVIVED {list(cases)}"))
+print(f"{len(CASES) - failed} of {len(CASES)} cases as expected; {len(MUTANTS) - survived} of {len(MUTANTS)} mutants killed")
+sys.exit(1 if failed or survived else 0)

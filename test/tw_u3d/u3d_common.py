@@ -1,5 +1,5 @@
-"""Shared parts of the U3d judges (b_u3d_1215.md 5.0-5.10, bars B1-B15; R-1865; fix round of fable_u3d_judge_1216.md and
-opus_u3d_judge_check_1216.md, section 6).
+"""Shared parts of the U3d judges (b_u3d_1215.md 5.0-5.13, bars B1-B15; R-1865; fix round of fable_u3d_judge_1216.md and
+opus_u3d_judge_check_1216.md, section 6; follow-ups F1-F12 of opus_u3d_judge_fix_check_1216.md).
 
 Conventions (as test/tw_r1867/kat_r1867_cache_judge.py): run with `python -I`; one verdict line a bar and item,
 "<VERDICT> <bar> <item>: <detail>"; a SUMMARY line; exit 0 = every bar PASS, 1 = a FAIL, 2 = INVALID (no FAIL),
@@ -13,7 +13,9 @@ Job folder contract (written by the job scripts, read here):
   checks out with eol=lf, test/tw_u3d/.gitattributes, so the working-tree bytes are `git show`'s);
   "pin bars <sha8>" (judges that read a bars file) and "pin pins <sha8>" (the pins file);
   one line a build, "pin <build> helper <sha8> harness <sha8> dlssd <sha8>" (r1867's form; dlssd 00000000 for rows
-  without RR). Two pin lines of one name that differ = INVALID (S4). Build keys: BUILDS below, one table (N1).
+  without RR); >= 1 "pin job <script> <sha8>" line, one a job script (5.0: job scripts pinned by sha before data; the
+  judge cannot hash a script it does not know: it requires the lines and prints them, the coordinator checks the bytes;
+  F7). Two pin lines of one name that differ = INVALID (S4). Build keys: BUILDS below, one table (N1).
   The pins file (JSON): {"builds": {"<build>": "<helper sha8>", ...}, "harness": "<sha8>", "dlssd": "<sha8>",
   "no_rr": ["<build>", ...]} (builds in "no_rr" may pin dlssd 00000000).
 - <run>_helper.log: the helper's log of one run with Log Details on (A2: hab writes the mode lines only under
@@ -29,10 +31,12 @@ Job folder contract (written by the job scripts, read here):
 - dumps_<build>.tsv: "<dump name>\t<sha256>" a line (W0, M6-U9-0, A0000.3, T-starve checks 1-3).
 
 The one run rule (5.0 non-vacuity; Fable S1 + Opus A1, M4's use): run_problems() below. Every judge reads its runs'
-logs through it. Reading for the checks (A1's form): hab writes "leaves" when a replay ends (e.g. "leaves at frame
-398: no primary" after the measured window), so a "leaves" / "waits" line after the entry is a problem when it comes
-before the run's last judged mode frame (entry + the run's frame count, where the judge's contract fixes one); a
-second "enters" line (the GI left and came back) is always a problem.
+logs through it, with the run's mode-frame count (F1: the job writes it, 5.13; a missing count = INVALID). Reading for
+the checks (A1's form): hab writes "leaves" on the first non-mode frame after a mode frame (e.g. "leaves at frame 398:
+no primary" after the measured window), so a "leaves" / "waits" line after the entry is a problem when it comes before
+the run's last judged mode frame (entry + the run's frame count); a second "enters" line (the GI left and came back, or
+a frame gap: hab rt_d3d12.hpp:5953) is always a problem. The runs of one cell share their entry frame and their first
+"leaves" / "waits" frame after it (5.0's mode-frame count; entry_problems()).
 """
 import hashlib
 import json
@@ -48,6 +52,7 @@ MODE = re.compile(r"\[TW ray tracing\] Unified mode GI (?P<word>enters|kernels|l
 OFF_LINE = re.compile(r"\[TW ray tracing\] RR profile off: (\S+)")
 PIN = re.compile(r"\bpin (\S+) helper (\w{8}) harness (\w{8}) dlssd (\w{8})")
 FILE_PIN = re.compile(r"\bpin (judge (?P<file>\S+)|bars|pins) (?P<sha>[0-9A-Fa-f]{8})\s*$", re.M)
+JOB_PIN = re.compile(r"\bpin job (\S+) ([0-9A-Fa-f]{8})\s*$", re.M)
 SETS = ("rr", "nonrr")
 ANY = "any"  # run_problems(module=ANY): the run's structure only (entry, leaves, parse, off lines); the judge reads the content
 
@@ -200,6 +205,8 @@ def _pins_named(folder):
         out.setdefault(m[1], set()).add((m[2].upper(), m[3].upper(), m[4].upper()))
     for m in FILE_PIN.finditer(log):
         out.setdefault(("judge", m["file"]) if m["file"] else m[1], set()).add(m["sha"].upper())
+    for m in JOB_PIN.finditer(log):
+        out.setdefault(("job", m[1]), set()).add(m[2].upper())
     return out
 
 
@@ -225,8 +232,13 @@ def pin_problems(folder, pins, builds):
 
 
 def file_pin_problems(folder, judge, bars_path=None, pins_path=None):
-    """S5: the job pinned this judge, u3d_common.py, the bars file and the pins file before data (job.log's file lines)."""
+    """S5: the job pinned this judge, u3d_common.py, the bars file and the pins file before data (job.log's file lines);
+    F7: >= 1 job script pinned ("pin job <script> <sha8>"), each one way, printed for the coordinator's byte check."""
     found, problems = _pins_named(folder), []
+    jobs = {k[1]: sorted(s) for k, s in found.items() if isinstance(k, tuple) and k[0] == "job"}
+    print("INFO     job scripts pinned: " + (", ".join(f"{f} {' / '.join(s)}" for f, s in sorted(jobs.items())) or "none"))
+    problems += [] if jobs else ["no 'pin job <script> <sha8>' line in job.log (5.0: job scripts pinned by sha before data; F7)"]
+    problems += [f"job script {f} pinned {len(s)} ways in job.log: {s}" for f, s in sorted(jobs.items()) if len(s) > 1]
     files = [(("judge", os.path.basename(p)), p) for p in (judge, os.path.abspath(__file__))]
     files += [(k, p) for k, p in (("bars", bars_path), ("pins", pins_path)) if p is not None]
     for key, path in files:
@@ -290,19 +302,31 @@ def kernel_lines(log):
     return [k for k in mode_lines(log) if k["word"] in ("enters", "kernels")]
 
 
-def run_problems(log, name, module=None, twin=False, off_ok=False, frames=None):
-    """The one strict run rule (5.0 non-vacuity; S1 + A1 + M2). Returns (problems, entry frame or None).
+def run_frames(bars, run):
+    """A side run's mode-frame count from the bars file (5.13, F1: "run_frames": n for every run of the bar, or
+    {"<run>": n}); None when the bars file names none (run_problems reads that INVALID)."""
+    counts = bars.get("run_frames")
+    return counts.get(run) if isinstance(counts, dict) else counts
+
+
+def run_problems(log, name, module=None, twin=False, off_ok=False, *, frames):
+    """The one strict run rule (5.0 non-vacuity; S1 + A1 + M2; F1). Returns (problems, entry frame or None, the first
+    "leaves" / "waits" frame after the entry or None): the last two are the run's mark, which entry_problems() compares
+    within a cell.
     module = (set, row, arm), a field None = any: every enters / kernels line is a module line of that set, row and arm.
     module = None: a kernels line and no "+pt_module" in any (twin=True: each names its twin by +gi_twin=).
     module = ANY: no check of the lines' content (B1 / B6 / B4 judge it as their bar, FAIL not INVALID).
     Both: exactly one "enters" line; no "leaves" / "waits" line before the run's last judged mode frame (entry +
-    `frames`, when the judge's contract fixes it); no "RR profile off" line unless `off_ok` (A0000.3's hide runs)."""
+    `frames`: the run's mode-frame count, a positive integer the job writes (5.13), else a problem: F1); no "RR profile
+    off" line unless `off_ok` (A0000.3's hide runs)."""
     if not log:
-        return [f"{name}: no helper log"], None
+        return [f"{name}: no helper log"], None, None
     lines = mode_lines(log)
     kern = [k for k in lines if k["word"] in ("enters", "kernels")]
     enters = [k["frame"] for k in lines if k["word"] == "enters"]
     problems = [] if kern else [f"{name}: no kernels line (Log Details on? A2)"]
+    counted = isinstance(frames, int) and not isinstance(frames, bool) and frames > 0
+    problems += [] if counted else [f"{name}: mode-frame count {frames!r} is not a positive integer (the job writes it: 5.13, F1)"]
     if kern and len(enters) != 1:
         problems.append(f"{name}: {len(enters)} 'enters' lines at frames {enters} (want one entry a run, 5.0 / A1)")
     problems += [f"{name}: {k['problem']}" for k in kern if k["problem"]]
@@ -317,18 +341,19 @@ def run_problems(log, name, module=None, twin=False, off_ok=False, frames=None):
         elif twin and not k["twin"]:
             problems.append(f"{name}: kernels line at frame {k['frame']} names no twin (+gi_twin=)")
     entry = enters[0] if len(enters) == 1 else None
+    leave = None
     if entry is not None:
-        last = entry + frames if frames is not None else None
-        problems += [f"{name}: '{k['word']}' at frame {k['frame']} inside the run's mode frames (entry {entry}"
-                     + (f", needs {frames}" if frames is not None else "") + ", A1)"
-                     for k in lines if k["word"] in ("leaves", "waits") and k["frame"] > entry and last is not None and k["frame"] < last]
+        leave = next((k["frame"] for k in lines if k["word"] in ("leaves", "waits") and k["frame"] > entry), None)
+        problems += [f"{name}: '{k['word']}' at frame {k['frame']} inside the run's mode frames (entry {entry}, needs {frames}, A1)"
+                     for k in lines if counted and k["word"] in ("leaves", "waits") and entry < k["frame"] < entry + frames]
     if not off_ok and OFF_LINE.search(log):
         problems.append(f"{name}: 'RR profile off: {OFF_LINE.search(log)[1]}' (a piece missing: the twin ran, S1)")
-    return problems, entry
+    return problems, entry, leave
 
 
-def entry_problems(entries, cell):
-    """5.0: the runs of one cell share one entry frame ({run: frame}; None entries are already problems)."""
-    seen = {e for e in entries.values() if e is not None}
-    return [f"{cell}: entry frames {dict(sorted(entries.items()))} differ (5.0: one re-run after a warm-up, else UNJUDGED)"] \
-        if len(seen) > 1 else []
+def entry_problems(marks, cell):
+    """5.0: the runs of one cell share one entry frame and one first "leaves" / "waits" frame after it (the mode-frame
+    count; F1). `marks` = {run: (entry, leave)} from run_problems; runs without an entry are already problems."""
+    marks = {r: m for r, m in marks.items() if m[0] is not None}
+    return [f"{cell}: {what} {dict(sorted((r, m[i]) for r, m in marks.items()))} differ (5.0: one re-run after a warm-up, else UNJUDGED)"
+            for i, what in ((0, "entry frames"), (1, "first 'leaves' frames (mode-frame counts)")) if len({m[i] for m in marks.values()}) > 1]

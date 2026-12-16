@@ -1,5 +1,6 @@
 """U3d judge for bars B7 (T-starve), B9 (K-U9-0), B10 (K-U9n) and B12 (Q-U3d) (b_u3d_1215.md 5.3, 5.4, 5.6; R-1865; fix
-round of fable_u3d_judge_1216.md / opus_u3d_judge_check_1216.md: M3-M8, S7, S12-S14, reading 5).
+round of fable_u3d_judge_1216.md / opus_u3d_judge_check_1216.md: M3-M8, S7, S12-S14, reading 5; follow-ups F1, F3-F8, F10
+of opus_u3d_judge_fix_check_1216.md).
 
 Usage: python -I u3d_judge_kq.py <B7|B9|B10|B12> <pins.json> <bars.json> <job folder>
 pins.json: u3d_common's pins file (+ "bias_tool": <sha8> only when u3d_common.ATN["q_word_from_numbers"] is False).
@@ -22,50 +23,61 @@ Job folder (besides job.log and dumps_<build>.tsv, u3d_common): runs and builds 
   run            build         arm row      log (M4)              run            build     arm row      log
   K: u9_0        u9_0          -   -        no +pt_module         Q: i, 0, fc, t u3d       arm medium   module
      mut_depth_m1 mut_depth_m1 -   -        no +pt_module            ctl         ctl       -   -        no +pt_module
-     u3d_<a>     u3d           a   medium   module (a = i 0 u t s fc) mut_vis1   mut_vis1  fc  medium   module
+     u3d_<a>     u3d           a   medium   module (a = i 0 u t s fc) mut_vis1   mut_vis1  0   medium   module (F3)
      u3d_0_matched u3d         0   matched  module                   e4x103      E4's synthetic x 1.03: no build, no log
      u3d_0_fast  u3d           0   lean     module (Fast = Lean)     tstarve_fc  u3d       fc  medium   module
                                                                      tstarve_twin ctl      -   -        no +pt_module
                                                                      tstarve_mut_vis1 mut_vis1 fc medium module
-- k_<run>.json: one K run of c6's K pipeline: {"build", "arm", "row" (the table's, M4), "seeds": [ids], "scenes":
+- k_<run>.json: one K run of c6's K pipeline: {"build", "arm", "row" (the table's, M4), "seeds": [ids], "frames": the
+  run's mode-frame count (F1: the K pipeline fixes it; every scene's log is read with it), "scenes":
   {"<scene>": {"path_tracing_bounces": B, "max_bounce_depth": D, "regions": {"<region>": [per-seed mean]}}}}; B10's
   k1_ctl on u3d_0, B9's on u9_0. Regions, closed forms and declared_exact are c6's k_table.json's. k_<run>_rerun.json:
   a FAIL item's one re-run with fresh seeds (S12, ATN 7.4).
-- q_<run>_<scene>.json: the gto Q-gate's result of one arm against the reference: {"build", "arm", "row" (the table's;
-  not for e4x103), "verdict" OK / INVALID / REFUSED (gpu_gate.py --quality), "rows": [{"output", "metric", "mask", "a"
-  (reference mean), "b" (arm mean), "floor", optional "verdict"}]} (+ "tool_sha8" when ATN q_word_from_numbers is False).
+- q_<run>_<scene>.json: the gto Q-gate's result of one arm against the reference: {"build", "arm", "row", "frames" (the
+  table's; the run's mode-frame count, F1; none of the four for e4x103), "verdict" OK / INVALID / REFUSED (gpu_gate.py
+  --quality), "rows": [{"output", "metric", "mask", "a" (reference mean), "b" (arm mean), "floor", optional "verdict":
+  AT FLOOR, BIAS, BETTER, WORSE or NO CHANGE, any other word INVALID (F6)}]} (+ "tool_sha8" when ATN q_word_from_numbers
+  is False).
 - <prefix>_<run>_<scene>_helper.log (prefix k / q; one launch a run and scene): read through u3d_common.run_problems
   (the one run rule, 5.0 / S1 / A1): a module run's every kernels line is "+pt_module set=rr row=<row> arm=<arm>", one
-  entry, no "RR profile off"; a ctl / U9-0 run has a kernels line and no +pt_module. The judged runs of one scene (the
-  cell: B9 u9_0 + mut_depth_m1; B10 the five judged runs; B12 i, 0, fc, ctl, mut_vis1; B7 the three T-starve runs)
-  share one entry frame. Stated runs (u3d_t, u3d_s, u3d_fc, q t) are checked by the rule and printed, not in a cell.
-- identity_<build>.json (B9, u9_0 and mut_replay_seed): {"classes": {"rc2" | "rcgt2" | "light": {"count": n,
-  "max_rel_target": x, "max_abs_jacobian_m1": y}}, "round_trip": {"paths": n, "mismatches": m}}.
+  entry, no "leaves" / "waits" before entry + the json's "frames", no "RR profile off"; a ctl / U9-0 run has a kernels
+  line and no +pt_module. The judged runs of one scene (the cell: B9 u9_0 + mut_depth_m1; B10 the five judged runs; B12
+  i, 0, fc, ctl, mut_vis1; B7 the three T-starve runs) share one entry frame and one first "leaves" frame (5.0, F1).
+  Stated runs (u3d_t, u3d_s, u3d_fc, q t) are checked by the rule and printed, not in a cell.
+- identity_<build>.json (B9, u9_0 and mut_replay_seed): {"build": <the file's build> (F5, M4's rule), "classes": {"rc2"
+  | "rcgt2" | "light": {"count": n, "max_rel_target": x, "max_abs_jacobian_m1": y}}, "round_trip": {"paths": n,
+  "mismatches": m}}.
 Rules:
 - Every judged number finite (M5): K region values, depths, identity numbers, round-trip paths and mismatches, Q rows'
   a / b / floor; else INVALID. Each rule reads "pass only if x <= bound".
 - K (A00.5, U :3928-3931; d_g6 9.4): K >= 8 seeds; a region passes when |mean - closed| <= 5.00 SE (t(1 - 0.05 / 64, 7),
   used two-sided: 1.57e-3 a region); declared_exact regions by the same rule with c6's EXACT tolerance 1e-4 |c| + 1e-7 as
   the bound's floor (reading 5, u3d_common.ATN["k_exact_floor"]; never bit equality, 5.4); a region with SE = 0 not
-  declared is UNJUDGED. B10 items: E x 1.02 must read BIAS, else UNJUDGED (power). Expected false-FAIL rate of a correct
+  declared is UNJUDGED, and so is a declared region with SE = 0 when ATN says no to the floor ((0, 0): never bit
+  equality, F10). B10 items: E x 1.02 must read BIAS, else UNJUDGED (power). Expected false-FAIL rate of a correct
   build (S12, printed): B9 ~1.9 % (12 noisy k1 regions); B10 ~9 % (60 noisy regions) up to ~25 % (180, if the module's
   k1h / k1h7 are noisy). ATN 7.4 (u3d_common.ATN["chance"]): "a" = a FAIL item's re-run is printed beside it as INFO,
-  the word stays FAIL; "b" = only a second FAIL counts.
+  the word stays FAIL; "b" = only a second FAIL counts (no re-run, or a re-run that is not valid, = INVALID, as NF / NS:
+  F8).
 - [OURS] 25's unit rule on every K run but the depth mutant (S7: it reports its true depth; printed).
 - Q word (M7; 5.6 and 5.3 check 4, under u3d_common.ATN["q_word_from_numbers"]): the judge decides from each row's
   numbers. Error rows (relMSE, FLIP: lower is better, against the reference): AT FLOOR iff b <= 2 x floor (gpu_gate.py's
   rule applied to the arm); signed rows (mean over a mask): AT FLOOR iff |b - a| <= 2 x floor (gto B.5: within 2 x the
   floor from two reference seeds); else BIAS. A floor not finite or <= 0, an unknown metric, a duplicate (output,
-  metric, mask) key (M6), or a row word AT FLOOR / BIAS that disagrees with the numbers = INVALID (gpu_gate's own
-  comparison words BETTER / WORSE / NO CHANGE are not bias words and are not compared). ATN False: the row's word (AT
+  metric, mask) key (M6), a row word AT FLOOR / BIAS that disagrees with the numbers, or a row word outside AT FLOOR,
+  BIAS, BETTER, WORSE, NO CHANGE (F6) = INVALID (gpu_gate's own comparison words BETTER / WORSE / NO CHANGE are not bias
+  words and are not compared). ATN False: the row's word (AT
   FLOOR / BIAS) from the tool pinned as pins "bias_tool" (the json's "tool_sha8").
 - B12 (5.6): i and 0 AT FLOOR on every row; fc: |fc - ref| <= |ctl - ref| + floor on every bias-metric row, the control's
-  row with fc's reference a and floor (S14; one reference, one floor) else INVALID. MUTANT_BRIDGE_VIS_1 must read BIAS on
-  every named occluded mask (M8 (a)); E4 x 1.03 must read BIAS on every judged (output, metric, mask) row of arms i and 0
-  in each E4 scene (M8 (b), d_g6 9.3): a silent or missing key makes the control UNJUDGED (INVALID when missing) and
-  the i / 0 items whose rows include it UNJUDGED (a BIAS there stays FAIL).
+  row with fc's reference a and floor (S14; one reference, one floor) else INVALID. MUTANT_BRIDGE_VIS_1, run on arm 0
+  row medium (F3: the judged arm, AT FLOOR by this bar, so a BIAS is the mutant's own; fc's own bias could fake it), must
+  read BIAS on every named occluded mask (M8 (a)); E4 x 1.03 must read BIAS on every judged (output, metric, mask) row of
+  arms i and 0 in each E4 scene (M8 (b), d_g6 9.3), each x 1.03 row with arms i / 0's reference a and floor on its key
+  (F4; one reference, one floor, else INVALID): a silent or missing key makes the control UNJUDGED (INVALID when
+  missing) and the i / 0 items whose rows include it UNJUDGED (a BIAS there stays FAIL).
 - B7 (5.3): check 4 on tstarve_fc AT FLOOR on (output, bias metric, torch mask) and (output, error metric, torch mask);
-  checks 1-3 PT DI dumps sha256-equal to the ctl build's; MUTANT_BRIDGE_VIS_1 BIAS on the torch mask of t_starve_crowded.
+  checks 1-3 PT DI dumps sha256-equal to the ctl build's; MUTANT_BRIDGE_VIS_1 (on fc: B7's judged arm) BIAS on the torch
+  mask of t_starve_crowded.
 A control that does not fire makes its item UNJUDGED (5.0), never PASS. Exit codes: u3d_common.
 """
 import json
@@ -82,6 +94,7 @@ BOUND = 5.00
 REL = 1e-5  # identity shift: targetFunction relative, Jacobian - 1 absolute (5.4; RTXDI_DEBUG's retrace)
 EXACT = uc.ATN["k_exact_floor"]  # reading 5 (ATN 7.5)
 ERROR_METRICS, SIGNED_METRICS = ("relmse", "flip"), ("mean",)  # M7's two kinds
+ROW_WORDS = ("AT FLOOR", "BIAS", "BETTER", "WORSE", "NO CHANGE")  # gpu_gate.py:655-660's words (F6); absent allowed
 K1_MIN = {"k1": None, "k1h": 4, "k1h7": 7}  # 5.4: N = inf / 4 / 7 (M3)
 Q_MIN = ("e4_1", "e4_2", "e4_3", "e4_4", "lights500", "e6")  # 5.6 (M3, Opus: + E6)
 T_SCENES = ("t_starve_3", "t_starve_crowded")  # 5.3 (U :530)
@@ -95,7 +108,7 @@ RUNS = {  # run: (file prefix, build, arm, row, log kind); None kind: no build, 
     **{f"u3d_{a}": ("k", "u3d", a, "medium", MODULE) for a in ("i", "0", "u", "t", "s", "fc")},
     "u3d_0_matched": ("k", "u3d", "0", "matched", MODULE), "u3d_0_fast": ("k", "u3d", "0", "lean", MODULE),
     **{a: ("q", "u3d", a, "medium", MODULE) for a in ("i", "0", "fc", "t")},
-    "ctl": ("q", "ctl", "-", "-", PLAIN), "mut_vis1": ("q", "mut_vis1", "fc", "medium", MODULE),
+    "ctl": ("q", "ctl", "-", "-", PLAIN), "mut_vis1": ("q", "mut_vis1", "0", "medium", MODULE),  # F3: arm 0
     "e4x103": ("q", None, None, None, None),
     "tstarve_fc": ("q", "u3d", "fc", "medium", MODULE), "tstarve_twin": ("q", "ctl", "-", "-", PLAIN),
     "tstarve_mut_vis1": ("q", "mut_vis1", "fc", "medium", MODULE),
@@ -132,18 +145,20 @@ LOGS = {}
 
 
 def log_check(run, scene):
-    """(problems, entry frame) of <prefix>_<run>_<scene>_helper.log by the one run rule (M4, S1, A1)."""
+    """(problems, entry frame, first leaves frame) of <prefix>_<run>_<scene>_helper.log by the one run rule (M4, S1, A1),
+    with the run's mode-frame count from its json's "frames" (F1)."""
     if (run, scene) not in LOGS:
         prefix, _, arm, row, kind = RUNS[run]
         name = f"{prefix}_{run}_{scene}_helper.log"
-        LOGS[run, scene] = ([], None) if kind is None else \
-            uc.run_problems(uc.text(os.path.join(folder, name)), name, module=("rr", row, arm) if kind == MODULE else None)
+        frames = (load(f"k_{run}.json" if prefix == "k" else f"q_{run}_{scene}.json") or {}).get("frames")
+        LOGS[run, scene] = ([], None, None) if kind is None else uc.run_problems(
+            uc.text(os.path.join(folder, name)), name, module=("rr", row, arm) if kind == MODULE else None, frames=frames)
     return LOGS[run, scene]
 
 
 def cell_problems(scene, runs):
-    """5.0: the judged runs of one scene share one entry frame."""
-    return uc.entry_problems({r: log_check(r, scene)[1] for r in runs}, f"{bar} {scene} cell")
+    """5.0: the judged runs of one scene share one entry frame and one first leaves frame (F1)."""
+    return uc.entry_problems({r: log_check(r, scene)[1:] for r in runs}, f"{bar} {scene} cell")
 
 
 def json_problems(run, body, name):
@@ -172,8 +187,9 @@ def regions(values, ref, scale=1.0):
     for r, (closed, declared) in sorted(ref.items(), key=lambda x: int(x[0]) if x[0].isdigit() else x[0]):
         vals, c = values[r], closed * scale
         mean, se = statistics.fmean(vals), statistics.stdev(vals) / math.sqrt(len(vals))
-        bound = max(BOUND * se, EXACT[0] * abs(c) + EXACT[1]) if declared else BOUND * se
-        word = "UNJUDGED" if se == 0 and not declared else "PASS" if abs(mean - c) <= bound else "FAIL"
+        floor = EXACT[0] * abs(c) + EXACT[1] if declared else 0.0
+        bound = max(BOUND * se, floor)
+        word = "UNJUDGED" if se == 0 and not floor > 0 else "PASS" if abs(mean - c) <= bound else "FAIL"  # F10: never bit equality
         out.append((r, word, mean, c, bound))
     return out
 
@@ -221,13 +237,13 @@ def detail(rows):
 
 def chance(name, scene, ref, n, seeds):
     """S12 / ATN 7.4: (word, note, info) of a FAIL item from its one re-run with fresh seeds (k_<name>_rerun.json)."""
-    again = f"{name}_rerun"
-    if load(f"k_{again}.json") is None:
-        return "FAIL", " (no re-run)", None
+    again, fixed = f"{name}_rerun", uc.ATN["chance"] == "b"
+    if load(f"k_{again}.json") is None:  # F8: under (b) the fixed repeat is part of the bar
+        return ("INVALID", " (no re-run: the fixed repeat of ATN 7.4 (b) is not in the job)", None) if fixed else ("FAIL", " (no re-run)", None)
     problems, values = k_run(again, scene, ref, n, unit=name != "mut_depth_m1")
     problems += [] if not set(seeds) & set(load(f"k_{again}.json").get("seeds", [])) else ["the re-run reuses seeds"]
     if problems:
-        return "FAIL", "", "; ".join(problems)
+        return ("INVALID", f" (the fixed repeat of ATN 7.4 (b): {'; '.join(problems)})", None) if fixed else ("FAIL", "", "; ".join(problems))
     rows = regions(values, ref)
     info = f"{words(rows)}: {detail(rows)} (fresh seeds; ATN 7.4 ({uc.ATN['chance']}))"
     if uc.ATN["chance"] == "b" and words(rows) != "FAIL":
@@ -304,6 +320,8 @@ def q_rows(run, scene):
             problems.append(f"{name}: row {key}: {bad} missing or not finite (M5)")
         elif r["floor"] <= 0:
             problems.append(f"{name}: row {key}: floor {r['floor']} <= 0")
+        elif r.get("verdict") is not None and r["verdict"] not in ROW_WORDS:
+            problems.append(f"{name}: row {key} word {r['verdict']!r} is not one of {', '.join(ROW_WORDS)} (F6)")
         elif uc.ATN["q_word_from_numbers"]:
             word = q_word(r)
             if r.get("verdict") in ("AT FLOOR", "BIAS") and r["verdict"] != word:
@@ -386,7 +404,8 @@ if bar == "B9":
         ident = load(f"identity_{build}.json")
         classes = (ident or {}).get("classes", {})
         problems = list(job) + ([f"no identity_{build}.json"] if ident is None else []) + \
-            [f"class {c} missing" for c in ("rc2", "rcgt2", "light") if c not in classes]
+            [f"class {c} missing" for c in ("rc2", "rcgt2", "light") if c not in classes] + \
+            ([f"identity_{build}.json names build {ident.get('build')!r} (want {build!r}: F5)"] if ident is not None and ident.get("build") != build else [])
         bad = {c: uc.not_finite({k: d.get(k) for k in ("count", "max_rel_target", "max_abs_jacobian_m1")}) for c, d in classes.items()}
         bad = {c: b for c, b in bad.items() if b}
         items = ["B9 control MUTANT_REPLAY_SEED"] if build == "mut_replay_seed" else \
@@ -469,9 +488,13 @@ elif bar == "B12":
     x103 = {}  # scene: (word, detail, keys that cannot see 3 %)
     for scene in e4:  # M8 (b): E4's x 1.03 reads BIAS on every judged row of arms i and 0 (d_g6 9.3: "the same masks")
         p, rows = q_rows("e4x103", scene)
-        judged = sorted(set(q_rows("i", scene)[1]) | set(q_rows("0", scene)[1]), key=str)
+        arms = {arm: q_rows(arm, scene)[1] for arm in ("i", "0")}
+        judged = sorted(set(arms["i"]) | set(arms["0"]), key=str)
         missing, silent = [k for k in judged if k not in rows], [k for k in judged if k in rows and rows[k]["word"] != "BIAS"]
-        problems = job + p + [f"x 1.03 has no row {k}" for k in missing] + ([] if judged else ["no judged rows of arms i / 0"])
+        other = [f"x 1.03 row {k}: reference a {rows[k]['a']:.6g} / floor {rows[k]['floor']:.3g} != arm {arm}'s {mine[k]['a']:.6g} /"
+                 f" {mine[k]['floor']:.3g} (one reference, one floor: F4)" for arm, mine in arms.items() for k in judged
+                 if k in rows and k in mine and (rows[k]["a"] != mine[k]["a"] or rows[k]["floor"] != mine[k]["floor"])]
+        problems = job + p + [f"x 1.03 has no row {k}" for k in missing] + other + ([] if judged else ["no judged rows of arms i / 0"])
         x103[scene] = ("INVALID", "; ".join(problems), set(judged)) if problems else \
             ("UNJUDGED", f"x 1.03 not BIAS on judged rows {silent}", set(silent)) if silent else \
             ("PASS", f"BIAS on every judged row ({len(judged)})", set())

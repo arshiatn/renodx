@@ -1,6 +1,8 @@
 """U3d byte judge: B2 (H), W0, B3 (M6-U9-0), B4 (A0000.3, module form) of b_u3d_1215.md (5.1, 5.2; code plan 3.1 / 3.2).
 
 Usage: python -I u3d_judge_bytes.py <pins.json> <bars.json> <job folder>
+Follow-ups F1 / F7 of opus_u3d_judge_fix_check_1216.md: B4's runs read with their mode-frame count ("run_frames"), one
+entry frame and one first "leaves" frame for all; job scripts pinned in job.log (u3d_common).
 The bars file is pinned by sha before data (5.0) and printed with the pins file's sha8; job.log pins the judge,
 u3d_common, the bars and the pins file (S5, u3d_common). Its "stage" picks the bars:
   u9_0: B2 H, W0 (control = MUTANT_BRIDGE_PATHRADIANCE, 5.1 "On the U9-0 build"), B3 M6-U9-0;
@@ -23,6 +25,7 @@ bars.json (all names fixed before data; the brief's minimums are in code, the ba
         "mutants": {<build mut_pathradiance_<function>>: {"function": <name>, "differ": [dumps of routes that compile it]}}}
   "a3" (u9n): {"dumps": [...], "pieces": {"kernel"|"omm"|"buffer"|"format": <piece>}, "alloc_piece": <buffer piece>,
         "arms": [...], "rows": [...]} (B4 (iv) minimum: arms fc, s, 0, u, t, i; rows matched, near, lean, raytraced, basic)
+  "run_frames" (u9n): n | {"<run>": n}, the mode-frame count of B4's runs (5.13, F1; u3d_common.run_frames; none = INVALID)
 Job folder:
   headers_<build>.tsv, headers_parent.tsv: "<compiled header name>\t<sha256>\t<line count>" for every Dxc -Fh output of
     build.ps1 in the built tree (the judged set of B2 H: S6 (a)).
@@ -33,7 +36,8 @@ Job folder:
     hide_<class> (RENODX_TW_TEST_NO_PT_MODULE=<piece>), partial (build mut_partial: MUTANT_PROFILE_PARTIAL,
     smoothed-map pass hidden), allocfail (the forced module-buffer allocation failure) (u9n).
   <run>_helper.log for full, hide_<class>, allocfail, arm_<arm>, row_<row> (u9n): u3d_common's run rule for the
-    structure (one entry, no leaves inside, lines that parse; one entry frame for all; no "RR profile off" line in the
+    structure (one entry, no leaves before entry + run_frames, lines that parse; one entry frame and one first leaves
+    frame for all; no "RR profile off" line in the
     arm / row runs), the content as the bar (FAIL): full every line +pt_module set=rr row=medium arm=fc and no "RR
     profile off" line; hide_* and allocfail every line +gi_twin=, no +pt_module, exactly one "RR profile off: <piece>";
     arm_* / row_* every line +pt_module naming the arm / row (iv).
@@ -275,7 +279,7 @@ else:
                  if a not in uc.ARMS or r not in uc.ROWS]
     entries = {}
     for r, body in logs.items():  # the one run rule's structure (S1 + A1); the lines' content is the bar, read below (FAIL)
-        found, entries[r] = uc.run_problems(body, r, module=uc.ANY, off_ok=not r.startswith(("arm_", "row_")))
+        found, *entries[r] = uc.run_problems(body, r, module=uc.ANY, off_ok=not r.startswith(("arm_", "row_")), frames=uc.run_frames(bars, r))
         problems += found
     problems += uc.entry_problems(entries, "B4 runs")
     kl = {r: uc.kernel_lines(t) for r, t in logs.items()}

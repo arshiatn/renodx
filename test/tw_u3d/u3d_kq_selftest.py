@@ -8,8 +8,12 @@ S12-S14; Opus M7, A1): identity_nan, fc_mean_nan, round_trip_no_mismatches, two_
 vis1_some_masks, no_helper_log, json_other_arm, twin_line_on_module, exact_inside / exact_outside,
 depth_mutant_true_depth, mean_inside / mean_outside, relmse_at_2floor, word_disagrees, floor_zero, duplicate_key,
 unknown_metric, bars_without_e6, bars_drop_k1h7, ctl_other_reference, entry_differs, fail_with_rerun, no_judge_pin,
-no_bars_pin. The AT FLOOR / BIAS rule and the log form are written here from Opus M7 and hab's rt_d3d12.hpp:6919, not
-taken from the judge.
+no_bars_pin. The follow-ups of opus_u3d_judge_fix_check_1216.md (section 4): the ATN switch-off paths (word_tool_*,
+chance_b_*, exact_floor_off: a judge copy with one u3d_common.ATN line replaced, u3d_selftest_copy.py), F1 (mid_leave,
+mid_leave_cell_all, k_leave_differs, k_no_frames), F3 (vis1_arm_fc_own_bias), F4 (x103_other_floor), F5
+(identity_wrong_build), F6 (row_word_unknown), F7 (no_job_pin, job_pin_twice), F8 (chance_b_no_rerun), F10
+(exact_floor_off); MUTANTS: one judge edit a fix, each must turn >= 1 of its cases WRONG (killed). The AT FLOOR / BIAS
+rule and the log form are written here from Opus M7 and hab's rt_d3d12.hpp:6919, not taken from the judge.
 
 Usage: python -I -B u3d_kq_selftest.py <empty temp folder>
 """
@@ -20,9 +24,11 @@ import os
 import subprocess
 import sys
 
+sys.dont_write_bytecode = True
 TEMP = sys.argv[1]
 HERE = os.path.dirname(os.path.abspath(__file__))
-JUDGE = os.path.join(HERE, "u3d_judge_kq.py")
+sys.path.insert(0, HERE)
+import u3d_selftest_copy as sc  # noqa: E402
 BARS = ("B7", "B9", "B10", "B12")
 BUILDS = {"u3d": "11111111", "ctl": "22222222", "mut_vis1": "33333333", "u9_0": "44444444", "mut_depth_m1": "55555555",
           "mut_replay_seed": "66666666"}
@@ -31,8 +37,10 @@ RUNTAB = {  # run: (build, arm, row, module); the judge's table, written again f
     **{f"u3d_{a}": ("u3d", a, "medium", True) for a in ("i", "0", "u", "t", "s", "fc")},
     "u3d_0_matched": ("u3d", "0", "matched", True), "u3d_0_fast": ("u3d", "0", "lean", True),
     **{a: ("u3d", a, "medium", True) for a in ("i", "0", "fc", "t")}, "ctl": ("ctl", "-", "-", False),
-    "mut_vis1": ("mut_vis1", "fc", "medium", True), "tstarve_fc": ("u3d", "fc", "medium", True),
+    "mut_vis1": ("mut_vis1", "0", "medium", True), "tstarve_fc": ("u3d", "fc", "medium", True),  # F3: Q's mutant on arm 0
     "tstarve_twin": ("ctl", "-", "-", False), "tstarve_mut_vis1": ("mut_vis1", "fc", "medium", True)}
+RUNTAB |= {f"{r}_rerun": e for r, e in list(RUNTAB.items()) if r.startswith("u3d_")}
+FRAMES = 300  # every K / Q run's mode-frame count (F1); the planted logs enter at 5 and leave at 400
 Z = (-1.5, -1.0, -0.5, -0.2, 0.2, 0.5, 1.0, 1.5)  # mean 0: a run's mean is its closed value exactly
 REGS = {"k1": ("3", "12", "28"), "k1h": ("3", "12", "28"), "k1h7": ("3", "12", "28"), "k1_ctl": ("3", "12", "28"),
         "k2loc": ("0", "7"), "k4": ("0", "7")}
@@ -51,14 +59,14 @@ BOUNCES = {"k1": 8, "k1h": 4, "k1h7": 7, "k1_ctl": 8, "k2loc": 3, "k4": 3}
 FLOOR = 0.002
 
 
-def mode_log(run, entry=5, extra=""):
+def mode_log(run, entry=5, extra="", leave=400):
     """A helper log in hab's form (rt_d3d12.hpp:6919-6920 at 639058461) with the U3d build's module tokens."""
     build, arm, row, module = RUNTAB[run]
     tail = f"rt_pt_initial rt_pt_temporal rt_pt_spatial rt_pt_final +pt_module set=rr row={row} arm={arm}" if module else \
         "rt_path_one_unified rt_reuse_boil_unified rt_reuse_unified"
     return (f"[TW ray tracing] Unified mode GI waits at frame 0: no primary.\n"
             f"[TW ray tracing] Unified mode GI enters at frame {entry}: {tail}.\n{extra}"
-            f"[TW ray tracing] Unified mode GI leaves at frame 400: no primary.\n")
+            f"[TW ray tracing] Unified mode GI leaves at frame {leave}: no primary.\n")
 
 
 def scene(name, value, sd=1e-4, shift=0, eps=0.0):
@@ -68,7 +76,7 @@ def scene(name, value, sd=1e-4, shift=0, eps=0.0):
 
 def add_k(files, run, scenes, shift=0, seeds=None):
     build, arm, row, _ = RUNTAB[run]
-    files[f"k_{run}.json"] = {"build": build, "arm": arm, "row": row, "seeds": seeds or list(range(8)),
+    files[f"k_{run}.json"] = {"build": build, "arm": arm, "row": row, "seeds": seeds or list(range(8)), "frames": FRAMES,
                               "scenes": {s: scene(s, val, shift=shift, eps=shift * 1e-9) for s, val in scenes.items()}}
     files.update({f"k_{run}_{s}_helper.log": mode_log(run) for s in scenes})
 
@@ -86,7 +94,7 @@ def qrun(run, words, b=None):
         rows.append({"output": "helper", "metric": m, "mask": k, "a": 1.0, "b": bb, "floor": FLOOR, "verdict": word_of(m, 1.0, bb)})
     body = {"verdict": "OK", "rows": rows}
     if run in RUNTAB:
-        body.update(zip(("build", "arm", "row"), RUNTAB[run][:3]))
+        body.update(zip(("build", "arm", "row"), RUNTAB[run][:3]), frames=FRAMES)
     return body
 
 
@@ -102,9 +110,11 @@ AT = {k: "AT FLOOR" for k in QKEYS}
 
 
 def good():
-    files = {"identity_u9_0.json": {"classes": {c: {"count": 500, "max_rel_target": 2e-7, "max_abs_jacobian_m1": 1e-7} for c in ("rc2", "rcgt2", "light")},
+    files = {"identity_u9_0.json": {"build": "u9_0",
+                                    "classes": {c: {"count": 500, "max_rel_target": 2e-7, "max_abs_jacobian_m1": 1e-7} for c in ("rc2", "rcgt2", "light")},
                                     "round_trip": {"paths": 500, "mismatches": 0}},
-             "identity_mut_replay_seed.json": {"classes": {"rc2": {"count": 500, "max_rel_target": 2e-7, "max_abs_jacobian_m1": 1e-7},
+             "identity_mut_replay_seed.json": {"build": "mut_replay_seed",
+                                               "classes": {"rc2": {"count": 500, "max_rel_target": 2e-7, "max_abs_jacobian_m1": 1e-7},
                                                            "rcgt2": {"count": 500, "max_rel_target": 0.3, "max_abs_jacobian_m1": 0.1},
                                                            "light": {"count": 500, "max_rel_target": 2e-7, "max_abs_jacobian_m1": 1e-7}},
                                                "round_trip": {"paths": 500, "mismatches": 0}},
@@ -132,7 +142,9 @@ def sha8(path):
     return hashlib.sha256(open(path, "rb").read()).hexdigest()[:8].upper()
 
 
-def write(case, edit=None, bars_edit=None, log_edit=None):
+def write(case, edit=None, bars_edit=None, log_edit=None, opts=None):
+    """The case's job folder and the judge folder it runs (opts "judge": edits of a judge copy, "pins": a pins edit)."""
+    opts = opts or {}
     folder = os.path.join(TEMP, case)
     os.makedirs(folder)
     files, bars = good(), copy.deepcopy(GOOD_BARS)
@@ -147,13 +159,16 @@ def write(case, edit=None, bars_edit=None, log_edit=None):
     for name, body in files.items():
         if body is not None:
             open(os.path.join(folder, name), "w").write(body if isinstance(body, str) else json.dumps(body))
-    open(os.path.join(folder, "pins.json"), "w").write(json.dumps({"builds": BUILDS, "harness": "1D80247B", "dlssd": "B49435AE"}))
+    pins = {"builds": BUILDS, "harness": "1D80247B", "dlssd": "B49435AE"}
+    (opts.get("pins") or (lambda x: None))(pins)
+    open(os.path.join(folder, "pins.json"), "w").write(json.dumps(pins))
     open(os.path.join(folder, "bars.json"), "w").write(json.dumps(bars))
     log = "".join(f"06:00:00 pin judge {f} {sha8(os.path.join(HERE, f))}\n" for f in ("u3d_judge_kq.py", "u3d_common.py"))
     log += f"06:00:00 pin bars {sha8(os.path.join(folder, 'bars.json'))}\n06:00:00 pin pins {sha8(os.path.join(folder, 'pins.json'))}\n"
     log += "".join(f"06:00:00 pin {b} helper {h} harness 1D80247B dlssd B49435AE\n" for b, h in BUILDS.items())
+    log += "06:00:00 pin job kq_job.ps1 C0FFEE01\n"  # F7
     open(os.path.join(folder, "job.log"), "w").write(log_edit(log) if log_edit else log)
-    return folder
+    return folder, sc.judge_copy(HERE, folder, opts["judge"]) if opts.get("judge") else HERE
 
 
 def set_scene(fname, sname, value, **kw):
@@ -169,11 +184,12 @@ def chain(*edits):
     return lambda f: [e(f) for e in edits]
 
 
-def run(folder):
-    """{item: verdict}, exit code, stderr tail and stdout per bar."""
+def run(folder, judge):
+    """{item: verdict}, exit code, stderr tail and stdout per bar (judge: the folder of the judge files that run)."""
     out = {}
     for bar in BARS:
-        r = subprocess.run([sys.executable, "-I", "-B", JUDGE, bar, os.path.join(folder, "pins.json"), os.path.join(folder, "bars.json"), folder],
+        r = subprocess.run([sys.executable, "-I", "-B", os.path.join(judge, "u3d_judge_kq.py"), bar, os.path.join(folder, "pins.json"),
+                            os.path.join(folder, "bars.json"), folder],
                            capture_output=True, text=True)
         items = {}
         for line in r.stdout.splitlines():
@@ -193,9 +209,38 @@ def u3d_rerun(f):
     add_k(f, "u9_0_rerun", {"k1h": 0.9375}, shift=2, seeds=list(range(100, 108)))
 
 
+def shift_region(fname, sname, region, by):
+    """Shifts one region's per-seed values (a FAIL of ~6 SE at the planted spread when by = 2.2e-4)."""
+    return lambda f: f[fname]["scenes"][sname]["regions"].__setitem__(region, [x + by for x in f[fname]["scenes"][sname]["regions"][region]])
+
+
+def k0_rerun(by=0.0):
+    """u3d_0's k1 re-run with fresh seeds (k_u3d_0_rerun.json); `by` shifts its region 3 too."""
+    return chain(lambda f: add_k(f, "u3d_0_rerun", {"k1": 1.0}, shift=3, seeds=list(range(100, 108))),
+                 shift_region("k_u3d_0_rerun.json", "k1", "3", by))
+
+
+def tool(f, sha="77777777"):
+    """Q-J1's other form: every q json names the pinned bias tool."""
+    for name, body in f.items():
+        if name.startswith("q_") and name.endswith(".json") and body is not None:
+            body["tool_sha8"] = sha
+
+
+def logs(names, **kw):
+    """Replaces the helper logs `names` ({file: run}) with mode_log(run, **kw)."""
+    return lambda f: f.update({name: mode_log(r, **kw) for name, r in names.items()})
+
+
 ALL_INVALID = {f"*{b}": "INVALID" for b in BARS}
-# case: (edit, bars_edit, log_edit, changes); changes {item: verdict | None (line absent)}, {"*<bar>": verdict}: every line
-# of that bar has that verdict; {"!<bar>": text}: the bar's stdout holds the text.
+Q_TOOL = {"judge": [sc.atn("q_word_from_numbers", "True", "False")], "pins": lambda p: p.update(bias_tool="77777777")}
+CHANCE_B = {"judge": [sc.atn("chance", '"a"', '"b"')]}
+EXACT_OFF = {"judge": [sc.atn("k_exact_floor", "(1e-4, 1e-7)", "(0.0, 0.0)")]}
+CELL12 = ("i", "0", "fc", "ctl", "mut_vis1")
+K10 = ("u3d_i", "u3d_0", "u3d_u", "u3d_0_matched", "u3d_0_fast")
+# case: (edit, bars_edit, log_edit, changes[, opts]); changes {item: verdict | None (line absent)}, {"*<bar>": verdict}:
+# every line of that bar has that verdict; {"!<bar>": text or tuple of texts}: the bar's stdout holds each text; opts:
+# write()'s ({"judge": edits of a judge copy (the ATN switches), "pins": a pins edit}).
 CASES = {
     "k1h_n_short": (set_scene("k_u9_0.json", "k1h", 0.875), None, None, {"B9 u9_0 k1h": "FAIL"}),
     "depth_mutant_is_good": (set_scene("k_mut_depth_m1.json", "k1h", 0.9375), None, None,
@@ -289,16 +334,65 @@ CASES = {
                         {"B9 u9_0 k1h": "FAIL", "!B9": "INFO     B9 u9_0 k1h re-run: PASS"}),
     "no_judge_pin": (None, None, lambda log: "".join(x for x in log.splitlines(True) if "pin judge u3d_judge_kq.py" not in x), ALL_INVALID),
     "no_bars_pin": (None, None, lambda log: "".join(x for x in log.splitlines(True) if "pin bars" not in x), ALL_INVALID),
+    # ---- the fix check's follow-ups (opus_u3d_judge_fix_check_1216.md section 4) ----
+    # ATN switch-off paths (one u3d_common.ATN line replaced in a judge copy)
+    "word_tool_good": (tool, None, None, {}, Q_TOOL),
+    "word_tool_wrong_sha": (chain(tool, lambda f: f["q_0_e4_1.json"].update(tool_sha8="88888888")), None, None, {"B12 0 e4_1": "INVALID"}, Q_TOOL),
+    "word_tool_gate_word": (chain(tool, set_row("q_i_lights500.json", "mean", "open", verdict="NO CHANGE")), None, None,
+                            {"B12 i lights500": "INVALID"}, Q_TOOL),
+    "word_tool_decides": (chain(tool, set_row("q_0_e4_1.json", "mean", "occ", verdict="BIAS")), None, None,
+                          {"B12 0 e4_1": "FAIL", "B12 attribution": "FAIL"}, Q_TOOL),
+    "chance_b_rerun_pass": (chain(shift_region("k_u3d_0.json", "k1", "3", 2.2e-4), k0_rerun()), None, None,
+                            {"B10 u3d_0 k1": "PASS", "!B10": ("only a second FAIL counts", "INFO     B10 u3d_0 k1 re-run: PASS")}, CHANCE_B),
+    "chance_b_rerun_fail": (chain(shift_region("k_u3d_0.json", "k1", "3", 2.2e-4), k0_rerun(2.2e-4)), None, None,
+                            {"B10 u3d_0 k1": "FAIL"}, CHANCE_B),
+    "chance_b_no_rerun": (shift_region("k_u3d_0.json", "k1", "3", 2.2e-4), None, None, {"B10 u3d_0 k1": "INVALID"}, CHANCE_B),  # F8
+    "exact_floor_off": (lambda f: f["k_u9_0.json"]["scenes"]["k1h"].update(regions={r: [0.9375 * (1 + 9e-5)] * 8 for r in REGS["k1h"]}),
+                        None, None, {"B9 u9_0 k1h": "UNJUDGED", "B9 u9_0 k2loc": "UNJUDGED"}, EXACT_OFF),  # F10 (k2loc: exact 0, SE 0)
+    # F1: the mode-frame count and the first leaves frame in K / Q
+    "mid_leave": (logs({"q_i_lights500_helper.log": "i"}, leave=20), None, None, {f"B12 {a} lights500": "INVALID" for a in ("i", "0", "fc")}),
+    "mid_leave_cell_all": (logs({f"q_{r}_lights500_helper.log": r for r in CELL12}, leave=20), None, None,
+                           {f"B12 {a} lights500": "INVALID" for a in ("i", "0", "fc")}),
+    "k_leave_differs": (logs({"k_u3d_u_k1h_helper.log": "u3d_u"}, leave=410), None, None, {f"B10 {r} k1h": "INVALID" for r in K10}),
+    "k_no_frames": (lambda f: f["k_u3d_i.json"].pop("frames"), None, None, {f"B10 u3d_i {sc_}": "INVALID" for sc_ in ("k1", "k1h", "k1h7")}),
+    # F3: Q's VIS_1 on arm 0; a mutant json of arm fc (fc's own bias on occ) cannot make the control PASS
+    "vis1_arm_fc_own_bias": (lambda f: [f.update({f"q_mut_vis1_{s_}.json": {**f[f"q_mut_vis1_{s_}.json"], "arm": "fc"},
+                                                  f"q_mut_vis1_{s_}_helper.log": mode_log("mut_vis1").replace("arm=0", "arm=fc")}) for s_ in E4],
+                             None, None, {"B12 control MUTANT_BRIDGE_VIS_1": "INVALID"}),
+    # F4: x 1.03 on arms i / 0's floor
+    "x103_other_floor": (lambda f: [r.update(floor=0.004) for r in f["q_e4x103_e4_1.json"]["rows"]], None, None,
+                         {"B12 control E4 x 1.03 e4_1": "INVALID", "B12 i e4_1": "UNJUDGED", "B12 0 e4_1": "UNJUDGED"}),
+    # F5, F6, F7
+    "identity_wrong_build": (lambda f: f["identity_u9_0.json"].update(build="mut_replay_seed"), None, None,
+                             {**{f"B9 identity {c}": "INVALID" for c in ("rc2", "rcgt2", "light")}, "B9 identity round trip": "INVALID"}),
+    "row_word_unknown": (set_row("q_i_lights500.json", "mean", "open", verdict="MAYBE"), None, None, {"B12 i lights500": "INVALID"}),
+    "no_job_pin": (None, None, lambda log: log.replace("06:00:00 pin job kq_job.ps1 C0FFEE01\n", ""), ALL_INVALID),
+    "job_pin_twice": (None, None, lambda log: log + "06:00:01 pin job kq_job.ps1 C0FFEE02\n", ALL_INVALID),
+}
+# mutant: (judge edits, the cases that must kill it); one a follow-up fix (F11: "a mutant per fix that the new cases kill")
+MUTANTS = {
+    "F1_frames_ignored": ([("u3d_judge_kq.py", '''frames = (load(f"k_{run}.json" if prefix == "k" else f"q_{run}_{scene}.json") or {}).get("frames")''',
+                            "frames = 1")], ("mid_leave_cell_all", "k_no_frames")),
+    "F1_leaves_not_compared": ([("u3d_common.py", '''for i, what in ((0, "entry frames"), (1, "first 'leaves' frames (mode-frame counts)"))''',
+                                 '''for i, what in ((0, "entry frames"),)''')], ("k_leave_differs",)),
+    "F1_count_optional": ([("u3d_common.py", '''    problems += [] if counted else [''', '''    problems += [] if True else [''')], ("k_no_frames",)),
+    "F3_vis1_on_fc": ([("u3d_judge_kq.py", '''"mut_vis1": ("q", "mut_vis1", "0", "medium", MODULE)''', '''"mut_vis1": ("q", "mut_vis1", "fc", "medium", MODULE)''')],
+                      ("vis1_arm_fc_own_bias",)),
+    "F4_x103_floor_free": ([("u3d_judge_kq.py", '''for k in missing] + other + ([]''', '''for k in missing] + ([]''')],
+                           ("x103_other_floor",)),
+    "F5_identity_build_unread": ([("u3d_judge_kq.py", '''if ident is not None and ident.get("build") != build else []''',
+                                   '''if ident is not None and False else []''')], ("identity_wrong_build",)),
+    "F6_any_word": ([("u3d_judge_kq.py", '''elif r.get("verdict") is not None and r["verdict"] not in ROW_WORDS:''', '''elif False:''')],
+                    ("row_word_unknown",)),
+    "F7_job_pin_optional": ([("u3d_common.py", '''problems += [] if jobs else [''', '''problems += [] if True else [''')], ("no_job_pin",)),
+    "F8_no_rerun_fails": ([("u3d_judge_kq.py", '''return ("INVALID", " (no re-run: the fixed repeat of ATN 7.4 (b) is not in the job)", None) if fixed else ("FAIL", " (no re-run)", None)''',
+                            '''return ("FAIL", " (no re-run)", None)''')], ("chance_b_no_rerun",)),
+    "F10_bit_equality": ([("u3d_judge_kq.py", '''word = "UNJUDGED" if se == 0 and not floor > 0 else''', '''word = "UNJUDGED" if se == 0 and not declared else''')],
+                         ("exact_floor_off",)),
 }
 
-failed = 0
-base = run(write("good"))
-ok = all(code(items) == 0 and rc == 0 and items for items, rc, _, _ in base.values())
-failed += not ok
-print(f"{'ok' if ok else 'WRONG':5} good: " + ", ".join(f"{b} {len(i)} items exit {rc}" for b, (i, rc, err, _) in base.items()) +
-      ("" if ok else f"; {[(b, {k: w for k, w in i.items() if w != 'PASS'}, err) for b, (i, rc, err, _) in base.items()]}"))
-for case, (edit, bars_edit, log_edit, changes) in CASES.items():
-    got = run(write(case, edit, bars_edit, log_edit))
+def wrong_of(changes, got):
+    """The bars whose verdicts, exit code or printed texts differ from the good job's map with the case's changes."""
     wrong = []
     for bar in BARS:
         items, rc, err, out = got[bar]
@@ -308,12 +402,35 @@ for case, (edit, bars_edit, log_edit, changes) in CASES.items():
         else:
             want = {k: w for k, w in {**base[bar][0], **{k: w for k, w in changes.items() if k.split()[0] == bar}}.items() if w is not None}
             want_ok = items == want
-        if f"!{bar}" in changes and changes[f"!{bar}"] not in out:
+        texts = changes.get(f"!{bar}", ())
+        lacking = [t for t in ((texts,) if isinstance(texts, str) else texts) if t not in out]
+        if lacking:
             want_ok = False
-            err += f" (stdout lacks '{changes[f'!{bar}']}')"
+            err += f" (stdout lacks {lacking})"
         if not want_ok or rc != code(want):
             wrong.append(f"{bar}: exit {rc} (want {code(want)}); differ {sorted(set(items.items()) ^ set(want.items()))[:6]} {err}")
+    return wrong
+
+
+failed = 0
+base = run(*write("good"))
+ok = all(code(items) == 0 and rc == 0 and items for items, rc, _, _ in base.values())
+failed += not ok
+print(f"{'ok' if ok else 'WRONG':5} good: " + ", ".join(f"{b} {len(i)} items exit {rc}" for b, (i, rc, err, _) in base.items()) +
+      ("" if ok else f"; {[(b, {k: w for k, w in i.items() if w != 'PASS'}, err) for b, (i, rc, err, _) in base.items()]}"))
+folders = {}
+for case, (edit, bars_edit, log_edit, changes, *opts) in CASES.items():
+    folders[case] = write(case, edit, bars_edit, log_edit, *opts)
+    wrong = wrong_of(changes, run(*folders[case]))
     failed += bool(wrong)
     print(f"{'ok' if not wrong else 'WRONG':5} {case}" + ("" if not wrong else ": " + " | ".join(wrong)))
-print(f"{len(CASES) + 1 - failed} of {len(CASES) + 1} cases as expected")
-sys.exit(1 if failed else 0)
+survived = 0
+for mutant, (edits, cases) in MUTANTS.items():
+    killed = []
+    for case in cases:
+        folder = sc.mutant_folder(folders[case][0], mutant)
+        killed += [case] if wrong_of(CASES[case][3], run(folder, sc.judge_copy(HERE, folder, (CASES[case][4:] or [{}])[0].get("judge", []) + edits))) else []
+    survived += not killed
+    print(f"{'ok' if killed else 'WRONG':5} mutant {mutant}: " + (f"killed by {killed}" if killed else f"SURVIVED {list(cases)}"))
+print(f"{len(CASES) + 1 - failed} of {len(CASES) + 1} cases as expected; {len(MUTANTS) - survived} of {len(MUTANTS)} mutants killed")
+sys.exit(1 if failed or survived else 0)
