@@ -761,6 +761,23 @@ int main(int argc, char** argv) {
   bridge_api::Release(true);
   Check(bridge.shared->generation == 4 && bridge.shared->color == 0 && bridge.shared->fence == 0 && bridge.watchdog.recovery == nullptr,
         "another anti-aliasing: an empty set");
+  // Path-Traced Torch Light's three textures (Prepare's torch_di, with ray tracing): published with the set, cleared by a
+  // set without them and by the empty set; RENODX_TW_DI_NO_SURFACE=1 leaves the light surface out.
+  const auto torch_di_set = [&] {
+    return bridge_api::Prepare(device, 32, 32, true, true, DXGI_FORMAT_UNKNOWN, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false, true);
+  };
+  const auto di_handles = [&] {
+    return std::array{bridge.shared->rt_light_surface != 0, bridge.shared->rt_di_light[0] != 0, bridge.shared->rt_di_light[1] != 0};
+  };
+  Check(torch_di_set() && bridge.torch_di && di_handles() == std::array{true, true, true},
+        "Path-Traced Torch Light's set publishes the light surface and both DI textures");
+  Check(bridge_api::Prepare(device, 32, 32, true, true) && !bridge.torch_di && di_handles() == std::array{false, false, false},
+        "a set without Path-Traced Torch Light clears its three handles");
+  SetEnvironmentVariableW(L"RENODX_TW_DI_NO_SURFACE", L"1");
+  Check(torch_di_set() && di_handles() == std::array{false, true, true}, "RENODX_TW_DI_NO_SURFACE=1: no light surface, both DI textures");
+  SetEnvironmentVariableW(L"RENODX_TW_DI_NO_SURFACE", nullptr);
+  bridge_api::Release(true);
+  Check(di_handles() == std::array{false, false, false} && !bridge.torch_di, "the empty set clears Path-Traced Torch Light's handles");
   bridge_api::Shutdown();
   CheckClosed();
   std::puts("PASS: Prepare publishes complete sets field by field; the helper's own fields survive a Prepare they straddle");
