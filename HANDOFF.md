@@ -240,6 +240,10 @@
 - [ ] 19:0x: R-938 finish round done (finish_1216.md): B-2 NAMED 14/16, B-2n NAMED 6/6, B-1 R4 done (INVALID only n1); n1 Opus check running; B-6 floor + B-7 spec Fable ruling running (designs\fable_r938_b6_b7_1216.md) then Opus check, then B-6 re-judge (reader) + B-7 build / run after ATN's games. Owner: coord.
 - [x] 19:1x: R-1885: FrameBridge auto-off MERGED (fb_off_1216 5fa6f42d7 -> atn-mods 83ca9caf8; addon64 + addon32 + tw_start_files PASS; worktree, local + origin branch deleted). Open check (next game batch or S28 source): whether Sol's S28 start window rewrites settings.txt at start (worst case our write has no effect and the old warning shows). Owner: coord.
 - [ ] 19:1x: R-1885: next Attila game batch adds a FrameBridge check: with our helper installed and upscaling=1, start once, confirm settings.txt reads upscaling=0 after the start and FrameBridge is off on the next start (does S28 rewrite settings.txt?). Owner: coord.
+- [x] 19:1x: R-1865: U3d / U9-0 K job PASS after the est fix (u9_0_1216 + u3d_c4_1216 171636e2c, test-only lab kernel runs PathTraceTexel; B9 14 PASS / 0 FAIL; eq est 24/24, worst 0.39x; bars text-only post-data change 8EF8D4BE named to ATN; estfix_round.md). Owner: coord.
+- [ ] 19:1x: R-1865: MUTANT_REPLAY_SEED also saturates the light class (95 paths; k_run.md 7.2): design question for the next U9 judge round (control word unaffected). Owner: coord.
+- [ ] 19:1x: R-1865: bytes job probe builds still at 6e428bdd9: rebuild with -Only probe_u9_0,probe_mutpr,player_u9_0 before the bytes job runs on 171636e2c. Owner: coord.
+- [ ] 19:1x: R-1865: R5: the whole U9-0 K job re-runs after the rebase onto hab with R-1815 + R-938 (R-938 waits for B-7 + ATN's B-3 call). Owner: coord.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
