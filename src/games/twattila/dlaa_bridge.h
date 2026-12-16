@@ -15,7 +15,7 @@
 // "_done"). Handles are the helper's own (the addon duplicates them into it); 64-bit fields so both builds agree.
 namespace twattila::dlaa_bridge {
 
-constexpr uint32_t VERSION = 35;
+constexpr uint32_t VERSION = 36;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -94,6 +94,21 @@ constexpr uint32_t RT_DI_UNIFIED_FRR = 16;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_PRIMARY = 32;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_DI = 64;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
+// U6f (v36, d_u6f_1216_v3.md): Torch Light in Fog and Smoke, one froxel light volume (RTX Remix's RTX Volumetrics) the
+// trace request builds in the hybrid and the mode alike. RT_DI_LIGHT_VOLUME: the fog's torch and fire light (rt_fog's
+// fog_lights) from the volume; with RT_DI_LIGHT_VOLUME_SMOKE the helper also writes rt_volume (the particles' read). The
+// addon sends rt_volume_quality and rt_jitter_clip with it, makes rt_volume at the helper's rt_volume_size, and reads it
+// only where rt_di_ok has RT_DI_OK_VOLUME_ARRAY for that request. A helper that cannot run it (no memory at Medium, an
+// older helper) leaves RT_DI_OK_VOLUME clear: today's glow and particle loop stay.
+constexpr uint32_t RT_DI_LIGHT_VOLUME = 512;
+constexpr uint32_t RT_DI_LIGHT_VOLUME_SMOKE = 1024;
+// Light Volume Quality (rt_volume_quality / rt_volume_preset): Auto, the helper's pick by GPU (RTX Remix's), and Remix's
+// four presets.
+constexpr uint32_t RT_VOLUME_AUTO = 0;
+constexpr uint32_t RT_VOLUME_LOW = 1;
+constexpr uint32_t RT_VOLUME_MEDIUM = 2;
+constexpr uint32_t RT_VOLUME_HIGH = 3;
+constexpr uint32_t RT_VOLUME_ULTRA = 4;
 // Shared::rt_di_ok (the helper's): a set of values, each reader tests its own with & (never rt_di_ok != 0). The trace request
 // clears its own values at its start and sets them; the Light Bounce and reflections requests only OR theirs in, never clear
 // (a plain store from either request would clear the other's bits). Close clears every value.
@@ -108,6 +123,10 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 // test bit (rt_d3d12.hpp UNIFIED_PT_CONTROL, tests only), never a player's.
 constexpr uint32_t RT_DI_OK_LIGHTS = 1;
 constexpr uint32_t RT_DI_OK_UNIFIED = 2;
+// U6f (v36): the trace request built the light volume and fog_lights holds its glow (RT_DI_OK_VOLUME), and wrote rt_volume
+// (RT_DI_OK_VOLUME_ARRAY, with rt_volume_size and rt_volume_frame naming the grid).
+constexpr uint32_t RT_DI_OK_VOLUME = 128;
+constexpr uint32_t RT_DI_OK_VOLUME_ARRAY = 256;
 // Shared::rt_restir_flags (v32, a Light Bounce request's; helpers read RT_RESTIR_COMPATIBLE alone): ReSTIR GI's neighbours by
 // compatibility, Ray Reconstruction's decorrelation; the unified mode's GI stream (helpers from U1 on), and that stream alone
 // back to the hybrid. 8 is path guiding's (RT_RESTIR_GUIDE, restir_pg.md): kept free.
@@ -737,13 +756,28 @@ struct Shared {
   // The addon's (in v34's padding; an older addon and the harness leave it 0: RT_SHARC_SCENE_SCALE): Radiance Cache
   // Detail, SHaRC's scene scale (its voxels' 1 / size; rt_sharc.hlsli) in a Light Bounce request.
   float rt_sharc_scene_scale = 0.f;
+  // v36 (U6f, Torch Light in Fog and Smoke: RT_DI_LIGHT_VOLUME's rules). The addon's, with each trace request: its
+  // Texture2DArray of the volume's light for the particles (R11G11B10_FLOAT, UAV, SHARED_NTHANDLE, rt_volume_size; 0:
+  // none), Light Volume Quality (RT_VOLUME_*), and the clip-space jitter rt_view_projection carries (rows 0 / 1 plus
+  // jitter x row 3; 0 / 0: none). The helper's, written with each trace request it runs the volume in: the preset it ran
+  // (RT_VOLUME_LOW..ULTRA; 0: none), the grid (cache columns, rows, slices: the array's size), slice 0's near face and
+  // the range (view z, metres), and that request's frame.
+  uint64_t rt_volume = 0;
+  uint32_t rt_volume_quality = 0;
+  float rt_jitter_clip[2] = {};
+  uint32_t rt_volume_preset = 0;
+  uint32_t rt_volume_size[3] = {};
+  float rt_volume_near = 0.f;
+  float rt_volume_range = 0.f;
+  uint32_t rt_volume_frame = 0;
 };
 // SHaRC's default scene scale: RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46] (ATN 12-12).
 constexpr float RT_SHARC_SCENE_SCALE = 35.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 34) return sizeof(Shared);
+  if (version >= 36) return sizeof(Shared);
+  if (version >= 34) return offsetof(Shared, rt_volume);
   if (version == 33) return offsetof(Shared, shot_texture);
   if (version == 32) return offsetof(Shared, metres_per_unit);
   if (version == 31) return offsetof(Shared, rt_light_kinds);
@@ -776,7 +810,9 @@ static_assert(SharedBytes(32) == offsetof(Shared, rt_di_light) + sizeof(Shared::
               "v33 starts right after v32's block");
 static_assert(SharedBytes(33) == offsetof(Shared, rt_reflection_flags) + sizeof(uint32_t),
               "v34 starts right after v33's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_sharc_scene_scale) + sizeof(float),
+static_assert(offsetof(Shared, rt_volume) == offsetof(Shared, rt_sharc_scene_scale) + sizeof(float),
+              "v36 starts right after v35's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_volume_frame) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 
 // The helper's exit codes (not in the block: no version), each end of its own (dlaa_helper/main.cpp) and the addon's
