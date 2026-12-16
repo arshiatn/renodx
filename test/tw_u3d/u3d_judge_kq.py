@@ -1,23 +1,35 @@
 """U3d judge for bars B7 (T-starve), B9 (K-U9-0), B10 (K-U9n) and B12 (Q-U3d) (b_u3d_1215.md 5.3, 5.4, 5.6; R-1865; fix
 round of fable_u3d_judge_1216.md / opus_u3d_judge_check_1216.md: M3-M8, S7, S12-S14, reading 5; follow-ups F1, F3-F8, F10
-of opus_u3d_judge_fix_check_1216.md).
+of opus_u3d_judge_fix_check_1216.md; step-2 round J-a..J-g of fable_u3d_step2_ruling_1216.md as amended by its Opus check
+opus_u3d_step2_ruling_check_1216.md: N = PathTracingBounces + 1, k1h_ctl for k1, the identity floor, the equivalence).
 
 Usage: python -I u3d_judge_kq.py <B7|B9|B10|B12> <pins.json> <bars.json> <job folder>
 pins.json: u3d_common's pins file (+ "bias_tool": <sha8> only when u3d_common.ATN["q_word_from_numbers"] is False).
 bars.json (sha-pinned before data: job.log's "pin bars <sha8>", checked; its sha8 printed):
   {"k_table": "<c6 k_table.json path>", "k_table_sha8": "<sha8>",
-   "k1": {"E": 1.0, "a": 0.5, "scenes": {"k1": null, "k1h": 4, "k1h7": 7}},   # N (null = the infinite sum)
-   "unit_offset": <int>,                         # [OURS] 25: maxBounceDepth = PathTracingBounces + offset (3.2); one
-                                                 # key, shared with u3d_judge_units.py's B5 (S13)
+   "k1": {"E": 1.0, "a": 0.5, "scenes": {"k1h": 4, "k1h7": 7},   # N (null = the infinite sum: no bridge run makes it, R2)
+          "control": {"scene": "k1h_ctl", "against": "k1h", "n": 4, "own_value": true}},   # R2: in code, the bars repeat it
+   "unit_offset": <int>,                         # [OURS] 25: maxBounceDepth = PathTracingBounces + offset (3.2; 3: R1);
+                                                 # one key, shared with u3d_judge_units.py's B5 (S13)
    "stated": {"<K2 / K4 scene>": {"value": <number> | {"<region>": <number>}, "declared_exact": ["<region>", ...]}
-              | "not a K scene for the module"},  # B9: each scene's GI-stream value, stated before data
+              | "not a K scene for the module"},  # B9: each scene's GI-stream value, stated before data (k1, k1_ctl: R2)
+   "identity": {"scene": "<harness scene + env>", "min_count": {"rcgt2": <int >= 1000>}, ...},   # B9 (R4 (d))
+   "eq": {"build": "u9_0", "streams": {"bridge": {"stem": "rt_pt_bridge_lab", ...}, "twin": {"stem": "rt_path_probe_unified",
+          ...}}, "scene": "<lit scene + env>", "cells": {"<cell>": {"probe_kind": <int>, "bounces": <int: the PATH_BOUNCES
+          its paths read>, ...}}, "seeds": 8, "tiles": [6, 4], "min_texels": 4096, "min_tiles": 12, "bound_se": 5.0,
+          "power_scale": 1.02},                  # B9's equivalence (R7); a missing number = the code's
    "pt_di_dumps": ["<dump name>", ...],          # B7 checks 1-3 (PT DI's dumps)
    "output": "helper", "torch_mask": "torch_lit", "bias_metric": "mean", "error_metric": "relMSE",
    "q_scenes": [...],                            # B12: the brief's six are in code (below); the bars may add, never drop
    "e4_occluded_masks": {"<E4 scene>": ["<mask>", ...]}}   # B12's control masks, named before data, every E4 scene
-Minimum sets in code (M3; the bars file may add, never drop: a dropped one = INVALID): K1 scenes k1 (N = inf), k1h (4),
-k1h7 (7); B12 scenes e4_1, e4_2, e4_3, e4_4, lights500, e6 (5.6: E4 x 4 + lights500 + E6); B7 scenes t_starve_3,
-t_starve_crowded.
+  A text value of "identity" or "eq" (keys without a leading _) still holding a "<...>" placeholder = INVALID: the job
+  author writes the scenes and envs before the pin (step-2 ruling 3.2) [OURS: a bars file pinned with its scene unwritten
+  states nothing].
+Minimum sets in code (M3; the bars file may add or tighten, never drop or loosen: that = INVALID): K1 scenes k1h (N 4),
+k1h7 (7) and the k1h_ctl control (against k1h, n 4, its own value too: R2); identity rcgt2 >= 1000 paths (R4 (d));
+equivalence cells at probe kinds 8 (PROBE_ESTIMATOR) and 10 (PROBE_REFERENCE: Opus N3), >= 8 seeds, the 6 x 4 tiles,
+>= 4096 texels, >= 12 judged tiles, bound <= 5.00 SE, power scale <= 1.02 (R7); B12 scenes e4_1, e4_2, e4_3, e4_4,
+lights500, e6 (5.6: E4 x 4 + lights500 + E6); B7 scenes t_starve_3, t_starve_crowded.
 
 Job folder (besides job.log and dumps_<build>.tsv, u3d_common): runs and builds (u3d_common.BUILDS):
   run            build         arm row      log (M4)              run            build     arm row      log
@@ -28,26 +40,37 @@ Job folder (besides job.log and dumps_<build>.tsv, u3d_common): runs and builds 
      u3d_0_fast  u3d           0   lean     module (Fast = Lean)     tstarve_fc  u3d       fc  medium   module
                                                                      tstarve_twin ctl      -   -        no +pt_module
                                                                      tstarve_mut_vis1 mut_vis1 fc medium module
+  eq: bridge     u9_0          -   -        no +pt_module (the equivalence's two streams, R7.1; one launch a cell; _rerun:
+      twin       u9_0          -   -        no +pt_module  a FAIL cell's re-run with fresh seeds)
 - k_<run>.json: one K run of c6's K pipeline: {"build", "arm", "row" (the table's, M4), "seeds": [ids], "frames": the
   run's mode-frame count (F1: the K pipeline fixes it; every scene's log is read with it), "scenes":
-  {"<scene>": {"path_tracing_bounces": B, "max_bounce_depth": D, "regions": {"<region>": [per-seed mean]}}}}; B10's
-  k1_ctl on u3d_0, B9's on u9_0. Regions, closed forms and declared_exact are c6's k_table.json's. k_<run>_rerun.json:
-  a FAIL item's one re-run with fresh seeds (S12, ATN 7.4).
+  {"<scene>": {"path_tracing_bounces": B, "max_bounce_depth": D, "regions": {"<region>": [per-seed mean]}}}}; k1h_ctl
+  (R2) in B9's u9_0 and B10's five judged runs (its own value; u3d_0's and u9_0's also the control). Regions, closed forms
+  and declared_exact are c6's k_table.json's. k_<run>_rerun.json: a FAIL item's one re-run with fresh seeds (S12, ATN 7.4).
 - q_<run>_<scene>.json: the gto Q-gate's result of one arm against the reference: {"build", "arm", "row", "frames" (the
   table's; the run's mode-frame count, F1; none of the four for e4x103), "verdict" OK / INVALID / REFUSED (gpu_gate.py
   --quality), "rows": [{"output", "metric", "mask", "a" (reference mean), "b" (arm mean), "floor", optional "verdict":
   AT FLOOR, BIAS, BETTER, WORSE or NO CHANGE, any other word INVALID (F6)}]} (+ "tool_sha8" when ATN q_word_from_numbers
   is False).
-- <prefix>_<run>_<scene>_helper.log (prefix k / q; one launch a run and scene): read through u3d_common.run_problems
-  (the one run rule, 5.0 / S1 / A1): a module run's every kernels line is "+pt_module set=rr row=<row> arm=<arm>", one
-  entry, no "leaves" / "waits" before entry + the json's "frames", no "RR profile off"; a ctl / U9-0 run has a kernels
-  line and no +pt_module; a B9 K run (builds u9_0, mut_depth_m1) also names rt_pt_bridge_lab in a kernels line and
-  rt_path_probe_unified in none (J-e: the lab kernel ran, not the twin's fall-back). The judged runs of one scene (the cell: B9 u9_0 + mut_depth_m1; B10 the five judged runs; B12
-  i, 0, fc, ctl, mut_vis1; B7 the three T-starve runs) share one entry frame and one first "leaves" frame (5.0, F1).
+- <prefix>_<run>_<scene>_helper.log (prefix k / q / eq; one launch a run and scene, an eq run's "scene" its cell; the K
+  and eq jobs copy seed 0's, the jobs read every seed's): read through u3d_common.run_problems (the one run rule, 5.0 /
+  S1 / A1): a module run's every kernels line is "+pt_module set=rr row=<row> arm=<arm>", one entry, no "leaves" /
+  "waits" before entry + the json's "frames", no "RR profile off"; a ctl / U9-0 run has a kernels line and no
+  +pt_module; a B9 K run (builds u9_0, mut_depth_m1) and an eq bridge run also name rt_pt_bridge_lab in a kernels line
+  and rt_path_probe_unified in none (J-e: the lab kernel ran, not the twin's fall-back), an eq twin run the reverse
+  (R7.1). The judged runs of one scene (the cell: B9 u9_0 + mut_depth_m1; B9 eq bridge + twin; B10 the five judged runs;
+  B12 i, 0, fc, ctl, mut_vis1; B7 the three T-starve runs) share one entry frame and one first "leaves" frame (5.0, F1).
   Stated runs (u3d_t, u3d_s, u3d_fc, q t) are checked by the rule and printed, not in a cell.
 - identity_<build>.json (B9, u9_0 and mut_replay_seed): {"build": <the file's build> (F5, M4's rule), "classes": {"rc2"
   | "rcgt2" | "light": {"count": n, "max_rel_target": x, "max_abs_jacobian_m1": y}}, "round_trip": {"paths": n,
-  "mismatches": m}}.
+  "mismatches": m}, "saturated": {<class>: n}, "nonfinite": {<class>: n}} (the converter's FP16 read: R4 (b), Opus N7).
+- eq_<stream>.json (B9, stream bridge / twin; eq_<stream>_rerun.json: a FAIL cell's one re-run, fresh seeds): {"build":
+  "u9_0", "stream", "stem" (the stream's), "seeds": [ids, one list for both streams], "frames": the launch's mode-frame
+  count, "cells": {"<cell>": {"probe_kind", "path_tracing_bounces" (the bars cell's), "mask_sha8": sha8 of the cell's
+  texel mask (w > 0; one mask at every seed, the converter's check), "tiles": {"<x>_<y>" (x 0-5 across, y 0-3 down: the
+  6 x 4 tiles of the bounce texels, bounce_width x bounce_height, Opus N9): {"texels": n (w > 0), "values": [the tile's
+  mean K scalar (k_table.py's BT.709 Y) a seed], "rgb": [[r, g, b] a seed] (optional: INFO only, Opus N11)}}}}}.
+  [OURS: probe_kind and mask_sha8 tie each cell's numbers to its bars cell and make R7.4's equal texel sets checkable.]
 Rules:
 - Every judged number finite (M5): K region values, depths, identity numbers, round-trip paths and mismatches, Q rows'
   a / b / floor; else INVALID. Each rule reads "pass only if x <= bound".
@@ -56,11 +79,34 @@ Rules:
   the bound's floor (reading 5, u3d_common.ATN["k_exact_floor"]; never bit equality, 5.4); a region with SE = 0 not
   declared is UNJUDGED, and so is a declared region with SE = 0 when ATN says no to the floor ((0, 0): never bit
   equality, F10). B10 items: E x 1.02 must read BIAS, else UNJUDGED (power). Expected false-FAIL rate of a correct
-  build (S12, printed): B9 ~1.9 % (12 noisy k1 regions); B10 ~9 % (60 noisy regions) up to ~25 % (180, if the module's
-  k1h / k1h7 are noisy). ATN 7.4 (u3d_common.ATN["chance"]): "a" = a FAIL item's re-run is printed beside it as INFO,
-  the word stays FAIL; "b" = only a second FAIL counts (no re-run, or a re-run that is not valid, = INVALID, as NF / NS:
-  F8).
-- [OURS] 25's unit rule on every K run but the depth mutant (S7: it reports its true depth; printed).
+  build (S12, printed; RATE below). ATN 7.4 (u3d_common.ATN["chance"]): "a" = a FAIL item's re-run (K, equivalence) is
+  printed beside it as INFO, the word stays FAIL; "b" = only a second FAIL counts (no re-run, or a re-run that is not
+  valid, = INVALID, as NF / NS: F8).
+- K1 (step-2 ruling R2): k1h (N 4) and k1h7 (N 7) against c6's closed forms; k1h_ctl (albedo 0.51) must FAIL against
+  k1h's (the data control: a control that does not FAIL = UNJUDGED) and is judged against its own c6 entry
+  (0.97021484375, declared exact), never through k1_refs' E a (1 - a^N) / (1 - a) at the bars' a (Opus N4).
+- [OURS] 25's unit rule on every K run but the depth mutant (S7: it reports its true depth; printed): maxBounceDepth =
+  PathTracingBounces + unit_offset and N = PathTracingBounces + 1 (R1: the player's row b, a path meets b + 1 surfaces;
+  k1h 3 / 4, k1h7 6 / 7, k1h_ctl 3 / 4); both exact equalities.
+- B9 identity (R4 (d), Opus N8): the "> 2" class (the only one that replays: the only one MUTANT_REPLAY_SEED can break)
+  needs >= max(1000, bars min_count.rcgt2) paths, else "B9 identity rcgt2" and the control read UNJUDGED (a FAIL
+  stands); the class counts of u9_0 and mut_replay_seed are equal, else every identity item and the control are INVALID
+  (the lab kernel's class is the initial reservoir's, rt_pt_bridge_lab.cs_6_5.hlsl:80, :96 at 6e428bdd9; the mutant
+  moves only the replay's seed, rt_rtxdi_pt_bridge.hlsli:410-413; N8 names rcgt2, [OURS] all three classes: the same
+  reason holds for each); a saturated or non-finite texel breaks its class (5.0: a non-finite SDK-written float at a
+  valid texel = FAIL, R4 (b)).
+- B9 equivalence (R7 as amended by Opus N3, N6, N9, N11, N12; part of B9): per cell, the bridge stream against the twin
+  stream at the same seeds; a tile with < min_texels texels in the bridge is empty (printed, not judged); a judged tile
+  passes iff |mean_b - mean_t| <= bound_se x sqrt(SE_b^2 + SE_t^2) (unpaired, K >= 8 a stream [OURS] (ruling 4, Opus
+  N12): conservative, the shared per-seed state only costs power, which the power control checks); SE_b = SE_t = 0 =
+  UNJUDGED (never bit equality); the twin x power_scale must read FAIL by the same rule, else the tile is UNJUDGED, but a
+  tile's FAIL stands whatever its power control reads (N6). Cell: FAIL if a tile fails; UNJUDGED under min_tiles judged
+  tiles or with an unjudged tile; else PASS; its power item PASS iff the control reads FAIL in every judged tile (>=
+  min_tiles). INVALID: a stem, seed list, texel mask or texel count that differs, a bridge value bit-equal to the twin's
+  at the same seed and judged tile (the key did not take, R7.1) [OURS: empty tiles are not compared], a missing cell,
+  tile or value.
+- B10: the key-blind check is gone (Opus N5): the grey furnace is noise-free through the module, so correct arms read
+  the same K values; B5's per-arm parameter uploads (u3d_judge_units.py) prove the arms were read (printed).
 - Q word (M7; 5.6 and 5.3 check 4, under u3d_common.ATN["q_word_from_numbers"]): the judge decides from each row's
   numbers. Error rows (relMSE, FLIP: lower is better, against the reference): AT FLOOR iff b <= 2 x floor (gpu_gate.py's
   rule applied to the arm); signed rows (mean over a mask): AT FLOOR iff |b - a| <= 2 x floor (gto B.5: within 2 x the
@@ -96,11 +142,24 @@ REL = 1e-5  # identity shift: targetFunction relative, Jacobian - 1 absolute (5.
 EXACT = uc.ATN["k_exact_floor"]  # reading 5 (ATN 7.5)
 ERROR_METRICS, SIGNED_METRICS = ("relmse", "flip"), ("mean",)  # M7's two kinds
 ROW_WORDS = ("AT FLOOR", "BIAS", "BETTER", "WORSE", "NO CHANGE")  # gpu_gate.py:655-660's words (F6); absent allowed
-K1_MIN = {"k1": None, "k1h": 4, "k1h7": 7}  # 5.4: N = inf / 4 / 7 (M3)
+K1_MIN = {"k1h": 4, "k1h7": 7}  # step-2 ruling R2: N 4 / 7 through the bridge (M3); k1 / k1_ctl are not K scenes for it
+# R2: the data control k1h_ctl (albedo 0.51, N 4) against k1h's closed form, and its own c6 value [OURS] (ruling 4: the only
+# albedo-changed helper stream c6 has)
+K1_CTL = {"scene": "k1h_ctl", "against": "k1h", "n": 4, "own_value": True}
+IDENTITY_MIN = 1000  # R4 (d): rcgt2 paths [OURS] (ruling 4: 0.012 % of a 4K frame; enough to stand for the class)
+EQ_STEMS = {"bridge": "rt_pt_bridge_lab", "twin": "rt_path_probe_unified"}  # R7.1: RENODX_TW_PT_BRIDGE=1 / unset
+EQ_KINDS = (8, 10)  # R7.2 + Opus N3: PROBE_ESTIMATOR, PROBE_REFERENCE (no screen, no cache: every copied rule each vertex)
+EQ_GRID = (6, 4)  # R7.4 [OURS] (ruling 4: fixed before data, not tuned to a picture; 24 tiles keep the K rule's family size)
+EQ_TILES = [f"{x}_{y}" for y in range(EQ_GRID[1]) for x in range(EQ_GRID[0])]
+EQ_MIN = {"seeds": 8, "min_texels": 4096, "min_tiles": 12}  # R7.4 / R7.5 [OURS] (ruling 4): the bars may raise these
+EQ_MAX = {"bound_se": BOUND, "power_scale": 1.02}  # R7.5 / R7.6 [OURS] (ruling 4; 1.02 = 5.4's K-U9n number): may lower
 Q_MIN = ("e4_1", "e4_2", "e4_3", "e4_4", "lights500", "e6")  # 5.6 (M3, Opus: + E6)
 T_SCENES = ("t_starve_3", "t_starve_crowded")  # 5.3 (U :530)
-RATE = {"B9": "~1.9 % (12 noisy k1 regions; k1h / k1h7 declared exact)",
-        "B10": "~9 % (60 noisy regions) up to ~25 % (180 if the module's k1h / k1h7 are noisy)"}
+RATE = {"B9": "K1 ~0 (k1h, k1h7, k1h_ctl: 36 regions, declared exact, judged by the floor; 5.5 % if they were noisy); the"
+              " equivalence at most 7.5 % (union bound over 48 tiles; 7.2 % if independent), ~0.9 % with like variances (Y has"
+              " them); a systematic difference FAILs by design, not by chance",
+        "B10": "~0 by the floor (k1h, k1h7, k1h_ctl declared exact); up to 24.6 % (180 regions: 5 runs x 3 scenes x 12) if"
+               " the module's values are noisy"}
 BUILDS = {"B7": ("u3d", "ctl", "mut_vis1"), "B9": ("u9_0", "mut_depth_m1", "mut_replay_seed"), "B10": ("u3d",),
           "B12": ("u3d", "ctl", "mut_vis1")}
 MODULE, PLAIN = "module", "plain"
@@ -113,8 +172,9 @@ RUNS = {  # run: (file prefix, build, arm, row, log kind); None kind: no build, 
     "e4x103": ("q", None, None, None, None),
     "tstarve_fc": ("q", "u3d", "fc", "medium", MODULE), "tstarve_twin": ("q", "ctl", "-", "-", PLAIN),
     "tstarve_mut_vis1": ("q", "mut_vis1", "fc", "medium", MODULE),
+    **{stream: ("eq", "u9_0", "-", "-", PLAIN) for stream in EQ_STEMS},
 }
-RUNS |= {f"{r}_rerun": e for r, e in RUNS.items() if e[0] == "k"}
+RUNS |= {f"{r}_rerun": e for r, e in RUNS.items() if e[0] in ("k", "eq")}
 
 bar, pins_path, bars_path, folder = sys.argv[1].upper(), sys.argv[2], sys.argv[3], sys.argv[4]
 pins, pins_sha = uc.load_pins(pins_path)
@@ -140,31 +200,37 @@ K1 = {**K1_MIN, **bars.get("k1", {}).get("scenes", {})}
 if bar in ("B9", "B10"):
     job += [f"bars k1 scenes drop or change the brief's {s} (N = {n}; M3)" for s, n in K1_MIN.items()
             if s not in bars.get("k1", {}).get("scenes", {}) or bars["k1"]["scenes"][s] != n]
+    k1_ctl = bars.get("k1", {}).get("control")
+    job += [] if isinstance(k1_ctl, dict) and all(k1_ctl.get(k) == x for k, x in K1_CTL.items()) else \
+        [f"bars k1.control {k1_ctl!r} is not the brief's {K1_CTL} (step-2 ruling R2; the bars may add keys, never change these)"]
     job += [] if isinstance(bars.get("unit_offset"), int) else ["bars name no integer unit_offset ([OURS] 25's rule, S13)"]
 
 LOGS = {}
-# J-e (step-2 ruling F4, its Opus check: MUST): B9's K runs ran the lab kernel. A lab PSO that fails leaves the probe frame
-# to rt_path_probe_unified (rt_d3d12.hpp:1508-1530 at 1fe17113f), whose k1h is also 0.9375; the probe frame's kernels text
-# names the lab's stem in its place (rt_d3d12.hpp:6613-6626). The job reads every seed's log; the judge reads seed 0's.
-LAB_BUILDS, LAB_STEM, TWIN_STEM = ("u9_0", "mut_depth_m1"), "rt_pt_bridge_lab", "rt_path_probe_unified"
+# J-e (step-2 ruling F4, its Opus check: MUST) and R7.1: a lab kernel run (B9's K runs, the eq bridge) names its stem and
+# never the twin's; an eq twin run the reverse. A lab PSO that fails leaves the probe frame to rt_path_probe_unified
+# (rt_d3d12.hpp:1508-1530 at 1fe17113f), whose k1h is also 0.9375; the probe frame's kernels text names the stem that ran
+# (rt_d3d12.hpp:6613-6626). The jobs read every seed's log; the judge reads seed 0's.
+STEMS = {**{r: (EQ_STEMS["bridge"], EQ_STEMS["twin"]) for r in ("u9_0", "mut_depth_m1", "bridge")},
+         "twin": (EQ_STEMS["twin"], EQ_STEMS["bridge"])}  # run: (the stem it names, the stem it never names)
+STEMS |= {f"{r}_rerun": s for r, s in STEMS.items()}
 
 
 def log_check(run, scene):
     """(problems, entry frame, first leaves frame) of <prefix>_<run>_<scene>_helper.log by the one run rule (M4, S1, A1),
-    with the run's mode-frame count from its json's "frames" (F1); a B9 K run's also by J-e's stem rule."""
+    with the run's mode-frame count from its json's "frames" (F1); a lab or twin run's also by its stems (J-e, R7.1)."""
     if (run, scene) not in LOGS:
         prefix, build, arm, row, kind = RUNS[run]
         name = f"{prefix}_{run}_{scene}_helper.log"
-        frames = (load(f"k_{run}.json" if prefix == "k" else f"q_{run}_{scene}.json") or {}).get("frames")
+        frames = (load({"k": f"k_{run}.json", "eq": f"eq_{run}.json"}.get(prefix, f"q_{run}_{scene}.json")) or {}).get("frames")
         log = uc.text(os.path.join(folder, name))
         LOGS[run, scene] = ([], None, None) if kind is None else uc.run_problems(
             log, name, module=("rr", row, arm) if kind == MODULE else None, frames=frames)
-        if build in LAB_BUILDS and log:
-            stems = [(k["frame"], k["names"]) for k in uc.kernel_lines(log)]
-            if not any(LAB_STEM in names for _, names in stems):
-                LOGS[run, scene][0].append(f"{name}: no kernels line names {LAB_STEM}: the lab kernel did not run (J-e)")
-            LOGS[run, scene][0].extend(f"{name}: kernels line at frame {frame} names {TWIN_STEM}: the twin ran, not the lab kernel (J-e)"
-                                       for frame, names in stems if TWIN_STEM in names)
+        if run in STEMS and log:
+            (want, never), stems = STEMS[run], [(k["frame"], k["names"]) for k in uc.kernel_lines(log)]
+            if not any(want in names for _, names in stems):
+                LOGS[run, scene][0].append(f"{name}: no kernels line names {want}: its kernel did not run (J-e, R7.1)")
+            LOGS[run, scene][0].extend(f"{name}: kernels line at frame {frame} names {never}: the other kernel ran (J-e, R7.1)"
+                                       for frame, names in stems if never in names)
     return LOGS[run, scene]
 
 
@@ -193,12 +259,17 @@ def ref_of(scene, value=None, declared=None):
             for r, d in regs.items()}
 
 
+def mean_se(values):
+    """(mean, standard error) of per-seed values (A00.5)."""
+    return statistics.fmean(values), statistics.stdev(values) / math.sqrt(len(values))
+
+
 def regions(values, ref, scale=1.0):
     """[(region, word, mean, closed, bound)] of per-seed `values` against `ref` x scale (A00.5)."""
     out = []
     for r, (closed, declared) in sorted(ref.items(), key=lambda x: int(x[0]) if x[0].isdigit() else x[0]):
         vals, c = values[r], closed * scale
-        mean, se = statistics.fmean(vals), statistics.stdev(vals) / math.sqrt(len(vals))
+        mean, se = mean_se(vals)
         floor = EXACT[0] * abs(c) + EXACT[1] if declared else 0.0
         bound = max(BOUND * se, floor)
         word = "UNJUDGED" if se == 0 and not floor > 0 else "PASS" if abs(mean - c) <= bound else "FAIL"  # F10: never bit equality
@@ -232,8 +303,8 @@ def k_run(name, scene, ref, n=None, unit=True):
     elif unit and depth != bounces + bars.get("unit_offset", math.inf):
         problems.append(f"k_{name} {scene} maxBounceDepth {depth} != PathTracingBounces {bounces} + {bars.get('unit_offset')}"
                         " ([OURS] 25's rule)")
-    if n is not None and bounces != n:
-        problems.append(f"k_{name} {scene} PathTracingBounces {bounces} (want N = {n})")
+    if n is not None and uc.finite(bounces) and bounces + 1 != n:  # step-2 ruling R1: N = PathTracingBounces + 1 (an exact equality, J-a)
+        problems.append(f"k_{name} {scene} PathTracingBounces {bounces} (want N = PathTracingBounces + 1 = {n})")
     return problems, regs
 
 
@@ -247,19 +318,19 @@ def detail(rows):
             f"{worst[2]:.7g} closed {worst[3]:.7g} bound {worst[4]:.3g}")
 
 
-def chance(name, scene, ref, n, seeds):
-    """S12 / ATN 7.4: (word, note, info) of a FAIL item from its one re-run with fresh seeds (k_<name>_rerun.json)."""
-    again, fixed = f"{name}_rerun", uc.ATN["chance"] == "b"
-    if load(f"k_{again}.json") is None:  # F8: under (b) the fixed repeat is part of the bar
+def chance(rerun, seeds):
+    """S12 / ATN 7.4: (word, note, info) of a FAIL item from its one re-run with fresh seeds. `rerun`: None (the job holds
+    no re-run) or (problems, word, the re-run's seeds, detail), judged by the item's own rule (K regions, eq tiles)."""
+    fixed = uc.ATN["chance"] == "b"
+    if rerun is None:  # F8: under (b) the fixed repeat is part of the bar
         return ("INVALID", " (no re-run: the fixed repeat of ATN 7.4 (b) is not in the job)", None) if fixed else ("FAIL", " (no re-run)", None)
-    problems, values = k_run(again, scene, ref, n, unit=name != "mut_depth_m1")
-    problems += [] if not set(seeds) & set(load(f"k_{again}.json").get("seeds", [])) else ["the re-run reuses seeds"]
+    problems, word, again, text = rerun
+    problems = problems + ([] if not set(seeds) & set(again) else ["the re-run reuses seeds"])
     if problems:
         return ("INVALID", f" (the fixed repeat of ATN 7.4 (b): {'; '.join(problems)})", None) if fixed else ("FAIL", "", "; ".join(problems))
-    rows = regions(values, ref)
-    info = f"{words(rows)}: {detail(rows)} (fresh seeds; ATN 7.4 ({uc.ATN['chance']}))"
-    if uc.ATN["chance"] == "b" and words(rows) != "FAIL":
-        return words(rows), f"; re-run {words(rows)} (ATN 7.4 (b): only a second FAIL counts)", info
+    info = f"{word}: {text} (fresh seeds; ATN 7.4 ({uc.ATN['chance']}))"
+    if fixed and word != "FAIL":
+        return word, f"; re-run {word} (ATN 7.4 (b): only a second FAIL counts)", info
     return "FAIL", "", info
 
 
@@ -275,7 +346,11 @@ def k_item(name, scene, ref, n=None, power=False, cell=()):
         return v.add("UNJUDGED", item, f"E x 1.02 not read as BIAS ({ctl}): the item cannot see 2 %; " + detail(rows))
     word, note, info = words(rows), "", None
     if word == "FAIL":
-        word, note, info = chance(name, scene, ref, n, load(f"k_{name}.json").get("seeds", []))
+        again = load(f"k_{name}_rerun.json")
+        p, vals = k_run(f"{name}_rerun", scene, ref, n, unit=name != "mut_depth_m1") if again is not None else ([], None)
+        redo = [] if p or again is None else regions(vals, ref)
+        word, note, info = chance(None if again is None else (p, words(redo), again.get("seeds", []), redo and detail(redo)),
+                                  load(f"k_{name}.json").get("seeds", []))
     word = v.add(word, item, detail(rows) + note)
     if info:
         v.info(f"{item} re-run", info)
@@ -301,6 +376,143 @@ def k1_refs():
         if not refs[scene] or any(not uc.finite(c) or abs(c - closed_k1(n)) > 1e-9 * max(1.0, abs(c)) for c, _ in refs[scene].values()):
             job.append(f"{scene}: c6's closed form is not E a (1 - a^N) / (1 - a) at N = {n} (bars E {E}, a {A})")
     return refs
+
+
+def unfilled(block, where):
+    """Problems for a bars text value still holding a "<...>" placeholder (keys with a leading _ are notes; docstring)."""
+    out = []
+    for key, x in block.items():
+        if isinstance(x, dict):
+            out += unfilled(x, f"{where}.{key}")
+        elif isinstance(x, str) and "<" in x and not key.startswith("_"):
+            out.append(f"bars {where}.{key} is still a placeholder ({x[:48]!r}): written before the pin (step-2 ruling 3.2)")
+    return out
+
+
+def eq_rules():
+    """(problems, numbers, cells) of bars "eq" against R7's minimums in code: the bars may tighten, never loosen (M3)."""
+    eq = bars.get("eq") if isinstance(bars.get("eq"), dict) else {}
+    cells = eq.get("cells") if isinstance(eq.get("cells"), dict) else {}
+    rules = {**EQ_MIN, **EQ_MAX, **{k: eq[k] for k in (*EQ_MIN, *EQ_MAX) if k in eq}}
+    streams = eq.get("streams") if isinstance(eq.get("streams"), dict) else {}
+    problems = ([] if eq else ["bars name no eq block (R7: the equivalence, written before data)"]) + unfilled(eq, "eq")
+    problems += [f"bars eq {k} {rules[k]!r} is not an integer >= R7's {d} (the bars may raise it, never lower it)"
+                 for k, d in EQ_MIN.items() if not (isinstance(rules[k], int) and not isinstance(rules[k], bool) and rules[k] >= d)]
+    problems += [f"bars eq {k} {rules[k]!r} is not in ({1.0 if k == 'power_scale' else 0.0}, {d}] (R7: the bars may lower it, never"
+                 " raise it)" for k, d in EQ_MAX.items() if not (uc.finite(rules[k]) and (1.0 if k == "power_scale" else 0.0) < rules[k] <= d)]
+    problems += [] if eq.get("tiles", list(EQ_GRID)) == list(EQ_GRID) else [f"bars eq tiles {eq.get('tiles')} (want R7.4's {list(EQ_GRID)})"]
+    problems += [] if eq.get("build") == "u9_0" else [f"bars eq build {eq.get('build')!r} (want u9_0: the u9_0 probe build, R7.1)"]
+    problems += [f"bars eq stream {s} {streams.get(s)!r} does not name the stem {stem} (R7.1)" for s, stem in EQ_STEMS.items()
+                 if not isinstance(streams.get(s), dict) or streams[s].get("stem") != stem]
+    problems += [f"bars eq cell {c}: probe_kind and bounces must be integers (R7.2)" for c, x in cells.items()
+                 if not isinstance(x, dict) or not all(isinstance(x.get(k), int) and not isinstance(x.get(k), bool) for k in ("probe_kind", "bounces"))]
+    kinds = [x.get("probe_kind") for x in cells.values() if isinstance(x, dict)]
+    problems += [f"bars eq cells {sorted(cells)}: none at probe kind {k} (R7.2, Opus N3: kinds {EQ_KINDS} in code)" for k in EQ_KINDS if k not in kinds]
+    return problems, rules, cells
+
+
+def eq_cell(cell, spec, rules, again=""):
+    """(problems, tile rows [(tile, word, |b - t|, bound)], empty tiles, power-silent tiles, seeds, R / G / B note) of one
+    equivalence cell (R7) in eq_<stream><again>.json and its two logs (docstring's rule)."""
+    problems, got = [], {}
+    for stream, stem in EQ_STEMS.items():
+        name = f"eq_{stream}{again}.json"
+        body = load(name)
+        cells = body.get("cells") if isinstance(body, dict) and isinstance(body.get("cells"), dict) else {}
+        c = cells.get(cell)
+        if not isinstance(c, dict):
+            problems.append(f"no {name}" if body is None else f"{name} has no cell {cell}")
+            continue
+        seeds, tiles = body.get("seeds"), c.get("tiles") if isinstance(c.get("tiles"), dict) else {}
+        problems += [f"{name} names {k} {body.get(k)!r} (want {w!r}; M4 / F5's rule)" for k, w in
+                     (("build", "u9_0"), ("stream", stream), ("stem", stem)) if body.get(k) != w]
+        problems += [f"{name} cell {cell} {k} {c.get(k)!r} (want the bars cell's {b} {spec.get(b)!r})" for k, b in
+                     (("probe_kind", "probe_kind"), ("path_tracing_bounces", "bounces")) if c.get(k) != spec.get(b)]
+        problems += log_check(stream + again, cell)[0]
+        if not (isinstance(seeds, list) and len(seeds) >= rules["seeds"] and len(set(map(str, seeds))) == len(seeds)):
+            problems.append(f"{name}: seeds {seeds!r} (want >= {rules['seeds']} distinct ones, R7.5)")
+        elif set(tiles) - set(EQ_TILES):
+            problems.append(f"{name} cell {cell}: tiles {sorted(set(tiles) - set(EQ_TILES))[:4]} outside the 6 x 4 grid {EQ_TILES[0]} .. {EQ_TILES[-1]} (R7.4)")
+        else:
+            bad = [t for t in EQ_TILES if not (isinstance(tiles.get(t), dict) and isinstance(tiles[t].get("texels"), int) and tiles[t]["texels"] >= 0
+                                               and isinstance(tiles[t].get("values"), list) and len(tiles[t]["values"]) == len(seeds)
+                                               and uc.finite(*tiles[t]["values"]))]
+            if bad:
+                problems.append(f"{name} cell {cell}: {len(bad)} tiles ({bad[:4]}) missing or without a texel count and one finite value a seed (M5)")
+            else:
+                got[stream] = (seeds, c.get("mask_sha8"), tiles)
+    problems += cell_problems(cell, [f"{s}{again}" for s in EQ_STEMS])
+    if len(got) < 2:
+        return problems + ([] if problems else ["a stream without numbers"]), [], [], [], [], ""
+    (sb, mb, tb), (st, mt, tt) = got["bridge"], got["twin"]
+    problems += [] if sb == st else [f"the streams' seeds differ ({sb} / {st}): one seed list, the key the only change (R7.1)"]
+    problems += [] if isinstance(mb, str) and mb == mt else [f"cell {cell}: texel masks {mb!r} / {mt!r} differ or missing (R7.4)"]
+    differ = [t for t in EQ_TILES if tb[t]["texels"] != tt[t]["texels"]]
+    problems += [f"cell {cell}: texel counts differ in tiles {differ[:4]} (R7.4: equal texel sets)"] if differ else []
+    rows, empty, silent, rgb = [], [], [], {}
+    scale, bound = rules["power_scale"], rules["bound_se"]
+    for t in EQ_TILES:
+        if tb[t]["texels"] < rules["min_texels"]:
+            empty.append(t)
+            continue
+        vb, vt = tb[t]["values"], tt[t]["values"]
+        problems += [f"cell {cell} tile {t}: a bridge value equals the twin's bit for bit at the same seed (the key did not take,"
+                     " R7.1)"] if any(x == y for x, y in zip(vb, vt)) else []
+        (m_b, e_b), (m_t, e_t) = mean_se(vb), mean_se(vt)
+        diff, lim = abs(m_b - m_t), bound * math.hypot(e_b, e_t)
+        fires = abs(m_b - scale * m_t) > bound * math.hypot(e_b, scale * e_t)  # R7.6: the twin x power_scale reads FAIL
+        word = "UNJUDGED" if e_b == e_t == 0 else "FAIL" if diff > lim else "PASS" if fires else "UNJUDGED"  # N6: a FAIL stands
+        rows.append((t, word, diff, lim))
+        silent += [] if fires else [t]
+        for side, data in (("b", tb[t].get("rgb")), ("t", tt[t].get("rgb"))):  # Opus N11: INFO only, no word
+            ok = isinstance(data, list) and len(data) == len(sb) and all(isinstance(p, list) and len(p) == 3 and uc.finite(*p) for p in data)
+            rgb.setdefault(t, {})[side] = list(zip(*data)) if ok else None
+    note = "R / G / B not in both jsons at every judged tile, or malformed (Opus N11: printed when the converter writes them; no word)"
+    if rows and all(None not in x.values() for x in rgb.values()):
+        worst = {}
+        for t, x in rgb.items():
+            for i, ch in enumerate("RGB"):
+                (m_b, e_b), (m_t, e_t) = mean_se(x["b"][i]), mean_se(x["t"][i])
+                r = abs(m_b - m_t) / (bound * math.hypot(e_b, e_t)) if e_b or e_t else 0.0 if m_b == m_t else math.inf
+                worst[ch] = max(worst.get(ch, (-1.0, "")), (r, t))
+        note = "largest |b - t| / bound a channel (no word): " + ", ".join(f"{ch} {r:.3g} (tile {t})" for ch, (r, t) in worst.items())
+    return problems, rows, empty, silent, sb, note
+
+
+def eq_verdict(rows, empty, rules):
+    """(word, detail) of one cell's judged tiles (docstring: FAIL; UNJUDGED under min_tiles or with an unjudged tile; PASS)."""
+    word = words(rows)
+    word = "UNJUDGED" if word == "PASS" and len(rows) < rules["min_tiles"] else word
+    worst = max(rows, key=lambda r: r[2] / r[3] if r[3] else math.inf, default=None)
+    named = "; ".join(f"{w} tiles {[t for t, x, *_ in rows if x == w][:6]}" for w in ("FAIL", "UNJUDGED") if any(x == w for _, x, *_ in rows))
+    return word, (f"{sum(w == 'PASS' for _, w, *_ in rows)} of {len(rows)} judged tiles pass (want every one, >= {rules['min_tiles']} judged), "
+                  f"{len(empty)} empty (< {rules['min_texels']} texels){'; ' + named if named else ''}"
+                  + (f"; worst tile {worst[0]} |b - t| {worst[2]:.4g}, bound {worst[3]:.4g}" if worst else ""))
+
+
+def eq_item(cell, spec, rules, problems):
+    """B9's equivalence item and power item of one cell (R7; a FAIL's one re-run: ATN 7.4 as K's)."""
+    more, rows, empty, silent, seeds, note = eq_cell(cell, spec, rules)
+    problems = job + problems + more
+    item = f"B9 eq {cell}"
+    if problems:
+        v.add("INVALID", item, "; ".join(problems))
+        return v.add("INVALID", f"{item} power", "; ".join(problems))
+    word, text = eq_verdict(rows, empty, rules)
+    note_rerun, info = "", None
+    if word == "FAIL":
+        redo = eq_cell(cell, spec, rules, "_rerun") if any(load(f"eq_{s}_rerun.json") is not None for s in EQ_STEMS) else None
+        if redo is not None:
+            again_word, again_text = eq_verdict(redo[1], redo[2], rules)
+            redo = (redo[0], again_word, redo[4], again_text)
+        word, note_rerun, info = chance(redo, seeds)
+    v.add(word, item, text + note_rerun)
+    if info:
+        v.info(f"{item} re-run", info)
+    v.info(f"{item} R / G / B", note)
+    return v.add("PASS" if len(rows) >= rules["min_tiles"] and not silent else "UNJUDGED", f"{item} power",
+                 f"the twin x {rules['power_scale']} reads FAIL in {len(rows) - len(silent)} of {len(rows)} judged tiles (want every one,"
+                 f" >= {rules['min_tiles']} judged; N6: a tile's FAIL stands); silent {silent or 'none'}")
 
 
 def q_word(row):
@@ -384,12 +596,14 @@ def q_control(label, run, scenes_masks, cell=()):
 
 
 if bar == "B9":
-    # K-U9-0 (5.4): K1 through RAB_PathTrace on the U9-0 build, N = 4 and 7 (U :1721), the unit rule in the bars file.
+    # K-U9-0 (5.4): K1 through RAB_PathTrace on the U9-0 build, N = 4 and 7 (U :1721), the unit rule in the bars file;
+    # k1h_ctl's own value (step-2 ruling R2, Opus N4: c6's entry, never k1_refs' form at the bars' a).
     v.info("B9 family rate", f"expected false-FAIL of a correct build {RATE['B9']}; ATN 7.4 ({uc.ATN['chance']}) on a FAIL")
     cell = ("u9_0", "mut_depth_m1")
     refs = k1_refs()
     for scene, n in K1.items():
         k_item("u9_0", scene, refs[scene], n, cell=cell)
+    k_item("u9_0", K1_CTL["scene"], ref_of(K1_CTL["scene"]), K1_CTL["n"], cell=cell)
     for scene, stated in bars.get("stated", {}).items():  # K2 / K4: a stated GI-stream value, else not run
         if stated == "not a K scene for the module":
             v.info(f"B9 {scene}", "not a K scene for the module (stated before data): not run")
@@ -398,9 +612,9 @@ if bar == "B9":
         else:
             k_item("u9_0", scene, ref_of(scene, stated["value"], stated.get("declared_exact", [])), cell=cell)
     present = set((load("k_u9_0.json") or {}).get("scenes", {}))
-    for scene in sorted(present - set(K1) - {"k1_ctl"} - {s for s, x in bars.get("stated", {}).items() if x != "not a K scene for the module"}):
+    for scene in sorted(present - set(K1) - {K1_CTL["scene"]} - {s for s, x in bars.get("stated", {}).items() if x != "not a K scene for the module"}):
         v.add("INVALID", f"B9 u9_0 {scene}", "a K scene without a GI-stream value stated before data was run (5.4)")
-    k_control("k1_ctl", "u9_0", "k1_ctl", refs.get("k1", {}), lambda rows, _: words(rows) == "FAIL", cell=cell)
+    k_control(K1_CTL["scene"], "u9_0", K1_CTL["scene"], refs.get(K1_CTL["against"], {}), lambda rows, _: words(rows) == "FAIL", cell=cell)
     # MUTANT_BRIDGE_DEPTH_M1: k1h reads its N - 1 value (0.875 at the defaults) and leaves the true one; the mutant cuts the
     # loop and may report its true (one short) depth: the unit rule is not read on it (S7), its depth is printed.
     n = K1.get("k1h", 4)
@@ -411,62 +625,86 @@ if bar == "B9":
     v.info("B9 MUTANT_BRIDGE_DEPTH_M1 depth", f"maxBounceDepth {depth.get('max_bounce_depth')}, PathTracingBounces "
            f"{depth.get('path_tracing_bounces')} (S7: not judged by the unit rule)")
     # The identity shift per path class (S3; RTXDI_DEBUG's retrace, PT\TemporalResampling.hlsli:270-288,
-    # PT\SpatialResampling.hlsli:126-143) and the round trip (state that leaks into a replay).
-    for build in ("u9_0", "mut_replay_seed"):
-        ident = load(f"identity_{build}.json")
+    # PT\SpatialResampling.hlsli:126-143) and the round trip (state that leaks into a replay); J-c (step-2 ruling R4 (d),
+    # Opus N8): the "> 2" class's floor, one class count on both builds, saturated / non-finite reads (docstring).
+    classes_named = ("rc2", "rcgt2", "light")
+    spec = bars.get("identity") if isinstance(bars.get("identity"), dict) else None
+    floor = spec["min_count"].get("rcgt2") if isinstance((spec or {}).get("min_count"), dict) else None
+    id_rules = (["bars name no identity block (its scene and min_count, written before data: R4 (d))"] if spec is None else unfilled(spec, "identity")) + \
+        ([] if isinstance(floor, int) and not isinstance(floor, bool) and floor >= IDENTITY_MIN else
+         [f"bars identity.min_count.rcgt2 {floor!r} is not an integer >= {IDENTITY_MIN} (R4 (d): the bars may raise it, never lower it)"])
+    idents = {b: load(f"identity_{b}.json") for b in ("u9_0", "mut_replay_seed")}
+    counts = {b: tuple((x or {}).get("classes", {}).get(c, {}).get("count") for c in classes_named) for b, x in idents.items()}
+    pair = [] if None in idents.values() or counts["u9_0"] == counts["mut_replay_seed"] else \
+        [f"class counts {counts['u9_0']} (u9_0) / {counts['mut_replay_seed']} (mut_replay_seed) of {classes_named} differ: not one scene and"
+         " frame (the classes are the initial reservoir's; the mutant moves only the replay's seed: Opus N8)"]
+    for build, ident in idents.items():
         classes = (ident or {}).get("classes", {})
-        problems = list(job) + ([f"no identity_{build}.json"] if ident is None else []) + \
-            [f"class {c} missing" for c in ("rc2", "rcgt2", "light") if c not in classes] + \
-            ([f"identity_{build}.json names build {ident.get('build')!r} (want {build!r}: F5)"] if ident is not None and ident.get("build") != build else [])
+        marks = {k: (ident or {}).get(k) for k in ("saturated", "nonfinite")}
+        problems = list(job) + id_rules + pair + ([f"no identity_{build}.json"] if ident is None else []) + \
+            [f"class {c} missing" for c in classes_named if c not in classes] + \
+            ([f"identity_{build}.json names build {ident.get('build')!r} (want {build!r}: F5)"] if ident is not None and ident.get("build") != build else []) + \
+            [f"identity_{build}.json {k} {m!r} is not a non-negative integer a class (J-c, R4 (b))" for k, m in marks.items() if ident is not None
+             and not (isinstance(m, dict) and all(isinstance(m.get(c), int) and not isinstance(m.get(c), bool) and m[c] >= 0 for c in classes_named))]
         bad = {c: uc.not_finite({k: d.get(k) for k in ("count", "max_rel_target", "max_abs_jacobian_m1")}) for c, d in classes.items()}
         bad = {c: b for c, b in bad.items() if b}
         items = ["B9 control MUTANT_REPLAY_SEED"] if build == "mut_replay_seed" else \
-            [f"B9 identity {c}" for c in ("rc2", "rcgt2", "light")] + ["B9 identity round trip"]
+            [f"B9 identity {c}" for c in classes_named] + ["B9 identity round trip"]
         if problems:
             for item in items:
                 v.add("INVALID", item, "; ".join(problems))
             continue
-        counts = ", ".join(f"{c} {d.get('count')}" for c, d in classes.items())
+        v.info(f"B9 identity {build} FP16 reads", f"saturated {marks['saturated']}, nonfinite {marks['nonfinite']} (R4 (b): each breaks its class)")
+        listed = ", ".join(f"{c} {d.get('count')}" for c, d in classes.items())
         broken = {c for c, d in classes.items() if c not in bad and d["count"]
-                  and not (d["max_rel_target"] <= REL and d["max_abs_jacobian_m1"] <= REL)}
+                  and not (d["max_rel_target"] <= REL and d["max_abs_jacobian_m1"] <= REL and not (marks["saturated"] or {}).get(c) and not (marks["nonfinite"] or {}).get(c))}
+        short = {b: not (uc.finite(n[1]) and n[1] >= floor) for b, n in counts.items()}  # R4 (d): rcgt2 under the floor
         if build == "mut_replay_seed":  # must break the "> 2" class, the only class that replays (HybridShift.hlsli:54-57)
             if "rcgt2" in bad:
                 v.add("INVALID", items[0], f"class rcgt2: {bad['rcgt2']} missing or not finite (M5)")
                 continue
             fired = classes["rcgt2"]["count"] > 0 and "rcgt2" in broken
-            v.add("PASS" if fired else "UNJUDGED", items[0], f"{'breaks' if fired else 'does not break'} the > 2 class (counts {counts})")
+            v.add("PASS" if fired and not any(short.values()) else "UNJUDGED", items[0], f"{'breaks' if fired else 'does not break'} the > 2"
+                  f" class (counts {listed})" + (f"; rcgt2 under {floor} paths: the control cannot show its power (R4 (d))" if any(short.values()) else ""))
             continue
-        for c in ("rc2", "rcgt2", "light"):
+        for c in classes_named:
             d = classes[c]
             if c in bad:
                 v.add("INVALID", f"B9 identity {c}", f"{bad[c]} missing or not finite (M5)")
+            elif c == "rcgt2" and c not in broken and short[build]:  # [OURS: a FAIL stands under the floor: any broken path fails]
+                v.add("UNJUDGED", f"B9 identity {c}", f"{d['count']} paths, under {floor} (R4 (d): a PASS on so few paths proves little)")
             elif not d["count"]:
                 v.info(f"B9 identity {c}", "0 paths: dead on our content (stated)")
             else:
                 v.add("FAIL" if c in broken else "PASS", f"B9 identity {c}",
-                      f"{d['count']} paths, max relative targetFunction {d['max_rel_target']:.2g}, max |J - 1| {d['max_abs_jacobian_m1']:.2g} (bound {REL})")
+                      f"{d['count']} paths, max relative targetFunction {d['max_rel_target']:.2g}, max |J - 1| {d['max_abs_jacobian_m1']:.2g} (bound {REL}),"
+                      f" saturated {(marks['saturated'] or {}).get(c)}, nonfinite {(marks['nonfinite'] or {}).get(c)}")
         trip = ident.get("round_trip", {})
         if not uc.finite(trip.get("paths"), trip.get("mismatches")) or trip["paths"] <= 0:
             v.add("INVALID", "B9 identity round trip", f"round_trip paths {trip.get('paths')} / mismatches {trip.get('mismatches')} missing or not finite (M5)")
         else:
             v.add("FAIL" if trip["mismatches"] != 0 else "PASS", "B9 identity round trip",
                   f"{trip['mismatches']} of {trip['paths']} replayed replays differ from the base path (bit for bit)")
+    # K-U9-0 equivalence (step-2 ruling R7; part of B9): one item and one power item a bars cell (docstring's rule).
+    problems, rules, cells = eq_rules()
+    for name, spec in sorted(cells.items()):
+        eq_item(name, spec if isinstance(spec, dict) else {}, rules, problems)
+    if not cells:
+        v.add("INVALID", "B9 eq", "; ".join(job + problems) or "no eq cells")
 
 elif bar == "B10":
-    # K-U9n (5.4): judged arms i, 0, u and rows Matched / Fast on arm 0; E x 1.02 must read BIAS on each item.
+    # K-U9n (5.4): judged arms i, 0, u and rows Matched / Fast on arm 0; E x 1.02 must read BIAS on each item; k1h_ctl's own
+    # value on each judged run and its control on u3d_0 (step-2 ruling R2, Opus N4 / N10).
     v.info("B10 family rate", f"expected false-FAIL of a correct build {RATE['B10']}; ATN 7.4 ({uc.ATN['chance']}) on a FAIL")
     refs = k1_refs()
     runs = ("u3d_i", "u3d_0", "u3d_u", "u3d_0_matched", "u3d_0_fast")
     for name in runs:
         for scene, n in K1.items():
             k_item(name, scene, refs[scene], n, power=True, cell=runs)
-    seen = {}  # key-blind check: arms / rows at the same seeds must not hold the same numbers (the switch was read)
-    for name in runs:
-        vals = json.dumps((load(f"k_{name}.json") or {}).get("scenes", {}).get("k1", {}).get("regions"), sort_keys=True)
-        if vals != "null" and vals in seen:
-            v.add("INVALID", f"B10 {name}", f"k1 numbers equal {seen[vals]}'s bit for bit: the arm / row switch was not read")
-        seen.setdefault(vals, name)
-    k_control("k1_ctl", "u3d_0", "k1_ctl", refs.get("k1", {}), lambda rows, _: words(rows) == "FAIL")
+        k_item(name, K1_CTL["scene"], ref_of(K1_CTL["scene"]), K1_CTL["n"], power=True, cell=runs)
+    v.info("B10 arms read", "no key-blind check on the furnace (Opus N5): it is noise-free through the module, so correct arms / rows"
+           " read equal K values; B5's per-arm parameter uploads (u3d_judge_units.py) prove the switches were read")
+    k_control(K1_CTL["scene"], "u3d_0", K1_CTL["scene"], refs.get(K1_CTL["against"], {}), lambda rows, _: words(rows) == "FAIL")
     for name in ("u3d_t", "u3d_s", "u3d_fc"):  # stated, no bar
         for scene, n in K1.items():
             problems, values = k_run(name, scene, refs[scene], n)

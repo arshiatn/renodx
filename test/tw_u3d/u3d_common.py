@@ -81,8 +81,10 @@ BUILD_PREFIXES = {"mut_pathradiance_": "MUTANT_BRIDGE_PATHRADIANCE in one touche
 ARMS = ("fc", "s", "0", "u", "t", "i", "n")
 ROWS = ("medium", "matched", "near", "lean", "raytraced", "basic")
 
-# ---- ATN picks (opus_u3d_judge_check_1216.md section 7; NOT answered yet). Each ATN-dependent rule flips here and only
-# here; the judges read these keys. The picks below never loosen a bar beyond what the picks say.
+# ---- ATN picks (opus_u3d_judge_check_1216.md section 7 = the brief's Q-J1..Q-J6). Answered by ATN 12-16 09:3x
+# (coord_1216\atn_answers_1216_0930.md, step-2 ruling F6): Q-J1 yes, Q-J2 yes, Q-J3 (a), Q-J4 (a), Q-J5 accept, Q-J6
+# accept: the values below are his answers. Each ATN-dependent rule flips here and only here; the judges read these keys.
+# The picks below never loosen a bar beyond what the picks say.
 ATN = {
     # 7.1 Quality bar word: the judge decides AT FLOOR / BIAS from each row's numbers (Opus M7: error rows AT FLOOR iff
     # b <= 2 x floor; signed rows iff |b - a| <= 2 x floor; else BIAS). False: the row's own word, made by one named

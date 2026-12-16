@@ -34,7 +34,8 @@ GOOD_LOG = "".join(f"06:00:00 pin {b} helper {h} harness 1D80247B dlssd B49435AE
 ARMS, ROWS = ["fc", "s", "0", "u", "t", "i"], ["medium", "matched", "near", "lean", "raytraced", "basic"]
 EVENTS = ["entry", "cut", "size", "stream", "scene", "gap", "new_scene", "rr_away_back", "removal", "recording_load", "row_switch"]
 CENSUS = {"1080p": [1920, 1080], "1440p": [2560, 1440], "4k": [3840, 2160]}
-BARS = {"sdk": SDK, "unit_offset": 0, "neighbor_offset_count": 8192, "b5_cell": {"render": [1920, 1080], "rays": 1, "bounces": 3},
+# unit_offset 3: step-2 ruling R1 / Opus N14 (maxBounceDepth = PathTracingBounces + 3)
+BARS = {"sdk": SDK, "unit_offset": 3, "neighbor_offset_count": 8192, "b5_cell": {"render": [1920, 1080], "rays": 1, "bounces": 3},
         "arms": ARMS, "rows": ROWS, "key_runs": ["key_half"], "module_runs": ["mod_a", "mod_b"], "events": EVENTS,
         "smoke_run": "smoke", "control_run": "keep", "lookkey_run": "key_half", "moving_run": "moving", "census": CENSUS,
         "prev_gbuffer_bytes_per_texel": 0, "run_frames": 100}  # F1: the side runs' mode-frame count
@@ -61,11 +62,12 @@ def jenkins(a):  # burtleburtle.net's 32-bit integer hash, as RTXDI's RtxdiUtils
 
 
 def params(arm, row, frame, edit=None):
-    """The bytes a correct build uploads (5.3's table, 3.2's arms, section 0's rows); render 1920 x 1080, rays 1, bounces 3."""
+    """The bytes a correct build uploads (5.3's table, 3.2's arms, section 0's rows); render 1920 x 1080, rays 1, bounces 3
+    (depth 3 + 3 = 6, rcVertexLength depth + 1 = 7: step-2 ruling R1, Opus N14)."""
     p = {"render.width": 1920, "render.height": 1080, "player.rays": 1, "player.bounces": 3,
          "reservoirBuffer.reservoirBlockRowPitch": 120 * 256, "reservoirBuffer.reservoirArrayPitch": 120 * 256 * 68,
-         "initialSampling.numInitialSamples": 1, "initialSampling.maxBounceDepth": 3, "initialSampling.maxRcVertexLength": 4,
-         "hybridShift.maxBounceDepth": 3, "hybridShift.maxRcVertexLength": 4,
+         "initialSampling.numInitialSamples": 1, "initialSampling.maxBounceDepth": 6, "initialSampling.maxRcVertexLength": 7,
+         "hybridShift.maxBounceDepth": 6, "hybridShift.maxRcVertexLength": 7,
          "decorrelation.decorrelationFactor": 0.4, "decorrelation.decorrelationStagnancyExponent": 0.5,
          "decorrelation.decorrelationEmaFactor": 0.2, "decorrelation.decorrelationMode": 2,
          "decorrelation.fireflyReplacementFilterEnable": 1, "decorrelation.fireflyReplacementFilterStrength": 0.7,
@@ -221,8 +223,8 @@ CASES = {
     # the control's host rule missing: (false) set but age rejection forced off = 7 fields
     "b5_control_7": ("B5", write("b5_control_7", edit={("ctl", "medium", 1): {"temporalResampling.enableAgeBasedRejection": 0}}),
                      {"control CONTROL_PT_PARAMS_NONRR": "FAIL"}),
-    "b5_hybrid_not_mirrored": ("B5", write("b5_hybrid_not_mirrored", edit={("fc", "medium", f): {"hybridShift.maxBounceDepth": 3,
-                               "hybridShift.maxRcVertexLength": 5} for f in (1, 3)}), {"fc medium": "FAIL"}),
+    "b5_hybrid_not_mirrored": ("B5", write("b5_hybrid_not_mirrored", edit={("fc", "medium", f): {"hybridShift.maxBounceDepth": 6,
+                               "hybridShift.maxRcVertexLength": 8} for f in (1, 3)}), {"fc medium": "FAIL"}),
     "b5_l_boost_8": ("B5", write("b5_l_boost_8", edit={("0", "medium", 1): {"spatialResampling.numDisocclusionBoostSamples": 8},
                                                        ("0", "medium", 3): {"spatialResampling.numDisocclusionBoostSamples": 8}}),
                      {"0 medium": "FAIL"}),
