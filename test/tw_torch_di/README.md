@@ -3,8 +3,9 @@
 `src/games/twattila/torch_di.hpp` (the light-draw core: the checks, the own depth-stencil copy, the DI clears, the pack,
 the DI request's flags, the composite) with the add-on's two new shaders, `rt_light_surface.cs_5_0.hlsl` (the pack) and
 `rt_di_composite.ps_5_0.hlsl` (the composite), at 3840 x 2160. Design: `designs/d_s8_1205.md` Rev 3 (3.2-3.6, 5.3, 5.4,
-5.9) and `d_s8_1205_census_fix.md`. The host wiring (rt_core / rt_scene / dlaa_bridge.hpp / anti_aliasing / page /
-addon.cpp) and the helper's DI request (S8-H) are not in part 1: the core takes the bridge's DI request as a callable.
+5.9) and `d_s8_1205_census_fix.md`. The core takes the bridge's DI request as a callable; the host half (rt_core.hpp
+`TorchDiLightDraw` / `Host::torch_di_ask`, dlaa_bridge.hpp `TraceDi` and the set's three textures, addon.cpp's light-draw
+callback on the 40 light shaders, Attila 64 only) is not run by these tests: its gates are in game (S-S8, T-S8).
 
 Run on WARP (the gates): `powershell -File test\tw_torch_di\run.ps1 -Bin D:\Dev\renodx\bin -External
 D:\Dev\renodx\external -Warp` (a worktree has neither: the main checkout's). Without `-Warp` the GPU run (information,

@@ -118,6 +118,7 @@ struct Sliders {
   float light_ratio = 0.f;
   float light_ratio_follow = 0.f;  // with light_ratio: its row in graphics_page.hpp, next to light_ratio's
   float path_torch_light = 0.f;    // Torch Light in Path-Traced GI: its row in graphics_page.hpp, next to light_ratio's
+  float torch_di = 0.f;            // Path-Traced Torch Light (Host::torch_di_ask's hosts): its row after path_torch_light's
   float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128
   float light_range = 0.f;  // metres (0: any distance)
   float game_point_shadows = 0.f;  // Rays Replace Point Light Shadows (games that InstallPointShadowLights)
@@ -173,6 +174,12 @@ inline bool ThinInScene() {
 // `light_bounce_strength`: the game's Light Bounce (its rays and paths replace the Light Bounce's trace; off, nothing to
 // trace for them, so they keep ray tracing off).
 // `game_render_scale` above 0: the render's scale where the game owns it (else the rows').
+// Path-Traced Torch Light on with Ray Reconstruction (its gate): it lights the torches then, so Torch and Fire Light from
+// Path Tracing is off (SettingsOf) and greyed (graphics_page.hpp).
+inline bool TorchDiOn(const Sliders& sliders, bool ray_reconstruction) {
+  return sliders.torch_di != 0.f && ray_reconstruction;
+}
+
 inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSliders& aa, float light_bounce_strength, float game_render_scale = 0.f) {
   const bool dlaa = feature_settings::Upscaling(aa);
   const bool bounce = light_bounce_strength > 0.f && dlaa;
@@ -249,10 +256,11 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .light_importance = sliders.light_importance != 0.f,
       .light_steady = sliders.light_steady != 0.f,
       .light_gradient_noise = sliders.light_gradient_noise != 0.f,
-      .lights_in_bounce = sliders.lights_in_bounce != 0.f,
+      .lights_in_bounce = sliders.lights_in_bounce != 0.f && !TorchDiOn(sliders, feature_settings::AaSettings(aa).ray_reconstruction),
       .light_ratio = sliders.light_ratio != 0.f,
       .light_ratio_follow = sliders.light_ratio_follow != 0.f,
       .path_torch_light = sliders.path_torch_light != 0.f,
+      .torch_di = sliders.torch_di != 0.f,
       // A page's preset can set it where no fog is hooked: nothing would read the trace.
       .fog_shadows = sliders.fog_shadows != 0.f && dlaa && internal::fog_shadows_installed,
       .micromaps = sliders.micromaps != 0.f,
@@ -290,6 +298,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->ray_reconstruction = aa->ray_reconstruction && aa->ray_tracing && !internal::CheapFogAlone(settings);
   aa->ray_traced_guides = settings.path_tracing || settings.reflections || settings.specular_occlusion;
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
+  aa->torch_di = settings.torch_di && aa->ray_reconstruction;
   // The Light Bounce through rays: at their own resolution, no Checkerboard.
   light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution);
   aa->water_roughness = settings.water_soft ? WATER_SOFT_ROUGHNESS : 0.f;

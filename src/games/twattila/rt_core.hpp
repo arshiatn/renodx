@@ -219,6 +219,9 @@ struct Settings {
   // Torch Light in Path-Traced GI (bridge RT_PATH_TORCH_LIGHT, with the lights traced): the torches' and fires' light on
   // the screen's surfaces a path meets too, not only on those nobody saw. Experimental, off.
   bool path_torch_light = false;
+  // Path-Traced Torch Light (bridge RT_DI_LIGHTS, with Ray Reconstruction and the lights traced; Host::torch_di_ask's
+  // hosts): the torches' and fires' direct light from RTXDI's sampled rays where many overlap. Experimental, off.
+  bool torch_di = false;
   // Fog shadows (bridge v11): the games' fog loses the sun's light where the camera's ray runs through shadow
   // (BindFogShadows for their fog pass).
   bool fog_shadows = false;
@@ -530,6 +533,10 @@ struct Host {
   // host after its own run (Attila; R.U.S.E. keeps its scene alive between its replays). A bench's RENODX_TW_SCENE_RELEASE=0
   // takes it out.
   bool scene_release = false;
+  // Path-Traced Torch Light's ask for this frame (the host's light-draw state, torch_di.hpp AskRefusal: a passing light
+  // draw seen, no lowdef draw lately); called under the runtime's lock, so it calls no public function of this file. Null:
+  // no such row (the host does not pack the light surface).
+  bool (*torch_di_ask)(uint64_t frame) = nullptr;
 };
 
 namespace internal {
@@ -892,6 +899,10 @@ struct PositionConstants {
 struct Runtime {
   std::mutex mutex;
   Costs costs;  // the render thread's (as `frame`)
+  // The frame whose trace request carried RT_DI_LIGHTS (Path-Traced Torch Light: its light draws send the DI request);
+  // UINT64_MAX: none. The DI requests' rt_di_ok RT_DI_OK_LIGHTS as last logged (each change logged once).
+  uint64_t di_frame = UINT64_MAX;
+  bool di_ok = false;
   Profile profile;
   std::atomic<int64_t> set_ticks = 0;  // the cluster sets' making on workers so far (CPU ticks; the profile)
   Settings settings;
@@ -3980,6 +3991,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     seen.traced_frame = runtime.frame;
     seen.traced_instances = seen.instances;
   }
+  // Path-Traced Torch Light: the helper's RTXDI passes light the listed torches where many overlap (its DI request at
+  // the host's first main-view light draw); only with Ray Reconstruction (dlaa_bridge.h RT_DI_LIGHTS) and the set's
+  // textures, and while the host's light draws allow it.
+  const bool di_ask = lights && runtime.settings.torch_di && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.torch_di
+                      && host.torch_di_ask != nullptr && host.torch_di_ask(runtime.frame);
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
                | (runtime.settings.ambient_occlusion ? dlaa_bridge::RT_AMBIENT_OCCLUSION : 0u)
@@ -4036,9 +4052,18 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.settings.tlas_fast_build ? dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD : 0u)
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE),
       .leaf_cutoff = leaf_cutoff,
+      .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u),
   };
   part_done(3);
   const bool traced = dlaa_bridge::TraceScene(native, request);
+  runtime.di_frame = ((traced && di_ask) ? runtime.frame : UINT64_MAX);
+  // This request's answer came with the last DI request's: whether that one ran the passes (logged at each change).
+  if (runtime.settings.torch_di) {
+    const bool di_ok = traced && (dlaa_bridge::bridge.shared->rt_di_ok & dlaa_bridge::RT_DI_OK_LIGHTS) != 0u;
+    if (di_ok != std::exchange(runtime.di_ok, di_ok)) {
+      renodx::utils::log::i(std::format("[Total War] Ray tracing: Path-Traced Torch Light {} in the helper.", di_ok ? "runs" : "does not run"));
+    }
+  }
   // The address space's chain: a steady request returns before its answer (read at the next request).
   if (std::exchange(runtime.address_space_trace, false)) {
     renodx::utils::log::i(std::format("[Total War] Ray tracing: that frame's trace request returned (traced {}, its answer {}): {}.", traced ? 1 : 0,
@@ -5357,6 +5382,21 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   if (!internal::active.load(std::memory_order_relaxed)) return false;
   internal::Trace(native, depth, camera);
   return internal::runtime.traced_frame == internal::runtime.frame;
+}
+
+// Path-Traced Torch Light at one of the host's point-light draws (torch_di.hpp OnLightDraw): under the runtime's lock,
+// so its DI request never interleaves with the other bridge requests, while the row is on with Ray Reconstruction and the
+// set holds its textures: `light_draw(frame, asked)`, `asked` when this frame's trace request carried RT_DI_LIGHTS.
+// Nothing otherwise (no COM call with the row off).
+template <typename LightDraw>
+void TorchDiLightDraw(const LightDraw& light_draw) {
+  auto& runtime = internal::runtime;
+  const std::unique_lock lock(runtime.mutex);
+  if (!internal::active.load(std::memory_order_relaxed) || !runtime.settings.torch_di || !dlaa_bridge::bridge.reconstructing
+      || !dlaa_bridge::bridge.torch_di) {
+    return;
+  }
+  light_draw(runtime.frame, runtime.di_frame == runtime.frame);
 }
 
 // Batched Unit Capture: before the game writes the bones its unit draws read again (Host::flushes_unit_captures: Attila's

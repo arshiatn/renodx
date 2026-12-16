@@ -121,6 +121,9 @@ struct Settings {
   // Ray Reconstruction's specular hit distance without this frame's RT reflections: "infinitely far" (dlaa_bridge
   // Prepare's `hit_distance_fill`, D-17 F1; ATN 12-08 Q53: on in every add-on with Ray Reconstruction); off: none.
   bool reflection_distance_hint = true;
+  // Path-Traced Torch Light's textures in the set (dlaa_bridge Prepare's `torch_di`; rt_scene.hpp Configure: the row with
+  // Ray Reconstruction).
+  bool torch_di = false;
   // Ray Reconstruction on the lit scene before the tone mapper (OnToneMapperDraw: linear, before exposure, bloom and
   // grade; NVIDIA's order), at every render scale (below 100% it also upscales there, and the tone mapper draws the
   // display); else after it, on its output.
@@ -1260,7 +1263,8 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
                                  runtime.settings.ray_reconstruction || runtime.settings.ray_traced_guides, runtime.settings.ray_tracing,
                                  frame_generation::Format(), runtime.settings.ray_traced_reflections,
                                  UpscalerOf(method), runtime.settings.frame_backend, 0u,
-                                 runtime.settings.ray_reconstruction && runtime.settings.reflection_distance_hint)) {
+                                 runtime.settings.ray_reconstruction && runtime.settings.reflection_distance_hint,
+                                 runtime.settings.torch_di)) {
       return;
     }
     const bool joined = (objects.history_valid || Upscales(method)) && runtime.applied_frame + 1 == runtime.frame

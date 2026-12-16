@@ -82,6 +82,7 @@
 // RENODX_TW_SET's key "memory": the constant buffer ring's own reservations beside the address space.
 #define RENODX_TEST_HOOKS_MEMORY twattila::buffer_pool::Reserved
 #include "./test_hooks.hpp"
+#include "./torch_di.hpp"
 #include "./water_effects.hpp"
 #include "./worker_pool.hpp"
 #include "./smoke_map.hpp"
@@ -2050,6 +2051,98 @@ constexpr auto OnCampaignDraw = []<typename Context>(Context&) -> renodx::utils:
   return {};
 };
 
+// Path-Traced Torch Light on the 64-bit port (torch_di.hpp, design d_s8_1205.md 3.2-3.6): its light-draw state, asked
+// by each trace request (rt_core.hpp Host::torch_di_ask) and fed every point-light draw (the 40 light shaders, any view:
+// a lowdef one in any view stops the next asks), under the ray tracing's lock.
+static twattila::torch_di::State torch_di_state;
+// The composite's render share (render_scale.hlsli's b12: the slm draw's viewport over its target, for its SSAO read),
+// its own: view_share binds the light draw's b12 in its own callback, which may run after this one. Under the ray
+// tracing's lock.
+struct TorchDiShare {
+  Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;
+  std::array<float, 4> uploaded = {};
+};
+static TorchDiShare torch_di_share;
+
+constexpr auto OnTorchDiLightDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  twattila::rt_scene::TorchDiLightDraw([&](uint64_t frame, bool asked) {
+    auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+    renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+    if (native == nullptr) return;
+    const auto& bridge = twattila::dlaa_bridge::bridge;
+    const auto render_size = twattila::rt_scene::TW_HOST.render_size();
+    ID3D11Buffer* render_scale = nullptr;
+    if (asked && std::ranges::find(twattila::torch_di::SLM_HIGHDEF_SHADERS, command.matched_shader_hash) != twattila::torch_di::SLM_HIGHDEF_SHADERS.end()) {
+      D3D11_VIEWPORT viewport = {};
+      UINT viewport_count = 1;
+      native->RSGetViewports(&viewport_count, &viewport);
+      Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target;
+      native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+      Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+      if (target != nullptr) {
+        target->GetResource(resource.GetAddressOf());
+      }
+      if (Microsoft::WRL::ComPtr<ID3D11Texture2D> texture; viewport_count != 0 && resource != nullptr && SUCCEEDED(resource.As(&texture))) {
+        D3D11_TEXTURE2D_DESC desc = {};
+        texture->GetDesc(&desc);
+        const std::array<float, 4> share = {viewport.Width / static_cast<float>(desc.Width), viewport.Height / static_cast<float>(desc.Height), 0.f, 0.f};
+        if (torch_di_share.buffer == nullptr) {
+          Microsoft::WRL::ComPtr<ID3D11Device> device;
+          native->GetDevice(device.GetAddressOf());
+          const D3D11_BUFFER_DESC buffer_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+          device->CreateBuffer(&buffer_desc, nullptr, torch_di_share.buffer.GetAddressOf());
+          torch_di_share.uploaded = {};
+        }
+        if (torch_di_share.buffer != nullptr && share != torch_di_share.uploaded) {
+          native->UpdateSubresource(torch_di_share.buffer.Get(), 0, nullptr, share.data(), 0, 0);
+          torch_di_share.uploaded = share;
+        }
+        render_scale = torch_di_share.buffer.Get();
+      }
+    }
+    twattila::torch_di::OnLightDraw(
+        &torch_di_state, native,
+        {.shader_hash = command.matched_shader_hash, .frame = frame, .main_view = twattila::frame_history::MainViewport(native),
+         .asked = asked, .render_width = render_size[0], .render_height = render_size[1], .render_scale = render_scale},
+        {.light_surface = bridge.rt_light_surface.uav.Get(),
+         .di_light_uavs = {bridge.rt_di_light[0].uav.Get(), bridge.rt_di_light[1].uav.Get()},
+         .di_light_views = {bridge.rt_di_light[0].srv.Get(), bridge.rt_di_light[1].srv.Get()}},
+        [&](uint32_t di_flags) {
+          return twattila::dlaa_bridge::TraceDi(native, {.frame = static_cast<uint32_t>(frame), .width = render_size[0],
+                                                         .height = render_size[1], .di_flags = di_flags});
+        });
+  });
+  return {};
+};
+
+// Host::torch_di_ask: the light draws' verdict, each reason logged once a session.
+bool TorchDiAsk(uint64_t frame) {
+  static std::array<bool, 4> logged = {};
+  const twattila::torch_di::Refusal refusal = twattila::torch_di::AskRefusal(torch_di_state, frame);
+  if (refusal == twattila::torch_di::Refusal::NONE) return true;
+  if (!std::exchange(logged[static_cast<size_t>(refusal)], true)) {
+    constexpr std::array<const char*, 4> WHY = {"", "no main-view light draw seen yet", "the last light draw's checks failed",
+                                                "a low-detail light draw"};
+    renodx::utils::log::i("[Total War] Ray tracing: Path-Traced Torch Light off this frame: ", WHY[static_cast<size_t>(refusal)],
+                          " (logged once).");
+  }
+  return false;
+}
+
+// The device's objects go with it; the checks start again on the next device's first light draw.
+void OnTorchDiDestroyDevice(reshade::api::device*) {
+  const std::unique_lock lock(torch_di_state.mutex);
+  torch_di_state.objects = {};
+  torch_di_state.objects_failed = false;
+  torch_di_state.packed_size = {};
+  torch_di_state.own_copy.Reset();
+  torch_di_state.own_stencil.Reset();
+  torch_di_state.copied_desc = {};
+  torch_di_state.checks_ok = false;
+  torch_di_state.light_frame = twattila::torch_di::NO_FRAME;
+  torch_di_share = {};
+}
+
 // Grass Height Distance's fade (grass_fade.hpp): Attila's grass pixel shaders and their TDD twins.
 constexpr auto GRASS_FADE_SHADERS = WithTwins<13>(twattila::grass_fade::HASHES);
 
@@ -3692,7 +3785,7 @@ void ConfigureAddon() {
                                              .rays_untraced_casters = &rays_untraced_casters_row, .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .engine_code = &engine_code_row, .rr_inputs = rr_inputs,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce,
-                                             .light_ratio = &rt_sliders.light_ratio});
+                                             .light_ratio = &rt_sliders.light_ratio, .torch_di = ATTILA64});
   if constexpr (ATTILA64) {
     namespace plugin = twattila::attila64_plugin;
     // The game-code rows wait for the 64-bit engine plugin: wrapped (never replaced) before AssignPages wraps them in
@@ -4639,6 +4732,7 @@ bool AttachAddon() {
                                 {.env_changed = [] { return worker_env_generation.fetch_add(1, std::memory_order_relaxed) + 1; },
                                  .arm_trace = twattila::worker_pool::ArmTrace});
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(OnTorchDiDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::screen_space_shadows::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);
@@ -4770,6 +4864,7 @@ bool AttachAddon() {
   if constexpr (ATTILA64) {
     host.flushes_unit_captures = twattila::attila64_plugin_link::UnitFlushRunsHere;
     host.unit_flush_offered = twattila::attila64_plugin_link::UnitFlushOffered;
+    host.torch_di_ask = TorchDiAsk;
   } else {
     host.flushes_unit_captures = twattila::graphics_hooks::PacksHooked;
   }
@@ -4789,6 +4884,16 @@ bool AttachAddon() {
   twattila::rt_scene::InstallPointLights(twattila::rt_scene::POINT_LIGHT_SHADERS);
   twattila::rt_scene::InstallPointShadowLights(&rt_sliders.game_point_shadows);
   twattila::rt_scene::InstallLinearFalloff(twattila::rt_scene::LINEAR_FALLOFF_LIGHT_SHADERS);
+  if constexpr (ATTILA64) {
+    for (const uint32_t shader_hash : twattila::rt_scene::POINT_LIGHT_SHADERS) {
+      renodx::utils::command_action::Register(
+          OnTorchDiLightDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+    }
+    for (const auto& light : twattila::rt_scene::POINT_SHADOW_LIGHT_SHADERS) {
+      renodx::utils::command_action::Register(
+          OnTorchDiLightDraw, {.shader_hash = light.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+    }
+  }
   // The battle fog's ray-traced shadows (its shader replaced: shaders/battlefog00).
   twattila::rt_scene::InstallFogShadows(twattila::rt_scene::FOG_SHADERS);
   // Smoke's ray-traced shadows (the lit particles streamed out).
@@ -4846,6 +4951,7 @@ void DetachAddon() {
   twattila::test_hooks::Uninstall();
   twattila::pass_timing::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(OnTorchDiDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::screen_space_shadows::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);

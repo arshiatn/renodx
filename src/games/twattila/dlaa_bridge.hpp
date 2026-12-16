@@ -96,6 +96,7 @@ struct TraceRequest {
   float units_range = 0.f;  // Shared::rt_units_range: RT_UNIT draws' instances farther (metres) out of the scene (0: all in)
   uint32_t scene_flags = 0;  // Shared::rt_scene_flags: RT_SCENE_*
   float leaf_cutoff = 0.f;   // Shared::rt_leaf_cutoff: RT_OWN_CUTOFF's alpha cut-off (0: the helper's 0.5)
+  uint32_t di_flags = 0;     // Shared::rt_di_flags: RT_DI_LIGHTS when this frame asks Path-Traced Torch Light
 };
 
 // A ray-traced Light Bounce request (light_bounce.hpp through rt_scene.hpp): the render size, the bounce's size and its
@@ -293,6 +294,11 @@ struct Bridge {
   // reflections request may have written it).
   bool hit_distance_fill = false;
   bool hit_distance_filled = false;
+  // Path-Traced Torch Light's (v32 fields, Prepare's `torch_di`): the light surface the add-on packs, the two DI textures
+  // the helper writes (dlaa_bridge.h RT_DI_LIGHTS).
+  Texture rt_light_surface;
+  std::array<Texture, 2> rt_di_light;
+  bool torch_di = false;
   // Ray Reconstruction's optional inputs (v25), the bits of `rr_extra` that asked for them.
   std::array<Texture, RR_EXTRA_INPUTS> rr_extra_textures;
   uint32_t rr_extra = 0;
@@ -865,6 +871,8 @@ struct SharedSet {
   uint64_t rt_reflection = 0;
   uint64_t rt_specular = 0;
   uint64_t rr_hit_distance = 0;
+  uint64_t rt_light_surface = 0;
+  std::array<uint64_t, 2> rt_di_light = {};
   uint64_t fg_frame = 0;
   uint64_t fg_hudless = 0;
 };
@@ -919,6 +927,8 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_reflection = set.rt_reflection;
   shared.rt_specular = set.rt_specular;
   shared.rr_hit_distance = set.rr_hit_distance;
+  shared.rt_light_surface = set.rt_light_surface;
+  std::ranges::copy(set.rt_di_light, shared.rt_di_light);
   shared.fg_frame = set.fg_frame;
   shared.fg_hudless = set.fg_hudless;
   ++shared.generation;
@@ -1010,12 +1020,16 @@ inline bool PollOpening(bool set_follows = false) {
 // with the guides, or FSR's colour before the particles for its reactive mask; made again when any changes); false: not
 // available. `hit_distance_fill` (D-17 F1, R-684; off until P1's G-near or ATN's Q1): with the guides, Ray
 // Reconstruction's specular hit distance is made without the reflections too, and an evaluation without this frame's
-// reflections gets RR_SKY_HIT_DISTANCE everywhere.
+// reflections gets RR_SKY_HIT_DISTANCE everywhere. `torch_di` (Path-Traced Torch Light, with ray tracing): the light
+// surface and the two DI textures; RENODX_TW_DI_NO_SURFACE=1 (test switch, R3's E64-dictl) leaves the light surface out
+// (handle 0: the helper runs no DI, rt_di_ok reads 0).
 inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool guides = false, bool ray_tracing = false,
                     DXGI_FORMAT fg_format = DXGI_FORMAT_UNKNOWN, bool reflections = false, uint32_t upscaler = UPSCALER_DLSS,
-                    uint32_t fg_backend = FG_BACKEND_DLSS, uint32_t rr_extra = 0u, bool hit_distance_fill = false) {
+                    uint32_t fg_backend = FG_BACKEND_DLSS, uint32_t rr_extra = 0u, bool hit_distance_fill = false,
+                    bool torch_di = false) {
   if (internal::HelperLost()) return false;
   reflections = reflections && ray_tracing;
+  torch_di = torch_di && ray_tracing;
   hit_distance_fill = hit_distance_fill && guides;
   if (!guides) {
     rr_extra &= (upscaler == UPSCALER_FSR) ? (1u << RR_EXTRA_COLOR_BEFORE) : 0u;
@@ -1031,7 +1045,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   if (bridge.device == device && bridge.width == width && bridge.height == height && bridge.guides == guides
       && bridge.ray_tracing == ray_tracing && bridge.fg_format == fg_format && bridge.reflections == reflections && bridge.upscaler == upscaler
       && bridge.fg_backend == fg_backend && bridge.rr_extra == rr_extra && bridge.hit_distance_fill == hit_distance_fill
-      && (!bridge.fence || bridge.fence->GetCompletedValue() != UINT64_MAX)) {
+      && bridge.torch_di == torch_di && (!bridge.fence || bridge.fence->GetCompletedValue() != UINT64_MAX)) {
     return true;
   }
   if (bridge.texture_failures != 0 && bridge.device == device && bridge.texture_failed_size == std::array{width, height}
@@ -1068,6 +1082,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_reflection = {};
     bridge.rt_specular = {};
     bridge.rr_hit_distance = {};
+    bridge.rt_light_surface = {};
+    bridge.rt_di_light = {};
     bridge.rr_extra_textures = {};
     bridge.hit_distance_written = false;
     bridge.hit_distance_filled = false;
@@ -1197,6 +1213,9 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     }
     return true;
   };
+  std::array<wchar_t, 4> no_surface = {};
+  const bool light_surface = GetEnvironmentVariableW(L"RENODX_TW_DI_NO_SURFACE", no_surface.data(), static_cast<DWORD>(no_surface.size())) != 1
+                             || no_surface[0] != L'1';
   HANDLE fence_handle = nullptr;
   const bool made = make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.color, &shared.color)
                     && make(DXGI_FORMAT_R32_FLOAT, &bridge.depth, &shared.depth)
@@ -1225,6 +1244,10 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                             && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_specular, &shared.rt_specular)))
                     && (!(reflections || hit_distance_fill)
                         || make(DXGI_FORMAT_R16_FLOAT, &bridge.rr_hit_distance, &shared.rr_hit_distance))
+                    && (!torch_di
+                        || ((!light_surface || make(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_light_surface, &shared.rt_light_surface))
+                            && make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.rt_di_light[0], &shared.rt_di_light[0])
+                            && make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.rt_di_light[1], &shared.rt_di_light[1])))
                     && make_extra()
                     && (fg_format == DXGI_FORMAT_UNKNOWN
                         || (make_frame(&bridge.fg_frame, &shared.fg_frame) && make_frame(&bridge.fg_hudless, &shared.fg_hudless)
@@ -1288,6 +1311,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   bridge.fg_format = fg_format;
   bridge.reflections = reflections;
   bridge.hit_distance_fill = hit_distance_fill;
+  bridge.torch_di = torch_di;
   bridge.upscaler = upscaler;
   bridge.rr_extra = rr_extra;
   bridge.fg_backend = fg_backend;
@@ -1420,6 +1444,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_units_range = request.units_range;
     shared->rt_scene_flags = request.scene_flags;
     shared->rt_leaf_cutoff = request.leaf_cutoff;
+    shared->rt_di_flags = request.di_flags;
     shared->rt_frame = request.frame;
     shared->rt_width = request.width;
     shared->rt_height = request.height;
@@ -1890,6 +1915,8 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_reflection = {};
   bridge.rt_specular = {};
   bridge.rr_hit_distance = {};
+  bridge.rt_light_surface = {};
+  bridge.rt_di_light = {};
   bridge.rr_extra_textures = {};
   bridge.fg_frame.Reset();
   bridge.fg_hudless.Reset();
@@ -1910,6 +1937,7 @@ inline void Release(bool tell_helper = false) {
   bridge.hit_distance_written = false;
   bridge.hit_distance_fill = false;
   bridge.hit_distance_filled = false;
+  bridge.torch_di = false;
   if (bridge.opening.active) {
     bridge.opening.orphaned = true;
     bridge.opening.owe_empty = bridge.opening.owe_empty || tell_helper;

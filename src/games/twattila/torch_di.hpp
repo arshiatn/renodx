@@ -254,7 +254,9 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
       if (draw.asked) {
         // After an ask the scene request may have zeroed the DI pixels' mask words: the request always goes, without
         // the light flag when the pack cannot run (the helper then lights nothing and the composite adds the clears' 0).
-        assert(set.light_surface != nullptr && set.di_light_uavs[0] != nullptr && set.di_light_uavs[1] != nullptr);
+        // The light surface may be null (dlaa_bridge Prepare's RENODX_TW_DI_NO_SURFACE test switch: the pack writes
+        // nothing, the helper runs no DI).
+        assert(set.di_light_uavs[0] != nullptr && set.di_light_uavs[1] != nullptr);
         constexpr std::array<FLOAT, 4> ZERO = {};
         for (ID3D11UnorderedAccessView* di_light : set.di_light_uavs) {
           context->ClearUnorderedAccessViewFloat(di_light, ZERO.data());
