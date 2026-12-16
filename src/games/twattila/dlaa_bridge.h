@@ -388,9 +388,8 @@ constexpr uint32_t RT_PATH_REUSE_BALANCED = 1u << 28;
 // With RT_PATH_REUSE_BALANCED, Balanced ReSTIR Light Raytraced (older helpers ignore it: Basic): a neighbour could have made
 // the merge's sample only where it sees the sample's surface (RTXDI's ray-traced bias correction, one shadow ray a neighbour).
 constexpr uint32_t RT_PATH_REUSE_BALANCED_RAYTRACED = 1u << 29;
-// Sky Light at Path End (Experimental; a path-traced Light Bounce request's and its reflections request's, older helpers
-// ignore it): a path's last surface adds its open-shade light only where one ray toward the sky within Path-Traced AO's
-// reach finds nothing (R-117 (b), dlaa_helper/rt_path.hlsli PathRadiance's tail): less light inside closed spaces.
+// Retired (R-1815): Sky Light at Path End's bit. No add-on sends it since the row went (a path now ends with one more
+// ray, RTXPT's way); older add-ons may, and the helper's test-rows builds still read it. The value stays taken.
 constexpr uint32_t RT_PATH_TAIL_SKY = 1u << 30;
 // Short Ray Light Fix (Experimental; a path-traced Light Bounce request's, older helpers ignore it): a path's first surface
 // nearer than 0.3 m takes the paths' own light (its sun and lights, the path going on), not the screen's, which lacks that

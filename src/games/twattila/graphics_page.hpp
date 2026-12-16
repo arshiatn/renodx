@@ -1340,18 +1340,6 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedReuseNear", .section = section, .shown = more_paths});
     page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_paths});
     page.Add(new Setting{
-        .key = "RayTracedPathTailSky",
-        .binding = &b.rt->path_tail_sky,
-        .value_type = SettingValueType::BOOLEAN,
-        .default_value = 0.f,
-        .label = "Sky Light at Path End (Experimental)",
-        .section = section,
-        .tooltip = "The last bounce adds sky light only where the sky is open: less stray light inside buildings and\n"
-                   "under roofs. Costs a little. Turns Shader Execution Reordering off.",
-        .labels = {"Off", "On"},
-        .is_visible = more_paths,
-    });
-    page.Add(new Setting{
         .key = "RayTracedPathShortRange",
         .binding = &b.rt->path_short_range,
         .value_type = SettingValueType::BOOLEAN,
