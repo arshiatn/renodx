@@ -222,6 +222,7 @@
 - [ ] R1876 ETLs (3 files, 4.4 GB, D:\RenoDX_WPR\attila_wpr_20261216_1145/1202/1220*) KEPT until R-838's reader says it needs no ETL; then prune by exact name. F16A6 dump D:\RenoDX_runs\f16g_1213\dump_20261216_135800_A6 (1.8 GB) judged + checked: may go. Owner: coord.
 - [ ] U3d code round landed (u3d_c4_1216 6e428bdd9, u9_0_1216 ff'd + pushed); judge author + job author running; then Fable delta check of the judge, re-pin, 7 builds, K job ~22 GPU-min. Owner: coord.
 - [ ] NEXT Attila game batch (prep now, start on ATN word): CUT re-run (fixed runner, 4 starts ~21 min) + golden entry 2 recapture + S8 riders / B64P-s8drec (R-1919) + R-838 G-E1 off-arm ABBA pair + S8 night1 DI pixel count / paused dictl A/A pair if a reader exists; update the 4 a64_ab pins (a1169436 -> e5130d05 / dd8bef29) first. Owner: coord.
+- [ ] 15:4x: R-1940 follow-up: S0 = harness hidden test solids (not game), arms on valid starts: ours stays default; spatial Basic fix r1940_basic_1216 54551a45c (+0.185 ms pass, reported to ATN), final 4-arm re-run + Balanced tooltip (r1940_tip_1216) running, then merge to helper_ab_1201; game-recording hidden-solid census running. R-938: Opus check done (5 AGREE / 4 AMEND), judge-fix round running (single writer; sun 30 [OURS] + twin-row mask for B-4). U3d: judge 419345b28 + job round done, Fable delta check running, then re-pin + K job. Owner: coord.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
