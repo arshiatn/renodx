@@ -12,8 +12,13 @@
 // the local lights' light at the same points into fog_lights (rgb): torches and fires glowing in the fog, their shafts
 // and shadows too (rt_fog.hlsli adds it to the fog's colour).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_fog.h -Vn RT_FOG; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_FOG_OMM.
+// FOG_VOLUME (rt_fog_volume, its _omm twin): Torch Light in Fog and Smoke's light volume (U6f) in place of the glow's
+// march (rt_froxel.hlsli), dispatched after rt_froxel's passes with their root constants.
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
+#if defined(FOG_VOLUME)
+#include "./rt_froxel.hlsli"
+#endif
 
 RWTexture2D<unorm float> fog : register(u27);
 RWTexture2D<float4> fog_lights : register(u34);
@@ -61,7 +66,6 @@ float3 FogLightAt(float3 at, float u) {
 
 static const uint FOG_SAMPLES = 8u;
 static const float FOG_RANGE = 400.f;      // metres along the camera's ray at most
-static const float FOG_SUN_RANGE = 1000.f;  // metres toward the sun
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -107,6 +111,58 @@ void main(uint3 id : SV_DispatchThreadID) {
     fog[id.xy] = 1.f;
     return;
   }
+#if defined(FOG_VOLUME)
+  // The volume's glow (design 4.4 step 7; rt_froxel.hlsli VolumeRead): the cache's radial integral to t_read over t_end,
+  // t_end the march's end (the surface, or FOG_RANGE), t_read Remix's leak guard before it, half a slice's range along the
+  // ray [NV: cmp:384-387] (FROXEL_OFFSET_ZERO: none, information), the stretch after it counting zero as past Remix's
+  // maxPathDistance. Arm A (FROXEL_FAR_STREAM): past the grid's end (view z near + D) today's FogLightAt stream, its
+  // FOG_SAMPLES points in squared spacing over [t_grid, t_end], weighted by the stretch each stands for [OURS, ATN 12-16].
+  // Arm F2 (FROXEL_SUN, information): the sun's visibility from the cache the same way; else today's sun march.
+  const float4 r3 = FroxelRow(3u);
+  const uint integral = ((froxel_flags & FROXEL_PARITY) != 0u) ? 0u : 1u;  // the set the column pass wrote
+  const bool sun_volume = (froxel_flags & FROXEL_SUN) != 0u;
+  const float t_grid = (froxel_near + froxel_range - (dot(camera, r3.xyz) + r3.w)) / max(dot(direction, r3.xyz), 1e-6f);
+  const float guard = ((froxel_flags & FROXEL_OFFSET_ZERO) != 0u) ? 0.f : 0.5f * froxel_range / (float)froxel_slices;
+  const float4 read = VolumeRead(camera + direction * min(max(range - guard, 0.f), t_grid), FroxelRow(0u), FroxelRow(1u), r3);
+  float3 glow = glowing ? froxel_y_read[integral].SampleLevel(froxel_sampler, read.xyz, 0.f).rgb * read.w : 0.f;
+  float lit = sun_volume ? froxel_sun_read[integral].SampleLevel(froxel_sampler, read.xyz, 0.f) * read.w : 0.f;
+  const bool far = (froxel_flags & FROXEL_FAR_STREAM) != 0u && range > t_grid;
+  const float jitter = Random(uint4(id.xy, frame, DIM_FOG_JITTER));
+  float march_lit = 0.f;
+  float weights = 0.f;
+  float3 far_glow = 0.f;
+  float far_lit = 0.f;
+  float far_weights = 0.f;
+  [loop]
+  for (uint index = 0u; index < FOG_SAMPLES; ++index) {
+    const float along = (index + jitter) / FOG_SAMPLES;
+    if (!sun_volume) {
+      const float3 at = camera + direction * min(along * along * range, last);
+      if (toward_sun.w != 0.f && !OCCLUDED_KIND_A(at, toward_sun.xyz, FOG_SUN_RANGE, NO_GRASS_SMOKE)) {
+        march_lit += along * SmokeTransmittance(at, toward_sun.xyz, FOG_SUN_RANGE, 2u);
+      }
+      weights += along;
+    }
+    if (far) {
+      const float3 at = camera + direction * min(t_grid + along * along * (range - t_grid), last);
+      if (glowing) far_glow += along * FogLightAt(at, Random(uint4(id.xy, frame, DIM_FOG_LIGHT + index)));
+      if (sun_volume && toward_sun.w != 0.f && !OCCLUDED_KIND_A(at, toward_sun.xyz, FOG_SUN_RANGE, NO_GRASS_SMOKE)) {
+        far_lit += along * SmokeTransmittance(at, toward_sun.xyz, FOG_SUN_RANGE, 2u);
+      }
+      far_weights += along;
+    }
+  }
+  if (far_weights > 0.f) {
+    glow += far_glow / far_weights * (range - t_grid);
+    lit += far_lit / far_weights * (range - t_grid);
+  }
+  if (sun_volume) {
+    fog[id.xy] = (toward_sun.w != 0.f) ? saturate(lit / range) : 1.f;
+  } else {
+    fog[id.xy] = (weights > 0.f && toward_sun.w != 0.f) ? march_lit / weights : 1.f;
+  }
+  if (glowing) fog_lights[id.xy] = float4(glow / range, 0.f);
+#else
   const float jitter = Random(uint4(id.xy, frame, DIM_FOG_JITTER));
   float lit = 0.f;
   float3 glow = 0.f;
@@ -124,4 +180,5 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   fog[id.xy] = (weights > 0.f && toward_sun.w != 0.f) ? lit / weights : 1.f;
   if (glowing) fog_lights[id.xy] = float4((weights > 0.f) ? glow / weights : 0.f, 0.f);
+#endif
 }

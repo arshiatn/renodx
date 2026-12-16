@@ -299,6 +299,24 @@ if ($rtxdi_found) {
     Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\$($di[2])_omm.h" -Vn "$($di[3])_OMM" "$PSScriptRoot\$($di[0]).hlsl"
   }
 }
+# Torch Light in Fog and Smoke's light volume (U6f, d_u6f_1216_v3.md): rt_froxel's passes (FROXEL_PASS; the four that trace
+# rays with OMM twins) and rt_fog's FOG_VOLUME twin that reads the volume (with its OMM twin); RTXDI builds (its DI
+# reservoirs, its ReGIR). rt_froxel.hlsl is plain .hlsl, as the DI passes' (the add-on's CMake glob).
+$froxel_builds = @(@(1, 'rt_froxel_initial', 'RT_FROXEL_INITIAL'), @(2, 'rt_froxel_temporal', 'RT_FROXEL_TEMPORAL'),
+                   @(3, 'rt_froxel_spatial', 'RT_FROXEL_SPATIAL'), @(4, 'rt_froxel_integrate', 'RT_FROXEL_INTEGRATE'),
+                   @(5, 'rt_froxel_column', 'RT_FROXEL_COLUMN'), @(6, 'rt_froxel_pair', 'RT_FROXEL_PAIR'),
+                   @(7, 'rt_froxel_duplication', 'RT_FROXEL_DUPLICATION'))
+Remove-Item "$out\rt_froxel_*.h", "$out\rt_fog_volume*.h" -ErrorAction SilentlyContinue
+if ($rtxdi_found) {
+  foreach ($froxel in $froxel_builds) {
+    Dxc -nologo -T cs_6_5 -E main -O3 @regir -D "FROXEL_PASS=$($froxel[0])" -Fh "$out\$($froxel[1]).h" -Vn $froxel[2] "$PSScriptRoot\rt_froxel.hlsl"
+    if ($froxel[0] -le 4) {
+      Dxc -nologo -T cs_6_9 -E main -O3 @regir -D "FROXEL_PASS=$($froxel[0])" -D OPACITY_MICROMAPS -Fh "$out\$($froxel[1])_omm.h" -Vn "$($froxel[2])_OMM" "$PSScriptRoot\rt_froxel.hlsl"
+    }
+  }
+  Dxc -nologo -T cs_6_5 -E main -O3 -D FOG_VOLUME -Fh "$out\rt_fog_volume.h" -Vn RT_FOG_VOLUME "$PSScriptRoot\rt_fog.cs_6_5.hlsl"
+  Dxc -nologo -T cs_6_9 -E main -O3 -D FOG_VOLUME -D OPACITY_MICROMAPS -Fh "$out\rt_fog_volume_omm.h" -Vn RT_FOG_VOLUME_OMM "$PSScriptRoot\rt_fog.cs_6_5.hlsl"
+}
 # The reference build's RTXDI GI contest (RENODX_TW_REUSE_RTXDI; rt_path.hlsli RtxdiPackTexel, ReuseTexel with REUSE_RTXDI)
 # and the boiling filter's whole plant (RENODX_TW_REUSE_BOIL_PLANT's hybrid build, rt_path.hlsli BOIL_PLANT_WHOLE) with
 # its forced-empty control (RENODX_TW_REUSE_BOIL_PLANT_EMPTY, BOIL_PLANT_EMPTY), the kept plant (RENODX_TW_REUSE_BOIL_PLANT_KEEP,

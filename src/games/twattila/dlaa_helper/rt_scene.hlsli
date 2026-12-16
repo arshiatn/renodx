@@ -145,6 +145,8 @@ bool LightLinear(uint index) {
 
 // Where the rays toward a local light stop before it (metres; at most half the way): its lamp, torch or fire's wood.
 static const float LIGHT_CLEARANCE = 0.5f;
+// The fog's sun rays' reach, metres toward the sun (rt_fog's march; the light volume's sun arm, rt_froxel.hlsl).
+static const float FOG_SUN_RANGE = 1000.f;
 // ours: the nearest a light's point may be to a ray's origin and still get a ray (metres; nearer, or a NaN distance, the ray
 // has no direction): rt_lights' reach test leaves such a light its bit and DiVisible reads it visible, one value for both.
 static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;
@@ -977,6 +979,13 @@ static const uint DIM_PAIR_FRAME = 42u << 12;
 static const uint DIM_GI_PERMUTE = 43u << 12;
 // PathTraceTexel's RTXDI temporal search start (R-1849 arm 1, UNIFIED_RTXDI_TEMPORAL_SEARCH; lanes the texel, frame).
 static const uint DIM_GI_TEMPORAL_SEARCH = 44u << 12;
+// Torch Light in Fog and Smoke's light volume (U6f, rt_froxel.hlsl; lanes the cell or froxel x, y + z x the grid's
+// rows, frame): a light cell's candidates and pick, its temporal and spatial draws, a cache froxel's point.
+static const uint DIM_FROXEL_INITIAL = 45u << 12;
+static const uint DIM_FROXEL_TEMPORAL = 46u << 12;
+static const uint DIM_FROXEL_SPATIAL = 47u << 12;
+static const uint DIM_FROXEL_SHADE = 48u << 12;
+static const uint DIM_FROXEL_PAIR = 49u << 12;  // arm PAIR: the frame's move of the paired cubes (lane 0, 0)
 // Torch Light in Path-Traced GI's ReGIR picks (rt_path.hlsli TorchLight): its caller's seed with the kind moved up by this,
 // so each caller's kind k takes kind k + 64 of its own (every kind above stays below 64).
 static const uint TORCH_KIND_SHIFT = 64u << 12;
