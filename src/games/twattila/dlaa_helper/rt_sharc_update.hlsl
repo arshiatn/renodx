@@ -62,8 +62,7 @@ void main(uint3 block : SV_DispatchThreadID) {
     }
     const float3 albedo = HitAlbedo(position, hit_normal);
     const float offset = SurfaceOffset(distance(position, Camera()));
-    const uint record_flags = records[record_index].z >> 16;
-    const float transmittance = ((record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED) ? LEAF_TRANSMITTANCE : (((record_flags & RECORD_THIN) != 0u) ? THIN_TRANSMITTANCE : 0.f);
+    const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);
     const float3 surface = position + hit_normal * offset;
     const float3 direct = UnseenLight(surface, position - hit_normal * offset, hit_normal, albedo, transmittance,
                                        uint4(id, frame, DIM_SHARC_LIGHTS + vertex * 2u));
