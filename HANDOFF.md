@@ -194,6 +194,12 @@
 - [ ] Paper-to-plan map done (S\coord_1216\paper_plan_map_1216.md): 15 verdicts in pick order + sweep / audit notes on R-1835, R-1863, R-804, R-856, R-1865. ATN asked: flicker ppd + frame rate. Owner: coord.
 - [ ] R-938 ready for GPU (5d871c432, B-H PASS, bars 3100B463, judge 143299A8, ~116 GPU-min); waits for ATN's GPU word. Owed: judge check (Fable + Opus), B-4 harness switches (merge gate), B-6 reader. Owner: coord.
 
+### 12-16 11:1x ATN answers + R-1815 / S8 results
+
+- [ ] ATN 11:1x: Multi-layer Splatting + hashed alpha PARKED for after the GPU plan; Q-S2-1 = (a) default + lower values for weaker PCs on every RT / PT row; Q-S2-2 = read first (agent running), (a) if the official start still leaks, tell ATN either way; R-1878 = (b) matched far-range ref first (agent resumed); flicker frame rate explained, rate + ppd open; batch start: ATN later. Owner: coord.
+- [ ] R-1815 B-tests done (results file); ATN asked: forest +0.25 ms bounce pass (pick accept), reflections after RR switch + ~5 GPU-min (needs GPU word). Merge after answers. Owner: ATN, then coord.
+- [ ] Batch NOT ready: Agility 619 in the helper stage vs helper 126's 621 -> fix agent running; S8 timing design 5cee87ce (N-DI old PASS void) -> Fable check running, then P0 / P2 / P1. Owner: coord.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
