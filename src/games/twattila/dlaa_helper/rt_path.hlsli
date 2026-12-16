@@ -1320,7 +1320,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
   }
 #endif
 #if defined(MUTANT_BRIDGE_PATHRADIANCE) && defined(UNIFIED_PT)
-  // U9-0's control (tests only; b_u3d_1215 5.1 W0 / B3): the mode's PathRadiance x 1.0625 must move the unified routes' dumps.
+  // U9-0's control (tests only; b_u3d_1215 5.1 W0 / B3; mut_pathradiance_PathRadiance): the mode's PathRadiance x 1.0625
+  // (the brief's form was one bounce's throughput x 1.001; only firing matters) moves the unified NRD, no-denoiser and
+  // RR twin routes' dumps, no hybrid one.
   radiance *= 1.0625f;
 #endif
   return radiance;
