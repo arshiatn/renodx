@@ -296,8 +296,8 @@
 - [ ] 21:5x: R-1953: Opus xHigh review of u9_0r_1216 incl. the post-data bar changes. Owner: coord (on ATN's agent word).
 - [ ] 21:5x: R-1954: one light shadow ray for all (copies at rt_di_surface.hlsli:122/128, rt_lights.hlsli:40, rt_reference.hlsli:559, :625). Owner: GPU implementer (on ATN's agent word).
 - [ ] 21:5x: R-1955: ATN question: own renodx_attila64.ini for Sol's plugin, still reading ReShade.ini (pick yes). Owner: ATN.
-- [ ] 21:5x: R-1865: ATN plays games: ALL SAVED, NOTHING RUNS (no agent, no GPU job, no build). Wait for his word. Then: U9-0 GPU chain (R-1951) with the launcher closed, U6f alone (SendMessage a41685dc2e917d16a or a fresh agent from its resume file). Owner: coord.
-- [ ] 21:5x: R-1942: ATN: Fable xHigh WRITES the unified PT + DIa redo design, one Opus xHigh check, then the dry run; U9-0 / U9n stay with Opus. Starts on his agent word. Owner: coord.
+- [ ] 21:5x: R-1865: ATN plays games. 22:0x: ONE agent runs: Fable xHigh on the R-1942 design (text only). Everything else stays PAUSED as in the 20:4x RESUME LIST (nothing dropped). On his word: U9-0 GPU chain (R-1951) with the launcher closed, U6f alone (SendMessage a41685dc2e917d16a or a fresh agent from its resume file). Owner: coord.
+- [ ] 21:5x: R-1942: ATN: Fable xHigh WRITES the unified PT + DIa redo design, one Opus xHigh check, then the dry run; U9-0 / U9n stay with Opus. STARTED 22:0x: designs\d_r1942_1216.md, saved after each of 10 items; brief.md + resume.md in coord_1216\r1942_1216\. If the weekly limit stops it: a fresh Fable agent with the same brief goes on from resume.md. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
