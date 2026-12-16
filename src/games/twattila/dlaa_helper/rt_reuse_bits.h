@@ -13,8 +13,9 @@
 // rays; _NEIGHBOUR_VISIBILITY a neighbour's sample shadow-tested before its merge (its target 0 when blocked);
 // _JACOBIAN_ABS (X06: ReuseJacobian's cosines are saturated by default, RTXDI_CalculateJacobian's: a sample
 // whose surface faces away from the receiver 0, cut) today's old abs as the control.
-// RENODX_TW_REUSE_BIAS=1 / 2 (G1): the spatial merge's MIS-like normalization over the neighbours that could have made the
-// chosen sample (Basic), they also seeing it (Raytraced, a ray each), instead of 1 / M (RTXDI's GI bias correction modes).
+// RENODX_TW_REUSE_BIAS (G1, RTXDI's GI bias correction modes): unset or 1 the spatial merge's MIS-like normalization over
+// the neighbours that could have made the chosen sample (Basic: every hybrid reuse build's own since R-1940), 2 they also
+// seeing it (Raytraced, a ray each), 0 (any other value) 1 / M, the default before R-1940 (the tests' builds run for it).
 // RENODX_TW_REUSE_BIAS=3 (PT DI step 5's G2): pairwise MIS between each neighbour and the texel's own reservoir instead.
 // Validate's parts (part C, the bias that grows with the rays): _VALIDATE_DROP (X01: the history is kept by
 // default) drops a history whose sample's ray is blocked, today's old rule as the control, _VALIDATE_KEEP_LIGHT keeps its stored light, _VALIDATE_NO_CUTS its count and weight, _VALIDATE_RESCALE takes
@@ -24,7 +25,7 @@
 // the history merge. _BOIL the boiling filter's pass (BoilTexel), _BOIL_PLANT its pass plants a texel 100 x too bright
 // first; _RTXDI RTXDI's spatial resampling in the reuse's place (the reference build; the host's only).
 // Balanced ReSTIR Light (bridge RT_PATH_REUSE_BALANCED, the player's row): REUSE_BIAS_BASIC in its REUSE_BALANCED reuse builds
-// (REUSE_BIAS_RAYTRACED in its REUSE_BALANCED_RAYTRACED ones: RT_PATH_REUSE_BALANCED_RAYTRACED),
+// (the plain builds' own since R-1940; REUSE_BIAS_RAYTRACED in its REUSE_BALANCED_RAYTRACED ones: RT_PATH_REUSE_BALANCED_RAYTRACED),
 // _VALIDATE_KEEP_LIGHT set by the host: the only one the player's paths read (rt_path.hlsli REUSE_SUSPECTS). The kept light
 // is RTXDI GI's stored radiance (GI/TemporalResampling.hlsli:171); Validate's pass and its refresh are kajiya's (rtdgi
 // diffuse_validate.rgen.hlsl:82-104); tying the bit to the bias mode is ours, unmeasured (R-1847's PIC-REF picks).

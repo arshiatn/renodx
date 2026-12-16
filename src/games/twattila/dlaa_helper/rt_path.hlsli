@@ -168,10 +168,11 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 #define REUSE_VALIDATION_PERIOD 3u
 #endif
 // The suspects', G1's and Validate's bits (32-4096, 65536 up) are read only in their own builds (REUSE_TESTS: rt_path_tests, rt_reuse_tests; the
-// host takes them while one is set). Balanced ReSTIR Light (RT_PATH_REUSE_BALANCED): G1 Basic in the reuse's own builds
-// (REUSE_BALANCED: rt_reuse*_balanced, the host's choice with the row), G1 Raytraced in their REUSE_BALANCED_RAYTRACED
-// twins (rt_reuse*_balanced_raytraced: RT_PATH_REUSE_BALANCED_RAYTRACED), Validate's kept light read in the paths (the
-// host sets it with the row); the other builds read none (0: the bits' code compiled out, the shipped code to the byte).
+// host takes them while one is set). G1 Basic in every hybrid reuse build since R-1940 (REUSE_SUSPECTS below; the
+// REUSE_BALANCED twins rt_reuse*_balanced compile to the same bytes). Balanced ReSTIR Light (RT_PATH_REUSE_BALANCED):
+// G1 Raytraced in the REUSE_BALANCED_RAYTRACED twins (rt_reuse*_balanced_raytraced: RT_PATH_REUSE_BALANCED_RAYTRACED),
+// Validate's kept light read in the paths (the host sets it with the row); the other builds read none (0: the bits' code
+// compiled out, the shipped code to the byte).
 // R-1812 (fbu3 S1, ATN + coord 12-11: NVIDIA's own default): the unified mode's GI twins correct their bias with RTXDI
 // GI's Basic mode, its default for GI temporal, spatial and spatio-temporal (RTXDI-Library 3.2 Source\ReSTIRGI.cpp
 // :38, :54, :71; RtxdiParameters.h :34, :36: 1 / M "very biased", Basic "MIS-like normalization but assume that every
@@ -325,7 +326,13 @@ static const uint REUSE_MAX_AGE = 30u;
 #define REUSE_SUSPECTS (REUSE_BIAS_BASIC | REUSE_BIAS_RAYTRACED | REUSE_TEST_NEIGHBOUR_VISIBILITY)
 #elif defined(REUSE_BALANCED_RAYTRACED)
 #define REUSE_SUSPECTS REUSE_BIAS_RAYTRACED
-#elif defined(REUSE_BALANCED) || (defined(UNIFIED_BIAS_BASIC) && defined(REUSE))
+#elif defined(REUSE_BALANCED) || (defined(REUSE) && (!defined(UNIFIED_PT) || defined(UNIFIED_BIAS_BASIC)))
+// R-1940: the hybrid's spatial merge corrects its bias with RTXDI GI's default, Basic (RTXDI-Library b67f61cd
+// Source\ReSTIRGI.cpp:54; RTXPT 1.9.0 Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:107; no RTXDI FullSample or RTXPT preset
+// changes it), not 1 / M ("very biased", Include\Rtxdi\RtxdiParameters.h:34): the gap to the route reference on valid
+// starts -1.73 % -> -1.02 % (r1940_bisect). Its REUSE_BALANCED twins compile to these bytes; 1 / M stays the reference
+// build's test (RENODX_TW_REUSE_BIAS=0) and the mode's non-Basic controls' (UNIFIED_PT without UNIFIED_BIAS_BASIC: the
+// 0u below).
 #define REUSE_SUSPECTS REUSE_BIAS_BASIC
 #elif defined(REUSE) || defined(REFLECT_RESERVOIR)
 #define REUSE_SUSPECTS 0u
@@ -3128,8 +3135,8 @@ void ReuseTexel(uint2 id) {
       target_there *= (jacobian > 0.f && jacobian < 1e30f) ? jacobian : 0.f;
 #else
       // [OURS: RTXDI's Basic second walk has no Jacobian term (RTXDI-Library GI/TemporalResampling.hlsli:190,
-      // SpatialResampling.hlsli:153); the cut is unmeasured; R-1847 / R-1812 J-kept arm decides.] (the hybrid's
-      // Basic, REUSE_BALANCED, and the mode's non-Basic twins)
+      // SpatialResampling.hlsli:153); the cut is unmeasured alone (R-1940's Basic arm, +0.71 pp, ran with it); R-1847 /
+      // R-1812 J-kept arm decides.] (the hybrid's default Basic since R-1940, and the mode's non-Basic twins)
       if (jacobian_cut && !(jacobian > 0.1f && jacobian < 10.f)) target_there = 0.f;
 #endif
 #endif
