@@ -32,11 +32,13 @@ cbuffer motion_VS : register(b12)
 static const float MOTION_LARGEST = 65504.f;
 
 // The motion in render pixels from a surface's clip position now to where it was last frame (x right, y down, without
-// the jitter). Behind or on last frame's camera plane (w <= 0 there): not seen last frame, a motion off the screen.
+// the jitter). Behind or on last frame's camera plane (w <= 0 there): not seen last frame, motion 0 as NVIDIA's (RTXDI
+// FullSample GBufferHelpers.hlsli, RTXPT ComputeMotionVector, Donut GetMotionVector: `if (prevClipPos.w <= 0) return 0`).
 float2 MotionPixels(float4 clip, float4 previous_clip)
 {
+  if (previous_clip.w <= 0.f) return 0.f;
   const float2 now = clip.xy / clip.w - motion_jitter.xy;
-  const float2 before = previous_clip.xy / max(previous_clip.w, 1e-6f) - motion_jitter.zw;
+  const float2 before = previous_clip.xy / previous_clip.w - motion_jitter.zw;
   const float2 motion = (before - now) * float2(0.5f, -0.5f) * motion_times.zw;
   return all(isfinite(motion)) ? motion : 0.f;
 }

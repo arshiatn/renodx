@@ -73,10 +73,12 @@ void main(uint2 pixel : SV_DispatchThreadID)
   if (world.w != 0.f) world /= world.w;
   const float4 now = mul(world, g_taa_view_projection);
   const float4 before = mul(world, g_taa_previous_view_projection);
-  // Behind or on last frame's camera plane (w <= 0 there): not seen last frame, so a motion off the screen (no history)
-  // instead of a mirrored one (w < 0) or a non-finite one (w 0).
+  // Behind or on last frame's camera plane (w <= 0 there): not seen last frame, so motion 0 as NVIDIA's (DLSS SR guide
+  // 310.6.0 3.6.1.1, the camera's motion from the depth: `if (PrevClipPos.w > 0)`; Donut motion_vectors_ps.hlsl), not a
+  // mirrored one (w < 0) or a non-finite one (w 0).
   if (before.w <= 0.f) t_rw_motion_census.InterlockedAdd(4, 1u);
-  float2 motion = (before.xy / max(before.w, 1e-6f) - now.xy / now.w) * float2(0.5f, -0.5f) * g_aa_metrics.zw;
+  float2 motion = 0.f;
+  if (before.w > 0.f) motion = (before.xy / before.w - now.xy / now.w) * float2(0.5f, -0.5f) * g_aa_metrics.zw;
   if (any(abs(motion) > MOTION_LARGEST)) t_rw_motion_census.InterlockedAdd(8, 1u);
   if (g_dlaa_debug.x == 3.f) motion = 0.f;  // the Debug View's No Camera Motion: the objects' own alone
   float2 object_motion;
