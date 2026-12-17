@@ -377,6 +377,12 @@
 - [ ] 12-17 04:5x: R-955 Fable one-line OK of the probe hook form + D1-D3, then freeze the judge bars. Owner: coord.
 - [ ] 12-17 04:5x: R-1965 previous-w motion guard fix running (r1965_motion_guard_1217); merge after gates + Nsight cost. Owner: coord.
 - [ ] 12-17 04:5x: e6 scene author: e6_approach period 12 + printed ratio + wall >= 6.47 m; 15 % gap printed on e6_slide / e6_slide_pan; e6_slide_pan yaw; U-1, U-4. Owner: R-955 probe build.
+- [x] 12-17 04:5x: R-1942 Fable design done (2a95aaf7, all ten items); R-1931 rev 2 done (a8bab1d6, D0 papers). Owner: coord.
+- [ ] 12-17 04:5x: R-1942 Opus check + dry run running; then GPU jobs P17-0 / T-OVL / SIGMA A/B; light census running. Owner: coord.
+- [ ] 12-17 04:5x: R-1942 game-batch items (T-LEAD frame traces, old light path render-thread profile, night1 all-lights recording after G2, looks) into the batch list. Owner: coord.
+- [ ] 12-17 04:5x: R-1931 Opus check + dry run running; step A (nls_1217) after it. Owner: coord.
+- [ ] 12-17 04:5x: unified_pt.md edits batch (b_u4u5 A13.3 / row 42 / CD2 / Part B 8; R-1613 A3.3 / row 20 after its fix round; R-1639 L6 vs U10c; R-1942 line re-map) by ONE writer after the R-1613 / R-1639 fix rounds. Owner: coord.
+- [ ] 12-17 04:5x: ATN questions R-1942 Q1-A..Q9-A and R-1931 Q2-Q4. Owner: ATN.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
