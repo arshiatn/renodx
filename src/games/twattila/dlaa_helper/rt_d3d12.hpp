@@ -364,6 +364,7 @@
 // snapshot and recorded requests, the "play" command's player (main.cpp; rt_recording.h).
 #if __has_include("rt_recorder_build.h")
 #include <cstdio>
+#include <deque>
 #include <functional>
 #include <optional>
 #include <tuple>
@@ -3431,6 +3432,21 @@ class RtScene12 {
     recording_.folder = folder;
     recording_.frame = UINT32_MAX;
     recording_.requests = 0;
+    recording_.room_waits = 0;
+    recording_.room_waited = {};
+    recording_.most_shared = 0;
+    recording_.least_ram_free = UINT64_MAX;
+    // RENODX_TW_TEST_RECORD_ROOM_MB=<n> (tests: CopyToReadback's waits on a short take): the read-backs' shared memory at
+    // most n MB over what is in use now.
+    recording_.shared_limit = UINT64_MAX;
+    if (std::array<wchar_t, 16> test_room = {};
+        GetEnvironmentVariableW(L"RENODX_TW_TEST_RECORD_ROOM_MB", test_room.data(), static_cast<DWORD>(test_room.size())) != 0) {
+      DXGI_QUERY_VIDEO_MEMORY_INFO shared = {};
+      if (memory_adapter_) {
+        memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared);
+      }
+      recording_.shared_limit = shared.CurrentUsage + (uint64_t{std::wcstoul(test_room.data(), nullptr, 10)} << 20);
+    }
     // After a disk stop (DiskRoom) the recording's requests copy nothing (RecordRequest) and it is never complete.
     if (disk_stopped_) recording_.notes += STOPPED_EARLIER;
     std::error_code ignored;
@@ -3441,18 +3457,34 @@ class RtScene12 {
   }
 
   // The recording's files all written (its writer waited for); its summary for the log (complete.txt beside them when no
-  // request was left out and the device stayed).
+  // request was left out and the device stayed), the log's line with the read-backs' room after it (CopyToReadback; not in
+  // complete.txt, whose text stays as it was).
   std::string FinishRecording() {
     recording_.on = false;
-    if (recording_writer_.valid()) recording_writer_.wait();
+    if (!recording_jobs_.empty()) {
+      recording_jobs_.back().wait();
+    }
+    recording_jobs_.clear();
     const std::string failed = recording_.notes + recording_.failed;
     const std::string summary = std::format("{} requests of frames {} to {} {} {}, {} MB{}{}", recording_.requests, recording_.first, recording_.last,
                                             recording_.outputs ? "written to" : "played without their outputs (RENODX_TW_PLAY_OUTPUTS off) into",
                                             recording_.folder.string(), recording_.bytes >> 20, failed.empty() ? std::string() : "; INCOMPLETE: " + failed,
                                             KeepFree().second);
     if (failed.empty() && recording_.requests != 0) std::ofstream(recording_.folder / L"complete.txt") << summary << "\n";
+    std::string room = "; no read-backs";
+    if (recording_.least_ram_free != UINT64_MAX) {
+      DXGI_QUERY_VIDEO_MEMORY_INFO shared = {};
+      if (memory_adapter_) {
+        memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared);
+      }
+      const std::string test_limit =
+          ((recording_.shared_limit != UINT64_MAX) ? std::format(", RENODX_TW_TEST_RECORD_ROOM_MB's limit {} MB", recording_.shared_limit >> 20) : std::string());
+      room = std::format("; read-backs waited for the writer {} times ({:.1f} s), shared memory with them at most {} MB (budget {} MB{}), RAM free at least {:.1f} GB",
+                         recording_.room_waits, std::chrono::duration<double>(recording_.room_waited).count(), recording_.most_shared >> 20,
+                         shared.Budget >> 20, test_limit, static_cast<double>(recording_.least_ram_free) / GB);
+    }
     recording_ = {};
-    return summary;
+    return summary + room;
   }
 
   // The player (tests: main.cpp's "play" and the resident's "serve", rt_serve.h): `recording`'s requests on this scene, just
@@ -7411,7 +7443,9 @@ class RtScene12 {
 
   ~RtScene12() {
 #if defined(RENODX_RECORDER)
-    if (recording_writer_.valid()) recording_writer_.wait();
+    if (!recording_jobs_.empty()) {
+      recording_jobs_.back().wait();
+    }
 #endif
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, FENCE_TIMEOUT, "ray tracing");
     if (event_ != nullptr) CloseHandle(event_);
@@ -14703,7 +14737,19 @@ class RtScene12 {
     std::unordered_map<std::string, uint64_t> hashes;
     uint32_t name_shift = 0;  // the played frames' numbers past the recording's (a resident's dump, the player's offset)
     bool bounce_only = false;  // only the Light Bounce requests' outputs written (RENODX_TW_PLAY_HOLD_OUTPUTS)
+    // CopyToReadback's room (the request thread's): the shared memory its read-backs stay under besides the budget
+    // (RENODX_TW_TEST_RECORD_ROOM_MB), the times it waited for the writer and how long, the most shared memory in use and
+    // the least RAM free with a new read-back (UINT64_MAX: none made).
+    uint64_t shared_limit = UINT64_MAX;
+    uint32_t room_waits = 0;
+    std::chrono::steady_clock::duration room_waited = {};
+    uint64_t most_shared = 0;
+    uint64_t least_ram_free = UINT64_MAX;
   };
+  // The RAM a new read-back leaves free (CopyToReadback). Ours: the shared budget alone is about half the RAM whatever else
+  // runs (12-17 WSM take: the commit rose 15.7 GB in 4 s against a 15442 MB shared budget, ~2 GB of RAM left beside the
+  // game); 7 GB is this PC's free-RAM floor for GPU jobs.
+  static constexpr uint64_t READBACK_RAM_FREE = uint64_t{7} << 30;
   // The last trace's scene for its digest (Record): its CPU's descs, all its TLAS's, whether rt_place wrote them, the
   // smoke's desc, its slot.
   struct RecordedScene {
@@ -15356,6 +15402,36 @@ class RtScene12 {
       readback.row_bytes.resize(subresources);
       device_->GetCopyableFootprints(&desc, 0, subresources, 0, readback.footprints.data(), readback.rows.data(), readback.row_bytes.data(), &total);
     }
+    // Room first. A read-back is system memory (D3D12_MEMORY_POOL_L0: the NON_LOCAL segment group on a discrete GPU,
+    // d3d12 ne-d3d12-d3d12_memory_pool Remarks), and a process keeps its use within the budget QueryVideoMemoryInfo gives
+    // it (dxgi1_4 nf-dxgi1_4-idxgiadapter3-queryvideomemoryinfo Remarks). While this one would pass that budget (or
+    // RENODX_TW_TEST_RECORD_ROOM_MB's limit) or leave less than READBACK_RAM_FREE of RAM, the writer's oldest job is waited
+    // for (its read-backs written and let go), as long as one is left: a long take's frames come faster than the writer
+    // (~0.85 s a frame at 4K) lets their read-backs go (the 12-17 WSM take found no room from frame 19 of 26 on).
+    uint64_t shared_in_use = 0;
+    uint64_t ram_free = 0;
+    const auto fits = [&] {
+      DXGI_QUERY_VIDEO_MEMORY_INFO shared = {.Budget = UINT64_MAX};
+      if (memory_adapter_) {
+        memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared);
+      }
+      MEMORYSTATUSEX system = {.dwLength = sizeof(system)};
+      GlobalMemoryStatusEx(&system);
+      shared_in_use = shared.CurrentUsage;
+      ram_free = system.ullAvailPhys;
+      return (shared.CurrentUsage + total <= std::min(shared.Budget, recording_.shared_limit)) && (ram_free >= total + READBACK_RAM_FREE);
+    };
+    if (!fits() && !recording_jobs_.empty()) {
+      const std::chrono::steady_clock::time_point waited_from = std::chrono::steady_clock::now();
+      do {
+        recording_jobs_.front().wait();
+        recording_jobs_.pop_front();
+      } while (!recording_jobs_.empty() && !fits());
+      ++recording_.room_waits;
+      recording_.room_waited += std::chrono::steady_clock::now() - waited_from;
+    }
+    recording_.most_shared = std::max(recording_.most_shared, shared_in_use + total);
+    recording_.least_ram_free = std::min(recording_.least_ram_free, ram_free - std::min(ram_free, total));
     readback.buffer = Buffer(std::max<uint64_t>(total, 256), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
     if (!readback.buffer) {
       recording_.notes += std::format("{} (no memory for {} MB); ", name, total >> 20);
@@ -15381,19 +15457,27 @@ class RtScene12 {
   }
 
   // `job` on the recording's writer once the queue is past `value` (in order after the jobs before; a removed or hung
-  // device's recording is incomplete).
+  // device's recording is incomplete). Its captures (its read-backs) go before its future is ready, and it lets go of the
+  // job before once that one is done: a waited-for job holds no memory (CopyToReadback's room).
   void QueueRecordingJob(uint64_t value, std::function<void()> job) {
-    recording_writer_ = std::async(std::launch::async, [this, value, job = std::move(job), previous = std::move(recording_writer_)]() mutable {
-      if (previous.valid()) previous.wait();
-      const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-      const bool done = WaitForGpu(own_fence_.Get(), event, value, 60000) && own_fence_->GetCompletedValue() != UINT64_MAX;
-      if (event != nullptr) CloseHandle(event);
-      if (!done) {
-        recording_.failed += "the device was removed or hung during the recording; ";
-        return;
-      }
-      job();
-    });
+    std::shared_future<void> previous = (recording_jobs_.empty() ? std::shared_future<void>() : recording_jobs_.back());
+    recording_jobs_.push_back(std::async(std::launch::async, [this, value, job = std::move(job), previous = std::move(previous)]() mutable {
+                                if (previous.valid()) {
+                                  previous.wait();
+                                }
+                                previous = {};
+                                const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                                const bool done = WaitForGpu(own_fence_.Get(), event, value, 60000) && own_fence_->GetCompletedValue() != UINT64_MAX;
+                                if (event != nullptr) {
+                                  CloseHandle(event);
+                                }
+                                if (done) {
+                                  job();
+                                } else {
+                                  recording_.failed += "the device was removed or hung during the recording; ";
+                                }
+                                job = nullptr;
+                              }).share());
   }
 
   // A recording's file: its header, the CPU's chunks, each read-back's chunk (with `skip_unchanged` one the same as the
@@ -16483,7 +16567,7 @@ class RtScene12 {
   ComPtr<ID3D12GraphicsCommandList4> recorder_list_;
   uint64_t recorder_value_ = 0;  // own_fence_'s value after its last list
   Recording recording_;
-  std::future<void> recording_writer_;  // its last job (each waits for the one before)
+  std::deque<std::shared_future<void>> recording_jobs_;  // its writer's jobs not yet waited for, oldest first (each waits for the one before)
   uint32_t recorded_vertex_end_ = 0;    // the last trace's vertices (Record)
   RecordedScene recorded_scene_;
   Playback playback_;  // the player's loaded recording (LoadPlayback)
