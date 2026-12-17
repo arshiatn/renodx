@@ -3554,7 +3554,8 @@ void ReflectPixel(uint2 id) {
   // reservoir sample.
   if ((path_flags & PATH_REFLECT_REUSE) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA) {
     const uint set = REUSE_SET;
-    const Reservoir bounce = LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u));
+    const uint2 texel = min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u);
+    const Reservoir bounce = LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], texel);
     const float3 to_hit = bounce.hit - origin;
     const float hit_distance = length(to_hit);
     const float3 own = (weights > 0.f) ? gathered / weights : 0.f;
@@ -3579,9 +3580,31 @@ void ReflectPixel(uint2 id) {
     }
     const float3 bounce_light = ThroughFog(reused_light, origin, bounce.hit);
 #endif
+    // R-1629: W is a solid-angle weight at the texel's rays' origin (THIS_SURFACE_ORIGIN, where PathTraceTexel made the
+    // sample and the temporal merge moved it), not this pixel's: the reconnection Jacobian moves it here, the shared
+    // one (ReuseJacobian, the module port's too). src: Lin et al. 2022 [G22] Eq. 13, 52; RTXDI-Library b67f61c
+    // Utils/Math.hlsli:153-168 (RTXDI_CalculateJacobian), GI/SpatialResampling.hlsli:98, :115 (target x J). No range
+    // drop or clamp: RTXDI GI's bridge rule (FullSample RAB_SpatialHelpers.hlsli:37-47: drop outside 0.1-10, clamp to 1/3-3)
+    // sits under its Basic normalization, which takes a dropped candidate out of the sums; these weights stay 1/2
+    // whatever, so a dropped or clamped candidate is a bias here [G22 Eq. 20: the MIS weights a partition of unity]. As
+    // RTXDI's ReSTIR PT, J unbounded, non-finite 0 (PT\HybridShift.hlsli:100-108; no inf here: ReuseJacobian's floor).
+    // CONTROL_REFLECT_REUSE_NO_JACOBIAN: J 1, the form before (the parent's bytes; the must-fail control).
+    // MUTANT_REFLECT_REUSE_INVERSE_JACOBIAN (tests): the receivers swapped, 1 / J (the test's power control).
+#if defined(CONTROL_REFLECT_REUSE_NO_JACOBIAN)
     const float bounce_weight = (bounce.weight > 0.f && hit_distance > 1e-3f)
                                     ? Luminance(bounce_light) * LobeDensity(origin, normal, view, alpha, bounce.hit) * bounce.weight
                                     : 0.f;
+#elif defined(MUTANT_REFLECT_REUSE_INVERSE_JACOBIAN)
+    const float bounce_weight = (bounce.weight > 0.f && hit_distance > 1e-3f)
+                                    ? Luminance(bounce_light) * LobeDensity(origin, normal, view, alpha, bounce.hit) * bounce.weight
+                                          * ReuseJacobian(bounce, origin, THIS_SURFACE_ORIGIN[texel].xyz)
+                                    : 0.f;
+#else
+    const float bounce_weight = (bounce.weight > 0.f && hit_distance > 1e-3f)
+                                    ? Luminance(bounce_light) * LobeDensity(origin, normal, view, alpha, bounce.hit) * bounce.weight
+                                          * ReuseJacobian(bounce, THIS_SURFACE_ORIGIN[texel].xyz, origin)
+                                    : 0.f;
+#endif
     const float own_weight = Luminance(own);
     const float total = own_weight + bounce_weight;
     if (total > 0.f) {
