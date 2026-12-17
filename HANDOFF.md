@@ -363,6 +363,7 @@
 - [ ] 12-17 04:4x: S3 rebase: apply R-1941's 2 bridge starts (BR:540, :450); [OURS] 30 for path surfaces only. Owner: S3 implementer.
 - [ ] 12-17 04:4x: ATN questions R-1946 Q1 (keep R-933's primary start, reference judge first) and Q2 (StartPast pixels: A). Owner: ATN.
 - [ ] 12-17 04:4x: new row R-1963 NEE starts to ComputeRayOrigin. Owner: coord.
+- [x] 12-17 04:4x: R-1953: U9-0b early stop CAUSE proved (S/coord_1217/u9_0b_job_fix_1217.md 2EBF1851): script-scope $log (helper text) clobbered $script:Log (job.log path; PowerShell names ignore case) -> next Write-Line threw, try ended, judges read a 1-row dumps.tsv; judge INVALID was right. Fixed: $helperText + script-level trap writing the error to job.log (exit 10) [OURS]; job 3ACAA68B -> 08F3455B, dry run 70 launches OK. Run HELD for M1-M8 + Opus check + re-check; ready command in the write-up (-Out D:/RenoDX_runs/u3d_u9_0b_1217b) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
