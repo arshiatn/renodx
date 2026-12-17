@@ -2250,7 +2250,7 @@ static Words NightGradeMatrix() { return F({0.9f, 0.f, 0.f, -0.04f, 0.f, 0.95f, 
 //    HDR10, scRGB and SDR output.
 // c. The input side: Attila's t00 on a scene of negative, NaN, infinite and tiny pixels (the game's own S-curve path):
 //    its output never under 0 (the S-curve texture floors it); NaN / infinities counted; V35 after it finite.
-static void TestEdges(const std::filesystem::path& before, const std::filesystem::path& after, const Chain& chain) {
+static void TestEdges(const std::filesystem::path& before, const std::filesystem::path& after, const Chain* chain) {
   const auto inputs = EdgeInputs();
   struct Sliders {
     const char* name;
@@ -2420,6 +2420,8 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
   CHECK(control_failures > 0);
   CHECK(ramp_differences == 0);
   CHECK(beyond_bluer == 0);
+  // --edges (musa_edges.ps1): part 9a alone.
+  if (chain == nullptr) return;
 
   // b. The night frame through Attila's t01.
   std::vector<Float3> palette;
@@ -2454,10 +2456,10 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
     Float3 reddest = {};
     Float3 control_reddest = {};
     Float3 unused = {};
-    const int ours = count_red(run(chain.attila_hdr_to_screen->after, 3.f), &reddest);
-    const int control = count_red(run(chain.attila_hdr_to_screen->before, 3.f), &control_reddest);
-    const int v31 = count_red(run(chain.attila_hdr_to_screen->after, 2.f), &unused);
-    const int stock = count_red(run(chain.attila_hdr_to_screen->after, 0.f), &unused);
+    const int ours = count_red(run(chain->attila_hdr_to_screen->after, 3.f), &reddest);
+    const int control = count_red(run(chain->attila_hdr_to_screen->before, 3.f), &control_reddest);
+    const int v31 = count_red(run(chain->attila_hdr_to_screen->after, 2.f), &unused);
+    const int stock = count_red(run(chain->attila_hdr_to_screen->after, 0.f), &unused);
     std::printf("9b. Attila t01, night grade, %s: pixels redder than blue: V35 %d, V31 %d, SDR %d; CONTROL V35 %d (reddest %.3g %.3g %.3g of "
                 "Paper White)\n",
                 encoding == 2.f ? "SDR" : (encoding == 0.f ? "HDR10" : "scRGB"), ours, v31, stock, control, control_reddest[0],
@@ -2484,7 +2486,7 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
   auto si = AttilaInjection(3.f, 1.f);
   Bindings first_pass = AttilaToneMapper(scene, false);
   first_pass.injection = Bytes(si);
-  const auto handoff = Draw(chain.attila_tone_mapper->after, first_pass);
+  const auto handoff = Draw(chain->attila_tone_mapper->after, first_pass);
   int negative = 0;
   int not_finite = 0;
   for (const auto& texel : handoff) {
@@ -2499,7 +2501,7 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
   Bindings second_pass = AttilaHdrToScreen(handoff, true);
   second_pass.injection = Bytes(si);
   int output_not_finite = 0;
-  for (const auto& o : Draw(chain.attila_hdr_to_screen->after, second_pass)) {
+  for (const auto& o : Draw(chain->attila_hdr_to_screen->after, second_pass)) {
     output_not_finite += (std::isfinite(o[0]) && std::isfinite(o[1]) && std::isfinite(o[2])) ? 0 : 1;
   }
   std::printf("9c. Attila t00 on negative / NaN / infinite / tiny scene pixels: %d values under 0, %d not finite (of %u); V35 after "
@@ -2514,6 +2516,12 @@ int main(int argc, char** argv) {
   const std::filesystem::path before = argv[1];
   const std::filesystem::path after = argv[2];
   CreateDevice();
+  // --edges: part 9a alone on two folders that hold only v35_edges.cso (musa_edges.ps1, R-991).
+  if (argc >= 4 && std::string(argv[3]) == "--edges") {
+    TestEdges(before, after, nullptr);
+    std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
   const char* ruse_vertex_source =
       "struct O { float2 uv0 : TEXCOORD0; float2 uv1 : TEXCOORD1; float2 motion : TEXCOORD2; float4 position : SV_Position; };"
       "O main(uint id : SV_VertexID) { O o; o.uv0 = float2((id << 1) & 2, id & 2); o.uv1 = o.uv0; o.motion = 0;"
@@ -2543,7 +2551,7 @@ int main(int argc, char** argv) {
                        &shaders["th_t00"], &shaders["th_t01"], &wh1_tone_mapper, &shaders["g_wh1"].after, &wh2_tone_mapper,
                        &shaders["g_wh2"].after};
   if (!report_only) TestPsychoV35(chain);
-  if (!report_only) TestEdges(before, after, chain);
+  if (!report_only) TestEdges(before, after, &chain);
   ReportHue(chain);
   ReportToe(chain);
   if (!report_only) TestRuse(ruse_post);
