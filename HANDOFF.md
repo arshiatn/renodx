@@ -395,6 +395,7 @@
 - [ ] 12-17 05:0x: R-1930 judge (Fable) + stage 0 harness (Opus) running. Owner: coord.
 - [ ] 12-17 05:0x: new rows R-1966 SHaRC + SER twin, R-1967 tiled triangles (waits for ATN's Q3), R-1968 Attila tree leaves without micromaps. Owner: coord.
 - [ ] 12-17 05:0x: ATN questions: R-1930 A1-1 loosening (pick accept); R-1962 merge-now (done, fix rule); R-1613 Q1-Q3 / QF2 / QF3; R-1950 Q-A..Q-F. Owner: ATN.
+- [x] 12-17 05:0x: R-1947: Fable ruling version 2 DONE (designs/fable_r1947_1217.md 974302e4; S/coord_1217/r1947_amend_1217.md 46d36576): A1 tightened (every failing live test inside its window; 2^-20 tie band); A2 sky paths: Jacobian keeps 1e-5, target 1e-5 + 2^-20 / c_R (0 of 64 M model paths over it); A3 a start is seen surely from ~3.5x (2x fails 0.1-0.2 % on grazing-heavy paths); A4 / A5 / A7 / A8 agreed (judge computes bounds in float64 from 4 raw vectors); A6 bound kept as named widening W4 [OURS] 27; N4 the bridge's sun pdf follows F :371. Opus confirm RUNNING (checker resumed). ATN Q-1947-1 (a) + the plain sky line. After ATN: T1-T6 into the design / bars_u9_0.json; lab float32 planes + bridge mutant / sun pdf -> S3 rebase implementer; judge self-tests Z1-Z11 / S1-S6 / B1 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
