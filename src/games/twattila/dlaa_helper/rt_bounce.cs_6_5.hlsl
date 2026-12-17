@@ -37,6 +37,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 normal = SurfaceNormal(pixel, position);
   const float3 origin = RayOrigin(position, normal, Planar(pixel, position, normal));
   const uint rays = max(ambient_rays, 1u);
+#if defined(RAY_CONES)
+  const float2 cone = PixelCone(position.w);
+#endif
   // NRD's hit distance (NRD_BOUNCE; #57, R-1820, swd_1211 B2: the default since 12-11, D-25 G2b's form): each ray
   // clamped at f and a miss counted as f, f = REBLUR's normalization at roughness 1 at this texel's surface
   // (rt_scene.hlsli ReblurHitNormalization; the front's decode, rt_nrd_front.hlsl) [NV: NRD README.md:333-373 +
@@ -63,7 +66,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     ray.Direction = direction;
     ray.TMin = 0.f;
     ray.TMax = ambient_range;
-    TRACE_SURFACE(query, ray)
+#if defined(RAY_CONES)
+    // d_r1930_1216.md 3.1 row 4: the texel's pixel width, the spread for the direction's pdf (cos / pi).
+    const float2 ray_cone = float2(cone.x, ConeSpread(cone.y, dot(direction, normal) / 3.14159265f));
+#endif
+    TRACE_SURFACE(query, ray, ray_cone)
 #if !defined(CONTROL_NRD_HIT_UNCLAMPED)
     hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? min(query.CommittedRayT(), hit_range) : hit_range;
 #else

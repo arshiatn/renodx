@@ -33,7 +33,13 @@ void main(uint3 block : SV_DispatchThreadID) {
   if (id.x >= bounce_width || id.y >= bounce_height || shade.w <= 0.f) return;
   float3 normal;
   float3 origin;
-  if (TexelSurface(id, normal, origin).w <= 0.f) return;
+  const float4 texel = TexelSurface(id, normal, origin);
+  if (texel.w <= 0.f) return;
+  // d_r1930_1216.md 3.1 row 8: the texel pixel's cone, then at each cosine scatter Remix's spread for the direction's
+  // pdf (cos / pi) and the width where the ray lands (rows 4 and 6).
+#if defined(RAY_CONES)
+  float2 cone = PixelCone(texel.w);
+#endif
   const SharcParameters sharc = Sharc();
   SharcState state;
   SharcInit(state);
@@ -46,11 +52,17 @@ void main(uint3 block : SV_DispatchThreadID) {
     ray.Direction = direction;
     ray.TMin = 0.f;
     ray.TMax = bounce_range;
-    TRACE_SURFACE(query, ray)
+#if defined(RAY_CONES)
+    cone.y = ConeSpread(cone.y, dot(direction, leaving_normal) / 3.14159265f);
+#endif
+    TRACE_SURFACE(query, ray, cone)
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
       SharcUpdateMiss(sharc, state, SharcInput(SkyLight(direction, shade.rgb) * SkyCalibration(leaving_normal)));
       break;
     }
+#if defined(RAY_CONES)
+    cone.x += cone.y * query.CommittedRayT();
+#endif
     const float3 position = origin + direction * query.CommittedRayT();
     const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
     const float3 hit_normal = HitNormal(record_index, query.CommittedPrimitiveIndex(), direction, query.CommittedObjectToWorld3x4());

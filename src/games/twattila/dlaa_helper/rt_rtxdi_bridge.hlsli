@@ -147,7 +147,7 @@ float RAB_EvaluateEnvironmentMapSamplingPdf(float3 direction) { return 0.f; }
 // A ray from the surface to the sample's point of the light (DiVisible: alpha-tested, grass and smoke passed).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility.
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) {
-  return DiVisible(surface.origin, light_sample.position);
+  return DiVisible(surface.origin, light_sample.position CONE_ARGUMENT(PixelCone(surface.depth)));
 }
 #else
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) { return true; }
@@ -272,7 +272,7 @@ int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
 // (review pdi4cr_ S1: from the current surface instead, a permuted history pixel shadowed for the canonical light
 // darkened W by up to 1 / (1 + M) that frame).
 bool RAB_GetTemporalConservativeVisibility(RAB_Surface current, RAB_Surface previous, RAB_LightSample light_sample) {
-  return DiVisible(previous.origin, light_sample.position);
+  return DiVisible(previous.origin, light_sample.position CONE_ARGUMENT(PixelCone(previous.depth)));
 }
 
 #include "Rtxdi/DI/ReservoirStorage.hlsli"

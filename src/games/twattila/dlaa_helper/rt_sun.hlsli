@@ -86,13 +86,13 @@ static const float EDGE_ON_PER_METRE = 0.002000572f;
 
 // Some leaf (the leaves' meshes alone: LEAF_INSTANCE) along `direction` from `origin` between `near` and `far`: its
 // distance (whichever the hardware met first, not the nearest), -1 none.
-float LeafHit(float3 origin, float3 direction, float near, float far) {
+float LeafHit(float3 origin, float3 direction, float near, float far CONE_PARAMETER) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
   ray.TMin = near;
   ray.TMax = far;
-  OCCLUDED_REACHING(query, ray, LEAVES)
+  OCCLUDED_REACHING(query, ray, LEAVES, cone)
   return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : -1.f;
 }
 
@@ -104,14 +104,15 @@ static const float SHEET_SELF_REACH = 3.f;
 // For NRD's SIGMA the nearest surface of `instances` along the sun's ray within [t_min, accepted] (an accept-first
 // query's blocker, any one met: SIGMA takes its penumbra's width from the distance); else `accepted`. Past `candidates`
 // alpha-tested surfaces the nearest passed so far.
-float NearestBlocker(float3 origin, float3 direction, uint instances, float t_min, float accepted, uint candidates) {
+float NearestBlocker(float3 origin, float3 direction, uint instances, float t_min, float accepted,
+                     uint candidates CONE_PARAMETER) {
   if ((flags & NRD_SUN) == 0u) return accepted;
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
   ray.TMin = t_min;
   ray.TMax = accepted;
-  TRACE_NEAREST_PASSED(query, ray, instances, candidates)
+  TRACE_NEAREST_PASSED(query, ray, instances, candidates, cone)
   return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : accepted;
 }
 
@@ -121,7 +122,10 @@ float NearestBlocker(float3 origin, float3 direction, uint instances, float t_mi
 // rest as below, the nearest surface each time. The game lights a banner from both sides by its smooth normal; its
 // coarse triangles, each turned to the sun or away, shaded it triangle by triangle (ATN's debug8: blocky, rectangly
 // shadows on a unit banner).
-float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
+float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet CONE_PARAMETER) {
+#if defined(MUTANT_CONE_ONE_SITE)
+  cone = cone_pixel_spread * float2(distance(origin, sun[uint2(1, 0)].xyz), 1.f);  // H0's control: this site alone
+#endif
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
@@ -133,7 +137,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
     float last_sheet = -1.f;
     [loop]
     for (uint layer = 0u; layer < THIN_HITS; ++layer) {
-      TRACE_NEAREST_REACHING(layered, ray, instances)
+      TRACE_NEAREST_REACHING(layered, ray, instances, cone)
       if (layered.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return float2(lit, first);
       const float met = layered.CommittedRayT();
       const uint record = layered.CommittedInstanceID() + layered.CommittedGeometryIndex();
@@ -161,10 +165,10 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
   }
   if ((flags & LEAF_LIGHT) == 0u) {
     if (sun_cone == 0.f || (flags & RECONSTRUCTED) != 0u) {
-      OCCLUDED_REACHING(sun_query, ray, instances)
+      OCCLUDED_REACHING(sun_query, ray, instances, cone)
       return float2((sun_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.f : 1.f, 0.f);
     }
-    TRACE_NEAREST_REACHING(query, ray, instances)
+    TRACE_NEAREST_REACHING(query, ray, instances, cone)
     return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? float2(0.f, query.CommittedRayT()) : float2(1.f, 0.f);
   }
   // Light Through Leaves: one ray first against everything: none met, lit (most rays in the open; every lit pixel was
@@ -177,27 +181,29 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
   // forests).
   float first_leaf = -1.f;
   {
-    OCCLUDED_REACHING(query, ray, instances)
+    OCCLUDED_REACHING(query, ray, instances, cone)
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return float2(1.f, 0.f);
     const uint met_flags = records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16;
     if ((met_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (met_flags & RECORD_GRASS) != 0u) {
-      return float2(0.f, NearestBlocker(origin, direction, instances, 0.f, query.CommittedRayT(), TRACE_NEAREST_CANDIDATES));
+      return float2(0.f, NearestBlocker(origin, direction, instances, 0.f, query.CommittedRayT(),
+                                        TRACE_NEAREST_CANDIDATES CONE_ARGUMENT(cone)));
     }
     if ((met_flags & RECORD_LEAF) != 0u) first_leaf = query.CommittedRayT();
   }
   float lit = 1.f;
   float first = 0.f;
   {
-    OCCLUDED_REACHING(query, ray, NO_LEAVES & instances)
+    OCCLUDED_REACHING(query, ray, NO_LEAVES & instances, cone)
     if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
       const uint met_flags = records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16;
       if ((met_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (met_flags & RECORD_GRASS) != 0u) {
-        return float2(0.f, NearestBlocker(origin, direction, instances, 0.f, query.CommittedRayT(), TRACE_NEAREST_CANDIDATES));
+        return float2(0.f, NearestBlocker(origin, direction, instances, 0.f, query.CommittedRayT(),
+                                          TRACE_NEAREST_CANDIDATES CONE_ARGUMENT(cone)));
       }
       float last_sheet = -1.f;
       [loop]
       for (uint layer = 0u; layer < THIN_HITS; ++layer) {
-        TRACE_NEAREST_REACHING(layered, ray, NO_LEAVES & instances)
+        TRACE_NEAREST_REACHING(layered, ray, NO_LEAVES & instances, cone)
         if (layered.CommittedStatus() != COMMITTED_TRIANGLE_HIT) break;
         if (layer == 0u) first = layered.CommittedRayT();
         const uint record_flags = records[layered.CommittedInstanceID() + layered.CommittedGeometryIndex()].z >> 16;
@@ -217,13 +223,15 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
       }
     }
   }
-  const float leaf = (first_leaf >= 0.f) ? first_leaf : LeafHit(origin, direction, 0.f, 1.0e4f);
+  const float leaf = (first_leaf >= 0.f) ? first_leaf : LeafHit(origin, direction, 0.f, 1.0e4f CONE_ARGUMENT(cone));
   if (leaf < 0.f) return float2(lit, first);
   // No LeafHit whose near >= far (X12: a leaf within 1 cm of 1e4 m; nothing left past it, as above).
-  const bool more = (leaf > 0.02f && LeafHit(origin, direction, 0.f, leaf - 0.01f) >= 0.f)
-                    || (leaf + 0.01f < 1.0e4f && LeafHit(origin, direction, leaf + 0.01f, 1.0e4f) >= 0.f);
+  const bool more = (leaf > 0.02f && LeafHit(origin, direction, 0.f, leaf - 0.01f CONE_ARGUMENT(cone)) >= 0.f)
+                    || (leaf + 0.01f < 1.0e4f
+                        && LeafHit(origin, direction, leaf + 0.01f, 1.0e4f CONE_ARGUMENT(cone)) >= 0.f);
   return float2(lit * (more ? LEAF_TRANSMITTANCE * LEAF_TRANSMITTANCE : LEAF_TRANSMITTANCE),
-                NearestBlocker(origin, direction, instances, 0.f, (first > 0.f) ? min(first, leaf) : leaf, TRACE_NEAREST_CANDIDATES));
+                NearestBlocker(origin, direction, instances, 0.f, (first > 0.f) ? min(first, leaf) : leaf,
+                               TRACE_NEAREST_CANDIDATES CONE_ARGUMENT(cone)));
 }
 
 // Whether a pixel shows grass: one of its cards (shown, swaying, or the still copy of a swaying one) crosses the

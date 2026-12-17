@@ -9,8 +9,9 @@
 //   reads   `id` (uint3, SV_DispatchThreadID), `position` (float4, the pixel's; w > 0), `near_grass`, `filtered`,
 //           `on_disk` (bool), rt_sun.hlsli's declarations;
 //   writes  tint, and visibility or sun_rays, at id.xy; sun_tint;
-//   declares in the includer's scope `normal` (float3: the depth's, or the triangle's where edge-on) and `origin`
-//           (float3: the rays' start past the surface), which rt_trace's ambient rays take; and its own locals
+//   declares in the includer's scope `normal` (float3: the depth's, or the triangle's where edge-on), `origin`
+//           (float3: the rays' start past the surface) and `cone` (the pixel's, rt_scene.hlsli PixelCone), which
+//           rt_trace's ambient rays take; and its own locals
 //           (toward_sun, offset, edge_on, sheets, exact, sheet, planar, turned_to_sun, blade, facing, sun_visibility,
 //           blocker_distance, tint_out): a second body in the same scope needs braces around one of them.
 // Includers: rt_trace (the hybrid) and rt_pt_primary (the unified path tracing mode).
@@ -26,6 +27,10 @@
   // swapped it in (edge-on to the sun), so the AO changed with the sun's direction and the camera's distance (the band
   // EDGE_ON_PER_METRE widens). ours: one normal source for the AO; the sun keeps the exact one.
   const float3 depth_normal = SurfaceNormal(int2(id.xy), position);
+#if defined(RAY_CONES)
+  // Its sun rays start with the pixel's cone, soft or hard (d_r1930_1216.md 3.1 row 2).
+  const float2 cone = PixelCone(position.w);
+#endif
   float3 normal = depth_normal;
   const float offset = SurfaceOffset(position.w);
   const bool sun_part = (flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f;
@@ -51,7 +56,7 @@
     shown.Direction = -to_camera;
     shown.TMin = 0.f;
     shown.TMax = 4.f * offset;
-    TRACE_SURFACE(query, shown)
+    TRACE_SURFACE(query, shown, cone)
     if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
       const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
       if (edge_on) {
@@ -157,8 +162,8 @@
       const float3 behind = position.xyz + spot + (toward - (exact ? normal : 0.f)) * offset;
       const float3 start = !sun_side ? ((planar ? origin + toward * offset : origin) + spot)
                            : (sheet != NO_SHEET) ? behind : position.xyz + toward * offset;
-      float2 result = facing ? SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET)
-                             : float2(OccludedSolid(behind, toward, 1.0e4f) ? 0.f : 1.f, 0.f);
+      float2 result = facing ? SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET CONE_ARGUMENT(cone))
+                             : float2(OccludedSolid(behind, toward, 1.0e4f CONE_ARGUMENT(cone)) ? 0.f : 1.f, 0.f);
       if (facing && near_grass && result.x > 0.f) {
         RayDesc grass_ray;
         grass_ray.Origin = start;
@@ -174,7 +179,7 @@
         while (grass.Proceed()) {
           if (++candidates > MAX_CANDIDATES) {
             grass.Abort();
-          } else if (CANDIDATE_PASSES(grass)) {
+          } else if (CANDIDATE_PASSES(grass, cone)) {
             grass.CommitNonOpaqueTriangleHit();
           }
         }
@@ -184,14 +189,17 @@
           float blocker = grass.CommittedRayT();
           if ((flags & GRASS_BLOCKER_FIRST) == 0u) {
             const uint candidates = ((flags & TEST_GRASS_BLOCKER_CAP) != 0u) ? GRASS_BLOCKER_CANDIDATES : TRACE_NEAREST_CANDIDATES;
-            blocker = NearestBlocker(start, toward, GRASS, grass_ray.TMin, blocker, candidates);
+            blocker = NearestBlocker(start, toward, GRASS, grass_ray.TMin, blocker, candidates CONE_ARGUMENT(cone));
           }
           result = float2(0.f, blocker);
         }
       }
       // The smoke apart where the sun still comes through: Smoke Shadow Quality's particles that dim it (8, 16, 32 or
       // 64: 8u << its 2 bits).
-      if (facing && result.x > 0.f) result.x *= SmokeTransmittance(start, toward, 1.0e4f, 8u << ((flags >> SMOKE_QUALITY_SHIFT) & 3u));
+      if (facing && result.x > 0.f) {
+        result.x *= SmokeTransmittance(start, toward, 1.0e4f, 8u << ((flags >> SMOKE_QUALITY_SHIFT) & 3u)
+                                       CONE_ARGUMENT(cone));
+      }
       sum += result;
       tint_sum += result.x * sun_tint;
     }

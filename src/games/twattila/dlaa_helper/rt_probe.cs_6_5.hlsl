@@ -26,20 +26,31 @@ StructuredBuffer<float4> rays : register(t8);  // a ray: origin and TMax, then d
 // UV Jacobian without a position pool; the CPU checks it on the static records against their recorded positions]. The
 // mask word's bits 8 on are the query's ray flags (FORCE_OMM_2_STATE: Fast Leaf Shadows' cell, OPACITY_MICROMAPS builds
 // only).
-// PROBE_CONE_DUMP (with PROBE_FIRST_MASKED; R-1930 A1-4, tests only): the candidate also goes through the scene's own alpha
-// test (rt_scene.hlsli AlphaPasses, CONE_DUMP), three more uint4: [11] its cone_dump_lod, [12] its cone_dump_gradients (raw
-// bits: a NaN stays a NaN; zeros when the record is not masked, [6]'s flags tell), [13] the triangle's normal word
-// (normal_pool), the test's answer (1 passes), 0, 0. The answers file says "CD01" (no Jacobian words yet: the ray cone's
-// pool, file 2, adds them).
+// PROBE_CONE_DUMP (with PROBE_FIRST_MASKED; R-1930 A1-4, tests only): a ray has a third float4, its cone at the origin
+// (width, spread, 0, 0; d_r1930_1216.md 3.1), and the candidate also goes through the scene's own alpha test with it
+// (rt_scene.hlsli CANDIDATE_PASSES' AlphaPasses, CONE_DUMP), four more uint4: [11] its cone_dump_lod, [12] its
+// cone_dump_gradients (raw bits: a NaN stays a NaN; zeros when the record is not masked, [6]'s flags tell), [13] the
+// triangle's normal word (normal_pool), the test's answer (1 passes), its Jacobian words 0 and 1 (jacobian_pool), [14]
+// its Jacobian word 2, the ray's cone (asuint), the step (Settings cone_step). The answers file says "CD02". Under
+// CONTROL_RAY_CONES_OFF (no cone, pool or step): two float4 a ray, 14 uint4 an answer, [13]'s words 0: "CD01".
 RWStructuredBuffer<uint4> hits : register(u0, space1);
 #if defined(PROBE_CONE_DUMP)
 #define CONE_DUMP
 #include "rt_scene.hlsli"
+#endif
+#if defined(PROBE_CONE_DUMP) && defined(RAY_CONES)
+static const uint PROBE_RAY_FLOAT4 = 3u;
+static const uint PROBE_ANSWER_UINT4 = 15u;
+#elif defined(PROBE_CONE_DUMP)
+static const uint PROBE_RAY_FLOAT4 = 2u;
 static const uint PROBE_ANSWER_UINT4 = 14u;
 #elif defined(PROBE_FIRST_MASKED)
 Buffer<uint4> records : register(t3);  // rt_scene.hlsli's (the request's descriptor table, bound again for this dispatch)
 Buffer<uint> uv_pool : register(t4);
+static const uint PROBE_RAY_FLOAT4 = 2u;
 static const uint PROBE_ANSWER_UINT4 = 11u;
+#else
+static const uint PROBE_RAY_FLOAT4 = 2u;
 #endif
 #if defined(PROBE_FIRST_MASKED)
 static const float PROBE_OFFSET = 0.01f;  // metres: float32 positions near 1 km have 6e-5 m steps (0.6 % of it)
@@ -51,8 +62,8 @@ cbuffer Dispatch : register(b1) {
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= ray_count) return;
-  const float4 origin = rays[id.x * 2u];
-  const float4 direction = rays[id.x * 2u + 1u];
+  const float4 origin = rays[id.x * PROBE_RAY_FLOAT4];
+  const float4 direction = rays[id.x * PROBE_RAY_FLOAT4 + 1u];
   RayDesc ray;
   ray.Origin = origin.xyz;
   ray.TMin = 0.f;
@@ -138,10 +149,22 @@ void main(uint3 id : SV_DispatchThreadID) {
   hits[base + 9u] = uint4(asuint(offsets[0]), 0u);
   hits[base + 10u] = uint4(asuint(offsets[1]), 0u);
 #if defined(PROBE_CONE_DUMP)
-  const bool passes = in_front && AlphaPasses(candidate.x + candidate.y, candidate.z, barycentrics);
+#if defined(RAY_CONES)
+  const float2 cone = rays[id.x * PROBE_RAY_FLOAT4 + 2u].xy;
+#endif
+  const bool passes = in_front
+                      && AlphaPasses(candidate.x + candidate.y, candidate.z, barycentrics
+                                     CONE_INPUTS(candidate_t, direction.xyz, (float3x3)world_to_object, cone));
   hits[base + 11u] = asuint(cone_dump_lod);
   hits[base + 12u] = asuint(cone_dump_gradients);
+#if defined(RAY_CONES)
+  const uint first = record.x + candidate.z * 3u;
+  const uint3 jacobian = in_front ? uint3(jacobian_pool[first], jacobian_pool[first + 1u], jacobian_pool[first + 2u]) : 0u;
+  hits[base + 13u] = uint4(in_front ? normal_pool[record.y + candidate.z] : 0u, passes ? 1u : 0u, jacobian.xy);
+  hits[base + 14u] = uint4(jacobian.z, asuint(cone), cone_step);
+#else
   hits[base + 13u] = uint4(in_front ? normal_pool[record.y + candidate.z] : 0u, passes ? 1u : 0u, 0u, 0u);
+#endif
 #endif
 #else
   query.TraceRayInline(scene, RAY_FLAG_NONE, asuint(direction.w) & 0xFFu, ray);

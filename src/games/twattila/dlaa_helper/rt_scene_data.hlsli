@@ -22,6 +22,11 @@ RWByteAddressBuffer left_out : register(u7);
 RWBuffer<uint4> records_written : register(u3);
 RWBuffer<uint> uv_pool_written : register(u4);
 RWBuffer<uint> normal_pool_written : register(u5);
+#if defined(RAY_CONES)
+// rt_scene.hlsli jacobian_pool's writer: the next UAV after U6f's u90-u103 (rt_d3d12.hpp binds it: R-1930 file 6, after
+// U6f and U9n).
+RWBuffer<uint> jacobian_pool_written : register(u104);
+#endif
 
 static const float LEAF_ALPHA_CUTOFF = 0.5f;  // the leaves' prepass shader: diffuse alpha from 0.5
 static const uint CAPTURE_TERRAIN = 1u;  // dlaa_bridge.h RT_TERRAIN
@@ -61,6 +66,25 @@ void WriteTriangle(uint3 vertex, bool part, uint source, uint normal, uint uv) {
     uv_pool_written[uv] = asuint(a.w);
     uv_pool_written[uv + 1u] = asuint(b.w);
     uv_pool_written[uv + 2u] = asuint(c.w);
+#if defined(RAY_CONES)
+    // Its map from an in-plane object-space step to a UV step (d_r1930_1216.md 3.2, [OURS-1] and [OURS-13]): the UV
+    // steps along the edges' dual basis, as halves in JACOBIAN_ORDER. Zero area: zeros.
+    const float area_squared = dot(face, face);
+    uint3 jacobian = 0u;
+    if (area_squared > 0.f) {
+      const float3 dual_b = cross(c.xyz - a.xyz, face) / area_squared;
+      const float3 dual_c = cross(face, b.xyz - a.xyz) / area_squared;
+      const float2 step_b = UnpackUv(asuint(b.w)) - UnpackUv(asuint(a.w));
+      const float2 step_c = UnpackUv(asuint(c.w)) - UnpackUv(asuint(a.w));
+      const float3 g_u = step_b.x * dual_b + step_c.x * dual_c;
+      const float3 g_v = step_b.y * dual_b + step_c.y * dual_c;
+      jacobian = uint3(f32tof16(g_u.x) | (f32tof16(g_u.y) << 16), f32tof16(g_u.z) | (f32tof16(g_v.x) << 16),
+                       f32tof16(g_v.y) | (f32tof16(g_v.z) << 16));
+    }
+    jacobian_pool_written[uv] = jacobian.x;
+    jacobian_pool_written[uv + 1u] = jacobian.y;
+    jacobian_pool_written[uv + 2u] = jacobian.z;
+#endif
   }
 }
 

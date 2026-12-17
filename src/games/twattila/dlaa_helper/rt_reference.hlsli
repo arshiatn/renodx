@@ -352,7 +352,7 @@ bool RefBlocked(float3 origin, float3 direction, float range, uint instances, in
     if (++candidates > REF_MAX_CANDIDATES) {
       ++overflow;
       query.CommitNonOpaqueTriangleHit();
-    } else if (CANDIDATE_PASSES(query)) {
+    } else if (CANDIDATE_PASSES(query, NO_CONE)) {
       query.CommitNonOpaqueTriangleHit();
     }
   }
@@ -381,7 +381,10 @@ float RefSunTransmittance(float3 origin, float3 direction, float range, inout ui
       break;
     }
     const uint record_index = query.CandidateInstanceID() + query.CandidateGeometryIndex();
-    if (!AlphaPasses(record_index, query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics())) continue;
+    if (!AlphaPasses(record_index, query.CandidatePrimitiveIndex(),
+                     query.CandidateTriangleBarycentrics() CANDIDATE_CONE_INPUTS(query, NO_CONE))) {
+      continue;
+    }
     const uint record_flags = records[record_index].z >> 16;
     const bool leaf = (record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED;
     const bool sheet = (record_flags & RECORD_THIN) != 0u;
@@ -398,7 +401,10 @@ float RefSunTransmittance(float3 origin, float3 direction, float range, inout ui
   while (cards.Proceed()) {
     const uint record_index = cards.CandidateInstanceID() + cards.CandidateGeometryIndex();
     if (((records[record_index].z >> 16) & RECORD_SMOKE) != 0u) continue;
-    if (AlphaPasses(record_index, cards.CandidatePrimitiveIndex(), cards.CandidateTriangleBarycentrics())) cards.CommitNonOpaqueTriangleHit();
+    if (AlphaPasses(record_index, cards.CandidatePrimitiveIndex(),
+                    cards.CandidateTriangleBarycentrics() CANDIDATE_CONE_INPUTS(cards, NO_CONE))) {
+      cards.CommitNonOpaqueTriangleHit();
+    }
   }
   return (cards.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.f : transmittance;
 }
@@ -450,7 +456,7 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
       }
     }
 #endif
-    if (CANDIDATE_PASSES(query)) query.CommitNonOpaqueTriangleHit();
+    if (CANDIDATE_PASSES(query, NO_CONE)) query.CommitNonOpaqueTriangleHit();
   }
   hit_distance = 0.f;
   record_index = 0u;

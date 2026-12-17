@@ -95,10 +95,11 @@ float3 DiLight(uint4 texel, float3 position, uint light) {
                       sun[uint2(SUN_LIGHT_TEXEL, 0)].w, 1.f, false);
 }
 
-// Whether a ray from `origin` reaches `light_point`, stopping LIGHT_CLEARANCE short of it (rt_lights' rays).
+// Whether a ray from `origin` reaches `light_point`, stopping LIGHT_CLEARANCE short of it (rt_lights' rays); `cone`: the
+// pixel's (d_r1930_1216.md 3.1 row 2).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility's ray, traced as rt_lights'
 // LightRayReaches.
-bool DiVisible(float3 origin, float3 light_point) {
+bool DiVisible(float3 origin, float3 light_point CONE_PARAMETER) {
   const float3 to_light = light_point - origin;
   const float light_distance = length(to_light);
   // src: commit:6c81d89c5 rt_lights.cs_6_5.hlsl:85, its reach test: a light point within LIGHT_RAY_FLOOR of the ray
@@ -125,7 +126,8 @@ bool DiVisible(float3 origin, float3 light_point) {
   query.Proceed();
   return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 #else
-  return !OCCLUDED_KIND_A(origin, to_light / light_distance, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE);
+  return !OCCLUDED_KIND_A(origin, to_light / light_distance, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance),
+                          NO_GRASS_SMOKE, cone);
 #endif
 }
 

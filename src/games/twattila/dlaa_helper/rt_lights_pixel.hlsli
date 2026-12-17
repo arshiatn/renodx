@@ -10,7 +10,7 @@
 //           rt_scene / rt_camera / rt_light_tiles / rt_lights.hlsli's declarations;
 //   writes  light_mask and light_history (the tile words, the pixel's word), di_members (LIGHTS_DI), torch_irradiance
 //           (TORCH_IRRADIANCE); the group's tile_* groupshared;
-//   declares in the includer's scope its locals (inside, position, surface, count, tiled, normal, planar,
+//   declares in the includer's scope its locals (inside, position, surface, cone, count, tiled, normal, planar,
 //           light_origin, reached, parity_written, size, reached_slots, ...): nothing of the includer's may share them;
 //   returns from main early (out of the frame, sky, a DI pixel, the bounce's ratio word).
 // Includers: rt_lights (the hybrid) and rt_pt_primary (the unified path tracing mode).
@@ -27,6 +27,9 @@
   const bool inside = id.x < width && id.y < height;
   const float4 position = inside ? positions[id.xy] : 0.f;
   const bool surface = position.w > 0.f;
+#if defined(RAY_CONES)
+  const float2 cone = PixelCone(position.w);  // its light rays' (d_r1930_1216.md 3.1 row 2)
+#endif
   const uint count = min(light_count, 128u);
   const bool tiled = light_tile_row != 0u;
   SceneRayFlags();
@@ -202,7 +205,8 @@
       word = 0xFFFFFFFFu;
       [loop]
       for (uint slot = 0u; slot < size; ++slot) {
-        if (((bounce_slots >> slot) & 1u) != 0u && !LightRayReaches(ListLight(slot), light_origin, soft, id.xy, ListLight(slot) * 16u)) {
+        if (((bounce_slots >> slot) & 1u) != 0u
+            && !LightRayReaches(ListLight(slot), light_origin, soft, id.xy, ListLight(slot) * 16u CONE_ARGUMENT(cone))) {
           word &= ~(1u << slot);
         }
       }
@@ -327,7 +331,7 @@
     [loop]
     for (uint ray = 0u; ray < rays; ++ray) {
       const float3 from = light_origin + ((rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f);
-      if (LightRayReaches(light, from, soft, id.xy, light * 16u + ray * 2u)) ++reached_rays;
+      if (LightRayReaches(light, from, soft, id.xy, light * 16u + ray * 2u CONE_ARGUMENT(cone))) ++reached_rays;
     }
     // A threshold for each light; one ray: none decides (no hash spent).
     if ((float)reached_rays <= ((white_noise && rays > 1u) ? Random(uint4(id.xy, frame, DIM_LIGHT_THRESHOLD + light)) : threshold) * (float)rays) {

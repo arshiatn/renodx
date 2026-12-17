@@ -22,6 +22,20 @@ Buffer<uint> normal_pool : register(t5);  // per triangle: its normal, octahedra
 Texture2DArray<float> alpha_atlas : register(t6);
 SamplerState alpha_sampler : register(s0);  // linear, wrapping
 
+// Leaf Shadow Filtering (R-1930, d_r1930_1216.md): ray cones pick the alpha atlas's mip (512 down to 16) at each alpha
+// test. CONTROL_RAY_CONES_OFF (a lab arm, gate H0): the parent's alpha test, pool, samplers and Settings, the cone
+// arguments present and unused. MUTANT_CONE_ONE_SITE (H0's control, with it): the lookup compiled, only the sun rays'
+// cone not zero.
+#if !defined(CONTROL_RAY_CONES_OFF) || defined(MUTANT_CONE_ONE_SITE)
+#define RAY_CONES
+// Per triangle, at its UV entries' index: its map from an in-plane object-space step to a UV step (UV per metre), gU
+// then gV as six halves, the first in each word's low half (JACOBIAN_ORDER: gU.xy, gU.z gV.x, gV.yz). The next SRV after
+// U6f's t18-t26 (rt_d3d12.hpp binds it: R-1930 file 6, after U6f and U9n).
+Buffer<uint> jacobian_pool : register(t27);
+SamplerState alpha_aniso16_sampler : register(s1);  // anisotropic 16x, wrapping: the High step
+SamplerState alpha_aniso4_sampler : register(s2);   // anisotropic 4x, wrapping: the Medium step
+#endif
+
 cbuffer Settings : register(b0) {
   uint frame;
   uint flags;  // SUN_SHADOWS, AMBIENT_OCCLUSION
@@ -38,6 +52,12 @@ cbuffer Settings : register(b0) {
   uint noise_seed;  // a harness seed (lab builds: rt_d3d12.hpp RENODX_TW_NOISE_SEED; 0: the game's noise): InterleavedGradientNoise's term
 #else
   uint settings_padding;
+#endif
+#if defined(RAY_CONES)
+  float cone_pixel_spread;   // alpha_g: the dispatch grid's pixel spread angle, radians (whole angle)
+  float cone_bias_scale;     // exp2(LOD bias + the grid's term), d_r1930_1216.md 3.3 step 3; 0: the filtering off
+  float cone_spread_factor;  // f of Remix's spread at a scatter (rtx.indirectRaySpreadAngleFactor, 0.05)
+  uint cone_step;            // CONE_LOW, 4 (Medium) or CONE_HIGH
 #endif
 };
 
@@ -198,20 +218,89 @@ void SceneRayFlags() {
 #endif
 }
 
+// A ray's cone (d_r1930_1216.md 3.1): its width in metres at the ray's origin and its whole spread angle in radians; at
+// a candidate t along the ray it is cone.x + cone.y * t wide [NV: RTXPT TexLODHelpers.hlsli:89-94]. Every function and
+// macro that alpha-tests takes one, so no ray's cone can leak into another's. NO_CONE: the reference tracer's rays,
+// which read mip 0 always (3.1 row 10). A function takes it through CONE_PARAMETER, a call passes it through
+// CONE_ARGUMENT (each with its leading comma), and its locals live under RAY_CONES: the control arm compiles all of them
+// out with the lookup, as unused cone parameters still moved DXC 1.9.2609's dx.op declarations and phi order, and so
+// the parent's bytes (H0).
+#if defined(RAY_CONES)
+#define CONE_PARAMETER , float2 cone
+#define CONE_ARGUMENT(cone) , (cone)
+static const float2 NO_CONE = float2(0.f, 0.f);
+
+// The cone of the pixel whose surface lies `camera_distance` metres from the camera (3.1 row 1): (alpha_g d, alpha_g)
+// [paper: Akenine-Moller et al., Ray Tracing Gems ch. 20, eq. 30 and 35; NV: RTXPT PathTracerSample.hlsl:92-93].
+float2 PixelCone(float camera_distance) {
+#if defined(MUTANT_CONE_ONE_SITE)
+  return NO_CONE;  // H0's control: the sun ray's site alone (rt_sun.hlsli SunRay)
+#else
+  return cone_pixel_spread * float2(camera_distance, 1.f);
+#endif
+}
+
+// The spread after a scatter whose sampled direction has the solid-angle pdf `pdf` (3.1 row 4): Remix's rule, a floor of
+// f times the apex angle of the cone whose solid angle is 1 / pdf [NV: Remix integrator.slangh:90-121, :150], in whole
+// angles (Remix stores half angles: both double). A delta lobe keeps its spread and does not take this. The paper's
+// curvature term is 0 until the scene has smooth vertex normals (3.4).
+#if defined(MUTANT_CONE_HALF)
+static const float CONE_LOBE_WHOLE = 1.f;  // V-K's mutant: the lobe term left a half angle
+#else
+static const float CONE_LOBE_WHOLE = 2.f;
+#endif
+float ConeSpread(float spread, float pdf) {
+#if defined(MUTANT_CONE_ONE_SITE)
+  return spread;
+#else
+  return max(spread, CONE_LOBE_WHOLE * cone_spread_factor * 2.f * asin(sqrt(saturate(1.f / (4.f * 3.14159265f * pdf)))));
+#endif
+}
+
+// cone_step: Low, isotropic (one trilinear read); else its sampler's MaxAnisotropy: 4 Medium, 16 High.
+static const uint CONE_LOW = 0u;
+static const uint CONE_HIGH = 16u;
+static const float ATLAS_TEXELS = 512.f;  // the atlas's mip 0 width and height (rt_core.hpp)
+// The atlas's last mip, 16 x 16: RTXPT's floor, "limit the max MIP to 16x16" [NV: RTXPT TextureSampler.hlsli:129-130].
+// The atlas stores mips 0-5; with one mip the host sends cone_bias_scale 0.
+static const float ATLAS_LAST_MIP = 5.f;
+
+// RTXPT's log2 that gives no inf or NaN: its argument clamped to FLT_MIN..FLT_MAX [NV: RTXPT TexLODHelpers.hlsli:43-44].
+float SafeLog2(float x) {
+  return log2(clamp(x, 1.17549435e-38f, 3.40282347e38f));
+}
+
+float3 OctahedralDecode(uint packed);  // with its encoder below
+
+// AlphaPasses' inputs of the cone's lookup, the list with its leading comma: the candidate's t, the ray's direction, the
+// instance's world-to-object matrix and the ray's cone (the control arm has none: the old AlphaPasses).
+#define CONE_INPUT_PARAMETERS , float ray_t, float3 direction, float3x3 world_to_object, float2 cone
+#define CONE_INPUTS(ray_t, direction, world_to_object, cone) , (ray_t), (direction), (world_to_object), (cone)
+#else
+#define CONE_PARAMETER
+#define CONE_ARGUMENT(cone)
+#define CONE_INPUT_PARAMETERS
+#define CONE_INPUTS(ray_t, direction, world_to_object, cone)
+#endif
+
 #if defined(CONE_DUMP)
 // R-1930's lab dump (d_r1930_1216.md A1-4, bars V-L; defined by rt_probe's PROBE_CONE_DUMP alone, never in a player's
 // build): the alpha lookup's values at the masked candidate it tested last, before any clamp. cone_dump_lod: x the LOD it
-// asks for, y the alpha it read, z its step (asuint; CONE_STEP_OFF: today's lookup), w 1 when it took the zero-map line
-// (asuint). cone_dump_gradients: gx.xy, gy.xy as passed to SampleGrad. The ray cone's lookup (file 1) fills them on its
-// steps; today's lookup is the Off step: LOD 0, no gradients, no zero-map line.
+// asks for (Low: before the clamp; Medium / High: the D3D anisotropic LOD of its gradients), y the alpha it read, z its
+// step (asuint; CONE_STEP_OFF: mip 0's line), w 1 when the triangle's map was zero (asuint). cone_dump_gradients:
+// gx.xy, gy.xy as passed to SampleGrad (raw bits: a NaN stays a NaN).
 static const uint CONE_STEP_OFF = 0xFFFFu;
 static float4 cone_dump_lod;
 static float4 cone_dump_gradients;
 #endif
 
 // Whether a candidate (a leaf) is solid where the ray meets it (alpha >= the record's cutoff: the micromaps' bake takes the
-// same rule, rt_d3d12.hpp BakeCutoff); smoke never is (its UVs are no atlas's: SmokeTransmittance reads them).
-bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
+// same rule, rt_d3d12.hpp BakeCutoff); smoke never is (its UVs are no atlas's: SmokeTransmittance reads them). With Leaf
+// Shadow Filtering the ray's cone picks the atlas's mip there, as Remix's alpha test reads through the cone's gradients
+// (d_r1930_1216.md 3.3) [NV: Remix surface_interaction.slangh:744-770, utility\texture.slangh:26-40]; `ray_t`,
+// `direction` and `world_to_object` are the candidate's (CANDIDATE_PASSES). Mip 0 as before: off (cone_bias_scale 0),
+// NO_CONE, or a triangle whose map is zero (degenerate, or one UV at all three corners; +-0 halves: tested by value).
+bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics CONE_INPUT_PARAMETERS) {
   const uint4 record = records[record_index];
   if (((record.z >> 16) & RECORD_SMOKE) != 0u) return false;
   if (((record.z >> 16) & RECORD_MASKED) == 0u) return true;
@@ -219,17 +308,130 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   const float2 uv = UnpackUv(uv_pool[first]) * (1.f - barycentrics.x - barycentrics.y)
                     + UnpackUv(uv_pool[first + 1u]) * barycentrics.x + UnpackUv(uv_pool[first + 2u]) * barycentrics.y;
 #if defined(CONE_DUMP)
+  cone_dump_lod.w = asfloat(0u);
+#endif
+#if defined(RAY_CONES)
+  const float3 uvw = float3(uv, (float)(record.z & 0xFFFFu));
+  // MUTANT_CONE_OFF_PAYS (NS-off's control): off runs the step's work, its zero scale reading mip 0.
+#if defined(MUTANT_CONE_OFF_PAYS)
+  if (any(cone != 0.f)) {
+#else
+  if (cone_bias_scale > 0.f && any(cone != 0.f)) {
+#endif
+#if defined(MUTANT_JAC_SHIFT)
+    // V-J's mutant: the next entry.
+    const uint3 words = uint3(jacobian_pool[first + 1u], jacobian_pool[first + 2u], jacobian_pool[first + 3u]);
+#else
+    const uint3 words = uint3(jacobian_pool[first], jacobian_pool[first + 1u], jacobian_pool[first + 2u]);
+#endif
+    const bool zero_map = ((words.x | words.y | words.z) & 0x7FFF7FFFu) == 0u;
+#if defined(CONE_DUMP)
+    cone_dump_lod.w = asfloat(zero_map ? 1u : 0u);
+#endif
+    // MUTANT_CONE_NAN (V-L's): the zero map takes the step too, its Delta a NaN.
+#if !defined(MUTANT_CONE_NAN)
+    if (!zero_map) {
+#endif
+#if defined(MUTANT_CONE_NO_SCALE)
+      // V-J's mutant: the instance's matrix left out.
+      world_to_object = float3x3(1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f);
+#endif
+      const float3 g_u = float3(UnpackUv(words.x), f16tof32(words.y));
+      const float3 g_v = float3(f16tof32(words.y >> 16), UnpackUv(words.z));
+      // The face normal in world space by the inverse transpose (non-uniform instance scale).
+      const float3 n_w = normalize(mul(OctahedralDecode(normal_pool[record.y + primitive]), world_to_object));
+#if defined(MUTANT_CONE_WIDTH0)
+      float s = cone.x + cone.y * ray_t;  // V-L's mutant: no bias
+#else
+      float s = (cone.x + cone.y * ray_t) * cone_bias_scale;
+#endif
+#if defined(MUTANT_CONE_BIAS_P2)
+      s *= 4.f;  // + 2 LOD (W1, C1, F2)
+#elif defined(MUTANT_CONE_FRAME)
+      s *= exp2((frame & 1u) * 0.25f);  // D's mutant: a time term
+#elif defined(MUTANT_CONE_BREATHE)
+      s *= exp2(0.5f * sin(6.2831853f * frame / 16.f));  // F2's mutant
+#endif
+      float alpha;
+      if (cone_step == CONE_LOW) {
+        // 3.3 step 5, RTXPT's isotropic LOD with moreDetailOnSlopes [NV: RTXPT TexLODHelpers.hlsli:129-161,
+        // PathTracerBridgeDonut.hlsli:68-88]: Delta from the map in world space, its part along the normal removed
+        // (under non-uniform scale transpose(M) g leaves the triangle's plane) [paper: Akenine-Moller et al. 2021, JCGT
+        // 10(1), eq. 2].
+        float3 g_u_w = mul(g_u, world_to_object);
+        float3 g_v_w = mul(g_v, world_to_object);
+        g_u_w -= n_w * dot(n_w, g_u_w);
+        g_v_w -= n_w * dot(n_w, g_v_w);
+#if defined(MUTANT_CONE_NAN)
+        const float delta = zero_map ? asfloat(0x7FC00000u)
+                                     : 0.5f * SafeLog2(ATLAS_TEXELS * ATLAS_TEXELS * length(cross(g_u_w, g_v_w)));
+#else
+        const float delta = 0.5f * SafeLog2(ATLAS_TEXELS * ATLAS_TEXELS * length(cross(g_u_w, g_v_w)));
+#endif
+        const float lod = delta + SafeLog2(s / sqrt(abs(dot(n_w, direction))));
+        alpha = alpha_atlas.SampleLevel(alpha_sampler, uvw, clamp(lod, 0.f, ATLAS_LAST_MIP));
+#if defined(CONE_DUMP)
+        cone_dump_lod.xyz = float3(lod, alpha, asfloat(CONE_LOW));
+        cone_dump_gradients = 0.f;
+#endif
+      } else {
+        // 3.3 step 4: the cone cut by the triangle's plane, its ellipse's axes [paper: Akenine-Moller et al. 2021,
+        // Listing 1; NV: Remix surface_interaction.slangh:85-92, RTXPT TexLODHelpers.hlsli:242-273], as UV steps
+        // through the map; each step's sampler applies its own anisotropy limit.
+        float3 a0 = direction - dot(n_w, direction) * n_w;
+        // [OURS-9] Head-on the listing's 1e-4 clamp shrinks this axis toward 0 (mip 0 at any width): an in-plane unit
+        // axis instead.
+        if (dot(a0, a0) < 1e-8f) {
+          a0 = normalize(cross(n_w, (abs(n_w.y) < 0.9f) ? float3(0.f, 1.f, 0.f) : float3(1.f, 0.f, 0.f)));
+        }
+        a0 *= s / max(1e-4f, length(a0 - dot(direction, a0) * direction));
+        float3 a1 = cross(n_w, a0);
+        a1 *= s / max(1e-4f, length(a1 - dot(direction, a1) * direction));
+        const float3 a0_object = mul(world_to_object, a0);
+        const float3 a1_object = mul(world_to_object, a1);
+        const float2 gx = float2(dot(g_u, a0_object), dot(g_v, a0_object));
+        const float2 gy = float2(dot(g_u, a1_object), dot(g_v, a1_object));
+        if (cone_step == CONE_HIGH) {
+          alpha = alpha_atlas.SampleGrad(alpha_aniso16_sampler, uvw, gx, gy);
+        } else {
+          alpha = alpha_atlas.SampleGrad(alpha_aniso4_sampler, uvw, gx, gy);
+        }
+#if defined(CONE_DUMP)
+        // D3D's anisotropic LOD of the pair [D3D11.3 functional spec 7.18.11, ComputeAnisotropicLOD]: the sampler's own.
+        const float2 texels_x = gx * ATLAS_TEXELS;
+        const float2 texels_y = gy * ATLAS_TEXELS;
+        const float major_squared = max(dot(texels_x, texels_x), dot(texels_y, texels_y));
+        const float area = abs(texels_x.x * texels_y.y - texels_x.y * texels_y.x);
+        const float minor = (major_squared > area * cone_step)  ? sqrt(major_squared) / cone_step
+                            : (major_squared > 0.f)             ? area * rsqrt(major_squared)
+                                                                : 0.f;
+        cone_dump_lod.xyz = float3(log2(minor), alpha, asfloat(cone_step));
+        cone_dump_gradients = float4(gx, gy);
+#endif
+      }
+      return alpha >= asfloat(record.w);
+#if !defined(MUTANT_CONE_NAN)
+    }
+#endif
+  }
+#endif
+#if defined(CONE_DUMP)
   const float alpha = alpha_atlas.SampleLevel(alpha_sampler, float3(uv, (float)(record.z & 0xFFFFu)), 0.f);
-  cone_dump_lod = float4(0.f, alpha, asfloat(CONE_STEP_OFF), asfloat(0u));
-  cone_dump_gradients = float4(0.f, 0.f, 0.f, 0.f);
+  cone_dump_lod.xyz = float3(0.f, alpha, asfloat(CONE_STEP_OFF));
+  cone_dump_gradients = 0.f;
   return alpha >= asfloat(record.w);
 #else  // the players' line, token for token (their kernels' bytes stay)
   return alpha_atlas.SampleLevel(alpha_sampler, float3(uv, (float)(record.z & 0xFFFFu)), 0.f) >= asfloat(record.w);
 #endif
 }
 
-#define CANDIDATE_PASSES(query) \
-  AlphaPasses((query).CandidateInstanceID() + (query).CandidateGeometryIndex(), (query).CandidatePrimitiveIndex(), (query).CandidateTriangleBarycentrics())
+// A query's candidate and the ray's cone as AlphaPasses' CONE_INPUTS.
+#define CANDIDATE_CONE_INPUTS(query, cone)                                                                    \
+  CONE_INPUTS((query).CandidateTriangleRayT(), (query).WorldRayDirection(),                                   \
+              (float3x3)(query).CandidateWorldToObject3x4(), cone)
+#define CANDIDATE_PASSES(query, cone)                                                                            \
+  AlphaPasses((query).CandidateInstanceID() + (query).CandidateGeometryIndex(), (query).CandidatePrimitiveIndex(), \
+              (query).CandidateTriangleBarycentrics() CANDIDATE_CONE_INPUTS(query, cone))
 
 // Alpha-tested surfaces a ray toward a light meets at most before it counts as blocked (dense grass at a grazing angle:
 // each ray's cost bounded). Still so in Occluded, TRACE_NEAREST, the smoke's cards and their callers outside the trace
@@ -277,7 +479,7 @@ static const float GRASS_AMBIENT_RANGE = 0.5f;  // metres: grass's share of the 
 // 194 ms was the old Mega Geometry smoke's own cluster layout (i7s_; that path stays in rt_d3d12.hpp, ATN: keep).
 // Counting those that barely dim left holes and flicker in thick smoke (which a ray met first changes from frame to
 // frame; ATN 2026-11-02).
-float SmokeTransmittance(float3 origin, float3 direction, float range, uint particles) {
+float SmokeTransmittance(float3 origin, float3 direction, float range, uint particles CONE_PARAMETER) {
   if ((flags & SMOKE_MET) == 0u) return 1.f;
   RayDesc ray;
   ray.Origin = origin;
@@ -312,7 +514,7 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, uint part
         if (density > SMOKE_FAINT) ++dimming;
       }
       if (dimming >= particles || ++met >= particles * 2u || transmittance < SMOKE_DARK) query.Abort();
-    } else if (++cards > MAX_CANDIDATES || CANDIDATE_PASSES(query)) {
+    } else if (++cards > MAX_CANDIDATES || CANDIDATE_PASSES(query, cone)) {
       // A sprite soldier or far tree with it (RT_SUN_ONLY) blocks where its alpha test passes.
       query.CommitNonOpaqueTriangleHit();
       query.Abort();
@@ -323,7 +525,7 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, uint part
 
 // Whether anything among `instances` lies along `direction` from `origin` within `range` (alpha-tested: leaves, grass
 // and cloth by their masks).
-bool Occluded(float3 origin, float3 direction, float range, uint instances) {
+bool Occluded(float3 origin, float3 direction, float range, uint instances CONE_PARAMETER) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
@@ -333,7 +535,7 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
   query.TraceRayInline(scene, scene_ray_flags, instances, ray);
   uint candidates = 0u;
   while (query.Proceed()) {
-    if (++candidates > MAX_CANDIDATES || CANDIDATE_PASSES(query)) {
+    if (++candidates > MAX_CANDIDATES || CANDIDATE_PASSES(query, cone)) {
       query.CommitNonOpaqueTriangleHit();
     }
   }
@@ -345,13 +547,13 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
 // Occluded's rays are; TraceSurface's cut-out leg keeps it, so X09's one visibility kind (SURFACE_OCCLUDED's
 // Occluded(CUT_OUTS)) holds until both legs move together (P14b). The trace pass's sun, ambient and Light Through
 // Leaves rays take OCCLUDED_REACHING instead of Occluded's rule (D-3).
-#define TRACE_NEAREST(query, ray, instances)                                                       \
+#define TRACE_NEAREST(query, ray, instances, cone)                                                 \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;                                            \
   query.TraceRayInline(scene, scene_ray_flags, (instances), (ray));                                  \
   {                                                                                                  \
     uint trace_candidates = 0u;                                                                      \
     while (query.Proceed()) {                                                                        \
-      if (++trace_candidates > MAX_CANDIDATES || CANDIDATE_PASSES(query)) {                         \
+      if (++trace_candidates > MAX_CANDIDATES || CANDIDATE_PASSES(query, cone)) {                   \
         query.CommitNonOpaqueTriangleHit();                                                          \
       }                                                                                              \
     }                                                                                                \
@@ -359,7 +561,7 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
 
 // An alpha-tested query's nearest passed hit (its query, committed): past `candidates` alpha-tested surfaces it ends
 // with the nearest passed so far. TRACE_NEAREST_PASSED.
-#define TRACE_TESTED(query, ray, ray_flags, instances, candidates)        \
+#define TRACE_TESTED(query, ray, ray_flags, instances, candidates, cone)  \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;                 \
   query.TraceRayInline(scene, (ray_flags), (instances), (ray));           \
   {                                                                       \
@@ -367,7 +569,7 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
     while (query.Proceed()) {                                             \
       if (++tested_candidates > (candidates)) {                           \
         query.Abort();                                                    \
-      } else if (CANDIDATE_PASSES(query)) {                               \
+      } else if (CANDIDATE_PASSES(query, cone)) {                         \
         query.CommitNonOpaqueTriangleHit();                               \
       }                                                                   \
     }                                                                     \
@@ -389,10 +591,10 @@ static const uint TRACE_NEAREST_CANDIDATES = MAX_CANDIDATES;
 static const uint TRACE_NEAREST_FAR_CANDIDATES = FAR_CANDIDATES;
 #endif
 #if defined(CONTROL_TRACE_NEAREST_65TH)
-#define TRACE_NEAREST_PASSED(query, ray, instances, candidates) TRACE_NEAREST(query, ray, instances)
+#define TRACE_NEAREST_PASSED(query, ray, instances, candidates, cone) TRACE_NEAREST(query, ray, instances, cone)
 #else
-#define TRACE_NEAREST_PASSED(query, ray, instances, candidates) \
-  TRACE_TESTED(query, ray, scene_ray_flags, instances, candidates)
+#define TRACE_NEAREST_PASSED(query, ray, instances, candidates, cone) \
+  TRACE_TESTED(query, ray, scene_ray_flags, instances, candidates, cone)
 #endif
 
 // REACHING_LOOP: TRACE_NEAREST_PASSED's alpha test with a far cap and a culled re-trace (ours, G1 fallback C, g1fb_
@@ -443,7 +645,7 @@ static const bool TRACE_NEAREST_CONTINUES = false;
 #else
 static const bool TRACE_NEAREST_CONTINUES = true;
 #endif
-#define REACHING_LOOP(query, query_flags, ray, ray_flags, instances, near_cap, far_cap, continues)          \
+#define REACHING_LOOP(query, query_flags, ray, ray_flags, instances, near_cap, far_cap, continues, cone)    \
   SCENE_QUERY(query_flags) query;                                                                           \
   query.TraceRayInline(scene, (ray_flags), (instances), (ray));                                             \
   {                                                                                                         \
@@ -452,7 +654,7 @@ static const bool TRACE_NEAREST_CONTINUES = true;
       if (++reaching_candidates > (near_cap)                                                                \
           && (reaching_candidates > (far_cap) || query.CommittedStatus() != COMMITTED_NOTHING)) {           \
         query.Abort();                                                                                      \
-      } else if (CANDIDATE_PASSES(query)) {                                                                 \
+      } else if (CANDIDATE_PASSES(query, cone)) {                                                           \
         query.CommitNonOpaqueTriangleHit();                                                                 \
       }                                                                                                     \
     }                                                                                                       \
@@ -462,16 +664,17 @@ static const bool TRACE_NEAREST_CONTINUES = true;
     }                                                                                                       \
   }
 #if defined(TRACE_NEAREST_UNCAPPED) || defined(CONTROL_TRACE_NEAREST_65TH)
-#define TRACE_NEAREST_REACHING(query, ray, instances) TRACE_NEAREST_PASSED(query, ray, instances, TRACE_NEAREST_CANDIDATES)
+#define TRACE_NEAREST_REACHING(query, ray, instances, cone) \
+  TRACE_NEAREST_PASSED(query, ray, instances, TRACE_NEAREST_CANDIDATES, cone)
 #else
-#define TRACE_NEAREST_REACHING(query, ray, instances)                                                       \
+#define TRACE_NEAREST_REACHING(query, ray, instances, cone)                                                 \
   REACHING_LOOP(query, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, scene_ray_flags, instances,                \
-                TRACE_NEAREST_CANDIDATES, TRACE_NEAREST_FAR_CANDIDATES, TRACE_NEAREST_CONTINUES)
+                TRACE_NEAREST_CANDIDATES, TRACE_NEAREST_FAR_CANDIDATES, TRACE_NEAREST_CONTINUES, cone)
 #endif
-#define OCCLUDED_REACHING(query, ray, instances)                                                            \
+#define OCCLUDED_REACHING(query, ray, instances, cone)                                                      \
   REACHING_LOOP(query, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, \
                 scene_ray_flags, instances, TRACE_NEAREST_CANDIDATES, TRACE_NEAREST_FAR_CANDIDATES,         \
-                TRACE_NEAREST_CONTINUES)
+                TRACE_NEAREST_CONTINUES, cone)
 
 // Kind A outside the trace pass (D-3 O-2 / O-3 / O-5, d3_occluded_alpha_cap.md 1.2 and 6.4): the local lights' shadow
 // rays (rt_lights, DiVisible, the paths' and the probe's NEE, ReuseTexel's lamp), the fog's light and sun rays, the paths'
@@ -483,18 +686,20 @@ static const bool TRACE_NEAREST_CONTINUES = true;
 // on cs_6_5 or Leaves off is D-3 O-5's other half (P14a, R-801). Static: a library (rt_path_ser.lib_6_9) emits
 // unused external functions too.
 #if !defined(CONTROL_KIND_A_CAPPED)
-static bool OccludedReaching(float3 origin, float3 direction, float range, uint instances) {
+static bool OccludedReaching(float3 origin, float3 direction, float range, uint instances CONE_PARAMETER) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
   ray.TMin = 0.f;
   ray.TMax = range;
-  OCCLUDED_REACHING(query, ray, instances)
+  OCCLUDED_REACHING(query, ray, instances, cone)
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
-#define OCCLUDED_KIND_A(origin, direction, range, instances) OccludedReaching(origin, direction, range, instances)
+#define OCCLUDED_KIND_A(origin, direction, range, instances, cone) \
+  OccludedReaching(origin, direction, range, instances CONE_ARGUMENT(cone))
 #else
-#define OCCLUDED_KIND_A(origin, direction, range, instances) Occluded(origin, direction, range, instances)
+#define OCCLUDED_KIND_A(origin, direction, range, instances, cone) \
+  Occluded(origin, direction, range, instances CONE_ARGUMENT(cone))
 #endif
 
 // Whether a solid surface lies along a ray: alpha-tested ones are culled in the hardware (the solid parts of leaves with
@@ -505,7 +710,7 @@ static bool OccludedReaching(float3 origin, float3 direction, float range, uint 
 // without a known micromap state (its bake on its way; a wall's triangle over more than a texture's width is unknown
 // opaque, rt_omm_uvs) let the sun through onto what faces away in its shadow (ATN's debug41). Told apart from leaves'
 // candidates in one query's loop, dense leaves cost the paths 2 to 4 times as much (4K harness leaf storm).
-bool OccludedSolid(float3 origin, float3 direction, float range) {
+bool OccludedSolid(float3 origin, float3 direction, float range CONE_PARAMETER) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
@@ -514,7 +719,8 @@ bool OccludedSolid(float3 origin, float3 direction, float range) {
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
   query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
   query.Proceed();
-  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS);
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT
+         || Occluded(origin, direction, range, CUT_OUTS CONE_ARGUMENT(cone));
 }
 
 // TRACE_SURFACE's alpha-tested query (no micromaps, or LEAF_MICROMAPS off): uncapped by default, NVIDIA's way (P14,
@@ -554,14 +760,14 @@ static const bool SURFACE_CONTINUES = false;
 static const bool SURFACE_CONTINUES = true;
 #endif
 #if defined(MUTANT_SURFACE_65TH)
-#define TRACE_SURFACE_TESTED(query, ray) TRACE_NEAREST(query, ray, NO_GRASS_SMOKE)
+#define TRACE_SURFACE_TESTED(query, ray, cone) TRACE_NEAREST(query, ray, NO_GRASS_SMOKE, cone)
 #elif defined(MUTANT_SURFACE_CAP_32)
-#define TRACE_SURFACE_TESTED(query, ray) TRACE_TESTED(query, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE, 32u)
+#define TRACE_SURFACE_TESTED(query, ray, cone) TRACE_TESTED(query, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE, 32u, cone)
 #else
-#define TRACE_SURFACE_TESTED(query, ray)                                                                    \
+#define TRACE_SURFACE_TESTED(query, ray, cone)                                                              \
   const uint query##_cap = SURFACE_FAR_CANDIDATES;                                                          \
   REACHING_LOOP(query, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE,             \
-                query##_cap, query##_cap, SURFACE_CONTINUES)
+                query##_cap, query##_cap, SURFACE_CONTINUES, cone)
 #endif
 
 // Whether kind B's alpha-tested scene blocks a ray (no micromaps, or LEAF_MICROMAPS off): TRACE_SURFACE_TESTED's rule
@@ -574,7 +780,7 @@ static const bool SURFACE_CONTINUES = true;
 // kernel that calls it). MUTANT_SURFACE_VISIBLE_AT_CAP (a lab arm, never a player's; it implies the cap): visible past
 // MAX_CANDIDATES with nothing committed, no re-trace; it must fail G-P14's rule 4c. Static: a library (rt_path_ser.lib_6_9)
 // emits unused external functions too.
-static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, uint instances) {
+static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, uint instances CONE_PARAMETER) {
 #if defined(MUTANT_SURFACE_VISIBLE_AT_CAP)
   const uint far_candidates = MAX_CANDIDATES;
   const bool continues = false;
@@ -589,7 +795,7 @@ static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, 
   ray.TMin = 0.f;
   ray.TMax = range;
   REACHING_LOOP(query, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray,
-                scene_ray_flags, instances, near_candidates, far_candidates, continues)
+                scene_ray_flags, instances, near_candidates, far_candidates, continues, cone)
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
@@ -605,17 +811,23 @@ static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, 
 // CONTROL_SURFACE_LEAVES_CULLED: OccludedSolid without leaf micromaps too. A macro where it is one call: the call each
 // site made before, so the controls compile to the same bytes.
 #if defined(OPACITY_MICROMAPS) && !defined(CONTROL_VISIBILITY_ALPHA_TESTED) && !defined(CONTROL_SURFACE_LEAVES_CULLED)
-bool SurfaceOccluded(float3 origin, float3 direction, float range) {
-  if ((flags & LEAF_MICROMAPS) == 0u) return SurfaceTestedOccluded(origin, direction, range, NO_GRASS_SMOKE);
-  return OccludedSolid(origin, direction, range);
+bool SurfaceOccluded(float3 origin, float3 direction, float range CONE_PARAMETER) {
+  if ((flags & LEAF_MICROMAPS) == 0u) {
+    return SurfaceTestedOccluded(origin, direction, range, NO_GRASS_SMOKE CONE_ARGUMENT(cone));
+  }
+  return OccludedSolid(origin, direction, range CONE_ARGUMENT(cone));
 }
-#define SURFACE_OCCLUDED(origin, direction, range) SurfaceOccluded((origin), (direction), (range))
+#define SURFACE_OCCLUDED(origin, direction, range, cone) \
+  SurfaceOccluded((origin), (direction), (range) CONE_ARGUMENT(cone))
 #elif defined(OPACITY_MICROMAPS) && !defined(CONTROL_VISIBILITY_ALPHA_TESTED)
-#define SURFACE_OCCLUDED(origin, direction, range) OccludedSolid((origin), (direction), (range))
+#define SURFACE_OCCLUDED(origin, direction, range, cone) \
+  OccludedSolid((origin), (direction), (range) CONE_ARGUMENT(cone))
 #elif defined(CONTROL_VISIBILITY_ALPHA_TESTED)
-#define SURFACE_OCCLUDED(origin, direction, range) Occluded((origin), (direction), (range), NO_GRASS_SMOKE)
+#define SURFACE_OCCLUDED(origin, direction, range, cone) \
+  Occluded((origin), (direction), (range), NO_GRASS_SMOKE CONE_ARGUMENT(cone))
 #else
-#define SURFACE_OCCLUDED(origin, direction, range) SurfaceTestedOccluded((origin), (direction), (range), NO_GRASS_SMOKE)
+#define SURFACE_OCCLUDED(origin, direction, range, cone) \
+  SurfaceTestedOccluded((origin), (direction), (range), NO_GRASS_SMOKE CONE_ARGUMENT(cone))
 #endif
 
 // The nearest surface along a ray of the Light Bounce, its paths or the reflections (its query, committed:
@@ -669,15 +881,15 @@ struct SurfaceHit {
 // there too, as before. CONTROL_SURFACE_CUT_OUTS_CULLED: the culled query alone (and PathRadiance's sky test), today's macro
 // to the byte.
 #if defined(SURFACE_HIT_OBJECT)
-SurfaceHit TraceSurface(RayDesc ray, out dx::HitObject hit_object) {
+SurfaceHit TraceSurface(RayDesc ray CONE_PARAMETER, out dx::HitObject hit_object) {
   hit_object = dx::HitObject::MakeNop();  // no hit
 #else
-SurfaceHit TraceSurface(RayDesc ray) {
+SurfaceHit TraceSurface(RayDesc ray CONE_PARAMETER) {
 #endif
   SurfaceHit hit = (SurfaceHit)0;
 #if !defined(CONTROL_SURFACE_LEAVES_CULLED)
   if ((flags & LEAF_MICROMAPS) == 0u) {
-    TRACE_SURFACE_TESTED(tested, ray)
+    TRACE_SURFACE_TESTED(tested, ray, cone)
     if (tested.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
       SURFACE_TAKE(hit, tested)
     }
@@ -691,24 +903,26 @@ SurfaceHit TraceSurface(RayDesc ray) {
     SURFACE_TAKE(hit, solid)
     ray.TMax = hit.ray_t;
   }
-  TRACE_NEAREST(cut_out, ray, CUT_OUTS)
+  TRACE_NEAREST(cut_out, ray, CUT_OUTS, cone)
   if (cut_out.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
     SURFACE_TAKE(hit, cut_out)
   }
   return hit;
 }
 #if defined(SURFACE_HIT_OBJECT)
-#define TRACE_SURFACE(query, ray) dx::HitObject query##_object; SurfaceHit query = TraceSurface(ray, query##_object);
+#define TRACE_SURFACE(query, ray, cone) \
+  dx::HitObject query##_object;         \
+  SurfaceHit query = TraceSurface(ray CONE_ARGUMENT(cone), query##_object);
 #else
-#define TRACE_SURFACE(query, ray) SurfaceHit query = TraceSurface(ray);
+#define TRACE_SURFACE(query, ray, cone) SurfaceHit query = TraceSurface(ray CONE_ARGUMENT(cone));
 #endif
 #elif defined(OPACITY_MICROMAPS)
-#define TRACE_SURFACE(query, ray)                                                    \
+#define TRACE_SURFACE(query, ray, cone)                                              \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query; \
   query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, (ray));                 \
   query.Proceed();
 #else
-#define TRACE_SURFACE(query, ray) TRACE_SURFACE_TESTED(query, ray)
+#define TRACE_SURFACE(query, ray, cone) TRACE_SURFACE_TESTED(query, ray, cone)
 #endif
 
 // A normal's octahedral fold onto [-1, 1]^2 and its unfold (src: Cigolle et al. 2014, "A Survey of Efficient

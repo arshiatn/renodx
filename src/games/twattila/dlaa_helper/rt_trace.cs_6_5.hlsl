@@ -120,6 +120,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     [loop]
     for (uint ray = 0; ray < ambient_rays; ++ray) {
       const float3 direction = CosineDirection(depth_normal, ((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f));
+#if defined(RAY_CONES)
+      // d_r1930_1216.md 3.1 row 4: the pixel's width, the spread for the direction's pdf (cos / pi).
+      const float2 ao_cone = float2(cone.x, ConeSpread(cone.y, dot(direction, depth_normal) / 3.14159265f));
+#endif
       // Grass only within GRASS_AMBIENT_RANGE: its blades darken what they stand on, farther ones barely, and a ray
       // escaping through a field met every blade within the range.
       RayDesc ao_ray;
@@ -130,21 +134,22 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(NRD_AO_HIT_DISTANCE)
       if (nrd_hit_distance) {
         // ao_ray.TMax becomes the nearest hit's t (the range: none).
-        TRACE_NEAREST_REACHING(ao_hit, ao_ray, NO_GRASS_SMOKE)
+        TRACE_NEAREST_REACHING(ao_hit, ao_ray, NO_GRASS_SMOKE, ao_cone)
         if (ao_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ao_ray.TMax = ao_hit.CommittedRayT();
         if (near_grass) {
           RayDesc grass_ray = ao_ray;
           grass_ray.TMax = min(ao_ray.TMax, GRASS_AMBIENT_RANGE);
-          TRACE_NEAREST(grass_hit, grass_ray, GRASS_STILL)
+          TRACE_NEAREST(grass_hit, grass_ray, GRASS_STILL, ao_cone)
           if (grass_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ao_ray.TMax = grass_hit.CommittedRayT();
         }
         reached += ao_ray.TMax / ambient_range;
         continue;
       }
 #endif
-      OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
+      OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE, ao_cone)
       if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
-          && !(near_grass && Occluded(ambient_origin, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
+          && !(near_grass && Occluded(ambient_origin, direction, min(ambient_range, GRASS_AMBIENT_RANGE),
+                                      GRASS_STILL CONE_ARGUMENT(ao_cone)))) {
         ++escaped;
       }
     }
