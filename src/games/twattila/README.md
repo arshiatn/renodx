@@ -5,6 +5,13 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, campaign map ray ranges (2026-12-17; built only, not stamped, not installed, not run in game)
+
+- Fixed: on the campaign map the rays' AO and sky reach, the Light Bounce's range, the reflections' occlusion and the
+  torches' shadow softness used battle metres in a world about 25 times smaller (so 6 m reached across whole cities).
+  They now take the campaign's scale (0.04 units a metre, from the game's own pyramid models: campaign vs battle). FSR
+  gets the campaign's unit too. Battles unchanged.
+
 ## Dev, Radiance Cache Depth (2026-12-15; built only, not stamped, not installed, not run in game)
 
 - New: **Radiance Cache Depth (Experimental)** (`RayTracedSharcDepth`; 2 / 3; default 2), with SHaRC Radiance Cache:
