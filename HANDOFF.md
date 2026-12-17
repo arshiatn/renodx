@@ -584,6 +584,8 @@
 - [ ] 12-17 1114x: R-1629: close-out lane (result section 8 data, q_*.bin, builds_try1_0651_failed, worktrees r1629b / r1629p / r1629c + branches). Owner: coord.
 - [ ] 12-17 1114x: R-1865: helper_ab_1201 moved 2f3872453 -> 478a18ac7 (one comment line): lanes on 2f3872453 (R-1966, R-1968, R-1974, R-1952 fix) rebase only at merge time. Owner: coord.
 - [x] 12-17 11:1x: R-1931: A1 fix pushed: nls_1217 69da70478 (rt_nrd_sampler.hpp 1f888342: lambda pascal -> pascal_matrix; macro scan of all A1 identifiers clean, macro_scan.py 0834ea4e; GOLDEN output byte-equal before / after); gate run 2 launched detached 11:12 (WMI pid 25208, gate_all.ps1 waits for quiet_run.lock held by U6f NS); merge into helper_ab_1201 after off / hash EQUAL + lab / lab_seed exit 0. Owner: coord.
+- [x] 12-17 11:1x: R-1959: Opus read of rev 2.1 CLOSED WITH CHANGES (designs/opus_r1959_rev2_check_1217.md sec. 12, 554ecbbf): 0 MUST, 1 SHOULD (tests lane names a C8f adoption as a change after its gate log, reports C8's frozen verdict first), 3 NIT (text); re-runs bit-identical; k = 2, Attila 64 depth and C8f rulings sound; frozen d58ec079 untouched; ATN Q1-Q3 picks unchanged (report 24). Owner: coord.
+- [ ] 12-17 1113x: R-1959: SHOULD 1 + NIT 1-3 into d_r1959_vbgi_1217.md (text only, no re-check); tests lane: a C8f adoption is named as a change after its gate log, C8's frozen verdict first. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
