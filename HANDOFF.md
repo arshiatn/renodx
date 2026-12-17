@@ -448,6 +448,10 @@
 - [x] 12-17 06:3x: R-1968 Fable check GO WITH CHANGES (6 MUST); rev 2 running (Opus); new rows R-1971 + R-1972; R-970 M3 K job exit map done (21 / 21 stub cases). Owner: coord.
 - [ ] 12-17 06:3x: R-1968 rev 2 (Opus) -> Fable check -> judges (R-1613 rev 3 statistics, signed plant, C2b / C2c, two-snapshot C3) -> code; R-1971 + R-1972 rows inside it; R-1961 QF1 to ATN with Q2's numbers. Owner: coord.
 - [ ] 12-17 06:3x: R-970 after the judge re-freeze: send the new sha8 to the M3 implementer (re-pin, re-run test_m3.ps1, bars_now line, -DryRun), then K-U6f; same exit-map fix in u6f_m6_job.ps1 after the M6 rerun ends (read that rerun's verdict file by hand first). Owner: coord.
+- [x] 12-17 06:4x: R-1952 speed gate INVALID (10 modes not dispatched) + U9-0 kernels SLOWER (rt_path_one_omm +18 %): U9-0 merge blocked; R-1931 re-check GO partial; R-955 design ce6acc5f. Owner: coord.
+- [ ] 12-17 06:4x: R-1952 analysis + fix lane (Opus xHigh): INVALID causes, slowdown bisect, fix on r1952_fix_1217 to A's speed with equal output, re-run needed rows; U9-0 merge only after PASS; if A's speed needs a picture change -> options to ATN. Owner: coord.
+- [ ] 12-17 06:4x: R-1931 rev 3.1 (Fable) -> Opus spot check of S16's KAT -> A4 judge + job (Opus High, Fable checks judge + bars); A1 Z++ arms + A3 Z++ KATs after rev 3.1; STZ / TZs after ATN's Q6 (a); merge nls_h_1217 into nls_1217. Owner: coord.
+- [ ] 12-17 06:4x: R-955 job scripts (Opus Medium, dry runs) + judge re-freeze on ce6acc5f, then one Opus re-check of the judge diff + design diff (154 lines vs .before_m4_1217); R-1942's GI reprojection -> 6a after its re-check. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
