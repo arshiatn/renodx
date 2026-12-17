@@ -15,7 +15,7 @@
 
 ## Current round (12-15 weekly cleanup, Ultra)
 
-- [ ] RESUME 12-17 18:5x (ATN switches to his Max account; owner: coord; R-1991 first). AGENT RULE (ATN 19:1x, Max): 3 + 1, own GPU jobs beside them; old (18:4x): until 19:00 max 2 + 1,
+- [ ] RESUME 12-17 18:5x (ATN switches to his Max account; owner: coord; R-1991 first). AGENT RULE (ATN 19:3x, Max): 2 + 1, new starts only below it, own GPU jobs beside them; (19:1x was 3 + 1); old (18:4x): until 19:00 max 2 + 1,
   after 19:00 NO new subagent until ATN says; running ones finish (never killed). State at 18:5x: no game / GPU job runs; only the R-1994
   Fable checker runs (resumed on ATN's 18:4x answers, R-2011); every ATN question of today is answered (plan notes 18:3x-18:5x).
   GPU QUEUE (coord, not an agent; timing = no agent running): (1) R-1991 U6f High re-run DONE 19:02, PASS (BRACKET 14 13); GPU queue now empty. Its command was:
@@ -724,6 +724,7 @@
 - [x] 12-17 19:2x: R-2013: ATN 19:2x: every slider of the add-on (Graphics 1 of 2 first, then every other page), a full ranked list instead of a top 10; sent to the audit agent. GPU rule 19:2x: time-sensitive GPU jobs run alone when coord decides; non-time-sensitive ones run beside agents. Owner: coord.
 - [x] 12-17 19:2x: R-2011: C0 census done (Sonnet, S\coord_1217\r1994_c0\c0_census_1217.md d91faecd): 48 of 50 sun draws read AO, only on the ambient (class A slm 24 / class B skinlm 24); the sun's direct light gets NO AO (Q9 = nothing to remove); no material AO; no game multi-bounce fit; SSR passes carry AO in o1.y into the blur_y finals; 20 of 40 point-light files multiply the whole light by AO before our traced visibility (10 lowdef saturate(light x ao) first, so removing AO changes their clip); torch fog reads no AO. Open: Path-Traced Torch Light DI add vs AO, untraced torch count at Low, point lights' AO source under ambient_alone. Passed to the rev 2 agent. Owner: coord.
 - [x] 12-17 19:2x: R-026: PARKED (ATN 12-17 19:2x: 'beside FrameBridge: put that test on parked'): the FrameBridge-off batch step waits until the FrameBridge Workshop item is installed and ATN unparks it; not in the next batch (R-2014).; R-2014: ATN 19:2x: code first for the next game batch (overnight, on his word); queue order in the row; the agents running now (audit, R-1994 rev 2, R-1993 addendum) finish, then free slots go to these code items first. Owner: coord.
+- [x] 12-17 19:3x: R-2014: ATN 19:3x: start (1) R-1942 E-ID0 log code (d_r1942_1216.md 5.4 E-ID0 + ID-1 / ID-2 / ID-3, sec 3102 row: add-on + plugin lane, attila64_plugin + rt_scene.hpp + the bridge field), (2) R-2001 recorder fix, (3) R-2004 R-1930 fixes, as soon as slots free; cap now 2 + 1 (ATN 19:3x): the 3 running (audit, R-1994 rev 2, R-1993 addendum) finish first, a new start only when fewer than 2 run. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
