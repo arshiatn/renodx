@@ -942,7 +942,7 @@ static const uint DIM_REUSE_LIGHT = 14u << 12;       // a local light picked (0)
 static const uint DIM_TEXEL_DIRECTION = 15u << 12;   // ReflectReservoirTexel: its direction (0 / 1)
 static const uint DIM_TEXEL_MERGE = 16u << 12;       // its sample (0), last frame's reservoir (1) merged
 static const uint DIM_GGX = 17u << 12;               // ReflectPixel: a sample's direction (redraw x 32 + sample x 2 + 0 / 1)
-static const uint DIM_REFLECT_CHOICE = 18u << 12;    // the rays' light or the bounce's reservoir
+                                                     // 18u << 12: free (was the old From ReSTIR GI pick's, R-1629)
 static const uint DIM_REFLECT_NEIGHBOUR = 19u << 12; // a neighbour's angle, radius (neighbour x 2 + 0 / 1)
 static const uint DIM_REFLECT_MERGE = 20u << 12;     // a neighbour's reservoir merged (index)
 static const uint DIM_SEEN_LIGHTS = 21u << 12;       // HitLight's SeenDiffuseLight picks (0 / 1): lanes the hit's bits, no frame
