@@ -625,7 +625,21 @@ struct SurfaceHit {
   uint CommittedPrimitiveIndex() { return primitive_index; }
   float3x4 CommittedObjectToWorld3x4() { return object_to_world; }
   float2 CommittedTriangleBarycentrics() { return barycentrics; }
+#if defined(START_CENSUS) && defined(PATH_PROBE)
+  // R-1974's census (rt_path.hlsli START_CENSUS_ON): the object-space ray of the chain scale.
+  float3 object_origin;
+  float3 object_direction;
+  float3 CommittedObjectRayOrigin() { return object_origin; }
+  float3 CommittedObjectRayDirection() { return object_direction; }
+#endif
 };
+#if defined(START_CENSUS) && defined(PATH_PROBE)
+#define SURFACE_TAKE_CENSUS(hit, query)                     \
+  hit.object_origin = query.CommittedObjectRayOrigin();     \
+  hit.object_direction = query.CommittedObjectRayDirection();
+#else
+#define SURFACE_TAKE_CENSUS(hit, query)
+#endif
 // X13 (rt_path.hlsli PathRadiance): in the SER build TraceSurface also hands back the committed hit's HitObject,
 // for MaybeReorderThread (CONTROL_SER_FIRST_HINT: not, today's bytes).
 #if defined(PATH_REORDER) && !defined(CONTROL_SER_FIRST_HINT)
@@ -643,6 +657,7 @@ struct SurfaceHit {
   hit.primitive_index = query.CommittedPrimitiveIndex();        \
   hit.object_to_world = query.CommittedObjectToWorld3x4();      \
   hit.barycentrics = query.CommittedTriangleBarycentrics();     \
+  SURFACE_TAKE_CENSUS(hit, query)                               \
   SURFACE_TAKE_HIT_OBJECT(query)
 
 // The culled query's nearest solid hit, then the solid cut-outs (CUT_OUTS) up to it, alpha-tested as TRACE_NEAREST (as
