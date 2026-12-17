@@ -61,12 +61,12 @@ void main(uint3 block : SV_DispatchThreadID) {
       break;
     }
     const float3 albedo = HitAlbedo(position, hit_normal);
-    const float offset = SurfaceOffset(distance(position, Camera()));
     const uint record_flags = records[record_index].z >> 16;
     const float transmittance = ((record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED) ? LEAF_TRANSMITTANCE : (((record_flags & RECORD_THIN) != 0u) ? THIN_TRANSMITTANCE : 0.f);
-    const float3 surface = position + hit_normal * offset;
-    const float3 direct = UnseenLight(surface, position - hit_normal * offset, hit_normal, albedo, transmittance,
-                                       uint4(id, frame, DIM_SHARC_LIGHTS + vertex * 2u));
+    // NEE from NVIDIA's start on the light's face side, as PathRadiance's unseen vertices (R-1963; RTXPT 1.9.0
+    // PathTracer/PathTracerNEE.hlsli:173-188).
+    const float3 direct = UnseenLight(LeavingOrigin(position, hit_normal), LeavingOrigin(position, -hit_normal), hit_normal, albedo,
+                                       transmittance, uint4(id, frame, DIM_SHARC_LIGHTS + vertex * 2u));
     if (!SharcUpdateHit(sharc, state, sharc_hit, SharcInput(direct), Random(uint4(id, frame, DIM_SHARC_HIT + vertex * 2u)))) break;
     SharcSetThroughput(state, albedo);
     origin = LeavingOrigin(position, hit_normal);

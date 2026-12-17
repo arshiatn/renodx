@@ -322,9 +322,11 @@ float RefErrorStep(float3 position, float ray_t) {
 
 // The reference's path starts (REF_PATHS): every path vertex, its pass-through and the re-hit primary
 // (rt_reference.cs_6_5.hlsl) start at rt_scene.hlsli's LeavingOrigin, NVIDIA's start as the helper's paths (R-1941, ATN
-// 12-16; before it RefErrorStep's step plus R-593's back step along the incoming ray: R-759, R-781). Shadow, light and
-// REF_REFLECT starts keep RefOffset (W&B): at harness scale none lost a hit (K4 lout, reference_mode.hpp:91-94); one start
-// rule for all is a plan item. A step along the hit surface's normal alone leaves a start at a junction as near the
+// 12-16; before it RefErrorStep's step plus R-593's back step along the incoming ray: R-759, R-781), and so do a path
+// vertex's sun and light rays (RefEmitted, RefRouteIncoming: R-1963, RTXPT 1.9.0's NEE start,
+// PathTracer/PathTracerNEE.hlsli:173-188; before it RefOffset). REF_REFLECT's start keeps RefOffset (W&B): at harness
+// scale none lost a hit (K4 lout, reference_mode.hpp:91-94); the reflections' first ray is its own row (R-933). A step
+// along the hit surface's normal alone leaves a start at a junction as near the
 // other surface as the hit was: R-759's J1 census (gc_1204, box furnace at 4K) counted 122 inside hits of the harness's
 // 120 m ground at the walls' feet with a normal-only W&B step; in game snapshots walls on large terrain triangles make
 // such junction inside hits (counted, lit two-sided unless REF_INSIDE_DARK): aux.w there is not only the mirrored /
@@ -621,11 +623,11 @@ float3 RefEmitted(float3 hit, float3 normal, uint record_index, float3 albedo, b
   const float n_dot_l = dot(normal, toward_sun);
   float3 emitted = 0.f;
   if (n_dot_l > 0.f) {
-    emitted = RefSunLight() * n_dot_l * RefSunVisibility(RefOffset(hit, normal), normal, u, overflow);
+    emitted = RefSunLight() * n_dot_l * RefSunVisibility(LeavingOrigin(hit, normal), normal, u, overflow);
   } else if (transmittance > 0.f) {
-    emitted = RefSunLight() * (-n_dot_l * transmittance) * RefSunVisibility(RefOffset(hit, -normal), -normal, u, overflow);
+    emitted = RefSunLight() * (-n_dot_l * transmittance) * RefSunVisibility(LeavingOrigin(hit, -normal), -normal, u, overflow);
   }
-  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(RefOffset(hit, normal), normal, 128u, true, u, overflow);
+  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(LeavingOrigin(hit, normal), normal, 128u, true, u, overflow);
   return albedo * emitted;
 }
 
@@ -755,10 +757,10 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
 #endif
     const float3 albedo = HitAlbedo(hit, normal);
     const float transmittance = RefTransmittance(record_index);
-    float3 emitted = SunLit(RefOffset(hit, normal), RefOffset(hit, -normal), normal, albedo, transmittance, -1.f);
+    float3 emitted = SunLit(LeavingOrigin(hit, normal), LeavingOrigin(hit, -normal), normal, albedo, transmittance, -1.f);
     if (unseen_lights) {
       const float2 light_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
-      emitted += albedo * RefLights(RefOffset(hit, normal), normal, TORCH_LIGHT_COUNT, true, light_point, overflow);
+      emitted += albedo * RefLights(LeavingOrigin(hit, normal), normal, TORCH_LIGHT_COUNT, true, light_point, overflow);
     }
 #if defined(CONTROL_PATH_TAIL_KEPT) || defined(MUTANT_TAIL_X3)
     if (vertex == path_bounces) {

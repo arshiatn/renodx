@@ -808,16 +808,20 @@ float SurfaceOffset(float depth) {
 }
 
 // Where a path's next ray (TMin 0) starts from a surface it met at `position`: NVIDIA's start, 4 fp32 ulps of
-// max(1/1024, max |position|) along the face normal `leaving_normal` on the side the ray leaves (the back side for a ray
-// through a leaf or a sheet). src: RTXPT 1.9.0 Rtxpt/Shaders/PathTracer/PathTracerHelpers.hlsli:22-38, ComputeRayOrigin's
-// world-space overload (from Remix ray_utilities.h calculateRayOffset), at every scatter (PathTracerHandleHit.hlsli:75,
-// ShadingData.hlsli:132-135: reflection and transmission side) with TMin 0 (PathState.hlsli:266-269). Forced by our
+// max(1/1024, the error scale) along the face normal `leaving_normal` on the side the ray leaves (the back side for a ray
+// through a leaf or a sheet). src: RTXPT 1.9.0 Rtxpt/Shaders/PathTracer/PathTracerHelpers.hlsli:22-32 ComputeRayOrigin
+// (from Remix ray_utilities.h calculateRayOffset) with ShadingData's PosErrorScale(), at every scatter
+// (PathTracerHandleHit.hlsli:75, ShadingData.hlsli:132-135: reflection and transmission side) and NEE start
+// (PathTracerNEE.hlsli:181), TMin 0 (PathState.hlsli:266-269). The error scale is max |position| rounded up to bfloat16
+// (fp32's top 16 bits: never below the computed scale, at most 2^-7 above), as ShadingData stores it and every start
+// reads it (ShadingData.hlsli:47-51, SetMaterialIDAndPosErrorScale / PosErrorScale; R-1970, 12-17). Forced by our
 // inputs: `position` is the ray's origin + direction x t (RTXPT's is barycentric), and the error scale is the point's
 // alone (RTXPT adds the triangle's extent, PathTracerSurfaceBridgeDonut.hlsli:306-308; the helper binds no vertex
 // positions). R-1941 (ATN 12-16): replaces R-593's start (SurfaceOffset along the normal, then back along the incoming
 // ray), which no NVIDIA tracer has; in ATN's street recordings NVIDIA's lost no more paths (R-1941 read E).
 float3 LeavingOrigin(float3 position, float3 leaving_normal) {
-  return position + leaving_normal * (max(1.f / 1024.f, max(abs(position.x), max(abs(position.y), abs(position.z)))) * (4.f / 8388608.f));
+  const float error_scale = asfloat((asuint(max(abs(position.x), max(abs(position.y), abs(position.z)))) + 0xFFFFu) & 0xFFFF0000u);
+  return position + leaving_normal * (max(1.f / 1024.f, error_scale) * (4.f / 8388608.f));
 }
 
 // Whether the four neighbours lie on the pixel's surface (`normal`: its plane): not a corner, crack or edge, where the

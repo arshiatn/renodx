@@ -676,6 +676,118 @@ float3 PreviousLight(uint2 pixel) {
   return (previous_square_root != 0u) ? color * color : color;
 }
 
+// R-1963's start census (tests only: a recorder + probe helper built with RENODX_TW_CONTROL_DEFINES=NEE_START_CENSUS or
+// PATH_START_CENSUS, played with RENODX_TW_PATH_PROBE=8,1 and RENODX_TW_NO_REUSE=1; coord_1217\r1963_result_1217.md,
+// gate 2 C). NEE_START_CENSUS: ProbeTexel's paths count every NEE shadow ray (NEE_OCCLUDED: SunLit's, LocalLight's,
+// TorchLight's) cast at PathRadiance's unseen vertices by where it may start on the ray's face side: O R-933's
+// (SurfaceOffset), N NVIDIA's (LeavingOrigin, the start cast), Z the hit point itself, W ten times O's offset. Self: the
+// nearest hit within NEE_CENSUS_REACH along the ray is the vertex's own triangle (Z: the self-hit detector's must-fire
+// control). Past: the segment from the hit point to the start meets another triangle (W: that detector's control). Flip:
+// open from N where blocked from O. ProbeTexel writes the counts in place of light, two a channel (low + 32 x high; a
+// texel's first 31 rays): r rays + 32 self Z, g self N + 32 self O, b past N + 32 past O, a past W + 32 flips.
+// [OURS: a lab instrument, no SDK counts NEE or path starts; the 1 cm reach holds a self-intersection (ulps from the
+// start) and leaves out the own triangle's legitimate re-hit of a ray just under its true horizon (the pool normal's
+// error: met only metres out from O's or N's start); W's ten times O's offset makes starts past a surface common enough
+// for its control to fire.]
+// PATH_START_CENSUS (R-1970): the same counts for each such vertex's next ray (PathRadiance's scatter, TMin 0, the
+// leaving side) by its start: N NVIDIA's (LeavingOrigin, the start cast), O R-1941's (LeavingOrigin before R-1970: its
+// error scale not rounded up to bfloat16), Z the hit point, W ten times SurfaceOffset; a holds past W alone.
+#if defined(NEE_START_CENSUS) && defined(PATH_START_CENSUS)
+#error "NEE_START_CENSUS and PATH_START_CENSUS count into the same texel: one at a time"
+#endif
+#if (defined(NEE_START_CENSUS) || defined(PATH_START_CENSUS)) && defined(PATH_PROBE)
+#define START_CENSUS
+struct NeeCensusVertex {
+  float3 position;
+  float3 normal;
+  uint instance_id;
+  uint geometry_index;
+  uint primitive_index;
+  float3x4 object_to_world;
+};
+static NeeCensusVertex nee_census_vertex;
+static bool nee_census_on = false;
+static uint4 nee_census = 0u;
+static const float NEE_CENSUS_REACH = 0.01f;  // metres: a self-intersection lies within ulps of the start
+
+bool NeeCensusOwn(uint instance_id, uint geometry_index, uint primitive_index, float3x4 object_to_world) {
+  return instance_id == nee_census_vertex.instance_id && geometry_index == nee_census_vertex.geometry_index
+         && primitive_index == nee_census_vertex.primitive_index && all(object_to_world[0] == nee_census_vertex.object_to_world[0])
+         && all(object_to_world[1] == nee_census_vertex.object_to_world[1]) && all(object_to_world[2] == nee_census_vertex.object_to_world[2]);
+}
+
+// `weight` when the nearest alpha-passing hit from `start` along the ray, within NEE_CENSUS_REACH and `range`, is the
+// vertex's own triangle.
+uint NeeCensusSelf(float3 start, float3 direction, float range, uint instances, uint weight) {
+  RayDesc ray;
+  ray.Origin = start;
+  ray.Direction = direction;
+  ray.TMin = 0.f;
+  ray.TMax = min(range, NEE_CENSUS_REACH);
+  TRACE_NEAREST(query, ray, instances)
+  return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT
+          && NeeCensusOwn(query.CommittedInstanceID(), query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(), query.CommittedObjectToWorld3x4()))
+             ? weight
+             : 0u;
+}
+
+// `weight` when the segment from the vertex's hit point along `side` to `reach` meets an alpha-passing triangle other
+// than its own.
+uint NeeCensusPast(float3 side, float reach, uint instances, uint weight) {
+  RayDesc ray;
+  ray.Origin = nee_census_vertex.position;
+  ray.Direction = side;
+  ray.TMin = 0.f;
+  ray.TMax = reach;
+  SCENE_QUERY(RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
+  query.TraceRayInline(scene, scene_ray_flags, instances, ray);
+  while (query.Proceed()) {
+    if (!NeeCensusOwn(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(), query.CandidateObjectToWorld3x4())
+        && CANDIDATE_PASSES(query)) {
+      query.CommitNonOpaqueTriangleHit();
+    }
+  }
+  return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? weight : 0u;
+}
+#endif
+
+#if defined(NEE_START_CENSUS) && defined(PATH_PROBE)
+bool NeeCensusOccluded(float3 origin, float3 direction, float range, uint instances) {
+  const bool blocked = OCCLUDED_KIND_A(origin, direction, range, instances);
+  if (nee_census_on && (nee_census.x & 31u) < 31u) {
+    const float3 position = nee_census_vertex.position;
+    const float3 side = (dot(direction, nee_census_vertex.normal) >= 0.f) ? nee_census_vertex.normal : -nee_census_vertex.normal;
+    const float ours = SurfaceOffset(distance(position, Camera()));
+    const float3 start_ours = position + side * ours;
+    const float3 start_nvidia = LeavingOrigin(position, side);
+    nee_census += uint4(1u + NeeCensusSelf(position, direction, range, instances, 32u),
+                        NeeCensusSelf(start_nvidia, direction, range, instances, 1u) + NeeCensusSelf(start_ours, direction, range, instances, 32u),
+                        NeeCensusPast(side, distance(start_nvidia, position), instances, 1u) + NeeCensusPast(side, ours, instances, 32u),
+                        NeeCensusPast(side, 10.f * ours, instances, 1u) + ((!blocked && OCCLUDED_KIND_A(start_ours, direction, range, instances)) ? 32u : 0u));
+  }
+  return blocked;
+}
+#define NEE_OCCLUDED(origin, direction, range, instances) NeeCensusOccluded(origin, direction, range, instances)
+#else
+#define NEE_OCCLUDED(origin, direction, range, instances) OCCLUDED_KIND_A(origin, direction, range, instances)
+#endif
+
+#if defined(PATH_START_CENSUS) && defined(PATH_PROBE)
+void PathCensusStart(float3 leaving_normal, float3 direction) {
+  if (!nee_census_on || (nee_census.x & 31u) >= 31u) return;
+  const float3 position = nee_census_vertex.position;
+  const float3 start_nvidia = LeavingOrigin(position, leaving_normal);
+  const float3 start_r1941 = position + leaving_normal
+                             * (max(1.f / 1024.f, max(abs(position.x), max(abs(position.y), abs(position.z)))) * (4.f / 8388608.f));
+  nee_census += uint4(1u + NeeCensusSelf(position, direction, NEE_CENSUS_REACH, NO_GRASS_SMOKE, 32u),
+                      NeeCensusSelf(start_nvidia, direction, NEE_CENSUS_REACH, NO_GRASS_SMOKE, 1u)
+                          + NeeCensusSelf(start_r1941, direction, NEE_CENSUS_REACH, NO_GRASS_SMOKE, 32u),
+                      NeeCensusPast(leaving_normal, distance(start_nvidia, position), NO_GRASS_SMOKE, 1u)
+                          + NeeCensusPast(leaving_normal, distance(start_r1941, position), NO_GRASS_SMOKE, 32u),
+                      NeeCensusPast(leaving_normal, 10.f * SurfaceOffset(distance(position, Camera())), NO_GRASS_SMOKE, 1u));
+}
+#endif
+
 // The local lights' light on a surface the screen never saw: one of them picked by what it would give (LightArriving: its
 // colour, its shader's falloff, its angle; reservoir sampling with one number) and weighted back by its odds, if a ray
 // reaches it.
@@ -704,7 +816,7 @@ float3 LocalLight(float3 surface, float3 normal, float u) {
       u = saturate((u - odds) / max(1.f - odds, 1e-6f));
     }
   }
-  if (picked_weight <= 0.f || OCCLUDED_KIND_A(surface, picked_direction, picked_distance - min(LIGHT_CLEARANCE, 0.5f * picked_distance), NO_GRASS_SMOKE)) {
+  if (picked_weight <= 0.f || NEE_OCCLUDED(surface, picked_direction, picked_distance - min(LIGHT_CLEARANCE, 0.5f * picked_distance), NO_GRASS_SMOKE)) {
     return 0.f;
   }
   return picked * (total / picked_weight);
@@ -719,7 +831,7 @@ float3 SunLit(float3 surface, float3 behind, float3 normal, float3 albedo, float
   const float sun_share = (n_dot_l > 0.f) ? n_dot_l : (-n_dot_l * transmittance);
   if (toward_sun.w == 0.f || sun_share <= 0.f || light_kept[1].w <= 0.f) return 0.f;
   if (visibility >= 0.f) return albedo * light_kept[1].rgb * (sun_share * visibility);
-  if (OCCLUDED_KIND_A((n_dot_l > 0.f) ? surface : behind, toward_sun.xyz, 1.0e4f, NO_GRASS_SMOKE)) return 0.f;
+  if (NEE_OCCLUDED((n_dot_l > 0.f) ? surface : behind, toward_sun.xyz, 1.0e4f, NO_GRASS_SMOKE)) return 0.f;
   return albedo * light_kept[1].rgb * sun_share;
 }
 
@@ -785,7 +897,7 @@ float3 TorchLight(float3 surface, float3 normal, uint4 seed) {
       }
     }
     RTXDI_FinalizeResampling(kept, 1.f, 1.f);
-    if (kept.weightSum <= 0.f || OCCLUDED_KIND_A(surface, kept_direction, kept_distance - min(LIGHT_CLEARANCE, 0.5f * kept_distance), NO_GRASS_SMOKE)) {
+    if (kept.weightSum <= 0.f || NEE_OCCLUDED(surface, kept_direction, kept_distance - min(LIGHT_CLEARANCE, 0.5f * kept_distance), NO_GRASS_SMOKE)) {
       return 0.f;
     }
     return kept_light * kept.weightSum;
@@ -875,6 +987,10 @@ float3 ScreenSky(float3 world, float3 normal) {
 // builds) rt_lights' torch light at `pixel` where its tile listed every light reaching it: no rays.
 float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo, uint4 light_seed) {
   const float visibility = ((path_flags & PATH_SUN_TRACED) != 0u) ? traced_visibility[pixel] : -1.f;
+  // R-933's start for its sun and torch rays, where the paths' unseen vertices start theirs at NVIDIA's (PathRadiance,
+  // R-1963). [OURS, kept: it stands for the screen pixel's own light, whose traced sun visibility and torch light
+  // (rt_trace, rt_lights) start at that pixel's RayOrigin, and rt_cache_fill passes the pixel's depth-buffer point
+  // itself, so its start follows the primary's (R-1946 P1 / P2, ATN's)]
   const float3 surface = world + normal * SurfaceOffset(distance(world, Camera()));
   float3 light_leaving = SunLit(surface, world, normal, albedo, 0.f, visibility) + albedo * ScreenSky(world, normal);
   if (TORCH_LIGHT_IN_PATHS && (path_flags & PATH_LOCAL_LIGHTS) != 0u) {
@@ -1261,12 +1377,6 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     if (vertex > PATH_BOUNCES) break;
 #endif
     const float3 albedo = HitAlbedo(position, normal);
-    // [OURS] kept (R-1941's promotion, Fable check S8 item 2): the vertex's NEE starts (UnseenLight's sun and torch rays,
-    // `behind` through a leaf) stay R-933's SurfaceOffset along the normal, while RTXPT starts its NEE rays with the same
-    // ComputeRayOrigin as the next ray (PathTracer/PathTracerNEE.hlsli:181, TMin 0). Reason: ATN's 12-16 answer moved the
-    // path starts; the NEE start is its own row with its own bars and data before it moves.
-    const float offset = SurfaceOffset(distance(position, Camera()));
-    const float3 surface = position + normal * offset;
 #if defined(PATH_PROBE)
     if (ProbeFurnace()) {
       const uint albedo_code = (probe_mode >> 16) & 0xFFu;
@@ -1287,13 +1397,28 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // as often): green light under the trees.
     const uint record_flags = records[record_index].z >> 16;
     const float transmittance = ((record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED) ? LEAF_TRANSMITTANCE : (((record_flags & RECORD_THIN) != 0u) ? THIN_TRANSMITTANCE : 0.f);
-    const float3 behind = position - normal * offset;
-    const float3 emitted = UnseenLight(surface, behind, normal, albedo, transmittance,
+    // The vertex's NEE rays (UnseenLight's sun and torch shadow rays, TMin 0) start at NVIDIA's start on the light's face
+    // side: along the normal, and along -normal toward a sun behind a leaf or a sheet (SunLit picks by N.L; LightArriving
+    // gives no light from behind). src: RTXPT 1.9.0 PathTracer/PathTracerNEE.hlsli:173-188 ComputeVisibilityRay:
+    // ComputeRayOrigin(posW, faceNCorrected x sign(N.L), PosErrorScale()), TMin 0, the next ray's start (LeavingOrigin,
+    // rt_scene.hlsli, with its forced deviations). [OURS: the lights' falloff, angle and ReGIR cell are taken at the start,
+    // not at posW (PathTracerNEE.hlsli:120, :135): 4 fp32 ulps of |p| from the hit, the size of its own rounding, so the
+    // same surface point to fp32 precision.] R-1963: replaces R-933's start (SurfaceOffset along the normal).
+#if defined(START_CENSUS)
+    const NeeCensusVertex census_vertex = {position, normal, query.CommittedInstanceID(), query.CommittedGeometryIndex(),
+                                           query.CommittedPrimitiveIndex(), query.CommittedObjectToWorld3x4()};
+    nee_census_vertex = census_vertex;
+    nee_census_on = probe_running;
+#endif
+    const float3 emitted = UnseenLight(LeavingOrigin(position, normal), LeavingOrigin(position, -normal), normal, albedo, transmittance,
                                        uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u))
 #if defined(MUTANT_SHORT_NO_DIRECT)
                            * (screen_route ? 1.f : 0.f)
 #endif
         ;
+#if defined(NEE_START_CENSUS) && defined(PATH_PROBE)
+    nee_census_on = false;
+#endif
     // R-117 (b) (gi_route_1208.md 3.1, ATN Q50), Sky Light at Path End: the tail's open share. At the last vertex the path
     // adds its surface's base colour x KeptShade, the light of an open surface in shade (ATN's debug29 unseen-surface
     // model); inside a closed space the truth is ~0 (closed harness boxes x9.46 at 1 bounce). V: the ray the loop traces
@@ -1387,6 +1512,10 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #else
     direction = CosineDirection(leaving_normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                 Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
+#endif
+#if defined(PATH_START_CENSUS) && defined(PATH_PROBE)
+    PathCensusStart(leaving_normal, direction);
+    nee_census_on = false;
 #endif
   }
   // The first unseen surface's light feeds the cache once the sun's light is known (the game's, or learned).
@@ -2585,7 +2714,11 @@ void ProbeTexel(uint2 id) {
     sum += value;
   }
   probe_running = false;
+#if defined(START_CENSUS)
+  bounce[id] = float4(nee_census);
+#else
   bounce[id] = float4(sum / max(valid, 1.f) - float3(0.f, 0.f, left_marks / 64.f), valid / rays);
+#endif
 }
 #endif
 
