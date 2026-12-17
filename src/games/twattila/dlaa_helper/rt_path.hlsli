@@ -371,7 +371,8 @@ static const uint REUSE_MAX_AGE = 30u;
 // candidate as before), CONTROL_SUN_TURN_GRADIENT (X20, rt_trace.cs_6_5.hlsl: the sun spots' turn as gradient noise
 // under RR too); lab arm AO_TURN_WHITE (rt_trace's AO turn as white noise under RR, G6);
 // CONTROL_SER_FIRST_HINT (X13, PathRadiance), CONTROL_LAMP_FLOOR_UNLIT (LAMP 1 MM RULE, ReuseTexel),
-// CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel), CONTROL_PATH_ONE_UNSEEN_HELD / CONTROL_PATH_ONE_TEXEL_HELD
+// CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel), MUTANT_REFLECT_REREAD_LONG_ONLY (tests only, B-7's must-fail:
+// ReflectPixel re-reads a reused sample only past the reach), CONTROL_PATH_ONE_UNSEEN_HELD / CONTROL_PATH_ONE_TEXEL_HELD
 // (D-2, UNSEEN_IN_GROUP / TEXEL_READ_AGAIN; both: today's bytes); tests only, D-2's mutants that must change the
 // picture: MUTANT_D2_SLOT (PathRadiance), MUTANT_D2_ORIGIN / MUTANT_D2_POSITION (PathTraceTexel);
 // CONTROL_CACHE_FIRST_EMPTY (D-18: CacheFind's empty-slot exit, CacheClaim without its find,
@@ -3717,6 +3718,10 @@ void ReflectPixel(uint2 id) {
       float3 light_now;
 #if defined(CONTROL_CONTACT_SHADE)
       if (HitLight(bounce.hit, bounce.hit_normal, light_now, hit_distance >= CacheCellSize(bounce.hit))) {
+#elif defined(MUTANT_REFLECT_REREAD_LONG_ONLY)
+      // Tests only (B-7's must-fail arm): R-938's rule wrongly put on the re-read (opus_r938_check A5): a sample within
+      // the reach keeps the Light Bounce's stored light.
+      if (hit_distance > CacheReach(bounce.hit) && HitLight(bounce.hit, bounce.hit_normal, light_now, true)) {
 #else
       if (HitLight(bounce.hit, bounce.hit_normal, light_now, hit_distance > CacheReach(bounce.hit))) {
 #endif
