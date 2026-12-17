@@ -452,6 +452,7 @@
 - [ ] 12-17 06:4x: R-1952 analysis + fix lane (Opus xHigh): INVALID causes, slowdown bisect, fix on r1952_fix_1217 to A's speed with equal output, re-run needed rows; U9-0 merge only after PASS; if A's speed needs a picture change -> options to ATN. Owner: coord.
 - [ ] 12-17 06:4x: R-1931 rev 3.1 (Fable) -> Opus spot check of S16's KAT -> A4 judge + job (Opus High, Fable checks judge + bars); A1 Z++ arms + A3 Z++ KATs after rev 3.1; STZ / TZs after ATN's Q6 (a); merge nls_h_1217 into nls_1217. Owner: coord.
 - [ ] 12-17 06:4x: R-955 job scripts (Opus Medium, dry runs) + judge re-freeze on ce6acc5f, then one Opus re-check of the judge diff + design diff (154 lines vs .before_m4_1217); R-1942's GI reprojection -> 6a after its re-check. Owner: coord.
+- [x] 12-17 06:4x: R-938: chain ran after the quiet lock (jobs_selftest exit 0 06:40); B-7 STOPPED 06:42 exit 8 at row 14 b7s_rec: recording frame_28 has no complete.txt (30-frame run, RECORD_AT 28, FRAMES 2) -> B-7 proof INVALID; rows 1-13 read PASS but each printed harness 'SOME FAILED (5 failed)'; B-6 sky-on not started. Fix lane RUNNING (Opus High: cause, fix, one proof row, relaunch chain); R-1956: x86 divinity2 build + run.ps1 x86 / amd64 GPU tests RUNNING (Opus Medium), then result section 7 + merge into atn-mods Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
