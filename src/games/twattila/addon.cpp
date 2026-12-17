@@ -2339,6 +2339,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   if (auto& campaign_frames = twattila::frame_history::campaign_frames; campaign_frames.load(std::memory_order_relaxed) != 0) {
     campaign_frames.fetch_sub(1, std::memory_order_relaxed);
   }
+  // FSR's view-space unit (Shared::metres_per_unit), as Warhammer III's: a campaign unit is 1 / campaign_metre metres.
+  twattila::dlaa_bridge::bridge.metres_per_unit = 1.f / twattila::rt_scene::internal::RangeScale();
   twattila::light_bounce::Update(swapchain, twattila::lighting_settings::LightBounceSliders(shader_injection));
   twattila::particle_layer::Update(swapchain);
   // Before any setting is read this frame: DLSS never starts on another vendor's GPU, a saved DLSS or a preset's is XeSS
@@ -4801,6 +4803,11 @@ bool AttachAddon() {
     host.flushes_unit_captures = twattila::graphics_hooks::PacksHooked;
   }
   host.scene_release = true;
+  // Giza's pyramid in the packs: the campaign map's model (settlements\wonders\pyramide_wonder) 6.22 units tall and 7.91
+  // wide, the battle's (buildings\pyramid, true to the real one) 147 m and 221 m: 0.042 and 0.036 units a metre (the
+  // models' own sizes; their placed scale not yet read from a campaign frame). motion.hlsli's PlacementScale takes about
+  // a twentieth, from the camera's planes.
+  host.campaign_metre = 0.04f;
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, host);
   twattila::rt_scene::InstallCutOuts(0xF79BFB14, UNIT_CUT_OUT_PIXEL_SHADERS);  // rigidcommon ps30_shadow_alpha_test
   for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {

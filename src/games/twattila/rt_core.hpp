@@ -489,7 +489,8 @@ struct Host {
   bool keep_placed = false;
   // A light draw's colour to light in the rays (the paths): times the game's light shader's own scale of its diffuse.
   float local_light_scale = 1.f;
-  // A metre in the campaign map's world units, for the rays' ranges (frame_history::campaign_frames; 1: as in a battle).
+  // A metre in the campaign map's world units, for the rays' ranges and the lights' radius (frame_history::campaign_frames;
+  // 1: as in a battle).
   float campaign_metre = 1.f;
   // Pixel shaders (sorted) that discard by their instance's fade, and the row (0: off) that leaves such instances out of the
   // rays (SceneShader::faded_rows_shader). Null: no such rule.
@@ -4024,7 +4025,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .compact = runtime.compact,
       .new_sets = new_sets,
       .new_set_data = new_set_data,
-      .light_size = runtime.settings.light_size,
+      .light_size = runtime.settings.light_size * RangeScale(),
       .shadow_rays = runtime.settings.shadow_rays,
       .sway_range = runtime.settings.sway_range,
       .grass_shadow_range = runtime.settings.grass_shadow_range,
