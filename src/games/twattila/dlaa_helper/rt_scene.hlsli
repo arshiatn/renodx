@@ -948,7 +948,8 @@ static const uint DIM_REFLECT_MERGE = 20u << 12;     // a neighbour's reservoir 
 static const uint DIM_SEEN_LIGHTS = 21u << 12;       // HitLight's SeenDiffuseLight picks (0 / 1): lanes the hit's bits, no frame
 static const uint DIM_SUN_DISK = 22u << 12;          // rt_trace: a ray's point of the sun's disk (ray x 2 + 0 / 1)
                                                      // under RR its spots' turn (+ 2048)
-static const uint DIM_AO_JITTER = 23u << 12;         // rt_trace: Ray-Traced AO's band jitter (+ 1: AO_TURN_WHITE)
+static const uint DIM_AO_JITTER = 23u << 12;         // rt_trace: Ray-Traced AO's band jitter (+ 1: AO_TURN_WHITE;
+                                                     // + 2 + ray x 2 + 0 / 1: R-1931's W arm, NRD_SAMPLER_ARMS)
 static const uint DIM_LIGHT_DISK = 24u << 12;        // rt_lights: a ray's point of a light's disk (light x 16 + ray x 2 + 0 / 1)
                                                      // under RR its X20 threshold (+ 2048 + light) and turn (+ 2176)
 static const uint DIM_LIGHT_IMPORTANCE = 25u << 12;  // rt_lights: the importance picks' start (lanes the 8 x 8 block's)
@@ -996,5 +997,9 @@ float3 CosineDirection(float3 normal, float u, float v) {
   const float angle = 6.2831853f * v;
   return normalize(tangent * (radius * cos(angle)) + bitangent * (radius * sin(angle)) + normal * sqrt(saturate(1.f - u)));
 }
+
+#if defined(NRD_SAMPLER_ARMS)
+#include "./rt_nrd_sampler.hlsli"
+#endif
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_HLSLI_

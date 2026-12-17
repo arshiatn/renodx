@@ -56,8 +56,18 @@ void main(uint3 id : SV_DispatchThreadID) {
   float hit_sum = 0.f;
   [loop]
   for (uint index = 0; index < rays; ++index) {
+#if defined(NRD_SAMPLER_ARMS)
+    // R-1931's Light Bounce site in this mode too (rt_nrd_sampler.hlsli): under REBLUR its arm's pair, else today's
+    // [OURS: the design names rt_path.hlsli's paths; this mode is a player's setting too (ATN 12-16: every setting)].
+    const float2 bounce_pair = NrdLanePoint(NRD_SITE_BOUNCE, 0u, (flags & NRD_BOUNCE) != 0u, id.xy, uint2(bounce_width, bounce_height), index, rays,
+                                            DIM_BOUNCE_DIRECTION + index * 2u,
+                                            float2(Random(uint4(id.xy, frame, DIM_BOUNCE_DIRECTION + index * 2u)),
+                                                   Random(uint4(id.xy, frame, DIM_BOUNCE_DIRECTION + index * 2u + 1u))));
+    const float3 direction = CosineDirection(normal, bounce_pair.x, bounce_pair.y);
+#else
     const float3 direction = CosineDirection(normal, Random(uint4(id.xy, frame, DIM_BOUNCE_DIRECTION + index * 2u)),
                                              Random(uint4(id.xy, frame, DIM_BOUNCE_DIRECTION + index * 2u + 1u)));
+#endif
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;

@@ -143,7 +143,14 @@
 #endif
 #undef SUN_DISK_WHITE
 #undef SUN_DISK_GRADIENT
+#if defined(NRD_SAMPLER_ARMS)
+        // R-1931's sun site (rt_nrd_sampler.hlsli): under SIGMA its arm's point, else `disk`.
+        toward = normalize(toward + DiskPoint(toward, sun_cone,
+                                              NrdLanePoint(NRD_SITE_SUN, 0u, (flags & NRD_SUN) != 0u, id.xy, uint2(width, height), ray, rays,
+                                                           DIM_SUN_DISK + ray * 2u, disk)));
+#else
         toward = normalize(toward + DiskPoint(toward, sun_cone, disk));
+#endif
       }
       const float3 spot = (rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f;
       // Off along the normal and toward the sun; where not planar toward the camera. Grass apart, over the ray's first
