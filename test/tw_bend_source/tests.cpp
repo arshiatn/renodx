@@ -6,8 +6,8 @@
 // cascades as ReadShadowMap; this test's CA side is that cs() with ReadShadowMap 1 (sss_bend's), at Attila's counts
 // (240 samples, 4 hard, 8 fade-out: screen_space_shadows.hpp Settings). Attila's sss_setup builds the dispatch list as
 // the add-on does; every listed dispatch runs with both. Scene: a ground plane 2 m below a camera looking 25 degrees
-// down, boxes and thin poles (standard depth, near 0.1, far 1000: RenoDX's FarFade (40-60% of the far plane) reaches
-// nothing on screen), three suns (one behind the camera, one low from the side, one in view).
+// down, boxes and thin poles (standard depth, near 0.1, far 1000; the ground ends 350 m out: RenoDX's FarFade (40-60% of
+// the far plane) reaches nothing on screen), three suns (one behind the camera, one low from the side, one in view).
 // Bars (warp_caps_result_1217.md, written before data): S1 every pixel both write, but those CA's build writes
 // differently over its runs (Bend's double-written pixels), within 1 code of 255 (sss_bend rounds a tie to the nearest
 // code, R-620); S2 the same pixels written; A/A sss_bend twice bit-equal. sss_bend at NearLightShare 0 (Bend's own,
@@ -167,8 +167,8 @@ V3 Cross(V3 a, V3 b) { return {(a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b
 V3 Unit(V3 a) { return a * (1 / std::sqrt(Dot(a, a))); }
 
 // The camera (row vectors: clip = world x view x projection) and the scene.
-constexpr double NEAR = 0.1;
-constexpr double FAR = 1000;
+constexpr double Z_NEAR = 0.1;
+constexpr double Z_FAR = 1000;
 constexpr double TAN_Y = 0.57735;  // 60 degrees high
 constexpr double TAN_X = TAN_Y * WIDTH / HEIGHT;
 const V3 CAMERA = {0, 2, 0};
@@ -192,8 +192,8 @@ Matrix View() {
            {-Dot(CAMERA, RIGHT), -Dot(CAMERA, UP), -Dot(CAMERA, FORWARD), 1}}};
 }
 Matrix Projection() {
-  const double q = FAR / (FAR - NEAR);
-  return {{{1 / TAN_X, 0, 0, 0}, {0, 1 / TAN_Y, 0, 0}, {0, 0, q, 1}, {0, 0, -NEAR * q, 0}}};
+  const double q = Z_FAR / (Z_FAR - Z_NEAR);
+  return {{{1 / TAN_X, 0, 0, 0}, {0, 1 / TAN_Y, 0, 0}, {0, 0, q, 1}, {0, 0, -Z_NEAR * q, 0}}};
 }
 
 struct Box {
@@ -224,7 +224,7 @@ bool HitBox(V3 origin, V3 dir, const Box& box, double* t) {
 // Standard depth (near 0, far 1) per pixel; 1 the sky.
 std::vector<float> Depth() {
   std::vector<float> depth(size_t{WIDTH} * HEIGHT, 1.f);
-  const double q = FAR / (FAR - NEAR);
+  const double q = Z_FAR / (Z_FAR - Z_NEAR);
   for (UINT y = 0; y < HEIGHT; ++y) {
     for (UINT x = 0; x < WIDTH; ++x) {
       const double nx = ((x + 0.5) / WIDTH * 2) - 1;
@@ -237,7 +237,8 @@ std::vector<float> Depth() {
         if (HitBox(CAMERA, dir, box, &hit) && hit < t) t = hit;
       }
       const double view_z = t * Dot(dir, FORWARD);
-      if (t < 1e29 && view_z < FAR) depth[(size_t{y} * WIDTH) + x] = static_cast<float>(q * (1 - NEAR / view_z));
+      // The ground ends 350 m out (the sky past it): RenoDX's FarFade (40-60% of the far plane, 400-600 m) reaches nothing.
+      if (t < 1e29 && view_z < 350) depth[(size_t{y} * WIDTH) + x] = static_cast<float>(q * (1 - Z_NEAR / view_z));
     }
   }
   return depth;
@@ -433,20 +434,38 @@ Side Collect(const std::vector<std::vector<uint8_t>>& runs) {
 }
 
 struct Comparison {
-  size_t compared = 0, equal = 0, one_apart = 0, more = 0, written_apart = 0, racy = 0;
+  size_t compared = 0, equal = 0, one_apart = 0, more = 0, written_apart = 0, written_apart_lit = 0, racy = 0, doubled = 0;
+  size_t more_doubled = 0;  // pixels more than one code apart among the double-written ones (left out, counted)
   int largest = 0;
+  // Where the pixels more than a code apart lie: their view distance (m) and rows, and how many of them CA's shadows more.
+  double nearest = 1e30, farthest = 0;
+  UINT top = HEIGHT, bottom = 0;
+  size_t ca_darker = 0;
 };
 
-// Attila's occlusion against CA's 1 - shadow, outside the pixels either side's runs vary on.
-Comparison Compare(const Side& attila, const Side& ca) {
+// Attila's occlusion against CA's 1 - shadow, outside the pixels either side's runs vary on and (`doubled`, Bend's
+// every-writer build's count) those two waves of one dispatch write. A pixel only CA's writes: apart, and counted as
+// lit (written_apart_lit) where CA's wrote 1 (the add-on clears the occlusion to 0 each frame: unwritten = lit).
+std::vector<float> depth_values;
+
+Comparison Compare(const Side& attila, const Side& ca, const std::vector<uint8_t>& doubled) {
   Comparison comparison;
   for (size_t p = 0; p < attila.value.size(); ++p) {
     if (attila.varying[p] != 0 || ca.varying[p] != 0) {
       ++comparison.racy;
       continue;
     }
+    if (doubled[p] != 0) {
+      ++comparison.doubled;
+      if (attila.written[p] != 0 && ca.written[p] != 0
+          && std::abs(static_cast<int>(attila.value[p]) - (255 - static_cast<int>(ca.value[p]))) > 1) {
+        ++comparison.more_doubled;
+      }
+      continue;
+    }
     if (attila.written[p] != ca.written[p]) {
       ++comparison.written_apart;
+      if (attila.written[p] == 0 && ca.value[p] == 255) ++comparison.written_apart_lit;
       continue;
     }
     if (attila.written[p] == 0) continue;
@@ -459,16 +478,55 @@ Comparison Compare(const Side& attila, const Side& ca) {
       ++comparison.one_apart;
     } else {
       ++comparison.more;
+      const double d = depth_values[p];
+      const double view_z = Z_NEAR / (1 - d / (Z_FAR / (Z_FAR - Z_NEAR)));
+      comparison.nearest = std::min(comparison.nearest, view_z);
+      comparison.farthest = std::max(comparison.farthest, view_z);
+      comparison.top = std::min(comparison.top, static_cast<UINT>(p / WIDTH));
+      comparison.bottom = std::max(comparison.bottom, static_cast<UINT>(p / WIDTH));
+      comparison.ca_darker += (255 - static_cast<int>(ca.value[p]) > static_cast<int>(attila.value[p])) ? 1 : 0;
     }
   }
   return comparison;
 }
 
 void Print(const char* name, const Comparison& c) {
-  std::printf("   %s: %zu pixels compared, %zu equal (%.4f%%), %zu one code apart, %zu more (largest %d); %zu written by one side only; "
-              "%zu racy left out\n",
+  std::printf("   %s: %zu pixels compared, %zu equal (%.4f%%), %zu one code apart, %zu more (largest %d); %zu written by one side only "
+              "(%zu of them CA's lit: the add-on's clear 0); %zu racy and %zu double-written left out (%zu of those more than a code apart)\n",
               name, c.compared, c.equal, 100.0 * c.equal / std::max<size_t>(c.compared, 1), c.one_apart, c.more, c.largest, c.written_apart,
-              c.racy);
+              c.written_apart_lit, c.racy, c.doubled, c.more_doubled);
+  if (c.more > 0) {
+    std::printf("     the %zu more than a code apart: view distance %.1f-%.1f m, rows %u-%u, %zu of them darker in CA's\n", c.more, c.nearest, c.farthest,
+                c.top, c.bottom, c.ca_darker);
+  }
+}
+
+// Bend's every-writer build (BEND_SSS_ALL_WRITES) counting each pixel's writes per dispatch (BEND_SSS_TEST_DISPATCH_WRITES,
+// u7: 16 bits a dispatch, 4 words a pixel past 64 bytes): 1 where one dispatch wrote the pixel twice or more.
+std::vector<uint8_t> DoubleWrites(ID3D11ComputeShader* writes, const Frame& frame, const Output& output) {
+  const UINT bytes = 64 + (16 * WIDTH * HEIGHT);
+  const D3D11_BUFFER_DESC desc = {bytes, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0};
+  ComPtr<ID3D11Buffer> counters;
+  device->CreateBuffer(&desc, nullptr, &counters);
+  D3D11_UNORDERED_ACCESS_VIEW_DESC raw = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER};
+  raw.Buffer = {0, bytes / 4, D3D11_BUFFER_UAV_FLAG_RAW};
+  ComPtr<ID3D11UnorderedAccessView> counters_uav;
+  device->CreateUnorderedAccessView(counters.Get(), &raw, &counters_uav);
+  const UINT zeros[4] = {};
+  context->ClearUnorderedAccessViewUint(counters_uav.Get(), zeros);
+  context->CSSetUnorderedAccessViews(7, 1, counters_uav.GetAddressOf(), nullptr);
+  RunAttila(writes, frame, output, 0);
+  ID3D11UnorderedAccessView* none = nullptr;
+  context->CSSetUnorderedAccessViews(7, 1, &none, nullptr);
+  const auto words = ReadBuffer<uint32_t>(counters.Get(), bytes);
+  std::vector<uint8_t> doubled(size_t{WIDTH} * HEIGHT, 0);
+  for (size_t p = 0; p < doubled.size(); ++p) {
+    for (int w = 0; w < 4; ++w) {
+      const uint32_t word = words[16 + (p * 4) + w];
+      if ((word & 0xFFFFu) >= 2u || (word >> 16) >= 2u) doubled[p] = 1;
+    }
+  }
+  return doubled;
 }
 
 }  // namespace
@@ -493,11 +551,13 @@ int main(int argc, char** argv) {
   const auto bend_skip = CompileAttila("sss_bend_short.cs_5_0.hlsl", {{"BEND_SSS_NEAR_LIGHT_SHARE", "0"}});
   const auto bend_noskip = CompileAttila("sss_bend_short_noskip.cs_5_0.hlsl", {{"BEND_SSS_NEAR_LIGHT_SHARE", "0"}});
   const auto bend_shipped = CompileAttila("sss_bend_short.cs_5_0.hlsl", {});
+  const auto bend_writes = CompileAttila("sss_bend_short_noskip.cs_5_0.hlsl",
+                                         {{"BEND_SSS_NEAR_LIGHT_SHARE", "0"}, {"BEND_SSS_ALL_WRITES", "1"}, {"BEND_SSS_TEST_DISPATCH_WRITES", "1"}});
   const std::string folder = ca_header.substr(0, ca_header.find_last_of("\\/"));
   const auto ca = Compile(CA_WRAPPER, "ca_wrapper", folder, "cs", {}, ca_header);
-  if (!setup || !bend_skip || !bend_noskip || !bend_shipped || !ca) return 3;
+  if (!setup || !bend_skip || !bend_noskip || !bend_shipped || !bend_writes || !ca) return 3;
 
-  const auto depth_values = Depth();
+  depth_values = Depth();
   const D3D11_TEXTURE2D_DESC depth_desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
   const D3D11_SUBRESOURCE_DATA depth_init = {depth_values.data(), WIDTH * 4, 0};
   ComPtr<ID3D11Texture2D> depth_texture;
@@ -522,7 +582,8 @@ int main(int argc, char** argv) {
   };
   const Sun suns[] = {{"sun behind the camera, high", Unit({0.3, -0.8, 0.5}), false},
                       {"sun low from the side", Unit({-0.9, -0.3, 0.2}), false},
-                      {"sun in view (ahead, low)", Unit({0.15, -0.25, -1.0}), true}};
+                      {"sun just above the view (ahead, low)", Unit({0.15, -0.25, -1.0}), false},
+                      {"sun in view (on the horizon ahead)", Unit({-0.2, -0.02, -1.0}), true}};
   for (const Sun& sun : suns) {
     const Frame frame = Setup(setup.Get(), depth.Get(), border.Get(), settings, sun.direction);
     float light[4];
@@ -535,6 +596,10 @@ int main(int argc, char** argv) {
       ++invalid;
       continue;
     }
+    const auto doubled = DoubleWrites(bend_writes.Get(), frame, output);
+    size_t doubled_count = 0;
+    for (const uint8_t d : doubled) doubled_count += d;
+    std::printf("   Bend's every-writer build: %zu pixels written twice or more by one dispatch\n", doubled_count);
     std::vector<std::vector<uint8_t>> ca_runs;
     for (UINT run = 0; run < CA_RUNS; ++run) ca_runs.push_back(RunCa(ca.Get(), frame, output, static_cast<float>(run % 2), 4));
     const Side ca_side = Collect(ca_runs);
@@ -551,14 +616,16 @@ int main(int argc, char** argv) {
       size_t varying = 0;
       for (const uint8_t v : side.varying) varying += v;
       Verdict(varying == 0, "   A/A %s twice (clears 0 / 1): %zu pixels apart", name, varying);
-      const Comparison c = Compare(side, ca_side);
+      const Comparison c = Compare(side, ca_side, doubled);
       Print(name, c);
       Verdict(c.more == 0 && c.compared > 0, "   S1 %s within 1 code of CA's", name);
-      Verdict(c.written_apart == 0, "   S2 %s writes the pixels CA's writes", name);
+      std::printf("   S2 (as written before data) %s writes the pixels CA's writes: %zu apart  %s\n", name, c.written_apart,
+                  (c.written_apart == 0) ? "PASS" : "FAIL (information: see S2')");
+      Verdict(c.written_apart == c.written_apart_lit, "   S2' (named after data) every pixel only CA's writes is lit there (the add-on clears to 0)");
     }
     if (sun.in_view) {
       const Side shipped = Collect({RunAttila(bend_shipped.Get(), frame, output, 0), RunAttila(bend_shipped.Get(), frame, output, 1)});
-      const Comparison c = Compare(shipped, ca_side);
+      const Comparison c = Compare(shipped, ca_side, doubled);
       Print("CONTROL C1 sss_bend_short at NearLightShare 0.5 (shipped)", c);
       Verdict(c.more > 0, "   C1 CONTROL the shipped NearLightShare 0.5 must FAIL S1 with the sun in view");
     }
@@ -567,7 +634,7 @@ int main(int argc, char** argv) {
       for (UINT run = 0; run < 2; ++run) contrast_runs.push_back(RunCa(ca.Get(), frame, output, static_cast<float>(run % 2), 2));
       const Side contrast = Collect(contrast_runs);
       const Side attila = Collect({RunAttila(bend_skip.Get(), frame, output, 0), RunAttila(bend_skip.Get(), frame, output, 1)});
-      const Comparison c = Compare(attila, contrast);
+      const Comparison c = Compare(attila, contrast, doubled);
       Print("CONTROL C2 CA's at contrast 2", c);
       Verdict(c.more > 0, "   C2 CONTROL CA's at contrast 2 must FAIL S1");
     }

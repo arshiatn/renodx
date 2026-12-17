@@ -475,6 +475,8 @@ struct Reference {
   // Information (added after the first run's data, named in the result): the same rays against the room's exact planes
   // (no depth buffer, no thickness, no texel offsets), a hit counted where it lies on screen, its surface's light.
   std::vector<double> exact;
+  // Information: `exact` within the trace's own radius (its cap of a quarter of the view's height, as metres at the texel).
+  std::vector<double> exact_capped;
 };
 
 // The room's surfaces (Room's), exactly: the nearest hit of a ray from `origin` (0 none), its distance in *t.
@@ -519,7 +521,8 @@ int SurfaceOf(V3 p, double size) {
 // RAYS cosine-weighted rays per reference texel against the prepared level 0 (see the file's head); `seed` per texel.
 Reference MakeReference(const Prepared& prepared, double radius, uint32_t seed, double size, bool pole) {
   const size_t count = size_t{TRACE_WIDTH} * TRACE_HEIGHT;
-  Reference reference = {std::vector<double>(count, 0.0), std::vector<double>(count, 0.0), std::vector<double>(count, 0.0)};
+  Reference reference = {std::vector<double>(count, 0.0), std::vector<double>(count, 0.0), std::vector<double>(count, 0.0),
+                         std::vector<double>(count, 0.0)};
   // Room's lights' luminance by id (4: the back wall's).
   const std::array<double, 5> lights = {0, Luminance(2, 1.2, 0.6), Luminance(0.25, 0.25, 0.25), Luminance(0.02, 0.02, 0.02),
                                         Luminance(0.08, 0.1, 0.12)};
@@ -551,6 +554,10 @@ Reference MakeReference(const Prepared& prepared, double radius, uint32_t seed, 
         double any = 0;
         double front = 0;
         double exact = 0;
+        double exact_capped = 0;
+        // light_bounce_trace.hlsli: radius_texels = min(radius x pixels per metre / scale, a quarter of the view's height).
+        const double pixels_per_metre = 0.5 * HEIGHT / B / distance / SCALE;
+        const double capped_radius = std::min(radius, 0.25 * TRACE_HEIGHT / pixels_per_metre);
         for (int ray = 0; ray < RAYS; ++ray) {
           const double r1 = uniform(rng);
           const double r2 = uniform(rng);
@@ -560,7 +567,10 @@ Reference MakeReference(const Prepared& prepared, double radius, uint32_t seed, 
           const int exact_surface = RoomHit(p + (n * (1e-4 * distance)), dir, size, pole, &exact_t);
           int ex = 0;
           int ey = 0;
-          if (exact_surface != 0 && exact_t <= radius && texel_of(p + (dir * exact_t), &ex, &ey)) exact += lights[exact_surface];
+          if (exact_surface != 0 && exact_t <= radius && texel_of(p + (dir * exact_t), &ex, &ey)) {
+            exact += lights[exact_surface];
+            if (exact_t <= capped_radius) exact_capped += lights[exact_surface];
+          }
           double s = texel_per_distance * distance;  // one texel away: the texel itself is no source
           while (s <= radius) {
             const V3 q = p + (dir * s);
@@ -585,6 +595,7 @@ Reference MakeReference(const Prepared& prepared, double radius, uint32_t seed, 
         reference.any[i] = any / RAYS;
         reference.front[i] = front / RAYS;
         reference.exact[i] = exact / RAYS;
+        reference.exact_capped[i] = exact_capped / RAYS;
       }
     }
   };
@@ -665,7 +676,9 @@ int main(int argc, char** argv) {
                                            &emitter_mutated));
   const auto darker = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", {"bounce += light * share;", "bounce += 0.8f * light * share;"},
                                           &scale_mutated));
-  if (!passes.prepare || !passes.levels || !passes.trace || !emitter || !darker) return 3;
+  bool cap_mutated = false;
+  const auto uncapped = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", {"0.25f * viewport.y", "1e9f"}, &cap_mutated));
+  if (!passes.prepare || !passes.levels || !passes.trace || !emitter || !darker || !uncapped || !cap_mutated) return 3;
   std::printf("controls' source text found: emitter %s, x 0.8 %s\n", emitter_mutated ? "yes" : "NO", scale_mutated ? "yes" : "NO");
   if (!emitter_mutated || !scale_mutated) ++invalid;
 
@@ -724,6 +737,8 @@ int main(int argc, char** argv) {
       if (cell.gated && !cell.backface) {
         const Score exact = Compare(mean, reference.exact);
         std::printf("     (information) against the exact-plane reference: bias %+.4f, L1 %.4f\n", exact.bias, exact.error);
+        const Score capped = Compare(mean, reference.exact_capped);
+        std::printf("     (information) against the exact-plane reference within the trace's radius cap: bias %+.4f, L1 %.4f\n", capped.bias, capped.error);
         for (int which : {1, 2, 4}) {
           const Score part = Compare(mean, against, &surfaces, which);
           std::printf("     on the %s: bias %+.4f, L1 %.4f over %zu texels\n", (which == 1) ? "side wall" : ((which == 2) ? "floor" : "back wall"),
@@ -737,6 +752,13 @@ int main(int argc, char** argv) {
       }
       if (cell.gated && !cell.backface) off_lum = mean;
       if (cell.gated && cell.backface) on_lum = mean;
+    }
+    {
+      // Information: the trace without its screen-radius cap (a source mutant), against the exact-plane reference.
+      bool finite = true;
+      const LightBounceConstants lb = Settings(scene_case.radius, 32, 1, false, false, 0);
+      const Score open = Compare(Lum(Trace(prepared, uncapped.Get(), lb, 0, FRAMES, &finite)), reference.exact);
+      std::printf("   (information) the trace without its radius cap, against the exact-plane reference: bias %+.4f, L1 %.4f\n", open.bias, open.error);
     }
     if (scene_case.pole) {
       double off_sum = 0;
