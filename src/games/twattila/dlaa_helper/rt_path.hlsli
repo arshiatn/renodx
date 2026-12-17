@@ -672,6 +672,20 @@ float3 PreviousLight(uint2 pixel) {
   return (previous_square_root != 0u) ? color * color : color;
 }
 
+// When the MUTANT_BRIDGE_PATHRADIANCE_* controls below fire (tests only). MUTANT_BRIDGE_PROBE_ONLY (R-1953 M1: the K job's
+// ref2_mut builds, R3 (b)): only on the probe's own paths (probe_running: the bridge in rt_pt_bridge_lab.cs_6_5.hlsl after
+// its PathTraceTexel, ProbeTexel), never in a kernel without PATH_PROBE, so the radiance cache, the screen and light_kept
+// stay u9_0's and only the bridge's own call can change its stream. probe_running is declared here for it (its home is the
+// probe block below). Else (the bytes job's probe_mut builds, R3 (a)): always.
+#if defined(MUTANT_BRIDGE_PROBE_ONLY) && defined(PATH_PROBE)
+static bool probe_running = false;
+#define MUTANT_LIVE probe_running
+#elif defined(MUTANT_BRIDGE_PROBE_ONLY)
+#define MUTANT_LIVE false
+#else
+#define MUTANT_LIVE true
+#endif
+
 // A local light picked for a surface (LocalLight's and TorchLight's picks; RTXDI ReSTIR PT's bridge records it as an NEE
 // candidate, rt_rtxdi_pt_bridge.hlsli): its index, the light arriving from it (LightArriving: toward `direction`, from
 // `light_distance` away) and its weight: PickLocalLight's resampling weight (its odds weight / total), PickTorchLight's RIS
@@ -689,7 +703,7 @@ struct LightPick {
 bool LightReaches(float3 surface, float3 direction, float light_distance) {
   const bool reaches = !OCCLUDED_KIND_A(surface, direction, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE);
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_REACH) && defined(UNIFIED_PT)
-  return !reaches;
+  return MUTANT_LIVE ? !reaches : reaches;
 #else
   return reaches;
 #endif
@@ -722,7 +736,7 @@ LightPick PickLocalLight(float3 surface, float3 normal, float u, out float total
     }
   }
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_LOCAL_PICK) && defined(UNIFIED_PT)
-  pick.arriving *= 1.001f;
+  if (MUTANT_LIVE) pick.arriving *= 1.001f;
 #endif
   return pick;
 }
@@ -743,7 +757,7 @@ bool SunReaches(float3 surface, float3 behind, float3 normal) {
   const float3 toward_sun = sun[uint2(0, 0)].xyz;
   const bool reaches = !OCCLUDED_KIND_A((dot(normal, toward_sun) > 0.f) ? surface : behind, toward_sun, 1.0e4f, NO_GRASS_SMOKE);
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH) && defined(UNIFIED_PT)
-  return !reaches;
+  return MUTANT_LIVE ? !reaches : reaches;
 #else
   return reaches;
 #endif
@@ -830,7 +844,7 @@ LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, 
   RTXDI_FinalizeResampling(kept, 1.f, 1.f);
   pick.weight = kept.weightSum;
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_TORCH_PICK) && defined(UNIFIED_PT)
-  pick.arriving *= 1.001f;
+  if (MUTANT_LIVE) pick.arriving *= 1.001f;
 #endif
   return pick;
 }
@@ -861,7 +875,7 @@ bool UnseenLocalLights() {
   const bool seen_without_lights = SeenLightRelit() && !TORCH_LIGHT_IN_PATHS;
   const bool taken = (path_flags & PATH_LOCAL_LIGHTS) != 0u && !seen_without_lights;
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_UNSEEN_LIGHTS) && defined(UNIFIED_PT)
-  return !taken;
+  return MUTANT_LIVE ? !taken : taken;
 #else
   return taken;
 #endif
@@ -1090,7 +1104,9 @@ static const uint PROBE_REFERENCE_BOUNCES = 6u;
 static const float PROBE_GRAZING = 0.01f;
 static uint probe_left = 0u;       // the furnace path: 0 stayed in the box, 1 left it, 2 left it after a grazing hit
 static bool probe_grazed = false;  // a furnace hit of the path's within PROBE_GRAZING of its surface
+#if !defined(MUTANT_BRIDGE_PROBE_ONLY)
 static bool probe_running = false;
+#endif
 static bool probe_seen = false;  // the first surface's light came by the screen's route
 static float3 probe_emitted = 0.f;
 static float3 probe_sky = 0.f;
@@ -1179,7 +1195,8 @@ static const float SHORT_RANGE = CONTACT_RANGE;
 #if !defined(PATH_SEGMENT)
 // The path-end controls' (tests only) tail at the last vertex, past its own sun and lights, without the test rows' traced
 // open share (PATH_TEST_ROWS' Sky Light at Path End ray): MUTANT_TAIL_X3's x 3, CONTROL_PATH_TAIL_KEPT's hab open shade
-// (x 1), LAB_PATH_END_NO_SEGMENT's none. PathRadiance's MUTANT_TAIL_X3 and RTXDI ReSTIR PT's bridge read it.
+// (x 1), LAB_PATH_END_NO_SEGMENT's none. PathRadiance's MUTANT_TAIL_X3 and RTXDI ReSTIR PT's bridge read it. The tail
+// (base colour x shade x PATH_TAIL_SHARE) is written at PathRadiance's three control ends and in the bridge's RAB_PathTrace.
 #if defined(MUTANT_TAIL_X3)
 static const float PATH_TAIL_SHARE = 3.f;
 #elif defined(CONTROL_PATH_TAIL_KEPT)
@@ -1219,7 +1236,7 @@ bool FirstSkyOpen(float3 origin, float3 direction, float range) {
 #endif
       ;
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_SKY_OPEN) && defined(UNIFIED_PT)
-  return !open;
+  return MUTANT_LIVE ? !open : open;
 #else
   return open;
 #endif
@@ -1243,7 +1260,7 @@ bool EscapedSky(float3 throughput, uint vertex, float3 origin, float3 direction,
     return false;
   }
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_SKY) && defined(UNIFIED_PT)
-  sky *= 1.001f;
+  if (MUTANT_LIVE) sky *= 1.001f;
 #endif
   return true;
 }
@@ -1270,7 +1287,7 @@ uint KnownLight(float3 position, float3 normal, float ray_t, bool screen_allowed
   }
 #endif
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_KNOWN) && defined(UNIFIED_PT)
-  light_there *= 1.001f;
+  if (MUTANT_LIVE) light_there *= 1.001f;
 #endif
   return known;
 }
@@ -1281,7 +1298,7 @@ uint KnownLight(float3 position, float3 normal, float ray_t, bool screen_allowed
 float SurfaceTransmittance(uint record_flags) {
   const float transmittance = ((record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED) ? LEAF_TRANSMITTANCE : (((record_flags & RECORD_THIN) != 0u) ? THIN_TRANSMITTANCE : 0.f);
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_TRANSMITTANCE) && defined(UNIFIED_PT)
-  return 1.f - transmittance;
+  return MUTANT_LIVE ? 1.f - transmittance : transmittance;
 #else
   return transmittance;
 #endif
@@ -1293,7 +1310,7 @@ float SurfaceTransmittance(uint record_flags) {
 void AddUnseenLight(bool unseen, float sun_known, float3 position, float3 normal, float3 throughput, float3 radiance, float3 radiance_before) {
   if (PROBE_ADDS() && unseen && sun_known > 0.f && all(throughput > 1.0000807e-3f)) {
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_CACHE_ADD) && defined(UNIFIED_PT)
-    CacheAdd(position, normal, (radiance - radiance_before) / throughput * 1.001f);
+    CacheAdd(position, normal, (radiance - radiance_before) / throughput * (MUTANT_LIVE ? 1.001f : 1.f));
 #else
     CacheAdd(position, normal, (radiance - radiance_before) / throughput);
 #endif

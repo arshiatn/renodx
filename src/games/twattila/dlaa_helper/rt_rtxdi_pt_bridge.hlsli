@@ -28,9 +28,12 @@
 //  - NEE's local lights (FullSample Medium: Power_RIS, 4 samples, UserInterface.cpp:391-394): TorchLight's pick
 //    (TORCH_REGIR's cell, TORCH_CANDIDATES streamed by what each gives; else LocalLights' LOCAL_LIGHT_PICKS picks among
 //    the first 32), plus the sun (SunLit), as PathRadiance's UnseenLight.
-// [OURS] 31 (the temporary copy of those rules) lapsed at U9-0's factoring (step-2 ruling C2 / R3; review M4): the bridge
-// owns only the loop and its Record* order (R7.9), each rule is the shared function PathRadiance calls, so R-938 and
-// later changes land once.
+// [OURS] 31 (the temporary copy of those rules) lapsed at U9-0's factoring (step-2 ruling C2 / R3; review M4): each
+// per-vertex rule is the shared function PathRadiance calls. The bridge's own: the loop and its Record* order (R7.9), the
+// per-light NEE split (UnseenLight's sum as candidates; TorchLight's choice TORCH_REGIR ? torch pick : LocalLights' picks,
+// each with its estimator factor: R-1953 S2 moves that factor into LightPick), the first segment's ContactShade, the
+// furnace, the test tail, the relearn coin on the replay sampler and the unseen bookkeeping. A change to a shared function
+// lands in both; one at its callers' gates (R-938's screen gate, ContactShade) needs this file too (R-1953 S3).
 // Path length (the unit rule, [OURS] 25): RTXDI counts the primary surface as vertex 1, a path's surfaces from 2
 // (PathTracerState.hlsli:158) and a light sample as a vertex of its own (InitialSamplingPathTracerContext.hlsli:200-203);
 // the depth convention and its counts at PT_MAX_BOUNCE_DEPTH below.
@@ -50,6 +53,11 @@
 #endif
 #if !defined(PATH_REGIR) || defined(PATH_DI) || defined(REUSE_RTXDI)
 #error "ReSTIR PT's bridge needs RTXDI (PATH_REGIR) and no other RAB_Surface (PATH_DI, REUSE_RTXDI)"
+#endif
+// PathRadiance's R-575 (b) screen route (SCREEN_ROUTE_AND, short_go_on) and PATH_TEST_ROWS' traced tail have no form here
+// (R-1953 S4): a build that asks for them would diverge from the twin without notice.
+#if defined(SHORT_RANGE_ASKED) || defined(MUTANT_SHORT_NO_DIRECT) || defined(PATH_TEST_ROWS)
+#error "ReSTIR PT's bridge has no R-575 (b) screen route or traced tail"
 #endif
 
 // The PT bodies (b_u3d_1215 3.1; the three PT DI keeps as stubs among them) only in the unified mode's builds: PT DI's
@@ -89,6 +97,8 @@ static const uint PT_SUN_LIGHT = PT_POINT_LIGHTS;
 #define PT_MAX_BOUNCE_DEPTH (PATH_BOUNCES + 3u)
 #endif
 // The bridge's last surface (the unit rule above): its NEE is the path's last light vertex; past it only R-1815's segment.
+// A constant, not ctx.GetMaxPathBounce() (the furnace's test): a replay context may carry a shorter maximum, the path's end
+// is the initial context's. The host's maxBounceDepth (U9n) must be PT_MAX_BOUNCE_DEPTH.
 #define PT_LAST_SURFACE (PT_MAX_BOUNCE_DEPTH - 1u)
 // No NvReorderThread in the shift: compute kernels (PT\HybridShift.hlsli:357-360).
 #define RTXDI_PATHTRACER_USE_REORDERING 0
@@ -419,6 +429,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
   float3 unseen_normal = 0.f;
   float3 unseen_throughput = 1.f;
   float3 radiance_before = 0.f;
+  float contact = 1.f;  // the first segment's ContactShade (AddUnseenLight takes the path without it, as PathRadiance's)
   [loop]
   while (ctx.GetBounceDepth() <= ctx.GetMaxPathBounce()) {
     ctx.BeginPathState();
@@ -454,8 +465,8 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     // offset / distance from the drawn one's; it enters the shifts only (the throughput keeps its factor; emission and
     // NEE take MIS weight 1, InitialSamplingPathTracerContext.hlsli:176, RAB_GetMISWeightForNEE above). ContactShade is
     // measured from the ray's start, as the twin's (C4, below), not along this segment. The break below fires only at a
-    // degenerate segment (step-2 ruling check N2). Bias rows: Q-U3d's `junction` mask (b_u3d_1215 5.6), U9n's Q and
-    // K-U9-0's equivalence cells (R7.7: no tolerance for it).
+    // degenerate segment (step-2 ruling check N2). Bias rows: Q-U3d's `junction` mask (b_u3d_1215 5.6) and U9n's Q (the
+    // equivalence cells guard the loop, not this row: step-2 ruling R8).
     float3 hit_position = 0.f;
     RAB_RayPayload payload = (RAB_RayPayload)0;
     RayDesc segment = ray;
@@ -512,10 +523,14 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     // has no contact factor).
 #if defined(PATH_PROBE)
     if (RAB_IsSurfaceValid(from) && !ProbeFurnace()) {
-      ctx.MultiplyPathThroughput(ContactShade(distance(hit_position, from.origin)));
+      contact = ContactShade(distance(hit_position, from.origin));
+      ctx.MultiplyPathThroughput(contact);
     }
 #else
-    if (RAB_IsSurfaceValid(from)) ctx.MultiplyPathThroughput(ContactShade(distance(hit_position, from.origin)));
+    if (RAB_IsSurfaceValid(from)) {
+      contact = ContactShade(distance(hit_position, from.origin));
+      ctx.MultiplyPathThroughput(contact);
+    }
 #endif
     RAB_Surface surface = RAB_EmptySurface();
     surface.position = hit_position;
@@ -582,7 +597,8 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         radiance += ctx.GetPathThroughput() * sun_light;
       }
       // and, where UnseenLocalLights, TorchLight's in NEE's form: TORCH_REGIR's pick (its ReGIR cell built on the coherent
-      // sampler, as FullSample's NEE does; TorchLight builds it on its one sampler), else LocalLights' LOCAL_LIGHT_PICKS
+      // sampler, as FullSample's NEE does: RAB_PathTracer.hlsli:305-321, :355 pass initialCoherentRandomSamplerState as
+      // RTXDI_SampleLightsForSurface's tile sampler; TorchLight builds it on its one sampler), else LocalLights' LOCAL_LIGHT_PICKS
       // picks (each 1 / LOCAL_LIGHT_PICKS of its light); a light's odds the inverse of its factor.
       if (UnseenLocalLights()) {
         const uint picks = TORCH_REGIR ? 1u : LOCAL_LIGHT_PICKS;
@@ -628,8 +644,14 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
     ctx.IncreaseBounceDepth();
   }
-  // The radiance cache learns from initial paths only (a replay re-walks a neighbour's path).
-  if (initial) AddUnseenLight(unseen, shade.w, unseen_position, unseen_normal, unseen_throughput, radiance, radiance_before);
+  // The radiance cache learns from initial paths only (a replay re-walks a neighbour's path), on PathRadiance's terms
+  // (R-1953 S1): its throughput gate and its light without the first segment's ContactShade (PathTraceTexel applies that
+  // after PathRadiance, rt_path.hlsli PathTraceTexel), so the context's throughput and light are divided by it. [OURS] 32:
+  // where it is 0 (a hit at distance 0 from the ray's start) the bridge's path holds no light to learn from and no add
+  // is made, PathRadiance's would add there; reason: nothing to divide by, and only that degenerate hit differs.
+  if (initial && contact > 0.f) {
+    AddUnseenLight(unseen, shade.w, unseen_position, unseen_normal, unseen_throughput / contact, radiance / contact, radiance_before / contact);
+  }
 }
 
 #else
