@@ -343,6 +343,11 @@
 - [ ] 12-17 04:3x: after the U6f merge: delete the u6f_base_1216 worktree (junctions alone first). Owner: coord.
 - [ ] 12-17 04:3x: R-938 B-7 run stopped at smoke a (exit 8): fix agent running; then re-run, verdict_b7, sky-on apart, delete the 12 b6sky bounce files. Owner: coord.
 - [x] 12-17 04:3x: R-955: Fable re-check GO WITH CHANGES (designs/fable_r955_recheck_1217.md 95bd7235): M1-M12 fixed (M7 partly); t27 confirmed vs U6f c553d9968; full z matches F; +166 MB by arithmetic; new MUST M-A (probe temporal_pixel only set on a non-fallback match -> R0/R1/R2/Rz undecidable; fix = probe-side search copy [OURS-5] test-only) and M-B (e6_approach peaks 0.1002 vs RTXDI 0.1 x max -> period 12, Mz 0.15 x max, 15 % wall gap); F-d real bug dxbc.hpp:558-560 unguarded divide by previous w = changes DLSS motion for every player (FYI ATN). Fold + Opus check of M-A/M-B RUNNING -> S/coord_1217/r955_fold_1217.md. Code halves stay after R-938 / S4 / S8 / U6f; U-8 goes to the next U9n round Owner: coord.
+- [x] 12-17 04:3x: R-1613 Fable check CHANGES (9 MUST, 10 SHOULD, 10 NIT; aa0cbfa9); N6 TRUE -> new row R-1961. Owner: coord.
+- [ ] 12-17 04:3x: R-1613 fix round M1-M9 (Opus xHigh) + dry run with U1 / U2 per baker first. Owner: coord.
+- [ ] 12-17 04:3x: R-1961 Fast Leaf Shadows 2-state reaches grass: fix ready, waits for ATN's QF1 (leaves only, fps cost first). Owner: ATN.
+- [ ] 12-17 04:3x: ATN questions R-1613 QF2 (bounce's own shadow rays = second step) and QF3 (measure NVIDIA's exact form too). Owner: ATN.
+- [ ] 12-17 04:3x: unified_pt.md A3.3 / row 20 delta after the R-1613 verdict; A4.1 cite is :1115-1121 now. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
