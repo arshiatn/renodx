@@ -831,8 +831,11 @@ LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, 
     uint index;
     float weight;
     RTXDI_SelectNextLocalLight(cell, RTXDI_GetNextRandom(rng), light, index, weight);
-    float3 direction;
-    float light_distance;
+    // Set where LightArriving is not asked (weight 0: StreamSample keeps no light of target 0, so never read): left unset,
+    // dxc carried the last one around PathRadiance's vertex loop and the driver gave rt_path_one_omm 128 registers, not
+    // 96 (+18% on its pass, R-1952).
+    float3 direction = 0.f;
+    float light_distance = 0.f;
     const float3 arriving = (weight > 0.f) ? LightArriving(index, surface, normal, direction, light_distance) : 0.f;
     if (RTXDI_StreamSample(kept, index, 0.f, RTXDI_GetNextRandom(rng), Luminance(arriving), weight / (float)TORCH_CANDIDATES)) {
       pick.index = index;
