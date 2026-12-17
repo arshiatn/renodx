@@ -633,6 +633,7 @@
 - [ ] 12-17 12:1x R-991: fix full HGC's black bright blues at Saturation 2 / Highlight Saturation 2 first, then an Off-by-default option with Musa's credit. Owner: coord -> colour lane.
 - [ ] 12-17 12:1x R-1978: Q8 code lane q8_cap_1217 -> gates + Nsight A/B -> merge; R-1950 rev 3 -> Fable check -> presets to ATN. Owner: coord.
 - [x] 12-17 12:1x: R-1976: Fable rev 2 DONE e1b10b21 (all Opus MUST / SHOULD / NIT; C9 stricter pass margin; Q2 answered unaltered; Q8 new: state kernels out of SUM / frame-total rows; two-launch reuse test); cost said plainly: a full PASS ~232 GPU-min vs the bar's ~119 (correct verdicts: 0.2 % vs 8 % false FAIL a row), a FAIL ~28 vs ~43; only Stage 2 (one start per device type, ~72, not measured) lowers GPU minutes; Opus diff glance started; ATN told Owner: coord.
+- [x] 12-17 12:2x: R-1931: Fable rev 3.5 DONE 387dad7b (outside section 10, still e4327947): QART_DOMAIN = 0x51415254 key, K-REC 'no table key equals an Owen seed word' + plant, N13 three-plane row in A1's gate, X6 recorded; A1 round 2 told; A3 part 3 (Opus High) after A1's emulation Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
