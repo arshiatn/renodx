@@ -80,7 +80,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   // origin on a surface needs an offset ([OFFICIAL: Waechter and Binder 2019, "A Fast and Robust Method for Avoiding
   // Self-Intersection", Ray Tracing Gems ch. 6: along the geometric normal, 6.2.2.4, by integer ULPs of a hit point
   // from barycentrics; they reject the old ray's direction, 6.2.2.3]). [OURS: back along the camera's ray (the old
-  // ray) by the pixel's SurfaceOffset, as RayOrigin off a non-planar surface, LeavingOrigin and rt_camera.hlsli. A
+  // ray) by the pixel's SurfaceOffset, as RayOrigin off a non-planar surface and rt_camera.hlsli. A
   // point must stay on its own camera ray, the integral's segment; the error here is the depth's, which lies along
   // that ray, not a hit's ULPs; and the ray crossed its segment with nothing on it, so backing up along it leaves
   // every surface near the end without crossing one. At most half the way; a nearer point keeps its place (bit for

@@ -5852,7 +5852,9 @@ class RtScene12 {
             .samples = (reuse && (shared.rt_flags & dlaa_bridge::RT_RECONSTRUCTED) != 0) ? 1u : std::clamp(shared.rt_path_samples, 1u, 16u),
             .bounce_range = bounce_range,
             .reflection_range = std::clamp(shared.rt_reflection_range, 0.5f, 200.02019f),
-            .sky_range = std::clamp(shared.rt_ambient_range, 0.1f, 100.000854f),
+            // The reflections' request has no Path-Traced Ambient: with Reflection Reuse from ReSTIR GI its sky_range carries
+            // the reservoirs' reach instead (rt_path.hlsli ReflectPixel's support test).
+            .sky_range = ((flags & PATH_REFLECT_REUSE) != 0) ? reuse_reach_ : std::clamp(shared.rt_ambient_range, 0.1f, 100.000854f),
             .previous_square_root = (version >= 28 && (requested & dlaa_bridge::RT_PATH_COLOR_SQUARE_ROOT) != 0) ? 1u : 0u,
             .previous_positions_slice = previous_positions_slice_,
             // Torch and Fire Light in the Light Bounce: ReuseTexel shades the lights' samples (the paths with ReSTIR GI), or
@@ -6890,6 +6892,7 @@ class RtScene12 {
           list->SetPipelineState(gi_state(reuse_state));
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
           reuse_frame_ = frame;
+          reuse_reach_ = ((constants.flags & PATH_AMBIENT) != 0) ? std::min(constants.bounce_range, constants.sky_range) : constants.bounce_range;
           reuse_lights_mode_ = lights_mode;
           reuse_parity_ ^= 1u;
           reuse_size_ = reuse_size;
@@ -15847,6 +15850,9 @@ class RtScene12 {
   // reading it takes this frame's start, rt_path.hlsli; set 0, [0], is recorded and restored).
   std::array<ComPtr<ID3D12Resource>, 3> reuse_surface_;
   uint32_t reuse_frame_ = UINT32_MAX;  // the frame the reservoirs were last made in
+  // Their first rays' reach then (rt_path.hlsli FirstRange): the samples Reflection Reuse from ReSTIR GI can take. Not
+  // recorded: read in the frame that set it alone (its flag needs reuse_frame_ == frame).
+  float reuse_reach_ = 0.f;
   uint32_t reuse_lights_mode_ = 0;     // its Torch and Fire Light in the Light Bounce mode as asked, carried or not (rt_camera.hlsli LIGHTS_MODE; 0: none)
   // The last trace whose rt_lights left Torch and Fire Light in the Light Bounce's lights dark (mode 1 without Path-Traced
   // Torch Light): that frame's bounce carries them (design 2.9a; not recorded, as torch_irradiance_frame_).
