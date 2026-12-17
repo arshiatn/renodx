@@ -3557,10 +3557,10 @@ void ReflectPixel(uint2 id) {
   // the rest (reference suite I5, test/tw_rt_open_sky).
   float lobe = 0.f;
   float open = 0.f;
-  // Reflection Reuse from ReSTIR GI (below): the bounce texel under this pixel, and the draws the rays took (redraws too:
-  // the rays' light over them is the lobe's integral, by Wald's identity, the scale of the reservoir's estimate).
-  const bool bounce_reuse = (path_flags & PATH_REFLECT_REUSE) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA;
-  const uint2 bounce_texel = min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u);
+  // Reflection Reuse from ReSTIR GI (below): the draws the rays took (redraws too: the rays' light over them is the lobe's
+  // integral, by Wald's identity, the scale of the reservoir's estimate). Its row test and the bounce texel under this pixel
+  // are written where they are used: kept here, they lived across every ray's path and took registers from the whole
+  // pass with the row off (R-1629 cost: Nsight, rt_reflect_omm 128 -> 168 registers a thread, +0.39 ms at 4K).
   float draws = 0.f;
   [loop]
   for (uint sample = 0u; sample < samples; ++sample) {
@@ -3614,8 +3614,10 @@ void ReflectPixel(uint2 id) {
         // whole weight [G22 Eq. 20: the weights sum to 1 over the techniques that make the sample].
         // MUTANT_REFLECT_REUSE_NO_REACH (tests): the reach left out (Fable M4's bias, the reach bar's must-fail).
         float own_share = 1.f;
-        if (bounce_reuse && !folded && Luminance(sample_light) > 0.f) {
+        if ((path_flags & PATH_REFLECT_REUSE) != 0u && !mirror && alpha >= REFLECT_REUSE_ALPHA && !folded
+            && Luminance(sample_light) > 0.f) {
           const uint set = REUSE_SET;
+          const uint2 bounce_texel = min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u);
           const float4 start = THIS_SURFACE_ORIGIN[bounce_texel];
           const float3 to_point = origin + direction * first_distance - start.xyz;
           if (start.w > 0.f && dot(LoadReceiverNormal(reuse_data[RESERVOIR_OUT], bounce_texel), to_point) > 0.f
@@ -3650,8 +3652,9 @@ void ReflectPixel(uint2 id) {
   // light (the game's environment has the open share): out (Fable M5). Nor one below the folded surface: the folded
   // rays' integrand there is the fold's. MUTANT_REFLECT_REUSE_SKY (tests): a sky sample as a surface's (the sky bar's
   // must-fail).
-  if (bounce_reuse) {
+  if ((path_flags & PATH_REFLECT_REUSE) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA) {
     const uint set = REUSE_SET;
+    const uint2 bounce_texel = min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u);
     const Reservoir bounce = LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], bounce_texel);
     const float3 start = THIS_SURFACE_ORIGIN[bounce_texel].xyz;
     const float3 to_hit = bounce.hit - origin;
