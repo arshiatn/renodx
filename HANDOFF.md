@@ -359,7 +359,7 @@
 - [ ] 12-17 04:4x: ATN questions R-1950 Q-A..Q-F (bounce range after X1; Low keeps Fast Leaf Shadows off; Path Bounces lower step; module route bounce count; SHaRC tiers; Remix GPU table + 8 GB rule). Owner: ATN.
 - [ ] 12-17 04:4x: R-1950 follow-ups F-7 (rows per tiered group into P-4), F-8 (U7 / U9n bounce binding), F-9 (torch sampler rows, S8 owns the DI move), F-11 (P-2 onion coverage count): into their lanes after rev 2. Owner: coord.
 - [x] 12-17 04:4x: R-1941 default done (r1941_default_1217 3208c4b4c): byte gate + RR smoke PASS, reads no leak; R-1946 primary start kept (P2). Owner: coord.
-- [ ] 12-17 04:4x: R-1941 Nsight cost N vs O queued (pid 17356): read cost_out.txt, then merge r1941_default_1217 into hab and delete the branch. Owner: coord.
+- [x] 12-17 04:4x: R-1941 Nsight cost N vs O queued (pid 17356): read cost_out.txt, then merge r1941_default_1217 into hab and delete the branch. Owner: coord.
 - [ ] 12-17 04:4x: S3 rebase: apply R-1941's 2 bridge starts (BR:540, :450); [OURS] 30 for path surfaces only. Owner: S3 implementer.
 - [ ] 12-17 04:4x: ATN questions R-1946 Q1 (keep R-933's primary start, reference judge first) and Q2 (StartPast pixels: A). Owner: ATN.
 - [ ] 12-17 04:4x: new row R-1963 NEE starts to ComputeRayOrigin. Owner: coord.
@@ -540,6 +540,7 @@
 - [ ] 12-17 1018x: R-1952 fix chain round 1 (C:\RenoDX_runs\r1952_1217\fix_chain_1217_0750.txt) RESULT INVALID exit 5 (h_refl: one B trace unreadable); SLOWER after the register fix: rt_reflect_omm +0.53..+0.90 % (h_sharc / h_ser / h_fill / x_own_sharcrows, bytes unchanged by the fix), rt_reflect_one_omm +0.31 / +0.60 / +1.15 %, rt_path_sharc_one +1.46 %, rt_path_sharc_rows +1.57 %, rt_cache_fill_omm +1.87 % (h_balrt_torch); FASTER h_torchpt rt_path_omm -3.36 %; round 2 (6-trace WIDE re-runs, pid 33256, holds quiet_run.lock since 09:19) RUNNING; then an Opus xHigh lane reads both rounds, re-runs h_refl, and bisects the reflection / SHaRC slowdowns (same bytes slower = check order / warm-up / neighbour kernels) before any ATN keep / not-keep. Owner: coord -> R-1952 lane.
 - [ ] 12-17 1018x: R-1963 chain ALL DONE 07:29 (byte gate 1 exit 0, GPU chain exit 0) was not read out: Opus High read-out agent judging every bar now (r1963_result_1217.md Results); merge into helper_ab_1201 after R-1941 if all hold. Owner: coord -> read-out agent.
 - [x] 12-17 1018x: R-1952: 12-17 10:1x fix chain round 1 INVALID (h_refl trace unreadable) + residual SLOWER 0.3-1.9 % on reflection / SHaRC / cache-fill kernels (rt_reflect_omm bytes unchanged), FASTER h_torchpt rt_path_omm -3.4 %; round 2 WIDE re-runs running; R-1963: 12-17 10:1x chain ALL DONE 07:29 (byte gate exit 0, GPU chain exit 0); read-out against the bars running (Opus High) Owner: coord.
+- [x] 12-17 1021x: R-1865: 11:00 report written + sent: S\coord_1217\atn_report_1217_1100.md (d122d2e5): A1 Fable choice, A2 U6f fog fix, A3 U9-0 speed state, per-lane state, 35 questions with picks, game batch list (on ATN's word only). R-1941 found merged in hab (361aeb0a7; night all -0.012 ms within noise). Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
