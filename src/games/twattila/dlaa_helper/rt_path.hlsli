@@ -680,10 +680,10 @@ float3 PreviousLight(uint2 pixel) {
 // the vertex's own triangle (Z: the self-hit detector's must-fire control). Past: the segment from the hit point to the
 // start meets another triangle (W: that detector's control). Flip: open from N where blocked from O. ProbeTexel writes the
 // counts in place of light, two a channel (low + 32 x high; a texel's first 31 rays): r rays + 32 self Z, g self N +
-// 32 self O, b past N + 32 past O, a past W + 32 flips. [OURS] (a lab instrument: no SDK counts NEE starts): the 1 cm
+// 32 self O, b past N + 32 past O, a past W + 32 flips. [OURS: a lab instrument, no SDK counts NEE starts; the 1 cm
 // reach holds a self-intersection (ulps from the start) and leaves out the own triangle's legitimate re-hit of a ray
 // just under its true horizon (the pool normal's error: met only metres out from O's or N's start); W's ten times O's
-// offset makes starts past a surface common enough for its control to fire.
+// offset makes starts past a surface common enough for its control to fire.]
 #if defined(NEE_START_CENSUS) && defined(PATH_PROBE)
 struct NeeCensusVertex {
   float3 position;
@@ -957,10 +957,10 @@ float3 ScreenSky(float3 world, float3 normal) {
 // builds) rt_lights' torch light at `pixel` where its tile listed every light reaching it: no rays.
 float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo, uint4 light_seed) {
   const float visibility = ((path_flags & PATH_SUN_TRACED) != 0u) ? traced_visibility[pixel] : -1.f;
-  // [OURS] kept (R-1963): R-933's start for its sun and torch rays, where the paths' unseen vertices start theirs at
-  // NVIDIA's (PathRadiance). Reason: it stands for the screen pixel's own light, whose traced sun visibility and torch
-  // light (rt_trace, rt_lights) start at that pixel's RayOrigin, and rt_cache_fill passes the pixel's depth-buffer
-  // point itself: its start follows the primary's (R-1946 P1 / P2, ATN's).
+  // R-933's start for its sun and torch rays, where the paths' unseen vertices start theirs at NVIDIA's (PathRadiance,
+  // R-1963). [OURS, kept: it stands for the screen pixel's own light, whose traced sun visibility and torch light
+  // (rt_trace, rt_lights) start at that pixel's RayOrigin, and rt_cache_fill passes the pixel's depth-buffer point
+  // itself, so its start follows the primary's (R-1946 P1 / P2, ATN's)]
   const float3 surface = world + normal * SurfaceOffset(distance(world, Camera()));
   float3 light_leaving = SunLit(surface, world, normal, albedo, 0.f, visibility) + albedo * ScreenSky(world, normal);
   if (TORCH_LIGHT_IN_PATHS && (path_flags & PATH_LOCAL_LIGHTS) != 0u) {
@@ -1360,9 +1360,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // side: along the normal, and along -normal toward a sun behind a leaf or a sheet (SunLit picks by N.L; LightArriving
     // gives no light from behind). src: RTXPT 1.9.0 PathTracer/PathTracerNEE.hlsli:173-188 ComputeVisibilityRay:
     // ComputeRayOrigin(posW, faceNCorrected x sign(N.L), PosErrorScale()), TMin 0, the next ray's start (LeavingOrigin,
-    // rt_scene.hlsli, with its forced deviations). [OURS] the lights' falloff, angle and ReGIR cell are taken at the start
-    // (RTXPT: at posW, PathTracerNEE.hlsli:120, :135): 4 fp32 ulps of |p| from the hit, the size of its own rounding, so
-    // the same surface point to fp32 precision. R-1963: replaces R-933's start (SurfaceOffset along the normal).
+    // rt_scene.hlsli, with its forced deviations). [OURS: the lights' falloff, angle and ReGIR cell are taken at the start,
+    // not at posW (PathTracerNEE.hlsli:120, :135): 4 fp32 ulps of |p| from the hit, the size of its own rounding, so the
+    // same surface point to fp32 precision.] R-1963: replaces R-933's start (SurfaceOffset along the normal).
 #if defined(NEE_START_CENSUS) && defined(PATH_PROBE)
     const NeeCensusVertex census_vertex = {position, normal, query.CommittedInstanceID(), query.CommittedGeometryIndex(),
                                            query.CommittedPrimitiveIndex(), query.CommittedObjectToWorld3x4()};
