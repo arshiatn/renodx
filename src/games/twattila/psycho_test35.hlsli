@@ -6,7 +6,8 @@
 // the target fit's room toward black never under 0 (custom_psychotm_test35; Musa's assumes an interior mean) and a cone
 // under 0 kept at 0 by Contrast / Flare as a zero cone is (custom_psycho35_ApplyAnchoredTonalGrading), and Highlight
 // Contrast's 1 + distance * factor in place of graded + distance * (factor - 1) (the same value without the fp32
-// cancellation; R-644's GPU ramp).
+// cancellation; R-644's GPU ramp), and a cone under 0 brought into the response's domain by human_gamut_conditioning's
+// own non-negative-cone constraint and A/C trade with the switch off too (custom_psychotm_test35; R-1956).
 // Needs renodx.hlsl (shared.h).
 
 /*
@@ -253,7 +254,13 @@ float3 custom_psychotm_test35(
     source_ratio = renodx::color::correct::GammaSafe(source_ratio * anchor_in / PSYCHO35_D65_WHITE_LMS)
                    * PSYCHO35_D65_WHITE_LMS / anchor_in;
   }
-  if (human_gamut_conditioning) {
+  // A cone under 0 (beyond the spectral locus) is outside the response's domain (test35.hlsl: "nor repairs negative cones
+  // (their logs fail)"; Musa's roll-off keeps it linear while the others saturate, so a bright one's mean fell under 0:
+  // a grey under black, R-1956). Such a pixel takes human_gamut_conditioning's own path with its exact non-negative-cone
+  // constraint: along its fixed-mean ray to the nearest zero cone, its local A/C trade, its floor. [OURS] the CIE 170-2
+  // halfspaces stay behind human_gamut_conditioning alone: they also move colours whose cones are all over 0 (ATN's look).
+  [branch]
+  if (human_gamut_conditioning || any(source_ratio < 0.f)) {
     // Retain test35's homogeneous human-boundary intersection and local A/C
     // trade, evaluating the substituted anchored response and its derivative.
     const float mean_q = psycho35_Mean(source_ratio);
@@ -269,14 +276,16 @@ float3 custom_psychotm_test35(
         || any(isnan(direction_weighted)) || any(isinf(direction_weighted))) return PSYCHO35_FAILED.xxx;
     const float direction_y = direction_weighted.x + direction_weighted.y;
     float boundary_t = 1.f;
-    [unroll]
-    for (int edge = 0; edge < renodx::color::gamut::CIE1702_EDGE_COUNT; ++edge) {
-      const float2 normal = renodx::color::gamut::CIE1702_HALFSPACE_NORMALS[edge];
-      const float offset = renodx::color::gamut::CIE1702_HALFSPACE_NUMERATORS[edge] + dot(normal, PSYCHO35_MB_WHITE);
-      const float margin = offset * (origin_weighted.x + origin_weighted.y) - dot(normal, origin_weighted.xz);
-      const float denominator = dot(normal, direction_weighted.xz) - offset * direction_y;
-      if (!(margin >= 0.f) || isnan(denominator) || isinf(denominator)) return PSYCHO35_FAILED.xxx;
-      if (denominator > 0.f) boundary_t = min(boundary_t, margin / denominator);
+    if (human_gamut_conditioning) {
+      [unroll]
+      for (int edge = 0; edge < renodx::color::gamut::CIE1702_EDGE_COUNT; ++edge) {
+        const float2 normal = renodx::color::gamut::CIE1702_HALFSPACE_NORMALS[edge];
+        const float offset = renodx::color::gamut::CIE1702_HALFSPACE_NUMERATORS[edge] + dot(normal, PSYCHO35_MB_WHITE);
+        const float margin = offset * (origin_weighted.x + origin_weighted.y) - dot(normal, origin_weighted.xz);
+        const float denominator = dot(normal, direction_weighted.xz) - offset * direction_y;
+        if (!(margin >= 0.f) || isnan(denominator) || isinf(denominator)) return PSYCHO35_FAILED.xxx;
+        if (denominator > 0.f) boundary_t = min(boundary_t, margin / denominator);
+      }
     }
     [unroll]
     for (int cone = 0; cone < 3; ++cone) {
@@ -320,8 +329,8 @@ float3 custom_psychotm_test35(
   const float response_mean = psycho35_Mean(response);
   const float mean = peak_value * response_mean;
   const float headroom = peak_value * psycho35_Mean(deficit);
-  // The fit's room toward black: none under it (a negative cone left linear while the others saturate can take the
-  // response's mean under 0), so the support never turns negative.
+  // The fit's room toward black: none under it, so the support never turns negative (a negative cone left linear while
+  // the others saturate took the response's mean under 0; since R-1956 no cone under 0 reaches the response).
   const float footroom = max(mean, 0.f);
   float3 residual = response_mean > 0.5f ? psycho35_Mean(deficit) - deficit : response - response_mean;
   const float scale = max(abs(residual.x), max(abs(residual.y), abs(residual.z)));
