@@ -411,6 +411,7 @@
 - [ ] 12-17 05:2x: running: R-1931 rev 3 (Fable), R-1942 rev 2 (Fable), BR light_previous fix (Opus, u9_0r_m9_1217), U6f judge Opus check, U9n ph3 Opus check, R-1947 v2.1 fold, U6f M6 rerun + stage-1 rows. Owner: coord.
 - [ ] 12-17 05:2x: next game batch adds: R-1639 L0c (gfx_hdr 0 / 1 / 2 after its trace-only addition), R-1965 in-game smoke (DLAA-only + RT). Owner: coord.
 - [ ] 12-17 05:2x: ATN questions added: R-1969 camera / redraw motion to NVIDIA's 0 (pick yes); U6f J2 (pick b); R-1942 Q1-A / Q4-A / Q5-A / A9.3 / credit; R-1639 Q1 / Q2 yes; R-1931 Q2-Q5 yes; Q-U9n-2 (b). Owner: ATN.
+- [x] 12-17 05:2x: R-970: E7 truth run DONE 05:27 (verdict_e7.txt, ~12 GPU-min, 2.17 GB kept): controls fire (C1 ratio 0.448, C2 FAIL); 3-light glow matches E7 within 0.05 %; T-GRID PASS P / OFF / MOVE / CUT, FAIL M (45 lights, 0.00273 vs 0.00098: needs ~8x frames -> E7M rerun at 32768 truth frames GO, ~24 GPU-min); T-RR PASS only OFF: the A / B halves start RR at different frames (jitter / samples), OFF alone differs 0.00085 -> root-cause proof running; same-RR-start-frame switch = test change after data -> ATN (pick yes). Bars unchanged. M6 REQUEUED (guard fixed, u6f_m6_job.ps1 8aaf368f, pid 14732, D:/RenoDX_runs/u6f_1216/m6_1217_0526). All judged stage-1 rows run RT_DETAILS; NS-U6f stays without [OURS: timing] Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
