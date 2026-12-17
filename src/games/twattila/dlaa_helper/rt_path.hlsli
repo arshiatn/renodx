@@ -1246,6 +1246,10 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     if (vertex > PATH_BOUNCES) break;
 #endif
     const float3 albedo = HitAlbedo(position, normal);
+    // [OURS] kept (R-1941's promotion, Fable check S8 item 2): the vertex's NEE starts (UnseenLight's sun and torch rays,
+    // `behind` through a leaf) stay R-933's SurfaceOffset along the normal, while RTXPT starts its NEE rays with the same
+    // ComputeRayOrigin as the next ray (PathTracer/PathTracerNEE.hlsli:181, TMin 0). Reason: ATN's 12-16 answer moved the
+    // path starts; the NEE start is its own row with its own bars and data before it moves.
     const float offset = SurfaceOffset(distance(position, Camera()));
     const float3 surface = position + normal * offset;
 #if defined(PATH_PROBE)
