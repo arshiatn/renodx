@@ -348,6 +348,7 @@
 - [ ] 12-17 04:3x: R-1961 Fast Leaf Shadows 2-state reaches grass: fix ready, waits for ATN's QF1 (leaves only, fps cost first). Owner: ATN.
 - [ ] 12-17 04:3x: ATN questions R-1613 QF2 (bounce's own shadow rays = second step) and QF3 (measure NVIDIA's exact form too). Owner: ATN.
 - [ ] 12-17 04:3x: unified_pt.md A3.3 / row 20 delta after the R-1613 verdict; A4.1 cite is :1115-1121 now. Owner: coord.
+- [x] 12-17 04:3x: R-1639: Fable check GO WITH CHANGES (designs/fable_r1639_1217.md e2095f08): direction official; 6 MUST (M1 composite only on SLM_HIGHDEF_SHADERS -> lowdef-only view goes black; M2 two kind bits; M3 add-on kind reader rt_core.hpp:3839 reads w != 0 as linear; M4 recorder / player / histories; M5 bars H-1 cannot pass on a 0 A/A floor, C-W2/C-W3/C-H2; M6 L6 vs U10c SSAO order); cost 0.03-0.08 ms estimate (not measured) vs 0.01 bars; bridge v38 = R-1639. Fix round + dry run + L0a / W-L1 / W-L3 RUNNING -> S/coord_1217/r1639_fix_1217.md. L0c next game batch, J3 the first batch after L's merge; U10c implementer: lowdef demodulated pair, SSAO after remodulation; each port row: its lowdef light table; hybrid's lowdef delta with fractional V. Code waits for S8 merge + rt_d3d12.hpp / dlaa_bridge.h back from U6f / R-955 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
