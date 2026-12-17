@@ -1246,6 +1246,10 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     if (vertex > PATH_BOUNCES) break;
 #endif
     const float3 albedo = HitAlbedo(position, normal);
+    // [OURS] kept (R-1941's promotion, Fable check S8 item 2): the vertex's NEE starts (UnseenLight's sun and torch rays,
+    // `behind` through a leaf) stay R-933's SurfaceOffset along the normal, while RTXPT starts its NEE rays with the same
+    // ComputeRayOrigin as the next ray (PathTracer/PathTracerNEE.hlsli:181, TMin 0). Reason: ATN's 12-16 answer moved the
+    // path starts; the NEE start is its own row with its own bars and data before it moves.
     const float offset = SurfaceOffset(distance(position, Camera()));
     const float3 surface = position + normal * offset;
 #if defined(PATH_PROBE)
@@ -1258,7 +1262,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       if (abs(dot(direction, normal)) < PROBE_GRAZING) {
         probe_grazed = true;
       }
-      origin = LeavingOrigin(surface, direction, offset, query.CommittedRayT());
+      origin = LeavingOrigin(position, normal);
       direction = CosineDirection(normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                   Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
       continue;
@@ -1292,8 +1296,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       const float3 tail_direction = CosineDirection(tail_through ? -normal : normal,
                                                     Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                                     Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
-      if (SURFACE_OCCLUDED(tail_through ? behind : LeavingOrigin(surface, direction, offset, query.CommittedRayT()), tail_direction,
-                           FirstRange())) {
+      if (SURFACE_OCCLUDED(LeavingOrigin(position, tail_through ? -normal : normal), tail_direction, FirstRange())) {
         tail_open = 0.f;
       }
 #endif
@@ -1356,8 +1359,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     radiance += throughput * emitted;
     throughput *= albedo;
     const bool through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
-    origin = through ? behind : LeavingOrigin(surface, direction, offset, query.CommittedRayT());
     leaving_normal = through ? -normal : normal;
+    origin = LeavingOrigin(position, leaving_normal);
     direction = CosineDirection(leaving_normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                 Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
   }
@@ -1804,7 +1807,21 @@ float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
   origin = position.xyz;
   if (position.w <= 0.f) return position;
   normal = PixelNormalOf(pixel, position, guide, neighbours);
+#if defined(LAB_PRIMARY_NVIDIA_START)
+  // R-1946 lab arm (tests only: build.ps1 RENODX_TW_CONTROL_DEFINES): NVIDIA's start (LeavingOrigin) at the depth-buffer
+  // point along the texel's normal, in place of RayOrigin's SurfaceOffset (R-933) and its turn toward the camera at
+  // non-planar pixels. src: RTXPT starts the primary's ray with the same function at the G-buffer point
+  // (Misc/GBufferHelpers.hlsli:191-194); ours comes from the depth buffer, whose error is the depth's, not ulps of |p|.
+  origin = StartPast(LeavingOrigin(position.xyz, normal), position);
+#elif defined(LAB_PRIMARY_P1_START)
+  // R-1946 P1 lab arm (tests only, b_u3d_1215.md 13.13 P1): the three-argument ComputeRayOrigin (RTXPT
+  // PathTracerHelpers.hlsli:27-32, at the G-buffer point Misc/GBufferHelpers.hlsli:191-194) with the depth
+  // reconstruction's error scale t^2 / 2 + 4 (|camera| + t): 4 ulps of it = R-933's SURFACE_OFFSET_DERIVED offset
+  // (SurfaceOffset's comment: 4 D24 steps at Attila's 1 m near plane + 16 ulps of the farthest the point lies).
+  origin = StartPast(position.xyz + normal * (max(1.f / 1024.f, position.w * position.w * 0.5f + 4.f * (length(Camera()) + position.w)) * (4.f / 8388608.f)), position);
+#else
   origin = StartPast(RayOrigin(position, normal, PlanarOf(position, normal, neighbours)), position);
+#endif
   return position;
 }
 
