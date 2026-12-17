@@ -36,6 +36,7 @@
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <random>
 #include <shared_mutex>
 #include <source_location>
 #include <span>
@@ -236,6 +237,24 @@
 #include "rt_lights_di_bounce_torch.h"
 #include "rt_lights_di_bounce_torch_omm.h"
 #define RENODX_RTXDI_DI 1
+#endif
+// Torch Light in Fog and Smoke's light volume (U6f, d_u6f_1216_v3.md): rt_froxel.hlsl's passes (FROXEL_PASS 1-4 with their
+// OMM twins, 5-7 trace no rays) and rt_fog's FOG_VOLUME twin, on RTXDI's DI reservoirs (build.ps1, with its RTXDI copy).
+#if defined(RENODX_RTXDI_DI) && __has_include("rt_froxel_initial.h")
+#include "rt_fog_volume.h"
+#include "rt_fog_volume_omm.h"
+#include "rt_froxel_column.h"
+#include "rt_froxel_duplication.h"
+#include "rt_froxel_initial.h"
+#include "rt_froxel_initial_omm.h"
+#include "rt_froxel_integrate.h"
+#include "rt_froxel_integrate_omm.h"
+#include "rt_froxel_pair.h"
+#include "rt_froxel_spatial.h"
+#include "rt_froxel_spatial_omm.h"
+#include "rt_froxel_temporal.h"
+#include "rt_froxel_temporal_omm.h"
+#define RENODX_LIGHT_VOLUME 1
 #endif
 // RENODX_TW_PATH_PROBE (tests only: build.ps1 compiles these with RENODX_TW_PATH_PROBE_BUILD set): rt_path.hlsli ProbeTexel.
 #if __has_include("rt_path_probe.h")
@@ -849,6 +868,43 @@ class RtScene12 {
                     : (video_memory > (size_t{12} << 30)) ? (1u << 23)
                                                           : (1u << 22);
     uv_pool_ = STATIC_UVS + (SLOTS * dynamic_uvs_);
+#if defined(RENODX_LIGHT_VOLUME)
+    // Light Volume Quality's Auto (U6f): RTX Remix's pick by GPU [NV: dxvk-remix 2b11a1a rtx_gpu_profile.cpp:196-233, as the
+    // design reads it (d_u6f_1216.md 2, 8.4); its architecture query NvAPI_GPU_GetArchInfo, :150-153]: Blackwell Ultra, Ada
+    // High, Ampere Medium, Turing, older NVIDIA and other vendors Low; 8 GB or less one step lower, at most Medium. Not
+    // taken: Remix's per-GPU override list and its RTX Spark rule (rtx_options.cpp:383-391, gpu:157-194: not in the local
+    // copy, N6).
+    volume_auto_ = dlaa_bridge::RT_VOLUME_LOW;
+#if defined(RENODX_NVAPI_CLUSTERS)
+    // The adapter's logical GPU by its LUID, then its first physical GPU's architecture (NVAPI's way since release 520).
+    if (std::array<NvLogicalGpuHandle, NVAPI_MAX_LOGICAL_GPUS> gpus = {}; adapter_identity.VendorId == 0x10DE && NvAPI_Initialize() == NVAPI_OK) {
+      NvU32 gpu_count = 0;
+      if (NvAPI_EnumLogicalGPUs(gpus.data(), &gpu_count) != NVAPI_OK) {
+        gpu_count = 0;
+      }
+      for (NvU32 index = 0; index < gpu_count; ++index) {
+        LUID luid = {};
+        NV_LOGICAL_GPU_DATA logical = {.version = NV_LOGICAL_GPU_DATA_VER, .pOSAdapterId = &luid};
+        NV_GPU_ARCH_INFO architecture = {.version = NV_GPU_ARCH_INFO_VER};
+        if (NvAPI_GPU_GetLogicalGpuInfo(gpus[index], &logical) != NVAPI_OK || logical.physicalGpuCount == 0
+            || luid.LowPart != adapter_identity.AdapterLuid.LowPart || luid.HighPart != adapter_identity.AdapterLuid.HighPart
+            || NvAPI_GPU_GetArchInfo(logical.physicalGpuHandles[0], &architecture) != NVAPI_OK) {
+          continue;
+        }
+        if (architecture.architecture >= NV_GPU_ARCHITECTURE_GB200) {
+          volume_auto_ = dlaa_bridge::RT_VOLUME_ULTRA;
+        } else if (architecture.architecture >= NV_GPU_ARCHITECTURE_AD100) {
+          volume_auto_ = dlaa_bridge::RT_VOLUME_HIGH;
+        } else if (architecture.architecture >= NV_GPU_ARCHITECTURE_GA100) {
+          volume_auto_ = dlaa_bridge::RT_VOLUME_MEDIUM;
+        }
+      }
+    }
+#endif
+    if (video_memory <= (size_t{8} << 30)) {
+      volume_auto_ = std::min(std::max(volume_auto_ - 1, dlaa_bridge::RT_VOLUME_LOW), dlaa_bridge::RT_VOLUME_MEDIUM);
+    }
+#endif
     records_ = Buffer(uint64_t{RECORD_COUNT} * 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                       D3D12_RESOURCE_STATE_COMMON);
     uvs_ = pool_buffer(uint64_t{uv_pool_} * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
@@ -1125,7 +1181,8 @@ class RtScene12 {
 #endif
     const Clock::time_point rooms_made = Clock::now();
     // The passes: t0 the TLAS (root SRV); the table (Descriptor); b0 the settings, b1 a dispatch's (root constants); t8
-    // the capture table, u6 / u7 / u8 the micromaps' buffers (root descriptors); s0 linear wrap.
+    // the capture table, u6 / u7 / u8 the micromaps' buffers (root descriptors); s0 linear wrap; s1 linear clamp (the light
+    // volume's cache reads).
     const std::array<D3D12_DESCRIPTOR_RANGE, TABLE_RANGES> ranges = {{
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = SRV_COUNT, .BaseShaderRegister = 1, .OffsetInDescriptorsFromTableStart = 0},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = LIGHT - SRV_COUNT, .BaseShaderRegister = 0,
@@ -1141,6 +1198,11 @@ class RtScene12 {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 16, .OffsetInDescriptorsFromTableStart = RENDER_MOTION},
         // SIGMA's sun-disk masks (R-1819 #5): t17.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 17, .OffsetInDescriptorsFromTableStart = SUN_BLUE_NOISE},
+        // Torch Light in Fog and Smoke's light volume (U6f, rt_froxel.hlsl / .hlsli): u90-u103, t18-t26.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = FROXEL_Y_READ - FROXEL_RESERVOIRS, .BaseShaderRegister = 90,
+         .OffsetInDescriptorsFromTableStart = FROXEL_RESERVOIRS},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = DESCRIPTOR_COUNT - FROXEL_Y_READ, .BaseShaderRegister = 18,
+         .OffsetInDescriptorsFromTableStart = FROXEL_Y_READ},
     }};
     const std::array<D3D12_ROOT_PARAMETER, 13> parameters = {{
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0}},
@@ -1158,19 +1220,30 @@ class RtScene12 {
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 15}},
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 0, .RegisterSpace = 1}},
     }};
-    const D3D12_STATIC_SAMPLER_DESC sampler = {
-        .Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
-        .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-        .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-        .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-        .MaxLOD = D3D12_FLOAT32_MAX,
-        .ShaderRegister = 0,
-    };
+    const std::array<D3D12_STATIC_SAMPLER_DESC, 2> samplers = {{
+        {
+            .Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+            .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+            .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+            .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            .MaxLOD = D3D12_FLOAT32_MAX,
+            .ShaderRegister = 0,
+        },
+        // [NV: Remix's cache reads, volume_integrate.slangh:80-90: trilinear, clamped]
+        {
+            .Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+            .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            .AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            .MaxLOD = D3D12_FLOAT32_MAX,
+            .ShaderRegister = 1,
+        },
+    }};
     const D3D12_ROOT_SIGNATURE_DESC root_desc = {
         .NumParameters = static_cast<UINT>(parameters.size()),
         .pParameters = parameters.data(),
-        .NumStaticSamplers = 1,
-        .pStaticSamplers = &sampler,
+        .NumStaticSamplers = static_cast<UINT>(samplers.size()),
+        .pStaticSamplers = samplers.data(),
     };
     ComPtr<ID3DBlob> serialized;
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
@@ -1422,6 +1495,30 @@ class RtScene12 {
     if (!di_made) {
       for (const DiBuild& build : di_builds) {
         build.state->Reset();
+      }
+    }
+#endif
+#if defined(RENODX_LIGHT_VOLUME)
+    // Torch Light in Fog and Smoke's light volume (U6f): rt_froxel's passes and rt_fog's FOG_VOLUME twin (VolumePass), each
+    // that traces with its OMM twin, all or none (none: today's glow, RT_DI_OK_VOLUME clear).
+    const std::array<std::array<std::span<const unsigned char>, 2>, VOLUME_PASSES> volume_codes = {{
+        {RT_FROXEL_INITIAL, RT_FROXEL_INITIAL_OMM},
+        {RT_FROXEL_TEMPORAL, RT_FROXEL_TEMPORAL_OMM},
+        {RT_FROXEL_SPATIAL, RT_FROXEL_SPATIAL_OMM},
+        {RT_FROXEL_INTEGRATE, RT_FROXEL_INTEGRATE_OMM},
+        {RT_FROXEL_COLUMN, RT_FROXEL_COLUMN},
+        {RT_FROXEL_PAIR, RT_FROXEL_PAIR},
+        {RT_FROXEL_DUPLICATION, RT_FROXEL_DUPLICATION},
+        {RT_FOG_VOLUME, RT_FOG_VOLUME_OMM},
+    }};
+    bool volume_made = true;
+    for (size_t pass = 0; pass < VOLUME_PASSES; ++pass) {
+      const std::span<const unsigned char> code = volume_codes[pass][dxr12_ ? 1 : 0];
+      volume_made = volume_made && MakePso(code.data(), code.size(), &volume_pipelines_[pass]);
+    }
+    if (!volume_made) {
+      for (ComPtr<ID3D12PipelineState>& state : volume_pipelines_) {
+        state.Reset();
       }
     }
 #endif
@@ -1956,6 +2053,11 @@ class RtScene12 {
     di_decided_frame_ = UINT32_MAX;
     di_trace_ = {};
 #endif
+    volume_ = {};
+    volume_array_.Reset();
+    volume_array_handle_ = 0;
+    volume_rung_ = dlaa_bridge::RT_VOLUME_ULTRA;
+    volume_answer_ = {};
     if (descriptors_) WriteNullPathDescriptors();
     fence_.Reset();
   }
@@ -1964,6 +2066,14 @@ class RtScene12 {
   [[nodiscard]] uint32_t NrdOff() const { return nrd_off_.load(); }
   // rt_di_ok after this frame's last request (dlaa_bridge.h RT_DI_OK_*: what its trace request ran, the other requests' ORed in).
   [[nodiscard]] uint32_t DiOk() const { return di_ok_.load(); }
+  // The light volume's answers (dlaa_bridge.h v36): its last built request's preset, grid, near face, range and frame.
+  void WriteVolumeAnswer(dlaa_bridge::Shared* shared) const {
+    shared->rt_volume_preset = volume_answer_.preset;
+    std::ranges::copy(volume_answer_.size, shared->rt_volume_size);
+    shared->rt_volume_near = volume_answer_.near_face;
+    shared->rt_volume_range = volume_answer_.range;
+    shared->rt_volume_frame = volume_answer_.frame;
+  }
   // The profile's rows so far to its file (the game's end: main.cpp leaks the scene, so the stream's buffer would be lost).
   void FlushProfile() { profile_.flush(); }
   // PKG-F F0 (ours): the pools' high-water marks so far at `event` (what F2 maps): the vertex copy, the static normals
@@ -2369,6 +2479,20 @@ class RtScene12 {
 #endif
         UseName{"motion", RENDER_MOTION, [](RtScene12* scene) { return std::addressof(scene->motion_); }},
         UseName{"sun_blue_noise", SUN_BLUE_NOISE, [](RtScene12* scene) { return std::addressof(scene->sun_blue_noise_); }},
+        UseName{"froxel_reservoirs", FROXEL_RESERVOIRS, [](RtScene12* scene) { return scene->volume_.resources.data() + VOLUME_RESERVOIRS; }, 2},
+        UseName{"froxel_y", FROXEL_Y, [](RtScene12* scene) { return scene->volume_.resources.data() + VOLUME_Y; }, 2},
+        UseName{"froxel_cocg", FROXEL_COCG, [](RtScene12* scene) { return scene->volume_.resources.data() + VOLUME_COCG; }, 2},
+        UseName{"froxel_age", FROXEL_AGE, [](RtScene12* scene) { return scene->volume_.resources.data() + VOLUME_AGE; }, 2},
+        UseName{"froxel_array", FROXEL_ARRAY, [](RtScene12* scene) { return std::addressof(scene->volume_array_); }},
+        UseName{"froxel_pairs", FROXEL_PAIRS, [](RtScene12* scene) { return scene->volume_.resources.data() + VOLUME_PAIRS; }},
+        UseName{"froxel_origins", FROXEL_ORIGINS, [](RtScene12* scene) { return scene->volume_.resources.data() + VOLUME_ORIGINS; }},
+        UseName{"froxel_duplication", FROXEL_DUPLICATION, [](RtScene12* scene) { return scene->volume_.resources.data() + VOLUME_DUPLICATION; }},
+        UseName{"froxel_sun", FROXEL_SUN, [](RtScene12* scene) { return scene->volume_.resources.data() + VOLUME_SUN; }, 2},
+        UseName{"froxel_y", FROXEL_Y_READ, [](RtScene12* scene) { return scene->volume_.resources.data() + VOLUME_Y; }, 2},
+        UseName{"froxel_cocg", FROXEL_COCG_READ, [](RtScene12* scene) { return scene->volume_.resources.data() + VOLUME_COCG; }, 2},
+        UseName{"froxel_age", FROXEL_AGE_READ, [](RtScene12* scene) { return scene->volume_.resources.data() + VOLUME_AGE; }, 2},
+        UseName{"froxel_pairing", FROXEL_PAIRING, [](RtScene12* scene) { return scene->volume_.resources.data() + VOLUME_PAIRING; }},
+        UseName{"froxel_sun", FROXEL_SUN_READ, [](RtScene12* scene) { return scene->volume_.resources.data() + VOLUME_SUN; }, 2},
         buffer("tlas", [](RtScene12* scene) { return std::addressof(scene->tlas_); }),
         buffer("tlas_scratch", [](RtScene12* scene) { return std::addressof(scene->tlas_scratch_); }),
         buffer("scratch", [](RtScene12* scene) { return std::addressof(scene->scratch_); }),
@@ -5767,63 +5891,8 @@ class RtScene12 {
         const bool history_kajiya = (restir_flags & dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA) != 0;
         const bool torch_light = path_traced && light_count != 0 && (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0;
 #if defined(RENODX_REGIR)
-        // Torch Light in Path-Traced GI's ReGIR (PT DI step 3, T2): RTXDI's onion of cells around the camera (its defaults,
-        // 5 detail and 10 coverage layers, the radii in cells: REGIR_CELL_SIZE), REGIR_LIGHTS_PER_CELL lights a cell picked
-        // uniformly from REGIR_BUILD_SAMPLES, RTXDI's sampling jitter (REGIR_SAMPLING_JITTER); uniform outside.
-        static const auto [onion_parameters, onion_slots] = [] {
-#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-          // Tests only (read once; a player's helper has the constants alone): RENODX_TW_TEST_REGIR_CELL=<metres> (W0c FIND
-          // 2's A / B, fw2_ G5) in place of REGIR_CELL_SIZE; RENODX_TW_TEST_REGIR_LIGHTS=<n> in place of
-          // REGIR_LIGHTS_PER_CELL (1-1024: the build's dispatch stays under 65535 groups) and RENODX_TW_TEST_REGIR_JITTER=<n> in
-          // place of REGIR_SAMPLING_JITTER, in RTXDI's UI units (regirSamplingJitter; the shader gets twice it; 0 = none, the
-          // form before 12-11) (swd_1211 C5's arms). Unset or unreadable: -1.
-          const auto asked = [](const wchar_t* name) {
-            std::array<wchar_t, 32> value = {};
-            const DWORD length = GetEnvironmentVariableW(name, value.data(), static_cast<DWORD>(value.size()));
-            return (length != 0 && length < value.size()) ? std::wcstof(value.data(), nullptr) : -1.f;
-          };
-          const float asked_cell = asked(L"RENODX_TW_TEST_REGIR_CELL");
-          const float cell_size = (asked_cell > 0.f) ? asked_cell : REGIR_CELL_SIZE;
-          const float asked_lights = asked(L"RENODX_TW_TEST_REGIR_LIGHTS");
-          const uint32_t lights_per_cell = (asked_lights >= 1.f) ? static_cast<uint32_t>(std::min(asked_lights, 1024.f)) : REGIR_LIGHTS_PER_CELL;
-          const float asked_jitter = asked(L"RENODX_TW_TEST_REGIR_JITTER");
-          const float sampling_jitter = ((asked_jitter >= 0.f) ? asked_jitter : REGIR_SAMPLING_JITTER) * 2.f;
-#else
-          constexpr float cell_size = REGIR_CELL_SIZE;
-          constexpr uint32_t lights_per_cell = REGIR_LIGHTS_PER_CELL;
-          constexpr float sampling_jitter = REGIR_SAMPLING_JITTER * 2.f;
-#endif
-          rtxdi::RISBufferSegmentAllocator cells;
-          const rtxdi::ReGIRContext context({.mode = rtxdi::ReGIRMode::Onion, .lightsPerCell = lights_per_cell}, cells);
-          const rtxdi::ReGIROnionCalculatedParameters calculated = context.GetReGIROnionCalculatedParameters();
-          // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:129: localLightSamplingFallbackMode UNIFORM, not
-          // Power_RIS, outside the onion: b4 has no light PDF texture (at most 128 lights; rt_rtxdi_bridge.hlsli's
-          // header).
-          // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:523:
-          // samplingJitter = regirSamplingJitter (1, ReGIR.h:138) x 2 (swd_1211 C5 / rvl4o S4; 0 before 12-11, ours,
-          // unmeasured): each cell's build radius widens by (jitter + 1) (PresamplingFunctions.hlsli:197).
-          // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:132: localLightPresamplingMode UNIFORM candidates
-          // for the cells, not Power_RIS: no light PDF texture; the cells do the locality (rt_rtxdi_bridge.hlsli's
-          // header).
-          ReGIR_Parameters parameters = {.commonParams = {.localLightSamplingFallbackMode = REGIR_LOCAL_LIGHT_FALLBACK_MODE_UNIFORM,
-                                                          .risBufferOffset = context.GetReGIRCellOffset(),
-                                                          .lightsPerCell = lights_per_cell,
-                                                          .cellSize = cell_size,
-                                                          .samplingJitter = sampling_jitter,
-                                                          .localLightPresamplingMode = REGIR_LOCAL_LIGHT_PRESAMPLING_MODE_UNIFORM,
-                                                          .numRegirBuildSamples = REGIR_BUILD_SAMPLES}};
-          for (size_t index = 0; index < calculated.regirOnionLayers.size(); ++index) {
-            parameters.onionParams.layers[index] = calculated.regirOnionLayers[index];
-            parameters.onionParams.layers[index].innerRadius *= cell_size;
-            parameters.onionParams.layers[index].outerRadius *= cell_size;
-          }
-          std::ranges::copy(calculated.regirOnionRings, parameters.onionParams.rings);
-          parameters.onionParams.numLayerGroups = static_cast<uint32_t>(calculated.regirOnionLayers.size());
-          parameters.onionParams.cubicRootFactor = calculated.regirOnionCubicRootFactor;
-          parameters.onionParams.linearFactor = calculated.regirOnionLinearFactor;
-          return std::pair{parameters, context.GetReGIRLightSlotCount()};
-        }();
-        const bool regir = torch_light && regir_pipeline_ && GrowBuffer(std::addressof(regir_cells_), uint64_t{onion_slots} * 8);
+        // Torch Light in Path-Traced GI's ReGIR (PT DI step 3, T2; RegirOnion).
+        const bool regir = torch_light && regir_pipeline_ && GrowBuffer(std::addressof(regir_cells_), uint64_t{RegirOnion().second} * 8);
         // T1: the trace's torch light at the render pixels this frame (the last paths' row on); only with T2, which covers
         // the same lights (without ReGIR TorchLight is LocalLights: the first 32).
         if (torch_light) {
@@ -6123,31 +6192,7 @@ class RtScene12 {
         list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
 #if defined(RENODX_REGIR)
         if (regir) {
-          // The onion's centre: the camera, where the clip's x, y and w are 0 (rows 0, 1, 3; Cramer's rule; at the origin
-          // for a view without one: the cells then off centre, still unbiased).
-          ReGIR_Parameters parameters = onion_parameters;
-          const float* vp = shared.rt_view_projection;
-          const auto row = [&](size_t index) { return std::array<double, 4>{vp[index * 4], vp[(index * 4) + 1], vp[(index * 4) + 2], vp[(index * 4) + 3]}; };
-          const std::array<std::array<double, 4>, 3> rows = {row(0), row(1), row(3)};
-          const auto determinant = [&](size_t replaced) {
-            const auto at = [&](size_t r, size_t c) { return (c == replaced) ? -rows[r][3] : rows[r][c]; };
-            return (at(0, 0) * ((at(1, 1) * at(2, 2)) - (at(1, 2) * at(2, 1)))) - (at(0, 1) * ((at(1, 0) * at(2, 2)) - (at(1, 2) * at(2, 0))))
-                   + (at(0, 2) * ((at(1, 0) * at(2, 1)) - (at(1, 1) * at(2, 0))));
-          };
-          const double whole = determinant(3);
-          if (std::abs(whole) > 1e-12) {
-            parameters.commonParams.centerX = static_cast<float>(determinant(0) / whole);
-            parameters.commonParams.centerY = static_cast<float>(determinant(1) / whole);
-            parameters.commonParams.centerZ = static_cast<float>(determinant(2) / whole);
-          }
-          std::memcpy(slot.light_data + REGIR_OFFSET, &parameters, sizeof(parameters));
-          const D3D12_UNORDERED_ACCESS_VIEW_DESC cells_view = {.Format = DXGI_FORMAT_R32G32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
-                                                               .Buffer = {.NumElements = onion_slots}};
-          device_->CreateUnorderedAccessView(regir_cells_.Get(), nullptr, &cells_view, Descriptor(REGIR_CELLS));
-          Mark(list, L"ReGIR cells");
-          list->SetPipelineState(regir_pipeline_.Get());
-          list->Dispatch((onion_slots + 63) / 64, 1, 1);
-          list->ResourceBarrier(1, &uav_barrier);
+          PresampleRegir(list, shared.rt_view_projection, slot.light_data);
         }
         if (torch_traced) {
           Written(torch_irradiance_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, TORCH_IRRADIANCE);
@@ -7614,7 +7659,23 @@ class RtScene12 {
     // t17, an SRV range of its own after the UAVs (R-1819 #5): SIGMA's sun-disk blue-noise masks (rt_sun.hlsli
     // sun_blue_noise; made at the first trace, null until then).
     SUN_BLUE_NOISE,
-    DESCRIPTOR_COUNT,
+    // U6f (Torch Light in Fog and Smoke's light volume; rt_froxel.hlsl / .hlsli): u90-u103 then t18-t26, two ranges of their
+    // own after t17; views of the volume's resources while made, else null views of their kinds (WriteVolumeDescriptors).
+    FROXEL_RESERVOIRS,                       // u90, u91: the light grid's reservoirs, two buffers
+    FROXEL_Y = FROXEL_RESERVOIRS + 2,        // u92, u93: the cache's SH luma, two sets
+    FROXEL_COCG = FROXEL_Y + 2,              // u94, u95: its CoCg
+    FROXEL_AGE = FROXEL_COCG + 2,            // u96, u97: its age
+    FROXEL_ARRAY = FROXEL_AGE + 2,           // u98: the addon's particle array (rt_volume)
+    FROXEL_PAIRS,                            // u99: arm PAIR's pre-pass targets
+    FROXEL_ORIGINS,                          // u100: arm DUP's samples' origins
+    FROXEL_DUPLICATION,                      // u101: arm DUP's duplication map
+    FROXEL_SUN,                              // u102, u103: arm F2's sun visibility, two sets
+    FROXEL_Y_READ = FROXEL_SUN + 2,          // t18, t19
+    FROXEL_COCG_READ = FROXEL_Y_READ + 2,    // t20, t21
+    FROXEL_AGE_READ = FROXEL_COCG_READ + 2,  // t22, t23
+    FROXEL_PAIRING = FROXEL_AGE_READ + 2,    // t24: arm PAIR's cubes
+    FROXEL_SUN_READ,                         // t25, t26
+    DESCRIPTOR_COUNT = FROXEL_SUN_READ + 2,
   };
   // The registers (the last UAV range starts at u10 with CACHE_KEYS).
   static_assert(REF_CANDIDATE_BATCH - CACHE_KEYS + 10 == 60 && REF_STATE - CACHE_KEYS + 10 == 72);
@@ -7629,14 +7690,17 @@ class RtScene12 {
   static_assert(DI_OFFSETS - CACHE_KEYS + 10 == 81);
   static_assert(DI_LIGHT - CACHE_KEYS + 10 == 82 && DI_ORIGIN - CACHE_KEYS + 10 == 84);
   static_assert(SURFACE_ORIGINS - CACHE_KEYS + 10 == 86 && PAIRING - CACHE_KEYS + 10 == 88 && BOUNCE_MOTION - CACHE_KEYS + 10 == 89);
-  static_assert(RENDER_MOTION == BOUNCE_MOTION + 1 && SUN_BLUE_NOISE == RENDER_MOTION + 1 && DESCRIPTOR_COUNT == SUN_BLUE_NOISE + 1);
+  static_assert(RENDER_MOTION == BOUNCE_MOTION + 1 && SUN_BLUE_NOISE == RENDER_MOTION + 1 && FROXEL_RESERVOIRS == SUN_BLUE_NOISE + 1);
+  // rt_froxel.hlsl's registers from u90 and rt_froxel.hlsli's from t18.
+  static_assert(FROXEL_Y - FROXEL_RESERVOIRS + 90 == 92 && FROXEL_ARRAY - FROXEL_RESERVOIRS + 90 == 98 && FROXEL_SUN - FROXEL_RESERVOIRS + 90 == 102);
+  static_assert(FROXEL_PAIRING - FROXEL_Y_READ + 18 == 24 && FROXEL_SUN_READ - FROXEL_Y_READ + 18 == 25 && DESCRIPTOR_COUNT - FROXEL_Y_READ + 18 == 27);
   // Their views (R16G16_FLOAT as rt_nrd_front.hlsl's float2; motion_ is RG16F).
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC RENDER_MOTION_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                                          .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                          .Texture2D = {.MipLevels = 1}};
   static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC BOUNCE_MOTION_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
-  static constexpr size_t TABLE_RANGES = 8;
+  static constexpr size_t TABLE_RANGES = 10;
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
 #else
@@ -8795,12 +8859,60 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_OFFSETS_NULL, Descriptor(DI_OFFSETS));
 #endif
+    WriteVolumeDescriptors();
     if (cache_keys_) return;
     const D3D12_UNORDERED_ACCESS_VIEW_DESC buffer_written = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                              .Buffer = {.NumElements = 1}};
     for (const auto descriptor : {CACHE_KEYS, CACHE_RADIANCE, CACHE_SUMS, CACHE_ALBEDO, LIGHT_FIT, LIGHT_KEPT}) {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &buffer_written, Descriptor(descriptor));
     }
+  }
+
+  // The light volume's views (U6f; u90-u103, t18-t26): its resources' while made, else null views of their kinds (every
+  // build writes them: the slot rule). The particle array's (u98) null here: Record writes it while it matches the grid.
+  void WriteVolumeDescriptors() {
+    const UINT cells = volume_.grid.light[0] * volume_.grid.light[1] * volume_.grid.light[2];
+    const auto structured = [&](size_t resource, UINT elements, UINT stride, UINT descriptor) {
+      ID3D12Resource* const buffer = volume_.resources[resource].Get();
+      const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                     .Buffer = {.NumElements = ((buffer != nullptr) ? elements : 1u), .StructureByteStride = stride}};
+      device_->CreateUnorderedAccessView(buffer, nullptr, &view, Descriptor(descriptor));
+    };
+    for (UINT set = 0; set < 2; ++set) {
+      structured(VOLUME_RESERVOIRS + set, cells, FROXEL_RESERVOIR_BYTES, FROXEL_RESERVOIRS + set);
+      for (const FroxelTexture& texture : FROXEL_TEXTURES) {
+        ID3D12Resource* const resource = volume_.resources[texture.resource + set].Get();
+        const D3D12_UNORDERED_ACCESS_VIEW_DESC written = {.Format = texture.format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D,
+                                                          .Texture3D = {.WSize = UINT_MAX}};
+        const D3D12_SHADER_RESOURCE_VIEW_DESC read = {.Format = texture.format, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D,
+                                                      .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                      .Texture3D = {.MipLevels = 1}};
+        device_->CreateUnorderedAccessView(resource, nullptr, &written, Descriptor(texture.written + set));
+        device_->CreateShaderResourceView(resource, &read, Descriptor(texture.read + set));
+      }
+    }
+    structured(VOLUME_PAIRS, cells * (FROXEL_NEIGHBOURS + 1), 4, FROXEL_PAIRS);
+    structured(VOLUME_ORIGINS, cells * 2, 4, FROXEL_ORIGINS);
+    structured(VOLUME_DUPLICATION, cells, 4, FROXEL_DUPLICATION);
+    ID3D12Resource* const pairing = volume_.resources[VOLUME_PAIRING].Get();
+    const D3D12_SHADER_RESOURCE_VIEW_DESC pairing_view = {
+        .Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        .Buffer = {.NumElements = ((pairing != nullptr) ? static_cast<UINT>(pairing->GetDesc().Width / 4) : 1u), .StructureByteStride = 4}};
+    device_->CreateShaderResourceView(pairing, &pairing_view, Descriptor(FROXEL_PAIRING));
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC no_array = {.Format = DXGI_FORMAT_R11G11B10_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY,
+                                                       .Texture2DArray = {.ArraySize = 1}};
+    device_->CreateUnorderedAccessView(nullptr, nullptr, &no_array, Descriptor(FROXEL_ARRAY));
+  }
+  // The light volume's own resources (U6f) let go once the GPU is past this request, their views null, the grid forgotten
+  // (its next request makes it again; the addon's particle array stays: its handle names it).
+  void ReleaseVolume() {
+    for (ComPtr<ID3D12Resource>& resource : volume_.resources) {
+      if (resource) {
+        releases_.push_back({.value = own_value_ + 1, .resource = std::move(resource)});
+      }
+    }
+    volume_ = {};
+    WriteVolumeDescriptors();
   }
 
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
@@ -9362,7 +9474,8 @@ class RtScene12 {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC null_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
       for (UINT slot = 0; slot < DESCRIPTOR_COUNT; ++slot) {
         if (slot >= REF_CANDIDATE_BATCH && slot <= REF_STATE) continue;  // the reference's own outputs (both tables, below)
-        const bool written_slot = (slot >= SRV_COUNT && slot < LIGHT) || slot == BOUNCE || (slot >= CACHE_KEYS && slot != RENDER_MOTION && slot != SUN_BLUE_NOISE);
+        const bool written_slot = (slot >= SRV_COUNT && slot < LIGHT) || slot == BOUNCE || (slot >= CACHE_KEYS && slot < RENDER_MOTION)
+                                  || (slot >= FROXEL_RESERVOIRS && slot < FROXEL_Y_READ);
         if (written_slot) {
           device_->CreateUnorderedAccessView(nullptr, nullptr, &null_written, Descriptor(DESCRIPTOR_COUNT + slot));
         } else {
@@ -9923,6 +10036,100 @@ class RtScene12 {
     return true;
   }
 
+#if defined(RENODX_REGIR)
+  // Torch Light in Path-Traced GI's ReGIR (PT DI step 3, T2) and the light volume's pick (U6f): RTXDI's onion of cells around
+  // the camera (its defaults, 5 detail and 10 coverage layers, the radii in cells: REGIR_CELL_SIZE), REGIR_LIGHTS_PER_CELL
+  // lights a cell picked uniformly from REGIR_BUILD_SAMPLES, RTXDI's sampling jitter (REGIR_SAMPLING_JITTER); uniform
+  // outside. Its parameters (the centre left at the origin) and its light slots.
+  static const std::pair<ReGIR_Parameters, uint32_t>& RegirOnion() {
+    static const std::pair<ReGIR_Parameters, uint32_t> onion = [] {
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      // Tests only (read once; a player's helper has the constants alone): RENODX_TW_TEST_REGIR_CELL=<metres> (W0c FIND
+      // 2's A / B, fw2_ G5) in place of REGIR_CELL_SIZE; RENODX_TW_TEST_REGIR_LIGHTS=<n> in place of
+      // REGIR_LIGHTS_PER_CELL (1-1024: the build's dispatch stays under 65535 groups) and RENODX_TW_TEST_REGIR_JITTER=<n> in
+      // place of REGIR_SAMPLING_JITTER, in RTXDI's UI units (regirSamplingJitter; the shader gets twice it; 0 = none, the
+      // form before 12-11) (swd_1211 C5's arms). Unset or unreadable: -1.
+      const auto asked = [](const wchar_t* name) {
+        std::array<wchar_t, 32> value = {};
+        const DWORD length = GetEnvironmentVariableW(name, value.data(), static_cast<DWORD>(value.size()));
+        return (length != 0 && length < value.size()) ? std::wcstof(value.data(), nullptr) : -1.f;
+      };
+      const float asked_cell = asked(L"RENODX_TW_TEST_REGIR_CELL");
+      const float cell_size = (asked_cell > 0.f) ? asked_cell : REGIR_CELL_SIZE;
+      const float asked_lights = asked(L"RENODX_TW_TEST_REGIR_LIGHTS");
+      const uint32_t lights_per_cell = (asked_lights >= 1.f) ? static_cast<uint32_t>(std::min(asked_lights, 1024.f)) : REGIR_LIGHTS_PER_CELL;
+      const float asked_jitter = asked(L"RENODX_TW_TEST_REGIR_JITTER");
+      const float sampling_jitter = ((asked_jitter >= 0.f) ? asked_jitter : REGIR_SAMPLING_JITTER) * 2.f;
+#else
+      constexpr float cell_size = REGIR_CELL_SIZE;
+      constexpr uint32_t lights_per_cell = REGIR_LIGHTS_PER_CELL;
+      constexpr float sampling_jitter = REGIR_SAMPLING_JITTER * 2.f;
+#endif
+      rtxdi::RISBufferSegmentAllocator cells;
+      const rtxdi::ReGIRContext context({.mode = rtxdi::ReGIRMode::Onion, .lightsPerCell = lights_per_cell}, cells);
+      const rtxdi::ReGIROnionCalculatedParameters calculated = context.GetReGIROnionCalculatedParameters();
+      // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:129: localLightSamplingFallbackMode UNIFORM, not
+      // Power_RIS, outside the onion: b4 has no light PDF texture (at most 128 lights; rt_rtxdi_bridge.hlsli's
+      // header).
+      // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:523:
+      // samplingJitter = regirSamplingJitter (1, ReGIR.h:138) x 2 (swd_1211 C5 / rvl4o S4; 0 before 12-11, ours,
+      // unmeasured): each cell's build radius widens by (jitter + 1) (PresamplingFunctions.hlsli:197).
+      // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:132: localLightPresamplingMode UNIFORM candidates
+      // for the cells, not Power_RIS: no light PDF texture; the cells do the locality (rt_rtxdi_bridge.hlsli's
+      // header).
+      ReGIR_Parameters parameters = {.commonParams = {.localLightSamplingFallbackMode = REGIR_LOCAL_LIGHT_FALLBACK_MODE_UNIFORM,
+                                                      .risBufferOffset = context.GetReGIRCellOffset(),
+                                                      .lightsPerCell = lights_per_cell,
+                                                      .cellSize = cell_size,
+                                                      .samplingJitter = sampling_jitter,
+                                                      .localLightPresamplingMode = REGIR_LOCAL_LIGHT_PRESAMPLING_MODE_UNIFORM,
+                                                      .numRegirBuildSamples = REGIR_BUILD_SAMPLES}};
+      for (size_t index = 0; index < calculated.regirOnionLayers.size(); ++index) {
+        parameters.onionParams.layers[index] = calculated.regirOnionLayers[index];
+        parameters.onionParams.layers[index].innerRadius *= cell_size;
+        parameters.onionParams.layers[index].outerRadius *= cell_size;
+      }
+      std::ranges::copy(calculated.regirOnionRings, parameters.onionParams.rings);
+      parameters.onionParams.numLayerGroups = static_cast<uint32_t>(calculated.regirOnionLayers.size());
+      parameters.onionParams.cubicRootFactor = calculated.regirOnionCubicRootFactor;
+      parameters.onionParams.linearFactor = calculated.regirOnionLinearFactor;
+      return std::pair{parameters, context.GetReGIRLightSlotCount()};
+    }();
+    return onion;
+  }
+  // The onion's cells for this request (regir_cells_, grown by the caller), the build reading its parameters from the
+  // request's b4 (`light_data` at REGIR_OFFSET).
+  void PresampleRegir(ID3D12GraphicsCommandList* list, const float* view_projection, uint8_t* light_data) {
+    // The onion's centre: the camera, where the clip's x, y and w are 0 (rows 0, 1, 3; Cramer's rule; at the origin
+    // for a view without one: the cells then off centre, still unbiased).
+    ReGIR_Parameters parameters = RegirOnion().first;
+    const auto row = [&](size_t index) {
+      return std::array<double, 4>{view_projection[index * 4], view_projection[(index * 4) + 1], view_projection[(index * 4) + 2], view_projection[(index * 4) + 3]};
+    };
+    const std::array<std::array<double, 4>, 3> rows = {row(0), row(1), row(3)};
+    const auto determinant = [&](size_t replaced) {
+      const auto at = [&](size_t r, size_t c) { return (c == replaced) ? -rows[r][3] : rows[r][c]; };
+      return (at(0, 0) * ((at(1, 1) * at(2, 2)) - (at(1, 2) * at(2, 1)))) - (at(0, 1) * ((at(1, 0) * at(2, 2)) - (at(1, 2) * at(2, 0))))
+             + (at(0, 2) * ((at(1, 0) * at(2, 1)) - (at(1, 1) * at(2, 0))));
+    };
+    const double whole = determinant(3);
+    if (std::abs(whole) > 1e-12) {
+      parameters.commonParams.centerX = static_cast<float>(determinant(0) / whole);
+      parameters.commonParams.centerY = static_cast<float>(determinant(1) / whole);
+      parameters.commonParams.centerZ = static_cast<float>(determinant(2) / whole);
+    }
+    std::memcpy(light_data + REGIR_OFFSET, &parameters, sizeof(parameters));
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC cells_view = {.Format = DXGI_FORMAT_R32G32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                         .Buffer = {.NumElements = RegirOnion().second}};
+    device_->CreateUnorderedAccessView(regir_cells_.Get(), nullptr, &cells_view, Descriptor(REGIR_CELLS));
+    Mark(list, L"ReGIR cells");
+    list->SetPipelineState(regir_pipeline_.Get());
+    list->Dispatch((RegirOnion().second + 63) / 64, 1, 1);
+    const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+    list->ResourceBarrier(1, &uav_barrier);
+  }
+#endif
+
   // The history an effect left unused for HISTORY_FRAMES given back once the GPU is past this request (its views null:
   // nothing reads them while unused), logged.
   void ExpireHistory(uint32_t frame) {
@@ -9955,9 +10162,18 @@ class RtScene12 {
               {REUSE_SAMPLES, REUSE_SAMPLES + 1, REUSE_DATA, REUSE_DATA + 1, SURFACE_ORIGIN, SURFACE_NORMAL, SURFACE_ORIGINS, SURFACE_ORIGINS + 1});
     }
     if (own_sky_[0] && unused(HISTORY_SKY)) release("own sky's", {std::addressof(own_sky_[0]), std::addressof(own_sky_[1])}, {OWN_SKY, OWN_SKY + 1});
-    // Torch Light in Path-Traced GI's torch light and ReGIR cells: their row's paths' frame (no history kind of their own).
-    if ((torch_irradiance_ || regir_cells_) && (torch_light_frame_ == UINT32_MAX || torch_light_frame_ + HISTORY_FRAMES < frame)) {
-      release("torch light's", {std::addressof(torch_irradiance_), std::addressof(regir_cells_)}, {TORCH_IRRADIANCE});
+    // Torch Light in Fog and Smoke's light volume (U6f): its last built request's frame, the addon's particle array with it.
+    if (volume_.resources[VOLUME_Y] && (volume_.frame == UINT32_MAX || volume_.frame + HISTORY_FRAMES < frame)) {
+      ReleaseVolume();
+      release("light volume's", {std::addressof(volume_array_)}, {});
+      volume_array_handle_ = 0;
+    }
+    // Torch Light in Path-Traced GI's torch light and ReGIR cells: their row's paths' frame (no history kind of their own);
+    // the cells also while the light volume is made (its pick).
+    const bool torch_unused = torch_light_frame_ == UINT32_MAX || torch_light_frame_ + HISTORY_FRAMES < frame;
+    if (torch_irradiance_ && torch_unused) release("torch light's", {std::addressof(torch_irradiance_)}, {TORCH_IRRADIANCE});
+    if (regir_cells_ && torch_unused && !volume_.resources[VOLUME_Y]) {
+      release("ReGIR cells'", {std::addressof(regir_cells_)}, {});
       device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(REGIR_CELLS));
     }
 #if defined(RENODX_RTXDI_DI)
@@ -12847,6 +13063,425 @@ class RtScene12 {
       ambient_parity_ ^= 1u;
     }
     ProfileStamp(list, slot_index, 2);
+#if defined(RENODX_LIGHT_VOLUME)
+    // Torch Light in Fog and Smoke's light volume (U6f, d_u6f_1216_v3.md section 4; rt_froxel.hlsl): RTX Remix's RTX
+    // Volumetrics on the helper's lights, asked by the request (v36 RT_DI_LIGHT_VOLUME) or the test switch
+    // RENODX_TW_TEST_FROXEL_RANGE while the fog's torch and fire light run; built before rt_fog, whose FOG_VOLUME twin then
+    // reads its radial integral in place of the glow's march. Here, before this trace's lights become the next one's
+    // places: its temporal pass maps the last built frame's lights through light_previous (the last trace's list).
+    ++volume_requests_;
+    bool volume_ran = false;
+    const uint32_t volume_asks = (version >= 36) ? shared.rt_di_flags : 0u;
+    // The test switches (read once; contract.md, the harness's rows): RENODX_TW_TEST_FROXEL_RANGE=A|B (the volume on without
+    // a request; a request alone runs A), _SCALE=<3-32> (the cache's xy scale in place of the preset's), _FRAMES=128|32,
+    // _PICK=regir|pool, _VIS=main|iv0|rt, _SUN=0|1 (arm F2), _PAIR=0|1, _DUP=0|1 (arms PAIR, DUP), _OFFSET0=0|1 (rt_fog reads
+    // at the surface), _QUALITY=low|medium|high|ultra (in place of the request's), _NO_MEMORY=<the same names> (the VRAM
+    // rung's test: presets from it up taken as not fitting). Another value is ignored, and the made line says so.
+    struct VolumeSwitches {
+      int arm = -1;
+      uint32_t scale = 0;
+      uint32_t quality = 0;
+      uint32_t no_memory_from = 0;
+      uint32_t flags = 0;
+      std::string ignored;
+    };
+    static const VolumeSwitches volume_switches = [] {
+      VolumeSwitches switches;
+      const auto read = [](const char* name) {
+        std::array<char, 16> value = {};
+        const DWORD length = GetEnvironmentVariableA(name, value.data(), static_cast<DWORD>(value.size()));
+        return (length < value.size()) ? std::string(value.data(), length) : std::string("(too long)");
+      };
+      const auto ignore = [&](const char* name, const std::string& value) { switches.ignored += std::format(" {}={}", name, value); };
+      if (const std::string range = read("RENODX_TW_TEST_FROXEL_RANGE"); range == "A" || range == "B") {
+        switches.arm = (range == "A") ? 0 : 1;
+      } else if (!range.empty()) {
+        ignore("RENODX_TW_TEST_FROXEL_RANGE", range);
+      }
+      if (const std::string scale = read("RENODX_TW_TEST_FROXEL_SCALE"); !scale.empty()) {
+        uint32_t parsed = 0;
+        const auto [end, error] = std::from_chars(scale.data(), scale.data() + scale.size(), parsed);
+        if (error == std::errc() && end == scale.data() + scale.size() && parsed >= 3 && parsed <= 32) {
+          switches.scale = parsed;
+        } else {
+          ignore("RENODX_TW_TEST_FROXEL_SCALE", scale);
+        }
+      }
+      for (const auto& [name, preset] : {std::pair{"RENODX_TW_TEST_FROXEL_QUALITY", &switches.quality},
+                                         std::pair{"RENODX_TW_TEST_FROXEL_NO_MEMORY", &switches.no_memory_from}}) {
+        constexpr std::array<std::string_view, 5> PRESETS = {"", "low", "medium", "high", "ultra"};
+        const std::string value = read(name);
+        const auto found = std::ranges::find(PRESETS, value);
+        if (!value.empty() && found != PRESETS.end()) {
+          *preset = static_cast<uint32_t>(found - PRESETS.begin());
+        } else if (!value.empty()) {
+          ignore(name, value);
+        }
+      }
+      struct ArmSwitch {
+        const char* name = "";
+        std::string_view off;
+        std::string_view on;
+        uint32_t flag = 0;
+      };
+      for (const ArmSwitch& arm : std::initializer_list<ArmSwitch>{
+               {.name = "RENODX_TW_TEST_FROXEL_FRAMES", .off = "128", .on = "32", .flag = FROXEL_FLAG_FRAMES_32},
+               {.name = "RENODX_TW_TEST_FROXEL_PICK", .off = "regir", .on = "pool", .flag = FROXEL_FLAG_POOL},
+               {.name = "RENODX_TW_TEST_FROXEL_SUN", .off = "0", .on = "1", .flag = FROXEL_FLAG_SUN},
+               {.name = "RENODX_TW_TEST_FROXEL_PAIR", .off = "0", .on = "1", .flag = FROXEL_FLAG_PAIRED},
+               {.name = "RENODX_TW_TEST_FROXEL_DUP", .off = "0", .on = "1", .flag = FROXEL_FLAG_DUPLICATION},
+               {.name = "RENODX_TW_TEST_FROXEL_OFFSET0", .off = "0", .on = "1", .flag = FROXEL_FLAG_OFFSET_ZERO},
+           }) {
+        const std::string value = read(arm.name);
+        if (value == arm.on) {
+          switches.flags |= arm.flag;
+        } else if (!value.empty() && value != arm.off) {
+          ignore(arm.name, value);
+        }
+      }
+      if (const std::string visibility = read("RENODX_TW_TEST_FROXEL_VIS"); visibility == "iv0") {
+        switches.flags |= FROXEL_FLAG_NO_INITIAL_VISIBILITY;
+      } else if (visibility == "rt") {
+        switches.flags |= FROXEL_FLAG_RAY_TRACED;
+      } else if (!visibility.empty() && visibility != "main") {
+        ignore("RENODX_TW_TEST_FROXEL_VIS", visibility);
+      }
+      return switches;
+    }();
+    const bool volume_asked = (volume_asks & dlaa_bridge::RT_DI_LIGHT_VOLUME) != 0 || volume_switches.arm >= 0;
+    if (volume_asked && fog && fog_lights_ && local_lights && (shared.rt_flags & dlaa_bridge::RT_FOG_LIGHTS) != 0 && volume_pipelines_[0]
+        && volume_rung_ != 0) {
+      const auto say = [&](const std::string& line) {
+        slow_report_ += std::format("{}[TW ray tracing] {}", (slow_report_.empty() ? "" : "\n"), line);
+      };
+      const uint32_t arm = (volume_switches.arm == 1) ? 1u : 0u;
+      const uint32_t quality = (volume_switches.quality != 0) ? volume_switches.quality
+                                                              : ((version >= 36) ? shared.rt_volume_quality : dlaa_bridge::RT_VOLUME_AUTO);
+      // Auto (and a value past Ultra): the helper's pick by GPU (Initialize).
+      const uint32_t preset_asked = (quality >= dlaa_bridge::RT_VOLUME_LOW && quality <= dlaa_bridge::RT_VOLUME_ULTRA) ? quality : volume_auto_;
+      // The pick's candidates: the onion's cells presampled at this request (RTXDI's ReGIR, the paths' build), or Remix's pool
+      // (arm pool, or no ReGIR build).
+      const bool regir_pick = (volume_switches.flags & FROXEL_FLAG_POOL) == 0 && regir_pipeline_
+                              && GrowBuffer(std::addressof(regir_cells_), uint64_t{RegirOnion().second} * 8);
+      const uint32_t grid_flags = (volume_switches.flags & (VOLUME_MADE_FLAGS | VOLUME_HISTORY_FLAGS)) | (regir_pick ? 0u : FROXEL_FLAG_POOL);
+      // The grid camera: this request's rows less the clip jitter the addon added (rows 0 / 1 plus jitter x row 3, v36
+      // rt_jitter_clip) [NV: Remix's grid camera is unjittered, volume_integrate.slangh:73-78].
+      const float* view_projection = shared.rt_view_projection;
+      const std::array<float, 2> jitter = {(version >= 36) ? shared.rt_jitter_clip[0] : 0.f, (version >= 36) ? shared.rt_jitter_clip[1] : 0.f};
+      std::array<float, 16> rows = {};
+      std::copy_n(view_projection, 16, rows.begin());
+      for (size_t column = 0; column < 4; ++column) {
+        rows[column] -= jitter[0] * view_projection[12 + column];
+        rows[4 + column] -= jitter[1] * view_projection[12 + column];
+      }
+      // Slice 0's near face: the camera's near plane, where clip z = A w + B (row 2 against row 3, the view z) reaches the
+      // depth range's near end (0; reversed depth, B > 0: 1) [OURS: Remix starts its grid at its camera's near plane,
+      // froxel.slangh:92-94; the bridge sends the rows alone]. 0 when the rows give none inside the range.
+      const double depth_axis = (double{view_projection[12]} * view_projection[12]) + (double{view_projection[13]} * view_projection[13])
+                                + (double{view_projection[14]} * view_projection[14]);
+      const double depth_slope = (depth_axis > 0.0) ? ((double{view_projection[8]} * view_projection[12]) + (double{view_projection[9]} * view_projection[13])
+                                                       + (double{view_projection[10]} * view_projection[14])) / depth_axis
+                                                    : 0.0;
+      const double depth_offset = view_projection[11] - (depth_slope * view_projection[15]);
+      double near_plane = 0.0;
+      if (depth_offset > 0.0 && depth_slope < 1.0) {
+        near_plane = depth_offset / (1.0 - depth_slope);
+      } else if (depth_offset < 0.0 && depth_slope > 0.0) {
+        near_plane = -depth_offset / depth_slope;
+      }
+      const float near_face = (near_plane > 0.0 && near_plane < VOLUME_RANGES[arm]) ? static_cast<float>(near_plane) : 0.f;
+      const auto made_as = [](VolumeGrid grid) {
+        grid.flags &= VOLUME_MADE_FLAGS;
+        return grid;
+      };
+      std::string reset_why;
+      bool volume_ready = false;
+      for (uint32_t preset = std::min(preset_asked, volume_rung_); preset != 0;) {
+        const uint32_t scale = (volume_switches.scale != 0) ? volume_switches.scale : VOLUME_SCALES[preset];
+        // [NV: cpp:826-858] the cache: the render size over the scale, rounded up, x its slices; the light grid a quarter of
+        // its columns and rows (restirGridScale 4, h:89), its own slices.
+        VolumeGrid wanted = {.arm = arm, .preset = preset, .scale = scale,
+                             .cache = {(shared.rt_width + scale - 1) / scale, (shared.rt_height + scale - 1) / scale, VOLUME_SLICES[arm][0]},
+                             .range = VOLUME_RANGES[arm], .flags = grid_flags};
+        wanted.light = {(wanted.cache[0] + 3) / 4, (wanted.cache[1] + 3) / 4, VOLUME_SLICES[arm][1]};
+        if (volume_.resources[VOLUME_Y] && made_as(wanted) == made_as(volume_.grid)) {
+          if (wanted.flags != volume_.grid.flags) {
+            reset_why = "arm";
+          }
+          volume_.grid = wanted;
+          volume_ready = true;
+          break;
+        }
+        // Made (again; A10.1: a size, preset or arm change re-allocates): the old grid's resources let go after the GPU;
+        // Remix's storage at the cache's size (FROXEL_TEXTURES), RTXDI's packed DI reservoirs a light cell (two buffers),
+        // the arms' own.
+        ReleaseVolume();
+        const uint64_t cells = uint64_t{wanted.light[0]} * wanted.light[1] * wanted.light[2];
+        const bool sun_volume = (wanted.flags & FROXEL_FLAG_SUN) != 0;
+        const bool paired = (wanted.flags & FROXEL_FLAG_PAIRED) != 0;
+        uint64_t pairing_words = 16;
+        for (const uint32_t side : FROXEL_PAIRING_SIDES) {
+          pairing_words += uint64_t{side} * side * side;
+        }
+        std::array<D3D12_RESOURCE_DESC, VOLUME_RESOURCES> descs = {};
+        for (size_t set = 0; set < 2; ++set) {
+          descs[VOLUME_RESERVOIRS + set] = BufferDesc(cells * FROXEL_RESERVOIR_BYTES, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+          for (const FroxelTexture& texture : FROXEL_TEXTURES) {
+            if (texture.resource != VOLUME_SUN || sun_volume) {
+              descs[texture.resource + set] = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D, .Width = wanted.cache[0], .Height = wanted.cache[1],
+                                               .DepthOrArraySize = static_cast<UINT16>(wanted.cache[2]), .MipLevels = 1, .Format = texture.format,
+                                               .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+            }
+          }
+        }
+        if (paired) {
+          descs[VOLUME_PAIRS] = BufferDesc(cells * (FROXEL_NEIGHBOURS + 1) * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+          descs[VOLUME_PAIRING] = BufferDesc(pairing_words * 4, D3D12_RESOURCE_FLAG_NONE);
+        }
+        if ((wanted.flags & FROXEL_FLAG_DUPLICATION) != 0) {
+          descs[VOLUME_ORIGINS] = BufferDesc(cells * 2 * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+          descs[VOLUME_DUPLICATION] = BufferDesc(cells * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        }
+        // Its need in D3D12's allocation sizes (the VRAM census's, 64 KiB aligned) against the adapter's budget left: A10.4's
+        // trigger (an allocation that fails, or the budget minus the usage under the need).
+        std::array<uint64_t, VOLUME_RESOURCES> sizes = {};
+        uint64_t need = 0;
+        for (size_t resource = 0; resource < VOLUME_RESOURCES; ++resource) {
+          if (descs[resource].Width != 0) {
+            sizes[resource] = device_->GetResourceAllocationInfo(0, 1, &descs[resource]).SizeInBytes;
+            need += sizes[resource];
+          }
+        }
+        DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
+        const bool budget_read = memory_adapter_ && SUCCEEDED(memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video));
+        const uint64_t budget_left = (video.Budget > video.CurrentUsage) ? video.Budget - video.CurrentUsage : 0;
+        bool made = (!budget_read || budget_left >= need) && (volume_switches.no_memory_from == 0 || preset < volume_switches.no_memory_from);
+        const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+        for (size_t resource = 0; made && resource < VOLUME_RESOURCES; ++resource) {
+          if (descs[resource].Width == 0) continue;
+          const D3D12_RESOURCE_STATES initial = ((descs[resource].Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) ? D3D12_RESOURCE_STATE_COMMON
+                                                                                                                : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+          made = SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &descs[resource], initial, nullptr,
+                                                            IID_PPV_ARGS(volume_.resources[resource].GetAddressOf())));
+        }
+        ComPtr<ID3D12Resource> pairing_upload;
+        void* pairing_mapped = nullptr;
+        if (made && paired) {
+          pairing_upload = Buffer(pairing_words * 4, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+          made = pairing_upload && SUCCEEDED(pairing_upload->Map(0, nullptr, &pairing_mapped));
+        }
+        if (!made) {
+          // The VRAM rung (A10.4; ATN 12-16 Q8): one preset down at a time, never below Medium, then off (today's glow) until
+          // the next open. The resources made so far never reached the GPU.
+          for (ComPtr<ID3D12Resource>& resource : volume_.resources) {
+            resource.Reset();
+          }
+          volume_rung_ = (preset > dlaa_bridge::RT_VOLUME_MEDIUM) ? preset - 1 : 0u;
+          say(std::format("Light volume: no memory at {}, now {} ({:.1f} MB needed, {} in the budget).", VOLUME_PRESET_NAMES[preset],
+                          VOLUME_PRESET_NAMES[volume_rung_], static_cast<double>(need) / 1048576.0,
+                          budget_read ? std::format("{:.1f} MB", static_cast<double>(budget_left) / 1048576.0) : std::string("unknown")));
+          preset = volume_rung_;
+          continue;
+        }
+        for (size_t resource = 0; resource < VOLUME_RESOURCES; ++resource) {
+          if (volume_.resources[resource]) {
+            volume_.resources[resource]->SetName(std::format(L"light volume {}", std::wstring(VOLUME_RESOURCE_NAMES[resource],
+                                                                                             VOLUME_RESOURCE_NAMES[resource] + std::strlen(VOLUME_RESOURCE_NAMES[resource])))
+                                                     .c_str());
+          }
+        }
+        volume_.grid = wanted;
+        if (paired) {
+          // Arm PAIR's cubes [P26 §3 in 3D; OURS: P26's reuse textures are 2D]: a cube a spatial draw, each a random perfect
+          // matching of every 2 x 2 x 2 block's cells (one shuffle: P26's smallest sigma 0.8, fn. 1; the matched sigma of
+          // our 0.8-cell ball is 0.38), each cell's partner's delta (dx, dy, dz + 128 a byte) [OURS: seed 26, the same cubes
+          // every run]. Copied once; read as an SRV.
+          auto* pairing = static_cast<uint32_t*>(pairing_mapped);
+          std::mt19937 shuffler(26u);
+          uint32_t start = 16;
+          for (size_t cube = 0; cube < FROXEL_PAIRING_SIDES.size(); ++cube) {
+            const uint32_t side = FROXEL_PAIRING_SIDES[cube];
+            const uint32_t half = side / 2;
+            pairing[cube] = start;
+            pairing[8 + cube] = side;
+            for (uint32_t block = 0; block < half * half * half; ++block) {
+              const std::array<uint32_t, 3> corner = {(block % half) * 2, ((block / half) % half) * 2, (block / (half * half)) * 2};
+              const auto cell_word = [&](uint32_t member) {
+                return start + ((((corner[2] + (member >> 2)) * side) + corner[1] + ((member >> 1) & 1u)) * side) + corner[0] + (member & 1u);
+              };
+              const auto delta_word = [](uint32_t from, uint32_t to) {
+                const auto axis = [&](uint32_t bit) { return static_cast<uint32_t>(128 + static_cast<int>((to >> bit) & 1u) - static_cast<int>((from >> bit) & 1u)); };
+                return axis(0) | (axis(1) << 8) | (axis(2) << 16);
+              };
+              std::array<uint32_t, 8> members = {0, 1, 2, 3, 4, 5, 6, 7};
+              std::ranges::shuffle(members, shuffler);
+              for (size_t link = 0; link < members.size(); link += 2) {
+                pairing[cell_word(members[link])] = delta_word(members[link], members[link + 1]);
+                pairing[cell_word(members[link + 1])] = delta_word(members[link + 1], members[link]);
+              }
+            }
+            start += side * side * side;
+          }
+          pairing_upload->Unmap(0, nullptr);
+          list->CopyBufferRegion(volume_.resources[VOLUME_PAIRING].Get(), 0, pairing_upload.Get(), 0, pairing_words * 4);
+          const D3D12_RESOURCE_BARRIER to_read = Transition(volume_.resources[VOLUME_PAIRING].Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+                                                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+          list->ResourceBarrier(1, &to_read);
+          releases_.push_back({.value = own_value_ + 1, .resource = std::move(pairing_upload)});
+        }
+        WriteVolumeDescriptors();
+        const char* visibility = "main";
+        if ((wanted.flags & FROXEL_FLAG_NO_INITIAL_VISIBILITY) != 0) {
+          visibility = "iv0";
+        } else if ((wanted.flags & FROXEL_FLAG_RAY_TRACED) != 0) {
+          visibility = "rt";
+        }
+        say(std::format("Light volume: range {}, preset {} (scale {}), cache {} x {} x {}, light grid {} x {} x {}, range {:g} m, near {:.4g} m, "
+                        "frames {}, pick {}, visibility {}, {:.2f} MB",
+                        (arm == 0) ? "A" : "B", VOLUME_PRESET_NAMES[preset], scale, wanted.cache[0], wanted.cache[1], wanted.cache[2], wanted.light[0],
+                        wanted.light[1], wanted.light[2], wanted.range, near_face, ((wanted.flags & FROXEL_FLAG_FRAMES_32) != 0) ? 32 : 128,
+                        ((wanted.flags & FROXEL_FLAG_POOL) != 0) ? "pool" : "regir", visibility, static_cast<double>(need) / 1048576.0));
+        for (size_t resource = 0; resource < VOLUME_RESOURCES; ++resource) {
+          if (sizes[resource] != 0) {
+            say(std::format("Light volume allocation {}: {} bytes", VOLUME_RESOURCE_NAMES[resource], sizes[resource]));
+          }
+        }
+        if (!volume_switches.ignored.empty()) {
+          say("Light volume: test switches ignored:" + volume_switches.ignored);
+        }
+        reset_why = "made";
+        volume_ready = true;
+        break;
+      }
+      if (volume_ready) {
+        const VolumeGrid& grid = volume_.grid;
+        // A10.1's rows (Remix's rule on a cut: temporal and spatial reuse off, the cache's age 0 [NV: cpp:602-605, :677-678]):
+        // a new grid (made), an arm's change (arm), the request's cut (RT_DI_RESET), or no build at the frame before with this
+        // trace's lights kept there (gap: the reservoirs' lights are mapped through the last trace's list).
+        if (reset_why.empty() && (volume_asks & dlaa_bridge::RT_DI_RESET) != 0) {
+          reset_why = "cut";
+        }
+        const bool last_frame = volume_.frame != UINT32_MAX && volume_.frame + 1 == frame && lights_kept && lights_frame_ != UINT32_MAX
+                                && lights_frame_ + 1 == frame;
+        if (reset_why.empty() && !last_frame) {
+          reset_why = "gap";
+        }
+        const bool history = reset_why.empty();
+        if (!history) {
+          say(std::format("Light volume reset at request {}: temporal off, spatial off, cache age 0 ({}).", volume_requests_, reset_why));
+        }
+        // The addon's particle array (v36 rt_volume, with RT_DI_LIGHT_VOLUME_SMOKE): opened when its handle changes (the old
+        // one let go after the GPU), written only while it is the grid's size and format.
+        const uint64_t array_handle = ((volume_asks & dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE) != 0) ? shared.rt_volume : 0u;
+        if (array_handle != volume_array_handle_) {
+          if (volume_array_) {
+            releases_.push_back({.value = own_value_ + 1, .resource = std::move(volume_array_)});
+          }
+          volume_array_handle_ = array_handle;
+          if (array_handle != 0) {
+            const HRESULT opened = device_->OpenSharedHandle(reinterpret_cast<HANDLE>(array_handle), IID_PPV_ARGS(volume_array_.GetAddressOf()));
+            if (SUCCEEDED(opened)) {
+              const D3D12_RESOURCE_DESC opened_desc = volume_array_->GetDesc();
+              say(std::format("Light volume allocation array: {} bytes", device_->GetResourceAllocationInfo(0, 1, &opened_desc).SizeInBytes));
+            } else {
+              volume_array_.Reset();
+              say(std::format("Light volume: the particle array could not be opened (0x{:08X}): not written.", static_cast<uint32_t>(opened)));
+            }
+          }
+        }
+        D3D12_RESOURCE_DESC array_desc = {};
+        if (volume_array_) {
+          array_desc = volume_array_->GetDesc();
+        }
+        const bool array = volume_array_ && array_desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && array_desc.Width == grid.cache[0]
+                           && array_desc.Height == grid.cache[1] && array_desc.DepthOrArraySize == grid.cache[2]
+                           && array_desc.Format == DXGI_FORMAT_R11G11B10_FLOAT && (array_desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
+        const D3D12_UNORDERED_ACCESS_VIEW_DESC array_view = {.Format = DXGI_FORMAT_R11G11B10_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY,
+                                                             .Texture2DArray = {.ArraySize = (array ? grid.cache[2] : 1u)}};
+        device_->CreateUnorderedAccessView((array ? volume_array_.Get() : nullptr), nullptr, &array_view, Descriptor(FROXEL_ARRAY));
+        // b1 (rt_froxel.hlsli FroxelGrid) and b2 (FroxelCamera), the same for every pass and rt_fog's twin.
+        const uint32_t written = volume_.parity;
+        const uint32_t frame_flags = grid.flags | (history ? FROXEL_FLAG_HISTORY : 0u) | ((written != 0) ? FROXEL_FLAG_PARITY : 0u)
+                                     | (array ? FROXEL_FLAG_ARRAY : 0u) | ((grid.arm == 0) ? FROXEL_FLAG_FAR_STREAM : 0u)
+                                     | (volume_switches.flags & FROXEL_FLAG_OFFSET_ZERO);
+        const std::array<uint32_t, 8> grid_constants = {grid.cache[0], grid.cache[1], grid.cache[2], grid.light[0], grid.light[1], grid.light[2], frame_flags,
+                                                        std::bit_cast<uint32_t>(history ? volume_.previous_near : near_face)};
+        const std::array<float, 16>& previous_rows = (history ? volume_.previous : rows);
+        std::array<float, 20> camera_constants = {};
+        std::ranges::copy(previous_rows, camera_constants.begin());
+        camera_constants[16] = jitter[0];
+        camera_constants[17] = jitter[1];
+        camera_constants[18] = near_face;
+        camera_constants[19] = grid.range;
+        list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(grid_constants.size()), grid_constants.data(), 0);
+        list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(camera_constants.size()), camera_constants.data(), 0);
+        if ((grid.flags & FROXEL_FLAG_POOL) == 0) {
+          PresampleRegir(list, view_projection, slot->light_data);
+        }
+        const auto light_pass = [&](VolumePass pass, const wchar_t* name) {
+          Mark(list, name);
+          list->SetPipelineState(volume_pipelines_[pass].Get());
+          list->Dispatch((grid.light[0] + 3) / 4, (grid.light[1] + 3) / 4, (grid.light[2] + 3) / 4);
+          list->ResourceBarrier(1, &uav_barrier);
+        };
+        light_pass(VOLUME_PASS_INITIAL, L"light volume: initial");
+        if (history) {
+          light_pass(VOLUME_PASS_TEMPORAL, L"light volume: temporal");
+        }
+        if (history && (grid.flags & FROXEL_FLAG_PAIRED) != 0) {
+          light_pass(VOLUME_PASS_PAIR, L"light volume: pairs");
+        }
+        light_pass(VOLUME_PASS_SPATIAL, L"light volume: spatial");
+        if ((grid.flags & FROXEL_FLAG_DUPLICATION) != 0) {
+          light_pass(VOLUME_PASS_DUPLICATION, L"light volume: duplication");
+        }
+        // The cache: this frame's set written (the other read as its history), then the column integral into the other set's
+        // luma (and sun), which rt_fog reads.
+        const uint32_t integral = 1u - written;
+        std::vector<D3D12_RESOURCE_BARRIER> cache_barriers;
+        for (const FroxelTexture& texture : FROXEL_TEXTURES) {
+          if (ID3D12Resource* const resource = volume_.resources[texture.resource + written].Get(); resource != nullptr) {
+            cache_barriers.push_back(Transition(resource, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+          }
+        }
+        if (array) {
+          cache_barriers.push_back(Transition(volume_array_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+        }
+        list->ResourceBarrier(static_cast<UINT>(cache_barriers.size()), cache_barriers.data());
+        Mark(list, L"light volume: integrate");
+        list->SetPipelineState(volume_pipelines_[VOLUME_PASS_INTEGRATE].Get());
+        list->Dispatch((grid.cache[0] + 3) / 4, (grid.cache[1] + 3) / 4, (grid.cache[2] + 3) / 4);
+        for (D3D12_RESOURCE_BARRIER& barrier : cache_barriers) {
+          std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+        }
+        std::vector<D3D12_RESOURCE_BARRIER> integral_barriers;
+        for (const size_t resource : {VOLUME_Y + integral, VOLUME_SUN + integral}) {
+          if (volume_.resources[resource]) {
+            integral_barriers.push_back(Transition(volume_.resources[resource].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+          }
+        }
+        cache_barriers.insert(cache_barriers.end(), integral_barriers.begin(), integral_barriers.end());
+        list->ResourceBarrier(static_cast<UINT>(cache_barriers.size()), cache_barriers.data());
+        Mark(list, L"light volume: column");
+        list->SetPipelineState(volume_pipelines_[VOLUME_PASS_COLUMN].Get());
+        list->Dispatch((grid.cache[0] + 7) / 8, (grid.cache[1] + 7) / 8, 1);
+        for (D3D12_RESOURCE_BARRIER& barrier : integral_barriers) {
+          std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+        }
+        list->ResourceBarrier(static_cast<UINT>(integral_barriers.size()), integral_barriers.data());
+        volume_.previous = rows;
+        volume_.previous_near = near_face;
+        volume_.parity = integral;
+        volume_.frame = frame;
+        volume_answer_ = {.preset = grid.preset, .size = grid.cache, .near_face = near_face, .range = grid.range, .frame = frame};
+        di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_VOLUME | (array ? dlaa_bridge::RT_DI_OK_VOLUME_ARRAY : 0u));
+        volume_ran = true;
+      }
+    }
+#else
+    constexpr bool volume_ran = false;
+#endif
     // This trace's lights for the next one's places.
     if (lights_kept) {
       for (uint32_t light = 0; light < light_count; ++light) std::copy_n(SharedLight(shared, light, false), 4, previous_lights_[light].begin());
@@ -12856,7 +13491,8 @@ class RtScene12 {
     }
     if (fog) {
       Mark(list, L"fog");
-      list->SetPipelineState(fog_pipeline_.Get());
+      ID3D12PipelineState* const fog_state = (volume_ran ? volume_pipelines_[VOLUME_PASS_FOG].Get() : fog_pipeline_.Get());
+      list->SetPipelineState(fog_state);
       list->Dispatch((shared.rt_width + 31) / 32, (shared.rt_height + 31) / 32, 1);
     }
     bool nrd_denoised = false;
@@ -15753,6 +16389,121 @@ class RtScene12 {
   ComPtr<ID3D12Resource> torch_irradiance_;
   uint32_t torch_light_frame_ = UINT32_MAX;
   uint32_t torch_irradiance_frame_ = UINT32_MAX;
+  // Torch Light in Fog and Smoke's light volume (U6f, d_u6f_1216_v3.md; rt_froxel.hlsl / .hlsli; members in every build,
+  // made only in RENODX_LIGHT_VOLUME builds): its pipelines, rt_froxel.hlsli's flags, Remix's presets and the arms' grids,
+  // its resources, the grid as made, the addon's particle array, the VRAM rung, Auto's pick and the answers.
+  enum VolumePass : size_t {
+    VOLUME_PASS_INITIAL,      // FROXEL_PASS 1
+    VOLUME_PASS_TEMPORAL,     // 2
+    VOLUME_PASS_SPATIAL,      // 3
+    VOLUME_PASS_INTEGRATE,    // 4
+    VOLUME_PASS_COLUMN,       // 5
+    VOLUME_PASS_PAIR,         // 6 (arm PAIR)
+    VOLUME_PASS_DUPLICATION,  // 7 (arm DUP)
+    VOLUME_PASS_FOG,          // rt_fog's FOG_VOLUME twin
+    VOLUME_PASSES,
+  };
+  // rt_froxel.hlsli's froxel_flags (its FROXEL_* in this order).
+  static constexpr uint32_t FROXEL_FLAG_HISTORY = 1;
+  static constexpr uint32_t FROXEL_FLAG_PARITY = 2;
+  static constexpr uint32_t FROXEL_FLAG_POOL = 4;
+  static constexpr uint32_t FROXEL_FLAG_NO_INITIAL_VISIBILITY = 8;
+  static constexpr uint32_t FROXEL_FLAG_RAY_TRACED = 16;
+  static constexpr uint32_t FROXEL_FLAG_FRAMES_32 = 32;
+  static constexpr uint32_t FROXEL_FLAG_ARRAY = 64;
+  static constexpr uint32_t FROXEL_FLAG_FAR_STREAM = 128;
+  static constexpr uint32_t FROXEL_FLAG_OFFSET_ZERO = 256;
+  static constexpr uint32_t FROXEL_FLAG_DUPLICATION = 512;
+  static constexpr uint32_t FROXEL_FLAG_PAIRED = 1024;
+  static constexpr uint32_t FROXEL_FLAG_SUN = 2048;
+  // The arms' flags whose resources the grid makes (a change makes it again), and those that change only what its history
+  // means (a change resets it: A10.1's row change).
+  static constexpr uint32_t VOLUME_MADE_FLAGS = FROXEL_FLAG_SUN | FROXEL_FLAG_PAIRED | FROXEL_FLAG_DUPLICATION;
+  static constexpr uint32_t VOLUME_HISTORY_FLAGS = FROXEL_FLAG_POOL | FROXEL_FLAG_NO_INITIAL_VISIBILITY | FROXEL_FLAG_RAY_TRACED | FROXEL_FLAG_FRAMES_32;
+  // Remix's presets by RT_VOLUME_* [NV: rtx_global_volumetrics.cpp:202-208, qualityModes]: the cache's xy scale (Low 32,
+  // Medium 16, High 8, Ultra 4).
+  static constexpr std::array<uint32_t, 5> VOLUME_SCALES = {0, 32, 16, 8, 4};
+  static constexpr std::array<const char*, 5> VOLUME_PRESET_NAMES = {"off", "Low", "Medium", "High", "Ultra"};
+  // The arms (design section 12): A, Remix's grid: 20 m [NV: h:106 froxelMaxDistanceMeters], 48 cache slices
+  // [NV: cpp:202-208] and 128 light slices [NV: h:97], today's stream past it (rt_fog); B, the fog's whole reach
+  // (rt_fog's FOG_RANGE, 400 m), 96 / 256 slices [OURS: design Q5, ATN 12-16 18:1x].
+  static constexpr std::array<float, 2> VOLUME_RANGES = {20.f, 400.f};
+  static constexpr std::array<std::array<uint32_t, 2>, 2> VOLUME_SLICES = {{{48, 128}, {96, 256}}};
+  // Arm PAIR's paired-neighbour cubes (rt_froxel.hlsl PairedCell; Record makes them): their sides, a cube a spatial draw
+  // [OURS: P26 §3's reuse textures in 3D; a different size a texture as P26's, all even: no 2 x 2 x 2 block wraps].
+  static constexpr std::array<uint32_t, 8> FROXEL_PAIRING_SIDES = {62, 58, 54, 50, 46, 42, 38, 34};
+  static constexpr uint32_t FROXEL_NEIGHBOURS = 8;    // rt_froxel.hlsl's (the pre-pass's targets a cell: its own, one a cube)
+  static constexpr UINT FROXEL_RESERVOIR_BYTES = 24;  // RTXDI_PackedDIReservoir (rt_froxel.hlsl froxel_reservoirs)
+#if defined(RENODX_RTXDI_DI)
+  static_assert(FROXEL_RESERVOIR_BYTES == sizeof(RTXDI_PackedDIReservoir));
+#endif
+  // Its resources (VOLUME_RESOURCE_NAMES: the allocation lines' names, the VRAM census's).
+  enum VolumeResource : size_t {
+    VOLUME_RESERVOIRS,                 // two buffers
+    VOLUME_Y = VOLUME_RESERVOIRS + 2,  // two sets each from here, as the reservoirs
+    VOLUME_COCG = VOLUME_Y + 2,
+    VOLUME_AGE = VOLUME_COCG + 2,
+    VOLUME_SUN = VOLUME_AGE + 2,       // arm F2
+    VOLUME_PAIRS = VOLUME_SUN + 2,     // arm PAIR
+    VOLUME_PAIRING,                    // arm PAIR
+    VOLUME_ORIGINS,                    // arm DUP
+    VOLUME_DUPLICATION,                // arm DUP
+    VOLUME_RESOURCES,
+  };
+  static constexpr std::array<const char*, VOLUME_RESOURCES> VOLUME_RESOURCE_NAMES = {
+      "reservoirs0", "reservoirs1", "y0", "y1", "cocg0", "cocg1", "age0", "age1", "sun0", "sun1", "pairs", "pairing", "origins", "duplication"};
+  // The cache's textures (two sets each): their views' slots and formats [NV: cpp:840-845: luma as L1 SH RGBA16F, CoCg
+  // RG16F, age R8_UNORM; arm F2's sun visibility R16F].
+  struct FroxelTexture {
+    UINT written = 0;
+    UINT read = 0;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    size_t resource = 0;
+  };
+  static constexpr std::array<FroxelTexture, 4> FROXEL_TEXTURES = {{
+      {.written = FROXEL_Y, .read = FROXEL_Y_READ, .format = DXGI_FORMAT_R16G16B16A16_FLOAT, .resource = VOLUME_Y},
+      {.written = FROXEL_COCG, .read = FROXEL_COCG_READ, .format = DXGI_FORMAT_R16G16_FLOAT, .resource = VOLUME_COCG},
+      {.written = FROXEL_AGE, .read = FROXEL_AGE_READ, .format = DXGI_FORMAT_R8_UNORM, .resource = VOLUME_AGE},
+      {.written = FROXEL_SUN, .read = FROXEL_SUN_READ, .format = DXGI_FORMAT_R16_FLOAT, .resource = VOLUME_SUN},
+  }};
+  // The grid as made: its arm (0 A, 1 B), preset (RT_VOLUME_*), the cache's xy scale, the cache's and the light grid's sizes
+  // (columns, rows, slices), the range (view z, metres) and its arms' flags (VOLUME_MADE_FLAGS, VOLUME_HISTORY_FLAGS).
+  struct VolumeGrid {
+    uint32_t arm = 0;
+    uint32_t preset = 0;
+    uint32_t scale = 0;
+    std::array<uint32_t, 3> cache = {};
+    std::array<uint32_t, 3> light = {};
+    float range = 0.f;
+    uint32_t flags = 0;
+    bool operator==(const VolumeGrid&) const = default;
+  };
+  // Its resources, grid, last built request's frame (UINT32_MAX: none since made), the cache's set its next frame writes
+  // (FROXEL_FLAG_PARITY), and the last built frame's grid camera (unjittered rows) and near face for the next reprojection.
+  struct LightVolume {
+    std::array<ComPtr<ID3D12Resource>, VOLUME_RESOURCES> resources;
+    VolumeGrid grid;
+    uint32_t frame = UINT32_MAX;
+    uint32_t parity = 0;
+    std::array<float, 16> previous = {};
+    float previous_near = 0.f;
+  };
+  // The answers' fields (WriteVolumeAnswer).
+  struct VolumeAnswerFields {
+    uint32_t preset = 0;
+    std::array<uint32_t, 3> size = {};
+    float near_face = 0.f;
+    float range = 0.f;
+    uint32_t frame = 0;
+  };
+  std::array<ComPtr<ID3D12PipelineState>, VOLUME_PASSES> volume_pipelines_;
+  LightVolume volume_;
+  ComPtr<ID3D12Resource> volume_array_;  // the addon's particle array (rt_volume) as opened
+  uint64_t volume_array_handle_ = 0;     // its handle (0: none)
+  uint32_t volume_rung_ = dlaa_bridge::RT_VOLUME_ULTRA;  // the VRAM rung's highest preset (0: off until the next open)
+  uint32_t volume_auto_ = dlaa_bridge::RT_VOLUME_LOW;    // Light Volume Quality's Auto (Initialize)
+  uint32_t volume_requests_ = 0;  // the trace requests that reached the volume's decision (the reset lines' numbers)
+  VolumeAnswerFields volume_answer_;
 #if defined(RENODX_RTXDI_DI)
   // Path-Traced Torch Light (PT DI step 4c): its builds; the addon's light surface and DI textures (v32), the helper's
   // copy of the surface (the last DI trace's), the tiles' listed lights, RTXDI's reservoirs (two arrays) and neighbour
