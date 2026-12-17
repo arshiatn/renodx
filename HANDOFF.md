@@ -667,6 +667,7 @@
 - [ ] 12-17 12:5x R-1977: nsight\ns_busy.ps1 (gpu_lock's busy check) was also removed by Bitdefender at 12:29 and its path refuses writes -> every GPU lock take with --busy fails closed (exit 9): ALL GPU jobs stop. Auto mode blocked the coord's fix (12-04 staged copy c3967263 as nsight\ns_busy_1217.ps1 + gpu_lock.py:117 NS_BUSY to it, backup .before_nsbusy_1217) -> asked ATN 12:5x. Owner: ATN, coord.
 - [ ] 12-17 12:5x R-1974: B1 ruling (4 extra stems, same canonical instructions) -> judge author rules + names it to ATN (after data) -> GPU rows when the busy check + Nsight index work. R-1931 A1: gpu_rows.ps1 -Run then merge nls2_1217 into hab. Owner: coord.
 - [x] 12-17 12:5x: R-1977: 12-17 12:57 U6f NS relaunch refused (exit 6: builds still running after 10 min: Q8 chain, R-1973, batch-prep builds); relaunch again once builds end AND the GPU busy check is back (ATN asked 12:5x). Owner: coord.
+- [x] 12-17 13:0x: R-1973: 12-17 13:0x MERGED into atn-mods 184ece22d (no-ff of 21184c201; builds x86 + x64 exit 0, WARP 4K 253 PASS 0 FAIL, byte gate only the 13 aa_taa_resolve copies); worktree (10 junctions unlinked first, targets intact) + local + origin branch deleted. In-game smoke (fast backward camera, DLAA and TAA + MV on Objects) goes in the 12-17 batch (batch-prep lane told). Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
