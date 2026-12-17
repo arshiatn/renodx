@@ -305,6 +305,7 @@
 - [x] 12-17 03:5x: R-960 / R-991 DONE, caps2_1217 merged into atn-mods (cfa16d48d, tests only), worktree + branches deleted. Owner: coord.
 - [ ] 12-17 03:5x: R-1956: NEW bug: HEAD PsychoV35 turns far out-of-gamut bright pixels into negative greys (black); fix lane running (S\coord_1217\r1956_result_1217.md). Tell ATN in the 11:00 report. Owner: coord.
 - [ ] 12-17 03:5x: R-991: ATN question (pick no for now): turn on Musa's human_gamut_conditioning (fixes T9, T7 at 13 / 15 slider sets; T8 still needs our D2; look change on ~3k saturated in-range pixels). Owner: ATN.
+- [x] 12-17 03:5x: R-1953: review DONE (S/coord_1217/review_u9_0r_1217.md 453b4102): CHANGES, code right, test blockers: M1 R3 (b) can pass with a bridge copy (inputs differ before the bridge; fix MUTANT_BRIDGE_PROBE_ONLY; r3b PASS of the running chain void, K1 / identity / eq count); M2 H = FAIL under brief 5.1 (post-hoc list; 32 of 58 moved headers uncovered); M3 speed gate open (R-1952). The three post-data changes = legitimate test fixes. S1-S5. ATN Q1 keep shared form if W0 + W0-b + R-1952 pass (pick yes), Q2 accept the code read for the cache add's unjudgeable R3 (b) (pick yes). Fixes M1 / S1 / S4 / S5 / W0-b sent to the U9-0 implementer (resumed).; R-1952: RUNNING: Nsight A/B agent (bar from the review written before data) -> S/coord_1217/r1952_speed_1217.md Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
