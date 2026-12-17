@@ -64,6 +64,41 @@ float3 FogLightAt(float3 at, float u) {
          * (falloff * falloff * total / picked_weight * SmokeTransmittance(at, to_light / light_distance, reach, 2u));
 }
 
+#if defined(FOG_E7_TRUTH)
+// The E7 truth twin (tests only: a control build, RENODX_TW_CONTROL_DEFINES=FOG_E7_TRUTH, CONTROL_BUILD.txt; a player's
+// helper has none). The glow's reference for U6f's gates (d_u6f_1216_v3.md 7.1 Q-U6f, "E7 (all lights, V, smoke)";
+// reference_suite.md E7: "1024 stratified points along the ray, all lights with their own rays"): FogLightAt's per-light
+// term (colour x falloff, LIGHT_CLEARANCE, a kind A shadow ray, the smoke's 2) summed over every light FogLightAt's pick
+// could take, without the pick and without its first-32 cap. In expectation over its pick FogLightAt is this sum over the
+// first 32.
+float3 FogLightsAllAt(float3 at) {
+  float3 sum = 0.f;
+  [loop]
+  for (uint light = 0u; light < min(light_count, 128u); ++light) {
+    const float pick_falloff = saturate(1.f - (distance(lights[light].xyz, at) / max(lights[light].w, 1.0002842e-3f)));
+    if (dot(light_colours[light].rgb, float3(0.2126f, 0.7152f, 0.0722f)) * (LightLinear(light) ? pick_falloff : (pick_falloff * pick_falloff)) <= 0.f) {
+      continue;
+    }
+    const float3 to_light = lights[light].xyz - at;
+    const float light_distance = length(to_light);
+    const float reach = light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance);
+    if (light_distance <= 1e-3f || OCCLUDED_KIND_A(at, to_light / light_distance, reach, NO_GRASS_SMOKE)) continue;
+    const float falloff = saturate(1.f - (light_distance / max(lights[light].w, 1e-3f)));
+    sum += light_colours[light].rgb
+           * ((LightLinear(light) ? falloff : (falloff * falloff)) * SmokeTransmittance(at, to_light / light_distance, reach, 2u));
+  }
+  return sum;
+}
+
+// The points: the integral's own weighting, uniform in distance along the camera's ray (reference_suite.md E7's integral,
+// d_u6f_1216_v3.md S3's E_ray), stratified: FOG_TRUTH_STRATA strata a ray, FOG_TRUTH_POINTS of them a frame (stratum
+// index x STRATA / POINTS + frame's cycle), each at its own uniform point, so FOG_TRUTH_STRATA / FOG_TRUTH_POINTS
+// consecutive frames hold every stratum once; the harness's truth=4096 route averages 32 such cycles. [OURS: the cycle
+// spreads the 1024 points over 128 frames, 8 a frame (a frame's rays stay near today's glow's x lights in reach).]
+static const uint FOG_TRUTH_STRATA = 1024u;
+static const uint FOG_TRUTH_POINTS = 8u;
+#endif
+
 static const uint FOG_SAMPLES = 8u;
 static const float FOG_RANGE = 400.f;      // metres along the camera's ray at most
 
@@ -175,10 +210,25 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (toward_sun.w != 0.f && !OCCLUDED_KIND_A(at, toward_sun.xyz, FOG_SUN_RANGE, NO_GRASS_SMOKE)) {
       lit += along * SmokeTransmittance(at, toward_sun.xyz, FOG_SUN_RANGE, 2u);
     }
+#if !defined(FOG_E7_TRUTH)
     if (glowing) glow += along * FogLightAt(at, Random(uint4(id.xy, frame, DIM_FOG_LIGHT + index)));
+#endif
     weights += along;
   }
   fog[id.xy] = (weights > 0.f && toward_sun.w != 0.f) ? lit / weights : 1.f;
+#if defined(FOG_E7_TRUTH)
+  // The sun's march above is today's; the glow is the truth's (FogLightsAllAt over the frame's stratified points).
+  if (glowing) {
+    const uint cycle = frame % (FOG_TRUTH_STRATA / FOG_TRUTH_POINTS);
+    [loop]
+    for (uint stratum = 0u; stratum < FOG_TRUTH_POINTS; ++stratum) {
+      const float s = ((stratum * (FOG_TRUTH_STRATA / FOG_TRUTH_POINTS) + cycle) + Random(uint4(id.xy, frame, DIM_FOG_LIGHT + stratum))) / FOG_TRUTH_STRATA;
+      glow += FogLightsAllAt(camera + direction * min(s * range, last));
+    }
+    fog_lights[id.xy] = float4(glow / FOG_TRUTH_POINTS, 0.f);
+  }
+#else
   if (glowing) fog_lights[id.xy] = float4((weights > 0.f) ? glow / weights : 0.f, 0.f);
+#endif
 #endif
 }
