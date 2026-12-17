@@ -3623,6 +3623,11 @@ class RtScene12 {
     // Unset: as recorded.
     std::optional<uint32_t> path_bounces;
     if (!ReadWholeNumber("RENODX_TW_PLAY_PATH_BOUNCES", &path_bounces, report)) return false;
+    // RENODX_TW_PLAY_BOUNCE_RANGE=<metres> (lab build R-1950 X1: Light Bounce Range at RTXPT's 1000 m, its hybrid passes'
+    // TMax [NV: RTXPT Shaders/IntroSample/RTGI.hlsl:108, SHaRCUpdate.hlsl:136]): every request's rt_bounce_range, whole
+    // metres. Unset: as recorded.
+    std::optional<uint32_t> bounce_range_metres;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_BOUNCE_RANGE", &bounce_range_metres, report)) return false;
     // RENODX_TW_PLAY_LOOPS=<n> (Nsight Graphics' GPU trace): the requests n times over, each pass's frames after the last
     // pass's (the state loaded once: later passes are the same work, not the same pixels; only the first is dumped).
     std::array<wchar_t, 16> loops_value = {};
@@ -3757,6 +3762,12 @@ class RtScene12 {
             const uint32_t recorded_bounces = std::exchange(block->rt_path_bounces, *path_bounces);
             if (loop == 0 && index == 0) {
               flags += std::format("; path bounces {} -> {}", recorded_bounces, *path_bounces);
+            }
+          }
+          if (bounce_range_metres.has_value()) {
+            const float recorded_range = std::exchange(block->rt_bounce_range, static_cast<float>(*bounce_range_metres));
+            if (loop == 0 && index == 0) {
+              flags += std::format("; bounce range {} -> {} m", recorded_range, *bounce_range_metres);
             }
           }
         };
@@ -5232,7 +5243,8 @@ class RtScene12 {
       for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS}) {
         list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
       }
-      const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f, 200.05565f);
+      // Lab build R-1950 X1: the top raised from 200 m to 1000 m, RTXPT's hybrid reach (RENODX_TW_PLAY_BOUNCE_RANGE).
+      const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f, 1000.f);
       // The Denoiser setting at NRD: REBLUR on this request's light (the Light Bounce at its texels' size; reflections
       // only with the G-buffer's normals and roughness).
       bool nrd_light = false;
