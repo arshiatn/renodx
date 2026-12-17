@@ -371,6 +371,7 @@
 - [ ] 12-17 04:5x: R-1930 Opus spot check of W-a..W-l running; then judge agent + stage 0 (U10, U6). Owner: coord.
 - [ ] 12-17 04:5x: R-1930 U14 (recorder frame limit, ~52 GB per 64-frame take) before the Q3 re-record batch. Owner: coord.
 - [ ] 12-17 04:5x: new row R-1964 Tales of Arise's own D3D12 RT path (after Attila 64). Owner: coord.
+- [x] 12-17 04:5x: R-810: U9n phase 2 Fable check GO WITH CHANGES (designs/fable_u9n_ph2_1217.md 41b1fcdf): 6 MUST (M1 identity bullet = R-1947 T2 + T3 + 2 mutant builds; M2 primary keeps the surface-point record until R-1946 decides; M3 [OURS] 35 albedo floor makes NVIDIA's boiling filter flag normal texels along shorelines / armour edges under RR -> fix (B) + bar MAT5; M4 MAT2 / MAT3 cannot hold (FP16 bounce, ContactShade, R-1942 sky pass order); M5 harness modes set PT ambient by default -> equivalence cells need the lab sky add; M6 PSR at mirror pixels unowned; papers are local), 10 SHOULD, 7 NIT. Phase 3 fold RUNNING (Opus xHigh) -> S/coord_1217/u9n_ph3_1217.md; Opus check after. ATN Q-U9n-2 (mirror PSR: a / b / c, pick b = own design row in the reflections pass now) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
