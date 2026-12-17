@@ -2369,8 +2369,9 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
       const auto ramp_before = RunCompute(before / "v35_edges.cso", ramp_cases, injection);
       int different = 0;
       int beyond = 0;
-      double worst_beyond = 0.0;
-      size_t worst_beyond_at = 0;
+      // The largest change of each class (0 in range, 1 beyond the locus), relative to the largest channel.
+      double worst[2] = {};
+      size_t worst_at[2] = {};
       for (size_t i = 0; i < ramp_cases.size(); ++i) {
         const Float3 in = {ramp_cases[i].color_and_peak[0], ramp_cases[i].color_and_peak[1], ramp_cases[i].color_and_peak[2]};
         const Float3 a = {ramp_after[i][0], ramp_after[i][1], ramp_after[i][2]};
@@ -2382,16 +2383,12 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
           ramp_beyond_failures[1] += BeyondLocusKept(in, b, peak, sdr, gamut_compression) ? 0 : 1;
         }
         if (std::memcmp(&ramp_after[i], &ramp_before[i], 12) == 0) continue;
-        if (!beyond_locus) {
-          ++different;
-          continue;
-        }
-        ++beyond;
+        ++(beyond_locus ? beyond : different);
         for (int c = 0; c < 3; ++c) {
           const double relative = std::abs(static_cast<double>(a[c]) - b[c]) / std::max({1e-30f, Largest(a), Largest(b)});
-          if (relative > worst_beyond) {
-            worst_beyond = relative;
-            worst_beyond_at = i;
+          if (relative > worst[beyond_locus]) {
+            worst[beyond_locus] = relative;
+            worst_at[beyond_locus] = i;
           }
         }
       }
@@ -2416,13 +2413,15 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
         }
         std::printf("\n");
       }
-      if (beyond != 0) {
-        const auto& in = ramp_cases[worst_beyond_at].color_and_peak;
-        const auto& a = ramp_after[worst_beyond_at];
-        const auto& b = ramp_before[worst_beyond_at];
-        std::printf("      ramp beyond the locus: largest change %.3g of the largest channel, (%.6g %.6g %.6g): %.6g %.6g %.6g (-Before's "
+      for (const int beyond_locus : {0, 1}) {
+        if ((beyond_locus ? beyond : different) == 0) continue;
+        const auto& in = ramp_cases[worst_at[beyond_locus]].color_and_peak;
+        const auto& a = ramp_after[worst_at[beyond_locus]];
+        const auto& b = ramp_before[worst_at[beyond_locus]];
+        std::printf("      ramp %s: largest change %.3g of the largest channel, (%.6g %.6g %.6g): %.6g %.6g %.6g (-Before's "
                     "%.6g %.6g %.6g)\n",
-                    worst_beyond, in[0], in[1], in[2], a[0], a[1], a[2], b[0], b[1], b[2]);
+                    beyond_locus ? "beyond the locus" : "in range", worst[beyond_locus], in[0], in[1], in[2], a[0], a[1], a[2], b[0],
+                    b[1], b[2]);
       }
       for (int kind = 0; kind < KINDS; ++kind) {
         ours_failures += failed[0][kind];
