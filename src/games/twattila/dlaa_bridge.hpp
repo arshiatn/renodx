@@ -1291,7 +1291,13 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       const D3D11_TEXTURE2D_DESC desc = {
           .Width = RT_ATLAS_SIZE,
           .Height = RT_ATLAS_SIZE,
+#if defined(RENODX_TW_LAB_ATLAS_MIPS)
+          // R-1930 stage 0 (tests only: the harness built with -DRENODX_TW_LAB_ATLAS_MIPS=6 uploads its scene masks' mips);
+          // the add-on's own levels come with stage 1 (d_r1930_1216.md 3.5).
+          .MipLevels = RENODX_TW_LAB_ATLAS_MIPS,
+#else
           .MipLevels = 1,
+#endif
           .ArraySize = RT_ATLAS_SLICES,
           .Format = DXGI_FORMAT_R8_UNORM,
           .SampleDesc = {.Count = 1},

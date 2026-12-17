@@ -1243,9 +1243,10 @@ class RtScene12 {
         probe_labels_.push_back(label);
       }
       const uint64_t ray_bytes = rays.size() * PROBE_RAY_BYTES;
+      const uint64_t answer_bytes = rays.size() * PROBE_ANSWER_BYTES;
       if (!rays.empty()) {
         probe_rays_ = Buffer(ray_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-        probe_hits_ = Buffer(ray_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        probe_hits_ = Buffer(answer_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
       }
       void* mapped = nullptr;
       // Its DXR 1.2 build on the micromapped TLAS (X18).
@@ -1259,7 +1260,7 @@ class RtScene12 {
       }
       for (Slot& slot : slots_) {
         if (!made) break;
-        slot.probe_readback = Buffer(ray_bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+        slot.probe_readback = Buffer(answer_bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
         made = slot.probe_readback != nullptr;
       }
       if (!made) {
@@ -10124,11 +10125,29 @@ class RtScene12 {
     // written whole to <prefix>.hits.tmp and renamed over it (a reader never sees half a file; while one holds it open
     // the rename fails and the next request's answers try again).
     if (slot->probe_frame != UINT32_MAX) {
-      const D3D12_RANGE read = {.Begin = 0, .End = probe_labels_.size() * PROBE_RAY_BYTES};
+      const D3D12_RANGE read = {.Begin = 0, .End = probe_labels_.size() * PROBE_ANSWER_BYTES};
       void* mapped = nullptr;
+#if defined(PROBE_FIRST_MASKED)
+      // U10's answers raw (a reader takes the rays' order from <prefix>.rays): "U10P", the frame, the rays, the answer's
+      // bytes, then the answers.
+      if (SUCCEEDED(slot->probe_readback->Map(0, &read, &mapped))) {
+        const std::string written_hits = probe_prefix_ + ".hits.bin.tmp";
+        {
+          std::ofstream hits(written_hits, std::ios::binary | std::ios::trunc);
+          const std::array<uint32_t, 4> header = {0x50303155u, slot->probe_frame, static_cast<uint32_t>(probe_labels_.size()),
+                                                  static_cast<uint32_t>(PROBE_ANSWER_BYTES)};
+          hits.write(reinterpret_cast<const char*>(header.data()), sizeof(header));
+          hits.write(static_cast<const char*>(mapped), static_cast<std::streamsize>(read.End));
+        }
+        std::error_code renamed;
+        std::filesystem::rename(written_hits, probe_prefix_ + ".hits.bin", renamed);
+        const D3D12_RANGE written = {};
+        slot->probe_readback->Unmap(0, &written);
+      }
+#else
       if (SUCCEEDED(slot->probe_readback->Map(0, &read, &mapped))) {
         const auto* answers = static_cast<const std::array<uint32_t, 8>*>(mapped);
-        static_assert(sizeof(*answers) == PROBE_RAY_BYTES);
+        static_assert(sizeof(*answers) == PROBE_ANSWER_BYTES);
         const std::string written_hits = probe_prefix_ + ".hits.tmp";
         {
           std::ofstream hits(written_hits, std::ios::trunc);
@@ -10144,6 +10163,7 @@ class RtScene12 {
         const D3D12_RANGE written = {};
         slot->probe_readback->Unmap(0, &written);
       }
+#endif
       slot->probe_frame = UINT32_MAX;
     }
     // Compactions: the BLASes built at this slot's last trace (done) copied into places their compacted size (the
@@ -13001,6 +13021,10 @@ class RtScene12 {
       list->SetComputeRootShaderResourceView(ROOT_SCENE, traced_scene->GetGPUVirtualAddress());
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, probe_rays_->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, probe_hits_->GetGPUVirtualAddress());
+#if defined(PROBE_FIRST_MASKED)
+      // U10's lab probe reads the records and the UV pool (t3, t4) as the trace just did.
+      list->SetComputeRootDescriptorTable(ROOT_TABLE, descriptors_->GetGPUDescriptorHandleForHeapStart());
+#endif
       list->SetComputeRoot32BitConstants(ROOT_DISPATCH, 1, &probe_count, 0);
       list->Dispatch((probe_count + 63) / 64, 1, 1);
       const auto to_copy = Transition(probe_hits_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -15485,8 +15509,16 @@ class RtScene12 {
   bool ptlas_built_ = false;
   // The first-hit probe (RENODX_TW_PROBE): its file prefix, its rays' labels, their rays (32 bytes each, rt_probe.cs_6_5.hlsl)
   // and the dispatch's answers (32 bytes each) before a slot's copy.
+  static constexpr uint64_t PROBE_RAY_BYTES = 32;  // a ray's two float4 (rt_probe.cs_6_5.hlsl)
+#if defined(PROBE_FIRST_MASKED)
+  // R-1930 U10's lab probe (tests only, through RENODX_TW_CONTROL_DEFINES): a frame's sample of sun, ambient and bounce
+  // rays, an answer eleven uint4 (rt_probe.cs_6_5.hlsl), written raw to <prefix>.hits.bin.
+  static constexpr size_t PROBE_RAYS = size_t{1} << 20;
+  static constexpr uint64_t PROBE_ANSWER_BYTES = 176;
+#else
   static constexpr size_t PROBE_RAYS = 256;
-  static constexpr uint64_t PROBE_RAY_BYTES = 32;  // a ray's two float4 and an answer's two uint4 (rt_probe.cs_6_5.hlsl)
+  static constexpr uint64_t PROBE_ANSWER_BYTES = 32;  // two uint4
+#endif
   std::string probe_prefix_;
   std::vector<std::string> probe_labels_;
   ComPtr<ID3D12Resource> probe_rays_;
