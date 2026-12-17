@@ -638,6 +638,9 @@
 - [ ] 12-17 12:2x R-1978: ATN's rule until he says otherwise: NO new subagents; running ones finish; only the R-1976 speed lane + GPU jobs may run; follow-up work goes into HANDOFF / plan, not new agents. Owner: coord.
 - [ ] 12-17 12:2x R-1978: game batch READY check (report section D list + today's adds: R-938 40-torch RR row, R-1942 moving-camera recording >= 24 trace requests, R-1929 slow-pan pair); runs only on ATN's word and after every agent hands back, no agents during it. Owner: coord.
 - [ ] 12-17 12:2x R-1956: revert full HGC's inert lines (later, ATN Q31 Q3 yes). Owner: coord -> colour lane.
+- [x] 12-17 12:2x: R-1968: 12-17 12:25 judges + bars FROZEN (coord_1217\r1968_jobs\, FROZEN_1217.txt F29271CD; bars B3F10619, judge 49517891; self-test 236/236, mutants 80/80). Not built: harness switches U1/U2/U5/U6/U7 (job_plan_1217.md s1). Own choices OURS-J1..J7 tagged (tighten only). Q1 Nsight rows (pick R-1613 rev 3 7.2 nine rows), Q2 0-texel mask on P3 RR (pick strict INVALID) to ATN. Next (queued, ATN: no new agents): Opus check of the frozen set; harness switch code agent; job writer (~53 GPU-min); C3 battle pair in the game batch. Owner: coord.
+- [ ] 12-17 12:2x R-1968: judges frozen (r1968_jobs F29271CD) -> Opus check of the frozen set (+ cross-run with R-1613's judge once its fold freezes) -> harness switches U1/U2/U5/U6/U7 + U4 check (one Opus xHigh code agent, own worktree, harness only; job_plan_1217.md s1) -> job writer (Opus Medium, ~53 GPU-min) -> Q1 / Q2 to ATN. All QUEUED until ATN allows new agents. Owner: coord.
+- [ ] 12-17 12:2x R-1968: C3 pair into the game batch after the merge (one Attila battle, two snapshots >= 300 frames apart, the first >= 600 frames after load). Owner: coord -> ATN batch.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
