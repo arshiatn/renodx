@@ -124,6 +124,10 @@ static const uint PATH_KEEP_LIGHT = 524288u;  // the learned lighting kept (the 
 static const uint PATH_KEEP_CUBE = 1073741824u;  // with it: its shade from the game's cube (KeptShade)
 static const uint PATH_REFLECT_REUSE = 4194304u;  // the reflections resample ReSTIR GI's reservoirs (PATH_REUSE_PARITY: its set)
 static const float REFLECT_REUSE_ALPHA = 0.09f;  // the lobes broad enough for the bounce's samples to land in
+// The reservoir's weight in those lobes, the rays' 1 - it: RTXDI GI's final MIS at its kMISRoughness 0.3 (alpha 0.09), where
+// the roughened BRDF is the true one, the initial sample's weight (1/2)^3 (RTXDI b67f61c FullSample GI/FinalShading.hlsl
+// :30-42, :102-109).
+static const float REFLECT_REUSE_SHARE = 0.875f;
 static const uint PATH_REFLECT_OWN = 8388608u;          // Own ReSTIR: the reflections' own reservoirs
 static const uint PATH_REFLECT_OWN_HISTORY = 16777216u; // last frame's are last frame's
 static const uint PATH_REFLECT_PARITY = 33554432u;      // this frame's set: 1 (else 0)
@@ -3504,6 +3508,11 @@ void ReflectPixel(uint2 id) {
   // the rest (reference suite I5, test/tw_rt_open_sky).
   float lobe = 0.f;
   float open = 0.f;
+  // Reflection Reuse from ReSTIR GI (below): the bounce texel under this pixel, and the draws the rays took (redraws too:
+  // the rays' light over them is the lobe's integral, by Wald's identity, the scale of the reservoir's estimate).
+  const bool bounce_reuse = (path_flags & PATH_REFLECT_REUSE) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA;
+  const uint2 bounce_texel = min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u);
+  float draws = 0.f;
   [loop]
   for (uint sample = 0u; sample < samples; ++sample) {
     float3 direction = mirror ? reflect(-view, normal)
@@ -3511,6 +3520,7 @@ void ReflectPixel(uint2 id) {
                                              float2(Random(uint4(id, frame, DIM_GGX + sample * 2u)),
                                                     Random(uint4(id, frame, DIM_GGX + sample * 2u + 1u))));
     float n_dot_l = dot(normal, direction);
+    draws += 1.f;
     // A draw below the horizon drawn again, twice at most: the draws kept above it have the lobe's distribution there, so
     // the weighted shares stay exact (at the default lobe at most 4e-5 of the samples still below).
     [loop]
@@ -3519,6 +3529,7 @@ void ReflectPixel(uint2 id) {
                                float2(Random(uint4(id, frame, DIM_GGX + redraw * 32u + sample * 2u)),
                                       Random(uint4(id, frame, DIM_GGX + redraw * 32u + sample * 2u + 1u))));
       n_dot_l = dot(normal, direction);
+      draws += 1.f;
     }
     if (n_dot_l <= 0.f) continue;
     const float weight = mirror ? 1.f : GgxSampleWeight(n_dot_v, n_dot_l, alpha);
@@ -3526,6 +3537,7 @@ void ReflectPixel(uint2 id) {
     // A normal map can turn a ray into its own surface: on waves, the more the view grazes them (the sides of the screen),
     // the riverbed under the water showed in them (ATN's debug36). Such a ray bounces off the surface, as off the next wave.
     // src: reference suite E5 names it a model term (for its `model` variant, or water reads BIAS); REF_REFLECT has no fold yet.
+    const bool folded = fold && dot(direction, surface_normal) < 0.f;
     if (fold) {
       direction -= 2.f * min(dot(direction, surface_normal), 0.f) * surface_normal;
     }
@@ -3534,7 +3546,26 @@ void ReflectPixel(uint2 id) {
       float3 first_normal;
       const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal);
       if (first_distance < 1e29f) {
-        gathered += ThroughFog(sample_light, origin, origin + direction * first_distance) * weight;
+        // Reflection Reuse from ReSTIR GI: a ray the reservoir could have made (its target above 0 at the texel's rays'
+        // start: ReuseTarget's, lit, above the texel's surface, within the Light Bounce's reach, which the reflections'
+        // request carries in sky_range; RTXDI's Basic support test, GI/SpatialResampling.hlsli:152-170) keeps the rays'
+        // share alone; the rest (past the reach, unlit, folded: the reservoir's sample is not the folded integrand's) its
+        // whole weight [G22 Eq. 20: the weights sum to 1 over the techniques that make the sample].
+        // MUTANT_REFLECT_REUSE_NO_REACH (tests): the reach left out (Fable M4's bias, the reach bar's must-fail).
+        float own_share = 1.f;
+        if (bounce_reuse && !folded && Luminance(sample_light) > 0.f) {
+          const uint set = REUSE_SET;
+          const float4 start = THIS_SURFACE_ORIGIN[bounce_texel];
+          const float3 to_point = origin + direction * first_distance - start.xyz;
+          if (start.w > 0.f && dot(LoadReceiverNormal(reuse_data[RESERVOIR_OUT], bounce_texel), to_point) > 0.f
+#if !defined(MUTANT_REFLECT_REUSE_NO_REACH)
+              && dot(to_point, to_point) <= sky_range * sky_range
+#endif
+          ) {
+            own_share = 1.f - REFLECT_REUSE_SHARE;
+          }
+        }
+        gathered += ThroughFog(sample_light, origin, origin + direction * first_distance) * (weight * own_share);
         weights += weight;
         distances += first_distance;
         nearest = min(nearest, first_distance);
@@ -3544,80 +3575,87 @@ void ReflectPixel(uint2 id) {
       open += weight;
     }
   }
-  float met_weights = weights;  // before the reuses below set `weights` to 1
+  float met_weights = weights;  // before Own ReSTIR below sets `weights` to 1
 #if defined(REUSE_CLAMP_TRACE)
   float clamp_mark = 0.f;  // 1: Own ReSTIR clamped a merge here (REUSE_W_CLAMP's trace)
 #endif
   // Reflection Reuse from ReSTIR GI (PATH_REFLECT_REUSE, rougher lobes): the Light Bounce's reservoir at this pixel's
-  // texel as a second candidate, resampled with the rays' own light (generalized RIS, its weights 1/2: the rays' light
-  // by its target over their density, the reservoir's by the lobe's density at it times its W); one ray to the chosen
-  // reservoir sample.
-  if ((path_flags & PATH_REFLECT_REUSE) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA) {
+  // texel joins the rays as RTXDI GI's final shading joins its reservoir to the initial sample (its defaults: final MIS,
+  // final visibility): the reservoir's sample shaded by this lobe (D G2 / (4 n.v) there, F the pass's) by its light and
+  // its W, at REFLECT_REUSE_SHARE, if in view; the rays at the rest where it could have made theirs (above). src: RTXDI
+  // b67f61c FullSample GI/FinalShading.hlsl:83-118, Library Source/ReSTIRGI.cpp:79-80. Its scale: the rays' sum over
+  // their draws. It joins `gathered` alone: the light x the share (what the composite takes) is the sum over the lobe's,
+  // the share that met stays the rays' estimate (as Own ReSTIR's). A sky sample (no surface) is not the reflections'
+  // light (the game's environment has the open share): out (Fable M5). Nor one below the folded surface: the folded
+  // rays' integrand there is the fold's. MUTANT_REFLECT_REUSE_SKY (tests): a sky sample as a surface's (the sky bar's
+  // must-fail).
+  if (bounce_reuse) {
     const uint set = REUSE_SET;
-    const uint2 texel = min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u);
-    const Reservoir bounce = LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], texel);
+    const Reservoir bounce = LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], bounce_texel);
+    const float3 start = THIS_SURFACE_ORIGIN[bounce_texel].xyz;
     const float3 to_hit = bounce.hit - origin;
     const float hit_distance = length(to_hit);
-    const float3 own = (weights > 0.f) ? gathered / weights : 0.f;
-#if defined(CONTROL_REFLECT_REUSE_STORED_LIGHT)
-    const float3 bounce_light = ThroughFog(bounce.light, origin, bounce.hit);
-#else
-    // 3a: with PATH_LIGHT_FINAL this request's light is the game's light buffer, the Light Bounce's (stored with its
-    // sample) the prepared light: the reused sample's light is read again as this request's rays read theirs (HitLight,
-    // the cache as for a ray that long), the stored light where nobody knows it (off the screen: the paths' own unseen
-    // route, the same in both requests). Its W stays: an unbiased contribution weight of the sample's point whatever
-    // the integrand (src: Lin et al. 2022, "Generalized Resampled Importance Sampling", the reused W as 1 / p). The
-    // re-read is ours [OURS: the two requests' lights are in different domains (the prepared light vs the game's light
-    // buffer); RTXDI's GI keeps the stored radiance, GI/Reservoir.hlsli:229, for one request]. The
-    // harness known answer carried the bounce's light (red vs green; HANDOFF "REFLECTION REUSE 'FROM ReSTIR GI' FIX").
-    // CONTROL_REFLECT_REUSE_STORED_LIGHT: the stored light, as before.
-    float3 reused_light = bounce.light;
-    if ((path_flags & PATH_LIGHT_FINAL) != 0u && bounce.weight > 0.f && any(bounce.hit_normal != 0.f)) {
-      float3 light_now;
-      if (HitLight(bounce.hit, bounce.hit_normal, light_now, hit_distance >= CacheCellSize(bounce.hit))) {
-        reused_light = light_now;
-      }
-    }
-    const float3 bounce_light = ThroughFog(reused_light, origin, bounce.hit);
-#endif
-    // R-1629: W is a solid-angle weight at the texel's rays' origin (THIS_SURFACE_ORIGIN, where PathTraceTexel made the
+    const float n_dot_l = dot(normal, to_hit) / max(hit_distance, 1e-6f);
+    // R-1629: W is a solid-angle weight at the texel's rays' start (THIS_SURFACE_ORIGIN, where PathTraceTexel made the
     // sample and the temporal merge moved it), not this pixel's: the reconnection Jacobian moves it here, the shared
     // one (ReuseJacobian, the module port's too). src: Lin et al. 2022 [G22] Eq. 13, 52; RTXDI-Library b67f61c
     // Utils/Math.hlsli:153-168 (RTXDI_CalculateJacobian), GI/SpatialResampling.hlsli:98, :115 (target x J). No range
     // drop or clamp: RTXDI GI's bridge rule (FullSample RAB_SpatialHelpers.hlsli:37-47: drop outside 0.1-10, clamp to 1/3-3)
-    // sits under its Basic normalization, which takes a dropped candidate out of the sums; these weights stay 1/2
-    // whatever, so a dropped or clamped candidate is a bias here [G22 Eq. 20: the MIS weights a partition of unity]. As
-    // RTXDI's ReSTIR PT, J unbounded, non-finite 0 (PT\HybridShift.hlsli:100-108; no inf here: ReuseJacobian's floor).
-    // CONTROL_REFLECT_REUSE_NO_JACOBIAN: J 1, the form before (the parent's bytes; the must-fail control).
-    // MUTANT_REFLECT_REUSE_INVERSE_JACOBIAN (tests): the receivers swapped, 1 / J (the test's power control).
-#if defined(CONTROL_REFLECT_REUSE_NO_JACOBIAN)
-    const float bounce_weight = (bounce.weight > 0.f && hit_distance > 1e-3f)
-                                    ? Luminance(bounce_light) * LobeDensity(origin, normal, view, alpha, bounce.hit) * bounce.weight
-                                    : 0.f;
-#elif defined(MUTANT_REFLECT_REUSE_INVERSE_JACOBIAN)
-    const float bounce_weight = (bounce.weight > 0.f && hit_distance > 1e-3f)
-                                    ? Luminance(bounce_light) * LobeDensity(origin, normal, view, alpha, bounce.hit) * bounce.weight
-                                          * ReuseJacobian(bounce, origin, THIS_SURFACE_ORIGIN[texel].xyz)
-                                    : 0.f;
+    // sits under its Basic normalization, which takes a dropped candidate out of the sums; the final MIS's weights are
+    // constants, so a dropped or clamped J is a bias here [G22 Eq. 20: the MIS weights a partition of unity]. As RTXDI's
+    // ReSTIR PT, J unbounded, non-finite 0 (PT\HybridShift.hlsli:100-108; no inf here: ReuseJacobian's floor).
+    // MUTANT_REFLECT_REUSE_NO_JACOBIAN (tests): J 1 (the Jacobian bar's must-fail).
+#if defined(MUTANT_REFLECT_REUSE_NO_JACOBIAN)
+    const float jacobian = 1.f;
 #else
-    const float bounce_weight = (bounce.weight > 0.f && hit_distance > 1e-3f)
-                                    ? Luminance(bounce_light) * LobeDensity(origin, normal, view, alpha, bounce.hit) * bounce.weight
-                                          * ReuseJacobian(bounce, THIS_SURFACE_ORIGIN[texel].xyz, origin)
-                                    : 0.f;
+    const float jacobian = ReuseJacobian(bounce, start, origin);
 #endif
-    const float own_weight = Luminance(own);
-    const float total = own_weight + bounce_weight;
-    if (total > 0.f) {
-      const bool bounce_chosen = Random(uint4(id, frame, DIM_REFLECT_CHOICE)) * total < bounce_weight
-                                 && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f);
-      const float3 chosen = bounce_chosen ? bounce_light : own;
-      gathered = chosen / max(Luminance(chosen), 1e-6f) * (0.5f * total);
-      weights = 1.f;
-      if (bounce_chosen) {
-        distances += hit_distance;
-        nearest = min(nearest, hit_distance);
-        ++met;
-        met_weights += lobe / samples;
+    const float share = (bounce.weight > 0.f && hit_distance > 1e-3f && n_dot_l > 0.f
+                         && (!fold || dot(to_hit, surface_normal) > 0.f)
+#if !defined(MUTANT_REFLECT_REUSE_SKY)
+                         && any(bounce.hit_normal != 0.f)
+#endif
+                         )
+                            ? REFLECT_REUSE_SHARE * draws * LobeDensity(origin, normal, view, alpha, bounce.hit)
+                                  * GgxSampleWeight(n_dot_v, n_dot_l, alpha) * bounce.weight * jacobian
+                            : 0.f;
+    if (share > 0.f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {
+      // The stored light carries the Light Bounce's ContactShade at the texel's rays' start (PathTraceTexel); the
+      // reflections' rays carry none: out, as ReuseTarget's move takes it out (its 1e-3 floor).
+      // MUTANT_REFLECT_REUSE_CONTACT_KEPT (tests): kept (the contact bar's must-fail).
+      float3 reused_light = bounce.light;
+#if !defined(MUTANT_REFLECT_REUSE_CONTACT_KEPT)
+      const float contact_there = ContactShade(distance(bounce.hit, start));
+      if (contact_there > 1e-3f) reused_light /= contact_there;
+#endif
+#if !defined(CONTROL_REFLECT_REUSE_STORED_LIGHT)
+      // 3a: with PATH_LIGHT_FINAL this request's light is the game's light buffer, the Light Bounce's (stored with its
+      // sample) the prepared light: the reused sample's light is read again as this request's rays read theirs (HitLight,
+      // the cache as for a ray that long), the stored light where nobody knows it (off the screen: the paths' own unseen
+      // route, the same in both requests). Its W stays: an unbiased contribution weight of the sample's point whatever
+      // the integrand (src: Lin et al. 2022, "Generalized Resampled Importance Sampling", the reused W as 1 / p). The
+      // re-read is ours [OURS: the two requests' lights are in different domains (the prepared light vs the game's light
+      // buffer); RTXDI's GI keeps the stored radiance, GI/Reservoir.hlsli:229, for one request]. The
+      // harness known answer carried the bounce's light (red vs green; HANDOFF "REFLECTION REUSE 'FROM ReSTIR GI' FIX").
+      // CONTROL_REFLECT_REUSE_STORED_LIGHT: the stored light alone, as before 3a.
+      if ((path_flags & PATH_LIGHT_FINAL) != 0u && any(bounce.hit_normal != 0.f)) {
+        float3 light_now;
+        if (HitLight(bounce.hit, bounce.hit_normal, light_now, hit_distance >= CacheCellSize(bounce.hit))) {
+          reused_light = light_now;
+        }
+      }
+#endif
+      gathered += ThroughFog(reused_light, origin, bounce.hit) * share;
+      distances += hit_distance;
+      nearest = min(nearest, hit_distance);
+      ++met;
+      // A frame whose rays met nothing still shows the reservoir's light: the share set just above 0 carries it, the
+      // light by it [OURS: the composite (rt_reflection.hlsli RtReflection) takes light x share and the environment for the
+      // rest, so a share of 0 dropped it (biased dark where few rays meet a surface); the floor gives the environment at
+      // most 1/1024 less in such frames; its bound keeps the light within half floats].
+      if (weights <= 0.f && lobe > 0.f) {
+        weights = lobe * min(max(1.f / 1024.f, max(gathered.r, max(gathered.g, gathered.b)) / (lobe * 32768.f)), 1.f);
+        met_weights = weights;
       }
     }
   }
