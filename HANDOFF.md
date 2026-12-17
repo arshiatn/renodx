@@ -603,6 +603,10 @@
 - [ ] 12-17 11:3x R-1942 7 A1: the change-mark bit in rt_place + the place jobs' moving flag; gates W-MARK, K-CONF-M, K-CONF-MS, FP-MARK pass before A1 is a default. Owner: 7 A1 implementer.
 - [ ] 12-17 11:3x R-1942: harness scenes e6_slide_copies (+ torch) and e6_slide_ground; d_dia section 6 note. Owner: R-1942 harness-scene author.
 - [ ] 12-17 11:3x R-1942 A2 / U10: FP-A2b (64 torches, >= 8 per judged pixel) is FP-A2's next cell. Owner: A2 / U10 implementer.
+- [x] 12-17 11:4x: R-1629: cost lane DONE: the +0.39 ms is codegen (rt_reflect_omm H 168 regs / occupancy 22 % vs PP 128 / 30 %; pre-loop row locals raise live words 97 -> 104); fix X1 5528093f9 on r1629_cost_1217 (code moves only, 104 -> 99 words); bars before data (byte gate, 14 identity rows, BAAB '4 4209' 210 s guard, fail-fast > 150 regs); chain WMI pid 22024 from 11:38 (r1629_cost\chain.log, ~13:00-13:15); R-1966: P0 check play ok 11:36 (40 s); P2 picture job launched 11:39 WMI pid 33680 (p2_20261217_113905; 29 fixed plays ~29 GPU-min, stop 58; queued for the GPU lock) Owner: coord.
+- [ ] 12-17 11:4x R-1629: read r1629_cost\chain.log at 'chain done'; identity SAME + B2 not SLOWER -> merge 5528093f9 into helper_ab_1201, then delete worktree r1629_cost_1217 (links first). X1 misses B1/B2 -> ask ATN the reflect-twins question (pick yes). Owner: coord.
+- [ ] 12-17 11:4x R-1629: after the R-1952 / U9-0 merges, re-read the reflect stems' registers (any rt_path.hlsli change moves them). Owner: coord.
+- [ ] 12-17 11:4x R-1966: read P2's job.log at its end (exit 0 PASS / 1 NO MERGE / 3 OPEN); then the section 7 Nsight job through TracePipeline.psm1. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
