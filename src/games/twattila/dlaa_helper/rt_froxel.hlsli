@@ -91,7 +91,8 @@ float3 GridPoint(float2 ndc, float z, float3 camera, float4 r0, float4 r1, float
 // Where the column integral (FROXEL_COLUMN: texel s holds the integral to slice s's far face) is read for the integral to
 // the world point `at` (design 4.4 step 7): xyz the cache coordinate of one hardware-trilinear fetch, w its factor. In
 // slice s > 0 the fetch sits at w = (s - 0.5 + f) / N, f the physical fraction of the slice before `at`: between texels s - 1
-// and s, exact for the slice's constant light; in slice 0 (and the camera-to-near stretch) texel 0 x z / z_far(0)
+// and s, exact for the slice's constant light up to the filter's 8-bit weights (D3D11_SUBTEXEL_FRACTIONAL_BIT_COUNT: within
+// 1/512 of the slice's increment); in slice 0 (and the camera-to-near stretch) texel 0 x z / z_far(0)
 // [OURS: the read convention; Remix's composite is a random march, cmp:442-490].
 float4 VolumeRead(float3 at, float4 r0, float4 r1, float4 r3) {
   const float4 clip = float4(dot(float4(at, 1.f), r0), dot(float4(at, 1.f), r1), 0.f, dot(float4(at, 1.f), r3));

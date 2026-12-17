@@ -50,7 +50,7 @@ static const uint FROXEL_CANDIDATES = 32u;    // [NV: h:110] the initial pass's 
 static const float FROXEL_HISTORY_CAP = 2.f;  // [NV: h:127] the temporal M cap, in RTXDI's maxHistoryLength x M (AS31)
 static const uint FROXEL_NEIGHBOURS = 8u;     // [NV: h:129] the spatial pass's draws (arm PAIR: its cubes)
 static const float FROXEL_SPATIAL_RADIUS = 0.8f;  // [NV: h:131] cells
-static const float FROXEL_FIREFLY = 1000.f;   // [NV: h:108] the integrate's luminance clamp
+static const float FROXEL_FIREFLY = 1000.f;   // [NV: h:108] the integrate's luminance clamp, in fireflyFiltering's form (common.slangh:37-46)
 // [P26 §5] the duplication map's cap: lerp(the default cap, 1, D^0.1) (cminCap 1, alpha 0.1, the paper's).
 static const float FROXEL_DUPLICATION_MIN_CAP = 1.f;
 static const float FROXEL_DUPLICATION_ALPHA = 0.1f;
@@ -72,9 +72,13 @@ void StoreOrigin(uint3 cell, uint array, uint origin) {
 }
 
 // A light cell's centre and radius (the largest centre-to-corner distance of its 8 corners, design M2), in the grid camera
-// of rows r0, r1, r3 with near face `near`: RTXDI's cell target needs a sphere that bounds the cell.
+// of rows r0, r1, r3 with near face `near`: RTXDI's cell target needs a sphere that bounds the cell. The camera is the
+// rows' own, where the clip's x, y and w are 0 (Cramer's rule, as rt_d3d12.hpp PresampleRegir solves the onion's centre),
+// so last frame's rows place last frame's cell where last frame's camera saw it [NV: RTXDI evaluates the selected sample
+// at the previous surface's own position, TemporalResampling.hlsli:205-211].
 void LightCell(uint3 cell, float4 r0, float4 r1, float4 r3, float near, out float3 centre, out float radius) {
-  const float3 camera = sun[uint2(1, 0)].xyz;
+  const float3 r1_r3 = cross(r1.xyz, r3.xyz);
+  const float3 camera = -((r0.w * r1_r3) + (r1.w * cross(r3.xyz, r0.xyz)) + (r3.w * cross(r0.xyz, r1.xyz))) / dot(r0.xyz, r1_r3);
   const float2 size = float2(light_width, light_height);
   const float2 lo = (float2(cell.xy) / size * float2(2.f, -2.f) + float2(-1.f, 1.f)) * FROXEL_GUARD_BAND;
   const float2 hi = (float2(cell.xy + 1u) / size * float2(2.f, -2.f) + float2(-1.f, 1.f)) * FROXEL_GUARD_BAND;
@@ -239,6 +243,9 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
                           : FROXEL_HISTORY_CAP;
     RTXDI_DIReservoir previous = LoadReservoir(previous_cell, 1u);
     previous.M = min(previous.M, min((float)RTXDI_PackedDIReservoir_MaxM, cap * current.M));
+    // RTXDI's history metadata (tp:139-144): the reprojected cell itself (no neighbour search, so spatialDistance gains no
+    // offset) and no fallback, so the age goes up by one; RTXDI_CombineDIReservoirs carries it into the state.
+    previous.age += 1u;
     const uint original_previous_light = RTXDI_GetDIReservoirLightIndex(previous);
     if (RTXDI_IsValidDIReservoir(previous)) {
       const uint mapped = (original_previous_light < 128u) ? froxel_current_of[original_previous_light] : 0xFFFFFFFFu;
@@ -549,6 +556,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 direction = normalize(NdcDirection(ndc, FroxelRow(0u), FroxelRow(1u), r3));
   // Metres along the ray a metre of view z.
   const float stretch = 1.f / max(dot(direction, r3.xyz), 1e-6f);
+  // The integrals are stored over the grid's far face (near + D), one constant for every column, so exact under rt_fog's
+  // filtered fetch, which multiplies it back: the texels then stay below the brightest channel the firefly clamp lets
+  // through over the ray's cosine (1000 / 0.0722 / 0.75 < 18,500), where light x metres passed RGBA16F's 65,504 at a
+  // column mean of ~124 a channel in arm B (530 m at the screen's edge) [OURS: free; fp16's relative precision unchanged].
+  const float integral_scale = 1.f / (froxel_near + froxel_range);
   float last = dot(camera, r3.xyz) + r3.w;
   float3 integral = 0.f;
   float sun_integral = 0.f;
@@ -561,10 +573,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float far = SliceZ((float)slice + 1.f, froxel_slices, froxel_near, froxel_range);
     const float metres = (far - last) * stretch;
     integral += light * metres;
-    froxel_y[1u - parity][texel.xyz] = float4(integral, 0.f);
+    froxel_y[1u - parity][texel.xyz] = float4(integral * integral_scale, 0.f);
     if (sun_volume) {
       sun_integral += froxel_sun_read[parity].Load(texel) * metres;
-      froxel_sun[1u - parity][texel.xyz] = sun_integral;
+      froxel_sun[1u - parity][texel.xyz] = sun_integral * integral_scale;
     }
     last = far;
   }

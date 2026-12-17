@@ -124,8 +124,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float t_grid = (froxel_near + froxel_range - (dot(camera, r3.xyz) + r3.w)) / max(dot(direction, r3.xyz), 1e-6f);
   const float guard = ((froxel_flags & FROXEL_OFFSET_ZERO) != 0u) ? 0.f : 0.5f * froxel_range / (float)froxel_slices;
   const float4 read = VolumeRead(camera + direction * min(max(range - guard, 0.f), t_grid), FroxelRow(0u), FroxelRow(1u), r3);
-  float3 glow = glowing ? froxel_y_read[integral].SampleLevel(froxel_sampler, read.xyz, 0.f).rgb * read.w : 0.f;
-  float lit = sun_volume ? froxel_sun_read[integral].SampleLevel(froxel_sampler, read.xyz, 0.f) * read.w : 0.f;
+  // The column pass stores its integrals over the grid's far face (near + D, its fp16 headroom): multiplied back here.
+  const float read_scale = read.w * (froxel_near + froxel_range);
+  float3 glow = glowing ? froxel_y_read[integral].SampleLevel(froxel_sampler, read.xyz, 0.f).rgb * read_scale : 0.f;
+  float lit = sun_volume ? froxel_sun_read[integral].SampleLevel(froxel_sampler, read.xyz, 0.f) * read_scale : 0.f;
   const bool far = (froxel_flags & FROXEL_FAR_STREAM) != 0u && range > t_grid;
   const float jitter = Random(uint4(id.xy, frame, DIM_FOG_JITTER));
   float march_lit = 0.f;

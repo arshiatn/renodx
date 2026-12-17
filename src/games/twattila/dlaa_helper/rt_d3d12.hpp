@@ -869,39 +869,57 @@ class RtScene12 {
                                                           : (1u << 22);
     uv_pool_ = STATIC_UVS + (SLOTS * dynamic_uvs_);
 #if defined(RENODX_LIGHT_VOLUME)
-    // Light Volume Quality's Auto (U6f): RTX Remix's pick by GPU [NV: dxvk-remix 2b11a1a rtx_gpu_profile.cpp:196-233, as the
-    // design reads it (d_u6f_1216.md 2, 8.4); its architecture query NvAPI_GPU_GetArchInfo, :150-153]: Blackwell Ultra, Ada
-    // High, Ampere Medium, Turing, older NVIDIA and other vendors Low; 8 GB or less one step lower, at most Medium. Not
-    // taken: Remix's per-GPU override list and its RTX Spark rule (rtx_options.cpp:383-391, gpu:157-194: not in the local
-    // copy, N6).
+    // Light Volume Quality's Auto (U6f): RTX Remix's pick by GPU [NV: dxvk-remix 2b11a1a rtx_gpu_profile.cpp:84-155 (the
+    // adapter's NVAPI GPU by LUID, else the only one's architecture), :157-174 (RTX Spark), :176-233 (selectAutoPreset)]:
+    // an RTX Spark (an integrated NVIDIA GPU, NVAPI's IGPU type, architecture exactly GB200) Medium, before the memory step;
+    // else Blackwell Ultra, Ada High, Ampere Medium, Turing, older or unknown NVIDIA and other vendors Low; 8 GB or less one
+    // step lower, at most Medium. [OURS: D3D12's UMA flag stands for Vulkan's integrated device type (:252): the helper has
+    // no Vulkan device.] [OURS: Remix's per-GPU override list (rtx_options.cpp:383-391, rtx_gpu_overrides.cpp:196) is an
+    // rtx.conf option layer keyed by GPU id; the helper has no option layers to key it to.]
     volume_auto_ = dlaa_bridge::RT_VOLUME_LOW;
+    bool rtx_spark = false;
 #if defined(RENODX_NVAPI_CLUSTERS)
-    // The adapter's logical GPU by its LUID, then its first physical GPU's architecture (NVAPI's way since release 520).
-    if (std::array<NvLogicalGpuHandle, NVAPI_MAX_LOGICAL_GPUS> gpus = {}; adapter_identity.VendorId == 0x10DE && NvAPI_Initialize() == NVAPI_OK) {
+    if (std::array<NvPhysicalGpuHandle, NVAPI_MAX_PHYSICAL_GPUS> gpus = {}; adapter_identity.VendorId == 0x10DE && NvAPI_Initialize() == NVAPI_OK) {
       NvU32 gpu_count = 0;
-      if (NvAPI_EnumLogicalGPUs(gpus.data(), &gpu_count) != NVAPI_OK) {
+      if (NvAPI_EnumPhysicalGPUs(gpus.data(), &gpu_count) != NVAPI_OK) {
         gpu_count = 0;
       }
-      for (NvU32 index = 0; index < gpu_count; ++index) {
+      std::optional<NvPhysicalGpuHandle> matched;
+      for (NvU32 index = 0; index < gpu_count && !matched; ++index) {
+        NvLogicalGpuHandle logical_gpu = nullptr;
         LUID luid = {};
         NV_LOGICAL_GPU_DATA logical = {.version = NV_LOGICAL_GPU_DATA_VER, .pOSAdapterId = &luid};
-        NV_GPU_ARCH_INFO architecture = {.version = NV_GPU_ARCH_INFO_VER};
-        if (NvAPI_GPU_GetLogicalGpuInfo(gpus[index], &logical) != NVAPI_OK || logical.physicalGpuCount == 0
-            || luid.LowPart != adapter_identity.AdapterLuid.LowPart || luid.HighPart != adapter_identity.AdapterLuid.HighPart
-            || NvAPI_GPU_GetArchInfo(logical.physicalGpuHandles[0], &architecture) != NVAPI_OK) {
-          continue;
+        if (NvAPI_GetLogicalGPUFromPhysicalGPU(gpus[index], &logical_gpu) == NVAPI_OK && NvAPI_GPU_GetLogicalGpuInfo(logical_gpu, &logical) == NVAPI_OK
+            && luid.LowPart == adapter_identity.AdapterLuid.LowPart && luid.HighPart == adapter_identity.AdapterLuid.HighPart) {
+          matched = gpus[index];
         }
-        if (architecture.architecture >= NV_GPU_ARCHITECTURE_GB200) {
-          volume_auto_ = dlaa_bridge::RT_VOLUME_ULTRA;
-        } else if (architecture.architecture >= NV_GPU_ARCHITECTURE_AD100) {
-          volume_auto_ = dlaa_bridge::RT_VOLUME_HIGH;
-        } else if (architecture.architecture >= NV_GPU_ARCHITECTURE_GA100) {
-          volume_auto_ = dlaa_bridge::RT_VOLUME_MEDIUM;
-        }
+      }
+      NV_GPU_TYPE gpu_type = NV_SYSTEM_TYPE_GPU_UNKNOWN;
+      if (matched && NvAPI_GPU_GetGPUType(*matched, &gpu_type) != NVAPI_OK) {
+        gpu_type = NV_SYSTEM_TYPE_GPU_UNKNOWN;
+      }
+      // No LUID match: the only GPU's architecture still counts, never its type (so never an RTX Spark).
+      const std::optional<NvPhysicalGpuHandle> measured = (matched ? matched : ((gpu_count == 1) ? std::optional{gpus[0]} : std::nullopt));
+      NV_GPU_ARCH_INFO architecture = {.version = NV_GPU_ARCH_INFO_VER};
+      // An unknown architecture takes Turing's defaults (:197).
+      const NV_GPU_ARCHITECTURE_ID architecture_id = ((measured && NvAPI_GPU_GetArchInfo(*measured, &architecture) == NVAPI_OK) ? architecture.architecture_id
+                                                                                                                                  : NV_GPU_ARCHITECTURE_TU100);
+      D3D12_FEATURE_DATA_ARCHITECTURE1 memory_architecture = {};
+      rtx_spark = gpu_type == NV_SYSTEM_TYPE_IGPU && architecture_id == NV_GPU_ARCHITECTURE_GB200
+                  && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, &memory_architecture, sizeof(memory_architecture)))
+                  && memory_architecture.UMA;
+      if (rtx_spark) {
+        volume_auto_ = dlaa_bridge::RT_VOLUME_MEDIUM;
+      } else if (architecture_id >= NV_GPU_ARCHITECTURE_GB200) {
+        volume_auto_ = dlaa_bridge::RT_VOLUME_ULTRA;
+      } else if (architecture_id >= NV_GPU_ARCHITECTURE_AD100) {
+        volume_auto_ = dlaa_bridge::RT_VOLUME_HIGH;
+      } else if (architecture_id >= NV_GPU_ARCHITECTURE_GA100) {
+        volume_auto_ = dlaa_bridge::RT_VOLUME_MEDIUM;
       }
     }
 #endif
-    if (video_memory <= (size_t{8} << 30)) {
+    if (!rtx_spark && video_memory <= (size_t{8} << 30)) {
       volume_auto_ = std::min(std::max(volume_auto_ - 1, dlaa_bridge::RT_VOLUME_LOW), dlaa_bridge::RT_VOLUME_MEDIUM);
     }
 #endif
@@ -1521,6 +1539,18 @@ class RtScene12 {
         state.Reset();
       }
     }
+    // The volume's typed UAV stores, named once in the ready line (design 10.1 AS9: required at feature level 11_0, so the
+    // line only proves it on the player's GPU).
+    std::string volume_store_note = " Light volume typed UAV stores:";
+    for (const auto& [format, name] : {std::pair{DXGI_FORMAT_R16G16B16A16_FLOAT, "RGBA16F"}, std::pair{DXGI_FORMAT_R16G16_FLOAT, "RG16F"},
+                                       std::pair{DXGI_FORMAT_R8_UNORM, "R8"}, std::pair{DXGI_FORMAT_R16_FLOAT, "R16F"},
+                                       std::pair{DXGI_FORMAT_R11G11B10_FLOAT, "R11G11B10"}}) {
+      D3D12_FEATURE_DATA_FORMAT_SUPPORT support = {.Format = format};
+      const bool stores = SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support)))
+                          && (support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) != 0;
+      volume_store_note += std::format(" {} {}", name, stores ? "yes" : "NO");
+    }
+    volume_store_note += ".";
 #endif
 #if defined(RENODX_RTXDI_GI)
     // The RTXDI GI contest's (REUSE_RTXDI_PACK: no ray tracing, one build; REUSE_RTXDI: the reuse's).
@@ -1796,6 +1826,9 @@ class RtScene12 {
 #endif
     slow_report_ += probe_note;
     slow_report_ += drawn_grass_release_note;
+#if defined(RENODX_LIGHT_VOLUME)
+    slow_report_ += volume_store_note;
+#endif
 #if defined(RENODX_AFTERMATH)
     slow_report_ += aftermath_note;
 #endif
@@ -8912,6 +8945,7 @@ class RtScene12 {
       }
     }
     volume_ = {};
+    volume_answer_ = {};
     WriteVolumeDescriptors();
   }
 
@@ -13196,6 +13230,9 @@ class RtScene12 {
       };
       std::string reset_why;
       bool volume_ready = false;
+      // The grids let go in this loop wait in releases_ until the GPU is past this request, so the adapter's usage still
+      // counts them: their bytes are taken off it when the new grid's need meets the budget.
+      uint64_t released_bytes = 0;
       for (uint32_t preset = std::min(preset_asked, volume_rung_); preset != 0;) {
         const uint32_t scale = (volume_switches.scale != 0) ? volume_switches.scale : VOLUME_SCALES[preset];
         // [NV: cpp:826-858] the cache: the render size over the scale, rounded up, x its slices; the light grid a quarter of
@@ -13204,6 +13241,11 @@ class RtScene12 {
                              .cache = {(shared.rt_width + scale - 1) / scale, (shared.rt_height + scale - 1) / scale, VOLUME_SLICES[arm][0]},
                              .range = VOLUME_RANGES[arm], .flags = grid_flags};
         wanted.light = {(wanted.cache[0] + 3) / 4, (wanted.cache[1] + 3) / 4, VOLUME_SLICES[arm][1]};
+        // Arm DUP's origin word holds the cell below bit 23 and the frame above it (rt_froxel.hlsl's initial pass): a light grid
+        // of 2^23 cells or more makes no DUP (the made line's "DUP refused" says so).
+        if (uint64_t{wanted.light[0]} * wanted.light[1] * wanted.light[2] >= (uint64_t{1} << 23)) {
+          wanted.flags &= ~FROXEL_FLAG_DUPLICATION;
+        }
         if (volume_.resources[VOLUME_Y] && made_as(wanted) == made_as(volume_.grid)) {
           if (wanted.flags != volume_.grid.flags) {
             reset_why = "arm";
@@ -13215,6 +13257,7 @@ class RtScene12 {
         // Made (again; A10.1: a size, preset or arm change re-allocates): the old grid's resources let go after the GPU;
         // Remix's storage at the cache's size (FROXEL_TEXTURES), RTXDI's packed DI reservoirs a light cell (two buffers),
         // the arms' own.
+        released_bytes += volume_.bytes;
         ReleaseVolume();
         const uint64_t cells = uint64_t{wanted.light[0]} * wanted.light[1] * wanted.light[2];
         const bool sun_volume = (wanted.flags & FROXEL_FLAG_SUN) != 0;
@@ -13254,32 +13297,50 @@ class RtScene12 {
         }
         DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
         const bool budget_read = memory_adapter_ && SUCCEEDED(memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video));
-        const uint64_t budget_left = (video.Budget > video.CurrentUsage) ? video.Budget - video.CurrentUsage : 0;
-        bool made = (!budget_read || budget_left >= need) && (volume_switches.no_memory_from == 0 || preset < volume_switches.no_memory_from);
+        const uint64_t usage = video.CurrentUsage - std::min(video.CurrentUsage, released_bytes);
+        const uint64_t budget_left = (video.Budget > usage) ? video.Budget - usage : 0;
+        const bool fits = (!budget_read || budget_left >= need) && (volume_switches.no_memory_from == 0 || preset < volume_switches.no_memory_from);
+        // The first creation's failure, kept as D3D12 gave it (only out-of-memory steps the rung).
+        HRESULT created = S_OK;
         const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-        for (size_t resource = 0; made && resource < VOLUME_RESOURCES; ++resource) {
+        for (size_t resource = 0; fits && SUCCEEDED(created) && resource < VOLUME_RESOURCES; ++resource) {
           if (descs[resource].Width == 0) continue;
           const D3D12_RESOURCE_STATES initial = ((descs[resource].Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) ? D3D12_RESOURCE_STATE_COMMON
                                                                                                                 : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-          made = SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &descs[resource], initial, nullptr,
-                                                            IID_PPV_ARGS(volume_.resources[resource].GetAddressOf())));
+          created = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &descs[resource], initial, nullptr,
+                                                     IID_PPV_ARGS(volume_.resources[resource].GetAddressOf()));
         }
         ComPtr<ID3D12Resource> pairing_upload;
         void* pairing_mapped = nullptr;
-        if (made && paired) {
-          pairing_upload = Buffer(pairing_words * 4, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-          made = pairing_upload && SUCCEEDED(pairing_upload->Map(0, nullptr, &pairing_mapped));
+        if (fits && SUCCEEDED(created) && paired) {
+          const D3D12_HEAP_PROPERTIES upload_heap = {.Type = D3D12_HEAP_TYPE_UPLOAD};
+          const D3D12_RESOURCE_DESC upload_desc = BufferDesc(pairing_words * 4, D3D12_RESOURCE_FLAG_NONE);
+          created = device_->CreateCommittedResource(&upload_heap, D3D12_HEAP_FLAG_NONE, &upload_desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                                                     IID_PPV_ARGS(pairing_upload.GetAddressOf()));
+          if (SUCCEEDED(created)) {
+            created = pairing_upload->Map(0, nullptr, &pairing_mapped);
+          }
         }
-        if (!made) {
-          // The VRAM rung (A10.4; ATN 12-16 Q8): one preset down at a time, never below Medium, then off (today's glow) until
-          // the next open. The resources made so far never reached the GPU.
+        if (!fits || FAILED(created)) {
+          // The resources made so far never reached the GPU.
           for (ComPtr<ID3D12Resource>& resource : volume_.resources) {
             resource.Reset();
           }
+          if (fits && created != E_OUTOFMEMORY) {
+            // Not a memory shortage (an invalid size, a removed device: Lost() takes the latter at the request's end): the
+            // same grid would fail at every request, so the volume stays off (today's glow) until the next open, named once.
+            volume_rung_ = 0;
+            say(std::format("Light volume: making the {} grid failed ({:#010x}), off until the next open.", VOLUME_PRESET_NAMES[preset],
+                            static_cast<uint32_t>(created)));
+            break;
+          }
+          // The VRAM rung (A10.4; ATN 12-16 Q8): one preset down at a time, never below Medium, then off (today's glow) until
+          // the next open.
           volume_rung_ = (preset > dlaa_bridge::RT_VOLUME_MEDIUM) ? preset - 1 : 0u;
-          say(std::format("Light volume: no memory at {}, now {} ({:.1f} MB needed, {} in the budget).", VOLUME_PRESET_NAMES[preset],
+          say(std::format("Light volume: no memory at {}, now {} ({:.1f} MB needed, {} in the budget{}).", VOLUME_PRESET_NAMES[preset],
                           VOLUME_PRESET_NAMES[volume_rung_], static_cast<double>(need) / 1048576.0,
-                          budget_read ? std::format("{:.1f} MB", static_cast<double>(budget_left) / 1048576.0) : std::string("unknown")));
+                          budget_read ? std::format("{:.1f} MB", static_cast<double>(budget_left) / 1048576.0) : std::string("unknown"),
+                          FAILED(created) ? std::format("; D3D12 {:#010x}", static_cast<uint32_t>(created)) : std::string()));
           preset = volume_rung_;
           continue;
         }
@@ -13291,6 +13352,7 @@ class RtScene12 {
           }
         }
         volume_.grid = wanted;
+        volume_.bytes = need;
         if (paired) {
           // Arm PAIR's cubes [P26 §3 in 3D; OURS: P26's reuse textures are 2D]: a cube a spatial draw, each a random perfect
           // matching of every 2 x 2 x 2 block's cells (one shuffle: P26's smallest sigma 0.8, fn. 1; the matched sigma of
@@ -13349,6 +13411,9 @@ class RtScene12 {
         if (!volume_switches.ignored.empty()) {
           say("Light volume: test switches ignored:" + volume_switches.ignored);
         }
+        if ((grid_flags & ~wanted.flags & FROXEL_FLAG_DUPLICATION) != 0) {
+          say(std::format("Light volume: DUP refused: {} light cells, its origin word holds fewer than 2^23.", cells));
+        }
         reset_why = "made";
         volume_ready = true;
         break;
@@ -13367,7 +13432,9 @@ class RtScene12 {
           reset_why = "gap";
         }
         const bool history = reset_why.empty();
-        if (!history) {
+        // A new grid's reset always (with its made line); the others (cut, gap, arm) with Log Details only: a camera cut is no
+        // event for every player's log (the harness's rows set Log Details).
+        if (!history && (details_ || reset_why == "made")) {
           say(std::format("Light volume reset at request {}: temporal off, spatial off, cache age 0 ({}).", volume_requests_, reset_why));
         }
         // The addon's particle array (v36 rt_volume, with RT_DI_LIGHT_VOLUME_SMOKE): opened when its handle changes (the old
@@ -16483,6 +16550,7 @@ class RtScene12 {
   struct LightVolume {
     std::array<ComPtr<ID3D12Resource>, VOLUME_RESOURCES> resources;
     VolumeGrid grid;
+    uint64_t bytes = 0;  // the resources' D3D12 allocation sizes, summed (the rung's budget test on a re-make)
     uint32_t frame = UINT32_MAX;
     uint32_t parity = 0;
     std::array<float, 16> previous = {};
