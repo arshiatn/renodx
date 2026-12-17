@@ -3113,7 +3113,6 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .coloured_shadows_tooltip = "Sunlight through capture flags takes their colour.\n"
                                 "Needs Light Through Leaves, and DLSS Ray Reconstruction or path-traced Global Illumination.",
     .rays_a_pixel_shadows_tooltip = "The sun's shadows take the extra rays.",
-    .rays_a_pixel_paths_tooltip = "Ray-traced and path-traced Global Illumination take the extra rays (up to 16 a pixel). The heaviest.",
     .object_motion_tooltip = "Flags, glowing weapons and swaying props tell the upscaler how they move.\nOff: the game's own.",
     .effects_at_output_tooltip = "While the upscaler renders below 100%, Light Bounce, ray-traced AO's rate and Bend's shadow softness\n"
                                  "keep their 100% detail, and at half or below the water's reflections too. Looks better, can cost some performance.",
