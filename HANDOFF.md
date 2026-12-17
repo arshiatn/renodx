@@ -18,7 +18,7 @@
 - [ ] RESUME 12-17 18:5x (ATN switches to his Max account; owner: coord; R-1991 first). AGENT RULE (ATN 18:4x): until 19:00 max 2 + 1,
   after 19:00 NO new subagent until ATN says; running ones finish (never killed). State at 18:5x: no game / GPU job runs; only the R-1994
   Fable checker runs (resumed on ATN's 18:4x answers, R-2011); every ATN question of today is answered (plan notes 18:3x-18:5x).
-  GPU QUEUE (coord, not an agent; timing = no agent running): (1) R-1991 U6f High re-run, dry run 1217_1811 ok, ~10 GPU-min:
+  GPU QUEUE (coord, not an agent; timing = no agent running): (1) R-1991 U6f High re-run DONE 19:02, PASS (BRACKET 14 13); GPU queue now empty. Its command was:
   powershell -NoProfile -ExecutionPolicy Bypass -File S\coord_1217\u6f_stage1\s1_ns_job.ps1 -HighOnly -Run (fresh stamp, rec_5e7b05f4b).
   AGENT QUEUE (waits for ATN's word, model rules apply): R-2006 Fable addendum rev 1.1 of R-1993 (+ Opus read), then block W (tests lane);
   R-2012 R-1997 design fixes M1-M5 + S1-S8 (design lane); R-2011 R-1994 rev 2 + Opus check, C0 census (add-on lane, may start now);
