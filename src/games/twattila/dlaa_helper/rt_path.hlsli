@@ -1809,6 +1809,12 @@ float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
   // non-planar pixels. src: RTXPT starts the primary's ray with the same function at the G-buffer point
   // (Misc/GBufferHelpers.hlsli:191-194); ours comes from the depth buffer, whose error is the depth's, not ulps of |p|.
   origin = StartPast(LeavingOrigin(position.xyz, normal), position);
+#elif defined(LAB_PRIMARY_P1_START)
+  // R-1946 P1 lab arm (tests only, b_u3d_1215.md 13.13 P1): the three-argument ComputeRayOrigin (RTXPT
+  // PathTracerHelpers.hlsli:27-32, at the G-buffer point Misc/GBufferHelpers.hlsli:191-194) with the depth
+  // reconstruction's error scale t^2 / 2 + 4 (|camera| + t): 4 ulps of it = R-933's SURFACE_OFFSET_DERIVED offset
+  // (SurfaceOffset's comment: 4 D24 steps at Attila's 1 m near plane + 16 ulps of the farthest the point lies).
+  origin = StartPast(position.xyz + normal * (max(1.f / 1024.f, position.w * position.w * 0.5f + 4.f * (length(Camera()) + position.w)) * (4.f / 8388608.f)), position);
 #else
   origin = StartPast(RayOrigin(position, normal, PlanarOf(position, normal, neighbours)), position);
 #endif
