@@ -116,10 +116,19 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const float2 nearest_uv = (float2(nearest) + 0.5f) * g_aa_metrics.xy;
   float4 world = mul(float4(nearest_uv * float2(2.f, -2.f) + float2(-1.f, 1.f), nearest_depth, 1.f),
                      g_taa_inverse_view_projection);
-  world /= world.w;
+  // A point at infinity (w 0: an infinite far plane's depth) projects as a direction: not divided, as aa_dlaa_prepare
+  // (NVIDIA reprojects homogeneously: DLSS SR guide 310.6.0 3.6.1.1's ClipToPrevClip, Donut motion_vectors_ps.hlsl; the
+  // ratios below are the same either way, and `expected` needs the distance where w is not 0).
+  if (world.w != 0.f) world /= world.w;
   const float4 now = mul(world, g_taa_view_projection);
   const float4 before = mul(world, g_taa_previous_view_projection);
-  float2 motion = (now.xy / now.w - before.xy / before.w) * float2(0.5f, -0.5f);
+  const float2 pixel_uv = (float2(pixel) + 0.5f) * g_aa_metrics.xy;
+  // Behind or on last frame's camera plane (w <= 0 there, or not a number): not seen last frame, so its previous uv is
+  // 2.0, outside the previous frame: no history, as NVIDIA's TAA (NRD-Sample Shared.hlsli GetMotion: "Reject projections
+  // on or behind the previous camera plane", Taa.cs.hlsl: outside the screen, mix rate 1), not a mirrored history (w < 0)
+  // or a non-finite one (w 0).
+  float2 motion = pixel_uv - 2.f;
+  if (before.w > 0.f) motion = (now.xy / now.w - before.xy / before.w) * float2(0.5f, -0.5f);
   // TAA Motion Vectors on Objects: what moves on its own takes its own (in pixels, to where it was; its draw can divide by 0).
   [branch] if (g_taa_object_motion != 0.f)
   {
@@ -127,7 +136,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
     const bool found = ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, nearest, nearest_depth, object_motion);
     if (found && all(isfinite(object_motion))) motion = -object_motion * g_aa_metrics.xy;
   }
-  const float2 history_uv = (float2(pixel) + 0.5f) * g_aa_metrics.xy - motion;
+  const float2 history_uv = pixel_uv - motion;
 
   float weight = g_taa_history_weight;
   if (g_taa_reset != 0.f || any(history_uv < 0.f) || any(history_uv > 1.f)) weight = 0.f;

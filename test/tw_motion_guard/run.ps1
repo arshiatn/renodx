@@ -1,23 +1,27 @@
 # The twattila add-on's motion guards (tests.cpp) on WARP and the CPU, this tree against pinned parents:
 # - the in-draw path (R-1965, dxbc.hpp) against $DrawBase's dxbc.hpp (R-1965's parent: the unguarded div), copied beside
 #   the exe as dxbc_base.hpp in namespace twattila::dxbc_base;
-# - the camera and redraw paths (R-1969, aa_dlaa_prepare.cs_5_0.hlsl, motion.hlsli) against $PathBase's files (R-1969's
-#   parent: R-872's max(w, 1e-6)), copied into base_src beside the exe with every file their add-on shaders include.
-# Byte gate H first (R-1969; bars set before any data, 12-17 07:2x): every add-on shader the build compiles
-# (src\games\<add-on>\**\<name>.<p|c|v>s_<major>_<minor>.hlsl, CMakeLists.txt build_shader_target) whose includes reach an
-# HLSL file changed since $PathBase, compiled by bin\fxc.exe with the build's Release flags from this tree and from
-# $PathBase's files: the ones whose bytes differ are exactly those named in $IntendedShaders, every one of them (in every
-# add-on that has it); every other one is byte-equal; every compile succeeds in both. A later change to these files
-# updates $IntendedShaders.
+# - the camera and redraw paths (R-1969, aa_dlaa_prepare.cs_5_0.hlsl, motion.hlsli) against $PathBase's twattila folder
+#   (R-1969's parent: R-872's max(w, 1e-6)), extracted into base_src beside the exe;
+# - our TAA's camera reprojection (R-1973, aa_taa_resolve.cs_5_0.hlsl) against $TaaBase's twattila folder (R-1973's
+#   parent: both divides unguarded), extracted into taa_base_src.
+# Byte gate H first (R-1969's, its base moved to each change's parent: R-1969's run against 86de0f28d passed with its four
+# shaders, S\coord_1217\r1969\run_2.log; R-1973's bars set before any data, 12-17 07:5x): every add-on shader the build
+# compiles (src\games\<add-on>\**\<name>.<p|c|v>s_<major>_<minor>.hlsl, CMakeLists.txt build_shader_target) whose
+# includes reach an HLSL file changed since $TaaBase, compiled by bin\fxc.exe with the build's Release flags from this
+# tree and from $TaaBase's files: the ones whose bytes differ are exactly those named in $IntendedShaders, every one of
+# them (in every add-on that has it); every other one is byte-equal; every compile succeeds in both. A later change moves
+# $TaaBase's role (the gate's base) to its own parent and updates $IntendedShaders.
 # The exe in tools\tw\testbin\tw_motion_guard (the maintainer's excluded folder). The dxbc byte gate reads every .cso of
-# the Total War dumps (bin\cmd_Decompiler-1.3.16\dump_shader_*_pack). WARP at 3840 x 2160 needs ~1 GB: the run stops
+# the Total War dumps (bin\cmd_Decompiler-1.3.16\dump_shader_*_pack). WARP at 3840 x 2160 needs ~2 GB: the run stops
 # below 7 GB free RAM (the GPU-job floor). -DryRun: build, list byte gate H's shaders, print the plan, exit 0.
 param([switch]$DryRun)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)  # git show's bytes as they are
 $DrawBase = 'fac8913cf'
 $PathBase = '86de0f28d'
-$IntendedShaders = @('aa_dlaa_prepare.cs_5_0.hlsl', 'motion_wind.ps_5_0.hlsl', 'motion_unit.ps_5_0.hlsl', 'motion_unit_recorded.ps_5_0.hlsl')
+$TaaBase = 'd40a14e07'
+$IntendedShaders = @('aa_taa_resolve.cs_5_0.hlsl')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_guard'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
@@ -27,7 +31,7 @@ if ($LASTEXITCODE -ne 0) { throw "git show ${DrawBase}:dxbc.hpp failed" }
 $opening = 'namespace twattila::dxbc {'
 if (([regex]::Matches($text, [regex]::Escape($opening))).Count -ne 1) { throw "the base's dxbc.hpp has no single '$opening'" }
 [IO.File]::WriteAllText((Join-Path $testBuild 'dxbc_base.hpp'), $text.Replace($opening, 'namespace twattila::dxbc_base {'))
-"in-draw base $DrawBase, camera / redraw base $PathBase"
+"in-draw base $DrawBase, camera / redraw base $PathBase, TAA and byte gate H base $TaaBase"
 
 # Byte gate H: the include graph of every HLSL file under src (an include resolves from its file's folder).
 $includePattern = [regex]'(?m)^\s*#\s*include\s+"([^"]+)"'
@@ -37,10 +41,10 @@ foreach ($file in Get-ChildItem -LiteralPath (Join-Path $repairRoot 'src') -Recu
     ForEach-Object { [IO.Path]::GetFullPath((Join-Path $file.DirectoryName $_.Groups[1].Value)) })
 }
 $changed = @{}
-foreach ($path in @(& git -C $repairRoot diff --name-only $PathBase -- src | Where-Object { $_ -match '\.hlsli?$' })) {
+foreach ($path in @(& git -C $repairRoot diff --name-only $TaaBase -- src | Where-Object { $_ -match '\.hlsli?$' })) {
   $changed[[IO.Path]::GetFullPath((Join-Path $repairRoot $path))] = $path
 }
-if ($LASTEXITCODE -ne 0 -or -not $changed.Count) { throw "no HLSL file changed since $PathBase" }
+if ($LASTEXITCODE -ne 0 -or -not $changed.Count) { throw "no HLSL file changed since $TaaBase" }
 $units = [Collections.Generic.List[object]]::new()
 $mirrored = @{}
 foreach ($file in $includes.Keys) {
@@ -77,32 +81,44 @@ if ($LASTEXITCODE -ne 0) { throw 'motion guard test compile failed' }
 $dumps = @(Get-ChildItem -LiteralPath 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16' -Directory -Filter 'dump_shader_*_pack' | ForEach-Object { $_.FullName })
 if ($DryRun) {
   $units | ForEach-Object { "  $($_.File.Substring($repairRoot.Length + 1)) ($($_.Target))" }
-  "DRY RUN: byte gate H ($($units.Count) shaders x 2 fxc compiles), the dxbc byte gate over $($dumps.Count) dumps, R-1965's rows A-E and smoke x ps_4_0 / ps_4_1 / ps_5_0, R-1969's camera rows A-E (3 shaders x 2 bindings), redraw rows A-E (3 shaders) and redraw smoke (3 shaders x 4 rows x 2 bindings) on WARP at 3840 x 2160 (~5-10 CPU min, ~1 GB RAM, < 0.1 GB written); exit 0"
+  "DRY RUN: byte gate H ($($units.Count) shaders x 2 fxc compiles), the dxbc byte gate over $($dumps.Count) dumps, R-1965's rows A-E and smoke x ps_4_0 / ps_4_1 / ps_5_0, R-1969's camera rows A-E (3 shaders x 2 bindings), redraw rows A-E (3 shaders) and redraw smoke (3 shaders x 4 rows x 2 bindings), R-1973's TAA rows T-A..T-F (5 shaders), ramp rows and smoke (6 cases x 3 frames x 2 chains) on WARP at 3840 x 2160 (~5-10 CPU min, ~2 GB RAM, < 0.1 GB written); exit 0"
   return
 }
 $free = [int](Get-Counter '\Memory\Available MBytes').CounterSamples[0].CookedValue
 if ($free -lt 7168) { throw "only $free MB free RAM (7168 needed)" }
 "free RAM $free MB"
 
-# The base's files: every file the shaders reach, from $PathBase where it changed, else this tree's (the same bytes).
-$baseRoot = Join-Path $testBuild 'base_src'
+# Byte gate H's base side: every file its shaders reach, from $TaaBase where it changed, else this tree's (the same bytes).
+$gateSource = Join-Path $testBuild 'gate_src'
 $gateRoot = Join-Path $testBuild 'gate_cso'
-foreach ($folder in @($baseRoot, $gateRoot)) {
+$baseRoot = Join-Path $testBuild 'base_src'
+$taaBaseRoot = Join-Path $testBuild 'taa_base_src'
+foreach ($folder in @($gateSource, $gateRoot, $baseRoot, $taaBaseRoot)) {
   if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
 }
 foreach ($path in $mirrored.Keys) {
-  $copy = Join-Path $baseRoot $path.Substring($repairRoot.Length + 1)
+  $copy = Join-Path $gateSource $path.Substring($repairRoot.Length + 1)
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $copy) | Out-Null
   if ($changed.ContainsKey($path)) {
-    $baseText = (& git -C $repairRoot show "${PathBase}:$($changed[$path])") -join "`n"
-    if ($LASTEXITCODE -ne 0) { throw "git show ${PathBase}:$($changed[$path]) failed" }
+    $baseText = (& git -C $repairRoot show "${TaaBase}:$($changed[$path])") -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "git show ${TaaBase}:$($changed[$path]) failed" }
     $treeIncludes = @($includePattern.Matches([IO.File]::ReadAllText($path)) | ForEach-Object { $_.Groups[1].Value }) -join '|'
     $baseIncludes = @($includePattern.Matches($baseText) | ForEach-Object { $_.Groups[1].Value }) -join '|'
-    if ($treeIncludes -ne $baseIncludes) { throw "includes of $path changed since ${PathBase}: byte gate H's mirror would miss files" }
+    if ($treeIncludes -ne $baseIncludes) { throw "includes of $path changed since ${TaaBase}: byte gate H's mirror would miss files" }
     [IO.File]::WriteAllText($copy, $baseText + "`n")
   } else {
     Copy-Item -LiteralPath $path -Destination $copy
   }
+}
+# The rows' CONTROL folders: each base's twattila folder as it was (the shaders include their own folder's files alone).
+foreach ($base in @(@{ Root = $baseRoot; Commit = $PathBase }, @{ Root = $taaBaseRoot; Commit = $TaaBase })) {
+  $archive = "$($base.Root).tar"
+  & git -C $repairRoot archive --format=tar -o $archive $base.Commit -- src/games/twattila
+  if ($LASTEXITCODE -ne 0) { throw "git archive $($base.Commit) failed" }
+  New-Item -ItemType Directory -Force -Path $base.Root | Out-Null
+  & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $base.Root
+  if ($LASTEXITCODE -ne 0) { throw "tar of $archive failed" }
+  Remove-Item -LiteralPath $archive
 }
 
 # Six fxc compiles at a time (CMakeLists.txt's flags: /D __SHADER_TARGET_MAJOR / MINOR, /DNDEBUG, /Gec below 5_1).
@@ -110,7 +126,7 @@ $compiles = [Collections.Generic.List[object]]::new()
 foreach ($unit in $units) {
   $relative = $unit.File.Substring($repairRoot.Length + 1)
   foreach ($side in @('tree', 'base')) {
-    $source = if ($side -eq 'tree') { $unit.File } else { Join-Path $baseRoot $relative }
+    $source = if ($side -eq 'tree') { $unit.File } else { Join-Path $gateSource $relative }
     $out = Join-Path $gateRoot "$side\$($relative -replace '\\', '__').cso"
     $flags = "/D __SHADER_TARGET_MAJOR=$($unit.Major) /D __SHADER_TARGET_MINOR=$($unit.Minor) /DNDEBUG"
     if ([int]$unit.Major -lt 5 -or $unit.Minor -eq '0') { $flags += ' /Gec' }
@@ -169,7 +185,7 @@ Remove-Item -LiteralPath $gateRoot -Recurse -Force
 $callerWarp = $env:RENODX_TW_TEST_WARP
 $env:RENODX_TW_TEST_WARP = '1'
 try {
-  & (Join-Path $testBuild 'motion_guard.exe') (Join-Path $repairRoot 'src\games\twattila') (Join-Path $baseRoot 'src\games\twattila') @dumps
+  & (Join-Path $testBuild 'motion_guard.exe') (Join-Path $repairRoot 'src\games\twattila') (Join-Path $baseRoot 'src\games\twattila') (Join-Path $taaBaseRoot 'src\games\twattila') @dumps
   $exeExit = $LASTEXITCODE
 } finally {
   $env:RENODX_TW_TEST_WARP = $callerWarp
