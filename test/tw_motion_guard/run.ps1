@@ -1,25 +1,73 @@
-# R-1965's motion guard (tests.cpp): this tree's dxbc.hpp against -Base's (the CONTROL, the unguarded div), on WARP and the
-# CPU. -Base: a commit (default: where this branch left origin/atn-mods). The exe in tools\tw\testbin\tw_motion_guard (the
-# maintainer's excluded folder), the base's dxbc.hpp beside it as dxbc_base.hpp in namespace twattila::dxbc_base.
-# The byte gate reads every .cso of the Total War dumps (bin\cmd_Decompiler-1.3.16\dump_shader_*_pack); the smoke compiles
-# this tree's aa_dlaa_prepare.cs_5_0.hlsl. WARP at 3840 x 2160
-# needs ~1 GB: the run stops below 7 GB free RAM (the GPU-job floor). -DryRun: build only, print the plan, exit 0.
-param([string]$Base = '', [switch]$DryRun)
+# The twattila add-on's motion guards (tests.cpp) on WARP and the CPU, this tree against pinned parents:
+# - the in-draw path (R-1965, dxbc.hpp) against $DrawBase's dxbc.hpp (R-1965's parent: the unguarded div), copied beside
+#   the exe as dxbc_base.hpp in namespace twattila::dxbc_base;
+# - the camera and redraw paths (R-1969, aa_dlaa_prepare.cs_5_0.hlsl, motion.hlsli) against $PathBase's files (R-1969's
+#   parent: R-872's max(w, 1e-6)), copied into base_src beside the exe with every file their add-on shaders include.
+# Byte gate H first (R-1969; bars set before any data, 12-17 07:2x): every add-on shader the build compiles
+# (src\games\<add-on>\**\<name>.<p|c|v>s_<major>_<minor>.hlsl, CMakeLists.txt build_shader_target) whose includes reach an
+# HLSL file changed since $PathBase, compiled by bin\fxc.exe with the build's Release flags from this tree and from
+# $PathBase's files: the ones whose bytes differ are exactly those named in $IntendedShaders, every one of them (in every
+# add-on that has it); every other one is byte-equal; every compile succeeds in both. A later change to these files
+# updates $IntendedShaders.
+# The exe in tools\tw\testbin\tw_motion_guard (the maintainer's excluded folder). The dxbc byte gate reads every .cso of
+# the Total War dumps (bin\cmd_Decompiler-1.3.16\dump_shader_*_pack). WARP at 3840 x 2160 needs ~1 GB: the run stops
+# below 7 GB free RAM (the GPU-job floor). -DryRun: build, list byte gate H's shaders, print the plan, exit 0.
+param([switch]$DryRun)
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)  # git show's bytes as they are
+$DrawBase = 'fac8913cf'
+$PathBase = '86de0f28d'
+$IntendedShaders = @('aa_dlaa_prepare.cs_5_0.hlsl', 'motion_wind.ps_5_0.hlsl', 'motion_unit.ps_5_0.hlsl', 'motion_unit_recorded.ps_5_0.hlsl')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_guard'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $repairRoot
-if (-not $Base) {
-  $Base = (& git merge-base HEAD origin/atn-mods)
-  if ($LASTEXITCODE -ne 0) { throw 'git merge-base failed' }
-}
-$text = (& git show "${Base}:src/games/twattila/dxbc.hpp") -join "`n"
-if ($LASTEXITCODE -ne 0) { throw "git show ${Base}:dxbc.hpp failed" }
+$text = (& git -C $repairRoot show "${DrawBase}:src/games/twattila/dxbc.hpp") -join "`n"
+if ($LASTEXITCODE -ne 0) { throw "git show ${DrawBase}:dxbc.hpp failed" }
 $opening = 'namespace twattila::dxbc {'
 if (([regex]::Matches($text, [regex]::Escape($opening))).Count -ne 1) { throw "the base's dxbc.hpp has no single '$opening'" }
 [IO.File]::WriteAllText((Join-Path $testBuild 'dxbc_base.hpp'), $text.Replace($opening, 'namespace twattila::dxbc_base {'))
-"base $Base"
+"in-draw base $DrawBase, camera / redraw base $PathBase"
+
+# Byte gate H: the include graph of every HLSL file under src (an include resolves from its file's folder).
+$includePattern = [regex]'(?m)^\s*#\s*include\s+"([^"]+)"'
+$includes = @{}
+foreach ($file in Get-ChildItem -LiteralPath (Join-Path $repairRoot 'src') -Recurse -File -Include '*.hlsl', '*.hlsli', '*.h') {
+  $includes[$file.FullName] = @($includePattern.Matches([IO.File]::ReadAllText($file.FullName)) |
+    ForEach-Object { [IO.Path]::GetFullPath((Join-Path $file.DirectoryName $_.Groups[1].Value)) })
+}
+$changed = @{}
+foreach ($path in @(& git -C $repairRoot diff --name-only $PathBase -- src | Where-Object { $_ -match '\.hlsli?$' })) {
+  $changed[[IO.Path]::GetFullPath((Join-Path $repairRoot $path))] = $path
+}
+if ($LASTEXITCODE -ne 0 -or -not $changed.Count) { throw "no HLSL file changed since $PathBase" }
+$units = [Collections.Generic.List[object]]::new()
+$mirrored = @{}
+foreach ($file in $includes.Keys) {
+  $name = Split-Path -Leaf $file
+  if ($name -notmatch '\.([pcv]s)_(\d)_(\d|x)\.hlsl$' -or (Split-Path -Leaf (Split-Path -Parent $file)).StartsWith('.')) { continue }
+  $stage, $major, $minor = $Matches[1], $Matches[2], $Matches[3]
+  $closure = @{ $file = $true }
+  $queue = [Collections.Generic.Queue[string]]::new()
+  $queue.Enqueue($file)
+  while ($queue.Count) {
+    foreach ($included in @($includes[$queue.Dequeue()])) {
+      if ($included -and -not $closure.ContainsKey($included)) {
+        $closure[$included] = $true
+        $queue.Enqueue($included)
+      }
+    }
+  }
+  if (-not @($closure.Keys | Where-Object { $changed.ContainsKey($_) }).Count) { continue }
+  if ([int]$major -ge 6 -or $minor -eq 'x') { throw "byte gate H compiles fxc targets only: $file" }
+  $units.Add([pscustomobject]@{ File = $file; Target = "${stage}_${major}_${minor}"; Major = $major; Minor = $minor })
+  foreach ($path in $closure.Keys) { $mirrored[$path] = $true }
+}
+$addons = @($units | ForEach-Object { ($_.File.Substring($repairRoot.Length + 1) -split '\\')[2] } | Sort-Object -Unique)
+"byte gate H: $($units.Count) shaders in $($addons.Count) add-ons reach the $($changed.Count) changed files ($(@($changed.Values) -join ', '))"
+$fxc = Join-Path $repairRoot 'bin\fxc.exe'
+if (-not (Test-Path -LiteralPath $fxc)) { throw "no $fxc" }
+
 $env:PATH = "C:\Program Files (x86)\Microsoft Visual Studio\Installer;$env:PATH"
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
@@ -28,17 +76,103 @@ Set-Location -LiteralPath $testBuild
 if ($LASTEXITCODE -ne 0) { throw 'motion guard test compile failed' }
 $dumps = @(Get-ChildItem -LiteralPath 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16' -Directory -Filter 'dump_shader_*_pack' | ForEach-Object { $_.FullName })
 if ($DryRun) {
-  "DRY RUN: byte gate over $($dumps.Count) dumps, value rows A-E and the smoke (aa_dlaa_prepare, two bindings) x ps_4_0 / ps_4_1 / ps_5_0 on WARP at 3840 x 2160 (~2-5 CPU min, ~1 GB RAM, 0 GB written); exit 0"
+  $units | ForEach-Object { "  $($_.File.Substring($repairRoot.Length + 1)) ($($_.Target))" }
+  "DRY RUN: byte gate H ($($units.Count) shaders x 2 fxc compiles), the dxbc byte gate over $($dumps.Count) dumps, R-1965's rows A-E and smoke x ps_4_0 / ps_4_1 / ps_5_0, R-1969's camera rows A-E (3 shaders x 2 bindings), redraw rows A-E (3 shaders) and redraw smoke (3 shaders x 4 rows x 2 bindings) on WARP at 3840 x 2160 (~5-10 CPU min, ~1 GB RAM, < 0.1 GB written); exit 0"
   return
 }
 $free = [int](Get-Counter '\Memory\Available MBytes').CounterSamples[0].CookedValue
 if ($free -lt 7168) { throw "only $free MB free RAM (7168 needed)" }
 "free RAM $free MB"
+
+# The base's files: every file the shaders reach, from $PathBase where it changed, else this tree's (the same bytes).
+$baseRoot = Join-Path $testBuild 'base_src'
+$gateRoot = Join-Path $testBuild 'gate_cso'
+foreach ($folder in @($baseRoot, $gateRoot)) {
+  if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
+}
+foreach ($path in $mirrored.Keys) {
+  $copy = Join-Path $baseRoot $path.Substring($repairRoot.Length + 1)
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $copy) | Out-Null
+  if ($changed.ContainsKey($path)) {
+    $baseText = (& git -C $repairRoot show "${PathBase}:$($changed[$path])") -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "git show ${PathBase}:$($changed[$path]) failed" }
+    $treeIncludes = @($includePattern.Matches([IO.File]::ReadAllText($path)) | ForEach-Object { $_.Groups[1].Value }) -join '|'
+    $baseIncludes = @($includePattern.Matches($baseText) | ForEach-Object { $_.Groups[1].Value }) -join '|'
+    if ($treeIncludes -ne $baseIncludes) { throw "includes of $path changed since ${PathBase}: byte gate H's mirror would miss files" }
+    [IO.File]::WriteAllText($copy, $baseText + "`n")
+  } else {
+    Copy-Item -LiteralPath $path -Destination $copy
+  }
+}
+
+# Six fxc compiles at a time (CMakeLists.txt's flags: /D __SHADER_TARGET_MAJOR / MINOR, /DNDEBUG, /Gec below 5_1).
+$compiles = [Collections.Generic.List[object]]::new()
+foreach ($unit in $units) {
+  $relative = $unit.File.Substring($repairRoot.Length + 1)
+  foreach ($side in @('tree', 'base')) {
+    $source = if ($side -eq 'tree') { $unit.File } else { Join-Path $baseRoot $relative }
+    $out = Join-Path $gateRoot "$side\$($relative -replace '\\', '__').cso"
+    $flags = "/D __SHADER_TARGET_MAJOR=$($unit.Major) /D __SHADER_TARGET_MINOR=$($unit.Minor) /DNDEBUG"
+    if ([int]$unit.Major -lt 5 -or $unit.Minor -eq '0') { $flags += ' /Gec' }
+    $compiles.Add([pscustomobject]@{ Unit = $unit; Side = $side; Out = $out; Arguments = "`"$source`" -T $($unit.Target) $flags /nologo /O3 /Qstrip_reflect -E main -Fo `"$out`"" })
+  }
+}
+New-Item -ItemType Directory -Force -Path (Join-Path $gateRoot 'tree'), (Join-Path $gateRoot 'base') | Out-Null
+$running = [Collections.Generic.List[object]]::new()
+$failedCompiles = [Collections.Generic.List[string]]::new()
+$next = 0
+while ($next -lt $compiles.Count -or $running.Count) {
+  while ($running.Count -lt 6 -and $next -lt $compiles.Count) {
+    $start = [Diagnostics.ProcessStartInfo]::new($fxc, $compiles[$next].Arguments)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($start)
+    $running.Add([pscustomobject]@{ Process = $process; Compile = $compiles[$next]; Output = $process.StandardOutput.ReadToEndAsync(); Errors = $process.StandardError.ReadToEndAsync() })
+    ++$next
+  }
+  foreach ($job in @($running)) {
+    if (-not $job.Process.HasExited) { continue }
+    $job.Process.WaitForExit()
+    if ($job.Process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $job.Compile.Out)) {
+      $failedCompiles.Add("$($job.Compile.Side) $($job.Compile.Unit.File): $($job.Errors.Result.Trim())")
+    }
+    [void]$running.Remove($job)
+  }
+  Start-Sleep -Milliseconds 50
+}
+$differ = @()
+$equal = 0
+foreach ($unit in $units) {
+  $flat = $unit.File.Substring($repairRoot.Length + 1) -replace '\\', '__'
+  $treeOut, $baseOut = (Join-Path $gateRoot "tree\$flat.cso"), (Join-Path $gateRoot "base\$flat.cso")
+  if (-not (Test-Path -LiteralPath $treeOut) -or -not (Test-Path -LiteralPath $baseOut)) { continue }
+  $treeBytes, $baseBytes = [IO.File]::ReadAllBytes($treeOut), [IO.File]::ReadAllBytes($baseOut)
+  if ($treeBytes.Length -eq $baseBytes.Length -and [Linq.Enumerable]::SequenceEqual([byte[]]$treeBytes, [byte[]]$baseBytes)) {
+    ++$equal
+  } else {
+    $differ += $unit
+  }
+}
+$intended = @($units | Where-Object { $IntendedShaders -contains (Split-Path -Leaf $_.File) })
+$unintended = @($differ | Where-Object { $IntendedShaders -notcontains (Split-Path -Leaf $_.File) })
+$unchanged = @($intended | Where-Object { $differ -notcontains $_ })
+$failedCompiles | ForEach-Object { "  compile FAIL $_" }
+$differ | ForEach-Object { "  differs: $($_.File.Substring($repairRoot.Length + 1))" }
+$unintended | ForEach-Object { "  FAIL unintended change: $($_.File.Substring($repairRoot.Length + 1))" }
+$unchanged | ForEach-Object { "  FAIL intended but byte-equal: $($_.File.Substring($repairRoot.Length + 1))" }
+$gatePassed = -not $failedCompiles.Count -and $intended.Count -and -not $unintended.Count -and -not $unchanged.Count
+"  $(if ($gatePassed) { 'PASS' } else { 'FAIL' }) byte gate H: $($units.Count) shaders, $($differ.Count) differ (intended $($intended.Count)), $equal byte-equal, $($failedCompiles.Count) compiles failed"
+Remove-Item -LiteralPath $gateRoot -Recurse -Force
+
 $callerWarp = $env:RENODX_TW_TEST_WARP
 $env:RENODX_TW_TEST_WARP = '1'
 try {
-  & (Join-Path $testBuild 'motion_guard.exe') (Join-Path $repairRoot 'src\games\twattila') @dumps
-  if ($LASTEXITCODE -ne 0) { throw "motion guard test failed (exit $LASTEXITCODE)" }
+  & (Join-Path $testBuild 'motion_guard.exe') (Join-Path $repairRoot 'src\games\twattila') (Join-Path $baseRoot 'src\games\twattila') @dumps
+  $exeExit = $LASTEXITCODE
 } finally {
   $env:RENODX_TW_TEST_WARP = $callerWarp
 }
+if ($exeExit -ne 0 -or -not $gatePassed) { throw "motion guard test failed (exe exit $exeExit, byte gate H $(if ($gatePassed) { 'PASS' } else { 'FAIL' }))" }
+'MOTION GUARD: byte gate H and every row PASS'
