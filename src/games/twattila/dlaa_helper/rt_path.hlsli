@@ -1803,7 +1803,15 @@ float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
   origin = position.xyz;
   if (position.w <= 0.f) return position;
   normal = PixelNormalOf(pixel, position, guide, neighbours);
+#if defined(LAB_PRIMARY_NVIDIA_START)
+  // R-1946 lab arm (tests only: build.ps1 RENODX_TW_CONTROL_DEFINES): NVIDIA's start (LeavingOrigin) at the depth-buffer
+  // point along the texel's normal, in place of RayOrigin's SurfaceOffset (R-933) and its turn toward the camera at
+  // non-planar pixels. src: RTXPT starts the primary's ray with the same function at the G-buffer point
+  // (Misc/GBufferHelpers.hlsli:191-194); ours comes from the depth buffer, whose error is the depth's, not ulps of |p|.
+  origin = StartPast(LeavingOrigin(position.xyz, normal), position);
+#else
   origin = StartPast(RayOrigin(position, normal, PlanarOf(position, normal, neighbours)), position);
+#endif
   return position;
 }
 
