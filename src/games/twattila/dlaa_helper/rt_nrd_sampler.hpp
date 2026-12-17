@@ -99,7 +99,7 @@ inline std::optional<NrdSamplerConstants> MakeNrdSamplerConstants(uint32_t arms,
     // bits lie in j's (C(j, i) odd), s1 = I, s2 = [1 1; 1 0], s3 = s2 s2 (s2^3 = I). Checked as A3's KAT checks it: K-SZ2a
     // (U P(s1), U = [1 1; 0 1] on each block, is Sobol's second dimension) and K-SZ2c (P(s3) = P(s1) P(s2), and so after U).
     using Columns = std::array<uint32_t, 32>;
-    const auto pascal = [](uint32_t s2_power) {
+    const auto pascal_matrix = [](uint32_t s2_power) {
       // s2^e, e = s2_power (j - i) mod 3 (s1: 0, s2: 1, s3: 2), row-major: I, [1 1; 1 0], [0 1; 1 1].
       static constexpr std::array<std::array<uint32_t, 4>, 3> POWERS = {{{1, 0, 0, 1}, {1, 1, 1, 0}, {0, 1, 1, 1}}};
       Columns columns = {};
@@ -141,9 +141,9 @@ inline std::optional<NrdSamplerConstants> MakeNrdSamplerConstants(uint32_t arms,
       }
       sobol_second[column] = reversed;
     }
-    const Columns pascal_s1 = pascal(0);
-    const Columns pascal_s3 = pascal(2);
-    rules.sigma = pascal(1);
+    const Columns pascal_s1 = pascal_matrix(0);
+    const Columns pascal_s3 = pascal_matrix(2);
+    rules.sigma = pascal_matrix(1);
     if (restored(pascal_s1) != sobol_second || pascal_s3 != product(pascal_s1, rules.sigma)
         || restored(pascal_s3) != product(restored(pascal_s1), rules.sigma)) {
       return std::nullopt;
