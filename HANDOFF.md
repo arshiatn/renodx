@@ -358,6 +358,11 @@
 - [ ] 12-17 04:4x: R-1962 Attila campaign_metre fix running (branch r1962_campaign_metre_1217); merge after gates. Owner: coord.
 - [ ] 12-17 04:4x: ATN questions R-1950 Q-A..Q-F (bounce range after X1; Low keeps Fast Leaf Shadows off; Path Bounces lower step; module route bounce count; SHaRC tiers; Remix GPU table + 8 GB rule). Owner: ATN.
 - [ ] 12-17 04:4x: R-1950 follow-ups F-7 (rows per tiered group into P-4), F-8 (U7 / U9n bounce binding), F-9 (torch sampler rows, S8 owns the DI move), F-11 (P-2 onion coverage count): into their lanes after rev 2. Owner: coord.
+- [x] 12-17 04:4x: R-1941 default done (r1941_default_1217 3208c4b4c): byte gate + RR smoke PASS, reads no leak; R-1946 primary start kept (P2). Owner: coord.
+- [ ] 12-17 04:4x: R-1941 Nsight cost N vs O queued (pid 17356): read cost_out.txt, then merge r1941_default_1217 into hab and delete the branch. Owner: coord.
+- [ ] 12-17 04:4x: S3 rebase: apply R-1941's 2 bridge starts (BR:540, :450); [OURS] 30 for path surfaces only. Owner: S3 implementer.
+- [ ] 12-17 04:4x: ATN questions R-1946 Q1 (keep R-933's primary start, reference judge first) and Q2 (StartPast pixels: A). Owner: ATN.
+- [ ] 12-17 04:4x: new row R-1963 NEE starts to ComputeRayOrigin. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
