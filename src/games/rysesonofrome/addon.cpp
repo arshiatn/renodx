@@ -1406,7 +1406,7 @@ void BuildRuntimeData() {
           .default_value = RtPtValue("RayTracedLightBounceRays"),
           .label = "Ray-Traced Light Bounce Rays",
           .section = "Ray Tracing (Experimental)",
-          .tooltip = "Rays per texel: less noise, heavier.",
+          .tooltip = twattila::rt_scene::LIGHT_BOUNCE_RAYS_TOOLTIP,
           .min = 1.f,
           .max = 16.f,
           .format = "%d",
@@ -1535,7 +1535,9 @@ void BuildRuntimeData() {
       ray_choice("RayTracingRaysReflections", &rt_sliders.rays_reflections, "Rays a pixel: reflections", off_on,
                  "Ray-traced reflections take the extra rays.", extra_rays),
       ray_choice("RayTracingRaysPaths", &rt_sliders.rays_paths, "Rays a pixel: Light Bounce", off_on,
-                 "The ray-traced and path-traced Light Bounce take the extra rays (up to 16 a texel). The heaviest.", extra_rays),
+                 "The ray-traced Light Bounce takes the extra rays (up to 16 a texel).\n"
+                 "Path tracing keeps one ray (NVIDIA's way). The heaviest.",
+                 extra_rays),
       ray_choice("RayTracedDebugLog", &rt_sliders.debug_log, "Log details", off_on,
                  "Ray tracing's numbers in the log every 10 s, for bug reports. Off: nothing of this runs."),
       // Drawn over the tone mapper's output (tonemap00's on_drawn, with the ray tracing installed); rt_core's values of the

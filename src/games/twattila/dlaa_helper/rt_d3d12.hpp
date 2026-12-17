@@ -6004,9 +6004,11 @@ class RtScene12 {
             .bounce_scale = render_pixels ? 1u : std::max(shared.rt_bounce_scale, 1u),
             .flags = flags,
             .bounces = std::clamp(shared.rt_path_bounces, 0u, 8u),
-            // ReSTIR GI under Ray Reconstruction (the trace's RT_RECONSTRUCTED: also with REBLUR on the Light Bounce): one path a
-            // texel whatever Light Bounce Rays or Match Output asked (its bias rose with the rays: G15's scorer; ATN 11-22).
-            .samples = (reuse && (shared.rt_flags & dlaa_bridge::RT_RECONSTRUCTED) != 0) ? 1u : std::clamp(shared.rt_path_samples, 1u, 16u),
+            // ReSTIR GI: one path a texel with every denoiser (Ray Reconstruction, NRD, the built-in one), whatever Light Bounce
+            // Rays or Match Output asked [NV: RTXPT 303b408 Rtxpt\SampleUI.h:164: ActualSamplesPerPixel() is 1 while ReSTIR DI
+            // or ReSTIR GI runs; AdvancedSampleUI.cpp:190 "currently incompatible with ReSTIR DI & ReSTIR GI"]. G15's scorer
+            // agreed: its bias rose with the rays (ATN 11-22 under RR; 12-17 Q8 for every denoiser).
+            .samples = reuse ? 1u : std::clamp(shared.rt_path_samples, 1u, 16u),
             .bounce_range = bounce_range,
             .reflection_range = std::clamp(shared.rt_reflection_range, 0.5f, 200.02019f),
             // The reflections' request has no Path-Traced Ambient: with Reflection Reuse from ReSTIR GI its sky_range carries

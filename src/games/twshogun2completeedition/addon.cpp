@@ -2302,8 +2302,8 @@ void BuildRuntimeData() {
       ray_toggle("RayTracedLightBounce", &rt_sliders.light_bounce, "Ray-traced Global Illumination",
                  "The Global Illumination's light found with rays: no guessing behind what you see, light from farther.\n"
                  "Needs the Global Illumination on."),
-      ray_count("RayTracedLightBounceRays", &rt_sliders.light_bounce_rays, 1.f, 16.f, "Ray-traced GI rays", "Rays per texel: less noise, heavier.",
-                bounce),
+      ray_count("RayTracedLightBounceRays", &rt_sliders.light_bounce_rays, 1.f, 16.f, "Ray-traced GI rays",
+                twattila::rt_scene::LIGHT_BOUNCE_RAYS_TOOLTIP, bounce),
       ray_amount("RayTracedLightBounceRange", &rt_sliders.light_bounce_range, 50.f, "Ray-traced GI range", 1.f, 50.f, "%.0f m",
                  "How far its rays look for light.", bounce),
       ray_choice("RayTracedLightBounceResolution", &rt_sliders.light_bounce_resolution, 0.f, "Ray-traced GI resolution", {"Full", "Half", "Quarter"},
@@ -2382,8 +2382,7 @@ void BuildRuntimeData() {
       ray_choice("RayTracingRaysReflections", &rt_sliders.rays_reflections, 1.f, "Rays a pixel: reflections", off_on,
                  "Ray-traced reflections take the extra rays.", {}, extra_rays),
       ray_choice("RayTracingRaysPaths", &rt_sliders.rays_paths, 1.f, "Rays a pixel: Global Illumination", off_on,
-                 "Ray-traced and path-traced Global Illumination take the extra rays (up to 16 a texel). The heaviest.", {},
-                 extra_rays),
+                 twattila::rt_scene::RAYS_A_PIXEL_GI_TOOLTIP, {}, extra_rays),
       ray_choice("RayTracedDebugLog", &rt_sliders.debug_log, 0.f, "Log details", off_on,
                  "Ray tracing's numbers in the logs every 10 s, for bug reports. Off: nothing of this runs.", {}, any_rays),
       // rt_scene's Debug View values (Off, its effects, All; the others: nothing here makes them).

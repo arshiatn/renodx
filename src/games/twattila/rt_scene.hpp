@@ -2273,8 +2273,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 1.f,
           .label = "Rays a Pixel: Global Illumination",
           .section = section,
-          .tooltip = "Ray-traced and path-traced Global Illumination and Path-Traced AO take the extra rays\n"
-                     "(up to 16 a pixel). The heaviest of the four.",
+          .tooltip = RAYS_A_PIXEL_GI_TOOLTIP,
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->output_rays != 0.f; },
       },
@@ -2719,7 +2718,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = LIGHT_BOUNCE_RAYS_DEFAULT,
           .label = "Ray-Traced Light Bounce Rays",
           .section = section,
-          .tooltip = "More rays: less noise. Heavier.",
+          .tooltip = LIGHT_BOUNCE_RAYS_TOOLTIP,
           .min = 1.f,
           .max = 16.f,
           .format = "%d",
