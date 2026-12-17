@@ -1258,7 +1258,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       if (abs(dot(direction, normal)) < PROBE_GRAZING) {
         probe_grazed = true;
       }
-      origin = LeavingOrigin(surface, direction, offset, query.CommittedRayT());
+      origin = LeavingOrigin(position, normal);
       direction = CosineDirection(normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                   Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
       continue;
@@ -1292,8 +1292,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       const float3 tail_direction = CosineDirection(tail_through ? -normal : normal,
                                                     Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                                     Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
-      if (SURFACE_OCCLUDED(tail_through ? behind : LeavingOrigin(surface, direction, offset, query.CommittedRayT()), tail_direction,
-                           FirstRange())) {
+      if (SURFACE_OCCLUDED(LeavingOrigin(position, tail_through ? -normal : normal), tail_direction, FirstRange())) {
         tail_open = 0.f;
       }
 #endif
@@ -1356,8 +1355,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     radiance += throughput * emitted;
     throughput *= albedo;
     const bool through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
-    origin = through ? behind : LeavingOrigin(surface, direction, offset, query.CommittedRayT());
     leaving_normal = through ? -normal : normal;
+    origin = LeavingOrigin(position, leaving_normal);
     direction = CosineDirection(leaving_normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                 Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
   }

@@ -807,17 +807,17 @@ float SurfaceOffset(float depth) {
 #endif
 }
 
-// Where a path's next ray starts from a surface it met: `off_surface` (the hit moved `offset` off it on the side the ray
-// leaves), then back along the `incoming` ray by half `offset`, at most half its `hit_distance`. ours (u1o_, R-593;
-// NVIDIA's offsets guard only the surface left: RTXPT PathTracerHelpers.hlsli ComputeRayOrigin, the
-// self-intersection-avoidance sample's spawn points): a step along the hit surface's own normal keeps a hit at a junction
-// (a wall's foot) as near the other surface as the hit was, inside that surface's hardware intersection error (the
-// furnace's escapes: launches a median 1.8 um above the 120 m ground, its vertices at +-60 m; their next ray's t there came
-// out below TMin = 0, a miss, and the path left the closed box). The incoming ray crossed its segment with nothing on it,
-// so backing up along it moves the start away from every surface near the hit without crossing one; backing up along the
-// leaving ray would cross the floor behind a wall's foot for rays heading up.
-float3 LeavingOrigin(float3 off_surface, float3 incoming, float offset, float hit_distance) {
-  return off_surface - incoming * min(0.5f * offset, 0.5f * hit_distance);
+// Where a path's next ray (TMin 0) starts from a surface it met at `position`: NVIDIA's start, 4 fp32 ulps of
+// max(1/1024, max |position|) along the face normal `leaving_normal` on the side the ray leaves (the back side for a ray
+// through a leaf or a sheet). src: RTXPT 1.9.0 Rtxpt/Shaders/PathTracer/PathTracerHelpers.hlsli:22-38, ComputeRayOrigin's
+// world-space overload (from Remix ray_utilities.h calculateRayOffset), at every scatter (PathTracerHandleHit.hlsli:75,
+// ShadingData.hlsli:132-135: reflection and transmission side) with TMin 0 (PathState.hlsli:266-269). Forced by our
+// inputs: `position` is the ray's origin + direction x t (RTXPT's is barycentric), and the error scale is the point's
+// alone (RTXPT adds the triangle's extent, PathTracerSurfaceBridgeDonut.hlsli:306-308; the helper binds no vertex
+// positions). R-1941 (ATN 12-16): replaces R-593's start (SurfaceOffset along the normal, then back along the incoming
+// ray), which no NVIDIA tracer has; in ATN's street recordings NVIDIA's lost no more paths (R-1941 read E).
+float3 LeavingOrigin(float3 position, float3 leaving_normal) {
+  return position + leaving_normal * (max(1.f / 1024.f, max(abs(position.x), max(abs(position.y), abs(position.z)))) * (4.f / 8388608.f));
 }
 
 // Whether the four neighbours lie on the pixel's surface (`normal`: its plane): not a corner, crack or edge, where the
