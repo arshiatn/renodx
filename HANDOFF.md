@@ -383,6 +383,7 @@
 - [ ] 12-17 04:5x: R-1931 Opus check + dry run running; step A (nls_1217) after it. Owner: coord.
 - [ ] 12-17 04:5x: unified_pt.md edits batch (b_u4u5 A13.3 / row 42 / CD2 / Part B 8; R-1613 A3.3 / row 20 after its fix round; R-1639 L6 vs U10c; R-1942 line re-map) by ONE writer after the R-1613 / R-1639 fix rounds. Owner: coord.
 - [ ] 12-17 04:5x: ATN questions R-1942 Q1-A..Q9-A and R-1931 Q2-Q4. Owner: ATN.
+- [x] 12-17 04:5x: R-955: Fable addendum OK (designs/fable_r955_recheck_1217.md 2a592449): the call-count hook is sound at L b67f61c (and better than the copy form) with conditions (a) split pass only, (b) enableFallbackSampling = 1, (c) RAB_IsSurfaceValid's predicate; P-self + 2 mutants OK (+1 INVALID line); D1 pan formula fix; D2 two conditions (previous w strictly < 0; shaders read object motion only in some modes); D3 two additions. Fold of these (~10 min) RUNNING in the R-955 design lane, then the judge bars may be frozen Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
