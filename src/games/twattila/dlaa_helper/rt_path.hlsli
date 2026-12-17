@@ -160,9 +160,11 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // REBLUR read). NRD_HIT_CLAMP (lab helpers; off by default, ATN 12-04: judged by eye in the game batch first), D-25
 // G2b: PathTraceTexel's REBLUR_PATH_HIT clamps each ray at REBLUR's normalization (rt_bounce.cs_6_5.hlsl's the same);
 // without it (the default) a miss counts the range and hits past the normalization are kept.
+// VALIDATE_TRACE (R-937's census, lab helpers only): the bounce's w = the temporal Validate's outcome (Validate's
+// validate_trace; PathTraceTexel, ReuseTexel reads it into the bounce).
 // REUSE_VALIDATION_PERIOD (Validate every n-th frame) takes a -D (-D REUSE_VALIDATION_PERIOD=1: every frame).
-#if (defined(REUSE_CLAMP_TRACE) + defined(REUSE_HISTORY_TRACE) + defined(NRD_HIT_TRACE)) > 1
-#error "REUSE_CLAMP_TRACE, REUSE_HISTORY_TRACE and NRD_HIT_TRACE each write the bounce's w: one a build"
+#if (defined(REUSE_CLAMP_TRACE) + defined(REUSE_HISTORY_TRACE) + defined(NRD_HIT_TRACE) + defined(VALIDATE_TRACE)) > 1
+#error "REUSE_CLAMP_TRACE, REUSE_HISTORY_TRACE, NRD_HIT_TRACE and VALIDATE_TRACE each write the bounce's w: one a build"
 #endif
 #if !defined(REUSE_VALIDATION_PERIOD)
 #define REUSE_VALIDATION_PERIOD 3u
@@ -1701,7 +1703,16 @@ float4 StoredHalf(float4 value) {
 // al. 2022, "Generalized Resampled Importance Sampling" (GRIS), as fidelity restir_gi_sharc_fog.md B1 derives it: dropping
 // a technique by its own sample's visibility biases, E = int f (1 + q m_h), q = P(occluded), m_h ~ 20 / 21. The drop stays
 // as the control: REUSE_TEST_VALIDATE_DROP's bit selects it (RENODX_TW_REUSE_VALIDATE_DROP, rt_d3d12.hpp).
+#if defined(VALIDATE_TRACE)
+// R-937's one-frame trace (lab builds only, no live counter): the outcome of the last Validate call. 1: it returned
+// before its cuts; 2: ratio >= 1 (nothing cut); 3 + (1 - ratio): the count cut alone (0.1 <= ratio < 1); 5 + (1 - the
+// weight's factor): the weight cut too (ratio < 0.1). Codes 3-6 are Q5 row 3's VALIDATE_DIMMED (ratio < 1).
+static float validate_trace = 0.f;
+#endif
 float Validate(inout Reservoir previous, float3 origin, bool contact) {
+#if defined(VALIDATE_TRACE)
+  validate_trace = 1.f;
+#endif
   const float3 to_hit = previous.hit - origin;
   const float hit_distance = length(to_hit);
   if (hit_distance <= 9.999733e-4f || ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_DROP) != 0u && SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f))) {
@@ -1737,6 +1748,9 @@ float Validate(inout Reservoir previous, float3 origin, bool contact) {
   }
   const float3 change = abs(previous.light - light_now) / max(previous.light + light_now, 1e-3f);
   const float ratio = Luminance(previous.light) / max(Luminance(light_now), 1e-8f);
+#if defined(VALIDATE_TRACE)
+  validate_trace = (ratio >= 1.f) ? 2.f : (ratio >= 0.1f) ? 4.f - ratio : 6.f - clamp(ratio * 10.f, 0.01f, 1.f);
+#endif
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_NO_CUTS) == 0u) {
     previous.count *= clamp(ratio, 0.03f, 1.f);
     previous.weight *= clamp(ratio * 10.f, 0.01f, 1.f);
@@ -2289,8 +2303,15 @@ void PathTraceTexel(uint2 id) {
     ReuseTarget(origin, normal, held_origin, previous);
 #endif
     float invalidity = 0.f;
+#if defined(VALIDATE_TRACE)
+    // R-937's trace: 0.5 a history Validate may test (no Validate this frame), else Validate's code.
+    if (previous.count > 0.f && previous.weight > 0.f) surface_normal[id].w = 0.5f;
+#endif
     if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u && (reuse_tests & REUSE_TEST_NO_VALIDATE) == 0u) {
       invalidity = Validate(previous, origin, true);
+#if defined(VALIDATE_TRACE)
+      surface_normal[id].w = validate_trace;
+#endif
     }
     // REUSE_TEST_HISTORY_PLAIN (G0): the cap without the rays.
 #if defined(UNIFIED_PT)
@@ -3251,7 +3272,7 @@ void ReuseTexel(uint2 id) {
 #endif
 #if defined(REUSE_CLAMP_TRACE)
   bounce[id] = float4(arriving, clamp_marks);
-#elif defined(REUSE_HISTORY_TRACE)
+#elif defined(REUSE_HISTORY_TRACE) || defined(VALIDATE_TRACE)
   bounce[id] = float4(arriving, surface_normal[id].w);
 #elif defined(UNIFIED_PT) && defined(LAB_BOUNCE_STORE_NEAREST)
   // Tests only (the mode's reference builds, fx12p R3 option A): the bounce's typed RGBA16F store rounds toward zero (D3D11
