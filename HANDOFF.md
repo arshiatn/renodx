@@ -550,6 +550,7 @@
 - [ ] 12-17 1028x: R-1966: rev 2.1 text (D-M1, D-S1 CS fallback + O8 dropped, D-S2, D-S3, D-N1..D-N5), Opus xHigh design lane. Owner: coord.
 - [ ] 12-17 1028x: R-1966: code lane on rev 2 (18 slots, 4 rows twins = official form; tooltip waits for ATN) with rev 2.1 items as conditions, P2 job (CS fallback for NS rows, K7 split, D-M1 cache-witness script), one NS play as recorded on a hab recorder before the job script's recording is fixed. Owner: coord.
 - [ ] 12-17 1028x: R-1966: Q2 info for ATN (4 rows twins built; does he plan to fold Short Ray Light Fix into the main builds?). Owner: coord.
+- [x] 12-17 1030x: R-1865: started Opus xHigh R-955 judge diff re-check (aed8c4250db1b979f, coord_1217\r955_judge_recheck_brief.md), R-1966 rev 2.1 text (a1000c532f8bb3f85, r1966_rev21_brief.md), R-1966 code lane (a23812e55a7f3ec6b, r1966_code_brief.md, worktree D:\RenoDX_wt\r1966_1217); report update 10:2x gained R-1966 / R-955 + Q37. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
