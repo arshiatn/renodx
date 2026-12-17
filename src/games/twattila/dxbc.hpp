@@ -150,6 +150,8 @@ inline size_t Length(const std::vector<uint32_t>& tokens, size_t at) {
 // An operand of an instruction: its type (D3D10_SB_OPERAND_TYPE), its component mode and selection, modifier, its
 // indices (immediate; `relative` when not) or an immediate's values.
 constexpr uint32_t OPERAND_IMMEDIATE = 4;
+// A one-component immediate's token (its value follows).
+constexpr uint32_t IMMEDIATE_SCALAR = 1u | (OPERAND_IMMEDIATE << 12);
 struct Operand {
   size_t at = 0;
   size_t length = 0;
@@ -484,10 +486,10 @@ inline size_t MoveOperand(std::vector<uint32_t>* tokens, size_t at, size_t end, 
 
 // The in-draw object motion (object_motion.hpp) in the game's pixel shader `code`: its motion vertex shader's MOTION0
 // and MOTION1 in at `motion_register` and the next (this frame's and last frame's clip positions, x and y in render
-// pixels, without the jitter), first thing the motion (to where the surface was) into SV_Target6.xy and the surface's
-// depth into SV_Target7.x (a discarded pixel writes neither), in one temporary register more. Empty: not patched (not a
-// shader model 4 / 5 pixel shader with ISGN / OSGN, outputs other than targets 0-5, inputs of its own at those
-// registers).
+// pixels, without the jitter), first thing the motion (to where the surface was; 0 where it was behind or on last
+// frame's camera plane) into SV_Target6.xy and the surface's depth into SV_Target7.x (a discarded pixel writes neither),
+// in one temporary register more. Empty: not patched (not a shader model 4 / 5 pixel shader with ISGN / OSGN, outputs
+// other than targets 0-5, inputs of its own at those registers).
 inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint32_t motion_register) {
   Program program = Read(code);
   // The version token: the program type from bit 16 (0: pixel), the major version in bits 4-7.
@@ -532,6 +534,8 @@ inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint
   const size_t first_instruction = internal::FirstInstruction(tokens, &temps_at);
   if (first_instruction == 0) return {};
   const uint32_t temp = (temps_at != 0 ? tokens[temps_at] : 0u);
+  constexpr uint32_t OP_AND = 1;
+  constexpr uint32_t OP_LT = 49;
   // Operands with 4 components and a 1D immediate index: a mask (destinations) or a swizzle (sources).
   constexpr uint32_t TEMP = 0;
   constexpr uint32_t INPUT = 1;
@@ -558,9 +562,14 @@ inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint
       // div r.xy, current.xyxx, current.wwww; div r.zw, previous.xxxy, previous.wwww
       OP_DIV | (7u << 24), masked(TEMP, 0x3), temp, swizzled(INPUT, 0, 1, 0, 0), current, swizzled(INPUT, 3, 3, 3, 3), current,
       OP_DIV | (7u << 24), masked(TEMP, 0xC), temp, swizzled(INPUT, 0, 0, 0, 1), previous, swizzled(INPUT, 3, 3, 3, 3), previous,
-      // add o6.xy, r.zwzz, -r.xyxx
-      OP_ADD | (8u << 24), masked(OUTPUT, 0x3), MOTION_TARGET, swizzled(TEMP, 2, 3, 2, 2), temp,
+      // add r.xy, r.zwzz, -r.xyxx
+      OP_ADD | (8u << 24), masked(TEMP, 0x3), temp, swizzled(TEMP, 2, 3, 2, 2), temp,
       swizzled(TEMP, 0, 1, 0, 0) | NEGATED, 1u | (1u << 6), temp,
+      // Behind or on last frame's camera plane (previous w <= 0, or not a number): no motion, as NVIDIA's (DLSS guide
+      // 310.6.0 3.6.1.1's resolve shader; Donut's, RTXDI's and RTXPT's GetMotionVector), not a mirrored or non-finite one.
+      // lt r.z, l(0.0), previous.w; and o6.xy, r.xyxx, r.zzzz
+      OP_LT | (7u << 24), masked(TEMP, 0x4), temp, IMMEDIATE_SCALAR, 0u, swizzled(INPUT, 3, 3, 3, 3), previous,
+      OP_AND | (7u << 24), masked(OUTPUT, 0x3), MOTION_TARGET, swizzled(TEMP, 0, 1, 0, 0), temp, swizzled(TEMP, 2, 2, 2, 2), temp,
       // div o7.x, current.zzzz, current.wwww
       OP_DIV | (7u << 24), masked(OUTPUT, 0x1), MOTION_DEPTH_TARGET, swizzled(INPUT, 2, 2, 2, 2), current,
       swizzled(INPUT, 3, 3, 3, 3), current,
@@ -688,7 +697,6 @@ inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code) {
   constexpr uint32_t NEGATED = 0x80000000u;
   constexpr uint32_t NEGATE = 1u | (1u << 6);
   constexpr uint32_t ONE_FLOAT = 0x3F800000u;
-  constexpr uint32_t IMMEDIATE_SCALAR = 1u | (OPERAND_IMMEDIATE << 12);
   const uint32_t temp = (temps_at != 0 ? tokens[temps_at] : 0u);
   const uint32_t r0 = temp;
   const uint32_t r1 = temp + 1;
