@@ -96,7 +96,13 @@ float3 FogLightsAllAt(float3 at) {
 // consecutive frames hold every stratum once; the harness's truth=4096 route averages 32 such cycles. [OURS: the cycle
 // spreads the 1024 points over 128 frames, 8 a frame (a frame's rays stay near today's glow's x lights in reach).]
 static const uint FOG_TRUTH_STRATA = 1024u;
+// FOG_E7_POINTS (control define, 12-17 05:3x): more points a frame at the same 1024 strata and 4096 frames (pair M's
+// 45-light glow needs ~9x the samples for the truth bar; rrb's truth file stays at 4096 frames). Must divide 1024.
+#if defined(FOG_E7_POINTS)
+static const uint FOG_TRUTH_POINTS = FOG_E7_POINTS;
+#else
 static const uint FOG_TRUTH_POINTS = 8u;
+#endif
 #endif
 
 static const uint FOG_SAMPLES = 8u;
