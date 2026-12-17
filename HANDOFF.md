@@ -302,6 +302,9 @@
 - [ ] 12-17 03:4x: R-1865: NEXT when inputs land: S5 phase 2 (after the b_u4u5 check), Opus check of R-1947, Fable checks of R-1950 / R-1639 / R-1613, Opus check of R-1931, Fable re-check of R-955's fixes, U6f code review (B2), R-1952 speed A/B (after the bytes verdict), R-1954 (needs U9-0's LightReaches: after U9-0 merges), DIa E2 (after R-1942 item 5), R-955 shader half E8 (after S2), R-1943 code (after R-1942 item 1), R-1944 (after R-938 merges), R-1949 (needs R-1930's cones). Owner: coord.
 - [x] 12-17 03:4x: R-1885: ATN SENT the Discord + Sol + Caesar packages (12-16 night). Wait for their answers. Owner: ATN (done).
 - [x] 12-17 03:5x: R-980: E6 DONE: vMF_diffuse.nb at tools/refcode/vmf_diffuse_nb (sha afcf36f2, read-only, README 56df6c63: CC BY paper, file itself 'All Rights Reserved' -> local untracked reading copy only, never committed / zipped; design item 6 allows it); S2-0 can cite the path (R-851).; R-1815: re-pin DONE: r1815_ref_job.ps1:44 = ref_compare FFBBF653 (job 1ad6e142, backup 891ddaad), flag-off byte test 85 / 85 equal, dry run exit 0 (S/coord_1217/small_rows_result_1217.md 6488d4c8). Owner: coord.
+- [x] 12-17 03:5x: R-960 / R-991 DONE, caps2_1217 merged into atn-mods (cfa16d48d, tests only), worktree + branches deleted. Owner: coord.
+- [ ] 12-17 03:5x: R-1956: NEW bug: HEAD PsychoV35 turns far out-of-gamut bright pixels into negative greys (black); fix lane running (S\coord_1217\r1956_result_1217.md). Tell ATN in the 11:00 report. Owner: coord.
+- [ ] 12-17 03:5x: R-991: ATN question (pick no for now): turn on Musa's human_gamut_conditioning (fixes T9, T7 at 13 / 15 slider sets; T8 still needs our D2; look change on ~3k saturated in-range pixels). Owner: ATN.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
