@@ -556,6 +556,12 @@
 - [x] 12-17 1050x: R-1975: ATN's Forge 210 s limit: per-trace hang guard 210 s (was 420 s) in the job template; ask ATN whether 210 s means per trace or a whole timing job. Owner: coord.
 - [ ] 12-17 1050x: R-1966: the 12 named cost runs of rev 2.1 (72 traces ~132 GPU-min E) only on ATN's word. Owner: coord.
 - [x] 12-17 1055x: R-1975: ATN: Forge's 210 s = per-trace target; the 420 s hang guard = 2 x 210 s (kept); bisect lane corrected back to 420 s; memory feedback_forge_budgets updated. Owner: coord.
+- [ ] 12-17 1058x: R-1976: faster speed-gate method: Fable xHigh design lane (designs\d_speed_gate_1217.md, brief coord_1217\speed_gate_brief.md), then Opus xHigh check; dry run re-judges R-1952's rounds 1 + 2 on CPU. Owner: coord.
+- [x] 12-17 11:0x: R-1930: Fable judge fix round 2 DONE 10:51 (no bar loosened; bars 53bf22b2 + design 53cc6c2a untouched): C1-C6, S1-S11, N1-N12 in; self-test 205/205; mutants 79/79; [OURS-J20] F2 window; card centres read 0.5 on u = 0.5 (pick: aim facing rays off the line, no judge change); files S/coord_1217/r1930_judge (verdict 77a8825b, selftest 6ce2a3b5, README 68b014ed); Opus xHigh re-check started (a6f747e33207e20bb).; R-970: U6f NS-U6f stopped again 10:52 exit 8 after 2 traces: 'volume line not range A, preset ultra' (C:/RenoDX_runs/u6f_ns_1217/ns_1217_1041/job.log); chain ended, no arm B scale; Opus High fix lane started (ab55de2a634b4fb29, coord_1217/u6f_ns_fix_brief.md), 210 s hang guard. Owner: coord.
+- [x] 12-17 1105x: R-1975: ATN final: per-trace hang guard 210 s (not 420 s), 'fast and compact'; bisect lane + R-1976 lane told; memory updated. Owner: coord.
+- [ ] 12-17 1105x: R-1975: every job script gets the 210 s hang guard before its next run (R-955 job, R-1966 P2, R-1959 tests, U6f K / M6, r1941-form jobs); a trace over 210 s gets a trimmed window. Owner: coord.
+- [ ] 12-17 1105x: R-1930: job tables (README 4 list), V-L facing rays off u = 0.5, F2 cone_cards prints, H equality naming, stage 1 C1 bands block (pick: one block from all recordings on the A1 state) - after the Opus re-check. Owner: coord.
+- [ ] 12-17 1105x: R-1976: speed-gate method lane started (Fable xHigh, a13535c2852c52a63); Opus xHigh check after its hand-back. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
