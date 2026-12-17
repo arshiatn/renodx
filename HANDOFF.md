@@ -632,6 +632,7 @@
 - [ ] 12-17 12:1x R-938: add RTXPT's cone-width gate (ray cone > 3.5 voxels before the SHaRC lookup) as the default, ours as an arm; bars before data; Nsight cost (unaltered clocks); 40-torch RR row into the next game batch. Owner: coord -> R-938 lane.
 - [ ] 12-17 12:1x R-991: fix full HGC's black bright blues at Saturation 2 / Highlight Saturation 2 first, then an Off-by-default option with Musa's credit. Owner: coord -> colour lane.
 - [ ] 12-17 12:1x R-1978: Q8 code lane q8_cap_1217 -> gates + Nsight A/B -> merge; R-1950 rev 3 -> Fable check -> presets to ATN. Owner: coord.
+- [x] 12-17 12:1x: R-1976: Fable rev 2 DONE e1b10b21 (all Opus MUST / SHOULD / NIT; C9 stricter pass margin; Q2 answered unaltered; Q8 new: state kernels out of SUM / frame-total rows; two-launch reuse test); cost said plainly: a full PASS ~232 GPU-min vs the bar's ~119 (correct verdicts: 0.2 % vs 8 % false FAIL a row), a FAIL ~28 vs ~43; only Stage 2 (one start per device type, ~72, not measured) lowers GPU minutes; Opus diff glance started; ATN told Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
