@@ -20,7 +20,8 @@
   Fable checker runs (resumed on ATN's 18:4x answers, R-2011); every ATN question of today is answered (plan notes 18:3x-18:5x).
   GPU QUEUE (coord, not an agent; timing = no agent running): (1) R-1991 U6f High re-run DONE 19:02, PASS (BRACKET 14 13); GPU queue now empty. Its command was:
   powershell -NoProfile -ExecutionPolicy Bypass -File S\coord_1217\u6f_stage1\s1_ns_job.ps1 -HighOnly -Run (fresh stamp, rec_5e7b05f4b).
-  AGENT QUEUE (waits for ATN's word, model rules apply): R-2006 Fable addendum rev 1.1 of R-1993 (+ Opus read), then block W (tests lane);
+  NEXT BATCH CODE FIRST (ATN 19:2x, R-2014): R-1942 E-ID0 log code, R-2001 recorder fix, R-2004 R-1930 fixes, R-2002 R-1974 rev 3, R-2009 F8 fix; R-026 FrameBridge PARKED.
+  AGENT QUEUE (model rules apply): R-2006 Fable addendum rev 1.1 of R-1993 (+ Opus read), then block W (tests lane);
   R-2012 R-1997 design fixes M1-M5 + S1-S8 (design lane); R-2011 R-1994 rev 2 + Opus check, C0 census (add-on lane, may start now);
   R-2007 R-1950 rev 4 + Opus check; R-2008 R-1966 rev 3 Fable check; R-2010 R-1968 judge fold; R-2009 PerfFix F8 panel design (fix +
   zip to Caesar, ATN sends); R-2001 recorder memory fix + WSM re-run; R-2002 R-1974 rev 3 like-for-like census; R-2004 R-1930 MUST fixes
@@ -722,6 +723,7 @@
 - [x] 12-17 19:1x: R-2013: 19:1x audit agent started (Opus xHigh, text only) -> DES\audit_settings_nvidia_1217.md.; R-2011: 19:1x started: R-1994 rev 2 (Opus xHigh, design lane) + C0 census (Sonnet, the +1 slot, read only -> S\coord_1217\r1994_c0\).; R-2006: 19:1x started: Fable xHigh addendum rev 1.1 of the R-1993 ruling (-> S\coord_1217\r1993\r1993_g7_ruling_1217_rev1_1.md). Owner: coord.
 - [x] 12-17 19:2x: R-2013: ATN 19:2x: every slider of the add-on (Graphics 1 of 2 first, then every other page), a full ranked list instead of a top 10; sent to the audit agent. GPU rule 19:2x: time-sensitive GPU jobs run alone when coord decides; non-time-sensitive ones run beside agents. Owner: coord.
 - [x] 12-17 19:2x: R-2011: C0 census done (Sonnet, S\coord_1217\r1994_c0\c0_census_1217.md d91faecd): 48 of 50 sun draws read AO, only on the ambient (class A slm 24 / class B skinlm 24); the sun's direct light gets NO AO (Q9 = nothing to remove); no material AO; no game multi-bounce fit; SSR passes carry AO in o1.y into the blur_y finals; 20 of 40 point-light files multiply the whole light by AO before our traced visibility (10 lowdef saturate(light x ao) first, so removing AO changes their clip); torch fog reads no AO. Open: Path-Traced Torch Light DI add vs AO, untraced torch count at Low, point lights' AO source under ambient_alone. Passed to the rev 2 agent. Owner: coord.
+- [x] 12-17 19:2x: R-026: PARKED (ATN 12-17 19:2x: 'beside FrameBridge: put that test on parked'): the FrameBridge-off batch step waits until the FrameBridge Workshop item is installed and ATN unparks it; not in the next batch (R-2014).; R-2014: ATN 19:2x: code first for the next game batch (overnight, on his word); queue order in the row; the agents running now (audit, R-1994 rev 2, R-1993 addendum) finish, then free slots go to these code items first. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
