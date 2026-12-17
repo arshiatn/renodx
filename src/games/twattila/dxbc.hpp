@@ -487,10 +487,9 @@ inline size_t MoveOperand(std::vector<uint32_t>* tokens, size_t at, size_t end, 
 // The in-draw object motion (object_motion.hpp) in the game's pixel shader `code`: its motion vertex shader's MOTION0
 // and MOTION1 in at `motion_register` and the next (this frame's and last frame's clip positions, x and y in render
 // pixels, without the jitter), first thing the motion (to where the surface was; 0 where it was behind or on last
-// frame's camera plane) into SV_Target6.xy and the surface's
-// depth into SV_Target7.x (a discarded pixel writes neither), in one temporary register more. Empty: not patched (not a
-// shader model 4 / 5 pixel shader with ISGN / OSGN, outputs other than targets 0-5, inputs of its own at those
-// registers).
+// frame's camera plane) into SV_Target6.xy and the surface's depth into SV_Target7.x (a discarded pixel writes neither),
+// in one temporary register more. Empty: not patched (not a shader model 4 / 5 pixel shader with ISGN / OSGN, outputs
+// other than targets 0-5, inputs of its own at those registers).
 inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint32_t motion_register) {
   Program program = Read(code);
   // The version token: the program type from bit 16 (0: pixel), the major version in bits 4-7.
