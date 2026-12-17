@@ -180,9 +180,20 @@ if ($env:RENODX_TW_RECORDER_BUILD) {
   $recorder_include = @("-imsvc$root\external\json\single_include")
 }
 Dxc -nologo -T cs_6_0 -E main -O3 -Fh "$out\fg_ui.h" -Vn FG_UI "$PSScriptRoot\fg_ui.cs_6_0.hlsl"
-# Path Tracing SER's paths built as the compute ones: the general build and the one of one ray a texel.
-Dxc -nologo -T lib_6_9 -O3 @regir -D OPACITY_MICROMAPS -D PATH_REORDER -Fh "$out\rt_path_ser.h" -Vn RT_PATH_SER "$PSScriptRoot\rt_path_ser.lib_6_9.hlsl"
-Dxc -nologo -T lib_6_9 -O3 @regir -D OPACITY_MICROMAPS -D PATH_REORDER -D PATH_ONE_SAMPLE -Fh "$out\rt_path_ser_one.h" -Vn RT_PATH_SER_ONE "$PSScriptRoot\rt_path_ser.lib_6_9.hlsl"
+# Path Tracing SER's ray generation twins (rt_path_ser.lib_6_9.hlsl, rt_d3d12.hpp SER_KERNELS), each built as its compute
+# build with PATH_REORDER: the paths (the general build, the one of one ray a texel), the reflections (theirs and
+# Grazing-Angle's), Own ReSTIR's reservoirs (and Grazing-Angle's) and the paths' test-rows twins (R-1966); SHaRC's below.
+$ser_twins = @(@('', 'rt_path_ser', 'RT_PATH_SER'), @('PATH_ONE_SAMPLE', 'rt_path_ser_one', 'RT_PATH_SER_ONE'),
+               @('REFLECT', 'rt_reflect_ser', 'RT_REFLECT_SER'), @('REFLECT_ONE_SAMPLE REFLECT', 'rt_reflect_ser_one', 'RT_REFLECT_SER_ONE'),
+               @('REFLECT BACK_FACING_COSINE=0.05f', 'rt_reflect_ser_graze', 'RT_REFLECT_SER_GRAZE'),
+               @('REFLECT_ONE_SAMPLE REFLECT BACK_FACING_COSINE=0.05f', 'rt_reflect_ser_one_graze', 'RT_REFLECT_SER_ONE_GRAZE'),
+               @('REFLECT_RESERVOIR', 'rt_reflect_reservoir_ser', 'RT_REFLECT_RESERVOIR_SER'),
+               @('REFLECT_RESERVOIR BACK_FACING_COSINE=0.05f', 'rt_reflect_reservoir_ser_graze', 'RT_REFLECT_RESERVOIR_SER_GRAZE'),
+               @('PATH_TEST_ROWS', 'rt_path_ser_rows', 'RT_PATH_SER_ROWS'), @('PATH_ONE_SAMPLE PATH_TEST_ROWS', 'rt_path_ser_one_rows', 'RT_PATH_SER_ONE_ROWS'))
+foreach ($twin in $ser_twins) {
+  $defines = $twin[0].Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
+  Dxc -nologo -T lib_6_9 -O3 @regir -D OPACITY_MICROMAPS -D PATH_REORDER @defines -Fh "$out\$($twin[1]).h" -Vn $twin[2] "$PSScriptRoot\rt_path_ser.lib_6_9.hlsl"
+}
 # NVIDIA's SHaRC 1.8.3 (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/SHARC: its untagged main commit 4e21b585 "v1.8.3";
 # 1.6.5 was a release) for SHaRC Radiance Cache: fetched into build\downloads\sharc\extracted\NVIDIA-RTX-SHARC-4e21b585 when
 # missing, unmodified with NVIDIA's licence (never committed here), its headers compiled into the paths' SHaRC variants
@@ -202,24 +213,37 @@ if (-not (Test-Path "$sharc\include\SharcCommon.h")) {
   }
 }
 Remove-Item "$out\rt_path_sharc.h", "$out\rt_path_sharc_one.h", "$out\rt_path_sharc_rows.h", "$out\rt_path_sharc_one_rows.h", "$out\rt_sharc_update.h", "$out\rt_sharc_update_d3r2.h", "$out\rt_sharc_resolve.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_path_ser_sharc*.h", "$out\rt_sharc_update_ser.h", "$out\rt_sharc_update_ser_d3r2.h" -ErrorAction SilentlyContinue
 if (Test-Path "$sharc\include\SharcCommon.h") {
   $sharc_version = (Select-String -Path "$sharc\include\SharcCommon.h" -Pattern '#define SHARC_VERSION_(MAJOR|MINOR|BUILD)\s+(\d+)' |
                     ForEach-Object { $_.Matches[0].Groups[2].Value }) -join '.'
   if ($sharc_version -ne '1.8.3') { throw "SHaRC in $sharc is $sharc_version, not 1.8.3" }
-  $sharc_flags = @('-nologo', '-T', 'cs_6_9', '-E', 'main', '-O3', '-D', 'OPACITY_MICROMAPS', '-D', 'SHARC', '-enable-16bit-types', '-I', "$sharc\include")
+  $sharc_common = @('-O3', '-D', 'OPACITY_MICROMAPS', '-D', 'SHARC', '-enable-16bit-types', '-I', "$sharc\include")
+  $sharc_flags = @('-nologo', '-T', 'cs_6_9', '-E', 'main') + $sharc_common
+  # Path Tracing SER's twins (R-1966, rt_d3d12.hpp SER_KERNELS): the same sources and defines as a library with
+  # PATH_REORDER (rt_path_ser.lib_6_9.hlsl's PathTraceRayGen, rt_sharc_update.hlsl's SharcUpdateRayGen).
+  $sharc_ser_flags = @('-nologo', '-T', 'lib_6_9') + $sharc_common + @('-D', 'PATH_REORDER')
   # Radiance Cache Depth 3 (rt_d3d12.hpp RT_RESTIR_SHARC_DEPTH_3, made on the first request that asks): the update at
   # propagation depth 3 with cache resampling from depth 2, RTXPT 1.9.0's pair [NV: RTXPT Rtxpt\Shaders\Bindings\SharcBindings.hlsli
   # :23-26]; SHaRC's default depth 2 stays rt_sharc_update's [NV: SHARC include\SharcCommon.h:94-99].
   $sharc_depth_3 = 'SHARC_PROPAGATION_DEPTH=3 SHARC_ENABLE_CACHE_RESAMPLING=1 SHARC_RESAMPLING_DEPTH_MIN=2'
-  foreach ($sharc_shader in @(@('rt_path.cs_6_5', 'SHARC_QUERY=1', 'rt_path_sharc', 'RT_PATH_SHARC'), @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE', 'rt_path_sharc_one', 'RT_PATH_SHARC_ONE'),
-                              @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_TEST_ROWS', 'rt_path_sharc_rows', 'RT_PATH_SHARC_ROWS'),
-                              @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE PATH_TEST_ROWS', 'rt_path_sharc_one_rows', 'RT_PATH_SHARC_ONE_ROWS'),
-                              @('rt_sharc_update', 'SHARC_UPDATE=1 SHARC_PROPAGATION_DEPTH=2', 'rt_sharc_update', 'RT_SHARC_UPDATE'),
-                              @('rt_sharc_update', "SHARC_UPDATE=1 $sharc_depth_3", 'rt_sharc_update_d3r2', 'RT_SHARC_UPDATE_D3R2'),
-                              @('rt_sharc_resolve', '', 'rt_sharc_resolve', 'RT_SHARC_RESOLVE'))) {
-    $defines = $sharc_shader[1].Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
-    $sharc_regir = if ($sharc_shader[0] -eq 'rt_sharc_update') { @() } else { $regir }  # the updates without T2 (their twins below)
-    Dxc @sharc_flags @defines @sharc_regir -Fh "$out\$($sharc_shader[2]).h" -Vn $sharc_shader[3] "$PSScriptRoot\$($sharc_shader[0]).hlsl"
+  foreach ($sharc_shader in @(@($sharc_flags, 'rt_path.cs_6_5', 'SHARC_QUERY=1', 'rt_path_sharc', 'RT_PATH_SHARC'),
+                              @($sharc_flags, 'rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE', 'rt_path_sharc_one', 'RT_PATH_SHARC_ONE'),
+                              @($sharc_flags, 'rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_TEST_ROWS', 'rt_path_sharc_rows', 'RT_PATH_SHARC_ROWS'),
+                              @($sharc_flags, 'rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE PATH_TEST_ROWS', 'rt_path_sharc_one_rows', 'RT_PATH_SHARC_ONE_ROWS'),
+                              @($sharc_flags, 'rt_sharc_update', 'SHARC_UPDATE=1 SHARC_PROPAGATION_DEPTH=2', 'rt_sharc_update', 'RT_SHARC_UPDATE'),
+                              @($sharc_flags, 'rt_sharc_update', "SHARC_UPDATE=1 $sharc_depth_3", 'rt_sharc_update_d3r2', 'RT_SHARC_UPDATE_D3R2'),
+                              @($sharc_flags, 'rt_sharc_resolve', '', 'rt_sharc_resolve', 'RT_SHARC_RESOLVE'),
+                              @($sharc_ser_flags, 'rt_path_ser.lib_6_9', 'SHARC_QUERY=1', 'rt_path_ser_sharc', 'RT_PATH_SER_SHARC'),
+                              @($sharc_ser_flags, 'rt_path_ser.lib_6_9', 'SHARC_QUERY=1 PATH_ONE_SAMPLE', 'rt_path_ser_sharc_one', 'RT_PATH_SER_SHARC_ONE'),
+                              @($sharc_ser_flags, 'rt_path_ser.lib_6_9', 'SHARC_QUERY=1 PATH_TEST_ROWS', 'rt_path_ser_sharc_rows', 'RT_PATH_SER_SHARC_ROWS'),
+                              @($sharc_ser_flags, 'rt_path_ser.lib_6_9', 'SHARC_QUERY=1 PATH_ONE_SAMPLE PATH_TEST_ROWS', 'rt_path_ser_sharc_one_rows', 'RT_PATH_SER_SHARC_ONE_ROWS'),
+                              @($sharc_ser_flags, 'rt_sharc_update', 'SHARC_UPDATE=1 SHARC_PROPAGATION_DEPTH=2', 'rt_sharc_update_ser', 'RT_SHARC_UPDATE_SER'),
+                              @($sharc_ser_flags, 'rt_sharc_update', "SHARC_UPDATE=1 $sharc_depth_3", 'rt_sharc_update_ser_d3r2', 'RT_SHARC_UPDATE_SER_D3R2'))) {
+    $target = $sharc_shader[0]
+    $defines = $sharc_shader[2].Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
+    $sharc_regir = if ($sharc_shader[1] -eq 'rt_sharc_update') { @() } else { $regir }  # the updates without T2 (their twins below)
+    Dxc @target @defines @sharc_regir -Fh "$out\$($sharc_shader[3]).h" -Vn $sharc_shader[4] "$PSScriptRoot\$($sharc_shader[1]).hlsl"
   }
 } else {
   $sdk_missing += "SHaRC 1.8.3 4e21b585 ($sharc)"
@@ -228,6 +252,7 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
 # Torch Light in Path-Traced GI's ReGIR build (rt_regir_presample), rt_lights' twins with its T1 (TORCH_IRRADIANCE) and
 # rt_sharc_update's with its T2 (PATH_REGIR: in rt_sharc_update it took local memory from every SHaRC update).
 Remove-Item "$out\rt_reuse_boil.h", "$out\rt_regir_presample.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce_torch*.h", "$out\rt_sharc_update_regir.h", "$out\rt_sharc_update_d3r2_regir.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_sharc_update_ser_regir.h", "$out\rt_sharc_update_ser_d3r2_regir.h" -ErrorAction SilentlyContinue
 if ($rtxdi_found) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REUSE_BOIL -Fh "$out\rt_reuse_boil.h" -Vn RT_REUSE_BOIL "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_regir_presample.h" -Vn RT_REGIR_PRESAMPLE "$PSScriptRoot\rt_regir_presample.hlsl"
@@ -236,9 +261,13 @@ if ($rtxdi_found) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D TORCH_IRRADIANCE -D TORCHES_IN_BOUNCE -Fh "$out\rt_lights_bounce_torch.h" -Vn RT_LIGHTS_BOUNCE_TORCH "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 @regir -D TORCH_IRRADIANCE -D TORCHES_IN_BOUNCE -D OPACITY_MICROMAPS -Fh "$out\rt_lights_bounce_torch_omm.h" -Vn RT_LIGHTS_BOUNCE_TORCH_OMM "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
   if ($sharc_flags) {
-    Dxc @sharc_flags -D SHARC_UPDATE=1 -D SHARC_PROPAGATION_DEPTH=2 @regir -Fh "$out\rt_sharc_update_regir.h" -Vn RT_SHARC_UPDATE_REGIR "$PSScriptRoot\rt_sharc_update.hlsl"
     $depth_3_defines = $sharc_depth_3.Split(' ') | ForEach-Object { '-D', $_ }
-    Dxc @sharc_flags -D SHARC_UPDATE=1 @depth_3_defines @regir -Fh "$out\rt_sharc_update_d3r2_regir.h" -Vn RT_SHARC_UPDATE_D3R2_REGIR "$PSScriptRoot\rt_sharc_update.hlsl"
+    # Each with its Path Tracing SER twin (R-1966: rt_sharc_update_ser_regir, _ser_d3r2_regir).
+    foreach ($update in @(@($sharc_flags, '', ''), @($sharc_ser_flags, '_ser', '_SER'))) {
+      $target = $update[0]
+      Dxc @target -D SHARC_UPDATE=1 -D SHARC_PROPAGATION_DEPTH=2 @regir -Fh "$out\rt_sharc_update$($update[1])_regir.h" -Vn "RT_SHARC_UPDATE$($update[2])_REGIR" "$PSScriptRoot\rt_sharc_update.hlsl"
+      Dxc @target -D SHARC_UPDATE=1 @depth_3_defines @regir -Fh "$out\rt_sharc_update$($update[1])_d3r2_regir.h" -Vn "RT_SHARC_UPDATE$($update[2])_D3R2_REGIR" "$PSScriptRoot\rt_sharc_update.hlsl"
+    }
   }
 }
 # Matched ReSTIR Neighbours' reuse (REUSE_COMPATIBLE, PT DI step 5's G5: RTXDI's compatibility score; its PT header's
@@ -430,6 +459,30 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
 } else {
   $sdk_missing += "NRD 4.18.0, built ($nrd\_Bin\NRD.lib)"
 }
+# Microsoft's DirectX Agility SDK 1.621.0 headers (the Microsoft.Direct3D.D3D12 NuGet package, sha256 560fb6b1; its runtime,
+# D3D12Core.dll, ships next to the helper as above, rt_d3d12.hpp AGILITY_SDK_VERSION 621) ahead of the Windows SDK's
+# d3d12.h: D3D12_FEATURE_D3D12_OPTIONS22's ShaderExecutionReorderingActuallyReorders, read for the status line (R-1966
+# C8). Fetched into build\downloads\agility when missing (never committed here), its sha256 checked; else the build fails.
+$agility_sha256 = '560FB6B1904812529FB505A71840674EC1F34BBE48FBA47729170370CDAF0141'
+$agility = Join-Path $root "build\downloads\agility\1.621.0"
+if (-not (Test-Path "$agility\extracted\build\native\include\d3d12.h")) {
+  $agility_zip = Join-Path $agility "Microsoft.Direct3D.D3D12.1.621.0.zip"
+  try {
+    New-Item -ItemType Directory -Force $agility | Out-Null
+    Invoke-WebRequest -UseBasicParsing "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.D3D12/1.621.0" -OutFile $agility_zip
+    $fetched = (Get-FileHash -Algorithm SHA256 $agility_zip).Hash
+    if ($fetched -ne $agility_sha256) { throw "sha256 $fetched, not $agility_sha256" }
+    Expand-Archive $agility_zip "$agility\extracted" -Force
+  } catch {
+    "Agility SDK 1.621.0 could not be fetched ($_)"
+  }
+}
+$agility_include = @()
+if (Test-Path "$agility\extracted\build\native\include\d3d12.h") {
+  $agility_include = @("-imsvc$agility\extracted\build\native\include")
+} else {
+  $sdk_missing += "Agility SDK 1.621.0 headers ($agility\extracted\build\native\include)"
+}
 # NVIDIA's DLSS SDK (the external\DLSS submodule): its static NGX library and headers.
 $ngx_lib = "$root\external\DLSS\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib"
 if (-not (Test-Path $ngx_lib)) { $sdk_missing += "DLSS SDK, submodule external\DLSS ($ngx_lib)" }
@@ -522,7 +575,7 @@ $null = $blue.AppendLine('}  // namespace twattila::dlaa_helper::blue_noise')
 Push-Location $root
 & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /O2 /MT /EHsc /DWIN32 /D_WINDOWS -DNOMINMAX `
   /Brepro "/clang:-ffile-prefix-map=$root=." "/clang:-ffile-prefix-map=$out=out" `
-  -D_ITERATOR_DEBUG_LEVEL=0 "-imsvc$root\include" "-imsvc$root\external\reshade" "-imsvc$root\external\DLSS\include" `
+  -D_ITERATOR_DEBUG_LEVEL=0 @agility_include "-imsvc$root\include" "-imsvc$root\external\reshade" "-imsvc$root\external\DLSS\include" `
   "-imsvc$root\external\Streamline\include" @nvapi_include @omm_include @aftermath_include @fsr_include @xess_include @nrd_include @recorder_include @control_defines "/I$out" `
   "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" @regir_cpp "/Fo$out/" "/Fe$out\renodx-tw-dlaa64.exe" /link /SUBSYSTEM:WINDOWS /Brepro `
   $ngx_lib @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `

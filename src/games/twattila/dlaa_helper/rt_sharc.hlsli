@@ -9,7 +9,8 @@
 // sharc_scene_scale's size, below), filled by sparse paths (rt_sharc_update.hlsl), merged with the frames before it
 // (rt_sharc_resolve.hlsl) and read where a Light Bounce path meets a surface the screen does not know
 // (rt_path.hlsli PathRadiance) in place of the helper's own cache (the reflections keep it: their SHaRC variant hung the
-// GPU at 4K). Its buffers sit at u6-u8 (root descriptors).
+// GPU at 4K). Its buffers sit at u6-u8 (root descriptors; Path Tracing SER's ray generation twins of the paths and the
+// update read them through the same global root signature, rt_d3d12.hpp SER_KERNELS).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_HLSLI_
 

@@ -369,7 +369,8 @@ static const uint REUSE_MAX_AGE = 30u;
 // CONTROL_TRACE_NEAREST_65TH (Q5 row 7 (4), rt_scene.hlsli TRACE_NEAREST_PASSED: rt_trace's sun rays commit the 65th
 // candidate as before), CONTROL_SUN_TURN_GRADIENT (X20, rt_trace.cs_6_5.hlsl: the sun spots' turn as gradient noise
 // under RR too); lab arm AO_TURN_WHITE (rt_trace's AO turn as white noise under RR, G6);
-// CONTROL_SER_FIRST_HINT (X13, PathRadiance), CONTROL_LAMP_FLOOR_UNLIT (LAMP 1 MM RULE, ReuseTexel),
+// CONTROL_SER_FIRST_HINT (X13, PathRadiance), CONTROL_SER_OFFSCREEN_HINT / CONTROL_SER_NO_REORDER and the mutants
+// MUTANT_SER_LANE_SEED / MUTANT_SER_SHARC_DEPOSIT (R-1966: PathRadiance, rt_sharc_update.hlsl), CONTROL_LAMP_FLOOR_UNLIT (LAMP 1 MM RULE, ReuseTexel),
 // CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel), CONTROL_PATH_ONE_UNSEEN_HELD / CONTROL_PATH_ONE_TEXEL_HELD
 // (D-2, UNSEEN_IN_GROUP / TEXEL_READ_AGAIN; both: today's bytes); tests only, D-2's mutants that must change the
 // picture: MUTANT_D2_SLOT (PathRadiance), MUTANT_D2_ORIGIN / MUTANT_D2_POSITION (PathTraceTexel);
@@ -937,8 +938,9 @@ bool HitLight(float3 hit, float3 hit_normal, out float3 light_there, bool cached
 }
 
 // D-2 (plan_1117\designs\d2_path_one_omm_spills.md): the compute builds of one ray a texel (rt_path_one,
-// rt_path_one_omm, rt_path_sharc_one), not the SER library's (rt_path_ser_one: ray generation shaders have no group
-// memory; its bytes stay). rt_path_one_omm ran at 96 registers a thread and spilled ~1 GB of local memory a frame at
+// rt_path_one_omm, rt_path_sharc_one), not the SER library's (rt_path_ser_one and its SHaRC / rows twins, and since
+// R-1966 the reflections' of one sample a pixel, rt_reflect_ser_one: ray generation shaders have no group memory; the
+// paths' bytes stay). rt_path_one_omm ran at 96 registers a thread and spilled ~1 GB of local memory a frame at
 // 4K (nsl_ 11-30 Nsight), its live state across every ray the path's cold values: the first unseen surface's record
 // (UNSEEN_IN_GROUP) and the texel's surface (TEXEL_READ_AGAIN, PathTraceTexel). [OFFICIAL: NVIDIA, "Best Practices
 // for Using NVIDIA RTX Ray Tracing (Updated)", Inline ray tracing: values set before a query and used after it "may
@@ -948,7 +950,7 @@ bool HitLight(float3 hit, float3 hit_normal, out float3 light_there, bool cached
 #if defined(PATH_ONE_SAMPLE) && !defined(PATH_REORDER)
 #define PATH_ONE_COMPUTE
 #endif
-#if defined(REFLECT_ONE_SAMPLE) || (defined(PATH_ONE_COMPUTE) && !defined(CONTROL_PATH_ONE_UNSEEN_HELD))
+#if (defined(REFLECT_ONE_SAMPLE) && !defined(PATH_REORDER)) || (defined(PATH_ONE_COMPUTE) && !defined(CONTROL_PATH_ONE_UNSEEN_HELD))
 #define UNSEEN_IN_GROUP
 #endif
 #if defined(PATH_ONE_COMPUTE) && !defined(CONTROL_PATH_ONE_TEXEL_HELD)
@@ -1136,36 +1138,52 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     ray.TMax = (vertex == 0u) ? range : bounce_range;
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-    // Shader execution reordering (DXR 1.2, rt_path_ser.lib_6_9.hlsl) at every surface a path meets (X13): the hit as
-    // a HitObject (HitObject::FromRayQuery of the query that committed it) plus a 1-bit hint; a miss runs in place. The
-    // bit: the surface is off the screen (the projection alone), so it takes the unseen route (its own sun and lights,
-    // the path going on) where an on-screen hit mostly ends on the screen's light. Every thread keeps its own path: the
-    // same light as without it.
-    // src: RTXPT PathTracerSample.hlsl:152-154 (MaybeReorderThread(hit, hint, 1) at every bounce, a miss shaded inline
-    // before it) and SERUtils.hlsli:43-52 (FromRayQuery); hlsl-specs 0027 "HitObject::FromRayQuery",
-    // "MaybeReorderThread with HitObject and coherence hint". No code copied. src: this repo's
-    // talesofarise/rt_path.hlsli:40-48 and :101 (REORDER: FromRayQuery + MaybeReorderThread(hit, hint, 4) at a
-    // path's first hit, the hint from its instance).
+    // Shader execution reordering (DXR 1.2, rt_path_ser.lib_6_9.hlsl: the paths, with SHaRC too, the reflections and Own
+    // ReSTIR's reservoirs) at every surface a path meets (X13): the hit as a HitObject (HitObject::FromRayQuery of the
+    // query that committed it) plus a 1-bit hint; a miss runs in place. The bit (R-1966, RTXPT's): the path ends at this
+    // hit, its last vertex (PATH_VERTICES: with PATH_SEGMENT the extra segment's answer-only hit), and in the test-rows
+    // builds also Sky Light at Path End's (PATH_BOUNCES when asked: an end known before the hit, as RTXPT's bounce limit).
+    // Every thread keeps its own path: the same light as without it.
+    // src: RTXPT 1.9.0 PathTracerSample.hlsl:145-156 (MaybeReorderThread(hit, terminateAtNextBounceBit, 1) at every hit
+    // after a path's first scatter, a miss shaded inline before it), PathTracerHandleHit.hlsli:480-493 (the bit, set at
+    // the vertex before: the bounce limit or roulette) and SERUtils.hlsli:40-57 (FromRayQuery); hlsl-specs 0027
+    // "HitObject::FromRayQuery", "MaybeReorderThread with HitObject and coherence hint" (the hint for e.g. loop
+    // termination). No code copied. src: this repo's talesofarise/rt_path.hlsli:40-48 and :101 (REORDER: FromRayQuery +
+    // MaybeReorderThread(hit, hint, 4) at a path's first hit, the hint from its instance).
     // dev: RTXPT sets the hit group's shader table index (its materials' closest-hit records); ours has no hit group
     // records, and a HitObject from a RayQuery with none set needs no valid record (0027 "MaybeReorderThread with
-    // HitObject"), so the sort is the hit's own (implementation-defined); the hint is ours, the unseen route's branch.
-    // CONTROL_SER_FIRST_HINT: the hint alone at a path's first surface, no HitObject (before X13).
+    // HitObject"), so the sort is the hit's own (implementation-defined). rt_sharc_update.hlsl's reorder cites this note.
+    // CONTROL_SER_FIRST_HINT: the hint alone at a path's first surface, no HitObject (before X13). R-1966's tests (control
+    // and mutant builds only): CONTROL_SER_OFFSCREEN_HINT (arm H: hab's hint, the surface off the screen, the projection
+    // alone), CONTROL_SER_NO_REORDER (arm Z: no reorder), MUTANT_SER_LANE_SEED (must-fail: the path's seed takes the
+    // lane's parity after the reorder).
 #if defined(PATH_REORDER) && defined(CONTROL_SER_FIRST_HINT)
     if (vertex == 0u && hit) {
       const float4 clip = ClipOf(origin + direction * query.CommittedRayT(), view_projection);
       const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
       dx::MaybeReorderThread((clip.w <= 0.f || any(uv < 0.f) || any(uv >= 1.f)) ? 1u : 0u, 1u);
     }
-#elif defined(PATH_REORDER)
+#elif defined(PATH_REORDER) && !defined(CONTROL_SER_NO_REORDER)
     if (hit) {
+#if defined(CONTROL_SER_OFFSCREEN_HINT)
       const float4 clip = ClipOf(origin + direction * query.CommittedRayT(), view_projection);
       const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+#endif
 #if defined(SURFACE_HIT_OBJECT)
       const dx::HitObject hit_object = query_object;  // rt_scene.hlsli TRACE_SURFACE's (TraceSurface's out)
 #else
       const dx::HitObject hit_object = dx::HitObject::FromRayQuery(query);  // TRACE_SURFACE's RayQuery itself
 #endif
+#if defined(CONTROL_SER_OFFSCREEN_HINT)
       dx::MaybeReorderThread(hit_object, (clip.w <= 0.f || any(uv < 0.f) || any(uv >= 1.f)) ? 1u : 0u, 1u);
+#elif defined(TAIL_SKY_ASKED)
+      dx::MaybeReorderThread(hit_object, (vertex == PATH_VERTICES || (TAIL_SKY_ASKED && vertex == PATH_BOUNCES)) ? 1u : 0u, 1u);
+#else
+      dx::MaybeReorderThread(hit_object, (vertex == PATH_VERTICES) ? 1u : 0u, 1u);
+#endif
+#if defined(MUTANT_SER_LANE_SEED)
+      seed.x ^= WaveGetLaneIndex() & 1u;
+#endif
     }
 #endif
     if (!hit) {

@@ -19,13 +19,33 @@
 // twin's PSO this plain update runs and keeps LocalLights' (the first 32 lights) while the paths take T2's (up to 128):
 // rt_d3d12.hpp's fallback. Radiance Cache Depth 3 (bridge RT_RESTIR_SHARC_DEPTH_3) builds both at -D SHARC_PROPAGATION_DEPTH=3
 // -D SHARC_ENABLE_CACHE_RESAMPLING=1 -D SHARC_RESAMPLING_DEPTH_MIN=2 (rt_sharc_update_d3r2.h, _d3r2_regir.h; RTXPT 1.9.0's pair).
+// Path Tracing SER (R-1966): each of the four also as a ray generation shader (-T lib_6_9 -D PATH_REORDER,
+// rt_sharc_update_ser*.h, SharcUpdateRayGen: a thread a block, DispatchRays of the blocks), its every surface hit
+// reordered as the paths' (rt_path.hlsli PathRadiance's note): RTXPT 1.9.0 traces its SHaRC update with the path tracer's
+// SER macros (PTPipelineBaker.cpp:338-346, SharcIntegration.cpp:344-357, :397-458), its bit the path's end (here the
+// loop's last ray). SHaRC itself is SER-neutral (Update and Query in "the existing tracing pipeline", SHARC AGENTS.md:691).
+// Its state stays the SDK's local: it never leaves the ray generation shader (RTXPT's per-thread slot exists because its
+// state crosses TraceRay, PathTracerSHaRC.hlsli:44-53).
 #include "./rt_path.hlsli"
 
 static const uint SHARC_BLOCK = 5u;   // rt_d3d12.hpp SHARC_BLOCK: 4% of the texels a frame (SHaRC's guide)
 static const uint SHARC_BOUNCES = 4u;
 
+// R-1966's must-fail (mutant builds only): the SER twin's deposits from the path's second surface on, halved.
+#if defined(PATH_REORDER) && defined(MUTANT_SER_SHARC_DEPOSIT)
+#define MUTANT_DEPOSIT_TIMES * ((vertex >= 1u) ? 0.5f : 1.f)
+#else
+#define MUTANT_DEPOSIT_TIMES
+#endif
+
+#if defined(PATH_REORDER)
+[shader("raygeneration")]
+void SharcUpdateRayGen() {
+  const uint3 block = DispatchRaysIndex();
+#else
 [numthreads(8, 8, 1)]
 void main(uint3 block : SV_DispatchThreadID) {
+#endif
   const uint2 pick = min(uint2(float2(Random(uint4(block.xy, frame, DIM_SHARC_PICK)), Random(uint4(block.xy, frame, DIM_SHARC_PICK + 1u))) * SHARC_BLOCK),
                          SHARC_BLOCK - 1u);
   const uint2 id = block.xy * SHARC_BLOCK + pick;
@@ -47,6 +67,16 @@ void main(uint3 block : SV_DispatchThreadID) {
     ray.TMin = 0.f;
     ray.TMax = bounce_range;
     TRACE_SURFACE(query, ray)
+    // The SER twin's reorder (CONTROL_SER_NO_REORDER, arm Z: none; CONTROL_SER_FIRST_HINT, X13's control: the paths' alone).
+#if defined(PATH_REORDER) && !defined(CONTROL_SER_NO_REORDER) && !defined(CONTROL_SER_FIRST_HINT)
+    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+#if defined(SURFACE_HIT_OBJECT)
+      dx::MaybeReorderThread(query_object, (vertex + 1u == SHARC_BOUNCES) ? 1u : 0u, 1u);  // rt_scene.hlsli TRACE_SURFACE's
+#else
+      dx::MaybeReorderThread(dx::HitObject::FromRayQuery(query), (vertex + 1u == SHARC_BOUNCES) ? 1u : 0u, 1u);
+#endif
+    }
+#endif
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
       SharcUpdateMiss(sharc, state, SharcInput(SkyLight(direction, shade.rgb) * SkyCalibration(leaving_normal)));
       break;
@@ -67,7 +97,7 @@ void main(uint3 block : SV_DispatchThreadID) {
     const float3 surface = position + hit_normal * offset;
     const float3 direct = UnseenLight(surface, position - hit_normal * offset, hit_normal, albedo, transmittance,
                                        uint4(id, frame, DIM_SHARC_LIGHTS + vertex * 2u));
-    if (!SharcUpdateHit(sharc, state, sharc_hit, SharcInput(direct), Random(uint4(id, frame, DIM_SHARC_HIT + vertex * 2u)))) break;
+    if (!SharcUpdateHit(sharc, state, sharc_hit, SharcInput(direct MUTANT_DEPOSIT_TIMES), Random(uint4(id, frame, DIM_SHARC_HIT + vertex * 2u)))) break;
     SharcSetThroughput(state, albedo);
     origin = LeavingOrigin(position, hit_normal);
     leaving_normal = hit_normal;
