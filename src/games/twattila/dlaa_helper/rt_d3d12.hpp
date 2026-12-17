@@ -823,6 +823,11 @@ class RtScene12 {
     } else if (std::string why; !ReadWholeNumber("RENODX_TW_NRD_INPUT_HASH_AT", &nrd_input_hash_at_, &why)) {
       return Fail(why);
     }
+    // RENODX_TW_NRD_FIXED_FRAME_TIME set (R-1931's job head and guard (c), design 10.3, [OURS-33]: where the time is set
+    // from): every NRD instance gets the recorder's 16.66 ms as its timeDeltaBetweenFrames, NRD's own setting ("user
+    // provided if > 0, otherwise tracked internally" [NV: NRDSettings.h:137-139]), so a row's denoised frames do not
+    // depend on its pace. Unset: NRD's own clock, as in a player's helper.
+    nrd_fixed_frame_time_ = GetEnvironmentVariableW(L"RENODX_TW_NRD_FIXED_FRAME_TIME", nullptr, 0) != 0;
 #endif
     D3D12_FEATURE_DATA_SHADER_MODEL shader_model = {.HighestShaderModel = D3D_SHADER_MODEL_6_9};
     // DXR 1.2's micromaps, reordering and SHaRC on any vendor's GPU that reports it (ATN 11-27, O11 b: Experimental and
@@ -1850,6 +1855,9 @@ class RtScene12 {
       slow_report_ += " NRD inputs hashed every frame.";
     } else if (nrd_input_hash_at_) {
       slow_report_ += std::format(" NRD inputs hashed at frame {}.", *nrd_input_hash_at_);
+    }
+    if (nrd_fixed_frame_time_) {
+      slow_report_ += " NRD frame time fixed at 16.66 ms (RENODX_TW_NRD_FIXED_FRAME_TIME).";
     }
 #endif
     // PKG-F F0 (ours): the rooms' buffers on the ready line (pkgf_census T2: a growth holds the old room beside the new).
@@ -9964,6 +9972,10 @@ class RtScene12 {
 #endif
     }
     const auto made_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+#if defined(NRD_INPUT_HASH)
+    // R-1931's lab switch (Initialize): the recorder's fixed frame time (below) without its journal [OURS-33].
+    if (nrd_fixed_frame_time_) made->fixed_frame_ms = 16.66f;
+#endif
 #if defined(RENODX_RECORDER)
     // The recorder's: NRD's frame time fixed in a recording helper's scene and a play-back; a play-back's denoiser of a
     // recorded signal takes the recording's history and last frame (once, at the recorded size).
@@ -16205,6 +16217,7 @@ class RtScene12 {
 #if defined(NRD_INPUT_HASH)
   std::optional<uint32_t> nrd_input_hash_at_;   // RENODX_TW_NRD_INPUT_HASH_AT (Initialize): the frame CopyNrdInput copies
   bool nrd_input_hash_all_ = false;             // or `all`: every frame
+  bool nrd_fixed_frame_time_ = false;           // RENODX_TW_NRD_FIXED_FRAME_TIME (Initialize): NRD's frame time 16.66 ms
   std::vector<NrdInputCopy> nrd_input_copies_;  // its copies until TakeNrdInputHashes hashes them
   std::vector<ComPtr<ID3D12Resource>> nrd_input_readbacks_;  // and the read-backs taken copies left, for the next ones
 #endif
