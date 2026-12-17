@@ -2173,6 +2173,18 @@ struct EdgeCase {
 static float Spread(const Float3& c) { return std::max({c[0], c[1], c[2]}) - std::min({c[0], c[1], c[2]}); }
 static float Largest(const Float3& c) { return std::max({std::abs(c[0]), std::abs(c[1]), std::abs(c[2])}); }
 
+// R-1956: a colour beyond the locus (a cone under 0) never lands under black: with Gamut Compression 1 every channel of
+// the fit's target (BT.2020 HDR, BT.709 SDR) at or over 0 to fp32 rounding at an exact face contact; under 1 (part of the
+// colour left outside on purpose) its cone mean, V35's own achromatic measure (its residual is centred). And the channel
+// that came in the lowest stays the lowest out: the colour is not inverted.
+static bool BeyondLocusKept(const Float3& in, const Float3& out, float peak, bool sdr, float gamut_compression) {
+  const float floor = -1e-5f * peak;
+  const Float3 target = (sdr ? out : Bt709ToBt2020(out));
+  const bool above_black = (gamut_compression == 1.f) ? std::min({target[0], target[1], target[2]}) >= floor : ConeMean(out) >= floor;
+  const auto lowest = std::min_element(in.begin(), in.end()) - in.begin();
+  return above_black && out[lowest] <= std::min({out[0], out[1], out[2]}) + 1e-6f * Largest(out);
+}
+
 enum class Edge { GREY, BELOW_BLACK, DARK_COLOUR, BEYOND_LOCUS, NOT_A_NUMBER, INFINITE_INPUT, HUGE_INPUT };
 
 struct EdgeInput {
@@ -2237,14 +2249,16 @@ static Words NightGradeMatrix() { return F({0.9f, 0.f, 0.f, -0.04f, 0.f, 0.95f, 
 // a. PsychoV35 alone (v35_edges.hlsl: ApplyPsychoV35, every game's) on EdgeInputs(), HDR (Peak 1000 / 203, BT.2020 fit)
 //    and SDR output, Recommended's sliders (Musa's defaults), Gamut Compression 0.5 and 0, and each of its own sliders
 //    moved: finite everywhere; a grey of either sign stays grey; below black one grey at or under 0, no larger than it
-//    came in (black: the stock picture clips it); beyond the locus within Peak, at Recommended's shape with Gamut
-//    Compression 1 grey; NaN black; infinities and huge values within Peak (grey ones grey); at Recommended's sliders a
+//    came in (black: the stock picture clips it); beyond the locus within Peak, never under black and not inverted
+//    (BeyondLocusKept, R-1956; it was "grey at Recommended's shape", the grey under black itself); NaN black; infinities
+//    and huge values within Peak (grey ones grey); at Recommended's sliders a
 //    dark colour's channels kept (within 1e-3 of the largest, positive ones; the others no more spread than they came in).
 //    CONTROL: -Before's (V35 before the fix) must fail these (a grey under 0 turned into a colour, a bluish pixel below
 //    black turned red, below black mid grey under Contrast or Flare, NaN Peak-bright, beyond the locus inverted). Part 3's
 //    ramp (64 colours x 48 steps) at every slider set: every pixel whose cones are all over 0 the same bits as -Before's;
-//    the colour beyond the locus there ((1.2, 0.9, -0.2), S cone under 0) counted apart, its blue (the channel under 0)
-//    never higher than -Before's. Dark colours stay dark at every slider set (no channel past 4x the input's largest).
+//    the colour beyond the locus there ((1.2, 0.9, -0.2), S cone under 0) counted apart, never under black and not
+//    inverted (BeyondLocusKept), -Before's must fail that (it was "its blue never higher than -Before's", R-1956). Dark
+//    colours stay dark at every slider set (no channel past 4x the input's largest).
 // b. Attila's t01 (Rendering Mode 3) on a bluish night frame (blue the largest channel, then green, 2^-16 to 2^-2 of
 //    white) under NightGradeMatrix(): no pixel redder than blue (ours, V31 and SDR; -Before's V35 must show them), at
 //    HDR10, scRGB and SDR output.
@@ -2280,7 +2294,7 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
   int control_failures = 0;
   int ramp_differences = 0;
   int ramp_beyond = 0;
-  int beyond_bluer = 0;
+  int ramp_beyond_failures[2] = {};
   for (const auto& sliders : slider_sets) {
     auto si = AttilaInjection(3.f, 1.f);
     sliders.move(&si);
@@ -2313,7 +2327,8 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
               break;
             case Edge::BEYOND_LOCUS:
               // Gamut Compression under 1 leaves part of the colour outside the target (0: the display clips it).
-              if (gamut_compression == 1.f) ok = ok && within_peak && (grey_out || !sliders.recommended_shape);
+              ok = ok && BeyondLocusKept(in, out, peak, sdr, gamut_compression);
+              if (gamut_compression == 1.f) ok = ok && within_peak;
               break;
             case Edge::DARK_COLOUR:
               // Dark stays dark at every slider (Exposure 2, Saturation 2 and Shadow Contrast 0 at most double it); a
@@ -2354,25 +2369,26 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
       const auto ramp_before = RunCompute(before / "v35_edges.cso", ramp_cases, injection);
       int different = 0;
       int beyond = 0;
-      double worst_beyond = 0.0;
-      size_t worst_beyond_at = 0;
+      // The largest change of each class (0 in range, 1 beyond the locus), relative to the largest channel.
+      double worst[2] = {};
+      size_t worst_at[2] = {};
       for (size_t i = 0; i < ramp_cases.size(); ++i) {
-        if (std::memcmp(&ramp_after[i], &ramp_before[i], 12) == 0) continue;
-        if (!BeyondLocus({ramp_cases[i].color_and_peak[0], ramp_cases[i].color_and_peak[1], ramp_cases[i].color_and_peak[2]})) {
-          ++different;
-          continue;
-        }
-        ++beyond;
+        const Float3 in = {ramp_cases[i].color_and_peak[0], ramp_cases[i].color_and_peak[1], ramp_cases[i].color_and_peak[2]};
         const Float3 a = {ramp_after[i][0], ramp_after[i][1], ramp_after[i][2]};
         const Float3 b = {ramp_before[i][0], ramp_before[i][1], ramp_before[i][2]};
-        // The channel that came in under 0 (blue) never higher than -Before's (its S cone no longer lifted to the anchor,
-        // its colour no longer inverted).
-        if (a[2] > b[2] + 1e-6f * Largest(b)) ++beyond_bluer;
+        const bool beyond_locus = BeyondLocus(in);
+        // Beyond the locus never under black, not inverted (R-1956), ours and -Before's (the CONTROL must fail it).
+        if (beyond_locus) {
+          ramp_beyond_failures[0] += BeyondLocusKept(in, a, peak, sdr, gamut_compression) ? 0 : 1;
+          ramp_beyond_failures[1] += BeyondLocusKept(in, b, peak, sdr, gamut_compression) ? 0 : 1;
+        }
+        if (std::memcmp(&ramp_after[i], &ramp_before[i], 12) == 0) continue;
+        ++(beyond_locus ? beyond : different);
         for (int c = 0; c < 3; ++c) {
           const double relative = std::abs(static_cast<double>(a[c]) - b[c]) / std::max({1e-30f, Largest(a), Largest(b)});
-          if (relative > worst_beyond) {
-            worst_beyond = relative;
-            worst_beyond_at = i;
+          if (relative > worst[beyond_locus]) {
+            worst[beyond_locus] = relative;
+            worst_at[beyond_locus] = i;
           }
         }
       }
@@ -2397,13 +2413,15 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
         }
         std::printf("\n");
       }
-      if (beyond != 0) {
-        const auto& in = ramp_cases[worst_beyond_at].color_and_peak;
-        const auto& a = ramp_after[worst_beyond_at];
-        const auto& b = ramp_before[worst_beyond_at];
-        std::printf("      ramp beyond the locus: largest change %.3g of the largest channel, (%.6g %.6g %.6g): %.6g %.6g %.6g (-Before's "
+      for (const int beyond_locus : {0, 1}) {
+        if ((beyond_locus ? beyond : different) == 0) continue;
+        const auto& in = ramp_cases[worst_at[beyond_locus]].color_and_peak;
+        const auto& a = ramp_after[worst_at[beyond_locus]];
+        const auto& b = ramp_before[worst_at[beyond_locus]];
+        std::printf("      ramp %s: largest change %.3g of the largest channel, (%.6g %.6g %.6g): %.6g %.6g %.6g (-Before's "
                     "%.6g %.6g %.6g)\n",
-                    worst_beyond, in[0], in[1], in[2], a[0], a[1], a[2], b[0], b[1], b[2]);
+                    beyond_locus ? "beyond the locus" : "in range", worst[beyond_locus], in[0], in[1], in[2], a[0], a[1], a[2], b[0],
+                    b[1], b[2]);
       }
       for (int kind = 0; kind < KINDS; ++kind) {
         ours_failures += failed[0][kind];
@@ -2413,13 +2431,14 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
       ramp_beyond += beyond;
     }
   }
-  std::printf("9a. Failures in all: ours %d, CONTROL %d (must be over 0); ramp pixels different from -Before's: %d, beyond the locus %d "
-              "(%d bluer than -Before's)\n",
-              ours_failures, control_failures, ramp_differences, ramp_beyond, beyond_bluer);
+  std::printf("9a. Failures in all: ours %d, CONTROL %d (must be over 0); ramp pixels different from -Before's: %d, beyond the locus %d; "
+              "ramp beyond the locus under black or inverted: ours %d, CONTROL %d (must be over 0)\n",
+              ours_failures, control_failures, ramp_differences, ramp_beyond, ramp_beyond_failures[0], ramp_beyond_failures[1]);
   CHECK(ours_failures == 0);
   CHECK(control_failures > 0);
   CHECK(ramp_differences == 0);
-  CHECK(beyond_bluer == 0);
+  CHECK(ramp_beyond_failures[0] == 0);
+  CHECK(ramp_beyond_failures[1] > 0);
   // --edges (musa_edges.ps1): part 9a alone.
   if (chain == nullptr) return;
 
