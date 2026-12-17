@@ -13232,10 +13232,17 @@ class RtScene12 {
     }
     bool nrd_ambient_ran = false;
 #if defined(RENODX_NRD)
-    // RENODX_TW_TEST_NRD_AO_RAW (recorder / reference builds, tests only: B1's truth route, many rays over held frames): no AO
-    // REBLUR, the ambient keeps rt_trace's raw mean normalized hit distance (R8; reported as denoised, so nothing else changes).
-#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    // RENODX_TW_TEST_NRD_AO_RAW (recorder / reference builds and NRD_AO_RAW's, tests only: B1's truth route, many rays over
+    // held frames; R-1931's references on `refw`, design 10.1): no AO REBLUR, the ambient keeps rt_trace's raw mean
+    // normalized hit distance (R8; reported as denoised, so nothing else changes), said once.
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE) || defined(NRD_AO_RAW)
     static const bool nrd_ao_raw = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_AO_RAW", nullptr, 0) != 0;
+    if (nrd_ambient && nrd_ao_raw && !nrd_ao_raw_said_) {
+      nrd_ao_raw_said_ = true;
+      slow_report_ += std::format("{}[TW ray tracing] NRD AO raw (RENODX_TW_TEST_NRD_AO_RAW) from frame {}: REBLUR's AO skipped, the ambient keeps "
+                                  "the trace's raw mean normalized hit distance.",
+                                  slow_report_.empty() ? "" : "\n", frame);
+    }
 #else
     constexpr bool nrd_ao_raw = false;
 #endif
@@ -16220,6 +16227,9 @@ class RtScene12 {
   bool nrd_fixed_frame_time_ = false;           // RENODX_TW_NRD_FIXED_FRAME_TIME (Initialize): NRD's frame time 16.66 ms
   std::vector<NrdInputCopy> nrd_input_copies_;  // its copies until TakeNrdInputHashes hashes them
   std::vector<ComPtr<ID3D12Resource>> nrd_input_readbacks_;  // and the read-backs taken copies left, for the next ones
+#endif
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE) || defined(NRD_AO_RAW)
+  bool nrd_ao_raw_said_ = false;  // RENODX_TW_TEST_NRD_AO_RAW's first skip of AO REBLUR was said
 #endif
   uint32_t sun_traced_frame_ = UINT32_MAX;
   bool history_valid_ = false;

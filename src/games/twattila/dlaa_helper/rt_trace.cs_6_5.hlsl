@@ -94,8 +94,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     // for occlusion in NRD-Sample; this turns a per-pixel stratified set by a screen-space dither on a 64-frame cycle
     // and jitters its bands with white noise. Unmeasured under REBLUR until R-1931 step B's numbers (its M8 arm is
     // NRD-Sample's form).]. AO_TURN_WHITE (sh 3, swd_1211 A5): RRG's form, under RR (index 1: the band
-    // jitter takes 0). A lab arm until J1 (swj_1211) and coord set the default; a flip makes it white only where RR
-    // denoises the AO, RECONSTRUCTED && !NRD_AMBIENT (under RT_AO_REBLUR REBLUR does), CONTROL_AO_TURN_IGN = today's.
+    // jitter takes 0). A lab arm until J1 (swj_1211) and coord set the default. It is white in every frame RR
+    // reconstructs (RECONSTRUCTED), under RT_AO_REBLUR too, where REBLUR denoises the AO (R-1931's references on `refw`
+    // take that turn, design 10.1); elsewhere today's gradient turn.
 #if defined(AO_TURN_WHITE)
     const float turn = ((flags & RECONSTRUCTED) != 0u) ? Random(uint4(id.xy, frame, DIM_AO_JITTER + 1u))
                                                        : InterleavedGradientNoise(float2(id.xy));
