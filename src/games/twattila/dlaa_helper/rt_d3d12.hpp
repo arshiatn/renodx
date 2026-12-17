@@ -724,9 +724,8 @@ class RtScene12 {
     // site's arm into b5's constants (BindNrdSampler); a site not named keeps its own sampler. The arms: W, M4, M8, M32, G
     // (AO only: its own), Zs4, Zs8, Zs16, Zs32, PP, PP4, PP8, PP32, TZ, TZ8, TZ32, RS, PPa, RSsz (the Light Bounce only: its
     // second draw is the arm's point), and F / PX2: the site's O (sun M4, AO M8, the Light Bounce and the reflections W)
-    // with its frame held / a 2 x 2 block sharing its numbers. STZ and TZs are written (rt_nrd_sampler.hlsli) and refused
-    // here until ATN's Q6 (a). An unknown name or a site named twice fails the start, so a row never runs another arm than
-    // its name.
+    // with its frame held / a 2 x 2 block sharing its numbers. STZ and TZs (SZ's second pair, design 5.5.2a) since ATN's
+    // Q6 (a), 12-17. An unknown name or a site named twice fails the start, so a row never runs another arm than its name.
     std::string nrd_sampler_note;
     {
       std::array<char, 128> text = {};
@@ -788,8 +787,6 @@ class RtScene12 {
           control = NRD_ARM_FRAME_HELD;
         } else if (arm_name == "PX2") {
           control = NRD_ARM_BLOCK_SHARED;
-        } else if (found != ARMS.end() && (found->family == NRD_ARM_STZ || found->family == NRD_ARM_TZS)) {
-          return Fail(std::format("RENODX_TW_NRD_SAMPLER: arm {} waits for ATN's Q6 (a) (R-1931 rev 3.1)", arm_name));
         } else if (found != ARMS.end() && (found->family != NRD_ARM_G || site == NRD_SITE_AO)
                    && (found->family != NRD_ARM_RSSZ || site == NRD_SITE_BOUNCE)) {
           arm = *found;

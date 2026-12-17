@@ -29,8 +29,8 @@ RT_NRD_SAMPLER_CONSTANT NRD_SITES = 4u;
 // The families, a site byte's low 4 bits (design 5.2, 5.5): the site's own sampler (DEFAULT), white noise (W), NRD-Sample's
 // mask form (M), AO's gradient turn (G: AO's own sampler, so AO's DEFAULT), pbrt's Z sampler (Zs), and the Z++ models on
 // a Q-ART-shuffled Z index (PP, TZ, RS; PPa: PP with ART's scramble; RSsz: RS with SZ's second pair for the Light
-// Bounce's next direction; STZ on SZ's second pair and TZs, its confirm run's TZ there: 5.5.2a, written, refused by the
-// host until ATN's Q6 (a)).
+// Bounce's next direction; STZ on SZ's second pair and TZs, its confirm run's TZ there: 5.5.2a, on since ATN's Q6 (a),
+// 12-17).
 RT_NRD_SAMPLER_CONSTANT NRD_ARM_DEFAULT = 0u;
 RT_NRD_SAMPLER_CONSTANT NRD_ARM_W = 1u;
 RT_NRD_SAMPLER_CONSTANT NRD_ARM_M = 2u;
@@ -49,10 +49,14 @@ RT_NRD_SAMPLER_CONSTANT NRD_ARM_FAMILY = 15u;
 RT_NRD_SAMPLER_CONSTANT NRD_ARM_FRAME_HELD = 16u;
 RT_NRD_SAMPLER_CONSTANT NRD_ARM_BLOCK_SHARED = 32u;
 RT_NRD_SAMPLER_CONSTANT NRD_FREE_RUNNING = 24u;
-// The draws (pbrt's successive 2D draws, d = 2 x site, + 2 for the Light Bounce's next direction at its first hit: design
-// 5.2, 5.5.2): a record of NRD_DRAW_WORDS words each in b5, the draw's Q-ART table (16 words, then its 16 matrices a
-// nibble each as two words; design 5.5.1, [OURS-23]), the halves of Hash(d + 2, seed) for FastOwen (pbrt's scramble),
-// and PPa's ART words (4 a coordinate) and roots (design 5.5.4, [OURS-19]).
+// The draws (pbrt's successive 2D draws: design 5.2, 5.5.2, 5.5.5): a record of NRD_DRAW_WORDS words each in b5, the draw's
+// Q-ART table (16 words, then its 16 matrices a nibble each as two words; design 5.5.1, [OURS-23]), the halves of
+// Hash(d + 2, seed) for FastOwen (pbrt's scramble), and PPa's ART words (4 a coordinate) and roots (design 5.5.4,
+// [OURS-19]). Record r's dimension counter d (pbrt's, before its `+= 2` [pbrt samplers.h:274-278]) is NRD_DRAW_COUNTERS'
+// nibble r: 0, 2, 4, 8 for the sites' draws and 6 for the Light Bounce's next direction, so every draw has its own counter
+// and no two records share a table or a scramble, as NRD asks unique sequences per path and bounce [NV: NRD
+// README.md:601] [OURS-7: the numbering; ATN 12-17 Q7 (b): the reflections at 8, not at the bounce's next direction's 6].
+RT_NRD_SAMPLER_CONSTANT NRD_DRAW_COUNTERS = 0x68420u;
 RT_NRD_SAMPLER_CONSTANT NRD_DRAW_BOUNCE_NEXT = 4u;
 RT_NRD_SAMPLER_CONSTANT NRD_DRAWS = 5u;
 RT_NRD_SAMPLER_CONSTANT NRD_DRAW_WORDS = 32u;

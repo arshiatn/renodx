@@ -173,7 +173,7 @@ static float2 NrdLanePoint(uint site, uint draw, bool denoised, uint2 cell, uint
     }
     case NRD_ARM_ZS: {
       // pbrt's ZSobolSampler, "fastowen" its default [pbrt samplers.cpp:157]: one Get2D at pbrt's dimension counter
-      // d = 2 x site (+ 2 at the bounce's next direction). As pbrt's Get2D does, the index is shuffled with key
+      // d, the record's (rt_nrd_sampler_arms.h NRD_DRAW_COUNTERS). As pbrt's Get2D does, the index is shuffled with key
       // 0x55555555 x d, d the counter before its `dimension += 2` (:274-292, :342, :352), and the scramble hashed at
       // d + 2 (:278; the host's Hash(d + 2, seed)); design 5.2, rev 3.1. samplesPerPixel = S x N', N' the rays rounded up to a power of two (pbrt's warning,
       // :231-234), the sample index (t mod S) x N' + k: a cell walks its S x N' points over S frames [OURS-7].
@@ -183,7 +183,8 @@ static float2 NrdLanePoint(uint site, uint draw, bool denoised, uint2 cell, uint
       const uint64_t morton = (NrdLeftShift2(sampled_cell.y) << 1) | NrdLeftShift2(sampled_cell.x);
       const uint64_t morton_index = (morton << log2_samples) | ((t & cycle_mask) << log2_rays) | k;
       const uint digits = pixel_digits + (log2_samples + 1u) / 2u;
-      const uint64_t key = uint64_t((0x55555555u * (2u * (site + draw))) ^ uint(NrdMixBits(uint64_t(seed))));
+      const uint dimension = (NRD_DRAW_COUNTERS >> (4u * record)) & 15u;
+      const uint64_t key = uint64_t((0x55555555u * dimension) ^ uint(NrdMixBits(uint64_t(seed))));
       // GetSampleIndex [pbrt samplers.h:301-358]: each base-4 digit from the top permuted by the digits above it; with an
       // odd log2 of the samples the last bit flipped by a hashed bit.
       const uint odd = log2_samples & 1u;

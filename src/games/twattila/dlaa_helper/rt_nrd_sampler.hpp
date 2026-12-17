@@ -187,21 +187,25 @@ inline std::optional<NrdSamplerConstants> MakeNrdSamplerConstants(uint32_t arms,
   NrdSamplerConstants constants = {
       .arms = arms, .cycles = cycles, .tz = t ^ ((t & 0xAAAAAAAAu) << 1), .grammar = RULES->grammar, .sigma = RULES->sigma};
 
-  // Each draw's record. Q-ART's table [OURS-23]: symbol s's word and matrix from MixBits(key ^ (s + 1) x 0x9E3779B97F4A7C15),
-  // the low 32 bits the word, the high 32 bits mod 6 the matrix, key = Hash(d, seed) [OURS-18] (ReShuffle: ^ MixBits(t + 1),
-  // a fresh table each frame; design 5.5.2). QA Eq. 3's six invertible 2 x 2 matrices over GF(2) in their printed order,
+  // Each draw's record, d its counter (rt_nrd_sampler_arms.h NRD_DRAW_COUNTERS). Q-ART's table [OURS-23]: symbol s's word
+  // and matrix from MixBits(key ^ (s + 1) x 0x9E3779B97F4A7C15), the low 32 bits the word, the high 32 bits mod 6 the
+  // matrix, key = Hash(d, seed, QART_DOMAIN) [OURS-18] (ReShuffle: ^ MixBits(t + 1), a fresh table each frame; design
+  // 5.5.2). The third word keeps the key off every scramble's hash: Hash(d, seed) is the Owen seed word of the draw whose
+  // counter is d - 2, and pbrt gives each such word one scramble [pbrt samplers.h:275-279, :342] (Opus ruling D6, 12-17;
+  // QART_DOMAIN outside ART's third words 0-4). QA Eq. 3's six invertible 2 x 2 matrices over GF(2) in their printed order,
   // each a nibble: bits 0-1 the image of digit 1, bits 2-3 of digit 2. FastOwen's seeds: the halves of Hash(d + 2, seed),
   // pbrt's Get2D. PPa's ART words and roots [OURS-19]: word s = Hash(d + 2 + axis, seed, s)'s low 32 bits, the root
   // Hash(d + 2 + axis, seed, 4) mod 4.
   static constexpr std::array<uint32_t, 6> MATRICES = {9, 13, 11, 6, 7, 14};
+  static constexpr uint32_t QART_DOMAIN = 0x51415254u;  // "QART"
   for (uint32_t draw = 0; draw < NRD_DRAWS; ++draw) {
     const uint32_t site = (draw == NRD_DRAW_BOUNCE_NEXT) ? NRD_SITE_BOUNCE : draw;
-    const uint32_t dimension = (2 * site) + ((draw == NRD_DRAW_BOUNCE_NEXT) ? 2 : 0);
+    const uint32_t dimension = (NRD_DRAW_COUNTERS >> (4 * draw)) & 15u;
     const uint32_t arm = (arms >> (8 * site)) & 0xFFu;
     const uint32_t family = arm & NRD_ARM_FAMILY;
     const uint32_t draw_t = ((arm & NRD_ARM_FRAME_HELD) != 0) ? 0u : t;
     const bool reshuffled = family == NRD_ARM_RS || family == NRD_ARM_RSSZ;
-    const uint64_t key = hash(std::array{dimension, seed}) ^ (reshuffled ? mix_bits(uint64_t{draw_t} + 1) : 0ull);
+    const uint64_t key = hash(std::array{dimension, seed, QART_DOMAIN}) ^ (reshuffled ? mix_bits(uint64_t{draw_t} + 1) : 0ull);
     const std::span<uint32_t> record(constants.draws.data() + (draw * NRD_DRAW_WORDS), NRD_DRAW_WORDS);
     for (uint32_t symbol = 0; symbol < 16; ++symbol) {
       const uint64_t drawn = mix_bits(key ^ ((symbol + 1) * 0x9E3779B97F4A7C15ull));
