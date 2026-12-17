@@ -16,7 +16,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <mutex>
 #include <ranges>
 #include <shared_mutex>
@@ -1029,6 +1032,81 @@ struct PointLightReadback {
 };
 static PointLightReadback point_light_readback;
 
+// E-ID0 (d_r1942_1216 5.4): a bench's log of the light records the readback reads, for the CPU check's join to the
+// 64-bit engine plugin's rows (attila64_plugin ROW_LIGHT_ID and its LightIdLog test arm). RENODX_TW_LIGHT_ID_LOG=<read
+// frames> arms it; then each renodx_light_id_now beside the exe (looked for every LIGHT_ID_MARKER_FRAMES read frames,
+// removed) starts a window: the plugin's row is wanted from then on, LIGHT_ID_LEAD_FRAMES read frames go unlogged, the
+// next <read frames> are logged, and the window's file is written at its end on the render thread. The file
+// (renodx_light_records_<window>.bin): a LightRecordLogHeader, then per read frame a LightRecordFrame and, per copy of
+// the frame's ring slot, a LightRecordCopy and its records' four floats (position and reach, LIGHT_RECORD_BYTES each),
+// every copy (a twin draw's too) in copy order.
+inline constexpr wchar_t LIGHT_ID_LOG_ENV[] = L"RENODX_TW_LIGHT_ID_LOG";
+inline constexpr wchar_t LIGHT_ID_MARKER[] = L"renodx_light_id_now";
+inline constexpr uint32_t LIGHT_ID_MARKER_FRAMES = 60;
+// [OURS: the ring's three frames and up to five frames of the game's own lag between its submits and the draw that
+// reads them: the plugin's window then holds the submit frame of every logged record (5.3 R4 item 4 keeps five).]
+inline constexpr uint32_t LIGHT_ID_LEAD_FRAMES = 8;
+inline constexpr uint32_t LIGHT_ID_FRAMES_MAX = 100000;
+inline constexpr std::array<char, 4> LIGHT_RECORD_LOG_MAGIC = {'R', 'L', 'I', 'A'};
+inline constexpr uint32_t LIGHT_RECORD_BYTES = 16;
+struct LightRecordLogHeader {
+  std::array<char, 4> magic = LIGHT_RECORD_LOG_MAGIC;
+  uint32_t version = 1;
+  uint32_t window = 0;
+  uint32_t frames = 0;  // read frames in the file
+  uint32_t lead_frames = LIGHT_ID_LEAD_FRAMES;
+  uint32_t record_bytes = LIGHT_RECORD_BYTES;
+};
+struct LightRecordFrame {
+  uint64_t read_frame = 0;      // rt_core's frame of this read
+  uint64_t fill_frame = 0;      // the frame its ring slot was filled in (the staging age k = read_frame - fill_frame)
+  uint32_t submit_at_read = 0;  // the plugin's newest submit frame at this read
+  uint32_t submit_at_fill = 0;  // and when the slot's fill began
+  uint32_t copies = 0;
+  uint32_t records = 0;
+};
+inline constexpr uint32_t LIGHT_COPY_SHADOWS_ONLY = 1u << 0;
+inline constexpr uint32_t LIGHT_COPY_STREAMED = 1u << 1;
+inline constexpr uint32_t LIGHT_COPY_FALLOFF_SHIFT = 8;
+struct LightRecordCopy {
+  uint32_t count = 0;
+  uint32_t stride = 0;
+  uint32_t position = 0;  // the position's byte offset in a record
+  uint32_t flags = 0;     // LIGHT_COPY_*
+};
+static_assert(sizeof(LightRecordLogHeader) == 24 && sizeof(LightRecordFrame) == 32 && sizeof(LightRecordCopy) == 16);
+enum LightIdPhase : uint8_t {
+  LIGHT_ID_IDLE,
+  LIGHT_ID_LEAD,
+  LIGHT_ID_LOGGING,
+};
+struct LightSlotFill {
+  uint64_t frame = 0;
+  uint32_t submit = 0;
+};
+// The render thread's, but `wanted` (read by the present's Update) and `submit_frame` (the plugin's callback, on the
+// game's submitting threads).
+struct LightIdLog {
+  std::atomic<bool> wanted = false;
+  std::atomic<uint32_t> submit_frame = 0;
+  LightIdPhase phase = LIGHT_ID_IDLE;
+  uint32_t frames_left = 0;
+  uint32_t idle_frames = 0;
+  uint32_t window = 0;
+  uint32_t frames_logged = 0;
+  std::filesystem::path folder;  // the exe's, at the first read frame
+  std::array<LightSlotFill, 3> fills = {};
+  std::vector<std::byte> bytes;  // the window's frames
+};
+static LightIdLog light_id_log;
+// RENODX_TW_LIGHT_ID_LOG's read frames (0: off), read at load (the bench's environment).
+static const uint32_t light_id_frames = [] {
+  std::array<wchar_t, 16> value = {};
+  const DWORD length = GetEnvironmentVariableW(LIGHT_ID_LOG_ENV, value.data(), static_cast<DWORD>(value.size()));
+  if (length == 0 || length >= value.size()) return 0u;
+  return static_cast<uint32_t>(std::min<unsigned long>(std::wcstoul(value.data(), nullptr, 10), LIGHT_ID_FRAMES_MAX));
+}();
+
 // InstallPointLights' light source where a light draw holds its one light in a pixel shader constant buffer (Rome II's
 // point_light_PS: position c0, colour c1.xyz, reach c1.w) instead of instances: the buffers seen bound at that slot at the
 // light draws (the oldest given up for a new one), each with its last upload's first two rows, read on the CPU as the
@@ -1185,6 +1263,16 @@ namespace internal {
 static LightInstances point_shadow_instances = {};
 }  // namespace internal
 
+// The 64-bit engine plugin's frame rows (attila64_plugin_link.hpp OnLightRow): the newest submit frame, for E-ID0's log.
+inline void NoteSubmitFrame(uint32_t submit_frame) {
+  internal::light_id_log.submit_frame.store(submit_frame, std::memory_order_relaxed);
+}
+
+// Whether an E-ID0 window wants the engine plugin's light rows (the present's Update).
+inline bool LightIdWanted() {
+  return internal::light_id_log.wanted.load(std::memory_order_relaxed);
+}
+
 // A point light draw (the addon's replaced light shaders with rt_local_lights.hlsli): its instances copied for the next
 // traces; this frame's traced lights' bits and positions bound (put back after). Without rays tracing them, the
 // screen-space shadows' Torch and Fire Shadows' (screen_space_lights.hpp) where on.
@@ -1263,8 +1351,38 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
     readback.current = (readback.current + 1) % readback.staging.size();
     auto& buffer = readback.staging[readback.current];
     auto& copies = readback.copies[readback.current];
+    // E-ID0 (LightIdLog): a logged read frame's header, with its slot's fill, and its copies' records as mapped.
+    auto& light_id = internal::light_id_log;
+    const bool light_id_logged = (light_id.phase == internal::LIGHT_ID_LOGGING);
+    const auto append_light_id = [&light_id](const void* data, size_t size) {
+      const auto* first = static_cast<const std::byte*>(data);
+      light_id.bytes.insert(light_id.bytes.end(), first, first + size);
+    };
+    const internal::LightRecordFrame light_id_frame = {
+        .read_frame = frame,
+        .fill_frame = light_id.fills[readback.current].frame,
+        .submit_at_read = light_id.submit_frame.load(std::memory_order_relaxed),
+        .submit_at_fill = light_id.fills[readback.current].submit};
     if (D3D11_MAPPED_SUBRESOURCE mapped = {}; !copies.empty() && SUCCEEDED(native->Map(buffer.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
       const auto* records = static_cast<const std::byte*>(mapped.pData);
+      if (light_id_logged) {
+        internal::LightRecordFrame logged_frame = light_id_frame;
+        logged_frame.copies = static_cast<uint32_t>(copies.size());
+        for (const auto& copy : copies) logged_frame.records += copy.count;
+        append_light_id(&logged_frame, sizeof(logged_frame));
+        for (const auto& copy : copies) {
+          const internal::LightRecordCopy copy_header = {
+              .count = copy.count,
+              .stride = copy.stride,
+              .position = copy.layout.position,
+              .flags = (copy.shadows_only ? internal::LIGHT_COPY_SHADOWS_ONLY : 0u) | (copy.streamed ? internal::LIGHT_COPY_STREAMED : 0u)
+                       | (uint32_t{copy.falloff} << internal::LIGHT_COPY_FALLOFF_SHIFT)};
+          append_light_id(&copy_header, sizeof(copy_header));
+          for (UINT index = 0; index < copy.count; ++index) {
+            append_light_id(records + copy.offset + (index * copy.stride) + copy.layout.position, internal::LIGHT_RECORD_BYTES);
+          }
+        }
+      }
       auto& lights = readback.lights;
       // The frame's lights in read order. `twins_left_out`: without a copy whose records are, byte for byte, the first records
       // of an earlier copy's (the game draws every light twice, a stencil variant each: night1's 9,593 twice, cut at the
@@ -1396,9 +1514,58 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
         renodx::utils::log::i(std::format("[Total War] Local lights: first {} read from the light draws.", lights.size()));
       }
       AddLocalLights(lights, light_order);
+    } else if (light_id_logged) {
+      append_light_id(&light_id_frame, sizeof(light_id_frame));
     }
     copies.clear();
     readback.used[readback.current] = 0;
+    light_id.fills[readback.current] = {.frame = frame, .submit = light_id.submit_frame.load(std::memory_order_relaxed)};
+    // E-ID0's window, one step a read frame.
+    if (internal::light_id_frames != 0) {
+      switch (light_id.phase) {
+        case internal::LIGHT_ID_IDLE:
+          if (light_id.folder.empty()) {
+            std::wstring exe(MAX_PATH, L'\0');
+            exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
+            light_id.folder = std::filesystem::path(exe).parent_path();
+          }
+          if (++light_id.idle_frames % internal::LIGHT_ID_MARKER_FRAMES == 0
+              && DeleteFileW((light_id.folder / internal::LIGHT_ID_MARKER).c_str()) != 0) {
+            light_id.phase = internal::LIGHT_ID_LEAD;
+            light_id.frames_left = internal::LIGHT_ID_LEAD_FRAMES;
+            light_id.frames_logged = 0;
+            light_id.bytes.clear();
+            ++light_id.window;
+            light_id.wanted.store(true, std::memory_order_relaxed);
+            renodx::utils::log::i(std::format("[Total War] Light identity log: window {} at frame {} ({} lead and {} logged read frames).",
+                                              light_id.window, frame, internal::LIGHT_ID_LEAD_FRAMES, internal::light_id_frames));
+          }
+          break;
+        case internal::LIGHT_ID_LEAD:
+          if (--light_id.frames_left == 0) {
+            light_id.phase = internal::LIGHT_ID_LOGGING;
+            light_id.frames_left = internal::light_id_frames;
+          }
+          break;
+        case internal::LIGHT_ID_LOGGING:
+          ++light_id.frames_logged;
+          if (--light_id.frames_left == 0) {
+            light_id.phase = internal::LIGHT_ID_IDLE;
+            light_id.wanted.store(false, std::memory_order_relaxed);
+            const internal::LightRecordLogHeader header = {.window = light_id.window, .frames = light_id.frames_logged};
+            const auto path = light_id.folder / std::format(L"renodx_light_records_{}.bin", light_id.window);
+            std::ofstream file(path, std::ios::binary | std::ios::trunc);
+            file.write(reinterpret_cast<const char*>(&header), sizeof(header));
+            file.write(reinterpret_cast<const char*>(light_id.bytes.data()), static_cast<std::streamsize>(light_id.bytes.size()));
+            file.close();
+            renodx::utils::log::i(std::format("[Total War] Light identity log: window {}, {} read frames ({} bytes) {} {}.", light_id.window,
+                                              light_id.frames_logged, light_id.bytes.size(), (file.good() ? "written to" : "NOT written to"),
+                                              path.string()));
+            light_id.bytes = {};
+          }
+          break;
+      }
+    }
   }
   // Lights a particle list makes (LightInstances::stream_shader): the draw again as points, one vertex an instance, its
   // vertex shader's outputs streamed out as light records into the ring, read as instances are; the game's geometry and pixel

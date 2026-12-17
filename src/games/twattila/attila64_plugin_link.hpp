@@ -139,13 +139,14 @@ static_assert(std::ranges::any_of(plugin::TWEAKS, [](const plugin::TweakEntry& e
 }), "tweaks.h lists the loader's effect value");
 // The rows whose refusal raises the "could not turn on every engine option" note: all but the CPU row (refused, its rows
 // hide and the plugin's log says why), the hand-over row while HAND_OVER_ROW_MEASURED is false (no line on the page
-// then) and the sound guard row (a fix, not an option: refused, the game's own sound code runs and the plugin's log
-// says why; its stand-aside beside another guard is not a refusal).
+// then), the sound guard row (a fix, not an option: refused, the game's own sound code runs and the plugin's log
+// says why; its stand-aside beside another guard is not a refusal) and the rows off by default (data, no player row:
+// out without their key).
 // deviation: from p8.md 8.3 (A8 removes the mask), because the hand-over row stayed greyed out until its batch: its
 // mask goes with the flag.
 inline constexpr uint32_t KNOWN_ROWS = ((1u << plugin::ROW_COUNT) - 1u) & ~plugin::RowBit(plugin::ROW_CPU_PLACEMENT) &
                                        ~(HAND_OVER_ROW_MEASURED ? 0u : plugin::RowBit(plugin::ROW_HAND_OVER)) &
-                                       ~plugin::RowBit(plugin::ROW_SOUND_GUARD);
+                                       ~plugin::RowBit(plugin::ROW_SOUND_GUARD) & ~plugin::ROWS_OFF_BY_DEFAULT;
 
 // plugin_block.h's ini names in ReShade's narrow form (the plugin reads them as UTF-16; they are ASCII).
 template <size_t N>
@@ -352,8 +353,17 @@ static void PassEnd(uint32_t pass_kind, const plugin::PassMeasure& measure) noex
   }
 }
 
+// ROW_LIGHT_ID's rows (plugin_block.h), on the game's submitting threads. E-ID0 (d_r1942_1216 5.4) needs only the
+// frame boundary: the newest submit frame, for the light records' log (rt_scene.hpp LightIdLog). K1's row keeping
+// (5.3 R4 item 4) is not built here.
+static void OnLightRow(const plugin::LightIdRow& row) noexcept {
+  if (row.entry == plugin::LIGHT_ENTRY_FRAME) {
+    rt_scene::NoteSubmitFrame(row.submit_frame);
+  }
+}
+
 static constexpr plugin::Callbacks CALLBACKS = {
-    .before_pack = &BeforePack, .pass_begin = &PassBegin, .pass_end = &PassEnd};
+    .before_pack = &BeforePack, .pass_begin = &PassBegin, .pass_end = &PassEnd, .light_row = &OnLightRow};
 
 // Under the mutex. The hooks see no callback after this returns, unless the wait ran out (then this add-on stays
 // loaded). Never from a callback, or under a lock a callback takes (object_motion's, rt_core's): the wait would count
