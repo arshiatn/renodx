@@ -198,6 +198,17 @@ void SceneRayFlags() {
 #endif
 }
 
+#if defined(CONE_DUMP)
+// R-1930's lab dump (d_r1930_1216.md A1-4, bars V-L; defined by rt_probe's PROBE_CONE_DUMP alone, never in a player's
+// build): the alpha lookup's values at the masked candidate it tested last, before any clamp. cone_dump_lod: x the LOD it
+// asks for, y the alpha it read, z its step (asuint; CONE_STEP_OFF: today's lookup), w 1 when it took the zero-map line
+// (asuint). cone_dump_gradients: gx.xy, gy.xy as passed to SampleGrad. The ray cone's lookup (file 1) fills them on its
+// steps; today's lookup is the Off step: LOD 0, no gradients, no zero-map line.
+static const uint CONE_STEP_OFF = 0xFFFFu;
+static float4 cone_dump_lod;
+static float4 cone_dump_gradients;
+#endif
+
 // Whether a candidate (a leaf) is solid where the ray meets it (alpha >= the record's cutoff: the micromaps' bake takes the
 // same rule, rt_d3d12.hpp BakeCutoff); smoke never is (its UVs are no atlas's: SmokeTransmittance reads them).
 bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
@@ -207,7 +218,14 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   const uint first = record.x + primitive * 3u;
   const float2 uv = UnpackUv(uv_pool[first]) * (1.f - barycentrics.x - barycentrics.y)
                     + UnpackUv(uv_pool[first + 1u]) * barycentrics.x + UnpackUv(uv_pool[first + 2u]) * barycentrics.y;
+#if defined(CONE_DUMP)
+  const float alpha = alpha_atlas.SampleLevel(alpha_sampler, float3(uv, (float)(record.z & 0xFFFFu)), 0.f);
+  cone_dump_lod = float4(0.f, alpha, asfloat(CONE_STEP_OFF), asfloat(0u));
+  cone_dump_gradients = float4(0.f, 0.f, 0.f, 0.f);
+  return alpha >= asfloat(record.w);
+#else  // the players' line, token for token (their kernels' bytes stay)
   return alpha_atlas.SampleLevel(alpha_sampler, float3(uv, (float)(record.z & 0xFFFFu)), 0.f) >= asfloat(record.w);
+#endif
 }
 
 #define CANDIDATE_PASSES(query) \

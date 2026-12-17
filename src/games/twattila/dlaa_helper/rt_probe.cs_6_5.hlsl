@@ -4,7 +4,9 @@
 // build (OPACITY_MICROMAPS: rt_probe_omm) on the micromapped TLAS: a query without RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS
 // that meets a micromap is undefined (D3D12 Raytracing spec, "Opacity micromaps and TraceRayInline"); with it a
 // micro-triangle known transparent is no hit, the rest of the triangle still is (X18).
-RaytracingAccelerationStructure scene : register(t0);
+#if !defined(PROBE_CONE_DUMP)
+RaytracingAccelerationStructure scene : register(t0);  // PROBE_CONE_DUMP: rt_scene.hlsli's
+#endif
 // A ray and an answer are 32 bytes each (rt_d3d12.hpp PROBE_RAY_BYTES).
 StructuredBuffer<float4> rays : register(t8);  // a ray: origin and TMax, then direction and instance mask (asfloat)
 // A ray's answer: status (1: a triangle), InstanceID, InstanceIndex, InstanceContributionToHitGroupIndex; then asuint(T),
@@ -24,11 +26,22 @@ StructuredBuffer<float4> rays : register(t8);  // a ray: origin and TMax, then d
 // UV Jacobian without a position pool; the CPU checks it on the static records against their recorded positions]. The
 // mask word's bits 8 on are the query's ray flags (FORCE_OMM_2_STATE: Fast Leaf Shadows' cell, OPACITY_MICROMAPS builds
 // only).
+// PROBE_CONE_DUMP (with PROBE_FIRST_MASKED; R-1930 A1-4, tests only): the candidate also goes through the scene's own alpha
+// test (rt_scene.hlsli AlphaPasses, CONE_DUMP), three more uint4: [11] its cone_dump_lod, [12] its cone_dump_gradients (raw
+// bits: a NaN stays a NaN; zeros when the record is not masked, [6]'s flags tell), [13] the triangle's normal word
+// (normal_pool), the test's answer (1 passes), 0, 0. The answers file says "CD01" (no Jacobian words yet: the ray cone's
+// pool, file 2, adds them).
 RWStructuredBuffer<uint4> hits : register(u0, space1);
-#if defined(PROBE_FIRST_MASKED)
+#if defined(PROBE_CONE_DUMP)
+#define CONE_DUMP
+#include "rt_scene.hlsli"
+static const uint PROBE_ANSWER_UINT4 = 14u;
+#elif defined(PROBE_FIRST_MASKED)
 Buffer<uint4> records : register(t3);  // rt_scene.hlsli's (the request's descriptor table, bound again for this dispatch)
 Buffer<uint> uv_pool : register(t4);
 static const uint PROBE_ANSWER_UINT4 = 11u;
+#endif
+#if defined(PROBE_FIRST_MASKED)
 static const float PROBE_OFFSET = 0.01f;  // metres: float32 positions near 1 km have 6e-5 m steps (0.6 % of it)
 #endif
 cbuffer Dispatch : register(b1) {
@@ -124,6 +137,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   hits[base + 8u] = asuint(offset_barycentrics);
   hits[base + 9u] = uint4(asuint(offsets[0]), 0u);
   hits[base + 10u] = uint4(asuint(offsets[1]), 0u);
+#if defined(PROBE_CONE_DUMP)
+  const bool passes = in_front && AlphaPasses(candidate.x + candidate.y, candidate.z, barycentrics);
+  hits[base + 11u] = asuint(cone_dump_lod);
+  hits[base + 12u] = asuint(cone_dump_gradients);
+  hits[base + 13u] = uint4(in_front ? normal_pool[record.y + candidate.z] : 0u, passes ? 1u : 0u, 0u, 0u);
+#endif
 #else
   query.TraceRayInline(scene, RAY_FLAG_NONE, asuint(direction.w) & 0xFFu, ray);
   while (query.Proceed()) {

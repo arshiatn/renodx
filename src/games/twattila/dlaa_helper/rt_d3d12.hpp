@@ -10131,13 +10131,13 @@ class RtScene12 {
       const D3D12_RANGE read = {.Begin = 0, .End = probe_labels_.size() * PROBE_ANSWER_BYTES};
       void* mapped = nullptr;
 #if defined(PROBE_FIRST_MASKED)
-      // U10's answers raw (a reader takes the rays' order from <prefix>.rays): "U10P", the frame, the rays, the answer's
-      // bytes, then the answers.
+      // U10's answers raw (a reader takes the rays' order from <prefix>.rays): PROBE_MAGIC, the frame, the rays, the
+      // answer's bytes, then the answers.
       if (SUCCEEDED(slot->probe_readback->Map(0, &read, &mapped))) {
         const std::string written_hits = probe_prefix_ + ".hits.bin.tmp";
         {
           std::ofstream hits(written_hits, std::ios::binary | std::ios::trunc);
-          const std::array<uint32_t, 4> header = {0x50303155u, slot->probe_frame, static_cast<uint32_t>(probe_labels_.size()),
+          const std::array<uint32_t, 4> header = {PROBE_MAGIC, slot->probe_frame, static_cast<uint32_t>(probe_labels_.size()),
                                                   static_cast<uint32_t>(PROBE_ANSWER_BYTES)};
           hits.write(reinterpret_cast<const char*>(header.data()), sizeof(header));
           hits.write(static_cast<const char*>(mapped), static_cast<std::streamsize>(read.End));
@@ -13025,7 +13025,8 @@ class RtScene12 {
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, probe_rays_->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, probe_hits_->GetGPUVirtualAddress());
 #if defined(PROBE_FIRST_MASKED)
-      // U10's lab probe reads the records and the UV pool (t3, t4) as the trace just did.
+      // U10's lab probe reads the records and the UV pool (t3, t4) as the trace just did (PROBE_CONE_DUMP: also the normal
+      // pool and the atlas, t5, t6, through the static sampler s0).
       list->SetComputeRootDescriptorTable(ROOT_TABLE, descriptors_->GetGPUDescriptorHandleForHeapStart());
 #endif
       list->SetComputeRoot32BitConstants(ROOT_DISPATCH, 1, &probe_count, 0);
@@ -15516,8 +15517,15 @@ class RtScene12 {
 #if defined(PROBE_FIRST_MASKED)
   // R-1930 U10's lab probe (tests only, through RENODX_TW_CONTROL_DEFINES): a frame's sample of sun, ambient and bounce
   // rays, an answer eleven uint4 (rt_probe.cs_6_5.hlsl), written raw to <prefix>.hits.bin.
+  // PROBE_CONE_DUMP (A1-4): fourteen uint4, the scene's alpha test's dump after them. The file's magic: "U10P", "CD01".
   static constexpr size_t PROBE_RAYS = size_t{1} << 20;
+#if defined(PROBE_CONE_DUMP)
+  static constexpr uint64_t PROBE_ANSWER_BYTES = 224;
+  static constexpr uint32_t PROBE_MAGIC = 0x31304443u;
+#else
   static constexpr uint64_t PROBE_ANSWER_BYTES = 176;
+  static constexpr uint32_t PROBE_MAGIC = 0x50303155u;
+#endif
 #else
   static constexpr size_t PROBE_RAYS = 256;
   static constexpr uint64_t PROBE_ANSWER_BYTES = 32;  // two uint4
