@@ -264,8 +264,10 @@ void main(uint3 id : SV_DispatchThreadID) {
       TexelSurface(id.xy, normal, origin);
       met = 1u;
     } else {
-      met = RefPrimary(pixel, position, surface, normal, inside_start, overflow) ? 1u : 0u;
-      origin = LeavingOrigin(surface, normal);
+      SurfacePoint primary_point;
+      met = RefPrimary(pixel, position, surface, normal, primary_point, inside_start, overflow) ? 1u : 0u;
+      surface = primary_point.position;
+      origin = LeavingOrigin(surface, primary_point.face_normal, primary_point.error_scale);
       // R-781's lab stems (rt_reference.hlsli, the path starts' comment): a coverage gap's start as 14537d493's, and
       // the census of where each start sits against the camera's view.
 #if defined(CONTROL_REF_GAP_OFFSET)
@@ -333,7 +335,8 @@ void main(uint3 id : SV_DispatchThreadID) {
       origin = RayOrigin(position, normal, Planar(int2(pixel), position, normal));
       met = 1u;
     } else {
-      met = RefPrimary(pixel, position, surface, normal, inside_start, overflow) ? 1u : 0u;
+      SurfacePoint primary_point;  // the traced passes' start keeps RefOffset at `surface` (the comment in rt_reference.hlsli)
+      met = RefPrimary(pixel, position, surface, normal, primary_point, inside_start, overflow) ? 1u : 0u;
       origin = RefOffset(surface, normal);
     }
 #endif
@@ -410,8 +413,9 @@ void main(uint3 id : SV_DispatchThreadID) {
         float hit_distance;
         uint record_index;
         float3 hit_normal;
+        SurfacePoint hit_point;
         bool solid_inside;  // a surface met either side: specular occlusion's share (no light read)
-        counted = RefNearest(origin, direction, 1.0e4f, NO_GRASS_SMOKE, hit_distance, record_index, hit_normal, solid_inside, overflow);
+        counted = RefNearest(origin, direction, 1.0e4f, NO_GRASS_SMOKE, hit_distance, record_index, hit_normal, hit_point, solid_inside, overflow);
       } else if (above) {
         counted = !RefBlocked(origin, direction, reflection_range, NO_GRASS_SMOKE, overflow);
       }

@@ -759,7 +759,7 @@ bool NeeCensusOccluded(float3 origin, float3 direction, float range, uint instan
     const float3 side = (dot(direction, nee_census_vertex.normal) >= 0.f) ? nee_census_vertex.normal : -nee_census_vertex.normal;
     const float ours = SurfaceOffset(distance(position, Camera()));
     const float3 start_ours = position + side * ours;
-    const float3 start_nvidia = LeavingOrigin(position, side);
+    const float3 start_nvidia = LeavingOrigin(position, side, max(abs(position.x), max(abs(position.y), abs(position.z))));
     nee_census += uint4(1u + NeeCensusSelf(position, direction, range, instances, 32u),
                         NeeCensusSelf(start_nvidia, direction, range, instances, 1u) + NeeCensusSelf(start_ours, direction, range, instances, 32u),
                         NeeCensusPast(side, distance(start_nvidia, position), instances, 1u) + NeeCensusPast(side, ours, instances, 32u),
@@ -776,7 +776,7 @@ bool NeeCensusOccluded(float3 origin, float3 direction, float range, uint instan
 void PathCensusStart(float3 leaving_normal, float3 direction) {
   if (!nee_census_on || (nee_census.x & 31u) >= 31u) return;
   const float3 position = nee_census_vertex.position;
-  const float3 start_nvidia = LeavingOrigin(position, leaving_normal);
+  const float3 start_nvidia = LeavingOrigin(position, leaving_normal, max(abs(position.x), max(abs(position.y), abs(position.z))));
   const float3 start_r1941 = position + leaving_normal
                              * (max(1.f / 1024.f, max(abs(position.x), max(abs(position.y), abs(position.z)))) * (4.f / 8388608.f));
   nee_census += uint4(1u + NeeCensusSelf(position, direction, NEE_CENSUS_REACH, NO_GRASS_SMOKE, 32u),
@@ -1325,9 +1325,14 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       }
       break;
     }
-    const float3 position = origin + direction * query.CommittedRayT();
     if (vertex == 0u) first_distance = query.CommittedRayT();
     const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
+    // RTXPT's one point at the vertex (R-1974): posW from the triangle's vertices for everything here, its error scale and
+    // face normal for every start below (rt_scene.hlsli HitSurfacePoint, LeavingOrigin). `normal` stays the pool's
+    // ([OURS, existing: no vertex normals at path hits; R-1974c moves its source to the vertices]): shading and the sides.
+    const SurfacePoint surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
+                                                       query.CommittedObjectToWorld3x4(), direction);
+    const float3 position = surface_point.position;
     const float3 normal = HitNormal(record_index, query.CommittedPrimitiveIndex(), direction, query.CommittedObjectToWorld3x4());
     float3 light_there;
     // CACHE_RELEARN of the paths leave the radiance cache out and go on: a cell nobody sees took its first frame's paths and
@@ -1387,7 +1392,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       if (abs(dot(direction, normal)) < PROBE_GRAZING) {
         probe_grazed = true;
       }
-      origin = LeavingOrigin(position, normal);
+      origin = LeavingOrigin(position, surface_point.face_normal, surface_point.error_scale);
       direction = CosineDirection(normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                   Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
       continue;
@@ -1398,19 +1403,20 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     const uint record_flags = records[record_index].z >> 16;
     const float transmittance = ((record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED) ? LEAF_TRANSMITTANCE : (((record_flags & RECORD_THIN) != 0u) ? THIN_TRANSMITTANCE : 0.f);
     // The vertex's NEE rays (UnseenLight's sun and torch shadow rays, TMin 0) start at NVIDIA's start on the light's face
-    // side: along the normal, and along -normal toward a sun behind a leaf or a sheet (SunLit picks by N.L; LightArriving
-    // gives no light from behind). src: RTXPT 1.9.0 PathTracer/PathTracerNEE.hlsli:173-188 ComputeVisibilityRay:
-    // ComputeRayOrigin(posW, faceNCorrected x sign(N.L), PosErrorScale()), TMin 0, the next ray's start (LeavingOrigin,
-    // rt_scene.hlsli, with its forced deviations). [OURS: the lights' falloff, angle and ReGIR cell are taken at the start,
-    // not at posW (PathTracerNEE.hlsli:120, :135): 4 fp32 ulps of |p| from the hit, the size of its own rounding, so the
-    // same surface point to fp32 precision.] R-1963: replaces R-933's start (SurfaceOffset along the normal).
+    // side: along the face normal, and along its negative toward a sun behind a leaf or a sheet (SunLit picks by N.L with
+    // the shading normal; LightArriving gives no light from behind). src: RTXPT 1.9.0 PathTracer/PathTracerNEE.hlsli:173-188
+    // ComputeVisibilityRay: ComputeRayOrigin(posW, faceNCorrected x sign(N.L), PosErrorScale()), TMin 0, the next ray's
+    // start (LeavingOrigin, rt_scene.hlsli). [OURS: the lights' falloff, angle and ReGIR cell are taken at the start, not
+    // at posW (PathTracerNEE.hlsli:120, :135): 4 fp32 ulps of the error scale from posW, the size of its own rounding, so
+    // the same surface point to fp32 precision.] R-1963: replaces R-933's start (SurfaceOffset along the normal).
 #if defined(START_CENSUS)
     const NeeCensusVertex census_vertex = {position, normal, query.CommittedInstanceID(), query.CommittedGeometryIndex(),
                                            query.CommittedPrimitiveIndex(), query.CommittedObjectToWorld3x4()};
     nee_census_vertex = census_vertex;
     nee_census_on = probe_running;
 #endif
-    const float3 emitted = UnseenLight(LeavingOrigin(position, normal), LeavingOrigin(position, -normal), normal, albedo, transmittance,
+    const float3 emitted = UnseenLight(LeavingOrigin(position, surface_point.face_normal, surface_point.error_scale),
+                                       LeavingOrigin(position, -surface_point.face_normal, surface_point.error_scale), normal, albedo, transmittance,
                                        uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u))
 #if defined(MUTANT_SHORT_NO_DIRECT)
                            * (screen_route ? 1.f : 0.f)
@@ -1441,7 +1447,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
                                                     Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                                     Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
 #endif
-      if (SURFACE_OCCLUDED(LeavingOrigin(position, tail_through ? -normal : normal), tail_direction, FirstRange())) {
+      if (SURFACE_OCCLUDED(LeavingOrigin(position, tail_through ? -surface_point.face_normal : surface_point.face_normal, surface_point.error_scale),
+                           tail_direction, FirstRange())) {
         tail_open = 0.f;
       }
 #endif
@@ -1505,7 +1512,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     throughput *= albedo;
     const bool through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
     leaving_normal = through ? -normal : normal;
-    origin = LeavingOrigin(position, leaving_normal);
+    origin = LeavingOrigin(position, through ? -surface_point.face_normal : surface_point.face_normal, surface_point.error_scale);
 #if defined(NRD_SAMPLER_ARMS)
     const float2 next_pair = PathDirectionPair(seed, path, vertex);
     direction = CosineDirection(leaving_normal, next_pair.x, next_pair.y);
@@ -1966,7 +1973,9 @@ float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
   // point along the texel's normal, in place of RayOrigin's SurfaceOffset (R-933) and its turn toward the camera at
   // non-planar pixels. src: RTXPT starts the primary's ray with the same function at the G-buffer point
   // (Misc/GBufferHelpers.hlsli:191-194); ours comes from the depth buffer, whose error is the depth's, not ulps of |p|.
-  origin = StartPast(LeavingOrigin(position.xyz, normal), position);
+  // R-1974: a depth-buffer point has no triangle, so its error scale is max |p| (RTXPT's overload for world-space points,
+  // PathTracerHelpers.hlsli:34-38).
+  origin = StartPast(LeavingOrigin(position.xyz, normal, max(abs(position.x), max(abs(position.y), abs(position.z)))), position);
 #elif defined(LAB_PRIMARY_P1_START)
   // R-1946 P1 lab arm (tests only, b_u3d_1215.md 13.13 P1): the three-argument ComputeRayOrigin (RTXPT
   // PathTracerHelpers.hlsli:27-32, at the G-buffer point Misc/GBufferHelpers.hlsli:191-194) with the depth

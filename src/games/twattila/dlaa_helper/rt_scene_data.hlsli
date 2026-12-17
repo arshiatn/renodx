@@ -22,6 +22,8 @@ RWByteAddressBuffer left_out : register(u7);
 RWBuffer<uint4> records_written : register(u3);
 RWBuffer<uint> uv_pool_written : register(u4);
 RWBuffer<uint> normal_pool_written : register(u5);
+// R-1974: rt_scene.hlsli's position_pool, written here (ROOT_SCRATCH, bound for these two passes alone).
+RWByteAddressBuffer position_pool_written : register(u0, space1);
 
 static const float LEAF_ALPHA_CUTOFF = 0.5f;  // the leaves' prepass shader: diffuse alpha from 0.5
 static const uint CAPTURE_TERRAIN = 1u;  // dlaa_bridge.h RT_TERRAIN
@@ -32,8 +34,8 @@ static const float MAX_PART = 200.f;         // a unit's, grass's or cloth's tri
 static const float MAX_EDGE = 5000.f;
 static const uint NO_UVS = 0xFFFFFFFFu;
 
-// The triangle of `vertex` (a part's: MAX_PART), garbage counted with `source`; its normal at `normal`, a leaf's UVs from
-// `uv` (NO_UVS: none).
+// The triangle of `vertex` (a part's: MAX_PART), garbage counted with `source`; its normal at `normal` and its three
+// vertices at 36 x `normal` (as loaded: a left-out triangle is never hit), a leaf's UVs from `uv` (NO_UVS: none).
 void WriteTriangle(uint3 vertex, bool part, uint source, uint normal, uint uv) {
   const float4 a = asfloat(vertices_written.Load4(vertex.x * 16u));
   const float4 b = asfloat(vertices_written.Load4(vertex.y * 16u));
@@ -57,6 +59,9 @@ void WriteTriangle(uint3 vertex, bool part, uint source, uint normal, uint uv) {
   const float3 face = cross(b.xyz - a.xyz, c.xyz - a.xyz);
   const float face_length = length(face);
   normal_pool_written[normal] = (face_length > 0.f) ? OctahedralEncode(face / face_length) : OctahedralEncode(float3(0.f, 1.f, 0.f));
+  position_pool_written.Store3(normal * 36u, asuint(a.xyz));
+  position_pool_written.Store3(normal * 36u + 12u, asuint(b.xyz));
+  position_pool_written.Store3(normal * 36u + 24u, asuint(c.xyz));
   if (uv != NO_UVS) {
     uv_pool_written[uv] = asuint(a.w);
     uv_pool_written[uv + 1u] = asuint(b.w);
