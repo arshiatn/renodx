@@ -460,6 +460,7 @@
 - [x] 12-17 07:0x: R-1613 rev 3 done (4b45ddb4, 6S 11f16a95), judge re-freeze running; R-1959 rev 2 done (58f25e4f), Opus re-check running; R-1931 A2 patch done, build + gate running, A1 adds the NRD input hash hook. Owner: coord.
 - [ ] 12-17 07:0x: R-1613 re-freeze (Fable) -> Opus re-check -> R-1968 merge -> job lane (blocks 0 census, 1 gates, 2a fail-fast, 2b Part F, 2c if 2a passes, Nsight N-a..N-e; U15 + U16 before 2a). Owner: coord.
 - [ ] 12-17 07:0x: R-1959 after the Opus re-check: tests lane tw_bounce_reference (sec. 6 cells, arms, controls, tests.cpp:62 comment); screen-space lane F1 on by default once C0 vs F1 shows; own form test-only arms after ATN's Q2; sec. 7 cost jobs; each add-on's depth format + near / far for G9d; GT-VBAO design later; followers (GTVB_UNIFIED, R.U.S.E. ground bounce, 32-bit). Owner: coord.
+- [x] 12-17 07:0x: R-1931: A3 part 1 DONE: S/coord_1217/r1931_a3/nls_kat.py 7a9a3ff7 (out 8b43fea3 with golden digests): 10 KATs pass, 11 planted errors fail, numbers match the scratch checks (independence kept); K-Z chance counts match rev 1 only with the shuffle keyed on dim 2 -> pbrt keys shuffle before += 2, scramble on dim + 2: sent to rev 3.1 + A1; PX2 2.2x ratio has no integrand in the design. Part 2 (Z++ KATs on Q-ART, K-Q re-run) after rev 3.1; part 3 (K-ZPP5b / 5c, TZs) after ATN's Q6 (a) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
