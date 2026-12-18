@@ -960,23 +960,31 @@ int wmain(int argc, wchar_t** argv) {
              && Logged("renodx_attila64: site HANDOVER_POINT_2 0x574c8c: applied"),
          "hand-over: init and the game's start find the code that was read, both points' stubs are in on the game's "
          "bytes");
-  std::printf("  the loader's page: %#zx bytes taken, %#zx left for us in a real start\n",
-              near_code_used - near_code_before, LOADER_NEAR_CODE_BYTES - LOADER_OWN_NEAR_CODE_BYTES);
-  Expect(near_code_used - near_code_before <= LOADER_NEAR_CODE_BYTES - LOADER_OWN_NEAR_CODE_BYTES,
-         "dll: what one game run with every row in takes of the loader's page fits what a real start leaves of it");
-  // The same figure from the tables (a later hook needs no edit here): the loader's block for each hook, then the
-  // soldier pool's hook, the scenery pool's, the vegetation pool's and the two detail pools' (each a step of its own
-  // behind the game code row, outside SITES), then the fatigue memo's two (on by default, the page's last taker). It
-  // holds only with every row in.
-  constexpr size_t HOOK_BLOCKS_BYTES = [] {
+  // The loader's block for each hook of the rows in by default, or of the rows off by default (ROWS_OFF_BY_DEFAULT, a
+  // test arm's rows: not in this start, their blocks come on top in a start with their keys 1).
+  constexpr auto hook_blocks_bytes = [](bool rows_off_by_default) {
     size_t bytes = 0;
     for (const Site& site : SITES) {
-      if (site.kind == SITE_HOOK) {
+      if (site.kind == SITE_HOOK
+          && ((ROWS_OFF_BY_DEFAULT & RowBit(static_cast<Row>(site.row))) != 0) == rows_off_by_default) {
         bytes += LOADER_HOOK_BYTES;
       }
     }
     return bytes;
-  }();
+  };
+  std::printf("  the loader's page: %#zx bytes taken (%#zx more with the rows off by default in), %#zx left for us in "
+              "a real start\n",
+              near_code_used - near_code_before, hook_blocks_bytes(true),
+              LOADER_NEAR_CODE_BYTES - LOADER_OWN_NEAR_CODE_BYTES);
+  Expect(near_code_used - near_code_before + hook_blocks_bytes(true)
+             <= LOADER_NEAR_CODE_BYTES - LOADER_OWN_NEAR_CODE_BYTES,
+         "dll: what one game run with every row in (the rows off by default too) takes of the loader's page fits what "
+         "a real start leaves of it");
+  // The same figure from the tables (a later hook needs no edit here): the loader's block for each hook, then the
+  // soldier pool's hook, the scenery pool's, the vegetation pool's and the two detail pools' (each a step of its own
+  // behind the game code row, outside SITES), then the fatigue memo's two (on by default, the page's last taker). It
+  // holds only with every row in but the rows off by default.
+  constexpr size_t HOOK_BLOCKS_BYTES = hook_blocks_bytes(false);
   // The plugin's own blocks in front of the game code row's stubs: each mid-function site's stub, which cover the
   // row's gap (with rows off the gap's lead grows by at most what those rows no longer take).
   constexpr size_t OWN_CODE_BEFORE_STUBS = [] {
@@ -1022,14 +1030,14 @@ int wmain(int argc, wchar_t** argv) {
     for (const Site& site : SITES) {
       rows |= RowBit(static_cast<Row>(site.row));
     }
-    return rows;
+    return rows & ~ROWS_OFF_BY_DEFAULT;
   }();
   Expect(plugin.block != nullptr && plugin.block->rows_applied == EVERY_ROW
              && near_code_used - near_code_before
                     == HOOK_BLOCKS_BYTES + ((5 + fatigue_memo::ENTRY_COUNT) * LOADER_HOOK_BYTES),
-         "dll: with every row in, one game run takes of the loader's page each hook's block, the soldier pool's hook, "
-         "the scenery pool's hook, the vegetation pool's hook, the two detail pools' hooks and the fatigue memo's two "
-         "hooks, and nothing else");
+         "dll: with every row in but the rows off by default, one game run takes of the loader's page each hook's "
+         "block, the soldier pool's hook, the scenery pool's hook, the vegetation pool's hook, the two detail pools' "
+         "hooks and the fatigue memo's two hooks, and nothing else");
   // The game code row's stubs, from where its first written site jumps to: in the plugin's region, right behind the
   // mid-function stubs (the region's first blocks) and its alignment, so a gap past the region's first byte.
   const Site& stub_site =

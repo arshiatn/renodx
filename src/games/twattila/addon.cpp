@@ -2661,7 +2661,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
             || twattila::rt_scene::UnitBatchWanted(rt_settings))
                ? plugin::RowBit(plugin::ROW_BONE_FLUSH)
                : 0u)
-          | (pass_draw ? plugin::RowBit(plugin::ROW_PASS_DRAW) : 0u),
+          | (pass_draw ? plugin::RowBit(plugin::ROW_PASS_DRAW) : 0u)
+          // E-ID0's windows (rt_scene.hpp LightIdLog): the light identity's rows.
+          | (twattila::rt_scene::LightIdWanted() ? plugin::RowBit(plugin::ROW_LIGHT_ID) : 0u),
           keep_battle_core_row != 0.f,
           // Hidden until measured: the plugin's own bit stays (a saved On, from a copied 32-bit ini say, waits too).
           (RENDER_CORE_ROW_MEASURED ? keep_render_core_row != 0.f : twattila::attila64_plugin_link::RENDER_CORE_DEFAULT),

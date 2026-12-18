@@ -22,7 +22,8 @@
 // Callbacks::version nor bytes (one layout); a later plugin will call a member added after v1 only when the add-on's
 // `bytes` covers it. Layout version 1 (the first 40 bytes) is frozen (2026-11-25), version 2 too (2026-11-27): later
 // changes append Row values, core_wanted bits and the default constant only; a field that fits nowhere in v2 needs v3.
-// The add-on reads a v2 field only when `version >= 2 && bytes >= BlockBytes(2)`.
+// The add-on reads a v2 field only when `version >= 2 && bytes >= BlockBytes(2)`. Version 3 (2026-12-17) appends
+// Callbacks::light_row; the block's own layout is v2's.
 //
 // The add-on's side of the callback protocol (the plugin's side is hooks.hpp's CallbackScope):
 // - Register: take a load reference on the add-on's own module, compare_exchange `callbacks` nullptr -> its Callbacks
@@ -51,7 +52,7 @@
 // change does.
 namespace twattila::attila64_plugin {
 
-inline constexpr uint32_t VERSION = 2;
+inline constexpr uint32_t VERSION = 3;
 inline constexpr uint32_t OLDEST_VERSION = 1;  // the oldest block the add-on reads
 
 inline constexpr wchar_t MODULE_NAME[] = L"renodx_attila64.dll";
@@ -111,6 +112,10 @@ enum Row : uint32_t {
   // Unit Copy: the soldier and rigid write tasks' copies into the drawing ring done by the plugin (hooks.hpp
   // CopyRecords). Restart-only; the same bytes.
   ROW_UNIT_COPY,
+  // Light identity (d_r1942_1216 5.3 R4 item 4, K1): entry hooks at the lighting node's frame clear and its three point
+  // light submits; while wanted, each submit's row and each frame clear go to the add-on's light_row (hooks.hpp
+  // LightPlainEntry). Data, no player row; its install key is off by default (ROWS_OFF_BY_DEFAULT).
+  ROW_LIGHT_ID,
   ROW_COUNT
 };
 
@@ -127,6 +132,40 @@ struct PassMeasure {
   uint32_t reserved = 0;  // the add-on's registration epoch (see the protocol above)
 };
 
+// ROW_LIGHT_ID's entries: which of the lighting node's entries a row comes from. A submit row names the outermost entry
+// of its call: the definition entry calls the animated one, which calls the plain one, the only writer of the node's
+// lists (d_r1942_1216 5.3 R4 items 2 and 4).
+enum LightEntry : uint32_t {
+  LIGHT_ENTRY_FRAME,       // the node's frame clear, the frame boundary: no light
+  LIGHT_ENTRY_PLAIN,       // a plain submit with no outer entry; tag 0
+  LIGHT_ENTRY_ANIMATED,    // tag: the address of the animation's parameters (a node list's entry)
+  LIGHT_ENTRY_DEFINITION,  // tag: the light definition's number
+};
+inline constexpr uint32_t LIGHT_ROW_PLACE_ON_STACK = 1u << 0;  // the place lies on the submitting thread's stack
+inline constexpr uint32_t LIGHT_ROW_CALLER_IN_GAME = 1u << 1;  // caller_offset is an offset from the game's first byte
+// The hook's stack pointer lies outside the thread's Windows stack, so LIGHT_ROW_PLACE_ON_STACK says nothing.
+inline constexpr uint32_t LIGHT_ROW_STACK_UNKNOWN = 1u << 2;
+// [OURS: two diagnostic columns for R4 item 6's drawn set against the submitted set, by the node's list a light goes
+// to] The plain submit's falloff argument is not 0, and its shadow quality argument's low byte from this bit on.
+inline constexpr uint32_t LIGHT_ROW_FALLOFF = 1u << 3;
+inline constexpr uint32_t LIGHT_ROW_QUALITY_SHIFT = 8;
+// One light submit as the plain submit's hook saw it, or one frame clear (LIGHT_ENTRY_FRAME: tag, place and reach 0).
+// Fixed size forever: the plugin's E-ID0 log file holds these rows as they are.
+struct LightIdRow {
+  uint32_t entry = LIGHT_ENTRY_PLAIN;
+  uint32_t submit_frame = 0;  // frame clears so far, this row's own for a frame row (the submit frame, 5.3 R4 item 4)
+  uint64_t tag = 0;
+  std::array<uint32_t, 3> place_bits = {};  // the place's floats as submitted
+  uint32_t reach_bits = 0;                  // the reach as the plain submit got it
+  uint64_t node = 0;                        // the lighting node's address
+  // E-ID0's columns for K2's candidates (5.4): the place's address, and the outermost entry's return address as an
+  // offset from the game's first byte (LIGHT_ROW_CALLER_IN_GAME), else as the address.
+  uint64_t place_address = 0;
+  uint64_t caller_offset = 0;
+  uint32_t flags = 0;   // LIGHT_ROW_*
+  uint32_t thread = 0;  // the submitting thread's id
+};
+
 // The add-on's, immutable while published. Called from the game's threads; none may throw.
 struct Callbacks {
   uint32_t version = VERSION;  // VERSION the add-on was built with
@@ -134,6 +173,8 @@ struct Callbacks {
   void (*before_pack)() noexcept = nullptr;
   PassAction (*pass_begin)(uint32_t pass_kind, PassMeasure* measure) noexcept = nullptr;
   void (*pass_end)(uint32_t pass_kind, const PassMeasure& measure) noexcept = nullptr;
+  // v3. ROW_LIGHT_ID's rows, called only when `bytes` covers it.
+  void (*light_row)(const LightIdRow& row) noexcept = nullptr;
 };
 
 // core_wanted, per bit. The plugin tests each part's bit (`& CORE_BATTLE`, `& CORE_RENDER`) and ignores bits it does
@@ -385,8 +426,31 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"ParallelEffects", L"BattleStep", L"ContactSplit",
                                                            L"SpriteShadows", L"SoldierParts", L"HandOver",
                                                            L"AnimPages", L"NodeClears", L"ListWarm",
-                                                           L"SoundGuard", L"ParticleSum", L"UnitCopy"};
+                                                           L"SoundGuard", L"ParticleSum", L"UnitCopy",
+                                                           L"LightId"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
+// The rows whose install default is 0 (a refusal, REFUSAL_OFF, without their key). ROW_LIGHT_ID: the light identity is
+// on by default only after E-ID0's ID-1 and ID-2 pass (d_r1942_1216 10.1), so a player's game keeps no hook of it
+// until then [OURS: the hooks stay out, not only unwanted, until a run has shown them; reason: new hooks on the
+// game's light submits, seen in no run yet (A5.12, A5.15)].
+inline constexpr uint32_t ROWS_OFF_BY_DEFAULT = RowBit(ROW_LIGHT_ID);
+// A test arm, in [Attila64Plugin] and never written by the add-on: exactly 1, with ROW_LIGHT_ID in, has the light
+// identity's hooks keep every row they hand the add-on (each submit and each frame clear while the add-on wants the
+// row: its E-ID0 window) and write them, when the add-on stops wanting the row, to LIGHT_ID_LOG_FILE_FORMAT's file
+// beside the loader's exe (window n from 1, one file a window; the file's layout: LightLogHeader, then its rows).
+inline constexpr wchar_t INI_LIGHT_ID_LOG[] = L"LightIdLog";
+inline constexpr wchar_t LIGHT_ID_LOG_FILE_FORMAT[] = L"renodx_attila64_light_rows_%u.bin";
+inline constexpr std::array<char, 4> LIGHT_LOG_MAGIC = {'R', 'L', 'I', 'R'};
+inline constexpr uint32_t LIGHT_LOG_VERSION = 1;
+struct LightLogHeader {
+  std::array<char, 4> magic = LIGHT_LOG_MAGIC;
+  uint32_t version = LIGHT_LOG_VERSION;
+  uint32_t row_bytes = sizeof(LightIdRow);
+  uint32_t window = 0;
+  uint64_t rows = 0;     // rows in the file
+  uint64_t dropped = 0;  // rows past the log's room, not in the file
+  uint64_t game_lo = 0;  // the game's first byte (caller_offset's origin)
+};
 // The restart-only values the add-on writes and the plugin reads at init.
 inline constexpr wchar_t INI_VALUES_SECTION[] = L"Attila64Plugin.Values";
 
@@ -609,6 +673,16 @@ static_assert(sizeof(void*) != 8
                   && offsetof(TweakSlot, restart_only) == 26 && offsetof(TweakSlot, restart_state) == 27
                   && offsetof(TweakSlot, reserved) == 28 && sizeof(TweakSlot) == 32));
 static_assert(sizeof(void*) != 8 || (offsetof(Callbacks, before_pack) == 8 && offsetof(Callbacks, pass_begin) == 16
-                                     && offsetof(Callbacks, pass_end) == 24 && sizeof(Callbacks) == 32));
+                                     && offsetof(Callbacks, pass_end) == 24 && offsetof(Callbacks, light_row) == 32
+                                     && sizeof(Callbacks) == 40));
+static_assert(std::is_standard_layout_v<LightIdRow> && std::is_standard_layout_v<LightLogHeader>);
+static_assert(offsetof(LightIdRow, entry) == 0 && offsetof(LightIdRow, submit_frame) == 4 && offsetof(LightIdRow, tag) == 8
+              && offsetof(LightIdRow, place_bits) == 16 && offsetof(LightIdRow, reach_bits) == 28
+              && offsetof(LightIdRow, node) == 32 && offsetof(LightIdRow, place_address) == 40
+              && offsetof(LightIdRow, caller_offset) == 48 && offsetof(LightIdRow, flags) == 56
+              && offsetof(LightIdRow, thread) == 60 && sizeof(LightIdRow) == 64);
+static_assert(offsetof(LightLogHeader, window) == 12 && offsetof(LightLogHeader, rows) == 16
+              && offsetof(LightLogHeader, dropped) == 24 && offsetof(LightLogHeader, game_lo) == 32
+              && sizeof(LightLogHeader) == 40);
 
 }  // namespace twattila::attila64_plugin
