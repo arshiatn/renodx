@@ -1,11 +1,14 @@
 // R-2019 (PA / PA2): screen_space_shadows::PatchAmbient's site in the Total War sun light shaders, on WARP (D3D11).
 // tests.exe <repo> <dumps folder> <base folder>
 // run.ps1 copies Patch / PatchAmbient out of this tree (ambient_patch) and out of -Base (ambient_patch_base: the code
-// before the fix) into ambient_patch.h, and -Base's addon.cpp of every game with a LIGHT_BOUNCE_DRAWS table into <base
-// folder>\<game>_addon.cpp.
-// 1. Bytes (CPU; PA-W5, PA2's log, PA-C2's bytes): every row of every game's table through OnCreatePipeline's chain on the
-//    game's bytes, without view_share's patch first (Patch, then PatchAmbient with the row's ambient_final_sites), this tree's code
-//    and table against -Base's. Only the PA rows (AMBIENT_SECOND_CUBE) and the rows -Base leaves without an ambient site
+// before the fix), and view_share.hpp's Reflect / Patch out of this tree (view_share_patch), into ambient_patch.h, and
+// -Base's addon.cpp of every game with a LIGHT_BOUNCE_DRAWS table into <base folder>\<game>_addon.cpp.
+// 1. Bytes (CPU; PA-W5, PA2's log, PA-C2's bytes): every row of every game's table through screen_space_shadows'
+//    OnCreatePipeline chain on the game's bytes (Patch, then PatchAmbient with the row's ambient_final_sites), this tree's
+//    code and table against -Base's, and again on the bytes view_share's OnCreatePipeline gives it first (R-2019 SHOULD 1,
+//    r2042_shadow\bars_should1.md 12-18 12:55: the runtime's own order; Shared, each game's Install settings from its
+//    addon.cpp): S1-1 every row the same verdict there, S1-2 its t51 block after the same instruction; CS1 the PA rows'
+//    chain with sites 0 there has another site (all 12). Only the PA rows (AMBIENT_SECOND_CUBE) and the rows -Base leaves without an ambient site
 //    (PA2, each listed) may differ. The runtime logs "Its diffuse ambient patched" where PatchAmbient is not empty: the
 //    PA2 rows must (each listed), none of them with -Base. A row with SunDraw::shadowless may also differ by that patch
 //    alone (its chain without it -Base's bytes; part 3 judges it). AMBIENT_SITES_G2_BASE=1 (run.ps1 -G2Base, -Base
@@ -20,7 +23,12 @@
 //    G, Gs and Gc lie in [0, 0.999], at least half the pixels qualifying (else a setup failure). C1 -Base's chain on the
 //    PA rows fails W2 on every pixel with Dd > 1e-4 x max(1, |Gc|) and fails W3 (prediction: its P2 and P2s are Gs
 //    within tol). C2 the controls pass W1-W4 with -Base's chain too. C3 this tree's chain with sites 0 on the PA rows
-//    fails W2 and W3.
+//    fails W2 and W3. SHOULD 1 on the PA rows: S1-3 P2s of the chain on view_share's bytes, cb12 unbound (100%), == Gc
+//    and == P2s on the game's bytes, bit for bit; CS3 with cb12 bound at 1/3 it differs from Gc (rows view_share changes).
+//    After CS3's data (bars_should1.md 13:20; CS3 kept): S1-3' its P2 (G's inputs) == P2 on the game's bytes, bit for
+//    bit; CS3' at G's inputs with cb12 at 1/3 it differs from that P2. After data 2 (13:38; all kept): S1-3'' its P1
+//    (t51 unbound, where the diffuse ambient and so view_share's AO / projected reads enter) == G bit for bit; CS3''
+//    with cb12 at 1/3 it differs from that P1.
 // Synthetic inputs (procedural, the same at every draw of a row): G-buffer 1 a normal over the sphere, 2 the colour in
 // [0, 1], 3 x / y / z / w in [0, 1] (1-3 R8G8B8A8_UNORM), 4 the depth in (0.05, 0.95) (R32_FLOAT: .x alone read); s_ssao in [0.2, 1]; the six cube colours distinct and
 // positive; g_apply_environment_specular 0 (class A's environment specular, x G-buffer 3 .xyz, left out); other
@@ -74,6 +82,7 @@
 #include <regex>
 #include <set>
 #include <span>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -167,10 +176,98 @@ static Chained Chain(const std::vector<uint8_t>& code, uint32_t colour_register,
   return chained;
 }
 
+// R-2019 SHOULD 1: the render scale's patch the runtime puts before Patch (view_share.hpp OnCreatePipeline, every pixel
+// shader at its creation, at any scale), with each game's Install settings. At 100% the add-on leaves cb12 unbound and
+// the patched shader reads it as 1 (view_share.hpp: "unbound it reads 0, which the patch takes as 1").
+struct ViewShare {
+  bool installed = false;  // anti_aliasing::Install (view_share::Install); Warhammer III has none
+  std::vector<std::string> whole;
+  std::vector<std::string> target_sizes;
+  bool chains = false;
+  std::map<uint32_t, uint64_t> region_slots;  // RENDER_SCALE_READS (with Attila's TDD twins), by hash
+};
+
+// A game's addon.cpp text's view_share settings.
+static ViewShare ViewShareOf(const std::string& text) {
+  ViewShare view_share{.installed = text.find("anti_aliasing::Install(") != std::string::npos,
+                       .chains = text.find("SetViewportChains(true)") != std::string::npos};
+  if (text.find("view_share::WHOLE_TEXTURES,") != std::string::npos) {
+    view_share.whole.assign(view_share_patch::WHOLE_TEXTURES.begin(), view_share_patch::WHOLE_TEXTURES.end());
+  }
+  std::smatch match;
+  if (std::regex_search(text, match, std::regex(R"(SetTargetSizes\(std::array<const char\*, \d+>\{([^}]*)\}\))"))) {
+    const std::string names = match[1].str();
+    const std::regex name(R"re("([^"]+)")re");
+    for (auto found = std::sregex_iterator(names.begin(), names.end(), name); found != std::sregex_iterator(); ++found) {
+      view_share.target_sizes.push_back((*found)[1].str());
+    }
+  }
+  const auto start = text.find("RENDER_SCALE_READS = ");
+  if (start == std::string::npos) return view_share;
+  const std::string table = text.substr(start, text.find("}}", start) - start);
+  const std::regex row(R"(\{\.shader_hash = 0x([0-9A-F]{8}), \.slots = (0b[01]+|uint64_t\{1\} << \d+|\d+))");
+  for (auto found = std::sregex_iterator(table.begin(), table.end(), row); found != std::sregex_iterator(); ++found) {
+    const std::string slots = (*found)[2].str();
+    uint64_t value = 0;
+    if (slots.starts_with("0b")) {
+      value = std::stoull(slots.substr(2), nullptr, 2);
+    } else if (slots.starts_with("uint64_t")) {
+      value = uint64_t{1} << std::stoul(slots.substr(slots.find("<<") + 2));
+    } else {
+      value = std::stoull(slots);
+    }
+    view_share.region_slots[static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16))] |= value;
+  }
+  // Attila's WithTwins: each row whose hash has a TDD twin also under the twin's hash.
+  if (text.find("RENDER_SCALE_READS = WithTwins<") != std::string::npos) {
+    const auto twins_at = text.find("TDD_TWINS = {{");
+    const std::string twins = text.substr(twins_at, text.find("}};", twins_at) - twins_at);
+    const std::regex pair(R"(\.game = 0x([0-9A-F]{8}), \.twin = 0x([0-9A-F]{8}))");
+    for (auto found = std::sregex_iterator(twins.begin(), twins.end(), pair); found != std::sregex_iterator(); ++found) {
+      const auto game_row = view_share.region_slots.find(static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16)));
+      if (game_row != view_share.region_slots.end()) {
+        view_share.region_slots[static_cast<uint32_t>(std::stoul((*found)[2].str(), nullptr, 16))] |= game_row->second;
+      }
+    }
+  }
+  return view_share;
+}
+
+// `code` as view_share's OnCreatePipeline gives it on (the game's own where it patches nothing), with the patch's counts
+// (its log line's).
+static view_share_patch::Patched Shared(const std::vector<uint8_t>& code, uint32_t hash, const ViewShare& view_share) {
+  if (!view_share.installed) return {.code = code};
+  const auto reflection = view_share_patch::Reflect(code, twattila::dxbc::Read(code), view_share.whole, view_share.target_sizes);
+  if (reflection.render_scale) return {.code = code};
+  const auto region = view_share.region_slots.find(hash);
+  auto patched = view_share_patch::Patch(code, reflection, (region != view_share.region_slots.end()) ? region->second : 0,
+                                         view_share.chains);
+  if (patched.code.empty()) {
+    patched.code = code;
+  }
+  return patched;
+}
+
 static std::string Disassembly(const std::vector<uint8_t>& code) {
   ComPtr<ID3DBlob> text;
   if (FAILED(D3DDisassemble(code.data(), code.size(), 0, nullptr, &text))) return {};
   return static_cast<const char*>(text->GetBufferPointer());
+}
+
+// SHOULD 1's site check: the instruction right before PatchAmbient's t51 block (the line before the first line reading
+// t51; empty when none) and how many lines read t51.
+static std::pair<std::string, int> AmbientSite(const std::vector<uint8_t>& code) {
+  std::istringstream text(Disassembly(code));
+  std::string line, previous, site;
+  int reads = 0;
+  while (std::getline(text, line)) {
+    if (line.find("t51.") != std::string::npos) {
+      if (reads++ == 0) site = previous;
+    } else if (line.find_first_not_of(" \t\r") != std::string::npos) {
+      previous = line.substr(line.find_first_not_of(" \t"));
+    }
+  }
+  return {site, reads};
 }
 
 static ComPtr<ID3DBlob> Compile(const char* source, const char* target) {
@@ -504,6 +601,7 @@ struct Inputs {
   bool sun_off = false;  // sun_colour 0
   ID3D11ShaderResourceView* occlusion = nullptr;  // t49 (null: unbound)
   bool against_view = false;  // part 3's frame (b): sun_direction AGAINST_VIEW
+  float render_share = 0.f;  // SHOULD 1's CS3: cb12's xyzw (0: unbound, as at 100%, which view_share's patch reads as 1)
 };
 
 // Part 3's frame (b): the sun against the view (the camera at z -0.5 looks along +z), V.(-L) > 0: the skins' translucency
@@ -527,6 +625,12 @@ static std::vector<float> Draw(const Frame& frame, const Targets& targets, ID3D1
     if (inputs.against_view) buffer.Set("sun_direction", AGAINST_VIEW);
     made.push_back(Constants(buffer.bytes));
     context->PSSetConstantBuffers(buffer.slot, 1, made.back().GetAddressOf());
+  }
+  if (inputs.render_share > 0.f) {
+    std::vector<uint8_t> share(16);
+    for (size_t at = 0; at < share.size(); at += 4) std::memcpy(share.data() + at, &inputs.render_share, 4);
+    made.push_back(Constants(share));
+    context->PSSetConstantBuffers(view_share_patch::SLOT, 1, made.back().GetAddressOf());
   }
   std::array<ID3D11ShaderResourceView*, 64> views = {};
   for (size_t index = 0; index < views.size(); ++index) views[index] = frame.views[index].Get();
@@ -661,6 +765,18 @@ static ComPtr<ID3D11PixelShader> Shader(const std::vector<uint8_t>& code) {
   return shader;
 }
 
+// Part 1's verdict on a row, on the game's bytes or (SHOULD 1) on view_share's patch of them; the kinds in the order
+// of the per-game line's counts.
+enum Kind { SAME_BYTES, SHADOWLESS_ALONE, PA_SITE, PA2_NEWLY, OTHER_NEWLY, OTHER_BYTES };
+struct Judged {
+  Chained now;     // this tree's chain
+  Chained before;  // -Base's
+  bool patched = false;  // this tree's Patch not empty
+  Kind kind = SAME_BYTES;
+  bool ok = true;
+  const char* verdict = nullptr;  // printed when set
+};
+
 int main(int argc, char** argv) {
   if (argc < 4) return 2;
   const std::filesystem::path repo = argv[1], dumps = argv[2], base_folder = argv[3];
@@ -722,6 +838,11 @@ int main(int argc, char** argv) {
     uint32_t colour_register = 1;
   };
   std::map<std::string, GameTable> tables;  // part 3's rows and twins
+  std::map<std::string, ViewShare> view_shares;  // each game's view_share settings (SHOULD 1; part 2's PA rows too)
+  // SHOULD 1 (r2042_shadow\bars_should1.md): rows view_share's patch changes; rows judged otherwise on it (S1-1); rows
+  // whose t51 block follows another instruction on it (S1-2); PA rows, and those whose sites-0 chain on it has another
+  // site (CS1: all must), of them with no site.
+  int shared_rows = 0, s1_verdicts_apart = 0, s1_sites_apart = 0, cs1_rows = 0, cs1_apart = 0, cs1_no_site = 0;
   for (const char* game : GAMES) {
     const std::string text = ReadText(repo / "src/games" / game / "addon.cpp");
     const std::string base_text = ReadText(base_folder / (std::string(game) + "_addon.cpp"));
@@ -732,8 +853,9 @@ int main(int argc, char** argv) {
     const auto base_rows = Rows(base_text);
     const auto cso = dumps / (std::string("dump_shader_") + game + "_pack") / "cso";
     tables[game] = {.rows = rows, .cso = cso, .colour_register = colour_register};
-    int counted = 0, missing = 0, same = 0, pa_rows = 0, pa2_rows = 0, newly = 0, wrong = 0, logged = 0, base_logged = 0,
-        shadowless_alone = 0;
+    const ViewShare& view_share = view_shares[game] = ViewShareOf(text);
+    int counted = 0, missing = 0, logged = 0, base_logged = 0, game_shared = 0;
+    std::array<int, 6> kinds = {};  // by Kind
     if (rows.empty() || rows.size() != base_rows.size()) {
       std::printf("%s: %zu rows, -Base %zu: FAIL\n", game, rows.size(), base_rows.size());
       ++failures;
@@ -755,64 +877,92 @@ int main(int argc, char** argv) {
       }
       ++counted;
       const auto code = ReadBytes(path);
-      const Chained now = Chain(code, colour_register, row.sites, false, row.shadowless, row.lobe_reads);
-      const Chained before = Chain(code, colour_register, base_row.sites, true);
-      if (row.shadowless && !ambient_patch::Patch(code, false, colour_register, false, true, row.lobe_reads).empty()
-          && ambient_patch_base::Patch(code, false, colour_register).empty()) {
+      const bool second_cube = row.sites == twattila::light_bounce::AMBIENT_SECOND_CUBE;
+      // The row's chains and verdict on `bytes`: the game's, or (SHOULD 1) view_share's patch of them first.
+      const auto judge = [&](const std::vector<uint8_t>& bytes) {
+        Judged judged{.now = Chain(bytes, colour_register, row.sites, false, row.shadowless, row.lobe_reads),
+                      .before = Chain(bytes, colour_register, base_row.sites, true),
+                      .patched = !ambient_patch::Patch(bytes, false, colour_register, false, row.shadowless, row.lobe_reads).empty()};
+        const bool same = judged.now.code == judged.before.code;
+        // R-2042 G2's own change (part 3 judges it): the rest of its chain -Base's bytes.
+        const bool alone = row.shadowless && !same && Chain(bytes, colour_register, row.sites, false).code == judged.before.code;
+        if (g2_base) {
+          // -Base R-2019's merged code (b937f713e): only the flagged rows differ, each by its shadowless patch alone.
+          judged.kind = same ? SAME_BYTES : (alone ? SHADOWLESS_ALONE : OTHER_BYTES);
+          judged.ok = row.shadowless ? alone : same;
+          judged.verdict = (judged.ok ? (alone ? "G2: its shadowless patch alone" : nullptr) : "not -Base's bytes but for G2");
+        } else if (same) {
+          // A PA or PA2 row with the same bytes: the fix missed it.
+          judged.ok = !second_cube && !PA2.contains(row.hash) && !PA.contains(row.hash);
+          judged.verdict = judged.ok ? nullptr : "the same bytes as -Base";
+        } else if (alone) {
+          judged.kind = SHADOWLESS_ALONE;
+          judged.verdict = "G2: its shadowless patch alone";
+        } else if (second_cube) {
+          judged.kind = PA_SITE;
+          judged.ok = PA.contains(row.hash) && judged.now.ambient && judged.before.ambient;
+          judged.verdict = "PA: the second cube read's site";
+        } else if (!judged.before.ambient && judged.now.ambient) {
+          judged.kind = (PA2.contains(row.hash) ? PA2_NEWLY : OTHER_NEWLY);
+          judged.verdict = (PA2.contains(row.hash) ? "PA2: newly patched" : "newly patched by the wider mask (not in the PA2 list)");
+        } else {
+          judged.kind = OTHER_BYTES;
+          judged.ok = false;
+          judged.verdict = "other bytes than -Base's";
+        }
+        return judged;
+      };
+      const Judged judged = judge(code);
+      if (row.shadowless && judged.patched && ambient_patch_base::Patch(code, false, colour_register).empty()) {
         shadowless_seen.insert({game, row.hash});
       }
-      logged += now.ambient ? 1 : 0;
-      base_logged += before.ambient ? 1 : 0;
-      const bool second_cube = row.sites == twattila::light_bounce::AMBIENT_SECOND_CUBE;
+      logged += judged.now.ambient ? 1 : 0;
+      base_logged += judged.before.ambient ? 1 : 0;
+      ++kinds[judged.kind];
       if (second_cube) pa_seen.insert(row.hash);
       if (PA2.contains(row.hash)) pa2_seen.insert(row.hash);
-      const char* verdict = nullptr;
-      bool ok = true;
-      // R-2042 G2's own change (part 3 judges it): the rest of its chain -Base's bytes.
-      const bool alone = row.shadowless && now.code != before.code && Chain(code, colour_register, row.sites, false).code == before.code;
-      if (g2_base) {
-        // -Base R-2019's merged code (b937f713e): only the flagged rows differ, each by its shadowless patch alone.
-        same += (now.code == before.code) ? 1 : 0;
-        shadowless_alone += alone ? 1 : 0;
-        ok = row.shadowless ? alone : (now.code == before.code);
-        verdict = (ok ? (alone ? "G2: its shadowless patch alone" : nullptr) : "not -Base's bytes but for G2");
-      } else if (now.code == before.code) {
-        ++same;
-        // A PA or PA2 row with the same bytes: the fix missed it.
-        ok = !second_cube && !PA2.contains(row.hash) && !PA.contains(row.hash);
-        verdict = ok ? nullptr : "the same bytes as -Base";
-      } else if (alone) {
-        ++shadowless_alone;
-        verdict = "G2: its shadowless patch alone";
-      } else if (second_cube) {
-        ++pa_rows;
-        ok = PA.contains(row.hash) && now.ambient && before.ambient;
-        verdict = "PA: the second cube read's site";
-      } else if (!before.ambient && now.ambient) {
-        if (PA2.contains(row.hash)) {
-          ++pa2_rows;
-          verdict = "PA2: newly patched";
-        } else {
-          ++newly;
-          verdict = "newly patched by the wider mask (not in the PA2 list)";
-        }
-      } else {
-        ++wrong;
-        ok = false;
-        verdict = "other bytes than -Base's";
+      if (judged.verdict != nullptr) {
+        std::printf("  %s %08X (%s): %s; %s%s\n", game, row.hash, path.filename().string().c_str(), judged.verdict,
+                    judged.now.ambient ? (judged.now.foliage ? "Its diffuse ambient patched (foliage)." : "Its diffuse ambient patched.")
+                                       : "no ambient site",
+                    judged.ok ? "" : ": FAIL");
       }
-      if (verdict != nullptr) {
-        std::printf("  %s %08X (%s): %s; %s%s\n", game, row.hash, path.filename().string().c_str(), verdict,
-                    now.ambient ? (now.foliage ? "Its diffuse ambient patched (foliage)." : "Its diffuse ambient patched.") : "no ambient site",
-                    ok ? "" : ": FAIL");
+      failures += judged.ok ? 0 : 1;
+      // SHOULD 1: the runtime's chain, view_share's patch first: the same verdict (S1-1), the same site (S1-2), CS1.
+      const auto shared = Shared(code, row.hash, view_share);
+      game_shared += (shared.code != code) ? 1 : 0;
+      const Judged on_shared = judge(shared.code);
+      const bool same_verdict = on_shared.kind == judged.kind && on_shared.ok == judged.ok && on_shared.patched == judged.patched
+                                && on_shared.now.ambient == judged.now.ambient && on_shared.before.ambient == judged.before.ambient;
+      const auto site = AmbientSite(judged.now.code);
+      const auto shared_site = AmbientSite(on_shared.now.code);
+      const bool same_site = !judged.now.ambient || shared_site == site;
+      if (!same_verdict || !same_site) {
+        std::printf("  %s %08X: SHOULD 1 view_share first: %s (on the game's bytes %s); the t51 block after \"%s\", %d t51 read(s) "
+                    "(on the game's bytes after \"%s\", %d): FAIL\n",
+                    game, row.hash, on_shared.verdict != nullptr ? on_shared.verdict : "no verdict",
+                    judged.verdict != nullptr ? judged.verdict : "no verdict", shared_site.first.c_str(), shared_site.second,
+                    site.first.c_str(), site.second);
+        ++failures;
       }
-      failures += ok ? 0 : 1;
+      s1_verdicts_apart += same_verdict ? 0 : 1;
+      s1_sites_apart += same_site ? 0 : 1;
+      if (second_cube) {
+        ++cs1_rows;
+        const auto sites_0 = AmbientSite(Chain(shared.code, colour_register, 0, false, row.shadowless, row.lobe_reads).code);
+        cs1_apart += (sites_0 != shared_site) ? 1 : 0;
+        cs1_no_site += (sites_0.second == 0) ? 1 : 0;
+        // Info, no bar (bars_should1.md after data): what view_share's patch changes in the PA rows.
+        std::printf("  %s %08X: SHOULD 1 view_share's patch: %u positions, %u projected reads, %u region reads, %u whole reads, "
+                    "%u offsets\n",
+                    game, row.hash, shared.ndc, shared.projected, shared.region, shared.whole, shared.offset);
+      }
       const bool control = attila && CONTROLS.contains(row.hash);
       if (control) {
-        const bool control_same = now.code == before.code && now.ambient;
+        const bool control_same = judged.now.code == judged.before.code && judged.now.ambient;
         failures += control_same ? 0 : 1;
-        std::printf("  CONTROL C2 bytes %08X: this tree's chain %s -Base's: %s\n", row.hash, (now.code == before.code) ? "==" : "!=",
-                    control_same ? "ok" : "FAIL");
+        std::printf("  CONTROL C2 bytes %08X: this tree's chain %s -Base's: %s\n", row.hash,
+                    (judged.now.code == judged.before.code) ? "==" : "!=", control_same ? "ok" : "FAIL");
       }
       if (second_cube || PA2.contains(row.hash) || control) {
         drawn.push_back({.game = game, .hash = row.hash, .sites = row.sites, .colour_register = colour_register, .path = path,
@@ -820,10 +970,20 @@ int main(int argc, char** argv) {
                          .lobe_reads = row.lobe_reads});
       }
     }
+    shared_rows += game_shared;
     std::printf("%s: %zu rows (%d in the dump, %d missing): %d the same bytes, %d PA, %d PA2 newly patched, %d other newly patched, %d "
-                "G2 shadowless alone, %d other bytes; 'Its diffuse ambient patched' %d (-Base %d)\n",
-                game, rows.size(), counted, missing, same, pa_rows, pa2_rows, newly, shadowless_alone, wrong, logged, base_logged);
+                "G2 shadowless alone, %d other bytes; 'Its diffuse ambient patched' %d (-Base %d); SHOULD 1: view_share %s, %d rows "
+                "its patch changes\n",
+                game, rows.size(), counted, missing, kinds[SAME_BYTES], kinds[PA_SITE], kinds[PA2_NEWLY], kinds[OTHER_NEWLY],
+                kinds[SHADOWLESS_ALONE], kinds[OTHER_BYTES], logged, base_logged, view_share.installed ? "installed" : "none",
+                game_shared);
   }
+  const bool should1_bytes_ok = shared_rows > 0 && cs1_rows == static_cast<int>(PA.size()) && cs1_apart == cs1_rows;
+  failures += should1_bytes_ok ? 0 : 1;
+  std::printf("SHOULD 1 (view_share first): %d rows its patch changes; S1-1 %d rows judged otherwise, S1-2 %d sites moved; CS1 "
+              "the PA rows' sites-0 chain another site on %d of %d (%d of them no site): %s\n",
+              shared_rows, s1_verdicts_apart, s1_sites_apart, cs1_apart, cs1_rows, cs1_no_site,
+              should1_bytes_ok ? "ok (CS1 fails as it must)" : (shared_rows == 0 ? "SETUP FAIL (no row changed)" : "FAIL"));
   const bool lists_seen = pa_seen == PA && pa2_seen == PA2;
   failures += lists_seen ? 0 : 1;
   std::printf("PA rows seen %zu of %zu, PA2 rows seen %zu of %zu: %s\n", pa_seen.size(), PA.size(), pa2_seen.size(), PA2.size(),
@@ -1103,7 +1263,7 @@ int main(int argc, char** argv) {
   // The single-sampled rows first (the targets are made again when the sample count changes).
   std::ranges::stable_partition(drawn, [](const Drawn& row) { return !row.multisampled; });
   Targets targets;
-  std::array<int, 6> failing = {};  // cases failing W1, W2, W3, W4, C1, C3
+  std::array<int, 7> failing = {};  // cases failing W1, W2, W3, W4, C1, C3, SHOULD 1 (S1-3 / CS3)
   int setup = 0, cases = 0;
   for (const Drawn& row : drawn) {
     if (only != nullptr && std::string(only).find(std::format("{:08X}", row.hash)) == std::string::npos) continue;
@@ -1134,7 +1294,14 @@ int main(int argc, char** argv) {
     const auto fix_shader = Shader(fix.code);
     const auto base_shader = Shader(base.code);
     const auto mutant_shader = Shader(mutant.code);
-    if (!game_shader || !fix_shader || !base_shader || !mutant_shader || !fix.ambient) {
+    // SHOULD 1 (S1-3): the PA rows' runtime chain, view_share's patch first, drawn at 100% (cb12 unbound).
+    const auto shared = is_pa ? Shared(code, row.hash, view_shares[row.game]).code : code;
+    const bool view_shared = shared != code;
+    const auto shared_fix = Chain(shared, row.colour_register, row.sites, false, row.shadowless, row.lobe_reads);
+    const auto shared_shader = Shader(shared_fix.code);
+    // CS3 binds cb12: a frame of the game's own at b12 would be a setup failure.
+    const bool share_slot_free = std::ranges::none_of(frame.buffers, [](const Buffer& buffer) { return buffer.slot == view_share_patch::SLOT; });
+    if (!game_shader || !fix_shader || !base_shader || !mutant_shader || !fix.ambient || !shared_shader || !shared_fix.ambient) {
       std::printf("%s %08X: a shader not created or the fix not patched: FAIL\n", row.game.c_str(), row.hash);
       ++failures;
       continue;
@@ -1147,6 +1314,9 @@ int main(int argc, char** argv) {
       ++cases;
       uint64_t bad = 0, diffuse_values = 0, w1 = 0, w2_one_read = 0, w2_two_reads = 0;
       uint64_t c1_w2_pixels = 0, c1_w2_apart = 0, c3_w2 = 0, c2_w1 = 0, c2_w2_one_read = 0, c2_w2_two_reads = 0, ph_half_cubes = 0;
+      // SHOULD 1: S1-3's two comparisons, CS3; after its data (bars_should1.md): S1-3' and CS3' at G's inputs; after
+      // data 2: S1-3'' and CS3'' at P1.
+      uint64_t shared_gc = 0, shared_game = 0, cs3 = 0, shared_p2_apart = 0, cs3_g = 0, shared_p1_apart = 0, cs3_p1 = 0;
       Linear w3, w4, written_w3, written_w4, prediction_p2s, prediction_p2, c1_w3, c3_w3, c2_w3, c2_w4;
       for (UINT first_row = 0; first_row < H; first_row += BAND) {
         References x;
@@ -1158,8 +1328,16 @@ int main(int argc, char** argv) {
         bad += NotFinite(x.g) + NotFinite(x.gs) + NotFinite(x.gc);
         for (size_t at = 0; at < x.g.size(); ++at) diffuse_values += (x.gs[at] != x.gc[at]) ? 1 : 0;
         // At Gs's inputs: W2 for two cube reads, C1's / C3's / C2's W2.
-        Add(&w2_two_reads, BitsApart(Draw(frame, targets, fix_shader.Get(), {.hdr = hdr, .share = 1.f}, first_row), x.gc));
+        const auto p2s = Draw(frame, targets, fix_shader.Get(), {.hdr = hdr, .share = 1.f}, first_row);
+        Add(&w2_two_reads, BitsApart(p2s, x.gc));
         if (is_pa) {
+          const auto shared_p2s = Draw(frame, targets, shared_shader.Get(), {.hdr = hdr, .share = 1.f}, first_row);
+          Add(&shared_gc, BitsApart(shared_p2s, x.gc));
+          Add(&shared_game, BitsApart(shared_p2s, p2s));
+          if (view_shared && share_slot_free) {
+            Add(&cs3, BitsApart(Draw(frame, targets, shared_shader.Get(), {.hdr = hdr, .share = 1.f, .render_share = 1.f / 3.f}, first_row),
+                                x.gc));
+          }
           const auto base_p2s = Draw(frame, targets, base_shader.Get(), {.hdr = hdr, .share = 1.f}, first_row);
           const auto [pixels, apart] = DiffuseLeft(base_p2s, x);
           c1_w2_pixels += pixels;
@@ -1172,6 +1350,18 @@ int main(int argc, char** argv) {
         Add(&w1, BitsApart(Draw(frame, targets, fix_shader.Get(), {.hdr = hdr}, first_row), x.g));
         const auto p2 = Draw(frame, targets, fix_shader.Get(), {.hdr = hdr, .share = 1.f}, first_row);
         Add(&w2_one_read, BitsApart(p2, x.gc));
+        if (is_pa) {
+          const auto shared_p2 = Draw(frame, targets, shared_shader.Get(), {.hdr = hdr, .share = 1.f}, first_row);
+          Add(&shared_p2_apart, BitsApart(shared_p2, p2));
+          // After data 2: P1 (t51 unbound), where the game's diffuse ambient and so view_share's reads enter.
+          const auto shared_p1 = Draw(frame, targets, shared_shader.Get(), {.hdr = hdr}, first_row);
+          Add(&shared_p1_apart, BitsApart(shared_p1, x.g));
+          if (view_shared && share_slot_free) {
+            Add(&cs3_g, BitsApart(Draw(frame, targets, shared_shader.Get(), {.hdr = hdr, .share = 1.f, .render_share = 1.f / 3.f}, first_row),
+                                  shared_p2));
+            Add(&cs3_p1, BitsApart(Draw(frame, targets, shared_shader.Get(), {.hdr = hdr, .render_share = 1.f / 3.f}, first_row), shared_p1));
+          }
+        }
         // One cube read (class A): no sheen, so Dd = G - Gc (Gs taken as G). Its G-buffer 3 .xyz is its specular colour
         // too (B6DA03C5 L727: the sun's specular x .xyz), so G-buffer 3 .x = 0 takes more than a sheen there; that form
         // (the bars' as written, R-2019 12-18) is printed beside it.
@@ -1208,30 +1398,47 @@ int main(int argc, char** argv) {
                               written_w3.outside, written_w4.outside, ph_half_cubes);
       }
       const bool qualified = !clamped || 2 * w3.qualified >= w3.pixels;
-      const bool setup_ok = bad == 0 && qualified && diffuse_values > 0;
+      const bool setup_ok = bad == 0 && qualified && diffuse_values > 0 && (!is_pa || !view_shared || share_slot_free);
       std::string controls;
-      bool c1_ok = true, c2_ok = true, c3_ok = true;
+      bool c1_ok = true, c2_ok = true, c3_ok = true, should1_ok = true;
       if (is_pa) {
         c1_ok = c1_w2_pixels > 0 && c1_w2_apart == c1_w2_pixels && c1_w3.outside > 0;
         c3_ok = c3_w2 > 0 && c3_w3.outside > 0;
+        // CS3 as written stays in the verdict; S1-3' / CS3' (after CS3's data) and S1-3'' / CS3'' (after data 2) beside
+        // it, in the verdict too.
+        const bool cs3_g_ok = !view_shared || cs3_g > 0;
+        const bool cs3_p1_ok = !view_shared || cs3_p1 > 0;
+        should1_ok = shared_gc == 0 && shared_game == 0 && (!view_shared || cs3 > 0) && shared_p2_apart == 0 && cs3_g_ok
+                     && shared_p1_apart == 0 && cs3_p1_ok;
+        const std::string cs3_text = !view_shared       ? std::string("none (view_share's patch leaves the game's bytes)")
+                                     : share_slot_free ? std::format("{} apart, {}; CS3' at G's inputs vs P2: {} apart, {}; CS3'' at P1 vs "
+                                                                     "P1: {} apart, {}",
+                                                                     cs3, (cs3 > 0) ? "fails" : "FAIL (does not fail)", cs3_g,
+                                                                     cs3_g_ok ? "fails" : "FAIL (does not fail)", cs3_p1,
+                                                                     cs3_p1_ok ? "fails" : "FAIL (does not fail)")
+                                                       : std::string("SETUP FAIL (the frame's own constant buffer at b12)");
         controls = std::format("; C1 -Base: W2 {} of {} diffuse pixels apart, W3 {} outside: {}; prediction (-Base P2s / P2 = Gs): {} / {} outside "
-                               "(of {} / {}); C3 sites 0: W2 {} apart, W3 {} outside: {}",
+                               "(of {} / {}); C3 sites 0: W2 {} apart, W3 {} outside: {}; SHOULD 1 view_share first: P2s vs Gc {} apart, "
+                               "vs the chain on the game's bytes {} apart; S1-3' P2 vs the chain on the game's bytes {} apart; S1-3'' P1 "
+                               "vs G {} apart; CS3 cb12 at 1/3 vs Gc: {}: {}",
                                c1_w2_apart, c1_w2_pixels, c1_w3.outside, c1_ok ? "fails as predicted" : "FAIL (does not fail)", prediction_p2s.outside,
                                prediction_p2.outside, prediction_p2s.judged, prediction_p2.judged, c3_w2, c3_w3.outside,
-                               c3_ok ? "fails" : "FAIL (does not fail)");
+                               c3_ok ? "fails" : "FAIL (does not fail)", shared_gc, shared_game, shared_p2_apart, shared_p1_apart, cs3_text,
+                               should1_ok ? "ok" : "FAIL");
       }
       if (is_control) {
         const uint64_t c2_w2 = (cube_reads >= 2) ? c2_w2_two_reads : c2_w2_one_read;
         c2_ok = c2_w1 == 0 && c2_w2 == 0 && c2_w3.outside == 0 && c2_w4.outside == 0;
         controls = std::format("; C2 -Base: W1 {}, W2 {}, W3 {}, W4 {}: {}", c2_w1, c2_w2, c2_w3.outside, c2_w4.outside, c2_ok ? "ok" : "FAIL");
       }
-      const bool ok = setup_ok && w1 == 0 && w2 == 0 && w3.outside == 0 && w4.outside == 0 && c1_ok && c2_ok && c3_ok;
+      const bool ok = setup_ok && w1 == 0 && w2 == 0 && w3.outside == 0 && w4.outside == 0 && c1_ok && c2_ok && c3_ok && should1_ok;
       failing[0] += (w1 == 0) ? 0 : 1;
       failing[1] += (w2 == 0) ? 0 : 1;
       failing[2] += (w3.outside == 0) ? 0 : 1;
       failing[3] += (w4.outside == 0) ? 0 : 1;
       failing[4] += c1_ok ? 0 : 1;
       failing[5] += c3_ok ? 0 : 1;
+      failing[6] += should1_ok ? 0 : 1;
       setup += setup_ok ? 0 : 1;
       failures += ok ? 0 : 1;
       std::printf("  %s: W1 %llu apart; W2 %llu apart; W3 %llu outside of %llu (largest %.3g tol); W4 %llu outside of %llu (largest %.3g tol); "
@@ -1250,8 +1457,8 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
-  std::printf("draws: %d cases; failing cases W1 %d, W2 %d, W3 %d, W4 %d, C1 %d, C3 %d; setup failures %d\n", cases, failing[0], failing[1], failing[2],
-              failing[3], failing[4], failing[5], setup);
+  std::printf("draws: %d cases; failing cases W1 %d, W2 %d, W3 %d, W4 %d, C1 %d, C3 %d, SHOULD 1 %d; setup failures %d\n", cases, failing[0],
+              failing[1], failing[2], failing[3], failing[4], failing[5], failing[6], setup);
   std::printf(failures == 0 ? "AMBIENT SITES ALL PASSED\n" : "AMBIENT SITES: %d FAILED\n", failures);
   return failures == 0 ? 0 : 1;
 }

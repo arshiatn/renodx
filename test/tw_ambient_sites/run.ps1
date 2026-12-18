@@ -1,7 +1,8 @@
 # R-2019 (PA / PA2): screen_space_shadows.hpp's PatchAmbient site on every game's LIGHT_BOUNCE_DRAWS rows (tests.cpp): the
 # bytes against -Base's (CPU), then the PA / PA2 rows and two controls drawn on WARP at 3840 x 2160 (no GPU, no lock).
-# This tree's Patch / PatchAmbient (as ambient_patch) and -Base's (as ambient_patch_base, from git) are copied into the build
-# folder's ambient_patch.h (the add-on's header needs ReShade's), -Base's addon.cpp of each game into base\<game>_addon.cpp.
+# This tree's Patch / PatchAmbient (as ambient_patch), -Base's (as ambient_patch_base, from git) and this tree's view_share.hpp
+# Reflect / Patch (as view_share_patch) are copied into the build folder's ambient_patch.h (the add-on's headers need
+# ReShade's), -Base's addon.cpp of each game into base\<game>_addon.cpp.
 # -Base: the commit before the fix (1e4fcebfe, atn-mods 12-18 with E-ID0). -OutDir: where the exe is built and run (an antivirus-
 # excluded folder; default tools\tw\testbin\tw_ambient_sites). -BytesOnly: part 1 alone. -Part pa / shadowless: part 1
 # with part 2 (PA / PA2) or part 3 (R-2042 G2) alone. AMBIENT_SITES_HASH (tests.cpp): those rows' part 2 draws.
@@ -31,6 +32,16 @@ if ($Step -ne 'run') {
   $dxbc = (Join-Path $twattila 'dxbc.hpp') -replace '\\', '/'
   $header = "#pragma once`n#include `"$dxbc`"`nnamespace twattila::light_bounce {`n$sites`n}`n" +
             "namespace ambient_patch {`nusing namespace twattila;`n$slots`n$($shadows.Substring($start, $end - $start))`n}  // namespace ambient_patch`n"
+  # view_share.hpp's Reflect / Patch (as view_share_patch; R-2019 SHOULD 1: the runtime patches the render scale first),
+  # the span tw_overlay_reads\run.ps1 copies.
+  $share = [IO.File]::ReadAllText((Join-Path $twattila 'view_share.hpp'))
+  $shareStart = $share.IndexOf('constexpr uint32_t SLOT = 12;')
+  $shareEnd = $share.IndexOf("// A shader's region read slots", $shareStart)
+  if ($shareStart -lt 0 -or $shareEnd -lt 0) { throw 'view_share.hpp changed: update run.ps1' }
+  $wholeNames = ($share -split "`r?`n" | Where-Object { $_ -match '^constexpr std::array<const char\*, \d+> WHOLE_TEXTURES' }) -join "`n"
+  if ($wholeNames -eq '') { throw 'view_share.hpp changed (WHOLE_TEXTURES): update run.ps1' }
+  $header += "namespace view_share_patch {`nusing namespace twattila;`n$($share.Substring($shareStart, $shareEnd - $shareStart))`n" +
+             "$wholeNames`n}  // namespace view_share_patch`n"
   Set-Location -LiteralPath $repairRoot
   $old = (& git show "${Base}:src/games/twattila/screen_space_shadows.hpp") -join "`n"
   if ($LASTEXITCODE -ne 0) { throw "git show $Base failed" }
