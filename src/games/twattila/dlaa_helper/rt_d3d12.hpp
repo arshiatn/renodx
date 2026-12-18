@@ -3795,6 +3795,12 @@ class RtScene12 {
     const std::pair<uint32_t, uint32_t> path_masks = masks(L"RENODX_TW_PLAY_PATH_FLAGS");
     const std::pair<uint32_t, uint32_t> di_masks = masks(L"RENODX_TW_PLAY_DI_FLAGS");
     const std::pair<uint32_t, uint32_t> restir_masks = masks(L"RENODX_TW_PLAY_RESTIR_FLAGS");
+    // Lab build R-1950 X1: with RENODX_TW_PLAY_RESTIR_FLAGS set (0 too), each Light Bounce request's block is read from v32
+    // on, rt_restir_flags' version (rt_serve.h SHARED_FIELDS: the resident's ApplyField lift, sound from
+    // recording::OLDEST_LIFTED_VERSION). X1's recordings (day1_battle, night1_battle) are v31, whose ReSTIR word the helper
+    // ignores, so without it RT_RESTIR_FIRST_RAY_BOUNCE_RANGE would never reach them. Only the Light Bounce request: the
+    // addon sends rt_restir_flags there alone. Every X1 arm sets it, so every arm's Light Bounce reads v32.
+    const bool restir_lifted = GetEnvironmentVariableW(L"RENODX_TW_PLAY_RESTIR_FLAGS", nullptr, 0) != 0;
     // RENODX_TW_PLAY_RAYS=<n> (tests: multi-ray timing, R-047 / R-886): every request's Light Bounce Rays and path samples
     // n, as the addon's one setting sends both (the recordings ask 1). Unset: as recorded.
     std::optional<uint32_t> rays;
@@ -3922,6 +3928,9 @@ class RtScene12 {
           const uint32_t recorded_path_flags = std::exchange(block->rt_path_flags, (block->rt_path_flags & ~path_masks.second) | path_masks.first);
           const uint32_t recorded_di_flags = std::exchange(block->rt_di_flags, (block->rt_di_flags & ~di_masks.second) | di_masks.first);
           const uint32_t recorded_restir_flags = std::exchange(block->rt_restir_flags, (block->rt_restir_flags & ~restir_masks.second) | restir_masks.first);
+          if (restir_lifted && playback_.requests[index].header.request == 2) {
+            block->version = std::max(block->version, 32u);
+          }
           if (loop == 0
               && (trace_masks.first | trace_masks.second | path_masks.first | path_masks.second | di_masks.first | di_masks.second
                   | restir_masks.first | restir_masks.second)
