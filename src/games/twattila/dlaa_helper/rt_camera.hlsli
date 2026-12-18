@@ -116,8 +116,7 @@ float ReflectAlpha(float roughness) {
 }
 
 // The G-buffer roughness of a roughness guide's `guide` (rr_specular.hlsli ReflectRoughnessOf), what ReflectAlpha,
-// MIRROR_ROUGHNESS and ROUGH_LIMIT take: R-2033, Attila's guide holds its lobe's linear roughness, which ReflectAlpha
-// took for a G-buffer roughness and mapped again.
+// MIRROR_ROUGHNESS and ROUGH_LIMIT take.
 float GuideRoughness(float guide) {
   return ReflectRoughnessOf(guide, (lights_in_bounce & LIGHTS_LOBE_GUIDE) != 0u, (path_flags & PATH_SQUARED_LOBE) != 0u);
 }

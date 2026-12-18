@@ -6062,7 +6062,9 @@ class RtScene12 {
                                 | (((requested & dlaa_bridge::RT_PATH_TAIL_SKY) != 0) ? LIGHTS_TAIL_SKY : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_SHORT_RANGE) != 0) ? LIGHTS_SHORT_RANGE : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? LIGHTS_RECONSTRUCTED : 0u)
-                                | ((reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_LOBE_GUIDE) != 0) ? LIGHTS_LOBE_GUIDE : 0u),
+                                | ((reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_LOBE_GUIDE) != 0)
+                                       ? LIGHTS_LOBE_GUIDE
+                                       : 0u),
             // Balanced ReSTIR Light's kept light (RTXDI GI's stored radiance): the test bit the player's paths read
             // (rt_path.hlsli REUSE_SUSPECTS; the tests pipelines' choice stays the environment's). Tied to the bias mode:
             // [OURS: no measurement; R-1847's PIC-REF picks].

@@ -26,13 +26,20 @@ float ReflectAlphaOf(float roughness, bool squared_lobe) {
 // The G-buffer roughness (ReflectAlphaOf's input) a roughness guide's value stands for. `lobe_guide`: the guide holds the
 // traced lobe's linear roughness, Ray Reconstruction's unit (Attila's aa_rr_guides since 3989d8a89: sqrt(ReflectAlphaOf),
 // 0 below MIRROR_ROUGHNESS), so ReflectAlphaOf's inverse; else (the other games' guides) the G-buffer roughness itself.
-// Below the lobes' least linear roughness a value is no lobe's but the guide's own, kept as written: a mirror's 0 and
-// water's roughness (aa_rr_guides and Rome II's rt_water_surface write it raw). Squared Lobe's inverse is the value itself.
+// Squared Lobe's inverse is the value itself. src: DLSS-RR programming guide 3.4.4 (the guide is the surface's linear
+// roughness) and its appendix's alpha = fRoughness^2 (EnvBRDFApprox2); NRD README (IN_NORMAL_ROUGHNESS, "NRD requires
+// linear roughness"): ReflectAlphaOf(ReflectRoughnessOf(g)) = g^2 for every opaque lobe guide (default lobe 0.0842-0.32),
+// so the traced lobe is Ray Reconstruction's and NRD's own reading of the guide.
+// [OURS: below the lobes' least linear roughness a value is kept as written, the guide's own, not a lobe's: a mirror's 0
+// and water's raw roughness (aa_rr_guides and Rome II's rt_water_surface); as a lobe's linear roughness (alpha = g^2)
+// Softer Water's 0.06 (R8 15) would trace alpha 0.0035 and lose its 3 x 3 filter. rt_scene.hpp asserts
+// WATER_SOFT_ROUGHNESS stays below.]
 float ReflectRoughnessOf(float guide, bool lobe_guide, bool squared_lobe) {
   const float least_linear = sqrt(LEAST_REFLECT_ALPHA);
   if (!lobe_guide || squared_lobe || guide < least_linear) return guide;
-  // The default lobe's alpha is LEAST_REFLECT_ALPHA / gloss^2 (gloss at least 0.25): gloss = least_linear / guide. At
-  // least MIRROR_ROUGHNESS: the guide wrote no lobe below it, and its 8 bits round that lobe's 0.0842 down to 21 / 255.
+  // The default lobe's alpha is LEAST_REFLECT_ALPHA / gloss^2 (gloss at least 0.25): gloss = least_linear / guide.
+  // [OURS: at least MIRROR_ROUGHNESS: the guide wrote no lobe below it, and its 8 bits round that lobe's 0.0842 down to
+  // 21 / 255, which would invert to 0.029, a mirror.]
   return max(1.f - least_linear / guide, MIRROR_ROUGHNESS);
 }
 
