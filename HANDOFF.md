@@ -926,6 +926,7 @@
 - [x] 12-18 17:2x: R-2311: fix lane queued; F12 test parked Owner: coord.
 - [x] 12-18 17:3x: R-2292: bars rev 2.1 after rev 10.4 ends Owner: coord.
 - [x] 12-18 17:4x: R-2319: rev 10.4; J6 next; R-2292: bars rev 2.1 running Owner: coord.
+- [x] 12-18 17:4x: R-2320: forest demo: 3 leads, reading lane queued Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
