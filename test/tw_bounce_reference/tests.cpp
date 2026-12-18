@@ -18,9 +18,10 @@
 // control as it must); the arms' bars are the gate's measurements, tallied per arm with the official candidate.
 // Block H (R-1993 rev 1.1, the white furnace): both plain rooms in G7's four cells, every surface's light 1 and each
 // slice's sectors still open after its steps lit by that white light (FILL): every arm's twin + the fill (G7f, tallied),
-// C8f's base (O1x + the fill), C8f (C8's mutant + the fill), C2f (C2's + the fill) and, in the two shipped cells, the
-// anchors O1x and C8 without the fill against gate 1217_0824's printed lines. `--blocks H` at 64 frames exits 0 (BLOCK H
-// VALID) or 1 (BLOCK H NOT VALID); a run with fewer frames, --first or any other partial block list is a smoke (exit 2).
+// C8f's base (O1x + the fill), C8f (C8's mutant + the fill), C2f (C2's + the fill), C2d (a dip in frame 0 + the fill)
+// and, in the two shipped cells, the anchors O1x and C8 without the fill against gate 1217_0824's printed lines.
+// `--blocks H` at 64 frames exits 0 (BLOCK H VALID) or 1 (BLOCK H NOT VALID); a run with fewer frames, --first or any
+// other partial block list is a smoke (exit 2).
 // tests.exe <shader snapshot folder> [--frames N] [--blocks letters] [--first]
 #include <windows.h>
 #include <d3d11.h>
@@ -941,6 +942,8 @@ const Mutation BRIGHTER = {"light_bounce_trace.hlsli", "bounce += light * share;
 // ambient term with a white ambient (Alg. 1 l. 26); after the step loop (T:179), before T:180. The last in every list.
 const Mutation FILL = {"light_bounce_trace.hlsli", "      // The slice drawn with pdf W / pi",
                        "      bounce += countbits(~occluded) / (float)BITMASK_SECTORS;\n      // The slice drawn with pdf W / pi"};
+// C2d's one-frame dip (the Opus read of block H, NIT 1): frame 0 only x 0.97, so only the per-frame MIN target sees it.
+const Mutation DIP = {"light_bounce_trace.hlsli", "  o0.rgb = bounce;", "  if (LB.frame == 0.f) bounce *= 0.97f;\n  o0.rgb = bounce;"};
 
 enum class Reach { TODAY, F3, P };
 constexpr std::array<const char*, 3> REACH_NAMES = {"today's reach", "cut + F3", "P"};
@@ -1074,7 +1077,8 @@ int main(int argc, char** argv) {
       {.name = "C2 on C0 (printed)", .mutations = {DARKER}, .reads_thickness = true},
   };
   // Block H (R-1993 rev 1.1): every arm's twin with the fill, in `arms` order (G7f; O1x's twin is C8f's base), then
-  // C8f (C8's mutant + the fill: G7f's upper side must fail) and C2f (C2's + the fill: its lower side must fail).
+  // C8f (C8's mutant + the fill: G7f's upper side must fail), C2f (C2's + the fill: its lower side must fail) and C2d
+  // (a dip in frame 0 + the fill: the per-frame lower side must fail, so the MIN target is read).
   std::vector<Arm> furnace;
   for (const Arm& arm : arms) {
     std::vector<Mutation> mutations = arm.mutations;
@@ -1083,6 +1087,7 @@ int main(int argc, char** argv) {
   }
   furnace.push_back({.name = "C8f on O1x: share x 1.01 + fill", .mutations = {F1, R5, EXACT, BRIGHTER, FILL}});
   furnace.push_back({.name = "C2f on O1x: light x 0.8 + fill", .mutations = {F1, R5, EXACT, DARKER, FILL}});
+  furnace.push_back({.name = "C2d on O1x: frame 0 x 0.97 + fill", .mutations = {F1, R5, EXACT, FILL, DIP}});
   for (auto* list : {&arms, &controls, &furnace}) {
     for (Arm& arm : *list) {
       bool found = true;
@@ -1533,9 +1538,9 @@ int main(int argc, char** argv) {
   }
 
   // H (R-1993 rev 1.1): the white furnace in G7's four cells (both plain rooms, the shipped cell first). In the shipped
-  // cells first the anchors (O1x and C8 without the fill: block A's G7 lines again), then in every cell C8f's base, C8f
-  // and C2f, each with its Invalid line, and the 15 twins with G7f. No validate(): V1 is gate 1217_0824's, and the
-  // anchors tie the references to it.
+  // cells first the anchors (O1x and C8 without the fill: block A's G7 lines again), then in every cell C8f's base, C8f,
+  // C2f and C2d, each with its Invalid line, and the 15 twins with G7f; last, the count of cells drawn. No validate():
+  // V1 is gate 1217_0824's, and the anchors tie the references to it.
   if (want('H')) {
     // The anchors' four numbers as gate 1217_0824 printed them (snapshot 91dc83c19): bias, L1, largest cycle mean,
     // largest texel-frame. A run from another snapshot freezes them again from its own block A, named in its result. A
@@ -1590,6 +1595,7 @@ int main(int argc, char** argv) {
     };
     // C8f's base: O1x's twin (the twins are in `arms` order).
     const size_t o1x = static_cast<size_t>(&arm_named("O1x [OURS-part]") - arms.data());
+    int h_cells = 0;
     for (const Geometry& room : {four[0], four[2]}) {
       const State state = open_state(room);
       const Prepared white = Prepare(state.scene, LightSet::WHITE, room.d24, passes);
@@ -1627,11 +1633,17 @@ int main(int argc, char** argv) {
         const FurnaceSides c8f = furnace_line(state, white, config, furnace[arms.size()], nullptr);
         Invalid(!c8f.upper_frame && !c8f.upper_mean, "   C8f CONTROL (%s): share x 1.01 + fill must FAIL G6 and G7's second clause", cell.c_str());
         const FurnaceSides c2f = furnace_line(state, white, config, furnace[arms.size() + 1], nullptr);
-        Invalid(!c2f.lower, "   C2f CONTROL (%s): light x 0.8 + fill must FAIL the lower side", cell.c_str());
+        Invalid(!c2f.lower_frame, "   C2f CONTROL (%s): light x 0.8 + fill must FAIL the lower side in a texel-frame", cell.c_str());
+        const FurnaceSides c2d = furnace_line(state, white, config, furnace[arms.size() + 2], nullptr);
+        Invalid(!c2d.lower_frame, "   C2d CONTROL (%s): frame 0 x 0.97 + fill must FAIL the lower side in a texel-frame (the MIN blend)", cell.c_str());
         for (size_t i = 0; i < arms.size(); ++i) furnace_line(state, white, config, furnace[i], &arms[i]);
+        ++h_cells;
       }
       if (first_only) break;
     }
+    // Every cell's Invalid lines are its own: a cell not drawn would leave no line, so the cells are counted.
+    const int expected_cells = (first_only ? 2 : 4);
+    Invalid(h_cells == expected_cells, "   H CELLS: %d of %d drawn", h_cells, expected_cells);
   }
 
   // The controls' verdicts across cells.
