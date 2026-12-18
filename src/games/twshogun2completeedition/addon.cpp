@@ -40,6 +40,7 @@
 #include "../twattila/ao_filter.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/engine_tests.hpp"
+#include "../twattila/frame_capture.hpp"
 #include "../twattila/light_bounce.hpp"
 #include "../twattila/device_loss.hpp"
 #include "../twattila/credits.hpp"
@@ -2885,6 +2886,8 @@ bool AttachAddon() {
   twshogun2::vfx_effects::LoadKinds();
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  // Copies of the upgraded frame into an 8-bit texture, done from an 8-bit draw of it (twattila/frame_capture.hpp).
+  twattila::frame_capture::Install(__swap_chain_proxy_vertex_shader_dx11, __frame_capture);
   renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH, &shader_injection);
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
   twattila::draw_dispatch::Use(DLL_PROCESS_ATTACH);
@@ -3079,6 +3082,7 @@ void DetachAddon() {
   twattila::draw_dispatch::Use(DLL_PROCESS_DETACH);
   renodx::mods::shader::Use(DLL_PROCESS_DETACH, custom_shaders, &shader_injection);
   renodx::mods::swapchain::Use(DLL_PROCESS_DETACH, &shader_injection);
+  twattila::frame_capture::Uninstall();
   renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings, nullptr);
   twattila::pass_timing::Uninstall();
 
