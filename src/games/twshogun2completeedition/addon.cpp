@@ -304,7 +304,7 @@ renodx::utils::settings::Setting engine_values_status;
 // PathTracing*, Attila's keys where it has the row): installed when an effect is on at launch, with the helper.
 struct RaySliders {
   float sun_shadows = 0.f;
-  float sun_softness = 0.5f;
+  float sun_softness = twattila::graphics_page::SUN_SOFTNESS_DEFAULT;
   float leaf_light = 0.f;
   float coloured_shadows = 0.f;
   float sprite_shadows = 0.f;
@@ -664,7 +664,7 @@ const Values RAYS_OWN_KEYS = {
     {"RayTracedLocalLights", 1.f},      {"RayTracedUnitsOutOfView", 1.f}, {"RayTracedLeafMicromaps", 1.f},
 };
 const Values RAYS_RESET = {
-    {"RayTracedShadowSoftness", 0.5f},
+    {"RayTracedShadowSoftness", twattila::graphics_page::SUN_SOFTNESS_DEFAULT},
     {"RayTracedLeafLight", 0.f},
     {"RayTracedColouredShadows", 0.f},
     {"RayTracedSpriteShadows", 0.f},
@@ -2216,8 +2216,9 @@ void BuildRuntimeData() {
       ray_toggle("RayTracedSunShadows", &rt_sliders.sun_shadows, "Ray-traced sun shadows",
                  "Sun shadows from rays, with the game's: also where its shadow maps miss things or end.\n"
                  "Faster: the game's Screen Space Shadows off, the rays then alone (grass casts no contact shadows)."),
-      ray_amount("RayTracedShadowSoftness", &rt_sliders.sun_softness, 0.5f, "Ray-traced shadow softness", 0.f, 3.f, "%.2f",
-                 "The sun's size in degrees: shadows softer away from what casts them. 0: sharp.", sun),
+      ray_amount("RayTracedShadowSoftness", &rt_sliders.sun_softness, twattila::graphics_page::SUN_SOFTNESS_DEFAULT,
+                 "Ray-traced shadow softness", 0.f, 3.f, "%.2f",
+                 "The sun's radius in degrees: shadows softer away from what casts them. 0: sharp; 0.27: the real sun.", sun),
       ray_toggle("RayTracedLeafLight", &rt_sliders.leaf_light, "Light through leaves",
                  "Leaves let some sunlight through ray-traced shadows (where they reach past the game's).", sun),
       ray_choice("RayTracedColouredShadows", &rt_sliders.coloured_shadows, 0.f, "Coloured shadows (Experimental)", off_on,
@@ -2842,9 +2843,10 @@ void ConfigureAddon() {
   // Rows saved at an old default cleared once (SettingsRevision 2): Auto Thickness on by default (ATN 2026-11-22) and
   // Texture LOD bias on all textures (on since 2026-11-16, decision 11). 3: the denoiser Built-in (NRD since R-1820).
   // Kept after the [Shogun 2 DLSS] copy above: these raise SettingsRevision past 1, which would skip that copy, and
-  // they clear what it brings in at an old default.
+  // they clear what it brings in at an old default. Then Ray-Traced Shadow Softness at 0.5 (its own revision).
   twattila::graphics_page::ClearSavedRows(2, {"AmbientOcclusionAutoThickness", "LightBounceAutoThickness", "AntiAliasingTextureLodBiasTrilinear"});
   twattila::graphics_page::ClearSavedRows(3, {"RayTracingDenoiser"});
+  twattila::graphics_page::ClearSavedSunSoftness();
 
   configured = true;
 }

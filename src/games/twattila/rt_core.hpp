@@ -52,6 +52,7 @@
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
 #include "./nvapi.hpp"
+#include "./rays_preset.hpp"
 
 // Ray tracing through the DLAA helper, the part any D3D11 game can use (rt_scene.hpp adds the Total War games' passes and
 // settings; Ryse, Expeditions and Shogun 2 use this alone): DXR runs in the 64-bit helper (dlaa_bridge.h v4-v8,
@@ -98,7 +99,7 @@ struct Settings {
   uint32_t ambient_rays = 2;
   bool ambient_quarter = false;  // a quarter of the rays (one pixel of each 2 x 2 traced a frame, in turn)
   bool ambient_alone = false;    // The sun draws' combine (rt_ambient_combine): the rays in place of the game's AO, not on top
-  float sun_softness = 0.5f;  // degrees of the sun's disk (0: hard shadows)
+  float sun_softness = graphics_page::SUN_SOFTNESS_DEFAULT;  // the sun's angular radius in degrees (0: hard shadows)
   float light_size = 0.f;     // the local lights' radius (metres) for soft shadows under Ray Reconstruction (bridge v18)
   // Rays a pixel toward the sun and each light (bridge v18): below 100% render scale with Ray Tracing at Output
   // Resolution the output pixels a render pixel stands for (the ambient's and the reflections' rays likewise).

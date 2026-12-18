@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "../../utils/log.hpp"
+#include "../twattila/rays_preset.hpp"
 #include "./native_state.hpp"
 
 // Ray tracing (Experimental): DXR on a D3D12 device beside the game's D3D11 one. The sharing follows Phantom FX by
@@ -201,7 +202,7 @@ constexpr UINT SUN_TEXELS = 16;
 // Ray-traced sun shadows (Experimental): the HDR addon's sun shadow mask keeps the darker of its shadow map and these
 // (t40). Soft: the sun's disk angular radius (degrees; 0 hard): penumbras from each ray's blocker distance.
 static std::atomic_bool enabled = false;
-static std::atomic<float> sun_softness = 0.5f;
+static std::atomic<float> sun_softness = twattila::graphics_page::SUN_SOFTNESS_DEFAULT;
 // Characters cast ray-traced sun shadows on the world (not on themselves: the game's shadow maps shade them).
 static std::atomic_bool character_shadows = true;
 // Ray-traced ambient occlusion (Experimental): rays around each pixel's normal, as far as the range (UE centimetres);

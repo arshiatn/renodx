@@ -15,13 +15,18 @@ namespace twattila::graphics_page {
 
 using Values = std::vector<std::pair<std::string, float>>;
 
+// Ray-Traced Shadow Softness (the sun's angular radius in degrees): the real sun's, RTXPT's 0.5332 deg wide disk
+// [NV: RTXPT 1.9.0 Rtxpt/Lighting/Distant/SampleProceduralSky.h:84 m_sunAngularDiameterDeg], every row's default and the
+// RT/PT preset's (ATN 2026-12-17, R-1998; 0.5 the rows' and 0.8 the preset's before, both still on the slider).
+constexpr float SUN_SOFTNESS_DEFAULT = 0.2666f;
+
 // ATN's 2026-11-12 settings (their screenshot of Attila's page): the RT/PT preset, and Warhammer III's defaults of what
 // the methods leave (its addon.cpp). A game without one of these rows skips it (UpdateSettings). Torch and Fire Shadow
 // Lights at 128 since the every-preset audit (2026-11-14, ATN's quality rows: +0.10 to +0.19 ms of the helper's GPU in
 // Constantinople's bench, each screen tile still tracing its 32).
 inline const Values RAYS_PRESET = {
     {"RayTracedSunShadows", 1.f},
-    {"RayTracedShadowSoftness", 0.8f},
+    {"RayTracedShadowSoftness", SUN_SOFTNESS_DEFAULT},
     {"RayTracedLeafLight", 1.f},
     {"RayTracedColouredShadows", 1.f},
     {"RayTracedSmokeShadows", 1.f},

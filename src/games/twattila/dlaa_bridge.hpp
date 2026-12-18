@@ -70,7 +70,7 @@ struct TraceRequest {
   uint32_t kept_frames = 0;  // Shared::rt_kept_frames
   float ambient_range = 2.f;
   uint32_t ambient_rays = 2;
-  float sun_softness = 0.f;  // degrees of the sun's disk (0: hard shadows)
+  float sun_softness = 0.f;  // the sun's angular radius in degrees (0: hard shadows)
   uint32_t frame = 0;
   uint32_t width = 0;  // the render size (the textures' top-left)
   uint32_t height = 0;

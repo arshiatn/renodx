@@ -234,7 +234,7 @@ float RtPtValue(std::string_view key) {
 // Ray tracing (ray_tracing.hpp): its sliders; installed when on at launch (its scene's shaders are kept from the start).
 struct RtSliders {
   float sun_shadows = 0.f;
-  float softness = 0.5f;  // degrees of the sun's disk
+  float softness = twattila::graphics_page::SUN_SOFTNESS_DEFAULT;  // the sun's angular radius in degrees
   float replace_sun_maps = 0.f;  // the rays' sun shadow alone in the mask's sun channels (contact_shadows.hpp)
   float casters_out_of_view = 0.f;  // rt_core's cascade capture from the sun's maps (ray_tracing.hpp SceneDraw)
   float skip_sun_maps = 0.f;  // shadow_skip.hpp's Choice
@@ -320,7 +320,7 @@ const PresetValues RAYS_OWN_KEYS = {
 // Built at its first use, after static initialization (RtPtValue).
 const PresetValues& RaysReset() {
   static const PresetValues RAYS_RESET = {
-      {"RayTracedShadowSoftness", 0.5f},
+      {"RayTracedShadowSoftness", twattila::graphics_page::SUN_SOFTNESS_DEFAULT},
       {"RayTracedReplaceShadowMaps", 0.f},
       {"RayTracedUnitsOutOfView", 0.f},
       {"RayTracedSkipSunShadowMaps", 0.f},
@@ -1223,10 +1223,10 @@ void BuildRuntimeData() {
       new renodx::utils::settings::Setting{
           .key = "RayTracedShadowSoftness",
           .binding = &rt_sliders.softness,
-          .default_value = 0.5f,
+          .default_value = twattila::graphics_page::SUN_SOFTNESS_DEFAULT,
           .label = "Ray-Traced Shadow Softness",
           .section = "Ray Tracing (Experimental)",
-          .tooltip = "The sun's size in degrees: shadows softer away from what casts them. 0: sharp.",
+          .tooltip = "The sun's radius in degrees: shadows softer away from what casts them. 0: sharp; 0.27: the real sun.",
           .min = 0.f,
           .max = 3.f,
           .format = "%.2f",
@@ -2383,9 +2383,11 @@ void ConfigureAddon() {
   }
 
   // Rows saved at an old default, cleared once before settings::Use: both Auto Thickness rows off and Texture LOD Bias on
-  // All Textures off (on since ATN 2026-11-22 and 11-17). 2: the denoiser Built-in (NRD since R-1820).
+  // All Textures off (on since ATN 2026-11-22 and 11-17). 2: the denoiser Built-in (NRD since R-1820). Then Ray-Traced
+  // Shadow Softness at 0.5 (its own revision).
   twattila::graphics_page::ClearSavedRows(1, {"ssao_auto_thickness", "light_bounce_auto_thickness", "AntiAliasingTextureLodBiasTrilinear"});
   twattila::graphics_page::ClearSavedRows(2, {"RayTracingDenoiser"});
+  twattila::graphics_page::ClearSavedSunSoftness();
 
   configured = true;
 }

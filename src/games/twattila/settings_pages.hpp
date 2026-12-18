@@ -113,6 +113,16 @@ inline void ClearSavedRows(int revision, std::initializer_list<const char*> keys
   reshade::set_config_value(nullptr, global.c_str(), revision_key, revision);
 }
 
+// Ray-Traced Shadow Softness saved at its old default 0.5 (rays_preset.hpp SUN_SOFTNESS_DEFAULT since), cleared once in
+// every add-on with the row (rt_scene.hpp's, Shogun 2's, Ryse's) under a revision of its own (no other row's revision
+// to wait for); any other saved value is a choice and stays.
+inline void ClearSavedSunSoftness() {
+  ClearSavedRows(1, {"RayTracedShadowSoftness"}, "SunSoftnessRevision", [](const std::string& preset) {
+    float saved = 0.f;
+    return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedShadowSoftness", saved) && saved != 0.5f;
+  });
+}
+
 inline renodx::utils::settings::Setting* Note(const std::string& label, const std::string& section, uint32_t tint, std::function<bool()> shown) {
   return new renodx::utils::settings::Setting{.value_type = renodx::utils::settings::SettingValueType::TEXT,
                                               .label = label,
