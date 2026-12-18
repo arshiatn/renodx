@@ -886,6 +886,7 @@
 - [x] 12-18 14:1x: R-2275: a7de8016e, 8 builds exit 0; 2 one-hunk conflicts; merge after speed gate; R-2276: Tales in-process history + tooltips queued Owner: coord.
 - [x] 12-18 14:2x: R-2277: 1 MUST: seed proof by CPU GetHash, not S : F; FROZEN_1218d Fable API; R-2254: seed lane running with the CPU hash proof Owner: coord.
 - [x] 12-18 14:2x: R-2278: rev 10.3 small fold (API when a cap frees); J5 on 10.3; R-2279: R-2042 0e013ece3: only the known W4 left; merge after speed gate; R-2242: Opus check running; R-2272: Opus check running Owner: coord.
+- [x] 12-18 14:2x: R-2280: bars rev 2 copied, self-tests pass; Q-B = NVIDIA whole-frame trigger; Opus check queued; R-2278: rev 10.3 Fable API ($20 cap) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
