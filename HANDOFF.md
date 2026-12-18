@@ -818,6 +818,7 @@
 - [x] 12-18 10:5x: R-1613: judge F-25 re-freeze 610D8A06 at 10:49 (Fable; 418 cases 0 BAD, 183 mutants killed, Medium+ word for word); Opus delta check R-2127; R-1974: v3 census3 0c7560d7a pushed, step 3b read, gate3 holds; builds + job blocked on the census3 fill in r1974_commits3.json (permission check denied the lane; ATN asked; R-2128) Owner: coord.
 - [x] 12-18 10:5x: R-2088: G1 rev 2 dcf26081 written (all Fable MUSTs folded; 3 not taken with evidence: the sibling's k + f instead of a linear fold, one-frame receiver advance, one copy per mesh); Opus check R-2129; code lane I0 + S4 R-2130; NV4 PARKED R-2131 Owner: coord.
 - [x] 12-18 10:5x: R-2103: B2 re-run h1_b2r2070_1218_1047 ALL PASS 10:52 (8 bars, 4 VOID controls PASS, the 4 known RR mirror FAILs accepted per R-2063); WARP B2-form still owed (optional, CPU-heavy) Owner: coord.
+- [x] 12-18 10:5x: R-1942: Opus J4 check 392accb5 PASS WITH CHANGES 0 MUST (rev 9.1 needs no fifth freeze for 5.4; S1-S3 -> R-2132; lean_run.py set read-only cb757f35); R-1968: job_1218_1052: 12 PASS, 1 FAIL (C2b rebake F share not 200 / 202 > T 127 / 129); diag lane R-2133 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
