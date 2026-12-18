@@ -65,6 +65,7 @@
 #include "./engine_code.hpp"
 #include "./engine_tests.hpp"
 #include "./feature_settings.hpp"
+#include "./frame_capture.hpp"
 #include "./credits.hpp"
 #include "./grass_fade.hpp"
 #include "./graphics_page.hpp"
@@ -4668,6 +4669,10 @@ bool AttachAddon() {
     reshade::register_event<reshade::addon_event::destroy_resource>(OnDestroyPresentPicture);
     reshade::register_event<reshade::addon_event::update_texture_region>(OnUpdateOverlay);
   }
+  // Copies of the upgraded frame into an 8-bit texture (the 64-bit loader's test pictures: a staging copy of the picture
+  // read on the CPU, R-2267), done from an 8-bit draw of it. After OnCopyPresentPicture (the picture's clone is on when
+  // it looks), before swapchain::Use (frame_capture.hpp).
+  twattila::frame_capture::Install(__swap_chain_proxy_vertex_shader_dx11, __frame_capture);
   // A bench's live env keys bump the pool's env generation; its mt_trace key opens one pool trace window.
   twattila::test_hooks::Install(&settings, true, "[Total War]",
                                 {.env_changed = [] { return worker_env_generation.fetch_add(1, std::memory_order_relaxed) + 1; },
@@ -4881,6 +4886,7 @@ void DetachAddon() {
     // after it).
     twattila::attila64_plugin_link::Uninstall();
   }
+  twattila::frame_capture::Uninstall();
   twattila::cpu_sets::Stop();
   twattila::test_hooks::Uninstall();
   twattila::pass_timing::Uninstall();
