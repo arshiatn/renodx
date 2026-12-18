@@ -14,7 +14,7 @@ struct LightBounceConstants {
   float steps;      // samples per side of a slice
   float slices;     // directions around the view vector
   float scale;      // a trace texel covers scale x scale pixels (1 full, 2 half, 4 quarter, 8 eighth resolution)
-  float history;    // share of the last frames' bounce kept (0: none, the noise the same every frame)
+  float history;    // share of the last frames' bounce kept (0: none; Temporal Smoothing off or Ray Reconstruction)
   float frame;      // the noise's frame, 0-63
   float bounces;    // Multi-Bounce: the last frame's bounce x albedo the prepare adds to the light, its share (0: off)
   float checkerboard;  // 1: with history, every other 16 x 16 block of texels traced each frame
