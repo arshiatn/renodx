@@ -889,6 +889,7 @@
 - [x] 12-18 14:2x: R-2280: bars rev 2 copied, self-tests pass; Q-B = NVIDIA whole-frame trigger; Opus check queued; R-2278: rev 10.3 Fable API ($20 cap) Owner: coord.
 - [x] 12-18 14:3x: R-2266: batch ~5 h 05 min; R-2205 as D3D11 Time Each Pass (no GPU Trace on D3D11) Owner: coord.
 - [x] 12-18 14:3x: R-2280: Opus check running Owner: coord.
+- [x] 12-18 14:4x: R-2265: tool built + CPU-tested (56 self-test cases, 9 / 9 mutants); SGPILOT last in timing chain 37177031, dry exit 0; gates after pilot_verdict.json (R-2283..R-2286); R-2254: UV seed 1 chosen by the CPU GetHash census (proof 0AD29D34), harness 6D45584B, job 26D33A6E dry exit 0; -Run after FROZEN_1218d + its check (R-2281) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
