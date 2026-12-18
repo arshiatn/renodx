@@ -824,6 +824,7 @@
 - [x] 12-18 11:0x: R-2015: torch_turn pan (amendment 1) results_1218_1037 VERDICT VALID: temporal noise old 0.00374 -> new 0.00298 (-121.6 SE, NEW BETTER), edge error 0.00513 -> 0.00476 (-25.9 SE, NEW BETTER), |bias| SAME (+4.0 SE); V6 stage: RR uses the vectors; next R-2015 ns in the R-2080 no-agent window Owner: coord.
 - [x] 12-18 11:0x: R-2033: fold R-2108 done: helper r2033_rough 0e0fd043a (exe 29f10908, 178 / 178 headers = 21b51155e), add-on r2033_rough_addon 28cb3f445 (amd64 twattila 9a423fd8 / twrome2 ff010aa5 / twthrones 623eb21e; x86 748d2a6c / c0fe81a1 / 4c2bf847); MUST-1 speed gate (R-2107) now runs on 0e0fd043a; merge both in one round after it Owner: coord.
 - [x] 12-18 11:0x: R-1994: Opus A1 + H1 check A0A3C96D MERGE WITH CHANGES: M1 / M2 -> A1 lane (R-2137), M3 [OURS-H1R] + design 2.5 -> H1 lane (R-2138), Q14 to ATN (R-2139); KV sound; .guides with Half intended; T0a bound right Owner: coord.
+- [x] 12-18 11:0x: R-1942: rev 9.2 ab6e0b84 (Fable 11:05): S1 corrected, K2-MAP case + MUTANT_ID_PLACE_HOLDS_ONE + id-0 line (+ [OURS] MUTANT_ID_COUNTER_FROM_ZERO, kept), census replay dropped, (b)'s judged count waits for new data; block copy 7d11822f; Opus glance R-2140 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
