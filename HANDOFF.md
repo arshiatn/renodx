@@ -826,6 +826,7 @@
 - [x] 12-18 11:0x: R-1994: Opus A1 + H1 check A0A3C96D MERGE WITH CHANGES: M1 / M2 -> A1 lane (R-2137), M3 [OURS-H1R] + design 2.5 -> H1 lane (R-2138), Q14 to ATN (R-2139); KV sound; .guides with Half intended; T0a bound right Owner: coord.
 - [x] 12-18 11:0x: R-1942: rev 9.2 ab6e0b84 (Fable 11:05): S1 corrected, K2-MAP case + MUTANT_ID_PLACE_HOLDS_ONE + id-0 line (+ [OURS] MUTANT_ID_COUNTER_FROM_ZERO, kept), census replay dropped, (b)'s judged count waits for new data; block copy 7d11822f; Opus glance R-2140 Owner: coord.
 - [x] 12-18 11:1x: R-1996: ATN 11:1x answered the 10:3x report: all picks except notes on Q5-C (why not (c) directly?), Q4 (a + d), Q8, Q9, Q-G1b (all by code), Q11, Q13 (truths before the denoiser, memory); R-2141..R-2145 Owner: coord.
+- [x] 12-18 11:1x: R-2012: add3 a52e66a1 frozen 11:11 (Fable; replaces add2's T9 row + m14; all 8 MUSTs; Q-1 / Q-2 tags); Opus check R-2146 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
