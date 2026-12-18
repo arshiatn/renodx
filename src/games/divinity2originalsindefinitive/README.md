@@ -282,6 +282,15 @@ Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game)
 (Experimental) is now Basic by default: Path Tracing's ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier.
 A row saved at Off is cleared once; a saved Raytraced stays. Ray Tracing Denoiser is unchanged (NRD by default).
 
+Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game): Ray-Traced AO Rate has a third
+value, Half Resolution (NVIDIA): NVIDIA's ray-traced AO (RTXPT), one ray for every 2 x 2 pixels (here from the
+depth's surface directions for now), cleaned over neighbours and frames; it needs the new helper (older helpers
+run it as Quarter). AO under Ray Reconstruction is removed: under Ray Reconstruction the AO always keeps Light
+History, as in NVIDIA's samples; a saved REBLUR is ignored. Ray-Traced AO Range defaults to NVIDIA's 50 m (was
+6 m; a row saved at 6 m is cleared once; 6 m and less stay on the row) and goes up to NVIDIA's 200 m (was 10 m;
+older helpers stop at 100 m). Path-Traced AO looks as far for what blocks its sky (at most the Light Bounce's
+range).
+
 ## Data runs and installing
 
 - **Trace One Frame** (Advanced, Debug), `renodx_trace_now` next to the exe or
