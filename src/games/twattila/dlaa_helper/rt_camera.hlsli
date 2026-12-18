@@ -83,7 +83,7 @@ RWTexture2D<float4> ambient_positions : register(u30);  // the last trace's posi
 Texture2DArray<float4> previous_positions : register(t11);
 static const uint PATH_AMBIENT_KEPT = 65536u;  // path_flags in the trace (the paths' PATH_PERMUTE: another request's word)
 
-// The last trace's position (view depth in w) at its pixel.
+// The last trace's position (its distance from the camera in w, ..\rt_positions.cs_5_0.hlsl) at its pixel.
 float4 LastTracePosition(uint2 pixel) {
   return ((path_flags & PATH_AMBIENT_KEPT) != 0u) ? previous_positions[uint3(pixel, previous_positions_slice)] : ambient_positions[pixel];
 }

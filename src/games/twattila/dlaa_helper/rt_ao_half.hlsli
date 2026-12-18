@@ -19,7 +19,7 @@
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
 
-// b2 (rt_d3d12.hpp AoHalfConstants): the chain's own last camera (its state, not the trace's history's), the half grid,
+// b2 (rt_d3d12.hpp Trace's ao_constants): the chain's own last camera (its state, not the trace's history's), the half grid,
 // the form's bits.
 cbuffer AoHalf : register(b2) {
   float4 ao_previous_view_projection[4];  // the registers as sent when the chain last ran

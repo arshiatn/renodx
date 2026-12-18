@@ -1414,11 +1414,23 @@ class RtScene12 {
       lights_bounce_pipeline_.Reset();
     }
     // RT AO at Half Resolution (NVIDIA)'s passes (R-1994: rt_ao_half with its DXR 1.2 build where Dxr12(), rt_ao_spatial,
-    // rt_ao_temporal). None: a request that asks for it runs its own form (the add-on's RT_AMBIENT_QUARTER beside the bit).
-    if (!((dxr12_ ? MakePso(RT_AO_HALF_OMM, sizeof(RT_AO_HALF_OMM), &ao_half_pipelines_[0]) : MakePso(RT_AO_HALF, sizeof(RT_AO_HALF), &ao_half_pipelines_[0]))
-          && MakePso(RT_AO_SPATIAL, sizeof(RT_AO_SPATIAL), &ao_half_pipelines_[1])
-          && MakePso(RT_AO_TEMPORAL, sizeof(RT_AO_TEMPORAL), &ao_half_pipelines_[2]))) {
-      ao_half_pipelines_ = {};
+    // rt_ao_temporal). None: a request that asks for it runs its own form (the add-on's RT_AMBIENT_QUARTER beside the bit),
+    // the failure said on the ready line.
+    const std::array<std::pair<const char*, D3D12_SHADER_BYTECODE>, 3> ao_half_passes = {{
+        {"rt_ao_half", (dxr12_ ? D3D12_SHADER_BYTECODE{RT_AO_HALF_OMM, sizeof(RT_AO_HALF_OMM)} : D3D12_SHADER_BYTECODE{RT_AO_HALF, sizeof(RT_AO_HALF)})},
+        {"rt_ao_spatial", {RT_AO_SPATIAL, sizeof(RT_AO_SPATIAL)}},
+        {"rt_ao_temporal", {RT_AO_TEMPORAL, sizeof(RT_AO_TEMPORAL)}},
+    }};
+    std::string ao_half_note;
+    for (size_t pass = 0; pass < ao_half_passes.size(); ++pass) {
+      const auto& [name, code] = ao_half_passes[pass];
+      HRESULT made = S_OK;
+      if (!MakePso(code.pShaderBytecode, code.BytecodeLength, &ao_half_pipelines_[pass], &made)) {
+        ao_half_pipelines_ = {};
+        ao_half_note = std::format("\n[TW ray tracing] RT AO at Half Resolution (NVIDIA): {}'s pipeline failed (0x{:08X}): its requests run their own form.",
+                                   name, static_cast<uint32_t>(made));
+        break;
+      }
     }
     // Lean Reuse's and Near Reuse's builds (REUSE_LEAN, REUSE_NEAR; none: its switch does nothing).
     if (!(dxr12_ ? MakePso(RT_REUSE_LEAN_OMM, sizeof(RT_REUSE_LEAN_OMM), &reuse_lean_pipeline_)
@@ -1849,6 +1861,7 @@ class RtScene12 {
                                 ms(di_took));
 #endif
     slow_report_ += probe_note;
+    slow_report_ += ao_half_note;
     slow_report_ += drawn_grass_release_note;
 #if defined(RENODX_AFTERMATH)
     slow_report_ += aftermath_note;
@@ -12623,7 +12636,9 @@ class RtScene12 {
       const std::string_view numbers = (form.size() < value.size()) ? value.substr(form.size() + 1) : std::string_view{};
       const size_t range_at = numbers.find(',');
       std::from_chars(numbers.data(), numbers.data() + std::min(range_at, numbers.size()), test.rays);
-      if (range_at != std::string_view::npos) std::from_chars(numbers.data() + range_at + 1, numbers.data() + numbers.size(), test.range);
+      if (range_at != std::string_view::npos) {
+        std::from_chars(numbers.data() + range_at + 1, numbers.data() + numbers.size(), test.range);
+      }
       test.on = form == "every" || form == "quarter" || form == "half" || form == "truth";
       test.quarter = (form == "quarter") ? dlaa_bridge::RT_AMBIENT_QUARTER : 0u;
       test.half = form == "half";
@@ -12665,11 +12680,15 @@ class RtScene12 {
         }
       }
     }
-    if (ao_half) ao_half_used_ = frame;
+    if (ao_half) {
+      ao_half_used_ = frame;
+    }
     // Its normal: the G-buffer's where the request carries this frame's guides (RT_SCENE_AO_GUIDES, R-1994 4.2 step 0, not
     // rt_guides: that stays Coloured Shadows' last frame's albedo; t12 bound as the paths bind it), else the depth's (OURS-5).
     const bool ao_guides = ao_half && guide_normals_ && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_GUIDES) != 0;
-    if (ao_guides) textures.emplace_back(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (ao_guides) {
+      textures.emplace_back(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
     // Their places in the last trace's list (the addon orders them by importance each frame; the same position and
     // reach: the same light), a byte each after the colours (255: new).
     std::array<uint8_t, dlaa_bridge::RT_ALL_LIGHTS> light_previous = {};
@@ -13249,18 +13268,17 @@ class RtScene12 {
         // (NVIDIA): the sun's part alone, then its chain in the ambient's place (the profile's ambient time).
         list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1] | TRACE_PART_SUN, 1);
         list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
-        if (profiling_) ProfileStamp(list, slot_index, 0);
+        if (profiling_) {
+          ProfileStamp(list, slot_index, 0);
+        }
         if (ao_half) {
           list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1], 1);
           // Its history (4.5) [OURS-10]: the chain ran the frame before at this trace size, and both cameras pass the NRD
-          // wrapper's rigid-view check (nrd_d3d12.hpp Run: row 3 of unit length within 0.01), which C' assumes (S7); else
-          // none this frame, RTXPT's first frame (a refusal said once). The truth form keeps none.
-          const auto rigid = [](const float* registers) {
-            return std::abs((registers[12] * registers[12]) + (registers[13] * registers[13]) + (registers[14] * registers[14]) - 1.f) <= 0.010001825f;
-          };
+          // wrapper's rigid-view check (nrd_d3d12.hpp RigidView), which C' assumes (S7); else none this frame, RTXPT's first
+          // frame (a refusal said once). The truth form keeps none.
           const std::array<uint32_t, 2> trace_size = {shared.rt_width, shared.rt_height};
           const bool continued = !ao_test.truth && ao_half_frame_ != UINT32_MAX && ao_half_frame_ + 1 == frame && ao_half_size_ == trace_size;
-          const bool cameras_rigid = rigid(shared.rt_view_projection) && rigid(ao_half_view_projection_.data());
+          const bool cameras_rigid = RigidView(shared.rt_view_projection) && RigidView(ao_half_view_projection_.data());
           if (static bool said = false; continued && !cameras_rigid && !std::exchange(said, true)) {
             slow_report_ += std::format("{}[TW ray tracing] RT AO at Half Resolution: frame {}'s camera registers fail the rigid-view check (row 3 not "
                                         "of unit length): no history on such frames (said once).",
@@ -13284,13 +13302,14 @@ class RtScene12 {
           ao_constants[18] = ((continued && cameras_rigid) ? AO_FORM_HISTORY : 0u) | ((ao_half_parity_ != 0) ? AO_FORM_PARITY : 0u)
                              | (ao_guides ? AO_FORM_GUIDES : 0u) | (ao_moved ? AO_FORM_MOTION : 0u) | (ao_test.truth ? AO_FORM_TRUTH : 0u);
           list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(ao_constants.size()), ao_constants.data(), 0);
-          Mark(list, L"AO half");
+          Mark(list, L"AO half trace");
           list->SetPipelineState(ao_half_pipelines_[0].Get());
           if (ao_test.truth) {
             list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
           } else {
             list->Dispatch((half_width + 7) / 8, (half_height + 7) / 8, 1);
             list->ResourceBarrier(1, &uav_barrier);
+            Mark(list, L"AO half spatial");
             list->SetPipelineState(ao_half_pipelines_[1].Get());
             list->Dispatch((half_width + 7) / 8, (half_height + 7) / 8, 1);
             list->ResourceBarrier(1, &uav_barrier);
@@ -13299,6 +13318,7 @@ class RtScene12 {
               motion_read = Transition(ao_motion, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
               list->ResourceBarrier(1, &motion_read);
             }
+            Mark(list, L"AO half temporal");
             list->SetPipelineState(ao_half_pipelines_[2].Get());
             list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
             if (ao_moved) {
@@ -13315,7 +13335,9 @@ class RtScene12 {
           list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1] | TRACE_PART_AMBIENT, 1);
           list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
         }
-        if (profiling_) ProfileStamp(list, slot_index, 1);
+        if (profiling_) {
+          ProfileStamp(list, slot_index, 1);
+        }
         list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1], 1);
       } else {
         list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
@@ -13498,8 +13520,8 @@ class RtScene12 {
       list->ResourceBarrier(1, &motion_read);
     }
 #endif
-    // RT AO at Half Resolution (NVIDIA) is its own denoiser (RTXPT runs no NRD on its AO): not off (the add-on's filters
-    // stay off).
+    // RT AO at Half Resolution (NVIDIA) is its own denoiser [NV: AORenderer.cpp:280-303, IntroSample.cpp:186-189; RTXPT
+    // runs no other AO denoiser]: not off (the add-on's filters stay off).
     if (ambient_by_nrd && (rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0) {
       NoteNrd(dlaa_bridge::RT_NRD_OFF_AMBIENT, nrd_ambient_ran || ao_half);
     }

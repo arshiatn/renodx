@@ -20,7 +20,7 @@
 // A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
 #include "./rt_ao_half.hlsli"
 
-static const uint DIM_AO_HALF = 45u << 12;  // rt_scene.hlsli's DIM_* (45: the next free kind): ray x 2 + 0 / 1
+static const uint DIM_AO_HALF = 45u << 12;  // rt_scene.hlsli's DIM_* (45: reserved there for it): ray x 2 + 0 / 1
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -42,8 +42,13 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(CONTROL_AO_HALF_DEPTH_NORMAL)
   const float3 normal = SurfaceNormal(int2(pixel), position);
 #else
-  const float3 guide = guide_normals[pixel].xyz;
-  const float3 normal = ((ao_form & AO_GUIDES) != 0u && dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(int2(pixel), position);
+  // t12 read only where the request bound it (AO_GUIDES): a real branch, no speculated load.
+  float3 guide = (float3)0.f;
+  [branch]
+  if ((ao_form & AO_GUIDES) != 0u) {
+    guide = guide_normals[pixel].xyz;
+  }
+  const float3 normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(int2(pixel), position);
 #endif
 #if defined(CONTROL_AO_HALF_START_NV)
   const float3 origin = position.xyz + normal * 0.01f;

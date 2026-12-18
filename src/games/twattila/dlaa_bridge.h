@@ -432,7 +432,7 @@ constexpr uint32_t RT_SCENE_GRASS_NEAREST_BLOCKER = 32;
 constexpr uint32_t RT_SCENE_AO_HIT_DISTANCE = 64;
 // RT AO Rate Half Resolution (NVIDIA) (R-1994): RTXPT's RT AO, one ray a half-resolution texel, its spatial filter and its
 // temporal upscale (dlaa_helper/rt_ao_half.hlsli). The add-on sends RT_AMBIENT_QUARTER with it: older helpers ignore this
-// bit and run Quarter.
+// bit and run Quarter [OURS-11: an older helper runs its nearest form].
 constexpr uint32_t RT_SCENE_AO_HALF = 128;
 // With RT_SCENE_AO_HALF: this frame's G-buffer guides were written before this trace request (the trace point's, or the
 // sun light draws' where the trace runs there). Not `rt_guides`: on trace requests that keeps the last bounce or
