@@ -28,7 +28,9 @@
 //    After CS3's data (bars_should1.md 13:20; CS3 kept): S1-3' its P2 (G's inputs) == P2 on the game's bytes, bit for
 //    bit; CS3' at G's inputs with cb12 at 1/3 it differs from that P2. After data 2 (13:38; all kept): S1-3'' its P1
 //    (t51 unbound, where the diffuse ambient and so view_share's AO / projected reads enter) == G bit for bit; CS3''
-//    with cb12 at 1/3 it differs from that P1.
+//    with cb12 at 1/3 it differs from that P1. After data 3 (14:15, a tightening): on rows whose patch has only
+//    projected / whole reads (they cancel at any cb12) the control is CSM, view_share's Patch without whole textures
+//    drawn at P1 with cb12 at 1/3, which differs from that P1; their cb12 controls print as INFO.
 // Synthetic inputs (procedural, the same at every draw of a row): G-buffer 1 a normal over the sphere, 2 the colour in
 // [0, 1], 3 x / y / z / w in [0, 1] (1-3 R8G8B8A8_UNORM), 4 the depth in (0.05, 0.95) (R32_FLOAT: .x alone read); s_ssao in [0.2, 1]; the six cube colours distinct and
 // positive; g_apply_environment_specular 0 (class A's environment specular, x G-buffer 3 .xyz, left out); other
@@ -1295,13 +1297,24 @@ int main(int argc, char** argv) {
     const auto base_shader = Shader(base.code);
     const auto mutant_shader = Shader(mutant.code);
     // SHOULD 1 (S1-3): the PA rows' runtime chain, view_share's patch first, drawn at 100% (cb12 unbound).
-    const auto shared = is_pa ? Shared(code, row.hash, view_shares[row.game]).code : code;
+    const auto shared_patch = is_pa ? Shared(code, row.hash, view_shares[row.game]) : view_share_patch::Patched{.code = code};
+    const auto& shared = shared_patch.code;
     const bool view_shared = shared != code;
     const auto shared_fix = Chain(shared, row.colour_register, row.sites, false, row.shadowless, row.lobe_reads);
     const auto shared_shader = Shader(shared_fix.code);
+    // After data 3 (bars_should1.md 14:15): a row whose patch has only projected / whole reads cancels at any cb12, so
+    // its control is CSM: view_share's Patch without whole textures (the projected read's x cb12.xy without the whole
+    // read's / cb12.xy), drawn at P1.
+    const bool cancelling = view_shared && shared_patch.ndc == 0 && shared_patch.region == 0 && shared_patch.offset == 0;
+    ViewShare no_whole = view_shares[row.game];
+    no_whole.whole.clear();
+    const auto mutant_patch = cancelling ? Shared(code, row.hash, no_whole) : view_share_patch::Patched{.code = code};
+    const bool mutant_ok = !cancelling || (mutant_patch.whole == 0 && mutant_patch.projected > 0 && mutant_patch.code != shared);
+    const auto mutant_share_shader = Shader(Chain(mutant_patch.code, row.colour_register, row.sites, false, row.shadowless, row.lobe_reads).code);
     // CS3 binds cb12: a frame of the game's own at b12 would be a setup failure.
     const bool share_slot_free = std::ranges::none_of(frame.buffers, [](const Buffer& buffer) { return buffer.slot == view_share_patch::SLOT; });
-    if (!game_shader || !fix_shader || !base_shader || !mutant_shader || !fix.ambient || !shared_shader || !shared_fix.ambient) {
+    if (!game_shader || !fix_shader || !base_shader || !mutant_shader || !fix.ambient || !shared_shader || !shared_fix.ambient
+        || !mutant_share_shader) {
       std::printf("%s %08X: a shader not created or the fix not patched: FAIL\n", row.game.c_str(), row.hash);
       ++failures;
       continue;
@@ -1316,7 +1329,8 @@ int main(int argc, char** argv) {
       uint64_t c1_w2_pixels = 0, c1_w2_apart = 0, c3_w2 = 0, c2_w1 = 0, c2_w2_one_read = 0, c2_w2_two_reads = 0, ph_half_cubes = 0;
       // SHOULD 1: S1-3's two comparisons, CS3; after its data (bars_should1.md): S1-3' and CS3' at G's inputs; after
       // data 2: S1-3'' and CS3'' at P1.
-      uint64_t shared_gc = 0, shared_game = 0, cs3 = 0, shared_p2_apart = 0, cs3_g = 0, shared_p1_apart = 0, cs3_p1 = 0;
+      // After data 3: CSM, the cancelling rows' mutant control at P1.
+      uint64_t shared_gc = 0, shared_game = 0, cs3 = 0, shared_p2_apart = 0, cs3_g = 0, shared_p1_apart = 0, cs3_p1 = 0, csm = 0;
       Linear w3, w4, written_w3, written_w4, prediction_p2s, prediction_p2, c1_w3, c3_w3, c2_w3, c2_w4;
       for (UINT first_row = 0; first_row < H; first_row += BAND) {
         References x;
@@ -1361,6 +1375,9 @@ int main(int argc, char** argv) {
                                   shared_p2));
             Add(&cs3_p1, BitsApart(Draw(frame, targets, shared_shader.Get(), {.hdr = hdr, .render_share = 1.f / 3.f}, first_row), shared_p1));
           }
+          if (cancelling && mutant_ok && share_slot_free) {
+            Add(&csm, BitsApart(Draw(frame, targets, mutant_share_shader.Get(), {.hdr = hdr, .render_share = 1.f / 3.f}, first_row), shared_p1));
+          }
         }
         // One cube read (class A): no sheen, so Dd = G - Gc (Gs taken as G). Its G-buffer 3 .xyz is its specular colour
         // too (B6DA03C5 L727: the sun's specular x .xyz), so G-buffer 3 .x = 0 takes more than a sheen there; that form
@@ -1398,29 +1415,35 @@ int main(int argc, char** argv) {
                               written_w3.outside, written_w4.outside, ph_half_cubes);
       }
       const bool qualified = !clamped || 2 * w3.qualified >= w3.pixels;
-      const bool setup_ok = bad == 0 && qualified && diffuse_values > 0 && (!is_pa || !view_shared || share_slot_free);
+      const bool setup_ok = bad == 0 && qualified && diffuse_values > 0 && (!is_pa || !view_shared || share_slot_free) && mutant_ok;
       std::string controls;
       bool c1_ok = true, c2_ok = true, c3_ok = true, should1_ok = true;
       if (is_pa) {
         c1_ok = c1_w2_pixels > 0 && c1_w2_apart == c1_w2_pixels && c1_w3.outside > 0;
         c3_ok = c3_w2 > 0 && c3_w3.outside > 0;
-        // CS3 as written stays in the verdict; S1-3' / CS3' (after CS3's data) and S1-3'' / CS3'' (after data 2) beside
-        // it, in the verdict too.
+        // The cb12 controls CS3 (as written), CS3' (after CS3's data) and CS3'' (after data 2) are the verdict's on rows
+        // whose patch can move the output; on the cancelling rows (after data 3) CSM is, the cb12 ones INFO.
         const bool cs3_g_ok = !view_shared || cs3_g > 0;
         const bool cs3_p1_ok = !view_shared || cs3_p1 > 0;
-        should1_ok = shared_gc == 0 && shared_game == 0 && (!view_shared || cs3 > 0) && shared_p2_apart == 0 && cs3_g_ok
-                     && shared_p1_apart == 0 && cs3_p1_ok;
-        const std::string cs3_text = !view_shared       ? std::string("none (view_share's patch leaves the game's bytes)")
-                                     : share_slot_free ? std::format("{} apart, {}; CS3' at G's inputs vs P2: {} apart, {}; CS3'' at P1 vs "
-                                                                     "P1: {} apart, {}",
-                                                                     cs3, (cs3 > 0) ? "fails" : "FAIL (does not fail)", cs3_g,
-                                                                     cs3_g_ok ? "fails" : "FAIL (does not fail)", cs3_p1,
-                                                                     cs3_p1_ok ? "fails" : "FAIL (does not fail)")
-                                                       : std::string("SETUP FAIL (the frame's own constant buffer at b12)");
+        const bool cb12_ok = (!view_shared || cs3 > 0) && cs3_g_ok && cs3_p1_ok;
+        const bool csm_ok = mutant_ok && csm > 0;
+        should1_ok = shared_gc == 0 && shared_game == 0 && shared_p2_apart == 0 && shared_p1_apart == 0
+                     && (cancelling ? csm_ok : cb12_ok);
+        const std::string cb12_text = std::format("CS3 cb12 at 1/3 vs Gc {} apart; CS3' at G's inputs vs P2 {} apart; CS3'' at P1 vs P1 {} "
+                                                  "apart",
+                                                  cs3, cs3_g, cs3_p1);
+        const std::string cs3_text =
+            !view_shared       ? std::string("none (view_share's patch leaves the game's bytes)")
+            : !share_slot_free ? std::string("SETUP FAIL (the frame's own constant buffer at b12)")
+            : cancelling       ? std::format("CSM (view_share's patch without whole textures: {} projected, {} whole reads{}) at P1, cb12 at "
+                                             "1/3, vs P1: {} apart, {}; INFO (they cancel here): {}",
+                                             mutant_patch.projected, mutant_patch.whole, mutant_ok ? "" : ", SETUP FAIL", csm,
+                                             csm_ok ? "fails" : "FAIL (does not fail)", cb12_text)
+                               : std::format("{}: {}", cb12_text, cb12_ok ? "fail" : "FAIL (one does not fail)");
         controls = std::format("; C1 -Base: W2 {} of {} diffuse pixels apart, W3 {} outside: {}; prediction (-Base P2s / P2 = Gs): {} / {} outside "
                                "(of {} / {}); C3 sites 0: W2 {} apart, W3 {} outside: {}; SHOULD 1 view_share first: P2s vs Gc {} apart, "
                                "vs the chain on the game's bytes {} apart; S1-3' P2 vs the chain on the game's bytes {} apart; S1-3'' P1 "
-                               "vs G {} apart; CS3 cb12 at 1/3 vs Gc: {}: {}",
+                               "vs G {} apart; controls: {}: {}",
                                c1_w2_apart, c1_w2_pixels, c1_w3.outside, c1_ok ? "fails as predicted" : "FAIL (does not fail)", prediction_p2s.outside,
                                prediction_p2.outside, prediction_p2s.judged, prediction_p2.judged, c3_w2, c3_w3.outside,
                                c3_ok ? "fails" : "FAIL (does not fail)", shared_gc, shared_game, shared_p2_apart, shared_p1_apart, cs3_text,
