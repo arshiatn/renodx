@@ -328,7 +328,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
 }  // namespace internal
 
 // The host's full-screen vertex shader (its swap chain proxy's: SV_POSITION, TEXCOORD0) and its frame_capture.ps_5_0
-// (frame_capture.hlsli), kept while installed. Before the host's swapchain::Use (see the order above).
+// (frame_capture.hlsli), kept while installed. Before or after the host's swapchain::Use: see the order above.
 inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_t> pixel_code) {
   {
     const std::unique_lock lock(internal::runtime.mutex);
