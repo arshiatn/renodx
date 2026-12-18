@@ -307,11 +307,9 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
                "Keeps Temporal Smoothing's old shading off outlines (no thin halos).\n"
                "Outlines can shimmer a little more.",
                [data] { return data->ssao_mode >= 1.f && data->ssao_temporal != 0.f; }),
-        // ao_filter.hpp Update leaves the AO's noise to Ray Reconstruction; ao_pass.hpp's own targets (AO_SCALES) keep
-        // their denoiser under it.
         toggle("ssao_denoise", &data->ssao_denoise, "Denoiser", AO_SECTION,
-               std::string("Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.")
-                   + (AO_SCALES ? "" : "\nNot used under Ray Reconstruction."),
+               "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.\n"
+               "Not used under Ray Reconstruction.",
                ao_enabled),
     });
   }
