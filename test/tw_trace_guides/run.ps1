@@ -10,7 +10,7 @@
 # Needs a twattila build's include folder (-Include, by default build\twattila.include). The programs in -OutDir (by
 # default the maintainer's excluded folder tools\tw\testbin\tw_trace_guides). On the GPU under a shared ticket of
 # tools\tw's GPU lock at 3840 x 2160; -Warp (or RENODX_TW_TEST_WARP=1): WARP, no ticket; -NoLock: the caller holds it.
-# Builds wait for 12 GB free RAM and fewer than 4 clang-cl / cl (polled each 60 s, 30 min at most); runs need 7 GB.
+# Builds wait for 12 GB free RAM and no other clang-cl / cl on the PC (polled each 60 s, 30 min at most); runs need 7 GB.
 param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock,
       [switch]$Mutants, [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
@@ -34,7 +34,7 @@ function Wait-Floor([double]$Gb, [bool]$Build) {
   for ($minute = 0; $minute -le 30; ++$minute) {
     $free = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
     $compilers = @(Get-Process clang-cl, cl -ErrorAction SilentlyContinue).Count
-    if ($free -ge $Gb -and (-not $Build -or $compilers -lt 4)) { return }
+    if ($free -ge $Gb -and (-not $Build -or $compilers -eq 0)) { return }
     Write-Host ("waiting: free RAM {0:N1} GB (floor {1}), {2} clang-cl / cl" -f $free, $Gb, $compilers)
     Start-Sleep -Seconds 60
   }
