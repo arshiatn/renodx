@@ -860,6 +860,7 @@
 - [x] 12-18 12:2x: R-2216: R-1613 judge r2 delta re-check 0 MUST; set FD1FF2D5 / C688A0A4 can be pinned; R-2217: rev 3.2 takes pick (B): BAKE whole in the merge (queued); R-2218: judge fixes at the rev 3.2 re-freeze (Fable, API first) Owner: coord.
 - [x] 12-18 12:2x: R-2219: dlss_gaps 977c1ea9 built (912D16E7 / 238F27C2), R6 cleared; merge after the sun A/B; R-2220: coverage_gate 9ADECCEB: G3 vanilla + TDD union, TDD control; PASS 41 / ALLOWED 4 / 0 FAIL Owner: coord.
 - [x] 12-18 12:3x: R-2221: R-1974 v3: gate1_w2 PASS, L NO LEAK on its one replay; gate 3 Nsight waits the no-agent window; R-2222: player output loss with no word (ctes_N bounce chunk missing): root-cause queued; R-2225: helper_ab_1201 fast-forwarded to b541f443f (r1966_trims, player bytes unchanged); harness compile running Owner: coord.
+- [x] 12-18 12:3x: R-2226: G-ALL Fable check ($10.91 API) PASS WITH CHANGES, 7 MUST (SG resolve not an estimator, torch form, 2 denoiser routes, Specular Occlusion, every setting, Q-GA3 spec, tags); counts all hold; R-2227: Q-GA3 (a) + Q-GA6 torch form to ATN Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
