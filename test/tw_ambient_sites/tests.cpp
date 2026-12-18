@@ -33,11 +33,15 @@
 //    not empty, -Base's empty) through part 1's chain, each beside its shadowed twin (the same entry's hardware
 //    fetch4 build, its shadow patched) with every constant and picture seeded by name and the twin's shadow maps all lit.
 //    Three frames: (a) the sun as part 2's, (b) AGAINST_VIEW (the skins' translucency lobe lit), (c) (b) with FILL's
-//    back-lit normals (the lobe lit at most pixels). Bars (coord_1218
+//    back-lit normals (the lobe lit at most pixels; [OURS]: no game frame or paper gives a back-lit test frame, and (b)
+//    alone lit the lobe at too few pixels for the share bar). Each frame prints the (fix, twin) values at B3's largest
+//    gap and their float32 steps (the skins: the single factor's too). Bars (coord_1218
 //    allshaders_rt\audit.md section 4, 12-18 09:28; r2042_shadow\bars_g2_fix.md, 10:52; each before its data): B1 t49
 //    unbound gives the game's shader, 0 values apart. B2 t49 = 1 equals the game with sun_colour = 0, 0 values apart.
-//    With t49 = M (per pixel in [0, 1]) against its twin with the same M: B3 max |difference| <= 1e-4; B3' <= 1e-5 R, R
-//    = max |twin(t49 = 0) - twin(t49 = 1)|. Control: nothing on the colour (Patch without shadowless) fails B2; C-B3 it
+//    With t49 = M (per pixel in [0, 1]) against its twin with the same M: B3 max |difference| <= 1e-4; B3' per value
+//    |fix - twin| <= 1e-5 R + ulp32(max(|fix|, |twin|)), R = max |twin(t49 = 0) - twin(t49 = 1)|, ulp32 the float32
+//    step above (restated after data, ATN's yes 12-18 12:0x: bars_g2_fix.md 12:01; D3D11.3 3.1.3.1 / 3.1.3.2 / 22.3.2
+//    allow fused mad and reordering, 1 ULP). Control: nothing on the colour (Patch without shadowless) fails B2; C-B3 it
 //    fails B3. C-B3' on frames (b) and (c)'s skins: the single factor (lobe reads 0) fails B3'. Frame (c)'s lobe share
 //    (4 x sum |single - fix| at t49 = 0.5 over sum |G - G0|) >= 10% on the skins, else a setup failure (moved from (b),
 //    whose share came out 0.074: bars_g2_fix.md 11:07).
@@ -184,7 +188,8 @@ constexpr const char* VERTEX = R"(float4 main(uint id : SV_VertexID) : SV_Positi
 })";
 
 // The synthetic G-buffer (per pixel and sample) and AO (per pixel).
-// `back_lit` (part 3's frame (c)): each normal with z > 0 flipped (facing the camera, away from AGAINST_VIEW's sun).
+// `back_lit` (part 3's frame (c), [OURS] as its header says): each normal with z > 0 flipped (facing the camera, away
+// from AGAINST_VIEW's sun).
 constexpr const char* FILL = R"(cbuffer fill : register(b0) { uint sheen_off; uint width; uint back_lit; uint unused; };
 uint Hash(uint x) { x ^= x >> 17; x *= 0xed5ad4bbu; x ^= x >> 11; x *= 0xac4c1b51u; x ^= x >> 15; x *= 0x31848babu; x ^= x >> 14; return x; }
 float Unit(uint key, uint index) { return float(Hash(key * 16u + index) >> 8) * (1.0 / 16777216.0); }
@@ -912,16 +917,43 @@ int main(int argc, char** argv) {
     for (float& value : texels) value = std::uniform_real_distribution<float>(0.f, 1.f)(rng);
     const auto occlusion_m = occlusion(texels);
     texels = {};
-    // The largest |a - b| (INFINITY at a NaN or a band not read back).
-    const auto largest_apart = [](const std::vector<float>& a, const std::vector<float>& b, double* largest) {
+    // The largest |a - b| (INFINITY at a NaN or a band not read back); `pair`: the (a, b) values where it is.
+    const auto largest_apart = [](const std::vector<float>& a, const std::vector<float>& b, double* largest,
+                                  std::array<float, 2>* pair = nullptr) {
       if (a.empty() || a.size() != b.size()) {
         *largest = INFINITY;
         return;
       }
       for (size_t at = 0; at < a.size(); ++at) {
         const double apart = std::fabs(static_cast<double>(a[at]) - b[at]);
-        *largest = std::isnan(apart) ? INFINITY : std::max(*largest, apart);
+        if (std::isnan(apart)) {
+          *largest = INFINITY;
+        } else if (apart > *largest) {
+          *largest = apart;
+          if (pair != nullptr) *pair = {a[at], b[at]};
+        }
       }
+    };
+    // B3''s per-value form: the largest |a - b| - ulp32(max(|a|, |b|)) (ulp32 the float32 step above; INFINITY at a NaN
+    // or a band not read back). Every value meets |a - b| <= bound + 1 ULP exactly when this is <= bound.
+    const auto largest_excess = [](const std::vector<float>& a, const std::vector<float>& b, double* excess) {
+      if (a.empty() || a.size() != b.size()) {
+        *excess = INFINITY;
+        return;
+      }
+      for (size_t at = 0; at < a.size(); ++at) {
+        const float size = std::max(std::fabs(a[at]), std::fabs(b[at]));
+        const double over = std::fabs(static_cast<double>(a[at]) - b[at]) - (static_cast<double>(std::nextafter(size, INFINITY)) - size);
+        *excess = std::isnan(over) ? INFINITY : std::max(*excess, over);
+      }
+    };
+    // The float32 steps between two finite values (the bits ordered as integers, the negatives below zero).
+    const auto float_steps = [](const std::array<float, 2>& pair) {
+      const auto ordered = [](float value) {
+        const int64_t bits = std::bit_cast<uint32_t>(value);
+        return ((bits & 0x80000000) != 0) ? -(bits & 0x7FFFFFFF) : bits;
+      };
+      return std::llabs(ordered(pair[0]) - ordered(pair[1]));
     };
     const auto sum_apart = [](const std::vector<float>& a, const std::vector<float>& b) {
       double sum = 0.0;
@@ -989,6 +1021,8 @@ int main(int argc, char** argv) {
             ++g2_cases;
             uint64_t b1 = 0, b2 = 0, control = 0, values = 0;
             double b3_largest = 0.0, control_b3_largest = 0.0, single_largest = 0.0, range = 0.0, lobe_sum = 0.0, sun_sum = 0.0;
+            double b3_excess = -INFINITY, single_excess = -INFINITY;  // B3' / C-B3': the largest gap over one ULP
+            std::array<float, 2> b3_pair = {}, single_pair = {};  // (fix or single factor, twin) at the largest gap
             for (UINT first_row = 0; first_row < H; first_row += BAND) {
               FillGBuffer(targets, false, first_row, frame_name == 'c');
               const Inputs lit = {.hdr = hdr, .against_view = against};
@@ -1004,12 +1038,16 @@ int main(int argc, char** argv) {
               Add(&b2, BitsApart(Draw(frame, targets, fix_shader.Get(), one, first_row), g0));
               Add(&control, BitsApart(Draw(frame, targets, mutant_shader.Get(), one, first_row), g0));
               const auto twin_m = Draw(twin_frame, targets, twin_shader.Get(), m, first_row);
-              largest_apart(Draw(frame, targets, fix_shader.Get(), m, first_row), twin_m, &b3_largest);
+              const auto fix_m = Draw(frame, targets, fix_shader.Get(), m, first_row);
+              largest_apart(fix_m, twin_m, &b3_largest, &b3_pair);
+              largest_excess(fix_m, twin_m, &b3_excess);
               largest_apart(Draw(frame, targets, mutant_shader.Get(), m, first_row), twin_m, &control_b3_largest);
               largest_apart(Draw(twin_frame, targets, twin_shader.Get(), zero, first_row), Draw(twin_frame, targets, twin_shader.Get(), one, first_row),
                             &range);
               if (skin) {
-                largest_apart(Draw(frame, targets, single_shader.Get(), m, first_row), twin_m, &single_largest);
+                const auto single_m = Draw(frame, targets, single_shader.Get(), m, first_row);
+                largest_apart(single_m, twin_m, &single_largest, &single_pair);
+                largest_excess(single_m, twin_m, &single_excess);
                 lobe_sum += 4.0 * sum_apart(Draw(frame, targets, single_shader.Get(), half, first_row), Draw(frame, targets, fix_shader.Get(), half, first_row));
                 sun_sum += sum_apart(g, g0);
               }
@@ -1017,27 +1055,33 @@ int main(int argc, char** argv) {
             }
             const double share = (sun_sum > 0.0) ? lobe_sum / sun_sum : 0.0;
             const bool b3_ok = b3_largest <= 1e-4;
-            const bool b3_relative_ok = std::isfinite(range) && range > 0.0 && b3_largest <= 1e-5 * range;
+            // B3' / C-B3' per value (bars_g2_fix.md 12:01): |d| <= 1e-5 R + 1 ULP of the value's size.
+            const bool b3_relative_ok = std::isfinite(range) && range > 0.0 && b3_excess <= 1e-5 * range;
             const bool control_b3_ok = control_b3_largest > 1e-4;
             // C-B3': frames (b) and (c), the share: (c), on the skins (the slm builds have no lobe: their single factor is the
             // fix; bars_g2_fix.md's 11:07 addition moved the share from (b) to (c)).
             const bool judged_lobe = against && skin;
             const bool judged_share = frame_name == 'c' && skin;
-            const bool single_ok = !judged_lobe || single_largest > 1e-5 * range;
+            const bool single_ok = !judged_lobe || single_excess > 1e-5 * range;
             const bool share_ok = !judged_share || share >= 0.10;
             const bool ok = b1 == 0 && b2 == 0 && control > 0 && b3_ok && b3_relative_ok && control_b3_ok && single_ok && share_ok;
             const std::array<bool, 8> passed = {b1 == 0, b2 == 0, control > 0, b3_ok, b3_relative_ok, control_b3_ok, single_ok, share_ok};
             for (size_t bar = 0; bar < passed.size(); ++bar) g2_failing[bar] += passed[bar] ? 0 : 1;
             failures += ok ? 0 : 1;
             std::printf("  frame (%s) %s: B1 %llu apart; B2 %llu apart from sun_colour 0; control (nothing on the colour) %llu apart from it: %s; "
-                        "range R %.4g; B3 largest %.3g (%.3g R) over %llu values: B3 %s, B3' %s; C-B3 (nothing on the colour) %.3g: %s",
-                        std::string(1, frame_name).c_str(), hdr ? "HDR" : "SDR", static_cast<unsigned long long>(b1), static_cast<unsigned long long>(b2),
-                        static_cast<unsigned long long>(control), (control > 0) ? "fails as predicted" : "FAIL (does not fail)", range, b3_largest,
-                        b3_largest / range, static_cast<unsigned long long>(values), b3_ok ? "ok" : "FAIL", b3_relative_ok ? "ok" : "FAIL",
-                        control_b3_largest, control_b3_ok ? "fails as predicted" : "FAIL (does not fail)");
+                        "range R %.4g; B3 largest %.3g (%.3g R; fix %.9g, twin %.9g, %lld float steps) over %llu values, over 1 ULP "
+                        "%.3g (%.3g R): B3 %s, B3' %s; C-B3 (nothing on the colour) %.3g: %s",
+                        std::string(1, frame_name).c_str(), hdr ? "HDR" : "SDR", static_cast<unsigned long long>(b1),
+                        static_cast<unsigned long long>(b2), static_cast<unsigned long long>(control),
+                        (control > 0) ? "fails as predicted" : "FAIL (does not fail)", range, b3_largest, b3_largest / range, b3_pair[0],
+                        b3_pair[1], float_steps(b3_pair), static_cast<unsigned long long>(values), b3_excess, b3_excess / range,
+                        b3_ok ? "ok" : "FAIL", b3_relative_ok ? "ok" : "FAIL", control_b3_largest,
+                        control_b3_ok ? "fails as predicted" : "FAIL (does not fail)");
             if (skin) {
-              std::printf("; lobe share %.3f%s; single factor %.3g (%.3g R)%s", share, judged_share ? (share_ok ? " ok" : " SETUP FAIL (below 10%)") : "",
-                          single_largest, single_largest / range, judged_lobe ? (single_ok ? ": C-B3' fails as predicted" : ": C-B3' FAIL (does not fail)") : "");
+              std::printf("; lobe share %.3f%s; single factor %.3g (%.3g R; single %.9g, twin %.9g, %lld float steps), over 1 ULP %.3g (%.3g R)%s",
+                          share, judged_share ? (share_ok ? " ok" : " SETUP FAIL (below 10%)") : "", single_largest,
+                          single_largest / range, single_pair[0], single_pair[1], float_steps(single_pair), single_excess,
+                          single_excess / range, judged_lobe ? (single_ok ? ": C-B3' fails as predicted" : ": C-B3' FAIL (does not fail)") : "");
             }
             std::printf("; %s\n", ok ? "ok" : "FAIL");
           }
