@@ -911,6 +911,7 @@
 - [x] 12-18 16:1x: R-2312: PRs with fixes (lane queued); R-2310: AO RR gate before the review Owner: coord.
 - [x] 12-18 16:1x: R-2313: driver 621.47+ then soak, then reply Owner: coord.
 - [x] 12-18 16:1x: R-2313: driver 12-19+ Owner: coord.
+- [x] 12-18 16:4x: R-2314: review then merge; T1 control ruling Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
