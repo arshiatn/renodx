@@ -125,7 +125,7 @@ struct Sliders {
   float light_range = 0.f;  // metres (0: any distance)
   float game_point_shadows = 0.f;  // Rays Replace Point Light Shadows (games that InstallPointShadowLights)
   float ambient_occlusion = 0.f;  // off, on (Attila: in place of the game's and GT-VBAO)
-  float ambient_range = 6.f;       // metres
+  float ambient_range = 50.f;      // metres (NVIDIA's default: the row's)
   float ambient_rays = 2.f;
   float ambient_quarter = 0.f;     // Rate: 0 Every pixel, 1 Quarter (a quarter of the rays), 2 Half Resolution (NVIDIA)
   float fog_shadows = 0.f;  // the fog's (games whose fog InstallFogShadows hooks)
@@ -2641,12 +2641,12 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
       new renodx::utils::settings::Setting{
           .key = "RayTracedAORange",
           .binding = &sliders->ambient_range,
-          .default_value = 6.f,
+          .default_value = 50.f,  // NVIDIA's (R-2000) [NV: RTXPT 1.9.0 SampleUI.h:365 AORadius]
           .label = "Ray-Traced AO Range",
           .section = section,
           .tooltip = "How far its rays look for something in the way.",
           .min = 0.5f,
-          .max = 100.f,  // the helper's clamp
+          .max = 100.f,  // the helper's clamp (NVIDIA's slider goes to 200: IntroSample/IntroSampleUI.cpp:405)
           .format = "%.1f m",
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f; },
       },

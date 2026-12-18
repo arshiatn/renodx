@@ -1,4 +1,4 @@
-# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5, G1, R1; R1's static bar here).
+# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, R1; R1's static bar here).
 # Builds tests.cpp twice:
 # against this tree (TW_TRACE_GUIDES_NEW: every part; then once more in "control" mode, C5) and against -Base, the base's
 # src folders (git archive of R-1994 A1's base: src\games\twattila, src\utils, src\shaders, src\mods), part T5 alone.
@@ -81,7 +81,7 @@ $mutantList = @(
   @{ Name = 'M2'; File = 'anti_aliasing.hpp'; Kills = 'T4'
      Old = '|| objects.sun_guides_frame == runtime.frame || !objects.rr_guides || !bridge.guides) {'
      New = '|| objects.guides_frame == runtime.frame || !objects.rr_guides || !bridge.guides) {' },
-  @{ Name = 'M3'; File = 'anti_aliasing.hpp'; Kills = 'T3'; Old = '  if (!at_sun_draw && !from_copy) {'; New = '  if (false) {' },
+  @{ Name = 'M3'; File = 'anti_aliasing.hpp'; Kills = 'T3'; Old = '  if (!same_view && !from_copy) {'; New = '  if (false) {' },
   @{ Name = 'M4'; File = 'anti_aliasing.hpp'; Kills = 'T3'
      Old = "  internal::depth_copy.store(0, std::memory_order_relaxed);`n  // What ran last frame:"; New = '  // What ran last frame:' },
   @{ Name = 'M5'; File = 'dlaa_bridge.hpp'; Kills = 'R1'; Old = "    shared->rt_leaf_cutoff = request.leaf_cutoff;`n"
@@ -89,7 +89,13 @@ $mutantList = @(
   @{ Name = 'M6'; File = 'anti_aliasing.hpp'; Kills = 'K4 T2'; Old = '  if (runtime.gbuffer_frame + 1 != runtime.frame) {'; New = '  if (true) {' },
   @{ Name = 'M7'; File = 'anti_aliasing.hpp'; Kills = 'G1'
      Old = '  WriteGuides(native, {control_view.Get(), runtime.guides_gbuffer[1].Get()'
-     New = '  WriteGuides(native, {runtime.guides_gbuffer[0].Get(), runtime.guides_gbuffer[1].Get()' }
+     New = '  WriteGuides(native, {runtime.guides_gbuffer[0].Get(), runtime.guides_gbuffer[1].Get()' },
+  # The A1 + H1 Opus check's M2: the same view only after this frame's keep (A1's first form); the sun light draws'
+  # write skipped after a trace before the keep.
+  @{ Name = 'M8'; File = 'anti_aliasing.hpp'; Kills = 'T3c'
+     Old = 'const bool same_view = runtime.gbuffer_frame + 1 >= runtime.frame && depth_texture == kept;'
+     New = 'const bool same_view = runtime.gbuffer_frame == runtime.frame && depth_texture == kept;' },
+  @{ Name = 'M9'; File = 'anti_aliasing.hpp'; Kills = 'T3c'; Old = '  if (same_view && kept_this_frame) {'; New = '  if (same_view) {' }
 )
 
 $record = $null

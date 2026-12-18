@@ -286,9 +286,9 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> guides_camera;
   uint64_t guides_frame = UINT64_MAX;
   // The last frame they were written from that frame's sun light draws' G-buffer (OnSunDraw, or TraceGuides at a trace
-  // there): OnSunDraw's write skips then. A trace-point write before the sun light draws (the game's AO pass) does not
-  // count: what the game draws into the G-buffer between them (Attila's projected decals) reaches Ray Reconstruction and
-  // the paths through the sun light draws' write.
+  // there after the keep): OnSunDraw's write skips then. A trace-point write before the keep (the game's AO pass) does
+  // not count: what the game draws into the G-buffer between them (Attila's projected decals) reaches Ray
+  // Reconstruction and the paths through the sun light draws' write.
   uint64_t sun_guides_frame = UINT64_MAX;
   // WATER_GUIDE_FADED: the water's motion, made at RewriteGuides as the AA pass makes Ray Reconstruction's (the bridge's
   // size; the bridge's own motion is not written there: the helper's traces read it). Freed under the other guides.
@@ -382,8 +382,9 @@ struct Runtime {
   ID3D11Buffer* main_camera = nullptr;  // the main view's camera buffer at its last sun light draw (an identity: not held)
   ComPtr<ID3D11Texture2D> scene_depth;
   // The G-buffer channels 1-4 (normal, colour, constants, depth) of the frame's first main-view sun light draw, kept under
-  // every temporal method in `gbuffer_frame` and held over the next present only: the next frame's AO pass, before its sun
-  // light draws, reads the same textures (TraceGuides). RewriteSunGuides writes from channels 1-3 too.
+  // every temporal method in `gbuffer_frame` and held over the next present only: the next frame's trace before its keep
+  // (the AO pass, or a sun light draw where rt_scene's hook runs first) reads the same textures (TraceGuides).
+  // RewriteSunGuides writes from channels 1-3 too.
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> guides_gbuffer;
   uint64_t gbuffer_frame = UINT64_MAX;
   bool logged_trace_guides = false;  // TraceGuides refused a trace's depth (until it writes again)
@@ -401,7 +402,7 @@ static Runtime runtime;
 // returns at once).
 static std::atomic_bool camera_watched = false;
 // The kept channel 4's texture (Runtime::guides_gbuffer; 0: none) and the destination of the game's copy of it this frame
-// (OnCopyResource; 0: none): Attila's AO pass reads that copy.
+// (OnCopyResource; 0: none): Attila's and Thrones' AO pass reads that copy.
 static std::atomic<uintptr_t> kept_depth = 0;
 static std::atomic<uintptr_t> depth_copy = 0;
 // DLSS: this frame's 3D span (present to the tone mapper) draws at the render size: viewports and scissors at the
@@ -781,7 +782,9 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
   native->UpdateSubresource(runtime.objects.guides_camera.Get(), 0, nullptr, &guides_camera, 0, 0);
   std::array<ID3D11UnorderedAccessView*, 5> guides = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(),
                                                       bridge.normals.uav.Get(), bridge.roughness.uav.Get(), census.Get()};
-  if (targets != nullptr) std::ranges::copy(*targets, guides.begin());
+  if (targets != nullptr) {
+    std::ranges::copy(*targets, guides.begin());
+  }
   const std::array<ID3D11ShaderResourceView*, 4> inputs = {gbuffer[0], gbuffer[1], gbuffer[2], water_motion};
   constexpr std::array<UINT, 5> KEEP_COUNTS = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
   native->CSSetShader(runtime.objects.rr_guides.Get(), nullptr, 0);
@@ -842,98 +845,6 @@ inline std::array<uint64_t, 4> GuidesDigests(ID3D11DeviceContext* native, const 
   return digests;
 }
 
-// G-1 (d_r1994 9; ArmGuidesCheck) at the frame's first sun light draw after an armed trace-point write, its G-buffer just
-// kept: the guides written again from the kept channels into scratch textures, their digests against that write's (bar:
-// normals, diffuse albedo and roughness equal; a difference names a G-buffer write between the trace point and the sun
-// light draws). Its must-fail control, read first: the same from a scratch copy of channel 1 with one texel's bytes
-// inverted (the game's G-buffer untouched), whose normals digest must differ from the trace-point write's, else G-1 is
-// VOID. Printed, no bar: specular albedo (the trace point's had the frame before's camera) and the bridge's guides before
-// the trace-point write against the second write (the moving-camera form). Into the log.
-inline void CheckGuides(ID3D11DeviceContext* native) {
-  auto& bridge = dlaa_bridge::bridge;
-  ComPtr<ID3D11Device> device;
-  native->GetDevice(device.GetAddressOf());
-  const std::array<ID3D11Texture2D*, 4> guides = {bridge.diffuse_albedo.texture.Get(), bridge.specular_albedo.texture.Get(),
-                                                  bridge.normals.texture.Get(), bridge.roughness.texture.Get()};
-  std::array<ComPtr<ID3D11Texture2D>, 4> scratch;
-  std::array<ComPtr<ID3D11UnorderedAccessView>, 4> scratch_uavs;
-  bool made = true;
-  for (size_t index = 0; index < guides.size() && made; ++index) {
-    D3D11_TEXTURE2D_DESC desc = {};
-    guides[index]->GetDesc(&desc);
-    desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-    desc.MiscFlags = 0;
-    made = SUCCEEDED(device->CreateTexture2D(&desc, nullptr, scratch[index].GetAddressOf()))
-           && SUCCEEDED(device->CreateUnorderedAccessView(scratch[index].Get(), nullptr, scratch_uavs[index].GetAddressOf()));
-  }
-  // The control's channel 1: the kept one copied, the render's middle texel read through a staging texel and inverted.
-  ComPtr<ID3D11Resource> normal;
-  runtime.guides_gbuffer[0]->GetResource(normal.GetAddressOf());
-  ComPtr<ID3D11Texture2D> normal_texture;
-  D3D11_TEXTURE2D_DESC normal_desc = {};
-  if (SUCCEEDED(normal.As(&normal_texture))) normal_texture->GetDesc(&normal_desc);
-  D3D11_SHADER_RESOURCE_VIEW_DESC normal_view_desc = {};
-  runtime.guides_gbuffer[0]->GetDesc(&normal_view_desc);
-  D3D11_TEXTURE2D_DESC control_desc = normal_desc;
-  control_desc.Usage = D3D11_USAGE_DEFAULT;
-  control_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-  control_desc.CPUAccessFlags = 0;
-  control_desc.MiscFlags = 0;
-  D3D11_TEXTURE2D_DESC texel_desc = control_desc;
-  texel_desc.Width = 1;
-  texel_desc.Height = 1;
-  texel_desc.MipLevels = 1;
-  texel_desc.ArraySize = 1;
-  texel_desc.Usage = D3D11_USAGE_STAGING;
-  texel_desc.BindFlags = 0;
-  texel_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  ComPtr<ID3D11Texture2D> control;
-  ComPtr<ID3D11ShaderResourceView> control_view;
-  ComPtr<ID3D11Texture2D> texel;
-  made = made && normal_texture && SUCCEEDED(device->CreateTexture2D(&control_desc, nullptr, control.GetAddressOf()))
-         && SUCCEEDED(device->CreateShaderResourceView(control.Get(), &normal_view_desc, control_view.GetAddressOf()))
-         && SUCCEEDED(device->CreateTexture2D(&texel_desc, nullptr, texel.GetAddressOf()));
-  const UINT x = runtime.render_width / 2;
-  const UINT y = runtime.render_height / 2;
-  const D3D11_BOX box = {.left = x, .top = y, .front = 0, .right = x + 1, .bottom = y + 1, .back = 1};
-  D3D11_MAPPED_SUBRESOURCE mapped = {};
-  if (made) {
-    native->CopyResource(control.Get(), normal_texture.Get());
-    native->CopySubresourceRegion(texel.Get(), 0, 0, 0, 0, control.Get(), 0, &box);
-  }
-  if (!made || FAILED(native->Map(texel.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-    renodx::utils::log::w("[Total War] G-1: its scratch textures could not be made or read: not run.");
-    return;
-  }
-  const uint32_t texel_bytes = std::min(reshade::api::format_row_pitch(static_cast<reshade::api::format>(normal_desc.Format), 1), 16u);
-  std::array<uint8_t, 16> inverted = {};
-  std::memcpy(inverted.data(), mapped.pData, texel_bytes);
-  native->Unmap(texel.Get(), 0);
-  for (uint8_t& byte : inverted) byte = static_cast<uint8_t>(~byte);
-  native->UpdateSubresource(control.Get(), 0, &box, inverted.data(), texel_bytes, texel_bytes);
-  const std::array<ID3D11UnorderedAccessView*, 4> targets = {scratch_uavs[0].Get(), scratch_uavs[1].Get(), scratch_uavs[2].Get(),
-                                                             scratch_uavs[3].Get()};
-  const std::array<ID3D11Texture2D*, 4> written = {scratch[0].Get(), scratch[1].Get(), scratch[2].Get(), scratch[3].Get()};
-  WriteGuides(native, {runtime.guides_gbuffer[0].Get(), runtime.guides_gbuffer[1].Get(), runtime.guides_gbuffer[2].Get()}, nullptr, &targets);
-  const std::array<uint64_t, 4> second = GuidesDigests(native, written);
-  WriteGuides(native, {control_view.Get(), runtime.guides_gbuffer[1].Get(), runtime.guides_gbuffer[2].Get()}, nullptr, &targets);
-  const std::array<uint64_t, 4> mutated = GuidesDigests(native, written);
-  const auto& trace = runtime.guides_check_trace;
-  const auto& before = runtime.guides_check_before;
-  const bool valid = mutated[2] != trace[2];
-  const bool equal = second[0] == trace[0] && second[2] == trace[2] && second[3] == trace[3];
-  renodx::utils::log::i(std::format(
-      "[Total War] G-1 frame {}: control (channel 1's texel {}, {} inverted) normals {:016x}, the trace point's {:016x}: {}.",
-      runtime.frame, x, y, mutated[2], trace[2], valid ? "differ (valid)" : "equal: G-1 VOID"));
-  renodx::utils::log::i(std::format(
-      "[Total War] G-1 frame {}: {} (normals, diffuse albedo, roughness: trace point {:016x} {:016x} {:016x}, first sun light "
-      "draw {:016x} {:016x} {:016x}{}). Printed: specular albedo {}; the frame before's normals {:016x} {} the sun light "
-      "draw's (the moving-camera form).",
-      runtime.frame, !valid ? "VOID" : (equal ? "PASS" : "FAIL"), trace[2], trace[0], trace[3], second[2], second[0], second[3],
-      equal ? "" : ": a G-buffer write between the trace point and the sun light draws", (second[1] == trace[1]) ? "equal" : "differs",
-      before[2], (before[2] == second[2]) ? "equal to" : "differs from"));
-}
-
 // The sun light draws (the main view's lighting): the main view's focal (any method, any sample count); under a
 // temporal method also the camera they read (one the uploads noted) and the depth-stencil buffer (the display's size,
 // one sample) for this frame.
@@ -988,12 +899,106 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       for (size_t index = 0; index < gbuffer.size(); ++index) runtime.guides_gbuffer[index].Attach(gbuffer[index]);
       runtime.gbuffer_frame = runtime.frame;
       ComPtr<ID3D11Resource> depth;
-      if (runtime.guides_gbuffer[3]) runtime.guides_gbuffer[3]->GetResource(depth.GetAddressOf());
+      if (runtime.guides_gbuffer[3]) {
+        runtime.guides_gbuffer[3]->GetResource(depth.GetAddressOf());
+      }
       const auto kept = reinterpret_cast<uintptr_t>(depth.Get());
-      if (kept_depth.exchange(kept, std::memory_order_relaxed) != kept) depth_copy.store(0, std::memory_order_relaxed);
+      if (kept_depth.exchange(kept, std::memory_order_relaxed) != kept) {
+        depth_copy.store(0, std::memory_order_relaxed);
+      }
+      // G-1 (d_r1994 9; ArmGuidesCheck) after an armed trace-point write this frame: the guides written again from the
+      // kept channels into scratch textures, their digests against that write's (bar: normals, diffuse albedo and
+      // roughness equal; a difference names a G-buffer write between the trace point and the sun light draws). Its
+      // must-fail control, read first: the same from a scratch copy of channel 1 with one texel's bytes inverted (the
+      // game's G-buffer untouched), whose normals digest must differ from the trace-point write's, else G-1 is VOID.
+      // Printed, no bar: specular albedo (the trace point's had the frame before's camera) and the bridge's guides
+      // before the trace-point write against the second write (the moving-camera form). Into the log.
       if (runtime.guides_check_frame == runtime.frame) {
-        CheckGuides(native);
         runtime.guides_check_frame = UINT64_MAX;
+        auto& bridge = dlaa_bridge::bridge;
+        ComPtr<ID3D11Device> device;
+        native->GetDevice(device.GetAddressOf());
+        const std::array<ID3D11Texture2D*, 4> guides = {bridge.diffuse_albedo.texture.Get(), bridge.specular_albedo.texture.Get(),
+                                                        bridge.normals.texture.Get(), bridge.roughness.texture.Get()};
+        std::array<ComPtr<ID3D11Texture2D>, 4> scratch;
+        std::array<ComPtr<ID3D11UnorderedAccessView>, 4> scratch_uavs;
+        bool made = true;
+        for (size_t index = 0; index < guides.size() && made; ++index) {
+          D3D11_TEXTURE2D_DESC guide_desc = {};
+          guides[index]->GetDesc(&guide_desc);
+          guide_desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+          guide_desc.MiscFlags = 0;
+          made = SUCCEEDED(device->CreateTexture2D(&guide_desc, nullptr, scratch[index].GetAddressOf()))
+                 && SUCCEEDED(device->CreateUnorderedAccessView(scratch[index].Get(), nullptr, scratch_uavs[index].GetAddressOf()));
+        }
+        // The control's channel 1: the kept one copied, the render's middle texel read through a staging texel, inverted.
+        ComPtr<ID3D11Resource> normal;
+        runtime.guides_gbuffer[0]->GetResource(normal.GetAddressOf());
+        ComPtr<ID3D11Texture2D> normal_texture;
+        D3D11_TEXTURE2D_DESC normal_desc = {};
+        if (SUCCEEDED(normal.As(&normal_texture))) {
+          normal_texture->GetDesc(&normal_desc);
+        }
+        D3D11_SHADER_RESOURCE_VIEW_DESC normal_view_desc = {};
+        runtime.guides_gbuffer[0]->GetDesc(&normal_view_desc);
+        D3D11_TEXTURE2D_DESC control_desc = normal_desc;
+        control_desc.Usage = D3D11_USAGE_DEFAULT;
+        control_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        control_desc.CPUAccessFlags = 0;
+        control_desc.MiscFlags = 0;
+        D3D11_TEXTURE2D_DESC texel_desc = control_desc;
+        texel_desc.Width = 1;
+        texel_desc.Height = 1;
+        texel_desc.MipLevels = 1;
+        texel_desc.ArraySize = 1;
+        texel_desc.Usage = D3D11_USAGE_STAGING;
+        texel_desc.BindFlags = 0;
+        texel_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> control;
+        ComPtr<ID3D11ShaderResourceView> control_view;
+        ComPtr<ID3D11Texture2D> texel;
+        made = made && normal_texture && SUCCEEDED(device->CreateTexture2D(&control_desc, nullptr, control.GetAddressOf()))
+               && SUCCEEDED(device->CreateShaderResourceView(control.Get(), &normal_view_desc, control_view.GetAddressOf()))
+               && SUCCEEDED(device->CreateTexture2D(&texel_desc, nullptr, texel.GetAddressOf()));
+        const UINT x = runtime.render_width / 2;
+        const UINT y = runtime.render_height / 2;
+        const D3D11_BOX box = {.left = x, .top = y, .front = 0, .right = x + 1, .bottom = y + 1, .back = 1};
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (made) {
+          native->CopyResource(control.Get(), normal_texture.Get());
+          native->CopySubresourceRegion(texel.Get(), 0, 0, 0, 0, control.Get(), 0, &box);
+        }
+        if (!made || FAILED(native->Map(texel.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+          renodx::utils::log::w("[Total War] G-1: its scratch textures could not be made or read: not run.");
+        } else {
+          const uint32_t texel_bytes = std::min(reshade::api::format_row_pitch(static_cast<reshade::api::format>(normal_desc.Format), 1), 16u);
+          std::array<uint8_t, 16> inverted = {};
+          std::memcpy(inverted.data(), mapped.pData, texel_bytes);
+          native->Unmap(texel.Get(), 0);
+          for (uint8_t& byte : inverted) byte = static_cast<uint8_t>(~byte);
+          native->UpdateSubresource(control.Get(), 0, &box, inverted.data(), texel_bytes, texel_bytes);
+          const std::array<ID3D11UnorderedAccessView*, 4> targets = {scratch_uavs[0].Get(), scratch_uavs[1].Get(), scratch_uavs[2].Get(),
+                                                                     scratch_uavs[3].Get()};
+          const std::array<ID3D11Texture2D*, 4> written = {scratch[0].Get(), scratch[1].Get(), scratch[2].Get(), scratch[3].Get()};
+          WriteGuides(native, {runtime.guides_gbuffer[0].Get(), runtime.guides_gbuffer[1].Get(), runtime.guides_gbuffer[2].Get()}, nullptr, &targets);
+          const std::array<uint64_t, 4> second = GuidesDigests(native, written);
+          WriteGuides(native, {control_view.Get(), runtime.guides_gbuffer[1].Get(), runtime.guides_gbuffer[2].Get()}, nullptr, &targets);
+          const std::array<uint64_t, 4> mutated = GuidesDigests(native, written);
+          const auto& trace = runtime.guides_check_trace;
+          const auto& before = runtime.guides_check_before;
+          const bool valid = mutated[2] != trace[2];
+          const bool equal = second[0] == trace[0] && second[2] == trace[2] && second[3] == trace[3];
+          renodx::utils::log::i(std::format(
+              "[Total War] G-1 frame {}: control (channel 1's texel {}, {} inverted) normals {:016x}, the trace point's {:016x}: {}.",
+              runtime.frame, x, y, mutated[2], trace[2], valid ? "differ (valid)" : "equal: G-1 VOID"));
+          renodx::utils::log::i(std::format(
+              "[Total War] G-1 frame {}: {} (normals, diffuse albedo, roughness: trace point {:016x} {:016x} {:016x}, first sun light "
+              "draw {:016x} {:016x} {:016x}{}). Printed: specular albedo {}; the frame before's normals {:016x} {} the sun light "
+              "draw's (the moving-camera form).",
+              runtime.frame, !valid ? "VOID" : (equal ? "PASS" : "FAIL"), trace[2], trace[0], trace[3], second[2], second[0], second[3],
+              equal ? "" : ": a G-buffer write between the trace point and the sun light draws", (second[1] == trace[1]) ? "equal" : "differs",
+              before[2], (before[2] == second[2]) ? "equal to" : "differs from"));
+        }
       }
     }
     if (!temporal) return {};
@@ -1023,7 +1028,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
 // its destination this frame, for TraceGuides.
 inline bool OnCopyResource(reshade::api::command_list* /*cmd_list*/, reshade::api::resource source, reshade::api::resource dest) {
   const uintptr_t kept = kept_depth.load(std::memory_order_relaxed);
-  if (kept != 0 && source.handle == kept) depth_copy.store(dest.handle, std::memory_order_relaxed);
+  if (kept != 0 && source.handle == kept) {
+    depth_copy.store(dest.handle, std::memory_order_relaxed);
+  }
   return false;
 }
 
@@ -2350,10 +2357,12 @@ inline bool GuidesWritten() {
 }
 
 // rt_core's Host::trace_guides, before a trace request under Settings::trace_guides: the G-buffer guides from the kept
-// G-buffer (OnSunDraw) where `depth` (the trace's) is its channel 4 (a trace at a sun light draw) or the game's copy of it
-// this frame (Attila's AO pass reads that copy; [OURS-KV]: the design's same-view test never holds there, a copy's
-// source is exact). Else none: the helper's depth normal that frame (OURS-5; a resize or an MSAA switch until the next
-// sun light draw keeps the new G-buffer). Not after a write from this frame's sun light draws (the same G-buffer).
+// G-buffer (OnSunDraw: this frame's or the last's, the same textures) where `depth` (the trace's) is its channel 4 (the
+// design's same view: a trace at a sun light draw, before its keep where rt_scene's sun draws are registered first, as
+// in Rome 2, Thrones, Troy, Pharaoh and Warhammer I / II; Rome 2's AO pass, whose sun light draws read its depth copy) or
+// the game's copy of it this frame (Attila's and Thrones' AO pass; [OURS-KV]: the same-view test never holds there, a
+// copy's source is exact). Else none: the helper's depth normal that frame (OURS-5; a resize or an MSAA switch until
+// the next sun light draw keeps the new G-buffer). Not after a write from this frame's sun light draws (the same G-buffer).
 inline void TraceGuides(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth) {
   ComPtr<ID3D11Resource> resource;
   depth->GetResource(resource.GetAddressOf());
@@ -2364,10 +2373,11 @@ inline void TraceGuides(ID3D11DeviceContext* native, ID3D11ShaderResourceView* d
   auto& bridge = dlaa_bridge::bridge;
   if (!runtime.settings.trace_guides || objects.sun_guides_frame == runtime.frame || !objects.rr_guides || !bridge.guides) return;
   const uintptr_t kept = internal::kept_depth.load(std::memory_order_relaxed);
-  const bool at_sun_draw = runtime.gbuffer_frame == runtime.frame && depth_texture == kept;
+  // This frame's keep or the last's (Update releases an older one).
+  const bool same_view = runtime.gbuffer_frame + 1 >= runtime.frame && depth_texture == kept;
   const bool from_copy = runtime.gbuffer_frame + 1 >= runtime.frame && kept != 0
                          && depth_texture == internal::depth_copy.load(std::memory_order_relaxed);
-  if (!at_sun_draw && !from_copy) {
+  if (!same_view && !from_copy) {
     if (!std::exchange(runtime.logged_trace_guides, true)) {
       renodx::utils::log::i("[Total War] Ray tracing: the trace's depth is not the kept G-buffer's: Half Resolution (NVIDIA) "
                             "takes the depth's normal until a sun light draw keeps it again.");
@@ -2376,20 +2386,26 @@ inline void TraceGuides(ID3D11DeviceContext* native, ID3D11ShaderResourceView* d
   }
   const std::array<ID3D11Texture2D*, 4> guides = {bridge.diffuse_albedo.texture.Get(), bridge.specular_albedo.texture.Get(),
                                                   bridge.normals.texture.Get(), bridge.roughness.texture.Get()};
-  // G-1 needs the sun light draws after the write (a trace at one has nothing between them to check).
-  const bool check = runtime.guides_check_armed && !at_sun_draw;
-  if (runtime.guides_check_armed && at_sun_draw) {
+  // G-1 needs this frame's keep after the write (a trace after it has nothing between them to check).
+  const bool kept_this_frame = runtime.gbuffer_frame == runtime.frame;
+  const bool check = runtime.guides_check_armed && !kept_this_frame;
+  if (runtime.guides_check_armed && kept_this_frame) {
     renodx::utils::log::i("[Total War] G-1: this frame traced at its sun light draws (no AO pass before them): nothing to check.");
   }
   runtime.guides_check_armed = false;
   dlaa_bridge::BeforeSharedWrites(native);
-  if (check) runtime.guides_check_before = internal::GuidesDigests(native, guides);
+  if (check) {
+    runtime.guides_check_before = internal::GuidesDigests(native, guides);
+  }
   if (!internal::WriteGuides(native, {runtime.guides_gbuffer[0].Get(), runtime.guides_gbuffer[1].Get(), runtime.guides_gbuffer[2].Get()})) {
     return;
   }
   runtime.logged_trace_guides = false;
   objects.guides_frame = runtime.frame;
-  if (at_sun_draw) objects.sun_guides_frame = runtime.frame;
+  // Only after this frame's keep: a trace before it may be an AO pass, before the decals the sun light draws' write takes.
+  if (same_view && kept_this_frame) {
+    objects.sun_guides_frame = runtime.frame;
+  }
   if (check) {
     runtime.guides_check_trace = internal::GuidesDigests(native, guides);
     runtime.guides_check_frame = runtime.frame;
@@ -2397,7 +2413,7 @@ inline void TraceGuides(ID3D11DeviceContext* native, ID3D11ShaderResourceView* d
 }
 
 // G-1's one-frame button (rt_scene's row): the next trace-point write and that frame's first sun light draw compared
-// (internal::CheckGuides), into the log.
+// (internal::OnSunDraw's keep), into the log.
 inline void ArmGuidesCheck() {
   const std::unique_lock lock(internal::runtime.mutex);
   if (!internal::runtime.settings.trace_guides) {

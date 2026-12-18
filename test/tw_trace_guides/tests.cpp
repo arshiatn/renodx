@@ -17,6 +17,11 @@
 // T3 refusals (digests unchanged, guides_frame not this frame): no copy this frame (last frame's); a texture not copied
 //    from channel 4; a copy from another texture; trace_guides off; the kept views released. One log line until a write.
 // T3b a trace at a sun light draw (channel 4 itself, after the keep): written, sun_guides_frame this frame.
+// T3c (A1 + H1 Opus check M2, bar set 12-18 11:1x before its data) a trace on channel 4 itself before this frame's keep
+//    (rt_scene's sun draws registered first: Rome 2, Thrones, Troy, Pharaoh, WH1 / WH2; Rome 2's AO pass reads the sun
+//    draws' own depth copy), the frame before kept: written from the kept views (digests = WriteGuides' of this frame's
+//    G-buffer), guides_frame this frame, sun_guides_frame not; under Ray Reconstruction the keep's sun draw then writes
+//    again (digests unchanged, sun_guides_frame this frame). Two frames after a keep: refused (kept_depth 0).
 // T4 the decal: the G-buffer's channel 1 changed after the trace point: under Ray Reconstruction the sun draw writes again
 //    (digests = WriteGuides' of the changed G-buffer); without a reader it does not (the trace point's stay).
 // T5 the off path (both builds): Ray-Traced AO off, 6 frames each with its own G-buffer, Ray Reconstruction on in frames
@@ -455,6 +460,25 @@ int main(int argc, char** argv) {
   sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
   aa::TraceGuides(context.Get(), gbuffer.depth.srv.Get());
   CHECK("T3b", BridgeDigests() == reference() && runtime.objects.sun_guides_frame == runtime.frame);
+  // T3c: a trace on channel 4 before this frame's keep (T3b's frame kept), under Ray Reconstruction; then two frames on.
+  present(half_rr);
+  Fill(gbuffer, 14);
+  ClearBridge();
+  aa::TraceGuides(context.Get(), gbuffer.depth.srv.Get());
+  const Digests before_keep = reference();
+  CHECK("T3c", BridgeDigests() == before_keep && runtime.objects.guides_frame == runtime.frame
+                   && runtime.objects.sun_guides_frame != runtime.frame && runtime.gbuffer_frame + 1 == runtime.frame);
+  sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+  CHECK("T3c", BridgeDigests() == before_keep && runtime.objects.sun_guides_frame == runtime.frame);
+  present(half);
+  present(half);
+  ClearBridge();
+  {
+    const Digests cleared = BridgeDigests();
+    aa::TraceGuides(context.Get(), gbuffer.depth.srv.Get());
+    CHECK("T3c", BridgeDigests() == cleared && runtime.objects.guides_frame != runtime.frame && kept_depth() == 0);
+  }
+  sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());  // T4's frame before keeps
 
   // T4: the decal after the trace point, with Ray Reconstruction and without.
   for (const bool reconstruction : {true, false}) {

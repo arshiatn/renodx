@@ -512,3 +512,7 @@ SHaRC's learned light back one path step further (NVIDIA RTXPT's setting). In At
 and mixed once settled; about 0.06 ms heavier at 4K on an RTX 5090. Needs the new helper; older helpers stay at 2.
 New: Bounce History Check (Experimental) (RayTracedBounceHistory; Default / RTXDI / kajiya; default Default): how path
 tracing's bounce light checks what it kept from past frames. RTXDI skips the check (faster); kajiya refreshes it.
+
+AO under Ray Reconstruction removed (2026-12-18; built only, not run in game):
+Removed: AO under Ray Reconstruction (RayTracedAoReblur): under Ray Reconstruction the AO always keeps Light
+History, as in NVIDIA's samples (no NRD under Ray Reconstruction). A saved REBLUR is ignored.
