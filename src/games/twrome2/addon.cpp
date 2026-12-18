@@ -2819,6 +2819,8 @@ bool AttachAddon() {
   // Ray-Traced Water Reflections: rt_water_surface wrote the water's guides with its depth (TraceWaterReflections); 7C9C8ECF's
   // views are no G-buffer to write them from.
   rt_host.rewrite_guides = [](ID3D11DeviceContext*) {};
+  // aa_rr_guides (Attila's) roughness: the traced lobe's linear roughness (R-2033); rt_water_surface's water raw, as Attila's.
+  rt_host.lobe_roughness_guide = true;
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, rt_host);
   // The cut-outs: the units' clipping pixel shaders, the rigid objects' masks from the shadow pass's alpha test (rigidcommon
   // ps30_shadow_alpha_test 17CAF4B6: in 65 of ATN's 71 traces, 7607 draws; its t0 the diffuse the rigid draws bind at t0).
