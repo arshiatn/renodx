@@ -5419,7 +5419,10 @@ class RtScene12 {
       for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS}) {
         list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
       }
-      const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f, 200.05565f);
+      // Up to Light Bounce Range's "No limit (NVIDIA)" step: RTXPT's G-buffer-started GI paths reach 1e6 m, its hybrid's GI,
+      // reflection and cache rays 1000 m (a step below it) [NV: RTXPT 303b408 Shaders/IntroSample/IndirectPathTracer.hlsl:93,
+      // RTGI.hlsl:108, RTReflections.hlsl:78, SHaRCUpdate.hlsl:136].
+      const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f, 1.0e6f);
       // The Denoiser setting at NRD: REBLUR on this request's light (the Light Bounce at its texels' size; reflections
       // only with the G-buffer's normals and roughness).
       bool nrd_light = false;
