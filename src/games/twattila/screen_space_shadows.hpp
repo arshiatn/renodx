@@ -445,7 +445,10 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
   }
   const std::vector<size_t>& scaled = (comparisons.empty() && !forward) ? mask_reads : comparisons;
   const bool on_colour = shadowless && coloured && saturate_at == 0 && scaled.empty();
-  if (temps_at == 0 || position == UINT32_MAX || (saturate_at == 0 && scaled.empty() && !on_colour) || (lobe != 0 && !on_colour)) return {};
+  if (temps_at == 0 || position == UINT32_MAX || (saturate_at == 0 && scaled.empty() && !on_colour)
+      || (lobe != 0 && !on_colour)) {
+    return {};
+  }
 
   // Operands: temp with a write mask, any register with a swizzle, a 1-component immediate.
   const uint32_t temp = tokens[temps_at + 1];
@@ -479,7 +482,8 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
     const uint32_t colour = temp + 1;
     instruction(&load, OP_MUL, {masked(colour, 0b0111), swizzled(TYPE_TEMP, colour, XYZX), swizzled(TYPE_TEMP, temp, XXXX)});
     if (lobe != 0) {
-      instruction(&load, OP_MUL, {masked(colour + 1, 0b0111), swizzled(TYPE_TEMP, colour, XYZX), swizzled(TYPE_TEMP, temp, XXXX)});
+      instruction(&load, OP_MUL,
+                  {masked(colour + 1, 0b0111), swizzled(TYPE_TEMP, colour, XYZX), swizzled(TYPE_TEMP, temp, XXXX)});
     }
   }
   if (saturate_at != 0) {
@@ -1614,8 +1618,10 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
     if (added) {
       const auto lobe_reads = runtime.shadowless_lobe_reads.find(hash);
       const bool shadowless = !forward && lobe_reads != runtime.shadowless_lobe_reads.end();
-      const bool declare_position = forward && std::ranges::find(runtime.position_hashes, hash) != runtime.position_hashes.end();
-      entry->second = Patch(code, forward, sun_colour_register, declare_position, shadowless, (shadowless ? lobe_reads->second : 0u));
+      const bool declare_position = forward
+                                    && std::ranges::find(runtime.position_hashes, hash) != runtime.position_hashes.end();
+      entry->second = Patch(code, forward, sun_colour_register, declare_position, shadowless,
+                            (shadowless ? lobe_reads->second : 0u));
       std::stringstream s;
       s << "[Total War] Screen-space shadows: " << (forward ? "forward shader " : "sun shader ") << PRINT_CRC32(hash);
       if (entry->second.empty()) {
