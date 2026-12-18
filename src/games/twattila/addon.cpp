@@ -1628,18 +1628,20 @@ constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0x2823783C, 0xF1CA8DC6, 
 
 // The four shadowless foliage skins (592DA747, D40229F1, 0969A752, B8693711) read the sky sheen's cube at the reflection
 // before the cube at the normal: their diffuse ambient is at the second read (screen_space_shadows::PatchAmbient).
+// The game's shadows-off sun builds (dx11_sm_3_0 without enable_shadows: 837C91EB, CA3AAE00, 592DA747, D40229F1) have
+// no shadow of their own: the rays' and screen-space shadows go on their sun colour (SunDraw::shadowless).
 using twattila::light_bounce::AMBIENT_SECOND_CUBE;
 constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0x4816852C, .standard = true},
     {.shader_hash = 0x73310E1D, .standard = true},
-    {.shader_hash = 0x837C91EB, .standard = true, .lighting_slot = 1},
+    {.shader_hash = 0x837C91EB, .standard = true, .lighting_slot = 1, .shadowless = true},
     {.shader_hash = 0x95A706E4, .standard = true},
     {.shader_hash = 0x9A79AB20, .standard = true},
     {.shader_hash = 0x9ECED7F8, .standard = true, .lighting_slot = 1},
     {.shader_hash = 0xB01BD600, .standard = true},
     {.shader_hash = 0xB6DA03C5, .standard = true},
     {.shader_hash = 0xC64DB947, .standard = true},
-    {.shader_hash = 0xCA3AAE00, .standard = true, .lighting_slot = 1},
+    {.shader_hash = 0xCA3AAE00, .standard = true, .lighting_slot = 1, .shadowless = true},
     {.shader_hash = 0xDCD5E5BA, .standard = true, .lighting_slot = 1},
     {.shader_hash = 0xE7BAB48E, .standard = true},
     {.shader_hash = 0xFAD02810, .standard = true},
@@ -1648,12 +1650,12 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0x085807B8},
     {.shader_hash = 0x23E4B7D8},
     {.shader_hash = 0x39BCCAB9},
-    {.shader_hash = 0x592DA747, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},
+    {.shader_hash = 0x592DA747, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true},
     {.shader_hash = 0x6202730B},
     {.shader_hash = 0x94E77C68},
     {.shader_hash = 0xBA04D236},
     {.shader_hash = 0xCC911898},
-    {.shader_hash = 0xD40229F1, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},
+    {.shader_hash = 0xD40229F1, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true},
     {.shader_hash = 0xD620D623},
     {.shader_hash = 0xDF104626},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').

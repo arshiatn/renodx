@@ -26,6 +26,14 @@
 // inverse. A NaN or Inf in G, Gs or Gc is a setup failure.
 // One cube read, printed beside the bars (no bar): Ph against the game's shader with c2-c7 halved, bit for bit (the patch
 // halves the cube's colour; a W4 miss there is the game's own rounding).
+// 3. R-2042 G2 (WARP, 3840 x 2160, drawn before part 2): Attila's shadows-off sun builds (SunDraw::shadowless; part 1:
+//    each one's Patch is now not empty, -Base's empty) through the runtime's chain, each beside its shadowed twin (the
+//    same entry's hardware fetch4 sm_3_0 build) with every constant and picture seeded by name and the twin's atlas all
+//    lit. Bars (coord_1218 allshaders_rt\audit.md section 4, written 12-18 09:28 before any data): B1 t49 unbound gives
+//    the game's shader, 0 values apart. B2 t49 = 1 equals the game with sun_colour = 0, 0 values apart. B3 with t49 = M
+//    (per pixel in [0, 1]) it equals its twin with the same M, max |difference| <= 1e-4. Control: today's (nothing on
+//    the colour: Patch without shadowless) fails B2. C-B3 (written 12-18 10:0x before any data): today's fails B3.
+// AMBIENT_SITES_PART=pa: parts 1 and 2; =shadowless: parts 1 and 3 (default: all).
 // AMBIENT_SITES_HASH=<hash>[,<hash>...] (8 upper-case hex digits each): those rows' draws alone. AMBIENT_SITES_DRAWS=0:
 // the bytes alone.
 #include <windows.h>
@@ -37,6 +45,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -47,6 +56,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <random>
 #include <regex>
 #include <set>
@@ -79,9 +89,10 @@ static std::string ReadText(const std::filesystem::path& path) {
 struct Row {
   uint32_t hash = 0;
   uint32_t sites = 0;
+  bool shadowless = false;
 };
 
-// A LIGHT_BOUNCE_DRAWS table's rows: hash and ambient_final_sites (0 where unset).
+// A LIGHT_BOUNCE_DRAWS table's rows: hash, ambient_final_sites (0 where unset) and shadowless.
 static std::vector<Row> Rows(const std::string& text) {
   const auto start = text.find("LIGHT_BOUNCE_DRAWS = {{");
   if (start == std::string::npos) return {};
@@ -100,7 +111,8 @@ static std::vector<Row> Rows(const std::string& text) {
                     : (name == "AMBIENT_SECOND_CUBE")       ? twattila::light_bounce::AMBIENT_SECOND_CUBE
                                                             : static_cast<uint32_t>(std::stoul(name));
     }
-    rows.push_back({.hash = static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16)), .sites = final_sites});
+    rows.push_back({.hash = static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16)), .sites = final_sites,
+                    .shadowless = fields.find(".shadowless = true") != std::string::npos});
   }
   return rows;
 }
@@ -122,9 +134,11 @@ struct Chained {
 };
 
 // The runtime's chain (screen_space_shadows.hpp OnCreatePipeline): Patch, then PatchAmbient on its result (or the code).
-static Chained Chain(const std::vector<uint8_t>& code, uint32_t colour_register, uint32_t sites, bool base) {
+// `shadowless`: this tree's Patch's (SunDraw::shadowless; -Base has none).
+static Chained Chain(const std::vector<uint8_t>& code, uint32_t colour_register, uint32_t sites, bool base, bool shadowless = false) {
   Chained chained;
-  const auto shadow = base ? ambient_patch_base::Patch(code, false, colour_register) : ambient_patch::Patch(code, false, colour_register);
+  const auto shadow = base ? ambient_patch_base::Patch(code, false, colour_register)
+                           : ambient_patch::Patch(code, false, colour_register, false, shadowless);
   const std::span<const uint8_t> start = shadow.empty() ? std::span<const uint8_t>(code) : std::span<const uint8_t>(shadow);
   auto ambient = base ? ambient_patch_base::PatchAmbient(start, &chained.foliage, sites) : ambient_patch::PatchAmbient(start, &chained.foliage, sites);
   chained.ambient = !ambient.empty();
@@ -222,10 +236,12 @@ static Surface MakeSurface(UINT samples, DXGI_FORMAT format) {
   return surface;
 }
 
-static ComPtr<ID3D11ShaderResourceView> Picture(UINT width, UINT height, UINT layers, bool cube, uint32_t seed) {
+// Random texels in [0, 1], or `constant`'s everywhere.
+static ComPtr<ID3D11ShaderResourceView> Picture(UINT width, UINT height, UINT layers, bool cube, uint32_t seed,
+                                                std::optional<float> constant = std::nullopt) {
   std::mt19937 rng(seed);
   std::vector<float> texels(size_t{width} * height * layers * 4);
-  for (float& value : texels) value = std::uniform_real_distribution<float>(0.f, 1.f)(rng);
+  for (float& value : texels) value = constant.value_or(std::uniform_real_distribution<float>(0.f, 1.f)(rng));
   const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = layers, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
                                      .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
                                      .MiscFlags = cube ? D3D11_RESOURCE_MISC_TEXTURECUBE : 0u};
@@ -348,7 +364,14 @@ struct Frame {
   std::vector<std::string> other_textures;  // random pictures
 };
 
-static bool MakeFrame(const std::vector<uint8_t>& code, Frame* frame) {
+// `by_name` (part 3: a sun build and its shadowed twin see the same inputs): every constant and picture seeded by its
+// name, not its place; the sun's atlas sHardShadowBuffer all lit (FLT_MAX: every receiver is nearer).
+static bool MakeFrame(const std::vector<uint8_t>& code, Frame* frame, bool by_name = false) {
+  const auto seed = [](const std::string& name) {
+    uint32_t value = 2166136261u;  // FNV-1a
+    for (const char letter : name) value = (value ^ static_cast<uint8_t>(letter)) * 16777619u;
+    return value;
+  };
   ComPtr<ID3D11ShaderReflection> reflection;
   if (FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&reflection)))) return false;
   D3D11_SHADER_DESC shader_desc = {};
@@ -389,16 +412,17 @@ static bool MakeFrame(const std::vector<uint8_t>& code, Frame* frame) {
         continue;
       }
       frame->other_textures.push_back(name);
-      const uint32_t seed = 900 + bind.BindPoint;
+      const uint32_t picture_seed = by_name ? seed(name) : (900 + bind.BindPoint);
+      const std::optional<float> lit = (by_name && name == "sHardShadowBuffer") ? std::optional<float>(FLT_MAX) : std::nullopt;
       switch (bind.Dimension) {
         case D3D_SRV_DIMENSION_TEXTURECUBE:
-          frame->views[bind.BindPoint] = Picture(16, 16, 6, true, seed);
+          frame->views[bind.BindPoint] = Picture(16, 16, 6, true, picture_seed);
           break;
         case D3D_SRV_DIMENSION_TEXTURE2DARRAY:
-          frame->views[bind.BindPoint] = Picture(64, 64, 4, false, seed);
+          frame->views[bind.BindPoint] = Picture(64, 64, 4, false, picture_seed, lit);
           break;
         case D3D_SRV_DIMENSION_TEXTURE2D:
-          frame->views[bind.BindPoint] = Picture(64, 64, 1, false, seed);
+          frame->views[bind.BindPoint] = Picture(64, 64, 1, false, picture_seed, lit);
           break;
         default:
           frame->other_textures.back() += "(UNBOUND)";
@@ -419,8 +443,10 @@ static bool MakeFrame(const std::vector<uint8_t>& code, Frame* frame) {
       variable->GetType()->GetDesc(&type_desc);
       buffer.offsets.emplace_back(variable_desc.Name, variable_desc.StartOffset);
       const bool integer = type_desc.Type == D3D_SVT_INT || type_desc.Type == D3D_SVT_UINT || type_desc.Type == D3D_SVT_BOOL;
+      std::mt19937 named(seed(variable_desc.Name));
+      std::mt19937& values = by_name ? named : rng;
       for (UINT offset = 0; offset + 4 <= variable_desc.Size; offset += 4) {
-        const float value = std::uniform_real_distribution<float>(0.1f, 0.9f)(rng);
+        const float value = std::uniform_real_distribution<float>(0.1f, 0.9f)(values);
         const uint32_t one = 1;
         std::memcpy(buffer.bytes.data() + variable_desc.StartOffset + offset, integer ? static_cast<const void*>(&one) : static_cast<const void*>(&value), 4);
       }
@@ -451,6 +477,8 @@ struct Inputs {
   bool zero_cubes = false;
   bool half_cubes = false;
   float share = -1.f;  // t51's texel (below 0: unbound)
+  bool sun_off = false;  // sun_colour 0
+  ID3D11ShaderResourceView* occlusion = nullptr;  // t49 (null: unbound)
 };
 
 static ComPtr<ID3D11ShaderResourceView> ao_view, share_one, share_half;
@@ -465,6 +493,7 @@ static std::vector<float> Draw(const Frame& frame, const Targets& targets, ID3D1
       for (float& value : scaled) value *= inputs.zero_cubes ? 0.f : (inputs.half_cubes ? 0.5f : 1.f);
       buffer.Set(name, scaled);
     }
+    if (inputs.sun_off) buffer.Set("sun_colour", {0.f, 0.f, 0.f});
     made.push_back(Constants(buffer.bytes));
     context->PSSetConstantBuffers(buffer.slot, 1, made.back().GetAddressOf());
   }
@@ -473,6 +502,7 @@ static std::vector<float> Draw(const Frame& frame, const Targets& targets, ID3D1
   for (size_t channel = 0; channel < 4; ++channel) views[frame.gbuffer_slots[channel]] = targets.gbuffer[channel].view.Get();
   views[frame.ao_slot] = ao_view.Get();
   if (inputs.share >= 0.f) views[ambient_patch::AMBIENT_SLOT] = (inputs.share == 1.f) ? share_one.Get() : share_half.Get();
+  if (inputs.occlusion != nullptr) views[ambient_patch::MASK_SLOT] = inputs.occlusion;
   context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
   context->PSSetSamplers(0, static_cast<UINT>(frame.samplers.size()), frame.samplers.data());
   const float clear[4] = {-7.f, -7.f, -7.f, -7.f};
@@ -615,6 +645,10 @@ int main(int argc, char** argv) {
                                   0xDB252846, 0x2AFF2B56, 0x071E388A, 0x6D9D01EB, 0x2742D8F3, 0xDB5CAA8F, 0x531B293D,
                                   0x8C667CF0, 0xF1009ADE, 0xADFD3FFB};  // Thrones
   const std::set<uint32_t> CONTROLS = {0xB6DA03C5, 0x00D1F51E};
+  // R-2042 G2 (allshaders_rt\audit.md): Attila's shadows-off sun builds (SunDraw::shadowless) and their shadowed twins,
+  // the same entries in the hardware fetch4 sm_3_0 builds (names.tsv).
+  constexpr std::array<std::pair<uint32_t, uint32_t>, 4> SHADOWLESS_TWINS = {
+      {{0x837C91EB, 0x95A706E4}, {0xCA3AAE00, 0x73310E1D}, {0x592DA747, 0xDF104626}, {0xD40229F1, 0xD620D623}}};
 
   // 1. Bytes.
   struct Drawn {
@@ -627,6 +661,10 @@ int main(int argc, char** argv) {
   };
   std::vector<Drawn> drawn;
   std::set<uint32_t> pa_seen, pa2_seen;
+  std::set<uint32_t> shadowless_seen;  // rows with SunDraw::shadowless whose Patch is now not empty (-Base's empty)
+  std::vector<Row> attila_rows;        // part 3's rows and twins
+  std::filesystem::path attila_cso;
+  uint32_t attila_colour_register = 1;
   for (const char* game : GAMES) {
     const std::string text = ReadText(repo / "src/games" / game / "addon.cpp");
     const std::string base_text = ReadText(base_folder / (std::string(game) + "_addon.cpp"));
@@ -636,6 +674,11 @@ int main(int argc, char** argv) {
     const auto rows = Rows(text);
     const auto base_rows = Rows(base_text);
     const auto cso = dumps / (std::string("dump_shader_") + game + "_pack") / "cso";
+    if (attila) {
+      attila_rows = rows;
+      attila_cso = cso;
+      attila_colour_register = colour_register;
+    }
     int counted = 0, missing = 0, same = 0, pa_rows = 0, pa2_rows = 0, newly = 0, wrong = 0, logged = 0, base_logged = 0;
     if (rows.empty() || rows.size() != base_rows.size()) {
       std::printf("%s: %zu rows, -Base %zu: FAIL\n", game, rows.size(), base_rows.size());
@@ -658,8 +701,12 @@ int main(int argc, char** argv) {
       }
       ++counted;
       const auto code = ReadBytes(path);
-      const Chained now = Chain(code, colour_register, row.sites, false);
+      const Chained now = Chain(code, colour_register, row.sites, false, row.shadowless);
       const Chained before = Chain(code, colour_register, base_row.sites, true);
+      if (row.shadowless && !ambient_patch::Patch(code, false, colour_register, false, true).empty()
+          && ambient_patch_base::Patch(code, false, colour_register).empty()) {
+        shadowless_seen.insert(row.hash);
+      }
       logged += now.ambient ? 1 : 0;
       base_logged += before.ambient ? 1 : 0;
       const bool second_cube = row.sites == twattila::light_bounce::AMBIENT_SECOND_CUBE;
@@ -715,6 +762,12 @@ int main(int argc, char** argv) {
   failures += lists_seen ? 0 : 1;
   std::printf("PA rows seen %zu of %zu, PA2 rows seen %zu of %zu: %s\n", pa_seen.size(), PA.size(), pa2_seen.size(), PA2.size(),
               lists_seen ? "ok" : "FAIL");
+  std::set<uint32_t> shadowless_listed;
+  for (const auto& [hash, twin] : SHADOWLESS_TWINS) shadowless_listed.insert(hash);
+  const bool shadowless_ok = shadowless_seen == shadowless_listed;
+  failures += shadowless_ok ? 0 : 1;
+  std::printf("G2: %zu rows with shadowless whose Patch is now not empty (-Base's empty), of %zu listed: %s\n", shadowless_seen.size(),
+              shadowless_listed.size(), shadowless_ok ? "ok" : "FAIL");
   if (const char* draws = std::getenv("AMBIENT_SITES_DRAWS"); draws != nullptr && std::string(draws) == "0") {
     std::printf(failures == 0 ? "AMBIENT SITES (BYTES) ALL PASSED\n" : "AMBIENT SITES (BYTES): %d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
@@ -758,6 +811,127 @@ int main(int argc, char** argv) {
   for (UINT first_row = 0; first_row < H; first_row += BAND) FillDraw(ao_shader.Get(), ao_output, false, first_row);
   share_one = Texel(1.f);
   share_half = Texel(0.5f);
+  // The PC's RAM floor for these runs (7 GB free) before each row: polled every 30 s for at most 20 minutes.
+  const auto ram_floor = [](uint32_t hash) {
+    for (int polls = 0;; ++polls) {
+      MEMORYSTATUSEX memory = {.dwLength = sizeof(memory)};
+      GlobalMemoryStatusEx(&memory);
+      if (memory.ullAvailPhys >= (7ull << 30)) return true;
+      if (polls == 40) {
+        std::printf("free RAM below 7 GB for 20 minutes: stopped before %08X (SETUP FAIL)\n", hash);
+        return false;
+      }
+      std::printf("  free RAM %.1f GB, below 7: waiting\n", double(memory.ullAvailPhys) / double(1ull << 30));
+      Sleep(30000);
+    }
+  };
+  const char* part_name = std::getenv("AMBIENT_SITES_PART");
+  const std::string part = (part_name != nullptr) ? part_name : "";
+
+  // 3. G2's draws (before 2's, the shorter).
+  if (part != "pa") {
+    // t49 full size (the patch loads it at the pixel): 1 everywhere, M per pixel in [0, 1].
+    const auto occlusion = [](const std::vector<float>& texels) {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
+                                         .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      const D3D11_SUBRESOURCE_DATA init = {.pSysMem = texels.data(), .SysMemPitch = W * 4};
+      ComPtr<ID3D11Texture2D> texture;
+      device->CreateTexture2D(&desc, &init, &texture);
+      ComPtr<ID3D11ShaderResourceView> view;
+      device->CreateShaderResourceView(texture.Get(), nullptr, &view);
+      return view;
+    };
+    std::vector<float> texels(size_t{W} * H, 1.f);
+    const auto occlusion_one = occlusion(texels);
+    std::mt19937 rng(2042);
+    for (float& value : texels) value = std::uniform_real_distribution<float>(0.f, 1.f)(rng);
+    const auto occlusion_m = occlusion(texels);
+    texels = {};
+    const Targets single = MakeTargets(1);
+    std::array<int, 5> g2_failing = {};  // cases failing B1, B2, the control, B3, C-B3
+    int g2_cases = 0, g2_setup = 0;
+    for (const auto& [hash, twin_hash] : SHADOWLESS_TWINS) {
+      if (!ram_floor(hash)) return 1;
+      const auto started = std::chrono::steady_clock::now();
+      const auto row = std::ranges::find(attila_rows, hash, &Row::hash);
+      const auto twin_row = std::ranges::find(attila_rows, twin_hash, &Row::hash);
+      const auto code = ReadBytes(Cso(attila_cso, hash));
+      const auto twin_code = ReadBytes(Cso(attila_cso, twin_hash));
+      Frame frame, twin_frame;
+      if (row == attila_rows.end() || twin_row == attila_rows.end() || !MakeFrame(code, &frame, true) || !MakeFrame(twin_code, &twin_frame, true)
+          || frame.samples != 1 || twin_frame.samples != 1) {
+        std::printf("G2 %08X / twin %08X: not both in the table and the dump with a frame: SETUP FAIL\n", hash, twin_hash);
+        ++g2_setup;
+        ++failures;
+        continue;
+      }
+      const auto fix = Chain(code, attila_colour_register, row->sites, false, true);
+      const auto mutant = Chain(code, attila_colour_register, row->sites, false, false);  // today's: nothing on the colour
+      const auto twin = Chain(twin_code, attila_colour_register, twin_row->sites, false, twin_row->shadowless);
+      const auto game_shader = Shader(code);
+      const auto fix_shader = Shader(fix.code);
+      const auto mutant_shader = Shader(mutant.code);
+      const auto twin_shader = Shader(twin.code);
+      if (!game_shader || !fix_shader || !mutant_shader || !twin_shader || fix.code == mutant.code) {
+        std::printf("G2 %08X: a shader not created or nothing on its sun colour: FAIL\n", hash);
+        ++g2_setup;
+        ++failures;
+        continue;
+      }
+      std::printf("G2 %08X (twin %08X): sites %s\n", hash, twin_hash, (row->sites == 0) ? "0" : "AMBIENT_SECOND_CUBE");
+      for (const bool hdr : {true, false}) {
+        ++g2_cases;
+        uint64_t b1 = 0, b2 = 0, control = 0, b3_over = 0, values = 0;
+        double b3_largest = 0.0, control_b3_largest = 0.0;
+        for (UINT first_row = 0; first_row < H; first_row += BAND) {
+          FillGBuffer(single, false, first_row);
+          const auto g = Draw(frame, single, game_shader.Get(), {.hdr = hdr}, first_row);
+          const auto g0 = Draw(frame, single, game_shader.Get(), {.hdr = hdr, .sun_off = true}, first_row);
+          Add(&b1, BitsApart(Draw(frame, single, fix_shader.Get(), {.hdr = hdr}, first_row), g));
+          Add(&b2, BitsApart(Draw(frame, single, fix_shader.Get(), {.hdr = hdr, .occlusion = occlusion_one.Get()}, first_row), g0));
+          Add(&control, BitsApart(Draw(frame, single, mutant_shader.Get(), {.hdr = hdr, .occlusion = occlusion_one.Get()}, first_row), g0));
+          const auto fix_m = Draw(frame, single, fix_shader.Get(), {.hdr = hdr, .occlusion = occlusion_m.Get()}, first_row);
+          const auto mutant_m = Draw(frame, single, mutant_shader.Get(), {.hdr = hdr, .occlusion = occlusion_m.Get()}, first_row);
+          const auto twin_m = Draw(twin_frame, single, twin_shader.Get(), {.hdr = hdr, .occlusion = occlusion_m.Get()}, first_row);
+          if (fix_m.empty() || fix_m.size() != twin_m.size() || mutant_m.size() != twin_m.size()) {
+            b3_largest = INFINITY;
+            continue;
+          }
+          for (size_t at = 0; at < fix_m.size(); ++at) {
+            const double apart = std::fabs(static_cast<double>(fix_m[at]) - twin_m[at]);
+            const double control_apart = std::fabs(static_cast<double>(mutant_m[at]) - twin_m[at]);
+            b3_over += (apart <= 1e-4) ? 0 : 1;
+            b3_largest = std::isnan(apart) ? INFINITY : std::max(b3_largest, apart);
+            control_b3_largest = std::isnan(control_apart) ? INFINITY : std::max(control_b3_largest, control_apart);
+          }
+          values += fix_m.size();
+        }
+        const bool b3_ok = b3_largest <= 1e-4;
+        const bool control_b3_ok = control_b3_largest > 1e-4;
+        const bool ok = b1 == 0 && b2 == 0 && control > 0 && b3_ok && control_b3_ok;
+        g2_failing[0] += (b1 == 0) ? 0 : 1;
+        g2_failing[1] += (b2 == 0) ? 0 : 1;
+        g2_failing[2] += (control > 0) ? 0 : 1;
+        g2_failing[3] += b3_ok ? 0 : 1;
+        g2_failing[4] += control_b3_ok ? 0 : 1;
+        failures += ok ? 0 : 1;
+        std::printf("  %s: B1 %llu apart; B2 %llu apart from sun_colour 0; control (nothing on the colour) %llu apart from it: %s; B3 largest %.3g "
+                    "from the twin (%llu of %llu values over 1e-4); C-B3 (nothing on the colour) largest %.3g: %s; %s\n",
+                    hdr ? "HDR" : "SDR", static_cast<unsigned long long>(b1), static_cast<unsigned long long>(b2),
+                    static_cast<unsigned long long>(control), (control > 0) ? "fails as predicted" : "FAIL (does not fail)", b3_largest,
+                    static_cast<unsigned long long>(b3_over), static_cast<unsigned long long>(values), control_b3_largest,
+                    control_b3_ok ? "fails as predicted" : "FAIL (does not fail)", ok ? "ok" : "FAIL");
+      }
+      std::printf("  (%.1f s, %.2f GB private, peak %.2f)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(),
+                  tw_test::PrivateGb(false), tw_test::PrivateGb(true));
+    }
+    std::printf("G2 draws: %d cases; failing cases B1 %d, B2 %d, control %d, B3 %d, C-B3 %d; setup failures %d\n", g2_cases, g2_failing[0],
+                g2_failing[1], g2_failing[2], g2_failing[3], g2_failing[4], g2_setup);
+  }
+  if (part == "shadowless") {
+    std::printf(failures == 0 ? "AMBIENT SITES (BYTES, G2) ALL PASSED\n" : "AMBIENT SITES (BYTES, G2): %d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
 
   const char* only = std::getenv("AMBIENT_SITES_HASH");
   // The single-sampled rows first (the targets are made again when the sample count changes).
@@ -767,18 +941,7 @@ int main(int argc, char** argv) {
   int setup = 0, cases = 0;
   for (const Drawn& row : drawn) {
     if (only != nullptr && std::string(only).find(std::format("{:08X}", row.hash)) == std::string::npos) continue;
-    // The PC's RAM floor for these runs (7 GB free) before each row: polled every 30 s for at most 20 minutes.
-    for (int polls = 0;; ++polls) {
-      MEMORYSTATUSEX memory = {.dwLength = sizeof(memory)};
-      GlobalMemoryStatusEx(&memory);
-      if (memory.ullAvailPhys >= (7ull << 30)) break;
-      if (polls == 40) {
-        std::printf("free RAM below 7 GB for 20 minutes: stopped before %08X (SETUP FAIL)\n", row.hash);
-        return 1;
-      }
-      std::printf("  free RAM %.1f GB, below 7: waiting\n", double(memory.ullAvailPhys) / double(1ull << 30));
-      Sleep(30000);
-    }
+    if (!ram_floor(row.hash)) return 1;
     const auto started = std::chrono::steady_clock::now();
     const auto code = ReadBytes(row.path);
     Frame frame;

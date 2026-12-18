@@ -3,9 +3,10 @@
 # This tree's Patch / PatchAmbient (as ambient_patch) and -Base's (as ambient_patch_base, from git) are copied into the build
 # folder's ambient_patch.h (the add-on's header needs ReShade's), -Base's addon.cpp of each game into base\<game>_addon.cpp.
 # -Base: the commit before the fix (1e4fcebfe, atn-mods 12-18 with E-ID0). -OutDir: where the exe is built and run (an antivirus-
-# excluded folder; default tools\tw\testbin\tw_ambient_sites). -BytesOnly: part 1 alone. AMBIENT_SITES_HASH (tests.cpp):
-# one row's draws.
-param([string]$Base = '1e4fcebfe', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$OutDir = '', [switch]$BytesOnly)
+# excluded folder; default tools\tw\testbin\tw_ambient_sites). -BytesOnly: part 1 alone. -Part pa / shadowless: part 1
+# with part 2 (PA / PA2) or part 3 (R-2042 G2) alone. AMBIENT_SITES_HASH (tests.cpp): those rows' part 2 draws.
+param([string]$Base = '1e4fcebfe', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$OutDir = '', [switch]$BytesOnly,
+      [ValidateSet('', 'pa', 'shadowless')][string]$Part = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_ambient_sites'
@@ -43,13 +44,16 @@ Set-Location -LiteralPath $testBuild
 if ($LASTEXITCODE -ne 0) { throw 'ambient sites test compile failed' }
 $callerWarp = $env:RENODX_TW_TEST_WARP
 $callerDraws = $env:AMBIENT_SITES_DRAWS
+$callerPart = $env:AMBIENT_SITES_PART
 try {
   # WARP only: the draws are the bars' exact form (tests.cpp).
   $env:RENODX_TW_TEST_WARP = '1'
   if ($BytesOnly) { $env:AMBIENT_SITES_DRAWS = '0' }
+  if ($Part) { $env:AMBIENT_SITES_PART = $Part }
   & (Join-Path $testBuild 'ambient_sites.exe') $repairRoot $Dumps $baseFolder
   if ($LASTEXITCODE -ne 0) { throw 'ambient sites test failed' }
 } finally {
   $env:RENODX_TW_TEST_WARP = $callerWarp
   $env:AMBIENT_SITES_DRAWS = $callerDraws
+  $env:AMBIENT_SITES_PART = $callerPart
 }
