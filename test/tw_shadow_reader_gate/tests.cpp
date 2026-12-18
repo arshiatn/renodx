@@ -1,17 +1,21 @@
 // W7 (d_g1_forward_shadow_1218.md rev 2.1, M-A): rt_scene's shadow reader binds with ReShade's command list mocked, on
-// WARP (bindings only). Attila 64's G1 readers (OnMainViewShadowReaderDraw, InstallShadowReaders' main_view_only) take
-// t49 / t50 / b9 in the main view alone; every other registration (the particles', the other add-ons') binds as before.
+// WARP (bindings only). Every draw runs the registration InstallShadowReaders made for its pixel shader (its draw-indexed
+// callback, invoked as command_action's RunCallbacks invokes one): Attila 64's G1 readers (FORWARD_SHADOW_READERS,
+// installed with main_view_only as addon.cpp does) take t49 / t50 / b9 in the main view alone; a registration without the
+// flag (the particles' PARTICLE_SHADOW_READERS, the other add-ons' SHADOW_READER_SHADERS) binds as before.
 // 1. A G1 draw in the main viewport (the render size): t49 the occlusion, t50 the tint, b9 the lights.
 // 2. A G1 draw outside it (Particle Resolution Half's viewport; after the tone mapper): t49, t50, b9 null.
-//    Must fail: the same draw through OnShadowReaderDraw (without S4) gets the occlusion view.
-// 3. A particle reader under Particle Resolution Half (OnShadowReaderDraw, the registration without the flag) keeps t49.
-//    Must fail: the gate applied to it nulls t49.
+//    Must fail: the same draw on a reader registered without the flag (the form before S4) gets the occlusion view.
+// 3. A particle reader under Particle Resolution Half (registered without the flag) keeps t49.
+//    Must fail: a reader registered with the flag (the gate on a particle) gets t49 null.
 // 4. Without the anti-aliasing module (no render size) a G1 draw binds: every draw is the main view's.
+// Each draw runs exactly one registration, and none skips the game's draw.
 // tests.exe
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 
@@ -30,6 +34,12 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*)
 
 constexpr UINT WIDTH = 3840;
 constexpr UINT HEIGHT = 2160;
+constexpr uint32_t G1_READER = core::FORWARD_SHADOW_READERS[0];
+constexpr uint32_t PARTICLE_READER = core::PARTICLE_SHADOW_READERS[0];
+// The controls' readers, no game's: one registered without the flag (the form before S4, as the other add-ons'), one
+// with it.
+constexpr std::array<uint32_t, 1> UNGATED_CONTROL = {0x0C0170A1};
+constexpr std::array<uint32_t, 1> GATED_CONTROL = {0x0C0170A2};
 
 static ComPtr<ID3D11ShaderResourceView> View(ID3D11Device* device) {
   const D3D11_TEXTURE2D_DESC desc = {.Width = 4, .Height = 4, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -77,58 +87,81 @@ int main() {
   twattila::frame_history::render_width.store(WIDTH);
   twattila::frame_history::render_height.store(HEIGHT);
 
+  // As addon.cpp installs them (Attila 64), with the two controls.
+  core::InstallShadowReaders(core::FORWARD_SHADOW_READERS, true);
+  core::InstallShadowReaders(core::PARTICLE_SHADOW_READERS);
+  core::InstallShadowReaders(UNGATED_CONTROL);
+  core::InstallShadowReaders(GATED_CONTROL, true);
+  CHECK(action::internal::shared.data != nullptr);
+
   struct Bound {
     ID3D11ShaderResourceView* occlusion = nullptr;
     ID3D11ShaderResourceView* tint = nullptr;
     ID3D11Buffer* lights = nullptr;
+    uint32_t registrations = 0;  // the draw-indexed registrations run
+    bool bypass = false;         // one skipped the game's draw
   };
-  // A draw at `width` x `height` after the game bound its own views and buffer; what the hook left at t49, t50 and b9.
-  const auto draw = [&](bool gate, UINT width, UINT height) {
+  // A draw of `shader_hash` at `width` x `height` after the game bound its own views and buffer: its registrations run,
+  // then what they left at t49, t50 and b9.
+  const auto draw = [&](uint32_t shader_hash, UINT width, UINT height) {
     const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(width), .Height = static_cast<float>(height), .MaxDepth = 1.f};
     immediate->RSSetViewports(1, &viewport);
     ID3D11ShaderResourceView* const views[2] = {game_view.Get(), game_view.Get()};
     immediate->PSSetShaderResources(49, 2, views);
     immediate->PSSetConstantBuffers(9, 1, game_buffer.GetAddressOf());
     action::CommandContext<action::DrawIndexedArguments> command = {.cmd_list = &cmd_list, .arguments = {.index_count = 48, .instance_count = 1}};
-    const auto result = gate ? core::OnMainViewShadowReaderDraw(command) : core::OnShadowReaderDraw(command);
-    (void)result;
+    Bound bound;
+    action::internal::shared.data->callback_registrations_by_shader_hash.if_contains(shader_hash, [&](const auto& entry) {
+      const auto& [hash, registrations] = entry;
+      for (const auto& registration : registrations) {
+        if ((registration.command_types & action::COMMAND_TYPE_DRAW_INDEXED) == 0u) continue;
+        action::CallbackResult<action::CommandContext<action::DrawIndexedArguments>> result = {};
+        registration.invoke(&command, registration.callback_data, &result);
+        bound.bypass = bound.bypass || result.bypass;
+        ++bound.registrations;
+      }
+    });
     ComPtr<ID3D11ShaderResourceView> at_49;
     ComPtr<ID3D11ShaderResourceView> at_50;
     ComPtr<ID3D11Buffer> at_9;
     immediate->PSGetShaderResources(49, 1, at_49.GetAddressOf());
     immediate->PSGetShaderResources(50, 1, at_50.GetAddressOf());
     immediate->PSGetConstantBuffers(9, 1, at_9.GetAddressOf());
-    return Bound{.occlusion = at_49.Get(), .tint = at_50.Get(), .lights = at_9.Get()};
+    bound.occlusion = at_49.Get();
+    bound.tint = at_50.Get();
+    bound.lights = at_9.Get();
+    return bound;
   };
+  const auto ran_once = [](const Bound& bound) { return bound.registrations == 1 && !bound.bypass; };
 
   // 1. The main viewport.
-  const Bound main_view = draw(true, WIDTH, HEIGHT);
-  CHECK(main_view.occlusion == occlusion.Get() && main_view.tint == tint.Get() && main_view.lights == lights.Get());
+  const Bound main_view = draw(G1_READER, WIDTH, HEIGHT);
+  CHECK(ran_once(main_view) && main_view.occlusion == occlusion.Get() && main_view.tint == tint.Get() && main_view.lights == lights.Get());
   std::printf("1 G1 draw in the main viewport: t49 the occlusion, t50 the tint, b9 the lights\n");
 
   // 2. Outside it: Particle Resolution Half's viewport, then the main size after the tone mapper.
-  const Bound half = draw(true, WIDTH / 2, HEIGHT / 2);
-  CHECK(half.occlusion == nullptr && half.tint == nullptr && half.lights == nullptr);
+  const Bound half = draw(G1_READER, WIDTH / 2, HEIGHT / 2);
+  CHECK(ran_once(half) && half.occlusion == nullptr && half.tint == nullptr && half.lights == nullptr);
   twattila::frame_history::tonemapped.store(true);
-  const Bound after_tonemap = draw(true, WIDTH, HEIGHT);
+  const Bound after_tonemap = draw(G1_READER, WIDTH, HEIGHT);
   twattila::frame_history::tonemapped.store(false);
-  CHECK(after_tonemap.occlusion == nullptr && after_tonemap.tint == nullptr && after_tonemap.lights == nullptr);
-  // Must fail: without S4 the same draw gets the occlusion view.
-  const Bound ungated = draw(false, WIDTH / 2, HEIGHT / 2);
-  CHECK(ungated.occlusion == occlusion.Get());
-  std::printf("2 G1 draw at half the render size and after the tone mapper: t49, t50, b9 null; CONTROL without S4: the occlusion at t49\n");
+  CHECK(ran_once(after_tonemap) && after_tonemap.occlusion == nullptr && after_tonemap.tint == nullptr && after_tonemap.lights == nullptr);
+  // Must fail: registered without the flag (before S4), the same draw gets the occlusion view.
+  const Bound ungated = draw(UNGATED_CONTROL[0], WIDTH / 2, HEIGHT / 2);
+  CHECK(ran_once(ungated) && ungated.occlusion == occlusion.Get());
+  std::printf("2 G1 draw at half the render size and after the tone mapper: t49, t50, b9 null; CONTROL registered without the flag: the occlusion at t49\n");
 
-  // 3. A particle reader under Particle Resolution Half (registered without the flag) keeps t49; the gate on it nulls it.
-  const Bound particle = draw(false, WIDTH / 2, HEIGHT / 2);
-  CHECK(particle.occlusion == occlusion.Get() && particle.tint == tint.Get() && particle.lights == lights.Get());
-  const Bound particle_gated = draw(true, WIDTH / 2, HEIGHT / 2);
-  CHECK(particle_gated.occlusion == nullptr);
-  std::printf("3 particle reader at half the render size: t49 kept; CONTROL with the gate: t49 null\n");
+  // 3. A particle reader under Particle Resolution Half (registered without the flag) keeps t49; with the flag, null.
+  const Bound particle = draw(PARTICLE_READER, WIDTH / 2, HEIGHT / 2);
+  CHECK(ran_once(particle) && particle.occlusion == occlusion.Get() && particle.tint == tint.Get() && particle.lights == lights.Get());
+  const Bound particle_gated = draw(GATED_CONTROL[0], WIDTH / 2, HEIGHT / 2);
+  CHECK(ran_once(particle_gated) && particle_gated.occlusion == nullptr);
+  std::printf("3 particle reader at half the render size: t49 kept; CONTROL registered with the flag: t49 null\n");
 
   // 4. No render size (the anti-aliasing module off): every draw is the main view's.
   twattila::frame_history::render_width.store(0);
-  const Bound no_module = draw(true, WIDTH / 2, HEIGHT / 2);
-  CHECK(no_module.occlusion == occlusion.Get());
+  const Bound no_module = draw(G1_READER, WIDTH / 2, HEIGHT / 2);
+  CHECK(ran_once(no_module) && no_module.occlusion == occlusion.Get());
   std::printf("4 G1 draw without the anti-aliasing module: t49 the occlusion\n");
 
   {

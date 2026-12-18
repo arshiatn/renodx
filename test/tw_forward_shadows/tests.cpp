@@ -1,6 +1,7 @@
 // G1 (d_g1_forward_shadow_1218.md, the Opus check R-2129): screen_space_shadows' Patch on the game's bytes, CPU only.
 // W0 (SH-3): every Patch input of every add-on that patches with it (each one's LIGHT_BOUNCE_DRAWS sun list and its
-// forward list, SHADOW_READER_SHADERS; Attila's in rt_scene.hpp; Shogun 2 has its own patch: none), each from its game's
+// forward lists: SHADOW_READER_SHADERS in the other add-ons' addon.cpp, Attila's FORWARD_SHADOW_READERS (end site) and
+// PARTICLE_SHADOW_READERS in rt_scene.hpp; Shogun 2 has its own patch: none), each from its game's
 // dump, with that add-on's arguments (sun_colour_register, PatchForwardShadows's declare_position). `golden` writes each
 // row's output (empty or its size and FNV-1a 64) from the tree before S2 (run.ps1 -Golden <commit>); `check` holds every
 // row to it with S2's parameter off (0 rows differ), then with the arguments the add-ons pass (Attila's forward list with
@@ -1171,7 +1172,8 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
         {"W2b must-fail (today's empty patch)", fired.others, rows.others, design.others},
         {"W4 must-fail (today's scale fails W3)", fired.m, rows.m, design.m},
         {"W8 must-fail (today's every-read tint)", fired.w8, rows.w8, design.w8},
-        {"W8 extra 2E9F5935", fired.w8_extra, rows.w8_extra, design.w8_extra},
+        // Section 8 asks it "with its captured constants": none exist yet, so the row fires on the synthetic frames.
+        {"W8 extra 2E9F5935 (synthetic GLINT / RESEED frames; captured constants pending)", fired.w8_extra, rows.w8_extra, design.w8_extra},
     }};
     for (size_t line = 0; line < lines.size(); ++line) {
       const auto& [name, fires, set_rows, count] = lines[line];

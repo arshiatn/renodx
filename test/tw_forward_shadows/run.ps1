@@ -1,7 +1,9 @@
 # G1's Patch tests on the game's bytes (tests.cpp; CPU only): W0, every Patch input of every add-on held to the golden
 # rows (golden.tsv) of the tree before S2. screen_space_shadows.hpp's Patch / PatchAmbient are copied out of the tree into
 # the build folder's ambient_patch.h (the add-on's headers need ReShade's), as test/tw_overlay_reads does.
-# -Golden <commit>: golden.tsv from that commit's tree (its Patch, its lists and arguments; git archive, read only).
+# -Golden <commit>: golden.tsv from that commit's tree (its Patch, its lists and arguments; git archive, read only). A
+# tree with S2 writes its rows with S2's parameter off (W0's "S2 off" bar: those are the tree before S2's), so a new
+# Patch caller is goldened after the merge; the Thrones control still holds S2 on against them.
 # -Out: the build folder (test programs only in the maintainer's excluded folders).
 # -Warp: S2's site check (CPU) and its WARP bars (W1-W4, W2b) on Attila's readers instead of W0 (no GPU lock: WARP);
 # -SiteRows: site_rows.tsv (the G1 code lane's gen_forward_census.py: each reader's bytes, site and loaded set, both
@@ -35,7 +37,6 @@ $end = $shadows.IndexOf('struct LightObjects', $start)
 if ($start -lt 0 -or $end -lt 0) { throw 'screen_space_shadows.hpp changed: update run.ps1' }
 # S2's parameter in the tree's Patch (none before S2).
 $endSite = $shadows.Substring($start, 400) -match 'bool end_site'
-if ($Golden -ne '' -and $endSite) { throw "-Golden $Golden already has S2: give the commit before it" }
 if ($Step -ne 'run') {
   $slots = ($shadows -split "`r?`n" | Where-Object { $_ -match '^constexpr UINT \w+_SLOT' }) -join "`n"
   $harmonics = ([IO.File]::ReadAllLines((Join-Path $twattila 'light_bounce.hpp')) | Where-Object { $_ -match '^constexpr uint32_t AMBIENT_' }) -join "`n"

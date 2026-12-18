@@ -307,7 +307,9 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
       while (operand_at < at + length && (tokens[operand_at] & EXTENDED) != 0) ++operand_at;
       ++operand_at;
     }
-    if (declaration(opcode)) operand_at = at + length;
+    if (declaration(opcode)) {
+      operand_at = at + length;
+    }
     const size_t first = recoloured.size();
     recoloured.insert(recoloured.end(), tokens.begin() + static_cast<ptrdiff_t>(at), tokens.begin() + static_cast<ptrdiff_t>(operand_at));
     bool changed = false;
@@ -463,7 +465,9 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
   if (saturate_at == 0 && comparisons.empty() && mask_slot == UINT32_MAX && !forward) {
     saturate_at = atlas_saturate_at;
   }
-  if (end_site) saturate_at = atlas_saturate_at;
+  if (end_site) {
+    saturate_at = atlas_saturate_at;
+  }
   const std::vector<size_t>& scaled = (comparisons.empty() && !forward) ? mask_reads : comparisons;
   if (temps_at == 0 || position == UINT32_MAX || (saturate_at == 0 && scaled.empty())) return {};
 
@@ -512,7 +516,9 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
       const uint32_t component = static_cast<uint32_t>(std::countr_zero((dest >> 4) & 0xFu));
       uint32_t source = tokens[saturate_at + 3];
       const uint32_t read = ((source & 0xCu) == 0x8u) ? ((source >> 4) & 3u) : ((source >> (4 + 2 * component)) & 3u);
-      if (read != component) source = (source & ~0xFFCu) | (2u << 2) | (component << 4);
+      if (read != component) {
+        source = (source & ~0xFFCu) | (2u << 2) | (component << 4);
+      }
       instruction(&scale, OP_MUL, {{dest, tokens[saturate_at + 2]}, {source, tokens[saturate_at + 4]}, swizzled(TYPE_TEMP, temp, XXXX)},
                   SATURATE);
     }
@@ -2231,6 +2237,12 @@ inline void Uninstall() {
   installed = false;
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.objects = {};
+  // Install's and PatchForwardShadows' lists with them: a retained DLL's next attach fills them again, not twice.
+  internal::runtime.sun_hashes.clear();
+  internal::runtime.ambient_final_sites.clear();
+  internal::runtime.forward_hashes.clear();
+  internal::runtime.position_hashes.clear();
+  internal::runtime.end_site_hashes.clear();
 }
 
 }  // namespace twattila::screen_space_shadows
