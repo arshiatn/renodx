@@ -430,6 +430,10 @@ constexpr uint32_t RT_SCENE_GRASS_NEAREST_BLOCKER = 32;
 // occlusion input [NV: NRD.hlsli:55-58, README.md:333-373], not the share of rays that escape
 // (dlaa_helper/rt_trace.cs_6_5.hlsl, R-1820).
 constexpr uint32_t RT_SCENE_AO_HIT_DISTANCE = 64;
+// RT AO Rate Half Resolution (NVIDIA) (R-1994): RTXPT's RT AO, one ray a half-resolution texel, its spatial filter and its
+// temporal upscale (dlaa_helper/rt_ao_half.hlsli). The add-on sends RT_AMBIENT_QUARTER with it: older helpers ignore this
+// bit and run Quarter.
+constexpr uint32_t RT_SCENE_AO_HALF = 128;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;
