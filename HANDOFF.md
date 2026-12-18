@@ -930,6 +930,7 @@
 - [x] 12-18 17:4x: R-2321: rev 2.2; Fable glance next; Q-GA10 Owner: coord.
 - [x] 12-18 17:5x: R-2322: upscaler code review, Fable xHigh + Opus xHigh blind, old unreviewed code first; R-2323: review-coverage census, then a two-arm review row per unreviewed area; R-2324: DLSS-on CPU / GPU bottleneck hunt, two blind arms, Nsight A/B each; R-2325: forest leads: tessellation in Attila / Thrones / R2 / WH1-3 / Shogun 2 (WH3 + R2 terrain), plant wind per game; R-2326: Q-GA10 option (e): BLEND export through one UAV, to the G-ALL glance Owner: coord.
 - [x] 12-18 18:0x: R-2327: bars rev 2.1 in r1994_switch_row (all sha8 held); Opus check next, loosening first Owner: coord.
+- [x] 12-18 18:2x: R-2328: FROZEN_1218d check: 0 MUST / 3 SHOULD / 8 NIT, AD-3 a tightening, job may run on 1218d; R-2329: real motion on every moving pixel (NVIDIA dense resolve: camera motion only on still surfaces), census + fixes per add-on Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
