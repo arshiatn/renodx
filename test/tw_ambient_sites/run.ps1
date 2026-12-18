@@ -5,8 +5,13 @@
 # -Base: the commit before the fix (1e4fcebfe, atn-mods 12-18 with E-ID0). -OutDir: where the exe is built and run (an antivirus-
 # excluded folder; default tools\tw\testbin\tw_ambient_sites). -BytesOnly: part 1 alone. -Part pa / shadowless: part 1
 # with part 2 (PA / PA2) or part 3 (R-2042 G2) alone. AMBIENT_SITES_HASH (tests.cpp): those rows' part 2 draws.
+# -G2Base: part 1 alone against R-2019's merged code (-Base b937f713e unless given): only G2's rows may differ.
 param([string]$Base = '1e4fcebfe', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$OutDir = '', [switch]$BytesOnly,
-      [ValidateSet('', 'pa', 'shadowless')][string]$Part = '')
+      [ValidateSet('', 'pa', 'shadowless')][string]$Part = '', [switch]$G2Base)
+if ($G2Base) {
+  if (-not $PSBoundParameters.ContainsKey('Base')) { $Base = 'b937f713e' }
+  $BytesOnly = $true
+}
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_ambient_sites'
@@ -45,10 +50,12 @@ if ($LASTEXITCODE -ne 0) { throw 'ambient sites test compile failed' }
 $callerWarp = $env:RENODX_TW_TEST_WARP
 $callerDraws = $env:AMBIENT_SITES_DRAWS
 $callerPart = $env:AMBIENT_SITES_PART
+$callerG2Base = $env:AMBIENT_SITES_G2_BASE
 try {
   # WARP only: the draws are the bars' exact form (tests.cpp).
   $env:RENODX_TW_TEST_WARP = '1'
   if ($BytesOnly) { $env:AMBIENT_SITES_DRAWS = '0' }
+  if ($G2Base) { $env:AMBIENT_SITES_G2_BASE = '1' }
   if ($Part) { $env:AMBIENT_SITES_PART = $Part }
   & (Join-Path $testBuild 'ambient_sites.exe') $repairRoot $Dumps $baseFolder
   if ($LASTEXITCODE -ne 0) { throw 'ambient sites test failed' }
@@ -56,4 +63,5 @@ try {
   $env:RENODX_TW_TEST_WARP = $callerWarp
   $env:AMBIENT_SITES_DRAWS = $callerDraws
   $env:AMBIENT_SITES_PART = $callerPart
+  $env:AMBIENT_SITES_G2_BASE = $callerG2Base
 }
