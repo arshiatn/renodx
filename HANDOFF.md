@@ -855,6 +855,7 @@
 - [x] 12-18 12:0x: R-2180: eval lane running Owner: coord.
 - [x] 12-18 12:0x: R-2171: 655781072 B1 PASS; A1 row top next; no low-RAM stops (ATN) Owner: coord.
 - [x] 12-18 12:0x: R-2183: Fable check on the free API running; Q-GA1/2/4/5 to ATN Owner: coord.
+- [x] 12-18 12:1x: R-2184: chain_q4 B2 + WARP B2 exit 0 on H1 94247c39a; R-2185: R-2012 add4 6ad55640 frozen; Fable API check running (blind A/B #1), Opus check queued; R-2191: R-1950 rev 5.3 glance PASS WITH CHANGES (1 MUST: R-1995 needs recorder lab builds); rev 5.4 queued; R-2196: R-1942 rev 10 1a38c01b written; Opus check queued; R-2202: REF-RL cause = DXIL Sin/Cos; coord pick (ii) exact Sin/Cos reference, F = 0, no bar loosened; R-2203: Q3 / Q11 coded on atn_q3q11_1218, not built; Q-a keep, Q-b yes, Q-c clear 0.8 once; R-2206: A1 398b8346f row top 200 m; builds + WARP run 5 pending; R-2207: ATN: Q-GA1/2/4/5 yes; Q-GA3 after the Fable check; R-2208: G1 rev 2.2 388fffe4 (1019 / 568 vanilla, union 1275 / 764); R-2213: ATN 12:1x: max 8 subagents until he lifts it; Fable API jobs exempt Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
