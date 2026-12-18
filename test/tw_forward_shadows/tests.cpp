@@ -1271,6 +1271,10 @@ int main(int argc, char** argv) {
   {
     std::ifstream in(golden_path, std::ios::binary);
     for (std::string line; std::getline(in, line);) {
+      // A checkout with core.autocrlf has the file's lines end in CRLF: the row's output without the CR.
+      if (line.ends_with('\r')) {
+        line.pop_back();
+      }
       const size_t output = line.rfind('\t');
       const size_t declare = line.rfind('\t', output - 1);
       golden[line.substr(0, declare)] = {line[declare + 1] == '1', line.substr(output + 1)};
