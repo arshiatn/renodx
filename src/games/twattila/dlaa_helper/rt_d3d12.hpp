@@ -6106,8 +6106,9 @@ class RtScene12 {
             .bounce_range = bounce_range,
             .reflection_range = std::clamp(shared.rt_reflection_range, 0.5f, 200.02019f),
             // The reflections' request has no Path-Traced Ambient: with Reflection Reuse from ReSTIR GI its sky_range carries
-            // the reservoirs' reach instead (rt_path.hlsli ReflectPixel's support test).
-            .sky_range = ((flags & PATH_REFLECT_REUSE) != 0) ? reuse_reach_ : std::clamp(shared.rt_ambient_range, 0.1f, 100.000854f),
+            // the reservoirs' reach instead (rt_path.hlsli ReflectPixel's support test). The AO's reach up to the AO's top,
+            // RTXPT's 200 m (AMBIENT_RANGE_MAX).
+            .sky_range = ((flags & PATH_REFLECT_REUSE) != 0) ? reuse_reach_ : std::clamp(shared.rt_ambient_range, 0.1f, 200.000854f),
             .previous_square_root = (version >= 28 && (requested & dlaa_bridge::RT_PATH_COLOR_SQUARE_ROOT) != 0) ? 1u : 0u,
             .previous_positions_slice = previous_positions_slice_,
             // Torch and Fire Light in the Light Bounce: ReuseTexel shades the lights' samples (the paths with ReSTIR GI), or
@@ -7925,8 +7926,10 @@ class RtScene12 {
   static constexpr UINT TABLES = 1;
 #endif
   static constexpr UINT SRV_COUNT = VISIBILITY;
-  // The AO rays' longest range: rt_trace's and the AO REBLUR's hit distance parameter A, one value (fqswl2 S6).
-  static constexpr float AMBIENT_RANGE_MAX = 100.02711f;
+  // The AO rays' longest range: rt_trace's and the AO REBLUR's hit distance parameter A, one value (fqswl2 S6). RTXPT's AO
+  // Radius slider top, 200 m [NV: RTXPT Rtxpt\IntroSample\IntroSampleUI.cpp:405, 1-200] (R-2171); a campaign's scaled
+  // range (the add-on's RangeScale) stops here too.
+  static constexpr float AMBIENT_RANGE_MAX = 200.02711f;
   // rt_path.hlsli's path flags and cache size.
   static constexpr uint32_t PATH_TRACING = 1;
   static constexpr uint32_t PATH_REFLECTIONS = 2;
