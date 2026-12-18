@@ -1235,7 +1235,7 @@ void BuildRuntimeData() {
           .default_value = twattila::graphics_page::SUN_SOFTNESS_DEFAULT,
           .label = "Ray-Traced Shadow Softness",
           .section = "Ray Tracing (Experimental)",
-          .tooltip = "The sun's radius in degrees: shadows softer away from what casts them. 0: sharp; 0.27: the real sun.",
+          .tooltip = "The sun's radius in degrees (half its width): shadows softer away from what casts them. 0: sharp; 0.27: the real sun.",
           .min = 0.f,
           .max = 3.f,
           .format = "%.2f",

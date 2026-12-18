@@ -2503,7 +2503,8 @@ inline LightingResult TraceLighting(ID3D11DeviceContext* context, const std::arr
     list->SetComputeRootUnorderedAccessView(root, gpu.tlas_scratch->GetGPUVirtualAddress());
   }
   std::array<uint32_t, 16> settings = state.settings;
-  const bool reconstructed = reconstructing.load(std::memory_order_relaxed);
+  // Trace's own word (rt_surface.hlsli RAY_RECONSTRUCTION): this pass's histories agree with the light it reads.
+  const bool reconstructed = (settings[1] & 8192u) != 0;
   if (pt && state.bounce_frame + 1 == state.frame && !reconstructed) {
     settings[1] |= 64u;  // BOUNCE_HISTORY
   }

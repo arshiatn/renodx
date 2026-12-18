@@ -17,7 +17,8 @@ using Values = std::vector<std::pair<std::string, float>>;
 
 // Ray-Traced Shadow Softness (the sun's angular radius in degrees): the real sun's, RTXPT's 0.5332 deg wide disk
 // [NV: RTXPT 1.9.0 Rtxpt/Lighting/Distant/SampleProceduralSky.h:84 m_sunAngularDiameterDeg], every row's default and the
-// RT/PT preset's (ATN 2026-12-17, R-1998; 0.5 the rows' and 0.8 the preset's before, both still on the slider).
+// RT/PT preset's (ATN 2026-12-17, R-1998; 0.5 the rows' and 0.8 the preset's before, the preset's also the row's
+// wherever graphics_page.hpp SetRaysPresetDefaults runs; both still on the slider).
 constexpr float SUN_SOFTNESS_DEFAULT = 0.2666f;
 
 // ATN's 2026-11-12 settings (their screenshot of Attila's page): the RT/PT preset, and Warhammer III's defaults of what

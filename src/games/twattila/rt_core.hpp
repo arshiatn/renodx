@@ -878,13 +878,17 @@ constexpr uint64_t AMBIENT_REPLACED_FRAMES = 30;
 // then the game's ambient comes back on purpose. Ours: the game's ambient stays out at most PATH_KEEP_LIGHT_FRAMES
 // after the paths' last request, while the helper keeps its learned light (past it a reflections request would learn
 // the light without the game's ambient): 2 kept frames, 1 - 0.95^2 = 9.8% unmoved light where the resolve's history
-// holds (HISTORY_SHARE). Under AMBIENT_REPLACED_FRAMES: a kept run never resets PathFrames.
+// holds (HISTORY_SHARE). Under Ray Reconstruction the resolve keeps no history (light_bounce.hpp Update): a kept frame
+// is the last raw bounce whole, the same noise to RR twice (R-2142's hold line). Under AMBIENT_REPLACED_FRAMES: a kept
+// run never resets PathFrames.
 constexpr uint64_t PATHS_KEPT_FRAMES = dlaa_bridge::PATH_KEEP_LIGHT_FRAMES - 1;
 
 // A held Light Bounce (TraceLightBounce `held`) repeats the frame before: the caller's history, which keeps HISTORY_SHARE
 // (0.95) of the paths' sky each resolve where nothing clamps it (thin and noisy texels). Held only after this many of
 // the caller's resolves (its calls) without the sky: 0.95^15 of it left, under the 0.95 x the rest that the frame's later
-// draws would lack without the hold (ours, one steady texel); the frame after a held one is today's.
+// draws would lack without the hold (ours, one steady texel); the frame after a held one is today's. Under Ray
+// Reconstruction (history 0) no sky is left after one resolve, and a held frame gives RR the frame before's raw bounce
+// again: one frame of the same noise (R-2142's hold line).
 constexpr uint64_t HELD_AFTER_SKY_FRAMES = 15;
 
 // The paths' run at a Light Bounce request: one frame more while they were traced within AMBIENT_REPLACED_FRAMES

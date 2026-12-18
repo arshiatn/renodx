@@ -115,8 +115,8 @@ inline void ClearSavedRows(int revision, std::initializer_list<const char*> keys
 
 // Ray-Traced Shadow Softness saved at an old value, cleared once in every add-on with the row (rt_scene.hpp's, Shogun
 // 2's, Ryse's) under a revision of its own (no other row's revision to wait for): the rows' default 0.5 and the RT/PT
-// preset's 0.8 (also Warhammer III's and Pharaoh's default: graphics_page.hpp SetRaysPresetDefaults), both
-// rays_preset.hpp SUN_SOFTNESS_DEFAULT since. Any other saved value is a choice and stays.
+// preset's 0.8 (also the row's default wherever graphics_page.hpp SetRaysPresetDefaults runs), both rays_preset.hpp
+// SUN_SOFTNESS_DEFAULT since. Any other saved value is a choice and stays.
 inline void ClearSavedSunSoftness() {
   ClearSavedRows(1, {"RayTracedShadowSoftness"}, "SunSoftnessRevision", [](const std::string& preset) {
     float saved = 0.f;
