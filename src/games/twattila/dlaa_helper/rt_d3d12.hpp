@@ -12607,7 +12607,9 @@ class RtScene12 {
       textures.emplace_back(fog_lights_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
     // Coloured Shadows (v19, with Light Through Leaves): the sun's filter through cloth and sails, their colour from Ray
-    // Reconstruction's diffuse albedo guide (last frame's: written after this frame's sun draws) where the screen shows them.
+    // Reconstruction's diffuse albedo guide where the screen shows them: last frame's (written at its sun draws, after its
+    // decals), or this frame's before its decals where the add-on wrote the guides at the trace point (RT AO at Half
+    // Resolution (NVIDIA), RT_SCENE_AO_GUIDES; `rt_guides` set by the last bounce or reflections request).
     constexpr uint32_t COLOURED = dlaa_bridge::RT_COLOURED_SHADOWS | dlaa_bridge::RT_LEAF_LIGHT;
     const bool tint = tint_ && version >= 19 && (shared.rt_flags & COLOURED) == COLOURED;
     const bool tint_guides = tint && guide_albedo_ && shared.rt_guides != 0;
@@ -12870,12 +12872,19 @@ class RtScene12 {
     const bool lights_kept = local_lights && version >= 11 && EnsureHistory(HISTORY_LIGHTS, frame);
     const bool ambient_kept = version >= 11 && (((rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0 && !nrd_ambient && !ao_half) || lights_kept)
                               && EnsureHistory(HISTORY_AMBIENT, frame);
-    // The AO's denoiser this trace. On a change the trace keeps no history for one frame (below: not the AO's, not the
-    // lights', so not the DI passes' either), NRD-Sample's global reset on a denoiser change [NV: NRDSample.cpp:2160-2168,
-    // :3893; NRDSettings.h:193-194 RESTART / CLEAR_AND_RESTART for one frame]: into the built-in history (from Half, RT AO
-    // off or REBLUR, while `lights_kept` kept its chain going) it would blend what was written before the switch. Every
-    // pixel <-> Quarter is one denoiser. None known (Close, a play's RestoreObjects): no reset, the history's own frame
-    // test decides.
+    // The AO's denoiser this trace. On a change the trace keeps no history for one frame: NRD's history reset, RESTART for
+    // one frame [NV: NRD README.md:905, NRDSettings.h:193-194], on NRD-Sample's trigger, any denoiser change [NV:
+    // NRDSample.cpp:2160-2161, cleared after the frame at :1119]. Into the built-in history (from Half, RT AO off or REBLUR,
+    // while `lights_kept` kept its chain going) it would blend what was written before the switch. Every pixel <-> Quarter
+    // is one denoiser.
+    // [OURS-H1R] Its scope, ATN asked (R-1994 Q13): (1) only the trace's own history restarts, not NRD-Sample's global
+    // reset of every NRD instance and DLSS (NRDSample.cpp:3893 CLEAR_AND_RESTART, :4311 RESET_HISTORY): the switch is the
+    // host's (a Rate or Ray Reconstruction change) and a DLSS / RR reset would alias one frame on every change; (2) the
+    // lights' and the DI passes' history go with it for that frame (last_frame gates PATH_AMBIENT_HISTORY, which
+    // rt_lights_pixel.hlsli:168 also reads, and PATH_LIGHT_HISTORY, which gates di_history), where RTXDI's sample keeps its
+    // reservoirs on a denoiser change (FullSample UserInterface.cpp:1679-1681 sets only resetAccumulation: DLSS and TAA,
+    // SceneRenderer.cpp:1657, :1709): the trace's history keys are coupled. None known (Close, a play's RestoreObjects; not
+    // recorded, [OURS-H1R]): no reset, the history's own frame test decides.
     AoDenoiser ao_denoiser = AoDenoiser::BUILT_IN;
     if ((rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0) {
       ao_denoiser = AoDenoiser::OFF;
@@ -16273,8 +16282,8 @@ class RtScene12 {
   std::array<uint32_t, 2> ao_half_size_ = {};
   std::array<float, 16> ao_half_view_projection_ = {};
   uint32_t ao_half_parity_ = 0;
-  // The AO's denoiser the last trace ran (Trace: a change resets the trace's history for one frame). Not recorded: a play
-  // starts at UNKNOWN, so its first request keeps the recorded history as before.
+  // The AO's denoiser the last trace ran (Trace: a change resets the trace's history for one frame). Not recorded
+  // [OURS-H1R]: a play starts at UNKNOWN, so its first request keeps the recorded history as before.
   enum class AoDenoiser : uint8_t {
     UNKNOWN,
     OFF,
