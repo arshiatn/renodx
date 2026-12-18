@@ -34,7 +34,7 @@ cbuffer Paths : register(b3) {
   float sharc_scene_scale;
   // Radiance Cache Updates' step (rt_d3d12.hpp SHARC_UPDATES, sharc_grid_): the resolve's accumulation frames, the
   // update grid's cells, Remix's jitter of the cell's texel and the texels a cell spans, the combined dispatch's update
-  // rows (0: apart) and SHARC_UPDATE_* below.
+  // rows (0: apart) and SHARC_UPDATE_* (rt_sharc.hlsli).
   uint sharc_frames;
   uint sharc_update_width;
   uint sharc_update_height;
