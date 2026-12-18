@@ -874,6 +874,7 @@
 - [x] 12-18 13:1x: R-2256: REF-RL job exit 0, 11 / 11 rows in predicted bands; 343ccecf1, exe 66ABB46A; R-2257: ATN: keep [OURS] RefCosSinTurns (reference only)?; R-2258: merge psr_pt_1218 + re-run reflect gates Owner: coord.
 - [x] 12-18 13:2x: R-2248: rev 10.1 94710875 in DES; Opus glance queued (cap 5) Owner: coord.
 - [x] 12-18 13:2x: R-2260: Opus side 3 MUST vs Fable 2 MUST; rulings Q-C bars, Q-D small arm, Q-E INVALID; add5 Fable API; R-2261: rev 5.4 3EAC6BB8 (No limit 1e6 m); glance queued Owner: coord.
+- [x] 12-18 13:2x: R-2262: both found the same 5 MUSTs; NVIDIA trigger + scope; bars fold Fable API; R-2263: ceiling stage 0 may run as frozen (needs a GPU-lane job); R-2248: Opus glance of rev 10.1 running Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
