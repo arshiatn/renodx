@@ -2983,14 +2983,13 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
   erase({"AntiAliasingQuality", "AntiAliasingExtraSharpness", "AntiAliasingTaaStrength", "AntiAliasingSharpening", "AntiAliasingObjectMotion",
          "AntiAliasingDebugView"});
   // The rays (talesofarise_dlss/rt_shadows.hpp: sun shadows, AO, the bounce light and its paths, reflections, specular
-  // occlusion); not the light bounce's resolution (its own).
+  // occlusion), the AO's range at the former overlay's 2 m; not the light bounce's resolution (its own).
   twattila::rt_scene::AppendSettings(settings, &rt_sliders, &aa_sliders, false, true, twattila::feature_settings::AA_SECTION,
-                                     &gi_rows.light_bounce_strength);
+                                     &gi_rows.light_bounce_strength, 2.f);
   erase({"RayTracedLightBounceResolution"});
   for (Setting* setting : *settings) {
-    // The former overlay's defaults and ranges: preset M, the AO's 2 m, 1-8 bounce rays a pixel (1).
+    // The former overlay's defaults and ranges: preset M, 1-8 bounce rays a pixel (1).
     if (setting->key == "AntiAliasingDlaaPreset") setting->default_value = 1.f;
-    if (setting->key == "RayTracedAORange") setting->default_value = 2.f;
     if (setting->key == "RayTracedLightBounceRays") {
       setting->default_value = 1.f;
       setting->max = 8.f;

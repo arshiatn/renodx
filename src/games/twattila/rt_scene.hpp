@@ -81,6 +81,8 @@ constexpr float LIGHT_BOUNCE_RAYS_DEFAULT = 1.f;
 constexpr float LIGHT_BOUNCE_RESOLUTION_DEFAULT = 0.f;  // full
 constexpr float LIGHT_BOUNCE_RANGE_DEFAULT = 50.f;
 constexpr float PATH_BOUNCES_DEFAULT = 1.f;
+// Ray-Traced AO Range's default, metres: NVIDIA's (R-2000) [NV: RTXPT 1.9.0 SampleUI.h:365 AORadius]. Before: 6 m.
+constexpr float AMBIENT_RANGE_DEFAULT = 50.f;
 
 // The settings as the addon's sliders hold them (in the anti-aliasing section: with DLAA / DLSS).
 struct Sliders {
@@ -125,7 +127,7 @@ struct Sliders {
   float light_range = 0.f;  // metres (0: any distance)
   float game_point_shadows = 0.f;  // Rays Replace Point Light Shadows (games that InstallPointShadowLights)
   float ambient_occlusion = 0.f;  // off, on (Attila: in place of the game's and GT-VBAO)
-  float ambient_range = 50.f;      // metres (NVIDIA's default: the row's)
+  float ambient_range = AMBIENT_RANGE_DEFAULT;  // metres
   float ambient_rays = 2.f;
   float ambient_quarter = 0.f;     // Rate: 0 Every pixel, 1 Quarter (a quarter of the rays), 2 Half Resolution (NVIDIA)
   float fog_shadows = 0.f;  // the fog's (games whose fog InstallFogShadows hooks)
@@ -2225,12 +2227,13 @@ inline renodx::utils::settings::Setting* SmokeFastBuildRow(Sliders* sliders, con
 // Warhammer II); the others get no reflection settings. The Debug View's rows and the profile's button follow it or, shown
 // once it has run, the game's tone mapper hook calling OnTonemapDrawn.
 // `light_bounce_strength`: the Light Bounce's (Lighting), for a note when the effects that replace its trace are on
-// without it (null: none).
+// without it (null: none). `ambient_range_default`: Ray-Traced AO Range's (a host's own: the former overlay's 2 m in
+// Tales of Arise and Expeditions).
 inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* settings, Sliders* sliders,
                            const feature_settings::AaSliders* aa,
                            bool ambient_alone = false, bool reflection_pass = false,
                            const std::string& section = feature_settings::AA_SECTION,
-                           const float* light_bounce_strength = nullptr) {
+                           const float* light_bounce_strength = nullptr, float ambient_range_default = AMBIENT_RANGE_DEFAULT) {
   // These rows saved at an old default (a preset saves every row, hidden ones too), cleared once in every add-on with
   // them under a revision of their own (as graphics_page.hpp's GraphicsPageRevision; before settings::Use). 1: Balanced
   // ReSTIR Light Basic (R-1817); a preset saved at Basic or Raytraced keeps its row (only Off was the old default).
@@ -2238,6 +2241,14 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
     float value = 0.f;
     return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReuseBalanced", value) && value != 0.f;
   });
+  // 2: Ray-Traced AO Range at NVIDIA's 50 m (R-2000, R-2171): a preset saved at the old default 6 m is cleared, another
+  // value kept; not where the host has its own default (6 m was never its default there).
+  if (ambient_range_default == AMBIENT_RANGE_DEFAULT) {
+    graphics_page::ClearSavedRows(2, {"RayTracedAORange"}, "RayTracingRowsRevision", [](const std::string& preset) {
+      float value = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedAORange", value) && value != 6.f;
+    });
+  }
   const auto dlaa_on = [aa] { return feature_settings::Upscaling(*aa); };
   // Turned on: the Light Bounce (Lighting) on with them when it was off (they trace its light: without it they did
   // nothing, ATN 2026-10-28).
@@ -2641,7 +2652,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
       new renodx::utils::settings::Setting{
           .key = "RayTracedAORange",
           .binding = &sliders->ambient_range,
-          .default_value = 50.f,  // NVIDIA's (R-2000) [NV: RTXPT 1.9.0 SampleUI.h:365 AORadius]
+          .default_value = ambient_range_default,
           .label = "Ray-Traced AO Range",
           .section = section,
           .tooltip = "How far its rays look for something in the way.",
