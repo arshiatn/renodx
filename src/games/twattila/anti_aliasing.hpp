@@ -333,6 +333,8 @@ struct DeviceObjects {
   ComPtr<ID3D11DepthStencilState> upscale_depth_state;
   ComPtr<ID3D11RasterizerState> upscale_rasterizer;
   ComPtr<ID3D11Buffer> upscale_constants;
+  // OnSunDiscDraw's jitter for the sun disc's vertex shader (made at its first draw).
+  ComPtr<ID3D11Buffer> sun_jitter;
 };
 
 struct Runtime {
@@ -1819,6 +1821,36 @@ inline void OnOutputEffectDrawn(reshade::api::command_list* cmd_list) {
   target_view->GetResource(resource.GetAddressOf());
   ComPtr<ID3D11Texture2D> target;
   if (SUCCEEDED(resource.As(&target))) frame_generation::KeepOutput(native, target.Get());
+}
+
+// The sun disc's draw (its replacement's on_draw; Attila's sun.hlsl vs30_main projects with matrices of its own, without
+// the camera's jitter): the frame's jitter as JitterCamera gives the main view's camera rows (clip x / y per w) at the
+// vertex shader's b11, which adds it x w [NV: DLSS guide 310.9.16 §3.7]; 0 outside the main view's viewport (the
+// display's, below 100% the render size) and after the tone mapper. b11: no game vertex shader reads it.
+inline bool OnSunDiscDraw(reshade::api::command_list* cmd_list) {
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return true;
+  auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  if (native == nullptr) return true;
+  D3D11_VIEWPORT viewport = {};
+  UINT viewport_count = 1;
+  native->RSGetViewports(&viewport_count, &viewport);
+  auto& runtime = internal::runtime;
+  const std::unique_lock lock(runtime.mutex);
+  auto& objects = runtime.objects;
+  if (!objects.device) return true;
+  if (!objects.sun_jitter) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    if (FAILED(objects.device->CreateBuffer(&desc, nullptr, objects.sun_jitter.GetAddressOf()))) return true;
+  }
+  std::array<float, 4> jitter_clip = {};
+  if (runtime.tonemapped_frame != runtime.frame && viewport_count != 0 && viewport.TopLeftX == 0.f && viewport.TopLeftY == 0.f
+      && viewport.Width == static_cast<float>(runtime.render_width) && viewport.Height == static_cast<float>(runtime.render_height)) {
+    jitter_clip = {2.f * runtime.jitter[0] / viewport.Width, 2.f * runtime.jitter[1] / viewport.Height, 0.f, 0.f};
+  }
+  native->UpdateSubresource(objects.sun_jitter.Get(), 0, nullptr, jitter_clip.data(), 0, 0);
+  native->VSSetConstantBuffers(11, 1, objects.sun_jitter.GetAddressOf());
+  return true;
 }
 
 // The tone mapper is about to draw (its replaced shaders' on_draw; its scene's view at `scene_slot`): with

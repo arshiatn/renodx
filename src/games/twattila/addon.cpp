@@ -299,6 +299,13 @@ void BuildRuntimeData() {
   for (const uint32_t hash : {0x37FA1283u, 0x177AC333u, 0xF0153CB5u, 0x1125AA01u, 0x2C002375u}) {
     custom_shaders[hash].on_drawn = twattila::anti_aliasing::OnOutputEffectDrawn;
   }
+  // The sun disc (sun00_0x72799792): the main view's jitter, 64-bit. RENODX_TW_TEST_SUN_JITTER (its cost A/B only; unset
+  // as players get it): the game's shader.
+  if (!ATTILA64 || GetEnvironmentVariableW(L"RENODX_TW_TEST_SUN_JITTER", nullptr, 0) != 0) {
+    custom_shaders.erase(0x72799792);
+  } else {
+    custom_shaders[0x72799792].on_draw = twattila::anti_aliasing::OnSunDiscDraw;
+  }
 
   // Settings ////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   // PsychoV31 sliders: 0 - max, 1 = its own (PsychoV35's: twattila/psycho35_settings.hpp).
@@ -4767,6 +4774,10 @@ bool AttachAddon() {
 
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
   twattila::draw_dispatch::Use(DLL_PROCESS_ATTACH);
+  // The terrain virtual texture's page touch (virtualtexture ps30_page_touch 0FB73442; no trace drew it) builds its NDC
+  // from (SV_Position + c28.x) x cbPageTouch.g_page_touch_constants.xy, 1 / its target: patched as the camera's target
+  // size, below 100% its page requests from the right world positions (WARP S\coord_1218\dlss_gaps\warp_vt).
+  twattila::view_share::SetTargetSizes(std::array<const char*, 1>{"g_page_touch_constants"});
   // Before the Light Bounce's (its callback draws the sun draw again).
   twattila::anti_aliasing::Install(LIGHT_BOUNCE_DRAWS, {.shaders = MOTION_SHADERS,
                                                         .wind_pixel_shader = __motion_wind,
