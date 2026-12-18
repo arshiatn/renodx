@@ -110,10 +110,10 @@ inline bool Copy(reshade::api::command_list* cmd_list, reshade::api::resource so
   auto* from_resource = reinterpret_cast<ID3D11Resource*>(from.actual.handle);
   auto* to_resource = reinterpret_cast<ID3D11Resource*>(to.actual.handle);
   const reshade::api::format family = reshade::api::format_to_typeless(to.format);
-  const bool eight_bit_dest = to.format == to.original
-                              && std::ranges::find(EIGHT_BIT_FAMILIES, reshade::api::format_to_typeless(to.original)) != EIGHT_BIT_FAMILIES.end();
+  // Only into a game's 8-bit texture; other copies (the picture into the swap chain buffer) are the host's or utils'.
+  if (to.format != to.original || std::ranges::find(EIGHT_BIT_FAMILIES, family) == EIGHT_BIT_FAMILIES.end()) return false;
 
-  if (eight_bit_dest && reshade::api::format_to_typeless(from.format) == family) {
+  if (reshade::api::format_to_typeless(from.format) == family) {
     // The same family, another type: D3D11 copies it, utils copies equal formats only (its region copy lets the
     // game's run).
     if (region) return false;
@@ -122,7 +122,7 @@ inline bool Copy(reshade::api::command_list* cmd_list, reshade::api::resource so
   }
 
   // The upgraded swap chain buffer, or an upgraded texture that was 8-bit like the destination.
-  if (!eight_bit_dest || (!from.swap_chain && reshade::api::format_to_typeless(from.original) != family) || source_subresource != 0u) {
+  if ((!from.swap_chain && reshade::api::format_to_typeless(from.original) != family) || source_subresource != 0u) {
     const std::string text = std::format("frame_capture: left a {}copy ({}format {}, game {} -> format {}, game {})", (region ? "region " : ""),
                                          (from.swap_chain ? "back buffer, " : ""), static_cast<uint32_t>(from.format),
                                          static_cast<uint32_t>(from.original), static_cast<uint32_t>(to.format),
