@@ -1118,7 +1118,7 @@ static float2 PathDirectionPair(uint2 seed, uint path, uint vertex) {
 #endif
 
 #if defined(LAB_PATH_ROULETTE)
-// R-1995's lab switch (tests only, never a player's; d_r1950_1217.md rev 5 B2's port): RTXPT's realtime Russian roulette
+// R-1995's lab switch (tests only, never a player's; d_r1950_1217.md rev 5.1 B2's port): RTXPT's realtime Russian roulette
 // after a path vertex's scatter. True: the path ends at its next ray; else `boost` = 1 / (1 - p) for the kept path. The
 // chance p = saturate(saturate(0.85 - sqrt(luminance(throughput)))^2 + max(0, vertex / L - 0.4)), L = roulette_limit
 // (RTXPT's all-bounces limit, its presets' 10 / 14 / 24 / 48) [NV: RTXPT 303b408 Rtxpt/Shaders/PathTracer/PathTracer.hlsli:184-209,
@@ -1131,6 +1131,12 @@ bool RouletteEnds(float3 seen, uint vertex, uint2 seed, uint path, out float boo
   boost = 1.f / (1.f - chance);
   return Random(uint4(seed, frame, DIM_PATH_ROULETTE + path * 32u + vertex)) < chance;
 }
+// PathRadiance's caller says whether its paths take the roulette (B2 rev 5.1 point 9, N-c: by the caller, not by
+// `may_relearn`, which the probe's light-leaving ray passes too): the Light Bounce's paths and the probe's camera rays that
+// stand for them. The other builds keep hab's parameter list.
+#define LIGHT_BOUNCE_PATH(value) value,
+#else
+#define LIGHT_BOUNCE_PATH(value)
 #endif
 
 // The light arriving along a ray (`first_distance`: how far its first surface is, 1e30: none; `first_normal` its normal;
@@ -1138,7 +1144,7 @@ bool RouletteEnds(float3 seen, uint vertex, uint2 seed, uint path, out float boo
 // CACHE_RELEARN of its hits leave the cache out; `short_go_on`: with SHORT_RANGE_ASKED a first surface nearer than
 // SHORT_RANGE skips the screen's light, the Light Bounce's paths and the probe's camera rays that stand for them).
 float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_calibration, uint2 seed, uint path, bool may_relearn,
-                    SHORT_GO_ON(bool short_go_on) out float first_distance, out float3 first_normal) {
+                    SHORT_GO_ON(bool short_go_on) LIGHT_BOUNCE_PATH(bool light_bounce_path) out float first_distance, out float3 first_normal) {
   first_distance = 1e30f;
   first_normal = 0.f;
   float3 radiance = 0.f;
@@ -1159,19 +1165,32 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
   // surface (here) and after each vertex v < PATH_BOUNCES (the deepest lit vertex stops by the cap). An ended path still
   // traces its next ray and takes that ray's answers (the sky, the screen's, the own cache's or SHaRC's light), as the
   // cap's extra segment does; a kept path's boost applies after them, before that vertex's NEE [NV: RTXPT 303b408
-  // Rtxpt/Shaders/PathTracer/PathTracerHandleHit.hlsli:361-376, :416-418, :487-493]. Not in SHaRC's training paths
-  // (rt_sharc_update.hlsl's own loop) [NV: PathTracerSHaRC.hlsli:23-24]. RTXPT's throughput holds the screen surface's
-  // BSDF weight, ours starts at 1 (the bounce is demodulated), so the chance reads ours x that surface's albedo: the RR
-  // guide's where sent, else UNSEEN_ALBEDO, the reference's pair (rt_reference.cs_6_5.hlsl screen_albedo) [OURS 71: any
-  // chance keeps the roulette unbiased, the stand-in moves only its efficiency]. The Light Bounce's paths alone
-  // (`may_relearn`; their seed is the bounce texel) [OURS: R-1995's arms measure them; the reflections' paths keep none
-  // until an arm of their own].
-  const bool roulette = roulette_limit != 0u && may_relearn;
-  const float3 roulette_albedo = ((path_flags & PATH_GUIDES) != 0u) ? guide_albedo[min(seed * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].rgb
-                                                                    : UNSEEN_ALBEDO;
+  // Rtxpt/Shaders/PathTracer/PathTracerHandleHit.hlsli:361-376, :409-418, :487-493]. Not in SHaRC's training paths
+  // (rt_sharc_update.hlsl's own loop) [NV: PathTracerSHaRC.hlsli:23-24].
+  // The screen surface's weight in RTXPT's throughput (B2 rev 5.1 point 8 by route): a path that feeds ReSTIR GI
+  // (PATH_REUSE: every preset, both denoiser routes) keeps throughput 1 there, its primary scatter's BRDF applied in
+  // ReSTIR GI's final shading [NV: PathTracerHandleHit.hlsli:47-66, the `#if 1` branch], so every chance reads our
+  // throughput as it is (ours applies each later hit's albedo as RTXPT its bs.weight); a path without ReSTIR GI takes
+  // the BSDF weight there (:70) and ours starts at 1 (the bounce is demodulated), so its chances read ours x that
+  // surface's albedo: the RR guide's where sent, else UNSEEN_ALBEDO, the reference's pair (rt_reference.cs_6_5.hlsl
+  // screen_albedo) [OURS 71, this route only: any chance keeps the roulette unbiased, the stand-in moves only its
+  // efficiency]. The probe's camera rays take their request's route, the bounce's they stand for.
+  // The Light Bounce's paths alone (`light_bounce_path`) [OURS 75: the reflections' paths are one ray a frame with no
+  // history (CACHE_RELEARN's note below: each re-rolled hit a dot jumping about a paused picture), where the survivors'
+  // 1 / (1 - p) is new variance with no bar yet; their arm gets its own bars before data].
+  const bool roulette = roulette_limit != 0u && light_bounce_path;
+  const bool restir_gi_path = (path_flags & PATH_REUSE) != 0u;
+  float3 screen_weight = 1.f;
+  if (roulette && !restir_gi_path) {
+    screen_weight = ((path_flags & PATH_GUIDES) != 0u) ? guide_albedo[min(seed * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].rgb
+                                                       : UNSEEN_ALBEDO;
+  }
   float roulette_boost = 1.f;
   bool roulette_ended = false;
-  if (roulette) roulette_ended = RouletteEnds(roulette_albedo, 1u, seed, path, roulette_boost);
+  // S-4: on a ReSTIR GI path the screen vertex's chance is RTXPT's 0 at every L >= 3 (throughput 1:
+  // saturate(0.85 - 1)^2 = 0, rise 1 / L - 0.4 < 0; PathTracer.hlsli:195-199), so it is not drawn there: no hash, no
+  // sqrt, the same work as the switch off. L 1 or 2 rise above 0 there and are drawn, as RTXPT's own.
+  if (roulette && !(restir_gi_path && roulette_limit >= 3u)) roulette_ended = RouletteEnds(screen_weight, 1u, seed, path, roulette_boost);
 #endif
   [loop]
   for (uint vertex = 0u; vertex <= PATH_VERTICES; ++vertex) {
@@ -1296,7 +1315,11 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     if (vertex > PATH_BOUNCES) break;
 #endif
 #if defined(LAB_PATH_ROULETTE)
-    // The roulette's end: this ray's answers above, then the cap's stop; kept: its boost, before this vertex's NEE.
+    // The roulette's end: this ray's answers above, then the cap's stop, in every build (the extra segment's break above
+    // is PATH_SEGMENT's alone); kept: its boost, before this vertex's NEE (UnseenLight) and its unseen record below, so
+    // the own cache's deposit divides by the boosted throughput the record holds [OURS 73: a stopped path makes no
+    // record here, so (b T L) / (b T) keeps each survivor's deposit an L_out sample; RTXPT's order too, its boost
+    // (PathTracerHandleHit.hlsli:418) before its SHaRC deposit (:475), which runs in training only, roulette compiled out].
     if (roulette_ended) break;
     throughput *= roulette_boost;
     roulette_boost = 1.f;
@@ -1430,7 +1453,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
                                 Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
 #endif
 #if defined(LAB_PATH_ROULETTE)
-    if (roulette && vertex < PATH_BOUNCES) roulette_ended = RouletteEnds(throughput * roulette_albedo, vertex + 2u, seed, path, roulette_boost);
+    if (roulette && vertex < PATH_BOUNCES) roulette_ended = RouletteEnds(throughput * screen_weight, vertex + 2u, seed, path, roulette_boost);
 #endif
   }
   // The first unseen surface's light feeds the cache once the sun's light is known (the game's, or learned).
@@ -2071,7 +2094,7 @@ void PathTraceTexel(uint2 id) {
     float first_distance;
     float3 first_normal;
     const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true)
-                                             first_distance, first_normal)
+                                             LIGHT_BOUNCE_PATH(true) first_distance, first_normal)
                                 * ContactShade(first_distance);
     arriving += sample_light * first_weight;
 #if !defined(TEXEL_READ_AGAIN)
@@ -2608,7 +2631,8 @@ void ProbeTexel(uint2 id) {
     float3 first_normal;
     if (camera_rays) {
       const float3 direction = CosineDirection(normal, Random(uint4(id, frame, DIM_PROBE_DIRECTION + ray * 2u)), Random(uint4(id, frame, DIM_PROBE_DIRECTION + ray * 2u + 1u)));
-      const float3 arriving = PathRadiance(origin, direction, first_range, sky_calibration, id, 33u + ray, true, SHORT_GO_ON(true) first_distance, first_normal);
+      const float3 arriving = PathRadiance(origin, direction, first_range, sky_calibration, id, 33u + ray, true, SHORT_GO_ON(true)
+                                           LIGHT_BOUNCE_PATH(true) first_distance, first_normal);
       if (probe_left != 0u) {
         left_marks += (float)probe_left;
         continue;
@@ -2617,7 +2641,8 @@ void ProbeTexel(uint2 id) {
       valid += 1.f;
       continue;
     }
-    const float3 light_leaving = PathRadiance(position.xyz + normal * 0.05f, -normal, 0.1f, 1.f, id, 33u + ray, true, SHORT_GO_ON(false) first_distance, first_normal);
+    const float3 light_leaving = PathRadiance(position.xyz + normal * 0.05f, -normal, 0.1f, 1.f, id, 33u + ray, true, SHORT_GO_ON(false)
+                                              LIGHT_BOUNCE_PATH(false) first_distance, first_normal);
     const bool met = first_distance > 0.03f && first_distance < 0.07f;
     if (!met || (kind == PROBE_SEEN && !probe_seen) || (kind != PROBE_SEEN && probe_seen)) continue;
     valid += 1.f;
@@ -3501,7 +3526,8 @@ void ReflectReservoirTexel(uint2 id) {
   if (dot(normal, direction) > 0.f) {
     float first_distance;
     float3 first_normal;
-    const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, pixel, 32u, false, SHORT_GO_ON(false) first_distance, first_normal);
+    const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, pixel, 32u, false, SHORT_GO_ON(false) LIGHT_BOUNCE_PATH(false)
+                                             first_distance, first_normal);
     if (first_distance < 1e29f) {
       Reservoir candidate;
       candidate.hit = origin + direction * first_distance;
@@ -3649,7 +3675,8 @@ void ReflectPixel(uint2 id) {
     if (traced) {
       float first_distance;
       float3 first_normal;
-      const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal);
+      const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) LIGHT_BOUNCE_PATH(false)
+                                               first_distance, first_normal);
       if (first_distance < 1e29f) {
         // Reflection Reuse from ReSTIR GI: a ray the reservoir could have made (its target above 0 at the texel's rays'
         // start: ReuseTarget's, lit, above the texel's surface, within the Light Bounce's reach, which the reflections'
