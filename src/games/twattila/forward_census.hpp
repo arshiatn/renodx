@@ -63,9 +63,9 @@ namespace internal {
 
 using Microsoft::WRL::ComPtr;
 
-// [OURS] At most MAX_DRAWS census draws replayed and keyed (four occlusion queries each, made in the census frame): the
-// draws past it are counted by pixel shader in the file's header, so it names the rows left.
-constexpr size_t MAX_DRAWS = 2048;
+// [OURS] The census always ends: a query that never answers (a hung or removed GPU) would hold it, and the button,
+// forever. 120 presents is past the deepest queue a driver may keep (IDXGIDevice1::SetMaximumFrameLatency: 3 by default,
+// 16 at most), so every query the GPU ran has answered by then; the rest print "-".
 constexpr uint32_t WAIT_PRESENTS = 120;
 constexpr uint32_t HISTOGRAM = 33;  // fragments a pixel: 0..31, 32 and more (the counts past K use each list's length)
 constexpr uint32_t EMPTY_HEAD = 0xFFFFFFFF;
@@ -112,8 +112,7 @@ struct State {
   uint32_t first_after_trace = UINT32_MAX;
   uint32_t first_after_tonemap = UINT32_MAX;
   std::vector<Draw> census;
-  std::map<uint32_t, uint32_t> uncounted;  // census draws past MAX_DRAWS, by pixel shader
-  Keys gbuffer;                            // scene shaders' draws with a colour target, before the trace
+  Keys gbuffer;  // scene shaders' draws with a colour target, before the trace
   uint32_t foliage_gbuffer = 0;
   uint32_t grass_gbuffer = 0;
   std::unordered_map<uintptr_t, Keys> depth_only;  // scene shaders' draws with no colour target, by depth target
@@ -151,8 +150,9 @@ ComPtr<ID3D11Resource> ResourceOf(View* view) {
 }
 
 // One OIT batch's lists read back (a pause: it waits for the GPU) into a line: the heads' values, the fragments a pixel,
-// the share of fragments past K layers. Each list is walked to its end: no list is longer than the nodes allocated, so
-// one that is has a cycle (counted apart, not in the fragments).
+// the share of fragments past K layers. Each list is walked to its end, each node stamped with its list's head: a node
+// is in one list alone (its fragment's), so a list that comes back to its own node has a cycle and one that reaches
+// another list's node shares its tail (stale heads; both counted apart, not in the fragments). Every node is walked once.
 inline std::string ReadLists(ID3D11DeviceContext* context) {
   ComPtr<ID3D11Buffer> heads_buffer;
   ComPtr<ID3D11Buffer> nodes_buffer;
@@ -188,8 +188,11 @@ inline std::string ReadLists(ID3D11DeviceContext* context) {
   uint64_t dropped = 0;
   uint64_t other = 0;
   uint64_t cyclic = 0;
+  uint64_t shared = 0;
   uint64_t fragments = 0;
-  for (const uint32_t head : heads) {
+  std::vector<uint32_t> owner(nodes_kept, UINT32_MAX);  // the head (its index) whose list walked the node
+  for (uint32_t pixel = 0; pixel < heads.size(); ++pixel) {
+    const uint32_t head = heads[pixel];
     if (head == EMPTY_HEAD) {
       ++empty;
       continue;
@@ -204,12 +207,17 @@ inline std::string ReadLists(ID3D11DeviceContext* context) {
     }
     uint32_t length = 0;
     uint32_t node = head;
-    while (node < nodes_kept && length < nodes_kept) {
+    while (node < nodes_kept && owner[node] == UINT32_MAX) {
+      owner[node] = pixel;
       ++length;
       node = nodes[(size_t{node} * 3) + 2];
     }
     if (node < nodes_kept) {
-      ++cyclic;
+      if (owner[node] == pixel) {
+        ++cyclic;
+      } else {
+        ++shared;
+      }
       continue;
     }
     ++pixels[std::min(length, HISTOGRAM - 1)];
@@ -217,8 +225,9 @@ inline std::string ReadLists(ID3D11DeviceContext* context) {
     for (uint32_t layers = 0; layers < past.size(); ++layers) past[layers] += (length > layers) ? length - layers : 0;
   }
   std::string text = std::format(
-      "{} heads ({} empty, {} dropped past the budget, {} other values, {} lists with a cycle), {} of {} nodes allocated, {} fragments in lists;",
-      heads.size(), empty, dropped, other, cyclic, allocated, capacity, fragments);
+      "{} heads ({} empty, {} dropped past the budget, {} other values, {} lists with a cycle, {} sharing another's tail), {} of {} nodes allocated, "
+      "{} fragments in lists;",
+      heads.size(), empty, dropped, other, cyclic, shared, allocated, capacity, fragments);
   text += " pixels by fragments:";
   for (uint32_t length = 1; length < HISTOGRAM; ++length) {
     if (pixels[length] != 0) {
@@ -383,10 +392,6 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
     }
     return;
   }
-  if (state.census.size() >= MAX_DRAWS) {
-    ++state.uncounted[pixel_shader];
-    return;
-  }
   Draw draw = {.index = index, .pixel_shader = pixel_shader, .vertex_shader = vertex_shader, .row = row,
                .main_view = frame_history::MainViewport(native), .after_trace = after_trace, .after_occlusion = after_occlusion,
                .after_tonemap = after_tonemap, .kind = kind, .count = count, .instances = instances};
@@ -545,8 +550,10 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
       native->End(draw.queries[test].Get());
     }
     draw.replayed = true;
-    // The game's again: its targets, UAVs (their counters kept), depth state, stream output (offset -1: appended where the
-    // game's last write left it [D3D11: ID3D11DeviceContext::SOSetTargets, pOffsets]).
+    // The game's again: its targets, UAVs (their counters kept), depth state, stream output (offset -1 = each buffer's
+    // BufferFilledSize: the game's bind set it to the game's offset and its draws since moved it on, so the game appends
+    // where it would have [D3D11: ID3D11DeviceContext::SOSetTargets, pOffsets; D3D11.3 functional spec section 14.4 Current
+    // Stream Output Location: "defining the starting offset also redefines the BufferFilledSize value"]).
     std::array<UINT, D3D11_PS_CS_UAV_REGISTER_COUNT> keep = {};
     keep.fill(UINT32_MAX);
     native->OMSetRenderTargetsAndUnorderedAccessViews(colour_count, colours.data(), depth_target, colour_count,
@@ -588,7 +595,6 @@ inline void Clear() {
   state.first_after_trace = UINT32_MAX;
   state.first_after_tonemap = UINT32_MAX;
   state.census.clear();
-  state.uncounted.clear();
   state.gbuffer = {};
   state.foliage_gbuffer = 0;
   state.grass_gbuffer = 0;
@@ -651,22 +657,15 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
       const Keys& sun_map = (shadow_pass != state.depth_only.end()) ? shadow_pass->second : none;
       constexpr std::array<const char*, 4> KINDS = {"reader", "twin", "never shadowed", "not sun-lit"};
       constexpr std::array<const char*, 4> FAMILIES = {"rigid", "units", "oit foliage", "water"};
-      uint32_t uncounted = 0;
-      std::string uncounted_shaders;
-      for (const auto& [shader, draws] : state.uncounted) {
-        uncounted += draws;
-        uncounted_shaders += std::format(" {:08X} x{}", shader, draws);
-      }
       std::string text = std::format(
-          "Forward census (G1 I0): {} draws this frame; the first after the trace {}, after the tone mapper {}; {} census draws ({} more past {}, counted only:{}).\n"
+          "Forward census (G1 I0): {} draws this frame; the first after the trace {}, after the tone mapper {}; {} census draws.\n"
           "Depth: {}. shadowmap_PS: {}.\n"
           "Samples (pixels x MSAA): the draw replayed on the main view's depth copy with its own depth test, always, in front (LESS), on (EQUAL); "
           "behind = always - front - on.\n"
           "G-buffer / shadow pass: its mesh and its instance (mesh + placement) among this frame's G-buffer scene draws / the sun map's depth-only draws.\n\n"
           "draw\tps\tvs\tkind\tfamily\tset\tldr\tbuilds\tmain view\tafter trace\tafter occlusion\tafter tone mapper\tcommand\tcount\tinstances\t"
           "own\talways\tfront\ton\tbehind\tG-buffer\tshadow pass\ttargets\tstate\n",
-          state.draws, state.first_after_trace, state.first_after_tonemap, state.census.size(), uncounted, MAX_DRAWS,
-          uncounted_shaders.empty() ? " none" : uncounted_shaders, state.depth_note, state.shadow_constants);
+          state.draws, state.first_after_trace, state.first_after_tonemap, state.census.size(), state.depth_note, state.shadow_constants);
       struct Sum {
         uint32_t draws = 0;
         std::array<uint64_t, TESTS> pixels = {};
@@ -736,7 +735,7 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
   }
 }
 
-// The run's device going away: nothing running, everything let go.
+// The run's device going away, or the add-on unloading (nullptr): nothing running, everything let go.
 inline void OnDestroyDevice(reshade::api::device* destroyed) {
   const std::lock_guard lock(state.mutex);
   if (destroyed != nullptr) {
@@ -746,7 +745,7 @@ inline void OnDestroyDevice(reshade::api::device* destroyed) {
     if (native != state.device.Get()) return;
   }
   if (state.phase != Phase::IDLE) {
-    renodx::utils::log::w("[Total War] Forward census: the game's device went away during the census, nothing saved: run it again.");
+    renodx::utils::log::w("[Total War] Forward census: stopped (the device went away or the add-on unloaded), nothing saved: run it again.");
   }
   state.in_frame.store(false);
   state.phase = Phase::IDLE;
@@ -755,13 +754,6 @@ inline void OnDestroyDevice(reshade::api::device* destroyed) {
 }
 
 }  // namespace internal
-
-// The button: the next frame's census.
-inline void Request() {
-  const std::lock_guard lock(internal::state.mutex);
-  if (internal::state.phase != internal::Phase::IDLE) return;
-  internal::state.phase = internal::Phase::REQUESTED;
-}
 
 // `suns`: the add-on's sun draws (kept while installed: their pixel shaders read the atlas and are no forward rows).
 inline void Install(std::span<const light_bounce::SunDraw> suns) {
@@ -794,7 +786,13 @@ inline renodx::utils::settings::Setting* Button(const std::string& section) {
       .section = section,
       .tooltip = "The next frame's forward-lit draws (units, buildings, water, OIT leaves), saved as tw_forward_census.txt\n"
                  "next to the game's exe (a pause while it reads them; the outcome in ReShade.log).",
-      .on_change = [] { Request(); },
+      // The next frame's census (none while one runs).
+      .on_change = []() {
+        const std::lock_guard lock(internal::state.mutex);
+        if (internal::state.phase == internal::Phase::IDLE) {
+          internal::state.phase = internal::Phase::REQUESTED;
+        }
+      },
   };
 }
 

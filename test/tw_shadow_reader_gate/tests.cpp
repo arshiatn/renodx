@@ -36,8 +36,10 @@ constexpr UINT WIDTH = 3840;
 constexpr UINT HEIGHT = 2160;
 constexpr uint32_t G1_READER = core::FORWARD_SHADOW_READERS[0];
 constexpr uint32_t PARTICLE_READER = core::PARTICLE_SHADOW_READERS[0];
-// The controls' readers, no game's: one registered without the flag (the form before S4, as the other add-ons'), one
-// with it.
+// [OURS] The controls' readers, no game's: every registration of a hash runs on its draw (command_action's RunCallbacks),
+// so a G1 or particle hash cannot also carry the other form (its draw would run both). One registered without the flag
+// (the form before S4, as the other add-ons'), one with it (the gate on a particle): design W7's two must-fails, each on
+// its own hash.
 constexpr std::array<uint32_t, 1> UNGATED_CONTROL = {0x0C0170A1};
 constexpr std::array<uint32_t, 1> GATED_CONTROL = {0x0C0170A2};
 
