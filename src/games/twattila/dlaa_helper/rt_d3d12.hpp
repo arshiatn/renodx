@@ -3817,6 +3817,12 @@ class RtScene12 {
     const std::pair<uint32_t, uint32_t> path_masks = masks(L"RENODX_TW_PLAY_PATH_FLAGS");
     const std::pair<uint32_t, uint32_t> di_masks = masks(L"RENODX_TW_PLAY_DI_FLAGS");
     const std::pair<uint32_t, uint32_t> restir_masks = masks(L"RENODX_TW_PLAY_RESTIR_FLAGS");
+    // Lab build R-1950 X1: with RENODX_TW_PLAY_RESTIR_FLAGS set (0 too), each Light Bounce request's block is read from v32
+    // on, rt_restir_flags' version (rt_serve.h SHARED_FIELDS: the resident's ApplyField lift, sound from
+    // recording::OLDEST_LIFTED_VERSION). X1's recordings (day1_battle, night1_battle) are v31, whose ReSTIR word the helper
+    // ignores, so without it RT_RESTIR_FIRST_RAY_BOUNCE_RANGE would never reach them. Only the Light Bounce request: the
+    // addon sends rt_restir_flags there alone. Every X1 arm sets it, so every arm's Light Bounce reads v32.
+    const bool restir_lifted = GetEnvironmentVariableW(L"RENODX_TW_PLAY_RESTIR_FLAGS", nullptr, 0) != 0;
     // RENODX_TW_PLAY_RAYS=<n> (tests: multi-ray timing, R-047 / R-886): every request's Light Bounce Rays and path samples
     // n, as the addon's one setting sends both (the recordings ask 1). Unset: as recorded.
     std::optional<uint32_t> rays;
@@ -3829,6 +3835,11 @@ class RtScene12 {
     // Unset: as recorded.
     std::optional<uint32_t> path_bounces;
     if (!ReadWholeNumber("RENODX_TW_PLAY_PATH_BOUNCES", &path_bounces, report)) return false;
+    // RENODX_TW_PLAY_BOUNCE_RANGE=<metres> (lab build R-1950 X1: Light Bounce Range at RTXPT's 1000 m, its hybrid passes'
+    // TMax [NV: RTXPT Shaders/IntroSample/RTGI.hlsl:108, SHaRCUpdate.hlsl:136]): every request's rt_bounce_range, whole
+    // metres. Unset: as recorded.
+    std::optional<uint32_t> bounce_range_metres;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_BOUNCE_RANGE", &bounce_range_metres, report)) return false;
     // RENODX_TW_PLAY_LOOPS=<n> (Nsight Graphics' GPU trace): the requests n times over, each pass's frames after the last
     // pass's (the state loaded once: later passes are the same work, not the same pixels; only the first is dumped).
     std::array<wchar_t, 16> loops_value = {};
@@ -3973,6 +3984,9 @@ class RtScene12 {
           const uint32_t recorded_path_flags = std::exchange(block->rt_path_flags, (block->rt_path_flags & ~path_masks.second) | path_masks.first);
           const uint32_t recorded_di_flags = std::exchange(block->rt_di_flags, (block->rt_di_flags & ~di_masks.second) | di_masks.first);
           const uint32_t recorded_restir_flags = std::exchange(block->rt_restir_flags, (block->rt_restir_flags & ~restir_masks.second) | restir_masks.first);
+          if (restir_lifted && playback_.requests[index].header.request == 2) {
+            block->version = std::max(block->version, 32u);
+          }
           if (loop == 0
               && (trace_masks.first | trace_masks.second | path_masks.first | path_masks.second | di_masks.first | di_masks.second
                   | restir_masks.first | restir_masks.second)
@@ -4003,6 +4017,12 @@ class RtScene12 {
             const uint32_t recorded_bounces = std::exchange(block->rt_path_bounces, *path_bounces);
             if (loop == 0 && index == 0) {
               flags += std::format("; path bounces {} -> {}", recorded_bounces, *path_bounces);
+            }
+          }
+          if (bounce_range_metres.has_value()) {
+            const float recorded_range = std::exchange(block->rt_bounce_range, static_cast<float>(*bounce_range_metres));
+            if (loop == 0 && index == 0) {
+              flags += std::format("; bounce range {} -> {} m", recorded_range, *bounce_range_metres);
             }
           }
         };
@@ -5481,7 +5501,10 @@ class RtScene12 {
       for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS}) {
         list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
       }
-      const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f, 200.05565f);
+      // Up to Light Bounce Range's "No limit (NVIDIA)" step: RTXPT's G-buffer-started GI paths reach 1e6 m, its hybrid's GI,
+      // reflection and cache rays 1000 m (a step below it) [NV: RTXPT 303b408 Shaders/IntroSample/IndirectPathTracer.hlsl:93,
+      // RTGI.hlsl:108, RTReflections.hlsl:78, SHaRCUpdate.hlsl:136].
+      const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f, 1.0e6f);
       // The Denoiser setting at NRD: REBLUR on this request's light (the Light Bounce at its texels' size; reflections
       // only with the G-buffer's normals and roughness).
       bool nrd_light = false;
@@ -6122,8 +6145,13 @@ class RtScene12 {
             .bounce_range = bounce_range,
             .reflection_range = std::clamp(shared.rt_reflection_range, 0.5f, 200.02019f),
             // The reflections' request has no Path-Traced Ambient: with Reflection Reuse from ReSTIR GI its sky_range carries
-            // the reservoirs' reach instead (rt_path.hlsli ReflectPixel's support test).
-            .sky_range = ((flags & PATH_REFLECT_REUSE) != 0) ? reuse_reach_ : std::clamp(shared.rt_ambient_range, 0.1f, 100.000854f),
+            // the reservoirs' reach instead (rt_path.hlsli ReflectPixel's support test). RT_RESTIR_FIRST_RAY_BOUNCE_RANGE: the
+            // bounce range, so every first-ray reader (rt_path.hlsli FirstRange, rt_reference.cs_6_5.hlsl's first_range,
+            // reuse_reach_) reaches it with the shaders' bytes unchanged.
+            .sky_range = (((flags & PATH_REFLECT_REUSE) != 0)
+                              ? reuse_reach_
+                              : (((restir_flags & dlaa_bridge::RT_RESTIR_FIRST_RAY_BOUNCE_RANGE) != 0) ? bounce_range
+                                                                                                         : std::clamp(shared.rt_ambient_range, 0.1f, 100.000854f))),
             .previous_square_root = (version >= 28 && (requested & dlaa_bridge::RT_PATH_COLOR_SQUARE_ROOT) != 0) ? 1u : 0u,
             .previous_positions_slice = previous_positions_slice_,
             // Torch and Fire Light in the Light Bounce: ReuseTexel shades the lights' samples (the paths with ReSTIR GI), or
