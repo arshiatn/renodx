@@ -2681,7 +2681,7 @@ class RtScene12 {
     std::filesystem::create_directories(folder, ignored);
     const uint64_t value = SubmitRecorderList(list);
     QueueRecordingJob(value, [this, path = folder / L"state.bin", header = RecordingHeader(frame, 0), chunks = std::move(chunks),
-                              readbacks = std::move(readbacks)]() mutable { WriteRecordingFile(path, header, chunks, &readbacks, false); });
+                              readbacks = std::move(readbacks)]() mutable { WriteRecordingFile(path, header, chunks, &readbacks, false, {}); });
     return true;
   }
 
@@ -3467,7 +3467,7 @@ class RtScene12 {
     recording_jobs_.clear();
     const std::string failed = recording_.notes + recording_.failed;
     const std::string summary = std::format("{} requests of frames {} to {} {} {}, {} MB{}{}", recording_.requests, recording_.first, recording_.last,
-                                            recording_.outputs ? "written to" : "played without their outputs (RENODX_TW_PLAY_OUTPUTS off) into",
+                                            recording_.outputs.on ? "written to" : "played without their outputs (RENODX_TW_PLAY_OUTPUTS off) into",
                                             recording_.folder.string(), recording_.bytes >> 20, failed.empty() ? std::string() : "; INCOMPLETE: " + failed,
                                             KeepFree().second);
     if (failed.empty() && recording_.requests != 0) std::ofstream(recording_.folder / L"complete.txt") << summary << "\n";
@@ -3775,11 +3775,11 @@ class RtScene12 {
     }
     const std::string loaded_report = *report;
     const auto [first_frame, last_frame] = PlaybackFrames();
-    // RENODX_TW_PLAY_OUTPUTS=1 (debug): each request's outputs (the last frame's histories too, ~2.5 GB at 4K) and each
-    // trace's digest into `dump`; unset, only complete.txt (no judge reads the others, ~3 GB a play at 4K).
-    std::array<wchar_t, 16> outputs_value = {};
-    const bool outputs = GetEnvironmentVariableW(L"RENODX_TW_PLAY_OUTPUTS", outputs_value.data(), static_cast<DWORD>(outputs_value.size())) != 0
-                         && _wtoi(outputs_value.data()) != 0;
+    // RENODX_TW_PLAY_OUTPUTS=1 (debug) or =hash (ReadOutputForm): each request's outputs (the last frame's histories too,
+    // ~2.5 GB at 4K) and each trace's digest into `dump`; unset, only complete.txt (no judge reads the others).
+    OutputForm form;
+    if (!ReadOutputForm(&form, report)) return false;
+    const bool outputs = form.on;
     // RENODX_TW_PLAY_TRACE_FLAGS / RENODX_TW_PLAY_PATH_FLAGS / RENODX_TW_PLAY_DI_FLAGS / RENODX_TW_PLAY_RESTIR_FLAGS=<set>[,<clear>]
     // (tests; 0x for hex): every request's rt_flags / rt_path_flags / rt_di_flags / rt_restir_flags with `clear`'s bits off,
     // then `set`'s on, as the addon's settings would send them (the helper makes what they need as it does live; the last
@@ -3890,7 +3890,7 @@ class RtScene12 {
     } else {
       RecordFrames(dump, first_frame + offset, last_frame + offset, false, true, offset);
     }
-    recording_.outputs = outputs;
+    recording_.outputs = form;
     recording_.bounce_only = hold_outputs;
     const size_t last_frame_request = std::ranges::find(playback_.requests, last_frame, [](const PlaybackRequest& request) { return request.header.frame; })
                                       - playback_.requests.begin();
@@ -14718,6 +14718,53 @@ class RtScene12 {
     std::vector<UINT64> row_bytes;
     uint32_t columns = 0;  // 0: whole rows
   };
+  // The output files (a play's RENODX_TW_PLAY_OUTPUTS / RENODX_TW_PLAY_RAW, ReadOutputForm; d_r1966_1217.md 6.4): `on`
+  // each request's output_*.bin and each trace's digest_*.txt; `hashed` their chunks as SHA-256s (CHUNK_HASH, the own
+  // cache's map as one: CACHE_MAP; SHaRC's three raw alone, their floor counts rows; WriteRecordingFile), `raw`'s groups
+  // raw beside their hashes. The groups' names: rec_compare.py's CACHE and the four outputs the add-on reads (6.2 there).
+  static constexpr uint32_t RAW_CACHE = 1;
+  static constexpr uint32_t RAW_PICTURES = 2;
+  static constexpr uint32_t RAW_EVERY = 4;
+  static constexpr std::array<std::string_view, 4> CACHE_NAMES = {"cache_keys", "cache_radiance", "cache_sums", "cache_albedo"};
+  static constexpr std::array<std::string_view, 4> PICTURE_NAMES = {"bounce", "reflection", "specular", "hit_distance"};
+  struct OutputForm {
+    bool on = true;
+    bool hashed = false;
+    uint32_t raw = 0;
+  };
+  // A play's output files: RENODX_TW_PLAY_OUTPUTS=1 raw (~2.5 GB at 4K), =hash the hash form (R-1966's trims), else none
+  // (a helper without the hash form reads "hash" as 0: a stale exe writes no outputs, its compare exits 2);
+  // RENODX_TW_PLAY_RAW=<groups> (with =hash only, comma-separated): `cache` the own cache's four chunks, `pictures` the four
+  // outputs the add-on reads, `all` every chunk, raw beside their hashes. False: `report` says why.
+  static bool ReadOutputForm(OutputForm* form, std::string* report) {
+    std::array<wchar_t, 16> outputs_value = {};
+    const bool outputs_set = GetEnvironmentVariableW(L"RENODX_TW_PLAY_OUTPUTS", outputs_value.data(), static_cast<DWORD>(outputs_value.size())) != 0;
+    form->hashed = outputs_set && std::wstring_view(outputs_value.data()) == L"hash";
+    form->on = form->hashed || (outputs_set && _wtoi(outputs_value.data()) != 0);
+    form->raw = 0;
+    std::array<wchar_t, 64> raw_value = {};
+    const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_PLAY_RAW", raw_value.data(), static_cast<DWORD>(raw_value.size()));
+    if (length == 0) return true;
+    std::wstring_view groups(raw_value.data());
+    while (length < raw_value.size() && !groups.empty()) {
+      const size_t comma = groups.find(L',');
+      const std::wstring_view group = groups.substr(0, comma);
+      groups = ((comma == std::wstring_view::npos) ? std::wstring_view() : groups.substr(comma + 1));
+      if (group == L"cache") {
+        form->raw |= RAW_CACHE;
+      } else if (group == L"pictures") {
+        form->raw |= RAW_PICTURES;
+      } else if (group == L"all") {
+        form->raw |= RAW_EVERY;
+      } else {
+        form->raw = 0;
+        break;
+      }
+    }
+    if (form->hashed && form->raw != 0) return true;
+    *report = "RENODX_TW_PLAY_RAW needs RENODX_TW_PLAY_OUTPUTS=hash and names only cache, pictures or all (comma-separated)";
+    return false;
+  }
   // RecordFrames' recording: its frames, folder, the request numbers' frame, what this thread noted; its writer's (read
   // once it is waited for): the bytes written, what failed, the inputs' hashes as last written (an input unchanged since
   // is left out).
@@ -14725,7 +14772,7 @@ class RtScene12 {
     bool on = false;
     bool inputs = false;
     bool histories = false;
-    bool outputs = true;  // each request's output_*.bin and each trace's digest_*.txt (a play's: RENODX_TW_PLAY_OUTPUTS)
+    OutputForm outputs;  // a live recording's and a resident's dump: raw; a play's: ReadOutputForm
     uint32_t first = 0;
     uint32_t last = 0;
     std::filesystem::path folder;
@@ -15528,16 +15575,73 @@ class RtScene12 {
                               }).share());
   }
 
+  // The own cache's map as one value (the hash form's CACHE_MAP; rec_compare.py's --cache-keys multiset): each occupied
+  // slot's row (its key, then its radiance, sums and albedo bytes; each chunk's BufferHeader left out), the rows sorted as
+  // bytes, their SHA-256. Equal maps give equal digests wherever the hash table put their cells (rt_path.hlsli's CacheFind
+  // claims a slot in arrival order). Empty: `why` says why.
+  static std::optional<std::array<uint8_t, recording::HASH_BYTES>> CacheMapDigest(const std::array<std::vector<uint8_t>, CACHE_NAMES.size()>& payloads,
+                                                                                  std::string* why) {
+    constexpr size_t PREFIX = sizeof(recording::BufferHeader);
+    if (std::ranges::any_of(payloads, [](const std::vector<uint8_t>& payload) { return payload.size() < PREFIX; })) {
+      *why = "the own cache's map: a chunk is missing";
+      return std::nullopt;
+    }
+    const size_t slots = (payloads[0].size() - PREFIX) / sizeof(uint32_t);
+    std::array<size_t, CACHE_NAMES.size()> strides = {};
+    size_t row_bytes = 0;
+    for (size_t index = 0; index < payloads.size(); ++index) {
+      const size_t bytes = payloads[index].size() - PREFIX;
+      if (slots == 0 || bytes % slots != 0) {
+        *why = std::format("the own cache's map: {} holds {} bytes for {} slots", CACHE_NAMES[index], bytes, slots);
+        return std::nullopt;
+      }
+      strides[index] = bytes / slots;
+      row_bytes += strides[index];
+    }
+    std::vector<uint8_t> rows;
+    for (size_t slot = 0; slot < slots; ++slot) {
+      uint32_t key = 0;
+      std::memcpy(&key, payloads[0].data() + PREFIX + (slot * sizeof(key)), sizeof(key));
+      if (key == 0) continue;
+      for (size_t index = 0; index < payloads.size(); ++index) {
+        const uint8_t* from = payloads[index].data() + PREFIX + (slot * strides[index]);
+        rows.insert(rows.end(), from, from + strides[index]);
+      }
+    }
+    std::vector<size_t> order(rows.size() / row_bytes);
+    std::iota(order.begin(), order.end(), size_t{0});
+    std::ranges::sort(order, [&](size_t first, size_t second) {
+      return std::memcmp(rows.data() + (first * row_bytes), rows.data() + (second * row_bytes), row_bytes) < 0;
+    });
+    std::vector<uint8_t> sorted;
+    sorted.reserve(rows.size());
+    for (const size_t row : order) {
+      const uint8_t* from = rows.data() + (row * row_bytes);
+      sorted.insert(sorted.end(), from, from + row_bytes);
+    }
+    std::optional<std::array<uint8_t, recording::HASH_BYTES>> digest = recording::Sha256Digest(sorted);
+    if (!digest) {
+      *why = "the own cache's map: its SHA-256 failed";
+    }
+    return digest;
+  }
+
   // A recording's file: its header, the CPU's chunks, each read-back's chunk (with `skip_unchanged` one the same as the
   // last written under its name left out: the inputs a request did not change), the end. Its read-backs let go. Not
   // written past the disk stop (DiskRoom, with an upper bound of its size: each read-back's payload header and buffer).
   // A file of crop read-backs (CHUNK_TEXTURE_CROP) is format 3 (recording::FORMAT), any other `header`'s (WHOLE_FORMAT).
+  // `form` hashed (an output file's, OutputForm): each read-back's chunk raw where `form.raw` keeps it, then its CHUNK_HASH
+  // (SHaRC's three raw alone), the own cache's map (CACHE_MAP) last when its four chunks are in the file. A failed hash
+  // fails the recording (no complete.txt): two failed hashes must never compare equal (d_r1966_1217.md 6.4, S1).
   void WriteRecordingFile(const std::filesystem::path& path, const recording::FileHeader& header, const std::vector<uint8_t>& chunks,
-                          std::vector<Readback>* readbacks, bool skip_unchanged) {
-    uint64_t most_bytes = sizeof(header) + chunks.size() + sizeof(recording::ChunkHeader);
+                          std::vector<Readback>* readbacks, bool skip_unchanged, const OutputForm& form) {
+    const auto hash_room = [&](size_t name_bytes) -> uint64_t {
+      return (form.hashed ? sizeof(recording::ChunkHeader) + name_bytes + recording::HASH_BYTES : 0u);
+    };
+    uint64_t most_bytes = sizeof(header) + chunks.size() + sizeof(recording::ChunkHeader) + hash_room(std::strlen(recording::CACHE_MAP));
     for (const Readback& readback : *readbacks) {
       most_bytes += sizeof(recording::ChunkHeader) + readback.name.size() + sizeof(recording::TextureHeader) + sizeof(recording::BufferHeader)
-                    + readback.buffer->GetDesc().Width;
+                    + readback.buffer->GetDesc().Width + hash_room(readback.name.size());
     }
     if (!DiskRoom(path, most_bytes, &recording_.failed)) {
       for (Readback& readback : *readbacks) readback.buffer.Reset();
@@ -15551,6 +15655,14 @@ class RtScene12 {
     file.write(reinterpret_cast<const char*>(&file_header), sizeof(file_header));
     file.write(reinterpret_cast<const char*>(chunks.data()), static_cast<std::streamsize>(chunks.size()));
     uint64_t written = sizeof(header) + chunks.size();
+    const auto write_chunk = [&](uint32_t kind, std::string_view name, std::span<const uint8_t> bytes) {
+      const recording::ChunkHeader chunk = {.kind = kind, .name_bytes = static_cast<uint32_t>(name.size()), .bytes = bytes.size()};
+      file.write(reinterpret_cast<const char*>(&chunk), sizeof(chunk));
+      file.write(name.data(), static_cast<std::streamsize>(name.size()));
+      file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+      written += sizeof(chunk) + name.size() + bytes.size();
+    };
+    std::array<std::vector<uint8_t>, CACHE_NAMES.size()> cache_payloads;  // the hash form's, for CACHE_MAP
     for (Readback& readback : *readbacks) {
       std::vector<uint8_t> payload;
       if (!ReadbackPayload(&readback, &payload)) {
@@ -15563,13 +15675,35 @@ class RtScene12 {
         if (const auto last = recording_.hashes.find(readback.name); last != recording_.hashes.end() && last->second == hash) continue;
         recording_.hashes[readback.name] = hash;
       }
-      const uint32_t texture_kind = ((readback.columns != 0) ? recording::CHUNK_TEXTURE_CROP : recording::CHUNK_TEXTURE);
-      const recording::ChunkHeader chunk = {.kind = buffer ? recording::CHUNK_BUFFER : texture_kind,
-                                            .name_bytes = static_cast<uint32_t>(readback.name.size()), .bytes = payload.size()};
-      file.write(reinterpret_cast<const char*>(&chunk), sizeof(chunk));
-      file.write(readback.name.data(), static_cast<std::streamsize>(readback.name.size()));
-      file.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
-      written += sizeof(chunk) + readback.name.size() + payload.size();
+      const std::string_view name = readback.name;
+      const bool hashed = form.hashed && std::ranges::none_of(SHARC_NAMES, [&](std::string_view sharc) { return sharc == name; });
+      const auto cache = std::ranges::find(CACHE_NAMES, name);
+      const bool picture = std::ranges::find(PICTURE_NAMES, name) != PICTURE_NAMES.end();
+      const bool raw = !hashed || (form.raw & RAW_EVERY) != 0 || ((form.raw & RAW_CACHE) != 0 && cache != CACHE_NAMES.end())
+                       || ((form.raw & RAW_PICTURES) != 0 && picture);
+      if (raw) {
+        const uint32_t texture_kind = ((readback.columns != 0) ? recording::CHUNK_TEXTURE_CROP : recording::CHUNK_TEXTURE);
+        write_chunk((buffer ? recording::CHUNK_BUFFER : texture_kind), name, payload);
+      }
+      if (hashed) {
+        const std::optional<std::array<uint8_t, recording::HASH_BYTES>> digest = recording::Sha256Digest(payload);
+        if (!digest) {
+          recording_.failed += readback.name + "'s SHA-256 failed; ";
+          continue;
+        }
+        write_chunk(recording::CHUNK_HASH, name, *digest);
+        if (cache != CACHE_NAMES.end()) {
+          cache_payloads[cache - CACHE_NAMES.begin()] = std::move(payload);
+        }
+      }
+    }
+    if (std::ranges::any_of(cache_payloads, [](const std::vector<uint8_t>& payload) { return !payload.empty(); })) {
+      std::string why;
+      if (const std::optional<std::array<uint8_t, recording::HASH_BYTES>> map = CacheMapDigest(cache_payloads, &why)) {
+        write_chunk(recording::CHUNK_HASH, recording::CACHE_MAP, *map);
+      } else {
+        recording_.failed += std::format("{}: {}; ", path.filename().string(), why);
+      }
     }
     const recording::ChunkHeader end = {};
     file.write(reinterpret_cast<const char*>(&end), sizeof(end));
@@ -15626,7 +15760,7 @@ class RtScene12 {
     // A play without its outputs, or any request after a disk stop (DiskRoom: nothing more is written): the list still runs
     // (empty), so the queue's fence values stay as with them, and with them the played picture (Record's micromap builds
     // wait 2 x SLOTS of those values).
-    if (!recording_.outputs || disk_stopped_) {
+    if (!recording_.outputs.on || disk_stopped_) {
       SubmitRecorderList(list);
       return;
     }
@@ -15747,13 +15881,13 @@ class RtScene12 {
     }
     const uint64_t value = SubmitRecorderList(list);
     QueueRecordingJob(value, [this, stem, frame = named, request, folder = recording_.folder, header = RecordingHeader(named, request), chunks = std::move(chunks),
-                              inputs = std::move(inputs), outputs_kept, outputs = std::move(outputs), digest_reads = std::move(digest_reads),
+                              inputs = std::move(inputs), outputs_kept, outputs = std::move(outputs), form = recording_.outputs, digest_reads = std::move(digest_reads),
                               descs = std::move(descs), blas_names = std::move(blas_names), scene = std::move(scene)]() mutable {
       if (!chunks.empty() || !inputs.empty()) {
-        WriteRecordingFile(folder / ("request_" + stem + ".bin"), header, chunks, &inputs, true);
+        WriteRecordingFile(folder / ("request_" + stem + ".bin"), header, chunks, &inputs, true, {});
       }
       if (outputs_kept) {
-        WriteRecordingFile(folder / ("output_" + stem + ".bin"), header, {}, &outputs, false);
+        WriteRecordingFile(folder / ("output_" + stem + ".bin"), header, {}, &outputs, false, form);
       }
       if (request != 1 || disk_stopped_) {
         digest_reads.clear();

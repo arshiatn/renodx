@@ -5,7 +5,6 @@
 // while bakes or rooms are on their way) the scene's temporal state is kept (the snapshot); a reset gives it back, a
 // structure change since loads the recording again.
 
-#include <bcrypt.h>
 #include <dxgi1_4.h>
 
 #include <algorithm>
@@ -34,8 +33,6 @@
 #include <vector>
 
 #include "../dlaa_bridge.h"
-
-#pragma comment(lib, "bcrypt.lib")
 
 namespace twattila::dlaa_helper::serve {
 
@@ -271,15 +268,13 @@ inline std::vector<uint8_t> MomentsFile(MomentsHeader header, std::span<const st
 
 // `bytes`' SHA-256 in hex (empty: BCrypt failed).
 inline std::string Sha256(std::span<const uint8_t> bytes) {
-  BCRYPT_ALG_HANDLE algorithm = nullptr;
-  std::array<UCHAR, 32> digest = {};
-  if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0))) return {};
-  const bool hashed = BCRYPT_SUCCESS(BCryptHash(algorithm, nullptr, 0, const_cast<PUCHAR>(bytes.data()), static_cast<ULONG>(bytes.size()), digest.data(),
-                                                static_cast<ULONG>(digest.size())));
-  BCryptCloseAlgorithmProvider(algorithm, 0);
   std::string hex;
-  for (const UCHAR byte : digest) hex += std::format("{:02x}", byte);
-  return hashed ? hex : std::string();
+  if (const std::optional<std::array<uint8_t, recording::HASH_BYTES>> digest = recording::Sha256Digest(bytes)) {
+    for (const uint8_t byte : *digest) {
+      hex += std::format("{:02x}", byte);
+    }
+  }
+  return hex;
 }
 
 // A stem's file: a signed DXIL container (dxc -Fo) of a compute shader: "DXBC", a digest, its size the file's, its
