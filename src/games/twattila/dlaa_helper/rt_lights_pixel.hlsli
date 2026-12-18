@@ -255,9 +255,9 @@
     // importance picks' start take numbers of their own per pixel and frame, RTXDI's form (its sampler seeded by the
     // pixel, the frame and the pass, each local light pick a draw of the pixel's sampler [NV: RTXDI-Library
     // Include/Rtxdi/Utils/RandomSamplerState.hlsli:30-38, DI/InitialSampling.hlsli:272-283]), as the RR guide asks
-    // [NV: DLSS-RR Integration Guide 3.5, rrg.txt:523-525 independent samples with minimal correlation in space and time,
-    // :541-542 no screen-space dithering or sampling patterns shared across the screen, :550-551 the temporal reuse step
-    // randomized]. The turn becomes a random group of the lights each frame: a light is traced in 1 / turns of the frames
+    // [NV: DLSS-RR Integration Guide 3.5, rrg.txt:712-715 independent samples with minimal correlation in space and time,
+    // white noise, :727-728 no screen-space dithering or sampling patterns shared across the screen, :742-744 the
+    // temporal reuse step randomized]. The turn becomes a random group of the lights each frame: a light is traced in 1 / turns of the frames
     // on average, no longer surely once every turns frames. [OURS: the kept bits stay (the lights not traced keep the
     // last trace's bit, their temporal reuse); the RR guide's randomized reuse step is this random group.] Off RR, and
     // in every build without the define, each 8 x 8 block's phase and start (its pixels refresh the same lights).
