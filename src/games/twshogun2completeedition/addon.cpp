@@ -2843,9 +2843,11 @@ void ConfigureAddon() {
   // Rows saved at an old default cleared once (SettingsRevision 2): Auto Thickness on by default (ATN 2026-11-22) and
   // Texture LOD bias on all textures (on since 2026-11-16, decision 11). 3: the denoiser Built-in (NRD since R-1820).
   // Kept after the [Shogun 2 DLSS] copy above: these raise SettingsRevision past 1, which would skip that copy, and
-  // they clear what it brings in at an old default. Then Ray-Traced Shadow Softness at 0.5 (its own revision).
+  // they clear what it brings in at an old default.
   twattila::graphics_page::ClearSavedRows(2, {"AmbientOcclusionAutoThickness", "LightBounceAutoThickness", "AntiAliasingTextureLodBiasTrilinear"});
   twattila::graphics_page::ClearSavedRows(3, {"RayTracingDenoiser"});
+
+  // Ray-Traced Shadow Softness saved at its old default 0.5, cleared once (its own revision, also after that copy).
   twattila::graphics_page::ClearSavedSunSoftness();
 
   configured = true;

@@ -2383,10 +2383,11 @@ void ConfigureAddon() {
   }
 
   // Rows saved at an old default, cleared once before settings::Use: both Auto Thickness rows off and Texture LOD Bias on
-  // All Textures off (on since ATN 2026-11-22 and 11-17). 2: the denoiser Built-in (NRD since R-1820). Then Ray-Traced
-  // Shadow Softness at 0.5 (its own revision).
+  // All Textures off (on since ATN 2026-11-22 and 11-17). 2: the denoiser Built-in (NRD since R-1820).
   twattila::graphics_page::ClearSavedRows(1, {"ssao_auto_thickness", "light_bounce_auto_thickness", "AntiAliasingTextureLodBiasTrilinear"});
   twattila::graphics_page::ClearSavedRows(2, {"RayTracingDenoiser"});
+
+  // Ray-Traced Shadow Softness saved at its old default 0.5, cleared once (its own revision).
   twattila::graphics_page::ClearSavedSunSoftness();
 
   configured = true;
