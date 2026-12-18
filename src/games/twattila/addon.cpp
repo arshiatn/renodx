@@ -2361,7 +2361,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   twattila::smoke_map::Update(smoke_map_settings);
   rt_settings.stream_particles = smoke_map_settings.strength > 0.f;
   // Ray Reconstruction is the only denoiser: the reflections' denoiser (and its history) off under it.
-  twattila::feature_settings::UpdateSsr(&shader_injection, (twattila::dlaa_bridge::bridge.reconstructing || twattila::dlaa_bridge::bridge.nrd_reflections) ? 0.f : ssr_denoiser);
+  twattila::feature_settings::UpdateSsr(&shader_injection, (twattila::dlaa_bridge::bridge.reconstructing || twattila::dlaa_bridge::bridge.nrd_reflections) ? 0.f : ssr_denoiser,
+                                        twattila::feature_settings::Reconstructing(aa_sliders));
   twattila::grass_fade::Update(shader_injection.grass_height_distance);
   // Path-Traced Reflection Occlusion: the specular occlusion traced for the reflections under Path-Traced Ambient (its own
   // row keeps it whole).
@@ -3680,6 +3681,8 @@ void ConfigureAddon() {
   // Ray Reconstruction's rows (shown while it is on, in the anti-aliasing's More Options).
   std::vector<renodx::utils::settings::Setting*> rr_inputs;
   if constexpr (ATTILA64) {
+    // Always On for players, its row hidden: NVIDIA's place for RR is before tone mapping (DLSS-RR integration guide 3.1).
+    // Off stays a test step (RENODX_TW_SET); a preset's saved Off is cleared once (Attila64SettingsRevision 8).
     rr_inputs.push_back(new renodx::utils::settings::Setting{
         .key = "RayReconstructionBeforeToneMap",
         .binding = &rr_before_tone_map_row,
@@ -3689,6 +3692,7 @@ void ConfigureAddon() {
         .tooltip = "Ray Reconstruction cleans the scene's light before exposure, bloom and tone mapping (NVIDIA's order).\n"
                    "Can change dark areas.",
         .labels = {"Off", "On"},
+        .is_visible = [] { return false; },
     });
     // Shown with Ray Reconstruction, as its other rows: only it reads the specular guide (dlaa_helper rr_d3d12's
     // pInSpecularAlbedo). The helper's paths open the normals, diffuse albedo and roughness guides alone (rt_d3d12); the
@@ -4684,8 +4688,8 @@ bool AttachAddon() {
   // Model Detail Distance's start value copied from Grass Detail Distance (below). 4, Soldier Part Detail Distance's from
   // Model Detail Distance (below). 5, Skip the Game's Shadow Map Work on (after 3 / 4: ClearSavedRows raises the
   // revision they test). 6, Faster Fatigue Lookups on. 7, Battle Hand-over on (no player could set it before: its row
-  // was hidden, then greyed reading Off, so a saved Off is the old default's). A later port default change takes the
-  // next number.
+  // was hidden, then greyed reading Off, so a saved Off is the old default's). 8, Denoise Before Tone Mapping On (its row
+  // hidden). A later port default change takes the next number.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracingDenoiser", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured"});
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
                                               "DrawRecordingColourB", "DrawRecordingFamilies", "AnimationRowsWorkers", "ParallelInstanceFill",
@@ -4720,6 +4724,7 @@ bool AttachAddon() {
     twattila::graphics_page::ClearSavedRows(5, {"RayTracedSkipShadowPass"}, "Attila64SettingsRevision");
     twattila::graphics_page::ClearSavedRows(6, {"FatigueMemo"}, "Attila64SettingsRevision");
     twattila::graphics_page::ClearSavedRows(7, {"BattleHandOver"}, "Attila64SettingsRevision");
+    twattila::graphics_page::ClearSavedRows(8, {"RayReconstructionBeforeToneMap"}, "Attila64SettingsRevision");
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);

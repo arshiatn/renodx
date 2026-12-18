@@ -1726,7 +1726,8 @@ void BuildRuntimeData() {
              "What frame generation gets, shown while this menu is closed: the picture without the HUD, or the HUD in magenta.",
              {"Off", "HUD-less image", "UI layer"}, {}, generation_rows),
       // On NVIDIA's GPUs only (OnPresent reads the vendor first), the limit also with XeSS's frame generation (Xe Low Latency).
-      choice("Reflex", &aa_sliders.reflex, 0.f, "NVIDIA Reflex", aa_section,
+      // On by default: NVIDIA's QA checklist (Streamline ProgrammingGuideReflex.md:239).
+      choice("Reflex", &aa_sliders.reflex, 1.f, "NVIDIA Reflex", aa_section,
              "Less input lag on NVIDIA GPUs: each frame starts only as the GPU needs it. Always on with frame generation.",
              {"Off", "On", "On + Boost"}, {}, [] { return twattila::dlaa_bridge::OnNvidia(); }),
       new Setting{
@@ -2101,7 +2102,9 @@ void BuildRuntimeData() {
       choice("LightBounceDenoise", &shader_injection.light_bounce_denoise, 1.f, "Denoiser", gi_section,
              "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.", off_on, gi_on),
       amount("LightBounceMultiBounce", &shader_injection.light_bounce_multi_bounce, 0.f, "Multi-Bounce", gi_section,
-             "Bounced light bounces again: fuller light in deep shadows and narrow streets. Almost free.", 0.f, 1.f, "%.2f", gi_on),
+             "Bounced light bounces again: fuller light in deep shadows and narrow streets. Almost free.", 0.f, 1.f, "%.2f", gi_on,
+             // Not under path tracing: its bounces and SHaRC carry the light (twattila/light_bounce.hpp SetRayTraced).
+             [] { return !(ray_tracing_installed && rt_sliders.light_bounce != 0.f && rt_sliders.path_tracing != 0.f); }),
       choice("LightBounceCheckerboard", &shader_injection.light_bounce_checkerboard, 1.f, "Checkerboard", gi_section,
              "Half the screen traced each frame, the rest kept from the last frames.\n"
              "About 2x faster; can lag a little behind fast motion.",
@@ -2558,7 +2561,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     rays.ambient_rays *= rays_of(rt_sliders.rays_ambient);
     rays.reflection_samples *= rays_of(rt_sliders.rays_reflections);
     rays.light_bounce_rays = std::min(rays.light_bounce_rays * rays_of(rt_sliders.rays_paths), 16u);
-    twattila::light_bounce::SetRayTraced(rays.light_bounce, rays.light_bounce_resolution);
+    twattila::light_bounce::SetRayTraced(rays.light_bounce, rays.light_bounce_resolution, rays.path_tracing);
     twshogun2::ray_tracing::Update(rays);
   }
   reflection_passes = false;
@@ -2841,10 +2844,11 @@ void ConfigureAddon() {
   }
   // Rows saved at an old default cleared once (SettingsRevision 2): Auto Thickness on by default (ATN 2026-11-22) and
   // Texture LOD bias on all textures (on since 2026-11-16, decision 11). 3: the denoiser Built-in (NRD since R-1820).
-  // Kept after the [Shogun 2 DLSS] copy above: these raise SettingsRevision past 1, which would skip that copy, and
-  // they clear what it brings in at an old default.
+  // 4: NVIDIA Reflex On (R-2016). Kept after the [Shogun 2 DLSS] copy above: these raise SettingsRevision past 1, which
+  // would skip that copy, and they clear what it brings in at an old default.
   twattila::graphics_page::ClearSavedRows(2, {"AmbientOcclusionAutoThickness", "LightBounceAutoThickness", "AntiAliasingTextureLodBiasTrilinear"});
   twattila::graphics_page::ClearSavedRows(3, {"RayTracingDenoiser"});
+  twattila::graphics_page::ClearSavedRows(4, {"Reflex"});
 
   configured = true;
 }

@@ -444,7 +444,8 @@ void BuildRuntimeData() {
                                            .scale = power_of_two(traced ? rt_sliders.light_bounce_resolution : shader_injection.light_bounce_resolution),
                                            .history = (temporal ? 0.95f : 0.f),
                                            .frame = (temporal ? shader_injection.ssao_frame : 0.f),
-                                           .bounces = shader_injection.light_bounce_multi,
+                                           // Not under path tracing: its bounces carry the light (RTXPT has no such feedback).
+                                           .bounces = ((ray_tracing_installed && rt_sliders.path_tracing != 0.f) ? 0.f : shader_injection.light_bounce_multi),
                                            .checkerboard = ((temporal && !traced && shader_injection.light_bounce_checkerboard != 0.f) ? 1.f : 0.f),
                                            .backface = ((shader_injection.light_bounce_backface != 0.f) ? 1.f : 0.f),
                                            .auto_thickness = ((shader_injection.light_bounce_auto_thickness != 0.f) ? 1.f : 0.f),
@@ -1124,6 +1125,7 @@ void BuildRuntimeData() {
           .max = 1.f,
           .format = "%.2f",
           .is_enabled = [] { return shader_injection.light_bounce > 0.f; },
+          .is_visible = [] { return !(ray_tracing_installed && rt_sliders.path_tracing != 0.f); },
       },
       new renodx::utils::settings::Setting{
           .key = "light_bounce_denoise",

@@ -111,6 +111,9 @@ constexpr int MIN_CUSTOM_SCALE = 1;  // The lowest Custom where the game owns it
 // An upscaler in the helper: DLSS, FSR or XeSS (only Attila's list has more than DLSS).
 inline bool Upscaling(const AaSliders& sliders) { return sliders.method >= 5.f; }
 
+// DLSS with Ray Reconstruction chosen (its rows shown, the steps it does not take hidden).
+inline bool Reconstructing(const AaSliders& sliders) { return sliders.method == 5.f && sliders.ray_reconstruction != 0.f; }
+
 inline float RenderScale(const AaSliders& sliders) {
   const auto mode = static_cast<size_t>(std::clamp(sliders.dlss_mode, 0.f, static_cast<float>(DLSS_MODE_SCALES.size())));
   return (mode < DLSS_MODE_SCALES.size()) ? DLSS_MODE_SCALES[mode] : std::clamp(sliders.render_scale, 1.f, 100.f) / 100.f;
@@ -612,7 +615,8 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                                             .key = "Reflex",
                                             .binding = &sliders->reflex,
                                             .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-                                            .default_value = 0.f,
+                                            // On: NVIDIA's QA checklist (Streamline ProgrammingGuideReflex.md:239).
+                                            .default_value = 1.f,
                                             .label = "NVIDIA Reflex",
                                             .section = AA_SECTION,
                                             .tooltip = "Less input lag on NVIDIA GPUs, with any anti-aliasing: each frame starts only as the GPU\n"
@@ -724,14 +728,15 @@ inline std::vector<renodx::utils::settings::Setting*> SsrSettings(Injection* inj
   return settings;
 }
 
-// Every present: the reflections' settings and which pixels trace this frame (ssr_frame, 0-3).
+// Every present: the reflections' settings and which pixels trace this frame (ssr_frame, 0-3). `reconstructing`
+// (Reconstructing): every pixel, its Rays row hidden; RR wants no checkerboard rendering (DLSS-RR integration guide p. 18, "practices to be avoided").
 template <typename Injection>
-inline void UpdateSsr(Injection* injection, float denoiser = 0.f) {
+inline void UpdateSsr(Injection* injection, float denoiser = 0.f, bool reconstructing = false) {
   if constexpr (requires { injection->ssr_rays; }) {
     static uint64_t frame = 0;
     // Effects at Output Resolution: the rays' share of pixels up by the render scale's steps per area (Quality traces
     // Half where 100% traces Quarter), and the game's reflection blur x the render share (ssr00 / ssr01).
-    injection->ssr_traced = std::clamp(injection->ssr_rays - frame_history::EffectSteps(2.f), 0.f, 2.f);
+    injection->ssr_traced = (reconstructing ? 0.f : std::clamp(injection->ssr_rays - frame_history::EffectSteps(2.f), 0.f, 2.f));
     injection->effects_share = frame_history::effect_share.load(std::memory_order_relaxed);
     ssr_hiz::Update(injection->ssr_hierarchical != 0.f, denoiser != 0.f, static_cast<int>(injection->ssr_traced));
     injection->ssr_frame = static_cast<float>(++frame % 4);

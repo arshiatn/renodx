@@ -372,7 +372,7 @@ std::atomic_bool frame_generation = false;
 std::atomic<uint32_t> frame_multiplier = 2;
 // NVIDIA Reflex with any AA mode ([Ryse AA] Reflex: REFLEX_CHOICES' item), always on with frame generation.
 constexpr std::array<const char*, 3> REFLEX_CHOICES = {"Off", "On", "On + Boost"};
-std::atomic<int> reflex = 0;
+std::atomic<int> reflex = 1;  // On: NVIDIA's QA checklist (Streamline ProgrammingGuideReflex.md:239)
 std::atomic<uint32_t> frame_limit = 0;
 std::atomic<int> frame_method = 0;        // FRAME_METHODS' item
 std::atomic<int> hud_recomposition = 1;   // off, on

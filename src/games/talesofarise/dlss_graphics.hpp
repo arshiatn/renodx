@@ -2729,11 +2729,12 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   const auto gi = twattila::lighting_settings::LightBounceSliders(gi_rows);
   auto bounce = talesofarise::ue_light_bounce::ConstantsOf(gi, ao_frame);
   // The rays' bounce light: in process its own (GT-VBGI off); in the helper GT-VBGI's passes with the rays' trace in
-  // place of its own (ray_tracing.hpp), at the rays' resolution and every texel each frame (as the Total War games'
-  // light_bounce::SetRayTraced).
+  // place of its own (ray_tracing.hpp), at the rays' resolution and every texel each frame, no Multi-Bounce under the paths
+  // (as the Total War games' light_bounce::SetRayTraced).
   if (helper_rays.light_bounce) {
     bounce.scale = twattila::light_bounce::internal::PowerOfTwo(helper_rays.light_bounce_resolution, 2.f);
     bounce.checkerboard = 0.f;
+    if (helper_rays.path_tracing) bounce.bounces = 0.f;
   } else if (rt_sliders.light_bounce != 0.f) {
     bounce.strength = 0.f;
   }
