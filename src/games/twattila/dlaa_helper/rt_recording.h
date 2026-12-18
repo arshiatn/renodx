@@ -31,7 +31,12 @@ constexpr uint32_t MAGIC = 0x43525754;  // "TWRC"
 // rows) and the unified GI enters with its entry reset. The frame_3 recording's play waits at frame 3 and enters at 4,
 // where the live frame 3 was in the mode since frame 1. A comparison of a play with the recording's own outputs skips
 // the first played frame, or compares held frames (RENODX_TW_PLAY_HOLD).
-constexpr uint32_t FORMAT = 2;
+// Format 3 (rec_crop_1218): a per-pixel plane recorded below DLAA holds only its rendered top-left (CHUNK_TEXTURE_CROP),
+// so a take at a lower render scale holds that many more frames. A file is format 3 only when it holds such a chunk;
+// every other file is written as WHOLE_FORMAT, its layout as before, so older players and readers still read a take
+// recorded at DLAA. A format-2 player refuses format 3 (it would leave the cropped inputs out).
+constexpr uint32_t FORMAT = 3;
+constexpr uint32_t WHOLE_FORMAT = 2;
 constexpr uint32_t OLDEST_FORMAT = 1;
 [[nodiscard]] constexpr bool FormatPlayable(uint32_t format) { return format >= OLDEST_FORMAT && format <= FORMAT; }
 // The oldest recorded block an edit may lift to a newer field's version (rt_serve.h ApplyField; the player refuses
@@ -56,7 +61,7 @@ inline bool BlockFitsItsVersion(std::span<const uint8_t> block, uint32_t* versio
 
 struct FileHeader {
   uint32_t magic = MAGIC;
-  uint32_t format = FORMAT;
+  uint32_t format = WHOLE_FORMAT;  // FORMAT when the file holds a CHUNK_TEXTURE_CROP
   // dlaa_bridge::VERSION of the helper that wrote it; a player of a later bridge plays it as it answers an older addon
   // (OLDEST_VERSION on: all requests at the first one's block version, the fields past that version's block absent;
   // a request whose block a newer field's edit changed plays at that field's version, rt_serve.h ApplyField, the newer
@@ -80,6 +85,10 @@ enum ChunkKind : uint32_t {
   CHUNK_MESH,     // a static mesh (rt_d3d12.hpp's recorder)
   CHUNK_SET,      // a cluster set
   CHUNK_NOTE,     // text: why a snapshot was refused, what a request left out
+  // Format 3: a uint32_t `columns`, then a CHUNK_TEXTURE's bytes of the texture's top-left `columns` x `rows`: its
+  // TextureHeader the whole texture's (width x height its real size, one subresource, first_row 0) but `rows` the
+  // recorded rows and `row_bytes` one recorded row's (`columns` texels), then the rows packed.
+  CHUNK_TEXTURE_CROP,
 };
 
 struct ChunkHeader {

@@ -3483,9 +3483,9 @@ class RtScene12 {
       }
       const std::string test_limit =
           ((recording_.shared_limit != UINT64_MAX) ? std::format(", RENODX_TW_TEST_RECORD_ROOM_MB's limit {} MB", recording_.shared_limit >> 20) : std::string());
-      room = std::format("; read-backs waited for the writer {} times ({:.1f} s), shared memory with them at most {} MB (budget {} MB{}), RAM free at least {:.1f} GB",
+      room = std::format("; read-backs waited for the writer {} times ({:.1f} s), shared memory with them at most {} MB (budget {} MB{}), RAM free at least {:.1f} GB, {} read-backs cropped to the render size",
                          recording_.room_waits, std::chrono::duration<double>(recording_.room_waited).count(), recording_.most_shared >> 20,
-                         shared.Budget >> 20, test_limit, static_cast<double>(recording_.least_ram_free) / GB);
+                         shared.Budget >> 20, test_limit, static_cast<double>(recording_.least_ram_free) / GB, recording_.cropped);
     }
     recording_ = {};
     return summary + room;
@@ -3547,7 +3547,7 @@ class RtScene12 {
       return true;
     };
     for (const auto* resources : {&first.resources, &state.resources}) {
-      for (const auto& [name, bytes] : *resources) {
+      for (const auto& [name, bytes, columns] : *resources) {
         uint64_t* handle = nullptr;
         if (const auto entry = std::ranges::find(PLAYER_HANDLES, std::string_view(name), [](const auto& row) { return std::string_view(row.first); });
             entry != PLAYER_HANDLES.end()) {
@@ -3580,7 +3580,7 @@ class RtScene12 {
     MicromapRebake rebake = {.grass_level = micromap_levels[0], .leaf_level = micromap_levels[1]};
     if (rebake.grass_level >= 0 || rebake.leaf_level >= 0) {
       rebake.block = first_block.get();
-      for (const auto& [name, bytes] : first.resources) {
+      for (const auto& [name, bytes, columns] : first.resources) {
         if (name == "vertices") rebake.vertices = bytes;
         if (name == "atlas") rebake.atlas = bytes;
       }
@@ -3613,11 +3613,11 @@ class RtScene12 {
       std::vector<ComPtr<ID3D12Resource>> uploads;
       PlaybackRequest& request = playback_.requests[index];
       request = {.path = path, .header = file.header};
-      for (const auto& [name, bytes] : file.resources) {
+      for (const auto& [name, bytes, columns] : file.resources) {
         const auto texture = playback_.textures.find(name);
         if (texture == playback_.textures.end() || list == nullptr) continue;
         Staged staged;
-        if (!StageRequestInput(name, texture->second.Get(), bytes, &staged, report)) return false;
+        if (!StageRequestInput(name, texture->second.Get(), bytes, columns, &staged, report)) return false;
         ComPtr<ID3D12Resource> kept = Buffer(staged.buffer->GetDesc().Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
         if (!kept) {
           *report = std::format("{}: its {} has no room in video memory", path.filename().string(), name);
@@ -14836,7 +14836,7 @@ class RtScene12 {
     use_code_.code.insert_or_assign(pipeline, std::move(kept));
   }
   // A resource's bytes on their way to the CPU (CopyToReadback): a buffer's part, or a texture's rows from the top (each
-  // subresource's footprint in the read-back).
+  // subresource's footprint in the read-back), with `columns` (a crop: CHUNK_TEXTURE_CROP) only its left `columns` texels.
   struct Readback {
     std::string name;
     ComPtr<ID3D12Resource> buffer;
@@ -14846,6 +14846,7 @@ class RtScene12 {
     std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints;
     std::vector<UINT> rows;
     std::vector<UINT64> row_bytes;
+    uint32_t columns = 0;  // 0: whole rows
   };
   // RecordFrames' recording: its frames, folder, the request numbers' frame, what this thread noted; its writer's (read
   // once it is waited for): the bytes written, what failed, the inputs' hashes as last written (an input unchanged since
@@ -14875,6 +14876,10 @@ class RtScene12 {
     std::chrono::steady_clock::duration room_waited = {};
     uint64_t most_shared = 0;
     uint64_t least_ram_free = UINT64_MAX;
+    // RecordRequest's crop (RENODX_TW_RECORD_CROP, read at the first request): the per-pixel planes' rendered top-left
+    // alone, and the read-backs cropped so far.
+    bool crop = false;
+    uint32_t cropped = 0;
   };
   // The RAM a new read-back leaves free (CopyToReadback). Ours: the shared budget alone is about half the RAM whatever else
   // runs (12-17 WSM take: the commit rose 15.7 GB in 4 s against a 15442 MB shared budget, ~2 GB of RAM left beside the
@@ -15014,13 +15019,18 @@ class RtScene12 {
   };
 
   // A recording's file (ReadPlaybackFile; its bytes kept in `data`): its header, its block, its sets' data and its resources
-  // by name.
+  // by name (a CHUNK_TEXTURE's or CHUNK_BUFFER's bytes; a CHUNK_TEXTURE_CROP's past its `columns`, which it keeps apart).
+  struct PlaybackResource {
+    std::string name;
+    std::span<const uint8_t> bytes;
+    uint32_t columns = 0;  // a crop's recorded texels a row (0: whole rows)
+  };
   struct PlaybackFile {
     std::vector<uint8_t> data;
     recording::FileHeader header;
     std::span<const uint8_t> block;
     std::span<const uint8_t> sets;
-    std::vector<std::pair<std::string, std::span<const uint8_t>>> resources;
+    std::vector<PlaybackResource> resources;
   };
   // `path` read into `file`, its header checked (this format and a bridge version this helper plays). False: `report` says why.
   static bool ReadPlaybackFile(const std::filesystem::path& path, PlaybackFile* file, std::string* report) {
@@ -15051,7 +15061,20 @@ class RtScene12 {
       at += chunk.name_bytes + chunk.bytes;
       if (chunk.kind == recording::CHUNK_BLOCK) file->block = bytes;
       if (chunk.kind == recording::CHUNK_SETS) file->sets = bytes;
-      if (chunk.kind == recording::CHUNK_TEXTURE || chunk.kind == recording::CHUNK_BUFFER) file->resources.emplace_back(std::move(name), bytes);
+      if (chunk.kind == recording::CHUNK_TEXTURE || chunk.kind == recording::CHUNK_BUFFER) {
+        file->resources.push_back({.name = std::move(name), .bytes = bytes});
+      }
+      if (chunk.kind == recording::CHUNK_TEXTURE_CROP) {
+        uint32_t columns = 0;
+        if (bytes.size() >= sizeof(columns)) {
+          std::memcpy(&columns, bytes.data(), sizeof(columns));
+        }
+        if (columns == 0 || file->header.format < recording::FORMAT) {
+          *report = std::format("{}: its {} is a crop of {} columns in a format-{} file", path.string(), name, columns, file->header.format);
+          return false;
+        }
+        file->resources.push_back({.name = std::move(name), .bytes = bytes.subspan(sizeof(columns)), .columns = columns});
+      }
     }
     *report = std::format("{} is truncated", path.string());
     return false;
@@ -15225,7 +15248,7 @@ class RtScene12 {
   }
 
   // A read-back's bytes as a recording's chunk holds them (a buffer's BufferHeader and part, a texture's TextureHeader and
-  // rows), its buffer let go. False: it could not be mapped.
+  // rows, a crop's `columns` before them), its buffer let go. False: it could not be mapped.
   static bool ReadbackPayload(Readback* readback, std::vector<uint8_t>* payload) {
     uint8_t* mapped = nullptr;
     if (FAILED(readback->buffer->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) return false;
@@ -15240,8 +15263,10 @@ class RtScene12 {
                                                 .height = readback->desc.Height, .slices = static_cast<uint32_t>(readback->footprints.size()),
                                                 .row_bytes = static_cast<uint32_t>(readback->row_bytes[0]), .rows = readback->rows[0],
                                                 .mips = readback->desc.MipLevels};
-      payload->resize(sizeof(texture));
-      std::memcpy(payload->data(), &texture, sizeof(texture));
+      const size_t columns_bytes = ((readback->columns != 0) ? sizeof(readback->columns) : 0u);
+      payload->resize(columns_bytes + sizeof(texture));
+      std::memcpy(payload->data(), &readback->columns, columns_bytes);
+      std::memcpy(payload->data() + columns_bytes, &texture, sizeof(texture));
       for (size_t subresource = 0; subresource < readback->footprints.size(); ++subresource) {
         for (UINT row = 0; row < readback->rows[subresource]; ++row) {
           const uint8_t* from = mapped + readback->footprints[subresource].Offset + (uint64_t{row} * readback->footprints[subresource].Footprint.RowPitch);
@@ -15314,7 +15339,7 @@ class RtScene12 {
   bool UploadRecorded(ID3D12GraphicsCommandList* list, std::string_view name, ID3D12Resource* target, D3D12_RESOURCE_STATES state,
                       std::span<const uint8_t> bytes, std::vector<ComPtr<ID3D12Resource>>* uploads, std::string* why) {
     Staged staged;
-    if (!StageRecorded(name, target, bytes, &staged, why)) return false;
+    if (!StageRecorded(name, target, bytes, 0, &staged, why)) return false;
     CopyStaged(list, staged, target, state);
     uploads->push_back(std::move(staged.buffer));
     return true;
@@ -15327,11 +15352,18 @@ class RtScene12 {
   // HARNESS_RR_INPUT rule with jitter 0 (tw_rt_harness.cpp, "point, not bilinear"). Refused: such an input at another size
   // or not whole (rows left out, more than one subresource), another input at that size. The load's report gets the log
   // line. Snapshot and reset restores (UploadRecorded) stay StageRecorded's: their state is at the recorded size by design.
+  // A crop (`columns`, format 3) is already at its render size: staged as recorded, never scaled again (a take whose
+  // render size changed after its first block would reach here).
   // A member here, not inline in LoadPlayback: no release line-constant site may move (lab_render_scale.md section 3).
-  bool StageRequestInput(std::string_view name, ID3D12Resource* target, std::span<const uint8_t> bytes, Staged* staged, std::string* why) {
-    if (playback_.scale_line.empty()) return StageRecorded(name, target, bytes, staged, why);
+  bool StageRequestInput(std::string_view name, ID3D12Resource* target, std::span<const uint8_t> bytes, uint32_t columns, Staged* staged,
+                         std::string* why) {
+    if (playback_.scale_line.empty()) return StageRecorded(name, target, bytes, columns, staged, why);
     if (playback_.report_bytes == 0) playback_.report_bytes = why->size();
     std::vector<uint8_t> remapped;
+    if (playback_.render_size[0] != 0 && columns != 0) {
+      *why = std::format("render scale: the input {} is a crop of its render size ({} columns): only whole inputs are scaled", name, columns);
+      return false;
+    }
     if (playback_.render_size[0] != 0) {
       constexpr std::array<std::string_view, 10> PER_PIXEL = {"positions", "normals", "albedo", "roughness", "specular_albedo",
                                                               "color", "light", "light_surface", "di_light_0", "di_light_1"};
@@ -15384,13 +15416,14 @@ class RtScene12 {
                         (playback_.render_size[0] != 0)
                             ? std::format(", {} inputs in {} requests remapped", playback_.remapped_inputs, playback_.remapped_requests)
                             : std::string());
-    return StageRecorded(name, target, remapped.empty() ? bytes : std::span<const uint8_t>(remapped), staged, why);
+    return StageRecorded(name, target, remapped.empty() ? bytes : std::span<const uint8_t>(remapped), columns, staged, why);
   }
 
   // A recorded resource's bytes in a new upload buffer laid out for `target`: a buffer's part at its offset (the recorded
-  // buffer's size this one's), a texture's subresources (or the top rows of its one: the vertex texture's) by their
-  // footprints here, its format, size and subresources the recorded ones. False: `why` says what did not fit.
-  bool StageRecorded(std::string_view name, ID3D12Resource* target, std::span<const uint8_t> bytes, Staged* staged, std::string* why) {
+  // buffer's size this one's), a texture's subresources (or the top rows of its one: the vertex texture's; with `columns`,
+  // a crop's, the left `columns` texels of them) by their footprints here, its format, size and subresources the recorded
+  // ones. CopyStaged puts a crop in the target's top-left; the rest keeps what it held. False: `why` says what did not fit.
+  bool StageRecorded(std::string_view name, ID3D12Resource* target, std::span<const uint8_t> bytes, uint32_t columns, Staged* staged, std::string* why) {
     D3D12_RESOURCE_DESC desc = target->GetDesc();
     uint8_t* mapped = nullptr;
     const auto staging = [&](uint64_t upload_bytes) {
@@ -15411,9 +15444,13 @@ class RtScene12 {
     } else {
       recording::TextureHeader texture = {};
       if (bytes.size() >= sizeof(texture)) std::memcpy(&texture, bytes.data(), sizeof(texture));
+      const UINT64 width = desc.Width;
       const UINT height = desc.Height;
       const UINT subresources = desc.DepthOrArraySize * desc.MipLevels;
       if (subresources == 1 && texture.rows != 0 && texture.rows < desc.Height) desc.Height = texture.rows;
+      if (subresources == 1 && columns != 0 && columns <= desc.Width) {
+        desc.Width = columns;
+      }
       std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(subresources);
       std::vector<UINT> rows(subresources);
       std::vector<UINT64> row_bytes(subresources);
@@ -15421,10 +15458,12 @@ class RtScene12 {
       device_->GetCopyableFootprints(&desc, 0, subresources, 0, footprints.data(), rows.data(), row_bytes.data(), &total);
       uint64_t packed = 0;
       for (UINT subresource = 0; subresource < subresources; ++subresource) packed += uint64_t{rows[subresource]} * row_bytes[subresource];
-      if (texture.format != desc.Format || texture.width != desc.Width || texture.height != height || texture.slices != subresources
-          || texture.rows != rows[0] || texture.row_bytes != row_bytes[0] || bytes.size() < sizeof(texture) + packed || !staging(total)) {
-        *why = std::format("{}: recorded {} x {} ({} subresources, format {}), here {} x {} ({}, format {})", name, texture.width, texture.height,
-                           texture.slices, texture.format, desc.Width, height, subresources, static_cast<uint32_t>(desc.Format));
+      if (texture.format != desc.Format || texture.width != width || texture.height != height || texture.slices != subresources
+          || (columns != 0 && desc.Width != columns) || texture.rows != rows[0] || texture.row_bytes != row_bytes[0] || bytes.size() < sizeof(texture) + packed
+          || !staging(total)) {
+        *why = std::format("{}: recorded {} x {} ({} subresources, format {}{}), here {} x {} ({}, format {})", name, texture.width, texture.height,
+                           texture.slices, texture.format, (columns != 0) ? std::format(", its top-left {} x {}", columns, texture.rows) : std::string(),
+                           width, height, subresources, static_cast<uint32_t>(desc.Format));
         return false;
       }
       const uint8_t* from = bytes.data() + sizeof(texture);
@@ -15514,9 +15553,10 @@ class RtScene12 {
   }
 
   // `resource` (resting in `state`) copied on `list` into a new read-back: a buffer's `bytes` from `offset` (0: the rest), a
-  // texture's top `rows` (0: all) of each subresource. No memory: left out (the recording's notes say it).
+  // texture's top `rows` (0: all) of each subresource, with `columns` (a crop of a one-subresource texture: its chunk's
+  // CHUNK_TEXTURE_CROP) only their left `columns` texels. No memory: left out (the recording's notes say it).
   void CopyToReadback(ID3D12GraphicsCommandList* list, const char* name, ID3D12Resource* resource, D3D12_RESOURCE_STATES state,
-                      std::vector<Readback>* readbacks, uint64_t offset = 0, uint64_t bytes = 0, uint32_t rows = 0) {
+                      std::vector<Readback>* readbacks, uint64_t offset = 0, uint64_t bytes = 0, uint32_t rows = 0, uint32_t columns = 0) {
     Readback readback = {.name = name, .desc = resource->GetDesc(), .offset = offset};
     const bool buffer = readback.desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
     uint64_t total = 0;
@@ -15526,6 +15566,11 @@ class RtScene12 {
     } else {
       D3D12_RESOURCE_DESC desc = readback.desc;
       if (rows != 0) desc.Height = std::min<UINT>(rows, desc.Height);
+      if (columns != 0) {
+        assert(desc.DepthOrArraySize == 1 && desc.MipLevels == 1);
+        desc.Width = std::min<UINT64>(columns, desc.Width);
+        readback.columns = static_cast<uint32_t>(desc.Width);
+      }
       const UINT subresources = desc.DepthOrArraySize * desc.MipLevels;
       readback.footprints.resize(subresources);
       readback.rows.resize(subresources);
@@ -15583,6 +15628,9 @@ class RtScene12 {
     }
     const auto copied = Transition(resource, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
     list->ResourceBarrier(1, &copied);
+    if (readback.columns != 0) {
+      ++recording_.cropped;
+    }
     readbacks->push_back(std::move(readback));
   }
 
@@ -15613,6 +15661,7 @@ class RtScene12 {
   // A recording's file: its header, the CPU's chunks, each read-back's chunk (with `skip_unchanged` one the same as the
   // last written under its name left out: the inputs a request did not change), the end. Its read-backs let go. Not
   // written past the disk stop (DiskRoom, with an upper bound of its size: each read-back's payload header and buffer).
+  // A file of crop read-backs (CHUNK_TEXTURE_CROP) is format 3 (recording::FORMAT), any other `header`'s (WHOLE_FORMAT).
   void WriteRecordingFile(const std::filesystem::path& path, const recording::FileHeader& header, const std::vector<uint8_t>& chunks,
                           std::vector<Readback>* readbacks, bool skip_unchanged) {
     uint64_t most_bytes = sizeof(header) + chunks.size() + sizeof(recording::ChunkHeader);
@@ -15624,8 +15673,12 @@ class RtScene12 {
       for (Readback& readback : *readbacks) readback.buffer.Reset();
       return;
     }
+    recording::FileHeader file_header = header;
+    if (std::ranges::any_of(*readbacks, [](const Readback& readback) { return readback.columns != 0; })) {
+      file_header.format = recording::FORMAT;
+    }
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
-    file.write(reinterpret_cast<const char*>(&header), sizeof(header));
+    file.write(reinterpret_cast<const char*>(&file_header), sizeof(file_header));
     file.write(reinterpret_cast<const char*>(chunks.data()), static_cast<std::streamsize>(chunks.size()));
     uint64_t written = sizeof(header) + chunks.size();
     for (Readback& readback : *readbacks) {
@@ -15640,7 +15693,8 @@ class RtScene12 {
         if (const auto last = recording_.hashes.find(readback.name); last != recording_.hashes.end() && last->second == hash) continue;
         recording_.hashes[readback.name] = hash;
       }
-      const recording::ChunkHeader chunk = {.kind = buffer ? recording::CHUNK_BUFFER : recording::CHUNK_TEXTURE,
+      const uint32_t texture_kind = ((readback.columns != 0) ? recording::CHUNK_TEXTURE_CROP : recording::CHUNK_TEXTURE);
+      const recording::ChunkHeader chunk = {.kind = buffer ? recording::CHUNK_BUFFER : texture_kind,
                                             .name_bytes = static_cast<uint32_t>(readback.name.size()), .bytes = payload.size()};
       file.write(reinterpret_cast<const char*>(&chunk), sizeof(chunk));
       file.write(readback.name.data(), static_cast<std::streamsize>(readback.name.size()));
@@ -15684,6 +15738,16 @@ class RtScene12 {
     constexpr std::array<const char*, 5> KINDS = {"", "trace", "bounce", "reflections", "di"};
     const std::string stem = std::format("{}_{}_{}", named, recording_.index++, KINDS[request]);
     ++recording_.requests;
+    // RENODX_TW_RECORD_CROP=1 / 0 (read at the recording's first request): the per-pixel planes' rendered top-left alone /
+    // whole. Unset: cropped in a live take (RENODX_TW_RECORD), whole in a play or a resident's dump (their outputs feed the
+    // lab's whole-plane compares). At DLAA nothing is cropped: the files are as before.
+    if (recording_.requests == 1) {
+      std::array<wchar_t, 16> crop_value = {};
+      recording_.crop = ((GetEnvironmentVariableW(L"RENODX_TW_RECORD_CROP", crop_value.data(), static_cast<DWORD>(crop_value.size())) != 0)
+                             ? (_wtoi(crop_value.data()) != 0)
+                             : !player_);
+      recording_.cropped = 0;
+    }
     ID3D12GraphicsCommandList4* list = RecorderList();
     if (list == nullptr) {
       recording_.notes += stem + " (no command list); ";
@@ -15700,6 +15764,30 @@ class RtScene12 {
 #if defined(RENODX_RTXDI_DI)
     const bool di_recorded = light_surface_ && di_light_[0] && di_light_[1] && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
 #endif
+    // A texture's crop for CopyToReadback ({rows, columns}; {0, 0}: whole). The add-on draws the render size into the
+    // top-left of its textures (anti_aliasing.hpp's DLSS span; dlaa_bridge.h: `width`, `rt_width` x `rt_height` "the
+    // active" size) and the helper's passes write only there, so a per-pixel plane's rendered share of its own size,
+    // rounded up, holds all it has. Ours: the bridge's per-pixel shapes by size (dlaa_bridge.hpp's set: the textures'
+    // size, the fog's quarter, the light mask's, whose light tile rows below the textures' height all stay), not a list
+    // of names, so a new display-size plane is cropped too.
+    const auto crop = [&](ID3D12Resource* texture) -> std::array<uint32_t, 2> {
+      if (!recording_.crop || !positions_ || shared.rt_width == 0 || shared.rt_height == 0) return {};
+      const D3D12_RESOURCE_DESC display = positions_->GetDesc();
+      const D3D12_RESOURCE_DESC desc = texture->GetDesc();
+      const bool display_size = desc.Width == display.Width && desc.Height == display.Height;
+      const bool fog = desc.Width == (display.Width + 3) / 4 && desc.Height == (display.Height + 3) / 4;
+      const bool light_mask = desc.Width == display.Width && desc.Height == display.Height + dlaa_bridge::LightTileRows(display.Height);
+      if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1 || desc.MipLevels != 1 || !(display_size || fog || light_mask)) {
+        return {};
+      }
+      const auto share = [](uint64_t size, uint32_t rendered, uint64_t display_length) {
+        return static_cast<uint32_t>(std::min(size, ((size * rendered) + display_length - 1) / display_length));
+      };
+      const uint32_t columns = share(desc.Width, shared.rt_width, display.Width);
+      const uint32_t rows = (light_mask ? desc.Height : share(desc.Height, shared.rt_height, display.Height));
+      if (columns == desc.Width && rows == desc.Height) return {};
+      return {rows, columns};
+    };
     std::vector<uint8_t> chunks;
     std::vector<Readback> inputs;
     if (recording_.inputs) {
@@ -15707,11 +15795,13 @@ class RtScene12 {
       if (!cluster_data.empty()) AddChunk(&chunks, recording::CHUNK_SETS, "sets", std::as_bytes(cluster_data));
 #if defined(RENODX_RTXDI_DI)
       if (di_recorded && (request == 4 || recording_.requests == 1)) {
-        CopyToReadback(list, "light_surface", light_surface_.Get(), COMMON, &inputs);
+        const auto [rows, columns] = crop(light_surface_.Get());
+        CopyToReadback(list, "light_surface", light_surface_.Get(), COMMON, &inputs, 0, 0, rows, columns);
       }
       if (di_recorded && recording_.requests == 1) {
         for (size_t index = 0; index < DI_LIGHT_NAMES.size(); ++index) {
-          CopyToReadback(list, DI_LIGHT_NAMES[index], di_light_[index].Get(), COMMON, &inputs);
+          const auto [rows, columns] = crop(di_light_[index].Get());
+          CopyToReadback(list, DI_LIGHT_NAMES[index], di_light_[index].Get(), COMMON, &inputs, 0, 0, rows, columns);
         }
       }
 #endif
@@ -15725,7 +15815,8 @@ class RtScene12 {
                {"normals", guide_normals_.Get()}, {"albedo", guide_albedo_.Get()}, {"roughness", guide_roughness_.Get()},
                {"specular_albedo", guide_specular_albedo_.Get()}, {"motion", NrdMotion(shared)}}) {
         if (input != nullptr && request != 4) {
-          CopyToReadback(list, name, input, COMMON, &inputs);
+          const auto [rows, columns] = crop(input);
+          CopyToReadback(list, name, input, COMMON, &inputs, 0, 0, rows, columns);
         }
       }
     }
@@ -15736,13 +15827,16 @@ class RtScene12 {
     for (const RecordedResource& resource : RecordedResources()) {
       if (outputs_kept && (resource.written_by & (1u << request)) != 0 && *resource.member
           && (resource.output || (recording_.histories && frame == recording_.last))) {
-        CopyToReadback(list, resource.name, resource.member->Get(), resource.state, &outputs, resource.offset, resource.bytes);
+        // The shared outputs alone: a history (the last frame's) is the helper's own layout, whole as state.bin's.
+        const auto [rows, columns] = (resource.output ? crop(resource.member->Get()) : std::array<uint32_t, 2>{});
+        CopyToReadback(list, resource.name, resource.member->Get(), resource.state, &outputs, resource.offset, resource.bytes, rows, columns);
       }
     }
 #if defined(RENODX_RTXDI_DI)
     if (outputs_kept && di_recorded && request == 4) {
       for (size_t index = 0; index < DI_LIGHT_NAMES.size(); ++index) {
-        CopyToReadback(list, DI_LIGHT_NAMES[index], di_light_[index].Get(), COMMON, &outputs);
+        const auto [rows, columns] = crop(di_light_[index].Get());
+        CopyToReadback(list, DI_LIGHT_NAMES[index], di_light_[index].Get(), COMMON, &outputs, 0, 0, rows, columns);
       }
     }
 #endif
