@@ -1834,10 +1834,11 @@ constexpr UINT SUN_JITTER_SLOT = 11;
 // 310.9.16 doc/DLSS_Programming_Guide_Release.pdf (rev. 310.6.0) §3.7 p21, §3.7.2 p22]. The frame's jitter in clip x / y
 // per w, as JitterCamera gives the camera (2 x pixels / the render size), goes to b11; 0 after the tone mapper and outside
 // the main view.
-// [OURS] The route: the shader adds jitter x w to clip x / y, and the sun's g_projection upload is not edited. §3.7.2's
-// form, M[2][0] / M[2][1] += jitter, adds jitter x view z: the same when clip w is view z (a perspective projection, as
-// JitterCamera requires of the camera), and in general ours is the exact viewport shift §3.7 names, so the sun moves by
-// the scene's sub-pixel offset whatever projection sun_VS holds. The add-on watches only the camera's uploads.
+// [OURS] The route: the shader adds jitter x w to clip x / y; the sun's g_projection upload is not edited. That is the
+// guide's "movement to the camera or viewport" (§3.7.2 p22) as a viewport shift: the same jitter x w JitterCamera adds
+// to the camera's view-projection rows, and exact for any projection. §3.7.2's projection edit (M[2][0] / M[2][1] +=
+// jitter), done in the shader as o0.xy += jitter x r0.z (view z), gives the same result whenever column 3 is
+// (0, 0, 1, 0), a perspective projection as the camera's (WARP S3: 0 px; README).
 // [OURS] The main view: the bound viewport at 0, 0 with the render size (OnBindViewports scaled it below 100%), not
 // JitterCamera's test (the camera registers' display-size viewport and a perspective projection): this draw binds no
 // camera buffer. Half-size and other views have other viewports and get 0, as the camera's half-size views get none.
@@ -1855,7 +1856,8 @@ inline bool OnSunDiscDraw(reshade::api::command_list* cmd_list) {
   // bound and b11 reads 0 (the game's position), never a buffer another binder left there.
   ID3D11Buffer* jitter_buffer = runtime.objects.sun_jitter.Get();
   if (jitter_buffer != nullptr) {
-    const bool main_view_viewport = viewport.TopLeftX == 0.f && viewport.TopLeftY == 0.f
+    // A viewport bound (else the zero viewport would match a zero render size and divide by it: NaN at b11).
+    const bool main_view_viewport = viewport_count != 0 && viewport.TopLeftX == 0.f && viewport.TopLeftY == 0.f
                                     && viewport.Width == static_cast<float>(runtime.render_width)
                                     && viewport.Height == static_cast<float>(runtime.render_height);
     std::array<float, 4> jitter_clip = {};
