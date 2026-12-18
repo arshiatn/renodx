@@ -31,9 +31,14 @@ if ($control_defines) {
   Write-Warning "CONTROL BUILD (tests only, never a player's): $env:RENODX_TW_CONTROL_DEFINES"
   Set-Content -Path "$out\CONTROL_BUILD.txt" -Value "CONTROL BUILD (tests only): $env:RENODX_TW_CONTROL_DEFINES"
 }
+# CONTROL_STRICT_FLOAT in RENODX_TW_CONTROL_DEFINES (tests only: R-1966's byte-for-byte SER gate): every shader below
+# with IEEE strictness, DXC's -Gis ("Force IEEE strictness": every value `precise`, DXC docs\DXIL.rst "Precise
+# qualifier"), so the driver may not refactor its float math per shader stage. No source reads the define. NRD's own
+# denoiser shaders come from NRD's build (below) and keep their flags.
+$strict_float = @(if (($env:RENODX_TW_CONTROL_DEFINES -split ' ') -contains 'CONTROL_STRICT_FLOAT') { '-Gis' })
 # A shader that fails to compile fails the build (no helper with an older shader header).
 function Dxc {
-  & "$root\bin\dxc.exe" @args @control_defines
+  & "$root\bin\dxc.exe" @args @strict_float @control_defines
   if ($LASTEXITCODE -ne 0) { throw "dxc failed (exit $LASTEXITCODE): $($args -join ' ')" }
 }
 # NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/RTXDI-Library: commit
