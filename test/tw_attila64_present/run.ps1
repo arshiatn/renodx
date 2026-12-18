@@ -51,8 +51,10 @@ $notReadable = '[Total War] 64-bit Attila: game code not readable at the first p
 $noPlugin = '[Total War] 64-bit Attila: engine plugin not installed, rows offered 0x0'
 $notLoaded = '[Total War] 64-bit Attila: engine plugin in plugins\ but not loaded (attila64_log.txt says why), rows offered 0x0'
 $switchedOff = '[Total War] 64-bit Attila: engine plugin not loaded: plugins switched off (ATTILA_NO_PLUGINS / ATTILA_PLAIN), rows offered 0x0'
+# frame_capture (R-2311c): its skips and failures never; its draw only where a case allows it (a read-back).
 $forbidden = @('has no upgrade', 'leaves it alone', 'not readable at the first present', 'was not unregistered',
-               'did not leave the add-on within 1 s', 'callback failed', 'another add-on holds', 'Engine Performance Fix loaded')
+               'did not leave the add-on within 1 s', 'callback failed', 'another add-on holds', 'Engine Performance Fix loaded',
+               'frame_capture: left a', 'frame_capture: copy failed', 'frame_capture: 16-bit frame copied')
 # The color space every effect runtime reports, per output.
 $colorSpaces = @{ 0 = 'hdr10_st2084'; 1 = 'extended_srgb_linear'; 2 = 'srgb_nonlinear' }
 $encodings = @{ hdr10 = 0; scrgb = 1; sdr = 2 }
@@ -531,17 +533,24 @@ foreach ($image in 'image_none', 'image_badmagic', 'image_table') {
   $table[$image] = @{ addon = 'current'; args = "d3d11 fixed upgraded $image"; encoding = 0; lines = @($identity, $notReadable) + $upgraded; allow = @('not readable at the first present'); forbid = @('game code mapped') }
 }
 # R-2267: the loader's test picture (ATTILA_TEST_SHOTS) at present 3: its picture read back through an RGBA8 staging
-# texture before the copy into buffer 0. Under the add-on the read-back is dropped (the picture's RGBA16F clone does not
-# copy into RGBA8: utils::resource::upgrade::OnCopyResource skips the copy), without it the frame is kept. Both:
-# zz_capture's RENODX_CAPTURE_LOADER_SHOTS frame at that present, loadershot_1_00003.raw = its capture_00003.raw.
+# texture before the copy into buffer 0. R-2311c: under the add-on twattila/frame_capture.hpp does that copy (the
+# picture's RGBA16F clone drawn into an 8-bit target; utils::resource::upgrade::OnCopyResource dropped it, and the
+# read-back came back all zero), so it is kept in every output, each byte within 1 of loader_shot_plain's (no add-on:
+# the game's own bytes; that case runs first, its loader_readback.raw is kept). All: zz_capture's
+# RENODX_CAPTURE_LOADER_SHOTS frame at that present, loadershot_1_00003.raw = its capture_00003.raw.
 $loaderShot = 'zz_capture: loader picture 1 at present 3'
-$table['loader_shot_hdr10'] = @{ addon = 'current'; args = 'd3d11 fixed upgraded loader_shot_dropped'; encoding = 0; loader_shots = '1'
-                                 lines = $table['hdr10_fixed'].lines + @($loaderShot) }
+$frameCaptured = 'frame_capture: 16-bit frame copied into an 8-bit texture (upgraded texture, format 10 -> 28)'
 $table['loader_shot_plain'] = @{ addon = 'none'; args = 'd3d11 fixed plain loader_shot_kept'; encoding = 0; loader_shots = '1'; lines = @($loaderShot) }
+foreach ($encoding in 'hdr10', 'scrgb', 'sdr') {
+  $table["loader_shot_$encoding"] = @{ addon = 'current'; args = 'd3d11 fixed upgraded loader_shot_kept'; encoding = $encodings[$encoding]
+                                       loader_shots = '1'; readback = 'loader_shot_plain'; allow = @('frame_capture: 16-bit frame copied')
+                                       lines = $table["${encoding}_fixed"].lines + @($loaderShot, $frameCaptured) }
+}
 $Cases = @($Cases | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 if ($Cases.Count -eq 0) { $Cases = @($table.Keys | Where-Object { $_ -ne 'C2_scrgb_1320' }) }
 
 $compareSources = @($table.Values | ForEach-Object { $_.compare } | Where-Object { $_ })
+$readbackSources = @($table.Values | ForEach-Object { $_.readback } | Where-Object { $_ })
 $failed = @()
 $passed = @()
 $dirs = @{}
@@ -592,6 +601,13 @@ foreach ($name in $Cases) {
   ) + @($case.ini | Where-Object { $_ })) | Set-Content -LiteralPath (Join-Path $dir 'ReShade.ini') -Encoding ascii
   $env:RENODX_CAPTURE_EVERY = '1'
   $env:RENODX_CAPTURE_LOADER_SHOTS = $case.loader_shots
+  # R-2311c: the plain read-back a loader_shot case's bytes are held against (tests.cpp); none: the case fails below.
+  $env:RENODX_F7_READBACK_REFERENCE = ''
+  if ($case.readback) {
+    $source = if ($dirs.ContainsKey($case.readback)) { $dirs[$case.readback] } else { Join-Path $stage "run\$($case.readback)" }
+    $reference = Join-Path $source 'loader_readback.raw'
+    if (Test-Path -LiteralPath $reference) { $env:RENODX_F7_READBACK_REFERENCE = $reference }
+  }
   $process = Start-Process -FilePath (Join-Path $dir 'attila64.exe') -ArgumentList $case.args -WorkingDirectory $dir -PassThru -NoNewWindow `
     -RedirectStandardOutput (Join-Path $dir 'stdout.txt')
   $null = $process.Handle  # keeps the exit code readable after the exit
@@ -640,6 +656,7 @@ foreach ($name in $Cases) {
   }
   # R-2267: a loader_shots case has exactly its one zz_capture frame (the same bytes as the present's capture), every
   # other case none (zz_capture without the switch watches no copies).
+  if ($case.readback -and -not $env:RENODX_F7_READBACK_REFERENCE) { $problems += "no $($case.readback) read-back (run it first)" }
   $shots = @(Get-ChildItem -LiteralPath $dir -Filter 'loadershot_*.raw')
   if ($case.loader_shots) {
     $frame = Join-Path $dir 'capture_00003.raw'
@@ -651,6 +668,7 @@ foreach ($name in $Cases) {
   if ($problems.Count -eq 0) {
     "PASS: $name"; $passed += $name
     if ($compareSources -notcontains $name) { Get-ChildItem -LiteralPath $dir -Filter '*.raw' | Where-Object { $_.Name -like 'capture_*' -or $_.Name -like 'loadershot_*' } | Remove-Item -Force }
+    if ($readbackSources -notcontains $name) { Remove-Item -LiteralPath (Join-Path $dir 'loader_readback.raw') -Force -ErrorAction SilentlyContinue }
   } else { "FAIL: ${name}: $($problems -join '; ')"; $failed += $name }
   $summary | Where-Object { $_ -match 'FAIL|present (2|5|7|10) |freed|loader picture' } | ForEach-Object { "  $_" }
 }

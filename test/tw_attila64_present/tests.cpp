@@ -39,6 +39,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -636,15 +637,40 @@ std::optional<uint8_t> DrawFrame(D3D11Game* game, bool fixed_form, bool pitch8, 
       game->context->CopyResource(staging.Get(), game->picture.Get());
       D3D11_MAPPED_SUBRESOURCE mapped = {};
       if (SUCCEEDED(game->context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-        uint8_t top = 0;
+        // Tight rows (4 bytes a pixel), kept as loader_readback.raw next to the exe.
+        const size_t row_bytes = static_cast<size_t>(staging_desc.Width) * 4;
+        std::vector<uint8_t> rows(row_bytes * staging_desc.Height);
         for (uint32_t y = 0; y < staging_desc.Height; ++y) {
-          const auto* row = static_cast<const uint8_t*>(mapped.pData) + (static_cast<size_t>(y) * mapped.RowPitch);
-          for (uint32_t x = 0; x < staging_desc.Width; ++x) {
-            top = std::max({top, row[(x * 4) + 0], row[(x * 4) + 1], row[(x * 4) + 2]});
-          }
+          std::memcpy(rows.data() + (y * row_bytes), static_cast<const uint8_t*>(mapped.pData) + (static_cast<size_t>(y) * mapped.RowPitch),
+                      row_bytes);
         }
         game->context->Unmap(staging.Get(), 0);
+        uint8_t top = 0;
+        for (size_t at = 0; at < rows.size(); at += 4) {
+          top = std::max({top, rows[at + 0], rows[at + 1], rows[at + 2]});
+        }
         read_back_top = top;
+        std::ofstream(here / "loader_readback.raw", std::ios::binary).write(reinterpret_cast<const char*>(rows.data()), static_cast<std::streamsize>(rows.size()));
+        // R-2311c: held against the plain case's read-back (RENODX_F7_READBACK_REFERENCE, run.ps1), the bytes the game
+        // reads back without the add-on: each within 1 (the RGBA16F clone's half rounding before the 8-bit store).
+        if (std::array<wchar_t, MAX_PATH> reference = {};
+            GetEnvironmentVariableW(L"RENODX_F7_READBACK_REFERENCE", reference.data(), static_cast<DWORD>(reference.size())) != 0) {
+          std::ifstream file(reference.data(), std::ios::binary);
+          const std::vector<uint8_t> expected((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+          if (expected.size() == rows.size()) {
+            size_t off = 0;
+            int worst = 0;
+            for (size_t at = 0; at < rows.size(); ++at) {
+              const int difference = std::abs(static_cast<int>(rows[at]) - static_cast<int>(expected[at]));
+              if (difference != 0) ++off;
+              worst = std::max(worst, difference);
+            }
+            std::cout << std::format("loader picture: {} of {} bytes off the plain read-back (worst {})\n", off, rows.size(), worst);
+            if (worst > 1) Fail(std::format("loader picture: a byte {} off the plain read-back (at most 1)", worst));
+          } else {
+            Fail(std::format("loader picture: the plain read-back has {} bytes, this one {}", expected.size(), rows.size()));
+          }
+        }
       } else {
         Fail("loader picture: Map failed");
       }
@@ -682,7 +708,7 @@ std::optional<uint8_t> DrawFrame(D3D11Game* game, bool fixed_form, bool pitch8, 
 }
 
 // loader_shot_kept / loader_shot_dropped: the loader's test picture at LOADER_SHOT_PRESENT, its read-back expected
-// kept (a byte above 8, a64_ab's BmpBlack step) or dropped (none: the add-on's copy skip, R-2267).
+// kept (a byte above 8, a64_ab's BmpBlack step) or dropped (none: the add-on's copy skip before R-2311c, R-2267).
 enum class LoaderShot {
   NONE,
   KEPT,
