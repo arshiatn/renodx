@@ -933,6 +933,7 @@
 - [x] 12-18 18:2x: R-2328: FROZEN_1218d check: 0 MUST / 3 SHOULD / 8 NIT, AD-3 a tightening, job may run on 1218d; R-2329: real motion on every moving pixel (NVIDIA dense resolve: camera motion only on still surfaces), census + fixes per add-on Owner: coord.
 - [x] 12-18 18:3x: R-2330: census misses with no owner: 81 / 90 shaders in no family, caster_vs 11, cutout_ps 3, distortion 3, water guide holes 6, sun / instanced inputs Owner: coord.
 - [x] 12-18 18:4x: R-2331: rev 5.5 glance 3 MUST (F-20 in H, 60-line planted list, Own Sky Rays 4096 added); rev 5.6 text fold running Owner: coord.
+- [x] 12-18 18:4x: R-2332: CPU-built trails / wake / sea interaction: real motion from last frame's vertex copy (audit's 'by design' withdrawn) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
