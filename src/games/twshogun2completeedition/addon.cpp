@@ -321,7 +321,6 @@ struct RaySliders {
   float ambient_range = 2.f;
   float ambient_rays = 2.f;
   float ambient_quarter = 0.f;
-  float ao_reblur = 0.f;  // AO under Ray Reconstruction: Light History, REBLUR
   float faster_ao = 0.f;  // Faster AO: NRD's AO from the share of escaping rays (rt_core's faster_ao)
   float local_lights = 0.f;
   float light_softness = 0.25f;
@@ -396,8 +395,6 @@ twattila::rt_scene::Settings RaySettings() {
   rays.ambient_range = std::clamp(rows.ambient_range, 0.25f, 5.f);
   rays.ambient_rays = count(rows.ambient_rays, 1, 8);
   rays.ambient_quarter = on(rows.ambient_quarter);
-  // Attila's AO under Ray Reconstruction: 1 REBLUR (RT_AO_REBLUR, only while Ray Reconstruction runs), 0 the light history.
-  rays.ao_reblur = on(rows.ao_reblur);
   rays.faster_ao = on(rows.faster_ao);
   rays.reflections = on(rows.reflections);
   rays.specular_occlusion = on(rows.specular_occlusion);
@@ -674,7 +671,6 @@ const Values RAYS_RESET = {
     {"RayTracedReplaceShadowMaps", 0.f},
     {"RayTracedSheetsUnselfed", 1.f},
     {"RayTracedGrassShadowRange", 0.f},
-    {"RayTracedAoReblur", 0.f},
     {"RayTracedFasterAo", 0.f},
     {"RayTracedLightGlow", 0.f},
     {"RayTracedSmokeShadows", 0.f},
@@ -2257,17 +2253,14 @@ void BuildRuntimeData() {
       ray_count("RayTracedAORays", &rt_sliders.ambient_rays, 2.f, 8.f, "Ray-traced AO rays", "More rays: less noise. Heavier.", ambient),
       ray_toggle("RayTracedAOQuarter", &rt_sliders.ambient_quarter, "Ray-traced AO at a quarter rate",
                  "One pixel of each 2 x 2 traced a frame, in turn: a quarter of the rays (DLSS smooths it). Faster.", ambient),
-      ray_choice("RayTracedAoReblur", &rt_sliders.ao_reblur, 0.f, "AO under Ray Reconstruction (Experimental)", {"Light History", "REBLUR"},
-                 "Light History: the AO keeps a little of its last frames, Ray Reconstruction cleans the rest.\n"
-                 "REBLUR: NVIDIA's denoiser cleans it first: steadier when moving, uses more memory, can darken corners.",
-                 ambient, reconstruction),
-      // NRD's AO only (RaySettings: NRD needs the helper's upscaler; Path-Traced AO turns the rays' AO off).
+      // NRD's AO only, without Ray Reconstruction (NVIDIA runs no NRD under it, R-1994; RaySettings: NRD needs the
+      // helper's upscaler; Path-Traced AO turns the rays' AO off).
       ray_choice("RayTracedFasterAo", &rt_sliders.faster_ao, 0.f, "Faster AO (Experimental)", off_on,
                  "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.",
                  ambient, [] {
                    const bool path_ambient = rt_sliders.path_tracing != 0.f && rt_sliders.light_bounce != 0.f
                                              && shader_injection.light_bounce_strength > 0.f && rt_sliders.path_ambient != 0.f;
-                   return HelperUpscaling() && (DlssRayReconstruction() ? rt_sliders.ao_reblur : rt_sliders.denoiser) != 0.f && !path_ambient;
+                   return HelperUpscaling() && !DlssRayReconstruction() && rt_sliders.denoiser != 0.f && !path_ambient;
                  }),
       ray_toggle("RayTracedLocalLights", &rt_sliders.local_lights, "Ray-traced point light shadows",
                  "Shadows from rays for the nearest, brightest point lights (fires, torches): what stands between them and the\n"

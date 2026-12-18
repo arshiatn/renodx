@@ -3053,12 +3053,14 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
                                        "RayTracingRaysPaths", "RayTracedColouredShadows", "RayTracedLeafLight", "RayTracedAOQuarter",
                                        "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedReuseLean", "RayTracedReuseNear", "RayTracedReuseBalanced",
                                        "RayTracedBounceHistory", "RayTracedReflectionSamples",
-                                       "RayTracedReflectionReuse", "RayTracingDenoiser", "RayTracedAoReblur", "RayTracedFasterAo", "RayTracedLeafMicromaps",
+                                       "RayTracedReflectionReuse", "RayTracingDenoiser", "RayTracedFasterAo", "RayTracedLeafMicromaps",
                                        "RayTracedGpuMicromaps", "RayTracedFastLeafShadows", "RayTracedDebugView", "RayTracedSceneTest",
                                        "RayTracedDebugLog"}) {
       if (setting->key == key) setting->is_visible = [] { return false; };
     }
-    if (setting->key.empty() && setting->label == "Record Ray Tracing Profile (30 s)") setting->is_visible = [] { return false; };
+    if (setting->key.empty() && (setting->label == "Record Ray Tracing Profile (30 s)" || setting->label == "Check AO Guides (One Frame)")) {
+      setting->is_visible = [] { return false; };
+    }
   }
   // This game's own rows after the page's row `anchor` (its key, else its label), in its section, shown with it.
   const auto insert_after = [settings](std::string_view anchor, Setting* row) {

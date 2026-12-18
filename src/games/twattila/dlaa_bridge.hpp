@@ -96,6 +96,7 @@ struct TraceRequest {
   float units_range = 0.f;  // Shared::rt_units_range: RT_UNIT draws' instances farther (metres) out of the scene (0: all in)
   uint32_t scene_flags = 0;  // Shared::rt_scene_flags: RT_SCENE_*
   float leaf_cutoff = 0.f;   // Shared::rt_leaf_cutoff: RT_OWN_CUTOFF's alpha cut-off (0: the helper's 0.5)
+  bool guides = false;       // Shared::rt_guides: the guides written this frame before the request (RT_SCENE_AO_HALF's normal)
 };
 
 // A ray-traced Light Bounce request (light_bounce.hpp through rt_scene.hpp): the render size, the bounce's size and its
@@ -217,8 +218,8 @@ struct Bridge {
   // helper's paths square it back (RT_PATH_COLOR_SQUARE_ROOT).
   bool color_square_root = false;
   // The Denoiser setting at NRD: which signals are asked for it, and which the helper denoises by it (asked, and it has
-  // not said otherwise: rt_nrd_off), the addon's own denoisers off those. Under Ray Reconstruction only the AO, with its row
-  // at REBLUR: RT_AO_REBLUR for RTAO, and Path-Traced AO's Light Bounce is asked for it (rt_core.hpp).
+  // not said otherwise: rt_nrd_off), the addon's own denoisers off those. None under Ray Reconstruction (R-1994: NVIDIA runs
+  // no NRD under it, NRD-Sample NRDSample.cpp:3888).
   bool nrd_ask_bounce = false;
   bool nrd_ask_reflections = false;
   bool nrd_ambient = false;
@@ -1411,6 +1412,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_units_range = request.units_range;
     shared->rt_scene_flags = request.scene_flags;
     shared->rt_leaf_cutoff = request.leaf_cutoff;
+    // On every request: the field otherwise keeps the last bounce or reflections request's value (stale guides).
+    shared->rt_guides = (request.guides && bridge.guides) ? 1u : 0u;
     shared->rt_frame = request.frame;
     shared->rt_width = request.width;
     shared->rt_height = request.height;

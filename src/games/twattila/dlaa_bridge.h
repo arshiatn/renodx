@@ -277,7 +277,9 @@ constexpr uint32_t RT_SMOKE_QUALITY_SHIFT = 19;
 // ambient visibility denoised by its REBLUR instead of the helper's history (the addon then leaves its AO filter out).
 constexpr uint32_t RT_NRD = 1u << 21;
 // AO under Ray Reconstruction at REBLUR (v26, with RT_RECONSTRUCTED): the ambient visibility denoised by REBLUR instead of the
-// history; the sun stays RR's. Helpers before 83 ignore it. (Bits 22, 23: the helper's to its shaders.)
+// history; the sun stays RR's. Helpers before 83 ignore it. (Bits 22, 23: the helper's to its shaders.) No add-on sends it
+// since R-1994 (NVIDIA runs no NRD under Ray Reconstruction: NRD-Sample NRDSample.cpp:3888; ATN 12-17); the helper still
+// reads it for old add-ons and the lab.
 constexpr uint32_t RT_AO_REBLUR = 1u << 24;
 // Rays Start Past Hidden Shapes (v27): a pixel's rays start past what the scene holds between it and the camera (rt_camera.hlsli StartPast).
 constexpr uint32_t RT_START_PAST = 1u << 25;
@@ -413,6 +415,11 @@ constexpr uint32_t RT_SCENE_TLAS_FAST_BUILD = 8;
 // occlusion input [NV: NRD.hlsli:55-58, README.md:333-373], not the share of rays that escape
 // (dlaa_helper/rt_trace.cs_6_5.hlsl, R-1820).
 constexpr uint32_t RT_SCENE_AO_HIT_DISTANCE = 64;
+// Ray-Traced AO Rate Half Resolution (NVIDIA) (R-1994): RTXPT's RT AO form (one ray a half-resolution texel, its spatial
+// and temporal passes) [NV: RTXPT 1.9.0 IntroSample RTAOTrace / AOSpatialPass / AOTemporalUpscale]; the add-on sends
+// RT_AMBIENT_QUARTER with it, so older helpers (which ignore it) run Quarter. The G-buffer normal from the guides where
+// `rt_guides` says this frame's were written before the request.
+constexpr uint32_t RT_SCENE_AO_HALF = 128;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;
@@ -570,7 +577,8 @@ struct Shared {
   // (`rt_request` 3) traces the reflections (GGX samples of each render pixel's lobe, `rt_path_samples` of them) and the
   // specular occlusion (the share of the lobe open within `rt_reflection_range` metres) into `rt_reflection` (RGBA16F:
   // reflected light, the share of samples that met a surface) and `rt_specular` (R8: 1 open), both at the textures'
-  // size (opened with the others; 0: off). Both read the Ray Reconstruction guides (`rt_guides` 1: written this frame)
+  // size (opened with the others; 0: off). Both read the Ray Reconstruction guides (`rt_guides` 1: written this frame;
+  // every trace request sets it too since R-1994, for RT_SCENE_AO_HALF's normal)
   // and the DLAA input `color` (it still holds last frame's scene colour: hits last frame saw take theirs); the helper
   // keeps a world radiance cache and the learned lighting for what the screen never saw.
   uint64_t rt_reflection = 0;

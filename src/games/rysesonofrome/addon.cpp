@@ -269,7 +269,6 @@ struct RtSliders {
   float ambient_rays = 2.f;
   float light_bounce_resolution = 0.f;  // the ray-traced Light Bounce's: 0 full, 1 half, 2 quarter
   float reflection_reuse = 0.f;         // 0 off, 1 from ReSTIR GI (with path tracing), 2 Own ReSTIR
-  float ao_reblur = 0.f;                // AO under Ray Reconstruction: 0 Light History, 1 REBLUR
   float faster_ao = 0.f;                // Faster AO: NRD's AO from the share of escaping rays (rt_core's faster_ao)
   float debug_view = 0.f;               // rt_core's Debug View value (the row's parse)
   float units_range = 0.f;              // Characters Ray Tracing Range: metres (0: every character in the scene)
@@ -347,7 +346,6 @@ const PresetValues& RaysReset() {
       {"RayTracedAORays", 2.f},
       {"RayTracedLightBounceResolution", RtPtValue("RayTracedLightBounceResolution")},
       {"RayTracedReflectionReuse", 0.f},
-      {"RayTracedAoReblur", 0.f},
       {"RayTracedFasterAo", 0.f},
       {"RayTracedDebugView", 0.f},
       {"RayTracedSceneTest", 0.f},
@@ -1515,18 +1513,11 @@ void BuildRuntimeData() {
       ray_choice("RayTracingDenoiser", &rt_sliders.denoiser, "Ray tracing denoiser (Experimental)", {"Built-in", "NRD"},
                  "Cleans the ray-traced shadows, AO, Light Bounce and reflections (with an AA mode on, without Ray Reconstruction).\n"
                  "Built-in: the mod's own filters. NRD: NVIDIA's denoisers, steadier, uses more memory."),
-      ray_choice("RayTracedAoReblur", &rt_sliders.ao_reblur, "AO under Ray Reconstruction", {"Light History", "REBLUR"},
-                 "Light History: the AO keeps a little of its last frames, Ray Reconstruction cleans the rest.\n"
-                 "REBLUR: NVIDIA's denoiser cleans it first: steadier when moving, uses more memory, can darken corners.",
-                 [] {
-                   return rt_sliders.ambient_occlusion != 0.f && rysesonofrome::graphics::ray_reconstruction.load() != 0
-                          && rysesonofrome::graphics::requested_mode.load() != rysesonofrome::graphics::AAMode::OFF;
-                 }),
       ray_choice("RayTracedFasterAo", &rt_sliders.faster_ao, "Faster AO (Experimental)", off_on,
                  "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.",
                  [] {
-                   const bool nrd_ao = (rysesonofrome::graphics::ray_reconstruction.load() != 0) ? rt_sliders.ao_reblur != 0.f
-                                                                                                  : rt_sliders.denoiser != 0.f;
+                   // NRD's AO only without Ray Reconstruction (NVIDIA runs no NRD under it, R-1994).
+                   const bool nrd_ao = rysesonofrome::graphics::ray_reconstruction.load() == 0 && rt_sliders.denoiser != 0.f;
                    return rt_sliders.ambient_occlusion != 0.f && nrd_ao && !PathAmbientWanted()
                           && rysesonofrome::graphics::requested_mode.load() != rysesonofrome::graphics::AAMode::OFF;
                  }),
@@ -1788,7 +1779,6 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     rays.reuse_near = path_tracing && rt_sliders.reuse_near != 0.f;
     rays.bounce_history = static_cast<uint32_t>(std::clamp(rt_sliders.bounce_history, 0.f, 2.f));
     rays.nrd = rt_sliders.denoiser != 0.f && rysesonofrome::graphics::requested_mode.load() != rysesonofrome::graphics::AAMode::OFF;
-    rays.ao_reblur = rt_sliders.ao_reblur != 0.f;
     rays.faster_ao = rt_sliders.faster_ao != 0.f;
     // Ray Reconstruction chosen (no NRD asked before a set's first answer, rt_core.hpp NrdAsked): the last UpdateHelper's
     // use, DLSS with the RR row on (not FSR in its place where DLSS could not start; Shogun 2's Reconstructing()).
