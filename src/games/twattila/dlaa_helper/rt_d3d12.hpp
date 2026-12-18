@@ -6769,8 +6769,9 @@ class RtScene12 {
         //   (x 0.9 below it, max(1, x 0.98) above), the window sliding on.
         // The counts are this slot's last counting request's (complete: WaitFor above), a delay fixed for a request sequence
         // [OURS F24-2: our slot ring's 1 or 3 frames in place of Remix's 4 frames in flight]. A size change keeps the cache
-        // (SHaRC's buffers have a fixed capacity) [OURS F24-3]. Said at a grid change (always in recorder builds; else with
-        // Log Details); a reset that leaves the grid as it was is not [OURS: no per-frame lines].
+        // (SHaRC's buffers have a fixed capacity) [OURS F24-3]. Said at a grid change and at the first decision after one that
+        // keeps the grid, its smoothed counts (always in recorder builds; else with Log Details); a reset that leaves the
+        // grid as it was is not [OURS: no per-frame lines; the kept line gives the hits a path a grid at its largest hides].
         if (sharc_update_frame) {
           const std::array<uint32_t, 2> texels = {shared.rt_bounce_width, shared.rt_bounce_height};
           const float scale = ((sharc_updates.records != 0)
@@ -6795,6 +6796,7 @@ class RtScene12 {
                              || (read && records == 0.f) || smoothed_frames > SHARC_SMOOTHING_FRAMES || frames_since_reset < 0
                              || frames_since_reset + 1 > int64_t{SHARC_SMOOTHING_FRAMES + SLOTS};
           bool resized = false;
+          bool kept = false;
           if (reset) {
             sharc_grid_ = {.texels = texels, .most = most, .active = most, .step = sharc_step, .reset_frame = frame, .generation = before.generation + 1};
           } else if (smoothed_frames >= 1) {
@@ -6814,8 +6816,10 @@ class RtScene12 {
                 sharc_grid_.active = active;
                 sharc_grid_.reset_frame = frame;
                 ++sharc_grid_.generation;
+                sharc_grid_.kept = false;
               } else {
                 ++sharc_grid_.reset_frame;
+                kept = !std::exchange(sharc_grid_.kept, true);
               }
             }
           }
@@ -6824,10 +6828,11 @@ class RtScene12 {
 #else
           const bool grid_said = details_;
 #endif
-          if (grid_said && (resized || (reset && (before.step != sharc_step || before.texels != texels || before.active != sharc_grid_.active)))) {
-            const std::array<float, 2> counts = (resized ? std::array<float, 2>{sharc_grid_.smoothed, sharc_grid_.smoothed_paths} : std::array<float, 2>{records, paths});
+          if (grid_said && (resized || kept || (reset && (before.step != sharc_step || before.texels != texels || before.active != sharc_grid_.active)))) {
+            const std::array<float, 2> counts = ((resized || kept) ? std::array<float, 2>{sharc_grid_.smoothed, sharc_grid_.smoothed_paths}
+                                                                   : std::array<float, 2>{records, paths});
             slow_report_ += std::format("{}[TW ray tracing] sharc: update grid {} x {} ({}), {}", (slow_report_.empty() ? "" : "\n"), sharc_grid_.active[0],
-                                        sharc_grid_.active[1], (resized ? "resize" : "reset"),
+                                        sharc_grid_.active[1], (resized ? "resize" : (kept ? "kept" : "reset")),
                                         (sharc_counting ? std::format("hits {:.1f} paths {:.1f} a frame", counts[0], counts[1]) : std::string("not counted")));
           }
           // Remix's jitter of a cell's texel: Halton (2, 3) of (frame mod SHARC_JITTER_FRAMES) + 1, inside half a texel and a
@@ -16491,7 +16496,8 @@ class RtScene12 {
   static constexpr uint32_t SHARC_CELL_MOST = 128;
   // The update grid as Remix sizes it (calculateMaxUpdateDimensions, calculateActiveUpdateDimensions): the bounce texels
   // and step it was sized for, its largest and active cells, the frame its smoothing window starts at, a count a reset or
-  // resize (a read-back of an older grid is not taken), the smoothed records a frame and its paths (the log's).
+  // resize (a read-back of an older grid is not taken), the smoothed records a frame and its paths (the log's), and
+  // whether a decision since the last reset or resize kept the grid (said once).
   struct SharcGrid {
     std::array<uint32_t, 2> texels = {};
     std::array<uint32_t, 2> most = {};
@@ -16501,9 +16507,10 @@ class RtScene12 {
     uint32_t generation = 0;
     float smoothed = 0.f;
     float smoothed_paths = 0.f;
+    bool kept = false;
   };
   SharcGrid sharc_grid_;
-  // The update's counters (u90, R32_UINT: records, paths; made at the first counting frame) and each slot's copy of them
+  // The update's counters (u90, R32_UINT: records, paths; made with SHaRC's buffers) and each slot's copy of them
   // (SLOTS x 2 words, mapped; a slot's words written only by its own lists).
   ComPtr<ID3D12Resource> sharc_counts_;
   ComPtr<ID3D12Resource> sharc_counts_readback_;
