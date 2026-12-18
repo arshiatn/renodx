@@ -843,6 +843,7 @@
 - [x] 12-18 11:4x: R-2167: B2 + WARP re-run started; switch-row bars (Fable) Owner: coord.
 - [x] 12-18 11:4x: R-2168: 468deffa, Opus re-glance running Owner: coord.
 - [x] 12-18 11:4x: R-2169: delta re-check running; rev 3.2 after Owner: coord.
+- [x] 12-18 11:4x: R-2170: Opus merge review running; Q1 CPU, Q2 31 GB accepted Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
