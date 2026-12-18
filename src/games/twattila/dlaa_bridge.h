@@ -434,6 +434,10 @@ constexpr uint32_t RT_SCENE_AO_HIT_DISTANCE = 64;
 // temporal upscale (dlaa_helper/rt_ao_half.hlsli). The add-on sends RT_AMBIENT_QUARTER with it: older helpers ignore this
 // bit and run Quarter.
 constexpr uint32_t RT_SCENE_AO_HALF = 128;
+// With RT_SCENE_AO_HALF: this frame's G-buffer guides were written before this trace request (the trace point's, or the
+// sun light draws' where the trace runs there). Not `rt_guides`: on trace requests that keeps the last bounce or
+// reflections request's value, which Coloured Shadows read as "last frame's albedo guide" (R-1994 H1 read MUST-1).
+constexpr uint32_t RT_SCENE_AO_GUIDES = 256;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;

@@ -12665,9 +12665,9 @@ class RtScene12 {
       }
     }
     if (ao_half) ao_half_used_ = frame;
-    // Its normal: the G-buffer's where the request carries this frame's guides (the add-ons that send RT_SCENE_AO_HALF set
-    // rt_guides on every trace request, R-1994 4.2 step 0; t12 bound as the paths bind it), else the depth's (OURS-5).
-    const bool ao_guides = ao_half && guide_normals_ && version >= 8 && shared.rt_guides != 0;
+    // Its normal: the G-buffer's where the request carries this frame's guides (RT_SCENE_AO_GUIDES, R-1994 4.2 step 0, not
+    // rt_guides: that stays Coloured Shadows' last frame's albedo; t12 bound as the paths bind it), else the depth's (OURS-5).
+    const bool ao_guides = ao_half && guide_normals_ && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_GUIDES) != 0;
     if (ao_guides) textures.emplace_back(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     // Their places in the last trace's list (the addon orders them by importance each frame; the same position and
     // reach: the same light), a byte each after the colours (255: new).
