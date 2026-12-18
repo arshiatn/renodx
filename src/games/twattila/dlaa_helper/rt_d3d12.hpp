@@ -5430,8 +5430,10 @@ class RtScene12 {
       for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS}) {
         list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
       }
-      // Lab build R-1950 X1: the top raised from 200 m to 1000 m, RTXPT's hybrid reach (RENODX_TW_PLAY_BOUNCE_RANGE).
-      const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f, 1000.f);
+      // Up to Light Bounce Range's "No limit (NVIDIA)" step: RTXPT's G-buffer-started GI paths reach 1e6 m, its hybrid's GI,
+      // reflection and cache rays 1000 m (a step below it) [NV: RTXPT 303b408 Shaders/IntroSample/IndirectPathTracer.hlsl:93,
+      // RTGI.hlsl:108, RTReflections.hlsl:78, SHaRCUpdate.hlsl:136].
+      const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f, 1.0e6f);
       // The Denoiser setting at NRD: REBLUR on this request's light (the Light Bounce at its texels' size; reflections
       // only with the G-buffer's normals and roughness).
       bool nrd_light = false;
@@ -6056,8 +6058,13 @@ class RtScene12 {
             .bounce_range = bounce_range,
             .reflection_range = std::clamp(shared.rt_reflection_range, 0.5f, 200.02019f),
             // The reflections' request has no Path-Traced Ambient: with Reflection Reuse from ReSTIR GI its sky_range carries
-            // the reservoirs' reach instead (rt_path.hlsli ReflectPixel's support test).
-            .sky_range = ((flags & PATH_REFLECT_REUSE) != 0) ? reuse_reach_ : std::clamp(shared.rt_ambient_range, 0.1f, 100.000854f),
+            // the reservoirs' reach instead (rt_path.hlsli ReflectPixel's support test). RT_RESTIR_FIRST_RAY_BOUNCE_RANGE: the
+            // bounce range, so every first-ray reader (rt_path.hlsli FirstRange, rt_reference.cs_6_5.hlsl's first_range,
+            // reuse_reach_) reaches it with the shaders' bytes unchanged.
+            .sky_range = (((flags & PATH_REFLECT_REUSE) != 0)
+                              ? reuse_reach_
+                              : (((restir_flags & dlaa_bridge::RT_RESTIR_FIRST_RAY_BOUNCE_RANGE) != 0) ? bounce_range
+                                                                                                         : std::clamp(shared.rt_ambient_range, 0.1f, 100.000854f))),
             .previous_square_root = (version >= 28 && (requested & dlaa_bridge::RT_PATH_COLOR_SQUARE_ROOT) != 0) ? 1u : 0u,
             .previous_positions_slice = previous_positions_slice_,
             // Torch and Fire Light in the Light Bounce: ReuseTexel shades the lights' samples (the paths with ReSTIR GI), or
