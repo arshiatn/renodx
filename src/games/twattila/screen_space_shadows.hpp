@@ -598,7 +598,7 @@ inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* fo
   const uint32_t harmonics_component = (final_sites == light_bounce::AMBIENT_AFTER_HARMONICS_Z) ? 2u : 1u;
   // Attila's form: one site, after the first or (AMBIENT_SECOND_CUBE) the second cube read.
   const bool cube_site = final_sites == 0 || final_sites == light_bounce::AMBIENT_SECOND_CUBE;
-  const size_t cube_read = (final_sites == light_bounce::AMBIENT_SECOND_CUBE) ? 2 : 1;
+  const size_t site_cube_read = ((final_sites == light_bounce::AMBIENT_SECOND_CUBE) ? 2 : 1);
   size_t harmonics_depth = 0;  // inside the harmonics' if (its nesting)
   bool harmonics_seen = false;
   for (size_t at = 2; at < tokens.size() && (!cube_site || sites.empty());) {
@@ -669,7 +669,7 @@ inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* fo
       };
       if (count == 4 && reads(operands[2], 7) && reads(operands[3], 6)) {
         ++cube_reads;
-        if (cube_reads == cube_read) {
+        if (cube_reads == site_cube_read) {
           cube_at = at;
         }
       }
@@ -680,12 +680,12 @@ inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* fo
       }
       // The cube's colour in rC.xyz (of rC.xyzw too), else in the three components the mad writes (rC.yzw, rC.xzw), read
       // in place in fxc's form (the other component reads the first: rC.yyzw).
-      const uint32_t mask = ((dest.select & 0b0111) == 0b0111) ? 0b0111u : (dest.select & 0xFu);
+      const uint32_t mask = (((dest.select & 0b0111) == 0b0111) ? 0b0111u : (dest.select & 0xFu));
       if (std::popcount(mask) != 3) return {};
       const uint32_t first = static_cast<uint32_t>(std::countr_zero(mask));
       uint32_t swizzle = 0;
       for (uint32_t component = 0; component < 4; ++component) {
-        const uint32_t read = (((mask >> component) & 1u) != 0) ? component : first;
+        const uint32_t read = ((((mask >> component) & 1u) != 0) ? component : first);
         swizzle |= read << (2 * component);
       }
       sites.push_back({at + length, dest.index[0], mask, swizzle});

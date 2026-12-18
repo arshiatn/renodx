@@ -3,8 +3,8 @@
 // run.ps1 copies Patch / PatchAmbient out of this tree (ambient_patch) and out of -Base (ambient_patch_base: the code
 // before the fix) into ambient_patch.h, and -Base's addon.cpp of every game with a LIGHT_BOUNCE_DRAWS table into <base
 // folder>\<game>_addon.cpp.
-// 1. Bytes (CPU; PA-W5, PA2's log, PA-C2's bytes): every row of every game's table through the runtime's chain (Patch,
-//    then PatchAmbient with the row's ambient_final_sites; screen_space_shadows.hpp OnCreatePipeline), this tree's code
+// 1. Bytes (CPU; PA-W5, PA2's log, PA-C2's bytes): every row of every game's table through OnCreatePipeline's chain on the
+//    game's bytes, without view_share's patch first (Patch, then PatchAmbient with the row's ambient_final_sites), this tree's code
 //    and table against -Base's. Only the PA rows (AMBIENT_SECOND_CUBE) and the rows -Base leaves without an ambient site
 //    (PA2, each listed) may differ. The runtime logs "Its diffuse ambient patched" where PatchAmbient is not empty: the
 //    PA2 rows must (each listed), none of them with -Base. A row with SunDraw::shadowless may also differ by that patch
@@ -30,7 +30,7 @@
 // halves the cube's colour; a W4 miss there is the game's own rounding).
 // 3. R-2042 G2 (WARP, 3840 x 2160, drawn before part 2): the shadows-off sun builds of Attila, Rome II and Thrones, the
 //    _ms ones on 4-sample targets (SunDraw::shadowless, the skins' shadowless_lobe_reads; part 1: each one's Patch is now
-//    not empty, -Base's empty) through the runtime's chain, each beside its shadowed twin (the same entry's hardware
+//    not empty, -Base's empty) through part 1's chain, each beside its shadowed twin (the same entry's hardware
 //    fetch4 build, its shadow patched) with every constant and picture seeded by name and the twin's shadow maps all lit.
 //    Three frames: (a) the sun as part 2's, (b) AGAINST_VIEW (the skins' translucency lobe lit), (c) (b) with FILL's
 //    back-lit normals (the lobe lit at most pixels). Bars (coord_1218
