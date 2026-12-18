@@ -871,6 +871,7 @@
 - [x] 12-18 13:0x: R-2196: done: PASS WITH CHANGES 3 MUST; rev 10.1 Fable API (R-2248); R-2252: R-2167 Fable $11.29, 5 MUST; MUST-2 (a) + MUST-3 NVIDIA scope by the rules; R-2238: Opus side running (blind) Owner: coord.
 - [x] 12-18 13:0x: R-2247: ATN (a): harness stress UV seed change (R-2254); R-2255: cap 5 subagents + free-API Fable jobs; 8 running finish Owner: coord.
 - [x] 12-18 13:1x: R-2245: run 5 exit 0, M1-M9 killed; A1 done on branch, merge per R-2193; A2 waits (cap 5) Owner: coord.
+- [x] 12-18 13:1x: R-2256: REF-RL job exit 0, 11 / 11 rows in predicted bands; 343ccecf1, exe 66ABB46A; R-2257: ATN: keep [OURS] RefCosSinTurns (reference only)?; R-2258: merge psr_pt_1218 + re-run reflect gates Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
