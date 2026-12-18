@@ -6,13 +6,22 @@
 // row to it with S2's parameter off (0 rows differ), then with the arguments the add-ons pass (Attila's forward list with
 // S2's end site): exactly C9FBACCB, 2E9F5935 and 05A111E1 change (the shipped water rows move to the shadow's end), no
 // other row. Must fail: Thrones' C9FBACCB with Attila's parameter on differs from its golden row.
-// `warp` (S2 on Attila's readers, design rev 2.2's union: VANILLA, the dump and blood.pack, and TDD's own; site_rows.tsv,
-// gen_forward_census.py's join of the design lane's site lists with the census: each reader's bytes and site):
+// `warp` (S2 on Attila's readers, design rev 2.3.1's two loaded sets: VANILLA, and the TDD set as the game loads it with
+// TDD; site_rows.tsv, gen_forward_census.py's join of the design lane's site lists with the census: each reader's bytes,
+// site and whether it loads with TDD):
 // - Site (CPU, every reader of forward_census_rows.h): S2's site is site_flow.py's (the same instruction and component),
 //   the taint proof's site (atlas-derived, cut clean there); a census reader with no site row fails (no site proof), as
-//   does a site row that is no census reader of its set.
-// - On WARP, the game's bytes, an atlas of +1e30 (lit) / -1e30 (shadowed) / both in a checker (half; the fetch4 build's
-//   in all four channels), t49 = 1 - v, the camera's clip rectangle open, the sun shining down:
+//   does a site row that is no census reader of its set or loaded set.
+// - On WARP, the game's bytes on three frames (each bar holds on each; each control and must-fail fires on one at least):
+//   SMOOTH (one triangle over the view, its inputs linear along it), VARIED (a quad a pixel, each input hashed per pixel
+//   with a slope: the shaders' discard tests, the sun's side of the normal and the water's depth gate met apart, some
+//   pixels all at once; its constants from another seed, a partial fog) and VARIED LDR (the same, g_hdr_on = 0); on a row
+//   whose controls the three leave blind GLINT (flat textures, the camera on the sun's mirror) and RESEED (VARIED LDR on
+//   a third seed) too. Each with an atlas of +1e30 (lit) / -1e30 (shadowed) / both in a checker (half; the fetch4
+//   build's in all four channels), t49 = 1 - v, the camera's clip rectangle open, the screen size the target's, the sun
+//   shining down (unit length). The OIT rows (no render target) by their node words: each pixel's list (its fragments'
+//   colour and depth words as a set; or its head: empty, past the budget) or, AOIT, its per-pixel words and the counter
+//   buffer's elements as a set (the allocation order is not fixed); equal means bit for bit.
 //   W1 (t49 and t50 unbound: equal to the unpatched shader on the three atlases, 0 values differ; must fail: t49 at
 //   visibility 0), W2 (inside the first split, short of the far fade: lit atlas at v = 0 equals the unpatched shader on
 //   the shadowed atlas, 0 values differ; control: the unpatched shader's lit and shadowed outputs differ), W2b (no split:
@@ -20,10 +29,17 @@
 //   comparisons form, or today's empty patch), W3 (v in 0.25 / 0.5 / 0.75, lit atlas: equal to the unpatched bytes with
 //   the site's component set to v, max abs diff <= 1e-6; control: that reference at 0.5 moves the lit game > 1e-5),
 //   W4 (the 16 M rows: today's scale, the site's two-component mask and the lowest component's select-1 source, fails W3
-//   and W1; a create refusal counts and is named). The OIT rows write no render target: listed, not compared here.
+//   and W1; a create refusal counts and is named).
+//   W8 (rev 2.3.1 SH-3: the 38 fog-reading comparison readers and the extra 2E9F5935): fog on (the frames' fog constants),
+//   visibility 1, t50 = 0.25: today's every-read tint (S2's patch) against the test-only reference (the unpatched bytes
+//   with sun_colour x 0.75 at the census's sun-term reads alone, the fog's read kept) differs by > 1e-3 (must fail); the
+//   reference at t50 = 0 equals the game (its control). W8's bar (S3's fog skip equal to the reference) waits for S3.
+// - By loaded set (rev 2.3.1 section 8): each set's rows, bar failures and the rows each must-fail fires on; with `all`
+//   each must-fail is held to its count (VANILLA 1019 / 204 / 815 / 16 / 38 + 1, the TDD set the same, the union
+//   1275 / 256 / 1019 / 16 / 38 + 1), the rows it misses named.
 // tests.exe <source root> <dumps folder> <golden tsv> golden|check
-// tests.exe <source root> <dumps folder> <site_rows.tsv> warp [all]   (default: the M rows, the comparison rows and one
-//   row a class, set and build; all: every site row)
+// tests.exe <source root> <dumps folder> <site_rows.tsv> warp [all | rows:<hash>,<hash>]   (default: the M rows, the
+//   comparison rows, W8's rows and one row a class, set and build; all: every site row; rows: those rows alone)
 #include <windows.h>
 
 #include <d3d11.h>
@@ -44,10 +60,14 @@
 #include <iterator>
 #include <map>
 #include <random>
+#include <ranges>
 #include <regex>
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -126,8 +146,42 @@ ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 ComPtr<ID3D11SamplerState> point_clamp, comparison;
 
+// The loaded sets of design rev 2.3.1 section 8: VANILLA (the game without mods), the TDD set (the game with TDD, as it
+// loads it) and their union (each row once).
+enum LoadedSet : uint8_t { VANILLA_SET, TDD_SET, UNION_SET, LOADED_SETS };
+constexpr std::array<const char*, LOADED_SETS> SET_NAMES = {"VANILLA", "TDD set", "UNION"};
+
+// Section 8's must-fail counts (rev 2.3.1, written before data), each loaded set: the readers (W1: t49 at visibility 0),
+// the comparison rows (W2b: today's comparisons form), the other readers (W2b: today's empty patch), the M rows (W4:
+// today's scale fails W3), W8's rows (today's every-read tint) and W8's extra.
+struct MustFailCounts {
+  uint32_t readers = 0;
+  uint32_t comparisons = 0;
+  uint32_t others = 0;
+  uint32_t m = 0;
+  uint32_t w8 = 0;
+  uint32_t w8_extra = 0;
+};
+constexpr std::array<MustFailCounts, LOADED_SETS> DESIGN_COUNTS = {{
+    {.readers = 1019, .comparisons = 204, .others = 815, .m = 16, .w8 = 38, .w8_extra = 1},
+    {.readers = 1019, .comparisons = 204, .others = 815, .m = 16, .w8 = 38, .w8_extra = 1},
+    {.readers = 1275, .comparisons = 256, .others = 1019, .m = 16, .w8 = 38, .w8_extra = 1},
+}};
+
+// W8's must-fail rows (rev 2.3.1 section 8, SH-3): the 38 comparison readers with a fog read whose WARP controls all
+// fired before W8 (23 dump + 15 blood: the gather 5 ps30 skin LDR readers, one fog read each, all in both sets), and the
+// extra, the shipped battle river.
+constexpr std::array<uint32_t, 38> W8_ROWS = {
+    0x20565201, 0x22E3D001, 0x29E16AEB, 0x392CDE4C, 0x3FC16C8C, 0x46B9EB74, 0x4DEABD73, 0x61A2C79A, 0x745ABB21, 0x754A3DBE,
+    0x7B292F79, 0x85AD78B8, 0xABD14B1B, 0xACCC29E4, 0xB134086A, 0xB5BFB7B2, 0xD443D01A, 0xD47DB34A, 0xD62F7606, 0xDB128408,
+    0xE28BC906, 0xE5BC45D6, 0xFE95FFF8, 0x0DE669DE, 0x1D448952, 0x22598A8B, 0x35DDB46F, 0x478D513D, 0x716058B5, 0x98AC805A,
+    0x9C61DB23, 0xB147C896, 0xBE8274DE, 0xCE1D8F1C, 0xD279B6BD, 0xDCEC86C2, 0xE4C479AF, 0xFFE25180};
+constexpr uint32_t W8_EXTRA = 0x2E9F5935;
+constexpr float W8_TINT = 0.25f;  // 1 - 0.25 exact in float: the patch's (1 - t50) x sun_colour equals the reference's
+
 // A reader of site_rows.tsv (gen_forward_census.py: the design lane's site lists, VANILLA and TDD, joined with the
-// census): its set, its bytes, comparisons, the M form, the site's instruction ordinal and component, its class.
+// census): its origin set, its bytes, comparisons, the M form, the site's instruction ordinal and component, its class,
+// whether the game loads it with TDD (in the TDD set).
 struct Reader {
   uint32_t hash = 0;
   std::string set;
@@ -137,18 +191,26 @@ struct Reader {
   uint32_t ordinal = 0;
   uint32_t component = 0;
   std::string kind;  // family, set and builds: one WARP row each by default
+  bool loads_with_tdd = false;
 };
 
-std::vector<Reader> Readers(const std::filesystem::path& site_rows) {
+// Its rows; `unread`: its lines (not comments) that are no row.
+std::vector<Reader> Readers(const std::filesystem::path& site_rows, uint32_t* unread) {
   std::vector<Reader> readers;
   std::ifstream in(site_rows);
-  const std::regex row("^([0-9A-F]{8})\\t(\\w+)\\t([^\\t]+)\\t([01])\\t([01])\\t(\\d+)\\t([xyzw])\\t(.+)$");
+  // The loaded-set field its own group (rev 2.3.1 N-5): the class takes no tab.
+  const std::regex row("^([0-9A-F]{8})\\t(\\w+)\\t([^\\t]+)\\t([01])\\t([01])\\t(\\d+)\\t([xyzw])\\t([^\\t]+)\\t([01])$");
   for (std::string line; std::getline(in, line);) {
+    if (line.starts_with('#')) continue;
     std::smatch match;
-    if (!std::regex_match(line, match, row)) continue;
+    if (!std::regex_match(line, match, row)) {
+      ++*unread;
+      continue;
+    }
     readers.push_back({.hash = static_cast<uint32_t>(std::stoul(match[1], nullptr, 16)), .set = match[2], .bytes = match[3].str(),
                        .comparisons = match[4] == "1", .m = match[5] == "1", .ordinal = static_cast<uint32_t>(std::stoul(match[6])),
-                       .component = static_cast<uint32_t>(std::string_view("xyzw").find(match[7].str()[0])), .kind = match[8]});
+                       .component = static_cast<uint32_t>(std::string_view("xyzw").find(match[7].str()[0])), .kind = match[8],
+                       .loads_with_tdd = match[9] == "1"});
   }
   return readers;
 }
@@ -219,6 +281,87 @@ std::vector<uint8_t> TodaysScale(std::span<const uint8_t> patched, uint32_t temp
   return twattila::dxbc::Write(patched, program);
 }
 
+// W8's reference (test only): the unpatched bytes with sun_colour x (1 - tint) at the census's sun-term reads alone. Each
+// read of lighting_VS_PS's sun_colour from rC = sun_colour x l(1 - tint, 1 - tint, 1 - tint, 1) (one more temp, made where
+// the code starts), but the fog's read keeps sun_colour (gen_forward_census / sets_check.py's rule: an instruction whose
+// constant operands are sun_colour and fog_VS_PS's g_volume_fog_colour alone). `fog_reads`: the fog's reads kept. Empty:
+// no sun_colour, or a read of it the patch would not take either (relative).
+std::vector<uint8_t> SunTermsTinted(std::span<const uint8_t> code, float tint, uint32_t* fog_reads) {
+  constexpr uint32_t OP_CUSTOMDATA = 53, OP_MUL = 56, TYPE_TEMP = 0, TYPE_IMMEDIATE = 4, TYPE_CONSTANT_BUFFER = 8;
+  ComPtr<ID3D11ShaderReflection> reflection;
+  if (FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&reflection)))) return {};
+  // A constant buffer's slot and a variable's register in it ({UINT32_MAX, UINT32_MAX}: none).
+  const auto find = [&](const char* buffer, const char* variable) {
+    D3D11_SHADER_INPUT_BIND_DESC bind = {};
+    D3D11_SHADER_VARIABLE_DESC desc = {};
+    if (FAILED(reflection->GetResourceBindingDescByName(buffer, &bind))
+        || FAILED(reflection->GetConstantBufferByName(buffer)->GetVariableByName(variable)->GetDesc(&desc))) {
+      return std::pair{UINT32_MAX, UINT32_MAX};
+    }
+    return std::pair{bind.BindPoint, desc.StartOffset / 16};
+  };
+  const auto sun = find("lighting_VS_PS", "sun_colour");
+  const auto fog = find("fog_VS_PS", "g_volume_fog_colour");
+  if (sun.first == UINT32_MAX) return {};
+  auto program = twattila::dxbc::Read(code);
+  const auto& tokens = program.tokens;
+  size_t temps_at = 0;
+  const size_t first = twattila::dxbc::internal::FirstInstruction(tokens, &temps_at);
+  if (first == 0 || temps_at == 0) return {};
+  const uint32_t colour = tokens[temps_at];
+  const uint32_t scale = std::bit_cast<uint32_t>(1.f - tint);
+  std::vector<uint32_t> rebuilt(tokens.begin(), tokens.begin() + static_cast<ptrdiff_t>(first));
+  rebuilt.insert(rebuilt.end(), {OP_MUL | (11u << 24), 2u | (0xFu << 4) | (TYPE_TEMP << 12) | (1u << 20), colour,
+                                 2u | (1u << 2) | (0xE4u << 4) | (TYPE_CONSTANT_BUFFER << 12) | (2u << 20), sun.first, sun.second,
+                                 2u | (TYPE_IMMEDIATE << 12), scale, scale, scale, std::bit_cast<uint32_t>(1.f)});
+  *fog_reads = 0;
+  for (size_t at = first; at < tokens.size();) {
+    const size_t length = twattila::dxbc::Length(tokens, at);
+    if (length == 0) return {};
+    const size_t start = rebuilt.size();
+    if ((tokens[at] & 0x7FF) == OP_CUSTOMDATA) {
+      rebuilt.insert(rebuilt.end(), tokens.begin() + static_cast<ptrdiff_t>(at), tokens.begin() + static_cast<ptrdiff_t>(at + length));
+      at += length;
+      continue;
+    }
+    const size_t operands_at = twattila::dxbc::internal::FirstOperand(tokens, at);
+    std::vector<twattila::dxbc::Operand> operands;
+    std::set<std::pair<uint32_t, uint32_t>> constants;
+    for (size_t operand_at = operands_at; operand_at < at + length;) {
+      twattila::dxbc::Operand operand;
+      if (twattila::dxbc::ParseOperand(tokens, operand_at, at + length, &operand) == 0) return {};
+      if (operand.type == TYPE_CONSTANT_BUFFER) constants.insert(operand.relative ? std::pair{UINT32_MAX, operand.index[0]} : std::pair{operand.index[0], operand.index[1]});
+      operands.push_back(operand);
+      operand_at += operand.length;
+    }
+    const auto reads_sun = [&](const twattila::dxbc::Operand& operand) {
+      return operand.type == TYPE_CONSTANT_BUFFER && operand.index[0] == sun.first && operand.index[1] == sun.second;
+    };
+    const bool fog_read = fog.first != UINT32_MAX && constants == std::set{sun, fog};
+    *fog_reads += fog_read ? 1 : 0;
+    rebuilt.insert(rebuilt.end(), tokens.begin() + static_cast<ptrdiff_t>(at), tokens.begin() + static_cast<ptrdiff_t>(operands_at));
+    for (const auto& operand : operands) {
+      if (!reads_sun(operand) || fog_read) {
+        rebuilt.insert(rebuilt.end(), tokens.begin() + static_cast<ptrdiff_t>(operand.at),
+                       tokens.begin() + static_cast<ptrdiff_t>(operand.at + operand.length));
+        continue;
+      }
+      if (operand.relative) return {};
+      // The same selection from rC (Patch's form): a temp with one immediate index, its modifiers kept.
+      rebuilt.push_back((tokens[operand.at] & ~((0xFFu << 12) | (3u << 20) | (0x3Fu << 22))) | (TYPE_TEMP << 12) | (1u << 20));
+      rebuilt.insert(rebuilt.end(), tokens.begin() + static_cast<ptrdiff_t>(operand.at + 1),
+                     tokens.begin() + static_cast<ptrdiff_t>(operand.at + operand.length - 2));
+      rebuilt.push_back(colour);
+    }
+    rebuilt[start] = (rebuilt[start] & ~(0x7Fu << 24)) | (static_cast<uint32_t>(rebuilt.size() - start) << 24);
+    at += length;
+  }
+  rebuilt[temps_at] += 1;
+  rebuilt[1] = static_cast<uint32_t>(rebuilt.size());
+  program.tokens = std::move(rebuilt);
+  return twattila::dxbc::Write(code, program);
+}
+
 struct Buffer {
   UINT slot = 0;
   std::vector<uint8_t> bytes;
@@ -230,6 +373,28 @@ struct Buffer {
   }
 };
 
+// The three frames a WARP row runs on. SMOOTH (round 1's): one triangle over the view, each input linear along it (z
+// along y: a test of x against z, the units' cut-outs, keeps about half the view). VARIED [OURS]: a quad a pixel, each
+// input's components hashed per pixel (x, y, z in -1..1, w in 0.5..1.5, integers 0..3) with a hashed slope, the
+// constants from another seed and a partial fog: on the smooth frame a unit's discard tests and the sun's side of its
+// normal, or the water's depth gate, never met on one pixel (round 1's 27 rows whose W1 / W2b must-fails did not fire),
+// and its W3 misses are pixels at the edge of the sun's side. VARIED_LDR [OURS]: VARIED with g_hdr_on = 0. The flag
+// scales the sun's terms by 0.004 and the ambient by 360 (FE95FFF8 L657): on constants of 0.1-0.9 the sun's share then
+// sits under the OIT colour's quantum (0F7F49E2 L719-726) and the LDR rows saturate, so the grass and W8 need it off; the
+// water's sun glint needs it on (off, its lobe narrows to a point: 0D72F8E1 L369, L423).
+// GLINT [OURS], only on a row whose controls the three left blind: VARIED with flat textures (0.5: a normal map's normal
+// is up), the inverse view projection the identity (the water's depth gate: its pixels above the depth's point, about
+// half) and the camera 1 km out along the sun's mirror (each pixel's view reflects into the sun). The ultra water's glint
+// is the sun's 0.5 degree disc in a lobe of a few degrees (0D72F8E1 L353-479): on random normals no pixel meets it.
+// RESEED [OURS], with GLINT: VARIED_LDR with constants from a third seed (a row whose random constants close its
+// discard tests or its sun's share on the other seeds).
+enum class FrameKind : uint8_t { SMOOTH, VARIED, VARIED_LDR, GLINT, RESEED };
+constexpr std::array<FrameKind, 3> FRAME_KINDS = {FrameKind::SMOOTH, FrameKind::VARIED, FrameKind::VARIED_LDR};
+constexpr std::array<const char*, 5> FRAME_NAMES = {"smooth", "varied", "varied LDR", "glint", "reseed"};
+// The sun's direction in every frame, unit length (the glint's lobe reads its angle to the reflection: round 1's
+// (0.3, -0.85, 0.4) had length 0.986, 9.6 degrees off at best); it shines down: an up-facing surface is sun-lit.
+constexpr std::array<float, 3> SUN = {0.36f, -0.8f, 0.48f};
+
 // One reader's frame from its reflection: a vertex shader feeding its inputs, its constants (random; shadowmap_PS's
 // splits set per case), its bindings.
 struct Frame {
@@ -237,17 +402,21 @@ struct Frame {
   std::vector<std::string> names;
   std::vector<Buffer> buffers;
   ComPtr<ID3D11VertexShader> vertex_shader;
+  UINT vertices = 3;
   UINT targets = 0;
   // The fetch4 build reads the atlas's four channels as four depths (a plain sample): its atlas holds each value in all
   // four (an R32_FLOAT one gives 0, 0, 1 there, a part shadow on the lit atlas); the comparison builds need R32_FLOAT.
   bool replicate_atlas = false;
+  // GLINT: every texture but the atlas 0.5.
+  bool flat_textures = false;
 };
 
-bool MakeFrame(std::span<const uint8_t> code, Frame* frame) {
+bool MakeFrame(std::span<const uint8_t> code, FrameKind kind, Frame* frame) {
   ComPtr<ID3D11ShaderReflection> reflection;
   if (FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&reflection)))) return false;
   D3D11_SHADER_DESC shader_desc = {};
   reflection->GetDesc(&shader_desc);
+  const bool varied = kind != FrameKind::SMOOTH;
   std::string vs = "struct Out {\n  float4 position : SV_Position;\n";
   std::string body;
   for (UINT index = 0; index < shader_desc.InputParameters; ++index) {
@@ -255,25 +424,57 @@ bool MakeFrame(std::span<const uint8_t> code, Frame* frame) {
     reflection->GetInputParameterDesc(index, &parameter);
     if (parameter.SystemValueType != D3D_NAME_UNDEFINED) continue;
     const std::string field = "v" + std::to_string(index);
-    const std::string type = (parameter.ComponentType == D3D_REGISTER_COMPONENT_UINT32)   ? "nointerpolation uint4 "
-                             : (parameter.ComponentType == D3D_REGISTER_COMPONENT_SINT32) ? "nointerpolation int4 "
-                                                                                          : "float4 ";
-    vs += "  " + type + field + " : " + parameter.SemanticName + std::to_string(parameter.SemanticIndex) + ";\n";
-    // z runs along y (x along x): a test of x against z (the units' cut-outs) keeps about half the view.
-    body += std::format("  o.{} = float4(ndc.x * {} + {}, ndc.y * {} - {}, 0.5 + 0.45 * ndc.y, {});\n", field, 0.8f - (0.03f * index),
-                        0.01f * index, 0.7f + (0.02f * index), 0.01f * index, 1.f + (0.05f * index));
+    const bool integer = parameter.ComponentType == D3D_REGISTER_COMPONENT_UINT32 || parameter.ComponentType == D3D_REGISTER_COMPONENT_SINT32;
+    const std::string type = (parameter.ComponentType == D3D_REGISTER_COMPONENT_UINT32)   ? "uint4"
+                             : (parameter.ComponentType == D3D_REGISTER_COMPONENT_SINT32) ? "int4"
+                                                                                          : "float4";
+    vs += std::format("  {}{} {} : {}{};\n", integer ? "nointerpolation " : "", type, field, parameter.SemanticName, parameter.SemanticIndex);
+    if (varied && integer) {
+      body += std::format("  o.{} = {}(float4(Unit(pixel, {}, 0), Unit(pixel, {}, 1), Unit(pixel, {}, 2), Unit(pixel, {}, 3)) * 4);\n", field, type,
+                          index, index, index, index);
+    } else if (varied) {
+      body += std::format(
+          "  o.{0} = float4(Unit(pixel, {1}, 0) * 2 - 1, Unit(pixel, {1}, 1) * 2 - 1, Unit(pixel, {1}, 2) * 2 - 1, 0.5 + Unit(pixel, {1}, 3))"
+          " + ((offset.x - 0.5f) * Slope(pixel, {1}, 0)) + ((offset.y - 0.5f) * Slope(pixel, {1}, 1));\n",
+          field, index);
+    } else {
+      // z runs along y (x along x): a test of x against z (the units' cut-outs) keeps about half the view.
+      body += std::format("  o.{} = float4(ndc.x * {} + {}, ndc.y * {} - {}, 0.5 + 0.45 * ndc.y, {});\n", field, 0.8f - (0.03f * index),
+                          0.01f * index, 0.7f + (0.02f * index), 0.01f * index, 1.f + (0.05f * index));
+    }
   }
-  vs += "};\nOut main(uint id : SV_VertexID) {\n  Out o = (Out)0;\n  const float2 corner = float2((id << 1) & 2, id & 2);\n"
-        "  const float2 ndc = corner * float2(2, -2) + float2(-1, 1);\n  o.position = float4(ndc, 0.5, 1);\n" + body + "  return o;\n}\n";
+  if (varied) {
+    // Six vertices a pixel (its quad: corners 0 1 2, 1 3 2). Each input is its hashed value at the pixel's centre and
+    // runs with a hashed slope (-0.05..0.05 a pixel) across the quad: the derivatives the grass builds its normal from.
+    vs += std::format(
+        "}};\nuint Hash(uint x) {{\n  x ^= x >> 16;\n  x *= 0x7FEB352Du;\n  x ^= x >> 15;\n  x *= 0x846CA68Bu;\n  x ^= x >> 16;\n  return x;\n}}\n"
+        "float Unit(uint pixel, uint field, uint component) {{ return Hash((pixel << 8) | (field << 2) | component) * 2.3283064e-10f; }}\n"
+        "float4 Slope(uint pixel, uint field, uint axis) {{\n  const uint salted = pixel | (0x10000u << axis);\n"
+        "  return (float4(Unit(salted, field, 0), Unit(salted, field, 1), Unit(salted, field, 2), Unit(salted, field, 3)) * 2 - 1) * 0.05f;\n}}\n"
+        "Out main(uint id : SV_VertexID) {{\n  Out o = (Out)0;\n  const uint pixel = id / 6u;\n  const uint corner = id % 6u;\n"
+        "  const float2 offset = float2((0x1Au >> corner) & 1u, (0x34u >> corner) & 1u);\n"
+        "  const float2 at = float2(pixel % {0}u, pixel / {0}u) + offset;\n"
+        "  o.position = float4(at.x * (2.0f / {0}) - 1, 1 - at.y * (2.0f / {1}), 0.5, 1);\n",
+        W, H);
+    vs += body + "  return o;\n}\n";
+    frame->vertices = 6 * W * H;
+  } else {
+    vs += "};\nOut main(uint id : SV_VertexID) {\n  Out o = (Out)0;\n  const float2 corner = float2((id << 1) & 2, id & 2);\n"
+          "  const float2 ndc = corner * float2(2, -2) + float2(-1, 1);\n  o.position = float4(ndc, 0.5, 1);\n" + body + "  return o;\n}\n";
+    frame->vertices = 3;
+  }
   ComPtr<ID3DBlob> vs_blob, errors;
-  if (FAILED(D3DCompile(vs.data(), vs.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vs_blob, &errors))) return false;
+  if (FAILED(D3DCompile(vs.data(), vs.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vs_blob, &errors))) {
+    std::printf("  vertex shader not compiled: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
+    return false;
+  }
   device->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &frame->vertex_shader);
   for (UINT index = 0; index < shader_desc.OutputParameters; ++index) {
     D3D11_SIGNATURE_PARAMETER_DESC parameter = {};
     reflection->GetOutputParameterDesc(index, &parameter);
     if (parameter.SystemValueType == D3D_NAME_TARGET) frame->targets = std::max(frame->targets, parameter.Register + 1);
   }
-  std::mt19937 rng(64 + shader_desc.InstructionCount);
+  std::mt19937 rng((kind == FrameKind::SMOOTH ? 64 : (kind == FrameKind::RESEED ? 646464 : 6464)) + shader_desc.InstructionCount);
   frame->binds.resize(shader_desc.BoundResources);
   for (UINT index = 0; index < shader_desc.BoundResources; ++index) {
     reflection->GetResourceBindingDesc(index, &frame->binds[index]);
@@ -299,8 +500,29 @@ bool MakeFrame(std::span<const uint8_t> code, Frame* frame) {
         std::memcpy(buffer.bytes.data() + variable_desc.StartOffset + offset, integer ? static_cast<const void*>(&one) : &value, 4);
       }
     }
+    if (varied) {
+      // [OURS] A partial fog (W6b / W8: "fog on"): distance fog about 0.28 and its colour blend about 0.28, no height
+      // fog, no clear zone (the forward fog: 0F7F49E2 L679-718, FE95FFF8 L761-802).
+      for (const auto& [name, value] : std::array<std::pair<const char*, float>, 6>{{{"g_fog_distance_start", 0.4f},
+                                                                                     {"g_fog_distance_strength", 0.5f},
+                                                                                     {"g_fog_distance_scale", 0.5f},
+                                                                                     {"g_fog_height_strength", 0.f},
+                                                                                     {"g_fog_colour_blend", 0.5f},
+                                                                                     {"g_fog_clear_distance", 0.01f}}}) {
+        buffer.Put(name, 0, value);
+      }
+    }
+    if (kind == FrameKind::VARIED_LDR || kind == FrameKind::RESEED) buffer.Put("g_hdr_on", 0, 0.f);
+    if (kind == FrameKind::GLINT) {
+      // The view direction whose mirror in the up plane is the way to the sun: (sun.x, -sun.y, sun.z).
+      for (UINT component = 0; component < 3; ++component) {
+        buffer.Put("camera_position", 4 * component, 1000.f * (component == 1 ? -SUN[component] : SUN[component]));
+      }
+      for (UINT at = 0; at < 16; ++at) buffer.Put("inv_view_projection", 4 * at, (at % 5 == 0) ? 1.f : 0.f);
+    }
     frame->buffers.push_back(std::move(buffer));
   }
+  frame->flat_textures = kind == FrameKind::GLINT;
   return true;
 }
 
@@ -320,19 +542,121 @@ ComPtr<ID3D11ShaderResourceView> Texture(UINT width, UINT height, UINT layers, b
   return view;
 }
 
+// A resource's words, read back (a texture's rows of W 32-bit texels); empty: not read.
+std::vector<uint32_t> ReadWords(ID3D11Resource* resource) {
+  ComPtr<ID3D11Buffer> buffer;
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11Resource> staging;
+  UINT bytes = 0;
+  if (SUCCEEDED(resource->QueryInterface(IID_PPV_ARGS(&buffer)))) {
+    D3D11_BUFFER_DESC desc = {};
+    buffer->GetDesc(&desc);
+    bytes = desc.ByteWidth;
+    const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Buffer> made;
+    if (FAILED(device->CreateBuffer(&staging_desc, nullptr, &made))) return {};
+    const D3D11_BOX box = {.left = 0, .top = 0, .front = 0, .right = bytes, .bottom = 1, .back = 1};
+    context->CopySubresourceRegion(made.Get(), 0, 0, 0, 0, buffer.Get(), 0, &box);
+    staging = made;
+  } else if (SUCCEEDED(resource->QueryInterface(IID_PPV_ARGS(&texture)))) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    texture->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> made;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &made))) return {};
+    context->CopyResource(made.Get(), texture.Get());
+    staging = made;
+  } else {
+    return {};
+  }
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
+  std::vector<uint32_t> words;
+  if (buffer) {
+    words.resize(bytes / 4);
+    std::memcpy(words.data(), mapped.pData, size_t{bytes / 4} * 4);
+  } else {
+    words.resize(size_t{W} * H);
+    for (UINT y = 0; y < H; ++y) std::memcpy(words.data() + (size_t{y} * W), static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch), W * 4);
+  }
+  context->Unmap(staging.Get(), 0);
+  return words;
+}
+
 enum class Atlas : uint8_t { LIT, SHADOWED, HALF };
 constexpr std::array<const char*, 4> ATLAS_NAMES = {"g_tShadowBuffer", "g_tShadowBuffer_SM50", "g_tHardShadowBuffer_SM41", "sHardShadowBuffer"};
+constexpr uint32_t EMPTY_HEAD = 0xFFFFFFFF;  // 6FB93650's empty list (I0's EMPTY_HEAD)
 
-// One draw over the W x H target: the atlas `atlas`, t49 at `occlusion` (< 0: unbound), t50 unbound, shadowmap_PS inside
-// the first of four splits far from their fades (`in_range`) or with no split. Every target's values.
-std::vector<float> Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atlas, float occlusion, bool in_range) {
+// A draw's values: every render target channel, or (the OIT rows, no render target) its UAVs' node words.
+struct Values {
+  std::vector<float> floats;
+  std::vector<uint32_t> words;
+};
+
+// One draw over the W x H target: the atlas `atlas`, t49 at `occlusion` (< 0: unbound), t50 at `tint` (< 0: unbound),
+// shadowmap_PS inside the first of four splits far from their fades (`in_range`) or with no split. Empty: not run.
+Values Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atlas, float occlusion, bool in_range, float tint = -1.f) {
   std::array<ComPtr<ID3D11ShaderResourceView>, 64> views = {};
   std::array<ID3D11SamplerState*, 16> samplers = {};
+  // The OIT rows' UAVs as the game's clears leave them [OURS]: the lists' heads empty, every counter 0, the AOIT clear
+  // mask set (1: each pixel's first fragment), the rest 0. A counter's buffer holds the lists' budget (the screen x 8 a
+  // pixel: 6FB93650 L935-938) and more.
+  constexpr UINT NODES = (W * H * 8) + 8;
+  std::array<ComPtr<ID3D11UnorderedAccessView>, D3D11_PS_CS_UAV_REGISTER_COUNT> uavs = {};
+  std::array<ComPtr<ID3D11Resource>, D3D11_PS_CS_UAV_REGISTER_COUNT> uav_resources = {};
+  std::array<D3D_SHADER_INPUT_TYPE, D3D11_PS_CS_UAV_REGISTER_COUNT> uav_types = {};
+  std::array<UINT, D3D11_PS_CS_UAV_REGISTER_COUNT> uav_strides = {};
+  UINT uav_count = 0;
   constexpr UINT ATLAS = 64;
   for (size_t index = 0; index < frame.binds.size(); ++index) {
     const auto& bind = frame.binds[index];
     if (bind.Type == D3D_SIT_SAMPLER) {
       samplers[bind.BindPoint] = ((bind.uFlags & D3D_SIF_COMPARISON_SAMPLER) != 0) ? comparison.Get() : point_clamp.Get();
+      continue;
+    }
+    if (bind.Type == D3D_SIT_UAV_RWTYPED || bind.Type == D3D_SIT_UAV_RWSTRUCTURED || bind.Type == D3D_SIT_UAV_RWBYTEADDRESS
+        || bind.Type == D3D_SIT_UAV_RWSTRUCTURED_WITH_COUNTER) {
+      if (bind.BindPoint >= uavs.size()) return {};
+      const bool raw = bind.Type == D3D_SIT_UAV_RWBYTEADDRESS;
+      const bool counter = bind.Type == D3D_SIT_UAV_RWSTRUCTURED_WITH_COUNTER;
+      D3D11_UNORDERED_ACCESS_VIEW_DESC view_desc = {};
+      ComPtr<ID3D11Resource> resource;
+      if (bind.Type == D3D_SIT_UAV_RWTYPED) {
+        if (bind.Dimension != D3D_SRV_DIMENSION_TEXTURE2D || bind.ReturnType != D3D_RETURN_TYPE_UINT) return {};
+        const D3D11_TEXTURE2D_DESC desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_UINT, .SampleDesc = {1, 0},
+                                           .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+        const std::vector<uint32_t> set(size_t{W} * H, 1u);
+        const D3D11_SUBRESOURCE_DATA init = {.pSysMem = set.data(), .SysMemPitch = W * 4};
+        ComPtr<ID3D11Texture2D> texture;
+        if (FAILED(device->CreateTexture2D(&desc, &init, &texture))) return {};
+        resource = texture;
+        view_desc.Format = DXGI_FORMAT_R32_UINT;
+        view_desc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+      } else {
+        // A structured buffer's stride: the reflection's NumSamples there.
+        const UINT stride = raw ? 4 : bind.NumSamples;
+        if (stride == 0 || stride % 4 != 0 || stride > 2048) return {};
+        const UINT elements = counter ? NODES : (W * H);
+        const std::vector<uint32_t> fill(size_t{elements} * stride / 4, raw ? EMPTY_HEAD : 0u);
+        const D3D11_BUFFER_DESC desc = {.ByteWidth = elements * stride, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
+                                        .MiscFlags = static_cast<UINT>(raw ? D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS : D3D11_RESOURCE_MISC_BUFFER_STRUCTURED),
+                                        .StructureByteStride = raw ? 0 : stride};
+        const D3D11_SUBRESOURCE_DATA init = {.pSysMem = fill.data()};
+        ComPtr<ID3D11Buffer> buffer;
+        if (FAILED(device->CreateBuffer(&desc, &init, &buffer))) return {};
+        resource = buffer;
+        view_desc.Format = raw ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_UNKNOWN;
+        view_desc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        view_desc.Buffer = {.FirstElement = 0, .NumElements = elements,
+                            .Flags = raw ? static_cast<UINT>(D3D11_BUFFER_UAV_FLAG_RAW) : (counter ? static_cast<UINT>(D3D11_BUFFER_UAV_FLAG_COUNTER) : 0u)};
+        uav_strides[bind.BindPoint] = stride;
+      }
+      if (FAILED(device->CreateUnorderedAccessView(resource.Get(), &view_desc, &uavs[bind.BindPoint]))) return {};
+      uav_resources[bind.BindPoint] = resource;
+      uav_types[bind.BindPoint] = bind.Type;
+      uav_count = std::max(uav_count, bind.BindPoint + 1);
       continue;
     }
     if (bind.Type != D3D_SIT_TEXTURE || bind.BindPoint >= views.size()) continue;
@@ -352,7 +676,7 @@ std::vector<float> Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atla
     std::mt19937 rng(640 + static_cast<uint32_t>(index));
     const auto random = [&](size_t count) {
       std::vector<float> values(count);
-      for (float& value : values) value = std::uniform_real_distribution<float>(0.f, 1.f)(rng);
+      for (float& value : values) value = frame.flat_textures ? 0.5f : std::uniform_real_distribution<float>(0.f, 1.f)(rng);
       return values;
     };
     switch (bind.Dimension) {
@@ -380,6 +704,9 @@ std::vector<float> Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atla
   if (occlusion >= 0.f) {
     views[ambient_patch::MASK_SLOT] = Texture(W, H, 1, false, DXGI_FORMAT_R32_FLOAT, std::vector<float>(size_t{W} * H, occlusion));
   }
+  if (tint >= 0.f) {
+    views[ambient_patch::TINT_SLOT] = Texture(W, H, 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, std::vector<float>(size_t{W} * H * 4, tint));
+  }
   std::vector<ComPtr<ID3D11Buffer>> made;
   for (Buffer buffer : frame.buffers) {
     buffer.Put("g_iSplitCount", 0, in_range ? 4.f : 0.f);
@@ -393,12 +720,14 @@ std::vector<float> Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atla
     buffer.Put("g_fFadeRange", 4, 0.1f);
     // camera_VS_PS's clip rectangle (the forward passes discard outside it: min xy, max zw) open: the whole view.
     for (UINT component = 0; component < 4; ++component) buffer.Put("g_clip_rect", 4 * component, (component < 2) ? -1e30f : 1e30f);
+    // The screen size the target's (the OIT lists' heads at y x size.x + x and their budget, the screen's UV from vPos).
+    for (const auto& [offset, value] : std::array<std::pair<UINT, float>, 4>{{{0, W}, {4, H}, {8, 1.f / W}, {12, 1.f / H}}}) {
+      buffer.Put("g_screen_size", offset, value);
+    }
     // The sun shines down (the light's direction y < 0: an up-facing surface is sun-lit, -sun_direction . n > 0; the
     // water's sun glint runs only there).
     for (const char* name : {"sun_direction", "g_shadow_light_direction"}) {
-      buffer.Put(name, 0, 0.3f);
-      buffer.Put(name, 4, -0.85f);
-      buffer.Put(name, 8, 0.4f);
+      for (UINT component = 0; component < 3; ++component) buffer.Put(name, 4 * component, SUN[component]);
     }
     buffer.bytes.resize(std::max<size_t>(16, (buffer.bytes.size() + 15) / 16 * 16));
     const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(buffer.bytes.size()), .Usage = D3D11_USAGE_DEFAULT,
@@ -408,6 +737,8 @@ std::vector<float> Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atla
     device->CreateBuffer(&desc, &init, &made.back());
     context->PSSetConstantBuffers(buffer.slot, 1, made.back().GetAddressOf());
   }
+  // A row with render targets and UAVs both: none in the census (its UAV slots would follow the targets).
+  if (uav_count != 0 && frame.targets != 0) return {};
   D3D11_TEXTURE2D_DESC desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
                                .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
   std::vector<ComPtr<ID3D11Texture2D>> textures(frame.targets);
@@ -424,14 +755,21 @@ std::vector<float> Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atla
   for (size_t index = 0; index < views.size(); ++index) raw_views[index] = views[index].Get();
   context->PSSetShaderResources(0, static_cast<UINT>(raw_views.size()), raw_views.data());
   context->PSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
-  context->OMSetRenderTargets(frame.targets, raw_targets.data(), nullptr);
+  if (uav_count != 0) {
+    std::array<ID3D11UnorderedAccessView*, D3D11_PS_CS_UAV_REGISTER_COUNT> raw_uavs = {};
+    for (size_t slot = 0; slot < uavs.size(); ++slot) raw_uavs[slot] = uavs[slot].Get();
+    const std::array<UINT, D3D11_PS_CS_UAV_REGISTER_COUNT> counts = {};
+    context->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, uav_count, raw_uavs.data(), counts.data());
+  } else {
+    context->OMSetRenderTargets(frame.targets, raw_targets.data(), nullptr);
+  }
   const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(W), .Height = static_cast<float>(H), .MaxDepth = 1.f};
   context->RSSetViewports(1, &viewport);
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(frame.vertex_shader.Get(), nullptr, 0);
   context->PSSetShader(shader, nullptr, 0);
-  context->Draw(3, 0);
-  std::vector<float> values;
+  context->Draw(frame.vertices, 0);
+  Values values;
   desc.Usage = D3D11_USAGE_STAGING;
   desc.BindFlags = 0;
   desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -441,32 +779,99 @@ std::vector<float> Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atla
     context->CopyResource(staging.Get(), textures[index].Get());
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
-    const size_t at = values.size();
-    values.resize(at + (size_t{W} * H * 4));
+    const size_t at = values.floats.size();
+    values.floats.resize(at + (size_t{W} * H * 4));
     for (UINT y = 0; y < H; ++y) {
-      std::memcpy(values.data() + at + (size_t{y} * W * 4), static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch), W * 16);
+      std::memcpy(values.floats.data() + at + (size_t{y} * W * 4), static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch), W * 16);
     }
     context->Unmap(staging.Get(), 0);
+  }
+  // The UAVs' words. A counter's buffer: its count, then its elements as a set (sorted). The linked lists (a raw heads
+  // buffer and a 12-byte node buffer with its counter, 6FB93650: {colour, depth << 8 | alpha, next}): each pixel's list
+  // length and its nodes' colour and depth words as a set, or its head where it has no node (empty, past the budget).
+  const auto count_of = [](ID3D11UnorderedAccessView* view) -> uint32_t {
+    const D3D11_BUFFER_DESC count_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Buffer> count;
+    if (FAILED(device->CreateBuffer(&count_desc, nullptr, &count))) return UINT32_MAX;
+    context->CopyStructureCount(count.Get(), 0, view);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (FAILED(context->Map(count.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return UINT32_MAX;
+    const uint32_t value = *static_cast<const uint32_t*>(mapped.pData);
+    context->Unmap(count.Get(), 0);
+    return value;
+  };
+  UINT heads_slot = UINT32_MAX;
+  UINT nodes_slot = UINT32_MAX;
+  UINT bound = 0;
+  for (UINT slot = 0; slot < uav_count; ++slot) {
+    if (!uavs[slot]) continue;
+    ++bound;
+    if (uav_types[slot] == D3D_SIT_UAV_RWBYTEADDRESS) heads_slot = slot;
+    if (uav_types[slot] == D3D_SIT_UAV_RWSTRUCTURED_WITH_COUNTER && uav_strides[slot] == 12) nodes_slot = slot;
+  }
+  if (bound == 2 && heads_slot != UINT32_MAX && nodes_slot != UINT32_MAX) {
+    const auto heads = ReadWords(uav_resources[heads_slot].Get());
+    const auto nodes = ReadWords(uav_resources[nodes_slot].Get());
+    const uint32_t allocated = count_of(uavs[nodes_slot].Get());
+    if (heads.size() < size_t{W} * H || allocated == UINT32_MAX) return {};
+    const uint32_t kept = std::min<uint32_t>(allocated, static_cast<uint32_t>(nodes.size() / 3));
+    for (size_t pixel = 0; pixel < size_t{W} * H; ++pixel) {
+      std::vector<std::pair<uint32_t, uint32_t>> list;
+      for (uint32_t node = heads[pixel]; node < kept && list.size() < 64; node = nodes[(size_t{node} * 3) + 2]) {
+        list.emplace_back(nodes[size_t{node} * 3], nodes[(size_t{node} * 3) + 1]);
+      }
+      std::ranges::sort(list);
+      values.words.push_back(static_cast<uint32_t>(list.size()));
+      if (list.empty()) values.words.push_back(heads[pixel]);
+      for (const auto& [colour, depth] : list) values.words.insert(values.words.end(), {colour, depth});
+    }
+  } else {
+    for (UINT slot = 0; slot < uav_count; ++slot) {
+      if (!uavs[slot]) continue;
+      auto words = ReadWords(uav_resources[slot].Get());
+      if (words.empty()) return {};
+      if (uav_types[slot] == D3D_SIT_UAV_RWSTRUCTURED_WITH_COUNTER) {
+        const uint32_t allocated = count_of(uavs[slot].Get());
+        const size_t stride = uav_strides[slot] / 4;
+        if (allocated == UINT32_MAX) return {};
+        std::vector<std::vector<uint32_t>> elements;
+        for (size_t element = 0; element < words.size() / stride; ++element) {
+          elements.emplace_back(words.begin() + static_cast<ptrdiff_t>(element * stride), words.begin() + static_cast<ptrdiff_t>((element + 1) * stride));
+        }
+        std::ranges::sort(elements);
+        values.words.push_back(allocated);
+        for (const auto& element : elements) values.words.insert(values.words.end(), element.begin(), element.end());
+      } else {
+        values.words.insert(values.words.end(), words.begin(), words.end());
+      }
+    }
   }
   context->ClearState();
   context->Flush();
   return values;
 }
 
-// Values that differ (bit for bit) and the largest difference (a NaN against a number: infinite).
+// Values that differ (bit for bit) and the largest difference (a NaN against a number, or a word: infinite).
 struct Apart {
   uint64_t values = 0;
   double largest = 0.0;
 };
 
-Apart Compare(const std::vector<float>& a, const std::vector<float>& b) {
+Apart Compare(const Values& a, const Values& b) {
   Apart apart;
-  if (a.size() != b.size() || a.empty()) return {.values = UINT64_MAX, .largest = INFINITY};
-  for (size_t at = 0; at < a.size(); ++at) {
-    if (std::memcmp(&a[at], &b[at], 4) == 0) continue;
+  if (a.floats.size() != b.floats.size() || a.words.size() != b.words.size() || (a.floats.empty() && a.words.empty())) {
+    return {.values = UINT64_MAX, .largest = INFINITY};
+  }
+  for (size_t at = 0; at < a.floats.size(); ++at) {
+    if (std::memcmp(&a.floats[at], &b.floats[at], 4) == 0) continue;
     ++apart.values;
-    const double difference = (std::isnan(a[at]) || std::isnan(b[at])) ? INFINITY : std::fabs(static_cast<double>(a[at]) - b[at]);
+    const double difference = (std::isnan(a.floats[at]) || std::isnan(b.floats[at])) ? INFINITY : std::fabs(static_cast<double>(a.floats[at]) - b.floats[at]);
     apart.largest = std::max(apart.largest, difference);
+  }
+  for (size_t at = 0; at < a.words.size(); ++at) {
+    if (a.words[at] == b.words[at]) continue;
+    ++apart.values;
+    apart.largest = INFINITY;
   }
   return apart;
 }
@@ -477,7 +882,7 @@ ComPtr<ID3D11PixelShader> Shader(std::span<const uint8_t> code) {
   return shader;
 }
 
-int Warp(const std::filesystem::path& site_rows, bool all) {
+int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32_t>& only) {
   if (FAILED(D3D11CreateDevice(tw_test::Adapter(true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
                                nullptr, &context))) {
     std::printf("no WARP device: FAIL\n");
@@ -489,18 +894,37 @@ int Warp(const std::filesystem::path& site_rows, bool all) {
   sampler_desc.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
   sampler_desc.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
   device->CreateSamplerState(&sampler_desc, &comparison);
-  const auto readers = Readers(site_rows);
+  uint32_t unread = 0;
+  const auto readers = Readers(site_rows, &unread);
   int failures = 0;
-  uint32_t sites = 0, warp_rows = 0, oit = 0, census_readers = 0;
+  if (unread != 0) {
+    std::printf("site_rows.tsv: %u lines are no row (its fields changed?): FAIL\n", unread);
+    ++failures;
+  }
+  uint32_t sites = 0, warp_rows = 0, glint_rows = 0, census_readers = 0;
   std::string unproven;  // the census's readers with no site row (no site proof)
   for (const auto& row : twattila::forward_census::FORWARD_ROWS) {
     if (row.kind != twattila::forward_census::ForwardKind::READER) continue;
     ++census_readers;
     if (std::ranges::none_of(readers, [&row](const Reader& reader) { return reader.hash == row.hash; })) unproven += std::format(" {:08X}", row.hash);
   }
+  // Each row's results: run on WARP; a bar failed; each control and must-fail fired on one frame at least.
+  struct Result {
+    bool site = false;
+    bool compared = false;
+    bool bar_failed = false;
+    bool w1 = false;
+    bool w2 = false;
+    bool w2b = false;
+    bool w3 = false;
+    bool w4 = false;
+    bool w8 = false;
+  };
+  std::vector<Result> results(readers.size());
   std::set<std::string> classes;  // one row a class, set and build
-  std::map<std::string, uint32_t> per_set;  // the site rows at their site, by set
-  for (const auto& reader : readers) {
+  for (size_t reader_index = 0; reader_index < readers.size(); ++reader_index) {
+    const Reader& reader = readers[reader_index];
+    Result& result = results[reader_index];
     const auto code = ReadBytes(reader.bytes);
     if (code.empty()) {
       std::printf("  %08X: no bytes at %s: FAIL\n", reader.hash, reader.bytes.string().c_str());
@@ -515,42 +939,30 @@ int Warp(const std::filesystem::path& site_rows, bool all) {
     uint32_t patched_temps = 0;
     const auto patched_list = Instructions(patched_program.tokens, &patched_temps);
     const Scale scale = patched.empty() ? Scale{} : FindScale(patched_program.tokens, patched_list, temps);
-    // The loads before the game's first instruction: rT's four, rC's three more where t50 is declared.
+    // The loads before the game's first instruction: rT's four, rC's three more where t50 is declared (today's tint).
     bool tint = false;
     for (size_t at = 2; !patched_list.empty() && at < patched_list.front(); at += twattila::dxbc::Length(patched_program.tokens, at)) {
       tint = tint || ((patched_program.tokens[at] & 0x7FF) == 88 && patched_program.tokens[at + 2] == ambient_patch::TINT_SLOT);
     }
     const size_t loads = tint ? 7 : 4;
     const uint32_t expected = reader.ordinal;
-    const bool site = scale.ordinal != SIZE_MAX && scale.ordinal >= loads && scale.ordinal - loads == expected
-                      && scale.component == reader.component && expected < original_list.size()
-                      && std::equal(original.tokens.begin() + static_cast<ptrdiff_t>(original_list[expected]),
-                                    original.tokens.begin() + static_cast<ptrdiff_t>(original_list[expected] + twattila::dxbc::Length(original.tokens, original_list[expected])),
-                                    patched_program.tokens.begin() + static_cast<ptrdiff_t>(scale.site_at));
-    sites += site ? 1 : 0;
-    per_set[reader.set] += site ? 1 : 0;
-    if (!site) {
+    result.site = scale.ordinal != SIZE_MAX && scale.ordinal >= loads && scale.ordinal - loads == expected
+                  && scale.component == reader.component && expected < original_list.size()
+                  && std::equal(original.tokens.begin() + static_cast<ptrdiff_t>(original_list[expected]),
+                                original.tokens.begin() + static_cast<ptrdiff_t>(original_list[expected] + twattila::dxbc::Length(original.tokens, original_list[expected])),
+                                patched_program.tokens.begin() + static_cast<ptrdiff_t>(scale.site_at));
+    sites += result.site ? 1 : 0;
+    if (!result.site) {
       std::printf("  site %08X %s: S2's at %zd .%c, site_flow's ordinal %u .%c: FAIL\n", reader.hash, reader.set.c_str(),
                   scale.ordinal == SIZE_MAX ? -1 : static_cast<ptrdiff_t>(scale.ordinal - loads), "xyzw"[scale.component], expected,
                   "xyzw"[reader.component]);
       ++failures;
       continue;
     }
-    // WARP: the M rows, the comparison rows, one row a class, set and build; or all.
+    // WARP: the M rows, the comparison rows, W8's rows, one row a class, set and build; or all.
     const std::string& kind = reader.kind;
-    if (!(all || reader.m || reader.comparisons || classes.insert(kind).second)) continue;
-    Frame frame;
-    if (!MakeFrame(code, &frame)) {
-      std::printf("  %08X: no frame: FAIL\n", reader.hash);
-      ++failures;
-      continue;
-    }
-    if (frame.targets == 0) {
-      ++oit;
-      continue;
-    }
-    frame.replicate_atlas = kind.find("fetch4/") != std::string::npos;
-    ++warp_rows;
+    const bool w8_row = std::ranges::find(W8_ROWS, reader.hash) != W8_ROWS.end() || reader.hash == W8_EXTRA;
+    if (only.empty() ? !(all || reader.m || reader.comparisons || w8_row || classes.insert(kind).second) : !only.contains(reader.hash)) continue;
     const auto game = Shader(code);
     const auto ours = Shader(patched);
     const auto todays = ambient_patch::Patch(code, true, 1, true, false);
@@ -568,69 +980,133 @@ int Warp(const std::filesystem::path& site_rows, bool all) {
     const auto fail = [&](const std::string& note) {
       notes.push_back(note);
       ++failures;
+      result.bar_failed = true;
     };
-    // W1: unbound, three atlases; must fail: visibility 0.
-    for (const Atlas atlas : {Atlas::LIT, Atlas::SHADOWED, Atlas::HALF}) {
-      const Apart apart = Compare(Run(frame, ours.Get(), atlas, -1.f, true), Run(frame, game.Get(), atlas, -1.f, true));
-      if (apart.values != 0) fail(std::format("W1 atlas {}: {} values differ", static_cast<int>(atlas), apart.values));
-    }
-    const auto game_lit = Run(frame, game.Get(), Atlas::LIT, -1.f, true);
-    if (Compare(Run(frame, ours.Get(), Atlas::LIT, 1.f, true), game_lit).values == 0) fail("W1 CONTROL: t49 at visibility 0 equal");
-    // W2: in range, v = 0 on a lit atlas against the shadowed atlas; control: the inputs reach the shadow.
-    const auto game_shadowed = Run(frame, game.Get(), Atlas::SHADOWED, -1.f, true);
-    if (Compare(game_lit, game_shadowed).values == 0) {
-      // What the frame gives instead: values left at the clear (-7: discarded or unwritten), not finite, the first.
-      const auto cleared = std::ranges::count(game_lit, -7.f);
-      const auto odd = std::ranges::count_if(game_lit, [](float value) { return !std::isfinite(value); });
-      fail(std::format("W2 CONTROL: lit and shadowed atlas alike (the inputs miss the shadow: {} of {} values cleared, {} not finite, first {})",
-                       cleared, game_lit.size(), odd, game_lit.empty() ? 0.f : game_lit[0]));
-    } else if (const Apart apart = Compare(Run(frame, ours.Get(), Atlas::LIT, 1.f, true), game_shadowed); apart.values != 0) {
-      fail(std::format("W2: {} values differ", apart.values));
-    }
-    // W2b: no split, v = 0 on a lit atlas against the site set to 0; must fail: today's form (comparisons or empty).
-    const auto forced_zero = Run(frame, forced[0].Get(), Atlas::LIT, -1.f, false);
-    if (const Apart apart = Compare(Run(frame, ours.Get(), Atlas::LIT, 1.f, false), forced_zero); apart.values != 0) {
-      fail(std::format("W2b: {} values differ", apart.values));
-    }
-    const auto todays_out = Run(frame, todays_shader ? todays_shader.Get() : game.Get(), Atlas::LIT, todays_shader ? 1.f : -1.f, false);
-    if (Compare(todays_out, forced_zero).values == 0) fail(std::format("W2b CONTROL: today's {} equal", todays_shader ? "comparisons form" : "empty patch"));
-    // W3: v = 0.25, 0.5, 0.75 against the site set to v.
-    for (size_t index = 1; index < forced.size(); ++index) {
-      const float v = 0.25f * static_cast<float>(index);
-      const Apart apart = Compare(Run(frame, ours.Get(), Atlas::LIT, 1.f - v, true), Run(frame, forced[index].Get(), Atlas::LIT, -1.f, true));
-      if (apart.largest > 1e-6) fail(std::format("W3 v {}: {} values differ, at most {:.3g}", v, apart.values, apart.largest));
-    }
-    // Control: the reference moves by more than ten times W3's tolerance at v = 0.5 (W3's pass is not within its noise).
-    if (const double moved = Compare(Run(frame, forced[2].Get(), Atlas::LIT, -1.f, true), game_lit).largest; moved <= 1e-5) {
-      fail(std::format("W3 CONTROL: the reference at v 0.5 moves the lit game by {:.3g} only (<= 1e-5)", moved));
-    }
-    // W4 (the M rows): today's scale fails W3 and W1.
+    ComPtr<ID3D11PixelShader> today_scale;
     if (reader.m) {
-      const auto today = Shader(TodaysScale(patched, temps));
-      if (!today) {
+      today_scale = Shader(TodaysScale(patched, temps));
+      // A refusal at create counts as W4's failure (named).
+      if (!today_scale) {
         notes.push_back("W4: today's scale refused at create (counts as its failure)");
-      } else {
-        bool w3_fails = false;
+        result.w4 = true;
+      }
+    }
+    // W8: the reference at t50 = 0.25 and at 0 (its control), the fog's reads it kept.
+    ComPtr<ID3D11PixelShader> w8_reference, w8_reference_zero;
+    uint32_t fog_reads = 0;
+    bool sun_terms_reach = false;
+    if (w8_row) {
+      uint32_t fog_reads_zero = 0;
+      w8_reference = Shader(SunTermsTinted(code, W8_TINT, &fog_reads));
+      w8_reference_zero = Shader(SunTermsTinted(code, 0.f, &fog_reads_zero));
+      if (!w8_reference || !w8_reference_zero || fog_reads != 1 || !tint) {
+        fail(std::format("W8: reference {}, fog reads {} (want 1), today's tint {}", w8_reference ? "made" : "not made", fog_reads, tint ? "yes" : "NO"));
+      }
+    }
+    bool w4_w1 = false;
+    std::string w3_moves;  // each frame's W3 control move (named where it misses)
+    std::vector<FrameKind> frame_kinds(FRAME_KINDS.begin(), FRAME_KINDS.end());
+    for (size_t frame_index = 0; frame_index < frame_kinds.size(); ++frame_index) {
+      const FrameKind frame_kind = frame_kinds[frame_index];
+      const char* tag = FRAME_NAMES[static_cast<size_t>(frame_kind)];
+      Frame frame;
+      if (!MakeFrame(code, frame_kind, &frame)) {
+        fail(std::format("{}: no frame", tag));
+        break;
+      }
+      frame.replicate_atlas = kind.find("fetch4/") != std::string::npos;
+      result.compared = true;
+      // W1: unbound, three atlases; must fail: visibility 0.
+      std::array<Values, 3> game_at;  // LIT, SHADOWED, HALF
+      for (const Atlas atlas : {Atlas::LIT, Atlas::SHADOWED, Atlas::HALF}) {
+        game_at[static_cast<size_t>(atlas)] = Run(frame, game.Get(), atlas, -1.f, true);
+        const Apart apart = Compare(Run(frame, ours.Get(), atlas, -1.f, true), game_at[static_cast<size_t>(atlas)]);
+        if (apart.values != 0) fail(std::format("W1 {} atlas {}: {} values differ", tag, static_cast<int>(atlas), apart.values));
+      }
+      const Values& game_lit = game_at[static_cast<size_t>(Atlas::LIT)];
+      const Values& game_shadowed = game_at[static_cast<size_t>(Atlas::SHADOWED)];
+      const auto ours_zero = Run(frame, ours.Get(), Atlas::LIT, 1.f, true);
+      result.w1 = result.w1 || Compare(ours_zero, game_lit).values != 0;
+      // W2: in range, v = 0 on a lit atlas against the shadowed atlas; control: the inputs reach the shadow.
+      if (Compare(game_lit, game_shadowed).values != 0) {
+        result.w2 = true;
+        if (const Apart apart = Compare(ours_zero, game_shadowed); apart.values != 0) fail(std::format("W2 {}: {} values differ", tag, apart.values));
+      }
+      // W2b: no split, v = 0 on a lit atlas against the site set to 0; must fail: today's form (comparisons or empty).
+      const auto forced_zero = Run(frame, forced[0].Get(), Atlas::LIT, -1.f, false);
+      if (const Apart apart = Compare(Run(frame, ours.Get(), Atlas::LIT, 1.f, false), forced_zero); apart.values != 0) {
+        fail(std::format("W2b {}: {} values differ", tag, apart.values));
+      }
+      const auto todays_out = Run(frame, todays_shader ? todays_shader.Get() : game.Get(), Atlas::LIT, todays_shader ? 1.f : -1.f, false);
+      result.w2b = result.w2b || Compare(todays_out, forced_zero).values != 0;
+      // W3: v = 0.25, 0.5, 0.75 against the site set to v.
+      std::array<Values, 4> forced_out;
+      for (size_t index = 1; index < forced.size(); ++index) {
+        const float v = 0.25f * static_cast<float>(index);
+        forced_out[index] = Run(frame, forced[index].Get(), Atlas::LIT, -1.f, true);
+        const Apart apart = Compare(Run(frame, ours.Get(), Atlas::LIT, 1.f - v, true), forced_out[index]);
+        if (apart.largest > 1e-6) fail(std::format("W3 {} v {}: {} values differ, at most {:.3g}", tag, v, apart.values, apart.largest));
+      }
+      // Control: the reference moves by more than ten times W3's tolerance at v = 0.5 (W3's pass is not within its noise).
+      const Apart move = Compare(forced_out[2], game_lit);
+      w3_moves += std::format(" {} {:.3g} ({} values)", tag, move.largest, move.values);
+      result.w3 = result.w3 || move.largest > 1e-5;
+      // W4 (the M rows): today's scale fails W3 (and W1, noted).
+      if (today_scale) {
         for (size_t index = 1; index < forced.size(); ++index) {
           const float v = 0.25f * static_cast<float>(index);
-          w3_fails = w3_fails || Compare(Run(frame, today.Get(), Atlas::LIT, 1.f - v, true), Run(frame, forced[index].Get(), Atlas::LIT, -1.f, true)).largest > 1e-6;
+          result.w4 = result.w4 || Compare(Run(frame, today_scale.Get(), Atlas::LIT, 1.f - v, true), forced_out[index]).largest > 1e-6;
         }
-        const bool w1_fails = Compare(Run(frame, today.Get(), Atlas::LIT, -1.f, true), game_lit).values != 0;
-        if (!w3_fails) fail("W4: today's scale passes W3");
-        notes.push_back(std::format("W4: today's scale fails W3 {}, W1 {}", w3_fails ? "yes" : "NO", w1_fails ? "yes" : "no"));
+        w4_w1 = w4_w1 || Compare(Run(frame, today_scale.Get(), Atlas::LIT, -1.f, true), game_lit).values != 0;
       }
+      // W8: today's every-read tint (S2's patch, visibility 1, t50 = 0.25) against the reference.
+      if (w8_reference && w8_reference_zero) {
+        if (const Apart apart = Compare(Run(frame, w8_reference_zero.Get(), Atlas::LIT, -1.f, true), game_lit); apart.values != 0) {
+          fail(std::format("W8 {}: the reference at t50 0 differs from the game in {} values", tag, apart.values));
+        }
+        const auto reference = Run(frame, w8_reference.Get(), Atlas::LIT, -1.f, true);
+        sun_terms_reach = sun_terms_reach || Compare(reference, game_lit).values != 0;
+        result.w8 = result.w8 || Compare(Run(frame, ours.Get(), Atlas::LIT, 0.f, true, W8_TINT), reference).largest > 1e-3;
+      }
+      // GLINT and RESEED after the three on a row whose controls they left blind.
+      const bool fired = result.w1 && result.w2 && result.w2b && result.w3 && (!w8_row || result.w8) && (!reader.m || result.w4);
+      if (frame_index + 1 == FRAME_KINDS.size() && !fired) {
+        frame_kinds.insert(frame_kinds.end(), {FrameKind::GLINT, FrameKind::RESEED});
+        ++glint_rows;
+      }
+    }
+    if (!result.compared) continue;
+    ++warp_rows;
+    // The controls and must-fails on no frame: named (each a failure).
+    const auto missed = [&](bool fired, const std::string& note) {
+      if (fired) return;
+      notes.push_back(note);
+      ++failures;
+    };
+    missed(result.w1, "W1 CONTROL: t49 at visibility 0 equal");
+    missed(result.w2, "W2 CONTROL: lit and shadowed atlas alike");
+    missed(result.w2b, std::format("W2b CONTROL: today's {} equal", todays_shader ? "comparisons form" : "empty patch"));
+    missed(result.w3, "W3 CONTROL: the reference at v 0.5 moves the lit game by 1e-5 or less (at most:" + w3_moves + ")");
+    if (reader.m) {
+      missed(result.w4, "W4: today's scale passes W3");
+      notes.push_back(std::format("W4: today's scale fails W3 {}, W1 {}", result.w4 ? "yes" : "NO", w4_w1 ? "yes" : "no"));
+    }
+    if (w8_row) {
+      missed(result.w8, "W8 MUST-FAIL: today's every-read tint within 1e-3 of the reference");
+      notes.push_back(std::format("W8: today's tint {}, the sun terms' tint reaches the outputs {}", result.w8 ? "differs" : "EQUAL", sun_terms_reach ? "yes" : "no"));
     }
     std::string text = notes.empty() ? "W1 W2 W2b W3 pass" : "";
     for (const auto& note : notes) text += note + "; ";
-    std::printf("  %08X %s%s%s: %s\n", reader.hash, reader.m ? "M " : "", reader.comparisons ? "cmp " : "", kind.c_str(), text.c_str());
+    std::printf("  %08X %s%s%s%s%s: %s\n", reader.hash, reader.m ? "M " : "", reader.comparisons ? "cmp " : "", w8_row ? "W8 " : "", kind.c_str(),
+                reader.loads_with_tdd ? "" : " (not with TDD)", text.c_str());
   }
   // Every reader of the census (forward_census_rows.h, both sets) needs its site row; every site row is a census reader
-  // of its own set.
+  // of its own set and loaded set.
   for (const auto& reader : readers) {
     const auto row = std::ranges::lower_bound(twattila::forward_census::FORWARD_ROWS, reader.hash, {}, &twattila::forward_census::ForwardRow::hash);
     if (row == twattila::forward_census::FORWARD_ROWS.end() || row->hash != reader.hash || row->kind != twattila::forward_census::ForwardKind::READER
-        || (row->set == twattila::forward_census::ForwardSet::TDD) != (reader.set == "TDD")) {
-      std::printf("  site row %08X %s: no reader of that set in the census: FAIL\n", reader.hash, reader.set.c_str());
+        || (row->set == twattila::forward_census::ForwardSet::TDD) != (reader.set == "TDD") || row->loads_with_tdd != reader.loads_with_tdd) {
+      std::printf("  site row %08X %s: no reader of that set and loaded set in the census: FAIL\n", reader.hash, reader.set.c_str());
       ++failures;
     }
   }
@@ -638,10 +1114,78 @@ int Warp(const std::filesystem::path& site_rows, bool all) {
     std::printf("Site proof: %zu of the census's %u readers have no site row: FAIL:%s\n", unproven.size() / 9, census_readers, unproven.c_str());
     ++failures;
   }
-  std::printf("Site: %u of %u census readers at site_flow.py's site (%zu site rows;", sites, census_readers, readers.size());
-  for (const auto& [set, count] : per_set) std::printf(" %s %u", set.c_str(), count);
-  std::printf(")\n");
-  std::printf("WARP: %u rows (%u OIT rows without a render target not compared)\n", warp_rows, oit);
+  // By loaded set: its rows, sites, rows compared, bar failures and each must-fail's rows that fired; with `all` each
+  // must-fail held to section 8's count, the rows it misses named.
+  const auto in_set = [](const Reader& reader, size_t set) {
+    return (set == VANILLA_SET) ? reader.set == "VANILLA" : (set == TDD_SET) ? reader.loads_with_tdd : true;
+  };
+  for (size_t set = 0; set < LOADED_SETS; ++set) {
+    MustFailCounts rows, fired;
+    uint32_t set_sites = 0, compared = 0, bar_failed = 0, w2 = 0, w3 = 0;
+    std::array<std::string, 6> misses;  // W1, W2b comparisons, W2b empty, W4, W8, W8 extra
+    for (size_t index = 0; index < readers.size(); ++index) {
+      const Reader& reader = readers[index];
+      const Result& result = results[index];
+      if (!in_set(reader, set)) continue;
+      const bool w8_row = std::ranges::find(W8_ROWS, reader.hash) != W8_ROWS.end();
+      const std::string hash = std::format(" {:08X}", reader.hash);
+      set_sites += result.site ? 1 : 0;
+      compared += result.compared ? 1 : 0;
+      bar_failed += result.bar_failed ? 1 : 0;
+      w2 += result.w2 ? 1 : 0;
+      w3 += result.w3 ? 1 : 0;
+      ++rows.readers;
+      fired.readers += result.w1 ? 1 : 0;
+      if (!result.w1) misses[0] += hash;
+      if (reader.comparisons) {
+        ++rows.comparisons;
+        fired.comparisons += result.w2b ? 1 : 0;
+        if (!result.w2b) misses[1] += hash;
+      } else {
+        ++rows.others;
+        fired.others += result.w2b ? 1 : 0;
+        if (!result.w2b) misses[2] += hash;
+      }
+      if (reader.m) {
+        ++rows.m;
+        fired.m += result.w4 ? 1 : 0;
+        if (!result.w4) misses[3] += hash;
+      }
+      if (w8_row) {
+        ++rows.w8;
+        fired.w8 += result.w8 ? 1 : 0;
+        if (!result.w8) misses[4] += hash;
+      }
+      if (reader.hash == W8_EXTRA) {
+        ++rows.w8_extra;
+        fired.w8_extra += result.w8 ? 1 : 0;
+        if (!result.w8) misses[5] += hash;
+      }
+    }
+    const MustFailCounts& design = DESIGN_COUNTS[set];
+    std::printf("%s: %u readers (%u at their site), %u compared on WARP, %u with a bar failure; W2 control %u, W3 control %u\n", SET_NAMES[set],
+                rows.readers, set_sites, compared, bar_failed, w2, w3);
+    const std::array<std::tuple<const char*, uint32_t, uint32_t, uint32_t>, 6> lines = {{
+        {"W1 must-fail (t49 at visibility 0)", fired.readers, rows.readers, design.readers},
+        {"W2b must-fail (today's comparisons form)", fired.comparisons, rows.comparisons, design.comparisons},
+        {"W2b must-fail (today's empty patch)", fired.others, rows.others, design.others},
+        {"W4 must-fail (today's scale fails W3)", fired.m, rows.m, design.m},
+        {"W8 must-fail (today's every-read tint)", fired.w8, rows.w8, design.w8},
+        {"W8 extra 2E9F5935", fired.w8_extra, rows.w8_extra, design.w8_extra},
+    }};
+    for (size_t line = 0; line < lines.size(); ++line) {
+      const auto& [name, fires, set_rows, count] = lines[line];
+      // The site rows' own count of the set against section 8's; with `all` the must-fail on each of them.
+      const bool rows_differ = set_rows != count;
+      const bool short_of = all && fires != count;
+      std::printf("  %s: fires on %u of %u rows (section 8: %u)%s%s\n", name, fires, set_rows, count, rows_differ ? ": the set's rows differ from section 8: FAIL" : "",
+                  short_of ? std::format(": FAIL, missed:{}", misses[line]).c_str() : "");
+      failures += (rows_differ || short_of) ? 1 : 0;
+    }
+  }
+  std::printf("Site: %u of %u census readers at site_flow.py's site (%zu site rows)\n", sites, census_readers, readers.size());
+  std::printf("WARP: %u rows on %zu frames each, the glint and reseed frames on %u of them\n", warp_rows, FRAME_KINDS.size(), glint_rows);
+  std::printf("W8's bar (S3's fog skip equal to the reference): not run (no S3 in this tree)\n");
   std::printf("S2 WARP: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
   return failures == 0 ? 0 : 1;
 }
@@ -654,7 +1198,15 @@ int main(int argc, char** argv) {
   const std::filesystem::path repo = argv[1], dumps = argv[2], golden_path = argv[3];
   const std::string mode = argv[4];
 #ifdef PATCH_END_SITE
-  if (mode == "warp") return Warp(golden_path, argc > 5 && std::string(argv[5]) == "all");
+  if (mode == "warp") {
+    // "all", "design" or "rows:<hash>,<hash>" (those rows alone on WARP: a look at a row, its per-set counts short).
+    const std::string scope = argc > 5 ? argv[5] : "design";
+    std::set<uint32_t> only;
+    if (scope.starts_with("rows:")) {
+      for (const auto part : std::views::split(std::string_view(scope).substr(5), ',')) only.insert(std::stoul(std::string(part.begin(), part.end()), nullptr, 16));
+    }
+    return Warp(golden_path, scope == "all", only);
+  }
 #endif
   const std::string attila_rt = ReadText(repo / "src/games/twattila/rt_scene.hpp");
   std::vector<Row> rows;
