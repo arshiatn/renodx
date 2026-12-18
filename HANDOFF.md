@@ -881,6 +881,7 @@
 - [x] 12-18 13:4x: R-2269: g1_code_1218 built + bars pass; review then merge; R-2270: FIL 64 % GOOD vs MIG 10 %; Q1 / Q2 to ATN; R-2226: G-ALL rulings + rev 2 lane; R-2246: Opus check running Owner: coord.
 - [x] 12-18 14:0x: R-2264: rev 10.2 c6218b91; glance R-2271 queued first Owner: coord.
 - [x] 12-18 14:0x: R-2272: add5 51e351be; model 75 / 75 flaws; Opus check queued Owner: coord.
+- [x] 12-18 14:1x: R-2273: S3 exit 0 x27; can't-fail controls replaced by a patch mutant (named) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
