@@ -918,6 +918,7 @@
 - [x] 12-18 16:5x: R-2316: G1 round 2 89aa80407; review queued; R-2310: AO RR gate running Owner: coord.
 - [x] 12-18 17:0x: R-2311: Steam F12 start tonight (prep queued); R-2316: constants by shader reading Owner: coord.
 - [x] 12-18 17:0x: R-2311: Steam F12 prep running; R-2315: FROZEN_1218d check running; R-2307: rev 2.2 writer running Owner: coord.
+- [x] 12-18 17:0x: R-2316: sun sweep, not one value Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
