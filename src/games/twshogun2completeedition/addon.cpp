@@ -2055,7 +2055,9 @@ void BuildRuntimeData() {
              "Outlines can shimmer a little more.",
              off_on, [] { return shader_injection.ssao_mode != 0.f && ao_filter_rows.temporal != 0.f; }),
       choice("ssao_denoise", &ao_filter_rows.denoise, 0.f, "Denoiser (Experimental)", ao_section,
-             "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.", off_on, ao_on),
+             "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.\n"
+             "Not used under Ray Reconstruction.",
+             off_on, ao_on),
       twattila::graphics_page::EmptyLine(ao_section),
       new Setting{
           .value_type = SettingValueType::BUTTON,
@@ -2099,12 +2101,15 @@ void BuildRuntimeData() {
       choice("LightBounceTemporal", &shader_injection.light_bounce_temporal, 1.f, "Temporal Smoothing", gi_section,
              "Averages the last frames: much less noise. Off: the noise stands still.", off_on, gi_on),
       choice("LightBounceDenoise", &shader_injection.light_bounce_denoise, 1.f, "Denoiser", gi_section,
-             "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.", off_on, gi_on),
+             "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.\n"
+             "Not used under Ray Reconstruction.",
+             off_on, gi_on),
       amount("LightBounceMultiBounce", &shader_injection.light_bounce_multi_bounce, 0.f, "Multi-Bounce", gi_section,
              "Bounced light bounces again: fuller light in deep shadows and narrow streets. Almost free.", 0.f, 1.f, "%.2f", gi_on),
       choice("LightBounceCheckerboard", &shader_injection.light_bounce_checkerboard, 1.f, "Checkerboard", gi_section,
              "Half the screen traced each frame, the rest kept from the last frames.\n"
-             "About 2x faster; can lag a little behind fast motion.",
+             "About 2x faster; can lag a little behind fast motion.\n"
+             "Not used under Ray Reconstruction.",
              off_on, [] { return shader_injection.light_bounce_strength > 0.f && shader_injection.light_bounce_temporal != 0.f; }),
       choice("LightBounceBackFace", &shader_injection.light_bounce_backface, 0.f, "Back-Face Rejection (Experimental)", gi_section,
              "Ignores light from surfaces seen from behind. Heavier; not always better.", off_on, gi_on),

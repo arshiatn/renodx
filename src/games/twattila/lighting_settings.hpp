@@ -307,8 +307,12 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
                "Keeps Temporal Smoothing's old shading off outlines (no thin halos).\n"
                "Outlines can shimmer a little more.",
                [data] { return data->ssao_mode >= 1.f && data->ssao_temporal != 0.f; }),
+        // ao_filter.hpp Update leaves the AO's noise to Ray Reconstruction; ao_pass.hpp's own targets (AO_SCALES) keep
+        // their denoiser under it.
         toggle("ssao_denoise", &data->ssao_denoise, "Denoiser", AO_SECTION,
-               "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.", ao_enabled),
+               std::string("Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.")
+                   + (AO_SCALES ? "" : "\nNot used under Ray Reconstruction."),
+               ao_enabled),
     });
   }
   settings->insert(settings->end(), {
@@ -404,7 +408,9 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
       toggle("light_bounce_temporal", &data->light_bounce_temporal, "Temporal Smoothing", GI_SECTION,
              "Averages the last frames: much less noise. Off: the noise stands still.", gi_enabled),
       toggle("light_bounce_denoise", &data->light_bounce_denoise, "Denoiser", GI_SECTION,
-             "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.", gi_enabled),
+             "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.\n"
+             "Not used under Ray Reconstruction.",
+             gi_enabled),
       new Setting{
           .key = "light_bounce_multi_bounce",
           .binding = &data->light_bounce_multi_bounce,
@@ -418,7 +424,8 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
       },
       toggle("light_bounce_checkerboard", &data->light_bounce_checkerboard, "Checkerboard", GI_SECTION,
              "Half the screen traced each frame, the rest kept from the last frames.\n"
-             "About 2x faster; can lag a little behind fast motion.",
+             "About 2x faster; can lag a little behind fast motion.\n"
+             "Not used under Ray Reconstruction.",
              [data, traced] {
                return data->light_bounce_strength > 0.f && data->light_bounce_temporal != 0.f && !(traced && traced());
              }),

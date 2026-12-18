@@ -1139,7 +1139,8 @@ void BuildRuntimeData() {
           .default_value = 1.f,
           .label = "Light Bounce Denoiser",
           .section = "Light Bounce",
-          .tooltip = "Smooths the bounce along surfaces (less noise, never across edges).",
+          .tooltip = "Smooths the bounce along surfaces (less noise, never across edges).\n"
+                     "Not used under Ray Reconstruction.",
           .is_enabled = [] { return shader_injection.light_bounce > 0.f; },
       },
       new renodx::utils::settings::Setting{
@@ -1161,7 +1162,8 @@ void BuildRuntimeData() {
           .label = "Light Bounce Checkerboard (Experimental)",
           .section = "Light Bounce",
           .tooltip = "Half the screen traced each frame, the rest kept from the last frames.\n"
-                     "About 2x faster; can lag a little behind fast motion. Not with the ray-traced Light Bounce.",
+                     "About 2x faster; can lag a little behind fast motion. Not with the ray-traced Light Bounce.\n"
+                     "Not used under Ray Reconstruction.",
           .labels = {"Off", "On"},
           .is_enabled = [] { return shader_injection.light_bounce > 0.f && shader_injection.light_bounce_temporal != 0.f; },
       },
