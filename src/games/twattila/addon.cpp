@@ -1626,6 +1626,9 @@ constexpr std::array<uint32_t, 1> RENDER_SCALE_VERTEX_SHADERS = {
 // mapper: the depth stretched to the display's size for them below 100%.
 constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0x2823783C, 0xF1CA8DC6, 0x59A0821D, 0x23C7B5C0};
 
+// The four shadowless foliage skins (592DA747, D40229F1, 0969A752, B8693711) read the sky sheen's cube at the reflection
+// before the cube at the normal: their diffuse ambient is at the second read (screen_space_shadows::PatchAmbient).
+using twattila::light_bounce::AMBIENT_SECOND_CUBE;
 constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0x4816852C, .standard = true},
     {.shader_hash = 0x73310E1D, .standard = true},
@@ -1645,12 +1648,12 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0x085807B8},
     {.shader_hash = 0x23E4B7D8},
     {.shader_hash = 0x39BCCAB9},
-    {.shader_hash = 0x592DA747, .lighting_slot = 1},
+    {.shader_hash = 0x592DA747, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},
     {.shader_hash = 0x6202730B},
     {.shader_hash = 0x94E77C68},
     {.shader_hash = 0xBA04D236},
     {.shader_hash = 0xCC911898},
-    {.shader_hash = 0xD40229F1, .lighting_slot = 1},
+    {.shader_hash = 0xD40229F1, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},
     {.shader_hash = 0xD620D623},
     {.shader_hash = 0xDF104626},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').
@@ -1666,7 +1669,7 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0xDFCD4A25, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_highdef
     {.shader_hash = 0xE86B51A4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_lowdef
     {.shader_hash = 0xEBFFED86, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_highdef
-    {.shader_hash = 0x0969A752, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1},  // skinlm_highdef
+    {.shader_hash = 0x0969A752, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},  // skinlm_highdef
     {.shader_hash = 0x0C1E6AE3, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
     {.shader_hash = 0x1B03A9FA, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
     {.shader_hash = 0x2E104183, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
@@ -1676,7 +1679,7 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0x8D6F220D, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
     {.shader_hash = 0xB0B816EB, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
     {.shader_hash = 0xB5D97BD8, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
-    {.shader_hash = 0xB8693711, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1},  // skinlm_lowdef
+    {.shader_hash = 0xB8693711, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},  // skinlm_lowdef
     {.shader_hash = 0xCE41C3F9, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
 }};
 

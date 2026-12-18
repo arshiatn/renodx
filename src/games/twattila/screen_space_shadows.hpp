@@ -509,11 +509,13 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
 }
 
 // A sun light shader's diffuse ambient (Attila: the ambient cube at the normal, lighting_VS_PS c2-c7, the first of its
-// cube reads; the foliage ones read it again at the reflection for a sky sheen, which stays) x (1 - t51's texel 0 x):
-// after its cube's last step (the second mad after the movc of c7 / c6)
+// cube reads; the foliage ones read it again at the reflection for a sky sheen, which stays; `final_sites`
+// light_bounce::AMBIENT_SECOND_CUBE: the second read, where the sheen's comes first) x (1 - t51's texel 0 x): after its
+// cube's last step (the second mad after the movc of c7 / c6)
 //   ld rA.x, l(0, 0, 0, 0), t51.xyzw / mad rA.x, rA.x, l(-1), l(1) / mul rC.xyz, rC.xyzx, rA.xxxx
-// with rA one more temp and t51 declared. Path-Traced Ambient binds a texel of 1 there (the paths bring the ambient), the
-// game's ambient otherwise. `foliage`: the foliage shaders' (their ambient 0.6 or 0.8 of the others', and the sheen).
+// with rA one more temp and t51 declared (or on the three components that mad writes, read in place: mul rC.yzw,
+// rC.yyzw, rA.xxxx). Path-Traced Ambient binds a texel of 1 there (the paths bring the ambient), the game's ambient
+// otherwise. `foliage`: the foliage shaders' (their ambient 0.6 or 0.8 of the others', and the sheen).
 // Empty: no such cube read.
 // `final_sites` above 0 (Warhammer III, its count per shader): the cube is only one way there (spherical harmonics first, its
 // probes' Global Illumination over either), and that second mad is inside one of them. Instead where they all end,
@@ -563,8 +565,9 @@ inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* fo
   };
   constexpr uint32_t XYZX = 0x24, XYZW = 0xE4, XXXX = 0x00, WXYZ = 0x93;
   size_t temps_at = 0;
-  size_t cube_at = 0;    // the movc reading c7 / c6
-  size_t mads = 0;       // after it
+  size_t cube_reads = 0;  // the movcs reading c7 / c6 so far
+  size_t cube_at = 0;     // the one whose site it is
+  size_t mads = 0;        // after it
   // After the cube's last step, or `final_sites` places: where, the ambient's temp, its components and their read.
   struct Site {
     size_t at;
@@ -575,9 +578,12 @@ inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* fo
   std::vector<Site> sites;
   const bool after_harmonics = final_sites >= light_bounce::AMBIENT_AFTER_HARMONICS_Z;
   const uint32_t harmonics_component = (final_sites == light_bounce::AMBIENT_AFTER_HARMONICS_Z) ? 2u : 1u;
+  // Attila's form: one site, after the first or (AMBIENT_SECOND_CUBE) the second cube read.
+  const bool cube_site = final_sites == 0 || final_sites == light_bounce::AMBIENT_SECOND_CUBE;
+  const size_t cube_read = (final_sites == light_bounce::AMBIENT_SECOND_CUBE) ? 2 : 1;
   size_t harmonics_depth = 0;  // inside the harmonics' if (its nesting)
   bool harmonics_seen = false;
-  for (size_t at = 2; at < tokens.size() && (final_sites != 0 || sites.empty());) {
+  for (size_t at = 2; at < tokens.size() && (!cube_site || sites.empty());) {
     const uint32_t opcode = tokens[at] & 0x7FF;
     const size_t length = dxbc::Length(tokens, at);
     if (length == 0) return {};
@@ -611,7 +617,7 @@ inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* fo
       at = next;
       continue;
     }
-    if (final_sites != 0) {
+    if (!cube_site) {
       const size_t next = at + length;
       if (opcode == OP_MOVC && length == 9 && next + 2 < tokens.size() && (tokens[next] & 0x7FF) == OP_MUL) {
         const uint32_t irradiance = tokens[at + 2];
@@ -643,18 +649,32 @@ inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* fo
       const auto reads = [&](const dxbc::Operand& operand, uint32_t index) {
         return operand.type == TYPE_CONSTANT_BUFFER && !operand.relative && operand.index[0] == lighting_slot && operand.index[1] == index;
       };
-      if (count == 4 && reads(operands[2], 7) && reads(operands[3], 6)) cube_at = at;
+      if (count == 4 && reads(operands[2], 7) && reads(operands[3], 6)) {
+        ++cube_reads;
+        if (cube_reads == cube_read) {
+          cube_at = at;
+        }
+      }
     } else if (opcode == OP_MAD && cube_at != 0 && ++mads == 2) {
       dxbc::Operand dest;
-      if (dxbc::ParseOperand(tokens, operand_at, at + length, &dest) == 0 || dest.type != TYPE_TEMP || dest.mode != 0 || dest.relative
-          || (dest.select & 0b0111) != 0b0111) {
+      if (dxbc::ParseOperand(tokens, operand_at, at + length, &dest) == 0 || dest.type != TYPE_TEMP || dest.mode != 0 || dest.relative) {
         return {};
       }
-      sites.push_back({at + length, dest.index[0], 0b0111, XYZX});
+      // The cube's colour in rC.xyz (of rC.xyzw too), else in the three components the mad writes (rC.yzw, rC.xzw), read
+      // in place in fxc's form (the other component reads the first: rC.yyzw).
+      const uint32_t mask = ((dest.select & 0b0111) == 0b0111) ? 0b0111u : (dest.select & 0xFu);
+      if (std::popcount(mask) != 3) return {};
+      const uint32_t first = static_cast<uint32_t>(std::countr_zero(mask));
+      uint32_t swizzle = 0;
+      for (uint32_t component = 0; component < 4; ++component) {
+        const uint32_t read = (((mask >> component) & 1u) != 0) ? component : first;
+        swizzle |= read << (2 * component);
+      }
+      sites.push_back({at + length, dest.index[0], mask, swizzle});
     }
     at += length;
   }
-  if (temps_at == 0 || sites.size() != (after_harmonics ? 1u : std::max(final_sites, 1u))) return {};
+  if (temps_at == 0 || sites.size() != ((cube_site || after_harmonics) ? 1u : final_sites)) return {};
   const uint32_t temp = tokens[temps_at + 1];
   constexpr uint32_t MINUS_ONE = 0xBF800000, ONE = 0x3F800000;
   const std::array<uint32_t, 2> taken = masked(temp, 0b0001);

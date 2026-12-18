@@ -1,0 +1,928 @@
+// R-2019 (PA / PA2): screen_space_shadows::PatchAmbient's site in the Total War sun light shaders, on WARP (D3D11).
+// tests.exe <repo> <dumps folder> <base folder>
+// run.ps1 copies Patch / PatchAmbient out of this tree (ambient_patch) and out of -Base (ambient_patch_base: the code
+// before the fix) into ambient_patch.h, and -Base's addon.cpp of every game with a LIGHT_BOUNCE_DRAWS table into <base
+// folder>\<game>_addon.cpp.
+// 1. Bytes (CPU; PA-W5, PA2's log, PA-C2's bytes): every row of every game's table through the runtime's chain (Patch,
+//    then PatchAmbient with the row's ambient_final_sites; screen_space_shadows.hpp OnCreatePipeline), this tree's code
+//    and table against -Base's. Only the PA rows (AMBIENT_SECOND_CUBE) and the rows -Base leaves without an ambient site
+//    (PA2, each listed) may differ. The runtime logs "Its diffuse ambient patched" where PatchAmbient is not empty: the
+//    PA2 rows must (each listed), none of them with -Base.
+// 2. Draws (WARP, 3840 x 2160 R32G32B32A32_FLOAT, the _ms rows on 4-sample targets with every sample read back, lighting
+//    c11.x 1 and 0; drawn and judged in bands of BAND rows, every count summed, one shader at a time): the PA rows, the controls B6DA03C5 / 00D1F51E (Attila) and the PA2 rows. G = the game's shader,
+//    Gs = G with G-buffer 3 .x = 0, Gc = G with c2-c7 = 0; Dd = Gs - Gc; P1 / P2 / Ph = the fixed chain with t51 unbound /
+//    a texel of 1 / of 0.5 (P2s: P2 at Gs's inputs); tol = 4 x 2^-23 x (|G| + |Gs| + |Gc|) per value.
+//    W1 P1 == G bit for bit. W2 P2s == Gc bit for bit (two cube reads), P2 == Gc (one: class A). W3 |P2 - (G - Dd)| <= tol.
+//    W4 |Ph - (G - 0.5 Dd)| <= tol. One cube read (class A, no sheen): Dd = G - Gc, since its G-buffer 3 .xyz is also
+//    its sun specular's colour (the Gs form printed beside it). W3 / W4 on rows whose o0 is saturated: only values whose
+//    G, Gs and Gc lie in [0, 0.999], at least half the pixels qualifying (else a setup failure). C1 -Base's chain on the
+//    PA rows fails W2 on every pixel with Dd > 1e-4 x max(1, |Gc|) and fails W3 (prediction: its P2 and P2s are Gs
+//    within tol). C2 the controls pass W1-W4 with -Base's chain too. C3 this tree's chain with sites 0 on the PA rows
+//    fails W2 and W3.
+// Synthetic inputs (procedural, the same at every draw of a row): G-buffer 1 a normal over the sphere, 2 the colour in
+// [0, 1], 3 x / y / z / w in [0, 1] (1-3 R8G8B8A8_UNORM), 4 the depth in (0.05, 0.95) (R32_FLOAT: .x alone read); s_ssao in [0.2, 1]; the six cube colours distinct and
+// positive; g_apply_environment_specular 0 (class A's environment specular, x G-buffer 3 .xyz, left out); other
+// textures small random pictures, other constants random in [0.1, 0.9] and integers 1, the matrices a perspective and its
+// inverse. A NaN or Inf in G, Gs or Gc is a setup failure.
+// One cube read, printed beside the bars (no bar): Ph against the game's shader with c2-c7 halved, bit for bit (the patch
+// halves the cube's colour; a W4 miss there is the game's own rounding).
+// AMBIENT_SITES_HASH=<hash>[,<hash>...] (8 upper-case hex digits each): those rows' draws alone. AMBIENT_SITES_DRAWS=0:
+// the bytes alone.
+#include <windows.h>
+#include <d3d11.h>
+#include <d3d11shader.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <random>
+#include <regex>
+#include <set>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "../tw_device.hpp"
+#include "ambient_patch.h"
+
+using Microsoft::WRL::ComPtr;
+
+// The draws go band by band (scissored, BAND rows each, every metric summed): the run stays under 2 GB (12-18).
+constexpr UINT W = 3840, H = 2160, MS = 4, BAND = 120;
+static ComPtr<ID3D11Device> device;
+static ComPtr<ID3D11DeviceContext> context;
+static ComPtr<ID3D11SamplerState> point_clamp, comparison;
+static int failures = 0;
+
+static std::vector<uint8_t> ReadBytes(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(file), {}};
+}
+
+static std::string ReadText(const std::filesystem::path& path) {
+  const auto bytes = ReadBytes(path);
+  return {bytes.begin(), bytes.end()};
+}
+
+struct Row {
+  uint32_t hash = 0;
+  uint32_t sites = 0;
+};
+
+// A LIGHT_BOUNCE_DRAWS table's rows: hash and ambient_final_sites (0 where unset).
+static std::vector<Row> Rows(const std::string& text) {
+  const auto start = text.find("LIGHT_BOUNCE_DRAWS = {{");
+  if (start == std::string::npos) return {};
+  const std::string table = text.substr(start, text.find("}};", start) - start);
+  std::vector<Row> rows;
+  const std::regex row(R"(\{\.shader_hash = 0x([0-9A-F]{8})([^}]*)\})");
+  const std::regex sites(R"(\.ambient_final_sites = (\w+))");
+  for (auto found = std::sregex_iterator(table.begin(), table.end(), row); found != std::sregex_iterator(); ++found) {
+    const std::string fields = (*found)[2].str();
+    std::smatch value;
+    uint32_t final_sites = 0;
+    if (std::regex_search(fields, value, sites)) {
+      const std::string name = value[1].str();
+      final_sites = (name == "AMBIENT_AFTER_HARMONICS")     ? twattila::light_bounce::AMBIENT_AFTER_HARMONICS
+                    : (name == "AMBIENT_AFTER_HARMONICS_Z") ? twattila::light_bounce::AMBIENT_AFTER_HARMONICS_Z
+                    : (name == "AMBIENT_SECOND_CUBE")       ? twattila::light_bounce::AMBIENT_SECOND_CUBE
+                                                            : static_cast<uint32_t>(std::stoul(name));
+    }
+    rows.push_back({.hash = static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16)), .sites = final_sites});
+  }
+  return rows;
+}
+
+static std::filesystem::path Cso(const std::filesystem::path& folder, uint32_t hash) {
+  char prefix[16];
+  std::snprintf(prefix, sizeof(prefix), "0x%08X.", hash);
+  for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+    const std::string name = entry.path().filename().string();
+    if (name.starts_with(prefix) && name.find(".ps_") != std::string::npos && name.ends_with(".cso")) return entry.path();
+  }
+  return {};
+}
+
+struct Chained {
+  std::vector<uint8_t> code;  // what the runtime gives the device (the game's own when nothing patched)
+  bool ambient = false;       // PatchAmbient not empty: the runtime's "Its diffuse ambient patched"
+  bool foliage = false;
+};
+
+// The runtime's chain (screen_space_shadows.hpp OnCreatePipeline): Patch, then PatchAmbient on its result (or the code).
+static Chained Chain(const std::vector<uint8_t>& code, uint32_t colour_register, uint32_t sites, bool base) {
+  Chained chained;
+  const auto shadow = base ? ambient_patch_base::Patch(code, false, colour_register) : ambient_patch::Patch(code, false, colour_register);
+  const std::span<const uint8_t> start = shadow.empty() ? std::span<const uint8_t>(code) : std::span<const uint8_t>(shadow);
+  auto ambient = base ? ambient_patch_base::PatchAmbient(start, &chained.foliage, sites) : ambient_patch::PatchAmbient(start, &chained.foliage, sites);
+  chained.ambient = !ambient.empty();
+  if (chained.ambient) {
+    chained.code = std::move(ambient);
+  } else {
+    chained.code = shadow.empty() ? code : shadow;
+  }
+  return chained;
+}
+
+static std::string Disassembly(const std::vector<uint8_t>& code) {
+  ComPtr<ID3DBlob> text;
+  if (FAILED(D3DDisassemble(code.data(), code.size(), 0, nullptr, &text))) return {};
+  return static_cast<const char*>(text->GetBufferPointer());
+}
+
+static ComPtr<ID3DBlob> Compile(const char* source, const char* target) {
+  ComPtr<ID3DBlob> blob, errors;
+  if (FAILED(D3DCompile(source, std::strlen(source), nullptr, nullptr, nullptr, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errors))) {
+    std::printf("compile %s failed: %s\n", target, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
+    return nullptr;
+  }
+  return blob;
+}
+
+constexpr const char* VERTEX = R"(float4 main(uint id : SV_VertexID) : SV_Position {
+  const float2 corner = float2((id << 1) & 2, id & 2);
+  return float4(corner * float2(2, -2) + float2(-1, 1), 0.5, 1);
+})";
+
+// The synthetic G-buffer (per pixel and sample) and AO (per pixel).
+constexpr const char* FILL = R"(cbuffer fill : register(b0) { uint sheen_off; uint width; uint2 unused; };
+uint Hash(uint x) { x ^= x >> 17; x *= 0xed5ad4bbu; x ^= x >> 11; x *= 0xac4c1b51u; x ^= x >> 15; x *= 0x31848babu; x ^= x >> 14; return x; }
+float Unit(uint key, uint index) { return float(Hash(key * 16u + index) >> 8) * (1.0 / 16777216.0); }
+struct GBuffer { float4 normal : SV_Target0; float4 colour : SV_Target1; float4 constants : SV_Target2; float4 depth : SV_Target3; };
+GBuffer main(float4 position : SV_Position, uint sample_index : SV_SampleIndex) {
+  const uint2 pixel = uint2(position.xy);
+  const uint key = (pixel.y * width + pixel.x) * 4u + sample_index;
+  const float z = Unit(key, 0) * 2.0 - 1.0;
+  const float phi = Unit(key, 1) * 6.28318531;
+  const float r = sqrt(saturate(1.0 - z * z));
+  GBuffer o;
+  o.normal = float4(float3(r * cos(phi), z, r * sin(phi)) * 0.5 + 0.5, Unit(key, 2));
+  o.colour = float4(Unit(key, 3), Unit(key, 4), Unit(key, 5), Unit(key, 6));
+  o.constants = float4(sheen_off != 0u ? 0.0 : Unit(key, 7), Unit(key, 8), Unit(key, 9), Unit(key, 10));
+  o.depth = float4(0.05 + 0.9 * Unit(key, 11), Unit(key, 12), Unit(key, 13), Unit(key, 14));
+  return o;
+})";
+
+constexpr const char* AO = R"(cbuffer fill : register(b0) { uint sheen_off; uint width; uint2 unused; };
+uint Hash(uint x) { x ^= x >> 17; x *= 0xed5ad4bbu; x ^= x >> 11; x *= 0xac4c1b51u; x ^= x >> 15; x *= 0x31848babu; x ^= x >> 14; return x; }
+float4 main(float4 position : SV_Position) : SV_Target {
+  const uint2 pixel = uint2(position.xy);
+  return (0.2 + 0.8 * float(Hash((pixel.y * width + pixel.x) * 16u + 15u) >> 8) * (1.0 / 16777216.0)).xxxx;
+})";
+
+// Every sample of a band of a 4-sample target side by side (x * 4 + sample), bit for bit.
+constexpr const char* SAMPLES = R"(Texture2DMS<float4> source : register(t0);
+RWTexture2D<float4> target : register(u0);
+cbuffer band : register(b0) { uint first_row; uint3 unused; };
+[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
+  for (uint s = 0; s < 4; ++s) target[uint2(id.x * 4 + s, id.y)] = source.Load(int2(id.x, id.y + first_row), s);
+})";
+
+static ComPtr<ID3D11VertexShader> vertex_shader;
+static ComPtr<ID3D11PixelShader> fill_shader, ao_shader;
+static ComPtr<ID3D11ComputeShader> samples_shader;
+
+static ComPtr<ID3D11Buffer> Constants(const std::vector<uint8_t>& bytes) {
+  const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(std::max<size_t>(16, (bytes.size() + 15) / 16 * 16)), .Usage = D3D11_USAGE_DEFAULT,
+                                  .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  std::vector<uint8_t> padded(desc.ByteWidth, 0);
+  std::memcpy(padded.data(), bytes.data(), bytes.size());
+  const D3D11_SUBRESOURCE_DATA init = {.pSysMem = padded.data()};
+  ComPtr<ID3D11Buffer> buffer;
+  device->CreateBuffer(&desc, &init, &buffer);
+  return buffer;
+}
+
+struct Surface {
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11RenderTargetView> target;
+  ComPtr<ID3D11ShaderResourceView> view;
+};
+
+static Surface MakeSurface(UINT samples, DXGI_FORMAT format) {
+  const D3D11_TEXTURE2D_DESC desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = format,
+                                     .SampleDesc = {samples, 0}, .Usage = D3D11_USAGE_DEFAULT,
+                                     .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE};
+  Surface surface;
+  device->CreateTexture2D(&desc, nullptr, &surface.texture);
+  device->CreateRenderTargetView(surface.texture.Get(), nullptr, &surface.target);
+  device->CreateShaderResourceView(surface.texture.Get(), nullptr, &surface.view);
+  return surface;
+}
+
+static ComPtr<ID3D11ShaderResourceView> Picture(UINT width, UINT height, UINT layers, bool cube, uint32_t seed) {
+  std::mt19937 rng(seed);
+  std::vector<float> texels(size_t{width} * height * layers * 4);
+  for (float& value : texels) value = std::uniform_real_distribution<float>(0.f, 1.f)(rng);
+  const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = layers, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                     .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                     .MiscFlags = cube ? D3D11_RESOURCE_MISC_TEXTURECUBE : 0u};
+  std::vector<D3D11_SUBRESOURCE_DATA> init(layers);
+  for (UINT layer = 0; layer < layers; ++layer) {
+    init[layer] = {.pSysMem = texels.data() + size_t{layer} * width * height * 4, .SysMemPitch = width * 16};
+  }
+  ComPtr<ID3D11Texture2D> texture;
+  if (FAILED(device->CreateTexture2D(&desc, init.data(), &texture))) return nullptr;
+  ComPtr<ID3D11ShaderResourceView> view;
+  device->CreateShaderResourceView(texture.Get(), nullptr, &view);
+  return view;
+}
+
+static ComPtr<ID3D11ShaderResourceView> Texel(float value) {
+  const D3D11_TEXTURE2D_DESC desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT, .SampleDesc = {1, 0},
+                                     .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SUBRESOURCE_DATA init = {.pSysMem = &value, .SysMemPitch = 4};
+  ComPtr<ID3D11Texture2D> texture;
+  device->CreateTexture2D(&desc, &init, &texture);
+  ComPtr<ID3D11ShaderResourceView> view;
+  device->CreateShaderResourceView(texture.Get(), nullptr, &view);
+  return view;
+}
+
+// The G-buffer (normal, colour, constants as 8-bit unorm, the depth as a float: the game's kinds), the target and a
+// band's read-back at one sample count.
+struct Targets {
+  UINT samples = 0;
+  std::array<Surface, 4> gbuffer;
+  Surface target;
+  ComPtr<ID3D11Texture2D> side_by_side;
+  ComPtr<ID3D11UnorderedAccessView> side_by_side_uav;
+  ComPtr<ID3D11Texture2D> staging;
+};
+
+constexpr std::array<DXGI_FORMAT, 4> GBUFFER_FORMATS = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+                                                        DXGI_FORMAT_R32_FLOAT};
+
+static Targets MakeTargets(UINT samples) {
+  Targets targets{.samples = samples};
+  for (size_t channel = 0; channel < 4; ++channel) targets.gbuffer[channel] = MakeSurface(samples, GBUFFER_FORMATS[channel]);
+  targets.target = MakeSurface(samples, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  D3D11_TEXTURE2D_DESC desc = {.Width = W * samples, .Height = BAND, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                               .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+  if (samples > 1) {
+    device->CreateTexture2D(&desc, nullptr, &targets.side_by_side);
+    device->CreateUnorderedAccessView(targets.side_by_side.Get(), nullptr, &targets.side_by_side_uav);
+  }
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  device->CreateTexture2D(&desc, nullptr, &targets.staging);
+  return targets;
+}
+
+static ComPtr<ID3D11RasterizerState> scissored;
+
+// The viewport the whole target, the pixels drawn the band from `first_row` (a whole-target draw when BAND is H).
+static void SetBand(UINT first_row) {
+  const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(W), .Height = static_cast<float>(H), .MaxDepth = 1.f};
+  context->RSSetViewports(1, &viewport);
+  context->RSSetState(scissored.Get());
+  const D3D11_RECT band = {.left = 0, .top = static_cast<LONG>(first_row), .right = W, .bottom = static_cast<LONG>(first_row + BAND)};
+  context->RSSetScissorRects(1, &band);
+}
+
+static void FillDraw(ID3D11PixelShader* shader, std::span<ID3D11RenderTargetView* const> outputs, bool sheen_off, UINT first_row) {
+  const std::array<uint32_t, 4> constants = {sheen_off ? 1u : 0u, W, 0, 0};
+  std::vector<uint8_t> bytes(16);
+  std::memcpy(bytes.data(), constants.data(), 16);
+  const auto buffer = Constants(bytes);
+  context->PSSetConstantBuffers(0, 1, buffer.GetAddressOf());
+  context->OMSetRenderTargets(static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
+  SetBand(first_row);
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+  context->PSSetShader(shader, nullptr, 0);
+  context->Draw(3, 0);
+  context->ClearState();
+}
+
+// The band from `first_row`; `sheen_off`: G-buffer 3 .x = 0 (Gs's inputs). The shaders read their own pixel's G-buffer.
+static void FillGBuffer(const Targets& targets, bool sheen_off, UINT first_row) {
+  const std::array<ID3D11RenderTargetView*, 4> outputs = {targets.gbuffer[0].target.Get(), targets.gbuffer[1].target.Get(),
+                                                          targets.gbuffer[2].target.Get(), targets.gbuffer[3].target.Get()};
+  FillDraw(fill_shader.Get(), outputs, sheen_off, first_row);
+}
+
+struct Buffer {
+  UINT slot = 0;
+  std::vector<uint8_t> bytes;
+  std::vector<std::pair<std::string, UINT>> offsets;
+  void Set(const std::string& name, const std::vector<float>& values) {
+    for (const auto& [variable, offset] : offsets) {
+      if (variable == name) std::memcpy(bytes.data() + offset, values.data(), values.size() * 4);
+    }
+  }
+  void SetInteger(const std::string& name, uint32_t value) {
+    for (const auto& [variable, offset] : offsets) {
+      if (variable == name) std::memcpy(bytes.data() + offset, &value, 4);
+    }
+  }
+};
+
+// The six cube colours (c2-c7: ambient_cube_lr[2], _tb[2], _fb[2], each float3 in its own register).
+static const std::array<std::pair<const char*, std::vector<float>>, 3> CUBES = {{
+    {"ambient_cube_lr", {0.20f, 0.10f, 0.05f, 0.f, 0.06f, 0.18f, 0.09f}},
+    {"ambient_cube_tb", {0.25f, 0.22f, 0.30f, 0.f, 0.07f, 0.05f, 0.04f}},
+    {"ambient_cube_fb", {0.11f, 0.15f, 0.21f, 0.f, 0.17f, 0.08f, 0.13f}},
+}};
+
+struct Frame {
+  UINT samples = 1;
+  std::vector<Buffer> buffers;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 64> views = {};
+  std::array<ID3D11SamplerState*, 16> samplers = {};
+  std::array<UINT, 4> gbuffer_slots = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
+  UINT ao_slot = UINT_MAX;
+  std::vector<std::string> other_textures;  // random pictures
+};
+
+static bool MakeFrame(const std::vector<uint8_t>& code, Frame* frame) {
+  ComPtr<ID3D11ShaderReflection> reflection;
+  if (FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&reflection)))) return false;
+  D3D11_SHADER_DESC shader_desc = {};
+  reflection->GetDesc(&shader_desc);
+  for (UINT index = 0; index < shader_desc.InputParameters; ++index) {
+    D3D11_SIGNATURE_PARAMETER_DESC parameter = {};
+    reflection->GetInputParameterDesc(index, &parameter);
+    if (parameter.SystemValueType != D3D_NAME_POSITION && parameter.SystemValueType != D3D_NAME_SAMPLE_INDEX) return false;
+  }
+  constexpr float SX = 1.2f, SY = 1.6f, JX = 0.002f, JY = -0.003f, Z_NEAR = 0.5f, Z_FAR = 1000.f;
+  constexpr float A = Z_FAR / (Z_FAR - Z_NEAR), B = -Z_NEAR * Z_FAR / (Z_FAR - Z_NEAR);
+  const std::vector<float> perspective = {SX, 0.f, JX, 0.f, 0.f, SY, JY, 0.f, 0.f, 0.f, A, B, 0.f, 0.f, 1.f, 0.f};
+  const std::vector<float> inverse_perspective = {1.f / SX, 0.f, 0.f, -JX / SX, 0.f, 1.f / SY, 0.f, -JY / SY,
+                                                  0.f,      0.f, 0.f, 1.f,      0.f, 0.f,      1.f / B, -A / B};
+  const std::vector<float> identity = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+  const float sun_length = std::sqrt(0.35f * 0.35f + 0.8f * 0.8f + 0.45f * 0.45f);
+  const std::vector<float> sun = {0.35f / sun_length, -0.8f / sun_length, 0.45f / sun_length};
+  std::mt19937 rng(64 + shader_desc.InstructionCount);
+  for (UINT index = 0; index < shader_desc.BoundResources; ++index) {
+    D3D11_SHADER_INPUT_BIND_DESC bind = {};
+    reflection->GetResourceBindingDesc(index, &bind);
+    const std::string name = bind.Name;
+    if (bind.Type == D3D_SIT_SAMPLER) {
+      if (bind.BindPoint < frame->samplers.size()) {
+        frame->samplers[bind.BindPoint] = ((bind.uFlags & D3D_SIF_COMPARISON_SAMPLER) != 0) ? comparison.Get() : point_clamp.Get();
+      }
+      continue;
+    }
+    if (bind.Type == D3D_SIT_TEXTURE) {
+      const auto channel = name.find("gbuffer_channel_");
+      if (channel != std::string::npos && name.size() > channel + 16 && name[channel + 16] >= '1' && name[channel + 16] <= '4') {
+        frame->gbuffer_slots[name[channel + 16] - '1'] = bind.BindPoint;
+        if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DMS) frame->samples = MS;
+        continue;
+      }
+      if (name == "s_ssao") {
+        frame->ao_slot = bind.BindPoint;
+        continue;
+      }
+      frame->other_textures.push_back(name);
+      const uint32_t seed = 900 + bind.BindPoint;
+      switch (bind.Dimension) {
+        case D3D_SRV_DIMENSION_TEXTURECUBE:
+          frame->views[bind.BindPoint] = Picture(16, 16, 6, true, seed);
+          break;
+        case D3D_SRV_DIMENSION_TEXTURE2DARRAY:
+          frame->views[bind.BindPoint] = Picture(64, 64, 4, false, seed);
+          break;
+        case D3D_SRV_DIMENSION_TEXTURE2D:
+          frame->views[bind.BindPoint] = Picture(64, 64, 1, false, seed);
+          break;
+        default:
+          frame->other_textures.back() += "(UNBOUND)";
+          break;
+      }
+      continue;
+    }
+    if (bind.Type != D3D_SIT_CBUFFER) continue;
+    auto* constant_buffer = reflection->GetConstantBufferByName(bind.Name);
+    D3D11_SHADER_BUFFER_DESC buffer_desc = {};
+    constant_buffer->GetDesc(&buffer_desc);
+    Buffer buffer{.slot = bind.BindPoint, .bytes = std::vector<uint8_t>(buffer_desc.Size)};
+    for (UINT variable_index = 0; variable_index < buffer_desc.Variables; ++variable_index) {
+      auto* variable = constant_buffer->GetVariableByIndex(variable_index);
+      D3D11_SHADER_VARIABLE_DESC variable_desc = {};
+      variable->GetDesc(&variable_desc);
+      D3D11_SHADER_TYPE_DESC type_desc = {};
+      variable->GetType()->GetDesc(&type_desc);
+      buffer.offsets.emplace_back(variable_desc.Name, variable_desc.StartOffset);
+      const bool integer = type_desc.Type == D3D_SVT_INT || type_desc.Type == D3D_SVT_UINT || type_desc.Type == D3D_SVT_BOOL;
+      for (UINT offset = 0; offset + 4 <= variable_desc.Size; offset += 4) {
+        const float value = std::uniform_real_distribution<float>(0.1f, 0.9f)(rng);
+        const uint32_t one = 1;
+        std::memcpy(buffer.bytes.data() + variable_desc.StartOffset + offset, integer ? static_cast<const void*>(&one) : static_cast<const void*>(&value), 4);
+      }
+    }
+    buffer.Set("view", identity);
+    buffer.Set("inv_view", identity);
+    buffer.Set("projection", perspective);
+    buffer.Set("view_projection", perspective);
+    buffer.Set("inv_projection", inverse_perspective);
+    buffer.Set("inv_view_projection", inverse_perspective);
+    buffer.Set("g_overlay_view_projection", perspective);
+    buffer.Set("camera_position", {0.f, 0.f, -0.5f});
+    buffer.Set("g_screen_size", {float(W), float(H), 1.f / W, 1.f / H});
+    buffer.Set("g_viewport_dimensions", {float(W), float(H), 1.f / W, 1.f / H});
+    buffer.Set("g_render_target_dimensions", {float(W), float(H), 1.f / W, 1.f / H});
+    buffer.Set("g_vpos_texel_offset", {0.f});
+    buffer.Set("sun_direction", sun);
+    buffer.Set("sun_colour", {0.35f, 0.3f, 0.25f});
+    buffer.SetInteger("g_apply_environment_specular", 0);
+    frame->buffers.push_back(std::move(buffer));
+  }
+  for (auto& buffer : frame->buffers) buffer.SetInteger("g_num_of_samples", frame->samples);
+  return std::ranges::none_of(frame->gbuffer_slots, [](UINT slot) { return slot == UINT_MAX; }) && frame->ao_slot != UINT_MAX;
+}
+
+struct Inputs {
+  bool hdr = true;
+  bool zero_cubes = false;
+  bool half_cubes = false;
+  float share = -1.f;  // t51's texel (below 0: unbound)
+};
+
+static ComPtr<ID3D11ShaderResourceView> ao_view, share_one, share_half;
+
+// One draw of the band from `first_row` at the targets' sample count: its every value (pixel, sample, channel) in order.
+static std::vector<float> Draw(const Frame& frame, const Targets& targets, ID3D11PixelShader* shader, const Inputs& inputs, UINT first_row) {
+  std::vector<ComPtr<ID3D11Buffer>> made;
+  for (Buffer buffer : frame.buffers) {
+    buffer.Set("g_hdr_on", {inputs.hdr ? 1.f : 0.f});
+    for (const auto& [name, colours] : CUBES) {
+      std::vector<float> scaled = colours;
+      for (float& value : scaled) value *= inputs.zero_cubes ? 0.f : (inputs.half_cubes ? 0.5f : 1.f);
+      buffer.Set(name, scaled);
+    }
+    made.push_back(Constants(buffer.bytes));
+    context->PSSetConstantBuffers(buffer.slot, 1, made.back().GetAddressOf());
+  }
+  std::array<ID3D11ShaderResourceView*, 64> views = {};
+  for (size_t index = 0; index < views.size(); ++index) views[index] = frame.views[index].Get();
+  for (size_t channel = 0; channel < 4; ++channel) views[frame.gbuffer_slots[channel]] = targets.gbuffer[channel].view.Get();
+  views[frame.ao_slot] = ao_view.Get();
+  if (inputs.share >= 0.f) views[ambient_patch::AMBIENT_SLOT] = (inputs.share == 1.f) ? share_one.Get() : share_half.Get();
+  context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+  context->PSSetSamplers(0, static_cast<UINT>(frame.samplers.size()), frame.samplers.data());
+  const float clear[4] = {-7.f, -7.f, -7.f, -7.f};
+  context->ClearRenderTargetView(targets.target.target.Get(), clear);
+  ID3D11RenderTargetView* target = targets.target.target.Get();
+  context->OMSetRenderTargets(1, &target, nullptr);
+  SetBand(first_row);
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+  context->PSSetShader(shader, nullptr, 0);
+  context->Draw(3, 0);
+  context->ClearState();
+  if (targets.samples > 1) {
+    std::vector<uint8_t> bytes(16, 0);
+    std::memcpy(bytes.data(), &first_row, 4);
+    const auto band = Constants(bytes);
+    context->CSSetShader(samples_shader.Get(), nullptr, 0);
+    context->CSSetConstantBuffers(0, 1, band.GetAddressOf());
+    ID3D11ShaderResourceView* source = targets.target.view.Get();
+    context->CSSetShaderResources(0, 1, &source);
+    context->CSSetUnorderedAccessViews(0, 1, targets.side_by_side_uav.GetAddressOf(), nullptr);
+    context->Dispatch(W / 8, BAND / 8, 1);
+    context->ClearState();
+    context->CopyResource(targets.staging.Get(), targets.side_by_side.Get());
+  } else {
+    const D3D11_BOX box = {.left = 0, .top = first_row, .front = 0, .right = W, .bottom = first_row + BAND, .back = 1};
+    context->CopySubresourceRegion(targets.staging.Get(), 0, 0, 0, 0, targets.target.texture.Get(), 0, &box);
+  }
+  const size_t row_floats = size_t{W} * targets.samples * 4;
+  std::vector<float> values(row_floats * BAND);
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(context->Map(targets.staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
+  for (UINT y = 0; y < BAND; ++y) {
+    std::memcpy(values.data() + y * row_floats, static_cast<const uint8_t*>(mapped.pData) + size_t{y} * mapped.RowPitch, row_floats * 4);
+  }
+  context->Unmap(targets.staging.Get(), 0);
+  return values;
+}
+
+static uint64_t BitsApart(const std::vector<float>& a, const std::vector<float>& b) {
+  if (a.size() != b.size() || a.empty()) return UINT64_MAX;
+  uint64_t apart = 0;
+  for (size_t at = 0; at < a.size(); ++at) apart += (std::bit_cast<uint32_t>(a[at]) != std::bit_cast<uint32_t>(b[at])) ? 1 : 0;
+  return apart;
+}
+
+struct References {
+  std::vector<float> g, gs, gc;
+};
+
+// A count summed over the bands (UINT64_MAX, a band not read back, stays).
+static void Add(uint64_t* total, uint64_t part) {
+  *total = (*total == UINT64_MAX || part == UINT64_MAX) ? UINT64_MAX : *total + part;
+}
+
+struct Linear {
+  uint64_t outside = 0;    // values beyond tol
+  uint64_t judged = 0;     // values judged
+  uint64_t pixels = 0;     // pixels (samples) in all
+  uint64_t qualified = 0;  // pixels with all four values judged
+  double largest = 0.0;    // the largest |p - expected| / tol
+  void Add(const Linear& band) {
+    ::Add(&outside, band.outside);
+    judged += band.judged;
+    pixels += band.pixels;
+    qualified += band.qualified;
+    largest = std::max(largest, band.largest);
+  }
+};
+
+// |p - (a G + b Gs + c Gc)| against tol = 4 x 2^-23 x (|G| + |Gs| + |Gc|); `clamped`: only values whose G, Gs and Gc lie
+// in [0, 0.999].
+static Linear Apart(const std::vector<float>& p, const std::vector<float>& g_values, const std::vector<float>& gs_values,
+                    const std::vector<float>& gc_values, double a, double b, double c, bool clamped) {
+  Linear linear;
+  if (p.size() != g_values.size()) {
+    linear.outside = UINT64_MAX;
+    return linear;
+  }
+  const auto inside = [](float value) { return value >= 0.f && value <= 0.999f; };
+  for (size_t pixel = 0; pixel < p.size(); pixel += 4) {
+    ++linear.pixels;
+    int judged = 0;
+    for (size_t at = pixel; at < pixel + 4; ++at) {
+      if (clamped && !(inside(g_values[at]) && inside(gs_values[at]) && inside(gc_values[at]))) continue;
+      ++judged;
+      const double g = g_values[at], gs = gs_values[at], gc = gc_values[at];
+      const double tolerance = 4.0 * std::ldexp(1.0, -23) * (std::fabs(g) + std::fabs(gs) + std::fabs(gc));
+      const double difference = std::fabs(static_cast<double>(p[at]) - (a * g + b * gs + c * gc));
+      if (difference > tolerance) ++linear.outside;
+      if (tolerance > 0.0) {
+        linear.largest = std::max(linear.largest, difference / tolerance);
+      } else if (difference > 0.0) {
+        linear.largest = INFINITY;
+      }
+    }
+    linear.judged += judged;
+    linear.qualified += (judged == 4) ? 1 : 0;
+  }
+  return linear;
+}
+
+// PA-C1's W2: the pixels with Dd > 1e-4 x max(1, |Gc|) in a value, and those of them where `p` is not Gc bit for bit.
+static std::pair<uint64_t, uint64_t> DiffuseLeft(const std::vector<float>& p, const References& x) {
+  uint64_t pixels = 0, apart = 0;
+  for (size_t pixel = 0; pixel + 4 <= p.size(); pixel += 4) {
+    bool diffuse = false, differs = false;
+    for (size_t at = pixel; at < pixel + 4; ++at) {
+      diffuse = diffuse || (static_cast<double>(x.gs[at]) - x.gc[at]) > 1e-4 * std::max(1.0, std::fabs(static_cast<double>(x.gc[at])));
+      differs = differs || std::bit_cast<uint32_t>(p[at]) != std::bit_cast<uint32_t>(x.gc[at]);
+    }
+    pixels += diffuse ? 1 : 0;
+    apart += (diffuse && differs) ? 1 : 0;
+  }
+  return {pixels, apart};
+}
+
+static uint64_t NotFinite(const std::vector<float>& values) {
+  return static_cast<uint64_t>(std::ranges::count_if(values, [](float value) { return !std::isfinite(value); }));
+}
+
+static ComPtr<ID3D11PixelShader> Shader(const std::vector<uint8_t>& code) {
+  ComPtr<ID3D11PixelShader> shader;
+  if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, &shader))) return nullptr;
+  return shader;
+}
+
+int main(int argc, char** argv) {
+  if (argc < 4) return 2;
+  const std::filesystem::path repo = argv[1], dumps = argv[2], base_folder = argv[3];
+  constexpr std::array<const char*, 8> GAMES = {"twattila", "twrome2", "twthronesofbritannia", "twtroy", "twpharaohdynasties", "twwarhammer",
+                                                "twwarhammer2", "twwarhammer3"};
+  // The proof's lists (coord_1218 r2019_pa\pa_skins.md, r2019_pa3\pa3.md): PA (AMBIENT_SECOND_CUBE) and PA2 (the site's
+  // mad not on .xyz).
+  const std::set<uint32_t> PA = {0x592DA747, 0xD40229F1, 0x0969A752, 0xB8693711, 0x6DD888D9, 0xB2616A57,
+                                 0x6260ABCD, 0xAFDB7895, 0xC8144F27, 0x7BC3D213, 0x220892C3, 0xC4D3B93D};
+  const std::set<uint32_t> PA2 = {0x837C91EB, 0xCA3AAE00, 0x9A79AB20, 0xFE8DFAA1, 0x39BCCAB9, 0xBA04D236, 0x94E77C68,
+                                  0xCC911898, 0xD620D623, 0xDF104626, 0x8414658A, 0xB0B816EB,              // Attila
+                                  0x091A8FCC, 0x86DAA88A, 0x1B6DC4CE, 0x55568999, 0x498A0B2F, 0xFC564308,  // Rome II
+                                  0xDB252846, 0x2AFF2B56, 0x071E388A, 0x6D9D01EB, 0x2742D8F3, 0xDB5CAA8F, 0x531B293D,
+                                  0x8C667CF0, 0xF1009ADE, 0xADFD3FFB};  // Thrones
+  const std::set<uint32_t> CONTROLS = {0xB6DA03C5, 0x00D1F51E};
+
+  // 1. Bytes.
+  struct Drawn {
+    std::string game;
+    uint32_t hash;
+    uint32_t sites;
+    uint32_t colour_register;
+    std::filesystem::path path;  // read again at its draws (one shader at a time)
+    bool multisampled;
+  };
+  std::vector<Drawn> drawn;
+  std::set<uint32_t> pa_seen, pa2_seen;
+  for (const char* game : GAMES) {
+    const std::string text = ReadText(repo / "src/games" / game / "addon.cpp");
+    const std::string base_text = ReadText(base_folder / (std::string(game) + "_addon.cpp"));
+    const bool attila = std::string(game) == "twattila";
+    uint32_t colour_register = 1;
+    if (std::smatch match; std::regex_search(text, match, std::regex("sun_colour_register = (\\d+);"))) colour_register = std::stoul(match[1]);
+    const auto rows = Rows(text);
+    const auto base_rows = Rows(base_text);
+    const auto cso = dumps / (std::string("dump_shader_") + game + "_pack") / "cso";
+    int counted = 0, missing = 0, same = 0, pa_rows = 0, pa2_rows = 0, newly = 0, wrong = 0, logged = 0, base_logged = 0;
+    if (rows.empty() || rows.size() != base_rows.size()) {
+      std::printf("%s: %zu rows, -Base %zu: FAIL\n", game, rows.size(), base_rows.size());
+      ++failures;
+      continue;
+    }
+    for (size_t index = 0; index < rows.size(); ++index) {
+      const Row& row = rows[index];
+      const Row& base_row = base_rows[index];
+      if (base_row.hash != row.hash) {
+        std::printf("  %s %08X: -Base's row %zu is %08X: FAIL\n", game, row.hash, index, base_row.hash);
+        ++failures;
+        continue;
+      }
+      const auto path = Cso(cso, row.hash);
+      if (path.empty()) {
+        ++missing;
+        std::printf("  %s %08X: not in the dump\n", game, row.hash);
+        continue;
+      }
+      ++counted;
+      const auto code = ReadBytes(path);
+      const Chained now = Chain(code, colour_register, row.sites, false);
+      const Chained before = Chain(code, colour_register, base_row.sites, true);
+      logged += now.ambient ? 1 : 0;
+      base_logged += before.ambient ? 1 : 0;
+      const bool second_cube = row.sites == twattila::light_bounce::AMBIENT_SECOND_CUBE;
+      if (second_cube) pa_seen.insert(row.hash);
+      if (PA2.contains(row.hash)) pa2_seen.insert(row.hash);
+      const char* verdict = nullptr;
+      bool ok = true;
+      if (now.code == before.code) {
+        ++same;
+        // A PA or PA2 row with the same bytes: the fix missed it.
+        ok = !second_cube && !PA2.contains(row.hash) && !PA.contains(row.hash);
+        verdict = ok ? nullptr : "the same bytes as -Base";
+      } else if (second_cube) {
+        ++pa_rows;
+        ok = PA.contains(row.hash) && now.ambient && before.ambient;
+        verdict = "PA: the second cube read's site";
+      } else if (!before.ambient && now.ambient) {
+        if (PA2.contains(row.hash)) {
+          ++pa2_rows;
+          verdict = "PA2: newly patched";
+        } else {
+          ++newly;
+          verdict = "newly patched by the wider mask (not in the PA2 list)";
+        }
+      } else {
+        ++wrong;
+        ok = false;
+        verdict = "other bytes than -Base's";
+      }
+      if (verdict != nullptr) {
+        std::printf("  %s %08X (%s): %s; %s%s\n", game, row.hash, path.filename().string().c_str(), verdict,
+                    now.ambient ? (now.foliage ? "Its diffuse ambient patched (foliage)." : "Its diffuse ambient patched.") : "no ambient site",
+                    ok ? "" : ": FAIL");
+      }
+      failures += ok ? 0 : 1;
+      const bool control = attila && CONTROLS.contains(row.hash);
+      if (control) {
+        const bool control_same = now.code == before.code && now.ambient;
+        failures += control_same ? 0 : 1;
+        std::printf("  CONTROL C2 bytes %08X: this tree's chain %s -Base's: %s\n", row.hash, (now.code == before.code) ? "==" : "!=",
+                    control_same ? "ok" : "FAIL");
+      }
+      if (second_cube || PA2.contains(row.hash) || control) {
+        drawn.push_back({.game = game, .hash = row.hash, .sites = row.sites, .colour_register = colour_register, .path = path,
+                         .multisampled = Disassembly(code).find("sampleIndex") != std::string::npos});
+      }
+    }
+    std::printf("%s: %zu rows (%d in the dump, %d missing): %d the same bytes, %d PA, %d PA2 newly patched, %d other newly patched, %d "
+                "other bytes; 'Its diffuse ambient patched' %d (-Base %d)\n",
+                game, rows.size(), counted, missing, same, pa_rows, pa2_rows, newly, wrong, logged, base_logged);
+  }
+  const bool lists_seen = pa_seen == PA && pa2_seen == PA2;
+  failures += lists_seen ? 0 : 1;
+  std::printf("PA rows seen %zu of %zu, PA2 rows seen %zu of %zu: %s\n", pa_seen.size(), PA.size(), pa2_seen.size(), PA2.size(),
+              lists_seen ? "ok" : "FAIL");
+  if (const char* draws = std::getenv("AMBIENT_SITES_DRAWS"); draws != nullptr && std::string(draws) == "0") {
+    std::printf(failures == 0 ? "AMBIENT SITES (BYTES) ALL PASSED\n" : "AMBIENT SITES (BYTES): %d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+
+  // 2. Draws.
+  if (!tw_test::Warp()) {
+    std::printf("not on WARP (RENODX_TW_TEST_WARP=1: run.ps1): FAIL\n");
+    return 1;
+  }
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
+  for (const DXGI_FORMAT format : {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT}) {
+    UINT levels = 0;
+    device->CheckMultisampleQualityLevels(format, MS, &levels);
+    if (levels == 0) {
+      std::printf("no %u-sample targets of DXGI format %d: FAIL\n", MS, static_cast<int>(format));
+      return 1;
+    }
+  }
+  const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE,
+                                                 .ScissorEnable = TRUE};
+  device->CreateRasterizerState(&rasterizer_desc, &scissored);
+  D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                     .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
+  device->CreateSamplerState(&sampler_desc, &point_clamp);
+  sampler_desc.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT;
+  sampler_desc.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
+  device->CreateSamplerState(&sampler_desc, &comparison);
+  const auto vs = Compile(VERTEX, "vs_5_0");
+  const auto fill = Compile(FILL, "ps_5_0");
+  const auto ao = Compile(AO, "ps_5_0");
+  const auto copy = Compile(SAMPLES, "cs_5_0");
+  if (!vs || !fill || !ao || !copy) return 1;
+  device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &vertex_shader);
+  device->CreatePixelShader(fill->GetBufferPointer(), fill->GetBufferSize(), nullptr, &fill_shader);
+  device->CreatePixelShader(ao->GetBufferPointer(), ao->GetBufferSize(), nullptr, &ao_shader);
+  device->CreateComputeShader(copy->GetBufferPointer(), copy->GetBufferSize(), nullptr, &samples_shader);
+  const Surface ao_surface = MakeSurface(1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  ao_view = ao_surface.view;
+  const std::array<ID3D11RenderTargetView*, 1> ao_output = {ao_surface.target.Get()};
+  for (UINT first_row = 0; first_row < H; first_row += BAND) FillDraw(ao_shader.Get(), ao_output, false, first_row);
+  share_one = Texel(1.f);
+  share_half = Texel(0.5f);
+
+  const char* only = std::getenv("AMBIENT_SITES_HASH");
+  // The single-sampled rows first (the targets are made again when the sample count changes).
+  std::ranges::stable_partition(drawn, [](const Drawn& row) { return !row.multisampled; });
+  Targets targets;
+  std::array<int, 6> failing = {};  // cases failing W1, W2, W3, W4, C1, C3
+  int setup = 0, cases = 0;
+  for (const Drawn& row : drawn) {
+    if (only != nullptr && std::string(only).find(std::format("{:08X}", row.hash)) == std::string::npos) continue;
+    // The PC's RAM floor for these runs (7 GB free) before each row: polled every 30 s for at most 20 minutes.
+    for (int polls = 0;; ++polls) {
+      MEMORYSTATUSEX memory = {.dwLength = sizeof(memory)};
+      GlobalMemoryStatusEx(&memory);
+      if (memory.ullAvailPhys >= (7ull << 30)) break;
+      if (polls == 40) {
+        std::printf("free RAM below 7 GB for 20 minutes: stopped before %08X (SETUP FAIL)\n", row.hash);
+        return 1;
+      }
+      std::printf("  free RAM %.1f GB, below 7: waiting\n", double(memory.ullAvailPhys) / double(1ull << 30));
+      Sleep(30000);
+    }
+    const auto started = std::chrono::steady_clock::now();
+    const auto code = ReadBytes(row.path);
+    Frame frame;
+    if (!MakeFrame(code, &frame)) {
+      std::printf("%s %08X: no frame (its inputs or G-buffer names): SETUP FAIL\n", row.game.c_str(), row.hash);
+      ++setup;
+      ++failures;
+      continue;
+    }
+    if (targets.samples != frame.samples) {
+      targets = {};
+      targets = MakeTargets(frame.samples);
+    }
+    const std::string text = Disassembly(code);
+    const std::regex cube_read(R"(movc[^\n]*cb\d+\[7\]\.[xyzw]+, cb\d+\[6\]\.)");
+    const auto cube_reads = std::distance(std::sregex_iterator(text.begin(), text.end(), cube_read), std::sregex_iterator());
+    const bool clamped = std::regex_search(text, std::regex(R"(_sat o0\.)"));
+    const bool is_pa = row.sites == twattila::light_bounce::AMBIENT_SECOND_CUBE;
+    const bool is_control = CONTROLS.contains(row.hash);
+    const auto fix = Chain(code, row.colour_register, row.sites, false);
+    const auto base = Chain(code, row.colour_register, 0, true);
+    const auto mutant = Chain(code, row.colour_register, 0, false);
+    const auto game_shader = Shader(code);
+    const auto fix_shader = Shader(fix.code);
+    const auto base_shader = Shader(base.code);
+    const auto mutant_shader = Shader(mutant.code);
+    if (!game_shader || !fix_shader || !base_shader || !mutant_shader || !fix.ambient) {
+      std::printf("%s %08X: a shader not created or the fix not patched: FAIL\n", row.game.c_str(), row.hash);
+      ++failures;
+      continue;
+    }
+    std::string others;
+    for (const auto& name : frame.other_textures) others += " " + name;
+    std::printf("%s %08X: %u sample(s), %lld cube read(s), o0 %s, sites %s; other textures:%s\n", row.game.c_str(), row.hash, frame.samples,
+                static_cast<long long>(cube_reads), clamped ? "saturated" : "not saturated", is_pa ? "AMBIENT_SECOND_CUBE" : "0", others.c_str());
+    for (const bool hdr : {true, false}) {
+      ++cases;
+      uint64_t bad = 0, diffuse_values = 0, w1 = 0, w2_one_read = 0, w2_two_reads = 0;
+      uint64_t c1_w2_pixels = 0, c1_w2_apart = 0, c3_w2 = 0, c2_w1 = 0, c2_w2_one_read = 0, c2_w2_two_reads = 0, ph_half_cubes = 0;
+      Linear w3, w4, written_w3, written_w4, prediction_p2s, prediction_p2, c1_w3, c3_w3, c2_w3, c2_w4;
+      for (UINT first_row = 0; first_row < H; first_row += BAND) {
+        References x;
+        FillGBuffer(targets, false, first_row);
+        x.g = Draw(frame, targets, game_shader.Get(), {.hdr = hdr}, first_row);
+        x.gc = Draw(frame, targets, game_shader.Get(), {.hdr = hdr, .zero_cubes = true}, first_row);
+        FillGBuffer(targets, true, first_row);
+        x.gs = Draw(frame, targets, game_shader.Get(), {.hdr = hdr}, first_row);
+        bad += NotFinite(x.g) + NotFinite(x.gs) + NotFinite(x.gc);
+        for (size_t at = 0; at < x.g.size(); ++at) diffuse_values += (x.gs[at] != x.gc[at]) ? 1 : 0;
+        // At Gs's inputs: W2 for two cube reads, C1's / C3's / C2's W2.
+        Add(&w2_two_reads, BitsApart(Draw(frame, targets, fix_shader.Get(), {.hdr = hdr, .share = 1.f}, first_row), x.gc));
+        if (is_pa) {
+          const auto base_p2s = Draw(frame, targets, base_shader.Get(), {.hdr = hdr, .share = 1.f}, first_row);
+          const auto [pixels, apart] = DiffuseLeft(base_p2s, x);
+          c1_w2_pixels += pixels;
+          c1_w2_apart += apart;
+          prediction_p2s.Add(Apart(base_p2s, x.g, x.gs, x.gc, 0.0, 1.0, 0.0, clamped));
+          Add(&c3_w2, BitsApart(Draw(frame, targets, mutant_shader.Get(), {.hdr = hdr, .share = 1.f}, first_row), x.gc));
+        }
+        if (is_control) Add(&c2_w2_two_reads, BitsApart(Draw(frame, targets, base_shader.Get(), {.hdr = hdr, .share = 1.f}, first_row), x.gc));
+        FillGBuffer(targets, false, first_row);
+        Add(&w1, BitsApart(Draw(frame, targets, fix_shader.Get(), {.hdr = hdr}, first_row), x.g));
+        const auto p2 = Draw(frame, targets, fix_shader.Get(), {.hdr = hdr, .share = 1.f}, first_row);
+        Add(&w2_one_read, BitsApart(p2, x.gc));
+        // One cube read (class A): no sheen, so Dd = G - Gc (Gs taken as G). Its G-buffer 3 .xyz is its specular colour
+        // too (B6DA03C5 L727: the sun's specular x .xyz), so G-buffer 3 .x = 0 takes more than a sheen there; that form
+        // (the bars' as written, R-2019 12-18) is printed beside it.
+        const std::vector<float>& sheenless = (cube_reads >= 2) ? x.gs : x.g;
+        w3.Add(Apart(p2, x.g, sheenless, x.gc, 1.0, -1.0, 1.0, clamped));
+        const auto ph = Draw(frame, targets, fix_shader.Get(), {.hdr = hdr, .share = 0.5f}, first_row);
+        w4.Add(Apart(ph, x.g, sheenless, x.gc, 1.0, -0.5, 0.5, clamped));
+        if (cube_reads < 2) {
+          written_w3.Add(Apart(p2, x.g, x.gs, x.gc, 1.0, -1.0, 1.0, clamped));
+          written_w4.Add(Apart(ph, x.g, x.gs, x.gc, 1.0, -0.5, 0.5, clamped));
+          Add(&ph_half_cubes, BitsApart(ph, Draw(frame, targets, game_shader.Get(), {.hdr = hdr, .half_cubes = true}, first_row)));
+        }
+        if (is_pa) {
+          const auto base_p2 = Draw(frame, targets, base_shader.Get(), {.hdr = hdr, .share = 1.f}, first_row);
+          c1_w3.Add(Apart(base_p2, x.g, sheenless, x.gc, 1.0, -1.0, 1.0, clamped));
+          prediction_p2.Add(Apart(base_p2, x.g, x.gs, x.gc, 0.0, 1.0, 0.0, clamped));
+          c3_w3.Add(Apart(Draw(frame, targets, mutant_shader.Get(), {.hdr = hdr, .share = 1.f}, first_row), x.g, sheenless, x.gc, 1.0, -1.0, 1.0,
+                          clamped));
+        }
+        if (is_control) {
+          Add(&c2_w1, BitsApart(Draw(frame, targets, base_shader.Get(), {.hdr = hdr}, first_row), x.g));
+          const auto base_p2 = Draw(frame, targets, base_shader.Get(), {.hdr = hdr, .share = 1.f}, first_row);
+          Add(&c2_w2_one_read, BitsApart(base_p2, x.gc));
+          c2_w3.Add(Apart(base_p2, x.g, sheenless, x.gc, 1.0, -1.0, 1.0, clamped));
+          c2_w4.Add(Apart(Draw(frame, targets, base_shader.Get(), {.hdr = hdr, .share = 0.5f}, first_row), x.g, sheenless, x.gc, 1.0, -0.5, 0.5,
+                          clamped));
+        }
+      }
+      const uint64_t w2 = (cube_reads >= 2) ? w2_two_reads : w2_one_read;
+      std::string written;
+      if (cube_reads < 2) {
+        written = std::format("; with Gs as written (G-buffer 3 .x = 0): W3 {} outside, W4 {} outside; Ph against G with the cube colours halved: {} "
+                              "apart",
+                              written_w3.outside, written_w4.outside, ph_half_cubes);
+      }
+      const bool qualified = !clamped || 2 * w3.qualified >= w3.pixels;
+      const bool setup_ok = bad == 0 && qualified && diffuse_values > 0;
+      std::string controls;
+      bool c1_ok = true, c2_ok = true, c3_ok = true;
+      if (is_pa) {
+        c1_ok = c1_w2_pixels > 0 && c1_w2_apart == c1_w2_pixels && c1_w3.outside > 0;
+        c3_ok = c3_w2 > 0 && c3_w3.outside > 0;
+        controls = std::format("; C1 -Base: W2 {} of {} diffuse pixels apart, W3 {} outside: {}; prediction (-Base P2s / P2 = Gs): {} / {} outside "
+                               "(of {} / {}); C3 sites 0: W2 {} apart, W3 {} outside: {}",
+                               c1_w2_apart, c1_w2_pixels, c1_w3.outside, c1_ok ? "fails as predicted" : "FAIL (does not fail)", prediction_p2s.outside,
+                               prediction_p2.outside, prediction_p2s.judged, prediction_p2.judged, c3_w2, c3_w3.outside,
+                               c3_ok ? "fails" : "FAIL (does not fail)");
+      }
+      if (is_control) {
+        const uint64_t c2_w2 = (cube_reads >= 2) ? c2_w2_two_reads : c2_w2_one_read;
+        c2_ok = c2_w1 == 0 && c2_w2 == 0 && c2_w3.outside == 0 && c2_w4.outside == 0;
+        controls = std::format("; C2 -Base: W1 {}, W2 {}, W3 {}, W4 {}: {}", c2_w1, c2_w2, c2_w3.outside, c2_w4.outside, c2_ok ? "ok" : "FAIL");
+      }
+      const bool ok = setup_ok && w1 == 0 && w2 == 0 && w3.outside == 0 && w4.outside == 0 && c1_ok && c2_ok && c3_ok;
+      failing[0] += (w1 == 0) ? 0 : 1;
+      failing[1] += (w2 == 0) ? 0 : 1;
+      failing[2] += (w3.outside == 0) ? 0 : 1;
+      failing[3] += (w4.outside == 0) ? 0 : 1;
+      failing[4] += c1_ok ? 0 : 1;
+      failing[5] += c3_ok ? 0 : 1;
+      setup += setup_ok ? 0 : 1;
+      failures += ok ? 0 : 1;
+      std::printf("  %s: W1 %llu apart; W2 %llu apart; W3 %llu outside of %llu (largest %.3g tol); W4 %llu outside of %llu (largest %.3g tol); "
+                  "pixels judged whole %llu of %llu; diffuse values %llu, not finite %llu%s%s: %s\n",
+                  hdr ? "HDR" : "SDR", static_cast<unsigned long long>(w1), static_cast<unsigned long long>(w2),
+                  static_cast<unsigned long long>(w3.outside), static_cast<unsigned long long>(w3.judged), w3.largest,
+                  static_cast<unsigned long long>(w4.outside), static_cast<unsigned long long>(w4.judged), w4.largest,
+                  static_cast<unsigned long long>(w3.qualified), static_cast<unsigned long long>(w3.pixels),
+                  static_cast<unsigned long long>(diffuse_values), static_cast<unsigned long long>(bad), written.c_str(), controls.c_str(),
+                  ok ? "ok" : (setup_ok ? "FAIL" : "SETUP FAIL"));
+    }
+    std::printf("  (%.1f s, %.2f GB private, peak %.2f)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(),
+                tw_test::PrivateGb(false), tw_test::PrivateGb(true));
+    if (tw_test::PrivateGb(false) > tw_test::MaxPrivateGb()) {
+      std::printf("past RENODX_TW_TEST_MAX_PRIVATE_GB: SETUP FAIL\n");
+      return 1;
+    }
+  }
+  std::printf("draws: %d cases; failing cases W1 %d, W2 %d, W3 %d, W4 %d, C1 %d, C3 %d; setup failures %d\n", cases, failing[0], failing[1], failing[2],
+              failing[3], failing[4], failing[5], setup);
+  std::printf(failures == 0 ? "AMBIENT SITES ALL PASSED\n" : "AMBIENT SITES: %d FAILED\n", failures);
+  return failures == 0 ? 0 : 1;
+}

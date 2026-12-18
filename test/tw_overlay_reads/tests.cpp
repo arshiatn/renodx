@@ -598,6 +598,8 @@ int main(int argc, char** argv) {
                 sites = twattila::light_bounce::AMBIENT_AFTER_HARMONICS_Z;
               } else if (row.find("AMBIENT_AFTER_HARMONICS") != std::string::npos) {
                 sites = twattila::light_bounce::AMBIENT_AFTER_HARMONICS;
+              } else if (row.find("AMBIENT_SECOND_CUBE") != std::string::npos) {
+                sites = twattila::light_bounce::AMBIENT_SECOND_CUBE;
               } else {
                 sites = Field(row, "ambient_final_sites", 0);
               }
