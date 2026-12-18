@@ -204,7 +204,10 @@ struct Watchdog {
 struct Bridge {
   Watchdog watchdog;
   // The last evaluation ran Ray Reconstruction: the addon's own denoisers (Light Bounce, AO filter, the reflections'
-  // accumulation and filter) leave its noise to it. Not where the helper ran DLSS without it (rr_refused).
+  // accumulation and filter) leave its noise to it. Not where the helper ran DLSS without it (rr_refused). An anti-aliasing
+  // that leaves the helper (the game's) reaches no evaluation: the addon takes it down then, by Release or, where the set
+  // stays, with the present's use that asks no Ray Reconstruction (talesofarise_dlss, Ryse's and Shogun 2's upscaling.hpp
+  // SetUse, Divinity 2's dlaa.hpp present).
   bool reconstructing = false;
   // An evaluation since the set was made (Release / Prepare) answered: `reconstructing` is known (until then rt_core.hpp
   // NrdAsked goes by the chosen upscaler).

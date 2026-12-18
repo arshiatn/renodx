@@ -138,14 +138,25 @@ inline DXGI_FORMAT ViewFormat(DXGI_FORMAT format) {
   }
 }
 
+// Whether `use` asks for Ray Reconstruction (the helper's DLSS, its row on).
+inline bool AsksRayReconstruction(const BridgeUse& use) {
+  return use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1 && use.ray_reconstruction != 0;
+}
+
 }  // namespace internal
 
 // Each present: what the bridge serves this frame. FSR in DLSS's place when DLSS could not start on this GPU (the
-// helper's answer, latched until the game restarts; not saved, so DLSS comes back once it can: Attila's AaSettings).
+// helper's answer, latched until the game restarts; not saved, so DLSS comes back once it can: Attila's AaSettings). A
+// use without Ray Reconstruction takes the bridge's flag down: the game's DLSS reaches no evaluation to do it, and the
+// set stays there (no dlaa_bridge Release), so the Light Bounce and the AO filter would keep it until a restart (their
+// Updates run before this one: from the next present).
 inline void SetUse(BridgeUse use) {
   if (use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1 && twattila::dlaa_bridge::DlssRefused()) {
     use.upscaler = twattila::dlaa_bridge::UPSCALER_FSR + 1;
     use.ray_reconstruction = 0;
+  }
+  if (!internal::AsksRayReconstruction(use)) {
+    twattila::dlaa_bridge::bridge.reconstructing = false;
   }
   const std::unique_lock lock(internal::state.mutex);
   internal::state.use = use;
@@ -155,7 +166,7 @@ inline void SetUse(BridgeUse use) {
 // Whether Ray Reconstruction is asked for (the sun draws then write the G-buffer guides).
 inline bool Reconstructing() {
   const std::unique_lock lock(internal::state.mutex);
-  return internal::state.use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1 && internal::state.use.ray_reconstruction != 0;
+  return internal::AsksRayReconstruction(internal::state.use);
 }
 
 // Whether the helper upscaled the last frame (its colour then the bridge's: the ray tracing's last frame's light).
@@ -171,7 +182,7 @@ inline bool PrepareBridge(ID3D11Device* device, UINT width, UINT height) {
     const std::unique_lock lock(internal::state.mutex);
     use = internal::state.use;
   }
-  const bool reconstruct = use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1 && use.ray_reconstruction != 0;
+  const bool reconstruct = internal::AsksRayReconstruction(use);
   return twattila::dlaa_bridge::Prepare(device, width, height, use.guides || reconstruct, use.ray_tracing, use.frame_format,
                                         use.reflections, (use.upscaler != 0) ? use.upscaler - 1 : twattila::dlaa_bridge::UPSCALER_DLSS,
                                         use.frame_backend, 0u, reconstruct && use.reflection_distance_hint);
