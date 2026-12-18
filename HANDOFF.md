@@ -943,6 +943,7 @@
 - [x] 12-18 19:2x: R-2323: done; R-2342: Fable arm running Owner: coord.
 - [x] 12-18 19:4x: R-2347: 53 agents running: R-2322 a-d (10), R-2336..R-2341 + R-2346 (40 arms, Fable xHigh + Opus xHigh, blind, brief reviews_1218\brief_review.md), R-2269 / R-2310 / R-2314 Opus xHigh branch reviews (brief_branch_reviews.md); ids in reviews_1218\agents.tsv; R-2324's Nsight + in-game part after all reviews + fixes Owner: coord.
 - [x] 12-18 19:4x: R-2347: ATN 19:4x: ONE writer per source file across ALL branches / worktrees (no rebases, no same-file merges; replaces the 12-04 unified-PT exception): fix lanes are cut by FILE, not by review row; claims in reviews_1218\file_claims.tsv (the 4 open branches' 42 files claimed until merged); 3 files already shared by two open branches from before the rule (twattila addon.cpp, rt_scene.hpp, Shogun 2 addon.cpp): merge those branches one by one, merge-tree first Owner: coord.
+- [x] 12-18 19:4x: R-2347: ATN 19:4x: 'Let the current subagents finish their works first then I tell you to start any new ones': no new agent until his word; every follow-up waits here (d2 Opus arm back 19:5x, review_r2322.md DE4416F6; its findings stay out of the plan until the Fable arm is back) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
