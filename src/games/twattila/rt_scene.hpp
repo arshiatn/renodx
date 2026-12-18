@@ -2232,7 +2232,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
   // These rows saved at an old default (a preset saves every row, hidden ones too), cleared once in every add-on with
   // them under a revision of their own (as graphics_page.hpp's GraphicsPageRevision; before settings::Use). 1: Balanced
   // ReSTIR Light Basic (R-1817); a preset saved at Basic or Raytraced keeps its row (only Off was the old default). Then
-  // Ray-Traced Shadow Softness at 0.5 (its own revision: ClearSavedSunSoftness).
+  // Ray-Traced Shadow Softness at 0.5 or 0.8 (its own revision: ClearSavedSunSoftness).
   graphics_page::ClearSavedRows(1, {"RayTracedReuseBalanced"}, "RayTracingRowsRevision", [](const std::string& preset) {
     float value = 0.f;
     return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReuseBalanced", value) && value != 0.f;

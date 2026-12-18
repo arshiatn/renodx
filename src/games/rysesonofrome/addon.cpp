@@ -2394,7 +2394,8 @@ void ConfigureAddon() {
   twattila::graphics_page::ClearSavedRows(1, {"ssao_auto_thickness", "light_bounce_auto_thickness", "AntiAliasingTextureLodBiasTrilinear"});
   twattila::graphics_page::ClearSavedRows(2, {"RayTracingDenoiser"});
 
-  // Ray-Traced Shadow Softness saved at its old default 0.5, cleared once (its own revision).
+  // Ray-Traced Shadow Softness saved at its old default 0.5 or the old RT/PT preset's 0.8, cleared once (its own
+  // revision).
   twattila::graphics_page::ClearSavedSunSoftness();
 
   configured = true;
