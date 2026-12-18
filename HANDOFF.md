@@ -880,6 +880,7 @@
 - [x] 12-18 13:3x: R-2266: batch READY: game part ~45 min + timing chain ~201 GPU-min; start on ATN's word; R-2265: speed-gate tool T1 / T3 / pilot lane started; R-2267: Black Shots root cause queued Owner: coord.
 - [x] 12-18 13:4x: R-2269: g1_code_1218 built + bars pass; review then merge; R-2270: FIL 64 % GOOD vs MIG 10 %; Q1 / Q2 to ATN; R-2226: G-ALL rulings + rev 2 lane; R-2246: Opus check running Owner: coord.
 - [x] 12-18 14:0x: R-2264: rev 10.2 c6218b91; glance R-2271 queued first Owner: coord.
+- [x] 12-18 14:0x: R-2272: add5 51e351be; model 75 / 75 flaws; Opus check queued Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
