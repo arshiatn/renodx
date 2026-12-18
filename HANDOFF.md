@@ -939,6 +939,7 @@
 - [x] 12-18 19:0x: R-2334: R-2311c read-back fix: F7 PASS 7 / 7, branch r2311c_readback_1218 0737fb560 pushed, review + merge next Owner: coord.
 - [x] 12-18 19:0x: R-2335: root fix in resource_upgrade for every add-on; TW + Divinity 1 use it; one review covers it Owner: coord.
 - [x] 12-18 19:1x: R-2323: running; R-2322: brief ready, starts after R-2323 Owner: coord.
+- [x] 12-18 19:2x: R-2324: capture after 1.5-2 min, paused for Nsight, unpaused CPU trace Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
