@@ -10,7 +10,8 @@
 # Needs a twattila build's include folder (-Include, by default build\twattila.include). The programs in -OutDir (by
 # default the maintainer's excluded folder tools\tw\testbin\tw_trace_guides). On the GPU under a shared ticket of
 # tools\tw's GPU lock at 3840 x 2160; -Warp (or RENODX_TW_TEST_WARP=1): WARP, no ticket; -NoLock: the caller holds it.
-# Builds wait for 12 GB free RAM and no other clang-cl / cl on the PC (polled each 60 s, 30 min at most); runs need 7 GB.
+# Each build goes through tools\tw's build queue (lab\build_lock.py: one build on the PC at a time; at once inside a
+# queue hold); runs wait for 7 GB free RAM (polled each 60 s, 30 min at most).
 param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock,
       [switch]$Mutants, [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
@@ -30,16 +31,17 @@ $flagForm = '(runtime.settings.ambient_half && host.guides_written()) ? dlaa_bri
 if ($flagLines.Count -ne 1 -or -not $flagLines[0].Contains($flagForm)) { throw "R1 static bar: rt_core.hpp's RT_SCENE_AO_GUIDES lines $($flagLines.Count) (want 1: $flagForm)" }
 'R1 static bar: ok'
 
-function Wait-Floor([double]$Gb, [bool]$Build) {
+function Wait-Floor([double]$Gb) {
   for ($minute = 0; $minute -le 30; ++$minute) {
     $free = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
-    $compilers = @(Get-Process clang-cl, cl -ErrorAction SilentlyContinue).Count
-    if ($free -ge $Gb -and (-not $Build -or $compilers -eq 0)) { return }
-    Write-Host ("waiting: free RAM {0:N1} GB (floor {1}), {2} clang-cl / cl" -f $free, $Gb, $compilers)
+    if ($free -ge $Gb) { return }
+    Write-Host ("waiting: free RAM {0:N1} GB (floor {1})" -f $free, $Gb)
     Start-Sleep -Seconds 60
   }
-  throw "the RAM / build floor was not met in 30 min"
+  throw "the RAM floor was not met in 30 min"
 }
+$buildLock = Join-Path $tools 'lab\build_lock.py'
+if (-not (Test-Path -LiteralPath $buildLock)) { throw "missing $buildLock" }
 
 $env:PATH = "C:\Program Files (x86)\Microsoft Visual Studio\Installer;$env:PATH"
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -49,9 +51,8 @@ Set-Location -LiteralPath $OutDir
 
 # `$Root`: the src folders' root first (its src\games\twattila\anti_aliasing.hpp), then this tree (the test's headers).
 function Build-Test([string]$Root, [string]$Exe, [bool]$New) {
-  Wait-Floor 12 $true
   $define = if ($New) { '/DTW_TRACE_GUIDES_NEW=1' } else { '/DTW_TRACE_GUIDES_BASE=1' }
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX `
+  & python -I -B $buildLock run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX `
     /DWIN32=1 $define -Wno-deprecated-declarations /I $Root /I $repairRoot /I $Include /I "$external\reshade" `
     /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fe:$Exe" `
     /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib `
@@ -61,7 +62,7 @@ function Build-Test([string]$Root, [string]$Exe, [bool]$New) {
 
 # A program's run: its output lines (also shown) and exit code.
 function Invoke-Test([string]$Exe, [string[]]$Arguments) {
-  Wait-Floor 7 $false
+  Wait-Floor 7
   $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" })
   $code = $LASTEXITCODE
   $lines | Out-Host
