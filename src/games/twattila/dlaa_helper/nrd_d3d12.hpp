@@ -245,7 +245,7 @@ class Nrd12 {
     common.denoisingRange = DENOISING_RANGE;
     common.frameIndex = frame_index_;
     common.accumulationMode = first ? nrd::AccumulationMode::CLEAR_AND_RESTART : (continued ? nrd::AccumulationMode::CONTINUE : nrd::AccumulationMode::RESTART);
-#if __has_include("rt_recorder_build.h")
+#if __has_include("rt_recorder_build.h") || defined(NRD_INPUT_HASH)
     common.timeDeltaBetweenFrames = fixed_frame_ms;
 #endif
     if (nrd::SetCommonSettings(*instance_, common) != nrd::Result::SUCCESS || nrd::SetDenoiserSettings(*instance_, IDENTIFIER, settings) != nrd::Result::SUCCESS) return false;
@@ -368,10 +368,14 @@ class Nrd12 {
     return bytes;
   }
 
+#if __has_include("rt_recorder_build.h") || defined(NRD_INPUT_HASH)
+  // NRD's frame time fixed (ms; 0: NRD's own clock, which a play-back cannot repeat): the recorder's, and R-1931's lab
+  // switch in the lab and hash builds (rt_d3d12.hpp RENODX_TW_NRD_FIXED_FRAME_TIME).
+  float fixed_frame_ms = 0.f;
+#endif
 #if __has_include("rt_recorder_build.h")
-  // The recorder's (rt_d3d12.hpp): NRD's frame time fixed (ms; 0: NRD's own clock, which a play-back cannot repeat), the
-  // history (the permanent pool's textures, resting in their states), the last frame's fields; a play-back's denoiser takes
-  // them again with NRD's first use spent (a first use clears the history).
+  // The recorder's (rt_d3d12.hpp): the history (the permanent pool's textures, resting in their states), the last frame's
+  // fields; a play-back's denoiser takes them again with NRD's first use spent (a first use clears the history).
   struct Kept {
     uint32_t frame_index = 0;
     uint32_t last_frame = 0;
@@ -381,7 +385,6 @@ class Nrd12 {
     std::array<float, 16> last_world_to_view = {};
     std::array<float, 2> last_jitter = {};
   };
-  float fixed_frame_ms = 0.f;
   std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> History() const {
     std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> history;
     for (const Texture& texture : permanent_) history.emplace_back(texture.resource.Get(), texture.state);

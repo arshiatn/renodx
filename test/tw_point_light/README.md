@@ -53,6 +53,22 @@ caller's input lines (the probe's position is written with mad() for that reason
 - Information: the gather 4.1 soft path (PCF) over a lit map is <= 3 ulp off V = 1 (the game's own weight sum x 1/15,
   `0x3d888889`, is not exactly 1); the 5.0 soft path is exactly 1.
 
+## W-L1 (R-1639, designs/d_r1639_1217.md 6.1): lowdef with the clip in the positive gate
+
+W1's positive gate seldom clips (the random lights seldom pass 1). W-L1 stage 1: both probes take the falloff and
+lowdef from the variant's bridge v38 kind word (bit 0 linear, bit 1 the slm draw lowdef, bit 2 the skinlm one;
+`kind_decode.hlsli`, test-local until R-1639's helper code) at the pixel's model, on a constant SSAO s in
+{1, 0.5, 0.25, 0} x {HDR, SDR with the colour x 16} x seeds 1-2.
+
+- Gates: fxc pixel probe (rgba) and dxc cs_6_5 compute probe (rgb) bit-exact against the game's DXBC; in every lowdef
+  variant >= 1 % of the lit SDR values at s > 0 clipped to exactly 1 (the clip is in the positive gate).
+- Controls (SDR rows; each must change lit values in every variant of its set): C-W1 lowdef forced false (the 20
+  lowdef), C-W2 the SSAO after the saturate, `saturate(L) x s` (the 10 slm lowdef at s 0.5 and 0.25), C-W3 lowdef read
+  from bit 0 (the 10 smooth lowdef lose the clip, the 10 linear highdef gain it), C-W5 the slm bit for every model (the
+  10 skinlm lowdef).
+- Stage 2 (after R-1639's helper code): the compute probe calls the helper's `DiLight` with the SSAO packed in the light
+  surface's w and the kind in the light's word.
+
 ## Results (2026-11-25, fix round: ALL OK, 146 gates pass, 140 controls fail as they must)
 
 The variant table for 4b / 4c (hash -> falloff, model, lowdef; the target and "shadow" do not change the light):
@@ -99,6 +115,14 @@ The variant table for 4b / 4c (hash -> falloff, model, lowdef; the target and "s
 | 37 | 0x134C5AA8 | ps_5_0 | smooth shadow skinlm lowdef | BIT-EXACT | BIT-EXACT | BIT-EXACT | kind 5461, model 5475, lowdef 1331, squared albedo 5225 |
 | 38 | 0xE48A600D | ps_5_0 | smooth shadow slm highdef | BIT-EXACT | BIT-EXACT | BIT-EXACT | kind 4319, model 5475, lowdef 187 |
 | 39 | 0x5C3798EA | ps_5_0 | smooth shadow slm lowdef | BIT-EXACT | BIT-EXACT | BIT-EXACT | kind 4319, model 5475, lowdef 187 |
+
+W-L1 stage 1 (2026-12-17, branch r1639_gates_1217, WARP): **ALL OK**, 246 gates pass (W1's 146 + 100) and 200 controls
+fail as they must (W1's 140 + 60). Every variant BIT-EXACT in fxc (196,608 rgba values) and dxc (147,456 rgb values);
+clipped share of the lit SDR values at s > 0: smooth slm lowdef 3.8 %, linear slm lowdef 10.9 %, smooth skinlm lowdef
+20.4 %, linear skinlm lowdef 41.6 %. Values apart in the controls: C-W1 714 / 2036 / 6244 / 12712 (smooth slm, linear
+slm, smooth skinlm, linear skinlm lowdef), C-W2 1002 / 2434 (smooth / linear slm lowdef), C-W3 714 (smooth slm lowdef),
+6244 (smooth skinlm lowdef), 2036 (linear slm highdef), 12712 (linear skinlm highdef), C-W5 6244 / 12712 (smooth /
+linear skinlm lowdef). W1's results and control counts unchanged.
 
 Not covered:
 

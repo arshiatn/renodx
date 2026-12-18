@@ -24,6 +24,14 @@
 // albedo squared on skinlm (Revision 1 S6, the 20 skinlm variants), the model swapped (every variant), lowdef
 // swapped (every variant, on the SDR run, where the light goes above 1). A control draw that fails is a setup failure,
 // never a control that fails as it must.
+//   W-L1     designs/d_r1639_1217.md 6.1, stage 1: both probes take the falloff and lowdef from the variant's bridge v38
+//            kind word at the pixel's model (kind_decode.hlsli), on a constant SSAO s in {1, 0.5, 0.25, 0} x {HDR, SDR
+//            with the colour x 16} x seeds 1-2 (the x16 rows in the positive gate, where the clip bites): bit-exact
+//            (fxc rgba, dxc rgb), and in every lowdef variant >= 1 % of the lit SDR values at s > 0 clipped to exactly
+//            1. Controls, each must change lit values in every variant of its set (SDR rows): C-W1 lowdef forced false
+//            (the 20 lowdef), C-W2 the SSAO after the saturate (the 10 slm lowdef at s 0.5 and 0.25), C-W3 lowdef read
+//            from bit 0 (the 10 smooth lowdef and the 10 linear highdef), C-W5 the slm bit read for every model (the 10
+//            skinlm lowdef).
 // tests.exe <repository> <the dump's cso folder> <folder of dxcompiler.dll and dxil.dll>; exit 0 when every gate passes
 // and every control fails.
 #include <windows.h>
@@ -46,6 +54,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
@@ -67,6 +76,14 @@ constexpr uint32_t MODEL_SKIN = 3;
 constexpr uint32_t BAR_ULP = 2;
 // hash -> the instruction behind its <= BAR_ULP difference (W1's "with the instruction named").
 const std::map<uint32_t, const char*> ULP_INSTRUCTIONS = {};
+// W-L1 (kind_decode.hlsli): the v38 kind word's bits and the probes' decode modes.
+constexpr uint32_t KIND_LINEAR = 1;
+constexpr uint32_t KIND_LOWDEF_SLM = 2;
+constexpr uint32_t KIND_LOWDEF_SKIN = 4;
+constexpr uint32_t DECODE_DESIGN = 1;
+constexpr uint32_t DECODE_MUTANT_BIT0 = 2;     // C-W3
+constexpr uint32_t DECODE_MUTANT_SLM_BIT = 3;  // C-W5
+constexpr uint32_t NO_KIND = 0xFFFFFFFFu;      // point_light_cs.hlsl: the record's linear_falloff / low_def as given (W1)
 
 // The 40 (shaders/pointlightNN_<hash>.<target>.hlsl; names.tsv's fxc names): "shadow" = the point-shadow family's
 // shadowed draw (the gather ones sample the game's point shadow map), lowdef = the draw's output saturated.
@@ -124,6 +141,11 @@ constexpr std::array<Variant, 40> VARIANTS = {{
 }};
 
 // "linear shadow slm lowdef": the table's variant column and the gates' names.
+// A light's v38 kind word as the add-on would send it for a draw of this falloff, model and definition.
+uint32_t KindWord(bool linear_falloff, bool skin, bool low_def) {
+  return (linear_falloff ? KIND_LINEAR : 0u) | (low_def ? (skin ? KIND_LOWDEF_SKIN : KIND_LOWDEF_SLM) : 0u);
+}
+
 std::string Label(const Variant& variant) {
   return std::string(variant.linear_falloff ? "linear" : "smooth") + (variant.shadow ? " shadow " : " ")
          + (variant.skin ? "skinlm " : "slm ") + (variant.low_def ? "lowdef" : "highdef");
@@ -451,7 +473,7 @@ struct ProbeRecord {
   uint32_t model;
   uint32_t linear_falloff;
   uint32_t low_def;
-  uint32_t padding;
+  uint32_t kind;  // NO_KIND: linear_falloff / low_def as given (W1)
 };
 static_assert(sizeof(ProbeRecord) == 128);
 
@@ -663,9 +685,137 @@ int main(int argc, char** argv) {
          pair.Text() + Format("; stencil 0 / 2: %zu rgb values not 0", zero_apart));
   }
 
+  // W-L1 (stage 1): the inputs (sets ordered by seed, then HDR / SDR, then s as KIND_SSAO), the game's outputs, the
+  // probe's reads for the dxc records, and the controls.
+  struct KindRun {
+    uint32_t seed;
+    bool hdr;
+    float ssao;
+  };
+  constexpr std::array<float, 4> KIND_SSAO = {1.f, 0.5f, 0.25f, 0.f};
+  std::vector<KindRun> kind_runs;
+  std::vector<Inputs> kind_inputs;
+  for (uint32_t seed = 1; seed <= 2; ++seed) {
+    for (const bool hdr : {true, false}) {
+      for (const float ssao : KIND_SSAO) {
+        kind_runs.push_back({.seed = seed, .hdr = hdr, .ssao = ssao});
+        Inputs inputs = MakeInputs(seed, hdr, false);
+        std::fill(inputs.ssao.begin(), inputs.ssao.end(), ssao);
+        if (!hdr) {
+          for (int i = 0; i < 3; ++i) {
+            inputs.colour[i] *= 16.f;
+          }
+        }
+        kind_inputs.push_back(std::move(inputs));
+      }
+    }
+  }
+  const auto kind_constants = [](Inputs inputs, uint32_t model, uint32_t kind, uint32_t decode) {
+    inputs.constants["probe_model"] = {model};
+    inputs.constants["probe_kind"] = {kind};
+    inputs.constants["probe_decode"] = {decode};
+    return inputs;
+  };
+  std::vector<std::vector<std::vector<float>>> kind_game_outputs(VARIANTS.size());
+  std::vector<std::vector<std::vector<float>>> kind_read_back(kind_runs.size());
+  std::vector<std::string> kind_fxc_text(VARIANTS.size());
+  std::vector<std::string> kind_clip_text(VARIANTS.size(), "-");
+  std::vector<std::string> kind_control_text(VARIANTS.size());
+  for (const Variant& variant : VARIANTS) {
+    const auto& [game_code, game_ps] = games[variant.index];
+    const auto& [probe_code, probe_ps] = probes[variant.target];
+    const uint32_t model = variant.skin ? MODEL_SKIN : MODEL_SLM;
+    const uint32_t kind = KindWord(variant.linear_falloff, variant.skin, variant.low_def);
+    Distance total;
+    size_t clipped = 0;
+    size_t clip_lit = 0;  // the lit rgb values of the SDR rows with s > 0
+    std::vector<std::vector<float>> probe_outputs(kind_runs.size());
+    for (size_t r = 0; r < kind_runs.size(); ++r) {
+      const auto game = Draw(game_ps.Get(), game_code.Get(), kind_inputs[r]);
+      const auto ours = Draw(probe_ps.Get(), probe_code.Get(), kind_constants(kind_inputs[r], model, kind, DECODE_DESIGN));
+      if (game.size() != 1 || ours.size() != 4) return setup_failed("a W-L1 draw");
+      total.Add(Compare(game[0], ours[0], false));
+      if (!kind_runs[r].hdr && kind_runs[r].ssao > 0.f) {
+        for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+          for (int channel = 0; channel < 3; ++channel) {
+            const float value = game[0][pixel * 4 + channel];
+            clip_lit += (std::isfinite(value) && value > 0.f) ? 1 : 0;
+            clipped += (value == 1.f) ? 1 : 0;
+          }
+        }
+      }
+      kind_game_outputs[variant.index].push_back(game[0]);
+      probe_outputs[r] = ours[0];
+      if (kind_read_back[r].empty()) {
+        kind_read_back[r] = {ours[1], ours[2], ours[3]};
+      }
+    }
+    const auto [within, text] = bar(variant, total);
+    kind_fxc_text[variant.index] = text;
+    // Lit: over the 16 sets (the slm ones at s 0 are dark), at least 1 / 8 of the pixels.
+    gate("W-L1 fxc " + Name(variant), within && total.lit > total.values / 32,
+         text + Format(", %.0f%% of pixels lit", 100.0 * double(total.lit) / double(total.values / 4)));
+    if (variant.low_def) {
+      const double share = (clip_lit == 0) ? 0.0 : double(clipped) / double(clip_lit);
+      kind_clip_text[variant.index] = Format("%.1f%%", 100.0 * share);
+      gate("W-L1 the clip in the positive gate " + Name(variant), share >= 0.01,
+           Format("%zu of %zu lit SDR values (s > 0) clipped to exactly 1", clipped, clip_lit));
+    }
+    // Controls (rgb) on the SDR rows. C-W2's mutant: ours at s 1 (the same seed's SDR set) times s.
+    Distance no_lowdef;
+    Distance ssao_after;
+    Distance bit0;
+    Distance slm_bit;
+    bool control_draw_failed = false;
+    for (size_t r = 0; r < kind_runs.size(); ++r) {
+      if (kind_runs[r].hdr) continue;
+      const auto& game = kind_game_outputs[variant.index][r];
+      const auto control_draw = [&](const Inputs& inputs) {
+        const auto ours = Draw(probe_ps.Get(), probe_code.Get(), inputs);
+        if (ours.size() != 4) {
+          control_draw_failed = true;
+          return Distance{};
+        }
+        return Compare(game, ours[0], true);
+      };
+      if (variant.low_def) {
+        no_lowdef.Add(control_draw(probe_constants(kind_inputs[r], model, variant.linear_falloff, false, false)));
+      }
+      if (variant.low_def && !variant.skin && (kind_runs[r].ssao == 0.5f || kind_runs[r].ssao == 0.25f)) {
+        const size_t at_one = r - (r % KIND_SSAO.size());
+        if (kind_runs[at_one].ssao != 1.f) return setup_failed("W-L1's set order");
+        std::vector<float> mutant = probe_outputs[at_one];
+        for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+          for (int channel = 0; channel < 3; ++channel) {
+            mutant[pixel * 4 + channel] *= kind_runs[r].ssao;
+          }
+        }
+        ssao_after.Add(Compare(game, mutant, true));
+      }
+      if (variant.low_def != variant.linear_falloff) {
+        bit0.Add(control_draw(kind_constants(kind_inputs[r], model, kind, DECODE_MUTANT_BIT0)));
+      }
+      if (variant.low_def && variant.skin) {
+        slm_bit.Add(control_draw(kind_constants(kind_inputs[r], model, kind, DECODE_MUTANT_SLM_BIT)));
+      }
+    }
+    if (control_draw_failed) return setup_failed("a W-L1 control draw");
+    std::string controls;
+    const auto add_control = [&](const char* name, const Distance& distance, const char* short_name) {
+      control(std::string(name) + " " + Name(variant), distance.apart > 0, distance.Text());
+      controls += Format("%s%s %zu", controls.empty() ? "" : ", ", short_name, distance.apart);
+    };
+    if (variant.low_def) add_control("C-W1 lowdef forced false", no_lowdef, "C-W1");
+    if (variant.low_def && !variant.skin) add_control("C-W2 the SSAO after the saturate", ssao_after, "C-W2");
+    if (variant.low_def != variant.linear_falloff) add_control("C-W3 lowdef read from bit 0", bit0, "C-W3");
+    if (variant.low_def && variant.skin) add_control("C-W5 the slm bit for every model", slm_bit, "C-W5");
+    kind_control_text[variant.index] = controls.empty() ? "-" : controls;
+  }
+
   // dxc (-O3 as the helper's build.ps1): cs_6_9 (the helper's OMM builds) compiled, cs_6_5 run on D3D12 WARP over the
   // records of every run x the 8 (model, falloff, lowdef) combinations.
   std::vector<std::string> dxc_text(VARIANTS.size(), "-");
+  std::vector<std::string> kind_dxc_text(VARIANTS.size(), "-");
   {
     if (LoadLibraryA((dxc_folder + "\\dxil.dll").c_str()) == nullptr) return setup_failed("no dxil.dll");
     const HMODULE dxc_module = LoadLibraryA((dxc_folder + "\\dxcompiler.dll").c_str());
@@ -704,29 +854,36 @@ int main(int argc, char** argv) {
     const ComPtr<IDxcBlob> object = compile(L"cs_6_5", "cs_6_5");
     if (object == nullptr) return setup_failed("dxc cs_6_5");
 
-    // Records: run r, combination c (bit 0 skinlm, bit 1 linear, bit 2 lowdef), pixel p at ((r * 8 + c) * PIXELS + p).
-    std::vector<ProbeRecord> records(runs.size() * 8 * PIXELS);
-    for (size_t r = 0; r < runs.size(); ++r) {
-      const Inputs& inputs = run_inputs[r];
-      for (uint32_t c = 0; c < 8; ++c) {
-        for (size_t p = 0; p < PIXELS; ++p) {
-          ProbeRecord& record = records[(r * 8 + c) * PIXELS + p];
-          std::memcpy(record.channel_1.data(), &inputs.channels[0][p * 4], 16);
-          std::memcpy(record.channel_2.data(), &inputs.channels[1][p * 4], 16);
-          std::memcpy(record.channel_3.data(), &inputs.channels[2][p * 4], 16);
-          std::memcpy(record.position_ssao.data(), &read_back[r][0][p * 4], 16);
-          std::memcpy(record.light.data(), &read_back[r][1][p * 4], 16);
-          std::memcpy(record.colour_scale.data(), &read_back[r][2][p * 4], 16);
-          record.colour_scale[3] = std::bit_cast<float>(inputs.constants.at("probe_diffuse_scale")[0]);
-          for (int i = 0; i < 3; ++i) {
-            record.camera_position[i] = std::bit_cast<float>(inputs.constants.at("camera_position")[i]);
+    // Records of set r's probe reads (`reads[r]`: the pixel probe's targets 1-3), combination c (bit 0 skinlm, bit 1
+    // linear, bit 2 lowdef), pixel p at ((r * 8 + c) * PIXELS + p). `kinds`: W-L1's records carry the combination's v38
+    // kind word (the probe decodes it), W1's NO_KIND.
+    const auto make_records = [](const std::vector<Inputs>& sets, const std::vector<std::vector<std::vector<float>>>& reads, bool kinds) {
+      std::vector<ProbeRecord> records(sets.size() * 8 * PIXELS);
+      for (size_t r = 0; r < sets.size(); ++r) {
+        const Inputs& inputs = sets[r];
+        for (uint32_t c = 0; c < 8; ++c) {
+          for (size_t p = 0; p < PIXELS; ++p) {
+            ProbeRecord& record = records[(r * 8 + c) * PIXELS + p];
+            std::memcpy(record.channel_1.data(), &inputs.channels[0][p * 4], 16);
+            std::memcpy(record.channel_2.data(), &inputs.channels[1][p * 4], 16);
+            std::memcpy(record.channel_3.data(), &inputs.channels[2][p * 4], 16);
+            std::memcpy(record.position_ssao.data(), &reads[r][0][p * 4], 16);
+            std::memcpy(record.light.data(), &reads[r][1][p * 4], 16);
+            std::memcpy(record.colour_scale.data(), &reads[r][2][p * 4], 16);
+            record.colour_scale[3] = std::bit_cast<float>(inputs.constants.at("probe_diffuse_scale")[0]);
+            for (int i = 0; i < 3; ++i) {
+              record.camera_position[i] = std::bit_cast<float>(inputs.constants.at("camera_position")[i]);
+            }
+            const bool skin = (c & 1u) != 0;
+            record.model = skin ? MODEL_SKIN : MODEL_SLM;
+            record.linear_falloff = (c >> 1) & 1u;
+            record.low_def = (c >> 2) & 1u;
+            record.kind = kinds ? KindWord(record.linear_falloff != 0, skin, record.low_def != 0) : NO_KIND;
           }
-          record.model = ((c & 1u) != 0) ? MODEL_SKIN : MODEL_SLM;
-          record.linear_falloff = (c >> 1) & 1u;
-          record.low_def = (c >> 2) & 1u;
         }
       }
-    }
+      return records;
+    };
     static_assert((size_t(W) * H) % GROUP == 0);
 
     // D3D12CreateDevice(nullptr) would take the default adapter: no adapter is a setup failure.
@@ -759,60 +916,83 @@ int main(int argc, char** argv) {
       device12->CreateCommittedResource(&heap_properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&resource));
       return resource;
     };
-    const size_t input_size = records.size() * sizeof(ProbeRecord);
-    const size_t output_size = records.size() * 16;
-    const ComPtr<ID3D12Resource> upload = buffer(input_size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
-    const ComPtr<ID3D12Resource> output = buffer(output_size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                                                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-    const ComPtr<ID3D12Resource> readback = buffer(output_size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
-    if (upload == nullptr || output == nullptr || readback == nullptr) return setup_failed("D3D12 buffers");
-    void* mapped = nullptr;
-    if (FAILED(upload->Map(0, nullptr, &mapped))) return setup_failed("D3D12 upload map");
-    std::memcpy(mapped, records.data(), input_size);
-    upload->Unmap(0, nullptr);
-    ComPtr<ID3D12CommandQueue> queue;
-    const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
-    ComPtr<ID3D12CommandAllocator> allocator;
-    ComPtr<ID3D12GraphicsCommandList> list;
-    ComPtr<ID3D12Fence> fence;
-    if (FAILED(device12->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)))
-        || FAILED(device12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)))
-        || FAILED(device12->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), pipeline.Get(), IID_PPV_ARGS(&list)))
-        || FAILED(device12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) {
-      return setup_failed("D3D12 queue, allocator, list or fence");
-    }
-    list->SetComputeRootSignature(root.Get());
-    list->SetComputeRootShaderResourceView(0, upload->GetGPUVirtualAddress());
-    list->SetComputeRootUnorderedAccessView(1, output->GetGPUVirtualAddress());
-    list->Dispatch(static_cast<UINT>(records.size() / GROUP), 1, 1);
-    const D3D12_RESOURCE_BARRIER barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-                                            .Transition = {.pResource = output.Get(), .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-                                                           .StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                                                           .StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE}};
-    list->ResourceBarrier(1, &barrier);
-    list->CopyResource(readback.Get(), output.Get());
-    if (FAILED(list->Close())) return setup_failed("D3D12 list close");
-    ID3D12CommandList* lists[] = {list.Get()};
-    queue->ExecuteCommandLists(1, lists);
-    if (FAILED(queue->Signal(fence.Get(), 1)) || FAILED(fence->SetEventOnCompletion(1, nullptr))) return setup_failed("D3D12 fence wait");
-    if (FAILED(device12->GetDeviceRemovedReason())) return setup_failed("D3D12 device removed");
-    std::vector<float> lights(records.size() * 4);
-    const D3D12_RANGE read_range = {.Begin = 0, .End = output_size};
-    if (FAILED(readback->Map(0, &read_range, &mapped))) return setup_failed("D3D12 readback map");
-    std::memcpy(lights.data(), mapped, output_size);
-    const D3D12_RANGE written = {.Begin = 0, .End = 0};
-    readback->Unmap(0, &written);
-
-    for (const Variant& variant : VARIANTS) {
+    // The probe over `records`; the lights (rgba32f a record), empty on a failure (its reason printed).
+    const auto dispatch = [&](const std::vector<ProbeRecord>& records) {
+      std::vector<float> lights;
+      const auto failed = [&](const char* what) {
+        std::printf("FAIL setup: %s\n", what);
+        return std::vector<float>{};
+      };
+      const size_t input_size = records.size() * sizeof(ProbeRecord);
+      const size_t output_size = records.size() * 16;
+      const ComPtr<ID3D12Resource> upload = buffer(input_size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+      const ComPtr<ID3D12Resource> output = buffer(output_size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                                   D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+      const ComPtr<ID3D12Resource> readback = buffer(output_size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+      if (upload == nullptr || output == nullptr || readback == nullptr) return failed("D3D12 buffers");
+      void* mapped = nullptr;
+      if (FAILED(upload->Map(0, nullptr, &mapped))) return failed("D3D12 upload map");
+      std::memcpy(mapped, records.data(), input_size);
+      upload->Unmap(0, nullptr);
+      ComPtr<ID3D12CommandQueue> queue;
+      const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
+      ComPtr<ID3D12CommandAllocator> allocator;
+      ComPtr<ID3D12GraphicsCommandList> list;
+      ComPtr<ID3D12Fence> fence;
+      if (FAILED(device12->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)))
+          || FAILED(device12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)))
+          || FAILED(device12->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), pipeline.Get(), IID_PPV_ARGS(&list)))
+          || FAILED(device12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) {
+        return failed("D3D12 queue, allocator, list or fence");
+      }
+      list->SetComputeRootSignature(root.Get());
+      list->SetComputeRootShaderResourceView(0, upload->GetGPUVirtualAddress());
+      list->SetComputeRootUnorderedAccessView(1, output->GetGPUVirtualAddress());
+      list->Dispatch(static_cast<UINT>(records.size() / GROUP), 1, 1);
+      const D3D12_RESOURCE_BARRIER barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                                              .Transition = {.pResource = output.Get(), .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                                                             .StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                                             .StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE}};
+      list->ResourceBarrier(1, &barrier);
+      list->CopyResource(readback.Get(), output.Get());
+      if (FAILED(list->Close())) return failed("D3D12 list close");
+      ID3D12CommandList* lists[] = {list.Get()};
+      queue->ExecuteCommandLists(1, lists);
+      if (FAILED(queue->Signal(fence.Get(), 1)) || FAILED(fence->SetEventOnCompletion(1, nullptr))) return failed("D3D12 fence wait");
+      if (FAILED(device12->GetDeviceRemovedReason())) return failed("D3D12 device removed");
+      lights.resize(records.size() * 4);
+      const D3D12_RANGE read_range = {.Begin = 0, .End = output_size};
+      if (FAILED(readback->Map(0, &read_range, &mapped))) return failed("D3D12 readback map");
+      std::memcpy(lights.data(), mapped, output_size);
+      const D3D12_RANGE written = {.Begin = 0, .End = 0};
+      readback->Unmap(0, &written);
+      return lights;
+    };
+    // Each variant's rgb over its sets against the game's outputs (`outputs[variant][r]`).
+    const auto variant_distance = [](const Variant& variant, const std::vector<float>& lights, size_t sets,
+                                     const std::vector<std::vector<std::vector<float>>>& outputs) {
       const uint32_t c = (variant.skin ? 1u : 0u) | (variant.linear_falloff ? 2u : 0u) | (variant.low_def ? 4u : 0u);
       Distance total;
-      for (size_t r = 0; r < runs.size(); ++r) {
+      for (size_t r = 0; r < sets; ++r) {
         const std::vector<float> ours(lights.begin() + ptrdiff_t((r * 8 + c) * PIXELS * 4), lights.begin() + ptrdiff_t((r * 8 + c + 1) * PIXELS * 4));
-        total.Add(Compare(game_outputs[variant.index][r], ours, true));
+        total.Add(Compare(outputs[variant.index][r], ours, true));
       }
-      const auto [within, text] = bar(variant, total);
+      return total;
+    };
+
+    const std::vector<float> lights = dispatch(make_records(run_inputs, read_back, false));
+    if (lights.empty()) return setup_failed("the W1 dispatch");
+    for (const Variant& variant : VARIANTS) {
+      const auto [within, text] = bar(variant, variant_distance(variant, lights, runs.size(), game_outputs));
       dxc_text[variant.index] = text;
       gate("W1 dxc cs_6_5 (D3D12, rgb) " + Name(variant), within, text);
+    }
+    const std::vector<float> kind_lights = dispatch(make_records(kind_inputs, kind_read_back, true));
+    if (kind_lights.empty()) return setup_failed("the W-L1 dispatch");
+    for (const Variant& variant : VARIANTS) {
+      const auto [within, text] = bar(variant, variant_distance(variant, kind_lights, kind_runs.size(), kind_game_outputs));
+      kind_dxc_text[variant.index] = text;
+      gate("W-L1 dxc cs_6_5 (D3D12, rgb) " + Name(variant), within, text);
     }
   }
 
@@ -821,6 +1001,12 @@ int main(int argc, char** argv) {
     std::printf("| %02d | 0x%08X | %s | %s | %s | %s | %s | %s |\n", variant.index, variant.hash, variant.target,
                 Label(variant).c_str(), bar(variant, fxc_distances[variant.index]).second.c_str(), dxc_text[variant.index].c_str(),
                 soft_text[variant.index].empty() ? "-" : soft_text[variant.index].c_str(), control_text[variant.index].c_str());
+  }
+  std::printf("\n| # | hash | variant | W-L1 fxc | W-L1 dxc cs_6_5 (rgb) | clipped (SDR, s > 0) | controls apart |\n|---|---|---|---|---|---|---|\n");
+  for (const Variant& variant : VARIANTS) {
+    std::printf("| %02d | 0x%08X | %s | %s | %s | %s | %s |\n", variant.index, variant.hash, Label(variant).c_str(),
+                kind_fxc_text[variant.index].c_str(), kind_dxc_text[variant.index].c_str(), kind_clip_text[variant.index].c_str(),
+                kind_control_text[variant.index].c_str());
   }
   const bool all_ok = gates_failed == 0 && controls_passed == 0;
   std::printf("\n%s: %d gate(s) failed, %d control(s) passed that must fail\n", all_ok ? "ALL OK" : "NOT OK", gates_failed, controls_passed);
