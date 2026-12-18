@@ -899,6 +899,7 @@
 - [x] 12-18 15:1x: R-2296: High arm 131974E9: 1 MUST (the PRE bar's control plants 3 copies; 4 of rev 5.4's new conditions have none) / 3 SHOULD / 3 NIT (183k tokens, 5 min); xHigh arm running; X1 tonight unaffected (own ranges, no PRE bar) Owner: coord.
 - [x] 12-18 15:2x: R-2297: G1 rev 2.3 347967ec: per-set must-fail table, G-1 controls per arm, code impact listed (loaded-set field, per-set reports; merge hazard on the renamed lists); Opus xHigh glance running Owner: coord.
 - [x] 12-18 15:2x: R-2298: the add-on's 16-bit picture upgrade drops the loader's 8-bit read-back; test-only fix on r2267_shots_1218, F7 running, placed after tonight's batch; R-2299: ATN: players' in-game screenshots may be black with the add-on; one test screenshot first Owner: coord.
+- [x] 12-18 15:2x: R-2300: G-ALL rev 2.1 b45113ce: 28 / 28 confirmed, Falcor + NRD forms for MUST 2 / S2; memory 1.875 GB one ray, 7.55 GB at the maxima; Fable glance on the subscription (API caps full) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
