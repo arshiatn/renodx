@@ -849,6 +849,7 @@
 - [x] 12-18 11:5x: R-2172: bca8bb2d0 skills: RR-only denoise, NVIDIA reaches + reset, coverage rule Owner: coord.
 - [x] 12-18 11:5x: R-2178: rev 5.3 7226270D, Opus glance running Owner: coord.
 - [x] 12-18 11:5x: R-2165: MERGE WITH CHANGES; B3' 1-ULP restatement asked of ATN Owner: coord.
+- [x] 12-18 11:5x: R-2170: MERGE WITH CHANGES, fold sent Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
