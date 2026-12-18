@@ -56,6 +56,7 @@
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/device_loss.hpp"
+#include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/pass_timing.hpp"
@@ -434,6 +435,10 @@ void BuildRuntimeData() {
     if (ray_tracing_installed) rysesonofrome::ray_tracing::RestoreLightingInputs(context);
     const bool traced = ray_tracing_installed && (rt_sliders.light_bounce != 0.f || rt_sliders.path_tracing != 0.f);
     const bool temporal = shader_injection.light_bounce_temporal != 0.f;
+    // Under Ray Reconstruction none of our history (and so no Checkerboard), as Attila's (twattila/light_bounce.hpp
+    // Update): RR takes the raw bounce, its noise new each frame [NV: DLSS-RR Integration Guide 3.5 Sampling and Noise,
+    // printed p21: independent samples, no checkerboard rendering].
+    const bool keeps_history = temporal && !twattila::dlaa_bridge::bridge.reconstructing;
     rysesonofrome::light_bounce::Apply(context,
                                        {
                                            .strength = shader_injection.light_bounce,
@@ -442,10 +447,10 @@ void BuildRuntimeData() {
                                            .steps = 8.f * power_of_two(shader_injection.light_bounce_quality),
                                            .slices = power_of_two(shader_injection.light_bounce_directions),
                                            .scale = power_of_two(traced ? rt_sliders.light_bounce_resolution : shader_injection.light_bounce_resolution),
-                                           .history = (temporal ? 0.95f : 0.f),
+                                           .history = (keeps_history ? 0.95f : 0.f),
                                            .frame = (temporal ? shader_injection.ssao_frame : 0.f),
                                            .bounces = shader_injection.light_bounce_multi,
-                                           .checkerboard = ((temporal && !traced && shader_injection.light_bounce_checkerboard != 0.f) ? 1.f : 0.f),
+                                           .checkerboard = ((keeps_history && !traced && shader_injection.light_bounce_checkerboard != 0.f) ? 1.f : 0.f),
                                            .backface = ((shader_injection.light_bounce_backface != 0.f) ? 1.f : 0.f),
                                            .auto_thickness = ((shader_injection.light_bounce_auto_thickness != 0.f) ? 1.f : 0.f),
                                        },

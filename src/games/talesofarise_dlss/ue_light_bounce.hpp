@@ -23,6 +23,7 @@
 #include <embed/shaders.h>
 
 #include "../../utils/settings.hpp"
+#include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/frame_history.hpp"
 #include "../twattila/light_bounce.h"
 #include "../twattila/light_bounce.hpp"
@@ -106,6 +107,10 @@ inline void KeepSavedGiOff(int revision) {
 inline LightBounceConstants ConstantsOf(const twattila::light_bounce::Sliders& sliders, uint64_t frame) {
   using twattila::light_bounce::internal::PowerOfTwo;
   const bool temporal = (sliders.temporal != 0.f);
+  // Under Ray Reconstruction none of our history (and so no Checkerboard, which keeps half the texels from it), as
+  // Attila's: RR takes the raw bounce, its noise new each frame [NV: DLSS-RR Integration Guide 3.5 Sampling and Noise,
+  // printed p21: independent samples, no checkerboard rendering].
+  const bool keeps_history = temporal && !twattila::dlaa_bridge::bridge.reconstructing;
   return {
       .strength = sliders.strength,
       .radius = sliders.radius,
@@ -113,10 +118,10 @@ inline LightBounceConstants ConstantsOf(const twattila::light_bounce::Sliders& s
       .steps = 8.f * PowerOfTwo(sliders.quality, 5.f),
       .slices = PowerOfTwo(sliders.directions, 4.f),
       .scale = PowerOfTwo(sliders.resolution, 3.f),
-      .history = (temporal ? twattila::light_bounce::internal::HISTORY_SHARE : 0.f),
+      .history = (keeps_history ? twattila::light_bounce::internal::HISTORY_SHARE : 0.f),
       .frame = (temporal ? static_cast<float>(frame % 64) : 0.f),
       .bounces = std::clamp(sliders.multi_bounce, 0.f, 1.f),
-      .checkerboard = ((temporal && sliders.checkerboard != 0.f) ? 1.f : 0.f),
+      .checkerboard = ((keeps_history && sliders.checkerboard != 0.f) ? 1.f : 0.f),
       .backface = ((sliders.backface != 0.f) ? 1.f : 0.f),
       .auto_thickness = ((sliders.auto_thickness != 0.f) ? 1.f : 0.f),
   };
