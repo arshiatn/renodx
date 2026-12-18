@@ -937,6 +937,7 @@
 - [x] 12-18 18:5x: R-2046: unparked: per-particle motion, our method on ATN's go; R-2094: unparked: tessellated motion; R-2324: after R-2322; stress replay first camera, DLSS UP vs AA off, GPU vs CPU motion question Owner: coord.
 - [x] 12-18 19:0x: R-2333: rev 5.6: F-20 check, Own Sky Rays in every word (recordings hold 86151281), 65 planted lines; glance after the reviews Owner: coord.
 - [x] 12-18 19:0x: R-2334: R-2311c read-back fix: F7 PASS 7 / 7, branch r2311c_readback_1218 0737fb560 pushed, review + merge next Owner: coord.
+- [x] 12-18 19:0x: R-2335: root fix in resource_upgrade for every add-on; TW + Divinity 1 use it; one review covers it Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
