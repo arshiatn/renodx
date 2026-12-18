@@ -269,7 +269,7 @@ inline std::vector<uint8_t> MomentsFile(MomentsHeader header, std::span<const st
 // `bytes`' SHA-256 in hex (empty: BCrypt failed).
 inline std::string Sha256(std::span<const uint8_t> bytes) {
   std::string hex;
-  if (const std::optional<std::array<uint8_t, recording::HASH_BYTES>> digest = recording::Sha256Digest(bytes)) {
+  if (const std::optional<recording::Digest> digest = recording::Sha256Digest(bytes)) {
     for (const uint8_t byte : *digest) {
       hex += std::format("{:02x}", byte);
     }

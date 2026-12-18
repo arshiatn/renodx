@@ -3764,6 +3764,11 @@ class RtScene12 {
     // An earlier play's done marker goes first: a play refused before RecordFrames (which removes it too) leaves none.
     std::error_code marker_removed;
     std::filesystem::remove(dump / L"complete.txt", marker_removed);
+    // RENODX_TW_PLAY_OUTPUTS=1 (debug) or =hash (ReadOutputForm, refused before the load): each request's outputs (the last
+    // frame's histories too, ~2.5 GB at 4K) and each trace's digest into `dump`; unset, only complete.txt.
+    OutputForm form;
+    if (!ReadOutputForm(&form, report)) return false;
+    const bool outputs = form.on;
     // RENODX_TW_PLAY_MICROMAP_LEVEL / RENODX_TW_PLAY_LEAF_MICROMAP_LEVEL=<level> (tests): grass's / leaves' micromaps baked
     // again at that level from the recorded inputs (MicromapRebake), the rest of the recording as it was.
     const auto level = [](const wchar_t* variable) {
@@ -3775,11 +3780,6 @@ class RtScene12 {
     }
     const std::string loaded_report = *report;
     const auto [first_frame, last_frame] = PlaybackFrames();
-    // RENODX_TW_PLAY_OUTPUTS=1 (debug) or =hash (ReadOutputForm): each request's outputs (the last frame's histories too,
-    // ~2.5 GB at 4K) and each trace's digest into `dump`; unset, only complete.txt (no judge reads the others).
-    OutputForm form;
-    if (!ReadOutputForm(&form, report)) return false;
-    const bool outputs = form.on;
     // RENODX_TW_PLAY_TRACE_FLAGS / RENODX_TW_PLAY_PATH_FLAGS / RENODX_TW_PLAY_DI_FLAGS / RENODX_TW_PLAY_RESTIR_FLAGS=<set>[,<clear>]
     // (tests; 0x for hex): every request's rt_flags / rt_path_flags / rt_di_flags / rt_restir_flags with `clear`'s bits off,
     // then `set`'s on, as the addon's settings would send them (the helper makes what they need as it does live; the last
@@ -14740,13 +14740,15 @@ class RtScene12 {
   // RENODX_TW_PLAY_RAW=<groups> (with =hash only, comma-separated): `cache` the own cache's four chunks, `pictures` the four
   // outputs the add-on reads, `all` every chunk, `all_but_trace` every chunk but the trace request's (6.4's RS base), raw
   // beside their hashes; RENODX_TW_PLAY_COMPARE=<a finished play's folder> (with =hash only): each hashed chunk's count
-  // against that play's raw chunk (6.4's compare mode). False: `report` says why.
+  // against that play's raw chunk (6.4's compare mode). False: `report` says why. A function, not inlined at its one call
+  // (PlayRecording): lines added there would move the line numbers the release build holds (std::source_location,
+  // assert), and the release exe would no longer be byte-equal; here, in the recorder's block, the player's byte gate
+  // shows none moved (as rt_recording.h's Sha256Digest).
   static bool ReadOutputForm(OutputForm* form, std::string* report) {
     std::array<wchar_t, 16> outputs_value = {};
     const bool outputs_set = GetEnvironmentVariableW(L"RENODX_TW_PLAY_OUTPUTS", outputs_value.data(), static_cast<DWORD>(outputs_value.size())) != 0;
     form->hashed = outputs_set && std::wstring_view(outputs_value.data()) == L"hash";
     form->on = form->hashed || (outputs_set && _wtoi(outputs_value.data()) != 0);
-    form->raw = 0;
     std::array<wchar_t, 64> raw_value = {};
     const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_PLAY_RAW", raw_value.data(), static_cast<DWORD>(raw_value.size()));
     std::wstring_view groups(raw_value.data());
@@ -14754,6 +14756,7 @@ class RtScene12 {
       const size_t comma = groups.find(L',');
       const std::wstring_view group = groups.substr(0, comma);
       groups = ((comma == std::wstring_view::npos) ? std::wstring_view() : groups.substr(comma + 1));
+      if (group.empty()) continue;  // ",cache" as "cache,"
       if (group == L"cache") {
         form->raw |= RAW_CACHE;
       } else if (group == L"pictures") {
@@ -15568,7 +15571,9 @@ class RtScene12 {
 
   // `job` on the recording's writer once the queue is past `value` (in order after the jobs before; a removed or hung
   // device's recording is incomplete). Its captures (its read-backs) go before its future is ready, and it lets go of the
-  // job before once that one is done: a waited-for job holds no memory (CopyToReadback's room).
+  // job before once that one is done: a waited-for job holds no memory (CopyToReadback's room). A job that throws (a
+  // bad_alloc on a big read-back) fails the recording: its file may stop part-written, and no future here is ever read
+  // (its exception would be lost and complete.txt written beside the file).
   void QueueRecordingJob(uint64_t value, std::function<void()> job) {
     std::shared_future<void> previous = (recording_jobs_.empty() ? std::shared_future<void>() : recording_jobs_.back());
     recording_jobs_.push_back(std::async(std::launch::async, [this, value, job = std::move(job), previous = std::move(previous)]() mutable {
@@ -15582,63 +15587,18 @@ class RtScene12 {
                                   CloseHandle(event);
                                 }
                                 if (done) {
-                                  job();
+                                  try {
+                                    job();
+                                  } catch (const std::exception& error) {
+                                    recording_.failed += std::format("a recording file's writer failed ({}); ", error.what());
+                                  } catch (...) {
+                                    recording_.failed += "a recording file's writer failed; ";
+                                  }
                                 } else {
                                   recording_.failed += "the device was removed or hung during the recording; ";
                                 }
                                 job = nullptr;
                               }).share());
-  }
-
-  // The own cache's map as one value (the hash form's CACHE_MAP; rec_compare.py's --cache-keys multiset): each occupied
-  // slot's row (its key, then its radiance, sums and albedo bytes; each chunk's BufferHeader left out), the rows sorted as
-  // bytes, their SHA-256. Equal maps give equal digests wherever the hash table put their cells (rt_path.hlsli's CacheFind
-  // claims a slot in arrival order). Empty: `why` says why.
-  static std::optional<std::array<uint8_t, recording::HASH_BYTES>> CacheMapDigest(const std::array<std::vector<uint8_t>, CACHE_NAMES.size()>& payloads,
-                                                                                  std::string* why) {
-    constexpr size_t PREFIX = sizeof(recording::BufferHeader);
-    if (std::ranges::any_of(payloads, [](const std::vector<uint8_t>& payload) { return payload.size() < PREFIX; })) {
-      *why = "the own cache's map: a chunk is missing";
-      return std::nullopt;
-    }
-    const size_t slots = (payloads[0].size() - PREFIX) / sizeof(uint32_t);
-    std::array<size_t, CACHE_NAMES.size()> strides = {};
-    size_t row_bytes = 0;
-    for (size_t index = 0; index < payloads.size(); ++index) {
-      const size_t bytes = payloads[index].size() - PREFIX;
-      if (slots == 0 || bytes % slots != 0) {
-        *why = std::format("the own cache's map: {} holds {} bytes for {} slots", CACHE_NAMES[index], bytes, slots);
-        return std::nullopt;
-      }
-      strides[index] = bytes / slots;
-      row_bytes += strides[index];
-    }
-    std::vector<uint8_t> rows;
-    for (size_t slot = 0; slot < slots; ++slot) {
-      uint32_t key = 0;
-      std::memcpy(&key, payloads[0].data() + PREFIX + (slot * sizeof(key)), sizeof(key));
-      if (key == 0) continue;
-      for (size_t index = 0; index < payloads.size(); ++index) {
-        const uint8_t* from = payloads[index].data() + PREFIX + (slot * strides[index]);
-        rows.insert(rows.end(), from, from + strides[index]);
-      }
-    }
-    std::vector<size_t> order(rows.size() / row_bytes);
-    std::iota(order.begin(), order.end(), size_t{0});
-    std::ranges::sort(order, [&](size_t first, size_t second) {
-      return std::memcmp(rows.data() + (first * row_bytes), rows.data() + (second * row_bytes), row_bytes) < 0;
-    });
-    std::vector<uint8_t> sorted;
-    sorted.reserve(rows.size());
-    for (const size_t row : order) {
-      const uint8_t* from = rows.data() + (row * row_bytes);
-      sorted.insert(sorted.end(), from, from + row_bytes);
-    }
-    std::optional<std::array<uint8_t, recording::HASH_BYTES>> digest = recording::Sha256Digest(sorted);
-    if (!digest) {
-      *why = "the own cache's map: its SHA-256 failed";
-    }
-    return digest;
   }
 
   // A recording's file: its header, the CPU's chunks, each read-back's chunk (with `skip_unchanged` one the same as the
@@ -15648,14 +15608,14 @@ class RtScene12 {
   // `form` hashed (an output file's, OutputForm): each read-back's chunk raw where `form.raw` keeps it, then its CHUNK_HASH
   // (SHaRC's three raw alone), with `form.compare` its CHUNK_COUNT against the base play's raw chunk of that name in its
   // file of this name (none where base has it as a hash alone or not at all: rs_compare.py checks the list), the own
-  // cache's map (CACHE_MAP) last when its four chunks are in the file. A failed hash, or a base chunk that cannot be
-  // read, fails the recording (no complete.txt): two failed hashes must never compare equal (d_r1966_1217.md 6.4, S1).
+  // cache's map (CACHE_MAP) last when its four chunks are in the file. A failed hash, or a base file or chunk that cannot
+  // be read, fails the recording (no complete.txt): two failed hashes must never compare equal (d_r1966_1217.md 6.4, S1).
   void WriteRecordingFile(const std::filesystem::path& path, const recording::FileHeader& header, const std::vector<uint8_t>& chunks,
                           std::vector<Readback>* readbacks, bool skip_unchanged, const OutputForm& form) {
     const auto hash_room = [&](size_t name_bytes) -> uint64_t {
       return (form.hashed ? 2 * sizeof(recording::ChunkHeader) + 2 * name_bytes + recording::HASH_BYTES + sizeof(recording::WordCount) : 0u);
     };
-    uint64_t most_bytes = sizeof(header) + chunks.size() + sizeof(recording::ChunkHeader) + hash_room(std::strlen(recording::CACHE_MAP));
+    uint64_t most_bytes = sizeof(header) + chunks.size() + sizeof(recording::ChunkHeader) + hash_room(recording::CACHE_MAP.size());
     for (const Readback& readback : *readbacks) {
       most_bytes += sizeof(recording::ChunkHeader) + readback.name.size() + sizeof(recording::TextureHeader) + sizeof(recording::BufferHeader)
                     + readback.buffer->GetDesc().Width + hash_room(readback.name.size());
@@ -15680,7 +15640,9 @@ class RtScene12 {
       written += sizeof(chunk) + name.size() + bytes.size();
     };
     std::array<std::vector<uint8_t>, CACHE_NAMES.size()> cache_payloads;  // the hash form's, for CACHE_MAP
-    // The compare base's file of this name: its raw chunks by name (their payloads' offsets and sizes).
+    // The compare base's file of this name: its raw chunks by name (their payloads' offsets and sizes). A base file that
+    // cannot be opened, or whose chunks stop before CHUNK_END, fails the recording: its chunks' counts would be missing,
+    // not differing (d_r1966_1217.md 6.4, S1).
     std::ifstream base;
     std::unordered_map<std::string, std::pair<uint64_t, uint64_t>> base_chunks;
     if (!form.compare.empty()) {
@@ -15694,6 +15656,9 @@ class RtScene12 {
           base_chunks[name] = {static_cast<uint64_t>(base.tellg()), chunk.bytes};
         }
         base.seekg(static_cast<std::streamoff>(chunk.bytes), std::ios::cur);
+      }
+      if (!base) {
+        recording_.failed += std::format("{}'s compare base could not be read to its end; ", path.filename().string());
       }
       base.clear();
     }
@@ -15720,15 +15685,16 @@ class RtScene12 {
         write_chunk((buffer ? recording::CHUNK_BUFFER : texture_kind), name, payload);
       }
       if (hashed) {
-        const std::optional<std::array<uint8_t, recording::HASH_BYTES>> digest = recording::Sha256Digest(payload);
+        const std::optional<recording::Digest> digest = recording::Sha256Digest(payload);
         if (!digest) {
           recording_.failed += readback.name + "'s SHA-256 failed; ";
           continue;
         }
         write_chunk(recording::CHUNK_HASH, name, *digest);
         if (const auto found = base_chunks.find(readback.name); found != base_chunks.end()) {
-          std::vector<uint8_t> base_payload(found->second.second);
-          base.seekg(static_cast<std::streamoff>(found->second.first));
+          const auto [offset, bytes] = found->second;
+          std::vector<uint8_t> base_payload(bytes);
+          base.seekg(static_cast<std::streamoff>(offset));
           if (!base.read(reinterpret_cast<char*>(base_payload.data()), static_cast<std::streamsize>(base_payload.size()))) {
             recording_.failed += readback.name + "'s base chunk could not be read; ";
             base.clear();
@@ -15748,12 +15714,52 @@ class RtScene12 {
         }
       }
     }
+    // The own cache's map as one value (CACHE_MAP; rec_compare.py's --cache-keys multiset): each occupied slot's row (its
+    // key, then its radiance, sums and albedo bytes; each chunk's BufferHeader left out), the rows sorted as bytes and fed
+    // in that order to one SHA-256 (the digest of the sorted rows one after the other). Equal maps give equal digests
+    // wherever the hash table put their cells (rt_path.hlsli's CacheFind claims a slot in arrival order).
     if (std::ranges::any_of(cache_payloads, [](const std::vector<uint8_t>& payload) { return !payload.empty(); })) {
+      constexpr size_t PREFIX = sizeof(recording::BufferHeader);
       std::string why;
-      if (const std::optional<std::array<uint8_t, recording::HASH_BYTES>> map = CacheMapDigest(cache_payloads, &why)) {
-        write_chunk(recording::CHUNK_HASH, recording::CACHE_MAP, *map);
-      } else {
-        recording_.failed += std::format("{}: {}; ", path.filename().string(), why);
+      if (std::ranges::any_of(cache_payloads, [](const std::vector<uint8_t>& payload) { return payload.size() < PREFIX; })) {
+        why = "a chunk is missing";
+      }
+      const size_t slots = (why.empty() ? (cache_payloads[0].size() - PREFIX) / sizeof(uint32_t) : 0);
+      std::array<size_t, CACHE_NAMES.size()> strides = {};
+      for (size_t index = 0; why.empty() && index < cache_payloads.size(); ++index) {
+        const size_t bytes = cache_payloads[index].size() - PREFIX;
+        if (slots == 0 || bytes % slots != 0) {
+          why = std::format("{} holds {} bytes for {} slots", CACHE_NAMES[index], bytes, slots);
+        } else {
+          strides[index] = bytes / slots;
+        }
+      }
+      if (why.empty()) {
+        const size_t row_bytes = std::accumulate(strides.begin(), strides.end(), size_t{0});
+        std::vector<uint8_t> rows;
+        rows.reserve(slots * row_bytes);  // at most every slot's
+        for (size_t slot = 0; slot < slots; ++slot) {
+          uint32_t key = 0;
+          std::memcpy(&key, cache_payloads[0].data() + PREFIX + (slot * sizeof(key)), sizeof(key));
+          if (key == 0) continue;
+          for (size_t index = 0; index < cache_payloads.size(); ++index) {
+            const uint8_t* from = cache_payloads[index].data() + PREFIX + (slot * strides[index]);
+            rows.insert(rows.end(), from, from + strides[index]);
+          }
+        }
+        std::vector<size_t> order(rows.size() / row_bytes);
+        std::iota(order.begin(), order.end(), size_t{0});
+        std::ranges::sort(order, [&](size_t first, size_t second) {
+          return std::memcmp(rows.data() + (first * row_bytes), rows.data() + (second * row_bytes), row_bytes) < 0;
+        });
+        if (const std::optional<recording::Digest> map = recording::Sha256Digest(rows, order, row_bytes)) {
+          write_chunk(recording::CHUNK_HASH, recording::CACHE_MAP, *map);
+        } else {
+          why = "its SHA-256 failed";
+        }
+      }
+      if (!why.empty()) {
+        recording_.failed += std::format("{}: the own cache's map: {}; ", path.filename().string(), why);
       }
     }
     const recording::ChunkHeader end = {};

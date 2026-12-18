@@ -10,10 +10,13 @@
 #include <bcrypt.h>
 
 #include <array>
+#include <cassert>
+#include <climits>
 #include <cstdint>
 #include <cstring>
 #include <optional>
 #include <span>
+#include <string_view>
 
 #include "../dlaa_bridge.h"
 
@@ -99,7 +102,7 @@ enum ChunkKind : uint32_t {
   CHUNK_TEXTURE_CROP,
   // An output file's chunk in hash form (a play's RENODX_TW_PLAY_OUTPUTS=hash; d_r1966_1217.md 6.4): the SHA-256 of the
   // payload the chunk has raw (its TextureHeader or BufferHeader and a crop's `columns` included), HASH_BYTES, under the
-  // chunk's name; under CACHE_MAP the own cache's four chunks as one map (rt_d3d12.hpp CacheMapDigest).
+  // chunk's name; under CACHE_MAP the own cache's four chunks as one map (rt_d3d12.hpp WriteRecordingFile).
   CHUNK_HASH,
   // A compare-mode play's chunk (RENODX_TW_PLAY_COMPARE=<base play>; 6.4): a WordCount against the base play's raw chunk
   // of this name in its file of this name (rec_compare.py's words over the whole payload), under the chunk's name.
@@ -107,7 +110,8 @@ enum ChunkKind : uint32_t {
 };
 
 constexpr uint64_t HASH_BYTES = 32;
-constexpr const char* CACHE_MAP = "cache_map";
+using Digest = std::array<uint8_t, HASH_BYTES>;  // a SHA-256: a CHUNK_HASH's bytes
+constexpr std::string_view CACHE_MAP = "cache_map";
 
 // A CHUNK_COUNT's bytes: the 4-byte words that differ (a length apart counts as differing words) and the longer payload's.
 struct WordCount {
@@ -116,15 +120,31 @@ struct WordCount {
 };
 static_assert(sizeof(WordCount) == 16);
 
-// `bytes`' SHA-256 (BCrypt's): a CHUNK_HASH's bytes (rt_d3d12.hpp WriteRecordingFile), rt_serve.h's Sha256. Empty: BCrypt
-// failed. Here, not in rt_d3d12.hpp: a line added there before the helper's code would move the line numbers its release
-// build holds (std::source_location, assert), and the release exe would no longer be byte-equal.
-inline std::optional<std::array<uint8_t, HASH_BYTES>> Sha256Digest(std::span<const uint8_t> bytes) {
+// The SHA-256 (BCrypt's) of `bytes`, or with `order` of its `part_bytes`-long parts in that order, fed one by one (the
+// digest of a copy of them in that order, without the copy: CACHE_MAP's sorted rows, rt_d3d12.hpp WriteRecordingFile): a
+// CHUNK_HASH's bytes, rt_serve.h's Sha256. Empty: BCrypt failed. Here, not in rt_d3d12.hpp: a line added there before the
+// helper's code would move the line numbers its release build holds (std::source_location, assert), and the release exe
+// would no longer be byte-equal.
+inline std::optional<Digest> Sha256Digest(std::span<const uint8_t> bytes, std::span<const size_t> order = {}, size_t part_bytes = 0) {
   BCRYPT_ALG_HANDLE algorithm = nullptr;
-  std::array<uint8_t, HASH_BYTES> digest = {};
   if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0))) return std::nullopt;
-  const bool hashed = BCRYPT_SUCCESS(BCryptHash(algorithm, nullptr, 0, const_cast<PUCHAR>(bytes.data()), static_cast<ULONG>(bytes.size()), digest.data(),
-                                                static_cast<ULONG>(digest.size())));
+  BCRYPT_HASH_HANDLE hash = nullptr;
+  bool hashed = BCRYPT_SUCCESS(BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0));
+  const auto feed = [&](std::span<const uint8_t> part) {
+    assert(part.size() <= ULONG_MAX);  // BCryptHashData's length
+    hashed = hashed && BCRYPT_SUCCESS(BCryptHashData(hash, const_cast<PUCHAR>(part.data()), static_cast<ULONG>(part.size()), 0));
+  };
+  if (order.empty()) {
+    feed(bytes);
+  }
+  for (const size_t part : order) {
+    feed(bytes.subspan(part * part_bytes, part_bytes));
+  }
+  Digest digest = {};
+  hashed = hashed && BCRYPT_SUCCESS(BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0));
+  if (hash != nullptr) {
+    BCryptDestroyHash(hash);
+  }
   BCryptCloseAlgorithmProvider(algorithm, 0);
   if (!hashed) return std::nullopt;
   return digest;
