@@ -3434,7 +3434,7 @@ void ReflectReservoirTexel(uint2 id) {
   if (any(id >= (uint2(width, height) + 1u) / 2u)) return;
   const uint set = ((path_flags & PATH_REFLECT_PARITY) != 0u) ? 1u : 0u;
   const uint2 pixel = ReservoirPixel(id);
-  const float roughness = saturate(guide_roughness[pixel]);
+  const float roughness = GuideRoughness(saturate(guide_roughness[pixel]));
   const float alpha = ReflectAlpha(roughness);
   float4 position = 0.f;
   if (alpha >= REFLECT_REUSE_ALPHA && roughness <= ROUGH_LIMIT) position = positions[pixel];
@@ -3532,7 +3532,7 @@ void ReflectPixel(uint2 id) {
   }
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
   const float3 origin = RayOrigin(position, normal, PlanarOf(position, normal, neighbours));
-  const float roughness = saturate(raw_roughness);
+  const float roughness = GuideRoughness(saturate(raw_roughness));
   const float alpha = ReflectAlpha(roughness);
   const bool mirror = roughness < MIRROR_ROUGHNESS;
   const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && roughness <= ROUGH_LIMIT;
@@ -3760,7 +3760,7 @@ void ReflectPixel(uint2 id) {
       const float4 other_position = positions[other_pixel];
       if (other_position.w <= 0.f || abs(other_position.w - position.w) > 0.1f * position.w) continue;
       const float3 other_normal = PixelNormal(other_pixel, other_position);
-      const float other_roughness = saturate(guide_roughness[other_pixel]);
+      const float other_roughness = GuideRoughness(saturate(guide_roughness[other_pixel]));
       if (dot(other_normal, normal) < 0.95f || abs(other_roughness - roughness) > 0.1f) continue;
       const Reservoir other = LoadReservoir(reflect_samples[set], reflect_data[set], uint2(texel));
       // Its sample seen from here at an angle within this lobe's width (near a wall neighbours a few pixels apart see it

@@ -12,13 +12,28 @@
 // mirror is one exact ray): REF_REFLECT traces the same mirrors (rt_reference.cs_6_5.hlsl), so a compare cannot see this.
 static const float MIRROR_ROUGHNESS = 0.05f;  // smoother reflections are traced as mirrors (one ray, a delta lobe)
 
+static const float LEAST_REFLECT_ALPHA = 0.0064f;  // either lobe's narrowest (linear roughness 0.08)
+
 // A reflection's GGX alpha by the G-buffer's roughness (1 - gloss): GGX as wide as the game's own lights' highlight on it
 // (a Gaussian whose share within 0.5 degrees is gloss^2); `squared_lobe` (Squared Lobe): roughness^2. The helper's
 // reflections' rays, NRD's guide (rt_nrd_front.hlsl) and Ray Reconstruction's roughness guide (aa_rr_guides) all.
 float ReflectAlphaOf(float roughness, bool squared_lobe) {
-  if (squared_lobe) return max(roughness * roughness, 0.0064f);
+  if (squared_lobe) return max(roughness * roughness, LEAST_REFLECT_ALPHA);
   const float gloss = 1.f - roughness;
-  return 0.0064f / max(gloss * gloss, 0.0625f);
+  return LEAST_REFLECT_ALPHA / max(gloss * gloss, 0.0625f);
+}
+
+// The G-buffer roughness (ReflectAlphaOf's input) a roughness guide's value stands for. `lobe_guide`: the guide holds the
+// traced lobe's linear roughness, Ray Reconstruction's unit (Attila's aa_rr_guides since 3989d8a89: sqrt(ReflectAlphaOf),
+// 0 below MIRROR_ROUGHNESS), so ReflectAlphaOf's inverse; else (the other games' guides) the G-buffer roughness itself.
+// Below the lobes' least linear roughness a value is no lobe's but the guide's own, kept as written: a mirror's 0 and
+// water's roughness (aa_rr_guides and Rome II's rt_water_surface write it raw). Squared Lobe's inverse is the value itself.
+float ReflectRoughnessOf(float guide, bool lobe_guide, bool squared_lobe) {
+  const float least_linear = sqrt(LEAST_REFLECT_ALPHA);
+  if (!lobe_guide || squared_lobe || guide < least_linear) return guide;
+  // The default lobe's alpha is LEAST_REFLECT_ALPHA / gloss^2 (gloss at least 0.25): gloss = least_linear / guide. At
+  // least MIRROR_ROUGHNESS: the guide wrote no lobe below it, and its 8 bits round that lobe's 0.0842 down to 21 / 255.
+  return max(1.f - least_linear / guide, MIRROR_ROUGHNESS);
 }
 
 // Ray Reconstruction's specular albedo: F0 with its Fresnel, pre-integrated at this view and roughness. NVIDIA's DLSS-RR

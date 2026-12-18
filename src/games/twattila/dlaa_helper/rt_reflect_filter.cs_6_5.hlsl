@@ -81,10 +81,10 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
   // code until the host's (swd_1211 L4: neither PATH_SPECULAR_HISTORY nor PATH_REFLECT_STEADY under
   // RT_REFLECTIONS_RAW) and water14b's verdict; then this #if becomes !defined(CONTROL_RR_REFLECT_KEPT) (today's).
   const bool raw = (path_flags & PATH_RAW) != 0u;
-  const int radius = raw ? 0 : (int)round(saturate(sqrt(ReflectAlpha(guide_roughness[id.xy])) * 3.f) * 2.f);
+  const int radius = raw ? 0 : (int)round(saturate(sqrt(ReflectAlpha(GuideRoughness(guide_roughness[id.xy]))) * 3.f) * 2.f);
 #else
   const bool raw = false;
-  const int radius = (int)round(saturate(sqrt(ReflectAlpha(guide_roughness[id.xy])) * 3.f) * 2.f);
+  const int radius = (int)round(saturate(sqrt(ReflectAlpha(GuideRoughness(guide_roughness[id.xy]))) * 3.f) * 2.f);
 #endif
   const float plane_tolerance = 0.02f + 0.020003827f * position.w;
   float3 lit = 0.f;

@@ -347,7 +347,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     // a fixed off-centre point, frac(0.5 + R2 x index)).
     const float3 direct = ((ref_word & REF_DIRECT) != 0u) ? RefLights(origin, normal, 32u, false, 0.f, overflow) : 0.f;
 #else
-    const float roughness = saturate(guide_roughness[pixel]);
+    const float roughness = GuideRoughness(saturate(guide_roughness[pixel]));
     const float alpha = ReflectAlpha(roughness);
     const bool mirror = roughness < MIRROR_ROUGHNESS;
     // Traced as the helper traces it (rt_path.hlsli ReflectPixel): with reflections up to ROUGH_LIMIT; occlusion alone, every roughness.
