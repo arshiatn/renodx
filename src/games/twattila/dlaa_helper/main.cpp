@@ -922,51 +922,69 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::ofstream(record_folder / L"recorder.log", std::ios::app)
         << std::format("{:02}:{:02}:{:02} pid {} {}\n", now.wHour, now.wMinute, now.wSecond, GetCurrentProcessId(), line);
   };
+  // A throw on its way (no memory at the commit limit: the snapshot, the start, a line's words; a request's own stays
+  // in RecordRequest) never ends the helper (R-2222b): its line, a start on its way given up (its folder gets no
+  // complete.txt), a recording already on left to finish (its notes say what it lost).
   const auto record = [&](const twattila::dlaa_bridge::Shared& from) {
     if (record_folder.empty()) return;
-    const uint32_t frame = from.rt_frame;
-    if (recorder.scene != nullptr) {
-      if (recorder.scene != scene.get()) {
-        say("[TW recorder] The recording stopped: a new ray tracing scene (a GPU reset, a failed request or 10 s idle).");
-        recorder.scene = nullptr;
-      } else if (frame > recorder.last || frame < recorder.first) {
-        say(std::format("[TW recorder] {}.", scene->FinishRecording()));
-        recorder.scene = nullptr;
+    try {
+      const uint32_t frame = from.rt_frame;
+      if (recorder.scene != nullptr) {
+        if (recorder.scene != scene.get()) {
+          recorder.scene = nullptr;
+          say("[TW recorder] The recording stopped: a new ray tracing scene (a GPU reset, a failed request or 10 s idle).");
+        } else if (frame > recorder.last || frame < recorder.first) {
+          recorder.scene = nullptr;
+          say(std::format("[TW recorder] {}.", scene->FinishRecording()));
+        }
+        return;
       }
-      return;
-    }
-    // The marker stays until a recording starts or is refused (a helper started again finds it too).
-    if (++recorder.traces % 30 == 0 && recorder.at == UINT32_MAX && GetFileAttributesW(record_marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
-      recorder.at = frame;
-      say(std::format("[TW recorder] renodx_record_now found at frame {}.", frame));
-    }
-    if (recorder.at == UINT32_MAX || frame < recorder.at) return;
-    std::string why;
-    bool refused = false;
-    const std::filesystem::path into = record_folder / std::format("frame_{}", frame);
-    const bool saved = scene->SaveRecordingState(into, frame, &why, &refused);
-    // Still waiting after ~30 s (a scene that keeps capturing): given up, logged.
-    if (!saved && !refused && recorder.waits >= 1800) {
-      refused = true;
-      why = std::format("still {} after {} traces", why, recorder.waits);
-    }
-    if (saved || refused) {
-      std::error_code ignored;
-      std::filesystem::remove(record_marker, ignored);
-    }
-    if (!saved) {
-      if (refused) {
+      // The marker stays until a recording starts or is refused (a helper started again finds it too).
+      if (++recorder.traces % 30 == 0 && recorder.at == UINT32_MAX && GetFileAttributesW(record_marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        recorder.at = frame;
+        say(std::format("[TW recorder] renodx_record_now found at frame {}.", frame));
+      }
+      if (recorder.at == UINT32_MAX || frame < recorder.at) return;
+      std::string why;
+      bool refused = false;
+      const std::filesystem::path into = record_folder / std::format("frame_{}", frame);
+      const bool saved = scene->SaveRecordingState(into, frame, &why, &refused);
+      // Still waiting after ~30 s (a scene that keeps capturing): given up, logged.
+      if (!saved && !refused && recorder.waits >= 1800) {
+        refused = true;
+        why = std::format("still {} after {} traces", why, recorder.waits);
+      }
+      if (saved || refused) {
+        std::error_code ignored;
+        std::filesystem::remove(record_marker, ignored);
+      }
+      if (!saved) {
+        if (refused) {
+          recorder.at = UINT32_MAX;
+          recorder.waits = 0;
+          say(std::format("[TW recorder] Not recorded at frame {}: {}.", frame, why));
+        } else if (recorder.waits++ % 60 == 0) {
+          say(std::format("[TW recorder] Frame {}: {}; tried again at the next trace.", frame, why));
+        }
+        return;
+      }
+      scene->RecordFrames(into, frame, frame + recorder.frames - 1, true, record_number(L"RENODX_TW_RECORD_HISTORIES", 0) != 0);
+      recorder = {.frames = recorder.frames, .first = frame, .last = frame + recorder.frames - 1, .scene = scene.get(), .traces = recorder.traces};
+      say(std::format("[TW recorder] Recording frames {} to {} into {} ({}).", frame, recorder.last, into.string(), why));
+    } catch (const std::exception& error) {
+      const bool starting = recorder.at != UINT32_MAX;
+      std::array<char, 512> line = {};  // no std::format: its words may find no memory either
+      std::snprintf(line.data(), line.size(), "[TW recorder] A recorder step failed (%s)%s.", error.what(),
+                    starting ? "; the recording's start given up" : "");
+      LogWithTime(line.data());
+      if (starting) {
         recorder.at = UINT32_MAX;
         recorder.waits = 0;
-        say(std::format("[TW recorder] Not recorded at frame {}: {}.", frame, why));
-      } else if (recorder.waits++ % 60 == 0) {
-        say(std::format("[TW recorder] Frame {}: {}; tried again at the next trace.", frame, why));
+        std::error_code ignored;
+        std::filesystem::remove(record_marker, ignored);
+        scene->FinishRecording();  // a snapshot's job waited for, the recording reset: no request, no complete.txt
       }
-      return;
     }
-    scene->RecordFrames(into, frame, frame + recorder.frames - 1, true, record_number(L"RENODX_TW_RECORD_HISTORIES", 0) != 0);
-    recorder = {.frames = recorder.frames, .first = frame, .last = frame + recorder.frames - 1, .scene = scene.get(), .traces = recorder.traces};
-    say(std::format("[TW recorder] Recording frames {} to {} into {} ({}).", frame, recorder.last, into.string(), why));
   };
 #endif
   // Set by a request that lost its scene (a removed device, a failed or timed-out request), on the worker or here: the

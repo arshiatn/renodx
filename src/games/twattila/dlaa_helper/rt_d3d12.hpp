@@ -1897,7 +1897,9 @@ class RtScene12 {
   // the addon's value and signals its next, and each request's work is done when it returns.
   bool Open(const dlaa_bridge::Shared& shared, uint32_t version, bool replayable) {
 #if defined(RENODX_RECORDER)
-    if (recording_.on) recording_.notes += "the textures were opened again (a new size) during the recording; ";
+    if (recording_.on) {
+      Note("the textures were opened again (a new size) during the recording; ");
+    }
 #endif
     if (const std::string pools = PoolsLine("the last set's end"); !pools.empty()) {
       slow_report_ += std::format("{}{}\n{}", slow_report_.empty() ? "" : "\n", pools,
@@ -2651,14 +2653,17 @@ class RtScene12 {
                                          | (set.template_masked ? SET_TEMPLATE_MASKED : 0u)};
       AddChunk(&chunks, recording::CHUNK_SET, "set", JoinBytes({std::as_bytes(std::span(&record, 1)), std::as_bytes(std::span(set.descs))}, micromaps));
     }
+    const auto readbacks = std::make_shared<std::vector<Readback>>();  // its job's too, past `unsubmitted` (R-2222b)
     ID3D12GraphicsCommandList4* list = RecorderList();
     if (list == nullptr) {
       *why = "no command list for the recorder";
       return false;
     }
-    std::vector<Readback> readbacks;
+    const UnsubmittedList unsubmitted = {.scene = this, .list = list, .value = own_value_};
     for (const RecordedResource& resource : RecordedResources()) {
-      if (*resource.member) CopyToReadback(list, resource.name, resource.member->Get(), resource.state, &readbacks, resource.offset, resource.bytes);
+      if (*resource.member) {
+        CopyToReadback(list, resource.name, resource.member->Get(), resource.state, readbacks.get(), resource.offset, resource.bytes);
+      }
     }
     size_t denoisers = 0;
 #if defined(RENODX_NRD)
@@ -2671,17 +2676,17 @@ class RtScene12 {
                JoinBytes({std::as_bytes(std::span(nrd.size)), std::as_bytes(std::span(&kept, 1))}, nullptr));
       const auto history = nrd.denoiser->History();
       for (size_t index = 0; index < history.size(); ++index) {
-        CopyToReadback(list, std::format("nrd{}_{}", signal, index).c_str(), history[index].first, history[index].second, &readbacks);
+        CopyToReadback(list, std::format("nrd{}_{}", signal, index).c_str(), history[index].first, history[index].second, readbacks.get());
       }
       ++denoisers;
     }
 #endif
-    *why = std::format("state: {} meshes, {} cluster sets, {} GPU resources, {} NRD denoisers", meshes_.size(), sets_.size(), readbacks.size(), denoisers);
+    *why = std::format("state: {} meshes, {} cluster sets, {} GPU resources, {} NRD denoisers", meshes_.size(), sets_.size(), readbacks->size(), denoisers);
     std::error_code ignored;
     std::filesystem::create_directories(folder, ignored);
-    const uint64_t value = SubmitRecorderList(list);
-    QueueRecordingJob(value, "state", [this, path = folder / L"state.bin", header = RecordingHeader(frame, 0), chunks = std::move(chunks),
-                              readbacks = std::move(readbacks)]() mutable { WriteRecordingFile(path, header, chunks, &readbacks, false, {}); });
+    std::filesystem::remove(folder / L"complete.txt", ignored);  // an earlier recording's marker, before any new file
+    QueueRecordingJob(list, "state", [this, path = folder / L"state.bin", header = RecordingHeader(frame, 0), chunks = std::move(chunks),
+                                      readbacks]() mutable { WriteRecordingFile(path, header, chunks, readbacks.get(), false, {}); });
     return true;
   }
 
@@ -2932,8 +2937,7 @@ class RtScene12 {
     std::vector<ComPtr<ID3D12Resource>> uploads;
     uint64_t batch_bytes = 0;
     const auto flush = [&](bool more = true) {
-      const uint64_t value = SubmitRecorderList(list);
-      const bool done = WaitFor(value);
+      const bool done = RunRecorderList(list);
       uploads.clear();
       batch_bytes = 0;
       list = (done && more) ? RecorderList() : nullptr;
@@ -3423,7 +3427,6 @@ class RtScene12 {
   // (RecordRequest), named by their frames `name_shift` earlier. (The writer's fields, `bytes`, `failed` and `hashes`, stay
   // until FinishRecording: a snapshot's file may still be on its way.)
   void RecordFrames(const std::filesystem::path& folder, uint32_t first, uint32_t last, bool inputs, bool histories, uint32_t name_shift = 0) {
-    recording_.on = true;
     recording_.name_shift = name_shift;
     recording_.inputs = inputs;
     recording_.histories = histories;
@@ -3454,37 +3457,34 @@ class RtScene12 {
     // An earlier recording's done marker in the folder goes first: a recording that stops or fails never leaves it over
     // its new files (FinishRecording writes it again when this one is complete).
     std::filesystem::remove(folder / L"complete.txt", ignored);
+    recording_.on = true;  // last: after a throw above (no memory) no recording is on (main.cpp's record gives up)
   }
 
-  // The recording's files all written (its writer waited for); its summary for the log (complete.txt beside them when no
-  // request was left out and the device stayed), the log's line with the read-backs' room after it (CopyToReadback; not in
-  // complete.txt, whose text stays as it was).
+  // The recording's files all written (its writer waited for), the recording reset; its summary for the log
+  // (complete.txt beside them when no request was left out and the device stayed), the read-backs' room after it
+  // (RecordingRoom). Words that find no memory (the commit limit): "INCOMPLETE" alone, no complete.txt (R-2303).
   std::string FinishRecording() {
     recording_.on = false;
     if (!recording_jobs_.empty()) {
       recording_jobs_.back().wait();
     }
     recording_jobs_.clear();
-    const std::string failed = recording_.notes + recording_.failed + ((recording_.notes_unsaid || recording_.failed_unsaid) ? "a failure found no memory for its words; " : "");
-    const std::string summary = std::format("{} requests of frames {} to {} {} {}, {} MB{}{}", recording_.requests, recording_.first, recording_.last,
-                                            recording_.outputs.on ? "written to" : "played without their outputs (RENODX_TW_PLAY_OUTPUTS off) into",
-                                            recording_.folder.string(), recording_.bytes >> 20, failed.empty() ? std::string() : "; INCOMPLETE: " + failed,
-                                            KeepFree().second);
-    if (failed.empty() && recording_.requests != 0) std::ofstream(recording_.folder / L"complete.txt") << summary << "\n";
-    std::string room = "; no read-backs";
-    if (recording_.least_ram_free != UINT64_MAX) {
-      DXGI_QUERY_VIDEO_MEMORY_INFO shared = {};
-      if (memory_adapter_) {
-        memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared);
+    const Recording done = std::exchange(recording_, {});
+    try {
+      const std::string failed =
+          done.notes + done.failed + ((done.notes_unsaid || done.failed_unsaid) ? "a failure found no memory for its words; " : "");
+      const std::string summary = std::format("{} requests of frames {} to {} {} {}, {} MB{}{}", done.requests, done.first, done.last,
+                                              done.outputs.on ? "written to" : "played without their outputs (RENODX_TW_PLAY_OUTPUTS off) into",
+                                              done.folder.string(), done.bytes >> 20, failed.empty() ? std::string() : "; INCOMPLETE: " + failed,
+                                              KeepFree().second);
+      std::string line = summary + RecordingRoom(done);
+      if (failed.empty() && done.requests != 0) {
+        std::ofstream(done.folder / L"complete.txt") << summary << "\n";
       }
-      const std::string test_limit =
-          ((recording_.shared_limit != UINT64_MAX) ? std::format(", RENODX_TW_TEST_RECORD_ROOM_MB's limit {} MB", recording_.shared_limit >> 20) : std::string());
-      room = std::format("; read-backs waited for the writer {} times ({:.1f} s), shared memory with them at most {} MB (budget {} MB{}), RAM free at least {:.1f} GB, {} read-backs cropped to the render size",
-                         recording_.room_waits, std::chrono::duration<double>(recording_.room_waited).count(), recording_.most_shared >> 20,
-                         shared.Budget >> 20, test_limit, static_cast<double>(recording_.least_ram_free) / GB, recording_.cropped);
+      return line;
+    } catch (const std::exception&) {
+      return "INCOMPLETE";  // within std::string's own buffer (no memory needed)
     }
-    recording_ = {};
-    return summary + room;
   }
 
   // The player (tests: main.cpp's "play" and the resident's "serve", rt_serve.h): `recording`'s requests on this scene, just
@@ -3623,7 +3623,7 @@ class RtScene12 {
         uploads.push_back(std::exchange(staged.buffer, kept));
         request.inputs.emplace_back(texture->second.Get(), std::move(staged));
       }
-      if (list == nullptr || !WaitFor(SubmitRecorderList(list))) {
+      if (list == nullptr || !RunRecorderList(list)) {
         *report = std::format("{}: its inputs could not be uploaded", path.filename().string());
         return false;
       }
@@ -3681,7 +3681,7 @@ class RtScene12 {
       }
       ServeStamp(list, SERVE_END);
     }
-    if (list == nullptr || !WaitFor(SubmitRecorderList(list))) {
+    if (list == nullptr || !RunRecorderList(list)) {
       *report = std::format("{}: its inputs could not be copied", request.path.filename().string());
       return false;
     }
@@ -4056,7 +4056,7 @@ class RtScene12 {
                                                             Transition(resource.copy.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)};
       list->ResourceBarrier(2, copied.data());
     }
-    if (!WaitFor(SubmitRecorderList(list)) || (!vram && readbacks.size() != saved->size())) {
+    if (!RunRecorderList(list) || (!vram && readbacks.size() != saved->size())) {
       *why = vram ? "the snapshot's copies failed" : "the snapshot's read-backs failed (no memory)";
       return false;
     }
@@ -4128,7 +4128,7 @@ class RtScene12 {
       list->ResourceBarrier(1, &copied);
       uploads.push_back(std::move(zero));
     }
-    if (list == nullptr || !WaitFor(SubmitRecorderList(list))) {
+    if (list == nullptr || !RunRecorderList(list)) {
       *why = "the reset's copies failed";
       return false;
     }
@@ -4160,7 +4160,7 @@ class RtScene12 {
     for (const Stamped& buffer : stamped) {
       if (list != nullptr) CopyToReadback(list, buffer.name, buffer.resource, buffer.state, &readbacks, 0, buffer.bytes);
     }
-    bool read = list != nullptr && WaitFor(SubmitRecorderList(list)) && readbacks.size() == stamped.size();
+    bool read = list != nullptr && RunRecorderList(list) && readbacks.size() == stamped.size();
     for (size_t index = 0; read && index < stamped.size(); ++index) read = ReadbackPayload(&readbacks[index], &payloads[index]);
     if (!read) {
       *why = "the GPU's frame stamps could not be read back";
@@ -4225,7 +4225,7 @@ class RtScene12 {
       written = UploadRecorded(list, stamped[index].name, stamped[index].resource, stamped[index].state, payloads[index], &uploads, why);
     }
     // An upload's own reason kept; else the list's.
-    const bool finished = list != nullptr && WaitFor(SubmitRecorderList(list));
+    const bool finished = list != nullptr && RunRecorderList(list);
     if (!written || !finished) {
       if (written || list == nullptr) *why = "the GPU's frame stamps could not be written back";
       return false;
@@ -4737,7 +4737,7 @@ class RtScene12 {
       list->ResourceBarrier(1, &uav_barrier);
       table.ptr += uint64_t{step} * (MOMENT_PLANES + 1);
     }
-    if (!WaitFor(SubmitRecorderList(list))) {
+    if (!RunRecorderList(list)) {
       *why = "the moments' pass failed";
       return false;
     }
@@ -4755,7 +4755,7 @@ class RtScene12 {
         if (list != nullptr) CopyToReadback(list, output.name.c_str(), plane.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, &readbacks);
       }
     }
-    if (list == nullptr || !WaitFor(SubmitRecorderList(list)) || readbacks.size() != moments_.outputs.size() * MOMENT_PLANES) {
+    if (list == nullptr || !RunRecorderList(list) || readbacks.size() != moments_.outputs.size() * MOMENT_PLANES) {
       *why = "the moments could not be read back";
       moments_ = {};
       return false;
@@ -10029,7 +10029,7 @@ class RtScene12 {
       for (size_t index = 0; restored && index < history.size(); ++index) {
         restored = UploadRecorded(list, name, history[index].first, history[index].second, recorded->history[index], &uploads, &why);
       }
-      restored = list != nullptr && WaitFor(SubmitRecorderList(list)) && restored;
+      restored = list != nullptr && RunRecorderList(list) && restored;
       if (restored) made->Restore(recorded->kept);
       // Its first frame here continues the recorded history or restarts it (Nrd12::Run's rule; R-714's check).
       const uint32_t last = recorded->kept.last_frame;
@@ -14785,8 +14785,10 @@ class RtScene12 {
   }
   // RecordFrames' recording: its frames, folder, the request numbers' frame, what this thread noted; its writer's (read
   // once it is waited for): the bytes written, what failed, the inputs' hashes as last written (an input unchanged since
-  // is left out). `notes_unsaid` / `failed_unsaid`: a failure of this thread's / the writer's whose words found no memory
-  // (at the commit limit the text's own allocation can fail too, R-2222): the recording is incomplete all the same.
+  // is left out). `notes_unsaid` / `failed_unsaid`: a note's (Note) / a writer failure's (QueueRecordingJob) words that
+  // found no memory (at the commit limit the text's own allocation can fail too, R-2222): the recording is incomplete
+  // all the same. Made, moved and reset without allocating (FinishRecording's reset must not fail; `hashes` a vector for
+  // it: the standard library's node containers may allocate when made or moved).
   struct Recording {
     bool on = false;
     bool inputs = false;
@@ -14803,7 +14805,7 @@ class RtScene12 {
     uint64_t bytes = 0;
     std::string failed;
     bool failed_unsaid = false;
-    std::unordered_map<std::string, uint64_t> hashes;
+    std::vector<std::pair<std::string, uint64_t>> hashes;
     uint32_t name_shift = 0;  // the played frames' numbers past the recording's (a resident's dump, the player's offset)
     bool bounce_only = false;  // only the Light Bounce requests' outputs written (RENODX_TW_PLAY_HOLD_OUTPUTS)
     // CopyToReadback's room (the request thread's): the shared memory its read-backs stay under besides the budget
@@ -14819,6 +14821,25 @@ class RtScene12 {
     bool crop = false;
     uint32_t cropped = 0;
   };
+  // A finished recording's line of its read-backs' room (FinishRecording's, after its summary): CopyToReadback's waits
+  // for the writer, the most shared memory, the least RAM free, the crops. A function at its one call, not inlined there
+  // [OURS]: lines added in FinishRecording would move the line numbers the release build holds (std::source_location,
+  // assert), as ReadOutputForm's.
+  std::string RecordingRoom(const Recording& done) {
+    // FinishRecording's reset (std::exchange) allocates nothing, so it cannot fail (R-2303).
+    static_assert(noexcept(Recording(std::move(recording_))) && noexcept(recording_ = Recording{}));
+    if (done.least_ram_free == UINT64_MAX) return "; no read-backs";
+    DXGI_QUERY_VIDEO_MEMORY_INFO shared = {};
+    if (memory_adapter_) {
+      memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared);
+    }
+    const std::string test_limit =
+        ((done.shared_limit != UINT64_MAX) ? std::format(", RENODX_TW_TEST_RECORD_ROOM_MB's limit {} MB", done.shared_limit >> 20) : std::string());
+    return std::format("; read-backs waited for the writer {} times ({:.1f} s), shared memory with them at most {} MB (budget {} MB{}), "
+                       "RAM free at least {:.1f} GB, {} read-backs cropped to the render size",
+                       done.room_waits, std::chrono::duration<double>(done.room_waited).count(), done.most_shared >> 20, shared.Budget >> 20,
+                       test_limit, static_cast<double>(done.least_ram_free) / GB, done.cropped);
+  }
   // The RAM a new read-back leaves free (CopyToReadback). Ours: the shared budget alone is about half the RAM whatever else
   // runs (12-17 WSM take: the commit rose 15.7 GB in 4 s against a 15442 MB shared budget, ~2 GB of RAM left beside the
   // game); 7 GB is this PC's free-RAM floor for GPU jobs.
@@ -15486,23 +15507,69 @@ class RtScene12 {
     return recorder_list_.Get();
   }
 
-  // The recorder's list run on the queue (after what is on it); its fence value. A list that cannot be closed (Close's
-  // E_OUTOFMEMORY at the commit limit) never runs: its read-backs keep their zeros, which the writer would write as the
-  // copied planes, so it fails the recording that comes or runs (FinishRecording; R-2222).
-  uint64_t SubmitRecorderList(ID3D12GraphicsCommandList4* list) {
-    if (const HRESULT closed = list->Close(); SUCCEEDED(closed)) {
+  // A recorder list a recording's copies go on (RecordRequest, SaveRecordingState): closed unrun when its holder
+  // unwinds before it is submitted (QueueRecordingJob's submit is the only one meanwhile: own_value_ unchanged), so the
+  // next RecorderList can reset it and no copy lands in a read-back let go after it. Made after the read-backs (their
+  // holder keeps them until then), it goes first (R-2222b).
+  struct UnsubmittedList {
+    RtScene12* scene = nullptr;
+    ID3D12GraphicsCommandList4* list = nullptr;
+    uint64_t value = 0;  // own_value_ when it was made
+    ~UnsubmittedList() {
+      if (scene->own_value_ == value) {
+        list->Close();
+      }
+    }
+  };
+
+  // A note of the recording's (this thread's: what was left out or failed; FinishRecording finds it incomplete). Its
+  // words may find no memory too (the commit limit): `notes_unsaid` then fails the recording without them (R-2222,
+  // R-2303).
+  template <typename... Args>
+  void Note(std::format_string<Args...> text, Args&&... args) noexcept {
+    try {
+      std::format_to(std::back_inserter(recording_.notes), text, std::forward<Args>(args)...);
+    } catch (...) {
+      recording_.notes_unsaid = true;
+    }
+  }
+
+  // The recorder's list run on the queue (after what is on it), its fence value (recorder_value_) signalled whether it
+  // ran or not, so the queue's values stay as with it; Close's result. A list that cannot be closed (E_OUTOFMEMORY at
+  // the commit limit) never runs: its read-backs keep their zeros and its uploads never land. Its note fails the
+  // recording that comes or runs (FinishRecording; R-2222); a reader of its work fails at once (RunRecorderList;
+  // R-2222d).
+  HRESULT SubmitRecorderList(ID3D12GraphicsCommandList4* list) {
+    HRESULT closed = list->Close();
+    // RENODX_TW_TEST_FAILED_CLOSE's list (CopyToReadback): closed, then taken as a Close that failed.
+    if (test_failed_close_ && SUCCEEDED(closed)) {
+      closed = E_OUTOFMEMORY;
+    }
+    test_failed_close_ = false;
+    if (SUCCEEDED(closed)) {
       ID3D12CommandList* lists[] = {list};
       queue_->ExecuteCommandLists(1, lists);
     } else {
-      try {
-        recording_.notes += std::format("a recorder list could not be closed (0x{:08X}): its copies did not run; ", static_cast<uint32_t>(closed));
-      } catch (...) {
-        recording_.notes_unsaid = true;
-      }
+      Note("a recorder list could not be closed (0x{:08X}): its copies did not run; ", static_cast<uint32_t>(closed));
     }
     queue_->Signal(own_fence_.Get(), ++own_value_);
     recorder_value_ = own_value_;
-    return own_value_;
+    return closed;
+  }
+
+  // `list` run (SubmitRecorderList) and waited for, for a reader of its work (a play's uploads and state, a snapshot, a
+  // reset and its frame stamps, the moments, an NRD history taken). False: it could not be closed, so nothing of it ran
+  // and its read-backs hold zeros (the reader fails, never reads them; R-2222d), or the GPU did not finish it (WaitFor:
+  // the scene lost).
+  [[nodiscard]] bool RunRecorderList(ID3D12GraphicsCommandList4* list) {
+#if defined(CONTROL_R2303_CLOSE_UNCHECKED)
+    // R-2303's control (tests only, RENODX_TW_CONTROL_DEFINES): eb8df1fe2's readers, a list that could not be closed
+    // read as done (its note left for the next FinishRecording): the bug back.
+    SubmitRecorderList(list);
+    return WaitFor(recorder_value_);
+#else
+    return SUCCEEDED(SubmitRecorderList(list)) && WaitFor(recorder_value_);
+#endif
   }
 
   // `resource` (resting in `state`) copied on `list` into a new read-back: a buffer's `bytes` from `offset` (0: the rest), a
@@ -15562,76 +15629,115 @@ class RtScene12 {
     recording_.least_ram_free = std::min(recording_.least_ram_free, ram_free - std::min(ram_free, total));
     readback.buffer = Buffer(std::max<uint64_t>(total, 256), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
     if (!readback.buffer) {
-      recording_.notes += std::format("{} (no memory for {} MB); ", name, total >> 20);
+      Note("{} (no memory for {} MB); ", name, total >> 20);
       return;
     }
+    // Into `readbacks` before its copies: the vector's growth can throw (no memory), and a throw past the copies would
+    // let go of their destination before the caller's UnsubmittedList closes the list (R-2222b).
+    readbacks->push_back(std::move(readback));
+    const Readback& queued = readbacks->back();
     const auto to_copy = Transition(resource, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
     list->ResourceBarrier(1, &to_copy);
     if (buffer) {
-      list->CopyBufferRegion(readback.buffer.Get(), 0, resource, offset, readback.bytes);
+      list->CopyBufferRegion(queued.buffer.Get(), 0, resource, offset, queued.bytes);
     } else {
-      for (UINT subresource = 0; subresource < readback.footprints.size(); ++subresource) {
-        const D3D12_TEXTURE_COPY_LOCATION destination = {.pResource = readback.buffer.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                                                         .PlacedFootprint = readback.footprints[subresource]};
+      for (UINT subresource = 0; subresource < queued.footprints.size(); ++subresource) {
+        const D3D12_TEXTURE_COPY_LOCATION destination = {.pResource = queued.buffer.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                                                         .PlacedFootprint = queued.footprints[subresource]};
         const D3D12_TEXTURE_COPY_LOCATION source = {.pResource = resource, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = subresource};
-        const D3D12_BOX box = {.left = 0, .top = 0, .front = 0, .right = readback.footprints[subresource].Footprint.Width,
-                               .bottom = readback.rows[subresource], .back = 1};
+        const D3D12_BOX box = {.left = 0, .top = 0, .front = 0, .right = queued.footprints[subresource].Footprint.Width,
+                               .bottom = queued.rows[subresource], .back = 1};
         list->CopyTextureRegion(&destination, 0, 0, 0, &source, &box);
       }
     }
     const auto copied = Transition(resource, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
     list->ResourceBarrier(1, &copied);
-    if (readback.columns != 0) {
+    if (queued.columns != 0) {
       ++recording_.cropped;
     }
-    readbacks->push_back(std::move(readback));
+    // RENODX_TW_TEST_FAILED_CLOSE=<name>:<n> (tests: R-2303's must-fail): the n-th read-back named <name> made outside
+    // a recording (a reader's: a snapshot's, a reset's frame stamps, the moments) fails its list's Close
+    // (SubmitRecorderList).
+    if (!recording_.on) {
+      std::array<char, 128> test_close = {};
+      const DWORD length = GetEnvironmentVariableA("RENODX_TW_TEST_FAILED_CLOSE", test_close.data(),
+                                                   static_cast<DWORD>(test_close.size()));
+      const std::string_view value = ((length < test_close.size()) ? std::string_view(test_close.data(), length) : "");
+      const size_t colon = value.rfind(':');
+      if (colon != std::string_view::npos && value.substr(0, colon) == name
+          && ++test_close_reads_ == std::strtoul(test_close.data() + colon + 1, nullptr, 10)) {
+        test_failed_close_ = true;
+      }
+    }
   }
 
-  // `job` (`name`: its files' stem, for the failure's words) on the recording's writer once the queue is past `value` (in
-  // order after the jobs before; a removed or hung device's recording is incomplete). Its captures (its read-backs) go
-  // before its future is ready, and it lets go of the job before once that one is done: a waited-for job holds no memory
-  // (CopyToReadback's room). A job that throws (a bad_alloc on a big read-back) fails the recording: its file may stop
-  // part-written. Nothing leaves the writer: no future here is ever read, so an exception left in one would be lost and
-  // complete.txt written beside the cut file (R-2222: ctes_N's bounce file without its bounce chunk). At the commit limit
-  // the failure's own words may find no memory either: `failed_unsaid` then fails the recording without them.
-  void QueueRecordingJob(uint64_t value, std::string name, std::function<void()> job) {
+  // `job` (`name`: its files' stem, for the failure's words) on the recording's writer once `list` (its copies into
+  // the job's read-backs) has run, in order after the jobs before (a removed or hung device's recording is incomplete);
+  // then `list` submitted. Queued first, so nothing past the submit can throw: a throw here (no memory for the job, or
+  // no thread for it) leaves `list` unsubmitted, closed unrun by the caller's UnsubmittedList while the caller still
+  // holds the read-backs (R-2222b). Its captures (its read-backs) go before its future is ready, and it lets go of the
+  // job before once that one is done: a waited-for job holds no memory (CopyToReadback's room). No exception leaves the
+  // writer, since no future here is ever read: a job that throws (a bad_alloc on a big read-back) fails the recording
+  // (its file may stop part-written), and words that find no memory set `failed_unsaid` instead.
+  void QueueRecordingJob(ID3D12GraphicsCommandList4* list, std::string name, std::function<void()> job) {
+    const uint64_t value = own_value_ + 1;  // the submit's below (SubmitRecorderList)
     std::shared_future<void> previous = (recording_jobs_.empty() ? std::shared_future<void>() : recording_jobs_.back());
-    recording_jobs_.push_back(std::async(std::launch::async, [this, value, name = std::move(name), job = std::move(job), previous = std::move(previous)]() mutable {
-                                if (previous.valid()) {
-                                  previous.wait();
-                                }
-                                previous = {};
-                                const auto fail = [this, &name](std::string_view why, std::string_view detail) noexcept {
-                                  try {
-                                    recording_.failed += (detail.empty() ? std::format("{} ({}); ", why, name) : std::format("{} ({}: {}); ", why, name, detail));
-                                  } catch (...) {
-                                    recording_.failed_unsaid = true;
-                                  }
-                                };
-                                const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-                                const bool done = WaitForGpu(own_fence_.Get(), event, value, 60000) && own_fence_->GetCompletedValue() != UINT64_MAX;
-                                if (event != nullptr) {
-                                  CloseHandle(event);
-                                }
-                                if (done) {
+    // Its place first: a throw past the writer's start would leave a job running that nothing waits for.
+    recording_jobs_.emplace_back();
+    try {
+      // RENODX_TW_TEST_RECORD_MAIN_THROW=<stem> (tests: R-2303's must-fail): this job's start throws std::bad_alloc, as
+      // std::async can at the commit limit.
+      std::array<char, 128> test_throw = {};
+      const DWORD test_length = GetEnvironmentVariableA("RENODX_TW_TEST_RECORD_MAIN_THROW", test_throw.data(),
+                                                        static_cast<DWORD>(test_throw.size()));
+      if (test_length < test_throw.size() && std::string_view(test_throw.data(), test_length) == name) {
+        throw std::bad_alloc();
+      }
+      recording_jobs_.back() = std::async(std::launch::async, [this, value, name = std::move(name), job = std::move(job),
+                                                               previous = std::move(previous)]() mutable {
+        if (previous.valid()) {
+          previous.wait();
+        }
+        previous = {};
+        const auto fail = [this, &name](std::string_view why, std::string_view detail) noexcept {
+          try {
+            recording_.failed +=
+                (detail.empty() ? std::format("{} ({}); ", why, name) : std::format("{} ({}: {}); ", why, name, detail));
+          } catch (...) {
+            recording_.failed_unsaid = true;
+          }
+        };
+        const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        const bool done =
+            WaitForGpu(own_fence_.Get(), event, value, 60000) && own_fence_->GetCompletedValue() != UINT64_MAX;
+        if (event != nullptr) {
+          CloseHandle(event);
+        }
+        if (done) {
 #if defined(CONTROL_R2222_WRITER_UNCAUGHT)
-                                  // R-2222's control (tests only, RENODX_TW_CONTROL_DEFINES): e54810299's writer, its
-                                  // exception left in the future: the bug back.
-                                  job();
+          // R-2222's control (tests only, RENODX_TW_CONTROL_DEFINES): e54810299's writer, its exception left in the
+          // future: the bug back.
+          job();
 #else
-                                  try {
-                                    job();
-                                  } catch (const std::exception& error) {
-                                    fail("a recording file's writer failed", error.what());
-                                  } catch (...) {
-                                    fail("a recording file's writer failed", {});
-                                  }
+          try {
+            job();
+          } catch (const std::exception& error) {
+            fail("a recording file's writer failed", error.what());
+          } catch (...) {
+            fail("a recording file's writer failed", {});
+          }
 #endif
-                                } else {
-                                  fail("the device was removed or hung during the recording", {});
-                                }
-                                job = nullptr;
-                              }).share());
+        } else {
+          fail("the device was removed or hung during the recording", {});
+        }
+        job = nullptr;
+      }).share();
+    } catch (...) {
+      recording_jobs_.pop_back();
+      throw;
+    }
+    SubmitRecorderList(list);
+    assert(recorder_value_ == value);
   }
 
   // A recording's file: its header, the CPU's chunks, each read-back's chunk (with `skip_unchanged` one the same as the
@@ -15698,7 +15804,8 @@ class RtScene12 {
     // RENODX_TW_TEST_RECORD_THROW=<file>:<chunk> (tests: R-2222's must-fail): that read-back's payload throws std::bad_alloc
     // as ReadbackPayload's growth can at the commit limit (ctes_N's output_19845_1_bounce.bin:bounce): the file stops there.
     std::array<char, 128> test_throw = {};
-    const DWORD test_throw_length = GetEnvironmentVariableA("RENODX_TW_TEST_RECORD_THROW", test_throw.data(), static_cast<DWORD>(test_throw.size()));
+    const DWORD test_throw_length =
+        GetEnvironmentVariableA("RENODX_TW_TEST_RECORD_THROW", test_throw.data(), static_cast<DWORD>(test_throw.size()));
     const std::string_view throw_at = ((test_throw_length < test_throw.size()) ? std::string_view(test_throw.data(), test_throw_length) : std::string_view());
     for (Readback& readback : *readbacks) {
       if (!throw_at.empty() && throw_at == std::format("{}:{}", path.filename().string(), readback.name)) throw std::bad_alloc();
@@ -15710,8 +15817,14 @@ class RtScene12 {
       const bool buffer = readback.desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
       if (skip_unchanged) {
         const uint64_t hash = HashBytes(std::as_bytes(std::span(payload)));
-        if (const auto last = recording_.hashes.find(readback.name); last != recording_.hashes.end() && last->second == hash) continue;
-        recording_.hashes[readback.name] = hash;
+        const auto last = std::ranges::find(recording_.hashes, readback.name, &std::pair<std::string, uint64_t>::first);
+        if (last == recording_.hashes.end()) {
+          recording_.hashes.emplace_back(readback.name, hash);
+        } else if (last->second == hash) {
+          continue;
+        } else {
+          last->second = hash;
+        }
       }
       const std::string_view name = readback.name;
       const bool hashed = form.hashed && std::ranges::none_of(SHARC_NAMES, [&](std::string_view sharc) { return sharc == name; });
@@ -15805,7 +15918,9 @@ class RtScene12 {
     file.write(reinterpret_cast<const char*>(&end), sizeof(end));
     // Closed here, not by the destructor: the close writes the buffered last bytes, and a failure there must count too.
     file.close();
-    if (!file) recording_.failed += path.filename().string() + " could not be written; ";
+    if (!file) {
+      recording_.failed += path.filename().string() + " could not be written; ";
+    }
     recording_.bytes += written + sizeof(end);
   }
 
@@ -15827,8 +15942,10 @@ class RtScene12 {
   // changed guide would leave the next frame's requests, where the harness's recording mode takes each frame's view) and
   // its outputs the two DI textures (no ResourceRows row: one would change RecordingLayout and refuse every older
   // state.bin); the recording's first request also holds the light surface and the DI textures, from which the player
-  // makes its own (LoadPlayback).
-  void RecordRequest(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data, uint32_t request) {
+  // makes its own (LoadPlayback). A throw on its way (no memory at the commit limit) fails the recording, never the
+  // frame (R-2222b): the whole function is its try (its handler below); its list is closed unrun first
+  // (UnsubmittedList).
+  void RecordRequest(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data, uint32_t request) try {
     const uint32_t frame = shared.rt_frame;
     if (!recording_.on || frame < recording_.first || frame > recording_.last) return;
     if (frame != recording_.frame) {
@@ -15850,11 +15967,17 @@ class RtScene12 {
                              : !player_);
       recording_.cropped = 0;
     }
+    // Its read-backs, shared with its job (QueueRecordingJob): held here past `unsubmitted`, which closes the list unrun
+    // on a throw before the job is queued (R-2222b).
+    const auto inputs = std::make_shared<std::vector<Readback>>();
+    const auto outputs = std::make_shared<std::vector<Readback>>();
+    const auto digest_reads = std::make_shared<std::vector<Readback>>();
     ID3D12GraphicsCommandList4* list = RecorderList();
     if (list == nullptr) {
-      recording_.notes += stem + " (no command list); ";
+      Note("{} (no command list); ", stem);
       return;
     }
+    const UnsubmittedList unsubmitted = {.scene = this, .list = list, .value = own_value_};
     // A play without its outputs, or any request after a disk stop (DiskRoom: nothing more is written): the list still runs
     // (empty), so the queue's fence values stay as with them, and with them the played picture (Record's micromap builds
     // wait 2 x SLOTS of those values).
@@ -15891,58 +16014,57 @@ class RtScene12 {
       return {rows, columns};
     };
     std::vector<uint8_t> chunks;
-    std::vector<Readback> inputs;
     if (recording_.inputs) {
       AddChunk(&chunks, recording::CHUNK_BLOCK, "block", std::as_bytes(std::span(&shared, 1)).first(dlaa_bridge::SharedBytes(version)));
       if (!cluster_data.empty()) AddChunk(&chunks, recording::CHUNK_SETS, "sets", std::as_bytes(cluster_data));
 #if defined(RENODX_RTXDI_DI)
       if (di_recorded && (request == 4 || recording_.requests == 1)) {
         const auto [rows, columns] = crop(light_surface_.Get());
-        CopyToReadback(list, "light_surface", light_surface_.Get(), COMMON, &inputs, 0, 0, rows, columns);
+        CopyToReadback(list, "light_surface", light_surface_.Get(), COMMON, inputs.get(), 0, 0, rows, columns);
       }
       if (di_recorded && recording_.requests == 1) {
         for (size_t index = 0; index < DI_LIGHT_NAMES.size(); ++index) {
           const auto [rows, columns] = crop(di_light_[index].Get());
-          CopyToReadback(list, DI_LIGHT_NAMES[index], di_light_[index].Get(), COMMON, &inputs, 0, 0, rows, columns);
+          CopyToReadback(list, DI_LIGHT_NAMES[index], di_light_[index].Get(), COMMON, inputs.get(), 0, 0, rows, columns);
         }
       }
 #endif
       if (request == 1 && recorded_vertex_end_ != 0) {
-        CopyToReadback(list, "vertices", vertices_.Get(), COMMON, &inputs, 0, 0,
+        CopyToReadback(list, "vertices", vertices_.Get(), COMMON, inputs.get(), 0, 0,
                        (recorded_vertex_end_ + dlaa_bridge::RT_TRANSFER_WIDTH - 1) / dlaa_bridge::RT_TRANSFER_WIDTH);
       }
-      if (request == 1 && atlas_) CopyToReadback(list, "atlas", atlas_.Get(), COMMON, &inputs);
+      if (request == 1 && atlas_) {
+        CopyToReadback(list, "atlas", atlas_.Get(), COMMON, inputs.get());
+      }
       for (const auto& [name, input] : std::initializer_list<std::pair<const char*, ID3D12Resource*>>{
                {"positions", positions_.Get()}, {"sun", sun_.Get()}, {"light", light_.Get()}, {"color", previous_color_.Get()},
                {"normals", guide_normals_.Get()}, {"albedo", guide_albedo_.Get()}, {"roughness", guide_roughness_.Get()},
                {"specular_albedo", guide_specular_albedo_.Get()}, {"motion", NrdMotion(shared)}}) {
         if (input != nullptr && request != 4) {
           const auto [rows, columns] = crop(input);
-          CopyToReadback(list, name, input, COMMON, &inputs, 0, 0, rows, columns);
+          CopyToReadback(list, name, input, COMMON, inputs.get(), 0, 0, rows, columns);
         }
       }
     }
     // RENODX_TW_PLAY_HOLD_OUTPUTS' filter: after the index (the bounce file stays _1_bounce) and the list (still submitted, so
     // the queue's fence values and the played picture stay as with all outputs); the trace's digest is still written.
     const bool outputs_kept = !recording_.bounce_only || request == 2;
-    std::vector<Readback> outputs;
     for (const RecordedResource& resource : RecordedResources()) {
       if (outputs_kept && (resource.written_by & (1u << request)) != 0 && *resource.member
           && (resource.output || (recording_.histories && frame == recording_.last))) {
         // The shared outputs alone: a history (the last frame's) is the helper's own layout, whole as state.bin's.
         const auto [rows, columns] = (resource.output ? crop(resource.member->Get()) : std::array<uint32_t, 2>{});
-        CopyToReadback(list, resource.name, resource.member->Get(), resource.state, &outputs, resource.offset, resource.bytes, rows, columns);
+        CopyToReadback(list, resource.name, resource.member->Get(), resource.state, outputs.get(), resource.offset, resource.bytes, rows, columns);
       }
     }
 #if defined(RENODX_RTXDI_DI)
     if (outputs_kept && di_recorded && request == 4) {
       for (size_t index = 0; index < DI_LIGHT_NAMES.size(); ++index) {
         const auto [rows, columns] = crop(di_light_[index].Get());
-        CopyToReadback(list, DI_LIGHT_NAMES[index], di_light_[index].Get(), COMMON, &outputs, 0, 0, rows, columns);
+        CopyToReadback(list, DI_LIGHT_NAMES[index], di_light_[index].Get(), COMMON, outputs.get(), 0, 0, rows, columns);
       }
     }
 #endif
-    std::vector<Readback> digest_reads;
     std::vector<D3D12_RAYTRACING_INSTANCE_DESC> descs;
     std::unordered_map<uint64_t, uint64_t> blas_names;
     std::vector<std::array<uint64_t, 4>> scene;
@@ -15951,11 +16073,12 @@ class RtScene12 {
       descs.assign(slot.instance_data, slot.instance_data + recorded_scene_.cpu_instances);
       if (recorded_scene_.smoke) descs.push_back(slot.instance_data[MAX_INSTANCES - 1]);
       if (recorded_scene_.placed && recorded_scene_.tlas_instances > recorded_scene_.cpu_instances) {
-        CopyToReadback(list, "placed", placed_instances_[placed_last_].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &digest_reads,
+        CopyToReadback(list, "placed", placed_instances_[placed_last_].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, digest_reads.get(),
                        uint64_t{recorded_scene_.cpu_instances} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC),
                        uint64_t{recorded_scene_.tlas_instances - recorded_scene_.cpu_instances} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC));
       }
-      CopyToReadback(list, "records", records_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &digest_reads, 0, uint64_t{STATIC_RECORDS} * 16);
+      CopyToReadback(list, "records", records_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, digest_reads.get(), 0,
+                     uint64_t{STATIC_RECORDS} * 16);
       for (const auto& [key, mesh] : meshes_) {
         blas_names[mesh.blas.address] = key;
         scene.push_back({key, (uint64_t{mesh.record} << 32) | mesh.triangles, (uint64_t{mesh.normal_offset} << 32) | mesh.uv_offset,
@@ -15977,12 +16100,11 @@ class RtScene12 {
       }
       if (smoke_blas_) blas_names[smoke_blas_->GetGPUVirtualAddress()] = 0x5303E00000000000ull;
     }
-    const uint64_t value = SubmitRecorderList(list);
-    QueueRecordingJob(value, stem, [this, stem, frame = named, request, folder = recording_.folder, header = RecordingHeader(named, request), chunks = std::move(chunks),
-                              inputs = std::move(inputs), outputs_kept, outputs = std::move(outputs), form = recording_.outputs, digest_reads = std::move(digest_reads),
-                              descs = std::move(descs), blas_names = std::move(blas_names), scene = std::move(scene)]() mutable {
-      if (!chunks.empty() || !inputs.empty()) {
-        WriteRecordingFile(folder / ("request_" + stem + ".bin"), header, chunks, &inputs, true, {});
+    QueueRecordingJob(list, stem, [this, stem, frame = named, request, folder = recording_.folder, header = RecordingHeader(named, request),
+                                   chunks = std::move(chunks), inputs, outputs_kept, outputs, form = recording_.outputs, digest_reads,
+                                   descs = std::move(descs), blas_names = std::move(blas_names), scene = std::move(scene)]() mutable {
+      if (!chunks.empty() || !inputs->empty()) {
+        WriteRecordingFile(folder / ("request_" + stem + ".bin"), header, chunks, inputs.get(), true, {});
       }
       if (outputs_kept) {
         // RENODX_TW_PLAY_RAW=all_but_trace: every file's chunks raw but the trace request's (its hashes alone).
@@ -15990,14 +16112,14 @@ class RtScene12 {
         if (request != 1 && (form.raw & RAW_UNTRACED) != 0) {
           file_form.raw |= RAW_EVERY;
         }
-        WriteRecordingFile(folder / ("output_" + stem + ".bin"), header, {}, &outputs, false, file_form);
+        WriteRecordingFile(folder / ("output_" + stem + ".bin"), header, {}, outputs.get(), false, file_form);
       }
       if (request != 1 || disk_stopped_) {
-        digest_reads.clear();
+        digest_reads->clear();
         return;
       }
       uint64_t records_hash = 0;
-      for (Readback& read : digest_reads) {
+      for (Readback& read : *digest_reads) {
         uint8_t* mapped = nullptr;
         // A read that cannot be mapped fails the recording: the digest would be written without it.
         if (FAILED(read.buffer->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
@@ -16031,6 +16153,14 @@ class RtScene12 {
         recording_.failed += std::format("digest_{}.txt could not be written; ", frame);
       }
     });
+  } catch (const std::exception& error) {
+#if defined(CONTROL_R2303_MAIN_UNCAUGHT)
+    // R-2303's control (tests only, RENODX_TW_CONTROL_DEFINES): eb8df1fe2's request, its throw left to end the helper:
+    // the bug back.
+    throw;
+#else
+    Note("a request of frame {} could not be recorded ({}); ", shared.rt_frame, error.what());
+#endif
   }
 #endif
 
@@ -16905,6 +17035,10 @@ class RtScene12 {
   ComPtr<ID3D12CommandAllocator> recorder_allocator_;
   ComPtr<ID3D12GraphicsCommandList4> recorder_list_;
   uint64_t recorder_value_ = 0;  // own_fence_'s value after its last list
+  // RENODX_TW_TEST_FAILED_CLOSE's (tests): its read-backs counted (CopyToReadback), its list's Close to fail
+  // (SubmitRecorderList).
+  uint32_t test_close_reads_ = 0;
+  bool test_failed_close_ = false;
   Recording recording_;
   std::deque<std::shared_future<void>> recording_jobs_;  // its writer's jobs not yet waited for, oldest first (each waits for the one before)
   uint32_t recorded_vertex_end_ = 0;    // the last trace's vertices (Record)
