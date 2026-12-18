@@ -305,14 +305,12 @@ float3 RefOffset(float3 position, float3 normal) {
 // ground (c0 |v0| + c1 x extent: 3.6e-6 + 4.3e-5 m).
 static const float REF_ERROR_SCALE = 128.f;
 
-// A start's step off a surface at `position`: src: RTXPT PathTracerHelpers.hlsli ComputeRayOrigin, 4 fp32 ulps of the
-// error scale max(|position|, the triangle's extent) (PathTracerSurfaceBridgeDonut.hlsli:306-308); its 4 ulps are at
-// least NVIDIA's bound ("Solving Self-Intersection Artifacts in DirectX Raytracing": c0 |v0| + c1 x extent, at most 2
-// ulps of max(|v0|, extent)) for barycentric hit points, which RTXPT, NVIDIA and Falcor all assume. ours (u1o_, R-593):
-// REF_ERROR_SCALE stands in for the extent, and the hit is the ray equation's origin + direction x t (the helper binds
-// no vertex positions); RefLeavingOrigin's back step along the incoming ray takes up part of t's error. Shadow,
-// light, transmission and REF_REFLECT starts keep RefOffset (W&B): at harness scale none lost a hit (K4 lout,
-// reference_mode.hpp:91-94); one start rule for all is a plan item.
+// A shadow ray's step off a particle's point at `position` (RefParticleLight): src: RTXPT PathTracerHelpers.hlsli
+// ComputeRayOrigin, 4 fp32 ulps of the error scale max(|position|, the triangle's extent)
+// (PathTracerSurfaceBridgeDonut.hlsli:306-308); its 4 ulps are at least NVIDIA's bound ("Solving Self-Intersection
+// Artifacts in DirectX Raytracing": c0 |v0| + c1 x extent, at most 2 ulps of max(|v0|, extent)) for barycentric hit
+// points, which RTXPT, NVIDIA and Falcor all assume. ours (u1o_, R-593): REF_ERROR_SCALE stands in for the extent (the
+// helper binds no vertex positions).
 // `ray_t` (R-781, thc3_1208): the t of the ray whose origin + direction x t gave `position` (0: no ray). The scale is
 // |position| + 2 t: src: Wachter & Binder (Ray Tracing Gems ch. 6): a hit point from the ray equation errs with its
 // distance t (barycentric points do not); pbrt-v4 (Managing Rounding Error): o + t d rounds within ~eps (|o| + t |d|),
@@ -322,33 +320,20 @@ float RefErrorStep(float3 position, float ray_t) {
   return max(max(abs(position.x), max(abs(position.y), abs(position.z))) + 2.f * ray_t, REF_ERROR_SCALE) * (4.f / 8388608.f);
 }
 
-// Where a path's next ray starts from a surface it met (REF_PATHS): RefErrorStep off it along `normal` (the side the
-// ray leaves), then back along the `incoming` ray by half that step as rt_path's LeavingOrigin (rt_scene.hlsli, R-593:
-// the in-tree precedent; its comment has the junction case). W&B's offset_ray (Ray Tracing Gems ch. 6; RefOffset here;
-// Falcor's computeRayOrigin is W&B's at 3x the constants) steps 1 / 65536 m (1.5e-5 m) off a coordinate near 0, inside
-// a large triangle's intersection error (4.7e-5 m for the harness's 120 m ground), and its back step is half that.
-// R-759's J1 census (gc_1204 12-04, 8.5e9 samples, box furnace at 4K): the step guards only the surface left. With
-// this step and the back step, the 120 m ground still under the room's walls kept 22 inside hits, all its back face
-// at the walls' feet (K7 / K8); the room's own closed floor removed them, not the step. On that floor W&B's step left
-// 1 (a floor vertex started on a wall's plane, t 2e-12); this step's larger back step (3.05e-5 m against 7.6e-6 m,
-// ours) cleared it: 0 (14537d493's normal-only W&B step: 122). In game snapshots walls on large terrain triangles
-// still make such junction inside hits (counted, lit two-sided unless REF_INSIDE_DARK): aux.w there is not only the
-// mirrored / single-sided share. Deviation from LeavingOrigin:
-// its `offset` is RefErrorStep (6.1e-5 m in the harness), not SurfaceOffset's 3 mm + 0.1 % of the depth (too far: it
-// leaks, as NVIDIA's post warns).
-// R-781 (r781n_1208): on a large-coordinate snapshot (day1_low frame_1598, |x| ~810 m) R-759 left the reference 3.6 %
-// darker than 14537d493, 97.7 % of it at coverage gaps (RefPrimary met no solid: grass, whose start is the frozen
-// position with its depth normal), where RefOffset's 256 ulps a coordinate put the start 6-16 mm off and this 0.4-0.6 mm.
-// Its lab stems (never build.ps1's; built with RENODX_TW_CONTROL_DEFINES as REF_CAP_CENSUS): CONTROL_REF_GAP_OFFSET (a
-// gap's start is RefOffset's), CONTROL_REF_VERTEX_OFFSET (every path vertex starts at RefOffset, RefIncoming), and
-// REF_GAP_CENSUS (rt_reference.cs_6_5.hlsl: ref_aux's lanes become whether the segment toward the camera, at most
-// GRASS_AMBIENT_RANGE, from x this start, y RefOffset's, z 1 cm past the surface along the view ray (the must-fail
-// control), meets GRASS_STILL or a solid, w z against every instance but the smoke). The camera saw that point, so a
-// start whose segment is blocked sits behind what the first ray's grass test meets (ours).
-float3 RefLeavingOrigin(float3 hit, float3 normal, float3 incoming, float hit_distance) {
-  const float step = RefErrorStep(hit, hit_distance);
-  return LeavingOrigin(hit + normal * step, incoming, step, hit_distance);
-}
+// The reference's path starts (REF_PATHS): every path vertex, its pass-through and the re-hit primary
+// (rt_reference.cs_6_5.hlsl) start at rt_scene.hlsli's LeavingOrigin, NVIDIA's start as the helper's paths (R-1941, ATN
+// 12-16; before it RefErrorStep's step plus R-593's back step along the incoming ray: R-759, R-781). Shadow, light and
+// REF_REFLECT starts keep RefOffset (W&B): at harness scale none lost a hit (K4 lout, reference_mode.hpp:91-94); one start
+// rule for all is a plan item. A step along the hit surface's normal alone leaves a start at a junction as near the
+// other surface as the hit was: R-759's J1 census (gc_1204, box furnace at 4K) counted 122 inside hits of the harness's
+// 120 m ground at the walls' feet with a normal-only W&B step; in game snapshots walls on large terrain triangles make
+// such junction inside hits (counted, lit two-sided unless REF_INSIDE_DARK): aux.w there is not only the mirrored /
+// single-sided share. R-781's lab stems (never build.ps1's; built with RENODX_TW_CONTROL_DEFINES as REF_CAP_CENSUS):
+// CONTROL_REF_GAP_OFFSET (a coverage gap's start is RefOffset's), CONTROL_REF_VERTEX_OFFSET (every path vertex starts at
+// RefOffset, RefIncoming), and REF_GAP_CENSUS (rt_reference.cs_6_5.hlsl: ref_aux's lanes become whether the segment
+// toward the camera, at most GRASS_AMBIENT_RANGE, from x this start, y RefOffset's, z 1 cm past the surface along the
+// view ray (the must-fail control), meets GRASS_STILL or a solid, w z against every instance but the smoke). The camera
+// saw that point, so a start whose segment is blocked sits behind what the first ray's grass test meets (ours).
 
 // Whether an opaque or alpha-passing surface among `instances` lies along a ray within `range`: every candidate
 // alpha-tested, no cap but REF_MAX_CANDIDATES (past it blocked and counted in `overflow`). Its queries and the ones below
@@ -701,7 +686,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
 #if defined(CONTROL_REF_VERTEX_OFFSET)
     origin = RefOffset(hit, leaving_normal);
 #else
-    origin = through ? RefOffset(hit, leaving_normal) : RefLeavingOrigin(hit, normal, direction, hit_distance);
+    origin = LeavingOrigin(hit, leaving_normal);
 #endif
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
   }
@@ -790,7 +775,7 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     throughput *= albedo;
     const bool through = transmittance > 0.f && RefRandom(texel, sample_index, dimension + 5u) < transmittance;
     leaving_normal = through ? -normal : normal;
-    origin = through ? RefOffset(hit, leaving_normal) : RefLeavingOrigin(hit, normal, direction, hit_distance);
+    origin = LeavingOrigin(hit, leaving_normal);
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
   }
   return radiance;

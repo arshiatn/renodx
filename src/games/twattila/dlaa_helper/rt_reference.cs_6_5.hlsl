@@ -265,8 +265,8 @@ void main(uint3 id : SV_DispatchThreadID) {
       met = 1u;
     } else {
       met = RefPrimary(pixel, position, surface, normal, inside_start, overflow) ? 1u : 0u;
-      origin = RefLeavingOrigin(surface, normal, normalize(surface - Camera()), distance(surface, Camera()));
-      // R-781's lab stems (rt_reference.hlsli, RefLeavingOrigin's comment): a coverage gap's start as 14537d493's, and
+      origin = LeavingOrigin(surface, normal);
+      // R-781's lab stems (rt_reference.hlsli, the path starts' comment): a coverage gap's start as 14537d493's, and
       // the census of where each start sits against the camera's view.
 #if defined(CONTROL_REF_GAP_OFFSET)
       if (met == 0u) {

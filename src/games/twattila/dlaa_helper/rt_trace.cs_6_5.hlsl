@@ -65,7 +65,10 @@ void main(uint3 id : SV_DispatchThreadID) {
 #include "./rt_sun_pixel.hlsli"
 #undef RT_SUN_PIXEL_BODY
   if ((flags & PART_SUN) != 0u) return;
-  // At a quarter rate the block's other pixels leave their ambient to the one tracing this frame.
+  // At a quarter rate the block's other pixels leave their ambient to the one tracing this frame. [OURS: ATN 12-12
+  // R-1581: under NRD's AO too, although NVIDIA advises against such a rotated grid (README.md:930: it "significantly
+  // bumps entropy of non-noisy inputs"; its form, quarter-resolution tracing and denoising at pixelPos / 2, is R-1852,
+  // parked by the same ruling).]
   const bool quarter = (flags & AMBIENT_QUARTER) != 0u;
   if (quarter && any(id.xy != (id.xy & ~1u) + uint2(frame & 1u, (frame >> 1) & 1u))) return;
   float ambient_visibility = 1.f;
@@ -81,10 +84,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     // scratch scene_/g6/results_still_20261201_000603, results_pan_20261201_001416 verdict.txt): after RR white's
     // AO temporal noise was worse, +8.9 SE still and +15.7 SE in a pan, its AO edge error -3.0 SE still (better) and
     // +5.8 SE in a pan; coord kept IGN; v96 before it (RR's residual a third of white noise's, denoisers R25)]. With
-    // NRD the gradient turn is NVIDIA's own form: low-discrepancy sampling is "a must for REBLUR-based Ambient ...
-    // Occlusion" [NV: NRD README.md:903]. AO_TURN_WHITE (sh 3, swd_1211 A5): RRG's form, under RR (index 1: the band
-    // jitter takes 0). A lab arm until J1 (swj_1211) and coord set the default; a flip makes it white only where RR
-    // denoises the AO, RECONSTRUCTED && !NRD_AMBIENT (under RT_AO_REBLUR REBLUR does), CONTROL_AO_TURN_IGN = today's.
+    // NRD it stays too [OURS-8 (R-1931): in the spirit of NVIDIA's ask, low-discrepancy sampling "a must for
+    // REBLUR-based Ambient ... Occlusion" (NRD README.md:903), not its named method: :903 with :596-600 and NRD's review
+    // list (.agents\skills\nrd-integration-review\SKILL.md:384) name a blue-noise sequence with a short cycle, 8 frames
+    // for occlusion in NRD-Sample; this turns a per-pixel stratified set by a screen-space dither on a 64-frame cycle
+    // and jitters its bands with white noise. Unmeasured under REBLUR until R-1931 step B's numbers (its M8 arm is
+    // NRD-Sample's form).]. AO_TURN_WHITE (sh 3, swd_1211 A5): RRG's form, under RR (index 1: the band
+    // jitter takes 0). A lab arm until J1 (swj_1211) and coord set the default. It is white in every frame RR
+    // reconstructs (RECONSTRUCTED), under RT_AO_REBLUR too, where REBLUR denoises the AO (R-1931's references on `refw`
+    // take that turn, design 10.1); elsewhere today's gradient turn.
 #if defined(AO_TURN_WHITE)
     const float turn = ((flags & RECONSTRUCTED) != 0u) ? Random(uint4(id.xy, frame, DIM_AO_JITTER + 1u))
                                                        : InterleavedGradientNoise(float2(id.xy));
@@ -115,7 +123,17 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
     [loop]
     for (uint ray = 0; ray < ambient_rays; ++ray) {
+#if defined(NRD_SAMPLER_ARMS)
+      // R-1931's AO site (rt_nrd_sampler.hlsli): under REBLUR its arm's pair, else today's. At AO Rate Quarter the cell is
+      // the 2 x 2 block, which is REBLUR's grid here (one value a block a frame), and t the frame (design 5.1, [OURS-3]).
+      const float2 ambient_pair = NrdLanePoint(NRD_SITE_AO, 0u, (flags & NRD_AMBIENT) != 0u, quarter ? (id.xy >> 1u) : id.xy,
+                                               quarter ? ((uint2(width, height) + 1u) >> 1u) : uint2(width, height), ray, ambient_rays,
+                                               DIM_AO_JITTER + 2u + ray * 2u,
+                                               float2(((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f)));
+      const float3 direction = CosineDirection(depth_normal, ambient_pair.x, ambient_pair.y);
+#else
       const float3 direction = CosineDirection(depth_normal, ((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f));
+#endif
       // Grass only within GRASS_AMBIENT_RANGE: its blades darken what they stand on, farther ones barely, and a ray
       // escaping through a field met every blade within the range.
       RayDesc ao_ray;
