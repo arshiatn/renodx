@@ -898,6 +898,7 @@
 - [x] 12-18 15:0x: R-2295: ceiling stage 0: 20 / 20 rows PASS (PARTIAL), the AO range's top is 200 m on off5; 3 scene-64 rows wait for rrb_s1k; R-2296: trial #2 (R-1950 rev 5.4): High arm running, xHigh on the next free slot Owner: coord.
 - [x] 12-18 15:1x: R-2296: High arm 131974E9: 1 MUST (the PRE bar's control plants 3 copies; 4 of rev 5.4's new conditions have none) / 3 SHOULD / 3 NIT (183k tokens, 5 min); xHigh arm running; X1 tonight unaffected (own ranges, no PRE bar) Owner: coord.
 - [x] 12-18 15:2x: R-2297: G1 rev 2.3 347967ec: per-set must-fail table, G-1 controls per arm, code impact listed (loaded-set field, per-set reports; merge hazard on the renamed lists); Opus xHigh glance running Owner: coord.
+- [x] 12-18 15:2x: R-2298: the add-on's 16-bit picture upgrade drops the loader's 8-bit read-back; test-only fix on r2267_shots_1218, F7 running, placed after tonight's batch; R-2299: ATN: players' in-game screenshots may be black with the add-on; one test screenshot first Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
