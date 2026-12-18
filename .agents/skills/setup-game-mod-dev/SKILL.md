@@ -205,6 +205,7 @@ Follow this strictly to avoid common baseline/decompilation mistakes.
 9. Keep vanilla logic readable or commented while proving equivalence.
 10. After the custom path is active, branch around expensive vanilla clip/LUT work instead of running vanilla and custom grading in the same pixel.
 11. Guard shader injection paths so live shaders pass through when DevKit is active but the game addon/buffer binding is not loaded, for example by checking a valid injected peak value before using custom behavior.
+12. A DevKit dump holds only the shaders the scene loaded. A port's coverage starts from every shader the game ships (its packs or caches read offline, every permutation): `game-port-method`'s The port in one run, steps 1 and 2.
 
 ## Turning DevKit findings into a real mod
 
