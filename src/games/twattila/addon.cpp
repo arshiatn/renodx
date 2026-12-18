@@ -65,6 +65,7 @@
 #include "./engine_code.hpp"
 #include "./engine_tests.hpp"
 #include "./feature_settings.hpp"
+#include "./forward_census.hpp"
 #include "./credits.hpp"
 #include "./grass_fade.hpp"
 #include "./graphics_page.hpp"
@@ -3579,6 +3580,8 @@ void ConfigureAddon() {
   twattila::rt_scene::AppendSettings(&settings, &rt_sliders, &aa_sliders, true, true, twattila::feature_settings::AA_SECTION,
                                      &shader_injection.light_bounce_strength);
   settings.push_back(twattila::pass_timing::Button(twattila::feature_settings::AA_SECTION));
+  // The G1 forward census (I0): Attila 64 alone (the 32-bit add-on is frozen).
+  if (ATTILA64) settings.push_back(twattila::forward_census::Button(twattila::feature_settings::AA_SECTION));
   settings.push_back(new renodx::utils::settings::Setting{
       .key = "WaterClarity",
       .binding = &twattila::water_effects::water_clarity,
@@ -4610,6 +4613,7 @@ void ConfigureAddon() {
 bool AttachAddon() {
   if (attached) return true;
   twattila::pass_timing::Install("attila");
+  if (ATTILA64) twattila::forward_census::Install(LIGHT_BOUNCE_DRAWS);
 
   // Failed native-hook removal can retain this DLL across host unload/reload.
   graphics_found = false;
@@ -4889,6 +4893,7 @@ void DetachAddon() {
   twattila::cpu_sets::Stop();
   twattila::test_hooks::Uninstall();
   twattila::pass_timing::Uninstall();
+  if (ATTILA64) twattila::forward_census::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::screen_space_shadows::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
