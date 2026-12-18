@@ -24,7 +24,10 @@
 // positive; g_apply_environment_specular 0 (class A's environment specular, x G-buffer 3 .xyz, left out); other
 // textures small random pictures, other constants random in [0.1, 0.9] and integers 1, the matrices a perspective and its
 // inverse. A NaN or Inf in G, Gs or Gc is a setup failure.
-// AMBIENT_SITES_HASH=<hash>: that row's draws alone. AMBIENT_SITES_DRAWS=0: the bytes alone.
+// One cube read, printed beside the bars (no bar): Ph against the game's shader with c2-c7 halved, bit for bit (the patch
+// halves the cube's colour; a W4 miss there is the game's own rounding).
+// AMBIENT_SITES_HASH=<hash>[,<hash>...] (8 upper-case hex digits each): those rows' draws alone. AMBIENT_SITES_DRAWS=0:
+// the bytes alone.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -446,6 +449,7 @@ static bool MakeFrame(const std::vector<uint8_t>& code, Frame* frame) {
 struct Inputs {
   bool hdr = true;
   bool zero_cubes = false;
+  bool half_cubes = false;
   float share = -1.f;  // t51's texel (below 0: unbound)
 };
 
@@ -456,7 +460,11 @@ static std::vector<float> Draw(const Frame& frame, const Targets& targets, ID3D1
   std::vector<ComPtr<ID3D11Buffer>> made;
   for (Buffer buffer : frame.buffers) {
     buffer.Set("g_hdr_on", {inputs.hdr ? 1.f : 0.f});
-    for (const auto& [name, colours] : CUBES) buffer.Set(name, inputs.zero_cubes ? std::vector<float>(colours.size(), 0.f) : colours);
+    for (const auto& [name, colours] : CUBES) {
+      std::vector<float> scaled = colours;
+      for (float& value : scaled) value *= inputs.zero_cubes ? 0.f : (inputs.half_cubes ? 0.5f : 1.f);
+      buffer.Set(name, scaled);
+    }
     made.push_back(Constants(buffer.bytes));
     context->PSSetConstantBuffers(buffer.slot, 1, made.back().GetAddressOf());
   }
@@ -758,7 +766,7 @@ int main(int argc, char** argv) {
   std::array<int, 6> failing = {};  // cases failing W1, W2, W3, W4, C1, C3
   int setup = 0, cases = 0;
   for (const Drawn& row : drawn) {
-    if (only != nullptr && std::strtoul(only, nullptr, 16) != row.hash) continue;
+    if (only != nullptr && std::string(only).find(std::format("{:08X}", row.hash)) == std::string::npos) continue;
     // The PC's RAM floor for these runs (7 GB free) before each row: polled every 30 s for at most 20 minutes.
     for (int polls = 0;; ++polls) {
       MEMORYSTATUSEX memory = {.dwLength = sizeof(memory)};
@@ -809,7 +817,7 @@ int main(int argc, char** argv) {
     for (const bool hdr : {true, false}) {
       ++cases;
       uint64_t bad = 0, diffuse_values = 0, w1 = 0, w2_one_read = 0, w2_two_reads = 0;
-      uint64_t c1_w2_pixels = 0, c1_w2_apart = 0, c3_w2 = 0, c2_w1 = 0, c2_w2_one_read = 0, c2_w2_two_reads = 0;
+      uint64_t c1_w2_pixels = 0, c1_w2_apart = 0, c3_w2 = 0, c2_w1 = 0, c2_w2_one_read = 0, c2_w2_two_reads = 0, ph_half_cubes = 0;
       Linear w3, w4, written_w3, written_w4, prediction_p2s, prediction_p2, c1_w3, c3_w3, c2_w3, c2_w4;
       for (UINT first_row = 0; first_row < H; first_row += BAND) {
         References x;
@@ -845,6 +853,7 @@ int main(int argc, char** argv) {
         if (cube_reads < 2) {
           written_w3.Add(Apart(p2, x.g, x.gs, x.gc, 1.0, -1.0, 1.0, clamped));
           written_w4.Add(Apart(ph, x.g, x.gs, x.gc, 1.0, -0.5, 0.5, clamped));
+          Add(&ph_half_cubes, BitsApart(ph, Draw(frame, targets, game_shader.Get(), {.hdr = hdr, .half_cubes = true}, first_row)));
         }
         if (is_pa) {
           const auto base_p2 = Draw(frame, targets, base_shader.Get(), {.hdr = hdr, .share = 1.f}, first_row);
@@ -865,7 +874,9 @@ int main(int argc, char** argv) {
       const uint64_t w2 = (cube_reads >= 2) ? w2_two_reads : w2_one_read;
       std::string written;
       if (cube_reads < 2) {
-        written = std::format("; with Gs as written (G-buffer 3 .x = 0): W3 {} outside, W4 {} outside", written_w3.outside, written_w4.outside);
+        written = std::format("; with Gs as written (G-buffer 3 .x = 0): W3 {} outside, W4 {} outside; Ph against G with the cube colours halved: {} "
+                              "apart",
+                              written_w3.outside, written_w4.outside, ph_half_cubes);
       }
       const bool qualified = !clamped || 2 * w3.qualified >= w3.pixels;
       const bool setup_ok = bad == 0 && qualified && diffuse_values > 0;
