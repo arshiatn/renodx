@@ -46,6 +46,7 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -709,6 +710,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const auto reconstruction_wanted = [&] { return version >= 3 && shared->diffuse_albedo != 0 && !other_upscaler(); };
   const auto scene_wanted = [&] { return version >= 4 && shared->rt_vertices != 0; };
   std::array<uint32_t, 7> upscale_said = {};
+  // The AO's denoiser the last trace request chose (rt_d3d12.hpp AoDenoisingOf): a change resets the frame's upscale
+  // history too, NRD-Sample's global reset [NV: NRDSample.cpp:2160-2166, :4311]. Read here from the request, as the trace
+  // runs on the worker, which may record it after the frame's upscale.
+  std::optional<twattila::dlaa_helper::AoDenoising> ao_denoising;
+  bool ao_denoiser_reset = false;
+  const auto upscale_reset = [&] {
+    const bool denoiser_changed = std::exchange(ao_denoiser_reset, false);
+    return denoiser_changed || shared->reset != 0;
+  };
   // Ray tracing (v4 addons with it on): its D3D12 device and the addon's objects opened there. After a GPU reset removed
   // it, a new one with the Experimental options that build the scene in their own way paused until the game restarts; a
   // second removal leaves ray tracing off (ATN 2026-10-29: a hang, then three new devices lost at once, and Windows then
@@ -2079,6 +2089,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (version >= 18) shared->rt_sway_range = 0.f;
         if (version >= 31) shared->rt_grass_range = 0.f;
       }
+      if (kind(*shared) == 0) {
+        const twattila::dlaa_helper::AoDenoising asked = twattila::dlaa_helper::AoDenoisingOf(*shared);
+        ao_denoiser_reset = ao_denoising.has_value() && *ao_denoising != asked;
+        ao_denoising = asked;
+      }
       // Under Ray Reconstruction the add-on asks no NRD before a set's first answer (rt_core NrdAsked, add-ons from
       // ba63ef4ad on; Ryse 1e9996587); an older add-on's first RR frame makes NRD SIGMA once (released after
       // NRD_RELEASE_FRAMES).
@@ -2166,7 +2181,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           .output_height = shared->output_height,
           .jitter_x = shared->jitter_x,
           .jitter_y = shared->jitter_y,
-          .reset = (shared->reset != 0),
+          .reset = upscale_reset(),
           .sharpness = shared->fsr_sharpness,
           .metres_per_unit = metres_per_unit(),
       };
@@ -2188,7 +2203,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           .output_height = shared->output_height,
           .jitter_x = shared->jitter_x,
           .jitter_y = shared->jitter_y,
-          .reset = (shared->reset != 0),
+          .reset = upscale_reset(),
           .preset = shared->ray_reconstruction_preset,
           .hit_distance = version >= 17 && shared->rr_hit_distance_written != 0,
           .extra_inputs = (version >= 25) ? shared->rr_extra_written : 0u,
@@ -2232,7 +2247,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                         .jitter_x = shared->jitter_x,
                                                         .jitter_y = shared->jitter_y,
                                                         .exposure = shared->dlss_exposure,
-                                                        .reset = (shared->reset != 0),
+                                                        .reset = upscale_reset(),
                                                         .output_width = shared->output_width,
                                                         .output_height = shared->output_height,
                                                         .mode = (shared->output_width > shared->width

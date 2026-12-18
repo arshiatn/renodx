@@ -548,6 +548,36 @@ inline std::string MemoryLine(IDXGIAdapter3* adapter, std::string_view event) {
   return false;
 }
 
+// The AO's denoiser a trace request's settings choose, and Ray Reconstruction. A change between two frames resets every
+// denoiser's history that frame: NRD-Sample's global reset, set on a denoiser or RR setting change [NV: NRDSample.cpp:2160-2166],
+// cleared after the frame (:1119), every NRD CLEAR_AND_RESTART (:3893) and the upscaler's history reset (:4311): the
+// trace's AO history and NRD instances (RtScene12::Record), the frame's upscale (main.cpp). The request's settings, as
+// NRD-Sample's are its UI's, not what ran: a helper fallback (no pipelines, no NRD) is the same every frame; a test form
+// (RENODX_TW_TEST_AO_FORM) holds for the process. Every pixel and Quarter are one denoiser (the built-in history).
+enum class AoDenoiser : uint8_t {
+  OFF,
+  BUILT_IN,
+  REBLUR,
+  HALF,
+};
+struct AoDenoising {
+  AoDenoiser denoiser = AoDenoiser::OFF;
+  bool reconstructed = false;
+  bool operator==(const AoDenoising&) const = default;
+};
+inline AoDenoising AoDenoisingOf(const dlaa_bridge::Shared& shared) {
+  const bool reconstructed = (shared.rt_flags & dlaa_bridge::RT_RECONSTRUCTED) != 0;
+  AoDenoiser denoiser = AoDenoiser::BUILT_IN;
+  if ((shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0) {
+    denoiser = AoDenoiser::OFF;
+  } else if ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_HALF) != 0) {
+    denoiser = AoDenoiser::HALF;
+  } else if ((shared.rt_flags & (reconstructed ? dlaa_bridge::RT_AO_REBLUR : dlaa_bridge::RT_NRD)) != 0) {
+    denoiser = AoDenoiser::REBLUR;
+  }
+  return {.denoiser = denoiser, .reconstructed = reconstructed};
+}
+
 class RtScene12 {
  public:
   // X18's control (CONTROL_DXR11_QUERIES_ON_OMM, tests only): rt_cache_fill, rt_probe and the reference's traced passes
@@ -2087,7 +2117,8 @@ class RtScene12 {
     ambient_positions_.Reset();
     ao_half_textures_ = {};
     ao_half_frame_ = UINT32_MAX;
-    ao_denoiser_ = AoDenoiser::UNKNOWN;
+    ao_denoising_ = std::nullopt;
+    denoisers_reset_frame_ = UINT32_MAX;
     light_history_ = {};
     previous_color_.Reset();
     guide_normals_.Reset();
@@ -7225,8 +7256,8 @@ class RtScene12 {
 #if defined(NRD_INPUT_HASH)
         CopyNrdInput(list, (reflections ? "reflect" : "bounce"), nrd_signal->hashed_input, nrd_width, nrd_height, frame);
 #endif
-        nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, nrd_width, nrd_height, &reblur,
-                                                  nrd_motion);
+        nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, frame == denoisers_reset_frame_,
+                                                  nrd_width, nrd_height, &reblur, nrd_motion);
         if (grid_motion) {
           const auto read = Transition(nrd_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           list->ResourceBarrier(1, &read);
@@ -12872,29 +12903,20 @@ class RtScene12 {
     const bool lights_kept = local_lights && version >= 11 && EnsureHistory(HISTORY_LIGHTS, frame);
     const bool ambient_kept = version >= 11 && (((rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0 && !nrd_ambient && !ao_half) || lights_kept)
                               && EnsureHistory(HISTORY_AMBIENT, frame);
-    // The AO's denoiser this trace. On a change the trace keeps no history for one frame: NRD's history reset, RESTART for
-    // one frame [NV: NRD README.md:905, NRDSettings.h:193-194], on NRD-Sample's trigger, any denoiser change [NV:
-    // NRDSample.cpp:2160-2161, cleared after the frame at :1119]. Into the built-in history (from Half, RT AO off or REBLUR,
-    // while `lights_kept` kept its chain going) it would blend what was written before the switch. Every pixel <-> Quarter
-    // is one denoiser.
-    // [OURS-H1R] Its scope, ATN asked (R-1994 Q13): (1) only the trace's own history restarts, not NRD-Sample's global
-    // reset of every NRD instance and DLSS (NRDSample.cpp:3893 CLEAR_AND_RESTART, :4311 RESET_HISTORY): the switch is the
-    // host's (a Rate or Ray Reconstruction change) and a DLSS / RR reset would alias one frame on every change; (2) the
-    // lights' and the DI passes' history go with it for that frame (last_frame gates PATH_AMBIENT_HISTORY, which
-    // rt_lights_pixel.hlsli:168 also reads, and PATH_LIGHT_HISTORY, which gates di_history), where RTXDI's sample keeps its
-    // reservoirs on a denoiser change (FullSample UserInterface.cpp:1679-1681 sets only resetAccumulation: DLSS and TAA,
-    // SceneRenderer.cpp:1657, :1709): the trace's history keys are coupled. None known (Close, a play's RestoreObjects; not
-    // recorded, [OURS-H1R]): no reset, the history's own frame test decides.
-    AoDenoiser ao_denoiser = AoDenoiser::BUILT_IN;
-    if ((rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0) {
-      ao_denoiser = AoDenoiser::OFF;
-    } else if (nrd_ambient) {
-      ao_denoiser = AoDenoiser::REBLUR;
-    } else if (ao_half) {
-      ao_denoiser = AoDenoiser::HALF;
+    // A change of the AO's denoiser or of Ray Reconstruction (AoDenoisingOf) resets every denoiser's history this frame,
+    // NRD-Sample's global reset (R-1994 Q13, ATN 12-18): the AO's history (PATH_AMBIENT_HISTORY below, which the Light
+    // Bounce's ratio reprojection reads too, rt_lights_pixel.hlsli:168) and RT AO at Half Resolution (NVIDIA)'s chain, and
+    // every NRD instance CLEAR_AND_RESTART [NV: NRDSample.cpp:3893] at its run this frame (SIGMA and the AO's REBLUR here,
+    // the Light Bounce's and the reflections' in their requests, which come after the frame's trace). The local lights' and
+    // the DI passes' history stay: RTXDI's FullSample keeps its reservoirs on a denoiser change [NV: UserInterface.cpp:1679-1681
+    // sets only resetAccumulation]. None known (Close, a play's RestoreObjects; not recorded, [OURS-H1R]): no reset, each
+    // history's own frame test decides.
+    const AoDenoising ao_denoising = AoDenoisingOf(shared);
+    const bool ao_denoiser_changed = ao_denoising_.has_value() && *ao_denoising_ != ao_denoising;
+    ao_denoising_ = ao_denoising;
+    if (ao_denoiser_changed) {
+      denoisers_reset_frame_ = frame;
     }
-    const bool ao_denoiser_changed = ao_denoiser_ != AoDenoiser::UNKNOWN && ao_denoiser_ != ao_denoiser;
-    ao_denoiser_ = ao_denoiser;
     // The last trace's positions: ambient_positions_, or kept_positions_' slice trace_positions_slice_ where that trace's copy
     // was the paths' too. This trace's copy goes to the paths' next slice when the frame's Light Bounce will take it (one
     // took the last frame's: Paths takes this one), else to ambient_positions_: one render-size RGBA32F copy a frame less
@@ -13153,8 +13175,8 @@ class RtScene12 {
       // RENODX_TW_NO_TRACE_HISTORY=1 (the quality scorer's raw AO and torches with every other history kept: frame numbers
       // two apart turned off the paths' and the reflections' too): neither history is applied, both still written.
       static const bool no_trace_history = GetEnvironmentVariableW(L"RENODX_TW_NO_TRACE_HISTORY", nullptr, 0) != 0;
-      const bool last_frame = !no_trace_history && !ao_denoiser_changed && ambient_kept && ambient_frame_ != UINT32_MAX && ambient_frame_ + 1 == frame;
-      PathConstants constants = {.flags = (last_frame ? PATH_AMBIENT_HISTORY : 0u) | (((shared.rt_flags & dlaa_bridge::RT_START_PAST) != 0) ? PATH_START_PAST : 0u)
+      const bool last_frame = !no_trace_history && ambient_kept && ambient_frame_ != UINT32_MAX && ambient_frame_ + 1 == frame;
+      PathConstants constants = {.flags = ((last_frame && !ao_denoiser_changed) ? PATH_AMBIENT_HISTORY : 0u) | (((shared.rt_flags & dlaa_bridge::RT_START_PAST) != 0) ? PATH_START_PAST : 0u)
                                           | (lights_kept && last_frame && lights_frame_ + 1 == frame && traced_mode == lights_mode_traced_ ? PATH_LIGHT_HISTORY : 0u)
                                           | (ambient_parity_ != 0 ? PATH_AMBIENT_PARITY : 0u) | (tint ? PATH_TINT : 0u)
                                           | (tint_guides ? PATH_TINT_GUIDES : 0u) | (history_kept ? PATH_AMBIENT_KEPT : 0u),
@@ -13284,9 +13306,11 @@ class RtScene12 {
           list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1], 1);
           // Its history (4.5) [OURS-10]: the chain ran the frame before at this trace size, and both cameras pass the NRD
           // wrapper's rigid-view check (nrd_d3d12.hpp RigidView), which C' assumes (S7); else none this frame, RTXPT's first
-          // frame (a refusal said once). The truth form keeps none.
+          // frame (a refusal said once). The truth form keeps none, nor a frame that resets every denoiser (Ray
+          // Reconstruction turned on or off: the chain ran the frame before).
           const std::array<uint32_t, 2> trace_size = {shared.rt_width, shared.rt_height};
-          const bool continued = !ao_test.truth && ao_half_frame_ != UINT32_MAX && ao_half_frame_ + 1 == frame && ao_half_size_ == trace_size;
+          const bool continued = !ao_test.truth && !ao_denoiser_changed && ao_half_frame_ != UINT32_MAX && ao_half_frame_ + 1 == frame
+                                 && ao_half_size_ == trace_size;
           const bool cameras_rigid = RigidView(shared.rt_view_projection) && RigidView(ao_half_view_projection_.data());
           if (static bool said = false; continued && !cameras_rigid && !std::exchange(said, true)) {
             slow_report_ += std::format("{}[TW ray tracing] RT AO at Half Resolution: frame {}'s camera registers fail the rigid-view check (row 3 not "
@@ -13475,8 +13499,8 @@ class RtScene12 {
 #if defined(NRD_INPUT_HASH)
       CopyNrdInput(list, "sun", sun_rays_.Get(), shared.rt_width, shared.rt_height, frame);
 #endif
-      nrd_denoised = nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, shared.rt_width, shared.rt_height, &sigma,
-                                            nrd_motion);
+      nrd_denoised = nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, frame == denoisers_reset_frame_,
+                                            shared.rt_width, shared.rt_height, &sigma, nrd_motion);
       if (nrd_denoised) {
         nrd_sun_.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, visibility_.Get(), DXGI_FORMAT_R8_UNORM);
       }
@@ -13518,8 +13542,8 @@ class RtScene12 {
 #if defined(NRD_INPUT_HASH)
       CopyNrdInput(list, "ao", ambient_.Get(), shared.rt_width, shared.rt_height, frame);
 #endif
-      nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, shared.rt_width, shared.rt_height, &reblur,
-                                                   nrd_motion);
+      nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, frame == denoisers_reset_frame_,
+                                                   shared.rt_width, shared.rt_height, &reblur, nrd_motion);
       if (nrd_ambient_ran) {
         nrd_ambient_.denoiser->Finish(list, nrd::ResourceType::OUT_DIFF_HITDIST, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, ambient_.Get(), DXGI_FORMAT_R8_UNORM);
       }
@@ -16282,16 +16306,11 @@ class RtScene12 {
   std::array<uint32_t, 2> ao_half_size_ = {};
   std::array<float, 16> ao_half_view_projection_ = {};
   uint32_t ao_half_parity_ = 0;
-  // The AO's denoiser the last trace ran (Trace: a change resets the trace's history for one frame). Not recorded
-  // [OURS-H1R]: a play starts at UNKNOWN, so its first request keeps the recorded history as before.
-  enum class AoDenoiser : uint8_t {
-    UNKNOWN,
-    OFF,
-    BUILT_IN,
-    REBLUR,
-    HALF,
-  };
-  AoDenoiser ao_denoiser_ = AoDenoiser::UNKNOWN;
+  // The AO's denoiser the last trace request chose (AoDenoisingOf), and the frame its change resets every denoiser's
+  // history (Record; the NRD runs that frame). Not recorded [OURS-H1R]: a play starts with none known, so its first request
+  // keeps the recorded history as before.
+  std::optional<AoDenoising> ao_denoising_;
+  uint32_t denoisers_reset_frame_ = UINT32_MAX;
   // The local lights' bits kept over frames (HISTORY_LIGHTS), the last trace that wrote them and its lights.
   std::array<ComPtr<ID3D12Resource>, 2> light_history_;
   uint32_t lights_frame_ = UINT32_MAX;
@@ -16846,7 +16865,8 @@ class RtScene12 {
     // RT AO at Half Resolution (NVIDIA): no history after a reset (each play starts it as its first frame; its state is not
     // recorded either). The AO's last denoiser is not known: the restored trace history stays as recorded.
     ao_half_frame_ = UINT32_MAX;
-    ao_denoiser_ = AoDenoiser::UNKNOWN;
+    ao_denoising_ = std::nullopt;
+    denoisers_reset_frame_ = UINT32_MAX;
     room_requests_ = objects.room_requests;
 #if defined(RENODX_RTXDI_DI)
     di_frame_ = shifted(objects.di_frame);
