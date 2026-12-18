@@ -14718,24 +14718,29 @@ class RtScene12 {
     std::vector<UINT64> row_bytes;
     uint32_t columns = 0;  // 0: whole rows
   };
-  // The output files (a play's RENODX_TW_PLAY_OUTPUTS / RENODX_TW_PLAY_RAW, ReadOutputForm; d_r1966_1217.md 6.4): `on`
+  // The output files (a play's RENODX_TW_PLAY_OUTPUTS / _RAW / _COMPARE, ReadOutputForm; d_r1966_1217.md 6.4): `on`
   // each request's output_*.bin and each trace's digest_*.txt; `hashed` their chunks as SHA-256s (CHUNK_HASH, the own
   // cache's map as one: CACHE_MAP; SHaRC's three raw alone, their floor counts rows; WriteRecordingFile), `raw`'s groups
-  // raw beside their hashes. The groups' names: rec_compare.py's CACHE and the four outputs the add-on reads (6.2 there).
+  // raw beside their hashes, `compare` (a base play's folder) each chunk's differing words against base's raw chunk
+  // (CHUNK_COUNT). The groups' names: rec_compare.py's CACHE and the four outputs the add-on reads (6.2 there).
   static constexpr uint32_t RAW_CACHE = 1;
   static constexpr uint32_t RAW_PICTURES = 2;
   static constexpr uint32_t RAW_EVERY = 4;
+  static constexpr uint32_t RAW_UNTRACED = 8;  // every chunk of the Light Bounce, reflection and DI requests' files
   static constexpr std::array<std::string_view, 4> CACHE_NAMES = {"cache_keys", "cache_radiance", "cache_sums", "cache_albedo"};
   static constexpr std::array<std::string_view, 4> PICTURE_NAMES = {"bounce", "reflection", "specular", "hit_distance"};
   struct OutputForm {
     bool on = true;
     bool hashed = false;
     uint32_t raw = 0;
+    std::filesystem::path compare;
   };
   // A play's output files: RENODX_TW_PLAY_OUTPUTS=1 raw (~2.5 GB at 4K), =hash the hash form (R-1966's trims), else none
   // (a helper without the hash form reads "hash" as 0: a stale exe writes no outputs, its compare exits 2);
   // RENODX_TW_PLAY_RAW=<groups> (with =hash only, comma-separated): `cache` the own cache's four chunks, `pictures` the four
-  // outputs the add-on reads, `all` every chunk, raw beside their hashes. False: `report` says why.
+  // outputs the add-on reads, `all` every chunk, `all_but_trace` every chunk but the trace request's (6.4's RS base), raw
+  // beside their hashes; RENODX_TW_PLAY_COMPARE=<a finished play's folder> (with =hash only): each hashed chunk's count
+  // against that play's raw chunk (6.4's compare mode). False: `report` says why.
   static bool ReadOutputForm(OutputForm* form, std::string* report) {
     std::array<wchar_t, 16> outputs_value = {};
     const bool outputs_set = GetEnvironmentVariableW(L"RENODX_TW_PLAY_OUTPUTS", outputs_value.data(), static_cast<DWORD>(outputs_value.size())) != 0;
@@ -14744,7 +14749,6 @@ class RtScene12 {
     form->raw = 0;
     std::array<wchar_t, 64> raw_value = {};
     const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_PLAY_RAW", raw_value.data(), static_cast<DWORD>(raw_value.size()));
-    if (length == 0) return true;
     std::wstring_view groups(raw_value.data());
     while (length < raw_value.size() && !groups.empty()) {
       const size_t comma = groups.find(L',');
@@ -14756,13 +14760,24 @@ class RtScene12 {
         form->raw |= RAW_PICTURES;
       } else if (group == L"all") {
         form->raw |= RAW_EVERY;
+      } else if (group == L"all_but_trace") {
+        form->raw |= RAW_UNTRACED;
       } else {
         form->raw = 0;
         break;
       }
     }
-    if (form->hashed && form->raw != 0) return true;
-    *report = "RENODX_TW_PLAY_RAW needs RENODX_TW_PLAY_OUTPUTS=hash and names only cache, pictures or all (comma-separated)";
+    if (length != 0 && (!form->hashed || form->raw == 0)) {
+      *report = "RENODX_TW_PLAY_RAW needs RENODX_TW_PLAY_OUTPUTS=hash and names only cache, pictures, all or all_but_trace (comma-separated)";
+      return false;
+    }
+    std::array<wchar_t, MAX_PATH> compare_value = {};
+    const DWORD compare_length = GetEnvironmentVariableW(L"RENODX_TW_PLAY_COMPARE", compare_value.data(), static_cast<DWORD>(compare_value.size()));
+    if (compare_length == 0) return true;
+    form->compare = compare_value.data();
+    std::error_code missing;
+    if (form->hashed && compare_length < compare_value.size() && std::filesystem::exists(form->compare / L"complete.txt", missing)) return true;
+    *report = "RENODX_TW_PLAY_COMPARE needs RENODX_TW_PLAY_OUTPUTS=hash and a finished play's folder (its complete.txt)";
     return false;
   }
   // RecordFrames' recording: its frames, folder, the request numbers' frame, what this thread noted; its writer's (read
@@ -15631,12 +15646,14 @@ class RtScene12 {
   // written past the disk stop (DiskRoom, with an upper bound of its size: each read-back's payload header and buffer).
   // A file of crop read-backs (CHUNK_TEXTURE_CROP) is format 3 (recording::FORMAT), any other `header`'s (WHOLE_FORMAT).
   // `form` hashed (an output file's, OutputForm): each read-back's chunk raw where `form.raw` keeps it, then its CHUNK_HASH
-  // (SHaRC's three raw alone), the own cache's map (CACHE_MAP) last when its four chunks are in the file. A failed hash
-  // fails the recording (no complete.txt): two failed hashes must never compare equal (d_r1966_1217.md 6.4, S1).
+  // (SHaRC's three raw alone), with `form.compare` its CHUNK_COUNT against the base play's raw chunk of that name in its
+  // file of this name (none where base has it as a hash alone or not at all: rs_compare.py checks the list), the own
+  // cache's map (CACHE_MAP) last when its four chunks are in the file. A failed hash, or a base chunk that cannot be
+  // read, fails the recording (no complete.txt): two failed hashes must never compare equal (d_r1966_1217.md 6.4, S1).
   void WriteRecordingFile(const std::filesystem::path& path, const recording::FileHeader& header, const std::vector<uint8_t>& chunks,
                           std::vector<Readback>* readbacks, bool skip_unchanged, const OutputForm& form) {
     const auto hash_room = [&](size_t name_bytes) -> uint64_t {
-      return (form.hashed ? sizeof(recording::ChunkHeader) + name_bytes + recording::HASH_BYTES : 0u);
+      return (form.hashed ? 2 * sizeof(recording::ChunkHeader) + 2 * name_bytes + recording::HASH_BYTES + sizeof(recording::WordCount) : 0u);
     };
     uint64_t most_bytes = sizeof(header) + chunks.size() + sizeof(recording::ChunkHeader) + hash_room(std::strlen(recording::CACHE_MAP));
     for (const Readback& readback : *readbacks) {
@@ -15663,6 +15680,23 @@ class RtScene12 {
       written += sizeof(chunk) + name.size() + bytes.size();
     };
     std::array<std::vector<uint8_t>, CACHE_NAMES.size()> cache_payloads;  // the hash form's, for CACHE_MAP
+    // The compare base's file of this name: its raw chunks by name (their payloads' offsets and sizes).
+    std::ifstream base;
+    std::unordered_map<std::string, std::pair<uint64_t, uint64_t>> base_chunks;
+    if (!form.compare.empty()) {
+      base.open(form.compare / path.filename(), std::ios::binary);
+      base.seekg(sizeof(recording::FileHeader));
+      recording::ChunkHeader chunk = {};
+      while (base.read(reinterpret_cast<char*>(&chunk), sizeof(chunk)) && chunk.kind != recording::CHUNK_END) {
+        std::string name(chunk.name_bytes, '\0');
+        base.read(name.data(), chunk.name_bytes);
+        if (chunk.kind != recording::CHUNK_HASH && chunk.kind != recording::CHUNK_COUNT) {
+          base_chunks[name] = {static_cast<uint64_t>(base.tellg()), chunk.bytes};
+        }
+        base.seekg(static_cast<std::streamoff>(chunk.bytes), std::ios::cur);
+      }
+      base.clear();
+    }
     for (Readback& readback : *readbacks) {
       std::vector<uint8_t> payload;
       if (!ReadbackPayload(&readback, &payload)) {
@@ -15692,6 +15726,23 @@ class RtScene12 {
           continue;
         }
         write_chunk(recording::CHUNK_HASH, name, *digest);
+        if (const auto found = base_chunks.find(readback.name); found != base_chunks.end()) {
+          std::vector<uint8_t> base_payload(found->second.second);
+          base.seekg(static_cast<std::streamoff>(found->second.first));
+          if (!base.read(reinterpret_cast<char*>(base_payload.data()), static_cast<std::streamsize>(base_payload.size()))) {
+            recording_.failed += readback.name + "'s base chunk could not be read; ";
+            base.clear();
+            continue;
+          }
+          const size_t shorter = std::min(payload.size(), base_payload.size());
+          const size_t longer = std::max(payload.size(), base_payload.size());
+          // rec_compare.py's words: the common words that differ, + the length apart in words rounded up.
+          recording::WordCount count = {.differing = (shorter / 4) + ((longer - shorter + 3) / 4), .words = (longer + 3) / 4};
+          for (size_t at = 0; at + 4 <= shorter; at += 4) {
+            count.differing -= std::memcmp(payload.data() + at, base_payload.data() + at, 4) == 0;
+          }
+          write_chunk(recording::CHUNK_COUNT, name, std::span(reinterpret_cast<const uint8_t*>(&count), sizeof(count)));
+        }
         if (cache != CACHE_NAMES.end()) {
           cache_payloads[cache - CACHE_NAMES.begin()] = std::move(payload);
         }
@@ -15887,7 +15938,12 @@ class RtScene12 {
         WriteRecordingFile(folder / ("request_" + stem + ".bin"), header, chunks, &inputs, true, {});
       }
       if (outputs_kept) {
-        WriteRecordingFile(folder / ("output_" + stem + ".bin"), header, {}, &outputs, false, form);
+        // RENODX_TW_PLAY_RAW=all_but_trace: every file's chunks raw but the trace request's (its hashes alone).
+        OutputForm file_form = form;
+        if (request != 1 && (form.raw & RAW_UNTRACED) != 0) {
+          file_form.raw |= RAW_EVERY;
+        }
+        WriteRecordingFile(folder / ("output_" + stem + ".bin"), header, {}, &outputs, false, file_form);
       }
       if (request != 1 || disk_stopped_) {
         digest_reads.clear();

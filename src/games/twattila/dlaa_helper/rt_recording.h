@@ -101,10 +101,20 @@ enum ChunkKind : uint32_t {
   // payload the chunk has raw (its TextureHeader or BufferHeader and a crop's `columns` included), HASH_BYTES, under the
   // chunk's name; under CACHE_MAP the own cache's four chunks as one map (rt_d3d12.hpp CacheMapDigest).
   CHUNK_HASH,
+  // A compare-mode play's chunk (RENODX_TW_PLAY_COMPARE=<base play>; 6.4): a WordCount against the base play's raw chunk
+  // of this name in its file of this name (rec_compare.py's words over the whole payload), under the chunk's name.
+  CHUNK_COUNT,
 };
 
 constexpr uint64_t HASH_BYTES = 32;
 constexpr const char* CACHE_MAP = "cache_map";
+
+// A CHUNK_COUNT's bytes: the 4-byte words that differ (a length apart counts as differing words) and the longer payload's.
+struct WordCount {
+  uint64_t differing = 0;
+  uint64_t words = 0;
+};
+static_assert(sizeof(WordCount) == 16);
 
 // `bytes`' SHA-256 (BCrypt's): a CHUNK_HASH's bytes (rt_d3d12.hpp WriteRecordingFile), rt_serve.h's Sha256. Empty: BCrypt
 // failed. Here, not in rt_d3d12.hpp: a line added there before the helper's code would move the line numbers its release
