@@ -65,6 +65,7 @@
 #include "./engine_code.hpp"
 #include "./engine_tests.hpp"
 #include "./feature_settings.hpp"
+#include "./forward_census.hpp"
 #include "./credits.hpp"
 #include "./grass_fade.hpp"
 #include "./graphics_page.hpp"
@@ -3579,6 +3580,10 @@ void ConfigureAddon() {
   twattila::rt_scene::AppendSettings(&settings, &rt_sliders, &aa_sliders, true, true, twattila::feature_settings::AA_SECTION,
                                      &shader_injection.light_bounce_strength);
   settings.push_back(twattila::pass_timing::Button(twattila::feature_settings::AA_SECTION));
+  // The G1 forward census (I0): Attila 64 alone (the 32-bit add-on is frozen).
+  if constexpr (ATTILA64) {
+    settings.push_back(twattila::forward_census::Button(twattila::feature_settings::AA_SECTION));
+  }
   settings.push_back(new renodx::utils::settings::Setting{
       .key = "WaterClarity",
       .binding = &twattila::water_effects::water_clarity,
@@ -4610,6 +4615,9 @@ void ConfigureAddon() {
 bool AttachAddon() {
   if (attached) return true;
   twattila::pass_timing::Install("attila");
+  if constexpr (ATTILA64) {
+    twattila::forward_census::Install(LIGHT_BOUNCE_DRAWS);
+  }
 
   // Failed native-hook removal can retain this DLL across host unload/reload.
   graphics_found = false;
@@ -4841,8 +4849,13 @@ bool AttachAddon() {
   } else {
     twattila::shadow_pass::Install();
   }
-  twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::SHADOW_READER_SHADERS);
-  twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::SHADOW_READER_SHADERS);
+  // The game's forward passes in Attila 64 (G1 S2; the 32-bit add-on is frozen) at the shadow's end in every shadow build,
+  // SV_Position's xy declared.
+  twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::FORWARD_SHADOW_READERS, ATTILA64, ATTILA64);
+  twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::PARTICLE_SHADOW_READERS);
+  // Their t49 in the main view alone (G1 S4); the particles' as before (their layer's own gate).
+  twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::FORWARD_SHADOW_READERS, ATTILA64);
+  twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_SHADOW_READERS);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_BUILD_READERS);
   for (const auto& water : WATER_SHADERS) {
     renodx::utils::command_action::Register(
@@ -4884,6 +4897,9 @@ void DetachAddon() {
   twattila::cpu_sets::Stop();
   twattila::test_hooks::Uninstall();
   twattila::pass_timing::Uninstall();
+  if constexpr (ATTILA64) {
+    twattila::forward_census::Uninstall();
+  }
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::screen_space_shadows::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);

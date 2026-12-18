@@ -222,9 +222,15 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 // - A forward pass reading the sun's shadow map (`forward`: Attila's under Ray-Traced Shadows Only) as Troy's.
 //   `declare_position` (Warhammer's forward-lit units: SV_Position in the signature, undeclared or only its w): its xy
 //   declared first (dcl_input_ps_siv linear noperspective, the input signature's register), so rT reads t49 at the pixel.
+// - `end_site` (Attila's forward passes, G1 S2; d_g1_forward_shadow_1218.md): at the shadow's end in every shadow build,
+//   past the lit arms (outside a split's bounds or count) and the far fade, as the deferred sun draws are: the atlas also
+//   named g_tShadowBuffer_SM50 (gather 5) and sHardShadowBuffer (SM 3 / 4.0), every instruction with it as an operand a
+//   read (the comparisons too), the site the first mov_sat after its last read that writes exactly one component from
+//   itself (the component its source selects for it: of `mov_sat r3.zw, r3.yyyw` w), scaled on that component alone:
+//   mul_sat rN.c, rN.c, rT.xxxx. No such site: each comparison, as without it.
 // Empty: not such a shader.
 inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = false, uint32_t colour_register = 1,
-                                  bool declare_position = false) {
+                                  bool declare_position = false, bool end_site = false) {
   constexpr uint32_t OP_CUSTOMDATA = 53, OP_DIV = 14, OP_FTOU = 28, OP_LD = 45, OP_MAD = 50, OP_MIN = 51, OP_MOV = 54,
                      OP_MUL = 56, OP_SAMPLE = 69, OP_SAMPLE_C = 70, OP_SAMPLE_C_LZ = 71, OP_SAMPLE_L = 72,
                      OP_GATHER4 = 109, OP_GATHER4_C = 126, OP_GATHER4_PO_C = 128;
@@ -273,7 +279,9 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
       if (read(binding + 4) == 2 && named("t_shadow")) {
         mask_slot = read(binding + 20);
       }
-      if (read(binding + 4) == 2 && (named("g_tShadowBuffer") || named("g_tHardShadowBuffer_SM41"))) {
+      if (read(binding + 4) == 2
+          && (named("g_tShadowBuffer") || named("g_tHardShadowBuffer_SM41")
+              || (end_site && (named("g_tShadowBuffer_SM50") || named("sHardShadowBuffer"))))) {
         atlas_slot = read(binding + 20);
       }
       if (read(binding + 4) == 0 && named("lighting_VS_PS")) {
@@ -286,6 +294,9 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
   const auto temps = std::ranges::find_if(tokens.begin() + 2, tokens.end(), [](uint32_t token) { return (token & 0x7FF) == OP_DCL_TEMPS; });
   const uint32_t colour_temp = (temps != tokens.end() && temps + 1 != tokens.end()) ? *(temps + 1) + 1 : UINT32_MAX;
   bool coloured = lighting_slot != UINT32_MAX && colour_temp != UINT32_MAX;
+  const auto declaration = [](uint32_t opcode) {
+    return (opcode >= OP_DCL_RESOURCE && opcode <= OP_DCL_GLOBAL_FLAGS) || (opcode >= 143 && opcode <= 162) || opcode == OP_CUSTOMDATA;
+  };
   std::vector<uint32_t> recoloured(tokens.begin(), tokens.begin() + 2);
   for (size_t at = 2; at < tokens.size() && coloured;) {
     const uint32_t opcode = tokens[at] & 0x7FF;
@@ -296,8 +307,9 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
       while (operand_at < at + length && (tokens[operand_at] & EXTENDED) != 0) ++operand_at;
       ++operand_at;
     }
-    const bool declaration = (opcode >= OP_DCL_RESOURCE && opcode <= OP_DCL_GLOBAL_FLAGS) || (opcode >= 143 && opcode <= 162) || opcode == OP_CUSTOMDATA;
-    if (declaration) operand_at = at + length;
+    if (declaration(opcode)) {
+      operand_at = at + length;
+    }
     const size_t first = recoloured.size();
     recoloured.insert(recoloured.end(), tokens.begin() + static_cast<ptrdiff_t>(at), tokens.begin() + static_cast<ptrdiff_t>(operand_at));
     bool changed = false;
@@ -388,6 +400,24 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
     const uint32_t source = tokens[at + 3];
     return (dest & 0xFF00F) == 0x00002 && ((source & 0xFF00F) == 0x0000A || (source & 0xFF00F) == 0x00006) && tokens[at + 2] == tokens[at + 4];
   };
+  // `end_site`'s: the one component of a mov_sat's mask its source selects from itself (SH-6: the source's selected
+  // component compared, not only its register), else UINT32_MAX (none, or more than one).
+  const auto own_component = [&](size_t at) {
+    const uint32_t dest = tokens[at + 1];
+    const uint32_t source = tokens[at + 3];
+    const uint32_t mode = (source >> 2) & 3u;  // 1 swizzle, 2 select-1
+    if ((dest & 0xFF00F) != 0x00002 || (source & 0xFF003) != 0x00002 || (mode != 1 && mode != 2) || tokens[at + 2] != tokens[at + 4]) {
+      return UINT32_MAX;
+    }
+    uint32_t own = UINT32_MAX;
+    for (uint32_t component = 0; component < 4; ++component) {
+      if (((dest >> (4 + component)) & 1u) == 0) continue;
+      if (((mode == 2) ? ((source >> 4) & 3u) : ((source >> (4 + (2 * component))) & 3u)) != component) continue;
+      if (own != UINT32_MAX) return UINT32_MAX;
+      own = component;
+    }
+    return own;
+  };
   for (size_t at = 2; at < tokens.size();) {
     const uint32_t opcode = tokens[at] & 0x7FF;
     const size_t length = dxbc::Length(tokens, at);
@@ -405,11 +435,13 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
     if (mask_slot != UINT32_MAX && sampled && reads_texture(at, length, mask_slot)) {
       mask_reads.push_back(at);
     }
-    // The atlas also through gather4 (the gather 4.1 builds; not the t_shadow reads).
-    if (atlas_slot != UINT32_MAX && (sampled || opcode == OP_GATHER4) && reads_texture(at, length, atlas_slot)) {
+    // The atlas also through gather4 (the gather 4.1 builds; not the t_shadow reads); `end_site`: any instruction with it.
+    if (atlas_slot != UINT32_MAX && (end_site ? !declaration(opcode) : (sampled || opcode == OP_GATHER4))
+        && reads_texture(at, length, atlas_slot)) {
       atlas_read = true;
       atlas_saturate_at = 0;
-    } else if (atlas_read && atlas_saturate_at == 0 && opcode == OP_MOV && (tokens[at] & SATURATE) != 0 && length == 5 && from_itself(at)) {
+    } else if (atlas_read && atlas_saturate_at == 0 && opcode == OP_MOV && (tokens[at] & SATURATE) != 0 && length == 5
+               && (end_site ? own_component(at) != UINT32_MAX : from_itself(at))) {
       atlas_saturate_at = at;
     }
     if (opcode == OP_DIV && previous_at != 0) {
@@ -431,6 +463,9 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
   // Warhammer's and Warhammer II's software, hardware pcf and gather 4.1 sun builds (no comparison): their shadow ends
   // at the first mov_sat rN.c, rN.c after the atlas's last read.
   if (saturate_at == 0 && comparisons.empty() && mask_slot == UINT32_MAX && !forward) {
+    saturate_at = atlas_saturate_at;
+  }
+  if (end_site) {
     saturate_at = atlas_saturate_at;
   }
   const std::vector<size_t>& scaled = (comparisons.empty() && !forward) ? mask_reads : comparisons;
@@ -465,16 +500,28 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
   instruction(&load, OP_MAD, {masked(temp, 0b0001), swizzled(TYPE_TEMP, temp, XXXX), {1u | (TYPE_IMMEDIATE << 12), MINUS_ONE},
                               {1u | (TYPE_IMMEDIATE << 12), ONE}});
   if (saturate_at != 0) {
-    // The shadow is in the destination's component: Rome II's SM3 sun shaders end `min r4.y, r4.z, r4.y`, whose first
-    // source is another component, so the scale reads the destination's (as select-1) where the source selects another.
-    const uint32_t dest = tokens[saturate_at + 1];
-    const uint32_t component = static_cast<uint32_t>(std::countr_zero((dest >> 4) & 0xFu));
-    uint32_t source = tokens[saturate_at + 3];
-    const uint32_t read = ((source & 0xCu) == 0x8u) ? ((source >> 4) & 3u) : ((source >> (4 + 2 * component)) & 3u);
-    if (read != component) source = (source & ~0xFFCu) | (2u << 2) | (component << 4);
     std::vector<uint32_t> scale;
-    instruction(&scale, OP_MUL, {{dest, tokens[saturate_at + 2]}, {source, tokens[saturate_at + 4]}, swizzled(TYPE_TEMP, temp, XXXX)},
-                SATURATE);
+    if (end_site) {
+      // That one component alone, its mask and a select-1 source rebuilt (never the site's tokens: of r3.zw w).
+      const uint32_t component = own_component(saturate_at);
+      const uint32_t shadow = tokens[saturate_at + 2];
+      instruction(&scale, OP_MUL,
+                  {masked(shadow, 1u << component), {2u | (2u << 2) | (component << 4) | (TYPE_TEMP << 12) | (1u << 20), shadow},
+                   swizzled(TYPE_TEMP, temp, XXXX)},
+                  SATURATE);
+    } else {
+      // The shadow is in the destination's component: Rome II's SM3 sun shaders end `min r4.y, r4.z, r4.y`, whose first
+      // source is another component, so the scale reads the destination's (as select-1) where the source selects another.
+      const uint32_t dest = tokens[saturate_at + 1];
+      const uint32_t component = static_cast<uint32_t>(std::countr_zero((dest >> 4) & 0xFu));
+      uint32_t source = tokens[saturate_at + 3];
+      const uint32_t read = ((source & 0xCu) == 0x8u) ? ((source >> 4) & 3u) : ((source >> (4 + 2 * component)) & 3u);
+      if (read != component) {
+        source = (source & ~0xFFCu) | (2u << 2) | (component << 4);
+      }
+      instruction(&scale, OP_MUL, {{dest, tokens[saturate_at + 2]}, {source, tokens[saturate_at + 4]}, swizzled(TYPE_TEMP, temp, XXXX)},
+                  SATURATE);
+    }
     tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(saturate_at + ((tokens[saturate_at] >> 24) & 0x7F)), scale.begin(),
                   scale.end());
   } else {
@@ -878,6 +925,7 @@ struct Runtime {
   std::vector<uint32_t> sun_hashes;
   std::vector<uint32_t> forward_hashes;
   std::vector<uint32_t> position_hashes;  // forward_hashes patched with Patch's declare_position (PatchForwardShadows)
+  std::vector<uint32_t> end_site_hashes;  // forward_hashes patched with Patch's end_site (PatchForwardShadows)
   DeviceObjects objects;
   uint32_t off_presents = 0;
   // Light Through Banners (InstallThin): the G-buffer colour's gamma for their colour, the frame their depth is of.
@@ -1593,7 +1641,8 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
     auto [entry, added] = runtime.patched.try_emplace(hash);
     if (added) {
       entry->second = Patch(code, forward, sun_colour_register,
-                            forward && std::ranges::find(runtime.position_hashes, hash) != runtime.position_hashes.end());
+                            forward && std::ranges::find(runtime.position_hashes, hash) != runtime.position_hashes.end(),
+                            forward && std::ranges::find(runtime.end_site_hashes, hash) != runtime.end_site_hashes.end());
       std::stringstream s;
       s << "[Total War] Screen-space shadows: " << (forward ? "forward shader " : "sun shader ") << PRINT_CRC32(hash)
         << (entry->second.empty() ? " has no shadow to patch." : " patched.");
@@ -2166,12 +2215,16 @@ inline void OnDestroyDevice(reshade::api::device* device) {
 // The game's forward passes that read the sun's shadow map (`hashes`), patched as they are created to take its
 // occlusion at t49 too (each comparison x (1 - t49 at the pixel); t49 unbound reads 0: the game's shadow); their draws
 // bind it themselves (Attila: rt_scene::InstallShadowReaders, under Ray-Traced Shadows Only). After Install.
-// `declare_position`: Patch's (their SV_Position's xy declared first; Warhammer's forward-lit units).
-inline void PatchForwardShadows(std::span<const uint32_t> hashes, bool declare_position = false) {
+// `declare_position`: Patch's (their SV_Position's xy declared first; Warhammer's forward-lit units). `end_site`: Patch's
+// (at the shadow's end, every shadow build; Attila's, with declare_position).
+inline void PatchForwardShadows(std::span<const uint32_t> hashes, bool declare_position = false, bool end_site = false) {
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.forward_hashes.insert(internal::runtime.forward_hashes.end(), hashes.begin(), hashes.end());
   if (declare_position) {
     internal::runtime.position_hashes.insert(internal::runtime.position_hashes.end(), hashes.begin(), hashes.end());
+  }
+  if (end_site) {
+    internal::runtime.end_site_hashes.insert(internal::runtime.end_site_hashes.end(), hashes.begin(), hashes.end());
   }
 }
 
@@ -2184,6 +2237,12 @@ inline void Uninstall() {
   installed = false;
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.objects = {};
+  // Install's and PatchForwardShadows' lists with them: a retained DLL's next attach fills them again, not twice.
+  internal::runtime.sun_hashes.clear();
+  internal::runtime.ambient_final_sites.clear();
+  internal::runtime.forward_hashes.clear();
+  internal::runtime.position_hashes.clear();
+  internal::runtime.end_site_hashes.clear();
 }
 
 }  // namespace twattila::screen_space_shadows
