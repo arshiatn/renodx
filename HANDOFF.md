@@ -821,6 +821,7 @@
 - [x] 12-18 10:5x: R-1942: Opus J4 check 392accb5 PASS WITH CHANGES 0 MUST (rev 9.1 needs no fifth freeze for 5.4; S1-S3 -> R-2132; lean_run.py set read-only cb757f35); R-1968: job_1218_1052: 12 PASS, 1 FAIL (C2b rebake F share not 200 / 202 > T 127 / 129); diag lane R-2133 Owner: coord.
 - [x] 12-18 10:5x: R-1942: rev 9.1 glance 120e50f4 PASS WITH CHANGES 0 MUST: numbers right (own recount), but the shared-place one-changes case occurs 0 times -> ATN Q1 text v4 corrected (a) = lone spots, (b) = 197 of 204 of what (a) drops; rev 9.2 + light fifth freeze (R-2134); R-2114: superseded by R-2134 (census replay dropped; the K2-MAP case stays with its true reason) Owner: coord.
 - [x] 12-18 11:0x: R-2012: Fable add2 check 0e8bccdc GO WITH CHANGES 8 MUST (add2's T9 row / m14 must not run as frozen); add3 = Fable's text, freeze asked (R-2135); Q-1 F's form stands, Q-2 yes; follow-ups R-2136 Owner: coord.
+- [x] 12-18 11:0x: R-2015: torch_turn pan (amendment 1) results_1218_1037 VERDICT VALID: temporal noise old 0.00374 -> new 0.00298 (-121.6 SE, NEW BETTER), edge error 0.00513 -> 0.00476 (-25.9 SE, NEW BETTER), |bias| SAME (+4.0 SE); V6 stage: RR uses the vectors; next R-2015 ns in the R-2080 no-agent window Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
