@@ -3855,10 +3855,34 @@ class RtScene12 {
     const uint32_t offset = offset_switch.value_or(0u);
     // RENODX_TW_PLAY_HOLD_OUTPUTS=1 (with RENODX_TW_PLAY_OUTPUTS=1): the held frames dumped too, named by the frame after the
     // last recorded one (<last + k>), the Light Bounce request's outputs alone and no histories (RecordRequest's filter).
-    std::array<wchar_t, 16> hold_outputs_value = {};
-    const bool hold_outputs =
-        GetEnvironmentVariableW(L"RENODX_TW_PLAY_HOLD_OUTPUTS", hold_outputs_value.data(), static_cast<DWORD>(hold_outputs_value.size())) != 0
-        && _wtoi(hold_outputs_value.data()) != 0;
+    // =<k>,<k>[,...] (F-24's lag job; a value with a comma, one frame `<k>,`) [OURS F24-7: tests only]: only those held
+    // frames (1 to the hold), every other frame played as without outputs.
+    std::array<char, 4096> hold_outputs_value = {};
+    const DWORD hold_outputs_length =
+        GetEnvironmentVariableA("RENODX_TW_PLAY_HOLD_OUTPUTS", hold_outputs_value.data(), static_cast<DWORD>(hold_outputs_value.size()));
+    if (hold_outputs_length >= hold_outputs_value.size()) {
+      *report = std::format("RENODX_TW_PLAY_HOLD_OUTPUTS is longer than {} characters", hold_outputs_value.size() - 1);
+      return false;
+    }
+    const std::string_view hold_outputs_text(hold_outputs_value.data(), hold_outputs_length);
+    const bool hold_outputs_list = hold_outputs_text.find(',') != std::string_view::npos;
+    std::vector<uint32_t> held_dumps;
+    for (size_t at = 0; hold_outputs_list && at < hold_outputs_text.size();) {
+      const size_t comma = std::min(hold_outputs_text.find(',', at), hold_outputs_text.size());
+      const std::string_view item = hold_outputs_text.substr(at, comma - at);
+      at = comma + 1;
+      if (item.empty()) continue;
+      uint32_t held_frame = 0;
+      const auto [stop, error] = std::from_chars(item.data(), item.data() + item.size(), held_frame);
+      if (error != std::errc() || stop != item.data() + item.size() || held_frame == 0 || held_frame > hold) {
+        *report = std::format("RENODX_TW_PLAY_HOLD_OUTPUTS: '{}' is not a held frame (1 to RENODX_TW_PLAY_HOLD {})", item, hold);
+        return false;
+      }
+      held_dumps.push_back(held_frame);
+    }
+    std::ranges::sort(held_dumps);
+    held_dumps.erase(std::ranges::unique(held_dumps).begin(), held_dumps.end());
+    const bool hold_outputs = (hold_outputs_list ? !held_dumps.empty() : (std::atoi(hold_outputs_value.data()) != 0));
     // RENODX_TW_PLAY_HOLD_LAST=1 (D-18 h6; with RENODX_TW_PLAY_OUTPUTS=1 and RENODX_TW_PLAY_HOLD above 0): only the
     // last held frame dumped, all its requests' outputs and its histories (the radiance cache's chunks included), named
     // <last + hold>; the recorded and the other held frames are not.
@@ -3878,6 +3902,14 @@ class RtScene12 {
                             "no RENODX_TW_PLAY_HOLD_OUTPUTS and no RENODX_TW_PLAY_LOOPS above 1 (outputs {}, hold {}, "
                             "hold outputs {}, loops {})",
                             outputs ? 1 : 0, hold, hold_outputs ? 1 : 0, loops);
+      return false;
+    }
+    // RENODX_TW_PLAY_LIGHT_STEP=<held frame> (F-24's lag job) [OURS F24-7: tests only]: from that held frame on, every
+    // played request carries no local lights (rt_light_count 0, as a frame without torches sends), said once in the flags.
+    std::optional<uint32_t> light_step;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_LIGHT_STEP", &light_step, report)) return false;
+    if (light_step.has_value() && (*light_step == 0 || *light_step > hold)) {
+      *report = std::format("RENODX_TW_PLAY_LIGHT_STEP={} needs a held frame (1 to RENODX_TW_PLAY_HOLD {})", *light_step, hold);
       return false;
     }
     // The radiance cache's float stamps are exact only below 2^24 (the resident's BelowFrameLimit).
@@ -3914,6 +3946,8 @@ class RtScene12 {
     }
     recording_.outputs = outputs;
     recording_.bounce_only = hold_outputs;
+    recording_.dumped_frames.resize(held_dumps.size());
+    std::ranges::transform(held_dumps, recording_.dumped_frames.begin(), [&](uint32_t held_frame) { return last_frame + offset + held_frame; });
     const size_t last_frame_request = std::ranges::find(playback_.requests, last_frame, [](const PlaybackRequest& request) { return request.header.frame; })
                                       - playback_.requests.begin();
     uint32_t played = 0;
@@ -3953,6 +3987,12 @@ class RtScene12 {
             const uint32_t recorded_samples = std::exchange(block->rt_path_samples, *rays);
             if (loop == 0 && index == 0) {
               flags += std::format("; rays {} -> {}, path samples {} -> {}", recorded_rays, *rays, recorded_samples, *rays);
+            }
+          }
+          if (light_step.has_value() && playback_.held_frames >= *light_step) {
+            const uint32_t recorded_lights = std::exchange(block->rt_light_count, 0u);
+            if (playback_.held_frames == *light_step && index == last_frame_request) {
+              flags += std::format("; light step at held frame {}: lights {} -> 0", *light_step, recorded_lights);
             }
           }
           if (new_scene_frame == playback_.requests[index].header.frame + frame_offset + offset) {
@@ -5786,10 +5826,16 @@ class RtScene12 {
         if (light_frame_ == frame || final_light) flags |= PATH_LIGHT;
         if (final_light) flags |= PATH_LIGHT_FINAL;
         const bool render_pixels = final_light && light_frame_ != frame;
-        // ReSTIR GI (RENODX_TW_NO_REUSE: off); last frame's reservoirs when it ran with these texels.
+        // ReSTIR GI (RENODX_TW_NO_REUSE: off, said once a run: a job's proof of its arm); last frame's reservoirs when it ran
+        // with these texels.
         const std::array<uint32_t, 3> reuse_size = {shared.rt_bounce_width, shared.rt_bounce_height, std::max(shared.rt_bounce_scale, 1u)};
-        const bool reuse = path_traced && (requested & dlaa_bridge::RT_PATH_REUSE) != 0
-                           && GetEnvironmentVariableW(L"RENODX_TW_NO_REUSE", nullptr, 0) == 0 && EnsureHistory(HISTORY_REUSE, frame);
+        const bool reuse_asked = path_traced && (requested & dlaa_bridge::RT_PATH_REUSE) != 0;
+        const bool no_reuse_test = GetEnvironmentVariableW(L"RENODX_TW_NO_REUSE", nullptr, 0) != 0;
+        if (reuse_asked && no_reuse_test && !no_reuse_said_) {
+          no_reuse_said_ = true;
+          slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI off: RENODX_TW_NO_REUSE", (slow_report_.empty() ? "" : "\n"));
+        }
+        const bool reuse = reuse_asked && !no_reuse_test && EnsureHistory(HISTORY_REUSE, frame);
         const bool light_was_kept = path_ambient_frame_ != UINT32_MAX && path_ambient_frame_ + 2 >= frame;
         if (path_traced && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0) {
           flags |= PATH_AMBIENT;
@@ -14987,6 +15033,7 @@ class RtScene12 {
     std::unordered_map<std::string, uint64_t> hashes;
     uint32_t name_shift = 0;  // the played frames' numbers past the recording's (a resident's dump, the player's offset)
     bool bounce_only = false;  // only the Light Bounce requests' outputs written (RENODX_TW_PLAY_HOLD_OUTPUTS)
+    std::vector<uint32_t> dumped_frames;  // its list form's played frames, ascending (empty: every frame)
     // CopyToReadback's room (the request thread's): the shared memory its read-backs stay under besides the budget
     // (RENODX_TW_TEST_RECORD_ROOM_MB), the times it waited for the writer and how long, the most shared memory in use and
     // the least RAM free with a new read-back (UINT64_MAX: none made).
@@ -15872,10 +15919,11 @@ class RtScene12 {
       recording_.notes += stem + " (no command list); ";
       return;
     }
-    // A play without its outputs, or any request after a disk stop (DiskRoom: nothing more is written): the list still runs
-    // (empty), so the queue's fence values stay as with them, and with them the played picture (Record's micromap builds
-    // wait 2 x SLOTS of those values).
-    if (!recording_.outputs || disk_stopped_) {
+    // A play without its outputs, a frame RENODX_TW_PLAY_HOLD_OUTPUTS' list leaves out, or any request after a disk stop
+    // (DiskRoom: nothing more is written): the list still runs (empty), so the queue's fence values stay as with them, and
+    // with them the played picture (Record's micromap builds wait 2 x SLOTS of those values).
+    if (!recording_.outputs || disk_stopped_
+        || (!recording_.dumped_frames.empty() && !std::ranges::binary_search(recording_.dumped_frames, frame))) {
       SubmitRecorderList(list);
       return;
     }
@@ -16516,6 +16564,7 @@ class RtScene12 {
   SharcTest sharc_test_;
 #endif
   ComPtr<ID3D12PipelineState> reuse_pipeline_;  // ReSTIR GI's spatial reuse
+  bool no_reuse_said_ = false;  // RENODX_TW_NO_REUSE's line
   ComPtr<ID3D12PipelineState> reuse_lean_pipeline_;  // its Lean Reuse build (REUSE_LEAN)
   ComPtr<ID3D12PipelineState> reuse_near_pipeline_;  // its Near Reuse build (REUSE_NEAR)
   ComPtr<ID3D12PipelineState> reuse_compatible_pipeline_;           // its Matched ReSTIR Neighbours build (REUSE_COMPATIBLE; RTXDI builds)
