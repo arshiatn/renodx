@@ -835,6 +835,7 @@
 - [x] 12-18 11:3x: R-2160: rev 5.3 lane: NVIDIA reaches in one release, S-1 / S-2 / NITs; R-2161: R-1995 untimed rows: yes after the job spec Owner: coord.
 - [x] 12-18 11:3x: R-2157: ATN yes (a): FROZEN_1218c (Fable) + job script cpu cells; R-2162: R-2012 add3 check PASS WITH CHANGES; add4 (Fable) with SHaRC floor + -Gis pair Owner: coord.
 - [x] 12-18 11:3x: R-2163: U6f Q10 (b) vs (d) to ATN; r2.4 holds that line Owner: coord.
+- [x] 12-18 11:3x: R-2164: E1 fail = per-pixel test form; pooled per-bin A to ATN Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
