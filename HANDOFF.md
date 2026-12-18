@@ -901,6 +901,7 @@
 - [x] 12-18 15:2x: R-2298: the add-on's 16-bit picture upgrade drops the loader's 8-bit read-back; test-only fix on r2267_shots_1218, F7 running, placed after tonight's batch; R-2299: ATN: players' in-game screenshots may be black with the add-on; one test screenshot first Owner: coord.
 - [x] 12-18 15:2x: R-2300: G-ALL rev 2.1 b45113ce: 28 / 28 confirmed, Falcor + NRD forms for MUST 2 / S2; memory 1.875 GB one ray, 7.55 GB at the maxima; Fable glance on the subscription (API caps full) Owner: coord.
 - [x] 12-18 15:3x: R-2301: trial #2: xHigh 2 MUST vs High 1 MUST (High missed the missing NOISE_SEED_TERM); rev 5.5 Opus xHigh writer started; R-2302: R-2222 root cause (uncaught async writer job) + fix b2a79b4db / eb8df1fe2, T1-T3 PASS, player 917198fe unchanged; code review then merge; R-2303: R-2222b / d go (helper tooling, queued); R-2222c after tonight Owner: coord.
+- [x] 12-18 15:3x: R-2298: F7 PASS: with the add-on the loader's read-back comes back empty, without it kept; placed after tonight; R-2276: add-on lane on atn_q3q11_1218: Tales in-process rays stop accumulating under RR + RR tooltips Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
