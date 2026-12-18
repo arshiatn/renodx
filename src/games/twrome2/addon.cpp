@@ -1763,7 +1763,7 @@ constexpr std::array<uint32_t, 14> AFTER_FOLIAGE_VERTEX_SHADERS = {0x59431BB2, 0
 // display-sized targets, so below 100% into their render share; the ocean reads them at the uv its vertex shader projects,
 // the sun (slm) and the campaign's planes through g_overlay_view_projection: no camera chain view_share finds. Their share
 // only while the overlay is display-sized or a halving (else as at 100%). Census: tools/tw/round_notes/bugs_1117/bug4_census.py.
-constexpr std::array<twattila::view_share::RegionRead, 100> RENDER_SCALE_READS = {{
+constexpr std::array<twattila::view_share::RegionRead, 98> RENDER_SCALE_READS = {{
     {.shader_hash = 0xAD818F92, .slots = 0b1},                  // luma / bloom downsample
     {.shader_hash = 0x41894C1F, .slots = 0b11, .whole = true},  // AO blur_x
     {.shader_hash = 0x7DDD84A3, .slots = 0b10, .whole = true},  // AO blur_y
@@ -1813,7 +1813,6 @@ constexpr std::array<twattila::view_share::RegionRead, 100> RENDER_SCALE_READS =
     {.shader_hash = 0x362108F9, .slots = 0b1000},  // directionallight ps41_slm_highdef_ms (gather_4_1)
     {.shader_hash = 0x3DF56E1E, .slots = 0b1000000},  // directionallight ps30_slm_highdef (gather_5_0)
     {.shader_hash = 0x426E32B9, .slots = 0b10000000},  // directionallight ps30_slm_highdef (pcf)
-    {.shader_hash = 0x4315F62E, .slots = 0b1000000},  // directionallight ps30_slm_lowdef
     {.shader_hash = 0x4C4B1D0F, .slots = 0b1000000000},  // directionallight ps30_slm_highdef (fetch4)
     {.shader_hash = 0x4CA464D1, .slots = 0b1000000000},  // directionallight ps30_slm_highdef (software)
     {.shader_hash = 0x5167CB92, .slots = 0b1000},  // directionallight ps41_slm_highdef_ms
@@ -1840,7 +1839,6 @@ constexpr std::array<twattila::view_share::RegionRead, 100> RENDER_SCALE_READS =
     {.shader_hash = 0xC4DDDAC6, .slots = 0b10000000},  // directionallight ps30_slm_highdef (software)
     {.shader_hash = 0xD0B83CA3, .slots = 0b10000000},  // directionallight ps30_slm_lowdef (pcf)
     {.shader_hash = 0xD7F1931F, .slots = 0b10000000},  // directionallight ps30_slm_lowdef (fetch4)
-    {.shader_hash = 0xDB43997E, .slots = 0b1000000},  // directionallight ps30_slm_highdef
     {.shader_hash = 0xFA91A41F, .slots = 0b10000},  // directionallight ps41_slm_highdef_ms (fetch4)
     // the campaign's sea, shroud plane and map quad: the overlay.
     {.shader_hash = 0x1077B1F5, .slots = 0b1000000000},  // waterplane ps30_campaign_high (gather_4_1)
