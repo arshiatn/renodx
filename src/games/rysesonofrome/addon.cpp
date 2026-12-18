@@ -435,10 +435,12 @@ void BuildRuntimeData() {
     if (ray_tracing_installed) rysesonofrome::ray_tracing::RestoreLightingInputs(context);
     const bool traced = ray_tracing_installed && (rt_sliders.light_bounce != 0.f || rt_sliders.path_tracing != 0.f);
     const bool temporal = shader_injection.light_bounce_temporal != 0.f;
-    // Under Ray Reconstruction none of our history (and so no Checkerboard), as Attila's (twattila/light_bounce.hpp
-    // Update): RR takes the raw bounce, its noise new each frame [NV: DLSS-RR Integration Guide 3.5 Sampling and Noise,
-    // printed p21: independent samples, no checkerboard rendering].
-    const bool keeps_history = temporal && !twattila::dlaa_bridge::bridge.reconstructing;
+    // Under Ray Reconstruction none of our history (and so no Checkerboard) and no denoiser of ours, as Attila's
+    // (twattila/light_bounce.hpp Update): RR takes the raw bounce, its noise new each frame [NV: DLSS-RR Integration
+    // Guide 3.5 Sampling and Noise, printed p21: independent samples, no checkerboard rendering; p22: RR "allows turning
+    // off other denoising passes"].
+    const bool reconstructing = twattila::dlaa_bridge::bridge.reconstructing;
+    const bool keeps_history = temporal && !reconstructing;
     rysesonofrome::light_bounce::Apply(context,
                                        {
                                            .strength = shader_injection.light_bounce,
@@ -454,7 +456,7 @@ void BuildRuntimeData() {
                                            .backface = ((shader_injection.light_bounce_backface != 0.f) ? 1.f : 0.f),
                                            .auto_thickness = ((shader_injection.light_bounce_auto_thickness != 0.f) ? 1.f : 0.f),
                                        },
-                                       shader_injection.light_bounce_denoise != 0.f);
+                                       shader_injection.light_bounce_denoise != 0.f && !reconstructing);
   };
   // The same before and after its two permutations in ShaderCache.pak (rym_ census; not in a frame trace yet):
   // 0x488BF732 (another sun specular term) and 0xCDB59F36 (no screen-space reflections: t6 unread). Their resources,
