@@ -845,6 +845,7 @@
 - [x] 12-18 11:4x: R-2169: delta re-check running; rev 3.2 after Owner: coord.
 - [x] 12-18 11:4x: R-2170: Opus merge review running; Q1 CPU, Q2 31 GB accepted Owner: coord.
 - [x] 12-18 11:5x: R-2171: A1 e399d81b6; clamp 200 to H1, clear saved 6 m once; R-2172: skill ao-gi lane; R-2173: R-1974 census3 PASS; O_rec + 3 steps running Owner: coord.
+- [x] 12-18 11:5x: R-2174: G1 rev 2.2 on the full census (1019 / 568); R-2175: census fix + standing coverage gate rule; R-2176: Rome II / Thrones blood packs, shared add-ons later; R-2177: TDD mod scope to ATN Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
