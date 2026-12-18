@@ -1,6 +1,6 @@
 // R-1994 A1 (d_r1994_rtao_1217 rev 2.3: 4.2 step 0, S5, S6; 9 G-1): anti_aliasing.hpp's kept G-buffer, the guides at the
-// trace point (TraceGuides), the sun light draws' write after it, G-1, and dlaa_bridge's rt_guides on every TraceScene
-// request. On WARP (run.ps1 -Warp) or the GPU (a shared ticket of tools\tw's GPU lock) at 3840 x 2160: the real
+// trace point (TraceGuides), the sun light draws' write after it, G-1, and dlaa_bridge TraceScene leaving rt_guides as it
+// was. On WARP (run.ps1 -Warp) or the GPU (a shared ticket of tools\tw's GPU lock) at 3840 x 2160: the real
 // anti_aliasing Update / OnSunDraw / OnCopyResource / TraceGuides / ArmGuidesCheck and dlaa_bridge TraceScene over a mock
 // command list, the bridge's guides as plain textures and a fake helper thread. run.ps1 builds it twice: this tree
 // (TW_TRACE_GUIDES_NEW: every part) and the base's src (634f4893e: part T5 alone). Bars set before any data (12-18 09:4x):
@@ -26,8 +26,9 @@
 // G1 G-1: armed, a trace-point write, then the frame's first sun draw: the control's line "differ (valid)" and "PASS";
 //    with a decal between: the control valid and "FAIL"; the game's channel 1 unchanged by the check (digest); with
 //    trace_guides off: the "needs" line, nothing armed; a frame traced at its sun draw: "nothing to check".
-// R1 rt_guides: every TraceScene request sets it: 1 with request.guides and the bridge's guides; 0 without request.guides,
-//    also over a stale 1 (the last bounce request's value); 0 with request.guides and no bridge guides.
+// R1 (R-1994 H1 read MUST-1): a TraceScene request leaves rt_guides as it was (0 and 1: Coloured Shadows read the last
+//    bounce / reflections request's value) and carries RT_SCENE_AO_HALF | RT_SCENE_AO_GUIDES in rt_scene_flags as sent
+//    (run.ps1's static bar: rt_core sets RT_SCENE_AO_GUIDES only with Half and this frame's guides).
 // tests.exe [control]: the exit code is the failures' count (0: all passed).
 #include <windows.h>
 
@@ -524,19 +525,15 @@ int main(int argc, char** argv) {
         SetEvent(bridge.done);
       }
     });
-    struct Case {
-      bool request_guides;
-      bool bridge_guides;
-      uint32_t before;
-      uint32_t expected;
-    };
-    for (const Case& test : {Case{true, true, 0u, 1u}, Case{false, true, 1u, 0u}, Case{true, false, 1u, 0u}, Case{true, true, 0u, 1u}}) {
-      bridge.guides = test.bridge_guides;
-      shared.rt_guides = test.before;
-      const bool answered = bridge_ns::TraceScene(context.Get(), {.guides = test.request_guides});
-      CHECK("R1", answered && shared.rt_guides == test.expected);
-      std::printf("  R1 request.guides %d, bridge guides %d, before %u: rt_guides %u (answered %d)\n", test.request_guides ? 1 : 0,
-                  test.bridge_guides ? 1 : 0, test.before, shared.rt_guides, answered ? 1 : 0);
+    constexpr uint32_t HALF_FLAGS = bridge_ns::RT_SCENE_AO_HALF | bridge_ns::RT_SCENE_AO_GUIDES;
+    for (const uint32_t before : {0u, 1u}) {
+      for (const uint32_t flags : {0u, HALF_FLAGS}) {
+        shared.rt_guides = before;
+        const bool answered = bridge_ns::TraceScene(context.Get(), {.scene_flags = flags});
+        CHECK("R1", answered && shared.rt_guides == before && shared.rt_scene_flags == flags);
+        std::printf("  R1 rt_guides before %u, scene flags 0x%X: rt_guides %u, rt_scene_flags 0x%X (answered %d)\n", before, flags,
+                    shared.rt_guides, shared.rt_scene_flags, answered ? 1 : 0);
+      }
     }
     stop.store(true);
     helper.join();

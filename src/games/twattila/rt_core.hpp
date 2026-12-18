@@ -4056,9 +4056,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | ((runtime.settings.light_gradient_noise && dlaa_bridge::bridge.reconstructing) ? dlaa_bridge::RT_SCENE_LIGHT_GRADIENT_NOISE : 0u)
                      | (runtime.settings.tlas_fast_build ? dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD : 0u)
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE)
-                     | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u),
+                     | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
+                     | ((runtime.settings.ambient_half && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u),
       .leaf_cutoff = leaf_cutoff,
-      .guides = host.guides_written(),
   };
   part_done(3);
   const bool traced = dlaa_bridge::TraceScene(native, request);

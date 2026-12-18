@@ -1,4 +1,5 @@
-# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5, G1, R1). Builds tests.cpp twice:
+# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5, G1, R1; R1's static bar here).
+# Builds tests.cpp twice:
 # against this tree (TW_TRACE_GUIDES_NEW: every part; then once more in "control" mode, C5) and against -Base, the base's
 # src folders (git archive of R-1994 A1's base: src\games\twattila, src\utils, src\shaders, src\mods), part T5 alone.
 # T5: the new build's "T5 frame k" lines equal the base's (Ray-Traced AO off: the bytes as before); C5: the control
@@ -22,6 +23,12 @@ $external = Join-Path $repairRoot 'external'
 foreach ($path in @((Join-Path $Base 'src\games\twattila\anti_aliasing.hpp'), (Join-Path $Include 'embed\shaders.h'))) {
   if (-not (Test-Path -LiteralPath $path)) { throw "missing $path" }
 }
+# R1's static bar (R-1994 H1 read MUST-1): rt_core.hpp sets RT_SCENE_AO_GUIDES on one line, with Half and this frame's guides.
+$core = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\rt_core.hpp'))
+$flagLines = @([regex]::Matches($core, '(?m)^.*RT_SCENE_AO_GUIDES.*$') | ForEach-Object { $_.Value })
+$flagForm = '(runtime.settings.ambient_half && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u'
+if ($flagLines.Count -ne 1 -or -not $flagLines[0].Contains($flagForm)) { throw "R1 static bar: rt_core.hpp's RT_SCENE_AO_GUIDES lines $($flagLines.Count) (want 1: $flagForm)" }
+'R1 static bar: ok'
 
 function Wait-Floor([double]$Gb, [bool]$Build) {
   for ($minute = 0; $minute -le 30; ++$minute) {
@@ -77,7 +84,8 @@ $mutantList = @(
   @{ Name = 'M3'; File = 'anti_aliasing.hpp'; Kills = 'T3'; Old = '  if (!at_sun_draw && !from_copy) {'; New = '  if (false) {' },
   @{ Name = 'M4'; File = 'anti_aliasing.hpp'; Kills = 'T3'
      Old = "  internal::depth_copy.store(0, std::memory_order_relaxed);`n  // What ran last frame:"; New = '  // What ran last frame:' },
-  @{ Name = 'M5'; File = 'dlaa_bridge.hpp'; Kills = 'R1'; Old = '    shared->rt_guides = (request.guides && bridge.guides) ? 1u : 0u;'; New = '' },
+  @{ Name = 'M5'; File = 'dlaa_bridge.hpp'; Kills = 'R1'; Old = "    shared->rt_leaf_cutoff = request.leaf_cutoff;`n"
+     New = "    shared->rt_leaf_cutoff = request.leaf_cutoff;`n    shared->rt_guides = 0;`n" },
   @{ Name = 'M6'; File = 'anti_aliasing.hpp'; Kills = 'K4 T2'; Old = '  if (runtime.gbuffer_frame + 1 != runtime.frame) {'; New = '  if (true) {' },
   @{ Name = 'M7'; File = 'anti_aliasing.hpp'; Kills = 'G1'
      Old = '  WriteGuides(native, {control_view.Get(), runtime.guides_gbuffer[1].Get()'
@@ -126,10 +134,10 @@ try {
       }
       $file = Join-Path $mirror "src\games\twattila\$($mutant.File)"
       $text = [IO.File]::ReadAllText($file)
-      $old = $mutant.Old
-      if (-not $text.Contains($old) -and $text.Contains($old.Replace("`n", "`r`n"))) { $old = $old.Replace("`n", "`r`n") }
+      $old, $new = $mutant.Old, $mutant.New
+      if (-not $text.Contains($old) -and $text.Contains($old.Replace("`n", "`r`n"))) { $old, $new = $old.Replace("`n", "`r`n"), $new.Replace("`n", "`r`n") }
       if (([regex]::Matches($text, [regex]::Escape($old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
-      [IO.File]::WriteAllText($file, $text.Replace($old, $mutant.New))
+      [IO.File]::WriteAllText($file, $text.Replace($old, $new))
       $exe = Join-Path $OutDir "trace_guides_$($mutant.Name).exe"
       if ((Build-Test $mirror $exe $true) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
       $run = Invoke-Test $exe @()

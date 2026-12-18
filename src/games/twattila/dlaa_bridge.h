@@ -418,8 +418,12 @@ constexpr uint32_t RT_SCENE_AO_HIT_DISTANCE = 64;
 // Ray-Traced AO Rate Half Resolution (NVIDIA) (R-1994): RTXPT's RT AO form (one ray a half-resolution texel, its spatial
 // and temporal passes) [NV: RTXPT 1.9.0 IntroSample RTAOTrace / AOSpatialPass / AOTemporalUpscale]; the add-on sends
 // RT_AMBIENT_QUARTER with it, so older helpers (which ignore it) run Quarter. The G-buffer normal from the guides where
-// `rt_guides` says this frame's were written before the request.
+// RT_SCENE_AO_GUIDES says this frame's were written before the request.
 constexpr uint32_t RT_SCENE_AO_HALF = 128;
+// With RT_SCENE_AO_HALF: this frame's G-buffer guides were written before this trace request (the trace point's, or the
+// sun light draws' where the trace runs there). Not `rt_guides`: on trace requests that keeps the last bounce or
+// reflections request's value, which Coloured Shadows read as "last frame's albedo guide" (R-1994 H1 read MUST-1).
+constexpr uint32_t RT_SCENE_AO_GUIDES = 256;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;
@@ -577,8 +581,7 @@ struct Shared {
   // (`rt_request` 3) traces the reflections (GGX samples of each render pixel's lobe, `rt_path_samples` of them) and the
   // specular occlusion (the share of the lobe open within `rt_reflection_range` metres) into `rt_reflection` (RGBA16F:
   // reflected light, the share of samples that met a surface) and `rt_specular` (R8: 1 open), both at the textures'
-  // size (opened with the others; 0: off). Both read the Ray Reconstruction guides (`rt_guides` 1: written this frame;
-  // every trace request sets it too since R-1994, for RT_SCENE_AO_HALF's normal)
+  // size (opened with the others; 0: off). Both read the Ray Reconstruction guides (`rt_guides` 1: written this frame)
   // and the DLAA input `color` (it still holds last frame's scene colour: hits last frame saw take theirs); the helper
   // keeps a world radiance cache and the learned lighting for what the screen never saw.
   uint64_t rt_reflection = 0;
