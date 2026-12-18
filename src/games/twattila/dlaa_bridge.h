@@ -396,8 +396,10 @@ constexpr uint32_t RT_REFLECTION_UNIFIED_HYBRID = 32;
 // The G-buffer guides' roughness holds the traced lobe's linear roughness, Ray Reconstruction's unit (Attila's aa_rr_guides
 // since 3989d8a89: sqrt(ReflectAlphaOf(1 - gloss)), 0 below MIRROR_ROUGHNESS; water's raw), not the G-buffer's roughness:
 // the helper takes it back to that before its lobe (rr_specular.hlsli ReflectRoughnessOf; R-2033: helpers before it map
-// it a second time). Without it: the G-buffer's roughness (the other games' guides). 64 and 128 are R-1558's
-// (r1558c_1210: Own ReSTIR (Glossy) and its temporal replay): kept free.
+// it a second time). Without it: the G-buffer's roughness (the other games' guides). [OURS: a bit per host: no NVIDIA
+// guide carries a roughness unit (RR guide 3.4.4 and NRD's README both take linear roughness only), and a decode in the
+// helper alone would map every raw-writer game's guide a second time.] 64 and 128 are R-1558's (r1558c_1210: Own
+// ReSTIR (Glossy) and its temporal replay): kept free.
 constexpr uint32_t RT_REFLECTION_LOBE_GUIDE = 256;
 // Scene flags (Shared::rt_scene_flags, a trace request's). Smoke BLAS Fast Build (helpers before 113 ignore it): the smoke's
 // BLAS, built anew each request, built for a fast build, not fast rays (which particles a ray meets first, and so counts, can

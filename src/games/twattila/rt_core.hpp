@@ -492,6 +492,7 @@ struct Host {
   void (*rewrite_guides)(ID3D11DeviceContext* native) = nullptr;
   // Whether the guides' roughness holds the traced lobe's linear roughness (the hosts whose guides are Attila's
   // aa_rr_guides: the reflections request's RT_REFLECTION_LOBE_GUIDE, R-2033). False: the G-buffer's roughness.
+  // [OURS: per host, as the guide's writer is (dlaa_bridge.h RT_REFLECTION_LOBE_GUIDE gives the reason).]
   bool lobe_roughness_guide = false;
   // rt_light_copy's code: Reflections' `light_buffer` as R16G16B16A16F into the helper's R11G11B10F light (Warhammer III,
   // Pharaoh). Empty: only an R11G11B10F light buffer is read (copied as it is).
