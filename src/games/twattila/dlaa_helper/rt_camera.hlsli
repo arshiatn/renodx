@@ -30,11 +30,14 @@ cbuffer Paths : register(b3) {
   uint reuse_tests;               // ReSTIR GI's test switches, REUSE_TEST_* (rt_reuse_bits.h; Balanced ReSTIR Light's kept light too; 0: none)
 // SHaRC's scene scale (rt_sharc.hlsli, a paths request's): declared only where read, so the other shaders' bytes stay
 // as they were; the probe builds keep its place before probe_mode (rt_d3d12.hpp PathConstants).
-#if defined(SHARC) || defined(PATH_PROBE)
+#if defined(SHARC) || defined(PATH_PROBE) || defined(LAB_PATH_ROULETTE)
   float sharc_scene_scale;
 #endif
 #if defined(PATH_PROBE)
   uint probe_mode;  // RENODX_TW_PATH_PROBE (tests): rt_path.hlsli ProbeTexel's mode, its rays a texel << 8
+#endif
+#if defined(LAB_PATH_ROULETTE)
+  uint roulette_limit;  // RENODX_TW_LAB_ROULETTE (tests): RTXPT's bounce limit L for rt_path.hlsli RouletteEnds, 0: none
 #endif
 };
 // lights_in_bounce's LIGHTS_IN_PATHS (a paths request's, every build): Torch Light in Path-Traced GI, the local lights on

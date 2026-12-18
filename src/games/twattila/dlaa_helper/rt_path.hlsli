@@ -1117,6 +1117,22 @@ static float2 PathDirectionPair(uint2 seed, uint path, uint vertex) {
 }
 #endif
 
+#if defined(LAB_PATH_ROULETTE)
+// R-1995's lab switch (tests only, never a player's; d_r1950_1217.md rev 5 B2's port): RTXPT's realtime Russian roulette
+// after a path vertex's scatter. True: the path ends at its next ray; else `boost` = 1 / (1 - p) for the kept path. The
+// chance p = saturate(saturate(0.85 - sqrt(luminance(throughput)))^2 + max(0, vertex / L - 0.4)), L = roulette_limit
+// (RTXPT's all-bounces limit, its presets' 10 / 14 / 24 / 48) [NV: RTXPT 303b408 Rtxpt/Shaders/PathTracer/PathTracer.hlsli:184-209,
+// Utils/Utils.hlsli:51-53]. `seen`: the throughput as RTXPT's holds it (PathRadiance's note); `vertex`: RTXPT's number
+// (PathState.hlsli:124: 0 the camera, 1 the surface the screen shows). dev: the boost stays fp32 (RTXPT packs it fp16).
+// [OURS: B2 point 6] its own white number, DIM_PATH_ROULETTE + path x 32 + vertex (RTXPT draws it from its path's sequence).
+bool RouletteEnds(float3 seen, uint vertex, uint2 seed, uint path, out float boost) {
+  const float kept = saturate(0.85f - sqrt(Luminance(seen)));
+  const float chance = saturate(kept * kept + max(0.f, (float)vertex / (float)roulette_limit - 0.4f));
+  boost = 1.f / (1.f - chance);
+  return Random(uint4(seed, frame, DIM_PATH_ROULETTE + path * 32u + vertex)) < chance;
+}
+#endif
+
 // The light arriving along a ray (`first_distance`: how far its first surface is, 1e30: none; `first_normal` its normal;
 // `sky_calibration`: SkyCalibration's, for the sky it meets first; `path`: its path id, rt_scene.hlsli DIM_*; `may_relearn`:
 // CACHE_RELEARN of its hits leave the cache out; `short_go_on`: with SHORT_RANGE_ASKED a first surface nearer than
@@ -1137,6 +1153,25 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
   float3 unseen_normal = 0.f;
   float3 unseen_throughput = 1.f;
   float3 radiance_before = 0.f;
+#endif
+#if defined(LAB_PATH_ROULETTE)
+  // RouletteEnds with RTXPT's vertex numbers: this loop's vertex v is RTXPT's v + 2, so the roulette runs after the screen
+  // surface (here) and after each vertex v < PATH_BOUNCES (the deepest lit vertex stops by the cap). An ended path still
+  // traces its next ray and takes that ray's answers (the sky, the screen's, the own cache's or SHaRC's light), as the
+  // cap's extra segment does; a kept path's boost applies after them, before that vertex's NEE [NV: RTXPT 303b408
+  // Rtxpt/Shaders/PathTracer/PathTracerHandleHit.hlsli:361-376, :416-418, :487-493]. Not in SHaRC's training paths
+  // (rt_sharc_update.hlsl's own loop) [NV: PathTracerSHaRC.hlsli:23-24]. RTXPT's throughput holds the screen surface's
+  // BSDF weight, ours starts at 1 (the bounce is demodulated), so the chance reads ours x that surface's albedo: the RR
+  // guide's where sent, else UNSEEN_ALBEDO, the reference's pair (rt_reference.cs_6_5.hlsl screen_albedo) [OURS 71: any
+  // chance keeps the roulette unbiased, the stand-in moves only its efficiency]. The Light Bounce's paths alone
+  // (`may_relearn`; their seed is the bounce texel) [OURS: R-1995's arms measure them; the reflections' paths keep none
+  // until an arm of their own].
+  const bool roulette = roulette_limit != 0u && may_relearn;
+  const float3 roulette_albedo = ((path_flags & PATH_GUIDES) != 0u) ? guide_albedo[min(seed * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].rgb
+                                                                    : UNSEEN_ALBEDO;
+  float roulette_boost = 1.f;
+  bool roulette_ended = false;
+  if (roulette) roulette_ended = RouletteEnds(roulette_albedo, 1u, seed, path, roulette_boost);
 #endif
   [loop]
   for (uint vertex = 0u; vertex <= PATH_VERTICES; ++vertex) {
@@ -1259,6 +1294,12 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // The extra segment's hit: SHaRC's answer above (RTXPT's), the screen's or the own cache's (ours, existing: HitLight's
     // routes at every hit), else nothing (no NEE, no emission, no next ray).
     if (vertex > PATH_BOUNCES) break;
+#endif
+#if defined(LAB_PATH_ROULETTE)
+    // The roulette's end: this ray's answers above, then the cap's stop; kept: its boost, before this vertex's NEE.
+    if (roulette_ended) break;
+    throughput *= roulette_boost;
+    roulette_boost = 1.f;
 #endif
     const float3 albedo = HitAlbedo(position, normal);
     // [OURS] kept (R-1941's promotion, Fable check S8 item 2): the vertex's NEE starts (UnseenLight's sun and torch rays,
@@ -1387,6 +1428,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #else
     direction = CosineDirection(leaving_normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                 Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
+#endif
+#if defined(LAB_PATH_ROULETTE)
+    if (roulette && vertex < PATH_BOUNCES) roulette_ended = RouletteEnds(throughput * roulette_albedo, vertex + 2u, seed, path, roulette_boost);
 #endif
   }
   // The first unseen surface's light feeds the cache once the sun's light is known (the game's, or learned).

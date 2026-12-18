@@ -6086,6 +6086,16 @@ class RtScene12 {
         };
         std::copy_n(shared.rt_view_projection, 16, constants.view_projection.begin());
         std::copy_n(previous_view_projection_.begin(), 16, constants.previous_view_projection.begin());
+#if defined(LAB_PATH_ROULETTE)
+        // RENODX_TW_LAB_ROULETTE=<L> (R-1995's lab switch, a control build's, tests only): RTXPT's Russian roulette in the
+        // Light Bounce's paths at RTXPT's bounce limit L (rt_path.hlsli RouletteEnds; R-1995's arms 10 / 14 / 24); unset or 0: none.
+        static const uint32_t roulette_limit = [] {
+          std::array<wchar_t, 16> value = {};
+          if (GetEnvironmentVariableW(L"RENODX_TW_LAB_ROULETTE", value.data(), static_cast<DWORD>(value.size())) == 0) return 0u;
+          return static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 10));
+        }();
+        constants.roulette_limit = roulette_limit;
+#endif
 #if defined(RENODX_PATH_PROBE)
         // RENODX_TW_PATH_PROBE=<mode>[,<rays a texel>] (tests): the paths' probe build at the bounce texels
         // (rt_path.hlsli ProbeTexel). <mode>'s bits 0-7 = the kind, bits 16-23 = PROBE_FURNACE's albedo code
@@ -7945,6 +7955,9 @@ class RtScene12 {
     float sharc_scene_scale = 0.f;  // rt_camera.hlsli: SHaRC's (rt_sharc.hlsli), a paths request's
 #if defined(RENODX_PATH_PROBE)
     uint32_t probe_mode = 0;  // RENODX_TW_PATH_PROBE: ProbeTexel's kind | rays a texel << 8 | furnace albedo << 16
+#endif
+#if defined(LAB_PATH_ROULETTE)
+    uint32_t roulette_limit = 0;  // rt_camera.hlsli: RENODX_TW_LAB_ROULETTE's L (0: no roulette)
 #endif
   };
   // Torch and Fire Light in the Light Bounce for the harness without an addon asking (RENODX_TW_LIGHTS_IN_BOUNCE: 1 as asked,
