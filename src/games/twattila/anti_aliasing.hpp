@@ -333,8 +333,7 @@ struct DeviceObjects {
   ComPtr<ID3D11DepthStencilState> upscale_depth_state;
   ComPtr<ID3D11RasterizerState> upscale_rasterizer;
   ComPtr<ID3D11Buffer> upscale_constants;
-  // OnSunDiscDraw's jitter for the sun disc's vertex shader (made at its first draw).
-  ComPtr<ID3D11Buffer> sun_jitter;
+  ComPtr<ID3D11Buffer> sun_jitter;  // OnSunDiscDraw's, for the sun disc's vertex shader
 };
 
 struct Runtime {
@@ -906,6 +905,8 @@ inline bool PrepareDevice(ID3D11Device* device) {
                                       .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC guides_camera_desc = {.ByteWidth = sizeof(GuidesCamera), .Usage = D3D11_USAGE_DEFAULT,
                                                 .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_BUFFER_DESC sun_jitter_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT,
+                                             .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const bool made = compute(__aa_smaa_edges, &objects.smaa_edges) && compute(__aa_smaa_weights, &objects.smaa_weights)
                     && compute(__aa_smaa_blend, &objects.smaa_blend) && compute(__aa_cmaa2_prepare, &objects.cmaa2_prepare)
                     && compute(__aa_cmaa2_edges, &objects.cmaa2_edges) && compute(__aa_cmaa2_args, &objects.cmaa2_args)
@@ -923,7 +924,8 @@ inline bool PrepareDevice(ID3D11Device* device) {
                               &objects.search_srv)
                     && SUCCEEDED(device->CreateBuffer(&settings_desc, nullptr, objects.settings.GetAddressOf()))
                     && SUCCEEDED(device->CreateBuffer(&taa_desc, nullptr, objects.taa_constants.GetAddressOf()))
-                    && SUCCEEDED(device->CreateBuffer(&guides_camera_desc, nullptr, objects.guides_camera.GetAddressOf()));
+                    && SUCCEEDED(device->CreateBuffer(&guides_camera_desc, nullptr, objects.guides_camera.GetAddressOf()))
+                    && SUCCEEDED(device->CreateBuffer(&sun_jitter_desc, nullptr, objects.sun_jitter.GetAddressOf()));
   if (!made) {
     renodx::utils::log::w("[Total War] Anti-aliasing: could not create its shaders or textures.");
     objects = {};
@@ -1823,10 +1825,22 @@ inline void OnOutputEffectDrawn(reshade::api::command_list* cmd_list) {
   if (SUCCEEDED(resource.As(&target))) frame_generation::KeepOutput(native, target.Get());
 }
 
-// The sun disc's draw (its replacement's on_draw; Attila's sun.hlsl vs30_main projects with matrices of its own, without
-// the camera's jitter): the frame's jitter as JitterCamera gives the main view's camera rows (clip x / y per w) at the
-// vertex shader's b11, which adds it x w [NV: DLSS guide 310.9.16 §3.7]; 0 outside the main view's viewport (the
-// display's, below 100% the render size) and after the tone mapper. b11: no game vertex shader reads it.
+// The sun disc's jitter (sun00_0x72799792.vs_4_0.hlsl register(b11)). [OURS] b11: no vertex shader of the game's packs
+// (Attila's, TDD's) or of the add-on reads it, and no other add-on code binds a vertex shader buffer there.
+constexpr UINT SUN_JITTER_SLOT = 11;
+
+// The sun disc's draw (its replacement's on_draw): Attila's sun.hlsl vs30_main projects with sun_VS's own matrices, so
+// the camera's jitter (JitterCamera) never reaches it, though all of the frame's geometry takes it [NV: DLSS SDK
+// 310.9.16 doc/DLSS_Programming_Guide_Release.pdf (rev. 310.6.0) §3.7 p21, §3.7.2 p22]. The frame's jitter in clip x / y
+// per w, as JitterCamera gives the camera (2 x pixels / the render size), goes to b11; 0 after the tone mapper and outside
+// the main view.
+// [OURS] The route: the shader adds jitter x w to clip x / y, and the sun's g_projection upload is not edited. §3.7.2's
+// form, M[2][0] / M[2][1] += jitter, adds jitter x view z: the same when clip w is view z (a perspective projection, as
+// JitterCamera requires of the camera), and in general ours is the exact viewport shift §3.7 names, so the sun moves by
+// the scene's sub-pixel offset whatever projection sun_VS holds. The add-on watches only the camera's uploads.
+// [OURS] The main view: the bound viewport at 0, 0 with the render size (OnBindViewports scaled it below 100%), not
+// JitterCamera's test (the camera registers' display-size viewport and a perspective projection): this draw binds no
+// camera buffer. Half-size and other views have other viewports and get 0, as the camera's half-size views get none.
 inline bool OnSunDiscDraw(reshade::api::command_list* cmd_list) {
   if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return true;
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
@@ -1836,20 +1850,21 @@ inline bool OnSunDiscDraw(reshade::api::command_list* cmd_list) {
   UINT viewport_count = 1;
   native->RSGetViewports(&viewport_count, &viewport);
   auto& runtime = internal::runtime;
-  const std::unique_lock lock(runtime.mutex);
-  auto& objects = runtime.objects;
-  if (!objects.device) return true;
-  if (!objects.sun_jitter) {
-    const D3D11_BUFFER_DESC desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    if (FAILED(objects.device->CreateBuffer(&desc, nullptr, objects.sun_jitter.GetAddressOf()))) return true;
+  const std::shared_lock lock(runtime.mutex);
+  // PrepareDevice's (null before a method's first tone mapper, or when its objects failed, which it logs): then null is
+  // bound and b11 reads 0 (the game's position), never a buffer another binder left there.
+  ID3D11Buffer* jitter_buffer = runtime.objects.sun_jitter.Get();
+  if (jitter_buffer != nullptr) {
+    const bool main_view_viewport = viewport.TopLeftX == 0.f && viewport.TopLeftY == 0.f
+                                    && viewport.Width == static_cast<float>(runtime.render_width)
+                                    && viewport.Height == static_cast<float>(runtime.render_height);
+    std::array<float, 4> jitter_clip = {};
+    if (runtime.tonemapped_frame != runtime.frame && main_view_viewport) {
+      jitter_clip = {2.f * runtime.jitter[0] / viewport.Width, 2.f * runtime.jitter[1] / viewport.Height, 0.f, 0.f};
+    }
+    native->UpdateSubresource(jitter_buffer, 0, nullptr, jitter_clip.data(), 0, 0);
   }
-  std::array<float, 4> jitter_clip = {};
-  if (runtime.tonemapped_frame != runtime.frame && viewport_count != 0 && viewport.TopLeftX == 0.f && viewport.TopLeftY == 0.f
-      && viewport.Width == static_cast<float>(runtime.render_width) && viewport.Height == static_cast<float>(runtime.render_height)) {
-    jitter_clip = {2.f * runtime.jitter[0] / viewport.Width, 2.f * runtime.jitter[1] / viewport.Height, 0.f, 0.f};
-  }
-  native->UpdateSubresource(objects.sun_jitter.Get(), 0, nullptr, jitter_clip.data(), 0, 0);
-  native->VSSetConstantBuffers(11, 1, objects.sun_jitter.GetAddressOf());
+  native->VSSetConstantBuffers(SUN_JITTER_SLOT, 1, &jitter_buffer);
   return true;
 }
 

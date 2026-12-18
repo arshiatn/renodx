@@ -1,7 +1,9 @@
 // sun.hlsl vs30_main (sm_3_0): the sun disc, projected with sun_VS's own matrices, so the main camera's jitter
-// (anti_aliasing.hpp JitterCamera) never reaches it. All geometry of the frame takes the jitter [NV: DLSS guide
-// 310.9.16 §3.7]: the main view's, clip x / y per w as the camera's rows get it, added x w (sun_jitter at b11:
-// anti_aliasing.hpp OnSunDiscDraw; 0 in other views and after the tone mapper, where this is the game's code).
+// (anti_aliasing.hpp JitterCamera) never reaches it. All geometry of the frame takes the jitter [NV: DLSS SDK 310.9.16
+// DLSS_Programming_Guide_Release.pdf §3.7 p21, §3.7.2 p22]: the main view's, clip x / y per w as the camera's rows get
+// it, added x w (sun_jitter at b11: anti_aliasing.hpp OnSunDiscDraw; 0 in other views and after the tone mapper, where
+// this is the game's code). [OURS] jitter x w, not §3.7.2's projection edit (jitter x view z): equal for a perspective
+// projection, the exact viewport shift for any (anti_aliasing.hpp OnSunDiscDraw).
 
 cbuffer sun_VS : register(b0)
 {

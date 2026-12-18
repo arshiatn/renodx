@@ -5,6 +5,21 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, sun disc jitter and terrain page requests below 100% (2026-12-18; built only, not stamped, not installed, not run in game)
+
+- Fixed (64-bit; DLSS, DLAA, TAA and SMAA T2x): the sun disc takes the frame's jitter like the rest of the scene (its
+  own shader projected it without the camera's jitter, 0x72799792 replaced as `sun00_0x72799792`). WARP against the
+  game's dumped bytes: the same as the game's shader with no jitter; at 8 jitter phases, at 100% and 67%, the same
+  position (0 px apart, bar 1e-4 px) as the game's shader given the projection jittered as the camera's is; the
+  game's own bytes, a flipped sign and the wrong size all fail as they must. Test switch:
+  `RENODX_TW_TEST_SUN_JITTER=1` keeps the game's shader (ReShade.log: "Sun disc jitter: off"), for the cost A/B (not
+  measured yet). Check in game: with DLSS Quality and a still camera, the sun disc's edge stays sharp and steady.
+- Fixed (64-bit, below 100%): the terrain virtual texture's page requests (0x0FB73442) come from the right places
+  below 100% render scale. The game draws it only with its virtual texture switched on (a console setting). WARP: of
+  the 2540 dumped shaders only 0x0FB73442 changes; at 50% its pages match 100% on 100% of the pixels (the game's bytes
+  on 0.16%).
+- Build: `renodx-twattila.addon64`; the 32-bit add-on keeps the game's shaders for both.
+
 ## Dev, campaign map ray ranges (2026-12-17; built only, not stamped, not installed, not run in game)
 
 - Fixed: on the campaign map the rays' AO and sky reach, the Light Bounce's range, the reflections' occlusion and the
