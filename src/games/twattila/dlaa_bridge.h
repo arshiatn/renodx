@@ -125,6 +125,12 @@ constexpr uint32_t RT_RESTIR_HISTORY_KAJIYA = 64;
 // light back along 3 path vertices with cache resampling from depth 2, RTXPT 1.9.0's pair (SharcBindings.hlsli:23-26),
 // not SHaRC's default depth 2 (SharcCommon.h:94-99); the same buffers.
 constexpr uint32_t RT_RESTIR_SHARC_DEPTH_3 = 128;
+// With RT_PATH_AMBIENT, Path-Traced Ambient Reach at Light Bounce Range (older helpers ignore it): the paths' first ray
+// reaches the Light Bounce Range as every later ray does, NVIDIA's one reach for every GI ray [NV: RTXPT 303b408
+// Rtxpt/Shaders/IntroSample/RTGI.hlsl:108, RTReflections.hlsl:78, SHaRCUpdate.hlsl:136]. Without it, today's rule
+// [OURS: ATN 2026-10-30, the Light Bounce's 50 m looked far darker than RT AO's 6 m]: the first ray ends at the nearer of
+// Light Bounce Range and Ray-Traced AO Range and takes the sky past it. Here because every rt_path_flags bit is taken.
+constexpr uint32_t RT_RESTIR_FIRST_RAY_BOUNCE_RANGE = 256;
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
 
