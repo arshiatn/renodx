@@ -1655,6 +1655,7 @@ class RtScene12 {
       reference_.scale = static_cast<float>(number("RENODX_TW_REF_SCALE", 1));
       reference_.direct = number("RENODX_TW_REF_DIRECT", 0) != 0;
       reference_.light_disk = number("RENODX_TW_REF_LIGHT_DISK", 0) != 0;
+      reference_.light = number("RENODX_TW_REF_LIGHT", 0) != 0;
       std::array<char, 32> variant = {};
       GetEnvironmentVariableA("RENODX_TW_REF_VARIANT", variant.data(), static_cast<DWORD>(variant.size()));
       const auto variant_found = std::ranges::find(REF_VARIANTS, std::string_view(variant.data()));
@@ -1723,7 +1724,7 @@ class RtScene12 {
       reference_.note = std::format(
           "\n[TW reference] {} {} {} {} samples ({} a frame), settle {}, window {}, {} groups, seed {}{}{}",
           made ? "on:" : "its shaders failed:",
-          (reference_.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[reference_.variant],
+          (reference_.effect == ReferenceEffect::PATHS) ? "paths" : (reference_.light ? "reflect_light" : "reflect"), REF_VARIANTS[reference_.variant],
           reference_.total_samples, reference_.slice_samples, reference_.settle, reference_.frames, reference_.groups,
           reference_.seed, (reference_.scale != 1.f) ? std::format(", x{:.3f}", reference_.scale) : std::string(),
           (REF_AUX_CENSUS != "none") ? std::format(", census {}", REF_AUX_CENSUS) : std::string());
@@ -9189,8 +9190,9 @@ class RtScene12 {
   // (the synthetic control: the reference x it), _BREAK (the code-break control: the reference wrong in one known way,
   // REF_BREAKS; a name not there: no run), _INSIDE (count, the default: hits inside a solid counted; dark: they end
   // their paths too, REF_INSIDE_DARK; else no run), _FURNACE (<albedo>,<light>), _LIGHT_DISK (1: each local light's ray
-  // to a point of its disk, REF_LIGHT_DISK), _DUMP (the folder), _FILES (the .bin files written: REF_JUDGED_FILES
-  // unset, all, or names).
+  // to a point of its disk, REF_LIGHT_DISK), _LIGHT (1, reflect only: the light the lobe meets, REF_REFLECT_LIGHT, its
+  // candidate the reflection's rgb x a, meta.json's effect "reflect_light"), _DUMP (the folder), _FILES (the .bin files
+  // written: REF_JUDGED_FILES unset, all, or names).
   enum class ReferenceEffect : uint32_t { PATHS, REFLECT };
   enum class ReferencePhase : uint32_t { OFF, SETTLE, WINDOW, SLICES, DUMPING, DONE };
   enum class ReferenceKind : uint32_t { TRACE, BOUNCE, REFLECTIONS };
@@ -9206,6 +9208,7 @@ class RtScene12 {
   static constexpr uint32_t REF_SCALED = 256;
   static constexpr uint32_t REF_DIRECT = 512;
   static constexpr uint32_t REF_LIGHT_DISK = 1u << 15;  // rt_reference.hlsli's
+  static constexpr uint32_t REF_REFLECT_LIGHT = 1u << 16;  // rt_reference.hlsli's
   // The lab census built into rt_reference.cs_6_5.hlsl's ref_aux lanes (RENODX_TW_CONTROL_DEFINES; rt_reference.hlsli;
   // one at a time, the shader refuses two): meta.json's "census_built" and the run's note, so a reader never decodes one
   // census as another (gap and grass_set: the paths' runs only).
@@ -9225,6 +9228,7 @@ class RtScene12 {
   static constexpr uint32_t REF_INSIDE_DARK = 1u << 14;  // rt_reference.hlsli's: REF_INSIDE_MODES's "dark"
   static constexpr std::array<std::string_view, 3> REF_INSIDE_MODES = {"", "count", "dark"};
   static constexpr uint32_t REF_SOURCE_BOUNCE = 0;
+  static constexpr uint32_t REF_SOURCE_REFLECTION = 1;
   static constexpr uint32_t REF_SOURCE_SPECULAR_OCCLUSION = 2;
   static constexpr uint32_t REF_SOURCE_VISIBILITY = 3;
   static constexpr uint32_t REF_SOURCE_AMBIENT = 4;
@@ -9284,6 +9288,7 @@ class RtScene12 {
     float scale = 1.f;
     bool direct = false;  // RENODX_TW_REF_DIRECT: the texel's own direct light of the bounce's lights too (REF_DIRECT)
     bool light_disk = false;  // RENODX_TW_REF_LIGHT_DISK: each light's ray to a point of its disk (REF_LIGHT_DISK)
+    bool light = false;       // RENODX_TW_REF_LIGHT: the reflections' met light (REF_REFLECT_LIGHT)
     std::array<char, 32> candidate_asked = {};   // RENODX_TW_REF_CANDIDATE
     uint32_t candidate = 0;                      // its index in REF_CANDIDATES (REF_CANDIDATES.size(): unknown)
     std::array<char, 32> code_break_asked = {};  // RENODX_TW_REF_BREAK
@@ -9368,6 +9373,12 @@ class RtScene12 {
       slow_report_ += std::format("\n[TW reference] RENODX_TW_REF_CANDIDATE '{}' (bounce, visibility, ambient, fog "
                                   "with Fog Shadows) unknown, too long or not a Light Bounce's: off",
                                   run.candidate_asked.data());
+      return;
+    }
+    // The paths' kernel has no light mode: their run would read as one.
+    if (run.light && run.effect == ReferenceEffect::PATHS) {
+      run.phase = ReferencePhase::OFF;
+      slow_report_ += "\n[TW reference] RENODX_TW_REF_LIGHT is the reflections' (RENODX_TW_REFERENCE=reflect): off";
       return;
     }
     const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
@@ -9489,9 +9500,9 @@ class RtScene12 {
           "  \"digest\": {{\"frozen\": \"{:08x}{:08x}{:08x}{:08x}\", \"cpu\": \"{:08x}{:08x}\", "
           "\"changes_in_window\": {}, \"dropped_slices\": {}, \"groups_done\": {}, \"group_slices\": [{}]}},\n"
           "  \"frozen\": {{{}, \"constants\": \"{:016x}\"}},\n  \"files\": {{{}\n  }},\n  \"written\": [{}]\n}}\n",
-          (run.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[run.variant], run.scale,
+          (run.effect == ReferenceEffect::PATHS) ? "paths" : (run.light ? "reflect_light" : "reflect"), REF_VARIANTS[run.variant], run.scale,
           run.frozen_sharc_scene_scale, run.direct, run.light_disk,
-          REF_CANDIDATES[(run.effect == ReferenceEffect::PATHS) ? run.candidate : REF_SOURCE_SPECULAR_OCCLUSION],
+          REF_CANDIDATES[(run.effect == ReferenceEffect::PATHS) ? run.candidate : (run.light ? REF_SOURCE_REFLECTION : REF_SOURCE_SPECULAR_OCCLUSION)],
           REF_AUX_CENSUS == "cap", REF_AUX_CENSUS, REF_BREAKS[run.code_break],
           (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
           run.slice_samples, run.total_samples, run.groups, run.total_samples / run.groups, run.settle, run.frames,
@@ -9617,8 +9628,8 @@ class RtScene12 {
             Transition(trace_output, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         list->ResourceBarrier(1, &to_read);
       }
-      grid_pass(run.accumulate.Get(), {paths_effect ? run.candidate : REF_SOURCE_SPECULAR_OCCLUSION, index % REF_BATCH,
-                                       index / REF_BATCH, 0u, 0u, 0u, grid[0], grid[1]});
+      grid_pass(run.accumulate.Get(), {paths_effect ? run.candidate : (run.light ? REF_SOURCE_REFLECTION : REF_SOURCE_SPECULAR_OCCLUSION),
+                                       index % REF_BATCH, index / REF_BATCH, 0u, 0u, 0u, grid[0], grid[1]});
       if (trace_output != nullptr) {
         const D3D12_RESOURCE_BARRIER to_common =
             Transition(trace_output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
@@ -9821,7 +9832,7 @@ class RtScene12 {
     list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(parameters.size()), parameters.data(), 0);
     grid_pass(((run.effect == ReferenceEffect::PATHS) ? run.paths : run.reflect).Get(),
               {run.variant | ((run.scale != 1.f) ? REF_SCALED : 0u) | (run.direct ? REF_DIRECT : 0u)
-                   | (run.light_disk ? REF_LIGHT_DISK : 0u) | (run.code_break << REF_BREAK_SHIFT)
+                   | (run.light_disk ? REF_LIGHT_DISK : 0u) | (run.light ? REF_REFLECT_LIGHT : 0u) | (run.code_break << REF_BREAK_SHIFT)
                    | ((REF_INSIDE_MODES[run.inside_mode] == "dark") ? REF_INSIDE_DARK : 0u),
                samples, first, group,
                per_group, run.seed, grid[0], grid[1]});
