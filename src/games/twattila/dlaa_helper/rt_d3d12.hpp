@@ -2680,7 +2680,7 @@ class RtScene12 {
     std::error_code ignored;
     std::filesystem::create_directories(folder, ignored);
     const uint64_t value = SubmitRecorderList(list);
-    QueueRecordingJob(value, [this, path = folder / L"state.bin", header = RecordingHeader(frame, 0), chunks = std::move(chunks),
+    QueueRecordingJob(value, "state", [this, path = folder / L"state.bin", header = RecordingHeader(frame, 0), chunks = std::move(chunks),
                               readbacks = std::move(readbacks)]() mutable { WriteRecordingFile(path, header, chunks, &readbacks, false, {}); });
     return true;
   }
@@ -3465,7 +3465,7 @@ class RtScene12 {
       recording_jobs_.back().wait();
     }
     recording_jobs_.clear();
-    const std::string failed = recording_.notes + recording_.failed;
+    const std::string failed = recording_.notes + recording_.failed + ((recording_.notes_unsaid || recording_.failed_unsaid) ? "a failure found no memory for its words; " : "");
     const std::string summary = std::format("{} requests of frames {} to {} {} {}, {} MB{}{}", recording_.requests, recording_.first, recording_.last,
                                             recording_.outputs.on ? "written to" : "played without their outputs (RENODX_TW_PLAY_OUTPUTS off) into",
                                             recording_.folder.string(), recording_.bytes >> 20, failed.empty() ? std::string() : "; INCOMPLETE: " + failed,
@@ -14785,7 +14785,8 @@ class RtScene12 {
   }
   // RecordFrames' recording: its frames, folder, the request numbers' frame, what this thread noted; its writer's (read
   // once it is waited for): the bytes written, what failed, the inputs' hashes as last written (an input unchanged since
-  // is left out).
+  // is left out). `notes_unsaid` / `failed_unsaid`: a failure of this thread's / the writer's whose words found no memory
+  // (at the commit limit the text's own allocation can fail too, R-2222): the recording is incomplete all the same.
   struct Recording {
     bool on = false;
     bool inputs = false;
@@ -14798,8 +14799,10 @@ class RtScene12 {
     uint32_t index = 0;
     uint32_t requests = 0;
     std::string notes;
+    bool notes_unsaid = false;
     uint64_t bytes = 0;
     std::string failed;
+    bool failed_unsaid = false;
     std::unordered_map<std::string, uint64_t> hashes;
     uint32_t name_shift = 0;  // the played frames' numbers past the recording's (a resident's dump, the player's offset)
     bool bounce_only = false;  // only the Light Bounce requests' outputs written (RENODX_TW_PLAY_HOLD_OUTPUTS)
@@ -15476,11 +15479,19 @@ class RtScene12 {
     return recorder_list_.Get();
   }
 
-  // The recorder's list run on the queue (after what is on it); its fence value.
+  // The recorder's list run on the queue (after what is on it); its fence value. A list that cannot be closed (Close's
+  // E_OUTOFMEMORY at the commit limit) never runs: its read-backs keep their zeros, which the writer would write as the
+  // copied planes, so it fails the recording that comes or runs (FinishRecording; R-2222).
   uint64_t SubmitRecorderList(ID3D12GraphicsCommandList4* list) {
-    if (SUCCEEDED(list->Close())) {
+    if (const HRESULT closed = list->Close(); SUCCEEDED(closed)) {
       ID3D12CommandList* lists[] = {list};
       queue_->ExecuteCommandLists(1, lists);
+    } else {
+      try {
+        recording_.notes += std::format("a recorder list could not be closed (0x{:08X}): its copies did not run; ", static_cast<uint32_t>(closed));
+      } catch (...) {
+        recording_.notes_unsaid = true;
+      }
     }
     queue_->Signal(own_fence_.Get(), ++own_value_);
     recorder_value_ = own_value_;
@@ -15569,33 +15580,48 @@ class RtScene12 {
     readbacks->push_back(std::move(readback));
   }
 
-  // `job` on the recording's writer once the queue is past `value` (in order after the jobs before; a removed or hung
-  // device's recording is incomplete). Its captures (its read-backs) go before its future is ready, and it lets go of the
-  // job before once that one is done: a waited-for job holds no memory (CopyToReadback's room). A job that throws (a
-  // bad_alloc on a big read-back) fails the recording: its file may stop part-written, and no future here is ever read
-  // (its exception would be lost and complete.txt written beside the file).
-  void QueueRecordingJob(uint64_t value, std::function<void()> job) {
+  // `job` (`name`: its files' stem, for the failure's words) on the recording's writer once the queue is past `value` (in
+  // order after the jobs before; a removed or hung device's recording is incomplete). Its captures (its read-backs) go
+  // before its future is ready, and it lets go of the job before once that one is done: a waited-for job holds no memory
+  // (CopyToReadback's room). A job that throws (a bad_alloc on a big read-back) fails the recording: its file may stop
+  // part-written. Nothing leaves the writer: no future here is ever read, so an exception left in one would be lost and
+  // complete.txt written beside the cut file (R-2222: ctes_N's bounce file without its bounce chunk). At the commit limit
+  // the failure's own words may find no memory either: `failed_unsaid` then fails the recording without them.
+  void QueueRecordingJob(uint64_t value, std::string name, std::function<void()> job) {
     std::shared_future<void> previous = (recording_jobs_.empty() ? std::shared_future<void>() : recording_jobs_.back());
-    recording_jobs_.push_back(std::async(std::launch::async, [this, value, job = std::move(job), previous = std::move(previous)]() mutable {
+    recording_jobs_.push_back(std::async(std::launch::async, [this, value, name = std::move(name), job = std::move(job), previous = std::move(previous)]() mutable {
                                 if (previous.valid()) {
                                   previous.wait();
                                 }
                                 previous = {};
+                                const auto fail = [this, &name](std::string_view why, std::string_view detail) noexcept {
+                                  try {
+                                    recording_.failed += (detail.empty() ? std::format("{} ({}); ", why, name) : std::format("{} ({}: {}); ", why, name, detail));
+                                  } catch (...) {
+                                    recording_.failed_unsaid = true;
+                                  }
+                                };
                                 const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
                                 const bool done = WaitForGpu(own_fence_.Get(), event, value, 60000) && own_fence_->GetCompletedValue() != UINT64_MAX;
                                 if (event != nullptr) {
                                   CloseHandle(event);
                                 }
                                 if (done) {
+#if defined(CONTROL_R2222_WRITER_UNCAUGHT)
+                                  // R-2222's control (tests only, RENODX_TW_CONTROL_DEFINES): e54810299's writer, its
+                                  // exception left in the future: the bug back.
+                                  job();
+#else
                                   try {
                                     job();
                                   } catch (const std::exception& error) {
-                                    recording_.failed += std::format("a recording file's writer failed ({}); ", error.what());
+                                    fail("a recording file's writer failed", error.what());
                                   } catch (...) {
-                                    recording_.failed += "a recording file's writer failed; ";
+                                    fail("a recording file's writer failed", {});
                                   }
+#endif
                                 } else {
-                                  recording_.failed += "the device was removed or hung during the recording; ";
+                                  fail("the device was removed or hung during the recording", {});
                                 }
                                 job = nullptr;
                               }).share());
@@ -15662,7 +15688,13 @@ class RtScene12 {
       }
       base.clear();
     }
+    // RENODX_TW_TEST_RECORD_THROW=<file>:<chunk> (tests: R-2222's must-fail): that read-back's payload throws std::bad_alloc
+    // as ReadbackPayload's growth can at the commit limit (ctes_N's output_19845_1_bounce.bin:bounce): the file stops there.
+    std::array<char, 128> test_throw = {};
+    const DWORD test_throw_length = GetEnvironmentVariableA("RENODX_TW_TEST_RECORD_THROW", test_throw.data(), static_cast<DWORD>(test_throw.size()));
+    const std::string_view throw_at = ((test_throw_length < test_throw.size()) ? std::string_view(test_throw.data(), test_throw_length) : std::string_view());
     for (Readback& readback : *readbacks) {
+      if (!throw_at.empty() && throw_at == std::format("{}:{}", path.filename().string(), readback.name)) throw std::bad_alloc();
       std::vector<uint8_t> payload;
       if (!ReadbackPayload(&readback, &payload)) {
         recording_.failed += readback.name + " could not be read; ";
@@ -15764,6 +15796,8 @@ class RtScene12 {
     }
     const recording::ChunkHeader end = {};
     file.write(reinterpret_cast<const char*>(&end), sizeof(end));
+    // Closed here, not by the destructor: the close writes the buffered last bytes, and a failure there must count too.
+    file.close();
     if (!file) recording_.failed += path.filename().string() + " could not be written; ";
     recording_.bytes += written + sizeof(end);
   }
@@ -15937,7 +15971,7 @@ class RtScene12 {
       if (smoke_blas_) blas_names[smoke_blas_->GetGPUVirtualAddress()] = 0x5303E00000000000ull;
     }
     const uint64_t value = SubmitRecorderList(list);
-    QueueRecordingJob(value, [this, stem, frame = named, request, folder = recording_.folder, header = RecordingHeader(named, request), chunks = std::move(chunks),
+    QueueRecordingJob(value, stem, [this, stem, frame = named, request, folder = recording_.folder, header = RecordingHeader(named, request), chunks = std::move(chunks),
                               inputs = std::move(inputs), outputs_kept, outputs = std::move(outputs), form = recording_.outputs, digest_reads = std::move(digest_reads),
                               descs = std::move(descs), blas_names = std::move(blas_names), scene = std::move(scene)]() mutable {
       if (!chunks.empty() || !inputs.empty()) {
@@ -15958,7 +15992,11 @@ class RtScene12 {
       uint64_t records_hash = 0;
       for (Readback& read : digest_reads) {
         uint8_t* mapped = nullptr;
-        if (FAILED(read.buffer->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) continue;
+        // A read that cannot be mapped fails the recording: the digest would be written without it.
+        if (FAILED(read.buffer->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
+          recording_.failed += std::format("digest_{}.txt's {} could not be read; ", frame, read.name);
+          continue;
+        }
         if (read.name == "records") {
           records_hash = HashBytes(std::as_bytes(std::span(mapped, read.bytes)));
         } else {
@@ -15978,9 +16016,13 @@ class RtScene12 {
       }
       std::ranges::sort(named);
       std::ranges::sort(scene);
-      std::ofstream(folder / std::format("digest_{}.txt", frame))
-          << std::format("frame {}\ninstances {} {:016X}\nrecords {:016X}\nscene {} {:016X}\n", frame, named.size(), HashBytes(std::as_bytes(std::span(named))),
-                         records_hash, scene.size(), HashBytes(std::as_bytes(std::span(scene))));
+      std::ofstream digest(folder / std::format("digest_{}.txt", frame));
+      digest << std::format("frame {}\ninstances {} {:016X}\nrecords {:016X}\nscene {} {:016X}\n", frame, named.size(), HashBytes(std::as_bytes(std::span(named))),
+                            records_hash, scene.size(), HashBytes(std::as_bytes(std::span(scene))));
+      digest.close();
+      if (!digest) {
+        recording_.failed += std::format("digest_{}.txt could not be written; ", frame);
+      }
     });
   }
 #endif
