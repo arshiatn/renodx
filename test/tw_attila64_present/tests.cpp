@@ -20,7 +20,8 @@
 // Then the captures (zz_capture) against the reference of the swap chain proxy.
 // Usage: attila64.exe d3d11 <1320|fixed> <upgraded|plain|broken|no_overlay> [pitch8]
 //        [image_none|image_badmagic|image_table] [plugin [plugin_calls] [grass_scales|grass_scales_tree]
-//        [building_lod] [tree_value_written|tree_value_kept] [sprite_scales] [core_wanted_<bits>] [soldier_scale_<value>]] [perffix] [plain_empty] [gpu]
+//        [building_lod] [tree_value_written|tree_value_kept] [sprite_scales] [core_wanted_<bits>] [soldier_scale_<value>]] [perffix] [plain_empty]
+//        [loader_shot_kept|loader_shot_dropped] [gpu]
 //        attila64.exe d3d12 [gpu]   (C4: frames written; run.ps1 compares them with a run without the add-on)
 //        attila64.exe opengl        (C6: as C4, GPU only)
 
@@ -602,7 +603,8 @@ void DrawOverlay(D3D11Game* game, ID3D11Resource* onto, bool pitch8) {
   }
 }
 
-void DrawFrame(D3D11Game* game, bool fixed_form, bool pitch8) {
+// Returns the read-back's brightest R, G or B byte when read_back.
+std::optional<uint8_t> DrawFrame(D3D11Game* game, bool fixed_form, bool pitch8, bool read_back) {
   PumpMessages();
   const float size[4] = {static_cast<float>(game->width), static_cast<float>(game->height), 0.f, 0.f};
   game->context->UpdateSubresource(game->size_buffer.Get(), 0, nullptr, size, 0, 0);
@@ -618,6 +620,38 @@ void DrawFrame(D3D11Game* game, bool fixed_form, bool pitch8) {
   game->context->PSSetConstantBuffers(0, 1, constants);
   game->context->Draw(3, 0);
   game->context->OMSetRenderTargets(0, nullptr, nullptr);
+
+  // The loader's test picture (ATTILA_TEST_SHOTS; Sol 1.3.28 dx11_device.inc dx_test_shot, R-2267): the picture copied
+  // into a staging texture of its own desc and read on the CPU, before the copy into buffer 0.
+  std::optional<uint8_t> read_back_top;
+  if (read_back) {
+    D3D11_TEXTURE2D_DESC staging_desc = {};
+    game->picture->GetDesc(&staging_desc);
+    staging_desc.Usage = D3D11_USAGE_STAGING;
+    staging_desc.BindFlags = 0;
+    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    staging_desc.MiscFlags = 0;
+    ComPtr<ID3D11Texture2D> staging;
+    if (SUCCEEDED(game->device->CreateTexture2D(&staging_desc, nullptr, &staging))) {
+      game->context->CopyResource(staging.Get(), game->picture.Get());
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      if (SUCCEEDED(game->context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+        uint8_t top = 0;
+        for (uint32_t y = 0; y < staging_desc.Height; ++y) {
+          const auto* row = static_cast<const uint8_t*>(mapped.pData) + (static_cast<size_t>(y) * mapped.RowPitch);
+          for (uint32_t x = 0; x < staging_desc.Width; ++x) {
+            top = std::max({top, row[(x * 4) + 0], row[(x * 4) + 1], row[(x * 4) + 2]});
+          }
+        }
+        game->context->Unmap(staging.Get(), 0);
+        read_back_top = top;
+      } else {
+        Fail("loader picture: Map failed");
+      }
+    } else {
+      Fail("loader picture: no staging texture");
+    }
+  }
 
   ComPtr<ID3D11Texture2D> buffer;
   game->swap_chain->GetBuffer(0, IID_PPV_ARGS(&buffer));
@@ -644,9 +678,19 @@ void DrawFrame(D3D11Game* game, bool fixed_form, bool pitch8) {
   if (after_copy != nullptr) DrawOverlay(game, after_copy, pitch8);
   if (pack_on_present != nullptr) pack_on_present();
   game->swap_chain->Present(0, 0);
+  return read_back_top;
 }
 
-int RunD3D11(bool fixed_form, Expect expect, bool pitch8) {
+// loader_shot_kept / loader_shot_dropped: the loader's test picture at LOADER_SHOT_PRESENT, its read-back expected
+// kept (a byte above 8, a64_ab's BmpBlack step) or dropped (none: the add-on's copy skip, R-2267).
+enum class LoaderShot {
+  NONE,
+  KEPT,
+  DROPPED
+};
+constexpr uint32_t LOADER_SHOT_PRESENT = 3;
+
+int RunD3D11(bool fixed_form, Expect expect, bool pitch8, LoaderShot loader_shot) {
   D3D11Game game = {.width = 3840, .height = 2160};
   game.window = MakeWindow(game.width, game.height);
   if (FAILED(CreateD3D11(&game.device, &game.context))) {
@@ -686,9 +730,14 @@ int RunD3D11(bool fixed_form, Expect expect, bool pitch8) {
   const ProxySettings settings = ReadProxySettings();
   std::vector<Frame> frames;
   uint32_t present = 0;
+  std::optional<uint8_t> loader_shot_top;
   const auto frames_of = [&](uint32_t count) {
     for (uint32_t frame = 1; frame <= count; ++frame) {
-      DrawFrame(&game, fixed_form, pitch8);
+      const bool read_back = (loader_shot != LoaderShot::NONE && present + 1 == LOADER_SHOT_PRESENT);
+      const auto top = DrawFrame(&game, fixed_form, pitch8, read_back);
+      if (top.has_value()) {
+        loader_shot_top = top;
+      }
       frames.push_back({.present = ++present, .chain_frame = frame, .width = game.width, .height = game.height});
     }
   };
@@ -728,6 +777,17 @@ int RunD3D11(bool fixed_form, Expect expect, bool pitch8) {
     CheckFrame(frame, expect, settings, &any_broken_frame);
   }
   if (expect == Expect::BROKEN && !any_broken_frame) Fail("expected the frames to miss the reference (today's add-on), they match");
+  if (loader_shot_top.has_value()) {
+    const bool kept = (*loader_shot_top > 8u);
+    std::cout << std::format("loader picture at present {}: brightest byte {} ({})\n", LOADER_SHOT_PRESENT, *loader_shot_top,
+                             (kept ? "kept" : "dropped"));
+    if (kept != (loader_shot == LoaderShot::KEPT)) {
+      Fail(std::format("loader picture at present {}: {}, expected {}", LOADER_SHOT_PRESENT, (kept ? "kept" : "dropped"),
+                       (loader_shot == LoaderShot::KEPT ? "kept" : "dropped")));
+    }
+  } else if (loader_shot != LoaderShot::NONE) {
+    Fail(std::format("loader picture at present {}: not read", LOADER_SHOT_PRESENT));
+  }
   DestroyWindow(game.window);
   return 0;
 }
@@ -932,7 +992,14 @@ int main(int argc, char** argv) {
     if (has("plain")) expect = Expect::PLAIN;
     if (has("broken")) expect = Expect::BROKEN;
     if (has("no_overlay")) expect = Expect::NO_OVERLAY;
-    result = RunD3D11(fixed_form, expect, has("pitch8"));
+    LoaderShot loader_shot = LoaderShot::NONE;
+    if (has("loader_shot_kept")) {
+      loader_shot = LoaderShot::KEPT;
+    }
+    if (has("loader_shot_dropped")) {
+      loader_shot = LoaderShot::DROPPED;
+    }
+    result = RunD3D11(fixed_form, expect, has("pitch8"), loader_shot);
   }
   if (plugin != nullptr) {
     const auto block_export = reinterpret_cast<twattila::attila64_plugin::BlockExportFn>(

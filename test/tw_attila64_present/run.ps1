@@ -530,6 +530,14 @@ $table['C6_opengl'] = @{ addon = 'current'; args = 'opengl'; encoding = 0; lines
 foreach ($image in 'image_none', 'image_badmagic', 'image_table') {
   $table[$image] = @{ addon = 'current'; args = "d3d11 fixed upgraded $image"; encoding = 0; lines = @($identity, $notReadable) + $upgraded; allow = @('not readable at the first present'); forbid = @('game code mapped') }
 }
+# R-2267: the loader's test picture (ATTILA_TEST_SHOTS) at present 3: its picture read back through an RGBA8 staging
+# texture before the copy into buffer 0. Under the add-on the read-back is dropped (the picture's RGBA16F clone does not
+# copy into RGBA8: utils::resource::upgrade::OnCopyResource skips the copy), without it the frame is kept. Both:
+# zz_capture's RENODX_CAPTURE_LOADER_SHOTS frame at that present, loadershot_1_00003.raw = its capture_00003.raw.
+$loaderShot = 'zz_capture: loader picture 1 at present 3'
+$table['loader_shot_hdr10'] = @{ addon = 'current'; args = 'd3d11 fixed upgraded loader_shot_dropped'; encoding = 0; loader_shots = '1'
+                                 lines = $table['hdr10_fixed'].lines + @($loaderShot) }
+$table['loader_shot_plain'] = @{ addon = 'none'; args = 'd3d11 fixed plain loader_shot_kept'; encoding = 0; loader_shots = '1'; lines = @($loaderShot) }
 $Cases = @($Cases | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 if ($Cases.Count -eq 0) { $Cases = @($table.Keys | Where-Object { $_ -ne 'C2_scrgb_1320' }) }
 
@@ -583,6 +591,7 @@ foreach ($name in $Cases) {
     '[renodx-preset1]', 'tonemapper=3', 'peak_white_nits=1000', 'diffuse_white_nits=203', 'graphics_white_nits=203', 'gamma_correction=1'
   ) + @($case.ini | Where-Object { $_ })) | Set-Content -LiteralPath (Join-Path $dir 'ReShade.ini') -Encoding ascii
   $env:RENODX_CAPTURE_EVERY = '1'
+  $env:RENODX_CAPTURE_LOADER_SHOTS = $case.loader_shots
   $process = Start-Process -FilePath (Join-Path $dir 'attila64.exe') -ArgumentList $case.args -WorkingDirectory $dir -PassThru -NoNewWindow `
     -RedirectStandardOutput (Join-Path $dir 'stdout.txt')
   $null = $process.Handle  # keeps the exit code readable after the exit
@@ -629,13 +638,21 @@ foreach ($name in $Cases) {
       if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $theirs).Hash) { $problems += "$($file.Name) differs from $($case.compare)" }
     }
   }
+  # R-2267: a loader_shots case has exactly its one zz_capture frame (the same bytes as the present's capture), every
+  # other case none (zz_capture without the switch watches no copies).
+  $shots = @(Get-ChildItem -LiteralPath $dir -Filter 'loadershot_*.raw')
+  if ($case.loader_shots) {
+    $frame = Join-Path $dir 'capture_00003.raw'
+    if ($shots.Count -ne 1 -or $shots[0].Name -ne 'loadershot_1_00003.raw') { $problems += "loader shots: $(@($shots | ForEach-Object { $_.Name }) -join ', '), expected loadershot_1_00003.raw" }
+    elseif (-not (Test-Path -LiteralPath $frame) -or (Get-FileHash -LiteralPath $shots[0].FullName).Hash -ne (Get-FileHash -LiteralPath $frame).Hash) { $problems += 'loadershot_1_00003.raw differs from capture_00003.raw' }
+  } elseif ($shots.Count -ne 0) { $problems += "loader shots without RENODX_CAPTURE_LOADER_SHOTS: $(@($shots | ForEach-Object { $_.Name }) -join ', ')" }
   $summary = Get-Content -LiteralPath (Join-Path $dir 'stdout.txt')
   # A passed case's raw captures go (~30-40 GB a run at 3840x2160); the compare sources and every failure keep theirs.
   if ($problems.Count -eq 0) {
     "PASS: $name"; $passed += $name
-    if ($compareSources -notcontains $name) { Get-ChildItem -LiteralPath $dir -Filter 'capture_*.raw' | Remove-Item -Force }
+    if ($compareSources -notcontains $name) { Get-ChildItem -LiteralPath $dir -Filter '*.raw' | Where-Object { $_.Name -like 'capture_*' -or $_.Name -like 'loadershot_*' } | Remove-Item -Force }
   } else { "FAIL: ${name}: $($problems -join '; ')"; $failed += $name }
-  $summary | Where-Object { $_ -match 'FAIL|present (2|5|7|10) |freed' } | ForEach-Object { "  $_" }
+  $summary | Where-Object { $_ -match 'FAIL|present (2|5|7|10) |freed|loader picture' } | ForEach-Object { "  $_" }
 }
 "F7: $($passed.Count) passed, $($failed.Count) failed of $($Cases.Count)"
 if ($failed.Count -ne 0) { throw "F7 failed: $($failed -join ', ')" }
