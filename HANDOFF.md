@@ -819,6 +819,7 @@
 - [x] 12-18 10:5x: R-2088: G1 rev 2 dcf26081 written (all Fable MUSTs folded; 3 not taken with evidence: the sibling's k + f instead of a linear fold, one-frame receiver advance, one copy per mesh); Opus check R-2129; code lane I0 + S4 R-2130; NV4 PARKED R-2131 Owner: coord.
 - [x] 12-18 10:5x: R-2103: B2 re-run h1_b2r2070_1218_1047 ALL PASS 10:52 (8 bars, 4 VOID controls PASS, the 4 known RR mirror FAILs accepted per R-2063); WARP B2-form still owed (optional, CPU-heavy) Owner: coord.
 - [x] 12-18 10:5x: R-1942: Opus J4 check 392accb5 PASS WITH CHANGES 0 MUST (rev 9.1 needs no fifth freeze for 5.4; S1-S3 -> R-2132; lean_run.py set read-only cb757f35); R-1968: job_1218_1052: 12 PASS, 1 FAIL (C2b rebake F share not 200 / 202 > T 127 / 129); diag lane R-2133 Owner: coord.
+- [x] 12-18 10:5x: R-1942: rev 9.1 glance 120e50f4 PASS WITH CHANGES 0 MUST: numbers right (own recount), but the shared-place one-changes case occurs 0 times -> ATN Q1 text v4 corrected (a) = lone spots, (b) = 197 of 204 of what (a) drops; rev 9.2 + light fifth freeze (R-2134); R-2114: superseded by R-2134 (census replay dropped; the K2-MAP case stays with its true reason) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
