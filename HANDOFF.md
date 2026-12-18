@@ -865,6 +865,7 @@
 - [x] 12-18 12:3x: R-2196: Opus xHigh check of R-1942 rev 10 started (the one free slot: E-ID0c's critical path); R-2237: F-24f rev 2 frozen 97DB19DD; S4 c as built, header note kept; Opus glance queued; R-2238: switch + ceiling bars frozen; Fable API check running (blind A/B #2); Q-A (a) reset on any Denoiser change (NVIDIA) Owner: coord.
 - [x] 12-18 12:4x: R-2239: G-ALL rev 2: Q-GA3 (a), Q-GA6 as deferred (NVIDIA RTXDI where many torches), RTXPT 3-layer cap + Remix compare for memory; R-2240: harness compiles on hab b541f443f (0266ef53) after the -I headers fix Owner: coord.
 - [x] 12-18 12:4x: R-2241: add4 Fable check ($12.22 API) PASS WITH CHANGES, 2 MUST; S1 row waits for addendum 5; Opus side queued Owner: coord.
+- [x] 12-18 12:4x: R-2231: ATN: night1's towers shoot fire arrows at the attackers, so night1 alone covers torches + arrows Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
