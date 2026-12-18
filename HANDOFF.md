@@ -912,6 +912,7 @@
 - [x] 12-18 16:1x: R-2313: driver 621.47+ then soak, then reply Owner: coord.
 - [x] 12-18 16:1x: R-2313: driver 12-19+ Owner: coord.
 - [x] 12-18 16:4x: R-2314: review then merge; T1 control ruling Owner: coord.
+- [x] 12-18 16:5x: R-2315: FROZEN_1218d B9A192FD: 486 / 486, 258 / 259 (+19 / 19 pins) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
