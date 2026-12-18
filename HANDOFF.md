@@ -941,6 +941,7 @@
 - [x] 12-18 19:1x: R-2323: running; R-2322: brief ready, starts after R-2323 Owner: coord.
 - [x] 12-18 19:2x: R-2324: capture after 1.5-2 min, paused for Nsight, unpaused CPU trace Owner: coord.
 - [x] 12-18 19:2x: R-2323: done; R-2342: Fable arm running Owner: coord.
+- [x] 12-18 19:4x: R-2347: 53 agents running: R-2322 a-d (10), R-2336..R-2341 + R-2346 (40 arms, Fable xHigh + Opus xHigh, blind, brief reviews_1218\brief_review.md), R-2269 / R-2310 / R-2314 Opus xHigh branch reviews (brief_branch_reviews.md); ids in reviews_1218\agents.tsv; R-2324's Nsight + in-game part after all reviews + fixes Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
