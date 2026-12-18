@@ -829,6 +829,7 @@
 - [x] 12-18 11:1x: R-2012: add3 a52e66a1 frozen 11:11 (Fable; replaces add2's T9 row + m14; all 8 MUSTs; Q-1 / Q-2 tags); Opus check R-2146 Owner: coord.
 - [x] 12-18 11:1x: R-1613: Opus F-25 delta check F630EABB PASS WITH CHANGES (1 MUST: cross-session pair hole in LOW; Medium+ word for word, 418 / 183 re-run byte-identical); delta re-freeze asked (R-2147) Owner: coord.
 - [x] 12-18 11:1x: R-2088: Opus check of rev 2 299356e0 GO WITH CHANGES (7 MUST; 16.2 rulings stand: per-read k + f matches the sibling exactly); rev 2.1 asked (R-2148); 268 rows Owner: coord.
+- [x] 12-18 11:1x: R-1950: roulette fix f6c15d052 (NVIDIA's form on ReSTIR GI paths, AS-22 on = off byte-equal, Off == N0, means 1.0000); rev 5.2 833FDF7F; Opus glance R-2149 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
