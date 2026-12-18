@@ -834,6 +834,7 @@
 - [x] 12-18 11:2x: R-1974: census3 filled by coord with ATN's yes (0c7560d7a), lane resumed; R-2153: Q14 NVIDIA's reset (NRD-Sample global NRD + DLSS / RR, RTXDI keeps reservoirs), H1 lane; R-2154: reaches NVIDIA's (50 m, 1000 m), 10-30 note void; A1 / H1 / R-1950 rev 5.3; R-2155: Q5-C (c): R-1942 rev 10 (Fable); R-2152: G-ALL design: every RT / PT term on forward surfaces; R-2156: coverage audit (ATN: skipped shaders?); R-2157: C2b CPU form to ATN Owner: coord.
 - [x] 12-18 11:3x: R-2160: rev 5.3 lane: NVIDIA reaches in one release, S-1 / S-2 / NITs; R-2161: R-1995 untimed rows: yes after the job spec Owner: coord.
 - [x] 12-18 11:3x: R-2157: ATN yes (a): FROZEN_1218c (Fable) + job script cpu cells; R-2162: R-2012 add3 check PASS WITH CHANGES; add4 (Fable) with SHaRC floor + -Gis pair Owner: coord.
+- [x] 12-18 11:3x: R-2163: U6f Q10 (b) vs (d) to ATN; r2.4 holds that line Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
