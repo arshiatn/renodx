@@ -895,6 +895,7 @@
 - [x] 12-18 14:5x: R-2289: High arm 7e41f20b: 0 MUST / 2 SHOULD / 5 NIT (counts re-done 1019 / 568, union 1275 / 764; gate PASS 41 / ALLOWED 4); compare after the xHigh arm; R-2267: root-cause lane started (Opus xHigh, S\coord_1218\black_shots; code + logs only, no edits to tonight's pinned files) Owner: coord.
 - [x] 12-18 15:0x: R-2292: R-2167 bars rev 2 Opus check: 3 MUST (none blocks stage 0); MUST-3 = NS's whole-frame form; Q5 reads NS's RR form as PASS; bars rev 2.1 Fable API queued; R-2293: trial #1: both 0 MUST; xHigh found 2 missing must-fail controls High missed; trial #2 decides; G1 rev 2.3 lane started; R-2294: u6f_k_job.ps1 pins judge r2.4 0A27C32F (4F0D3E25), chain hold checks it (f26f7782), dry runs exit 0; stage 0 GPU lane started (R-2263) Owner: coord.
 - [x] 12-18 15:0x: R-2222: helper tooling lane started (Opus xHigh; branch r2222_output_loss_1218 from helper_ab_1201; must-fail test: a cut output writes INCOMPLETE) Owner: coord.
+- [x] 12-18 15:0x: R-2295: ceiling stage 0: 20 / 20 rows PASS (PARTIAL), the AO range's top is 200 m on off5; 3 scene-64 rows wait for rrb_s1k; R-2296: trial #2 (R-1950 rev 5.4): High arm running, xHigh on the next free slot Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
