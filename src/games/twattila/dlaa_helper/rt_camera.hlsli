@@ -32,6 +32,18 @@ cbuffer Paths : register(b3) {
 // as they were; the probe builds keep its place before probe_mode (rt_d3d12.hpp PathConstants).
 #if defined(SHARC) || defined(PATH_PROBE)
   float sharc_scene_scale;
+  // Radiance Cache Updates' step (rt_d3d12.hpp SHARC_UPDATES, sharc_grid_): the resolve's accumulation frames, the
+  // update grid's cells, Remix's jitter of the cell's texel and the texels a cell spans, the combined dispatch's update
+  // rows (0: apart) and SHARC_UPDATE_* below.
+  uint sharc_frames;
+  uint sharc_update_width;
+  uint sharc_update_height;
+  float sharc_update_jitter_x;
+  float sharc_update_jitter_y;
+  float sharc_update_scale_x;
+  float sharc_update_scale_y;
+  uint sharc_update_rows;
+  uint sharc_update_flags;
 #endif
 #if defined(PATH_PROBE)
   uint probe_mode;  // RENODX_TW_PATH_PROBE (tests): rt_path.hlsli ProbeTexel's mode, its rays a texel << 8

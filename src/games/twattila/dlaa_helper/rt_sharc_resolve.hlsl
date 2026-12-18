@@ -4,14 +4,13 @@
  */
 
 // SHaRC Radiance Cache's resolve (rt_sharc.hlsli: compiled with NVIDIA's SHaRC 1.8.3 headers, not part of this file): a
-// thread per entry merges this frame's update with the frames before it (at most SHARC_FRAMES), entries left without
-// samples for SHARC_STALE_FRAMES go. Last frame's camera (SHaRC blends a voxel's adjacent level after a move) from last
-// frame's view-projection: where its x, y and w are 0.
+// thread per entry merges this frame's update with the frames before it (at most sharc_frames, the step's: rt_d3d12.hpp
+// SHARC_UPDATES), entries left without samples for SHARC_STALE_FRAMES go. Last frame's camera (SHaRC blends a voxel's
+// adjacent level after a move) from last frame's view-projection: where its x, y and w are 0.
 // Build (build.ps1, with SHaRC): dxc -T cs_6_9 -D OPACITY_MICROMAPS -D SHARC -enable-16bit-types -Fh rt_sharc_resolve.h
 // -Vn RT_SHARC_RESOLVE.
 #include "./rt_path.hlsli"
 
-static const uint SHARC_FRAMES = 32u;
 static const uint SHARC_STALE_FRAMES = 64u;
 
 // 256 threads a group, RTXPT's [NV: RTXPT Rtxpt\Shaders\Libraries\SHaRC\SharcResolve.hlsl:17-19]: 2^22 / 64 would be
@@ -40,8 +39,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   SharcResolveParameters resolve;
   resolve.cameraPositionPrev = previous_camera;
-  resolve.accumulationFrameNum = SHARC_FRAMES;
-  resolve.responsiveFrameNum = SHARC_FRAMES;  // read with responsive lighting only (off)
+  // Remix's pair (sharc_integrator_utilities.slangh:66-67); responsiveFrameNum is read with responsive lighting only (off).
+  resolve.accumulationFrameNum = sharc_frames;
+  resolve.responsiveFrameNum = sharc_frames;
   resolve.staleFrameNumMax = SHARC_STALE_FRAMES;
   resolve.frameIndex = frame;
   SharcResolveEntry(id.x, Sharc(), resolve);

@@ -175,10 +175,14 @@
 // SIGMA's sun-disk masks (R-1819 #5): build.ps1's from blue_noise\*.png (NVIDIA Falcor, BSD-3: its notice in credits.hpp).
 #include "rt_blue_noise.h"
 // NVIDIA's SHaRC (NVIDIA RTX SDKs License; build.ps1 compiles its headers into these when build\downloads\sharc holds
-// them): SHaRC Radiance Cache.
+// them): SHaRC Radiance Cache, and Radiance Cache Updates' paths that update and query in one dispatch (_combined).
 #if __has_include("rt_path_sharc.h")
 #include "rt_path_sharc.h"
+#include "rt_path_sharc_combined.h"
+#include "rt_path_sharc_combined_d3r2.h"
 #include "rt_path_sharc_one.h"
+#include "rt_path_sharc_one_combined.h"
+#include "rt_path_sharc_one_combined_d3r2.h"
 #include "rt_path_sharc_rows.h"
 #include "rt_path_sharc_one_rows.h"
 #include "rt_sharc_resolve.h"
@@ -1307,7 +1311,7 @@ class RtScene12 {
     };
     ComPtr<ID3DBlob> serialized;
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                                                  .NumDescriptors = SHARC_CLEAR_VIEWS + static_cast<UINT>(SLOTS * SHARC_BUFFERS),
+                                                  .NumDescriptors = SHARC_CLEAR_VIEWS + static_cast<UINT>(SLOTS * SHARC_CLEARS),
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
         || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
@@ -1743,12 +1747,30 @@ class RtScene12 {
         if (sharc_failed_.empty() && !MakePso(code, bytes, state)) sharc_failed_ = name;
       }
       // R-1813: the clears' CPU views (ClearUnorderedAccessViewUint takes one from a heap the shaders do not see).
-      const D3D12_DESCRIPTOR_HEAP_DESC clear_views = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = SHARC_BUFFERS};
+      const D3D12_DESCRIPTOR_HEAP_DESC clear_views = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = SHARC_CLEARS};
       if (sharc_failed_.empty() && FAILED(device_->CreateDescriptorHeap(&clear_views, IID_PPV_ARGS(sharc_clear_views_.GetAddressOf())))) {
         sharc_failed_ = "clear views";
       }
+      // Radiance Cache Updates' counters (u90) and each slot's copy of them, mapped for the update grid.
+      if (sharc_failed_.empty()) {
+        sharc_counts_ = Buffer(2 * sizeof(uint32_t), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        sharc_counts_readback_ = Buffer(SLOTS * 2 * sizeof(uint32_t), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+        void* counts_data = nullptr;
+        if (!sharc_counts_ || !sharc_counts_readback_ || FAILED(sharc_counts_readback_->Map(0, nullptr, &counts_data))) {
+          sharc_failed_ = "counters";
+        }
+        sharc_counts_data_ = static_cast<const uint32_t*>(counts_data);
+      }
       if (!sharc_failed_.empty()) {
         for (const auto& sharc_pipeline : sharc_pipelines) std::get<2>(sharc_pipeline)->Reset();
+      }
+      // Radiance Cache Updates' one dispatch (Remix Medium): apart from sharc_failed_, so a failed build keeps SHaRC with
+      // the update in its own dispatch (said at the first request that asks) [OURS F24-5].
+      if (sharc_failed_.empty()
+          && !(MakePso(RT_PATH_SHARC_COMBINED, sizeof(RT_PATH_SHARC_COMBINED), &sharc_path_combined_pipeline_)
+               && MakePso(RT_PATH_SHARC_ONE_COMBINED, sizeof(RT_PATH_SHARC_ONE_COMBINED), &sharc_path_one_combined_pipeline_))) {
+        sharc_path_combined_pipeline_.Reset();
+        sharc_path_one_combined_pipeline_.Reset();
       }
     }
 #endif
@@ -6030,6 +6052,16 @@ class RtScene12 {
           const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_SHARC_SCENE_SCALE", value.data(), static_cast<DWORD>(value.size()));
           return (length != 0 && length < value.size()) ? std::wcstof(value.data(), nullptr) : 0.f;
         }();
+        // Radiance Cache Updates' step (bridge v32's rt_restir_flags; the guide's from older addons and the harness), and
+        // RENODX_TW_SHARC_FRAMES=<frames> (tests: the lag job's arms) over its accumulation, within SHaRC's 1-1024 [NV: SHARC
+        // include\SharcCommon.h:58-59] [OURS F24-7: tests only].
+        const uint32_t sharc_step = (restir_flags & dlaa_bridge::RT_RESTIR_SHARC_UPDATES) >> dlaa_bridge::RT_RESTIR_SHARC_UPDATES_SHIFT;
+        const SharcUpdates& sharc_updates = SHARC_UPDATES[sharc_step];
+        static const uint32_t sharc_frames_test = [] {
+          std::array<wchar_t, 16> value = {};
+          const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_SHARC_FRAMES", value.data(), static_cast<DWORD>(value.size()));
+          return (length != 0 && length < value.size()) ? std::clamp(static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 10)), 1u, 1024u) : 0u;
+        }();
         PathConstants constants = {
             .bounce_width = render_pixels ? width : shared.rt_bounce_width,
             .bounce_height = render_pixels ? height : shared.rt_bounce_height,
@@ -6075,6 +6107,9 @@ class RtScene12 {
                                                                      : ((version >= 34 && shared.rt_sharc_scene_scale > 0.f) ? shared.rt_sharc_scene_scale
                                                                                                                              : dlaa_bridge::RT_SHARC_SCENE_SCALE),
                                             1.f, 100.f),
+            // The resolve's accumulation and responsive frames, Remix's pair [RX: sharc_integrator_utilities.slangh:66-67]. The
+            // update grid's fields follow with SHaRC's buffers (sharc_grid_).
+            .sharc_frames = ((sharc_frames_test != 0) ? sharc_frames_test : sharc_updates.frames),
         };
         std::copy_n(shared.rt_view_projection, 16, constants.view_projection.begin());
         std::copy_n(previous_view_projection_.begin(), 16, constants.previous_view_projection.begin());
@@ -6101,8 +6136,8 @@ class RtScene12 {
 #else
         constexpr bool probe_twin = false;
 #endif
-        // SHaRC Radiance Cache (bridge v18, with Path Tracing): its buffers at u6-u8, its update (a bounce texel of each
-        // SHARC_BLOCK x SHARC_BLOCK) and resolve, then the paths read it (their SHaRC variant). Not the reflections: their
+        // SHaRC Radiance Cache (bridge v18, with Path Tracing): its buffers at u6-u8, its update (a bounce texel of each cell
+        // of sharc_grid_) and resolve, then the paths read it (their SHaRC variant). Not the reflections: their
         // SHaRC variant hung the GPU at 4K in the harness (the 5090).
         bool sharc = sharc_path_pipeline_ && path_traced && version >= 18 && (requested & dlaa_bridge::RT_PATH_SHARC) != 0;
         // ReSTIR GI's suspects or a bias correction other than Basic asked (tests; no bias bit: 1 / M, RENODX_TW_REUSE_BIAS=0):
@@ -6609,6 +6644,160 @@ class RtScene12 {
           sharc_depth_reported_ = sharc_depth_3;
           slow_report_ += std::format("{}[TW ray tracing] sharc: propagation depth {}", (slow_report_.empty() ? "" : "\n"), (sharc_depth_3 ? 3 : 2));
         }
+#if defined(RENODX_RECORDER)
+        // RENODX_TW_SHARC_NO_START_RECORD (tests: R-811's A/B) [OURS F24-7: tests only]: the update's paths start without
+        // NVIDIA's start record, the helper's form before F-24.
+        static const bool sharc_no_start_record = GetEnvironmentVariableW(L"RENODX_TW_SHARC_NO_START_RECORD", nullptr, 0) != 0;
+#else
+        constexpr bool sharc_no_start_record = false;
+#endif
+        // Radiance Cache Updates' step and accumulation, said once a change (a job's proof of its arm; stale: the resolve's).
+        if (sharc && (sharc_step_reported_ != sharc_step || sharc_frames_reported_ != constants.sharc_frames)) {
+          sharc_step_reported_ = sharc_step;
+          sharc_frames_reported_ = constants.sharc_frames;
+          slow_report_ += std::format("{}[TW ray tracing] sharc: updates {}, accumulation {} frames{}, stale 64{}", (slow_report_.empty() ? "" : "\n"),
+                                      sharc_updates.name, sharc_frames_reported_, ((sharc_frames_test != 0) ? " (RENODX_TW_SHARC_FRAMES)" : ""),
+                                      (sharc_no_start_record ? ", no start record (RENODX_TW_SHARC_NO_START_RECORD)" : ""));
+        }
+        // The request that runs the frame's update; with Remix Medium its paths update and query in one dispatch [RX: SHC.cpp
+        // :229-255; sharc_update_grid.slangh:119-135], but on probe frames and with the test rows (their builds have no such
+        // twin: the update apart) [OURS F24-4]. A second paths request in the frame reads the cache with no update rows. The
+        // depth-3 twins are made on the first request that asks both (the depth-2 pair at start).
+        const bool sharc_update_frame = sharc && sharc_frame_ != frame;
+        const bool sharc_combined_asked = sharc_update_frame && sharc_updates.combined;
+#if defined(RENODX_SHARC)
+        if (sharc_combined_asked && sharc_depth_3 && !sharc_combined_depth_tried_ && sharc_path_combined_pipeline_) {
+          sharc_combined_depth_tried_ = true;
+          if (!(MakePso(RT_PATH_SHARC_COMBINED_D3R2, sizeof(RT_PATH_SHARC_COMBINED_D3R2), &sharc_path_combined_depth_pipeline_)
+                && MakePso(RT_PATH_SHARC_ONE_COMBINED_D3R2, sizeof(RT_PATH_SHARC_ONE_COMBINED_D3R2), &sharc_path_one_combined_depth_pipeline_))) {
+            sharc_path_combined_depth_pipeline_.Reset();
+            sharc_path_one_combined_depth_pipeline_.Reset();
+          }
+        }
+#endif
+        const ComPtr<ID3D12PipelineState>& combined_paths =
+            (sharc_depth_3 ? ((constants.samples == 1) ? sharc_path_one_combined_depth_pipeline_ : sharc_path_combined_depth_pipeline_)
+                           : ((constants.samples == 1) ? sharc_path_one_combined_pipeline_ : sharc_path_combined_pipeline_));
+        if (sharc_combined_asked && !combined_paths && !sharc_combined_off_said_) {
+          sharc_combined_off_said_ = true;
+          slow_report_ += std::format("{}[TW ray tracing] sharc: one dispatch unavailable ({}): update and query apart", (slow_report_.empty() ? "" : "\n"),
+                                      (sharc_depth_3 ? "rt_path_sharc_combined_d3r2" : "rt_path_sharc_combined"));
+        }
+        const bool sharc_combined = sharc_combined_asked && !probe_frame && !test_rows && combined_paths;
+        const bool sharc_counting = sharc_update_frame && (sharc_updates.flags & SHARC_UPDATE_COUNT) != 0;
+        // The update grid, RTX Remix's calculateMaxUpdateDimensions and calculateActiveUpdateDimensions [RX: SHC.cpp:257-384,
+        // :403-419] over the bounce texels:
+        // - the largest grid: the target's paths at SHARC_RECORDS_A_PATH, one scale for both sides (else the step's fixed
+        //   grid), at most SHARC_CELL_MOST texels a cell a side;
+        // - a reset to it: no target, a cache reset, a step, size or largest grid change, a counted frame without records,
+        //   frames skipped;
+        // - else the counts smoothed over SHARC_SMOOTHING_FRAMES, then the grid x 1 / sqrt(w) a side, w = smoothed / target
+        //   (x 0.9 below it, max(1, x 0.98) above), the window sliding on.
+        // The counts are this slot's last counting request's (complete: WaitFor above), a delay fixed for a request sequence
+        // [OURS F24-2: our slot ring's 1 or 3 frames in place of Remix's 4 frames in flight]. A size change keeps the cache
+        // (SHaRC's buffers have a fixed capacity) [OURS F24-3]. Said at a grid change (always in recorder builds; else with
+        // Log Details); a reset that leaves the grid as it was is not [OURS: no per-frame lines].
+        if (sharc_update_frame) {
+          const std::array<uint32_t, 2> texels = {shared.rt_bounce_width, shared.rt_bounce_height};
+          const float scale = ((sharc_updates.records != 0)
+                                   ? std::min(std::sqrt((sharc_updates.records / SHARC_RECORDS_A_PATH) / (static_cast<float>(texels[0]) * texels[1])), 1.f)
+                                   : 0.f);
+          std::array<uint32_t, 2> least = {};
+          std::array<uint32_t, 2> most = {};
+          for (size_t axis = 0; axis < texels.size(); ++axis) {
+            least[axis] = (texels[axis] + SHARC_CELL_MOST - 1) / SHARC_CELL_MOST;
+            const uint32_t largest = ((sharc_updates.records != 0) ? static_cast<uint32_t>(std::ceil(scale * texels[axis]))
+                                                                   : (texels[axis] + sharc_updates.downscale - 1) / sharc_updates.downscale);
+            most[axis] = std::clamp(largest, least[axis], texels[axis]);
+          }
+          const bool read = slot.sharc_counts_frame != UINT32_MAX && slot.sharc_counts_generation == sharc_grid_.generation;
+          const float records = (read ? static_cast<float>(sharc_counts_data_[slot_index * 2]) : 0.f);
+          const float paths = (read ? static_cast<float>(sharc_counts_data_[(slot_index * 2) + 1]) : 0.f);
+          const int64_t smoothed_frames = (read ? (int64_t{slot.sharc_counts_frame} - sharc_grid_.reset_frame + 1) : 0);
+          const int64_t frames_since_reset = int64_t{frame} - sharc_grid_.reset_frame;
+          slot.sharc_counts_frame = UINT32_MAX;
+          const SharcGrid before = sharc_grid_;
+          const bool reset = sharc_updates.records == 0 || sharc_uncleared_ != 0 || before.step != sharc_step || before.texels != texels || before.most != most
+                             || (read && records == 0.f) || smoothed_frames > SHARC_SMOOTHING_FRAMES || frames_since_reset < 0
+                             || frames_since_reset + 1 > int64_t{SHARC_SMOOTHING_FRAMES + SLOTS};
+          bool resized = false;
+          if (reset) {
+            sharc_grid_ = {.texels = texels, .most = most, .active = most, .step = sharc_step, .reset_frame = frame, .generation = before.generation + 1};
+          } else if (smoothed_frames >= 1) {
+            const float weight = 1.f / static_cast<float>(smoothed_frames);
+            sharc_grid_.smoothed += (records - sharc_grid_.smoothed) * weight;
+            sharc_grid_.smoothed_paths += (paths - sharc_grid_.smoothed_paths) * weight;
+            if (smoothed_frames == SHARC_SMOOTHING_FRAMES) {
+              // Below the target the grid grows a little past it, above it shrinks slowly (Remix's reasons, SHC.cpp:354-361).
+              const float workload = sharc_grid_.smoothed / static_cast<float>(sharc_updates.records);
+              const float side = 1.f / std::sqrt((workload < 1.f) ? (workload * 0.9f) : std::max(1.f, workload * 0.98f));
+              std::array<uint32_t, 2> active = {};
+              for (size_t axis = 0; axis < texels.size(); ++axis) {
+                active[axis] = std::clamp(static_cast<uint32_t>(std::ceil(side * sharc_grid_.active[axis])), least[axis], most[axis]);
+              }
+              resized = active != sharc_grid_.active;
+              if (resized) {
+                sharc_grid_.active = active;
+                sharc_grid_.reset_frame = frame;
+                ++sharc_grid_.generation;
+              } else {
+                ++sharc_grid_.reset_frame;
+              }
+            }
+          }
+#if defined(RENODX_RECORDER)
+          const bool grid_said = true;
+#else
+          const bool grid_said = details_;
+#endif
+          if (grid_said && (resized || (reset && (before.step != sharc_step || before.texels != texels || before.active != sharc_grid_.active)))) {
+            const std::array<float, 2> counts = (resized ? std::array<float, 2>{sharc_grid_.smoothed, sharc_grid_.smoothed_paths} : std::array<float, 2>{records, paths});
+            slow_report_ += std::format("{}[TW ray tracing] sharc: update grid {} x {} ({}), {}", (slow_report_.empty() ? "" : "\n"), sharc_grid_.active[0],
+                                        sharc_grid_.active[1], (resized ? "resize" : "reset"),
+                                        (sharc_counting ? std::format("hits {:.1f} paths {:.1f} a frame", counts[0], counts[1]) : std::string("not counted")));
+          }
+          // Remix's jitter of a cell's texel: Halton (2, 3) of (frame mod SHARC_JITTER_FRAMES) + 1, inside half a texel and a
+          // margin of the cell's edges; the texels a cell spans [RX: SHC.cpp:184-225; rtx_camera.cpp:209-216].
+          const auto halton = [](uint32_t index, uint32_t base) {
+            double fraction = 1.0;
+            double value = 0.0;
+            for (; index != 0; index /= base) {
+              fraction /= base;
+              value += fraction * (index % base);
+            }
+            return value;
+          };
+          const uint32_t jitter_index = (frame % SHARC_JITTER_FRAMES) + 1;
+          const std::array<double, 2> jitter_place = {halton(jitter_index, 2), halton(jitter_index, 3)};
+          std::array<float, 2> jitter = {};
+          std::array<float, 2> cell_texels = {};
+          for (size_t axis = 0; axis < texels.size(); ++axis) {
+            const double inner = ((0.5 + 0.001) / texels[axis]) * sharc_grid_.active[axis];
+            jitter[axis] = static_cast<float>(inner + ((1.0 - (2.0 * inner)) * jitter_place[axis]));
+            cell_texels[axis] = texels[axis] / static_cast<float>(sharc_grid_.active[axis]);
+          }
+          constants.sharc_update_width = sharc_grid_.active[0];
+          constants.sharc_update_height = sharc_grid_.active[1];
+          constants.sharc_update_jitter_x = jitter[0];
+          constants.sharc_update_jitter_y = jitter[1];
+          constants.sharc_update_scale_x = cell_texels[0];
+          constants.sharc_update_scale_y = cell_texels[1];
+          // The one dispatch's update rows: its cells laid out row after row, rounded up to the paths' 8-row groups, so no
+          // group mixes both [RX: SHC.cpp:250-255].
+          constants.sharc_update_rows = (sharc_combined ? (((((sharc_grid_.active[0] * sharc_grid_.active[1]) + texels[0] - 1) / texels[0]) + 7) & ~7u) : 0u);
+          constants.sharc_update_flags = sharc_updates.flags | (sharc_no_start_record ? SHARC_UPDATE_NO_START_RECORD : 0u);
+          // b3 again: read by the GPU only when the list runs, so this frame's dispatches (the radiance cache's above too) all
+          // read the grid.
+          std::memcpy(slot.paths_data, &constants, sizeof(constants));
+          // Line C once the one dispatch starts or its rows change; its end said apart (never a line C of 0 rows).
+          if (constants.sharc_update_rows != sharc_rows_reported_) {
+            slow_report_ += ((constants.sharc_update_rows != 0)
+                                 ? std::format("{}[TW ray tracing] sharc: update and query in one dispatch ({} update rows)", (slow_report_.empty() ? "" : "\n"),
+                                               constants.sharc_update_rows)
+                                 : std::format("{}[TW ray tracing] sharc: the update in its own dispatch again ({})", (slow_report_.empty() ? "" : "\n"), sharc_updates.name));
+            sharc_rows_reported_ = constants.sharc_update_rows;
+          }
+        }
         if (sharc && sharc_uncleared_ != 0) {
           // R-1813: a buffer just made is cleared to 0 before its first update: "All buffers should be initially cleared
           // with '0'" [NV: SHARC docs\Integration.md:28]; RTXPT clears all three [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp
@@ -6621,7 +6810,7 @@ class RtScene12 {
           for (UINT index = 0; index < SHARC_BUFFERS; ++index) {
             if ((sharc_uncleared_ & (1u << index)) == 0) continue;
             ID3D12Resource* const buffer = sharc_buffers_[index].Get();
-            const UINT visible = SHARC_CLEAR_VIEWS + (static_cast<UINT>(slot_index) * SHARC_BUFFERS) + index;
+            const UINT visible = SHARC_CLEAR_VIEWS + (static_cast<UINT>(slot_index) * SHARC_CLEARS) + index;
             const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                            .Buffer = {.NumElements = static_cast<UINT>(buffer->GetDesc().Width / 4), .Flags = D3D12_BUFFER_UAV_FLAG_RAW}};
             const D3D12_CPU_DESCRIPTOR_HANDLE hidden = {.ptr = hidden_start.ptr + (index * descriptor_size_)};
@@ -6648,77 +6837,120 @@ class RtScene12 {
           sharc_test_.reset_frame = frame;
 #endif
         }
+#if defined(RENODX_RECORDER)
+        // The census's copy of all three buffers into a free read-back (at most SHARC_CENSUS_COPIES in flight; nullptr:
+        // none free). `before` (ahead of this frame's update): in COMMON (decayed after their last list, or just made and
+        // cleared, the clear above handing them back in COMMON); after the resolve in UAV.
+        const auto free_copy = [&]() -> SharcCensusCopy* {
+          const auto found = std::ranges::find_if(sharc_test_.copies, [](const SharcCensusCopy& copy) { return !copy.readback; });
+          return (found != sharc_test_.copies.end()) ? std::addressof(*found) : nullptr;
+        };
+        const auto census_copy = [&](bool before, std::string targets, SharcCensusCopy* copy) {
+          copy->readback = Buffer(SHARC_ENTRIES * (SHARC_STRIDES[0] + SHARC_STRIDES[1] + SHARC_STRIDES[2]), D3D12_HEAP_TYPE_READBACK,
+                                  D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+          if (!copy->readback) {
+            slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: no read-back buffer for the census", slow_report_.empty() ? "" : "\n", frame);
+            return;
+          }
+          // Every byte SENTINEL until the copy lands: a census whose copy never ran reads it, not zeros.
+          void* filled = nullptr;
+          const D3D12_RANGE nothing_read = {};
+          if (SUCCEEDED(copy->readback->Map(0, &nothing_read, &filled))) {
+            const auto size = static_cast<size_t>(copy->readback->GetDesc().Width);
+            std::memset(filled, SHARC_SENTINEL, size);
+            const D3D12_RANGE written = {.Begin = 0, .End = size};
+            copy->readback->Unmap(0, &written);
+          }
+          const D3D12_RESOURCE_STATES resting = (before ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          uint64_t at = 0;
+          for (size_t index = 0; index < sharc_buffers_.size(); ++index) {
+            const auto to_copy = Transition(sharc_buffers_[index].Get(), resting, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->ResourceBarrier(1, &to_copy);
+            list->CopyBufferRegion(copy->readback.Get(), at, sharc_buffers_[index].Get(), 0, SHARC_ENTRIES * SHARC_STRIDES[index]);
+            const auto copied = Transition(sharc_buffers_[index].Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, resting);
+            list->ResourceBarrier(1, &copied);
+            at += SHARC_ENTRIES * SHARC_STRIDES[index];
+          }
+          copy->copied_value = own_value_ + 1;
+          copy->copied_frame = frame;
+          copy->copied_before = before;
+          copy->reset_frame = sharc_test_.reset_frame;
+          copy->targets = std::move(targets);
+          // The camera from a view-projection's rows 0, 1 and 3 (where their x, y and w are 0), as
+          // rt_sharc_resolve.hlsl finds last frame's; its speed against last frame's.
+          const auto camera_of = [](const float* view_projection) -> std::optional<std::array<float, 3>> {
+            const auto row = [&](size_t index) { return std::array<float, 3>{view_projection[index * 4], view_projection[(index * 4) + 1], view_projection[(index * 4) + 2]}; };
+            const auto cross = [](const std::array<float, 3>& a, const std::array<float, 3>& b) {
+              return std::array<float, 3>{(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])};
+            };
+            const std::array<float, 3> row0 = row(0);
+            const std::array<float, 3> row1 = row(1);
+            const std::array<float, 3> row3 = row(3);
+            const std::array<std::array<float, 3>, 3> cofactors = {cross(row1, row3), cross(row3, row0), cross(row0, row1)};
+            const float determinant = (row0[0] * cofactors[0][0]) + (row0[1] * cofactors[0][1]) + (row0[2] * cofactors[0][2]);
+            if (std::abs(determinant) <= 1e-12f) return std::nullopt;
+            const std::array<float, 3> w = {view_projection[3], view_projection[7], view_projection[15]};
+            std::array<float, 3> camera = {};
+            for (size_t axis = 0; axis < camera.size(); ++axis) {
+              camera[axis] = -((cofactors[0][axis] * w[0]) + (cofactors[1][axis] * w[1]) + (cofactors[2][axis] * w[2])) / determinant;
+            }
+            return camera;
+          };
+          const std::optional<std::array<float, 3>> now = camera_of(shared.rt_view_projection);
+          const std::optional<std::array<float, 3>> before_camera = camera_of(previous_view_projection_.data());
+          copy->camera_speed = std::nullopt;
+          if (now && before_camera) {
+            copy->camera_speed = std::hypot((*now)[0] - (*before_camera)[0], (*now)[1] - (*before_camera)[1], (*now)[2] - (*before_camera)[2]);
+          }
+        };
+#endif
+        // SHaRC's resolve of the frame's update, then the census's copy after it and the counters' copy into this slot's
+        // words: after the update's own dispatch, or after the paths that updated in theirs (Remix Medium).
+        const auto resolve_sharc = [&] {
+          list->SetPipelineState(sharc_resolve_pipeline_.Get());
+          list->Dispatch(SHARC_ENTRIES / SHARC_RESOLVE_THREADS, 1, 1);
+          list->ResourceBarrier(1, &uav_barrier);
+#if defined(RENODX_RECORDER)
+          // The census frames reached (or passed: a frame SHaRC did not run, or every read-back in flight) share one copy
+          // [OURS: tests only: at or after the frame, so a skipped or busy frame still gets its census, its real frame
+          // logged], its line naming them.
+          std::vector<SharcCensusFrame*> due;
+          std::string targets;
+          for (SharcCensusFrame& wanted : sharc_test_.census_frames) {
+            if (wanted.taken || (wanted.after_reset && !sharc_test_.reset_frame)) continue;
+            const uint64_t at = uint64_t{wanted.frame} + (wanted.after_reset ? *sharc_test_.reset_frame : 0u);
+            if (frame >= at) {
+              due.push_back(&wanted);
+              targets += std::format("{}{}{}", targets.empty() ? "" : " ", wanted.after_reset ? "+" : "", wanted.frame);
+            }
+          }
+          if (SharcCensusCopy* copy = free_copy(); !due.empty() && copy != nullptr) {
+            census_copy(false, std::move(targets), copy);
+            for (SharcCensusFrame* wanted : due) {
+              wanted->taken = true;
+            }
+          } else if (!due.empty() && !due.front()->deferred) {
+            slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: census deferred ({} read-backs in flight)", slow_report_.empty() ? "" : "\n",
+                                        frame, SHARC_CENSUS_COPIES);
+            for (SharcCensusFrame* wanted : due) {
+              wanted->deferred = true;
+            }
+          }
+#endif
+          if (sharc_counting) {
+            const auto to_copy = Transition(sharc_counts_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->ResourceBarrier(1, &to_copy);
+            list->CopyBufferRegion(sharc_counts_readback_.Get(), slot_index * 2 * sizeof(uint32_t), sharc_counts_.Get(), 0, 2 * sizeof(uint32_t));
+            slot.sharc_counts_frame = frame;
+            slot.sharc_counts_generation = sharc_grid_.generation;
+          }
+        };
         if (sharc) {
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, sharc_buffers_[1]->GetGPUVirtualAddress());
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, sharc_buffers_[2]->GetGPUVirtualAddress());
-          if (sharc_frame_ != frame) {
+          if (sharc_update_frame) {
 #if defined(RENODX_RECORDER)
-            // The census's copy of all three buffers into a free read-back (at most SHARC_CENSUS_COPIES in flight; nullptr:
-            // none free). `before` (ahead of this frame's update): in COMMON (decayed after their last list, or just made and
-            // cleared, the clear above handing them back in COMMON); after the resolve in UAV.
-            const auto free_copy = [&]() -> SharcCensusCopy* {
-              const auto found = std::ranges::find_if(sharc_test_.copies, [](const SharcCensusCopy& copy) { return !copy.readback; });
-              return (found != sharc_test_.copies.end()) ? std::addressof(*found) : nullptr;
-            };
-            const auto census_copy = [&](bool before, std::string targets, SharcCensusCopy* copy) {
-              copy->readback = Buffer(SHARC_ENTRIES * (SHARC_STRIDES[0] + SHARC_STRIDES[1] + SHARC_STRIDES[2]), D3D12_HEAP_TYPE_READBACK,
-                                      D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-              if (!copy->readback) {
-                slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: no read-back buffer for the census", slow_report_.empty() ? "" : "\n", frame);
-                return;
-              }
-              // Every byte SENTINEL until the copy lands: a census whose copy never ran reads it, not zeros.
-              void* filled = nullptr;
-              const D3D12_RANGE nothing_read = {};
-              if (SUCCEEDED(copy->readback->Map(0, &nothing_read, &filled))) {
-                const auto size = static_cast<size_t>(copy->readback->GetDesc().Width);
-                std::memset(filled, SHARC_SENTINEL, size);
-                const D3D12_RANGE written = {.Begin = 0, .End = size};
-                copy->readback->Unmap(0, &written);
-              }
-              const D3D12_RESOURCE_STATES resting = (before ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-              uint64_t at = 0;
-              for (size_t index = 0; index < sharc_buffers_.size(); ++index) {
-                const auto to_copy = Transition(sharc_buffers_[index].Get(), resting, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                list->ResourceBarrier(1, &to_copy);
-                list->CopyBufferRegion(copy->readback.Get(), at, sharc_buffers_[index].Get(), 0, SHARC_ENTRIES * SHARC_STRIDES[index]);
-                const auto copied = Transition(sharc_buffers_[index].Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, resting);
-                list->ResourceBarrier(1, &copied);
-                at += SHARC_ENTRIES * SHARC_STRIDES[index];
-              }
-              copy->copied_value = own_value_ + 1;
-              copy->copied_frame = frame;
-              copy->copied_before = before;
-              copy->reset_frame = sharc_test_.reset_frame;
-              copy->targets = std::move(targets);
-              // The camera from a view-projection's rows 0, 1 and 3 (where their x, y and w are 0), as
-              // rt_sharc_resolve.hlsl finds last frame's; its speed against last frame's.
-              const auto camera_of = [](const float* view_projection) -> std::optional<std::array<float, 3>> {
-                const auto row = [&](size_t index) { return std::array<float, 3>{view_projection[index * 4], view_projection[(index * 4) + 1], view_projection[(index * 4) + 2]}; };
-                const auto cross = [](const std::array<float, 3>& a, const std::array<float, 3>& b) {
-                  return std::array<float, 3>{(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])};
-                };
-                const std::array<float, 3> row0 = row(0);
-                const std::array<float, 3> row1 = row(1);
-                const std::array<float, 3> row3 = row(3);
-                const std::array<std::array<float, 3>, 3> cofactors = {cross(row1, row3), cross(row3, row0), cross(row0, row1)};
-                const float determinant = (row0[0] * cofactors[0][0]) + (row0[1] * cofactors[0][1]) + (row0[2] * cofactors[0][2]);
-                if (std::abs(determinant) <= 1e-12f) return std::nullopt;
-                const std::array<float, 3> w = {view_projection[3], view_projection[7], view_projection[15]};
-                std::array<float, 3> camera = {};
-                for (size_t axis = 0; axis < camera.size(); ++axis) {
-                  camera[axis] = -((cofactors[0][axis] * w[0]) + (cofactors[1][axis] * w[1]) + (cofactors[2][axis] * w[2])) / determinant;
-                }
-                return camera;
-              };
-              const std::optional<std::array<float, 3>> now = camera_of(shared.rt_view_projection);
-              const std::optional<std::array<float, 3>> before_camera = camera_of(previous_view_projection_.data());
-              copy->camera_speed = std::nullopt;
-              if (now && before_camera) {
-                copy->camera_speed = std::hypot((*now)[0] - (*before_camera)[0], (*now)[1] - (*before_camera)[1], (*now)[2] - (*before_camera)[2]);
-              }
-            };
             if (sharc_test_.census_before_frame == frame) {
               if (SharcCensusCopy* copy = free_copy(); copy != nullptr) {
                 census_copy(true, std::format("before {}", frame), copy);
@@ -6728,50 +6960,35 @@ class RtScene12 {
               }
             }
 #endif
-            const uint32_t blocks_x = (shared.rt_bounce_width + SHARC_BLOCK - 1) / SHARC_BLOCK;
-            const uint32_t blocks_y = (shared.rt_bounce_height + SHARC_BLOCK - 1) / SHARC_BLOCK;
-            Mark(list, L"SHaRC");
-            const ComPtr<ID3D12PipelineState>& plain_update = (sharc_depth_3 ? sharc_update_depth_pipeline_ : sharc_update_pipeline_);
-            const ComPtr<ID3D12PipelineState>& regir_update = (sharc_depth_3 ? sharc_update_depth_regir_pipeline_ : sharc_update_regir_pipeline_);
-            const ComPtr<ID3D12PipelineState>& update_state = ((regir && regir_update) ? regir_update : plain_update);
-            // The depth-3 ReGIR twin's first dispatch, said once a scene (a job's proof that the twin ran).
-            if (!sharc_depth_twin_said_ && sharc_depth_3 && regir && regir_update) {
-              sharc_depth_twin_said_ = true;
-              slow_report_ += std::format("{}[TW ray tracing] sharc: propagation depth 3, its ReGIR twin from frame {}", (slow_report_.empty() ? "" : "\n"), frame);
+            // The counters cleared before the update: Remix's clearBuffer each frame [RX: SHC.cpp:444] in D3D12's form, a
+            // clear through this slot's views as R-1813's [OURS F24-6].
+            if (sharc_counting) {
+              const UINT visible = SHARC_CLEAR_VIEWS + (static_cast<UINT>(slot_index) * SHARC_CLEARS) + SHARC_BUFFERS;
+              const D3D12_CPU_DESCRIPTOR_HANDLE hidden = {.ptr = sharc_clear_views_->GetCPUDescriptorHandleForHeapStart().ptr + (SHARC_BUFFERS * descriptor_size_)};
+              device_->CreateUnorderedAccessView(sharc_counts_.Get(), nullptr, &SHARC_COUNTS_VIEW, hidden);
+              device_->CreateUnorderedAccessView(sharc_counts_.Get(), nullptr, &SHARC_COUNTS_VIEW, Descriptor(visible));
+              const D3D12_GPU_DESCRIPTOR_HANDLE shown = {.ptr = descriptors_->GetGPUDescriptorHandleForHeapStart().ptr + (uint64_t{visible} * descriptor_size_)};
+              const auto to_clear = Transition(sharc_counts_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+              list->ResourceBarrier(1, &to_clear);
+              static constexpr std::array<UINT, 4> NO_COUNTS = {};
+              list->ClearUnorderedAccessViewUint(shown, hidden, sharc_counts_.Get(), NO_COUNTS.data(), 0, nullptr);
+              list->ResourceBarrier(1, &uav_barrier);
             }
-            list->SetPipelineState(update_state.Get());
-            list->Dispatch((blocks_x + 7) / 8, (blocks_y + 7) / 8, 1);
-            list->ResourceBarrier(1, &uav_barrier);
-            list->SetPipelineState(sharc_resolve_pipeline_.Get());
-            list->Dispatch(SHARC_ENTRIES / SHARC_RESOLVE_THREADS, 1, 1);
-            list->ResourceBarrier(1, &uav_barrier);
-#if defined(RENODX_RECORDER)
-            // The census frames reached (or passed: a frame SHaRC did not run, or every read-back in flight) share one copy
-            // [OURS: tests only: at or after the frame, so a skipped or busy frame still gets its census, its real frame
-            // logged], its line naming them.
-            std::vector<SharcCensusFrame*> due;
-            std::string targets;
-            for (SharcCensusFrame& wanted : sharc_test_.census_frames) {
-              if (wanted.taken || (wanted.after_reset && !sharc_test_.reset_frame)) continue;
-              const uint64_t at = uint64_t{wanted.frame} + (wanted.after_reset ? *sharc_test_.reset_frame : 0u);
-              if (frame >= at) {
-                due.push_back(&wanted);
-                targets += std::format("{}{}{}", targets.empty() ? "" : " ", wanted.after_reset ? "+" : "", wanted.frame);
+            if (!sharc_combined) {
+              Mark(list, L"SHaRC");
+              const ComPtr<ID3D12PipelineState>& plain_update = (sharc_depth_3 ? sharc_update_depth_pipeline_ : sharc_update_pipeline_);
+              const ComPtr<ID3D12PipelineState>& regir_update = (sharc_depth_3 ? sharc_update_depth_regir_pipeline_ : sharc_update_regir_pipeline_);
+              const ComPtr<ID3D12PipelineState>& update_state = ((regir && regir_update) ? regir_update : plain_update);
+              // The depth-3 ReGIR twin's first dispatch, said once a scene (a job's proof that the twin ran).
+              if (!sharc_depth_twin_said_ && sharc_depth_3 && regir && regir_update) {
+                sharc_depth_twin_said_ = true;
+                slow_report_ += std::format("{}[TW ray tracing] sharc: propagation depth 3, its ReGIR twin from frame {}", (slow_report_.empty() ? "" : "\n"), frame);
               }
+              list->SetPipelineState(update_state.Get());
+              list->Dispatch((constants.sharc_update_width + 7) / 8, (constants.sharc_update_height + 7) / 8, 1);
+              list->ResourceBarrier(1, &uav_barrier);
+              resolve_sharc();
             }
-            if (SharcCensusCopy* copy = free_copy(); !due.empty() && copy != nullptr) {
-              census_copy(false, std::move(targets), copy);
-              for (SharcCensusFrame* wanted : due) {
-                wanted->taken = true;
-              }
-            } else if (!due.empty() && !due.front()->deferred) {
-              slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: census deferred ({} read-backs in flight)", slow_report_.empty() ? "" : "\n",
-                                          frame, SHARC_CENSUS_COPIES);
-              for (SharcCensusFrame* wanted : due) {
-                wanted->deferred = true;
-              }
-            }
-#endif
             sharc_frame_ = frame;
           }
         }
@@ -6799,9 +7016,11 @@ class RtScene12 {
           list->SetPipelineState(path_tests_pipeline_.Get());
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else if (path_traced && sharc) {
-          // One ray a texel: its own build, as without SHaRC.
-          list->SetPipelineState((constants.samples == 1) ? sharc_path_one_pipeline_.Get() : sharc_path_pipeline_.Get());
-          list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
+          // One ray a texel: its own build, as without SHaRC. Remix Medium's one dispatch: its update rows first (8-row
+          // groups of their own), the paths' rows after them.
+          const ComPtr<ID3D12PipelineState>& plain_paths = ((constants.samples == 1) ? sharc_path_one_pipeline_ : sharc_path_pipeline_);
+          list->SetPipelineState(sharc_combined ? combined_paths.Get() : plain_paths.Get());
+          list->Dispatch((shared.rt_bounce_width + 7) / 8, ((shared.rt_bounce_height + 7) / 8) + (constants.sharc_update_rows / 8), 1);
         } else if (path_traced && ser) {
           // One ray a texel: its own build, as the compute paths'.
           const bool one_sample = constants.samples == 1 && path_ser_one_;
@@ -6830,6 +7049,12 @@ class RtScene12 {
           sky_size_ = sky_size;
         }
         ProfileStamp(list, slot_index, 1);
+        // Remix Medium's one dispatch: the resolve after its paths, as the update's own dispatch's (outside the paths' time).
+        if (sharc_combined) {
+          list->ResourceBarrier(1, &uav_barrier);
+          Mark(list, L"SHaRC");
+          resolve_sharc();
+        }
         // Matched ReSTIR Neighbours (the reuse's pick below; out here for the [K6] line: its twins have no paired arm).
         const bool compatible = reuse && reuse_compatible_pipeline_
                                 && ((version >= 32 && (shared.rt_restir_flags & dlaa_bridge::RT_RESTIR_COMPATIBLE) != 0)
@@ -7814,6 +8039,9 @@ class RtScene12 {
     PAIRING = SURFACE_ORIGINS + 2,
     // u89 (R-1814): the Light Bounce REBLUR's IN_MV at its grid (rt_nrd_front.hlsl bounce_motion; nrd_bounce_motion_).
     BOUNCE_MOTION,
+    // u90 (F-24): Radiance Cache Updates' counters (rt_sharc.hlsli sharc_counts; sharc_counts_, its view written each
+    // counting frame; null otherwise).
+    SHARC_COUNTS,
     // t16, an SRV range of its own after the UAVs: the render pixels' motion that front reads (render_motion; motion_).
     // Both null without this frame's motion (NrdMotion).
     RENDER_MOTION,
@@ -7835,7 +8063,8 @@ class RtScene12 {
   static_assert(DI_OFFSETS - CACHE_KEYS + 10 == 81);
   static_assert(DI_LIGHT - CACHE_KEYS + 10 == 82 && DI_ORIGIN - CACHE_KEYS + 10 == 84);
   static_assert(SURFACE_ORIGINS - CACHE_KEYS + 10 == 86 && PAIRING - CACHE_KEYS + 10 == 88 && BOUNCE_MOTION - CACHE_KEYS + 10 == 89);
-  static_assert(RENDER_MOTION == BOUNCE_MOTION + 1 && SUN_BLUE_NOISE == RENDER_MOTION + 1 && DESCRIPTOR_COUNT == SUN_BLUE_NOISE + 1);
+  static_assert(SHARC_COUNTS - CACHE_KEYS + 10 == 90 && SHARC_COUNTS == BOUNCE_MOTION + 1);
+  static_assert(RENDER_MOTION == SHARC_COUNTS + 1 && SUN_BLUE_NOISE == RENDER_MOTION + 1 && DESCRIPTOR_COUNT == SUN_BLUE_NOISE + 1);
   // Their views (R16G16_FLOAT as rt_nrd_front.hlsl's float2; motion_ is RG16F).
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC RENDER_MOTION_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                                          .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -7935,10 +8164,21 @@ class RtScene12 {
     uint32_t lights_in_bounce = 0;  // rt_camera.hlsli LIGHTS_*: the mode (RT_PATH_LIGHTS_IN_BOUNCE 1, with RT_PATH_LIGHT_RATIO 3), the ratio's set and validity
     uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests, and RT_PATH_REUSE_BALANCED's kept light; 0: none)
     float sharc_scene_scale = 0.f;  // rt_camera.hlsli: SHaRC's (rt_sharc.hlsli), a paths request's
+    // rt_camera.hlsli: Radiance Cache Updates' (SHARC_UPDATES, sharc_grid_).
+    uint32_t sharc_frames = 0;
+    uint32_t sharc_update_width = 0;
+    uint32_t sharc_update_height = 0;
+    float sharc_update_jitter_x = 0.f;
+    float sharc_update_jitter_y = 0.f;
+    float sharc_update_scale_x = 0.f;
+    float sharc_update_scale_y = 0.f;
+    uint32_t sharc_update_rows = 0;
+    uint32_t sharc_update_flags = 0;
 #if defined(RENODX_PATH_PROBE)
     uint32_t probe_mode = 0;  // RENODX_TW_PATH_PROBE: ProbeTexel's kind | rays a texel << 8 | furnace albedo << 16
 #endif
   };
+  static_assert(sizeof(PathConstants) <= 256);  // a slot's b3 buffer (slot.paths)
   // Torch and Fire Light in the Light Bounce for the harness without an addon asking (RENODX_TW_LIGHTS_IN_BOUNCE: 1 as asked,
   // 2 the bounce holding only the lights' light: a measurement, 3 Torch and Fire Shadows from the Light Bounce); 0 none.
   static uint32_t LightsInBounceTest() {
@@ -8197,6 +8437,10 @@ class RtScene12 {
     uint8_t* ptlas_data = nullptr;
     ComPtr<ID3D12Resource> probe_readback;  // the first-hit probe's answers (RENODX_TW_PROBE)
     uint32_t probe_frame = UINT32_MAX;      // the request they answer (UINT32_MAX: none)
+    // Its words of sharc_counts_readback_: the frame of its last request that counted (UINT32_MAX: none, or taken) and
+    // that frame's update grid (sharc_grid_.generation).
+    uint32_t sharc_counts_frame = UINT32_MAX;
+    uint32_t sharc_counts_generation = 0;
     uint64_t value = 0;  // own_fence_'s value after its last use
 #if defined(RENODX_RECORDER)
     // The recorder's journal: its last trace's new static meshes' vertices copied for the CPU (TakeJournalReads), each
@@ -9083,6 +9327,9 @@ class RtScene12 {
                                                                           .Texture2DArray = {.MipLevels = 1, .ArraySize = SUN_BLUE_NOISE_SLICES}};
   static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC NO_PAIRING = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                                   .Buffer = {.NumElements = 1}};
+  // sharc_counts_' (rt_sharc.hlsli RWBuffer<uint>: records, paths).
+  static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC SHARC_COUNTS_VIEW = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                                         .Buffer = {.NumElements = 2}};
   // The paths' textures not shared (yet): null views, so their descriptors are always valid (the cache's too until
   // EnsureCache makes it).
   void WriteNullPathDescriptors() {
@@ -9118,6 +9365,8 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(REGIR_CELLS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_PAIRING, Descriptor(PAIRING));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &BOUNCE_MOTION_VIEW, Descriptor(BOUNCE_MOTION));
+    // The counters live as long as the helper (null without SHaRC): their own view.
+    device_->CreateUnorderedAccessView(sharc_counts_.Get(), nullptr, &SHARC_COUNTS_VIEW, Descriptor(SHARC_COUNTS));
     device_->CreateShaderResourceView(nullptr, &RENDER_MOTION_VIEW, Descriptor(RENDER_MOTION));
 #if defined(RENODX_NRD)
     bounce_motion_views_ = {};
@@ -16121,8 +16370,9 @@ class RtScene12 {
   // the one of one ray a texel, PATH_ONE_SAMPLE), its update and resolve,
   // its buffers (SHARC_ENTRIES each of SHARC_STRIDES: the keys, a frame's sums, the resolved light; made at first use and
   // cleared to 0 there (R-1813), kept while the paths use it, given back on a new scene) and the frame its update last ran.
-  // The clears' views: SHARC_BUFFERS in sharc_clear_views_ (CPU only) and, after the tables in descriptors_, SHARC_BUFFERS
-  // a slot from SHARC_CLEAR_VIEWS (a slot's own: a list still on the GPU keeps the views it cleared through).
+  // The clears' views: SHARC_CLEARS in sharc_clear_views_ (CPU only) and, after the tables in descriptors_, SHARC_CLEARS
+  // a slot from SHARC_CLEAR_VIEWS (a slot's own: a list still on the GPU keeps the views it cleared through), the buffers'
+  // then the update's counters' (sharc_counts_).
   ComPtr<ID3D12PipelineState> sharc_path_pipeline_;
   ComPtr<ID3D12PipelineState> sharc_path_one_pipeline_;
   ComPtr<ID3D12PipelineState> sharc_update_pipeline_;
@@ -16130,6 +16380,72 @@ class RtScene12 {
   static constexpr UINT SHARC_BUFFERS = 3;
   static constexpr std::array<const char*, SHARC_BUFFERS> SHARC_NAMES = {"sharc_0", "sharc_1", "sharc_2"};  // their recorded rows
   static constexpr UINT SHARC_CLEAR_VIEWS = DESCRIPTOR_COUNT * TABLES;
+  static constexpr UINT SHARC_CLEARS = SHARC_BUFFERS + 1;
+  // Radiance Cache Updates (rt_restir_flags' RT_RESTIR_SHARC_UPDATES code): a step's record target a frame (0: a fixed
+  // grid), its fixed grid's texels a cell a side, the resolve's accumulation frames, its SHARC_UPDATE_* (rt_sharc.hlsli:
+  // 1 Remix's lattice, 2 its counters), whether its update and query share one dispatch, its name (the log's). The guide
+  // counts nothing: its SDK form has no counters [OURS F24-11].
+  struct SharcUpdates {
+    uint32_t records = 0;
+    uint32_t downscale = 0;
+    uint32_t frames = 0;
+    uint32_t flags = 0;
+    bool combined = false;
+    const char* name = "";
+  };
+  static constexpr uint32_t SHARC_UPDATE_LATTICE = 1;
+  static constexpr uint32_t SHARC_UPDATE_COUNT = 2;
+  static constexpr uint32_t SHARC_UPDATE_NO_START_RECORD = 4;  // RENODX_TW_SHARC_NO_START_RECORD (recorder builds)
+  static constexpr std::array<SharcUpdates, 4> SHARC_UPDATES = {{
+      // A texel of each 5 x 5 block a frame, 32 frames [NV: SHARC docs\Integration.md:98, AGENTS.md:309-311].
+      {.records = 0, .downscale = 5, .frames = 32, .flags = 0, .combined = false, .name = "SHaRC guide (5 x 5)"},
+      // RTX Remix's presets: Medium 32,768 records with its update and query in one dispatch, High 65,536, Ultra no target
+      // and its downscale factor's 4 x 4 grid; 100 frames each [RX: rtx_spatially_hashed_radiance_cache.cpp:104-131; .h
+      // :73-76, :94-118].
+      {.records = 32768, .downscale = 0, .frames = 100, .flags = SHARC_UPDATE_LATTICE | SHARC_UPDATE_COUNT, .combined = true, .name = "Remix Medium"},
+      {.records = 65536, .downscale = 0, .frames = 100, .flags = SHARC_UPDATE_LATTICE | SHARC_UPDATE_COUNT, .combined = false, .name = "Remix High"},
+      {.records = 0, .downscale = 4, .frames = 100, .flags = SHARC_UPDATE_LATTICE, .combined = false, .name = "Remix Ultra (fixed 4 x 4)"},
+  }};
+  // Remix's update grid rules: records a path assumed for the largest grid (its primary vertex included), the frames a
+  // record count is smoothed over before a resize, the jitter's Halton frames, a cell's most texels a side [RX: .h:107-112,
+  // :141-143; sharc_args.h:24-27].
+  static constexpr float SHARC_RECORDS_A_PATH = 1.5f;
+  static constexpr uint32_t SHARC_SMOOTHING_FRAMES = 16;
+  static constexpr uint32_t SHARC_JITTER_FRAMES = 128;
+  static constexpr uint32_t SHARC_CELL_MOST = 128;
+  // The update grid as Remix sizes it (calculateMaxUpdateDimensions, calculateActiveUpdateDimensions): the bounce texels
+  // and step it was sized for, its largest and active cells, the frame its smoothing window starts at, a count a reset or
+  // resize (a read-back of an older grid is not taken), the smoothed records a frame and its paths (the log's).
+  struct SharcGrid {
+    std::array<uint32_t, 2> texels = {};
+    std::array<uint32_t, 2> most = {};
+    std::array<uint32_t, 2> active = {};
+    uint32_t step = UINT32_MAX;
+    uint32_t reset_frame = 0;
+    uint32_t generation = 0;
+    float smoothed = 0.f;
+    float smoothed_paths = 0.f;
+  };
+  SharcGrid sharc_grid_;
+  // The update's counters (u90, R32_UINT: records, paths; made at the first counting frame) and each slot's copy of them
+  // (SLOTS x 2 words, mapped; a slot's words written only by its own lists).
+  ComPtr<ID3D12Resource> sharc_counts_;
+  ComPtr<ID3D12Resource> sharc_counts_readback_;
+  const uint32_t* sharc_counts_data_ = nullptr;
+  // What the log last said: the step and its accumulation frames (line A; UINT32_MAX: nothing yet), the update rows of
+  // the one dispatch (0: apart).
+  uint32_t sharc_step_reported_ = UINT32_MAX;
+  uint32_t sharc_frames_reported_ = 0;
+  uint32_t sharc_rows_reported_ = 0;
+  // Remix Medium's paths that update and query in one dispatch (rt_path.cs_6_5.hlsl SHARC_COMBINED) and their depth-3
+  // twins (made on the first request that asks both; null: their build failed, the update then apart), whether the twins
+  // were tried and whether the log said the one dispatch unavailable.
+  ComPtr<ID3D12PipelineState> sharc_path_combined_pipeline_;
+  ComPtr<ID3D12PipelineState> sharc_path_one_combined_pipeline_;
+  ComPtr<ID3D12PipelineState> sharc_path_combined_depth_pipeline_;
+  ComPtr<ID3D12PipelineState> sharc_path_one_combined_depth_pipeline_;
+  bool sharc_combined_depth_tried_ = false;
+  bool sharc_combined_off_said_ = false;
   std::array<ComPtr<ID3D12Resource>, SHARC_BUFFERS> sharc_buffers_;
   ComPtr<ID3D12DescriptorHeap> sharc_clear_views_;
   uint32_t sharc_uncleared_ = 0;  // a bit a buffer made and not yet cleared
@@ -16160,7 +16476,6 @@ class RtScene12 {
 #endif
   static_assert(SHARC_ENTRIES % SHARC_RESOLVE_THREADS == 0 && SHARC_ENTRIES / SHARC_RESOLVE_THREADS <= D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION);
   static constexpr std::array<uint64_t, 3> SHARC_STRIDES = {8, 16, 16};
-  static constexpr uint32_t SHARC_BLOCK = 5;  // rt_sharc_update.hlsl's
 #if defined(RENODX_RECORDER)
   static constexpr uint32_t SHARC_WINDOW = 16;  // SHaRC 1.8.3's HASH_GRID_HASH_MAP_BUCKET_SIZE: a key's probe window
   static constexpr uint8_t SHARC_SENTINEL = 0xA5;  // the census read-back's bytes before its copy

@@ -201,7 +201,8 @@ if (-not (Test-Path "$sharc\include\SharcCommon.h")) {
     "SHaRC 1.8.3 could not be fetched ($_)"
   }
 }
-Remove-Item "$out\rt_path_sharc.h", "$out\rt_path_sharc_one.h", "$out\rt_path_sharc_rows.h", "$out\rt_path_sharc_one_rows.h", "$out\rt_sharc_update.h", "$out\rt_sharc_update_d3r2.h", "$out\rt_sharc_resolve.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_path_sharc.h", "$out\rt_path_sharc_one.h", "$out\rt_path_sharc_rows.h", "$out\rt_path_sharc_one_rows.h", "$out\rt_sharc_update.h", "$out\rt_sharc_update_d3r2.h", "$out\rt_sharc_resolve.h",
+            "$out\rt_path_sharc_combined.h", "$out\rt_path_sharc_one_combined.h", "$out\rt_path_sharc_combined_d3r2.h", "$out\rt_path_sharc_one_combined_d3r2.h" -ErrorAction SilentlyContinue
 if (Test-Path "$sharc\include\SharcCommon.h") {
   $sharc_version = (Select-String -Path "$sharc\include\SharcCommon.h" -Pattern '#define SHARC_VERSION_(MAJOR|MINOR|BUILD)\s+(\d+)' |
                     ForEach-Object { $_.Matches[0].Groups[2].Value }) -join '.'
@@ -211,9 +212,17 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
   # propagation depth 3 with cache resampling from depth 2, RTXPT 1.9.0's pair [NV: RTXPT Rtxpt\Shaders\Bindings\SharcBindings.hlsli
   # :23-26]; SHaRC's default depth 2 stays rt_sharc_update's [NV: SHARC include\SharcCommon.h:94-99].
   $sharc_depth_3 = 'SHARC_PROPAGATION_DEPTH=3 SHARC_ENABLE_CACHE_RESAMPLING=1 SHARC_RESAMPLING_DEPTH_MIN=2'
+  # Radiance Cache Updates' Remix Medium (rt_d3d12.hpp SHARC_UPDATES): its update and query in one dispatch
+  # (rt_path.cs_6_5.hlsl SHARC_COMBINED, the paths' SHaRC builds with the update's defines), of every ray count and of one
+  # ray a texel, at depth 2 and their depth-3 twins [RX: rtx_spatially_hashed_radiance_cache.cpp:128-129, .h:73-76].
+  $sharc_combined = 'SHARC_QUERY=1 SHARC_UPDATE=1 SHARC_COMBINED'
   foreach ($sharc_shader in @(@('rt_path.cs_6_5', 'SHARC_QUERY=1', 'rt_path_sharc', 'RT_PATH_SHARC'), @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE', 'rt_path_sharc_one', 'RT_PATH_SHARC_ONE'),
                               @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_TEST_ROWS', 'rt_path_sharc_rows', 'RT_PATH_SHARC_ROWS'),
                               @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE PATH_TEST_ROWS', 'rt_path_sharc_one_rows', 'RT_PATH_SHARC_ONE_ROWS'),
+                              @('rt_path.cs_6_5', "$sharc_combined SHARC_PROPAGATION_DEPTH=2", 'rt_path_sharc_combined', 'RT_PATH_SHARC_COMBINED'),
+                              @('rt_path.cs_6_5', "$sharc_combined SHARC_PROPAGATION_DEPTH=2 PATH_ONE_SAMPLE", 'rt_path_sharc_one_combined', 'RT_PATH_SHARC_ONE_COMBINED'),
+                              @('rt_path.cs_6_5', "$sharc_combined $sharc_depth_3", 'rt_path_sharc_combined_d3r2', 'RT_PATH_SHARC_COMBINED_D3R2'),
+                              @('rt_path.cs_6_5', "$sharc_combined $sharc_depth_3 PATH_ONE_SAMPLE", 'rt_path_sharc_one_combined_d3r2', 'RT_PATH_SHARC_ONE_COMBINED_D3R2'),
                               @('rt_sharc_update', 'SHARC_UPDATE=1 SHARC_PROPAGATION_DEPTH=2', 'rt_sharc_update', 'RT_SHARC_UPDATE'),
                               @('rt_sharc_update', "SHARC_UPDATE=1 $sharc_depth_3", 'rt_sharc_update_d3r2', 'RT_SHARC_UPDATE_D3R2'),
                               @('rt_sharc_resolve', '', 'rt_sharc_resolve', 'RT_SHARC_RESOLVE'))) {

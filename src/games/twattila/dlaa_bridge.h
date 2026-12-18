@@ -125,6 +125,13 @@ constexpr uint32_t RT_RESTIR_HISTORY_KAJIYA = 64;
 // light back along 3 path vertices with cache resampling from depth 2, RTXPT 1.9.0's pair (SharcBindings.hlsli:23-26),
 // not SHaRC's default depth 2 (SharcCommon.h:94-99); the same buffers.
 constexpr uint32_t RT_RESTIR_SHARC_DEPTH_3 = 128;
+// With RT_PATH_SHARC, Radiance Cache Updates, a 2-bit step (older helpers ignore it: the guide's): 0 the SHaRC guide's
+// one texel of each 5 x 5 block a frame, 32 frames of memory [NV: SHARC docs\Integration.md:98, AGENTS.md:309-311];
+// 1-3 RTX Remix's Medium (a target of 32,768 records a frame, counted as Remix counts them; update and query in one
+// dispatch), High (65,536), Ultra (a fixed 4 x 4 grid), 100 frames each [RX: rtx_spatially_hashed_radiance_cache.cpp
+// :104-131, .h:73-76, :94-118]. Bits 4096 | 8192: 256 is F-20's, 512 | 1024 | 2048 the Path Bounce Limit's index.
+constexpr uint32_t RT_RESTIR_SHARC_UPDATES_SHIFT = 12;
+constexpr uint32_t RT_RESTIR_SHARC_UPDATES = 3u << RT_RESTIR_SHARC_UPDATES_SHIFT;
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
 

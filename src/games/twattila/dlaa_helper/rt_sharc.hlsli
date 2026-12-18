@@ -30,6 +30,31 @@ RWStructuredBuffer<uint64_t> sharc_keys : register(u6);
 RWStructuredBuffer<SharcAccumulationData> sharc_accumulated : register(u7);
 RWStructuredBuffer<SharcPackedData> sharc_resolved : register(u8);
 
+// rt_camera.hlsli sharc_update_flags (rt_d3d12.hpp SHARC_UPDATE_*): the cell's texel on Remix's jittered lattice (else the
+// guide's random texel of its block), the records counted (Remix Medium and High), no record where a path starts
+// (RENODX_TW_SHARC_NO_START_RECORD, recorder builds: the A/B of NVIDIA's start record against today's form).
+static const uint SHARC_UPDATE_LATTICE = 1u;
+static const uint SHARC_UPDATE_COUNT = 2u;
+static const uint SHARC_UPDATE_NO_START_RECORD = 4u;
+
+#if SHARC_UPDATE
+// The update's counters (u90; rt_d3d12.hpp reads them back for the update grid, sharc_grid_): [0] every record (each
+// SharcUpdateHit), [1] the paths (counted at their primary vertex), one atomic a wave each, Remix's
+// incrementUpdateCounters [RX: sharc_integrator_utilities.slangh:142-159, called at :307-311]. A uniform branch.
+RWBuffer<uint> sharc_counts : register(u90);
+void SharcCountRecord(bool primary_vertex) {
+  if ((sharc_update_flags & SHARC_UPDATE_COUNT) == 0u) return;
+  const uint records = WaveActiveCountBits(true);
+  const uint paths = WaveActiveCountBits(primary_vertex);
+  if (WaveIsFirstLane()) {
+    InterlockedAdd(sharc_counts[0], records);
+    if (paths > 0u) {
+      InterlockedAdd(sharc_counts[1], paths);
+    }
+  }
+}
+#endif
+
 // A voxel's size: 2^L / sharc_scene_scale m, L = clamp(floor(log2 d), 1, 511) at d m from the camera (base 2, level
 // bias 0) [NV: SHARC include\HashGridCommon.h:144-159], so between d / 2s and d / s from 2 m on (2 / s below: level 1):
 // at 10 m 0.23 m (s 35), 0.20 m (s 40), 0.16 m (s 50). A runtime constant as RTXPT's [NV: RTXPT
