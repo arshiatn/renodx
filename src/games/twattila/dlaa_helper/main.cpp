@@ -764,16 +764,26 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // generation's resources, swap chain and window too, once its set has no textures of it: turned off in the settings,
   // not ReShade's menu open (1.5 GB stayed; ~0.6 GB of it, Streamline and its device, still does: FreeResources).
   // Idle leaves out the worker's runs (release_idle's wake, R-1858) and request runs longer than LONG_RUN (their tail).
-  // RENODX_TW_TEST_IDLE_RELEASE_S=<s> (tests only [OURS-12], R-1994 H1): IDLE_RELEASE in seconds, said once; unset: 10 s.
+  // RENODX_TW_TEST_IDLE_RELEASE_S=<s> (tests only [OURS-12], R-1994 H1): IDLE_RELEASE in whole seconds, said once; unset:
+  // 10 s; 0 or not a whole number (ReadWholeNumber): 10 s, said (0 would let every device go between two requests).
   // WARP jobs set 900: one 4K WARP frame runs ~86 s with no request coming (the worker counts as busy only while it
   // records or submits), so 10 s let the scene go between two requests and the harness never captured it again.
   const auto IDLE_RELEASE = [] {
-    std::array<wchar_t, 16> seconds = {};
-    const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_TEST_IDLE_RELEASE_S", seconds.data(), static_cast<DWORD>(seconds.size()));
-    if (length == 0 || length >= seconds.size()) return std::chrono::seconds(10);
-    const auto release = std::chrono::seconds(std::wcstoul(seconds.data(), nullptr, 10));
-    LogWithTime(std::format("[TW DLAA helper] Test: idle release after {} s (RENODX_TW_TEST_IDLE_RELEASE_S).", release.count()).c_str());
-    return release;
+    constexpr auto DEFAULT_RELEASE = std::chrono::seconds(10);
+    std::optional<uint32_t> seconds;
+    if (std::string why; !twattila::dlaa_helper::ReadWholeNumber("RENODX_TW_TEST_IDLE_RELEASE_S", &seconds, &why)) {
+      LogWithTime(std::format("[TW DLAA helper] Test: {}: ignored, idle release after {} s.", why, DEFAULT_RELEASE.count()).c_str());
+      return DEFAULT_RELEASE;
+    }
+    if (!seconds) return DEFAULT_RELEASE;
+    if (*seconds == 0) {
+      LogWithTime(std::format("[TW DLAA helper] Test: RENODX_TW_TEST_IDLE_RELEASE_S 0 is no idle time: ignored, idle release after {} s.",
+                              DEFAULT_RELEASE.count())
+                      .c_str());
+      return DEFAULT_RELEASE;
+    }
+    LogWithTime(std::format("[TW DLAA helper] Test: idle release after {} s (RENODX_TW_TEST_IDLE_RELEASE_S).", *seconds).c_str());
+    return std::chrono::seconds(*seconds);
   }();
   // [OURS] A frame's present, its Reflex / XeLL sleep included, stays far below LONG_RUN and pauses nothing (frame
   // generation paced to a cap would stretch IDLE_RELEASE to minutes); the inline runs it is for (a ~20 s trace, a > 10 s
