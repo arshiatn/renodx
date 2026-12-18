@@ -916,6 +916,7 @@
 - [x] 12-18 16:5x: R-2311: prep done; Steam F12 start = ATN; R-2306: J5 check running Owner: coord.
 - [x] 12-18 16:5x: R-2290: add6 running on the API Owner: coord.
 - [x] 12-18 16:5x: R-2316: G1 round 2 89aa80407; review queued; R-2310: AO RR gate running Owner: coord.
+- [x] 12-18 17:0x: R-2311: Steam F12 start tonight (prep queued); R-2316: constants by shader reading Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
