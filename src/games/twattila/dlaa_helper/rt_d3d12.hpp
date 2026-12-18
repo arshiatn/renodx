@@ -49,6 +49,14 @@
 #include "../dlaa_bridge.h"
 #include "./gpu_completion.hpp"
 #include "./rt_reuse_bits.h"  // PathConstants::reuse_tests' bits (tests; rt_path.hlsli)
+#if defined(NRD_SAMPLER_ARMS)
+#include "./rt_nrd_sampler.hpp"  // R-1931's lab sampler constants (b5: rt_nrd_sampler.hlsli)
+#endif
+// R-1931's noisy-input hash (CopyNrdInput) rides in every NRD_SAMPLER_ARMS build; NRD_INPUT_HASH alone adds it to a build
+// whose shaders are the player's (design 10.3's guards compare such a build's inputs with the lab build's).
+#if defined(NRD_SAMPLER_ARMS) && !defined(NRD_INPUT_HASH)
+#define NRD_INPUT_HASH 1
+#endif
 // NVIDIA's NVAPI (MIT; build.ps1 adds it when build\downloads\nvapi holds it): RTX Mega Geometry's cluster operations.
 #if __has_include(<nvapi.h>)
 #include <nvapi.h>
@@ -372,6 +380,7 @@
 // snapshot and recorded requests, the "play" command's player (main.cpp; rt_recording.h).
 #if __has_include("rt_recorder_build.h")
 #include <cstdio>
+#include <deque>
 #include <functional>
 #include <optional>
 #include <tuple>
@@ -722,6 +731,122 @@ class RtScene12 {
         || options5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1) {
       return Fail("Ray tracing needs a GPU and driver with DXR 1.1");
     }
+#if defined(NRD_SAMPLER_ARMS)
+    // R-1931's lab sampler arms (design d_r1931_1217.md rev 3.1 section 6). First (rev 3 Opus S9) the 64-bit shader
+    // integers of the Zs arm's hashes (D3D12_FEATURE_DATA_D3D12_OPTIONS1::Int64ShaderOps): without them a Zs site keeps its
+    // own sampler, said on the ready line (the lab shaders hold those integers either way, so their pipelines need them too).
+    D3D12_FEATURE_DATA_D3D12_OPTIONS1 options1 = {};
+    const bool int64_shader_ops = SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &options1, sizeof(options1)))
+                                  && options1.Int64ShaderOps;
+    // RENODX_TW_NRD_SAMPLER=sun:<arm>,ao:<arm>,bounce:<arm>,reflect:<arm> (read like RENODX_TW_NOISE_SEED): each named
+    // site's arm into b5's constants (BindNrdSampler); a site not named keeps its own sampler. The arms: W, M4, M8, M32, G
+    // (AO only: its own), Zs4, Zs8, Zs16, Zs32, PP, PP4, PP8, PP32, TZ, TZ8, TZ32, RS, PPa, RSsz (the Light Bounce only: its
+    // second draw is the arm's point), and F / PX2: the site's O (sun M4, AO M8, the Light Bounce and the reflections W)
+    // with its frame held / a 2 x 2 block sharing its numbers. STZ and TZs (SZ's second pair, design 5.5.2a) since ATN's
+    // Q6 (a), 12-17. An unknown name or a site named twice fails the start, so a row never runs another arm than its name.
+    std::string nrd_sampler_note;
+    {
+      std::array<char, 128> text = {};
+      const DWORD length = GetEnvironmentVariableA("RENODX_TW_NRD_SAMPLER", text.data(), static_cast<DWORD>(text.size()));
+      if (length >= text.size()) return Fail("RENODX_TW_NRD_SAMPLER is longer than 127 characters");
+      const std::string_view setting(text.data(), length);
+      struct Arm {
+        std::string_view name;
+        uint32_t family;
+        uint32_t log2_cycle;
+      };
+      static constexpr std::array<Arm, 21> ARMS = {{
+          {.name = "W", .family = NRD_ARM_W, .log2_cycle = 0},
+          {.name = "M4", .family = NRD_ARM_M, .log2_cycle = 2},
+          {.name = "M8", .family = NRD_ARM_M, .log2_cycle = 3},
+          {.name = "M32", .family = NRD_ARM_M, .log2_cycle = 5},
+          {.name = "G", .family = NRD_ARM_G, .log2_cycle = 0},
+          {.name = "Zs4", .family = NRD_ARM_ZS, .log2_cycle = 2},
+          {.name = "Zs8", .family = NRD_ARM_ZS, .log2_cycle = 3},
+          {.name = "Zs16", .family = NRD_ARM_ZS, .log2_cycle = 4},
+          {.name = "Zs32", .family = NRD_ARM_ZS, .log2_cycle = 5},
+          {.name = "PP", .family = NRD_ARM_PP, .log2_cycle = NRD_FREE_RUNNING},
+          {.name = "PP4", .family = NRD_ARM_PP, .log2_cycle = 2},
+          {.name = "PP8", .family = NRD_ARM_PP, .log2_cycle = 3},
+          {.name = "PP32", .family = NRD_ARM_PP, .log2_cycle = 5},
+          {.name = "TZ", .family = NRD_ARM_TZ, .log2_cycle = NRD_FREE_RUNNING},
+          {.name = "TZ8", .family = NRD_ARM_TZ, .log2_cycle = 3},
+          {.name = "TZ32", .family = NRD_ARM_TZ, .log2_cycle = 5},
+          {.name = "RS", .family = NRD_ARM_RS, .log2_cycle = NRD_FREE_RUNNING},
+          {.name = "PPa", .family = NRD_ARM_PPA, .log2_cycle = NRD_FREE_RUNNING},
+          {.name = "RSsz", .family = NRD_ARM_RSSZ, .log2_cycle = NRD_FREE_RUNNING},
+          {.name = "STZ", .family = NRD_ARM_STZ, .log2_cycle = NRD_FREE_RUNNING},
+          {.name = "TZs", .family = NRD_ARM_TZS, .log2_cycle = NRD_FREE_RUNNING},
+      }};
+      // The sites in NRD_SITE_* order, each with its O.
+      static constexpr std::array<Arm, NRD_SITES> SITES = {{
+          {.name = "sun", .family = NRD_ARM_M, .log2_cycle = 2},
+          {.name = "ao", .family = NRD_ARM_M, .log2_cycle = 3},
+          {.name = "bounce", .family = NRD_ARM_W, .log2_cycle = 0},
+          {.name = "reflect", .family = NRD_ARM_W, .log2_cycle = 0},
+      }};
+      uint32_t named_sites = 0;
+      for (size_t start = 0; start < setting.size();) {
+        const size_t comma = std::min(setting.find(',', start), setting.size());
+        const std::string_view entry = setting.substr(start, comma - start);
+        start = comma + 1;
+        const size_t colon = entry.find(':');
+        const std::string_view site_name = entry.substr(0, colon);
+        const std::string_view arm_name = (colon == std::string_view::npos) ? std::string_view() : entry.substr(colon + 1);
+        const auto site = static_cast<uint32_t>(std::ranges::find(SITES, site_name, &Arm::name) - SITES.begin());
+        if (site == NRD_SITES || (named_sites & (1u << site)) != 0) {
+          return Fail(std::format("RENODX_TW_NRD_SAMPLER: '{}' does not name a site once (sun, ao, bounce, reflect)", entry));
+        }
+        named_sites |= 1u << site;
+        Arm arm = SITES[site];
+        uint32_t control = 0;
+        const auto found = std::ranges::find(ARMS, arm_name, &Arm::name);
+        if (arm_name == "F") {
+          control = NRD_ARM_FRAME_HELD;
+        } else if (arm_name == "PX2") {
+          control = NRD_ARM_BLOCK_SHARED;
+        } else if (found != ARMS.end() && (found->family != NRD_ARM_G || site == NRD_SITE_AO)
+                   && (found->family != NRD_ARM_RSSZ || site == NRD_SITE_BOUNCE)) {
+          arm = *found;
+        } else {
+          return Fail(std::format("RENODX_TW_NRD_SAMPLER: '{}' names no arm of this build for its site", entry));
+        }
+        if (arm.family == NRD_ARM_ZS && !int64_shader_ops) {
+          nrd_sampler_note += std::format(" Its {} site keeps its own sampler: {} needs 64-bit shader integers.", site_name, arm_name);
+          continue;
+        }
+        nrd_sampler_arms_ |= (arm.family | control) << (8 * site);
+        nrd_sampler_cycles_ |= arm.log2_cycle << (8 * site);
+      }
+      // The constants' rules (Q-ART's grammar from the Thue-Morse word, P(s2)) checked once: they hold no state, so every
+      // request's constants are made by the rules checked here.
+#if defined(NOISE_SEED_TERM)
+      const std::optional<NrdSamplerConstants> checked = MakeNrdSamplerConstants(nrd_sampler_arms_, nrd_sampler_cycles_, 0, noise_seed_);
+#else
+      const std::optional<NrdSamplerConstants> checked = MakeNrdSamplerConstants(nrd_sampler_arms_, nrd_sampler_cycles_, 0, 0);
+#endif
+      if (!checked) return Fail("R-1931's Q-ART grammar or P(s2) failed its start checks (K-QA2, K-SZ2a, K-SZ2c)");
+      nrd_sampler_note = std::format(" NRD sampler arms (R-1931; RENODX_TW_NRD_SAMPLER '{}'): words 0x{:08X} 0x{:08X}, 64-bit shader integers {}, "
+                                     "Q-ART grammar and P(s2) checked (0x{:08X}, 0x{:08X}).{}",
+                                     setting, nrd_sampler_arms_, nrd_sampler_cycles_, (int64_shader_ops ? "yes" : "no"), checked->grammar[0],
+                                     checked->sigma[31], nrd_sampler_note);
+    }
+#endif
+#if defined(NRD_INPUT_HASH)
+    // RENODX_TW_NRD_INPUT_HASH_AT=<frame> or all (R-1931's harness, HARNESS_INPUT_HASH; design section 6, [OURS-24]): the
+    // request frame whose NRD inputs CopyNrdInput hashes, or every frame (guard (c)'s rows).
+    if (std::array<char, 4> all = {}; GetEnvironmentVariableA("RENODX_TW_NRD_INPUT_HASH_AT", all.data(), static_cast<DWORD>(all.size())) == 3
+                                      && std::string_view(all.data(), 3) == "all") {
+      nrd_input_hash_all_ = true;
+    } else if (std::string why; !ReadWholeNumber("RENODX_TW_NRD_INPUT_HASH_AT", &nrd_input_hash_at_, &why)) {
+      return Fail(why);
+    }
+    // RENODX_TW_NRD_FIXED_FRAME_TIME set (R-1931's job head and guard (c), design 10.3, [OURS-33]: where the time is set
+    // from): every NRD instance gets the recorder's 16.66 ms as its timeDeltaBetweenFrames, NRD's own setting ("user
+    // provided if > 0, otherwise tracked internally" [NV: NRDSettings.h:137-139]), so a row's denoised frames do not
+    // depend on its pace. Unset: NRD's own clock, as in a player's helper.
+    nrd_fixed_frame_time_ = GetEnvironmentVariableW(L"RENODX_TW_NRD_FIXED_FRAME_TIME", nullptr, 0) != 0;
+#endif
     D3D12_FEATURE_DATA_SHADER_MODEL shader_model = {.HighestShaderModel = D3D_SHADER_MODEL_6_9};
     // DXR 1.2's micromaps, reordering and SHaRC on any vendor's GPU that reports it (ATN 11-27, O11 b: Experimental and
     // untested on AMD / Intel); else the DXR 1.1 path the harness's no_dxr12 modes run.
@@ -1159,7 +1284,12 @@ class RtScene12 {
         // SIGMA's sun-disk masks (R-1819 #5): t17.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 17, .OffsetInDescriptorsFromTableStart = SUN_BLUE_NOISE},
     }};
+#if defined(NRD_SAMPLER_ARMS)
+    // R-1931's lab sampler constants (b5, rt_nrd_sampler.hlsli NrdSampler): 61 of the 64 DWORDs.
+    const std::array<D3D12_ROOT_PARAMETER, 14> parameters = {{
+#else
     const std::array<D3D12_ROOT_PARAMETER, 13> parameters = {{
+#endif
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0}},
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
          .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}},
@@ -1174,6 +1304,9 @@ class RtScene12 {
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, .Descriptor = {.ShaderRegister = 4}},
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 15}},
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 0, .RegisterSpace = 1}},
+#if defined(NRD_SAMPLER_ARMS)
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, .Descriptor = {.ShaderRegister = 5}},
+#endif
     }};
     const D3D12_STATIC_SAMPLER_DESC sampler = {
         .Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
@@ -1637,6 +1770,13 @@ class RtScene12 {
           || FAILED(slot.paths->Map(0, nullptr, reinterpret_cast<void**>(&slot.paths_data)))) {
         return Fail("Ray tracing: no D3D12 constant buffers");
       }
+#if defined(NRD_SAMPLER_ARMS)
+      slot.nrd_sampler = Buffer((sizeof(NrdSamplerConstants) + 255) & ~size_t{255}, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE,
+                                D3D12_RESOURCE_STATE_GENERIC_READ);
+      if (!slot.nrd_sampler || FAILED(slot.nrd_sampler->Map(0, nullptr, reinterpret_cast<void**>(&slot.nrd_sampler_data)))) {
+        return Fail("Ray tracing: no D3D12 constant buffers");
+      }
+#endif
     }
     descriptor_size_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     const auto buffer_view = [](DXGI_FORMAT format, UINT elements) {
@@ -1710,6 +1850,19 @@ class RtScene12 {
     // The harness refuses a seeded run whose helper never said so (a helper without the term plays one IGN for all seeds).
     if (noise_seed_ != 0) {
       slow_report_ += std::format(" Noise seed {}.", noise_seed_);
+    }
+#endif
+#if defined(NRD_SAMPLER_ARMS)
+    slow_report_ += nrd_sampler_note;
+#endif
+#if defined(NRD_INPUT_HASH)
+    if (nrd_input_hash_all_) {
+      slow_report_ += " NRD inputs hashed every frame.";
+    } else if (nrd_input_hash_at_) {
+      slow_report_ += std::format(" NRD inputs hashed at frame {}.", *nrd_input_hash_at_);
+    }
+    if (nrd_fixed_frame_time_) {
+      slow_report_ += " NRD frame time fixed at 16.66 ms (RENODX_TW_NRD_FIXED_FRAME_TIME).";
     }
 #endif
     // PKG-F F0 (ours): the rooms' buffers on the ready line (pkgf_census T2: a growth holds the old room beside the new).
@@ -3283,6 +3436,21 @@ class RtScene12 {
     recording_.folder = folder;
     recording_.frame = UINT32_MAX;
     recording_.requests = 0;
+    recording_.room_waits = 0;
+    recording_.room_waited = {};
+    recording_.most_shared = 0;
+    recording_.least_ram_free = UINT64_MAX;
+    // RENODX_TW_TEST_RECORD_ROOM_MB=<n> (tests: CopyToReadback's waits on a short take): the read-backs' shared memory at
+    // most n MB over what is in use now.
+    recording_.shared_limit = UINT64_MAX;
+    if (std::array<wchar_t, 16> test_room = {};
+        GetEnvironmentVariableW(L"RENODX_TW_TEST_RECORD_ROOM_MB", test_room.data(), static_cast<DWORD>(test_room.size())) != 0) {
+      DXGI_QUERY_VIDEO_MEMORY_INFO shared = {};
+      if (memory_adapter_) {
+        memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared);
+      }
+      recording_.shared_limit = shared.CurrentUsage + (uint64_t{std::wcstoul(test_room.data(), nullptr, 10)} << 20);
+    }
     // After a disk stop (DiskRoom) the recording's requests copy nothing (RecordRequest) and it is never complete.
     if (disk_stopped_) recording_.notes += STOPPED_EARLIER;
     std::error_code ignored;
@@ -3293,18 +3461,34 @@ class RtScene12 {
   }
 
   // The recording's files all written (its writer waited for); its summary for the log (complete.txt beside them when no
-  // request was left out and the device stayed).
+  // request was left out and the device stayed), the log's line with the read-backs' room after it (CopyToReadback; not in
+  // complete.txt, whose text stays as it was).
   std::string FinishRecording() {
     recording_.on = false;
-    if (recording_writer_.valid()) recording_writer_.wait();
+    if (!recording_jobs_.empty()) {
+      recording_jobs_.back().wait();
+    }
+    recording_jobs_.clear();
     const std::string failed = recording_.notes + recording_.failed;
     const std::string summary = std::format("{} requests of frames {} to {} {} {}, {} MB{}{}", recording_.requests, recording_.first, recording_.last,
                                             recording_.outputs ? "written to" : "played without their outputs (RENODX_TW_PLAY_OUTPUTS off) into",
                                             recording_.folder.string(), recording_.bytes >> 20, failed.empty() ? std::string() : "; INCOMPLETE: " + failed,
                                             KeepFree().second);
     if (failed.empty() && recording_.requests != 0) std::ofstream(recording_.folder / L"complete.txt") << summary << "\n";
+    std::string room = "; no read-backs";
+    if (recording_.least_ram_free != UINT64_MAX) {
+      DXGI_QUERY_VIDEO_MEMORY_INFO shared = {};
+      if (memory_adapter_) {
+        memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared);
+      }
+      const std::string test_limit =
+          ((recording_.shared_limit != UINT64_MAX) ? std::format(", RENODX_TW_TEST_RECORD_ROOM_MB's limit {} MB", recording_.shared_limit >> 20) : std::string());
+      room = std::format("; read-backs waited for the writer {} times ({:.1f} s), shared memory with them at most {} MB (budget {} MB{}), RAM free at least {:.1f} GB",
+                         recording_.room_waits, std::chrono::duration<double>(recording_.room_waited).count(), recording_.most_shared >> 20,
+                         shared.Budget >> 20, test_limit, static_cast<double>(recording_.least_ram_free) / GB);
+    }
     recording_ = {};
-    return summary;
+    return summary + room;
   }
 
   // The player (tests: main.cpp's "play" and the resident's "serve", rt_serve.h): `recording`'s requests on this scene, just
@@ -5143,6 +5327,9 @@ class RtScene12 {
     }
     LARGE_INTEGER submit_end;
     QueryPerformanceCounter(&submit_end);
+#if defined(NRD_INPUT_HASH)
+    TakeNrdInputHashes(recorded);
+#endif
     if (details_) {
       cpu_timings_ += std::format(", submit {:.2f}", CpuMs(submit_start, submit_end));
     }
@@ -5312,6 +5499,9 @@ class RtScene12 {
       bounce[17] = shared.rt_bounce_height;
       bounce[18] = std::max(shared.rt_bounce_scale, 1u);
       list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(settings.size()), settings.data(), 0);
+#if defined(NRD_SAMPLER_ARMS)
+      BindNrdSampler(list, &slot, frame);
+#endif
       list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(bounce.size()), bounce.data(), 0);
       std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> textures = {
           {positions_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE},
@@ -5865,9 +6055,11 @@ class RtScene12 {
             .bounce_scale = render_pixels ? 1u : std::max(shared.rt_bounce_scale, 1u),
             .flags = flags,
             .bounces = std::clamp(shared.rt_path_bounces, 0u, 8u),
-            // ReSTIR GI under Ray Reconstruction (the trace's RT_RECONSTRUCTED: also with REBLUR on the Light Bounce): one path a
-            // texel whatever Light Bounce Rays or Match Output asked (its bias rose with the rays: G15's scorer; ATN 11-22).
-            .samples = (reuse && (shared.rt_flags & dlaa_bridge::RT_RECONSTRUCTED) != 0) ? 1u : std::clamp(shared.rt_path_samples, 1u, 16u),
+            // ReSTIR GI: one path a texel with every denoiser (Ray Reconstruction, NRD, the built-in one), whatever Light Bounce
+            // Rays or Match Output asked [NV: RTXPT 303b408 Rtxpt\SampleUI.h:164: ActualSamplesPerPixel() is 1 while ReSTIR DI
+            // or ReSTIR GI runs; AdvancedSampleUI.cpp:190 "currently incompatible with ReSTIR DI & ReSTIR GI"]. G15's scorer
+            // agreed: its bias rose with the rays (ATN 11-22 under RR; 12-17 Q8 for every denoiser).
+            .samples = reuse ? 1u : std::clamp(shared.rt_path_samples, 1u, 16u),
             .bounce_range = bounce_range,
             .reflection_range = std::clamp(shared.rt_reflection_range, 0.5f, 200.02019f),
             // The reflections' request has no Path-Traced Ambient: with Reflection Reuse from ReSTIR GI its sky_range carries
@@ -7090,6 +7282,9 @@ class RtScene12 {
           const auto to_read = Transition(nrd_motion, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
           list->ResourceBarrier(1, &to_read);
         }
+#if defined(NRD_INPUT_HASH)
+        CopyNrdInput(list, (reflections ? "reflect" : "bounce"), nrd_signal->hashed_input, nrd_width, nrd_height, frame);
+#endif
         nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, nrd_width, nrd_height, &reblur,
                                                   nrd_motion);
         if (grid_motion) {
@@ -7155,6 +7350,9 @@ class RtScene12 {
     slot.value = own_value_;
     LARGE_INTEGER submit_end;
     QueryPerformanceCounter(&submit_end);
+#if defined(NRD_INPUT_HASH)
+    TakeNrdInputHashes(recorded);
+#endif
     slot.profile = profiling_ ? std::format("{},{},{},{:.3f},{:.3f},{:.3f}{}", own_value_, frame, reflections ? "reflections" : "bounce",
                                             CpuMs(cpu_start, cpu_waited), CpuMs(cpu_waited, submit_start), CpuMs(submit_start, submit_end),
                                             std::string(PROFILE_COUNTS, ','))
@@ -7232,6 +7430,9 @@ class RtScene12 {
       list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(decided.settings.size()), decided.settings.data(), 0);
       list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot.lights->GetGPUVirtualAddress());
       list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
+#if defined(NRD_SAMPLER_ARMS)
+      list->SetComputeRootConstantBufferView(ROOT_NRD_SAMPLER, slot.nrd_sampler->GetGPUVirtualAddress());
+#endif
       // The shared textures in the trace's states (COMMON between requests) and its last positions (H1: as it bound them).
       std::vector<D3D12_RESOURCE_BARRIER> barriers = {uav_barrier};
       for (const auto& [resource, used] : decided.textures) barriers.push_back(Transition(resource, D3D12_RESOURCE_STATE_COMMON, used));
@@ -7333,7 +7534,9 @@ class RtScene12 {
 
   ~RtScene12() {
 #if defined(RENODX_RECORDER)
-    if (recording_writer_.valid()) recording_writer_.wait();
+    if (!recording_jobs_.empty()) {
+      recording_jobs_.back().wait();
+    }
 #endif
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, FENCE_TIMEOUT, "ray tracing");
     if (event_ != nullptr) CloseHandle(event_);
@@ -7854,10 +8057,106 @@ class RtScene12 {
     std::array<uint32_t, 2> size = {};
     uint32_t used_frame = 0;
     bool failed = false;
+#if defined(NRD_INPUT_HASH)
+    ID3D12Resource* hashed_input = nullptr;  // its radiance input, the denoiser's texture (EnsureNrd; CopyNrdInput)
+#endif
   };
   static constexpr uint32_t NRD_RELEASE_FRAMES = 120;
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC POSITIONS_VIEW = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                                      .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+#endif
+#if defined(NRD_INPUT_HASH)
+  // R-1931's noisy-input hash (design section 6 and 10.3 "Arm acted", [OURS-24]; the harness's HARNESS_INPUT_HASH names
+  // the frame): at the request frame RENODX_TW_NRD_INPUT_HASH_AT (or every frame: `all`), a lane signal's NRD input
+  // (`input`, in UAV state, its `width` x `height` rect) copied to a read-back right before its NRD Run. The sun's is
+  // sun_rays_ (the trace's lit share and blocker distance that SIGMA's inputs are made of: under SIGMA the trace leaves
+  // visibility_ alone, Finish writes it), AO's ambient_ (REBLUR's input as it is), the Light Bounce's and the reflections'
+  // NRD's own IN_DIFF / IN_SPEC_RADIANCE_HITDIST after rt_nrd_front. TakeNrdInputHashes says its hash.
+  struct NrdInputCopy {
+    const char* signal = nullptr;
+    uint32_t frame = 0;
+    ComPtr<ID3D12Resource> readback;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
+    UINT rows = 0;
+    UINT64 row_bytes = 0;
+    uint64_t value = 0;  // own_fence_'s value past its request (0: not submitted yet)
+  };
+  static constexpr DWORD NRD_INPUT_HASH_WAIT_MS = 2000;
+  void CopyNrdInput(ID3D12GraphicsCommandList* list, const char* signal, ID3D12Resource* input, uint32_t width, uint32_t height, uint32_t frame) {
+    if (input == nullptr || (!nrd_input_hash_all_ && nrd_input_hash_at_ != frame)) return;
+    D3D12_RESOURCE_DESC rect = input->GetDesc();
+    rect.Width = width;
+    rect.Height = height;
+    NrdInputCopy copy = {.signal = signal, .frame = frame};
+    UINT64 bytes = 0;
+    device_->GetCopyableFootprints(&rect, 0, 1, 0, &copy.footprint, &copy.rows, &copy.row_bytes, &bytes);
+    // A read-back a taken copy left that holds it (`all` copies every frame), else a new one.
+    if (const auto kept = std::ranges::find_if(nrd_input_readbacks_,
+                                               [&](const ComPtr<ID3D12Resource>& readback) { return readback->GetDesc().Width >= bytes; });
+        kept != nrd_input_readbacks_.end()) {
+      copy.readback = std::move(*kept);
+      nrd_input_readbacks_.erase(kept);
+    } else {
+      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_READBACK};
+      const D3D12_RESOURCE_DESC buffer = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = bytes, .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1,
+                                          .SampleDesc = {.Count = 1}, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+      if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                  IID_PPV_ARGS(copy.readback.GetAddressOf())))) {
+        slow_report_ += std::format("{}[TW ray tracing] NRD input hash {} frame {}: no read-back memory.", slow_report_.empty() ? "" : "\n", signal, frame);
+        return;
+      }
+    }
+    D3D12_RESOURCE_BARRIER to_copy = Transition(input, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->ResourceBarrier(1, &to_copy);
+    const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = copy.readback.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = copy.footprint};
+    const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = input, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+    const D3D12_BOX box = {.left = 0, .top = 0, .front = 0, .right = width, .bottom = height, .back = 1};
+    list->CopyTextureRegion(&to, 0, 0, 0, &from, &box);
+    std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
+    list->ResourceBarrier(1, &to_copy);
+    nrd_input_copies_.push_back(std::move(copy));
+  }
+  // After a request's submission (`submitted`: its list ran): each copy hashed once the GPU is past it, with HashBytes over
+  // its rows' texels (no row padding), and said as "NRD input hash <signal> frame <t>: <16 hex>", the judge's line. The
+  // wait is bounded and fails nothing: a copy the GPU has not reached yet is taken after a later request.
+  void TakeNrdInputHashes(bool submitted) {
+    std::erase_if(nrd_input_copies_, [&](NrdInputCopy& copy) {
+      if (copy.value == 0 && !submitted) {
+        slow_report_ += std::format("{}[TW ray tracing] NRD input hash {} frame {}: not taken (its request was not submitted).",
+                                    slow_report_.empty() ? "" : "\n", copy.signal, copy.frame);
+        nrd_input_readbacks_.push_back(std::move(copy.readback));
+        return true;
+      }
+      if (copy.value == 0) {
+        copy.value = own_value_;
+      }
+      if (!WaitForGpu(own_fence_.Get(), event_, copy.value, NRD_INPUT_HASH_WAIT_MS)) return false;
+      void* mapped = nullptr;
+      const D3D12_RANGE read = {.Begin = 0, .End = static_cast<SIZE_T>(copy.footprint.Offset + (uint64_t{copy.footprint.Footprint.RowPitch} * (copy.rows - 1))
+                                                                       + copy.row_bytes)};
+      if (FAILED(copy.readback->Map(0, &read, &mapped))) {
+        slow_report_ += std::format("{}[TW ray tracing] NRD input hash {} frame {}: its read-back could not be read.", slow_report_.empty() ? "" : "\n",
+                                    copy.signal, copy.frame);
+        return true;
+      }
+      const std::byte* texels = static_cast<const std::byte*>(mapped) + copy.footprint.Offset;
+      std::span<const std::byte> rows(texels, static_cast<size_t>(copy.row_bytes * copy.rows));
+      std::vector<std::byte> tight;
+      if (copy.footprint.Footprint.RowPitch != copy.row_bytes) {
+        tight.resize(rows.size());
+        for (UINT row = 0; row < copy.rows; ++row) {
+          std::memcpy(tight.data() + (row * copy.row_bytes), texels + (uint64_t{row} * copy.footprint.Footprint.RowPitch), copy.row_bytes);
+        }
+        rows = tight;
+      }
+      const uint64_t hash = HashBytes(rows);
+      const D3D12_RANGE nothing_written = {};
+      copy.readback->Unmap(0, &nothing_written);
+      nrd_input_readbacks_.push_back(std::move(copy.readback));
+      slow_report_ += std::format("{}[TW ray tracing] NRD input hash {} frame {}: {:016x}", slow_report_.empty() ? "" : "\n", copy.signal, copy.frame, hash);
+      return true;
+    });
+  }
 #endif
   enum Root : UINT {
     ROOT_SCENE,
@@ -7873,6 +8172,9 @@ class RtScene12 {
     ROOT_LIGHTS,  // b4: the trace's local lights
     ROOT_SMOKE,   // t15: the smoke's TLAS (rt_scene.hlsli smoke_scene)
     ROOT_SCRATCH,  // u0 space1: a pass's own scratch (rt_place's dedupe: PlacedRoom::scratch; the cache fill's owners)
+#if defined(NRD_SAMPLER_ARMS)
+    ROOT_NRD_SAMPLER,  // b5: R-1931's lab sampler constants (rt_nrd_sampler.hpp NrdSamplerConstants)
+#endif
   };
   // b4 (rt_scene.hlsli Lights): RT_ALL_LIGHTS of world position and reach, their count, their colours, their places in
   // the last trace's list and their falloffs (a byte each); a CBV's 256-byte multiple.
@@ -7940,6 +8242,10 @@ class RtScene12 {
     std::vector<std::pair<uint64_t, uint64_t>> compactions;
     ComPtr<ID3D12Resource> paths;  // its paths' constants (b3)
     uint8_t* paths_data = nullptr;
+#if defined(NRD_SAMPLER_ARMS)
+    ComPtr<ID3D12Resource> nrd_sampler;  // its request's R-1931 lab sampler constants (b5: BindNrdSampler)
+    NrdSamplerConstants* nrd_sampler_data = nullptr;
+#endif
     std::string profile_parts;  // the profile line's last field (a trace's record by pass)
     ComPtr<ID3D12Resource> lights;  // its trace's local lights (b4: rt_trace.cs_6_5.hlsl)
     // The scene data pass's garbage left out (far off, stretched parts, stretched others, the first such capture's
@@ -7996,6 +8302,28 @@ class RtScene12 {
     ComPtr<ID3D12Resource> journal_readback;
 #endif
   };
+#if defined(NRD_SAMPLER_ARMS)
+  // R-1931's b5 (rt_nrd_sampler.hlsli NrdSampler) for a request at `frame`, bound once its masks are known (an M arm keeps
+  // its site's own sampler while SIGMA's masks are not made, said once): made by MakeNrdSamplerConstants into the slot's
+  // own buffer, which one request a slot writes once (a slot comes round only after its last list ran).
+  void BindNrdSampler(ID3D12GraphicsCommandList* list, Slot* slot, uint32_t frame) {
+    uint32_t arms = nrd_sampler_arms_;
+    for (uint32_t site = 0; site < NRD_SITES && !sun_blue_noise_; ++site) {
+      if (((arms >> (8 * site)) & NRD_ARM_FAMILY) != NRD_ARM_M) continue;
+      arms &= ~(0xFFu << (8 * site));
+      if (!std::exchange(nrd_sampler_masks_said_, true)) {
+        slow_report_ += std::format("{}[TW ray tracing] NRD sampler arms: no blue-noise masks, so the M arms keep their sites' own samplers.",
+                                    slow_report_.empty() ? "" : "\n");
+      }
+    }
+#if defined(NOISE_SEED_TERM)
+    *slot->nrd_sampler_data = *MakeNrdSamplerConstants(arms, nrd_sampler_cycles_, frame, noise_seed_);
+#else
+    *slot->nrd_sampler_data = *MakeNrdSamplerConstants(arms, nrd_sampler_cycles_, frame, 0);
+#endif
+    list->SetComputeRootConstantBufferView(ROOT_NRD_SAMPLER, slot->nrd_sampler->GetGPUVirtualAddress());
+  }
+#endif
   // A static BLAS's memory (suballocated as NVIDIA's RTXMU does: a committed buffer each cost 64 KB at least and a driver
   // allocation, hundreds of new meshes at once a hitch): a place in one of the pools' chunks (BLAS_CHUNK_BYTES buffers,
   // 256-byte units: the builds' and the compacted BLASes' pools, so short-lived builds leave no holes among the kept), or
@@ -9764,8 +10092,17 @@ class RtScene12 {
       ID3D12Resource* const resource = made->Add(texture.type, texture.format);
       if (resource == nullptr) return fail("no memory");
       if (texture.descriptor != 0) Written(resource, texture.format, texture.descriptor);
+#if defined(NRD_INPUT_HASH)
+      if (texture.type == nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST || texture.type == nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST) {
+        signal->hashed_input = resource;
+      }
+#endif
     }
     const auto made_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+#if defined(NRD_INPUT_HASH)
+    // R-1931's lab switch (Initialize): the recorder's fixed frame time (below) without its journal [OURS-33].
+    if (nrd_fixed_frame_time_) made->fixed_frame_ms = 16.66f;
+#endif
 #if defined(RENODX_RECORDER)
     // The recorder's: NRD's frame time fixed in a recording helper's scene and a play-back; a play-back's denoiser of a
     // recorded signal takes the recording's history and last frame (once, at the recorded size).
@@ -12626,6 +12963,10 @@ class RtScene12 {
         }
       }
     }
+#if defined(NRD_SAMPLER_ARMS)
+    // R-1931's constants, once the masks are known (an M arm needs them).
+    BindNrdSampler(list, slot, frame);
+#endif
     // Path-Traced Torch Light (v32 RT_DI_LIGHTS, PT DI step 4c; v35: decided here, its passes the DI request's): rt_lights'
     // LIGHTS_DI build (its DI pixels: a tile listing more than four lights they reach), then RTXDI's DI passes there (Di),
     // their light into the addon's two DI textures. With
@@ -12999,6 +13340,9 @@ class RtScene12 {
       slot->sun_copied = true;
       Mark(list, L"NRD SIGMA");
       const nrd::SigmaSettings sigma = {.lightDirection = {sun_toward_[0], sun_toward_[1], sun_toward_[2]}};
+#if defined(NRD_INPUT_HASH)
+      CopyNrdInput(list, "sun", sun_rays_.Get(), shared.rt_width, shared.rt_height, frame);
+#endif
       nrd_denoised = nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, shared.rt_width, shared.rt_height, &sigma,
                                             nrd_motion);
       if (nrd_denoised) {
@@ -13015,10 +13359,17 @@ class RtScene12 {
     }
     bool nrd_ambient_ran = false;
 #if defined(RENODX_NRD)
-    // RENODX_TW_TEST_NRD_AO_RAW (recorder / reference builds, tests only: B1's truth route, many rays over held frames): no AO
-    // REBLUR, the ambient keeps rt_trace's raw mean normalized hit distance (R8; reported as denoised, so nothing else changes).
-#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    // RENODX_TW_TEST_NRD_AO_RAW (recorder / reference builds and NRD_AO_RAW's, tests only: B1's truth route, many rays over
+    // held frames; R-1931's references on `refw`, design 10.1): no AO REBLUR, the ambient keeps rt_trace's raw mean
+    // normalized hit distance (R8; reported as denoised, so nothing else changes), said once.
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE) || defined(NRD_AO_RAW)
     static const bool nrd_ao_raw = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_AO_RAW", nullptr, 0) != 0;
+    if (nrd_ambient && nrd_ao_raw && !nrd_ao_raw_said_) {
+      nrd_ao_raw_said_ = true;
+      slow_report_ += std::format("{}[TW ray tracing] NRD AO raw (RENODX_TW_TEST_NRD_AO_RAW) from frame {}: REBLUR's AO skipped, the ambient keeps "
+                                  "the trace's raw mean normalized hit distance.",
+                                  slow_report_.empty() ? "" : "\n", frame);
+    }
 #else
     constexpr bool nrd_ao_raw = false;
 #endif
@@ -13032,6 +13383,9 @@ class RtScene12 {
       // radius; B = 0, C = 1; NRD's default is 3 m + 0.1 viewZ (NRDSettings.h:221-231). B = 0 is outside NRDSettings.h:226's
       // "(> 0)": nothing divides by it (Reblur.cpp:334, NRD.hlsli:601).]
       const nrd::ReblurSettings reblur = {.hitDistanceParameters = {.A = std::clamp(shared.rt_ambient_range, 0.1f, AMBIENT_RANGE_MAX), .B = 0.f, .C = 1.f}};
+#if defined(NRD_INPUT_HASH)
+      CopyNrdInput(list, "ao", ambient_.Get(), shared.rt_width, shared.rt_height, frame);
+#endif
       nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, shared.rt_width, shared.rt_height, &reblur,
                                                    nrd_motion);
       if (nrd_ambient_ran) {
@@ -14513,7 +14867,19 @@ class RtScene12 {
     std::unordered_map<std::string, uint64_t> hashes;
     uint32_t name_shift = 0;  // the played frames' numbers past the recording's (a resident's dump, the player's offset)
     bool bounce_only = false;  // only the Light Bounce requests' outputs written (RENODX_TW_PLAY_HOLD_OUTPUTS)
+    // CopyToReadback's room (the request thread's): the shared memory its read-backs stay under besides the budget
+    // (RENODX_TW_TEST_RECORD_ROOM_MB), the times it waited for the writer and how long, the most shared memory in use and
+    // the least RAM free with a new read-back (UINT64_MAX: none made).
+    uint64_t shared_limit = UINT64_MAX;
+    uint32_t room_waits = 0;
+    std::chrono::steady_clock::duration room_waited = {};
+    uint64_t most_shared = 0;
+    uint64_t least_ram_free = UINT64_MAX;
   };
+  // The RAM a new read-back leaves free (CopyToReadback). Ours: the shared budget alone is about half the RAM whatever else
+  // runs (12-17 WSM take: the commit rose 15.7 GB in 4 s against a 15442 MB shared budget, ~2 GB of RAM left beside the
+  // game); 7 GB is this PC's free-RAM floor for GPU jobs.
+  static constexpr uint64_t READBACK_RAM_FREE = uint64_t{7} << 30;
   // The last trace's scene for its digest (Record): its CPU's descs, all its TLAS's, whether rt_place wrote them, the
   // smoke's desc, its slot.
   struct RecordedScene {
@@ -15166,6 +15532,36 @@ class RtScene12 {
       readback.row_bytes.resize(subresources);
       device_->GetCopyableFootprints(&desc, 0, subresources, 0, readback.footprints.data(), readback.rows.data(), readback.row_bytes.data(), &total);
     }
+    // Room first. A read-back is system memory (D3D12_MEMORY_POOL_L0: the NON_LOCAL segment group on a discrete GPU,
+    // d3d12 ne-d3d12-d3d12_memory_pool Remarks), and a process keeps its use within the budget QueryVideoMemoryInfo gives
+    // it (dxgi1_4 nf-dxgi1_4-idxgiadapter3-queryvideomemoryinfo Remarks). While this one would pass that budget (or
+    // RENODX_TW_TEST_RECORD_ROOM_MB's limit) or leave less than READBACK_RAM_FREE of RAM, the writer's oldest job is waited
+    // for (its read-backs written and let go), as long as one is left: a long take's frames come faster than the writer
+    // (~0.85 s a frame at 4K) lets their read-backs go (the 12-17 WSM take found no room from frame 19 of 26 on).
+    uint64_t shared_in_use = 0;
+    uint64_t ram_free = 0;
+    const auto fits = [&] {
+      DXGI_QUERY_VIDEO_MEMORY_INFO shared = {.Budget = UINT64_MAX};
+      if (memory_adapter_) {
+        memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared);
+      }
+      MEMORYSTATUSEX system = {.dwLength = sizeof(system)};
+      GlobalMemoryStatusEx(&system);
+      shared_in_use = shared.CurrentUsage;
+      ram_free = system.ullAvailPhys;
+      return (shared.CurrentUsage + total <= std::min(shared.Budget, recording_.shared_limit)) && (ram_free >= total + READBACK_RAM_FREE);
+    };
+    if (!fits() && !recording_jobs_.empty()) {
+      const std::chrono::steady_clock::time_point waited_from = std::chrono::steady_clock::now();
+      do {
+        recording_jobs_.front().wait();
+        recording_jobs_.pop_front();
+      } while (!recording_jobs_.empty() && !fits());
+      ++recording_.room_waits;
+      recording_.room_waited += std::chrono::steady_clock::now() - waited_from;
+    }
+    recording_.most_shared = std::max(recording_.most_shared, shared_in_use + total);
+    recording_.least_ram_free = std::min(recording_.least_ram_free, ram_free - std::min(ram_free, total));
     readback.buffer = Buffer(std::max<uint64_t>(total, 256), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
     if (!readback.buffer) {
       recording_.notes += std::format("{} (no memory for {} MB); ", name, total >> 20);
@@ -15191,19 +15587,27 @@ class RtScene12 {
   }
 
   // `job` on the recording's writer once the queue is past `value` (in order after the jobs before; a removed or hung
-  // device's recording is incomplete).
+  // device's recording is incomplete). Its captures (its read-backs) go before its future is ready, and it lets go of the
+  // job before once that one is done: a waited-for job holds no memory (CopyToReadback's room).
   void QueueRecordingJob(uint64_t value, std::function<void()> job) {
-    recording_writer_ = std::async(std::launch::async, [this, value, job = std::move(job), previous = std::move(recording_writer_)]() mutable {
-      if (previous.valid()) previous.wait();
-      const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-      const bool done = WaitForGpu(own_fence_.Get(), event, value, 60000) && own_fence_->GetCompletedValue() != UINT64_MAX;
-      if (event != nullptr) CloseHandle(event);
-      if (!done) {
-        recording_.failed += "the device was removed or hung during the recording; ";
-        return;
-      }
-      job();
-    });
+    std::shared_future<void> previous = (recording_jobs_.empty() ? std::shared_future<void>() : recording_jobs_.back());
+    recording_jobs_.push_back(std::async(std::launch::async, [this, value, job = std::move(job), previous = std::move(previous)]() mutable {
+                                if (previous.valid()) {
+                                  previous.wait();
+                                }
+                                previous = {};
+                                const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                                const bool done = WaitForGpu(own_fence_.Get(), event, value, 60000) && own_fence_->GetCompletedValue() != UINT64_MAX;
+                                if (event != nullptr) {
+                                  CloseHandle(event);
+                                }
+                                if (done) {
+                                  job();
+                                } else {
+                                  recording_.failed += "the device was removed or hung during the recording; ";
+                                }
+                                job = nullptr;
+                              }).share());
   }
 
   // A recording's file: its header, the CPU's chunks, each read-back's chunk (with `skip_unchanged` one the same as the
@@ -16106,6 +16510,21 @@ class RtScene12 {
 #if defined(NOISE_SEED_TERM)
   uint32_t noise_seed_ = 0;  // RENODX_TW_NOISE_SEED (Initialize, lab builds): b0's last word, rt_scene.hlsli noise_seed (0: the game's noise)
 #endif
+#if defined(NRD_SAMPLER_ARMS)
+  uint32_t nrd_sampler_arms_ = 0;        // RENODX_TW_NRD_SAMPLER (Initialize): the sites' arms, a byte each
+  uint32_t nrd_sampler_cycles_ = 0;      // and their log2 S, a byte each (rt_nrd_sampler_arms.h)
+  bool nrd_sampler_masks_said_ = false;  // BindNrdSampler said the M arms' fallback
+#endif
+#if defined(NRD_INPUT_HASH)
+  std::optional<uint32_t> nrd_input_hash_at_;   // RENODX_TW_NRD_INPUT_HASH_AT (Initialize): the frame CopyNrdInput copies
+  bool nrd_input_hash_all_ = false;             // or `all`: every frame
+  bool nrd_fixed_frame_time_ = false;           // RENODX_TW_NRD_FIXED_FRAME_TIME (Initialize): NRD's frame time 16.66 ms
+  std::vector<NrdInputCopy> nrd_input_copies_;  // its copies until TakeNrdInputHashes hashes them
+  std::vector<ComPtr<ID3D12Resource>> nrd_input_readbacks_;  // and the read-backs taken copies left, for the next ones
+#endif
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE) || defined(NRD_AO_RAW)
+  bool nrd_ao_raw_said_ = false;  // RENODX_TW_TEST_NRD_AO_RAW's first skip of AO REBLUR was said
+#endif
   uint32_t sun_traced_frame_ = UINT32_MAX;
   bool history_valid_ = false;
   bool cache_filled_ = false;
@@ -16356,7 +16775,7 @@ class RtScene12 {
   ComPtr<ID3D12GraphicsCommandList4> recorder_list_;
   uint64_t recorder_value_ = 0;  // own_fence_'s value after its last list
   Recording recording_;
-  std::future<void> recording_writer_;  // its last job (each waits for the one before)
+  std::deque<std::shared_future<void>> recording_jobs_;  // its writer's jobs not yet waited for, oldest first (each waits for the one before)
   uint32_t recorded_vertex_end_ = 0;    // the last trace's vertices (Record)
   RecordedScene recorded_scene_;
   Playback playback_;  // the player's loaded recording (LoadPlayback)

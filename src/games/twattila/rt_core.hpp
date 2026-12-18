@@ -81,6 +81,16 @@ struct LocalLight {
   uint8_t falloff = dlaa_bridge::RT_LIGHT_SMOOTH;
 };
 
+// The Light Bounce Rays rows' tooltip and the Rays a Pixel Global Illumination rows' (rt_scene.hpp's and Shogun 2's): path
+// tracing's ReSTIR GI traces one path a texel whatever they ask (dlaa_helper rt_d3d12.hpp PathConstants' samples, RTXPT's
+// rule), so the rays only count for the ray-traced Light Bounce.
+constexpr const char* LIGHT_BOUNCE_RAYS_TOOLTIP =
+    "More rays: less noise. Heavier.\n"
+    "Only with path tracing off: path tracing's ReSTIR GI always traces one ray (NVIDIA's way).";
+constexpr const char* RAYS_A_PIXEL_GI_TOOLTIP =
+    "Ray-traced Global Illumination takes the extra rays (up to 16 a pixel).\n"
+    "Path tracing keeps one ray (NVIDIA's way). The heaviest.";
+
 struct Settings {
   bool sun_shadows = false;
   bool ambient_occlusion = false;

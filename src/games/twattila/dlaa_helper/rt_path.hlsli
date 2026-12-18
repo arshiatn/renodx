@@ -1108,6 +1108,17 @@ static const float SHORT_RANGE = CONTACT_RANGE;
 #define SCREEN_ROUTE_AND
 #endif
 
+#if defined(NRD_SAMPLER_ARMS)
+// A path vertex's next direction pair, the extra segment's and the tail's alike (rt_nrd_sampler.hlsli): at the first hit of
+// a Light Bounce path (PathTraceTexel's ids, below 16) under REBLUR, the second draw of R-1931's Light Bounce site (design
+// 5.2, 5.5.2, 5.5.3: pbrt's next Get2D, RSsz's second pair); elsewhere today's white pair.
+static float2 PathDirectionPair(uint2 seed, uint path, uint vertex) {
+  const uint dimension = DIM_PATH_DIRECTION + path * 32u + vertex * 2u;
+  return NrdLanePoint(NRD_SITE_BOUNCE, 1u, vertex == 0u && path < 16u && (path_flags & PATH_NRD) != 0u, seed, uint2(bounce_width, bounce_height), path,
+                      max(path_samples, 1u), dimension, float2(Random(uint4(seed, frame, dimension)), Random(uint4(seed, frame, dimension + 1u))));
+}
+#endif
+
 // The light arriving along a ray (`first_distance`: how far its first surface is, 1e30: none; `first_normal` its normal;
 // `sky_calibration`: SkyCalibration's, for the sky it meets first; `path`: its path id, rt_scene.hlsli DIM_*; `may_relearn`:
 // CACHE_RELEARN of its hits leave the cache out; `short_go_on`: with SHORT_RANGE_ASKED a first surface nearer than
@@ -1315,9 +1326,14 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       tail_open = 3.f;
 #else
       const bool tail_through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
+#if defined(NRD_SAMPLER_ARMS)
+      const float2 tail_pair = PathDirectionPair(seed, path, vertex);
+      const float3 tail_direction = CosineDirection(tail_through ? -normal : normal, tail_pair.x, tail_pair.y);
+#else
       const float3 tail_direction = CosineDirection(tail_through ? -normal : normal,
                                                     Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                                     Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
+#endif
       if (SURFACE_OCCLUDED(LeavingOrigin(position, tail_through ? -normal : normal), tail_direction, FirstRange())) {
         tail_open = 0.f;
       }
@@ -1383,8 +1399,13 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     const bool through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
     leaving_normal = through ? -normal : normal;
     origin = LeavingOrigin(position, leaving_normal);
+#if defined(NRD_SAMPLER_ARMS)
+    const float2 next_pair = PathDirectionPair(seed, path, vertex);
+    direction = CosineDirection(leaving_normal, next_pair.x, next_pair.y);
+#else
     direction = CosineDirection(leaving_normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                 Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
+#endif
   }
   // The first unseen surface's light feeds the cache once the sun's light is known (the game's, or learned).
 #if defined(UNSEEN_IN_GROUP)
@@ -2005,11 +2026,22 @@ void PathTraceTexel(uint2 id) {
 #endif
   [loop]
   for (uint path = 0u; path < samples; ++path) {
+#if defined(NRD_SAMPLER_ARMS)
+    // R-1931's Light Bounce site (rt_nrd_sampler.hlsli): under REBLUR its arm's pair, else today's.
+    const float2 first_pair = NrdLanePoint(NRD_SITE_BOUNCE, 0u, (path_flags & PATH_NRD) != 0u, id, uint2(bounce_width, bounce_height), path, samples,
+                                           DIM_FIRST_DIRECTION + path * 2u,
+                                           float2(SKY_STRATIFIED ? ((float)path + band_jitter) / (float)samples
+                                                                 : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u)),
+                                                  SKY_STRATIFIED ? frac(turn + (float)path * 0.618034f)
+                                                                 : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u))));
+    const float3 direction = CosineDirection(normal, first_pair.x, first_pair.y);
+#else
     const float3 direction = CosineDirection(normal,
                                              SKY_STRATIFIED ? ((float)path + band_jitter) / (float)samples
                                                             : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u)),
                                              SKY_STRATIFIED ? frac(turn + (float)path * 0.618034f)
                                                             : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u)));
+#endif
     float first_distance;
     float3 first_normal;
     const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true)
@@ -3543,17 +3575,29 @@ void ReflectPixel(uint2 id) {
   // the rest (reference suite I5, test/tw_rt_open_sky).
   float lobe = 0.f;
   float open = 0.f;
-  // Reflection Reuse from ReSTIR GI (below): the bounce texel under this pixel, and the draws the rays took (redraws too:
-  // the rays' light over them is the lobe's integral, by Wald's identity, the scale of the reservoir's estimate).
-  const bool bounce_reuse = (path_flags & PATH_REFLECT_REUSE) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA;
-  const uint2 bounce_texel = min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u);
+  // Reflection Reuse from ReSTIR GI (below): the draws the rays took (redraws too: the rays' light over them is the lobe's
+  // integral, by Wald's identity, the scale of the reservoir's estimate). Its row test and the bounce texel under this pixel
+  // are written where they are used: kept here, they lived across every ray's path and took registers from the whole
+  // pass with the row off (R-1629 cost: Nsight, rt_reflect_omm 128 -> 168 registers a thread, +0.39 ms at 4K).
   float draws = 0.f;
   [loop]
   for (uint sample = 0u; sample < samples; ++sample) {
+#if defined(NRD_SAMPLER_ARMS)
+    // R-1931's reflections site (rt_nrd_sampler.hlsli): under REBLUR its arm's pair for the sample's first draw, else
+    // today's. [OURS: a redraw below the horizon (below) stays white: NRD-Sample draws a lobe sample once
+    // (RaytracingShared.hlsli:844-849), so no official form exists for the helper's redraws.]
+    float3 direction = mirror ? reflect(-view, normal)
+                              : GgxDirection(basis, view, view_local, alpha,
+                                             NrdLanePoint(NRD_SITE_REFLECT, 0u, (path_flags & PATH_NRD) != 0u, id, uint2(width, height), sample, samples,
+                                                          DIM_GGX + sample * 2u,
+                                                          float2(Random(uint4(id, frame, DIM_GGX + sample * 2u)),
+                                                                 Random(uint4(id, frame, DIM_GGX + sample * 2u + 1u)))));
+#else
     float3 direction = mirror ? reflect(-view, normal)
                               : GgxDirection(basis, view, view_local, alpha,
                                              float2(Random(uint4(id, frame, DIM_GGX + sample * 2u)),
                                                     Random(uint4(id, frame, DIM_GGX + sample * 2u + 1u))));
+#endif
     float n_dot_l = dot(normal, direction);
     draws += 1.f;
     // A draw below the horizon drawn again, twice at most: the draws kept above it have the lobe's distribution there, so
@@ -3588,8 +3632,10 @@ void ReflectPixel(uint2 id) {
         // whole weight [G22 Eq. 20: the weights sum to 1 over the techniques that make the sample].
         // MUTANT_REFLECT_REUSE_NO_REACH (tests): the reach left out (Fable M4's bias, the reach bar's must-fail).
         float own_share = 1.f;
-        if (bounce_reuse && !folded && Luminance(sample_light) > 0.f) {
+        if ((path_flags & PATH_REFLECT_REUSE) != 0u && !mirror && alpha >= REFLECT_REUSE_ALPHA && !folded
+            && Luminance(sample_light) > 0.f) {
           const uint set = REUSE_SET;
+          const uint2 bounce_texel = min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u);
           const float4 start = THIS_SURFACE_ORIGIN[bounce_texel];
           const float3 to_point = origin + direction * first_distance - start.xyz;
           if (start.w > 0.f && dot(LoadReceiverNormal(reuse_data[RESERVOIR_OUT], bounce_texel), to_point) > 0.f
@@ -3624,8 +3670,9 @@ void ReflectPixel(uint2 id) {
   // light (the game's environment has the open share): out (Fable M5). Nor one below the folded surface: the folded
   // rays' integrand there is the fold's. MUTANT_REFLECT_REUSE_SKY (tests): a sky sample as a surface's (the sky bar's
   // must-fail).
-  if (bounce_reuse) {
+  if ((path_flags & PATH_REFLECT_REUSE) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA) {
     const uint set = REUSE_SET;
+    const uint2 bounce_texel = min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u);
     const Reservoir bounce = LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], bounce_texel);
     const float3 start = THIS_SURFACE_ORIGIN[bounce_texel].xyz;
     const float3 to_hit = bounce.hit - origin;
