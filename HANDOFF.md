@@ -907,6 +907,7 @@
 - [x] 12-18 15:4x: R-2303: helper tooling lane (Opus xHigh) on r2303_recorder_1218 from eb8df1fe2: main-thread throws, failed-Close readers, review S1 / S2 / NITs; byte gate Owner: coord.
 - [x] 12-18 15:4x: R-2305: G1 rev 2.3.1 0f905393 folded (W8 on 38 firing rows, W6c count form, shortfall lines); code round 2 lane on g1_code_1218 started Owner: coord.
 - [x] 12-18 15:5x: R-2306: J5 d5720d5e frozen (106 cases, 88 / 88 mutants); O14 keep as frozen; Opus check queued first; R-2307: G-ALL rev 2.2 fold queued (7 MUST, none overturned in kind); R-2308: R-1950 rev 5.5 3db87736; section 19 glance queued; R-2309: RT_DI_LIGHTS row Owner: coord.
+- [x] 12-18 16:0x: R-2310: R-2276 review + merge; Q-AO to ATN; R-2311: in-game screenshot test by me, step 0 of tonight; R-2312: FIL reports: where (issues off) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
