@@ -181,7 +181,8 @@ static const uint REF_LIGHT_DISK = 1u << 15;
 // environment by 1 - a: the design's P3). Sums: xyz the lobe weight x that light, w the weight, so a group's mean
 // (REF_GROUP: its sum over its w) is the product, the integral of (w / E) L 1{met}, normalised by the group's own weights
 // (the design's numerator / denominator). Its light set is REF_PATHS' (S-c (iv), pinned: RefEmitted's sun and 128 local
-// lights, RefSky past the first vertex), not the module's later one. ref_aux's lanes are REF_PATHS': w the inside hits.
+// lights, RefSky past the first vertex), not the module's later one; meta.json's light_set names it (rt_d3d12.hpp
+// REF_LIGHT_SET: a change of RefEmitted or RefSky is a new id). ref_aux's lanes are REF_PATHS': w the inside hits.
 static const uint REF_REFLECT_LIGHT = 1u << 16;
 
 // A slice's break (REF_BREAK_*; 0: none).

@@ -9209,6 +9209,9 @@ class RtScene12 {
   static constexpr uint32_t REF_DIRECT = 512;
   static constexpr uint32_t REF_LIGHT_DISK = 1u << 15;  // rt_reference.hlsli's
   static constexpr uint32_t REF_REFLECT_LIGHT = 1u << 16;  // rt_reference.hlsli's
+  // meta.json's light_set: the id of RefIncoming's light set (rt_reference.hlsli REF_REFLECT_LIGHT), REF_PATHS' and
+  // REF-RL's; a change of RefEmitted or RefSky is a new id (d_u9n_psr_1217.md 9.1: T3 judges equal-set pairs only).
+  static constexpr const char* REF_LIGHT_SET = "ref_paths_1";
   // The lab census built into rt_reference.cs_6_5.hlsl's ref_aux lanes (RENODX_TW_CONTROL_DEFINES; rt_reference.hlsli;
   // one at a time, the shader refuses two): meta.json's "census_built" and the run's note, so a reader never decodes one
   // census as another (gap and grass_set: the paths' runs only).
@@ -9490,7 +9493,7 @@ class RtScene12 {
       std::ofstream(run.folder / "meta.json", std::ios::trunc) << std::format(
           "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n"
           "  \"sharc_scene_scale\": {},\n"
-          "  \"direct\": {},\n  \"light_disk\": {},\n  \"candidate\": \"{}\",\n  \"cap_census\": {},\n  \"census_built\": \"{}\",\n"
+          "  \"direct\": {},\n  \"light_disk\": {},\n  \"light_set\": \"{}\",\n  \"candidate\": \"{}\",\n  \"cap_census\": {},\n  \"census_built\": \"{}\",\n"
           "  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
           "  \"samples\": {{\"slice\": {}, \"total\": {}, \"groups\": {}, \"per_group\": {}}},\n"
           "  \"settle\": {},\n  \"frames\": {},\n  \"batch\": {},\n"
@@ -9501,7 +9504,7 @@ class RtScene12 {
           "\"changes_in_window\": {}, \"dropped_slices\": {}, \"groups_done\": {}, \"group_slices\": [{}]}},\n"
           "  \"frozen\": {{{}, \"constants\": \"{:016x}\"}},\n  \"files\": {{{}\n  }},\n  \"written\": [{}]\n}}\n",
           (run.effect == ReferenceEffect::PATHS) ? "paths" : (run.light ? "reflect_light" : "reflect"), REF_VARIANTS[run.variant], run.scale,
-          run.frozen_sharc_scene_scale, run.direct, run.light_disk,
+          run.frozen_sharc_scene_scale, run.direct, run.light_disk, (run.effect == ReferenceEffect::REFLECT && !run.light) ? "none" : REF_LIGHT_SET,
           REF_CANDIDATES[(run.effect == ReferenceEffect::PATHS) ? run.candidate : (run.light ? REF_SOURCE_REFLECTION : REF_SOURCE_SPECULAR_OCCLUSION)],
           REF_AUX_CENSUS == "cap", REF_AUX_CENSUS, REF_BREAKS[run.code_break],
           (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
