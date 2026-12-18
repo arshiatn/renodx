@@ -869,6 +869,7 @@
 - [x] 12-18 12:4x: R-2242: U6f judge r2.4 frozen 0a27c32f (271 / 271, mutants 50 / 50); Opus check queued; R-2243: batch-prep lane for tonight started (READY.md in batch_attila_1218n) Owner: coord.
 - [x] 12-18 12:5x: R-2244: r1966_trims worktree + branches gone (build\ = outputs only); R-2042 12:52 recorded; R-2245: A1 189f641d4 pushed, run 5 M5-M9 in queue, ships with R-2193; R-2246: FROZEN_1218c 71B5D707, Opus check queued; R-2247: P1 collision pair: ATN (a) / (b) / (c), pick (a); R-2213: started R-2185 Opus side, R-2191, R-2202 Owner: coord.
 - [x] 12-18 13:0x: R-2196: done: PASS WITH CHANGES 3 MUST; rev 10.1 Fable API (R-2248); R-2252: R-2167 Fable $11.29, 5 MUST; MUST-2 (a) + MUST-3 NVIDIA scope by the rules; R-2238: Opus side running (blind) Owner: coord.
+- [x] 12-18 13:0x: R-2247: ATN (a): harness stress UV seed change (R-2254); R-2255: cap 5 subagents + free-API Fable jobs; 8 running finish Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
