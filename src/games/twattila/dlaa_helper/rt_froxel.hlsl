@@ -525,10 +525,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     cocg = lerp(froxel_cocg_read[1u - parity].SampleLevel(froxel_sampler, uvw, 0.f), ycocg.yz, weight);
     if ((froxel_flags & FROXEL_SUN) != 0u) sun_visibility = lerp(froxel_sun_read[1u - parity].SampleLevel(froxel_sampler, uvw, 0.f), sample_sun, weight);
   }
-  froxel_y[parity][id] = y;
-  froxel_cocg[parity][id] = cocg;
+  // The running means kept at the nearest half [OURS, ATN 12-17 (b) and Q1 (B): rt_scene.hlsli StoredHalf,
+  // d_u6f_rtn_1217.md; Remix and SHaRC store plainly]: a typed store rounds toward zero (D3D11.3 3.2.2), and the 1 / 128
+  // blend held the mean ~4 % low (rc4). The column's and rt_fog's one-frame stores the same way. The age is a UNORM
+  // store: nearest (3.2.3.6).
+  froxel_y[parity][id] = StoredHalf(y);
+  froxel_cocg[parity][id] = StoredHalf(float4(cocg, 0.f, 0.f)).xy;
   froxel_age[parity][id] = age / 255.f;
-  if ((froxel_flags & FROXEL_SUN) != 0u) froxel_sun[parity][id] = sun_visibility;
+  if ((froxel_flags & FROXEL_SUN) != 0u) froxel_sun[parity][id] = StoredHalf(float4(sun_visibility, 0.f, 0.f, 0.f)).x;
   if ((froxel_flags & FROXEL_ARRAY) != 0u) {
     // The L0 decode [NV: spherical_harmonics.slangh:52-63, AS26: yCoCgToRGB(shY.w / SH_C0, CoCg)].
     const float luma = y.w / SH_C0;
@@ -573,10 +577,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float far = SliceZ((float)slice + 1.f, froxel_slices, froxel_near, froxel_range);
     const float metres = (far - last) * stretch;
     integral += light * metres;
-    froxel_y[1u - parity][texel.xyz] = float4(integral * integral_scale, 0.f);
+    froxel_y[1u - parity][texel.xyz] = float4(StoredHalf(float4(integral * integral_scale, 0.f)).rgb, 0.f);
     if (sun_volume) {
       sun_integral += froxel_sun_read[parity].Load(texel) * metres;
-      froxel_sun[1u - parity][texel.xyz] = sun_integral * integral_scale;
+      froxel_sun[1u - parity][texel.xyz] = StoredHalf(float4(sun_integral * integral_scale, 0.f, 0.f, 0.f)).x;
     }
     last = far;
   }

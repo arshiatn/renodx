@@ -163,7 +163,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   } else {
     fog[id.xy] = (weights > 0.f && toward_sun.w != 0.f) ? march_lit / weights : 1.f;
   }
-  if (glowing) fog_lights[id.xy] = float4(glow / range, 0.f);
+  if (glowing) fog_lights[id.xy] = float4(StoredHalf(float4(glow / range, 0.f)).rgb, 0.f);
 #else
   const float jitter = Random(uint4(id.xy, frame, DIM_FOG_JITTER));
   float lit = 0.f;
@@ -181,6 +181,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     weights += along;
   }
   fog[id.xy] = (weights > 0.f && toward_sun.w != 0.f) ? lit / weights : 1.f;
-  if (glowing) fog_lights[id.xy] = float4((weights > 0.f) ? glow / weights : 0.f, 0.f);
+  // The RGBA16F glow at its nearest half (rt_scene.hlsli StoredHalf), as the volume's twin above.
+  if (glowing) fog_lights[id.xy] = float4(StoredHalf(float4((weights > 0.f) ? glow / weights : 0.f, 0.f)).rgb, 0.f);
 #endif
 }

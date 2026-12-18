@@ -358,8 +358,8 @@ static const uint REUSE_MAX_AGE = 30u;
 // (F-T1, PathTraceTexel), CONTROL_TEMPORAL_REBUILT_START (F-T1K, PathTraceTexel; these three, CONTROL_TEMPORAL_U58,
 // move this frame's origins from u86-u87 to u58 in every stem that writes or reads them: a whole control helper only,
 // never a single-stem lab swap, which would split the writer from its readers), CONTROL_F16_STORE_RAW (X11,
-// StoredHalf; rt_trace.cs_6_5.hlsl's too), CONTROL_NRD_CHOSEN_HIT (X23), CONTROL_N_DOT_V_CLAMP (X48, ViewFacingNormal),
-// CONTROL_SURFACE_CUT_OUTS_CULLED (X10, rt_scene.hlsli TraceSurface and PathRadiance's sky test),
+// rt_scene.hlsli StoredHalf: its stores here, rt_trace.cs_6_5.hlsl's and U6f's light volume's), CONTROL_NRD_CHOSEN_HIT
+// (X23), CONTROL_N_DOT_V_CLAMP (X48, ViewFacingNormal), CONTROL_SURFACE_CUT_OUTS_CULLED (X10, rt_scene.hlsli TraceSurface and PathRadiance's sky test),
 // CONTROL_VISIBILITY_ALPHA_TESTED (X09, rt_scene.hlsli SURFACE_OCCLUDED's callers here), CONTROL_SURFACE_LEAVES_CULLED
 // (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their micromaps too),
 // CONTROL_TRACE_NEAREST_65TH (Q5 row 7 (4), rt_scene.hlsli TRACE_NEAREST_PASSED: rt_trace's sun rays commit the 65th
@@ -1593,7 +1593,7 @@ float3 UnpackNormal16(uint packed) {
 }
 // G4's sqrt(W) half, to nearest (its square keeps W up to 4.29e9).
 uint PackWeight(float weight) {
-  return F32ToF16Nearest(sqrt(min(weight, 4.29e9f)));
+  return f32tof16(NearestHalf(float4(sqrt(min(weight, 4.29e9f)), 0.f, 0.f, 0.f)).x);
 }
 // G4's light: RGB9E5 (DXGI_FORMAT_R9G9B9E5_SHAREDEXP's layout, its rounding), 0 to 65408.
 uint PackRgb9e5(float3 light) {
@@ -1674,23 +1674,10 @@ void StoreReservoir(RWTexture2D<ReservoirPoint> samples, RWTexture2D<ReservoirDa
   data[texel] = uint2(PackRgb9e5(reservoir.light), PackNormal16(reservoir.hit_normal) | (PackNormal16(receiver_normal) << 16));
 #else
   samples[texel] = float4(reservoir.hit, reservoir.weight);
-  data[texel] = uint4(F32ToF16Nearest(reservoir.light.r) | (F32ToF16Nearest(reservoir.light.g) << 16),
-                      F32ToF16Nearest(reservoir.light.b) | (min((uint)reservoir.count, 65535u) << 16),
+  const uint3 light = f32tof16(NearestHalf(float4(reservoir.light, 0.f)).rgb);
+  data[texel] = uint4(light.r | (light.g << 16), light.b | (min((uint)reservoir.count, 65535u) << 16),
                       (dot(reservoir.hit_normal, reservoir.hit_normal) > 0.f) ? max(OctahedralEncode(reservoir.hit_normal), 1u) : 0u,
                       (dot(receiver_normal, receiver_normal) > 0.f) ? max(OctahedralEncode(receiver_normal), 1u) : 0u);
-#endif
-}
-
-// A running average's value as an f16 texture (R16F / RGBA16F) keeps it: the nearest half (X11), stored exactly. A
-// typed store of the float rounds toward zero on the 5090 (pdi5_ 11-26, testbin\scratch\pdi5_\f16store: typed R16_FLOAT
-// and R16G16B16A16_FLOAT, as f32tof16, D3D11.3 3.2.2), so each frame's lerp toward a steady value stopped short below
-// it: a dark bias of ~0.5-1 f16 ULP / blend share (fidelity rt_core.md B3). src: rt_scene.hlsli F32ToF16Nearest.
-// CONTROL_F16_STORE_RAW: today's plain store.
-float4 StoredHalf(float4 value) {
-#if defined(CONTROL_F16_STORE_RAW)
-  return value;
-#else
-  return f16tof32(uint4(F32ToF16Nearest(value.x), F32ToF16Nearest(value.y), F32ToF16Nearest(value.z), F32ToF16Nearest(value.w)));
 #endif
 }
 

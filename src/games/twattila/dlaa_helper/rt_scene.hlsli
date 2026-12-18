@@ -721,14 +721,31 @@ float3 OctahedralDecode(uint packed) {
   return normalize(normal);
 }
 
-// f32tof16 rounds toward zero (D3D11.3 3.2.2), so a value stored again each frame would drift toward 0. This returns
-// the nearer of the truncated half and the next one away from zero (a tie keeps the truncated one, not the even one).
-// From 65504 on, inf and NaN come back as f32tof16 gives them, and the result stays within 16 bits.
-uint F32ToF16Nearest(float value) {
-  const uint truncated = f32tof16(value);
-  if ((truncated & 0x7FFFu) >= 0x7BFFu) return truncated;
-  const float magnitude = abs(value);
-  return (magnitude - abs(f16tof32(truncated)) > abs(f16tof32(truncated + 1u)) - magnitude) ? truncated + 1u : truncated;
+// The nearest half to each value, ties to even (IEEE 754's rounding), as a float that f32tof16 and the typed f16 stores
+// keep bit for bit: they round toward zero (D3D11.3 3.2.2; the 5090 too, pdi5_ 11-26 testbin\scratch\pdi5_\f16store), so
+// a value stored again each frame would drift toward 0. Normal halves: the 13 dropped mantissa bits rounded to even (a
+// carry into the exponent is the right value); below 2^-14 the subnormals' 2^-24 grid (round is round_ne, exact x 2^24
+// and back); past 65504, inf and NaN the value itself, which the store turns into 3.2.2's max finite, inf or NaN. Tests
+// on the integer bits, which fast math cannot drop. [OURS: ATN 12-17 Q1 (B), d_u6f_rtn_1217.md 2.4; Remix, SHaRC and NRD
+// store plainly.]
+float4 NearestHalf(float4 value) {
+  const uint4 bits = asuint(value);
+  const uint4 magnitude = bits & 0x7FFFFFFFu;
+  return select(magnitude < 0x38800000u, round(value * 16777216.f) * 5.9604645e-8f,
+                select(magnitude <= 0x477FE000u, asfloat((bits + 0x0FFFu + ((bits >> 13) & 1u)) & 0xFFFFE000u), value));
+}
+
+// A running average's value as an f16 texture (R16F / RG16F / RGBA16F) keeps it: its nearest half, stored exactly. The
+// plain typed store's truncation stopped each frame's lerp toward a steady value short below it: a dark bias of ~0.5-1
+// f16 ULP / blend share (X11, fidelity rt_core.md B3; U6f's light volume ~4 % low at its 1 / 128 blend, rc4,
+// d_u6f_rtn_1217.md). One-frame f16 stores the same way. Fewer channels: pad and swizzle (the padding folds away).
+// CONTROL_F16_STORE_RAW: the plain store.
+float4 StoredHalf(float4 value) {
+#if defined(CONTROL_F16_STORE_RAW)
+  return value;
+#else
+  return NearestHalf(value);
+#endif
 }
 
 // A hit triangle's normal (the record's pool, in its BLAS's space: turned by the instance's transform), facing back
