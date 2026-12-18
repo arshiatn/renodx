@@ -274,18 +274,35 @@ float2 RefSobol(uint index, uint3 seeds) {
   return float2(scrambled >> 8u) * (1.f / 16777216.f);
 }
 
+// (cos, sin) of 2 pi t, t in [0, 1), without DXIL's Sin / Cos (maximum absolute error 0.0008 from -100 pi to 100 pi,
+// DXIL.rst "Cos" / "Sin"): the quarter turn taken in turns (4 t and its distance to the nearest integer are exact in
+// float32), then Taylor polynomials on |x| <= pi / 4 (truncation below 2e-9).
+// ours (R-2164, R-2202): no SDK or paper gives a sampler this form; Heitz 2018 takes cos / sin of 2 pi U2. At alpha 0.0131
+// the draws whose l falls below the horizon sit at the stretched hemisphere's rim (1 - r^2 ~ 1.5e-3), where the GPU's
+// Sin / Cos lost ~0.06 % of them: R-E's pooled mean(E_hat - E) +2.1e-7 at 8 x 4096 draws, +6.5e-8 with this form (the
+// 24-bit u and float32 left; S\coord_1218\refrl_e1_diag\diag_1218.md).
+float2 RefCosSinTurns(float t) {
+  const float quarter = round(4.f * t);
+  const float x = (4.f * t - quarter) * (0.5f * REF_PI);
+  const float x2 = x * x;
+  const float s = x * (1.f + x2 * (-1.f / 6.f + x2 * (1.f / 120.f + x2 * (-1.f / 5040.f + x2 * (1.f / 362880.f)))));
+  const float c = 1.f + x2 * (-0.5f + x2 * (1.f / 24.f + x2 * (-1.f / 720.f + x2 * (1.f / 40320.f + x2 * (-1.f / 3628800.f)))));
+  const uint turn = uint(quarter) & 3u;
+  return (turn == 0u) ? float2(c, s) : (turn == 1u) ? float2(-s, c) : (turn == 2u) ? float2(-c, -s) : float2(s, -c);
+}
+
 // Heitz 2018 ("Sampling the GGX Distribution of Visible Normals"): a microfacet normal of width `alpha` seen from `view`
-// (local frame, z the surface normal).
+// (local frame, z the surface normal); the disk's angle 2 pi u.y through RefCosSinTurns.
 float3 RefVisibleNormal(float3 view, float alpha, float2 u) {
   const float3 stretched = normalize(float3(alpha * view.x, alpha * view.y, view.z));
   const float length_squared = stretched.x * stretched.x + stretched.y * stretched.y;
   const float3 first = (length_squared > 0.f) ? float3(-stretched.y, stretched.x, 0.f) * rsqrt(length_squared) : float3(1.f, 0.f, 0.f);
   const float3 second = cross(stretched, first);
   const float radius = sqrt(u.x);
-  const float angle = 2.f * REF_PI * u.y;
-  const float along_first = radius * cos(angle);
+  const float2 turn = RefCosSinTurns(u.y);
+  const float along_first = radius * turn.x;
   const float blend = 0.5f * (1.f + stretched.z);
-  const float along_second = (1.f - blend) * sqrt(max(1.f - along_first * along_first, 0.f)) + blend * radius * sin(angle);
+  const float along_second = (1.f - blend) * sqrt(max(1.f - along_first * along_first, 0.f)) + blend * radius * turn.y;
   const float3 hemisphere = along_first * first + along_second * second
                             + sqrt(max(1.f - along_first * along_first - along_second * along_second, 0.f)) * stretched;
   return normalize(float3(alpha * hemisphere.x, alpha * hemisphere.y, max(hemisphere.z, 0.f)));
