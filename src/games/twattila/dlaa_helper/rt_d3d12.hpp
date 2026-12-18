@@ -15202,6 +15202,13 @@ class RtScene12 {
                                                 .row_bytes = static_cast<uint32_t>(readback->row_bytes[0]), .rows = readback->rows[0],
                                                 .mips = readback->desc.MipLevels};
       const size_t columns_bytes = ((readback->columns != 0) ? sizeof(readback->columns) : 0u);
+      // Its whole size at once: grown row by row, a 4K plane's vector held up to ~2.5 times its bytes while it moved
+      // (R-2222: the writer's likeliest allocation to fail at the commit limit).
+      size_t payload_bytes = columns_bytes + sizeof(texture);
+      for (size_t subresource = 0; subresource < readback->footprints.size(); ++subresource) {
+        payload_bytes += readback->rows[subresource] * readback->row_bytes[subresource];
+      }
+      payload->reserve(payload_bytes);
       payload->resize(columns_bytes + sizeof(texture));
       std::memcpy(payload->data(), &readback->columns, columns_bytes);
       std::memcpy(payload->data() + columns_bytes, &texture, sizeof(texture));
