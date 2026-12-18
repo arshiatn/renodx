@@ -922,6 +922,7 @@
 - [x] 12-18 17:1x: R-2311: F12 test ready; 2 ATN items Owner: coord.
 - [x] 12-18 17:1x: R-2317: add6 4f2eff74; Opus check queued; R-2311: why screenshots: black, not quality Owner: coord.
 - [x] 12-18 17:2x: R-2318: J5 stands; finding 2 (b); rev 10.4 running Owner: coord.
+- [x] 12-18 17:2x: R-2310: AO RR gate done; review queued Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
