@@ -10,8 +10,8 @@
 - Removed: **AO under Ray Reconstruction** (`RayTracedAoReblur`): under Ray Reconstruction the AO always keeps Light
   History, as in NVIDIA's samples (no NRD under Ray Reconstruction). A saved REBLUR is ignored.
 - Changed: **Ray-Traced AO Range** defaults to NVIDIA's 50 m (was 6 m; a row saved at 6 m is cleared once; 6 m and
-  less stay on the row) and goes up to 100 m (was 10 m). Path-Traced AO looks as far for what blocks its sky (at most
-  the Light Bounce's range).
+  less stay on the row) and goes up to NVIDIA's 200 m (was 10 m; older helpers stop at 100 m). Path-Traced AO looks
+  as far for what blocks its sky (at most the Light Bounce's range).
 
 ## Dev, Balanced ReSTIR Light Basic by default (2026-12-11; built only, not stamped, not installed, not run in game)
 

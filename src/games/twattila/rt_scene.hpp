@@ -2657,7 +2657,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .section = section,
           .tooltip = "How far its rays look for something in the way.",
           .min = 0.5f,
-          .max = 100.f,  // the helper's clamp (NVIDIA's slider goes to 200: IntroSample/IntroSampleUI.cpp:405)
+          // NVIDIA's slider's top, the helper's clamp (older helpers: 100 m) [NV: RTXPT 1.9.0 IntroSample/IntroSampleUI.cpp:405].
+          .max = 200.f,
           .format = "%.1f m",
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f; },
       },
