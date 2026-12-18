@@ -853,6 +853,7 @@
 - [x] 12-18 12:0x: R-2165: B3' 1-ULP (ATN yes); R-2179: build queue lock; R-2180: HLSLDecompiler eval (download asked); R-2181: TDD in scope; API first for Fable; R-2182: Fable vs Opus blind A/B Owner: coord.
 - [x] 12-18 12:0x: R-2175: 36 PASS / 9 ALLOWED (owned) / 0 FAIL Owner: coord.
 - [x] 12-18 12:0x: R-2180: eval lane running Owner: coord.
+- [x] 12-18 12:0x: R-2171: 655781072 B1 PASS; A1 row top next; no low-RAM stops (ATN) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
