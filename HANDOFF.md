@@ -839,6 +839,7 @@
 - [x] 12-18 11:3x: R-2163: ATN picked (d); r2.4 freezes it Owner: coord.
 - [x] 12-18 11:3x: R-2157: job FC3C7358 ready; waits for FROZEN_1218c + Opus check Owner: coord.
 - [x] 12-18 11:3x: R-2164: ATN yes: pooled per bin, cause before any floor; P-t lane running Owner: coord.
+- [x] 12-18 11:4x: R-2165: G2 fix round done, Opus re-check running, B3' 1-ulp question after it; R-2166: F-24f check PASS WITH CHANGES; judge rev (Fable) running Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
