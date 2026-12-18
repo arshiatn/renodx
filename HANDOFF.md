@@ -822,6 +822,7 @@
 - [x] 12-18 10:5x: R-1942: rev 9.1 glance 120e50f4 PASS WITH CHANGES 0 MUST: numbers right (own recount), but the shared-place one-changes case occurs 0 times -> ATN Q1 text v4 corrected (a) = lone spots, (b) = 197 of 204 of what (a) drops; rev 9.2 + light fifth freeze (R-2134); R-2114: superseded by R-2134 (census replay dropped; the K2-MAP case stays with its true reason) Owner: coord.
 - [x] 12-18 11:0x: R-2012: Fable add2 check 0e8bccdc GO WITH CHANGES 8 MUST (add2's T9 row / m14 must not run as frozen); add3 = Fable's text, freeze asked (R-2135); Q-1 F's form stands, Q-2 yes; follow-ups R-2136 Owner: coord.
 - [x] 12-18 11:0x: R-2015: torch_turn pan (amendment 1) results_1218_1037 VERDICT VALID: temporal noise old 0.00374 -> new 0.00298 (-121.6 SE, NEW BETTER), edge error 0.00513 -> 0.00476 (-25.9 SE, NEW BETTER), |bias| SAME (+4.0 SE); V6 stage: RR uses the vectors; next R-2015 ns in the R-2080 no-agent window Owner: coord.
+- [x] 12-18 11:0x: R-2033: fold R-2108 done: helper r2033_rough 0e0fd043a (exe 29f10908, 178 / 178 headers = 21b51155e), add-on r2033_rough_addon 28cb3f445 (amd64 twattila 9a423fd8 / twrome2 ff010aa5 / twthrones 623eb21e; x86 748d2a6c / c0fe81a1 / 4c2bf847); MUST-1 speed gate (R-2107) now runs on 0e0fd043a; merge both in one round after it Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
