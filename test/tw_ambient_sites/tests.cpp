@@ -658,6 +658,7 @@ int main(int argc, char** argv) {
     uint32_t colour_register;
     std::filesystem::path path;  // read again at its draws (one shader at a time)
     bool multisampled;
+    bool shadowless;  // SunDraw::shadowless: its chain as the runtime's (t49 unbound in part 2: the game's sun)
   };
   std::vector<Drawn> drawn;
   std::set<uint32_t> pa_seen, pa2_seen;
@@ -751,7 +752,7 @@ int main(int argc, char** argv) {
       }
       if (second_cube || PA2.contains(row.hash) || control) {
         drawn.push_back({.game = game, .hash = row.hash, .sites = row.sites, .colour_register = colour_register, .path = path,
-                         .multisampled = Disassembly(code).find("sampleIndex") != std::string::npos});
+                         .multisampled = Disassembly(code).find("sampleIndex") != std::string::npos, .shadowless = row.shadowless});
       }
     }
     std::printf("%s: %zu rows (%d in the dump, %d missing): %d the same bytes, %d PA, %d PA2 newly patched, %d other newly patched, %d "
@@ -961,9 +962,9 @@ int main(int argc, char** argv) {
     const bool clamped = std::regex_search(text, std::regex(R"(_sat o0\.)"));
     const bool is_pa = row.sites == twattila::light_bounce::AMBIENT_SECOND_CUBE;
     const bool is_control = CONTROLS.contains(row.hash);
-    const auto fix = Chain(code, row.colour_register, row.sites, false);
+    const auto fix = Chain(code, row.colour_register, row.sites, false, row.shadowless);
     const auto base = Chain(code, row.colour_register, 0, true);
-    const auto mutant = Chain(code, row.colour_register, 0, false);
+    const auto mutant = Chain(code, row.colour_register, 0, false, row.shadowless);
     const auto game_shader = Shader(code);
     const auto fix_shader = Shader(fix.code);
     const auto base_shader = Shader(base.code);
