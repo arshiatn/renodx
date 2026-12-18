@@ -1959,6 +1959,9 @@ constexpr std::array<twattila::sun_replace_maps::AtlasSunShader, 40> ATLAS_SUN_S
     {.hash = 0xFCD6C263, .sampler_slot = 0},  // hardware_gather_5_0_sm_5_0_ps41_skinlm_highdef_ms
 }};
 
+// The four shadowless foliage skins (6DD888D9, B2616A57, 6260ABCD, AFDB7895) read the sky sheen's cube at the reflection
+// before the cube at the normal: their diffuse ambient is at the second read (screen_space_shadows::PatchAmbient).
+using twattila::light_bounce::AMBIENT_SECOND_CUBE;
 constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0x0AF04E16, .standard = true, .sun_direction = 0},
     {.shader_hash = 0x2D77EEF9, .standard = true, .lighting_slot = 1, .sun_direction = 0},
@@ -1981,9 +1984,9 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0x55568999, .sun_direction = 0},
     {.shader_hash = 0x56DCF011, .sun_direction = 0},
     {.shader_hash = 0x62AC2F63, .sun_direction = 0},
-    {.shader_hash = 0x6DD888D9, .lighting_slot = 1, .sun_direction = 0},
+    {.shader_hash = 0x6DD888D9, .lighting_slot = 1, .sun_direction = 0, .ambient_final_sites = AMBIENT_SECOND_CUBE},
     {.shader_hash = 0x86DAA88A, .sun_direction = 0},
-    {.shader_hash = 0xB2616A57, .lighting_slot = 1, .sun_direction = 0},
+    {.shader_hash = 0xB2616A57, .lighting_slot = 1, .sun_direction = 0, .ambient_final_sites = AMBIENT_SECOND_CUBE},
     {.shader_hash = 0xFB3FC293, .sun_direction = 0},
     {.shader_hash = 0xFC564308, .sun_direction = 0},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').
@@ -2001,12 +2004,12 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0xFA91A41F, .standard = true, .gbuffer_slot = 7, .camera_slot = 0, .sun_direction = 0},  // slm_highdef
     {.shader_hash = 0x172ACDE3, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_lowdef
     {.shader_hash = 0x25DD62CD, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_highdef
-    {.shader_hash = 0x6260ABCD, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .sun_direction = 0},  // skinlm_highdef
+    {.shader_hash = 0x6260ABCD, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .sun_direction = 0, .ambient_final_sites = AMBIENT_SECOND_CUBE},  // skinlm_highdef
     {.shader_hash = 0x6CCDF7BA, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_lowdef
     {.shader_hash = 0x89F739AF, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_lowdef
     {.shader_hash = 0x8B0E5CAA, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_highdef
     {.shader_hash = 0x95C02182, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_highdef
-    {.shader_hash = 0xAFDB7895, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .sun_direction = 0},  // skinlm_lowdef
+    {.shader_hash = 0xAFDB7895, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .sun_direction = 0, .ambient_final_sites = AMBIENT_SECOND_CUBE},  // skinlm_lowdef
     {.shader_hash = 0xE3F77F6A, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_lowdef
     {.shader_hash = 0xF6383D19, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_highdef
     {.shader_hash = 0xFADD954D, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_lowdef
