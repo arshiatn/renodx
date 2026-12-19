@@ -330,6 +330,7 @@ struct DeviceObjects {
   // The bridge's size its making failed at: tried once a device and size, not each frame.
   std::array<uint32_t, 2> water_motion_refused = {};
   uint64_t trace_motion_frame = UINT64_MAX;  // the last frame WriteTraceMotion wrote the bridge's motion
+  bool motion_joined = false;  // WriteMotion's last: made against last frame's camera (else every motion is 0)
   ComPtr<ID3D11Buffer> taa_constants;
   ComPtr<ID3D11ComputeShader> exposure;  // SceneReaders::exposure_shader
   // The target's size and the method: its copy, the result and the method's working storage.
@@ -2055,19 +2056,27 @@ inline bool WriteMotion(ID3D11DeviceContext* native, ID3D11Texture2D* depth, ID3
   for (auto* buffer : game_constants) {
     if (buffer != nullptr) buffer->Release();
   }
+  objects.motion_joined = joined;
   return true;
 }
 
-inline void WriteTraceMotion(ID3D11DeviceContext* native) {
+// True (dlaa_bridge::RT_SCENE_TRACE_MOTION, R-1022): the bridge's motion is this frame's against last frame's camera. Not
+// where it could not be written, on a frame without a last one (its motion is 0: the frame after one without DLSS and TAA),
+// on a camera cut, nor for a host whose objects' motion is not found every frame (object_motion::Shaders::
+// past_compute_shader): the helper's denoisers then keep their own camera's motion.
+inline bool WriteTraceMotion(ID3D11DeviceContext* native) {
   const std::unique_lock lock(runtime.mutex);
   auto& bridge = dlaa_bridge::bridge;
-  if (runtime.objects.trace_motion_frame == runtime.frame || !bridge.motion.uav) return;
-  // The helper's last frame-generation present may still copy the bridge's motion (a no-op before a trace request, which
-  // waited for it already).
-  dlaa_bridge::BeforeSharedWrites(native);
-  if (WriteMotion(native, runtime.scene_depth.Get(), bridge.motion.uav.Get())) {
-    runtime.objects.trace_motion_frame = runtime.frame;
+  auto& objects = runtime.objects;
+  if (!bridge.motion.uav) return false;
+  if (objects.trace_motion_frame != runtime.frame) {
+    // The helper's last frame-generation present may still copy the bridge's motion (a no-op before a trace request, which
+    // waited for it already).
+    dlaa_bridge::BeforeSharedWrites(native);
+    if (!WriteMotion(native, runtime.scene_depth.Get(), bridge.motion.uav.Get())) return false;
+    objects.trace_motion_frame = runtime.frame;
   }
+  return objects.motion_joined && !camera_cut::frame_cut.load(std::memory_order_relaxed) && object_motion::KnowsPast();
 }
 
 // Object motion's view of a draw with `camera`: DLAA or TAA ran last frame, `camera` holds the main view's camera uploaded

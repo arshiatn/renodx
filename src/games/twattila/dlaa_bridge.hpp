@@ -408,8 +408,9 @@ static Bridge bridge;
 
 // Before a trace request's signal (the helper's reads of the last shared textures already waited for), on the request's
 // context: the add-on's writes the traces read that its AA pass would make only later in the frame (anti_aliasing.hpp
-// WriteTraceMotion: this frame's motion). None: nothing.
-using BeforeTrace = void (*)(ID3D11DeviceContext* context);
+// WriteTraceMotion: this frame's motion). True: the shared `motion` is this frame's against last frame's camera
+// (RT_SCENE_TRACE_MOTION). None: nothing written, no flag.
+using BeforeTrace = bool (*)(ID3D11DeviceContext* context);
 static std::atomic<BeforeTrace> before_trace = nullptr;
 
 // The game's GPU's PCI vendor (ReadGpuVendor at the add-on's first present; 0: not known, no DXGI adapter found yet).
@@ -1509,8 +1510,12 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
     note_answer(last);
   }
   if (bridge.deferred != 0 && !Queued(context4->Wait(bridge.fence.Get(), std::exchange(bridge.deferred, 0)))) return false;
-  if (kind >= TRACE_SCENE && kind <= TRACE_DI) {
-    if (const BeforeTrace write = before_trace.load(); write != nullptr) write(context);
+  const bool traces = kind >= TRACE_SCENE && kind <= TRACE_DI;
+  bool trace_motion = false;
+  if (traces) {
+    if (const BeforeTrace write = before_trace.load(); write != nullptr) {
+      trace_motion = write(context);
+    }
   }
   // The game's values odd, the helper's even (the recovery signals only a landed odd one's next), also after a fence-less
   // answer that gave back the game's own value.
@@ -1521,6 +1526,10 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   shared.metres_per_unit = bridge.metres_per_unit;
   shared.render_sizes_request = 0;
   fill(&shared);
+  if (traces) {
+    // Of this request, whichever trace it is: the scene flags stay from the last scene request, which may be a frame's ago.
+    shared.rt_scene_flags = (shared.rt_scene_flags & ~RT_SCENE_TRACE_MOTION) | (trace_motion ? RT_SCENE_TRACE_MOTION : 0u);
+  }
   ResetEvent(bridge.done);
   // A kind not asked for in STEADY_GAP_MS may find its device let go in the helper (after 10 s without its requests:
   // main.cpp's IDLE_RELEASE) and made again inside this request: waited for then, with an opening's time.
