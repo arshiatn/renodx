@@ -126,6 +126,7 @@ static bool force_screen_tearing = true;
 static bool swapchain_proxy_compatibility_mode = true;
 static bool swapchain_proxy_revert_state = false;
 // Opt-out of the proxy pass's Flush before Present (SwapchainProxyPass::auto_device_flush); true = upstream behaviour.
+// No add-on on this branch sets it: its user, Attila 64's present path (commit b6dc45b88), waits for its gates (R-1661).
 static bool swapchain_proxy_auto_device_flush = true;
 static bool& use_device_proxy = utils::device_proxy::use_device_proxy;
 static bool& use_auto_cloning = utils::resource::upgrade::use_auto_cloning;
