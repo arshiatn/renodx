@@ -80,7 +80,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   // At a quarter rate the block's other pixels leave their ambient to the one tracing this frame. [OURS: ATN 12-12
   // R-1581: under NRD's AO too, although NVIDIA advises against such a rotated grid (README.md:930: it "significantly
   // bumps entropy of non-noisy inputs"; its form, quarter-resolution tracing and denoising at pixelPos / 2, is R-1852,
-  // parked by the same ruling).]
+  // parked by the same ruling). A block with a sky or missing corner leans to the surface after it in the turn, which traces
+  // in that corner's frame too (two of the four).]
   const bool quarter = (flags & AMBIENT_QUARTER) != 0u;
 #if defined(CONTROL_QUARTER_FRAME_CORNER)
   // Before R-2340b:S4 (tests only): the frame's corner alone, so a block where it was the sky or past an odd edge kept the
@@ -103,17 +104,25 @@ void main(uint3 id : SV_DispatchThreadID) {
     // the last, the set turned per pixel and jittered within the bands.
     // Under Ray Reconstruction the turn is white noise, new each frame, NVIDIA's form [NV: DLSS-RR Integration Guide 3.5,
     // rrg.txt:715 "white noise", :727 no screen-space dithering, :728 no sampling pattern shared across the screen]
-    // (R-2015, ATN 12-19: after RR at preset F its AO noise -6.8 SE still, its edges as the gradient's; index 1: the band
-    // jitter takes 0), in every frame RR reconstructs, also where an old add-on's or the lab's RT_AO_REBLUR has REBLUR
-    // denoise the AO first (NVIDIA runs no NRD under RR, so no form of its; R-1931's references on `refw` take that turn).
-    // Off RR the interleaved gradient noise, with NRD too [OURS-8 (R-1931): in the spirit of NVIDIA's ask, low-discrepancy
+    // (R-2015, ATN 12-19: after RR at preset F, still, its AO noise -6.8 SE (better), its edges as the gradient's, its |bias|
+    // +7.0 SE worse (0.0003); a moving camera is not judged at preset F (G6 12-01, preset E: white was worse in a pan);
+    // index 1: the band jitter takes 0), in every frame RR reconstructs, also where an old add-on's or the lab's RT_AO_REBLUR
+    // has REBLUR denoise the AO first (NVIDIA runs no NRD under RR, so no form of its; R-1931's references on `refw` take that
+    // turn).
+    // Off RR the interleaved gradient noise [OURS: the built-in AO history has no NVIDIA form; less noise than independent
+    // rays, and what is left settles faster], with NRD too [OURS-8 (R-1931): in the spirit of NVIDIA's ask, low-discrepancy
     // sampling "a must for REBLUR-based Ambient ... Occlusion" (NRD README.md:903), not its named method: :903 with
     // :596-600 and NRD's review list (.agents\skills\nrd-integration-review\SKILL.md:384) name a blue-noise sequence with
     // a short cycle, 8 frames for occlusion in NRD-Sample; this turns a per-pixel stratified set by a screen-space dither
     // on a 64-frame cycle and jitters its bands with white noise. Unmeasured under REBLUR until R-1931 step B's numbers
     // (its M8 arm is NRD-Sample's form).].
+#if defined(CONTROL_TURNS_SWAPPED)
+    const float turn = ((flags & RECONSTRUCTED) == 0u) ? Random(uint4(id.xy, frame, DIM_AO_JITTER + 1u))  // tests only
+                                                       : InterleavedGradientNoise(float2(id.xy));
+#else
     const float turn = ((flags & RECONSTRUCTED) != 0u) ? Random(uint4(id.xy, frame, DIM_AO_JITTER + 1u))
                                                        : InterleavedGradientNoise(float2(id.xy));
+#endif
     const float band_jitter = Random(uint4(id.xy, frame, DIM_AO_JITTER));
     uint escaped = 0u;
 #if defined(NRD_AO_HIT_DISTANCE)

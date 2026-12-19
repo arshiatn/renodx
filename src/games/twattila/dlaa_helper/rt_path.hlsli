@@ -432,9 +432,9 @@ static const float CACHE_RELEARN = 0.f;
 static const float CACHE_RELEARN = 0.125f;  // the share of the paths that leaves the cache out (PathRadiance)
 #endif
 // The learned lighting's 32-bit sums (rt_cache_fill: one bounce texel in eight adds x, x^2 and a base colour of 0 to 1, and
-// y up to LIGHT_FIT_MAX_Y): 2^32 / 512 = 8.4 M adds, 67 M bounce texels; y's 1024 at most an add, 33.5 M, just over an 8K
+// y up to LIGHT_FIT_MAX_Y): at most 1024 an add for each, 2^32 / 1024 = 4.2 M adds, 33.5 M bounce texels, just over an 8K
 // screen at scale 1. At 4096 x and the base colour wrapped past 8.4 M texels, the 4K screen's 8.3 M just under it.
-static const float LIGHT_FIT_X = 512.f;
+static const float LIGHT_FIT_X = 1024.f;
 static const float LIGHT_FIT_Y = 64.f;
 static const float LIGHT_FIT_MAX_Y = 16.f;
 static const float LIGHT_FIT_BLEND = 0.1f;
@@ -3981,10 +3981,13 @@ void ReflectPixel(uint2 id) {
   }
   // Ray Reconstruction's specular hit distance: from this surface to the nearest one its own rays met (the sky's where none
   // did, as where none were traced: the game's reflection is the sky's or a cube map's) [NV: DLSS-RR Integration Guide
-  // 3.4.9, rrg.txt:531: the distance from the ray's origin to its hit, 65504 for the sky; of several rays the nearest, as
-  // NRD joins them: NRD README.md:519, NRD.hlsli:804-808]. Before the reservoir's sample below: that distance is no ray's
-  // of this lobe, and a resampled sample's "cannot be simply passed" [NV: NRD README.md:521]. A mean of several rays'
-  // (before 12-19) lay behind what the nearest of them showed.
+  // 3.4.9, rrg.txt:531: the distance from the ray's origin to its hit, 65504 for the sky]. The guide names one ray only (the
+  // default: every form below gives its distance). For several NVIDIA has two forms: the nearest of them, which NRD-Sample
+  // hands Ray Reconstruction [NV: NRD-Sample Shaders/TraceOpaque.cs.hlsl:718, :766 -> DlssBefore.cs.hlsl:54-60; NRD
+  // README.md:519, NRD.hlsli:804-808], taken here, and the first sample's [NV: RTXPT Rtxpt/Shaders/
+  // PathTracerBridgeDonut.hlsli:327-335]. The reservoir's sample below never joins it: that distance is no ray's of this
+  // lobe, and a resampled sample's "cannot be simply passed" [NV: NRD README.md:521]. A mean of several rays' (before 12-19)
+  // lay behind what the nearest of them showed.
   if ((path_flags & PATH_RAW) != 0u) specular_hit_distance[id] = nearest;
   float met_weights = weights;  // before Own ReSTIR below sets `weights` to 1
 #if defined(REUSE_CLAMP_TRACE)
@@ -4058,7 +4061,11 @@ void ReflectPixel(uint2 id) {
       }
 #endif
       gathered += ThroughFog(reused_light, origin, bounce.hit) * share;
+#if defined(CONTROL_REFLECT_REUSE_DISTANCE)
+      // Tests only: the reservoir's distance in both denoisers' hit distances, as before 12-19.
       nearest = min(nearest, hit_distance);
+      if ((path_flags & PATH_RAW) != 0u) specular_hit_distance[id] = nearest;
+#endif
       ++met;
       // A frame whose rays met nothing still shows the reservoir's light: the share set just above 0 carries it, the
       // light by it [OURS: the composite (rt_reflection.hlsli RtReflection) takes light x share and the environment for the
@@ -4163,7 +4170,11 @@ void ReflectPixel(uint2 id) {
   // The share of the lobe open to the game's environment: where the rays were traced what they met stands in for it
   // (the reflection pass dims the rest by this too: 1), without Specular Occlusion 1.
   float current_open = occlusion ? ((lobe > 0.f) ? open / lobe : 0.f) : 1.f;
-  // NRD's hit distance: the nearest (its SpecHitDistAveraging; the mean is farther, and REBLUR blurred more near contact).
+  // NRD's hit distance: the nearest of the pixel's own rays (its SpecHitDistAveraging; the mean is farther, and REBLUR
+  // blurred more near contact). Not the reservoir's: a resampled sample's distance is filtered by the lobe or, rejected, "in-lobe
+  // hit distance must be used as the fallback" [NV: NRD README.md:521]; RTXDI's GI keeps the own ray's too [NV: RTXDI
+  // FullSample LightingPasses/GI/FinalShading.hlsl:127-128 gives distance 0, for which ShadingHelpers.hlsli:151-152 keeps the
+  // prior], as the Light Bounce here.
   if ((path_flags & PATH_NRD) != 0u) nrd_reflection[id] = float4(current.rgb * current.a, nearest);
   // Mirrors keep no history; rougher lobes up to MAX_SPECULAR_FRAMES (last frame's where it saw this surface).
   float4 previous = 0.f;

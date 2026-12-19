@@ -261,8 +261,13 @@
     // frames. [OURS: the kept bits stay (the lights not traced keep the last trace's bit, their temporal reuse); the RR
     // guide's randomized reuse step is this random group.] Off RR each 8 x 8 block has its phase and start [OURS: nothing
     // reconstructs the bits there, so a light's shadows change a block at a time, steady from frame to frame].
-    const uint phase = reconstructed ? (uint)(Random(uint4(id.xy, frame, DIM_LIGHT_IMPORTANCE + 1u)) * (float)turns)
-                                     : frame + (id.x >> 3) + ((id.y >> 3) * 7u);
+#if defined(CONTROL_TURNS_SWAPPED)
+#define OWN_TURNS (!reconstructed)  // tests only: the other form each way
+#else
+#define OWN_TURNS reconstructed
+#endif
+    const uint phase = OWN_TURNS ? (uint)(Random(uint4(id.xy, frame, DIM_LIGHT_IMPORTANCE + 1u)) * (float)turns)
+                                 : frame + (id.x >> 3) + ((id.y >> 3) * 7u);
     uint chosen = 0u;
     if (importance) {
       // Systematic picks along the lights' weights (a light that gives more than one step takes one ray).
@@ -274,7 +279,7 @@
         if (((reached_slots >> slot) & 1u) != 0u) total += Luminance(LightArriving(ListLight(slot), light_origin, normal, direction, light_distance));
       }
       const float step = total / (float)LIGHT_IMPORTANCE_RAYS;
-      float next = Random(uint4(reconstructed ? id.xy : (id.xy >> 3u), frame, DIM_LIGHT_IMPORTANCE)) * step;
+      float next = Random(uint4(OWN_TURNS ? id.xy : (id.xy >> 3u), frame, DIM_LIGHT_IMPORTANCE)) * step;
       float running = 0.f;
       [loop]
       for (uint slot = 0u; slot < size && total > 0.f; ++slot) {

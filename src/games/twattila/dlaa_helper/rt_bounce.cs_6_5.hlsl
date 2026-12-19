@@ -12,7 +12,7 @@
 // World units: metres, y up.
 // [OURS: the Light Bounce row's Rays step, a lower step the player can choose (the row is off by default, and the Path
 // Tracing preset picks its Path Tracing step, rt_path.cs_6_5.hlsl). NVIDIA's form is path tracing with the lights sampled
-// at each vertex (NV: RTXPT Rtxpt\Shaders\PathTracer\PathTracer.hlsli:289).]
+// at each vertex (NV: RTXPT Rtxpt\Shaders\PathTracer\PathTracerHandleHit.hlsli:443 HandleNEE).]
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_bounce.h -Vn RT_BOUNCE; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_BOUNCE_OMM.
 #include "./rt_scene.hlsli"
 
