@@ -385,7 +385,7 @@ struct SceneShader {
   bool second_rows = false;
   // Captured every frame as drawn (as `dynamic`) while this row is on, placed otherwise.
   const float* dynamic_row = nullptr;
-  // A mesh the game's shadow pass alpha-tests (its diffuse map in Runtime::cut_out_textures: palm and pine cards, fences) is
+  // A mesh the game's shadow pass alpha-tests (its diffuse map noted: internal::CutOutTexture: palm and pine cards, fences) is
   // captured by this version, with the UV, cut out as leaves are but still. A unit (dynamic): its draws whose G-buffer pixel
   // shader clips (cut_out_pixel_shaders: beards, fur, leaves on a tree unit; solid cards in the scene shaded them black).
   std::span<const uint8_t> cut_out_shader;
@@ -732,6 +732,7 @@ struct DeviceObjects {
   uint64_t terrain_crumb_next = 0;
   uint64_t terrain_crumb_oldest = 0;
   ComPtr<ID3D11Buffer> indirect_probe;  // the indirect draws' numbers of an earlier frame (CaptureIndirect)
+  ComPtr<ID3D11Buffer> indirect_probe_source;  // and the game's buffer they are copied from
   ComPtr<ID3D11ShaderResourceView> captured_uv_srv;
   // Host::mask_uv_scales: the frame's scaled masks (Runtime::uv_scales) and each one's material register, for rt_vertices.
   ComPtr<ID3D11Buffer> uv_scale_ranges;
@@ -780,7 +781,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> no_ambient;  // the ambient cube's 96 bytes of zeros
   ComPtr<ID3D11ShaderResourceView> ambient_off;  // Path-Traced Ambient: a texel of 1 (the patched sun shaders' t51)
   ComPtr<ID3D11ShaderResourceView> surface_depth;  // the reflection pass's depth (the water's in it) as depth
-  ID3D11Resource* surface_depth_resource = nullptr;
+  ID3D11Resource* surface_depth_resource = nullptr;  // held by `surface_depth` (null without it)
   ComPtr<ID3D11ComputeShader> light_copy_shader;  // Host::light_copy's, made at its first R16G16B16A16F light buffer
   ComPtr<ID3D11Texture2D> combined;
   ComPtr<ID3D11ShaderResourceView> combined_srv;
@@ -974,10 +975,9 @@ struct Runtime {
   // The buffer the frame's indirect draws read their numbers from (CaptureIndirect): read when a draw needs it, once a frame; a copy
   // read without waiting a frame or more later says which draws were empty.
   std::vector<uint32_t> indirect_arguments;
-  ID3D11Buffer* indirect_arguments_buffer = nullptr;
+  ComPtr<ID3D11Buffer> indirect_arguments_buffer;  // to the present (Update)
   uint64_t indirect_arguments_frame = 0;
   std::vector<uint32_t> indirect_probe_values;
-  ID3D11Buffer* indirect_probe_buffer = nullptr;
   uint64_t indirect_probe_frame = 0;
   bool indirect_probe_pending = false;
   // The room the frame's other captures leave them: they join last, but the ground counts for more than what a full frame
@@ -1001,6 +1001,7 @@ struct Runtime {
   uint32_t grass_vertices = 0;  // and grass's (its swaying copies' with rows: placed grass)
   uint32_t alpha_corners = dlaa_bridge::RT_DYNAMIC_UVS / 2;  // the helper's alpha-tested corners a frame (grass, swaying leaves)
   std::vector<uint64_t> drawn;
+  bool drawn_full_logged = false;
   // This frame's draws of placed meshes in the scene: their instances' rows in the captured vertices (bridge v14).
   std::vector<dlaa_bridge::RtPlacement> placements;
   // Compact draws (bridge v16, with the helper's Mega Geometry): an indexed dynamic draw's mesh (its index buffer's
@@ -1196,11 +1197,11 @@ struct Runtime {
   // after it unless that bounce is held (TraceLightBounce).
   bool paths_replace = false;
   uint64_t ambient_off_frame = UINT64_MAX;     // Path-Traced Ambient: the frame objects.ambient_lighting was copied in
-  ID3D11Buffer* ambient_off_source = nullptr;  // from this buffer of the game's (compared only)
+  ComPtr<ID3D11Buffer> ambient_off_source;     // from this buffer of the game's (compared only; to the present: Update)
   ComPtr<ID3D11Buffer> ambient_game_lighting;  // the game's, put back after the draw at ambient_slot
   UINT ambient_slot = 0;
   PositionConstants positions = {};       // the trace's positions pass's (the reflection pass runs it again for the water)
-  ID3D11ShaderResourceView* game_ao = nullptr;  // the AO it was made from (compared only)
+  ComPtr<ID3D11ShaderResourceView> game_ao;  // the AO it was made from (compared only; to the present: Update)
   std::array<UINT, 2> traced_size = {};   // the render size traced
   std::array<float, 16> traced_view_projection = {};  // its camera's (the ray-traced Light Bounce's)
   std::array<float, 3> traced_position = {};          // its camera's place
@@ -1209,8 +1210,10 @@ struct Runtime {
   // The atlas's textures (kept alive while they have a slice; for the bridge's atlas `atlas_generation`), its free
   // slices and the frame each was last used.
   std::unordered_map<ID3D11Resource*, std::pair<ComPtr<ID3D11Resource>, uint32_t>> atlas_slices;
-  // The diffuse maps of the meshes the game's shadow pass alpha-tests (only compared).
-  std::unordered_set<ID3D11Resource*> cut_out_textures;
+  // The diffuse maps of the meshes the game's shadow pass alpha-tests: each carries this number (CUT_OUT_TEXTURE), so the
+  // note goes with its texture (kept by address here, another texture made there was cut out by mistake); how many do.
+  uint32_t cut_out_scene = 1;
+  size_t cut_out_textures = 0;
   std::vector<uint32_t> free_slices;
   std::array<uint64_t, dlaa_bridge::RT_ATLAS_SLICES> slice_used = {};
   uint32_t atlas_generation = 0;
@@ -1410,6 +1413,35 @@ inline bool NrdAsked(const Settings& settings) {
   const bool reconstructs = (dlaa_bridge::bridge.reconstruction_answered ? dlaa_bridge::bridge.reconstructing
                                                                          : (settings.ray_reconstruction && !CheapFogAlone(settings)));
   return settings.nrd && !reconstructs;
+}
+
+// A mesh in the scene drawn this frame (its key), for the helper. Past RT_DRAWN the helper is not told: it takes those
+// meshes as not drawn (rt_d3d12.hpp's drawn_frame). runtime.mutex held.
+inline void AddDrawn(uint64_t key) {
+  if (runtime.drawn.size() < dlaa_bridge::RT_DRAWN) {
+    runtime.drawn.push_back(key);
+  } else if (!std::exchange(runtime.drawn_full_logged, true)) {
+    renodx::utils::log::w(std::format("[Total War] Ray tracing: more than {} meshes drawn in one frame: the shadows of those past it may flicker (said once).",
+                                      dlaa_bridge::RT_DRAWN));
+  }
+}
+
+// On a diffuse map the game's shadow pass alpha-tests: Runtime::cut_out_scene, as the texture's own private data.
+constexpr GUID CUT_OUT_TEXTURE = {0x5C1D0E52, 0x8B7A, 0x4C36, {0x9E, 0x41, 0x3B, 0x6F, 0x72, 0x0A, 0xD8, 0x15}};
+
+// Whether the game's shadow pass alpha-tested `texture` since the last loading screen. Under the lock.
+inline bool CutOutTexture(ID3D11Resource* texture) {
+  uint32_t scene = 0;
+  UINT bytes = sizeof(scene);
+  return SUCCEEDED(texture->GetPrivateData(CUT_OUT_TEXTURE, &bytes, &scene)) && scene == runtime.cut_out_scene;
+}
+
+// It did (OnCutOutShadowDraw). Under the lock.
+inline void NoteCutOutTexture(ID3D11Resource* texture) {
+  if (!CutOutTexture(texture)
+      && SUCCEEDED(texture->SetPrivateData(CUT_OUT_TEXTURE, sizeof(runtime.cut_out_scene), &runtime.cut_out_scene))) {
+    ++runtime.cut_out_textures;
+  }
 }
 
 // Whether any ray this frame meets grass (the helper's GRASS and GRASS_STILL instance masks: the sun's rays, the AO's and Path-Traced
@@ -2228,7 +2260,7 @@ void Capture(Context& command, const SceneShader& shader) {
         runtime.last_key = entry->second.key;
         if (known->second.frame != runtime.frame) {
           known->second.frame = runtime.frame;
-          if (runtime.drawn.size() < dlaa_bridge::RT_DRAWN) runtime.drawn.push_back(entry->second.key);
+          AddDrawn(entry->second.key);
         }
         if (traced) {
           Count(CENSUS_SHORT_HITS);
@@ -2259,7 +2291,7 @@ void Capture(Context& command, const SceneShader& shader) {
     return mask_resource;
   };
   bool cut_out = false;
-  // A static mesh's mask counts only where the game's shadow pass alpha-tests its texture (Runtime::cut_out_textures):
+  // A static mesh's mask counts only where the game's shadow pass alpha-tests its texture (CutOutTexture):
   // looked up in the scene's lock below, not a lock of its own (its writer, OnCutOutShadowDraw, is a draw callback on this
   // thread's context too: the same answer); the key takes the mask there, the mask dropped after it when not a cut-out.
   bool cut_out_texture_asked = false;
@@ -2395,7 +2427,7 @@ void Capture(Context& command, const SceneShader& shader) {
   {
     if (!Enabled() || !dlaa_bridge::bridge.ray_tracing) return;
     if (cut_out_texture_asked) {
-      cut_out = runtime.cut_out_textures.contains(read_mask_resource());
+      cut_out = CutOutTexture(read_mask_resource());
     }
     // The mask as kept (a static mesh's only as its cut-out): the key's last value.
     ID3D11ShaderResourceView* const kept_mask = ((cut_out_texture_asked && !cut_out) ? nullptr : mask.Get());
@@ -2455,7 +2487,7 @@ void Capture(Context& command, const SceneShader& shader) {
       if (!placed) {
         if (known->second.frame != runtime.frame) {
           known->second.frame = runtime.frame;
-          if (runtime.drawn.size() < dlaa_bridge::RT_DRAWN) runtime.drawn.push_back(key);
+          AddDrawn(key);
         }
         return;
       }
@@ -2485,7 +2517,9 @@ void Capture(Context& command, const SceneShader& shader) {
       if (!sway && !moving && !corners_wanted && !seen.all_draws && !runtime.camera_moving && seen.instances <= seen.last_instances
           && (key + runtime.frame) % PLACE_TURNS != 0) {
         // Drawn all the same (RT_DRAWN_PLACED: its kept instances stay).
-        if (seen.frame != runtime.frame && runtime.drawn.size() < dlaa_bridge::RT_DRAWN) runtime.drawn.push_back(key);
+        if (seen.frame != runtime.frame) {
+          AddDrawn(key);
+        }
         seen.frame = runtime.frame;
         if (traced) {
           Count(CENSUS_PLACED_RESTED);
@@ -3548,13 +3582,13 @@ void CaptureIndirect(Context& command, const void*) {
       runtime.indirect_probe_frame = runtime.frame;
       D3D11_BUFFER_DESC probe_desc = {};
       if (probe) probe->GetDesc(&probe_desc);
-      if (probe_desc.ByteWidth != desc.ByteWidth || runtime.indirect_probe_buffer != buffer) {
+      if (probe_desc.ByteWidth != desc.ByteWidth || runtime.objects.indirect_probe_source.Get() != buffer) {
         const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
         ComPtr<ID3D11Device> device;
         native->GetDevice(device.GetAddressOf());
         probe.Reset();
         device->CreateBuffer(&staging_desc, nullptr, probe.GetAddressOf());
-        runtime.indirect_probe_buffer = buffer;
+        runtime.objects.indirect_probe_source = buffer;
         runtime.indirect_probe_values.clear();
         runtime.indirect_probe_pending = false;
       }
@@ -3573,13 +3607,13 @@ void CaptureIndirect(Context& command, const void*) {
       }
     }
     const auto first = static_cast<size_t>(arguments.offset / 4);
-    const bool probed = runtime.indirect_probe_buffer == buffer && first + numbers.size() <= runtime.indirect_probe_values.size();
+    const bool probed = runtime.objects.indirect_probe_source.Get() == buffer && first + numbers.size() <= runtime.indirect_probe_values.size();
     if (probed && (runtime.indirect_probe_values[first] == 0 || runtime.indirect_probe_values[first + 1] == 0)) return;
     if (runtime.settings.indirect_counts_later) {
       if (!probed) return;
       std::copy_n(runtime.indirect_probe_values.begin() + first, numbers.size(), numbers.begin());
     } else {
-      if (runtime.indirect_arguments_frame != runtime.frame || runtime.indirect_arguments_buffer != buffer) {
+      if (runtime.indirect_arguments_frame != runtime.frame || runtime.indirect_arguments_buffer.Get() != buffer) {
         runtime.indirect_arguments = frame_trace::ReadBuffer<uint32_t>(native, buffer, 0, desc.ByteWidth / 4);
         runtime.indirect_arguments_buffer = buffer;
         runtime.indirect_arguments_frame = runtime.frame;
@@ -4527,7 +4561,7 @@ inline void OnMapIndices(reshade::api::device* device, reshade::api::resource re
 
 // The scene forgotten (a loading screen, the game's device gone): every mesh captured again, its cluster set made again
 // (the game's index buffers let go now; this frame's sets and compact draws with them: Trace looks their sets up) and its
-// cut-out textures noted again (their addresses come back as other textures, cut out by mistake). runtime.mutex held.
+// cut-out textures noted again. runtime.mutex held.
 inline void ForgetScene() {
   runtime.known.clear();
   runtime.short_keys.clear();
@@ -4537,7 +4571,8 @@ inline void ForgetScene() {
   runtime.cluster_meshes.clear();
   runtime.index_buffer_sets.clear();
   index_buffers_held.store(false, std::memory_order_relaxed);
-  runtime.cut_out_textures.clear();
+  ++runtime.cut_out_scene;
+  runtime.cut_out_textures = 0;
 }
 
 }  // namespace internal
@@ -4567,7 +4602,6 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
       surface_depth->GetResource(resource.GetAddressOf());
       if (objects.surface_depth_resource != resource.Get()) {
         objects.surface_depth.Reset();
-        objects.surface_depth_resource = resource.Get();
         ComPtr<ID3D11Texture2D> texture;
         D3D11_TEXTURE2D_DESC desc = {};
         if (SUCCEEDED(resource.As(&texture))) texture->GetDesc(&desc);
@@ -4586,6 +4620,8 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
         if (format != DXGI_FORMAT_UNKNOWN && desc.SampleDesc.Count == 1) {
           device->CreateShaderResourceView(resource.Get(), &view, objects.surface_depth.GetAddressOf());
         }
+        // Kept only with its view, which holds it: else a later texture at its address would pass for it.
+        objects.surface_depth_resource = (objects.surface_depth ? resource.Get() : nullptr);
       }
       if (objects.surface_depth) {
         {
@@ -4951,6 +4987,9 @@ inline void Update(const Settings& settings) {
   }
   // Capture's depth-stencil view read again next frame: none of the game's held past its frame (a resize's old depth goes).
   runtime.depth_seen = {};
+  runtime.game_ao.Reset();
+  runtime.ambient_off_source.Reset();
+  runtime.indirect_arguments_buffer.Reset();
   internal::light_frame.store((runtime.frame << 1) | uint64_t{settings.local_lights}, std::memory_order_relaxed);
   // The helper started its ray tracing again (a GPU fault or hang removed its device, or a request failed), released its
   // scene after 10 s without a trace (the rays off, a menu) or resumed it after a stall (dlaa_helper main.cpp: the stalled
@@ -5285,7 +5324,7 @@ inline void Update(const Settings& settings) {
     const size_t known_meshes = runtime.known.size();
     const size_t cluster_sets = runtime.cluster_meshes.size();
     const size_t atlas_slices = runtime.atlas_slices.size();
-    const size_t cut_out_textures = runtime.cut_out_textures.size();
+    const size_t cut_out_textures = runtime.cut_out_textures;
     // No line with nothing to let go (the front end before the helper's first trace) and not more often than RELEASE_LINE_MS.
     const bool line = known_meshes + cluster_sets + atlas_slices + cut_out_textures != 0 && tick >= runtime.release_line_tick + internal::RELEASE_LINE_MS;
 #if !defined(_WIN64)
@@ -5614,7 +5653,7 @@ inline bool MarkDrawn(uint64_t key) {
   runtime.scene_frame = runtime.frame;
   if (known->second.frame != runtime.frame) {
     known->second.frame = runtime.frame;
-    if (runtime.drawn.size() < dlaa_bridge::RT_DRAWN) runtime.drawn.push_back(key);
+    internal::AddDrawn(key);
   }
   return true;
 }
@@ -5703,6 +5742,9 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   if (internal::runtime.particle_stream.device.Get() == native) internal::runtime.particle_stream = {};
   // Whichever device's view it is (Capture tests the depth before it prepares a device).
   internal::runtime.depth_seen = {};
+  internal::runtime.game_ao.Reset();
+  internal::runtime.ambient_off_source.Reset();
+  internal::runtime.indirect_arguments_buffer.Reset();
   if (internal::runtime.objects.device.Get() == native) {
     internal::runtime.objects = {};
     internal::runtime.batch_draws.clear();

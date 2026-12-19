@@ -45,8 +45,8 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> BindRaysAo(ID3D11DeviceC
   native->PSGetShaderResources(slot, 1, game_ao.GetAddressOf());
   if (!game_ao) return {};
   auto& runtime = rt_scene::internal::runtime;
-  const std::unique_lock lock(runtime.mutex);
-  if (runtime.combined_frame != runtime.frame || game_ao.Get() != runtime.game_ao || !runtime.objects.combined_srv) return {};
+  const std::shared_lock lock(runtime.mutex);
+  if (runtime.combined_frame != runtime.frame || game_ao != runtime.game_ao || !runtime.objects.combined_srv) return {};
   native->PSSetShaderResources(slot, 1, runtime.objects.combined_srv.GetAddressOf());
   return game_ao;
 }

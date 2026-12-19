@@ -720,7 +720,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
         if (draw.ssao_constants_slot != UINT_MAX) native->CSSetConstantBuffers(1, 1, game_second.GetAddressOf());
         native->CSSetSamplers(0, 1, game_sampler.GetAddressOf());
         runtime.combined_frame = runtime.frame;
-        runtime.game_ao = game_ao.Get();
+        runtime.game_ao = game_ao;
         if (const std::unique_lock probe_lock(ambient_probe.mutex); ambient_probe.wanted) {
           constexpr int RADIUS = 2;
           const int traced_width = static_cast<int>(runtime.traced_size[0]);
@@ -827,7 +827,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
         }
       }
     }
-    if (game_ao && game_ao.Get() == runtime.game_ao && runtime.combined_frame == runtime.frame) {
+    if (game_ao && game_ao == runtime.game_ao && runtime.combined_frame == runtime.frame) {
       native->PSSetShaderResources(draw.ao_slot, 1, objects.combined_srv.GetAddressOf());
     }
   }
@@ -952,12 +952,12 @@ constexpr auto OnPathAmbientDraw = []<typename T, typename Context>(Context& com
     const D3D11_SUBRESOURCE_DATA data = {.pSysMem = ZEROS.data()};
     if (FAILED(objects.device->CreateBuffer(&zeros, &data, objects.no_ambient.GetAddressOf()))) return {};
   }
-  if (runtime.ambient_off_frame != runtime.frame || runtime.ambient_off_source != game_lighting.Get()) {
+  if (runtime.ambient_off_frame != runtime.frame || runtime.ambient_off_source != game_lighting) {
     native->CopyResource(objects.ambient_lighting.Get(), game_lighting.Get());
     const D3D11_BOX cube = {.left = 0, .top = 0, .front = 0, .right = CUBE_BYTES, .bottom = 1, .back = 1};
     native->CopySubresourceRegion(objects.ambient_lighting.Get(), 0, cube_offset, 0, 0, objects.no_ambient.Get(), 0, &cube);
     runtime.ambient_off_frame = runtime.frame;
-    runtime.ambient_off_source = game_lighting.Get();
+    runtime.ambient_off_source = game_lighting;
   }
   native->PSSetConstantBuffers(draw.lighting_slot, 1, objects.ambient_lighting.GetAddressOf());
   runtime.ambient_game_lighting = std::move(game_lighting);
@@ -2029,7 +2029,7 @@ constexpr auto OnCutOutShadowDraw = []<typename Context>(Context& command) -> re
   ComPtr<ID3D11Resource> resource;
   view->GetResource(resource.GetAddressOf());
   const std::unique_lock lock(internal::runtime.mutex);
-  internal::runtime.cut_out_textures.insert(resource.Get());
+  internal::NoteCutOutTexture(resource.Get());
   return {};
 };
 

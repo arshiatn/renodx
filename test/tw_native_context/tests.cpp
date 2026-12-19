@@ -842,7 +842,7 @@ int main() {
     const bool solid_keyed = last_key() == full_key(solid_static.hash, vertices.Get(), false);
     {
       const std::unique_lock lock(runtime.mutex);
-      runtime.cut_out_textures.insert(mask_texture.Get());
+      core::internal::NoteCutOutTexture(mask_texture.Get());
     }
     const core::SceneShader cut_out_static = {.hash = 0x5EED0003, .cut_out_shader = CUT_OUT};
     capture(cut_out_static, full_key(cut_out_static.hash, vertices.Get(), false, mask_view.Get()));
@@ -858,7 +858,7 @@ int main() {
     {
       const std::unique_lock lock(runtime.mutex);
       cut_out_placed_counted = runtime.last_key == cut_out_placed_key && runtime.known[cut_out_placed_key].counted_frame == runtime.frame;
-      runtime.cut_out_textures.clear();
+      ++runtime.cut_out_scene;
     }
     ID3D11ShaderResourceView* const no_view = nullptr;
     immediate->PSSetShaderResources(0, 1, &no_view);
