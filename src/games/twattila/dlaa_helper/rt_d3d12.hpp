@@ -7309,7 +7309,7 @@ class RtScene12 {
           }
           rtxdi = rtxdi && rtxdi_reservoirs_ && rtxdi_offsets_;
           if (rtxdi) {
-            // Written each such frame (WriteNullPathDescriptors nulls them when the cache's pools fail).
+            // Written each such frame (Open's WriteNullPathDescriptors nulls them).
             const D3D12_UNORDERED_ACCESS_VIEW_DESC reservoirs_view = {
                 .Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                 .Buffer = {.NumElements = static_cast<UINT>(rtxdi_reservoirs_->GetDesc().Width / RTXDI_RESERVOIR_BYTES), .StructureByteStride = RTXDI_RESERVOIR_BYTES}};
@@ -9445,7 +9445,13 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_OFFSETS_NULL, Descriptor(DI_OFFSETS));
 #endif
-    if (cache_keys_) return;
+    if (!cache_keys_) {
+      WriteNullCacheDescriptors();
+    }
+  }
+  // The cache's six places alone: after a failed EnsureCache every other view of the heap holds its resource, and lists on
+  // the GPU read them.
+  void WriteNullCacheDescriptors() {
     const D3D12_UNORDERED_ACCESS_VIEW_DESC buffer_written = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                              .Buffer = {.NumElements = 1}};
     for (const auto descriptor : {CACHE_KEYS, CACHE_RADIANCE, CACHE_SUMS, CACHE_ALBEDO, LIGHT_FIT, LIGHT_KEPT}) {
@@ -10266,7 +10272,7 @@ class RtScene12 {
       if (cache_owners_) return true;
     }
     cache_keys_.Reset();
-    WriteNullPathDescriptors();
+    WriteNullCacheDescriptors();
     return false;
   }
 
