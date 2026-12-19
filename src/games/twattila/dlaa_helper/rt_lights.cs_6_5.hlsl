@@ -15,8 +15,9 @@
 // (light_history, in the ambient's parity, its tiles' lists below it as the mask's). The harness at 4K: 16 lights in
 // every pixel's reach 3.80 -> 3.13 ms, 32 lights 6.64 -> 5.17 ms, the bits the same as tracing all once the turns came
 // round. Importance-Sampled Torch Shadows (LIGHT_IMPORTANCE) instead: LIGHT_IMPORTANCE_RAYS lights a pixel, picked by
-// what they give it (ReSTIR DI's candidates: their colour, falloff and angle), stratified with one number a 8 x 8 block
-// (its pixels refresh the same lights); the others keep their bits (dim lights' shadows follow slower). Steady Torch
+// what they give it (ReSTIR DI's candidates: their colour, falloff and angle), stratified with one number a pixel under
+// Ray Reconstruction, else one a 8 x 8 block (its pixels refresh the same lights), as the turns above (R-2015,
+// rt_lights_pixel.hlsli); the others keep their bits (dim lights' shadows follow slower). Steady Torch
 // Shadows (LIGHT_STEADY, helpers 106 on) instead: every light the pixel reaches traced every frame (no turns, picks or kept
 // bits: a still pixel's bits change only with the scene and the lights), hard (helpers 108 on): a bit can't hold a share of
 // a light without noise that moves each frame, and helper106's fixed disk point a pixel was a fixed dither, black dots in
