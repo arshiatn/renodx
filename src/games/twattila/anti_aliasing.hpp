@@ -428,7 +428,8 @@ struct Runtime {
   ComPtr<ID3D11ShaderResourceView> reader_view;
   uint64_t scene_seen_frame = UINT64_MAX;
   bool scene_waits = false;
-  uint32_t size_asks = 0;  // requests for NGX's render sizes without an answer (NGX_SIZE_ASKS)
+  uint32_t size_asks = 0;  // requests of this set the helper answered without NGX's render sizes (NGX_SIZE_ASKS)
+  bool logged_no_mode_size = false;  // NGX has no size for the picked mode (until it has one)
   // The exposure's points: the last noted and those before; the tone mapper drew and none were noted (AutoExposure then).
   std::array<ExposurePoints, 2> points;
   bool no_points = false;
@@ -1635,12 +1636,17 @@ inline bool WantsExposure(const Settings& settings) {
 // The set shared with the helper for the frame's settings; false: not available (yet).
 inline bool PrepareBridge(ID3D11Device* device) {
   const auto& settings = runtime.settings;
-  return dlaa_bridge::Prepare(
+  const bool prepared = dlaa_bridge::Prepare(
       device, runtime.objects.width, runtime.objects.height,
       settings.ray_reconstruction || settings.ray_traced_guides || settings.trace_guides, settings.ray_tracing,
       frame_generation::Format(), settings.ray_traced_reflections, UpscalerOf(settings.method), settings.frame_backend, 0u,
       settings.ray_reconstruction && settings.reflection_distance_hint,
       {.exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points});
+  // A new set (its fence not used yet; another display size or device makes one too): NGX's sizes may be asked for again.
+  if (prepared && dlaa_bridge::bridge.value == 0) {
+    runtime.size_asks = 0;
+  }
+  return prepared;
 }
 
 // The Debug View's Warp Error: the frame's input for the next frame's, in a copy made and kept while that view is on (its
@@ -2120,8 +2126,8 @@ inline bool BeforeToneMap(const Settings& settings) {
          && (!settings.stretched_debug_view || settings.render_scale >= 0.9989469f);
 }
 
-// The feature whose render sizes DLSS's modes take, and how many frames its sizes are asked for before the picked share is
-// drawn instead [OURS: a helper that never answers them would else keep the upscaler off].
+// The feature whose render sizes DLSS's modes take, and how many answers without its sizes a set gets before the picked share
+// is drawn instead [OURS: a helper that never gives them would else keep the upscaler off].
 inline dlaa_bridge::RenderSizesFeature NgxSizesFeature(const Settings& settings) {
   return (settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused) ? dlaa_bridge::RENDER_SIZES_RR : dlaa_bridge::RENDER_SIZES_DLSS;
 }
@@ -2160,7 +2166,9 @@ inline void EvaluateScene(ID3D11DeviceContext* native, ID3D11Texture2D* scene, I
         && runtime.size_asks < NGX_SIZE_ASKS && dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings)).empty()) {
       // Both features' at once: Ray Reconstruction's are known before it is first turned on.
       dlaa_bridge::AskRenderSizes(native, (1u << dlaa_bridge::RENDER_SIZES_DLSS) | (1u << dlaa_bridge::RENDER_SIZES_RR));
-      if (++runtime.size_asks == NGX_SIZE_ASKS) {
+      // Not while the helper still opens (no answer: seconds to minutes after a driver update; the sizes come with it).
+      if (!dlaa_bridge::Opening() && dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings)).empty()
+          && ++runtime.size_asks == NGX_SIZE_ASKS) {
         renodx::utils::log::w("[Total War] Anti-aliasing: NGX gave no render sizes: the picked share of the display is drawn.");
       }
     }
@@ -2540,6 +2548,12 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
     sizes_known = !sizes.empty() || runtime.size_asks >= internal::NGX_SIZE_ASKS;
     if (!sizes.empty() && sizes[*settings.dlss_mode].width != 0) {
       wanted = {sizes[*settings.dlss_mode].width, sizes[*settings.dlss_mode].height};
+      runtime.logged_no_mode_size = false;
+    } else if (!sizes.empty() && !std::exchange(runtime.logged_no_mode_size, true)) {
+      // [NV: DLSS Programming Guide 310.9.16 3.2.1: a mode without a size is not offered.] [OURS: the row cannot grey one
+      // entry, so it is said here and the mode's own share is drawn, never another mode's size.]
+      renodx::utils::log::w(std::format("[Total War] Anti-aliasing: NVIDIA has no size for this DLSS mode at {} x {}: {} x {} is drawn.",
+                                        display_size[0], display_size[1], wanted[0], wanted[1]));
     }
   }
   // After the tone mapper: below 100% once the upscaler ran last frame (a frame without it, a menu, ends the scaling:
