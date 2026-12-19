@@ -98,6 +98,9 @@ struct Settings {
   float ambient_range = 2.f;  // metres
   uint32_t ambient_rays = 2;
   bool ambient_quarter = false;  // a quarter of the rays (one pixel of each 2 x 2 traced a frame, in turn)
+  // Half Resolution (NVIDIA) (R-1994): RTXPT's RT AO form (dlaa_bridge.h RT_SCENE_AO_HALF), from the G-buffer normal
+  // (Host::trace_guides writes the guides before the request) [NV: RTXPT 1.9.0 Shaders/IntroSample/RTAOTrace.hlsl:66].
+  bool ambient_half = false;
   bool ambient_alone = false;    // The sun draws' combine (rt_ambient_combine): the rays in place of the game's AO, not on top
   float sun_softness = graphics_page::SUN_SOFTNESS_DEFAULT;  // the sun's angular radius in degrees (0: hard shadows)
   float light_size = 0.f;     // the local lights' radius (metres) for soft shadows under Ray Reconstruction (bridge v18)
@@ -253,7 +256,6 @@ struct Settings {
   // Maximum: twice the rays, room and particles twice and four times Ultra's.
   uint32_t smoke_quality = 1;
   bool nrd = false;            // Ray Tracing Denoiser: NRD without Ray Reconstruction (dlaa_bridge.h RT_NRD)
-  bool ao_reblur = false;      // AO under Ray Reconstruction: REBLUR, not the history (dlaa_bridge.h RT_AO_REBLUR)
   // Faster AO (Experimental, R-1820): off (the default), NRD's AO reads each AO ray's hit distance (bridge
   // RT_SCENE_AO_HIT_DISTANCE) [NV: NRD.hlsli:55-58, README.md:333-373]; on, the share of rays that escape
   // [OURS: faster (up to 4 ms in forests), slightly darker; ATN 12-11 16:49].
@@ -519,6 +521,10 @@ struct Host {
   // aa_rr_guides: the reflections request's RT_REFLECTION_LOBE_GUIDE, R-2033). False: the G-buffer's roughness.
   // [OURS: per host, as the guide's writer is (dlaa_bridge.h RT_REFLECTION_LOBE_GUIDE gives the reason).]
   bool lobe_roughness_guide = false;
+  // Settings::ambient_half's G-buffer normal: the guides written at the trace point, from the G-buffer the trace's `depth`
+  // belongs to, before the request (null: none; the helper then takes its depth normal, OURS-5: Warhammer III, Rome
+  // Remastered, Divinity 2 / EE, Expeditions Rome, RUSE and Tales of Arise; Ryse and Shogun 2 have no Half).
+  void (*trace_guides)(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth) = nullptr;
   // rt_light_copy's code: Reflections' `light_buffer` as R16G16B16A16F into the helper's R11G11B10F light (Warhammer III,
   // Pharaoh). Empty: only an R11G11B10F light buffer is read (copied as it is).
   std::span<const uint8_t> light_copy;
@@ -4024,10 +4030,16 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     seen.traced_frame = runtime.frame;
     seen.traced_instances = seen.instances;
   }
+  // Half Resolution (NVIDIA)'s normal is the G-buffer's [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66]: this frame's guides before
+  // the request, at every anti-aliasing method (d_r1994 4.2 step 0).
+  if (runtime.settings.ambient_occlusion && runtime.settings.ambient_half && host.trace_guides != nullptr && depth != nullptr) {
+    host.trace_guides(native, depth);
+  }
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
                | (runtime.settings.ambient_occlusion ? dlaa_bridge::RT_AMBIENT_OCCLUSION : 0u)
-               | (runtime.settings.ambient_quarter ? dlaa_bridge::RT_AMBIENT_QUARTER : 0u)
+               // Half with Quarter's bit: older helpers ignore RT_SCENE_AO_HALF and run Quarter [OURS-11].
+               | ((runtime.settings.ambient_quarter || runtime.settings.ambient_half) ? dlaa_bridge::RT_AMBIENT_QUARTER : 0u)
                | (lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u)
                | (runtime.settings.leaf_light ? dlaa_bridge::RT_LEAF_LIGHT : 0u)
                | (runtime.settings.coloured_shadows ? dlaa_bridge::RT_COLOURED_SHADOWS : 0u)
@@ -4042,7 +4054,6 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                | ((lights && lights_in_bounce) ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | ((lights && light_ratio) ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
                | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_RECONSTRUCTED : 0u)
                | (NrdAsked(runtime.settings) ? dlaa_bridge::RT_NRD : 0u)
-               | ((runtime.settings.ao_reblur && dlaa_bridge::bridge.reconstructing) ? dlaa_bridge::RT_AO_REBLUR : 0u)
                | (runtime.settings.start_past ? dlaa_bridge::RT_START_PAST : 0u)
                | (runtime.settings.sheets_unselfed ? dlaa_bridge::RT_SHEETS_UNSELFED : 0u)
                | (runtime.settings.one_at_a_place ? dlaa_bridge::RT_ONE_AT_A_PLACE : 0u)
@@ -4078,7 +4089,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .scene_flags = (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u) | dlaa_bridge::RT_SCENE_LIGHT_BITS
                      | (runtime.settings.tlas_fast_build ? dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD : 0u)
                      | (runtime.settings.grass_shadow_fix ? 0u : dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER)
-                     | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE),
+                     | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE)
+                     | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
+                     | ((runtime.settings.ambient_half && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u),
       .leaf_cutoff = leaf_cutoff,
   };
   part_done(3);
@@ -4886,9 +4899,7 @@ inline void Update(const Settings& settings) {
   if (!(runtime.settings == settings)) runtime.status_log_time = GetTickCount64() + STATUS_LINE_DELAY_MS;
   runtime.settings = settings;
   const bool nrd = internal::NrdAsked(settings);
-  // Path-Traced AO is the Light Bounce's light: with AO under Ray Reconstruction at REBLUR it cleans that too, as RTAO.
-  const bool nrd_path_ambient = settings.ao_reblur && dlaa_bridge::bridge.reconstructing && settings.path_tracing && settings.path_ambient;
-  dlaa_bridge::bridge.nrd_ask_bounce = (nrd || nrd_path_ambient) && settings.light_bounce;
+  dlaa_bridge::bridge.nrd_ask_bounce = nrd && settings.light_bounce;
   dlaa_bridge::bridge.nrd_ask_reflections = nrd && settings.reflections;
   const uint32_t nrd_off = (dlaa_bridge::bridge.shared != nullptr) ? dlaa_bridge::bridge.shared->rt_nrd_off : 0u;
   dlaa_bridge::bridge.nrd_ambient = nrd && settings.ambient_occlusion && (nrd_off & dlaa_bridge::RT_NRD_OFF_AMBIENT) == 0;

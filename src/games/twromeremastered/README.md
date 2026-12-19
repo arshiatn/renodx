@@ -2,6 +2,16 @@
 
 Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastered.addon64`.
 
+### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
+
+- New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's
+  ray-traced AO (RTXPT), one ray for every 2 x 2 pixels (here from the depth's surface directions for now),
+  cleaned over neighbours and frames. Needs the new helper; older helpers run it as Quarter.
+- Removed: **AO under Ray Reconstruction** (`RayTracedAoReblur`): under Ray Reconstruction the AO always keeps Light
+  History, as in NVIDIA's samples (no NRD under Ray Reconstruction). A saved REBLUR is ignored.
+- Changed: **Ray-Traced AO Range** defaults to NVIDIA's 50 m (was 6 m; a row saved at 6 m is cleared once; 6 m and
+  less stay on the row) and goes up to NVIDIA's 200 m (was 10 m; older helpers stop at 100 m).
+
 ### Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game)
 
 - Unchanged here (no Path-Traced Global Illumination): only the hidden Balanced ReSTIR Light row's default (Basic)

@@ -81,6 +81,8 @@ constexpr float LIGHT_BOUNCE_RAYS_DEFAULT = 1.f;
 constexpr float LIGHT_BOUNCE_RESOLUTION_DEFAULT = 0.f;  // full
 constexpr float LIGHT_BOUNCE_RANGE_DEFAULT = 50.f;
 constexpr float PATH_BOUNCES_DEFAULT = 1.f;
+// Ray-Traced AO Range's default, metres: NVIDIA's (R-2000) [NV: RTXPT 1.9.0 SampleUI.h:365 AORadius]. Before: 6 m.
+constexpr float AMBIENT_RANGE_DEFAULT = 50.f;
 
 // The settings as the addon's sliders hold them (in the anti-aliasing section: with DLAA / DLSS).
 struct Sliders {
@@ -127,9 +129,9 @@ struct Sliders {
   float light_range = 0.f;  // metres (0: any distance)
   float game_point_shadows = 0.f;  // Rays Replace Point Light Shadows (games that InstallPointShadowLights)
   float ambient_occlusion = 0.f;  // off, on (Attila: in place of the game's and GT-VBAO)
-  float ambient_range = 6.f;       // metres
+  float ambient_range = AMBIENT_RANGE_DEFAULT;  // metres
   float ambient_rays = 2.f;
-  float ambient_quarter = 0.f;     // 1: a quarter of the rays (faster)
+  float ambient_quarter = 0.f;     // Rate: 0 Every pixel, 1 Quarter (a quarter of the rays), 2 Half Resolution (NVIDIA)
   float fog_shadows = 0.f;  // the fog's (games whose fog InstallFogShadows hooks)
   float local_lights = 1.f;  // with Ray-Traced Shadows; a row only where the game's light draws aren't proven yet
   float micromaps = 1.f;
@@ -139,7 +141,6 @@ struct Sliders {
   float smoke_fast_build = 0.f;  // SmokeFastBuildRow's (every game's graphics page)
   float tlas_fast_build = 0.f;   // TLAS Build (graphics_page.hpp's row): 0 Fast Trace, 1 Fast Build
   float denoiser = 1.f;  // Ray Tracing Denoiser (Attila's page): Built-in, NRD
-  float ao_reblur = 1.f;  // AO under Ray Reconstruction: Light History, REBLUR (games without graphics_page's row keep v34's REBLUR)
   float faster_ao = 0.f;  // Faster AO (graphics_page's row): NRD's AO from the share of escaping rays
   float start_past = 0.f;  // Rays Start Past Hidden Shapes (Bindings::rays_start_past)
   float sheets_unselfed = 1.f;  // Smooth Banner Shadows (Bindings::rays_sheets_unselfed): on (DEBUG44's steps on sails)
@@ -198,7 +199,8 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .ambient_rays = static_cast<uint32_t>(sliders.ambient_rays) * rays_of(sliders.rays_ambient),
       // Effects at Output Resolution: every pixel each frame from one step of 2 down (as many rays on screen as at 100%;
       // with Rays a Pixel the rays make up for it).
-      .ambient_quarter = sliders.ambient_quarter != 0.f && (rays_of(sliders.rays_ambient) > 1u || frame_history::EffectSteps() < 1.f),
+      .ambient_quarter = sliders.ambient_quarter == 1.f && (rays_of(sliders.rays_ambient) > 1u || frame_history::EffectSteps() < 1.f),
+      .ambient_half = sliders.ambient_quarter == 2.f,
       .sun_softness = sliders.sun_softness,
       .light_size = sliders.light_softness,
       .shadow_rays = rays_of(sliders.rays_shadows),
@@ -267,7 +269,6 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .smoke_shadows = sliders.smoke_shadows != 0.f && sliders.sun_shadows != 0.f && dlaa && internal::smoke_shadows_installed,
       .smoke_quality = static_cast<uint32_t>(sliders.smoke_quality),
       .nrd = sliders.denoiser != 0.f,
-      .ao_reblur = sliders.ao_reblur != 0.f,
       .faster_ao = sliders.faster_ao != 0.f,
       .ray_reconstruction = feature_settings::AaSettings(aa).ray_reconstruction,
       .start_past = sliders.start_past != 0.f,
@@ -299,6 +300,8 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   // no surface (Settings::cheap_fog_alone).
   aa->ray_reconstruction = aa->ray_reconstruction && aa->ray_tracing && !internal::CheapFogAlone(settings);
   aa->ray_traced_guides = settings.path_tracing || settings.reflections || settings.specular_occlusion;
+  // Half Resolution (NVIDIA)'s G-buffer normal: the guides at the trace point, at every method (d_r1994 4.2 step 0).
+  aa->trace_guides = settings.ambient_occlusion && settings.ambient_half;
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above.
   light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing,
@@ -326,6 +329,7 @@ inline const Host TW_HOST = {
     },
     .main_view = frame_history::MainViewport,
     .rewrite_guides = anti_aliasing::RewriteGuides,
+    .trace_guides = anti_aliasing::TraceGuides,
 };
 
 namespace internal {
@@ -775,9 +779,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
           const auto camera_texels = read(dlaa_bridge::bridge.rt_sun.texture.Get(), {.left = 1, .top = 0, .front = 0, .right = 2, .bottom = 1, .back = 1});
           const int columns = right - left;
           std::string& text = ambient_probe.text;
-          text = std::format("Rays' AO at the cross: render pixel {},{} of {}x{}, range {:.2f} m (x the game's scale in the request), {} rays a frame, quarter rate {}, in place of the game's AO {}, flags 0x{:X}.\n",
+          text = std::format("Rays' AO at the cross: render pixel {},{} of {}x{}, range {:.2f} m (x the game's scale in the request), {} rays a frame, quarter rate {}, half resolution (NVIDIA) {}, in place of the game's AO {}, flags 0x{:X}.\n",
                              pixel_x, pixel_y, traced_width, traced_height, runtime.settings.ambient_range, runtime.settings.ambient_rays,
-                             runtime.settings.ambient_quarter, runtime.settings.ambient_alone, dlaa_bridge::bridge.shared != nullptr ? dlaa_bridge::bridge.shared->rt_flags : 0u);
+                             runtime.settings.ambient_quarter, runtime.settings.ambient_half, runtime.settings.ambient_alone, dlaa_bridge::bridge.shared != nullptr ? dlaa_bridge::bridge.shared->rt_flags : 0u);
           text += "Each block: the texels around it, the pixel in the middle (fewer at a screen edge). AO 1 is open, 0 black: every ray hit within the range.\n";
           const auto block = [&](const char* title, const std::vector<std::array<float, 4>>& texels, size_t channel) {
             text += std::format("{}:\n", title);
@@ -2257,12 +2261,13 @@ inline renodx::utils::settings::Setting* SmokeFastBuildRow(Sliders* sliders, con
 // Warhammer II); the others get no reflection settings. The Debug View's rows and the profile's button follow it or, shown
 // once it has run, the game's tone mapper hook calling OnTonemapDrawn.
 // `light_bounce_strength`: the Light Bounce's (Lighting), for a note when the effects that replace its trace are on
-// without it (null: none).
+// without it (null: none). `ambient_range_default`: Ray-Traced AO Range's (a host's own: the former overlay's 2 m in
+// Tales of Arise and Expeditions).
 inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* settings, Sliders* sliders,
                            const feature_settings::AaSliders* aa,
                            bool ambient_alone = false, bool reflection_pass = false,
                            const std::string& section = feature_settings::AA_SECTION,
-                           const float* light_bounce_strength = nullptr) {
+                           const float* light_bounce_strength = nullptr, float ambient_range_default = AMBIENT_RANGE_DEFAULT) {
   // These rows saved at an old default (a preset saves every row, hidden ones too), cleared once in every add-on with
   // them under a revision of their own (as graphics_page.hpp's GraphicsPageRevision; before settings::Use). 1: Balanced
   // ReSTIR Light Basic (R-1817); a preset saved at Basic or Raytraced keeps its row (only Off was the old default). Then
@@ -2272,6 +2277,14 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
     return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReuseBalanced", value) && value != 0.f;
   });
   graphics_page::ClearSavedSunSoftness();
+  // 2: Ray-Traced AO Range at NVIDIA's 50 m (R-2000, R-2171): a preset saved at the old default 6 m is cleared, another
+  // value kept; not where the host has its own default (6 m was never its default there).
+  if (ambient_range_default == AMBIENT_RANGE_DEFAULT) {
+    graphics_page::ClearSavedRows(2, {"RayTracedAORange"}, "RayTracingRowsRevision", [](const std::string& preset) {
+      float value = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedAORange", value) && value != 6.f;
+    });
+  }
   const auto dlaa_on = [aa] { return feature_settings::Upscaling(*aa); };
   // Turned on: the Light Bounce (Lighting) on with them when it was off (they trace its light: without it they did
   // nothing, ATN 2026-10-28).
@@ -2661,12 +2674,13 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
       new renodx::utils::settings::Setting{
           .key = "RayTracedAORange",
           .binding = &sliders->ambient_range,
-          .default_value = 6.f,
+          .default_value = ambient_range_default,
           .label = "Ray-Traced AO Range",
           .section = section,
           .tooltip = "How far its rays look for something in the way.",
           .min = 0.5f,
-          .max = 10.f,
+          // NVIDIA's slider's top, the helper's clamp (older helpers: 100 m) [NV: RTXPT 1.9.0 IntroSample/IntroSampleUI.cpp:405].
+          .max = 200.f,
           .format = "%.1f m",
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f; },
       },
@@ -2686,13 +2700,15 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
       new renodx::utils::settings::Setting{
           .key = "RayTracedAOQuarter",
           .binding = &sliders->ambient_quarter,
-          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
           .default_value = 0.f,
           .label = "Ray-Traced AO Rate",
           .section = section,
           .tooltip = "Quarter: one pixel of each 2 x 2 traced a frame, in turn (a quarter of the rays; the upscaler\n"
-                     "smooth it over frames). Faster, a little softer at edges.",
-          .labels = {"Every pixel", "Quarter"},
+                     "smooth it over frames). Faster, a little softer at edges.\n"
+                     "Half Resolution (NVIDIA): NVIDIA's ray-traced AO, one ray for every 2 x 2 pixels, cleaned over\n"
+                     "neighbours and frames.",
+          .labels = {"Every pixel", "Quarter", "Half Resolution (NVIDIA)"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f; },
       },
       new renodx::utils::settings::Setting{
@@ -3143,6 +3159,17 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "(next to the game's exe). Turn the effects on, press, then move the camera over the map.",
           .is_enabled = dlaa_on,
           .on_change = [] { StartProfile(); },
+          .is_visible = [reflection_pass] { return reflection_pass || internal::debug_view_drawn.load(); },
+      },
+      // G-1 (d_r1994 9): anti_aliasing::ArmGuidesCheck.
+      new renodx::utils::settings::Setting{
+          .value_type = renodx::utils::settings::SettingValueType::BUTTON,
+          .label = "Check AO Guides (One Frame)",
+          .section = section,
+          .tooltip = "With Ray-Traced AO at Half Resolution (NVIDIA): checks one frame that its surface directions\n"
+                     "match the ones Ray Reconstruction gets. The result goes to the log.",
+          .is_enabled = dlaa_on,
+          .on_change = anti_aliasing::ArmGuidesCheck,
           .is_visible = [reflection_pass] { return reflection_pass || internal::debug_view_drawn.load(); },
       },
   });

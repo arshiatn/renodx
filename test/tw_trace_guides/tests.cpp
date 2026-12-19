@@ -1,0 +1,575 @@
+// R-1994 A1 (d_r1994_rtao_1217 rev 2.3: 4.2 step 0, S5, S6; 9 G-1): anti_aliasing.hpp's kept G-buffer, the guides at the
+// trace point (TraceGuides), the sun light draws' write after it, G-1, and dlaa_bridge TraceScene leaving rt_guides as it
+// was. On WARP (run.ps1 -Warp) or the GPU (a shared ticket of tools\tw's GPU lock) at 3840 x 2160: the real
+// anti_aliasing Update / OnSunDraw / OnCopyResource / TraceGuides / ArmGuidesCheck and dlaa_bridge TraceScene over a mock
+// command list, the bridge's guides as plain textures and a fake helper thread. run.ps1 builds it twice: this tree
+// (TW_TRACE_GUIDES_NEW: every part) and the base's src (634f4893e: part T5 alone). Bars set before any data (12-18 09:4x):
+// K1 the keep: the frame's first main-view one-sample sun light draw keeps its four G-buffer views and channel 4's texture
+//    under a temporal method with no guides reader (no Ray Reconstruction, no paths); a later draw that frame keeps nothing
+//    new.
+// K2 S5: under SMAA with Settings::main_focal (the sun draws watched) the same keep, and no camera noted that frame;
+//    without main_focal (not watched, anti_aliasing.hpp OnSunDraw's first test) none.
+// K3 the one-sample and main-view tests: a 4-sample depth, or a depth not at the display's size: no keep.
+// K4 the release: held over a present after a frame that kept them; gone (kept_depth 0) after a frame without a sun draw.
+// T2 the trace point: the game's copy of channel 4 this frame (OnCopyResource), TraceGuides on the copy: the bridge's four
+//    guides' FNV-1a digests equal WriteGuides' from this frame's G-buffer into scratch textures; guides_frame this frame,
+//    sun_guides_frame not; a sun draw after it without a guides reader writes nothing (digests unchanged).
+// T3 refusals (digests unchanged, guides_frame not this frame): no copy this frame (last frame's); a texture not copied
+//    from channel 4; a copy from another texture; trace_guides off; the kept views released. One log line until a write.
+// T3b a trace at a sun light draw (channel 4 itself, after the keep): written, sun_guides_frame this frame.
+// T3c (A1 + H1 Opus check M2, bar set 12-18 11:1x before its data) a trace on channel 4 itself before this frame's keep
+//    (rt_scene's sun draws registered first: Rome 2, Thrones, Troy, Pharaoh, WH1 / WH2; Rome 2's AO pass reads the sun
+//    draws' own depth copy), the frame before kept: written from the kept views (digests = WriteGuides' of this frame's
+//    G-buffer), guides_frame this frame, sun_guides_frame not; under Ray Reconstruction the keep's sun draw then writes
+//    again (digests unchanged, sun_guides_frame this frame). Two frames after a keep: refused (kept_depth 0).
+// T4 the decal: the G-buffer's channel 1 changed after the trace point: under Ray Reconstruction the sun draw writes again
+//    (digests = WriteGuides' of the changed G-buffer); without a reader it does not (the trace point's stay).
+// T5 the off path (both builds): Ray-Traced AO off, 6 frames each with its own G-buffer, Ray Reconstruction on in frames
+//    1-4 and off in 5-6; after each frame's sun draw the bridge's four digests as "T5 frame k: ..." lines; run.ps1: the new
+//    build's lines equal the base's. Control C5 (the new build's "control" mode): frame 3's channel 1 with one texel
+//    inverted: that line differs from the base's, the other five equal.
+// G1 G-1: armed, a trace-point write, then the frame's first sun draw: the control's line "differ (valid)" and "PASS";
+//    with a decal between: the control valid and "FAIL"; the game's channel 1 unchanged by the check (digest); with
+//    trace_guides off: the "needs" line, nothing armed; a frame traced at its sun draw: "nothing to check".
+// R1 (R-1994 H1 read MUST-1): a TraceScene request leaves rt_guides as it was (0 and 1: Coloured Shadows read the last
+//    bounce / reflections request's value) and carries RT_SCENE_AO_HALF | RT_SCENE_AO_GUIDES in rt_scene_flags as sent
+//    (run.ps1's static bar: rt_core sets RT_SCENE_AO_GUIDES only with Half and this frame's guides).
+// tests.exe [control]: the exit code is the failures' count (0: all passed).
+#include <windows.h>
+
+#include <d3d11_4.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "../tw_device.hpp"
+#include "src/games/twattila/anti_aliasing.hpp"
+#include "test/tw_particle_history/mock_reshade.hpp"
+
+extern "C" __declspec(dllexport) const char* const NAME = "Trace guides test";
+
+static std::vector<std::string> log_lines;
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { log_lines.emplace_back(message); }
+
+namespace {
+
+using Microsoft::WRL::ComPtr;
+namespace aa = twattila::anti_aliasing;
+namespace bridge_ns = twattila::dlaa_bridge;
+
+int failures = 0;
+#define CHECK(bar, x) do { if (!(x)) { std::printf("FAIL %s line %d: %s\n", bar, __LINE__, #x); ++failures; } } while (false)
+
+constexpr UINT W = 3840;
+constexpr UINT H = 2160;
+ComPtr<ID3D11Device> device;
+ComPtr<ID3D11DeviceContext> context;
+
+ComPtr<ID3D11Texture2D> Texture(UINT width, UINT height, DXGI_FORMAT format, UINT bind, UINT samples = 1) {
+  const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = format,
+                                     .SampleDesc = {.Count = samples}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind};
+  ComPtr<ID3D11Texture2D> texture;
+  if (FAILED(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()))) return nullptr;
+  return texture;
+}
+
+ComPtr<ID3D11ShaderResourceView> View(ID3D11Texture2D* texture, DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  const D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {
+      .Format = format,
+      .ViewDimension = (desc.SampleDesc.Count > 1) ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D,
+      .Texture2D = {.MostDetailedMip = 0, .MipLevels = 1}};
+  ComPtr<ID3D11ShaderResourceView> view;
+  device->CreateShaderResourceView(texture, (format == DXGI_FORMAT_UNKNOWN) ? nullptr : &view_desc, view.GetAddressOf());
+  return view;
+}
+
+// A depth-stencil texture as the game's channel 4 (R24G8, f44), its read-only depth view (the sun draws bind it beside
+// its shader view) and its shader view.
+struct Depth {
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11DepthStencilView> dsv;
+  ComPtr<ID3D11ShaderResourceView> srv;
+};
+
+Depth MakeDepth(UINT width, UINT height, UINT samples = 1) {
+  Depth depth;
+  depth.texture = Texture(width, height, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, samples);
+  if (!depth.texture) return depth;
+  const D3D11_DEPTH_STENCIL_VIEW_DESC dsv_desc = {
+      .Format = DXGI_FORMAT_D24_UNORM_S8_UINT,
+      .ViewDimension = (samples > 1) ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D,
+      .Flags = D3D11_DSV_READ_ONLY_DEPTH | D3D11_DSV_READ_ONLY_STENCIL};
+  device->CreateDepthStencilView(depth.texture.Get(), &dsv_desc, depth.dsv.GetAddressOf());
+  depth.srv = View(depth.texture.Get(), DXGI_FORMAT_R24_UNORM_X8_TYPELESS);
+  return depth;
+}
+
+// The G-buffer: channels 1-3 (B8G8R8A8, f87, as Attila's) and channel 4.
+struct GBuffer {
+  std::array<ComPtr<ID3D11Texture2D>, 3> colour;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> views;
+  Depth depth;
+  std::array<ID3D11ShaderResourceView*, 4> Bound() const { return {views[0].Get(), views[1].Get(), views[2].Get(), depth.srv.Get()}; }
+};
+
+GBuffer MakeGBuffer() {
+  GBuffer gbuffer;
+  for (size_t index = 0; index < 3; ++index) {
+    gbuffer.colour[index] = Texture(W, H, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    if (gbuffer.colour[index]) gbuffer.views[index] = View(gbuffer.colour[index].Get());
+  }
+  gbuffer.depth = MakeDepth(W, H);
+  return gbuffer;
+}
+
+// Channels 1-3 with `seed`'s pattern (channel 1's xyz a normal x 0.5 + 0.5, its alpha gloss; channel 3's alpha no flags).
+void Fill(const GBuffer& gbuffer, uint32_t seed) {
+  std::vector<uint32_t> texels(size_t{W} * H);
+  for (size_t channel = 0; channel < 3; ++channel) {
+    for (UINT y = 0; y < H; ++y) {
+      for (UINT x = 0; x < W; ++x) {
+        uint32_t value = (x * 73856093u) ^ (y * 19349663u) ^ (seed * 83492791u) ^ (static_cast<uint32_t>(channel) * 2654435761u);
+        value ^= value >> 13;
+        value *= 0x5bd1e995u;
+        value ^= value >> 15;
+        if (channel == 2) value &= 0x00FFFFFFu;
+        texels[size_t{y} * W + x] = value;
+      }
+    }
+    context->UpdateSubresource(gbuffer.colour[channel].Get(), 0, nullptr, texels.data(), W * 4, 0);
+  }
+}
+
+// One texel of channel 1 inverted at (x, y): a decal's write (T4, G1) or C5's change.
+void Invert(const GBuffer& gbuffer, UINT x, UINT y) {
+  const D3D11_BOX box = {.left = x, .top = y, .front = 0, .right = x + 1, .bottom = y + 1, .back = 1};
+  const D3D11_TEXTURE2D_DESC staging_desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_B8G8R8A8_UNORM,
+                                             .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+  ComPtr<ID3D11Texture2D> staging;
+  device->CreateTexture2D(&staging_desc, nullptr, staging.GetAddressOf());
+  context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, gbuffer.colour[0].Get(), 0, &box);
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  uint32_t texel = 0;
+  if (SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+    std::memcpy(&texel, mapped.pData, 4);
+    context->Unmap(staging.Get(), 0);
+  }
+  texel = ~texel;
+  context->UpdateSubresource(gbuffer.colour[0].Get(), 0, &box, &texel, 4, 4);
+}
+
+// FNV-1a 64 over each row's texels (`bytes` a texel).
+uint64_t Digest(ID3D11Texture2D* texture, UINT bytes) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  desc.MiscFlags = 0;
+  ComPtr<ID3D11Texture2D> staging;
+  if (FAILED(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) return 0;
+  context->CopyResource(staging.Get(), texture);
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return 0;
+  uint64_t digest = 0xcbf29ce484222325ull;
+  for (UINT y = 0; y < desc.Height; ++y) {
+    const auto* row = static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch);
+    for (size_t index = 0; index < size_t{desc.Width} * bytes; ++index) digest = (digest ^ row[index]) * 0x100000001b3ull;
+  }
+  context->Unmap(staging.Get(), 0);
+  return digest;
+}
+
+// The guides' four textures (the bridge's formats: RGBA8, RGBA8, RGBA16F, R8) and UAVs.
+struct Guides {
+  std::array<ComPtr<ID3D11Texture2D>, 4> textures;
+  std::array<ComPtr<ID3D11UnorderedAccessView>, 4> uavs;
+};
+
+constexpr std::array<DXGI_FORMAT, 4> GUIDE_FORMATS = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+                                                      DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM};
+constexpr std::array<UINT, 4> GUIDE_BYTES = {4, 4, 8, 1};
+
+Guides MakeGuides() {
+  Guides guides;
+  for (size_t index = 0; index < 4; ++index) {
+    guides.textures[index] = Texture(W, H, GUIDE_FORMATS[index], D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE);
+    if (guides.textures[index]) device->CreateUnorderedAccessView(guides.textures[index].Get(), nullptr, guides.uavs[index].GetAddressOf());
+  }
+  return guides;
+}
+
+using Digests = std::array<uint64_t, 4>;
+
+Digests DigestsOf(const std::array<ID3D11Texture2D*, 4>& textures) {
+  Digests digests = {};
+  for (size_t index = 0; index < 4; ++index) digests[index] = Digest(textures[index], GUIDE_BYTES[index]);
+  return digests;
+}
+
+Digests BridgeDigests() {
+  auto& bridge = bridge_ns::bridge;
+  return DigestsOf({bridge.diffuse_albedo.texture.Get(), bridge.specular_albedo.texture.Get(), bridge.normals.texture.Get(),
+                    bridge.roughness.texture.Get()});
+}
+
+void Clear(const Guides& guides) {
+  constexpr std::array<UINT, 4> ZERO = {};
+  for (const auto& uav : guides.uavs) context->ClearUnorderedAccessViewUint(uav.Get(), ZERO.data());
+}
+
+void ClearBridge() {
+  auto& bridge = bridge_ns::bridge;
+  constexpr std::array<UINT, 4> ZERO = {};
+  for (auto* uav : {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(), bridge.roughness.uav.Get()}) {
+    context->ClearUnorderedAccessViewUint(uav, ZERO.data());
+  }
+}
+
+bool LogHas(size_t from, const char* text) {
+  for (size_t index = from; index < log_lines.size(); ++index) {
+    if (log_lines[index].find(text) != std::string::npos) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  const bool control = argc > 1 && std::string(argv[1]) == "control";
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                               device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
+    std::printf("FAIL setup: no D3D11 device\n");
+    return 1;
+  }
+  mock::Device mock_device;
+  mock_device.native = device;
+  mock_device.back_buffer.type = reshade::api::resource_type::texture_2d;
+  mock_device.back_buffer.texture.width = W;
+  mock_device.back_buffer.texture.height = H;
+  mock::CommandList commands;
+  commands.owner = &mock_device;
+  commands.native = context;
+  mock::Swapchain swapchain;
+  swapchain.owner = &mock_device;
+
+  // The main view's camera: its buffer (the sun draws' b0) and the upload the camera watch noted.
+  const std::array<float, 4 * 36> camera_values = {};
+  const D3D11_BUFFER_DESC camera_desc = {.ByteWidth = sizeof(camera_values), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_SUBRESOURCE_DATA camera_data = {.pSysMem = camera_values.data()};
+  ComPtr<ID3D11Buffer> camera;
+  device->CreateBuffer(&camera_desc, &camera_data, camera.GetAddressOf());
+  aa::internal::Camera main_camera = {.valid = true};
+  for (size_t index = 0; index < 4; ++index) {
+    main_camera.view_projection[index * 5] = 1.f;
+    main_camera.inverse_view_projection[index * 5] = 1.f;
+    main_camera.projection[index * 5] = 1.f;
+    main_camera.inverse_projection[index * 5] = 1.f;
+  }
+  main_camera.position = {0.f, 0.f, -5.f};
+
+  // The bridge's guides as plain textures (Prepare's formats).
+  auto& bridge = bridge_ns::bridge;
+  const Guides bridge_guides = MakeGuides();
+  bridge.width = W;
+  bridge.height = H;
+  bridge.guides = true;
+  bridge.diffuse_albedo = {.texture = bridge_guides.textures[0], .uav = bridge_guides.uavs[0]};
+  bridge.specular_albedo = {.texture = bridge_guides.textures[1], .uav = bridge_guides.uavs[1]};
+  bridge.normals = {.texture = bridge_guides.textures[2], .uav = bridge_guides.uavs[2]};
+  bridge.roughness = {.texture = bridge_guides.textures[3], .uav = bridge_guides.uavs[3]};
+  ClearBridge();
+
+  const GBuffer gbuffer = MakeGBuffer();
+  const Depth copy = MakeDepth(W, H);
+  const Depth other = MakeDepth(W, H);
+  if (!gbuffer.depth.dsv || !gbuffer.depth.srv || !copy.srv || !other.srv || !camera || !bridge_guides.uavs[3]) {
+    std::printf("FAIL setup: the test's textures\n");
+    return 1;
+  }
+  auto& runtime = aa::internal::runtime;
+  static const twattila::light_bounce::SunDraw SUN = {.gbuffer_slot = 0, .camera_slot = 0};
+
+  // A present: anti_aliasing's Update with these settings, the camera upload noted again (Update forgets it unwatched).
+  const auto present = [&](const aa::Settings& settings) {
+    aa::Update(&swapchain, settings);
+    const std::unique_lock lock(runtime.mutex);
+    runtime.uploads.clear();
+    runtime.uploads.push_back({.buffer = camera.Get(), .camera = main_camera});
+  };
+  // A sun light draw with this depth-stencil view and these G-buffer views bound.
+  const auto sun_draw = [&](ID3D11DepthStencilView* dsv, const std::array<ID3D11ShaderResourceView*, 4>& views) {
+    context->OMSetRenderTargets(0, nullptr, dsv);
+    context->PSSetShaderResources(0, 4, views.data());
+    context->PSSetConstantBuffers(0, 1, camera.GetAddressOf());
+    renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
+        .cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &SUN};
+    aa::internal::OnSunDraw.template operator()<twattila::light_bounce::SunDraw>(command);
+    constexpr std::array<ID3D11ShaderResourceView*, 4> NONE = {};
+    context->PSSetShaderResources(0, 4, NONE.data());
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+  };
+  const aa::Settings dlaa = {.method = aa::Method::DLAA};
+  present(dlaa);
+  if (!aa::internal::PrepareDevice(device.Get())) {
+    std::printf("FAIL setup: anti_aliasing's objects\n");
+    return 1;
+  }
+
+  // T5 (both builds): the off path.
+  for (uint32_t frame = 1; frame <= 6; ++frame) {
+    present({.method = aa::Method::DLAA, .ray_reconstruction = frame <= 4});
+    Fill(gbuffer, 100 + frame);
+    if (control && frame == 3) Invert(gbuffer, 1234, 567);
+#ifdef TW_TRACE_GUIDES_NEW
+    aa::internal::OnCopyResource(&commands, {reinterpret_cast<uint64_t>(gbuffer.depth.texture.Get())},
+                                 {reinterpret_cast<uint64_t>(copy.texture.Get())});
+    aa::TraceGuides(context.Get(), copy.srv.Get());  // Ray-Traced AO off: nothing
+#endif
+    sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+    const Digests digests = BridgeDigests();
+    std::printf("T5 frame %u: %016llx %016llx %016llx %016llx\n", frame, digests[0], digests[1], digests[2], digests[3]);
+  }
+#ifdef TW_TRACE_GUIDES_NEW
+  if (control) {
+    std::printf("control mode: T5 alone\n");
+    return failures;
+  }
+  const Guides scratch = MakeGuides();
+  const std::array<ID3D11UnorderedAccessView*, 4> scratch_uavs = {scratch.uavs[0].Get(), scratch.uavs[1].Get(), scratch.uavs[2].Get(),
+                                                                  scratch.uavs[3].Get()};
+  // WriteGuides' guides from the G-buffer as it is now, into the scratch textures.
+  const auto reference = [&] {
+    Clear(scratch);
+    aa::internal::WriteGuides(context.Get(), {gbuffer.views[0].Get(), gbuffer.views[1].Get(), gbuffer.views[2].Get()}, nullptr, &scratch_uavs);
+    return DigestsOf({scratch.textures[0].Get(), scratch.textures[1].Get(), scratch.textures[2].Get(), scratch.textures[3].Get()});
+  };
+  const auto copy_depth = [&](ID3D11Texture2D* source, ID3D11Texture2D* destination) {
+    context->CopyResource(destination, source);
+    aa::internal::OnCopyResource(&commands, {reinterpret_cast<uint64_t>(source)}, {reinterpret_cast<uint64_t>(destination)});
+  };
+  const auto kept_views = [&] {
+    return std::array<ID3D11ShaderResourceView*, 4>{runtime.guides_gbuffer[0].Get(), runtime.guides_gbuffer[1].Get(),
+                                                    runtime.guides_gbuffer[2].Get(), runtime.guides_gbuffer[3].Get()};
+  };
+  const auto kept_depth = [] { return aa::internal::kept_depth.load(); };
+  const auto depth_id = reinterpret_cast<uintptr_t>(gbuffer.depth.texture.Get());
+  const aa::Settings half = {.method = aa::Method::DLAA, .trace_guides = true};
+  const aa::Settings half_rr = {.method = aa::Method::DLAA, .ray_reconstruction = true, .trace_guides = true};
+
+  // K1.
+  present(dlaa);
+  ClearBridge();
+  const Digests zeros = BridgeDigests();
+  sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+  CHECK("K1", kept_views() == gbuffer.Bound() && runtime.gbuffer_frame == runtime.frame && kept_depth() == depth_id);
+  CHECK("K1", runtime.objects.guides_frame != runtime.frame && BridgeDigests() == zeros);
+  sun_draw(other.dsv.Get(), {gbuffer.views[0].Get(), gbuffer.views[1].Get(), gbuffer.views[2].Get(), other.srv.Get()});
+  CHECK("K1", kept_views() == gbuffer.Bound() && kept_depth() == depth_id);
+  // K4: held over the present.
+  present(dlaa);
+  CHECK("K4", kept_views() == gbuffer.Bound() && kept_depth() == depth_id && runtime.gbuffer_frame + 1 == runtime.frame);
+  // K4: a frame without a sun draw, then the present: released.
+  present(dlaa);
+  CHECK("K4", runtime.guides_gbuffer[0] == nullptr && runtime.guides_gbuffer[3] == nullptr && kept_depth() == 0);
+  // K2: SMAA with main_focal (watched): kept, no camera noted.
+  present({.method = aa::Method::SMAA, .main_focal = true});
+  const uint64_t camera_frame = runtime.camera_frame;
+  sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+  CHECK("K2", kept_views() == gbuffer.Bound() && runtime.gbuffer_frame == runtime.frame && runtime.camera_frame == camera_frame);
+  // K2: SMAA, not watched: none.
+  present({.method = aa::Method::SMAA});
+  present({.method = aa::Method::SMAA});
+  sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+  CHECK("K2", runtime.gbuffer_frame != runtime.frame && runtime.guides_gbuffer[0] == nullptr);
+  // K3: two samples, or not the display's size: none.
+  {
+    const Depth msaa = MakeDepth(W, H, 4);
+    const Depth half_size = MakeDepth(W / 2, H / 2);
+    CHECK("setup", msaa.dsv != nullptr && half_size.dsv != nullptr);
+    present(dlaa);
+    present(dlaa);
+    sun_draw(msaa.dsv.Get(), gbuffer.Bound());
+    CHECK("K3", runtime.gbuffer_frame != runtime.frame);
+    sun_draw(half_size.dsv.Get(), gbuffer.Bound());
+    CHECK("K3", runtime.gbuffer_frame != runtime.frame);
+  }
+
+  // T2: frame A keeps; frame B's AO pass reads the game's copy.
+  present(half);
+  sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+  present(half);
+  Fill(gbuffer, 7);
+  ClearBridge();
+  copy_depth(gbuffer.depth.texture.Get(), copy.texture.Get());
+  aa::TraceGuides(context.Get(), copy.srv.Get());
+  const Digests frame_b = reference();
+  CHECK("T2", BridgeDigests() == frame_b && runtime.objects.guides_frame == runtime.frame && runtime.objects.sun_guides_frame != runtime.frame);
+  CHECK("T2", aa::GuidesWritten());
+  sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+  CHECK("T2", BridgeDigests() == frame_b && runtime.objects.sun_guides_frame != runtime.frame);
+
+  // T3: last frame's copy, an uncopied texture, a copy from another texture, trace_guides off, the views released.
+  {
+    const size_t logged = log_lines.size();
+    present(half);
+    Fill(gbuffer, 8);
+    aa::TraceGuides(context.Get(), copy.srv.Get());
+    CHECK("T3", BridgeDigests() == frame_b && runtime.objects.guides_frame != runtime.frame);
+    copy_depth(gbuffer.depth.texture.Get(), copy.texture.Get());
+    aa::TraceGuides(context.Get(), other.srv.Get());
+    CHECK("T3", BridgeDigests() == frame_b && runtime.objects.guides_frame != runtime.frame);
+    size_t lines = 0;
+    for (size_t index = logged; index < log_lines.size(); ++index) {
+      lines += (log_lines[index].find("is not the kept G-buffer's") != std::string::npos) ? 1 : 0;
+    }
+    CHECK("T3", lines == 1);
+    // Each case's frame after a frame that kept the G-buffer (its sun draw at the end, after the case).
+    ClearBridge();
+    const Digests cleared = BridgeDigests();
+    sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+    present(half);
+    CHECK("T3", kept_depth() == depth_id);
+    copy_depth(other.texture.Get(), copy.texture.Get());
+    aa::TraceGuides(context.Get(), copy.srv.Get());
+    CHECK("T3", BridgeDigests() == cleared && runtime.objects.guides_frame != runtime.frame);
+    sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+    present(dlaa);
+    CHECK("T3", kept_depth() == depth_id);
+    copy_depth(gbuffer.depth.texture.Get(), copy.texture.Get());
+    aa::TraceGuides(context.Get(), copy.srv.Get());
+    CHECK("T3", BridgeDigests() == cleared && runtime.objects.guides_frame != runtime.frame);
+    present(half);  // the frame before kept nothing (no sun draw): released
+    copy_depth(gbuffer.depth.texture.Get(), copy.texture.Get());
+    aa::TraceGuides(context.Get(), copy.srv.Get());
+    CHECK("T3", BridgeDigests() == cleared && runtime.objects.guides_frame != runtime.frame && kept_depth() == 0);
+  }
+  // T3b: a trace at the sun draw, after the keep.
+  present(half);
+  Fill(gbuffer, 9);
+  sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+  aa::TraceGuides(context.Get(), gbuffer.depth.srv.Get());
+  CHECK("T3b", BridgeDigests() == reference() && runtime.objects.sun_guides_frame == runtime.frame);
+  // T3c: a trace on channel 4 before this frame's keep (T3b's frame kept), under Ray Reconstruction; then two frames on.
+  present(half_rr);
+  Fill(gbuffer, 14);
+  ClearBridge();
+  aa::TraceGuides(context.Get(), gbuffer.depth.srv.Get());
+  const Digests before_keep = reference();
+  CHECK("T3c", BridgeDigests() == before_keep && runtime.objects.guides_frame == runtime.frame
+                   && runtime.objects.sun_guides_frame != runtime.frame && runtime.gbuffer_frame + 1 == runtime.frame);
+  sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+  CHECK("T3c", BridgeDigests() == before_keep && runtime.objects.sun_guides_frame == runtime.frame);
+  present(half);
+  present(half);
+  ClearBridge();
+  {
+    const Digests cleared = BridgeDigests();
+    aa::TraceGuides(context.Get(), gbuffer.depth.srv.Get());
+    CHECK("T3c", BridgeDigests() == cleared && runtime.objects.guides_frame != runtime.frame && kept_depth() == 0);
+  }
+  sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());  // T4's frame before keeps
+
+  // T4: the decal after the trace point, with Ray Reconstruction and without.
+  for (const bool reconstruction : {true, false}) {
+    present(reconstruction ? half_rr : half);
+    Fill(gbuffer, reconstruction ? 10 : 11);
+    copy_depth(gbuffer.depth.texture.Get(), copy.texture.Get());
+    aa::TraceGuides(context.Get(), copy.srv.Get());
+    const Digests traced = reference();
+    CHECK("T4", BridgeDigests() == traced);
+    Invert(gbuffer, 2000, 1000);
+    sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+    const Digests decal = reference();
+    CHECK("T4", decal[2] != traced[2]);
+    if (reconstruction) {
+      CHECK("T4", BridgeDigests() == decal && runtime.objects.sun_guides_frame == runtime.frame);
+    } else {
+      CHECK("T4", BridgeDigests() == traced && runtime.objects.sun_guides_frame != runtime.frame);
+    }
+  }
+
+  // G1.
+  for (const bool decal : {false, true}) {
+    present(half);
+    Fill(gbuffer, decal ? 13 : 12);
+    aa::ArmGuidesCheck();
+    copy_depth(gbuffer.depth.texture.Get(), copy.texture.Get());
+    aa::TraceGuides(context.Get(), copy.srv.Get());
+    CHECK("G1", runtime.guides_check_frame == runtime.frame);
+    if (decal) Invert(gbuffer, 3000, 2000);
+    const uint64_t normal_before = Digest(gbuffer.colour[0].Get(), 4);
+    const size_t logged = log_lines.size();
+    sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+    CHECK("G1", LogHas(logged, "differ (valid)") && !LogHas(logged, "VOID"));
+    CHECK("G1", decal ? (LogHas(logged, ": FAIL (") && !LogHas(logged, ": PASS (")) : (LogHas(logged, ": PASS (") && !LogHas(logged, ": FAIL (")));
+    CHECK("G1", Digest(gbuffer.colour[0].Get(), 4) == normal_before && runtime.guides_check_frame == UINT64_MAX);
+    for (size_t index = logged; index < log_lines.size(); ++index) std::printf("  log: %s\n", log_lines[index].c_str());
+  }
+  {
+    present(dlaa);
+    const size_t logged = log_lines.size();
+    aa::ArmGuidesCheck();
+    CHECK("G1", LogHas(logged, "needs Ray-Traced AO at Half Resolution (NVIDIA)") && !runtime.guides_check_armed);
+    present(half);
+    aa::ArmGuidesCheck();
+    sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+    aa::TraceGuides(context.Get(), gbuffer.depth.srv.Get());
+    CHECK("G1", LogHas(logged, "nothing to check") && !runtime.guides_check_armed && runtime.guides_check_frame == UINT64_MAX);
+  }
+
+  // R1: TraceScene over a fake helper (the bounce test's: it answers each request at once, never steady).
+  {
+    static bridge_ns::Shared shared = {};
+    shared.ready = 1;
+    bridge.shared = &shared;
+    bridge.ray_tracing = true;
+    bridge.request = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    bridge.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    bridge.process = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ComPtr<ID3D11Device5> device5;
+    CHECK("setup", SUCCEEDED(device.As(&device5))
+                       && SUCCEEDED(device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(bridge.fence.GetAddressOf()))));
+    std::atomic<bool> stop = false;
+    std::thread helper([&] {
+      while (!stop.load()) {
+        if (WaitForSingleObject(bridge.request, 50) != WAIT_OBJECT_0) continue;
+        shared.evaluated = 1;
+        shared.done_value = shared.value;
+        SetEvent(bridge.done);
+      }
+    });
+    constexpr uint32_t HALF_FLAGS = bridge_ns::RT_SCENE_AO_HALF | bridge_ns::RT_SCENE_AO_GUIDES;
+    for (const uint32_t before : {0u, 1u}) {
+      for (const uint32_t flags : {0u, HALF_FLAGS}) {
+        shared.rt_guides = before;
+        const bool answered = bridge_ns::TraceScene(context.Get(), {.scene_flags = flags});
+        CHECK("R1", answered && shared.rt_guides == before && shared.rt_scene_flags == flags);
+        std::printf("  R1 rt_guides before %u, scene flags 0x%X: rt_guides %u, rt_scene_flags 0x%X (answered %d)\n", before, flags,
+                    shared.rt_guides, shared.rt_scene_flags, answered ? 1 : 0);
+      }
+    }
+    stop.store(true);
+    helper.join();
+    bridge.shared = nullptr;
+  }
+#endif
+  std::printf(failures == 0 ? "TRACE GUIDES (%s): ALL PASSED\n" : "TRACE GUIDES (%s): %d FAILED\n",
+#ifdef TW_TRACE_GUIDES_NEW
+              control ? "new, control" : "new",
+#else
+              "base",
+#endif
+              failures);
+  return failures;
+}

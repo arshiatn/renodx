@@ -2989,14 +2989,13 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
   erase({"AntiAliasingQuality", "AntiAliasingExtraSharpness", "AntiAliasingTaaStrength", "AntiAliasingSharpening", "AntiAliasingObjectMotion",
          "AntiAliasingDebugView"});
   // The rays (talesofarise_dlss/rt_shadows.hpp: sun shadows, AO, the bounce light and its paths, reflections, specular
-  // occlusion); not the light bounce's resolution (its own).
+  // occlusion), the AO's range at the former overlay's 2 m; not the light bounce's resolution (its own).
   twattila::rt_scene::AppendSettings(settings, &rt_sliders, &aa_sliders, false, true, twattila::feature_settings::AA_SECTION,
-                                     &gi_rows.light_bounce_strength);
+                                     &gi_rows.light_bounce_strength, 2.f);
   erase({"RayTracedLightBounceResolution"});
   for (Setting* setting : *settings) {
-    // The former overlay's defaults and ranges: preset M, the AO's 2 m, 1-8 bounce rays a pixel (1).
+    // The former overlay's defaults and ranges: preset M, 1-8 bounce rays a pixel (1).
     if (setting->key == "AntiAliasingDlaaPreset") setting->default_value = 1.f;
-    if (setting->key == "RayTracedAORange") setting->default_value = 2.f;
     if (setting->key == "RayTracedLightBounceRays") {
       setting->default_value = 1.f;
       setting->max = 8.f;
@@ -3059,12 +3058,14 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
                                        "RayTracingRaysPaths", "RayTracedColouredShadows", "RayTracedLeafLight", "RayTracedAOQuarter",
                                        "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedReuseLean", "RayTracedReuseNear",
                                        "RayTracedReuseBalanced", "RayTracedBounceHistory", "RayTracedReflectionSamples",
-                                       "RayTracedReflectionReuse", "RayTracingDenoiser", "RayTracedAoReblur", "RayTracedFasterAo", "RayTracedLeafMicromaps",
+                                       "RayTracedReflectionReuse", "RayTracingDenoiser", "RayTracedFasterAo", "RayTracedLeafMicromaps",
                                        "RayTracedGpuMicromaps", "RayTracedFastLeafShadows", "RayTracedDebugView", "RayTracedSceneTest",
                                        "RayTracedDebugLog", "RayTracedGrassShadowFix", "RayTracedPathShortRange"}) {
       if (setting->key == key) setting->is_visible = [] { return false; };
     }
-    if (setting->key.empty() && setting->label == "Record Ray Tracing Profile (30 s)") setting->is_visible = [] { return false; };
+    if (setting->key.empty() && (setting->label == "Record Ray Tracing Profile (30 s)" || setting->label == "Check AO Guides (One Frame)")) {
+      setting->is_visible = [] { return false; };
+    }
   }
   // This game's own rows after the page's row `anchor` (its key, else its label), in its section, shown with it.
   const auto insert_after = [settings](std::string_view anchor, Setting* row) {

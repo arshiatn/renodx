@@ -1,5 +1,18 @@
 # A Total War Saga: TROY (RenoDX HDR, ATN)
 
+### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
+
+- New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's
+  ray-traced AO (RTXPT), one ray for every 2 x 2 pixels from the scene's own surface directions, cleaned over
+  neighbours and frames. Needs the new helper; older helpers run it as Quarter.
+- New: **Check AO Guides (One Frame)** (a test button): with Half Resolution (NVIDIA), checks one frame that its
+  surface directions match the ones Ray Reconstruction gets; the result goes to ReShade's log.
+- Removed: **AO under Ray Reconstruction** (`RayTracedAoReblur`): under Ray Reconstruction the AO always keeps Light
+  History, as in NVIDIA's samples (no NRD under Ray Reconstruction). A saved REBLUR is ignored.
+- Changed: **Ray-Traced AO Range** defaults to NVIDIA's 50 m (was 6 m; a row saved at 6 m is cleared once; 6 m and
+  less stay on the row) and goes up to NVIDIA's 200 m (was 10 m; older helpers stop at 100 m). Path-Traced AO looks
+  as far for what blocks its sky (at most the Light Bounce's range).
+
 ### Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game)
 
 - Changed: Balanced ReSTIR Light (Experimental) is now Basic by default and in the RT/PT preset: Path Tracing's

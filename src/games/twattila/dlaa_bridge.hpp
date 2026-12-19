@@ -231,8 +231,8 @@ struct Bridge {
   // helper's paths square it back (RT_PATH_COLOR_SQUARE_ROOT).
   bool color_square_root = false;
   // The Denoiser setting at NRD: which signals are asked for it, and which the helper denoises by it (asked, and it has
-  // not said otherwise: rt_nrd_off), the addon's own denoisers off those. Under Ray Reconstruction only the AO, with its row
-  // at REBLUR: RT_AO_REBLUR for RTAO, and Path-Traced AO's Light Bounce is asked for it (rt_core.hpp).
+  // not said otherwise: rt_nrd_off), the addon's own denoisers off those. None under Ray Reconstruction (R-1994: NVIDIA runs
+  // no NRD under it, NRD-Sample NRDSample.cpp:3888).
   bool nrd_ask_bounce = false;
   bool nrd_ask_reflections = false;
   bool nrd_ambient = false;

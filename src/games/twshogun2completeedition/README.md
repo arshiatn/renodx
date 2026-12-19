@@ -1,5 +1,10 @@
 # RenoDX — Total War: SHOGUN 2 Complete Edition (DX11)
 
+### AO under Ray Reconstruction removed (2026-12-18; built only, not run in game)
+
+- Removed: **AO under Ray Reconstruction** (`RayTracedAoReblur`): under Ray Reconstruction the AO always keeps Light
+  History, as in NVIDIA's samples (no NRD under Ray Reconstruction). A saved REBLUR is ignored.
+
 ### Radiance cache depth and Bounce history check (2026-12-15; built only, not run in game)
 
 - New: **Radiance cache depth (Experimental)** (`RayTracedSharcDepth`; 2 / 3; default 2), with SHaRC radiance cache:

@@ -1847,13 +1847,12 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings,
   twattila::feature_settings::AppendAa(settings, &aa_sliders, true, true);
   erase({"AntiAliasingQuality", "AntiAliasingExtraSharpness", "AntiAliasingTaaStrength", "AntiAliasingSharpening", "AntiAliasingObjectMotion"});
   // The rays (ray_tracing.hpp: sun shadows, AO, the light bounce at its resolution and its paths, reflections, specular
-  // occlusion).
+  // occlusion), the AO's range at the former overlay's 2 m.
   twattila::rt_scene::AppendSettings(settings, &rt_sliders, &aa_sliders, false, true, twattila::feature_settings::AA_SECTION,
-                                     &gi_rows.light_bounce_strength);
+                                     &gi_rows.light_bounce_strength, 2.f);
   for (Setting* setting : *settings) {
-    // The former overlay's AO range; leaf micromaps (the helper's opacity micromaps over the game's cut-out masks) as the
-    // former add-on ran: off (no run of this game has shown them yet).
-    if (setting->key == "RayTracedAORange") setting->default_value = 2.f;
+    // Leaf micromaps (the helper's opacity micromaps over the game's cut-out masks) as the former add-on ran: off (no run
+    // of this game has shown them yet).
     if (setting->key == "RayTracedLeafMicromaps" || setting->key == "RayTracedGpuMicromaps") setting->default_value = 0.f;
     if (setting->key == "AntiAliasingDebugView") setting->labels = {"Off", "Motion Vectors"};
   }

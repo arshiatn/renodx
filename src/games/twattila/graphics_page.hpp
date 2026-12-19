@@ -1451,23 +1451,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .labels = {"Built-in", "NRD"},
         .is_visible = [more_rt_rows, reconstructing] { return more_rt_rows() && !reconstructing(); },
     });
-    page.Add(new Setting{
-        .key = "RayTracedAoReblur",
-        .binding = &b.rt->ao_reblur,
-        .value_type = SettingValueType::INTEGER,
-        .default_value = 0.f,
-        .label = "AO under Ray Reconstruction",
-        .section = section,
-        .tooltip = "Light History: the AO keeps a little of its last frames, Ray Reconstruction cleans the rest.\n"
-                   "REBLUR: NVIDIA's denoiser cleans it first: steadier when moving, uses more memory, can darken corners.",
-        .labels = {"Light History", "REBLUR"},
-        .is_visible = [more_rt_rows, reconstructing, b] {
-          return more_rt_rows() && reconstructing()
-                 && (b.rt->ambient_occlusion != 0.f || (b.rt->path_ambient != 0.f && b.rt->light_bounce == 2.f));
-        },
-    });
-    // NRD's AO only (Ray Tracing Denoiser NRD without Ray Reconstruction, or REBLUR under it), never with Path-Traced AO
-    // (SettingsOf turns the rays' AO off): rt_core.hpp Settings::faster_ao.
+    // NRD's AO only (Ray Tracing Denoiser NRD without Ray Reconstruction: NVIDIA runs no NRD under it, R-1994), never with
+    // Path-Traced AO (SettingsOf turns the rays' AO off): rt_core.hpp Settings::faster_ao.
     page.Add(new Setting{
         .key = "RayTracedFasterAo",
         .binding = &b.rt->faster_ao,
@@ -1478,7 +1463,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .tooltip = "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.",
         .labels = {"Off", "On"},
         .is_visible = [more_rt_rows, reconstructing, b] {
-          return more_rt_rows() && (reconstructing() ? b.rt->ao_reblur != 0.f : b.rt->denoiser != 0.f) && AoMethodOf(b) == AO_RAYS;
+          return more_rt_rows() && !reconstructing() && b.rt->denoiser != 0.f && AoMethodOf(b) == AO_RAYS;
         },
     });
     page.Take({.match = "RayTracedLeafMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps (Leaves)", .dxr12 = true});
@@ -1511,6 +1496,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedDebugView", .section = section, .shown = more_rt_rows});
     page.Take({.match = "RayTracedSceneTest", .section = section, .shown = more_rt_rows});
     page.Take({.match = "Record Ray Tracing Profile (30 s)", .section = section, .shown = more_rt_rows});
+    page.Take({.match = "Check AO Guides (One Frame)", .section = section, .shown = more_rt_rows});
     page.Take({.match = "Time Each Pass (One Frame)", .section = section, .shown = more_rt_rows, .only_some_games = true});
     page.Take({.match = "RayTracedDebugLog", .section = section, .shown = more_rt_rows});
     if (b.pixel_trace != nullptr) {

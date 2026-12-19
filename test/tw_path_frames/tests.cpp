@@ -16,8 +16,9 @@
 //    CONTROL: the rule before kept the run, and the new scene never learned (grey far bounce, no sky).
 // 6. NRD's asks (rt_core.hpp NrdAsked: the trace's RT_NRD; Update's bounce, reflections and AO asks) under Ray
 //    Reconstruction (Settings::ray_reconstruction, R-639): before a set's first evaluation answers (dlaa_bridge Release
-//    to Evaluate) none, AO REBLUR with Path-Traced AO too, so the helper makes no NRD that frame (the addon's own filters
-//    take it); RR running: none (AO REBLUR: the paths' bounce, as before); RR refused: all; the fog's shadows alone: asked
+//    to Evaluate) none, with Path-Traced AO too, so the helper makes no NRD that frame (the addon's own filters take it);
+//    RR running: none, with Path-Traced AO too (R-1994: no NRD under RR, AO under Ray Reconstruction removed);
+//    RR refused: all; the fog's shadows alone: asked
 //    (no RR there, rt_scene.hpp Configure); DLSS / DLAA without RR: all, before and after the answer; no upscaler (the
 //    hosts' nrd off): none. CONTROL: the rule before (nrd && !reconstructing) asked NRD at that first frame.
 #include <array>
@@ -137,20 +138,19 @@ int main() {
   const twattila::rt_scene::Settings dlss = {.sun_shadows = true, .ambient_occlusion = true, .light_bounce = true, .reflections = true, .nrd = true};
   twattila::rt_scene::Settings rr = dlss;
   rr.ray_reconstruction = true;
-  twattila::rt_scene::Settings rr_reblur = rr;
-  rr_reblur.path_tracing = true;
-  rr_reblur.path_ambient = true;
-  rr_reblur.ao_reblur = true;
+  twattila::rt_scene::Settings rr_paths = rr;
+  rr_paths.path_tracing = true;
+  rr_paths.path_ambient = true;
   bridge.reconstruction_answered = true;
   bridge.reconstructing = true;
   dlaa::Release();
   CHECK(!bridge.reconstruction_answered && !bridge.reconstructing);
-  CHECK(asks(rr) == NONE && asks(rr_reblur) == NONE);
+  CHECK(asks(rr) == NONE && asks(rr_paths) == NONE);
   CHECK(rr.nrd && !bridge.reconstructing);  // CONTROL: the rule before asked NRD at this frame
   bridge.reconstruction_answered = true;
   bridge.reconstructing = true;
   CHECK(asks(rr) == NONE);
-  CHECK(asks(rr_reblur) == (Asks{false, true, false, false}));
+  CHECK(asks(rr_paths) == NONE);
   bridge.reconstructing = false;
   CHECK(asks(rr) == ALL);
   dlaa::Release();
@@ -162,8 +162,8 @@ int main() {
   no_upscaler.nrd = false;
   CHECK(asks(no_upscaler) == NONE);
   dlaa::Release();
-  std::printf("6 a set's first traced frame under Ray Reconstruction: no NRD asked (with AO REBLUR too; CONTROL the rule before: "
-              "asked); RR running: none (AO REBLUR: the paths' bounce); RR refused: all; DLSS / DLAA without RR: all; no upscaler: "
-              "none\nPASS\n");
+  std::printf("6 a set's first traced frame under Ray Reconstruction: no NRD asked (with Path-Traced AO too; CONTROL the rule "
+              "before: asked); RR running: none (with Path-Traced AO too); RR refused: all; DLSS / DLAA without RR: all; no "
+              "upscaler: none\nPASS\n");
   return 0;
 }
