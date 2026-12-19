@@ -8,7 +8,8 @@ SHA-256 go to --out (bytes.tsv).
 
   python -I -B bytes.py --out <scratch folder> [--base <commit>] [--change ao_bitmask.ps_5_0.hlsl,...]
 
---base: default the branch's merge base: of the main branches on origin, the one with the fewest commits since.
+--base: default the branch's merge base: of the main branches on origin, the one with the fewest commits since. On a main
+branch itself that is HEAD: nothing is compared, which is no PASS (exit code 3): name the commit before the change.
 --control (the must-fails). filter: one number of the shipped filter changed in this tree's copy; the gate has to name the
 filter's shaders and no others. dxc: a file of the helper's dxc shaders counted as changed; the list must not pass."""
 import argparse
@@ -184,6 +185,9 @@ def main():
         caught = bool(differ) and names <= {"ao_denoise.ps_5_0.hlsl", "ao_denoise01.ps_5_0.hlsl"} and not failed
         print(f"{'PASS' if caught else 'FAIL'} CONTROL: one number of the shipped filter changed, {len(differ)} shaders named")
         return 0 if caught else 1
+    if passed and not reached and not added:
+        print(f"NOTHING COMPARED: no shader reaches a file changed since {arguments.base}; name the commit before the change with --base")
+        return 3
     print(f"{'PASS' if passed else 'FAIL'} byte list: {len(reached)} shaders compiled twice, {len(differ)} differ, {len(reached) - len(differ) - len(failed)} equal")
     return 0 if passed else 1
 

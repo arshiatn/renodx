@@ -161,17 +161,22 @@ std::vector<Texel> Read(const Texture& source, UINT left, UINT top, UINT width, 
 
 std::vector<Texel> Read(const Texture& source) { return Read(source, 0, 0, source.width, source.height); }
 
+std::vector<char> ReadPass(const std::string& path) {
+  std::ifstream file(path, std::ios::binary);
+  std::vector<char> code = {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  if (code.empty()) {
+    std::printf("FAIL setup: no %s\n", path.c_str());
+    std::exit(1);
+  }
+  return code;
+}
+
 ComPtr<ID3D11PixelShader> LoadShader(const std::string& arm, const char* name) {
   static std::map<std::string, ComPtr<ID3D11PixelShader>> loaded;
   const std::string path = arms_root + "\\" + arm + "\\" + name + ".cso";
   auto& shader = loaded[path];
   if (!shader) {
-    std::ifstream file(path, std::ios::binary);
-    const std::vector<char> code = {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-    if (code.empty()) {
-      std::printf("FAIL setup: no %s\n", path.c_str());
-      std::exit(1);
-    }
+    const std::vector<char> code = ReadPass(path);
     Require(device->CreatePixelShader(code.data(), code.size(), nullptr, &shader), path.c_str());
   }
   return shader;
@@ -1073,9 +1078,20 @@ void TestSignal() {
   const Size size = SizeOf(1, 1, false);
   const Signal control = RunSignal("C-sigma", size, ONE_THING, 0.8);
   Check(control.ratio > 0.11, "CONTROL B3 the clamp at mean +- 1 sigma of the filtered AO: a swing of %.3f keeps %.3f", control.swing, control.ratio);
+  // A window that never moves the history leaves RTXPT's 0.9 history's own gain, and of any signal over the 6 turns that is
+  // at most its first harmonic's, 0.1 / |1 - 0.9 e^(-i pi / 3)| = 0.105: the bar of one thing above. The unfiltered AO's
+  // window is wide enough for that where the 16 texels see two or three things; the filtered AO's is not (N-C, the control).
   for (const char* arm : {"N", "N-C", "N-CU"}) {
     const Signal two = RunSignal(arm, size, TWO_THINGS, 0.8);
     const Signal three = RunSignal(arm, size, THREE_THINGS, 0.8);
+    if (std::strcmp(arm, "N-CU") == 0) {
+      Check(two.ratio <= 0.11 && three.ratio <= 0.11, "B3 six turns over two and three things, arm N-CU: a swing of %.3f keeps %.3f, one of %.3f keeps %.3f (bar 0.11)", two.swing, two.ratio,
+            three.swing, three.ratio);
+      continue;
+    }
+    if (std::strcmp(arm, "N-C") == 0) {
+      Check(three.ratio > 0.11, "CONTROL B3 six turns over three things, the window of the filtered AO (arm N-C): a swing of %.3f keeps %.3f", three.swing, three.ratio);
+    }
     std::printf("     B3 reported, no bar, arm %s: a swing of %.3f keeps %.3f, one of %.3f keeps %.3f\n", arm, two.swing, two.ratio, three.swing, three.ratio);
   }
 }
@@ -1183,6 +1199,30 @@ void TestLine() {
 
 // One frame on a history whose every texel tells its place.
 void TestMotion() {
+  // Both projections of a point and the motion between them as `precise` instructions (D3D11.3 functional spec 22.3.2):
+  // WARP never refactors, so only the code can tell that a driver must not either.
+  for (const char* pass : {"ao_resolve", "ao_upsample"}) {
+    const std::vector<char> code = ReadPass(arms_root + "\\N\\" + pass + ".cso");
+    ComPtr<ID3DBlob> listing;
+    Require(D3DDisassemble(code.data(), code.size(), 0, nullptr, &listing), pass);
+    std::istringstream lines(std::string(static_cast<const char*>(listing->GetBufferPointer()), listing->GetBufferSize()));
+    size_t projections = 0, divisions = 0, loose = 0;
+    bool inside = false;
+    for (std::string line; std::getline(lines, line);) {
+      inside = inside || line.find("cb11[0]") != std::string::npos;
+      if (!inside) continue;
+      std::istringstream words(line);
+      std::string operation;
+      words >> operation;
+      projections += operation == "dp4";
+      divisions += operation == "div";
+      const bool rounds = operation == "dp4" || operation == "div" || operation == "add" || operation == "mul" || operation == "mad";
+      loose += rounds && line.find("[precise") == std::string::npos;
+      if (line.find("cb11[9]") != std::string::npos) break;
+    }
+    Check(projections >= 12 && divisions >= 2 && loose == 0, "B3 the motion's code, arm N's %s: %zu dp4 and %zu div, %zu instructions a driver may fuse (bar 0)", pass, projections, divisions, loose);
+  }
+
   constexpr std::array<UINT, 4> BOX = {1300, 700, 260, 180};  // left, top, width, height: where the box is now
   constexpr std::array<int, 2> MOVED = {-7, 3};                // previous - current, in pixels
   constexpr double BOX_PLANE = 15.0;

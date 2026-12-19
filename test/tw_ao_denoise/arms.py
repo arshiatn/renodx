@@ -67,6 +67,8 @@ def arm(name, note, defines, scales="4/3", still=False, rr=False, blur=0):
     straight = rr and "AO_ARM_WHITE_DISTANCE" not in switches
     still = still or hilbert  # XeGTAO's noise turns only "when TAA is available"
     history = not rr and not still
+    if full_history and not history:
+        raise ValueError(f"arm {name}: AO_ARM_HISTORY_FULL has the upsample load the full-size history, which no pass of an arm without a history draws")
 
     if straight:
         passes = STRAIGHT
@@ -147,8 +149,8 @@ HEADER = """\
 # scales: the game's size over the AO's (ssao_scale) the arm runs at in NR11's cells (1 Full, 4/3 3/4, 2 Half).
 # passes, in order: <shader>:<inputs>><target>@<size>. ao: width = ceil(full / scale); full: the game's size. old / new: the last frame's
 #   and this frame's history. A: the AO as the light reads it (the game's blur after it where game_blur is 1). A target other than A holds
-#   (AO, distance): R16G16F, the histories in history_format. First frame: the histories cleared to 0, ao_history 0. N-0, X and every
-#   arm without a history (history_size none): ao_history 0 in every frame.
+#   (AO, distance): R16G16F, the histories in history_format. First frame: the histories cleared to 0, ao_history 0; after it 1, for every arm
+#   alike: one without a history (history_size none: N-0, X) binds no t42, which reads 0: this frame's AO alone.
 # Every pass: a draw over the target with SV_Position, b0 = the game's camera_VS_PS, b1 = ssao_resolve_PS, t0 = the depth, s0 = point with
 #   clamped addresses, b13 = shader_injection (shared.h) with ssao_frame, ssao_temporal, ssao_denoise and ssao_scale as the row says.
 # Fixed for every arm: ssao_radius 12.5, ssao_thickness 0.1, ssao_auto_thickness 1, ssao_quality 2 (32 steps a side), ssao_directions 0 (one),

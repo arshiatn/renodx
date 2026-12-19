@@ -26,6 +26,9 @@ MUTANTS = [
     ("X with a 3 x 3 that closes at no edge", XEGTAO, "#if AO_ARM_OPEN_EDGES\n", "#if 1\n", "X", "intel", "arm X"),
     ("N-U's history at any weight", DENOISE, "#define AO_HISTORY_WEIGHT 0.01f", "#define AO_HISTORY_WEIGHT 0.f", "N-U", "still", "arm N-U"),
     ("the filter without its own value to fall back on", DENOISE, "(sum.y > 0.f) ? (sum.x / sum.y) : center.x", "sum.x / sum.y", "N,N-M", "view", "arm N"),
+    ("N-CU's window from the filtered AO", SSAO, "#define AO_WINDOW_LOAD(texel) t_ao_unfiltered.Load(int3(texel, 0))",
+     "#define AO_WINDOW_LOAD(texel) t_ao_input.Load(int3(texel, 0))", "N-CU", "signal", "arm N-CU"),
+    ("the motion without `precise`", SSAO, "  precise float2 motion = 0.f;", "  float2 motion = 0.f;", "N", "motion", "arm N's"),
     ("the history read where the pixel is, not where it was", SSAO, "history.previous_point = full_point + motion;", "history.previous_point = full_point;", "N,N-F", "moving", "arm N"),
 ]
 
