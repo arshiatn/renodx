@@ -21,7 +21,8 @@
 //   6 bumpy normals (Full scalar vs Quarter scalar and Quarter + SH, printed); guards: rgb0 0, huge g, back-facing pixel
 //     normals, grazing light (the gain cap), a thin pole in front of the lit wall (the trace exact at n0); the _ms
 //     prepare and apply on a 4x G-buffer.
-//   7 pixel normals almost 90 degrees off the texels': no pixel of the apply black or no number.
+//   7 item 3 at pixel normals almost 90 degrees off the texels', at its bar; CONTROLS: the apply with the weighted
+//     normals' sum not divided first, with and without a bound of 1e-12 on the weight.
 //   t (alone, not V1): on the hardware GPU each pass' time at 3840 x 2160, the build before's and the row off / on.
 // tests.exe <repository> <before root> [items] (the before root: each add-on's shaders that include Light Bounce files
 // built before, <root>\<game>\*.cso; items: which to run, e.g. 24, all by default)
@@ -1343,11 +1344,16 @@ void UniformSky(const Passes& on) {
   }
 }
 
-// Item 7: pixel normals with a cosine of 0 to 0.05 to the texels' normal (a normal map's, steep). A window texel's weight
-// is its 8th power: under 1e-19 (a cosine of 0.004) the square of the weighted normals' sum is below the least float D3D
-// keeps, its normalize no number, and the gain's clamp makes that 0: a black pixel in a uniform sky.
+// Item 7: the uniform sky at pixel normals with a cosine of 0 to 0.05 to the texels' normal (a normal map's, steep),
+// against (1 + cos t) / 2 at item 3's bar. A window texel's weight is the cosine's 8th power: under 1e-19 (a cosine of
+// 0.004) the square of the weighted normals' sum is below the least float D3D keeps, its normalize no number, and the
+// gain's clamp makes that 0, a black pixel (control 1); a bound of 1e-12 on the weight gives every pixel under a cosine
+// of 0.024-0.034 the bounce as without the direction, 1 (control 2). The shader's own bound, 1e-30, leaves such pixels
+// under a cosine of (1e-30 / 0.46)^(1/8) = 1.96e-4 at most (0.46: one texel 1.5 texels away each way, the others off the
+// steep pixel's plane): 1 passes there too.
 void SteepNormals(const Passes& on) {
-  std::printf("\n== 7. Pixel normals 0-2.9 degrees short of 90 off the texels', Quarter\n");
+  std::printf("\n== 7. Uniform sky, pixel normals 0-2.9 degrees short of 90 off the texels', Quarter\n");
+  constexpr double BOUNDED = 2e-4;
   std::vector<V3> normals(size_t{WIDTH} * HEIGHT);
   for (size_t i = 0; i < normals.size(); ++i) {
     const double cosine = 0.05 * static_cast<double>((i * 7919) % normals.size()) / static_cast<double>(normals.size());
@@ -1364,15 +1370,61 @@ void SteepNormals(const Passes& on) {
   std::vector<std::array<float, 4>> moments;
   for (const V3& n0 : TexelNormals(chain)) moments.push_back(Float4(n0 * 0.5, 0.5));
   Inject(&chain, on, light, moments, 0.f, 1);
-  ApplyStep(chain, on, false);
-  size_t broken = 0;
-  size_t dark = 0;
-  for (const auto& pixel : ReadFloats(chain.output)) {
-    const bool finite = std::isfinite(pixel[0]) && std::isfinite(pixel[1]) && std::isfinite(pixel[2]);
-    broken += finite ? 0 : 1;
-    dark += (finite && pixel[0] <= 0.f) ? 1 : 0;
+  std::string apply;
+  for (const char character : ReadFile(Attila("light_bounce_apply.hlsli"))) {
+    if (character != '\r') apply += character;
   }
-  Verdict(broken == 0 && dark == 0, "  %zu pixels no number, %zu without light (bar 0, 0)", broken, dark);
+  const auto with = [&](std::initializer_list<std::pair<const char*, const char*>> texts) -> ComPtr<ID3D11PixelShader> {
+    std::string text = "#include \"./light_bounce.hlsli\"\n" + apply;
+    for (const auto& [now, then] : texts) {
+      const size_t at = text.find(now);
+      if (at == std::string::npos) return nullptr;
+      text.replace(at, std::strlen(now), then);
+    }
+    return PixelShader(Compile(text, "light_bounce_apply", repository + "\\src\\games\\twattila", {{"LIGHT_BOUNCE_DIRECTIONAL", "1"}}, "ps_5_0"));
+  };
+  constexpr std::pair<const char*, const char*> SUM = {"normalize(sh.trace_normal / sh.weight)", "normalize(sh.trace_normal)"};
+  struct Case {
+    const char* name;
+    ComPtr<ID3D11PixelShader> apply;
+    bool right;
+  };
+  const std::array<Case, 3> cases = {{{"the apply", on.apply, true},
+                                      {"CONTROL 1, the sum's normalize", with({SUM, {"sh.weight > 1e-30f", "sh.weight > 0.f"}}), false},
+                                      {"CONTROL 2, with the weight above 1e-12", with({SUM, {"sh.weight > 1e-30f", "sh.weight > 1e-12f"}}), false}}};
+  for (const auto& [name, shader, right] : cases) {
+    if (!shader) {
+      Verdict(false, "  %s: not built", name);
+      continue;
+    }
+    Passes passes = on;
+    passes.apply = shader;
+    ApplyStep(chain, passes, false);
+    const auto output = ReadFloats(chain.output);
+    double most = 0;
+    size_t off = 0;
+    size_t black = 0;
+    size_t bounded = 0;
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      for (UINT x = 0; x < WIDTH; ++x) {
+        const size_t i = (size_t{y} * WIDTH) + x;
+        const double cosine = Dot(Facing(ToView(normals[i]), Position(chain.camera, x, y, 0.25)), V3{0, 0, -1});
+        const double expected = (cosine > 0) ? (1 + cosine) / 2 : 1;
+        const double light_here = Luminance(output[i]);
+        double error = std::abs(light_here - expected) / expected;
+        if (std::abs(cosine) < BOUNDED && std::abs(light_here - 1) <= 2e-3) {
+          error = 0;
+          ++bounded;
+        }
+        // Not a number: not within the bar either.
+        off += (error <= 2e-3) ? 0 : 1;
+        black += (light_here > 0) ? 0 : 1;
+        if (std::isfinite(error)) most = std::max(most, error);
+      }
+    }
+    Verdict((off == 0) == right, "  %s: %zu of %zu pixels off (1 + cos t) / 2 by more than 2e-3 (bar 0%s), at most %.2e; %zu black, %zu within %.1e of 90 degrees at 1",
+            name, off, output.size(), right ? "" : ", must fail", most, black, bounded, BOUNDED);
+  }
 }
 
 // Item 4's configurations: the scalar (the row off) without / with the denoiser; ZH3 + memo without / with it at each

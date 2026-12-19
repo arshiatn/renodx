@@ -134,16 +134,17 @@ void main(float4 v0 : SV_Position0,
   [branch]
   if (!(kept.a > 0.f)) kept = BounceWindowSum(first, last, at, distance, false, scale, position, normal, facing, sh);
   float3 bounce = (kept.a > 0.f) ? (kept.rgb / kept.a) : 0.f;
-  // Directional: at the pixel's normal (`facing`). Not below 1e-12: with taps almost 90 degrees off it the square of their
-  // trace normals' sum underflowed, and its normalize made a black pixel (test/tw_bounce_sh item 7).
+  // Directional: at the pixel's normal (`facing`). With taps almost 90 degrees off it the sums are tiny: each divided by
+  // the weight first (the square of the trace normals' own sum underflowed, its normalize made a black pixel:
+  // test/tw_bounce_sh item 7). [OURS: below 1e-30 the sums themselves leave the float's range; the bounce as without it.]
   [branch]
-  if (BOUNCE_DIRECTIONAL && sh.weight > 1e-12f) {
+  if (BOUNCE_DIRECTIONAL && sh.weight > 1e-30f) {
     const float y0 = sh.y0 / sh.weight;
     const float4 g_w = sh.sh / sh.weight;
     // Each texel's own value at the pixel's normal; their blend pinned at their mean trace normal (each within 90 degrees
     // of the pixel's: never 0), then taken to it.
     const float sharp = y0 - g_w.w + dot(g_w.xyz, facing) + sh.zonal_at_pixel / sh.weight;
-    const BitmaskShLight pinned = BitmaskShPinned(g_w.xyz, sh.zonal / sh.weight, normalize(sh.trace_normal));
+    const BitmaskShLight pinned = BitmaskShPinned(g_w.xyz, sh.zonal / sh.weight, normalize(sh.trace_normal / sh.weight));
     const float smooth = BitmaskShEvaluate(y0, float4(pinned.g, pinned.w), pinned.zonal, facing);
     // Against their own Y0 (the same weights: Y(n) / Y0, the design's gain), on the window's light.
     bounce *= clamp(lerp(smooth, sharp, LB.transport) / max(y0, 0.01f * sh.brightest + 1e-6f), 0.f, 4.f);
