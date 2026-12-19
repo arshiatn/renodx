@@ -1,0 +1,167 @@
+# Copyright (C) 2026 ArshiaTN
+# SPDX-License-Identifier: MIT
+"""The AO noise change's byte list (design D4 ao_noise, bar B6): every add-on shader the build compiles with fxc whose
+includes reach a file under src changed since --base, compiled with the build's Release flags from this tree and from
+--base. Each shader named by --change must differ, every other one must be byte-equal; all the rest have the same sources
+in both. The two lists of SHA-256 go to --out (bytes.tsv).
+
+  python -I -B bytes.py --base 52651d034 --out <scratch folder> [--change ao_bitmask.ps_5_0.hlsl,...]
+
+--control (the must-fail): one number of the shipped filter changed in this tree's copy; the gate has to name the
+filter's shaders and no others."""
+import argparse
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.MULTILINE)
+SHADER = re.compile(r"\.([pcv]s)_(\d)_(\d|x)\.hlsl$")
+
+
+def git(*arguments):
+    result = subprocess.run(["git", "-C", str(ROOT), *arguments], capture_output=True, check=True)
+    return result.stdout
+
+
+def graph(read, files):
+    """Every file's includes, from `read` (path under ROOT -> text or None)."""
+    includes = {}
+    queue = list(files)
+    while queue:
+        path = queue.pop()
+        if path in includes:
+            continue
+        text = read(path)
+        names = INCLUDE.findall(text) if text is not None else []
+        includes[path] = [os.path.normpath(os.path.join(os.path.dirname(path), name)).replace("\\", "/") for name in names]
+        queue.extend(includes[path])
+    return includes
+
+
+def closure(includes, path):
+    seen, queue = {path}, [path]
+    while queue:
+        for name in includes[queue.pop()]:
+            if name not in seen:
+                seen.add(name)
+                queue.append(name)
+    return seen
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--base", required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--change", default="")
+    parser.add_argument("--fxc", type=Path, default=Path(r"D:\Dev\renodx\bin\fxc.exe"))
+    parser.add_argument("--jobs", type=int, default=6)
+    parser.add_argument("--control", action="store_true")
+    arguments = parser.parse_args()
+
+    changed = set(git("diff", "--ignore-submodules=all", "--name-only", arguments.base, "--", "src").decode().split("\n"))
+    changed |= set(git("ls-files", "--others", "--exclude-standard", "--", "src").decode().split("\n"))
+    changed = {path for path in changed if path.endswith((".hlsl", ".hlsli", ".h"))}
+    if arguments.control:
+        changed.add("src/games/twattila/bitmask_ssao.hlsli")
+    # As Windows finds them: an include's letter case may differ from the file's.
+    base_files = {path.lower(): path for path in git("ls-tree", "-r", "--name-only", arguments.base, "--", "src").decode().split("\n")}
+
+    def read_tree(path):
+        file = ROOT / path
+        if not file.is_file():
+            return None
+        text = file.read_text(encoding="utf-8", errors="surrogateescape")
+        if arguments.control and path == "src/games/twattila/bitmask_ssao.hlsli":
+            assert text.count("0.03f * center.y") == 1
+            text = text.replace("0.03f * center.y", "0.04f * center.y")
+        return text
+
+    def read_base(path):
+        name = base_files.get(path.lower())
+        if name is None:
+            return None
+        if name not in changed:
+            return (ROOT / name).read_text(encoding="utf-8", errors="surrogateescape")
+        return git("show", f"{arguments.base}:{name}").decode("utf-8", errors="surrogateescape")
+
+    games = ROOT / "src" / "games"
+    shaders = [path.relative_to(ROOT).as_posix() for path in games.rglob("*.hlsl")
+               if SHADER.search(path.name) and not path.parent.name.startswith(".")]
+    tree = graph(read_tree, shaders)
+    base = graph(read_base, [path for path in shaders if path.lower() in base_files])
+    reached, dxc, added = [], 0, []
+    for path in shaders:
+        sides = closure(tree, path) | (closure(base, path) if path in base else set())
+        if not sides & changed:
+            continue
+        if path not in base:
+            added.append(path)
+            continue
+        stage, major, minor = SHADER.search(path).groups()
+        if int(major) >= 6 or minor == "x":
+            dxc += 1
+            continue
+        reached.append((path, stage, major, minor))
+    print(f"{len(shaders)} shaders in the add-ons; {len(changed)} files changed since {arguments.base}: {', '.join(sorted(changed))}")
+    print(f"{len(reached)} fxc shaders reach them, {dxc} dxc / 5_x ones do, {len(added)} are new; the rest have the same sources")
+
+    if arguments.out.exists():
+        shutil.rmtree(arguments.out)
+    for side, includes, read in (("tree", tree, read_tree), ("base", base, read_base)):
+        for path in set().union(*(closure(includes, path) for path, *_ in reached)) if reached else ():
+            text = read(path)
+            if text is None:
+                continue
+            copy = arguments.out / side / path
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(text.encode("utf-8", errors="surrogateescape"))
+
+    def compile_one(job):
+        side, (path, stage, major, minor) = job
+        out = arguments.out / f"{side}_cso" / (path.replace("/", "__") + ".cso")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        flags = ["/D", f"__SHADER_TARGET_MAJOR={major}", "/D", f"__SHADER_TARGET_MINOR={minor}", "/DNDEBUG"]
+        if int(major) < 5 or minor == "0":
+            flags.append("/Gec")
+        result = subprocess.run([str(arguments.fxc), str(arguments.out / side / path), "-T", f"{stage}_{major}_{minor}", *flags, "/nologo", "/O3",
+                                 "/Qstrip_reflect", "-E", "main", "-Fo", str(out)], capture_output=True, text=True)
+        if result.returncode != 0 or not out.is_file():
+            return side, path, None, " ".join(line for line in (result.stdout + result.stderr).splitlines() if "error" in line)
+        return side, path, hashlib.sha256(out.read_bytes()).hexdigest(), ""
+
+    hashes, failed = {}, []
+    with ThreadPoolExecutor(arguments.jobs) as pool:
+        for side, path, value, error in pool.map(compile_one, [(side, unit) for unit in reached for side in ("base", "tree")]):
+            hashes[(side, path)] = value
+            if value is None:
+                failed.append(f"{side} {path}: {error}")
+    wanted = set(filter(None, arguments.change.split(",")))
+    differ = [path for path, *_ in reached if hashes[("tree", path)] != hashes[("base", path)]]
+    unwanted = [path for path in differ if Path(path).name not in wanted]
+    unchanged = [path for path, *_ in reached if Path(path).name in wanted and path not in differ]
+    (arguments.out / "bytes.tsv").write_text("shader\tbase_sha256\ttree_sha256\n" + "".join(
+        f"{path}\t{hashes[('base', path)]}\t{hashes[('tree', path)]}\n" for path, *_ in reached), encoding="utf-8")
+    for line in failed:
+        print(f"  compile FAIL {line}")
+    for path in differ:
+        print(f"  differs{' (wanted)' if Path(path).name in wanted else ''}: {path}")
+    for path in unchanged:
+        print(f"  FAIL wanted but byte-equal: {path}")
+    passed = not failed and not unwanted and not unchanged and bool(reached)
+    if arguments.control:
+        names = {Path(path).name for path in differ}
+        caught = bool(differ) and names <= {"ao_denoise.ps_5_0.hlsl", "ao_denoise01.ps_5_0.hlsl"} and not failed
+        print(f"{'PASS' if caught else 'FAIL'} CONTROL: one number of the shipped filter changed, {len(differ)} shaders named")
+        return 0 if caught else 1
+    print(f"{'PASS' if passed else 'FAIL'} byte list: {len(reached)} shaders compiled twice, {len(differ)} differ, {len(reached) - len(differ) - len(failed)} equal")
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
