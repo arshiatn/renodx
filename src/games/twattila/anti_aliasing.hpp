@@ -889,7 +889,7 @@ inline void NoteCamera(const Camera& camera) {
     };
     previous_pose = pose_of(runtime.camera);
     pose = pose_of(camera);
-    measure = camera_cut::Test(previous_pose, pose, seconds, camera_cut::MOVE_LIMIT, &runtime.cut_tracker);
+    measure = camera_cut::Test(previous_pose, pose, seconds, camera_cut::move_limit.load(std::memory_order_relaxed), &runtime.cut_tracker);
     if (frame_trace::Tracing()) {
       frame_trace::Mark(std::format("camera: moved {:.3f}, turned {:.3f} degrees, cut {}", measure.move,
                                     measure.turn_degrees, (measure.cut ? "yes" : "no")));
@@ -899,7 +899,7 @@ inline void NoteCamera(const Camera& camera) {
       renodx::utils::log::i(std::format(
           "[Total War] Anti-aliasing: a camera cut (moved {:.1f} m, turned {:.1f} degrees): the anti-aliasing / "
           "upscaler / frame generation history and the add-on's own start again there.",
-          measure.move, measure.turn_degrees));
+          measure.move * dlaa_bridge::bridge.metres_per_unit, measure.turn_degrees));
       runtime.logged_cut = true;
     }
   }
@@ -2203,6 +2203,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   ++runtime.frame;
   frame_history::tonemapped.store(false, std::memory_order_relaxed);
   camera_cut::frame_cut.store(false, std::memory_order_relaxed);
+  camera_cut::move_limit.store(camera_cut::MOVE_LIMIT / dlaa_bridge::bridge.metres_per_unit, std::memory_order_relaxed);
   runtime.scene_depth.Reset();
   // The kept G-buffer over this present only after a frame that kept it (the next frame's AO pass reads it).
   if (runtime.gbuffer_frame + 1 != runtime.frame) {

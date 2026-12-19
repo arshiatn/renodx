@@ -61,7 +61,9 @@ foreach ($file in $includes.Keys) {
   $queue.Enqueue($file)
   while ($queue.Count) {
     foreach ($included in @($includes[$queue.Dequeue()])) {
-      if ($included -and -not $closure.ContainsKey($included)) {
+      # An include of a file the repository does not have sits in an #if the compiles skip (CMAA2.hlsl's macro file): a
+      # needed one fails both compiles below.
+      if ($included -and (Test-Path -LiteralPath $included) -and -not $closure.ContainsKey($included)) {
         $closure[$included] = $true
         $queue.Enqueue($included)
       }

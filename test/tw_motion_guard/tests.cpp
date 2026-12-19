@@ -103,10 +103,10 @@
 // left third drawn (in-draw motion (3, -2) px, depth 0.5); frame 0 reset, frame 1 the case's last camera, frame 2 still):
 //   S5 frame 1's resolve: object pixels (A-E') bit-equal to the base without its distance test (R-2322c N1, 12-19: the
 //      camera's expected distance is not the object's, so its history keeps its whole share; before: bit-equal to the
-//      base), CONTROL base: differs on >= 99 % of them; camera pixels seen bit-equal to the base, last w <= 0
-//      or NaN bit-equal to the frame with g_taa_reset 1; F finite, differs from it on >= 90 % of the on-screen pixels; every
-//      pixel written. CONTROL base: B differs on >= 99 % of the camera on-screen pixels; C, D, F non-finite on >= 99 % of
-//      the camera pixels.
+//      base), CONTROL base: differs on >= 99 % of them (T-D: on none, its distance is not a number); camera pixels seen
+//      bit-equal to the base, last w <= 0 or NaN bit-equal to the frame with g_taa_reset 1; F finite, differs from it on
+//      >= 90 % of the on-screen pixels; every pixel written. CONTROL base: B differs on >= 99 % of the camera on-screen
+//      pixels; C, D, F non-finite on >= 99 % of the camera pixels.
 //   S6 frame 2: this tree's history and results finite everywhere. CONTROL base: C, D, F's frame-2 result non-finite on
 //      >= 99 % of the camera pixels.
 //
@@ -1641,7 +1641,10 @@ static void TaaSmoke(const TaaShader& tree, const TaaShader& base, const TaaShad
                 Share(base_nonfinite_after, cameras));
     Check(written == pixels && finite_after == pixels, label + ": every pixel written; S6 frame 2's history and both results finite");
     Check(objects_equal == objects, label + ": S5 object pixels bit-equal to the base without its distance test");
-    Check(taa_case.at_infinity || Share(objects_base, objects) >= 99.0, label + " CONTROL base: object pixels differ on >= 99 %");
+    // T-D: the base's test compares with a distance that is not a number, never true: its object pixels differ nowhere.
+    const bool never_tested = std::isnan(taa_case.previous.constant[3]);
+    Check(taa_case.at_infinity || (never_tested ? objects_base == 0 : Share(objects_base, objects) >= 99.0),
+          label + (never_tested ? " CONTROL base: object pixels equal (its test never true)" : " CONTROL base: object pixels differ on >= 99 %"));
     Check(seen_equal == seen && empty == empty_cases,
           label + ": S5 camera seen side bit-equal to the base, w <= 0 / NaN bit-equal to the frame with no history");
     switch (taa_case.name[2]) {

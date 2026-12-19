@@ -392,7 +392,7 @@ inline bool Open(ID3D11DeviceContext* native, ID3D11Device* device, ID3D11Render
   };
   particle_history::Upload(native,
                            {.history_most = 0.f,
-                            .camera_cut = particle_history::CAMERA_CUT,
+                            .camera_cut = camera_cut::move_limit.load(std::memory_order_relaxed),
                             .region_width = runtime.layer_viewport.Width,
                             .region_height = runtime.layer_viewport.Height,
                             .layer_scale = runtime.scale},

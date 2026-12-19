@@ -41,7 +41,6 @@ constexpr UINT CONSTANTS_SLOT = 8;
 constexpr UINT CONSTANTS_COUNT = 4;  // b8 the layer's, b9 none, b10 the last frame's camera, b11 the camera
 constexpr UINT SAMPLER_SLOT = 12;
 constexpr float HISTORY_MOST = 0.9f;  // about the last 10 frames at most (the upscaler keeps its own after it)
-constexpr float CAMERA_CUT = camera_cut::MOVE_LIMIT;  // world units in a frame: farther is a cut (translation only)
 constexpr float LAYER_SCALE = 2.f;  // a half layer's (Warhammer III's)
 
 // The graphics state a full-screen pass of the particle modules sets, kept and put back: the shaders, input, viewports,
@@ -289,12 +288,12 @@ inline std::array<ID3D11ShaderResourceView*, 2> Resolve(ID3D11DeviceContext* con
     history->viewport = layer.viewport;
     restart = true;
   }
-  // A camera cut (camera_cut::frame_cut) starts the history again as a gap does. The resolve's own 25-unit test
+  // A camera cut (camera_cut::frame_cut) starts the history again as a gap does. The resolve's own distance test
   // (particle_history.hlsli) stays for the hosts that set no flag (Warhammer III).
   const bool kept = !restart && history->resolved_frame + 1 == frame && !camera_cut::frame_cut.load(std::memory_order_relaxed);
   Upload(context,
          {.history_most = (kept ? HISTORY_MOST : 0.f),
-          .camera_cut = CAMERA_CUT,
+          .camera_cut = camera_cut::move_limit.load(std::memory_order_relaxed),
           .region_width = layer.viewport.Width,
           .region_height = layer.viewport.Height,
           .layer_scale = layer.scale},

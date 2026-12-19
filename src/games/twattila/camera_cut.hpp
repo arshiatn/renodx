@@ -30,10 +30,12 @@ namespace twattila::camera_cut {
 // decision made later (Apply, after the tone mapper) comes after those passes ran.
 inline std::atomic_bool frame_cut = false;
 
-// World units the camera may move in one frame before it can be a cut: battle metres and the campaign map's units alike
-// (no separate campaign scale) [OURS: particle_history's 25 m reused; NVIDIA RTX Remix uses 300 game units
-// (RtCamera::isCameraCut, rtx.uniqueObjectDistance), UE 100 m (CameraTranslationThreshold)].
+// Metres the camera may move in one frame before it can be a cut [OURS: particle_history's 25 m reused; NVIDIA RTX Remix
+// uses 300 game units (RtCamera::isCameraCut, rtx.uniqueObjectDistance), UE 100 m (CameraTranslationThreshold)].
 constexpr float MOVE_LIMIT = 25.f;
+// The same in this frame's world units (a campaign unit 25 m, a battle's 1 m): anti_aliasing.hpp's Update sets it at each
+// present from the bridge's metres per unit; NoteCamera and the particle history read it.
+inline std::atomic<float> move_limit = MOVE_LIMIT;
 // Any of the camera's axes (right, up, forward) turned more than 45 degrees in one frame [REF, adapted: UE
 // IsLargeCameraMovement, BaseEngine.ini CameraRotationThreshold=45, which UE applies to occlusion queries; RTX Remix
 // has no rotation test]. Right and up cover the roll.
@@ -41,7 +43,10 @@ constexpr float TURN_LIMIT_COSINE = 0.70710678f;
 // The speed guard: a move or turn over its limit is a cut only when its rate (per second) is more than this many times
 // the higher of the last two tested frames' [OURS: Remix and UE use a fixed limit alone; Total War's camera speeds span
 // orders of magnitude (zoom height, the campaign's smaller world, 10-240 fps), so a fixed limit alone either misses
-// jumps or fires on fast pans. Continuous motion keeps its rate, a teleport jumps it].
+// jumps or fires on fast pans. Continuous motion keeps its rate, a teleport jumps it]. Named edge: a second jump within
+// two frames of a cut, not over this many times the first one's rate, is not told (the cut frame's rate is kept so a held
+// fast motion is one cut, not one a frame). And a pan that starts over the limit is one cut, at its first frame (from
+// rest there is no rate to compare).
 constexpr float RATE_RATIO = 4.f;
 
 // A camera's world position and axes (the view matrix's rows 0-2: right, up, forward; any uniform scale).
