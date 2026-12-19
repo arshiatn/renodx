@@ -87,29 +87,20 @@ void main(uint3 id : SV_DispatchThreadID) {
     // The depth's normal and its own start where the sun's part took the triangle's (R-061; elsewhere the same values).
     const float3 ambient_origin = exact ? StartPast(RayOrigin(position, depth_normal, Planar(int2(id.xy), position, depth_normal)), position) : origin;
     // The rays spread over the hemisphere: each its band of the cosine-weighted disk's radius, the golden angle from
-    // the last, the set turned per pixel by interleaved gradient noise and jittered within the bands. Less noise than
-    // independent rays (Ray Reconstruction left ~20% of theirs), and what is left settles faster.
-    // Under Ray Reconstruction NVIDIA's form is white noise, new each frame [NV: DLSS-RR Integration Guide 3.5, rrg.txt
-    // :715 "white noise", :727 no screen-space dithering, :728 no sampling pattern shared across the screen]. The
-    // gradient turn stays the default under RR too [OURS: measured, G6 12-01 (HANDOFF.md:1089-1093; testbin
-    // scratch scene_/g6/results_still_20261201_000603, results_pan_20261201_001416 verdict.txt): after RR white's
-    // AO temporal noise was worse, +8.9 SE still and +15.7 SE in a pan, its AO edge error -3.0 SE still (better) and
-    // +5.8 SE in a pan; coord kept IGN; v96 before it (RR's residual a third of white noise's, denoisers R25)]. With
-    // NRD it stays too [OURS-8 (R-1931): in the spirit of NVIDIA's ask, low-discrepancy sampling "a must for
-    // REBLUR-based Ambient ... Occlusion" (NRD README.md:903), not its named method: :903 with :596-600 and NRD's review
-    // list (.agents\skills\nrd-integration-review\SKILL.md:384) name a blue-noise sequence with a short cycle, 8 frames
-    // for occlusion in NRD-Sample; this turns a per-pixel stratified set by a screen-space dither on a 64-frame cycle
-    // and jitters its bands with white noise. Unmeasured under REBLUR until R-1931 step B's numbers (its M8 arm is
-    // NRD-Sample's form).]. AO_TURN_WHITE (sh 3, swd_1211 A5): RRG's form, under RR (index 1: the band
-    // jitter takes 0). A lab arm until J1 (swj_1211) and coord set the default. It is white in every frame RR
-    // reconstructs (RECONSTRUCTED), under RT_AO_REBLUR too, where REBLUR denoises the AO (R-1931's references on `refw`
-    // take that turn, design 10.1); elsewhere today's gradient turn.
-#if defined(AO_TURN_WHITE)
+    // the last, the set turned per pixel and jittered within the bands.
+    // Under Ray Reconstruction the turn is white noise, new each frame, NVIDIA's form [NV: DLSS-RR Integration Guide 3.5,
+    // rrg.txt:715 "white noise", :727 no screen-space dithering, :728 no sampling pattern shared across the screen]
+    // (R-2015, ATN 12-19: after RR at preset F its AO noise -6.8 SE still, its edges as the gradient's; index 1: the band
+    // jitter takes 0), in every frame RR reconstructs, also where an old add-on's or the lab's RT_AO_REBLUR has REBLUR
+    // denoise the AO first (NVIDIA runs no NRD under RR, so no form of its; R-1931's references on `refw` take that turn).
+    // Off RR the interleaved gradient noise, with NRD too [OURS-8 (R-1931): in the spirit of NVIDIA's ask, low-discrepancy
+    // sampling "a must for REBLUR-based Ambient ... Occlusion" (NRD README.md:903), not its named method: :903 with
+    // :596-600 and NRD's review list (.agents\skills\nrd-integration-review\SKILL.md:384) name a blue-noise sequence with
+    // a short cycle, 8 frames for occlusion in NRD-Sample; this turns a per-pixel stratified set by a screen-space dither
+    // on a 64-frame cycle and jitters its bands with white noise. Unmeasured under REBLUR until R-1931 step B's numbers
+    // (its M8 arm is NRD-Sample's form).].
     const float turn = ((flags & RECONSTRUCTED) != 0u) ? Random(uint4(id.xy, frame, DIM_AO_JITTER + 1u))
                                                        : InterleavedGradientNoise(float2(id.xy));
-#else
-    const float turn = InterleavedGradientNoise(float2(id.xy));
-#endif
     const float band_jitter = Random(uint4(id.xy, frame, DIM_AO_JITTER));
     uint escaped = 0u;
 #if defined(NRD_AO_HIT_DISTANCE)

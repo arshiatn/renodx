@@ -368,7 +368,7 @@ static const uint REUSE_MAX_AGE = 30u;
 // (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their micromaps too),
 // CONTROL_TRACE_NEAREST_65TH (Q5 row 7 (4), rt_scene.hlsli TRACE_NEAREST_PASSED: rt_trace's sun rays commit the 65th
 // candidate as before), CONTROL_SUN_TURN_GRADIENT (X20, rt_trace.cs_6_5.hlsl: the sun spots' turn as gradient noise
-// under RR too); lab arm AO_TURN_WHITE (rt_trace's AO turn as white noise under RR, G6);
+// under RR too);
 // CONTROL_SER_FIRST_HINT (X13, PathRadiance), CONTROL_LAMP_FLOOR_UNLIT (LAMP 1 MM RULE, ReuseTexel),
 // CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel), CONTROL_PATH_ONE_UNSEEN_HELD / CONTROL_PATH_ONE_TEXEL_HELD
 // (D-2, UNSEEN_IN_GROUP / TEXEL_READ_AGAIN; both: today's bytes); tests only, D-2's mutants that must change the
