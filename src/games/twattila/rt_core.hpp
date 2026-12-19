@@ -3481,8 +3481,15 @@ void CaptureParticles(Context& command) {
     for (size_t index = 0; index < smoke_vertex_shaders.size(); ++index) {
       const SmokeVertexShader& shader = smoke_vertex_shaders[index];
       std::span<const uint8_t> output_code = shader.quad_shader;
-      if (const auto code = game_code.find(shader.hash); output_code.empty() && code != game_code.end()) {
-        output_code = code->second;
+      std::vector<uint8_t> vertex_code;
+      if (output_code.empty()) {
+        // Its bytes copied under the lock (OnInitPipeline writes game_code on the threads that make shaders); not held over
+        // the D3D11 calls (the deferred destroy_pipeline they may fire takes it).
+        const std::shared_lock lock(runtime.mutex);
+        if (const auto code = game_code.find(shader.hash); code != game_code.end()) {
+          vertex_code.assign(code->second.begin(), code->second.end());
+          output_code = vertex_code;
+        }
       }
       if (!buffers || output_code.empty()
           || FAILED(device->CreateGeometryShaderWithStreamOutput(output_code.data(), output_code.size(), entries.data(),
