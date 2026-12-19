@@ -632,6 +632,7 @@ inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
 
 inline void OnMapBufferRegion(reshade::api::device* device, reshade::api::resource resource, uint64_t offset, uint64_t,
                               reshade::api::map_access access, void** data) {
+  reflex::internal::OnFrameCall(device);
   if (!camera_watched.load(std::memory_order_relaxed) || access == reshade::api::map_access::read_only || offset != 0
       || data == nullptr || *data == nullptr) {
     return;
@@ -655,6 +656,7 @@ inline void OnUnmapBufferRegion(reshade::api::device*, reshade::api::resource re
 // UpdateSubresource: the main camera's uploaded jittered instead (true: the game's update skipped).
 inline bool OnUpdateBufferRegion(reshade::api::device* device, const void* data, reshade::api::resource resource,
                                  uint64_t offset, uint64_t size) {
+  reflex::internal::OnFrameCall(device);
   if (!camera_watched.load(std::memory_order_relaxed) || data == nullptr || offset != 0) return false;
   if (device->get_api() != reshade::api::device_api::d3d11) return false;
   auto* buffer = reinterpret_cast<ID3D11Buffer*>(resource.handle);
@@ -675,6 +677,7 @@ inline bool OnUpdateBufferRegion(reshade::api::device* device, const void* data,
 
 inline void OnBindViewports(reshade::api::command_list* cmd_list, uint32_t first, uint32_t count,
                             const reshade::api::viewport* viewports) {
+  reflex::internal::OnFrameCall(cmd_list);
   const bool scaled_frame = scaling.load(std::memory_order_relaxed);
   if ((!scaled_frame && !lod_biased.load(std::memory_order_relaxed)) || count == 0 || count > 16) {
     main_view.store(false, std::memory_order_relaxed);
@@ -1180,7 +1183,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
 
 // The game's copy of the kept channel 4 (Attila's AO pass reads a copy of the depth-stencil buffer made just before it):
 // its destination this frame, for TraceGuides.
-inline bool OnCopyResource(reshade::api::command_list* /*cmd_list*/, reshade::api::resource source, reshade::api::resource dest) {
+inline bool OnCopyResource(reshade::api::command_list* cmd_list, reshade::api::resource source, reshade::api::resource dest) {
+  reflex::internal::OnFrameCall(cmd_list);
   const uintptr_t kept = kept_depth.load(std::memory_order_relaxed);
   if (kept != 0 && source.handle == kept) {
     depth_copy.store(dest.handle, std::memory_order_relaxed);
