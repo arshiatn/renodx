@@ -81,11 +81,11 @@ struct __declspec(uuid("d72d6f4c-b1c1-462b-8fde-95adb3c8ce0c")) EightBitCopyData
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> readable_view;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> target;
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target_view;
+  bool logged_copy = false;
+  bool logged_failure = false;
   // The application's textures of the last copy drawn since the last present.
   reshade::api::resource drawn_source = {0u};
   reshade::api::resource drawn_dest = {0u};
-  bool logged_copy = false;
-  bool logged_failure = false;
 };
 
 struct __declspec(uuid("0a2b51ad-ef13-4010-81a4-37a4a0f857a6")) CommandListData {
@@ -2718,6 +2718,7 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawToEightBit(
       && dest_family != reshade::api::format::r10g10b10a2_typeless) {
     return nullptr;
   }
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return nullptr;
 
   reshade::api::device* device = nullptr;
   auto original_format = reshade::api::format::unknown;
@@ -2725,7 +2726,8 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawToEightBit(
   utils::resource::GetResourceInfo(source, [&](const utils::resource::ResourceInfo& info) {
     device = info.device;
     if (info.is_swap_chain) {
-      // The swap chain's original format is not tracked.
+      // [OURS: the back buffer's description holds the upgraded format and its original is not tracked here] The family
+      // of the copy's destination: a valid copy has the same one.
       original_format = dest_family;
     } else if (info.upgraded) {
       original_format = info.fallback_desc.texture.format;
@@ -2736,12 +2738,14 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawToEightBit(
       view_handles.assign(info.resource_view_handles.begin(), info.resource_view_handles.end());
     }
   });
-  if (device == nullptr || device->get_api() != reshade::api::device_api::d3d11) return nullptr;
+  if (device == nullptr) return nullptr;
   // Not upgraded: the application's own copy was invalid.
   if (utils::resource::FormatToTypeless(original_format) != dest_family) return nullptr;
 
   // [OURS: no API names it] A typeless texture and a back buffer do not say how their texels are encoded, the
-  // application's render target views do (their upgrades are float): as sRGB when every one of them is.
+  // application's render target views do (their upgrades are float): as sRGB when every one of them is, else as UNORM
+  // (an application with both reads its own copy as UNORM). Not covered: a view made without a description on a swap
+  // chain of an _SRGB format, whose recorded format is the upgraded one; it is drawn as UNORM.
   std::optional<bool> encodes_srgb;
   for (const auto view_handle : view_handles) {
     utils::resource::GetResourceViewInfo({view_handle}, [&encodes_srgb](const utils::resource::ResourceViewInfo& info) {
@@ -2769,6 +2773,7 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawToEightBit(
     reshade::log::message(level, s.str().c_str());
   };
   const auto refuse = [&](const std::string& reason) -> ComPtr<ID3D11Texture2D> {
+    if (data->logged_failure) return nullptr;
     log_once(&data->logged_failure, reshade::log::level::warning, "failed: " + reason + ", ");
     return nullptr;
   };
