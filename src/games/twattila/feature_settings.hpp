@@ -19,6 +19,7 @@
 #include "./screen_space_shadows.hpp"
 #include "./settings_pages.hpp"
 #include "./ssr_hiz.hpp"
+#include "./upscaler_feed.hpp"
 
 // The Total War addons' Screen-Space Shadows and Anti-Aliasing settings (Graphics 1 of 2, after the AO and GI): their
 // sliders, settings and the modules' settings from them (their sections and Settings Mode's pages: settings_pages.hpp).
@@ -58,11 +59,11 @@ struct AaSliders {
   float taa_motion = 0.f;  // Attila's (graphics_page.hpp): TAA's: the camera's motion, or the objects' own too
   float sharpening = 0.25f;
   float fsr_sharpness = 0.f;  // FSR's RCAS, 0-1 (0: off)
-  float dlaa_preset = 2.f;  // K, M, L
+  float dlaa_preset = 2.f;  // K, M, L, NVIDIA's for the mode
   float dlss_mode = 0.f;       // DLAA's scale: DLSS_MODE_SCALES, the last Custom (render_scale)
   float render_scale = 100.f;  // Custom, in percent (below 100: DLSS)
   float effects_at_output = 1.f;   // DLSS: the effects keep their 100% detail (their resolutions follow the render scale)
-  float ray_reconstruction = 0.f;  // DLAA's: off, NVIDIA's preset, D, E, F
+  float ray_reconstruction = 0.f;  // DLAA's: off, NVIDIA's default preset, F
   float reflection_distance_hint = 1.f;  // Ray Reconstruction's: the far distance without RT reflections
   float frame_generation = 0.f;    // DLAA's: off, 2x-6x, Dynamic
   float frame_backend = 1.f;       // Attila's (graphics_page.hpp): frame generation's: Auto, DLSS, FSR, XeSS
@@ -140,13 +141,14 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
       .history_weight = sliders.taa_strength,
       .sharpening = sliders.sharpening,
       .fsr_sharpness = std::clamp(sliders.fsr_sharpness, 0.f, 1.f),
-      // NVSDK_NGX_DLSS_Hint_Render_Preset K, M, L.
-      .dlaa_preset = std::array<uint32_t, 3>{11u, 13u, 12u}[std::clamp(static_cast<int>(sliders.dlaa_preset), 0, 2)],
+      // NVIDIA's chosen here, not by NGX (its Default): what the preset reads (upscaler_feed.hpp) is known with it.
+      .dlaa_preset = std::array<uint32_t, 4>{upscaler_feed::PRESET_K, upscaler_feed::PRESET_M, upscaler_feed::PRESET_L,
+                                             upscaler_feed::NvidiaPreset(RenderScale(sliders))}[std::clamp(static_cast<int>(sliders.dlaa_preset), 0, 3)],
       .render_scale = RenderScale(sliders),
       .effects_at_output = (sliders.effects_at_output != 0.f),
       .ray_reconstruction = sliders.method == 5.f && sliders.ray_reconstruction != 0.f && !dlss_refused,
-      // NVSDK_NGX_RayReconstruction_Hint_Render_Preset Default, D, E, F.
-      .ray_reconstruction_preset = std::array<uint32_t, 5>{0u, 0u, 4u, 5u, 6u}[std::clamp(static_cast<int>(sliders.ray_reconstruction), 0, 4)],
+      // NVSDK_NGX_RayReconstruction_Hint_Render_Preset Default, F.
+      .ray_reconstruction_preset = std::array<uint32_t, 3>{0u, 0u, 6u}[std::clamp(static_cast<int>(sliders.ray_reconstruction), 0, 2)],
       .reflection_distance_hint = (sliders.reflection_distance_hint != 0.f),
       .dlss_mode = (sliders.method == 5.f && !dlss_refused && mode < DLSS_MODE_SIZES.size()) ? DLSS_MODE_SIZES[mode] : std::nullopt,
       // 2-6 frames shown per rendered frame, 1 Dynamic (frame_generation.hpp), 0 off.
@@ -485,15 +487,18 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                                             // FSR chosen, or running in DLSS's place (AaSettings).
                                             .is_visible = [sliders] { return AaSettings(*sliders).method == anti_aliasing::Method::FSR; },
                                         },
+                                        // [OURS: L by default, ATN 12-18. NVIDIA (DLSS Programming Guide 310.9.16 3.12) gives
+                                        // each mode its own, the last entry here.]
                                         new renodx::utils::settings::Setting{
                                             .key = "AntiAliasingDlaaPreset",
                                             .binding = &sliders->dlaa_preset,
                                             .value_type = renodx::utils::settings::SettingValueType::INTEGER,
                                             .default_value = 2.f,
-                                            .label = "DLAA Preset",
+                                            .label = "DLSS Preset",
                                             .section = AA_SECTION,
-                                            .tooltip = "NVIDIA's models: K the first transformer, M the second, L the sharpest (default).",
-                                            .labels = {"K", "M", "L"},
+                                            .tooltip = "NVIDIA's models: K the first transformer, M the second, L the sharpest (default).\n"
+                                                       "NVIDIA's: K at DLAA, Quality and Balanced, M at Performance, L at Ultra Performance.",
+                                            .labels = {"K", "M", "L", "NVIDIA's"},
                                             .is_enabled = [sliders] { return sliders->method == 5.f; },
                                         },
                                     });
@@ -523,6 +528,7 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
         .is_enabled = [sliders] { return Upscaling(*sliders); },
         .is_visible = [sliders] { return sliders->dlss_mode >= static_cast<float>(DLSS_MODE_SCALES.size()); },
     });
+    // Sharper is NVIDIA's bias, -1 at 100% too (DLSS Programming Guide 310.9.16 3.5). [OURS: the other steps, player choices.]
     settings->push_back(new renodx::utils::settings::Setting{
         .key = "AntiAliasingTextureLodBias",
         .binding = &sliders->texture_lod_bias,
@@ -530,11 +536,10 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
         .default_value = 2.f,
         .label = "Texture LOD Bias",
         .section = AA_SECTION,
-        .tooltip = "How sharp textures are while DLSS renders below 100%.\n"
-                   "Matched: as sharp as at your display's resolution. Sharper / Sharpest: one / two steps more\n"
-                   "(more detail, can shimmer).",
+        .tooltip = "How sharp textures are while DLSS runs. Matched: as sharp as at your display's resolution without it.\n"
+                   "Sharper: one step more, NVIDIA's advice. Sharpest: two (more detail, can shimmer).",
         .labels = {"Off (the game's own)", "Matched", "Sharper", "Sharpest"},
-        .is_enabled = [sliders] { return Upscaling(*sliders) && RenderScale(*sliders) < 1.f; },
+        .is_enabled = [sliders] { return Upscaling(*sliders); },
     });
     settings->push_back(new renodx::utils::settings::Setting{
         .key = "AntiAliasingEffectsAtOutput",
@@ -580,6 +585,8 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
     });
   }
   if (ray_reconstruction) {
+    // NVIDIA's advice is its default for every mode, the named ones for tests (DLSS-RR Integration Guide 310.9.16 3.13).
+    // [OURS: F beside it, ATN 12-19. Values saved for the earlier longer list: settings_pages.hpp.]
     settings->push_back(new renodx::utils::settings::Setting{
         .key = "AntiAliasingRayReconstruction",
         .binding = &sliders->ray_reconstruction,
@@ -589,7 +596,7 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
         .section = AA_SECTION,
         .tooltip = "NVIDIA's denoising DLAA / DLSS (Ray Reconstruction) in place of the usual one.\n"
                    "Needs nvngx_dlssd.dll next to nvngx_dlss.dll.",
-        .labels = {"Off", "NVIDIA's", "D", "E", "F"},
+        .labels = {"Off", "NVIDIA's Default", "F"},
         .is_enabled = [sliders] { return sliders->method == 5.f; },
     });
     settings->push_back(new renodx::utils::settings::Setting{
