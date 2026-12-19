@@ -3880,8 +3880,7 @@ void ReflectPixel(uint2 id) {
   const float3 view_local = float3(dot(view, basis[0]), dot(view, basis[1]), n_dot_v);
   float3 gathered = 0.f;
   float weights = 0.f;
-  float distances = 0.f;  // of the samples that met a surface
-  float nearest = SKY_HIT_DISTANCE;  // the nearest of them (NRD's NRD_FrontEnd_SpecHitDistAveraging)
+  float nearest = SKY_HIT_DISTANCE;  // of the samples that met a surface (NRD's NRD_FrontEnd_SpecHitDistAveraging)
   uint met = 0u;
   // The shares (met, open) are of the samples' G2 / G1 weights, the lobe's own (0 below the horizon: the lobe has none
   // there). Of the sample count they were the lobe's share above the horizon: an open plane's specular occlusion 0.965 to
@@ -3962,7 +3961,6 @@ void ReflectPixel(uint2 id) {
         }
         gathered += ThroughFog(sample_light, origin, origin + direction * first_distance) * (weight * own_share);
         weights += weight;
-        distances += first_distance;
         nearest = min(nearest, first_distance);
         ++met;
       }
@@ -3970,6 +3968,13 @@ void ReflectPixel(uint2 id) {
       open += weight;
     }
   }
+  // Ray Reconstruction's specular hit distance: from this surface to the nearest one its own rays met (the sky's where none
+  // did, as where none were traced: the game's reflection is the sky's or a cube map's) [NV: DLSS-RR Integration Guide
+  // 3.4.9, rrg.txt:531: the distance from the ray's origin to its hit, 65504 for the sky; of several rays the nearest, as
+  // NRD joins them: NRD README.md:519, NRD.hlsli:804-808]. Before the reservoir's sample below: that distance is no ray's
+  // of this lobe, and a resampled sample's "cannot be simply passed" [NV: NRD README.md:521]. A mean of several rays'
+  // (before 12-19) lay behind what the nearest of them showed.
+  if ((path_flags & PATH_RAW) != 0u) specular_hit_distance[id] = nearest;
   float met_weights = weights;  // before Own ReSTIR below sets `weights` to 1
 #if defined(REUSE_CLAMP_TRACE)
   float clamp_mark = 0.f;  // 1: Own ReSTIR clamped a merge here (REUSE_W_CLAMP's trace)
@@ -4042,7 +4047,6 @@ void ReflectPixel(uint2 id) {
       }
 #endif
       gathered += ThroughFog(reused_light, origin, bounce.hit) * share;
-      distances += hit_distance;
       nearest = min(nearest, hit_distance);
       ++met;
       // A frame whose rays met nothing still shows the reservoir's light: the share set just above 0 carries it, the
@@ -4148,10 +4152,7 @@ void ReflectPixel(uint2 id) {
   // The share of the lobe open to the game's environment: where the rays were traced what they met stands in for it
   // (the reflection pass dims the rest by this too: 1), without Specular Occlusion 1.
   float current_open = occlusion ? ((lobe > 0.f) ? open / lobe : 0.f) : 1.f;
-  // Ray Reconstruction's specular hit distance: the mean distance to what the samples met (the sky's where none did, as
-  // where none were traced: the game's reflection is the sky's or a cube map's).
-  if ((path_flags & PATH_RAW) != 0u) specular_hit_distance[id] = (met != 0u) ? distances / met : SKY_HIT_DISTANCE;
-  // NRD's: the nearest (its SpecHitDistAveraging; the mean is farther, and REBLUR blurred more near contact).
+  // NRD's hit distance: the nearest (its SpecHitDistAveraging; the mean is farther, and REBLUR blurred more near contact).
   if ((path_flags & PATH_NRD) != 0u) nrd_reflection[id] = float4(current.rgb * current.a, nearest);
   // Mirrors keep no history; rougher lobes up to MAX_SPECULAR_FRAMES (last frame's where it saw this surface).
   float4 previous = 0.f;
