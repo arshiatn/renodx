@@ -960,6 +960,7 @@
 - [x] 12-18 23:2x: R-2353: ATN 23:2x: order = finish 3 branches -> unify + install -> Attila + shared MUSTs -> SHOULDs + NITs -> R-2324 -> GPU plan; other games' fixes parked (442 ids). Night batch: rework after the fixes and run with R-2324's in-game part (asked, ATN answers after gaming) Owner: coord.
 - [x] 12-18 23:3x: R-2353: ATN 23:3x: the review's other-game fixes were never written (found + listed only), so the plan stands: parking costs nothing; the 3 written branches carry their own other-game parts (step 1). Night batch DECIDED: rework after the fixes, run with R-2324's in-game part as one batch. 113 older open branches (park\open_branches.txt) get sorted at the start of the GPU plan (land with their gates or retire) Owner: coord.
 - [x] 12-19 01:5x: R-2354: 8 agents started (2 code, 1 branch sort, 4 designs, 1 harness); none back yet Owner: coord.
+- [x] 12-19 01:5x: R-2348: coverage_gate.py has --src <tree>\src\games (gate 6FA452A9; live tree PASS 41 / ALLOWED 4; the r2016 tree, cut before G1's renames, FAILs A2 / C4 / C5 as it must): the merge lane runs it on its own worktree Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
