@@ -101,10 +101,12 @@
 //   pixel whose 4 x 4 footprint is inside.
 // Smoke (anti_aliasing.hpp's TAA: resolve then sharpen, its formats and bindings, TAA Motion Vectors on Objects on with the
 // left third drawn (in-draw motion (3, -2) px, depth 0.5); frame 0 reset, frame 1 the case's last camera, frame 2 still):
-//   S5 frame 1's resolve: object pixels (A-E') bit-equal to the base; camera pixels seen bit-equal to the base, last w <= 0
-//      or NaN bit-equal to the frame with g_taa_reset 1; F finite, differs from it on >= 90 % of the on-screen pixels; every
-//      pixel written. CONTROL base: B differs on >= 99 % of the camera on-screen pixels; C, D, F non-finite on >= 99 % of
-//      the camera pixels.
+//   S5 frame 1's resolve: object pixels (A-E') bit-equal to the base without its distance test (R-2322c N1, 12-19: the
+//      camera's expected distance is not the object's, so its history keeps its whole share; before: bit-equal to the
+//      base), CONTROL base: differs on >= 99 % of them (T-D: on none, its distance is not a number); camera pixels seen
+//      bit-equal to the base, last w <= 0 or NaN bit-equal to the frame with g_taa_reset 1; F finite, differs from it on
+//      >= 90 % of the on-screen pixels; every pixel written. CONTROL base: B differs on >= 99 % of the camera on-screen
+//      pixels; C, D, F non-finite on >= 99 % of the camera pixels.
 //   S6 frame 2: this tree's history and results finite everywhere. CONTROL base: C, D, F's frame-2 result non-finite on
 //      >= 99 % of the camera pixels.
 //
@@ -568,6 +570,7 @@ struct Prepare {
   ComPtr<ID3D11ComputeShader> shader;
   UINT settings_size = 0, taa_size = 0, metrics = UINT_MAX;
   std::array<Variable, 3> cameras = {};  // this frame's, its inverse, last frame's
+  Variable census = {};                  // the traced frame's flag (no offset: a base that counts always)
 };
 
 static Prepare MakePrepare(const Source& source) {
@@ -580,7 +583,8 @@ static Prepare MakePrepare(const Source& source) {
                      .metrics = FindVariable(reflection.Get(), "aa_settings", "g_aa_metrics").offset,
                      .cameras = {FindVariable(reflection.Get(), "aa_taa", "g_taa_view_projection"),
                                  FindVariable(reflection.Get(), "aa_taa", "g_taa_inverse_view_projection"),
-                                 FindVariable(reflection.Get(), "aa_taa", "g_taa_previous_view_projection")}};
+                                 FindVariable(reflection.Get(), "aa_taa", "g_taa_previous_view_projection")},
+                     .census = FindVariable(reflection.Get(), "aa_taa", "g_taa_census")};
   const bool laid_out = prepare.settings_size != 0 && prepare.taa_size != 0 && prepare.metrics != UINT_MAX
                         && std::ranges::none_of(prepare.cameras, [](const Variable& camera) { return camera.offset == UINT_MAX; });
   if (!laid_out || FAILED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, prepare.shader.GetAddressOf()))) {
@@ -625,6 +629,10 @@ static Prepared RunPrepare(const Prepare& prepare, const PrepareInputs& inputs, 
   const std::array<const Matrix*, 3> matrices = {&IDENTITY, &IDENTITY, &inputs.previous_camera};
   for (size_t camera = 0; camera < 3; ++camera) {
     WriteMatrix(&taa, prepare.cameras[camera], *matrices[camera]);
+  }
+  if (prepare.census.offset != UINT_MAX) {
+    constexpr float TRACED = 1.f;
+    std::memcpy(taa.data() + prepare.census.offset, &TRACED, 4);
   }
   const std::array<ComPtr<ID3D11Buffer>, 2> constants = {Constants(settings), Constants(taa)};
   const auto target = [](DXGI_FORMAT format, ComPtr<ID3D11Texture2D>* texture, ComPtr<ID3D11UnorderedAccessView>* view) {
@@ -1503,7 +1511,8 @@ static uint16_t Half(float value) { return DirectX::PackedVector::XMConvertFloat
 
 // R-1973's smoke: anti_aliasing.hpp's TAA (resolve, then sharpen) over three frames in its formats and bindings, TAA
 // Motion Vectors on Objects on (the left third drawn by the game's draws: in-draw motion (3, -2) px at depth 0.5).
-static void TaaSmoke(const TaaShader& tree, const TaaShader& base, const TaaShader& tree_sharpen, const TaaShader& base_sharpen) {
+static void TaaSmoke(const TaaShader& tree, const TaaShader& base, const TaaShader& base_untested, const TaaShader& tree_sharpen,
+                     const TaaShader& base_sharpen) {
   std::printf("TAA smoke: resolve + sharpen, 3 frames (reset, the case's last camera, a still camera), R16G16B16A16_FLOAT\n");
   const size_t pixels = size_t{W} * H;
   std::array<Surface, 3> currents;
@@ -1588,14 +1597,16 @@ static void TaaSmoke(const TaaShader& tree, const TaaShader& base, const TaaShad
   for (const TaaCase& taa_case : TAA_CASES) {
     const Chain fixed = chain(tree, tree_sharpen, taa_case);
     const Chain controlled = chain(base, base_sharpen, taa_case);
-    size_t written = 0, objects = 0, objects_equal = 0, seen = 0, seen_equal = 0, empty_cases = 0, empty = 0, cameras = 0, camera_finite = 0;
+    const Chain untested = chain(base_untested, base_sharpen, taa_case);
+    size_t written = 0, objects = 0, objects_equal = 0, objects_base = 0, seen = 0, seen_equal = 0, empty_cases = 0, empty = 0, cameras = 0, camera_finite = 0;
     size_t on_screen = 0, used_on_screen = 0, base_shown = 0, base_nonfinite = 0, finite_after = 0, base_nonfinite_after = 0;
     for (size_t pixel = 0; pixel < pixels; ++pixel) {
       written += (fixed.resolved1[4 * pixel + 3] == Half(1.f) && fixed.resolved2[4 * pixel + 3] == Half(1.f)) ? 1 : 0;
       finite_after += (finite(fixed.resolved2, pixel) && finite(fixed.result2, pixel) && finite(fixed.result1, pixel)) ? 1 : 0;
       if (object(pixel) && !taa_case.at_infinity) {
         ++objects;
-        objects_equal += same(fixed.resolved1, controlled.resolved1, pixel) ? 1 : 0;
+        objects_equal += same(fixed.resolved1, untested.resolved1, pixel) ? 1 : 0;
+        objects_base += same(controlled.resolved1, untested.resolved1, pixel) ? 0 : 1;
         continue;
       }
       ++cameras;
@@ -1620,15 +1631,20 @@ static void TaaSmoke(const TaaShader& tree, const TaaShader& base, const TaaShad
       }
     }
     const std::string label = std::string("S5/S6 ") + taa_case.name;
-    std::printf(" %s: written %.3f %%; objects %.2f %% bit-equal to the base %.3f %%; camera seen %.2f %% bit-equal %.3f %%, w <= 0 / NaN "
+    std::printf(" %s: written %.3f %%; objects %.2f %% bit-equal to the base without its distance test %.3f %% (base differs %.3f %%); camera seen %.2f %% bit-equal %.3f %%, w <= 0 / NaN "
                 "%.2f %% bit-equal to no-history %.3f %%, finite %.3f %%, on screen history used %.3f %%, base shown %.3f %%, base "
                 "non-finite %.3f %%; frame 2 tree finite %.3f %%, base non-finite %.3f %% of the camera pixels\n",
-                label.c_str(), Share(written, pixels), Share(objects, pixels), Share(objects_equal, objects), Share(seen, pixels),
+                label.c_str(), Share(written, pixels), Share(objects, pixels), Share(objects_equal, objects), Share(objects_base, objects),
+                Share(seen, pixels),
                 Share(seen_equal, seen), Share(empty_cases, pixels), Share(empty, empty_cases), Share(camera_finite, cameras),
                 Share(used_on_screen, on_screen), Share(base_shown, on_screen), Share(base_nonfinite, cameras), Share(finite_after, pixels),
                 Share(base_nonfinite_after, cameras));
     Check(written == pixels && finite_after == pixels, label + ": every pixel written; S6 frame 2's history and both results finite");
-    Check(objects_equal == objects, label + ": S5 object pixels bit-equal to the base");
+    Check(objects_equal == objects, label + ": S5 object pixels bit-equal to the base without its distance test");
+    // T-D: the base's test compares with a distance that is not a number, never true: its object pixels differ nowhere.
+    const bool never_tested = std::isnan(taa_case.previous.constant[3]);
+    Check(taa_case.at_infinity || (never_tested ? objects_base == 0 : Share(objects_base, objects) >= 99.0),
+          label + (never_tested ? " CONTROL base: object pixels equal (its test never true)" : " CONTROL base: object pixels differ on >= 99 %"));
     Check(seen_equal == seen && empty == empty_cases,
           label + ": S5 camera seen side bit-equal to the base, w <= 0 / NaN bit-equal to the frame with no history");
     switch (taa_case.name[2]) {
@@ -1677,11 +1693,17 @@ int main(int argc, char** argv) {
   };
   const TaaShader taa_tree = MakeTaaShader(tree_source, "aa_taa_resolve.cs_5_0.hlsl");
   const TaaShader taa_base = MakeTaaShader(taa_base_source, "aa_taa_resolve.cs_5_0.hlsl");
+  const std::string untested_text = ReplaceOnce(SourceText(taa_base_source, "aa_taa_resolve.cs_5_0.hlsl"),
+                                                "  if (abs(previous_distance - expected) > 0.049998403f * expected) weight *= 0.5f;", "");
+  const TaaShader taa_base_untested =
+      untested_text.empty() ? TaaShader{}
+                            : MakeTaaShader({.folder = taa_base_source.folder, .replaced = {{"aa_taa_resolve.cs_5_0.hlsl", untested_text}}},
+                                            "aa_taa_resolve.cs_5_0.hlsl");
   const TaaShader taa_m1 = taa_mutant("  if (before.w > 0.f) motion = ", "  motion = ");
   const TaaShader taa_m2 = taa_mutant("if (world.w != 0.f) world /= world.w;", "world /= world.w;");
   const TaaShader sharpen_tree = MakeTaaShader(tree_source, "aa_taa_sharpen.cs_5_0.hlsl");
   const TaaShader sharpen_base = MakeTaaShader(taa_base_source, "aa_taa_sharpen.cs_5_0.hlsl");
-  if (!taa_tree.shader || !taa_base.shader || !taa_m1.shader || !taa_m2.shader || !sharpen_tree.shader || !sharpen_base.shader) {
+  if (!taa_tree.shader || !taa_base.shader || !taa_base_untested.shader || !taa_m1.shader || !taa_m2.shader || !sharpen_tree.shader || !sharpen_base.shader) {
     std::printf("FAIL the TAA shaders not made (resolve tree %d, base %d, M1 %d, M2 %d; sharpen tree %d, base %d)\n", taa_tree.shader != nullptr,
                 taa_base.shader != nullptr, taa_m1.shader != nullptr, taa_m2.shader != nullptr, sharpen_tree.shader != nullptr,
                 sharpen_base.shader != nullptr);
@@ -1711,7 +1733,7 @@ int main(int argc, char** argv) {
   CameraRows(tree, base, mutant, scene_depth_view.Get());
   RedrawRows(tree_source, base_source, mutant_source, tree, scene_depth_view.Get());
   TaaRows(taa_tree, taa_base, taa_m1, taa_m2);
-  TaaSmoke(taa_tree, taa_base, sharpen_tree, sharpen_base);
+  TaaSmoke(taa_tree, taa_base, taa_base_untested, sharpen_tree, sharpen_base);
   std::printf("peak private %.2f GB\n", tw_test::PrivateGb(true));
   std::printf("%s: %d failures\n",
               failures == 0 ? "MOTION GUARD PASS (R-1965 in-draw, R-1969 camera + redraw, R-1973 TAA: this tree every bar, every CONTROL fails)"

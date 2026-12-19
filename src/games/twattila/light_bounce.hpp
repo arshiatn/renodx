@@ -33,6 +33,7 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./camera_cut.hpp"
 #include "./device_end.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./frame_history.hpp"
@@ -543,6 +544,13 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     bool shows_held = (objects.held_frame == runtime.frame);
     runtime.settings.texel_centre = (shows_held ? objects.held_texel_centre : objects.texel_centre);
     runtime.settings.directional = ((shows_held ? objects.held_sh : objects.sh_traced) ? 1.f : 0.f);
+    // A camera cut (camera_cut::frame_cut): nothing of the last frames' bounce this frame (the resolve's history, the
+    // Checkerboard's kept half, Multi-Bounce's light), as at the first trace. Update sets them again at the present.
+    if (camera_cut::frame_cut.load(std::memory_order_relaxed)) {
+      runtime.settings.history = 0.f;
+      runtime.settings.checkerboard = 0.f;
+      runtime.settings.bounces = 0.f;
+    }
     // `name`: the pass dump's. Unlike the compute sites, this pass does not stop on a mismatch: the game's draw ran
     // already and our state is half set, so it runs on to the normal end (restore + bypass).
     const auto upload = [&](const char* name) {

@@ -3,10 +3,13 @@
  * SPDX-License-Identifier: MIT
  */
 
-// DLAA (anti_aliasing.hpp): NVIDIA's result (t0, BT.2020 as aa_dlaa_prepare gave it, or its square root for presets L
-// and M and Ray Reconstruction) back to the tone mapper's signed BT.709 (square root, sign kept; 1 / 2.2 with aa.hlsli
-// AaFrameGamma22; as it is with TW_AA_FRAME_LINEAR or AaFrameLinear: Attila's t00 linear again), the frame's own alpha (t1), into the result (u0). Its Debug View
-// instead: the motion
+// DLAA (anti_aliasing.hpp): the upscaler's result (t0, as aa_dlaa_prepare gave it: the scene's light before the tone
+// mapper, aa.hlsli AaSceneLight, taken as it is, nothing below 0; else BT.2020, or its square root for presets L and M and
+// Ray Reconstruction) back to the frame's encoding (the tone mapper's signed BT.709: square root, sign kept; 1 / 2.2 with
+// aa.hlsli AaFrameGamma22; as it is with TW_AA_FRAME_LINEAR or AaFrameLinear: Attila's t00 linear again), into the result
+// (u0). The alpha: the frame's own (t1) at the input texel under the pixel (an upscaler gives colour alone: DLSS Programming
+// Guide 310.9.16 3.16). Without a result (the view 5): the frame's corner of the input size stretched over the display.
+// Its Debug View instead: the motion
 // NVIDIA got (1: t2) or the objects' own (2: t3, motion.hlsli MotionTexel; t4 the depth), at the input size (top-left),
 // stretched over the picture: the direction as the hue, brighter the faster (32 pixels a frame: full). Object Motion
 // (t5 / t6 the in-draw motion and depth too): grey where an object's is the final surface but still (yellowish: drawn
@@ -38,10 +41,23 @@ SamplerState s_linear_clamp : register(s0);
 void main(uint2 pixel : SV_DispatchThreadID)
 {
   if (any(int2(pixel) >= int2(g_aa_metrics.zw))) return;
-  const float4 current = t_current.Load(int3(pixel, 0));
+  const float2 input_position = (float2(pixel) + 0.5f) * g_dlaa_debug.yz * g_aa_metrics.xy;
+  const int2 input = min(int2(input_position), int2(g_dlaa_debug.yz) - 1);
+  const float4 current = t_current.Load(int3(input, 0));
+  [branch] if (g_dlaa_debug.x == 5.f) {
+    // [OURS: a frame without an upscaler's result, bilinear: no guide covers a missing answer, and the rest of the frame
+    // draws at the display's size.] Read where the jitter moved the scene to, so the picture stands still.
+    const float2 position = clamp(input_position + g_taa_jitter, 0.5f, g_dlaa_debug.yz - 0.5f) - 0.5f;
+    const int2 low = int2(position);
+    const int2 high = min(low + 1, int2(g_dlaa_debug.yz) - 1);
+    const float2 share = position - float2(low);
+    const float3 top = lerp(t_current.Load(int3(low, 0)).rgb, t_current.Load(int3(high.x, low.y, 0)).rgb, share.x);
+    const float3 bottom = lerp(t_current.Load(int3(low.x, high.y, 0)).rgb, t_current.Load(int3(high, 0)).rgb, share.x);
+    t_rw_result[pixel] = float4(max(lerp(top, bottom, share.y), 0.f), current.a);
+    return;
+  }
   if (g_dlaa_debug.x == 1.f || g_dlaa_debug.x == 2.f || g_dlaa_debug.x == 4.f) {
-    const int2 input = min(int2((float2(pixel) + 0.5f) * g_dlaa_debug.yz * g_aa_metrics.xy), int2(g_dlaa_debug.yz) - 1);
-    const float3 now = t_current.Load(int3(input, 0)).rgb;
+    const float3 now = current.rgb;
     const float3 scene = 0.1f * dot(abs(now), float3(0.2126f, 0.7152f, 0.0722f));
     if (g_dlaa_debug.x == 4.f) {
       // The motion points to where the pixel was; the same top-left place in the full-size copy.
@@ -69,7 +85,12 @@ void main(uint2 pixel : SV_DispatchThreadID)
     return;
   }
   float3 dlaa = t_dlaa.Load(int3(pixel, 0)).rgb;
-  if (g_dlaa_debug.w != 0.f) dlaa *= abs(dlaa);  // its square root's square
+  if (AaSceneLight()) {
+    t_rw_result[pixel] = float4(max(dlaa, 0.f), current.a);
+    return;
+  }
+  // [OURS: the square of aa_dlaa_prepare's root (upscaler_feed.hpp SquareRootFeed), sign kept.]
+  if (g_dlaa_debug.w != 0.f) dlaa *= abs(dlaa);
   const float3 linear_color = mul(float3x3(1.6604910f, -0.5876411f, -0.0728499f,
                                            -0.1245505f, 1.1328999f, -0.0083494f,
                                            -0.0181508f, -0.1005789f, 1.1187297f),

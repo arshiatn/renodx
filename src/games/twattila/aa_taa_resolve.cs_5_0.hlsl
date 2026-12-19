@@ -10,11 +10,16 @@
 // DLSS's). The rest relies on the clip: the history is kept inside the colours around the pixel
 // this frame (YCoCg: their range, at most mean +- 1.5 deviations; WARP: the best on thin stripes and a moving box), so
 // it cannot drag a soldier's old colours along. Where the history's
-// surface was not there last frame (its distance, t3, against the expected one) it counts less. The history is read
+// surface was not there last frame (its distance, t3, against the one the camera's motion expects; not where the object's
+// own motion was taken: that says nothing of its distance) it counts less. The history is read
 // with a Catmull-Rom filter (no softening). This frame is taken at the pixel's centre: its 3 x 3 texels (each showing
 // the scene g_taa_jitter away from where it sits) weighted by their distance to it (Blackman-Harris as a Gaussian, as
 // UE's TAA): where the history is cut away (swaying trees and grass: the camera's motion is not theirs) the picture
 // no longer jitters (ATN). Out: the result (u0) and this frame's distances (u1) for the next.
+// [OURS: this resolve as a whole, for players without an NVIDIA, AMD or Intel upscaler. NVIDIA's sample TAA (NRD-Sample
+// Taa.cs.hlsl) is the demo's own, not an SDK product. Departures from it: the clip box is the range capped at mean +- 1.5
+// deviations (WARP: the best on thin stripes and a moving box), half the history where the surface's distance changed by
+// more than 5 %, and this frame's 3 x 3 texels weighted to the pixel's centre as UE's TAA does.]
 #include "./aa.hlsli"
 #include "./motion.hlsli"
 
@@ -117,8 +122,8 @@ void main(uint2 pixel : SV_DispatchThreadID)
   float4 world = mul(float4(nearest_uv * float2(2.f, -2.f) + float2(-1.f, 1.f), nearest_depth, 1.f),
                      g_taa_inverse_view_projection);
   // A point at infinity (w 0: an infinite far plane's depth) projects as a direction: not divided, as aa_dlaa_prepare
-  // (NVIDIA reprojects homogeneously: DLSS SR guide 310.6.0 3.6.1.1's ClipToPrevClip, Donut motion_vectors_ps.hlsl; the
-  // ratios below are the same either way, and `expected` needs the distance where w is not 0).
+  // (NVIDIA reprojects homogeneously: DLSS Programming Guide 310.9.16 3.6.1.1's ClipToPrevClip, Donut
+  // motion_vectors_ps.hlsl; the ratios below are the same either way, and `expected` needs the distance where w is not 0).
   if (world.w != 0.f) world /= world.w;
   const float4 now = mul(world, g_taa_view_projection);
   const float4 before = mul(world, g_taa_previous_view_projection);
@@ -130,11 +135,13 @@ void main(uint2 pixel : SV_DispatchThreadID)
   float2 motion = pixel_uv - 2.f;
   if (before.w > 0.f) motion = (now.xy / now.w - before.xy / before.w) * float2(0.5f, -0.5f);
   // TAA Motion Vectors on Objects: what moves on its own takes its own (in pixels, to where it was; its draw can divide by 0).
+  bool object_moved = false;
   [branch] if (g_taa_object_motion != 0.f)
   {
     float2 object_motion;
     const bool found = ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, nearest, nearest_depth, object_motion);
-    if (found && all(isfinite(object_motion))) motion = -object_motion * g_aa_metrics.xy;
+    object_moved = found && all(isfinite(object_motion));
+    if (object_moved) motion = -object_motion * g_aa_metrics.xy;
   }
   const float2 history_uv = pixel_uv - motion;
 
@@ -143,7 +150,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
   // A surface that was not there last frame (more than 5% nearer or farther than expected): less history.
   const float previous_distance = t_previous_distance.Load(int3(clamp(int2(history_uv * float2(size)), 0, size - 1), 0));
   const float expected = before.w;
-  if (abs(previous_distance - expected) > 0.049998403f * expected) weight *= 0.5f;
+  if (!object_moved && abs(previous_distance - expected) > 0.049998403f * expected) weight *= 0.5f;
 
   // The history inside this frame's colours (clipped towards their box's centre).
   const float3 history = ToYCoCg(SampleHistory(history_uv, size).rgb);

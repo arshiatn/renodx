@@ -234,10 +234,7 @@ void ApplyRecommendedPreset() {
   ApplyHDRPreset(3.f, 1.f, 1.00f, 0.35f, 0.f, AUTO_EXPOSURE_HEADROOM_DEFAULT, 1.f, 1.f, 1.f, 2.f, 0.2f);
 }
 
-// The tone mappers' scene view slot (t00 t1, t09 / t10 t0: anti_aliasing.hpp OnToneMapperDraw); hdr_to_screen has none.
-constexpr UINT NO_SCENE_SLOT = UINT_MAX;
-
-#define UpgradeRTVReplaceShader(value, scene_slot)                                                    \
+#define UpgradeRTVReplaceShader(value)                                                                \
   {                                                                                                   \
       value,                                                                                          \
       {                                                                                               \
@@ -258,9 +255,6 @@ constexpr UINT NO_SCENE_SLOT = UINT_MAX;
               renodx::mods::swapchain::FlushDescriptors(cmd_list);                                    \
               renodx::mods::swapchain::RewriteRenderTargets(cmd_list, rtvs.size(), rtvs.data(), {0}); \
             }                                                                                         \
-            if constexpr (ATTILA64 && (scene_slot) != NO_SCENE_SLOT) {                                \
-              twattila::anti_aliasing::OnToneMapperDraw(cmd_list, scene_slot);                        \
-            }                                                                                         \
             return true; },                                                                           \
           .on_drawn = [](auto* cmd_list) {                                                            \
             twattila::screen_space_shadows::OnTonemapDrawn(cmd_list);                                 \
@@ -274,17 +268,17 @@ renodx::utils::settings::Settings settings;
 
 void BuildRuntimeData() {
   custom_shaders = {
-      UpgradeRTVReplaceShader(0x8BF6B657, 1),
-      UpgradeRTVReplaceShader(0x2C8169CA, NO_SCENE_SLOT),
-      UpgradeRTVReplaceShader(0xFEA9F9E2, NO_SCENE_SLOT),
-      UpgradeRTVReplaceShader(0xBA446301, NO_SCENE_SLOT),
-      UpgradeRTVReplaceShader(0xB7FBF3E2, NO_SCENE_SLOT),
-      UpgradeRTVReplaceShader(0xA2D88FCD, NO_SCENE_SLOT),
-      UpgradeRTVReplaceShader(0xCC79C76F, NO_SCENE_SLOT),
-      UpgradeRTVReplaceShader(0x836B7901, NO_SCENE_SLOT),
-      UpgradeRTVReplaceShader(0xF42FDDC6, NO_SCENE_SLOT),
-      UpgradeRTVReplaceShader(0x95398068, 0),  // t09 constant tone mapper with bloom
-      UpgradeRTVReplaceShader(0x6E20B0EF, 0),  // t10 constant tone mapper
+      UpgradeRTVReplaceShader(0x8BF6B657),
+      UpgradeRTVReplaceShader(0x2C8169CA),
+      UpgradeRTVReplaceShader(0xFEA9F9E2),
+      UpgradeRTVReplaceShader(0xBA446301),
+      UpgradeRTVReplaceShader(0xB7FBF3E2),
+      UpgradeRTVReplaceShader(0xA2D88FCD),
+      UpgradeRTVReplaceShader(0xCC79C76F),
+      UpgradeRTVReplaceShader(0x836B7901),
+      UpgradeRTVReplaceShader(0xF42FDDC6),
+      UpgradeRTVReplaceShader(0x95398068),  // t09 constant tone mapper with bloom
+      UpgradeRTVReplaceShader(0x6E20B0EF),  // t10 constant tone mapper
       __ALL_CUSTOM_SHADERS,
   };
   // The point lights with the game's point light shadows (pointlight08-39): the game's bytes but at a traced draw.
@@ -1619,6 +1613,17 @@ constexpr auto RENDER_SCALE_READS = WithTwins<1, &twattila::view_share::RegionRe
 // goes in: the luma / bloom downsample (the first in the traced frame), else the tone mappers (BuildRuntimeData's replaced ones).
 constexpr std::array<uint32_t, 12> PARTICLE_LAYER_READERS = {0x781681E4, 0x8BF6B657, 0x2C8169CA, 0xFEA9F9E2, 0xBA446301, 0xB7FBF3E2,
                                                              0xA2D88FCD, 0xCC79C76F, 0x836B7901, 0xF42FDDC6, 0x95398068, 0x6E20B0EF};
+// The upscaler before the tone mapper (anti_aliasing.hpp Settings::before_tone_map): the passes that read the lit scene after
+// the particles, the frame's first one first. t00 reads its black and white points from a 1x1 texture that SCENE_POINTS_SHADERS
+// wrote last frame; t09 and t10 from the constants they share with the luma passes (hdr_VS_PS).
+constexpr auto SCENE_READERS = WithTwins<0, &twattila::anti_aliasing::SceneReader::shader_hash>(
+    std::array<twattila::anti_aliasing::SceneReader, 4>{{
+        {.shader_hash = 0x781681E4, .scene_slot = 0},  // luma / bloom downsample
+        {.shader_hash = 0x8BF6B657, .scene_slot = 1, .tone_mapper = true, .points_slot = 0},            // t00
+        {.shader_hash = 0x95398068, .scene_slot = 0, .tone_mapper = true, .constant_points = true},     // t09
+        {.shader_hash = 0x6E20B0EF, .scene_slot = 0, .tone_mapper = true, .constant_points = true},     // t10
+    }});
+constexpr auto SCENE_POINTS_SHADERS = WithTwins<0>(std::array<uint32_t, 1>{0x00016F65});
 // The game's vertex shaders the addon replaces with ones that read the render share below 100% (cb12).
 constexpr std::array<uint32_t, 1> RENDER_SCALE_VERTEX_SHADERS = {
     0x7C04E880,  // lens flare: the sun's occlusion counted at the render size (lensflare04)
@@ -1776,9 +1781,9 @@ float lod_bias_trilinear_row = 0.f;
 // results (test/tw_engine_code). The 64-bit port: the engine plugin's game code row at the next start, through
 // attila64_plugin_link::MirrorRestartValues.
 float engine_code_row = 1.f;
-// Denoise Before Tone Mapping (Experimental, 64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp
-// Settings::rr_before_tone_map.
-float rr_before_tone_map_row = 0.f;
+// Upscale Before Tone Mapping (64-bit only, hidden; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp
+// Settings::before_tone_map.
+float before_tone_map_row = 0.f;
 // Water Ray Reconstruction Guide (Experimental, 64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp
 // Settings::water_guide in the row's order (WATER_GUIDE_NVIDIA, _CONSTANT, _FADED).
 float water_guide_row = 0.f;
@@ -2394,9 +2399,11 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
   aa_settings.main_focal = small_soldiers_as_sprites != 0.f;
+  // The AO, reflections, Light Bounce and particle histories start again on a camera cut under every method (a fix).
+  aa_settings.camera_cut = true;
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
   aa_settings.linear_frame = IsHDRMode();  // t00 writes linear in the HDR modes (rrbi_ G0); SDR as before (aaf_ 11-26)
-  aa_settings.rr_before_tone_map = ATTILA64 && rr_before_tone_map_row != 0.f;
+  aa_settings.before_tone_map = ATTILA64 && before_tone_map_row != 0.f;
   if constexpr (ATTILA64) {
     aa_settings.water_guide = std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)),
                                        twattila::anti_aliasing::WATER_GUIDE_FADED);
@@ -3705,16 +3712,17 @@ void ConfigureAddon() {
   // Ray Reconstruction's rows (shown while it is on, in the anti-aliasing's More Options).
   std::vector<renodx::utils::settings::Setting*> rr_inputs;
   if constexpr (ATTILA64) {
-    // Always On for players, its row hidden: NVIDIA's place for RR is before tone mapping (DLSS-RR integration guide 3.1).
-    // Off stays a test step (RENODX_TW_SET); a preset's saved Off is cleared once (Attila64SettingsRevision 8).
+    // Always On for players, its row hidden: every upscaler and RR belong before tone mapping (DLSS Programming Guide 3.1,
+    // DLSS-RR integration guide 3.1). Off stays a test step (RENODX_TW_SET; the key is RR's, the first that ran there); a
+    // preset's saved Off is cleared once (Attila64SettingsRevision 8).
     rr_inputs.push_back(new renodx::utils::settings::Setting{
         .key = "RayReconstructionBeforeToneMap",
-        .binding = &rr_before_tone_map_row,
+        .binding = &before_tone_map_row,
         .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
         .default_value = 1.f,
-        .label = "Denoise Before Tone Mapping (Experimental)",
-        .tooltip = "Ray Reconstruction cleans the scene's light before exposure, bloom and tone mapping (NVIDIA's order).\n"
-                   "Can change dark areas.",
+        .label = "Upscale Before Tone Mapping (Experimental)",
+        .tooltip = "DLSS, Ray Reconstruction, FSR and XeSS run on the scene's light before exposure, bloom and tone mapping\n"
+                   "(NVIDIA's order). Can change dark areas.",
         .labels = {"Off", "On"},
         .is_visible = [] { return false; },
     });
@@ -4887,6 +4895,11 @@ bool AttachAddon() {
   twattila::screen_space_shadows::SetSmokeOcclusion(&twattila::smoke_map::Occlusion);
   // After the smoke's capture on the same draws (it sees the game's targets and camera).
   twattila::particle_layer::Install(twattila::rt_scene::PARTICLE_VERTEX_SHADER_HASHES, PARTICLE_LAYER_READERS);
+  // After the particles' layer on the same draws: the upscaler takes the scene with them in it.
+  if constexpr (ATTILA64) {
+    twattila::anti_aliasing::InstallSceneReaders(
+        {.readers = SCENE_READERS, .points_shaders = SCENE_POINTS_SHADERS, .exposure_shader = __exposure});
+  }
 
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);

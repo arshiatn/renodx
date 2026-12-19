@@ -51,12 +51,14 @@
 #include "./smaa/AreaTex.h"
 #include "./smaa/SearchTex.h"
 #include "./texture_lod_bias.hpp"
+#include "./upscaler_feed.hpp"
 #include "./view_share.hpp"
 
 // Anti-aliasing (Experimental): SMAA 1x (smaa/SMAA.hlsl, MIT, Jimenez et al. 2013) or CMAA2 (cmaa2/CMAA2.hlsl, Apache
 // 2.0, Copyright (c) 2018 Intel Corporation), as compute shaders right after the game's tone mapper (its replaced
 // shaders' on_drawn: before the UI), on its output at the display's size. That target (no unordered access) is copied,
-// anti-aliased into the addon's result and copied back. SMAA works on the output as it is (Attila: t00's, linear; the
+// anti-aliased into the addon's result and copied back. The upscalers instead run on the lit scene before the tone mapper
+// where the game's readers of it are known (InstallSceneReaders). SMAA works on the output as it is (Attila: t00's, linear; the
 // edges of Pharaoh / Troy its root); CMAA2 on a BT.2020 copy (aa_cmaa2_prepare: no sign stored), only the pixels it changed
 // converted back (aa_cmaa2_resolve). Every compute binding is put back after. D3D11.
 // TAA and SMAA T2x (ATN: edge AA cannot fix grass): the main view's camera is jittered as the game uploads its
@@ -101,6 +103,26 @@ using object_motion::MotionKind;
 using object_motion::MotionShader;
 using ObjectMotion = object_motion::Shaders;
 
+// A pass of the game that reads the lit scene after the last draw into it (its luma, its tone mappers): its shader, the
+// slot and stage it reads the scene at.
+struct SceneReader {
+  uint32_t shader_hash = 0;
+  UINT scene_slot = 0;
+  bool compute = false;
+  // A tone mapper: only its draws into a display-size RGBA16 target are the main view's (a portrait's are not). Where it
+  // reads its black and white points: a 1x1 texture's xy at `points_slot`, or the first two values of its b1.
+  bool tone_mapper = false;
+  std::optional<UINT> points_slot = std::nullopt;
+  bool constant_points = false;
+};
+
+// The game's scene readers and what its tone mapper's exposure comes from (InstallSceneReaders).
+struct SceneReaders {
+  std::span<const SceneReader> readers;
+  std::span<const uint32_t> points_shaders;  // write the points texture the next frame's tone mapper reads
+  std::span<const uint8_t> exposure_shader;  // exposure.cs_5_0.hlsl
+};
+
 // Settings::water_guide's values, aa_rr_guides' g_water_guide (its comment says what each writes).
 constexpr uint32_t WATER_GUIDE_NVIDIA = 0;
 constexpr uint32_t WATER_GUIDE_CONSTANT = 1;
@@ -121,13 +143,17 @@ struct Settings {
   // Ray Reconstruction's specular hit distance without this frame's RT reflections: "infinitely far" (dlaa_bridge
   // Prepare's `hit_distance_fill`, D-17 F1; ATN 12-08 Q53: on in every add-on with Ray Reconstruction); off: none.
   bool reflection_distance_hint = true;
-  // Ray Reconstruction on the lit scene before the tone mapper (OnToneMapperDraw: linear, before exposure, bloom and
-  // grade; NVIDIA's order), at every render scale (below 100% it also upscales there, and the tone mapper draws the
-  // display); else after it, on its output.
-  bool rr_before_tone_map = false;
-  // A Debug View drawn into the tone mapper's output for DLSS to stretch (Attila's SSS one, screen_space_shadows.hpp
-  // OnTonemapDrawn): below 100% Ray Reconstruction stays after the tone mapper then.
+  // The upscaler on the lit scene before the tone mapper, just before the first pass that reads it, so the game's bloom,
+  // automatic exposure and tone mapper all read its result at the display's size [NV: DLSS Programming Guide 310.9.16
+  // 3.1: in post-processing before tone mapping, as close to its start as possible; DLSS-RR Integration Guide 3.1]. Needs
+  // InstallSceneReaders; without it (and off) after the tone mapper, on its output.
+  bool before_tone_map = false;
+  // A Debug View drawn into the tone mapper's output at the render size for the upscaler to stretch (Attila's SSS one,
+  // screen_space_shadows.hpp OnTonemapDrawn): below 100% the upscaler stays after the tone mapper then.
   bool stretched_debug_view = false;
+  // Before the tone mapper, DLSS's mode (dlaa_bridge::RenderSizesMode): the scene drawn at NGX's own size for it. None
+  // (Ultra Quality, Custom; FSR, XeSS): at `render_scale`.
+  std::optional<dlaa_bridge::RenderSizesMode> dlss_mode = std::nullopt;
   bool ray_tracing = false;               // DLAA / DLSS: the bridge's ray tracing textures (rt_scene.hpp)
   // DLAA / DLSS: the G-buffer guides for ray tracing's paths (path tracing, reflections) and the reflections' textures.
   bool ray_traced_guides = false;
@@ -168,6 +194,9 @@ struct Settings {
   // display's size read under Off, SMAA and CMAA2 too. ours: TAA's camera path (JitterCamera, OnSunDraw's main-view
   // test) kept for one more caller; nothing jittered or written back outside a temporal method (spr_ 3.2).
   bool main_focal = false;
+  // A host whose own histories read camera_cut::frame_cut (the AO filter, the reflections' resolve, the Light Bounce, the
+  // particle history): the camera uploads are watched and the cut tested under Off, SMAA and CMAA2 too, as main_focal.
+  bool camera_cut = false;
 };
 
 namespace internal {
@@ -184,8 +213,11 @@ struct ShaderSettings {
   float cmaa2_simple_shape_blur = 0.f;
   float frame_gamma = 2.f;  // Settings::frame_gamma
   std::array<float, 4> smaa_subsample_indices = {};
-  std::array<float, 4> dlaa_debug = {};  // the view, the input size, the colour's encoding for NVIDIA
+  std::array<float, 4> dlaa_debug = {};  // the view, the input size, the colour's encoding for the upscaler
 };
+// aa.hlsli g_dlaa_debug.x's frame without an upscaler's result, and .w's scene light.
+constexpr float DLAA_DEBUG_STRETCH = 5.f;
+constexpr float DLAA_FEED_SCENE_LIGHT = 2.f;
 
 // aa_rr_guides' b0: which way each pixel looks (the guides of Attila, Pharaoh, Troy and Warhammer II read it; the others ignore it).
 struct GuidesCamera {
@@ -214,6 +246,7 @@ struct TaaConstants {
   float sharpening = 0.f;
   std::array<float, 2> jitter = {};
   float object_motion = 0.f;  // TAA Motion Vectors on Objects: 1
+  std::array<float, 4> census = {};  // x 1: a traced frame's motion census bound at aa_dlaa_prepare's u3
 };
 
 // camera_VS_PS's registers (16 bytes each): projection c5-c8, view_projection c9-c12, inv_projection c17-c20,
@@ -227,8 +260,6 @@ constexpr size_t INVERSE_VIEW_PROJECTION = 21;
 constexpr size_t TIME = 26;  // time_in_sec (.x)
 constexpr size_t SCREEN_SIZE = 27;
 constexpr size_t VIEWPORT = 29;
-constexpr uint32_t TAA_PHASES = 8;
-constexpr uint32_t RR_PHASES = 32;  // Ray Reconstruction: at least 32 (NVIDIA's DLSS-RR integration guide)
 
 // A main view camera.
 struct Camera {
@@ -246,6 +277,7 @@ struct Camera {
 // A constant buffer that has held the main view's camera, and its last upload's (not valid: another camera since).
 struct Upload {
   ID3D11Buffer* buffer = nullptr;
+  ComPtr<ID3D11Buffer> held;  // the same: no later buffer gets its address, and with it its camera
   Camera camera;
 };
 
@@ -297,10 +329,10 @@ struct DeviceObjects {
   std::array<uint32_t, 2> water_motion_refused = {};
   uint64_t trace_motion_frame = UINT64_MAX;  // the last frame WriteTraceMotion wrote the bridge's motion
   ComPtr<ID3D11Buffer> taa_constants;
-  // The target's size and format and the method: its copy, the result and the method's working storage.
+  ComPtr<ID3D11ComputeShader> exposure;  // SceneReaders::exposure_shader
+  // The target's size and the method: its copy, the result and the method's working storage.
   UINT width = 0;
   UINT height = 0;
-  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
   Method method = Method::OFF;
   ComPtr<ID3D11Texture2D> color;
   ComPtr<ID3D11ShaderResourceView> color_srv;
@@ -309,7 +341,7 @@ struct DeviceObjects {
   ComPtr<ID3D11ShaderResourceView> frame_srv;
   ComPtr<ID3D11Texture2D> result;
   ComPtr<ID3D11UnorderedAccessView> result_uav;
-  ComPtr<ID3D11ShaderResourceView> result_srv;  // the tone mapper's scene in OnToneMapperDraw's place
+  ComPtr<ID3D11ShaderResourceView> result_srv;  // what the scene's readers get in its place (OnSceneRead)
   // The Debug View's Warp Error: last frame's input (as `color`), made and copied only while that view is on.
   ComPtr<ID3D11Texture2D> warp_history;
   ComPtr<ID3D11ShaderResourceView> warp_history_srv;
@@ -343,6 +375,25 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> upscale_constants;
 };
 
+// The tone mapper's black and white points as a frame left them: a 1x1 texture's xy, or constants' first two values.
+struct ExposurePoints {
+  ComPtr<ID3D11ShaderResourceView> texture;
+  ComPtr<ID3D11Buffer> constants;
+  uint64_t frame = UINT64_MAX;
+
+  [[nodiscard]] bool Known() const { return texture || constants; }
+};
+
+// What the upscaler gets besides the picture: a change starts its history again once (Apply).
+struct UpscalerInput {
+  upscaler_feed::ColorStage stage = upscaler_feed::ColorStage::TONE_MAPPED;
+  bool square_root = false;
+  bool exposure = false;
+  uint32_t preset = 0;
+
+  bool operator==(const UpscalerInput&) const = default;
+};
+
 struct Runtime {
   std::shared_mutex mutex;
   Settings settings = {};
@@ -357,23 +408,37 @@ struct Runtime {
   UINT render_height = 0;
   uint64_t camera_frame = UINT64_MAX;      // the frame `camera` and `scene_depth` are from (a sun light draw's)
   uint64_t msaa_frame = UINT64_MAX;        // the last frame a sun light draw's depth was the game's MSAA (GameMsaa)
-  uint64_t tonemapped_frame = UINT64_MAX;  // after it: no jitter
+  uint64_t tonemapped_frame = UINT64_MAX;
+  // The frame whose 3D part is over: at the upscaler's place before the tone mapper (EvaluateScene), else with the tone
+  // mapper. No jitter, scaled viewport or LOD bias after it.
+  uint64_t scene_end_frame = UINT64_MAX;
   uint64_t view_3d_frame = UINT64_MAX;     // the tone mapper drew, any method or none (FrameTrace's 3D view)
   uint64_t applied_frame = UINT64_MAX;     // the last frame TAA / SMAA T2x ran
   uint64_t upscaled_frame = UINT64_MAX;    // the last frame DLSS answered
   uint64_t depth_upscaled_frame = UINT64_MAX;  // DLSS below 100%: the last frame UpscaleDepth ran
   uint64_t copy_upscaled_frame = UINT64_MAX;   // the same for the scene's depth's copy (Install's full_depth_copy)
-  // Settings::rr_before_tone_map: the last frame OnToneMapperDraw bound Ray Reconstruction's result in the scene's place,
-  // and the game's view it took from `scene_slot` (put back after the draw).
-  uint64_t scene_reconstructed_frame = UINT64_MAX;
-  ComPtr<ID3D11ShaderResourceView> scene_view;
-  UINT scene_slot = 0;
+  // The upscaler before the tone mapper: this frame's scene (its readers are told by it), whether the result stands in
+  // for it and whether the frame was drawn below 100%; a reader's own view until its draw is done; the last frame a reader
+  // saw the scene with a camera; this frame only prepares (Update: the size asked for is not drawn yet).
+  ComPtr<ID3D11Resource> scene;
+  bool scene_replaced = false;
+  bool scene_scaled = false;
+  ComPtr<ID3D11ShaderResourceView> reader_view;
+  uint64_t scene_seen_frame = UINT64_MAX;
+  bool scene_waits = false;
+  uint32_t size_asks = 0;  // requests for NGX's render sizes without an answer (NGX_SIZE_ASKS)
+  // The exposure's points: the last noted and those before; the tone mapper drew and none were noted (AutoExposure then).
+  std::array<ExposurePoints, 2> points;
+  bool no_points = false;
+  bool logged_points = false;
+  std::optional<UpscalerInput> upscaler_input;  // the last evaluation's
   bool full_depth_copy = false;
   Camera camera;
   Camera previous_camera;
-  // Camera cuts (Apply): the test's rates, the last temporal frame's time, the first cut logged.
+  // Camera cuts (OnSunDraw): the test's rates, the last frame's first main-view sun light draw's time, the first cut
+  // logged.
   camera_cut::Tracker cut_tracker;
-  std::chrono::steady_clock::time_point last_apply_time;
+  std::chrono::steady_clock::time_point last_camera_time;
   bool logged_cut = false;
   // The main view's projection _m11 at its last sun light draw, under any method and sample count (MainFocalPixels);
   // apart from `camera`, which stays TAA's (one sample, a temporal method).
@@ -398,20 +463,26 @@ struct Runtime {
 };
 
 static Runtime runtime;
-// A temporal method or Settings::main_focal: the camera uploads and the sun light draws are watched (else every event
-// returns at once).
+// A temporal method, Settings::main_focal or Settings::camera_cut: the camera uploads and the sun light draws are watched
+// (else every event returns at once).
 static std::atomic_bool camera_watched = false;
 // The kept channel 4's texture (Runtime::guides_gbuffer; 0: none) and the destination of the game's copy of it this frame
 // (OnCopyResource; 0: none): Attila's and Thrones' AO pass reads that copy.
 static std::atomic<uintptr_t> kept_depth = 0;
 static std::atomic<uintptr_t> depth_copy = 0;
-// DLSS: this frame's 3D span (present to the tone mapper) draws at the render size: viewports and scissors at the
+// Settings::before_tone_map for this frame (OnSceneRead), and whether the tone mapper's points are noted for it.
+static std::atomic_bool before_tone_map = false;
+static std::atomic_bool exposure_wanted = false;
+static SceneReaders scene_readers;
+// DLSS: this frame's 3D span (present to Runtime::scene_end_frame) draws at the render size: viewports and scissors at the
 // display's size (or a power-of-two fraction of it) at 0, 0 scaled, and the main camera's viewport dimensions. The
 // game's post passes take their texture coordinates from the pixel position and the screen size (the tone mapper:
 // g_screen_size.zw x vpos), so the image stays in the targets' top-left corner, which DLSS then upscales.
 static std::atomic_bool scaling = false;
-// DLSS: the main view's viewport bound now (scaled from the display's size; texture_lod_bias.hpp).
+// The main view's viewport bound now (DLSS: scaled from the display's size) and whether its textures are biased
+// (texture_lod_bias.hpp).
 static std::atomic_bool main_view = false;
+static std::atomic_bool lod_biased = false;
 // DLSS: the last viewports and scissor rectangles scaled and the game's own (put back after the tone mapper: the game
 // draws on without binding them again, Rome II's lens flares; Attila's lens flare and unit markers kept the scissor).
 template <typename T>
@@ -427,15 +498,6 @@ static BoundScaled<reshade::api::rect> bound_scissors;
 static thread_local ID3D11Buffer* mapped_buffer = nullptr;
 static thread_local std::byte* mapped_data = nullptr;
 
-inline float Halton(uint32_t index, uint32_t base) {
-  float result = 0.f;
-  float fraction = 1.f / static_cast<float>(base);
-  for (; index > 0; index /= base, fraction /= static_cast<float>(base)) {
-    result += fraction * static_cast<float>(index % base);
-  }
-  return result;
-}
-
 // DLSS: a viewport or scissor length in the 3D span, the display's or a power-of-two fraction of it (half-size and
 // smaller passes), as the same fraction of the render size.
 inline bool ScaledLength(float length, UINT display, UINT render, float* scaled) {
@@ -446,6 +508,14 @@ inline bool ScaledLength(float length, UINT display, UINT render, float* scaled)
     }
   }
   return false;
+}
+
+// The game's immediate D3D11 context behind a command list; null: another.
+inline ID3D11DeviceContext* ImmediateContext(reshade::api::command_list* cmd_list) {
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return nullptr;
+  auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  return (native != nullptr && native->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) ? native : nullptr;
 }
 
 // A constant buffer that may hold a camera.
@@ -472,7 +542,7 @@ inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
   // as its viewports (so the main camera's jitter below is in render pixels too).
   float scaled_width = 0.f;
   float scaled_height = 0.f;
-  const bool scaled = scaling.load(std::memory_order_relaxed) && runtime.tonemapped_frame != runtime.frame
+  const bool scaled = scaling.load(std::memory_order_relaxed) && runtime.scene_end_frame != runtime.frame
                       && reg(SCREEN_SIZE, 0) == static_cast<float>(runtime.display_width)
                       && reg(SCREEN_SIZE, 1) == static_cast<float>(runtime.display_height)
                       && ScaledLength(reg(VIEWPORT, 0), runtime.display_width, runtime.render_width, &scaled_width)
@@ -493,7 +563,7 @@ inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
     return scaled;
   }
   if (upload == runtime.uploads.end()) {
-    upload = runtime.uploads.insert(runtime.uploads.end(), Upload{.buffer = buffer});
+    upload = runtime.uploads.insert(runtime.uploads.end(), Upload{.buffer = buffer, .held = buffer});
     if (!runtime.logged_camera) {
       renodx::utils::log::i("[Total War] Anti-aliasing: the main view's camera found.");
       runtime.logged_camera = true;
@@ -508,7 +578,7 @@ inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
   camera.time = reg(TIME, 0);
   camera.valid = true;
   camera.jitter_clip = {};
-  if (runtime.tonemapped_frame == runtime.frame || (runtime.jitter[0] == 0.f && runtime.jitter[1] == 0.f)) {
+  if (runtime.scene_end_frame == runtime.frame || (runtime.jitter[0] == 0.f && runtime.jitter[1] == 0.f)) {
     std::copy_n(c.begin() + INVERSE_VIEW_PROJECTION * 4, 16, camera.inverse_view_projection.begin());
     if (scaled) {
       std::memcpy(data, c.data(), CAMERA_BYTES);
@@ -603,7 +673,8 @@ inline bool OnUpdateBufferRegion(reshade::api::device* device, const void* data,
 
 inline void OnBindViewports(reshade::api::command_list* cmd_list, uint32_t first, uint32_t count,
                             const reshade::api::viewport* viewports) {
-  if (!scaling.load(std::memory_order_relaxed) || count == 0 || count > 16) {
+  const bool scaled_frame = scaling.load(std::memory_order_relaxed);
+  if ((!scaled_frame && !lod_biased.load(std::memory_order_relaxed)) || count == 0 || count > 16) {
     main_view.store(false, std::memory_order_relaxed);
     return;
   }
@@ -612,11 +683,11 @@ inline void OnBindViewports(reshade::api::command_list* cmd_list, uint32_t first
   bool main = false;
   {
     const std::shared_lock lock(runtime.mutex);
-    // The main view: its first viewport the display's (scaled to the render size below).
-    main = first == 0 && viewports[0].x == 0.f && viewports[0].y == 0.f
+    // The main view: its first viewport the display's (scaled to the render size below), until the 3D part ends.
+    main = runtime.scene_end_frame != runtime.frame && first == 0 && viewports[0].x == 0.f && viewports[0].y == 0.f
            && viewports[0].width == static_cast<float>(runtime.display_width)
            && viewports[0].height == static_cast<float>(runtime.display_height);
-    for (uint32_t index = 0; index < count; ++index) {
+    for (uint32_t index = 0; scaled_frame && index < count; ++index) {
       scaled[index] = viewports[index];
       auto& viewport = scaled[index];
       float width = 0.f;
@@ -642,20 +713,23 @@ inline void OnBindViewports(reshade::api::command_list* cmd_list, uint32_t first
   }
 }
 
-// Every present: the texture LOD bias for the next frames' main view (log2 of render / display width, minus the
-// choice's steps for sharper: texture_lod_bias::SharperSteps, XeSS one less; none at 100% or with it off), and whether
-// the module tracks the samplers.
+// Every present: the texture LOD bias for the next frames' main view while an upscaler runs, at 100% too: log2 of render /
+// display width, minus the choice's steps for sharper (texture_lod_bias::SharperSteps, XeSS one less; off: none) [NV: DLSS
+// Programming Guide 310.9.16 3.5: log2(render / display) - 1, -1 for DLAA], and whether the module tracks the samplers.
 inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain*, const reshade::api::rect*,
                       const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
   float bias = 0.f;
   {
     const std::shared_lock lock(runtime.mutex);
     const int choice = runtime.settings.texture_lod_bias;
-    if (choice != 0 && runtime.render_width < runtime.display_width && runtime.display_width != 0) {
+    const bool upscaled = Upscales(runtime.settings.method) && runtime.upscaled_frame != UINT64_MAX
+                          && runtime.upscaled_frame + 1 >= runtime.frame;
+    if (choice != 0 && runtime.display_width != 0 && (upscaled || runtime.render_width < runtime.display_width)) {
       bias = std::log2(static_cast<float>(runtime.render_width) / static_cast<float>(runtime.display_width))
              - texture_lod_bias::SharperSteps(choice, runtime.settings.method == Method::XESS);
     }
   }
+  lod_biased.store(bias != 0.f, std::memory_order_relaxed);
   texture_lod_bias::SetTracking(queue, bias != 0.f);
   texture_lod_bias::SetBias(bias);
 }
@@ -845,9 +919,90 @@ inline std::array<uint64_t, 4> GuidesDigests(ID3D11DeviceContext* native, const 
   return digests;
 }
 
-// The sun light draws (the main view's lighting): the main view's focal (any method, any sample count); under a
-// temporal method also the camera they read (one the uploads noted) and the depth-stencil buffer (the display's size,
-// one sample) for this frame.
+// A camera's view = inverse projection x view-projection (the registers' matrices act on column vectors): its rows 0-2
+// the camera's axes. The camera cut's poses (OnSunDraw), Ray Reconstruction's and frame generation's cameras (Apply).
+inline std::array<float, 16> CameraView(const Camera& camera) {
+  std::array<float, 16> view = {};
+  for (size_t row = 0; row < 4; ++row) {
+    for (size_t column = 0; column < 4; ++column) {
+      for (size_t k = 0; k < 4; ++k) {
+        view[row * 4 + column] += camera.inverse_projection[row * 4 + k] * camera.view_projection[k * 4 + column];
+      }
+    }
+  }
+  return view;
+}
+
+// The frame's first sight of the main view's camera (`camera`; OnSunDraw, NoteMainCamera): whether it jumped from the
+// last frame's (camera_cut.hpp: a minimap click, a unit card, a settlement list), told before any pass that keeps a
+// history runs (camera_cut::frame_cut). The clock is read on every frame's first, joined or not, so a test never spans a
+// gap. RENODX_TW_TEST_CAMERA_CUT (test runs; unset as players get it): "off" the old rule (CUT-G2's control),
+// "log:<file>" one TSV line per frame (CUT-G1's data; tw_camera_cut replays it). Under the lock.
+inline void NoteCamera(const Camera& camera) {
+  static const std::wstring cut_switch = [] {
+    std::array<wchar_t, 1024> value = {};
+    const DWORD length =
+        GetEnvironmentVariableW(L"RENODX_TW_TEST_CAMERA_CUT", value.data(), static_cast<DWORD>(value.size()));
+    return std::wstring(value.data(), (length < value.size() ? length : 0));
+  }();
+  static std::ofstream cut_log = (cut_switch.starts_with(L"log:")
+                                      ? std::ofstream(std::filesystem::path(cut_switch.substr(4)))
+                                      : std::ofstream());
+  const auto now = std::chrono::steady_clock::now();
+  const float seconds = std::chrono::duration<float>(now - runtime.last_camera_time).count();
+  runtime.last_camera_time = now;
+  const bool joined = runtime.camera_frame + 1 == runtime.frame && runtime.camera.valid;
+  camera_cut::Measure measure = {};
+  camera_cut::Pose previous_pose = {};
+  camera_cut::Pose pose = {};
+  if (!joined) {
+    runtime.cut_tracker = {};
+  } else if (cut_switch != L"off") {
+    const auto pose_of = [](const Camera& seen) {
+      const std::array<float, 16> view = CameraView(seen);
+      camera_cut::Pose camera_pose = {.position = seen.position};
+      for (size_t row = 0; row < 3; ++row) {
+        camera_pose.axes[row] = {view[row * 4], view[row * 4 + 1], view[row * 4 + 2]};
+      }
+      return camera_pose;
+    };
+    previous_pose = pose_of(runtime.camera);
+    pose = pose_of(camera);
+    measure = camera_cut::Test(previous_pose, pose, seconds, camera_cut::move_limit.load(std::memory_order_relaxed), &runtime.cut_tracker);
+    if (frame_trace::Tracing()) {
+      frame_trace::Mark(std::format("camera: moved {:.3f}, turned {:.3f} degrees, cut {}", measure.move,
+                                    measure.turn_degrees, (measure.cut ? "yes" : "no")));
+    }
+    // The first cut of a session, later ones with Log Details: an event, never a per-frame line.
+    if (measure.cut && (!runtime.logged_cut || dlaa_bridge::bridge.details)) {
+      renodx::utils::log::i(std::format(
+          "[Total War] Anti-aliasing: a camera cut (moved {:.1f} m, turned {:.1f} degrees): the anti-aliasing / "
+          "upscaler / frame generation history and the add-on's own start again there.",
+          measure.move * dlaa_bridge::bridge.metres_per_unit, measure.turn_degrees));
+      runtime.logged_cut = true;
+    }
+  }
+  if (cut_log.is_open()) {
+    // frame, joined, seconds, the previous and this pose (position, right, up, forward), move, turn, cut: shortest
+    // round-trip floats, so the replay recomputes every decision bit for bit.
+    std::string line = std::format("{}\t{}\t{}", runtime.frame, (joined ? 1 : 0), seconds);
+    for (const camera_cut::Pose* logged : {&previous_pose, &pose}) {
+      line += std::format("\t{}\t{}\t{}", logged->position[0], logged->position[1], logged->position[2]);
+      for (const auto& axis : logged->axes) {
+        line += std::format("\t{}\t{}\t{}", axis[0], axis[1], axis[2]);
+      }
+    }
+    cut_log << line << std::format("\t{}\t{}\t{}\n", measure.move, measure.turn_degrees, (measure.cut ? 1 : 0))
+            << std::flush;
+  }
+  camera_cut::frame_cut.store(measure.cut, std::memory_order_relaxed);
+  runtime.previous_camera = runtime.camera;
+  runtime.camera_frame = runtime.frame;
+}
+
+// The sun light draws (the main view's lighting): the main view's focal (any method, any sample count); its camera (one
+// the uploads noted) and, at the frame's first, the camera cut (any watching method, any sample count); under a temporal
+// method also the depth-stencil buffer (the display's size, one sample) for this frame.
 constexpr auto OnSunDraw = []<typename T, typename Context>(
                                Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   using Arguments = typename Context::ArgumentType;
@@ -856,10 +1011,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     return {};
   } else {
     if (!camera_watched.load(std::memory_order_relaxed)) return {};
-    if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
-    auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
-    renodx::utils::directx::TryNativeFromReShadeProxy(&native);
-    if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
+    auto* native = ImmediateContext(command.cmd_list);
+    if (native == nullptr) return {};
     const auto& sun_draw = command.template GetCallbackData<T>();
     ComPtr<ID3D11Buffer> camera;
     native->PSGetConstantBuffers(sun_draw.camera_slot, 1, camera.GetAddressOf());
@@ -880,6 +1033,10 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     // projection needs no 1-sample depth.
     if (is_main_view) {
       runtime.focal_projection = upload->camera.projection[5];
+      if (runtime.camera_frame != runtime.frame) {
+        NoteCamera(upload->camera);
+      }
+      runtime.camera = upload->camera;
     }
     const bool temporal = Temporal(runtime.settings.method);
     if (temporal && desc.SampleDesc.Count != 1) {
@@ -1002,11 +1159,6 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       }
     }
     if (!temporal) return {};
-    if (runtime.camera_frame != runtime.frame) {
-      runtime.previous_camera = runtime.camera;
-      runtime.camera_frame = runtime.frame;
-    }
-    runtime.camera = upload->camera;
     runtime.main_camera = camera.Get();
     runtime.scene_depth = texture;
     // Ray Reconstruction's and the paths' guides from the kept channels, once a frame.
@@ -1094,7 +1246,8 @@ inline bool PrepareDevice(ID3D11Device* device) {
                               &objects.search_srv)
                     && SUCCEEDED(device->CreateBuffer(&settings_desc, nullptr, objects.settings.GetAddressOf()))
                     && SUCCEEDED(device->CreateBuffer(&taa_desc, nullptr, objects.taa_constants.GetAddressOf()))
-                    && SUCCEEDED(device->CreateBuffer(&guides_camera_desc, nullptr, objects.guides_camera.GetAddressOf()));
+                    && SUCCEEDED(device->CreateBuffer(&guides_camera_desc, nullptr, objects.guides_camera.GetAddressOf()))
+                    && (scene_readers.exposure_shader.empty() || compute(scene_readers.exposure_shader, &objects.exposure));
   if (!made) {
     renodx::utils::log::w("[Total War] Anti-aliasing: could not create its shaders or textures.");
     objects = {};
@@ -1135,12 +1288,11 @@ inline void ReleaseStorage() {
   objects.history_valid = false;
 }
 
-// The storage for `method` on a `width` x `height` target of `format` (RGBA16); false: not available.
-inline bool PrepareSize(ID3D11Device* device, UINT width, UINT height, DXGI_FORMAT format, Method method) {
+// The storage for `method` on a `width` x `height` RGBA16 target; false: not available. The frame and the result in one
+// format of their own: a typeless target's would make all of it again at each of a frame's two callers.
+inline bool PrepareSize(ID3D11Device* device, UINT width, UINT height, Method method) {
   auto& objects = runtime.objects;
-  if (objects.width == width && objects.height == height && objects.format == format && objects.method == method) {
-    return true;
-  }
+  if (objects.width == width && objects.height == height && objects.method == method) return true;
   ReleaseStorage();
   // A texture with a float view (`uav` / `srv` null: no such view).
   const auto texture = [&](UINT texture_width, UINT texture_height, DXGI_FORMAT texture_format, DXGI_FORMAT view_format,
@@ -1202,8 +1354,9 @@ inline bool PrepareSize(ID3D11Device* device, UINT width, UINT height, DXGI_FORM
   constexpr std::array<UINT, 16> ZEROS = {};
   auto& storage = objects.cmaa2_storage;
   bool made =
-      texture(width, height, format, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.color, nullptr, &objects.color_srv)
-      && texture(width, height, format, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.result, &objects.result_uav, &objects.result_srv);
+      texture(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.color, nullptr, &objects.color_srv)
+      && texture(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.result, &objects.result_uav,
+                 &objects.result_srv);
   if (method == Method::SMAA || method == Method::SMAA_T2X) {
     made = made
            && texture(width, height, DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8G8_UNORM, nullptr, &objects.smaa_edges_uav,
@@ -1241,7 +1394,6 @@ inline bool PrepareSize(ID3D11Device* device, UINT width, UINT height, DXGI_FORM
   }
   objects.width = width;
   objects.height = height;
-  objects.format = format;
   objects.method = method;
   return true;
 }
@@ -1330,8 +1482,10 @@ inline void UpscaleDepth(ID3D11DeviceContext* native, ID3D11DepthStencilView* vi
   depth->GetDesc(&desc);
   ID3D11ShaderResourceView* copy = CopyDepth(device.Get(), native, depth);
   if (copy == nullptr || desc.SampleDesc.Count != 1) return;
+  // The camera's jitter (y up) as it moved the picture (y down).
   const std::array<float, 4> share = {static_cast<float>(runtime.render_width) / static_cast<float>(desc.Width),
-                                      static_cast<float>(runtime.render_height) / static_cast<float>(desc.Height), 0.f, 0.f};
+                                      static_cast<float>(runtime.render_height) / static_cast<float>(desc.Height),
+                                      runtime.jitter[0], -runtime.jitter[1]};
   native->UpdateSubresource(objects.upscale_constants.Get(), 0, nullptr, share.data(), 0, 0);
   ComPtr<ID3DDeviceContextState> game_state;
   context1->SwapDeviceContextState(objects.upscale_state.Get(), game_state.GetAddressOf());
@@ -1357,12 +1511,11 @@ inline void UpscaleDepth(ID3D11DeviceContext* native, ID3D11DepthStencilView* vi
 // tone mapper, the depth stretched first (once a frame). With Install's `full_depth_copy`, a depth of the scene's depth's
 // size and format (its copy) the same way, once a frame.
 constexpr auto OnFullDepthDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
-  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
-  if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
+  auto* native = ImmediateContext(command.cmd_list);
+  if (native == nullptr) return {};
   const std::unique_lock lock(runtime.mutex);
   const bool copy_pending = runtime.full_depth_copy && runtime.copy_upscaled_frame != runtime.frame;
-  if ((runtime.depth_upscaled_frame == runtime.frame && !copy_pending) || runtime.tonemapped_frame != runtime.frame || !runtime.scene_depth
+  if ((runtime.depth_upscaled_frame == runtime.frame && !copy_pending) || runtime.scene_end_frame != runtime.frame || !runtime.scene_depth
       || runtime.render_width == 0 || runtime.render_width >= runtime.display_width) {
     return {};
   }
@@ -1389,11 +1542,130 @@ constexpr auto OnFullDepthDraw = []<typename Context>(Context& command) -> renod
   return {};
 };
 
-// SMAA, CMAA2, SMAA T2x, TAA or DLAA / DLSS on `target` (the tone mapper's; `scaled`: DLSS, its top-left render size
-// holds the frame), the compute stage's bindings put back after. `scene_linear`: DLAA on the lit scene before the tone
-// mapper (OnToneMapperDraw; Attila: R11G11B10F), linear, its result left in `result` for the caller to bind (nothing
-// copied into `target`).
-inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool scaled, bool scene_linear) {
+// The compute stage for the addon's own passes: the game's shader, views, constants and samplers held here and put back at
+// the scope's end; the anti-aliasing's constants and samplers bound.
+struct ComputeScope {
+  explicit ComputeScope(ID3D11DeviceContext* context) : native(context) {
+    native->CSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
+    native->CSGetShaderResources(0, SRV_COUNT, game_views.data());
+    native->CSGetUnorderedAccessViews(0, UAV_COUNT, game_uavs.data());
+    native->CSGetConstantBuffers(0, 2, game_constants.data());
+    native->CSGetSamplers(0, 2, game_samplers.data());
+    const auto& objects = runtime.objects;
+    const std::array<ID3D11Buffer*, 2> constants = {objects.settings.Get(), objects.taa_constants.Get()};
+    native->CSSetConstantBuffers(0, 2, constants.data());
+    const std::array<ID3D11SamplerState*, 2> samplers = {objects.linear_clamp.Get(), objects.point_clamp.Get()};
+    native->CSSetSamplers(0, 2, samplers.data());
+  }
+  ComputeScope(const ComputeScope&) = delete;
+  ComputeScope& operator=(const ComputeScope&) = delete;
+  ~ComputeScope() {
+    native->CSSetShader(game_shader.Get(), nullptr, 0);
+    native->CSSetUnorderedAccessViews(0, UAV_COUNT, game_uavs.data(), KEEP_COUNTS.data());
+    native->CSSetShaderResources(0, SRV_COUNT, game_views.data());
+    native->CSSetConstantBuffers(0, 2, game_constants.data());
+    native->CSSetSamplers(0, 2, game_samplers.data());
+    const auto release = [](const auto& bound) {
+      for (auto* object : bound) {
+        if (object != nullptr) object->Release();
+      }
+    };
+    release(game_views);
+    release(game_uavs);
+    release(game_constants);
+    release(game_samplers);
+  }
+
+  // The views off first, then the unordered access views, then the views: D3D11 drops a binding whose resource is still
+  // bound the other way.
+  void Bind(ID3D11ComputeShader* shader, const std::array<ID3D11ShaderResourceView*, SRV_COUNT>& views,
+            const std::array<ID3D11UnorderedAccessView*, UAV_COUNT>& uavs) const {
+    constexpr std::array<ID3D11ShaderResourceView*, SRV_COUNT> NO_VIEWS = {};
+    native->CSSetShader(shader, nullptr, 0);
+    native->CSSetShaderResources(0, SRV_COUNT, NO_VIEWS.data());
+    native->CSSetUnorderedAccessViews(0, UAV_COUNT, uavs.data(), KEEP_COUNTS.data());
+    native->CSSetShaderResources(0, SRV_COUNT, views.data());
+  }
+
+  static constexpr std::array<UINT, UAV_COUNT> KEEP_COUNTS = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX,
+                                                              UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
+  ID3D11DeviceContext* native;
+  ComPtr<ID3D11ComputeShader> game_shader;
+  std::array<ID3D11ShaderResourceView*, SRV_COUNT> game_views = {};
+  std::array<ID3D11UnorderedAccessView*, UAV_COUNT> game_uavs = {};
+  std::array<ID3D11Buffer*, 2> game_constants = {};
+  std::array<ID3D11SamplerState*, 2> game_samplers = {};
+};
+
+inline void UploadSettings(ID3D11DeviceContext* native, const ShaderSettings& settings) {
+  auto& objects = runtime.objects;
+  if (std::memcmp(&settings, &objects.uploaded, sizeof(ShaderSettings)) == 0) return;
+  native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &settings, 0, 0);
+  objects.uploaded = settings;
+}
+
+// `width` x `height`'s reciprocals and itself (aa.hlsli g_aa_metrics).
+constexpr std::array<float, 4> Metrics(UINT width, UINT height) {
+  return {1.f / static_cast<float>(width), 1.f / static_cast<float>(height), static_cast<float>(width), static_cast<float>(height)};
+}
+
+// The black and white points the frame's tone mapper reads: the last noted before this frame (its own passes write the
+// next frame's).
+inline const ExposurePoints& FramePoints() {
+  return runtime.points[0].frame == runtime.frame ? runtime.points[1] : runtime.points[0];
+}
+
+// Whether the upscaler reads the tone mapper's exposure with the scene: preset K [NV: DLSS Programming Guide 310.9.16 3.9:
+// presets J and K read it, L always exposes itself, M as tested; DLSS-RR Integration Guide 3.7: Ray Reconstruction
+// ignores it] and XeSS [its developer guide asks for the exposure scale of a colour that is not exposed; FSR recommends
+// its automatic exposure].
+inline bool WantsExposure(const Settings& settings) {
+  const bool reconstruct = settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused;
+  return !scene_readers.exposure_shader.empty()
+         && (settings.method == Method::XESS
+             || (settings.method == Method::DLAA && settings.dlaa_preset == upscaler_feed::PRESET_K && !reconstruct));
+}
+
+// The set shared with the helper for the frame's settings; false: not available (yet).
+inline bool PrepareBridge(ID3D11Device* device) {
+  const auto& settings = runtime.settings;
+  return dlaa_bridge::Prepare(
+      device, runtime.objects.width, runtime.objects.height,
+      settings.ray_reconstruction || settings.ray_traced_guides || settings.trace_guides, settings.ray_tracing,
+      frame_generation::Format(), settings.ray_traced_reflections, UpscalerOf(settings.method), settings.frame_backend, 0u,
+      settings.ray_reconstruction && settings.reflection_distance_hint,
+      {.exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points});
+}
+
+// The Debug View's Warp Error: the frame's input for the next frame's, in a copy made and kept while that view is on (its
+// first frame compares with nothing). `source`: RGBA16, the display's size.
+inline void KeepWarpHistory(ID3D11DeviceContext* native, ID3D11Texture2D* source) {
+  auto& objects = runtime.objects;
+  if (runtime.settings.debug_view != 4u) {
+    objects.warp_history.Reset();
+    objects.warp_history_srv.Reset();
+    return;
+  }
+  if (!objects.warp_history) {
+    D3D11_TEXTURE2D_DESC history_desc = {};
+    objects.color->GetDesc(&history_desc);
+    ComPtr<ID3D11Device> device;
+    native->GetDevice(device.GetAddressOf());
+    if (FAILED(device->CreateTexture2D(&history_desc, nullptr, objects.warp_history.GetAddressOf()))
+        || FAILED(device->CreateShaderResourceView(objects.warp_history.Get(), nullptr, objects.warp_history_srv.GetAddressOf()))) {
+      objects.warp_history.Reset();
+      objects.warp_history_srv.Reset();
+      return;
+    }
+  }
+  native->CopyResource(objects.warp_history.Get(), source);
+}
+
+// SMAA, CMAA2, SMAA T2x, TAA or an upscaler on `target` (`scaled`: below 100%, its top-left render size holds the frame),
+// the compute stage's bindings put back after. `stage`: the tone mapper's output, or an upscaler's lit scene before it
+// (EvaluateScene; Attila: R11G11B10F), its result left in `result` for the scene's readers (nothing copied into `target`).
+inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool scaled, upscaler_feed::ColorStage stage) {
+  const bool scene_linear = stage == upscaler_feed::ColorStage::SCENE_LINEAR;
   auto& objects = runtime.objects;
   const int quality = std::clamp(runtime.settings.quality, 0, 3);
   const bool sharp = runtime.settings.extra_sharpness;
@@ -1409,97 +1681,25 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
   // ran.
   ID3D11ShaderResourceView* depth_view = nullptr;
   bool continued = false;
+  constexpr std::string_view MOTION_CENSUS = "motion census";
+  ComPtr<ID3D11UnorderedAccessView> motion_census;
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
-  // A camera's view = inverse projection x view-projection (the registers' matrices act on column vectors): its
-  // rows 0-2 the camera's axes. The camera cut's poses, Ray Reconstruction's and frame generation's cameras.
-  const auto view_of = [](const Camera& camera) {
-    std::array<float, 16> view = {};
-    for (size_t row = 0; row < 4; ++row) {
-      for (size_t column = 0; column < 4; ++column) {
-        for (size_t k = 0; k < 4; ++k) {
-          view[row * 4 + column] += camera.inverse_projection[row * 4 + k] * camera.view_projection[k * 4 + column];
-        }
-      }
-    }
-    return view;
-  };
   if (Temporal(method)) {
     if (runtime.camera_frame != runtime.frame || !runtime.scene_depth || runtime.applied_frame == runtime.frame) return;
     depth_view = CopyDepth(device.Get(), native, runtime.scene_depth.Get());
     if (depth_view == nullptr) return;
-    if (Upscales(method)
-        && !dlaa_bridge::Prepare(device.Get(), objects.width, objects.height,
-                                 runtime.settings.ray_reconstruction || runtime.settings.ray_traced_guides || runtime.settings.trace_guides,
-                                 runtime.settings.ray_tracing,
-                                 frame_generation::Format(), runtime.settings.ray_traced_reflections,
-                                 UpscalerOf(method), runtime.settings.frame_backend, 0u,
-                                 runtime.settings.ray_reconstruction && runtime.settings.reflection_distance_hint)) {
-      return;
-    }
+    if (Upscales(method) && !PrepareBridge(device.Get())) return;
     const bool joined = (objects.history_valid || Upscales(method)) && runtime.applied_frame + 1 == runtime.frame
                         && runtime.previous_camera.valid;
-    // A joined frame whose camera jumped (camera_cut.hpp: a minimap click, a unit card, a settlement list) starts the
-    // history again as a gap does: TAA's reset, the bridge's reset (DLSS, Ray Reconstruction, FSR, XeSS, frame
-    // generation) and the previous camera all follow `continued`. The clock is read on every temporal frame, joined or
-    // not, so a test never spans a gap. RENODX_TW_TEST_CAMERA_CUT (test runs; unset as players get it): "off" the old
-    // rule (CUT-G2's control), "log:<file>" one TSV line per temporal frame (CUT-G1's data; tw_camera_cut replays it).
-    static const std::wstring cut_switch = [] {
-      std::array<wchar_t, 1024> value = {};
-      const DWORD length =
-          GetEnvironmentVariableW(L"RENODX_TW_TEST_CAMERA_CUT", value.data(), static_cast<DWORD>(value.size()));
-      return std::wstring(value.data(), (length < value.size() ? length : 0));
-    }();
-    static std::ofstream cut_log = (cut_switch.starts_with(L"log:")
-                                        ? std::ofstream(std::filesystem::path(cut_switch.substr(4)))
-                                        : std::ofstream());
-    const auto now = std::chrono::steady_clock::now();
-    const float seconds = std::chrono::duration<float>(now - runtime.last_apply_time).count();
-    runtime.last_apply_time = now;
-    camera_cut::Measure measure = {};
-    camera_cut::Pose previous_pose = {};
-    camera_cut::Pose pose = {};
-    if (!joined) {
-      runtime.cut_tracker = {};
-    } else if (cut_switch != L"off") {
-      const auto pose_of = [&view_of](const Camera& camera) {
-        const std::array<float, 16> view = view_of(camera);
-        camera_cut::Pose camera_pose = {.position = camera.position};
-        for (size_t row = 0; row < 3; ++row) {
-          camera_pose.axes[row] = {view[row * 4], view[row * 4 + 1], view[row * 4 + 2]};
-        }
-        return camera_pose;
-      };
-      previous_pose = pose_of(runtime.previous_camera);
-      pose = pose_of(runtime.camera);
-      measure = camera_cut::Test(previous_pose, pose, seconds, camera_cut::MOVE_LIMIT, &runtime.cut_tracker);
-      if (frame_trace::Tracing()) {
-        frame_trace::Mark(std::format("camera: moved {:.3f}, turned {:.3f} degrees, cut {}", measure.move,
-                                      measure.turn_degrees, (measure.cut ? "yes" : "no")));
-      }
-      // The first cut of a session, later ones with Log Details: an event, never a per-frame line.
-      if (measure.cut && (!runtime.logged_cut || dlaa_bridge::bridge.details)) {
-        renodx::utils::log::i(std::format(
-            "[Total War] Anti-aliasing: a camera cut (moved {:.1f} m, turned {:.1f} degrees): the anti-aliasing / upscaler / "
-            "frame generation history starts again there.",
-            measure.move, measure.turn_degrees));
-        runtime.logged_cut = true;
-      }
+    // A joined frame whose camera jumped (OnSunDraw's camera_cut::frame_cut) starts the history again as a gap does:
+    // TAA's reset, the bridge's reset (DLSS, Ray Reconstruction, FSR, XeSS, frame generation) and the previous camera all
+    // follow `continued`.
+    continued = joined && !camera_cut::frame_cut.load(std::memory_order_relaxed);
+    // A traced frame: the motion census (aa_dlaa_prepare's u3: five counts), read back at once into one trace line.
+    if (Upscales(method) && frame_trace::Tracing()) {
+      motion_census = CensusUav(device.Get(), 8, MOTION_CENSUS);
     }
-    if (cut_log.is_open()) {
-      // frame, joined, seconds, the previous and this pose (position, right, up, forward), move, turn, cut: shortest
-      // round-trip floats, so the replay recomputes every decision bit for bit.
-      std::string line = std::format("{}\t{}\t{}", runtime.frame, (joined ? 1 : 0), seconds);
-      for (const camera_cut::Pose* logged : {&previous_pose, &pose}) {
-        line += std::format("\t{}\t{}\t{}", logged->position[0], logged->position[1], logged->position[2]);
-        for (const auto& axis : logged->axes) {
-          line += std::format("\t{}\t{}\t{}", axis[0], axis[1], axis[2]);
-        }
-      }
-      cut_log << line << std::format("\t{}\t{}\t{}\n", measure.move, measure.turn_degrees, (measure.cut ? 1 : 0))
-              << std::flush;
-    }
-    continued = joined && !measure.cut;
     const TaaConstants taa = {
         .view_projection = runtime.camera.view_projection,
         .inverse_view_projection = runtime.camera.inverse_view_projection,
@@ -1511,26 +1711,26 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
         // The camera's jitter (y up) as it moves the picture (y down).
         .jitter = {runtime.jitter[0], -runtime.jitter[1]},
         .object_motion = ((method == Method::TAA && runtime.settings.object_motion) ? 1.f : 0.f),
+        .census = {(motion_census ? 1.f : 0.f)},
     };
     native->UpdateSubresource(objects.taa_constants.Get(), 0, nullptr, &taa, 0, 0);
   }
   // DLAA's input: DLSS, the render size.
   const UINT input_width = (scaled ? runtime.render_width : objects.width);
   const UINT input_height = (scaled ? runtime.render_height : objects.height);
-  // Presets L and M (always auto-exposed) and Ray Reconstruction flatten dark tones given linear colour (ATN debug11:
-  // shadows one flat grey with coloured fringes; debug28: Ray Reconstruction's a flat violet veil): they get the square
-  // root of aa_dlaa_prepare's colour (Attila / Thrones HDR: t00's root, Settings::linear_frame; Ray Reconstruction there
-  // and SDR: t00 itself, ~t00^1.1 with Gamma Correction on, rrbi_ G0; Pharaoh / Troy: the root of their linear output).
-  // RRG (DLSS-RR Integration Guide) 3.1 p10: RR before tone mapping. In Attila it already runs before PsychoV35 (after t00, feed ~t00^1.1); the Experimental row Denoise Before Tone Mapping moves it
-  // before t00: `scene_linear` (Settings::rr_before_tone_map, OnToneMapperDraw), the lit scene as it is (no square
-  // root).
+  // The colour's encoding for the upscaler (upscaler_feed.hpp says when and why). Attila / Thrones after the tone mapper:
+  // in HDR t00's light or its root (Settings::linear_frame); Ray Reconstruction there and SDR: t00 itself, ~t00^1.1 with
+  // Gamma Correction on (rrbi_ G0).
   const bool reconstruct = runtime.settings.ray_reconstruction && objects.guides_frame == runtime.frame;
-  const bool square_root = !scene_linear && method == Method::DLAA
-                           && (runtime.settings.dlaa_preset == 12u || runtime.settings.dlaa_preset == 13u || reconstruct);
-  dlaa_bridge::bridge.color_square_root = square_root;
+  const UpscalerInput input = {
+      .stage = stage,
+      .square_root = upscaler_feed::SquareRootFeed(stage, runtime.settings.dlaa_preset, reconstruct, method == Method::DLAA),
+      .exposure = scene_linear && dlaa_bridge::bridge.options.exposure_texture && FramePoints().Known(),
+      .preset = runtime.settings.dlaa_preset,
+  };
+  dlaa_bridge::bridge.color_square_root = input.square_root;
   const ShaderSettings settings = {
-      .metrics = {1.f / static_cast<float>(objects.width), 1.f / static_cast<float>(objects.height),
-                  static_cast<float>(objects.width), static_cast<float>(objects.height)},
+      .metrics = Metrics(objects.width, objects.height),
       .smaa_threshold = SMAA_PRESETS[quality][0],
       .smaa_search_steps = SMAA_PRESETS[quality][1],
       .smaa_search_steps_diag = SMAA_PRESETS[quality][2],
@@ -1545,48 +1745,21 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       // darkest tenth PQ 12.5 -> 9.5, 15-20 % too bright -> within 3 %; t00^2.2 in RGBA16F loses t00 below ~4.5e-4).
       // XeSS too (xess_sr_developer_guide_english.md:299-300: "any linear color format"; ATN 11-27: darkest tenth PQ
       // 9.4 -> 6.3, the darkest band kept; its cost, fine contrast darker: u1 1.04 -> 0.78).
-      .frame_gamma = ((scene_linear || (runtime.settings.linear_frame && (method != Method::DLAA || !reconstruct)))
-                          ? 1.f
-                          : runtime.settings.frame_gamma),
+      .frame_gamma = ((runtime.settings.linear_frame && (method != Method::DLAA || !reconstruct)) ? 1.f : runtime.settings.frame_gamma),
       .smaa_subsample_indices = subsample_indices,
-      .dlaa_debug = {static_cast<float>(runtime.settings.debug_view), static_cast<float>(input_width),
-                     static_cast<float>(input_height), (square_root ? 1.f : 0.f)},
+      // Before the tone mapper its Debug Views are drawn after it (DrawDebugView); 3 (no camera motion) is the input's.
+      .dlaa_debug = {((scene_linear && runtime.settings.debug_view != 3u) ? 0.f : static_cast<float>(runtime.settings.debug_view)),
+                     static_cast<float>(input_width), static_cast<float>(input_height),
+                     (scene_linear ? DLAA_FEED_SCENE_LIGHT : (input.square_root ? 1.f : 0.f))},
   };
-  if (std::memcmp(&settings, &objects.uploaded, sizeof(ShaderSettings)) != 0) {
-    native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &settings, 0, 0);
-    objects.uploaded = settings;
-  }
+  UploadSettings(native, settings);
 
-  ComPtr<ID3D11ComputeShader> game_shader;
-  native->CSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
-  std::array<ID3D11ShaderResourceView*, SRV_COUNT> game_views = {};
-  native->CSGetShaderResources(0, SRV_COUNT, game_views.data());
-  std::array<ID3D11UnorderedAccessView*, UAV_COUNT> game_uavs = {};
-  native->CSGetUnorderedAccessViews(0, UAV_COUNT, game_uavs.data());
-  std::array<ID3D11Buffer*, 2> game_constants = {};
-  native->CSGetConstantBuffers(0, 2, game_constants.data());
-  std::array<ID3D11SamplerState*, 2> game_samplers = {};
-  native->CSGetSamplers(0, 2, game_samplers.data());
-
-  constexpr std::array<UINT, UAV_COUNT> KEEP_COUNTS = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX,
-                                                       UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
-  constexpr std::array<ID3D11ShaderResourceView*, SRV_COUNT> NO_VIEWS = {};
-  // The views off first, then the unordered access views, then the views: D3D11 drops a binding whose resource is still
-  // bound the other way.
-  const auto bind = [&](ID3D11ComputeShader* shader, std::array<ID3D11ShaderResourceView*, SRV_COUNT> views,
-                        std::array<ID3D11UnorderedAccessView*, UAV_COUNT> uavs) {
-    native->CSSetShader(shader, nullptr, 0);
-    native->CSSetShaderResources(0, SRV_COUNT, NO_VIEWS.data());
-    native->CSSetUnorderedAccessViews(0, UAV_COUNT, uavs.data(), KEEP_COUNTS.data());
-    native->CSSetShaderResources(0, SRV_COUNT, views.data());
-  };
+  const ComputeScope compute(native);
+  const auto bind = [&compute](ID3D11ComputeShader* shader, const std::array<ID3D11ShaderResourceView*, SRV_COUNT>& views,
+                               const std::array<ID3D11UnorderedAccessView*, UAV_COUNT>& uavs) { compute.Bind(shader, views, uavs); };
   const UINT groups_x = (objects.width + 7) / 8;
   const UINT groups_y = (objects.height + 7) / 8;
-  const std::array<ID3D11Buffer*, 2> constants = {objects.settings.Get(), objects.taa_constants.Get()};
-  native->CSSetConstantBuffers(0, 2, constants.data());
-  const std::array<ID3D11SamplerState*, 2> samplers = {objects.linear_clamp.Get(), objects.point_clamp.Get()};
-  native->CSSetSamplers(0, 2, samplers.data());
-  // The frame: DLAA reads the tone mapper's output (before it, OnToneMapperDraw's scene: Attila's R11G11B10F light)
+  // The frame: DLAA reads the tone mapper's output (before it, EvaluateScene's scene: Attila's R11G11B10F light)
   // itself through a view of its own format where it can be read (its render targets off meanwhile: D3D11 drops a view
   // of a texture still bound for output; a 4K copy less: ~0.1 ms), the rest an RGBA16 copy. The scene is bound as a
   // view, so it always gets its own: the copy would cross format groups for R11G11B10F, which D3D11 drops.
@@ -1681,43 +1854,40 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     // frame as it is.
     if (scaled) {
       ShaderSettings input_settings = settings;
-      input_settings.metrics = {1.f / static_cast<float>(input_width), 1.f / static_cast<float>(input_height),
-                                static_cast<float>(input_width), static_cast<float>(input_height)};
-      native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &input_settings, 0, 0);
-      objects.uploaded = input_settings;
+      input_settings.metrics = Metrics(input_width, input_height);
+      UploadSettings(native, input_settings);
     }
     dlaa_bridge::BeforeSharedWrites(native);
-    // A traced frame: the motion census (aa_dlaa_prepare's u3: five counts), read back at once into one trace line.
-    constexpr std::string_view CENSUS = "motion census";
-    ComPtr<ID3D11UnorderedAccessView> census;
-    if (frame_trace::Tracing()) {
-      census = CensusUav(device.Get(), 8, CENSUS);
-    }
     bind(objects.dlaa_prepare.Get(),
          {frame_view, depth_view, object_motion_views.redrawn.Get(), object_motion_views.drawn_motion.Get(),
           object_motion_views.drawn_depth.Get()},
          {dlaa_bridge::bridge.color.uav.Get(), dlaa_bridge::bridge.depth.uav.Get(), dlaa_bridge::bridge.motion.uav.Get(),
-          census.Get()});
+          motion_census.Get()});
     native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
     bind(nullptr, {}, {});
-    if (census) {
-      if (const std::vector<uint32_t> counts = ReadCensus(native, census.Get(), CENSUS); counts.size() == 8) {
+    if (motion_census) {
+      if (const std::vector<uint32_t> counts = ReadCensus(native, motion_census.Get(), MOTION_CENSUS); counts.size() == 8) {
         frame_trace::Mark(std::format(
             "{} ({} x {} pixels): at infinity {}, behind last frame's camera {}, beyond FP16 {}, objects' non-finite {}, "
             "non-finite at the guard {}",
-            CENSUS, input_width, input_height, counts[0], counts[1], counts[2], counts[3], counts[4]));
+            MOTION_CENSUS, input_width, input_height, counts[0], counts[1], counts[2], counts[3], counts[4]));
       }
     }
-    if (scaled) {
-      native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &settings, 0, 0);
-      objects.uploaded = settings;
+    if (scaled) UploadSettings(native, settings);
+    if (input.exposure) {
+      const auto& points = FramePoints();
+      native->CSSetConstantBuffers(0, 1, points.constants.GetAddressOf());
+      bind(objects.exposure.Get(), {points.texture.Get()}, {dlaa_bridge::bridge.dlss_exposure_texture.uav.Get()});
+      native->Dispatch(1, 1, 1);
+      bind(nullptr, {}, {});
+      native->CSSetConstantBuffers(0, 1, objects.settings.GetAddressOf());
     }
-    // Ray Reconstruction (its guides written this frame): its camera (view_of), given NVIDIA as row-vector matrices
+    // Ray Reconstruction (its guides written this frame): its camera (CameraView), given NVIDIA as row-vector matrices
     // (their transposes). FSR and XeSS: the projection alone.
     dlaa_bridge::RayReconstruction reconstruction = {.preset = runtime.settings.ray_reconstruction_preset};
     if (reconstruct || method != Method::DLAA) {
       const Camera& camera = runtime.camera;
-      const std::array<float, 16> view = view_of(camera);
+      const std::array<float, 16> view = CameraView(camera);
       for (size_t row = 0; row < 4; ++row) {
         for (size_t column = 0; column < 4; ++column) {
           reconstruction.world_to_view[column * 4 + row] = view[row * 4 + column];
@@ -1725,32 +1895,14 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
         }
       }
     }
-    // DLSS preset K (NVSDK_NGX_DLSS_Hint_Render_Preset_K, 11) reads an exposure: 1 for this input, the tone mapper's output
-    // (NVIDIA's guide 3.10 prefers it to AutoExposure). An A/B behind RENODX_TW_TEST_DLSS_EXPOSURE until it is measured;
-    // 0: AutoExposure, as before.
-    static const bool exposure_test = GetEnvironmentVariableW(L"RENODX_TW_TEST_DLSS_EXPOSURE", nullptr, 0) != 0;
-    // The camera's jitter (y up) as it moves the picture (y down), as TAA's.
+    // The camera's jitter (y up) as it moves the picture (y down), as TAA's. Another input than the last evaluation's starts
+    // the upscaler's history again: its frames hold the other encoding or exposure.
+    const bool input_changed = std::exchange(runtime.upscaler_input, input) != input;
     resolved = dlaa_bridge::Evaluate(
-        native, input_width, input_height, runtime.jitter[0], -runtime.jitter[1], !continued, runtime.settings.dlaa_preset,
-        reconstruct ? &reconstruction : nullptr, (method != Method::DLAA ? &reconstruction.view_to_clip : nullptr),
-        {.exposure = ((exposure_test && method == Method::DLAA && !reconstruct && runtime.settings.dlaa_preset == 11u) ? 1.f : 0.f),
-         .fsr_sharpness = runtime.settings.fsr_sharpness});
-    // The Debug View's Warp Error: last frame's input, its copy made at the view's first frame (that frame compares with
-    // nothing) and let go when it is turned off.
-    if (runtime.settings.debug_view != 4u) {
-      objects.warp_history.Reset();
-      objects.warp_history_srv.Reset();
-    } else if (!objects.warp_history) {
-      D3D11_TEXTURE2D_DESC history_desc = {};
-      objects.color->GetDesc(&history_desc);
-      D3D11_SHADER_RESOURCE_VIEW_DESC history_view = {};
-      objects.color_srv->GetDesc(&history_view);
-      if (FAILED(device->CreateTexture2D(&history_desc, nullptr, objects.warp_history.GetAddressOf()))
-          || FAILED(device->CreateShaderResourceView(objects.warp_history.Get(), &history_view, objects.warp_history_srv.GetAddressOf()))) {
-        objects.warp_history.Reset();
-        objects.warp_history_srv.Reset();
-      }
-    }
+        native, input_width, input_height, runtime.jitter[0], -runtime.jitter[1], !continued || input_changed,
+        runtime.settings.dlaa_preset, reconstruct ? &reconstruction : nullptr,
+        (method != Method::DLAA ? &reconstruction.view_to_clip : nullptr),
+        {.fsr_sharpness = runtime.settings.fsr_sharpness, .exposure_texture = input.exposure});
     if (resolved) {
       bind(objects.dlaa_finish.Get(),
            {dlaa_bridge::bridge.output.srv.Get(), frame_view, dlaa_bridge::bridge.motion.srv.Get(),
@@ -1759,7 +1911,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
            {objects.result_uav.Get()});
       native->Dispatch(groups_x, groups_y, 1);
     }
-    // Frame generation: the frame's DLAA inputs and camera (view_of; near and far from the projection's z row).
+    // Frame generation: the frame's DLAA inputs and camera (CameraView; near and far from the projection's z row).
     if (resolved && frame_generation::Wanted()) {
       const Camera& camera = runtime.camera;
       const Camera& previous = (continued ? runtime.previous_camera : runtime.camera);
@@ -1770,7 +1922,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
           .jitter_y = -runtime.jitter[1],
           .reset = !continued,
       };
-      frame_generation::SetCamera(&inputs, camera.projection, view_of(camera), camera.view_projection,
+      frame_generation::SetCamera(&inputs, camera.projection, CameraView(camera), camera.view_projection,
                                   previous.view_projection, camera.position);
       const float depth_scale = camera.projection[10];
       const float depth_offset = camera.projection[11];
@@ -1782,12 +1934,10 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     if (resolved) runtime.upscaled_frame = runtime.frame;
   }
   bind(nullptr, {}, {});
-  // This frame's input (the target still holds it) for the next frame's Warp Error.
-  if (objects.warp_history) {
-    native->CopyResource(objects.warp_history.Get(), target);
-  }
-  if (resolved && !scene_linear) {
-    native->CopyResource(target, objects.result.Get());
+  if (!scene_linear) {
+    // This frame's input: the target still holds it.
+    if (Upscales(method)) KeepWarpHistory(native, target);
+    if (resolved) native->CopyResource(target, objects.result.Get());
   }
   // Before the tone mapper the HUD-less image comes from a later pass (hdr_to_screen: KeepOutput).
   if (generation) {
@@ -1798,24 +1948,6 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     for (auto* game_target : game_targets) {
       if (game_target != nullptr) game_target->Release();
     }
-  }
-
-  native->CSSetShader(game_shader.Get(), nullptr, 0);
-  native->CSSetUnorderedAccessViews(0, UAV_COUNT, game_uavs.data(), KEEP_COUNTS.data());
-  native->CSSetShaderResources(0, SRV_COUNT, game_views.data());
-  native->CSSetConstantBuffers(0, 2, game_constants.data());
-  native->CSSetSamplers(0, 2, game_samplers.data());
-  for (auto* view : game_views) {
-    if (view != nullptr) view->Release();
-  }
-  for (auto* uav : game_uavs) {
-    if (uav != nullptr) uav->Release();
-  }
-  for (auto* buffer : game_constants) {
-    if (buffer != nullptr) buffer->Release();
-  }
-  for (auto* sampler : game_samplers) {
-    if (sampler != nullptr) sampler->Release();
   }
 }
 
@@ -1933,8 +2065,7 @@ inline bool MotionView(ID3D11Buffer* camera, object_motion::View* view) {
 }
 
 // DLSS below 100%: the game's own viewports and scissor rectangles back where the scaled ones are still bound: after the
-// tone mapper (the game draws on without binding them again), and for its draw when Ray Reconstruction ran before it
-// (OnToneMapperDraw).
+// tone mapper (the game draws on without binding them again), or at the upscaler's place before it (EvaluateScene).
 inline void RestoreGameViewportsAndScissors(ID3D11DeviceContext* native) {
   std::array<D3D11_VIEWPORT, 16> current = {};
   UINT count = static_cast<UINT>(current.size());
@@ -1977,15 +2108,244 @@ inline void RestoreGameViewportsAndScissors(ID3D11DeviceContext* native) {
   }
 }
 
+// Whether an upscaler with `settings` runs before the tone mapper.
+inline bool BeforeToneMap(const Settings& settings) {
+  return settings.before_tone_map && !scene_readers.readers.empty() && Upscales(settings.method)
+         && (!settings.stretched_debug_view || settings.render_scale >= 0.9989469f);
+}
+
+// The feature whose render sizes DLSS's modes take, and how many frames its sizes are asked for before the picked share is
+// drawn instead [OURS: a helper that never answers them would else keep the upscaler off].
+inline dlaa_bridge::RenderSizesFeature NgxSizesFeature(const Settings& settings) {
+  return (settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused) ? dlaa_bridge::RENDER_SIZES_RR : dlaa_bridge::RENDER_SIZES_DLSS;
+}
+constexpr uint32_t NGX_SIZE_ASKS = 120;
+
+// The helper is up and answers requests (dlaa_bridge Request's test; its first minute on a cold driver it does not).
+inline bool HelperAnswers() {
+  const auto& bridge = dlaa_bridge::bridge;
+  if (bridge.failed || bridge.watchdog.failed.load() || bridge.shared == nullptr) return false;
+  const uint32_t ready = std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire);
+  return ready != 0 && ready != dlaa_bridge::READY_WARMING;
+}
+
+// The upscaler's place before the tone mapper, at the frame's first reader of the lit scene (`scene`, its `view`): the 3D
+// part of the frame ends here, then the upscaler runs on the scene into `result` for its readers (scene_replaced).
+// Below 100% without a result (the helper busy or gone, a refused size, no camera) the scene's corner is stretched there:
+// the rest of the frame draws at the display's size either way. While the size asked for is not the drawn one (the
+// helper starting, NGX's sizes on their way) nothing is evaluated: one upscaler feature is made, at its final size.
+inline void EvaluateScene(ID3D11DeviceContext* native, ID3D11Texture2D* scene, ID3D11ShaderResourceView* view) {
+  auto& objects = runtime.objects;
+  runtime.scene_end_frame = runtime.frame;
+  runtime.scene = scene;
+  runtime.scene_scaled = scaling.exchange(false);
+  main_view.store(false, std::memory_order_relaxed);
+  if (runtime.scene_scaled) RestoreGameViewportsAndScissors(native);
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  const Method method = runtime.settings.method;
+  if (!PrepareDevice(device.Get()) || !PrepareSize(device.Get(), runtime.display_width, runtime.display_height, method)) return;
+  const bool seen = runtime.camera_frame == runtime.frame && runtime.scene_depth;
+  if (seen) {
+    runtime.scene_seen_frame = runtime.frame;
+  }
+  if (seen && runtime.scene_waits) {
+    if (PrepareBridge(device.Get()) && HelperAnswers() && runtime.settings.dlss_mode && method == Method::DLAA
+        && runtime.size_asks < NGX_SIZE_ASKS && dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings)).empty()) {
+      // Both features' at once: Ray Reconstruction's are known before it is first turned on.
+      dlaa_bridge::AskRenderSizes(native, (1u << dlaa_bridge::RENDER_SIZES_DLSS) | (1u << dlaa_bridge::RENDER_SIZES_RR));
+      if (++runtime.size_asks == NGX_SIZE_ASKS) {
+        renodx::utils::log::w("[Total War] Anti-aliasing: NGX gave no render sizes: the picked share of the display is drawn.");
+      }
+    }
+  } else {
+    Apply(native, scene, runtime.scene_scaled, upscaler_feed::ColorStage::SCENE_LINEAR);
+  }
+  runtime.scene_replaced = runtime.upscaled_frame == runtime.frame;
+  frame_trace::Mark(runtime.scene_replaced ? "scene read: the upscaler ran before it" : "scene read: no upscaler's result");
+  if (runtime.scene_replaced || !runtime.scene_scaled) return;
+  const TaaConstants taa = {.jitter = {runtime.jitter[0], -runtime.jitter[1]}};
+  native->UpdateSubresource(objects.taa_constants.Get(), 0, nullptr, &taa, 0, 0);
+  UploadSettings(native, {
+                             .metrics = Metrics(objects.width, objects.height),
+                             .dlaa_debug = {DLAA_DEBUG_STRETCH, static_cast<float>(runtime.render_width),
+                                            static_cast<float>(runtime.render_height), DLAA_FEED_SCENE_LIGHT},
+                         });
+  const ComputeScope compute(native);
+  compute.Bind(objects.dlaa_finish.Get(), {nullptr, view}, {objects.result_uav.Get()});
+  native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
+  compute.Bind(nullptr, {}, {});
+  runtime.scene_replaced = true;
+}
+
+// The upscaler's Debug View over the tone mapper's output (`target`) when it ran before it: the motion it got, the
+// objects' own or the warp error, from its inputs.
+inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) {
+  auto& objects = runtime.objects;
+  const auto& bridge = dlaa_bridge::bridge;
+  const auto motion = object_motion::Target(runtime.frame);
+  UploadSettings(native, {
+                             .metrics = Metrics(objects.width, objects.height),
+                             .dlaa_debug = {static_cast<float>(runtime.settings.debug_view), static_cast<float>(runtime.render_width),
+                                            static_cast<float>(runtime.render_height), DLAA_FEED_SCENE_LIGHT},
+                         });
+  {
+    const ComputeScope compute(native);
+    compute.Bind(objects.dlaa_finish.Get(),
+                 {nullptr, bridge.color.srv.Get(), bridge.motion.srv.Get(), motion.redrawn.Get(), objects.depth_srv.Get(),
+                  motion.drawn_motion.Get(), motion.drawn_depth.Get(), objects.warp_history_srv.Get()},
+                 {objects.result_uav.Get()});
+    native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
+    compute.Bind(nullptr, {}, {});
+  }
+  native->CopyResource(target, objects.result.Get());
+}
+
+// A display-size, one-sample texture behind `view`; null: another.
+inline ComPtr<ID3D11Texture2D> MainViewTexture(ID3D11View* view, D3D11_TEXTURE2D_DESC* desc) {
+  if (view == nullptr) return nullptr;
+  ComPtr<ID3D11Resource> resource;
+  view->GetResource(resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> texture;
+  if (FAILED(resource.As(&texture))) return nullptr;
+  texture->GetDesc(desc);
+  const bool main = desc->Width == runtime.display_width && desc->Height == runtime.display_height && desc->SampleDesc.Count == 1
+                    && desc->ArraySize == 1;
+  return main ? texture : nullptr;
+}
+
+constexpr bool IsRgba16(DXGI_FORMAT format) {
+  return format == DXGI_FORMAT_R16G16B16A16_FLOAT || format == DXGI_FORMAT_R16G16B16A16_TYPELESS;
+}
+
+// The points the next frame's tone mapper reads (ExposurePoints), once a frame each (a later note in a frame: that one's).
+inline void NotePoints(ComPtr<ID3D11ShaderResourceView> texture, ComPtr<ID3D11Buffer> constants) {
+  auto& points = runtime.points;
+  if (points[0].frame != runtime.frame) {
+    std::swap(points[0], points[1]);
+  }
+  points[0] = {.texture = std::move(texture), .constants = std::move(constants), .frame = runtime.frame};
+  runtime.no_points = false;
+}
+
+// A draw that writes the next frame's black and white points (SceneReaders::points_shaders): its 1x1 target noted.
+constexpr auto OnPointsDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!exposure_wanted.load(std::memory_order_relaxed)) return {};
+  auto* native = ImmediateContext(command.cmd_list);
+  if (native == nullptr) return {};
+  ComPtr<ID3D11RenderTargetView> target;
+  native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+  if (!target) return {};
+  ComPtr<ID3D11Resource> resource;
+  target->GetResource(resource.GetAddressOf());
+  const std::unique_lock lock(runtime.mutex);
+  // The game takes two textures in turn: last time's view of this one.
+  for (const auto& noted : runtime.points) {
+    ComPtr<ID3D11Resource> held;
+    if (noted.texture) noted.texture->GetResource(held.GetAddressOf());
+    if (held == resource) {
+      NotePoints(noted.texture, nullptr);
+      return {};
+    }
+  }
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  ComPtr<ID3D11ShaderResourceView> view;
+  if (SUCCEEDED(device->CreateShaderResourceView(resource.Get(), nullptr, view.GetAddressOf()))) {
+    NotePoints(view, nullptr);
+  }
+  return {};
+};
+
+// Whether a reader of the lit scene (`reader`) gets the upscaler's result in its place for this draw: the frame's first
+// one starts the evaluation; later ones only where they read that same scene, before the tone mapper has drawn (a depth
+// of field pass's new picture, a portrait or a small view is never replaced).
+inline bool ReplaceScene(ID3D11DeviceContext* native, const SceneReader& reader) {
+  const std::unique_lock lock(runtime.mutex);
+  if (runtime.tonemapped_frame == runtime.frame) return false;
+  D3D11_TEXTURE2D_DESC desc = {};
+  if (reader.tone_mapper) {
+    ComPtr<ID3D11RenderTargetView> target;
+    native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+    if (!MainViewTexture(target.Get(), &desc) || !IsRgba16(desc.Format)) return false;
+  }
+  ComPtr<ID3D11ShaderResourceView> view;
+  if (reader.compute) {
+    native->CSGetShaderResources(reader.scene_slot, 1, view.GetAddressOf());
+  } else {
+    native->PSGetShaderResources(reader.scene_slot, 1, view.GetAddressOf());
+  }
+  const ComPtr<ID3D11Texture2D> scene = MainViewTexture(view.Get(), &desc);
+  if (!scene || (desc.Format != DXGI_FORMAT_R11G11B10_FLOAT && !IsRgba16(desc.Format))) return false;
+  if (reader.constant_points && exposure_wanted.load(std::memory_order_relaxed)) {
+    ComPtr<ID3D11Buffer> constants;
+    native->PSGetConstantBuffers(1, 1, constants.GetAddressOf());
+    if (constants) NotePoints(nullptr, constants);
+  }
+  if (runtime.scene_end_frame != runtime.frame) {
+    EvaluateScene(native, scene.Get(), view.Get());
+  }
+  // The exposure given is the one this tone mapper multiplies by (the two textures' turns were read from traces).
+  if (reader.points_slot && runtime.upscaler_input && runtime.upscaler_input->exposure && !runtime.logged_points) {
+    ComPtr<ID3D11ShaderResourceView> points;
+    native->PSGetShaderResources(*reader.points_slot, 1, points.GetAddressOf());
+    ComPtr<ID3D11Resource> read;
+    if (points) points->GetResource(read.GetAddressOf());
+    ComPtr<ID3D11Resource> given;
+    if (const auto& noted = FramePoints().texture; noted) noted->GetResource(given.GetAddressOf());
+    if (read != given) {
+      renodx::utils::log::w("[Total War] Anti-aliasing: the tone mapper reads other black and white points than the upscaler's exposure came from.");
+      runtime.logged_points = true;
+    }
+  }
+  if (!runtime.scene_replaced || runtime.scene.Get() != scene.Get()) return false;
+  runtime.reader_view = view;
+  ID3D11ShaderResourceView* result = runtime.objects.result_srv.Get();
+  if (reader.compute) {
+    native->CSSetShaderResources(reader.scene_slot, 1, &result);
+  } else {
+    native->PSSetShaderResources(reader.scene_slot, 1, &result);
+  }
+  // Below 100% the result fills the display: the reader takes its inputs as whole views (render_scale.hlsli: shares 1).
+  // view_share's own callback ran before this one (the command-wide ones run first) and binds the next draw's again.
+  if (runtime.scene_scaled) {
+    view_share::internal::Bind(native, {1.f, 1.f, 1.f, 1.f},
+                               reader.compute ? reshade::api::pipeline_stage::compute_shader : reshade::api::pipeline_stage::pixel_shader);
+  }
+  return true;
+}
+
+// A draw or dispatch of a scene reader (InstallSceneReaders). The game's view goes back at finalize: also when a later
+// callback leaves the draw out (a bypass runs no post callback).
+constexpr auto OnSceneRead = []<typename T, typename Context>(
+                                 Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!before_tone_map.load(std::memory_order_relaxed)) return {};
+  auto* native = ImmediateContext(command.cmd_list);
+  const auto& reader = command.template GetCallbackData<T>();
+  if (native == nullptr || !ReplaceScene(native, reader)) return {};
+  return {
+      .post_data = std::addressof(reader),
+      .finalize_callback = [](Context& drawn, const void* data) {
+        const auto& replaced = *static_cast<const SceneReader*>(data);
+        auto* context = ImmediateContext(drawn.cmd_list);
+        const std::unique_lock lock(runtime.mutex);
+        if (replaced.compute) {
+          context->CSSetShaderResources(replaced.scene_slot, 1, runtime.reader_view.GetAddressOf());
+        } else {
+          context->PSSetShaderResources(replaced.scene_slot, 1, runtime.reader_view.GetAddressOf());
+        }
+        runtime.reader_view.Reset();
+      },
+  };
+};
+
 }  // namespace internal
 
 // A post-processing draw after the output pass (lens flares, their vignette; their on_drawn): part of frame generation's
 // HUD-less image (else they count as UI and their pixels are not generated). Not OnTonemapDrawn: Apply would run again.
 inline void OnOutputEffectDrawn(reshade::api::command_list* cmd_list) {
-  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
-  auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
-  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
-  if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE || frame_generation::Format() == DXGI_FORMAT_UNKNOWN) return;
+  auto* native = internal::ImmediateContext(cmd_list);
+  if (native == nullptr || frame_generation::Format() == DXGI_FORMAT_UNKNOWN) return;
   ComPtr<ID3D11RenderTargetView> target_view;
   native->OMGetRenderTargets(1, target_view.GetAddressOf(), nullptr);
   if (!target_view) return;
@@ -1995,87 +2355,6 @@ inline void OnOutputEffectDrawn(reshade::api::command_list* cmd_list) {
   if (SUCCEEDED(resource.As(&target))) frame_generation::KeepOutput(native, target.Get());
 }
 
-// The tone mapper is about to draw (its replaced shaders' on_draw; its scene's view at `scene_slot`): with
-// Settings::rr_before_tone_map, Ray Reconstruction on that scene (linear: before exposure, bloom and the grade; below
-// 100%: from the render share's corner to the display, the tone mapper then drawing the display), its result bound in the
-// scene's place for this draw (OnTonemapDrawn puts the game's view back). Not with SR alone, FSR, XeSS, Ray
-// Reconstruction refused by the helper, the Upscaling Debug View (drawn into the result after the tone mapper) or below
-// 100% a stretched Debug View (Settings::stretched_debug_view): those keep the order after it.
-inline void OnToneMapperDraw(reshade::api::command_list* cmd_list, UINT scene_slot) {
-  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
-  auto& runtime = internal::runtime;
-  const std::unique_lock lock(runtime.mutex);
-  const auto& settings = runtime.settings;
-  const bool scaled = internal::scaling.load(std::memory_order_relaxed);
-  if (!settings.rr_before_tone_map || settings.method != Method::DLAA || !settings.ray_reconstruction
-      || runtime.objects.guides_frame != runtime.frame || (scaled && settings.stretched_debug_view)
-      || runtime.camera_frame != runtime.frame || !runtime.scene_depth || runtime.applied_frame == runtime.frame
-      || settings.debug_view != 0 || dlaa_bridge::bridge.rr_refused) {
-    return;
-  }
-  auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
-  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
-  if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
-  // The main view's tone mapper as OnTonemapDrawn takes it: its target and its scene at the display's size, the target
-  // RGBA16, the scene RGBA16 or the game's R11G11B10F light (Attila's t00 t1).
-  const auto main_view_texture = [&](ID3D11View* view, bool scene, ComPtr<ID3D11Texture2D>* texture,
-                                     D3D11_TEXTURE2D_DESC* desc) {
-    ComPtr<ID3D11Resource> resource;
-    view->GetResource(resource.GetAddressOf());
-    if (FAILED(resource.As(texture))) return false;
-    (*texture)->GetDesc(desc);
-    return desc->Width == runtime.display_width && desc->Height == runtime.display_height && desc->SampleDesc.Count == 1
-           && desc->ArraySize == 1
-           && (desc->Format == DXGI_FORMAT_R16G16B16A16_FLOAT || desc->Format == DXGI_FORMAT_R16G16B16A16_TYPELESS
-               || (scene && desc->Format == DXGI_FORMAT_R11G11B10_FLOAT));
-  };
-  ComPtr<ID3D11RenderTargetView> target_view;
-  native->OMGetRenderTargets(1, target_view.GetAddressOf(), nullptr);
-  ComPtr<ID3D11ShaderResourceView> scene_view;
-  native->PSGetShaderResources(scene_slot, 1, scene_view.GetAddressOf());
-  if (!target_view || !scene_view) return;
-  ComPtr<ID3D11Texture2D> target;
-  D3D11_TEXTURE2D_DESC target_desc = {};
-  ComPtr<ID3D11Texture2D> scene;
-  D3D11_TEXTURE2D_DESC scene_desc = {};
-  if (!main_view_texture(target_view.Get(), /*scene=*/false, std::addressof(target), &target_desc)
-      || !main_view_texture(scene_view.Get(), /*scene=*/true, std::addressof(scene), &scene_desc)) {
-    return;
-  }
-  ComPtr<ID3D11Device> device;
-  native->GetDevice(device.GetAddressOf());
-  if (!internal::PrepareDevice(device.Get())) return;
-  // The target's size and format, as OnTonemapDrawn's call (the storage made once).
-  if (!internal::PrepareSize(device.Get(), target_desc.Width, target_desc.Height, target_desc.Format, settings.method)) return;
-  // The viewport as the game bound it for this draw: the trace's draw line shows it after OnTonemapDrawn put the game's
-  // back (command_action replays the draw first), so only this mark tells the render-size corner from the whole target.
-  if (frame_trace::Tracing()) {
-    D3D11_VIEWPORT viewport = {};
-    UINT viewport_count = 1;
-    native->RSGetViewports(&viewport_count, &viewport);
-    frame_trace::Mark(std::format("tone mapper draw: Ray Reconstruction on the scene before it (vp {}x{} at {},{})",
-                                  viewport.Width, viewport.Height, viewport.TopLeftX, viewport.TopLeftY));
-  }
-  internal::Apply(native, scene.Get(), scaled, true);
-  if (runtime.upscaled_frame != runtime.frame) return;
-  ID3D11ShaderResourceView* result = runtime.objects.result_srv.Get();
-  native->PSSetShaderResources(scene_slot, 1, &result);
-  // The mark above is written before Apply, which can return without Ray Reconstruction's result:
-  // this one proves it ran.
-  frame_trace::Mark("tone mapper draw: Ray Reconstruction's result bound for the tone mapper");
-  runtime.scene_view = scene_view;
-  runtime.scene_slot = scene_slot;
-  runtime.scene_reconstructed_frame = runtime.frame;
-  if (scaled) {
-    // Below 100% Ray Reconstruction's result fills the display: the tone mapper draws the display (the game's own
-    // viewport and scissor, as after it) and reads its other inputs as whole views (cb12's shares 1: render_scale.hlsli
-    // CameraRenderShare, the bloom at its display uv). view_share's OnCommand bound its cb12 before this callback (the
-    // command-wide callbacks run first); the next patched draw binds its own again.
-    internal::RestoreGameViewportsAndScissors(native);
-    view_share::internal::Bind(native, {1.f, 1.f, 1.f, 1.f}, reshade::api::pipeline_stage::pixel_shader);
-  }
-}
-
 // The tone mapper drew (its replaced shaders' on_drawn): its target anti-aliased when it is the display's size.
 inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
   if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
@@ -2083,33 +2362,17 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
   const std::unique_lock lock(runtime.mutex);
   runtime.view_3d_frame = runtime.frame;
   if (runtime.settings.method == Method::OFF) return;
-  auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
-  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
-  if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
-  // The tone mapper's own draw after OnToneMapperDraw (Ray Reconstruction already ran on its scene): the game's scene view
-  // back in its slot.
-  const bool own_draw = runtime.scene_reconstructed_frame == runtime.frame && runtime.tonemapped_frame != runtime.frame;
-  if (own_draw && runtime.scene_view) {
-    ID3D11ShaderResourceView* scene_view = runtime.scene_view.Get();
-    native->PSSetShaderResources(runtime.scene_slot, 1, &scene_view);
-    runtime.scene_view.Reset();
-  }
+  auto* native = internal::ImmediateContext(cmd_list);
+  if (native == nullptr) return;
   ComPtr<ID3D11RenderTargetView> target_view;
   native->OMGetRenderTargets(1, target_view.GetAddressOf(), nullptr);
   if (!target_view) return;
-  ComPtr<ID3D11Resource> resource;
-  target_view->GetResource(resource.GetAddressOf());
-  ComPtr<ID3D11Texture2D> target;
-  if (FAILED(resource.As(&target))) return;
-  D3D11_TEXTURE2D_DESC desc = {};
-  target->GetDesc(&desc);
   // Tone mapper draws into other targets (portholes, the campaign's small views, Rome II's R11G11B10 pass before the
   // main one) are not the main view's.
-  if (desc.Width != runtime.display_width || desc.Height != runtime.display_height || desc.SampleDesc.Count != 1
-      || desc.ArraySize != 1) {
-    return;
-  }
-  if (desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT && desc.Format != DXGI_FORMAT_R16G16B16A16_TYPELESS) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  const ComPtr<ID3D11Texture2D> target = internal::MainViewTexture(target_view.Get(), &desc);
+  if (!target) return;
+  if (!internal::IsRgba16(desc.Format)) {
     if (!runtime.logged_unusable) {
       renodx::utils::log::i("[Total War] Anti-aliasing: a tone mapper draw into format ", static_cast<int>(desc.Format),
                             " (not RGBA16) skipped.");
@@ -2117,21 +2380,38 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
     }
     return;
   }
+  // The tone mapper's own draw after the upscaler's place before it (EvaluateScene); a later pass of its output otherwise.
+  const bool own_draw = runtime.scene_end_frame == runtime.frame && runtime.tonemapped_frame != runtime.frame;
   runtime.tonemapped_frame = runtime.frame;
+  runtime.scene_end_frame = runtime.frame;
   frame_history::tonemapped.store(true, std::memory_order_relaxed);
-  // DLSS: the 3D span ends with the tone mapper (the UI after it at the display's size).
+  // DLSS: the 3D span ends with the tone mapper at the latest (the UI after it at the display's size).
   const bool scaled = internal::scaling.exchange(false);
   internal::main_view.store(false, std::memory_order_relaxed);
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   if (!internal::PrepareDevice(device.Get())) return;
-  if (!internal::PrepareSize(device.Get(), desc.Width, desc.Height, desc.Format, runtime.settings.method)) return;
-  frame_trace::Mark(scaled ? "tone mapper drawn: DLSS (render scale) after it" : "tone mapper drawn: DLAA after it");
+  if (!internal::PrepareSize(device.Get(), desc.Width, desc.Height, runtime.settings.method)) return;
   // After the frame's anti-aliasing: a later pass of its output (Attila's hdr_to_screen after its tone mapper, with the
-  // HDR output), frame generation's HUD-less image from it. Not the tone mapper's own output after OnToneMapperDraw (linear,
-  // much darker: v90's dark HUD-less image).
+  // HDR output), frame generation's HUD-less image from it. Not the tone mapper's own output after the upscaler's place
+  // before it (linear, much darker: v90's dark HUD-less image).
   const bool later = (runtime.applied_frame == runtime.frame && !own_draw);
-  internal::Apply(native, target.Get(), scaled, false);
+  if (internal::before_tone_map.load(std::memory_order_relaxed)) {
+    // The upscaler had its place before this draw, with a result or without: none after it.
+    frame_trace::Mark(own_draw ? "tone mapper drawn: the upscaler ran before it" : "tone mapper drawn");
+    if (own_draw) {
+      // This frame's passes noted no points and neither did one before: this tone mapper has none (AutoExposure).
+      runtime.no_points = internal::exposure_wanted.load(std::memory_order_relaxed) && !runtime.points[0].Known();
+      const uint32_t view = runtime.settings.debug_view;
+      if (runtime.upscaled_frame == runtime.frame) {
+        if (view != 0 && view != 3) internal::DrawDebugView(native, target.Get());
+        internal::KeepWarpHistory(native, dlaa_bridge::bridge.color.texture.Get());
+      }
+    }
+  } else {
+    frame_trace::Mark(scaled ? "tone mapper drawn: DLSS (render scale) after it" : "tone mapper drawn: DLAA after it");
+    internal::Apply(native, target.Get(), scaled, upscaler_feed::ColorStage::TONE_MAPPED);
+  }
   if (later) frame_generation::KeepOutput(native, target.Get());
   if (scaled) {
     internal::RestoreGameViewportsAndScissors(native);
@@ -2145,10 +2425,10 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   reshade::api::resource_desc display = {};
   // deviation: from Off's old 0 x 0, Off reads the display's size too while a host wants the focal, because the main
   // view is told by it (view_share::Update gets the real size, unscaled, as under SMAA).
-  if (settings.method != Method::OFF || settings.main_focal) {
+  if (settings.method != Method::OFF || settings.main_focal || settings.camera_cut) {
     display = swapchain->get_device()->get_resource_desc(swapchain->get_current_back_buffer());
   }
-  const bool camera_watched = Temporal(settings.method) || settings.main_focal;
+  const bool camera_watched = Temporal(settings.method) || settings.main_focal || settings.camera_cut;
   internal::camera_watched.store(camera_watched, std::memory_order_relaxed);
   // Objects' motion: TAA's at once (all in this D3D11 addon; MotionView waits for TAA's first frame), an upscaler's once the
   // helper runs (the menus before a battle draw none of it for nothing).
@@ -2194,6 +2474,8 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
                          runtime.view_3d_frame == runtime.frame);
   ++runtime.frame;
   frame_history::tonemapped.store(false, std::memory_order_relaxed);
+  camera_cut::frame_cut.store(false, std::memory_order_relaxed);
+  camera_cut::move_limit.store(camera_cut::MOVE_LIMIT / dlaa_bridge::bridge.metres_per_unit, std::memory_order_relaxed);
   runtime.scene_depth.Reset();
   // The kept G-buffer over this present only after a frame that kept it (the next frame's AO pass reads it).
   if (runtime.gbuffer_frame + 1 != runtime.frame) {
@@ -2201,14 +2483,42 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
     internal::kept_depth.store(0, std::memory_order_relaxed);
   }
   internal::depth_copy.store(0, std::memory_order_relaxed);
-  // What ran last frame: an upscaler once it answered (render scale, jitter), TAA and SMAA T2x once they ran (jitter).
+  // What ran last frame: an upscaler once it answered (jitter; after the tone mapper the render scale too), TAA and SMAA
+  // T2x once they ran (jitter).
   const bool ran = ((Upscales(settings.method) ? runtime.upscaled_frame : runtime.applied_frame) + 1 == runtime.frame);
-  // An upscaler: below 100% once it ran last frame (a frame without it, a menu, ends the scaling: nothing would stretch the
-  // 3D image to the display, also where it cannot start), at the display's exact aspect (whole aspect units).
+  runtime.scene.Reset();
+  runtime.scene_replaced = false;
+  runtime.scene_scaled = false;
+  const bool before_tone_map = internal::BeforeToneMap(settings);
+  internal::before_tone_map.store(before_tone_map, std::memory_order_relaxed);
+  const bool wants_exposure = before_tone_map && internal::WantsExposure(settings);
+  internal::exposure_wanted.store(wants_exposure, std::memory_order_relaxed);
+  // An upscaler's render size: the picked share at the display's exact aspect (whole aspect units), DLSS's named modes
+  // before the tone mapper NGX's own [NV: DLSS Programming Guide 310.9.16 3.2.1; Ray Reconstruction's: DLSS-RR
+  // Integration Guide 3.2].
+  const std::array<uint32_t, 2> display_size = {display.texture.width, display.texture.height};
   const float render_scale = std::clamp(settings.render_scale, 0.010000945f, 1.f);
-  const bool scaled = Upscales(settings.method) && render_scale < 0.9989469f && ran && display.texture.width != 0;
-  const auto render = (scaled ? frame_history::AspectSize(display.texture.width, display.texture.height, render_scale)
-                              : std::array<uint32_t, 2>{display.texture.width, display.texture.height});
+  const bool below_display = Upscales(settings.method) && render_scale < 0.9989469f && display.texture.width != 0;
+  auto wanted = (below_display ? frame_history::AspectSize(display.texture.width, display.texture.height, render_scale) : display_size);
+  bool sizes_known = true;
+  if (below_display && before_tone_map && settings.method == Method::DLAA && settings.dlss_mode) {
+    const auto sizes = dlaa_bridge::NgxRenderSizes(internal::NgxSizesFeature(settings));
+    sizes_known = !sizes.empty() || runtime.size_asks >= internal::NGX_SIZE_ASKS;
+    if (!sizes.empty() && sizes[*settings.dlss_mode].width != 0) {
+      wanted = {sizes[*settings.dlss_mode].width, sizes[*settings.dlss_mode].height};
+    }
+  }
+  // After the tone mapper: below 100% once the upscaler ran last frame (a frame without it, a menu, ends the scaling:
+  // nothing would stretch the 3D image to the display, also where it cannot start). Before it, where a frame without a
+  // result is stretched (EvaluateScene): once the helper answers, its set is this display's, the exposure and the size
+  // are known and last frame's scene was seen; until then, and where the helper is gone, 100% without an evaluation.
+  const bool ready = !before_tone_map
+                     || (internal::HelperAnswers() && dlaa_bridge::bridge.width == display_size[0] && dlaa_bridge::bridge.height == display_size[1]
+                         && (!wants_exposure || runtime.no_points || internal::FramePoints().Known())
+                         && (!below_display || (sizes_known && runtime.scene_seen_frame + 1 == runtime.frame)));
+  const bool scaled = below_display && (before_tone_map ? ready : ran);
+  runtime.scene_waits = before_tone_map && !ready;
+  const auto render = (scaled ? wanted : display_size);
   runtime.render_width = render[0];
   runtime.render_height = render[1];
   internal::scaling.store(scaled);
@@ -2224,20 +2534,18 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
         device->GetImmediateContext(context.GetAddressOf());
       }
     }
-    view_share::Update(context.Get(), scaled, render, {display.texture.width, display.texture.height});
+    view_share::Update(context.Get(), scaled, render, display_size);
   }
   frame_history::render_width.store(scaled ? runtime.render_width : 0u);
   frame_history::render_height.store(scaled ? runtime.render_height : 0u);
   if ((settings.method == Method::TAA || Upscales(settings.method)) && ran) {
-    // NVIDIA, AMD and Intel: 8 phases at native size, 8 / scale^2 below it. DLAA without Ray Reconstruction takes 32
-    // behind RENODX_TW_TEST_DLAA_PHASES (R-127: the harness's DLAA error at 4K 0.0598 with 32 vs 0.0671 with 8; how it
-    // looks in game is ATN's call, R-840), off by default.
+    // DLAA without Ray Reconstruction takes its 32 phases behind RENODX_TW_TEST_DLAA_PHASES (R-127: the harness's DLAA
+    // error at 4K 0.0598 with 32 vs 0.0671 with 8; how it looks in game is ATN's call, R-840), off by default.
     static const bool dlaa_phases_test = GetEnvironmentVariableW(L"RENODX_TW_TEST_DLAA_PHASES", nullptr, 0) != 0;
-    const bool many_phases = settings.method == Method::DLAA && (settings.ray_reconstruction || dlaa_phases_test);
-    const uint32_t least = (many_phases ? internal::RR_PHASES : internal::TAA_PHASES);
-    const uint32_t phases = (scaled ? std::max(least, static_cast<uint32_t>(std::ceil(8.f / (render_scale * render_scale)))) : least);
+    const uint32_t phases = frame_history::JitterPhases(display_size, render,
+                                                        settings.method == Method::DLAA && (settings.ray_reconstruction || dlaa_phases_test));
     const auto phase = static_cast<uint32_t>(runtime.frame % phases) + 1;
-    runtime.jitter = {internal::Halton(phase, 2) - 0.5f, internal::Halton(phase, 3) - 0.5f};
+    runtime.jitter = {frame_history::Halton(phase, 2) - 0.5f, frame_history::Halton(phase, 3) - 0.5f};
   } else if (settings.method == Method::SMAA_T2X && ran) {
     runtime.jitter = ((runtime.frame & 1) == 0) ? std::array<float, 2>{0.25f, -0.25f} : std::array<float, 2>{-0.25f, 0.25f};
   } else {
@@ -2277,7 +2585,7 @@ inline void Install(std::span<const light_bounce::SunDraw> draws, const ObjectMo
   reshade::register_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateBufferRegion);
   reshade::register_event<reshade::addon_event::bind_viewports>(internal::OnBindViewports);
   reshade::register_event<reshade::addon_event::bind_scissor_rects>(internal::OnBindScissorRects);
-  // The texture LOD bias below 100% (after the viewport scaling: it knows the main view).
+  // The texture LOD bias (after the viewport scaling: it knows the main view).
   texture_lod_bias::SetMainView([] { return internal::main_view.load(std::memory_order_relaxed); });
   reshade::register_event<reshade::addon_event::bind_viewports>(texture_lod_bias::OnBindViewports);
   reshade::register_event<reshade::addon_event::init_sampler>(texture_lod_bias::OnInitSampler);
@@ -2296,9 +2604,33 @@ inline void Install(std::span<const light_bounce::SunDraw> draws, const ObjectMo
   dlaa_bridge::before_trace.store(internal::WriteTraceMotion);
 }
 
+// The upscaler before the tone mapper (Settings::before_tone_map): the game's readers of the lit scene (kept while
+// installed). Callbacks of one shader run in the order they are registered: after every one that still draws into the
+// scene at its first reader (particle_layer.hpp puts its layer in there), or the upscaler misses it.
+inline void InstallSceneReaders(const SceneReaders& scene_readers) {
+  {
+    const std::unique_lock lock(internal::runtime.mutex);
+    internal::scene_readers = scene_readers;
+  }
+  for (const auto& reader : scene_readers.readers) {
+    renodx::utils::command_action::Register(
+        internal::OnSceneRead,
+        {.shader_hash = reader.shader_hash,
+         .command_types = (reader.compute ? renodx::utils::command_action::COMMAND_TYPE_DISPATCH
+                                          : renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW)},
+        &reader);
+  }
+  for (const uint32_t hash : scene_readers.points_shaders) {
+    renodx::utils::command_action::Register(
+        internal::OnPointsDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+}
+
 inline void Uninstall() {
   view_share::Uninstall();
   renodx::utils::command_action::Unregister(internal::OnFullDepthDraw);
+  renodx::utils::command_action::Unregister(internal::OnSceneRead);
+  renodx::utils::command_action::Unregister(internal::OnPointsDraw);
   reshade::unregister_event<reshade::addon_event::map_buffer_region>(internal::OnMapBufferRegion);
   reshade::unregister_event<reshade::addon_event::unmap_buffer_region>(internal::OnUnmapBufferRegion);
   reshade::unregister_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateBufferRegion);
@@ -2318,9 +2650,12 @@ inline void Uninstall() {
   dlaa_bridge::before_trace.store(nullptr);
   frame_trace::Uninstall();
   internal::scaling.store(false);
+  internal::before_tone_map.store(false, std::memory_order_relaxed);
   const std::unique_lock lock(internal::runtime.mutex);
+  internal::scene_readers = {};
   internal::runtime.scene_depth.Reset();
-  internal::runtime.scene_view.Reset();
+  internal::runtime.scene.Reset();
+  internal::runtime.points = {};
   internal::runtime.full_depth_copy = false;
   internal::runtime.guides_gbuffer = {};
   internal::kept_depth.store(0, std::memory_order_relaxed);
@@ -2330,7 +2665,7 @@ inline void Uninstall() {
 // The main view's camera last uploaded in `buffer` (DLAA, TAA, SMAA T2x or Settings::main_focal: the uploads are
 // watched); false: it holds none.
 inline bool MainCamera(ID3D11Buffer* buffer, internal::Camera* camera) {
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   const auto upload = std::ranges::find(internal::runtime.uploads, buffer, &internal::Upload::buffer);
   if (upload == internal::runtime.uploads.end() || !upload->camera.valid) return false;
   *camera = upload->camera;
@@ -2350,13 +2685,13 @@ inline float MainFocalPixels() {
 // DLAA and DLSS don't run there (OnSunDraw keeps no camera), so a host keeps what needs them off too (ray tracing, frame
 // generation). Call before Update (its frame count).
 inline bool GameMsaa() {
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   return internal::runtime.msaa_frame != UINT64_MAX && internal::runtime.msaa_frame + 1 >= internal::runtime.frame;
 }
 
 // Whether the G-buffer guides (Ray Reconstruction's, also ray tracing's paths') were written this frame.
 inline bool GuidesWritten() {
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   return internal::runtime.objects.guides_frame == internal::runtime.frame;
 }
 
@@ -2501,9 +2836,23 @@ inline void RewriteSunGuides(ID3D11DeviceContext* native) {
   internal::WriteGuides(native, {runtime.guides_gbuffer[0].Get(), runtime.guides_gbuffer[1].Get(), runtime.guides_gbuffer[2].Get()});
 }
 
+// A pass that keeps a history and runs before the sun light draws (ao_pass.hpp: the game's AO draw), with the camera
+// constants it reads (`camera`): where they hold the main view's camera (a watching method), the frame's camera cut is
+// told there (camera_cut::frame_cut), so that history can start again this frame too.
+inline void NoteMainCamera(ID3D11Buffer* camera) {
+  if (!internal::camera_watched.load(std::memory_order_relaxed)) return;
+  const std::unique_lock lock(internal::runtime.mutex);
+  auto& runtime = internal::runtime;
+  if (runtime.camera_frame == runtime.frame) return;
+  const auto upload = std::ranges::find(runtime.uploads, camera, &internal::Upload::buffer);
+  if (upload == runtime.uploads.end() || !upload->camera.valid) return;
+  internal::NoteCamera(upload->camera);
+  runtime.camera = upload->camera;
+}
+
 // DLAA's render size this frame (DLSS: below the display's).
 inline std::array<UINT, 2> RenderSize() {
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   return {internal::runtime.render_width, internal::runtime.render_height};
 }
 
@@ -2521,7 +2870,10 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   internal::runtime.objects = {};
   dlaa_bridge::Release();
   internal::runtime.scene_depth.Reset();
-  internal::runtime.scene_view.Reset();
+  internal::runtime.scene.Reset();
+  internal::runtime.reader_view.Reset();
+  internal::runtime.points = {};
+  internal::runtime.upscaler_input.reset();
   internal::runtime.guides_gbuffer = {};
   internal::kept_depth.store(0, std::memory_order_relaxed);
   internal::depth_copy.store(0, std::memory_order_relaxed);

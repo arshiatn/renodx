@@ -4,7 +4,9 @@
  */
 
 // The helper upscaler's result into the game's output (Shogun 2's upscaling.hpp, Ryse's graphics.hpp), squared back
-// where upscale_inputs took the square root.
+// where upscale_inputs took the square root [OURS: the root for presets L, M and Ray Reconstruction, whose dark tones
+// flatten on linear colour (ATN debug11, debug28); it departs from the guide's linear colour for HDR input, DLSS
+// Programming Guide 310.9.16 3.1.2; upscaler_feed.hpp SquareRootFeed has the rule and its sources].
 // The Upscaling Debug View instead (1): the motion the upscaler got (t1, the render size top-left) stretched over the
 // picture, as Attila's DLAA Debug View: the direction as the hue, brighter the faster; the scene dimmed under it (t2,
 // the upscaler's colour input).

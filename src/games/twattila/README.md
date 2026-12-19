@@ -5,6 +5,23 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, upscalers before tone mapping (2026-12-19; built only, not stamped, not installed, not run in game)
+
+- Changed (64-bit): **DLSS, FSR and XeSS now run before bloom, exposure and tone mapping**, the place NVIDIA's guide
+  asks for (until now only Ray Reconstruction did). The game's bloom and automatic exposure then read the finished
+  picture. The hidden key `RayReconstructionBeforeToneMap` covers them all (1 by default; 0: after the tone mapper).
+- Changed (64-bit): DLSS's Quality, Balanced, Performance and Ultra Performance draw at the exact sizes NVIDIA's
+  library names for your resolution. Ultra Quality and Custom stay as picked.
+- Changed: **DLSS Preset** (was DLAA Preset) has **NVIDIA's** as a fourth choice: K at DLAA, Quality and Balanced, M at
+  Performance, L at Ultra Performance. L stays the default.
+- Changed: **DLSS Ray Reconstruction** offers Off, NVIDIA's Default and F. A saved D or E becomes NVIDIA's Default, a
+  saved F stays F.
+- Changed: **Texture LOD Bias** also works at 100% (DLAA): textures one step sharper there, NVIDIA's advice.
+- Fixed: after a camera cut (a jump of 25 m or more in one frame, on the campaign map too) the mod's ambient occlusion,
+  reflections, Light Bounce and particles start clean, with any anti-aliasing.
+- Fixed: a changed anti-aliasing preset no longer mixes the last frames' other colours into the picture.
+- Fixed: NVIDIA Reflex's latency markers are sent where the frame's work really starts.
+
 ## Dev, Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not stamped, not installed, not run in game)
 
 - New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's

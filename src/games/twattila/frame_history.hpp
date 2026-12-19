@@ -117,6 +117,25 @@ inline float AspectScale(uint32_t width, uint32_t height, float scale) {
   return 1.f;
 }
 
+// The Halton sequence's value `index` (from 1) in `base`, 0 to 1: the jitter patterns' (2, 3).
+inline float Halton(uint32_t index, uint32_t base) {
+  float result = 0.f;
+  float fraction = 1.f / static_cast<float>(base);
+  for (; index > 0; index /= base, fraction /= static_cast<float>(base)) {
+    result += fraction * static_cast<float>(index % base);
+  }
+  return result;
+}
+
+// How many jitter positions an upscaler's pattern has before it repeats: 8 x the display's pixels per render pixel
+// (NVIDIA: DLSS Programming Guide 310.9.16 3.7.1.1; AMD's and Intel's the same), at least 8, with Ray Reconstruction at
+// least 32 (DLSS-RR Integration Guide 3.6). Rounded to the nearest: NVIDIA's table has 72 for Ultra Performance and 18
+// for Quality, where its own sizes (1280 x 720 of 3840 x 2160, 2560 x 1440) can sit a hair off the ratio.
+inline uint32_t JitterPhases(const std::array<uint32_t, 2>& display, const std::array<uint32_t, 2>& render, bool reconstruct) {
+  const double pixels = static_cast<double>(display[0]) * display[1] / (static_cast<double>(render[0]) * render[1]);
+  return std::max(reconstruct ? 32u : 8u, static_cast<uint32_t>(std::lround(8. * pixels)));
+}
+
 // The main view's tone mapper drew this frame (anti_aliasing.hpp; false at each present): later draws are other views'
 // (the battle portrait's 3D, the campaign's small views).
 inline std::atomic_bool tonemapped = false;
