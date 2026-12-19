@@ -236,6 +236,7 @@ struct StepMean {
 struct DeviceObjects {
   ComPtr<ID3D11Device> device;
   bool failed = false;
+  std::array<bool, 2> passes_failed = {};  // their builds (Passes) without and with Directional Light Bounce
   ComPtr<ID3D11VertexShader> full_screen;
   ComPtr<ID3D11PixelShader> prepare;
   ComPtr<ID3D11PixelShader> prepare_msaa;
@@ -365,7 +366,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
         || FAILED(device->CreateBuffer(&constants, nullptr, objects.constants.GetAddressOf()));
     if (objects.failed) renodx::utils::log::w("[Total War] Light Bounce: could not create its shaders: off.");
   }
-  if (objects.failed) return false;
+  if (objects.failed || objects.passes_failed[directional ? 1 : 0]) return false;
   if (objects.light_copy && objects.light_desc.Width == light_desc.Width && objects.light_desc.Height == light_desc.Height
       && objects.light_desc.Format == light_desc.Format
       && objects.light_desc.SampleDesc.Count == light_desc.SampleDesc.Count
@@ -393,21 +394,24 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   objects.light_desc = light_desc;
   objects.light_view_format = light_view_format;
   objects.bounce_scale = scale;
-  objects.directional = directional;
-  // Its passes' builds for it (Passes).
-  const Passes& passes = (directional ? DIRECTIONAL_PASSES : PASSES);
-  const auto make_pass = [&](std::span<const uint8_t> code, ComPtr<ID3D11PixelShader>* shader) {
-    return SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader->ReleaseAndGetAddressOf()));
-  };
-  objects.failed = !(make_pass(passes.prepare, &objects.prepare) && make_pass(passes.prepare_msaa, &objects.prepare_msaa)
-                     && make_pass(passes.trace, &objects.trace) && make_pass(passes.resolve, &objects.resolve)
-                     && make_pass(passes.denoise, &objects.denoise) && make_pass(passes.apply, &objects.apply)
-                     && make_pass(passes.apply_msaa, &objects.apply_msaa)
-                     && make_pass(passes.apply_msaa_pixel, &objects.apply_msaa_pixel));
-  if (objects.failed) {
-    renodx::utils::log::w("[Total War] Light Bounce: could not create its passes (Directional Light Bounce ",
-                          (directional ? "on" : "off"), "): off.");
-    return false;
+  // Its passes' builds for it (Passes), made again only when it changes. Should they fail, Light Bounce stays off while
+  // it stays so (the other's made again when it changes back).
+  if (!objects.prepare || objects.directional != directional) {
+    objects.directional = directional;
+    const Passes& passes = (directional ? DIRECTIONAL_PASSES : PASSES);
+    const auto make_pass = [&](std::span<const uint8_t> code, ComPtr<ID3D11PixelShader>* shader) {
+      return SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader->ReleaseAndGetAddressOf()));
+    };
+    if (!(make_pass(passes.prepare, &objects.prepare) && make_pass(passes.prepare_msaa, &objects.prepare_msaa)
+          && make_pass(passes.trace, &objects.trace) && make_pass(passes.resolve, &objects.resolve)
+          && make_pass(passes.denoise, &objects.denoise) && make_pass(passes.apply, &objects.apply)
+          && make_pass(passes.apply_msaa, &objects.apply_msaa) && make_pass(passes.apply_msaa_pixel, &objects.apply_msaa_pixel))) {
+      objects.passes_failed[directional ? 1 : 0] = true;
+      objects.prepare.Reset();
+      renodx::utils::log::w("[Total War] Light Bounce: could not create its passes (Directional Light Bounce ",
+                            (directional ? "on" : "off"), "): off with it.");
+      return false;
+    }
   }
   // Single-sampled (with the game's MSAA its resolve).
   D3D11_TEXTURE2D_DESC copy = light_desc;
