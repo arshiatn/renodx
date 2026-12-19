@@ -1937,9 +1937,12 @@ inline void InstallFogShadows(std::span<const uint32_t> shader_hashes) {
 // Attila's forward passes reading the sun's shadow map (ReShade.log 2026-10-28: lit everywhere under Ray-Traced Shadows
 // Only): two of the game's (patched: screen_space_shadows::PatchForwardShadows) and the particles' (shaders/vfx00, which
 // reads t49 itself); with them the particles' other path (shaders/vfx01: no shadows, the traced lights at b9 alone).
-// The campaign's sea too (waterplane ps30_campaign: high to ultra, low; ATN's debug37: lit in the rays' shadows).
+// The campaign's sea too (waterplane ps30_campaign: high to ultra, low; ATN's debug37: lit in the rays' shadows). The
+// game's (FORWARD_SHADOW_READERS) are patched at their shadow's end in Attila 64 (G1 S2), the particles' at each
+// comparison.
 constexpr std::array<uint32_t, 2> CAMPAIGN_SEA_SHADERS = {0x05A111E1, 0x450F6992};
-constexpr std::array<uint32_t, 6> SHADOW_READER_SHADERS = {0xC9FBACCB, 0x2E9F5935, 0xACE33D5D, 0xF5379F78, CAMPAIGN_SEA_SHADERS[0], CAMPAIGN_SEA_SHADERS[1]};
+constexpr std::array<uint32_t, 4> FORWARD_SHADOW_READERS = {0xC9FBACCB, 0x2E9F5935, CAMPAIGN_SEA_SHADERS[0], CAMPAIGN_SEA_SHADERS[1]};
+constexpr std::array<uint32_t, 2> PARTICLE_SHADOW_READERS = {0xACE33D5D, 0xF5379F78};
 
 // A forward pass's draw reading the sun's shadow map: under Ray-Traced Shadows Only (its map empty) the rays' occlusion
 // at t49 (the patched sun draws', this frame's), else none (t49 reads 0: the game's shadow).
@@ -1965,17 +1968,37 @@ constexpr auto OnShadowReaderDraw = []<typename Context>(Context& command) -> re
   return {};
 };
 
+// Attila 64's G1 readers (S4, d_g1_forward_shadow_1218.md M-A): as OnShadowReaderDraw in the main view alone, as the sun
+// draws (OnSunDraw); outside it (the battle portrait's and the campaign's small views, after the tone mapper) t49 is
+// other pixels': t49, t50 and b9 null there (t49 reads 0: the game's map, empty under Shadows Only: lit). The particles
+// keep OnShadowReaderDraw (their layer sets its own viewport before: particle_layer.hpp's OnParticleDraw).
+constexpr auto OnMainViewShadowReaderDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  auto* native = internal::NativeContext(command.cmd_list);
+  if (native == nullptr) return {};
+  if (frame_history::MainViewport(native)) return OnShadowReaderDraw(command);
+  const std::array<ID3D11ShaderResourceView*, 2> none = {};
+  ID3D11Buffer* const no_lights = nullptr;
+  native->PSSetShaderResources(49, static_cast<UINT>(none.size()), none.data());
+  native->PSSetConstantBuffers(9, 1, &no_lights);
+  return {};
+};
+
 // The forward passes reading the sun's shadow map (`shader_hashes`), kept while installed: the rays' shadows under
-// Ray-Traced Shadows Only.
-inline void InstallShadowReaders(std::span<const uint32_t> shader_hashes) {
+// Ray-Traced Shadows Only. `main_view_only`: OnMainViewShadowReaderDraw's (Attila 64's G1 readers).
+inline void InstallShadowReaders(std::span<const uint32_t> shader_hashes, bool main_view_only = false) {
   internal::shadow_readers_installed = true;
   {
     const std::unique_lock lock(internal::runtime.mutex);
     internal::runtime.reader_shaders.insert(shader_hashes.begin(), shader_hashes.end());
   }
   for (const uint32_t shader_hash : shader_hashes) {
-    renodx::utils::command_action::Register(
-        OnShadowReaderDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+    const renodx::utils::command_action::Filter filter = {.shader_hash = shader_hash,
+                                                          .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW};
+    if (main_view_only) {
+      renodx::utils::command_action::Register(OnMainViewShadowReaderDraw, filter);
+    } else {
+      renodx::utils::command_action::Register(OnShadowReaderDraw, filter);
+    }
   }
 }
 
@@ -2170,7 +2193,10 @@ inline void Uninstall() {
     renodx::utils::command_action::Unregister(OnParticleDraw);
     if (!internal::clip_captures) reshade::unregister_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
   }
-  if (std::exchange(internal::shadow_readers_installed, false)) renodx::utils::command_action::Unregister(OnShadowReaderDraw);
+  if (std::exchange(internal::shadow_readers_installed, false)) {
+    renodx::utils::command_action::Unregister(OnShadowReaderDraw);
+    renodx::utils::command_action::Unregister(OnMainViewShadowReaderDraw);
+  }
   if (std::exchange(internal::shadows_only_installed, false)) {
     reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnBindTargets);
     reshade::unregister_event<reshade::addon_event::draw>(OnCasterDraw);
