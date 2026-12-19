@@ -7,8 +7,10 @@
 // K1 the keep: the frame's first main-view one-sample sun light draw keeps its four G-buffer views and channel 4's texture
 //    under a temporal method with no guides reader (no Ray Reconstruction, no paths); a later draw that frame keeps nothing
 //    new.
-// K2 S5: under SMAA with Settings::main_focal (the sun draws watched) the same keep, and no camera noted that frame;
-//    without main_focal (not watched, anti_aliasing.hpp OnSunDraw's first test) none.
+// K2 S5: under SMAA with Settings::main_focal (the sun draws watched) the same keep; the camera noted that frame, as under
+//    every watching method (the camera cut, R-700), but no scene depth and no main camera (a temporal method's); without
+//    main_focal (not watched, anti_aliasing.hpp OnSunDraw's first test) none of it. (12-19: the bar before R-700 wanted no
+//    camera noted under SMAA.)
 // K3 the one-sample and main-view tests: a 4-sample depth, or a depth not at the display's size: no keep.
 // K4 the release: held over a present after a frame that kept them; gone (kept_depth 0) after a frame without a sun draw.
 // T2 the trace point: the game's copy of channel 4 this frame (OnCopyResource), TraceGuides on the copy: the bridge's four
@@ -382,16 +384,17 @@ int main(int argc, char** argv) {
   // K4: a frame without a sun draw, then the present: released.
   present(dlaa);
   CHECK("K4", runtime.guides_gbuffer[0] == nullptr && runtime.guides_gbuffer[3] == nullptr && kept_depth() == 0);
-  // K2: SMAA with main_focal (watched): kept, no camera noted.
+  // K2: SMAA with main_focal (watched): kept, the camera noted, not a temporal method's depth and main camera.
   present({.method = aa::Method::SMAA, .main_focal = true});
-  const uint64_t camera_frame = runtime.camera_frame;
+  const auto* main_camera_before = runtime.main_camera;
   sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
-  CHECK("K2", kept_views() == gbuffer.Bound() && runtime.gbuffer_frame == runtime.frame && runtime.camera_frame == camera_frame);
+  CHECK("K2", kept_views() == gbuffer.Bound() && runtime.gbuffer_frame == runtime.frame && runtime.camera_frame == runtime.frame);
+  CHECK("K2", !runtime.scene_depth && runtime.main_camera == main_camera_before);
   // K2: SMAA, not watched: none.
   present({.method = aa::Method::SMAA});
   present({.method = aa::Method::SMAA});
   sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
-  CHECK("K2", runtime.gbuffer_frame != runtime.frame && runtime.guides_gbuffer[0] == nullptr);
+  CHECK("K2", runtime.gbuffer_frame != runtime.frame && runtime.guides_gbuffer[0] == nullptr && runtime.camera_frame != runtime.frame);
   // K3: two samples, or not the display's size: none.
   {
     const Depth msaa = MakeDepth(W, H, 4);

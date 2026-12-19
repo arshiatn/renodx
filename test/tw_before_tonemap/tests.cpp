@@ -26,11 +26,27 @@
 // B12 one history reset on a camera cut, a preset change that changes the exposure, and none on a steady frame.
 // B14 a Debug View at 50 %: over the whole display; the same evaluations as without.
 // B15 from a cold start at 50 %: every evaluation asks for the same feature (size, preset, exposure): one is ever made.
+// The review pair's bars (ruling_s04 E2-E12, 12-19, set before their data):
+// B1b a pixel shader view_share patches is found by the game's hash: one draw callback on its pipeline.
+// B2  the engine draws into the scene after its first reader (SCENE_LATE_DRAWS) in frame n: from n + 1 one evaluation a frame,
+//     at the tone mapper, that layer's texels in its result; the luma pass reads the game's scene at its share; a draw into
+//     another target, or one after the tone mapper, changes nothing; a new device starts at the first reader again.
+// B4b NGX's sizes: a helper that opens for more than 120 frames still gives them; 120 answers without them draw the picked
+//     share and say so once; another display size asks again.
+// B6  coloured texels (each channel its own value) before the tone mapper: the upscaler's input is the scene as it is.
+// B8b a frame whose points pass does not draw (the game cleared the texture): the next exposure is what the tone mapper reads;
+//     no line about other points.
+// B16 frame generation on, DLSS and Ray Reconstruction: the HUD-less image comes from the pass after the tone mapper, not from
+//     the tone mapper's linear output.
+// B17 2227 x 1253 (odd, not the display's exact aspect): 0 motion on a still jittered camera, at every pixel (a moved camera
+//     gives some: the control); a half-size pass's viewport is its camera's.
+// R1  Reflex's render submission starts at the frame's first call seen: a buffer map, update, copy or viewport; once a frame.
 // tests.exe: the exit code is the failures' count (0: all passed).
 #include <windows.h>
 
 #include <DirectXPackedVector.h>
 #include <d3d11_4.h>
+#include <d3dcompiler.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -184,6 +200,9 @@ float HalfStep(float value) {
 // `value` (not negative) as a half float store keeps it, rounded toward zero (WARP; D3D11's conversion rule).
 float Stored(float value) { return std::floor(value / HalfStep(value)) * HalfStep(value); }
 
+// The same on WARP; a GPU rounds to nearest, at most half a step from the value.
+float StoredHere(float value) { return tw_test::Warp() ? Stored(value) : value; }
+
 // What the fake helper was asked for, and how it answers.
 enum class Result : uint8_t { VALUE, INPUT, NEGATIVE, NONE };
 struct Evaluation {
@@ -201,19 +220,31 @@ std::vector<Evaluation> evaluations;
 uint32_t size_requests = 0;
 Result answer = Result::VALUE;
 
+std::atomic<bool> opening = false;  // the helper does not answer yet
+bool sizes_given = true;
+
 constexpr std::array<std::array<uint32_t, 2>, bridge_ns::RENDER_SIZES_MODES> NGX_SIZES = {{
     {W, H}, {2560, 1440}, {2226, 1252}, {1920, 1080}, {1280, 720}}};
+// A second display's (2560 x 1440: the real helper's answer, 12-19), and 4K's with an odd Balanced (B17).
+constexpr UINT SMALL_W = 2560;
+constexpr UINT SMALL_H = 1440;
+constexpr std::array<std::array<uint32_t, 2>, bridge_ns::RENDER_SIZES_MODES> SMALL_NGX_SIZES = {{
+    {SMALL_W, SMALL_H}, {1707, 960}, {1485, 835}, {1280, 720}, {853, 480}}};
+constexpr std::array<std::array<uint32_t, 2>, bridge_ns::RENDER_SIZES_MODES> ODD_NGX_SIZES = {{
+    {W, H}, {2560, 1440}, {2227, 1253}, {1920, 1080}, {1280, 720}}};
+bool odd_sizes = false;
 
 void AnswerRequest(bridge_ns::Shared* shared) {
   shared->evaluated = 1;
   if (shared->render_sizes_request != 0) {
     ++size_requests;
+    const auto& sizes = (shared->output_width == SMALL_W) ? SMALL_NGX_SIZES : (odd_sizes ? ODD_NGX_SIZES : NGX_SIZES);
     for (auto& modes : shared->render_sizes) {
-      for (size_t mode = 0; mode < NGX_SIZES.size(); ++mode) modes[mode] = {.width = NGX_SIZES[mode][0], .height = NGX_SIZES[mode][1]};
+      for (size_t mode = 0; mode < sizes.size(); ++mode) modes[mode] = {.width = sizes[mode][0], .height = sizes[mode][1]};
     }
     shared->render_sizes_output_width = shared->output_width;
     shared->render_sizes_output_height = shared->output_height;
-    shared->render_sizes_known = shared->render_sizes_request;
+    shared->render_sizes_known = (sizes_given ? shared->render_sizes_request : 0u);
   } else {
     auto& bridge = bridge_ns::bridge;
     Evaluation evaluation = {.width = shared->width, .height = shared->height, .preset = shared->preset, .reset = shared->reset != 0,
@@ -298,6 +329,13 @@ constexpr aa::SceneReader T09 = {.shader_hash = 0x95398068, .scene_slot = 0, .to
 constexpr aa::SceneReader T10 = {.shader_hash = 0x6E20B0EF, .scene_slot = 0, .tone_mapper = true, .constant_points = true};
 constexpr std::array<aa::SceneReader, 4> READERS = {LUMA, T00, T09, T10};
 constexpr std::array<uint32_t, 1> POINTS_SHADERS = {0x00016F65};
+constexpr uint32_t LATE_DRAW = 0x0124E91B;  // one of its SCENE_LATE_DRAWS
+
+std::vector<uint32_t> markers;  // Reflex's, as the add-on sends them
+int __cdecl NoteMarker(IUnknown*, twattila::reflex::internal::LatencyMarkerParams* params) {
+  markers.push_back(params->marker_type);
+  return 0;
+}
 
 // A reader's draw: what its slot held during it and after it, cb12's share, the viewport, the evaluations before its draw.
 struct Draw {
@@ -346,6 +384,7 @@ int main() {
   std::thread helper([&] {
     while (!stop.load()) {
       if (WaitForSingleObject(bridge.request, 50) != WAIT_OBJECT_0) continue;
+      while (opening.load() && !stop.load()) Sleep(1);
       AnswerRequest(&shared);
       SetEvent(bridge.done);
     }
@@ -440,6 +479,17 @@ int main() {
         .cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}};
     aa::internal::OnPointsDraw(command);
   };
+  // A draw of the engine's 3D UI layer into `target`.
+  const auto late_draw = [&](const Target& target) {
+    context->OMSetRenderTargets(1, target.rtv.GetAddressOf(), nullptr);
+    renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
+        .cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &LATE_DRAW};
+    aa::internal::OnLateSceneDraw.template operator()<uint32_t>(command);
+    context->OMSetRenderTargets(0, nullptr, nullptr);  // the next pass reads it
+  };
+  const auto logged_since = [&](size_t from, const char* text) {
+    return std::count_if(log_lines.begin() + from, log_lines.end(), [&](const std::string& line) { return line.find(text) != std::string::npos; });
+  };
   const auto is_result = [&](const Draw& draw) { return draw.seen.Get() == static_cast<ID3D11Resource*>(runtime.objects.result.Get()); };
   const auto is_game = [&](const Draw& draw, const Target& target) { return draw.seen.Get() == static_cast<ID3D11Resource*>(target.texture.Get()); };
   // A whole frame: the luma pass and t00 into the output.
@@ -457,7 +507,6 @@ int main() {
     bridge_ns::Release();
     shared.render_sizes_known = 0;
     runtime.upscaled_frame = runtime.applied_frame = runtime.scene_seen_frame = UINT64_MAX;
-    runtime.size_asks = 0;
     runtime.points = {};
     runtime.no_points = false;
     runtime.upscaler_input.reset();
@@ -596,7 +645,7 @@ int main() {
           const UINT high_y = std::min(low_y + 1, 1079u);
           const float top = std::lerp(texel(low_x, low_y), texel(high_x, low_y), at_x - float(low_x));
           const float bottom = std::lerp(texel(low_x, high_y), texel(high_x, high_y), at_x - float(low_x));
-          const float expected = Stored(std::lerp(top, bottom, at_y - float(low_y)));
+          const float expected = StoredHere(std::lerp(top, bottom, at_y - float(low_y)));
           worst = std::max(worst, std::abs(pictures[index].At(x, y, 1) - expected) / expected);
         }
       }
@@ -648,7 +697,14 @@ int main() {
         texels[(size_t{y} * W + x) * 4 + 3] = XMConvertFloatToHalf(float(y % 256) / 255.f);
       }
     }
-    const auto worst_steps = [&](const Picture& picture, bool root) {
+    // Each channel its own value: grey passes every matrix whose rows sum to 1.
+    std::vector<HALF> coloured = texels;
+    for (size_t texel = 0; texel < size_t{W} * H; ++texel) {
+      const size_t grey = (texel % W) % greys.size();
+      coloured[(texel * 4) + 1] = XMConvertFloatToHalf(greys[((grey * 7) + 3) % greys.size()]);
+      coloured[(texel * 4) + 2] = XMConvertFloatToHalf(greys[((grey * 13) + 5) % greys.size()]);
+    }
+    const auto worst_steps = [&](const Picture& picture, bool root, std::span<const HALF> texels) {
       float worst = 0.f;
       for (UINT y = 0; y < H; y += 41) {
         for (UINT x = 0; x < greys.size(); ++x) {
@@ -661,10 +717,12 @@ int main() {
       }
       return worst;
     };
-    context->UpdateSubresource(wide_scene.texture.Get(), 0, nullptr, texels.data(), W * 8, 0);
+    context->UpdateSubresource(wide_scene.texture.Get(), 0, nullptr, coloured.data(), W * 8, 0);
     answer = Result::INPUT;
     for (int index = 0; index < 3; ++index) frame(native, wide_scene);
-    const float scene_steps = worst_steps({Read(runtime.objects.result.Get(), 8)}, false);
+    const float input_steps = worst_steps({Read(bridge.color.texture.Get(), 8)}, false, coloured);
+    const float scene_steps = worst_steps({Read(runtime.objects.result.Get(), 8)}, false, coloured);
+    CHECK("B6", input_steps == 0.f);
     answer = Result::NEGATIVE;
     frame(native, wide_scene);
     const Picture negative = {Read(runtime.objects.result.Get(), 8)};
@@ -681,9 +739,9 @@ int main() {
     }
     CHECK("B6", bridge.color_square_root);
     const Picture rooted = {Read(output.texture.Get(), 8)};
-    const float root_steps = worst_steps(rooted, tw_test::Warp());
-    std::printf("  B6: worst half-float steps: the scene %.2f, the square root %.2f (bar 2); the root against the truth %.2f\n", scene_steps,
-                root_steps, worst_steps(rooted, false));
+    const float root_steps = worst_steps(rooted, tw_test::Warp(), texels);
+    std::printf("  B6: worst half-float steps: the upscaler's input %.2f (bar 0), the scene %.2f, the square root %.2f (bar 2); the root against the truth %.2f\n",
+                input_steps, scene_steps, root_steps, worst_steps(rooted, false, texels));
     CHECK("B6", scene_steps <= 2.f && root_steps <= 2.f);
     answer = Result::VALUE;
   }
@@ -819,6 +877,11 @@ int main() {
       aa::OnTonemapDrawn(&commands);
     }
     CHECK("B12", evaluations.size() > from + 2 && resets(from) == 1 && evaluations[from].reset && evaluations.back().exposure_written);
+    // Back to preset L, which waits for no exposure: an evaluation in every frame, so the other input alone starts the
+    // history again (the frame K waited for its first exposure is a gap, a reset of its own).
+    from = evaluations.size();
+    for (int index = 0; index < 3; ++index) frame(half, scene);
+    CHECK("B12", evaluations.size() == from + 3 && resets(from) == 1 && evaluations[from].reset);
   }
 
   // B14.
@@ -835,6 +898,315 @@ int main() {
     for (const auto& [x, y] : std::to_array<std::pair<UINT, UINT>>({{0, 0}, {W - 1, 0}, {0, H - 1}, {W - 1, H - 1}, {W / 2, H / 2}})) {
       CHECK("B14", (picture.At(x, y, 0) == 7.f) == (view == 0));
     }
+  }
+
+  // B1b: the game's shader through the pipeline events, view_share's patch of it, then the callbacks by hash.
+  {
+    constexpr char CODE[] = "Texture2D<float4> s_scene : register(t0); SamplerState s_linear : register(s0);"
+                            "float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target {"
+                            " const float4 colour = s_scene.Sample(s_linear, uv); return colour * colour.w; }";
+    ComPtr<ID3DBlob> blob;
+    D3DCompile(CODE, sizeof(CODE) - 1, nullptr, nullptr, nullptr, "main", "ps_4_0", 0, 0, blob.GetAddressOf(), nullptr);
+    reshade::api::shader_desc code = {.code = blob->GetBufferPointer(), .code_size = blob->GetBufferSize()};
+    const uint32_t hash = renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(code.code), code.code_size);
+    twattila::view_share::internal::runtime.region_reads[hash].region_slots = 0b1;
+    namespace action = renodx::utils::command_action;
+    namespace pipeline = renodx::utils::pipeline;
+    pipeline::internal::shared.RegisterModule();
+    pipeline::internal::shared.data->track_shader_hashes = true;
+    pipeline::internal::shared.data->on_create_callbacks.push_back(twattila::view_share::internal::OnCreatePipeline);
+    pipeline::internal::shared.data->on_init_callbacks.push_back(action::internal::OnInitPipeline);
+    action::Register(aa::internal::OnSceneRead, {.shader_hash = hash, .command_types = action::COMMAND_TYPE_DIRECT_DRAW}, &LUMA);
+    const reshade::api::pipeline_subobject subobject = {reshade::api::pipeline_subobject_type::pixel_shader, 1, &code};
+    const void* game_code = code.code;
+    const bool modified = pipeline::OnCreatePipeline(&mock_device, {0}, 1, &subobject);
+    CHECK("B1b", modified && code.code != game_code
+                     && renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(code.code), code.code_size) != hash);
+    constexpr reshade::api::pipeline HANDLE_1B = {0x1B};
+    pipeline::OnInitPipeline(&mock_device, {0}, 1, &subobject, HANDLE_1B);
+    size_t callbacks = 0;
+    action::internal::shared.data->registrations_by_pipeline_handle.if_contains(HANDLE_1B.handle, [&](const auto& entry) {
+      for (const auto& [type, registrations] : entry.second.registrations_by_command_type) {
+        if (type == action::COMMAND_TYPE_DRAW) callbacks += registrations.size();
+      }
+    });
+    std::printf("  B1b: %zu draw callback(s) on the patched shader's pipeline\n", callbacks);
+    CHECK("B1b", callbacks == 1);
+  }
+
+  // B2.
+  for (const aa::Settings& settings : {half, native}) {
+    cold();
+    for (int index = 0; index < 5; ++index) frame(settings, wide_scene);
+    const float share = (settings.render_scale == 1.f) ? 1.f : 0.5f;
+    const size_t logged = log_lines.size();
+    // The layer's texels, inside the render size's corner.
+    const std::vector<HALF> layer(size_t{64} * 64 * 4, XMConvertFloatToHalf(5.f));
+    const D3D11_BOX box = {.left = 800, .top = 400, .front = 0, .right = 864, .bottom = 464, .back = 1};
+    const std::array<float, 4> black = {};
+    const auto clear_scene = [&] { context->ClearRenderTargetView(wide_scene.rtv.Get(), black.data()); };
+    const auto draw_layer = [&] {
+      late_draw(wide_scene);
+      context->UpdateSubresource(wide_scene.texture.Get(), 0, &box, layer.data(), 64 * 8, 0);
+    };
+    answer = Result::INPUT;
+    // Into another target, and after the tone mapper: nothing.
+    present(settings);
+    sun_draw();
+    game_viewport(FULL);
+    read(LUMA, wide_scene.srv.Get(), downsample.rtv.Get());
+    late_draw(output);
+    CHECK("B2", !runtime.objects.late_scene_draws);
+    read(T00, wide_scene.srv.Get(), output.rtv.Get());
+    aa::OnTonemapDrawn(&commands);
+    late_draw(wide_scene);
+    CHECK("B2", !runtime.objects.late_scene_draws && logged_since(logged, "after its first reader") == 0);
+    // Frame n: after the first reader took it.
+    size_t before = evaluations.size();
+    present(settings);
+    sun_draw();
+    game_viewport(FULL);
+    clear_scene();
+    const Draw first = read(LUMA, wide_scene.srv.Get(), downsample.rtv.Get());
+    draw_layer();
+    read(T00, wide_scene.srv.Get(), output.rtv.Get());
+    aa::OnTonemapDrawn(&commands);
+    CHECK("B2", is_result(first) && evaluations.size() == before + 1 && logged_since(logged, "0x0124E91B") == 1);
+    for (int index = 0; index < 3; ++index) {
+      before = evaluations.size();
+      present(settings);
+      sun_draw();
+      game_viewport(FULL);
+      clear_scene();
+      const Draw luma = read(LUMA, wide_scene.srv.Get(), downsample.rtv.Get());
+      CHECK("B2", luma.evaluations == before && is_game(luma, wide_scene) && luma.share == 0.5f);
+      game_viewport(FULL);
+      CHECK("B2", Covers(BoundViewport(), UINT(float(W) * share), UINT(float(H) * share)));
+      draw_layer();
+      const Draw tone = read(T00, wide_scene.srv.Get(), output.rtv.Get());
+      aa::OnTonemapDrawn(&commands);
+      CHECK("B2", tone.evaluations == before + 1 && is_result(tone) && evaluations.size() == before + 1 && Covers(tone.viewport, W, H));
+      const Picture result = {Read(runtime.objects.result.Get(), 8)};
+      CHECK("B2", result.At(820, 420, 1) == 5.f && result.At(700, 420, 1) == 0.f);
+    }
+    CHECK("B2", logged_since(logged, "after its first reader") == 1);
+    answer = Result::VALUE;
+    // Another device, then the test's again: at the first reader.
+    ComPtr<ID3D11Device> second;
+    D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, second.GetAddressOf(), nullptr, nullptr);
+    CHECK("B2", second && aa::internal::PrepareDevice(second.Get()) && !runtime.objects.late_scene_draws);
+    for (int index = 0; index < 5; ++index) frame(settings, wide_scene);
+    before = evaluations.size();
+    const auto [luma, tone] = frame(settings, wide_scene);
+    CHECK("B2", luma.evaluations == before + 1 && is_result(luma) && is_result(tone));
+  }
+
+  // B4b.
+  {
+    aa::Settings balanced = half;
+    balanced.render_scale = 0.58f;
+    balanced.dlss_mode = bridge_ns::RENDER_SIZES_BALANCED;
+    const auto size = [&] { return evaluations.empty() ? std::array<uint32_t, 2>{} : std::array<uint32_t, 2>{evaluations.back().width, evaluations.back().height}; };
+    cold();
+    size_t logged = log_lines.size();
+    opening.store(true);
+    for (int index = 0; index < 130; ++index) frame(balanced, scene);
+    CHECK("B4b", bridge_ns::Opening() && evaluations.empty());
+    opening.store(false);
+    for (int poll = 0; poll < 100 && shared.render_sizes_known == 0; ++poll) Sleep(10);
+    for (int index = 0; index < 4; ++index) frame(balanced, scene);
+    CHECK("B4b", size() == NGX_SIZES[bridge_ns::RENDER_SIZES_BALANCED] && features() == 1 && logged_since(logged, "gave no render sizes") == 0);
+    // No sizes, though answered.
+    cold();
+    logged = log_lines.size();
+    sizes_given = false;
+    for (int index = 0; index < 130; ++index) frame(balanced, scene);
+    CHECK("B4b", size() == twattila::frame_history::AspectSize(W, H, 0.58f) && size_requests == 120 && logged_since(logged, "gave no render sizes") == 1);
+    // Another display size.
+    sizes_given = true;
+    const Target small_scene = MakeTarget(SMALL_W, SMALL_H, DXGI_FORMAT_R11G11B10_FLOAT);
+    const Target small_output = MakeTarget(SMALL_W, SMALL_H, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    D3D11_TEXTURE2D_DESC small_depth_desc = depth_desc;
+    small_depth_desc.Width = SMALL_W;
+    small_depth_desc.Height = SMALL_H;
+    ComPtr<ID3D11Texture2D> small_depth;
+    ComPtr<ID3D11DepthStencilView> small_dsv;
+    device->CreateTexture2D(&small_depth_desc, nullptr, small_depth.GetAddressOf());
+    device->CreateDepthStencilView(small_depth.Get(), &dsv_desc, small_dsv.GetAddressOf());
+    Clear(small_scene, SCENE);
+    mock_device.back_buffer.texture.width = SMALL_W;
+    mock_device.back_buffer.texture.height = SMALL_H;
+    std::swap(dsv, small_dsv);
+    evaluations.clear();
+    for (int index = 0; index < 6; ++index) {
+      present(balanced);
+      sun_draw();
+      read(T00, small_scene.srv.Get(), small_output.rtv.Get());
+      aa::OnTonemapDrawn(&commands);
+    }
+    CHECK("B4b", size() == SMALL_NGX_SIZES[bridge_ns::RENDER_SIZES_BALANCED] && size() != twattila::frame_history::AspectSize(SMALL_W, SMALL_H, 0.58f));
+    mock_device.back_buffer.texture.width = W;
+    mock_device.back_buffer.texture.height = H;
+    std::swap(dsv, small_dsv);
+  }
+
+  // B8b: two textures in turn; frames 5 and 6 have no points draw, the game clears the one the tone mapper reads from 6 on.
+  {
+    aa::Settings k = half;
+    k.dlaa_preset = 11;
+    cold();
+    runtime.logged_points = false;
+    const size_t logged = log_lines.size();
+    constexpr std::array<float, 2> CLEARED = {0.f, 8.f};
+    for (uint32_t index = 0; index < 8; ++index) {
+      present(k);
+      sun_draw();
+      game_viewport(FULL);
+      read(LUMA, scene.srv.Get(), downsample.rtv.Get());
+      if (index < 5) points_draw(index % 2, {0.f, 2.f});
+      if (index == 5) context->UpdateSubresource(points[1].texture.Get(), 0, nullptr, CLEARED.data(), 8, 0);
+      context->PSSetShaderResources(0, 1, points[(index < 6) ? (index + 1) % 2 : 1].srv.GetAddressOf());
+      read(T00, scene.srv.Get(), output.rtv.Get());
+      aa::OnTonemapDrawn(&commands);
+      if (index == 5) CHECK("B8b", !evaluations.empty() && evaluations.back().exposure == 0.5f);
+    }
+    std::printf("  B8b: the exposure two frames after a cleared points texture %.4f (bar 0.1250)\n", evaluations.empty() ? 0.f : evaluations.back().exposure);
+    CHECK("B8b", !evaluations.empty() && evaluations.back().exposure == 0.125f && logged_since(logged, "other black and white points") == 0);
+  }
+
+  // B16.
+  {
+    namespace generation = twattila::frame_generation;
+    static std::array<float, 64> injection = {};
+    auto& state = generation::internal::state;
+    state.vertex_code = __swap_chain_proxy_vertex_shader_dx11;
+    state.pixel_code = __swap_chain_proxy_pixel_shader_dx11;
+    state.hdr10_pixel_code = __fg_hdr10;
+    state.injection = injection.data();
+    state.injection_bytes = sizeof(injection);
+    state.format = DXGI_FORMAT_R10G10B10A2_UNORM;
+    const Target screen = MakeTarget(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    for (const bool reconstruct : {false, true}) {
+      cold();
+      aa::Settings settings = half;
+      settings.frame_generation = 2;
+      settings.ray_reconstruction = reconstruct;
+      for (int index = 0; index < 5; ++index) {
+        const auto [luma, tone] = frame(settings, scene);
+        const bool ran = runtime.upscaled_frame == runtime.frame;
+        CHECK("B16", state.objects.target.Get() != output.texture.Get() && (!ran || (!state.hudless && !state.output_drawn)));
+        // The game's pass after it (hdr_to_screen): its own draw callback's, into the target the presented frame comes from.
+        context->OMSetRenderTargets(1, screen.rtv.GetAddressOf(), nullptr);
+        aa::OnTonemapDrawn(&commands);
+        CHECK("B16", !ran || (state.kept && state.output_drawn && state.objects.target.Get() == screen.texture.Get()));
+        if (index == 4) CHECK("B16", ran && is_result(tone));
+      }
+    }
+    state.format = DXGI_FORMAT_UNKNOWN;
+    state.vertex_code = {};
+    state.objects = {};
+  }
+
+  // B17.
+  {
+    odd_sizes = true;
+    cold();
+    aa::Settings balanced = half;
+    balanced.render_scale = 0.58f;
+    balanced.dlss_mode = bridge_ns::RENDER_SIZES_BALANCED;
+    // The game's camera constants as it uploads them: a perspective at the display's size, turned and away from the origin.
+    const auto camera_registers = [](float x, float width, float height) {
+      std::array<float, (aa::internal::CAMERA_BYTES / 4)> registers = {};
+      const auto row = [&registers](size_t index) { return registers.begin() + (index * 4); };
+      const DirectX::XMMATRIX view = DirectX::XMMatrixLookToLH(DirectX::XMVectorSet(x, 23.f, -40.f, 1.f), DirectX::XMVectorSet(0.4f, -0.3f, 0.85f, 0.f),
+                                                               DirectX::XMVectorSet(0.f, 1.f, 0.f, 0.f));
+      const DirectX::XMMATRIX projection = DirectX::XMMatrixPerspectiveFovLH(0.9f, 16.f / 9.f, 0.5f, 4000.f);
+      const auto store = [&](size_t index, DirectX::FXMMATRIX matrix) {
+        DirectX::XMFLOAT4X4 transposed;
+        DirectX::XMStoreFloat4x4(&transposed, DirectX::XMMatrixTranspose(matrix));
+        std::copy_n(&transposed.m[0][0], 16, row(index));
+      };
+      store(aa::internal::PROJECTION, projection);
+      store(aa::internal::INVERSE_PROJECTION, DirectX::XMMatrixInverse(nullptr, projection));
+      store(aa::internal::VIEW_PROJECTION, DirectX::XMMatrixMultiply(view, projection));
+      store(aa::internal::INVERSE_VIEW_PROJECTION, DirectX::XMMatrixInverse(nullptr, DirectX::XMMatrixMultiply(view, projection)));
+      std::copy_n(std::array<float, 4>{x, 23.f, -40.f, 1.f}.begin(), 4, row(0));
+      std::copy_n(std::array<float, 4>{float(W), float(H), 1.f / float(W), 1.f / float(H)}.begin(), 4, row(aa::internal::SCREEN_SIZE));
+      std::copy_n(std::array<float, 4>{width, height, 1.f / width, 1.f / height}.begin(), 4, row(aa::internal::VIEWPORT));
+      return registers;
+    };
+    context->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH, 0.9991f, 0);
+    const auto worst_motion = [&](float moved) {
+      for (int index = 0; index < 6; ++index) {
+        present(balanced);
+        runtime.uploads.clear();
+        auto registers = camera_registers((index == 5) ? moved : 0.f, float(W), float(H));
+        aa::internal::JitterCamera(camera.Get(), reinterpret_cast<std::byte*>(registers.data()));
+        sun_draw();
+        game_viewport(FULL);
+        if (index == 5) {
+          CHECK("B17", runtime.render_width == 2227 && runtime.render_height == 1253 && (runtime.jitter[0] != 0.f || runtime.jitter[1] != 0.f));
+          // A half-size pass: its camera's viewport and the bound one.
+          auto half_registers = camera_registers(0.f, float(W / 2), float(H / 2));
+          CHECK("B17", aa::internal::JitterCamera(half_share.Get(), reinterpret_cast<std::byte*>(half_registers.data())));
+          game_viewport({.Width = float(W / 2), .Height = float(H / 2), .MaxDepth = 1.f});
+          const auto viewport = BoundViewport();
+          CHECK("B17", Covers(viewport, 1113, 626) && half_registers[aa::internal::VIEWPORT * 4] == viewport.Width
+                           && half_registers[(aa::internal::VIEWPORT * 4) + 1] == viewport.Height);
+          game_viewport(FULL);
+        }
+        read(LUMA, scene.srv.Get(), downsample.rtv.Get());
+        read(T00, scene.srv.Get(), output.rtv.Get());
+        aa::OnTonemapDrawn(&commands);
+      }
+      const std::vector<uint8_t> motion = Read(bridge.motion.texture.Get(), 4);
+      float worst = 0.f;
+      for (UINT y = 0; y < 1253; ++y) {
+        for (UINT x = 0; x < 2227; ++x) {
+          std::array<HALF, 2> value = {};
+          std::memcpy(value.data(), motion.data() + (((size_t{y} * W) + x) * 4), 4);
+          for (const HALF component : value) worst = std::max(worst, std::abs(XMConvertHalfToFloat(component)));
+        }
+      }
+      return worst;
+    };
+    const float still = worst_motion(0.f);
+    const float moved = worst_motion(0.1f);
+    std::printf("  B17: 2227 x 1253: the worst motion of a still camera %.6f px (bar 0), of a moved one %.3f px\n", still, moved);
+    CHECK("B17", still == 0.f && moved > 0.05f);
+    odd_sizes = false;
+    cold();
+  }
+
+  // R1.
+  {
+    namespace reflex = twattila::reflex::internal;
+    const reshade::api::resource buffer = {reinterpret_cast<uint64_t>(camera.Get())};
+    const auto* viewport = reinterpret_cast<const reshade::api::viewport*>(&FULL);
+    const auto started_by = [&](auto&& call) {
+      markers.clear();
+      reflex::submission_waits.store(true);
+      call();
+      const bool started = markers == std::vector<uint32_t>{reflex::SIMULATION_END, reflex::RENDERSUBMIT_START};
+      reflex::OnBindRenderTargets(&commands, 0, nullptr, {0});
+      return started && markers.size() == 2;
+    };
+    {
+      const std::unique_lock lock(reflex::state.mutex);
+      reflex::state.running = true;
+      reflex::state.set_latency_marker = NoteMarker;
+      reflex::state.device = device;
+    }
+    CHECK("R1", started_by([&] { aa::internal::OnMapBufferRegion(&mock_device, buffer, 0, UINT64_MAX, reshade::api::map_access::write_discard, nullptr); }));
+    CHECK("R1", started_by([&] { aa::internal::OnUpdateBufferRegion(&mock_device, nullptr, buffer, 0, UINT64_MAX); }));
+    CHECK("R1", started_by([&] { aa::internal::OnCopyResource(&commands, {1}, {2}); }));
+    CHECK("R1", started_by([&] { aa::internal::OnBindViewports(&commands, 0, 1, viewport); }));
+    CHECK("R1", started_by([&] { reflex::OnBindRenderTargets(&commands, 0, nullptr, {0}); }));
+    CHECK("R1", !started_by([&] { aa::internal::OnMapBufferRegion(&other_device, buffer, 0, UINT64_MAX, reshade::api::map_access::write_discard, nullptr); }));
+    const std::unique_lock lock(reflex::state.mutex);
+    reflex::state.running = false;
+    reflex::state.set_latency_marker = nullptr;
+    reflex::state.device.Reset();
   }
 
   stop.store(true);
