@@ -1616,6 +1616,13 @@ constexpr std::array<uint32_t, 12> PARTICLE_LAYER_READERS = {0x781681E4, 0x8BF6B
 // The upscaler before the tone mapper (anti_aliasing.hpp Settings::before_tone_map): the passes that read the lit scene after
 // the particles, the frame's first one first. t00 reads its black and white points from a 1x1 texture that SCENE_POINTS_SHADERS
 // wrote last frame; t09 and t10 from the constants they share with the luma passes (hdr_VS_PS).
+// Readers of the scene or of what comes from it that are not here, and why:
+//   A4AC773F, BC37DEC0, A27C3A75, B35968DC, C9D036B1, 83A1A82D: the depth of field chain. The engine builds it after the tone
+//     mapper, from the tone mapper's output, and the 64-bit game's switch for it is always off.
+//   76F9F40D: reads the luma pass's 256 x 256 image.
+//   C5D13961, 169B6370, 21B5C0B5: a copy, a lens flare and a downsample: none reads the whole scene between the two places.
+//   D9123DE1, 83192B6F: constant tone mappers with their points in cb2, in no trace: the 3D UI's portholes.
+//   The multisampled builds: no upscaler under the game's MSAA.
 constexpr auto SCENE_READERS = WithTwins<0, &twattila::anti_aliasing::SceneReader::shader_hash>(
     std::array<twattila::anti_aliasing::SceneReader, 4>{{
         {.shader_hash = 0x781681E4, .scene_slot = 0},  // luma / bloom downsample
@@ -1624,6 +1631,10 @@ constexpr auto SCENE_READERS = WithTwins<0, &twattila::anti_aliasing::SceneReade
         {.shader_hash = 0x6E20B0EF, .scene_slot = 0, .tone_mapper = true, .constant_points = true},     // t10
     }});
 constexpr auto SCENE_POINTS_SHADERS = WithTwins<0>(std::array<uint32_t, 1>{0x00016F65});
+// The materials of the engine's 3D UI layer, which it draws into the lit scene between the first reader above and the tone
+// mapper (none in 499 frame traces): anti_aliasing.hpp OnLateSceneDraw.
+constexpr auto SCENE_LATE_DRAWS = WithTwins<0>(std::array<uint32_t, 10>{
+    0x0124E91B, 0x02EAFEAD, 0x03B081BA, 0x18E61789, 0x274B8CD1, 0x9BA9C52B, 0x9BC45B7A, 0xAFA39BBE, 0xB3283044, 0xD5428B97});
 // The game's vertex shaders the addon replaces with ones that read the render share below 100% (cb12).
 constexpr std::array<uint32_t, 1> RENDER_SCALE_VERTEX_SHADERS = {
     0x7C04E880,  // lens flare: the sun's occlusion counted at the render size (lensflare04)
@@ -4898,7 +4909,7 @@ bool AttachAddon() {
   // After the particles' layer on the same draws: the upscaler takes the scene with them in it.
   if constexpr (ATTILA64) {
     twattila::anti_aliasing::InstallSceneReaders(
-        {.readers = SCENE_READERS, .points_shaders = SCENE_POINTS_SHADERS, .exposure_shader = __exposure});
+        {.readers = SCENE_READERS, .points_shaders = SCENE_POINTS_SHADERS, .exposure_shader = __exposure, .late_draws = SCENE_LATE_DRAWS});
   }
 
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);

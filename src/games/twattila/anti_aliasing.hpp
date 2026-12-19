@@ -121,6 +121,7 @@ struct SceneReaders {
   std::span<const SceneReader> readers;
   std::span<const uint32_t> points_shaders;  // write the points texture the next frame's tone mapper reads
   std::span<const uint8_t> exposure_shader;  // exposure.cs_5_0.hlsl
+  std::span<const uint32_t> late_draws;      // can draw into the scene after its first reader (OnLateSceneDraw)
 };
 
 // Settings::water_guide's values, aa_rr_guides' g_water_guide (its comment says what each writes).
@@ -295,6 +296,7 @@ constexpr UINT SRV_COUNT = 8;  // TAA's resolve, DLAA's Debug View: t0-t7
 
 struct DeviceObjects {
   ComPtr<ID3D11Device> device;
+  bool late_scene_draws = false;  // seen on this device: the upscaler's place is the tone mapper's own read (OnLateSceneDraw)
   ComPtr<ID3D11Buffer> settings;
   ComPtr<ID3D11SamplerState> linear_clamp;
   ComPtr<ID3D11SamplerState> point_clamp;
@@ -2283,6 +2285,8 @@ inline bool ReplaceScene(ID3D11DeviceContext* native, const SceneReader& reader)
     if (constants) NotePoints(nullptr, constants);
   }
   if (runtime.scene_end_frame != runtime.frame) {
+    // The engine still draws into it after this reader: the game's own scene here, below 100% its corner by the reader's share.
+    if (runtime.objects.late_scene_draws && !reader.tone_mapper) return false;
     EvaluateScene(native, scene.Get(), view.Get());
   }
   // The exposure given is the one this tone mapper multiplies by (the two textures' turns were read from traces).
@@ -2314,6 +2318,32 @@ inline bool ReplaceScene(ID3D11DeviceContext* native, const SceneReader& reader)
   }
   return true;
 }
+
+// A draw of the engine's 3D UI layer (SceneReaders::late_draws) into the lit scene after the upscaler took it: it is missing
+// in this frame's result, so from the next frame on the upscaler runs at the tone mapper's own read, with the layer in the
+// scene. [OURS: NVIDIA has the UI after the upscaler; the engine draws this layer into the lit scene with the scene's
+// depth, so it is upscaled with it, as before this change.]
+constexpr auto OnLateSceneDraw = []<typename T, typename Context>(
+                                     Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!before_tone_map.load(std::memory_order_relaxed)) return {};
+  auto* native = ImmediateContext(command.cmd_list);
+  if (native == nullptr) return {};
+  ComPtr<ID3D11RenderTargetView> target;
+  native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+  if (!target) return {};
+  ComPtr<ID3D11Resource> resource;
+  target->GetResource(resource.GetAddressOf());
+  const std::unique_lock lock(runtime.mutex);
+  if (runtime.objects.late_scene_draws || runtime.scene_end_frame != runtime.frame || runtime.tonemapped_frame == runtime.frame
+      || runtime.scene != resource) {
+    return {};
+  }
+  runtime.objects.late_scene_draws = true;
+  renodx::utils::log::i(std::format("[Total War] Anti-aliasing: the game draws into the scene after its first reader (shader "
+                                    "0x{:08X}): the upscaler runs at the tone mapper from the next frame on.",
+                                    command.template GetCallbackData<T>()));
+  return {};
+};
 
 // A draw or dispatch of a scene reader (InstallSceneReaders). The game's view goes back at finalize: also when a later
 // callback leaves the draw out (a bypass runs no post callback).
@@ -2624,6 +2654,11 @@ inline void InstallSceneReaders(const SceneReaders& scene_readers) {
     renodx::utils::command_action::Register(
         internal::OnPointsDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
+  for (const uint32_t& hash : scene_readers.late_draws) {
+    renodx::utils::command_action::Register(
+        internal::OnLateSceneDraw,
+        {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &hash);
+  }
 }
 
 inline void Uninstall() {
@@ -2631,6 +2666,7 @@ inline void Uninstall() {
   renodx::utils::command_action::Unregister(internal::OnFullDepthDraw);
   renodx::utils::command_action::Unregister(internal::OnSceneRead);
   renodx::utils::command_action::Unregister(internal::OnPointsDraw);
+  renodx::utils::command_action::Unregister(internal::OnLateSceneDraw);
   reshade::unregister_event<reshade::addon_event::map_buffer_region>(internal::OnMapBufferRegion);
   reshade::unregister_event<reshade::addon_event::unmap_buffer_region>(internal::OnUnmapBufferRegion);
   reshade::unregister_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateBufferRegion);
