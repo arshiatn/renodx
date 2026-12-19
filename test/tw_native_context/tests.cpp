@@ -89,6 +89,8 @@ namespace action = renodx::utils::command_action;
 extern "C" __declspec(dllexport) const char* const NAME = "Native context test";
 static std::vector<std::string> log_lines;
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { log_lines.emplace_back(message); }
+extern "C" __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
+extern "C" __declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char*, const char*, const char*) {}
 
 // v157's (rt_core.hpp at 3325e7c5).
 static ID3D11DeviceContext* OldNativeContext(reshade::api::command_list* cmd_list) {

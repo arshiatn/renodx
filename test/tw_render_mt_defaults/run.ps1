@@ -199,7 +199,7 @@ Check ($hon.Contains('.binding = &battle_hand_over_row,') -and $hon.Contains('.d
 Check ($text -match '\(twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED \? std::optional<bool>\(battle_hand_over_row != 0\.f\)\s+: std::nullopt\)\);') 'BattleHandOver written to the plugin (link Update) only once measured'
 # Sound Guard (R-012, d_sound_1208, the port only): a fix, on by default ([Attila64Plugin.Values] SoundGuard, absent = on); its
 # row masked out of KNOWN_ROWS (a refusal raises no note); the add-on never names the install section (coord ruling 12-09).
-Check ($link -match '(?s)inline constexpr uint32_t KNOWN_ROWS = [^;]*~plugin::RowBit\(plugin::ROW_SOUND_GUARD\);') 'the sound guard row out of KNOWN_ROWS'
+Check ($link -match '(?s)inline constexpr uint32_t KNOWN_ROWS = [^;]*~plugin::RowBit\(plugin::ROW_SOUND_GUARD\)[^;]*;') 'the sound guard row out of KNOWN_ROWS'
 Check ($link.Contains('inline constexpr auto SOUND_GUARD_KEY = Narrow(plugin::INI_SOUND_GUARD);') -and $link -match '\{\.restart_switch = RestartSwitch::SOUND_GUARD,\s+\.name = SOUND_GUARD_KEY\.data\(\), \.row = plugin::ROW_SOUND_GUARD, \.absent = 1\},') 'SoundGuard mirrored as its [Attila64Plugin.Values] key, absent = on'
 Check (-not ($link -match 'plugin::INI_SECTION\b|ROW_INI_KEYS') -and -not ($text -match 'attila64_plugin::INI_SECTION\b|ROW_INI_KEYS|"Attila64Plugin"')) 'the add-on never names the install section or the install keys'
 Check ($text -match '(?m)^float sound_guard_row = 1\.f;' -and $text -match '(?s)\.key = "SoundGuard",\s+\.binding = &sound_guard_row,\s+\.default_value = 1\.f,') 'SoundGuard starts On (default 1)'
