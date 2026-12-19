@@ -15,8 +15,8 @@
 //     back) and cb12.
 // B6  the feeds' round trip through an upscaler that changes nothing: 0 and 1e-5 to 1e4 within 2 half-float steps, the alpha the
 //     input's; before the tone mapper (as it is) and after it (preset L's square root); a negative result is 0. The root goes
-//     through two half-float stores (the shared texture, the result) that WARP rounds toward zero, D3D11's rule: 3 steps lost by
-//     the format alone; there it is judged against a root and its square stored so, against the truth on a GPU (round to nearest).
+//     through two half-float stores (the shared texture, the result) that round toward zero (D3D11.3 spec 3.2.2, WARP and the RTX 5090): 3 steps lost by
+//     the format alone; so it is judged against a root and its square stored that way.
 // B8  preset K's exposure texture = 1 / (white - black) of the points t00 reads in the same frame, also from t10's constants;
 //     none for L and with Ray Reconstruction; from a cold start one upscaler feature.
 // B9  DLSS's modes draw at NGX's sizes for them, Ultra Quality and Custom at frame_history::AspectSize (a Balanced of 2226 x
@@ -197,11 +197,8 @@ float HalfStep(float value) {
   return std::exp2(std::floor(std::log2(magnitude)) - 10.f);
 }
 
-// `value` (not negative) as a half float store keeps it, rounded toward zero (WARP; D3D11's conversion rule).
+// `value` (not negative) as a half float store keeps it, rounded toward zero (D3D11.3 spec 3.2.2; WARP and the RTX 5090 do).
 float Stored(float value) { return std::floor(value / HalfStep(value)) * HalfStep(value); }
-
-// The same on WARP; a GPU rounds to nearest, at most half a step from the value.
-float StoredHere(float value) { return tw_test::Warp() ? Stored(value) : value; }
 
 // What the fake helper was asked for, and how it answers.
 enum class Result : uint8_t { VALUE, INPUT, NEGATIVE, NONE };
@@ -635,7 +632,7 @@ int main() {
       CHECK("B4", is_result(tone));
       aa::OnTonemapDrawn(&commands);
       float worst = 0.f;
-      float worst_stored = 0.f;
+      float worst_exact = 0.f;
       for (UINT y = 3; y < H; y += 97) {
         for (UINT x = 5; x < W; x += 61) {
           const float at_x = std::clamp(((float(x) + 0.5f) * 0.5f) + jitters[index][0], 0.5f, 1919.5f) - 0.5f;
@@ -647,13 +644,13 @@ int main() {
           const float top = std::lerp(texel(low_x, low_y), texel(high_x, low_y), at_x - float(low_x));
           const float bottom = std::lerp(texel(low_x, high_y), texel(high_x, high_y), at_x - float(low_x));
           const float truth = std::lerp(top, bottom, at_y - float(low_y));
-          const float expected = StoredHere(truth);
+          const float expected = Stored(truth);
           worst = std::max(worst, std::abs(pictures[index].At(x, y, 1) - expected) / expected);
-          worst_stored = std::max(worst_stored, std::abs(pictures[index].At(x, y, 1) - Stored(truth)) / Stored(truth));
+          worst_exact = std::max(worst_exact, std::abs(pictures[index].At(x, y, 1) - truth) / truth);
         }
       }
-      std::printf("  B4: jitter %.3f %.3f: the stretch's worst relative error %.6f (bar %.6f), against the truth stored toward zero %.6f\n",
-                  jitters[index][0], jitters[index][1], worst, 1.f / 1024.f, worst_stored);
+      std::printf("  B4: jitter %.3f %.3f: the stretch's worst relative error %.6f (bar %.6f), against the unrounded truth %.6f\n",
+                  jitters[index][0], jitters[index][1], worst, 1.f / 1024.f, worst_exact);
       CHECK("B4", worst <= 1.f / 1024.f);
       // The next frame: the size as it was, no jitter.
       present(half);
@@ -743,10 +740,9 @@ int main() {
     }
     CHECK("B6", bridge.color_square_root);
     const Picture rooted = {Read(output.texture.Get(), 8)};
-    const float root_steps = worst_steps(rooted, tw_test::Warp(), texels);
-    std::printf("  B6: worst half-float steps: the upscaler's input %.2f (bar 0), the scene %.2f, the square root %.2f (bar 2); the root against the truth %.2f, "
-                "against its two stores toward zero %.2f\n",
-                input_steps, scene_steps, root_steps, worst_steps(rooted, false, texels), worst_steps(rooted, true, texels));
+    const float root_steps = worst_steps(rooted, true, texels);
+    std::printf("  B6: worst half-float steps: the upscaler's input %.2f (bar 0), the scene %.2f, the square root %.2f (bar 2), against the unrounded truth %.2f\n",
+                input_steps, scene_steps, root_steps, worst_steps(rooted, false, texels));
     CHECK("B6", scene_steps <= 2.f && root_steps <= 2.f);
     answer = Result::VALUE;
   }

@@ -18,7 +18,8 @@
 //    Gs = G with G-buffer 3 .x = 0, Gc = G with c2-c7 = 0; Dd = Gs - Gc; P1 / P2 / Ph = the fixed chain with t51 unbound /
 //    a texel of 1 / of 0.5 (P2s: P2 at Gs's inputs); tol = 4 x 2^-23 x (|G| + |Gs| + |Gc|) per value.
 //    W1 P1 == G bit for bit. W2 P2s == Gc bit for bit (two cube reads), P2 == Gc (one: class A). W3 |P2 - (G - Dd)| <= tol.
-//    W4 |Ph - (G - 0.5 Dd)| <= tol. One cube read (class A, no sheen): Dd = G - Gc, since its G-buffer 3 .xyz is also
+//    W4 two cube reads: |Ph - (G - 0.5 Dd)| <= tol; one: Ph == G with c2-c7 halved, bit for bit (the patch halves the cube's
+//    colour; the game's own rounding can pass tol there). One cube read (class A, no sheen): Dd = G - Gc, since its G-buffer 3 .xyz is also
 //    its sun specular's colour (the Gs form printed beside it). W3 / W4 on rows whose o0 is saturated: only values whose
 //    G, Gs and Gc lie in [0, 0.999], at least half the pixels qualifying (else a setup failure). C1 -Base's chain on the
 //    PA rows fails W2 on every pixel with Dd > 1e-4 x max(1, |Gc|) and fails W3 (prediction: its P2 and P2s are Gs
@@ -36,8 +37,6 @@
 // positive; g_apply_environment_specular 0 (class A's environment specular, x G-buffer 3 .xyz, left out); other
 // textures small random pictures, other constants random in [0.1, 0.9] and integers 1, the matrices a perspective and its
 // inverse. A NaN or Inf in G, Gs or Gc is a setup failure.
-// One cube read, printed beside the bars (no bar): Ph against the game's shader with c2-c7 halved, bit for bit (the patch
-// halves the cube's colour; a W4 miss there is the game's own rounding).
 // 3. R-2042 G2 (WARP, 3840 x 2160, drawn before part 2): the shadows-off sun builds of Attila, Rome II and Thrones, the
 //    _ms ones on 4-sample targets (SunDraw::shadowless, the skins' shadowless_lobe_reads; part 1: each one's Patch is now
 //    not empty, -Base's empty) through part 1's chain, each beside its shadowed twin (the same entry's hardware
@@ -1408,10 +1407,11 @@ int main(int argc, char** argv) {
         }
       }
       const uint64_t w2 = (cube_reads >= 2) ? w2_two_reads : w2_one_read;
+      const uint64_t w4_misses = (cube_reads >= 2) ? w4.outside : ph_half_cubes;
       std::string written;
       if (cube_reads < 2) {
-        written = std::format("; with Gs as written (G-buffer 3 .x = 0): W3 {} outside, W4 {} outside; Ph against G with the cube colours halved: {} "
-                              "apart",
+        written = std::format("; with Gs as written (G-buffer 3 .x = 0): W3 {} outside, W4 {} outside; W4 here is Ph against G with the cube colours halved: "
+                              "{} apart",
                               written_w3.outside, written_w4.outside, ph_half_cubes);
       }
       const bool qualified = !clamped || 2 * w3.qualified >= w3.pixels;
@@ -1454,11 +1454,11 @@ int main(int argc, char** argv) {
         c2_ok = c2_w1 == 0 && c2_w2 == 0 && c2_w3.outside == 0 && c2_w4.outside == 0;
         controls = std::format("; C2 -Base: W1 {}, W2 {}, W3 {}, W4 {}: {}", c2_w1, c2_w2, c2_w3.outside, c2_w4.outside, c2_ok ? "ok" : "FAIL");
       }
-      const bool ok = setup_ok && w1 == 0 && w2 == 0 && w3.outside == 0 && w4.outside == 0 && c1_ok && c2_ok && c3_ok && should1_ok;
+      const bool ok = setup_ok && w1 == 0 && w2 == 0 && w3.outside == 0 && w4_misses == 0 && c1_ok && c2_ok && c3_ok && should1_ok;
       failing[0] += (w1 == 0) ? 0 : 1;
       failing[1] += (w2 == 0) ? 0 : 1;
       failing[2] += (w3.outside == 0) ? 0 : 1;
-      failing[3] += (w4.outside == 0) ? 0 : 1;
+      failing[3] += (w4_misses == 0) ? 0 : 1;
       failing[4] += c1_ok ? 0 : 1;
       failing[5] += c3_ok ? 0 : 1;
       failing[6] += should1_ok ? 0 : 1;
