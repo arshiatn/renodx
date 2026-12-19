@@ -2,6 +2,7 @@
 
 ## Next release: notes draft
 
+- Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
@@ -21,6 +22,10 @@
   reflections, Light Bounce and particles start clean, with any anti-aliasing.
 - Fixed: a changed anti-aliasing preset no longer mixes the last frames' other colours into the picture.
 - Fixed: NVIDIA Reflex's latency markers are sent where the frame's work really starts.
+- Fixed: DLSS Frame Generation stops at once when NVIDIA reports an error and comes back by itself; a few separate errors
+  in a long session no longer keep it off.
+- Fixed: where DLSS cannot start (no nvngx_dlss.dll, an unsupported GPU or driver) FSR runs in its place. The log says
+  why Ray Reconstruction does not run.
 
 ## Dev, Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not stamped, not installed, not run in game)
 

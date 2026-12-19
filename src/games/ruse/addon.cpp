@@ -518,6 +518,8 @@ HRESULT STDMETHODCALLTYPE PresentProxy(IDXGISwapChain* native, UINT interval, UI
 }
 
 void UninstallPresentHooks() {
+  // Frame generation's hook sits above `proxy_present_slot` in the same vtable slot: last in, first out.
+  twattila::frame_generation::internal::UnhookPresent();
   presenting_host = nullptr;
   skip_host_present = false;
   proxy_present_started = false;

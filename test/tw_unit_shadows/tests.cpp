@@ -461,12 +461,12 @@ int main(int argc, char** argv) {
     EXPECT(focal_is(run({.method = Method::TAA}), EXPECTED));
     EXPECT(!bytes_untouched());
     // Fails before the fix: the temporal methods under the game's MSAA: the focal kept (a wider field of view, tan 0.5, so a
-    // focal left from the one-sample frames above cannot pass), GameMsaa true, the warning, and CONTROL: no TAA camera this
-    // frame (TAA's one-sample rule stays).
+    // focal left from the one-sample frames above cannot pass), GameMsaa true, the warning, and CONTROL: no scene depth this
+    // frame (TAA's one-sample rule stays; the camera is noted at any sample count since R-700, for the camera cut).
     for (const Method method : TEMPORAL) {
       EXPECT(focal_is(run({.method = method, .main_focal = true, .samples = 4, .tan_half = 0.5f}), HEIGHT / (2.f * 0.5f)));
       EXPECT(taa::GameMsaa());
-      EXPECT(aa.camera_frame != aa.frame);
+      EXPECT(!aa.scene_depth);
     }
     // A temporal method watches without the row too: TAA at 4 samples, the row off, keeps the focal.
     EXPECT(focal_is(run({.method = Method::TAA, .samples = 4, .tan_half = 0.5f}), HEIGHT / (2.f * 0.5f)));

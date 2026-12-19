@@ -80,7 +80,7 @@ struct State {
 };
 
 static State state;
-// The frame waits for its first commands (StartSubmission): tested at every render target bind, without the lock.
+// The frame waits for its first commands (StartSubmission): tested at every call below, without the lock.
 static std::atomic_bool submission_waits = false;
 
 // This frame's latency marker `type` (the lock held).
@@ -90,24 +90,37 @@ inline void Mark(uint32_t type) {
   state.set_latency_marker(state.device.Get(), &params);
 }
 
-// The game's simulation ends where its frame's commands start (the lock held): once a frame.
+// The game's simulation ends where its frame's commands start (the lock held): once a frame, at the first Direct3D call the
+// add-on sees after the present: a buffer's map or update, a copy, viewports or render targets bound (the upload and bind
+// callbacks of anti_aliasing.hpp and the one below). [NV: RENDERSUBMIT_START "should come before any Direct3D calls are made
+// for the given frame", nvapi.h NvAPI_D3D_SetLatencyMarker.] [OURS: the engine's own end of its simulation is not visible to
+// an add-on, so the calls before that first one (shaders, views and states bound) count as simulation.]
 inline void StartSubmission() {
   if (!submission_waits.exchange(false, std::memory_order_relaxed)) return;
   Mark(SIMULATION_END);
   Mark(RENDERSUBMIT_START);
 }
 
-// The frame's first render targets on the immediate context: its clears and draws come after them (a flip model present
-// takes the back buffer off, so the next frame binds again).
-inline void OnBindRenderTargets(reshade::api::command_list* cmd_list, uint32_t, const reshade::api::resource_view*,
-                                reshade::api::resource_view) {
+// A Direct3D call on `device`, or on its context `cmd_list` (a deferred one's calls are not the frame's yet).
+inline void OnFrameCall(reshade::api::device* device) {
+  if (!submission_waits.load(std::memory_order_relaxed)) return;
+  if (device->get_api() != reshade::api::device_api::d3d11) return;
+  auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  const std::unique_lock lock(state.mutex);
+  if (native == state.device.Get()) StartSubmission();
+}
+
+inline void OnFrameCall(reshade::api::command_list* cmd_list) {
   if (!submission_waits.load(std::memory_order_relaxed)) return;
   if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   if (reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
-  auto* device = reinterpret_cast<ID3D11Device*>(cmd_list->get_device()->get_native());
-  renodx::utils::directx::TryNativeFromReShadeProxy(&device);
-  const std::unique_lock lock(state.mutex);
-  if (device == state.device.Get()) StartSubmission();
+  OnFrameCall(cmd_list->get_device());
+}
+
+inline void OnBindRenderTargets(reshade::api::command_list* cmd_list, uint32_t, const reshade::api::resource_view*,
+                                reshade::api::resource_view) {
+  OnFrameCall(cmd_list);
 }
 
 // Before the game's present: its frame submitted, the present starting. D3D11 swap chains only: a D3D9 game presenting
@@ -116,7 +129,7 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swa
                       const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
   if (swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   const std::unique_lock lock(state.mutex);
-  // A frame without a bind (nothing drawn): its markers stay whole and in order.
+  // A frame without such a call (nothing drawn): its markers stay whole and in order.
   StartSubmission();
   Mark(RENDERSUBMIT_END);
   Mark(PRESENT_START);
