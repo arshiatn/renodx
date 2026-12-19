@@ -1,0 +1,285 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// Object motion for a host with Shaders::past_compute_shader (object_motion.hpp; Attila): every moving draw says whether
+// its motion is known (motion.hlsli MOTION_WORD), and a rigid object's past is found by its place, every frame. The
+// generated motion shaders are the shared ones (motion_*.vs, motion_draw_*.vs), each included after this file by its
+// `_past` version.
+// The past by place [OURS: the D3D11 stream names no object from one frame to the next, NVIDIA's samples and Falcor keep
+// the transform per instance and have no form without one. Source: particle tracking with a predicted place and the least
+// cost, Ouellette, Xu, Bodenschatz 2006, doi 10.1007/s00348-005-0068-7; ours differs in the own reach, the guesses and the
+// axes]. A record per object (MOTION_RECORD_TEXELS): its rows, mesh, whether its past was its own (trusted) and its
+// velocity per second. A trusted record is looked for where its velocity puts it now, and by a second entry where it
+// stood; one that is not trusted only where it stood. motion_past.cs finishes the frame's records after the draws.
+#ifndef SRC_GAMES_TWATTILA_MOTION_PAST_HLSLI_
+#define SRC_GAMES_TWATTILA_MOTION_PAST_HLSLI_
+
+#define MOTION_PAST
+#include "./motion.hlsli"
+
+// The look-up's numbers [OURS, measured in the design's simulation], metres x PlacementScale: how far from where it was
+// looked for an object may be (under half of 0.2 m, the closest equal objects of the bars), how far one without a past
+// looks for what nobody took, what counts as one place, and a row element's difference that counts as equal.
+static const float MOTION_OWN = 0.08f;
+static const float MOTION_WIDE = 2.5f;
+static const float MOTION_TIE = 0.001f;
+static const float MOTION_EQUAL = 1e-4f;
+static const float MOTION_CELL = 0.5f;
+static const uint MOTION_GUESSES = 4u;
+// A list is never walked further than this [OURS: the frame's time stays bounded when thousands of one mesh share a
+// cell; the bars' longest list is 64, the untaken ones' 128].
+static const uint MOTION_LIST_STEPS = 1024u;
+
+// A record: rows 0-2, (mesh key, MOTION_TRUSTED, its draw's slot, guesses), (velocity per second, 0), and its guesses' velocities.
+static const uint MOTION_RECORD_TEXELS = 9u;
+static const uint MOTION_TRUSTED = 1u;
+
+// Last frame's records and the lists of their places: a cell's first entry + 1 (0: none), an entry's next + 1; entry 2 x
+// record: the record where it stood, + 1: where its velocity puts it now.
+Buffer<uint> motion_past_cells : register(t14);
+Buffer<uint> motion_past_next : register(t15);
+Buffer<uint4> motion_past_records : register(t16);
+
+struct MotionPast
+{
+  uint record;   // its record + 1, 0: none
+  float from;    // how far the object is from where that record was looked for
+  bool stands;   // equal rows
+  float4 rows[3];
+  float3 velocity;
+};
+
+bool MotionSameRows(float4 a[3], float4 b[3])
+{
+  return all(abs(a[0] - b[0]) <= MOTION_EQUAL) && all(abs(a[1] - b[1]) <= MOTION_EQUAL) && all(abs(a[2] - b[2]) <= MOTION_EQUAL);
+}
+
+float3 MotionPlace(float4 rows[3])
+{
+  return float3(rows[0].w, rows[1].w, rows[2].w);
+}
+
+// How far the axes turned (or grew) between two rows, 0 to 2.
+float MotionTurn(float4 a[3], float4 b[3])
+{
+  const float apart = dot(a[0].xyz - b[0].xyz, a[0].xyz - b[0].xyz) + dot(a[1].xyz - b[1].xyz, a[1].xyz - b[1].xyz)
+                      + dot(a[2].xyz - b[2].xyz, a[2].xyz - b[2].xyz);
+  const float size = max(dot(a[0].xyz, a[0].xyz) + dot(a[1].xyz, a[1].xyz) + dot(a[2].xyz, a[2].xyz),
+                         dot(b[0].xyz, b[0].xyz) + dot(b[1].xyz, b[1].xyz) + dot(b[2].xyz, b[2].xyz));
+  return (size > 0.f) ? sqrt(apart / size) : 0.f;
+}
+
+// The one cost of every claim on a record: 15 bits (a step of 0.08 mm), the most that can come the wide reach + 2 x the own.
+uint MotionCost(float move, float turned, float scale)
+{
+  return min(32767u, (uint)((move + MOTION_OWN * scale * turned) / ((MOTION_WIDE + 2.f * MOTION_OWN) * scale) * 32767.f));
+}
+
+// A cell of a mesh's places in a list head of `last` + 1 (a power of two): MurmurHash3's finalizer over the mix.
+uint MotionCell(int3 cell, uint mesh, uint last)
+{
+  uint hash = (asuint(cell.x) * 73856093u) ^ (asuint(cell.y) * 19349663u) ^ (asuint(cell.z) * 83492791u) ^ (mesh * 2654435761u);
+  hash = (hash ^ (hash >> 16)) * 0x85EBCA6Bu;
+  hash = (hash ^ (hash >> 13)) * 0xC2B2AE35u;
+  return (hash ^ (hash >> 16)) & last;
+}
+
+// A place whose cells are whole numbers a float can step through (a broken transform is not: no cell of it is looked at).
+bool MotionPlaceUsable(float3 place, float size)
+{
+  return all(isfinite(place)) && all(abs(place) < size * 8388608.f);
+}
+
+// The records of one kind near the object (`kind` below), walked once more where the nearest one alone does not decide:
+// the least turned of those within `limit`, if it turned at most half as much as the next that is not its twin.
+static const uint MOTION_AHEAD = 0u;
+static const uint MOTION_START = 1u;
+
+void MotionReadRecord(uint record, out float4 rows[3], out uint4 state, out float3 velocity)
+{
+  const uint first = record * MOTION_RECORD_TEXELS;
+  rows[0] = asfloat(motion_past_records[first]);
+  rows[1] = asfloat(motion_past_records[first + 1u]);
+  rows[2] = asfloat(motion_past_records[first + 2u]);
+  state = motion_past_records[first + 3u];
+  velocity = asfloat(motion_past_records[first + 4u].xyz);
+}
+
+MotionPast MotionNoPast(float4 rows[3])
+{
+  MotionPast none;
+  none.record = 0u;
+  none.from = 0.f;
+  none.stands = false;
+  none.rows = rows;
+  none.velocity = 0.f;
+  return none;
+}
+
+MotionPast MotionLeastTurned(float4 rows[3], uint mesh, uint last, float time, float scale, uint kind, float limit)
+{
+  MotionPast best = MotionNoPast(rows);
+  float least = 3.f;
+  float rival = 3.f;
+  const float3 place = MotionPlace(rows);
+  const float size = MOTION_CELL * scale;
+  const int3 low = int3(floor((place - MOTION_OWN * scale) / size));
+  const int3 high = int3(floor((place + MOTION_OWN * scale) / size));
+  [loop]
+  for (uint corner = 0u; corner < 8u; ++corner) {
+    const int3 offset = int3(corner & 1u, (corner >> 1) & 1u, corner >> 2);
+    if (any(low + offset > high)) continue;
+    uint entry = motion_past_cells[MotionCell(low + offset, mesh, last)];
+    [loop]
+    for (uint steps = 0u; entry != 0u && steps < MOTION_LIST_STEPS; ++steps) {
+      float4 past_rows[3];
+      uint4 state;
+      float3 velocity;
+      const uint record = (entry - 1u) >> 1;
+      entry = motion_past_next[entry - 1u];
+      MotionReadRecord(record, past_rows, state, velocity);
+      const bool mover = any(velocity != 0.f);
+      if (state.x != mesh || state.y != MOTION_TRUSTED || mover != (kind == MOTION_AHEAD)) continue;
+      const float from = distance(MotionPlace(past_rows) + velocity * time, place);
+      if (from >= limit || from >= MOTION_OWN * scale) continue;
+      const float turned = MotionTurn(past_rows, rows);
+      const bool twin = best.record != 0u && MotionSameRows(past_rows, best.rows);
+      if (best.record == 0u || turned < least) {
+        if (best.record != 0u && !twin) rival = least;
+        least = turned;
+        best.record = record + 1u;
+        best.from = from;
+        best.rows = past_rows;
+        best.velocity = velocity;
+      } else if (!twin) {
+        rival = min(rival, turned);
+      }
+    }
+  }
+  if (rival < 3.f && !(rival > MOTION_EQUAL && least <= 0.5f * rival)) return MotionNoPast(rows);
+  return best;
+}
+
+// Last frame's record of the object at `rows` (its mesh, the frame's `time` since last frame), or none: one that stood with
+// the same rows; else the one whose velocity leads here (MOTION_OWN); else a moving one that stopped (the same rows);
+// else one that stood still within MOTION_OWN (a start). Where several are as near as the nearest (twice its distance, or
+// one place), their axes decide, else none does. The draws and motion_past.cs ask this and nothing else decides.
+MotionPast MotionOwnPast(float4 rows[3], uint mesh, uint last, float time, float scale)
+{
+  const MotionPast none = MotionNoPast(rows);
+  const float3 place = MotionPlace(rows);
+  const float size = MOTION_CELL * scale;
+  if (!MotionPlaceUsable(place, size)) return none;
+  const float own = MOTION_OWN * scale;
+  // The nearest by kind, and the next one's distance that is no twin of it.
+  MotionPast ahead = none;
+  MotionPast start = none;
+  MotionPast stopped = none;
+  ahead.from = own;
+  start.from = own;
+  float ahead_next = own;
+  float start_next = own;
+  const int3 low = int3(floor((place - own) / size));
+  const int3 high = int3(floor((place + own) / size));
+  [loop]
+  for (uint corner = 0u; corner < 8u; ++corner) {
+    const int3 offset = int3(corner & 1u, (corner >> 1) & 1u, corner >> 2);
+    if (any(low + offset > high)) continue;
+    uint entry = motion_past_cells[MotionCell(low + offset, mesh, last)];
+    [loop]
+    for (uint steps = 0u; entry != 0u && steps < MOTION_LIST_STEPS; ++steps) {
+      MotionPast past = none;
+      uint4 state;
+      past.record = ((entry - 1u) >> 1) + 1u;
+      entry = motion_past_next[entry - 1u];
+      MotionReadRecord(past.record - 1u, past.rows, state, past.velocity);
+      if (state.x != mesh) continue;
+      const bool trusted = state.y == MOTION_TRUSTED;
+      const bool mover = trusted && any(past.velocity != 0.f);
+      past.stands = MotionSameRows(past.rows, rows);
+      if (past.stands && !mover) return past;
+      if (past.stands) stopped = past;
+      if (!trusted) continue;
+      past.from = distance(MotionPlace(past.rows) + past.velocity * time, place);
+      if (mover) {
+        if (past.from < ahead.from) {
+          if (ahead.record != 0u && !MotionSameRows(past.rows, ahead.rows)) ahead_next = ahead.from;
+          ahead = past;
+        } else if (past.from < ahead_next && !MotionSameRows(past.rows, ahead.rows)) {
+          ahead_next = past.from;
+        }
+      } else {
+        if (past.from < start.from) {
+          if (start.record != 0u && !MotionSameRows(past.rows, start.rows)) start_next = start.from;
+          start = past;
+        } else if (past.from < start_next && !MotionSameRows(past.rows, start.rows)) {
+          start_next = past.from;
+        }
+      }
+    }
+  }
+  const float tie = MOTION_TIE * scale;
+  if (ahead.record != 0u) {
+    const float limit = max(2.f * ahead.from, tie);
+    if (ahead_next >= min(limit, own)) return ahead;
+    ahead = MotionLeastTurned(rows, mesh, last, time, scale, MOTION_AHEAD, limit);
+    if (ahead.record != 0u) return ahead;
+  }
+  if (stopped.record != 0u) {
+    stopped.from = 0.f;
+    return stopped;
+  }
+  if (start.record != 0u) {
+    const float limit = max(2.f * start.from, tie);
+    if (start_next >= min(limit, own)) return start;
+    return MotionLeastTurned(rows, mesh, last, time, scale, MOTION_START, limit);
+  }
+  return none;
+}
+
+// The draw's word: whether this vertex's past is known (the draw's own, motion_unit.y, else its look-up's answer), and the
+// time its past is drawn at: without one this frame's, so its motion is the camera's.
+static bool motion_known = (motion_unit.y != 0u);
+static float4 motion_draw_times = motion_times;
+
+#define MOTION_WORD(clip) if (!motion_known) clip.z = -clip.z
+#define MOTION_STORED_DEPTH(clip, depth) (((clip).z < 0.f) ? -(depth) : (depth))
+
+void MotionSetKnown(bool known)
+{
+  motion_known = known;
+  if (!known) motion_draw_times.x = motion_times.y;
+}
+
+bool MotionPastPlacement(float4 rows[3], out float4 previous[3], out uint4 previous_bones)
+{
+  MotionSetKnown(MotionPreviousPlacement(rows, previous, previous_bones));
+  return motion_known;
+}
+
+bool MotionPastDeformed(uint vertex, out float4 previous_world)
+{
+  MotionSetKnown(MotionPreviousDeformed(vertex, previous_world));
+  return motion_known;
+}
+
+bool MotionPastRigidPlacement(float4 rows[3], out float4 previous[3])
+{
+  previous = rows;
+  if (motion_unit.y != 0u) {
+    const MotionPast past = MotionOwnPast(rows, motion_unit.x, motion_draw.x, motion_times.y - motion_times.x, PlacementScale(motion_unit.z));
+    previous = past.rows;
+    MotionSetKnown(past.record != 0u);
+  }
+  return motion_known;
+}
+
+// The shared motion shaders' names for them.
+#define MotionPreviousPlacement MotionPastPlacement
+#define MotionPreviousDeformed MotionPastDeformed
+#define MotionPreviousRigidPlacement MotionPastRigidPlacement
+#define motion_times motion_draw_times
+
+#endif  // SRC_GAMES_TWATTILA_MOTION_PAST_HLSLI_

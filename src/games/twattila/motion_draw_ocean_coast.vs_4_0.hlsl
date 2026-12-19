@@ -372,4 +372,5 @@ void main(
   const float4 previous_clip = float4(dot(previous_world, motion_previous[0]), dot(previous_world, motion_previous[1]),
                                       dot(previous_world, motion_previous[2]), dot(previous_world, motion_previous[3]));
   motion_before = float4(previous_clip.xy * motion_scale, previous_clip.zw);
+  MOTION_WORD(motion_now);
 }

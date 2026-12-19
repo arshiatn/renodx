@@ -2087,6 +2087,7 @@ inline bool MotionView(ID3D11Buffer* camera, object_motion::View* view) {
                     .times = {previous.time, upload->camera.time, static_cast<float>(runtime.render_width),
                               static_cast<float>(runtime.render_height)},
                     .game_jitter = {upload->camera.jitter_clip[0], upload->camera.jitter_clip[1], 0.f, 0.f}},
+      .camera_cut = camera_cut::frame_cut.load(std::memory_order_relaxed),
   };
   return true;
 }
@@ -2633,6 +2634,8 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   std::erase_if(runtime.uploads, [&runtime](const internal::Upload& upload) { return upload.frame + UPLOAD_FRAMES < runtime.frame; });
 }
 
+inline void NoteMainCamera(ID3D11Buffer* camera);
+
 // The camera uploads watched and the sun light draws' depth noted (`draws`: the addon's, kept while installed); the
 // moving draws drawn again for DLAA's motion (`motion`: the addon's, kept while installed); the game's passes that read
 // render-size textures at the display's size below 100% (`region_reads`, with the half-size passes drawn whole and the
@@ -2675,7 +2678,11 @@ inline void Install(std::span<const light_bounce::SunDraw> draws, const ObjectMo
         {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &draw);
   }
   reshade::register_event<reshade::addon_event::copy_resource>(internal::OnCopyResource);
-  object_motion::Install(motion, internal::MotionView);
+  ObjectMotion object_motion_shaders = motion;
+  if (!motion.past_compute_shader.empty()) {
+    object_motion_shaders.note_camera = NoteMainCamera;
+  }
+  object_motion::Install(object_motion_shaders, internal::MotionView);
   dlaa_bridge::before_trace.store(internal::WriteTraceMotion);
 }
 
@@ -2917,8 +2924,8 @@ inline void RewriteSunGuides(ID3D11DeviceContext* native) {
   internal::WriteGuides(native, {runtime.guides_gbuffer[0].Get(), runtime.guides_gbuffer[1].Get(), runtime.guides_gbuffer[2].Get()});
 }
 
-// A pass that keeps a history and runs before the sun light draws (ao_pass.hpp: the game's AO draw), with the camera
-// constants it reads (`camera`): where they hold the main view's camera (a watching method), the frame's camera cut is
+// A pass that keeps a history and runs before the sun light draws (ao_pass.hpp: the game's AO draw; object_motion.hpp: the
+// frame's first moving draw, with Shaders::past_compute_shader), with the camera constants it reads (`camera`): where they hold the main view's camera (a watching method), the frame's camera cut is
 // told there (camera_cut::frame_cut), so that history can start again this frame too.
 inline void NoteMainCamera(ID3D11Buffer* camera) {
   if (!internal::camera_watched.load(std::memory_order_relaxed)) return;

@@ -17,11 +17,13 @@ cbuffer motion_VS : register(b12)
 {
   float4 motion_current[4];   // the camera's view-projection rows (Attila's c9-c12 without the jitter)
   float4 motion_previous[4];  // last frame's
-  float4 motion_times;        // x last frame's time_in_sec, zw the render size
-  uint4 motion_unit;          // x the draw's mesh key, y 1: last frame's placements recorded, z 1: the campaign map
+  float4 motion_times;        // x last frame's time_in_sec, y this frame's, zw the render size
+  uint4 motion_unit;          // x the draw's mesh key, y 1: last frame's placements recorded (motion_past.hlsli: the
+                              // draw may have a past, for every kind), z 1: the campaign map
                               // (PlacementScale; last frame's bones unknown), w units: the draw's animation texture (part
                               // of the bone key), rigid objects and deformed meshes: the draw's slot
-  uint4 motion_draw;          // deformed meshes: x the draw's first position, y its positions, z its first vertex
+  uint4 motion_draw;          // deformed meshes: x the draw's first position, y its positions, z its first vertex;
+                              // motion_past.hlsli's rigid objects: x the last of its place cells
   float4 motion_jitter;       // the rows' jitter in clip space (xy this frame's, zw last frame's; Shogun 2), else 0
   float4 motion_game_jitter;  // in-draw motion (motion_draw_*.vs): the jitter the game's rows hold (xy, clip per w)
 }
@@ -65,31 +67,50 @@ float MotionTexelDepth(uint2 texel)
   return asfloat(texel.y);
 }
 
-// Whether a motion target texel is of the final surface: its depth is the final depth (the redraw's can differ from the
-// game's in the last bits; standard 24-bit depth).
+// What a pixel's own motion is: none (nothing that moves on its own there), not known (it is there, without a past: its
+// motion is the camera's), known. The stored depth's sign carries it, negative: not known [OURS: NVIDIA's samples always
+// have an object's last transform; here a miss is told from a hit]. A bool test of it is "there is one".
+static const uint MOTION_NONE = 0u;
+static const uint MOTION_NOT_KNOWN = 1u;
+static const uint MOTION_KNOWN = 2u;
+
+uint MotionWord(float motion_depth)
+{
+  return (motion_depth < 0.f) ? MOTION_NOT_KNOWN : MOTION_KNOWN;
+}
+
+// The word into a motion shader's clip position (its z negative: not known) and a redraw's stored depth: motion_past.hlsli
+// (a host with Shaders::past_compute_shader) defines them, the others store the depth as it is.
+#ifndef MOTION_PAST
+#define MOTION_WORD(clip)
+#define MOTION_STORED_DEPTH(clip, depth) (depth)
+#endif
+
+// Whether a motion target texel is of the final surface: its depth (without the word's sign) is the final depth (the
+// redraw's can differ from the game's in the last bits; standard 24-bit depth).
 bool MotionDepthMatches(float motion_depth, float depth)
 {
-  return abs(motion_depth - depth) <= 3.999358e-6f;
+  return abs(abs(motion_depth) - depth) <= 3.999358e-6f;
 }
 
 // What moves on its own at `pixel` (object_motion.hpp's targets; unbound: none) where its depth is the final `depth`: its
 // motion in render pixels to where it was (x right, y down), from the game's own draw (`drawn_motion`; `drawn_depth` 0: not
-// written) or from drawing it again (`redrawn`: MotionTexel). False: none, the camera's is the pixel's.
-bool ObjectMotionAt(Texture2D<uint2> redrawn, Texture2D<float2> drawn_motion, Texture2D<float> drawn_depth, int2 pixel,
+// written) or from drawing it again (`redrawn`: MotionTexel). MOTION_NONE: the camera's is the pixel's.
+uint ObjectMotionAt(Texture2D<uint2> redrawn, Texture2D<float2> drawn_motion, Texture2D<float> drawn_depth, int2 pixel,
                     float depth, out float2 motion)
 {
   motion = 0.f;
-  bool found = false;
+  uint word = MOTION_NONE;
   const float written_depth = drawn_depth.Load(int3(pixel, 0));
   const uint2 texel = redrawn.Load(int3(pixel, 0));
   if (written_depth != 0.f && MotionDepthMatches(written_depth, depth)) {
     motion = drawn_motion.Load(int3(pixel, 0));
-    found = true;
+    word = MotionWord(written_depth);
   } else if (MotionTexelWritten(texel) && MotionDepthMatches(MotionTexelDepth(texel), depth)) {
     motion = MotionTexelMotion(texel);
-    found = true;
+    word = MotionWord(MotionTexelDepth(texel));
   }
-  return found;
+  return word;
 }
 
 // The table's cells (a power of two) and placements per cell; a unit moves less than PLACEMENT_REACH in a frame, and
@@ -101,7 +122,7 @@ static const float PLACEMENT_CELL = 1.f;
 
 // The cells' and reach's scale: the campaign map's world is about a twentieth of the battle's (its camera's near plane 1,
 // far 500; a city's pieces a tenth of a unit wide), else a city shares a cell's slots and its pieces take a neighbour's
-// place (ATN's v120 trace: city walls jittering, ~95 pixels of motion with a still camera).
+// place (ATN's v120 trace: city walls jittering, ~95 pixels of motion with a still camera) [OURS: no game gives the scale].
 float PlacementScale(uint campaign)
 {
   return (campaign != 0u) ? 0.05f : 1.f;

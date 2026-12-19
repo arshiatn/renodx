@@ -140,7 +140,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
   [branch] if (g_taa_object_motion != 0.f)
   {
     float2 object_motion;
-    const bool found = ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, nearest, nearest_depth, object_motion);
+    const bool found = ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, nearest, nearest_depth, object_motion) != MOTION_NONE;
     object_moved = found && all(isfinite(object_motion));
     if (object_moved) motion = -object_motion * g_aa_metrics.xy;
   }

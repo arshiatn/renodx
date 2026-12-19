@@ -298,4 +298,5 @@ void main(
                        dot(world, motion_current[3]));
   motion_previous_clip = float4(dot(previous_world, motion_previous[0]), dot(previous_world, motion_previous[1]),
                                 dot(previous_world, motion_previous[2]), dot(previous_world, motion_previous[3]));
+  MOTION_WORD(motion_clip);
 }

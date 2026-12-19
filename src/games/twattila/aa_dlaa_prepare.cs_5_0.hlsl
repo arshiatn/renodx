@@ -92,7 +92,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
   [branch] if (census && any(abs(motion) > MOTION_LARGEST)) t_rw_motion_census.InterlockedAdd(8, 1u);
   if (g_dlaa_debug.x == 3.f) motion = 0.f;  // the Debug View's No Camera Motion: the objects' own alone
   float2 object_motion;
-  if (ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, int2(pixel), depth, object_motion)) {
+  if (ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, int2(pixel), depth, object_motion) != MOTION_NONE) {
     [branch] if (census && !all(isfinite(object_motion))) t_rw_motion_census.InterlockedAdd(12, 1u);
     motion = object_motion;
   }

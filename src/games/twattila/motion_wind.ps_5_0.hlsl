@@ -11,5 +11,5 @@
 
 uint2 main(float4 position : SV_Position, float4 clip : TEXCOORD0, float4 previous_clip : TEXCOORD1) : SV_Target
 {
-  return MotionTexel(MotionPixels(clip, previous_clip), position.z);
+  return MotionTexel(MotionPixels(clip, previous_clip), MOTION_STORED_DEPTH(clip, position.z));
 }

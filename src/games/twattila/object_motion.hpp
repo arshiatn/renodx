@@ -53,6 +53,9 @@
 // rows through stream output; motion_rigid.cs matches them at the frame's end: Resolve) two frames when first seen and
 // every RIGID_SAMPLE_PERIOD frames, and while moving, which their records' flags (read back) tell; only moving ones are
 // drawn again. The host gives each draw its view (MakeView: the frame, the main depth's size, the cameras).
+// A host with Shaders::past_compute_shader (Attila): every rigid draw is recorded and writes its motion, every frame, its
+// objects' last placement found by place (motion_past.hlsli, finished by motion_past.cs: FinishPasts), every motion says
+// whether it is known (motion.hlsli MOTION_NOT_KNOWN), and a camera cut's frame knows none.
 // In-draw (a shader with its motion_draw_*.vs, Attila): the game's own draw writes the motion instead, with that vertex
 // shader (the game's outputs and both frames' clip positions) and the game's pixel shader patched to write them
 // (dxbc.hpp AddMotionTargets) into targets 6 (motion) and 7 (depth): nothing drawn again, the motion exactly where the
@@ -68,12 +71,16 @@ enum class MotionKind : uint8_t {
   RIGID = 2,     // its instance's world rows in POSITION1-3
   DEFORMED = 3,  // cloth, sails, ropes: vertices the CPU moves each frame
   HISTORY = 4,   // the ocean: displaced by textures the game remakes each frame
+  SPRITE = 5,    // a soldier drawn as a card
+  STRIP = 6,     // a projectile's trail
+  PARTICLE = 7,  // a particle's card
 };
 
 // A game's vertex shader whose draws move on their own and its motion version; rigid: and its record version
 // (motion_record_*.vs: its instances' rows for stream output), deformed: its capture version (motion_capture_*.vs);
 // history: the game's vertex shader texture slots (bits) whose last frame's copies the motion shader reads (at
-// HISTORY_SRV_SLOT + slot); its in-draw version (motion_draw_*.vs), if any.
+// HISTORY_SRV_SLOT + slot); its in-draw version (motion_draw_*.vs), if any. Without a motion version (a row with the in-draw
+// one alone) a draw whose pixel shader cannot be patched has no motion of its own.
 struct MotionShader {
   uint32_t hash = 0;
   std::span<const uint8_t> motion_shader;
@@ -95,12 +102,19 @@ struct Shaders {
   std::span<const uint8_t> unit_records_compute_shader;
   std::span<const uint8_t> capture_pixel_shader;
   std::span<const uint8_t> rigid_compute_shader;
+  // With it (motion_past.cs; the rows' shaders their `_past` versions) the rigid objects' pasts are found by place, every
+  // frame, instead of rigid_compute_shader's, and every motion says whether it is known. Without it nothing changes.
+  std::span<const uint8_t> past_compute_shader;
+  // With past_compute_shader: told the camera constants of the frame's first moving draw of the main view (it comes before
+  // the draws that tell the camera cut: anti_aliasing.hpp NoteMainCamera).
+  void (*note_camera)(ID3D11Buffer* camera) = nullptr;
 };
 
 // motion.hlsli's motion_VS (b12): the cameras' view-projection rows, last frame's time, this frame's, the render size;
-// the draw's mesh key, whether last frame's placements were recorded, its animation texture's key (units) or slot
-// (rigid, deformed); deformed: its first position, positions and first vertex; the cameras' jitter in clip space
-// (this frame's xy, last frame's zw) when their rows have it, else 0.
+// the draw's mesh key, whether last frame's placements were recorded (with Shaders::past_compute_shader: whether the draw
+// may have a past), its animation texture's key (units) or slot (rigid, deformed); deformed: its first position, positions
+// and first vertex, rigid objects by place: the last of the place cells; the cameras' jitter in clip space (this frame's
+// xy, last frame's zw) when their rows have it, else 0.
 struct MotionConstants {
   std::array<float, 16> current = {};
   std::array<float, 16> previous = {};
@@ -113,7 +127,8 @@ struct MotionConstants {
 
 // A draw's view (the host's): the frame, the main view's depth size (and its depth texture when known: only draws
 // against it, compared only), the motion constants' cameras, times and jitter (the rest the draw's), and parts of the
-// draw's camera constants (its vertex shader's b0) copied over them on the GPU (Shogun 2: its camera has last frame's).
+// draw's camera constants (its vertex shader's b0) copied over them on the GPU (Shogun 2: its camera has last frame's);
+// whether the camera cut from last frame's (read with Shaders::past_compute_shader only).
 struct View {
   uint64_t frame = 0;
   UINT width = 0;
@@ -121,6 +136,7 @@ struct View {
   ID3D11Resource* depth = nullptr;
   MotionConstants constants = {};
   std::span<const frame_history::CameraRun> camera_copies = {};
+  bool camera_cut = false;
 };
 
 // The host's view for a draw with the camera constants `camera`; false: no motion for it.
@@ -145,12 +161,15 @@ uint32_t MeshKey(ID3D11Buffer* index_buffer, UINT index_offset, const Arguments&
 namespace internal {
 
 constexpr UINT MOTION_SLOT = 12;
+// Last frame's camera constants, whole (DeviceObjects::cameras), beside them: with Shaders::past_compute_shader.
+constexpr UINT CAMERA_SLOT = 11;
 // The motion constants' rings (DeviceObjects::motion_rings): slots of 16 constants (D3D11.1's unit of offsets and
-// counts), at most MOTION_RINGS of them (2 MB).
+// counts), room for MOTION_RING_FRAMES frames of them, at most MOTION_RINGS rings (16 MB).
 constexpr UINT MOTION_RING_SLOT_CONSTANTS = 16;
 constexpr UINT MOTION_RING_SLOT_BYTES = MOTION_RING_SLOT_CONSTANTS * 16;
 constexpr UINT MOTION_RING_SLOTS = 1024;
-constexpr size_t MOTION_RINGS = 8;
+constexpr size_t MOTION_RINGS = 64;
+constexpr uint64_t MOTION_RING_FRAMES = 3;
 static_assert(sizeof(MotionConstants) <= MOTION_RING_SLOT_BYTES);
 // motion.hlsli's placement table: cells (a power of two) x slots, each slot a key and four rows; and its bone pool
 // (BONE_SOLDIERS x BONE_TEXELS), found by bone key (BONE_SLOTS keys, then the pool's count; and their entries). Last
@@ -173,6 +192,15 @@ constexpr uint64_t RIGID_SAMPLE_PERIOD = 32;
 constexpr uint64_t RIGID_MOVING_FRAMES = 600;
 constexpr size_t RIGID_READBACKS = 3;
 constexpr size_t RIGID_MESHES = 1u << 16;
+// Rigid objects by place (motion_past.hlsli): a frame's objects and draws start with room for RIGID_RECORDS and
+// RIGID_DRAWS, doubled for the next frame when one asked for more, up to PAST_RECORDS (a claim's 17 bits); a kept record's
+// texels, the lists' cells and entries a record; the counts after the draws' flags.
+constexpr UINT PAST_RECORDS = 1u << 17;
+constexpr UINT PAST_RECORD_TEXELS = 9;
+constexpr UINT PAST_CELLS_PER_RECORD = 4;
+constexpr UINT PAST_ENTRIES_PER_RECORD = 2;
+constexpr UINT PAST_COUNTS = 1;
+constexpr UINT PAST_SRV_SLOT = 14;
 // Deformed meshes: a frame's positions (motion.hlsli: last frame's at t9, this frame's anchors at t10) and draws.
 constexpr UINT DEFORMED_POSITIONS = 1u << 20;
 constexpr UINT DEFORMED_DRAWS = 4096;
@@ -232,6 +260,65 @@ struct RigidReadback {
   uint64_t frame = 0;
 };
 
+// A buffer's views (a typed buffer of `count` elements).
+struct BufferViews {
+  ComPtr<ID3D11ShaderResourceView> srv;
+  ComPtr<ID3D11UnorderedAccessView> uav;
+  UINT count = 0;
+};
+
+// The rigid objects' pasts by place (motion_past.cs): this frame's objects as their draws stream them out (an instance's
+// rows and (mesh key, draw slot)), this frame's and last frame's records (in turn; a side's `records` finished in `frame`),
+// the lists of last frame's records by place (read by the draws at t14, t15; the records at t16) and of those nobody took,
+// the records' claims and the objects' picks.
+struct PastObjects {
+  struct Side {
+    BufferViews kept;
+    UINT records = 0;
+    uint64_t frame = UINT64_MAX;
+  };
+  ComPtr<ID3D11ComputeShader> compute;
+  ComPtr<ID3D11Buffer> constants;
+  ComPtr<ID3D11Buffer> streamed;
+  ComPtr<ID3D11ShaderResourceView> streamed_srv;
+  std::array<Side, 2> sides;
+  BufferViews cells;
+  BufferViews next;
+  BufferViews free_cells;
+  BufferViews free_next;
+  BufferViews claims;
+  BufferViews picks;
+  BufferViews flags;
+  UINT capacity = 0;       // objects
+  UINT draw_capacity = 0;  // draws
+  size_t index = 0;        // this frame's side
+  uint64_t frame = UINT64_MAX;
+  bool previous = false;   // last frame's records are listed
+  float time_step = 0.f;   // this frame's time_in_sec - last frame's
+  UINT count = 0;          // this frame's objects
+  std::vector<uint32_t> draws;  // and their draws' meshes
+  UINT asked = 0;          // the objects and draws that asked for room
+  UINT draws_asked = 0;
+  // The trace's: objects without room (a larger frame than the last: no motion; above PAST_RECORDS: not known), and those
+  // another object's claim took the record from, in the last frame read back.
+  UINT no_room = 0;
+  UINT not_tracked = 0;
+  uint32_t lost = 0;
+};
+
+// motion_past.cs's constants and phases.
+struct PastConstants {
+  uint32_t count = 0;
+  uint32_t phase = 0;
+  uint32_t has_past = 0;
+  uint32_t campaign = 0;
+  uint32_t last_cell = 0;
+  float time_step = 0.f;
+  uint32_t counts_at = 0;
+  uint32_t unused = 0;
+};
+enum class PastPhase : uint32_t { LISTS = 0, CLAIM = 1, SETTLE = 2, FREE = 3, FIT = 4, WIN = 5 };
+
 // An in-draw vertex shader's outputs (the game's; MOTION0 / MOTION1 at `motion_register` and the next): the game's
 // pixel shaders that can follow it read only these.
 struct DrawOutput {
@@ -264,6 +351,7 @@ struct InDraw {
   ComPtr<ID3D11BlendState> blend;
   ComPtr<ID3D11BlendState> our_blend;
   ComPtr<ID3D11Buffer> vs_constants;  // ours: the motion constants
+  ComPtr<ID3D11Buffer> vs_camera;     // at CAMERA_SLOT; ours: DeviceObjects::cameras
   std::array<ComPtr<ID3D11ShaderResourceView>, MOTION_VIEWS> motion_views;  // t9-t23
   std::array<ComPtr<ID3D11ShaderResourceView>, MOTION_VIEWS> our_views;
   std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;
@@ -290,11 +378,12 @@ T* GameBinding(const ComPtr<T>& bound, const ComPtr<T>& ours, const ComPtr<T>& g
 }
 
 // A ring of the motion constants (dynamic) and an event after the last draw that read it, ended when the next ring took
-// over (the GPU may read the ring until that event).
+// over (the GPU may read the ring until that event); the last frame that wrote it.
 struct MotionRing {
   ComPtr<ID3D11Buffer> buffer;
   ComPtr<ID3D11Query> read_done;
   bool ended = false;
+  uint64_t frame = 0;
 };
 
 inline HRESULT MakeMotionRing(ID3D11Device* device, MotionRing* ring) {
@@ -319,13 +408,18 @@ inline void SayFallback(Fallback fallback, std::string_view what, HRESULT result
       std::format("[Total War] Object motion: {} (HRESULT 0x{:08X}).", what, static_cast<uint32_t>(result)));
 }
 
-// The immediate context under ReShade's command list (looked up again when that changes).
+// The immediate context under ReShade's command list (looked up again when that changes); null: another API's (the frame
+// generation's D3D12 swap chain in the same process).
 inline ID3D11DeviceContext* NativeContext(reshade::api::command_list* cmd_list) {
   thread_local uint64_t wrapped = 0;
   thread_local ID3D11DeviceContext* native = nullptr;
   if (const uint64_t current = cmd_list->get_native(); current != wrapped) {
-    native = reinterpret_cast<ID3D11DeviceContext*>(current);
-    renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+    auto* const device = cmd_list->get_device();
+    native = nullptr;
+    if (device == nullptr || device->get_api() == reshade::api::device_api::d3d11) {
+      native = reinterpret_cast<ID3D11DeviceContext*>(current);
+      renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+    }
     wrapped = current;
   }
   return native;
@@ -346,10 +440,11 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> motion_constants;
   // The motion constants of the draws that take none of the camera's on the GPU (a copy cannot write a dynamic buffer),
   // a slot each in a ring (a dynamic buffer) bound by its offset (D3D11.1), written with Map no-overwrite: no
-  // UpdateSubresource into a buffer the GPU may still read. A full ring hands over to the next in turn where the GPU
-  // never had that one (discarded: its first map) or has finished its draws (its event: no-overwrite from its first
-  // slot), else to a new one (discarded) up to MOTION_RINGS, and there to the next discarded (the driver may wait for
-  // its draws). Empty where the device has no constant offsets or no-overwrite maps of constant buffers
+  // UpdateSubresource into a buffer the GPU may still read. A full ring hands over (MapMotionSlot) to the next in turn
+  // where the GPU never had that one (discarded: its first map) or it is MOTION_RING_FRAMES frames old and the GPU has
+  // finished its draws (its event: no-overwrite from its first slot), else to a new one (discarded) up to MOTION_RINGS,
+  // and there to the next discarded (the driver may wait for its draws). Empty where the device has no constant offsets
+  // or no-overwrite maps of constant buffers
   // (motion_constants then). The ring written, its next slot, the last one's first constant (UINT_MAX: none yet) and
   // its constants.
   std::vector<MotionRing> motion_rings;
@@ -358,6 +453,7 @@ struct DeviceObjects {
   UINT ring_next = MOTION_RING_SLOTS;
   UINT ring_first = UINT_MAX;
   MotionConstants ring_uploaded = {};
+  uint32_t rings_retaken = 0;  // the trace's: rings taken again within MOTION_RING_FRAMES frames (at the cap)
   ComPtr<ID3D11Texture2D> motion;
   std::array<UINT, 2> motion_size = {};  // `motion`'s width and height, kept at its creation (no GetDesc per moving draw)
   ComPtr<ID3D11RenderTargetView> motion_rtv;
@@ -408,6 +504,12 @@ struct DeviceObjects {
   UINT rigid_record_count = 0;
   std::vector<uint32_t> rigid_draws;
   std::unordered_map<uint32_t, RigidMesh> rigid_meshes;
+  // With Shaders::past_compute_shader: the rigid objects' pasts by place, and the main view's whole camera constants, this
+  // frame's and last frame's (in turn: cameras[camera_frame & 1] is from camera_frame).
+  PastObjects past;
+  std::array<ComPtr<ID3D11Buffer>, 2> cameras;
+  uint64_t camera_frame = UINT64_MAX;
+  bool previous_camera = false;  // and the other one from the frame before, without a cut between them
   // Deformed meshes: the capture's pixel shader and states (no depth, every point drawn), the positions (this frame's
   // and last frame's, with the tables), this frame's anchors, positions and draws.
   ComPtr<ID3D11PixelShader> capture_pixel_shader;
@@ -453,6 +555,10 @@ inline bool MotionConstantsOurs(const DeviceObjects& objects, const ComPtr<ID3D1
              || std::ranges::any_of(objects.motion_rings, [&](const MotionRing& ring) { return bound == ring.buffer; }));
 }
 
+inline bool CameraOurs(const DeviceObjects& objects, const ComPtr<ID3D11Buffer>& bound) {
+  return bound && (bound == objects.cameras[0] || bound == objects.cameras[1]);
+}
+
 // NVIDIA's UAV overlap (nvapi's NvAPI_D3D11_BeginUAVOverlapEx without a wait for idle, NvAPI_D3D11_EndUAVOverlap),
 // loaded at the first record draw; null: unavailable.
 struct UavOverlap {
@@ -487,6 +593,8 @@ struct MotionCensus {
   uint32_t same_targets = 0;
   uint32_t ring_maps = 0;
   uint32_t record_draws = 0;
+  uint32_t equal_redraws = 0;  // drawn again after a game draw that tests EQUAL (its redraw's bias cannot pass that test)
+  uint32_t refused = 0;        // a row without a motion version whose pixel shader could not be patched
   // The previous moving draw's (compared only).
   uint64_t sequence = 0;
   ID3D11VertexShader* vertex_shader = nullptr;
@@ -531,6 +639,9 @@ static PixelShaders pixel_shaders;
 
 // The host draws motion this frame (else the moving draws return at once).
 static std::atomic_bool active = false;
+// The host's shaders have past_compute_shader (Install), and the last frame it was told its camera in (note_camera).
+static std::atomic_bool by_past = false;
+static std::atomic_uint64_t camera_noted_frame = UINT64_MAX;
 static std::atomic_bool targets_kept = false;
 static std::atomic_bool bindings_kept = false;
 // Unit records streamed out this frame and not yet recorded (FlushUnitRecords returns at once without).
@@ -550,6 +661,8 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const D3D11_BUFFER_DESC motion_desc = {.ByteWidth = sizeof(MotionConstants), .Usage = D3D11_USAGE_DEFAULT,
                                          .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC rigid_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_BUFFER_DESC past_desc = {.ByteWidth = sizeof(PastConstants), .Usage = D3D11_USAGE_DEFAULT,
+                                       .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   // A motion shader, its record or capture shader (rigid: with its stream output) and its in-draw version.
   const auto motion = [&](const MotionShader& shader) {
     auto& record_shader = objects.record_shaders.emplace_back();
@@ -557,8 +670,10 @@ inline bool PrepareDevice(ID3D11Device* device) {
     auto& draw_shader = objects.draw_shaders.emplace_back();
     constexpr UINT STRIDE = RIGID_RECORD_BYTES;
     constexpr UINT UNIT_STRIDE = UNIT_RECORD_BYTES;
-    return SUCCEEDED(device->CreateVertexShader(shader.motion_shader.data(), shader.motion_shader.size(), nullptr,
-                                                objects.motion_shaders.emplace_back().GetAddressOf()))
+    auto& motion_shader = objects.motion_shaders.emplace_back();
+    return (shader.motion_shader.empty()
+            || SUCCEEDED(device->CreateVertexShader(shader.motion_shader.data(), shader.motion_shader.size(), nullptr,
+                                                    motion_shader.GetAddressOf())))
            && (shader.record_shader.empty()
                || SUCCEEDED(device->CreateVertexShader(shader.record_shader.data(), shader.record_shader.size(), nullptr,
                                                        record_shader.GetAddressOf())))
@@ -597,6 +712,10 @@ inline bool PrepareDevice(ID3D11Device* device) {
                      || (SUCCEEDED(device->CreateComputeShader(shaders.rigid_compute_shader.data(), shaders.rigid_compute_shader.size(),
                                                                nullptr, objects.rigid_compute.GetAddressOf()))
                          && SUCCEEDED(device->CreateBuffer(&rigid_desc, nullptr, objects.rigid_constants.GetAddressOf()))))
+                 && (shaders.past_compute_shader.empty()
+                     || (SUCCEEDED(device->CreateComputeShader(shaders.past_compute_shader.data(), shaders.past_compute_shader.size(),
+                                                               nullptr, objects.past.compute.GetAddressOf()))
+                         && SUCCEEDED(device->CreateBuffer(&past_desc, nullptr, objects.past.constants.GetAddressOf()))))
                  && SUCCEEDED(device->CreateBuffer(&motion_desc, nullptr, objects.motion_constants.GetAddressOf()));
   if (!objects.made) {
     renodx::utils::log::w("[Total War] Object motion: could not create its shaders.");
@@ -652,6 +771,14 @@ inline void RestoreBindings(ID3D11DeviceContext* native) {
     ID3D11Buffer* game_constants = kept.vs_constants.Get();
     native->VSSetConstantBuffers(MOTION_SLOT, 1, &game_constants);
   }
+  if (state.objects.past.compute) {
+    ComPtr<ID3D11Buffer> camera;
+    native->VSGetConstantBuffers(CAMERA_SLOT, 1, camera.GetAddressOf());
+    if (CameraOurs(state.objects, camera)) {
+      ID3D11Buffer* game_camera = kept.vs_camera.Get();
+      native->VSSetConstantBuffers(CAMERA_SLOT, 1, &game_camera);
+    }
+  }
   std::array<ID3D11ShaderResourceView*, MOTION_VIEWS> views = {};
   native->VSGetShaderResources(DEFORMED_SRV_SLOT, MOTION_VIEWS, views.data());
   bool views_changed = false;
@@ -675,6 +802,280 @@ inline void RestoreBindings(ID3D11DeviceContext* native) {
   }
 }
 
+// A slot of the motion rings mapped for writing (unmapped by the caller): its ring's buffer, its address, its index.
+struct MotionSlot {
+  ID3D11Buffer* buffer = nullptr;
+  uint8_t* mapped = nullptr;
+  UINT index = 0;
+};
+
+// The next slot of the motion rings. A ring's slots since it took over are new to the GPU (discarded, or the GPU done with
+// its draws): written without a wait. A full one hands over (its event ended here: every draw that read it was issued, this
+// one reads the next): DeviceObjects::motion_rings.
+inline bool MapMotionSlot(ID3D11DeviceContext* native, ID3D11Device* device, uint64_t frame, MotionSlot* slot) {
+  auto& objects = state.objects;
+  auto& rings = objects.motion_rings;
+  size_t next = objects.current_ring;
+  D3D11_MAP map_type = D3D11_MAP_WRITE_NO_OVERWRITE;
+  bool retaken = false;
+  if (objects.ring_next == MOTION_RING_SLOTS) {
+    if (objects.ring_first != UINT_MAX) {
+      // An event never read back ended again (at the cap, after a failed map): the debug layer may warn
+      // QUERY_END_ABANDONING_PREVIOUS_RESULTS, harmless.
+      native->End(rings[objects.current_ring].read_done.Get());
+      rings[objects.current_ring].ended = true;
+      next = (objects.current_ring + 1) % rings.size();
+    }
+    const bool recent = rings[next].ended && rings[next].frame + MOTION_RING_FRAMES > frame;
+    if (!rings[next].ended) {
+      map_type = D3D11_MAP_WRITE_DISCARD;
+    } else if (recent || native->GetData(rings[next].read_done.Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) {
+      map_type = D3D11_MAP_WRITE_DISCARD;
+      retaken = recent;
+      if (rings.size() < MOTION_RINGS) {
+        MotionRing grown;
+        if (const HRESULT result = MakeMotionRing(device, &grown); SUCCEEDED(result)) {
+          next = objects.current_ring + 1;
+          rings.insert(rings.begin() + static_cast<std::ptrdiff_t>(next), std::move(grown));
+          retaken = false;
+        } else {
+          SayFallback(Fallback::RING_GROWN, "one more constants ring could not be made, the next one discarded instead", result);
+        }
+      }
+    }
+  }
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(native->Map(rings[next].buffer.Get(), 0, map_type, 0, &mapped))) return false;
+  if (objects.ring_next == MOTION_RING_SLOTS) {
+    objects.current_ring = next;
+    objects.ring_next = 0;
+    objects.rings_retaken += (retaken ? 1u : 0u);
+  }
+  rings[next].frame = frame;
+  *slot = {.buffer = rings[next].buffer.Get(),
+           .mapped = static_cast<uint8_t*>(mapped.pData) + (size_t{objects.ring_next} * MOTION_RING_SLOT_BYTES),
+           .index = objects.ring_next};
+  ++objects.ring_next;
+  return true;
+}
+
+// The game's compute bindings the records' recordings change (the shader, b0, t0, t14-t16 and u0-u5), put back after them.
+struct GameComputeBindings {
+  ComPtr<ID3D11ComputeShader> shader;
+  ComPtr<ID3D11Buffer> constants;
+  std::array<ID3D11ShaderResourceView*, 4> views = {};       // t0, t14-t16 (held)
+  std::array<ID3D11UnorderedAccessView*, 6> output_views = {};  // u0-u5 (held)
+};
+
+inline GameComputeBindings SaveComputeBindings(ID3D11DeviceContext* native) {
+  GameComputeBindings game;
+  native->CSGetShader(game.shader.GetAddressOf(), nullptr, nullptr);
+  native->CSGetConstantBuffers(0, 1, game.constants.GetAddressOf());
+  native->CSGetShaderResources(0, 1, game.views.data());
+  native->CSGetShaderResources(PAST_SRV_SLOT, 3, game.views.data() + 1);
+  native->CSGetUnorderedAccessViews(0, static_cast<UINT>(game.output_views.size()), game.output_views.data());
+  return game;
+}
+
+inline void RestoreComputeBindings(ID3D11DeviceContext* native, const GameComputeBindings& game) {
+  native->CSSetShader(game.shader.Get(), nullptr, 0);
+  ID3D11Buffer* constants = game.constants.Get();
+  native->CSSetConstantBuffers(0, 1, &constants);
+  native->CSSetShaderResources(0, 1, game.views.data());
+  native->CSSetShaderResources(PAST_SRV_SLOT, 3, game.views.data() + 1);
+  native->CSSetUnorderedAccessViews(0, static_cast<UINT>(game.output_views.size()), game.output_views.data(), nullptr);
+  for (auto* view : game.views) {
+    if (view != nullptr) {
+      view->Release();
+    }
+  }
+  for (auto* output_view : game.output_views) {
+    if (output_view != nullptr) {
+      output_view->Release();
+    }
+  }
+}
+
+// A typed buffer of `count` elements and its views, made where `*views` has fewer.
+inline HRESULT MakeBufferViews(ID3D11Device* device, DXGI_FORMAT format, UINT element_bytes, UINT count, BufferViews* views) {
+  if (views->count >= count) return S_OK;
+  *views = {};
+  const D3D11_BUFFER_DESC desc = {.ByteWidth = count * element_bytes, .Usage = D3D11_USAGE_DEFAULT,
+                                  .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
+  D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc = {.Format = format, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
+  srv_desc.Buffer.NumElements = count;
+  D3D11_UNORDERED_ACCESS_VIEW_DESC uav_desc = {.Format = format, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER};
+  uav_desc.Buffer.NumElements = count;
+  ComPtr<ID3D11Buffer> buffer;
+  if (const HRESULT result = device->CreateBuffer(&desc, nullptr, buffer.GetAddressOf()); FAILED(result)) return result;
+  if (const HRESULT result = device->CreateShaderResourceView(buffer.Get(), &srv_desc, views->srv.GetAddressOf()); FAILED(result)) {
+    return result;
+  }
+  if (const HRESULT result = device->CreateUnorderedAccessView(buffer.Get(), &uav_desc, views->uav.GetAddressOf()); FAILED(result)) {
+    return result;
+  }
+  views->count = count;
+  return S_OK;
+}
+
+// The pasts' buffers with room for `capacity` objects in `draw_capacity` draws (last frame's records stay as they are).
+inline HRESULT MakePastBuffers(ID3D11Device* device, UINT capacity, UINT draw_capacity) {
+  auto& objects = state.objects;
+  auto& past = objects.past;
+  if (past.capacity < capacity) {
+    past.streamed.Reset();
+    past.streamed_srv.Reset();
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = capacity * RIGID_RECORD_BYTES, .Usage = D3D11_USAGE_DEFAULT,
+                                    .BindFlags = D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE};
+    D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
+    view.Buffer.NumElements = capacity * RIGID_RECORD_BYTES / 16;
+    if (const HRESULT result = device->CreateBuffer(&desc, nullptr, past.streamed.GetAddressOf()); FAILED(result)) return result;
+    if (const HRESULT result = device->CreateShaderResourceView(past.streamed.Get(), &view, past.streamed_srv.GetAddressOf());
+        FAILED(result)) {
+      return result;
+    }
+  }
+  for (const auto& [views, count] : std::to_array<std::pair<BufferViews*, UINT>>({
+           {&past.cells, capacity * PAST_CELLS_PER_RECORD},
+           {&past.next, capacity * PAST_ENTRIES_PER_RECORD},
+           {&past.free_cells, capacity * PAST_CELLS_PER_RECORD},
+           {&past.free_next, capacity},
+           {&past.claims, capacity},
+           {&past.picks, capacity * 2},
+           {&past.flags, draw_capacity + PAST_COUNTS},
+       })) {
+    if (const HRESULT result = MakeBufferViews(device, DXGI_FORMAT_R32_UINT, 4, count, views); FAILED(result)) return result;
+  }
+  auto& side = past.sides[past.index];
+  if (const HRESULT result =
+          MakeBufferViews(device, DXGI_FORMAT_R32G32B32A32_UINT, 16, capacity * PAST_RECORD_TEXELS, &side.kept);
+      FAILED(result)) {
+    return result;
+  }
+  if (past.draw_capacity < draw_capacity) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = (draw_capacity + PAST_COUNTS) * 4, .Usage = D3D11_USAGE_STAGING,
+                                    .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    for (auto& readback : objects.rigid_readbacks) {
+      readback = {};
+      if (const HRESULT result = device->CreateBuffer(&desc, nullptr, readback.flags.GetAddressOf()); FAILED(result)) return result;
+    }
+  }
+  past.capacity = capacity;
+  past.draw_capacity = draw_capacity;
+  return S_OK;
+}
+
+// One pass of motion_past.cs over `count` objects or records, its shader, constant buffer and views bound.
+inline void DispatchPast(ID3D11DeviceContext* native, PastPhase phase, UINT count) {
+  const auto& past = state.objects.past;
+  const PastConstants constants = {
+      .count = count,
+      .phase = static_cast<uint32_t>(phase),
+      .has_past = (past.previous ? 1u : 0u),
+      .campaign = (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? 1u : 0u),
+      .last_cell = past.cells.count - 1,
+      .time_step = past.time_step,
+      .counts_at = past.draw_capacity,
+  };
+  native->UpdateSubresource(past.constants.Get(), 0, nullptr, &constants, 0, 0);
+  native->Dispatch((count + 63) / 64, 1, 1);
+}
+
+// The frame's first rigid draw by place: room as last frame asked for, and last frame's records listed by place at this
+// frame's time. False: no room could be made (no motion for them this frame).
+inline bool BeginPasts(ID3D11DeviceContext* native, ID3D11Device* device, const View& view) {
+  auto& past = state.objects.past;
+  if (past.frame == view.frame) return past.capacity != 0;
+  past.frame = view.frame;
+  past.index ^= 1;
+  past.time_step = view.constants.times[1] - view.constants.times[0];
+  past.count = 0;
+  past.draws.clear();
+  const auto room = [](UINT now, UINT least, UINT asked) {
+    UINT made = std::max(now, least);
+    while (made < asked && made < PAST_RECORDS) {
+      made *= 2;
+    }
+    return made;
+  };
+  const UINT capacity = room(past.capacity, RIGID_RECORDS, std::exchange(past.asked, 0));
+  const UINT draw_capacity = room(past.draw_capacity, RIGID_DRAWS, std::exchange(past.draws_asked, 0));
+  if (const HRESULT result = MakePastBuffers(device, capacity, draw_capacity); FAILED(result)) {
+    SayFallback(Fallback::TABLES, "its placement tables could not be made, no motion for rigid objects", result);
+    const PastObjects none = {.compute = past.compute, .constants = past.constants, .frame = view.frame};
+    past = none;
+    return false;
+  }
+  const auto& last = past.sides[past.index ^ 1];
+  past.previous = last.frame + 1 == view.frame && last.records != 0;
+  if (!past.previous) return true;
+  const GameComputeBindings game = SaveComputeBindings(native);
+  constexpr std::array<UINT, 4> EMPTY = {};
+  native->ClearUnorderedAccessViewUint(past.cells.uav.Get(), EMPTY.data());
+  const std::array<ID3D11ShaderResourceView*, 3> views = {nullptr, nullptr, last.kept.srv.Get()};
+  const std::array<ID3D11UnorderedAccessView*, 2> lists = {past.cells.uav.Get(), past.next.uav.Get()};
+  ID3D11Buffer* constants = past.constants.Get();
+  native->CSSetShader(past.compute.Get(), nullptr, 0);
+  native->CSSetConstantBuffers(0, 1, &constants);
+  native->CSSetShaderResources(PAST_SRV_SLOT, static_cast<UINT>(views.size()), views.data());
+  native->CSSetUnorderedAccessViews(4, static_cast<UINT>(lists.size()), lists.data(), nullptr);
+  DispatchPast(native, PastPhase::LISTS, last.records);
+  RestoreComputeBindings(native, game);
+  return true;
+}
+
+// After the frame's draws: its objects' pasts settled (a record goes to one object), those without one looked for further
+// out, and their records written for the next frame. The caller holds the lock and keeps the game's compute bindings.
+inline void FinishPasts(ID3D11DeviceContext* native) {
+  auto& past = state.objects.past;
+  auto& side = past.sides[past.index];
+  const auto& last = past.sides[past.index ^ 1];
+  constexpr std::array<UINT, 4> EMPTY = {};
+  constexpr std::array<UINT, 4> UNCLAIMED = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
+  native->ClearUnorderedAccessViewUint(past.claims.uav.Get(), UNCLAIMED.data());
+  native->ClearUnorderedAccessViewUint(past.flags.uav.Get(), EMPTY.data());
+  native->ClearUnorderedAccessViewUint(past.free_cells.uav.Get(), EMPTY.data());
+  constexpr std::array<ID3D11ShaderResourceView*, 3> NO_VIEWS = {};
+  const std::array<ID3D11ShaderResourceView*, 3> views = {past.cells.srv.Get(), past.next.srv.Get(), last.kept.srv.Get()};
+  const std::array<ID3D11UnorderedAccessView*, 6> outputs = {past.claims.uav.Get(), past.picks.uav.Get(), side.kept.uav.Get(),
+                                                             past.flags.uav.Get(), past.free_cells.uav.Get(), past.free_next.uav.Get()};
+  ID3D11ShaderResourceView* streamed = past.streamed_srv.Get();
+  ID3D11Buffer* constants = past.constants.Get();
+  native->CSSetShader(past.compute.Get(), nullptr, 0);
+  native->CSSetConstantBuffers(0, 1, &constants);
+  native->CSSetShaderResources(PAST_SRV_SLOT, static_cast<UINT>(NO_VIEWS.size()), NO_VIEWS.data());
+  native->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
+  native->CSSetShaderResources(0, 1, &streamed);
+  native->CSSetShaderResources(PAST_SRV_SLOT, static_cast<UINT>(views.size()), views.data());
+  DispatchPast(native, PastPhase::CLAIM, past.count);
+  DispatchPast(native, PastPhase::SETTLE, past.count);
+  if (past.previous) {
+    DispatchPast(native, PastPhase::FREE, last.records);
+  }
+  DispatchPast(native, PastPhase::FIT, past.count);
+  if (past.previous) {
+    DispatchPast(native, PastPhase::WIN, past.count);
+  }
+  constexpr std::array<ID3D11UnorderedAccessView*, 6> NO_OUTPUTS = {};
+  native->CSSetUnorderedAccessViews(0, static_cast<UINT>(NO_OUTPUTS.size()), NO_OUTPUTS.data(), nullptr);
+  side.records = past.count;
+  side.frame = past.frame;
+}
+
+// The depth bound is the main view's (View's size, and its texture where the host knows it): the draw is the main view's.
+inline bool MainViewDepth(ID3D11DeviceContext* native, const View& view) {
+  ComPtr<ID3D11DepthStencilView> depth_stencil;
+  native->OMGetRenderTargets(0, nullptr, depth_stencil.GetAddressOf());
+  if (!depth_stencil) return false;
+  ComPtr<ID3D11Resource> resource;
+  depth_stencil->GetResource(resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> texture;
+  if (FAILED(resource.As(&texture))) return false;
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  return desc.Width == view.width && desc.Height == view.height && (view.depth == nullptr || view.depth == resource.Get());
+}
+
 // A moving draw of the main view (the host's view). `draw_again` (before the draw: true when it then writes the motion
 // itself, its bindings set and left bound, RestoreBindings putting the game's back before the next other draw; false:
 // nothing done yet, `*draw_again` set when it has to be called again after the draw): the draw's in-draw vertex shader
@@ -683,7 +1084,8 @@ inline void RestoreBindings(ID3D11DeviceContext* native) {
 // Units, rigid objects and deformed meshes with
 // last frame's placement table; units record theirs for the next frame (streamed out, recorded at the frame's end where
 // the addon has Shaders::unit_records_compute_shader; else from every pixel of the redraw). Rigid objects: their
-// instances recorded through stream output while sampled or moving, drawn again only while moving. Deformed meshes:
+// instances recorded through stream output while sampled or moving, drawn again only while moving (by place, with
+// Shaders::past_compute_shader: every draw, every frame). Deformed meshes:
 // captured first (their vertices' world positions and anchor), then drawn with last frame's. The ocean: its
 // displacement textures copied (last frame's for its motion shader).
 template <typename Context>
@@ -697,6 +1099,16 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   const MakeView host_view = make_view.load(std::memory_order_relaxed);
   View view;
   if (!camera || host_view == nullptr || !host_view(camera.Get(), &view)) return false;
+  // The frame's first moving draw of the main view tells the host its camera (a cut is known from here on), outside the
+  // lock: the host takes its own, under which it asks for Target.
+  if (by_past.load(std::memory_order_relaxed) && camera_noted_frame.load(std::memory_order_relaxed) != view.frame
+      && MainViewDepth(native, view)) {
+    if (const auto note_camera = state.shaders.note_camera; note_camera != nullptr) {
+      note_camera(camera.Get());
+      if (!host_view(camera.Get(), &view)) return false;
+    }
+    camera_noted_frame.store(view.frame, std::memory_order_relaxed);
+  }
   const bool traced = frame_trace::Tracing();
   const std::unique_lock lock(state.mutex);
   auto& objects = state.objects;
@@ -749,6 +1161,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     return false;
   }
   const bool tabled = (shader.kind == MotionKind::UNIT || shader.kind == MotionKind::RIGID || shader.kind == MotionKind::DEFORMED);
+  const bool has_word = static_cast<bool>(objects.past.compute);
+  const bool by_place = has_word && shader.kind == MotionKind::RIGID;
   // Units, rigid objects and deformed meshes: the mesh.
   uint32_t mesh_key = 0;
   ID3D11Buffer* mesh_index_buffer = nullptr;  // compared only (the census), still bound to the input assembler
@@ -762,9 +1176,9 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   }
   // Rigid objects: recorded while sampled (first seen, every RIGID_SAMPLE_PERIOD frames) or moving, drawn again while
   // moving.
-  bool record = false;
+  bool record = by_place;
   bool redraw = true;
-  if (shader.kind == MotionKind::RIGID) {
+  if (shader.kind == MotionKind::RIGID && !by_place) {
     if (!objects.rigid_compute) return false;
     if (objects.rigid_meshes.size() >= RIGID_MESHES) {
       objects.rigid_meshes.clear();
@@ -948,6 +1362,16 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       return false;
     }
   }
+  if (!drawn_pixel_shader && !objects.motion_shaders[index]) {
+    static bool said = false;
+    if (!said) {
+      renodx::utils::log::i("[Total War] Object motion: a moving draw whose pixel shader cannot be patched has no motion of its own.");
+      said = true;
+    }
+    census.refused += (traced ? 1u : 0u);
+    release_targets();
+    return false;
+  }
   // What this draw does besides the game's: the motion in the draw itself or drawn again after it; the units' records
   // streamed out (Attila) or written from every pixel of the redraw; the deformed meshes' captures. The pixel stage's
   // motion constants serve the redraw and the captures, which alone change the rasterizer and depth states.
@@ -1027,7 +1451,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   uint32_t draw_word = 0;  // units: the animation texture's key; rigid objects, deformed meshes: the draw's slot
   std::array<uint32_t, 4> draw_range = {};
   ComPtr<ID3D11ShaderResourceView> animation_map;
-  if (tabled) {
+  if (tabled && !by_place) {
     if (!objects.placement_key_uavs[0]) {
       const auto make = [&](DXGI_FORMAT format, UINT elements, UINT element_bytes, ComPtr<ID3D11ShaderResourceView>* srv,
                             ComPtr<ID3D11UnorderedAccessView>* uav) {
@@ -1074,7 +1498,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
                && succeeded(device->CreateShaderResourceView(objects.unit_records.Get(), &records_view,
                                                              objects.unit_records_srv.GetAddressOf()));
       }
-      if (made && objects.rigid_compute) {
+      if (made && objects.rigid_compute && !has_word) {
         const D3D11_BUFFER_DESC records_desc = {.ByteWidth = RIGID_RECORDS * RIGID_RECORD_BYTES, .Usage = D3D11_USAGE_DEFAULT,
                                                 .BindFlags = D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE};
         D3D11_SHADER_RESOURCE_VIEW_DESC records_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT,
@@ -1158,8 +1582,32 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       }
     }
   }
+  // Rigid objects by place: room for the draw's objects, else no motion this frame (the next one has it), above the most
+  // there can be a motion that is not known.
+  bool tracked = true;
+  if (by_place) {
+    auto& past = objects.past;
+    if (!BeginPasts(native, device, view)) {
+      release_targets();
+      return false;
+    }
+    past.asked += arguments.instance_count;
+    ++past.draws_asked;
+    tracked = past.count + uint64_t{arguments.instance_count} <= past.capacity && past.draws.size() < past.draw_capacity;
+    if (tracked) {
+      draw_word = static_cast<uint32_t>(past.draws.size());
+      draw_range = {past.cells.count - 1, 0, 0, 0};
+    } else if (past.capacity < PAST_RECORDS && past.draw_capacity < PAST_RECORDS) {
+      past.no_room += arguments.instance_count;
+      release_targets();
+      return false;
+    } else {
+      past.not_tracked += arguments.instance_count;
+    }
+    record = tracked;
+  }
   // Rigid objects: a slot for the draw's flags and room for its records, else not recorded this frame.
-  if (record) {
+  if (record && !by_place) {
     record = objects.rigid_draws.size() < RIGID_DRAWS
              && objects.rigid_record_count + uint64_t{arguments.instance_count} <= RIGID_RECORDS;
     if (record) {
@@ -1181,6 +1629,15 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     draw_range = {objects.deformed_position_count, vertex_count, first_vertex, 0};
     objects.deformed_position_count += vertex_count;
   }
+  // The main view's whole camera constants, kept for the next frame at the frame's first moving draw.
+  if (has_word && objects.camera_frame != frame) {
+    objects.previous_camera = objects.camera_frame + 1 == frame && !view.camera_cut;
+    objects.camera_frame = frame;
+    frame_history::KeepCamera(device, native, camera.Get(), &objects.cameras[frame & 1]);
+  }
+  // Whether the draw may have a past (with Shaders::past_compute_shader; the shader answers for each of its objects).
+  bool may_know = !view.camera_cut;
+  uint8_t history_known = 0;  // the ocean's slots with last frame's texture
   // The ocean: its displacement textures copied at the frame's first draw, last frame's copies for the motion shader.
   std::array<ID3D11ShaderResourceView*, HISTORY_SLOTS> history_views = {};
   if (shader.kind == MotionKind::HISTORY) {
@@ -1228,73 +1685,48 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
         native->CopyResource(history.copies[frame & 1].Get(), texture.Get());
         history.frame = frame;
       }
-      if (history.continued) {
+      if (history.continued && (!has_word || !view.camera_cut)) {
         history_views[slot] = history.views[(frame - 1) & 1].Get();
+        history_known |= static_cast<uint8_t>(1u << slot);
       }
     }
+    may_know = may_know && history_known == shader.history_textures;
+  }
+  if (by_place) {
+    may_know = may_know && tracked && objects.past.previous;
+  } else if (tabled) {
+    may_know = may_know && objects.previous_placements;
   }
   MotionConstants constants = view.constants;
-  constants.unit = {mesh_key, (objects.previous_placements ? 1u : 0u), (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? 1u : 0u), draw_word};
+  constants.unit = {mesh_key, ((has_word ? may_know : objects.previous_placements) ? 1u : 0u),
+                    (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? 1u : 0u), draw_word};
   constants.draw = draw_range;
+  if (has_word && !may_know) {
+    // Drawn at this frame's time twice: the camera's motion.
+    constants.times[0] = constants.times[1];
+  }
   // A ring's slot of these constants (written unless the last one holds them), or the one buffer written in place for
   // draws that take parts of the camera's.
   const bool ring = !objects.motion_rings.empty() && view.camera_copies.empty();
   ID3D11Buffer* motion_constants = objects.motion_constants.Get();
   if (ring) {
-    auto& rings = objects.motion_rings;
     if (objects.ring_first == UINT_MAX || std::memcmp(&constants, &objects.ring_uploaded, sizeof(constants)) != 0) {
-      // A ring's slots since it took over are new to the GPU (discarded, or the GPU done with its draws): written without
-      // a wait. A full one hands over (its event ended here: every draw that read it was issued, this one reads the next).
-      size_t next = objects.current_ring;
-      D3D11_MAP map_type = D3D11_MAP_WRITE_NO_OVERWRITE;
-      if (objects.ring_next == MOTION_RING_SLOTS) {
-        if (objects.ring_first != UINT_MAX) {
-          // An event never read back ended again (at the cap, after a failed map): the debug layer may warn
-          // QUERY_END_ABANDONING_PREVIOUS_RESULTS, harmless.
-          native->End(rings[objects.current_ring].read_done.Get());
-          rings[objects.current_ring].ended = true;
-          next = (objects.current_ring + 1) % rings.size();
-        }
-        if (!rings[next].ended) {
-          map_type = D3D11_MAP_WRITE_DISCARD;
-        } else if (native->GetData(rings[next].read_done.Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) {
-          map_type = D3D11_MAP_WRITE_DISCARD;
-          if (rings.size() < MOTION_RINGS) {
-            MotionRing grown;
-            if (const HRESULT result = MakeMotionRing(device, &grown); SUCCEEDED(result)) {
-              next = objects.current_ring + 1;
-              rings.insert(rings.begin() + static_cast<std::ptrdiff_t>(next), std::move(grown));
-              renodx::utils::log::i("[Total War] Object motion: the moving draws' constants in ", rings.size(),
-                                    " rings (the GPU still reads the others).");
-            } else {
-              SayFallback(Fallback::RING_GROWN, "one more constants ring could not be made, the next one discarded instead", result);
-            }
-          }
-        }
-      }
-      ID3D11Buffer* const written = rings[next].buffer.Get();
-      D3D11_MAPPED_SUBRESOURCE mapped = {};
-      if (FAILED(native->Map(written, 0, map_type, 0, &mapped))) {
+      MotionSlot slot;
+      if (!MapMotionSlot(native, device, frame, &slot)) {
         release_targets();
         return false;
       }
-      if (objects.ring_next == MOTION_RING_SLOTS) {
-        objects.current_ring = next;
-        objects.ring_next = 0;
-      }
       // The slot's constants past MotionConstants 0, as past the one buffer's end.
-      auto* slot = static_cast<uint8_t*>(mapped.pData) + (size_t{objects.ring_next} * MOTION_RING_SLOT_BYTES);
-      std::memcpy(slot, &constants, sizeof(constants));
-      std::memset(slot + sizeof(constants), 0, MOTION_RING_SLOT_BYTES - sizeof(constants));
-      native->Unmap(written, 0);
+      std::memcpy(slot.mapped, &constants, sizeof(constants));
+      std::memset(slot.mapped + sizeof(constants), 0, MOTION_RING_SLOT_BYTES - sizeof(constants));
+      native->Unmap(slot.buffer, 0);
       if (traced) {
         ++census.ring_maps;
       }
-      objects.ring_first = objects.ring_next * MOTION_RING_SLOT_CONSTANTS;
+      objects.ring_first = slot.index * MOTION_RING_SLOT_CONSTANTS;
       objects.ring_uploaded = constants;
-      ++objects.ring_next;
     }
-    motion_constants = rings[objects.current_ring].buffer.Get();
+    motion_constants = objects.motion_rings[objects.current_ring].buffer.Get();
   } else if (std::memcmp(&constants, &objects.motion_uploaded, sizeof(constants)) != 0 || !view.camera_copies.empty()) {
     native->UpdateSubresource(objects.motion_constants.Get(), 0, nullptr, &constants, 0, 0);
     objects.motion_uploaded = constants;
@@ -1380,8 +1812,14 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   UINT sample_mask = 0;
   native->OMGetBlendState(bound_blend.GetAddressOf(), blend_factor.data(), &sample_mask);
   ID3D11BlendState* const game_blend = GameBinding(bound_blend, kept.our_blend, kept.blend);
-  const UINT first_view = (shader.kind == MotionKind::HISTORY ? HISTORY_SRV_SLOT - DEFORMED_SRV_SLOT : 0u);
-  const UINT view_count = (shader.kind == MotionKind::HISTORY ? HISTORY_SLOTS : (tabled ? 7u : 0u));
+  const UINT first_view = (shader.kind == MotionKind::HISTORY ? HISTORY_SRV_SLOT - DEFORMED_SRV_SLOT
+                                                              : (by_place ? PAST_SRV_SLOT - DEFORMED_SRV_SLOT : 0u));
+  const UINT view_count = (shader.kind == MotionKind::HISTORY ? HISTORY_SLOTS : (by_place ? 3u : (tabled ? 7u : 0u)));
+  ComPtr<ID3D11Buffer> bound_vs_camera;
+  if (has_word) {
+    native->VSGetConstantBuffers(CAMERA_SLOT, 1, bound_vs_camera.GetAddressOf());
+  }
+  ID3D11Buffer* const game_vs_camera = (CameraOurs(objects, bound_vs_camera) ? kept.vs_camera.Get() : bound_vs_camera.Get());
   std::array<ComPtr<ID3D11ShaderResourceView>, MOTION_VIEWS> bound_views;
   std::array<ID3D11ShaderResourceView*, MOTION_VIEWS> game_motion_views = {};
   if (view_count != 0) {
@@ -1451,6 +1889,13 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
 
   const size_t last = objects.placement_index ^ 1;
   const size_t current = objects.placement_index;
+  if (has_word) {
+    // Last frame's whole camera; without one this frame's.
+    ID3D11Buffer* last_camera = objects.cameras[(frame & 1) ^ (objects.previous_camera ? 1u : 0u)].Get();
+    if (bound_vs_camera.Get() != last_camera) {
+      native->VSSetConstantBuffers(CAMERA_SLOT, 1, &last_camera);
+    }
+  }
   if (ring) {
     if (bound_vs_constants.Get() != motion_constants || bound_vs_first != objects.ring_first
         || bound_vs_count != MOTION_RING_SLOT_CONSTANTS) {
@@ -1510,7 +1955,12 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     native->IASetPrimitiveTopology(topology);
     native->GSSetShader(game_geometry_shader.Get(), nullptr, 0);
   };
-  if (record) {
+  if (record && by_place) {
+    auto& past = objects.past;
+    stream_records(past.streamed.Get(), past.count * RIGID_RECORD_BYTES);
+    past.count += arguments.instance_count;
+    past.draws.push_back(mesh_key);
+  } else if (record) {
     // Its rows and (mesh key, slot) after the frame's records.
     stream_records(objects.rigid_records.Get(), objects.rigid_record_count * RIGID_RECORD_BYTES);
     objects.rigid_record_count += arguments.instance_count;
@@ -1543,8 +1993,13 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   }
   // t9-t15: last frame's positions, this frame's anchors, last frame's bone keys, entries, pool, placement keys and rows;
   // the ocean's t16-t23: its history.
+  // Rigid objects by place: last frame's records and their lists at t14-t16.
   std::array<ID3D11ShaderResourceView*, MOTION_VIEWS> motion_views = {};
-  if (tabled) {
+  if (by_place) {
+    const std::array<ID3D11ShaderResourceView*, 3> past_views = {objects.past.cells.srv.Get(), objects.past.next.srv.Get(),
+                                                                 objects.past.sides[objects.past.index ^ 1].kept.srv.Get()};
+    std::ranges::copy(past_views, motion_views.begin() + first_view);
+  } else if (tabled) {
     motion_views = {objects.deformed_position_srvs[last].Get(), objects.anchor_srv.Get(),     objects.bone_key_srvs[last].Get(),
                     objects.bone_entry_srvs[last].Get(),        objects.bone_srvs[last].Get(), objects.placement_key_srvs[last].Get(),
                     objects.placement_srvs[last].Get()};
@@ -1641,6 +2096,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     keep.blend = game_blend;
     keep.our_blend = drawn_blend->second;
     keep.vs_constants = game_vs_constants;
+    keep.vs_camera = game_vs_camera;
     for (UINT slot = first_view; slot < first_view + view_count; ++slot) {
       keep.motion_views[slot] = game_motion_views[slot];
       keep.our_views[slot] = motion_views[slot];
@@ -1653,6 +2109,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     targets_kept.store(true, std::memory_order_relaxed);
     bindings_kept.store(true, std::memory_order_relaxed);
   } else if (redraw) {
+    census.equal_redraws += (traced && depth_desc.DepthFunc == D3D11_COMPARISON_EQUAL ? 1u : 0u);
     ID3D11RenderTargetView* motion_target = objects.motion_rtv.Get();
     native->VSSetShader(objects.motion_shaders[index].Get(), nullptr, 0);
     native->PSSetShader(pixel_shader, nullptr, 0);
@@ -1699,6 +2156,10 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     native->PSSetShader(game_pixel_shader, nullptr, 0);
     ID3D11Buffer* vs_constants = game_vs_constants;
     native->VSSetConstantBuffers(MOTION_SLOT, 1, &vs_constants);
+    if (has_word) {
+      ID3D11Buffer* vs_camera = game_vs_camera;
+      native->VSSetConstantBuffers(CAMERA_SLOT, 1, &vs_camera);
+    }
   }
   if (pixel_constants) {
     ID3D11Buffer* ps_constants = game_ps_constants.Get();
@@ -1726,7 +2187,9 @@ constexpr auto OnMovingDraw = []<typename T, typename Context>(
     bool draw_again = false;
     if (active.load(std::memory_order_relaxed) && DrawObjectMotion(command, &draw_again)) return {};
     if (targets_kept.load(std::memory_order_relaxed) || bindings_kept.load(std::memory_order_relaxed)) {
-      RestoreBindings(NativeContext(command.cmd_list));
+      if (auto* native = NativeContext(command.cmd_list); native != nullptr) {
+        RestoreBindings(native);
+      }
     }
     if (!draw_again) return {};
     return {.post_callback = RedrawObjectMotion<Context>};
@@ -1737,13 +2200,15 @@ constexpr auto OnMovingDraw = []<typename T, typename Context>(
 // keeps them or puts them back itself, OnMovingDraw).
 constexpr auto OnAnyDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (!targets_kept.load(std::memory_order_relaxed) && !bindings_kept.load(std::memory_order_relaxed)) return {};
+  auto* native = NativeContext(command.cmd_list);
+  if (native == nullptr) return {};
   using Arguments = typename Context::ArgumentType;
   if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
                 || std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
     const uint32_t hash = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::vertex_shader);
     if (std::ranges::any_of(state.shaders.shaders, [hash](const MotionShader& shader) { return shader.hash == hash; })) return {};
   }
-  RestoreBindings(NativeContext(command.cmd_list));
+  RestoreBindings(native);
   return {};
 };
 
@@ -1751,6 +2216,8 @@ constexpr auto OnAnyDraw = []<typename Context>(Context& command) -> renodx::uti
 // are dropped (the rest as bound: the swap chain module's upgrades).
 inline void OnBindRenderTargets(reshade::api::command_list* cmd_list, uint32_t count, const reshade::api::resource_view* targets,
                                 reshade::api::resource_view) {
+  auto* native = NativeContext(cmd_list);
+  if (native == nullptr) return;
   targets_kept.store(false, std::memory_order_relaxed);
   if (count <= dxbc::MOTION_TARGET || targets == nullptr) return;
   if (targets[dxbc::MOTION_TARGET].handle != drawn_target_views[0].load(std::memory_order_relaxed)
@@ -1758,7 +2225,6 @@ inline void OnBindRenderTargets(reshade::api::command_list* cmd_list, uint32_t c
           || targets[dxbc::MOTION_DEPTH_TARGET].handle != drawn_target_views[1].load(std::memory_order_relaxed))) {
     return;
   }
-  auto* native = NativeContext(cmd_list);
   std::array<ID3D11RenderTargetView*, dxbc::MOTION_TARGET> bound = {};
   ComPtr<ID3D11DepthStencilView> bound_depth;
   native->OMGetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), bound_depth.GetAddressOf());
@@ -1818,43 +2284,6 @@ inline void OnDestroyPipeline(const renodx::utils::pipeline::PipelineInfo& info)
     erased = pixel_shaders.shaders.extract(info.pipeline.handle);
     if (!erased.empty()) {
       pixel_shaders.generation.fetch_add(1, std::memory_order_release);
-    }
-  }
-}
-
-// The game's compute bindings the records' recordings change (the shader, b0, t0, t14-t15 and u0-u5), put back after them.
-struct GameComputeBindings {
-  ComPtr<ID3D11ComputeShader> shader;
-  ComPtr<ID3D11Buffer> constants;
-  std::array<ID3D11ShaderResourceView*, 3> views = {};       // t0, t14, t15 (held)
-  std::array<ID3D11UnorderedAccessView*, 6> output_views = {};  // u0-u5 (held)
-};
-
-inline GameComputeBindings SaveComputeBindings(ID3D11DeviceContext* native) {
-  GameComputeBindings game;
-  native->CSGetShader(game.shader.GetAddressOf(), nullptr, nullptr);
-  native->CSGetConstantBuffers(0, 1, game.constants.GetAddressOf());
-  native->CSGetShaderResources(0, 1, game.views.data());
-  native->CSGetShaderResources(PLACEMENT_SRV_SLOT + 3, 2, game.views.data() + 1);
-  native->CSGetUnorderedAccessViews(0, static_cast<UINT>(game.output_views.size()), game.output_views.data());
-  return game;
-}
-
-inline void RestoreComputeBindings(ID3D11DeviceContext* native, const GameComputeBindings& game) {
-  native->CSSetShader(game.shader.Get(), nullptr, 0);
-  ID3D11Buffer* constants = game.constants.Get();
-  native->CSSetConstantBuffers(0, 1, &constants);
-  native->CSSetShaderResources(0, 1, game.views.data());
-  native->CSSetShaderResources(PLACEMENT_SRV_SLOT + 3, 2, game.views.data() + 1);
-  native->CSSetUnorderedAccessViews(0, static_cast<UINT>(game.output_views.size()), game.output_views.data(), nullptr);
-  for (auto* view : game.views) {
-    if (view != nullptr) {
-      view->Release();
-    }
-  }
-  for (auto* output_view : game.output_views) {
-    if (output_view != nullptr) {
-      output_view->Release();
     }
   }
 }
@@ -1954,6 +2383,10 @@ inline bool OnUpdateTextureRegion(reshade::api::device* device, const reshade::a
 
 }  // namespace internal
 
+// Whether the host draws motion now, and whether its shaders say what is known (Shaders::past_compute_shader).
+inline bool Active() { return internal::active.load(std::memory_order_relaxed); }
+inline bool KnowsPast() { return internal::by_past.load(std::memory_order_relaxed); }
+
 // The host draws motion from now on (true) or not. Turned off, the last draw's depth view (the game's, held) is let go:
 // a host that keeps the motion objects meanwhile (Shogun 2) would keep an old depth alive after a resolution change.
 inline void SetActive(bool active) {
@@ -1969,8 +2402,8 @@ inline void SetActive(bool active) {
 // The frame's end, after its last motion draw: the rigid objects' flags of a few frames back read (which meshes move),
 // the units' streamed records not yet recorded into this frame's table (motion_unit_records.cs; FlushUnitRecords recorded
 // those drawn before the game packed its bones again), then the rigid objects' records matched with last frame's table
-// into this frame's (motion_rigid.cs), their draws' flags copied to be read back. The compute bindings it changes are put
-// back.
+// into this frame's (motion_rigid.cs; by place: FinishPasts), their draws' flags copied to be read back. The compute bindings
+// it changes are put back.
 inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
   using namespace internal;
   RestoreBindings(native);
@@ -1982,13 +2415,22 @@ inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
         "object motion census: moving {} (in-draw {}, drawn again {}, early {}; units {}, rigid {}, deformed {}); runs {} (longest {}, "
         "mean {:.1f}); bind sequence same as the previous moving draw {} of {}; left alone since the previous moving draw: VS {}, "
         "PS {}, blend {}, depth {}, VS constants {}, t9-t15 {}, targets {}; index buffer left alone since the previous tabled draw "
-        "{} of {}; animation map left alone since the previous unit draw {} of {}; ring maps {} of {}; record draws {}",
+        "{} of {}; animation map left alone since the previous unit draw {} of {}; ring maps {} of {}, {} rings, {} taken again "
+        "within {} frames so far; record draws {}; drawn again after an EQUAL test {}; refused {}",
         census.moving, census.in_draw, census.moving - census.in_draw, census.calls - census.moving, census.units, census.rigid,
         census.deformed, census.runs, census.longest_run,
         (census.runs != 0 ? static_cast<double>(census.in_draw) / census.runs : 0.0), census.same_sequence, census.moving,
         census.same_vertex_shader, census.same_pixel_shader, census.same_blend, census.same_depth, census.same_vs_constants,
         census.same_views, census.same_targets, census.same_index_buffer, census.units + census.rigid + census.deformed,
-        census.same_animation_map, census.units, census.ring_maps, census.moving, census.record_draws));
+        census.same_animation_map, census.units, census.ring_maps, census.moving, objects.motion_rings.size(), objects.rings_retaken,
+        MOTION_RING_FRAMES, census.record_draws, census.equal_redraws, census.refused));
+    if (const auto& past = objects.past; past.compute) {
+      frame_trace::Mark(std::format(
+          "object motion by place: {} objects in {} draws (room for {} and {}), last frame's {}, a step of {:.5f} s; without room {}, "
+          "above the most {}, their record gone to another {} (of a few frames back)",
+          past.count, past.draws.size(), past.capacity, past.draw_capacity, (past.previous ? past.sides[past.index ^ 1].records : 0u),
+          past.time_step, past.no_room, past.not_tracked, past.lost));
+    }
     state.census = {};
   }
   for (auto& readback : objects.rigid_readbacks) {
@@ -2000,15 +2442,29 @@ inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
     const auto* flags = static_cast<const uint32_t*>(mapped.pData);
     for (size_t slot = 0; slot < readback.meshes.size(); ++slot) {
       if ((flags[slot] & 1u) == 0) continue;
-      if (auto mesh = objects.rigid_meshes.find(readback.meshes[slot]); mesh != objects.rigid_meshes.end()) {
+      if (objects.past.compute && objects.rigid_meshes.size() >= RIGID_MESHES) {
+        objects.rigid_meshes.clear();
+      }
+      // By place: its draws leave no entry of their own.
+      if (auto mesh = objects.past.compute ? objects.rigid_meshes.try_emplace(readback.meshes[slot]).first
+                                           : objects.rigid_meshes.find(readback.meshes[slot]);
+          mesh != objects.rigid_meshes.end()) {
         mesh->second.moving_until = frame + RIGID_MOVING_FRAMES;
       }
+    }
+    if (objects.past.compute) {
+      objects.past.lost = flags[objects.past.draw_capacity];
     }
     native->Unmap(readback.flags.Get(), 0);
     readback.meshes.clear();
   }
-  const bool units = objects.unit_record_draws_recorded < objects.unit_record_draws.size();
-  if (objects.placement_frame != frame || (!units && objects.rigid_record_count == 0)) return;
+  auto& past = objects.past;
+  past.no_room = 0;
+  past.not_tracked = 0;
+  const bool placed = past.frame == frame && past.count != 0;
+  const bool units = objects.placement_frame == frame && objects.unit_record_draws_recorded < objects.unit_record_draws.size();
+  const bool rigid_records = objects.placement_frame == frame && objects.rigid_record_count != 0;
+  if (!units && !rigid_records && !placed) return;
   const size_t current = objects.placement_index;
   // The campaign map's placements a twentieth apart (motion.hlsli PlacementScale).
   const uint32_t campaign = (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? 1u : 0u);
@@ -2021,7 +2477,10 @@ inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
   objects.last_animation_map.Reset();
   objects.last_animation_texture = nullptr;
 
-  if (objects.rigid_record_count != 0) {
+  if (placed) {
+    FinishPasts(native);
+  }
+  if (rigid_records) {
     const std::array<uint32_t, 4> rigid = {objects.rigid_record_count, (objects.previous_placements ? 1u : 0u), campaign, 0u};
     native->UpdateSubresource(objects.rigid_constants.Get(), 0, nullptr, rigid.data(), 0, 0);
     constexpr std::array<UINT, 4> EMPTY = {};
@@ -2044,12 +2503,12 @@ inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
 
   RestoreComputeBindings(native, game);
 
-  if (objects.rigid_record_count != 0) {
+  if (placed || rigid_records) {
     auto& readback = objects.rigid_readbacks[frame % RIGID_READBACKS];
     ComPtr<ID3D11Resource> flags;
-    objects.rigid_flags_uav->GetResource(flags.GetAddressOf());
+    (placed ? past.flags.uav : objects.rigid_flags_uav)->GetResource(flags.GetAddressOf());
     native->CopyResource(readback.flags.Get(), flags.Get());
-    readback.meshes = objects.rigid_draws;
+    readback.meshes = (placed ? past.draws : objects.rigid_draws);
     readback.frame = frame;
   }
 }
@@ -2127,6 +2586,7 @@ inline void Install(const Shaders& shaders, MakeView make_view) {
     const std::unique_lock lock(internal::state.mutex);
     internal::state.shaders = shaders;
   }
+  internal::by_past.store(!shaders.past_compute_shader.empty(), std::memory_order_relaxed);
   internal::make_view.store(make_view, std::memory_order_relaxed);
   {
     const std::unique_lock lock(internal::pixel_shaders.mutex);
@@ -2179,6 +2639,7 @@ inline void Uninstall() {
     internal::pixel_shaders.generation.fetch_add(1, std::memory_order_release);
   }
   const std::unique_lock lock(internal::state.mutex);
+  internal::by_past.store(false, std::memory_order_relaxed);
   internal::make_view.store(nullptr, std::memory_order_relaxed);
   internal::state.shaders = {};
   internal::state.objects = {};

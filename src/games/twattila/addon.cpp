@@ -1710,69 +1710,70 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
 // (weightedcommon.hlsl vs30_main / main_4_bones, with or without dismemberment, shader models 3 and 4.1), the rigid
 // objects' (rigidcommon at shader models 3 and 4.1, textureblend with and without wind), the deformed meshes' (cloth,
 // sails, sail symbols, ropes) and the ocean's (ocean2: deep, shallow, coast; their displacement textures' slots), and
-// their motion versions (rigid: and records; deformed: and captures).
+// their motion versions (rigid: and records; deformed: and captures), which say whether a motion is known and find a rigid
+// object's past by its place (motion_past.hlsli).
 using twattila::anti_aliasing::MotionKind;
 constexpr auto MOTION_SHADERS = WithTwins<8, &twattila::anti_aliasing::MotionShader::hash>(
     std::array<twattila::anti_aliasing::MotionShader, 33>{{
-    {.hash = 0xF3741248, .motion_shader = __motion_grass00, .draw_shader = __motion_draw_grass00},
-    {.hash = 0x01FA9CDE, .motion_shader = __motion_grass01, .draw_shader = __motion_draw_grass01},
-    {.hash = 0x46C616F0, .motion_shader = __motion_leaf_sm3, .draw_shader = __motion_draw_leaf_sm3},
-    {.hash = 0x5B880546, .motion_shader = __motion_leaf_sm41, .draw_shader = __motion_draw_leaf_sm41},
-    {.hash = 0xCABCB9D1, .motion_shader = __motion_leaf_sm5, .draw_shader = __motion_draw_leaf_sm5},
-    {.hash = 0x77B993FD, .motion_shader = __motion_branch_sm3, .draw_shader = __motion_draw_branch_sm3},
-    {.hash = 0xB8C3E83D, .motion_shader = __motion_branch_sm41, .draw_shader = __motion_draw_branch_sm41},
-    {.hash = 0x6EEF4062, .motion_shader = __motion_branch_sm5, .draw_shader = __motion_draw_branch_sm5},
-    {.hash = 0x5F9CD405, .motion_shader = __motion_unit_sm3, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point, .draw_shader = __motion_draw_unit_sm3},
-    {.hash = 0x0ECFE74C, .motion_shader = __motion_unit_4_bones_sm3, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point_4_bones, .draw_shader = __motion_draw_unit_4_bones_sm3},
-    {.hash = 0xDAC80ECC, .motion_shader = __motion_unit_dismember_sm3, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point, .draw_shader = __motion_draw_unit_dismember_sm3},
-    {.hash = 0xC2AA8FDA, .motion_shader = __motion_unit_4_bones_dismember_sm3, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point_4_bones, .draw_shader = __motion_draw_unit_4_bones_dismember_sm3},
-    {.hash = 0xA691CFF4, .motion_shader = __motion_unit_sm41, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point, .draw_shader = __motion_draw_unit_sm41},
-    {.hash = 0x372628AB, .motion_shader = __motion_unit_4_bones_sm41, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point_4_bones, .draw_shader = __motion_draw_unit_4_bones_sm41},
-    {.hash = 0xEA1AEB0E, .motion_shader = __motion_unit_dismember_sm41, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point, .draw_shader = __motion_draw_unit_dismember_sm41},
-    {.hash = 0x31B66A15, .motion_shader = __motion_unit_4_bones_dismember_sm41, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point_4_bones, .draw_shader = __motion_draw_unit_4_bones_dismember_sm41},
+    {.hash = 0xF3741248, .motion_shader = __motion_grass00_past, .draw_shader = __motion_draw_grass00_past},
+    {.hash = 0x01FA9CDE, .motion_shader = __motion_grass01_past, .draw_shader = __motion_draw_grass01_past},
+    {.hash = 0x46C616F0, .motion_shader = __motion_leaf_sm3_past, .draw_shader = __motion_draw_leaf_sm3_past},
+    {.hash = 0x5B880546, .motion_shader = __motion_leaf_sm41_past, .draw_shader = __motion_draw_leaf_sm41_past},
+    {.hash = 0xCABCB9D1, .motion_shader = __motion_leaf_sm5_past, .draw_shader = __motion_draw_leaf_sm5_past},
+    {.hash = 0x77B993FD, .motion_shader = __motion_branch_sm3_past, .draw_shader = __motion_draw_branch_sm3_past},
+    {.hash = 0xB8C3E83D, .motion_shader = __motion_branch_sm41_past, .draw_shader = __motion_draw_branch_sm41_past},
+    {.hash = 0x6EEF4062, .motion_shader = __motion_branch_sm5_past, .draw_shader = __motion_draw_branch_sm5_past},
+    {.hash = 0x5F9CD405, .motion_shader = __motion_unit_sm3_past, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point, .draw_shader = __motion_draw_unit_sm3_past},
+    {.hash = 0x0ECFE74C, .motion_shader = __motion_unit_4_bones_sm3_past, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point_4_bones, .draw_shader = __motion_draw_unit_4_bones_sm3_past},
+    {.hash = 0xDAC80ECC, .motion_shader = __motion_unit_dismember_sm3_past, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point, .draw_shader = __motion_draw_unit_dismember_sm3_past},
+    {.hash = 0xC2AA8FDA, .motion_shader = __motion_unit_4_bones_dismember_sm3_past, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point_4_bones, .draw_shader = __motion_draw_unit_4_bones_dismember_sm3_past},
+    {.hash = 0xA691CFF4, .motion_shader = __motion_unit_sm41_past, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point, .draw_shader = __motion_draw_unit_sm41_past},
+    {.hash = 0x372628AB, .motion_shader = __motion_unit_4_bones_sm41_past, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point_4_bones, .draw_shader = __motion_draw_unit_4_bones_sm41_past},
+    {.hash = 0xEA1AEB0E, .motion_shader = __motion_unit_dismember_sm41_past, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point, .draw_shader = __motion_draw_unit_dismember_sm41_past},
+    {.hash = 0x31B66A15, .motion_shader = __motion_unit_4_bones_dismember_sm41_past, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point_4_bones, .draw_shader = __motion_draw_unit_4_bones_dismember_sm41_past},
     {.hash = 0x347F3DD9,
-     .motion_shader = __motion_rigid_sm3,
+     .motion_shader = __motion_rigid_sm3_past,
      .kind = MotionKind::RIGID,
      .record_shader = __motion_record_rigid_sm3,
-     .draw_shader = __motion_draw_rigid_sm3},
+     .draw_shader = __motion_draw_rigid_sm3_past},
     {.hash = 0xD830AD9B,
-     .motion_shader = __motion_rigid_sm41,
+     .motion_shader = __motion_rigid_sm41_past,
      .kind = MotionKind::RIGID,
      .record_shader = __motion_record_rigid_sm41,
-     .draw_shader = __motion_draw_rigid_sm41},
+     .draw_shader = __motion_draw_rigid_sm41_past},
     {.hash = 0xB06CB969,
-     .motion_shader = __motion_rigid_blend_sm3,
+     .motion_shader = __motion_rigid_blend_sm3_past,
      .kind = MotionKind::RIGID,
      .record_shader = __motion_record_rigid_blend_sm3,
-     .draw_shader = __motion_draw_rigid_blend_sm3},
+     .draw_shader = __motion_draw_rigid_blend_sm3_past},
     {.hash = 0x10FE7EBC,
-     .motion_shader = __motion_rigid_blend_wind_sm3,
+     .motion_shader = __motion_rigid_blend_wind_sm3_past,
      .kind = MotionKind::RIGID,
      .record_shader = __motion_record_rigid_blend_wind_sm3,
-     .draw_shader = __motion_draw_rigid_blend_wind_sm3},
-    {.hash = 0xAB20418F, .motion_shader = __motion_ocean, .draw_shader = __motion_draw_ocean},
+     .draw_shader = __motion_draw_rigid_blend_wind_sm3_past},
+    {.hash = 0xAB20418F, .motion_shader = __motion_ocean_past, .draw_shader = __motion_draw_ocean_past},
     // The Dawnless Days' old ocean, not a twin (TDD_TWINS' note): the game's without the sink over land, its own motion
     // versions.
-    {.hash = 0xF80C6EEE, .motion_shader = __motion_ocean_tdd, .draw_shader = __motion_draw_ocean_tdd},
-    {.hash = 0x772B26FF, .motion_shader = __motion_cloth_sm3, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_cloth_sm3, .draw_shader = __motion_draw_cloth_sm3},
-    {.hash = 0x902253FD, .motion_shader = __motion_cloth_sm41, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_cloth_sm41, .draw_shader = __motion_draw_cloth_sm41},
-    {.hash = 0xD11B5EC7, .motion_shader = __motion_sail_sm3, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sm3, .draw_shader = __motion_draw_sail_sm3},
-    {.hash = 0x202FA188, .motion_shader = __motion_sail_sm41, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sm41, .draw_shader = __motion_draw_sail_sm41},
+    {.hash = 0xF80C6EEE, .motion_shader = __motion_ocean_tdd_past, .draw_shader = __motion_draw_ocean_tdd_past},
+    {.hash = 0x772B26FF, .motion_shader = __motion_cloth_sm3_past, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_cloth_sm3, .draw_shader = __motion_draw_cloth_sm3_past},
+    {.hash = 0x902253FD, .motion_shader = __motion_cloth_sm41_past, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_cloth_sm41, .draw_shader = __motion_draw_cloth_sm41_past},
+    {.hash = 0xD11B5EC7, .motion_shader = __motion_sail_sm3_past, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sm3, .draw_shader = __motion_draw_sail_sm3_past},
+    {.hash = 0x202FA188, .motion_shader = __motion_sail_sm41_past, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sm41, .draw_shader = __motion_draw_sail_sm41_past},
     {.hash = 0xB2CCA764,
-     .motion_shader = __motion_sail_symbol_sm3,
+     .motion_shader = __motion_sail_symbol_sm3_past,
      .kind = MotionKind::DEFORMED,
      .record_shader = __motion_capture_sail_symbol_sm3,
-     .draw_shader = __motion_draw_sail_symbol_sm3},
+     .draw_shader = __motion_draw_sail_symbol_sm3_past},
     {.hash = 0xE9C34FAB,
-     .motion_shader = __motion_sail_symbol_sm41,
+     .motion_shader = __motion_sail_symbol_sm41_past,
      .kind = MotionKind::DEFORMED,
      .record_shader = __motion_capture_sail_symbol_sm41,
-     .draw_shader = __motion_draw_sail_symbol_sm41},
-    {.hash = 0x8D0D26B9, .motion_shader = __motion_rope_sm3, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_rope_sm3, .draw_shader = __motion_draw_rope_sm3},
-    {.hash = 0x9EECBA5D, .motion_shader = __motion_ocean_deep, .kind = MotionKind::HISTORY, .history_textures = 0b10, .draw_shader = __motion_draw_ocean_deep},
-    {.hash = 0x97101A59, .motion_shader = __motion_ocean_shallow_sm3, .kind = MotionKind::HISTORY, .history_textures = 0b1010, .draw_shader = __motion_draw_ocean_shallow_sm3},
-    {.hash = 0xE0671FA4, .motion_shader = __motion_ocean_shallow_sm4, .kind = MotionKind::HISTORY, .history_textures = 0b1010, .draw_shader = __motion_draw_ocean_shallow_sm4},
-    {.hash = 0xF64EE8CB, .motion_shader = __motion_ocean_coast, .kind = MotionKind::HISTORY, .history_textures = 0b101010, .draw_shader = __motion_draw_ocean_coast},
+     .draw_shader = __motion_draw_sail_symbol_sm41_past},
+    {.hash = 0x8D0D26B9, .motion_shader = __motion_rope_sm3_past, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_rope_sm3, .draw_shader = __motion_draw_rope_sm3_past},
+    {.hash = 0x9EECBA5D, .motion_shader = __motion_ocean_deep_past, .kind = MotionKind::HISTORY, .history_textures = 0b10, .draw_shader = __motion_draw_ocean_deep_past},
+    {.hash = 0x97101A59, .motion_shader = __motion_ocean_shallow_sm3_past, .kind = MotionKind::HISTORY, .history_textures = 0b1010, .draw_shader = __motion_draw_ocean_shallow_sm3_past},
+    {.hash = 0xE0671FA4, .motion_shader = __motion_ocean_shallow_sm4_past, .kind = MotionKind::HISTORY, .history_textures = 0b1010, .draw_shader = __motion_draw_ocean_shallow_sm4_past},
+    {.hash = 0xF64EE8CB, .motion_shader = __motion_ocean_coast_past, .kind = MotionKind::HISTORY, .history_textures = 0b101010, .draw_shader = __motion_draw_ocean_coast_past},
 }});
 
 // Ray tracing's scene (twattila/rt_scene.hpp): the main view's terrain (rigidterrain geom / custom geom, shader models 3 and
@@ -2695,7 +2696,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       // (Update keeps the rows the plugin offers; the draws batch only once the flush runs on the draw thread:
       // UnitFlushRunsHere, AttachAddon's host line).
       twattila::attila64_plugin_link::Update(
-          ((twattila::object_motion::internal::active.load(std::memory_order_relaxed)
+          ((twattila::object_motion::Active()
             || twattila::rt_scene::UnitBatchWanted(rt_settings))
                ? plugin::RowBit(plugin::ROW_BONE_FLUSH)
                : 0u)
@@ -4825,11 +4826,11 @@ bool AttachAddon() {
   twattila::draw_dispatch::Use(DLL_PROCESS_ATTACH);
   // Before the Light Bounce's (its callback draws the sun draw again).
   twattila::anti_aliasing::Install(LIGHT_BOUNCE_DRAWS, {.shaders = MOTION_SHADERS,
-                                                        .wind_pixel_shader = __motion_wind,
-                                                        .unit_pixel_shader = __motion_unit_recorded,
+                                                        .wind_pixel_shader = __motion_wind_past,
+                                                        .unit_pixel_shader = __motion_unit_recorded_past,
                                                         .unit_records_compute_shader = __motion_unit_records,
                                                         .capture_pixel_shader = __motion_capture,
-                                                        .rigid_compute_shader = __motion_rigid},
+                                                        .past_compute_shader = __motion_past},
                                    RENDER_SCALE_READS, RENDER_SCALE_VERTEX_SHADERS, FULL_DEPTH_SHADERS,
                                    twattila::view_share::WHOLE_TEXTURES, {.on_demand = true, .at_100 = true});
   twattila::frame_generation::Install(__swap_chain_proxy_vertex_shader_dx11, __swap_chain_proxy_pixel_shader_dx11, &shader_injection,
