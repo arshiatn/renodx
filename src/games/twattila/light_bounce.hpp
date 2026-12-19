@@ -723,6 +723,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       native->OMSetRenderTargets(0, nullptr, nullptr);
       // In: the history holds this caller's traces since its targets were made; out: this frame shows its last
       // frame's bounce (TraceLightBounce `held`).
+      // Under this module's lock (the passes after it use the objects a device's end would clear): rt_core's is taken
+      // inside it, never the other way round.
       bool held = (objects.traced_frame != UINT64_MAX);
       const bool rays = ray_traced != nullptr
                         && ray_traced(native, objects.prepared_light.texture.Get(), static_cast<UINT>(trace_viewport.Width),

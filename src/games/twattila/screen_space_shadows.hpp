@@ -1718,10 +1718,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     renodx::utils::directx::TryNativeFromReShadeProxy(&native);
     if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
     auto& runtime = internal::runtime;
-    const std::unique_lock lock(runtime.mutex);
+    std::unique_lock lock(runtime.mutex);
     const auto& sun_draw = command.template GetCallbackData<T>();
     // The patched shaders' occlusion: this frame's on the main view, else none (reads 0: the game's light); with another
     // (extra_occlusion), the darker.
+    ComPtr<ID3D11ShaderResourceView> mask;  // ours, held while the lock is not
     ID3D11ShaderResourceView* occlusion = nullptr;
     const auto patched = runtime.patched.find(sun_draw.shader_hash);
     if ((runtime.settings.enabled || internal::extra_occlusion != nullptr) && patched != runtime.patched.end() && !patched->second.empty()
@@ -1742,11 +1743,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         if (runtime.settings.enabled && runtime.computed_frame != runtime.frame) {
           ComPtr<ID3D11Device> device;
           native->GetDevice(device.GetAddressOf());
-          std::array<ID3D11Buffer*, 1> camera = {};
-          std::array<ID3D11Buffer*, 1> lighting = {};
-          native->PSGetConstantBuffers(sun_draw.camera_slot, 1, camera.data());
-          native->PSGetConstantBuffers(sun_draw.lighting_slot, 1, lighting.data());
-          if (camera[0] != nullptr && lighting[0] != nullptr
+          ComPtr<ID3D11Buffer> camera;
+          ComPtr<ID3D11Buffer> lighting;
+          native->PSGetConstantBuffers(sun_draw.camera_slot, 1, camera.GetAddressOf());
+          native->PSGetConstantBuffers(sun_draw.lighting_slot, 1, lighting.GetAddressOf());
+          if (camera && lighting
               && internal::Prepare(device.Get(), texture_desc.Width, texture_desc.Height)) {
             // The scene's depth buffer, else the G-buffer's depth channel.
             ComPtr<ID3D11DepthStencilView> depth_stencil;
@@ -1787,23 +1788,24 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
               }
             }
             internal::Compute(native, scene_depth, msaa,
-                              frame_history::AttilaCamera(device.Get(), native, camera[0], sun_draw.camera_layout, std::addressof(runtime.objects.camera)),
-                              lighting[0], sun_draw.sun_direction, colour.Get(), (msaa ? nullptr : material.Get()));
+                              frame_history::AttilaCamera(device.Get(), native, camera.Get(), sun_draw.camera_layout, std::addressof(runtime.objects.camera)),
+                              lighting.Get(), sun_draw.sun_direction, colour.Get(), (msaa ? nullptr : material.Get()));
             runtime.computed_frame = runtime.frame;
           }
-          if (camera[0] != nullptr) camera[0]->Release();
-          if (lighting[0] != nullptr) lighting[0]->Release();
         }
         if (runtime.settings.enabled && runtime.computed_frame == runtime.frame) {
-          const auto& mask = ((runtime.soft_frame == runtime.frame) ? runtime.objects.soft_srv : runtime.objects.occlusion_srv);
+          mask = ((runtime.soft_frame == runtime.frame) ? runtime.objects.soft_srv : runtime.objects.occlusion_srv);
           occlusion = mask.Get();
         }
+        // The rays' and the smoke's masks take their modules' own locks: not under this one.
+        lock.unlock();
         if (internal::extra_occlusion != nullptr) {
           if (auto* combined = internal::extra_occlusion(native, occlusion); combined != nullptr) occlusion = combined;
         }
         if (internal::smoke_occlusion != nullptr) {
           if (auto* smoked = internal::smoke_occlusion(native, occlusion, sun_draw, depth_view.Get()); smoked != nullptr) occlusion = smoked;
         }
+        lock.lock();
       }
     }
     native->PSSetShaderResources(internal::MASK_SLOT, 1, &occlusion);
@@ -2110,7 +2112,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
 
 // Whether the sun shader `hash` takes its diffuse ambient away at t51 (PatchAmbient; `foliage`: one of the foliage ones).
 inline bool AmbientPatched(uint32_t hash, bool* foliage) {
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   const auto found = internal::runtime.ambient_patched.find(hash);
   if (found == internal::runtime.ambient_patched.end()) return false;
   *foliage = found->second;

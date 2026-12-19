@@ -75,8 +75,8 @@ function Test-StaticBars([string]$Root) {
   }
   $shown = & $count (& $code (Join-Path $games 'rysesonofrome\light_bounce.hpp')) 'history_shown'
   if ($shown -ne 4) { $failed += "R-907 Ryse history_shown lines: $shown (want 4: field, reset, input, set)" }
-  if ((& $count (& $code (Join-Path $games 'twattila\rt_scene.hpp')) 'if \(!internal::PathsReplaceAmbientNow\(\)\) return \{\};') -ne 1) {
-    $failed += "B7 OnPathAmbientDraw's PathsReplaceAmbientNow(): want 1"
+  if ((& $count (& $code (Join-Path $games 'twattila\rt_scene.hpp')) '\|\| !PathsReplaceAmbient\(\)\) return \{\};') -ne 1) {
+    $failed += "B7 OnPathAmbientDraw's PathsReplaceAmbient(): want 1"
   }
   # SHOULD 2: the add-on's keep ends within the helper's learned-light keep, one value (dlaa_bridge.h) for both.
   $bridge = Get-Content -LiteralPath (Join-Path $games 'twattila\dlaa_bridge.h') -Raw

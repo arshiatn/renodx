@@ -941,7 +941,7 @@ struct PositionConstants {
 };
 
 struct Runtime {
-  std::mutex mutex;
+  std::shared_mutex mutex;
   Costs costs;  // the render thread's (as `frame`)
   Profile profile;
   std::atomic<int64_t> set_ticks = 0;  // the cluster sets' making on workers so far (CPU ticks; the profile)
@@ -4685,7 +4685,7 @@ inline bool BindReflections(reshade::api::command_list* cmd_list, bool compute, 
   bool occluded = false;
   ID3D11Buffer* water = nullptr;
   {
-    const std::unique_lock lock(internal::runtime.mutex);
+    const std::shared_lock lock(internal::runtime.mutex);
     reflected = views[0] != nullptr && internal::runtime.settings.reflections;
     occluded = views[1] != nullptr && internal::runtime.settings.specular_occlusion;
     if (reflected && internal::runtime.water_traced) water = internal::runtime.objects.water_flags.Get();
@@ -4706,7 +4706,7 @@ inline bool OnReflectionMarch(reshade::api::command_list* cmd_list) {
   ID3D11DeviceContext* native = internal::NativeContext(cmd_list);
   if (native == nullptr || !internal::active.load(std::memory_order_relaxed)) return true;
   const auto views = Reflections(native);
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   return views[0] == nullptr || !internal::runtime.settings.reflections;
 }
 
@@ -4729,11 +4729,23 @@ constexpr auto OnSceneDraw = []<typename T, typename Context>(Context& command) 
   }
 };
 
+// The Light Bounce's trace (path traced when on) for a host's own bounce passes: see internal::TraceLightBounce.
+using internal::TraceLightBounce;
+
+// The game's units in a metre: Host::campaign_metre on the campaign map, else 1.
+using internal::RangeScale;
+
+// Path-Traced Ambient takes the game's ambient out this frame (internal::PathsReplaceAmbientNow).
+inline bool PathsReplaceAmbient() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::PathsReplaceAmbientNow();
+}
+
 // Rays cast the sun's shadow and did last frame: a pass before this frame's trace may count on them (a frame with no trace: at most one).
 inline bool SunShadowsTraced() {
   auto& runtime = internal::runtime;
-  const std::unique_lock lock(runtime.mutex);
-  return runtime.settings.sun_shadows && runtime.traced_frame + 1 >= runtime.frame;
+  const std::shared_lock lock(runtime.mutex);
+  return runtime.settings.sun_shadows && internal::TracedLately();
 }
 
 // The sun light's occlusion for the patched sun shaders this frame (the screen-space shadows' `screen_space` mask, or
@@ -5371,7 +5383,7 @@ inline void StartProfile() {
 
 // Whether ray tracing wants the bridge's textures (the anti-aliasing's DLAA makes them).
 inline bool Wanted() {
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   return internal::Enabled();
 }
 
@@ -5421,7 +5433,7 @@ inline void WriteSun(ID3D11DeviceContext* native, const std::array<float, 3>& to
 // This frame's traced sun and ambient visibility (R8 at the render size, the bridge's textures' top-left; 1 open); null
 // when not traced this frame.
 inline std::array<ID3D11ShaderResourceView*, 2> Visibilities() {
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   if (internal::runtime.traced_frame != internal::runtime.frame) return {};
   return {dlaa_bridge::bridge.rt_visibility.srv.Get(), dlaa_bridge::bridge.rt_ambient.srv.Get()};
 }
@@ -5470,7 +5482,7 @@ inline bool BindLocalLights(ID3D11DeviceContext* native) {
   ID3D11ShaderResourceView* mask = nullptr;
   ID3D11Buffer* constants = nullptr;
   {
-    const std::unique_lock lock(internal::runtime.mutex);
+    const std::shared_lock lock(internal::runtime.mutex);
     if (internal::runtime.traced_frame != internal::runtime.frame || !internal::runtime.lights_traced) return false;
     mask = dlaa_bridge::bridge.rt_light_mask.srv.Get();
     constants = internal::runtime.objects.light_constants.Get();
@@ -5486,7 +5498,7 @@ inline bool BindFogShadows(ID3D11DeviceContext* native) {
   std::array<ID3D11ShaderResourceView*, 3> fog = {};
   ID3D11Buffer* lights = nullptr;
   {
-    const std::unique_lock lock(internal::runtime.mutex);
+    const std::shared_lock lock(internal::runtime.mutex);
     if (internal::runtime.traced_frame != internal::runtime.frame || !internal::runtime.settings.fog_shadows) return false;
     fog[0] = dlaa_bridge::bridge.rt_fog.srv.Get();
     fog[2] = dlaa_bridge::bridge.rt_positions.srv.Get();
@@ -5540,7 +5552,7 @@ inline bool SceneCoverage(ID3D11DeviceContext* native, SceneShader* shader) {
 
 // Whether a game vertex shader (its hash) has bone inputs (host.scene_draw's skinned draws); false: unknown.
 inline bool SkinnedVertexShader(uint32_t hash) {
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   const auto found = internal::skinned_code.find(hash);
   return found != internal::skinned_code.end() && found->second;
 }

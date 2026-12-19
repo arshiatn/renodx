@@ -568,7 +568,7 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
 // AmbientReplacedNow (a writer that does not publish shows).
 inline bool AmbientReplaced() {
   if (!internal::StateCheck()) return internal::ambient_replaced.load(std::memory_order_acquire);
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   const bool published = internal::ambient_replaced.load(std::memory_order_acquire);
   if (published != internal::AmbientReplacedNow()) internal::StateMismatch("AmbientReplaced's published answer", 0);
   return published;
@@ -593,7 +593,7 @@ constexpr auto OnAmbientBlurDraw = []<typename T, typename Context>(Context& com
     auto* native = internal::NativeContext(command.cmd_list);
     if (native == nullptr) return {};
     {
-      const std::unique_lock lock(internal::runtime.mutex);
+      const std::shared_lock lock(internal::runtime.mutex);
       if (!internal::runtime.settings.path_ambient || !internal::AmbientReplacedNow()) return {};
     }
     const auto& blurs = command.template GetCallbackData<ao_pass::AmbientOcclusionDraw>().blurs;
@@ -903,12 +903,14 @@ constexpr auto OnPathAmbientDraw = []<typename T, typename Context>(Context& com
   if (!internal::active.load(std::memory_order_relaxed)) return {};
   const auto& draw = command.template GetCallbackData<light_bounce::SunDraw>();
   auto* native = internal::NativeContext(command.cmd_list);
-  if (native == nullptr || !frame_history::MainViewport(native)) return {};
+  if (native == nullptr || !frame_history::MainViewport(native) || !PathsReplaceAmbient()) return {};
+  // Before this module's lock: it takes the screen-space shadows' own, which they hold while they ask this one's.
+  bool foliage = false;
+  const bool patched = screen_space_shadows::AmbientPatched(draw.shader_hash, &foliage);
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
-  if (!internal::PathsReplaceAmbientNow()) return {};
   auto& objects = runtime.objects;
-  if (bool foliage = false; screen_space_shadows::AmbientPatched(draw.shader_hash, &foliage)) {
+  if (patched) {
     if (!objects.ambient_off) {
       constexpr float ONE = 1.f;
       const D3D11_TEXTURE2D_DESC one = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
@@ -986,7 +988,7 @@ struct PointLightLayout {
   uint32_t colour = 0;
   uint32_t position = 0;
 };
-static std::mutex point_light_mutex;
+static std::shared_mutex point_light_mutex;
 static std::unordered_map<uint64_t, std::vector<InputPosition>> point_light_layouts;
 static bool point_lights_installed = false;
 static bool point_lights_read = false;
@@ -1129,7 +1131,7 @@ struct LightUpload {
   std::array<float, 8> rows = {};  // c0, c1 of its last upload
   bool valid = false;              // `rows` are its last upload
 };
-static std::mutex light_upload_mutex;  // rows, valid, light_upload_next
+static std::shared_mutex light_upload_mutex;  // rows, valid, light_upload_next
 static std::array<LightUpload, 4> light_uploads;
 static size_t light_upload_next = 0;
 // Set while the rays trace the local lights (by the light draws): else every buffer event returns on this alone.
@@ -1643,7 +1645,7 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
   internal::PointLightLayout layout;
   bool layout_known = false;
   {
-    const std::unique_lock lock(internal::point_light_mutex);
+    const std::shared_lock lock(internal::point_light_mutex);
     const auto found = internal::point_light_layouts.find(reinterpret_cast<uintptr_t>(input_layout.Get()));
     if (found != internal::point_light_layouts.end()) {
       const auto& positions = found->second;
@@ -1964,7 +1966,7 @@ constexpr auto OnShadowReaderDraw = []<typename Context>(Context& command) -> re
   ID3D11ShaderResourceView* tint = nullptr;  // Coloured Shadows' filter (t50)
   ID3D11Buffer* lights = nullptr;  // the particles' (vfx00): torches and fires light the smoke and dust near them
   if (internal::active.load(std::memory_order_relaxed)) {
-    const std::unique_lock lock(internal::runtime.mutex);
+    const std::shared_lock lock(internal::runtime.mutex);
     if (internal::runtime.settings.shadows_only && internal::runtime.occlusion_frame == internal::runtime.frame) {
       occlusion = internal::runtime.objects.occlusion_srv.Get();
       if (internal::runtime.settings.coloured_shadows) tint = dlaa_bridge::bridge.rt_tint.srv.Get();
@@ -2048,7 +2050,7 @@ inline void InstallCutOutMasks(std::span<const PixelMask> masks) {
 // own work for those draws can stop then (Attila's soldier shadows, graphics_hooks Scales::unit_shadows).
 inline bool CastersSkipped() {
   if (!internal::shadows_only_installed || internal::shadow_map.load(std::memory_order_relaxed) == 0) return false;
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   return internal::runtime.settings.shadows_only && internal::runtime.occlusion_frame + 1 >= internal::runtime.frame;
 }
 
@@ -2155,7 +2157,7 @@ inline void Install(std::span<const SceneShader> shaders, std::span<const ao_pas
   // Far trees face the sun too, under their own row (Capture).
   internal::sprite_shadows_installed = std::ranges::any_of(shaders, [](const SceneShader& shader) { return shader.sun_facing && !shader.far_tree; });
   internal::far_tree_shadows_installed = std::ranges::any_of(shaders, &SceneShader::far_tree);
-  light_bounce::SetRayTracedTrace(&internal::TraceLightBounce);
+  light_bounce::SetRayTracedTrace(&TraceLightBounce);
   for (const auto& draw : ambient_draws) {
     renodx::utils::command_action::Register(
         OnAmbientOcclusionDraw, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW},
