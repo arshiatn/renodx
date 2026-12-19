@@ -47,7 +47,7 @@ BASELINE = [
   (30, "TRACE_PART_SUN", "LIGHTS_GRADIENT_NOISE", r"on the local lights' dispatch alone \(rt_trace's PART_SUN there\)",
    "helper vs helper: PART_SUN on rt_trace's dispatch, GRADIENT_NOISE on rt_lights'; the bridge never claims bit 30")]
 # The trace's b0 word 1: the bridge's rt_flags without these.
-TRACE_MASK = re.compile(r"shared\.rt_flags & ~\(([^()]*)\)")
+TRACE_MASK = re.compile(r"\brt_flags & ~\(([^()]*)\)")
 CONST = re.compile(r"^\s*(?:static\s+)?constexpr uint32_t (\w+) = ([0-9xXa-fA-F]+u?(?: << \d+)?);")
 
 
