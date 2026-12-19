@@ -121,6 +121,7 @@ struct SceneReaders {
   std::span<const SceneReader> readers;
   std::span<const uint32_t> points_shaders;  // write the points texture the next frame's tone mapper reads
   std::span<const uint8_t> exposure_shader;  // exposure.cs_5_0.hlsl
+  std::span<const uint32_t> late_draws;      // can draw into the scene after its first reader (OnLateSceneDraw)
 };
 
 // Settings::water_guide's values, aa_rr_guides' g_water_guide (its comment says what each writes).
@@ -278,23 +279,27 @@ struct Camera {
 struct Upload {
   ID3D11Buffer* buffer = nullptr;
   ComPtr<ID3D11Buffer> held;  // the same: no later buffer gets its address, and with it its camera
+  uint64_t frame = 0;         // of its last upload (UPLOAD_FRAMES)
   Camera camera;
 };
 
-// SMAA's presets, low to ultra: threshold, search steps, diagonal search steps (none below high), corner rounding.
+// SMAA's presets, low to ultra: threshold, search steps, diagonal search steps (none below high), corner rounding
+// [REF: smaa/SMAA.hlsl:304-323 SMAA_PRESET_LOW .. ULTRA] [OURS (osa_ #35): Low and Medium round corners at 25, where the
+// reference sets SMAA_DISABLE_CORNER_DETECTION; Apply's test switch RENODX_TW_TEST_SMAA_CORNERS=reference shows its look].
 constexpr std::array<std::array<float, 4>, 4> SMAA_PRESETS = {{
     {0.15f, 4.f, 0.f, 25.f},
     {0.1f, 8.f, 0.f, 25.f},
     {0.1f, 16.f, 8.f, 25.f},
     {0.05f, 32.f, 16.f, 25.f},
 }};
-// CMAA2's presets' edge thresholds, low to ultra.
+// CMAA2's presets' edge thresholds, low to ultra [REF: cmaa2/CMAA2.hlsl:140-146 CMAA2_STATIC_QUALITY_PRESET 0-3].
 constexpr std::array<float, 4> CMAA2_THRESHOLDS = {0.15f, 0.1f, 0.07f, 0.05f};
 constexpr UINT UAV_COUNT = 8;  // CMAA2's u0-u7
 constexpr UINT SRV_COUNT = 8;  // TAA's resolve, DLAA's Debug View: t0-t7
 
 struct DeviceObjects {
   ComPtr<ID3D11Device> device;
+  bool late_scene_draws = false;  // seen on this device: the upscaler's place is the tone mapper's own read (OnLateSceneDraw)
   ComPtr<ID3D11Buffer> settings;
   ComPtr<ID3D11SamplerState> linear_clamp;
   ComPtr<ID3D11SamplerState> point_clamp;
@@ -380,6 +385,7 @@ struct ExposurePoints {
   ComPtr<ID3D11ShaderResourceView> texture;
   ComPtr<ID3D11Buffer> constants;
   uint64_t frame = UINT64_MAX;
+  bool drawn = false;  // by the game's own points pass, or constants; else what the tone mapper had bound (ReplaceScene)
 
   [[nodiscard]] bool Known() const { return texture || constants; }
 };
@@ -406,7 +412,9 @@ struct Runtime {
   std::array<float, 2> jitter = {};        // pixels, x right, y up
   UINT render_width = 0;                   // DLSS: the 3D image's size (else the display's)
   UINT render_height = 0;
-  uint64_t camera_frame = UINT64_MAX;      // the frame `camera` and `scene_depth` are from (a sun light draw's)
+  // The frame `camera` is from: its first sight at the game's AO pass or a sun light draw (NoteCamera), under every watching
+  // method and any sample count; `scene_depth` only from a one-sample sun light draw under a temporal method.
+  uint64_t camera_frame = UINT64_MAX;
   uint64_t msaa_frame = UINT64_MAX;        // the last frame a sun light draw's depth was the game's MSAA (GameMsaa)
   uint64_t tonemapped_frame = UINT64_MAX;
   // The frame whose 3D part is over: at the upscaler's place before the tone mapper (EvaluateScene), else with the tone
@@ -426,7 +434,8 @@ struct Runtime {
   ComPtr<ID3D11ShaderResourceView> reader_view;
   uint64_t scene_seen_frame = UINT64_MAX;
   bool scene_waits = false;
-  uint32_t size_asks = 0;  // requests for NGX's render sizes without an answer (NGX_SIZE_ASKS)
+  uint32_t size_asks = 0;  // requests of this set the helper answered without NGX's render sizes (NGX_SIZE_ASKS)
+  bool logged_no_mode_size = false;  // NGX has no size for the picked mode (until it has one)
   // The exposure's points: the last noted and those before; the tone mapper drew and none were noted (AutoExposure then).
   std::array<ExposurePoints, 2> points;
   bool no_points = false;
@@ -440,8 +449,8 @@ struct Runtime {
   camera_cut::Tracker cut_tracker;
   std::chrono::steady_clock::time_point last_camera_time;
   bool logged_cut = false;
-  // The main view's projection _m11 at its last sun light draw, under any method and sample count (MainFocalPixels);
-  // apart from `camera`, which stays TAA's (one sample, a temporal method).
+  // The main view's projection _m11 at its last sun light draw, under any watching method and sample count (MainFocalPixels);
+  // kept over frames without one.
   float focal_projection = 0.f;
   std::vector<Upload> uploads;
   ID3D11Buffer* main_camera = nullptr;  // the main view's camera buffer at its last sun light draw (an identity: not held)
@@ -569,6 +578,7 @@ inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
       runtime.logged_camera = true;
     }
   }
+  upload->frame = runtime.frame;
   auto& camera = upload->camera;
   std::copy_n(c.begin() + VIEW_PROJECTION * 4, 16, camera.view_projection.begin());
   camera.position = {reg(0, 0), reg(0, 1), reg(0, 2)};
@@ -630,6 +640,7 @@ inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
 
 inline void OnMapBufferRegion(reshade::api::device* device, reshade::api::resource resource, uint64_t offset, uint64_t,
                               reshade::api::map_access access, void** data) {
+  reflex::internal::OnFrameCall(device);
   if (!camera_watched.load(std::memory_order_relaxed) || access == reshade::api::map_access::read_only || offset != 0
       || data == nullptr || *data == nullptr) {
     return;
@@ -653,6 +664,7 @@ inline void OnUnmapBufferRegion(reshade::api::device*, reshade::api::resource re
 // UpdateSubresource: the main camera's uploaded jittered instead (true: the game's update skipped).
 inline bool OnUpdateBufferRegion(reshade::api::device* device, const void* data, reshade::api::resource resource,
                                  uint64_t offset, uint64_t size) {
+  reflex::internal::OnFrameCall(device);
   if (!camera_watched.load(std::memory_order_relaxed) || data == nullptr || offset != 0) return false;
   if (device->get_api() != reshade::api::device_api::d3d11) return false;
   auto* buffer = reinterpret_cast<ID3D11Buffer*>(resource.handle);
@@ -673,6 +685,7 @@ inline bool OnUpdateBufferRegion(reshade::api::device* device, const void* data,
 
 inline void OnBindViewports(reshade::api::command_list* cmd_list, uint32_t first, uint32_t count,
                             const reshade::api::viewport* viewports) {
+  reflex::internal::OnFrameCall(cmd_list);
   const bool scaled_frame = scaling.load(std::memory_order_relaxed);
   if ((!scaled_frame && !lod_biased.load(std::memory_order_relaxed)) || count == 0 || count > 16) {
     main_view.store(false, std::memory_order_relaxed);
@@ -968,7 +981,8 @@ inline void NoteCamera(const Camera& camera) {
     };
     previous_pose = pose_of(runtime.camera);
     pose = pose_of(camera);
-    measure = camera_cut::Test(previous_pose, pose, seconds, camera_cut::move_limit.load(std::memory_order_relaxed), &runtime.cut_tracker);
+    measure = camera_cut::Test(previous_pose, pose, seconds, camera_cut::move_limit.load(std::memory_order_relaxed),
+                               &runtime.cut_tracker);
     if (frame_trace::Tracing()) {
       frame_trace::Mark(std::format("camera: moved {:.3f}, turned {:.3f} degrees, cut {}", measure.move,
                                     measure.turn_degrees, (measure.cut ? "yes" : "no")));
@@ -1178,7 +1192,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
 
 // The game's copy of the kept channel 4 (Attila's AO pass reads a copy of the depth-stencil buffer made just before it):
 // its destination this frame, for TraceGuides.
-inline bool OnCopyResource(reshade::api::command_list* /*cmd_list*/, reshade::api::resource source, reshade::api::resource dest) {
+inline bool OnCopyResource(reshade::api::command_list* cmd_list, reshade::api::resource source, reshade::api::resource dest) {
+  reflex::internal::OnFrameCall(cmd_list);
   const uintptr_t kept = kept_depth.load(std::memory_order_relaxed);
   if (kept != 0 && source.handle == kept) {
     depth_copy.store(dest.handle, std::memory_order_relaxed);
@@ -1629,12 +1644,17 @@ inline bool WantsExposure(const Settings& settings) {
 // The set shared with the helper for the frame's settings; false: not available (yet).
 inline bool PrepareBridge(ID3D11Device* device) {
   const auto& settings = runtime.settings;
-  return dlaa_bridge::Prepare(
+  const bool prepared = dlaa_bridge::Prepare(
       device, runtime.objects.width, runtime.objects.height,
       settings.ray_reconstruction || settings.ray_traced_guides || settings.trace_guides, settings.ray_tracing,
       frame_generation::Format(), settings.ray_traced_reflections, UpscalerOf(settings.method), settings.frame_backend, 0u,
       settings.ray_reconstruction && settings.reflection_distance_hint,
       {.exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points});
+  // A new set (its fence not used yet; another display size or device makes one too): NGX's sizes may be asked for again.
+  if (prepared && dlaa_bridge::bridge.value == 0) {
+    runtime.size_asks = 0;
+  }
+  return prepared;
 }
 
 // The Debug View's Warp Error: the frame's input for the next frame's, in a copy made and kept while that view is on (its
@@ -1729,13 +1749,23 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       .preset = runtime.settings.dlaa_preset,
   };
   dlaa_bridge::bridge.color_square_root = input.square_root;
+  static const bool smaa_reference_corners = [] {
+    std::array<char, 16> value = {};
+    const DWORD length =
+        GetEnvironmentVariableA("RENODX_TW_TEST_SMAA_CORNERS", value.data(), static_cast<DWORD>(value.size()));
+    return std::string_view(value.data(), (length < value.size() ? length : 0)) == "reference";
+  }();
   const ShaderSettings settings = {
       .metrics = Metrics(objects.width, objects.height),
       .smaa_threshold = SMAA_PRESETS[quality][0],
       .smaa_search_steps = SMAA_PRESETS[quality][1],
       .smaa_search_steps_diag = SMAA_PRESETS[quality][2],
-      .smaa_corner_rounding = SMAA_PRESETS[quality][3],
+      // RENODX_TW_TEST_SMAA_CORNERS=reference (a test switch for ATN's look list, R-692 / R-840; unset as players get it):
+      // Low and Medium without corner rounding, as the reference presets (rounding 100: SMAADetect*CornerPattern's factor
+      // stays 1, the weights of SMAA_DISABLE_CORNER_DETECTION, smaa/SMAA.hlsl:1108-1111).
+      .smaa_corner_rounding = ((smaa_reference_corners && quality < 2) ? 100.f : SMAA_PRESETS[quality][3]),
       .cmaa2_edge_threshold = CMAA2_THRESHOLDS[quality],
+      // [REF: cmaa2/CMAA2.hlsl:151-156, CMAA2_EXTRA_SHARPNESS 1 / 0]
       .cmaa2_local_contrast = (sharp ? 0.15f : 0.1f),
       .cmaa2_simple_shape_blur = (sharp ? 0.07f : 0.1f),
       // aa.hlsli AaFrameLinear at 1. Settings::linear_frame (ours, ATN's word 11-26, aaf_'s 4K table): presets K / L / M
@@ -1955,8 +1985,8 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
 // helper's traces read this frame's motion, not the last one's (gbf_ F5; the AA pass writes it again later, with what was
 // drawn since, for the upscaler). aa_dlaa_prepare with its motion target alone (the colour and depth targets unbound:
 // their writes dropped), the cameras as MotionView takes them: the sun light draws' once they ran this frame, else the
-// main view's buffer's last upload (a trace at the game's AO pass, before them). History as the AA pass's without its
-// camera cut test (made there): a cut frame keeps its camera's motion, off the screen where it jumped.
+// main view's buffer's last upload (a trace at the game's AO pass, before them). History as the AA pass's, but not started
+// again at a camera cut (known by then: NoteCamera): a cut frame keeps its camera's motion, off the screen where it jumped.
 // WriteMotion: that pass from `depth` (the scene's: a depth-stencil buffer at the display's size) and this frame's object
 // motion so far into `motion` (the bridge's, or RewriteGuides' water motion); false: not written. With runtime.mutex held.
 inline bool WriteMotion(ID3D11DeviceContext* native, ID3D11Texture2D* depth, ID3D11UnorderedAccessView* motion) {
@@ -2114,8 +2144,8 @@ inline bool BeforeToneMap(const Settings& settings) {
          && (!settings.stretched_debug_view || settings.render_scale >= 0.9989469f);
 }
 
-// The feature whose render sizes DLSS's modes take, and how many frames its sizes are asked for before the picked share is
-// drawn instead [OURS: a helper that never answers them would else keep the upscaler off].
+// The feature whose render sizes DLSS's modes take, and how many answers without its sizes a set gets before the picked share
+// is drawn instead [OURS: a helper that never gives them would else keep the upscaler off].
 inline dlaa_bridge::RenderSizesFeature NgxSizesFeature(const Settings& settings) {
   return (settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused) ? dlaa_bridge::RENDER_SIZES_RR : dlaa_bridge::RENDER_SIZES_DLSS;
 }
@@ -2154,7 +2184,9 @@ inline void EvaluateScene(ID3D11DeviceContext* native, ID3D11Texture2D* scene, I
         && runtime.size_asks < NGX_SIZE_ASKS && dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings)).empty()) {
       // Both features' at once: Ray Reconstruction's are known before it is first turned on.
       dlaa_bridge::AskRenderSizes(native, (1u << dlaa_bridge::RENDER_SIZES_DLSS) | (1u << dlaa_bridge::RENDER_SIZES_RR));
-      if (++runtime.size_asks == NGX_SIZE_ASKS) {
+      // Not while the helper still opens (no answer: seconds to minutes after a driver update; the sizes come with it).
+      if (!dlaa_bridge::Opening() && dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings)).empty()
+          && ++runtime.size_asks == NGX_SIZE_ASKS) {
         renodx::utils::log::w("[Total War] Anti-aliasing: NGX gave no render sizes: the picked share of the display is drawn.");
       }
     }
@@ -2219,12 +2251,12 @@ constexpr bool IsRgba16(DXGI_FORMAT format) {
 }
 
 // The points the next frame's tone mapper reads (ExposurePoints), once a frame each (a later note in a frame: that one's).
-inline void NotePoints(ComPtr<ID3D11ShaderResourceView> texture, ComPtr<ID3D11Buffer> constants) {
+inline void NotePoints(ComPtr<ID3D11ShaderResourceView> texture, ComPtr<ID3D11Buffer> constants, bool drawn) {
   auto& points = runtime.points;
   if (points[0].frame != runtime.frame) {
     std::swap(points[0], points[1]);
   }
-  points[0] = {.texture = std::move(texture), .constants = std::move(constants), .frame = runtime.frame};
+  points[0] = {.texture = std::move(texture), .constants = std::move(constants), .frame = runtime.frame, .drawn = drawn};
   runtime.no_points = false;
 }
 
@@ -2244,7 +2276,7 @@ constexpr auto OnPointsDraw = []<typename Context>(Context& command) -> renodx::
     ComPtr<ID3D11Resource> held;
     if (noted.texture) noted.texture->GetResource(held.GetAddressOf());
     if (held == resource) {
-      NotePoints(noted.texture, nullptr);
+      NotePoints(noted.texture, nullptr, true);
       return {};
     }
   }
@@ -2252,7 +2284,7 @@ constexpr auto OnPointsDraw = []<typename Context>(Context& command) -> renodx::
   native->GetDevice(device.GetAddressOf());
   ComPtr<ID3D11ShaderResourceView> view;
   if (SUCCEEDED(device->CreateShaderResourceView(resource.Get(), nullptr, view.GetAddressOf()))) {
-    NotePoints(view, nullptr);
+    NotePoints(view, nullptr, true);
   }
   return {};
 };
@@ -2280,22 +2312,34 @@ inline bool ReplaceScene(ID3D11DeviceContext* native, const SceneReader& reader)
   if (reader.constant_points && exposure_wanted.load(std::memory_order_relaxed)) {
     ComPtr<ID3D11Buffer> constants;
     native->PSGetConstantBuffers(1, 1, constants.GetAddressOf());
-    if (constants) NotePoints(nullptr, constants);
+    if (constants) NotePoints(nullptr, constants, true);
   }
   if (runtime.scene_end_frame != runtime.frame) {
+    // The engine still draws into it after this reader: the game's own scene here, below 100% its corner by the reader's share.
+    if (runtime.objects.late_scene_draws && !reader.tone_mapper) return false;
     EvaluateScene(native, scene.Get(), view.Get());
   }
-  // The exposure given is the one this tone mapper multiplies by (the two textures' turns were read from traces).
-  if (reader.points_slot && runtime.upscaler_input && runtime.upscaler_input->exposure && !runtime.logged_points) {
+  if (reader.points_slot && exposure_wanted.load(std::memory_order_relaxed)) {
     ComPtr<ID3D11ShaderResourceView> points;
     native->PSGetShaderResources(*reader.points_slot, 1, points.GetAddressOf());
     ComPtr<ID3D11Resource> read;
     if (points) points->GetResource(read.GetAddressOf());
-    ComPtr<ID3D11Resource> given;
-    if (const auto& noted = FramePoints().texture; noted) noted->GetResource(given.GetAddressOf());
-    if (read != given) {
-      renodx::utils::log::w("[Total War] Anti-aliasing: the tone mapper reads other black and white points than the upscaler's exposure came from.");
-      runtime.logged_points = true;
+    // The exposure given is the one this tone mapper multiplies by (the two textures' turns were read from traces).
+    if (const auto& noted = FramePoints();
+        noted.drawn && runtime.upscaler_input && runtime.upscaler_input->exposure && !runtime.logged_points) {
+      ComPtr<ID3D11Resource> given;
+      if (noted.texture) noted.texture->GetResource(given.GetAddressOf());
+      if (read != given) {
+        renodx::utils::log::w("[Total War] Anti-aliasing: the tone mapper reads other black and white points than the upscaler's exposure came from.");
+        runtime.logged_points = true;
+      }
+    }
+    // No points pass drew this frame (some frames clear its texture instead): the next frame's exposure from what is read now.
+    ComPtr<ID3D11Texture2D> texture;
+    D3D11_TEXTURE2D_DESC points_desc = {};
+    if (read && SUCCEEDED(read.As(&texture))) texture->GetDesc(&points_desc);
+    if (runtime.points[0].frame != runtime.frame && points_desc.Width == 1 && points_desc.Height == 1) {
+      NotePoints(points, nullptr, false);
     }
   }
   if (!runtime.scene_replaced || runtime.scene.Get() != scene.Get()) return false;
@@ -2314,6 +2358,32 @@ inline bool ReplaceScene(ID3D11DeviceContext* native, const SceneReader& reader)
   }
   return true;
 }
+
+// A draw of the engine's 3D UI layer (SceneReaders::late_draws) into the lit scene after the upscaler took it: it is missing
+// in this frame's result, so from the next frame on the upscaler runs at the tone mapper's own read, with the layer in the
+// scene. [OURS: NVIDIA has the UI after the upscaler; the engine draws this layer into the lit scene with the scene's
+// depth, so it is upscaled with it, as before this change.]
+constexpr auto OnLateSceneDraw = []<typename T, typename Context>(
+                                     Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!before_tone_map.load(std::memory_order_relaxed)) return {};
+  auto* native = ImmediateContext(command.cmd_list);
+  if (native == nullptr) return {};
+  ComPtr<ID3D11RenderTargetView> target;
+  native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+  if (!target) return {};
+  ComPtr<ID3D11Resource> resource;
+  target->GetResource(resource.GetAddressOf());
+  const std::unique_lock lock(runtime.mutex);
+  if (runtime.objects.late_scene_draws || runtime.scene_end_frame != runtime.frame || runtime.tonemapped_frame == runtime.frame
+      || runtime.scene != resource) {
+    return {};
+  }
+  runtime.objects.late_scene_draws = true;
+  renodx::utils::log::i(std::format("[Total War] Anti-aliasing: the game draws into the scene after its first reader (shader "
+                                    "0x{:08X}): the upscaler runs at the tone mapper from the next frame on.",
+                                    command.template GetCallbackData<T>()));
+  return {};
+};
 
 // A draw or dispatch of a scene reader (InstallSceneReaders). The game's view goes back at finalize: also when a later
 // callback leaves the draw out (a bypass runs no post callback).
@@ -2506,6 +2576,12 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
     sizes_known = !sizes.empty() || runtime.size_asks >= internal::NGX_SIZE_ASKS;
     if (!sizes.empty() && sizes[*settings.dlss_mode].width != 0) {
       wanted = {sizes[*settings.dlss_mode].width, sizes[*settings.dlss_mode].height};
+      runtime.logged_no_mode_size = false;
+    } else if (!sizes.empty() && !std::exchange(runtime.logged_no_mode_size, true)) {
+      // [NV: DLSS Programming Guide 310.9.16 3.2.1: a mode without a size is not offered.] [OURS: the row cannot grey one
+      // entry, so it is said here and the mode's own share is drawn, never another mode's size.]
+      renodx::utils::log::w(std::format("[Total War] Anti-aliasing: NVIDIA has no size for this DLSS mode at {} x {}: {} x {} is drawn.",
+                                        display_size[0], display_size[1], wanted[0], wanted[1]));
     }
   }
   // After the tone mapper: below 100% once the upscaler ran last frame (a frame without it, a menu, ends the scaling:
@@ -2556,6 +2632,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
     runtime.uploads.clear();
     runtime.focal_projection = 0.f;
   }
+  // A buffer that has not held the main view's camera for so long is let go [OURS: the game uploads its camera each frame].
+  constexpr uint64_t UPLOAD_FRAMES = 120;
+  std::erase_if(runtime.uploads, [&runtime](const internal::Upload& upload) { return upload.frame + UPLOAD_FRAMES < runtime.frame; });
 }
 
 // The camera uploads watched and the sun light draws' depth noted (`draws`: the addon's, kept while installed); the
@@ -2624,6 +2703,11 @@ inline void InstallSceneReaders(const SceneReaders& scene_readers) {
     renodx::utils::command_action::Register(
         internal::OnPointsDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
+  for (const uint32_t& hash : scene_readers.late_draws) {
+    renodx::utils::command_action::Register(
+        internal::OnLateSceneDraw,
+        {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &hash);
+  }
 }
 
 inline void Uninstall() {
@@ -2631,6 +2715,7 @@ inline void Uninstall() {
   renodx::utils::command_action::Unregister(internal::OnFullDepthDraw);
   renodx::utils::command_action::Unregister(internal::OnSceneRead);
   renodx::utils::command_action::Unregister(internal::OnPointsDraw);
+  renodx::utils::command_action::Unregister(internal::OnLateSceneDraw);
   reshade::unregister_event<reshade::addon_event::map_buffer_region>(internal::OnMapBufferRegion);
   reshade::unregister_event<reshade::addon_event::unmap_buffer_region>(internal::OnUnmapBufferRegion);
   reshade::unregister_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateBufferRegion);

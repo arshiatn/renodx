@@ -186,6 +186,8 @@ struct PrepareOptions {
 };
 
 // An evaluation's optional inputs (each default as before them).
+// Their exposure fields: the exposure with every evaluation, or with none (a change between the two makes DLSS's feature
+// again).
 struct EvaluateOptions {
   uint32_t extra_written = 0;  // bits of RR_EXTRA_*: written for this evaluation (Ray Reconstruction's, FSR's colour before)
   float exposure = 0.f;        // DLSS's for presets J / K (0: its AutoExposure; 1 for a display-referred input)
@@ -1883,14 +1885,15 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
     shared->fsr_sharpness = options.fsr_sharpness;
   });
   bridge.hit_distance_written = false;
-  // Asked for and refused (helpers 108 on: Pharaoh's folder had no nvngx_dlssd.dll, its rays went raw into plain DLSS):
-  // the rays denoise and shadow as without it. A helper's answer comes with the request or, steady, before the next.
+  // Asked for and refused (Pharaoh's folder had no nvngx_dlssd.dll; a size, preset or evaluation NVIDIA does not take): the
+  // rays denoise and shadow as without it (raw into plain DLSS otherwise). A helper's answer comes with the request or,
+  // steady, before the next; its status begins with the reason.
   const bool refused = ray_reconstruction != nullptr && bridge.shared != nullptr && bridge.shared->rr_refused != 0;
   if (refused != bridge.rr_refused) {
     bridge.rr_refused = refused;
     if (refused) {
-      renodx::utils::log::w("[Total War] Ray Reconstruction didn't start (nvngx_dlssd.dll next to nvngx_dlss.dll?): DLSS runs without it, "
-                            "the rays denoised as without it.");
+      renodx::utils::log::w("[Total War] Ray Reconstruction does not run (", bridge.status,
+                            "): DLSS runs without it, the rays denoised as without it.");
     }
   }
   bridge.reconstructing = evaluated && ray_reconstruction != nullptr && bridge.guides && !refused;
