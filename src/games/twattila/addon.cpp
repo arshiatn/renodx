@@ -2374,7 +2374,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     campaign_frames.fetch_sub(1, std::memory_order_relaxed);
   }
   // FSR's view-space unit (Shared::metres_per_unit), as Warhammer III's: a campaign unit is 1 / campaign_metre metres.
-  twattila::dlaa_bridge::bridge.metres_per_unit = 1.f / twattila::rt_scene::internal::RangeScale();
+  twattila::dlaa_bridge::bridge.metres_per_unit = 1.f / twattila::rt_scene::RangeScale();
   twattila::light_bounce::Update(swapchain, twattila::lighting_settings::LightBounceSliders(shader_injection));
   twattila::particle_layer::Update(swapchain);
   // Before any setting is read this frame: DLSS never starts on another vendor's GPU, a saved DLSS or a preset's is XeSS
@@ -4739,6 +4739,12 @@ bool AttachAddon() {
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
                                               "DrawRecordingColourB", "DrawRecordingFamilies", "AnimationRowsWorkers", "ParallelInstanceFill",
                                               "FillWithDrawRecording", "ParallelEffectSpawns", "CachedParticleCount"});
+  // Water Caustics saved at its old default (1, the RT / PT presets' too), under a revision of its own: 0.5 since. Any
+  // other saved value is a choice and stays.
+  twattila::graphics_page::ClearSavedRows(1, {"WaterCaustics"}, "WaterCausticsRevision", [](const std::string& preset) {
+    float saved = 0.f;
+    return reshade::get_config_value(nullptr, preset.c_str(), "WaterCaustics", saved) && saved != 1.f;
+  });
   if constexpr (ATTILA64) {
     twattila::graphics_page::ClearSavedRows(1, {"FewerConstantUploads"}, "Attila64SettingsRevision");
     twattila::graphics_page::ClearSavedRows(2, {"EffectsOnAllCores", "KeepRenderCoreFree"}, "Attila64SettingsRevision");
@@ -4837,7 +4843,7 @@ bool AttachAddon() {
   twattila::water_effects::water_shaders = WATER_SHADERS;
   renodx::utils::pipeline::RegisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   twattila::grass_fade::Install(GRASS_FADE_SHADERS);
-  // The AO pass before the ray tracing (its multiply after the pass's own output), both before the Light Bounce (it
+  // The AO pass before the ray tracing (the rays' AO goes over the pass's own output), both before the Light Bounce (it
   // draws the sun draws itself: no callback after it runs).
   // Sky Light Through Openings (64-bit) copies the ambient cube at the sun draws.
   twattila::ao_pass::Install(AO_DRAWS, &shader_injection, sizeof(shader_injection),

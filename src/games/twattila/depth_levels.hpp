@@ -21,7 +21,7 @@
 
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
-#include "./bound_slots.hpp"
+#include "./compute_bindings.hpp"
 
 // Ambient occlusion Depth Levels for the Visibility Bitmask's passes of every Total War game: the AO's depth at 1/2 to
 // 1/32 of its size (depth_levels.cs_5_0.hlsl, one dispatch a level), bound by the caller at SLOT for its pass, where
@@ -151,13 +151,7 @@ inline ComPtr<ID3D11ShaderResourceView> Build(ID3D11DeviceContext* context, ID3D
   }
   if (!objects.view) return nullptr;
 
-  ComPtr<ID3D11ComputeShader> game_shader;
-  context->CSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
-  BoundSlots<ID3D11ShaderResourceView, 2> game_views;
-  context->CSGetShaderResources(0, static_cast<UINT>(game_views.size()), game_views.data());
-  ComPtr<ID3D11UnorderedAccessView> game_write;
-  context->CSGetUnorderedAccessViews(0, 1, game_write.GetAddressOf());
-
+  const ComputeBindings<2, 0> game_bindings(context);
   context->CSSetShader(objects.shader.Get(), nullptr, 0);
   D3D11_TEXTURE2D_DESC levels_desc = {};
   objects.texture->GetDesc(&levels_desc);
@@ -172,10 +166,6 @@ inline ComPtr<ID3D11ShaderResourceView> Build(ID3D11DeviceContext* context, ID3D
     const UINT height = std::max(1u, used_levels[1] >> level);
     context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
   }
-
-  context->CSSetShader(game_shader.Get(), nullptr, 0);
-  context->CSSetUnorderedAccessViews(0, 1, game_write.GetAddressOf(), nullptr);
-  context->CSSetShaderResources(0, static_cast<UINT>(game_views.size()), game_views.data());
   return objects.view;
 }
 

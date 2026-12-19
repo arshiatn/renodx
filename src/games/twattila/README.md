@@ -1989,7 +1989,7 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
     depth (inverse view-projection), then one compute pass (rt_trace.cs_6_5, inline ray queries): one ray toward the
     sun, and cosine-weighted rays over the range for ambient occlusion.
   - Sun visibility joins the screen-space shadows (the darker of both, at t49; also with Screen-Space Shadows off).
-    Ambient occlusion multiplies the game's (it needs the game's SSAO on).
+    Ambient occlusion takes the game's place (it needs the game's SSAO on: it is written into that pass's target).
 - GPU test (tools\tw\warp_tests\dlaa\rt_bridge_test.cpp, 32-bit through the helper): a square's shadow on the ground
   0, open ground 1, the square's top 1, ambient visibility beside the square 0.87, open ground 1.
 - Memory: the addon's vertex texture and stream output buffer 64 MB each (VRAM; D3D11 default resources are outside
