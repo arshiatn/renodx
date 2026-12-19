@@ -51,10 +51,11 @@ $notReadable = '[Total War] 64-bit Attila: game code not readable at the first p
 $noPlugin = '[Total War] 64-bit Attila: engine plugin not installed, rows offered 0x0'
 $notLoaded = '[Total War] 64-bit Attila: engine plugin in plugins\ but not loaded (attila64_log.txt says why), rows offered 0x0'
 $switchedOff = '[Total War] 64-bit Attila: engine plugin not loaded: plugins switched off (ATTILA_NO_PLUGINS / ATTILA_PLAIN), rows offered 0x0'
-# frame_capture (R-2311c): its skips and failures never; its draw only where a case allows it (a read-back).
+# utils' 8-bit draw of an upgraded copy (R-2335): its failure never; the draw only where a case allows it (a read-back).
+$eightBitDraw = 'utils::resource::upgrade::DrawToEightBit(r16g16b16a16_float => r8g8b8a8_unorm)'
 $forbidden = @('has no upgrade', 'leaves it alone', 'not readable at the first present', 'was not unregistered',
                'did not leave the add-on within 1 s', 'callback failed', 'another add-on holds', 'Engine Performance Fix loaded',
-               'frame_capture: left a', 'frame_capture: copy failed', 'frame_capture: 16-bit frame copied')
+               'utils::resource::upgrade::DrawToEightBit(failed', $eightBitDraw)
 # The color space every effect runtime reports, per output.
 $colorSpaces = @{ 0 = 'hdr10_st2084'; 1 = 'extended_srgb_linear'; 2 = 'srgb_nonlinear' }
 $encodings = @{ hdr10 = 0; scrgb = 1; sdr = 2 }
@@ -533,18 +534,17 @@ foreach ($image in 'image_none', 'image_badmagic', 'image_table') {
   $table[$image] = @{ addon = 'current'; args = "d3d11 fixed upgraded $image"; encoding = 0; lines = @($identity, $notReadable) + $upgraded; allow = @('not readable at the first present'); forbid = @('game code mapped') }
 }
 # R-2267: the loader's test picture (ATTILA_TEST_SHOTS) at present 3: its picture read back through an RGBA8 staging
-# texture before the copy into buffer 0. R-2311c: under the add-on twattila/frame_capture.hpp does that copy (the
-# picture's RGBA16F clone drawn into an 8-bit target; utils::resource::upgrade::OnCopyResource dropped it, and the
-# read-back came back all zero), so it is kept in every output, each byte within 1 of loader_shot_plain's (no add-on:
-# the game's own bytes; that case runs first, its loader_readback.raw is kept). All: zz_capture's
-# RENODX_CAPTURE_LOADER_SHOTS frame at that present, loadershot_1_00003.raw = its capture_00003.raw.
+# texture before the copy into buffer 0. R-2335: under the add-on utils::resource::upgrade::OnCopyResource draws the
+# picture's RGBA16F clone into an 8-bit texture for that copy (it dropped the copy before, and the read-back came back
+# all zero), so it is kept in every output, each byte within 1 of loader_shot_plain's (no add-on: the game's own bytes;
+# that case runs first, its loader_readback.raw is kept). All: zz_capture's RENODX_CAPTURE_LOADER_SHOTS frame at that
+# present, loadershot_1_00003.raw = its capture_00003.raw.
 $loaderShot = 'zz_capture: loader picture 1 at present 3'
-$frameCaptured = 'frame_capture: 16-bit frame copied into an 8-bit texture (upgraded texture, format 10 -> 28)'
 $table['loader_shot_plain'] = @{ addon = 'none'; args = 'd3d11 fixed plain loader_shot_kept'; encoding = 0; loader_shots = '1'; lines = @($loaderShot) }
 foreach ($encoding in 'hdr10', 'scrgb', 'sdr') {
   $table["loader_shot_$encoding"] = @{ addon = 'current'; args = 'd3d11 fixed upgraded loader_shot_kept'; encoding = $encodings[$encoding]
-                                       loader_shots = '1'; readback = 'loader_shot_plain'; allow = @('frame_capture: 16-bit frame copied')
-                                       lines = $table["${encoding}_fixed"].lines + @($loaderShot, $frameCaptured) }
+                                       loader_shots = '1'; readback = 'loader_shot_plain'; allow = @($eightBitDraw)
+                                       lines = $table["${encoding}_fixed"].lines + @($loaderShot, $eightBitDraw) }
 }
 $Cases = @($Cases | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 if ($Cases.Count -eq 0) { $Cases = @($table.Keys | Where-Object { $_ -ne 'C2_scrgb_1320' }) }

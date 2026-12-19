@@ -11,9 +11,9 @@
 // RENODX_CAPTURE_LOADER_SHOTS=1: also the present after each read-back of the loader's picture (the resource the app
 // copies into the swap chain's buffer) into a CPU-readable texture, as loadershot_<n>_<present>.raw, n counted from 1.
 // The 64-bit loader takes its ATTILA_TEST_SHOTS pictures that way (Sol 1.3.28 dx11_device.inc dx_test_shot, right
-// before its copy into buffer 0). Under RenoDX that read-back stayed empty until R-2311c: the picture's clone (RGBA16F)
-// does not copy into the RGBA8 texture, so utils::resource::upgrade::OnCopyResource drops the copy (R-2267);
-// twattila/frame_capture.hpp does it now. This frame is the same moment as it goes to the display.
+// before its copy into buffer 0). Under RenoDX that read-back stayed empty until R-2335: the picture's clone (RGBA16F)
+// does not copy into the RGBA8 texture, and utils::resource::upgrade::OnCopyResource dropped the copy (R-2267); it draws
+// the clone into an 8-bit texture now (DrawToEightBit). This frame is the same moment as it goes to the display.
 
 #include <windows.h>
 
