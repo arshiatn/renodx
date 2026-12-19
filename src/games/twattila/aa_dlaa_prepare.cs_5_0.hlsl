@@ -85,7 +85,9 @@ void main(uint2 pixel : SV_DispatchThreadID)
   // Programming Guide 310.9.16 3.6.1.1, the camera's motion from the depth: `if (PrevClipPos.w > 0)`; Donut
   // motion_vectors_ps.hlsl), not a mirrored one (w < 0) or a non-finite one (w 0).
   [branch] if (census && before.w <= 0.f) t_rw_motion_census.InterlockedAdd(4, 1u);
-  float2 motion = 0.f;
+  // precise: both sides rounded alike, so a still camera gives 0 (without it up to 3e-5 pixels on an RTX 5090, its sums fused;
+  // tw_before_tonemap B17).
+  precise float2 motion = 0.f;
   if (before.w > 0.f) motion = (before.xy / before.w - now.xy / now.w) * float2(0.5f, -0.5f) * g_aa_metrics.zw;
   [branch] if (census && any(abs(motion) > MOTION_LARGEST)) t_rw_motion_census.InterlockedAdd(8, 1u);
   if (g_dlaa_debug.x == 3.f) motion = 0.f;  // the Debug View's No Camera Motion: the objects' own alone

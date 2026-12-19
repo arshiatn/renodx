@@ -635,6 +635,7 @@ int main() {
       CHECK("B4", is_result(tone));
       aa::OnTonemapDrawn(&commands);
       float worst = 0.f;
+      float worst_stored = 0.f;
       for (UINT y = 3; y < H; y += 97) {
         for (UINT x = 5; x < W; x += 61) {
           const float at_x = std::clamp(((float(x) + 0.5f) * 0.5f) + jitters[index][0], 0.5f, 1919.5f) - 0.5f;
@@ -645,11 +646,14 @@ int main() {
           const UINT high_y = std::min(low_y + 1, 1079u);
           const float top = std::lerp(texel(low_x, low_y), texel(high_x, low_y), at_x - float(low_x));
           const float bottom = std::lerp(texel(low_x, high_y), texel(high_x, high_y), at_x - float(low_x));
-          const float expected = StoredHere(std::lerp(top, bottom, at_y - float(low_y)));
+          const float truth = std::lerp(top, bottom, at_y - float(low_y));
+          const float expected = StoredHere(truth);
           worst = std::max(worst, std::abs(pictures[index].At(x, y, 1) - expected) / expected);
+          worst_stored = std::max(worst_stored, std::abs(pictures[index].At(x, y, 1) - Stored(truth)) / Stored(truth));
         }
       }
-      std::printf("  B4: jitter %.3f %.3f: the stretch's worst relative error %.6f (bar %.6f)\n", jitters[index][0], jitters[index][1], worst, 1.f / 1024.f);
+      std::printf("  B4: jitter %.3f %.3f: the stretch's worst relative error %.6f (bar %.6f), against the truth stored toward zero %.6f\n",
+                  jitters[index][0], jitters[index][1], worst, 1.f / 1024.f, worst_stored);
       CHECK("B4", worst <= 1.f / 1024.f);
       // The next frame: the size as it was, no jitter.
       present(half);
@@ -740,8 +744,9 @@ int main() {
     CHECK("B6", bridge.color_square_root);
     const Picture rooted = {Read(output.texture.Get(), 8)};
     const float root_steps = worst_steps(rooted, tw_test::Warp(), texels);
-    std::printf("  B6: worst half-float steps: the upscaler's input %.2f (bar 0), the scene %.2f, the square root %.2f (bar 2); the root against the truth %.2f\n",
-                input_steps, scene_steps, root_steps, worst_steps(rooted, false, texels));
+    std::printf("  B6: worst half-float steps: the upscaler's input %.2f (bar 0), the scene %.2f, the square root %.2f (bar 2); the root against the truth %.2f, "
+                "against its two stores toward zero %.2f\n",
+                input_steps, scene_steps, root_steps, worst_steps(rooted, false, texels), worst_steps(rooted, true, texels));
     CHECK("B6", scene_steps <= 2.f && root_steps <= 2.f);
     answer = Result::VALUE;
   }
