@@ -157,7 +157,9 @@ static State state;
 
 // The game's sync interval at its last present (0: V-Sync off), which no event of ReShade's passes: DXGI's own Present,
 // which ReShade's proxy calls after reshade_present, hooked from the first frame the helper is asked to present. The
-// vtable slot is shared by every DXGI swap chain: `game_chain` is the game's.
+// vtable slot is shared by every DXGI swap chain: `game_chain` is the game's. A game that presents with Present1 is not
+// seen (its interval stays 0). In R.U.S.E. (D3D9) the chain is the HDR proxy's and the interval the proxy's own: the
+// game's V-Sync does not reach frame generation there, and its own hook lies below this one (ruse/addon.cpp).
 using PresentFunction = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
 constexpr size_t PRESENT_SLOT = 8;
 static PresentFunction original_present = nullptr;

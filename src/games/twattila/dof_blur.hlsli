@@ -2,7 +2,7 @@
 #define SRC_TWATTILA_DOF_BLUR_HLSLI_
 
 // The game's depth of field blurs (depth_of_field.hlsl, depth_of_field_cs.hlsl: Attila, Thrones, WARHAMMER) clip every
-// tap to 0 - 1 before averaging the HDR scene (before the tone mapper), so blurred highlights went dull. HDR keeps them
+// tap to 0 - 1 before averaging the tone mapper's HDR output, so blurred highlights went dull. HDR keeps them
 // (below 0 still cut); Rendering Mode SDR clips as the game. Include after the game's shared.h (HDR).
 
 cbuffer camera_VS_PS : register(b0)

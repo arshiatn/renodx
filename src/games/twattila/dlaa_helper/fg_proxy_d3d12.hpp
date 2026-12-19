@@ -162,7 +162,7 @@ class ProxyFrameGeneration12 {
     };
     if (!open(shared.fg_frame, IID_PPV_ARGS(frame_.GetAddressOf())) || !open(shared.fg_hudless, IID_PPV_ARGS(hudless_.GetAddressOf()))
         || !open(shared.depth, IID_PPV_ARGS(depth_.GetAddressOf())) || !open(shared.motion, IID_PPV_ARGS(motion_.GetAddressOf()))
-        || (version >= dlaa_bridge::NEXT_VERSION && shared.fg_motion != 0
+        || (version >= 36 && shared.fg_motion != 0
             && !open(shared.fg_motion, IID_PPV_ARGS(own_motion_.GetAddressOf())))
         || !open(shared.fence, IID_PPV_ARGS(fence_.GetAddressOf()))) {
       Close();
@@ -268,7 +268,7 @@ class ProxyFrameGeneration12 {
       SignalOnly(value);
       return false;
     }
-    window_.Fit();
+    window_.Fit(window_.ClientSize());
     const uint32_t frame = shared->fg_frame_index;
     // Its own GPU work not proven done on a live device: nothing is executed for this present, the game's own image shows
     // and the next present asks again (the game's GPU can be seconds behind; giving up here left frame generation off

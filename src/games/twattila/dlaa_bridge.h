@@ -15,10 +15,7 @@
 // "_done"). Handles are the helper's own (the addon duplicates them into it); 64-bit fields so both builds agree.
 namespace twattila::dlaa_bridge {
 
-constexpr uint32_t VERSION = 35;
-// version: coordinator. The version of the fields Shared has past v35's (a landing group gets one number): at the
-// landing VERSION becomes that number and every NEXT_VERSION with it. Until then no block has them.
-constexpr uint32_t NEXT_VERSION = VERSION + 1;
+constexpr uint32_t VERSION = 36;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -731,8 +728,8 @@ struct Shared {
   uint64_t rr_extra[RR_EXTRA_INPUTS] = {};
   uint32_t rr_extra_written = 0;
   // The helper's (in v25's padding; a helper before 108 leaves it 0): 1 when its last evaluation was asked for Ray
-  // Reconstruction and ran DLSS without it (RR couldn't start: no nvngx_dlssd.dll next to nvngx_dlss.dll), so nothing
-  // denoises what the rays leave for RR.
+  // Reconstruction and ran DLSS without it (RR did not start, or refused the size, the preset or the evaluation: `status`
+  // begins with its reason), so nothing denoises what the rays leave for RR.
   uint32_t rr_refused = 0;
   // The helper's (v30): the set it has open (`generation` as it opened it) and that set's fence as it last read it (at
   // each request and each second without one; all ones: none to read). The addon's watcher follows the helper's GPU work
@@ -784,7 +781,7 @@ struct Shared {
   // The addon's (in v34's padding; an older addon and the harness leave it 0: RT_SHARC_SCENE_SCALE): Radiance Cache
   // Detail, SHaRC's scene scale (its voxels' 1 / size; rt_sharc.hlsli) in a Light Bounce request.
   float rt_sharc_scene_scale = 0.f;
-  // NEXT_VERSION (R-2322). The addon's: DLSS's exposure as a 1x1 R16F texture [NV: PG 3.9 p25 "ExposureTexture", presets J
+  // v36 (R-2322). The addon's: DLSS's exposure as a 1x1 R16F texture [NV: PG 3.9 p25 "ExposureTexture", presets J
   // and K only; 3.10 p27 "the preferred method"], made and opened with the others (0: none), and whether it holds this
   // evaluation's exposure (else `dlss_exposure`, else AutoExposure). XeSS takes it too.
   uint64_t dlss_exposure_texture = 0;
@@ -811,7 +808,7 @@ constexpr float RT_SHARC_SCENE_SCALE = 35.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= NEXT_VERSION) return sizeof(Shared);
+  if (version >= 36) return sizeof(Shared);
   if (version >= 34) return offsetof(Shared, dlss_exposure_texture);
   if (version == 33) return offsetof(Shared, shot_texture);
   if (version == 32) return offsetof(Shared, metres_per_unit);
@@ -846,9 +843,10 @@ static_assert(SharedBytes(32) == offsetof(Shared, rt_di_light) + sizeof(Shared::
 static_assert(SharedBytes(33) == offsetof(Shared, rt_reflection_flags) + sizeof(uint32_t),
               "v34 starts right after v33's block in both builds");
 static_assert(SharedBytes(35) == offsetof(Shared, rt_sharc_scene_scale) + sizeof(float),
-              "NEXT_VERSION starts right after v34's and v35's block in both builds");
+              "v36 starts right after v34's and v35's block in both builds");
 static_assert(sizeof(Shared) == offsetof(Shared, render_sizes) + sizeof(Shared::render_sizes),
               "the block ends at its last field in both builds");
+static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 
 // The helper's exit codes (not in the block: no version), each end of its own (dlaa_helper/main.cpp) and the addon's
 // TerminateProcess; the addon logs them with HelperExitMeaning. Any other code is Windows' for a crash.
@@ -861,7 +859,7 @@ constexpr uint32_t HELPER_EXIT_D3D11_LOST = 5;    // its D3D11 device removed, n
 constexpr uint32_t HELPER_EXIT_REQUEST_WAIT = 6;  // its wait for requests failed
 constexpr uint32_t HELPER_EXIT_RESTART = 7;       // a GPU reset removed Streamline's devices: the addon starts a fresh one
 // A game session's fresh helpers after GPU resets (the addon's "restarts <n>" argument, n so far): past them a helper
-// stops Streamline in its own process, and DLSS Frame Generation stays off where nvngx_dlssg outlived it (fg_d3d12.hpp).
+// stops Streamline in its own process, and DLSS Frame Generation stays off once it had a device (fg_d3d12.hpp).
 constexpr uint32_t HELPER_RESTARTS = 3;
 // The rescue's first failed step (its line in the helper's log has the value).
 constexpr uint32_t HELPER_EXIT_RESCUE_GAME = 10;        // OpenProcess

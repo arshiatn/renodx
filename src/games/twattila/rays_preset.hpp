@@ -63,7 +63,7 @@ inline const Values RAYS_PRESET = {
     {"RayTracedWaterSoft", 1.f},
     {"RayTracedSpecularOcclusion", 1.f},
     {"WaterClarity", 1.f},
-    {"WaterCaustics", 1.f},
+    {"WaterCaustics", 0.5f},
     {"RayTracedFogShadows", 1.f},
     {"RayTracedPointLightShadows", 1.f},  // Warhammer III's own row
 };
