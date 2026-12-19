@@ -279,6 +279,7 @@ struct Camera {
 struct Upload {
   ID3D11Buffer* buffer = nullptr;
   ComPtr<ID3D11Buffer> held;  // the same: no later buffer gets its address, and with it its camera
+  uint64_t frame = 0;         // of its last upload (UPLOAD_FRAMES)
   Camera camera;
 };
 
@@ -382,6 +383,7 @@ struct ExposurePoints {
   ComPtr<ID3D11ShaderResourceView> texture;
   ComPtr<ID3D11Buffer> constants;
   uint64_t frame = UINT64_MAX;
+  bool drawn = false;  // by the game's own points pass, or constants; else what the tone mapper had bound (ReplaceScene)
 
   [[nodiscard]] bool Known() const { return texture || constants; }
 };
@@ -408,7 +410,9 @@ struct Runtime {
   std::array<float, 2> jitter = {};        // pixels, x right, y up
   UINT render_width = 0;                   // DLSS: the 3D image's size (else the display's)
   UINT render_height = 0;
-  uint64_t camera_frame = UINT64_MAX;      // the frame `camera` and `scene_depth` are from (a sun light draw's)
+  // The frame `camera` is from: its first sight at the game's AO pass or a sun light draw (NoteCamera), under every watching
+  // method and any sample count; `scene_depth` only from a one-sample sun light draw under a temporal method.
+  uint64_t camera_frame = UINT64_MAX;
   uint64_t msaa_frame = UINT64_MAX;        // the last frame a sun light draw's depth was the game's MSAA (GameMsaa)
   uint64_t tonemapped_frame = UINT64_MAX;
   // The frame whose 3D part is over: at the upscaler's place before the tone mapper (EvaluateScene), else with the tone
@@ -443,8 +447,8 @@ struct Runtime {
   camera_cut::Tracker cut_tracker;
   std::chrono::steady_clock::time_point last_camera_time;
   bool logged_cut = false;
-  // The main view's projection _m11 at its last sun light draw, under any method and sample count (MainFocalPixels);
-  // apart from `camera`, which stays TAA's (one sample, a temporal method).
+  // The main view's projection _m11 at its last sun light draw, under any watching method and sample count (MainFocalPixels);
+  // kept over frames without one.
   float focal_projection = 0.f;
   std::vector<Upload> uploads;
   ID3D11Buffer* main_camera = nullptr;  // the main view's camera buffer at its last sun light draw (an identity: not held)
@@ -572,6 +576,7 @@ inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
       runtime.logged_camera = true;
     }
   }
+  upload->frame = runtime.frame;
   auto& camera = upload->camera;
   std::copy_n(c.begin() + VIEW_PROJECTION * 4, 16, camera.view_projection.begin());
   camera.position = {reg(0, 0), reg(0, 1), reg(0, 2)};
@@ -974,7 +979,8 @@ inline void NoteCamera(const Camera& camera) {
     };
     previous_pose = pose_of(runtime.camera);
     pose = pose_of(camera);
-    measure = camera_cut::Test(previous_pose, pose, seconds, camera_cut::move_limit.load(std::memory_order_relaxed), &runtime.cut_tracker);
+    measure = camera_cut::Test(previous_pose, pose, seconds, camera_cut::move_limit.load(std::memory_order_relaxed),
+                               &runtime.cut_tracker);
     if (frame_trace::Tracing()) {
       frame_trace::Mark(std::format("camera: moved {:.3f}, turned {:.3f} degrees, cut {}", measure.move,
                                     measure.turn_degrees, (measure.cut ? "yes" : "no")));
@@ -1967,8 +1973,8 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
 // helper's traces read this frame's motion, not the last one's (gbf_ F5; the AA pass writes it again later, with what was
 // drawn since, for the upscaler). aa_dlaa_prepare with its motion target alone (the colour and depth targets unbound:
 // their writes dropped), the cameras as MotionView takes them: the sun light draws' once they ran this frame, else the
-// main view's buffer's last upload (a trace at the game's AO pass, before them). History as the AA pass's without its
-// camera cut test (made there): a cut frame keeps its camera's motion, off the screen where it jumped.
+// main view's buffer's last upload (a trace at the game's AO pass, before them). History as the AA pass's, but not started
+// again at a camera cut (known by then: NoteCamera): a cut frame keeps its camera's motion, off the screen where it jumped.
 // WriteMotion: that pass from `depth` (the scene's: a depth-stencil buffer at the display's size) and this frame's object
 // motion so far into `motion` (the bridge's, or RewriteGuides' water motion); false: not written. With runtime.mutex held.
 inline bool WriteMotion(ID3D11DeviceContext* native, ID3D11Texture2D* depth, ID3D11UnorderedAccessView* motion) {
@@ -2233,12 +2239,12 @@ constexpr bool IsRgba16(DXGI_FORMAT format) {
 }
 
 // The points the next frame's tone mapper reads (ExposurePoints), once a frame each (a later note in a frame: that one's).
-inline void NotePoints(ComPtr<ID3D11ShaderResourceView> texture, ComPtr<ID3D11Buffer> constants) {
+inline void NotePoints(ComPtr<ID3D11ShaderResourceView> texture, ComPtr<ID3D11Buffer> constants, bool drawn) {
   auto& points = runtime.points;
   if (points[0].frame != runtime.frame) {
     std::swap(points[0], points[1]);
   }
-  points[0] = {.texture = std::move(texture), .constants = std::move(constants), .frame = runtime.frame};
+  points[0] = {.texture = std::move(texture), .constants = std::move(constants), .frame = runtime.frame, .drawn = drawn};
   runtime.no_points = false;
 }
 
@@ -2258,7 +2264,7 @@ constexpr auto OnPointsDraw = []<typename Context>(Context& command) -> renodx::
     ComPtr<ID3D11Resource> held;
     if (noted.texture) noted.texture->GetResource(held.GetAddressOf());
     if (held == resource) {
-      NotePoints(noted.texture, nullptr);
+      NotePoints(noted.texture, nullptr, true);
       return {};
     }
   }
@@ -2266,7 +2272,7 @@ constexpr auto OnPointsDraw = []<typename Context>(Context& command) -> renodx::
   native->GetDevice(device.GetAddressOf());
   ComPtr<ID3D11ShaderResourceView> view;
   if (SUCCEEDED(device->CreateShaderResourceView(resource.Get(), nullptr, view.GetAddressOf()))) {
-    NotePoints(view, nullptr);
+    NotePoints(view, nullptr, true);
   }
   return {};
 };
@@ -2294,24 +2300,34 @@ inline bool ReplaceScene(ID3D11DeviceContext* native, const SceneReader& reader)
   if (reader.constant_points && exposure_wanted.load(std::memory_order_relaxed)) {
     ComPtr<ID3D11Buffer> constants;
     native->PSGetConstantBuffers(1, 1, constants.GetAddressOf());
-    if (constants) NotePoints(nullptr, constants);
+    if (constants) NotePoints(nullptr, constants, true);
   }
   if (runtime.scene_end_frame != runtime.frame) {
     // The engine still draws into it after this reader: the game's own scene here, below 100% its corner by the reader's share.
     if (runtime.objects.late_scene_draws && !reader.tone_mapper) return false;
     EvaluateScene(native, scene.Get(), view.Get());
   }
-  // The exposure given is the one this tone mapper multiplies by (the two textures' turns were read from traces).
-  if (reader.points_slot && runtime.upscaler_input && runtime.upscaler_input->exposure && !runtime.logged_points) {
+  if (reader.points_slot && exposure_wanted.load(std::memory_order_relaxed)) {
     ComPtr<ID3D11ShaderResourceView> points;
     native->PSGetShaderResources(*reader.points_slot, 1, points.GetAddressOf());
     ComPtr<ID3D11Resource> read;
     if (points) points->GetResource(read.GetAddressOf());
-    ComPtr<ID3D11Resource> given;
-    if (const auto& noted = FramePoints().texture; noted) noted->GetResource(given.GetAddressOf());
-    if (read != given) {
-      renodx::utils::log::w("[Total War] Anti-aliasing: the tone mapper reads other black and white points than the upscaler's exposure came from.");
-      runtime.logged_points = true;
+    // The exposure given is the one this tone mapper multiplies by (the two textures' turns were read from traces).
+    if (const auto& noted = FramePoints();
+        noted.drawn && runtime.upscaler_input && runtime.upscaler_input->exposure && !runtime.logged_points) {
+      ComPtr<ID3D11Resource> given;
+      if (noted.texture) noted.texture->GetResource(given.GetAddressOf());
+      if (read != given) {
+        renodx::utils::log::w("[Total War] Anti-aliasing: the tone mapper reads other black and white points than the upscaler's exposure came from.");
+        runtime.logged_points = true;
+      }
+    }
+    // No points pass drew this frame (some frames clear its texture instead): the next frame's exposure from what is read now.
+    ComPtr<ID3D11Texture2D> texture;
+    D3D11_TEXTURE2D_DESC points_desc = {};
+    if (read && SUCCEEDED(read.As(&texture))) texture->GetDesc(&points_desc);
+    if (runtime.points[0].frame != runtime.frame && points_desc.Width == 1 && points_desc.Height == 1) {
+      NotePoints(points, nullptr, false);
     }
   }
   if (!runtime.scene_replaced || runtime.scene.Get() != scene.Get()) return false;
@@ -2604,6 +2620,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
     runtime.uploads.clear();
     runtime.focal_projection = 0.f;
   }
+  // A buffer that has not held the main view's camera for so long is let go [OURS: the game uploads its camera each frame].
+  constexpr uint64_t UPLOAD_FRAMES = 120;
+  std::erase_if(runtime.uploads, [&runtime](const internal::Upload& upload) { return upload.frame + UPLOAD_FRAMES < runtime.frame; });
 }
 
 // The camera uploads watched and the sun light draws' depth noted (`draws`: the addon's, kept while installed); the
