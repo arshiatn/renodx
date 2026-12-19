@@ -1618,18 +1618,39 @@ void TestRaw() {
   }
   Check(split == 0 && distances == 0, "R white noise: %zu pixels of arm W hold anything but the AO alone, %zu texels of arm W-U a wrong distance (bar 0, 0)", split, distances);
 
-  // What ships under Ray Reconstruction (ao_pass.hpp Update's negative frames) is arm W: the same formulas, but fxc orders
-  // them apart (AoPointOf, the step's place), and an ulp moves a sample over a texel's or a sector's edge here and there.
-  const auto other_aos = [&](const std::vector<Texel>& seen) {
-    size_t differ = 0;
-    for (size_t i = 0; i < seen.size(); ++i) differ += seen[i][0] != white[i][0];
-    return differ;
+  // The raw pass that ships under Ray Reconstruction (ao_pass.hpp Update's negative frames) is arm W's; the game's blurs
+  // and, below Full, the upsample still follow it (arm W+b). One operation differs: arm W rounds the pixel's uv and adds a
+  // sample's offset to it, the shipped shader's `mad` rounds the two once, so a sample on a texel's edge reads the texel
+  // beside it here and there (arm W with the shipped uv line: 0 pixels differ). One slice at Strength 1: every difference
+  // is whole sectors of 32. The largest has no bar of its own: at a depth edge one sample moved to the other surface can
+  // change its whole side of the slice. The bar a row and a column: 0.1 % of the pixels, scattered evenly, puts more than
+  // 22 in one of them less than once in a million pictures; another noise changes about a third of every one.
+  struct Other {
+    size_t pixels = 0, parts = 0, row = 0, column = 0;
+    double largest = 0.0, mean = 0.0;
   };
-  const size_t shipped_white = other_aos(Raw("shipped", full, depth, -8.f));
-  const size_t next_frame = other_aos(Raw("shipped", full, depth, -9.f));
-  const size_t without = other_aos(Raw("shipped", full, depth, 8.f));
-  Check(shipped_white <= white.size() / 1000 && next_frame > white.size() / 10 && without > white.size() / 10,
-        "R the shipped shader under Ray Reconstruction: %zu pixels' AO differ from arm W's (bar 0.1 %%), %zu from the next frame's; CONTROL frame 8 without it: %zu", shipped_white, next_frame, without);
+  const auto other_aos = [&](const std::vector<Texel>& seen) {
+    Other other;
+    std::vector<size_t> rows(HEIGHT), columns(WIDTH);
+    for (size_t i = 0; i < seen.size(); ++i) {
+      const double difference = double{seen[i][0]} - white[i][0], sectors = 32.0 * std::abs(difference);
+      if (difference == 0.0) continue;
+      ++other.pixels, ++rows[i / WIDTH], ++columns[i % WIDTH];
+      other.parts += std::abs(sectors - std::round(sectors)) > 1e-4;
+      other.largest = std::max(other.largest, sectors);
+      other.mean += difference / static_cast<double>(seen.size());
+    }
+    other.row = std::ranges::max(rows), other.column = std::ranges::max(columns);
+    return other;
+  };
+  const Other shipped_white = other_aos(Raw("shipped", full, depth, -8.f));
+  const Other next_frame = other_aos(Raw("shipped", full, depth, -9.f));
+  const Other without = other_aos(Raw("shipped", full, depth, 8.f));
+  Check(shipped_white.pixels <= white.size() / 1000 && next_frame.pixels > white.size() / 10 && without.pixels > white.size() / 10,
+        "R the shipped shader under Ray Reconstruction: %zu pixels' AO differ from arm W's (bar 0.1 %%), %zu from the next frame's; CONTROL frame 8 without it: %zu", shipped_white.pixels, next_frame.pixels, without.pixels);
+  Check(shipped_white.parts == 0 && shipped_white.row <= 22 && shipped_white.column <= 22 && next_frame.row > 22 && next_frame.column > 22,
+        "R those differences: the largest %.0f sectors of 32, %zu no whole sectors (bar 0), the mean's %+.1e; at most %zu in a row and %zu in a column (bar 22), the next frame's %zu and %zu",
+        shipped_white.largest, shipped_white.parts, shipped_white.mean, shipped_white.row, shipped_white.column, next_frame.row, next_frame.column);
 }
 
 // What each arm's noise alone does to the AO's mean: the occlusion over the blocks where white noise finds any, against it.
