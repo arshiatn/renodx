@@ -1621,10 +1621,11 @@ void TestRaw() {
   // The raw pass that ships under Ray Reconstruction (ao_pass.hpp Update's negative frames) is arm W's; the game's blurs
   // and, below Full, the upsample still follow it (arm W+b). One operation differs: arm W rounds the pixel's uv and adds a
   // sample's offset to it, the shipped shader's `mad` rounds the two once, so a sample on a texel's edge reads the texel
-  // beside it here and there (arm W with the shipped uv line: 0 pixels differ). One slice at Strength 1: every difference
-  // is whole sectors of 32. The largest has no bar of its own: at a depth edge one sample moved to the other surface can
-  // change its whole side of the slice. The bar a row and a column: 0.1 % of the pixels, scattered evenly, puts more than
-  // 22 in one of them less than once in a million pictures; another noise changes about a third of every one.
+  // beside it here and there (arm W with the shipped uv line: 0 pixels differ, on WARP and on an RTX 5090 both). One slice
+  // at Strength 1: every difference is whole sectors of 32. The largest has no bar of its own: at a depth edge one sample
+  // moved to the other surface can change its whole side of the slice. The bar a row and a column: 0.1 % of the pixels,
+  // scattered evenly, puts more than 22 in one of them less than once in a million pictures; another noise changes about a
+  // third of every one.
   struct Other {
     size_t pixels = 0, parts = 0, row = 0, column = 0;
     double largest = 0.0, mean = 0.0;
