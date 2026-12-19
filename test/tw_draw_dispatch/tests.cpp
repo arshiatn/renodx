@@ -23,6 +23,9 @@
 //     never active while it acts, it would show a difference were the gate kept).
 // 11. Module slots full: the opt-in is refused with a warning and its registration undone; the module, attached to
 //     command_action without the opt-in, sends every command to RunCallbacks until a slot is free.
+// 12. The opt-in before command_action is attached is refused with a warning (first of all, while the process has no
+//     command_action block); a module refused its opt-in that sets a gate afterwards (draw_dispatch::Use does) is out of
+//     the fast dispatch's block again after its detach.
 // CONTROL: a gate that says "inactive" while its callback acts must show a difference.
 // The fast dispatch must have taken the commands it should (counted), else the comparison proves nothing.
 #include <windows.h>
@@ -313,6 +316,12 @@ int main() {
   const Shader cs2 = MakeShader("cs_5_0", 2);
   CHECK(!vs1.code.empty() && !ps3.code.empty() && !cs2.code.empty());
 
+  // 12 (first part).
+  fast::Use(DLL_PROCESS_ATTACH);
+  std::printf("12. before command_action: %zu warning (\"%s\")\n", warnings.size(), warnings.empty() ? "" : warnings.back().c_str());
+  CHECK(warnings.size() == 1u && warnings.back().find("fast dispatch off: command_action is not attached") != std::string::npos
+        && action::internal::fast_run_callbacks<action::DrawArguments> == nullptr);
+
   // Callbacks: a few per shader, one on two stages, two of them on compute; command-wide ones.
   action::Register(SCRIPTED_CALLBACK<1>, {.shader_hash = vs1.hash, .command_types = action::COMMAND_TYPE_DIRECT_DRAW});
   action::Register(SCRIPTED_CALLBACK<2>, {.shader_hash = vs1.hash, .command_types = action::COMMAND_TYPE_DRAW_INDEXED});
@@ -582,6 +591,14 @@ int main() {
   const size_t declined_full = fast_declined;
   for (int i = 0; i < 6; ++i) Command(list, static_cast<Kind>(i % 3));
   const size_t full_declined = fast_declined - declined_full;
+  // 12 (second part).
+  Hooks(false);
+  fast::SetGate(FILLER_COMMAND<0u>, {.active = [](command_list*) { return false; }});
+  const bool registered_by_gate = fast_module->active;
+  fast::ClearGate(FILLER_COMMAND<0u>);
+  fast::Use(DLL_PROCESS_DETACH);
+  std::printf("12. refused, then a gate: registered %d, after the detach %d\n", registered_by_gate, fast_module->active);
+  CHECK(registered_by_gate && !fast_module->active && fast_module->registration_count == 0u);
   fast_data->module_count = modules_before;
   Hooks(false);
   fast::Use(DLL_PROCESS_ATTACH);

@@ -184,10 +184,11 @@ struct CallbackRegistration {
 
 static thread_local uint64_t command_sequence = 0u;
 
-// Opt-in fast dispatch for this module (command_action_fast.hpp; only the Total War add-ons set it). Null: every
-// command takes RunCallbacks as before. Set: OfferOrRunCallbacks offers it each draw, indexed draw and dispatch first;
-// it returns false (before any callback ran) to leave the command to RunCallbacks, or true once it has done exactly
-// what RunCallbacks would (callbacks, replay) with the command's skip in `skip`.
+// Opt-in fast dispatch for this module (command_action_fast.hpp; set in the add-ons that call
+// twattila::draw_dispatch::Use). Null: every command takes RunCallbacks as before. Set: OfferOrRunCallbacks offers it
+// each draw, indexed draw and dispatch first; it returns false (before any callback ran) to leave the command to
+// RunCallbacks, or true once it has done exactly what RunCallbacks would (callbacks, replay) with the command's skip
+// in `skip`.
 template <typename Arguments>
 static bool (*fast_run_callbacks)(CommandContext<Arguments>* context, bool* skip) = nullptr;
 // Told whenever this module changes registrations_by_pipeline_handle or the command-wide callbacks: the fast dispatch
@@ -589,8 +590,8 @@ inline bool RunCallbacks(CommandContext<Arguments> context) {
   return true;
 }
 
-// RunCallbacks, the command offered to this module's fast dispatch first. Outside RunCallbacks: entering its frame
-// costs more than the fast dispatch does.
+// RunCallbacks, the command offered to this module's fast dispatch first. Outside RunCallbacks: the offer inside it paid
+// its stack frame on every command, 20-30 ns (measured 11-14: tools/tw/draw_redesign/design.md, drw_percmd.py).
 template <typename Arguments>
 inline bool OfferOrRunCallbacks(CommandContext<Arguments> context) {
   if (fast_run_callbacks<Arguments> != nullptr && shared.data != nullptr) {
