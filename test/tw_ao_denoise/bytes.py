@@ -2,16 +2,18 @@
 # SPDX-License-Identifier: MIT
 """The AO noise change's byte list (design D4 ao_noise, bar B6): every add-on shader the build compiles with fxc whose
 includes reach a file under src changed since --base, compiled with the build's Release flags from this tree and from
---base. Each shader named by --change (its file name, or with folders before it where add-ons share a name) must differ, every other one must be byte-equal; all the rest have the same sources
-in both. A dxc or 5_x shader that reaches a changed file is not compared here, so it fails the list. The two lists of
-SHA-256 go to --out (bytes.tsv).
+--base. Each shader named by --change (its file name, or with folders before it where add-ons share a name) must differ,
+every other one must be byte-equal; all the rest have the same sources in both. A dxc or 5_x shader that reaches a file
+whose code changed (more than its comments) is not compared here, so it fails the list. The two lists of SHA-256 go to
+--out (bytes.tsv).
 
   python -I -B bytes.py --out <scratch folder> [--base <commit>] [--change ao_bitmask.ps_5_0.hlsl,...]
 
 --base: default the branch's merge base: of the main branches on origin, the one with the fewest commits since. On a main
 branch itself that is HEAD: nothing is compared, which is no PASS (exit code 3): name the commit before the change.
---control (the must-fails). filter: one number of the shipped filter changed in this tree's copy; the gate has to name the
-filter's shaders and no others. dxc: a file of the helper's dxc shaders counted as changed; the list must not pass."""
+--control (the must-fails, with the same --change). filter: one number of the shipped filter changed in this tree's copy;
+the gate has to name the filter's shaders and no others beside --change's. dxc: a file of the helper's dxc shaders counted
+as changed; the list must not pass."""
 import argparse
 import hashlib
 import os
@@ -25,6 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.MULTILINE)
 SHADER = re.compile(r"\.([pcv]s)_(\d)_(\d|x)\.hlsl$")
+COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
 MAIN_BRANCHES = ("origin/old_1219", "origin/atn-mods", "origin/helper_ab_1201")
 DXC_FILE = "src/games/twattila/dlaa_helper/rt_scene.hlsli"
 
@@ -110,6 +113,13 @@ def main():
             return (ROOT / name).read_text(encoding="utf-8", errors="surrogateescape")
         return git("show", f"{arguments.base}:{name}").decode("utf-8", errors="surrogateescape")
 
+    def code_lines(text):
+        return None if text is None else [line.split() for line in COMMENT.sub(" ", text).splitlines() if line.strip()]
+
+    recoded = {path for path in changed if code_lines(read_tree(path)) != code_lines(read_base(path))}
+    if arguments.control == "dxc":
+        recoded.add(DXC_FILE)
+
     games = ROOT / "src" / "games"
     shaders = [path.relative_to(ROOT).as_posix() for path in games.rglob("*.hlsl")
                if SHADER.search(path.name) and not path.parent.name.startswith(".")]
@@ -125,7 +135,8 @@ def main():
             continue
         stage, major, minor = SHADER.search(path).groups()
         if int(major) >= 6 or minor == "x":
-            uncompared.append(path)
+            if sides & recoded:
+                uncompared.append(path)
             continue
         reached.append((path, stage, major, minor))
     print(f"{len(shaders)} shaders in the add-ons; {len(changed)} files changed since {arguments.base}: {', '.join(sorted(changed))}")
@@ -181,9 +192,9 @@ def main():
         print(f"{'PASS' if caught else 'FAIL'} CONTROL: a file of {len(uncompared)} dxc shaders counted as changed, the list {'passes' if passed else 'does not pass'}")
         return 0 if caught else 1
     if arguments.control:
-        names = {Path(path).name for path in differ}
-        caught = bool(differ) and names <= {"ao_denoise.ps_5_0.hlsl", "ao_denoise01.ps_5_0.hlsl"} and not failed
-        print(f"{'PASS' if caught else 'FAIL'} CONTROL: one number of the shipped filter changed, {len(differ)} shaders named")
+        names = {Path(path).name for path in unwanted}
+        caught = bool(unwanted) and names <= {"ao_denoise.ps_5_0.hlsl", "ao_denoise01.ps_5_0.hlsl"} and not failed
+        print(f"{'PASS' if caught else 'FAIL'} CONTROL: one number of the shipped filter changed, {len(unwanted)} shaders named")
         return 0 if caught else 1
     if passed and not reached and not added:
         print(f"NOTHING COMPARED: no shader reaches a file changed since {arguments.base}; name the commit before the change with --base")

@@ -43,11 +43,12 @@ if ($LASTEXITCODE -ne 0) { throw 'a wrong arm passes its test' }
 
 $bytes = Join-Path $PSScriptRoot 'bytes.py'
 $gate = Join-Path $testBuild 'bytes'
-& python -I -B $bytes "--base=$Base" --out $gate --fxc $fxc "--change=$($IntendedShaders -join ',')"
+$change = "--change=$($IntendedShaders -join ',')"
+& python -I -B $bytes "--base=$Base" --out $gate --fxc $fxc $change
 $compared = $LASTEXITCODE -ne 3
 if ($compared -and $LASTEXITCODE -ne 0) { throw 'the byte list failed' }
 foreach ($control in @('filter', 'dxc')) {
-  & python -I -B $bytes "--base=$Base" --out "${gate}_control" --fxc $fxc --control $control
+  & python -I -B $bytes "--base=$Base" --out "${gate}_control" --fxc $fxc $change --control $control
   if ($LASTEXITCODE -ne 0) { throw "the byte list did not see its control ($control)" }
 }
 if ($compared) {
