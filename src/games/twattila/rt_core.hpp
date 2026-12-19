@@ -46,6 +46,7 @@
 #include "../../utils/platform.hpp"
 #include "../../utils/settings.hpp"
 #include "../../utils/state.hpp"
+#include "./bound_slots.hpp"
 #include "./device_end.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./dxbc.hpp"
@@ -1518,22 +1519,18 @@ class BoundInput {
   BoundInput(const BoundInput&) = delete;
   BoundInput& operator=(const BoundInput&) = delete;
   ~BoundInput() {
-    for (auto* buffer : vertex_buffers) {
-      if (buffer != nullptr) buffer->Release();
-    }
     if (index_buffer != nullptr) index_buffer->Release();
   }
 
   void ReadVertexBuffers(UINT slots) {
     if (const UINT reused = std::min(slots, read_slots_); reused != 0 && StateCheck()) {
-      std::array<ID3D11Buffer*, 4> buffers = {};
+      BoundSlots<ID3D11Buffer, 4> buffers;
       std::array<UINT, 4> fresh_strides = {};
       std::array<UINT, 4> fresh_offsets = {};
       native_->IAGetVertexBuffers(0, reused, buffers.data(), fresh_strides.data(), fresh_offsets.data());
       bool same = true;
       for (UINT slot = 0; slot < reused; ++slot) {
         same = same && buffers[slot] == vertex_buffers[slot] && fresh_strides[slot] == strides[slot] && fresh_offsets[slot] == offsets[slot];
-        if (buffers[slot] != nullptr) buffers[slot]->Release();
       }
       if (!same) StateMismatch("a vertex buffer read once", shader_hash_);
     }
@@ -1557,7 +1554,7 @@ class BoundInput {
     if (buffer.Get() != index_buffer || format != index_format || offset != index_offset) StateMismatch("the index buffer read once", shader_hash_);
   }
 
-  std::array<ID3D11Buffer*, 4> vertex_buffers = {};
+  BoundSlots<ID3D11Buffer, 4> vertex_buffers;
   std::array<UINT, 4> strides = {};
   std::array<UINT, 4> offsets = {};
   ID3D11Buffer* index_buffer = nullptr;
@@ -1727,8 +1724,8 @@ inline bool PrepareDevice(ID3D11Device* device) {
 // The compute stage's bindings this module uses (t0-t1, u0-u1, b0), kept and put back.
 struct ComputeState {
   ComPtr<ID3D11ComputeShader> shader;
-  std::array<ID3D11ShaderResourceView*, 2> views = {};
-  std::array<ID3D11UnorderedAccessView*, 2> uavs = {};
+  BoundSlots<ID3D11ShaderResourceView, 2> views;
+  BoundSlots<ID3D11UnorderedAccessView, 2> uavs;
   ComPtr<ID3D11Buffer> constants;
 
   explicit ComputeState(ID3D11DeviceContext* native) : native_(native) {
@@ -1743,12 +1740,6 @@ struct ComputeState {
     native_->CSSetUnorderedAccessViews(0, 2, uavs.data(), KEEP_COUNTS.data());
     native_->CSSetShaderResources(0, 2, views.data());
     native_->CSSetConstantBuffers(0, 1, constants.GetAddressOf());
-    for (auto* view : views) {
-      if (view != nullptr) view->Release();
-    }
-    for (auto* uav : uavs) {
-      if (uav != nullptr) uav->Release();
-    }
   }
   ComputeState(const ComputeState&) = delete;
   ComputeState& operator=(const ComputeState&) = delete;
@@ -1939,12 +1930,12 @@ inline void FlushBatch(ID3D11DeviceContext* native) {
   if (draws.empty()) return;
   auto& objects = runtime.objects;
   ComPtr<ID3D11ComputeShader> game_shader;
-  std::array<ID3D11ShaderResourceView*, 5> game_views = {};
-  ID3D11UnorderedAccessView* game_uav = nullptr;
-  std::array<ID3D11Buffer*, 2> game_constants = {};
+  BoundSlots<ID3D11ShaderResourceView, 5> game_views;
+  ComPtr<ID3D11UnorderedAccessView> game_uav;
+  BoundSlots<ID3D11Buffer, 2> game_constants;
   native->CSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
   native->CSGetShaderResources(0, static_cast<UINT>(game_views.size()), game_views.data());
-  native->CSGetUnorderedAccessViews(0, 1, &game_uav);
+  native->CSGetUnorderedAccessViews(0, 1, game_uav.GetAddressOf());
   native->CSGetConstantBuffers(2, static_cast<UINT>(game_constants.size()), game_constants.data());
   const std::array<ID3D11ShaderResourceView*, 3> batch_views = {objects.batch_meshes_srv.Get(), objects.batch_rows_srv.Get(),
                                                                 objects.batch_draws_srv.Get()};
@@ -2005,15 +1996,8 @@ inline void FlushBatch(ID3D11DeviceContext* native) {
   native->CSSetShader(game_shader.Get(), nullptr, 0);
   native->CSSetShaderResources(0, static_cast<UINT>(game_views.size()), game_views.data());
   constexpr UINT KEEP_COUNT = UINT_MAX;
-  native->CSSetUnorderedAccessViews(0, 1, &game_uav, &KEEP_COUNT);
+  native->CSSetUnorderedAccessViews(0, 1, game_uav.GetAddressOf(), &KEEP_COUNT);
   native->CSSetConstantBuffers(2, static_cast<UINT>(game_constants.size()), game_constants.data());
-  for (auto* view : game_views) {
-    if (view != nullptr) view->Release();
-  }
-  if (game_uav != nullptr) game_uav->Release();
-  for (auto* buffer : game_constants) {
-    if (buffer != nullptr) buffer->Release();
-  }
   if (frame_trace::Tracing()) {
     frame_trace::Mark(std::format("ray tracing: {} batched unit draws' corners made", draws.size()));
   }
@@ -2631,7 +2615,7 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   }
   if (runtime.settings.debug_log && runtime.logged_draws[shader.hash]++ < 2) {
-    std::array<ID3D11Buffer*, 3> buffers = {};
+    BoundSlots<ID3D11Buffer, 3> buffers;
     std::array<UINT, 3> buffer_strides = {};
     std::array<UINT, 3> buffer_offsets = {};
     native->IAGetVertexBuffers(0, static_cast<UINT>(buffers.size()), buffers.data(), buffer_strides.data(), buffer_offsets.data());
@@ -2642,7 +2626,6 @@ void Capture(Context& command, const SceneShader& shader) {
       buffers[slot]->GetDesc(&buffer_desc);
       described += std::format(", VB{} stride {} offset {} {}", slot, buffer_strides[slot], buffer_offsets[slot],
                                (buffer_desc.Usage == D3D11_USAGE_DYNAMIC ? "dynamic" : "static"));
-      buffers[slot]->Release();
     }
     // A leaf's opacity mask (the atlas takes its alpha).
     if (mask) {
@@ -3477,14 +3460,14 @@ void CaptureParticles(Context& command) {
     constexpr UINT VIEWS = 16;
     constexpr UINT SAMPLERS = D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
     constexpr UINT CONSTANTS = 2;
-    std::array<ID3D11ShaderResourceView*, VIEWS> game_views = {};
-    std::array<ID3D11SamplerState*, SAMPLERS> game_samplers = {};
-    std::array<ID3D11Buffer*, CONSTANTS> game_constants = {};
+    BoundSlots<ID3D11ShaderResourceView, VIEWS> game_views;
+    BoundSlots<ID3D11SamplerState, SAMPLERS> game_samplers;
+    BoundSlots<ID3D11Buffer, CONSTANTS> game_constants;
     std::array<UINT, CONSTANTS> game_first_constants = {};
     std::array<UINT, CONSTANTS> game_constant_counts = {};
-    std::array<ID3D11ShaderResourceView*, VIEWS> pixel_views = {};
-    std::array<ID3D11SamplerState*, SAMPLERS> pixel_samplers = {};
-    std::array<ID3D11Buffer*, CONSTANTS> vertex_constants = {};
+    BoundSlots<ID3D11ShaderResourceView, VIEWS> pixel_views;
+    BoundSlots<ID3D11SamplerState, SAMPLERS> pixel_samplers;
+    BoundSlots<ID3D11Buffer, CONSTANTS> vertex_constants;
     std::array<UINT, CONSTANTS> vertex_first_constants = {};
     std::array<UINT, CONSTANTS> vertex_constant_counts = {};
     native->GSGetShaderResources(0, VIEWS, game_views.data());
@@ -3505,18 +3488,6 @@ void CaptureParticles(Context& command) {
     native->GSSetShaderResources(0, VIEWS, game_views.data());
     native->GSSetSamplers(0, SAMPLERS, game_samplers.data());
     native1->GSSetConstantBuffers1(0, CONSTANTS, game_constants.data(), game_first_constants.data(), game_constant_counts.data());
-    // The Get calls added references.
-    const auto release = [](auto* object) {
-      if (object != nullptr) {
-        object->Release();
-      }
-    };
-    std::ranges::for_each(game_views, release);
-    std::ranges::for_each(game_samplers, release);
-    std::ranges::for_each(game_constants, release);
-    std::ranges::for_each(pixel_views, release);
-    std::ranges::for_each(pixel_samplers, release);
-    std::ranges::for_each(vertex_constants, release);
   } else {
     native->Draw(count, first_vertex);
   }
@@ -3811,7 +3782,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       };
       const UINT vertex_groups = (runtime.captured_vertices + 255) / 256;
       // Host::mask_uv_scales: the frame's scaled masks at t2 / t3 (the game's views there put back).
-      std::array<ID3D11ShaderResourceView*, 2> game_views = {};
+      BoundSlots<ID3D11ShaderResourceView, 2> game_views;
       if (!runtime.uv_scales.empty()) {
         const D3D11_BOX ranges = {.left = 0, .top = 0, .front = 0, .right = static_cast<UINT>(runtime.uv_scales.size()) * 16, .bottom = 1, .back = 1};
         native->UpdateSubresource(objects.uv_scale_ranges.Get(), 0, &ranges, runtime.uv_scales.data(), 0, 0);
@@ -3824,9 +3795,6 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                (vertex_groups + 65534) / 65535);
       if (!runtime.uv_scales.empty()) {
         native->CSSetShaderResources(2, 2, game_views.data());
-        for (auto* view : game_views) {
-          if (view != nullptr) view->Release();
-        }
       }
       // Skies (rt_skies): the new static captures that hold the camera and are larger than the view reaches (the farther
       // of its near and far planes' centres; unbounded with an infinite far plane) or centred on it (domes the game
@@ -4875,7 +4843,7 @@ inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) 
   {
     const internal::ComputeState kept(native);
     // t2-t7 here (put back after), t0-t1 by Dispatch.
-    std::array<ID3D11ShaderResourceView*, 6> game_views = {};
+    BoundSlots<ID3D11ShaderResourceView, 6> game_views;
     native->CSGetShaderResources(2, static_cast<UINT>(game_views.size()), game_views.data());
     const std::array<ID3D11ShaderResourceView*, 6> results = {bridge.rt_bounce.srv.Get(),     bridge.rt_reflection.srv.Get(),
                                                               bridge.rt_specular.srv.Get(),   bridge.rt_light_mask.srv.Get(),
@@ -4884,9 +4852,6 @@ inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) 
     internal::Dispatch(native, objects.debug_shader.Get(), {bridge.rt_visibility.srv.Get(), bridge.rt_ambient.srv.Get()},
                        {objects.debug_uav.Get(), nullptr}, &constants, sizeof(constants), (desc.Width + 7) / 8, (desc.Height + 7) / 8);
     native->CSSetShaderResources(2, static_cast<UINT>(game_views.size()), game_views.data());
-    for (auto* game_view : game_views) {
-      if (game_view != nullptr) game_view->Release();
-    }
   }
   native->CopyResource(target, objects.debug_texture.Get());
 }

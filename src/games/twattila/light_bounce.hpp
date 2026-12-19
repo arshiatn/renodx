@@ -33,6 +33,7 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./bound_slots.hpp"
 #include "./camera_cut.hpp"
 #include "./device_end.hpp"
 #include "./dlaa_bridge.hpp"
@@ -610,14 +611,14 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
 
     ComPtr<ID3D11PixelShader> game_shader;
     native->PSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
-    std::array<ID3D11ShaderResourceView*, internal::VIEW_COUNT> game_views = {};
+    BoundSlots<ID3D11ShaderResourceView, internal::VIEW_COUNT> game_views;
     native->PSGetShaderResources(internal::VIEWS_SLOT, internal::VIEW_COUNT, game_views.data());
     // Directional Light Bounce's slots only with it on.
-    std::array<ID3D11ShaderResourceView*, internal::SH_VIEW_COUNT> game_sh_views = {};
+    BoundSlots<ID3D11ShaderResourceView, internal::SH_VIEW_COUNT> game_sh_views;
     if (objects.directional) {
       native->PSGetShaderResources(internal::SH_VIEWS_SLOT, internal::SH_VIEW_COUNT, game_sh_views.data());
     }
-    std::array<ID3D11Buffer*, internal::CONSTANTS_COUNT> game_constants = {};
+    BoundSlots<ID3D11Buffer, internal::CONSTANTS_COUNT> game_constants;
     native->PSGetConstantBuffers(internal::CONSTANTS_SLOT, internal::CONSTANTS_COUNT, game_constants.data());
     ComPtr<ID3D11BlendState> game_blend;
     std::array<FLOAT, 4> game_blend_factor = {};
@@ -627,11 +628,16 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     // This draw's G-buffer and camera at the addon's slots, with the last frame's camera and the constants.
     std::array<ID3D11ShaderResourceView*, internal::VIEW_COUNT> inputs = {};
     std::array<ID3D11ShaderResourceView*, internal::SH_VIEW_COUNT> sh_inputs = {};
-    native->PSGetShaderResources(sun_draw.gbuffer_slot, 4, &inputs[internal::GBUFFER_VIEW]);
-    std::array<ID3D11Buffer*, internal::CONSTANTS_COUNT> constants = {
-        nullptr, objects.previous_camera.Get(), nullptr, objects.constants.Get()};
-    native->PSGetConstantBuffers(sun_draw.lighting_slot, 1, &constants[internal::LIGHTING_CONSTANTS]);
-    native->PSGetConstantBuffers(sun_draw.camera_slot, 1, &constants[internal::CAMERA_CONSTANTS]);
+    BoundSlots<ID3D11ShaderResourceView, internal::PREPARED_VIEW - internal::GBUFFER_VIEW> gbuffer;
+    native->PSGetShaderResources(sun_draw.gbuffer_slot, static_cast<UINT>(gbuffer.size()), gbuffer.data());
+    std::ranges::copy(gbuffer, inputs.begin() + internal::GBUFFER_VIEW);
+    ComPtr<ID3D11Buffer> lighting;
+    ComPtr<ID3D11Buffer> camera;
+    native->PSGetConstantBuffers(sun_draw.lighting_slot, 1, lighting.GetAddressOf());
+    native->PSGetConstantBuffers(sun_draw.camera_slot, 1, camera.GetAddressOf());
+    const std::array<ID3D11Buffer*, internal::CONSTANTS_COUNT> constants = {lighting.Get(), objects.previous_camera.Get(), camera.Get(),
+                                                                            objects.constants.Get()};
+    static_assert(internal::LIGHTING_CONSTANTS == 0 && internal::CAMERA_CONSTANTS == 2);
     native->PSSetConstantBuffers(internal::CONSTANTS_SLOT, internal::CONSTANTS_COUNT, constants.data());
     // The prepare and the trace, once a frame after the first standard draw, with the addon's full-screen triangle over
     // the game's viewport / scale (no depth / stencil: every texel). The game's vertex stage, input, viewports,
@@ -938,21 +944,6 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     }
     native->PSSetConstantBuffers(internal::CONSTANTS_SLOT, internal::CONSTANTS_COUNT, game_constants.data());
     native->OMSetBlendState(game_blend.Get(), game_blend_factor.data(), game_sample_mask);
-    for (auto* view : game_views) {
-      if (view != nullptr) view->Release();
-    }
-    for (auto* view : game_sh_views) {
-      if (view != nullptr) view->Release();
-    }
-    for (size_t index = internal::GBUFFER_VIEW; index < internal::PREPARED_VIEW; ++index) {
-      if (inputs[index] != nullptr) inputs[index]->Release();
-    }
-    for (auto* buffer : game_constants) {
-      if (buffer != nullptr) buffer->Release();
-    }
-    for (const size_t index : {internal::LIGHTING_CONSTANTS, internal::CAMERA_CONSTANTS}) {
-      if (constants[index] != nullptr) constants[index]->Release();
-    }
     return {.bypass = true};
   }
 };

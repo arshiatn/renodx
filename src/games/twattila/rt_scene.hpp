@@ -636,14 +636,13 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   if (runtime.settings.shadows_only && runtime.sun_frame != runtime.frame) {
-    std::array<ID3D11ShaderResourceView*, 16> views = {};
+    BoundSlots<ID3D11ShaderResourceView, 16> views;
     native->PSGetShaderResources(0, static_cast<UINT>(views.size()), views.data());
     uint64_t map = 0;
     for (auto* view : views) {
       if (view == nullptr) continue;
       ComPtr<ID3D11Resource> resource;
       view->GetResource(resource.GetAddressOf());
-      view->Release();
       ComPtr<ID3D11Texture2D> texture;
       D3D11_TEXTURE2D_DESC desc = {};
       if (FAILED(resource.As(&texture))) continue;
@@ -2102,14 +2101,13 @@ inline void NoteShadowReader(reshade::api::command_list* cmd_list) {
   const uint64_t map = internal::shadow_map.load(std::memory_order_relaxed);
   auto* native = internal::NativeContext(cmd_list);
   if (map == 0 || native == nullptr) return;
-  std::array<ID3D11ShaderResourceView*, 16> views = {};
+  BoundSlots<ID3D11ShaderResourceView, 16> views;
   native->PSGetShaderResources(0, static_cast<UINT>(views.size()), views.data());
   bool reads = false;
   for (auto* view : views) {
     if (view == nullptr) continue;
     ComPtr<ID3D11Resource> resource;
     view->GetResource(resource.GetAddressOf());
-    view->Release();
     reads = reads || reinterpret_cast<uintptr_t>(resource.Get()) == map;
   }
   if (!reads) return;
