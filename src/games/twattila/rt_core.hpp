@@ -27,6 +27,7 @@
 #include <shared_mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
@@ -102,7 +103,7 @@ struct Settings {
   // Half Resolution (NVIDIA) (R-1994): RTXPT's RT AO form (dlaa_bridge.h RT_SCENE_AO_HALF), from the G-buffer normal
   // (Host::trace_guides writes the guides before the request) [NV: RTXPT 1.9.0 Shaders/IntroSample/RTAOTrace.hlsl:66].
   bool ambient_half = false;
-  bool ambient_alone = false;    // The sun draws' combine (rt_ambient_combine): the rays in place of the game's AO, not on top
+  bool ambient_alone = true;     // The sun draws' combine (rt_ambient_combine): the rays in place of the game's AO, not on top
   float sun_softness = graphics_page::SUN_SOFTNESS_DEFAULT;  // the sun's angular radius in degrees (0: hard shadows)
   float light_size = 0.f;     // the local lights' radius (metres) for soft shadows under Ray Reconstruction (bridge v18)
   // Rays a pixel toward the sun and each light (bridge v18): below 100% render scale with Ray Tracing at Output
@@ -756,7 +757,8 @@ struct DeviceObjects {
   ComPtr<ID3D11PixelShader> ambient_shader;
   ComPtr<ID3D11Buffer> constants;  // the compute's and the apply's, 96 bytes
   ComPtr<ID3D11Buffer> sun_constants;  // rt_sun's b1: where the draw's sun_direction starts
-  ComPtr<ID3D11BlendState> multiply;
+  ComPtr<ID3D11BlendState> red_only;
+  ComPtr<ID3D11ShaderResourceView> traced_ambient;  // the last trace's ambient visibility (TracedAmbient: still the bridge's?)
   ComPtr<ID3D11SamplerState> linear_clamp;
   ComPtr<ID3D11RasterizerState> rasterizer;
   ComPtr<ID3D11DepthStencilState> no_depth;
@@ -905,7 +907,7 @@ constexpr uint32_t PATH_AMBIENT_FRAMES = 150;
 
 // Frames without the rays after which the game's ambient is its own again: a frame the helper missed now and then keeps
 // what stands in for it (no flicker), rays that stay off (the game's MSAA, the helper gone) give it back within half a
-// second. rt_scene::AmbientReplaced's rays' AO (the game's AO) and the paths' run for Path-Traced Ambient (PathFrames).
+// second: the paths' run for Path-Traced Ambient (PathFrames).
 constexpr uint64_t AMBIENT_REPLACED_FRAMES = 30;
 
 // The kept Light Bounce (TraceLightBounce `traced_kept`): a missed one keeps the rays' last bounce, and counts as the
@@ -1383,13 +1385,25 @@ inline bool PathsReplaceAmbientNow() {
   return runtime.paths_replace;
 }
 
-// The row's ray-traced AO with the rays traced lately, or the paths taking the game's ambient out
-// (PathsReplaceAmbientNow): the row alone would leave the game's AO out through each warm-up while the game's ambient
-// stays, no AO at all for PATH_AMBIENT_FRAMES (test/tw_ao_skip part 5). Under the lock.
+// The rays traced this frame or the last. Under the lock.
+inline bool TracedLately() {
+  return runtime.traced_frame != UINT64_MAX && runtime.traced_frame + 1 >= runtime.frame;
+}
+
+// The rays' ambient visibility for this frame's draws: this frame's trace's, or the last's where this frame's failed
+// (bridge.rt_ambient keeps it; not one made again since); null: neither, or the row off. Under the lock.
+inline ID3D11ShaderResourceView* TracedAmbient() {
+  auto* const ambient = dlaa_bridge::bridge.rt_ambient.srv.Get();
+  const bool stands = runtime.traced_frame == runtime.frame || (TracedLately() && ambient == runtime.objects.traced_ambient.Get());
+  return (runtime.settings.ambient_occlusion && stands) ? ambient : nullptr;
+}
+
+// The row's ray-traced AO while TracedAmbient has it (30 frames before 12-19: up to 29 without any AO where the helper
+// missed several), or the paths taking the game's ambient out (PathsReplaceAmbientNow): the row alone would leave the
+// game's AO out through each warm-up while the game's ambient stays, no AO at all for PATH_AMBIENT_FRAMES
+// (test/tw_ao_skip part 5). Under the lock.
 inline bool AmbientReplacedNow() {
-  const bool rays = runtime.settings.ambient_occlusion && runtime.traced_frame != UINT64_MAX
-                    && runtime.traced_frame + AMBIENT_REPLACED_FRAMES >= runtime.frame;
-  return rays || PathsReplaceAmbientNow();
+  return (runtime.settings.ambient_occlusion && TracedLately()) || PathsReplaceAmbientNow();
 }
 
 // ambient_replaced from what AmbientReplacedNow reads, under the lock after each write of it: the settings, the frame
@@ -1611,8 +1625,18 @@ inline bool PrepareDevice(ID3D11Device* device) {
   runtime.batch_instances = 0;
   const D3D11_SO_DECLARATION_ENTRY output = {.SemanticName = "TEXCOORD", .SemanticIndex = 0, .ComponentCount = 4};
   constexpr UINT STRIDE = 16;
-  const auto compute = [&](std::span<const uint8_t> code, ComPtr<ID3D11ComputeShader>* shader) {
-    return SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader->GetAddressOf()));
+  // The first call that failed, for the warning below.
+  HRESULT failure = S_OK;
+  std::string failed_object;
+  const auto created = [&](HRESULT result, std::string_view object) {
+    if (FAILED(result) && SUCCEEDED(failure)) {
+      failure = result;
+      failed_object = object;
+    }
+    return SUCCEEDED(result);
+  };
+  const auto compute = [&](std::span<const uint8_t> code, ComPtr<ID3D11ComputeShader>* shader, std::string_view name) {
+    return created(device->CreateComputeShader(code.data(), code.size(), nullptr, shader->GetAddressOf()), name);
   };
   const D3D11_BUFFER_DESC quads_desc = {.ByteWidth = 4, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
   const D3D11_BUFFER_DESC quads_read_desc = {.ByteWidth = 4, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
@@ -1633,11 +1657,10 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const D3D11_BUFFER_DESC water_flags_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   constexpr std::array<uint32_t, 4> WATER_FLAGS = {1u, 0u, 0u, 0u};
   const D3D11_SUBRESOURCE_DATA water_flags_data = {.pSysMem = WATER_FLAGS.data()};
-  D3D11_BLEND_DESC multiply_desc = {};
-  multiply_desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ZERO, .DestBlend = D3D11_BLEND_SRC_COLOR,
-                                   .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ZERO,
-                                   .DestBlendAlpha = D3D11_BLEND_ONE, .BlendOpAlpha = D3D11_BLEND_OP_ADD,
-                                   .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED};
+  D3D11_BLEND_DESC red_only_desc = {};
+  red_only_desc.RenderTarget[0] = {.BlendEnable = FALSE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ZERO,
+                                   .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ZERO,
+                                   .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED};
   const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                            .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
                                            .MaxLOD = D3D11_FLOAT32_MAX};
@@ -1658,59 +1681,69 @@ inline bool PrepareDevice(ID3D11Device* device) {
     auto& faded_rows_shader = objects.faded_rows_shaders.emplace_back();
     auto& faded_rows_output = objects.faded_rows_outputs.emplace_back();
     auto& geometry_output = objects.capture_geometry_outputs.emplace_back();
-    return (shader.capture_geometry_shader.empty()
-            || SUCCEEDED(device->CreateGeometryShaderWithStreamOutput(shader.capture_geometry_shader.data(), shader.capture_geometry_shader.size(),
-                                                                      &output, 1, &STRIDE, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr,
-                                                                      geometry_output.GetAddressOf())))
-           && (shader.faded_rows_shader.empty()
-            || (SUCCEEDED(device->CreateVertexShader(shader.faded_rows_shader.data(), shader.faded_rows_shader.size(), nullptr, faded_rows_shader.GetAddressOf()))
-                && SUCCEEDED(device->CreateGeometryShaderWithStreamOutput(shader.faded_rows_shader.data(), shader.faded_rows_shader.size(), ROWS_OUTPUT.data(),
-                                                                          static_cast<UINT>(ROWS_OUTPUT.size()), &ROWS_STRIDE, 1,
-                                                                          D3D11_SO_NO_RASTERIZED_STREAM, nullptr, faded_rows_output.GetAddressOf()))))
-           && (shader.cut_out_shader.empty()
-            || (SUCCEEDED(device->CreateVertexShader(shader.cut_out_shader.data(), shader.cut_out_shader.size(), nullptr, cut_out_shader.GetAddressOf()))
-                && SUCCEEDED(device->CreateGeometryShaderWithStreamOutput(shader.cut_out_shader.data(), shader.cut_out_shader.size(), &output, 1, &STRIDE,
-                                                                          1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr, cut_out_output.GetAddressOf()))))
-           && (shader.capture_shader.empty()
-            || (SUCCEEDED(device->CreateVertexShader(shader.capture_shader.data(), shader.capture_shader.size(), nullptr,
-                                                     vertex_shader.GetAddressOf()))
-                && SUCCEEDED(device->CreateGeometryShaderWithStreamOutput(shader.capture_shader.data(), shader.capture_shader.size(), &output,
-                                                                          1, &STRIDE, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr,
-                                                                          stream_output.GetAddressOf()))))
-           && (shader.rows_shader.empty()
-               || (SUCCEEDED(device->CreateVertexShader(shader.rows_shader.data(), shader.rows_shader.size(), nullptr, rows_shader.GetAddressOf()))
-                   && SUCCEEDED(device->CreateGeometryShaderWithStreamOutput(shader.rows_shader.data(), shader.rows_shader.size(), ROWS_OUTPUT.data(),
-                                                                             static_cast<UINT>(ROWS_OUTPUT.size()), &ROWS_STRIDE, 1,
-                                                                             D3D11_SO_NO_RASTERIZED_STREAM, nullptr,
-                                                                             rows_output_shader.GetAddressOf()))));
+    const auto vertex = [&](std::span<const uint8_t> code, ComPtr<ID3D11VertexShader>* made_shader, std::string_view name) {
+      return created(device->CreateVertexShader(code.data(), code.size(), nullptr, made_shader->GetAddressOf()), name);
+    };
+    const auto streamed = [&](std::span<const uint8_t> code, std::span<const D3D11_SO_DECLARATION_ENTRY> entries, UINT stride,
+                              ComPtr<ID3D11GeometryShader>* made_shader, std::string_view name) {
+      return created(device->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), entries.data(), static_cast<UINT>(entries.size()),
+                                                                  &stride, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr, made_shader->GetAddressOf()),
+                     name);
+    };
+    const std::span<const D3D11_SO_DECLARATION_ENTRY> corner(&output, 1);
+    const bool shader_made =
+        (shader.capture_geometry_shader.empty()
+         || streamed(shader.capture_geometry_shader, corner, STRIDE, &geometry_output, "the capturing geometry shader"))
+        && (shader.faded_rows_shader.empty()
+            || (vertex(shader.faded_rows_shader, &faded_rows_shader, "the faded rows' vertex shader")
+                && streamed(shader.faded_rows_shader, ROWS_OUTPUT, ROWS_STRIDE, &faded_rows_output, "the faded rows' stream output")))
+        && (shader.cut_out_shader.empty()
+            || (vertex(shader.cut_out_shader, &cut_out_shader, "the cut-out vertex shader")
+                && streamed(shader.cut_out_shader, corner, STRIDE, &cut_out_output, "the cut-out stream output")))
+        && (shader.capture_shader.empty()
+            || (vertex(shader.capture_shader, &vertex_shader, "the capturing vertex shader")
+                && streamed(shader.capture_shader, corner, STRIDE, &stream_output, "the capture's stream output")))
+        && (shader.rows_shader.empty()
+            || (vertex(shader.rows_shader, &rows_shader, "the rows' vertex shader")
+                && streamed(shader.rows_shader, ROWS_OUTPUT, ROWS_STRIDE, &rows_output_shader, "the rows' stream output")));
+    if (!shader_made) {
+      failed_object += std::format(" of scene shader {:08X}", shader.hash);
+    }
+    return shader_made;
   });
-  made = made && SUCCEEDED(device->CreateBuffer(&captured_desc, nullptr, objects.captured.GetAddressOf()))
-         && SUCCEEDED(device->CreateShaderResourceView(objects.captured.Get(), &captured_view, objects.captured_srv.GetAddressOf()))
+  made = made && created(device->CreateBuffer(&captured_desc, nullptr, objects.captured.GetAddressOf()), "the captured vertices")
+         && created(device->CreateShaderResourceView(objects.captured.Get(), &captured_view, objects.captured_srv.GetAddressOf()),
+                    "the captured vertices' view")
          && (!clip_captures
-             || (SUCCEEDED(device->CreateBuffer(&captured_uv_desc, nullptr, objects.captured_uv.GetAddressOf()))
-                 && SUCCEEDED(device->CreateShaderResourceView(objects.captured_uv.Get(), &captured_uv_view,
-                                                               objects.captured_uv_srv.GetAddressOf()))))
-         && compute(__rt_vertices, &objects.vertices_shader) && compute(__rt_skies, &objects.skies_shader)
-         && compute(__rt_smoke, &objects.smoke_shader)
-         && SUCCEEDED(device->CreateBuffer(&quads_desc, nullptr, objects.smoke_quads.GetAddressOf()))
-         && SUCCEEDED(device->CreateUnorderedAccessView(objects.smoke_quads.Get(), &quads_view, objects.smoke_quads_uav.GetAddressOf()))
-         && SUCCEEDED(device->CreateBuffer(&quads_read_desc, nullptr, objects.smoke_quads_read.GetAddressOf()))
-         && compute(__rt_debug, &objects.debug_shader) && compute(__rt_positions, &objects.positions_shader)
-         && compute(__rt_sun, &objects.sun_shader) && compute(__rt_occlusion, &objects.occlusion_shader)
-         && compute(__rt_atlas, &objects.atlas_shader) && compute(__rt_ambient_combine, &objects.combine_shader)
-         && SUCCEEDED(device->CreateSamplerState(&wrap_desc, objects.linear_wrap.GetAddressOf()))
-         && SUCCEEDED(device->CreateBuffer(&light_constants_desc, nullptr, objects.light_constants.GetAddressOf()))
-         && SUCCEEDED(device->CreateBuffer(&water_flags_desc, &water_flags_data, objects.water_flags.GetAddressOf()))
-         && SUCCEEDED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr,
-                                                 objects.fullscreen_shader.GetAddressOf()))
-         && SUCCEEDED(device->CreatePixelShader(__rt_ambient_apply.data(), __rt_ambient_apply.size(), nullptr,
-                                                objects.ambient_shader.GetAddressOf()))
-         && SUCCEEDED(device->CreateBlendState(&multiply_desc, objects.multiply.GetAddressOf()))
-         && SUCCEEDED(device->CreateSamplerState(&sampler_desc, objects.linear_clamp.GetAddressOf()))
-         && SUCCEEDED(device->CreateRasterizerState(&rasterizer_desc, objects.rasterizer.GetAddressOf()))
-         && SUCCEEDED(device->CreateDepthStencilState(&depth_desc, objects.no_depth.GetAddressOf()))
-         && SUCCEEDED(device->CreateBuffer(&constants_desc, nullptr, objects.constants.GetAddressOf()))
-         && SUCCEEDED(device->CreateBuffer(&sun_desc, nullptr, objects.sun_constants.GetAddressOf()));
+             || (created(device->CreateBuffer(&captured_uv_desc, nullptr, objects.captured_uv.GetAddressOf()), "the captured UVs")
+                 && created(device->CreateShaderResourceView(objects.captured_uv.Get(), &captured_uv_view,
+                                                             objects.captured_uv_srv.GetAddressOf()),
+                            "the captured UVs' view")))
+         && compute(__rt_vertices, &objects.vertices_shader, "rt_vertices") && compute(__rt_skies, &objects.skies_shader, "rt_skies")
+         && compute(__rt_smoke, &objects.smoke_shader, "rt_smoke")
+         && created(device->CreateBuffer(&quads_desc, nullptr, objects.smoke_quads.GetAddressOf()), "the smoke's count")
+         && created(device->CreateUnorderedAccessView(objects.smoke_quads.Get(), &quads_view, objects.smoke_quads_uav.GetAddressOf()),
+                    "the smoke's count's view")
+         && created(device->CreateBuffer(&quads_read_desc, nullptr, objects.smoke_quads_read.GetAddressOf()), "the smoke's count's copy")
+         && compute(__rt_debug, &objects.debug_shader, "rt_debug") && compute(__rt_positions, &objects.positions_shader, "rt_positions")
+         && compute(__rt_sun, &objects.sun_shader, "rt_sun") && compute(__rt_occlusion, &objects.occlusion_shader, "rt_occlusion")
+         && compute(__rt_atlas, &objects.atlas_shader, "rt_atlas")
+         && compute(__rt_ambient_combine, &objects.combine_shader, "rt_ambient_combine")
+         && created(device->CreateSamplerState(&wrap_desc, objects.linear_wrap.GetAddressOf()), "the wrapping sampler")
+         && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.light_constants.GetAddressOf()), "the lights' constants")
+         && created(device->CreateBuffer(&water_flags_desc, &water_flags_data, objects.water_flags.GetAddressOf()), "the water's flags")
+         && created(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr,
+                                               objects.fullscreen_shader.GetAddressOf()),
+                    "light_bounce_vs")
+         && created(device->CreatePixelShader(__rt_ambient_apply.data(), __rt_ambient_apply.size(), nullptr,
+                                              objects.ambient_shader.GetAddressOf()),
+                    "rt_ambient_apply")
+         && created(device->CreateBlendState(&red_only_desc, objects.red_only.GetAddressOf()), "the red-only blend state")
+         && created(device->CreateSamplerState(&sampler_desc, objects.linear_clamp.GetAddressOf()), "the clamping sampler")
+         && created(device->CreateRasterizerState(&rasterizer_desc, objects.rasterizer.GetAddressOf()), "the rasterizer state")
+         && created(device->CreateDepthStencilState(&depth_desc, objects.no_depth.GetAddressOf()), "the depth state")
+         && created(device->CreateBuffer(&constants_desc, nullptr, objects.constants.GetAddressOf()), "the passes' constants")
+         && created(device->CreateBuffer(&sun_desc, nullptr, objects.sun_constants.GetAddressOf()), "the sun's constants");
   if (made && host.mask_uv_scales) {
     const D3D11_BUFFER_DESC uv_scales_desc = {.ByteWidth = MAX_UV_SCALES * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
     D3D11_SHADER_RESOURCE_VIEW_DESC ranges_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
@@ -1727,15 +1760,20 @@ inline bool PrepareDevice(ID3D11Device* device) {
   if (std::ranges::any_of(scene_shaders, &SceneShader::tessellated)) {
     const D3D11_BUFFER_DESC tessellated_desc = {.ByteWidth = MAX_TESSELLATED_VERTICES * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_STREAM_OUTPUT};
     const D3D11_QUERY_DESC statistics_desc = {.Query = D3D11_QUERY_SO_STATISTICS};
-    const auto make_query = [&](ComPtr<ID3D11Query>& query) { return SUCCEEDED(device->CreateQuery(&statistics_desc, query.GetAddressOf())); };
-    made = made && SUCCEEDED(device->CreateBuffer(&tessellated_desc, nullptr, objects.tessellated.GetAddressOf()))
+    const auto make_query = [&](ComPtr<ID3D11Query>& query) {
+      return created(device->CreateQuery(&statistics_desc, query.GetAddressOf()), "a terrain count's query");
+    };
+    made = made && created(device->CreateBuffer(&tessellated_desc, nullptr, objects.tessellated.GetAddressOf()), "the terrain's corners")
            && std::ranges::all_of(objects.tessellated_queries, make_query);
     for (auto& count : objects.terrain_counts) {
       made = made && std::ranges::all_of(count.queries, make_query);
     }
     for (const SceneShader& shader : scene_shaders) {
       if (!shader.tessellated_outside.empty()) {
-        made = made && SUCCEEDED(device->CreateHullShader(shader.tessellated_outside.data(), shader.tessellated_outside.size(), nullptr, objects.tessellated_outside.GetAddressOf()));
+        made = made
+               && created(device->CreateHullShader(shader.tessellated_outside.data(), shader.tessellated_outside.size(), nullptr,
+                                                   objects.tessellated_outside.GetAddressOf()),
+                          "the terrain's hull shader");
       }
     }
   }
@@ -1746,7 +1784,9 @@ inline bool PrepareDevice(ID3D11Device* device) {
     for (auto& stamp : timing.stamps) device->CreateQuery(&stamp_desc, stamp.GetAddressOf());
   }
   if (!made) {
-    renodx::utils::log::w("[Total War] Ray tracing: could not create its shaders or buffers.");
+    // The device's reason with it: a removed device fails whatever was made next.
+    renodx::utils::log::w(std::format("[Total War] Ray tracing: off, could not create {} (0x{:08X}, device 0x{:08X}).", failed_object,
+                                      static_cast<uint32_t>(failure), static_cast<uint32_t>(device->GetDeviceRemovedReason())));
     objects = {};
     objects.device = device;
   }
@@ -4138,6 +4178,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     }
     for (const uint64_t set_key : runtime.new_sets) runtime.cluster_meshes.at(set_key).sent = true;
     runtime.traced_frame = runtime.frame;
+    objects.traced_ambient = (runtime.settings.ambient_occlusion ? dlaa_bridge::bridge.rt_ambient.srv.Get() : nullptr);
     PublishAmbientReplaced();
     runtime.traced_size = render_size;
     runtime.traced_view_projection = camera.view_projection;
