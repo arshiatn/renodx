@@ -5,8 +5,13 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <string>
 #include <type_traits>
+#include <utility>
 
 #include <windows.h>
 
@@ -15,6 +20,7 @@
 #include <d3d12.h>
 #include <d3d9.h>
 #include <dxgi1_6.h>
+#include <psapi.h>
 #include <unknwnbase.h>
 #include <include/reshade_api.hpp>
 
@@ -106,12 +112,35 @@ inline bool NativeFromReShadeProxy(T** reshade_proxy) {
   return false;
 }
 
+// Whether the Direct3D 11 runtime itself made the object: its QueryInterface lies in the system's d3d11.dll. By that
+// function, not by the vtable (the runtime keeps its contexts' vtables on the heap), and by the module's full path
+// (ReShade and other wrappers can be installed as d3d11.dll); pinned, so that the range stays the runtime's. False when
+// the runtime was not loaded at the first call.
+inline bool IsD3D11RuntimeObject(IUnknown* object) {
+  static const auto runtime = [] {
+    // A 32-bit process sees its SysWOW64 modules under System32's name.
+    std::wstring path(MAX_PATH, L'\0');
+    path.resize(std::min<size_t>(GetSystemDirectoryW(path.data(), MAX_PATH), MAX_PATH));
+    path += L"\\d3d11.dll";
+    HMODULE module = nullptr;
+    MODULEINFO info = {};
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, path.c_str(), &module) == FALSE
+        || K32GetModuleInformation(GetCurrentProcess(), module, &info, sizeof(info)) == FALSE) {
+      return std::pair<uintptr_t, size_t>{0u, 0u};
+    }
+    return std::pair<uintptr_t, size_t>{reinterpret_cast<uintptr_t>(info.lpBaseOfDll), info.SizeOfImage};
+  }();
+  return **reinterpret_cast<const uintptr_t* const*>(object) - runtime.first < runtime.second;
+}
+
 // For an interface that may or may not be a ReShade proxy (D3D10/11 get_native() already returns the downstream
 // object): replaces it with its downstream interface when it is a proxy, else leaves it as it is, silently (no debug
-// output: callers run per draw).
+// output: callers run per draw). The runtime's own object (D3D11's get_native(), nearly every call) is no proxy and is
+// not asked: its failing QueryInterface is the cost of this function.
 template <typename T>
 inline bool TryNativeFromReShadeProxy(T** interface_or_proxy) {
   if (interface_or_proxy == nullptr || *interface_or_proxy == nullptr) return false;
+  if (IsD3D11RuntimeObject(*interface_or_proxy)) return false;
   ReShadeRetrieveBaseInterface* native_base = nullptr;
   if (FAILED(static_cast<IUnknown*>(*interface_or_proxy)->QueryInterface(&native_base)) || native_base == nullptr) {
     return false;
