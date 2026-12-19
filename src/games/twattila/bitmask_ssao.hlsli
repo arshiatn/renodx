@@ -212,7 +212,8 @@ float3 AmbientNoise(uint2 pixel, float frame)
 // step by 0.618034 (XeGTAO.hlsli:420 stepBaseNoise, the R1 sequence).
 // [OURS: the steps at t x t beside a fixed step's end (arm N). RTXPT's steps are even (its pair: AO_ARM_LINEAR_STEPS, the
 // official side along the step); XeGTAO (XeGTAO.hlsli:420-427) and the visibility bitmask's paper (Therrien et al.)
-// space them t x t and move the sample inside its step. No source has the two together: the comparison decides.]
+// space them t x t and move the sample inside its step. No source has the two together. The comparison with the path-traced
+// truth chose the even steps; these stay until the AO lane's step 2 binds that form.]
 float AmbientStepAt(uint step, uint steps, uint slice, float offset)
 {
 #if AO_ARM_HILBERT || AO_ARM_STEP_OFFSET == 3
@@ -638,8 +639,8 @@ float4 BitmaskDenoise(float4 v0)
 // and the count.
 // 95% history and the count to 32 are SVGF's sample's (Falcor SVGFPass.h:76 alpha 0.05, SVGFReproject.ps.slang:216, :221).
 // [OURS: 1.5 x spread and its 0.05 floor (Salvi gives mean +- k spreads, no k): a looser hold than 1 x, so a few rays' noise
-// in the 3 x 3 does not set it, the floor where the spread is near 0; 5% for the same surface. No reference test yet: the
-// comparison with the path-traced truth (AO_TEST_ARM's arms) decides between these and NVIDIA's.]
+// in the 3 x 3 does not set it, the floor where the spread is near 0; 5% for the same surface. The comparison with the
+// path-traced truth chose the new form (AO_TEST_ARM's arms): these stay until the AO lane's step 2 binds it.]
 float4 BitmaskResolve(float4 v0)
 {
   const int2 texel = int2(v0.xy);
@@ -714,8 +715,8 @@ float4 BitmaskResolve(float4 v0)
 
 // The Denoiser: the 5 x 5 results around this one (t40), each by its distance (binomial weights) and only where its
 // distance from the camera is within 3% of this one's (no blending across edges). The result and its distance. [OURS:
-// GTAO's is a 4 x 4 with equal weights, XeGTAO's a 3 x 3 on packed depth edges, which this pass does not write; the
-// comparison with the path-traced truth (AO_TEST_ARM's arms) decides between this and GTAO's.]
+// GTAO's is a 4 x 4 with equal weights, XeGTAO's a 3 x 3 on packed depth edges, which this pass does not write. The
+// comparison with the path-traced truth chose GTAO's: this one stays until the AO lane's step 2 binds it.]
 float4 BitmaskDenoise(float4 v0)
 {
   const int2 texel = int2(v0.xy);
