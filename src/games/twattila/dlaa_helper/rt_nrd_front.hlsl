@@ -120,7 +120,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position);
   // The traced lobe's linear roughness, sqrt(alpha) (0: a mirror's delta), not the G-buffer's: REBLUR took the default
   // lobe's reflections for 2-3 times rougher, blurred sharp ones and kept them longer.
-  const float gbuffer_roughness = saturate(guide_roughness[pixel]);
+  const float gbuffer_roughness = GuideRoughness(saturate(guide_roughness[pixel]));
   const float roughness = (gbuffer_roughness < MIRROR_ROUGHNESS) ? 0.f : sqrt(ReflectAlpha(gbuffer_roughness));
   const float4 traced = signal[id.xy];
   const float reflect_hit = REBLUR_FrontEnd_GetNormHitDist(traced.a, depth, REBLUR_HIT_DISTANCE_PARAMETERS, roughness);

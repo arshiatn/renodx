@@ -52,6 +52,9 @@ static const uint LIGHTS_SHORT_RANGE = 4096u;
 // A paths request's (every build): Ray Reconstruction denoises it (dlaa_bridge.h RT_PATH_RECONSTRUCTED; rt_path.hlsli
 // the Own Sky Rays' white form, R-1819 C4).
 static const uint LIGHTS_RECONSTRUCTED = 8192u;
+// A reflections request's (every build): the roughness guide holds the traced lobe's linear roughness (dlaa_bridge.h
+// RT_REFLECTION_LOBE_GUIDE; GuideRoughness below).
+static const uint LIGHTS_LOBE_GUIDE = 16384u;
 #if defined(TORCHES_IN_BOUNCE)
 // lights_in_bounce in the TORCHES_IN_BOUNCE builds: its mode (bits 0-1: 1
 // a local light's sample a bounce texel, its light in the bounce; 2 the bounce only theirs, a measurement; 3 Torch and
@@ -110,6 +113,12 @@ static const uint PATH_SQUARED_LOBE = 536870912u;  // reflections: alpha = rough
 // add-ons' Ray Reconstruction roughness guide takes too.
 float ReflectAlpha(float roughness) {
   return ReflectAlphaOf(roughness, (path_flags & PATH_SQUARED_LOBE) != 0u);
+}
+
+// The G-buffer roughness of a roughness guide's `guide` (rr_specular.hlsli ReflectRoughnessOf), what ReflectAlpha,
+// MIRROR_ROUGHNESS and ROUGH_LIMIT take.
+float GuideRoughness(float guide) {
+  return ReflectRoughnessOf(guide, (lights_in_bounce & LIGHTS_LOBE_GUIDE) != 0u, (path_flags & PATH_SQUARED_LOBE) != 0u);
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_CAMERA_HLSLI_
