@@ -25,7 +25,7 @@ $tableForms = @('{.shader_hash = 0x781681E4, .scene_slot = 0},', '{.shader_hash 
                 '{.shader_hash = 0x95398068, .scene_slot = 0, .tone_mapper = true, .constant_points = true},',
                 '{.shader_hash = 0x6E20B0EF, .scene_slot = 0, .tone_mapper = true, .constant_points = true},',
                 'SCENE_POINTS_SHADERS = WithTwins<0>(std::array<uint32_t, 1>{0x00016F65});',
-                'SCENE_LATE_DRAWS = WithTwins<0>(std::array<uint32_t, 10>{', '0x0124E91B, ', '.late_draws = SCENE_LATE_DRAWS}')
+                'SCENE_LATE_DRAWS = WithTwins<0>(std::array<uint32_t, 12>{', '0x0124E91B, ', '.late_draws = SCENE_LATE_DRAWS}')
 foreach ($form in $tableForms) { if (-not $addon.Contains($form)) { throw "the addon's table is not the test's: $form" } }
 'B1c static bar, the readers'' table: ok'
 

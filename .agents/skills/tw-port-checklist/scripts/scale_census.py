@@ -348,8 +348,10 @@ def parse_addon(addon_path, shaders_dir, view_share_path):
             if depth > 6 or path in seen or not os.path.exists(path):
                 return False
             seen.add(path)
-            body = open(path, encoding="utf-8", errors="replace").read()
-            if re.search(r"FrameRenderShare|DrawRenderShare|CameraRenderShare|RenderShareTexel|render_scale\.hlsli", body):
+            # A call in the code: a comment naming the share, or an include nothing is called from, handles nothing.
+            body = re.sub(r"/\*.*?\*/|//[^\n]*", "", open(path, encoding="utf-8", errors="replace").read(), flags=re.S)
+            if (os.path.basename(path) != "render_scale.hlsli"
+                    and re.search(r"\b(FrameRenderShare|DrawRenderShare|CameraRenderShare|RenderShareTexel|RenderShareUv)\s*\(", body)):
                 return True
             for inc in re.findall(r'#include\s+"([^"]+)"', body):
                 if uses_share(os.path.normpath(os.path.join(os.path.dirname(path), inc)), depth + 1, seen):
