@@ -70,7 +70,7 @@ struct TraceRequest {
   uint32_t kept_frames = 0;  // Shared::rt_kept_frames
   float ambient_range = 2.f;
   uint32_t ambient_rays = 2;
-  float sun_softness = 0.f;  // degrees of the sun's disk (0: hard shadows)
+  float sun_softness = 0.f;  // the sun's angular radius in degrees (0: hard shadows)
   uint32_t frame = 0;
   uint32_t width = 0;  // the render size (the textures' top-left)
   uint32_t height = 0;
@@ -204,10 +204,12 @@ struct Watchdog {
 struct Bridge {
   Watchdog watchdog;
   // The last evaluation ran Ray Reconstruction: the addon's own denoisers (Light Bounce, AO filter, the reflections'
-  // accumulation and filter) leave its noise to it. Not where the helper ran DLSS without it (rr_refused).
+  // accumulation and filter) leave its noise to it. Not where the helper ran DLSS without it (rr_refused). An anti-aliasing
+  // that leaves the helper (the game's) reaches no evaluation: the addon takes it down then, by Release or, where the set
+  // stays, by DropReconstruction.
   bool reconstructing = false;
-  // An evaluation since the set was made (Release / Prepare) answered: `reconstructing` is known (until then rt_core.hpp
-  // NrdAsked goes by the chosen upscaler).
+  // An evaluation answered since the set was made (Release / Prepare) or DropReconstruction: `reconstructing` is known
+  // (until then rt_core.hpp NrdAsked goes by the chosen upscaler).
   bool reconstruction_answered = false;
   bool rr_refused = false;  // the helper's last word on it (logged when it changes)
   // DLSS could not start on this GPU (the helper's dlss_refused): FSR in its place until the game restarts (DlssRefused;
@@ -1827,6 +1829,13 @@ inline void Screenshot(ID3D11DeviceContext* context, ID3D11Texture2D* back_buffe
   }
   context->CopyResource(shot.texture.Get(), back_buffer);
   context->End(shot.made.Get());
+}
+
+// The present's use asks no Ray Reconstruction and the set stays (no Release): as with Release and a new set, nothing is
+// known of it until an evaluation answers.
+inline void DropReconstruction() {
+  bridge.reconstructing = false;
+  bridge.reconstruction_answered = false;
 }
 
 // The bridge's device is going away (OnDestroyDevice checks that it is): the shared objects with it (the helper reopens the

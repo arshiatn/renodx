@@ -126,12 +126,12 @@ $rev3_write = $text.IndexOf('reshade::set_config_value(nullptr, global.c_str(), 
 $revision_skip = if ($rev4_copy -ge 0) { $text.IndexOf('if (saved >= revision) continue;', $rev4_copy, [StringComparison]::Ordinal) } else { -1 }
 Check ($rev3 -ge 0 -and $rev3 -lt $rev3_copy -and $rev3_copy -lt $rev4_copy -and $rev4_copy -lt $revision_skip -and $revision_skip -lt $rev3_write `
        -and $rev3_write -lt $text.IndexOf('renodx::utils::settings::Use(DLL_PROCESS_ATTACH', [StringComparison]::Ordinal)) 'Grass / Model Detail Distance copied once (Attila64SettingsRevision 3 / 4) before settings::Use'
-# The port's revisions 5 (Skip the Game's Shadow Map Work on), 6 (Faster Fatigue Lookups on, R-1590) and 7 (Battle
-# Hand-over on, R-1866): a saved Off cleared once each, after revisions 3 / 4 (ClearSavedRows raises the key they test),
-# 7 the port's last before settings::Use.
+# The port's revisions 5 (Skip the Game's Shadow Map Work on), 6 (Faster Fatigue Lookups on, R-1590), 7 (Battle
+# Hand-over on, R-1866) and 8 (Ray Reconstruction Before Tone Mapping on, R-2016): a saved Off cleared once each, after
+# revisions 3 / 4 (ClearSavedRows raises the key they test), 8 the port's last before settings::Use.
 $rev5 = $text.IndexOf('twattila::graphics_page::ClearSavedRows(5, {"RayTracedSkipShadowPass"}, "Attila64SettingsRevision");', [StringComparison]::Ordinal)
 Check ($rev3_write -ge 0 -and $rev5 -gt $rev3_write `
-       -and $text -match 'ClearSavedRows\(5, \{"RayTracedSkipShadowPass"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(6, \{"FatigueMemo"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(7, \{"BattleHandOver"\}, "Attila64SettingsRevision"\);\s*\}\s*renodx::utils::settings::Use\(DLL_PROCESS_ATTACH') 'RayTracedSkipShadowPass (Attila64SettingsRevision 5), FatigueMemo (6), then BattleHandOver (7) cleared once on the port, after 3 / 4, before settings::Use'
+       -and $text -match 'ClearSavedRows\(5, \{"RayTracedSkipShadowPass"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(6, \{"FatigueMemo"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(7, \{"BattleHandOver"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(8, \{"RayReconstructionBeforeToneMap"\}, "Attila64SettingsRevision"\);\s*\}\s*renodx::utils::settings::Use\(DLL_PROCESS_ATTACH') 'RayTracedSkipShadowPass (Attila64SettingsRevision 5), FatigueMemo (6), BattleHandOver (7), then RayReconstructionBeforeToneMap (8) cleared once on the port, after 3 / 4, before settings::Use'
 Check ($port_clear -ge 0 -and $port_clear -lt $text.IndexOf('renodx::utils::settings::Use(DLL_PROCESS_ATTACH', [StringComparison]::Ordinal)) 'the port clear before settings::Use'
 Check ($text.Contains('renodx::utils::log::i("[Total War] Fewer Constant Uploads: on.");')) 'Fewer Constant Uploads once-line'
 Check ($text.Contains("`n    fewer_constant_uploads_logged = false;`n")) 'Fewer Constant Uploads once-flag reset at detach'
@@ -199,7 +199,7 @@ Check ($hon.Contains('.binding = &battle_hand_over_row,') -and $hon.Contains('.d
 Check ($text -match '\(twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED \? std::optional<bool>\(battle_hand_over_row != 0\.f\)\s+: std::nullopt\)\);') 'BattleHandOver written to the plugin (link Update) only once measured'
 # Sound Guard (R-012, d_sound_1208, the port only): a fix, on by default ([Attila64Plugin.Values] SoundGuard, absent = on); its
 # row masked out of KNOWN_ROWS (a refusal raises no note); the add-on never names the install section (coord ruling 12-09).
-Check ($link -match '(?s)inline constexpr uint32_t KNOWN_ROWS = [^;]*~plugin::RowBit\(plugin::ROW_SOUND_GUARD\);') 'the sound guard row out of KNOWN_ROWS'
+Check ($link -match '(?s)inline constexpr uint32_t KNOWN_ROWS = [^;]*~plugin::RowBit\(plugin::ROW_SOUND_GUARD\)[^;]*;') 'the sound guard row out of KNOWN_ROWS'
 Check ($link.Contains('inline constexpr auto SOUND_GUARD_KEY = Narrow(plugin::INI_SOUND_GUARD);') -and $link -match '\{\.restart_switch = RestartSwitch::SOUND_GUARD,\s+\.name = SOUND_GUARD_KEY\.data\(\), \.row = plugin::ROW_SOUND_GUARD, \.absent = 1\},') 'SoundGuard mirrored as its [Attila64Plugin.Values] key, absent = on'
 Check (-not ($link -match 'plugin::INI_SECTION\b|ROW_INI_KEYS') -and -not ($text -match 'attila64_plugin::INI_SECTION\b|ROW_INI_KEYS|"Attila64Plugin"')) 'the add-on never names the install section or the install keys'
 Check ($text -match '(?m)^float sound_guard_row = 1\.f;' -and $text -match '(?s)\.key = "SoundGuard",\s+\.binding = &sound_guard_row,\s+\.default_value = 1\.f,') 'SoundGuard starts On (default 1)'

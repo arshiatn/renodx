@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "../../utils/log.hpp"
+#include "../twattila/rays_preset.hpp"
 #include "./native_state.hpp"
 
 // Ray tracing (Experimental): DXR on a D3D12 device beside the game's D3D11 one. The sharing follows Phantom FX by
@@ -201,7 +202,7 @@ constexpr UINT SUN_TEXELS = 16;
 // Ray-traced sun shadows (Experimental): the HDR addon's sun shadow mask keeps the darker of its shadow map and these
 // (t40). Soft: the sun's disk angular radius (degrees; 0 hard): penumbras from each ray's blocker distance.
 static std::atomic_bool enabled = false;
-static std::atomic<float> sun_softness = 0.5f;
+static std::atomic<float> sun_softness = twattila::graphics_page::SUN_SOFTNESS_DEFAULT;
 // Characters cast ray-traced sun shadows on the world (not on themselves: the game's shadow maps shade them).
 static std::atomic_bool character_shadows = true;
 // Ray-traced ambient occlusion (Experimental): rays around each pixel's normal, as far as the range (UE centimetres);
@@ -237,8 +238,11 @@ static std::atomic_bool path_reorder = false;
 // The add-on's Agility SDK folder (D3D12Core.dll), set at load; empty or missing: Windows' D3D12 (DXR 1.1).
 static std::string agility_folder;
 
-// Ray Reconstruction denoised the last frame (addon.cpp): the bounce and reflection filters pass their accumulation
-// through and the reflections keep no history (its noise is its to remove).
+// Ray Reconstruction denoised the last frame (talesofarise/dlss_graphics.hpp): the bounce light (rays and paths) and the
+// reflections keep no history and their filters pass this frame's rays through: RR takes the raw signal, its noise new
+// each frame [NV: DLSS-RR Integration Guide 3.5 Sampling and Noise, printed p21: inputs with minimal correlation
+// spatially and temporally; p22: RR "allows turning off other denoising passes"]. The radiance cache keeps its frames,
+// as SHaRC's does under RR [NV: SHARC docs/Integration.md:121-124; RTXPT Docs/Design.md:40].
 static std::atomic<bool> reconstructing = false;
 
 // Any ray-traced effect on: the scene is captured and traced.
@@ -1652,7 +1656,8 @@ inline bool Trace(ID3D11DeviceContext* context) {
   // ran last frame; the accumulations when they ran too. The cache is usable once filled.
   const bool history_valid = uses_history && gpu.previous_color.texture && state.traced_frame + 1 == state.frame
                              && state.color_frame + 1 == state.frame;
-  const bool bounce_history = bounce && history_valid && state.bounce_frame + 1 == state.frame;
+  const bool reconstructed = reconstructing.load(std::memory_order_relaxed);
+  const bool bounce_history = bounce && history_valid && state.bounce_frame + 1 == state.frame && !reconstructed;
   const bool cache_valid = uses_history && (history_valid || state.cache_fills != 0);
 
   const std::vector<internal::Capture> captures = std::move(state.captures);
@@ -2260,7 +2265,7 @@ inline bool Trace(ID3D11DeviceContext* context) {
           | (sky_weighted_ambient.load(std::memory_order_relaxed) ? 128u : 0u)
           | (character_shadows.load(std::memory_order_relaxed) ? 256u : 0u) | (pt ? 512u : 0u)
           | (specular_occlusion.load(std::memory_order_relaxed) ? 2048u : 0u)
-          | (reconstructing.load(std::memory_order_relaxed) ? 8192u : 0u),
+          | (reconstructed ? 8192u : 0u),
       std::bit_cast<uint32_t>(range),
       std::clamp(ambient_rays.load(std::memory_order_relaxed), 1u, 16u),
       std::bit_cast<uint32_t>(reach),
@@ -2498,8 +2503,12 @@ inline LightingResult TraceLighting(ID3D11DeviceContext* context, const std::arr
     list->SetComputeRootUnorderedAccessView(root, gpu.tlas_scratch->GetGPUVirtualAddress());
   }
   std::array<uint32_t, 16> settings = state.settings;
-  if (pt && state.bounce_frame + 1 == state.frame) settings[1] |= 64u;  // BOUNCE_HISTORY
-  if (specular && state.specular_frame + 1 == state.frame && !reconstructing.load(std::memory_order_relaxed)) {
+  // Trace's own word (rt_surface.hlsli RAY_RECONSTRUCTION): this pass's histories agree with the light it reads.
+  const bool reconstructed = (settings[1] & 8192u) != 0;
+  if (pt && state.bounce_frame + 1 == state.frame && !reconstructed) {
+    settings[1] |= 64u;  // BOUNCE_HISTORY
+  }
+  if (specular && state.specular_frame + 1 == state.frame && !reconstructed) {
     settings[1] |= 1024u;  // SPECULAR_HISTORY
   }
   list->SetComputeRoot32BitConstants(internal::ROOT_SETTINGS, static_cast<UINT>(settings.size()), settings.data(), 0);

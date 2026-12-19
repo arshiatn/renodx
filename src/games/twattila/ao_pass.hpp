@@ -24,6 +24,7 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "./depth_levels.hpp"
+#include "./dlaa_bridge.hpp"
 #include "./frame_history.hpp"
 #include "./light_bounce.hpp"
 #include "./pass_timing.hpp"
@@ -104,6 +105,9 @@ struct Runtime {
   bool temporal = false;
   float scale = 1.f;  // the game's size over the ambient occlusion's
   bool denoise = false;
+  // The shader draws into the addon's target (bitmask_ssao.hlsli: below full resolution, or with the Temporal Smoothing
+  // or Denoiser rows on, also while Ray Reconstruction leaves their passes out).
+  bool own_targets = false;
   bool sky = false;
   uint64_t frame = 0;
   uint64_t sky_frame = 0;  // objects.sky_lighting's
@@ -196,7 +200,7 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     const bool sky =
         runtime.sky && !draw.sky.empty() && objects.sky_lighting && runtime.frame - runtime.sky_frame <= 1u;
     const ComPtr<ID3D11PixelShader> bitmask = own_shader(sky ? draw.sky : draw.bitmask);
-    const bool own_targets = runtime.scale > 1.f || runtime.temporal || runtime.denoise;
+    const bool own_targets = runtime.own_targets;
     const ComPtr<ID3D11PixelShader> upsample = (own_targets ? own_shader(draw.upsample) : nullptr);
     const ComPtr<ID3D11PixelShader> resolve = (runtime.temporal ? own_shader(draw.resolve) : nullptr);
     const ComPtr<ID3D11PixelShader> denoise = (runtime.denoise ? own_shader(draw.denoise) : nullptr);
@@ -442,12 +446,19 @@ inline float ResolutionScale(float resolution) {
 // Every present: the visibility bitmask ambient occlusion on or off, its Temporal Smoothing, its resolution (`scale`: the
 // game's size over its own, 1 full), Denoiser (the shaders read them from the settings too) and Sky Light Through
 // Openings; returns the noise's frame for the shader (0-63; 0 without Temporal Smoothing: the noise stands still).
+// Under Ray Reconstruction no history and no denoiser of ours, the noise still new each frame, as ao_filter.hpp's Update:
+// RR takes the raw AO [NV: DLSS-RR Integration Guide 3.5 Sampling and Noise, printed p21: inputs with minimal
+// correlation spatially and temporally; p22: RR "allows turning off other denoising passes"]. Both come back once
+// bridge.reconstructing goes false: the next evaluation without RR, or Release (anti_aliasing.hpp Update, when an
+// anti-aliasing without the helper takes over).
 inline float Update(bool bitmask, bool temporal, float scale, bool denoise, bool sky = false) {
+  const bool reconstructing = dlaa_bridge::bridge.reconstructing;
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.bitmask = bitmask;
-  internal::runtime.temporal = bitmask && temporal;
+  internal::runtime.temporal = bitmask && temporal && !reconstructing;
   internal::runtime.scale = std::max(scale, 1.f);
-  internal::runtime.denoise = bitmask && denoise;
+  internal::runtime.denoise = bitmask && denoise && !reconstructing;
+  internal::runtime.own_targets = bitmask && (internal::runtime.scale > 1.f || temporal || denoise);
   internal::runtime.sky = bitmask && sky;
   // Off: no copy kept.
   if (!internal::runtime.sky) {
@@ -460,7 +471,7 @@ inline float Update(bool bitmask, bool temporal, float scale, bool denoise, bool
     depth_levels::internal::runtime.objects = {};
   }
   ++internal::runtime.frame;
-  return internal::runtime.temporal ? static_cast<float>(internal::runtime.frame % 64) : 0.f;
+  return (bitmask && temporal) ? static_cast<float>(internal::runtime.frame % 64) : 0.f;
 }
 
 // The game's AO passes (`draws`: the addon's, kept for as long as it is installed), the addon's shader settings

@@ -304,7 +304,7 @@ renodx::utils::settings::Setting engine_values_status;
 // PathTracing*, Attila's keys where it has the row): installed when an effect is on at launch, with the helper.
 struct RaySliders {
   float sun_shadows = 0.f;
-  float sun_softness = 0.5f;
+  float sun_softness = twattila::graphics_page::SUN_SOFTNESS_DEFAULT;
   float leaf_light = 0.f;
   float coloured_shadows = 0.f;
   float sprite_shadows = 0.f;
@@ -664,7 +664,7 @@ const Values RAYS_OWN_KEYS = {
     {"RayTracedLocalLights", 1.f},      {"RayTracedUnitsOutOfView", 1.f}, {"RayTracedLeafMicromaps", 1.f},
 };
 const Values RAYS_RESET = {
-    {"RayTracedShadowSoftness", 0.5f},
+    {"RayTracedShadowSoftness", twattila::graphics_page::SUN_SOFTNESS_DEFAULT},
     {"RayTracedLeafLight", 0.f},
     {"RayTracedColouredShadows", 0.f},
     {"RayTracedSpriteShadows", 0.f},
@@ -1726,7 +1726,8 @@ void BuildRuntimeData() {
              "What frame generation gets, shown while this menu is closed: the picture without the HUD, or the HUD in magenta.",
              {"Off", "HUD-less image", "UI layer"}, {}, generation_rows),
       // On NVIDIA's GPUs only (OnPresent reads the vendor first), the limit also with XeSS's frame generation (Xe Low Latency).
-      choice("Reflex", &aa_sliders.reflex, 0.f, "NVIDIA Reflex", aa_section,
+      // On by default: NVIDIA's QA checklist (Streamline ProgrammingGuideReflex.md:239).
+      choice("Reflex", &aa_sliders.reflex, 1.f, "NVIDIA Reflex", aa_section,
              "Less input lag on NVIDIA GPUs: each frame starts only as the GPU needs it. Always on with frame generation.",
              {"Off", "On", "On + Boost"}, {}, [] { return twattila::dlaa_bridge::OnNvidia(); }),
       new Setting{
@@ -2055,7 +2056,9 @@ void BuildRuntimeData() {
              "Outlines can shimmer a little more.",
              off_on, [] { return shader_injection.ssao_mode != 0.f && ao_filter_rows.temporal != 0.f; }),
       choice("ssao_denoise", &ao_filter_rows.denoise, 0.f, "Denoiser (Experimental)", ao_section,
-             "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.", off_on, ao_on),
+             "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.\n"
+             "Not used under Ray Reconstruction.",
+             off_on, ao_on),
       twattila::graphics_page::EmptyLine(ao_section),
       new Setting{
           .value_type = SettingValueType::BUTTON,
@@ -2099,12 +2102,17 @@ void BuildRuntimeData() {
       choice("LightBounceTemporal", &shader_injection.light_bounce_temporal, 1.f, "Temporal Smoothing", gi_section,
              "Averages the last frames: much less noise. Off: the noise stands still.", off_on, gi_on),
       choice("LightBounceDenoise", &shader_injection.light_bounce_denoise, 1.f, "Denoiser", gi_section,
-             "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.", off_on, gi_on),
+             "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.\n"
+             "Not used under Ray Reconstruction.",
+             off_on, gi_on),
       amount("LightBounceMultiBounce", &shader_injection.light_bounce_multi_bounce, 0.f, "Multi-Bounce", gi_section,
-             "Bounced light bounces again: fuller light in deep shadows and narrow streets. Almost free.", 0.f, 1.f, "%.2f", gi_on),
+             "Bounced light bounces again: fuller light in deep shadows and narrow streets. Almost free.", 0.f, 1.f, "%.2f", gi_on,
+             // Not under path tracing: its bounces and SHaRC carry the light (twattila/light_bounce.hpp SetRayTraced).
+             [] { return !(ray_tracing_installed && rt_sliders.light_bounce != 0.f && rt_sliders.path_tracing != 0.f); }),
       choice("LightBounceCheckerboard", &shader_injection.light_bounce_checkerboard, 1.f, "Checkerboard", gi_section,
              "Half the screen traced each frame, the rest kept from the last frames.\n"
-             "About 2x faster; can lag a little behind fast motion.",
+             "About 2x faster; can lag a little behind fast motion.\n"
+             "Not used under Ray Reconstruction.",
              off_on, [] { return shader_injection.light_bounce_strength > 0.f && shader_injection.light_bounce_temporal != 0.f; }),
       choice("LightBounceBackFace", &shader_injection.light_bounce_backface, 0.f, "Back-Face Rejection (Experimental)", gi_section,
              "Ignores light from surfaces seen from behind. Heavier; not always better.", off_on, gi_on),
@@ -2216,8 +2224,10 @@ void BuildRuntimeData() {
       ray_toggle("RayTracedSunShadows", &rt_sliders.sun_shadows, "Ray-traced sun shadows",
                  "Sun shadows from rays, with the game's: also where its shadow maps miss things or end.\n"
                  "Faster: the game's Screen Space Shadows off, the rays then alone (grass casts no contact shadows)."),
-      ray_amount("RayTracedShadowSoftness", &rt_sliders.sun_softness, 0.5f, "Ray-traced shadow softness", 0.f, 3.f, "%.2f",
-                 "The sun's size in degrees: shadows softer away from what casts them. 0: sharp.", sun),
+      ray_amount("RayTracedShadowSoftness", &rt_sliders.sun_softness, twattila::graphics_page::SUN_SOFTNESS_DEFAULT,
+                 "Ray-traced shadow softness", 0.f, 3.f, "%.2f",
+                 "The sun's radius in degrees (half its width): shadows softer away from what casts them. 0: sharp; 0.27: the real sun.",
+                 sun),
       ray_toggle("RayTracedLeafLight", &rt_sliders.leaf_light, "Light through leaves",
                  "Leaves let some sunlight through ray-traced shadows (where they reach past the game's).", sun),
       ray_choice("RayTracedColouredShadows", &rt_sliders.coloured_shadows, 0.f, "Coloured shadows (Experimental)", off_on,
@@ -2558,7 +2568,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     rays.ambient_rays *= rays_of(rt_sliders.rays_ambient);
     rays.reflection_samples *= rays_of(rt_sliders.rays_reflections);
     rays.light_bounce_rays = std::min(rays.light_bounce_rays * rays_of(rt_sliders.rays_paths), 16u);
-    twattila::light_bounce::SetRayTraced(rays.light_bounce, rays.light_bounce_resolution);
+    twattila::light_bounce::SetRayTraced(rays.light_bounce, rays.light_bounce_resolution, rays.path_tracing);
     twshogun2::ray_tracing::Update(rays);
   }
   reflection_passes = false;
@@ -2841,10 +2851,15 @@ void ConfigureAddon() {
   }
   // Rows saved at an old default cleared once (SettingsRevision 2): Auto Thickness on by default (ATN 2026-11-22) and
   // Texture LOD bias on all textures (on since 2026-11-16, decision 11). 3: the denoiser Built-in (NRD since R-1820).
-  // Kept after the [Shogun 2 DLSS] copy above: these raise SettingsRevision past 1, which would skip that copy, and
-  // they clear what it brings in at an old default.
+  // 4: NVIDIA Reflex On (R-2016). Kept after the [Shogun 2 DLSS] copy above: these raise SettingsRevision past 1, which
+  // would skip that copy, and they clear what it brings in at an old default.
   twattila::graphics_page::ClearSavedRows(2, {"AmbientOcclusionAutoThickness", "LightBounceAutoThickness", "AntiAliasingTextureLodBiasTrilinear"});
   twattila::graphics_page::ClearSavedRows(3, {"RayTracingDenoiser"});
+  twattila::graphics_page::ClearSavedRows(4, {"Reflex"});
+
+  // Ray-Traced Shadow Softness saved at its old default 0.5 or the old RT/PT preset's 0.8, cleared once (its own revision,
+  // also after that copy).
+  twattila::graphics_page::ClearSavedSunSoftness();
 
   configured = true;
 }

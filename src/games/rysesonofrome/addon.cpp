@@ -56,6 +56,7 @@
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/device_loss.hpp"
+#include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/pass_timing.hpp"
@@ -234,7 +235,7 @@ float RtPtValue(std::string_view key) {
 // Ray tracing (ray_tracing.hpp): its sliders; installed when on at launch (its scene's shaders are kept from the start).
 struct RtSliders {
   float sun_shadows = 0.f;
-  float softness = 0.5f;  // degrees of the sun's disk
+  float softness = twattila::graphics_page::SUN_SOFTNESS_DEFAULT;  // the sun's angular radius in degrees
   float replace_sun_maps = 0.f;  // the rays' sun shadow alone in the mask's sun channels (contact_shadows.hpp)
   float casters_out_of_view = 0.f;  // rt_core's cascade capture from the sun's maps (ray_tracing.hpp SceneDraw)
   float skip_sun_maps = 0.f;  // shadow_skip.hpp's Choice
@@ -320,7 +321,7 @@ const PresetValues RAYS_OWN_KEYS = {
 // Built at its first use, after static initialization (RtPtValue).
 const PresetValues& RaysReset() {
   static const PresetValues RAYS_RESET = {
-      {"RayTracedShadowSoftness", 0.5f},
+      {"RayTracedShadowSoftness", twattila::graphics_page::SUN_SOFTNESS_DEFAULT},
       {"RayTracedReplaceShadowMaps", 0.f},
       {"RayTracedUnitsOutOfView", 0.f},
       {"RayTracedSkipSunShadowMaps", 0.f},
@@ -434,6 +435,12 @@ void BuildRuntimeData() {
     if (ray_tracing_installed) rysesonofrome::ray_tracing::RestoreLightingInputs(context);
     const bool traced = ray_tracing_installed && (rt_sliders.light_bounce != 0.f || rt_sliders.path_tracing != 0.f);
     const bool temporal = shader_injection.light_bounce_temporal != 0.f;
+    // Under Ray Reconstruction none of our history (and so no Checkerboard) and no denoiser of ours, as Attila's
+    // (twattila/light_bounce.hpp Update): RR takes the raw bounce, its noise new each frame [NV: DLSS-RR Integration
+    // Guide 3.5 Sampling and Noise, printed p21: independent samples, no checkerboard rendering; p22: RR "allows turning
+    // off other denoising passes"].
+    const bool reconstructing = twattila::dlaa_bridge::bridge.reconstructing;
+    const bool keeps_history = temporal && !reconstructing;
     rysesonofrome::light_bounce::Apply(context,
                                        {
                                            .strength = shader_injection.light_bounce,
@@ -442,14 +449,15 @@ void BuildRuntimeData() {
                                            .steps = 8.f * power_of_two(shader_injection.light_bounce_quality),
                                            .slices = power_of_two(shader_injection.light_bounce_directions),
                                            .scale = power_of_two(traced ? rt_sliders.light_bounce_resolution : shader_injection.light_bounce_resolution),
-                                           .history = (temporal ? 0.95f : 0.f),
+                                           .history = (keeps_history ? 0.95f : 0.f),
                                            .frame = (temporal ? shader_injection.ssao_frame : 0.f),
-                                           .bounces = shader_injection.light_bounce_multi,
-                                           .checkerboard = ((temporal && !traced && shader_injection.light_bounce_checkerboard != 0.f) ? 1.f : 0.f),
+                                           // Not under path tracing: its bounces carry the light (RTXPT has no such feedback).
+                                           .bounces = ((ray_tracing_installed && rt_sliders.path_tracing != 0.f) ? 0.f : shader_injection.light_bounce_multi),
+                                           .checkerboard = ((keeps_history && !traced && shader_injection.light_bounce_checkerboard != 0.f) ? 1.f : 0.f),
                                            .backface = ((shader_injection.light_bounce_backface != 0.f) ? 1.f : 0.f),
                                            .auto_thickness = ((shader_injection.light_bounce_auto_thickness != 0.f) ? 1.f : 0.f),
                                        },
-                                       shader_injection.light_bounce_denoise != 0.f);
+                                       shader_injection.light_bounce_denoise != 0.f && !reconstructing);
   };
   // The same before and after its two permutations in ShaderCache.pak (rym_ census; not in a frame trace yet):
   // 0x488BF732 (another sun specular term) and 0xCDB59F36 (no screen-space reflections: t6 unread). Their resources,
@@ -1124,6 +1132,7 @@ void BuildRuntimeData() {
           .max = 1.f,
           .format = "%.2f",
           .is_enabled = [] { return shader_injection.light_bounce > 0.f; },
+          .is_visible = [] { return !(ray_tracing_installed && rt_sliders.path_tracing != 0.f); },
       },
       new renodx::utils::settings::Setting{
           .key = "light_bounce_denoise",
@@ -1132,7 +1141,8 @@ void BuildRuntimeData() {
           .default_value = 1.f,
           .label = "Light Bounce Denoiser",
           .section = "Light Bounce",
-          .tooltip = "Smooths the bounce along surfaces (less noise, never across edges).",
+          .tooltip = "Smooths the bounce along surfaces (less noise, never across edges).\n"
+                     "Not used under Ray Reconstruction.",
           .is_enabled = [] { return shader_injection.light_bounce > 0.f; },
       },
       new renodx::utils::settings::Setting{
@@ -1154,7 +1164,8 @@ void BuildRuntimeData() {
           .label = "Light Bounce Checkerboard (Experimental)",
           .section = "Light Bounce",
           .tooltip = "Half the screen traced each frame, the rest kept from the last frames.\n"
-                     "About 2x faster; can lag a little behind fast motion. Not with the ray-traced Light Bounce.",
+                     "About 2x faster; can lag a little behind fast motion. Not with the ray-traced Light Bounce.\n"
+                     "Not used under Ray Reconstruction.",
           .labels = {"Off", "On"},
           .is_enabled = [] { return shader_injection.light_bounce > 0.f && shader_injection.light_bounce_temporal != 0.f; },
       },
@@ -1223,10 +1234,10 @@ void BuildRuntimeData() {
       new renodx::utils::settings::Setting{
           .key = "RayTracedShadowSoftness",
           .binding = &rt_sliders.softness,
-          .default_value = 0.5f,
+          .default_value = twattila::graphics_page::SUN_SOFTNESS_DEFAULT,
           .label = "Ray-Traced Shadow Softness",
           .section = "Ray Tracing (Experimental)",
-          .tooltip = "The sun's size in degrees: shadows softer away from what casts them. 0: sharp.",
+          .tooltip = "The sun's radius in degrees (half its width): shadows softer away from what casts them. 0: sharp; 0.27: the real sun.",
           .min = 0.f,
           .max = 3.f,
           .format = "%.2f",
@@ -2386,6 +2397,10 @@ void ConfigureAddon() {
   // All Textures off (on since ATN 2026-11-22 and 11-17). 2: the denoiser Built-in (NRD since R-1820).
   twattila::graphics_page::ClearSavedRows(1, {"ssao_auto_thickness", "light_bounce_auto_thickness", "AntiAliasingTextureLodBiasTrilinear"});
   twattila::graphics_page::ClearSavedRows(2, {"RayTracingDenoiser"});
+
+  // Ray-Traced Shadow Softness saved at its old default 0.5 or the old RT/PT preset's 0.8, cleared once (its own
+  // revision).
+  twattila::graphics_page::ClearSavedSunSoftness();
 
   configured = true;
 }

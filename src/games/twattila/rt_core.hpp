@@ -52,6 +52,7 @@
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
 #include "./nvapi.hpp"
+#include "./rays_preset.hpp"
 
 // Ray tracing through the DLAA helper, the part any D3D11 game can use (rt_scene.hpp adds the Total War games' passes and
 // settings; Ryse, Expeditions and Shogun 2 use this alone): DXR runs in the 64-bit helper (dlaa_bridge.h v4-v8,
@@ -98,7 +99,7 @@ struct Settings {
   uint32_t ambient_rays = 2;
   bool ambient_quarter = false;  // a quarter of the rays (one pixel of each 2 x 2 traced a frame, in turn)
   bool ambient_alone = false;    // The sun draws' combine (rt_ambient_combine): the rays in place of the game's AO, not on top
-  float sun_softness = 0.5f;  // degrees of the sun's disk (0: hard shadows)
+  float sun_softness = graphics_page::SUN_SOFTNESS_DEFAULT;  // the sun's angular radius in degrees (0: hard shadows)
   float light_size = 0.f;     // the local lights' radius (metres) for soft shadows under Ray Reconstruction (bridge v18)
   // Rays a pixel toward the sun and each light (bridge v18): below 100% render scale with Ray Tracing at Output
   // Resolution the output pixels a render pixel stands for (the ambient's and the reflections' rays likewise).
@@ -215,9 +216,6 @@ struct Settings {
   bool light_importance = false;
   // Steady Torch Shadows (Experimental): every light a pixel reaches traced every frame, each soft ray to the same disk point.
   bool light_steady = false;
-  // Torch Shadow Sampling Gradient (bridge RT_SCENE_LIGHT_GRADIENT_NOISE, sent only under Ray Reconstruction): the soft
-  // torch shadows' noise as interleaved gradient noise; off (the default): white noise, NVIDIA's for RR.
-  bool light_gradient_noise = false;
   // With path-traced Light Bounce (helper111, bridge RT_LIGHTS_IN_BOUNCE): Torch and Fire Light in the Light Bounce (the
   // first 32 lights' light and shadow from ReSTIR GI's reuse, one light a bounce texel, the game's light shaders adding none of it), or
   // with light_ratio Torch and Fire Shadows from the Light Bounce (the game's light shaders keep their light, its shadow the
@@ -877,13 +875,17 @@ constexpr uint64_t AMBIENT_REPLACED_FRAMES = 30;
 // then the game's ambient comes back on purpose. Ours: the game's ambient stays out at most PATH_KEEP_LIGHT_FRAMES
 // after the paths' last request, while the helper keeps its learned light (past it a reflections request would learn
 // the light without the game's ambient): 2 kept frames, 1 - 0.95^2 = 9.8% unmoved light where the resolve's history
-// holds (HISTORY_SHARE). Under AMBIENT_REPLACED_FRAMES: a kept run never resets PathFrames.
+// holds (HISTORY_SHARE). Under Ray Reconstruction the resolve keeps no history (light_bounce.hpp Update): a kept frame
+// is the last raw bounce whole, the same noise to RR twice (R-2142's hold line). Under AMBIENT_REPLACED_FRAMES: a kept
+// run never resets PathFrames.
 constexpr uint64_t PATHS_KEPT_FRAMES = dlaa_bridge::PATH_KEEP_LIGHT_FRAMES - 1;
 
 // A held Light Bounce (TraceLightBounce `held`) repeats the frame before: the caller's history, which keeps HISTORY_SHARE
 // (0.95) of the paths' sky each resolve where nothing clamps it (thin and noisy texels). Held only after this many of
 // the caller's resolves (its calls) without the sky: 0.95^15 of it left, under the 0.95 x the rest that the frame's later
-// draws would lack without the hold (ours, one steady texel); the frame after a held one is today's.
+// draws would lack without the hold (ours, one steady texel); the frame after a held one is today's. Under Ray
+// Reconstruction (history 0) no sky is left after one resolve, and a held frame gives RR the frame before's raw bounce
+// again: one frame of the same noise (R-2142's hold line).
 constexpr uint64_t HELD_AFTER_SKY_FRAMES = 15;
 
 // The paths' run at a Light Bounce request: one frame more while they were traced within AMBIENT_REPLACED_FRAMES
@@ -4043,7 +4045,6 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .units_range = runtime.settings.units_range,
       // RT_SCENE_LIGHT_BITS: every host's light shaders read the mask through rt_local_lights.hlsli.
       .scene_flags = (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u) | dlaa_bridge::RT_SCENE_LIGHT_BITS
-                     | ((runtime.settings.light_gradient_noise && dlaa_bridge::bridge.reconstructing) ? dlaa_bridge::RT_SCENE_LIGHT_GRADIENT_NOISE : 0u)
                      | (runtime.settings.tlas_fast_build ? dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD : 0u)
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE),
       .leaf_cutoff = leaf_cutoff,

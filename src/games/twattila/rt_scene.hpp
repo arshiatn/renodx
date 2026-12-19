@@ -85,7 +85,7 @@ constexpr float PATH_BOUNCES_DEFAULT = 1.f;
 // The settings as the addon's sliders hold them (in the anti-aliasing section: with DLAA / DLSS).
 struct Sliders {
   float sun_shadows = 0.f;
-  float sun_softness = 0.5f;       // degrees of the sun's disk (0: hard)
+  float sun_softness = graphics_page::SUN_SOFTNESS_DEFAULT;  // the sun's angular radius in degrees (0: hard)
   float light_softness = 0.25f;    // the torches' and fires' radius (metres; 0: hard)
   float light_glow = 1.f;          // torch and fire light in fog and smoke (0: none)
   float output_rays = 0.f;         // Rays a Pixel: 0 one, 1 the output pixels a render pixel stands for, 2-8 that many
@@ -115,7 +115,6 @@ struct Sliders {
   float bounce_history = 0.f;  // Bounce History Check: 0 Default, 1 RTXDI, 2 kajiya
   float light_importance = 0.f;
   float light_steady = 0.f;
-  float light_gradient_noise = 0.f;  // Torch Shadow Sampling: 0 NVIDIA (white noise), 1 Gradient
   // Torch and Fire Light / Shadows from Path Tracing (graphics_page.hpp Bindings::lights_in_bounce, light_ratio).
   float lights_in_bounce = 0.f;
   float light_ratio = 0.f;
@@ -251,7 +250,6 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .bounce_history = static_cast<uint32_t>(sliders.bounce_history),
       .light_importance = sliders.light_importance != 0.f,
       .light_steady = sliders.light_steady != 0.f,
-      .light_gradient_noise = sliders.light_gradient_noise != 0.f,
       .lights_in_bounce = sliders.lights_in_bounce != 0.f,
       .light_ratio = sliders.light_ratio != 0.f,
       .light_ratio_follow = sliders.light_ratio_follow != 0.f,
@@ -294,7 +292,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->ray_traced_guides = settings.path_tracing || settings.reflections || settings.specular_occlusion;
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   // The Light Bounce through rays: at their own resolution, no Checkerboard.
-  light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution);
+  light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing);
   aa->water_roughness = settings.water_soft ? WATER_SOFT_ROUGHNESS : 0.f;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).
   aa->reflection_squared_lobe = settings.reflections && settings.reflection_squared_lobe;
@@ -2257,11 +2255,13 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                            const float* light_bounce_strength = nullptr) {
   // These rows saved at an old default (a preset saves every row, hidden ones too), cleared once in every add-on with
   // them under a revision of their own (as graphics_page.hpp's GraphicsPageRevision; before settings::Use). 1: Balanced
-  // ReSTIR Light Basic (R-1817); a preset saved at Basic or Raytraced keeps its row (only Off was the old default).
+  // ReSTIR Light Basic (R-1817); a preset saved at Basic or Raytraced keeps its row (only Off was the old default). Then
+  // Ray-Traced Shadow Softness at 0.5 or 0.8 (its own revision: ClearSavedSunSoftness).
   graphics_page::ClearSavedRows(1, {"RayTracedReuseBalanced"}, "RayTracingRowsRevision", [](const std::string& preset) {
     float value = 0.f;
     return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReuseBalanced", value) && value != 0.f;
   });
+  graphics_page::ClearSavedSunSoftness();
   const auto dlaa_on = [aa] { return feature_settings::Upscaling(*aa); };
   // Turned on: the Light Bounce (Lighting) on with them when it was off (they trace its light: without it they did
   // nothing, ATN 2026-10-28).
@@ -2303,10 +2303,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
       new renodx::utils::settings::Setting{
           .key = "RayTracedShadowSoftness",
           .binding = &sliders->sun_softness,
-          .default_value = 0.5f,
+          .default_value = graphics_page::SUN_SOFTNESS_DEFAULT,
           .label = "Ray-Traced Shadow Softness",
           .section = section,
-          .tooltip = "How soft ray-traced shadows get away from what casts them. 0: sharp.",
+          .tooltip = "How soft ray-traced shadows get away from what casts them. 0: sharp; 0.27: the real sun.",
           .min = 0.f,
           .max = 3.f,
           .format = "%.2f",
@@ -2349,20 +2349,6 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "Torch and fire shadows that don't flicker: every fire traced every frame, with sharp edges.\n"
                      "Heavier with many fires. Overrides Importance-Sampled Torch Shadows and Torch and Fire Shadow Softness.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f; },
-          .is_visible = [] { return internal::point_lights_installed; },
-      },
-      new renodx::utils::settings::Setting{
-          .key = "RayTracedLightGradientNoise",
-          .binding = &sliders->light_gradient_noise,
-          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 0.f,
-          .label = "Torch Shadow Sampling",
-          .section = section,
-          .tooltip = "The noise in torch and fire shadows that Ray Reconstruction cleans, with more than 1 ray a pixel.\n"
-                     "NVIDIA: as NVIDIA advises for Ray Reconstruction. Gradient: the older pattern.\n"
-                     "Needs DLSS Ray Reconstruction (NVIDIA only) and Rays a Pixel above 1.",
-          .labels = {"NVIDIA", "Gradient"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f; },
           .is_visible = [] { return internal::point_lights_installed; },
       },

@@ -121,11 +121,12 @@ inline void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchai
 inline void Update(reshade::api::swapchain* swapchain, uint32_t mode, uint32_t frame_limit) {
   auto& state = internal::state;
   const bool paced = frame_generation::Presenting() && dlaa_bridge::FrameGenerationBackend() != dlaa_bridge::FG_BACKEND_FSR;
-  const uint32_t wanted = (paced ? 0u : mode);
-  const uint32_t wanted_limit = (wanted != 0 ? frame_limit : 0u);
   auto* device = reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&device);
   dlaa_bridge::ReadGpuVendor(device);
+  // On by default (the rows' NVIDIA QA default): another vendor's GPU stays off, its row hidden.
+  const uint32_t wanted = ((paced || !dlaa_bridge::OnNvidia()) ? 0u : mode);
+  const uint32_t wanted_limit = (wanted != 0 ? frame_limit : 0u);
   const std::unique_lock lock(state.mutex);
   if (state.loaded && wanted == state.mode && wanted_limit == state.frame_limit && paced == state.paced
       && device == state.device.Get()) {
@@ -133,8 +134,8 @@ inline void Update(reshade::api::swapchain* swapchain, uint32_t mode, uint32_t f
   }
   if (!state.loaded) {
     state.loaded = true;
-    // Reflex Off on another vendor's GPU: NVAPI not even looked for.
-    if (wanted != 0 || dlaa_bridge::OnNvidia()) {
+    // Another vendor's GPU: NVAPI not even looked for.
+    if (dlaa_bridge::OnNvidia()) {
       state.set_sleep_mode = reinterpret_cast<internal::SetSleepMode>(nvapi::Function(0xAC1CA9E0));
       state.sleep = reinterpret_cast<internal::Sleep>(nvapi::Function(0x852CD1D2));
       state.set_latency_marker = reinterpret_cast<internal::SetLatencyMarker>(nvapi::Function(0xD9984C05));
