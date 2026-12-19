@@ -112,7 +112,7 @@ struct ShaderInjectData {
   float light_bounce_denoise;  // Light Bounce: 1 the Denoiser
   float light_bounce_msaa_pixel;  // Light Bounce: 1 with the game's MSAA the apply once per pixel
   float ssao_temporal;            // visibility bitmask: 1 the last frames kept (ao_pass.hpp)
-  float ssao_frame;               // its noise's frame, 0-63 (0: off)
+  float ssao_frame;               // its noise's frame, 0-63 (0: off); below 0 white noise's (Ray Reconstruction)
   float ssao_edge_fix;            // visibility bitmask: 1 Temporal Smoothing's outlines from one history texel
   float sky_deband;               // the sky's debanding and dither (sky.hlsli): 0 off, 1-3 low / medium / high
   float grass_height_distance;    // grass vertex shaders: flat at 100 m x this (1: the game's)

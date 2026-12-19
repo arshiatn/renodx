@@ -8,7 +8,8 @@
 // with Mirko Salm's ground-truth weighting): each slice's occlusion kept as 32 sectors and every depth sample taken as
 // a surface of constant thickness, so light passes behind thin objects (soldiers, spears, poles, trunks) instead of the
 // dark halos a height field gives them. Radius in metres, Strength an exponent (1: GT-VBAO's result, without the
-// game's strength and minimum); the game's blur follows. Its noise: bitmask.hlsli BitmaskNoise (as XeGTAO's), moving every frame with Temporal Smoothing. Depth
+// game's strength and minimum); the game's blur follows. Its noise: bitmask.hlsli BitmaskNoise (as XeGTAO's), moving every
+// frame with Temporal Smoothing; under Ray Reconstruction white noise (noise.hlsli). Depth
 // Levels (depth_levels.hlsli): samples far from the pixel read the depth at a lower resolution, so they stay in the
 // texture cache. Below full resolution, with Temporal Smoothing or the Denoiser (ao_pass.hpp) it draws into the addon's
 // target (its result and distance; below full resolution each AO pixel the one at its texel x SI.ssao_scale), then the
@@ -33,9 +34,7 @@
 #include "./ao_upsample.hlsli"
 #include "./bitmask.hlsli"
 #include "./depth_levels.hlsli"
-#if AO_TEST_ARM
 #include "./noise.hlsli"
-#endif
 #if defined(GTVB_UNIFIED)
 #include "./gtvb_unified.hlsli"
 #if BITMASK_VARIANT != 0
@@ -60,8 +59,8 @@ cbuffer ao_sky_lighting : register(b12)
 // The cube's luminance toward view-space direction `direction` (unit): to world by the transpose of the camera's view
 // rotation (BounceViewNormal's inverse, light_bounce.hlsli; here, as `view` is the view vector inside
 // BitmaskAmbientOcclusion), the faces by its squares as the paths' sky (dlaa_helper/rt_path.hlsli AmbientCube, OURS D4:
-// the game keeps no sky radiance), without the game's (1, 4, 1) normal stretch. OURS (D2): its luminance only (the AO
-// texture holds one value).
+// the game keeps no sky radiance), without the game's (1, 4, 1) normal stretch. [OURS (D2): its luminance only: the AO
+// texture holds one value.]
 float AoSkyLuminance(float3 direction)
 {
   const float3 world = mul((float3x3)view, direction);
@@ -170,13 +169,25 @@ float2 AoPointOf(uint2 texel)
   return AoPixelOf(texel, AoScale(), ao_view_pixels) + 0.5f;
 #endif
 }
+#endif
 
-// The pass's noise (BitmaskNoise's three numbers) as SI.ssao_frame asks: 0 the tile, still; n > 0 the tile at turn n - 1;
-// n < 0 white, of frame -n (Ray Reconstruction).
+// The pass's noise (BitmaskNoise's three numbers) as SI.ssao_frame asks (ao_pass.hpp Update): n < 0 white, of frame -n, for
+// Ray Reconstruction [NV: DLSS-RR Integration Guide 3.5 Sampling and Noise: white noise or a high-quality hash, no sampling
+// pattern shared across the screen]; else XeGTAO's at frame n. With AO_TEST_ARM in place of XeGTAO's 0 the tile, still;
+// n > 0 the tile at turn n - 1.
 float3 AmbientNoise(uint2 pixel, float frame)
 {
 #if AO_ARM_HILBERT
   return BitmaskNoise(pixel, (uint)frame);
+#elif !AO_TEST_ARM
+  float3 noise;
+  [branch]
+  if (frame < 0.f) {
+    noise = WhiteNoise(pixel, (uint)-frame);
+  } else {
+    noise = BitmaskNoise(pixel, (uint)frame);
+  }
+  return noise;
 #else
   if (frame < 0.f) return WhiteNoise(pixel, (uint)-frame);
   const uint turn = (uint)max(frame - 1.f, 0.f);
@@ -195,12 +206,14 @@ float3 AmbientNoise(uint2 pixel, float frame)
 #endif
 }
 
+#if AO_TEST_ARM
 // Where sample `step` of `steps` lies on the radius (0-1), `offset` (AmbientNoise's y) the part of its step before it. The
 // tile's offset is every step's, as RTXPT's (GTAOPass.hlsl:83-96: 1, so k / n); white and today's noise move from step to
 // step by 0.618034 (XeGTAO.hlsli:420 stepBaseNoise, the R1 sequence).
 // [OURS: the steps at t x t beside a fixed step's end (arm N). RTXPT's steps are even (its pair: AO_ARM_LINEAR_STEPS, the
 // official side along the step); XeGTAO (XeGTAO.hlsli:420-427) and the visibility bitmask's paper (Therrien et al.)
-// space them t x t and move the sample inside its step. No source has the two together: the comparison decides.]
+// space them t x t and move the sample inside its step. No source has the two together. The comparison with the path-traced
+// truth chose the even steps; these stay until the AO lane's step 2 binds that form.]
 float AmbientStepAt(uint step, uint steps, uint slice, float offset)
 {
 #if AO_ARM_HILBERT || AO_ARM_STEP_OFFSET == 3
@@ -234,8 +247,8 @@ float4 BitmaskAmbientOcclusion(float4 v0)
   const float radius_pixels = min(radius_uv.x * g_AOResolution.x, radius_uv.y * g_AOResolution.y);
   float value = 1.f;
 #if defined(GTVB_UNIFIED)
-  // OURS (sec. 3.2): the AO texel on the GI's lattice point records for that GI texel, in the GI's traced Checkerboard
-  // blocks (light_bounce_trace.hlsli's parity).
+  // [OURS (sec. 3.2): the AO texel on the GI's lattice point records for that GI texel, in the GI's traced Checkerboard
+  // blocks (light_bounce_trace.hlsli's parity): no source shares one march between an AO and a GI of two sizes.]
   const uint2 ao_texel = uint2(v0.xy);
   const uint2 gi_texel = uint2(round(float2(ao_texel) / SI.gtvb_ratio));
   const bool receiver_lane = SI.gtvb_ratio >= 1.f && all(uint2(round(float2(gi_texel) * SI.gtvb_ratio)) == ao_texel)
@@ -264,15 +277,15 @@ float4 BitmaskAmbientOcclusion(float4 v0)
     if (dot(normal, view) < 0.f) normal = -normal;
 
     // Thin surfaces: a constant thickness behind each depth sample, growing with distance (the paper's option against
-    // occlusion fading far away). [OURS: 0.02 a metre; the paper names a linear growth, no number.]
+    // occlusion fading far away) [REF: Therrien et al. 2023: one constant thickness, or one that grows linearly with the
+    // distance, no number]. [OURS: 0.02 a metre (twice the thickness at 50 m): no source has a number, none measured; it
+    // stays as players have it.]
     const float thickness = SI.ssao_thickness * (1.f + 0.02f * position.z);
     // The slices' rotation, the steps' offsets and the sectors' edges (jittered per slice).
-#if AO_TEST_ARM
+#if AO_TEST_ARM || AO_TEST_NOISE_OFFSET
     const float3 noises = AmbientNoise(uint2(v0.xy) + ao_test_noise_offset, SI.ssao_frame);
-#elif AO_TEST_NOISE_OFFSET
-    const float3 noises = BitmaskNoise(uint2(v0.xy) + ao_test_noise_offset, (uint)SI.ssao_frame);
 #else
-    const float3 noises = BitmaskNoise(uint2(v0.xy), (uint)SI.ssao_frame);
+    const float3 noises = AmbientNoise(uint2(v0.xy), SI.ssao_frame);
 #endif
     const float noise = noises.x;
     // Directions (slices) around the view vector: 2^Directions.
@@ -436,8 +449,8 @@ float4 BitmaskAmbientOcclusion(float4 v0)
           [branch]
           if (gi_sample) {
             // Salm's GT-VBGI (lfdBWn) / the paper's Algorithm 1: a sample's light counts for the sectors it is the first
-            // to cover. OURS: recorded as where its light sits (its level-0 GI texel and the GI's level for its screen
-            // distance, light_bounce_trace.hlsli's read; S10), summed by the GI pass once the light exists.
+            // to cover. [OURS: recorded as where its light sits (its level-0 GI texel and the GI's level for its screen
+            // distance, light_bounce_trace.hlsli's read; S10), summed by the GI pass: the light exists only after this pass.]
             const uint fresh = covered & ~gi_occluded;
             gi_occluded |= covered;
             [branch]
@@ -458,8 +471,8 @@ float4 BitmaskAmbientOcclusion(float4 v0)
         }
       }
 #if defined(GTVB_UNIFIED)
-      // OURS: the slice's state for the GI pass's tail (its frame, the GI's mask, both occluders: Ottosson's auto
-      // thickness goes on across the two passes).
+      // [OURS: the slice's state for the GI pass's tail (its frame, the GI's mask, both occluders): Ottosson's auto
+      // thickness goes on across the two passes.]
       [branch]
       if (record_lane) {
         const uint cap = (uint)SI.gtvb_record_cap;
@@ -474,9 +487,9 @@ float4 BitmaskAmbientOcclusion(float4 v0)
       // Sky Light Through Openings: the paper's sec. 3.2 (the ambient of each sub-region x its open share) as SSRT3's
       // SSRTCS.compute (fixed sub-arcs, one direction each). 4 sub-arcs equal in angle across the hemisphere around
       // the projected normal; a sector belongs to the one holding its centre's share ((j + 0.5 - jitter) / 32:
-      // BitmaskSectors' edges), so the 4 masks split the 32 sectors. OURS (D3): equal in angle, not SSRT3's equal
-      // sector groups (its direction formula is for sectors uniform in cosine; ours are equal in share with the view
-      // vector as the pole).
+      // BitmaskSectors' edges), so the 4 masks split the 32 sectors. [OURS (D3): equal in angle, not SSRT3's equal
+      // sector groups: its direction formula is for sectors uniform in cosine, these are equal in share with the view
+      // vector as the pole.]
       const float sky_pole = saturate((-slice_info.normal_angle + 0.5f * BITMASK_PI) / BITMASK_PI);
       uint sky_below = 0u;
       // Sub-arc 0's middle, pi x (0.5 / 4 - 0.5) from the projected normal, then pi / 4 further each.
@@ -506,9 +519,10 @@ float4 BitmaskAmbientOcclusion(float4 v0)
 #endif
     }
 #if defined(AO_SKY)
-    // OURS (D1, D6): the open sectors' share weighted by the sky's luminance toward each, a ratio of sums over the
-    // slices in place of V (the game's ambient where everything is open; one colour: V). 1 - closed / all, not open /
-    // all: the same in exact arithmetic, and all open is 1 exactly (a GPU's x / x need not be). A black cube: V.
+    // [OURS (D1, D6): the open sectors' share weighted by the sky's luminance toward each, a ratio of sums over the
+    // slices in place of V: the light multiplies the game's whole ambient by it, so it must be 1 where everything is open
+    // (one colour: V).] 1 - closed / all, not open / all: the same in exact arithmetic, and all open is 1 exactly (a
+    // GPU's x / x need not be). A black cube: V.
     const float sky_open = (sky_all > 0.f) ? (1.f - sky_closed / sky_all) : (visibility / slices);
     value = exp2(log2(max(sky_open, 1.0001493e-4f)) * SI.ssao_strength);
 #else
@@ -623,10 +637,10 @@ float4 BitmaskDenoise(float4 v0)
 // within 0.2 of this frame's (not free: old shading lingered there; WARP: 0.1 tripled the worst outline flicker at one
 // direction, 0.2 doubles it, 0.3 none). Into the next history: the result, its distance
 // and the count.
-// The numbers are ours (Salvi 2016 and SVGF give the method, not these; no reference test, so they change the picture
-// untested): 1.5 x spread and its 0.05 floor, a looser hold than 1 x so a few rays' noise in the 3 x 3 does not set it
-// (the floor where the spread is near 0); 5% for the same surface; 95% history, about 20 frames (SVGF's alpha 0.2 keeps
-// 80%: ours longer for a steadier AO); the count stops at 32, a bound only (from 19 frames the weight is at 0.95).
+// 95% history and the count to 32 are SVGF's sample's (Falcor SVGFPass.h:76 alpha 0.05, SVGFReproject.ps.slang:216, :221).
+// [OURS: 1.5 x spread and its 0.05 floor (Salvi gives mean +- k spreads, no k): a looser hold than 1 x, so a few rays' noise
+// in the 3 x 3 does not set it, the floor where the spread is near 0; 5% for the same surface. The comparison with the
+// path-traced truth chose the new form (AO_TEST_ARM's arms): these stay until the AO lane's step 2 binds it.]
 float4 BitmaskResolve(float4 v0)
 {
   const int2 texel = int2(v0.xy);
@@ -699,9 +713,10 @@ float4 BitmaskResolve(float4 v0)
   return float4(value, current.y, min(frames + 1.f, 32.f), 0.f);
 }
 
-// The Denoiser, ours (not XeGTAO's: XeGTAO_Denoise is a 3 x 3 kernel on packed depth edges): the 5 x 5 results around
-// this one (t40), each by its distance (binomial weights) and only where its distance from the camera is within 3% of
-// this one's (no blending across edges; no edges texture to pack). The result and its distance.
+// The Denoiser: the 5 x 5 results around this one (t40), each by its distance (binomial weights) and only where its
+// distance from the camera is within 3% of this one's (no blending across edges). The result and its distance. [OURS:
+// GTAO's is a 4 x 4 with equal weights, XeGTAO's a 3 x 3 on packed depth edges, which this pass does not write. The
+// comparison with the path-traced truth chose GTAO's: this one stays until the AO lane's step 2 binds it.]
 float4 BitmaskDenoise(float4 v0)
 {
   const int2 texel = int2(v0.xy);

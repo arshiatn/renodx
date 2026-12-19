@@ -1,0 +1,725 @@
+// The host side of twattila's AO pass (ao_pass.hpp), AO filter (ao_filter.hpp) and reflections' pyramid and resolve
+// (ssr_hiz.hpp) on a D3D11 device, with ReShade's command list mocked:
+// 1. Reflections, the depth at t1 (Rome II's slot) and nothing at t3: between the hooks the draw has the pyramid at t10 and
+//    the hit target third; after them the game's view at t10, all 8 of its targets and its depth-stencil are bound again,
+//    the resolve ran (it found the depth at t1), the compute stage holds what it held and no game object gained a
+//    reference. With the march off t10 is empty in the draw and the game's again after it. The resolve's history is kept
+//    from one frame to the next and starts again at another render size. OnReflectionDrawn without its
+//    draw changes nothing; a draw without its OnReflectionDrawn holds the game's objects until OnDestroyDevice, also with
+//    the march off in that draw or since.
+// 2. The AO filter: the compute stage's bindings (t0-t2, b0-b3, u0, s0) and the references as before, with and without a
+//    sun mapping. At a sun draw the game's view is held (no other view can get its address) until the next present.
+// 3. The AO pass, settings of 20 bytes against a page that cannot be read: the buffer at b13 holds them and zeros; the
+//    game's shader, b13 and targets are back after the draw.
+// 1-3 also leave early once or more each (a target that is multisampled or not alone, no depth, a depth of another size,
+//    no camera) with every reference count as before: a regression check, the headers before these fixes pass it too.
+// 4. A shader that the device refuses: the game's draw as it was, one line in the log with the HRESULT over 3 draws, no
+//    entry kept; then the right bytes are drawn.
+// 5. Update's noise frame: below 0, whole, new every present under Ray Reconstruction whatever the rows say; 0-63 with
+//    Temporal Smoothing without it; 0 without either and with the bitmask off.
+// 6. ssao00 (the replaced HBAO): its test of the rays' ambient occlusion branches and returns before the first loop;
+//    drawn over a step in the depth it writes 1 everywhere with the rays' ambient occlusion, below 1 beside the step
+//    without.
+// 7. The AO pass's own history: kept from one frame to the next, cleared before the first resolve after Ray
+//    Reconstruction (which leaves the resolve out) stops, and before the first at another render size.
+#include <windows.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+
+#include <DirectXPackedVector.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <set>
+#include <span>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "../tw_device.hpp"
+#include "src/games/twattila/ao_filter.hpp"
+#include "src/games/twattila/ao_pass.hpp"
+#include "src/games/twattila/shared.h"
+#include "src/games/twattila/ssr_hiz.hpp"
+#include "test/tw_particle_history/mock_reshade.hpp"
+
+using Microsoft::WRL::ComPtr;
+namespace action = renodx::utils::command_action;
+namespace ao = twattila::ao_pass;
+namespace filter = twattila::ao_filter;
+namespace ssr = twattila::ssr_hiz;
+
+extern "C" __declspec(dllexport) const char* const NAME = "AO and reflection passes test";
+
+static std::vector<std::string> log_lines;
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { log_lines.emplace_back(message); }
+
+namespace {
+
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
+
+int failures = 0;
+
+void Check(bool passed, const char* format, ...) {
+  std::printf("%s ", passed ? "PASS" : "FAIL");
+  va_list arguments;
+  va_start(arguments, format);
+  std::vprintf(format, arguments);
+  va_end(arguments);
+  std::printf("\n");
+  if (!passed) {
+    ++failures;
+  }
+}
+
+void Require(HRESULT result, const char* what) {
+  if (SUCCEEDED(result)) return;
+  std::printf("FAIL setup: %s (0x%08lX)\n", what, static_cast<unsigned long>(result));
+  std::exit(1);
+}
+
+ULONG References(IUnknown* object) {
+  object->AddRef();
+  return object->Release();
+}
+
+ComPtr<ID3D11Device> device;
+ComPtr<ID3D11DeviceContext> context;
+
+struct Texture {
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11ShaderResourceView> srv;
+  ComPtr<ID3D11RenderTargetView> rtv;
+  ComPtr<ID3D11UnorderedAccessView> uav;
+};
+
+// `texels`: its first content, 4 bytes each (none: not set).
+Texture Make(UINT width, UINT height, DXGI_FORMAT format, UINT bind, UINT samples = 1, const void* texels = nullptr) {
+  Texture made;
+  const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = samples}, .BindFlags = bind};
+  const D3D11_SUBRESOURCE_DATA init = {.pSysMem = texels, .SysMemPitch = width * 4};
+  Require(device->CreateTexture2D(&desc, (texels != nullptr) ? &init : nullptr, &made.texture), "texture");
+  if ((bind & D3D11_BIND_SHADER_RESOURCE) != 0) {
+    Require(device->CreateShaderResourceView(made.texture.Get(), nullptr, &made.srv), "view");
+  }
+  if ((bind & D3D11_BIND_RENDER_TARGET) != 0) {
+    Require(device->CreateRenderTargetView(made.texture.Get(), nullptr, &made.rtv), "target");
+  }
+  if ((bind & D3D11_BIND_UNORDERED_ACCESS) != 0) {
+    Require(device->CreateUnorderedAccessView(made.texture.Get(), nullptr, &made.uav), "unordered access view");
+  }
+  return made;
+}
+
+ComPtr<ID3D11Buffer> MakeConstants(std::span<const float> values) {
+  const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(values.size_bytes()), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_SUBRESOURCE_DATA init = {.pSysMem = values.data()};
+  ComPtr<ID3D11Buffer> buffer;
+  Require(device->CreateBuffer(&desc, &init, &buffer), "constants");
+  return buffer;
+}
+
+ComPtr<ID3D11Buffer> MakeConstants(UINT bytes) { return MakeConstants(std::vector<float>(bytes / 4, 0.5f)); }
+
+// A texture's texels, each a T.
+template <typename T>
+std::vector<T> ReadTexels(ID3D11Texture2D* texture) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> staging;
+  Require(device->CreateTexture2D(&desc, nullptr, &staging), "staging texture");
+  context->CopyResource(staging.Get(), texture);
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  Require(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "map texture");
+  std::vector<T> read(size_t{desc.Width} * desc.Height);
+  for (UINT row = 0; row < desc.Height; ++row) {
+    std::memcpy(read.data() + size_t{row} * desc.Width, static_cast<const uint8_t*>(mapped.pData) + size_t{row} * mapped.RowPitch, desc.Width * sizeof(T));
+  }
+  context->Unmap(staging.Get(), 0);
+  return read;
+}
+
+// The reference counts of the game's objects, to compare with later.
+struct Counts {
+  std::vector<IUnknown*> objects;
+  std::vector<ULONG> references;
+
+  explicit Counts(std::vector<IUnknown*> watched) : objects(std::move(watched)) {
+    for (IUnknown* object : objects) references.push_back(References(object));
+  }
+
+  [[nodiscard]] size_t Changed() const {
+    size_t changed = 0;
+    for (size_t index = 0; index < objects.size(); ++index) changed += References(objects[index]) != references[index];
+    return changed;
+  }
+};
+
+std::vector<uint8_t> ReadBuffer(ID3D11Buffer* buffer) {
+  D3D11_BUFFER_DESC desc = {};
+  buffer->GetDesc(&desc);
+  const UINT bytes = desc.ByteWidth;
+  desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+  ComPtr<ID3D11Buffer> staging;
+  Require(device->CreateBuffer(&desc, nullptr, &staging), "staging");
+  context->CopyResource(staging.Get(), buffer);
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  Require(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "map");
+  const auto* data = static_cast<const uint8_t*>(mapped.pData);
+  std::vector<uint8_t> read(data, data + bytes);
+  context->Unmap(staging.Get(), 0);
+  return read;
+}
+
+// The game's own objects in the compute stage's t0-t3, b0-b3, u0, s0 and shader.
+struct ComputeScene {
+  ComPtr<ID3D11ComputeShader> shader;
+  std::array<Texture, 4> views;
+  std::array<ComPtr<ID3D11Buffer>, 4> constants;
+  Texture output = Make(64, 64, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
+  ComPtr<ID3D11SamplerState> sampler;
+  Counts counts{{}};
+
+  ComputeScene() {
+    std::vector<IUnknown*> objects;
+    constexpr const char* SOURCE = "RWTexture2D<float> u : register(u0); [numthreads(1, 1, 1)] void main() { u[uint2(0, 0)] = 1; }";
+    ComPtr<ID3DBlob> code;
+    Require(D3DCompile(SOURCE, std::strlen(SOURCE), nullptr, nullptr, nullptr, "main", "cs_5_0", 0, 0, &code, nullptr), "compute shader");
+    Require(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader), "compute shader");
+    const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP, .AddressW = D3D11_TEXTURE_ADDRESS_WRAP};
+    Require(device->CreateSamplerState(&sampler_desc, &sampler), "sampler");
+    context->CSSetShader(shader.Get(), nullptr, 0);
+    for (UINT slot = 0; slot < 4; ++slot) {
+      views[slot] = Make(64, 64, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE);
+      constants[slot] = MakeConstants(64);
+      context->CSSetShaderResources(slot, 1, views[slot].srv.GetAddressOf());
+      context->CSSetConstantBuffers(slot, 1, constants[slot].GetAddressOf());
+      objects.insert(objects.end(), {views[slot].srv.Get(), constants[slot].Get()});
+    }
+    context->CSSetUnorderedAccessViews(0, 1, output.uav.GetAddressOf(), nullptr);
+    context->CSSetSamplers(0, 1, sampler.GetAddressOf());
+    objects.insert(objects.end(), {shader.Get(), output.uav.Get(), sampler.Get()});
+    counts = Counts(std::move(objects));
+  }
+
+  // How many slots hold another object than the game's, and how many of its objects have another count.
+  [[nodiscard]] std::array<size_t, 2> Changed() const {
+    size_t slots = 0;
+    {
+      ComPtr<ID3D11ComputeShader> now_shader;
+      context->CSGetShader(&now_shader, nullptr, nullptr);
+      slots += now_shader != shader;
+      for (UINT slot = 0; slot < 4; ++slot) {
+        ComPtr<ID3D11ShaderResourceView> view;
+        context->CSGetShaderResources(slot, 1, &view);
+        ComPtr<ID3D11Buffer> buffer;
+        context->CSGetConstantBuffers(slot, 1, &buffer);
+        slots += (view != views[slot].srv) + (buffer != constants[slot]);
+      }
+      ComPtr<ID3D11UnorderedAccessView> uav;
+      context->CSGetUnorderedAccessViews(0, 1, &uav);
+      ComPtr<ID3D11SamplerState> now_sampler;
+      context->CSGetSamplers(0, 1, &now_sampler);
+      slots += (uav != output.uav) + (now_sampler != sampler);
+    }
+    return {slots, counts.Changed()};
+  }
+};
+
+using Targets = std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT>;
+
+Targets BoundTargets(ComPtr<ID3D11DepthStencilView>* depth = nullptr) {
+  std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> bound = {};
+  ComPtr<ID3D11DepthStencilView> stencil;
+  context->OMGetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), &stencil);
+  Targets targets;
+  for (size_t index = 0; index < bound.size(); ++index) targets[index].Attach(bound[index]);
+  if (depth != nullptr) {
+    *depth = stencil;
+  }
+  return targets;
+}
+
+ComPtr<ID3D11ShaderResourceView> BoundView(UINT slot) {
+  ComPtr<ID3D11ShaderResourceView> view;
+  context->PSGetShaderResources(slot, 1, &view);
+  return view;
+}
+
+void TestReflections(reshade::api::command_list* cmd_list, reshade::api::device* game_device) {
+  context->ClearState();
+  const Texture depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+  constexpr FLOAT HALF_WAY[4] = {0.5f, 0.f, 0.f, 0.f};
+  context->ClearRenderTargetView(depth.rtv.Get(), HALF_WAY);
+  const Texture at_t10 = Make(64, 64, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE);
+  std::array<Texture, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;
+  std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> target_pointers = {};
+  for (size_t index = 0; index < targets.size(); ++index) {
+    targets[index] = Make(WIDTH / 2, HEIGHT / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    target_pointers[index] = targets[index].rtv.Get();
+  }
+  const Texture stencil = Make(WIDTH / 2, HEIGHT / 2, DXGI_FORMAT_D24_UNORM_S8_UINT, D3D11_BIND_DEPTH_STENCIL);
+  ComPtr<ID3D11DepthStencilView> stencil_view;
+  Require(device->CreateDepthStencilView(stencil.texture.Get(), nullptr, &stencil_view), "depth-stencil");
+  const ComPtr<ID3D11Buffer> camera = MakeConstants(512);
+  context->PSSetConstantBuffers(0, 1, camera.GetAddressOf());
+  context->PSSetShaderResources(1, 1, depth.srv.GetAddressOf());
+  context->PSSetShaderResources(10, 1, at_t10.srv.GetAddressOf());
+  context->OMSetRenderTargets(static_cast<UINT>(target_pointers.size()), target_pointers.data(), stencil_view.Get());
+  const ComputeScene compute;
+  std::vector<IUnknown*> objects = {depth.srv.Get(), at_t10.srv.Get(), stencil_view.Get(), camera.Get()};
+  objects.insert(objects.end(), target_pointers.begin(), target_pointers.end());
+  const Counts game_objects(std::move(objects));
+
+  auto& runtime = ssr::internal::runtime;
+  for (const bool march : {true, false, true}) {
+    ssr::Update(true, true, 1);
+    runtime.history_valid = false;
+    ssr::OnReflectionDraw(cmd_list, 1, march);
+    const Targets during = BoundTargets();
+    const bool drawn_right = march ? (BoundView(10) == runtime.objects.pyramid && during[0] == targets[0].rtv && during[1] == targets[1].rtv && during[2] == runtime.objects.hit_rtv)
+                                   : (!BoundView(10) && during[2] == targets[2].rtv);
+    ssr::OnReflectionDrawn(cmd_list);
+    ComPtr<ID3D11DepthStencilView> stencil_after;
+    const Targets after = BoundTargets(&stencil_after);
+    size_t lost = stencil_after != stencil_view;
+    for (size_t index = 0; index < after.size(); ++index) lost += after[index] != targets[index].rtv;
+    Check(drawn_right, "1 march %d: the draw has the pyramid at t10 and the hit target third, or neither", march);
+    Check(lost == 0 && BoundView(10) == at_t10.srv, "1 march %d: %zu of the game's 8 targets and depth-stencil not bound again (bar 0), its view at t10 is", march, lost);
+    Check(runtime.history_valid == march, "1 march %d: the resolve %s (the depth at t1, none at t3)", march, runtime.history_valid ? "ran" : "did not run");
+  }
+  // The resolve's history over four frames without a gap, the 3D image at 100% in two, then at two thirds in two.
+  std::array<bool, 4> starts_again = {};
+  for (size_t index = 0; index < starts_again.size(); ++index) {
+    twattila::frame_history::render_width = (index < 2) ? 0 : WIDTH * 2 / 3;
+    twattila::frame_history::render_height = (index < 2) ? 0 : HEIGHT * 2 / 3;
+    ssr::Update(true, true, 1);
+    ssr::OnReflectionDraw(cmd_list, 1);
+    ssr::OnReflectionDrawn(cmd_list);
+    starts_again[index] = runtime.reset;
+  }
+  twattila::frame_history::render_width = 0;
+  twattila::frame_history::render_height = 0;
+  Check(starts_again[2], "1 without a gap, the first resolve at 67%% after 100%% %s (bar: starts its history again)", starts_again[2] ? "starts its history again" : "reads the other size's");
+  Check(!starts_again[0] && !starts_again[1] && !starts_again[3], "CONTROL 1 at the same size the history goes on (%d %d %d, bar 0 0 0)", starts_again[0], starts_again[1], starts_again[3]);
+  const auto [slots, counts] = compute.Changed();
+  const size_t leaked = game_objects.Changed();
+  Check(slots == 0 && counts == 0 && leaked == 0, "1 %zu compute slots hold another object, %zu and %zu of the game's objects another reference count (bar 0)", slots, counts, leaked);
+
+  ssr::OnReflectionDrawn(cmd_list);
+  Check(BoundView(10) == at_t10.srv && BoundTargets()[2] == targets[2].rtv, "1 after a draw that was not OnReflectionDraw's nothing changes");
+
+  // Leaving early: no depth; no camera at the resolve; a multisampled target.
+  const auto draw = [&] {
+    ssr::Update(true, true, 1);
+    ssr::OnReflectionDraw(cmd_list, 1);
+    ssr::OnReflectionDrawn(cmd_list);
+  };
+  ID3D11ShaderResourceView* no_view = nullptr;
+  context->PSSetShaderResources(1, 1, &no_view);
+  draw();
+  context->PSSetShaderResources(1, 1, depth.srv.GetAddressOf());
+  ID3D11Buffer* no_buffer = nullptr;
+  context->PSSetConstantBuffers(0, 1, &no_buffer);
+  draw();
+  context->PSSetConstantBuffers(0, 1, camera.GetAddressOf());
+  {
+    const Texture multisampled = Make(WIDTH / 2, HEIGHT / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET, 4);
+    const Counts multisampled_counts({multisampled.rtv.Get()});
+    context->OMSetRenderTargets(1, multisampled.rtv.GetAddressOf(), nullptr);
+    draw();
+    const bool kept = BoundTargets()[0] == multisampled.rtv;
+    context->OMSetRenderTargets(static_cast<UINT>(target_pointers.size()), target_pointers.data(), stencil_view.Get());
+    Check(kept && multisampled_counts.Changed() == 0, "1 leaving early: the multisampled target stays bound, its reference count too");
+  }
+  const size_t early = game_objects.Changed();
+  Check(early == 0, "1 leaving early without a depth, without a camera and with a multisampled target: %zu of the game's objects another reference count (bar 0)", early);
+
+  // A draw whose OnReflectionDrawn never comes, then the device goes.
+  ssr::Update(true, true, 1);
+  ssr::OnReflectionDraw(cmd_list, 1);
+  const size_t held = game_objects.Changed();
+  ssr::OnDestroyDevice(game_device);
+  const size_t still_held = game_objects.Changed();
+  Check(held == 10 && still_held == 0, "1 a draw without its OnReflectionDrawn holds %zu of the game's objects (its 8 targets, depth-stencil and view at t10), after OnDestroyDevice %zu (bar 0)", held, still_held);
+  // The march off in that draw (it holds the game's view at t10 alone); on in it and off since (nothing at t10: the targets).
+  for (const bool marched : {false, true}) {
+    context->OMSetRenderTargets(static_cast<UINT>(target_pointers.size()), target_pointers.data(), stencil_view.Get());
+    context->PSSetShaderResources(10, 1, marched ? &no_view : at_t10.srv.GetAddressOf());
+    ssr::Update(marched, marched, marched ? 1 : 0);
+    ssr::OnReflectionDraw(cmd_list, 1);
+    ssr::Update(false, false, 0);
+    const size_t held_off = game_objects.Changed();
+    ssr::OnDestroyDevice(game_device);
+    const size_t still_held_off = game_objects.Changed();
+    Check(held_off == (marched ? 9 : 1) && still_held_off == 0, "1 the same with the march %s: %zu held (bar %d), after OnDestroyDevice %zu (bar 0)", marched ? "on, then off" : "off", held_off, marched ? 9 : 1, still_held_off);
+  }
+}
+
+void TestFilter(mock::CommandList* cmd_list, mock::Device* game_device) {
+  context->ClearState();
+  const Texture game_ao = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE);
+  const Texture depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE);
+  const ComPtr<ID3D11Buffer> camera = MakeConstants(512);
+  const ComPtr<ID3D11Buffer> mapping = MakeConstants(64);
+  const ComputeScene compute;
+  auto& runtime = filter::internal::runtime;
+  runtime.settings = {.temporal = true, .denoise = true};
+  Check(filter::internal::Prepare(device.Get(), WIDTH, HEIGHT), "2 the filter's objects");
+  for (ID3D11Buffer* sun_mapping : {mapping.Get(), static_cast<ID3D11Buffer*>(nullptr)}) {
+    filter::internal::Filter(context.Get(), game_ao.srv.Get(), depth.srv.Get(), false, camera.Get(), sun_mapping);
+    const auto [slots, counts] = compute.Changed();
+    Check(slots == 0 && counts == 0, "2 sun mapping %d: %zu compute slots hold another object, %zu of the game's objects another reference count (bar 0)", sun_mapping != nullptr, slots, counts);
+  }
+
+  // The game's sun draws: its AO at t4, the G-buffer's depth at t3, the camera at b0.
+  constexpr UINT AO_SLOT = 4;
+  const twattila::light_bounce::SunDraw sun = {.ao_slot = AO_SLOT};
+  game_device->back_buffer = {};
+  game_device->back_buffer.texture.width = WIDTH;
+  game_device->back_buffer.texture.height = HEIGHT;
+  mock::Swapchain swapchain;
+  swapchain.owner = game_device;
+  const Texture half_depth = Make(WIDTH / 2, HEIGHT / 2, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE);
+  const Texture other_ao = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE);
+  const Counts game_objects({game_ao.srv.Get(), other_ao.srv.Get(), depth.srv.Get(), half_depth.srv.Get(), camera.Get()});
+  // What a sun draw that has these bound reads at t4.
+  const auto sun_draw = [&](ID3D11ShaderResourceView* ao, ID3D11ShaderResourceView* gbuffer_depth, ID3D11Buffer* constants) {
+    context->PSSetShaderResources(3, 1, &gbuffer_depth);
+    context->PSSetShaderResources(AO_SLOT, 1, &ao);
+    context->PSSetConstantBuffers(0, 1, &constants);
+    action::CommandContext<action::DrawArguments> command = {.cmd_list = cmd_list, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &sun};
+    filter::OnSunDraw.template operator()<twattila::light_bounce::SunDraw>(command);
+    const ComPtr<ID3D11ShaderResourceView> read = BoundView(AO_SLOT);
+    ID3D11ShaderResourceView* no_view = nullptr;
+    context->PSSetShaderResources(AO_SLOT, 1, &no_view);
+    return read;
+  };
+
+  filter::Update(&swapchain, {.temporal = true, .denoise = true});
+  const uint64_t filtered = runtime.filtered_frame;
+  const bool untouched = !sun_draw(nullptr, depth.srv.Get(), camera.Get()) && sun_draw(game_ao.srv.Get(), nullptr, camera.Get()) == game_ao.srv
+                         && sun_draw(game_ao.srv.Get(), half_depth.srv.Get(), camera.Get()) == game_ao.srv && sun_draw(game_ao.srv.Get(), depth.srv.Get(), nullptr) == game_ao.srv;
+  const size_t early = game_objects.Changed();
+  Check(untouched && runtime.filtered_frame == filtered && early == 0, "2 leaving early without an AO, a depth or a camera and with a depth of half the size: the game's AO read %d, %zu of the game's objects another reference count (bar 0)", untouched, early);
+
+  const ULONG before = References(game_ao.srv.Get());
+  const bool ours = sun_draw(game_ao.srv.Get(), depth.srv.Get(), camera.Get()) == runtime.objects.output.srv;
+  const ULONG held = References(game_ao.srv.Get());
+  const bool again = sun_draw(game_ao.srv.Get(), depth.srv.Get(), camera.Get()) == runtime.objects.output.srv;
+  const bool other = sun_draw(other_ao.srv.Get(), depth.srv.Get(), camera.Get()) == other_ao.srv;
+  Check(ours && again && other, "2 the frame's sun draws read the filtered AO (%d, %d), one with another AO its own (%d)", ours, again, other);
+  Check(held == before + 1, "2 the compared view is held for the frame: %lu references after the sun draw, %lu before (bar one more)", held, before);
+  filter::Update(&swapchain, {.temporal = true});
+  const size_t kept = game_objects.Changed();
+  Check(kept == 0, "2 the next present lets it go: %zu of the game's objects another reference count (bar 0)", kept);
+}
+
+// An AO draw as the game makes it: its full-screen triangle and shader over a wall 10 m away whose right half is 9.5 m away
+// (the depth 1 / z), its constants, jitter and samplers. Every draw here needs it: without a vertex shader a draw is
+// undefined (WARP drops it, an RTX 5090 hung).
+struct AoScene {
+  Texture depth;
+  // The directions as they are (1, 0), no offset along them.
+  Texture jitter = Make(64, 64, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+  ComPtr<ID3D11Buffer> camera;
+  ComPtr<ID3D11Buffer> pass_settings;
+  ComPtr<ID3D11VertexShader> triangle;
+  ComPtr<ID3D11PixelShader> hbao;
+  ComPtr<ID3D11SamplerState> sampler;
+
+  AoScene() {
+    std::vector<float> depths(size_t{WIDTH} * HEIGHT, 1.f / 10.f);
+    for (size_t index = 0; index < depths.size(); ++index) {
+      if (index % WIDTH >= WIDTH / 2) {
+        depths[index] = 1.f / 9.5f;
+      }
+    }
+    depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, 1, depths.data());
+    constexpr float AHEAD[4] = {1.f, 0.5f, 0.5f, 0.f};
+    context->ClearRenderTargetView(jitter.rtv.Get(), AHEAD);
+    constexpr auto W = static_cast<float>(WIDTH), H = static_cast<float>(HEIGHT);
+    std::array<std::array<float, 4>, 36> camera_values = {};  // camera_VS_PS
+    camera_values[19] = {0.f, 0.f, 0.f, 1.f};                 // inv_projection: view z = 1 / depth
+    camera_values[20] = {0.f, 0.f, 1.f, 0.f};
+    camera_values[27] = camera_values[29] = {W, H, 1.f / W, 1.f / H};
+    camera = MakeConstants(std::span(camera_values[0].data(), 4 * camera_values.size()));
+    // ssao_resolve_PS: 5 steps, 4 directions, 2 m, an angle bias of 10 degrees; attenuation and contrast 1; 0.8 radians high.
+    const std::array<std::array<float, 4>, 3> settings = {{{5.f, 4.f, 2.f, 10.f}, {1.f, 1.f, W, H}, {0.8f, 1.f, 0.f, 64.f}}};
+    pass_settings = MakeConstants(std::span(settings[0].data(), 4 * settings.size()));
+    constexpr const char* TRIANGLE = "void main(uint i : SV_VertexID, out float4 p : SV_Position, out float2 a : TEXCOORD0, out float2 b : TEXCOORD1)"
+                                     "{ a = b = float2((i << 1) & 2, i & 2); p = float4(a * float2(2, -2) + float2(-1, 1), 0, 1); }";
+    ComPtr<ID3DBlob> code;
+    Require(D3DCompile(TRIANGLE, std::strlen(TRIANGLE), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &code, nullptr), "vertex shader");
+    Require(device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &triangle), "vertex shader");
+    Require(device->CreatePixelShader(__0xBD389EF1.data(), __0xBD389EF1.size(), nullptr, &hbao), "ssao00");
+    const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP, .AddressW = D3D11_TEXTURE_ADDRESS_WRAP};
+    Require(device->CreateSamplerState(&sampler_desc, &sampler), "sampler");
+  }
+
+  // All of it but the target and the settings at b13.
+  void Bind() const {
+    context->ClearState();
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(WIDTH), .Height = static_cast<float>(HEIGHT), .MaxDepth = 1.f};
+    context->RSSetViewports(1, &viewport);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(triangle.Get(), nullptr, 0);
+    context->PSSetShader(hbao.Get(), nullptr, 0);
+    const std::array<ID3D11ShaderResourceView*, 2> views = {depth.srv.Get(), jitter.srv.Get()};
+    context->PSSetShaderResources(0, 2, views.data());
+    const std::array<ID3D11SamplerState*, 2> samplers = {sampler.Get(), sampler.Get()};
+    context->PSSetSamplers(0, 2, samplers.data());
+    const std::array<ID3D11Buffer*, 2> buffers = {camera.Get(), pass_settings.Get()};
+    context->PSSetConstantBuffers(0, 2, buffers.data());
+  }
+};
+
+// The AO draw's scene: the game's target, shader, settings buffer, depth and camera. Nothing is drawn: the pass's own
+// targets stay off.
+void TestAmbientOcclusion(mock::CommandList* cmd_list) {
+  context->ClearState();
+  const Texture target = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
+  const Texture depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE);
+  const ComPtr<ID3D11Buffer> camera = MakeConstants(512);
+  const ComPtr<ID3D11Buffer> game_settings = MakeConstants(64);
+  ComPtr<ID3D11PixelShader> game_shader;
+  Require(device->CreatePixelShader(__0xBD389EF1.data(), __0xBD389EF1.size(), nullptr, &game_shader), "the replaced HBAO");
+  context->OMSetRenderTargets(1, target.rtv.GetAddressOf(), nullptr);
+  context->PSSetShader(game_shader.Get(), nullptr, 0);
+  context->PSSetShaderResources(0, 1, depth.srv.GetAddressOf());
+  context->PSSetConstantBuffers(0, 1, camera.GetAddressOf());
+  context->PSSetConstantBuffers(13, 1, game_settings.GetAddressOf());
+
+  // Settings that end where the next page cannot be read.
+  constexpr UINT PAGE = 4096;
+  constexpr UINT SETTINGS_SIZE = 20;
+  auto* pages = static_cast<uint8_t*>(VirtualAlloc(nullptr, 2 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+  DWORD before = 0;
+  Require((pages != nullptr && VirtualProtect(pages + PAGE, PAGE, PAGE_NOACCESS, &before) != FALSE) ? S_OK : E_OUTOFMEMORY, "pages");
+  uint8_t* settings = pages + PAGE - SETTINGS_SIZE;
+  for (UINT byte = 0; byte < SETTINGS_SIZE; ++byte) settings[byte] = static_cast<uint8_t>(byte + 1);
+  auto& runtime = ao::internal::runtime;
+  runtime.settings = settings;
+  runtime.settings_size = SETTINGS_SIZE;
+  ao::Update(true, false, 1.f, false);
+
+  const auto run = [&](const ao::AmbientOcclusionDraw& draw) {
+    action::CommandContext<action::DrawArguments> command = {.cmd_list = cmd_list, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &draw};
+    const auto result = ao::OnAmbientOcclusionDraw.template operator()<ao::AmbientOcclusionDraw>(command);
+    ComPtr<ID3D11PixelShader> shader;
+    context->PSGetShader(&shader, nullptr, nullptr);
+    ComPtr<ID3D11Buffer> buffer;
+    context->PSGetConstantBuffers(13, 1, &buffer);
+    const std::vector<uint8_t> bytes = ReadBuffer(buffer.Get());
+    if (result.post_callback != nullptr) {
+      result.post_callback(command, result.post_data);
+    }
+    return std::pair{shader != game_shader, bytes};
+  };
+  const auto back = [&] {
+    ComPtr<ID3D11PixelShader> shader;
+    context->PSGetShader(&shader, nullptr, nullptr);
+    ComPtr<ID3D11Buffer> buffer;
+    context->PSGetConstantBuffers(13, 1, &buffer);
+    return shader == game_shader && buffer == game_settings && BoundTargets()[0] == target.rtv;
+  };
+
+  const ao::AmbientOcclusionDraw right = {.shader_hash = 0xBD389EF1, .bitmask = __ao_bitmask};
+  const auto [own, bytes] = run(right);
+  size_t wrong = 0;
+  for (size_t byte = 0; byte < bytes.size(); ++byte) wrong += bytes[byte] != (byte < SETTINGS_SIZE ? byte + 1 : 0);
+  Check(own && bytes.size() == 32 && wrong == 0, "3 20 bytes of settings before an unreadable page: b13 has %zu bytes, %zu wrong (bar 32, 0)", bytes.size(), wrong);
+  Check(back(), "3 the game's shader, b13 and target after the draw");
+
+  // A shader no device takes.
+  const std::vector<uint8_t> garbage(64, 0xAB);
+  const ao::AmbientOcclusionDraw broken = {.shader_hash = 0xBD389EF1, .bitmask = garbage};
+  log_lines.clear();
+  bool drew = false;
+  for (int draw = 0; draw < 3; ++draw) drew = run(broken).first || drew;
+  size_t kept = 0;
+  for (const auto& shader : runtime.objects.shaders) kept += shader.bytecode == garbage.data() || !shader.shader;
+  const bool named = log_lines.size() == 1 && log_lines[0].find("ao_bitmask (0x8") != std::string::npos;
+  Check(!drew && back() && kept == 0 && named, "4 a refused shader: drawn %d, %zu entries kept, %zu lines in 3 draws (bar 0, 0, 1): %s", drew, kept, log_lines.size(), log_lines.empty() ? "" : log_lines[0].c_str());
+  Check(run(right).first, "4 the right bytes are drawn after it");
+
+  // Leaving early: a second target, a multisampled one.
+  const Texture second = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
+  const Texture multisampled = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET, 4);
+  const Counts game_objects({target.rtv.Get(), second.rtv.Get(), multisampled.rtv.Get(), depth.srv.Get(), camera.Get(), game_settings.Get(), game_shader.Get()});
+  const std::array<ID3D11RenderTargetView*, 2> two = {target.rtv.Get(), second.rtv.Get()};
+  context->OMSetRenderTargets(2, two.data(), nullptr);
+  const bool drew_two = run(right).first;
+  context->OMSetRenderTargets(1, multisampled.rtv.GetAddressOf(), nullptr);
+  const bool drew_multisampled = run(right).first;
+  context->OMSetRenderTargets(1, target.rtv.GetAddressOf(), nullptr);
+  const size_t early = game_objects.Changed();
+  Check(!drew_two && !drew_multisampled && early == 0, "3 leaving early with two targets (drawn %d) and a multisampled one (%d): %zu of the game's objects another reference count (bar 0)", drew_two, drew_multisampled, early);
+  runtime.settings = nullptr;
+  VirtualFree(pages, 0, MEM_RELEASE);
+}
+
+void TestHistory(mock::CommandList* cmd_list) {
+  const AoScene scene;
+  scene.Bind();
+  const Texture target = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
+  context->OMSetRenderTargets(1, target.rtv.GetAddressOf(), nullptr);
+  ShaderInjectData settings = {};
+  settings.ssao_mode = settings.ssao_strength = settings.ssao_scale = settings.ssao_temporal = 1.f;
+  settings.ssao_radius = 2.f;
+  settings.ssao_thickness = 0.1f;
+  auto& runtime = ao::internal::runtime;
+  runtime.objects = {};
+  runtime.settings = &settings;
+  runtime.settings_size = sizeof(settings);
+  const ao::AmbientOcclusionDraw smoothed = {.shader_hash = 0xBD389EF1, .bitmask = __ao_bitmask, .upsample = __ao_upsample, .resolve = __ao_resolve, .denoise = __ao_denoise};
+  auto& bridge = twattila::dlaa_bridge::bridge;
+  const auto frame = [&] {
+    settings.ssao_frame = ao::Update(true, true, 1.f, false);
+    action::CommandContext<action::DrawArguments> command = {.cmd_list = cmd_list, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &smoothed};
+    const auto result = ao::OnAmbientOcclusionDraw.template operator()<ao::AmbientOcclusionDraw>(command);
+    context->Draw(3, 0);
+    if (result.post_callback != nullptr) {
+      result.post_callback(command, result.post_data);
+    }
+  };
+  // The history, filled with a number no resolve writes: what the next resolve reads of it.
+  const auto history_read = [&] {
+    constexpr float MARK[4] = {7.f, 7.f, 7.f, 7.f};
+    for (const auto& history : runtime.objects.history) context->ClearRenderTargetView(history.rtv.Get(), MARK);
+    frame();
+    const auto read = ReadTexels<DirectX::PackedVector::XMHALF4>(runtime.objects.history[runtime.objects.history_index ^ 1].texture.Get());
+    return DirectX::PackedVector::XMConvertHalfToFloat(read[0].x);
+  };
+  frame();
+  frame();
+  const float next = history_read();
+  bridge.reconstructing = true;
+  for (int present = 0; present < 3; ++present) frame();
+  bridge.reconstructing = false;
+  const float after_reconstruction = history_read();
+  const float next_again = history_read();
+  Check(after_reconstruction == 0.f, "7 the first resolve after Ray Reconstruction reads %.0f of a history of 7 (bar 0, cleared)", after_reconstruction);
+  Check(next == 7.f && next_again == 7.f, "CONTROL 7 the resolve of the next frame reads it: %.0f, and after the cleared one %.0f (bar 7)", next, next_again);
+
+  // The 3D image's size changes between two frames, as DLSS's does when it starts or gets another mode.
+  const auto render_at = [](uint32_t width, uint32_t height) {
+    twattila::frame_history::render_width = width;
+    twattila::frame_history::render_height = height;
+  };
+  render_at(2560, 1440);
+  const float resized = history_read();
+  const float same_size = history_read();
+  // The last resolve's size set to the new one by hand: the frame count alone does not clear.
+  render_at(1920, 1080);
+  runtime.resolved_size = {1920, 1080};
+  const float frames_alone = history_read();
+  render_at(0, 0);
+  const float back = history_read();
+  Check(resized == 0.f && back == 0.f, "7 without a gap, the first resolve at 2560 x 1440 after 3840 x 2160 reads %.0f of a history of 7, at 3840 x 2160 after 1920 x 1080 %.0f (bar 0, cleared)", resized, back);
+  Check(same_size == 7.f && frames_alone == 7.f, "CONTROL 7 the next frame at the same size reads %.0f, the first at 1920 x 1080 by the frame count alone %.0f (bar 7)", same_size, frames_alone);
+  runtime.settings = nullptr;
+}
+
+void TestNoiseFrame() {
+  auto& bridge = twattila::dlaa_bridge::bridge;
+  bridge.reconstructing = true;
+  for (const bool temporal : {false, true}) {
+    std::set<float> seen;
+    bool whole = true;
+    for (int frame = 0; frame < 256; ++frame) {
+      const float noise = ao::Update(true, temporal, 1.f, temporal);
+      whole = whole && noise < 0.f && noise == std::floor(noise) && noise >= -1048576.f;
+      seen.insert(noise);
+    }
+    Check(whole && seen.size() == 256, "5 Ray Reconstruction, Temporal Smoothing %d: %zu different frames in 256 presents, whole and below 0", temporal, seen.size());
+  }
+  Check(ao::Update(false, true, 1.f, true) == 0.f, "5 Ray Reconstruction, no bitmask: 0");
+  bridge.reconstructing = false;
+  std::set<float> seen;
+  for (int frame = 0; frame < 256; ++frame) seen.insert(ao::Update(true, true, 1.f, true));
+  Check(seen.size() == 64 && *seen.begin() == 0.f && *seen.rbegin() == 63.f, "5 without it, Temporal Smoothing: %zu frames, %.0f to %.0f (bar 64, 0, 63)", seen.size(), *seen.begin(), *seen.rbegin());
+  Check(ao::Update(true, false, 1.f, true) == 0.f && ao::Update(false, true, 1.f, true) == 0.f, "5 without Temporal Smoothing or the bitmask: 0");
+}
+
+void TestReplacedHbao() {
+  ComPtr<ID3DBlob> listing;
+  Require(D3DDisassemble(__0xBD389EF1.data(), __0xBD389EF1.size(), 0, nullptr, &listing), "ssao00");
+  std::istringstream lines(std::string(static_cast<const char*>(listing->GetBufferPointer()), listing->GetBufferSize()));
+  int line_number = 0, returned = 0, looped = 0;
+  for (std::string line; std::getline(lines, line);) {
+    ++line_number;
+    std::istringstream words(line);
+    std::string operation;
+    words >> operation;
+    if (operation == "ret" && returned == 0) {
+      returned = line_number;
+    }
+    if (operation == "loop" && looped == 0) {
+      looped = line_number;
+    }
+  }
+  Check(returned != 0 && returned < looped, "6 ssao00: the first return at line %d, the march's loop at %d", returned, looped);
+
+  const AoScene scene;
+  scene.Bind();
+  // How many pixels are below 1, above it or no number, and the lowest.
+  const Texture target = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET);
+  const auto drawn = [&](float rays_alone) {
+    ShaderInjectData injected = {};
+    injected.rt_ambient_alone = rays_alone;
+    std::vector<float> values((sizeof(injected) + 15) / 16 * 4);
+    std::memcpy(values.data(), &injected, sizeof(injected));
+    const ComPtr<ID3D11Buffer> injection = MakeConstants(values);
+    constexpr float NOT_DRAWN[4] = {-1.f, -1.f, -1.f, -1.f};
+    context->ClearRenderTargetView(target.rtv.Get(), NOT_DRAWN);
+    context->OMSetRenderTargets(1, target.rtv.GetAddressOf(), nullptr);
+    context->PSSetConstantBuffers(13, 1, injection.GetAddressOf());
+    context->Draw(3, 0);
+    size_t others = 0;
+    float lowest = 1.f;
+    for (const float value : ReadTexels<float>(target.texture.Get())) {
+      others += value != 1.f;
+      lowest = std::min(lowest, value);
+    }
+    return std::pair{others, lowest};
+  };
+  const auto [with_rays, with_rays_lowest] = drawn(1.f);
+  const auto [without_rays, without_rays_lowest] = drawn(0.f);
+  Check(with_rays == 0, "6 ssao00 drawn with the rays' ambient occlusion: %zu pixels not 1 (bar 0), the lowest %.3f", with_rays, with_rays_lowest);
+  Check(without_rays > 0 && without_rays < size_t{WIDTH} * HEIGHT && without_rays_lowest >= 0.f && without_rays_lowest < 0.9f, "6 without it the game's: %zu pixels below 1, the lowest %.3f (bar 0 to 0.9)", without_rays, without_rays_lowest);
+}
+
+}  // namespace
+
+int main() {
+  Require(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context), "device");
+  mock::Device game_device;
+  game_device.native = device;
+  mock::CommandList cmd_list;
+  cmd_list.owner = &game_device;
+  cmd_list.native = context;
+  TestReflections(&cmd_list, &game_device);
+  TestFilter(&cmd_list, &game_device);
+  TestAmbientOcclusion(&cmd_list);
+  TestHistory(&cmd_list);
+  TestNoiseFrame();
+  TestReplacedHbao();
+  context->ClearState();
+  ssr::internal::runtime.objects = {};
+  filter::internal::runtime.objects = {};
+  ao::internal::runtime.objects = {};
+  std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+  return failures == 0 ? 0 : 1;
+}

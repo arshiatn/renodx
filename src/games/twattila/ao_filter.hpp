@@ -26,6 +26,7 @@
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
 #include "./camera_cut.hpp"
+#include "./compute_bindings.hpp"
 #include "./frame_history.hpp"
 #include "./light_bounce.hpp"
 #include "./pass_timing.hpp"
@@ -94,7 +95,7 @@ struct Runtime {
   UINT display_width = 0;
   UINT display_height = 0;
   uint64_t filtered_frame = UINT64_MAX;
-  ID3D11ShaderResourceView* game_ao = nullptr;  // this frame's (compared only)
+  ComPtr<ID3D11ShaderResourceView> game_ao;  // this frame's (compared only; held to the next Update, so no other view gets its address)
   DeviceObjects objects;
 };
 
@@ -190,7 +191,6 @@ inline void Filter(ID3D11DeviceContext* native, ID3D11ShaderResourceView* game_a
   const auto size = frame_history::RenderSize(objects.width, objects.height);
   const bool history = runtime.settings.temporal && runtime.filtered_frame + 1 == runtime.frame && size == objects.filtered_size
                        && !camera_cut::frame_cut.load(std::memory_order_relaxed);
-  objects.filtered_size = size;
   const ShaderSettings settings = {
       .width = static_cast<float>(size[0]),
       .height = static_cast<float>(size[1]),
@@ -202,25 +202,16 @@ inline void Filter(ID3D11DeviceContext* native, ID3D11ShaderResourceView* game_a
       .texture_inverse_width = 1.f / static_cast<float>(objects.width),
       .texture_inverse_height = 1.f / static_cast<float>(objects.height),
   };
+  // No-op in the game, where it is always true; in the replay nothing dispatched and nothing set yet.
   if (!pass_dump::Bytes("ao_filter.shader_settings", &settings, sizeof(settings))) return;
+  objects.filtered_size = size;
   if (std::memcmp(&settings, &objects.uploaded, sizeof(ShaderSettings)) != 0) {
     native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &settings, 0, 0);
     objects.uploaded = settings;
   }
 
-  ComPtr<ID3D11ComputeShader> game_shader;
-  native->CSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
-  std::array<ID3D11ShaderResourceView*, 3> game_views = {};
-  native->CSGetShaderResources(0, 3, game_views.data());
-  ID3D11UnorderedAccessView* game_uav = nullptr;
-  native->CSGetUnorderedAccessViews(0, 1, &game_uav);
-  std::array<ID3D11Buffer*, 3> game_constants = {};
-  native->CSGetConstantBuffers(0, 3, game_constants.data());
-  ID3D11SamplerState* game_sampler = nullptr;
-  native->CSGetSamplers(0, 1, &game_sampler);
-  ComPtr<ID3D11Buffer> game_mapping;
+  const ComputeBindings<3, 4> game_bindings(native);
   if (sun_mapping != nullptr) {
-    native->CSGetConstantBuffers(3, 1, game_mapping.GetAddressOf());
     native->CSSetConstantBuffers(3, 1, &sun_mapping);
   }
 
@@ -245,22 +236,6 @@ inline void Filter(ID3D11DeviceContext* native, ID3D11ShaderResourceView* game_a
        objects.history[previous_index].srv.Get(), objects.history[objects.history_index].uav.Get());
   pass("ao_filter_denoise", objects.denoise.Get(), objects.history[objects.history_index].srv.Get(), objects.output.uav.Get());
   frame_history::KeepCamera(objects.device.Get(), native, camera, std::addressof(objects.previous_camera));
-
-  constexpr UINT KEEP_COUNT = UINT_MAX;
-  native->CSSetShader(game_shader.Get(), nullptr, 0);
-  native->CSSetUnorderedAccessViews(0, 1, &game_uav, &KEEP_COUNT);
-  native->CSSetShaderResources(0, 3, game_views.data());
-  native->CSSetConstantBuffers(0, 3, game_constants.data());
-  native->CSSetSamplers(0, 1, &game_sampler);
-  if (sun_mapping != nullptr) native->CSSetConstantBuffers(3, 1, game_mapping.GetAddressOf());
-  for (auto* view : game_views) {
-    if (view != nullptr) view->Release();
-  }
-  if (game_uav != nullptr) game_uav->Release();
-  for (auto* buffer : game_constants) {
-    if (buffer != nullptr) buffer->Release();
-  }
-  if (game_sampler != nullptr) game_sampler->Release();
 }
 
 }  // namespace internal
@@ -310,9 +285,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       if (sun_draw.ssao_constants_slot != UINT_MAX) native->PSGetConstantBuffers(sun_draw.ssao_constants_slot, 1, sun_mapping.GetAddressOf());
       internal::Filter(native, game_ao.Get(), depth.Get(), depth_desc.SampleDesc.Count > 1, camera, sun_mapping.Get());
       runtime.filtered_frame = runtime.frame;
-      runtime.game_ao = game_ao.Get();
+      runtime.game_ao = game_ao;
     }
-    if (game_ao.Get() == runtime.game_ao) {
+    if (game_ao == runtime.game_ao) {
       native->PSSetShaderResources(sun_draw.ao_slot, 1, runtime.objects.output.srv.GetAddressOf());
     }
     return {};
@@ -327,6 +302,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   }
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.settings = settings;
+  internal::runtime.game_ao.Reset();
   // Ray Reconstruction or NRD denoises it: the AO's own smoothing and denoiser leave its noise to them.
   if (dlaa_bridge::bridge.reconstructing || dlaa_bridge::bridge.nrd_ambient) {
     internal::runtime.settings.temporal = false;
@@ -359,12 +335,14 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   const std::unique_lock lock(internal::runtime.mutex);
   if (internal::runtime.objects.device.Get() != native) return;
   internal::runtime.objects = {};
+  internal::runtime.game_ao.Reset();
 }
 
 inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnSunDraw);
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.objects = {};
+  internal::runtime.game_ao.Reset();
 }
 
 }  // namespace twattila::ao_filter

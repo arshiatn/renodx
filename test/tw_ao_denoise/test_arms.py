@@ -50,7 +50,7 @@ EXTRA = {
         RAW + "resolve:t40=denoised,t42=old,t46=raw>new@ao;upsample:t40=denoised,t42=old,t46=raw>A@full", "ao", "unfiltered", 0, 24),
     "AO_ARM_LINEAR_STEPS=1,AO_ARM_CLAMP=1": (NEW, "ao", "filtered", 0, 6),
 }
-REFUSED = ("AO_ARM_HISTORY_FULL=1,AO_ARM_TODAYS_PLACE=1", "AO_ARM_CLAMPED=1", "AO_ARM_STEP_OFFSET=4")
+REFUSED = ("AO_ARM_HISTORY_FULL=1,AO_ARM_TODAYS_PLACE=1", "AO_ARM_HISTORY_FULL=1,AO_ARM_HILBERT=1", "AO_ARM_CLAMPED=1", "AO_ARM_STEP_OFFSET=4")
 
 
 def main():

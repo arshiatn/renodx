@@ -337,10 +337,10 @@ struct DispatchParameters
 #endif
 
 #ifdef BEND_SSS_LIGHT_FORM
-	// R-817 L1's slack (ours, round_notes plan_1117 designs\d_sssl_1205.md 2.2): a light draw takes the bit of the listed
-	// light nearest it within RT_LIGHT_MATCH_DISTANCE (0.25 m, rt_local_lights.hlsli), so the slack is that plus
-	// 0.00992167 m (just under 1 cm; the design's 0.26 m); and its shader's world point (`precise` dp4s) may lie this many
-	// depth ulps along the ray from ours (the w term's one rounding, cancelling at far depth: 2 at least, 4 twice that;
+	// R-817 L1's slack [OURS: a light draw takes the bit of the listed light nearest it within RT_LIGHT_MATCH_DISTANCE
+	// (0.25 m, rt_local_lights.hlsli), so the slack is that plus 0.00992167 m (just under 1 cm; the design's 0.26 m:
+	// round_notes plan_1117 designs\d_sssl_1205.md 2.2)]; and its shader's world point (`precise` dp4s) may lie this many
+	// depth ulps along the ray from this one's (the w term's one rounding, cancelling at far depth: 2 at least, 4 twice that;
 	// test only: other counts).
 	#define LIGHT_CULL_SLACK_M 0.25992167
 	#ifndef LIGHT_CULL_DEPTH_ULPS
@@ -375,8 +375,8 @@ struct DispatchParameters
 		axis.x = horizontal ? (+sign_xy.y) : (0);
 		axis.y = horizontal ? (0) : (-sign_xy.x);
 
-		// RenoDX (R-621, ours: round_notes plan_1117 designs\d8_bend_tile_ownership.md 3.1, rule 1): the ring
-		// predecessor, the wave whose start lies one pixel back along the block's spread line (towards the lower block
+		// RenoDX (R-621; [OURS: Bend has no owner for a pixel that two waves write: UniqueWrites below]; round_notes
+		// plan_1117 designs\d8_bend_tile_ownership.md 3.1, rule 1): the ring predecessor, the wave whose start lies one pixel back along the block's spread line (towards the lower block
 		// index); past the block's first wave the block before's last. Its block index below 0: none in the dispatch.
 		// The upper bounds hold by construction (the dispatch list unchanged).
 		{
@@ -514,24 +514,24 @@ struct DispatchParameters
 	// sss_aprime_cheaper.md 5: a_distance from the grid thread, nearer_b in integers). On an entry (f 0) the entry
 	// itself, Bend's to the bit. Between two entries:
 	// - on one surface (src: Bend's bilinear edge test, its BilinearThreshold of the remaining depth, here along the ray;
-	//   neither entry left out near the light, 1e10; and ours, deviation from the design: a step over one window,
+	//   neither entry left out near the light, 1e10) [OURS, deviation from the design: and a step over one window,
 	//   SurfaceThickness of the remaining depth, within a window of the steps before and after it, since Bend's 2%
 	//   (/ share) took a caster up to 6 windows before the surface behind it for one surface and the lerp's ramp to it
 	//   shadowed what lies behind the caster, tw_screen_space_shadows W2; or a step within one window going the way
 	//   of both, a gap that small within Bend's own thickness, since the minor axis's staircase, F7, keeps sloped
 	//   ground's steps from equal (grazing ground near the light at 33%, WARP: mean occlusion 0.031 without this, 0.063
-	//   with it, 100%'s 0.083), while a thin caster's steps turn back, its lerp a tent narrower than the caster, W4):
-	//   ours, the raw depths lerped and projected again with the sample's own distance, exact on planes (z / w and the
-	//   distance are affine along the ray: their steps equal; a lerp of the stored depths is off by O(1 / distance^2));
-	// - across an edge: ours, the nearer entry (a point-sampled depth of the same edge at screen resolution; a lerp
-	//   across it would ramp from the caster to the background, an infinitely thick caster). Its stored depth as it is:
+	//   with it, 100%'s 0.083), while a thin caster's steps turn back, its lerp a tent narrower than the caster, W4]:
+	//   [OURS: the raw depths lerped and projected again with the sample's own distance, exact on planes (z / w and the
+	//   distance are affine along the ray: their steps equal; a lerp of the stored depths is off by O(1 / distance^2))];
+	// - across an edge [OURS: the nearer entry: a point-sampled depth of the same edge at screen resolution; a lerp
+	//   across it would ramp from the caster to the background, an infinitely thick caster]. Its stored depth as it is:
 	//   the march tests it against the pixel's own light ray, constant in this space, so it tests that texel as 100%
 	//   would (its raw depth at the sample's distance instead moves it off its light ray: near the light's point false
 	//   shadows, grazing ground's mean occlusion 0.57 at 33% against 100%'s 0.08).
-	// The light casters' delta is the nearer entry's (ours: a sub-sample takes the nearer texel's material, as a full
-	// size G-buffer read would).
-	// apd_ O2 (ours): A' branched on f != 0 per sample; here every grid point takes the one path (f 0 selects the entry's
-	// own values), since the grid pass runs a point a thread and both kinds of point lie in one round.
+	// The light casters' delta is the nearer entry's [OURS: a sub-sample takes the nearer texel's material, as a full
+	// size G-buffer read would].
+	// apd_ O2 [OURS: A' branched on f != 0 per sample; here every grid point takes the one path (f 0 selects the entry's
+	// own values), since the grid pass runs a point a thread and both kinds of point lie in one round].
 	float2 GridValue(DispatchParameters inParameters, int a, float f, bool nearer_b, float a_distance, float direction)
 	{
 		float stored = DepthData[a];
@@ -591,7 +591,8 @@ struct DispatchParameters
 	// marched.
 	// src: the min / max empty-space skip of Tevs, Ihrke, Seidel 2008 "Maximum Mipmaps for Fast, Accurate, and Scalable
 	// Dynamic Height Field Rendering" and McGuire & Mara 2014 JCGT "Efficient GPU Screen-Space Ray Tracing" (Hi-Z);
-	// ours: 1D blocks of Bend's LDS entries, a sign-aware two-sided window test, the ulp margin.
+	// [OURS: 1D blocks of Bend's LDS entries, a sign-aware two-sided window test, the ulp margin: both papers skip in 2D
+	// depth mips against a height field, Bend's march reads one ray's entries against a window with two sides].
 	bool BlockQuads(DispatchParameters inParameters, uint block, int sample_index, float start_depth, float depth_scale, uint next_quad,
 	                out uint quad_begin, out uint quad_end)
 	{
@@ -719,9 +720,9 @@ struct DispatchParameters
 
 	#if defined(BEND_SSS_LIGHT_FORM) && defined(BEND_SSS_LIGHT_FIRST_HIT)
 		// R-817 L3 (src: McGuire & Mara 2014 JCGT "Efficient GPU Screen-Space Ray Tracing", first-hit termination, BSD-2, idea
-		// only; ours: the threshold for Bend's min / 4-lane average / contrast): the light mode clears the bit where the
-		// shadow term min(hard, average of the 4 lanes) after the contrast is below 0.5; every sample only lowers hard and
-		// the lanes, and each step is monotone, so a term already below it stays below. The margin covers a driver
+		// only) [OURS: the threshold: Bend's term is a minimum and a 4-lane average, not one hit]: the light mode clears the
+		// bit where the shadow term min(hard, average of the 4 lanes) after the contrast is below 0.5; every sample only
+		// lowers hard and the lanes, and each step is monotone, so a term already below it stays below. The margin covers a driver
 		// rounding this test and the final result apart (R-617: fused or not); lanes between march on.
 		#if BEND_SSS_LIGHT_MUTANT == 6
 			#define LIGHT_FIRST_HIT_TERM 0.5	// Test only (M6, information): no margin.
@@ -741,8 +742,8 @@ struct DispatchParameters
 	// Bend's three loops (WriteScreenSpaceShadow's, moved: Bend Studio's bend_sss_gpu.h): the hard samples into
 	// `hard_shadow`, the main and fade-out samples into the 4 lanes of `shadow_value`. `with_light` false (a literal: the
 	// light casters' reads compiled out of that copy) leaves the light casters' deltas out (apd_ O2d, below). `i` the
-	// caller's loop counter (ours: a counter of its own moved the plain shaders' registers, their fxc output no longer
-	// the bit-identical one). With BEND_SSS_BLOCK_SKIP the main loop marches BlockQuads' quads alone.
+	// caller's loop counter [OURS: a counter of its own moved the plain shaders' registers, their fxc output no longer
+	// the bit-identical one]. With BEND_SSS_BLOCK_SKIP the main loop marches BlockQuads' quads alone.
 	void BendLoops(DispatchParameters inParameters, int sample_index, int inSampleCount, float start_depth, float depth_scale, bool with_light, inout int i,
 	               inout float hard_shadow, inout float4 shadow_value)
 	{
@@ -830,17 +831,18 @@ struct DispatchParameters
 	void WriteScreenSpaceShadow(DispatchParameters inParameters, int3 inGroupID, int inGroupThreadID, int inSampleCount)
 	{
 #ifdef BEND_SSS_SCREEN_STEPS
-		// RenoDX render scale, apd_ O2 (ours: one shared screen grid, round_notes designs\sss_aprime_cheaper.md 3.1, 3.4):
+		// RenoDX render scale, apd_ O2 [OURS: one shared screen grid: Bend has no render scale] (round_notes
+		// designs\sss_aprime_cheaper.md 3.1, 3.4):
 		// grid point j lies j x grid_u / grid_v render pixels past entry 0 (lane 0's own read), the lane's sample n is
 		// point grid_base + n x grid_p. A value there depends on the entries and uniform constants alone, not on the lane,
 		// so one evaluation a point serves every lane whose samples land on it.
 		// - Exact: the share p / q with the least q in 2..4 (2/3, 1/2, 1/3, 3/4): thirds at 2/3, the lanes' samples A''s
 		//   positions (lane L's n at L + (n + 1) x share).
-		// - Else (ours, deviation): one point a screen pixel (render / full width), a lane's first the point nearest A''s
-		//   first sample: its samples move by at most half a screen pixel.
+		// - Else one point a screen pixel (render / full width), a lane's first the point nearest A''s first sample [OURS,
+		//   deviation: no small share p / q puts every sample on a grid point; its samples move by at most half a screen pixel].
 		// - Slots: point j in groupshared slot j + 2, all within the tier's READ_COUNT x WAVE_SIZE (no new groupshared):
-		//   exact where it fits, else one point a screen pixel, else the samples cut to fit with the fade moved in (ours,
-		//   deviation: 1920 samples at 50% and below, -4 at 50%). S1: the host picks the 512 tier only where these choices
+		//   exact where it fits, else one point a screen pixel, else the samples cut to fit with the fade moved in
+		//   [OURS, deviation: no more slots than the tier's; 1920 samples at 50% and below, -4 at 50%]. S1: the host picks the 512 tier only where these choices
 		//   are the 1920 tier's (screen_space_shadows.hpp's BendShader mirrors them).
 		const uint render_w = (uint)inParameters.RenderSize.x;
 		const uint full_w = (uint)inParameters.FullSize.x;
@@ -904,8 +906,8 @@ struct DispatchParameters
 		bool skip_pixel = false;
 		float2 write_xy = floor(pixel_xy);
 #ifndef BEND_SSS_ALL_WRITES
-		// RenoDX (R-621, ours: round_notes plan_1117 designs\d8_bend_tile_ownership.md; Bend writes floor(pixel_xy) with no
-		// owner, bend_sss_gpu.h :267 / :481): a ring's waves start a pixel apart and converge towards the light, so two
+		// RenoDX (R-621, round_notes plan_1117 designs\d8_bend_tile_ownership.md) [OURS: Bend writes floor(pixel_xy) with no
+		// owner, bend_sss_gpu.h :267 / :481, so a pixel's value depended on the order of two groups]: a ring's waves start a pixel apart and converge towards the light, so two
 		// groups of one dispatch can land on one pixel, and a GPU runs a dispatch's groups in any order: the pixel's
 		// value (and occlusion from one writer, penumbra from the other) changed run to run. The thread yields where its
 		// ring predecessor (same thread id) writes the same pixel; yields run strictly back along the ring, so the first
@@ -945,8 +947,9 @@ struct DispatchParameters
 #if defined(BEND_SSS_LIGHT_FORM) && !defined(BEND_SSS_TEST_NO_CULL)
 		// R-817 L1 (src: Bend's UseEarlyOut / EarlyOutPixel and its LDS early-out, bend_sss_gpu.h, in-tree :123-126, :274 and
 		// :1027-1063 inside #if 0, Apache 2.0, made SM 5 with a groupshared vote, no wave ops; the per-light range test before the
-		// march: Wicked Engine's screenspaceshadowCS, MIT, idea only; ours: the sphere test at the pixel this lane writes,
-		// R_j over the light draws' match window, the slack; d_sssl_1205.md 2.2): a lane whose written pixel lies beyond
+		// march: Wicked Engine's screenspaceshadowCS, MIT, idea only) [OURS: the sphere test at the pixel this lane writes,
+		// R_j over the light draws' match window, the slack: a lane may be dropped only where every draw that reads its bit
+		// has no light; d_sssl_1205.md 2.2]: a lane whose written pixel lies beyond
 		// the light's reach for every light draw that reads its bit writes nothing (its bit stays lit, which those draws
 		// multiply by a falloff of 0), and a group with no lane in reach returns before its reads. A non-finite write_xy, a
 		// NaN or infinite distance or radius keep the lane (today's path). Off-screen pixels and, in Bend's default sampling
@@ -1000,7 +1003,7 @@ struct DispatchParameters
 	#endif
 #endif
 #ifdef BEND_SSS_LIGHT_FORM
-		// R-817 L2 (ours; Bend's own comment calls the samples past the light coordinate overshoot to ignore, below):
+		// R-817 L2 [OURS: these samples change nothing, and Bend's own comment calls them overshoot to ignore, below]:
 		// with NearLightShare 0 every entry from live_entries on is stored as 1e10 (its sample distance D0 - k <= 0, D0
 		// lane 0's pixel distance, the same bits in every lane), and a 1e10 sample never lowers a minimum (its delta is at
 		// least 31 against the shadow window's 1, Auto Thickness's 2 (m - 1) <= 30), nor changes an earlier sample's
@@ -1251,7 +1254,7 @@ struct DispatchParameters
 		GroupMemoryBarrierWithGroupSync();
 
 #ifdef BEND_SSS_SCREEN_STEPS
-		// apd_ O2 grid pass (ours, designs\sss_aprime_cheaper.md 3.2), by every thread (its barriers) before the skipped
+		// apd_ O2 grid pass [OURS: the shared grid's, above] (designs\sss_aprime_cheaper.md 3.2), by every thread (its barriers) before the skipped
 		// pixels return: point j into slot j + 2 in place, in rounds of a point a thread from the last. A point's position
 		// is at most its index (grid_u <= grid_v), so its reads reach at most entry j + 2: a round's reads lie below every
 		// slot an earlier round wrote, and its barrier keeps its own reads before its writes. The entries are dead after it.
@@ -1507,8 +1510,8 @@ struct DispatchParameters
 			}
 #else
 #if defined(BEND_SSS_SCREEN_STEPS) && defined(BEND_SSS_LIGHT_CASTERS)
-			// apd_ O2d (designs\sss_aprime_cheaper.md 2, rank (3); ours): Light Through Foliage 0 (CasterLight, the host's
-			// g_sss_foliage_light) means sss_depth marks no depth negative (its g_sss_foliage_light > 0 test; Tales' host its own
+			// apd_ O2d (designs\sss_aprime_cheaper.md 2, rank (3)) [OURS: Bend has no light casters; off, his loops alone]:
+			// Light Through Foliage 0 (CasterLight, the host's g_sss_foliage_light) means sss_depth marks no depth negative (its g_sss_foliage_light > 0 test; Tales' host its own
 			// depth, none negative), so every LightData entry is 0 and its max() changes no delta: Bend's loops without the light
 			// reads then (a uniform branch, exact). The hosts' side: sss_depth.cs_5_0.hlsl, talesofarise_dlss/ue_screen_space_shadows.hpp.
 			[branch] if (!(inParameters.CasterLight > 0))

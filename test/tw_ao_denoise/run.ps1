@@ -1,14 +1,15 @@
 # The ambient occlusion's noise, filter and history in NVIDIA's form (tests.cpp: B1-B3 and the raw pass's wiring) on WARP at
 # 3840 x 2160, with the arms' list (test_arms.py), the wrong arms that the tests must see (mutants.py) and the byte list
 # (bytes.py, B6): every add-on shader that reaches a file changed since -Base is byte-equal, but for those named in
-# $IntendedShaders (none yet: the new form is off, AO_TEST_ARM, until ao_pass.hpp binds it).
+# $IntendedShaders (none yet: the new form is off, AO_TEST_ARM, until ao_pass.hpp binds it) or by -Change.
 # The arms are built here by arms.py with the add-on build's flags, with the tests' own controls beside them. Everything
 # in tools\tw\testbin\tw_ao_denoise (the maintainer's excluded folder). About 2 GB of RAM.
 # -Only <test>: one of tile steps white place window filter view intel signal settle line motion still moving body raw bias,
-# nothing after it. -Base <commit>: default the branch's merge base (bytes.py).
-param([string]$Only = '', [string]$Base = '')
+# nothing after it. -Base <commit>: default the branch's merge base (bytes.py); on a main branch, and where other lanes'
+# shader changes came after it, name the commit before this change. -Change: shaders that differ on purpose since -Base.
+param([string]$Only = '', [string]$Base = '', [string[]]$Change = @())
 $ErrorActionPreference = 'Stop'
-$IntendedShaders = @()
+$IntendedShaders = @() + $Change
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_ao_denoise'
 $arms = Join-Path $testBuild 'arms'
@@ -42,10 +43,16 @@ if ($LASTEXITCODE -ne 0) { throw 'a wrong arm passes its test' }
 
 $bytes = Join-Path $PSScriptRoot 'bytes.py'
 $gate = Join-Path $testBuild 'bytes'
-& python -I -B $bytes "--base=$Base" --out $gate --fxc $fxc "--change=$($IntendedShaders -join ',')"
-if ($LASTEXITCODE -ne 0) { throw 'the byte list failed' }
+$intended = "--change=$($IntendedShaders -join ',')"
+& python -I -B $bytes "--base=$Base" --out $gate --fxc $fxc $intended
+$compared = $LASTEXITCODE -ne 3
+if ($compared -and $LASTEXITCODE -ne 0) { throw 'the byte list failed' }
 foreach ($control in @('filter', 'dxc')) {
-  & python -I -B $bytes "--base=$Base" --out "${gate}_control" --fxc $fxc --control $control
+  & python -I -B $bytes "--base=$Base" --out "${gate}_control" --fxc $fxc $intended --control $control
   if ($LASTEXITCODE -ne 0) { throw "the byte list did not see its control ($control)" }
 }
-'AO DENOISE: B1-B3, the raw pass, the mutants and the byte list PASS'
+if ($compared) {
+  'AO DENOISE: B1-B3, the raw pass, the mutants and the byte list PASS'
+} else {
+  'AO DENOISE: B1-B3, the raw pass and the mutants PASS; the byte list compared NOTHING (-Base)'
+}

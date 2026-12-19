@@ -1,12 +1,12 @@
-# Directional Light Bounce's V1 (tests.cpp: shg_ design 8, items 1-6). On the GPU, amd64 only: the shaders are the same on
+# Directional Light Bounce's V1 (tests.cpp: shg_ design 8, items 1-6, and item 7). On the GPU, amd64 only: the shaders are the same on
 # x86, and item 1 reads the x86 builds' (build32) shaders too.
 # -Before: a folder of copies of the add-ons' embed folders before the change (<Before>\<game>\*.cso, the x86 ones from
-# build32); item 1 and t only (items 2-6 run without it). Item 1 reads build\ and build32\ of this repository.
-# -Items: which items (e.g. 24; all: 123456; t alone: the passes' time). The run holds a shared ticket of tools/tw's GPU
+# build32); item 1 and t only (items 2-7 run without it). Item 1 reads build\ and build32\ of this repository.
+# -Items: which items (e.g. 24; all: 1234567; t alone: the passes' time). The run holds a shared ticket of tools/tw's GPU
 # lock (t: the whole lock; -Lock: another lock file; '' = the default gpu_job.lock ticket). -Warp (or
 # RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock; impractical at 3840 x 2160 (WARP draws item 4's 252 chains on the
 # CPU). -NoLock: the caller already holds the GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-param([string]$Before, [string]$Items = '123456', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+param([string]$Before, [string]$Items = '1234567', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_bounce_sh'

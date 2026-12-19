@@ -161,17 +161,22 @@ std::vector<Texel> Read(const Texture& source, UINT left, UINT top, UINT width, 
 
 std::vector<Texel> Read(const Texture& source) { return Read(source, 0, 0, source.width, source.height); }
 
+std::vector<char> ReadPass(const std::string& path) {
+  std::ifstream file(path, std::ios::binary);
+  std::vector<char> code = {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  if (code.empty()) {
+    std::printf("FAIL setup: no %s\n", path.c_str());
+    std::exit(1);
+  }
+  return code;
+}
+
 ComPtr<ID3D11PixelShader> LoadShader(const std::string& arm, const char* name) {
   static std::map<std::string, ComPtr<ID3D11PixelShader>> loaded;
   const std::string path = arms_root + "\\" + arm + "\\" + name + ".cso";
   auto& shader = loaded[path];
   if (!shader) {
-    std::ifstream file(path, std::ios::binary);
-    const std::vector<char> code = {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-    if (code.empty()) {
-      std::printf("FAIL setup: no %s\n", path.c_str());
-      std::exit(1);
-    }
+    const std::vector<char> code = ReadPass(path);
     Require(device->CreatePixelShader(code.data(), code.size(), nullptr, &shader), path.c_str());
   }
   return shader;
@@ -1073,9 +1078,20 @@ void TestSignal() {
   const Size size = SizeOf(1, 1, false);
   const Signal control = RunSignal("C-sigma", size, ONE_THING, 0.8);
   Check(control.ratio > 0.11, "CONTROL B3 the clamp at mean +- 1 sigma of the filtered AO: a swing of %.3f keeps %.3f", control.swing, control.ratio);
+  // A window that never moves the history leaves RTXPT's 0.9 history's own gain, and of any signal over the 6 turns that is
+  // at most its first harmonic's, 0.1 / |1 - 0.9 e^(-i pi / 3)| = 0.105: the bar of one thing above. The unfiltered AO's
+  // window is wide enough for that where the 16 texels see two or three things; the filtered AO's is not (N-C, the control).
   for (const char* arm : {"N", "N-C", "N-CU"}) {
     const Signal two = RunSignal(arm, size, TWO_THINGS, 0.8);
     const Signal three = RunSignal(arm, size, THREE_THINGS, 0.8);
+    if (std::strcmp(arm, "N-CU") == 0) {
+      Check(two.ratio <= 0.11 && three.ratio <= 0.11, "B3 six turns over two and three things, arm N-CU: a swing of %.3f keeps %.3f, one of %.3f keeps %.3f (bar 0.11)", two.swing, two.ratio,
+            three.swing, three.ratio);
+      continue;
+    }
+    if (std::strcmp(arm, "N-C") == 0) {
+      Check(three.ratio > 0.11, "CONTROL B3 six turns over three things, the window of the filtered AO (arm N-C): a swing of %.3f keeps %.3f", three.swing, three.ratio);
+    }
     std::printf("     B3 reported, no bar, arm %s: a swing of %.3f keeps %.3f, one of %.3f keeps %.3f\n", arm, two.swing, two.ratio, three.swing, three.ratio);
   }
 }
@@ -1183,6 +1199,30 @@ void TestLine() {
 
 // One frame on a history whose every texel tells its place.
 void TestMotion() {
+  // Both projections of a point and the motion between them as `precise` instructions (D3D11.3 functional spec 22.3.2):
+  // WARP never refactors, so only the code can tell that a driver must not either.
+  for (const char* pass : {"ao_resolve", "ao_upsample"}) {
+    const std::vector<char> code = ReadPass(arms_root + "\\N\\" + pass + ".cso");
+    ComPtr<ID3DBlob> listing;
+    Require(D3DDisassemble(code.data(), code.size(), 0, nullptr, &listing), pass);
+    std::istringstream lines(std::string(static_cast<const char*>(listing->GetBufferPointer()), listing->GetBufferSize()));
+    size_t projections = 0, divisions = 0, loose = 0;
+    bool inside = false;
+    for (std::string line; std::getline(lines, line);) {
+      inside = inside || line.find("cb11[0]") != std::string::npos;
+      if (!inside) continue;
+      std::istringstream words(line);
+      std::string operation;
+      words >> operation;
+      projections += operation == "dp4";
+      divisions += operation == "div";
+      const bool rounds = operation == "dp4" || operation == "div" || operation == "add" || operation == "mul" || operation == "mad";
+      loose += rounds && line.find("[precise") == std::string::npos;
+      if (line.find("cb11[9]") != std::string::npos) break;
+    }
+    Check(projections >= 12 && divisions >= 2 && loose == 0, "B3 the motion's code, arm N's %s: %zu dp4 and %zu div, %zu instructions a driver may fuse (bar 0)", pass, projections, divisions, loose);
+  }
+
   constexpr std::array<UINT, 4> BOX = {1300, 700, 260, 180};  // left, top, width, height: where the box is now
   constexpr std::array<int, 2> MOVED = {-7, 3};                // previous - current, in pixels
   constexpr double BOX_PLANE = 15.0;
@@ -1577,6 +1617,41 @@ void TestRaw() {
     }
   }
   Check(split == 0 && distances == 0, "R white noise: %zu pixels of arm W hold anything but the AO alone, %zu texels of arm W-U a wrong distance (bar 0, 0)", split, distances);
+
+  // The raw pass that ships under Ray Reconstruction (ao_pass.hpp Update's negative frames) is arm W's; the game's blurs
+  // and, below Full, the upsample still follow it (arm W+b). One operation differs: arm W rounds the pixel's uv and adds a
+  // sample's offset to it, the shipped shader's `mad` rounds the two once, so a sample on a texel's edge reads the texel
+  // beside it here and there (arm W with the shipped uv line: 0 pixels differ, on WARP and on an RTX 5090 both). One slice
+  // at Strength 1: every difference is whole sectors of 32. The largest has no bar of its own: at a depth edge one sample
+  // moved to the other surface can change its whole side of the slice. The bar a row and a column: 0.1 % of the pixels,
+  // scattered evenly, puts more than 22 in one of them less than once in a million pictures; another noise changes about a
+  // third of every one.
+  struct Other {
+    size_t pixels = 0, parts = 0, row = 0, column = 0;
+    double largest = 0.0, mean = 0.0;
+  };
+  const auto other_aos = [&](const std::vector<Texel>& seen) {
+    Other other;
+    std::vector<size_t> rows(HEIGHT), columns(WIDTH);
+    for (size_t i = 0; i < seen.size(); ++i) {
+      const double difference = double{seen[i][0]} - white[i][0], sectors = 32.0 * std::abs(difference);
+      if (difference == 0.0) continue;
+      ++other.pixels, ++rows[i / WIDTH], ++columns[i % WIDTH];
+      other.parts += std::abs(sectors - std::round(sectors)) > 1e-4;
+      other.largest = std::max(other.largest, sectors);
+      other.mean += difference / static_cast<double>(seen.size());
+    }
+    other.row = std::ranges::max(rows), other.column = std::ranges::max(columns);
+    return other;
+  };
+  const Other shipped_white = other_aos(Raw("shipped", full, depth, -8.f));
+  const Other next_frame = other_aos(Raw("shipped", full, depth, -9.f));
+  const Other without = other_aos(Raw("shipped", full, depth, 8.f));
+  Check(shipped_white.pixels <= white.size() / 1000 && next_frame.pixels > white.size() / 10 && without.pixels > white.size() / 10,
+        "R the shipped shader under Ray Reconstruction: %zu pixels' AO differ from arm W's (bar 0.1 %%), %zu from the next frame's; CONTROL frame 8 without it: %zu", shipped_white.pixels, next_frame.pixels, without.pixels);
+  Check(shipped_white.parts == 0 && shipped_white.row <= 22 && shipped_white.column <= 22 && next_frame.row > 22 && next_frame.column > 22,
+        "R those differences: the largest %.0f sectors of 32, %zu no whole sectors (bar 0), the mean's %+.1e; at most %zu in a row and %zu in a column (bar 22), the next frame's %zu and %zu",
+        shipped_white.largest, shipped_white.parts, shipped_white.mean, shipped_white.row, shipped_white.column, next_frame.row, next_frame.column);
 }
 
 // What each arm's noise alone does to the AO's mean: the occlusion over the blocks where white noise finds any, against it.
