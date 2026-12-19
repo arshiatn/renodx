@@ -1617,6 +1617,19 @@ void TestRaw() {
     }
   }
   Check(split == 0 && distances == 0, "R white noise: %zu pixels of arm W hold anything but the AO alone, %zu texels of arm W-U a wrong distance (bar 0, 0)", split, distances);
+
+  // What ships under Ray Reconstruction (ao_pass.hpp Update's negative frames) is arm W: the same formulas, but fxc orders
+  // them apart (AoPointOf, the step's place), and an ulp moves a sample over a texel's or a sector's edge here and there.
+  const auto other_aos = [&](const std::vector<Texel>& seen) {
+    size_t differ = 0;
+    for (size_t i = 0; i < seen.size(); ++i) differ += seen[i][0] != white[i][0];
+    return differ;
+  };
+  const size_t shipped_white = other_aos(Raw("shipped", full, depth, -8.f));
+  const size_t next_frame = other_aos(Raw("shipped", full, depth, -9.f));
+  const size_t without = other_aos(Raw("shipped", full, depth, 8.f));
+  Check(shipped_white <= white.size() / 1000 && next_frame > white.size() / 10 && without > white.size() / 10,
+        "R the shipped shader under Ray Reconstruction: %zu pixels' AO differ from arm W's (bar 0.1 %%), %zu from the next frame's; CONTROL frame 8 without it: %zu", shipped_white, next_frame, without);
 }
 
 // What each arm's noise alone does to the AO's mean: the occlusion over the blocks where white noise finds any, against it.
