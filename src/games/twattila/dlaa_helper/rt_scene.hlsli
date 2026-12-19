@@ -1017,6 +1017,7 @@ static const uint DIM_AO_JITTER = 23u << 12;         // rt_trace: Ray-Traced AO'
 static const uint DIM_LIGHT_DISK = 24u << 12;        // rt_lights: a ray's point of a light's disk (light x 16 + ray x 2 + 0 / 1)
                                                      // under RR its X20 threshold (+ 2048 + light) and turn (+ 2176)
 static const uint DIM_LIGHT_IMPORTANCE = 25u << 12;  // rt_lights: the importance picks' start (lanes the 8 x 8 block's)
+                                                     // LIGHT_PICK_WHITE under RR: lanes the pixel's, + 1 its turn
 static const uint DIM_FOG_JITTER = 26u << 12;        // rt_fog: the points' jitter
 static const uint DIM_FOG_LIGHT = 27u << 12;         // rt_fog: a point's light pick (point)
 static const uint DIM_BOUNCE_DIRECTION = 28u << 12;  // rt_bounce: a ray's direction (ray x 2 + 0 / 1)
