@@ -46,6 +46,7 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -717,6 +718,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const auto reconstruction_wanted = [&] { return version >= 3 && shared->diffuse_albedo != 0 && !other_upscaler(); };
   const auto scene_wanted = [&] { return version >= 4 && shared->rt_vertices != 0; };
   std::array<uint32_t, 7> upscale_said = {};
+  // The AO's denoiser the last trace request chose (rt_d3d12.hpp AoDenoisingOf): a change resets the frame's upscale
+  // history too, NRD-Sample's global reset [NV: NRDSample.cpp:2160-2166, :4311]. Read here from the request, as the trace
+  // runs on the worker, which may record it after the frame's upscale.
+  std::optional<twattila::dlaa_helper::AoDenoising> ao_denoising;
+  bool ao_denoiser_reset = false;
+  const auto upscale_reset = [&] {
+    const bool denoiser_changed = std::exchange(ao_denoiser_reset, false);
+    return denoiser_changed || shared->reset != 0;
+  };
   // Ray tracing (v4 addons with it on): its D3D12 device and the addon's objects opened there. After a GPU reset removed
   // it, a new one with the Experimental options that build the scene in their own way paused until the game restarts; a
   // second removal leaves ray tracing off (ATN 2026-10-29: a hang, then three new devices lost at once, and Windows then
@@ -762,7 +772,27 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // generation's resources, swap chain and window too, once its set has no textures of it: turned off in the settings,
   // not ReShade's menu open (1.5 GB stayed; ~0.6 GB of it, Streamline and its device, still does: FreeResources).
   // Idle leaves out the worker's runs (release_idle's wake, R-1858) and request runs longer than LONG_RUN (their tail).
-  constexpr auto IDLE_RELEASE = std::chrono::seconds(10);
+  // RENODX_TW_TEST_IDLE_RELEASE_S=<s> (tests only [OURS-12], R-1994 H1): IDLE_RELEASE in whole seconds, said once; unset:
+  // 10 s; 0 or not a whole number (ReadWholeNumber): 10 s, said (0 would let every device go between two requests).
+  // WARP jobs set 900: one 4K WARP frame runs ~86 s with no request coming (the worker counts as busy only while it
+  // records or submits), so 10 s let the scene go between two requests and the harness never captured it again.
+  const auto IDLE_RELEASE = [] {
+    constexpr auto DEFAULT_RELEASE = std::chrono::seconds(10);
+    std::optional<uint32_t> seconds;
+    if (std::string why; !twattila::dlaa_helper::ReadWholeNumber("RENODX_TW_TEST_IDLE_RELEASE_S", &seconds, &why)) {
+      LogWithTime(std::format("[TW DLAA helper] Test: {}: ignored, idle release after {} s.", why, DEFAULT_RELEASE.count()).c_str());
+      return DEFAULT_RELEASE;
+    }
+    if (!seconds) return DEFAULT_RELEASE;
+    if (*seconds == 0) {
+      LogWithTime(std::format("[TW DLAA helper] Test: RENODX_TW_TEST_IDLE_RELEASE_S 0 is no idle time: ignored, idle release after {} s.",
+                              DEFAULT_RELEASE.count())
+                      .c_str());
+      return DEFAULT_RELEASE;
+    }
+    LogWithTime(std::format("[TW DLAA helper] Test: idle release after {} s (RENODX_TW_TEST_IDLE_RELEASE_S).", *seconds).c_str());
+    return std::chrono::seconds(*seconds);
+  }();
   // [OURS] A frame's present, its Reflex / XeLL sleep included, stays far below LONG_RUN and pauses nothing (frame
   // generation paced to a cap would stretch IDLE_RELEASE to minutes); the inline runs it is for (a ~20 s trace, a > 10 s
   // FSR / XeSS remake under GPU-based validation) are far above it. A kind still asked would go only after 10 or more
@@ -2095,6 +2125,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (version >= 18) shared->rt_sway_range = 0.f;
         if (version >= 31) shared->rt_grass_range = 0.f;
       }
+      if (kind(*shared) == 0) {
+        const twattila::dlaa_helper::AoDenoising asked = twattila::dlaa_helper::AoDenoisingOf(*shared);
+        ao_denoiser_reset = ao_denoising.has_value() && *ao_denoising != asked;
+        ao_denoising = asked;
+      }
       // Under Ray Reconstruction the add-on asks no NRD before a set's first answer (rt_core NrdAsked, add-ons from
       // ba63ef4ad on; Ryse 1e9996587); an older add-on's first RR frame makes NRD SIGMA once (released after
       // NRD_RELEASE_FRAMES).
@@ -2182,7 +2217,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           .output_height = shared->output_height,
           .jitter_x = shared->jitter_x,
           .jitter_y = shared->jitter_y,
-          .reset = (shared->reset != 0),
+          .reset = upscale_reset(),
           .sharpness = shared->fsr_sharpness,
           .metres_per_unit = metres_per_unit(),
       };
@@ -2204,7 +2239,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           .output_height = shared->output_height,
           .jitter_x = shared->jitter_x,
           .jitter_y = shared->jitter_y,
-          .reset = (shared->reset != 0),
+          .reset = upscale_reset(),
           .preset = shared->ray_reconstruction_preset,
           .hit_distance = version >= 17 && shared->rr_hit_distance_written != 0,
           .extra_inputs = (version >= 25) ? shared->rr_extra_written : 0u,
@@ -2248,7 +2283,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                         .jitter_x = shared->jitter_x,
                                                         .jitter_y = shared->jitter_y,
                                                         .exposure = shared->dlss_exposure,
-                                                        .reset = (shared->reset != 0),
+                                                        .reset = upscale_reset(),
                                                         .output_width = shared->output_width,
                                                         .output_height = shared->output_height,
                                                         .mode = (shared->output_width > shared->width

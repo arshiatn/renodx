@@ -26,6 +26,19 @@
 #define RENODX_NRD 1
 #endif
 
+namespace twattila::dlaa_helper {
+
+// The camera registers (clip = dot(position, row)) of a rigid view: row 3's xyz, clip.w's, of unit length within 0.01, so
+// clip.w is the view's z. Nrd12::Run takes the registers apart only for such a view; RT AO at Half Resolution (NVIDIA)'s
+// history needs one too (rt_d3d12.hpp, R-1994 4.5). Run's test as it was: a NaN length is not refused.
+inline bool RigidView(const float* view_projection) {
+  const float forward_length_squared = (view_projection[12] * view_projection[12]) + (view_projection[13] * view_projection[13])
+                                       + (view_projection[14] * view_projection[14]);
+  return !(std::abs(forward_length_squared - 1.f) > 0.010001825f);
+}
+
+}  // namespace twattila::dlaa_helper
+
 #if defined(RENODX_NRD)
 // One NRD denoiser on the helper's D3D12 device, through NRD's own API (its compute dispatches on the caller's list, no
 // NRI, nothing at run time beyond the helper): its pipelines, its pools, its inputs and output as textures of its own at
@@ -160,14 +173,16 @@ class Nrd12 {
   // `Add`ed inputs hold this frame's data, in UAV or SRV state as this object last left them (all textures start as
   // UAVs). `screen_motion`: the caller's IN_MV in place of the `Add`ed one (RG16F, the rect's pixels to where each pixel
   // was last frame, without the jitter; in NON_PIXEL_SHADER_RESOURCE through Run); null: none but the camera's.
-  bool Run(ID3D12GraphicsCommandList* list, UINT slot, const float* view_projection, uint32_t frame, uint32_t width, uint32_t height, const void* settings,
-           ID3D12Resource* screen_motion) {
+  // `restart`: this frame resets every denoiser's history (NRD-Sample's global reset, CLEAR_AND_RESTART [NV:
+  // NRDSample.cpp:3893]).
+  bool Run(ID3D12GraphicsCommandList* list, UINT slot, const float* view_projection, uint32_t frame, bool restart, uint32_t width, uint32_t height,
+           const void* settings, ID3D12Resource* screen_motion) {
     const auto row = [&](size_t index) { return std::array<float, 4>{view_projection[index * 4], view_projection[index * 4 + 1], view_projection[index * 4 + 2], view_projection[index * 4 + 3]}; };
     const auto dot3 = [](const std::array<float, 4>& a, const std::array<float, 4>& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
     // clip.w is the view's z (a rigid view, column vectors: the rows' xyz are the view's axes times the projection's
     // scales), what clip.x and y hold of it is the jitter's shear.
+    if (!RigidView(view_projection)) return false;
     const std::array<float, 4> forward = row(3);
-    if (std::abs(dot3(forward, forward) - 1.f) > 0.010001825f) return false;
     const auto axis = [&](const std::array<float, 4>& line, float* scale, float* shear, float* to_view_translation, std::array<float, 3>* direction) {
       *shear = dot3(line, forward);
       const std::array<float, 4> along = {line[0] - *shear * forward[0], line[1] - *shear * forward[1], line[2] - *shear * forward[2], 0.f};
@@ -244,7 +259,8 @@ class Nrd12 {
     common.rectSizePrev[1] = static_cast<uint16_t>(first ? height : last_height_);
     common.denoisingRange = DENOISING_RANGE;
     common.frameIndex = frame_index_;
-    common.accumulationMode = first ? nrd::AccumulationMode::CLEAR_AND_RESTART : (continued ? nrd::AccumulationMode::CONTINUE : nrd::AccumulationMode::RESTART);
+    common.accumulationMode = (first || restart) ? nrd::AccumulationMode::CLEAR_AND_RESTART
+                                                 : (continued ? nrd::AccumulationMode::CONTINUE : nrd::AccumulationMode::RESTART);
     common.timeDeltaBetweenFrames = fixed_frame_ms;
     if (nrd::SetCommonSettings(*instance_, common) != nrd::Result::SUCCESS || nrd::SetDenoiserSettings(*instance_, IDENTIFIER, settings) != nrd::Result::SUCCESS) return false;
     const nrd::DispatchDesc* dispatches = nullptr;

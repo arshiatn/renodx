@@ -62,6 +62,12 @@ Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_trace_omm.h"
 # own, so rt_trace stays the open share to the byte (Faster AO, and older add-ons without the bit).
 Dxc -nologo -T cs_6_5 -E main -O3 -D NRD_AO_HIT_DISTANCE -Fh "$out\rt_trace_ao_hit.h" -Vn RT_TRACE_AO_HIT "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -D NRD_AO_HIT_DISTANCE -Fh "$out\rt_trace_ao_hit_omm.h" -Vn RT_TRACE_AO_HIT_OMM "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
+# RT AO at Half Resolution (NVIDIA) (R-1994; dlaa_bridge.h RT_SCENE_AO_HALF): RTXPT's three passes, the trace with its OMM
+# twin. Plain .hlsl files: the add-on's CMake glob builds every *.cs_6_5.hlsl here (rt_ao_filter needs a define).
+Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_ao_half.h" -Vn RT_AO_HALF "$PSScriptRoot\rt_ao_half.hlsl"
+Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_ao_half_omm.h" -Vn RT_AO_HALF_OMM "$PSScriptRoot\rt_ao_half.hlsl"
+Dxc -nologo -T cs_6_5 -E main -O3 -D AO_SPATIAL -Fh "$out\rt_ao_spatial.h" -Vn RT_AO_SPATIAL "$PSScriptRoot\rt_ao_filter.hlsl"
+Dxc -nologo -T cs_6_5 -E main -O3 -D AO_TEMPORAL -Fh "$out\rt_ao_temporal.h" -Vn RT_AO_TEMPORAL "$PSScriptRoot\rt_ao_filter.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_lights.h" -Vn RT_LIGHTS "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_lights_omm.h" -Vn RT_LIGHTS_OMM "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_fog.h" -Vn RT_FOG "$PSScriptRoot\rt_fog.cs_6_5.hlsl"

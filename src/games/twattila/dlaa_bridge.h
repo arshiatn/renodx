@@ -445,10 +445,10 @@ constexpr uint32_t RT_SCENE_GRASS_NEAREST_BLOCKER = 32;
 // occlusion input [NV: NRD.hlsli:55-58, README.md:333-373], not the share of rays that escape
 // (dlaa_helper/rt_trace.cs_6_5.hlsl, R-1820).
 constexpr uint32_t RT_SCENE_AO_HIT_DISTANCE = 64;
-// Ray-Traced AO Rate Half Resolution (NVIDIA) (R-1994): RTXPT's RT AO form (one ray a half-resolution texel, its spatial
-// and temporal passes) [NV: RTXPT 1.9.0 IntroSample RTAOTrace / AOSpatialPass / AOTemporalUpscale]; the add-on sends
-// RT_AMBIENT_QUARTER with it, so older helpers (which ignore it) run Quarter. The G-buffer normal from the guides where
-// RT_SCENE_AO_GUIDES says this frame's were written before the request.
+// RT AO Rate Half Resolution (NVIDIA) (R-1994): RTXPT's RT AO, one ray a half-resolution texel, its spatial filter and its
+// temporal upscale (dlaa_helper/rt_ao_half.hlsli). The add-on sends RT_AMBIENT_QUARTER with it: older helpers ignore this
+// bit and run Quarter [OURS-11: an older helper runs its nearest form]. The G-buffer
+// normal from the guides where RT_SCENE_AO_GUIDES says this frame's were written before the request.
 constexpr uint32_t RT_SCENE_AO_HALF = 128;
 // With RT_SCENE_AO_HALF: this frame's G-buffer guides were written before this trace request (the trace point's, or the
 // sun light draws' where the trace runs there). Not `rt_guides`: on trace requests that keeps the last bounce or
