@@ -21,7 +21,7 @@
 // Usage: attila64.exe d3d11 <1320|fixed> <upgraded|plain|broken|no_overlay> [pitch8]
 //        [image_none|image_badmagic|image_table] [plugin [plugin_calls] [grass_scales|grass_scales_tree]
 //        [building_lod] [tree_value_written|tree_value_kept] [sprite_scales] [core_wanted_<bits>] [soldier_scale_<value>]] [perffix] [plain_empty]
-//        [loader_shot_kept|loader_shot_dropped] [gpu]
+//        [loader_shot_kept] [gpu]
 //        attila64.exe d3d12 [gpu]   (C4: frames written; run.ps1 compares them with a run without the add-on)
 //        attila64.exe opengl        (C6: as C4, GPU only)
 
@@ -707,16 +707,11 @@ std::optional<uint8_t> DrawFrame(D3D11Game* game, bool fixed_form, bool pitch8, 
   return read_back_top;
 }
 
-// loader_shot_kept / loader_shot_dropped: the loader's test picture at LOADER_SHOT_PRESENT, its read-back expected
-// kept (a byte above 8, a64_ab's BmpBlack step) or dropped (none: the add-on's copy skip before R-2311c, R-2267).
-enum class LoaderShot {
-  NONE,
-  KEPT,
-  DROPPED
-};
+// loader_shot_kept: the loader's test picture at LOADER_SHOT_PRESENT, its read-back expected kept (a byte above 8,
+// a64_ab's BmpBlack step).
 constexpr uint32_t LOADER_SHOT_PRESENT = 3;
 
-int RunD3D11(bool fixed_form, Expect expect, bool pitch8, LoaderShot loader_shot) {
+int RunD3D11(bool fixed_form, Expect expect, bool pitch8, bool loader_shot) {
   D3D11Game game = {.width = 3840, .height = 2160};
   game.window = MakeWindow(game.width, game.height);
   if (FAILED(CreateD3D11(&game.device, &game.context))) {
@@ -759,7 +754,7 @@ int RunD3D11(bool fixed_form, Expect expect, bool pitch8, LoaderShot loader_shot
   std::optional<uint8_t> loader_shot_top;
   const auto frames_of = [&](uint32_t count) {
     for (uint32_t frame = 1; frame <= count; ++frame) {
-      const bool read_back = (loader_shot != LoaderShot::NONE && present + 1 == LOADER_SHOT_PRESENT);
+      const bool read_back = (loader_shot && present + 1 == LOADER_SHOT_PRESENT);
       const auto top = DrawFrame(&game, fixed_form, pitch8, read_back);
       if (top.has_value()) {
         loader_shot_top = top;
@@ -807,11 +802,10 @@ int RunD3D11(bool fixed_form, Expect expect, bool pitch8, LoaderShot loader_shot
     const bool kept = (*loader_shot_top > 8u);
     std::cout << std::format("loader picture at present {}: brightest byte {} ({})\n", LOADER_SHOT_PRESENT, *loader_shot_top,
                              (kept ? "kept" : "dropped"));
-    if (kept != (loader_shot == LoaderShot::KEPT)) {
-      Fail(std::format("loader picture at present {}: {}, expected {}", LOADER_SHOT_PRESENT, (kept ? "kept" : "dropped"),
-                       (loader_shot == LoaderShot::KEPT ? "kept" : "dropped")));
+    if (!kept) {
+      Fail(std::format("loader picture at present {}: dropped, expected kept", LOADER_SHOT_PRESENT));
     }
-  } else if (loader_shot != LoaderShot::NONE) {
+  } else if (loader_shot) {
     Fail(std::format("loader picture at present {}: not read", LOADER_SHOT_PRESENT));
   }
   DestroyWindow(game.window);
@@ -1018,14 +1012,7 @@ int main(int argc, char** argv) {
     if (has("plain")) expect = Expect::PLAIN;
     if (has("broken")) expect = Expect::BROKEN;
     if (has("no_overlay")) expect = Expect::NO_OVERLAY;
-    LoaderShot loader_shot = LoaderShot::NONE;
-    if (has("loader_shot_kept")) {
-      loader_shot = LoaderShot::KEPT;
-    }
-    if (has("loader_shot_dropped")) {
-      loader_shot = LoaderShot::DROPPED;
-    }
-    result = RunD3D11(fixed_form, expect, has("pitch8"), loader_shot);
+    result = RunD3D11(fixed_form, expect, has("pitch8"), has("loader_shot_kept"));
   }
   if (plugin != nullptr) {
     const auto block_export = reinterpret_cast<twattila::attila64_plugin::BlockExportFn>(

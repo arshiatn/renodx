@@ -932,7 +932,7 @@ void OnBindRenderTargetsAndDepthStencil(reshade::api::command_list* cmd_list, ui
 bool OnCopyResource(reshade::api::command_list*, reshade::api::resource source, reshade::api::resource dest) {
   if (!frame_tonemapped.load(std::memory_order_relaxed)) return false;
   // The frame in 16 bits: an active clone, or in scRGB a swap chain buffer itself (RGBA16F; its clone, the swap chain
-  // pass's copy, stays off), else utils drops its copy into an 8-bit capture as mismatched (the capture stays stale).
+  // pass's copy, stays off), else the capture holds utils' 8-bit draw of it, clamped (DrawToEightBit).
   bool source_16_bit = false;
   renodx::utils::resource::GetResourceInfo(source, [&source_16_bit](const renodx::utils::resource::ResourceInfo& info) {
     source_16_bit = info.clone_enabled
