@@ -897,6 +897,9 @@ void Reset() {
     post.targets = {};
     post.upscale_constants.Reset();
   }
+  // Only Evaluate stores it, which Off (the game's TAA) never reaches: a switch there would keep the rays' bounce and
+  // reflections without history and their filters off.
+  talesofarise::rt_shadows::reconstructing.store(false, std::memory_order_relaxed);
 }
 
 void FinishFrame(Context&, const void* data) {

@@ -311,19 +311,26 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swa
     }
     return result;
   };
+  // Ray Reconstruction runs only with the rays (ray_tracing.hpp).
+  const bool reconstruction = rays && twattila::feature_settings::AaSettings(sliders).ray_reconstruction;
   {
     const std::unique_lock lock(state.mutex);
     if (swapchain != nullptr) {
       const reshade::api::resource_desc desc = swapchain->get_device()->get_resource_desc(swapchain->get_current_back_buffer());
       state.display = {desc.texture.width, desc.texture.height};
     }
-    // Ray Reconstruction runs only with the rays (ray_tracing.hpp).
-    const uint32_t phases = ((rays && twattila::feature_settings::AaSettings(sliders).ray_reconstruction) ? RR_PHASES : JITTER_PHASES);
+    const uint32_t phases = (reconstruction ? RR_PHASES : JITTER_PHASES);
     const uint32_t phase = static_cast<uint32_t>(state.frame % phases) + 1u;
     state.jitter = ((sliders.method != 0.f && state.evaluated_frame == state.frame)
                         ? std::array<float, 2>{halton(phase, 2) - 0.5f, halton(phase, 3) - 0.5f}
                         : std::array<float, 2>{});
     ++state.frame;
+  }
+  // No Ray Reconstruction asked: the bridge's flag down for the next frame's readers (GT-VBGI, the rays' resolve). Off
+  // reaches no evaluation to do it, and the Release below waits for `rays`, which ray_tracing.hpp's present (after this
+  // one) takes down a present later.
+  if (!reconstruction) {
+    twattila::dlaa_bridge::DropReconstruction();
   }
   // Turned off (and no rays): the helper's DLAA and the shared textures let go (made again when turned on).
   if (sliders.method == 0.f && !rays && twattila::dlaa_bridge::bridge.width != 0) {

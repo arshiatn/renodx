@@ -23,6 +23,7 @@
 #include <embed/shaders.h>
 
 #include "../../utils/settings.hpp"
+#include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/frame_history.hpp"
 #include "../twattila/light_bounce.h"
 #include "../twattila/light_bounce.hpp"
@@ -106,6 +107,10 @@ inline void KeepSavedGiOff(int revision) {
 inline LightBounceConstants ConstantsOf(const twattila::light_bounce::Sliders& sliders, uint64_t frame) {
   using twattila::light_bounce::internal::PowerOfTwo;
   const bool temporal = (sliders.temporal != 0.f);
+  // Under Ray Reconstruction none of our history (and so no Checkerboard, which keeps half the texels from it), as
+  // Attila's: RR takes the raw bounce, its noise new each frame [NV: DLSS-RR Integration Guide 3.5 Sampling and Noise,
+  // printed p21: independent samples, no checkerboard rendering].
+  const bool keeps_history = temporal && !twattila::dlaa_bridge::bridge.reconstructing;
   return {
       .strength = sliders.strength,
       .radius = sliders.radius,
@@ -113,10 +118,10 @@ inline LightBounceConstants ConstantsOf(const twattila::light_bounce::Sliders& s
       .steps = 8.f * PowerOfTwo(sliders.quality, 5.f),
       .slices = PowerOfTwo(sliders.directions, 4.f),
       .scale = PowerOfTwo(sliders.resolution, 3.f),
-      .history = (temporal ? twattila::light_bounce::internal::HISTORY_SHARE : 0.f),
+      .history = (keeps_history ? twattila::light_bounce::internal::HISTORY_SHARE : 0.f),
       .frame = (temporal ? static_cast<float>(frame % 64) : 0.f),
       .bounces = std::clamp(sliders.multi_bounce, 0.f, 1.f),
-      .checkerboard = ((temporal && sliders.checkerboard != 0.f) ? 1.f : 0.f),
+      .checkerboard = ((keeps_history && sliders.checkerboard != 0.f) ? 1.f : 0.f),
       .backface = ((sliders.backface != 0.f) ? 1.f : 0.f),
       .auto_thickness = ((sliders.auto_thickness != 0.f) ? 1.f : 0.f),
   };
@@ -276,10 +281,11 @@ inline bool CreateTextures(ID3D11DeviceContext* context, std::array<UINT, 2> ren
 
 }  // namespace internal
 
-// This frame's bounce from `inputs` with `constants` (strength 0: off) and the denoiser (`denoise`), added into
-// `target` (the game's light, at the render size; its diffuse colour from the G-buffer), or, without one, written into
-// the add-on's own texture the size of the scene depth (its render-size top-left: the light arriving x Strength), which
-// is returned for the game's lighting pass. Null: off, not available, or added into `target`.
+// This frame's bounce from `inputs` with `constants` (strength 0: off) and the denoiser (`denoise`; never under Ray
+// Reconstruction), added into `target` (the game's light, at the render size; its diffuse colour from the G-buffer),
+// or, without one, written into the add-on's own texture the size of the scene depth (its render-size top-left: the
+// light arriving x Strength), which is returned for the game's lighting pass. Null: off, not available, or added into
+// `target`.
 inline ID3D11ShaderResourceView* Apply(ID3D11DeviceContext* context, const Inputs& inputs, const LightBounceConstants& constants,
                                        bool denoise, ID3D11RenderTargetView* target) {
   using internal::objects;
@@ -406,7 +412,10 @@ inline ID3D11ShaderResourceView* Apply(ID3D11DeviceContext* context, const Input
   views[internal::FRAMES_VIEW] = objects.history_frames[previous_index].srv.Get();
   pass(objects.history[objects.history_index], objects.resolve.Get(), &objects.history_frames[objects.history_index]);
   views[internal::FRAMES_VIEW] = nullptr;
-  if (denoise) {
+  // Ray Reconstruction denoises it, as Attila's (twattila/light_bounce.hpp Update): no denoiser of ours under RR [NV:
+  // DLSS-RR Integration Guide 3.5 Sampling and Noise, printed p22: RR "allows turning off other denoising passes"].
+  const bool denoised = denoise && !twattila::dlaa_bridge::bridge.reconstructing;
+  if (denoised) {
     views[internal::LIGHT_VIEW] = objects.history[objects.history_index].srv.Get();
     views[internal::HISTORY_VIEW] = nullptr;
     pass(objects.denoised, objects.denoise.Get(), nullptr);
@@ -414,7 +423,7 @@ inline ID3D11ShaderResourceView* Apply(ID3D11DeviceContext* context, const Input
 
   // The apply at the render size: added to the game's light, or into the add-on's own texture.
   views[internal::LIGHT_VIEW] = nullptr;
-  views[internal::HISTORY_VIEW] = (denoise ? objects.denoised.srv.Get() : objects.history[objects.history_index].srv.Get());
+  views[internal::HISTORY_VIEW] = (denoised ? objects.denoised.srv.Get() : objects.history[objects.history_index].srv.Get());
   views[internal::PREPARED_VIEW] = nullptr;
   views[internal::PREPARED_VIEW + 1] = nullptr;
   ID3D11RenderTargetView* output = (target != nullptr) ? target : objects.irradiance.rtv.Get();

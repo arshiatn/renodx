@@ -819,10 +819,13 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
       std::array<uint32_t, 4> sizes;
       std::array<float, 4> settings;
     };
+    // Under Ray Reconstruction this frame's bounce alone (1 frame), as the GT-VBGI resolve's: RR takes it raw [NV: DLSS-RR
+    // Integration Guide 3.5 Sampling and Noise, printed p21: samples independent spatially and temporally].
     const ResolveConstants constants = {
         .previous_view_projection = bounce.previous_view_projection,
         .sizes = sizes,
-        .settings = {internal::BOUNCE_FRAMES, (bounce.resolved_frame + 1 == frame) ? 1.f : 0.f, static_cast<float>(scale)},
+        .settings = {(bridge.reconstructing ? 1.f : internal::BOUNCE_FRAMES), (bounce.resolved_frame + 1 == frame) ? 1.f : 0.f,
+                     static_cast<float>(scale)},
     };
     ComPtr<ID3D11DeviceContext1> native1;
     if (FAILED(native->QueryInterface(IID_PPV_ARGS(native1.GetAddressOf())))) return;

@@ -457,10 +457,13 @@ void OnSunLit(Context& command, const void*) {
       std::array<uint32_t, 4> sizes;
       std::array<float, 4> settings;
     };
+    // Under Ray Reconstruction this frame's bounce alone (1 frame), as the GT-VBGI resolve's: RR takes it raw [NV: DLSS-RR
+    // Integration Guide 3.5 Sampling and Noise, printed p21: samples independent spatially and temporally].
     const ResolveConstants constants = {
         .previous_view_projection = state.previous_view_projection,
         .sizes = sizes,
-        .settings = {BOUNCE_FRAMES, (state.resolved_frame + 1 == frame) ? 1.f : 0.f, static_cast<float>(scale)},
+        .settings = {(bridge.reconstructing ? 1.f : BOUNCE_FRAMES), (state.resolved_frame + 1 == frame) ? 1.f : 0.f,
+                     static_cast<float>(scale)},
     };
     const talesofarise::dlss::ContextStateScope scope(context1.Get(), state.private_state.Get());
     context->UpdateSubresource(state.bounce_constants.Get(), 0, nullptr, &constants, 0, 0);

@@ -85,7 +85,7 @@ constexpr float PATH_BOUNCES_DEFAULT = 1.f;
 // The settings as the addon's sliders hold them (in the anti-aliasing section: with DLAA / DLSS).
 struct Sliders {
   float sun_shadows = 0.f;
-  float sun_softness = 0.5f;       // degrees of the sun's disk (0: hard)
+  float sun_softness = graphics_page::SUN_SOFTNESS_DEFAULT;  // the sun's angular radius in degrees (0: hard)
   float light_softness = 0.25f;    // the torches' and fires' radius (metres; 0: hard)
   float light_glow = 1.f;          // torch and fire light in fog and smoke (0: none)
   float output_rays = 0.f;         // Rays a Pixel: 0 one, 1 the output pixels a render pixel stands for, 2-8 that many
@@ -2257,11 +2257,13 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                            const float* light_bounce_strength = nullptr) {
   // These rows saved at an old default (a preset saves every row, hidden ones too), cleared once in every add-on with
   // them under a revision of their own (as graphics_page.hpp's GraphicsPageRevision; before settings::Use). 1: Balanced
-  // ReSTIR Light Basic (R-1817); a preset saved at Basic or Raytraced keeps its row (only Off was the old default).
+  // ReSTIR Light Basic (R-1817); a preset saved at Basic or Raytraced keeps its row (only Off was the old default). Then
+  // Ray-Traced Shadow Softness at 0.5 or 0.8 (its own revision: ClearSavedSunSoftness).
   graphics_page::ClearSavedRows(1, {"RayTracedReuseBalanced"}, "RayTracingRowsRevision", [](const std::string& preset) {
     float value = 0.f;
     return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReuseBalanced", value) && value != 0.f;
   });
+  graphics_page::ClearSavedSunSoftness();
   const auto dlaa_on = [aa] { return feature_settings::Upscaling(*aa); };
   // Turned on: the Light Bounce (Lighting) on with them when it was off (they trace its light: without it they did
   // nothing, ATN 2026-10-28).
@@ -2303,10 +2305,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
       new renodx::utils::settings::Setting{
           .key = "RayTracedShadowSoftness",
           .binding = &sliders->sun_softness,
-          .default_value = 0.5f,
+          .default_value = graphics_page::SUN_SOFTNESS_DEFAULT,
           .label = "Ray-Traced Shadow Softness",
           .section = section,
-          .tooltip = "How soft ray-traced shadows get away from what casts them. 0: sharp.",
+          .tooltip = "How soft ray-traced shadows get away from what casts them. 0: sharp; 0.27: the real sun.",
           .min = 0.f,
           .max = 3.f,
           .format = "%.2f",
