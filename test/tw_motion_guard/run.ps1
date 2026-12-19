@@ -13,8 +13,8 @@
 # includes reach an HLSL file changed since $GateBase, compiled by bin\fxc.exe with the build's Release flags from this
 # tree and from $GateBase's files: the ones whose bytes differ are exactly those named in $IntendedShaders, every one of
 # them (in every add-on that has it); every other one is byte-equal; every compile succeeds in both. dxc's shaders (the
-# helper's) are counted and left to the helper's own byte check. A later change moves $GateBase to its own parent and
-# updates $IntendedShaders.
+# helper's) are counted and left to the helper's own byte check. A shader $GateBase does not have has no bytes to compare:
+# it must be named in $NewShaders. A later change moves $GateBase to its own parent and updates both lists.
 # The exe in tools\tw\testbin\tw_motion_guard (the maintainer's excluded folder). The dxbc byte gate reads every .cso of
 # the Total War dumps (bin\cmd_Decompiler-1.3.16\dump_shader_*_pack). WARP at 3840 x 2160 needs ~2 GB: the run stops
 # below 7 GB free RAM (the GPU-job floor). -DryRun: build, list byte gate H's shaders, print the plan, exit 0.
@@ -26,6 +26,7 @@ $PathBase = '86de0f28d'
 $TaaBase = 'd40a14e07'
 $GateBase = '52651d034'
 $IntendedShaders = @('aa_dlaa_prepare.cs_5_0.hlsl', 'aa_dlaa_finish.cs_5_0.hlsl', 'aa_taa_resolve.cs_5_0.hlsl', 'depth_upscale.ps_5_0.hlsl')
+$NewShaders = @('exposure.cs_5_0.hlsl')  # 5e714e435
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_guard'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
@@ -49,12 +50,16 @@ foreach ($path in @(& git -C $repairRoot diff --name-only $GateBase -- src | Whe
   $changed[[IO.Path]::GetFullPath((Join-Path $repairRoot $path))] = $path
 }
 if ($LASTEXITCODE -ne 0 -or -not $changed.Count) { throw "no HLSL file changed since $GateBase" }
+$added = @(& git -C $repairRoot diff --name-only --diff-filter=A $GateBase -- src | Where-Object { $_ -match '\.hlsli?$' })
+$addedShaders = @($added | Where-Object { $_ -match '\.hlsl$' } | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object -Unique)
+if (Compare-Object $addedShaders $NewShaders) { throw "new shaders since ${GateBase}: $($addedShaders -join ', '); named: $($NewShaders -join ', ')" }
 $units = [Collections.Generic.List[object]]::new()
 $mirrored = @{}
 $dxcShaders = 0
 foreach ($file in $includes.Keys) {
   $name = Split-Path -Leaf $file
   if ($name -notmatch '\.([pcv]s)_(\d)_(\d|x)\.hlsl$' -or (Split-Path -Leaf (Split-Path -Parent $file)).StartsWith('.')) { continue }
+  if ($NewShaders -contains $name) { continue }
   $stage, $major, $minor = $Matches[1], $Matches[2], $Matches[3]
   $closure = @{ $file = $true }
   $queue = [Collections.Generic.Queue[string]]::new()
@@ -104,14 +109,15 @@ foreach ($folder in @($gateSource, $gateRoot, $baseRoot, $taaBaseRoot)) {
   if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
 }
 foreach ($path in $mirrored.Keys) {
+  if ($added -contains $changed[$path]) { continue }  # an include the base does not have: its compile fails if it needs it
   $copy = Join-Path $gateSource $path.Substring($repairRoot.Length + 1)
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $copy) | Out-Null
   if ($changed.ContainsKey($path)) {
     $baseText = (& git -C $repairRoot show "${GateBase}:$($changed[$path])") -join "`n"
     if ($LASTEXITCODE -ne 0) { throw "git show ${GateBase}:$($changed[$path]) failed" }
-    $treeIncludes = @($includePattern.Matches([IO.File]::ReadAllText($path)) | ForEach-Object { $_.Groups[1].Value }) -join '|'
-    $baseIncludes = @($includePattern.Matches($baseText) | ForEach-Object { $_.Groups[1].Value }) -join '|'
-    if ($treeIncludes -ne $baseIncludes) { throw "includes of $path changed since ${GateBase}: byte gate H's mirror would miss files" }
+    $treeIncludes = @($includePattern.Matches([IO.File]::ReadAllText($path)) | ForEach-Object { $_.Groups[1].Value })
+    $gone = @($includePattern.Matches($baseText) | ForEach-Object { $_.Groups[1].Value } | Where-Object { $treeIncludes -notcontains $_ })
+    if ($gone.Count) { throw "$path lost includes since ${GateBase} ($($gone -join ', ')): byte gate H's mirror would miss them" }
     [IO.File]::WriteAllText($copy, $baseText + "`n")
   } else {
     Copy-Item -LiteralPath $path -Destination $copy
