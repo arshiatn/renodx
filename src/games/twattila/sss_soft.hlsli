@@ -18,9 +18,10 @@
 // - the search takes the widest penumbra that reaches the pixel, not the blockers' average: a lit pixel beside a shadow has
 //   no caster of its own to average;
 // - its second ring at half the radius: a ring finds only penumbras wider than its own distance;
-// - 16 and 24 taps are pcss.hlsli's, so the sun's two soft shadows have one grain; not compared with the paper's 36 and 64;
-// - the tent, half the weight at the rim: a tap that enters the disc as the radius grows along a shadow changes the average
-//   less, where the pattern never moves;
+// - 16 and 24 taps: pcss.hlsli's counts, not compared with the paper's 36 and 64; the pattern stands still, so fewer taps
+//   show as steps, not as noise;
+// - the tent, half the weight at the rim: all 24 taps spread as the radius grows along a shadow and the rim's move most, so
+//   what they step onto changes the average less;
 // - 2%: sss_blur.cs_5_0.hlsl's, so Softness and this stop at the same edges.]
 static const int SSS_SOFT_SEARCH_TAPS = 16;  // two rings of 8: at the most radius and half of it
 static const int SSS_SOFT_DISC_TAPS = 24;

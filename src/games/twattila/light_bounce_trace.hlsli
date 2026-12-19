@@ -73,7 +73,8 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
     const float3 view_direction = -center.position / distance;
     const float3 normal = (dot(center.normal, view_direction) < 0.f) ? -center.normal : center.normal;
     // A constant thickness behind each sample, growing with distance [OURS: the ambient occlusion's 0.02 per metre
-    // (bitmask_ssao.hlsli): one surface has one thickness in both passes].
+    // (bitmask_ssao.hlsli), so a surface is about as thick in both passes: there per metre of depth (position.z), here of
+    // distance from the camera (length(position)): the same in the view's middle, thicker here towards its corners].
     const float thickness = LB.thickness * (1.f + 0.02f * distance);
     // The slices' rotation, the steps' offsets and the sectors' edges (jittered per slice), moved every frame with
     // history.

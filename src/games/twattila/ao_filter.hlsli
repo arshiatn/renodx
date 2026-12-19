@@ -94,7 +94,7 @@ float FilterDistance(float3 world)
 // the camera then within 5%), held within this frame's 3 x 3 of the same surface (mean +- 1.5 x their spread, at least
 // 0.05), frames counted (newly seen spots average their first frames evenly, then 95% history); the Edge Fix as
 // Attila's. Without history this frame's. Into this frame's history: the result, its distance, the frames.
-// Sources and numbers: BitmaskResolve's (bitmask_ssao.hlsli), as [OURS] there; these games are parked by the maintainer.
+// Sources and numbers: BitmaskResolve's (bitmask_ssao.hlsli), as [OURS] there, until these games' ports.
 void FilterResolve(int2 pixel)
 {
   const int2 size = int2(g_filter_size);
@@ -165,9 +165,9 @@ void FilterResolve(int2 pixel)
   u_output[pixel] = float4(value, distance, min(frames + 1.f, 32.f), 0.f);
 }
 
-// The Denoiser [OURS: as Attila's BitmaskDenoise; these games are parked by the maintainer]: this frame's history around the
-// pixel by binomial weights, only where its distance is within 3% of this one's. Into the sun draws' AO: the result where the game's has its AO,
-// the game's other channels kept.
+// The Denoiser [OURS: as Attila's BitmaskDenoise, until these games' ports]: this frame's history around the pixel by
+// binomial weights, only where its distance is within 3% of this one's. Into the sun draws' AO: the result where the game's
+// has its AO, the game's other channels kept.
 void FilterDenoise(int2 pixel)
 {
   const int2 size = int2(g_filter_size);
