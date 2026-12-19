@@ -959,6 +959,7 @@
 - [x] 12-18 23:1x: R-2352: ATN 23:1x: my picks for the 44 lane calls except keep Ultra Quality 77 % + Custom 1-100 % (no removal / clamp), Peak from the display = upstream; reviews = two blind Opus xHigh arms + Opus merge (Fable nearly used up); park sort ready (NOW 155 + SPLIT 63 / PARK 442), waiting for ATN's yes; nothing starts while he games Owner: coord.
 - [x] 12-18 23:2x: R-2353: ATN 23:2x: order = finish 3 branches -> unify + install -> Attila + shared MUSTs -> SHOULDs + NITs -> R-2324 -> GPU plan; other games' fixes parked (442 ids). Night batch: rework after the fixes and run with R-2324's in-game part (asked, ATN answers after gaming) Owner: coord.
 - [x] 12-18 23:3x: R-2353: ATN 23:3x: the review's other-game fixes were never written (found + listed only), so the plan stands: parking costs nothing; the 3 written branches carry their own other-game parts (step 1). Night batch DECIDED: rework after the fixes, run with R-2324's in-game part as one batch. 113 older open branches (park\open_branches.txt) get sorted at the start of the GPU plan (land with their gates or retire) Owner: coord.
+- [x] 12-19 01:5x: R-2354: 8 agents started (2 code, 1 branch sort, 4 designs, 1 harness); none back yet Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
