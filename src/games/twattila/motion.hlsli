@@ -247,7 +247,7 @@ bool MotionPreviousPlacement(float4 rows[3], out float4 previous[3], out uint4 p
     }
   }
   // The campaign's animals: their poses at the frame's end are not what they drew with (rainbow motion, jittering under DLAA,
-  // ATN's debug37): this frame's pose at last frame's place.
+  // ATN's debug37): this frame's pose at last frame's place [OURS: until their bones are recorded at the draw, R-2322c N3].
   if (motion_unit.z != 0u) previous_bones = 0u;
   return found;
 }

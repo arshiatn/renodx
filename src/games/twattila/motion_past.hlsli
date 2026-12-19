@@ -12,7 +12,9 @@
 // cost, Ouellette, Xu, Bodenschatz 2006, doi 10.1007/s00348-005-0068-7; ours differs in the own reach, the guesses and the
 // axes]. A record per object (MOTION_RECORD_TEXELS): its rows, mesh, whether its past was its own (trusted) and its
 // velocity per second. A trusted record is looked for where its velocity puts it now, and by a second entry where it
-// stood; one that is not trusted only where it stood. motion_past.cs finishes the frame's records after the draws.
+// stood; one that is not trusted only where it stood. motion_past.cs finishes the frame's records after the draws: two
+// objects that ask for one record have both drawn with it by then, so the one that loses it has that frame's motion wrong,
+// once [OURS: a claim before the draws would need every object's place a pass earlier, which the game does not give].
 #ifndef SRC_GAMES_TWATTILA_MOTION_PAST_HLSLI_
 #define SRC_GAMES_TWATTILA_MOTION_PAST_HLSLI_
 
@@ -29,7 +31,7 @@ static const float MOTION_EQUAL = 1e-4f;
 static const float MOTION_CELL = 0.5f;
 static const uint MOTION_GUESSES = 4u;
 // A list is never walked further than this [OURS: the frame's time stays bounded when thousands of one mesh share a
-// cell; the bars' longest list is 64, the untaken ones' 128].
+// cell; the design's bars are 64 and, of the untaken ones, 128, tw_motion_rigid's stacked world reaches 250].
 static const uint MOTION_LIST_STEPS = 1024u;
 
 // A record: rows 0-2, (mesh key, MOTION_TRUSTED, its draw's slot, guesses), (velocity per second, 0), and its guesses' velocities.
