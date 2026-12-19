@@ -28,6 +28,16 @@
 - Fixed: where DLSS cannot start (no nvngx_dlss.dll, an unsupported GPU or driver) FSR runs in its place. The log says
   why Ray Reconstruction does not run.
 
+## Dev, after a GPU reset (2026-12-19; built only, not stamped, not installed, not run in game)
+
+- Changed: **the mod never closes the game after a GPU reset.** When no picture comes back for 90 s, ReShade's log says
+  once that the game may have to be closed by hand. (Until now the mod closed it then.)
+- Fixed: a crash report names the place of each fault, also when two parts of the game fail at once.
+- Changed: NVIDIA's NVAPI is taken from Windows' own folder only, never from a file of its name beside the game.
+- Changed: at the game's own grass distance (Grass Height Distance 1, the default) the grass draws do no extra work.
+- Grass Trace also logs which threads draw the grass and place the units; a log line says when a model has more than 8
+  LODs (its farther ones keep the game's distances).
+
 ## Dev, Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not stamped, not installed, not run in game)
 
 - New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's
@@ -272,7 +282,7 @@
 - Checked in `test/tw_attila64_present` (F7: the port's loader order and present path on a GPU, all three outputs, both
   overlay forms, a D3D12 and an OpenGL device, the game's image unreadable or malformed, with controls; zz_capture.addon64
   reads the frames).
-- Verification on the port: never list the add-on in `[ADDON] LoadFromDllMain` (the add-on removes its own entry there on the port).
+- Verification on the port: never list the add-on in `[ADDON] LoadFromDllMain` (the add-on names such an entry in ReShade.log and leaves it: remove it by hand).
   HDR-only manual check: no helper; the menu in HDR (not black); the frame-rate number and the Discord button visible.
 - Build: `cmake --build build --config Release --target renodx-twattila.addon64` (the port), `cmake --build build32
   --config Release --target renodx-twattila.addon32` (the 32-bit game).
@@ -994,7 +1004,7 @@ Sprite Soldier Shadows' cards go to the instance only the sun's rays meet when t
 Shared by Attila, Rome II, Thrones, Troy, Pharaoh, WH1, WH2, WH3 and Shogun 2 (`device_loss.hpp`, `output_encoding.hpp`):
 
 - **After a GPU reset** a removed device's bindings are cleared and flushed so the game's new swap chain gets the window (0x80070005 otherwise): before the new chain where the game keeps the old device (WH3), at the device's destroy where it does not (Attila). One log line with the removed reason, the last frame's age and whether the window was in front; three samples of the frame thread if frames stop (32-bit too).
-- **No frame for 90 s after a reset closes the game**, counting only time its window is in front or does not answer Windows: a game minimised or behind another program is left alone.
+- **No frame for 90 s after a reset** (counting only time its window is in front or does not answer Windows): one error line in ReShade.log, the game goes on (until 2026-12-19 the add-on closed it). A frame counts when its Present came back (`finish_present`), not when it was asked for.
 - **Output is decided for every new swap chain**: Auto follows Windows HDR each time; a chosen HDR10 or scRGB becomes SDR for a chain made while Windows HDR is known off for every active display (white picture before; since the close, off for the window's display alone no longer counts: the window can still stand on an SDR display then). Auto keeps the chain before's output where Windows gives no answer. One log line per chain.
 - **The game's own blt swap chain after a failed flip one** (WH3, Pharaoh, Troy) is left as asked, shown in SDR, and not treated as upgraded.
 - **Objects released with the game's device**: water (caustics, clarity), the ray tracing's mask textures and point light readback, in-draw motion's last bindings, the bitmask AO's kept depth and camera (never bound on another device now). ReShade's "reference count is inconsistent" line should show a smaller number: read it in a run.
