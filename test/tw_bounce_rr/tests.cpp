@@ -8,7 +8,8 @@
 // - the ray-traced bounce off: the screen-space trace's size (Update's) in every case. With no other ray effect Configure
 //   drops the request; with the sun shadows' rays it keeps it, and SetRayTraced's early return must leave the size alone;
 // - `look` (ReShade.ini [Total War] LightBounceResolutionUnderRR=1, ATN's look key): every case the not-requested size.
-// The Checkerboard stays off while the rays trace. run.ps1 also builds two mutants of rt_scene.hpp that must FAIL: the gate
+// The Checkerboard stays off while the rays trace, and where Ray Reconstruction evaluates (R-2142, ATN 12-18 Q11: none of our
+// history under it, whatever traces). run.ps1 also builds two mutants of rt_scene.hpp that must FAIL: the gate
 // without its Ray Reconstruction term (forced on), and the gate on the evaluated state (dlaa_bridge's `reconstructing`).
 // tests.exe [look]
 #include <windows.h>
@@ -90,7 +91,7 @@ int main(int argc, char** argv) {
                 want_size = ((requested != 0 && !look_key) ? 1.f : old_size);
               }
               const bool want_denoise = (evaluated == 0 && nrd == 0);
-              const float want_checkerboard = ((rays == BOUNCE) ? 0.f : 1.f);
+              const float want_checkerboard = ((rays == BOUNCE || evaluated != 0) ? 0.f : 1.f);
               // Configure's clamp: Ray Reconstruction only with a ray-traced effect to denoise.
               const bool want_request = (requested != 0 && rays != NONE);
               const bool pass = runtime.settings.scale == want_size && runtime.denoise == want_denoise
