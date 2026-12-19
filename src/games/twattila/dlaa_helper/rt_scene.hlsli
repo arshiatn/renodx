@@ -19,6 +19,9 @@ Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid),
 Buffer<uint4> records : register(t3);
 Buffer<uint> uv_pool : register(t4);      // per vertex (three per triangle): the UV as two halves
 Buffer<uint> normal_pool : register(t5);  // per triangle: its normal, octahedral, two 16-bit snorms
+// Per triangle at 36 x its normal's slot: its three BLAS / CLAS input vertices, fp32 x, y, z each (R-1974; a root SRV:
+// a view of it would pass D3D12's 2^27 elements).
+ByteAddressBuffer position_pool : register(t18);
 Texture2DArray<float> alpha_atlas : register(t6);
 SamplerState alpha_sampler : register(s0);  // linear, wrapping
 
@@ -620,13 +623,29 @@ struct SurfaceHit {
   uint geometry_index;
   uint primitive_index;
   float3x4 object_to_world;
+  float2 barycentrics;
   uint CommittedStatus() { return status; }
   float CommittedRayT() { return ray_t; }
   uint CommittedInstanceID() { return instance_id; }
   uint CommittedGeometryIndex() { return geometry_index; }
   uint CommittedPrimitiveIndex() { return primitive_index; }
   float3x4 CommittedObjectToWorld3x4() { return object_to_world; }
+  float2 CommittedTriangleBarycentrics() { return barycentrics; }
+#if defined(START_CENSUS) && defined(PATH_PROBE)
+  // R-1974's census (rt_path.hlsli START_CENSUS_ON): the object-space ray of the chain scale.
+  float3 object_origin;
+  float3 object_direction;
+  float3 CommittedObjectRayOrigin() { return object_origin; }
+  float3 CommittedObjectRayDirection() { return object_direction; }
+#endif
 };
+#if defined(START_CENSUS) && defined(PATH_PROBE)
+#define SURFACE_TAKE_CENSUS(hit, query)                     \
+  hit.object_origin = query.CommittedObjectRayOrigin();     \
+  hit.object_direction = query.CommittedObjectRayDirection();
+#else
+#define SURFACE_TAKE_CENSUS(hit, query)
+#endif
 // X13 (rt_path.hlsli PathRadiance): in the SER build TraceSurface also hands back the committed hit's HitObject,
 // for MaybeReorderThread (CONTROL_SER_FIRST_HINT: not, today's bytes).
 #if defined(PATH_REORDER) && !defined(CONTROL_SER_FIRST_HINT)
@@ -643,6 +662,8 @@ struct SurfaceHit {
   hit.geometry_index = query.CommittedGeometryIndex();          \
   hit.primitive_index = query.CommittedPrimitiveIndex();        \
   hit.object_to_world = query.CommittedObjectToWorld3x4();      \
+  hit.barycentrics = query.CommittedTriangleBarycentrics();     \
+  SURFACE_TAKE_CENSUS(hit, query)                               \
   SURFACE_TAKE_HIT_OBJECT(query)
 
 // The culled query's nearest solid hit, then the solid cut-outs (CUT_OUTS) up to it, alpha-tested as TRACE_NEAREST (as
@@ -742,6 +763,39 @@ float3 HitNormal(uint record_index, uint primitive, float3 direction, float3x4 o
   return (dot(normal, direction) > 0.f) ? -normal : normal;
 }
 
+// RTXPT's surface point at a path hit (R-1974, d_r1974_1217.md): from the hit triangle's three vertices (the position
+// pool's, at HitNormal's slot: the BLAS / CLAS inputs, in its vertex order) and the hit's barycentrics. src: RTXPT 1.9.0
+// Rtxpt/Shaders: the object-space vertices interpolated with (1 - u - v, u, v) (DonutGeometryHelpers.hlsli:153-155,
+// :161-164) through the instance's transform (PathTracerSurfaceBridgeDonut.hlsli:303); the error scale max(max |posW|,
+// the vertices' per-axis max |v| through |M|) (:306-308); the face normal SafeNormalize(cross) in object space, through
+// the transform, SafeNormalize again (DonutGeometryHelpers.hlsli:61-65, :193, :235), turned by its own dot with the ray
+// (:237, PathTracerSurfaceBridgeDonut.hlsli:360). A degenerate triangle's zero cross stays zero (SafeNormalize): its
+// starts are posW itself, as RTXPT's.
+struct SurfacePoint {
+  float3 position;     // posW
+  float error_scale;   // LeavingOrigin's (rounded up to bfloat16 there)
+  float3 face_normal;  // facing back along the ray that met it
+};
+
+SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentrics, float3x4 object_to_world, float3 direction) {
+  const uint at = (records[record_index].y + primitive) * 36u;
+  const float3 v0 = asfloat(position_pool.Load3(at));
+  const float3 v1 = asfloat(position_pool.Load3(at + 12u));
+  const float3 v2 = asfloat(position_pool.Load3(at + 24u));
+  const float3 object_position = v0 * (1.f - (barycentrics.x + barycentrics.y)) + v1 * barycentrics.x + v2 * barycentrics.y;
+  SurfacePoint surface_point;
+  surface_point.position = mul(object_to_world, float4(object_position, 1.f));
+  const float3 extent = mul(abs((float3x3)object_to_world), max(abs(v0), max(abs(v1), abs(v2))));
+  surface_point.error_scale = max(max(abs(surface_point.position.x), max(abs(surface_point.position.y), abs(surface_point.position.z))),
+                                  max(extent.x, max(extent.y, extent.z)));
+  const float3 object_cross = cross(v1 - v0, v2 - v0);
+  const float3 object_normal = object_cross * rsqrt(max(1.175494351e-38f, dot(object_cross, object_cross)));
+  const float3 world_normal = mul((float3x3)object_to_world, object_normal);
+  const float3 flat_normal = world_normal * rsqrt(max(1.175494351e-38f, dot(world_normal, world_normal)));
+  surface_point.face_normal = (dot(-direction, flat_normal) >= 0.f) ? flat_normal : -flat_normal;
+  return surface_point;
+}
+
 // A pixel's four neighbours' positions (clamped to the screen): what SurfaceNormal and Planar read. Loaded with the pixel's
 // own position, they cost one wait, not one after each test (Nsight at 4K: the paths' and the reflections' starts waited
 // for their screen loads two and three times over, 17% and 22% of the passes).
@@ -814,16 +868,20 @@ float SurfaceOffset(float depth) {
 }
 
 // Where a path's next ray (TMin 0) starts from a surface it met at `position`: NVIDIA's start, 4 fp32 ulps of
-// max(1/1024, max |position|) along the face normal `leaving_normal` on the side the ray leaves (the back side for a ray
-// through a leaf or a sheet). src: RTXPT 1.9.0 Rtxpt/Shaders/PathTracer/PathTracerHelpers.hlsli:22-38, ComputeRayOrigin's
-// world-space overload (from Remix ray_utilities.h calculateRayOffset), at every scatter (PathTracerHandleHit.hlsli:75,
-// ShadingData.hlsli:132-135: reflection and transmission side) with TMin 0 (PathState.hlsli:266-269). Forced by our
-// inputs: `position` is the ray's origin + direction x t (RTXPT's is barycentric), and the error scale is the point's
-// alone (RTXPT adds the triangle's extent, PathTracerSurfaceBridgeDonut.hlsli:306-308; the helper binds no vertex
-// positions). R-1941 (ATN 12-16): replaces R-593's start (SurfaceOffset along the normal, then back along the incoming
-// ray), which no NVIDIA tracer has; in ATN's street recordings NVIDIA's lost no more paths (R-1941 read E).
-float3 LeavingOrigin(float3 position, float3 leaving_normal) {
-  return position + leaving_normal * (max(1.f / 1024.f, max(abs(position.x), max(abs(position.y), abs(position.z)))) * (4.f / 8388608.f));
+// max(1/1024, `error_scale`) along the face normal `leaving_normal` on the side the ray leaves (the back side for a ray
+// through a leaf or a sheet). src: RTXPT 1.9.0 Rtxpt/Shaders/PathTracer/PathTracerHelpers.hlsli:22-32 ComputeRayOrigin
+// (from Remix ray_utilities.h calculateRayOffset) with ShadingData's PosErrorScale(), at every scatter
+// (PathTracerHandleHit.hlsli:75, ShadingData.hlsli:132-135: reflection and transmission side) and NEE start
+// (PathTracerNEE.hlsli:181), TMin 0 (PathState.hlsli:266-269). The error scale is rounded up to bfloat16 (fp32's top 16
+// bits: never below the computed scale, at most 2^-7 above), as ShadingData stores it and every start reads it
+// (ShadingData.hlsli:47-51, SetMaterialIDAndPosErrorScale / PosErrorScale; R-1970, 12-17). At a path hit `position`,
+// `error_scale` and `leaving_normal` are HitSurfacePoint's (posW, its scale, its face normal: R-1974, 12-17); at a point
+// without a triangle the caller passes max |position| (RTXPT's overload for world-space points, PathTracerHelpers.hlsli
+// :34-38). R-1941 (ATN 12-16): replaces R-593's start (SurfaceOffset along the normal, then back along the incoming ray),
+// which no NVIDIA tracer has; in ATN's street recordings NVIDIA's lost no more paths (R-1941 read E).
+float3 LeavingOrigin(float3 position, float3 leaving_normal, float error_scale) {
+  const float stored_scale = asfloat((asuint(error_scale) + 0xFFFFu) & 0xFFFF0000u);
+  return position + leaving_normal * (max(1.f / 1024.f, stored_scale) * (4.f / 8388608.f));
 }
 
 // Whether the four neighbours lie on the pixel's surface (`normal`: its plane): not a corner, crack or edge, where the

@@ -350,9 +350,12 @@ float RefErrorStep(float3 position, float ray_t) {
 
 // The reference's path starts (REF_PATHS): every path vertex, its pass-through and the re-hit primary
 // (rt_reference.cs_6_5.hlsl) start at rt_scene.hlsli's LeavingOrigin, NVIDIA's start as the helper's paths (R-1941, ATN
-// 12-16; before it RefErrorStep's step plus R-593's back step along the incoming ray: R-759, R-781). Shadow, light and
-// REF_REFLECT starts keep RefOffset (W&B): at harness scale none lost a hit (K4 lout, reference_mode.hpp:91-94); one start
-// rule for all is a plan item. A step along the hit surface's normal alone leaves a start at a junction as near the
+// 12-16; before it RefErrorStep's step plus R-593's back step along the incoming ray: R-759, R-781), and so do a path
+// vertex's sun and light rays (RefEmitted, RefRouteIncoming: R-1963, RTXPT 1.9.0's NEE start,
+// PathTracer/PathTracerNEE.hlsli:173-188; before it RefOffset); since R-1974 each from RefNearest's RTXPT point (posW, its
+// error scale and face normal: rt_scene.hlsli HitSurfacePoint). REF_REFLECT's start keeps RefOffset (W&B): at harness
+// scale none lost a hit (K4 lout, reference_mode.hpp:91-94); the reflections' first ray is its own row (R-933). A step
+// along the hit surface's normal alone leaves a start at a junction as near the
 // other surface as the hit was: R-759's J1 census (gc_1204, box furnace at 4K) counted 122 inside hits of the harness's
 // 120 m ground at the walls' feet with a normal-only W&B step; in game snapshots walls on large terrain triangles make
 // such junction inside hits (counted, lit two-sided unless REF_INSIDE_DARK): aux.w there is not only the mirrored /
@@ -454,7 +457,7 @@ static uint ref_cap_far_leaks = 0u;
 #endif
 
 bool RefNearest(float3 origin, float3 direction, float range, uint instances, out float hit_distance, out uint record_index, out float3 hit_normal,
-                out bool inside, inout uint overflow) {
+                out SurfacePoint surface_point, out bool inside, inout uint overflow) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
@@ -483,11 +486,15 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
   hit_distance = 0.f;
   record_index = 0u;
   hit_normal = 0.f;
+  surface_point = (SurfacePoint)0;
   inside = false;
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
   hit_distance = query.CommittedRayT();
   record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
   hit_normal = HitNormal(record_index, query.CommittedPrimitiveIndex(), direction, query.CommittedObjectToWorld3x4());
+  // RTXPT's point and start at the hit, as the helper's paths (R-1974, rt_scene.hlsli HitSurfacePoint).
+  surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(),
+                                  direction);
   inside = !query.CommittedTriangleFrontFace() && ((records[record_index].z >> 16) & (RECORD_MASKED | RECORD_THIN)) == 0u;
   return true;
 }
@@ -495,7 +502,9 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
 // A texel's primary surface as the reference sees it: the camera's ray toward its frozen position, to half a metre past it,
 // against the solids (the G-buffer's surface): its exact point and geometric normal facing the camera (false: nothing
 // there within the half metre either side, a coverage gap: the position and its depth normal then); `inside`: RefNearest's.
-bool RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 normal, out bool inside, inout uint overflow) {
+// `surface_point`: RefNearest's (R-1974); in a gap the position with max |p| and the depth normal (RTXPT's overload for a
+// point without a triangle, PathTracerHelpers.hlsli:34-38).
+bool RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 normal, out SurfacePoint surface_point, out bool inside, inout uint overflow) {
   const float3 camera = Camera();
   const float3 to_surface = position.xyz - camera;
   const float distance_to = length(to_surface);
@@ -504,10 +513,15 @@ bool RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
   uint record_index;
   float3 hit_normal;
   const bool met = RefNearest(camera + direction * max(distance_to - 0.5f, 0.f), direction, (distance_to > 0.5f) ? 1.f : distance_to + 0.5f, NO_GRASS_SMOKE,
-                              hit_distance, record_index, hit_normal, inside, overflow);
+                              hit_distance, record_index, hit_normal, surface_point, inside, overflow);
   surface = position.xyz;
   normal = SurfaceNormal(int2(pixel), position);
-  if (!met) return false;
+  if (!met) {
+    surface_point.position = surface;
+    surface_point.error_scale = max(abs(surface.x), max(abs(surface.y), abs(surface.z)));
+    surface_point.face_normal = normal;
+    return false;
+  }
   surface = camera + direction * (max(distance_to - 0.5f, 0.f) + hit_distance);
   normal = hit_normal;
   return true;
@@ -641,19 +655,21 @@ float RefTransmittance(uint record_index) {
 
 // The light leaving a surface at `hit` (normal `normal` facing the ray that met it, `record_index`'s flags) by its own
 // emission, as the game's model gives it (`full`): its base colour (HitAlbedo, frozen) x the sun's light (from behind it
-// through a leaf or a sheet at their transmittance: the design's 1.3) and every local light's; the furnace's a x E.
-float3 RefEmitted(float3 hit, float3 normal, uint record_index, float3 albedo, bool furnace, float2 u, inout uint overflow) {
+// through a leaf or a sheet at their transmittance: the design's 1.3) and every local light's; the furnace's a x E. Its
+// rays start at RTXPT's start on the light's face side (`hit`'s face normal and error scale, R-1974).
+float3 RefEmitted(SurfacePoint hit, float3 normal, uint record_index, float3 albedo, bool furnace, float2 u, inout uint overflow) {
   if (furnace) return albedo * ref_parameters[0].y;
   const float transmittance = RefTransmittance(record_index);
   const float3 toward_sun = sun[uint2(0, 0)].xyz;
   const float n_dot_l = dot(normal, toward_sun);
+  const float3 front = LeavingOrigin(hit.position, hit.face_normal, hit.error_scale);
   float3 emitted = 0.f;
   if (n_dot_l > 0.f) {
-    emitted = RefSunLight() * n_dot_l * RefSunVisibility(RefOffset(hit, normal), normal, u, overflow);
+    emitted = RefSunLight() * n_dot_l * RefSunVisibility(front, normal, u, overflow);
   } else if (transmittance > 0.f) {
-    emitted = RefSunLight() * (-n_dot_l * transmittance) * RefSunVisibility(RefOffset(hit, -normal), -normal, u, overflow);
+    emitted = RefSunLight() * (-n_dot_l * transmittance) * RefSunVisibility(LeavingOrigin(hit.position, -hit.face_normal, hit.error_scale), -normal, u, overflow);
   }
-  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(RefOffset(hit, normal), normal, 128u, true, u, overflow);
+  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(front, normal, 128u, true, u, overflow);
   return albedo * emitted;
 }
 
@@ -677,8 +693,10 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     float hit_distance;
     uint record_index;
     float3 normal;
+    SurfacePoint surface_point;
     bool solid_inside;
-    if (!RefNearest(origin, direction, (vertex == 0u) ? first_range : 1.0e4f, NO_GRASS_SMOKE, hit_distance, record_index, normal, solid_inside, overflow)) {
+    if (!RefNearest(origin, direction, (vertex == 0u) ? first_range : 1.0e4f, NO_GRASS_SMOKE, hit_distance, record_index, normal, surface_point, solid_inside,
+                    overflow)) {
       const bool sky_seen = !furnace && (vertex > 0u || ((path_flags & PATH_AMBIENT) != 0u
                                                           && !RefBlocked(origin, direction, min(first_range, GRASS_AMBIENT_RANGE), GRASS_STILL, overflow)));
       if (sky_seen) {
@@ -690,11 +708,11 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
       ++inside;
       if ((ref_word & REF_INSIDE_DARK) != 0u) break;
     }
-    const float3 hit = origin + direction * hit_distance;
+    const float3 hit = surface_point.position;
     if (contact && vertex == 0u) throughput *= ContactShade(hit_distance);
     const float3 albedo = furnace ? ref_parameters[0].xxx : HitAlbedo(hit, normal);
     const float2 sun_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
-    radiance += throughput * RefEmitted(hit, normal, record_index, albedo, furnace, sun_point, overflow);
+    radiance += throughput * RefEmitted(surface_point, normal, record_index, albedo, furnace, sun_point, overflow);
     throughput *= albedo;
     if (vertex + 1u >= REF_ROULETTE_FROM) {
       // Variance only, mean kept: a kept path divided by its survival (src: pbrt-v4 PathIntegrator's max-component rule;
@@ -714,7 +732,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
 #if defined(CONTROL_REF_VERTEX_OFFSET)
     origin = RefOffset(hit, leaving_normal);
 #else
-    origin = LeavingOrigin(hit, leaving_normal);
+    origin = LeavingOrigin(hit, through ? -surface_point.face_normal : surface_point.face_normal, surface_point.error_scale);
 #endif
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
   }
@@ -753,8 +771,10 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     float hit_distance;
     uint record_index;
     float3 normal;
+    SurfacePoint surface_point;
     bool solid_inside;
-    if (!RefNearest(origin, direction, (vertex == 0u) ? first_range : bounce_range, NO_GRASS_SMOKE, hit_distance, record_index, normal, solid_inside, overflow)) {
+    if (!RefNearest(origin, direction, (vertex == 0u) ? first_range : bounce_range, NO_GRASS_SMOKE, hit_distance, record_index, normal, surface_point,
+                    solid_inside, overflow)) {
       if (vertex > 0u) {
         radiance += throughput * SkyLight(direction, shade) * SkyCalibration(leaving_normal);
       } else if ((path_flags & PATH_AMBIENT) != 0u && !RefBlocked(origin, direction, min(first_range, GRASS_AMBIENT_RANGE), GRASS_STILL, overflow)) {
@@ -762,7 +782,7 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
       }
       break;
     }
-    const float3 hit = origin + direction * hit_distance;
+    const float3 hit = surface_point.position;
     if (vertex == 0u) throughput *= ContactShade(hit_distance);
 #if defined(PATH_SEGMENT)
     const bool relearn = vertex <= path_bounces && RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
@@ -783,10 +803,11 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
 #endif
     const float3 albedo = HitAlbedo(hit, normal);
     const float transmittance = RefTransmittance(record_index);
-    float3 emitted = SunLit(RefOffset(hit, normal), RefOffset(hit, -normal), normal, albedo, transmittance, -1.f);
+    const float3 front = LeavingOrigin(hit, surface_point.face_normal, surface_point.error_scale);
+    float3 emitted = SunLit(front, LeavingOrigin(hit, -surface_point.face_normal, surface_point.error_scale), normal, albedo, transmittance, -1.f);
     if (unseen_lights) {
       const float2 light_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
-      emitted += albedo * RefLights(RefOffset(hit, normal), normal, TORCH_LIGHT_COUNT, true, light_point, overflow);
+      emitted += albedo * RefLights(front, normal, TORCH_LIGHT_COUNT, true, light_point, overflow);
     }
 #if defined(CONTROL_PATH_TAIL_KEPT) || defined(MUTANT_TAIL_X3)
     if (vertex == path_bounces) {
@@ -803,7 +824,7 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     throughput *= albedo;
     const bool through = transmittance > 0.f && RefRandom(texel, sample_index, dimension + 5u) < transmittance;
     leaving_normal = through ? -normal : normal;
-    origin = LeavingOrigin(hit, leaving_normal);
+    origin = LeavingOrigin(hit, through ? -surface_point.face_normal : surface_point.face_normal, surface_point.error_scale);
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
   }
   return radiance;
