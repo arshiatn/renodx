@@ -126,12 +126,12 @@ $rev3_write = $text.IndexOf('reshade::set_config_value(nullptr, global.c_str(), 
 $revision_skip = if ($rev4_copy -ge 0) { $text.IndexOf('if (saved >= revision) continue;', $rev4_copy, [StringComparison]::Ordinal) } else { -1 }
 Check ($rev3 -ge 0 -and $rev3 -lt $rev3_copy -and $rev3_copy -lt $rev4_copy -and $rev4_copy -lt $revision_skip -and $revision_skip -lt $rev3_write `
        -and $rev3_write -lt $text.IndexOf('renodx::utils::settings::Use(DLL_PROCESS_ATTACH', [StringComparison]::Ordinal)) 'Grass / Model Detail Distance copied once (Attila64SettingsRevision 3 / 4) before settings::Use'
-# The port's revisions 5 (Skip the Game's Shadow Map Work on), 6 (Faster Fatigue Lookups on, R-1590) and 7 (Battle
-# Hand-over on, R-1866): a saved Off cleared once each, after revisions 3 / 4 (ClearSavedRows raises the key they test),
-# 7 the port's last before settings::Use.
+# The port's revisions 5 (Skip the Game's Shadow Map Work on), 6 (Faster Fatigue Lookups on, R-1590), 7 (Battle
+# Hand-over on, R-1866) and 8 (Ray Reconstruction Before Tone Mapping on, R-2016): a saved Off cleared once each, after
+# revisions 3 / 4 (ClearSavedRows raises the key they test), 8 the port's last before settings::Use.
 $rev5 = $text.IndexOf('twattila::graphics_page::ClearSavedRows(5, {"RayTracedSkipShadowPass"}, "Attila64SettingsRevision");', [StringComparison]::Ordinal)
 Check ($rev3_write -ge 0 -and $rev5 -gt $rev3_write `
-       -and $text -match 'ClearSavedRows\(5, \{"RayTracedSkipShadowPass"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(6, \{"FatigueMemo"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(7, \{"BattleHandOver"\}, "Attila64SettingsRevision"\);\s*\}\s*renodx::utils::settings::Use\(DLL_PROCESS_ATTACH') 'RayTracedSkipShadowPass (Attila64SettingsRevision 5), FatigueMemo (6), then BattleHandOver (7) cleared once on the port, after 3 / 4, before settings::Use'
+       -and $text -match 'ClearSavedRows\(5, \{"RayTracedSkipShadowPass"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(6, \{"FatigueMemo"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(7, \{"BattleHandOver"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(8, \{"RayReconstructionBeforeToneMap"\}, "Attila64SettingsRevision"\);\s*\}\s*renodx::utils::settings::Use\(DLL_PROCESS_ATTACH') 'RayTracedSkipShadowPass (Attila64SettingsRevision 5), FatigueMemo (6), BattleHandOver (7), then RayReconstructionBeforeToneMap (8) cleared once on the port, after 3 / 4, before settings::Use'
 Check ($port_clear -ge 0 -and $port_clear -lt $text.IndexOf('renodx::utils::settings::Use(DLL_PROCESS_ATTACH', [StringComparison]::Ordinal)) 'the port clear before settings::Use'
 Check ($text.Contains('renodx::utils::log::i("[Total War] Fewer Constant Uploads: on.");')) 'Fewer Constant Uploads once-line'
 Check ($text.Contains("`n    fewer_constant_uploads_logged = false;`n")) 'Fewer Constant Uploads once-flag reset at detach'

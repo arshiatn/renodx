@@ -897,6 +897,9 @@ void Reset() {
     post.targets = {};
     post.upscale_constants.Reset();
   }
+  // Only Evaluate stores it, which Off (the game's TAA) never reaches: a switch there would keep the rays' bounce and
+  // reflections without history and their filters off.
+  talesofarise::rt_shadows::reconstructing.store(false, std::memory_order_relaxed);
 }
 
 void FinishFrame(Context&, const void* data) {
@@ -2734,7 +2737,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   if (helper_rays.light_bounce) {
     bounce.scale = twattila::light_bounce::internal::PowerOfTwo(helper_rays.light_bounce_resolution, 2.f);
     bounce.checkerboard = 0.f;
-    if (helper_rays.path_tracing) bounce.bounces = 0.f;
+    if (helper_rays.path_tracing) {
+      bounce.bounces = 0.f;
+    }
   } else if (rt_sliders.light_bounce != 0.f) {
     bounce.strength = 0.f;
   }

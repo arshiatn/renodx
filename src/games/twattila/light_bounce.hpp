@@ -176,7 +176,7 @@ constexpr UINT CONSTANTS_SLOT = 9;
 constexpr UINT CONSTANTS_COUNT = 4;
 constexpr size_t LIGHTING_CONSTANTS = 0;
 constexpr size_t CAMERA_CONSTANTS = 2;
-constexpr float HISTORY_SHARE = 0.95f;  // at most (about the last 20 frames; fewer where newly seen)
+constexpr float HISTORY_SHARE = 0.95f;  // at most (about the last 20 frames; fewer where newly seen; none under RR: Update)
 constexpr UINT PREPARED_LEVELS = 6;     // the prepared textures' own size and 1/2 to 1/32 of it
 // Directional Light Bounce's views at t56-t59: a bounce target's (g, w) and zonal amplitude (t56-t57: the trace's for the
 // resolve, the resolve's for the denoiser, the apply's), the last history's (t58-t59: the trace's Checkerboard, the
@@ -780,8 +780,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         pass(sh ? "light_bounce_trace_sh" : "light_bounce_trace", {&objects.traced, &objects.traced_sh.direction, &objects.traced_sh.zonal},
              objects.trace.Get());
       }
-      // The resolve over frames also under Ray Reconstruction (ATN's debug33: the rays' trace applied as traced, RR alone,
-      // was noisier); the denoiser not (Update).
+      // Under Ray Reconstruction the resolve keeps no history (Update) and passes the trace on: it stays, as a held frame
+      // shows the history before it, which the rays' next trace into `traced` would write over. The denoiser is off
+      // under RR (Update).
       inputs[internal::LIGHT_VIEW] = objects.traced.srv.Get();
       inputs[internal::FRAMES_VIEW] = objects.history_frames[previous_index].srv.Get();
       sh_inputs[0] = objects.traced_sh.direction.srv.Get();
@@ -956,6 +957,12 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
                     && diffuse_switch[0] == '1';
   }
   const bool temporal = (sliders.temporal != 0.f);
+  // Under Ray Reconstruction none of our history (and so no Checkerboard, which keeps half the texels from it): RR takes
+  // the raw bounce, its noise new each frame, and denoises it in its one pass [NV: DLSS-RR Integration Guide 3.5
+  // Sampling and Noise: independent samples, no checkerboard rendering, RR "allows turning off other denoising passes"];
+  // R-2015 measured raw against the 0.95 history under RR: raw better on still noise, bias and edges, the same in a pan
+  // (ATN 12-18 Q11).
+  const bool keeps_history = temporal && !dlaa_bridge::bridge.reconstructing;
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.settings = {
       .strength = sliders.strength,
@@ -965,10 +972,10 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
       .slices = internal::PowerOfTwo(sliders.directions, 4.f),
       // Effects at Output Resolution: the render scale's steps of 2 off the divisor (the detail of 100%).
       .scale = internal::PowerOfTwo(sliders.resolution - frame_history::EffectSteps(), 3.f),
-      .history = (temporal ? internal::HISTORY_SHARE : 0.f),
+      .history = (keeps_history ? internal::HISTORY_SHARE : 0.f),
       .frame = (temporal ? static_cast<float>(internal::runtime.frame % 64) : 0.f),
       .bounces = std::clamp(sliders.multi_bounce, 0.f, 1.f),
-      .checkerboard = ((temporal && sliders.checkerboard != 0.f) ? 1.f : 0.f),
+      .checkerboard = ((keeps_history && sliders.checkerboard != 0.f) ? 1.f : 0.f),
       .backface = ((sliders.backface != 0.f) ? 1.f : 0.f),
       .auto_thickness = ((sliders.auto_thickness != 0.f) ? 1.f : 0.f),
       .transport = internal::DIRECTIONAL_TRANSPORT,
@@ -978,7 +985,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   internal::runtime.display_height = display.texture.height;
   internal::runtime.apply_per_pixel = (sliders.msaa_pixel != 0.f);
   internal::runtime.directional = internal::DIRECTIONAL_BUILT && (sliders.directional != 0.f);
-  // Ray Reconstruction or NRD denoises it (the bounce's resolve over frames stays: its texels are coarser).
+  // Ray Reconstruction or NRD denoises it (NRD's: the bounce's resolve over frames stays, its texels are coarser).
   internal::runtime.denoise = (sliders.denoise != 0.f) && !dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_bounce;
   // The readout (step_readout): the frame before's tile sums (done on the GPU by now) added in double over its texels
   // into the ring; STEP_AFTER frames after a held one, its window logged (9 digits: finer than STEP_RELATIVE).
@@ -1071,7 +1078,9 @@ inline void SetRayTraced(bool on, float resolution, bool paths) {
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.settings.scale = internal::PowerOfTwo(resolution - frame_history::EffectSteps(), 3.f);
   internal::runtime.settings.checkerboard = 0.f;
-  if (paths) internal::runtime.settings.bounces = 0.f;
+  if (paths) {
+    internal::runtime.settings.bounces = 0.f;
+  }
 }
 
 // The game's device is going away: the addon's objects on it with it.

@@ -39,9 +39,20 @@ struct BridgeUse {
 namespace internal {
 static std::mutex mutex;
 static BridgeUse use;
+
+// Whether `use` asks for Ray Reconstruction (DLSS's, its row on).
+inline bool AsksRayReconstruction(const BridgeUse& use) {
+  return use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1 && use.ray_reconstruction != 0;
+}
 }  // namespace internal
 
+// Each present. A use without Ray Reconstruction takes the bridge's flag down here: Off (the game's anti-aliasing)
+// reaches no evaluation to do it, and these add-ons keep the set there (no dlaa_bridge Release), so its readers
+// (GT-VBGI, the rays' resolve) would keep it until a restart.
 inline void SetUse(const BridgeUse& use) {
+  if (!internal::AsksRayReconstruction(use)) {
+    twattila::dlaa_bridge::DropReconstruction();
+  }
   const std::unique_lock lock(internal::mutex);
   internal::use = use;
 }
@@ -55,7 +66,7 @@ inline BridgeUse Use() {
 // paths, Ray Reconstruction.
 inline bool Guides() {
   const BridgeUse use = Use();
-  return use.guides || (use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1 && use.ray_reconstruction != 0);
+  return use.guides || internal::AsksRayReconstruction(use);
 }
 
 // The bridge for what it serves; false: not available (no helper next to the add-on: nothing started, no wait; no size yet).
