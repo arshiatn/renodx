@@ -6,7 +6,9 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -102,8 +104,14 @@ inline screen_space_shadows::Settings SssSettings(const SssSliders& sliders) {
 }
 
 // DLSS's modes, as Tales of Arise's and Shogun 2's: DLAA (100%), Ultra Quality, Quality, Balanced, Performance, Ultra
-// Performance; then Custom.
+// Performance; then Custom. NVIDIA's shares, rounded [NV: DLSS Programming Guide 310.9.16 3.2.1]: where the upscaler runs
+// before the tone mapper, NGX's own sizes of the modes are drawn instead (DLSS_MODE_SIZES). Ultra Quality and Custom are
+// player choices NGX has no mode for [OURS: kept, ATN 12-19].
 constexpr std::array<float, 6> DLSS_MODE_SCALES = {1.f, 0.77f, 2.f / 3.f, 0.58f, 0.5f, 1.f / 3.f};
+// The modes NGX is asked the sizes of, in DLSS_MODE_SCALES' order.
+constexpr std::array<std::optional<dlaa_bridge::RenderSizesMode>, DLSS_MODE_SCALES.size()> DLSS_MODE_SIZES = {
+    dlaa_bridge::RENDER_SIZES_DLAA, std::nullopt, dlaa_bridge::RENDER_SIZES_QUALITY, dlaa_bridge::RENDER_SIZES_BALANCED,
+    dlaa_bridge::RENDER_SIZES_PERFORMANCE, dlaa_bridge::RENDER_SIZES_ULTRA_PERFORMANCE};
 // Balanced: the torch shadows' light forms from their timed Length there (screen_space_lights.hpp).
 static_assert(DLSS_MODE_SCALES[3] == screen_space_lights::internal::BALANCED_SHARE);
 constexpr int MIN_CUSTOM_SCALE = 1;  // The lowest Custom where the game owns its scale (Warhammer III's row; whole at 1% in game).
@@ -123,6 +131,7 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
   // DLSS could not start on this GPU (no nvngx_dlss.dll, NGX, the driver: the helper's answer, latched until the game
   // restarts): FSR in its place, not saved, so DLSS comes back once it can.
   const bool dlss_refused = sliders.method == 5.f && dlaa_bridge::DlssRefused();
+  const auto mode = static_cast<size_t>(std::max(sliders.dlss_mode, 0.f));
   return {
       .method = (dlss_refused ? twattila::anti_aliasing::Method::FSR
                               : static_cast<twattila::anti_aliasing::Method>(std::clamp(static_cast<int>(sliders.method), 0, 7))),
@@ -139,6 +148,7 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
       // NVSDK_NGX_RayReconstruction_Hint_Render_Preset Default, D, E, F.
       .ray_reconstruction_preset = std::array<uint32_t, 5>{0u, 0u, 4u, 5u, 6u}[std::clamp(static_cast<int>(sliders.ray_reconstruction), 0, 4)],
       .reflection_distance_hint = (sliders.reflection_distance_hint != 0.f),
+      .dlss_mode = (sliders.method == 5.f && !dlss_refused && mode < DLSS_MODE_SIZES.size()) ? DLSS_MODE_SIZES[mode] : std::nullopt,
       // 2-6 frames shown per rendered frame, 1 Dynamic (frame_generation.hpp), 0 off.
       .frame_generation = (sliders.frame_generation >= 6.f   ? 1u
                            : sliders.frame_generation >= 1.f ? static_cast<uint32_t>(sliders.frame_generation) + 1u
