@@ -970,6 +970,7 @@
 - [x] 12-19 02:1x: R-2356: ATN asked why not use them: 6 finished + checked branches land with the unify's timing window, dlss_gaps_1218 with the night batch Owner: coord.
 - [x] 12-19 02:2x: R-2357: every branch read by subject: take the Light Bounce NaN guard, the camera-cut reset of our own histories, the missing sources / [OURS] texts, the RT status line, the COMMON buffers; ReShade 6.9 branch finished since 12-14 (needs one Attila start) Owner: coord.
 - [x] 12-19 02:2x: R-2354: d4_upscale arm A: GO WITH CHANGES 5 MUST / 9 SHOULD / 8 NIT (rev_a\d4_upscale\review.md a53da3e1), best find: with Particle Resolution Half / Quarter smoke and fire would vanish (evaluation before the particle composite); bridge number must be new (v35, v36 taken); arm B started on the same unchanged design Owner: coord.
+- [x] 12-19 02:3x: R-2358: cut-off 02:45, then the 5 ready Nsight jobs (~3 h 55) with no agents; dry run all ok Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
