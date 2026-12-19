@@ -29,6 +29,23 @@ foreach(format IN ITEMS rgba8 rgb10a2)
   )
 endforeach()
 
+add_renodx_runtime_executable(
+  resource_upgrade_transfer_d3d11_tests
+  d3d11_tests.cpp
+  d3d11
+  d3dcompiler
+  version
+)
+add_dependencies(renodx_test_suites resource_upgrade_transfer_d3d11_tests)
+add_test(
+  NAME resource_upgrade_transfer_d3d11
+  COMMAND resource_upgrade_transfer_d3d11_tests
+)
+set_tests_properties(resource_upgrade_transfer_d3d11 PROPERTIES
+  LABELS "resource_upgrade;transfer;d3d11"
+  TIMEOUT 60
+)
+
 find_package(Vulkan QUIET)
 if(Vulkan_FOUND)
   add_renodx_runtime_executable(

@@ -7,7 +7,7 @@
  * resource records as the swap chain module leaves them. The command list records the copy utils issues.
  *  scrgb    scRGB: buffer 0 is the real RGBA16F buffer, its clone (the swap chain pass's copy) off. The capture's clone
  *           and its view made before the copy turn on, and buffer 0 is copied into the clone. CONTROL: before the fix
- *           the capture's clone stays off and utils drops the copy as mismatched (the capture stays stale).
+ *           the capture's clone stays off and the copy misses it (in game utils draws it into the 8-bit capture: clamped).
  *  hdr10    HDR10: buffer 0's clone on; its clone is copied into the capture's clone, the capture's view reads it.
  *  early    before the tone mapper: the capture's clone and view stay off.
  *  into_bb  a copy into buffer 0 in scRGB: its clone and view stay off (the pass would overwrite it: black), the copy

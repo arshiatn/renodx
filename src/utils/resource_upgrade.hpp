@@ -1,17 +1,25 @@
 #pragma once
 
+#include <d3d11.h>
 #include <d3d12.h>
 #include <windows.h>
+#include <wrl/client.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <format>
 #include <functional>
 #include <include/reshade.hpp>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <shared_mutex>
 #include <sstream>
+#include <string>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -21,6 +29,7 @@
 #include "./cross_addon.hpp"
 #include "./data.hpp"
 #include "./descriptor.hpp"
+#include "./eight_bit_copy_shaders.h"
 #include "./log.hpp"
 #include "./opengl.hpp"
 #include "./resource.hpp"
@@ -61,6 +70,22 @@ struct __declspec(uuid("72c2182f-dbf5-42b6-a4d5-ee8de408402d")) DeviceData {
   // Fallbacks keyed by original application texture handle; values are old-format conversion images.
   cross_addon::parallel_node_hash_map<uint64_t, reshade::api::resource, std::shared_mutex>
       texture_transfer_bridges;
+};
+
+// The D3D11 objects of DrawToEightBit. The textures stay while every frame draws one and go at the first present without.
+struct __declspec(uuid("d72d6f4c-b1c1-462b-8fde-95adb3c8ce0c")) EightBitCopyData {
+  std::shared_mutex mutex;
+  Microsoft::WRL::ComPtr<ID3D11VertexShader> vertex_shader;
+  Microsoft::WRL::ComPtr<ID3D11PixelShader> pixel_shader;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> readable;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> readable_view;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> target;
+  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target_view;
+  bool logged_copy = false;
+  bool logged_failure = false;
+  // The application's textures of the last copy drawn since the last present.
+  reshade::api::resource drawn_source = {0u};
+  reshade::api::resource drawn_dest = {0u};
 };
 
 struct __declspec(uuid("0a2b51ad-ef13-4010-81a4-37a4a0f857a6")) CommandListData {
@@ -982,6 +1007,9 @@ static void OnInitDevice(reshade::api::device* device) {
       && device->check_capability(reshade::api::device_caps::blit)) {
     data->supports_vulkan_blit = true;
   }
+  if (device->get_api() == reshade::api::device_api::d3d11) {
+    renodx::utils::data::Create<EightBitCopyData>(device);
+  }
 
 #ifdef DEBUG_LEVEL_0
   std::stringstream s;
@@ -994,6 +1022,7 @@ static void OnInitDevice(reshade::api::device* device) {
 };
 
 static void OnDestroyDevice(reshade::api::device* device) {
+  renodx::utils::data::Delete<EightBitCopyData>(device);
   auto* data = renodx::utils::data::Get<DeviceData>(device);
   if (data == nullptr) return;
 
@@ -1013,6 +1042,27 @@ static void OnDestroyDevice(reshade::api::device* device) {
   s << ")";
   reshade::log::message(reshade::log::level::info, s.str().c_str());
 #endif
+}
+
+static void OnPresent(
+    reshade::api::command_queue* queue,
+    reshade::api::swapchain* swapchain,
+    const reshade::api::rect* source_rect,
+    const reshade::api::rect* dest_rect,
+    uint32_t dirty_rect_count,
+    const reshade::api::rect* dirty_rects) {
+  auto* data = renodx::utils::data::Get<EightBitCopyData>(swapchain->get_device());
+  if (data == nullptr) return;
+  const std::unique_lock lock(data->mutex);
+  if (data->drawn_source.handle != 0u) {
+    data->drawn_source = {0u};
+    data->drawn_dest = {0u};
+    return;
+  }
+  data->readable_view.Reset();
+  data->readable.Reset();
+  data->target_view.Reset();
+  data->target.Reset();
 }
 
 inline void OnInitCommandList(reshade::api::command_list* cmd_list) {
@@ -2642,6 +2692,277 @@ inline void OnAfterDestroy() {
   }
 }
 
+// D3D11 only copies within a format family, so an RGBA16F upgrade cannot be copied into an 8-bit (or 10-bit) texture of
+// the application (a screenshot or thumbnail read on the CPU). This draws it into a texture of the original format
+// instead, the same conversion the application's render target applied (D3D11.3 functional spec 3.2.3.6, FLOAT to
+// UNORM, and 3.2.3.8, FLOAT to SRGB), and returns that texture as the source of the copy. Null when the copy is of
+// another kind or the draw failed. reads_first_subresource: the copy reads subresource 0 alone, so the others need no draw.
+static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawToEightBit(
+    reshade::api::command_list* cmd_list,
+    reshade::api::resource source,
+    reshade::api::resource upgraded_source,
+    const reshade::api::resource_desc& upgraded_desc,
+    reshade::api::resource dest,
+    const reshade::api::resource_desc& dest_desc,
+    bool reads_first_subresource) {
+  using Microsoft::WRL::ComPtr;
+
+  if (upgraded_desc.texture.format != reshade::api::format::r16g16b16a16_float
+      && upgraded_desc.texture.format != reshade::api::format::r16g16b16a16_typeless) {
+    return nullptr;
+  }
+  const auto dest_family = utils::resource::FormatToTypeless(dest_desc.texture.format);
+  if (dest_family != reshade::api::format::r8g8b8a8_typeless
+      && dest_family != reshade::api::format::b8g8r8a8_typeless
+      && dest_family != reshade::api::format::b8g8r8x8_typeless
+      && dest_family != reshade::api::format::r10g10b10a2_typeless) {
+    return nullptr;
+  }
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return nullptr;
+
+  reshade::api::device* device = nullptr;
+  auto original_format = reshade::api::format::unknown;
+  std::vector<uint64_t> view_handles;
+  utils::resource::GetResourceInfo(source, [&](const utils::resource::ResourceInfo& info) {
+    device = info.device;
+    if (info.is_swap_chain) {
+      // [OURS: the back buffer's description holds the upgraded format and its original is not tracked here] The family
+      // of the copy's destination: a valid copy has the same one.
+      original_format = dest_family;
+    } else if (info.upgraded) {
+      original_format = info.fallback_desc.texture.format;
+    } else {
+      original_format = info.desc.texture.format;
+    }
+    if (original_format == dest_family) {
+      view_handles.assign(info.resource_view_handles.begin(), info.resource_view_handles.end());
+    }
+  });
+  if (device == nullptr) return nullptr;
+  // Not upgraded: the application's own copy was invalid.
+  if (utils::resource::FormatToTypeless(original_format) != dest_family) return nullptr;
+
+  // [OURS: no API names it] A typeless texture and a back buffer do not say how their texels are encoded, the
+  // application's render target views do (their upgrades are float): as sRGB when every one of them is, else as UNORM
+  // (an application with both reads its own copy as UNORM). Not covered: a view made without a description on a swap
+  // chain of an _SRGB format, whose recorded format is the upgraded one; it is drawn as UNORM.
+  std::optional<bool> encodes_srgb;
+  for (const auto view_handle : view_handles) {
+    utils::resource::GetResourceViewInfo({view_handle}, [&encodes_srgb](const utils::resource::ResourceViewInfo& info) {
+      if (info.destroyed || info.usage != reshade::api::resource_usage::render_target) return;
+      const bool is_upgraded = info.fallback_desc.format != reshade::api::format::unknown;
+      const auto view_format = (is_upgraded ? info.fallback_desc.format : info.desc.format);
+      const bool is_srgb = reshade::api::format_to_default_typed(view_format, 0) != view_format;
+      encodes_srgb = is_srgb && encodes_srgb.value_or(true);
+    });
+  }
+
+  auto* data = renodx::utils::data::Get<EightBitCopyData>(device);
+  if (data == nullptr) return nullptr;
+
+  auto* native_device = reinterpret_cast<ID3D11Device*>(device->get_native());
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+  const std::unique_lock lock(data->mutex);
+
+  const auto log_once = [&](bool* logged, reshade::log::level level, const std::string& prefix) {
+    if (std::exchange(*logged, true)) return;
+    std::stringstream s;
+    s << "utils::resource::upgrade::DrawToEightBit(" << prefix;
+    s << upgraded_desc.texture.format << " => " << dest_desc.texture.format;
+    s << ")";
+    reshade::log::message(level, s.str().c_str());
+  };
+  const auto refuse = [&](const std::string& reason) -> ComPtr<ID3D11Texture2D> {
+    if (data->logged_failure) return nullptr;
+    log_once(&data->logged_failure, reshade::log::level::warning, "failed: " + reason + ", ");
+    return nullptr;
+  };
+  const auto fail = [&](const char* step, HRESULT result) {
+    return refuse(std::format("{} 0x{:08x}", step, static_cast<uint32_t>(result)));
+  };
+  const auto has_desc = [](ID3D11Texture2D* texture, const D3D11_TEXTURE2D_DESC& desc) {
+    if (texture == nullptr) return false;
+    D3D11_TEXTURE2D_DESC texture_desc = {};
+    texture->GetDesc(&texture_desc);
+    return std::memcmp(&texture_desc, &desc, sizeof(desc)) == 0;
+  };
+
+  if (upgraded_desc.type != reshade::api::resource_type::texture_2d || upgraded_desc.texture.depth_or_layers != 1u) {
+    return refuse("a texture array or volume");
+  }
+  if (upgraded_desc.texture.samples != 1u) return refuse("a multisampled texture");
+  if (upgraded_desc.texture.levels != 1u && !reads_first_subresource) return refuse("mips past the first");
+
+  if (data->vertex_shader == nullptr) {
+    const auto result = native_device->CreateVertexShader(
+        eight_bit_copy_shaders::VERTEX_SHADER.data(),
+        eight_bit_copy_shaders::VERTEX_SHADER.size(),
+        nullptr,
+        data->vertex_shader.GetAddressOf());
+    if (FAILED(result)) return fail("CreateVertexShader", result);
+  }
+  if (data->pixel_shader == nullptr) {
+    const auto result = native_device->CreatePixelShader(
+        eight_bit_copy_shaders::PIXEL_SHADER.data(),
+        eight_bit_copy_shaders::PIXEL_SHADER.size(),
+        nullptr,
+        data->pixel_shader.GetAddressOf());
+    if (FAILED(result)) return fail("CreatePixelShader", result);
+  }
+
+  const D3D11_TEXTURE2D_DESC readable_desc = {
+      .Width = upgraded_desc.texture.width,
+      .Height = upgraded_desc.texture.height,
+      .MipLevels = 1u,
+      .ArraySize = 1u,
+      .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+      .SampleDesc = {.Count = 1u},
+      .Usage = D3D11_USAGE_DEFAULT,
+      .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+  };
+  if (!has_desc(data->readable.Get(), readable_desc)) {
+    data->readable_view.Reset();
+    auto result = native_device->CreateTexture2D(&readable_desc, nullptr, data->readable.ReleaseAndGetAddressOf());
+    if (FAILED(result)) return fail("CreateTexture2D", result);
+    result = native_device->CreateShaderResourceView(data->readable.Get(), nullptr, data->readable_view.GetAddressOf());
+    if (FAILED(result)) {
+      data->readable.Reset();
+      return fail("CreateShaderResourceView", result);
+    }
+  }
+  auto target_desc = readable_desc;
+  target_desc.Format = static_cast<DXGI_FORMAT>(
+      reshade::api::format_to_default_typed(original_format, (encodes_srgb.value_or(false) ? 1 : -1)));
+  target_desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+  if (!has_desc(data->target.Get(), target_desc)) {
+    data->target_view.Reset();
+    auto result = native_device->CreateTexture2D(&target_desc, nullptr, data->target.ReleaseAndGetAddressOf());
+    if (FAILED(result)) return fail("CreateTexture2D", result);
+    result = native_device->CreateRenderTargetView(data->target.Get(), nullptr, data->target_view.GetAddressOf());
+    if (FAILED(result)) {
+      data->target.Reset();
+      return fail("CreateRenderTargetView", result);
+    }
+  }
+
+  // The application's state is read back from the context: utils::state only tracks it for add-ons that ask for it.
+  ComPtr<ID3D11InputLayout> previous_input_layout;
+  context->IAGetInputLayout(previous_input_layout.GetAddressOf());
+  D3D11_PRIMITIVE_TOPOLOGY previous_topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+  context->IAGetPrimitiveTopology(&previous_topology);
+  ComPtr<ID3D11VertexShader> previous_vertex_shader;
+  context->VSGetShader(previous_vertex_shader.GetAddressOf(), nullptr, nullptr);
+  ComPtr<ID3D11HullShader> previous_hull_shader;
+  context->HSGetShader(previous_hull_shader.GetAddressOf(), nullptr, nullptr);
+  ComPtr<ID3D11DomainShader> previous_domain_shader;
+  context->DSGetShader(previous_domain_shader.GetAddressOf(), nullptr, nullptr);
+  ComPtr<ID3D11GeometryShader> previous_geometry_shader;
+  context->GSGetShader(previous_geometry_shader.GetAddressOf(), nullptr, nullptr);
+  ComPtr<ID3D11PixelShader> previous_pixel_shader;
+  context->PSGetShader(previous_pixel_shader.GetAddressOf(), nullptr, nullptr);
+  ComPtr<ID3D11ShaderResourceView> previous_view;
+  context->PSGetShaderResources(0u, 1u, previous_view.GetAddressOf());
+  ComPtr<ID3D11RasterizerState> previous_rasterizer_state;
+  context->RSGetState(previous_rasterizer_state.GetAddressOf());
+  std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> previous_viewports = {};
+  auto previous_viewport_count = static_cast<UINT>(previous_viewports.size());
+  context->RSGetViewports(&previous_viewport_count, previous_viewports.data());
+  ComPtr<ID3D11BlendState> previous_blend_state;
+  std::array<FLOAT, 4> previous_blend_factor = {};
+  UINT previous_sample_mask = 0u;
+  context->OMGetBlendState(previous_blend_state.GetAddressOf(), previous_blend_factor.data(), &previous_sample_mask);
+  ComPtr<ID3D11DepthStencilState> previous_depth_stencil_state;
+  UINT previous_stencil_ref = 0u;
+  context->OMGetDepthStencilState(previous_depth_stencil_state.GetAddressOf(), &previous_stencil_ref);
+  // Setting render targets unbinds the pixel shader's unordered access views: they share slots.
+  UINT unordered_access_view_slots = 0u;
+  if (const auto feature_level = native_device->GetFeatureLevel(); feature_level >= D3D_FEATURE_LEVEL_11_1) {
+    unordered_access_view_slots = D3D11_1_UAV_SLOT_COUNT;
+  } else if (feature_level == D3D_FEATURE_LEVEL_11_0) {
+    unordered_access_view_slots = D3D11_PS_CS_UAV_REGISTER_COUNT;
+  }
+  std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> previous_targets = {};
+  std::array<ID3D11UnorderedAccessView*, D3D11_1_UAV_SLOT_COUNT> previous_unordered_access_views = {};
+  ComPtr<ID3D11DepthStencilView> previous_depth_stencil_view;
+  context->OMGetRenderTargetsAndUnorderedAccessViews(
+      static_cast<UINT>(previous_targets.size()), previous_targets.data(), previous_depth_stencil_view.GetAddressOf(),
+      0u, unordered_access_view_slots, previous_unordered_access_views.data());
+
+  // Drawn from a copy: a source that is still bound for output cannot be a shader resource.
+  context->CopySubresourceRegion(
+      data->readable.Get(), 0u, 0u, 0u, 0u, reinterpret_cast<ID3D11Resource*>(upgraded_source.handle), 0u, nullptr);
+  context->OMSetRenderTargets(1u, data->target_view.GetAddressOf(), nullptr);
+  context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+  context->OMSetDepthStencilState(nullptr, 0u);
+  context->RSSetState(nullptr);
+  const D3D11_VIEWPORT viewport = {
+      .Width = static_cast<FLOAT>(target_desc.Width),
+      .Height = static_cast<FLOAT>(target_desc.Height),
+      .MaxDepth = 1.f,
+  };
+  context->RSSetViewports(1u, &viewport);
+  context->IASetInputLayout(nullptr);
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader(data->vertex_shader.Get(), nullptr, 0u);
+  context->HSSetShader(nullptr, nullptr, 0u);
+  context->DSSetShader(nullptr, nullptr, 0u);
+  context->GSSetShader(nullptr, nullptr, 0u);
+  context->PSSetShader(data->pixel_shader.Get(), nullptr, 0u);
+  context->PSSetShaderResources(0u, 1u, data->readable_view.GetAddressOf());
+  context->Draw(3u, 0u);
+
+  // The unordered access views start after the last bound render target.
+  auto previous_target_count = static_cast<UINT>(previous_targets.size());
+  while (previous_target_count != 0u && previous_targets[previous_target_count - 1u] == nullptr) {
+    --previous_target_count;
+  }
+  std::array<UINT, D3D11_1_UAV_SLOT_COUNT> kept_counters = {};
+  kept_counters.fill(~0u);
+  context->OMSetRenderTargetsAndUnorderedAccessViews(
+      previous_target_count, previous_targets.data(), previous_depth_stencil_view.Get(),
+      previous_target_count, unordered_access_view_slots - (std::min)(previous_target_count, unordered_access_view_slots),
+      &previous_unordered_access_views[previous_target_count], kept_counters.data());
+  for (auto* previous_target : previous_targets) {
+    if (previous_target != nullptr) {
+      previous_target->Release();
+    }
+  }
+  for (auto* previous_unordered_access_view : previous_unordered_access_views) {
+    if (previous_unordered_access_view != nullptr) {
+      previous_unordered_access_view->Release();
+    }
+  }
+  context->OMSetBlendState(previous_blend_state.Get(), previous_blend_factor.data(), previous_sample_mask);
+  context->OMSetDepthStencilState(previous_depth_stencil_state.Get(), previous_stencil_ref);
+  context->RSSetState(previous_rasterizer_state.Get());
+  context->RSSetViewports(previous_viewport_count, previous_viewports.data());
+  context->IASetInputLayout(previous_input_layout.Get());
+  context->IASetPrimitiveTopology(previous_topology);
+  context->VSSetShader(previous_vertex_shader.Get(), nullptr, 0u);
+  context->HSSetShader(previous_hull_shader.Get(), nullptr, 0u);
+  context->DSSetShader(previous_domain_shader.Get(), nullptr, 0u);
+  context->GSSetShader(previous_geometry_shader.Get(), nullptr, 0u);
+  context->PSSetShader(previous_pixel_shader.Get(), nullptr, 0u);
+  context->PSSetShaderResources(0u, 1u, previous_view.GetAddressOf());
+
+  data->drawn_source = source;
+  data->drawn_dest = dest;
+  log_once(&data->logged_copy, reshade::log::level::info, "");
+  return data->target;
+}
+
+// Whether the frame's last copy drawn by DrawToEightBit was this one: the mark of a one-frame trace, whose own callback
+// runs after OnCopyResource / OnCopyTextureRegion.
+inline bool IsDrawnToEightBit(
+    reshade::api::device* device,
+    reshade::api::resource source,
+    reshade::api::resource dest) {
+  auto* data = renodx::utils::data::Get<EightBitCopyData>(device);
+  if (data == nullptr) return false;
+  const std::shared_lock lock(data->mutex);
+  return data->drawn_source == source && data->drawn_dest == dest;
+}
+
 inline bool OnCopyResource(
     reshade::api::command_list* cmd_list,
     reshade::api::resource source,
@@ -2827,6 +3148,11 @@ inline bool OnCopyResource(
 
   if (can_be_copied) {
     cmd_list->copy_resource(source_new, dest_new);
+    return true;
+  }
+  if (const auto eight_bit = DrawToEightBit(cmd_list, source, source_new, source_desc_new, dest, dest_desc_new, false);
+      eight_bit != nullptr) {
+    cmd_list->copy_resource({reinterpret_cast<uintptr_t>(eight_bit.Get())}, dest_new);
     return true;
   }
 
@@ -4075,6 +4401,14 @@ inline bool OnCopyTextureRegion(
     cmd_list->copy_texture_region(source_new, source_subresource, source_box, dest_new, dest_subresource, dest_box, filter);
     return true;
   }
+  if (const auto eight_bit = DrawToEightBit(
+          cmd_list, source, source_new, source_desc_new, dest, dest_desc_new, source_subresource == 0u);
+      eight_bit != nullptr) {
+    cmd_list->copy_texture_region(
+        {reinterpret_cast<uintptr_t>(eight_bit.Get())}, source_subresource, source_box,
+        dest_new, dest_subresource, dest_box, filter);
+    return true;
+  }
   // Mismatched (don't copy);
 
 #ifdef DEBUG_LEVEL_1
@@ -4159,6 +4493,7 @@ static void Use(DWORD fdw_reason) {
       shared.RegisterEvent<reshade::addon_event::init_device>(OnInitDevice);
       shared.RegisterEvent<reshade::addon_event::destroy_device>(OnDestroyDevice);
       shared.RegisterEvent<reshade::addon_event::init_swapchain>(OnInitSwapchain);
+      shared.RegisterEvent<reshade::addon_event::present>(OnPresent);
 
       // reshade::register_event<reshade::addon_event::create_pipeline>(on_create_pipeline);
       shared.RegisterEvent<reshade::addon_event::create_resource>(OnCreateResource);
@@ -4217,6 +4552,7 @@ static void Use(DWORD fdw_reason) {
       shared.UnregisterEvent<reshade::addon_event::destroy_device>(OnDestroyDevice);
 
       shared.UnregisterEvent<reshade::addon_event::init_swapchain>(OnInitSwapchain);
+      shared.UnregisterEvent<reshade::addon_event::present>(OnPresent);
 
       // reshade::register_event<reshade::addon_event::create_pipeline>(on_create_pipeline);
 

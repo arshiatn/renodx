@@ -51,8 +51,11 @@ $notReadable = '[Total War] 64-bit Attila: game code not readable at the first p
 $noPlugin = '[Total War] 64-bit Attila: engine plugin not installed, rows offered 0x0'
 $notLoaded = '[Total War] 64-bit Attila: engine plugin in plugins\ but not loaded (attila64_log.txt says why), rows offered 0x0'
 $switchedOff = '[Total War] 64-bit Attila: engine plugin not loaded: plugins switched off (ATTILA_NO_PLUGINS / ATTILA_PLAIN), rows offered 0x0'
+# utils' 8-bit draw of an upgraded copy (R-2335): its failure never; the draw only where a case allows it (a read-back).
+$eightBitDraw = 'utils::resource::upgrade::DrawToEightBit(r16g16b16a16_float => r8g8b8a8_unorm)'
 $forbidden = @('has no upgrade', 'leaves it alone', 'not readable at the first present', 'was not unregistered',
-               'did not leave the add-on within 1 s', 'callback failed', 'another add-on holds', 'Engine Performance Fix loaded')
+               'did not leave the add-on within 1 s', 'callback failed', 'another add-on holds', 'Engine Performance Fix loaded',
+               'utils::resource::upgrade::DrawToEightBit(failed', $eightBitDraw)
 # The color space every effect runtime reports, per output.
 $colorSpaces = @{ 0 = 'hdr10_st2084'; 1 = 'extended_srgb_linear'; 2 = 'srgb_nonlinear' }
 $encodings = @{ hdr10 = 0; scrgb = 1; sdr = 2 }
@@ -530,10 +533,24 @@ $table['C6_opengl'] = @{ addon = 'current'; args = 'opengl'; encoding = 0; lines
 foreach ($image in 'image_none', 'image_badmagic', 'image_table') {
   $table[$image] = @{ addon = 'current'; args = "d3d11 fixed upgraded $image"; encoding = 0; lines = @($identity, $notReadable) + $upgraded; allow = @('not readable at the first present'); forbid = @('game code mapped') }
 }
+# R-2267: the loader's test picture (ATTILA_TEST_SHOTS) at present 3: its picture read back through an RGBA8 staging
+# texture before the copy into buffer 0. R-2335: under the add-on utils::resource::upgrade::OnCopyResource draws the
+# picture's RGBA16F clone into an 8-bit texture for that copy (it dropped the copy before, and the read-back came back
+# all zero), so it is kept in every output, each byte within 1 of loader_shot_plain's (no add-on: the game's own bytes;
+# that case runs first, its loader_readback.raw is kept). All: zz_capture's RENODX_CAPTURE_LOADER_SHOTS frame at that
+# present, loadershot_1_00003.raw = its capture_00003.raw.
+$loaderShot = 'zz_capture: loader picture 1 at present 3'
+$table['loader_shot_plain'] = @{ addon = 'none'; args = 'd3d11 fixed plain loader_shot_kept'; encoding = 0; loader_shots = '1'; lines = @($loaderShot) }
+foreach ($encoding in 'hdr10', 'scrgb', 'sdr') {
+  $table["loader_shot_$encoding"] = @{ addon = 'current'; args = 'd3d11 fixed upgraded loader_shot_kept'; encoding = $encodings[$encoding]
+                                       loader_shots = '1'; readback = 'loader_shot_plain'; allow = @($eightBitDraw)
+                                       lines = $table["${encoding}_fixed"].lines + @($loaderShot, $eightBitDraw) }
+}
 $Cases = @($Cases | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 if ($Cases.Count -eq 0) { $Cases = @($table.Keys | Where-Object { $_ -ne 'C2_scrgb_1320' }) }
 
 $compareSources = @($table.Values | ForEach-Object { $_.compare } | Where-Object { $_ })
+$readbackSources = @($table.Values | ForEach-Object { $_.readback } | Where-Object { $_ })
 $failed = @()
 $passed = @()
 $dirs = @{}
@@ -583,6 +600,14 @@ foreach ($name in $Cases) {
     '[renodx-preset1]', 'tonemapper=3', 'peak_white_nits=1000', 'diffuse_white_nits=203', 'graphics_white_nits=203', 'gamma_correction=1'
   ) + @($case.ini | Where-Object { $_ })) | Set-Content -LiteralPath (Join-Path $dir 'ReShade.ini') -Encoding ascii
   $env:RENODX_CAPTURE_EVERY = '1'
+  $env:RENODX_CAPTURE_LOADER_SHOTS = $case.loader_shots
+  # R-2311c: the plain read-back a loader_shot case's bytes are held against (tests.cpp); none: the case fails below.
+  $env:RENODX_F7_READBACK_REFERENCE = ''
+  if ($case.readback) {
+    $source = if ($dirs.ContainsKey($case.readback)) { $dirs[$case.readback] } else { Join-Path $stage "run\$($case.readback)" }
+    $reference = Join-Path $source 'loader_readback.raw'
+    if (Test-Path -LiteralPath $reference) { $env:RENODX_F7_READBACK_REFERENCE = $reference }
+  }
   $process = Start-Process -FilePath (Join-Path $dir 'attila64.exe') -ArgumentList $case.args -WorkingDirectory $dir -PassThru -NoNewWindow `
     -RedirectStandardOutput (Join-Path $dir 'stdout.txt')
   $null = $process.Handle  # keeps the exit code readable after the exit
@@ -629,13 +654,23 @@ foreach ($name in $Cases) {
       if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $theirs).Hash) { $problems += "$($file.Name) differs from $($case.compare)" }
     }
   }
+  # R-2267: a loader_shots case has exactly its one zz_capture frame (the same bytes as the present's capture), every
+  # other case none (zz_capture without the switch watches no copies).
+  if ($case.readback -and -not $env:RENODX_F7_READBACK_REFERENCE) { $problems += "no $($case.readback) read-back (run it first)" }
+  $shots = @(Get-ChildItem -LiteralPath $dir -Filter 'loadershot_*.raw')
+  if ($case.loader_shots) {
+    $frame = Join-Path $dir 'capture_00003.raw'
+    if ($shots.Count -ne 1 -or $shots[0].Name -ne 'loadershot_1_00003.raw') { $problems += "loader shots: $(@($shots | ForEach-Object { $_.Name }) -join ', '), expected loadershot_1_00003.raw" }
+    elseif (-not (Test-Path -LiteralPath $frame) -or (Get-FileHash -LiteralPath $shots[0].FullName).Hash -ne (Get-FileHash -LiteralPath $frame).Hash) { $problems += 'loadershot_1_00003.raw differs from capture_00003.raw' }
+  } elseif ($shots.Count -ne 0) { $problems += "loader shots without RENODX_CAPTURE_LOADER_SHOTS: $(@($shots | ForEach-Object { $_.Name }) -join ', ')" }
   $summary = Get-Content -LiteralPath (Join-Path $dir 'stdout.txt')
   # A passed case's raw captures go (~30-40 GB a run at 3840x2160); the compare sources and every failure keep theirs.
   if ($problems.Count -eq 0) {
     "PASS: $name"; $passed += $name
-    if ($compareSources -notcontains $name) { Get-ChildItem -LiteralPath $dir -Filter 'capture_*.raw' | Remove-Item -Force }
+    if ($compareSources -notcontains $name) { Get-ChildItem -LiteralPath $dir -Filter '*.raw' | Where-Object { $_.Name -like 'capture_*' -or $_.Name -like 'loadershot_*' } | Remove-Item -Force }
+    if ($readbackSources -notcontains $name) { Remove-Item -LiteralPath (Join-Path $dir 'loader_readback.raw') -Force -ErrorAction SilentlyContinue }
   } else { "FAIL: ${name}: $($problems -join '; ')"; $failed += $name }
-  $summary | Where-Object { $_ -match 'FAIL|present (2|5|7|10) |freed' } | ForEach-Object { "  $_" }
+  $summary | Where-Object { $_ -match 'FAIL|present (2|5|7|10) |freed|loader picture' } | ForEach-Object { "  $_" }
 }
 "F7: $($passed.Count) passed, $($failed.Count) failed of $($Cases.Count)"
 if ($failed.Count -ne 0) { throw "F7 failed: $($failed -join ', ')" }

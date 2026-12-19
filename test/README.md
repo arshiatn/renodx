@@ -30,7 +30,11 @@ package is downloaded and extracted when the test suite is built.
 - `resource_upgrade_transfer` verifies RGBA8 and RGB10A2 upload/readback through
   cloned RGBA16F resources. Vulkan controls first verify native packed transfer
   behavior, then independently validate application-visible readback and the
-  normalized half-float texels stored by the upgraded transfer path.
+  normalized half-float texels stored by the upgraded transfer path. On D3D11
+  (WARP, without ReShade) it verifies the application's copy of an RGBA16F
+  upgrade (a texture or a back buffer) into an 8- or 10-bit staging texture,
+  the context state and the memory kept after it, and that every other
+  mismatched copy is left as it was.
 - `swapchain_proxy_barrier_states` runs the production compatibility copy and
   `RenderPass` draw for 12 frames in Vulkan SDK `vkcube` with ReShade and the
   Khronos validation layer, covering image-layout and descriptor-set lifetime

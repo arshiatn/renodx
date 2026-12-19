@@ -8,6 +8,12 @@
 // ReShade's own runtime and GUI draw into the back buffer (the present event comes first).
 // RENODX_CAPTURE_EVERY=1: every present. RENODX_CAPTURE_AT=<s>[,<s>...]: once at each second after the first present.
 // Each capture: capture_<present>.raw in RENODX_CAPTURE_DIR (else the exe's folder), a Header then tight rows.
+// RENODX_CAPTURE_LOADER_SHOTS=1: also the present after each read-back of the loader's picture (the resource the app
+// copies into the swap chain's buffer) into a CPU-readable texture, as loadershot_<n>_<present>.raw, n counted from 1.
+// The 64-bit loader takes its ATTILA_TEST_SHOTS pictures that way (Sol 1.3.28 dx11_device.inc dx_test_shot, right
+// before its copy into buffer 0). Under RenoDX that read-back stayed empty until R-2335: the picture's clone (RGBA16F)
+// does not copy into the RGBA8 texture, and utils::resource::upgrade::OnCopyResource dropped the copy (R-2267); it draws
+// the clone into an 8-bit texture now (DrawToEightBit). This frame is the same moment as it goes to the display.
 
 #include <windows.h>
 
@@ -19,8 +25,11 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -46,11 +55,23 @@ struct Staging {
   reshade::api::resource_desc desc = {};
 };
 
+// RENODX_CAPTURE_LOADER_SHOTS: copy_resource and present may come on different threads, and a copy reads the buffer
+// and the picture together: one lock for the three.
+struct LoaderShots {
+  std::shared_mutex mutex;
+  uint64_t back_buffer = 0u;  // the swap chain's current buffer at the last present
+  uint64_t picture = 0u;      // the last resource the app copied into it
+  uint32_t pending = 0u;      // read-backs of the picture since the last present
+};
+
 Staging staging;
 uint32_t present_count = 0;
 std::optional<std::chrono::steady_clock::time_point> first_present;
 std::vector<double> capture_seconds;
 bool capture_every = false;
+bool follow_loader_shots = false;
+LoaderShots loader_shots;
+uint32_t loader_shots_taken = 0;  // present thread only, as present_count
 std::filesystem::path capture_dir;
 
 void ReleaseStaging() {
@@ -66,6 +87,18 @@ void OnDestroyDevice(reshade::api::device* device) {
   }
 }
 
+// Only watches: the app's copy is never changed (false).
+bool OnCopyResource(reshade::api::command_list* cmd_list, reshade::api::resource source, reshade::api::resource dest) {
+  const std::unique_lock lock(loader_shots.mutex);
+  if (dest.handle == loader_shots.back_buffer) {
+    loader_shots.picture = source.handle;
+  } else if (source.handle == loader_shots.picture
+             && cmd_list->get_device()->get_resource_desc(dest).heap == reshade::api::memory_heap::gpu_to_cpu) {
+    ++loader_shots.pending;
+  }
+  return false;
+}
+
 void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain, const reshade::api::rect*,
                const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
   const uint32_t present = ++present_count;
@@ -79,7 +112,21 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     capture_seconds.erase(capture_seconds.begin());
     capture = true;
   }
-  if (!capture) return;
+  uint32_t read_backs = 0u;
+  if (follow_loader_shots) {
+    const std::unique_lock lock(loader_shots.mutex);
+    loader_shots.back_buffer = swapchain->get_current_back_buffer().handle;
+    read_backs = std::exchange(loader_shots.pending, 0u);
+  }
+  uint32_t loader_shot = 0u;  // the read-back this present stands in for, counted from 1; 0: none
+  if (read_backs != 0u) {
+    loader_shot = ++loader_shots_taken;
+    if (read_backs > 1u) {
+      reshade::log::message(reshade::log::level::warning,
+                            std::format("zz_capture: {} read-backs of the picture before present {}: one frame for them", read_backs, present).c_str());
+    }
+  }
+  if (!capture && loader_shot == 0u) return;
 
   auto* device = swapchain->get_device();
   const reshade::api::resource back_buffer = swapchain->get_current_back_buffer();
@@ -117,10 +164,19 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .present = present,
       .api = static_cast<uint32_t>(device->get_api()),
   };
-  std::ofstream file(capture_dir / std::format("capture_{:05}.raw", present), std::ios::binary);
-  file.write(reinterpret_cast<const char*>(&header), sizeof(header));
-  for (uint32_t row = 0; row < header.height; ++row) {
-    file.write(static_cast<const char*>(mapped.data) + (static_cast<size_t>(row) * mapped.row_pitch), header.row_pitch);
+  const auto write_frame = [&](const std::filesystem::path& path) {
+    std::ofstream file(path, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(&header), sizeof(header));
+    for (uint32_t row = 0; row < header.height; ++row) {
+      file.write(static_cast<const char*>(mapped.data) + (static_cast<size_t>(row) * mapped.row_pitch), header.row_pitch);
+    }
+  };
+  if (capture) {
+    write_frame(capture_dir / std::format("capture_{:05}.raw", present));
+  }
+  if (loader_shot != 0u) {
+    write_frame(capture_dir / std::format("loadershot_{}_{:05}.raw", loader_shot, present));
+    reshade::log::message(reshade::log::level::info, std::format("zz_capture: loader picture {} at present {}", loader_shot, present).c_str());
   }
   device->unmap_texture_region(staging.resource, 0);
 }
@@ -128,6 +184,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
 void ReadArming() {
   char value[512] = {};
   capture_every = (GetEnvironmentVariableA("RENODX_CAPTURE_EVERY", value, sizeof(value)) != 0 && value[0] == '1');
+  follow_loader_shots = (GetEnvironmentVariableA("RENODX_CAPTURE_LOADER_SHOTS", value, sizeof(value)) != 0 && value[0] == '1');
   if (GetEnvironmentVariableA("RENODX_CAPTURE_AT", value, sizeof(value)) != 0) {
     char* next = nullptr;
     for (char* token = strtok_s(value, ",", &next); token != nullptr; token = strtok_s(nullptr, ",", &next)) {
@@ -152,8 +209,14 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       ReadArming();
       reshade::register_event<reshade::addon_event::present>(OnPresent);
       reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
+      if (follow_loader_shots) {
+        reshade::register_event<reshade::addon_event::copy_resource>(OnCopyResource);
+      }
       break;
     case DLL_PROCESS_DETACH:
+      if (follow_loader_shots) {
+        reshade::unregister_event<reshade::addon_event::copy_resource>(OnCopyResource);
+      }
       reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
       reshade::unregister_event<reshade::addon_event::present>(OnPresent);
       reshade::unregister_addon(module);
