@@ -5,7 +5,9 @@
 
 // DLSS below 100%, after the tone mapper (anti_aliasing.hpp UpscaleDepth): the scene's depth (a copy, t0) holds the
 // render size's picture in its top-left corner; stretched over the whole target (nearest) for the game's 3D sprites
-// drawn at the display's size against it (the unit markers above the units).
+// drawn at the display's size against it (the unit markers above the units). [OURS: the stretch. NVIDIA has no form for
+// it: the guide (DLSS Programming Guide 310.9.16 3.1.1) has the passes after DLSS work at the display's size, and DLSS
+// gives no depth there. Nearest, because a depth blended over an edge belongs to neither surface.]
 Texture2D<float> t_depth : register(t0);
 
 cbuffer depth_upscale : register(b0)

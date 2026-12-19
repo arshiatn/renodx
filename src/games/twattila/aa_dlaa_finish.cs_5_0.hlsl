@@ -69,7 +69,8 @@ void main(uint2 pixel : SV_DispatchThreadID)
     return;
   }
   float3 dlaa = t_dlaa.Load(int3(pixel, 0)).rgb;
-  if (g_dlaa_debug.w != 0.f) dlaa *= abs(dlaa);  // its square root's square
+  // [OURS: the square of aa_dlaa_prepare's root (upscaler_feed.hpp SquareRootFeed), sign kept.]
+  if (g_dlaa_debug.w != 0.f) dlaa *= abs(dlaa);
   const float3 linear_color = mul(float3x3(1.6604910f, -0.5876411f, -0.0728499f,
                                            -0.1245505f, 1.1328999f, -0.0083494f,
                                            -0.0181508f, -0.1005789f, 1.1187297f),

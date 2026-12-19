@@ -23,10 +23,10 @@
 
 // R-942: 1 gives NVIDIA the colours beyond BT.2020 (a negative channel) signed: linear as they are, or the odd root
 // sign(x) sqrt(|x|) that aa_dlaa_finish's sign-kept square (dlaa *= abs(dlaa)) undoes; 0 (default) clips them to 0.
-// Off: R-942's A/B (12-09, HARNESS_RR, synthetic BT.2020 patches, r942_rr.py): Ray Reconstruction does not carry the
-// sign through (transfer 0.005); DLSS SR / DLAA not measured. NVIDIA's DLSS guide 310.6.0 section 3.1.2 (Streamline
-// SDK 2.14.16 docs, p9) bounds LDR input to 0..1 and lets HDR input take "all luminance values" without an upper bound;
-// it says nothing of negatives. Nothing defines it: an on build needs /D TW_DLAA_SIGNED_FEED=1.
+// [OURS: the clip. NVIDIA names no form for negative channels: DLSS Programming Guide 310.9.16 3.1.2 (p9-10) bounds LDR
+// input to 0..1 and gives HDR input no upper luminance bound, no word of a lower one.] Off: R-942's A/B (12-09,
+// HARNESS_RR, synthetic BT.2020 patches, r942_rr.py): Ray Reconstruction does not carry the sign through (transfer
+// 0.005); DLSS SR / DLAA not measured. Nothing defines it: an on build needs /D TW_DLAA_SIGNED_FEED=1.
 #ifndef TW_DLAA_SIGNED_FEED
 #define TW_DLAA_SIGNED_FEED 0
 #endif
@@ -50,6 +50,8 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const int2 size = int2(g_aa_metrics.zw);
   if (any(int2(pixel) >= size)) return;
   const float4 current = t_current.Load(int3(pixel, 0));
+  // [OURS: the square root where g_dlaa_debug.w asks for it (upscaler_feed.hpp SquareRootFeed says when and why). It
+  // departs from the guide's linear colour for HDR input (DLSS Programming Guide 310.9.16 3.1.2).]
   const float3 bt709 = ((TW_AA_FRAME_LINEAR || AaFrameLinear()) ? current.rgb
                                            : (AaFrameGamma22() ? AaDecodeFrame22(current.rgb) : (sign(current.rgb) * current.rgb * current.rgb)));
   const float3 bt2020 = mul(float3x3(0.6274040f, 0.3292820f, 0.0433136f,
@@ -73,9 +75,9 @@ void main(uint2 pixel : SV_DispatchThreadID)
   if (world.w != 0.f) world /= world.w;
   const float4 now = mul(world, g_taa_view_projection);
   const float4 before = mul(world, g_taa_previous_view_projection);
-  // Behind or on last frame's camera plane (w <= 0 there): not seen last frame, so motion 0 as NVIDIA's (DLSS SR guide
-  // 310.6.0 3.6.1.1, the camera's motion from the depth: `if (PrevClipPos.w > 0)`; Donut motion_vectors_ps.hlsl), not a
-  // mirrored one (w < 0) or a non-finite one (w 0).
+  // Behind or on last frame's camera plane (w <= 0 there): not seen last frame, so motion 0 as NVIDIA's (DLSS
+  // Programming Guide 310.9.16 3.6.1.1, the camera's motion from the depth: `if (PrevClipPos.w > 0)`; Donut
+  // motion_vectors_ps.hlsl), not a mirrored one (w < 0) or a non-finite one (w 0).
   if (before.w <= 0.f) t_rw_motion_census.InterlockedAdd(4, 1u);
   float2 motion = 0.f;
   if (before.w > 0.f) motion = (before.xy / before.w - now.xy / now.w) * float2(0.5f, -0.5f) * g_aa_metrics.zw;

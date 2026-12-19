@@ -15,6 +15,10 @@
 // the scene g_taa_jitter away from where it sits) weighted by their distance to it (Blackman-Harris as a Gaussian, as
 // UE's TAA): where the history is cut away (swaying trees and grass: the camera's motion is not theirs) the picture
 // no longer jitters (ATN). Out: the result (u0) and this frame's distances (u1) for the next.
+// [OURS: this resolve as a whole, for players without an NVIDIA, AMD or Intel upscaler. NVIDIA's sample TAA (NRD-Sample
+// Taa.cs.hlsl) is the demo's own, not an SDK product. Departures from it: the clip box is the range capped at mean +- 1.5
+// deviations (WARP: the best on thin stripes and a moving box), half the history where the surface's distance changed by
+// more than 5 %, and this frame's 3 x 3 texels weighted to the pixel's centre as UE's TAA does.]
 #include "./aa.hlsli"
 #include "./motion.hlsli"
 
@@ -117,8 +121,8 @@ void main(uint2 pixel : SV_DispatchThreadID)
   float4 world = mul(float4(nearest_uv * float2(2.f, -2.f) + float2(-1.f, 1.f), nearest_depth, 1.f),
                      g_taa_inverse_view_projection);
   // A point at infinity (w 0: an infinite far plane's depth) projects as a direction: not divided, as aa_dlaa_prepare
-  // (NVIDIA reprojects homogeneously: DLSS SR guide 310.6.0 3.6.1.1's ClipToPrevClip, Donut motion_vectors_ps.hlsl; the
-  // ratios below are the same either way, and `expected` needs the distance where w is not 0).
+  // (NVIDIA reprojects homogeneously: DLSS Programming Guide 310.9.16 3.6.1.1's ClipToPrevClip, Donut
+  // motion_vectors_ps.hlsl; the ratios below are the same either way, and `expected` needs the distance where w is not 0).
   if (world.w != 0.f) world /= world.w;
   const float4 now = mul(world, g_taa_view_projection);
   const float4 before = mul(world, g_taa_previous_view_projection);
