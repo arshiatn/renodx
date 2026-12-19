@@ -741,7 +741,7 @@ struct DeviceObjects {
   uint64_t terrain_crumb_next = 0;
   uint64_t terrain_crumb_oldest = 0;
   ComPtr<ID3D11Buffer> indirect_probe;  // the indirect draws' numbers of an earlier frame (CaptureIndirect)
-  ComPtr<ID3D11Buffer> indirect_probe_source;  // and the game's buffer they are copied from
+  ComPtr<ID3D11Buffer> indirect_probe_source;  // and the game's buffer they are copied from (let go with the scene: ForgetScene)
   ComPtr<ID3D11ShaderResourceView> captured_uv_srv;
   // Host::mask_uv_scales: the frame's scaled masks (Runtime::uv_scales) and each one's material register, for rt_vertices.
   ComPtr<ID3D11Buffer> uv_scale_ranges;
@@ -781,7 +781,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Texture2D> occlusion;
   ComPtr<ID3D11ShaderResourceView> occlusion_srv;
   ComPtr<ID3D11UnorderedAccessView> occlusion_uav;
-  // Tracing at the sun draws: their AO times the traced ambient visibility (the display's size, RGBA16F).
+  // Tracing at the sun draws: their AO with the traced ambient visibility in its place (the display's size, RGBA16F).
   ComPtr<ID3D11ComputeShader> combine_shader;
   // The traced local lights' positions (RT_MAX_LIGHTS, then their count: rt_local_lights.hlsli's b12).
   ComPtr<ID3D11Buffer> light_constants;
@@ -4633,6 +4633,7 @@ inline void ForgetScene() {
   index_buffers_held.store(false, std::memory_order_relaxed);
   ++runtime.cut_out_scene;
   runtime.cut_out_textures = 0;
+  runtime.objects.indirect_probe_source.Reset();
 }
 
 }  // namespace internal

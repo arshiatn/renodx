@@ -417,7 +417,10 @@ int main() {
     CHECK(core::internal::CutOutTexture(texture.Get()));
     {
       const std::unique_lock lock(runtime.mutex);
+      const D3D11_BUFFER_DESC counts_desc = {.ByteWidth = 64, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+      CHECK(SUCCEEDED(device->CreateBuffer(&counts_desc, nullptr, &runtime.objects.indirect_probe_source)));
       core::internal::ForgetScene();
+      CHECK(!runtime.objects.indirect_probe_source);  // the game's buffer let go with the scene
     }
     CHECK(!core::internal::CutOutTexture(texture.Get()));
     // Let go: new textures until one takes its address.

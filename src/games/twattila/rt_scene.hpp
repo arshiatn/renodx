@@ -285,7 +285,6 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   return settings;
 }
 
-
 // What the anti-aliasing's bridge makes for these settings: the ray tracing textures, the G-buffer guides (the paths read
 // them) and the reflections' textures.
 inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
@@ -900,12 +899,14 @@ constexpr auto OnPathAmbientDraw = []<typename T, typename Context>(Context& com
   const auto& draw = command.template GetCallbackData<light_bounce::SunDraw>();
   auto* native = internal::NativeContext(command.cmd_list);
   if (native == nullptr || !frame_history::MainViewport(native) || !PathsReplaceAmbient()) return {};
-  // Before this module's lock: it takes the screen-space shadows' own, which they hold while they ask this one's.
+  // Before this module's lock: it takes the screen-space shadows' own (neither module holds its lock while it asks the other).
   bool foliage = false;
   const bool patched = screen_space_shadows::AmbientPatched(draw.shader_hash, &foliage);
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   auto& objects = runtime.objects;
+  // Asked under the first lock; the device can have ended before this one.
+  if (!internal::PathsReplaceAmbientNow() || !objects.device) return {};
   if (patched) {
     if (!objects.ambient_off) {
       constexpr float ONE = 1.f;
@@ -1912,7 +1913,6 @@ constexpr std::array<SmokePixelShader, 13> LIT_PARTICLE_PIXEL_SHADERS = {
 constexpr std::array<uint32_t, 11> PARTICLE_BUILD_READERS = {0xF5F73B79, 0x79A71E7B, 0x1F60E59D, 0x905429B6, 0x2F66954B, 0xDF0F041A,
                                                              0x3A12A66D, 0xF9D9D3FB, 0xEA5AB372, 0x2CA01137, 0x6DCB7DA0};
 
-
 // The particle draws (one of `vertex_shaders`' with one of `pixel_shaders`), kept while installed (after Install, before
 // the device: the vertex shaders' code is kept as it is made, by the scene's code hook, made here when the scene has none):
 // Ray-Traced Smoke Shadows shown.
@@ -2246,8 +2246,8 @@ inline renodx::utils::settings::Setting* SmokeFastBuildRow(Sliders* sliders, con
   };
 }
 
-// The settings after the anti-aliasing's (`ambient_alone`: the ray-traced ambient occlusion in place of the game's and
-// GT-VBAO, Attila's).
+// The settings after the anti-aliasing's (`ambient_alone`: the Ray-Traced Ambient Occlusion row's text says that it takes
+// the game's and GT-VBAO's place, Attila's).
 // `reflection_pass`: the game's reflection pass reads the ray-traced reflections (Attila, Thrones, Warhammer,
 // Warhammer II); the others get no reflection settings. The Debug View's rows and the profile's button follow it or, shown
 // once it has run, the game's tone mapper hook calling OnTonemapDrawn.
@@ -2658,8 +2658,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .section = section,
           .tooltip = ambient_alone ? "Darker crevices and contact shade from rays, in place of the game's ambient occlusion and\n"
                                      "GT-VBAO. Needs DLAA or an upscaler and renodx-tw-dlaa64.exe."
-                                   : "Darker crevices and contact shade from rays, on top of the game's ambient occlusion\n"
-                                     "(keep it on). Needs DLAA or an upscaler and renodx-tw-dlaa64.exe.",
+                                   : "Darker crevices and contact shade from rays. Keep the game's ambient occlusion on.\n"
+                                     "Needs DLAA or an upscaler and renodx-tw-dlaa64.exe.",
           .labels = {"Off", "On"},
           .is_enabled = dlaa_on,
       },
