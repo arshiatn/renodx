@@ -21,16 +21,64 @@
 // (object_motion.hpp); WH3's velocity (twwarhammer3/object_motion.hpp).
 namespace twattila::dxbc {
 
+// The opcodes the shader patches use, by Microsoft's names (D3D12TokenizedProgramFormat.hpp: D3D10_SB_OPCODE_<name> and
+// D3D11_SB_OPCODE_<name>, checked by test/tw_dxbc_tokens): one list, in place of one in each patch.
 constexpr uint32_t OP_ADD = 0;
+constexpr uint32_t OP_AND = 1;
+constexpr uint32_t OP_CALL = 4;
+constexpr uint32_t OP_CALLC = 5;
+constexpr uint32_t OP_DISCARD = 13;
 constexpr uint32_t OP_DIV = 14;
+constexpr uint32_t OP_DP4 = 17;
+constexpr uint32_t OP_ELSE = 18;
+constexpr uint32_t OP_ENDIF = 21;
+constexpr uint32_t OP_EQ = 24;
+constexpr uint32_t OP_FRC = 26;
+constexpr uint32_t OP_FTOU = 28;
+constexpr uint32_t OP_IF = 31;
+constexpr uint32_t OP_ITOF = 43;
+constexpr uint32_t OP_LABEL = 44;
+constexpr uint32_t OP_LD = 45;
+constexpr uint32_t OP_LT = 49;
+constexpr uint32_t OP_MAD = 50;
+constexpr uint32_t OP_MIN = 51;
+constexpr uint32_t OP_MAX = 52;
 constexpr uint32_t OP_CUSTOMDATA = 53;
+constexpr uint32_t OP_MOV = 54;
+constexpr uint32_t OP_MOVC = 55;
+constexpr uint32_t OP_MUL = 56;
+constexpr uint32_t OP_RESINFO = 61;
+constexpr uint32_t OP_RET = 62;
+constexpr uint32_t OP_RETC = 63;
+constexpr uint32_t OP_SAMPLE = 69;
+constexpr uint32_t OP_SAMPLE_C = 70;
+constexpr uint32_t OP_SAMPLE_C_LZ = 71;
+constexpr uint32_t OP_SAMPLE_L = 72;
+constexpr uint32_t OP_SAMPLE_D = 73;
+constexpr uint32_t OP_SAMPLE_B = 74;
+constexpr uint32_t OP_UTOF = 86;
+constexpr uint32_t OP_DCL_RESOURCE = 88;
+constexpr uint32_t OP_DCL_CONSTANT_BUFFER = 89;
+constexpr uint32_t OP_DCL_INPUT = 95;
 constexpr uint32_t OP_DCL_INPUT_PS = 98;
+constexpr uint32_t OP_DCL_INPUT_PS_SIV = 100;
 constexpr uint32_t OP_DCL_OUTPUT = 101;
 constexpr uint32_t OP_DCL_TEMPS = 104;
+constexpr uint32_t OP_DCL_INDEXABLE_TEMP = 105;
 constexpr uint32_t OP_DCL_GLOBAL_FLAGS = 106;
+constexpr uint32_t OP_GATHER4 = 109;
+constexpr uint32_t OP_GATHER4_C = 126;
+constexpr uint32_t OP_GATHER4_PO = 127;
+constexpr uint32_t OP_GATHER4_PO_C = 128;
+constexpr uint32_t OP_DCL_FUNCTION_BODY = 144;
 // The in-draw motion's targets (AddMotionTargets): the motion in render pixels, the surface's depth.
 constexpr uint32_t MOTION_TARGET = 6;
 constexpr uint32_t MOTION_DEPTH_TARGET = 7;
+
+// dcl_constantbuffer cb<slot>[<registers>], immediateIndexed.
+constexpr std::array<uint32_t, 4> ConstantBufferDeclaration(uint32_t slot, uint32_t registers) {
+  return {OP_DCL_CONSTANT_BUFFER | (4u << 24), 0x00208E46u, slot, registers};
+}
 
 // Its checksum: MD5's rounds over everything after the checksum with DXBC's own padding (the bit count first in the
 // last block, (bits >> 2) | 1 last).
@@ -120,13 +168,14 @@ inline Program Read(std::span<const uint8_t> code) {
   };
   Program program;
   if (code.size() < 32 || std::memcmp(code.data(), "DXBC", 4) != 0 || read(24) != code.size()) return {};
+  // Each size against what is left, never as a sum (a malformed one would wrap it, 32-bit's size_t too).
   const uint32_t chunk_count = read(28);
-  if (code.size() < 32 + 4 * size_t{chunk_count}) return {};
+  if (chunk_count > (code.size() - 32) / 4) return {};
   program.offsets.resize(chunk_count);
   program.chunk = chunk_count;
   for (uint32_t index = 0; index < chunk_count; ++index) {
     program.offsets[index] = read(32 + 4 * size_t{index});
-    if (program.offsets[index] + 8 > code.size()) return {};
+    if (program.offsets[index] > code.size() - 8) return {};
     if (std::memcmp(code.data() + program.offsets[index], "SHDR", 4) == 0
         || std::memcmp(code.data() + program.offsets[index], "SHEX", 4) == 0) {
       program.chunk = index;
@@ -134,7 +183,7 @@ inline Program Read(std::span<const uint8_t> code) {
   }
   if (program.chunk == chunk_count) return {};
   const uint32_t size = read(program.offsets[program.chunk] + 4);
-  if (program.offsets[program.chunk] + 8 + size_t{size} > code.size() || size % 4 != 0) return {};
+  if (size > code.size() - 8 - program.offsets[program.chunk] || size % 4 != 0) return {};
   program.tokens.resize(size / 4);
   std::memcpy(program.tokens.data(), code.data() + program.offsets[program.chunk] + 8, size);
   if (program.tokens.size() < 2 || program.tokens[1] != program.tokens.size()) return {};
@@ -143,8 +192,10 @@ inline Program Read(std::span<const uint8_t> code) {
 
 // An instruction's (or declaration's) length in tokens at `at`; 0: malformed.
 inline size_t Length(const std::vector<uint32_t>& tokens, size_t at) {
-  const size_t length = ((tokens[at] & 0x7FF) == OP_CUSTOMDATA) ? tokens[at + 1] : ((tokens[at] >> 24) & 0x7F);
-  return (at + length > tokens.size()) ? 0 : length;
+  const bool custom_data = (tokens[at] & 0x7FF) == OP_CUSTOMDATA;
+  if (custom_data && at + 1 >= tokens.size()) return 0;
+  const size_t length = (custom_data ? tokens[at + 1] : ((tokens[at] >> 24) & 0x7F));
+  return (length > tokens.size() - at ? 0 : length);
 }
 
 // An operand of an instruction: its type (D3D10_SB_OPERAND_TYPE), its component mode and selection, modifier, its
@@ -534,8 +585,6 @@ inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint
   const size_t first_instruction = internal::FirstInstruction(tokens, &temps_at);
   if (first_instruction == 0) return {};
   const uint32_t temp = (temps_at != 0 ? tokens[temps_at] : 0u);
-  constexpr uint32_t OP_AND = 1;
-  constexpr uint32_t OP_LT = 49;
   // Operands with 4 components and a 1D immediate index: a mask (destinations) or a swizzle (sources).
   constexpr uint32_t TEMP = 0;
   constexpr uint32_t INPUT = 1;
@@ -585,10 +634,6 @@ inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint
 // temporaries of its own; and the flag byte in o2.w's literals with bit 4 ("this draw wrote its motion", ps D409F9B5) set and
 // bit 16 ("no motion") clear. Empty: not patched (not the G-buffer's layout, flag not from literals, interpolation not its own).
 inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code) {
-  constexpr uint32_t OP_MOV = 54;
-  constexpr uint32_t OP_MOVC = 55;
-  constexpr uint32_t OP_DP4 = 17;
-  constexpr uint32_t OP_DCL_CONSTANT_BUFFER = 89;
   constexpr uint32_t CAMERA_REGISTERS = 66;
   constexpr uint32_t TEMP = 0;
   constexpr uint32_t INPUT = 1;
@@ -743,14 +788,6 @@ inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code) {
 // from that copy's o2.xyz. Every other output stays the game's own bits. Empty: not patched (loops are fine; a second ret, calls, indexed
 // temporaries or prev_time_in_sec already read aren't).
 inline std::vector<uint8_t> AddPreviousPosition(std::span<const uint8_t> code) {
-  constexpr uint32_t OP_MOV = 54;
-  constexpr uint32_t OP_RET = 62;
-  constexpr uint32_t OP_RETC = 63;
-  constexpr uint32_t OP_CALL = 4;
-  constexpr uint32_t OP_CALLC = 5;
-  constexpr uint32_t OP_LABEL = 44;
-  constexpr uint32_t OP_DCL_INDEXABLE_TEMP = 105;
-  constexpr uint32_t OP_DCL_FUNCTION_BODY = 147;
   constexpr uint32_t OUTPUT_REGISTERS = 32;
   constexpr uint32_t PREVIOUS = 1;
   constexpr uint32_t CURRENT = 2;

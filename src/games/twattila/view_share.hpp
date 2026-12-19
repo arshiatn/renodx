@@ -62,12 +62,11 @@ namespace internal {
 using Microsoft::WRL::ComPtr;
 
 constexpr uint32_t SLOT = 12;
-constexpr uint32_t OP_DIV = 14, OP_EQ = 24, OP_FTOU = 28, OP_CUSTOMDATA = 53, OP_MAD = 50, OP_MOV = 54, OP_MOVC = 55,
-                   OP_MUL = 56, OP_UTOF = 86;
-constexpr uint32_t OP_ITOF = 43, OP_MAX = 52, OP_RESINFO = 61;
-constexpr uint32_t OP_LD = 45, OP_SAMPLE = 69, OP_SAMPLE_C = 70, OP_SAMPLE_C_LZ = 71, OP_SAMPLE_L = 72, OP_SAMPLE_D = 73,
-                   OP_SAMPLE_B = 74, OP_GATHER4 = 109, OP_GATHER4_C = 126, OP_GATHER4_PO = 127, OP_GATHER4_PO_C = 128;
-constexpr uint32_t OP_DCL_RESOURCE = 88, OP_DCL_CONSTANT_BUFFER = 89, OP_DCL_TEMPS = 104, OP_DCL_GLOBAL_FLAGS = 106;
+using dxbc::OP_DIV, dxbc::OP_EQ, dxbc::OP_FTOU, dxbc::OP_CUSTOMDATA, dxbc::OP_MAD, dxbc::OP_MOV, dxbc::OP_MOVC, dxbc::OP_MUL,
+    dxbc::OP_UTOF, dxbc::OP_ITOF, dxbc::OP_MAX, dxbc::OP_RESINFO;
+using dxbc::OP_LD, dxbc::OP_SAMPLE, dxbc::OP_SAMPLE_C, dxbc::OP_SAMPLE_C_LZ, dxbc::OP_SAMPLE_L, dxbc::OP_SAMPLE_D,
+    dxbc::OP_SAMPLE_B, dxbc::OP_GATHER4, dxbc::OP_GATHER4_C, dxbc::OP_GATHER4_PO, dxbc::OP_GATHER4_PO_C;
+using dxbc::OP_DCL_RESOURCE, dxbc::OP_DCL_CONSTANT_BUFFER, dxbc::OP_DCL_TEMPS, dxbc::OP_DCL_GLOBAL_FLAGS;
 constexpr uint32_t TYPE_TEMP = 0, TYPE_INPUT = 1, TYPE_IMMEDIATE = 4, TYPE_CONSTANT_BUFFER = 8;
 constexpr uint32_t CUSTOMDATA_IMMEDIATE_CONSTANT_BUFFER = 3;
 constexpr uint32_t TWO = 0x40000000, MINUS_TWO = 0xC0000000, FOUR = 0x40800000, MINUS_FOUR = 0xC0800000, ONE = 0x3F800000,
@@ -846,8 +845,8 @@ inline Patched Patch(std::span<const uint8_t> code, const Reflection& reflection
     }
   }
   tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(code_at), share_code.begin(), share_code.end());
-  // dcl_constantbuffer cb12[1], immediateIndexed before dcl_temps; two more temps.
-  const std::array<uint32_t, 4> declaration = {OP_DCL_CONSTANT_BUFFER | (4u << 24), 0x00208E46u, SLOT, 1};
+  // cb12[1] declared before dcl_temps; two more temps.
+  const std::array<uint32_t, 4> declaration = dxbc::ConstantBufferDeclaration(SLOT, 1);
   tokens[temps_at + 1] += 2;
   tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(temps_at), declaration.begin(), declaration.end());
   tokens[1] = static_cast<uint32_t>(tokens.size());
