@@ -164,16 +164,17 @@ class RayReconstruction12 {
             const std::array<uint64_t, EXTRA_INPUTS>& extra = {}) {
     Close();
     if (!device_) return false;
+    const auto not_opened = [&] {
+      Close();
+      status_ = "Ray Reconstruction: the shared textures could not be opened";
+      return false;
+    };
     for (size_t index = 0; index < INPUT_COUNT; ++index) {
       if (FAILED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(textures[index]), IID_PPV_ARGS(inputs_[index].GetAddressOf())))) {
-        Close();
-        return false;
+        return not_opened();
       }
     }
-    if (FAILED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(fence), IID_PPV_ARGS(fence_.GetAddressOf())))) {
-      Close();
-      return false;
-    }
+    if (FAILED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(fence), IID_PPV_ARGS(fence_.GetAddressOf())))) return not_opened();
     if (hit_distance != 0) device_->OpenSharedHandle(reinterpret_cast<HANDLE>(hit_distance), IID_PPV_ARGS(hit_distance_.GetAddressOf()));
     for (size_t index = 0; index < EXTRA_INPUTS; ++index) {
       if (extra[index] != 0) device_->OpenSharedHandle(reinterpret_cast<HANDLE>(extra[index]), IID_PPV_ARGS(extra_[index].GetAddressOf()));
@@ -236,7 +237,8 @@ class RayReconstruction12 {
     return ReadRenderSizes(NGX_DLSSD_GET_OPTIMAL_SETTINGS, parameters_, output_width, output_height);
   }
   [[nodiscard]] bool Ready() const { return fence_ != nullptr; }
-  // Initialize has nothing left to try: its device made, or refused for good (main.cpp's side-by-side making then skips it).
+  // Initialize has nothing left to try: its device made (it can be lost since: Lost), or refused for good (main.cpp: the
+  // side-by-side making then skips it, its render sizes are an answer).
   [[nodiscard]] bool Settled() const { return device_ != nullptr || failed_; }
   // A GPU reset removed its device (the helper makes a new one).
   [[nodiscard]] HRESULT RemovedReason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }

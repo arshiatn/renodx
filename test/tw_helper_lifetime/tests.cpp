@@ -389,7 +389,8 @@ int HelperStub(char** argv) {
       SetEvent(done);
       continue;
     }
-    const uint32_t mode = shared->rt_request;
+    // An evaluation through the production call (bridge_api::Evaluate clears rt_request): its mode in the preset.
+    const uint32_t mode = (shared->rt_request != 0 ? shared->rt_request : shared->preset);
     if (mode != HEALTHY && mode != EXITS_AFTER_ANSWER && mode != STUCK_AFTER_ANSWER && mode != SILENT && mode != FENCELESS && mode != LATE
         && mode != NO_RESULT) {
       return 0;
@@ -1335,6 +1336,16 @@ int main(int argc, char** argv) {
         "the sizes of the feature that answered alone");
   block->render_sizes_output_width = 32;
   Check(bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS).empty(), "another output size's sizes are not this set's");
+  // DLSS could not start in the helper (no nvngx_dlss.dll): said once, FSR in its place for the session (S05 F7).
+  const auto evaluate = [&] { return bridge_api::Evaluate(game.context.Get(), 16, 16, 0.f, 0.f, true, HEALTHY); };
+  Check(evaluate() && !bridge_api::DlssRefused(), "DLSS not refused");
+  block->dlss_refused = 1;
+  const unsigned warned = warnings.load();
+  Check(evaluate() && bridge_api::DlssRefused() && warnings == warned + 1, "DLSS refused: FSR in its place, one line");
+  block->dlss_refused = 0;
+  Check(evaluate() && bridge_api::DlssRefused() && warnings == warned + 1, "and it stays so");
+  block->preset = 0;
+  bridge.dlss_refused = false;
   game.QueueTail();
   Check(game.TailWithin(3000), "nothing left waiting");
   // The optional textures: made when asked for, and a change makes a new set.

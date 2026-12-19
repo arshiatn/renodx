@@ -728,8 +728,8 @@ struct Shared {
   uint64_t rr_extra[RR_EXTRA_INPUTS] = {};
   uint32_t rr_extra_written = 0;
   // The helper's (in v25's padding; a helper before 108 leaves it 0): 1 when its last evaluation was asked for Ray
-  // Reconstruction and ran DLSS without it (RR couldn't start: no nvngx_dlssd.dll next to nvngx_dlss.dll), so nothing
-  // denoises what the rays leave for RR.
+  // Reconstruction and ran DLSS without it (RR did not start, or refused the size, the preset or the evaluation: `status`
+  // begins with its reason), so nothing denoises what the rays leave for RR.
   uint32_t rr_refused = 0;
   // The helper's (v30): the set it has open (`generation` as it opened it) and that set's fence as it last read it (at
   // each request and each second without one; all ones: none to read). The addon's watcher follows the helper's GPU work
@@ -846,6 +846,7 @@ static_assert(SharedBytes(35) == offsetof(Shared, rt_sharc_scene_scale) + sizeof
               "v36 starts right after v34's and v35's block in both builds");
 static_assert(sizeof(Shared) == offsetof(Shared, render_sizes) + sizeof(Shared::render_sizes),
               "the block ends at its last field in both builds");
+static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 
 // The helper's exit codes (not in the block: no version), each end of its own (dlaa_helper/main.cpp) and the addon's
 // TerminateProcess; the addon logs them with HelperExitMeaning. Any other code is Windows' for a crash.
@@ -858,7 +859,7 @@ constexpr uint32_t HELPER_EXIT_D3D11_LOST = 5;    // its D3D11 device removed, n
 constexpr uint32_t HELPER_EXIT_REQUEST_WAIT = 6;  // its wait for requests failed
 constexpr uint32_t HELPER_EXIT_RESTART = 7;       // a GPU reset removed Streamline's devices: the addon starts a fresh one
 // A game session's fresh helpers after GPU resets (the addon's "restarts <n>" argument, n so far): past them a helper
-// stops Streamline in its own process, and DLSS Frame Generation stays off where nvngx_dlssg outlived it (fg_d3d12.hpp).
+// stops Streamline in its own process, and DLSS Frame Generation stays off once it had a device (fg_d3d12.hpp).
 constexpr uint32_t HELPER_RESTARTS = 3;
 // The rescue's first failed step (its line in the helper's log has the value).
 constexpr uint32_t HELPER_EXIT_RESCUE_GAME = 10;        // OpenProcess

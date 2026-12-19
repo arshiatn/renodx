@@ -1891,6 +1891,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         break;
       }
       ReShadeLogMessage(nullptr, 0, "[TW DLAA helper] A GPU reset removed its D3D11 device: a new one.");
+      if (version >= 36) shared->render_sizes_known = 0;
       if (shared->generation == opened_generation && shared->color != 0) {
         if (const HRESULT opened = device5->OpenSharedFence(reinterpret_cast<HANDLE>(shared->fence), IID_PPV_ARGS(fence.GetAddressOf()));
             FAILED(opened)) {
@@ -1909,16 +1910,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // A GPU reset removed one's device: it goes at once, whatever the set (no new device can be made while it is held:
     // MakeOwnDevice), a new one on this set (a new set usually follows: the shared fence reads all ones, dlaa_bridge::Prepare).
     if (reconstruction->Lost()) {
-      // Streamline stops with it: where nvngx_dlssg is loaded its restart here could call into a freed sl.common
-      // (fg_d3d12.hpp), a fresh helper instead, at once (no request answered with Ray Reconstruction marked open on a
-      // new, unopened object).
-      if (restartable && streamline_used && GetModuleHandleW(L"nvngx_dlssg.dll") != nullptr) {
+      // Streamline stops with it: its restart here could call into a freed sl.common (fg_d3d12.hpp), a fresh helper
+      // instead, at once (no request answered with Ray Reconstruction marked open on a new, unopened object).
+      if (restartable && streamline_used) {
         end_for_fresh_helper("Ray Reconstruction's");
       }
       ReShadeLogMessage(nullptr, 0, "[TW DLAA helper] A GPU reset removed Ray Reconstruction's device: a new one.");
       const bool same_set = shared->generation == opened_generation;
       const bool restart_streamline = streamline_used && generation_open && generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS && same_set;
       reconstruction = std::make_unique<twattila::dlaa_helper::RayReconstruction12>();
+      if (version >= 36) shared->render_sizes_known = 0;
       if (streamline_used) {
         stop_streamline();
       }
@@ -2117,7 +2118,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (constexpr uint32_t DLSS_BIT = 1u << twattila::dlaa_bridge::RENDER_SIZES_DLSS; (shared->render_sizes_request & DLSS_BIT) != 0) {
         std::ranges::copy(backend.RenderSizes(device, output_width, output_height),
                           shared->render_sizes[twattila::dlaa_bridge::RENDER_SIZES_DLSS]);
-        shared->render_sizes_known |= DLSS_BIT;
+        // A removed device's empty sizes are no answer: asked again on the new one.
+        if (SUCCEEDED(device->GetDeviceRemovedReason())) shared->render_sizes_known |= DLSS_BIT;
       }
       if (constexpr uint32_t RR_BIT = 1u << twattila::dlaa_bridge::RENDER_SIZES_RR; (shared->render_sizes_request & RR_BIT) != 0) {
         if (!replayable) {
@@ -2128,8 +2130,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         std::ranges::copy(reconstruction->RenderSizes(output_width, output_height),
                           shared->render_sizes[twattila::dlaa_bridge::RENDER_SIZES_RR]);
-        // A device refused for now (MakeOwnDevice) is no answer: asked again.
-        if (replayable || reconstruction->Settled()) shared->render_sizes_known |= RR_BIT;
+        // Nor are a device refused for now (MakeOwnDevice) and a removed one.
+        if (replayable || (reconstruction->Settled() && !reconstruction->Lost())) shared->render_sizes_known |= RR_BIT;
       }
       context4->Signal(fence.Get(), shared->value + 1);
       context->Flush();
@@ -2318,8 +2320,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // A changed request (preset, sizes) or create flags after one before: Evaluate makes the feature again.
       const bool flags_changed = std::exchange(super_resolution_flags, create_flags) != create_flags;
       super_resolution_made_again = std::exchange(super_resolution_ran, true) && (upscale_changed || flags_changed);
-      // Asked for Ray Reconstruction that couldn't start: DLSS instead, and the addon told (its rays then denoise without RR).
+      // Asked for Ray Reconstruction that did not start or was refused this size, preset or evaluation: DLSS instead, and
+      // the addon told (its rays then denoise without RR), the reason in front of DLSS's status.
       if (version >= 25) shared->rr_refused = (shared->ray_reconstruction != 0) ? 1u : 0u;
+      std::string refusal;
+      if (shared->ray_reconstruction != 0) refusal = reconstruction->Status() + "; ";
       context4->Wait(fence.Get(), shared->value);
       if (output) {
         evaluated = backend.Evaluate(context.Get(), {
@@ -2342,9 +2347,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                         .preset = shared->preset,
                                                         .create_flags = create_flags,
                                                     });
-        set_status(backend.Status());
+        // No nvngx_dlss.dll, NGX or the driver refuses: for good on a live device, so the addon runs FSR instead.
+        if (version >= 30) {
+          shared->dlss_refused = (backend.Unavailable() && SUCCEEDED(device->GetDeviceRemovedReason())) ? 1u : 0u;
+        }
+        set_status((refusal + backend.Status()).c_str());
       } else {
-        set_status("DLAA helper: the shared textures could not be opened");
+        set_status((refusal + "DLAA helper: the shared textures could not be opened").c_str());
       }
       context4->Signal(fence.Get(), shared->value + 1);
       context->Flush();
