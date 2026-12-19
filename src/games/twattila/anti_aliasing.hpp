@@ -277,6 +277,7 @@ struct Camera {
 // A constant buffer that has held the main view's camera, and its last upload's (not valid: another camera since).
 struct Upload {
   ID3D11Buffer* buffer = nullptr;
+  ComPtr<ID3D11Buffer> held;  // the same: no later buffer gets its address, and with it its camera
   Camera camera;
 };
 
@@ -562,7 +563,7 @@ inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
     return scaled;
   }
   if (upload == runtime.uploads.end()) {
-    upload = runtime.uploads.insert(runtime.uploads.end(), Upload{.buffer = buffer});
+    upload = runtime.uploads.insert(runtime.uploads.end(), Upload{.buffer = buffer, .held = buffer});
     if (!runtime.logged_camera) {
       renodx::utils::log::i("[Total War] Anti-aliasing: the main view's camera found.");
       runtime.logged_camera = true;
@@ -2584,7 +2585,7 @@ inline void Install(std::span<const light_bounce::SunDraw> draws, const ObjectMo
   reshade::register_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateBufferRegion);
   reshade::register_event<reshade::addon_event::bind_viewports>(internal::OnBindViewports);
   reshade::register_event<reshade::addon_event::bind_scissor_rects>(internal::OnBindScissorRects);
-  // The texture LOD bias below 100% (after the viewport scaling: it knows the main view).
+  // The texture LOD bias (after the viewport scaling: it knows the main view).
   texture_lod_bias::SetMainView([] { return internal::main_view.load(std::memory_order_relaxed); });
   reshade::register_event<reshade::addon_event::bind_viewports>(texture_lod_bias::OnBindViewports);
   reshade::register_event<reshade::addon_event::init_sampler>(texture_lod_bias::OnInitSampler);
@@ -2664,7 +2665,7 @@ inline void Uninstall() {
 // The main view's camera last uploaded in `buffer` (DLAA, TAA, SMAA T2x or Settings::main_focal: the uploads are
 // watched); false: it holds none.
 inline bool MainCamera(ID3D11Buffer* buffer, internal::Camera* camera) {
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   const auto upload = std::ranges::find(internal::runtime.uploads, buffer, &internal::Upload::buffer);
   if (upload == internal::runtime.uploads.end() || !upload->camera.valid) return false;
   *camera = upload->camera;
@@ -2684,13 +2685,13 @@ inline float MainFocalPixels() {
 // DLAA and DLSS don't run there (OnSunDraw keeps no camera), so a host keeps what needs them off too (ray tracing, frame
 // generation). Call before Update (its frame count).
 inline bool GameMsaa() {
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   return internal::runtime.msaa_frame != UINT64_MAX && internal::runtime.msaa_frame + 1 >= internal::runtime.frame;
 }
 
 // Whether the G-buffer guides (Ray Reconstruction's, also ray tracing's paths') were written this frame.
 inline bool GuidesWritten() {
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   return internal::runtime.objects.guides_frame == internal::runtime.frame;
 }
 
@@ -2851,7 +2852,7 @@ inline void NoteMainCamera(ID3D11Buffer* camera) {
 
 // DLAA's render size this frame (DLSS: below the display's).
 inline std::array<UINT, 2> RenderSize() {
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   return {internal::runtime.render_width, internal::runtime.render_height};
 }
 

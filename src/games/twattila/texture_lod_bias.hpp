@@ -24,19 +24,20 @@
 
 #include "../../utils/data.hpp"
 
-// Texture LOD bias below the display size (as rysesonofrome_dlss; Shogun 2's game DLSS, the Total War anti-aliasing's
-// DLSS): the game picks texture levels for the render size, so its textures got blurrier with the render scale (ATN,
-// Shogun 2: grass and plants use lower textures). Its anisotropic
-// samplers (material textures; post passes filter linear or point, shadow maps compare) are bound as clones with
-// MipLODBias + the addon's bias (SetBias: log2(render / display width), minus 1 or 2 for sharper; 0 outside the 3D
-// span). ReShade raises push_descriptors after PSSetSamplers, so the clones replace them.
+// Texture LOD bias for an upscaler (as rysesonofrome_dlss; Shogun 2's game DLSS, the Total War anti-aliasing's): the game
+// picks texture levels for the render size, so its textures got blurrier with the render scale (ATN, Shogun 2: grass and
+// plants use lower textures), and NVIDIA wants them one level sharper at 100% too, for the jitter to find the detail
+// [NV: DLSS Programming Guide 310.9.16 3.5: NativeBias + log2(Render / Display) - 1]. Its anisotropic samplers (material
+// textures; post passes filter linear or point, shadow maps compare) are bound as clones with MipLODBias + the addon's
+// bias (SetBias: log2(render / display width), minus 1 or 2 for sharper; 0 outside the 3D span). ReShade raises
+// push_descriptors after PSSetSamplers, so the clones replace them.
 // Only while the main view is bound (SetMainView: the viewport scaling's own answer; Shogun 2 render_scale::MainView,
 // anti_aliasing.hpp MainView): the shadow maps keep the game's levels (Shogun 2 v7-v9 biased them too: the trees'
 // leaves cut sharper holes into their shadows below 100%, ATN debug9 / debug10).
 // The game skips PSSetSamplers when a slot already holds the sampler (v10: many textures kept the shadow pass's
 // unbiased sampler, ATN): the game's samplers are tracked per slot and bound again, as clones or as the game's, when
 // the main view starts or ends (OnBindViewports, after the viewport scaling's).
-// v29: recorded only while the next frames can be biased (SetTracking at present: a render scale with the bias on),
+// v29: recorded only while the next frames can be biased (SetTracking at present: an upscaler with the bias on),
 // starting from the immediate context's current samplers; otherwise its events return on one atomic
 // (tracking_devices), before any lookup or lock.
 // SetWrappingTrilinear (Warhammer III's row): the game's trilinear samplers that wrap too. Its terrain, buildings, grass
