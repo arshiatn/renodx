@@ -4,6 +4,7 @@
 // frame thread's, anywhere, for the stall line), which it leaves alone (software codes, other threads' faults outside its
 // code), that it always lets the search go on, and that the top-level filter says an unhandled one once and passes it on.
 #include <windows.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <csignal>
@@ -13,6 +14,7 @@
 #include <regex>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 #include "src/games/twattila/device_loss.hpp"
 
@@ -28,6 +30,14 @@ static std::vector<std::string> log_lines;
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
   const std::unique_lock lock(log_mutex);
   log_lines.emplace_back(message);
+}
+// ReShade's events as Install and Uninstall register and unregister them.
+static std::vector<std::pair<reshade::addon_event, void*>> registered_events;
+extern "C" __declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event event, void* callback) {
+  registered_events.emplace_back(event, callback);
+}
+extern "C" __declspec(dllexport) void ReShadeUnregisterEvent(reshade::addon_event event, void* callback) {
+  std::erase(registered_events, std::pair(event, callback));
 }
 // Install reads [Total War] StallDump: not set.
 extern "C" __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) {
@@ -91,9 +101,14 @@ static void CatchThrown() {
   } __except (KeepRecord(GetExceptionInformation())) {
   }
 }
+// A Present that came back without a lost device, as ReShade raises its events.
+static void PresentFrame() {
+  loss::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+  loss::OnFinishPresent(nullptr, nullptr);
+}
 // A game's frame thread that presents, faults in this image, and whose handler works for a while (a crash reporter).
 static DWORD WINAPI FaultingFrameThread(void*) {
-  loss::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+  PresentFrame();
   __try {
     WriteTo(nullptr);
   } __except (Sleep(3000), EXCEPTION_EXECUTE_HANDLER) {
@@ -102,7 +117,7 @@ static DWORD WINAPI FaultingFrameThread(void*) {
 }
 // A frame thread that presents, faults, handles it at once and then waits.
 static DWORD WINAPI HandledFrameThread(void*) {
-  loss::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+  PresentFrame();
   __try {
     WriteTo(nullptr);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -112,7 +127,7 @@ static DWORD WINAPI HandledFrameThread(void*) {
 }
 // A frame thread that presents and then waits.
 static DWORD WINAPI WaitingFrameThread(void*) {
-  loss::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+  PresentFrame();
   Sleep(1500);
   return 0;
 }
@@ -129,6 +144,9 @@ int main() {
 
   loss::Install();
   CHECK(loss::fault_handler != nullptr && !loss::unhandled_filter_set);
+  // A frame is counted at finish_present, the rest of a present is asked before it (test/tw_device_loss, 3e).
+  CHECK(std::ranges::count(registered_events, std::pair(reshade::addon_event::present, reinterpret_cast<void*>(&loss::OnPresent))) == 1);
+  CHECK(std::ranges::count(registered_events, std::pair(reshade::addon_event::finish_present, reinterpret_cast<void*>(&loss::OnFinishPresent))) == 1);
   CHECK(loss::own_image_begin == reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) && loss::own_image_end > loss::own_image_begin);
   CHECK(exe == loss::own_image_name.data());
   const uintptr_t inside = loss::own_image_begin + 0x1000;
@@ -368,6 +386,7 @@ int main() {
 
   // 10. Uninstall: the handlers go and the game's filter is on top again.
   loss::Uninstall();
+  CHECK(registered_events.empty());
   CHECK(loss::fault_handler == nullptr && !loss::unhandled_filter_set);
   CHECK(std::signal(SIGABRT, SIG_DFL) == SIG_DFL);
   CHECK(SetUnhandledExceptionFilter(GameFilter) == GameFilter);

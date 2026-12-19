@@ -289,6 +289,7 @@ static void Reset() {
   loss::devices.clear();
   loss::removed_logged.clear();
   loss::removal_check_wanted = false;
+  loss::presenting = false;
   loss::presented = false;
   loss::awaiting_frame = false;
   loss::after_loss = false;
@@ -303,6 +304,12 @@ static void Reset() {
     renodx::utils::vtable::Uninstall(&loss::create_swapchain_slot);
     loss::create_swapchain_slot = {};
   }
+}
+
+// A Present that came back without a lost device, as ReShade raises its events.
+static void PresentFrame(reshade::api::swapchain* chain) {
+  loss::OnPresent(nullptr, chain, nullptr, nullptr, 0, nullptr);
+  loss::OnFinishPresent(nullptr, chain);
 }
 
 static void Pump(DWORD milliseconds) {
@@ -323,7 +330,7 @@ __declspec(noinline) static void WriteTo(volatile int* address) {
   *address = 1;
 }
 static DWORD WINAPI FaultingFrameThread(void* chain) {
-  loss::OnPresent(nullptr, static_cast<reshade::api::swapchain*>(chain), nullptr, nullptr, 0, nullptr);
+  PresentFrame(static_cast<reshade::api::swapchain*>(chain));
   __try {
     WriteTo(nullptr);
   } __except (Sleep(24000), EXCEPTION_EXECUTE_HANDLER) {
@@ -333,9 +340,10 @@ static DWORD WINAPI FaultingFrameThread(void* chain) {
 
 constexpr int SKIPPED = 77;
 
-// A game after a device loss, its limit 3 s: what its window does decides whether the limit closes it.
+// A game after a device loss, the no-frame line after 3 s: what its window does decides whether the line comes. No game is
+// closed.
 static int Child(const std::wstring& mode) {
-  loss::no_frame_limit_ms = 3000;
+  loss::no_frame_log_ms = 3000;
   float encoding = 0.f;
   output::Configure({.shader_encoding = &encoding, .setting = output::SDR});
   int show = SW_SHOWNOACTIVATE;
@@ -352,33 +360,47 @@ static int Child(const std::wstring& mode) {
   loss::BeforeSwapchainMod(reshade::api::device_api::d3d11, desc, window);
   if (!loss::awaiting_frame) return 4;
   Pump(1000);
+  mock::Swapchain chain;
+  chain.owner = &device;
+  constexpr const char* NO_FRAME = "GPU reset: no frame for 3 s after the game's new device; the game may have to be closed by hand.";
   if (mode == L"front") {
     if (GetForegroundWindow() != window) return SKIPPED;
-    Pump(15000);
-    return 0;  // not reached: closed with 1
+    // Past the line twice over: said once, the game still runs, and a late frame ends the wait as ever.
+    Pump(10000);
+    if (Logged(NO_FRAME) != 1 || !loss::awaiting_frame) return 5;
+    PresentFrame(&chain);
+    Pump(2500);
+    return (Logged(NO_FRAME) == 1 && Logged("the game draws again") == 1 && !loss::awaiting_frame) ? 0 : 6;
   }
   if (mode == L"hung") {
     Sleep(40000);
-    return 0;  // not reached: closed with 1
+    return (Logged(NO_FRAME) == 1 && loss::awaiting_frame) ? 0 : 5;
   }
   if (mode == L"presents") {
-    mock::Swapchain chain;
-    chain.owner = &device;
-    loss::OnPresent(nullptr, &chain, nullptr, nullptr, 0, nullptr);
+    PresentFrame(&chain);
     Pump(6000);
-    return (Logged("the game draws again") == 1 && !loss::awaiting_frame) ? 0 : 5;
+    return (Logged("the game draws again") == 1 && Logged("no frame for") == 0 && !loss::awaiting_frame) ? 0 : 5;
+  }
+  if (mode == L"refused") {
+    // Every Present of the new chain fails too (no finish_present): no frame, whatever the game calls.
+    const ULONGLONG end = GetTickCount64() + 6000;
+    while (GetTickCount64() < end) {
+      loss::OnPresent(nullptr, &chain, nullptr, nullptr, 0, nullptr);
+      Pump(100);
+    }
+    return (Logged("the game draws again") == 0 && loss::awaiting_frame && !loss::presented) ? 0 : 5;
   }
   // background, minimised
   for (int second = 0; second < 12; ++second) {
     if (twattila::device_end::GameInFront()) return SKIPPED;
     Pump(1000);
   }
-  return 0;
+  return Logged("no frame for") == 0 ? 0 : 5;
 }
 
 static int Parent(const wchar_t* self) {
-  // The limit's children first: they run beside the rest.
-  const wchar_t* const modes[] = {L"front", L"background", L"minimised", L"hung", L"presents"};
+  // The no-frame line's children first: they run beside the rest.
+  const wchar_t* const modes[] = {L"front", L"background", L"minimised", L"hung", L"presents", L"refused"};
   HANDLE children[std::size(modes)] = {};
   for (size_t index = 0; index < std::size(modes); ++index) {
     std::wstring command = std::wstring(L"\"") + self + L"\" " + modes[index];
@@ -492,7 +514,7 @@ static int Parent(const wchar_t* self) {
     // The first frame ends the wait.
     mock::Swapchain presented_chain;
     presented_chain.owner = &new_device;
-    loss::OnPresent(nullptr, &presented_chain, nullptr, nullptr, 0, nullptr);
+    PresentFrame(&presented_chain);
     Sleep(2500);
     CHECK(!loss::awaiting_frame && Logged("GPU reset: the game draws again.") == 1);
     chain.Reset();
@@ -790,6 +812,37 @@ static int Parent(const wchar_t* self) {
     output::Configure({.shader_encoding = &encoding, .setting = output::SCRGB});
   }
 
+  // 3e. What counts as a frame: a present whose finish_present came. Not a Present that failed with a lost device (ReShade
+  //     raises no finish_present), nor a DXGI_PRESENT_TEST (a finish_present without a present).
+  {
+    mock::Device device;
+    ComPtr<ID3D11DeviceContext> context;
+    CHECK(MakeDevice(&device, &context));
+    mock::Swapchain chain;
+    chain.owner = &device;
+    loss::OnPresent(nullptr, &chain, nullptr, nullptr, 0, nullptr);
+    CHECK(!loss::presented && loss::last_present_tick == 0 && loss::present_thread == this_thread);
+    loss::OnPresent(nullptr, &chain, nullptr, nullptr, 0, nullptr);
+    CHECK(!loss::presented && loss::last_present_tick == 0);
+    loss::OnFinishPresent(nullptr, &chain);
+    CHECK(loss::presented && loss::last_present_tick != 0);
+    loss::presented = false;
+    loss::last_present_tick = 0;
+    loss::OnFinishPresent(nullptr, &chain);
+    CHECK(!loss::presented && loss::last_present_tick == 0);
+    // A Present cut short by the loss leaves no open present for the new chain's first test Present.
+    HWND window = MakeWindow(SW_SHOWNOACTIVATE);
+    loss::OnInitDevice(&device);
+    loss::OnPresent(nullptr, &chain, nullptr, nullptr, 0, nullptr);
+    Remove(device.native.Get());
+    auto desc = GameDesc(DXGI_SWAP_EFFECT_DISCARD);
+    loss::BeforeSwapchainMod(reshade::api::device_api::d3d11, desc, window);
+    loss::OnFinishPresent(nullptr, &chain);
+    CHECK(loss::awaiting_frame && !loss::presented && loss::last_present_tick == 0);
+    DestroyWindow(window);
+    Reset();
+  }
+
   // 4. Who asks a device for its removed reason, and the frame thread's place when frames stop.
   {
     mock::Device single_threaded;
@@ -810,13 +863,13 @@ static int Parent(const wchar_t* self) {
     multi_chain.owner = &multi_threaded;
     // Frames stop with no device lost in this process and no switch in the ini (a long load): the line, no file.
     loss::stall_log_ms = 2000;
-    loss::OnPresent(nullptr, &multi_chain, nullptr, nullptr, 0, nullptr);
+    PresentFrame(&multi_chain);
     Sleep(3500);
     CHECK(Logged("No frame for 2 s") == 1 && Logged("Every thread's place when the frames stopped (") == 0);
     CHECK(GetFileAttributesW(dump_path) == INVALID_FILE_ATTRIBUTES);
     // The ini's switch: the file too.
     loss::stall_dump_always = true;
-    loss::OnPresent(nullptr, &multi_chain, nullptr, nullptr, 0, nullptr);
+    PresentFrame(&multi_chain);
     Sleep(3500);
     CHECK(Logged("No frame for 2 s") == 2 && Logged("Every thread's place when the frames stopped (") == 1);
     CHECK(GetFileAttributesW(dump_path) != INVALID_FILE_ATTRIBUTES);
@@ -1017,8 +1070,9 @@ static int Parent(const wchar_t* self) {
     }
   }
 
-  // 6. The limit after a loss: front and not answering are closed (exit 1), background, minimised and drawing games are not.
-  const DWORD expected[std::size(modes)] = {1, 0, 0, 1, 0};
+  // 6. The no-frame line after a loss: said once for a game in front and for one that does not answer, not for one in the
+  // background, minimised or drawing; a game whose Presents all fail has not drawn. Every game goes on (exit 0 is the
+  // child's own).
   int skipped = 0;
   for (size_t index = 0; index < std::size(modes); ++index) {
     DWORD exit_code = STILL_ACTIVE;
@@ -1026,14 +1080,14 @@ static int Parent(const wchar_t* self) {
     WaitForSingleObject(children[index], 5000);
     GetExitCodeProcess(children[index], &exit_code);
     CloseHandle(children[index]);
-    std::printf("limit, %ls: exit %lu\n", modes[index], exit_code);
+    std::printf("no-frame line, %ls: exit %lu\n", modes[index], exit_code);
     if (exit_code == SKIPPED) {
       ++skipped;
       continue;
     }
-    CHECK(exit_code == expected[index]);
+    CHECK(exit_code == 0);
   }
-  std::printf("PASS (%d limit cases skipped: the window could not be put in front or kept behind)\n", skipped);
+  std::printf("PASS (%d no-frame cases skipped: the window could not be put in front or kept behind)\n", skipped);
   return 0;
 }
 

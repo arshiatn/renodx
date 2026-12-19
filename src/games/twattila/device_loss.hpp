@@ -53,8 +53,9 @@
 // Nothing here changes a frame without a removed device.
 namespace twattila::device_loss {
 
-// A test shortens it.
-static uint64_t no_frame_limit_ms = 90000;
+// No frame this long after a lost device, the game's window in front or not answering: one error line. The game is left
+// running: the player can close it, and a game that is writing its crash report can finish. A test shortens it.
+static uint64_t no_frame_log_ms = 90000;
 // A frame that does not come is sampled at 20, 40 and 60 s: one sample cannot tell a hang from a long job, nor whether
 // the frame thread ever left the code it was first seen in.
 static uint64_t stall_log_ms = 20000;  // a test shortens it
@@ -89,6 +90,7 @@ static std::shared_mutex devices_mutex;
 static std::vector<TrackedDevice> devices;
 static std::vector<ID3D11Device*> removed_logged;  // under devices_mutex
 static std::atomic_bool removal_check_wanted = false;
+static std::atomic_bool presenting = false;  // from the present event to its finish_present (a lost device's Present has none)
 static std::atomic_bool presented = false;
 static std::atomic_bool awaiting_frame = false;  // a device was lost and no frame has come since
 static bool after_loss = false;
@@ -777,15 +779,14 @@ static DWORD WINAPI WatchLoop(void* stop) {
         continue;
       }
       // A game minimised or behind another program draws nothing and is not hung: only the time its window is in front, or
-      // does not answer Windows (its ghost is in front then, not the game), counts.
+      // does not answer Windows (its ghost is in front then, not the game), counts. Said once, then the count stands still.
       const HWND window = game_window.load(std::memory_order_relaxed);
-      if (IsHungAppWindow(window) != FALSE || (device_end::GameInFront() && IsIconic(window) == FALSE)) {
+      if (awaited_ms < no_frame_log_ms && (IsHungAppWindow(window) != FALSE || (device_end::GameInFront() && IsIconic(window) == FALSE))) {
         awaited_ms += WATCH_POLL_MS;
-      }
-      if (awaited_ms >= no_frame_limit_ms) {
-        renodx::utils::log::e(std::format("[Total War] GPU reset: no frame for {} s after the game's new device, the game is closed.",
-                                          no_frame_limit_ms / 1000));
-        TerminateProcess(GetCurrentProcess(), 1);
+        if (awaited_ms >= no_frame_log_ms) {
+          renodx::utils::log::e(std::format("[Total War] GPU reset: no frame for {} s after the game's new device; the game may have to be closed by hand.",
+                                            no_frame_log_ms / 1000));
+        }
       }
     } catch (...) {
       // No-op: the next poll goes on from here.
@@ -967,6 +968,7 @@ static bool BeforeSwapchainMod(reshade::api::device_api, reshade::api::swapchain
     if (!removed.empty()) {
       devices.erase(removed.begin(), removed.end());
       after_loss = true;
+      presenting.store(false, std::memory_order_relaxed);
       presented.store(false, std::memory_order_relaxed);
       awaiting_frame.store(true, std::memory_order_relaxed);
     }
@@ -1016,12 +1018,20 @@ static void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swa
       }
     }
   }
-  presented.store(true, std::memory_order_relaxed);
-  last_present_tick.store(GetTickCount64(), std::memory_order_relaxed);
+  presenting.store(true, std::memory_order_relaxed);
   present_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
   if (!unhandled_filter_set.load(std::memory_order_relaxed) && !unhandled_filter_set.exchange(true)) {
     previous_filter.store(SetUnhandledExceptionFilter(OnUnhandled), std::memory_order_release);
   }
+}
+
+// A frame is a Present that came back without a lost device: ReShade raises finish_present for no other (not after
+// DXGI_ERROR_DEVICE_REMOVED / _RESET, nor WAS_STILL_DRAWING). It raises it for a DXGI_PRESENT_TEST too, which draws nothing
+// and has no present event.
+static void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchain*) {
+  if (!presenting.exchange(false, std::memory_order_relaxed)) return;
+  presented.store(true, std::memory_order_relaxed);
+  last_present_tick.store(GetTickCount64(), std::memory_order_relaxed);
 }
 
 // Before renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH): create_swapchain callbacks run in registration order.
@@ -1033,6 +1043,7 @@ static void Install() {
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(BeforeDestroyDevice);
   reshade::register_event<reshade::addon_event::present>(OnPresent);
+  reshade::register_event<reshade::addon_event::finish_present>(OnFinishPresent);
   // The fault line's module: this image.
   HMODULE own_image = nullptr;
   MODULEINFO own_info = {};
@@ -1093,6 +1104,7 @@ static void Uninstall() {
     }
   }
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
+  reshade::unregister_event<reshade::addon_event::finish_present>(OnFinishPresent);
   if (create_swapchain_slot.installed_address != nullptr) {
     try {
       renodx::utils::vtable::Uninstall(&create_swapchain_slot);
