@@ -140,7 +140,7 @@ struct Settings {
   bool reflection_own = false;
   // Steadier Water Reflections (RT_REFLECTIONS_STEADY): a mirror's within the range its neighbours show.
   bool water_steady = false;
-  // Softer Water Reflections: the water's guide roughness at least rt_scene's WATER_SOFT_ROUGHNESS (the anti-aliasing's
+  // Softer Water Reflections: the water's guide roughness at least WATER_SOFT_ROUGHNESS (the anti-aliasing's
   // guides, Configure), its reflections' history from its own positions (RT_REFLECTIONS_WATER_POSITIONS).
   bool water_soft = false;
   // RT_REFLECTIONS_SQUARED_LOBE.
@@ -293,6 +293,13 @@ struct Settings {
 
   bool operator==(const Settings&) const = default;
 };
+
+// Softer Water Reflections' least roughness on water (Attila's guides give it 0.03, Warhammer III's 0.01): past the helper's
+// mirrors (ReflectPixel: under 0.05, one ray, no history, no filter), so Samples, the history and the 3 x 3 filter take it.
+constexpr float WATER_SOFT_ROUGHNESS = 0.06f;
+// The helper keeps a lobe guide's values below the lobes' least linear roughness, sqrt(0.0064), as written
+// (rr_specular.hlsli ReflectRoughnessOf): water's raw roughness must stay below it, or the helper decodes it as a lobe's.
+static_assert(WATER_SOFT_ROUGHNESS < 0.08f);
 
 // Radiance Cache Detail's choice (0, 1, 2) as SHaRC's scene scale: 35 (RTXPT's), 40, 50.
 inline float SharcSceneScale(float detail) {
@@ -4624,6 +4631,12 @@ inline void ForgetScene() {
 }
 
 }  // namespace internal
+
+// A particle draw (Smoke Shadows): its lit particles streamed out for the next trace or smoke_map.hpp.
+constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (internal::active.load(std::memory_order_relaxed) || internal::runtime.settings.stream_particles) internal::CaptureParticles(command);
+  return {};
+};
 
 // The reflections and specular occlusion (the reflection texture: reflected light, the share of samples that met a
 // surface; the occlusion: 1 open), traced once a frame at the game's reflection pass (after this frame's trace: its

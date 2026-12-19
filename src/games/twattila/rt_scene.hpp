@@ -285,12 +285,6 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   return settings;
 }
 
-// Softer Water Reflections' least roughness on water (Attila's guides give it 0.03, Warhammer III's 0.01): past the helper's
-// mirrors (ReflectPixel: under 0.05, one ray, no history, no filter), so Samples, the history and the 3 x 3 filter take it.
-constexpr float WATER_SOFT_ROUGHNESS = 0.06f;
-// The helper keeps a lobe guide's values below the lobes' least linear roughness, sqrt(0.0064), as written
-// (rr_specular.hlsli ReflectRoughnessOf): water's raw roughness must stay below it, or the helper decodes it as a lobe's.
-static_assert(WATER_SOFT_ROUGHNESS < 0.08f);
 
 // What the anti-aliasing's bridge makes for these settings: the ray tracing textures, the G-buffer guides (the paths read
 // them) and the reflections' textures.
@@ -1917,11 +1911,6 @@ constexpr std::array<SmokePixelShader, 13> LIT_PARTICLE_PIXEL_SHADERS = {
 constexpr std::array<uint32_t, 11> PARTICLE_BUILD_READERS = {0xF5F73B79, 0x79A71E7B, 0x1F60E59D, 0x905429B6, 0x2F66954B, 0xDF0F041A,
                                                              0x3A12A66D, 0xF9D9D3FB, 0xEA5AB372, 0x2CA01137, 0x6DCB7DA0};
 
-// A particle draw (Smoke Shadows): its lit particles streamed out for the next trace or smoke_map.hpp.
-constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  if (internal::active.load(std::memory_order_relaxed) || internal::runtime.settings.stream_particles) internal::CaptureParticles(command);
-  return {};
-};
 
 // The particle draws (one of `vertex_shaders`' with one of `pixel_shaders`), kept while installed (after Install, before
 // the device: the vertex shaders' code is kept as it is made, by the scene's code hook, made here when the scene has none):
