@@ -431,7 +431,10 @@ static const float CACHE_RELEARN = 0.f;
 #else
 static const float CACHE_RELEARN = 0.125f;  // the share of the paths that leaves the cache out (PathRadiance)
 #endif
-static const float LIGHT_FIT_X = 4096.f;
+// The learned lighting's 32-bit sums (rt_cache_fill: one bounce texel in eight adds x, x^2 and a base colour of 0 to 1, and
+// y up to LIGHT_FIT_MAX_Y): 2^32 / 512 = 8.4 M adds, 67 M bounce texels; y's 1024 at most an add, 33.5 M, just over an 8K
+// screen at scale 1. At 4096 x and the base colour wrapped past 8.4 M texels, the 4K screen's 8.3 M just under it.
+static const float LIGHT_FIT_X = 512.f;
 static const float LIGHT_FIT_Y = 64.f;
 static const float LIGHT_FIT_MAX_Y = 16.f;
 static const float LIGHT_FIT_BLEND = 0.1f;
