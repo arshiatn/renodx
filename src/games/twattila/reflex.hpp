@@ -9,6 +9,7 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <shared_mutex>
@@ -27,6 +28,8 @@
 // and Sleep and the markers still run (no pacing: src: Streamline ProgrammingGuideReflex.md:171, :177, :374, Sleep and
 // the markers "must always be called even when Reflex Low Latency mode is Off", the HUD's App Called Sleep 1). NVIDIA
 // GPUs only: elsewhere nothing runs.
+// [OURS: no PC latency ping. It answers PC Latency Stats' window message from the game's own message pump
+// (ProgrammingGuidePCL.md:17), which the addon does not run: the PC latency shown lacks the input's wait before the frame.]
 namespace twattila::reflex {
 
 namespace internal {
@@ -77,6 +80,8 @@ struct State {
 };
 
 static State state;
+// The frame waits for its first commands (StartSubmission): tested at every render target bind, without the lock.
+static std::atomic_bool submission_waits = false;
 
 // This frame's latency marker `type` (the lock held).
 inline void Mark(uint32_t type) {
@@ -85,12 +90,34 @@ inline void Mark(uint32_t type) {
   state.set_latency_marker(state.device.Get(), &params);
 }
 
+// The game's simulation ends where its frame's commands start (the lock held): once a frame.
+inline void StartSubmission() {
+  if (!submission_waits.exchange(false, std::memory_order_relaxed)) return;
+  Mark(SIMULATION_END);
+  Mark(RENDERSUBMIT_START);
+}
+
+// The frame's first render targets on the immediate context: its clears and draws come after them (a flip model present
+// takes the back buffer off, so the next frame binds again).
+inline void OnBindRenderTargets(reshade::api::command_list* cmd_list, uint32_t, const reshade::api::resource_view*,
+                                reshade::api::resource_view) {
+  if (!submission_waits.load(std::memory_order_relaxed)) return;
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
+  if (reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
+  auto* device = reinterpret_cast<ID3D11Device*>(cmd_list->get_device()->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&device);
+  const std::unique_lock lock(state.mutex);
+  if (device == state.device.Get()) StartSubmission();
+}
+
 // Before the game's present: its frame submitted, the present starting. D3D11 swap chains only: a D3D9 game presenting
 // through RenoDX's DX11 proxy (R.U.S.E.) has two presents a frame, and the proxy's is the device Reflex runs on.
 inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain, const reshade::api::rect*,
                       const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
   if (swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   const std::unique_lock lock(state.mutex);
+  // A frame without a bind (nothing drawn): its markers stay whole and in order.
+  StartSubmission();
   Mark(RENDERSUBMIT_END);
   Mark(PRESENT_START);
 }
@@ -108,8 +135,7 @@ inline void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchai
   sleep(device.Get());
   lock.lock();
   Mark(SIMULATION_START);
-  Mark(SIMULATION_END);
-  Mark(RENDERSUBMIT_START);
+  submission_waits.store(state.running, std::memory_order_relaxed);
 }
 
 }  // namespace internal
@@ -119,6 +145,8 @@ inline void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchai
 // Latency, which takes no other). The GPU's vendor read from that device first (once: every add-on with Reflex, its
 // NVIDIA-only rows by it).
 inline void Update(reshade::api::swapchain* swapchain, uint32_t mode, uint32_t frame_limit) {
+  // As the present callbacks: Sleep and the markers never run for another (Warhammer I / II in DX12).
+  if (swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   auto& state = internal::state;
   const bool paced = frame_generation::Presenting() && dlaa_bridge::FrameGenerationBackend() != dlaa_bridge::FG_BACKEND_FSR;
   auto* device = reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native());
@@ -167,11 +195,13 @@ inline void Update(reshade::api::swapchain* swapchain, uint32_t mode, uint32_t f
 inline void Install() {
   reshade::register_event<reshade::addon_event::present>(internal::OnPresent);
   reshade::register_event<reshade::addon_event::finish_present>(internal::OnFinishPresent);
+  reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(internal::OnBindRenderTargets);
 }
 
 inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::present>(internal::OnPresent);
   reshade::unregister_event<reshade::addon_event::finish_present>(internal::OnFinishPresent);
+  reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(internal::OnBindRenderTargets);
 }
 
 // The game's device is going away: Reflex with it.
