@@ -1070,12 +1070,17 @@ inline void SetRayTracedTrace(internal::RayTracedTrace trace) {
 
 // Every present after Update, while ray tracing traces the Light Bounce (`on`): the rays at their own resolution (1 /
 // 2^`resolution`, not the screen-space search's) and every texel each frame (no Checkerboard; ATN 2026-10-30: the
-// screen-space search's resolution and Checkerboard made the rays' light coarse and noisy).
-inline void SetRayTraced(bool on, float resolution) {
+// screen-space search's resolution and Checkerboard made the rays' light coarse and noisy). Traced by `paths`: no
+// Multi-Bounce (its row hidden), the paths' own bounces and SHaRC carry the light further, as RTXPT's path tracer
+// (Rtxpt/SampleUI.h:225 BounceCount) with no feedback of last frame's bounce.
+inline void SetRayTraced(bool on, float resolution, bool paths) {
   if (!on) return;
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.settings.scale = internal::PowerOfTwo(resolution - frame_history::EffectSteps(), 3.f);
   internal::runtime.settings.checkerboard = 0.f;
+  if (paths) {
+    internal::runtime.settings.bounces = 0.f;
+  }
 }
 
 // The game's device is going away: the addon's objects on it with it.

@@ -51,6 +51,7 @@
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/reflex.hpp"
+#include "../twattila/settings_pages.hpp"
 #include "./bridge.hpp"
 #include "./bridge_replay.hpp"
 #include "./ray_tracing.hpp"
@@ -91,7 +92,7 @@ uint32_t back_buffer_height = 0;
 // proxy's device (twattila/reflex.hpp): Attila's rows. The game's D3D9Ex queue one frame deep while either paces it.
 struct GenerationSliders {
   float frame_generation = 0.f;  // off, 2x-6x, Dynamic
-  float reflex = 0.f;            // off, on, on + boost
+  float reflex = 1.f;            // off, on, on + boost
   float frame_limit = 0.f;       // rendered frames per second (0: none)
   float hud_recomposition = 1.f;
   float preset = 0.f;            // the driver's, A, B, C
@@ -1219,6 +1220,8 @@ void ConfigureAddon() {
 
   // Construct the non-trivial containers here rather than during DLL loading.
   BuildRuntimeData();
+  // 1: NVIDIA Reflex On (R-2016): a saved Off from the old default is cleared once.
+  twattila::graphics_page::ClearSavedRows(1, {"Reflex"});
 
   // Shaders: DX9 has no constant buffers, the injection goes into pixel shader
   // constants c200-c210 (11 registers, shared.h; c210 the rays' texel). The game's shaders use the low registers.
@@ -1487,7 +1490,8 @@ void ConfigureAddon() {
           .key = "Reflex",
           .binding = &generation_sliders.reflex,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 0.f,
+          // On by default: NVIDIA's QA checklist (Streamline ProgrammingGuideReflex.md:239).
+          .default_value = 1.f,
           .label = "NVIDIA Reflex (Experimental)",
           .section = AA_SECTION,
           .tooltip = "Less input lag on NVIDIA GPUs: each frame starts only as the GPU needs it.\n"

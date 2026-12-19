@@ -438,10 +438,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
 
   // Rows saved at an old default of this page or lighting_settings.hpp (a preset saves every row, hidden ones too),
   // cleared once in every game under revisions of their own (a game's SettingsRevision counts its own rows): Texture LOD
-  // Bias on All Textures off and Auto Thickness off (on since ATN 2026-11-22); where they defaulted to 1
-  // (fog_shadows_defaulted_on), Fog Shadows and Specular Occlusion on in a preset without a ray-traced method (alone they
-  // trace or do nothing).
+  // Bias on All Textures off and Auto Thickness off (on since ATN 2026-11-22), then (2) NVIDIA Reflex Off (On since
+  // R-2016); where they defaulted to 1 (fog_shadows_defaulted_on), Fog Shadows and Specular Occlusion on in a preset
+  // without a ray-traced method (alone they trace or do nothing).
   ClearSavedRows(1, {"AntiAliasingTextureLodBiasTrilinear", "ssao_auto_thickness", "light_bounce_auto_thickness"}, "GraphicsPageRevision");
+  ClearSavedRows(2, {"Reflex"}, "GraphicsPageRevision");
   if (b.fog_shadows_defaulted_on) {
     ClearSavedRows(1, {"RayTracedFogShadows", "RayTracedSpecularOcclusion"}, "GraphicsPageFogRevision", [](const std::string& preset) {
       constexpr std::array<const char*, 5> TRACED_METHODS = {"RayTracedSunShadows", "RayTracedAmbientOcclusion", "RayTracedPathAmbient",
@@ -471,6 +472,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   };
   const auto no_upscaler = [b] { return !feature_settings::Upscaling(*b.aa); };
   const auto dlss = [b] { return b.aa->method == 5.f; };
+  const auto reconstructing = [b] { return feature_settings::Reconstructing(*b.aa); };
   const auto nvidia = [] { return dlaa_bridge::OnNvidia(); };
   const auto frame_generation = [b] { return feature_settings::Upscaling(*b.aa) && b.aa->frame_generation != 0.f; };
   const auto dlss_generation = [frame_generation] { return frame_generation() && dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_DLSS; };
@@ -752,7 +754,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     for (Setting* setting : b.rr_inputs) {
       setting->section = section;
       setting->is_visible = more(&more_aa, (setting->is_visible != nullptr ? setting->is_visible
-                                                                            : [b, dlss] { return dlss() && b.aa->ray_reconstruction != 0.f; }));
+                                                                            : reconstructing));
       page.Add(setting);
     }
     page.Take({.match = "AntiAliasingDebugView", .section = section, .shown = more(&more_aa, upscaling), .label = "Upscaling Debug View",
@@ -914,7 +916,6 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedLightSoftness", .section = section, .shown = more_lights});
     page.Take({.match = "RayTracedLightImportance", .section = section, .shown = more_lights, .label = "Importance-Sampled Torch Shadows (RIS)"});
     page.Take({.match = "RayTracedLightSteady", .section = section, .shown = more_lights});
-    page.Take({.match = "RayTracedLightGradientNoise", .section = section, .shown = more_lights});
     page.Take({.match = "RayTracedLightCount", .section = section, .shown = more_lights});
     page.Take({.match = "RayTracedLightRange", .section = section, .shown = more_lights});
     page.Take({.match = "RayTracedGamePointShadows", .section = section, .shown = more_lights, .only_some_games = true});
@@ -1321,7 +1322,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "light_bounce_directions", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_temporal", .section = section, .shown = more_on});
     page.Take({.match = "light_bounce_denoise", .section = section, .shown = more_on});
-    page.Take({.match = "light_bounce_multi_bounce", .section = section, .shown = more_on});
+    // Not under Path-Traced: the paths' bounces and SHaRC carry the light (light_bounce.hpp SetRayTraced).
+    page.Take({.match = "light_bounce_multi_bounce", .section = section,
+               .shown = [more_on, b, upscaling] { return more_on() && !(GiMethodOf(b) == GI_PATHS && upscaling()); }});
     page.Take({.match = "light_bounce_checkerboard", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_backface", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_auto_thickness", .section = section, .shown = more_search});
@@ -1358,7 +1361,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Add(Note("Ray-traced effects need an upscaler (Anti-Aliasing above).", section, WARNING_TINT,
                   [b] { return ReflectionMethodOf(b) == REFLECTION_RAYS && !feature_settings::Upscaling(*b.aa); }));
     page.Take({.match = "ssr_quality", .section = section, .shown = [b] { return ReflectionMethodOf(b) != REFLECTION_RAYS; }, .label = "Quality", .only_some_games = true});
-    page.Take({.match = "ssr_rays", .section = section, .shown = hierarchical, .label = "Rays", .only_some_games = true});
+    // Every Pixel alone under Ray Reconstruction (feature_settings.hpp UpdateSsr): no row.
+    page.Take({.match = "ssr_rays", .section = section, .shown = [hierarchical, reconstructing] { return hierarchical() && !reconstructing(); },
+               .label = "Rays", .only_some_games = true});
     page.Take({.match = "SSRDenoiser", .section = section, .shown = hierarchical, .label = "Denoiser", .only_some_games = true});
     if (b.has_reflections) {
       page.Take({.match = "RayTracedReflectionSamples", .section = section, .shown = rays, .label = "Samples"});
@@ -1405,7 +1410,6 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       });
     }
     page.Take({.match = "FasterRenderLists", .section = section, .shown = more(&more_rt, always), .only_some_games = true});
-    const auto reconstructing = [b] { return b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f; };
     page.Add(new Setting{
         .key = "RayTracingDenoiser",
         .binding = &b.rt->denoiser,

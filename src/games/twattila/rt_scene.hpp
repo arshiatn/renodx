@@ -115,7 +115,6 @@ struct Sliders {
   float bounce_history = 0.f;  // Bounce History Check: 0 Default, 1 RTXDI, 2 kajiya
   float light_importance = 0.f;
   float light_steady = 0.f;
-  float light_gradient_noise = 0.f;  // Torch Shadow Sampling: 0 NVIDIA (white noise), 1 Gradient
   // Torch and Fire Light / Shadows from Path Tracing (graphics_page.hpp Bindings::lights_in_bounce, light_ratio).
   float lights_in_bounce = 0.f;
   float light_ratio = 0.f;
@@ -251,7 +250,6 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .bounce_history = static_cast<uint32_t>(sliders.bounce_history),
       .light_importance = sliders.light_importance != 0.f,
       .light_steady = sliders.light_steady != 0.f,
-      .light_gradient_noise = sliders.light_gradient_noise != 0.f,
       .lights_in_bounce = sliders.lights_in_bounce != 0.f,
       .light_ratio = sliders.light_ratio != 0.f,
       .light_ratio_follow = sliders.light_ratio_follow != 0.f,
@@ -294,7 +292,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->ray_traced_guides = settings.path_tracing || settings.reflections || settings.specular_occlusion;
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   // The Light Bounce through rays: at their own resolution, no Checkerboard.
-  light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution);
+  light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing);
   aa->water_roughness = settings.water_soft ? WATER_SOFT_ROUGHNESS : 0.f;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).
   aa->reflection_squared_lobe = settings.reflections && settings.reflection_squared_lobe;
@@ -2351,20 +2349,6 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "Torch and fire shadows that don't flicker: every fire traced every frame, with sharp edges.\n"
                      "Heavier with many fires. Overrides Importance-Sampled Torch Shadows and Torch and Fire Shadow Softness.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f; },
-          .is_visible = [] { return internal::point_lights_installed; },
-      },
-      new renodx::utils::settings::Setting{
-          .key = "RayTracedLightGradientNoise",
-          .binding = &sliders->light_gradient_noise,
-          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 0.f,
-          .label = "Torch Shadow Sampling",
-          .section = section,
-          .tooltip = "The noise in torch and fire shadows that Ray Reconstruction cleans, with more than 1 ray a pixel.\n"
-                     "NVIDIA: as NVIDIA advises for Ray Reconstruction. Gradient: the older pattern.\n"
-                     "Needs DLSS Ray Reconstruction (NVIDIA only) and Rays a Pixel above 1.",
-          .labels = {"NVIDIA", "Gradient"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f; },
           .is_visible = [] { return internal::point_lights_installed; },
       },
