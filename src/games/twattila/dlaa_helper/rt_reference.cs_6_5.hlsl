@@ -10,7 +10,8 @@
 // - REF_DIGEST: a raw buffer range (t8) hashed into this frame's scene digest (an order-free sum of its elements' hashes);
 // - REF_STATE: one thread's bookkeeping (REF_OP_*);
 // - REF_PATHS: a slice of the paths' reference at the bounce texels (rt_reference.hlsli's variants);
-// - REF_REFLECT: a slice of the reflections' share and specular occlusion at the render pixels (sums of the lobe's weights);
+// - REF_REFLECT: a slice of the reflections' share and specular occlusion at the render pixels (sums of the lobe's weights),
+//   or with REF_REFLECT_LIGHT the light the lobe meets (REF-RL);
 // - REF_GROUP: a group's mean into the Welford sums over groups (and its own picture).
 #include "./rt_reference.hlsli"
 
@@ -67,9 +68,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     case REF_SOURCE_BOUNCE:
       value = bounce[id.xy];
       break;
-    case REF_SOURCE_REFLECTION:
-      value = reflection[id.xy];
+    case REF_SOURCE_REFLECTION: {
+      // The light the game composes from it, rgb x a (rt_reflection.hlsli: rgb x a + its environment x (1 - a)): REF_REFLECT_LIGHT's candidate.
+      const float4 reflected = reflection[id.xy];
+      value = float4(reflected.rgb * reflected.a, reflected.a);
       break;
+    }
     case REF_SOURCE_SPECULAR_OCCLUSION:
       value = float4(specular_occlusion[id.xy], 0.f, 0.f, 0.f);
       break;
@@ -352,6 +356,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const bool mirror = roughness < MIRROR_ROUGHNESS;
     // Traced as the helper traces it (rt_path.hlsli ReflectPixel): with reflections up to ROUGH_LIMIT; occlusion alone, every roughness.
     const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && roughness <= ROUGH_LIMIT;
+    const bool light = (ref_word & REF_REFLECT_LIGHT) != 0u;
     float3 tangent;
     float3 bitangent;
     RefBasis(normal, tangent, bitangent);
@@ -392,7 +397,8 @@ void main(uint3 id : SV_DispatchThreadID) {
       // The lobe's weight w = D G2 / (4 n.v) over Heitz's visible-normal density G1 D / (4 n.v): G2 / G1 (0 below the
       // horizon). Sums: x the weight where the lobe meets a surface (traced) or is open within reflection_range (occlusion),
       // y the weight, z the same unweighted (the estimator's own share), w the samples; the aux's w the samples above the
-      // horizon.
+      // horizon. REF_REFLECT_LIGHT (rt_reference.hlsli): xyz the weight x the light met (traced pixels only: the game
+      // composes no light elsewhere), w the weight.
       float3 direction;
       float weight;
       if (mirror) {
@@ -412,16 +418,29 @@ void main(uint3 id : SV_DispatchThreadID) {
         float3 hit_normal;
         bool solid_inside;  // a surface met either side: specular occlusion's share (no light read)
         counted = RefNearest(origin, direction, 1.0e4f, NO_GRASS_SMOKE, hit_distance, record_index, hit_normal, solid_inside, overflow);
-      } else if (above) {
+      } else if (above && !light) {
         counted = !RefBlocked(origin, direction, reflection_range, NO_GRASS_SMOKE, overflow);
       }
-      sum += float4(counted ? weight : 0.f, weight, counted ? 1.f : 0.f, 1.f);
-      above_count += above ? 1u : 0u;
+      if (light) {
+        // RefIncoming's first ray repeats the met test's (the same query: the same hit).
+        const float3 met_light = counted ? RefIncoming(origin, direction, normal, 1.0e4f, variant == REF_FURNACE, false, false, id.xy, sample_index, overflow, cut, inside)
+                                         : 0.f;
+        sum += float4(weight * met_light, weight);
+      } else {
+        sum += float4(counted ? weight : 0.f, weight, counted ? 1.f : 0.f, 1.f);
+        above_count += above ? 1u : 0u;
+      }
 #endif
     }
   }
-  // The synthetic control (REF_SCALED): the reference x ref_parameters[1].x.
+  // The synthetic control (REF_SCALED): the reference x ref_parameters[1].x, its numerators alone (rt_reference.hlsli).
+#if defined(REF_PATHS)
   if ((ref_word & REF_SCALED) != 0u) sum.xyz *= ref_parameters[1].x;
+#else
+  if ((ref_word & REF_SCALED) != 0u) {
+    sum *= ((ref_word & REF_REFLECT_LIGHT) != 0u) ? float4(ref_parameters[1].xxx, 1.f) : float4(ref_parameters[1].x, 1.f, ref_parameters[1].x, 1.f);
+  }
+#endif
   ref_group_sum[id.xy] = ref_group_sum[id.xy] + sum;
   // One census owns ref_aux's lanes (the precedence below would drop another silently); the player-start bits ride the
   // grass-set census (alone they build nothing).
