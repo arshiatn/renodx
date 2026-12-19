@@ -37,7 +37,8 @@
 // The moments [REF, adapted: Donnelly and Lauritzen 2006, Variance Shadow Maps: two depth moments a texel; Jansen and
 // Bavoil 2010, Fourier Opacity Mapping: optical depth along the light's depth, more terms] [OURS (osa_ #45): two moments
 // of height weighted by optical depth, the smoke spread evenly over mean +- sqrt(3) x its deviation (the even spread with
-// those moments, smoke_map_apply): one puff a slab, cheap; no reference test yet].
+// those moments, smoke_map_apply): two moments describe one slab of smoke exactly; several puffs over one texel become
+// one slab. Not yet compared with Fourier Opacity Mapping, the published form for more than one].
 namespace twattila::smoke_map {
 
 using Microsoft::WRL::ComPtr;

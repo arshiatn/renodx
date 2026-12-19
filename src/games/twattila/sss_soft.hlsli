@@ -11,6 +11,17 @@
 // 1 / (A - depth), A the depth at infinity), SSS_SOFT_PENUMBRA(pixel) its penumbra radius in render pixels and
 // SSS_SOFT_OCCLUSION(pixel) the occlusion. Only the same surface counts (distance within 2%). The pattern stays the same
 // every frame.
+// [REF, adapted: Fernando 2005, Percentage-Closer Soft Shadows, section 3: a search, the penumbra's width, then a filter
+// with a kernel in proportion to it; section 4: 36 samples for the search and 64 for the filter there, to be changed with
+// the light's size and the wanted quality.] [OURS: here on the screen, after the march, which already gave each shadowed
+// pixel its penumbra from its own caster:
+// - the search takes the widest penumbra that reaches the pixel, not the blockers' average: a lit pixel beside a shadow has
+//   no caster of its own to average;
+// - its second ring at half the radius: a ring finds only penumbras wider than its own distance;
+// - 16 and 24 taps are pcss.hlsli's, so the sun's two soft shadows have one grain; not compared with the paper's 36 and 64;
+// - the tent, half the weight at the rim: a tap that enters the disc as the radius grows along a shadow changes the average
+//   less, where the pattern never moves;
+// - 2%: sss_blur.cs_5_0.hlsl's, so Softness and this stop at the same edges.]
 static const int SSS_SOFT_SEARCH_TAPS = 16;  // two rings of 8: at the most radius and half of it
 static const int SSS_SOFT_DISC_TAPS = 24;
 static const float SSS_SOFT_GOLDEN_ANGLE = 2.39996323f;
