@@ -3687,6 +3687,7 @@ class RtScene12 {
       PlaybackRequest& request = playback_.requests[index];
       request = {.path = path, .header = file.header};
       std::vector<StageJob> input_jobs;
+      input_jobs.reserve(file.resources.size());  // a job's bytes may point into its own remapped copy
       for (const auto& [name, bytes, columns] : file.resources) {
         const auto texture = playback_.textures.find(name);
         if (texture == playback_.textures.end() || list == nullptr) continue;

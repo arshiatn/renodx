@@ -1505,7 +1505,7 @@ void BuildRuntimeData() {
                  "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default.\n"
                  "3: in tests the same at first, mixed once settled; slightly heavier.",
                  [paths] { return paths() && rt_sliders.sharc != 0.f; }),
-      ray_choice("RayTracedSharcDetail", &rt_sliders.sharc_detail, "Radiance cache detail (Experimental)", {"35", "40", "50"},
+      ray_choice("RayTracedSharcDetail", &rt_sliders.sharc_detail, "Radiance Cache Detail (Experimental)", {"35", "40", "50"},
                  "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light, slower to fill. 35: NVIDIA's default.", [paths] { return paths() && rt_sliders.sharc != 0.f; }),
       ray_choice("RayTracedReuseLean", &rt_sliders.reuse_lean, "Lean ReSTIR reuse", off_on,
                  "A faster ReSTIR GI for path tracing, with the same look.", paths),

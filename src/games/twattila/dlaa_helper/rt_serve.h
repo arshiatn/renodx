@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "../dlaa_bridge.h"
+#include "./rt_recording.h"
 
 namespace twattila::dlaa_helper::serve {
 

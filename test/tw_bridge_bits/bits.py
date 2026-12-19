@@ -7,7 +7,7 @@
 # Out of scope (J-N1): the helper's PATH_* (its own path-constant word, translated from the bridge's, never passed raw) and
 # lights_in_bounce's unnamed literals (rt_d3d12.hpp carried_mode, 16, 32, 64): a new LIGHTS_* constant re-reads those lines.
 # Usage: bits.py <repo root> [git refs...]: the worktree's files, or each ref's (git show). Each tree must PASS and each of
-# the 9 controls applied to it must FAIL for its reason. Exit 0 PASS, 1 FAIL, 2 INVALID (a control did not fail as meant).
+# the 10 controls applied to it must FAIL for its reason. Exit 0 PASS, 1 FAIL, 2 INVALID (a control did not fail as meant).
 import re
 import subprocess
 import sys
@@ -45,6 +45,8 @@ BASELINE = [
    "RT_ONE_AT_A_PLACE is masked out of the trace's word; the helper pins Grass Shadow Fix's bit to it (R-876)"),
   (30, "TRACE_PART_SUN", "LIGHTS_GRADIENT_NOISE", r"on the local lights' dispatch alone \(rt_trace's PART_SUN there\)",
    "helper vs helper: PART_SUN on rt_trace's dispatch, GRADIENT_NOISE on rt_lights'; the bridge never claims bit 30")]
+# The trace's b0 word 1: the bridge's rt_flags without these.
+TRACE_MASK = re.compile(r"shared\.rt_flags & ~\(([^()]*)\)")
 CONST = re.compile(r"^\s*(?:static\s+)?constexpr uint32_t (\w+) = ([0-9xXa-fA-F]+u?(?: << \d+)?);")
 
 
@@ -84,12 +86,15 @@ def check(bridge, helper):
     words.setdefault(HELPER_WORDS[name], []).append((name, value(m.group(2))))
   values = {name: v for members in words.values() for name, v in members}
   active = set()
+  masks = [set(re.findall(r"dlaa_bridge::(\w+)", mask)) for mask in TRACE_MASK.findall(helper)]
   for b, first, second, reason, why in BASELINE:
     if first in values and second in values:
       if values[first] != 1 << b or values[second] != 1 << b:
         problems.append(f"baseline ({b}, {first}, {second}) broken: {values[first]}, {values[second]} (want 1u << {b} each)")
       elif not re.search(reason, helper):
         problems.append(f"baseline ({b}, {first}, {second}) has no reason in the helper (want /{reason}/)")
+      elif first.startswith("RT_") and (not masks or any(first not in mask for mask in masks)):
+        problems.append(f"baseline ({b}, {first}, {second}): {first} is not masked out of the trace's word")
       else:
         active.add((b, first, second))
   for word, members in words.items():
@@ -132,7 +137,7 @@ def sheets_pair(helper):
     "  static_assert(TRACE_SHEETS == dlaa_bridge::RT_START_PAST);  // its bit, masked out of the trace's flags")
 
 
-# The 9 controls (12.2's six, the re-check's three, J-N2): name, edit (bridge, helper) -> (bridge, helper), expected reason.
+# The 10 controls (12.2's six, the re-check's three, J-N2; j: the unify review's U-4): name, edit (bridge, helper) -> (bridge, helper), expected reason.
 CONTROLS = [
   ("a: a second RT_SCENE_* on the last one's value (the merge case, hab's 8 and w1_hcp's 16 moved onto 8)",
    lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_SCENE_\w+ = \d+;(?![\s\S]*^constexpr uint32_t RT_SCENE_)",
@@ -168,6 +173,9 @@ CONTROLS = [
    lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_START_PAST = .*$", "constexpr uint32_t RT_CLAIM30 = 1u << 30;"),
                    sheets_pair(he)),
    r"rt_flags: bit 30 (\w+ and RT_CLAIM30|RT_CLAIM30 and \w+)"),
+  ("j: hab's pair with RT_START_PAST taken out of the trace word's mask",
+   lambda br, he: (br, sheets_pair(he).replace("dlaa_bridge::RT_START_PAST | ", "", 1)),
+   r"baseline \(25, RT_START_PAST, TRACE_SHEETS\): RT_START_PAST is not masked out"),
 ]
 
 

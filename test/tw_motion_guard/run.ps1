@@ -6,12 +6,15 @@
 # - our TAA's camera reprojection (R-1973, aa_taa_resolve.cs_5_0.hlsl) against $TaaBase's twattila folder (R-1973's
 #   parent: both divides unguarded), extracted into taa_base_src.
 # Byte gate H first (R-1969's, its base moved to each change's parent: R-1969's run against 86de0f28d passed with its four
-# shaders, S\coord_1217\r1969\run_2.log; R-1973's bars set before any data, 12-17 07:5x): every add-on shader the build
+# shaders, S\coord_1217\r1969\run_2.log; R-1973's against d40a14e07 with aa_taa_resolve; now the join of atn-mods and the
+# helper branch, R-2348, against its atn-mods parent: rt_debug alone, the helper branch's other three changed files differ
+# in comments; the list written before any data, 12-19 07:2x): every add-on shader the build
 # compiles (src\games\<add-on>\**\<name>.<p|c|v>s_<major>_<minor>.hlsl, CMakeLists.txt build_shader_target) whose
-# includes reach an HLSL file changed since $TaaBase, compiled by bin\fxc.exe with the build's Release flags from this
-# tree and from $TaaBase's files: the ones whose bytes differ are exactly those named in $IntendedShaders, every one of
-# them (in every add-on that has it); every other one is byte-equal; every compile succeeds in both. A later change moves
-# $TaaBase's role (the gate's base) to its own parent and updates $IntendedShaders.
+# includes reach an HLSL file changed since $GateBase, compiled by bin\fxc.exe with the build's Release flags from this
+# tree and from $GateBase's files: the ones whose bytes differ are exactly those named in $IntendedShaders, every one of
+# them (in every add-on that has it); every other one is byte-equal; every compile succeeds in both. dxc's shaders (the
+# helper's) are counted and left to the helper's own byte check. A later change moves $GateBase to its own parent and
+# updates $IntendedShaders.
 # The exe in tools\tw\testbin\tw_motion_guard (the maintainer's excluded folder). The dxbc byte gate reads every .cso of
 # the Total War dumps (bin\cmd_Decompiler-1.3.16\dump_shader_*_pack). WARP at 3840 x 2160 needs ~2 GB: the run stops
 # below 7 GB free RAM (the GPU-job floor). -DryRun: build, list byte gate H's shaders, print the plan, exit 0.
@@ -21,7 +24,8 @@ $ErrorActionPreference = 'Stop'
 $DrawBase = 'fac8913cf'
 $PathBase = '86de0f28d'
 $TaaBase = 'd40a14e07'
-$IntendedShaders = @('aa_taa_resolve.cs_5_0.hlsl')
+$GateBase = '3a36c6ebe'
+$IntendedShaders = @('rt_debug.cs_5_0.hlsl')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_guard'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
@@ -31,7 +35,7 @@ if ($LASTEXITCODE -ne 0) { throw "git show ${DrawBase}:dxbc.hpp failed" }
 $opening = 'namespace twattila::dxbc {'
 if (([regex]::Matches($text, [regex]::Escape($opening))).Count -ne 1) { throw "the base's dxbc.hpp has no single '$opening'" }
 [IO.File]::WriteAllText((Join-Path $testBuild 'dxbc_base.hpp'), $text.Replace($opening, 'namespace twattila::dxbc_base {'))
-"in-draw base $DrawBase, camera / redraw base $PathBase, TAA and byte gate H base $TaaBase"
+"in-draw base $DrawBase, camera / redraw base $PathBase, TAA base $TaaBase, byte gate H base $GateBase"
 
 # Byte gate H: the include graph of every HLSL file under src (an include resolves from its file's folder).
 $includePattern = [regex]'(?m)^\s*#\s*include\s+"([^"]+)"'
@@ -41,12 +45,13 @@ foreach ($file in Get-ChildItem -LiteralPath (Join-Path $repairRoot 'src') -Recu
     ForEach-Object { [IO.Path]::GetFullPath((Join-Path $file.DirectoryName $_.Groups[1].Value)) })
 }
 $changed = @{}
-foreach ($path in @(& git -C $repairRoot diff --name-only $TaaBase -- src | Where-Object { $_ -match '\.hlsli?$' })) {
+foreach ($path in @(& git -C $repairRoot diff --name-only $GateBase -- src | Where-Object { $_ -match '\.hlsli?$' })) {
   $changed[[IO.Path]::GetFullPath((Join-Path $repairRoot $path))] = $path
 }
-if ($LASTEXITCODE -ne 0 -or -not $changed.Count) { throw "no HLSL file changed since $TaaBase" }
+if ($LASTEXITCODE -ne 0 -or -not $changed.Count) { throw "no HLSL file changed since $GateBase" }
 $units = [Collections.Generic.List[object]]::new()
 $mirrored = @{}
+$dxcShaders = 0
 foreach ($file in $includes.Keys) {
   $name = Split-Path -Leaf $file
   if ($name -notmatch '\.([pcv]s)_(\d)_(\d|x)\.hlsl$' -or (Split-Path -Leaf (Split-Path -Parent $file)).StartsWith('.')) { continue }
@@ -63,12 +68,12 @@ foreach ($file in $includes.Keys) {
     }
   }
   if (-not @($closure.Keys | Where-Object { $changed.ContainsKey($_) }).Count) { continue }
-  if ([int]$major -ge 6 -or $minor -eq 'x') { throw "byte gate H compiles fxc targets only: $file" }
+  if ([int]$major -ge 6 -or $minor -eq 'x') { ++$dxcShaders; continue }
   $units.Add([pscustomobject]@{ File = $file; Target = "${stage}_${major}_${minor}"; Major = $major; Minor = $minor })
   foreach ($path in $closure.Keys) { $mirrored[$path] = $true }
 }
 $addons = @($units | ForEach-Object { ($_.File.Substring($repairRoot.Length + 1) -split '\\')[2] } | Sort-Object -Unique)
-"byte gate H: $($units.Count) shaders in $($addons.Count) add-ons reach the $($changed.Count) changed files ($(@($changed.Values) -join ', '))"
+"byte gate H: $($units.Count) shaders in $($addons.Count) add-ons reach the $($changed.Count) changed files ($(@($changed.Values) -join ', ')); $dxcShaders dxc shaders do too, not compiled here"
 $fxc = Join-Path $repairRoot 'bin\fxc.exe'
 if (-not (Test-Path -LiteralPath $fxc)) { throw "no $fxc" }
 
@@ -88,7 +93,7 @@ $free = [int](Get-Counter '\Memory\Available MBytes').CounterSamples[0].CookedVa
 if ($free -lt 7168) { throw "only $free MB free RAM (7168 needed)" }
 "free RAM $free MB"
 
-# Byte gate H's base side: every file its shaders reach, from $TaaBase where it changed, else this tree's (the same bytes).
+# Byte gate H's base side: every file its shaders reach, from $GateBase where it changed, else this tree's (the same bytes).
 $gateSource = Join-Path $testBuild 'gate_src'
 $gateRoot = Join-Path $testBuild 'gate_cso'
 $baseRoot = Join-Path $testBuild 'base_src'
@@ -100,11 +105,11 @@ foreach ($path in $mirrored.Keys) {
   $copy = Join-Path $gateSource $path.Substring($repairRoot.Length + 1)
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $copy) | Out-Null
   if ($changed.ContainsKey($path)) {
-    $baseText = (& git -C $repairRoot show "${TaaBase}:$($changed[$path])") -join "`n"
-    if ($LASTEXITCODE -ne 0) { throw "git show ${TaaBase}:$($changed[$path]) failed" }
+    $baseText = (& git -C $repairRoot show "${GateBase}:$($changed[$path])") -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "git show ${GateBase}:$($changed[$path]) failed" }
     $treeIncludes = @($includePattern.Matches([IO.File]::ReadAllText($path)) | ForEach-Object { $_.Groups[1].Value }) -join '|'
     $baseIncludes = @($includePattern.Matches($baseText) | ForEach-Object { $_.Groups[1].Value }) -join '|'
-    if ($treeIncludes -ne $baseIncludes) { throw "includes of $path changed since ${TaaBase}: byte gate H's mirror would miss files" }
+    if ($treeIncludes -ne $baseIncludes) { throw "includes of $path changed since ${GateBase}: byte gate H's mirror would miss files" }
     [IO.File]::WriteAllText($copy, $baseText + "`n")
   } else {
     Copy-Item -LiteralPath $path -Destination $copy
