@@ -26,8 +26,15 @@
 //    frame is the sky or past the edge keep what stood there before.
 // 7. Ray Reconstruction's specular hit distance (R-2322b:M8; fixed values in either mode): under part 2's roof with 8 rays
 //    a pixel it is the nearest hit, NRD's (the same texel of nrd_reflection), and 65504 on the open ground. The mean
-//    before fails it: the nearest of 8 lies nearer than one ray's.
-// 8. The learned lighting's fixed point (R-2340b:S2): rt_path.hlsli's LIGHT_FIT_* hold an 8K screen at scale 1.
+//    before fails it: the nearest of 8 lies nearer than one ray's. Then with Reflection Reuse from ReSTIR GI (PATH_REFLECT_REUSE)
+//    and a reservoir at every pixel nearer than the roof: its light joins, both distances stay the rays' own. CONTROL
+//    CONTROL_REFLECT_REUSE_DISTANCE (the reservoir's distance joins, as before): both are wrong wherever its light joined.
+// 8. The learned lighting's fixed point (R-2340b:S2): rt_path.hlsli's LIGHT_FIT_* hold an 8K screen at scale 1 (the source's
+//    constants read; that one texel in eight adds is written here, no fill runs).
+// 9. White noise under Ray Reconstruction (R-2015): 1 AO ray a pixel beside a tall wall (open or not by the ray's turn
+//    alone), and which torches a pixel traces, by turns and by importance (all of them behind the wall, their kept bits lit:
+//    a dark bit is a traced one). With RECONSTRUCTED no correlation between neighbours and frames; without it the gradient
+//    turn's and the 8 x 8 blocks'. CONTROL CONTROL_TURNS_SWAPPED (each form where the other belongs) fails both.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
 // exact (default; the helper since its fixes): the exact values must hold, and today's must fail somewhere (CONTROL).
@@ -760,6 +767,84 @@ int main(int argc, char** argv) {
                   "%.3f m with 8 rays, %.3f m with 1%s\n", (wrong == 0 && apart) ? "PASS" : "FAIL", wrong, texels, distances[0].Mean(),
                   distances[1].Mean(), apart ? "" : " (no case: the nearest of 8 is not nearer)");
       if (wrong != 0 || !apart) ++failures;
+
+      // ReSTIR GI's reservoir at each pixel: a lit surface 0.5 m straight up, facing down (the roof is 1 m up). The squared
+      // lobe, whose reuse starts below roughness 0.5 (REFLECT_REUSE_ALPHA 0.09).
+      constexpr uint32_t PATH_REFLECT_REUSE = 4194304u;
+      std::vector<std::array<float, 4>> origins(positions.size());
+      std::vector<std::array<float, 4>> samples(positions.size());
+      for (size_t index = 0; index < positions.size(); ++index) {
+        origins[index] = {positions[index][0], 0.001f, positions[index][2], positions[index][3]};
+        samples[index] = {positions[index][0], 0.5f, positions[index][2], 1.f};  // W 1
+      }
+      // Light 1 (halves), M 1, the normals down and up (octahedral).
+      const std::vector<std::array<uint32_t, 4>> data(positions.size(), {0x3C003C00u, 0x3C00u | (1u << 16), 0x80010000u, 0x7FFF0000u});
+      ComPtr<ID3D12Resource> origins_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      ComPtr<ID3D12Resource> samples_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      ComPtr<ID3D12Resource> data_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT);
+      fill(origins_texture.Get(), origins.data(), 16);
+      fill(samples_texture.Get(), samples.data(), 16);
+      fill(data_texture.Get(), data.data(), 16);
+      CHECK(execute());
+      Pass reflect_control;
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"CONTROL_REFLECT_REUSE_DISTANCE"}, &reflect_control));
+      std::vector<uint8_t> own_raw;  // the run without Reflection Reuse
+      std::vector<uint8_t> own_nrd;
+      for (int run = 0; run < 3; ++run) {
+        Pass* pass = (run == 2) ? &reflect_control : &reflect;
+        bind_pass(pass, {{"scene", roofed_scene.tlas.Get()},
+                         {"position_pool", roofed_scene.vertices.Get()},
+                         {"positions", positions_texture.Get()},
+                         {"sun", sun_texture.Get()},
+                         {"guide_normals", normals_texture.Get()},
+                         {"guide_roughness", roughness_texture.Get()},
+                         {"surface_origins", origins_texture.Get()},
+                         {"reuse_samples", samples_texture.Get()},
+                         {"reuse_data", data_texture.Get()},
+                         {"specular_hit_distance", hit_distance_texture.Get()},
+                         {"nrd_reflection", nrd_texture.Get()}});
+        set_uint(pass, "Settings", "width", WIDTH);
+        set_uint(pass, "Settings", "height", HEIGHT);
+        set_uint(pass, "Settings", "frame", 1);
+        set_uint(pass, "Paths", "path_flags", PATH_GUIDES | PATH_REFLECTIONS | PATH_RAW | PATH_NRD | PATH_SQUARED_LOBE | ((run != 0) ? PATH_REFLECT_REUSE : 0u));
+        set_uint(pass, "Paths", "path_samples", SO_SAMPLES);
+        set_uint(pass, "Paths", "bounce_width", WIDTH);
+        set_uint(pass, "Paths", "bounce_height", HEIGHT);
+        set_uint(pass, "Paths", "bounce_scale", 1);
+        set_float(pass, "Paths", "bounce_range", 10.f);
+        set_float(pass, "Paths", "sky_range", 10.f);
+        set_float(pass, "Paths", "reflection_range", 1.0e4f);
+        CHECK(dispatch(pass, WIDTH, HEIGHT));
+        const std::vector<uint8_t> raw = read(hit_distance_texture.Get(), 4);
+        const std::vector<uint8_t> nrd = read(nrd_texture.Get(), 16);
+        if (run == 0) {
+          own_raw = raw;
+          own_nrd = nrd;
+          continue;
+        }
+        size_t lobes = 0;   // texels whose lobe takes the reservoir
+        size_t joined = 0;  // and that show its light
+        size_t raw_wrong = 0;
+        size_t nrd_wrong = 0;
+        for (uint32_t y = 0; y < HEIGHT; ++y) {
+          for (uint32_t x = 0; x < WIDTH; ++x) {
+            if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
+            const double column_roughness = roughnesses[x / cell_width];
+            const size_t index = size_t{y} * WIDTH + x;
+            lobes += (column_roughness >= 0.5 && column_roughness <= 0.75) ? 1 : 0;
+            joined += (std::memcmp(nrd.data() + index * 16, own_nrd.data() + index * 16, 12) != 0) ? 1 : 0;
+            raw_wrong += (std::memcmp(raw.data() + index * 4, own_raw.data() + index * 4, 4) != 0) ? 1 : 0;
+            nrd_wrong += (std::memcmp(nrd.data() + index * 16 + 12, own_nrd.data() + index * 16 + 12, 4) != 0) ? 1 : 0;
+          }
+        }
+        const bool control = run == 2;
+        const size_t expected = control ? joined : 0;
+        const bool holds = lobes > 0 && joined == lobes && raw_wrong == expected && nrd_wrong == expected;
+        std::printf("%s 7 the reservoir's distance%s: its light joined at %zu of %zu texels; not the rays' nearest: %zu of Ray Reconstruction's, %zu of "
+                    "NRD's (%s)\n", holds ? "PASS" : "FAIL", control ? " CONTROL CONTROL_REFLECT_REUSE_DISTANCE" : "", joined, lobes, raw_wrong, nrd_wrong,
+                    control ? "the old form's: all that joined" : "fixed: 0");
+        if (!holds) ++failures;
+      }
     }
   }
 
@@ -1464,7 +1549,8 @@ int main(int argc, char** argv) {
     }
   }
 
-  // 8. The source's constants: one bounce texel in eight adds to each 32-bit sum (rt_cache_fill.cs_6_5.hlsl).
+  // 8. The source's constants alone: one bounce texel in eight adds to each 32-bit sum (rt_cache_fill.cs_6_5.hlsl; the 8.0
+  // below, not read from it: a fill with another share still passes here). x as fine as y's room allows.
   {
     std::ifstream file(repository + "\\src\\games\\twattila\\dlaa_helper\\rt_path.hlsli");
     const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
@@ -1475,10 +1561,139 @@ int main(int argc, char** argv) {
     const double x = constant("LIGHT_FIT_X");
     const double y = constant("LIGHT_FIT_Y") * constant("LIGHT_FIT_MAX_Y");
     const double room = 4294967296.0 / std::max(x, y) * 8.0;
-    const bool holds = x > 0.0 && y > 0.0 && room >= 7680.0 * 4320.0;
+    const bool holds = x > 0.0 && x == y && room >= 7680.0 * 4320.0;
     std::printf("%s 8 the learned lighting's sums: a texel adds at most %.0f (x), %.0f (y): room for %.1f million bounce texels (8K: 33.2)\n",
                 holds ? "PASS" : "FAIL", x, y, room / 1.0e6);
     if (!holds) ++failures;
+  }
+
+  // 9. White noise under Ray Reconstruction, the block's and the gradient's turns without it.
+  {
+    constexpr uint32_t SIDE = 512;
+    constexpr uint32_t FRAMES = 8;
+    constexpr float PIXEL = 0.001f;    // metres
+    constexpr uint32_t LIGHTS = 32;    // rt_lights_pixel.hlsli: the first 4 every frame, the others in 7 turns
+    constexpr uint32_t SLOT = 4;       // the light whose picks are looked at: the first that takes turns
+    // rt_scene.hlsli, rt_camera.hlsli
+    constexpr uint32_t AMBIENT_OCCLUSION = 2u;
+    constexpr uint32_t RECONSTRUCTED = 256u;
+    constexpr uint32_t LIGHT_IMPORTANCE = 16384u;
+    constexpr uint32_t PATH_LIGHT_HISTORY = 131072u;
+    std::vector<std::array<float, 4>> floor_positions(size_t{SIDE} * SIDE);
+    for (uint32_t y = 0; y < SIDE; ++y) {
+      for (uint32_t x = 0; x < SIDE; ++x) {
+        floor_positions[size_t{y} * SIDE + x] = {(x - (SIDE - 1) * 0.5f) * PIXEL, 0.f, (y - (SIDE - 1) * 0.5f) * PIXEL, 10.f};
+      }
+    }
+    std::vector<std::array<float, 3>> wall_triangles;
+    quad(&wall_triangles, {0.0, 0.0, 0.0}, {5000.0, 0.0, 0.0}, {0.0, 0.0, 5000.0});
+    quad(&wall_triangles, {1.0, 0.0, 0.0}, {0.0, 5000.0, 0.0}, {0.0, 0.0, 5000.0});
+    const Scene wall_scene = build_scene(wall_triangles);
+    std::vector<std::array<float, 4>> camera_above(16, {0.f, 0.f, 0.f, 0.f});
+    camera_above[1] = {0.f, 10.f, 0.f, 1.f};
+    ComPtr<ID3D12Resource> floor_texture = texture(SIDE, SIDE, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    ComPtr<ID3D12Resource> camera_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    ComPtr<ID3D12Resource> ambient_texture = texture(SIDE, SIDE, DXGI_FORMAT_R8_UNORM);
+    ComPtr<ID3D12Resource> mask_texture = texture(SIDE, SIDE, DXGI_FORMAT_R32_UINT);
+    ComPtr<ID3D12Resource> history_texture = texture(SIDE, SIDE, DXGI_FORMAT_R32_UINT);
+    fill(floor_texture.Get(), floor_positions.data(), 16);
+    fill(camera_texture.Get(), camera_above.data(), 16);
+    CHECK(execute());
+    const std::vector<uint32_t> all_lit(floor_positions.size(), 0xFFFFFFFFu);
+    std::array<std::array<float, 4>, LIGHTS> lights = {};
+    std::array<std::array<float, 4>, LIGHTS> light_colours = {};
+    std::array<uint8_t, 128> light_previous = {};
+    for (uint32_t light = 0; light < LIGHTS; ++light) {
+      lights[light] = {50.f, 50.f, (light - (LIGHTS - 1) * 0.5f), 1000.f};
+      light_colours[light] = {1.f, 1.f, 1.f, 0.f};
+    }
+    for (uint32_t light = 0; light < light_previous.size(); ++light) light_previous[light] = static_cast<uint8_t>(light);
+    // The last trace's camera: the floor seen straight from above, each pixel's surface at its own pixel.
+    const std::array<std::array<float, 4>, 4> above = {{{2.f / (SIDE * PIXEL), 0.f, 0.f, 0.f}, {0.f, 0.f, -2.f / (SIDE * PIXEL), 0.f}, {}, {0.f, 0.f, 0.f, 1.f}}};
+
+    const std::array<const char*, 3> names = {"AO's turn", "torch turns", "torch picks by importance"};
+    for (const bool control : {false, true}) {
+      const std::vector<std::wstring> defines = control ? std::vector<std::wstring>{L"CONTROL_TURNS_SWAPPED"} : std::vector<std::wstring>{};
+      Pass ao;
+      Pass torches;
+      CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", defines, &ao));
+      CHECK(make_pass(L"rt_lights.cs_6_5.hlsl", defines, &torches));
+      bind_pass(&ao, {{"scene", wall_scene.tlas.Get()}, {"positions", floor_texture.Get()}, {"sun", camera_texture.Get()}, {"ambient", ambient_texture.Get()}});
+      set_uint(&ao, "Settings", "ambient_rays", 1);
+      set_float(&ao, "Settings", "ambient_range", 1000.f);
+      bind_pass(&torches, {{"scene", wall_scene.tlas.Get()},
+                           {"positions", floor_texture.Get()},
+                           {"ambient_positions", floor_texture.Get()},
+                           {"sun", camera_texture.Get()},
+                           {"light_mask", mask_texture.Get()},
+                           {"light_history", history_texture.Get()}});
+      set_uint(&torches, "Settings", "shadow_rays", 1);
+      set_constant(&torches, "Lights", "lights", lights.data(), sizeof(lights));
+      set_constant(&torches, "Lights", "light_colours", light_colours.data(), sizeof(light_colours));
+      set_constant(&torches, "Lights", "light_previous", light_previous.data(), sizeof(light_previous));
+      set_uint(&torches, "Lights", "light_count", LIGHTS);
+      set_uint(&torches, "Paths", "path_flags", PATH_LIGHT_HISTORY);
+      set_constant(&torches, "Paths", "previous_view_projection", above.data(), sizeof(above));
+      for (size_t site = 0; site < names.size(); ++site) {
+        for (const bool reconstructed : {true, false}) {
+          Pass* pass = (site == 0) ? &ao : &torches;
+          set_uint(pass, "Settings", "width", SIDE);
+          set_uint(pass, "Settings", "height", SIDE);
+          set_uint(pass, "Settings", "flags", ((site == 0) ? AMBIENT_OCCLUSION : ((site == 2) ? LIGHT_IMPORTANCE : 0u)) | (reconstructed ? RECONSTRUCTED : 0u));
+          std::vector<uint8_t> chosen(size_t{SIDE} * SIDE * FRAMES);  // 1: the ray was open; the torch was traced
+          size_t other = 0;  // an AO of one ray neither 0 nor 1
+          for (uint32_t frame = 0; frame < FRAMES; ++frame) {
+            if (site != 0) {
+              fill(history_texture.Get(), all_lit.data(), 4);
+              CHECK(execute());
+            }
+            set_uint(pass, "Settings", "frame", frame);
+            CHECK(dispatch(pass, SIDE, SIDE));
+            const std::vector<uint8_t> texels = read((site == 0) ? ambient_texture.Get() : mask_texture.Get(), (site == 0) ? 1 : 4);
+            for (size_t pixel = 0; pixel < floor_positions.size(); ++pixel) {
+              uint8_t& value = chosen[frame * floor_positions.size() + pixel];
+              if (site == 0) {
+                value = (texels[pixel] == 255) ? 1 : 0;
+                other += (texels[pixel] != 0 && texels[pixel] != 255) ? 1 : 0;
+              } else {
+                uint32_t word;
+                std::memcpy(&word, texels.data() + pixel * 4, 4);
+                value = ((word >> SLOT) & 1u) ^ 1u;
+              }
+            }
+          }
+          double mean = 0.0;
+          for (const uint8_t value : chosen) mean += value;
+          mean /= static_cast<double>(chosen.size());
+          // The correlation with the pixel to the right, the one below and the same pixel in the next frame.
+          const auto correlation = [&](uint32_t right, uint32_t down, uint32_t later) {
+            double both = 0.0;
+            double pairs = 0.0;
+            for (uint32_t frame = 0; frame + later < FRAMES; ++frame) {
+              for (uint32_t y = 0; y + down < SIDE; ++y) {
+                for (uint32_t x = 0; x + right < SIDE; ++x) {
+                  both += chosen[(size_t{frame} * SIDE + y) * SIDE + x] * chosen[(size_t{frame + later} * SIDE + y + down) * SIDE + x + right];
+                  pairs += 1.0;
+                }
+              }
+            }
+            return (both / pairs - mean * mean) / std::max(mean * (1.0 - mean), 1e-9);
+          };
+          const std::array<double, 3> correlations = {correlation(1, 0, 0), correlation(0, 1, 0), correlation(0, 0, 1)};
+          // White: each within 5 standard errors of 0. The turns shared over the screen: the neighbour's far from it.
+          const double bound = 5.0 / std::sqrt(static_cast<double>(chosen.size()) * (FRAMES - 1) / FRAMES);
+          const bool white = std::all_of(correlations.begin(), correlations.end(), [&](double value) { return std::abs(value) <= bound; });
+          const bool shared = std::abs(correlations[0]) > 0.2;
+          const bool want_white = reconstructed != control;  // the control's shader takes the other form each way
+          const bool holds = mean > 0.02 && mean < 0.98 && other == 0 && (want_white ? (white && !shared) : (shared && !white));
+          std::printf("%s 9 %s %s%s: share %.4f, correlation right %.4f, below %.4f, next frame %.4f: %s (%s)\n", holds ? "PASS" : "FAIL", names[site],
+                      reconstructed ? "under Ray Reconstruction" : "without it", control ? " CONTROL CONTROL_TURNS_SWAPPED" : "", mean, correlations[0],
+                      correlations[1], correlations[2], white ? "white" : (shared ? "shared between pixels" : "neither"),
+                      control ? "must be the other form" : (reconstructed ? "must be white" : "must be shared"));
+          if (!holds) ++failures;
+        }
+      }
+    }
   }
 
   std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
