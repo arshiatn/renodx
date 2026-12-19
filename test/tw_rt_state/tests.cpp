@@ -5,14 +5,16 @@
 // 2. The drawn list full (S6): MarkDrawn past RT_DRAWN meshes writes one line, whatever the frames (before: none).
 // 3. The helper's ray tracing started again (R-330): the status line is due again; CONTROL: not after an idle release.
 // 4. The lock order (N2): the sun draw asks the rays' mask without the screen-space shadows' lock, and the ambient draw
-//    waits for that lock without the rays' (before: each held its own and took the other's).
+//    waits for that lock without the rays' (before: each held its own and took the other's), then binds its lighting
+//    without the ambient cube.
 // 5. A cut-out texture let go (N12): a new texture at its address is not cut out (before: it was); CONTROL: the noted one
 //    is, and not after a loading screen.
 // 6. The rows (N4, NR5, N3 of the joined review): Sprite Soldier and Far Tree Shadows on by default where tested, their
 //    zeros saved under the default off cleared once, a saved On kept; CONTROLS: off where not tested, a saved On kept there
 //    (RT/PT writes it), and a saved Off kept where the default was on already (before: both gone in every game). Check AO
 //    Guides only with a host that writes the guides.
-// 7. The Light Bounce's passes (sh_s1a R1): kept over a new size, made again with Directional Light Bounce.
+// 7. The Light Bounce's passes (sh_s1a R1): kept over a new size, made again with Directional Light Bounce. Directional's
+//    passes refused by the device: Light Bounce off with it on (and not tried again), still there with it off.
 // 8. The rays' AO (ATN: in place of the game's): the pass's target is the rays', not the product, also the frame after a
 //    trace; two frames after it the game's AO stays and AmbientReplacedNow is false (before: 30 frames without any AO).
 //    The rays' texture made again since the trace: the game's AO stays (before: white with nothing over it). A miss at the
@@ -26,6 +28,7 @@
 #include <windows.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
+#include <detours.h>
 #include <wrl/client.h>
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
@@ -182,6 +185,18 @@ static float Middle(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Vi
   }
   context->Unmap(staging.Get(), 0);
   return value;
+}
+
+// The device's CreatePixelShader, refusing one shader's code (Detours; none refused while `refused_code` is null).
+static const void* refused_code = nullptr;
+static HRESULT(STDMETHODCALLTYPE* device_create_pixel_shader)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11PixelShader**) = nullptr;
+static HRESULT STDMETHODCALLTYPE CreatePixelShaderOrRefuse(ID3D11Device* device, const void* code, SIZE_T size, ID3D11ClassLinkage* linkage,
+                                                           ID3D11PixelShader** shader) {
+  if (refused_code != nullptr && code == refused_code) {
+    if (shader != nullptr) *shader = nullptr;
+    return E_OUTOFMEMORY;
+  }
+  return device_create_pixel_shader(device, code, size, linkage, shader);
 }
 
 int main() {
@@ -348,23 +363,40 @@ int main() {
       const std::unique_lock lock(runtime.mutex);
       runtime.paths_replace = true;
     }
+    // The draw's lighting constants, with room for the ambient cube (at their start here).
+    const D3D11_BUFFER_DESC lighting_desc = {.ByteWidth = 256, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    ComPtr<ID3D11Buffer> lighting;
+    CHECK(SUCCEEDED(device->CreateBuffer(&lighting_desc, nullptr, &lighting)));
+    immediate->PSSetConstantBuffers(sun_draw.lighting_slot, 1, lighting.GetAddressOf());
     bool free_at_shadows = false;
+    bool waited = false;
     {
+      std::atomic_bool returned = false;
       std::unique_lock held(sss::internal::runtime.mutex);
-      std::thread ambient([&] { core::OnPathAmbientDraw.template operator()<bounce::SunDraw>(draw); });
+      std::thread ambient([&] {
+        core::OnPathAmbientDraw.template operator()<bounce::SunDraw>(draw);
+        returned.store(true);
+      });
       std::this_thread::sleep_for(std::chrono::milliseconds(300));
+      waited = !returned.load();
       free_at_shadows = runtime.mutex.try_lock();
       if (free_at_shadows) runtime.mutex.unlock();
       held.unlock();
       ambient.join();
     }
-    std::printf("4 the other module asked without the own lock: %d by the sun draw, %d by the ambient draw\n", free_at_rays ? 1 : 0, free_at_shadows ? 1 : 0);
-    CHECK(free_at_rays && free_at_shadows);
+    ComPtr<ID3D11Buffer> bound_lighting;
+    immediate->PSGetConstantBuffers(sun_draw.lighting_slot, 1, &bound_lighting);
+    const bool cube_out = bound_lighting && bound_lighting != lighting && bound_lighting == runtime.objects.ambient_lighting;
+    std::printf("4 the other module asked without the own lock: %d by the sun draw, %d by the ambient draw (it waited %d, the cube out after it %d)\n",
+                free_at_rays ? 1 : 0, free_at_shadows ? 1 : 0, waited ? 1 : 0, cube_out ? 1 : 0);
+    CHECK(free_at_rays && free_at_shadows && waited && cube_out);
     sss::internal::extra_occlusion = nullptr;
     draw.callback_data = nullptr;
     immediate->ClearState();
     const std::unique_lock lock(runtime.mutex);
     runtime.paths_replace = false;
+    runtime.ambient_game_lighting.Reset();
+    runtime.ambient_off_source.Reset();
   }
 
   // 5. The shadow pass's cut-out textures.
@@ -507,6 +539,31 @@ int main() {
     std::printf("7 the Light Bounce's passes: %s over a new size, %s with Directional Light Bounce\n", kept ? "kept" : "MADE AGAIN",
                 made_again ? "made again" : "KEPT");
     CHECK(kept && made_again);
+
+    // Directional's trace refused: the first build of its passes after the other kind's.
+    CHECK(prepare(false));
+    device_create_pixel_shader = reinterpret_cast<decltype(device_create_pixel_shader)>((*reinterpret_cast<void***>(device.Get()))[15]);
+    const auto detour = [](bool attach) {
+      DetourTransactionBegin();
+      DetourUpdateThread(GetCurrentThread());
+      if (attach) {
+        DetourAttach(reinterpret_cast<void**>(&device_create_pixel_shader), reinterpret_cast<void*>(CreatePixelShaderOrRefuse));
+      } else {
+        DetourDetach(reinterpret_cast<void**>(&device_create_pixel_shader), reinterpret_cast<void*>(CreatePixelShaderOrRefuse));
+      }
+      return DetourTransactionCommit() == NO_ERROR;
+    };
+    CHECK(detour(true));
+    refused_code = bounce::internal::DIRECTIONAL_PASSES.trace.data();
+    const bool refused = !prepare(true);
+    refused_code = nullptr;
+    const bool other_kind = prepare(false);
+    const bool again = prepare(true);
+    const size_t lines = Lines("could not create its passes (Directional Light Bounce on)");
+    CHECK(detour(false));
+    std::printf("7 Directional's passes refused: %s with it on, %s with it off, %s with it on again, lines %zu\n", refused ? "off" : "ON", other_kind ? "on" : "OFF",
+                again ? "ON" : "off", lines);
+    CHECK(refused && other_kind && !again && lines == 1);
   }
 
   // 8. The rays' AO over the pass's target.
