@@ -710,6 +710,7 @@ static std::vector<std::pair<uint32_t, uint32_t>> SunDraws(const std::string& ga
       const std::string name = value[1].str();
       final_sites = (name == "AMBIENT_AFTER_HARMONICS")     ? twattila::light_bounce::AMBIENT_AFTER_HARMONICS
                     : (name == "AMBIENT_AFTER_HARMONICS_Z") ? twattila::light_bounce::AMBIENT_AFTER_HARMONICS_Z
+                    : (name == "AMBIENT_SECOND_CUBE")       ? twattila::light_bounce::AMBIENT_SECOND_CUBE
                                                             : static_cast<uint32_t>(std::stoul(name));
     }
     draws.emplace_back(static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16)), final_sites);
@@ -863,8 +864,11 @@ static void TestSharedBytes(const std::string& games, const std::string& dump) {
       other_differ += differ;
     }
   }
-  CHECK(other_rows > 100 && other_differ == wh2_differ && wh2_differ == 18, "the other games: %d rows, %d differ (Warhammer II's 18 sun builds: %d)",
-        other_rows, other_differ, wh2_differ);
+  // R-2019's site fix (test/tw_ambient_sites): Attila's 16, Rome II's 10 and Thrones' 14 rows differ from -Before too.
+  constexpr int AMBIENT_SITE_ROWS = 40;
+  CHECK(other_rows > 100 && wh2_differ == 18 && other_differ == wh2_differ + AMBIENT_SITE_ROWS,
+        "the other games: %d rows, %d differ (Warhammer II's 18 sun builds: %d, R-2019's %d site rows)", other_rows, other_differ, wh2_differ,
+        AMBIENT_SITE_ROWS);
   CHECK(ours_differ == 31, "CONTROL Warhammer's: %d of 31 differ", ours_differ);
   CHECK(all_shaders > 10000 && defaults_differ == 832 && defaults_off == 0, "Patch's defaults: %d of %d PS (x2) differ (832 expected), %d games off their count",
         defaults_differ, all_shaders, defaults_off);

@@ -7617,9 +7617,11 @@ int wmain(int argc, wchar_t** argv) {
       WritePrivateProfileStringW(INI_SECTION, INI_TWEAKS, L"0", ini_path.c_str());
       // These cases count, refuse and read the fake loader's page (the test key OwnNearCodeArm 0).
       WritePrivateProfileStringW(INI_SECTION, INI_OWN_NEAR_CODE_ARM, L"0", ini_path.c_str());
+      // A row off by default goes in by its key 1.
       for (uint32_t row = 0; row < ROW_COUNT; ++row) {
-        if ((rows & RowBit(static_cast<Row>(row))) != 0) continue;
-        WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[row], L"0", ini_path.c_str());
+        const bool row_in = (rows & RowBit(static_cast<Row>(row))) != 0;
+        if (row_in && (ROWS_OFF_BY_DEFAULT & RowBit(static_cast<Row>(row))) == 0) continue;
+        WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[row], (row_in ? L"1" : L"0"), ini_path.c_str());
       }
       if (value_key != nullptr) {
         WritePrivateProfileStringW(INI_VALUES_SECTION, value_key, value_text, ini_path.c_str());

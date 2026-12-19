@@ -65,6 +65,7 @@
 #include "./engine_code.hpp"
 #include "./engine_tests.hpp"
 #include "./feature_settings.hpp"
+#include "./forward_census.hpp"
 #include "./credits.hpp"
 #include "./grass_fade.hpp"
 #include "./graphics_page.hpp"
@@ -1626,6 +1627,9 @@ constexpr std::array<uint32_t, 1> RENDER_SCALE_VERTEX_SHADERS = {
 // mapper: the depth stretched to the display's size for them below 100%.
 constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0x2823783C, 0xF1CA8DC6, 0x59A0821D, 0x23C7B5C0};
 
+// The four shadowless foliage skins (592DA747, D40229F1, 0969A752, B8693711) read the sky sheen's cube at the reflection
+// before the cube at the normal: their diffuse ambient is at the second read (screen_space_shadows::PatchAmbient).
+using twattila::light_bounce::AMBIENT_SECOND_CUBE;
 constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0x4816852C, .standard = true},
     {.shader_hash = 0x73310E1D, .standard = true},
@@ -1645,12 +1649,12 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0x085807B8},
     {.shader_hash = 0x23E4B7D8},
     {.shader_hash = 0x39BCCAB9},
-    {.shader_hash = 0x592DA747, .lighting_slot = 1},
+    {.shader_hash = 0x592DA747, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},
     {.shader_hash = 0x6202730B},
     {.shader_hash = 0x94E77C68},
     {.shader_hash = 0xBA04D236},
     {.shader_hash = 0xCC911898},
-    {.shader_hash = 0xD40229F1, .lighting_slot = 1},
+    {.shader_hash = 0xD40229F1, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},
     {.shader_hash = 0xD620D623},
     {.shader_hash = 0xDF104626},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').
@@ -1666,7 +1670,7 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0xDFCD4A25, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_highdef
     {.shader_hash = 0xE86B51A4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_lowdef
     {.shader_hash = 0xEBFFED86, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_highdef
-    {.shader_hash = 0x0969A752, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1},  // skinlm_highdef
+    {.shader_hash = 0x0969A752, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},  // skinlm_highdef
     {.shader_hash = 0x0C1E6AE3, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
     {.shader_hash = 0x1B03A9FA, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
     {.shader_hash = 0x2E104183, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
@@ -1676,7 +1680,7 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0x8D6F220D, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
     {.shader_hash = 0xB0B816EB, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
     {.shader_hash = 0xB5D97BD8, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
-    {.shader_hash = 0xB8693711, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1},  // skinlm_lowdef
+    {.shader_hash = 0xB8693711, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},  // skinlm_lowdef
     {.shader_hash = 0xCE41C3F9, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
 }};
 
@@ -2662,7 +2666,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
             || twattila::rt_scene::UnitBatchWanted(rt_settings))
                ? plugin::RowBit(plugin::ROW_BONE_FLUSH)
                : 0u)
-          | (pass_draw ? plugin::RowBit(plugin::ROW_PASS_DRAW) : 0u),
+          | (pass_draw ? plugin::RowBit(plugin::ROW_PASS_DRAW) : 0u)
+          // E-ID0's windows (rt_scene.hpp LightIdLog): the light identity's rows.
+          | (twattila::rt_scene::LightIdWanted() ? plugin::RowBit(plugin::ROW_LIGHT_ID) : 0u),
           keep_battle_core_row != 0.f,
           // Hidden until measured: the plugin's own bit stays (a saved On, from a copied 32-bit ini say, waits too).
           (RENDER_CORE_ROW_MEASURED ? keep_render_core_row != 0.f : twattila::attila64_plugin_link::RENDER_CORE_DEFAULT),
@@ -3575,6 +3581,10 @@ void ConfigureAddon() {
   twattila::rt_scene::AppendSettings(&settings, &rt_sliders, &aa_sliders, true, true, twattila::feature_settings::AA_SECTION,
                                      &shader_injection.light_bounce_strength);
   settings.push_back(twattila::pass_timing::Button(twattila::feature_settings::AA_SECTION));
+  // The G1 forward census (I0): Attila 64 alone (the 32-bit add-on is frozen).
+  if constexpr (ATTILA64) {
+    settings.push_back(twattila::forward_census::Button(twattila::feature_settings::AA_SECTION));
+  }
   settings.push_back(new renodx::utils::settings::Setting{
       .key = "WaterClarity",
       .binding = &twattila::water_effects::water_clarity,
@@ -4609,6 +4619,9 @@ void ConfigureAddon() {
 bool AttachAddon() {
   if (attached) return true;
   twattila::pass_timing::Install("attila");
+  if constexpr (ATTILA64) {
+    twattila::forward_census::Install(LIGHT_BOUNCE_DRAWS);
+  }
 
   // Failed native-hook removal can retain this DLL across host unload/reload.
   graphics_found = false;
@@ -4841,8 +4854,13 @@ bool AttachAddon() {
   } else {
     twattila::shadow_pass::Install();
   }
-  twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::SHADOW_READER_SHADERS);
-  twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::SHADOW_READER_SHADERS);
+  // The game's forward passes in Attila 64 (G1 S2; the 32-bit add-on is frozen) at the shadow's end in every shadow build,
+  // SV_Position's xy declared.
+  twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::FORWARD_SHADOW_READERS, ATTILA64, ATTILA64);
+  twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::PARTICLE_SHADOW_READERS);
+  // Their t49 in the main view alone (G1 S4); the particles' as before (their layer's own gate).
+  twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::FORWARD_SHADOW_READERS, ATTILA64);
+  twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_SHADOW_READERS);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_BUILD_READERS);
   for (const auto& water : WATER_SHADERS) {
     renodx::utils::command_action::Register(
@@ -4884,6 +4902,9 @@ void DetachAddon() {
   twattila::cpu_sets::Stop();
   twattila::test_hooks::Uninstall();
   twattila::pass_timing::Uninstall();
+  if constexpr (ATTILA64) {
+    twattila::forward_census::Uninstall();
+  }
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::screen_space_shadows::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);

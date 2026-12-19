@@ -81,7 +81,7 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"shadow map"}, {"grass"},            {"grass cells"}, {"campaign trees"}, {"sprites"},
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
     {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}, {"sound guard"},
-    {"particle sum"}, {"unit copy"}}};
+    {"particle sum"}, {"unit copy"}, {"light id"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -490,7 +490,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   for (size_t index = 0; index < SITES.size(); ++index) {
     const auto row = static_cast<Row>(SITES[index].row);
     site_checks[index] = {.refusal = REFUSAL_OFF};
-    if (ini_int(ROW_INI_KEYS[row], ROW_INSTALL_DEFAULT) != 0) {
+    if (ini_int(ROW_INI_KEYS[row], ((ROWS_OFF_BY_DEFAULT & RowBit(row)) != 0) ? 0 : ROW_INSTALL_DEFAULT) != 0) {
       block.rows_tried |= RowBit(row);
       site_checks[index] = CheckSite(SITES[index], FOREIGN);
       // A hand-made stub or a call site stands on all of its group's held game code: the sprite rows' stub computes
@@ -2052,6 +2052,18 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   if ((block.rows_applied & RowBit(ROW_PARTICLE_SUM)) != 0) {
     ApplyParticleSumKey(values_int(INI_CACHED_PARTICLE_COUNT, CACHED_PARTICLE_COUNT_DEFAULT) != 0,
                         GetEnvironmentVariableW(L"RENODX_TW_COUNT_CHECK", nullptr, 0) != 0);
+  }
+  // The light identity row's test arm (hooks.hpp LightLog), only with the row in: its room committed here (128 MB,
+  // touched only as rows come) and the exe's folder for the windows' files.
+  if ((block.rows_applied & RowBit(ROW_LIGHT_ID)) != 0 && ini_int(INI_LIGHT_ID_LOG, 0) == 1) {
+    static_assert(LIGHT_LOG_PATH_CAPACITY == PATH_CAPACITY);
+    if (beside_exe(L"", light_log.folder.data())) {
+      light_log.rows = static_cast<LightIdRow*>(
+          VirtualAlloc(nullptr, LIGHT_LOG_ROWS * sizeof(LightIdRow), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    }
+    loader->log("renodx_attila64: light id: test arm LightIdLog=1: %s",
+                ((light_log.rows != nullptr) ? "the rows of each window the add-on wants are written beside the exe"
+                                             : "no room or no path, nothing is logged"));
   }
   // The unit copy row (hooks.hpp CopyRecords) by the node clears row's rule: with its value key 0 (the default until
   // its bar has passed) its hook stays in and passes every task on; else it copies only on the game's code as read,

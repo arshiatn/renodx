@@ -1,6 +1,6 @@
 ---
 name: handle-sdr-tonemap-lut
-description: "RenoDX HLSL/Slang shader workflow for proven shader-side SDR tonemap, hard clip, LUT, color grade, and HDR bridge changes. Use when editing game shaders for neutral-by-default ToneMapPass/RenoDRT, vanilla/0 ToneMapPass user grading, Preset Off vanilla reset, PsychoV17, vanilla midgray/slope or inflection matching, UpgradeToneMap delta, SDR LUT bridges, N2 max-channel reconstruction, gamut compression, hue/saturation clip emulation, internal/user LUTs, tonemapper edge inputs (negative, near-black, NaN, Inf, below black from a game's colour matrix, footroom, FP16 clamp), or shader-side tonemap/LUT replacements after upstream HDR/SDR signals are identified."
+description: "RenoDX HLSL/Slang shader workflow for proven shader-side SDR tonemap, hard clip, LUT, color grade, and HDR bridge changes. Use when editing game shaders for neutral-by-default ToneMapPass/RenoDRT, vanilla/0 ToneMapPass user grading, Preset Off vanilla reset, PsychoV17, vanilla midgray/slope or inflection matching, UpgradeToneMap delta, SDR LUT bridges, N2 max-channel reconstruction, gamut compression, hue/saturation clip emulation, internal/user LUTs, tonemapper edge inputs (negative, near-black, NaN, Inf, below black from a game's colour matrix, footroom, FP16 clamp), or shader-side tonemap/LUT replacements after upstream HDR/SDR signals are identified, applied to every shipped permutation of the family."
 argument-hint: "game shader, proven HDR/SDR signals, and goal, e.g. audit LUT bridge, add PsychoV17, fix hard-clip ToneMapPass, or verify Preset Off"
 ---
 
@@ -32,6 +32,7 @@ RenoDX mods should be neutral out of the box. Treat HDR as extending the origina
 | Find the target pass, prove HDR source location, plan resource upgrades, or handle final `SwapChainPass` output | `swapchain-resource-analysis` |
 | Build/link game addon, configure DevKit, create/resume a game folder | `setup-game-mod-dev` |
 | Plot tone curves, slopes, LUT residuals, or sampled shader behavior | `analysis-graphing` |
+| The maintainers' HDR review rules, page 1 rows and presets in a port; every shipped permutation of a family | `game-port-method` (`references/hdr-review-rules.md`; The port in one run) |
 
 This skill starts after a shader-side target and relevant signals are known. If the task is still about finding those signals, stay in `swapchain-resource-analysis`.
 
@@ -316,5 +317,6 @@ Use these as references, not as templates to copy blindly. A committed mod can b
 - For LUT bridges, test neutral LUT, strong LUT, user LUT on/off, and saturated emissive colors.
 - For SDR LUT bridges, verify the path compresses/maps to SDR LUT space instead of only clipping, samples in the proven LUT domain, then reconstructs HDR/reference range or feeds a graded `ToneMapPass` path.
 - Check UI/HUD/video/menu shader paths separately if the edited shader can affect them.
+- Apply the fix to every permutation of the tonemap/LUT family the game ships (shader models, MSAA twins, quality levels, settings that pick another variant), drawn in the current capture or not; a variant no scene drew is checked offline against its own bytes.
 - Reject the change if validation shows the shader only expands completed SDR swapchain output instead of using a real pre-SDR or graded shader signal.
 - If compilation/build is needed, use the smallest existing validation path; do not expand this skill into C++ or addon workflow.

@@ -1,0 +1,55 @@
+# R-2019 (PA / PA2): screen_space_shadows.hpp's PatchAmbient site on every game's LIGHT_BOUNCE_DRAWS rows (tests.cpp): the
+# bytes against -Base's (CPU), then the PA / PA2 rows and two controls drawn on WARP at 3840 x 2160 (no GPU, no lock).
+# This tree's Patch / PatchAmbient (as ambient_patch) and -Base's (as ambient_patch_base, from git) are copied into the build
+# folder's ambient_patch.h (the add-on's header needs ReShade's), -Base's addon.cpp of each game into base\<game>_addon.cpp.
+# -Base: the commit before the fix (1e4fcebfe, atn-mods 12-18 with E-ID0). -OutDir: where the exe is built and run (an antivirus-
+# excluded folder; default tools\tw\testbin\tw_ambient_sites). -BytesOnly: part 1 alone. AMBIENT_SITES_HASH (tests.cpp):
+# one row's draws.
+param([string]$Base = '1e4fcebfe', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$OutDir = '', [switch]$BytesOnly)
+$ErrorActionPreference = 'Stop'
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$testRoot = Join-Path $repairRoot 'test\tw_ambient_sites'
+$testBuild = if ($OutDir) { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_ambient_sites' }
+$baseFolder = Join-Path $testBuild 'base'
+New-Item -ItemType Directory -Force -Path $baseFolder | Out-Null
+$twattila = Join-Path $repairRoot 'src\games\twattila'
+$shadows = [IO.File]::ReadAllText((Join-Path $twattila 'screen_space_shadows.hpp'))
+$start = $shadows.IndexOf('inline std::vector<uint8_t> Patch(std::span<const uint8_t> code')
+$end = $shadows.IndexOf('struct LightObjects', $start)
+if ($start -lt 0 -or $end -lt 0) { throw 'screen_space_shadows.hpp changed: update run.ps1' }
+$slots = ($shadows -split "`r?`n" | Where-Object { $_ -match '^constexpr UINT \w+_SLOT' }) -join "`n"
+$sites = ([IO.File]::ReadAllLines((Join-Path $twattila 'light_bounce.hpp')) | Where-Object { $_ -match '^constexpr uint32_t AMBIENT_' }) -join "`n"
+$dxbc = (Join-Path $twattila 'dxbc.hpp') -replace '\\', '/'
+$header = "#pragma once`n#include `"$dxbc`"`nnamespace twattila::light_bounce {`n$sites`n}`n" +
+          "namespace ambient_patch {`nusing namespace twattila;`n$slots`n$($shadows.Substring($start, $end - $start))`n}  // namespace ambient_patch`n"
+Set-Location -LiteralPath $repairRoot
+$old = (& git show "${Base}:src/games/twattila/screen_space_shadows.hpp") -join "`n"
+if ($LASTEXITCODE -ne 0) { throw "git show $Base failed" }
+$oldStart = $old.IndexOf('inline std::vector<uint8_t> Patch(std::span<const uint8_t> code')
+$oldEnd = $old.IndexOf('struct LightObjects', $oldStart)
+if ($oldStart -lt 0 -or $oldEnd -lt 0) { throw "screen_space_shadows.hpp at $Base changed: update run.ps1" }
+$header += "namespace ambient_patch_base {`nusing namespace twattila;`n$slots`n$($old.Substring($oldStart, $oldEnd - $oldStart))`n}  // namespace ambient_patch_base`n"
+[IO.File]::WriteAllText((Join-Path $testBuild 'ambient_patch.h'), $header)
+foreach ($game in 'twattila', 'twrome2', 'twthronesofbritannia', 'twtroy', 'twpharaohdynasties', 'twwarhammer', 'twwarhammer2', 'twwarhammer3') {
+  $text = (& git show "${Base}:src/games/$game/addon.cpp") -join "`n"
+  if ($LASTEXITCODE -ne 0) { throw "git show ${Base}:src/games/$game/addon.cpp failed" }
+  [IO.File]::WriteAllText((Join-Path $baseFolder "${game}_addon.cpp"), $text)
+}
+$env:PATH = "C:\Program Files (x86)\Microsoft Visual Studio\Installer;$env:PATH"
+$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+Set-Location -LiteralPath $testBuild
+& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /D_CRT_SECURE_NO_WARNINGS "/I$testBuild" "$testRoot\tests.cpp" /Fe:ambient_sites.exe /link /OPT:REF /OPT:ICF d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib
+if ($LASTEXITCODE -ne 0) { throw 'ambient sites test compile failed' }
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$callerDraws = $env:AMBIENT_SITES_DRAWS
+try {
+  # WARP only: the draws are the bars' exact form (tests.cpp).
+  $env:RENODX_TW_TEST_WARP = '1'
+  if ($BytesOnly) { $env:AMBIENT_SITES_DRAWS = '0' }
+  & (Join-Path $testBuild 'ambient_sites.exe') $repairRoot $Dumps $baseFolder
+  if ($LASTEXITCODE -ne 0) { throw 'ambient sites test failed' }
+} finally {
+  $env:RENODX_TW_TEST_WARP = $callerWarp
+  $env:AMBIENT_SITES_DRAWS = $callerDraws
+}

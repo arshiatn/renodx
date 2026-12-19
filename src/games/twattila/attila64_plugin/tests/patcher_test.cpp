@@ -435,8 +435,8 @@ const Callbacks OTHER_CALLBACKS = CALLBACKS;
 
 // The rows no plugin init here puts in without a key of its own: the HELD_ROWS (the fake game does not hold the game
 // code those rows' stubs stand on, so every init here runs with their install keys 0; tests\game_code_test.cpp has
-// the rows, on the game's file).
-inline constexpr uint32_t OFF_ROWS = HELD_ROWS;
+// the rows, on the game's file) and the rows off by default.
+inline constexpr uint32_t OFF_ROWS = HELD_ROWS | ROWS_OFF_BY_DEFAULT;
 // The rows of this test's fake game: every row with a site but the OFF_ROWS.
 inline constexpr uint32_t ALL_ROWS = [] {
   uint32_t rows = 0;
@@ -665,8 +665,9 @@ int wmain(int argc, wchar_t** argv) {
 
   // Block v2's size, and the per-site tables: one label per site, each label with its own hook (a swapped pair would
   // put a hook with another signature at a game site).
-  Expect(VERSION == 2 && BlockBytes(0) == 0 && BlockBytes(1) == 40 && BlockBytes(2) == 216 && sizeof(Block) == 216,
-         "block: v1 is 40 bytes, v2 216");
+  Expect(VERSION == 3 && BlockBytes(0) == 0 && BlockBytes(1) == 40 && BlockBytes(2) == 216 && BlockBytes(3) == 216
+             && sizeof(Block) == 216 && sizeof(Callbacks) == 40,
+         "block: v1 is 40 bytes, v2 and v3 216; v3's Callbacks 40");
   {
     bool labels_ok = true;
     for (size_t index = 0; index < SITES.size(); ++index) {
@@ -708,7 +709,11 @@ int wmain(int argc, wchar_t** argv) {
                && REPLACEMENTS[LABEL_PARTICLE_PASS] == reinterpret_cast<void*>(&ParticlePassEntry)
                && REPLACEMENTS[LABEL_PARTICLE_EPOCH] == reinterpret_cast<void*>(&ParticleEpochEntry)
                && REPLACEMENTS[LABEL_PARTICLE_SUM] == reinterpret_cast<void*>(&ParticleSumEntry)
-               && REPLACEMENTS[LABEL_RIGID_WRITE_ENTRY] == reinterpret_cast<void*>(&RigidWriteEntry),
+               && REPLACEMENTS[LABEL_RIGID_WRITE_ENTRY] == reinterpret_cast<void*>(&RigidWriteEntry)
+               && REPLACEMENTS[LABEL_LIGHT_FRAME_ENTRY] == reinterpret_cast<void*>(&LightFrameEntry)
+               && REPLACEMENTS[LABEL_LIGHT_PLAIN_ENTRY] == reinterpret_cast<void*>(&LightPlainEntry)
+               && REPLACEMENTS[LABEL_LIGHT_ANIMATED_ENTRY] == reinterpret_cast<void*>(&LightAnimatedEntry)
+               && REPLACEMENTS[LABEL_LIGHT_DEFINITION_ENTRY] == reinterpret_cast<void*>(&LightDefinitionEntry),
            "labels: each holds its own hook");
     Expect(LABEL_STEP_ENTRY == 2 && SITES[LABEL_STEP_ENTRY].row == ROW_CPU_PLACEMENT
                && SITES[ROW_BONE_FLUSH].label == LABEL_PACK_ENTRY && SITES[ROW_PASS_DRAW].label == LABEL_VIEW_DRAW_ENTRY
@@ -2413,7 +2418,7 @@ int wmain(int argc, wchar_t** argv) {
       std::memcpy(at(hand_over::FETCH_ENTRY), OTHER_FETCH.data(), OTHER_FETCH.size());
       const auto [plugin, result] = hand_over_case(L"hand_over_measure", {INI_HAND_OVER_MEASURE}, nullptr, LABEL_COUNT);
       Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && plugin.block->rows_tried == ALL_ROWS
-                 && plugin.block->rows_refused == HELD_ROWS && plugin.block->core_wanted.load() == CORE_WANTED_DEFAULT
+                 && plugin.block->rows_refused == OFF_ROWS && plugin.block->core_wanted.load() == CORE_WANTED_DEFAULT
                  && all_in() && Logged(", hand over on") && Logged(CODE_LINE)
                  && Logged("renodx_attila64: hand-over: sites in (switch on, measure on)") && hand_over_lines() == 2,
              "hand-over: HandOverMeasure=1 only turns the measuring on: the sites in, the switch at its default (on)");
@@ -3400,7 +3405,7 @@ int wmain(int argc, wchar_t** argv) {
     Expect(near_code_used - near_code_before <= LOADER_NEAR_CODE_BYTES - 0x400,
            "dll: one game run's code near the game fits the loader's page");
     Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS | RowBit(ROW_HAND_OVER))
-               && plugin.block->rows_refused == HELD_ROWS && *at(SITES[LABEL_CHECK_ENTRY].address) == 0xe9
+               && plugin.block->rows_refused == OFF_ROWS && *at(SITES[LABEL_CHECK_ENTRY].address) == 0xe9
                && *at(SITES[LABEL_TICK_ENTRY].address) == 0xe9 && shadow_sizes(4096.f, 2048.f)
                && Logged("renodx_attila64: shadow map 4096: patched")
                && Logged("renodx_attila64: site SHADOW_SIZE_MAX 0x30e46eb: applied")

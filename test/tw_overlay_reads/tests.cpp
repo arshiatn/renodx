@@ -543,7 +543,16 @@ int main(int argc, char** argv) {
     }
     const bool declare_position = text.find("PatchForwardShadows(SHADOW_READER_SHADERS, true)") != std::string::npos;
     std::string shadow_block = Block(text, "SHADOW_READER_SHADERS");
-    if (shadow_block.empty()) shadow_block = Block(attila_rt, "SHADOW_READER_SHADERS");
+    // Attila's (rt_scene.hpp): the game's forward passes at their shadow's end in Attila 64 (G1 S2), the particles' two.
+    std::string end_site_block;
+    if (shadow_block.empty()) {
+      const auto list = [&](const std::string& name) {
+        const size_t at = attila_rt.find(name + " = {");
+        return (at == std::string::npos) ? std::string() : attila_rt.substr(at, attila_rt.find("};", at) - at);
+      };
+      end_site_block = list("FORWARD_SHADOW_READERS") + list("CAMPAIGN_SEA_SHADERS");
+      shadow_block = end_site_block + list("PARTICLE_SHADOW_READERS");
+    }
     const auto suns = Entries(Block(text, "LIGHT_BOUNCE_DRAWS"), "{.shader_hash = 0x");
     const auto waters = Entries(Block(text, "WATER_SHADERS"), "{.hash = 0x");
     int rows = 0, counted = 0, chained = 0, game_failures = failures;
@@ -587,7 +596,8 @@ int main(int argc, char** argv) {
         const bool sun = std::ranges::any_of(suns, [&](const std::string& sun) { return Hash(sun) == hash; });
         const bool forward = shadow_block.find(hex) != std::string::npos;
         if (sun || forward) {
-          const auto shadow = ambient_patch::Patch(start, forward, colour_register, forward && declare_position);
+          const bool end_site = forward && end_site_block.find(hex) != std::string::npos;
+          const auto shadow = ambient_patch::Patch(start, forward, colour_register, forward && (declare_position || end_site), end_site);
           result.steps.push_back(std::string("shadows:") + (shadow.empty() ? "empty" : "patched"));
           if (!shadow.empty()) result.code = shadow;
           if (!forward) {
@@ -598,6 +608,8 @@ int main(int argc, char** argv) {
                 sites = twattila::light_bounce::AMBIENT_AFTER_HARMONICS_Z;
               } else if (row.find("AMBIENT_AFTER_HARMONICS") != std::string::npos) {
                 sites = twattila::light_bounce::AMBIENT_AFTER_HARMONICS;
+              } else if (row.find("AMBIENT_SECOND_CUBE") != std::string::npos) {
+                sites = twattila::light_bounce::AMBIENT_SECOND_CUBE;
               } else {
                 sites = Field(row, "ambient_final_sites", 0);
               }

@@ -573,7 +573,7 @@ inline constexpr uint32_t HELD_ROWS = [] {
 // The plugin DLL's init and game start as the loader runs them, on a game image that holds every site's window and
 // every tweak object (WriteTweakObjects) and the loader's effect guards (WriteLoaderGuards), with no route note beside
 // the test and no ReShade.ini keys but, with `held_rows_off`, the HELD_ROWS' install keys 0 (an image without the
-// game code those rows stand on): every other row with a site goes in, and no patch site has
+// game code those rows stand on): every other row with a site but the rows off by default goes in, and no patch site has
 // other bytes to write. A hand-made stub's site is in with our jump, or only checked (its stub not built).
 // `step_lane` and `split_lane`: what the battle step row's and the contact split row's checks of the game's code must
 // find on this image (both rows' bits are in the build's default: NOT_USED_YET on the game's code); `hand_over_lane`
@@ -591,7 +591,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   const Block* shared = plugin.block;
   Expect(shared->version == VERSION && shared->bytes == BlockBytes(VERSION), "the block's version and size");
   Expect(shared->status.load(std::memory_order_acquire) == STATUS_READY, "the block is READY after init");
-  const uint32_t rows_off = (held_rows_off ? HELD_ROWS : 0);
+  const uint32_t rows_off = (held_rows_off ? HELD_ROWS : 0) | ROWS_OFF_BY_DEFAULT;
   uint32_t rows = 0;
   for (const Site& site : SITES) {
     rows |= RowBit(static_cast<Row>(site.row)) & ~rows_off;
@@ -685,8 +685,10 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     // A hand-made stub's site that is not written says why, in full: its row's install key 0, the builder's own key
     // not 1, or (the game code row) no stub of its own. A list sort window is written: no ReShade.ini here is no key,
     // and without a key the sort is on (OBJECT_LIST_SORT_DEFAULT), so a window that is not has no words here.
+    // A row off by default (ROWS_OFF_BY_DEFAULT) has no install key here: its sites stay out, like a held row's.
+    const bool off_by_default = (ROWS_OFF_BY_DEFAULT & RowBit(static_cast<Row>(site.row))) != 0;
     const char* unwritten_words = "checked (check only)";
-    if (held_rows_off) {
+    if (held_rows_off || off_by_default) {
       unwritten_words = "skipped (OFF)";
     } else if (site.label == LABEL_SHADOW_BUILD) {
       unwritten_words = "checked (SpriteShadowBuild not 1)";
@@ -695,14 +697,15 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     std::snprintf(unwritten_line, sizeof(unwritten_line), "renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label],
                   site.address, unwritten_words);
     const bool held_row_check = (site.kind == SITE_CHECK && (HELD_ROWS & RowBit(static_cast<Row>(site.row))) != 0);
-    if ((site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || site.kind == SITE_SLOT_CALL || rewritten || held_row_check)
+    if ((site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || site.kind == SITE_SLOT_CALL || rewritten || held_row_check
+         || off_by_default)
         && !Logged(applied_line)) {
       Expect(Logged(unwritten_line)
                  && std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN,
                                 site.length)
                         == 0,
-             "a hand-made stub's site, call site, list sort window or check site of such a row that is not in keeps "
-             "the game's bytes and says why");
+             "a hand-made stub's site, call site, list sort window, check site of such a row or site of a row off by "
+             "default that is not in keeps the game's bytes and says why");
       continue;
     }
     ++sites_in;

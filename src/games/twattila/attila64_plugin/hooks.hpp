@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <limits>
 #include <mutex>
 #include <shared_mutex>
@@ -106,7 +107,10 @@ static NearCodeWatch near_code_watch;
 // only its memcpy import (read: 0x354ca10 and 0x354cfe0 call nothing else; gate 354cfe0); their copy and prefetch are
 // inline code of ours (movups, prefetcht0) and, for a record size the game's types do not have, the C library's
 // memcpy. The particle sum row's two epoch hooks leave no frame either; its sum hook keeps one around the game's sum on
-// a miss and on a checked hit, and no frame above its site catches (gate 32fba50).
+// a miss and on a checked hit, and no frame above its site catches (gate 32fba50). The light identity row's frame
+// clear and plain submit hooks leave no frame; its animated and definition submit hooks keep one around the game's
+// call while the add-on wants the row, and no frame above any of the four sites catches (gates 3321940, 3321ac0,
+// 3320190 and 3321de0).
 using PackFn = bool(ATTILA64_GAME_CALL*)(void* self, void* context, bool flag, void* list, uint32_t first,
                                          uint32_t* cursor, uint32_t count, uint32_t* written) noexcept;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
@@ -140,6 +144,18 @@ using EffectKeyEqualFn = bool(ATTILA64_GAME_CALL*)(const void* key, const void* 
 using ViewPassFn = void(ATTILA64_GAME_CALL*)(void* render, void* context, const void* viewport, uintptr_t face) noexcept;
 using NodeUpdateFn = void(ATTILA64_GAME_CALL*)(uint8_t* node, float step) noexcept;
 using ParticleSumFn = uint32_t(ATTILA64_GAME_CALL*)(const uint8_t* node) noexcept;
+// The lighting node's frame clear and its three point light submits (d_r1942_1216 5.3 R4 item 2). The plain submit
+// takes the place, the colour, the reach, the shadow quality, the falloff and a flag; the animated one the animation's
+// parameters, the place and three floats; the one by definition the definition's number, the place and two floats.
+// Every whole-number argument is a whole register so that it reaches the game as it came; the results are a register
+// passed back as the game left it.
+using LightFrameFn = void(ATTILA64_GAME_CALL*)(uint8_t* node) noexcept;
+using LightPlainFn = uintptr_t(ATTILA64_GAME_CALL*)(uint8_t* node, const float* place, const float* colour, float reach,
+                                                    uintptr_t quality, uintptr_t falloff, uintptr_t flag) noexcept;
+using LightAnimatedFn = uintptr_t(ATTILA64_GAME_CALL*)(uint8_t* node, const void* params, const float* place,
+                                                       float first, float second, float third, uintptr_t flag) noexcept;
+using LightDefinitionFn = uintptr_t(ATTILA64_GAME_CALL*)(uint8_t* node, uintptr_t definition, const float* place,
+                                                         float first, float second, uintptr_t flag) noexcept;
 // The tick function returns the tick's result, a dword.
 using TickFn = uint32_t(ATTILA64_GAME_CALL*)(uint8_t* battle, void* tick_record) noexcept;
 using ModelUpdateFn = hand_over::ModelUpdateFn;
@@ -1901,6 +1917,194 @@ static ATTILA64_GAME_CALL uint32_t ParticleSumEntry(const uint8_t* node) {
   return value;
 }
 
+// ROW_LIGHT_ID (d_r1942_1216 5.3 R4 item 4, K1's rows; E-ID0's log, 5.4). Each frame the lighting node empties its
+// point light lists (the frame clear) and game code submits every point light again by value: the definition submit
+// calls the animated one, which calls the plain one, the only writer of the lists. While the add-on wants the row the
+// plain submit's hook hands it one row a light and the frame clear's hook one row a clear, the frame boundary. The
+// outer hooks name the rows for the length of the game's call: the thread's outermost entry, its tag and its return
+// address (an outer hook sets them only when none is set, so the outermost wins, and clears them after the call).
+struct LightCaller {
+  uint32_t entry = LIGHT_ENTRY_PLAIN;  // LIGHT_ENTRY_PLAIN: no outer entry is open on the thread
+  uint64_t tag = 0;
+  uintptr_t return_address = 0;
+};
+static thread_local LightCaller light_caller;
+// Frame clears so far, of any node: a submit row's submit frame is the newest clear's.
+static std::atomic<uint32_t> light_frames = 0;
+// ROW_LIGHT_ID's test arm (plugin_block.h INI_LIGHT_ID_LOG): the rows handed to the add-on in a window, kept for the
+// window's file. `rows` and `folder` are final at init (rows null: the arm is off). A hook takes a slot between raising
+// and lowering `appenders`; the frame clear that ends the window lowers `open`, then waits until `appenders` reads 0
+// and writes the file: CallbackScope's protocol (seq_cst on both sides, atomics because the hooks may not lock). Rows
+// past LIGHT_LOG_ROWS are counted only. [OURS: 128 MB, committed at init and touched only as rows come: night1 draws
+// 9,593 lights a frame, so about 200 submit frames of it; E-ID0's windows are 128 (8 lead and 120 logged).]
+inline constexpr size_t LIGHT_LOG_ROWS = size_t{1} << 21;
+inline constexpr size_t LIGHT_LOG_PATH_CAPACITY = 1024;
+struct LightLog {
+  std::shared_mutex window_mutex;  // a window's start and end (the frame clears, on any thread)
+  uint32_t window = 0;             // under window_mutex
+  LightIdRow* rows = nullptr;
+  std::array<wchar_t, LIGHT_LOG_PATH_CAPACITY> folder = {};  // <exe dir>\ .
+  std::atomic<uint64_t> taken = 0;
+  std::atomic<uint32_t> appenders = 0;
+  std::atomic<bool> open = false;
+};
+static LightLog light_log;
+
+// One row to the add-on, when its Callbacks have light_row, and to the test arm's open window.
+static void HandLightRow(const LightIdRow& row) noexcept {
+  {
+    CallbackScope scope;
+    if (scope.callbacks != nullptr
+        && scope.callbacks->bytes >= offsetof(Callbacks, light_row) + sizeof(scope.callbacks->light_row)) {
+      scope.callbacks->light_row(row);
+    }
+  }
+  if (light_log.rows == nullptr) return;
+  light_log.appenders.fetch_add(1);
+  if (light_log.open.load()) {
+    if (const uint64_t slot = light_log.taken.fetch_add(1, std::memory_order_relaxed); slot < LIGHT_LOG_ROWS) {
+      light_log.rows[slot] = row;
+    }
+  }
+  light_log.appenders.fetch_sub(1);
+}
+
+// ROW_LIGHT_ID: the node's frame clear. Every clear counts a frame; while the add-on wants the row a frame row goes
+// to it, and the test arm's window starts at the first clear that sees the row wanted and ends at the first that does
+// not (a clear runs before its frame's submits, so a window holds whole submit frames). The window's end writes its
+// file (LightLogHeader, then its rows) beside the exe and one line, on this thread (a test arm's one stall). Then the
+// game's clear with its own frame.
+static ATTILA64_GAME_CALL void LightFrameEntry(uint8_t* node) {
+  LogFirstCall(LABEL_LIGHT_FRAME_ENTRY);
+  const uint32_t frame = light_frames.fetch_add(1, std::memory_order_relaxed) + 1;
+  const bool wanted = (block.hooks_wanted.load(std::memory_order_relaxed) & RowBit(ROW_LIGHT_ID)) != 0;
+  if (light_log.rows != nullptr && wanted != light_log.open.load(std::memory_order_relaxed)) {
+    const std::unique_lock lock(light_log.window_mutex);
+    if (wanted && !light_log.open.load()) {
+      light_log.taken.store(0, std::memory_order_relaxed);
+      ++light_log.window;
+      light_log.open.store(true);
+    } else if (!wanted && light_log.open.load()) {
+      light_log.open.store(false);
+      // Bounded as the add-on's unregister is (1 s): a hook holds `appenders` up for one copy of a row.
+      for (const ULONGLONG start = GetTickCount64();
+           light_log.appenders.load() != 0 && GetTickCount64() - start < 1000;) {
+        Sleep(0);
+      }
+      const bool drained = (light_log.appenders.load() == 0);
+      const uint64_t taken = light_log.taken.load(std::memory_order_relaxed);
+      const uint64_t kept = std::min<uint64_t>(taken, LIGHT_LOG_ROWS);
+      const LightLogHeader header = {
+          .window = light_log.window, .rows = kept, .dropped = taken - kept, .game_lo = GAME_LO};
+      std::array<wchar_t, LIGHT_LOG_PATH_CAPACITY> path = light_log.folder;
+      const size_t folder_length = std::wcslen(path.data());
+      std::swprintf(path.data() + folder_length, path.size() - folder_length, LIGHT_ID_LOG_FILE_FORMAT,
+                    light_log.window);
+      const HANDLE file =
+          CreateFileW(path.data(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+      DWORD header_written = 0;
+      DWORD rows_written = 0;
+      const bool written = file != INVALID_HANDLE_VALUE
+                           && WriteFile(file, &header, sizeof(header), &header_written, nullptr) != FALSE
+                           && WriteFile(file, light_log.rows, static_cast<DWORD>(kept * sizeof(LightIdRow)),
+                                        &rows_written, nullptr)
+                                  != FALSE
+                           && header_written == sizeof(header) && rows_written == kept * sizeof(LightIdRow);
+      if (file != INVALID_HANDLE_VALUE) {
+        CloseHandle(file);
+      }
+      loader->log("renodx_attila64: light id: window %u, %llu rows (%llu past the log's room)%s %s %ls",
+                  light_log.window, kept, taken - kept, (drained ? "" : ", a hook still writing after 1 s"),
+                  (written ? "written to" : "NOT written to"), path.data());
+    }
+  }
+  if (wanted) {
+    HandLightRow({.entry = LIGHT_ENTRY_FRAME,
+                  .submit_frame = frame,
+                  .node = reinterpret_cast<uintptr_t>(node),
+                  .thread = GetCurrentThreadId()});
+  }
+  [[clang::musttail]] return reinterpret_cast<LightFrameFn>(originals[LABEL_LIGHT_FRAME_ENTRY])(node);
+}
+
+// ROW_LIGHT_ID: the plain submit. While the add-on wants the row, its row: the outermost entry's kind and tag (none
+// open: LIGHT_ENTRY_PLAIN, tag 0, this call's return address), the place's bits and the reach as this call got them,
+// and E-ID0's columns (the place's address and whether it lies on the thread's stack at or above this hook's return
+// address, so in a caller's frame; the return address as an offset into the game). Then the game's submit with its own
+// frame.
+static ATTILA64_GAME_CALL uintptr_t LightPlainEntry(uint8_t* node, const float* place, const float* colour, float reach,
+                                                    uintptr_t quality, uintptr_t falloff, uintptr_t flag) {
+  LogFirstCall(LABEL_LIGHT_PLAIN_ENTRY);
+  if ((block.hooks_wanted.load(std::memory_order_relaxed) & RowBit(ROW_LIGHT_ID)) != 0) {
+    const LightCaller caller = light_caller;
+    const uintptr_t return_address = ((caller.entry == LIGHT_ENTRY_PLAIN)
+                                          ? reinterpret_cast<uintptr_t>(__builtin_return_address(0))
+                                          : caller.return_address);
+    const bool caller_in_game = (return_address >= GAME_LO && return_address < GAME_HI_MIN);
+    ULONG_PTR stack_low = 0;
+    ULONG_PTR stack_high = 0;
+    GetCurrentThreadStackLimits(&stack_low, &stack_high);
+    const auto stack_pointer = reinterpret_cast<uintptr_t>(_AddressOfReturnAddress());
+    const auto place_address = reinterpret_cast<uintptr_t>(place);
+    uint32_t flags = (caller_in_game ? LIGHT_ROW_CALLER_IN_GAME : 0u)
+                     | ((static_cast<uint32_t>(falloff) != 0) ? LIGHT_ROW_FALLOFF : 0u)
+                     | (static_cast<uint32_t>(static_cast<uint8_t>(quality)) << LIGHT_ROW_QUALITY_SHIFT);
+    if (stack_pointer < stack_low || stack_pointer >= stack_high) {
+      flags |= LIGHT_ROW_STACK_UNKNOWN;
+    } else if (place_address >= stack_pointer && place_address < stack_high) {
+      flags |= LIGHT_ROW_PLACE_ON_STACK;
+    }
+    LightIdRow row = {.entry = caller.entry,
+                    .submit_frame = light_frames.load(std::memory_order_relaxed),
+                    .tag = caller.tag,
+                    .reach_bits = std::bit_cast<uint32_t>(reach),
+                    .node = reinterpret_cast<uintptr_t>(node),
+                    .place_address = place_address,
+                    .caller_offset = (caller_in_game ? return_address - GAME_LO : return_address),
+                    .flags = flags,
+                    .thread = GetCurrentThreadId()};
+    std::memcpy(row.place_bits.data(), place, sizeof(row.place_bits));
+    HandLightRow(row);
+  }
+  [[clang::musttail]] return reinterpret_cast<LightPlainFn>(originals[LABEL_LIGHT_PLAIN_ENTRY])(
+      node, place, colour, reach, quality, falloff, flag);
+}
+
+// ROW_LIGHT_ID: the animated submit (tag: its parameters' address) names the rows of the game's call while the add-on
+// wants the row and no outer entry is open on the thread; else the game's submit with its own frame.
+static ATTILA64_GAME_CALL uintptr_t LightAnimatedEntry(uint8_t* node, const void* params, const float* place,
+                                                       float first, float second, float third, uintptr_t flag) {
+  const auto original = reinterpret_cast<LightAnimatedFn>(originals[LABEL_LIGHT_ANIMATED_ENTRY]);
+  LogFirstCall(LABEL_LIGHT_ANIMATED_ENTRY);
+  if ((block.hooks_wanted.load(std::memory_order_relaxed) & RowBit(ROW_LIGHT_ID)) == 0
+      || light_caller.entry != LIGHT_ENTRY_PLAIN) {
+    [[clang::musttail]] return original(node, params, place, first, second, third, flag);
+  }
+  light_caller = {.entry = LIGHT_ENTRY_ANIMATED,
+                  .tag = reinterpret_cast<uintptr_t>(params),
+                  .return_address = reinterpret_cast<uintptr_t>(__builtin_return_address(0))};
+  const uintptr_t result = original(node, params, place, first, second, third, flag);
+  light_caller = {};
+  return result;
+}
+
+// ROW_LIGHT_ID: the submit by definition (tag: the definition's number, a dword), as the animated one.
+static ATTILA64_GAME_CALL uintptr_t LightDefinitionEntry(uint8_t* node, uintptr_t definition, const float* place,
+                                                         float first, float second, uintptr_t flag) {
+  const auto original = reinterpret_cast<LightDefinitionFn>(originals[LABEL_LIGHT_DEFINITION_ENTRY]);
+  LogFirstCall(LABEL_LIGHT_DEFINITION_ENTRY);
+  if ((block.hooks_wanted.load(std::memory_order_relaxed) & RowBit(ROW_LIGHT_ID)) == 0
+      || light_caller.entry != LIGHT_ENTRY_PLAIN) {
+    [[clang::musttail]] return original(node, definition, place, first, second, flag);
+  }
+  light_caller = {.entry = LIGHT_ENTRY_DEFINITION,
+                  .tag = static_cast<uint32_t>(definition),
+                  .return_address = reinterpret_cast<uintptr_t>(__builtin_return_address(0))};
+  const uintptr_t result = original(node, definition, place, first, second, flag);
+  light_caller = {};
+  return result;
+}
+
 // Each hook site's hook and each mid-function site's handler, by SiteLabel; a patch site has none (patcher_test checks
 // that each label holds its own).
 static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
@@ -1928,6 +2132,10 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[LABEL_PARTICLE_EPOCH] = reinterpret_cast<void*>(&ParticleEpochEntry);
   hooks[LABEL_PARTICLE_SUM] = reinterpret_cast<void*>(&ParticleSumEntry);
   hooks[LABEL_RIGID_WRITE_ENTRY] = reinterpret_cast<void*>(&RigidWriteEntry);
+  hooks[LABEL_LIGHT_FRAME_ENTRY] = reinterpret_cast<void*>(&LightFrameEntry);
+  hooks[LABEL_LIGHT_PLAIN_ENTRY] = reinterpret_cast<void*>(&LightPlainEntry);
+  hooks[LABEL_LIGHT_ANIMATED_ENTRY] = reinterpret_cast<void*>(&LightAnimatedEntry);
+  hooks[LABEL_LIGHT_DEFINITION_ENTRY] = reinterpret_cast<void*>(&LightDefinitionEntry);
   return hooks;
 }();
 // Each mid-function site's gate: its handler is called only while a bit of `mask` is set in *word (the sprite site's
