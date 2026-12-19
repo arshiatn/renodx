@@ -1,0 +1,547 @@
+// The ray tracing core's state on a D3D11 device with ReShade's command list mocked (S07, 12-19); each part fails on the
+// code before it:
+// 1. Reflections (R-2340a M1): the game's compute shader, t0-t1, u0-u1 and b0 are bound when the guides are written again
+//    and after the request, which the helper refuses here (before: ours stayed bound).
+// 2. The drawn list full (S6): MarkDrawn past RT_DRAWN meshes writes one line, whatever the frames (before: none).
+// 3. The helper's ray tracing started again (R-330): the status line is due again; CONTROL: not after an idle release.
+// 4. The lock order (N2): the sun draw asks the rays' mask without the screen-space shadows' lock, and the ambient draw
+//    waits for that lock without the rays' (before: each held its own and took the other's).
+// 5. A cut-out texture let go (N12): a new texture at its address is not cut out (before: it was); CONTROL: the noted one
+//    is, and not after a loading screen.
+// 6. The rows (N4, NR5, N3 of the joined review): Sprite Soldier and Far Tree Shadows on by default where tested, their
+//    saved zeros cleared once; CONTROL: off where not tested. Check AO Guides only with a host that writes the guides.
+// 7. The Light Bounce's passes (sh_s1a R1): kept over a new size, made again with Directional Light Bounce.
+// 8. The rays' AO (ATN: in place of the game's): the pass's target is the rays', not the product, also the frame after a
+//    trace; two frames after it the game's AO stays and AmbientReplacedNow is false (before: 30 frames without any AO).
+// 9. A sun shader whose constant buffer has 104 registers (N5: the size token reads as dcl_temps) patches to a shader
+//    that is made, its registers in its dcl_temps.
+// tests.exe
+#define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
+
+#include <windows.h>
+#include <d3d11_4.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+#include <deps/imgui/imgui.h>
+#include <include/reshade.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "../tw_device.hpp"
+#include "src/games/twattila/rt_scene.hpp"
+#include "src/games/twattila/graphics_page.hpp"
+#include "test/tw_particle_history/mock_reshade.hpp"
+
+using Microsoft::WRL::ComPtr;
+namespace core = twattila::rt_scene;
+namespace sss = twattila::screen_space_shadows;
+namespace bounce = twattila::light_bounce;
+namespace bridge_api = twattila::dlaa_bridge;
+namespace page = twattila::graphics_page;
+namespace action = renodx::utils::command_action;
+using Setting = renodx::utils::settings::Setting;
+
+#define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (false)
+
+extern "C" __declspec(dllexport) const char* const NAME = "Ray tracing state test";
+static std::vector<std::string> log_lines;
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { log_lines.emplace_back(message); }
+static std::map<std::pair<std::string, std::string>, std::string> config;
+extern "C" __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char* section, const char* key, char* value, size_t* size) {
+  const auto found = config.find({section, key});
+  if (found == config.end()) {
+    *size = 0;
+    return false;
+  }
+  const size_t length = std::min(found->second.size(), (value != nullptr && *size > 0) ? *size - 1 : size_t{0});
+  if (value != nullptr && *size > 0) {
+    std::memcpy(value, found->second.data(), length);
+    value[length] = '\0';
+  }
+  *size = (value != nullptr) ? length : found->second.size() + 1;
+  return true;
+}
+extern "C" __declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char* section, const char* key, const char* value) {
+  if (value == nullptr) {
+    config.erase({section, key});
+  } else {
+    config[{section, key}] = value;
+  }
+}
+
+static size_t Lines(const char* text) {
+  return static_cast<size_t>(std::ranges::count_if(log_lines, [&](const std::string& line) { return line.find(text) != std::string::npos; }));
+}
+
+static ComPtr<ID3DBlob> Compile(const char* source, const char* target) {
+  ComPtr<ID3DBlob> code;
+  ComPtr<ID3DBlob> errors;
+  if (FAILED(D3DCompile(source, std::strlen(source), nullptr, nullptr, nullptr, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
+    std::printf("%s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no compiler message");
+    return {};
+  }
+  return code;
+}
+
+// The render and the bridge here: 64 x 64.
+constexpr UINT SIDE = 64;
+
+static bridge_api::Texture MakeTexture(ID3D11Device* device, DXGI_FORMAT format, float value = 0.f) {
+  const std::vector<float> texels(size_t{SIDE} * SIDE * 4, value);
+  const D3D11_TEXTURE2D_DESC desc = {SIDE, SIDE, 1, 1, format, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0, 0};
+  const D3D11_SUBRESOURCE_DATA init = {texels.data(), SIDE * 16, 0};
+  const bool filled = (format == DXGI_FORMAT_R32_FLOAT || format == DXGI_FORMAT_R32G32B32A32_FLOAT);
+  bridge_api::Texture made;
+  if (FAILED(device->CreateTexture2D(&desc, (filled ? &init : nullptr), &made.texture))) return {};
+  device->CreateShaderResourceView(made.texture.Get(), nullptr, &made.srv);
+  device->CreateUnorderedAccessView(made.texture.Get(), nullptr, &made.uav);
+  return made;
+}
+
+// The compute bindings Reflections uses, by address.
+struct Bound {
+  std::array<void*, 6> objects = {};
+  bool operator==(const Bound&) const = default;
+};
+
+static Bound ComputeBound(ID3D11DeviceContext* context) {
+  ComPtr<ID3D11ComputeShader> shader;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> views;
+  std::array<ComPtr<ID3D11UnorderedAccessView>, 2> uavs;
+  ComPtr<ID3D11Buffer> constants;
+  context->CSGetShader(shader.GetAddressOf(), nullptr, nullptr);
+  context->CSGetConstantBuffers(0, 1, constants.GetAddressOf());
+  for (UINT slot = 0; slot < 2; ++slot) {
+    context->CSGetShaderResources(slot, 1, views[slot].GetAddressOf());
+    context->CSGetUnorderedAccessViews(slot, 1, uavs[slot].GetAddressOf());
+  }
+  return {{shader.Get(), views[0].Get(), views[1].Get(), uavs[0].Get(), uavs[1].Get(), constants.Get()}};
+}
+
+static Bound bound_at_guides;
+static uint32_t guides_rewritten = 0;
+
+// Whether `mutex` is free for another thread.
+template <typename Mutex>
+static bool Free(Mutex* mutex) {
+  bool taken = false;
+  std::thread([&] {
+    taken = mutex->try_lock();
+    if (taken) mutex->unlock();
+  }).join();
+  return taken;
+}
+
+static uint32_t rays_asked = 0;
+static bool free_at_rays = false;
+
+int main() {
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> immediate;
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &immediate)));
+  mock::Device game_device;
+  game_device.native = device;
+  mock::CommandList cmd_list;
+  cmd_list.owner = &game_device;
+  cmd_list.native = immediate;
+  action::CommandContext<action::DrawArguments> draw = {.cmd_list = &cmd_list, .arguments = {.vertex_count = 3, .instance_count = 1}};
+
+  auto& runtime = core::internal::runtime;
+  auto& bridge = bridge_api::bridge;
+  const auto shared = std::make_unique<bridge_api::Shared>();
+  core::internal::host.guides_written = [] { return true; };
+  core::internal::host.render_size = [] { return std::array<UINT, 2>{SIDE, SIDE}; };
+  core::internal::host.camera = [](ID3D11Buffer*, core::Camera*) { return false; };
+  {
+    const std::unique_lock lock(runtime.mutex);
+    CHECK(core::internal::PrepareDevice(device.Get()));
+  }
+  core::internal::active.store(true);
+  bridge.width = SIDE;
+  bridge.height = SIDE;
+
+  // 1. The game's compute bindings round Reflections.
+  {
+    const auto game_code = Compile("RWTexture2D<float4> a : register(u0); RWTexture2D<float4> b : register(u1); Texture2D<float4> c : register(t0);\n"
+                                   "Texture2D<float4> d : register(t1); cbuffer e : register(b0) { float4 f; }\n"
+                                   "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) { a[id.xy] = c[id.xy] + f; b[id.xy] = d[id.xy]; }",
+                                   "cs_5_0");
+    const auto copy_code = Compile("Texture2D<float4> c : register(t0); RWTexture2D<float3> a : register(u0); cbuffer e : register(b0) { uint4 f; }\n"
+                                   "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) { if (all(id.xy < f.xy)) a[id.xy] = c[id.xy].rgb; }",
+                                   "cs_5_0");
+    CHECK(game_code && copy_code);
+    ComPtr<ID3D11ComputeShader> game_shader;
+    CHECK(SUCCEEDED(device->CreateComputeShader(game_code->GetBufferPointer(), game_code->GetBufferSize(), nullptr, &game_shader)));
+    const std::array game_textures = {MakeTexture(device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT), MakeTexture(device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT),
+                                      MakeTexture(device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT), MakeTexture(device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT)};
+    const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    ComPtr<ID3D11Buffer> game_constants;
+    CHECK(SUCCEEDED(device->CreateBuffer(&constants_desc, nullptr, &game_constants)));
+    const D3D11_TEXTURE2D_DESC depth_desc = {SIDE, SIDE, 1, 1, DXGI_FORMAT_R32_TYPELESS, {1, 0}, D3D11_USAGE_DEFAULT,
+                                             D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_DEPTH_STENCIL, 0, 0};
+    D3D11_SHADER_RESOURCE_VIEW_DESC depth_view_desc = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D};
+    depth_view_desc.Texture2D.MipLevels = 1;
+    ComPtr<ID3D11Texture2D> depth;
+    ComPtr<ID3D11ShaderResourceView> depth_view;
+    CHECK(SUCCEEDED(device->CreateTexture2D(&depth_desc, nullptr, &depth)));
+    CHECK(SUCCEEDED(device->CreateShaderResourceView(depth.Get(), &depth_view_desc, &depth_view)));
+    const auto light = MakeTexture(device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
+    bridge.rt_positions = MakeTexture(device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT);
+    bridge.rt_sun = MakeTexture(device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT);
+    bridge.rt_light = MakeTexture(device.Get(), DXGI_FORMAT_R11G11B10_FLOAT);
+    bridge.rt_reflection = MakeTexture(device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
+    CHECK(bridge.rt_positions.uav && bridge.rt_sun.uav && bridge.rt_light.uav && bridge.rt_reflection.texture && light.srv);
+    core::internal::host.light_copy = {static_cast<const uint8_t*>(copy_code->GetBufferPointer()), copy_code->GetBufferSize()};
+    core::internal::host.rewrite_guides = [](ID3D11DeviceContext* native) {
+      bound_at_guides = ComputeBound(native);
+      ++guides_rewritten;
+    };
+    {
+      const std::unique_lock lock(runtime.mutex);
+      runtime.settings = {};
+      runtime.settings.reflections = true;
+      runtime.settings.water_reflections = true;
+      runtime.frame = 10;
+      runtime.traced_frame = 10;
+      runtime.traced_size = {SIDE, SIDE};
+      runtime.positions.size[0] = SIDE;
+      runtime.positions.size[1] = SIDE;
+    }
+    bridge.failed = true;  // every request refused
+    immediate->CSSetShader(game_shader.Get(), nullptr, 0);
+    const std::array<ID3D11ShaderResourceView*, 2> views = {game_textures[0].srv.Get(), game_textures[1].srv.Get()};
+    const std::array<ID3D11UnorderedAccessView*, 2> uavs = {game_textures[2].uav.Get(), game_textures[3].uav.Get()};
+    immediate->CSSetShaderResources(0, 2, views.data());
+    immediate->CSSetUnorderedAccessViews(0, 2, uavs.data(), nullptr);
+    immediate->CSSetConstantBuffers(0, 1, game_constants.GetAddressOf());
+    const Bound game = ComputeBound(immediate.Get());
+    CHECK(std::ranges::none_of(game.objects, [](const void* object) { return object == nullptr; }));
+    const auto traced = core::Reflections(immediate.Get(), depth_view.Get(), light.srv.Get());
+    CHECK(traced[0] == nullptr && traced[1] == nullptr);
+    CHECK(guides_rewritten == 1);
+    const Bound after = ComputeBound(immediate.Get());
+    std::printf("1 the game's compute bindings: %s at the guides, %s after a refused request\n", (bound_at_guides == game) ? "back" : "OURS",
+                (after == game) ? "back" : "OURS");
+    CHECK(bound_at_guides == game && after == game);
+    immediate->ClearState();
+    const std::unique_lock lock(runtime.mutex);
+    runtime.settings = {};
+  }
+
+  // 2. More meshes than the helper is told of.
+  {
+    {
+      const std::unique_lock lock(runtime.mutex);
+      for (uint64_t key = 1; key <= 4; ++key) runtime.known[key] = {};
+      runtime.drawn.assign(bridge_api::RT_DRAWN - 1, 99u);
+    }
+    for (uint64_t frame = 20; frame < 23; ++frame) {
+      {
+        const std::unique_lock lock(runtime.mutex);
+        runtime.frame = frame;
+      }
+      for (uint64_t key = 1; key <= 4; ++key) CHECK(core::MarkDrawn(key));
+    }
+    const size_t lines = Lines("meshes drawn in one frame");
+    std::printf("2 the drawn list at %zu of %u, lines %zu\n", runtime.drawn.size(), bridge_api::RT_DRAWN, lines);
+    CHECK(runtime.drawn.size() == bridge_api::RT_DRAWN && lines == 1);
+    const std::unique_lock lock(runtime.mutex);
+    runtime.drawn.clear();
+    runtime.known.clear();
+  }
+
+  // 3. The helper's ray tracing started again.
+  {
+    bridge.shared = shared.get();
+    core::Settings settings;
+    settings.sun_shadows = true;
+    core::Update(settings);
+    const auto status_due = [&](uint64_t last_trace) {
+      {
+        const std::unique_lock lock(runtime.mutex);
+        runtime.status_log_time = 0;
+        runtime.status_line_without_helper = false;
+        runtime.traced_tick = last_trace;
+      }
+      ++shared->rt_device;
+      core::Update(settings);
+      return runtime.status_log_time > GetTickCount64();
+    };
+    const bool restarted = status_due(GetTickCount64());
+    const bool idle = status_due(GetTickCount64() - core::internal::HELPER_IDLE_RELEASE_MS - 1000);
+    std::printf("3 the status line due again: %d after a restart, %d after an idle release\n", restarted ? 1 : 0, idle ? 1 : 0);
+    CHECK(restarted && !idle);
+    CHECK(Lines("the helper started again") == 1);
+  }
+
+  // 4. The two modules' locks.
+  {
+    constexpr uint32_t SUN_SHADER = 0x5EED0001;
+    const bounce::SunDraw sun_draw = {.shader_hash = SUN_SHADER};
+    const auto depth = MakeTexture(device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, 0.5f);
+    {
+      const std::unique_lock lock(sss::internal::runtime.mutex);
+      sss::internal::runtime.patched[SUN_SHADER] = {1};
+      sss::internal::runtime.display_width = SIDE;
+      sss::internal::runtime.display_height = SIDE;
+    }
+    sss::internal::extra_occlusion = [](ID3D11DeviceContext*, ID3D11ShaderResourceView*) -> ID3D11ShaderResourceView* {
+      ++rays_asked;
+      free_at_rays = Free(&sss::internal::runtime.mutex);
+      return nullptr;
+    };
+    immediate->PSSetShaderResources(sun_draw.gbuffer_slot + 3, 1, depth.srv.GetAddressOf());
+    draw.callback_data = &sun_draw;
+    sss::OnSunDraw.template operator()<bounce::SunDraw>(draw);
+    CHECK(rays_asked == 1);
+
+    {
+      const std::unique_lock lock(runtime.mutex);
+      runtime.paths_replace = true;
+    }
+    bool free_at_shadows = false;
+    {
+      std::unique_lock held(sss::internal::runtime.mutex);
+      std::thread ambient([&] { core::OnPathAmbientDraw.template operator()<bounce::SunDraw>(draw); });
+      std::this_thread::sleep_for(std::chrono::milliseconds(300));
+      free_at_shadows = runtime.mutex.try_lock();
+      if (free_at_shadows) runtime.mutex.unlock();
+      held.unlock();
+      ambient.join();
+    }
+    std::printf("4 the other module asked without the own lock: %d by the sun draw, %d by the ambient draw\n", free_at_rays ? 1 : 0, free_at_shadows ? 1 : 0);
+    CHECK(free_at_rays && free_at_shadows);
+    sss::internal::extra_occlusion = nullptr;
+    draw.callback_data = nullptr;
+    immediate->ClearState();
+    const std::unique_lock lock(runtime.mutex);
+    runtime.paths_replace = false;
+  }
+
+  // 5. The shadow pass's cut-out textures.
+  {
+    const D3D11_TEXTURE2D_DESC desc = {4, 4, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    const auto note = [&](ID3D11Texture2D* texture) {
+      ComPtr<ID3D11ShaderResourceView> view;
+      device->CreateShaderResourceView(texture, nullptr, &view);
+      immediate->PSSetShaderResources(0, 1, view.GetAddressOf());
+      core::OnCutOutShadowDraw(draw);
+      ID3D11ShaderResourceView* const none = nullptr;
+      immediate->PSSetShaderResources(0, 1, &none);
+    };
+    ComPtr<ID3D11Texture2D> texture;
+    CHECK(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &texture)));
+    CHECK(!core::internal::CutOutTexture(texture.Get()));
+    note(texture.Get());
+    CHECK(core::internal::CutOutTexture(texture.Get()));
+    {
+      const std::unique_lock lock(runtime.mutex);
+      core::internal::ForgetScene();
+    }
+    CHECK(!core::internal::CutOutTexture(texture.Get()));
+    // Let go: new textures until one takes its address.
+    uint32_t reused = 0;
+    uint32_t cut_out = 0;
+    for (uint32_t round = 0; round < 64; ++round) {
+      CHECK(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, texture.ReleaseAndGetAddressOf())));
+      note(texture.Get());
+      const ID3D11Texture2D* const address = texture.Get();
+      texture.Reset();
+      immediate->ClearState();
+      immediate->Flush();
+      std::vector<ComPtr<ID3D11Texture2D>> later(16);
+      for (auto& next : later) {
+        CHECK(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &next)));
+        if (next.Get() != address) continue;
+        ++reused;
+        cut_out += (core::internal::CutOutTexture(next.Get()) ? 1 : 0);
+      }
+    }
+    std::printf("5 a cut-out texture's address taken by a new texture %u times, taken for cut out %u times\n", reused, cut_out);
+    CHECK(reused != 0 && cut_out == 0);
+  }
+
+  // 6. The rows.
+  {
+    const auto rows = [](page::Bindings bindings) {
+      static twattila::feature_settings::AaSliders aa = {};
+      static twattila::feature_settings::SssSliders shadows = {};
+      static core::Sliders rt = {};
+      static float ssao_mode = 1.f;
+      static float strength = 1.f;
+      static float hierarchical = 0.f;
+      std::vector<Setting*> settings;
+      twattila::feature_settings::AppendSss(&settings, &shadows);
+      twattila::feature_settings::AppendAa(&settings, &aa, true, true);
+      core::AppendSettings(&settings, &rt, &aa, true, true, twattila::feature_settings::AA_SECTION, &strength);
+      bindings.aa = &aa;
+      bindings.sss = &shadows;
+      bindings.rt = &rt;
+      bindings.ssao_mode = &ssao_mode;
+      bindings.light_bounce_strength = &strength;
+      bindings.ssr_hierarchical = &hierarchical;
+      bindings.every_row = false;
+      page::Apply(&settings, bindings);
+      return settings;
+    };
+    const auto default_of = [](const std::vector<Setting*>& settings, const char* key) {
+      const auto found = std::ranges::find_if(settings, [&](const Setting* setting) { return setting->key == key; });
+      return found == settings.end() ? -1.f : (*found)->default_value;
+    };
+    const std::string preset = renodx::utils::settings::global_name + "-preset1";
+    config[{preset, "RayTracedSpriteShadows"}] = "0";
+    config[{preset, "RayTracedFarTreeShadows"}] = "0";
+    const auto tested = rows({});
+    const bool cleared = !config.contains({preset, "RayTracedSpriteShadows"}) && !config.contains({preset, "RayTracedFarTreeShadows"});
+    config[{preset, "RayTracedSpriteShadows"}] = "0";
+    rows({});
+    const bool kept = config.contains({preset, "RayTracedSpriteShadows"});
+    const auto untested = rows({.far_cards_tested = false});
+    const std::array defaults = {default_of(tested, "RayTracedSpriteShadows"), default_of(tested, "RayTracedFarTreeShadows"),
+                                 default_of(untested, "RayTracedSpriteShadows"), default_of(untested, "RayTracedFarTreeShadows")};
+    std::printf("6 Sprite Soldier / Far Tree Shadows' default: %g / %g tested, %g / %g not; the old zeros %s once, a later one %s\n", defaults[0],
+                defaults[1], defaults[2], defaults[3], cleared ? "cleared" : "LEFT", kept ? "kept" : "CLEARED");
+    CHECK(defaults == (std::array{1.f, 1.f, 0.f, 0.f}) && cleared && kept);
+
+    core::Sliders sliders;
+    twattila::feature_settings::AaSliders aa = {};
+    std::vector<Setting*> own;
+    core::AppendSettings(&own, &sliders, &aa, false, true);
+    const auto check = std::ranges::find_if(own, [](const Setting* setting) { return setting->label == "Check AO Guides (One Frame)"; });
+    CHECK(check != own.end() && (*check)->is_visible);
+    core::internal::host.trace_guides = nullptr;
+    const bool without = (*check)->is_visible();
+    core::internal::host.trace_guides = [](ID3D11DeviceContext*, ID3D11ShaderResourceView*) {};
+    const bool with = (*check)->is_visible();
+    core::internal::host.trace_guides = nullptr;
+    std::printf("6 Check AO Guides shown: %d without the host's guides, %d with; the sliders' start %g / %g, their rows' default\n", without ? 1 : 0,
+                with ? 1 : 0, sliders.sprite_shadows, sliders.far_tree_shadows);
+    CHECK(!without && with);
+    CHECK(default_of(own, "RayTracedSpriteShadows") == sliders.sprite_shadows && default_of(own, "RayTracedFarTreeShadows") == sliders.far_tree_shadows);
+  }
+
+  // 7. The Light Bounce's passes.
+  {
+    auto& objects = bounce::internal::runtime.objects;
+    D3D11_TEXTURE2D_DESC light = {SIDE, SIDE, 1, 1, DXGI_FORMAT_R11G11B10_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    const auto prepare = [&](bool directional) { return bounce::internal::Prepare(immediate.Get(), device.Get(), light, light.Format, 2, directional); };
+    const auto passes = [&] {
+      return std::array<ComPtr<ID3D11PixelShader>, 8>{objects.prepare, objects.prepare_msaa, objects.trace,      objects.resolve,
+                                                      objects.denoise, objects.apply,        objects.apply_msaa, objects.apply_msaa_pixel};
+    };
+    CHECK(prepare(false));
+    const auto first = passes();
+    light.Width = SIDE * 2;
+    CHECK(prepare(false));
+    const bool kept = passes() == first && objects.light_desc.Width == SIDE * 2;
+    CHECK(prepare(true));
+    const auto directional = passes();
+    const bool made_again = directional[0] != first[0] && directional[4] != first[4];
+    std::printf("7 the Light Bounce's passes: %s over a new size, %s with Directional Light Bounce\n", kept ? "kept" : "MADE AGAIN",
+                made_again ? "made again" : "KEPT");
+    CHECK(kept && made_again);
+  }
+
+  // 8. The rays' AO over the pass's target.
+  {
+    const D3D11_TEXTURE2D_DESC desc = {SIDE, SIDE, 1, 1, DXGI_FORMAT_R8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+    D3D11_TEXTURE2D_DESC staging_desc = desc;
+    staging_desc.Usage = D3D11_USAGE_STAGING;
+    staging_desc.BindFlags = 0;
+    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> target;
+    ComPtr<ID3D11RenderTargetView> target_view;
+    ComPtr<ID3D11Texture2D> staging;
+    CHECK(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target)));
+    CHECK(SUCCEEDED(device->CreateRenderTargetView(target.Get(), nullptr, &target_view)));
+    CHECK(SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, &staging)));
+    bridge.rt_ambient = MakeTexture(device.Get(), DXGI_FORMAT_R32_FLOAT, 0.5f);
+    CHECK(bridge.rt_ambient.srv);
+    const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(SIDE), static_cast<float>(SIDE), 0.f, 1.f};
+    // The target after the pass's hook: cleared to 0.4 (the game's AO), the rays' 0.5 traced `age` frames ago.
+    const auto after_pass = [&](uint64_t age) {
+      {
+        const std::unique_lock lock(runtime.mutex);
+        runtime.settings = {};
+        runtime.settings.ambient_occlusion = true;
+        runtime.frame = 100;
+        runtime.traced_frame = 100 - age;
+        runtime.traced_size = {SIDE, SIDE};
+        runtime.objects.traced_ambient = bridge.rt_ambient.srv;
+      }
+      constexpr std::array<float, 4> GAME_AO = {0.4f, 0.4f, 0.4f, 0.4f};
+      immediate->ClearRenderTargetView(target_view.Get(), GAME_AO.data());
+      immediate->OMSetRenderTargets(1, target_view.GetAddressOf(), nullptr);
+      immediate->RSSetViewports(1, &viewport);
+      const auto result = core::OnAmbientOcclusionDraw.template operator()<void>(draw);
+      if (result.post_callback != nullptr) result.post_callback(draw, result.post_data);
+      immediate->CopyResource(staging.Get(), target.Get());
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      if (FAILED(immediate->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return -1.f;
+      const float red = static_cast<float>(static_cast<const uint8_t*>(mapped.pData)[(size_t{SIDE} / 2 * mapped.RowPitch) + (SIDE / 2)]) / 255.f;
+      immediate->Unmap(staging.Get(), 0);
+      return red;
+    };
+    const std::array ao = {after_pass(0), after_pass(1), after_pass(2)};
+    const bool replaced_late = core::internal::AmbientReplacedNow();
+    std::printf("8 the game's AO 0.4, the rays' 0.5: the target %.3f in the trace's frame, %.3f the next, %.3f two later (AmbientReplacedNow %d there)\n",
+                ao[0], ao[1], ao[2], replaced_late ? 1 : 0);
+    const auto near_to = [](float value, float expected) { return std::abs(value - expected) < 0.003f; };
+    CHECK(near_to(ao[0], 0.5f) && near_to(ao[1], 0.5f) && near_to(ao[2], 0.4f) && !replaced_late);
+    immediate->ClearState();
+  }
+
+  // 9. A sun shader with 104 constant registers.
+  {
+    const auto code = Compile("cbuffer lighting_VS_PS : register(b2) { float4 lighting[104]; }\n"
+                              "Texture2D<float> t_shadow : register(t4);\n"
+                              "float4 main(float4 position : SV_Position) : SV_Target {\n"
+                              "  const float shadow = t_shadow.Load(int3(position.xy, 0));\n"
+                              "  return float4(lighting[1].rgb * shadow + lighting[103].rgb, 1.f);\n"
+                              "}",
+                              "ps_5_0");
+    CHECK(code);
+    const auto patched = sss::internal::Patch({static_cast<const uint8_t*>(code->GetBufferPointer()), code->GetBufferSize()});
+    CHECK(!patched.empty());
+    ComPtr<ID3DBlob> listing;
+    CHECK(SUCCEEDED(D3DDisassemble(patched.data(), patched.size(), 0, nullptr, &listing)));
+    const std::string text(static_cast<const char*>(listing->GetBufferPointer()), listing->GetBufferSize());
+    const size_t declared_at = text.find("dcl_temps ");
+    CHECK(declared_at != std::string::npos && text.find("[104]") != std::string::npos);
+    const int declared = std::atoi(text.c_str() + declared_at + 10);
+    int highest = 0;
+    for (size_t at = text.find(" r"); at != std::string::npos; at = text.find(" r", at + 1)) {
+      if (std::isdigit(static_cast<unsigned char>(text[at + 2])) != 0) highest = std::max(highest, std::atoi(text.c_str() + at + 2));
+    }
+    ComPtr<ID3D11PixelShader> shader;
+    const HRESULT made = device->CreatePixelShader(patched.data(), patched.size(), nullptr, &shader);
+    std::printf("9 a 104-register sun shader patched: dcl_temps %d, the highest register r%d, made 0x%08lX\n", declared, highest,
+                static_cast<unsigned long>(made));
+    CHECK(highest < declared && SUCCEEDED(made));
+  }
+
+  // Nothing of the test's left for the modules' statics to let go after the device.
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.objects = {};
+  }
+  bounce::internal::runtime.objects = {};
+  bridge.shared = nullptr;
+  for (auto* texture : {&bridge.rt_positions, &bridge.rt_sun, &bridge.rt_light, &bridge.rt_reflection, &bridge.rt_ambient}) *texture = {};
+  std::printf("tw_rt_state: ok\n");
+  return 0;
+}
