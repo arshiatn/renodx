@@ -59,6 +59,7 @@
 #include "../twattila/graphics_page.hpp"
 #include "../twattila/lighting_settings.hpp"
 #include "../twattila/pass_timing.hpp"
+#include "../twattila/rt_core.hpp"
 
 // The former DLSS add-on (renodx-expeditionsrome_dlss.addon64, one add-on with the HDR part since the UE4 merge round):
 // DLAA / DLSS (with Ray Reconstruction), FSR or XeSS at Unreal's TAA, frame generation and the ray tracing, all through
@@ -1305,6 +1306,7 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     const auto& rays = ray_tracing_settings;
     const bool any_rays = ray_tracing_installed
                           && (rays.sun_shadows || rays.ambient_occlusion || rays.light_bounce || rays.reflections || rays.specular_occlusion);
+    const bool ray_reconstruction = any_rays && aa.ray_reconstruction;
     std::array<uint32_t, 2> size;
     {
       const std::shared_lock lock(state.mutex);
@@ -1315,13 +1317,17 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
         .guides = ray_tracing_installed && (rays.reflections || rays.specular_occlusion || rays.path_tracing),
         .reflections = ray_tracing_installed && (rays.reflections || rays.specular_occlusion),
         .upscaler = upscaling ? requested_upscaler.load() + 1 : 0u,
-        .ray_reconstruction = (any_rays && aa.ray_reconstruction) ? aa.ray_reconstruction_preset + 1 : 0u,
+        .ray_reconstruction = ray_reconstruction ? aa.ray_reconstruction_preset + 1 : 0u,
         .reflection_distance_hint = aa.reflection_distance_hint,
         .frame_format = twattila::frame_generation::Format(),
         .frame_backend = aa.frame_backend,
         .width = size[0],
         .height = size[1],
     });
+    // The ray-traced Light Bounce per pixel on the request SetUse gets.
+    if (twattila::rt_scene::RayTracedLightBouncePerPixel(ray_reconstruction)) {
+      ray_tracing_settings.light_bounce_resolution = 0.f;
+    }
   }
   if (ray_tracing_installed) expeditionsrome::dlss::ray_tracing::Update(ray_tracing_settings, ray_traced_bounce_strength);
   const auto mode = requested_mode.load();

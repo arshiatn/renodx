@@ -22,11 +22,17 @@ cbuffer Paths : register(b3) {
   uint path_samples;
   float bounce_range;      // metres
   float reflection_range;  // metres (specular occlusion's reach)
-  float sky_range;         // metres: what blocks Path-Traced Ambient's sky (the AO's reach, as Ray-Traced AO)
+  float sky_range;         // metres: what blocks Path-Traced Ambient's sky (the AO's reach, as Ray-Traced AO); the reflections'
+                           // request with Reflection Reuse from ReSTIR GI: the reservoirs' reach (rt_d3d12.hpp reuse_reach_)
   uint previous_square_root;  // 1: last frame's colour holds the light's square root (rt_path.hlsli PreviousLight)
   uint previous_positions_slice;  // last frame's positions' slice of previous_positions (rt_path.hlsli)
   uint lights_in_bounce;          // Torch and Fire Light in the Light Bounce: LIGHTS_* below (rt_path.hlsli, rt_lights)
   uint reuse_tests;               // ReSTIR GI's test switches, REUSE_TEST_* (rt_reuse_bits.h; Balanced ReSTIR Light's kept light too; 0: none)
+// SHaRC's scene scale (rt_sharc.hlsli, a paths request's): declared only where read, so the other shaders' bytes stay
+// as they were; the probe builds keep its place before probe_mode (rt_d3d12.hpp PathConstants).
+#if defined(SHARC) || defined(PATH_PROBE)
+  float sharc_scene_scale;
+#endif
 #if defined(PATH_PROBE)
   uint probe_mode;  // RENODX_TW_PATH_PROBE (tests): rt_path.hlsli ProbeTexel's mode, its rays a texel << 8
 #endif
@@ -38,6 +44,14 @@ static const uint LIGHTS_IN_PATHS = 128u;
 // this frame's (rt_lights' twins write it).
 static const uint LIGHTS_REGIR = 512u;
 static const uint LIGHTS_TORCH_IRRADIANCE = 1024u;
+// A paths or reflections request's (every build; path_flags has no free bit): Sky Light at Path End (dlaa_bridge.h
+// RT_PATH_TAIL_SKY; rt_path.hlsli PathRadiance's tail).
+static const uint LIGHTS_TAIL_SKY = 2048u;
+// A paths request's (every build): Short Ray Light Fix (dlaa_bridge.h RT_PATH_SHORT_RANGE; rt_path.hlsli SHORT_RANGE_ASKED).
+static const uint LIGHTS_SHORT_RANGE = 4096u;
+// A paths request's (every build): Ray Reconstruction denoises it (dlaa_bridge.h RT_PATH_RECONSTRUCTED; rt_path.hlsli
+// the Own Sky Rays' white form, R-1819 C4).
+static const uint LIGHTS_RECONSTRUCTED = 8192u;
 #if defined(TORCHES_IN_BOUNCE)
 // lights_in_bounce in the TORCHES_IN_BOUNCE builds: its mode (bits 0-1: 1
 // a local light's sample a bounce texel, its light in the bounce; 2 the bounce only theirs, a measurement; 3 Torch and

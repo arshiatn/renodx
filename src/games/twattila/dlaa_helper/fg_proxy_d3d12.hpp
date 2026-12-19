@@ -27,6 +27,7 @@
 #include "../dlaa_bridge.h"
 #include "./fg_d3d12.hpp"
 #include "./gpu_completion.hpp"
+#include "./rr_d3d12.hpp"
 // AMD's FSR SDK (build.ps1 adds it when build\downloads\fsr holds it): loaded at run time, amd_fidelityfx_loader_dx12.dll
 // and amd_fidelityfx_framegeneration_dx12.dll next to the helper. Its Kits\FidelityFX\docs\license.md names these headers
 // and its signedbin DLLs under MIT (the files it does not name: AMD's binary-only licence); it ships with the DLLs.
@@ -63,10 +64,18 @@ class ProxyFrameGeneration12 {
     if (failed_) return false;
     if (device_) return true;
     backend_ = backend;
-    // Not for good: Windows refuses a process new devices for a while after GPU resets (tried again at the next set).
+    // Not for good: no new device is made in this process while anything holds a removed one (tried again each second
+    // and at the next set). A device of its own, not D3D12CreateDevice's process singleton (ray tracing's without the
+    // Agility SDK): after a GPU reset that singleton came back removed, its queue failed and Auto refused FSR / XeSS
+    // for the session (plan L1570). One handed back removed (MakeOwnDevice's D3D12CreateDevice fallback) is let go.
     ComPtr<ID3D12Device> device;
-    if (const HRESULT made = D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device.GetAddressOf())); FAILED(made)) {
+    if (const HRESULT made = MakeOwnDevice(adapter, &device); FAILED(made)) {
       status_ = std::format("Frame generation: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
+      return false;
+    }
+    if (const HRESULT removed = device->GetDeviceRemovedReason(); FAILED(removed)) {
+      status_ = std::format("Frame generation: the D3D12 device made on the game's GPU was already removed (0x{:08X})",
+                            static_cast<uint32_t>(removed));
       return false;
     }
     const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};

@@ -41,6 +41,11 @@ static const uint DI_NO_SPATIAL = 16u;
 // The DI textures' formats (rt_d3d12.hpp; rt_di_shade.hlsl DiStore): the slm texture R11G11B10_FLOAT, the skinlm one
 // at the next bit; each else R16G16B16A16_FLOAT (dlaa_bridge.h's two).
 static const uint DI_LIGHT_R11G11B10 = 32u;
+// Test switch (RENODX_TW_DI_TEST=128): no boiling filter (rt_di_temporal / rt_di_spatiotemporal; today's reservoirs).
+static const uint DI_NO_BOIL = 128u;
+// RTXDI's boiling filter strength, its default [NV: RTXDI-Library Source\ReSTIRDI.cpp:67-73, on at 0.2]: a reservoir
+// whose weight sum stands above (10 / 0.2 - 9 =) 41 x its 8 x 8 group's mean non-zero one is emptied.
+static const float DI_BOIL_STRENGTH = 0.2f;
 
 // The reservoirs' two arrays (rt_d3d12.hpp DI_RESERVOIR_ARRAYS).
 // ours: two, not the three of RTXDI's ReSTIR DI context (ReSTIRDI.h c_NumReSTIRDIReservoirBuffers; its ReSTIR GI keeps
@@ -100,8 +105,8 @@ bool DiVisible(float3 origin, float3 light_point) {
   // origin (or a NaN distance) gets no ray and keeps its bit (the game's unshadowed light), so DiVisible reads it
   // visible (it read shadowed before pdf_1127, darker than the bits; W4 part 8). Exact for the light's centre (without
   // Ray Reconstruction); under it the disk point from DI's half-float origin, at most ~0.7 mm off (4K census: 0 such
-  // lights). rt_path.hlsli:1787 (Torch and Fire Light in the Light Bounce) reads such a lamp unlit, the opposite rule:
-  // its own box.
+  // lights). rt_path.hlsli ReuseTexel (Torch and Fire Light in the Light Bounce) reads such a lamp lit too (LAMP 1 MM
+  // RULE; CONTROL_LAMP_FLOOR_UNLIT: unlit, as before).
   if (!(light_distance > LIGHT_RAY_FLOOR)) return true;
 #if defined(DI_CONSERVATIVE)
   // Source: RTXDI RtxdiApplicationBridge.md, RAB_GetConservativeVisibility ("conservative visibility can skip
@@ -120,18 +125,14 @@ bool DiVisible(float3 origin, float3 light_point) {
   query.Proceed();
   return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 #else
-  return !Occluded(origin, to_light / light_distance, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE);
+  return !OCCLUDED_KIND_A(origin, to_light / light_distance, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE);
 #endif
 }
 
-// Light `light`'s place in the last trace's list (b4's light_previous; NO_LIGHT: new).
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139 RAB_TranslateLightIndex's current-to-previous map, from
-// b4's light_previous bytes.
+// Light `light`'s place in the last trace's list (NO_LIGHT: new): rt_light_tiles.hlsli LIGHT_PREVIOUS_WORDS / _BYTE.
 uint LightInLastList(uint light) {
-  // Its byte (selected, not indexed).
-  const uint4 words = light_previous[light >> 4u];
-  const uint lane = (light >> 2u) & 3u;
-  return (((lane == 0u) ? words.x : (lane == 1u) ? words.y : (lane == 2u) ? words.z : words.w) >> ((light & 3u) * 8u)) & 0xFFu;
+  LIGHT_PREVIOUS_WORDS(light, words, lane)
+  return LIGHT_PREVIOUS_BYTE(light, words, lane);
 }
 
 // The last trace's lights' places in this one's list (the temporal pass's group builds it: DiCurrentClear, barrier,

@@ -1212,6 +1212,20 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedSwayRange", .section = section, .shown = more_rays, .label = "Swaying Shadows Range"});
     page.Take({.match = "RayTracedOffScreenSway", .section = section, .shown = more_rays, .label = "Off-Screen Sway"});
     page.Take({.match = "RayTracedGrassShadowRange", .section = section, .shown = more_rays, .label = "Grass Shadow Range"});
+    // R-876 fix 1b: only NRD's soft sun shadows search the grass for the nearest blade (greyed elsewhere: nothing to fix).
+    page.Add(new Setting{
+        .key = "RayTracedGrassShadowFix",
+        .binding = &b.rt->grass_shadow_fix,
+        .value_type = SettingValueType::BOOLEAN,
+        .default_value = 1.f,
+        .label = "Grass Shadow Fix (Experimental)",
+        .section = section,
+        .tooltip = "Much faster grass shadows with NRD, nearly the same look.\n"
+                   "Needs Ray Tracing Denoiser NRD (Ray Reconstruction off) and Softness above 0.",
+        .labels = {"Off", "On"},
+        .is_enabled = [b] { return b.rt->denoiser != 0.f && b.rt->sun_softness > 0.f && !(b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f); },
+        .is_visible = more_rays,
+    });
     page.Take({.match = "RayTracedGrassRange", .section = section, .shown = more_rays});
     page.Take({.match = "RayTracedUnitsRange", .section = section, .shown = more_rays, .label = b.texts->units_range_label,
                .tooltip = b.texts->units_range_tooltip});
@@ -1275,8 +1289,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // Global Illumination; without it the rays' rows for it kept hidden (their saved values stay).
   if (!b.has_gi) {
     for (const auto* key : {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "PathTracingBounces",
-                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedReuseLean", "RayTracedReuseNear", "RayTracedReuseBalanced",
-                            "RayTracedBounceHistory"}) {
+                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedReuseLean", "RayTracedReuseNear",
+                            "RayTracedReuseBalanced", "RayTracedBounceHistory"}) {
       page.Keep(key);
     }
   } else {
@@ -1337,10 +1351,23 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .dxr12 = true});
     page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});
+    page.Take({.match = "RayTracedSharcDetail", .section = section, .shown = more_paths, .label = "Radiance Cache Detail", .dxr12 = true});
     page.Take({.match = "RayTracedReuseLean", .section = section, .shown = more_paths});
     page.Take({.match = "RayTracedReuseNear", .section = section, .shown = more_paths});
     page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_paths});
     page.Take({.match = "RayTracedBounceHistory", .section = section, .shown = more_paths});
+    page.Add(new Setting{
+        .key = "RayTracedPathShortRange",
+        .binding = &b.rt->path_short_range,
+        .value_type = SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Short Ray Light Fix (Experimental)",
+        .section = section,
+        .tooltip = "Truer bounce light in narrow gaps and where walls meet the ground. Costs a little.\n"
+                   "Turns Shader Execution Reordering off.",
+        .labels = {"Off", "On"},
+        .is_visible = more_paths,
+    });
     page.Add(EmptyLine(section));
   }
 

@@ -7,8 +7,9 @@
 // each variant's own target, D3D11 WARP), on their inputs: the pixel's G-buffer texels and SSAO sampled and its world
 // position rebuilt as their DXBC does (these lines are the probe's, not the include's), the light from POSITION2 and its
 // colour from POSITION1. Target 0: the light and the alpha the game writes; 1-3: the position and SSAO, the light and
-// the colour as interpolated (the dxc probe's records).
-#include "../../src/games/twattila/tw_point_light.hlsli"
+// the colour as interpolated (the dxc probe's records). W-L1 (designs/d_r1639_1217.md 6.1): the falloff and lowdef from a
+// bridge v38 kind word (kind_decode.hlsli) and its controls' mutants.
+#include "./kind_decode.hlsli"
 
 cbuffer camera_VS_PS : register(b0) {
   float3 camera_position : packoffset(c0);
@@ -27,6 +28,8 @@ cbuffer probe : register(b4) {
   uint probe_low_def;
   uint probe_model;           // TW_POINT_LIGHT_*; 0: probe_models' per pixel
   uint probe_squared_albedo;  // a control: channel 2's rgb squared
+  uint probe_kind;            // W-L1: the light's v38 kind word
+  uint probe_decode;          // 0: probe_linear / probe_low_def as given (W1); else kind_decode.hlsli's DECODE_*
 }
 
 SamplerState s_ssao : register(s0);
@@ -60,11 +63,12 @@ void main(float4 v0 : SV_Position0, float4 v1 : TEXCOORD0, float4 v2 : POSITION1
   if (probe_squared_albedo != 0u) {
     surface.channel_2.rgb = surface.channel_2.rgb * surface.channel_2.rgb;
   }
-  const float3 light = TwPointLight(surface, v3, v2.xyz, probe_linear != 0u, camera_position, probe_diffuse_scale,
-                                    ssao, probe_low_def != 0u);
+  const bool linear_falloff = (probe_decode != 0u) ? KindLinear(probe_kind) : (probe_linear != 0u);
+  const bool low_def = (probe_decode != 0u) ? KindLowDef(probe_kind, surface.model, probe_decode) : (probe_low_def != 0u);
+  const float3 light = TwPointLight(surface, v3, v2.xyz, linear_falloff, camera_position, probe_diffuse_scale, ssao, low_def);
   float alpha = 0.f;
   if (surface.model == TW_POINT_LIGHT_SLM) {
-    alpha = (probe_low_def != 0u) ? saturate(ssao) : ssao;
+    alpha = low_def ? saturate(ssao) : ssao;
   } else if (surface.model == TW_POINT_LIGHT_SKIN) {
     alpha = 1.f;
   }

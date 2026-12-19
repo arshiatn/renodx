@@ -1,5 +1,22 @@
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86')
+param(
+  [ValidateSet('x86', 'amd64')][string]$Architecture = 'x86',
+  # A folder with build.ps1's renodx-tw-dlaa64.exe and its runtime DLLs: the test runs there with --real instead.
+  [string]$RealHelper = '',
+  [int]$Cold = 2,
+  [int]$Warm = 2,
+  # With -RealHelper: only the three late warm-ahead starts (RENODX_TW_TEST_WARM_DELAY_MS 25000, khc4 P4). Without it a
+  # -RealHelper run also runs them after the cold / warm starts (R-752, khc4 n1: the default starts never catch a game
+  # request that waits a short normal warm; about 27 s more).
+  [switch]$DelayedWarm,
+  # Each of the remake arms (1534.2) this often; 0: one per 20 cold or warm starts, at least one.
+  [int]$Remakes = 0
+)
 $ErrorActionPreference = 'Stop'
+# renodx-tw-dlaa64.exe is 64-bit: --real is measured from a 64-bit test.
+if ($RealHelper -ne '') {
+  if ($PSBoundParameters.ContainsKey('Architecture') -and $Architecture -ne 'amd64') { throw '-RealHelper needs -Architecture amd64' }
+  $Architecture = 'amd64'
+}
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_helper_lifetime'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -10,6 +27,20 @@ Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $repairRoot /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:helper_lifetime.exe /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib
 if ($LASTEXITCODE -ne 0) { throw 'Helper lifetime regression compile failed' }
+if ($RealHelper -ne '') {
+  $realRoot = (Resolve-Path -LiteralPath $RealHelper).Path
+  if (-not (Test-Path -LiteralPath (Join-Path $realRoot 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $realRoot" }
+  Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $realRoot -Force
+  Set-Location -LiteralPath $realRoot
+  $counts = @($Cold, $Warm) + @($Remakes | Where-Object { $_ -gt 0 })
+  if (-not $DelayedWarm) {
+    & (Join-Path $realRoot 'helper_lifetime.exe') --real @counts
+    if ($LASTEXITCODE -ne 0) { throw 'Real helper regression failed' }
+  }
+  & (Join-Path $realRoot 'helper_lifetime.exe') --real $Cold $Warm delayed
+  if ($LASTEXITCODE -ne 0) { throw 'Real helper delayed-warm regression failed' }
+  return
+}
 $helperPath = Join-Path $testBuild 'renodx-tw-dlaa64.exe'
 if (Test-Path -LiteralPath $helperPath) { Remove-Item -LiteralPath $helperPath }
 & (Join-Path $testBuild 'helper_lifetime.exe') --missing

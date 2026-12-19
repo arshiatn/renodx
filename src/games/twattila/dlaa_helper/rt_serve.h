@@ -5,7 +5,6 @@
 // while bakes or rooms are on their way) the scene's temporal state is kept (the snapshot); a reset gives it back, a
 // structure change since loads the recording again.
 
-#include <bcrypt.h>
 #include <dxgi1_4.h>
 
 #include <algorithm>
@@ -29,12 +28,11 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include "../dlaa_bridge.h"
-
-#pragma comment(lib, "bcrypt.lib")
 
 namespace twattila::dlaa_helper::serve {
 
@@ -207,7 +205,7 @@ inline std::vector<uint8_t> RawFile(const std::vector<std::pair<std::string, std
   return file;
 }
 
-// moments_<output>.bin (gtl_'s v1.1 proposal b): this header, then MOMENTS_FILE_PLANES planes of width x height float4
+// moments_<output>.bin (gtl_'s v1.1 proposal b): this header, then header.planes planes of width x height float4
 // (rows from the top): mean, M2, the last frame, sum of |x_t - x_t-1|, the lag-1 co-moment about the pairs' means
 // (pairs (x_t, x_t-1), t = 2..k), the pairs' means of x_t and of x_t-1. variance = M2 / (k - 1); lag-1 covariance =
 // co-moment / (k - 2).
@@ -225,13 +223,21 @@ struct MomentsHeader {
   uint32_t planes = 0;
 };
 inline constexpr uint32_t MOMENTS_FILE_PLANES = 7;
+// moments' `planes` (v1.3; "all" without it): the file keeps that many planes from the first and header.planes says
+// how many (a mean-only file is a seventh of the bytes).
+inline constexpr std::array<std::pair<std::string_view, uint32_t>, 3> MOMENTS_PLANE_CHOICES = {{
+    {"all", MOMENTS_FILE_PLANES},
+    {"mean", 1},
+    {"mean+m2", 2},
+}};
 // A moments file from rt_moments.hlsl's planes after `frames` frames (the mean about the first frame s, M2, s, C = sum
 // over t >= 2 of (x_t - s)(x_t-1 - s), the last frame, travel; the shift by s keeps fp32's sums small): with Sx = k
-// (mean - s) and Sy = Sx - (last - s) the pairs' sums about s, the co-moment is C - Sx Sy / (k - 1).
-inline std::vector<uint8_t> MomentsFile(MomentsHeader header, std::span<const std::vector<uint8_t>> planes) {
-  header.planes = MOMENTS_FILE_PLANES;
+// (mean - s) and Sy = Sx - (last - s) the pairs' sums about s, the co-moment is C - Sx Sy / (k - 1). Only the first
+// `kept_planes` planes are written.
+inline std::vector<uint8_t> MomentsFile(MomentsHeader header, std::span<const std::vector<uint8_t>> planes, uint32_t kept_planes) {
+  header.planes = kept_planes;
   const size_t values = planes[0].size() / sizeof(float);
-  std::vector<uint8_t> file(sizeof(header) + (MOMENTS_FILE_PLANES * values * sizeof(float)));
+  std::vector<uint8_t> file(sizeof(header) + (kept_planes * values * sizeof(float)));
   std::memcpy(file.data(), &header, sizeof(header));
   const auto in = [&](size_t plane, size_t at) {
     float value = 0.f;
@@ -239,6 +245,7 @@ inline std::vector<uint8_t> MomentsFile(MomentsHeader header, std::span<const st
     return static_cast<double>(value);
   };
   const auto out = [&](size_t plane, size_t at, double value) {
+    if (plane >= kept_planes) return;
     const auto stored = static_cast<float>(value);
     std::memcpy(file.data() + sizeof(header) + (((plane * values) + at) * sizeof(float)), &stored, sizeof(stored));
   };
@@ -261,15 +268,13 @@ inline std::vector<uint8_t> MomentsFile(MomentsHeader header, std::span<const st
 
 // `bytes`' SHA-256 in hex (empty: BCrypt failed).
 inline std::string Sha256(std::span<const uint8_t> bytes) {
-  BCRYPT_ALG_HANDLE algorithm = nullptr;
-  std::array<UCHAR, 32> digest = {};
-  if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0))) return {};
-  const bool hashed = BCRYPT_SUCCESS(BCryptHash(algorithm, nullptr, 0, const_cast<PUCHAR>(bytes.data()), static_cast<ULONG>(bytes.size()), digest.data(),
-                                                static_cast<ULONG>(digest.size())));
-  BCryptCloseAlgorithmProvider(algorithm, 0);
   std::string hex;
-  for (const UCHAR byte : digest) hex += std::format("{:02x}", byte);
-  return hashed ? hex : std::string();
+  if (const std::optional<recording::Digest> digest = recording::Sha256Digest(bytes)) {
+    for (const uint8_t byte : *digest) {
+      hex += std::format("{:02x}", byte);
+    }
+  }
+  return hex;
 }
 
 // A stem's file: a signed DXIL container (dxc -Fo) of a compute shader: "DXBC", a digest, its size the file's, its
@@ -405,14 +410,14 @@ inline void ApplyLights(const LightFrame& frame, dlaa_bridge::Shared* block) {
 // the helper reads it; 0: older than any recording). The lift is sound while a field's absent value is its default
 // initializer (dlaa_bridge.h Shared): the fields past an old block keep those (rt_d3d12.hpp PlaybackBlock), so every
 // field a lift reaches but no edit sets reads as an older addon's. A field whose absent value is not its initializer
-// breaks that.
+// breaks that: the player lifts only from recording::OLDEST_LIFTED_VERSION on (PlayRequest refuses an older block).
 using SharedMember = std::variant<uint32_t dlaa_bridge::Shared::*, float dlaa_bridge::Shared::*>;
 struct SharedField {
   std::string_view name;
   SharedMember member;
   uint32_t version = 0;
 };
-inline constexpr std::array<SharedField, 18> SHARED_FIELDS = {{
+inline constexpr std::array<SharedField, 20> SHARED_FIELDS = {{
     {.name = "rt_shadow_rays", .member = &dlaa_bridge::Shared::rt_shadow_rays},
     {.name = "rt_sun_softness", .member = &dlaa_bridge::Shared::rt_sun_softness},
     {.name = "rt_light_size", .member = &dlaa_bridge::Shared::rt_light_size},
@@ -431,6 +436,8 @@ inline constexpr std::array<SharedField, 18> SHARED_FIELDS = {{
     {.name = "rt_path_flags", .member = &dlaa_bridge::Shared::rt_path_flags},
     {.name = "rt_restir_flags", .member = &dlaa_bridge::Shared::rt_restir_flags, .version = 32},
     {.name = "rt_reflection_flags", .member = &dlaa_bridge::Shared::rt_reflection_flags, .version = 33},
+    {.name = "rt_di_flags", .member = &dlaa_bridge::Shared::rt_di_flags, .version = 32},
+    {.name = "rt_diffuse_roughness", .member = &dlaa_bridge::Shared::rt_diffuse_roughness, .version = 32},
 }};
 inline constexpr std::array<std::string_view, 3> REQUEST_KINDS = {"trace", "bounce", "reflections"};  // rt_request 1, 2, 3
 struct FieldEdit {
@@ -605,9 +612,14 @@ class Resident {
         if (scene_) scene_->StopMoments();
         reply = Failed(std::format("{} failed: {}", name, failed.what()));
       }
-      // A log a thrown command left on: off (its hooks out of the lists, its rows written).
+      // A log a thrown command left on: off (its hooks out of the lists, its rows written). Then the scene's reports
+      // (the ready line, slow requests, the D3D12 debug layer's messages) into this log, as the helper's (gc_1204: a
+      // debug-layer run is judged from resident.log, no debugger).
       if (scene_) {
         scene_->StopUses();
+        if (const std::string reports = scene_->TakeReports(); !reports.empty()) {
+          options_.log(reports);
+        }
       }
       if (stuck_) {
         Answer(n, name, started, {.status = "FAILED", .error = "the GPU did not finish a scene's work (the device not removed), STOP", .lost = false});
@@ -647,7 +659,7 @@ class Resident {
  private:
   static constexpr uint64_t SEED_ROOM = uint64_t{1} << 20;
   static constexpr uint32_t DUMP_FRAMES = 64;  // dump's most frames (M10: a store-skipping stem's dumps over 64 frames)
-  static constexpr uint32_t SETTLE_LOOPS = 5;  // Load's most loops before the snapshot
+  static constexpr uint32_t SETTLE_LOOPS = RtScene12::SETTLE_LOOPS;  // Load's most loops before the snapshot
   static constexpr std::array<std::string_view, 9> COMMANDS = {"config", "run", "dump", "trace", "moments", "seed", "light_anim", "status", "stop"};
   // `wide` as UTF-8 (never throws; unpaired surrogates become U+FFFD).
   static std::string Utf8(std::wstring_view wide) {
@@ -681,12 +693,12 @@ class Resident {
   static std::string Text(const nlohmann::json& command, const char* key) {
     return (command.is_object() && command.contains(key) && command[key].is_string()) ? command[key].get<std::string>() : std::string();
   }
-  // The lab's config (config): flags as played (none: as recorded), grass micromaps' level at load (-1: as recorded),
-  // Shared fields, swapped stems (their DXIL and SHA-256), the burn.
+  // The lab's config (config): flags as played (none: as recorded), grass's and leaves' micromap levels at load
+  // (LoadPlayback's order; -1: as recorded), Shared fields, swapped stems (their DXIL and SHA-256), the burn.
   struct Config {
     std::optional<uint32_t> trace_flags;
     std::optional<uint32_t> path_flags;
-    int micromap_level = -1;
+    std::array<int, 2> micromap_levels = {-1, -1};
     std::vector<FieldEdit> fields;
     std::map<std::string, std::vector<uint8_t>> stems;
     std::map<std::string, std::string> stem_hashes;
@@ -821,12 +833,12 @@ class Resident {
       std::scoped_lock lock(mutex_);
       fence_ = scene_->OwnFence();
     }
-    if (!scene_->LoadPlayback(options_.recording, {config_.micromap_level, -1},
+    if (!scene_->LoadPlayback(options_.recording, config_.micromap_levels,
                               [this](uint32_t percent) { SetState(std::format("loading {} %", std::min(percent, 99u))); }, why)) {
       return false;
     }
     options_.log("[TW resident] Loaded: " + *why);
-    loaded_level_ = config_.micromap_level;
+    loaded_levels_ = config_.micromap_levels;
     const auto [first_frame, last_frame] = scene_->PlaybackFrames();
     span_ = last_frame - first_frame + 1;
     last_frame_ = last_frame;
@@ -878,9 +890,9 @@ class Resident {
   }
 
   // The scene back at the snapshot, the pending seed's offset on it: `*mode` "reset", or "full_reload" (the structure
-  // changed, or the config's micromap level is not the loaded one). False: `why` says why.
+  // changed, or the config's micromap levels are not the loaded ones). False: `why` says why.
   bool Reset(std::string* mode, std::string* why) {
-    if (loaded_level_ != config_.micromap_level) {
+    if (loaded_levels_ != config_.micromap_levels) {
       *mode = "full_reload";
       return Load(why);
     }
@@ -997,10 +1009,11 @@ class Resident {
     if (name == "status" || name == "stop") {
       if (!OnlyKeys(args, {}, &why)) return {.status = "REFUSED", .error = why};
       if (name == "stop") return {};
-      // The heartbeat's fields, the RENODX_TW_* environment, Nsight's injection, DRED, the outputs' sizes (v1.1
-      // proposals).
+      // The heartbeat's fields, the RENODX_TW_* environment, Nsight's injection, DRED, the outputs' sizes, the render size
+      // (RENODX_TW_PLAY_RENDER_SCALE's, else the recorded one) (v1.1 proposals).
       nlohmann::json status = Alive();
-      status.update({{"env", env_}, {"nsight", options_.nsight}, {"dred", options_.dred}, {"output_sizes", scene_->OutputSizes()}});
+      const std::array<uint32_t, 4> size = scene_->PlaybackSize();
+      status.update({{"env", env_}, {"nsight", options_.nsight}, {"dred", options_.dred}, {"output_sizes", scene_->OutputSizes()}, {"render_size", {size[2], size[3]}}});
       return {.result = status};
     }
     if (name == "seed") {
@@ -1038,13 +1051,13 @@ class Resident {
     if (name == "run") return Run(args, n);
     if (name == "dump") {
       std::filesystem::path folder;
-      if (!OnlyKeys(args, {"folder", "frames", "histories"}, &why) || !ControlFolder(args.at("folder").get<std::string>(), &folder, &why)) {
+      if (!OnlyKeys(args, {"folder", "frames", "histories", "inputs"}, &why) || !ControlFolder(args.at("folder").get<std::string>(), &folder, &why)) {
         return {.status = "REFUSED", .error = why};
       }
       // `frames` (gtl_'s v1.1 proposal a; 1 without it): the first frames after the reset, up to DUMP_FRAMES over
       // loops, named as recorded plus a loop's span per loop played (their played frames are their offset later; the
       // same names after every reset). `histories` (v1.1; off without it): the last frame's histories too (~2.5 GB at
-      // 4K).
+      // 4K). `inputs` (v1.1; off without it): each request's block as played and every input too (~0.35 GB a request at 4K).
       const auto count = args.value("frames", 1u);
       if (count == 0 || count > DUMP_FRAMES) return {.status = "REFUSED", .error = std::format("dump frames {} is not 1 to {}", count, DUMP_FRAMES)};
       std::string mode;
@@ -1052,8 +1065,8 @@ class Resident {
       const uint32_t offset = span_ * loops_ + seed_;
       const auto recorded = static_cast<uint32_t>(frames_.size());
       scene_->RecordFrames(folder, scene_->PlaybackHeader(frames_.front().front()).frame + offset,
-                           scene_->PlaybackHeader(frames_[(count - 1) % recorded].front()).frame + (span_ * ((count - 1) / recorded)) + offset, false,
-                           args.value("histories", false), offset);
+                           scene_->PlaybackHeader(frames_[(count - 1) % recorded].front()).frame + (span_ * ((count - 1) / recorded)) + offset,
+                           args.value("inputs", false), args.value("histories", false), offset);
       bool played = true;
       for (uint32_t frame = 0; frame < count && played; ++frame) played = Advance(nullptr, &why);
       const std::string summary = scene_->FinishRecording();
@@ -1064,15 +1077,20 @@ class Resident {
       nlohmann::json result = FolderResult(folder);
       result.update(Played(mode));
       result["output_sizes"] = scene_->OutputSizes();
+      const std::array<uint32_t, 4> size = scene_->PlaybackSize();
+      result["render_size"] = {size[2], size[3]};
       return {.result = result};
     }
     if (name == "moments") {
       std::filesystem::path folder;
-      if (!OnlyKeys(args, {"k", "outputs", "folder"}, &why) || !ControlFolder(args.at("folder").get<std::string>(), &folder, &why)) return {.status = "REFUSED", .error = why};
+      if (!OnlyKeys(args, {"k", "outputs", "folder", "planes"}, &why) || !ControlFolder(args.at("folder").get<std::string>(), &folder, &why)) return {.status = "REFUSED", .error = why};
       // k from 3: the lag-1 covariance is the co-moment / (k - 2).
       const auto k = args.at("k").get<uint32_t>();
       const auto outputs = args.at("outputs").get<std::vector<std::string>>();
       if (k < 3) return {.status = "REFUSED", .error = std::format("k {} is below 3", k)};
+      const auto plane_choice = args.value("planes", std::string("all"));
+      const auto planes_kept = std::ranges::find(MOMENTS_PLANE_CHOICES, plane_choice, &std::pair<std::string_view, uint32_t>::first);
+      if (planes_kept == MOMENTS_PLANE_CHOICES.end()) return {.status = "REFUSED", .error = std::format("planes {} is not all, mean or mean+m2", plane_choice)};
       if (pending_seed_ != 0 && !BelowFrameLimit(pending_seed_, k)) {
         return {.status = "REFUSED", .error = std::format("with seed {} k {} would take played frames to 2^24", pending_seed_, k)};
       }
@@ -1099,7 +1117,7 @@ class Resident {
         sizes[output.name] = {output.width, output.height};
         return MomentsFile({.frames = frames, .width = output.width, .height = output.height, .active_width = shared ? size[2] : output.width,
                             .active_height = shared ? size[3] : output.height, .format = static_cast<uint32_t>(output.format)},
-                           planes);
+                           planes, planes_kept->second);
       };
       if (!scene_->WriteMoments(folder, file_of, &why)) return Failed(why);
       nlohmann::json result = FolderResult(folder);
@@ -1141,13 +1159,17 @@ class Resident {
 
   Reply Configure(const nlohmann::json& args) {
     std::string why;
-    if (!OnlyKeys(args, {"trace_flags", "path_flags", "micromap_level", "fields", "stems", "burn"}, &why)) return {.status = "REFUSED", .error = why};
+    if (!OnlyKeys(args, {"trace_flags", "path_flags", "micromap_level", "leaf_micromap_level", "fields", "stems", "burn"}, &why)) return {.status = "REFUSED", .error = why};
     Config made;
     if (!args.at("trace_flags").is_null()) made.trace_flags = args.at("trace_flags").get<uint32_t>();
     if (!args.at("path_flags").is_null()) made.path_flags = args.at("path_flags").get<uint32_t>();
-    if (!args.at("micromap_level").is_null()) {
-      made.micromap_level = args.at("micromap_level").get<int>();
-      if (made.micromap_level < 0 || made.micromap_level > 12) return {.status = "REFUSED", .error = std::format("micromap_level {} is not 0 to 12", made.micromap_level)};
+    // Grass's, leaves' (micromap_levels' order); leaf_micromap_level is optional: a lab older than it never sends it.
+    for (size_t kind = 0; const char* key : {"micromap_level", "leaf_micromap_level"}) {
+      if (args.contains(key) && !args.at(key).is_null()) {
+        made.micromap_levels[kind] = args.at(key).get<int>();
+        if (made.micromap_levels[kind] < 0 || made.micromap_levels[kind] > 12) return {.status = "REFUSED", .error = std::format("{} {} is not 0 to 12", key, made.micromap_levels[kind])};
+      }
+      ++kind;
     }
     for (const auto& [field, value] : args.at("fields").items()) {
       if (!ParseField(field, value.get<double>(), &made.fields.emplace_back(), &why)) return {.status = "REFUSED", .error = why};
@@ -1197,7 +1219,7 @@ class Resident {
     const std::string timing = args.at("timing").get<std::string>();
     if (frames == 0 || (timing != "passes" && timing != "total")) return {.status = "REFUSED", .error = "frames below 1, or timing not passes / total"};
     if (options_.nsight) return {.status = "REFUSED", .error = "no timing in an injected (--nsight) resident"};
-    const bool reset = args.at("reset").get<bool>() || loaded_level_ != config_.micromap_level;
+    const bool reset = args.at("reset").get<bool>() || loaded_levels_ != config_.micromap_levels;
     if (const uint32_t seed = reset ? pending_seed_ : seed_; seed != 0 && !BelowFrameLimit(seed, uint64_t{reset ? 0u : position_} + warm + frames)) {
       return {.status = "REFUSED", .error = std::format("with seed {} these frames would take played frames to 2^24", seed)};
     }
@@ -1275,7 +1297,8 @@ class Resident {
                    {"reset_ms", (mode != "none") ? nlohmann::json(reset_ms) : nlohmann::json(nullptr)},
                    {"tag", args.at("tag")},
                    {"burn_runs", (config_.burn_loops != 0) ? nlohmann::json(scene_->BurnRuns() - burnt) : nlohmann::json(nullptr)},
-                   {"resolution", {size[0], size[1]}}});
+                   {"resolution", {size[0], size[1]}},
+                   {"render_size", {size[2], size[3]}}});
     return {.result = result};
   }
 
@@ -1288,7 +1311,7 @@ class Resident {
   std::unique_ptr<RtScene12> scene_;
   Snapshot<RtScene12> snapshot_;
   Config config_;
-  int loaded_level_ = -1;
+  std::array<int, 2> loaded_levels_ = {-1, -1};
   std::vector<std::vector<size_t>> frames_;  // each recorded frame's requests
   uint32_t span_ = 1;                        // the recording's frames, first to last
   uint32_t loops_ = 1;                       // the loops played before the snapshot

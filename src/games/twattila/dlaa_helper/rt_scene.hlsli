@@ -34,8 +34,16 @@ cbuffer Settings : register(b0) {
   float light_size;   // the local lights' radius in metres for soft shadows under Ray Reconstruction (v18; 0: hard)
   float grass_shadow_range;  // Grass Shadow Range (v18): rays from pixels farther (view depth, metres) pass grass; 0: none
   uint light_tile_row;       // the light mask's tiles' first row (v31, rt_lights; 0: none)
+#if defined(NOISE_SEED_TERM)
+  uint noise_seed;  // a harness seed (lab builds: rt_d3d12.hpp RENODX_TW_NOISE_SEED; 0: the game's noise): InterleavedGradientNoise's term
+#else
   uint settings_padding;
+#endif
 };
+
+#if defined(NOISE_SEED_TERM)
+static const float NOISE_SEED_SLOPE = 1.f / 128.f;  // a seed's IGN tilt: at most half this many cycles a pixel each way (igs_spec.md)
+#endif
 
 static const uint SUN_SHADOWS = 1u;
 static const uint AMBIENT_OCCLUSION = 2u;
@@ -66,6 +74,24 @@ static const uint LIGHT_RATIO = 4194304u;
 static const uint NRD_SUN = 2097152u;      // RT_NRD: rt_trace's soft shadows for NRD (rt_nrd_front.hlsl)
 static const uint NRD_BOUNCE = 4194304u;   // rt_bounce: its hit distance for NRD
 static const uint NRD_AMBIENT = 8388608u;  // rt_trace: the ambient as traced for NRD, no history
+// Under NRD_SUN the grass ray's blocker distance (rt_d3d12.hpp sets these in bits the trace's flags never carry otherwise):
+// GRASS_BLOCKER_FIRST, Grass Shadow Fix (R-876 fix 1b, the default: off with dlaa_bridge.h RT_SCENE_GRASS_NEAREST_BLOCKER),
+// from the first passing blade the grass ray met; TEST_GRASS_BLOCKER_CAP (RENODX_TW_TEST_GRASS_BLOCKER_CAP, a test arm),
+// from NearestBlocker over at most GRASS_BLOCKER_CANDIDATES blades (fix 1a); neither, from NearestBlocker.
+static const uint TEST_GRASS_BLOCKER_CAP = 16777216u;
+static const uint GRASS_BLOCKER_FIRST = 134217728u;
+// REBLUR's hit distance parameters (A, B, C) as nrd::ReblurHitDistanceParameters' defaults [OFFICIAL: NRD
+// Include/NRDSettings.h:221-231]: both ends of the pair must equal them, this constant (the Light Bounce's writers'
+// clamp, the NRD front's decode) and rt_d3d12.hpp's `ReblurSettings reblur = {}`; a non-default REBLUR setting would
+// split the writers' clamp from REBLUR's decode (D-25).
+static const float3 REBLUR_HIT_DISTANCE_PARAMETERS = float3(3.f, 0.1f, 20.f);
+// REBLUR's hit distance normalization at roughness 1 (A + |viewZ| B; C drops out there) [OFFICIAL: NRD
+// NRD.hlsli:588-602], at `position` seen through `view_row` (the caller's camera row 3: viewZ). Static: a library
+// (rt_path_ser.lib_6_9) emits its external functions unused too, which moved its bytes in builds without the clamp.
+static float ReblurHitNormalization(float3 position, float4 view_row) {
+  return REBLUR_HIT_DISTANCE_PARAMETERS.x
+         + abs(dot(float4(position, 1.f), view_row)) * REBLUR_HIT_DISTANCE_PARAMETERS.y;
+}
 static const uint SMOKE_MET = 262144u;  // Smoke Shadows' particles are in the scene (the helper: their instance built)
 // Banners Without Self-Shadows (v29, dlaa_bridge.h RT_SHEETS_UNSELFED): cloth and sails don't shade themselves (rt_trace.cs_6_5.hlsl).
 static const uint SHEETS_UNSELFED = 67108864u;
@@ -173,8 +199,7 @@ void SceneRayFlags() {
 }
 
 // Whether a candidate (a leaf) is solid where the ray meets it (alpha >= the record's cutoff: the micromaps' bake takes the
-// same rule, rt_d3d12.hpp BakeCutoff); smoke never is (its UVs are no atlas's: SmokeTransmittance reads them; smoke before
-// other dynamic captures stays in the units' BLAS, rt_d3d12.hpp).
+// same rule, rt_d3d12.hpp BakeCutoff); smoke never is (its UVs are no atlas's: SmokeTransmittance reads them).
 bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   const uint4 record = records[record_index];
   if (((record.z >> 16) & RECORD_SMOKE) != 0u) return false;
@@ -189,8 +214,14 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   AlphaPasses((query).CandidateInstanceID() + (query).CandidateGeometryIndex(), (query).CandidatePrimitiveIndex(), (query).CandidateTriangleBarycentrics())
 
 // Alpha-tested surfaces a ray toward a light meets at most before it counts as blocked (dense grass at a grazing angle:
-// each ray's cost bounded).
+// each ray's cost bounded). Still so in Occluded, TRACE_NEAREST, the smoke's cards and their callers outside the trace
+// pass (NearestBlocker stops there too, with the nearest pass so far); the trace pass's sun, ambient and Light Through
+// Leaves rays (OCCLUDED_REACHING), the layers (TRACE_NEAREST_REACHING) and the kind-A rays outside the trace pass
+// (OCCLUDED_KIND_A) go on to FAR_CANDIDATES instead; the Light Bounce's, the paths' and the reflections' alpha-tested
+// rays (TRACE_SURFACE_TESTED) are uncapped (capped only under SURFACE_CAPPED, an Experimental row).
 static const uint MAX_CANDIDATES = 64u;
+// The far cap of REACHING_LOOP's callers (G1-C dv1: 256 from G1's window crossings, a 4x bound a call).
+static const uint FAR_CANDIDATES = 256u;
 
 // The share of the sun's light left at which smoke counts as dark: its ray goes no further (each particle a candidate).
 // Not this cap's cost: the 80 ms a frame at 4K through 1000 particles once cited here was the 10-29 harness with every
@@ -243,7 +274,7 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, uint part
   // The sun-only cards apart from the particles' count: a far tree's card is mostly clear, and a low sun's ray through a wood
   // met more of them than the count allows before the one whose test passed (the fog's rays after 4), so it came out lit; which
   // ones came first followed the BLAS, rebuilt each frame: far trees' shadows changing shape all the time (ATN, v40). Past
-  // MAX_CANDIDATES of them it counts as blocked, as Occluded's rays do: the same whatever their order.
+  // MAX_CANDIDATES of them it counts as blocked, as Occluded does: the same whatever their order (D-3 keeps it here).
   uint cards = 0u;
   while (query.Proceed()) {
     const uint4 record = records[query.CandidateInstanceID() + query.CandidateGeometryIndex()];
@@ -294,7 +325,8 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
 // The nearest surface among `instances` along a ray toward the sun (alpha-tested as Occluded; its query, committed:
 // CommittedStatus says whether one was). Past MAX_CANDIDATES alpha-tested surfaces the last counts: blocked, as
 // Occluded's rays are; TraceSurface's cut-out leg keeps it, so X09's one visibility kind (SURFACE_OCCLUDED's
-// Occluded(CUT_OUTS)) holds until wave 3's census decides that cap.
+// Occluded(CUT_OUTS)) holds until both legs move together (P14b). The trace pass's sun, ambient and Light Through
+// Leaves rays take OCCLUDED_REACHING instead of Occluded's rule (D-3).
 #define TRACE_NEAREST(query, ray, instances)                                                       \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;                                            \
   query.TraceRayInline(scene, scene_ray_flags, (instances), (ray));                                  \
@@ -308,7 +340,7 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
   }
 
 // An alpha-tested query's nearest passed hit (its query, committed): past `candidates` alpha-tested surfaces it ends
-// with the nearest passed so far. TRACE_NEAREST_PASSED and TRACE_SURFACE_TESTED.
+// with the nearest passed so far. TRACE_NEAREST_PASSED.
 #define TRACE_TESTED(query, ray, ray_flags, instances, candidates)        \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;                 \
   query.TraceRayInline(scene, (ray_flags), (instances), (ray));           \
@@ -324,35 +356,49 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
   }
 
 // TRACE_NEAREST for NRD's blocker distance (rt_trace's NearestBlocker; the soft sun and the sheets' and the leaves'
-// layers take TRACE_NEAREST_REACHING, this only in its lab arms; under RR or hard shadows the sun takes Occluded): past
-// MAX_CANDIDATES alpha-tested surfaces the query ends with the nearest passed so far, as TRACE_SURFACE_TESTED does (Q5
-// row 7 (4), cost_caps_q5.md: the last counting committed the 65th candidate and every later one, a blocker where none
-// passed and the wrong NRD / soft-shadow distance). CONTROL_TRACE_NEAREST_65TH: TRACE_NEAREST, as before.
-// TRACE_NEAREST_UNCAPPED (a lab arm for G1, never a player's): TRACE_NEAREST_PASSED without the cap, the exact alpha
-// test along the ray: the reference the fix and CONTROL_TRACE_NEAREST_65TH are judged against.
+// layers take TRACE_NEAREST_REACHING, this only in its lab arms; under RR or hard shadows the sun takes
+// OCCLUDED_REACHING): past MAX_CANDIDATES alpha-tested surfaces the query ends with the nearest passed so far, the one
+// caller left that ends there (Q5 row 7 (4), cost_caps_q5.md: the last counting committed the 65th candidate and every
+// later one, a blocker where none passed and the wrong NRD / soft-shadow distance). CONTROL_TRACE_NEAREST_65TH:
+// TRACE_NEAREST, as before. TRACE_NEAREST_UNCAPPED (a lab arm for G1 and D-3, never a player's): TRACE_NEAREST_PASSED
+// and OCCLUDED_REACHING without either cap, the exact alpha test along the ray: the reference the fixes and
+// CONTROL_TRACE_NEAREST_65TH are judged against.
 #if defined(TRACE_NEAREST_UNCAPPED)
 static const uint TRACE_NEAREST_CANDIDATES = 0xFFFFFFFFu;
+static const uint TRACE_NEAREST_FAR_CANDIDATES = 0xFFFFFFFFu;
 #else
 static const uint TRACE_NEAREST_CANDIDATES = MAX_CANDIDATES;
+static const uint TRACE_NEAREST_FAR_CANDIDATES = FAR_CANDIDATES;
 #endif
 #if defined(CONTROL_TRACE_NEAREST_65TH)
-#define TRACE_NEAREST_PASSED(query, ray, instances) TRACE_NEAREST(query, ray, instances)
+#define TRACE_NEAREST_PASSED(query, ray, instances, candidates) TRACE_NEAREST(query, ray, instances)
 #else
-#define TRACE_NEAREST_PASSED(query, ray, instances) \
-  TRACE_TESTED(query, ray, scene_ray_flags, instances, TRACE_NEAREST_CANDIDATES)
+#define TRACE_NEAREST_PASSED(query, ray, instances, candidates) \
+  TRACE_TESTED(query, ray, scene_ray_flags, instances, candidates)
 #endif
 
-// TRACE_NEAREST_PASSED for the sheets' and the leaves' layers and the soft sun (rt_trace's SunRay: the call's answer is
-// lit or not). A call with nothing committed by its 65th candidate goes on alpha-testing up to
-// TRACE_NEAREST_FAR_CANDIDATES; still nothing there, its query is traced once more with the alpha-tested surfaces culled
-// (one Proceed): the nearest solid one. Calls that committed something by their 65th candidate, or met <= 64, are as
-// TRACE_NEAREST_PASSED. It changes only sparse-alpha stacks (edge-on fences, thin cards toward a low sun, leaves without
-// micromaps: Opacity Micromaps (Leaves) off or no DXR 1.2), toward the uncapped test, and smoke left in the units' BLAS
-// (smoke before other dynamic captures, rt_d3d12.hpp: mask 1, non-opaque, never passes AlphaPasses): a ray through >= 65
-// of its particles takes the far cap and the re-trace. Cost a call: up to 4x the alpha tests and one culled traversal,
-// that smoke included (not measured by T0 / TR); the layer loops call it up to THIN_HITS times a ray. Cut-outs without
-// a baked micromap past the far cap are culled by the re-trace: still lit there. NearestBlocker (a distance only, after
-// its callers set visibility; grass) keeps TRACE_NEAREST_PASSED. ours (G1 fallback C, g1fb_ design rev 2):
+// REACHING_LOOP: TRACE_NEAREST_PASSED's alpha test with a far cap and a culled re-trace (ours, G1 fallback C, g1fb_
+// design rev 2), one loop for two kinds of call (D-3, d3_occluded_alpha_cap.md):
+// - TRACE_NEAREST_REACHING, the nearest passed hit: the sheets' and the leaves' layers and the soft sun (rt_trace's
+//   SunRay: the call's answer is lit or not).
+// - OCCLUDED_REACHING, accept-first as Occluded (blocked or not): the trace pass's sun under RR or hard shadows, Light
+//   Through Leaves' rays (LeafHit's too) and the ambient's. The first commit ends an accept-first search (DXR spec), so
+//   there the commit-aware cut below never sees a committed hit: only the far cap acts.
+// - TRACE_SURFACE_TESTED (P14, below), with its own values: the Light Bounce's, the paths' and the reflections' rays.
+// A call with nothing committed by candidate `near_cap` + 1 goes on alpha-testing up to `far_cap`; still nothing
+// there, its query is traced once more (`continues`) with the alpha-tested surfaces culled (one Proceed): a solid one.
+// Calls that committed something by then, or met <= `near_cap`, are as TRACE_NEAREST_PASSED (OCCLUDED_REACHING: as
+// Occluded). It changes only sparse-alpha stacks (edge-on fences, thin cards toward a low sun, leaves without
+// micromaps: Opacity Micromaps (Leaves) off or no DXR 1.2), toward the uncapped test. Smoke is not among them since
+// D-3 O-1 (5b625728c, rt_d3d12.hpp): every sun-alone capture is in the smoke's BLAS (SMOKE), which no caller's mask
+// includes.
+// Cost a capped call: up to 4x the alpha tests and one culled traversal; the layer loops call it up to THIN_HITS times
+// a ray. TRACE_SURFACE_TESTED's default has no cap: its cost is the scene's.
+// Cut-outs without a baked micromap past the far cap are culled by the re-trace: still lit there. NearestBlocker (a
+// distance only, after its callers set visibility; grass) keeps TRACE_NEAREST_PASSED; the grass rays,
+// SmokeTransmittance and Occluded elsewhere keep MAX_CANDIDATES. The callers' contract (S3): ray_flags never holds
+// FORCE_OPAQUE / FORCE_NON_OPAQUE / CULL_OPAQUE (OR'd with CULL_NON_OPAQUE: invalid, DXR spec); near_cap <= far_cap;
+// side-effect-free arguments (the re-trace reads ray, ray_flags and instances again). ours:
 // - dv1: NVIDIA's samples (RTXDI, RTXPT, NRD-Sample, Falcor) have no candidate cap. The far cap and the commit-aware cut
 //   are ours: 256 from G1's w8 window crossings (quartiles 56 / 129 / 297), a 4x bound a call.
 // - dv2: CULL_NON_OPAQUE, not FORCE_OPAQUE (every clear leaf would block: the old 65th rule).
@@ -363,42 +409,74 @@ static const uint TRACE_NEAREST_CANDIDATES = MAX_CANDIDATES;
 //   committed, so it drops nothing.
 // - dv5 / dv6: the call's own instances and ray flags (2-state only under Fast Leaf Shadows, the player's own).
 // - dv8: RTXDI's culled ray is a resampling-only test (its final shading is uncapped); here it is the final answer past
-//   the far cap, and the nearest hit, not the first accepted (the sites read its distance).
+//   the far cap: the nearest hit for TRACE_NEAREST_REACHING (the sites read its distance), the first accepted for
+//   OCCLUDED_REACHING.
 // - A loop of its own beside TRACE_TESTED (design [N6]): the shared loop with a far cap changed rt_bounce.h's bytes
 //   (DXC did not fold `t > 64 && (t > 64 || CommittedStatus())`), so every other shader keeps today's bytes this way.
-// - The re-trace's CULL_NON_OPAQUE is a dynamic flag (the template lacks it, so not the spec's template fast path; the
-//   callers read query.Committed*()); it costs only on calls with nothing committed past the far cap.
-// TRACE_NEAREST_UNCAPPED and CONTROL_TRACE_NEAREST_65TH: TRACE_NEAREST_PASSED's arm. CONTROL_TRACE_NEAREST_NO_CONTINUATION
-// (a lab arm, G1 v3's fb_noc): the far cap without the re-trace.
-static const uint TRACE_NEAREST_FAR_CANDIDATES = 256u;
+// - The re-trace's CULL_NON_OPAQUE is a dynamic flag (the template lacks it, so not the spec's template fast path, a
+//   deviation from it and RTXDI's template flag; the callers read query.Committed*()); it costs only on calls with
+//   nothing committed past the far cap.
+// TRACE_NEAREST_UNCAPPED and CONTROL_TRACE_NEAREST_65TH: TRACE_NEAREST_REACHING is TRACE_NEAREST_PASSED's arm;
+// OCCLUDED_REACHING stays the loop: without either cap under TRACE_NEAREST_UNCAPPED (the exact accept-first test),
+// with the player's caps under CONTROL_TRACE_NEAREST_65TH (D-3's control arm is the base helper).
+// CONTROL_TRACE_NEAREST_NO_CONTINUATION (a lab arm, G1 v3's fb_noc): the far cap without the re-trace, both callers.
 #if defined(CONTROL_TRACE_NEAREST_NO_CONTINUATION)
 static const bool TRACE_NEAREST_CONTINUES = false;
 #else
 static const bool TRACE_NEAREST_CONTINUES = true;
 #endif
-#if defined(TRACE_NEAREST_UNCAPPED) || defined(CONTROL_TRACE_NEAREST_65TH)
-#define TRACE_NEAREST_REACHING(query, ray, instances) TRACE_NEAREST_PASSED(query, ray, instances)
-#else
-#define TRACE_NEAREST_REACHING(query, ray, instances)                                                         \
-  SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;                                                       \
-  query.TraceRayInline(scene, scene_ray_flags, (instances), (ray));                                             \
-  {                                                                                                             \
-    uint reaching_candidates = 0u;                                                                              \
-    while (query.Proceed()) {                                                                                   \
-      if (++reaching_candidates > TRACE_NEAREST_CANDIDATES                                                      \
-          && (reaching_candidates > TRACE_NEAREST_FAR_CANDIDATES                                                \
-              || query.CommittedStatus() != COMMITTED_NOTHING)) {                                               \
-        query.Abort();                                                                                          \
-      } else if (CANDIDATE_PASSES(query)) {                                                                     \
-        query.CommitNonOpaqueTriangleHit();                                                                     \
-      }                                                                                                         \
-    }                                                                                                           \
-    if (TRACE_NEAREST_CONTINUES && reaching_candidates > TRACE_NEAREST_FAR_CANDIDATES                           \
-        && query.CommittedStatus() == COMMITTED_NOTHING) {                                                      \
-      query.TraceRayInline(scene, scene_ray_flags | RAY_FLAG_CULL_NON_OPAQUE, (instances), (ray));              \
-      query.Proceed();                                                                                          \
-    }                                                                                                           \
+#define REACHING_LOOP(query, query_flags, ray, ray_flags, instances, near_cap, far_cap, continues)          \
+  SCENE_QUERY(query_flags) query;                                                                           \
+  query.TraceRayInline(scene, (ray_flags), (instances), (ray));                                             \
+  {                                                                                                         \
+    uint reaching_candidates = 0u;                                                                          \
+    while (query.Proceed()) {                                                                               \
+      if (++reaching_candidates > (near_cap)                                                                \
+          && (reaching_candidates > (far_cap) || query.CommittedStatus() != COMMITTED_NOTHING)) {           \
+        query.Abort();                                                                                      \
+      } else if (CANDIDATE_PASSES(query)) {                                                                 \
+        query.CommitNonOpaqueTriangleHit();                                                                 \
+      }                                                                                                     \
+    }                                                                                                       \
+    if ((continues) && reaching_candidates > (far_cap) && query.CommittedStatus() == COMMITTED_NOTHING) {   \
+      query.TraceRayInline(scene, (ray_flags) | RAY_FLAG_CULL_NON_OPAQUE, (instances), (ray));              \
+      query.Proceed();                                                                                      \
+    }                                                                                                       \
   }
+#if defined(TRACE_NEAREST_UNCAPPED) || defined(CONTROL_TRACE_NEAREST_65TH)
+#define TRACE_NEAREST_REACHING(query, ray, instances) TRACE_NEAREST_PASSED(query, ray, instances, TRACE_NEAREST_CANDIDATES)
+#else
+#define TRACE_NEAREST_REACHING(query, ray, instances)                                                       \
+  REACHING_LOOP(query, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, scene_ray_flags, instances,                \
+                TRACE_NEAREST_CANDIDATES, TRACE_NEAREST_FAR_CANDIDATES, TRACE_NEAREST_CONTINUES)
+#endif
+#define OCCLUDED_REACHING(query, ray, instances)                                                            \
+  REACHING_LOOP(query, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, \
+                scene_ray_flags, instances, TRACE_NEAREST_CANDIDATES, TRACE_NEAREST_FAR_CANDIDATES,         \
+                TRACE_NEAREST_CONTINUES)
+
+// Kind A outside the trace pass (D-3 O-2 / O-3 / O-5, d3_occluded_alpha_cap.md 1.2 and 6.4): the local lights' shadow
+// rays (rt_lights, DiVisible, the paths' and the probe's NEE, ReuseTexel's lamp), the fog's light and sun rays, the paths'
+// sun (SunLit) and the reflections' occlusion ray. They take OCCLUDED_REACHING's rule (alpha-tested to FAR_CANDIDATES,
+// then culled), the trace pass's since D-3, in place of Occluded's blocked past MAX_CANDIDATES (gate G-KA, R-710 /
+// R-711 / R-713; ATN 12-08 Q55 (b): everywhere, reflections too). CONTROL_KIND_A_CAPPED (a lab arm, never a
+// player's): every site calls Occluded as before, the old bytes. The grass's GRASS_STILL rays and SmokeTransmittance
+// keep the cap (the grass windows it exists for; ATN v40's order-free cards), as in the trace pass. SURFACE_OCCLUDED
+// on cs_6_5 or Leaves off is D-3 O-5's other half (P14a, R-801). Static: a library (rt_path_ser.lib_6_9) emits
+// unused external functions too.
+#if !defined(CONTROL_KIND_A_CAPPED)
+static bool OccludedReaching(float3 origin, float3 direction, float range, uint instances) {
+  RayDesc ray;
+  ray.Origin = origin;
+  ray.Direction = direction;
+  ray.TMin = 0.f;
+  ray.TMax = range;
+  OCCLUDED_REACHING(query, ray, instances)
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+#define OCCLUDED_KIND_A(origin, direction, range, instances) OccludedReaching(origin, direction, range, instances)
+#else
+#define OCCLUDED_KIND_A(origin, direction, range, instances) Occluded(origin, direction, range, instances)
 #endif
 
 // Whether a solid surface lies along a ray: alpha-tested ones are culled in the hardware (the solid parts of leaves with
@@ -421,35 +499,112 @@ bool OccludedSolid(float3 origin, float3 direction, float range) {
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS);
 }
 
+// TRACE_SURFACE's alpha-tested query (no micromaps, or LEAF_MICROMAPS off): uncapped by default, NVIDIA's way (P14,
+// ATN 12-11: audit_ours_designs_1211 #29). Every candidate is alpha-tested and every pass committed, so the call keeps
+// the nearest pass, as RTXPT's scatter ray (src: RTXPT Rtxpt\Shaders\PathTracerBridgeDonut.hlsli :156-182,
+// traceScatterRay's `while (rayQuery.Proceed())`) and RTXDI's final visibility (src: RTXDI
+// Samples\FullSample\...\RAB_VisibilityTest.hlsli :107-121, GetFinalVisibility's loop) do. The old rule (the 65th
+// candidate on as a miss: the sky in the paths and reflections, no light in the Light Bounce) is gone.
+// SURFACE_CAPPED (flags; ATN 12-11: an Experimental row to compare both at the end, off by default): P14's cap
+// (d_p14_1205 option C + rev 12-08 P14C), the nearest pass up to FAR_CANDIDATES, then the culled re-trace. [OURS] its
+// one reason was a per-ray bound against a TDR (uncapped on the densest stress, T-P14's risk rows: no frame over 84 ms,
+// 5-6 % slower than the cap there; normal views equal). The host sets it from rt_d3d12.hpp TRACE_SURFACE_CAPPED: the
+// bit of RT_NO_KEPT (host-only), which the trace's flags then never carry, as RT_START_PAST is SHEETS_MET's.
+// Lab arms (never a player's): CONTROL_SURFACE_CAPPED (the bit on in every dispatch); CONTROL_SURFACE_NO_CONTINUATION
+// (the cap without the re-trace) and MUTANT_SURFACE_VISIBLE_AT_CAP (below) imply the cap; SURFACE_CULLED_AT_CAP
+// (option A: the re-trace at the 65th); MUTANT_SURFACE_65TH (the 65th commits) and MUTANT_SURFACE_CAP_32 (a miss past
+// 32): the mutants must fail G-P14's direction rule. -D SURFACE_UNCAPPED (G-P14's old exact arm) is a no-op: the
+// default.
+static const uint SURFACE_CAPPED = 64u;
+#if defined(SURFACE_CULLED_AT_CAP)
+static const uint SURFACE_CANDIDATES = MAX_CANDIDATES;
+static const uint SURFACE_FAR_CANDIDATES = MAX_CANDIDATES;
+#else
+#if defined(CONTROL_SURFACE_CAPPED) || defined(CONTROL_SURFACE_NO_CONTINUATION) || defined(MUTANT_SURFACE_VISIBLE_AT_CAP)
+#define SURFACE_CAP_ON true
+#else
+#define SURFACE_CAP_ON ((flags & SURFACE_CAPPED) != 0u)
+#endif
+// Off, no call's count reaches either: REACHING_LOOP's Abort and re-trace never run. Their callers read them into locals
+// before the loop (one flag read a call).
+#define SURFACE_CANDIDATES (SURFACE_CAP_ON ? MAX_CANDIDATES : 0xFFFFFFFFu)
+#define SURFACE_FAR_CANDIDATES (SURFACE_CAP_ON ? FAR_CANDIDATES : 0xFFFFFFFFu)
+#endif
+#if defined(CONTROL_SURFACE_NO_CONTINUATION)
+static const bool SURFACE_CONTINUES = false;
+#else
+static const bool SURFACE_CONTINUES = true;
+#endif
+#if defined(MUTANT_SURFACE_65TH)
+#define TRACE_SURFACE_TESTED(query, ray) TRACE_NEAREST(query, ray, NO_GRASS_SMOKE)
+#elif defined(MUTANT_SURFACE_CAP_32)
+#define TRACE_SURFACE_TESTED(query, ray) TRACE_TESTED(query, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE, 32u)
+#else
+#define TRACE_SURFACE_TESTED(query, ray)                                                                    \
+  const uint query##_cap = SURFACE_FAR_CANDIDATES;                                                          \
+  REACHING_LOOP(query, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE,             \
+                query##_cap, query##_cap, SURFACE_CONTINUES)
+#endif
+
+// Whether kind B's alpha-tested scene blocks a ray (no micromaps, or LEAF_MICROMAPS off): TRACE_SURFACE_TESTED's rule
+// as an accept-first query, so a sample is validated under the rule that made it (X09, Lin et al. 2022). Uncapped, it
+// is RTXPT's visibility ray (src: RTXPT Rtxpt\Shaders\PathTracerBridgeDonut.hlsli :119-142, traceVisibilityRay:
+// accept-first, no cap) and tests every candidate up to the sample, as the sample's ray did. Under SURFACE_CAPPED one
+// rule, not always one answer (d_p14 4.8a): past FAR_CANDIDATES the two queries may meet other candidates; its near cap
+// SURFACE_CANDIDATES never acts there: the commit-aware cut needs a commit, and an accept-first search ends at its
+// first one (src: DXR spec Raytracing.md :1175 [6]). scene_ray_flags as Occluded had (dv-P5: RAY_FLAG_NONE in every
+// kernel that calls it). MUTANT_SURFACE_VISIBLE_AT_CAP (a lab arm, never a player's; it implies the cap): visible past
+// MAX_CANDIDATES with nothing committed, no re-trace; it must fail G-P14's rule 4c. Static: a library (rt_path_ser.lib_6_9)
+// emits unused external functions too.
+static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, uint instances) {
+#if defined(MUTANT_SURFACE_VISIBLE_AT_CAP)
+  const uint far_candidates = MAX_CANDIDATES;
+  const bool continues = false;
+#else
+  const uint far_candidates = SURFACE_FAR_CANDIDATES;
+  const bool continues = SURFACE_CONTINUES;
+#endif
+  const uint near_candidates = SURFACE_CANDIDATES;
+  RayDesc ray;
+  ray.Origin = origin;
+  ray.Direction = direction;
+  ray.TMin = 0.f;
+  ray.TMax = range;
+  REACHING_LOOP(query, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray,
+                scene_ray_flags, instances, near_candidates, far_candidates, continues)
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+
 // Whether TRACE_SURFACE's surfaces block a ray (the smoke and the grass left out): the visibility of the samples its rays
 // found, the paths' and the reflections' (their validation, reuse, shift and final rays). src: Lin et al. 2022, "Generalized
 // Resampled Importance Sampling" (one target function in every domain: a sample tested by another visibility than the one
 // that made it biases its reuse; critic X09, fidelity rt_core F8 / B1). With opacity micromaps OccludedSolid (TRACE_SURFACE's
 // culled query and its cut-outs' alpha test, X10: the leaves' solid micro-triangles block, their unknown ones not), where
 // Occluded's alpha test let every leaf block: under canopies a reused sample's light went dark that the paths saw lit.
-// Else Occluded (TRACE_SURFACE's alpha test; past MAX_CANDIDATES it blocks where TRACE_SURFACE keeps its nearest so far, a
-// chosen cost). Where the leaves have no micromaps (LEAF_MICROMAPS off) Occluded, as TRACE_SURFACE alpha-tests them there.
-// CONTROL_VISIBILITY_ALPHA_TESTED: Occluded in every build, as before; CONTROL_SURFACE_LEAVES_CULLED: OccludedSolid without
-// leaf micromaps too. A macro where it is one call: the call each site made before, so a build without micromaps (and the
-// controls) compiles to the same bytes.
+// Else SurfaceTestedOccluded (TRACE_SURFACE's alpha test, uncapped as its rays; under SURFACE_CAPPED their cap and
+// re-trace too, d_p14_1205), also where the leaves have no micromaps (LEAF_MICROMAPS off), as TRACE_SURFACE
+// alpha-tests them there. CONTROL_VISIBILITY_ALPHA_TESTED: Occluded in every build, as before X10;
+// CONTROL_SURFACE_LEAVES_CULLED: OccludedSolid without leaf micromaps too. A macro where it is one call: the call each
+// site made before, so the controls compile to the same bytes.
 #if defined(OPACITY_MICROMAPS) && !defined(CONTROL_VISIBILITY_ALPHA_TESTED) && !defined(CONTROL_SURFACE_LEAVES_CULLED)
 bool SurfaceOccluded(float3 origin, float3 direction, float range) {
-  if ((flags & LEAF_MICROMAPS) == 0u) return Occluded(origin, direction, range, NO_GRASS_SMOKE);
+  if ((flags & LEAF_MICROMAPS) == 0u) return SurfaceTestedOccluded(origin, direction, range, NO_GRASS_SMOKE);
   return OccludedSolid(origin, direction, range);
 }
 #define SURFACE_OCCLUDED(origin, direction, range) SurfaceOccluded((origin), (direction), (range))
 #elif defined(OPACITY_MICROMAPS) && !defined(CONTROL_VISIBILITY_ALPHA_TESTED)
 #define SURFACE_OCCLUDED(origin, direction, range) OccludedSolid((origin), (direction), (range))
-#else
+#elif defined(CONTROL_VISIBILITY_ALPHA_TESTED)
 #define SURFACE_OCCLUDED(origin, direction, range) Occluded((origin), (direction), (range), NO_GRASS_SMOKE)
+#else
+#define SURFACE_OCCLUDED(origin, direction, range) SurfaceTestedOccluded((origin), (direction), (range), NO_GRASS_SMOKE)
 #endif
 
 // The nearest surface along a ray of the Light Bounce, its paths or the reflections (its query, committed:
 // CommittedStatus says whether one was; the smoke left out). With opacity micromaps solid surfaces only, the leaves'
 // solid parts among them (an alpha test for every candidate nearer than the hit, grass by the dozen, made them cost up
 // to 30 ms a frame, ATN 2026-10-29), and the solid cut-outs where their alpha test passes (X10, below); else
-// alpha-tested, at most MAX_CANDIDATES (TRACE_SURFACE_TESTED; with micromaps too where the leaves have none).
-#define TRACE_SURFACE_TESTED(query, ray) TRACE_TESTED(query, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE, MAX_CANDIDATES)
+// alpha-tested, uncapped (TRACE_SURFACE_TESTED; with micromaps too where the leaves have none).
 #if defined(OPACITY_MICROMAPS) && !defined(CONTROL_SURFACE_CUT_OUTS_CULLED)
 // TRACE_SURFACE's hit with opacity micromaps, read as a RayQuery's committed one (its callers' query.Committed*()).
 struct SurfaceHit {
@@ -466,6 +621,14 @@ struct SurfaceHit {
   uint CommittedPrimitiveIndex() { return primitive_index; }
   float3x4 CommittedObjectToWorld3x4() { return object_to_world; }
 };
+// X13 (rt_path.hlsli PathRadiance): in the SER build TraceSurface also hands back the committed hit's HitObject,
+// for MaybeReorderThread (CONTROL_SER_FIRST_HINT: not, today's bytes).
+#if defined(PATH_REORDER) && !defined(CONTROL_SER_FIRST_HINT)
+#define SURFACE_HIT_OBJECT
+#define SURFACE_TAKE_HIT_OBJECT(query) hit_object = dx::HitObject::FromRayQuery(query);
+#else
+#define SURFACE_TAKE_HIT_OBJECT(query)
+#endif
 // A query's committed triangle hit into a SurfaceHit.
 #define SURFACE_TAKE(hit, query)                                \
   hit.status = COMMITTED_TRIANGLE_HIT;                          \
@@ -473,7 +636,8 @@ struct SurfaceHit {
   hit.instance_id = query.CommittedInstanceID();                \
   hit.geometry_index = query.CommittedGeometryIndex();          \
   hit.primitive_index = query.CommittedPrimitiveIndex();        \
-  hit.object_to_world = query.CommittedObjectToWorld3x4();
+  hit.object_to_world = query.CommittedObjectToWorld3x4();      \
+  SURFACE_TAKE_HIT_OBJECT(query)
 
 // The culled query's nearest solid hit, then the solid cut-outs (CUT_OUTS) up to it, alpha-tested as TRACE_NEAREST (as
 // Occluded, the sun's and the lights' rays, and OccludedSolid's second query see them), the nearer kept. ours (X10, critic
@@ -486,7 +650,12 @@ struct SurfaceHit {
 // alpha-tested query instead, as a GPU without DXR 1.2 traces (review rfx4b_ MUST 2). CONTROL_SURFACE_LEAVES_CULLED: culled
 // there too, as before. CONTROL_SURFACE_CUT_OUTS_CULLED: the culled query alone (and PathRadiance's sky test), today's macro
 // to the byte.
+#if defined(SURFACE_HIT_OBJECT)
+SurfaceHit TraceSurface(RayDesc ray, out dx::HitObject hit_object) {
+  hit_object = dx::HitObject::MakeNop();  // no hit
+#else
 SurfaceHit TraceSurface(RayDesc ray) {
+#endif
   SurfaceHit hit = (SurfaceHit)0;
 #if !defined(CONTROL_SURFACE_LEAVES_CULLED)
   if ((flags & LEAF_MICROMAPS) == 0u) {
@@ -510,7 +679,11 @@ SurfaceHit TraceSurface(RayDesc ray) {
   }
   return hit;
 }
+#if defined(SURFACE_HIT_OBJECT)
+#define TRACE_SURFACE(query, ray) dx::HitObject query##_object; SurfaceHit query = TraceSurface(ray, query##_object);
+#else
 #define TRACE_SURFACE(query, ray) SurfaceHit query = TraceSurface(ray);
+#endif
 #elif defined(OPACITY_MICROMAPS)
 #define TRACE_SURFACE(query, ray)                                                    \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query; \
@@ -520,18 +693,29 @@ SurfaceHit TraceSurface(RayDesc ray) {
 #define TRACE_SURFACE(query, ray) TRACE_SURFACE_TESTED(query, ray)
 #endif
 
+// A normal's octahedral fold onto [-1, 1]^2 and its unfold (src: Cigolle et al. 2014, "A Survey of Efficient
+// Representations for Independent Unit Vectors", JCGT 3(2), the octahedral map), the quantizers apart: OctahedralEncode /
+// Decode's 16 + 16 and rt_path.hlsli's G4 8 + 8 (pd5r_: one fold for both). ours: macros, not functions, so Encode /
+// Decode expand to the tokens they had and every header stays byte-equal (functions reordered the rt_path builds' phis,
+// as LIGHT_PREVIOUS_* in rt_light_tiles.hlsli). OCTAHEDRAL_FOLD scales `normal` (a local) to |x| + |y| + |z| = 1 and
+// declares `folded`; OCTAHEDRAL_UNFOLD declares `normal` from `folded`, not normalized.
+#define OCTAHEDRAL_FOLD(normal, folded)                    \
+  normal /= abs(normal.x) + abs(normal.y) + abs(normal.z); \
+  float2 folded = normal.xy;                               \
+  if (normal.z < 0.f) folded = (1.f - abs(normal.yx)) * select(normal.xy >= 0.f, 1.f, -1.f);
+#define OCTAHEDRAL_UNFOLD(folded, normal)                              \
+  float3 normal = float3(folded, 1.f - abs(folded.x) - abs(folded.y)); \
+  if (normal.z < 0.f) normal.xy = (1.f - abs(normal.yx)) * select(normal.xy >= 0.f, 1.f, -1.f);
+
 uint OctahedralEncode(float3 normal) {
-  normal /= abs(normal.x) + abs(normal.y) + abs(normal.z);
-  float2 encoded = normal.xy;
-  if (normal.z < 0.f) encoded = (1.f - abs(normal.yx)) * select(normal.xy >= 0.f, 1.f, -1.f);
+  OCTAHEDRAL_FOLD(normal, encoded)
   const int2 quantized = int2(round(clamp(encoded, -1.f, 1.f) * 32767.f));
   return (uint(quantized.x) & 0xFFFFu) | (uint(quantized.y) << 16);
 }
 
 float3 OctahedralDecode(uint packed) {
   const float2 encoded = float2(int2(packed << 16, packed) >> 16) / 32767.f;
-  float3 normal = float3(encoded, 1.f - abs(encoded.x) - abs(encoded.y));
-  if (normal.z < 0.f) normal.xy = (1.f - abs(normal.yx)) * select(normal.xy >= 0.f, 1.f, -1.f);
+  OCTAHEDRAL_UNFOLD(encoded, normal)
   return normalize(normal);
 }
 
@@ -597,21 +781,43 @@ float3 SurfaceNormal(int2 pixel, float4 position) {
 // Off a surface by 3 mm plus 0.1% of the depth (depth precision and coarser far geometry grow with distance). The rays leave
 // by this along the normal and again toward the sun: at 2 cm they started past cheek guards and helmet rims, the sun came
 // through them (ATN's debug35).
+// R-933 test switches (build.ps1 RENODX_TW_CONTROL_DEFINES; unset: today's): SURFACE_OFFSET_SCALE=<x> that offset x
+// times (the 4K arms 0.25 / 0.5); SURFACE_OFFSET_DERIVED the offset from the position's own error instead (times
+// SURFACE_OFFSET_SCALE when both): the depth's step at that distance, t^2 / (n 2^24) for a 24-bit UNORM depth with the
+// near plane n ([REF: D3D11.3 functional spec, FLOAT -> UNORM round to nearest]; Attila's projection: standard depth,
+// n 1 m, far 12987 m, its depth D24 (w1_harn_1207 depth_fit v2 on night1_battle); a float32 depth has the same step for
+// z >= 0.5), 4 steps [OURS: rt_positions' float32 unprojection moved the depth 1.25-1.63 steps (median, depth_fit v2),
+// doubled for its tail, plus the half step of the rounding]; and 16 float32 ulps of the farthest the position can lie
+// from the world's origin (the camera's distance from it plus t), the unprojection's and the ray test's own rounding
+// across the ray [REF: Waechter and Binder 2019, "A Fast and Robust Method for Avoiding Self-Intersection", Ray Tracing
+// Gems ch. 6: offsets in ulps of the position's magnitude; OURS: 16, not their 256 for hit points from a transformed
+// ray (ours come from the depth), no local copy of the chapter]. The near plane (1 m in the step's 2^-24 / n) is
+// Attila's: another game's needs its own (the host's projection) before this ships.
+#if defined(SURFACE_OFFSET_DERIVED) && !defined(SURFACE_OFFSET_SCALE)
+#define SURFACE_OFFSET_SCALE 1.f
+#endif
 float SurfaceOffset(float depth) {
+#if defined(SURFACE_OFFSET_DERIVED)
+  return SURFACE_OFFSET_SCALE
+         * (depth * depth * (4.f / 16777216.f) + (length(sun[uint2(1, 0)].xyz) + depth) * (16.f / 8388608.f));
+#elif defined(SURFACE_OFFSET_SCALE)
+  return SURFACE_OFFSET_SCALE * (0.0029994224f + depth * 0.001f);
+#else
   return 0.0029994224f + depth * 0.001f;
+#endif
 }
 
-// Where a path's next ray starts from a surface it met: `off_surface` (the hit moved `offset` off it on the side the ray
-// leaves), then back along the `incoming` ray by half `offset`, at most half its `hit_distance`. ours (u1o_, R-593;
-// NVIDIA's offsets guard only the surface left: RTXPT PathTracerHelpers.hlsli ComputeRayOrigin, the
-// self-intersection-avoidance sample's spawn points): a step along the hit surface's own normal keeps a hit at a junction
-// (a wall's foot) as near the other surface as the hit was, inside that surface's hardware intersection error (the
-// furnace's escapes: launches a median 1.8 um above the 120 m ground, its vertices at +-60 m; their next ray's t there came
-// out below TMin = 0, a miss, and the path left the closed box). The incoming ray crossed its segment with nothing on it,
-// so backing up along it moves the start away from every surface near the hit without crossing one; backing up along the
-// leaving ray would cross the floor behind a wall's foot for rays heading up.
-float3 LeavingOrigin(float3 off_surface, float3 incoming, float offset, float hit_distance) {
-  return off_surface - incoming * min(0.5f * offset, 0.5f * hit_distance);
+// Where a path's next ray (TMin 0) starts from a surface it met at `position`: NVIDIA's start, 4 fp32 ulps of
+// max(1/1024, max |position|) along the face normal `leaving_normal` on the side the ray leaves (the back side for a ray
+// through a leaf or a sheet). src: RTXPT 1.9.0 Rtxpt/Shaders/PathTracer/PathTracerHelpers.hlsli:22-38, ComputeRayOrigin's
+// world-space overload (from Remix ray_utilities.h calculateRayOffset), at every scatter (PathTracerHandleHit.hlsli:75,
+// ShadingData.hlsli:132-135: reflection and transmission side) with TMin 0 (PathState.hlsli:266-269). Forced by our
+// inputs: `position` is the ray's origin + direction x t (RTXPT's is barycentric), and the error scale is the point's
+// alone (RTXPT adds the triangle's extent, PathTracerSurfaceBridgeDonut.hlsli:306-308; the helper binds no vertex
+// positions). R-1941 (ATN 12-16): replaces R-593's start (SurfaceOffset along the normal, then back along the incoming
+// ray), which no NVIDIA tracer has; in ATN's street recordings NVIDIA's lost no more paths (R-1941 read E).
+float3 LeavingOrigin(float3 position, float3 leaving_normal) {
+  return position + leaving_normal * (max(1.f / 1024.f, max(abs(position.x), max(abs(position.y), abs(position.z)))) * (4.f / 8388608.f));
 }
 
 // Whether the four neighbours lie on the pixel's surface (`normal`: its plane): not a corner, crack or edge, where the
@@ -649,10 +855,32 @@ float3 RayOrigin(float4 position, float3 normal, bool planar) {
 
 // Interleaved gradient noise (Jimenez 2014, "Next Generation Post Processing in Call of Duty: Advanced Warfare"): a value
 // per pixel that is even over every few neighbours, moved each frame.
+#if defined(NOISE_SEED_TERM)
+// `position`: the caller's pixel without its frame terms (the one-argument form passes `pixel`).
+// NOISE_SEED_TERM (lab builds only: build.ps1 RENODX_TW_CONTROL_DEFINES; a player's helper has none): a harness seed
+// (noise_seed; 0: the game's noise) adds its term inside the outer frac: a screen-uniform turn, NVIDIA MathLib's
+// Sequence::Weyl1D(0, seed) (NRD-Sample shifts its blue noise per index so), and a tilt of `position`,
+// (Weyl2D(0.5, seed) - 0.5) x NOISE_SEED_SLOPE cycles a pixel. ours, the tilt: IGN reads the pixel through one dot
+// product, so a toroidal pixel shift is a turn too, and seeds a turn apart stay correlated over the picture; tilted, two
+// seeds differ by a plane wave of turns, which a mean over the picture's pixels averages out (igs_spec.md). Seed 0's
+// term is + 0 (each product 0, Weyl2D(0.5, 0) - 0.5 = 0): x + 0 = x, the game's bits.
+float InterleavedGradientNoise(float2 pixel, float2 position) {
+  pixel += 5.588238f * (float)(frame & 63u);
+  return frac(52.9829189f * frac(dot(pixel, float2(0.06711056f, 0.00583715f)))
+              + dot(float3(position, 1.f),
+                    float3((frac(0.5f + float2(float(noise_seed * 12664745u), float(noise_seed * 9560333u)) / 16777216.f) - 0.5f) * NOISE_SEED_SLOPE,
+                           frac(float(noise_seed * 10368889u) / 16777216.f))));
+}
+
+float InterleavedGradientNoise(float2 pixel) {
+  return InterleavedGradientNoise(pixel, pixel);
+}
+#else
 float InterleavedGradientNoise(float2 pixel) {
   pixel += 5.588238f * (float)(frame & 63u);
   return frac(52.9829189f * frac(dot(pixel, float2(0.06711056f, 0.00583715f))));
 }
+#endif
 
 // A point of a disk of `radius` facing `axis` (`u` in 0-1 each: uniform over it), from its centre: the sun's disk (its
 // tan) for a jittered sun ray, a light's for a soft shadow.
@@ -703,7 +931,7 @@ static const uint DIM_PATH_RELEARN = 3u << 12;       // a vertex's CACHE_RELEARN
 static const uint DIM_PATH_LIGHTS = 4u << 12;        // a vertex's LocalLights picks (+ 0 / 1)
 static const uint DIM_FIRST_DIRECTION = 5u << 12;    // PathTraceTexel: a path's first direction (path x 2 + 0 / 1)
 static const uint DIM_FIRST_MERGE = 6u << 12;        // its sample into the reservoir (path x 2)
-static const uint DIM_BAND_JITTER = 7u << 12;        // the sky rays' band jitter
+static const uint DIM_BAND_JITTER = 7u << 12;        // the sky rays' band jitter (+ 1: free; was SKY_TURN_WHITE's)
 static const uint DIM_HISTORY_MERGE = 8u << 12;      // last frame's reservoir merged
 static const uint DIM_PROBE_DIRECTION = 9u << 12;    // ProbeTexel: a ray's direction (ray x 2 + 0 / 1)
 static const uint DIM_PROBE_LIGHTS = 10u << 12;      // its LocalLights picks (ray x 2 + 0 / 1)
@@ -714,13 +942,14 @@ static const uint DIM_REUSE_LIGHT = 14u << 12;       // a local light picked (0)
 static const uint DIM_TEXEL_DIRECTION = 15u << 12;   // ReflectReservoirTexel: its direction (0 / 1)
 static const uint DIM_TEXEL_MERGE = 16u << 12;       // its sample (0), last frame's reservoir (1) merged
 static const uint DIM_GGX = 17u << 12;               // ReflectPixel: a sample's direction (redraw x 32 + sample x 2 + 0 / 1)
-static const uint DIM_REFLECT_CHOICE = 18u << 12;    // the rays' light or the bounce's reservoir
+                                                     // 18u << 12: free (was the old From ReSTIR GI pick's, R-1629)
 static const uint DIM_REFLECT_NEIGHBOUR = 19u << 12; // a neighbour's angle, radius (neighbour x 2 + 0 / 1)
 static const uint DIM_REFLECT_MERGE = 20u << 12;     // a neighbour's reservoir merged (index)
 static const uint DIM_SEEN_LIGHTS = 21u << 12;       // HitLight's SeenDiffuseLight picks (0 / 1): lanes the hit's bits, no frame
 static const uint DIM_SUN_DISK = 22u << 12;          // rt_trace: a ray's point of the sun's disk (ray x 2 + 0 / 1)
                                                      // under RR its spots' turn (+ 2048)
-static const uint DIM_AO_JITTER = 23u << 12;         // rt_trace: Ray-Traced AO's band jitter (+ 1: AO_TURN_WHITE)
+static const uint DIM_AO_JITTER = 23u << 12;         // rt_trace: Ray-Traced AO's band jitter (+ 1: AO_TURN_WHITE;
+                                                     // + 2 + ray x 2 + 0 / 1: R-1931's W arm, NRD_SAMPLER_ARMS)
 static const uint DIM_LIGHT_DISK = 24u << 12;        // rt_lights: a ray's point of a light's disk (light x 16 + ray x 2 + 0 / 1)
                                                      // under RR its X20 threshold (+ 2048 + light) and turn (+ 2176)
 static const uint DIM_LIGHT_IMPORTANCE = 25u << 12;  // rt_lights: the importance picks' start (lanes the 8 x 8 block's)
@@ -741,6 +970,14 @@ static const uint DIM_DI_INITIAL = 37u << 12;   // rt_di_initial: its candidates
 static const uint DIM_DI_TEMPORAL = 38u << 12;  // rt_di_temporal
 static const uint DIM_DI_SPATIAL = 39u << 12;   // rt_di_spatial
 static const uint DIM_DI_SPATIOTEMPORAL = 40u << 12;  // rt_di_spatiotemporal (the fused variant: its temporal tries and neighbours)
+static const uint DIM_SUBSAMPLE = 41u << 12;  // PathTraceTexel's CONTROL_SUBSAMPLE coin (U0r, unified_pt.md A2.3 row 20)
+// The unified mode's GI (U3, A2.3: the next free kinds; its -D UNIFIED_PT twins only):
+// ReuseNeighbourTexel's paired transform a frame (lanes 0, 0, frame: one for every texel; item 4).
+static const uint DIM_PAIR_FRAME = 42u << 12;
+// PathTraceTexel's hashed history permutation (lanes the 2 x 2 block taken, frame; item 5).
+static const uint DIM_GI_PERMUTE = 43u << 12;
+// PathTraceTexel's RTXDI temporal search start (R-1849 arm 1, UNIFIED_RTXDI_TEMPORAL_SEARCH; lanes the texel, frame).
+static const uint DIM_GI_TEMPORAL_SEARCH = 44u << 12;
 // Torch Light in Path-Traced GI's ReGIR picks (rt_path.hlsli TorchLight): its caller's seed with the kind moved up by this,
 // so each caller's kind k takes kind k + 64 of its own (every kind above stays below 64).
 static const uint TORCH_KIND_SHIFT = 64u << 12;
@@ -760,5 +997,9 @@ float3 CosineDirection(float3 normal, float u, float v) {
   const float angle = 6.2831853f * v;
   return normalize(tangent * (radius * cos(angle)) + bitangent * (radius * sin(angle)) + normal * sqrt(saturate(1.f - u)));
 }
+
+#if defined(NRD_SAMPLER_ARMS)
+#include "./rt_nrd_sampler.hlsli"
+#endif
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_HLSLI_

@@ -10,6 +10,16 @@
   how path tracing's bounce light checks what it kept from past frames. RTXDI skips the check (faster); kajiya
   refreshes it.
 
+### Light Bounce under Ray Reconstruction (2026-12-13; built only, not run in game)
+
+- Changed: **Ray-traced GI resolution** Half / Quarter under DLSS Ray Reconstruction trace Full, as NVIDIA's Ray
+  Reconstruction guide asks (a sample in every pixel) and as Attila's: Full's cost. Without Ray Reconstruction nothing
+  changes. Half / Quarter stay for a look compare: ReShade.ini `[Total War] LightBounceResolutionUnderRR=1` (read once
+  at the start).
+- To check in game (not done yet): with Half, **Time Each Pass (One Frame)** shows the ray-traced GI's targets at the
+  render size with Ray Reconstruction on, at half of it with Ray Reconstruction off, and at half of it under Ray
+  Reconstruction with the look key set.
+
 ### NRD's hit-distance AO and Faster AO (2026-12-11; built only, not run in game)
 
 - Changed: NRD's AO (**Ray tracing denoiser** NRD, or REBLUR under Ray Reconstruction) reads each AO ray's hit

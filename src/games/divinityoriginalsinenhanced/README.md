@@ -80,6 +80,14 @@ Needs renodx-tw-dlaa64.exe and its DLLs next to the add-on (the full download); 
   six-colour cube: exact facing the six axes, up to |sky - ground| / 8 off between them (R1: 0.094 of 0.81 in blue at
   30 degrees above the horizon).
   Not yet: reflections.
+- Sun shadows under NRD (SIGMA) take the helper's new default, NVIDIA Falcor's blue-noise masks, as in Attila; the older
+  gradient samples: ReShade.ini `[Total War] SigmaSunNoise=1` (the helper's section name in every game).
+- Ray-Traced Light Bounce Resolution Half / Quarter under DLSS Ray Reconstruction trace Full (2026-12-13; built only, not
+  run in game), as NVIDIA's Ray Reconstruction guide asks (a sample in every pixel) and as Attila's: Full's cost. Without
+  Ray Reconstruction nothing changes. Half / Quarter stay for a look compare: ReShade.ini
+  `[Total War] LightBounceResolutionUnderRR=1` (read once at the start). To check in game (not done yet): with Half,
+  **Time Each Pass (One Frame)** shows the ray-traced Light Bounce's targets at the render size with Ray Reconstruction
+  on, at half of it with Ray Reconstruction off, and at half of it under Ray Reconstruction with the look key set.
 
 Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): Balanced ReSTIR Light
 (Experimental) is now Basic by default: Path Tracing's ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier.

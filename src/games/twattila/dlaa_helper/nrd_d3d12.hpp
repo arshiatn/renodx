@@ -31,7 +31,8 @@
 // NRI, nothing at run time beyond the helper): its pipelines, its pools, its inputs and output as textures of its own at
 // the shared textures' size, one root signature (NRD's recommended shape: a root CBV, its samplers, a table of its most
 // SRVs then its most UAVs). The camera is the bridge's view-projection (the game's registers), taken apart here: the addon
-// has no separate matrices when it asks for a trace. Motion: none but the camera's (NRD reprojects by these matrices).
+// has no separate matrices when it asks for a trace. Motion: the caller's screen-space motion when it has this frame's,
+// else none but the camera's (NRD reprojects by these matrices).
 namespace twattila::dlaa_helper {
 
 class Nrd12 {
@@ -154,10 +155,13 @@ class Nrd12 {
     return Make(format, downsample, &texture) ? texture.resource.Get() : nullptr;
   }
 
-  // This frame's dispatches on `list` (they take its descriptor heap and root signature: the caller sets its own again).
-  // `view_projection`: the camera's registers (clip = dot(position, row)); `settings`: the denoiser's. `Add`ed inputs
-  // hold this frame's data, in UAV or SRV state as this object last left them (all textures here start as UAVs).
-  bool Run(ID3D12GraphicsCommandList* list, UINT slot, const float* view_projection, uint32_t frame, uint32_t width, uint32_t height, const void* settings) {
+  // This frame's dispatches on `list`, once a frame (they take its descriptor heap and root signature: the caller sets
+  // its own again). `view_projection`: the camera's registers (clip = dot(position, row)); `settings`: the denoiser's.
+  // `Add`ed inputs hold this frame's data, in UAV or SRV state as this object last left them (all textures start as
+  // UAVs). `screen_motion`: the caller's IN_MV in place of the `Add`ed one (RG16F, the rect's pixels to where each pixel
+  // was last frame, without the jitter; in NON_PIXEL_SHADER_RESOURCE through Run); null: none but the camera's.
+  bool Run(ID3D12GraphicsCommandList* list, UINT slot, const float* view_projection, uint32_t frame, uint32_t width, uint32_t height, const void* settings,
+           ID3D12Resource* screen_motion) {
     const auto row = [&](size_t index) { return std::array<float, 4>{view_projection[index * 4], view_projection[index * 4 + 1], view_projection[index * 4 + 2], view_projection[index * 4 + 3]}; };
     const auto dot3 = [](const std::array<float, 4>& a, const std::array<float, 4>& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
     // clip.w is the view's z (a rigid view, column vectors: the rows' xyz are the view's axes times the projection's
@@ -193,8 +197,17 @@ class Nrd12 {
                                                 0.f, 0.f, depth_scale, 1.f,  //
                                                 0.f, 0.f, depth_row[3] - depth_scale * forward[3], 0.f};
     const bool first = frame_index_ == 0;
-    // (A second request in a frame continues too.)
-    const bool continued = !first && (frame == last_frame_ + 1 || frame == last_frame_) && width == last_width_ && height == last_height_;
+    // Once a frame [OFFICIAL: NRDSettings.h CommonSettings::frameIndex, "incremented by 1 on each frame, not on each
+    // SetCommonSettings call"]. NRD steps a denoiser's history at every GetComputeDispatches (InstanceImpl.cpp
+    // UpdatePingPong), so a second call in one frame (no host sends one today) restarts it [OURS: RESTART is NRD's
+    // legal history reset, NRDSettings.h frameIndex "may be restarted"; continuing would accumulate the frame twice].
+#if defined(CONTROL_NRD_SAME_FRAME_CONTINUES)
+    // CONTROL (tests only, hn_proof.ps1): the rule before R-126, a second call in one frame continued.
+    const bool continued = !first && (frame == last_frame_ + 1 || frame == last_frame_) && width == last_width_
+                           && height == last_height_;
+#else
+    const bool continued = !first && frame == last_frame_ + 1 && width == last_width_ && height == last_height_;
+#endif
     std::memcpy(common.viewToClipMatrix, view_to_clip.data(), sizeof(common.viewToClipMatrix));
     std::memcpy(common.worldToViewMatrix, world_to_view.data(), sizeof(common.worldToViewMatrix));
     std::memcpy(common.viewToClipMatrixPrev, (first ? view_to_clip : last_view_to_clip_).data(), sizeof(common.viewToClipMatrixPrev));
@@ -203,10 +216,20 @@ class Nrd12 {
     // two across the rect.
     const std::array<float, 2> jitter = {std::clamp(-x_shear * 0.5f * static_cast<float>(width), -0.5f, 0.5f),
                                          std::clamp(y_shear * 0.5f * static_cast<float>(height), -0.5f, 0.5f)};
-    common.motionVectorScale[0] = 0.f;
-    common.motionVectorScale[1] = 0.f;
+    // Motion [OFFICIAL: NRD README IN_MV "old = new + MV", non-jittered; NRDSettings.h motionVectorScale "pixelUvPrev =
+    // pixelUv + mv.xy", .z 0 for 2D screen-space motion]: the caller's pixels over the rect. Without it, zero world-space
+    // motion [OFFICIAL: README "NRD can track camera motion internally"]: NRD reprojects by the matrices alone.
+    const bool screen_space = screen_motion != nullptr;
+#if defined(CONTROL_NRD_MOTION_UNSCALED)
+    // CONTROL (tests only, R-1022's A/B): the pixels taken as uv.
+    common.motionVectorScale[0] = screen_space ? 1.f : 0.f;
+    common.motionVectorScale[1] = screen_space ? 1.f : 0.f;
+#else
+    common.motionVectorScale[0] = screen_space ? 1.f / static_cast<float>(std::max(width, 1u)) : 0.f;
+    common.motionVectorScale[1] = screen_space ? 1.f / static_cast<float>(std::max(height, 1u)) : 0.f;
+#endif
     common.motionVectorScale[2] = 0.f;
-    common.isMotionVectorInWorldSpace = true;
+    common.isMotionVectorInWorldSpace = !screen_space;
     common.cameraJitter[0] = jitter[0];
     common.cameraJitter[1] = jitter[1];
     common.cameraJitterPrev[0] = first ? jitter[0] : last_jitter_[0];
@@ -227,7 +250,15 @@ class Nrd12 {
     const nrd::DispatchDesc* dispatches = nullptr;
     uint32_t dispatch_count = 0;
     const nrd::Identifier identifier = IDENTIFIER;
-    if (nrd::GetComputeDispatches(*instance_, &identifier, 1, dispatches, dispatch_count) != nrd::Result::SUCCESS || dispatch_count + 1 > MAX_TABLES) return false;
+#if defined(CONTROL_NRD_TWICE)
+    const UINT first_table = second_call_ ? next_table_ : 0u;
+#else
+    const UINT first_table = 0u;
+#endif
+    if (nrd::GetComputeDispatches(*instance_, &identifier, 1, dispatches, dispatch_count) != nrd::Result::SUCCESS
+        || first_table + dispatch_count + 1 > MAX_TABLES) {
+      return false;
+    }
     ++frame_index_;
     last_frame_ = frame;
     last_width_ = width;
@@ -235,13 +266,14 @@ class Nrd12 {
     last_view_to_clip_ = view_to_clip;
     last_world_to_view_ = world_to_view;
     last_jitter_ = jitter;
-    next_table_ = 0;
+    next_table_ = first_table;
     slot_ = slot;
     ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
     list->SetDescriptorHeaps(1, heaps);
     list->SetComputeRootSignature(root_.Get());
     const nrd::InstanceDesc& desc = *nrd::GetInstanceDesc(*instance_);
     D3D12_GPU_VIRTUAL_ADDRESS constants_address = constants_->GetGPUVirtualAddress();
+    Texture screen_motion_texture = {.resource = screen_motion, .format = DXGI_FORMAT_R16G16_FLOAT, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
     for (uint32_t index = 0; index < dispatch_count; ++index) {
       const nrd::DispatchDesc& dispatch = dispatches[index];
       const nrd::PipelineDesc& pipeline = desc.pipelines[dispatch.pipelineIndex];
@@ -253,9 +285,10 @@ class Nrd12 {
       for (uint32_t range = 0; range < pipeline.resourceRangesNum; ++range) {
         for (uint32_t count = 0; count < pipeline.resourceRanges[range].descriptorsNum; ++count) {
           const nrd::ResourceDesc& item = dispatch.resources[resource++];
-          Texture& texture = (item.type == nrd::ResourceType::PERMANENT_POOL)   ? permanent_[item.indexInPool]
-                             : (item.type == nrd::ResourceType::TRANSIENT_POOL) ? transient_[item.indexInPool]
-                                                                                : own_[item.type];
+          Texture& texture = (item.type == nrd::ResourceType::PERMANENT_POOL)          ? permanent_[item.indexInPool]
+                             : (item.type == nrd::ResourceType::TRANSIENT_POOL)        ? transient_[item.indexInPool]
+                             : (item.type == nrd::ResourceType::IN_MV && screen_space) ? screen_motion_texture
+                                                                                       : own_[item.type];
           if (item.descriptorType == nrd::DescriptorType::TEXTURE) {
             Shown(&texture, table, srv++, &barriers);
           } else {
@@ -265,7 +298,8 @@ class Nrd12 {
       }
       if (!barriers.empty()) list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
       if (!dispatch.constantBufferDataMatchesPreviousDispatch && dispatch.constantBufferDataSize != 0) {
-        const uint64_t offset = (uint64_t{slot_} * MAX_TABLES + index) * constants_size_;
+        // Each table's own constants (the slot's tables in order).
+        const uint64_t offset = uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;
         std::memcpy(constants_data_ + offset, dispatch.constantBufferData, dispatch.constantBufferDataSize);
         constants_address = constants_->GetGPUVirtualAddress() + offset;
       }
@@ -274,17 +308,32 @@ class Nrd12 {
       list->SetPipelineState(pipelines_[dispatch.pipelineIndex].Get());
       list->Dispatch(dispatch.gridWidth, dispatch.gridHeight, 1);
     }
+#if defined(CONTROL_NRD_TWICE)
+    // CONTROL (tests only, hn_proof.ps1): every request calls again for its frame, as a second request in one frame
+    // would (its tables and constants after these, on the same list).
+    if (!second_call_) {
+      second_call_ = true;
+      const bool again = Run(list, slot, view_projection, frame, width, height, settings, screen_motion);
+      second_call_ = false;
+      return again;
+    }
+#endif
     return true;
   }
 
   // The caller's finishing pass after Run, on its root signature: t0 this object's `output`, t1 the caller's `shown` as
-  // the format `shown_view` says (in a state it can be read in), u0 the caller's `written` (a UAV now), over the rect.
+  // the format `shown_view` says (in a state it can be read in; null: this object's IN_VIEWZ), u0 the caller's `written`
+  // (a UAV now), over the rect.
   void Finish(ID3D12GraphicsCommandList* list, nrd::ResourceType output, ID3D12Resource* shown, const D3D12_SHADER_RESOURCE_VIEW_DESC& shown_view, ID3D12Resource* written, DXGI_FORMAT written_format) {
     const UINT table = TableStart();
     std::vector<D3D12_RESOURCE_BARRIER> barriers;
     Shown(&own_[output], table, 0, &barriers);
+    if (shown != nullptr) {
+      device_->CreateShaderResourceView(shown, &shown_view, Cpu(table + 1));
+    } else {
+      Shown(&own_[nrd::ResourceType::IN_VIEWZ], table, 1, &barriers);
+    }
     if (!barriers.empty()) list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
-    device_->CreateShaderResourceView(shown, &shown_view, Cpu(table + 1));
     const D3D12_UNORDERED_ACCESS_VIEW_DESC written_view = {.Format = written_format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     device_->CreateUnorderedAccessView(written, nullptr, &written_view, Cpu(table + srv_count_));
     list->SetComputeRootDescriptorTable(1, Gpu(table));
@@ -318,7 +367,8 @@ class Nrd12 {
   }
 
   // NRD's frame time in ms; 0 = NRD's own clock, which no other run repeats. REBLUR reads it, SIGMA and the occlusion
-  // denoiser do not. Set by RENODX_TW_TEST_LOCKSTEP and the recorder (rt_d3d12.hpp EnsureNrd).
+  // denoiser do not. Set by RENODX_TW_TEST_LOCKSTEP, the recorder, and R-1931's lab switch in the lab and hash builds
+  // (rt_d3d12.hpp EnsureNrd, RENODX_TW_NRD_FIXED_FRAME_TIME).
   static constexpr float STEADY_FRAME_MS = 16.66f;
   float fixed_frame_ms = 0.f;
 
@@ -459,6 +509,9 @@ class Nrd12 {
   std::array<float, 16> last_view_to_clip_ = {};
   std::array<float, 16> last_world_to_view_ = {};
   std::array<float, 2> last_jitter_ = {};
+#if defined(CONTROL_NRD_TWICE)
+  bool second_call_ = false;
+#endif
 };
 
 }  // namespace twattila::dlaa_helper

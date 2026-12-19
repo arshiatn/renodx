@@ -104,11 +104,13 @@ struct Sliders {
   float fast_leaves = 0.f;
   float grass_shadow_range = 0.f;  // metres (0: everywhere)
   float grass_range = 0.f;         // metres (0: everywhere; placed, compact and drawn grass)
+  float grass_shadow_fix = 1.f;    // Grass Shadow Fix: its row in graphics_page.hpp
   float units_range = 0.f;         // metres (0: everywhere; compact unit draws)
   float batched_units = 1.f;       // Batched Unit Capture (games whose scene shaders have batch versions)
   float path_ser = 0.f;
   float sharc = 0.f;
   float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
+  float sharc_detail = 0.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
   float reuse_balanced = 1.f;
@@ -120,6 +122,7 @@ struct Sliders {
   float light_ratio = 0.f;
   float light_ratio_follow = 0.f;  // with light_ratio: its row in graphics_page.hpp, next to light_ratio's
   float path_torch_light = 0.f;    // Torch Light in Path-Traced GI: its row in graphics_page.hpp, next to light_ratio's
+  float path_short_range = 0.f;    // Short Ray Light Fix: its row in graphics_page.hpp (Global Illumination's)
   float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128
   float light_range = 0.f;  // metres (0: any distance)
   float game_point_shadows = 0.f;  // Rays Replace Point Light Shadows (games that InstallPointShadowLights)
@@ -237,6 +240,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
                                 ? sliders.grass_range
                                 : sliders.grass_shadow_range,
       .grass_range = sliders.grass_range,
+      .grass_shadow_fix = sliders.grass_shadow_fix != 0.f,
       .units_range = sliders.units_range,
       .batched_units = sliders.batched_units != 0.f,
       .smoke_fast_build = sliders.smoke_fast_build != 0.f,
@@ -244,6 +248,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .path_ser = sliders.path_ser != 0.f,
       .sharc = sliders.sharc != 0.f,
       .sharc_depth_3 = sliders.sharc_depth != 0.f,
+      .sharc_scene_scale = SharcSceneScale(sliders.sharc_detail),
       .reuse_lean = sliders.reuse_lean != 0.f,
       .reuse_near = sliders.reuse_near != 0.f,
       .reuse_balanced = static_cast<uint32_t>(sliders.reuse_balanced),
@@ -254,6 +259,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .light_ratio = sliders.light_ratio != 0.f,
       .light_ratio_follow = sliders.light_ratio_follow != 0.f,
       .path_torch_light = sliders.path_torch_light != 0.f,
+      .path_short_range = sliders.path_short_range != 0.f,
       // A page's preset can set it where no fog is hooked: nothing would read the trace.
       .fog_shadows = sliders.fog_shadows != 0.f && dlaa && internal::fog_shadows_installed,
       .micromaps = sliders.micromaps != 0.f,
@@ -291,8 +297,9 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->ray_reconstruction = aa->ray_reconstruction && aa->ray_tracing && !internal::CheapFogAlone(settings);
   aa->ray_traced_guides = settings.path_tracing || settings.reflections || settings.specular_occlusion;
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
-  // The Light Bounce through rays: at their own resolution, no Checkerboard.
-  light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing);
+  // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above.
+  light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing,
+                             RayTracedLightBouncePerPixel(aa->ray_reconstruction));
   aa->water_roughness = settings.water_soft ? WATER_SOFT_ROUGHNESS : 0.f;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).
   aa->reflection_squared_lobe = settings.reflections && settings.reflection_squared_lobe;
@@ -2830,7 +2837,13 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "Shader execution reordering for Path Tracing and Ray-Traced Reflections\n"
                      "(DXR 1.2, RTX 40 / 50 series). Faster in forests, about the same elsewhere.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && (sliders->light_bounce == 2.f || sliders->reflections != 0.f); },
+          // Greyed while the test row is on with Path Tracing (Short Ray Light Fix: graphics_page.hpp): the helper runs its
+          // builds without reordering (rt_d3d12.hpp's rows twins).
+          .is_enabled = [sliders, aa] {
+            return feature_settings::Upscaling(*aa)
+                   && ((sliders->light_bounce == 2.f) ? (sliders->path_short_range == 0.f)
+                                                      : (sliders->reflections != 0.f));
+          },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedSharc",
@@ -2843,6 +2856,20 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "(more bounces off-screen, paths end sooner).",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
+      },
+      // SHaRC's sceneScale: RTXPT's 35 by default [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46], a runtime value as RTXPT's
+      // (SharcIntegration.cpp:133, :262); 40 and 50 (the SDK guide's start, SHARC AGENTS.md:312) kept as options (ATN 12-12).
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedSharcDetail",
+          .binding = &sliders->sharc_detail,
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Radiance Cache Detail (Experimental)",
+          .section = section,
+          .tooltip = "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light,\n"
+                     "slower to fill. 35: NVIDIA's default.",
+          .labels = {"35", "40", "50"},
+          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->sharc != 0.f; },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedSharcDepth",
@@ -2924,7 +2951,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .label = "Ray-Traced Light Bounce Resolution",
           .section = section,
           .tooltip = "Its own resolution (the screen-space Light Bounce's settings no longer apply to it).\n"
-                     "Full: sharpest, about 4x Half's cost.",
+                     "Full: sharpest, about 4x Half's cost.\n"
+                     "Full is used while Ray Reconstruction is on.",
           .labels = {"Full", "Half", "Quarter"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce != 0.f; },
       },

@@ -77,6 +77,7 @@ constexpr uint32_t MODEL_SKIN = 3;
 constexpr uint32_t BAR_ULP = 2;
 // hash -> the instruction behind its <= BAR_ULP difference (W1's "with the instruction named").
 const std::map<uint32_t, const char*> ULP_INSTRUCTIONS = {};
+constexpr uint32_t NO_KIND = 0xFFFFFFFFu;  // point_light_cs.hlsl: the record's linear_falloff / low_def as given
 
 // The 40 (shaders/pointlightNN_<hash>.<target>.hlsl; names.tsv's fxc names): "shadow" = the point-shadow family's
 // shadowed draw (the gather ones sample the game's point shadow map), lowdef = the draw's output saturated.
@@ -492,7 +493,7 @@ struct ProbeRecord {
   uint32_t model;
   uint32_t linear_falloff;
   uint32_t low_def;
-  uint32_t padding;
+  uint32_t kind;  // NO_KIND: linear_falloff / low_def as given
 };
 static_assert(sizeof(ProbeRecord) == 128);
 
@@ -834,6 +835,7 @@ int main(int argc, char** argv) {
         record.model = ((c & 1u) != 0) ? MODEL_SKIN : MODEL_SLM;
         record.linear_falloff = (c >> 1) & 1u;
         record.low_def = (c >> 2) & 1u;
+        record.kind = NO_KIND;
       }
       void* mapped = nullptr;
       if (FAILED(upload->Map(0, nullptr, &mapped))) return setup_failed("D3D12 upload map");

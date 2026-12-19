@@ -166,6 +166,9 @@ struct Settings {
   bool fast_leaves = false;
   float grass_shadow_range = 0.f;
   float grass_range = 0.f;
+  // Grass Shadow Fix (Experimental, on; off: bridge RT_SCENE_GRASS_NEAREST_BLOCKER): under NRD the grass's soft shadow edge
+  // from the first blade the sun's ray meets, not the nearest one (a second search through the grass).
+  bool grass_shadow_fix = true;
   // Units Ray Tracing Range (Experimental; older helpers ignore it): units farther than these metres are out of the scene
   // (0: all in).
   float units_range = 0.f;
@@ -186,6 +189,8 @@ struct Settings {
   // with cache resampling from depth 2, RTXPT 1.9.0's pair [NV: RTXPT Rtxpt\Shaders\Bindings\SharcBindings.hlsli:23-26];
   // off: SHaRC's default depth 2 [NV: SHARC include\SharcCommon.h:94-99].
   bool sharc_depth_3 = false;
+  // Radiance Cache Detail (Experimental): SHaRC's scene scale, its voxels' 1 / size (bridge rt_sharc_scene_scale).
+  float sharc_scene_scale = dlaa_bridge::RT_SHARC_SCENE_SCALE;
   // Lean ReSTIR Reuse (Experimental, with Path Tracing; helper112, bridge RT_PATH_REUSE_LEAN): ReSTIR GI's reuse with fewer fetches.
   bool reuse_lean = false;
   // Near ReSTIR Reuse (Experimental, with Path Tracing; bridge RT_PATH_REUSE_NEAR): three neighbours within half the reach.
@@ -227,6 +232,9 @@ struct Settings {
   // Torch Light in Path-Traced GI (bridge RT_PATH_TORCH_LIGHT, with the lights traced): the torches' and fires' light on
   // the screen's surfaces a path meets too, not only on those nobody saw. Experimental, off.
   bool path_torch_light = false;
+  // Short Ray Light Fix (bridge RT_PATH_SHORT_RANGE, with Path Tracing): a path's first surface nearer than 0.3 m lit by the
+  // paths, not the screen. Experimental, off.
+  bool path_short_range = false;
   // Fog shadows (bridge v11): the games' fog loses the sun's light where the camera's ray runs through shadow
   // (BindFogShadows for their fog pass).
   bool fog_shadows = false;
@@ -282,12 +290,31 @@ struct Settings {
   bool operator==(const Settings&) const = default;
 };
 
+// Radiance Cache Detail's choice (0, 1, 2) as SHaRC's scene scale: 35 (RTXPT's), 40, 50.
+inline float SharcSceneScale(float detail) {
+  return std::array{dlaa_bridge::RT_SHARC_SCENE_SCALE, 40.f, 50.f}[std::clamp(static_cast<size_t>(detail), size_t{0}, size_t{2})];
+}
+
 // A ray-traced effect on besides Specular Occlusion (Path-Traced Ambient and the paths come with the Light Bounce, smoke
 // shadows with the sun's). Specular Occlusion counts as on only with one (rt_scene.hpp SettingsOf): alone it would run
 // the whole scene capture, the helper's scene build and Ray Reconstruction for one small pass.
 inline bool RaysBesideSpecularOcclusion(const Settings& settings) {
   return settings.sun_shadows || settings.ambient_occlusion || settings.light_bounce || settings.reflections || settings.local_lights
          || settings.fog_shadows;
+}
+
+// Whether the ray-traced Light Bounce takes a texel a render pixel whatever its own resolution says: while Ray
+// Reconstruction is requested, as it wants an independent sample in each pixel [NV: DLSS-RR Integration Guide 3.5,
+// "Sampling and Noise"]. `ray_reconstruction_requested`: the request, not the evaluated state [OURS: a refusal, the
+// first frame or a device reset would re-make its targets]. ATN's look compare (a look key, no page row; read once):
+// ReShade.ini [Total War] LightBounceResolutionUnderRR=1 keeps Half / Quarter.
+inline bool RayTracedLightBouncePerPixel(bool ray_reconstruction_requested) {
+  static const bool keep_resolution_under_rr = [] {
+    int value = 0;
+    reshade::get_config_value(nullptr, "Total War", "LightBounceResolutionUnderRR", value);
+    return value == 1;
+  }();
+  return ray_reconstruction_requested && !keep_resolution_under_rr;
 }
 
 // A game vertex shader whose main-view draws are in the scene, and its capture version; the terrain's draws are in it
@@ -4046,6 +4073,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       // RT_SCENE_LIGHT_BITS: every host's light shaders read the mask through rt_local_lights.hlsli.
       .scene_flags = (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u) | dlaa_bridge::RT_SCENE_LIGHT_BITS
                      | (runtime.settings.tlas_fast_build ? dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD : 0u)
+                     | (runtime.settings.grass_shadow_fix ? 0u : dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER)
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE),
       .leaf_cutoff = leaf_cutoff,
   };
@@ -4219,11 +4247,13 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                                      | ((runtime.lights_in_bounce == 3) ? dlaa_bridge::RT_PATH_LIGHT_RATIO : 0u)
                                                      | ((runtime.lights_in_bounce == 3 && runtime.settings.light_ratio_follow) ? dlaa_bridge::RT_PATH_RATIO_FOLLOW : 0u)
                                                      | (runtime.settings.path_torch_light ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u)
+                                                     | (runtime.settings.path_short_range ? dlaa_bridge::RT_PATH_SHORT_RANGE : 0u)
                                                      | (dlaa_bridge::bridge.nrd_ask_bounce ? dlaa_bridge::RT_PATH_NRD : 0u))
                                                   : ((dlaa_bridge::bridge.nrd_ask_bounce ? dlaa_bridge::RT_PATH_NRD : 0u)
                                                      | (runtime.settings.reflections ? dlaa_bridge::RT_PATH_CACHE_FILL : 0u)),
       .path_bounces = runtime.settings.path_bounces,
       .path_samples = runtime.settings.light_bounce_rays,
+      .sharc_scene_scale = runtime.settings.sharc_scene_scale,
       .guides = host.guides_written(),
       .restir_flags = runtime.settings.path_tracing
                           ? (((runtime.settings.bounce_history == 1) ? dlaa_bridge::RT_RESTIR_HISTORY_RTXDI : 0u)

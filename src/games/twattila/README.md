@@ -19,6 +19,26 @@
   frames and mixed once settled; about 0.06 ms heavier at 4K on an RTX 5090. Needs the new helper; older helpers stay
   at 2.
 
+## Dev, Light Bounce under Ray Reconstruction (2026-12-13; built only, not stamped, not installed, not run in game)
+
+- Changed: **Ray-Traced Light Bounce Resolution Half / Quarter under DLSS Ray Reconstruction** trace Full, as NVIDIA's
+  Ray Reconstruction guide asks (a sample in every pixel): no Half / Quarter blocks expected (ATN's look check pending), Full's cost. Without Ray Reconstruction nothing
+  changes. Half / Quarter stay for a look compare: ReShade.ini `[Total War] LightBounceResolutionUnderRR=1` (read once
+  at the start).
+
+## Dev, sun shadows and light reuse (2026-12-12; built only, not stamped, not installed, not run in game)
+
+- Changed: **sun shadows without Ray Reconstruction** (NRD SIGMA) take NVIDIA Falcor's spatio-temporal blue-noise
+  masks (an option NRD's README names), on NRD-Sample's 4 frames: less flicker in still shots (-13 %), more fixed grain
+  (+79 %). The older gradient samples stay for a look compare: ReShade.ini `[Total War] SigmaSunNoise=1` (read when the
+  ray tracing starts).
+- Changed: **Path-Traced Torch Light** and the hybrid's indirect light take RTXDI's boiling filter (on by default in
+  RTXDI), which removes rare bright pixels that keep coming back.
+- Changed: **Own Sky Rays under DLSS Ray Reconstruction or NRD** use white noise, as NVIDIA's guides ask; with the
+  built-in denoiser and FSR Ray Regeneration nothing changes.
+- Credits: the blue-noise masks are NVIDIA Falcor's (Copyright (c) 2020 NVIDIA Corporation, BSD 3-Clause License; its
+  text ships as `FALCOR_PAIRING_LICENSE.md`).
+
 ## Dev, Bounce History Check and Faster AO (2026-12-11; built only, not stamped, not installed, not run in game)
 
 - New: **Bounce History Check (Experimental)** (`RayTracedBounceHistory`; Default / RTXDI / kajiya; default Default):
@@ -75,6 +95,15 @@
   white noise, as NVIDIA's Ray Reconstruction guide asks, instead of a screen-space pattern. At 1 ray a pixel and
   without Ray Reconstruction nothing changes.
 - New: **Torch Shadow Sampling**, with the torch rows: NVIDIA (default) or Gradient (the older pattern).
+
+## Dev, helper GPU crash dumps (2026-12-08; built only, not stamped, not installed, not run in game)
+
+- New, for crash reports only (off by default, no setting): with the environment variable `RENODX_TW_AFTERMATH=1` the
+  helper turns on NVIDIA Nsight Aftermath and writes `renodx-tw-dlaa64.nv-gpudmp` next to its log after a GPU crash.
+  Off, nothing of it loads; picture and speed are unchanged.
+- Credits: NVIDIA Nsight Aftermath SDK 2026.3 (`GFSDK_Aftermath_Lib.x64.dll`), used under NVIDIA's License Agreement
+  for NVIDIA Software Development Kits with its Nsight Aftermath supplement; that licence ships next to the DLL as
+  `NSIGHT_AFTERMATH_LICENSE.txt`. The DLL is NVIDIA's, not covered by this mod's licence; no endorsement by NVIDIA.
 
 ## Dev, 64-bit defaults from the 11-28 tests (2026-11-28; built only, not stamped, not installed, not run in game)
 

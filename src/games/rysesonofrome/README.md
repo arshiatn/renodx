@@ -506,6 +506,15 @@ NVIDIA's input for it. Needs the new helper; older helpers keep the old AO.
 New: Faster AO (Experimental) (RayTracedFasterAo; Off / On; default Off): the old, cheaper AO input: up to 4 ms faster
 in forests, slightly darker on sides and under objects. Shown only while NRD's AO runs (not with Path-traced AO).
 
+Light Bounce under Ray Reconstruction (2026-12-13; built only, not run in game):
+Changed: **Ray-Traced Light Bounce Resolution** Half / Quarter under DLSS Ray Reconstruction trace Full, as NVIDIA's Ray
+Reconstruction guide asks (a sample in every pixel) and as Attila's: Full's cost. Without Ray Reconstruction nothing
+changes. Half / Quarter stay for a look compare: ReShade.ini `[Total War] LightBounceResolutionUnderRR=1` (the Total War
+add-ons' section, read once at the start).
+To check in game (not done yet): with Half, **Time Each Pass (One Frame)** shows the ray-traced Light Bounce's targets
+at the render size with Ray Reconstruction on, at half of it with Ray Reconstruction off, and at half of it under Ray
+Reconstruction with the look key set.
+
 Radiance Cache Depth and Bounce History Check (2026-12-15; built only, not run in game):
 New: Radiance Cache Depth (Experimental) (RayTracedSharcDepth; 2 / 3; default 2), with SHaRC radiance cache: 3 passes
 SHaRC's learned light back one path step further (NVIDIA RTXPT's setting). In Attila's tests the same in early frames

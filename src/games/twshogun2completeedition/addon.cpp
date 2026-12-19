@@ -46,6 +46,7 @@
 #include "../twattila/lighting_settings.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/rays_preset.hpp"
+#include "../twattila/rt_core.hpp"
 #include "../twattila/settings_pages.hpp"
 #include "../twattila/texture_lod_bias.hpp"
 #include "../twwarhammer2/line_sweep_ao.hpp"
@@ -347,6 +348,7 @@ struct RaySliders {
   float path_bounces = 1.f;
   float sharc = 0.f;
   float sharc_depth = 0.f;  // Radiance cache depth: 0 SHaRC's 2, 1 3
+  float sharc_detail = 0.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
   float bounce_history = 0.f;  // Bounce history check: 0 Default, 1 RTXDI, 2 kajiya
@@ -446,6 +448,7 @@ twattila::rt_scene::Settings RaySettings() {
   // Attila's Radiance Cache Depth and Bounce History Check (rt_core's RT_RESTIR_SHARC_DEPTH_3, RT_RESTIR_HISTORY_*; sent
   // with path tracing only).
   rays.sharc_depth_3 = rays.sharc && on(rows.sharc_depth);
+  rays.sharc_scene_scale = twattila::rt_scene::SharcSceneScale(rows.sharc_detail);
   rays.reuse_lean = rays.path_tracing && on(rows.reuse_lean);
   rays.reuse_near = rays.path_tracing && on(rows.reuse_near);
   rays.bounce_history = count(rows.bounce_history, 0, 2);
@@ -700,6 +703,7 @@ const Values RAYS_RESET = {
     {"PathTracingBounces", 1.f},
     {"RayTracedSharc", 0.f},
     {"RayTracedSharcDepth", 0.f},
+    {"RayTracedSharcDetail", 0.f},
     {"RayTracedReuseLean", 1.f},
     {"RayTracedReuseNear", 1.f},
     {"RayTracedBounceHistory", 0.f},
@@ -2336,7 +2340,8 @@ void BuildRuntimeData() {
                  "How far its rays look for light.", bounce),
       ray_choice("RayTracedLightBounceResolution", &rt_sliders.light_bounce_resolution, 0.f, "Ray-traced GI resolution", {"Full", "Half", "Quarter"},
                  "Its own resolution (the Global Illumination's Resolution and Checkerboard no longer apply to it).\n"
-                 "Full: sharpest, about 4x Half's cost.",
+                 "Full: sharpest, about 4x Half's cost.\n"
+                 "Full is used while Ray Reconstruction is on.",
                  bounce),
       ray_toggle("PathTracing", &rt_sliders.path_tracing, "Path tracing",
                  "The Global Illumination's and the reflections' rays go on bouncing: lit by what the screen never saw. Heavy.", paths_enabled),
@@ -2348,6 +2353,8 @@ void BuildRuntimeData() {
                  "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default.\n"
                  "3: in tests the same at first, mixed once settled; slightly heavier.",
                  [paths] { return paths() && rt_sliders.sharc != 0.f; }),
+      ray_choice("RayTracedSharcDetail", &rt_sliders.sharc_detail, 0.f, "Radiance cache detail (Experimental)", {"35", "40", "50"},
+                 "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light, slower to fill. 35: NVIDIA's default.", [paths] { return paths() && rt_sliders.sharc != 0.f; }),
       ray_choice("RayTracedReuseLean", &rt_sliders.reuse_lean, 1.f, "Lean ReSTIR reuse", off_on,
                  "A faster ReSTIR GI for path tracing: the same look in tests.", paths),
       ray_choice("RayTracedReuseNear", &rt_sliders.reuse_near, 1.f, "Near ReSTIR reuse", off_on,
@@ -2568,7 +2575,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     rays.ambient_rays *= rays_of(rt_sliders.rays_ambient);
     rays.reflection_samples *= rays_of(rt_sliders.rays_reflections);
     rays.light_bounce_rays = std::min(rays.light_bounce_rays * rays_of(rt_sliders.rays_paths), 16u);
-    twattila::light_bounce::SetRayTraced(rays.light_bounce, rays.light_bounce_resolution, rays.path_tracing);
+    // Per pixel on the request (Reconstructing(): the RR row, DLSS not refused, a ray-traced effect on).
+    twattila::light_bounce::SetRayTraced(rays.light_bounce, rays.light_bounce_resolution, rays.path_tracing,
+                                         twattila::rt_scene::RayTracedLightBouncePerPixel(rays.ray_reconstruction));
     twshogun2::ray_tracing::Update(rays);
   }
   reflection_passes = false;

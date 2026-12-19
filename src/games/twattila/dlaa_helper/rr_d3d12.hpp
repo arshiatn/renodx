@@ -21,7 +21,7 @@
 
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers.h>
-#include <nvsdk_ngx_helpers_dlssd.h>
+#include <nvsdk_ngx_helpers_dlssd_d3d.h>
 
 #include "../../talesofarise_dlss/ngx_backend.hpp"
 #include "./gpu_completion.hpp"
@@ -55,11 +55,12 @@ enum ExtraInput : size_t { PARTICLE_LAYER, COLOR_BEFORE, DOF_GUIDE, EXTRA_INPUTS
 // Requests in flight: each with its own command allocator and list.
 constexpr size_t SLOTS = 3;
 
-// A D3D12 device on the game's GPU of its own, apart from D3D12CreateDevice's one of the process that Streamline holds. While
-// anything holds a device a GPU reset removed no new device can be made in this process (D3D12CreateDevice and the factories
-// answer with the removal), and Streamline does not let go (ATN 2026-11-03: Ray Reconstruction's hang took Streamline's device
-// with it, off by then: no Ray Reconstruction, FSR or XeSS until the game ended). RENODX_TW_D3D12_DEBUG (tests; D3D12's debug
-// layer): its messages in a debugger's output.
+// A D3D12 device on the game's GPU of its own, apart from D3D12CreateDevice's one of the process (ray tracing's without
+// the Agility SDK). While anything holds a device a GPU reset removed no new device can be made in this process
+// (D3D12CreateDevice and the factories answer with the removal), and Streamline does not let go of the device it was
+// given (ATN 2026-11-03: Ray Reconstruction's hang took Streamline's device with it, off by then: no Ray
+// Reconstruction, FSR or XeSS until the game ended). RENODX_TW_D3D12_DEBUG (tests; D3D12's debug layer): its messages
+// in a debugger's output.
 inline HRESULT MakeOwnDevice(IDXGIAdapter1* adapter, ComPtr<ID3D12Device>* device) {
   constexpr GUID DEVICE_FACTORY = {0x114863bf, 0xc386, 0x4aee, {0xb3, 0x9d, 0x8f, 0x0b, 0xbb, 0x06, 0x29, 0x55}};  // CLSID_D3D12DeviceFactory
   constexpr GUID DEBUG_LAYER = {0xf2352aeb, 0xdd84, 0x49fe, {0xb9, 0x7b, 0xa9, 0xdc, 0xfd, 0xcc, 0x1b, 0x4f}};      // CLSID_D3D12Debug
@@ -225,6 +226,8 @@ class RayReconstruction12 {
   }
 
   [[nodiscard]] bool Ready() const { return fence_ != nullptr; }
+  // Initialize has nothing left to try: its device made, or refused for good (main.cpp's side-by-side making then skips it).
+  [[nodiscard]] bool Settled() const { return device_ != nullptr || failed_; }
   // A GPU reset removed its device (the helper makes a new one).
   [[nodiscard]] HRESULT RemovedReason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }
   [[nodiscard]] bool Lost() const { return FAILED(RemovedReason()); }
@@ -345,8 +348,17 @@ class RayReconstruction12 {
       create_flags_ = request.create_flags;
       first_frame_ = true;
     }
+    // D-17 F0 (R-684, tests only, no row): RENODX_TW_TEST_RR_NO_HIT_DISTANCE passes no specular hit distance (RR
+    // without a reflection input on any build); RENODX_TW_TEST_RR_SPECULAR_MV passes the colour-before input (RGBA16F)
+    // as the specular motion vectors instead, and no hit distance and no colour before: one form per evaluation
+    // [OFFICIAL: RRG 3.4.9 p14-15, the hit distance "only needed if Specular Motion Vectors are not provided"; RTXPT
+    // Sample.cpp:3768].
+    static const bool test_no_hit_distance =
+        GetEnvironmentVariableW(L"RENODX_TW_TEST_RR_NO_HIT_DISTANCE", nullptr, 0) != 0;
+    static const bool test_specular_mv = GetEnvironmentVariableW(L"RENODX_TW_TEST_RR_SPECULAR_MV", nullptr, 0) != 0;
     // The inputs, then the specular hit distance and the optional inputs when written this frame.
-    ID3D12Resource* hit_distance = request.hit_distance ? hit_distance_.Get() : nullptr;
+    ID3D12Resource* hit_distance =
+        (request.hit_distance && !test_no_hit_distance && !test_specular_mv) ? hit_distance_.Get() : nullptr;
     std::array<ID3D12Resource*, EXTRA_INPUTS> extra = {};
     for (size_t index = 0; index < EXTRA_INPUTS; ++index) {
       if ((request.extra_inputs & (1u << index)) != 0u) extra[index] = extra_[index].Get();
@@ -392,13 +404,14 @@ class RayReconstruction12 {
         .InReset = (request.reset || first_frame_) ? 1 : 0,
         .InMVScaleX = 1.f,
         .InMVScaleY = 1.f,
-        .pInColorBeforeTransparency = extra[COLOR_BEFORE],
+        .pInColorBeforeTransparency = test_specular_mv ? nullptr : extra[COLOR_BEFORE],
         .pInDepthOfFieldGuide = extra[DOF_GUIDE],
         .pInSpecularHitDistance = hit_distance,
         .pInWorldToViewMatrix = world_to_view.data(),
         .pInViewToClipMatrix = view_to_clip.data(),
         .InPreExposure = request.pre_exposure,
         .InExposureScale = 1.f,
+        .pInMotionVectorsReflections = test_specular_mv ? extra[COLOR_BEFORE] : nullptr,
         .pInTransparencyLayer = extra[PARTICLE_LAYER],
     };
     const NVSDK_NGX_Result evaluation = NGX_D3D12_EVALUATE_DLSSD_EXT(list, feature_, parameters_, &parameters);
