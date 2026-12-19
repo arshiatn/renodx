@@ -877,6 +877,11 @@ int main() {
       aa::OnTonemapDrawn(&commands);
     }
     CHECK("B12", evaluations.size() > from + 2 && resets(from) == 1 && evaluations[from].reset && evaluations.back().exposure_written);
+    // Back to preset L, which waits for no exposure: an evaluation in every frame, so the other input alone starts the
+    // history again (the frame K waited for its first exposure is a gap, a reset of its own).
+    from = evaluations.size();
+    for (int index = 0; index < 3; ++index) frame(half, scene);
+    CHECK("B12", evaluations.size() == from + 3 && resets(from) == 1 && evaluations[from].reset);
   }
 
   // B14.
