@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """The AO noise change's byte list (design D4 ao_noise, bar B6): every add-on shader the build compiles with fxc whose
 includes reach a file under src changed since --base, compiled with the build's Release flags from this tree and from
---base. Each shader named by --change must differ, every other one must be byte-equal; all the rest have the same sources
+--base. Each shader named by --change (its file name, or with folders before it where add-ons share a name) must differ, every other one must be byte-equal; all the rest have the same sources
 in both. A dxc or 5_x shader that reaches a changed file is not compared here, so it fails the list. The two lists of
 SHA-256 go to --out (bytes.tsv).
 
@@ -161,16 +161,16 @@ def main():
             hashes[(side, path)] = value
             if value is None:
                 failed.append(f"{side} {path}: {error}")
-    wanted = set(filter(None, arguments.change.split(",")))
+    named = tuple(f"/{name}" for name in arguments.change.split(",") if name)
     differ = [path for path, *_ in reached if hashes[("tree", path)] != hashes[("base", path)]]
-    unwanted = [path for path in differ if Path(path).name not in wanted]
-    unchanged = [path for path, *_ in reached if Path(path).name in wanted and path not in differ]
+    unwanted = [path for path in differ if not path.endswith(named)]
+    unchanged = [path for path, *_ in reached if path.endswith(named) and path not in differ]
     (arguments.out / "bytes.tsv").write_text("shader\tbase_sha256\ttree_sha256\n" + "".join(
         f"{path}\t{hashes[('base', path)]}\t{hashes[('tree', path)]}\n" for path, *_ in reached), encoding="utf-8")
     for line in failed:
         print(f"  compile FAIL {line}")
     for path in differ:
-        print(f"  differs{' (wanted)' if Path(path).name in wanted else ''}: {path}")
+        print(f"  differs{' (wanted)' if path.endswith(named) else ''}: {path}")
     for path in unchanged:
         print(f"  FAIL wanted but byte-equal: {path}")
     if uncompared:
