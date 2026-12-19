@@ -194,7 +194,6 @@ inline bool OnHeightsPart1(reshade::api::command_list* cmd_list) {
   std::array<ID3D11ShaderResourceView*, 2> views = {};
   if (!Multisampled(depth) && depth_resource != nullptr && light_resource != nullptr && device == light_device
       && light_desc.SampleDesc.Count == 1 && light_desc.Width == depth_desc.Width && light_desc.Height == depth_desc.Height) {
-    const rt_scene::internal::ComputeState kept(native);
     views = rt_scene::Reflections(native, depth[0], light.Get());
   }
   for (auto* view : depth) {
@@ -261,7 +260,6 @@ inline bool OnBackwardSsr(reshade::api::command_list* cmd_list) {
   water_rays.store(false, std::memory_order_relaxed);
   std::array<ID3D11ShaderResourceView*, 2> views = {};
   if (!multisampled) {
-    const rt_scene::internal::ComputeState kept(native);
     views = rt_scene::Reflections(native, inputs[0], inputs[2]);
   }
   for (auto* view : inputs) {

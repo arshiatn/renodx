@@ -457,6 +457,29 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     });
   }
 
+  // The rays stand in for the game's sun shadow maps, whose casters the flat far soldiers and trees are: on by default
+  // where tested (off, they lost their shadows under Ray-Traced Shadows: N4 / NR5 of R-2340a). Where that turns a row's
+  // default from off to on, an Off saved under the old default is cleared once. A saved On stays, and so does an Off in a
+  // game whose default was on already (SetRaysPresetDefaults) or is the game's to set: the player's choice.
+  struct FlatCasterRow {
+    const char* key;
+    const char* revision_key;
+    bool tested;
+  };
+  const std::array flat_caster_rows = {
+      FlatCasterRow{.key = "RayTracedSpriteShadows", .revision_key = "SpriteShadowsRevision", .tested = b.far_cards_tested && b.sprites_tested},
+      FlatCasterRow{.key = "RayTracedFarTreeShadows", .revision_key = "FarTreeShadowsRevision", .tested = b.far_cards_tested},
+  };
+  for (const FlatCasterRow& row : flat_caster_rows) {
+    const auto found = std::ranges::find(*settings, row.key, &Setting::key);
+    if (!row.tested || found == settings->end() || (*found)->default_value != 0.f) continue;
+    (*found)->default_value = 1.f;
+    ClearSavedRows(1, {row.key}, row.revision_key, [&row](const std::string& preset) {
+      float saved = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), row.key, saved) && saved != 0.f;
+    });
+  }
+
   // Faster Smoke Shadow Build, every game's (shown where Smoke Shadows are installed): placed under Smoke Shadow Quality below.
   settings->push_back(rt_scene::SmokeFastBuildRow(b.rt, b.aa));
   const auto always = [] { return true; };

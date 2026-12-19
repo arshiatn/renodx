@@ -27,6 +27,7 @@
 #include <shared_mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
@@ -46,6 +47,7 @@
 #include "../../utils/platform.hpp"
 #include "../../utils/settings.hpp"
 #include "../../utils/state.hpp"
+#include "./bound_slots.hpp"
 #include "./device_end.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./dxbc.hpp"
@@ -101,7 +103,7 @@ struct Settings {
   // Half Resolution (NVIDIA) (R-1994): RTXPT's RT AO form (dlaa_bridge.h RT_SCENE_AO_HALF), from the G-buffer normal
   // (Host::trace_guides writes the guides before the request) [NV: RTXPT 1.9.0 Shaders/IntroSample/RTAOTrace.hlsl:66].
   bool ambient_half = false;
-  bool ambient_alone = false;    // The sun draws' combine (rt_ambient_combine): the rays in place of the game's AO, not on top
+  bool ambient_alone = true;     // The sun draws' combine (rt_ambient_combine): the rays in place of the game's AO, not on top
   float sun_softness = graphics_page::SUN_SOFTNESS_DEFAULT;  // the sun's angular radius in degrees (0: hard shadows)
   float light_size = 0.f;     // the local lights' radius (metres) for soft shadows under Ray Reconstruction (bridge v18)
   // Rays a pixel toward the sun and each light (bridge v18): below 100% render scale with Ray Tracing at Output
@@ -138,7 +140,7 @@ struct Settings {
   bool reflection_own = false;
   // Steadier Water Reflections (RT_REFLECTIONS_STEADY): a mirror's within the range its neighbours show.
   bool water_steady = false;
-  // Softer Water Reflections: the water's guide roughness at least rt_scene's WATER_SOFT_ROUGHNESS (the anti-aliasing's
+  // Softer Water Reflections: the water's guide roughness at least WATER_SOFT_ROUGHNESS (the anti-aliasing's
   // guides, Configure), its reflections' history from its own positions (RT_REFLECTIONS_WATER_POSITIONS).
   bool water_soft = false;
   // RT_REFLECTIONS_SQUARED_LOBE.
@@ -292,6 +294,13 @@ struct Settings {
   bool operator==(const Settings&) const = default;
 };
 
+// Softer Water Reflections' least roughness on water (Attila's guides give it 0.03, Warhammer III's 0.01): past the helper's
+// mirrors (ReflectPixel: under 0.05, one ray, no history, no filter), so Samples, the history and the 3 x 3 filter take it.
+constexpr float WATER_SOFT_ROUGHNESS = 0.06f;
+// The helper keeps a lobe guide's values below the lobes' least linear roughness, sqrt(0.0064), as written
+// (rr_specular.hlsli ReflectRoughnessOf): water's raw roughness must stay below it, or the helper decodes it as a lobe's.
+static_assert(WATER_SOFT_ROUGHNESS < 0.08f);
+
 // Radiance Cache Detail's choice (0, 1, 2) as SHaRC's scene scale: 35 (RTXPT's), 40, 50.
 inline float SharcSceneScale(float detail) {
   return std::array{dlaa_bridge::RT_SHARC_SCENE_SCALE, 40.f, 50.f}[std::clamp(static_cast<size_t>(detail), size_t{0}, size_t{2})];
@@ -384,7 +393,7 @@ struct SceneShader {
   bool second_rows = false;
   // Captured every frame as drawn (as `dynamic`) while this row is on, placed otherwise.
   const float* dynamic_row = nullptr;
-  // A mesh the game's shadow pass alpha-tests (its diffuse map in Runtime::cut_out_textures: palm and pine cards, fences) is
+  // A mesh the game's shadow pass alpha-tests (its diffuse map noted: internal::CutOutTexture: palm and pine cards, fences) is
   // captured by this version, with the UV, cut out as leaves are but still. A unit (dynamic): its draws whose G-buffer pixel
   // shader clips (cut_out_pixel_shaders: beards, fur, leaves on a tree unit; solid cards in the scene shaded them black).
   std::span<const uint8_t> cut_out_shader;
@@ -468,10 +477,11 @@ struct SceneShader {
   std::span<const uint8_t> batch_compute;
 };
 
-// The main view's camera as ray tracing needs it: its view-projection and inverse (rows acting on column vectors; with
-// the jitter, as its depth was drawn) and its position. rt_positions unprojects the depth at D3D11's texel centres, so a
-// host gives the matrices the depth was drawn with: the draws' jitter in them, and a game with other pixel centres moved
-// onto D3D11's (D3D9's lie half a pixel left of and above them: R.U.S.E.'s rays started under the ground without it).
+// The main view's camera as ray tracing needs it (rows acting on column vectors): its view-projection without the
+// upscaler's jitter (NRD's matrices: "non jittered!", NRDSettings.h:96), its inverse with it, as the depth was drawn, and
+// its position. rt_positions unprojects the depth at D3D11's texel centres, so a host gives the inverse of the matrix the
+// depth was drawn with: the draws' jitter in it, and a game with other pixel centres moved onto D3D11's (D3D9's lie half a
+// pixel left of and above them: R.U.S.E.'s rays started under the ground without it).
 struct Camera {
   std::array<float, 16> view_projection = {};
   std::array<float, 16> inverse_view_projection = {};
@@ -731,6 +741,7 @@ struct DeviceObjects {
   uint64_t terrain_crumb_next = 0;
   uint64_t terrain_crumb_oldest = 0;
   ComPtr<ID3D11Buffer> indirect_probe;  // the indirect draws' numbers of an earlier frame (CaptureIndirect)
+  ComPtr<ID3D11Buffer> indirect_probe_source;  // and the game's buffer they are copied from (let go with the scene: ForgetScene)
   ComPtr<ID3D11ShaderResourceView> captured_uv_srv;
   // Host::mask_uv_scales: the frame's scaled masks (Runtime::uv_scales) and each one's material register, for rt_vertices.
   ComPtr<ID3D11Buffer> uv_scale_ranges;
@@ -754,7 +765,8 @@ struct DeviceObjects {
   ComPtr<ID3D11PixelShader> ambient_shader;
   ComPtr<ID3D11Buffer> constants;  // the compute's and the apply's, 96 bytes
   ComPtr<ID3D11Buffer> sun_constants;  // rt_sun's b1: where the draw's sun_direction starts
-  ComPtr<ID3D11BlendState> multiply;
+  ComPtr<ID3D11BlendState> red_only;
+  ComPtr<ID3D11ShaderResourceView> traced_ambient;  // the last trace's ambient visibility (TracedAmbient: still the bridge's?)
   ComPtr<ID3D11SamplerState> linear_clamp;
   ComPtr<ID3D11RasterizerState> rasterizer;
   ComPtr<ID3D11DepthStencilState> no_depth;
@@ -769,7 +781,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Texture2D> occlusion;
   ComPtr<ID3D11ShaderResourceView> occlusion_srv;
   ComPtr<ID3D11UnorderedAccessView> occlusion_uav;
-  // Tracing at the sun draws: their AO times the traced ambient visibility (the display's size, RGBA16F).
+  // Tracing at the sun draws: their AO with the traced ambient visibility in its place (the display's size, RGBA16F).
   ComPtr<ID3D11ComputeShader> combine_shader;
   // The traced local lights' positions (RT_MAX_LIGHTS, then their count: rt_local_lights.hlsli's b12).
   ComPtr<ID3D11Buffer> light_constants;
@@ -779,7 +791,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> no_ambient;  // the ambient cube's 96 bytes of zeros
   ComPtr<ID3D11ShaderResourceView> ambient_off;  // Path-Traced Ambient: a texel of 1 (the patched sun shaders' t51)
   ComPtr<ID3D11ShaderResourceView> surface_depth;  // the reflection pass's depth (the water's in it) as depth
-  ID3D11Resource* surface_depth_resource = nullptr;
+  ID3D11Resource* surface_depth_resource = nullptr;  // held by `surface_depth` (null without it)
   ComPtr<ID3D11ComputeShader> light_copy_shader;  // Host::light_copy's, made at its first R16G16B16A16F light buffer
   ComPtr<ID3D11Texture2D> combined;
   ComPtr<ID3D11ShaderResourceView> combined_srv;
@@ -903,7 +915,7 @@ constexpr uint32_t PATH_AMBIENT_FRAMES = 150;
 
 // Frames without the rays after which the game's ambient is its own again: a frame the helper missed now and then keeps
 // what stands in for it (no flicker), rays that stay off (the game's MSAA, the helper gone) give it back within half a
-// second. rt_scene::AmbientReplaced's rays' AO (the game's AO) and the paths' run for Path-Traced Ambient (PathFrames).
+// second: the paths' run for Path-Traced Ambient (PathFrames).
 constexpr uint64_t AMBIENT_REPLACED_FRAMES = 30;
 
 // The kept Light Bounce (TraceLightBounce `traced_kept`): a missed one keeps the rays' last bounce, and counts as the
@@ -940,7 +952,7 @@ struct PositionConstants {
 };
 
 struct Runtime {
-  std::mutex mutex;
+  std::shared_mutex mutex;
   Costs costs;  // the render thread's (as `frame`)
   Profile profile;
   std::atomic<int64_t> set_ticks = 0;  // the cluster sets' making on workers so far (CPU ticks; the profile)
@@ -973,10 +985,9 @@ struct Runtime {
   // The buffer the frame's indirect draws read their numbers from (CaptureIndirect): read when a draw needs it, once a frame; a copy
   // read without waiting a frame or more later says which draws were empty.
   std::vector<uint32_t> indirect_arguments;
-  ID3D11Buffer* indirect_arguments_buffer = nullptr;
+  ComPtr<ID3D11Buffer> indirect_arguments_buffer;  // to the present (Update)
   uint64_t indirect_arguments_frame = 0;
   std::vector<uint32_t> indirect_probe_values;
-  ID3D11Buffer* indirect_probe_buffer = nullptr;
   uint64_t indirect_probe_frame = 0;
   bool indirect_probe_pending = false;
   // The room the frame's other captures leave them: they join last, but the ground counts for more than what a full frame
@@ -1000,6 +1011,7 @@ struct Runtime {
   uint32_t grass_vertices = 0;  // and grass's (its swaying copies' with rows: placed grass)
   uint32_t alpha_corners = dlaa_bridge::RT_DYNAMIC_UVS / 2;  // the helper's alpha-tested corners a frame (grass, swaying leaves)
   std::vector<uint64_t> drawn;
+  bool drawn_full_logged = false;
   // This frame's draws of placed meshes in the scene: their instances' rows in the captured vertices (bridge v14).
   std::vector<dlaa_bridge::RtPlacement> placements;
   // Compact draws (bridge v16, with the helper's Mega Geometry): an indexed dynamic draw's mesh (its index buffer's
@@ -1195,11 +1207,11 @@ struct Runtime {
   // after it unless that bounce is held (TraceLightBounce).
   bool paths_replace = false;
   uint64_t ambient_off_frame = UINT64_MAX;     // Path-Traced Ambient: the frame objects.ambient_lighting was copied in
-  ID3D11Buffer* ambient_off_source = nullptr;  // from this buffer of the game's (compared only)
+  ComPtr<ID3D11Buffer> ambient_off_source;     // from this buffer of the game's (compared only; to the present: Update)
   ComPtr<ID3D11Buffer> ambient_game_lighting;  // the game's, put back after the draw at ambient_slot
   UINT ambient_slot = 0;
   PositionConstants positions = {};       // the trace's positions pass's (the reflection pass runs it again for the water)
-  ID3D11ShaderResourceView* game_ao = nullptr;  // the AO it was made from (compared only)
+  ComPtr<ID3D11ShaderResourceView> game_ao;  // the AO it was made from (compared only; to the present: Update)
   std::array<UINT, 2> traced_size = {};   // the render size traced
   std::array<float, 16> traced_view_projection = {};  // its camera's (the ray-traced Light Bounce's)
   std::array<float, 3> traced_position = {};          // its camera's place
@@ -1208,8 +1220,10 @@ struct Runtime {
   // The atlas's textures (kept alive while they have a slice; for the bridge's atlas `atlas_generation`), its free
   // slices and the frame each was last used.
   std::unordered_map<ID3D11Resource*, std::pair<ComPtr<ID3D11Resource>, uint32_t>> atlas_slices;
-  // The diffuse maps of the meshes the game's shadow pass alpha-tests (only compared).
-  std::unordered_set<ID3D11Resource*> cut_out_textures;
+  // The diffuse maps of the meshes the game's shadow pass alpha-tests: each carries this number (CUT_OUT_TEXTURE), so the
+  // note goes with its texture (kept by address here, another texture made there was cut out by mistake); how many do.
+  uint32_t cut_out_scene = 1;
+  size_t cut_out_textures = 0;
   std::vector<uint32_t> free_slices;
   std::array<uint64_t, dlaa_bridge::RT_ATLAS_SLICES> slice_used = {};
   uint32_t atlas_generation = 0;
@@ -1379,18 +1393,34 @@ inline bool PathsReplaceAmbientNow() {
   return runtime.paths_replace;
 }
 
-// The row's ray-traced AO with the rays traced lately, or the paths taking the game's ambient out
-// (PathsReplaceAmbientNow): the row alone would leave the game's AO out through each warm-up while the game's ambient
-// stays, no AO at all for PATH_AMBIENT_FRAMES (test/tw_ao_skip part 5). Under the lock.
+// The rays traced this frame or the last. Under the lock.
+inline bool TracedLately() {
+  return runtime.traced_frame != UINT64_MAX && runtime.traced_frame + 1 >= runtime.frame;
+}
+
+// The rays' ambient visibility for this frame's draws: this frame's trace's, or the last's where this frame's failed
+// (bridge.rt_ambient keeps it; not one made again since); null: neither, or the row off. Under the lock.
+// [OURS: the last frame's AO, not reprojected, stands in for one missed trace. NVIDIA's samples trace in their own frame and
+// never miss one; the helper can (busy, a request refused), and the game's AO in between would flicker. One frame only: an
+// older trace lies on moved geometry.]
+inline ID3D11ShaderResourceView* TracedAmbient() {
+  auto* const ambient = dlaa_bridge::bridge.rt_ambient.srv.Get();
+  const bool stands = runtime.traced_frame == runtime.frame || (TracedLately() && ambient == runtime.objects.traced_ambient.Get());
+  return (runtime.settings.ambient_occlusion && stands) ? ambient : nullptr;
+}
+
+// The one question for leaving the game's AO out (its pass writes white: AmbientReplaced; its SSAO chain skipped:
+// ao_skip.hpp): the rays have an AO to draw in its place (TracedAmbient), or the paths take the game's ambient out
+// (PathsReplaceAmbientNow; the row alone would leave the game's AO out through each warm-up while the game's ambient
+// stays, no AO at all for PATH_AMBIENT_FRAMES: test/tw_ao_skip part 5). Under the lock.
 inline bool AmbientReplacedNow() {
-  const bool rays = runtime.settings.ambient_occlusion && runtime.traced_frame != UINT64_MAX
-                    && runtime.traced_frame + AMBIENT_REPLACED_FRAMES >= runtime.frame;
-  return rays || PathsReplaceAmbientNow();
+  return TracedAmbient() != nullptr || PathsReplaceAmbientNow();
 }
 
 // ambient_replaced from what AmbientReplacedNow reads, under the lock after each write of it: the settings, the frame
-// and paths_replace (Update), traced_frame (Trace), TraceLightBounce's trace (paths_replace); nothing else writes or
-// resets them.
+// and paths_replace (Update), traced_frame (Trace), TraceLightBounce's trace (paths_replace). The bridge's rt_ambient is
+// made again after the frame's AO (Prepare, at the anti-aliasing's pass) and let go only with the rows off (Release): the
+// next Update publishes it before its reader asks.
 inline void PublishAmbientReplaced() {
   ambient_replaced.store(AmbientReplacedNow(), std::memory_order_release);
 }
@@ -1409,6 +1439,35 @@ inline bool NrdAsked(const Settings& settings) {
   const bool reconstructs = (dlaa_bridge::bridge.reconstruction_answered ? dlaa_bridge::bridge.reconstructing
                                                                          : (settings.ray_reconstruction && !CheapFogAlone(settings)));
   return settings.nrd && !reconstructs;
+}
+
+// A mesh in the scene drawn this frame (its key), for the helper. Past RT_DRAWN the helper is not told: it takes those
+// meshes as not drawn (rt_d3d12.hpp's drawn_frame). runtime.mutex held.
+inline void AddDrawn(uint64_t key) {
+  if (runtime.drawn.size() < dlaa_bridge::RT_DRAWN) {
+    runtime.drawn.push_back(key);
+  } else if (!std::exchange(runtime.drawn_full_logged, true)) {
+    renodx::utils::log::w(std::format("[Total War] Ray tracing: more than {} meshes drawn in one frame: the shadows of those past it may flicker (said once).",
+                                      dlaa_bridge::RT_DRAWN));
+  }
+}
+
+// On a diffuse map the game's shadow pass alpha-tests: Runtime::cut_out_scene, as the texture's own private data.
+constexpr GUID CUT_OUT_TEXTURE = {0x5C1D0E52, 0x8B7A, 0x4C36, {0x9E, 0x41, 0x3B, 0x6F, 0x72, 0x0A, 0xD8, 0x15}};
+
+// Whether the game's shadow pass alpha-tested `texture` since the last loading screen. Under the lock.
+inline bool CutOutTexture(ID3D11Resource* texture) {
+  uint32_t scene = 0;
+  UINT bytes = sizeof(scene);
+  return SUCCEEDED(texture->GetPrivateData(CUT_OUT_TEXTURE, &bytes, &scene)) && scene == runtime.cut_out_scene;
+}
+
+// It did (OnCutOutShadowDraw). Under the lock.
+inline void NoteCutOutTexture(ID3D11Resource* texture) {
+  if (!CutOutTexture(texture)
+      && SUCCEEDED(texture->SetPrivateData(CUT_OUT_TEXTURE, sizeof(runtime.cut_out_scene), &runtime.cut_out_scene))) {
+    ++runtime.cut_out_textures;
+  }
 }
 
 // Whether any ray this frame meets grass (the helper's GRASS and GRASS_STILL instance masks: the sun's rays, the AO's and Path-Traced
@@ -1518,22 +1577,18 @@ class BoundInput {
   BoundInput(const BoundInput&) = delete;
   BoundInput& operator=(const BoundInput&) = delete;
   ~BoundInput() {
-    for (auto* buffer : vertex_buffers) {
-      if (buffer != nullptr) buffer->Release();
-    }
     if (index_buffer != nullptr) index_buffer->Release();
   }
 
   void ReadVertexBuffers(UINT slots) {
     if (const UINT reused = std::min(slots, read_slots_); reused != 0 && StateCheck()) {
-      std::array<ID3D11Buffer*, 4> buffers = {};
+      BoundSlots<ID3D11Buffer, 4> buffers;
       std::array<UINT, 4> fresh_strides = {};
       std::array<UINT, 4> fresh_offsets = {};
       native_->IAGetVertexBuffers(0, reused, buffers.data(), fresh_strides.data(), fresh_offsets.data());
       bool same = true;
       for (UINT slot = 0; slot < reused; ++slot) {
         same = same && buffers[slot] == vertex_buffers[slot] && fresh_strides[slot] == strides[slot] && fresh_offsets[slot] == offsets[slot];
-        if (buffers[slot] != nullptr) buffers[slot]->Release();
       }
       if (!same) StateMismatch("a vertex buffer read once", shader_hash_);
     }
@@ -1557,7 +1612,7 @@ class BoundInput {
     if (buffer.Get() != index_buffer || format != index_format || offset != index_offset) StateMismatch("the index buffer read once", shader_hash_);
   }
 
-  std::array<ID3D11Buffer*, 4> vertex_buffers = {};
+  BoundSlots<ID3D11Buffer, 4> vertex_buffers;
   std::array<UINT, 4> strides = {};
   std::array<UINT, 4> offsets = {};
   ID3D11Buffer* index_buffer = nullptr;
@@ -1582,8 +1637,18 @@ inline bool PrepareDevice(ID3D11Device* device) {
   runtime.batch_instances = 0;
   const D3D11_SO_DECLARATION_ENTRY output = {.SemanticName = "TEXCOORD", .SemanticIndex = 0, .ComponentCount = 4};
   constexpr UINT STRIDE = 16;
-  const auto compute = [&](std::span<const uint8_t> code, ComPtr<ID3D11ComputeShader>* shader) {
-    return SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader->GetAddressOf()));
+  // The first call that failed, for the warning below.
+  HRESULT failure = S_OK;
+  std::string failed_object;
+  const auto created = [&](HRESULT result, std::string_view object) {
+    if (FAILED(result) && SUCCEEDED(failure)) {
+      failure = result;
+      failed_object = object;
+    }
+    return SUCCEEDED(result);
+  };
+  const auto compute = [&](std::span<const uint8_t> code, ComPtr<ID3D11ComputeShader>* shader, std::string_view name) {
+    return created(device->CreateComputeShader(code.data(), code.size(), nullptr, shader->GetAddressOf()), name);
   };
   const D3D11_BUFFER_DESC quads_desc = {.ByteWidth = 4, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
   const D3D11_BUFFER_DESC quads_read_desc = {.ByteWidth = 4, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
@@ -1604,11 +1669,10 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const D3D11_BUFFER_DESC water_flags_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   constexpr std::array<uint32_t, 4> WATER_FLAGS = {1u, 0u, 0u, 0u};
   const D3D11_SUBRESOURCE_DATA water_flags_data = {.pSysMem = WATER_FLAGS.data()};
-  D3D11_BLEND_DESC multiply_desc = {};
-  multiply_desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ZERO, .DestBlend = D3D11_BLEND_SRC_COLOR,
-                                   .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ZERO,
-                                   .DestBlendAlpha = D3D11_BLEND_ONE, .BlendOpAlpha = D3D11_BLEND_OP_ADD,
-                                   .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED};
+  D3D11_BLEND_DESC red_only_desc = {};
+  red_only_desc.RenderTarget[0] = {.BlendEnable = FALSE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ZERO,
+                                   .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ZERO,
+                                   .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED};
   const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                            .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
                                            .MaxLOD = D3D11_FLOAT32_MAX};
@@ -1629,59 +1693,69 @@ inline bool PrepareDevice(ID3D11Device* device) {
     auto& faded_rows_shader = objects.faded_rows_shaders.emplace_back();
     auto& faded_rows_output = objects.faded_rows_outputs.emplace_back();
     auto& geometry_output = objects.capture_geometry_outputs.emplace_back();
-    return (shader.capture_geometry_shader.empty()
-            || SUCCEEDED(device->CreateGeometryShaderWithStreamOutput(shader.capture_geometry_shader.data(), shader.capture_geometry_shader.size(),
-                                                                      &output, 1, &STRIDE, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr,
-                                                                      geometry_output.GetAddressOf())))
-           && (shader.faded_rows_shader.empty()
-            || (SUCCEEDED(device->CreateVertexShader(shader.faded_rows_shader.data(), shader.faded_rows_shader.size(), nullptr, faded_rows_shader.GetAddressOf()))
-                && SUCCEEDED(device->CreateGeometryShaderWithStreamOutput(shader.faded_rows_shader.data(), shader.faded_rows_shader.size(), ROWS_OUTPUT.data(),
-                                                                          static_cast<UINT>(ROWS_OUTPUT.size()), &ROWS_STRIDE, 1,
-                                                                          D3D11_SO_NO_RASTERIZED_STREAM, nullptr, faded_rows_output.GetAddressOf()))))
-           && (shader.cut_out_shader.empty()
-            || (SUCCEEDED(device->CreateVertexShader(shader.cut_out_shader.data(), shader.cut_out_shader.size(), nullptr, cut_out_shader.GetAddressOf()))
-                && SUCCEEDED(device->CreateGeometryShaderWithStreamOutput(shader.cut_out_shader.data(), shader.cut_out_shader.size(), &output, 1, &STRIDE,
-                                                                          1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr, cut_out_output.GetAddressOf()))))
-           && (shader.capture_shader.empty()
-            || (SUCCEEDED(device->CreateVertexShader(shader.capture_shader.data(), shader.capture_shader.size(), nullptr,
-                                                     vertex_shader.GetAddressOf()))
-                && SUCCEEDED(device->CreateGeometryShaderWithStreamOutput(shader.capture_shader.data(), shader.capture_shader.size(), &output,
-                                                                          1, &STRIDE, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr,
-                                                                          stream_output.GetAddressOf()))))
-           && (shader.rows_shader.empty()
-               || (SUCCEEDED(device->CreateVertexShader(shader.rows_shader.data(), shader.rows_shader.size(), nullptr, rows_shader.GetAddressOf()))
-                   && SUCCEEDED(device->CreateGeometryShaderWithStreamOutput(shader.rows_shader.data(), shader.rows_shader.size(), ROWS_OUTPUT.data(),
-                                                                             static_cast<UINT>(ROWS_OUTPUT.size()), &ROWS_STRIDE, 1,
-                                                                             D3D11_SO_NO_RASTERIZED_STREAM, nullptr,
-                                                                             rows_output_shader.GetAddressOf()))));
+    const auto vertex = [&](std::span<const uint8_t> code, ComPtr<ID3D11VertexShader>* made_shader, std::string_view name) {
+      return created(device->CreateVertexShader(code.data(), code.size(), nullptr, made_shader->GetAddressOf()), name);
+    };
+    const auto streamed = [&](std::span<const uint8_t> code, std::span<const D3D11_SO_DECLARATION_ENTRY> entries, UINT stride,
+                              ComPtr<ID3D11GeometryShader>* made_shader, std::string_view name) {
+      return created(device->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), entries.data(), static_cast<UINT>(entries.size()),
+                                                                  &stride, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr, made_shader->GetAddressOf()),
+                     name);
+    };
+    const std::span<const D3D11_SO_DECLARATION_ENTRY> corner(&output, 1);
+    const bool shader_made =
+        (shader.capture_geometry_shader.empty()
+         || streamed(shader.capture_geometry_shader, corner, STRIDE, &geometry_output, "the capturing geometry shader"))
+        && (shader.faded_rows_shader.empty()
+            || (vertex(shader.faded_rows_shader, &faded_rows_shader, "the faded rows' vertex shader")
+                && streamed(shader.faded_rows_shader, ROWS_OUTPUT, ROWS_STRIDE, &faded_rows_output, "the faded rows' stream output")))
+        && (shader.cut_out_shader.empty()
+            || (vertex(shader.cut_out_shader, &cut_out_shader, "the cut-out vertex shader")
+                && streamed(shader.cut_out_shader, corner, STRIDE, &cut_out_output, "the cut-out stream output")))
+        && (shader.capture_shader.empty()
+            || (vertex(shader.capture_shader, &vertex_shader, "the capturing vertex shader")
+                && streamed(shader.capture_shader, corner, STRIDE, &stream_output, "the capture's stream output")))
+        && (shader.rows_shader.empty()
+            || (vertex(shader.rows_shader, &rows_shader, "the rows' vertex shader")
+                && streamed(shader.rows_shader, ROWS_OUTPUT, ROWS_STRIDE, &rows_output_shader, "the rows' stream output")));
+    if (!shader_made) {
+      failed_object += std::format(" of scene shader {:08X}", shader.hash);
+    }
+    return shader_made;
   });
-  made = made && SUCCEEDED(device->CreateBuffer(&captured_desc, nullptr, objects.captured.GetAddressOf()))
-         && SUCCEEDED(device->CreateShaderResourceView(objects.captured.Get(), &captured_view, objects.captured_srv.GetAddressOf()))
+  made = made && created(device->CreateBuffer(&captured_desc, nullptr, objects.captured.GetAddressOf()), "the captured vertices")
+         && created(device->CreateShaderResourceView(objects.captured.Get(), &captured_view, objects.captured_srv.GetAddressOf()),
+                    "the captured vertices' view")
          && (!clip_captures
-             || (SUCCEEDED(device->CreateBuffer(&captured_uv_desc, nullptr, objects.captured_uv.GetAddressOf()))
-                 && SUCCEEDED(device->CreateShaderResourceView(objects.captured_uv.Get(), &captured_uv_view,
-                                                               objects.captured_uv_srv.GetAddressOf()))))
-         && compute(__rt_vertices, &objects.vertices_shader) && compute(__rt_skies, &objects.skies_shader)
-         && compute(__rt_smoke, &objects.smoke_shader)
-         && SUCCEEDED(device->CreateBuffer(&quads_desc, nullptr, objects.smoke_quads.GetAddressOf()))
-         && SUCCEEDED(device->CreateUnorderedAccessView(objects.smoke_quads.Get(), &quads_view, objects.smoke_quads_uav.GetAddressOf()))
-         && SUCCEEDED(device->CreateBuffer(&quads_read_desc, nullptr, objects.smoke_quads_read.GetAddressOf()))
-         && compute(__rt_debug, &objects.debug_shader) && compute(__rt_positions, &objects.positions_shader)
-         && compute(__rt_sun, &objects.sun_shader) && compute(__rt_occlusion, &objects.occlusion_shader)
-         && compute(__rt_atlas, &objects.atlas_shader) && compute(__rt_ambient_combine, &objects.combine_shader)
-         && SUCCEEDED(device->CreateSamplerState(&wrap_desc, objects.linear_wrap.GetAddressOf()))
-         && SUCCEEDED(device->CreateBuffer(&light_constants_desc, nullptr, objects.light_constants.GetAddressOf()))
-         && SUCCEEDED(device->CreateBuffer(&water_flags_desc, &water_flags_data, objects.water_flags.GetAddressOf()))
-         && SUCCEEDED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr,
-                                                 objects.fullscreen_shader.GetAddressOf()))
-         && SUCCEEDED(device->CreatePixelShader(__rt_ambient_apply.data(), __rt_ambient_apply.size(), nullptr,
-                                                objects.ambient_shader.GetAddressOf()))
-         && SUCCEEDED(device->CreateBlendState(&multiply_desc, objects.multiply.GetAddressOf()))
-         && SUCCEEDED(device->CreateSamplerState(&sampler_desc, objects.linear_clamp.GetAddressOf()))
-         && SUCCEEDED(device->CreateRasterizerState(&rasterizer_desc, objects.rasterizer.GetAddressOf()))
-         && SUCCEEDED(device->CreateDepthStencilState(&depth_desc, objects.no_depth.GetAddressOf()))
-         && SUCCEEDED(device->CreateBuffer(&constants_desc, nullptr, objects.constants.GetAddressOf()))
-         && SUCCEEDED(device->CreateBuffer(&sun_desc, nullptr, objects.sun_constants.GetAddressOf()));
+             || (created(device->CreateBuffer(&captured_uv_desc, nullptr, objects.captured_uv.GetAddressOf()), "the captured UVs")
+                 && created(device->CreateShaderResourceView(objects.captured_uv.Get(), &captured_uv_view,
+                                                             objects.captured_uv_srv.GetAddressOf()),
+                            "the captured UVs' view")))
+         && compute(__rt_vertices, &objects.vertices_shader, "rt_vertices") && compute(__rt_skies, &objects.skies_shader, "rt_skies")
+         && compute(__rt_smoke, &objects.smoke_shader, "rt_smoke")
+         && created(device->CreateBuffer(&quads_desc, nullptr, objects.smoke_quads.GetAddressOf()), "the smoke's count")
+         && created(device->CreateUnorderedAccessView(objects.smoke_quads.Get(), &quads_view, objects.smoke_quads_uav.GetAddressOf()),
+                    "the smoke's count's view")
+         && created(device->CreateBuffer(&quads_read_desc, nullptr, objects.smoke_quads_read.GetAddressOf()), "the smoke's count's copy")
+         && compute(__rt_debug, &objects.debug_shader, "rt_debug") && compute(__rt_positions, &objects.positions_shader, "rt_positions")
+         && compute(__rt_sun, &objects.sun_shader, "rt_sun") && compute(__rt_occlusion, &objects.occlusion_shader, "rt_occlusion")
+         && compute(__rt_atlas, &objects.atlas_shader, "rt_atlas")
+         && compute(__rt_ambient_combine, &objects.combine_shader, "rt_ambient_combine")
+         && created(device->CreateSamplerState(&wrap_desc, objects.linear_wrap.GetAddressOf()), "the wrapping sampler")
+         && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.light_constants.GetAddressOf()), "the lights' constants")
+         && created(device->CreateBuffer(&water_flags_desc, &water_flags_data, objects.water_flags.GetAddressOf()), "the water's flags")
+         && created(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr,
+                                               objects.fullscreen_shader.GetAddressOf()),
+                    "light_bounce_vs")
+         && created(device->CreatePixelShader(__rt_ambient_apply.data(), __rt_ambient_apply.size(), nullptr,
+                                              objects.ambient_shader.GetAddressOf()),
+                    "rt_ambient_apply")
+         && created(device->CreateBlendState(&red_only_desc, objects.red_only.GetAddressOf()), "the red-only blend state")
+         && created(device->CreateSamplerState(&sampler_desc, objects.linear_clamp.GetAddressOf()), "the clamping sampler")
+         && created(device->CreateRasterizerState(&rasterizer_desc, objects.rasterizer.GetAddressOf()), "the rasterizer state")
+         && created(device->CreateDepthStencilState(&depth_desc, objects.no_depth.GetAddressOf()), "the depth state")
+         && created(device->CreateBuffer(&constants_desc, nullptr, objects.constants.GetAddressOf()), "the passes' constants")
+         && created(device->CreateBuffer(&sun_desc, nullptr, objects.sun_constants.GetAddressOf()), "the sun's constants");
   if (made && host.mask_uv_scales) {
     const D3D11_BUFFER_DESC uv_scales_desc = {.ByteWidth = MAX_UV_SCALES * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
     D3D11_SHADER_RESOURCE_VIEW_DESC ranges_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
@@ -1698,15 +1772,20 @@ inline bool PrepareDevice(ID3D11Device* device) {
   if (std::ranges::any_of(scene_shaders, &SceneShader::tessellated)) {
     const D3D11_BUFFER_DESC tessellated_desc = {.ByteWidth = MAX_TESSELLATED_VERTICES * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_STREAM_OUTPUT};
     const D3D11_QUERY_DESC statistics_desc = {.Query = D3D11_QUERY_SO_STATISTICS};
-    const auto make_query = [&](ComPtr<ID3D11Query>& query) { return SUCCEEDED(device->CreateQuery(&statistics_desc, query.GetAddressOf())); };
-    made = made && SUCCEEDED(device->CreateBuffer(&tessellated_desc, nullptr, objects.tessellated.GetAddressOf()))
+    const auto make_query = [&](ComPtr<ID3D11Query>& query) {
+      return created(device->CreateQuery(&statistics_desc, query.GetAddressOf()), "a terrain count's query");
+    };
+    made = made && created(device->CreateBuffer(&tessellated_desc, nullptr, objects.tessellated.GetAddressOf()), "the terrain's corners")
            && std::ranges::all_of(objects.tessellated_queries, make_query);
     for (auto& count : objects.terrain_counts) {
       made = made && std::ranges::all_of(count.queries, make_query);
     }
     for (const SceneShader& shader : scene_shaders) {
       if (!shader.tessellated_outside.empty()) {
-        made = made && SUCCEEDED(device->CreateHullShader(shader.tessellated_outside.data(), shader.tessellated_outside.size(), nullptr, objects.tessellated_outside.GetAddressOf()));
+        made = made
+               && created(device->CreateHullShader(shader.tessellated_outside.data(), shader.tessellated_outside.size(), nullptr,
+                                                   objects.tessellated_outside.GetAddressOf()),
+                          "the terrain's hull shader");
       }
     }
   }
@@ -1717,7 +1796,9 @@ inline bool PrepareDevice(ID3D11Device* device) {
     for (auto& stamp : timing.stamps) device->CreateQuery(&stamp_desc, stamp.GetAddressOf());
   }
   if (!made) {
-    renodx::utils::log::w("[Total War] Ray tracing: could not create its shaders or buffers.");
+    // The device's reason with it: a removed device fails whatever was made next.
+    renodx::utils::log::w(std::format("[Total War] Ray tracing: off, could not create {} (0x{:08X}, device 0x{:08X}).", failed_object,
+                                      static_cast<uint32_t>(failure), static_cast<uint32_t>(device->GetDeviceRemovedReason())));
     objects = {};
     objects.device = device;
   }
@@ -1727,8 +1808,8 @@ inline bool PrepareDevice(ID3D11Device* device) {
 // The compute stage's bindings this module uses (t0-t1, u0-u1, b0), kept and put back.
 struct ComputeState {
   ComPtr<ID3D11ComputeShader> shader;
-  std::array<ID3D11ShaderResourceView*, 2> views = {};
-  std::array<ID3D11UnorderedAccessView*, 2> uavs = {};
+  BoundSlots<ID3D11ShaderResourceView, 2> views;
+  BoundSlots<ID3D11UnorderedAccessView, 2> uavs;
   ComPtr<ID3D11Buffer> constants;
 
   explicit ComputeState(ID3D11DeviceContext* native) : native_(native) {
@@ -1743,12 +1824,6 @@ struct ComputeState {
     native_->CSSetUnorderedAccessViews(0, 2, uavs.data(), KEEP_COUNTS.data());
     native_->CSSetShaderResources(0, 2, views.data());
     native_->CSSetConstantBuffers(0, 1, constants.GetAddressOf());
-    for (auto* view : views) {
-      if (view != nullptr) view->Release();
-    }
-    for (auto* uav : uavs) {
-      if (uav != nullptr) uav->Release();
-    }
   }
   ComputeState(const ComputeState&) = delete;
   ComputeState& operator=(const ComputeState&) = delete;
@@ -1757,7 +1832,8 @@ struct ComputeState {
   ID3D11DeviceContext* native_;
 };
 
-// One dispatch with its views and constants (`constants`: up to 96 bytes).
+// One dispatch with its views and constants (`constants`: up to 96 bytes). They stay bound after it: the caller keeps the
+// game's bindings round it (ComputeState).
 inline void Dispatch(ID3D11DeviceContext* native, ID3D11ComputeShader* shader, std::array<ID3D11ShaderResourceView*, 2> views,
                      std::array<ID3D11UnorderedAccessView*, 2> uavs, const void* constants, UINT constant_bytes, UINT groups_x,
                      UINT groups_y) {
@@ -1939,12 +2015,12 @@ inline void FlushBatch(ID3D11DeviceContext* native) {
   if (draws.empty()) return;
   auto& objects = runtime.objects;
   ComPtr<ID3D11ComputeShader> game_shader;
-  std::array<ID3D11ShaderResourceView*, 5> game_views = {};
-  ID3D11UnorderedAccessView* game_uav = nullptr;
-  std::array<ID3D11Buffer*, 2> game_constants = {};
+  BoundSlots<ID3D11ShaderResourceView, 5> game_views;
+  ComPtr<ID3D11UnorderedAccessView> game_uav;
+  BoundSlots<ID3D11Buffer, 2> game_constants;
   native->CSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
   native->CSGetShaderResources(0, static_cast<UINT>(game_views.size()), game_views.data());
-  native->CSGetUnorderedAccessViews(0, 1, &game_uav);
+  native->CSGetUnorderedAccessViews(0, 1, game_uav.GetAddressOf());
   native->CSGetConstantBuffers(2, static_cast<UINT>(game_constants.size()), game_constants.data());
   const std::array<ID3D11ShaderResourceView*, 3> batch_views = {objects.batch_meshes_srv.Get(), objects.batch_rows_srv.Get(),
                                                                 objects.batch_draws_srv.Get()};
@@ -2005,15 +2081,8 @@ inline void FlushBatch(ID3D11DeviceContext* native) {
   native->CSSetShader(game_shader.Get(), nullptr, 0);
   native->CSSetShaderResources(0, static_cast<UINT>(game_views.size()), game_views.data());
   constexpr UINT KEEP_COUNT = UINT_MAX;
-  native->CSSetUnorderedAccessViews(0, 1, &game_uav, &KEEP_COUNT);
+  native->CSSetUnorderedAccessViews(0, 1, game_uav.GetAddressOf(), &KEEP_COUNT);
   native->CSSetConstantBuffers(2, static_cast<UINT>(game_constants.size()), game_constants.data());
-  for (auto* view : game_views) {
-    if (view != nullptr) view->Release();
-  }
-  if (game_uav != nullptr) game_uav->Release();
-  for (auto* buffer : game_constants) {
-    if (buffer != nullptr) buffer->Release();
-  }
   if (frame_trace::Tracing()) {
     frame_trace::Mark(std::format("ray tracing: {} batched unit draws' corners made", draws.size()));
   }
@@ -2243,7 +2312,7 @@ void Capture(Context& command, const SceneShader& shader) {
         runtime.last_key = entry->second.key;
         if (known->second.frame != runtime.frame) {
           known->second.frame = runtime.frame;
-          if (runtime.drawn.size() < dlaa_bridge::RT_DRAWN) runtime.drawn.push_back(entry->second.key);
+          AddDrawn(entry->second.key);
         }
         if (traced) {
           Count(CENSUS_SHORT_HITS);
@@ -2274,7 +2343,7 @@ void Capture(Context& command, const SceneShader& shader) {
     return mask_resource;
   };
   bool cut_out = false;
-  // A static mesh's mask counts only where the game's shadow pass alpha-tests its texture (Runtime::cut_out_textures):
+  // A static mesh's mask counts only where the game's shadow pass alpha-tests its texture (CutOutTexture):
   // looked up in the scene's lock below, not a lock of its own (its writer, OnCutOutShadowDraw, is a draw callback on this
   // thread's context too: the same answer); the key takes the mask there, the mask dropped after it when not a cut-out.
   bool cut_out_texture_asked = false;
@@ -2410,7 +2479,7 @@ void Capture(Context& command, const SceneShader& shader) {
   {
     if (!Enabled() || !dlaa_bridge::bridge.ray_tracing) return;
     if (cut_out_texture_asked) {
-      cut_out = runtime.cut_out_textures.contains(read_mask_resource());
+      cut_out = CutOutTexture(read_mask_resource());
     }
     // The mask as kept (a static mesh's only as its cut-out): the key's last value.
     ID3D11ShaderResourceView* const kept_mask = ((cut_out_texture_asked && !cut_out) ? nullptr : mask.Get());
@@ -2470,7 +2539,7 @@ void Capture(Context& command, const SceneShader& shader) {
       if (!placed) {
         if (known->second.frame != runtime.frame) {
           known->second.frame = runtime.frame;
-          if (runtime.drawn.size() < dlaa_bridge::RT_DRAWN) runtime.drawn.push_back(key);
+          AddDrawn(key);
         }
         return;
       }
@@ -2500,7 +2569,9 @@ void Capture(Context& command, const SceneShader& shader) {
       if (!sway && !moving && !corners_wanted && !seen.all_draws && !runtime.camera_moving && seen.instances <= seen.last_instances
           && (key + runtime.frame) % PLACE_TURNS != 0) {
         // Drawn all the same (RT_DRAWN_PLACED: its kept instances stay).
-        if (seen.frame != runtime.frame && runtime.drawn.size() < dlaa_bridge::RT_DRAWN) runtime.drawn.push_back(key);
+        if (seen.frame != runtime.frame) {
+          AddDrawn(key);
+        }
         seen.frame = runtime.frame;
         if (traced) {
           Count(CENSUS_PLACED_RESTED);
@@ -2631,7 +2702,7 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   }
   if (runtime.settings.debug_log && runtime.logged_draws[shader.hash]++ < 2) {
-    std::array<ID3D11Buffer*, 3> buffers = {};
+    BoundSlots<ID3D11Buffer, 3> buffers;
     std::array<UINT, 3> buffer_strides = {};
     std::array<UINT, 3> buffer_offsets = {};
     native->IAGetVertexBuffers(0, static_cast<UINT>(buffers.size()), buffers.data(), buffer_strides.data(), buffer_offsets.data());
@@ -2642,7 +2713,6 @@ void Capture(Context& command, const SceneShader& shader) {
       buffers[slot]->GetDesc(&buffer_desc);
       described += std::format(", VB{} stride {} offset {} {}", slot, buffer_strides[slot], buffer_offsets[slot],
                                (buffer_desc.Usage == D3D11_USAGE_DYNAMIC ? "dynamic" : "static"));
-      buffers[slot]->Release();
     }
     // A leaf's opacity mask (the atlas takes its alpha).
     if (mask) {
@@ -3423,8 +3493,15 @@ void CaptureParticles(Context& command) {
     for (size_t index = 0; index < smoke_vertex_shaders.size(); ++index) {
       const SmokeVertexShader& shader = smoke_vertex_shaders[index];
       std::span<const uint8_t> output_code = shader.quad_shader;
-      if (const auto code = game_code.find(shader.hash); output_code.empty() && code != game_code.end()) {
-        output_code = code->second;
+      std::vector<uint8_t> vertex_code;
+      if (output_code.empty()) {
+        // Its bytes copied under the lock (OnInitPipeline writes game_code on the threads that make shaders); not held over
+        // the D3D11 calls (the deferred destroy_pipeline they may fire takes it).
+        const std::shared_lock lock(runtime.mutex);
+        if (const auto code = game_code.find(shader.hash); code != game_code.end()) {
+          vertex_code.assign(code->second.begin(), code->second.end());
+          output_code = vertex_code;
+        }
       }
       if (!buffers || output_code.empty()
           || FAILED(device->CreateGeometryShaderWithStreamOutput(output_code.data(), output_code.size(), entries.data(),
@@ -3477,14 +3554,14 @@ void CaptureParticles(Context& command) {
     constexpr UINT VIEWS = 16;
     constexpr UINT SAMPLERS = D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
     constexpr UINT CONSTANTS = 2;
-    std::array<ID3D11ShaderResourceView*, VIEWS> game_views = {};
-    std::array<ID3D11SamplerState*, SAMPLERS> game_samplers = {};
-    std::array<ID3D11Buffer*, CONSTANTS> game_constants = {};
+    BoundSlots<ID3D11ShaderResourceView, VIEWS> game_views;
+    BoundSlots<ID3D11SamplerState, SAMPLERS> game_samplers;
+    BoundSlots<ID3D11Buffer, CONSTANTS> game_constants;
     std::array<UINT, CONSTANTS> game_first_constants = {};
     std::array<UINT, CONSTANTS> game_constant_counts = {};
-    std::array<ID3D11ShaderResourceView*, VIEWS> pixel_views = {};
-    std::array<ID3D11SamplerState*, SAMPLERS> pixel_samplers = {};
-    std::array<ID3D11Buffer*, CONSTANTS> vertex_constants = {};
+    BoundSlots<ID3D11ShaderResourceView, VIEWS> pixel_views;
+    BoundSlots<ID3D11SamplerState, SAMPLERS> pixel_samplers;
+    BoundSlots<ID3D11Buffer, CONSTANTS> vertex_constants;
     std::array<UINT, CONSTANTS> vertex_first_constants = {};
     std::array<UINT, CONSTANTS> vertex_constant_counts = {};
     native->GSGetShaderResources(0, VIEWS, game_views.data());
@@ -3505,18 +3582,6 @@ void CaptureParticles(Context& command) {
     native->GSSetShaderResources(0, VIEWS, game_views.data());
     native->GSSetSamplers(0, SAMPLERS, game_samplers.data());
     native1->GSSetConstantBuffers1(0, CONSTANTS, game_constants.data(), game_first_constants.data(), game_constant_counts.data());
-    // The Get calls added references.
-    const auto release = [](auto* object) {
-      if (object != nullptr) {
-        object->Release();
-      }
-    };
-    std::ranges::for_each(game_views, release);
-    std::ranges::for_each(game_samplers, release);
-    std::ranges::for_each(game_constants, release);
-    std::ranges::for_each(pixel_views, release);
-    std::ranges::for_each(pixel_samplers, release);
-    std::ranges::for_each(vertex_constants, release);
   } else {
     native->Draw(count, first_vertex);
   }
@@ -3576,13 +3641,13 @@ void CaptureIndirect(Context& command, const void*) {
       runtime.indirect_probe_frame = runtime.frame;
       D3D11_BUFFER_DESC probe_desc = {};
       if (probe) probe->GetDesc(&probe_desc);
-      if (probe_desc.ByteWidth != desc.ByteWidth || runtime.indirect_probe_buffer != buffer) {
+      if (probe_desc.ByteWidth != desc.ByteWidth || runtime.objects.indirect_probe_source.Get() != buffer) {
         const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
         ComPtr<ID3D11Device> device;
         native->GetDevice(device.GetAddressOf());
         probe.Reset();
         device->CreateBuffer(&staging_desc, nullptr, probe.GetAddressOf());
-        runtime.indirect_probe_buffer = buffer;
+        runtime.objects.indirect_probe_source = buffer;
         runtime.indirect_probe_values.clear();
         runtime.indirect_probe_pending = false;
       }
@@ -3601,13 +3666,13 @@ void CaptureIndirect(Context& command, const void*) {
       }
     }
     const auto first = static_cast<size_t>(arguments.offset / 4);
-    const bool probed = runtime.indirect_probe_buffer == buffer && first + numbers.size() <= runtime.indirect_probe_values.size();
+    const bool probed = runtime.objects.indirect_probe_source.Get() == buffer && first + numbers.size() <= runtime.indirect_probe_values.size();
     if (probed && (runtime.indirect_probe_values[first] == 0 || runtime.indirect_probe_values[first + 1] == 0)) return;
     if (runtime.settings.indirect_counts_later) {
       if (!probed) return;
       std::copy_n(runtime.indirect_probe_values.begin() + first, numbers.size(), numbers.begin());
     } else {
-      if (runtime.indirect_arguments_frame != runtime.frame || runtime.indirect_arguments_buffer != buffer) {
+      if (runtime.indirect_arguments_frame != runtime.frame || runtime.indirect_arguments_buffer.Get() != buffer) {
         runtime.indirect_arguments = frame_trace::ReadBuffer<uint32_t>(native, buffer, 0, desc.ByteWidth / 4);
         runtime.indirect_arguments_buffer = buffer;
         runtime.indirect_arguments_frame = runtime.frame;
@@ -3811,7 +3876,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       };
       const UINT vertex_groups = (runtime.captured_vertices + 255) / 256;
       // Host::mask_uv_scales: the frame's scaled masks at t2 / t3 (the game's views there put back).
-      std::array<ID3D11ShaderResourceView*, 2> game_views = {};
+      BoundSlots<ID3D11ShaderResourceView, 2> game_views;
       if (!runtime.uv_scales.empty()) {
         const D3D11_BOX ranges = {.left = 0, .top = 0, .front = 0, .right = static_cast<UINT>(runtime.uv_scales.size()) * 16, .bottom = 1, .back = 1};
         native->UpdateSubresource(objects.uv_scale_ranges.Get(), 0, &ranges, runtime.uv_scales.data(), 0, 0);
@@ -3824,9 +3889,6 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                (vertex_groups + 65534) / 65535);
       if (!runtime.uv_scales.empty()) {
         native->CSSetShaderResources(2, 2, game_views.data());
-        for (auto* view : game_views) {
-          if (view != nullptr) view->Release();
-        }
       }
       // Skies (rt_skies): the new static captures that hold the camera and are larger than the view reaches (the farther
       // of its near and far planes' centres; unbounded with an infinite far plane) or centred on it (domes the game
@@ -4135,6 +4197,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     }
     for (const uint64_t set_key : runtime.new_sets) runtime.cluster_meshes.at(set_key).sent = true;
     runtime.traced_frame = runtime.frame;
+    objects.traced_ambient = (runtime.settings.ambient_occlusion ? dlaa_bridge::bridge.rt_ambient.srv.Get() : nullptr);
     PublishAmbientReplaced();
     runtime.traced_size = render_size;
     runtime.traced_view_projection = camera.view_projection;
@@ -4558,7 +4621,7 @@ inline void OnMapIndices(reshade::api::device* device, reshade::api::resource re
 
 // The scene forgotten (a loading screen, the game's device gone): every mesh captured again, its cluster set made again
 // (the game's index buffers let go now; this frame's sets and compact draws with them: Trace looks their sets up) and its
-// cut-out textures noted again (their addresses come back as other textures, cut out by mistake). runtime.mutex held.
+// cut-out textures noted again. runtime.mutex held.
 inline void ForgetScene() {
   runtime.known.clear();
   runtime.short_keys.clear();
@@ -4568,10 +4631,18 @@ inline void ForgetScene() {
   runtime.cluster_meshes.clear();
   runtime.index_buffer_sets.clear();
   index_buffers_held.store(false, std::memory_order_relaxed);
-  runtime.cut_out_textures.clear();
+  ++runtime.cut_out_scene;
+  runtime.cut_out_textures = 0;
+  runtime.objects.indirect_probe_source.Reset();
 }
 
 }  // namespace internal
+
+// A particle draw (Smoke Shadows): its lit particles streamed out for the next trace or smoke_map.hpp.
+constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (internal::active.load(std::memory_order_relaxed) || internal::runtime.settings.stream_particles) internal::CaptureParticles(command);
+  return {};
+};
 
 // The reflections and specular occlusion (the reflection texture: reflected light, the share of samples that met a
 // surface; the occlusion: 1 open), traced once a frame at the game's reflection pass (after this frame's trace: its
@@ -4598,7 +4669,6 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
       surface_depth->GetResource(resource.GetAddressOf());
       if (objects.surface_depth_resource != resource.Get()) {
         objects.surface_depth.Reset();
-        objects.surface_depth_resource = resource.Get();
         ComPtr<ID3D11Texture2D> texture;
         D3D11_TEXTURE2D_DESC desc = {};
         if (SUCCEEDED(resource.As(&texture))) texture->GetDesc(&desc);
@@ -4617,11 +4687,18 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
         if (format != DXGI_FORMAT_UNKNOWN && desc.SampleDesc.Count == 1) {
           device->CreateShaderResourceView(resource.Get(), &view, objects.surface_depth.GetAddressOf());
         }
+        // Kept only with its view, which holds it: else a later texture at its address would pass for it.
+        objects.surface_depth_resource = (objects.surface_depth ? resource.Get() : nullptr);
       }
       if (objects.surface_depth) {
-        internal::Dispatch(native, objects.positions_shader.Get(), {objects.surface_depth.Get(), nullptr},
-                           {bridge.rt_positions.uav.Get(), bridge.rt_sun.uav.Get()}, &runtime.positions, sizeof(runtime.positions),
-                           (runtime.positions.size[0] + 7) / 8, (runtime.positions.size[1] + 7) / 8);
+        {
+          // The game's bindings back before the guides read the positions and before the helper's signal (TraceReflections).
+          // Left bound as UAVs, the runtime unbinds the game's view of a resource bound again for input (D3D11.3 spec 5.3.9.4).
+          const internal::ComputeState kept(native);
+          internal::Dispatch(native, objects.positions_shader.Get(), {objects.surface_depth.Get(), nullptr},
+                             {bridge.rt_positions.uav.Get(), bridge.rt_sun.uav.Get()}, &runtime.positions, sizeof(runtime.positions),
+                             (runtime.positions.size[0] + 7) / 8, (runtime.positions.size[1] + 7) / 8);
+        }
         internal::host.rewrite_guides(native);
         runtime.water_traced = true;
       }
@@ -4646,6 +4723,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
           device->CreateComputeShader(internal::host.light_copy.data(), internal::host.light_copy.size(), nullptr, shader.GetAddressOf());
         }
         if (shader) {
+          const internal::ComputeState kept(native);
           const std::array<uint32_t, 4> traced_size = {runtime.traced_size[0], runtime.traced_size[1], 0, 0};
           internal::Dispatch(native, shader.Get(), {light_buffer, nullptr}, {bridge.rt_light.uav.Get(), nullptr}, traced_size.data(),
                              sizeof(traced_size), (traced_size[0] + 7) / 8, (traced_size[1] + 7) / 8);
@@ -4710,7 +4788,7 @@ inline bool BindReflections(reshade::api::command_list* cmd_list, bool compute, 
   bool occluded = false;
   ID3D11Buffer* water = nullptr;
   {
-    const std::unique_lock lock(internal::runtime.mutex);
+    const std::shared_lock lock(internal::runtime.mutex);
     reflected = views[0] != nullptr && internal::runtime.settings.reflections;
     occluded = views[1] != nullptr && internal::runtime.settings.specular_occlusion;
     if (reflected && internal::runtime.water_traced) water = internal::runtime.objects.water_flags.Get();
@@ -4731,7 +4809,7 @@ inline bool OnReflectionMarch(reshade::api::command_list* cmd_list) {
   ID3D11DeviceContext* native = internal::NativeContext(cmd_list);
   if (native == nullptr || !internal::active.load(std::memory_order_relaxed)) return true;
   const auto views = Reflections(native);
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   return views[0] == nullptr || !internal::runtime.settings.reflections;
 }
 
@@ -4754,11 +4832,23 @@ constexpr auto OnSceneDraw = []<typename T, typename Context>(Context& command) 
   }
 };
 
+// The Light Bounce's trace (path traced when on) for a host's own bounce passes: see internal::TraceLightBounce.
+using internal::TraceLightBounce;
+
+// The game's units in a metre: Host::campaign_metre on the campaign map, else 1.
+using internal::RangeScale;
+
+// Path-Traced Ambient takes the game's ambient out this frame (internal::PathsReplaceAmbientNow).
+inline bool PathsReplaceAmbient() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::PathsReplaceAmbientNow();
+}
+
 // Rays cast the sun's shadow and did last frame: a pass before this frame's trace may count on them (a frame with no trace: at most one).
 inline bool SunShadowsTraced() {
   auto& runtime = internal::runtime;
-  const std::unique_lock lock(runtime.mutex);
-  return runtime.settings.sun_shadows && runtime.traced_frame + 1 >= runtime.frame;
+  const std::shared_lock lock(runtime.mutex);
+  return runtime.settings.sun_shadows && internal::TracedLately();
 }
 
 // The sun light's occlusion for the patched sun shaders this frame (the screen-space shadows' `screen_space` mask, or
@@ -4875,7 +4965,7 @@ inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) 
   {
     const internal::ComputeState kept(native);
     // t2-t7 here (put back after), t0-t1 by Dispatch.
-    std::array<ID3D11ShaderResourceView*, 6> game_views = {};
+    BoundSlots<ID3D11ShaderResourceView, 6> game_views;
     native->CSGetShaderResources(2, static_cast<UINT>(game_views.size()), game_views.data());
     const std::array<ID3D11ShaderResourceView*, 6> results = {bridge.rt_bounce.srv.Get(),     bridge.rt_reflection.srv.Get(),
                                                               bridge.rt_specular.srv.Get(),   bridge.rt_light_mask.srv.Get(),
@@ -4884,9 +4974,6 @@ inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) 
     internal::Dispatch(native, objects.debug_shader.Get(), {bridge.rt_visibility.srv.Get(), bridge.rt_ambient.srv.Get()},
                        {objects.debug_uav.Get(), nullptr}, &constants, sizeof(constants), (desc.Width + 7) / 8, (desc.Height + 7) / 8);
     native->CSSetShaderResources(2, static_cast<UINT>(game_views.size()), game_views.data());
-    for (auto* game_view : game_views) {
-      if (game_view != nullptr) game_view->Release();
-    }
   }
   native->CopyResource(target, objects.debug_texture.Get());
 }
@@ -4967,6 +5054,9 @@ inline void Update(const Settings& settings) {
   }
   // Capture's depth-stencil view read again next frame: none of the game's held past its frame (a resize's old depth goes).
   runtime.depth_seen = {};
+  runtime.game_ao.Reset();
+  runtime.ambient_off_source.Reset();
+  runtime.indirect_arguments_buffer.Reset();
   internal::light_frame.store((runtime.frame << 1) | uint64_t{settings.local_lights}, std::memory_order_relaxed);
   // The helper started its ray tracing again (a GPU fault or hang removed its device, or a request failed), released its
   // scene after 10 s without a trace (the rays off, a menu) or resumed it after a stall (dlaa_helper main.cpp: the stalled
@@ -4998,6 +5088,8 @@ inline void Update(const Settings& settings) {
       } else {
         renodx::utils::log::w("[Total War] Ray tracing: the helper started again (why: renodx-tw-dlaa64.log), the scene is captured again",
                               address_space, ".");
+        // The status line again for the new device: the last one named the old device's (R.U.S.E.'s plan, R-330).
+        runtime.status_log_time = tick + STATUS_LINE_DELAY_MS;
       }
     }
   }
@@ -5301,7 +5393,7 @@ inline void Update(const Settings& settings) {
     const size_t known_meshes = runtime.known.size();
     const size_t cluster_sets = runtime.cluster_meshes.size();
     const size_t atlas_slices = runtime.atlas_slices.size();
-    const size_t cut_out_textures = runtime.cut_out_textures.size();
+    const size_t cut_out_textures = runtime.cut_out_textures;
     // No line with nothing to let go (the front end before the helper's first trace) and not more often than RELEASE_LINE_MS.
     const bool line = known_meshes + cluster_sets + atlas_slices + cut_out_textures != 0 && tick >= runtime.release_line_tick + internal::RELEASE_LINE_MS;
 #if !defined(_WIN64)
@@ -5399,7 +5491,7 @@ inline void StartProfile() {
 
 // Whether ray tracing wants the bridge's textures (the anti-aliasing's DLAA makes them).
 inline bool Wanted() {
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   return internal::Enabled();
 }
 
@@ -5449,7 +5541,7 @@ inline void WriteSun(ID3D11DeviceContext* native, const std::array<float, 3>& to
 // This frame's traced sun and ambient visibility (R8 at the render size, the bridge's textures' top-left; 1 open); null
 // when not traced this frame.
 inline std::array<ID3D11ShaderResourceView*, 2> Visibilities() {
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   if (internal::runtime.traced_frame != internal::runtime.frame) return {};
   return {dlaa_bridge::bridge.rt_visibility.srv.Get(), dlaa_bridge::bridge.rt_ambient.srv.Get()};
 }
@@ -5498,7 +5590,7 @@ inline bool BindLocalLights(ID3D11DeviceContext* native) {
   ID3D11ShaderResourceView* mask = nullptr;
   ID3D11Buffer* constants = nullptr;
   {
-    const std::unique_lock lock(internal::runtime.mutex);
+    const std::shared_lock lock(internal::runtime.mutex);
     if (internal::runtime.traced_frame != internal::runtime.frame || !internal::runtime.lights_traced) return false;
     mask = dlaa_bridge::bridge.rt_light_mask.srv.Get();
     constants = internal::runtime.objects.light_constants.Get();
@@ -5514,7 +5606,7 @@ inline bool BindFogShadows(ID3D11DeviceContext* native) {
   std::array<ID3D11ShaderResourceView*, 3> fog = {};
   ID3D11Buffer* lights = nullptr;
   {
-    const std::unique_lock lock(internal::runtime.mutex);
+    const std::shared_lock lock(internal::runtime.mutex);
     if (internal::runtime.traced_frame != internal::runtime.frame || !internal::runtime.settings.fog_shadows) return false;
     fog[0] = dlaa_bridge::bridge.rt_fog.srv.Get();
     fog[2] = dlaa_bridge::bridge.rt_positions.srv.Get();
@@ -5568,7 +5660,7 @@ inline bool SceneCoverage(ID3D11DeviceContext* native, SceneShader* shader) {
 
 // Whether a game vertex shader (its hash) has bone inputs (host.scene_draw's skinned draws); false: unknown.
 inline bool SkinnedVertexShader(uint32_t hash) {
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   const auto found = internal::skinned_code.find(hash);
   return found != internal::skinned_code.end() && found->second;
 }
@@ -5630,7 +5722,7 @@ inline bool MarkDrawn(uint64_t key) {
   runtime.scene_frame = runtime.frame;
   if (known->second.frame != runtime.frame) {
     known->second.frame = runtime.frame;
-    if (runtime.drawn.size() < dlaa_bridge::RT_DRAWN) runtime.drawn.push_back(key);
+    internal::AddDrawn(key);
   }
   return true;
 }
@@ -5719,6 +5811,9 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   if (internal::runtime.particle_stream.device.Get() == native) internal::runtime.particle_stream = {};
   // Whichever device's view it is (Capture tests the depth before it prepares a device).
   internal::runtime.depth_seen = {};
+  internal::runtime.game_ao.Reset();
+  internal::runtime.ambient_off_source.Reset();
+  internal::runtime.indirect_arguments_buffer.Reset();
   if (internal::runtime.objects.device.Get() == native) {
     internal::runtime.objects = {};
     internal::runtime.batch_draws.clear();

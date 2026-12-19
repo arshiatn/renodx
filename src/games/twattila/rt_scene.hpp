@@ -52,12 +52,12 @@
 #include "./ssr_hiz.hpp"
 
 // Ray tracing in the Total War games (rt_core.hpp's core with the TW games' passes and settings): at the game's ambient
-// occlusion pass (its depth and camera bound) the frame's trace; its ambient visibility then multiplies the pass's
+// occlusion pass (its depth and camera bound) the frame's trace; its ambient visibility then goes over the pass's
 // result (rt_ambient_apply, red only), and the sun's visibility goes to the patched sun shaders' occlusion (t49;
 // screen_space_shadows.hpp asks: rt_occlusion, the darker with its own). The sun's direction: the frame's first sun
 // light draw's lighting buffer (rt_sun), for the next frame's trace. Games without an ambient occlusion pass of the
 // addon's (Warhammer: their own line sweeps) trace at the frame's first sun light draw instead (its G-buffer depth and
-// camera), and its ambient visibility multiplies the AO the sun draws read (rt_ambient_combine, bound in its place). The
+// camera), and its ambient visibility replaces the AO the sun draws read (rt_ambient_combine, bound in its place). The
 // Light Bounce's trace (light_bounce.hpp) goes through rays when on; the reflection passes read the reflections. The
 // scene's captures: rt_capture_*.vs (tools\tw\attila_motion\make_wind_motion_vs.py: the game's code giving the world
 // position), Warhammer III's the game's own shaders. Needs DLAA / DLSS (the bridge). D3D11.
@@ -96,8 +96,8 @@ struct Sliders {
   float rays_reflections = 1.f;
   float rays_paths = 1.f;
   float debug_log = 0.f;           // the statistics in the log every 10 s
-  float sprite_shadows = 1.f;      // the flat far soldiers in the scene (Attila)
-  float far_tree_shadows = 1.f;    // the flat far trees in the scene (Attila)
+  float sprite_shadows = 0.f;      // the flat far soldiers in the scene (graphics_page.hpp: on by default where tested)
+  float far_tree_shadows = 0.f;    // the flat far trees in the scene (the same)
   float leaf_light = 0.f;
   float coloured_shadows = 1.f;    // Attila (its sun light shaders' colour)
   float grass_sway = 1.f;          // placed grass's swaying copies (Attila)
@@ -285,13 +285,6 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   return settings;
 }
 
-// Softer Water Reflections' least roughness on water (Attila's guides give it 0.03, Warhammer III's 0.01): past the helper's
-// mirrors (ReflectPixel: under 0.05, one ray, no history, no filter), so Samples, the history and the 3 x 3 filter take it.
-constexpr float WATER_SOFT_ROUGHNESS = 0.06f;
-// The helper keeps a lobe guide's values below the lobes' least linear roughness, sqrt(0.0064), as written
-// (rr_specular.hlsli ReflectRoughnessOf): water's raw roughness must stay below it, or the helper decodes it as a lobe's.
-static_assert(WATER_SOFT_ROUGHNESS < 0.08f);
-
 // What the anti-aliasing's bridge makes for these settings: the ray tracing textures, the G-buffer guides (the paths read
 // them) and the reflections' textures.
 inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
@@ -452,8 +445,9 @@ inline void InstallSunDebugAmbient(std::span<const light_bounce::SunDraw> sun_dr
   }
 }
 
-// The game's ambient occlusion pass (pre callback): this frame's trace; after it (post), its result times the traced
-// ambient visibility.
+// The game's ambient occlusion pass (pre callback): this frame's trace; after it (post), the traced ambient visibility over
+// its result: the rays' AO replaces the game's and GT-VBAO, the frame the rays start included (the pass writes white for
+// them from the next present on: rt_ambient_alone).
 constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
                                             Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   using Arguments = typename Context::ArgumentType;
@@ -485,7 +479,7 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     native->PSGetShaderResources(ao_pass::internal::DEPTH_SLOT, 1, depth.GetAddressOf());
     native->PSGetConstantBuffers(ao_pass::internal::CAMERA_SLOT, 1, camera.GetAddressOf());
     internal::Trace(native, depth.Get(), camera.Get());
-    if (!keep_ambient && (!runtime.settings.ambient_occlusion || runtime.traced_frame != runtime.frame)) return {};
+    if (!keep_ambient && internal::TracedAmbient() == nullptr) return {};
     return {.post_callback = [](Context& post, const void*) {
       auto* post_native = internal::NativeContext(post.cmd_list);
       if (post_native == nullptr) return;
@@ -496,7 +490,8 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
         post_native->CopyResource(objects.debug_ambient_copy.Get(), objects.debug_ambient_resource.Get());
         post_runtime.debug_ambient_frame = post_runtime.frame;
       }
-      if (!post_runtime.settings.ambient_occlusion || post_runtime.traced_frame != post_runtime.frame) return;
+      ID3D11ShaderResourceView* ambient = internal::TracedAmbient();
+      if (ambient == nullptr) return;
       post_runtime.ambient_frame = post_runtime.frame;
       std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> viewports = {};
       UINT viewport_count = static_cast<UINT>(viewports.size());
@@ -535,7 +530,6 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
       std::array<uint8_t, 96> padded = {};
       std::memcpy(padded.data(), constants.data(), sizeof(constants));
       post_native->UpdateSubresource(objects.constants.Get(), 0, nullptr, padded.data(), 0, 0);
-      ID3D11ShaderResourceView* ambient = dlaa_bridge::bridge.rt_ambient.srv.Get();
       post_native->VSSetShader(objects.fullscreen_shader.Get(), nullptr, 0);
       post_native->PSSetShader(objects.ambient_shader.Get(), nullptr, 0);
       post_native->PSSetShaderResources(0, 1, &ambient);
@@ -543,7 +537,7 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
       post_native->PSSetConstantBuffers(0, 1, objects.constants.GetAddressOf());
       post_native->IASetInputLayout(nullptr);
       post_native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-      post_native->OMSetBlendState(objects.multiply.Get(), nullptr, 0xFFFFFFFF);
+      post_native->OMSetBlendState(objects.red_only.Get(), nullptr, 0xFFFFFFFF);
       post_native->RSSetState(objects.rasterizer.Get());
       post_native->OMSetDepthStencilState(objects.no_depth.Get(), 0);
       post_native->Draw(3, 0);
@@ -568,7 +562,7 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
 // AmbientReplacedNow (a writer that does not publish shows).
 inline bool AmbientReplaced() {
   if (!internal::StateCheck()) return internal::ambient_replaced.load(std::memory_order_acquire);
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   const bool published = internal::ambient_replaced.load(std::memory_order_acquire);
   if (published != internal::AmbientReplacedNow()) internal::StateMismatch("AmbientReplaced's published answer", 0);
   return published;
@@ -593,7 +587,7 @@ constexpr auto OnAmbientBlurDraw = []<typename T, typename Context>(Context& com
     auto* native = internal::NativeContext(command.cmd_list);
     if (native == nullptr) return {};
     {
-      const std::unique_lock lock(internal::runtime.mutex);
+      const std::shared_lock lock(internal::runtime.mutex);
       if (!internal::runtime.settings.path_ambient || !internal::AmbientReplacedNow()) return {};
     }
     const auto& blurs = command.template GetCallbackData<ao_pass::AmbientOcclusionDraw>().blurs;
@@ -625,9 +619,9 @@ static std::atomic_bool skipping_casters = false;
 }  // namespace internal
 
 // A sun light draw (pre callback): the frame's first writes the sun's direction (from its lighting buffer, as the game's
-// layout for the draw says) for the next trace. Without an ambient occlusion pass this frame (none in the game, or the
-// game's SSAO off) the frame's first traces (its G-buffer depth and camera), and each then reads its AO times the
-// traced ambient visibility.
+// layout for the draw says) for the next trace. A frame not traced yet (no ambient occlusion pass in the game, its SSAO
+// off, or a miss at that pass) is traced here, from the draw's G-buffer depth and camera. Without the rays' AO in that
+// pass's target this frame (ambient_frame) each draw then reads the traced ambient visibility in place of its AO.
 constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (!internal::active.load(std::memory_order_relaxed)) return {};
   const auto& draw = command.template GetCallbackData<light_bounce::SunDraw>();
@@ -636,14 +630,13 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   if (runtime.settings.shadows_only && runtime.sun_frame != runtime.frame) {
-    std::array<ID3D11ShaderResourceView*, 16> views = {};
+    BoundSlots<ID3D11ShaderResourceView, 16> views;
     native->PSGetShaderResources(0, static_cast<UINT>(views.size()), views.data());
     uint64_t map = 0;
     for (auto* view : views) {
       if (view == nullptr) continue;
       ComPtr<ID3D11Resource> resource;
       view->GetResource(resource.GetAddressOf());
-      view->Release();
       ComPtr<ID3D11Texture2D> texture;
       D3D11_TEXTURE2D_DESC desc = {};
       if (FAILED(resource.As(&texture))) continue;
@@ -660,21 +653,22 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
     }
     internal::shadow_map.store(map, std::memory_order_relaxed);
   }
+  // Also where the ambient occlusion pass missed and drew the last frame's AO: the sun's visibility needs this frame's.
+  if (runtime.traced_frame != runtime.frame) {
+    ComPtr<ID3D11ShaderResourceView> depth;
+    ComPtr<ID3D11Buffer> camera;
+    native->PSGetShaderResources(draw.gbuffer_slot + 3, 1, depth.GetAddressOf());
+    native->PSGetConstantBuffers(draw.camera_slot, 1, camera.GetAddressOf());
+    internal::Trace(native, depth.Get(), camera.Get());
+  }
   if (runtime.ambient_frame != runtime.frame) {
     auto& objects = runtime.objects;
-    if (runtime.traced_frame != runtime.frame) {
-      ComPtr<ID3D11ShaderResourceView> depth;
-      ComPtr<ID3D11Buffer> camera;
-      native->PSGetShaderResources(draw.gbuffer_slot + 3, 1, depth.GetAddressOf());
-      native->PSGetConstantBuffers(draw.camera_slot, 1, camera.GetAddressOf());
-      internal::Trace(native, depth.Get(), camera.Get());
-    }
     // This frame's trace or the last's (bridge.rt_ambient keeps it): the hosts that skip the game's SSAO skip it in the same
     // window (SkipGameSsao, GameAmbientReplaced) and clear its target to open, so a trace that fails right after a traced
     // frame left the sun draws without AO.
     ComPtr<ID3D11ShaderResourceView> game_ao;
-    if (runtime.settings.ambient_occlusion && runtime.traced_frame != UINT64_MAX && runtime.traced_frame + 1 >= runtime.frame
-        && draw.ao_slot != UINT_MAX) {
+    ID3D11ShaderResourceView* const traced_ambient = internal::TracedAmbient();
+    if (traced_ambient != nullptr && draw.ao_slot != UINT_MAX) {
       native->PSGetShaderResources(draw.ao_slot, 1, game_ao.GetAddressOf());
     }
     if (game_ao && runtime.combined_frame != runtime.frame) {
@@ -715,13 +709,13 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
           native->CSSetConstantBuffers(1, 1, sun_mapping.GetAddressOf());
         }
         const std::array<uint32_t, 4> size = {runtime.traced_size[0], runtime.traced_size[1], runtime.settings.ambient_alone ? 1u : 0u, 0u};
-        internal::Dispatch(native, objects.combine_shader.Get(), {game_ao.Get(), dlaa_bridge::bridge.rt_ambient.srv.Get()},
+        internal::Dispatch(native, objects.combine_shader.Get(), {game_ao.Get(), traced_ambient},
                            {objects.combined_uav.Get(), nullptr}, size.data(), sizeof(size), (dlaa_bridge::bridge.width + 7) / 8,
                            (dlaa_bridge::bridge.height + 7) / 8);
         if (draw.ssao_constants_slot != UINT_MAX) native->CSSetConstantBuffers(1, 1, game_second.GetAddressOf());
         native->CSSetSamplers(0, 1, game_sampler.GetAddressOf());
         runtime.combined_frame = runtime.frame;
-        runtime.game_ao = game_ao.Get();
+        runtime.game_ao = game_ao;
         if (const std::unique_lock probe_lock(ambient_probe.mutex); ambient_probe.wanted) {
           constexpr int RADIUS = 2;
           const int traced_width = static_cast<int>(runtime.traced_size[0]);
@@ -828,7 +822,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
         }
       }
     }
-    if (game_ao && game_ao.Get() == runtime.game_ao && runtime.combined_frame == runtime.frame) {
+    if (game_ao && game_ao == runtime.game_ao && runtime.combined_frame == runtime.frame) {
       native->PSSetShaderResources(draw.ao_slot, 1, objects.combined_srv.GetAddressOf());
     }
   }
@@ -904,12 +898,16 @@ constexpr auto OnPathAmbientDraw = []<typename T, typename Context>(Context& com
   if (!internal::active.load(std::memory_order_relaxed)) return {};
   const auto& draw = command.template GetCallbackData<light_bounce::SunDraw>();
   auto* native = internal::NativeContext(command.cmd_list);
-  if (native == nullptr || !frame_history::MainViewport(native)) return {};
+  if (native == nullptr || !frame_history::MainViewport(native) || !PathsReplaceAmbient()) return {};
+  // Before this module's lock: it takes the screen-space shadows' own (neither module holds its lock while it asks the other).
+  bool foliage = false;
+  const bool patched = screen_space_shadows::AmbientPatched(draw.shader_hash, &foliage);
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
-  if (!internal::PathsReplaceAmbientNow()) return {};
   auto& objects = runtime.objects;
-  if (bool foliage = false; screen_space_shadows::AmbientPatched(draw.shader_hash, &foliage)) {
+  // Asked under the first lock; the device can have ended before this one.
+  if (!internal::PathsReplaceAmbientNow() || !objects.device) return {};
+  if (patched) {
     if (!objects.ambient_off) {
       constexpr float ONE = 1.f;
       const D3D11_TEXTURE2D_DESC one = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
@@ -951,12 +949,12 @@ constexpr auto OnPathAmbientDraw = []<typename T, typename Context>(Context& com
     const D3D11_SUBRESOURCE_DATA data = {.pSysMem = ZEROS.data()};
     if (FAILED(objects.device->CreateBuffer(&zeros, &data, objects.no_ambient.GetAddressOf()))) return {};
   }
-  if (runtime.ambient_off_frame != runtime.frame || runtime.ambient_off_source != game_lighting.Get()) {
+  if (runtime.ambient_off_frame != runtime.frame || runtime.ambient_off_source != game_lighting) {
     native->CopyResource(objects.ambient_lighting.Get(), game_lighting.Get());
     const D3D11_BOX cube = {.left = 0, .top = 0, .front = 0, .right = CUBE_BYTES, .bottom = 1, .back = 1};
     native->CopySubresourceRegion(objects.ambient_lighting.Get(), 0, cube_offset, 0, 0, objects.no_ambient.Get(), 0, &cube);
     runtime.ambient_off_frame = runtime.frame;
-    runtime.ambient_off_source = game_lighting.Get();
+    runtime.ambient_off_source = game_lighting;
   }
   native->PSSetConstantBuffers(draw.lighting_slot, 1, objects.ambient_lighting.GetAddressOf());
   runtime.ambient_game_lighting = std::move(game_lighting);
@@ -987,7 +985,7 @@ struct PointLightLayout {
   uint32_t colour = 0;
   uint32_t position = 0;
 };
-static std::mutex point_light_mutex;
+static std::shared_mutex point_light_mutex;
 static std::unordered_map<uint64_t, std::vector<InputPosition>> point_light_layouts;
 static bool point_lights_installed = false;
 static bool point_lights_read = false;
@@ -1130,7 +1128,7 @@ struct LightUpload {
   std::array<float, 8> rows = {};  // c0, c1 of its last upload
   bool valid = false;              // `rows` are its last upload
 };
-static std::mutex light_upload_mutex;  // rows, valid, light_upload_next
+static std::shared_mutex light_upload_mutex;  // rows, valid, light_upload_next
 static std::array<LightUpload, 4> light_uploads;
 static size_t light_upload_next = 0;
 // Set while the rays trace the local lights (by the light draws): else every buffer event returns on this alone.
@@ -1644,7 +1642,7 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
   internal::PointLightLayout layout;
   bool layout_known = false;
   {
-    const std::unique_lock lock(internal::point_light_mutex);
+    const std::shared_lock lock(internal::point_light_mutex);
     const auto found = internal::point_light_layouts.find(reinterpret_cast<uintptr_t>(input_layout.Get()));
     if (found != internal::point_light_layouts.end()) {
       const auto& positions = found->second;
@@ -1915,12 +1913,6 @@ constexpr std::array<SmokePixelShader, 13> LIT_PARTICLE_PIXEL_SHADERS = {
 constexpr std::array<uint32_t, 11> PARTICLE_BUILD_READERS = {0xF5F73B79, 0x79A71E7B, 0x1F60E59D, 0x905429B6, 0x2F66954B, 0xDF0F041A,
                                                              0x3A12A66D, 0xF9D9D3FB, 0xEA5AB372, 0x2CA01137, 0x6DCB7DA0};
 
-// A particle draw (Smoke Shadows): its lit particles streamed out for the next trace or smoke_map.hpp.
-constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  if (internal::active.load(std::memory_order_relaxed) || internal::runtime.settings.stream_particles) internal::CaptureParticles(command);
-  return {};
-};
-
 // The particle draws (one of `vertex_shaders`' with one of `pixel_shaders`), kept while installed (after Install, before
 // the device: the vertex shaders' code is kept as it is made, by the scene's code hook, made here when the scene has none):
 // Ray-Traced Smoke Shadows shown.
@@ -1965,7 +1957,7 @@ constexpr auto OnShadowReaderDraw = []<typename Context>(Context& command) -> re
   ID3D11ShaderResourceView* tint = nullptr;  // Coloured Shadows' filter (t50)
   ID3D11Buffer* lights = nullptr;  // the particles' (vfx00): torches and fires light the smoke and dust near them
   if (internal::active.load(std::memory_order_relaxed)) {
-    const std::unique_lock lock(internal::runtime.mutex);
+    const std::shared_lock lock(internal::runtime.mutex);
     if (internal::runtime.settings.shadows_only && internal::runtime.occlusion_frame == internal::runtime.frame) {
       occlusion = internal::runtime.objects.occlusion_srv.Get();
       if (internal::runtime.settings.coloured_shadows) tint = dlaa_bridge::bridge.rt_tint.srv.Get();
@@ -2028,7 +2020,7 @@ constexpr auto OnCutOutShadowDraw = []<typename Context>(Context& command) -> re
   ComPtr<ID3D11Resource> resource;
   view->GetResource(resource.GetAddressOf());
   const std::unique_lock lock(internal::runtime.mutex);
-  internal::runtime.cut_out_textures.insert(resource.Get());
+  internal::NoteCutOutTexture(resource.Get());
   return {};
 };
 
@@ -2049,7 +2041,7 @@ inline void InstallCutOutMasks(std::span<const PixelMask> masks) {
 // own work for those draws can stop then (Attila's soldier shadows, graphics_hooks Scales::unit_shadows).
 inline bool CastersSkipped() {
   if (!internal::shadows_only_installed || internal::shadow_map.load(std::memory_order_relaxed) == 0) return false;
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   return internal::runtime.settings.shadows_only && internal::runtime.occlusion_frame + 1 >= internal::runtime.frame;
 }
 
@@ -2102,14 +2094,13 @@ inline void NoteShadowReader(reshade::api::command_list* cmd_list) {
   const uint64_t map = internal::shadow_map.load(std::memory_order_relaxed);
   auto* native = internal::NativeContext(cmd_list);
   if (map == 0 || native == nullptr) return;
-  std::array<ID3D11ShaderResourceView*, 16> views = {};
+  BoundSlots<ID3D11ShaderResourceView, 16> views;
   native->PSGetShaderResources(0, static_cast<UINT>(views.size()), views.data());
   bool reads = false;
   for (auto* view : views) {
     if (view == nullptr) continue;
     ComPtr<ID3D11Resource> resource;
     view->GetResource(resource.GetAddressOf());
-    view->Release();
     reads = reads || reinterpret_cast<uintptr_t>(resource.Get()) == map;
   }
   if (!reads) return;
@@ -2157,7 +2148,7 @@ inline void Install(std::span<const SceneShader> shaders, std::span<const ao_pas
   // Far trees face the sun too, under their own row (Capture).
   internal::sprite_shadows_installed = std::ranges::any_of(shaders, [](const SceneShader& shader) { return shader.sun_facing && !shader.far_tree; });
   internal::far_tree_shadows_installed = std::ranges::any_of(shaders, &SceneShader::far_tree);
-  light_bounce::SetRayTracedTrace(&internal::TraceLightBounce);
+  light_bounce::SetRayTracedTrace(&TraceLightBounce);
   for (const auto& draw : ambient_draws) {
     renodx::utils::command_action::Register(
         OnAmbientOcclusionDraw, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW},
@@ -2255,8 +2246,8 @@ inline renodx::utils::settings::Setting* SmokeFastBuildRow(Sliders* sliders, con
   };
 }
 
-// The settings after the anti-aliasing's (`ambient_alone`: the ray-traced ambient occlusion in place of the game's and
-// GT-VBAO, Attila's).
+// The settings after the anti-aliasing's (`ambient_alone`: the Ray-Traced Ambient Occlusion row's text says that it takes
+// the game's and GT-VBAO's place, Attila's).
 // `reflection_pass`: the game's reflection pass reads the ray-traced reflections (Attila, Thrones, Warhammer,
 // Warhammer II); the others get no reflection settings. The Debug View's rows and the profile's button follow it or, shown
 // once it has run, the game's tone mapper hook calling OnTonemapDrawn.
@@ -2487,6 +2478,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->output_rays != 0.f; },
       },
+      // This row and Far Tree Shadows: off here, on where the game's are tested (graphics_page.hpp Apply).
       new renodx::utils::settings::Setting{
           .key = "RayTracedSpriteShadows",
           .binding = &sliders->sprite_shadows,
@@ -2666,8 +2658,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .section = section,
           .tooltip = ambient_alone ? "Darker crevices and contact shade from rays, in place of the game's ambient occlusion and\n"
                                      "GT-VBAO. Needs DLAA or an upscaler and renodx-tw-dlaa64.exe."
-                                   : "Darker crevices and contact shade from rays, on top of the game's ambient occlusion\n"
-                                     "(keep it on). Needs DLAA or an upscaler and renodx-tw-dlaa64.exe.",
+                                   : "Darker crevices and contact shade from rays. Keep the game's ambient occlusion on.\n"
+                                     "Needs DLAA or an upscaler and renodx-tw-dlaa64.exe.",
           .labels = {"Off", "On"},
           .is_enabled = dlaa_on,
       },
@@ -3170,7 +3162,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "match the ones Ray Reconstruction gets. The result goes to the log.",
           .is_enabled = dlaa_on,
           .on_change = anti_aliasing::ArmGuidesCheck,
-          .is_visible = [reflection_pass] { return reflection_pass || internal::debug_view_drawn.load(); },
+          // Only a host that writes the guides at the trace (Host::trace_guides) has them to check.
+          .is_visible = [reflection_pass] {
+            return internal::host.trace_guides != nullptr && (reflection_pass || internal::debug_view_drawn.load());
+          },
       },
   });
 }

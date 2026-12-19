@@ -61,20 +61,10 @@ Texture2D<uint> t_pixel_selection_object_id_texture : register(t0);
 
 
 #include "./motion.hlsli"
+#include "./rt_capture.hlsli"
 
 static float motion_time;
 static float4 motion_rows[4];
-
-// A float as a half's bits (truncated; tiny values 0, huge ones infinite).
-uint MotionHalfBits(float value)
-{
-  const uint bits = asuint(value);
-  const uint sign = (bits >> 16) & 0x8000;
-  const int exponent = int((bits >> 23) & 0xFF) - 112;
-  if (exponent <= 0) return sign;
-  if (exponent >= 31) return sign | 0x7C00;
-  return sign | (uint(exponent) << 10) | ((bits >> 13) & 0x3FF);
-}
 
 void GameMain(
   float4 v0,
@@ -211,6 +201,6 @@ void main(
   motion_time = time_in_sec;
   GameMain(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, o0, o1, o2, p2, o3, o4, o5, o6);
   const float4 world = o0;
-  motion_world = float4(world.xyz, asfloat(MotionHalfBits(o2.x) | (MotionHalfBits(o2.y) << 16)));
+  motion_world = RtWorldUv(world.xyz, o2.xy);
   motion_position = 0.f;
 }
