@@ -1629,18 +1629,21 @@ constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0x2823783C, 0xF1CA8DC6, 
 
 // The four shadowless foliage skins (592DA747, D40229F1, 0969A752, B8693711) read the sky sheen's cube at the reflection
 // before the cube at the normal: their diffuse ambient is at the second read (screen_space_shadows::PatchAmbient).
+// The game's shadows-off sun builds (dx11_sm_3_0 and sm_4_1 _ms without enable_shadows: 837C91EB, CA3AAE00, 592DA747,
+// D40229F1, 66A4E910, B3D8781B, 0969A752, B8693711) have no shadow of their own: the rays' and screen-space shadows go on
+// their sun colour as their shadowed twins take theirs (SunDraw::shadowless; the skins' translucency lobe twice).
 using twattila::light_bounce::AMBIENT_SECOND_CUBE;
 constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0x4816852C, .standard = true},
     {.shader_hash = 0x73310E1D, .standard = true},
-    {.shader_hash = 0x837C91EB, .standard = true, .lighting_slot = 1},
+    {.shader_hash = 0x837C91EB, .standard = true, .lighting_slot = 1, .shadowless = true},
     {.shader_hash = 0x95A706E4, .standard = true},
     {.shader_hash = 0x9A79AB20, .standard = true},
     {.shader_hash = 0x9ECED7F8, .standard = true, .lighting_slot = 1},
     {.shader_hash = 0xB01BD600, .standard = true},
     {.shader_hash = 0xB6DA03C5, .standard = true},
     {.shader_hash = 0xC64DB947, .standard = true},
-    {.shader_hash = 0xCA3AAE00, .standard = true, .lighting_slot = 1},
+    {.shader_hash = 0xCA3AAE00, .standard = true, .lighting_slot = 1, .shadowless = true},
     {.shader_hash = 0xDCD5E5BA, .standard = true, .lighting_slot = 1},
     {.shader_hash = 0xE7BAB48E, .standard = true},
     {.shader_hash = 0xFAD02810, .standard = true},
@@ -1649,28 +1652,28 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0x085807B8},
     {.shader_hash = 0x23E4B7D8},
     {.shader_hash = 0x39BCCAB9},
-    {.shader_hash = 0x592DA747, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},
+    {.shader_hash = 0x592DA747, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},
     {.shader_hash = 0x6202730B},
     {.shader_hash = 0x94E77C68},
     {.shader_hash = 0xBA04D236},
     {.shader_hash = 0xCC911898},
-    {.shader_hash = 0xD40229F1, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},
+    {.shader_hash = 0xD40229F1, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},
     {.shader_hash = 0xD620D623},
     {.shader_hash = 0xDF104626},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').
     {.shader_hash = 0x32539E8C, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_highdef
     {.shader_hash = 0x54C48CB4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_highdef
     {.shader_hash = 0x60D325D6, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_lowdef
-    {.shader_hash = 0x66A4E910, .standard = true, .gbuffer_slot = 4, .camera_slot = 0, .lighting_slot = 1},  // slm_highdef
+    {.shader_hash = 0x66A4E910, .standard = true, .gbuffer_slot = 4, .camera_slot = 0, .lighting_slot = 1, .shadowless = true},  // slm_highdef
     {.shader_hash = 0x7B036C94, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_lowdef
-    {.shader_hash = 0xB3D8781B, .standard = true, .gbuffer_slot = 4, .camera_slot = 0, .lighting_slot = 1},  // slm_lowdef
+    {.shader_hash = 0xB3D8781B, .standard = true, .gbuffer_slot = 4, .camera_slot = 0, .lighting_slot = 1, .shadowless = true},  // slm_lowdef
     {.shader_hash = 0xC7E46DDE, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_highdef
     {.shader_hash = 0xCE8427DD, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_lowdef
     {.shader_hash = 0xCF85CE09, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_lowdef
     {.shader_hash = 0xDFCD4A25, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_highdef
     {.shader_hash = 0xE86B51A4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_lowdef
     {.shader_hash = 0xEBFFED86, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_highdef
-    {.shader_hash = 0x0969A752, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},  // skinlm_highdef
+    {.shader_hash = 0x0969A752, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},  // skinlm_highdef
     {.shader_hash = 0x0C1E6AE3, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
     {.shader_hash = 0x1B03A9FA, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
     {.shader_hash = 0x2E104183, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
@@ -1680,7 +1683,7 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0x8D6F220D, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
     {.shader_hash = 0xB0B816EB, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
     {.shader_hash = 0xB5D97BD8, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
-    {.shader_hash = 0xB8693711, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},  // skinlm_lowdef
+    {.shader_hash = 0xB8693711, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},  // skinlm_lowdef
     {.shader_hash = 0xCE41C3F9, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
 }};
 
@@ -2107,19 +2110,30 @@ bool configured = false;
 bool attached = false;
 bool addon_registered = false;
 
-// The units' G-buffer pixel shaders that clip at t0's alpha (weighted ps30_gbuffer without noclip; names.tsv), sorted.
-constexpr std::array<uint32_t, 92> UNIT_CUT_OUT_PIXEL_SHADERS = {
-    0x015AD59B, 0x04451F97, 0x078FE2F8, 0x092FAE7D, 0x0C6FF9DE, 0x0CB448B3, 0x0E00C067, 0x1124A46A, 0x11CD57DD, 0x1259BC90,
-    0x20C7AB1F, 0x220C5180, 0x239963D1, 0x24C09B83, 0x28C3EAD4, 0x29482F73, 0x2B7D2720, 0x2C3EA513, 0x2D4B1E78, 0x2F59B3DA,
-    0x3782B858, 0x3BCC202B, 0x3BD3FC99, 0x3D7ED953, 0x3EA5229E, 0x40593CDB, 0x4918D429, 0x4E9EDE79, 0x58BCF4AE, 0x59F3A5EA,
-    0x5B7A9F80, 0x5C18A800, 0x5FEC953E, 0x61CD6092, 0x6EC2D95F, 0x742B695C, 0x7AC17F0A, 0x7B01A295, 0x7D6AFE41, 0x82FF1DB5,
-    0x8524F338, 0x879A8AFD, 0x8A031046, 0x8A1DBDD5, 0x8C501D38, 0x8D8F67DE, 0x8FCC1EE1, 0x920E9860, 0x93C95E3C, 0x940D83F4,
-    0x95BD2B3D, 0x9A0630CE, 0x9C38C3D8, 0x9D2D0AFB, 0x9D5903B6, 0x9EF52CAC, 0xA01EEF45, 0xA482BA91, 0xA4C87797, 0xB866973E,
-    0xBA2A6179, 0xBB381C44, 0xBE51C839, 0xC1822803, 0xC3057069, 0xC3144AD4, 0xC3728871, 0xC5E213AC, 0xC64A7A31, 0xC85DD331,
-    0xCACD9B8E, 0xD2C68515, 0xD5668711, 0xD5DC3322, 0xDB17E286, 0xDCC30AB7, 0xDD85EE06, 0xDEBD1020, 0xE0D9788D, 0xE39EBF7B,
-    0xE5A5F801, 0xE5A7FEE6, 0xE7AE71FE, 0xE91382B4, 0xEBD63231, 0xED40D015, 0xEDBF9EC6, 0xEDCD6CC3, 0xF73222D6, 0xFBD501F7,
-    0xFF1C02CC, 0xFF9A9D05,
-};
+// The units' G-buffer pixel shaders that clip at t0's alpha (weighted ps30_gbuffer without noclip; names.tsv; with the
+// three weightedcloth / unlit builds the every-shader census found clipping the same way, s_diffuse_map.w < 128 / 255:
+// 56DC88E4, 11EF5BB2, 8D6387CF), and the 78 weighted* ps30_alpha_overlay* builds without no_clip (data.pack and
+// blood.pack), which clip the same way at the same TEXCOORD1 (the every-shader census with the packs' load order; as
+// Rome II's 16 overlays), sorted.
+constexpr std::array<uint32_t, 173> UNIT_CUT_OUT_PIXEL_SHADERS = {
+    0x015AD59B, 0x04451F97, 0x07700A52, 0x078FE2F8, 0x07DCA411, 0x092FAE7D, 0x097C0557, 0x0C1441BA, 0x0C6FF9DE, 0x0CB448B3,
+    0x0E00C067, 0x0EAAD6EB, 0x1124A46A, 0x11CD57DD, 0x11EF5BB2, 0x12081839, 0x12291E8C, 0x1259BC90, 0x15EBF085, 0x19966608,
+    0x1BD2532B, 0x1E121C2E, 0x1EB29E95, 0x20C7AB1F, 0x219270C4, 0x220C5180, 0x23869AD2, 0x239963D1, 0x24C09B83, 0x28C3EAD4,
+    0x29482F73, 0x2B7D2720, 0x2C3EA513, 0x2D4B1E78, 0x2F59B3DA, 0x3072A419, 0x36BB9835, 0x3782B858, 0x3A167B50, 0x3BAC2000,
+    0x3BCC202B, 0x3BD3FC99, 0x3CCD1397, 0x3D7ED953, 0x3E979AE9, 0x3EA5229E, 0x4023DBDD, 0x40593CDB, 0x43EC76D7, 0x442988B6,
+    0x46547955, 0x4918D429, 0x4992C5CE, 0x4E6D3D9E, 0x4E9EDE79, 0x527791AB, 0x55F022C1, 0x56DC88E4, 0x58BCF4AE, 0x5977C8B8,
+    0x59F3A5EA, 0x5B71BC1A, 0x5B7A9F80, 0x5B9EF6B7, 0x5C18A800, 0x5FEC953E, 0x61CD6092, 0x63F40745, 0x65DC0B7E, 0x67F86BAC,
+    0x6E64205F, 0x6EC2D95F, 0x71D487DD, 0x742B695C, 0x77D58A8A, 0x78353FCE, 0x78AE5DCD, 0x7AC17F0A, 0x7B01A295, 0x7D6AFE41,
+    0x7EBCAFF6, 0x7FC75DDD, 0x82DB0019, 0x82FF1DB5, 0x8326562F, 0x8524F338, 0x866DF6AB, 0x879A8AFD, 0x8A031046, 0x8A1DBDD5,
+    0x8C501D38, 0x8C95C43E, 0x8D6387CF, 0x8D8F67DE, 0x8E5C9F91, 0x8FCC1EE1, 0x9013700A, 0x920E9860, 0x92511344, 0x93C95E3C,
+    0x940D83F4, 0x95BD2B3D, 0x976EFD11, 0x9A0630CE, 0x9C38C3D8, 0x9C96DEF7, 0x9D2D0AFB, 0x9D5903B6, 0x9EF52CAC, 0x9FEE0B31,
+    0xA01EEF45, 0xA068543A, 0xA0F08261, 0xA12185D9, 0xA482BA91, 0xA4C87797, 0xA5BF6893, 0xAE3909C8, 0xB118F4ED, 0xB24AC247,
+    0xB866973E, 0xBA2A6179, 0xBB381C44, 0xBBF672F7, 0xBD1FC9B6, 0xBE51C839, 0xBFB25FDD, 0xC0390DD0, 0xC1822803, 0xC3057069,
+    0xC3144AD4, 0xC3728871, 0xC37715D0, 0xC46D0250, 0xC4C388AC, 0xC5E213AC, 0xC64A7A31, 0xC80E6A39, 0xC85DD331, 0xCACD9B8E,
+    0xCCA38E54, 0xD2C68515, 0xD5668711, 0xD5DC3322, 0xD6202857, 0xD6662874, 0xD672D7D0, 0xD876E31E, 0xD993F70E, 0xDB17E286,
+    0xDBDF97DD, 0xDBE508A2, 0xDC1F39FD, 0xDCC30AB7, 0xDCF264B9, 0xDD85EE06, 0xDE99991C, 0xDEBD1020, 0xE0D9788D, 0xE39EBF7B,
+    0xE5A5F801, 0xE5A7FEE6, 0xE7AE71FE, 0xE91382B4, 0xEBD63231, 0xED40D015, 0xEDBF9EC6, 0xEDCD6CC3, 0xF73222D6, 0xF8EF474B,
+    0xFBD501F7, 0xFF1C02CC, 0xFF9A9D05};
 
 // The campaign's rivers (1B25BD46) are no water in the view: painted into a map overlay, nothing under them to see.
 constexpr std::array<twattila::water_effects::WaterShader, 15> WATER_SHADERS = {{

@@ -93,6 +93,11 @@ struct SunDraw {
   // AMBIENT_SECOND_CUBE: the second; AMBIENT_AFTER_HARMONICS: Warhammer II's one place; AMBIENT_AFTER_HARMONICS_Z:
   // Warhammer's).
   uint32_t ambient_final_sites = 0;
+  // The game's shadows-off build (no shadow term of its own): screen_space_shadows::Patch puts (1 - t49) on its sun colour.
+  bool shadowless = false;
+  // With `shadowless`: its first sun colour reads that take (1 - t49) twice, the skinlm builds' translucency lobe (2), as
+  // their shadowed twins shadow it (screen_space_shadows::Patch's `lobe_reads`).
+  uint32_t shadowless_lobe_reads = 0;
   // For its light_bounce.hlsli's BounceDiffuseAlbedo, where a game's sun shaders differ.
   float diffuse_rule = 0.f;
   // Warhammer III: its t_world_spherical_harmonics, for the sky rt_sun builds (UINT_MAX: rt_sun reads no texture).

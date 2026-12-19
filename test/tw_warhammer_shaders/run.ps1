@@ -8,10 +8,11 @@
 # -Warp (or RENODX_TW_TEST_WARP=1): parts 25's, 34's and 35's GPU runs on WARP too, no lock (25's race CONTROL and
 # 34's bare-subtraction CONTROL are then not judged: WARP's race is the same every run, and WARP rounds that
 # subtraction as the game's). -NoLock: the caller already holds the GPU lock. -OutDir: where the test exe is built and
-# run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\.
+# run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\. -Parts: the parts to run, a comma list of
+# their numbers (tests.cpp's WARHAMMER_SHADERS_PARTS, e.g. '5'); '' = all.
 param([Parameter(Mandatory = $true)][string]$Dump, [ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Lock = '',
       [string]$Before = 'df1aff82', [string]$Wh2Dump = '', [string]$PharaohDump = '', [string]$TroyDump = '', [string]$OutDir = '',
-      [switch]$Warp, [switch]$NoLock)
+      [switch]$Warp, [switch]$NoLock, [ValidatePattern('^(\d+(,\d+)*)?$')][string]$Parts = '')
 # Warhammer II's, Pharaoh's and Troy's dumps (part 25's A50883CE, BAF987B3, F9B80B32): by default the folders next to $Dump.
 if ($Wh2Dump -eq '') { $Wh2Dump = $Dump -replace 'twwarhammer_pack', 'twwarhammer2_pack' }
 if ($PharaohDump -eq '') { $PharaohDump = $Dump -replace 'twwarhammer_pack', 'twpharaohdynasties_pack' }
@@ -78,6 +79,8 @@ if ($LASTEXITCODE -ne 0) { throw 'WH1 shader test compile failed' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 $callerWarp = $env:RENODX_TW_TEST_WARP
+$callerParts = $env:WARHAMMER_SHADERS_PARTS
+$env:WARHAMMER_SHADERS_PARTS = $Parts
 $Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
 if ($Warp) {
   $env:RENODX_TW_TEST_WARP = '1'
@@ -96,4 +99,5 @@ try {
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
   $env:RENODX_TW_TEST_WARP = $callerWarp
+  $env:WARHAMMER_SHADERS_PARTS = $callerParts
 }

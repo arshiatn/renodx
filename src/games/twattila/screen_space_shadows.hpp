@@ -228,9 +228,16 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 //   read (the comparisons too), the site the first mov_sat after its last read that writes exactly one component from
 //   itself (the component its source selects for it: of `mov_sat r3.zw, r3.yyyw` w), scaled on that component alone:
 //   mul_sat rN.c, rN.c, rT.xxxx. No such site: each comparison, as without it.
+// - `shadowless` (light_bounce::SunDraw::shadowless: the game's shadows-off sun builds, no shadow of their own): no site,
+//   the sun colour's rC x rT after rT's mad, mul rC.xyz, rC.xyzx, rT.xxxx, as the shadowed twins (each entry's hardware
+//   fetch4 build) take their shadow once on the sun's sum (slm 95A706E4 L430). `lobe_reads` (SunDraw::
+//   shadowless_lobe_reads, the skinlm builds' translucency lobe): its first reads of the sun colour from rC2 = rC x rT
+//   (one more temp, mul rC2.xyz, rC.xyzx, rT.xxxx), as the skin twins shadow the lobe twice (DF104626 L292 and L353:
+//   lobe x s^2 + (SSS + 2 rim) x s). A `lobe_reads` row with a shadow of its own: empty.
 // Empty: not such a shader.
 inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = false, uint32_t colour_register = 1,
-                                  bool declare_position = false, bool end_site = false) {
+                                  bool declare_position = false, bool end_site = false, bool shadowless = false,
+                                  uint32_t lobe_reads = 0) {
   constexpr uint32_t OP_CUSTOMDATA = 53, OP_DIV = 14, OP_FTOU = 28, OP_LD = 45, OP_MAD = 50, OP_MIN = 51, OP_MOV = 54,
                      OP_MUL = 56, OP_SAMPLE = 69, OP_SAMPLE_C = 70, OP_SAMPLE_C_LZ = 71, OP_SAMPLE_L = 72,
                      OP_GATHER4 = 109, OP_GATHER4_C = 126, OP_GATHER4_PO_C = 128;
@@ -290,9 +297,12 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
     }
   }
 
-  // The sun colour's reads (c`colour_register` of lighting_VS_PS) from rC, the temp after rT.
+  // The sun colour's reads (c`colour_register` of lighting_VS_PS) from rC, the temp after rT (the first `lobe_reads` of
+  // a shadowless build from rC2, the one after it).
   const auto temps = std::ranges::find_if(tokens.begin() + 2, tokens.end(), [](uint32_t token) { return (token & 0x7FF) == OP_DCL_TEMPS; });
-  const uint32_t colour_temp = (temps != tokens.end() && temps + 1 != tokens.end()) ? *(temps + 1) + 1 : UINT32_MAX;
+  const uint32_t colour_temp = ((temps != tokens.end() && temps + 1 != tokens.end()) ? *(temps + 1) + 1 : UINT32_MAX);
+  const uint32_t lobe = (shadowless ? lobe_reads : 0u);
+  uint32_t colour_reads = 0;
   bool coloured = lighting_slot != UINT32_MAX && colour_temp != UINT32_MAX;
   const auto declaration = [](uint32_t opcode) {
     return (opcode >= OP_DCL_RESOURCE && opcode <= OP_DCL_GLOBAL_FLAGS) || (opcode >= 143 && opcode <= 162) || opcode == OP_CUSTOMDATA;
@@ -330,7 +340,8 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
         recoloured.push_back((tokens[operand_at] & ~((0xFFu << 12) | (3u << 20) | (0x3Fu << 22))) | (TYPE_TEMP << 12) | (1u << 20));
         recoloured.insert(recoloured.end(), tokens.begin() + static_cast<ptrdiff_t>(operand_at + 1),
                           tokens.begin() + static_cast<ptrdiff_t>(indices_at));
-        recoloured.push_back(colour_temp);
+        recoloured.push_back((colour_reads < lobe) ? colour_temp + 1 : colour_temp);
+        ++colour_reads;
         changed = true;
       } else {
         recoloured.insert(recoloured.end(), tokens.begin() + static_cast<ptrdiff_t>(operand_at),
@@ -469,7 +480,11 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
     saturate_at = atlas_saturate_at;
   }
   const std::vector<size_t>& scaled = (comparisons.empty() && !forward) ? mask_reads : comparisons;
-  if (temps_at == 0 || position == UINT32_MAX || (saturate_at == 0 && scaled.empty())) return {};
+  const bool on_colour = shadowless && coloured && saturate_at == 0 && scaled.empty();
+  if (temps_at == 0 || position == UINT32_MAX || (saturate_at == 0 && scaled.empty() && !on_colour)
+      || (lobe != 0 && !on_colour)) {
+    return {};
+  }
 
   // Operands: temp with a write mask, any register with a swizzle, a 1-component immediate.
   const uint32_t temp = tokens[temps_at + 1];
@@ -499,6 +514,14 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
   instruction(&load, OP_LD, {masked(temp, 0b0001), swizzled(TYPE_TEMP, temp, XYZW), swizzled(TYPE_RESOURCE, MASK_SLOT, XYZW)});
   instruction(&load, OP_MAD, {masked(temp, 0b0001), swizzled(TYPE_TEMP, temp, XXXX), {1u | (TYPE_IMMEDIATE << 12), MINUS_ONE},
                               {1u | (TYPE_IMMEDIATE << 12), ONE}});
+  if (on_colour) {
+    const uint32_t colour = temp + 1;
+    instruction(&load, OP_MUL, {masked(colour, 0b0111), swizzled(TYPE_TEMP, colour, XYZX), swizzled(TYPE_TEMP, temp, XXXX)});
+    if (lobe != 0) {
+      instruction(&load, OP_MUL,
+                  {masked(colour + 1, 0b0111), swizzled(TYPE_TEMP, colour, XYZX), swizzled(TYPE_TEMP, temp, XXXX)});
+    }
+  }
   if (saturate_at != 0) {
     std::vector<uint32_t> scale;
     if (end_site) {
@@ -549,7 +572,7 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
     if (slot == TINT_SLOT && !coloured) continue;
     declarations.insert(declarations.end(), {OP_DCL_RESOURCE | (3u << 11) | (4u << 24), (TYPE_RESOURCE << 12) | (1u << 20), slot, 0x5555});
   }
-  tokens[temps_at + 1] += coloured ? 2 : 1;
+  tokens[temps_at + 1] += (coloured ? 2 : 1) + (lobe != 0 ? 1 : 0);
   tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(temps_at), declarations.begin(), declarations.end());
   tokens[1] = static_cast<uint32_t>(tokens.size());
   return dxbc::Write(code, program);
@@ -627,7 +650,7 @@ inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* fo
   const uint32_t harmonics_component = (final_sites == light_bounce::AMBIENT_AFTER_HARMONICS_Z) ? 2u : 1u;
   // Attila's form: one site, after the first or (AMBIENT_SECOND_CUBE) the second cube read.
   const bool cube_site = final_sites == 0 || final_sites == light_bounce::AMBIENT_SECOND_CUBE;
-  const size_t cube_read = (final_sites == light_bounce::AMBIENT_SECOND_CUBE) ? 2 : 1;
+  const size_t site_cube_read = ((final_sites == light_bounce::AMBIENT_SECOND_CUBE) ? 2 : 1);
   size_t harmonics_depth = 0;  // inside the harmonics' if (its nesting)
   bool harmonics_seen = false;
   for (size_t at = 2; at < tokens.size() && (!cube_site || sites.empty());) {
@@ -698,7 +721,7 @@ inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* fo
       };
       if (count == 4 && reads(operands[2], 7) && reads(operands[3], 6)) {
         ++cube_reads;
-        if (cube_reads == cube_read) {
+        if (cube_reads == site_cube_read) {
           cube_at = at;
         }
       }
@@ -709,12 +732,12 @@ inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* fo
       }
       // The cube's colour in rC.xyz (of rC.xyzw too), else in the three components the mad writes (rC.yzw, rC.xzw), read
       // in place in fxc's form (the other component reads the first: rC.yyzw).
-      const uint32_t mask = ((dest.select & 0b0111) == 0b0111) ? 0b0111u : (dest.select & 0xFu);
+      const uint32_t mask = (((dest.select & 0b0111) == 0b0111) ? 0b0111u : (dest.select & 0xFu));
       if (std::popcount(mask) != 3) return {};
       const uint32_t first = static_cast<uint32_t>(std::countr_zero(mask));
       uint32_t swizzle = 0;
       for (uint32_t component = 0; component < 4; ++component) {
-        const uint32_t read = (((mask >> component) & 1u) != 0) ? component : first;
+        const uint32_t read = ((((mask >> component) & 1u) != 0) ? component : first);
         swizzle |= read << (2 * component);
       }
       sites.push_back({at + length, dest.index[0], mask, swizzle});
@@ -923,6 +946,8 @@ struct Runtime {
   std::unordered_map<uint32_t, uint32_t> ambient_final_sites;  // light_bounce::SunDraw::ambient_final_sites by hash, where set
   bool ambient_not_as_expected = false;
   std::vector<uint32_t> sun_hashes;
+  // light_bounce::SunDraw::shadowless rows by hash: their shadowless_lobe_reads.
+  std::unordered_map<uint32_t, uint32_t> shadowless_lobe_reads;
   std::vector<uint32_t> forward_hashes;
   std::vector<uint32_t> position_hashes;  // forward_hashes patched with Patch's declare_position (PatchForwardShadows)
   std::vector<uint32_t> end_site_hashes;  // forward_hashes patched with Patch's end_site (PatchForwardShadows)
@@ -1640,12 +1665,21 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
     if (!forward && std::ranges::find(runtime.sun_hashes, hash) == runtime.sun_hashes.end()) continue;
     auto [entry, added] = runtime.patched.try_emplace(hash);
     if (added) {
-      entry->second = Patch(code, forward, sun_colour_register,
-                            forward && std::ranges::find(runtime.position_hashes, hash) != runtime.position_hashes.end(),
-                            forward && std::ranges::find(runtime.end_site_hashes, hash) != runtime.end_site_hashes.end());
+      const auto lobe_reads = runtime.shadowless_lobe_reads.find(hash);
+      const bool shadowless = !forward && lobe_reads != runtime.shadowless_lobe_reads.end();
+      const bool declare_position = forward
+                                    && std::ranges::find(runtime.position_hashes, hash) != runtime.position_hashes.end();
+      const bool end_site = forward
+                            && std::ranges::find(runtime.end_site_hashes, hash) != runtime.end_site_hashes.end();
+      entry->second = Patch(code, forward, sun_colour_register, declare_position, end_site, shadowless,
+                            (shadowless ? lobe_reads->second : 0u));
       std::stringstream s;
-      s << "[Total War] Screen-space shadows: " << (forward ? "forward shader " : "sun shader ") << PRINT_CRC32(hash)
-        << (entry->second.empty() ? " has no shadow to patch." : " patched.");
+      s << "[Total War] Screen-space shadows: " << (forward ? "forward shader " : "sun shader ") << PRINT_CRC32(hash);
+      if (entry->second.empty()) {
+        s << " has no shadow to patch.";
+      } else {
+        s << (shadowless ? " patched on its sun colour (a shadows-off build)." : " patched.");
+      }
       // Its diffuse ambient for Path-Traced Ambient (on the shadow's patch, else on the game's code).
       bool foliage = false;
       const auto final_sites = runtime.ambient_final_sites.find(hash);
@@ -2190,6 +2224,9 @@ inline void Install(std::span<const light_bounce::SunDraw> draws) {
     }
     for (const auto& draw : draws) {
       internal::runtime.sun_hashes.push_back(draw.shader_hash);
+      if (draw.shadowless) {
+        internal::runtime.shadowless_lobe_reads[draw.shader_hash] = draw.shadowless_lobe_reads;
+      }
       if (draw.ambient_final_sites != 0) internal::runtime.ambient_final_sites[draw.shader_hash] = draw.ambient_final_sites;
     }
   }
@@ -2239,6 +2276,7 @@ inline void Uninstall() {
   internal::runtime.objects = {};
   // Install's and PatchForwardShadows' lists with them: a retained DLL's next attach fills them again, not twice.
   internal::runtime.sun_hashes.clear();
+  internal::runtime.shadowless_lobe_reads.clear();
   internal::runtime.ambient_final_sites.clear();
   internal::runtime.forward_hashes.clear();
   internal::runtime.position_hashes.clear();
