@@ -24,6 +24,10 @@
 //    of sky corners and an odd width and height, the ground closed in by a roof: in every frame each surface gets 0 and
 //    each sky pixel 1. CONTROL CONTROL_QUARTER_FRAME_CORNER (the old form): the surfaces of a block whose corner of the
 //    frame is the sky or past the edge keep what stood there before.
+// 7. Ray Reconstruction's specular hit distance (R-2322b:M8; fixed values in either mode): under part 2's roof with 8 rays
+//    a pixel it is the nearest hit, NRD's (the same texel of nrd_reflection), and 65504 on the open ground. The mean
+//    before fails it: the nearest of 8 lies nearer than one ray's.
+// 8. The learned lighting's fixed point (R-2340b:S2): rt_path.hlsli's LIGHT_FIT_* hold an 8K screen at scale 1.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
 // exact (default; the helper since its fixes): the exact values must hold, and today's must fail somewhere (CONTROL).
@@ -43,6 +47,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <string>
 #include <vector>
@@ -703,6 +709,58 @@ int main(int argc, char** argv) {
     }
     conclude("1 specular occlusion on the open ground", open_verdict, true);
     conclude("2 the reflections' share under a roof", roof_verdict, true);
+
+    // 7: one frame a run: 8 rays and 1 under the roof, 8 on the open ground.
+    {
+      constexpr uint32_t PATH_RAW = 512u;
+      constexpr uint32_t PATH_NRD = 268435456u;
+      constexpr float SKY_HIT_DISTANCE = 65504.f;
+      ComPtr<ID3D12Resource> hit_distance_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
+      ComPtr<ID3D12Resource> nrd_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      size_t texels = 0;
+      size_t wrong = 0;
+      std::array<Stats, 2> distances = {};  // under the roof: 8 rays, 1 ray
+      for (int run = 0; run < 3; ++run) {
+        const Scene& scene = (run == 2) ? open_scene : roofed_scene;
+        bind_pass(&reflect, {{"scene", scene.tlas.Get()},
+                             {"position_pool", scene.vertices.Get()},
+                             {"positions", positions_texture.Get()},
+                             {"sun", sun_texture.Get()},
+                             {"guide_normals", normals_texture.Get()},
+                             {"guide_roughness", roughness_texture.Get()},
+                             {"specular_hit_distance", hit_distance_texture.Get()},
+                             {"nrd_reflection", nrd_texture.Get()}});
+        set_uint(&reflect, "Settings", "width", WIDTH);
+        set_uint(&reflect, "Settings", "height", HEIGHT);
+        set_uint(&reflect, "Settings", "frame", 1);
+        set_uint(&reflect, "Paths", "path_flags", PATH_GUIDES | PATH_REFLECTIONS | PATH_RAW | PATH_NRD);
+        set_uint(&reflect, "Paths", "path_samples", (run == 1) ? 1 : SO_SAMPLES);
+        set_float(&reflect, "Paths", "bounce_range", 10.f);
+        set_float(&reflect, "Paths", "reflection_range", 1.0e4f);
+        CHECK(dispatch(&reflect, WIDTH, HEIGHT));
+        const std::vector<uint8_t> raw = read(hit_distance_texture.Get(), 4);
+        const std::vector<uint8_t> nrd = read(nrd_texture.Get(), 16);
+        for (uint32_t y = 0; y < HEIGHT; ++y) {
+          for (uint32_t x = 0; x < WIDTH; ++x) {
+            if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
+            const double column_roughness = roughnesses[x / cell_width];
+            if (column_roughness < 0.05 || column_roughness > 0.75) continue;  // a mirror's one ray; not traced
+            float distance = 0.f;
+            float nearest = 0.f;
+            std::memcpy(&distance, raw.data() + (size_t{y} * WIDTH + x) * 4, 4);
+            std::memcpy(&nearest, nrd.data() + (size_t{y} * WIDTH + x) * 16 + 12, 4);
+            ++texels;
+            wrong += (distance != ((run == 2) ? SKY_HIT_DISTANCE : nearest)) ? 1 : 0;
+            if (run < 2 && distance < SKY_HIT_DISTANCE) distances[run].Add(distance);
+          }
+        }
+      }
+      const bool apart = distances[0].Mean() < 0.9 * distances[1].Mean();
+      std::printf("%s 7 Ray Reconstruction's hit distance: %zu of %zu texels not the nearest hit (or 65504 without one); means under the roof "
+                  "%.3f m with 8 rays, %.3f m with 1%s\n", (wrong == 0 && apart) ? "PASS" : "FAIL", wrong, texels, distances[0].Mean(),
+                  distances[1].Mean(), apart ? "" : " (no case: the nearest of 8 is not nearer)");
+      if (wrong != 0 || !apart) ++failures;
+    }
   }
 
   // Part 3: PathTraceTexel's sky on open surfaces. A patch a normal, 100 m from the camera against its normal, on its own
@@ -1404,6 +1462,23 @@ int main(int argc, char** argv) {
                   kept_expected, wrong);
       if (!holds) ++failures;
     }
+  }
+
+  // 8. The source's constants: one bounce texel in eight adds to each 32-bit sum (rt_cache_fill.cs_6_5.hlsl).
+  {
+    std::ifstream file(repository + "\\src\\games\\twattila\\dlaa_helper\\rt_path.hlsli");
+    const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const auto constant = [&](const std::string& name) {
+      const size_t at = source.find("static const float " + name + " = ");
+      return (at != std::string::npos) ? std::strtod(source.c_str() + at + 22 + name.size(), nullptr) : 0.0;
+    };
+    const double x = constant("LIGHT_FIT_X");
+    const double y = constant("LIGHT_FIT_Y") * constant("LIGHT_FIT_MAX_Y");
+    const double room = 4294967296.0 / std::max(x, y) * 8.0;
+    const bool holds = x > 0.0 && y > 0.0 && room >= 7680.0 * 4320.0;
+    std::printf("%s 8 the learned lighting's sums: a texel adds at most %.0f (x), %.0f (y): room for %.1f million bounce texels (8K: 33.2)\n",
+                holds ? "PASS" : "FAIL", x, y, room / 1.0e6);
+    if (!holds) ++failures;
   }
 
   std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
