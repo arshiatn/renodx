@@ -9,11 +9,14 @@
 #include <atomic>
 #include <csignal>
 #include <cstdio>
+#include <cstring>
 #include <format>
 #include <mutex>
 #include <regex>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 #include "src/games/twattila/device_loss.hpp"
@@ -27,7 +30,13 @@ extern "C" __declspec(dllexport) const char* const NAME = "tw_fault_watch";
 
 static std::mutex log_mutex;
 static std::vector<std::string> log_lines;
+// Case 6b: the first fault's line waits here, unread, until a second thread's fault has made its own.
+static std::atomic_bool hold_first_fault = false;
+static std::atomic_uint32_t held_faults = 0;
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
+  if (hold_first_fault && std::strstr(message, "Fault (first chance)") != nullptr && ++held_faults == 1) {
+    for (int wait = 0; wait < 5000 && held_faults < 2; ++wait) Sleep(1);
+  }
   const std::unique_lock lock(log_mutex);
   log_lines.emplace_back(message);
 }
@@ -293,6 +302,22 @@ int main() {
   CHECK(Logged("The frame thread is handling an exception") == handling_lines);
   CHECK(WaitForSingleObject(waiting_thread, 10000) == WAIT_OBJECT_0);
   CloseHandle(waiting_thread);
+  // A frame thread that cannot be stopped (its suspend count is full: a debugger's, a crash reporter's): the line says so,
+  // and the count stays as the others left it.
+  DWORD stopped_thread_id = 0;
+  const HANDLE stopped_thread = CreateThread(nullptr, 0, WaitingFrameThread, nullptr, 0, &stopped_thread_id);
+  CHECK(stopped_thread != nullptr);
+  Sleep(200);
+  CHECK(loss::present_thread == stopped_thread_id);
+  for (DWORD count = 0; count < MAXIMUM_SUSPEND_COUNT; ++count) CHECK(SuspendThread(stopped_thread) == count);
+  loss::LogStall(8000, false);
+  const DWORD suspend_count = ResumeThread(stopped_thread);
+  for (DWORD count = 1; count < suspend_count; ++count) ResumeThread(stopped_thread);
+  CHECK(suspend_count == MAXIMUM_SUSPEND_COUNT);
+  CHECK(Logged("No frame for 8 s") == 1 && LineWith("No frame for 8 s").ends_with(std::format("; the frame thread's place could not be read (error {}).", ERROR_SIGNAL_REFUSED)));
+  std::printf("%s\n", LineWith("No frame for 8 s").c_str());
+  CHECK(WaitForSingleObject(stopped_thread, 10000) == WAIT_OBJECT_0);
+  CloseHandle(stopped_thread);
 
   // 5. A page of the add-on's code outside its image: named like the image (fault line, places); 4 places.
   loss::present_thread = 0;
@@ -328,6 +353,25 @@ int main() {
   CHECK(Filter(EXCEPTION_INT_OVERFLOW, inside + 0x30) == EXCEPTION_CONTINUE_SEARCH);
   CHECK(Filter(EXCEPTION_FLT_INVALID_OPERATION, inside + 0x10) == EXCEPTION_CONTINUE_SEARCH);
   CHECK(Logged("Fault (first chance)") == 4);
+  // 6b. Two threads that fault at once: each line names its own place and thread.
+  for (std::atomic<uintptr_t>& place : loss::said_fault_places) place = 0;
+  hold_first_fault = true;
+  std::array<DWORD, 2> fault_threads = {};
+  std::thread first_fault([&fault_threads, inside] {
+    fault_threads[0] = GetCurrentThreadId();
+    Filter(EXCEPTION_ILLEGAL_INSTRUCTION, inside + 0x100);
+  });
+  for (int wait = 0; wait < 5000 && held_faults < 1; ++wait) Sleep(1);
+  std::thread second_fault([&fault_threads, inside] {
+    fault_threads[1] = GetCurrentThreadId();
+    Filter(EXCEPTION_ILLEGAL_INSTRUCTION, inside + 0x200);
+  });
+  first_fault.join();
+  second_fault.join();
+  hold_first_fault = false;
+  CHECK(held_faults == 2);
+  CHECK(Logged(std::format("Fault (first chance) 0xC000001D at {}+0x1100 (thread {}, another thread).", exe, fault_threads[0])) == 1);
+  CHECK(Logged(std::format("Fault (first chance) 0xC000001D at {}+0x1200 (thread {}, another thread).", exe, fault_threads[1])) == 1);
 
   // 7. A stack overflow in the add-on's code, then an unhandled one anywhere: nothing on the overflowed stack, the frame
   // watch says each from its own; the unhandled one goes on to the game's filter. Without a watch the overflowed thread
@@ -340,7 +384,7 @@ int main() {
   loss::watch_thread = CreateThread(nullptr, 0, loss::WatchLoop, loss::watch_stop, 0, nullptr);
   CHECK(loss::watch_thread != nullptr);
   Sleep(1500);
-  CHECK(loss::watch_running && Logged(std::format("Stack overflow at {}+0x1040 (thread {}, another thread; first chance, in the add-on's code).", exe, main_thread)) == 1);
+  CHECK(loss::watches_running == 1 && Logged(std::format("Stack overflow at {}+0x1040 (thread {}, another thread; first chance, in the add-on's code).", exe, main_thread)) == 1);
   start_tick = GetTickCount64();
   CHECK(Filter(EXCEPTION_STACK_OVERFLOW, inside + 0x50) == EXCEPTION_CONTINUE_SEARCH);
   CHECK(Logged(std::format("Stack overflow at {}+0x1050", exe)) == 1 && GetTickCount64() - start_tick < 400);
@@ -403,6 +447,43 @@ int main() {
   loss::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
   CHECK(SetUnhandledExceptionFilter(GameFilter) == LaterFilter);
   loss::Uninstall();
+  CHECK(loss::watches_running == 0 && loss::overflow_kept == nullptr && loss::overflow_logged == nullptr);
+
+  // 11. A watch StopWatch could not wait for (here it waits for the devices' lock) and the kept image attached again: the old
+  // watch's events stay the ones in use, and once it ends the new watch still says an overflow at once.
+  loss::Install();
+  std::atomic_bool holding = false;
+  std::atomic_bool let_go = false;
+  std::thread holder([&holding, &let_go] {
+    const std::unique_lock lock(loss::devices_mutex);
+    holding = true;
+    while (!let_go) Sleep(1);
+  });
+  while (!holding) Sleep(1);
+  const auto start_watch = [] {
+    loss::watch_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    loss::watch_thread = CreateThread(nullptr, 0, loss::WatchLoop, loss::watch_stop, 0, nullptr);
+    return loss::watch_thread != nullptr;
+  };
+  CHECK(start_watch());
+  const HANDLE old_watch = loss::watch_thread;
+  Sleep(1500);
+  const HANDLE kept = loss::overflow_kept;
+  const HANDLE logged = loss::overflow_logged;
+  loss::Uninstall();
+  CHECK(loss::watch_thread == nullptr && loss::overflow_kept == kept && loss::overflow_logged == logged);
+  loss::Install();
+  CHECK(loss::overflow_kept == kept && loss::overflow_logged == logged);
+  CHECK(start_watch());
+  let_go = true;
+  holder.join();
+  CHECK(WaitForSingleObject(old_watch, 10000) == WAIT_OBJECT_0);
+  CHECK(loss::watches_running == 1);
+  start_tick = GetTickCount64();
+  CHECK(Filter(EXCEPTION_STACK_OVERFLOW, inside + 0x60) == EXCEPTION_CONTINUE_SEARCH);
+  CHECK(Logged(std::format("Stack overflow at {}+0x1060", exe)) == 1 && GetTickCount64() - start_tick < 400);
+  loss::Uninstall();
+  CHECK(loss::watches_running == 0 && loss::overflow_kept == nullptr && loss::overflow_logged == nullptr);
   std::printf("PASS\n");
   return 0;
 }

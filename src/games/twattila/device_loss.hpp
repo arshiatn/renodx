@@ -79,8 +79,9 @@ constexpr const wchar_t* DEVICE_LOST_MARK = L"RENODX_TW_DEVICE_LOST";
 constexpr DWORD WATCH_POLL_MS = 1000;
 constexpr DWORD WATCH_STOP_MS = 2000;
 
-// Not owned: from init_device to destroy_device. A single-threaded device (Attila, Rome II, Thrones, Shogun 2) is only
-// asked on the thread that presents.
+// Not owned: from init_device to destroy_device. A single-threaded device (Attila, Rome II, Thrones, Shogun 2) is never
+// asked by the frame watch: only where the game itself is on it, as it presents or inside its own CreateSwapChain,
+// ResizeBuffers or last Release (BeforeSwapchainMod, OnDestroyDevice).
 struct TrackedDevice {
   ID3D11Device* device = nullptr;
   bool single_threaded = false;
@@ -123,9 +124,11 @@ static HANDLE watch_stop = nullptr;  // that thread's own: a watch that could no
 // are not logged as they come. The tick is stored last. An exception nothing handled reaches OnUnhandled, the process's
 // top-level filter from the first present on, which says so once and passes it on to the game's.
 static void* fault_handler = nullptr;
-static std::array<std::atomic<uintptr_t>, 4> said_fault_places = {};
-// The lines' text: the handlers allocate nothing and keep their stacks small.
-static std::array<char, 512> fault_line = {};
+constexpr size_t FAULT_PLACES = 4;
+static std::array<std::atomic<uintptr_t>, FAULT_PLACES> said_fault_places = {};
+// The lines' text: the handlers allocate nothing and keep their stacks small. Each place has its own: threads can fault at
+// once.
+static std::array<std::array<char, 512>, FAULT_PLACES> fault_lines = {};
 static std::array<char, 512> unhandled_line = {};
 static std::array<wchar_t, MAX_PATH> unhandled_module_path = {};  // GetModuleFileNameW: no heap (the A form takes its lock)
 static std::array<char, MAX_PATH> unhandled_module = {};
@@ -145,9 +148,10 @@ static std::atomic_uint32_t overflow_thread = 0;
 static std::atomic_bool overflow_unhandled = false;
 static std::atomic_uint32_t overflow_count = 0;
 static uint32_t overflow_said = 0;  // the frame watch's
-static HANDLE overflow_kept = nullptr;  // auto-reset events, made by Install
+static HANDLE overflow_kept = nullptr;  // auto-reset events, made by Install unless a watch that still runs kept them
 static HANDLE overflow_logged = nullptr;
-static std::atomic_bool watch_running = false;
+// Two while a watch StopWatch could not wait for still ends beside the next one (a kept image attached again).
+static std::atomic_uint32_t watches_running = 0;
 static void(__cdecl* previous_abort_handler)(int) = SIG_DFL;
 
 static void KeepOverflow(uintptr_t address, bool unhandled) {
@@ -155,7 +159,7 @@ static void KeepOverflow(uintptr_t address, bool unhandled) {
   overflow_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
   overflow_unhandled.store(unhandled, std::memory_order_relaxed);
   overflow_count.fetch_add(1, std::memory_order_release);
-  if (!watch_running.load(std::memory_order_acquire) || overflow_kept == nullptr || overflow_logged == nullptr) return;
+  if (watches_running.load(std::memory_order_acquire) == 0 || overflow_kept == nullptr || overflow_logged == nullptr) return;
   ResetEvent(overflow_logged);
   SetEvent(overflow_kept);
   WaitForSingleObject(overflow_logged, 500);
@@ -253,19 +257,16 @@ static LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
     KeepOverflow(address, false);
     return EXCEPTION_CONTINUE_SEARCH;
   }
-  // A place already said, or 4 said: nothing more.
-  bool claimed = false;
-  for (std::atomic<uintptr_t>& said : said_fault_places) {
-    uintptr_t free_place = 0;
-    if (said.compare_exchange_strong(free_place, address)) {
-      claimed = true;
+  for (size_t place = 0; place < FAULT_PLACES; ++place) {
+    uintptr_t said = 0;
+    if (said_fault_places[place].compare_exchange_strong(said, address)) {
+      FormatFault(fault_lines[place], "Fault (first chance)", record, own, start);
+      reshade::log::message(reshade::log::level::error, fault_lines[place].data());
       break;
     }
-    if (free_place == address) break;
+    if (said == address) break;
   }
-  if (!claimed) return EXCEPTION_CONTINUE_SEARCH;
-  FormatFault(fault_line, "Fault (first chance)", record, own, start);
-  reshade::log::message(reshade::log::level::error, fault_line.data());
+  // A place already said, or every place taken: nothing more.
   return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -381,8 +382,10 @@ static void LogStall(uint64_t age_ms, bool dump) {
   static std::array<uintptr_t, 4096> stack;
   SIZE_T stack_bytes = 0;
   CONTEXT context = {.ContextFlags = CONTEXT_CONTROL};
-  SuspendThread(thread);
-  const bool stopped = GetThreadContext(thread, &context) != FALSE;
+  // Not stopped (its suspend count is full, or it is ending): not read and not resumed, the count is another's.
+  const bool suspended = SuspendThread(thread) != static_cast<DWORD>(-1);
+  const bool stopped = suspended && GetThreadContext(thread, &context) != FALSE;
+  const DWORD error = (stopped ? ERROR_SUCCESS : GetLastError());
 #if defined(_WIN64)
   const uintptr_t instruction = context.Rip;
   const uintptr_t stack_top = context.Rsp;
@@ -398,9 +401,15 @@ static void LogStall(uint64_t age_ms, bool dump) {
       ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(stack_top), stack.data(), wanted, &stack_bytes);
     }
   }
-  ResumeThread(thread);
+  if (suspended) {
+    ResumeThread(thread);
+  }
   CloseHandle(thread);
-  if (!stopped) return;
+  if (!stopped) {
+    renodx::utils::log::w(std::format("[Total War] No frame for {} s, the game's window {}; the frame thread's place could not be read (error {}).",
+                                      age_ms / 1000, device_end::GameInFront() ? "in front" : "not in front", error));
+    return;
+  }
   std::string line = std::format("[Total War] No frame for {} s, the game's window {}, the frame thread at: {}", age_ms / 1000,
                                  device_end::GameInFront() ? "in front" : "not in front", CodePlace(instruction));
   int added = 0;
@@ -714,7 +723,7 @@ static DWORD WINAPI WatchLoop(void* stop) {
   uint32_t stall_samples = 0;
   uint32_t stall_dumps = 0;
   uint64_t awaited_ms = 0;
-  watch_running.store(true, std::memory_order_release);
+  watches_running.fetch_add(1, std::memory_order_release);
   // Woken by the stop event, by an overflow kept (KeepOverflow) or by the poll.
   const std::array<HANDLE, 2> wakers = {stop, overflow_kept};
   const DWORD waker_count = (overflow_kept != nullptr ? 2 : 1);
@@ -792,7 +801,7 @@ static DWORD WINAPI WatchLoop(void* stop) {
       // No-op: the next poll goes on from here.
     }
   }
-  watch_running.store(false, std::memory_order_release);
+  watches_running.fetch_sub(1, std::memory_order_release);
   return 0;
 }
 
@@ -1020,6 +1029,8 @@ static void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swa
   }
   presenting.store(true, std::memory_order_relaxed);
   present_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
+  // Windows gives the game's filter back only once ours is in: an exception nothing handled on another thread between that and
+  // the store goes on to Windows' own reporting without the game's. Accepted: no call swaps the two in one step.
   if (!unhandled_filter_set.load(std::memory_order_relaxed) && !unhandled_filter_set.exchange(true)) {
     previous_filter.store(SetUnhandledExceptionFilter(OnUnhandled), std::memory_order_release);
   }
@@ -1056,8 +1067,11 @@ static void Install() {
     own_image_begin = reinterpret_cast<uintptr_t>(own_info.lpBaseOfDll);
     own_image_end = own_image_begin + own_info.SizeOfImage;
   }
-  overflow_kept = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  overflow_logged = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  for (HANDLE* event : {&overflow_kept, &overflow_logged}) {
+    if (*event == nullptr) {
+      *event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    }
+  }
   fault_handler = AddVectoredExceptionHandler(1, OnException);
   if (const auto previous = std::signal(SIGABRT, OnAbort); previous != SIG_ERR) {
     previous_abort_handler = previous;
@@ -1098,7 +1112,7 @@ static void Uninstall() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(BeforeDestroyDevice);
   StopWatch();
   // A watch that could not be waited for keeps the overflow events.
-  if (!watch_running.load(std::memory_order_acquire)) {
+  if (watches_running.load(std::memory_order_acquire) == 0) {
     for (HANDLE* event : {&overflow_kept, &overflow_logged}) {
       if (*event != nullptr) CloseHandle(std::exchange(*event, nullptr));
     }
