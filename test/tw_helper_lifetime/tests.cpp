@@ -129,6 +129,7 @@ constexpr uint32_t SILENT = 995;           // never answers
 constexpr uint32_t FENCELESS = 994;
 // R-863: answers OPEN_FIRST_MS + 1.5 s late (a cold opening), then as HEALTHY.
 constexpr uint32_t LATE = 993;
+constexpr uint32_t NO_RESULT = 992;  // answers that it evaluated nothing, its value signalled all the same
 
 void Check(bool passed, const char* message) {
   if (passed) return;
@@ -389,7 +390,10 @@ int HelperStub(char** argv) {
       continue;
     }
     const uint32_t mode = shared->rt_request;
-    if (mode != HEALTHY && mode != EXITS_AFTER_ANSWER && mode != STUCK_AFTER_ANSWER && mode != SILENT && mode != FENCELESS && mode != LATE) return 0;
+    if (mode != HEALTHY && mode != EXITS_AFTER_ANSWER && mode != STUCK_AFTER_ANSWER && mode != SILENT && mode != FENCELESS && mode != LATE
+        && mode != NO_RESULT) {
+      return 0;
+    }
     if (shared->generation != opened_generation) {
       if (!device) {
         device = MakeHelperDevice();
@@ -412,14 +416,14 @@ int HelperStub(char** argv) {
       continue;
     }
     if (mode == LATE) Sleep(bridge_api::OPEN_FIRST_MS + 1500);
-    shared->evaluated = 1;
+    shared->evaluated = (mode == NO_RESULT ? 0u : 1u);
     shared->done_value = value + 1;
     SetEvent(done);  // The CPU answer comes before the GPU work, as the real helper's queued ray tracing.
     if (mode == EXITS_AFTER_ANSWER) {
       Sleep(100);
       return 0;
     }
-    if (mode == HEALTHY || mode == LATE) {
+    if (mode == HEALTHY || mode == LATE || mode == NO_RESULT) {
       Sleep(100);
       Check(SUCCEEDED(queue->Wait(fence.Get(), value)), "helper waits for game input");
       Check(SUCCEEDED(queue->Signal(fence.Get(), value + 1)), "helper signals completion");
@@ -1305,6 +1309,50 @@ int main(int argc, char** argv) {
   }
   std::puts("PASS: healthy work completes; 32 s idle and the unload start no recovery");
 
+  // An evaluation the helper failed is not in its upscaler's history: the next evaluation resets it, whether the failure
+  // was read at once or, after a steady request, with the next one. A failed trace owes none (R-2322a S4).
+  StartReady(game, "start failed evaluation test");
+  Check(bridge_api::Prepare(device, 16, 16), "the set");
+  Check(RequestAs(game, bridge_api::TRACE_SCENE, HEALTHY) && RequestAs(game, bridge_api::EVALUATE, HEALTHY), "requests that make the next ones steady");
+  Check(RequestAs(game, bridge_api::TRACE_SCENE, NO_RESULT) && RequestAs(game, bridge_api::EVALUATE, HEALTHY) && !bridge.reset_next[bridge_api::EVALUATE],
+        "a failed trace asks for no reset");
+  Check(RequestAs(game, bridge_api::EVALUATE, NO_RESULT) && bridge.pending && !bridge.reset_next[bridge_api::EVALUATE], "a steady evaluation, its failure not read yet");
+  Check(!RequestAs(game, bridge_api::TRACE_SCENE, NO_RESULT) && bridge.reset_next[bridge_api::EVALUATE], "the failure read with the next request: a reset owed");
+  bridge.reset_next = {};
+  Check(!RequestAs(game, bridge_api::EVALUATE, NO_RESULT) && bridge.reset_next[bridge_api::EVALUATE], "a failure waited for: a reset owed");
+  // NGX's render sizes: their answer is the block's, so no request for them is steady.
+  Check(RequestAs(game, bridge_api::ASK_RENDER_SIZES, HEALTHY) && !bridge.pending && RequestAs(game, bridge_api::ASK_RENDER_SIZES, HEALTHY) && !bridge.pending,
+        "a request for the render sizes always waits for its answer");
+  bridge_api::Shared* const block = bridge.shared;
+  Check(bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS).empty(), "no sizes before the helper wrote them");
+  block->render_sizes[bridge_api::RENDER_SIZES_DLSS][bridge_api::RENDER_SIZES_BALANCED] = {.width = 9, .height = 9, .min_width = 8, .min_height = 8,
+                                                                                           .max_width = 16, .max_height = 16};
+  block->render_sizes_output_width = 16;
+  block->render_sizes_output_height = 16;
+  block->render_sizes_known = 1u << bridge_api::RENDER_SIZES_DLSS;
+  Check(bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS)[bridge_api::RENDER_SIZES_BALANCED].width == 9
+            && bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_RR).empty(),
+        "the sizes of the feature that answered alone");
+  block->render_sizes_output_width = 32;
+  Check(bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS).empty(), "another output size's sizes are not this set's");
+  game.QueueTail();
+  Check(game.TailWithin(3000), "nothing left waiting");
+  // The optional textures: made when asked for, and a change makes a new set.
+  const uint32_t generation = block->generation;
+  Check(bridge_api::Prepare(device, 16, 16, false, false, DXGI_FORMAT_UNKNOWN, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0, false,
+                            {.exposure_texture = true, .fg_motion = true})
+            && block->generation == generation + 1 && bridge.dlss_exposure_texture.texture && block->dlss_exposure_texture != 0 && !bridge.fg_motion.texture
+            && block->fg_motion == 0,
+        "the exposure texture, and no motion of its own without frame generation");
+  Check(bridge_api::Prepare(device, 16, 16, false, false, DXGI_FORMAT_R10G10B10A2_UNORM, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0, false,
+                            {.fg_motion = true})
+            && block->generation == generation + 2 && !bridge.dlss_exposure_texture.texture && block->dlss_exposure_texture == 0 && bridge.fg_motion.texture
+            && block->fg_motion != 0,
+        "frame generation's own motion");
+  bridge_api::Shutdown();
+  CheckClosed();
+  std::puts("PASS: a failed evaluation resets the next one; NGX's render sizes; the optional textures");
+
   struct Case {
     const char* name;
     uint32_t mode;
@@ -1609,7 +1657,7 @@ int main(int argc, char** argv) {
     Check(!RequestAs(game, bridge_api::EVALUATE, HEALTHY) && bridge.shared->rt_request == LATE, "a request while opening asks nothing");
     poll_until_answered();
     Check(!bridge_api::Opening() && bridge.watchdog.waited.load() == bridge.value && bridge.deferred == bridge.value
-              && bridge.reset_after_opening[bridge_api::EVALUATE] && bridge.reset_after_opening[bridge_api::PRESENT_FRAME]
+              && bridge.reset_next[bridge_api::EVALUATE] && bridge.reset_next[bridge_api::PRESENT_FRAME]
               && bridge.last_open_ms + 100 >= bridge_api::OPEN_FIRST_MS && !bridge.failed,
           "the late answer: waited before deferred, a reset for each, its time");
     Check(RequestAs(game, bridge_api::EVALUATE, HEALTHY) && !bridge.failed, "the next request runs");

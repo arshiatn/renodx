@@ -16,6 +16,9 @@
 namespace twattila::dlaa_bridge {
 
 constexpr uint32_t VERSION = 35;
+// version: coordinator. The version of the fields Shared has past v35's (a landing group gets one number): at the
+// landing VERSION becomes that number and every NEXT_VERSION with it. Until then no block has them.
+constexpr uint32_t NEXT_VERSION = VERSION + 1;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -447,8 +450,8 @@ constexpr uint32_t RT_SCENE_GRASS_NEAREST_BLOCKER = 32;
 constexpr uint32_t RT_SCENE_AO_HIT_DISTANCE = 64;
 // RT AO Rate Half Resolution (NVIDIA) (R-1994): RTXPT's RT AO, one ray a half-resolution texel, its spatial filter and its
 // temporal upscale (dlaa_helper/rt_ao_half.hlsli). The add-on sends RT_AMBIENT_QUARTER with it: older helpers ignore this
-// bit and run Quarter [OURS-11: an older helper runs its nearest form]. The G-buffer
-// normal from the guides where RT_SCENE_AO_GUIDES says this frame's were written before the request.
+// bit and run Quarter [OURS-11: an older helper runs its nearest form]. The G-buffer normal from the guides where
+// RT_SCENE_AO_GUIDES says this frame's were written before the request.
 constexpr uint32_t RT_SCENE_AO_HALF = 128;
 // With RT_SCENE_AO_HALF: this frame's G-buffer guides were written before this trace request (the trace point's, or the
 // sun light draws' where the trace runs there). Not `rt_guides`: on trace requests that keeps the last bounce or
@@ -475,10 +478,30 @@ constexpr std::array<const char*, 3> FG_BACKEND_NAMES = {"DLSS", "FSR", "XeSS"};
 enum RrExtraInput : uint32_t { RR_EXTRA_PARTICLE_LAYER, RR_EXTRA_COLOR_BEFORE, RR_EXTRA_DOF_GUIDE, RR_EXTRA_INPUTS };
 
 // Ray Reconstruction's specular hit distance where the reflection shows the sky, the cube or the sun (infinitely far;
-// rt_path.hlsli SKY_HIT_DISTANCE, the bridge's fill without RT reflections) [OURS: R16F's max = NRD_FP16_MAX, NRD's
-// miss value (NRD README:531, NRD.hlsli:384); RTXPT's kMaxRayTravel 1e15 (Config.h:93) does not fit R16F; RRG 3.4.9
-// and SL 4.1.9 define no miss value].
+// rt_path.hlsli SKY_HIT_DISTANCE, the bridge's fill without RT reflections) [OFFICIAL: RRG 3.4.9 p17 :539 "For sky
+// pixels, use FP16_MAX (65504.0)"; NRD's miss value too (NRD README:531, NRD.hlsli:384)].
 constexpr float RR_SKY_HIT_DISTANCE = 65504.f;
+
+// NGX's render sizes for an output size (Shared::render_sizes): one feature's named modes, each with its optimal size
+// and the range it takes [NV: PG 3.2.1 p10-11, 3.2.2 p11-12; Ray Reconstruction's own query: RRG 3.2 p13]. All 0: NGX
+// gives no valid answer for that mode here.
+struct RenderSizes {
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t min_width = 0;
+  uint32_t min_height = 0;
+  uint32_t max_width = 0;
+  uint32_t max_height = 0;
+};
+enum RenderSizesFeature : uint32_t { RENDER_SIZES_DLSS, RENDER_SIZES_RR, RENDER_SIZES_FEATURES };
+enum RenderSizesMode : uint32_t {
+  RENDER_SIZES_DLAA,
+  RENDER_SIZES_QUALITY,
+  RENDER_SIZES_BALANCED,
+  RENDER_SIZES_PERFORMANCE,
+  RENDER_SIZES_ULTRA_PERFORMANCE,
+  RENDER_SIZES_MODES,
+};
 
 // Shared::ready, the helper's: 0 starting; READY_UP its device is up (helpers before 12-04: requests from then on);
 // READY_WARMING up, its warm-ahead running (its devices and pipelines: 20.1-20.7 s on a cold driver, hs2_1204 T2, past
@@ -761,13 +784,35 @@ struct Shared {
   // The addon's (in v34's padding; an older addon and the harness leave it 0: RT_SHARC_SCENE_SCALE): Radiance Cache
   // Detail, SHaRC's scene scale (its voxels' 1 / size; rt_sharc.hlsli) in a Light Bounce request.
   float rt_sharc_scene_scale = 0.f;
+  // NEXT_VERSION (R-2322). The addon's: DLSS's exposure as a 1x1 R16F texture [NV: PG 3.9 p25 "ExposureTexture", presets J
+  // and K only; 3.10 p27 "the preferred method"], made and opened with the others (0: none), and whether it holds this
+  // evaluation's exposure (else `dlss_exposure`, else AutoExposure). XeSS takes it too.
+  uint64_t dlss_exposure_texture = 0;
+  // The addon's: frame generation's own motion vectors (RG16F at the textures' size, units as `motion`'s; 0: none, it
+  // takes `motion`) where `motion` holds vectors meant for the upscaler alone [NV: SL ProgrammingGuideDLSS_G.md 5.1 :267
+  // "Dense motion vector field"], and whether they are this frame's.
+  uint64_t fg_motion = 0;
+  uint32_t dlss_exposure_written = 0;
+  uint32_t fg_motion_written = 0;
+  // The addon's, with each present: the game's sync interval, 1 at most (0: V-Sync off) [NV: ibid. 22.1-22.2 :1097-1127],
+  // and 1 when the left mouse button went down this frame (Reflex's flash indicator, ProgrammingGuideReflex.md :142-147).
+  uint32_t fg_sync_interval = 0;
+  uint32_t fg_left_click = 0;
+  // The addon's: a request of its own for NGX's render sizes, for bits 1 << RENDER_SIZES_* at `output_width` x
+  // `output_height` (0: none). The helper's: the bits it has answered, the output size they are for, the sizes.
+  uint32_t render_sizes_request = 0;
+  uint32_t render_sizes_known = 0;
+  uint32_t render_sizes_output_width = 0;
+  uint32_t render_sizes_output_height = 0;
+  RenderSizes render_sizes[RENDER_SIZES_FEATURES][RENDER_SIZES_MODES] = {};
 };
 // SHaRC's default scene scale: RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46] (ATN 12-12).
 constexpr float RT_SHARC_SCENE_SCALE = 35.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 34) return sizeof(Shared);
+  if (version >= NEXT_VERSION) return sizeof(Shared);
+  if (version >= 34) return offsetof(Shared, dlss_exposure_texture);
   if (version == 33) return offsetof(Shared, shot_texture);
   if (version == 32) return offsetof(Shared, metres_per_unit);
   if (version == 31) return offsetof(Shared, rt_light_kinds);
@@ -800,7 +845,9 @@ static_assert(SharedBytes(32) == offsetof(Shared, rt_di_light) + sizeof(Shared::
               "v33 starts right after v32's block");
 static_assert(SharedBytes(33) == offsetof(Shared, rt_reflection_flags) + sizeof(uint32_t),
               "v34 starts right after v33's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_sharc_scene_scale) + sizeof(float),
+static_assert(SharedBytes(35) == offsetof(Shared, rt_sharc_scene_scale) + sizeof(float),
+              "NEXT_VERSION starts right after v34's and v35's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, render_sizes) + sizeof(Shared::render_sizes),
               "the block ends at its last field in both builds");
 
 // The helper's exit codes (not in the block: no version), each end of its own (dlaa_helper/main.cpp) and the addon's
