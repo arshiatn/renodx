@@ -1,5 +1,5 @@
 // Directional Light Bounce (S1a: twattila/bitmask_sh.hlsli and the light_bounce_*.hlsli passes): shg_ design section 8's
-// V1, items 1-6, on the GPU. Attila's passes built as its _sh entries build them with Directional Light Bounce
+// V1, items 1-6, and item 7, on the GPU. Attila's passes built as its _sh entries build them with Directional Light Bounce
 // (LIGHT_BOUNCE_DIRECTIONAL: "on" below), drawn as light_bounce.hpp draws them, on a synthetic G-buffer and camera (view
 // space = world space, the camera at the origin looking along +z; depth buffer value 1 / z), every scene at 3840 x 2160:
 //   1 row off: every add-on's built Light Bounce shaders against the builds before (their code; dcl_temps before / after
@@ -21,6 +21,7 @@
 //   6 bumpy normals (Full scalar vs Quarter scalar and Quarter + SH, printed); guards: rgb0 0, huge g, back-facing pixel
 //     normals, grazing light (the gain cap), a thin pole in front of the lit wall (the trace exact at n0); the _ms
 //     prepare and apply on a 4x G-buffer.
+//   7 pixel normals almost 90 degrees off the texels': no pixel of the apply black or no number.
 //   t (alone, not V1): on the hardware GPU each pass' time at 3840 x 2160, the build before's and the row off / on.
 // tests.exe <repository> <before root> [items] (the before root: each add-on's shaders that include Light Bounce files
 // built before, <root>\<game>\*.cso; items: which to run, e.g. 24, all by default)
@@ -1342,6 +1343,38 @@ void UniformSky(const Passes& on) {
   }
 }
 
+// Item 7: pixel normals with a cosine of 0 to 0.05 to the texels' normal (a normal map's, steep). A window texel's weight
+// is its 8th power: under 1e-19 (a cosine of 0.004) the square of the weighted normals' sum is below the least float D3D
+// keeps, its normalize no number, and the gain's clamp makes that 0: a black pixel in a uniform sky.
+void SteepNormals(const Passes& on) {
+  std::printf("\n== 7. Pixel normals 0-2.9 degrees short of 90 off the texels', Quarter\n");
+  std::vector<V3> normals(size_t{WIDTH} * HEIGHT);
+  for (size_t i = 0; i < normals.size(); ++i) {
+    const double cosine = 0.05 * static_cast<double>((i * 7919) % normals.size()) / static_cast<double>(normals.size());
+    const double azimuth = 2 * PI * static_cast<double>(i % 360) / 360;
+    const double sine = std::sqrt(1 - (cosine * cosine));
+    normals[i] = {sine * std::cos(azimuth), sine * std::sin(azimuth), cosine};
+  }
+  Chain chain = MakeChain(Patch(WIDTH, HEIGHT, normals), 4);
+  chain.sh = true;
+  chain.lb.directional = 1.f;
+  const size_t texels = size_t{chain.trace_width} * chain.trace_height;
+  SetGeometry(&chain, std::vector<V3>(texels, V3{0, 0, -1}));
+  const std::vector<std::array<float, 4>> light(texels, {1.f, 1.f, 1.f, 0.f});
+  std::vector<std::array<float, 4>> moments;
+  for (const V3& n0 : TexelNormals(chain)) moments.push_back(Float4(n0 * 0.5, 0.5));
+  Inject(&chain, on, light, moments, 0.f, 1);
+  ApplyStep(chain, on, false);
+  size_t broken = 0;
+  size_t dark = 0;
+  for (const auto& pixel : ReadFloats(chain.output)) {
+    const bool finite = std::isfinite(pixel[0]) && std::isfinite(pixel[1]) && std::isfinite(pixel[2]);
+    broken += finite ? 0 : 1;
+    dark += (finite && pixel[0] <= 0.f) ? 1 : 0;
+  }
+  Verdict(broken == 0 && dark == 0, "  %zu pixels no number, %zu without light (bar 0, 0)", broken, dark);
+}
+
 // Item 4's configurations: the scalar (the row off) without / with the denoiser; ZH3 + memo without / with it at each
 // beta (LB.transport: the denoiser's and the apply's); the helper's form after each filter radius at each beta; ZH3 +
 // memo at each pixel from its own texel alone (the test's own arithmetic: the form's error without the chain, S0's).
@@ -2059,12 +2092,12 @@ void Timing(const Passes& before, const Passes& on) {
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("usage: tests.exe <repository> <before root> [items, e.g. 24; all: 123456; t alone: the GPU time]\n");
+    std::printf("usage: tests.exe <repository> <before root> [items, e.g. 24; all: 1234567; t alone: the GPU time]\n");
     return 2;
   }
   repository = argv[1];
   before_root = (std::string(argv[2]) == "-") ? "" : argv[2];
-  const std::string items = (argc > 3) ? argv[3] : "123456";
+  const std::string items = (argc > 3) ? argv[3] : "1234567";
   const bool timing = (items == "t");
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                &device, nullptr, &context))) {
@@ -2086,7 +2119,7 @@ int main(int argc, char** argv) {
   if (!inject || !copy || !project || !gather || !wide_filter) return 3;
 
   // Attila's passes with the define; for item 1 and the timing also the build before's (run.ps1 -Before) and these
-  // sources as built (build32\, checked against the build's code). Items 2-6 run the define's passes alone.
+  // sources as built (build32\, checked against the build's code). Items 2-7 run the define's passes alone.
   const bool row_off = timing || (items.find('1') != std::string::npos);
   std::array<std::vector<char>, 9> before_code;
   std::array<std::vector<char>, 9> on_code;
@@ -2127,6 +2160,7 @@ int main(int argc, char** argv) {
   if (items.find('4') != std::string::npos) ChainChecks(on);
   if (items.find('5') != std::string::npos) RewriteOrder(on);
   if (items.find('6') != std::string::npos) Bumpy(on);
+  if (items.find('7') != std::string::npos) SteepNormals(on);
   std::printf(failures == 0 ? "\nPASS\n" : "\n%d FAILED\n", failures);
   return failures;
 }

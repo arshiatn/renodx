@@ -134,9 +134,10 @@ void main(float4 v0 : SV_Position0,
   [branch]
   if (!(kept.a > 0.f)) kept = BounceWindowSum(first, last, at, distance, false, scale, position, normal, facing, sh);
   float3 bounce = (kept.a > 0.f) ? (kept.rgb / kept.a) : 0.f;
-  // Directional: at the pixel's normal (`facing`).
+  // Directional: at the pixel's normal (`facing`). Not below 1e-12: with taps almost 90 degrees off it the square of their
+  // trace normals' sum underflowed, and its normalize made a black pixel (test/tw_bounce_sh item 7).
   [branch]
-  if (BOUNCE_DIRECTIONAL && sh.weight > 0.f) {
+  if (BOUNCE_DIRECTIONAL && sh.weight > 1e-12f) {
     const float y0 = sh.y0 / sh.weight;
     const float4 g_w = sh.sh / sh.weight;
     // Each texel's own value at the pixel's normal; their blend pinned at their mean trace normal (each within 90 degrees
