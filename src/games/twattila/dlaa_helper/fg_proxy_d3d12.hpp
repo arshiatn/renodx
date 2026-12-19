@@ -268,7 +268,7 @@ class ProxyFrameGeneration12 {
       SignalOnly(value);
       return false;
     }
-    window_.Fit();
+    window_.Fit(window_.ClientSize());
     const uint32_t frame = shared->fg_frame_index;
     // Its own GPU work not proven done on a live device: nothing is executed for this present, the game's own image shows
     // and the next present asks again (the game's GPU can be seconds behind; giving up here left frame generation off
