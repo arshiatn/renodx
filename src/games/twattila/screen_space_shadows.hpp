@@ -238,10 +238,13 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = false, uint32_t colour_register = 1,
                                   bool declare_position = false, bool end_site = false, bool shadowless = false,
                                   uint32_t lobe_reads = 0) {
-  constexpr uint32_t OP_CUSTOMDATA = 53, OP_DIV = 14, OP_FTOU = 28, OP_LD = 45, OP_MAD = 50, OP_MIN = 51, OP_MOV = 54,
-                     OP_MUL = 56, OP_SAMPLE = 69, OP_SAMPLE_C = 70, OP_SAMPLE_C_LZ = 71, OP_SAMPLE_L = 72,
-                     OP_GATHER4 = 109, OP_GATHER4_C = 126, OP_GATHER4_PO_C = 128;
-  constexpr uint32_t OP_DCL_RESOURCE = 88, OP_DCL_INPUT = 95, OP_DCL_INPUT_PS_SIV = 100, OP_DCL_TEMPS = 104, OP_DCL_GLOBAL_FLAGS = 106;
+  using dxbc::OP_CUSTOMDATA;
+  using dxbc::OP_DCL_GLOBAL_FLAGS;
+  using dxbc::OP_DCL_TEMPS;
+  using dxbc::OP_DIV;
+  constexpr uint32_t OP_FTOU = 28, OP_LD = 45, OP_MAD = 50, OP_MIN = 51, OP_MOV = 54, OP_MUL = 56, OP_SAMPLE = 69, OP_SAMPLE_C = 70,
+                     OP_SAMPLE_C_LZ = 71, OP_SAMPLE_L = 72, OP_GATHER4 = 109, OP_GATHER4_C = 126, OP_GATHER4_PO_C = 128;
+  constexpr uint32_t OP_DCL_RESOURCE = 88, OP_DCL_INPUT = 95, OP_DCL_INPUT_PS_SIV = 100;
   constexpr uint32_t CUSTOMDATA_IMMEDIATE_CONSTANT_BUFFER = 3;
   constexpr uint32_t SATURATE = 1u << 13;
   constexpr uint32_t EXTENDED = 1u << 31;
@@ -299,8 +302,16 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
 
   // The sun colour's reads (c`colour_register` of lighting_VS_PS) from rC, the temp after rT (the first `lobe_reads` of
   // a shadowless build from rC2, the one after it).
-  const auto temps = std::ranges::find_if(tokens.begin() + 2, tokens.end(), [](uint32_t token) { return (token & 0x7FF) == OP_DCL_TEMPS; });
-  const uint32_t colour_temp = ((temps != tokens.end() && temps + 1 != tokens.end()) ? *(temps + 1) + 1 : UINT32_MAX);
+  // dcl_temps by the instructions' lengths: an operand or a constant before it may hold a token that reads as one.
+  uint32_t colour_temp = UINT32_MAX;
+  for (size_t at = 2; at + 1 < tokens.size() && colour_temp == UINT32_MAX;) {
+    const size_t length = dxbc::Length(tokens, at);
+    if (length == 0) break;
+    if ((tokens[at] & 0x7FF) == OP_DCL_TEMPS) {
+      colour_temp = tokens[at + 1] + 1;
+    }
+    at += length;
+  }
   const uint32_t lobe = (shadowless ? lobe_reads : 0u);
   uint32_t colour_reads = 0;
   bool coloured = lighting_slot != UINT32_MAX && colour_temp != UINT32_MAX;
