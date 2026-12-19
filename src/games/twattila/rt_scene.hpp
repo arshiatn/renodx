@@ -664,7 +664,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
   if (runtime.ambient_frame != runtime.frame) {
     auto& objects = runtime.objects;
     // This frame's trace or the last's (bridge.rt_ambient keeps it): the hosts that skip the game's SSAO skip it in the same
-    // window (SkipGameSsao, GameAmbientReplaced) and clear its target to open, so a trace that fails right after a traced
+    // window (ao_skip.hpp GameSsaoOut) and clear its target to open, so a trace that fails right after a traced
     // frame left the sun draws without AO.
     ComPtr<ID3D11ShaderResourceView> game_ao;
     ID3D11ShaderResourceView* const traced_ambient = internal::TracedAmbient();

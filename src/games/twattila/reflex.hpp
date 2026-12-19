@@ -91,17 +91,19 @@ inline void Mark(uint32_t type) {
 }
 
 // The game's simulation ends where its frame's commands start (the lock held): once a frame, at the first Direct3D call the
-// add-on sees after the present: a buffer's map or update, a copy, viewports or render targets bound (the upload and bind
-// callbacks of anti_aliasing.hpp and the one below). [NV: RENDERSUBMIT_START "should come before any Direct3D calls are made
-// for the given frame", nvapi.h NvAPI_D3D_SetLatencyMarker.] [OURS: the engine's own end of its simulation is not visible to
-// an add-on, so the calls before that first one (shaders, views and states bound) count as simulation.]
+// add-on sees after the present: a buffer's or texture's map or update, a copy, viewports or render targets bound (the
+// callbacks of anti_aliasing.hpp, object_motion.hpp and rt_core.hpp, and the one below). [NV: RENDERSUBMIT_START "should
+// come before any Direct3D calls are made for the given frame", nvapi.h NvAPI_D3D_SetLatencyMarker.] [OURS: the engine's
+// own end of its simulation is not visible to an add-on, so the calls before that first one (shaders, views and states
+// bound) count as simulation.]
 inline void StartSubmission() {
   if (!submission_waits.exchange(false, std::memory_order_relaxed)) return;
   Mark(SIMULATION_END);
   Mark(RENDERSUBMIT_START);
 }
 
-// A Direct3D call on `device`, or on its context `cmd_list` (a deferred one's calls are not the frame's yet).
+// A Direct3D call on `device`, or on its context `cmd_list` (a deferred one's calls are not the frame's yet; a map or an
+// update names the device alone, so a deferred context's counts).
 inline void OnFrameCall(reshade::api::device* device) {
   if (!submission_waits.load(std::memory_order_relaxed)) return;
   if (device->get_api() != reshade::api::device_api::d3d11) return;

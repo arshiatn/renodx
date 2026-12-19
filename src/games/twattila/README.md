@@ -18,6 +18,7 @@
 - Changed: **DLSS Ray Reconstruction** offers Off, NVIDIA's Default and F. A saved D or E becomes NVIDIA's Default, a
   saved F stays F.
 - Changed: **Texture LOD Bias** also works at 100% (DLAA): textures one step sharper there, NVIDIA's advice.
+- Changed: **Water Caustics** is 0.5 by default, half as strong. A saved 1.0, the old default, becomes 0.5 once.
 - Fixed: after a camera cut (a jump of 25 m or more in one frame, on the campaign map too) the mod's ambient occlusion,
   reflections, Light Bounce and particles start clean, with any anti-aliasing.
 - Fixed: a changed anti-aliasing preset no longer mixes the last frames' other colours into the picture.

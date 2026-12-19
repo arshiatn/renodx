@@ -432,7 +432,7 @@ struct Runtime {
   uint64_t scene_seen_frame = UINT64_MAX;
   bool scene_waits = false;
   uint32_t size_asks = 0;  // requests of this set the helper answered without NGX's render sizes (NGX_SIZE_ASKS)
-  bool logged_no_mode_size = false;  // NGX has no size for the picked mode (until it has one)
+  std::array<uint32_t, 3> no_size_logged = {};  // the mode and the display NGX last had no size for
   // The exposure's points: the last noted and those before; the tone mapper drew and none were noted (AutoExposure then).
   std::array<ExposurePoints, 2> points;
   bool no_points = false;
@@ -2572,8 +2572,8 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
     sizes_known = !sizes.empty() || runtime.size_asks >= internal::NGX_SIZE_ASKS;
     if (!sizes.empty() && sizes[*settings.dlss_mode].width != 0) {
       wanted = {sizes[*settings.dlss_mode].width, sizes[*settings.dlss_mode].height};
-      runtime.logged_no_mode_size = false;
-    } else if (!sizes.empty() && !std::exchange(runtime.logged_no_mode_size, true)) {
+    } else if (const std::array<uint32_t, 3> asked = {static_cast<uint32_t>(*settings.dlss_mode), display_size[0], display_size[1]};
+               !sizes.empty() && std::exchange(runtime.no_size_logged, asked) != asked) {
       // [NV: DLSS Programming Guide 310.9.16 3.2.1: a mode without a size is not offered.] [OURS: the row cannot grey one
       // entry, so it is said here and the mode's own share is drawn, never another mode's size.]
       renodx::utils::log::w(std::format("[Total War] Anti-aliasing: NVIDIA has no size for this DLSS mode at {} x {}: {} x {} is drawn.",

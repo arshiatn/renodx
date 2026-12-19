@@ -29,13 +29,15 @@
 //    before fails it: the nearest of 8 lies nearer than one ray's. Then with Reflection Reuse from ReSTIR GI (PATH_REFLECT_REUSE)
 //    and a reservoir at every pixel nearer than the roof: its light joins, both distances stay the rays' own. CONTROL
 //    CONTROL_REFLECT_REUSE_DISTANCE (the reservoir's distance joins, as before): both are wrong wherever its light joined.
+//    On the open ground its light joins too, and both stay 65504 (no ray met anything).
 // 8. The learned lighting's fixed point (R-2340b:S2): rt_path.hlsli's LIGHT_FIT_* hold an 8K screen at scale 1 (the source's
 //    constants read; that one texel in eight adds is written here, no fill runs).
 // 9. White noise under Ray Reconstruction (R-2015): 1 AO ray a pixel beside a tall wall (open or not by the ray's turn
 //    alone), and which torches a pixel traces, by turns and by importance (all of them behind the wall, their kept bits lit:
 //    a dark bit is a traced one). With RECONSTRUCTED no correlation between neighbours and frames; without it the gradient
 //    turn's and the 8 x 8 blocks'. CONTROL CONTROL_TURNS_SWAPPED (each form where the other belongs) fails both.
-// Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding.
+// Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
+// the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
 // exact (default; the helper since its fixes): the exact values must hold, and today's must fail somewhere (CONTROL).
 // now: the old helper's values must hold, and the exact ones must fail somewhere in each part (CONTROL: the bias seen).
@@ -790,10 +792,14 @@ int main(int argc, char** argv) {
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"CONTROL_REFLECT_REUSE_DISTANCE"}, &reflect_control));
       std::vector<uint8_t> own_raw;  // the run without Reflection Reuse
       std::vector<uint8_t> own_nrd;
-      for (int run = 0; run < 3; ++run) {
+      // Under the roof: without, with, the control; on the open ground: without, with.
+      for (int run = 0; run < 5; ++run) {
+        const bool open = run > 2;
+        const bool own = run == 0 || run == 3;
+        const Scene& scene = open ? open_scene : roofed_scene;
         Pass* pass = (run == 2) ? &reflect_control : &reflect;
-        bind_pass(pass, {{"scene", roofed_scene.tlas.Get()},
-                         {"position_pool", roofed_scene.vertices.Get()},
+        bind_pass(pass, {{"scene", scene.tlas.Get()},
+                         {"position_pool", scene.vertices.Get()},
                          {"positions", positions_texture.Get()},
                          {"sun", sun_texture.Get()},
                          {"guide_normals", normals_texture.Get()},
@@ -806,7 +812,7 @@ int main(int argc, char** argv) {
         set_uint(pass, "Settings", "width", WIDTH);
         set_uint(pass, "Settings", "height", HEIGHT);
         set_uint(pass, "Settings", "frame", 1);
-        set_uint(pass, "Paths", "path_flags", PATH_GUIDES | PATH_REFLECTIONS | PATH_RAW | PATH_NRD | PATH_SQUARED_LOBE | ((run != 0) ? PATH_REFLECT_REUSE : 0u));
+        set_uint(pass, "Paths", "path_flags", PATH_GUIDES | PATH_REFLECTIONS | PATH_RAW | PATH_NRD | PATH_SQUARED_LOBE | (own ? 0u : PATH_REFLECT_REUSE));
         set_uint(pass, "Paths", "path_samples", SO_SAMPLES);
         set_uint(pass, "Paths", "bounce_width", WIDTH);
         set_uint(pass, "Paths", "bounce_height", HEIGHT);
@@ -817,7 +823,7 @@ int main(int argc, char** argv) {
         CHECK(dispatch(pass, WIDTH, HEIGHT));
         const std::vector<uint8_t> raw = read(hit_distance_texture.Get(), 4);
         const std::vector<uint8_t> nrd = read(nrd_texture.Get(), 16);
-        if (run == 0) {
+        if (own) {
           own_raw = raw;
           own_nrd = nrd;
           continue;
@@ -826,12 +832,16 @@ int main(int argc, char** argv) {
         size_t joined = 0;  // and that show its light
         size_t raw_wrong = 0;
         size_t nrd_wrong = 0;
+        size_t met = 0;  // a distance that is not the sky's: some texels' under the roof, none on the open ground
         for (uint32_t y = 0; y < HEIGHT; ++y) {
           for (uint32_t x = 0; x < WIDTH; ++x) {
             if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
             const double column_roughness = roughnesses[x / cell_width];
             const size_t index = size_t{y} * WIDTH + x;
             lobes += (column_roughness >= 0.5 && column_roughness <= 0.75) ? 1 : 0;
+            float distance = 0.f;
+            std::memcpy(&distance, raw.data() + index * 4, 4);
+            met += (distance != SKY_HIT_DISTANCE) ? 1 : 0;
             joined += (std::memcmp(nrd.data() + index * 16, own_nrd.data() + index * 16, 12) != 0) ? 1 : 0;
             raw_wrong += (std::memcmp(raw.data() + index * 4, own_raw.data() + index * 4, 4) != 0) ? 1 : 0;
             nrd_wrong += (std::memcmp(nrd.data() + index * 16 + 12, own_nrd.data() + index * 16 + 12, 4) != 0) ? 1 : 0;
@@ -839,10 +849,11 @@ int main(int argc, char** argv) {
         }
         const bool control = run == 2;
         const size_t expected = control ? joined : 0;
-        const bool holds = lobes > 0 && joined == lobes && raw_wrong == expected && nrd_wrong == expected;
-        std::printf("%s 7 the reservoir's distance%s: its light joined at %zu of %zu texels; not the rays' nearest: %zu of Ray Reconstruction's, %zu of "
-                    "NRD's (%s)\n", holds ? "PASS" : "FAIL", control ? " CONTROL CONTROL_REFLECT_REUSE_DISTANCE" : "", joined, lobes, raw_wrong, nrd_wrong,
-                    control ? "the old form's: all that joined" : "fixed: 0");
+        const bool holds = lobes > 0 && joined == lobes && raw_wrong == expected && nrd_wrong == expected && (met == 0) == open;
+        std::printf("%s 7 the reservoir's distance%s%s: its light joined at %zu of %zu texels; not the rays' nearest: %zu of Ray Reconstruction's, %zu of "
+                    "NRD's (%s); %zu met a surface\n", holds ? "PASS" : "FAIL", open ? " on the open ground" : " under the roof",
+                    control ? " CONTROL CONTROL_REFLECT_REUSE_DISTANCE" : "", joined, lobes, raw_wrong, nrd_wrong,
+                    control ? "the old form's: all that joined" : "fixed: 0", met);
         if (!holds) ++failures;
       }
     }
@@ -1612,6 +1623,11 @@ int main(int argc, char** argv) {
     const std::array<std::array<float, 4>, 4> above = {{{2.f / (SIDE * PIXEL), 0.f, 0.f, 0.f}, {0.f, 0.f, -2.f / (SIDE * PIXEL), 0.f}, {}, {0.f, 0.f, 0.f, 1.f}}};
 
     const std::array<const char*, 3> names = {"AO's turn", "torch turns", "torch picks by importance"};
+    // The forms without Ray Reconstruction, their correlations to the right, below and in the next frame. The AO: the gradient
+    // noise of the pixel and frame under 1/2 (computed). The turns: 7 of them, (slot + frame + x / 8 + y / 8 * 7) % 7 == 0: the
+    // pixel to the right is in the same block for 448 of 511 pairs and in another turn else, the blocks of a column share
+    // theirs, and the next frame is another turn (-(1/7) / (6/7)). The picks: one number a block (448 of 511), new each frame.
+    const std::array<std::array<double, 3>, 3> shared_forms = {{{-0.7725, -0.2377, -0.5785}, {0.8562, 1.0, -1.0 / 6.0}, {448.0 / 511.0, 448.0 / 511.0, 0.0}}};
     for (const bool control : {false, true}) {
       const std::vector<std::wstring> defines = control ? std::vector<std::wstring>{L"CONTROL_TURNS_SWAPPED"} : std::vector<std::wstring>{};
       Pass ao;
@@ -1680,10 +1696,11 @@ int main(int argc, char** argv) {
             return (both / pairs - mean * mean) / std::max(mean * (1.0 - mean), 1e-9);
           };
           const std::array<double, 3> correlations = {correlation(1, 0, 0), correlation(0, 1, 0), correlation(0, 0, 1)};
-          // White: each within 5 standard errors of 0. The turns shared over the screen: the neighbour's far from it.
+          // White: each within 5 standard errors of 0. Shared over the screen: each at its form's value.
           const double bound = 5.0 / std::sqrt(static_cast<double>(chosen.size()) * (FRAMES - 1) / FRAMES);
           const bool white = std::all_of(correlations.begin(), correlations.end(), [&](double value) { return std::abs(value) <= bound; });
-          const bool shared = std::abs(correlations[0]) > 0.2;
+          const bool shared = std::equal(correlations.begin(), correlations.end(), shared_forms[site].begin(),
+                                         [](double value, double form) { return std::abs(value - form) <= 0.02; });
           const bool want_white = reconstructed != control;  // the control's shader takes the other form each way
           const bool holds = mean > 0.02 && mean < 0.98 && other == 0 && (want_white ? (white && !shared) : (shared && !white));
           std::printf("%s 9 %s %s%s: share %.4f, correlation right %.4f, below %.4f, next frame %.4f: %s (%s)\n", holds ? "PASS" : "FAIL", names[site],

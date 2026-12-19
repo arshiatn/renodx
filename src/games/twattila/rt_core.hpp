@@ -55,6 +55,7 @@
 #include "./frame_trace.hpp"
 #include "./nvapi.hpp"
 #include "./rays_preset.hpp"
+#include "./reflex.hpp"
 
 // Ray tracing through the DLAA helper, the part any D3D11 game can use (rt_scene.hpp adds the Total War games' passes and
 // settings; Ryse, Expeditions and Shogun 2 use this alone): DXR runs in the 64-bit helper (dlaa_bridge.h v4-v8,
@@ -1176,6 +1177,7 @@ struct Runtime {
   std::unordered_set<uint32_t> reader_shaders;  // the forward passes given the rays' shadows (InstallShadowReaders)
   std::unordered_set<uint64_t> shadow_readers;  // pixel shader << 32 | its draw's vertex shader
   uint64_t traced_frame = UINT64_MAX;     // the frame the visibilities are from
+  uint64_t refused_frame = UINT64_MAX;    // the frame whose request the helper refused
   uint64_t occlusion_frame = UINT64_MAX;  // the frame `occlusion` was made in
   uint64_t sun_frame = UINT64_MAX;        // the frame the sun was written in
   uint64_t combined_frame = UINT64_MAX;   // the frame `combined` was made in
@@ -1400,9 +1402,9 @@ inline bool TracedLately() {
 
 // The rays' ambient visibility for this frame's draws: this frame's trace's, or the last's where this frame's failed
 // (bridge.rt_ambient keeps it; not one made again since); null: neither, or the row off. Under the lock.
-// [OURS: the last frame's AO, not reprojected, stands in for one missed trace. NVIDIA's samples trace in their own frame and
-// never miss one; the helper can (busy, a request refused), and the game's AO in between would flicker. One frame only: an
-// older trace lies on moved geometry.]
+// [OURS: the last frame's AO, not reprojected, stands in for a missed trace. NVIDIA's samples trace in their own frame and
+// never miss one; the helper can (busy, a request refused), and the game's AO in between would flicker. Never older than
+// one frame: an older trace lies on moved geometry.]
 inline ID3D11ShaderResourceView* TracedAmbient() {
   auto* const ambient = dlaa_bridge::bridge.rt_ambient.srv.Get();
   const bool stands = runtime.traced_frame == runtime.frame || (TracedLately() && ambient == runtime.objects.traced_ambient.Get());
@@ -3720,7 +3722,8 @@ inline void NotTraced(const std::string& reason) {
 // (Ryse's, from its linear depth).
 inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, const Camera& camera) {
   auto& objects = runtime.objects;
-  if (!Enabled() || runtime.traced_frame == runtime.frame) return false;
+  // A refused request let the frame's captures go: a second one this frame would send an empty scene.
+  if (!Enabled() || runtime.traced_frame == runtime.frame || runtime.refused_frame == runtime.frame) return false;
   runtime.trace_asked = true;
   const CpuTime timed(runtime.timed ? &runtime.costs.trace_ticks : nullptr);
   if (!dlaa_bridge::bridge.ray_tracing || !objects.constants) {
@@ -4171,7 +4174,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     timing.frame = runtime.frame;
     ++objects.timing_next;
   }
-  if (!traced) NotTraced("the helper did not trace: " + dlaa_bridge::TraceStatus());
+  if (!traced) {
+    runtime.refused_frame = runtime.frame;
+    NotTraced("the helper did not trace: " + dlaa_bridge::TraceStatus());
+  }
   // Not taken: lights_last in the pick's whole order, as partial_sort of the lights themselves left it before (a trace
   // again this frame starts from there). Taken: left filtered, not reordered, which is exact only because nothing reads
   // it before Update swaps in the next frame's lights (both Trace overloads return once traced_frame is this frame).
@@ -4602,6 +4608,7 @@ inline bool OnUpdateIndicesCommand(reshade::api::command_list* cmd_list, const v
 }
 
 inline bool OnCopyIndices(reshade::api::command_list* cmd_list, reshade::api::resource, uint64_t, reshade::api::resource dest, uint64_t offset, uint64_t size) {
+  reflex::internal::OnFrameCall(cmd_list);
   OnIndexWrite(cmd_list->get_device(), dest, offset, size, INDEX_COPY_REGION);
   return false;
 }

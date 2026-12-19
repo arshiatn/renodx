@@ -259,8 +259,10 @@
     // sampling patterns shared across the screen, :742-744 the temporal reuse step randomized]. The turn is a random group
     // of the lights each frame: a light is traced in 1 / turns of the frames on average, not surely once every turns
     // frames. [OURS: the kept bits stay (the lights not traced keep the last trace's bit, their temporal reuse); the RR
-    // guide's randomized reuse step is this random group.] Off RR each 8 x 8 block has its phase and start [OURS: nothing
-    // reconstructs the bits there, so a light's shadows change a block at a time, steady from frame to frame].
+    // guide's randomized reuse step is this random group.] Measured behind RR with a still camera, the block's form was a
+    // little better (turns: noise by 0.0002, edges by 0.0004; picks: bias by 0.0005); NVIDIA's form stays (ATN). Off RR
+    // each 8 x 8 block has its phase and start [OURS: nothing reconstructs the bits there, so a light's shadows change a
+    // block at a time, steady from frame to frame].
 #if defined(CONTROL_TURNS_SWAPPED)
 #define OWN_TURNS (!reconstructed)  // tests only: the other form each way
 #else

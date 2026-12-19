@@ -15,6 +15,7 @@
 // 4. g_aa_frame_gamma 1 on Attila's / Thrones' HDR t00 (anti_aliasing.hpp Settings::linear_frame, aaf2_ 11-26): DLSS L / M
 //    get the frame's root (the prepare's square root), CMAA2's prepare and resolve the frame as it is, SMAA's edges the
 //    edges of the frame's root, bit for bit. CONTROL: at 2.0 the edges of the frame itself differ.
+// Parts 2-4 run the last folder's passes: a host whose passes read g_aa_frame_gamma (Attila).
 // tests.exe <before folder> <after folder> [<before folder> <after folder> ...] (each an add-on's embed folder of csos)
 #include <windows.h>
 #include <d3d11.h>
@@ -215,6 +216,12 @@ int main(int argc, char** argv) {
 
   // 1. Each folder pair: 0 and 2 the build before's bits (SMAA's edges at 2.2 too); 2.2 not.
   const std::array<const char*, 4> names = {"aa_dlaa_prepare", "aa_dlaa_finish", "aa_cmaa2_prepare", "aa_cmaa2_resolve"};
+  // The hosts that compile passes for a linear frame (TW_AA_FRAME_LINEAR 1; Divinity 2 its DLAA ones): 2.2 changes none of
+  // those passes' bits.
+  const auto compiled_linear = [](const std::string& folder, size_t pass) {
+    if (folder.find("divinity2originalsindefinitive") != std::string::npos) return pass < 2;
+    return folder.find("twpharaohdynasties") != std::string::npos || folder.find("twtroy") != std::string::npos;
+  };
   for (int pair = 1; pair + 1 < argc; pair += 2) {
     Passes before;
     Passes after;
@@ -231,7 +238,7 @@ int main(int argc, char** argv) {
     const auto corrected = Outputs(after, 2.2f, frame, depth, nvidia, nvidia);
     std::printf("1 %s: g_aa_frame_gamma 0 and 2: all five passes' bits the build before's (SMAA's edges at 2.2 too); CONTROL 2.2:", argv[pair + 1]);
     for (size_t pass = 0; pass < 4; ++pass) {
-      CHECK(!SameBits(old_outputs[pass], corrected[pass]));
+      CHECK(SameBits(old_outputs[pass], corrected[pass]) == compiled_linear(argv[pair + 1], pass));
       std::printf(" %s %.3g", names[pass], Worst(old_outputs[pass], corrected[pass]));
     }
     std::printf("\n");

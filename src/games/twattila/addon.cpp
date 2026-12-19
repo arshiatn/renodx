@@ -1632,9 +1632,11 @@ constexpr auto SCENE_READERS = WithTwins<0, &twattila::anti_aliasing::SceneReade
     }});
 constexpr auto SCENE_POINTS_SHADERS = WithTwins<0>(std::array<uint32_t, 1>{0x00016F65});
 // The materials of the engine's 3D UI layer, which it draws into the lit scene between the first reader above and the tone
-// mapper (none in 499 frame traces): anti_aliasing.hpp OnLateSceneDraw.
-constexpr auto SCENE_LATE_DRAWS = WithTwins<0>(std::array<uint32_t, 10>{
-    0x0124E91B, 0x02EAFEAD, 0x03B081BA, 0x18E61789, 0x274B8CD1, 0x9BA9C52B, 0x9BC45B7A, 0xAFA39BBE, 0xB3283044, 0xD5428B97});
+// mapper, and the unit indicators' three builds (5775146F, 6A1F6AEE, B3283044), in case that layer draws them too: nothing is
+// drawn there in 499 frame traces. anti_aliasing.hpp OnLateSceneDraw.
+constexpr auto SCENE_LATE_DRAWS = WithTwins<0>(std::array<uint32_t, 12>{
+    0x0124E91B, 0x02EAFEAD, 0x03B081BA, 0x18E61789, 0x274B8CD1, 0x5775146F, 0x6A1F6AEE, 0x9BA9C52B, 0x9BC45B7A, 0xAFA39BBE,
+    0xB3283044, 0xD5428B97});
 // The game's vertex shaders the addon replaces with ones that read the render share below 100% (cb12).
 constexpr std::array<uint32_t, 1> RENDER_SCALE_VERTEX_SHADERS = {
     0x7C04E880,  // lens flare: the sun's occlusion counted at the render size (lensflare04)

@@ -132,7 +132,8 @@ void main(uint2 pixel : SV_DispatchThreadID)
   // 2.0, outside the previous frame: no history, as NVIDIA's TAA (NRD-Sample Shared.hlsli GetMotion: "Reject projections
   // on or behind the previous camera plane", Taa.cs.hlsl: outside the screen, mix rate 1), not a mirrored history (w < 0)
   // or a non-finite one (w 0).
-  float2 motion = pixel_uv - 2.f;
+  // precise: as aa_dlaa_prepare, a still camera's motion is 0.
+  precise float2 motion = pixel_uv - 2.f;
   if (before.w > 0.f) motion = (now.xy / now.w - before.xy / before.w) * float2(0.5f, -0.5f);
   // TAA Motion Vectors on Objects: what moves on its own takes its own (in pixels, to where it was; its draw can divide by 0).
   bool object_moved = false;

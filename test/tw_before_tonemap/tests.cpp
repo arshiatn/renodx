@@ -1201,6 +1201,9 @@ int main() {
     CHECK("R1", started_by([&] { aa::internal::OnMapBufferRegion(&mock_device, buffer, 0, UINT64_MAX, reshade::api::map_access::write_discard, nullptr); }));
     CHECK("R1", started_by([&] { aa::internal::OnUpdateBufferRegion(&mock_device, nullptr, buffer, 0, UINT64_MAX); }));
     CHECK("R1", started_by([&] { aa::internal::OnCopyResource(&commands, {1}, {2}); }));
+    namespace motion = twattila::object_motion::internal;
+    CHECK("R1", started_by([&] { motion::OnMapTextureRegion(&mock_device, {1}, 0, nullptr, reshade::api::map_access::write_discard, nullptr); }));
+    CHECK("R1", started_by([&] { motion::OnUpdateTextureRegion(&mock_device, {}, {1}, 0, nullptr); }));
     CHECK("R1", started_by([&] { aa::internal::OnBindViewports(&commands, 0, 1, viewport); }));
     CHECK("R1", started_by([&] { reflex::OnBindRenderTargets(&commands, 0, nullptr, {0}); }));
     CHECK("R1", !started_by([&] { aa::internal::OnMapBufferRegion(&other_device, buffer, 0, UINT64_MAX, reshade::api::map_access::write_discard, nullptr); }));

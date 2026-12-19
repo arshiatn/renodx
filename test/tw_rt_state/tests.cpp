@@ -676,6 +676,23 @@ int main() {
     immediate->PSGetShaderResources(AO_SLOT, 1, &bound_ao);
     const bool combined = bound_ao && bound_ao == runtime.objects.combined_srv;
     const float combined_ao = combined ? Middle(device.Get(), immediate.Get(), bound_ao.Get()) : -1.f;
+    // A frame whose first request the helper refuses, its next sun draw with the helper answering again; then the next frame.
+    std::array<bool, 2> traced_after_refusal = {};
+    for (bool& traced_now : traced_after_refusal) {
+      {
+        const std::unique_lock lock(runtime.mutex);
+        runtime.settings = {};
+        runtime.settings.sun_shadows = true;
+        ++runtime.frame;
+      }
+      if (&traced_now == traced_after_refusal.data()) {
+        bridge.failed = true;
+        sun_draws();
+        bridge.failed = false;
+      }
+      sun_draws();
+      traced_now = runtime.traced_frame == runtime.frame;
+    }
     helper_stop.store(true);
     SetEvent(bridge.request);
     helper.join();
@@ -684,6 +701,9 @@ int main() {
                 stands_in, traced ? 1 : 0, shadow, combined_ao);
     CHECK(near_to(stands_in, 0.5f) && missed && traced && near_to(shadow, 0.75f));
     CHECK(combined && near_to(combined_ao, 0.5f));
+    std::printf("8 a sun draw after a refused request of its frame: traced %d (bar 0: the captures went with the request); CONTROL the next frame: %d\n",
+                traced_after_refusal[0] ? 1 : 0, traced_after_refusal[1] ? 1 : 0);
+    CHECK(!traced_after_refusal[0] && traced_after_refusal[1]);
     for (HANDLE* handle : {&bridge.request, &bridge.done, &bridge.process}) CloseHandle(std::exchange(*handle, nullptr));
     bridge.fence.Reset();
     bridge.ray_tracing = false;

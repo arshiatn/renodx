@@ -81,7 +81,9 @@ inline NgxModeChoice ChooseNgxMode(const NgxRenderSizes& sizes, uint32_t width, 
     const float distance = std::abs(static_cast<float>(width) - static_cast<float>(candidate.width)) / static_cast<float>(output_width)
                            + std::abs(static_cast<float>(height) - static_cast<float>(candidate.height)) / static_cast<float>(output_height);
 #endif
-    if (inside_range == choice.inside_range ? distance >= closest : choice.inside_range) continue;
+    const bool same_range = (inside_range == choice.inside_range);
+    if (same_range && distance >= closest) continue;
+    if (!same_range && choice.inside_range) continue;
     choice = {.mode = mode, .known = true, .inside_range = inside_range};
     closest = distance;
   }

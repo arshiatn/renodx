@@ -368,9 +368,11 @@ static const uint REUSE_MAX_AGE = 30u;
 // (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their micromaps too),
 // CONTROL_TRACE_NEAREST_65TH (Q5 row 7 (4), rt_scene.hlsli TRACE_NEAREST_PASSED: rt_trace's sun rays commit the 65th
 // candidate as before), CONTROL_SUN_TURN_GRADIENT (X20, rt_trace.cs_6_5.hlsl: the sun spots' turn as gradient noise
-// under RR too);
+// under RR too), CONTROL_TURNS_SWAPPED (R-2015, rt_trace.cs_6_5.hlsl and rt_lights_pixel.hlsli: the AO's and the
+// torches' turns in the other form each way);
 // CONTROL_SER_FIRST_HINT (X13, PathRadiance), CONTROL_LAMP_FLOOR_UNLIT (LAMP 1 MM RULE, ReuseTexel),
-// CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel), CONTROL_PATH_ONE_UNSEEN_HELD / CONTROL_PATH_ONE_TEXEL_HELD
+// CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel), CONTROL_REFLECT_REUSE_DISTANCE (ReflectPixel: the reservoir's
+// distance joins the rays' nearest), CONTROL_PATH_ONE_UNSEEN_HELD / CONTROL_PATH_ONE_TEXEL_HELD
 // (D-2, UNSEEN_IN_GROUP / TEXEL_READ_AGAIN; both: today's bytes); tests only, D-2's mutants that must change the
 // picture: MUTANT_D2_SLOT (PathRadiance), MUTANT_D2_ORIGIN / MUTANT_D2_POSITION (PathTraceTexel);
 // CONTROL_CACHE_FIRST_EMPTY (D-18: CacheFind's empty-slot exit, CacheClaim without its find,
@@ -3984,8 +3986,9 @@ void ReflectPixel(uint2 id) {
   // 3.4.9, rrg.txt:531: the distance from the ray's origin to its hit, 65504 for the sky]. The guide names one ray only (the
   // default: every form below gives its distance). For several NVIDIA has two forms: the nearest of them, which NRD-Sample
   // hands Ray Reconstruction [NV: NRD-Sample Shaders/TraceOpaque.cs.hlsl:718, :766 -> DlssBefore.cs.hlsl:54-60; NRD
-  // README.md:519, NRD.hlsli:804-808], taken here, and the first sample's [NV: RTXPT Rtxpt/Shaders/
-  // PathTracerBridgeDonut.hlsli:327-335]. The reservoir's sample below never joins it: that distance is no ray's of this
+  // README.md:519, NRD.hlsli:804-808], taken here, and one sample's [NV: RTXPT Rtxpt/Shaders/PathTracerBridgeDonut.hlsli:
+  // 316-335: its comment says the first's, but each sample's Start writes over it, so the last specular one's]. The
+  // reservoir's sample below never joins it: that distance is no ray's of this
   // lobe, and a resampled sample's "cannot be simply passed" [NV: NRD README.md:521]. A mean of several rays' (before 12-19)
   // lay behind what the nearest of them showed.
   if ((path_flags & PATH_RAW) != 0u) specular_hit_distance[id] = nearest;
