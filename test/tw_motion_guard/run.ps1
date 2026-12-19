@@ -7,8 +7,8 @@
 #   parent: both divides unguarded), extracted into taa_base_src.
 # Byte gate H first (R-1969's, its base moved to each change's parent: R-1969's run against 86de0f28d passed with its four
 # shaders, S\coord_1217\r1969\run_2.log; R-1973's against d40a14e07 with aa_taa_resolve; the join of atn-mods and the helper
-# branch, R-2348, against its atn-mods parent with rt_debug; now lane S04-upscale against the joined tree: the list
-# written before any data, 12-19 13:2x): every add-on shader the build
+# branch, R-2348, against its atn-mods parent with rt_debug; lane S04-upscale's against 52651d034; now the motion lane's
+# first step, R-2322a M8, against the joined lanes: the lists written before any data, 12-19 23:2x): every add-on shader the build
 # compiles (src\games\<add-on>\**\<name>.<p|c|v>s_<major>_<minor>.hlsl, CMakeLists.txt build_shader_target) whose
 # includes reach an HLSL file changed since $GateBase, compiled by bin\fxc.exe with the build's Release flags from this
 # tree and from $GateBase's files: the ones whose bytes differ are exactly those named in $IntendedShaders, every one of
@@ -24,13 +24,19 @@ $ErrorActionPreference = 'Stop'
 $DrawBase = 'fac8913cf'
 $PathBase = '86de0f28d'
 $TaaBase = 'd40a14e07'
-$GateBase = '52651d034'
-$IntendedShaders = @('aa_dlaa_prepare.cs_5_0.hlsl', 'aa_dlaa_finish.cs_5_0.hlsl', 'aa_taa_resolve.cs_5_0.hlsl', 'depth_upscale.ps_5_0.hlsl')
-$NewShaders = @('exposure.cs_5_0.hlsl')  # 5e714e435
+$GateBase = '535bd2a47'
+# The readers of the motion targets (motion.hlsli: the depth's sign is the word). Not the motion shaders themselves: without
+# motion_past.hlsli they are the parked games' and stay as they were.
+$IntendedShaders = @('aa_dlaa_prepare.cs_5_0.hlsl', 'aa_dlaa_finish.cs_5_0.hlsl', 'aa_taa_resolve.cs_5_0.hlsl', 'velocity_merge.cs_5_0.hlsl')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_guard'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $repairRoot
+# A _past wrapper for every vertex shader of the base that draws motion (not those that record), two pixel shaders and the
+# past's compute shader.
+$NewShaders = @('motion_past.cs_5_0.hlsl', 'motion_wind_past.ps_5_0.hlsl', 'motion_unit_recorded_past.ps_5_0.hlsl') +
+  @(& git -C $repairRoot ls-tree --name-only $GateBase src/games/twattila/ | Split-Path -Leaf |
+    Where-Object { $_ -match '^motion_(?!capture_|record_|unit_point).*\.vs_\d_\d\.hlsl$' } | ForEach-Object { $_ -replace '\.vs_', '_past.vs_' })
 $text = (& git -C $repairRoot show "${DrawBase}:src/games/twattila/dxbc.hpp") -join "`n"
 if ($LASTEXITCODE -ne 0) { throw "git show ${DrawBase}:dxbc.hpp failed" }
 $opening = 'namespace twattila::dxbc {'
