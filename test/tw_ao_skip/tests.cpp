@@ -1,19 +1,20 @@
 // twattila/ao_skip.hpp GameSsaoOut, the one rule for leaving the game's SSAO chain out (Warhammer, Warhammer II,
 // Warhammer III, Troy, Pharaoh), over rt_scene's runtime and the bridge as Update / Trace / TraceLightBounce leave them.
 // ClearOpen (the clear) needs a command list: the add-ons' own tests (Warhammer part 15).
-// 1. Ray-Traced AO, traced this frame or the last, the bridge up: left out (frames 0, 1, 5, 2^40).
+// 1. Ray-Traced AO, traced this frame or the last, the bridge's texture still that trace's: left out (frames 0, 1, 5, 2^40).
 // 2. Path-Traced Ambient taking the game's ambient out (path_ambient_on), the paths traced this frame or the last: left
 //    out, the rays' trace old or none (ours replaces the game's, never stacks).
 // 3. CONTROLS (the game's SSAO stays):
-//    - Ray-Traced AO traced two frames ago (a dropout: the combine has no trace to give), or the bridge gone (its
-//      combine has no texture);
+//    - Ray-Traced AO traced two frames ago (a dropout: the combine has no trace to give), or the bridge gone or made again
+//      since the last frame's trace (the combine has no texture of it; left out there before 12-19, one frame without AO);
 //    - Path-Traced Ambient's warm-up (the row on, path_ambient_on not yet: PATH_AMBIENT_FRAMES path frames) with a fresh
 //      trace and bounce; its paths two frames old (a dropout) with the rays' trace fresh; the rays tracing without the
 //      Light Bounce (bounced_frame UINT64_MAX);
 //    - both rows off; nothing traced yet (traced_frame UINT64_MAX) at frames 0, 1 and 7.
 // 4. The CONTROLS that must differ: the Warhammer copies' rule (Ray-Traced AO, traced_frame == frame || traced_frame + 1
-//    == frame) skips at frame 0 with nothing traced (UINT64_MAX + 1 wraps to 0); rt_scene::AmbientReplaced (30 frames of
-//    the rays' trace) leaves it out over a Ray-Traced AO dropout (its frames 2-30: HANDOFF's OnAmbientOcclusionDraw item).
+//    == frame) skips at frame 0 with nothing traced (UINT64_MAX + 1 wraps to 0). rt_scene::AmbientReplaced asks the same
+//    question since 12-19 (30 frames of the rays' trace before): the game's AO back two frames after the last trace, or
+//    with the bridge's texture made again.
 // 5. Attila's, Rome II's and Thrones' rule (rt_scene::AmbientReplaced: their AO pass writes white) under Path-Traced
 //    Ambient alone is GameSsaoOut's: the game's AO through the warm-up (a fresh trace and bounce, path_ambient_on not yet,
 //    at frame 9 and 9 + 29), a path dropout and the rays without the Light Bounce; out once the paths take the game's
@@ -21,12 +22,17 @@
 //    then had no AO at all for PATH_AMBIENT_FRAMES. The row turned off with path_ambient_on still the last bounce's: the
 //    game's (CONTROL: path_ambient_on alone left it out that frame). Both terms: the rays' AO with the paths on, and with
 //    the paths' warm-up, out in both rules.
-// No GPU work. tests.exe
+// No GPU work (WARP makes the two textures the bridge's AO stands for). tests.exe
 #include <windows.h>
+#include <d3d11.h>
+#include <wrl/client.h>
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
 
+#include "../tw_device.hpp"
 #include "src/games/twattila/ao_skip.hpp"
 
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (false)
@@ -39,11 +45,23 @@ int main() {
   namespace rt = twattila::rt_scene;
   auto& runtime = rt::internal::runtime;
   auto& bridge = twattila::dlaa_bridge::bridge;
+  Microsoft::WRL::ComPtr<ID3D11Device> device;
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
+                                    nullptr)));
+  // The bridge's AO texture, and the one made after it.
+  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2> ambient;
+  for (auto& view : ambient) {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8_UNORM,
+                                       .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+    CHECK(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &texture)) && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &view)));
+  }
   struct State {
     bool ambient_occlusion = false;
     bool path_ambient = false;
     bool path_ambient_on = false;
     bool ray_tracing = true;
+    bool made_again = false;  // the bridge's texture, since the last trace
     uint64_t traced_frame = UINT64_MAX;
     uint64_t bounced_frame = UINT64_MAX;
     uint64_t frame = 0;
@@ -58,7 +76,10 @@ int main() {
     runtime.applied_bounce_frame = state.bounced_frame;
     runtime.frame = state.frame;
     runtime.paths_replace = state.path_ambient && state.path_ambient_on && rt::internal::RaysBounceLately();
+    // A bridge without ray tracing has no such texture (dlaa_bridge Release, Prepare).
     bridge.ray_tracing = state.ray_tracing;
+    runtime.objects.traced_ambient = (state.traced_frame != UINT64_MAX ? ambient[0] : nullptr);
+    bridge.rt_ambient.srv = (state.ray_tracing ? ambient[state.made_again ? 1 : 0] : nullptr);
     rt::internal::PublishAmbientReplaced();
   };
   const auto out = twattila::ao_skip::GameSsaoOut;
@@ -94,6 +115,8 @@ int main() {
   CHECK(!out());
   set({.ambient_occlusion = true, .ray_tracing = false, .traced_frame = 4, .frame = 5});
   CHECK(!out());
+  set({.ambient_occlusion = true, .made_again = true, .traced_frame = 4, .frame = 5});
+  CHECK(!out());
   set({.path_ambient = true, .traced_frame = 9, .bounced_frame = 8, .frame = 9});
   CHECK(!out());
   set({.path_ambient = true, .path_ambient_on = true, .traced_frame = 9, .bounced_frame = 7, .frame = 9});
@@ -106,15 +129,19 @@ int main() {
     set({.ambient_occlusion = true, .path_ambient = true, .frame = frame});
     CHECK(!out());
   }
-  std::printf("3 CONTROLS (a Ray-Traced AO dropout, the bridge gone, the paths' warm-up, a path dropout, the rays without the "
+  std::printf("3 CONTROLS (a Ray-Traced AO dropout, the bridge gone or made again, the paths' warm-up, a path dropout, the rays without the "
               "Light Bounce, both rows off, nothing traced): the game's: ok\n");
 
   // 4.
   set({.ambient_occlusion = true, .frame = 0});
   CHECK(old_rule() && !out());
   set({.ambient_occlusion = true, .traced_frame = 3, .frame = 5});
-  CHECK(rt::AmbientReplaced() && !out());
-  std::printf("4 CONTROLS: the old copies' rule (frame 0) and AmbientReplaced (a Ray-Traced AO dropout) differ: ok\n");
+  CHECK(!rt::AmbientReplaced() && !out());
+  set({.ambient_occlusion = true, .traced_frame = 4, .frame = 5});
+  CHECK(rt::AmbientReplaced() && out());
+  set({.ambient_occlusion = true, .made_again = true, .traced_frame = 4, .frame = 5});
+  CHECK(!rt::AmbientReplaced() && !out());
+  std::printf("4 CONTROL: the old copies' rule (frame 0) differs; AmbientReplaced the same over a Ray-Traced AO dropout and a bridge made again: ok\n");
 
   // 5.
   const auto row_rule = [&] {
@@ -150,6 +177,8 @@ int main() {
   CHECK(rt::AmbientReplaced() && out());
   std::printf("5 AmbientReplaced under Path-Traced Ambient = GameSsaoOut: the game's AO through the warm-up, a path dropout, "
               "no Light Bounce; out with the paths' ambient; CONTROL the rule before: out in all of them: ok\n");
+  // Nothing of the device's left in the modules' statics.
+  set({.ray_tracing = false});
   std::printf("AO SKIP ALL PASSED\n");
   return 0;
 }

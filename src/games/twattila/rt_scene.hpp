@@ -620,9 +620,9 @@ static std::atomic_bool skipping_casters = false;
 }  // namespace internal
 
 // A sun light draw (pre callback): the frame's first writes the sun's direction (from its lighting buffer, as the game's
-// layout for the draw says) for the next trace. Without an ambient occlusion pass this frame (none in the game, or the
-// game's SSAO off) the frame's first traces (its G-buffer depth and camera), and each then reads the traced ambient
-// visibility in place of its AO.
+// layout for the draw says) for the next trace. A frame not traced yet (no ambient occlusion pass in the game, its SSAO
+// off, or a miss at that pass) is traced here, from the draw's G-buffer depth and camera. Without the rays' AO in that
+// pass's target this frame (ambient_frame) each draw then reads the traced ambient visibility in place of its AO.
 constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (!internal::active.load(std::memory_order_relaxed)) return {};
   const auto& draw = command.template GetCallbackData<light_bounce::SunDraw>();
@@ -654,15 +654,16 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
     }
     internal::shadow_map.store(map, std::memory_order_relaxed);
   }
+  // Also where the ambient occlusion pass missed and drew the last frame's AO: the sun's visibility needs this frame's.
+  if (runtime.traced_frame != runtime.frame) {
+    ComPtr<ID3D11ShaderResourceView> depth;
+    ComPtr<ID3D11Buffer> camera;
+    native->PSGetShaderResources(draw.gbuffer_slot + 3, 1, depth.GetAddressOf());
+    native->PSGetConstantBuffers(draw.camera_slot, 1, camera.GetAddressOf());
+    internal::Trace(native, depth.Get(), camera.Get());
+  }
   if (runtime.ambient_frame != runtime.frame) {
     auto& objects = runtime.objects;
-    if (runtime.traced_frame != runtime.frame) {
-      ComPtr<ID3D11ShaderResourceView> depth;
-      ComPtr<ID3D11Buffer> camera;
-      native->PSGetShaderResources(draw.gbuffer_slot + 3, 1, depth.GetAddressOf());
-      native->PSGetConstantBuffers(draw.camera_slot, 1, camera.GetAddressOf());
-      internal::Trace(native, depth.Get(), camera.Get());
-    }
     // This frame's trace or the last's (bridge.rt_ambient keeps it): the hosts that skip the game's SSAO skip it in the same
     // window (SkipGameSsao, GameAmbientReplaced) and clear its target to open, so a trace that fails right after a traced
     // frame left the sun draws without AO.

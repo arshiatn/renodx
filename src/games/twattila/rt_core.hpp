@@ -1400,23 +1400,27 @@ inline bool TracedLately() {
 
 // The rays' ambient visibility for this frame's draws: this frame's trace's, or the last's where this frame's failed
 // (bridge.rt_ambient keeps it; not one made again since); null: neither, or the row off. Under the lock.
+// [OURS: the last frame's AO, not reprojected, stands in for one missed trace. NVIDIA's samples trace in their own frame and
+// never miss one; the helper can (busy, a request refused), and the game's AO in between would flicker. One frame only: an
+// older trace lies on moved geometry.]
 inline ID3D11ShaderResourceView* TracedAmbient() {
   auto* const ambient = dlaa_bridge::bridge.rt_ambient.srv.Get();
   const bool stands = runtime.traced_frame == runtime.frame || (TracedLately() && ambient == runtime.objects.traced_ambient.Get());
   return (runtime.settings.ambient_occlusion && stands) ? ambient : nullptr;
 }
 
-// The row's ray-traced AO while TracedAmbient has it (30 frames before 12-19: up to 29 without any AO where the helper
-// missed several), or the paths taking the game's ambient out (PathsReplaceAmbientNow): the row alone would leave the
-// game's AO out through each warm-up while the game's ambient stays, no AO at all for PATH_AMBIENT_FRAMES
-// (test/tw_ao_skip part 5). Under the lock.
+// The one question for leaving the game's AO out (its pass writes white: AmbientReplaced; its SSAO chain skipped:
+// ao_skip.hpp): the rays have an AO to draw in its place (TracedAmbient), or the paths take the game's ambient out
+// (PathsReplaceAmbientNow; the row alone would leave the game's AO out through each warm-up while the game's ambient
+// stays, no AO at all for PATH_AMBIENT_FRAMES: test/tw_ao_skip part 5). Under the lock.
 inline bool AmbientReplacedNow() {
-  return (runtime.settings.ambient_occlusion && TracedLately()) || PathsReplaceAmbientNow();
+  return TracedAmbient() != nullptr || PathsReplaceAmbientNow();
 }
 
 // ambient_replaced from what AmbientReplacedNow reads, under the lock after each write of it: the settings, the frame
-// and paths_replace (Update), traced_frame (Trace), TraceLightBounce's trace (paths_replace); nothing else writes or
-// resets them.
+// and paths_replace (Update), traced_frame (Trace), TraceLightBounce's trace (paths_replace). The bridge's rt_ambient is
+// made again after the frame's AO (Prepare, at the anti-aliasing's pass) and let go only with the rows off (Release): the
+// next Update publishes it before its reader asks.
 inline void PublishAmbientReplaced() {
   ambient_replaced.store(AmbientReplacedNow(), std::memory_order_release);
 }

@@ -15,6 +15,9 @@
 // 7. The Light Bounce's passes (sh_s1a R1): kept over a new size, made again with Directional Light Bounce.
 // 8. The rays' AO (ATN: in place of the game's): the pass's target is the rays', not the product, also the frame after a
 //    trace; two frames after it the game's AO stays and AmbientReplacedNow is false (before: 30 frames without any AO).
+//    The rays' texture made again since the trace: the game's AO stays (before: white with nothing over it). A miss at the
+//    pass, the last frame's AO standing in: the frame's first sun draw traces and has its sun visibility (before: no trace,
+//    no sun shadow). The sun draws' combine with the default settings: the rays' AO, not the product.
 // 9. A sun shader whose constant buffer has 104 registers (N5: the size token reads as dcl_temps) patches to a shader
 //    that is made, its registers in its dcl_temps.
 // tests.exe
@@ -29,6 +32,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -150,6 +154,35 @@ static bool Free(Mutex* mutex) {
 
 static uint32_t rays_asked = 0;
 static bool free_at_rays = false;
+
+// The first channel of `view`'s middle texel (R8_UNORM or RGBA16F); -1: not read.
+static float Middle(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11View* view) {
+  ComPtr<ID3D11Resource> resource;
+  view->GetResource(&resource);
+  ComPtr<ID3D11Texture2D> texture;
+  if (FAILED(resource.As(&texture))) return -1.f;
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> staging;
+  if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging))) return -1.f;
+  context->CopyResource(staging.Get(), texture.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return -1.f;
+  const auto* row = static_cast<const uint8_t*>(mapped.pData) + (size_t{desc.Height} / 2 * mapped.RowPitch);
+  float value = -1.f;
+  if (desc.Format == DXGI_FORMAT_R8_UNORM) {
+    value = static_cast<float>(row[desc.Width / 2]) / 255.f;
+  } else if (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+    uint16_t half = 0;
+    std::memcpy(&half, row + (size_t{desc.Width} / 2 * 8), sizeof(half));
+    value = renodx::utils::float16::Decode(half);
+  }
+  context->Unmap(staging.Get(), 0);
+  return value;
+}
 
 int main() {
   ComPtr<ID3D11Device> device;
@@ -479,21 +512,16 @@ int main() {
   // 8. The rays' AO over the pass's target.
   {
     const D3D11_TEXTURE2D_DESC desc = {SIDE, SIDE, 1, 1, DXGI_FORMAT_R8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
-    D3D11_TEXTURE2D_DESC staging_desc = desc;
-    staging_desc.Usage = D3D11_USAGE_STAGING;
-    staging_desc.BindFlags = 0;
-    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     ComPtr<ID3D11Texture2D> target;
     ComPtr<ID3D11RenderTargetView> target_view;
-    ComPtr<ID3D11Texture2D> staging;
     CHECK(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target)));
     CHECK(SUCCEEDED(device->CreateRenderTargetView(target.Get(), nullptr, &target_view)));
-    CHECK(SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, &staging)));
     bridge.rt_ambient = MakeTexture(device.Get(), DXGI_FORMAT_R32_FLOAT, 0.5f);
-    CHECK(bridge.rt_ambient.srv);
+    const auto earlier_ambient = MakeTexture(device.Get(), DXGI_FORMAT_R32_FLOAT, 0.5f);
+    CHECK(bridge.rt_ambient.srv && earlier_ambient.srv);
     const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(SIDE), static_cast<float>(SIDE), 0.f, 1.f};
-    // The target after the pass's hook: cleared to 0.4 (the game's AO), the rays' 0.5 traced `age` frames ago.
-    const auto after_pass = [&](uint64_t age) {
+    // The target after the pass's hook: cleared to 0.4 (the game's AO), the rays' 0.5 traced `age` frames ago into `traced`.
+    const auto after_pass = [&](uint64_t age, const bridge_api::Texture& traced) {
       {
         const std::unique_lock lock(runtime.mutex);
         runtime.settings = {};
@@ -501,7 +529,7 @@ int main() {
         runtime.frame = 100;
         runtime.traced_frame = 100 - age;
         runtime.traced_size = {SIDE, SIDE};
-        runtime.objects.traced_ambient = bridge.rt_ambient.srv;
+        runtime.objects.traced_ambient = traced.srv;
       }
       constexpr std::array<float, 4> GAME_AO = {0.4f, 0.4f, 0.4f, 0.4f};
       immediate->ClearRenderTargetView(target_view.Get(), GAME_AO.data());
@@ -509,19 +537,97 @@ int main() {
       immediate->RSSetViewports(1, &viewport);
       const auto result = core::OnAmbientOcclusionDraw.template operator()<void>(draw);
       if (result.post_callback != nullptr) result.post_callback(draw, result.post_data);
-      immediate->CopyResource(staging.Get(), target.Get());
-      D3D11_MAPPED_SUBRESOURCE mapped = {};
-      if (FAILED(immediate->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return -1.f;
-      const float red = static_cast<float>(static_cast<const uint8_t*>(mapped.pData)[(size_t{SIDE} / 2 * mapped.RowPitch) + (SIDE / 2)]) / 255.f;
-      immediate->Unmap(staging.Get(), 0);
-      return red;
+      return Middle(device.Get(), immediate.Get(), target_view.Get());
     };
-    const std::array ao = {after_pass(0), after_pass(1), after_pass(2)};
+    const std::array ao = {after_pass(0, bridge.rt_ambient), after_pass(1, bridge.rt_ambient), after_pass(2, bridge.rt_ambient)};
     const bool replaced_late = core::internal::AmbientReplacedNow();
     std::printf("8 the game's AO 0.4, the rays' 0.5: the target %.3f in the trace's frame, %.3f the next, %.3f two later (AmbientReplacedNow %d there)\n",
                 ao[0], ao[1], ao[2], replaced_late ? 1 : 0);
     const auto near_to = [](float value, float expected) { return std::abs(value - expected) < 0.003f; };
     CHECK(near_to(ao[0], 0.5f) && near_to(ao[1], 0.5f) && near_to(ao[2], 0.4f) && !replaced_late);
+    const float made_again = after_pass(1, earlier_ambient);
+    const bool replaced_again = core::internal::AmbientReplacedNow();
+    std::printf("8 the rays' texture made again since the last frame's trace: the target %.3f, AmbientReplacedNow %d\n", made_again,
+                replaced_again ? 1 : 0);
+    CHECK(near_to(made_again, 0.4f) && !replaced_again);
+    immediate->ClearState();
+
+    // The sun draw after a pass that missed (no depth bound there), the last frame's AO in its target. The stand-in helper
+    // answers each request as run.
+    constexpr UINT AO_SLOT = 5;
+    const bounce::SunDraw sun_draw = {.shader_hash = 0x5EED0002, .ao_slot = AO_SLOT};
+    const auto depth = MakeTexture(device.Get(), DXGI_FORMAT_R32_FLOAT, 0.5f);
+    const auto game_ao = MakeTexture(device.Get(), DXGI_FORMAT_R32_FLOAT, 0.4f);
+    bridge.rt_visibility = MakeTexture(device.Get(), DXGI_FORMAT_R32_FLOAT, 0.25f);
+    bridge.rt_vertices = MakeTexture(device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const D3D11_BUFFER_DESC camera_desc = {.ByteWidth = 256, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    ComPtr<ID3D11Buffer> camera;
+    CHECK(depth.srv && game_ao.srv && bridge.rt_visibility.srv && SUCCEEDED(device->CreateBuffer(&camera_desc, nullptr, &camera)));
+    core::internal::host.camera = [](ID3D11Buffer* buffer, core::Camera* main) {
+      for (size_t axis = 0; axis < 4; ++axis) {
+        main->view_projection[axis * 5] = 1.f;
+        main->inverse_view_projection[axis * 5] = 1.f;
+      }
+      return buffer != nullptr;
+    };
+    ComPtr<ID3D11Device5> device5;
+    CHECK(SUCCEEDED(device.As(&device5)) && SUCCEEDED(device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(bridge.fence.ReleaseAndGetAddressOf()))));
+    shared->ready = 1;
+    bridge.request = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    bridge.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    bridge.process = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    bridge.ray_tracing = true;
+    bridge.failed = false;
+    std::atomic_bool helper_stop = false;
+    std::thread helper([&] {
+      while (WaitForSingleObject(bridge.request, INFINITE) == WAIT_OBJECT_0 && !helper_stop.load()) {
+        shared->evaluated = 1;
+        shared->done_value = shared->value;
+        SetEvent(bridge.done);
+      }
+    });
+    const auto sun_draws = [&] {
+      immediate->PSSetShaderResources(sun_draw.gbuffer_slot + 3, 1, depth.srv.GetAddressOf());
+      immediate->PSSetShaderResources(AO_SLOT, 1, game_ao.srv.GetAddressOf());
+      immediate->PSSetConstantBuffers(sun_draw.camera_slot, 1, camera.GetAddressOf());
+      draw.callback_data = &sun_draw;
+      core::OnSunDraw.template operator()<bounce::SunDraw>(draw);
+      draw.callback_data = nullptr;
+    };
+    const float stands_in = after_pass(1, bridge.rt_ambient);
+    const bool missed = runtime.traced_frame != runtime.frame && runtime.ambient_frame == runtime.frame;
+    {
+      const std::unique_lock lock(runtime.mutex);
+      runtime.settings.sun_shadows = true;
+    }
+    sun_draws();
+    const bool traced = runtime.traced_frame == runtime.frame;
+    ID3D11ShaderResourceView* const sun = core::Occlusion(immediate.Get(), nullptr);
+    const float shadow = (sun != nullptr) ? Middle(device.Get(), immediate.Get(), sun) : -1.f;
+    // The combine: the frame traced, no pass took the rays' AO.
+    {
+      const std::unique_lock lock(runtime.mutex);
+      runtime.settings = {};
+      runtime.settings.ambient_occlusion = true;
+      runtime.ambient_frame = UINT64_MAX;
+    }
+    sun_draws();
+    ComPtr<ID3D11ShaderResourceView> bound_ao;
+    immediate->PSGetShaderResources(AO_SLOT, 1, &bound_ao);
+    const bool combined = bound_ao && bound_ao == runtime.objects.combined_srv;
+    const float combined_ao = combined ? Middle(device.Get(), immediate.Get(), bound_ao.Get()) : -1.f;
+    helper_stop.store(true);
+    SetEvent(bridge.request);
+    helper.join();
+    std::printf("8 a miss at the pass: the target %.3f, the sun draw traced %d, its shadow %.3f (1 - the rays' 0.25)\n"
+                "8 the sun draws' combine of the game's AO 0.4 and the rays' 0.5: %.3f\n",
+                stands_in, traced ? 1 : 0, shadow, combined_ao);
+    CHECK(near_to(stands_in, 0.5f) && missed && traced && near_to(shadow, 0.75f));
+    CHECK(combined && near_to(combined_ao, 0.5f));
+    for (HANDLE* handle : {&bridge.request, &bridge.done, &bridge.process}) CloseHandle(std::exchange(*handle, nullptr));
+    bridge.fence.Reset();
+    bridge.ray_tracing = false;
+    bridge.failed = true;
     immediate->ClearState();
   }
 
@@ -558,10 +664,14 @@ int main() {
   {
     const std::unique_lock lock(runtime.mutex);
     runtime.objects = {};
+    runtime.game_ao.Reset();
   }
   bounce::internal::runtime.objects = {};
   bridge.shared = nullptr;
-  for (auto* texture : {&bridge.rt_positions, &bridge.rt_sun, &bridge.rt_light, &bridge.rt_reflection, &bridge.rt_ambient}) *texture = {};
+  for (auto* texture : {&bridge.rt_positions, &bridge.rt_sun, &bridge.rt_light, &bridge.rt_reflection, &bridge.rt_ambient, &bridge.rt_visibility,
+                        &bridge.rt_vertices}) {
+    *texture = {};
+  }
   std::printf("tw_rt_state: ok\n");
   return 0;
 }
