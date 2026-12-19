@@ -477,10 +477,11 @@ struct SceneShader {
   std::span<const uint8_t> batch_compute;
 };
 
-// The main view's camera as ray tracing needs it: its view-projection and inverse (rows acting on column vectors; with
-// the jitter, as its depth was drawn) and its position. rt_positions unprojects the depth at D3D11's texel centres, so a
-// host gives the matrices the depth was drawn with: the draws' jitter in them, and a game with other pixel centres moved
-// onto D3D11's (D3D9's lie half a pixel left of and above them: R.U.S.E.'s rays started under the ground without it).
+// The main view's camera as ray tracing needs it (rows acting on column vectors): its view-projection without the
+// upscaler's jitter (NRD's matrices: "non jittered!", NRDSettings.h:96), its inverse with it, as the depth was drawn, and
+// its position. rt_positions unprojects the depth at D3D11's texel centres, so a host gives the inverse of the matrix the
+// depth was drawn with: the draws' jitter in it, and a game with other pixel centres moved onto D3D11's (D3D9's lie half a
+// pixel left of and above them: R.U.S.E.'s rays started under the ground without it).
 struct Camera {
   std::array<float, 16> view_projection = {};
   std::array<float, 16> inverse_view_projection = {};
