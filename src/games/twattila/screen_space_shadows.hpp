@@ -158,7 +158,8 @@ struct ShaderSettings {
   float render_height = 0.f;
   float foliage_light = 0.f;  // sss_depth, sss_bend
   float foliage_bit = 0.f;    // sss_depth (foliage_material_bit; 0 with the game's MSAA)
-  std::array<float, 3> padding = {};
+  float debug_upscaled = 0.f;  // sss_debug: OnTonemapDrawn's
+  std::array<float, 2> padding = {};
 };
 
 // sss.hlsli's sss_extended.
@@ -2150,8 +2151,9 @@ inline void SetSmokeOcclusion(internal::SmokeOcclusion function) {
 
 // The tone mapper drew (its replaced shaders' on_drawn, before the anti-aliasing): with a Debug View, its target replaced
 // by this frame's occlusion (sss_debug), once a frame (not again at a later output pass), the compute stage's bindings
-// put back after. DLSS then upscales it as it does the shadows in the picture (ATN debug20: stretched after it, the
-// render pixels showed as blocks).
+// put back after. With the upscaler after the tone mapper it goes into the render-size part the game's viewport names:
+// DLSS then upscales it as it does the shadows in the picture. With the upscaler before it the viewport is the whole
+// target's: the occlusion over all of it, interpolated (ATN debug20: stretched by whole pixels it showed as blocks).
 inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
   if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   auto& runtime = internal::runtime;
@@ -2204,6 +2206,13 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
   native->CSGetUnorderedAccessViews(0, 1, &game_uav);
   ID3D11Buffer* game_constants = nullptr;
   native->CSGetConstantBuffers(2, 1, &game_constants);
+
+  // The next frame's Compute writes its own settings again (its `uploaded` differs then).
+  D3D11_VIEWPORT viewport = {};
+  UINT viewport_count = 1;
+  native->RSGetViewports(&viewport_count, &viewport);
+  objects.uploaded.debug_upscaled = (viewport_count != 0 && viewport.Width > objects.uploaded.render_width + 0.5f) ? 1.f : 0.f;
+  native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &objects.uploaded, 0, 0);
 
   const auto& mask = ((runtime.soft_frame == runtime.frame) ? objects.soft_srv : objects.occlusion_srv);
   const std::array<ID3D11ShaderResourceView*, 2> views = {mask.Get(), objects.parameters_srv.Get()};

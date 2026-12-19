@@ -149,9 +149,6 @@ struct Settings {
   // 3.1: in post-processing before tone mapping, as close to its start as possible; DLSS-RR Integration Guide 3.1]. Needs
   // InstallSceneReaders; without it (and off) after the tone mapper, on its output.
   bool before_tone_map = false;
-  // A Debug View drawn into the tone mapper's output at the render size for the upscaler to stretch (Attila's SSS one,
-  // screen_space_shadows.hpp OnTonemapDrawn): below 100% the upscaler stays after the tone mapper then.
-  bool stretched_debug_view = false;
   // Before the tone mapper, DLSS's mode (dlaa_bridge::RenderSizesMode): the scene drawn at NGX's own size for it. None
   // (Ultra Quality, Custom; FSR, XeSS): at `render_scale`.
   std::optional<dlaa_bridge::RenderSizesMode> dlss_mode = std::nullopt;
@@ -2140,8 +2137,7 @@ inline void RestoreGameViewportsAndScissors(ID3D11DeviceContext* native) {
 
 // Whether an upscaler with `settings` runs before the tone mapper.
 inline bool BeforeToneMap(const Settings& settings) {
-  return settings.before_tone_map && !scene_readers.readers.empty() && Upscales(settings.method)
-         && (!settings.stretched_debug_view || settings.render_scale >= 0.9989469f);
+  return settings.before_tone_map && !scene_readers.readers.empty() && Upscales(settings.method);
 }
 
 // The feature whose render sizes DLSS's modes take, and how many answers without its sizes a set gets before the picked share

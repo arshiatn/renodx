@@ -2419,7 +2419,6 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     aa_settings.water_guide = std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)),
                                        twattila::anti_aliasing::WATER_GUIDE_FADED);
   }
-  aa_settings.stretched_debug_view = sss_settings.enabled && sss_settings.debug_view != 0;
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
   shader_injection.ssao_scale = twattila::ao_pass::ResolutionScale(shader_injection.ssao_resolution);
