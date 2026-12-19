@@ -24,19 +24,25 @@ NON_FLAGS = {"VERSION", "OLDEST_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIG
              "RT_ATLAS_SIZE", "RT_ATLAS_SLICES", "RT_MAX_LIGHTS", "RT_ALL_LIGHTS", "RT_LIGHT_TILE", "RT_NO_LIGHT",
              "RT_PLACEMENTS", "RT_COMPACT_DRAWS", "RT_NEW_SETS", "RT_CLUSTER_DATA_BYTES", "RT_CLUSTER_TRIANGLES",
              "RT_CLUSTER_VERTICES", "RT_DYNAMIC_TRIANGLES", "RT_DYNAMIC_CLUSTERS", "RT_CAPTURE_CLUSTER_TRIANGLES",
-             "RT_DYNAMIC_UVS", "PATH_KEEP_LIGHT_FRAMES"}
+             "RT_DYNAMIC_UVS", "PATH_KEEP_LIGHT_FRAMES", "HELPER_RESTARTS"}
 FIELDS = {"RT_SMOKE_QUALITY_SHIFT": 2}  # a shift and its field's width in bits
 RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 16: "FSR RR", 32: "DI pair", 64: "guided paths",
                          1 << 31: "control"}}  # dlaa_bridge.h's rt_di_ok comment, until their constants land
 HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRACE_PART_SUN": "rt_flags",
                 "TRACE_PART_AMBIENT": "rt_flags", "LIGHTS_GRADIENT_NOISE": "rt_flags", "TRACE_SHEETS": "rt_flags",
+                "TRACE_TEST_GRASS_BLOCKER_CAP": "rt_flags", "TRACE_GRASS_BLOCKER_FIRST": "rt_flags",
                 "TRACE_NRD_BOUNCE": "bounce_word", "LIGHTS_IN_PATHS": "lights_in_bounce",
                 "LIGHTS_RATIO_BITS": "lights_in_bounce", "LIGHTS_REGIR": "lights_in_bounce",
-                "LIGHTS_TORCH_IRRADIANCE": "lights_in_bounce"}
+                "LIGHTS_TORCH_IRRADIANCE": "lights_in_bounce", "LIGHTS_TAIL_SKY": "lights_in_bounce",
+                "LIGHTS_SHORT_RANGE": "lights_in_bounce", "LIGHTS_RECONSTRUCTED": "lights_in_bounce"}
 # The baseline (12.6): bit, the two names, the helper's code that gives the reason, the reason. Added only with that code.
 BASELINE = [
   (25, "RT_START_PAST", "TRACE_SHEETS", r"static_assert\(TRACE_SHEETS == dlaa_bridge::RT_START_PAST\)",
    "RT_START_PAST is masked out of the trace's word; the helper pins TRACE_SHEETS to it (hab)"),
+  (24, "RT_AO_REBLUR", "TRACE_TEST_GRASS_BLOCKER_CAP", r"static_assert\(TRACE_TEST_GRASS_BLOCKER_CAP == dlaa_bridge::RT_AO_REBLUR\)",
+   "RT_AO_REBLUR is masked out of the trace's word; the helper pins the test arm's bit to it (R-876)"),
+  (27, "RT_ONE_AT_A_PLACE", "TRACE_GRASS_BLOCKER_FIRST", r"static_assert\(TRACE_GRASS_BLOCKER_FIRST == dlaa_bridge::RT_ONE_AT_A_PLACE\)",
+   "RT_ONE_AT_A_PLACE is masked out of the trace's word; the helper pins Grass Shadow Fix's bit to it (R-876)"),
   (30, "TRACE_PART_SUN", "LIGHTS_GRADIENT_NOISE", r"on the local lights' dispatch alone \(rt_trace's PART_SUN there\)",
    "helper vs helper: PART_SUN on rt_trace's dispatch, GRADIENT_NOISE on rt_lights'; the bridge never claims bit 30")]
 CONST = re.compile(r"^\s*(?:static\s+)?constexpr uint32_t (\w+) = ([0-9xXa-fA-F]+u?(?: << \d+)?);")
