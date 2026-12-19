@@ -457,6 +457,16 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     });
   }
 
+  // The rays stand in for the game's sun shadow maps, whose casters the flat far soldiers and trees are: on by default
+  // where tested (off, they lost their shadows under Ray-Traced Shadows: N4 / NR5 of R-2340a). Saved off under the old
+  // default, cleared once.
+  for (Setting* setting : *settings) {
+    if (b.far_cards_tested && (setting->key == "RayTracedFarTreeShadows" || (b.sprites_tested && setting->key == "RayTracedSpriteShadows"))) {
+      setting->default_value = 1.f;
+    }
+  }
+  ClearSavedRows(1, {"RayTracedSpriteShadows", "RayTracedFarTreeShadows"}, "FlatCastersRevision");
+
   // Faster Smoke Shadow Build, every game's (shown where Smoke Shadows are installed): placed under Smoke Shadow Quality below.
   settings->push_back(rt_scene::SmokeFastBuildRow(b.rt, b.aa));
   const auto always = [] { return true; };

@@ -96,8 +96,8 @@ struct Sliders {
   float rays_reflections = 1.f;
   float rays_paths = 1.f;
   float debug_log = 0.f;           // the statistics in the log every 10 s
-  float sprite_shadows = 1.f;      // the flat far soldiers in the scene (Attila)
-  float far_tree_shadows = 1.f;    // the flat far trees in the scene (Attila)
+  float sprite_shadows = 0.f;      // the flat far soldiers in the scene (graphics_page.hpp: on by default where tested)
+  float far_tree_shadows = 0.f;    // the flat far trees in the scene (the same)
   float leaf_light = 0.f;
   float coloured_shadows = 1.f;    // Attila (its sun light shaders' colour)
   float grass_sway = 1.f;          // placed grass's swaying copies (Attila)
@@ -2488,6 +2488,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->output_rays != 0.f; },
       },
+      // This row and Far Tree Shadows: off here, on where the game's are tested (graphics_page.hpp Apply).
       new renodx::utils::settings::Setting{
           .key = "RayTracedSpriteShadows",
           .binding = &sliders->sprite_shadows,
@@ -3171,7 +3172,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "match the ones Ray Reconstruction gets. The result goes to the log.",
           .is_enabled = dlaa_on,
           .on_change = anti_aliasing::ArmGuidesCheck,
-          .is_visible = [reflection_pass] { return reflection_pass || internal::debug_view_drawn.load(); },
+          // Only a host that writes the guides at the trace (Host::trace_guides) has them to check.
+          .is_visible = [reflection_pass] {
+            return internal::host.trace_guides != nullptr && (reflection_pass || internal::debug_view_drawn.load());
+          },
       },
   });
 }
