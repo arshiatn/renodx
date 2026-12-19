@@ -211,7 +211,9 @@ inline void Filter(ID3D11DeviceContext* native, ID3D11ShaderResourceView* game_a
   }
 
   const ComputeBindings<3, 4> game_bindings(native);
-  if (sun_mapping != nullptr) native->CSSetConstantBuffers(3, 1, &sun_mapping);
+  if (sun_mapping != nullptr) {
+    native->CSSetConstantBuffers(3, 1, &sun_mapping);
+  }
 
   const UINT previous_index = objects.history_index;
   objects.history_index = 1 - objects.history_index;

@@ -1934,6 +1934,8 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
   runtime.frame = Counter(event, "ao.frame") + chain_run;
   if (chain_run == 0) {
     runtime.drawn_frame = Counter(event, "ao.drawn_frame");
+    // Older dumps have no resolve's frame: the last draw's (the resolve ran in it while the row was on).
+    runtime.resolved_frame = event["values"].value("ao.resolved_frame", runtime.drawn_frame);
   }
   runtime.settings = settings.data();
   runtime.settings_size = static_cast<UINT>(settings.size());

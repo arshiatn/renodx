@@ -103,7 +103,7 @@ struct DeviceObjects {
   size_t history_index = 0;  // the one the last resolve wrote
   ComPtr<ID3D11Buffer> previous_camera;
   ComPtr<ID3D11Buffer> sky_lighting;  // a sun draw's lighting_VS_PS (Sky Light Through Openings)
-  std::vector<std::string> failures;  // what could not be made, each logged once (NoteFailure)
+  std::vector<std::string> failures;  // what could not be made, each logged once
 };
 
 struct Runtime {
@@ -120,6 +120,7 @@ struct Runtime {
   uint64_t frame = 0;
   uint64_t sky_frame = 0;  // objects.sky_lighting's
   uint64_t drawn_frame = UINT64_MAX;
+  uint64_t resolved_frame = UINT64_MAX;  // the last resolve's (Temporal Smoothing)
   // The addon's shader settings (Install).
   const void* settings = nullptr;
   UINT settings_size = 0;
@@ -142,14 +143,6 @@ struct Runtime {
 };
 
 static Runtime runtime;
-
-// `what` could not be made on the game's device: said once a device; every draw tries again. Under the lock.
-inline void NoteFailure(std::string what) {
-  auto& failures = runtime.objects.failures;
-  if (std::ranges::find(failures, what) != failures.end()) return;
-  renodx::utils::log::w(std::format("[Total War] Ambient Occlusion: could not make {}: the game's ambient occlusion until it can.", what));
-  failures.push_back(std::move(what));
-}
 
 inline ID3D11DeviceContext* NativeContext(reshade::api::command_list* cmd_list) {
   if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return nullptr;
@@ -203,12 +196,18 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     }
     // The addon's shaders for this pass and its settings buffer (made once on the device; without them the game's AO).
     const auto& draw = command.template GetCallbackData<T>();
+    // `what` could not be made: said once a device; every draw tries again.
+    const auto note_failure = [&](std::string what) {
+      if (std::ranges::find(objects.failures, what) != objects.failures.end()) return;
+      renodx::utils::log::w(std::format("[Total War] Ambient Occlusion: could not make {}: the game's ambient occlusion until it can.", what));
+      objects.failures.push_back(std::move(what));
+    };
     const auto own_shader = [&](const char* name, std::span<const uint8_t> bytecode) -> ComPtr<ID3D11PixelShader> {
       const auto own = std::ranges::find(objects.shaders, bytecode.data(), &internal::OwnShader::bytecode);
       if (own != objects.shaders.end()) return own->shader;
       ComPtr<ID3D11PixelShader> shader;
       if (const HRESULT result = device->CreatePixelShader(bytecode.data(), bytecode.size(), nullptr, shader.GetAddressOf()); FAILED(result)) {
-        internal::NoteFailure(std::format("its shader {} (0x{:08X})", name, static_cast<uint32_t>(result)));
+        note_failure(std::format("its shader {} (0x{:08X})", name, static_cast<uint32_t>(result)));
         return nullptr;
       }
       objects.shaders.push_back({.bytecode = bytecode.data(), .shader = shader});
@@ -233,7 +232,7 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
           .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
       };
       if (const HRESULT result = device->CreateBuffer(&settings_desc, nullptr, objects.settings.GetAddressOf()); FAILED(result)) {
-        internal::NoteFailure(std::format("its settings buffer of {} bytes (0x{:08X})", settings_bytes, static_cast<uint32_t>(result)));
+        note_failure(std::format("its settings buffer of {} bytes (0x{:08X})", settings_bytes, static_cast<uint32_t>(result)));
       }
     }
     // The shaders read these from the settings: without their shaders or targets the game's AO.
@@ -265,7 +264,7 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
         }
       }
       if (!made) {
-        internal::NoteFailure(std::format("its targets at {} x {}", ao_width, ao_height));
+        note_failure(std::format("its targets at {} x {}", ao_width, ao_height));
         objects.width = 0;
         return {};
       }
@@ -277,6 +276,7 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     if (pass_dump::Recording()) {
       pass_dump::Value("ao.frame", runtime.frame);
       pass_dump::Value("ao.drawn_frame", runtime.drawn_frame);
+      pass_dump::Value("ao.resolved_frame", runtime.resolved_frame);
       pass_dump::Value("ao.temporal", runtime.temporal);
       pass_dump::Value("ao.denoise", runtime.denoise);
       pass_dump::Value("ao.scale", runtime.scale);
@@ -362,15 +362,17 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
       if (runtime.temporal && runtime.drawn_frame != runtime.frame) {
         const size_t previous_index = objects.history_index;
         objects.history_index ^= 1;
-        // A camera cut (this draw may be the frame's first sight of the main view's camera, before the sun light draws:
-        // anti_aliasing::NoteMainCamera): no history (distance 0: nothing there), as at the start.
+        // No history (distance 0: nothing there), as at the start: at a camera cut (this draw may be the frame's first
+        // sight of the main view's camera, before the sun light draws: anti_aliasing::NoteMainCamera), and where the last
+        // resolve was not the frame before (Ray Reconstruction, which leaves this pass out, just stopped).
         ComPtr<ID3D11Buffer> camera;
         native->PSGetConstantBuffers(internal::CAMERA_SLOT, 1, camera.GetAddressOf());
         anti_aliasing::NoteMainCamera(camera.Get());
-        if (camera_cut::frame_cut.load(std::memory_order_relaxed)) {
+        if (camera_cut::frame_cut.load(std::memory_order_relaxed) || runtime.resolved_frame + 1 != runtime.frame) {
           constexpr float NOTHING[4] = {0.f, 0.f, 0.f, 0.f};
           native->ClearRenderTargetView(objects.history[previous_index].rtv.Get(), NOTHING);
         }
+        runtime.resolved_frame = runtime.frame;
         ID3D11ShaderResourceView* history[] = {objects.history[previous_index].srv.Get()};
         native->PSSetShaderResources(internal::HISTORY_SLOT, 1, history);
         ID3D11Buffer* previous_camera[] = {objects.previous_camera.Get()};
@@ -483,11 +485,13 @@ inline float ResolutionScale(float resolution) {
 // Every present: the visibility bitmask ambient occlusion on or off, its Temporal Smoothing, its resolution (`scale`: the
 // game's size over its own, 1 full), Denoiser (the shaders read them from the settings too) and Sky Light Through
 // Openings; returns the noise's frame for the shader (0-63; 0 without Temporal Smoothing: the noise stands still).
-// Under Ray Reconstruction no history and no denoiser of ours, and white noise, new in every pixel and frame whatever
-// Temporal Smoothing says (a negative frame, bitmask_ssao.hlsli AmbientNoise; they repeat after 2^20) [NV: DLSS-RR
+// Under Ray Reconstruction no history and no denoiser of ours, and white noise in our pass, new in every pixel and frame
+// whatever Temporal Smoothing says (a negative frame, bitmask_ssao.hlsli AmbientNoise; they repeat after 2^20) [NV: DLSS-RR
 // Integration Guide 3.5 Sampling and Noise, printed p21: inputs with minimal correlation spatially and temporally, white
 // noise or a high-quality hash, no sampling pattern shared across the screen; p22: RR "allows turning off other
-// denoising passes"]. All come back once bridge.reconstructing goes false: the next evaluation without RR, or Release
+// denoising passes"]. Not yet all the way to the lights: what they read still went through the game's blurs (rt_scene.hpp
+// OnAmbientBlurDraw leaves those out under Path-Traced Ambient only) and, below full resolution, the upsample, which make
+// neighbouring pixels alike; the AO lane's step 2 takes them out. All come back once bridge.reconstructing goes false: the next evaluation without RR, or Release
 // (anti_aliasing.hpp Update, when an anti-aliasing without the helper takes over).
 // bridge.nrd_ambient (NRD asked for the rays' ambient occlusion) is not asked here, as ao_filter.hpp's Update does for the
 // rays' too: this one is drawn only where no rays were traced, so NRD never has it.

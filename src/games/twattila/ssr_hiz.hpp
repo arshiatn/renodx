@@ -488,8 +488,15 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   const std::unique_lock lock(internal::runtime.mutex);
-  if (internal::runtime.objects.device.Get() != native) return;
-  internal::runtime.objects = {};
+  auto& runtime = internal::runtime;
+  if (runtime.objects.device.Get() != native) return;
+  runtime.objects = {};
+  // A draw whose OnReflectionDrawn never came: what it held of the game's.
+  runtime.drawing = false;
+  runtime.bound = false;
+  runtime.game_pyramid_slot_view.Reset();
+  runtime.game_targets = {};
+  runtime.game_depth.Reset();
 }
 
 }  // namespace twattila::ssr_hiz
