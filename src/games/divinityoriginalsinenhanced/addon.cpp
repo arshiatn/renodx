@@ -35,7 +35,6 @@
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/feature_settings.hpp"
-#include "../twattila/frame_capture.hpp"
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/frame_trace.hpp"
 #include "../twattila/graphics_page.hpp"
@@ -1057,8 +1056,6 @@ bool AttachAddon() {
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
   // The fast draw dispatch with the resource upgrades' gate (the swap chain mod's view cloning registers them).
   twattila::draw_dispatch::Use(DLL_PROCESS_ATTACH);
-  // Save thumbnails: the game copies the frame into an 8-bit texture, read back on the CPU (frame_capture.hpp).
-  twattila::frame_capture::Install(__swap_chain_proxy_vertex_shader_dx11, __frame_capture);
   // Graphics: the helper's upscalers (the main camera's jitter, the tone mapper's input), the rays, frame
   // generation (the helper presents; HUD-less images through the swap chain shader, its constants at b10) and Reflex for
   // the game's presents.
@@ -1091,7 +1088,6 @@ void DetachAddon() {
   divinity::upscaling::Uninstall();
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);  // peak nits
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
-  twattila::frame_capture::Uninstall();
   twattila::draw_dispatch::Use(DLL_PROCESS_DETACH);
   renodx::mods::shader::Use(DLL_PROCESS_DETACH, custom_shaders, &shader_injection);
   renodx::mods::swapchain::Use(DLL_PROCESS_DETACH, &shader_injection);

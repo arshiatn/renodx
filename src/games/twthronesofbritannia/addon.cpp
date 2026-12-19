@@ -35,7 +35,6 @@
 #include "../twattila/engine_code.hpp"
 #include "../twattila/engine_tests.hpp"
 #include "../twattila/feature_settings.hpp"
-#include "../twattila/frame_capture.hpp"
 #include "../twattila/graphics_page.hpp"
 #include "../twattila/grass_fade.hpp"
 #include "../twattila/credits.hpp"
@@ -2410,8 +2409,6 @@ bool AttachAddon() {
   SyncEarlyLoad();
   twattila::engine_tests::StartAtStart(L"empire.retail.dll", &engine_tests, &at_start_done, &at_start_stop);
 
-  // Copies of the upgraded frame into an 8-bit texture, done from an 8-bit draw of it (twattila/frame_capture.hpp).
-  twattila::frame_capture::Install(__swap_chain_proxy_vertex_shader_dx11, __frame_capture);
   renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH, &shader_injection);
 
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
@@ -2567,7 +2564,6 @@ void DetachAddon() {
   renodx::mods::shader::Use(DLL_PROCESS_DETACH, custom_shaders, &shader_injection);
 
   renodx::mods::swapchain::Use(DLL_PROCESS_DETACH, &shader_injection);
-  twattila::frame_capture::Uninstall();
 
   renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings, nullptr);
 
