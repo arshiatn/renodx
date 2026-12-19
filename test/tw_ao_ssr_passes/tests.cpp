@@ -73,7 +73,9 @@ void Check(bool passed, const char* format, ...) {
   std::vprintf(format, arguments);
   va_end(arguments);
   std::printf("\n");
-  if (!passed) ++failures;
+  if (!passed) {
+    ++failures;
+  }
 }
 
 void Require(HRESULT result, const char* what) {
@@ -241,7 +243,9 @@ Targets BoundTargets(ComPtr<ID3D11DepthStencilView>* depth = nullptr) {
   context->OMGetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), &stencil);
   Targets targets;
   for (size_t index = 0; index < bound.size(); ++index) targets[index].Attach(bound[index]);
-  if (depth != nullptr) *depth = stencil;
+  if (depth != nullptr) {
+    *depth = stencil;
+  }
   return targets;
 }
 
@@ -410,7 +414,9 @@ struct AoScene {
   AoScene() {
     std::vector<float> depths(size_t{WIDTH} * HEIGHT, 1.f / 10.f);
     for (size_t index = 0; index < depths.size(); ++index) {
-      if (index % WIDTH >= WIDTH / 2) depths[index] = 1.f / 9.5f;
+      if (index % WIDTH >= WIDTH / 2) {
+        depths[index] = 1.f / 9.5f;
+      }
     }
     depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, 1, depths.data());
     constexpr float AHEAD[4] = {1.f, 0.5f, 0.5f, 0.f};
@@ -488,7 +494,9 @@ void TestAmbientOcclusion(mock::CommandList* cmd_list) {
     ComPtr<ID3D11Buffer> buffer;
     context->PSGetConstantBuffers(13, 1, &buffer);
     const std::vector<uint8_t> bytes = ReadBuffer(buffer.Get());
-    if (result.post_callback != nullptr) result.post_callback(command, result.post_data);
+    if (result.post_callback != nullptr) {
+      result.post_callback(command, result.post_data);
+    }
     return std::pair{shader != game_shader, bytes};
   };
   const auto back = [&] {
@@ -610,8 +618,12 @@ void TestReplacedHbao() {
     std::istringstream words(line);
     std::string operation;
     words >> operation;
-    if (operation == "ret" && returned == 0) returned = line_number;
-    if (operation == "loop" && looped == 0) looped = line_number;
+    if (operation == "ret" && returned == 0) {
+      returned = line_number;
+    }
+    if (operation == "loop" && looped == 0) {
+      looped = line_number;
+    }
   }
   Check(returned != 0 && returned < looped, "6 ssao00: the first return at line %d, the march's loop at %d", returned, looped);
 
