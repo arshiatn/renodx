@@ -3,10 +3,11 @@
  * SPDX-License-Identifier: MIT
  */
 
-// DLAA (anti_aliasing.hpp, dlaa_bridge.hpp): NVIDIA's inputs from the tone mapper's output (t0, signed; Attila's t00
-// writes it linear, rrbi_ G0; aa.hlsli AaFrameLinear: the lit scene before it) and the scene's depth (t1): the colour (u0:
-// squared, sign kept; to 2.2 with aa.hlsli AaFrameGamma22; as it is with TW_AA_FRAME_LINEAR or AaFrameLinear; in BT.2020
-// so wide colours stay positive; beyond BT.2020: 0, signed with TW_DLAA_SIGNED_FEED), the depth (u1), and the motion
+// DLAA (anti_aliasing.hpp, dlaa_bridge.hpp): the upscaler's inputs from the frame (t0) and the scene's depth (t1): the
+// colour (u0), the depth (u1) and the motion (u2). The frame is the lit scene before the tone mapper (aa.hlsli
+// AaSceneLight: its light as it is), or, where the game has no such path, the tone mapper's output (signed; Attila's t00
+// writes it linear, rrbi_ G0): squared, sign kept; to 2.2 with aa.hlsli AaFrameGamma22; as it is with TW_AA_FRAME_LINEAR
+// or AaFrameLinear; in BT.2020 so wide colours stay positive; beyond BT.2020: 0, signed with TW_DLAA_SIGNED_FEED. The motion
 // in pixels to where each pixel was last frame (u2, x right, y down):
 // objects' own where their depth is the final one (t3 / t4: written by the game's draws themselves, object_motion.hpp
 // in-draw; else t2: drawn again, motion.hlsli MotionTexel), the rest the camera's, from the depth and both frames'
@@ -15,7 +16,7 @@
 #include "./motion.hlsli"
 
 // 0: the tone mapper's output read as 2.0 encoded (WH3...; Rome II's hdr_to_screen gamma 2.2; Attila / Thrones in SDR
-// and for Ray Reconstruction, their t00 linear: rrbi_ G0; their HDR otherwise aa.hlsli AaFrameLinear),
+// and for Ray Reconstruction after it, their t00 linear: rrbi_ G0; their HDR otherwise aa.hlsli AaFrameLinear),
 // 1 linear (Pharaoh / Troy: their ACES fits end without a root). Game copies define it first.
 #ifndef TW_AA_FRAME_LINEAR
 #define TW_AA_FRAME_LINEAR 0
@@ -39,7 +40,7 @@ Texture2D<float> t_drawn_depth : register(t4);    // its depth (0: not written; 
 RWTexture2D<float4> t_rw_color : register(u0);
 RWTexture2D<float> t_rw_depth : register(u1);
 RWTexture2D<float2> t_rw_motion : register(u2);
-// A traced frame's motion census (anti_aliasing.hpp; unbound: none): the pixels whose motion the old code made non-finite
+// A traced frame's motion census (aa.hlsli g_taa_census; no counting else): the pixels whose motion the old code made non-finite
 // or mirrored, by cause, the ones past FP16 (stored as its largest finite: a count alone, motion.hlsli), and the ones
 // still non-finite at the guard (want 0).
 RWByteAddressBuffer t_rw_motion_census : register(u3);
@@ -50,20 +51,24 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const int2 size = int2(g_aa_metrics.zw);
   if (any(int2(pixel) >= size)) return;
   const float4 current = t_current.Load(int3(pixel, 0));
-  // [OURS: the square root where g_dlaa_debug.w asks for it (upscaler_feed.hpp SquareRootFeed says when and why). It
-  // departs from the guide's linear colour for HDR input (DLSS Programming Guide 310.9.16 3.1.2).]
-  const float3 bt709 = ((TW_AA_FRAME_LINEAR || AaFrameLinear()) ? current.rgb
-                                           : (AaFrameGamma22() ? AaDecodeFrame22(current.rgb) : (sign(current.rgb) * current.rgb * current.rgb)));
-  const float3 bt2020 = mul(float3x3(0.6274040f, 0.3292820f, 0.0433136f,
-                                     0.0690970f, 0.9195400f, 0.0113612f,
-                                     0.0163916f, 0.0880132f, 0.8955950f), bt709);
+  if (AaSceneLight()) {
+    t_rw_color[pixel] = float4(max(current.rgb, 0.f), current.a);
+  } else {
+    // [OURS: the square root where g_dlaa_debug.w asks for it (upscaler_feed.hpp SquareRootFeed says when and why). It
+    // departs from the guide's linear colour for HDR input (DLSS Programming Guide 310.9.16 3.1.2).]
+    const float3 bt709 = ((TW_AA_FRAME_LINEAR || AaFrameLinear()) ? current.rgb
+                                             : (AaFrameGamma22() ? AaDecodeFrame22(current.rgb) : (sign(current.rgb) * current.rgb * current.rgb)));
+    const float3 bt2020 = mul(float3x3(0.6274040f, 0.3292820f, 0.0433136f,
+                                       0.0690970f, 0.9195400f, 0.0113612f,
+                                       0.0163916f, 0.0880132f, 0.8955950f), bt709);
 #if TW_DLAA_SIGNED_FEED
-  const float3 colour = isfinite(bt2020) ? bt2020 : 0.f;  // non-finite: 0 (the default's max() zeroes NaN)
-  t_rw_color[pixel] = float4(g_dlaa_debug.w != 0.f ? sign(colour) * sqrt(abs(colour)) : colour, current.a);
+    const float3 colour = isfinite(bt2020) ? bt2020 : 0.f;  // non-finite: 0 (the default's max() zeroes NaN)
+    t_rw_color[pixel] = float4(g_dlaa_debug.w != 0.f ? sign(colour) * sqrt(abs(colour)) : colour, current.a);
 #else
-  const float3 colour = max(bt2020, 0.f);
-  t_rw_color[pixel] = float4(g_dlaa_debug.w != 0.f ? sqrt(colour) : colour, current.a);
+    const float3 colour = max(bt2020, 0.f);
+    t_rw_color[pixel] = float4(g_dlaa_debug.w != 0.f ? sqrt(colour) : colour, current.a);
 #endif
+  }
   const float depth = t_depth.Load(int3(pixel, 0));
   t_rw_depth[pixel] = depth;
 
@@ -71,23 +76,24 @@ void main(uint2 pixel : SV_DispatchThreadID)
   float4 world = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f), g_taa_inverse_view_projection);
   // A point at infinity (w 0: an infinite far plane's depth) projects as a direction: not divided (the projections'
   // ratios below are the same either way).
-  if (world.w == 0.f) t_rw_motion_census.InterlockedAdd(0, 1u);
+  const bool census = g_taa_census.x != 0.f;
+  [branch] if (census && world.w == 0.f) t_rw_motion_census.InterlockedAdd(0, 1u);
   if (world.w != 0.f) world /= world.w;
   const float4 now = mul(world, g_taa_view_projection);
   const float4 before = mul(world, g_taa_previous_view_projection);
   // Behind or on last frame's camera plane (w <= 0 there): not seen last frame, so motion 0 as NVIDIA's (DLSS
   // Programming Guide 310.9.16 3.6.1.1, the camera's motion from the depth: `if (PrevClipPos.w > 0)`; Donut
   // motion_vectors_ps.hlsl), not a mirrored one (w < 0) or a non-finite one (w 0).
-  if (before.w <= 0.f) t_rw_motion_census.InterlockedAdd(4, 1u);
+  [branch] if (census && before.w <= 0.f) t_rw_motion_census.InterlockedAdd(4, 1u);
   float2 motion = 0.f;
   if (before.w > 0.f) motion = (before.xy / before.w - now.xy / now.w) * float2(0.5f, -0.5f) * g_aa_metrics.zw;
-  if (any(abs(motion) > MOTION_LARGEST)) t_rw_motion_census.InterlockedAdd(8, 1u);
+  [branch] if (census && any(abs(motion) > MOTION_LARGEST)) t_rw_motion_census.InterlockedAdd(8, 1u);
   if (g_dlaa_debug.x == 3.f) motion = 0.f;  // the Debug View's No Camera Motion: the objects' own alone
   float2 object_motion;
   if (ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, int2(pixel), depth, object_motion)) {
-    if (!all(isfinite(object_motion))) t_rw_motion_census.InterlockedAdd(12, 1u);
+    [branch] if (census && !all(isfinite(object_motion))) t_rw_motion_census.InterlockedAdd(12, 1u);
     motion = object_motion;
   }
-  if (!all(isfinite(motion))) t_rw_motion_census.InterlockedAdd(16, 1u);
+  [branch] if (census && !all(isfinite(motion))) t_rw_motion_census.InterlockedAdd(16, 1u);
   t_rw_motion[pixel] = (g_taa_reset == 0.f && all(isfinite(motion))) ? motion : 0.f;
 }

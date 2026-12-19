@@ -15,6 +15,7 @@
 //    D3D11.3 functional spec 3.2.2: a conversion to a lower range float rounds to zero, a value past its range gives
 //    the largest finite one, not infinity (typed stores and f32tof16 alike; w1_gq item 18 measured it on the GPU and
 //    WARP). Motion past FP16 is never a non-finite cause; census "beyond FP16" (new) = every pixel, an information count.
+// Case 2 again untraced (g_taa_census 0; R-2322c N7, 12-19): the census at u3 stays 0, the motion bit-equal.
 // Every case: census "non-finite at the guard" 0. The CONTROL is judged on the motion alone (the base has no census).
 // tests.exe <shader folder> new|base|dry: new = this tree's shader (every bar); base = the base's (the CONTROL: cases 2
 // and 3 must FAIL, else they do not discriminate; case 4 must pass); dry = compile and reflect only (no device).
@@ -140,6 +141,7 @@ struct Shader {
   // b0 / b1 sizes and the variables' offsets.
   UINT settings_size = 0, taa_size = 0;
   UINT metrics = UINT_MAX, debug = UINT_MAX, view_projection = UINT_MAX, inverse = UINT_MAX, previous = UINT_MAX, reset = UINT_MAX;
+  UINT census = UINT_MAX;  // the base's shader has none
 };
 
 static bool Compile(const std::filesystem::path& folder, Shader* shader) {
@@ -170,6 +172,7 @@ static bool Compile(const std::filesystem::path& folder, Shader* shader) {
       if (variable_name == "g_taa_inverse_view_projection") shader->inverse = variable.StartOffset;
       if (variable_name == "g_taa_previous_view_projection") shader->previous = variable.StartOffset;
       if (variable_name == "g_taa_reset") shader->reset = variable.StartOffset;
+      if (variable_name == "g_taa_census") shader->census = variable.StartOffset;
     }
   }
   return shader->metrics != UINT_MAX && shader->debug != UINT_MAX && shader->view_projection != UINT_MAX && shader->inverse != UINT_MAX
@@ -207,8 +210,9 @@ static Targets MakeTargets() {
 }
 
 // One dispatch of `frame` into `targets` (`motion_alone`: WriteTraceMotion's binding, the colour and depth targets
-// unbound), the census (five counts) into `census`.
-static void Dispatch(const Shader& shader, const Frame& frame, const Targets& targets, bool motion_alone, std::array<uint32_t, 5>* census) {
+// unbound), the census (five counts; `traced`: its flag) into `census`.
+static void Dispatch(const Shader& shader, const Frame& frame, const Targets& targets, bool motion_alone, std::array<uint32_t, 5>* census,
+                     bool traced = true) {
   std::vector<uint8_t> settings(shader.settings_size, 0), taa(shader.taa_size, 0);
   const std::array<float, 4> metrics = {1.f / W, 1.f / H, static_cast<float>(W), static_cast<float>(H)};
   std::memcpy(settings.data() + shader.metrics, metrics.data(), 16);
@@ -220,6 +224,10 @@ static void Dispatch(const Shader& shader, const Frame& frame, const Targets& ta
   }
   const float reset = frame.reset ? 1.f : 0.f;
   std::memcpy(taa.data() + shader.reset, &reset, 4);
+  if (shader.census != UINT_MAX) {
+    const float flag = traced ? 1.f : 0.f;
+    std::memcpy(taa.data() + shader.census, &flag, 4);
+  }
   const std::array<ComPtr<ID3D11Buffer>, 2> constants = {Constants(settings), Constants(taa)};
   const D3D11_TEXTURE2D_DESC depth_desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
                                            .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
@@ -384,11 +392,20 @@ int main(int argc, char** argv) {
     const Targets targets = MakeTargets();
     std::array<uint32_t, 5> census = {};
     Dispatch(shader, frame, targets, false, &census);
-    const size_t within = Within(ReadMotion(targets), Expected(frame));
+    const auto motion = ReadMotion(targets);
+    const size_t within = Within(motion, Expected(frame));
     const bool motion_ok = within == pixels;
     const bool passed = control ? !motion_ok : (motion_ok && census[0] == pixels && census[4] == 0);
     line(control ? "2 X24 at infinity (CONTROL: must fail)" : "2 X24 at infinity", passed,
          std::format("{} of {} pixels within the bar, census at infinity {}, non-finite at the guard {}", within, pixels, census[0], census[4]));
+    if (!control) {
+      const Targets untraced_targets = MakeTargets();
+      std::array<uint32_t, 5> untraced = {};
+      Dispatch(shader, frame, untraced_targets, false, &untraced, false);
+      const bool same = std::memcmp(motion.data(), ReadMotion(untraced_targets).data(), pixels * 8) == 0;
+      line("2 X24 at infinity, untraced", same && untraced == std::array<uint32_t, 5>{} && shader.census != UINT_MAX,
+           std::format("motion bit-equal: {}, census at infinity {}", same ? "yes" : "no", untraced[0]));
+    }
   }
 
   // 3. and 4.: points 2 units in front of the camera; last frame's camera 3 units forward (1 behind it), or 2 - 1e-5.

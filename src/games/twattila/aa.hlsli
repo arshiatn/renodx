@@ -6,8 +6,11 @@
 #ifndef SRC_GAMES_TWATTILA_AA_HLSLI_
 #define SRC_GAMES_TWATTILA_AA_HLSLI_
 
-// Anti-aliasing (anti_aliasing.hpp): the settings of its compute shaders, on the tone mapper's output (signed BT.709:
-// wide colours below 0; Attila's t00 writes it linear in the HDR modes, rrbi_ G0).
+// Anti-aliasing (anti_aliasing.hpp): the settings of its compute shaders. The upscalers run on the lit scene before the
+// tone mapper (linear BT.709, nothing below 0) where the game has that path, as NVIDIA asks (DLSS Programming Guide
+// 310.9.16 3.1: "before tone mapping", as close to the start of post processing as possible); SMAA, CMAA2 and TAA, and
+// the upscalers elsewhere, on the tone mapper's output (signed BT.709: wide colours below 0; Attila's t00 writes it
+// linear in the HDR modes, rrbi_ G0).
 cbuffer aa_settings : register(b0)
 {
   float4 g_aa_metrics;              // 1 / width, 1 / height, width, height (SMAA_RT_METRICS)
@@ -20,9 +23,10 @@ cbuffer aa_settings : register(b0)
   float g_cmaa2_simple_shape_blur;  // CMAA2's simple shape blurriness (its extra sharpness)
   float g_aa_frame_gamma;           // the frame's gamma (frame_gamma.hlsli TW_FRAME_GAMMA): 2.2 AaFrameGamma22; 1 AaFrameLinear; else 2.0
   float4 g_smaa_subsample_indices;  // SMAA T2x: this frame's sample (SMAA 1x: 0)
-  float4 g_dlaa_debug;              // DLAA's Debug View (anti_aliasing.hpp Settings debug_view): x the view, yz the input size;
-                                    // w the colour NVIDIA gets: 1 its square root (presets L and M, Ray
-                                    // Reconstruction), else linear
+  float4 g_dlaa_debug;              // DLAA's Debug View (anti_aliasing.hpp Settings debug_view): x the view (5: no view, the
+                                    // frame without an upscaler's result stretched to the display), yz the input size;
+                                    // w the colour the upscaler gets (upscaler_feed.hpp): 0 linear BT.2020, 1 its square
+                                    // root, 2 the scene's own light before the tone mapper (linear BT.709)
 }
 
 // TAA and SMAA T2x (aa_taa_*.cs): the cameras in the game's register layout (mul(float4(p, 1), m) as its shaders).
@@ -37,6 +41,8 @@ cbuffer aa_taa : register(b1)
   float g_taa_sharpening;                   // 0 none
   float2 g_taa_jitter;                      // this frame's: the scene moved by it, in pixels (x right, y down)
   float g_taa_object_motion;                // TAA Motion Vectors on Objects: 1 (t4-t6: what moved this frame)
+  float4 g_taa_census;                      // x 1: a traced frame (aa_dlaa_prepare's u3 counts its motion). Past the end of
+                                            // the hosts' buffers that stop before it: 0 (D3D11 reads 0 there)
 }
 
 // The passes that raise the tone mapper's output to the frame's gamma and take the root back (DLAA's prepare and
@@ -48,13 +54,19 @@ bool AaFrameGamma22()
   return g_aa_frame_gamma == 2.2f;
 }
 
-// The passes' colour linear, taken as it is: DLAA's prepare and finish on the lit scene before the tone mapper
-// (anti_aliasing.hpp Apply's scene_linear: Ray Reconstruction there); SMAA's edges (their root), CMAA2's, DLSS's, FSR's
-// and XeSS's passes on Attila's / Thrones' t00 in the HDR modes (Settings::linear_frame, aaf_ 11-26, aff_ 11-27). Ours:
-// the constant that carries the encoding says it, gamma 1 being linear.
+// The passes' colour linear, taken as it is: SMAA's edges (their root), CMAA2's, DLSS's, FSR's and XeSS's passes on
+// Attila's / Thrones' t00 in the HDR modes (Settings::linear_frame, aaf_ 11-26, aff_ 11-27). Ours: the constant that
+// carries the encoding says it, gamma 1 being linear.
 bool AaFrameLinear()
 {
   return g_aa_frame_gamma == 1.f;
+}
+
+// DLAA's prepare and finish on the lit scene before the tone mapper (upscaler_feed.hpp ColorStage::SCENE_LINEAR): its own
+// linear BT.709 light, no matrix (R11G11B10F holds nothing below 0; XeSS asks for BT.709 primaries).
+bool AaSceneLight()
+{
+  return g_dlaa_debug.w == 2.f;
 }
 
 float3 AaDecodeFrame22(float3 color)

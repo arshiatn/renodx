@@ -215,6 +215,7 @@ struct TaaConstants {
   float sharpening = 0.f;
   std::array<float, 2> jitter = {};
   float object_motion = 0.f;  // TAA Motion Vectors on Objects: 1
+  std::array<float, 4> census = {};  // x 1: a traced frame's motion census bound at aa_dlaa_prepare's u3
 };
 
 // camera_VS_PS's registers (16 bytes each): projection c5-c8, view_projection c9-c12, inv_projection c17-c20,
@@ -1320,8 +1321,10 @@ inline void UpscaleDepth(ID3D11DeviceContext* native, ID3D11DepthStencilView* vi
   depth->GetDesc(&desc);
   ID3D11ShaderResourceView* copy = CopyDepth(device.Get(), native, depth);
   if (copy == nullptr || desc.SampleDesc.Count != 1) return;
+  // The camera's jitter (y up) as it moved the picture (y down).
   const std::array<float, 4> share = {static_cast<float>(runtime.render_width) / static_cast<float>(desc.Width),
-                                      static_cast<float>(runtime.render_height) / static_cast<float>(desc.Height), 0.f, 0.f};
+                                      static_cast<float>(runtime.render_height) / static_cast<float>(desc.Height),
+                                      runtime.jitter[0], -runtime.jitter[1]};
   native->UpdateSubresource(objects.upscale_constants.Get(), 0, nullptr, share.data(), 0, 0);
   ComPtr<ID3DDeviceContextState> game_state;
   context1->SwapDeviceContextState(objects.upscale_state.Get(), game_state.GetAddressOf());
@@ -1399,6 +1402,8 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
   // ran.
   ID3D11ShaderResourceView* depth_view = nullptr;
   bool continued = false;
+  constexpr std::string_view MOTION_CENSUS = "motion census";
+  ComPtr<ID3D11UnorderedAccessView> motion_census;
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   // A camera's view = inverse projection x view-projection (the registers' matrices act on column vectors): its
@@ -1490,6 +1495,10 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
               << std::flush;
     }
     continued = joined && !measure.cut;
+    // A traced frame: the motion census (aa_dlaa_prepare's u3: five counts), read back at once into one trace line.
+    if (Upscales(method) && frame_trace::Tracing()) {
+      motion_census = CensusUav(device.Get(), 8, MOTION_CENSUS);
+    }
     const TaaConstants taa = {
         .view_projection = runtime.camera.view_projection,
         .inverse_view_projection = runtime.camera.inverse_view_projection,
@@ -1501,6 +1510,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
         // The camera's jitter (y up) as it moves the picture (y down).
         .jitter = {runtime.jitter[0], -runtime.jitter[1]},
         .object_motion = ((method == Method::TAA && runtime.settings.object_motion) ? 1.f : 0.f),
+        .census = {(motion_census ? 1.f : 0.f)},
     };
     native->UpdateSubresource(objects.taa_constants.Get(), 0, nullptr, &taa, 0, 0);
   }
@@ -1677,25 +1687,19 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       objects.uploaded = input_settings;
     }
     dlaa_bridge::BeforeSharedWrites(native);
-    // A traced frame: the motion census (aa_dlaa_prepare's u3: five counts), read back at once into one trace line.
-    constexpr std::string_view CENSUS = "motion census";
-    ComPtr<ID3D11UnorderedAccessView> census;
-    if (frame_trace::Tracing()) {
-      census = CensusUav(device.Get(), 8, CENSUS);
-    }
     bind(objects.dlaa_prepare.Get(),
          {frame_view, depth_view, object_motion_views.redrawn.Get(), object_motion_views.drawn_motion.Get(),
           object_motion_views.drawn_depth.Get()},
          {dlaa_bridge::bridge.color.uav.Get(), dlaa_bridge::bridge.depth.uav.Get(), dlaa_bridge::bridge.motion.uav.Get(),
-          census.Get()});
+          motion_census.Get()});
     native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
     bind(nullptr, {}, {});
-    if (census) {
-      if (const std::vector<uint32_t> counts = ReadCensus(native, census.Get(), CENSUS); counts.size() == 8) {
+    if (motion_census) {
+      if (const std::vector<uint32_t> counts = ReadCensus(native, motion_census.Get(), MOTION_CENSUS); counts.size() == 8) {
         frame_trace::Mark(std::format(
             "{} ({} x {} pixels): at infinity {}, behind last frame's camera {}, beyond FP16 {}, objects' non-finite {}, "
             "non-finite at the guard {}",
-            CENSUS, input_width, input_height, counts[0], counts[1], counts[2], counts[3], counts[4]));
+            MOTION_CENSUS, input_width, input_height, counts[0], counts[1], counts[2], counts[3], counts[4]));
       }
     }
     if (scaled) {
