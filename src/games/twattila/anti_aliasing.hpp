@@ -51,6 +51,7 @@
 #include "./smaa/AreaTex.h"
 #include "./smaa/SearchTex.h"
 #include "./texture_lod_bias.hpp"
+#include "./upscaler_feed.hpp"
 #include "./view_share.hpp"
 
 // Anti-aliasing (Experimental): SMAA 1x (smaa/SMAA.hlsl, MIT, Jimenez et al. 2013) or CMAA2 (cmaa2/CMAA2.hlsl, Apache
@@ -227,8 +228,6 @@ constexpr size_t INVERSE_VIEW_PROJECTION = 21;
 constexpr size_t TIME = 26;  // time_in_sec (.x)
 constexpr size_t SCREEN_SIZE = 27;
 constexpr size_t VIEWPORT = 29;
-constexpr uint32_t TAA_PHASES = 8;
-constexpr uint32_t RR_PHASES = 32;  // Ray Reconstruction: at least 32 (NVIDIA's DLSS-RR integration guide)
 
 // A main view camera.
 struct Camera {
@@ -426,15 +425,6 @@ static BoundScaled<reshade::api::rect> bound_scissors;
 // A camera buffer this thread mapped for writing, and where.
 static thread_local ID3D11Buffer* mapped_buffer = nullptr;
 static thread_local std::byte* mapped_data = nullptr;
-
-inline float Halton(uint32_t index, uint32_t base) {
-  float result = 0.f;
-  float fraction = 1.f / static_cast<float>(base);
-  for (; index > 0; index /= base, fraction /= static_cast<float>(base)) {
-    result += fraction * static_cast<float>(index % base);
-  }
-  return result;
-}
 
 // DLSS: a viewport or scissor length in the 3D span, the display's or a power-of-two fraction of it (half-size and
 // smaller passes), as the same fraction of the render size.
@@ -2229,15 +2219,13 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   frame_history::render_width.store(scaled ? runtime.render_width : 0u);
   frame_history::render_height.store(scaled ? runtime.render_height : 0u);
   if ((settings.method == Method::TAA || Upscales(settings.method)) && ran) {
-    // NVIDIA, AMD and Intel: 8 phases at native size, 8 / scale^2 below it. DLAA without Ray Reconstruction takes 32
-    // behind RENODX_TW_TEST_DLAA_PHASES (R-127: the harness's DLAA error at 4K 0.0598 with 32 vs 0.0671 with 8; how it
-    // looks in game is ATN's call, R-840), off by default.
+    // DLAA without Ray Reconstruction takes its 32 phases behind RENODX_TW_TEST_DLAA_PHASES (R-127: the harness's DLAA
+    // error at 4K 0.0598 with 32 vs 0.0671 with 8; how it looks in game is ATN's call, R-840), off by default.
     static const bool dlaa_phases_test = GetEnvironmentVariableW(L"RENODX_TW_TEST_DLAA_PHASES", nullptr, 0) != 0;
-    const bool many_phases = settings.method == Method::DLAA && (settings.ray_reconstruction || dlaa_phases_test);
-    const uint32_t least = (many_phases ? internal::RR_PHASES : internal::TAA_PHASES);
-    const uint32_t phases = (scaled ? std::max(least, static_cast<uint32_t>(std::ceil(8.f / (render_scale * render_scale)))) : least);
+    const uint32_t phases = frame_history::JitterPhases({display.texture.width, display.texture.height}, render,
+                                                        settings.method == Method::DLAA && (settings.ray_reconstruction || dlaa_phases_test));
     const auto phase = static_cast<uint32_t>(runtime.frame % phases) + 1;
-    runtime.jitter = {internal::Halton(phase, 2) - 0.5f, internal::Halton(phase, 3) - 0.5f};
+    runtime.jitter = {frame_history::Halton(phase, 2) - 0.5f, frame_history::Halton(phase, 3) - 0.5f};
   } else if (settings.method == Method::SMAA_T2X && ran) {
     runtime.jitter = ((runtime.frame & 1) == 0) ? std::array<float, 2>{0.25f, -0.25f} : std::array<float, 2>{-0.25f, 0.25f};
   } else {
