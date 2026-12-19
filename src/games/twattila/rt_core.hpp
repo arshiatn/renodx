@@ -1748,7 +1748,8 @@ struct ComputeState {
   ID3D11DeviceContext* native_;
 };
 
-// One dispatch with its views and constants (`constants`: up to 96 bytes).
+// One dispatch with its views and constants (`constants`: up to 96 bytes). They stay bound after it: the caller keeps the
+// game's bindings round it (ComputeState).
 inline void Dispatch(ID3D11DeviceContext* native, ID3D11ComputeShader* shader, std::array<ID3D11ShaderResourceView*, 2> views,
                      std::array<ID3D11UnorderedAccessView*, 2> uavs, const void* constants, UINT constant_bytes, UINT groups_x,
                      UINT groups_y) {
@@ -4587,9 +4588,14 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
         }
       }
       if (objects.surface_depth) {
-        internal::Dispatch(native, objects.positions_shader.Get(), {objects.surface_depth.Get(), nullptr},
-                           {bridge.rt_positions.uav.Get(), bridge.rt_sun.uav.Get()}, &runtime.positions, sizeof(runtime.positions),
-                           (runtime.positions.size[0] + 7) / 8, (runtime.positions.size[1] + 7) / 8);
+        {
+          // The game's bindings back before the guides read the positions and before the helper's signal (TraceReflections).
+          // Left bound as UAVs, the runtime unbinds the game's view of a resource bound again for input (D3D11.3 spec 5.3.9.4).
+          const internal::ComputeState kept(native);
+          internal::Dispatch(native, objects.positions_shader.Get(), {objects.surface_depth.Get(), nullptr},
+                             {bridge.rt_positions.uav.Get(), bridge.rt_sun.uav.Get()}, &runtime.positions, sizeof(runtime.positions),
+                             (runtime.positions.size[0] + 7) / 8, (runtime.positions.size[1] + 7) / 8);
+        }
         internal::host.rewrite_guides(native);
         runtime.water_traced = true;
       }
@@ -4614,6 +4620,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
           device->CreateComputeShader(internal::host.light_copy.data(), internal::host.light_copy.size(), nullptr, shader.GetAddressOf());
         }
         if (shader) {
+          const internal::ComputeState kept(native);
           const std::array<uint32_t, 4> traced_size = {runtime.traced_size[0], runtime.traced_size[1], 0, 0};
           internal::Dispatch(native, shader.Get(), {light_buffer, nullptr}, {bridge.rt_light.uav.Get(), nullptr}, traced_size.data(),
                              sizeof(traced_size), (traced_size[0] + 7) / 8, (traced_size[1] + 7) / 8);
