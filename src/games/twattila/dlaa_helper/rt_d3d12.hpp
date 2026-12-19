@@ -3990,6 +3990,29 @@ class RtScene12 {
     // n, as the addon's one setting sends both (the recordings ask 1). Unset: as recorded.
     std::optional<uint32_t> rays;
     if (!ReadWholeNumber("RENODX_TW_PLAY_RAYS", &rays, report)) return false;
+    // RENODX_TW_PLAY_AMBIENT=<metres>,<rays> (tests: NR11's truth, R-2354): every request's RT AO Range and Rays, as the
+    // addon's settings would send them. The trace clamps both, so a value it would change is refused. Unset: as recorded.
+    struct AmbientRays {
+      float range = 0.f;
+      uint32_t rays = 0;
+    };
+    std::optional<AmbientRays> ambient;
+    std::array<char, 32> ambient_value = {};
+    if (const DWORD length = GetEnvironmentVariableA("RENODX_TW_PLAY_AMBIENT", ambient_value.data(), static_cast<DWORD>(ambient_value.size()));
+        length != 0) {
+      const std::string_view text(ambient_value.data(), (length < ambient_value.size()) ? length : 0);
+      const char* const end = text.data() + text.size();
+      AmbientRays asked;
+      const auto [comma, range_error] = std::from_chars(text.data(), end, asked.range);
+      const bool range_read = range_error == std::errc() && comma != end && *comma == ',';
+      const auto [stop, rays_error] = std::from_chars(range_read ? (comma + 1) : end, end, asked.rays);
+      if (!range_read || rays_error != std::errc() || stop != end || !(asked.range >= 0.1f && asked.range <= AMBIENT_RANGE_MAX)
+          || asked.rays < 1 || asked.rays > 16) {
+        *report = std::format("RENODX_TW_PLAY_AMBIENT is not <0.1 to {} metres>,<1 to 16 rays>: '{}'", AMBIENT_RANGE_MAX, text);
+        return false;
+      }
+      ambient = asked;
+    }
     // RENODX_TW_PLAY_NEW_SCENE=<played frame> (tests: R-1564's proof): that frame's requests carry kept frames 1, as the
     // addon's first traced frame after a scene went (its meshes, kept instances and SHaRC's cache let go). Unset: as recorded.
     std::optional<uint32_t> new_scene_frame;
@@ -4028,6 +4051,12 @@ class RtScene12 {
     const bool hold_outputs =
         GetEnvironmentVariableW(L"RENODX_TW_PLAY_HOLD_OUTPUTS", hold_outputs_value.data(), static_cast<DWORD>(hold_outputs_value.size())) != 0
         && _wtoi(hold_outputs_value.data()) != 0;
+    // RENODX_TW_PLAY_HOLD_AMBIENT=1 (NR11's truth, R-2354): as RENODX_TW_PLAY_HOLD_OUTPUTS, but the trace request's
+    // `ambient` alone of every frame, the recorded ones too.
+    std::array<wchar_t, 16> hold_ambient_value = {};
+    const bool hold_ambient =
+        GetEnvironmentVariableW(L"RENODX_TW_PLAY_HOLD_AMBIENT", hold_ambient_value.data(), static_cast<DWORD>(hold_ambient_value.size())) != 0
+        && _wtoi(hold_ambient_value.data()) != 0;
     // RENODX_TW_PLAY_HOLD_LAST=1 (D-18 h6; with RENODX_TW_PLAY_OUTPUTS=1 and RENODX_TW_PLAY_HOLD above 0): only the
     // last held frame dumped, all its requests' outputs and its histories (the radiance cache's chunks included), named
     // <last + hold>; the recorded and the other held frames are not.
@@ -4040,6 +4069,12 @@ class RtScene12 {
     if (hold_outputs && (loops > 1 || !outputs)) {
       *report = std::format("RENODX_TW_PLAY_HOLD_OUTPUTS=1 needs RENODX_TW_PLAY_OUTPUTS=1 and no RENODX_TW_PLAY_LOOPS above 1 (loops {}, outputs {})", loops,
                             outputs ? 1 : 0);
+      return false;
+    }
+    if (hold_ambient && (hold_outputs || hold_last || loops > 1 || !outputs)) {
+      *report = std::format("RENODX_TW_PLAY_HOLD_AMBIENT=1 needs RENODX_TW_PLAY_OUTPUTS=1, no RENODX_TW_PLAY_HOLD_OUTPUTS, no "
+                            "RENODX_TW_PLAY_HOLD_LAST and no RENODX_TW_PLAY_LOOPS above 1 (outputs {}, hold outputs {}, hold last {}, loops {})",
+                            outputs ? 1 : 0, hold_outputs ? 1 : 0, hold_last ? 1 : 0, loops);
       return false;
     }
     if (hold_last && (hold_outputs || loops > 1 || hold == 0 || !outputs)) {
@@ -4076,13 +4111,14 @@ class RtScene12 {
     }
     if (hold_last) {
       RecordFrames(dump, last_frame + offset + hold, last_frame + offset + hold, false, true, offset);
-    } else if (hold_outputs) {
+    } else if (hold_outputs || hold_ambient) {
       RecordFrames(dump, first_frame + offset, last_frame + offset + hold, false, false, offset);
     } else {
       RecordFrames(dump, first_frame + offset, last_frame + offset, false, true, offset);
     }
     recording_.outputs = form;
     recording_.bounce_only = hold_outputs;
+    recording_.ambient_only = hold_ambient;
     const size_t last_frame_request = std::ranges::find(playback_.requests, last_frame, [](const PlaybackRequest& request) { return request.header.frame; })
                                       - playback_.requests.begin();
     uint32_t played = 0;
@@ -4124,6 +4160,14 @@ class RtScene12 {
               flags += std::format("; rays {} -> {}, path samples {} -> {}", recorded_rays, *rays, recorded_samples, *rays);
             }
           }
+          if (ambient.has_value()) {
+            const float recorded_range = std::exchange(block->rt_ambient_range, ambient->range);
+            const uint32_t recorded_ambient_rays = std::exchange(block->rt_ambient_rays, ambient->rays);
+            if (loop == 0) {
+              flags += std::format("; {}: AO range {} m -> {} m, AO rays {} -> {}", playback_.requests[index].path.filename().string(),
+                                   recorded_range, ambient->range, recorded_ambient_rays, ambient->rays);
+            }
+          }
           if (new_scene_frame == playback_.requests[index].header.frame + frame_offset + offset) {
             flags += std::format("; {} at frame {}: kept frames {} -> 1 (a new scene)", playback_.requests[index].path.filename().string(),
                                  *new_scene_frame, std::exchange(block->rt_kept_frames, 1u));
@@ -4150,13 +4194,18 @@ class RtScene12 {
         ((hold != 0 || hold_outputs)
              ? std::format(", the last frame held {} times{}", hold,
                            hold_outputs ? " (bounce outputs kept)" : (hold_last ? " (the last held one dumped)" : ""))
-             : std::string());
+             : std::string())
+        + (hold_ambient ? " (the trace's ambient alone kept)" : "");
     std::string offset_report = (offset_set ? std::format("; frame offset {}", offset) : std::string());
 #if defined(NOISE_SEED_TERM)
     // The harness refuses a seeded play whose line lacks it (a helper without the term plays one IGN for all seeds).
     if (noise_seed_ != 0) {
       offset_report += std::format("; noise seed {}", noise_seed_);
     }
+#endif
+#if defined(LAB_GRASS_AMBIENT_RANGE)
+    // NR11's truth refuses a play whose line lacks it (rt_scene.hlsli's GRASS_AMBIENT_RANGE, a lab helper's).
+    offset_report += std::format("; grass AO range {} m (LAB_GRASS_AMBIENT_RANGE)", LAB_GRASS_AMBIENT_RANGE);
 #endif
     *report = std::format("{}; {} requests played ({} passes{}){}{}: {}", loaded_report, played, loops, held_report, flags, offset_report,
                           FinishRecording());
@@ -15243,6 +15292,7 @@ class RtScene12 {
     std::vector<std::pair<std::string, uint64_t>> hashes;
     uint32_t name_shift = 0;  // the played frames' numbers past the recording's (a resident's dump, the player's offset)
     bool bounce_only = false;  // only the Light Bounce requests' outputs written (RENODX_TW_PLAY_HOLD_OUTPUTS)
+    bool ambient_only = false;  // only the trace requests' `ambient` written (RENODX_TW_PLAY_HOLD_AMBIENT)
     // CopyToReadback's room (the request thread's): the shared memory its read-backs stay under besides the budget
     // (RENODX_TW_TEST_RECORD_ROOM_MB), the times it waited for the writer and how long, the most shared memory in use and
     // the least RAM free with a new read-back (UINT64_MAX: none made).
@@ -16546,9 +16596,11 @@ class RtScene12 {
     }
     // RENODX_TW_PLAY_HOLD_OUTPUTS' filter: after the index (the bounce file stays _1_bounce) and the list (still submitted, so
     // the queue's fence values and the played picture stay as with all outputs); the trace's digest is still written.
-    const bool outputs_kept = !recording_.bounce_only || request == 2;
+    // RENODX_TW_PLAY_HOLD_AMBIENT's: the trace's file, its `ambient` alone.
+    const bool outputs_kept = (recording_.ambient_only ? (request == 1) : (!recording_.bounce_only || request == 2));
     for (const RecordedResource& resource : RecordedResources()) {
-      if (outputs_kept && (resource.written_by & (1u << request)) != 0 && *resource.member
+      if (outputs_kept && (!recording_.ambient_only || std::string_view(resource.name) == "ambient")
+          && (resource.written_by & (1u << request)) != 0 && *resource.member
           && (resource.output || (recording_.histories && frame == recording_.last))) {
         // The shared outputs alone: a history (the last frame's) is the helper's own layout, whole as state.bin's.
         const auto [rows, columns] = (resource.output ? crop(resource.member->Get()) : std::array<uint32_t, 2>{});
