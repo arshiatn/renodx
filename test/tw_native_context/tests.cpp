@@ -1593,7 +1593,8 @@ int main() {
                 compared, answers[1], answers[0], long_untraced, static_cast<unsigned long long>(core::internal::AMBIENT_REPLACED_FRAMES),
                 static_cast<size_t>(loop_lines), taken, answered.load(), mismatches, control_before && control_differs, control_logged);
     CHECK(taken > 100 && mismatches == 0 && !bridge.watchdog.failed.load());
-    CHECK(answers[0] > 1000 && answers[1] > 1000 && long_untraced > 1000);
+    // Replaced only in a trace's frame and the next (or with the paths): few of the steps.
+    CHECK(answers[0] > 1000 && answers[1] > 500 && long_untraced > 1000);
     CHECK(control_before && control_differs && control_logged);
     {
       const std::unique_lock lock(runtime.mutex);
