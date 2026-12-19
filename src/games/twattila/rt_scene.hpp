@@ -287,6 +287,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
 // Softer Water Reflections' least roughness on water (Attila's guides give it 0.03, Warhammer III's 0.01): past the helper's
 // mirrors (ReflectPixel: under 0.05, one ray, no history, no filter), so Samples, the history and the 3 x 3 filter take it.
 constexpr float WATER_SOFT_ROUGHNESS = 0.06f;
+// The helper keeps a lobe guide's values below the lobes' least linear roughness, sqrt(0.0064), as written
+// (rr_specular.hlsli ReflectRoughnessOf): water's raw roughness must stay below it, or the helper decodes it as a lobe's.
+static_assert(WATER_SOFT_ROUGHNESS < 0.08f);
 
 // What the anti-aliasing's bridge makes for these settings: the ray tracing textures, the G-buffer guides (the paths read
 // them) and the reflections' textures.

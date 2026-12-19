@@ -4821,6 +4821,8 @@ bool AttachAddon() {
     host.flushes_unit_captures = twattila::graphics_hooks::PacksHooked;
   }
   host.scene_release = true;
+  // aa_rr_guides' roughness: the traced lobe's linear roughness (R-2033).
+  host.lobe_roughness_guide = true;
   // Giza's pyramid in the packs: the campaign map's model (settlements\wonders\pyramide_wonder) 6.22 units tall and 7.91
   // wide, the battle's (buildings\pyramid, true to the real one) 147 m and 221 m: 0.042 and 0.036 units a metre (the
   // models' own sizes; their placed scale not yet read from a campaign frame). motion.hlsli's PlacementScale takes about
