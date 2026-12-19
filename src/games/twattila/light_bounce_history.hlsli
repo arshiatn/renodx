@@ -23,6 +23,8 @@ float4 BounceHistory(float3 view_position, bool directional, out float4 sh, out 
   const float2 coordinate = (previous.xy - 0.5f) / LB.scale;
   const int2 base = int2(floor(coordinate));
   const float2 blend = coordinate - base;
+  // [OURS: 3% and 2% more a render pixel of the texel's size: a distance test that grows with the texel, whose surface
+  // spans more depth; SVGF also tests the last frame's normal, which is not kept.]
   const float tolerance = (0.02999902f + 0.02f * LB.scale) * previous.z;
   float4 sum = 0.f;
   // Summed apart and written once at the end: the out parameters updated in the loop moved Tales of Arise's prepare

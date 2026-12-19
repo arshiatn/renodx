@@ -34,7 +34,7 @@ float3 RtLocalLightAt(float3 world) {
 }
 
 // The traced light nearest a drawn one stands for it within this distance (metres): the traced positions are a few
-// frames old (a carried torch moves; within 1 cm only, its shadow went).
+// frames old. [OURS: 0.25 m: a carried torch moves that far in them; within 1 cm only, its shadow went.]
 static const float RT_LIGHT_MATCH_DISTANCE = 0.25f;
 
 // Whether the rays trace the light at `light_position` at a render pixel (nothing bound: no), and then its share reaching

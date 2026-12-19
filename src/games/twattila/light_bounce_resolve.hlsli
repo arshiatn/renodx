@@ -6,11 +6,14 @@
 // Light Bounce (Experimental), the resolve (light_bounce.hpp): this frame's trace (t40) and the last frames' bounce at
 // this point (light_bounce_history.hlsli, t41: moved with the camera, kept where it was the same surface), the history
 // held within this frame's neighbourhood: the 3 x 3 traced texels of the same surface give a mean and a spread per
-// channel, and the history is clamped to mean +- 1.5 x spread, at least 10% of the mean (variance clipping, Salvi 2016;
-// with fewer than 5 of the same surface only the distance check; as SVGF's temporal step,
-// Schied et al. 2017), so a soldier walking by leaves no trail although only the camera's motion is known. The history's
-// frames counted (t48 last frame's, SV_Target1 this one's; as SVGF's history length): a newly seen spot averages its
-// first frames evenly, then at most LB.history of the history. Into the history (and, without the denoiser, what the
+// channel, and the history is clamped to mean +- 1.5 x spread, at least 10% of the mean [REF: variance clipping, Salvi
+// 2016], so a soldier walking by leaves no trail although only the camera's motion is known. [OURS: Salvi gives mean +- k
+// spreads, no k: 1.5, since a few rays' noise in 9 texels underestimates their spread; the 10% floor, since a flat light
+// has none and would hold the history to this frame's noise; under 5 texels of the same surface no clamp, their spread
+// says nothing; the same surface by distance within 5%, as the history's own test is.] The history's frames
+// counted (t48 last frame's, SV_Target1 this one's): a newly seen spot averages its first frames evenly (1 / N, N at most
+// 32), then at most LB.history of the history, 0.95 [REF: SVGF, Schied et al. 2017, as Falcor's sample has it:
+// SVGFReproject.ps.slang:216, :221, SVGFPass.h:76 alpha 0.05]. Into the history (and, without the denoiser, what the
 // apply reads). Directional Light Bounce (LB.directional, bitmask_sh.hlsli): the trace's (g, w) and zonal amplitude
 // (t56-t57) and the history's (t58-t59) blended with the bounce's weights into SV_Target2-3, the history's scaled as its
 // light was clipped and its g held within the 3 x 3's own (rvs_ S5), then w pinned at the texel's normal last, after
@@ -98,13 +101,14 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
     // hold the history to this frame's noise).
     const float3 width = (count >= 5.f) ? max(1.5f * spread, 0.1f * mean) : 1e30f;
     const float3 held = clamp(history.rgb, mean - width, mean + width);
-    // Partly the same surface: fewer frames trusted.
+    // [OURS: partly the same surface, fewer frames trusted: SVGF's test is per tap too, but it keeps the whole count.]
     const float trusted = frames * saturate(2.f * history.a);
     const float kept = min(trusted / (trusted + 1.f), LB.history);
     o0.rgb = lerp(traced.rgb, held, kept);
     o1 = min(trusted + 1.f, 32.f);
     // Directional: the history's direction and zonal amplitude as its light was clipped (at most 4 x), its g then held
-    // within the 3 x 3's: per component mean +- 1.5 x spread, at least 10% of the mean light's luminance.
+    // within the 3 x 3's: per component mean +- 1.5 x spread, at least 10% of the mean light's luminance. [OURS: no paper
+    // clips a spherical harmonic's amplitude; scaled and held alike, the direction stays in step with the light.]
     [branch]
     if (directional) {
       const float history_y = dot(history.rgb, BITMASK_SH_LUMINANCE);

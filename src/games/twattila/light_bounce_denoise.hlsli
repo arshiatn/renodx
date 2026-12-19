@@ -6,7 +6,9 @@
 // Light Bounce (Experimental), the denoiser (light_bounce.hpp; the 16-tap edge-aware idea of three-gtvbao's denoiser,
 // written here): 16 texels on a disk of 2.5 texels around this one (a golden-angle spiral, turned every frame with
 // history), each weighted by its distance, by how far it lies from this texel's plane and by how alike its normal is,
-// so the bounce smooths along surfaces and never across edges. Into the texture the apply reads (the history keeps the
+// so the bounce smooths along surfaces and never across edges. [OURS: the disk and its weights (16 taps, 2.5 texels, 2% off
+// the plane, the normals' cosine to the 8th power): three-gtvbao gives the idea, no numbers for a trace below full size;
+// NRD is the official denoiser and takes its place where it runs.] Into the texture the apply reads (the history keeps the
 // resolve's). Directional Light Bounce (LB.directional, bitmask_sh.hlsli): the resolve's (g, w) and zonal amplitude
 // (t56-t57) with the same weights into SV_Target1-2, w pinned at this texel's normal last; each tap's light first moved
 // LB.transport of the way toward its own value at this texel's normal (0: the blur of the light across normals, unbiased

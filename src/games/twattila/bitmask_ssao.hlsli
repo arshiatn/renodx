@@ -59,8 +59,8 @@ cbuffer ao_sky_lighting : register(b12)
 // The cube's luminance toward view-space direction `direction` (unit): to world by the transpose of the camera's view
 // rotation (BounceViewNormal's inverse, light_bounce.hlsli; here, as `view` is the view vector inside
 // BitmaskAmbientOcclusion), the faces by its squares as the paths' sky (dlaa_helper/rt_path.hlsli AmbientCube, OURS D4:
-// the game keeps no sky radiance), without the game's (1, 4, 1) normal stretch. OURS (D2): its luminance only (the AO
-// texture holds one value).
+// the game keeps no sky radiance), without the game's (1, 4, 1) normal stretch. [OURS (D2): its luminance only: the AO
+// texture holds one value.]
 float AoSkyLuminance(float3 direction)
 {
   const float3 world = mul((float3x3)view, direction);
@@ -246,8 +246,8 @@ float4 BitmaskAmbientOcclusion(float4 v0)
   const float radius_pixels = min(radius_uv.x * g_AOResolution.x, radius_uv.y * g_AOResolution.y);
   float value = 1.f;
 #if defined(GTVB_UNIFIED)
-  // OURS (sec. 3.2): the AO texel on the GI's lattice point records for that GI texel, in the GI's traced Checkerboard
-  // blocks (light_bounce_trace.hlsli's parity).
+  // [OURS (sec. 3.2): the AO texel on the GI's lattice point records for that GI texel, in the GI's traced Checkerboard
+  // blocks (light_bounce_trace.hlsli's parity): no source shares one march between an AO and a GI of two sizes.]
   const uint2 ao_texel = uint2(v0.xy);
   const uint2 gi_texel = uint2(round(float2(ao_texel) / SI.gtvb_ratio));
   const bool receiver_lane = SI.gtvb_ratio >= 1.f && all(uint2(round(float2(gi_texel) * SI.gtvb_ratio)) == ao_texel)
@@ -448,8 +448,8 @@ float4 BitmaskAmbientOcclusion(float4 v0)
           [branch]
           if (gi_sample) {
             // Salm's GT-VBGI (lfdBWn) / the paper's Algorithm 1: a sample's light counts for the sectors it is the first
-            // to cover. OURS: recorded as where its light sits (its level-0 GI texel and the GI's level for its screen
-            // distance, light_bounce_trace.hlsli's read; S10), summed by the GI pass once the light exists.
+            // to cover. [OURS: recorded as where its light sits (its level-0 GI texel and the GI's level for its screen
+            // distance, light_bounce_trace.hlsli's read; S10), summed by the GI pass: the light exists only after this pass.]
             const uint fresh = covered & ~gi_occluded;
             gi_occluded |= covered;
             [branch]
@@ -470,8 +470,8 @@ float4 BitmaskAmbientOcclusion(float4 v0)
         }
       }
 #if defined(GTVB_UNIFIED)
-      // OURS: the slice's state for the GI pass's tail (its frame, the GI's mask, both occluders: Ottosson's auto
-      // thickness goes on across the two passes).
+      // [OURS: the slice's state for the GI pass's tail (its frame, the GI's mask, both occluders): Ottosson's auto
+      // thickness goes on across the two passes.]
       [branch]
       if (record_lane) {
         const uint cap = (uint)SI.gtvb_record_cap;
@@ -486,9 +486,9 @@ float4 BitmaskAmbientOcclusion(float4 v0)
       // Sky Light Through Openings: the paper's sec. 3.2 (the ambient of each sub-region x its open share) as SSRT3's
       // SSRTCS.compute (fixed sub-arcs, one direction each). 4 sub-arcs equal in angle across the hemisphere around
       // the projected normal; a sector belongs to the one holding its centre's share ((j + 0.5 - jitter) / 32:
-      // BitmaskSectors' edges), so the 4 masks split the 32 sectors. OURS (D3): equal in angle, not SSRT3's equal
-      // sector groups (its direction formula is for sectors uniform in cosine; ours are equal in share with the view
-      // vector as the pole).
+      // BitmaskSectors' edges), so the 4 masks split the 32 sectors. [OURS (D3): equal in angle, not SSRT3's equal
+      // sector groups: its direction formula is for sectors uniform in cosine, these are equal in share with the view
+      // vector as the pole.]
       const float sky_pole = saturate((-slice_info.normal_angle + 0.5f * BITMASK_PI) / BITMASK_PI);
       uint sky_below = 0u;
       // Sub-arc 0's middle, pi x (0.5 / 4 - 0.5) from the projected normal, then pi / 4 further each.
@@ -518,9 +518,10 @@ float4 BitmaskAmbientOcclusion(float4 v0)
 #endif
     }
 #if defined(AO_SKY)
-    // OURS (D1, D6): the open sectors' share weighted by the sky's luminance toward each, a ratio of sums over the
-    // slices in place of V (the game's ambient where everything is open; one colour: V). 1 - closed / all, not open /
-    // all: the same in exact arithmetic, and all open is 1 exactly (a GPU's x / x need not be). A black cube: V.
+    // [OURS (D1, D6): the open sectors' share weighted by the sky's luminance toward each, a ratio of sums over the
+    // slices in place of V: the light multiplies the game's whole ambient by it, so it must be 1 where everything is open
+    // (one colour: V).] 1 - closed / all, not open / all: the same in exact arithmetic, and all open is 1 exactly (a
+    // GPU's x / x need not be). A black cube: V.
     const float sky_open = (sky_all > 0.f) ? (1.f - sky_closed / sky_all) : (visibility / slices);
     value = exp2(log2(max(sky_open, 1.0001493e-4f)) * SI.ssao_strength);
 #else
@@ -635,10 +636,10 @@ float4 BitmaskDenoise(float4 v0)
 // within 0.2 of this frame's (not free: old shading lingered there; WARP: 0.1 tripled the worst outline flicker at one
 // direction, 0.2 doubles it, 0.3 none). Into the next history: the result, its distance
 // and the count.
-// The numbers are ours (Salvi 2016 and SVGF give the method, not these; no reference test, so they change the picture
-// untested): 1.5 x spread and its 0.05 floor, a looser hold than 1 x so a few rays' noise in the 3 x 3 does not set it
-// (the floor where the spread is near 0); 5% for the same surface; 95% history, about 20 frames (SVGF's alpha 0.2 keeps
-// 80%: ours longer for a steadier AO); the count stops at 32, a bound only (from 19 frames the weight is at 0.95).
+// 95% history and the count to 32 are SVGF's sample's (Falcor SVGFPass.h:76 alpha 0.05, SVGFReproject.ps.slang:216, :221).
+// [OURS: 1.5 x spread and its 0.05 floor (Salvi gives mean +- k spreads, no k): a looser hold than 1 x, so a few rays' noise
+// in the 3 x 3 does not set it, the floor where the spread is near 0; 5% for the same surface. No reference test yet: the
+// comparison with the path-traced truth (AO_TEST_ARM's arms) decides between these and NVIDIA's.]
 float4 BitmaskResolve(float4 v0)
 {
   const int2 texel = int2(v0.xy);
@@ -711,9 +712,10 @@ float4 BitmaskResolve(float4 v0)
   return float4(value, current.y, min(frames + 1.f, 32.f), 0.f);
 }
 
-// The Denoiser, ours (not XeGTAO's: XeGTAO_Denoise is a 3 x 3 kernel on packed depth edges): the 5 x 5 results around
-// this one (t40), each by its distance (binomial weights) and only where its distance from the camera is within 3% of
-// this one's (no blending across edges; no edges texture to pack). The result and its distance.
+// The Denoiser: the 5 x 5 results around this one (t40), each by its distance (binomial weights) and only where its
+// distance from the camera is within 3% of this one's (no blending across edges). The result and its distance. [OURS:
+// GTAO's is a 4 x 4 with equal weights, XeGTAO's a 3 x 3 on packed depth edges, which this pass does not write; the
+// comparison with the path-traced truth (AO_TEST_ARM's arms) decides between this and GTAO's.]
 float4 BitmaskDenoise(float4 v0)
 {
   const int2 texel = int2(v0.xy);

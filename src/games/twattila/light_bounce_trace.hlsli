@@ -109,7 +109,8 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
       [loop]
       for (uint step = 0; step < steps && occluded != 0xFFFFFFFFu; ++step) {
         float t = (step + frac(noises.y + 0.618034f * (step + slice * steps))) / steps;
-        // Denser near the texel; at least one texel away (the texel itself is no source).
+        // Denser near the texel (t x t: XeGTAO.hlsli:427 and the bitmask's paper); at least one texel away (the texel
+        // itself is no source).
         t = max(t * t, 1.f / radius_texels);
         const float2 offset = step_texels * t;
         const uint level = BitmaskSampleLevel(length(offset), max(prepared_levels, 1u) - 1u);

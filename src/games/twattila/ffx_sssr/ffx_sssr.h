@@ -132,11 +132,11 @@ float3 FFX_SSSR_HierarchicalRaymarch(float3 origin, float3 direction, bool is_mi
 #ifdef FFX_SSSR_CONTROL_CAP_ENDED_HITS
     valid_hit = (i <= max_traversal_intersections);
 #else
-    // RenoDX modified: AMD's (i <= max_traversal_intersections) is always true, so a ray that ran out of steps handed its
-    // mid-air point to the caller as a hit (ValidateHit's thickness then took some: false reflections). The loop found an
-    // intersection only when it went below the most detailed mip; with wave ops a low-occupancy exit is now a miss too.
-    // ours: test/tw_sssr_hits (step cap 8: cap-ended rays with confidence > 0, none after); FFX_SSSR_CONTROL_CAP_ENDED_HITS
-    // is AMD's line (the test's control).
+    // RenoDX modified [OURS: AMD's (i <= max_traversal_intersections) is always true, so a ray that ran out of steps handed
+    // its mid-air point to the caller as a hit (ValidateHit's thickness then took some: false reflections)]. The loop found
+    // an intersection only when it went below the most detailed mip; with wave ops a low-occupancy exit is now a miss too.
+    // test/tw_sssr_hits (step cap 8: cap-ended rays with confidence > 0, none after); FFX_SSSR_CONTROL_CAP_ENDED_HITS is
+    // AMD's line (the test's control).
     valid_hit = (current_mip < most_detailed_mip);
 #endif
 
@@ -182,7 +182,7 @@ float FFX_SSSR_ValidateHit(float3 hit, float2 uv, float3 world_space_ray_directi
     float3 view_space_hit = FFX_SSSR_ScreenSpaceToViewSpace(hit);
     float distance = length(view_space_surface - view_space_hit);
 
-    // RenoDX: no fade near the screen's borders (FidelityFX's 5%): water's reflections stopped short of its sides.
+    // RenoDX [OURS: no fade near the screen's borders (FidelityFX's 5%): water's reflections stopped short of its sides].
 
     // We accept all hits that are within a reasonable minimum distance below the surface.
     // Add constant in linear space to avoid growing of the reflections toward the reflected objects.
