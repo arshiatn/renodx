@@ -9,7 +9,9 @@
 // 5. A cut-out texture let go (N12): a new texture at its address is not cut out (before: it was); CONTROL: the noted one
 //    is, and not after a loading screen.
 // 6. The rows (N4, NR5, N3 of the joined review): Sprite Soldier and Far Tree Shadows on by default where tested, their
-//    saved zeros cleared once; CONTROL: off where not tested. Check AO Guides only with a host that writes the guides.
+//    zeros saved under the default off cleared once, a saved On kept; CONTROLS: off where not tested, a saved On kept there
+//    (RT/PT writes it), and a saved Off kept where the default was on already (before: both gone in every game). Check AO
+//    Guides only with a host that writes the guides.
 // 7. The Light Bounce's passes (sh_s1a R1): kept over a new size, made again with Directional Light Bounce.
 // 8. The rays' AO (ATN: in place of the game's): the pass's target is the rays', not the product, also the frame after a
 //    trace; two frames after it the game's AO stays and AmbientReplacedNow is false (before: 30 frames without any AO).
@@ -377,7 +379,8 @@ int main() {
 
   // 6. The rows.
   {
-    const auto rows = [](page::Bindings bindings) {
+    // `on_already`: a host that raises the rows' defaults before the page (Warhammer III).
+    const auto rows = [](page::Bindings bindings, bool on_already = false) {
       static twattila::feature_settings::AaSliders aa = {};
       static twattila::feature_settings::SssSliders shadows = {};
       static core::Sliders rt = {};
@@ -395,6 +398,7 @@ int main() {
       bindings.light_bounce_strength = &strength;
       bindings.ssr_hierarchical = &hierarchical;
       bindings.every_row = false;
+      if (on_already) page::SetRaysPresetDefaults(&settings);
       page::Apply(&settings, bindings);
       return settings;
     };
@@ -416,6 +420,22 @@ int main() {
     std::printf("6 Sprite Soldier / Far Tree Shadows' default: %g / %g tested, %g / %g not; the old zeros %s once, a later one %s\n", defaults[0],
                 defaults[1], defaults[2], defaults[3], cleared ? "cleared" : "LEFT", kept ? "kept" : "CLEARED");
     CHECK(defaults == (std::array{1.f, 1.f, 0.f, 0.f}) && cleared && kept);
+
+    // A player's choice: each case a game of its own (nothing of the page's in its ini yet), both rows saved as `saved`.
+    // Which of the two are still there after the page: the sprites' (1) and the far trees' (2).
+    const auto rows_kept = [&](const char* saved, page::Bindings bindings, bool on_already) {
+      config.clear();
+      for (const char* key : {"RayTracedSpriteShadows", "RayTracedFarTreeShadows"}) config[{preset, key}] = saved;
+      rows(bindings, on_already);
+      return (config.contains({preset, "RayTracedSpriteShadows"}) ? 1 : 0) + (config.contains({preset, "RayTracedFarTreeShadows"}) ? 2 : 0);
+    };
+    const std::array choices = {rows_kept("1", {.far_cards_tested = false}, false), rows_kept("0", {}, true), rows_kept("1", {}, false),
+                                rows_kept("0", {.sprites_tested = false}, false), rows_kept("0", {}, false)};
+    std::printf("6 saved rows kept (1 sprites, 2 far trees): On where not tested %d, Off where the default was on already %d, On where tested %d; "
+                "Off with the sprites not tested %d, Off where tested %d\n",
+                choices[0], choices[1], choices[2], choices[3], choices[4]);
+    CHECK(choices == (std::array{3, 3, 3, 1, 0}));
+    config.clear();
 
     core::Sliders sliders;
     twattila::feature_settings::AaSliders aa = {};
