@@ -152,8 +152,9 @@ class ProxyFrameGeneration12 {
     return true;
   }
 
-  // The addon's frame, HUD-less image, depth and motion (handles still open) and fence; false: not all could be opened.
-  bool Open(const dlaa_bridge::Shared& shared) {
+  // The addon's frame, HUD-less image, depth and motion (handles still open) and fence, its bridge version; false: not all
+  // could be opened.
+  bool Open(const dlaa_bridge::Shared& shared, uint32_t version) {
     Close();
     if (!device_) return false;
     const auto open = [&](uint64_t handle, REFIID id, void** object) {
@@ -161,6 +162,8 @@ class ProxyFrameGeneration12 {
     };
     if (!open(shared.fg_frame, IID_PPV_ARGS(frame_.GetAddressOf())) || !open(shared.fg_hudless, IID_PPV_ARGS(hudless_.GetAddressOf()))
         || !open(shared.depth, IID_PPV_ARGS(depth_.GetAddressOf())) || !open(shared.motion, IID_PPV_ARGS(motion_.GetAddressOf()))
+        || (version >= dlaa_bridge::NEXT_VERSION && shared.fg_motion != 0
+            && !open(shared.fg_motion, IID_PPV_ARGS(own_motion_.GetAddressOf())))
         || !open(shared.fence, IID_PPV_ARGS(fence_.GetAddressOf()))) {
       Close();
       // The addon stops asking: the game's own image shows, not the window's last frame.
@@ -200,6 +203,7 @@ class ProxyFrameGeneration12 {
     hudless_copy_.Reset();
     depth_.Reset();
     motion_.Reset();
+    own_motion_.Reset();
     fence_.Reset();
   }
 
@@ -305,6 +309,7 @@ class ProxyFrameGeneration12 {
     }
     const bool inputs = shared->fg_inputs != 0 && shared->width != 0 && shared->height != 0;
     const bool hudless_valid = inputs && shared->fg_hudless_valid != 0;
+    ID3D12Resource* motion = ((own_motion_ && shared->fg_motion_written != 0) ? own_motion_.Get() : motion_.Get());
     const bool reset = shared->reset != 0 || std::exchange(after_hidden_, false);
     const auto now = std::chrono::steady_clock::now();
     const float frame_ms = (last_time_ == std::chrono::steady_clock::time_point{} ? 16.699656f : std::chrono::duration<float, std::milli>(now - last_time_).count());
@@ -324,7 +329,7 @@ class ProxyFrameGeneration12 {
     transition(target.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
     if (inputs) {
       transition(depth_.Get(), D3D12_RESOURCE_STATE_COMMON, input_state);
-      transition(motion_.Get(), D3D12_RESOURCE_STATE_COMMON, input_state);
+      transition(motion, D3D12_RESOURCE_STATE_COMMON, input_state);
     }
     if (hudless_copy_) transition(hudless_copy_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     slot.list->ResourceBarrier(barrier_count, barriers.data());
@@ -371,7 +376,7 @@ class ProxyFrameGeneration12 {
             // depths: ffx_frameinterpolation.cpp:858).
             .viewSpaceToMetersFactor = metres_per_unit,
             .depth = ffxApiGetResourceDX12(depth_.Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
-            .motionVectors = ffxApiGetResourceDX12(motion_.Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
+            .motionVectors = ffxApiGetResourceDX12(motion, FFX_API_RESOURCE_STATE_COMPUTE_READ),
         };
         std::copy_n(camera, 3, prepare.cameraPosition);
         std::copy_n(camera + 3, 3, prepare.cameraRight);
@@ -399,7 +404,7 @@ class ProxyFrameGeneration12 {
           }
         };
         tag(XEFG_SWAPCHAIN_RES_DEPTH, depth_.Get(), shared->width, shared->height);
-        tag(XEFG_SWAPCHAIN_RES_MOTION_VECTOR, motion_.Get(), shared->width, shared->height);
+        tag(XEFG_SWAPCHAIN_RES_MOTION_VECTOR, motion, shared->width, shared->height);
         if (hudless_valid) tag(XEFG_SWAPCHAIN_RES_HUDLESS_COLOR, hudless_.Get(), width_, height_);
         // The view from the camera's matrices (row vectors): view x projection x inverse projection.
         const auto inverse_projection = InverseMatrix(shared->fg_view_to_clip);
@@ -753,6 +758,7 @@ class ProxyFrameGeneration12 {
   ComPtr<ID3D12Resource> hudless_copy_;
   ComPtr<ID3D12Resource> depth_;
   ComPtr<ID3D12Resource> motion_;
+  ComPtr<ID3D12Resource> own_motion_;  // Shared::fg_motion (null: none)
   ComPtr<ID3D12Fence> fence_;
   UINT width_ = 0;
   UINT height_ = 0;
