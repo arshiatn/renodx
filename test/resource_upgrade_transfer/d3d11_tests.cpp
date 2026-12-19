@@ -1,0 +1,807 @@
+// The application's copy of an upgraded texture into an 8- or 10-bit one on D3D11 (a screenshot or thumbnail read on the CPU).
+// utils' own handlers run as ReShade calls them (a false answer: the application's copy runs) on a WARP device. ReShade
+// itself stays out: it skips the Microsoft Basic Render Driver. Each read-back is held against the same picture drawn
+// into a texture of the original format and read back without utils. Exit code 0 when every check holds.
+
+#include <windows.h>
+
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "src/utils/resource_upgrade.hpp"
+#include "test/tw_particle_history/mock_reshade.hpp"
+
+static std::vector<std::string> warnings;
+static std::vector<void*> present_callbacks;
+
+// The ReShade exports the utilities call (no ReShade in this process).
+extern "C" {
+__declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
+__declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
+__declspec(dllexport) void ReShadeLogMessage(void*, int level, const char* message) {
+  std::printf("  log: %s\n", message);
+  if (level == static_cast<int>(reshade::log::level::warning)) {
+    warnings.emplace_back(message);
+  }
+}
+__declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
+__declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char*, const char*, const char*) {}
+__declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event event, void* callback) {
+  if (event == reshade::addon_event::present) {
+    present_callbacks.push_back(callback);
+  }
+}
+__declspec(dllexport) void ReShadeRegisterEventForAddon(void*, reshade::addon_event event, void* callback) { ReShadeRegisterEvent(event, callback); }
+__declspec(dllexport) void ReShadeUnregisterEvent(reshade::addon_event, void*) {}
+__declspec(dllexport) void ReShadeUnregisterEventForAddon(void*, reshade::addon_event, void*) {}
+}
+
+namespace {
+
+namespace resource = renodx::utils::resource;
+using Microsoft::WRL::ComPtr;
+
+constexpr UINT WIDTH = 64u;
+constexpr UINT HEIGHT = 48u;
+constexpr uint8_t SENTINEL = 0xCD;
+// The region copy: this box of the source, its corner at this texel of the destination.
+constexpr D3D11_BOX REGION = {.left = 32u, .top = 4u, .front = 0u, .right = 64u, .bottom = 36u, .back = 1u};
+constexpr UINT REGION_X = 20u;
+constexpr UINT REGION_Y = 10u;
+
+constexpr char SHADERS[] = R"(
+float4 FullScreen(uint id : SV_VertexID) : SV_POSITION {
+  return float4(float2((id << 1) & 2, id & 2) * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+// Below 0, inside and above 1.
+float4 Picture(float4 position : SV_POSITION) : SV_TARGET {
+  float2 uv = position.xy / float2(64, 48);
+  return float4(uv.x * 1.6 - 0.3, uv.y * 1.3 - 0.1, uv.x * uv.y * 2, 1 - uv.x);
+}
+// Only bound, never drawn with.
+float4 Vertex(uint id : SV_VertexID) : SV_POSITION { return id; }
+float4 Pixel() : SV_TARGET { return 1; }
+struct Point { float4 position : SV_POSITION; };
+struct Patch { float edges[3] : SV_TessFactor; float inside : SV_InsideTessFactor; };
+Patch Constants(InputPatch<Point, 3> points) { Patch patch = (Patch)1; return patch; }
+[domain("tri")] [partitioning("integer")] [outputtopology("triangle_cw")] [outputcontrolpoints(3)] [patchconstantfunc("Constants")]
+Point Hull(InputPatch<Point, 3> points, uint id : SV_OutputControlPointID) { return points[id]; }
+[domain("tri")]
+Point Domain(Patch patch, float3 weights : SV_DomainLocation, const OutputPatch<Point, 3> points) { return points[0]; }
+[maxvertexcount(3)]
+void Geometry(triangle Point input[3], inout TriangleStream<Point> output) { output.Append(input[0]); }
+)";
+
+void Require(HRESULT result, const char* what) {
+  if (FAILED(result)) throw std::runtime_error(what);
+}
+
+struct Device : mock::Device {
+  std::map<std::array<uint8_t, 16>, uint64_t> private_data;
+
+  static std::array<uint8_t, 16> Key(const uint8_t guid[16]) {
+    std::array<uint8_t, 16> key = {};
+    std::copy_n(guid, key.size(), key.begin());
+    return key;
+  }
+  void get_private_data(const uint8_t guid[16], uint64_t* data) const override {
+    const auto it = private_data.find(Key(guid));
+    *data = (it == private_data.end() ? 0u : it->second);
+  }
+  void set_private_data(const uint8_t guid[16], const uint64_t data) override { private_data[Key(guid)] = data; }
+};
+
+// The two copies as ReShade's D3D11 command list does them, their sources kept.
+struct CommandList : mock::CommandList {
+  std::vector<uint64_t> copy_sources;
+
+  void copy_resource(reshade::api::resource source, reshade::api::resource dest) override {
+    copy_sources.push_back(source.handle);
+    native->CopyResource(reinterpret_cast<ID3D11Resource*>(dest.handle), reinterpret_cast<ID3D11Resource*>(source.handle));
+  }
+  void copy_texture_region(
+      reshade::api::resource source, uint32_t source_subresource, const reshade::api::subresource_box* source_box,
+      reshade::api::resource dest, uint32_t dest_subresource, const reshade::api::subresource_box* dest_box,
+      reshade::api::filter_mode) override {
+    copy_sources.push_back(source.handle);
+    native->CopySubresourceRegion(
+        reinterpret_cast<ID3D11Resource*>(dest.handle), dest_subresource,
+        dest_box != nullptr ? dest_box->left : 0u, dest_box != nullptr ? dest_box->top : 0u, dest_box != nullptr ? dest_box->front : 0u,
+        reinterpret_cast<ID3D11Resource*>(source.handle), source_subresource, reinterpret_cast<const D3D11_BOX*>(source_box));
+  }
+};
+
+struct Test {
+  Device device;
+  CommandList commands;
+  ComPtr<ID3D11VertexShader> full_screen;
+  ComPtr<ID3D11PixelShader> picture;
+  // The pixel shader's unordered access view slots of the feature level.
+  UINT unordered_slots = 0u;
+  int failures = 0;
+
+  void Check(bool holds, const std::string& label) {
+    std::printf("%s %s\n", holds ? "PASS" : "FAIL", label.c_str());
+    failures += holds ? 0 : 1;
+  }
+
+  static ComPtr<ID3DBlob> Compile(const char* entry, const char* target) {
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3DBlob> errors;
+    const HRESULT result = D3DCompile(SHADERS, sizeof(SHADERS) - 1u, nullptr, nullptr, nullptr, entry, target, 0u, 0u, &code, &errors);
+    if (FAILED(result)) throw std::runtime_error(errors == nullptr ? entry : static_cast<const char*>(errors->GetBufferPointer()));
+    return code;
+  }
+
+  explicit Test(D3D_FEATURE_LEVEL feature_level) {
+    Require(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, &feature_level, 1u, D3D11_SDK_VERSION, &device.native, nullptr, &commands.native), "device");
+    commands.owner = &device;
+    if (feature_level >= D3D_FEATURE_LEVEL_11_1) {
+      unordered_slots = 64u;
+    } else if (feature_level == D3D_FEATURE_LEVEL_11_0) {
+      unordered_slots = 8u;
+    }
+    const auto vertex_code = Compile("FullScreen", "vs_4_0");
+    Require(device.native->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, &full_screen), "vertex shader");
+    const auto pixel_code = Compile("Picture", "ps_4_0");
+    Require(device.native->CreatePixelShader(pixel_code->GetBufferPointer(), pixel_code->GetBufferSize(), nullptr, &picture), "pixel shader");
+  }
+
+  ComPtr<ID3D11Texture2D> Texture(DXGI_FORMAT format, UINT bind_flags, UINT levels = 1u, UINT layers = 1u, UINT samples = 1u) {
+    const D3D11_TEXTURE2D_DESC desc = {
+        .Width = WIDTH,
+        .Height = HEIGHT,
+        .MipLevels = levels,
+        .ArraySize = layers,
+        .Format = format,
+        .SampleDesc = {.Count = samples},
+        .BindFlags = bind_flags,
+    };
+    ComPtr<ID3D11Texture2D> texture;
+    Require(device.native->CreateTexture2D(&desc, nullptr, &texture), "texture");
+    return texture;
+  }
+
+  // A CPU-readable texture, every byte SENTINEL.
+  ComPtr<ID3D11Texture2D> Staging(DXGI_FORMAT format, UINT levels = 1u) {
+    const D3D11_TEXTURE2D_DESC desc = {
+        .Width = WIDTH,
+        .Height = HEIGHT,
+        .MipLevels = levels,
+        .ArraySize = 1u,
+        .Format = format,
+        .SampleDesc = {.Count = 1u},
+        .Usage = D3D11_USAGE_STAGING,
+        .CPUAccessFlags = D3D11_CPU_ACCESS_READ,
+    };
+    const std::vector<uint8_t> bytes(size_t{WIDTH} * HEIGHT * 4u, SENTINEL);
+    const std::vector<D3D11_SUBRESOURCE_DATA> data(levels, {.pSysMem = bytes.data(), .SysMemPitch = WIDTH * 4u});
+    ComPtr<ID3D11Texture2D> texture;
+    Require(device.native->CreateTexture2D(&desc, data.data(), &texture), "staging texture");
+    return texture;
+  }
+
+  ComPtr<ID3D11RenderTargetView> TargetView(ID3D11Texture2D* texture, DXGI_FORMAT format) {
+    const CD3D11_RENDER_TARGET_VIEW_DESC desc(D3D11_RTV_DIMENSION_TEXTURE2D, format);
+    ComPtr<ID3D11RenderTargetView> view;
+    Require(device.native->CreateRenderTargetView(texture, &desc, &view), "render target view");
+    return view;
+  }
+
+  void DrawPicture(ID3D11Texture2D* texture, DXGI_FORMAT view_format) {
+    auto* context = commands.native.Get();
+    context->ClearState();
+    const auto view = TargetView(texture, view_format);
+    context->OMSetRenderTargets(1u, view.GetAddressOf(), nullptr);
+    const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
+    context->RSSetViewports(1u, &viewport);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(full_screen.Get(), nullptr, 0u);
+    context->PSSetShader(picture.Get(), nullptr, 0u);
+    context->Draw(3u, 0u);
+    context->ClearState();
+  }
+
+  // Tight rows of a staging texture.
+  std::vector<uint8_t> Read(ID3D11Texture2D* staging) {
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    Require(commands.native->Map(staging, 0u, D3D11_MAP_READ, 0u, &mapped), "Map");
+    std::vector<uint8_t> bytes(size_t{WIDTH} * HEIGHT * 4u);
+    for (UINT y = 0u; y < HEIGHT; ++y) {
+      std::memcpy(&bytes[size_t{y} * WIDTH * 4u], static_cast<const uint8_t*>(mapped.pData) + size_t{y} * mapped.RowPitch, WIDTH * 4u);
+    }
+    commands.native->Unmap(staging, 0u);
+    return bytes;
+  }
+
+  static reshade::api::resource Handle(ID3D11Texture2D* texture) { return {reinterpret_cast<uintptr_t>(texture)}; }
+
+  static reshade::api::resource_desc Desc(ID3D11Texture2D* texture) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    texture->GetDesc(&desc);
+    return {
+        desc.Width, desc.Height, static_cast<uint16_t>(desc.ArraySize), static_cast<uint16_t>(desc.MipLevels),
+        static_cast<reshade::api::format>(desc.Format), static_cast<uint16_t>(desc.SampleDesc.Count),
+        reshade::api::memory_heap::gpu_only, reshade::api::resource_usage::copy_source | reshade::api::resource_usage::copy_dest};
+  }
+
+  // utils' record of a texture: plain, with an enabled clone, or upgraded in place from original_format. A back buffer
+  // (is_swap_chain) has no original format on record.
+  void Track(
+      ID3D11Texture2D* texture, ID3D11Texture2D* clone = nullptr, DXGI_FORMAT original_format = DXGI_FORMAT_UNKNOWN,
+      bool is_swap_chain = false) {
+    resource::UpsertResourceInfo(Handle(texture), [&](resource::ResourceInfo* info, bool) {
+      *info = {.device = &device, .desc = Desc(texture), .resource = Handle(texture), .is_swap_chain = is_swap_chain};
+      if (clone != nullptr) {
+        info->clone_desc = Desc(clone);
+        info->clone = Handle(clone);
+        info->clone_enabled = true;
+      }
+      if (original_format != DXGI_FORMAT_UNKNOWN) {
+        info->fallback_desc = info->desc;
+        info->fallback_desc.texture.format = static_cast<reshade::api::format>(original_format);
+        info->upgraded = true;
+      }
+    });
+  }
+
+  // The application's render target view of a tracked texture, as ReShade and utils record it. The handle is made up: no
+  // draw uses it.
+  void TrackTargetView(ID3D11Texture2D* texture, DXGI_FORMAT format) {
+    static uint64_t next_handle = 0x1000u;
+    reshade::api::resource_view_desc desc(static_cast<reshade::api::format>(format));
+    resource::upgrade::OnCreateResourceView(&device, Handle(texture), reshade::api::resource_usage::render_target, desc);
+    resource::OnInitResourceView(&device, Handle(texture), reshade::api::resource_usage::render_target, desc, {next_handle++});
+  }
+
+  // The end of the application's frame.
+  void Present() {
+    mock::Swapchain swapchain;
+    swapchain.owner = &device;
+    for (auto* callback : present_callbacks) {
+      reinterpret_cast<reshade::addon_event_traits<reshade::addon_event::present>::decl>(callback)(
+          nullptr, &swapchain, nullptr, nullptr, 0u, nullptr);
+    }
+  }
+
+  // The device's references, deferred releases done.
+  ULONG References() {
+    commands.native->ClearState();
+    commands.native->Flush();
+    device.native->AddRef();
+    return device.native->Release();
+  }
+
+  // The application's CopyResource, as ReShade runs it; utils' answer.
+  bool Copy(ID3D11Texture2D* source, ID3D11Texture2D* dest) {
+    commands.copy_sources.clear();
+    const bool handled = resource::upgrade::OnCopyResource(&commands, Handle(source), Handle(dest));
+    if (!handled) {
+      commands.native->CopyResource(dest, source);
+    }
+    return handled;
+  }
+
+  // The application's CopySubresourceRegion of a box to REGION_X, REGION_Y.
+  bool CopyRegion(ID3D11Texture2D* source, ID3D11Texture2D* dest, UINT source_subresource = 0u, const D3D11_BOX& box = REGION) {
+    commands.copy_sources.clear();
+    const reshade::api::subresource_box dest_box = {
+        REGION_X, REGION_Y, 0u,
+        REGION_X + box.right - box.left, REGION_Y + box.bottom - box.top, 1u};
+    const bool handled = resource::upgrade::OnCopyTextureRegion(
+        &commands, Handle(source), source_subresource, reinterpret_cast<const reshade::api::subresource_box*>(&box),
+        Handle(dest), 0u, &dest_box, reshade::api::filter_mode::min_mag_mip_point);
+    if (!handled) {
+      commands.native->CopySubresourceRegion(dest, 0u, REGION_X, REGION_Y, 0u, source, source_subresource, &box);
+    }
+    return handled;
+  }
+
+  // ten_bit: the texels are r10g10b10a2, held on their 10-, 10-, 10- and 2-bit codes.
+  void CheckBytes(const std::vector<uint8_t>& actual, const std::vector<uint8_t>& expected, const std::string& label, bool ten_bit = false) {
+    const auto codes = [ten_bit](const std::vector<uint8_t>& bytes) {
+      std::vector<int> values(bytes.begin(), bytes.end());
+      if (!ten_bit) return values;
+      for (size_t i = 0u; i < bytes.size(); i += 4u) {
+        uint32_t texel = 0u;
+        std::memcpy(&texel, &bytes[i], sizeof(texel));
+        values[i] = static_cast<int>(texel & 1023u);
+        values[i + 1u] = static_cast<int>((texel >> 10u) & 1023u);
+        values[i + 2u] = static_cast<int>((texel >> 20u) & 1023u);
+        values[i + 3u] = static_cast<int>(texel >> 30u);
+      }
+      return values;
+    };
+    const auto actual_codes = codes(actual);
+    const auto expected_codes = codes(expected);
+    int worst = 0;
+    size_t off = 0u;
+    for (size_t i = 0u; i < actual_codes.size(); ++i) {
+      const int difference = std::abs(actual_codes[i] - expected_codes[i]);
+      worst = (std::max)(worst, difference);
+      off += difference != 0 ? 1u : 0u;
+    }
+    const int brightest = *std::ranges::max_element(actual_codes);
+    const std::string unit = (ten_bit ? "code" : "byte");
+    Check(brightest == (ten_bit ? 1023 : 255) && worst <= 1,
+          label + ": brightest " + unit + " " + std::to_string(brightest) + ", worst difference " + std::to_string(worst) + ", "
+              + std::to_string(off) + " of " + std::to_string(actual_codes.size()) + " " + unit + "s off");
+  }
+};
+
+// The state DrawToEightBit changes, as the application reads it.
+struct State {
+  std::vector<const void*> objects;
+  std::vector<uint8_t> values;
+
+  State(ID3D11DeviceContext* context, UINT unordered_slots) {
+    const auto object = [this](IUnknown* pointer) {
+      objects.push_back(pointer);
+      if (pointer != nullptr) {
+        pointer->Release();
+      }
+    };
+    const auto value = [this](const auto& data) {
+      const auto* bytes = reinterpret_cast<const uint8_t*>(&data);
+      values.insert(values.end(), bytes, bytes + sizeof(data));
+    };
+    ID3D11InputLayout* layout = nullptr;
+    context->IAGetInputLayout(&layout);
+    object(layout);
+    D3D11_PRIMITIVE_TOPOLOGY topology = {};
+    context->IAGetPrimitiveTopology(&topology);
+    value(topology);
+    ID3D11VertexShader* vertex = nullptr;
+    context->VSGetShader(&vertex, nullptr, nullptr);
+    object(vertex);
+    ID3D11HullShader* hull = nullptr;
+    context->HSGetShader(&hull, nullptr, nullptr);
+    object(hull);
+    ID3D11DomainShader* domain = nullptr;
+    context->DSGetShader(&domain, nullptr, nullptr);
+    object(domain);
+    ID3D11GeometryShader* geometry = nullptr;
+    context->GSGetShader(&geometry, nullptr, nullptr);
+    object(geometry);
+    ID3D11PixelShader* pixel = nullptr;
+    context->PSGetShader(&pixel, nullptr, nullptr);
+    object(pixel);
+    std::array<ID3D11ShaderResourceView*, 4> views = {};
+    context->PSGetShaderResources(0u, static_cast<UINT>(views.size()), views.data());
+    for (auto* view : views) object(view);
+    ID3D11RasterizerState* rasterizer = nullptr;
+    context->RSGetState(&rasterizer);
+    object(rasterizer);
+    std::array<D3D11_VIEWPORT, 16> viewports = {};
+    auto viewport_count = static_cast<UINT>(viewports.size());
+    context->RSGetViewports(&viewport_count, viewports.data());
+    value(viewport_count);
+    value(viewports);
+    ID3D11BlendState* blend = nullptr;
+    std::array<FLOAT, 4> blend_factor = {};
+    UINT sample_mask = 0u;
+    context->OMGetBlendState(&blend, blend_factor.data(), &sample_mask);
+    object(blend);
+    value(blend_factor);
+    value(sample_mask);
+    ID3D11DepthStencilState* depth_stencil = nullptr;
+    UINT stencil_ref = 0u;
+    context->OMGetDepthStencilState(&depth_stencil, &stencil_ref);
+    object(depth_stencil);
+    value(stencil_ref);
+    std::array<ID3D11RenderTargetView*, 1> targets = {};
+    ID3D11DepthStencilView* depth_view = nullptr;
+    std::vector<ID3D11UnorderedAccessView*> unordered(unordered_slots - 1u);
+    context->OMGetRenderTargetsAndUnorderedAccessViews(
+        static_cast<UINT>(targets.size()), targets.data(), &depth_view, 1u, static_cast<UINT>(unordered.size()), unordered.data());
+    for (auto* target : targets) object(target);
+    object(depth_view);
+    for (auto* view : unordered) object(view);
+  }
+};
+
+void Run(Test* test) {
+  auto* device = test->device.native.Get();
+  auto* context = test->commands.native.Get();
+  constexpr UINT TARGET = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  constexpr DXGI_FORMAT FLOAT16 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+
+  const auto clone = test->Texture(FLOAT16, TARGET);
+  test->DrawPicture(clone.Get(), FLOAT16);
+  // No shader resource binding, as a render target of the application upgraded in place.
+  const auto in_place = test->Texture(FLOAT16, D3D11_BIND_RENDER_TARGET);
+  test->DrawPicture(in_place.Get(), FLOAT16);
+
+  struct Case {
+    const char* name;
+    // A back buffer drawn through a view of another format has a typeless stand-in: D3D11 allows that view on back buffers only.
+    DXGI_FORMAT format;
+    // The picture is drawn through this one.
+    DXGI_FORMAT view_format;
+    DXGI_FORMAT dest_format;
+    DXGI_FORMAT second_view_format = DXGI_FORMAT_UNKNOWN;
+    bool is_swap_chain = false;
+  };
+  constexpr std::array CASES = {
+      Case{"r8g8b8a8_unorm", DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM},
+      Case{"r8g8b8a8_unorm_srgb", DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB},
+      Case{"b8g8r8a8_unorm", DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM},
+      Case{"r8g8b8a8_typeless", DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM},
+      Case{"r8g8b8a8_typeless, _SRGB view", DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB},
+      Case{
+          .name = "r8g8b8a8_typeless, mixed views",
+          .format = DXGI_FORMAT_R8G8B8A8_TYPELESS,
+          .view_format = DXGI_FORMAT_R8G8B8A8_UNORM,
+          .dest_format = DXGI_FORMAT_R8G8B8A8_UNORM,
+          .second_view_format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+      },
+      Case{"r10g10b10a2_unorm", DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM},
+      Case{
+          .name = "back buffer r8g8b8a8_unorm",
+          .format = DXGI_FORMAT_R8G8B8A8_UNORM,
+          .view_format = DXGI_FORMAT_R8G8B8A8_UNORM,
+          .dest_format = DXGI_FORMAT_R8G8B8A8_UNORM,
+          .is_swap_chain = true,
+      },
+      Case{
+          .name = "back buffer b8g8r8a8_unorm",
+          .format = DXGI_FORMAT_B8G8R8A8_UNORM,
+          .view_format = DXGI_FORMAT_B8G8R8A8_UNORM,
+          .dest_format = DXGI_FORMAT_B8G8R8A8_UNORM,
+          .is_swap_chain = true,
+      },
+      Case{
+          .name = "back buffer r8g8b8a8, _SRGB view",
+          .format = DXGI_FORMAT_R8G8B8A8_TYPELESS,
+          .view_format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+          .dest_format = DXGI_FORMAT_R8G8B8A8_UNORM,
+          .is_swap_chain = true,
+      },
+      Case{
+          .name = "back buffer r10g10b10a2_unorm",
+          .format = DXGI_FORMAT_R10G10B10A2_UNORM,
+          .view_format = DXGI_FORMAT_R10G10B10A2_UNORM,
+          .dest_format = DXGI_FORMAT_R10G10B10A2_UNORM,
+          .is_swap_chain = true,
+      },
+  };
+  for (const auto& [name, format, view_format, dest_format, second_view_format, is_swap_chain] : CASES) {
+    const std::string label = name;
+    const bool ten_bit = (dest_format == DXGI_FORMAT_R10G10B10A2_UNORM);
+    const auto track_views = [&](ID3D11Texture2D* texture) {
+      test->TrackTargetView(texture, view_format);
+      if (second_view_format != DXGI_FORMAT_UNKNOWN) {
+        test->TrackTargetView(texture, second_view_format);
+      }
+    };
+    // The application's own texture without utils, read back without utils.
+    const auto plain = test->Texture(format, TARGET);
+    test->DrawPicture(plain.Get(), view_format);
+    const auto plain_copy = test->Staging(dest_format);
+    context->CopyResource(plain_copy.Get(), plain.Get());
+    const auto expected = test->Read(plain_copy.Get());
+    const auto plain_region = test->Staging(dest_format);
+    context->CopySubresourceRegion(plain_region.Get(), 0u, REGION_X, REGION_Y, 0u, plain.Get(), 0u, &REGION);
+    const auto expected_region = test->Read(plain_region.Get());
+
+    // The application's texture: never drawn (the picture is in the clone).
+    const auto original = test->Texture(format, TARGET);
+    test->Track(original.Get(), clone.Get(), DXGI_FORMAT_UNKNOWN, is_swap_chain);
+    track_views(original.Get());
+    const auto copied = test->Staging(dest_format);
+    test->Track(copied.Get());
+    test->Copy(original.Get(), copied.Get());
+    test->CheckBytes(test->Read(copied.Get()), expected, "W1 " + label + " CopyResource", ten_bit);
+
+    const auto copied_region = test->Staging(dest_format);
+    test->Track(copied_region.Get());
+    test->CopyRegion(original.Get(), copied_region.Get());
+    test->CheckBytes(test->Read(copied_region.Get()), expected_region, "W2 " + label + " CopySubresourceRegion", ten_bit);
+
+    test->Track(in_place.Get(), nullptr, (is_swap_chain ? DXGI_FORMAT_UNKNOWN : format), is_swap_chain);
+    track_views(in_place.Get());
+    const auto copied_in_place = test->Staging(dest_format);
+    test->Track(copied_in_place.Get());
+    test->Copy(in_place.Get(), copied_in_place.Get());
+    test->CheckBytes(test->Read(copied_in_place.Get()), expected, "W3 " + label + " upgraded in place", ten_bit);
+
+    const auto region_in_place = test->Staging(dest_format);
+    test->Track(region_in_place.Get());
+    test->CopyRegion(in_place.Get(), region_in_place.Get());
+    test->CheckBytes(
+        test->Read(region_in_place.Get()), expected_region, "W3 " + label + " upgraded in place, CopySubresourceRegion", ten_bit);
+
+    const auto copied_deferred = test->Staging(dest_format);
+    test->Track(copied_deferred.Get());
+    ComPtr<ID3D11DeviceContext> deferred;
+    Require(device->CreateDeferredContext(0u, &deferred), "deferred context");
+    const ComPtr<ID3D11DeviceContext> immediate = std::exchange(test->commands.native, deferred);
+    test->Copy(original.Get(), copied_deferred.Get());
+    test->commands.native = immediate;
+    ComPtr<ID3D11CommandList> list;
+    Require(deferred->FinishCommandList(FALSE, &list), "FinishCommandList");
+    context->ExecuteCommandList(list.Get(), FALSE);
+    test->CheckBytes(test->Read(copied_deferred.Get()), expected, "W3 " + label + " deferred context", ten_bit);
+  }
+
+  const auto original = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET);
+  test->Track(original.Get(), clone.Get());
+  const auto plain = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET);
+  test->DrawPicture(plain.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+  const auto plain_copy = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
+  context->CopyResource(plain_copy.Get(), plain.Get());
+  const auto expected = test->Read(plain_copy.Get());
+  const auto plain_region = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
+  context->CopySubresourceRegion(plain_region.Get(), 0u, REGION_X, REGION_Y, 0u, plain.Get(), 0u, &REGION);
+  const auto expected_region = test->Read(plain_region.Get());
+  if (test->unordered_slots != 0u) {
+    // W9: the source as a compute shader left it.
+    const auto written = test->Texture(FLOAT16, TARGET | D3D11_BIND_UNORDERED_ACCESS);
+    test->DrawPicture(written.Get(), FLOAT16);
+    ComPtr<ID3D11UnorderedAccessView> written_view;
+    Require(device->CreateUnorderedAccessView(written.Get(), nullptr, &written_view), "written view");
+    context->CSSetUnorderedAccessViews(0u, 1u, written_view.GetAddressOf(), nullptr);
+    const auto written_original = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET);
+    test->Track(written_original.Get(), written.Get());
+    const auto dest = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
+    test->Track(dest.Get());
+    test->Copy(written_original.Get(), dest.Get());
+    test->CheckBytes(test->Read(dest.Get()), expected, "W9 the source bound at a compute shader's u0");
+    ComPtr<ID3D11UnorderedAccessView> bound_view;
+    context->CSGetUnorderedAccessViews(0u, 1u, &bound_view);
+    test->Check(bound_view == written_view, "W9 still bound there after the copy");
+    context->ClearState();
+  }
+  if (test->unordered_slots != 0u) {
+    // W4: everything the draw touches bound, the source as the render target.
+    const auto vertex_code = Test::Compile("Vertex", "vs_5_0");
+    ComPtr<ID3D11VertexShader> vertex;
+    Require(device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, &vertex), "Vertex");
+    const auto hull_code = Test::Compile("Hull", "hs_5_0");
+    ComPtr<ID3D11HullShader> hull;
+    Require(device->CreateHullShader(hull_code->GetBufferPointer(), hull_code->GetBufferSize(), nullptr, &hull), "Hull");
+    const auto domain_code = Test::Compile("Domain", "ds_5_0");
+    ComPtr<ID3D11DomainShader> domain;
+    Require(device->CreateDomainShader(domain_code->GetBufferPointer(), domain_code->GetBufferSize(), nullptr, &domain), "Domain");
+    const auto geometry_code = Test::Compile("Geometry", "gs_5_0");
+    ComPtr<ID3D11GeometryShader> geometry;
+    Require(device->CreateGeometryShader(geometry_code->GetBufferPointer(), geometry_code->GetBufferSize(), nullptr, &geometry), "Geometry");
+    const auto pixel_code = Test::Compile("Pixel", "ps_5_0");
+    ComPtr<ID3D11PixelShader> pixel;
+    Require(device->CreatePixelShader(pixel_code->GetBufferPointer(), pixel_code->GetBufferSize(), nullptr, &pixel), "Pixel");
+    const D3D11_INPUT_ELEMENT_DESC element = {.SemanticName = "SV_VertexID", .Format = DXGI_FORMAT_R32_UINT};
+    ComPtr<ID3D11InputLayout> layout;
+    Require(device->CreateInputLayout(&element, 0u, vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), &layout), "input layout");
+    const auto sampled = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
+    ComPtr<ID3D11ShaderResourceView> view;
+    Require(device->CreateShaderResourceView(sampled.Get(), nullptr, &view), "view");
+    const auto depth = test->Texture(DXGI_FORMAT_D24_UNORM_S8_UINT, D3D11_BIND_DEPTH_STENCIL);
+    ComPtr<ID3D11DepthStencilView> depth_view;
+    Require(device->CreateDepthStencilView(depth.Get(), nullptr, &depth_view), "depth view");
+    const auto unordered = test->Texture(FLOAT16, D3D11_BIND_UNORDERED_ACCESS);
+    ComPtr<ID3D11UnorderedAccessView> unordered_view;
+    Require(device->CreateUnorderedAccessView(unordered.Get(), nullptr, &unordered_view), "unordered view");
+    const auto last_unordered = test->Texture(FLOAT16, D3D11_BIND_UNORDERED_ACCESS);
+    ComPtr<ID3D11UnorderedAccessView> last_unordered_view;
+    Require(device->CreateUnorderedAccessView(last_unordered.Get(), nullptr, &last_unordered_view), "last unordered view");
+    std::vector<ID3D11UnorderedAccessView*> unordered_views(test->unordered_slots - 1u);
+    unordered_views.front() = unordered_view.Get();
+    unordered_views.back() = last_unordered_view.Get();
+    const auto target_view = test->TargetView(clone.Get(), FLOAT16);
+    CD3D11_RASTERIZER_DESC rasterizer_desc(D3D11_DEFAULT);
+    rasterizer_desc.ScissorEnable = TRUE;
+    rasterizer_desc.CullMode = D3D11_CULL_FRONT;
+    ComPtr<ID3D11RasterizerState> rasterizer;
+    Require(device->CreateRasterizerState(&rasterizer_desc, &rasterizer), "rasterizer state");
+    CD3D11_BLEND_DESC blend_desc(D3D11_DEFAULT);
+    blend_desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED;
+    ComPtr<ID3D11BlendState> blend;
+    Require(device->CreateBlendState(&blend_desc, &blend), "blend state");
+    CD3D11_DEPTH_STENCIL_DESC depth_desc(D3D11_DEFAULT);
+    depth_desc.DepthFunc = D3D11_COMPARISON_NEVER;
+    ComPtr<ID3D11DepthStencilState> depth_state;
+    Require(device->CreateDepthStencilState(&depth_desc, &depth_state), "depth-stencil state");
+
+    context->OMSetRenderTargetsAndUnorderedAccessViews(
+        1u, target_view.GetAddressOf(), depth_view.Get(), 1u, static_cast<UINT>(unordered_views.size()), unordered_views.data(), nullptr);
+    const std::array<FLOAT, 4> blend_factor = {0.1f, 0.2f, 0.3f, 0.4f};
+    context->OMSetBlendState(blend.Get(), blend_factor.data(), 0x5u);
+    context->OMSetDepthStencilState(depth_state.Get(), 7u);
+    context->RSSetState(rasterizer.Get());
+    const std::array<D3D11_VIEWPORT, 2> viewports = {{{1.f, 2.f, 3.f, 4.f, 0.f, 1.f}, {5.f, 6.f, 7.f, 8.f, 0.f, 0.5f}}};
+    context->RSSetViewports(static_cast<UINT>(viewports.size()), viewports.data());
+    context->IASetInputLayout(layout.Get());
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
+    context->VSSetShader(vertex.Get(), nullptr, 0u);
+    context->HSSetShader(hull.Get(), nullptr, 0u);
+    context->DSSetShader(domain.Get(), nullptr, 0u);
+    context->GSSetShader(geometry.Get(), nullptr, 0u);
+    context->PSSetShader(pixel.Get(), nullptr, 0u);
+    context->PSSetShaderResources(0u, 1u, view.GetAddressOf());
+
+    const auto dest = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
+    test->Track(dest.Get());
+    const State before(context, test->unordered_slots);
+    test->Copy(original.Get(), dest.Get());
+    const State after(context, test->unordered_slots);
+    const auto bound = std::ranges::count_if(before.objects, [](const void* object) { return object != nullptr; });
+    std::string changed;
+    for (size_t i = 0u; i < before.objects.size(); ++i) {
+      if (before.objects[i] != after.objects[i]) {
+        changed += " object " + std::to_string(i);
+      }
+    }
+    if (before.values != after.values) {
+      changed += " values";
+    }
+    test->Check(changed.empty() && bound == 14,
+                "W4 state kept: " + std::to_string(bound) + " objects bound, changed by the copy:" + (changed.empty() ? " none" : changed));
+    context->ClearState();
+    test->CheckBytes(test->Read(dest.Get()), expected, "W4 the picture under that state");
+  }
+
+  const std::vector<uint8_t> untouched(size_t{WIDTH} * HEIGHT * 4u, SENTINEL);
+  {
+    const auto source = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET);
+    test->Track(source.Get());
+    const auto dest = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
+    test->Track(dest.Get());
+    const std::vector<uint64_t> plain_source = {Test::Handle(source.Get()).handle};
+    test->Check(test->Copy(source.Get(), dest.Get()) && test->commands.copy_sources == plain_source, "W5 CopyResource: the plain copy");
+    test->Check(test->CopyRegion(source.Get(), dest.Get()) && test->commands.copy_sources == plain_source, "W5 CopySubresourceRegion: the plain copy");
+  }
+  {
+    const auto own_float = test->Texture(FLOAT16, TARGET);
+    test->DrawPicture(own_float.Get(), FLOAT16);
+    test->Track(own_float.Get());
+    const auto dest = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
+    test->Track(dest.Get());
+    test->Check(test->Copy(own_float.Get(), dest.Get()) && test->commands.copy_sources.empty(), "W6 the application's own float texture, CopyResource: no copy");
+    test->Check(!test->CopyRegion(own_float.Get(), dest.Get()) && test->commands.copy_sources.empty(), "W6 CopySubresourceRegion: left to the application");
+    test->Check(test->Read(dest.Get()) == untouched, "W6 the destination untouched");
+  }
+  {
+    const auto dest = test->Staging(DXGI_FORMAT_R10G10B10A2_UNORM);
+    test->Track(dest.Get());
+    test->Check(test->Copy(original.Get(), dest.Get()) && test->commands.copy_sources.empty(), "W7 an 8-bit original into r10g10b10a2, CopyResource: no copy");
+    test->Check(!test->CopyRegion(original.Get(), dest.Get()) && test->commands.copy_sources.empty(), "W7 CopySubresourceRegion: left to the application");
+    test->Check(test->Read(dest.Get()) == untouched, "W7 the destination untouched");
+  }
+  {
+    const auto chain = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET, 2u);
+    const auto chain_clone = test->Texture(FLOAT16, TARGET, 2u);
+    test->DrawPicture(chain_clone.Get(), FLOAT16);
+    test->Track(chain.Get(), chain_clone.Get());
+    const auto dest = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM, 2u);
+    test->Track(dest.Get());
+    test->Check(test->Copy(chain.Get(), dest.Get()) && test->commands.copy_sources.empty(), "W8 two mips, CopyResource: no copy");
+    test->Check(test->Read(dest.Get()) == untouched, "W8 the destination untouched");
+
+    const auto region = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
+    test->Track(region.Get());
+    test->CopyRegion(chain.Get(), region.Get());
+    test->CheckBytes(test->Read(region.Get()), expected_region, "W14 two mips, CopySubresourceRegion of the first");
+    constexpr D3D11_BOX SECOND_MIP = {.left = 0u, .top = 0u, .front = 0u, .right = 8u, .bottom = 8u, .back = 1u};
+    test->Check(!test->CopyRegion(chain.Get(), region.Get(), 1u, SECOND_MIP) && test->commands.copy_sources.empty(),
+                "W14 CopySubresourceRegion of the second: left to the application");
+  }
+
+  const auto dest = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
+  test->Track(dest.Get());
+  {
+    // W15: what the draw keeps between copies. The textures of the copies above go first.
+    test->Present();
+    test->Present();
+    const ULONG references = test->References();
+    test->Copy(original.Get(), dest.Get());
+    const auto drawn_handles = test->commands.copy_sources;
+    ComPtr<ID3D11Texture2D> drawn = (drawn_handles.empty() ? nullptr : reinterpret_cast<ID3D11Texture2D*>(drawn_handles[0]));
+    test->Present();
+    test->Copy(original.Get(), dest.Get());
+    test->Check(drawn != nullptr && test->commands.copy_sources == drawn_handles, "W15 kept while every frame copies");
+    test->Present();
+    test->Present();
+    const ULONG held = drawn.Reset();
+    const ULONG references_after = test->References();
+    test->Check(!drawn_handles.empty() && held == 0u && references_after == references,
+                "W15 let go after a present without a copy: " + std::to_string(held) + " references to the texture, device references "
+                    + std::to_string(references) + " before, " + std::to_string(references_after) + " after");
+  }
+  {
+    // W16: each refused kind and a failed step, once a device (the flag reset between them).
+    auto* data = renodx::utils::data::Get<resource::upgrade::EightBitCopyData>(&test->device);
+    const auto check_warning = [&](ID3D11Texture2D* source, ID3D11Texture2D* refused_dest, const std::vector<std::string_view>& reasons) {
+      data->logged_failure = false;
+      warnings.clear();
+      test->Copy(source, refused_dest);
+      test->Copy(source, refused_dest);
+      const bool named = warnings.size() == 1u && warnings[0].find("DrawToEightBit(failed: ") != std::string::npos
+                         && std::ranges::all_of(reasons, [](std::string_view reason) { return warnings[0].find(reason) != std::string::npos; });
+      test->Check(named, "W16 " + std::string(reasons[0]) + ": " + std::to_string(warnings.size()) + " warnings for two copies"
+                             + (warnings.empty() ? "" : ": " + warnings[0]));
+    };
+    const auto refuse = [&](UINT levels, UINT layers, UINT samples, std::string_view reason) {
+      const auto source = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET, levels, layers, samples);
+      const auto source_clone = test->Texture(FLOAT16, TARGET, levels, layers, samples);
+      test->Track(source.Get(), source_clone.Get());
+      const auto refused_dest = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET, levels, layers, samples);
+      test->Track(refused_dest.Get());
+      check_warning(source.Get(), refused_dest.Get(), {reason});
+      test->Check(!resource::upgrade::IsDrawnToEightBit(&test->device, Test::Handle(source.Get()), Test::Handle(refused_dest.Get())),
+                  "W17 no mark for a refused copy");
+    };
+    refuse(1u, 2u, 1u, "array");
+    refuse(1u, 1u, 4u, "multisampled");
+    refuse(2u, 1u, 1u, "mip");
+    const auto chain = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET, 2u);
+    const auto chain_clone = test->Texture(FLOAT16, TARGET, 2u);
+    test->Track(chain.Get(), chain_clone.Get());
+    warnings.clear();
+    test->Copy(chain.Get(), dest.Get());
+    test->Check(warnings.empty(), "W16 no second warning on the device");
+    const auto without_size = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET);
+    test->Track(without_size.Get(), clone.Get());
+    resource::UpdateResourceInfo(Test::Handle(without_size.Get()), [](resource::ResourceInfo* info) { info->clone_desc.texture.width = 0u; });
+    check_warning(without_size.Get(), dest.Get(), {"CreateTexture2D", "0x80070057"});
+  }
+  {
+    // W17: the mark of a one-frame trace.
+    const auto marked = [&](ID3D11Texture2D* source) {
+      return resource::upgrade::IsDrawnToEightBit(&test->device, Test::Handle(source), Test::Handle(dest.Get()));
+    };
+    test->Copy(original.Get(), dest.Get());
+    test->Check(marked(original.Get()), "W17 CopyResource marked");
+    test->Present();
+    test->Check(!marked(original.Get()), "W17 no mark after the present");
+    test->CopyRegion(original.Get(), dest.Get());
+    test->Check(marked(original.Get()), "W17 CopySubresourceRegion marked");
+    test->Track(plain.Get());
+    test->Copy(plain.Get(), dest.Get());
+    test->Check(!marked(plain.Get()), "W17 no mark for a plain copy");
+  }
+}
+
+}  // namespace
+
+int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+  try {
+    resource::upgrade::Use(DLL_PROCESS_ATTACH);
+    int failures = 0;
+    for (const auto feature_level : {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0}) {
+      std::printf("feature level 0x%x\n", static_cast<unsigned>(feature_level));
+      Test test(feature_level);
+      resource::upgrade::OnInitDevice(&test.device);
+      Run(&test);
+      resource::upgrade::OnDestroyDevice(&test.device);
+      // W10: utils holds nothing of the device after destroy_device (its objects would keep the device alive).
+      test.commands.native->ClearState();
+      test.commands.native->Flush();
+      test.full_screen.Reset();
+      test.picture.Reset();
+      test.commands.native.Reset();
+      const ULONG held = test.device.native.Reset();
+      test.Check(held == 0u, "W10 device references left after destroy_device: " + std::to_string(held));
+      failures += test.failures;
+    }
+    std::printf("%s (%d failed)\n", failures == 0 ? "All passed" : "FAILED", failures);
+    return failures == 0 ? 0 : 1;
+  } catch (const std::exception& error) {
+    std::printf("FAILED: %s\n", error.what());
+    return 2;
+  }
+}

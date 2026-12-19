@@ -101,10 +101,27 @@ static void InitDevice(reshade::api::device* device) {
   for (void* callback : list) reinterpret_cast<void (*)(reshade::api::device*)>(callback)(device);
 }
 
-static void Present() {
+struct Swapchain : reshade::api::swapchain {
+  test::Device* device = nullptr;
+  std::array<uint64_t, 2> buffers = {};
+  uint64_t get_native() const override { return 0u; }
+  void get_private_data(const uint8_t guid[16], uint64_t* data) const override { *data = 0u; }
+  void set_private_data(const uint8_t guid[16], const uint64_t data) override {}
+  reshade::api::device* get_device() override { return device; }
+  void* get_hwnd() const override { return nullptr; }
+  reshade::api::resource get_back_buffer(uint32_t index) override { return {buffers[index]}; }
+  uint32_t get_back_buffer_count() const override { return static_cast<uint32_t>(buffers.size()); }
+  uint32_t get_current_back_buffer_index() const override { return 0u; }
+  bool check_color_space_support(reshade::api::color_space color_space) const override { return false; }
+  reshade::api::color_space get_color_space() const override { return reshade::api::color_space::srgb_nonlinear; }
+};
+
+static void Present(test::Device* device) {
+  Swapchain swapchain;
+  swapchain.device = device;
   const auto list = event_lists[static_cast<size_t>(api_event::present)];
   for (void* callback : list) {
-    reinterpret_cast<reshade::addon_event_traits<api_event::present>::decl>(callback)(nullptr, nullptr, nullptr, nullptr, 0u, nullptr);
+    reinterpret_cast<reshade::addon_event_traits<api_event::present>::decl>(callback)(nullptr, &swapchain, nullptr, nullptr, 0u, nullptr);
   }
 }
 
@@ -726,21 +743,6 @@ struct EraseCycles {
   }
 };
 
-struct Swapchain : reshade::api::swapchain {
-  test::Device* device = nullptr;
-  std::array<uint64_t, 2> buffers = {};
-  uint64_t get_native() const override { return 0u; }
-  void get_private_data(const uint8_t guid[16], uint64_t* data) const override { *data = 0u; }
-  void set_private_data(const uint8_t guid[16], const uint64_t data) override {}
-  reshade::api::device* get_device() override { return device; }
-  void* get_hwnd() const override { return nullptr; }
-  reshade::api::resource get_back_buffer(uint32_t index) override { return {buffers[index]}; }
-  uint32_t get_back_buffer_count() const override { return static_cast<uint32_t>(buffers.size()); }
-  uint32_t get_current_back_buffer_index() const override { return 0u; }
-  bool check_color_space_support(reshade::api::color_space color_space) const override { return false; }
-  reshade::api::color_space get_color_space() const override { return reshade::api::color_space::srgb_nonlinear; }
-};
-
 // The swap-chain events as ReShade calls them: the elected module's handlers.
 static void SwapchainEvent(api_event ev, reshade::api::swapchain* swapchain, bool resize) {
   const auto list = event_lists[static_cast<size_t>(ev)];
@@ -809,7 +811,7 @@ static int RunPart(const char* part) {
       int frames = 0;
       while (!FilterOff() && frames < 300) {
         test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
-        Present();
+        Present(&first_device);
         ++frames;
       }
       std::printf("  control: %llu wrong answers (frames) before the self-check turned the filter off\n", control_counts.wrong);
@@ -858,7 +860,7 @@ static int RunPart(const char* part) {
       wrong += VerifyAll(&first, &second);
       wrong += verify(handles.data(), handles.size());
       CHECK(MissingBits() == 0u);
-      Present();
+      Present(&first_device);
       ++rounds;
       control.pause.store(false);
     }
@@ -1010,7 +1012,7 @@ static int RunPart(const char* part) {
         CHECK(control_counts.wrong == 1u);
       }
       if (name == "old_present") {
-        Present();
+        Present(&first_device);
       } else {
         InitDevice(&first_device);
       }
