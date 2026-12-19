@@ -1,4 +1,4 @@
-# The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1, B1d, B3-B6, B8, B9, B11, B12, B14, B15).
+# The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1).
 # Static bars here: the addon registers the scene's readers after the particles' layer (B1c), its table is tests.cpp's.
 # -Mutants: each mutant applied to a mirror of this tree's src folders in the test folder (the worktree is never
 # written), built and run: it must fail with a FAIL line naming one of its Kills bars, else NOT KILLED; one that does
@@ -24,7 +24,8 @@ if ($layer -lt 0 -or $readers -lt $layer) { throw 'B1c static bar: InstallSceneR
 $tableForms = @('{.shader_hash = 0x781681E4, .scene_slot = 0},', '{.shader_hash = 0x8BF6B657, .scene_slot = 1, .tone_mapper = true, .points_slot = 0},',
                 '{.shader_hash = 0x95398068, .scene_slot = 0, .tone_mapper = true, .constant_points = true},',
                 '{.shader_hash = 0x6E20B0EF, .scene_slot = 0, .tone_mapper = true, .constant_points = true},',
-                'SCENE_POINTS_SHADERS = WithTwins<0>(std::array<uint32_t, 1>{0x00016F65});')
+                'SCENE_POINTS_SHADERS = WithTwins<0>(std::array<uint32_t, 1>{0x00016F65});',
+                'SCENE_LATE_DRAWS = WithTwins<0>(std::array<uint32_t, 10>{', '0x0124E91B, ', '.late_draws = SCENE_LATE_DRAWS}')
 foreach ($form in $tableForms) { if (-not $addon.Contains($form)) { throw "the addon's table is not the test's: $form" } }
 'B1c static bar, the readers'' table: ok'
 
@@ -83,7 +84,16 @@ $mutantList = @(
      New = '    if (choice != 0 && runtime.display_width != 0 && runtime.render_width < runtime.display_width) {' },
   @{ Name = 'M11'; Kills = 'B12'; Old = '!continued || input_changed,'; New = '!continued,' },
   @{ Name = 'M12'; Kills = 'B15 B8'; Old = '  if (seen && runtime.scene_waits) {'; New = '  if (false) {' },
-  @{ Name = 'M13'; Kills = 'B14'; Old = '        if (view != 0 && view != 3) internal::DrawDebugView(native, target.Get());'; New = '        ;' }
+  @{ Name = 'M13'; Kills = 'B14'; Old = '        if (view != 0 && view != 3) internal::DrawDebugView(native, target.Get());'; New = '        ;' },
+  # The scene path through BT.2020 (prepare's matrix, finish's inverse: the round trip alone hides it).
+  @{ Name = 'M14'; Kills = 'B6'; Old = '(scene_linear ? DLAA_FEED_SCENE_LIGHT : (input.square_root ? 1.f : 0.f))'; New = '(scene_linear ? 0.f : (input.square_root ? 1.f : 0.f))' },
+  @{ Name = 'M15'; Kills = 'B2'; Old = '    if (runtime.objects.late_scene_draws && !reader.tone_mapper) return false;'; New = '    ;' },
+  # Every ask counted, and never again from 0.
+  @{ Name = 'M16'; Kills = 'B4b'; Old = '      if (!dlaa_bridge::Opening() && dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings)).empty()'; New = '      if (dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings)).empty()' },
+  @{ Name = 'M17'; Kills = 'B4b'; Old = '  if (prepared && dlaa_bridge::bridge.value == 0) {'; New = '  if (false) {' },
+  @{ Name = 'M18'; Kills = 'B8b'; Old = '    if (runtime.points[0].frame != runtime.frame && points_desc.Width == 1 && points_desc.Height == 1) {'; New = '    if (false) {' },
+  @{ Name = 'M19'; Kills = 'B16'; Old = '  const bool later = (runtime.applied_frame == runtime.frame && !own_draw);'; New = '  const bool later = (runtime.applied_frame == runtime.frame);' },
+  @{ Name = 'M20'; Kills = 'R1'; Old = "  reflex::internal::OnFrameCall(device);`n  if (!camera_watched.load(std::memory_order_relaxed) || access"; New = '  if (!camera_watched.load(std::memory_order_relaxed) || access' }
 )
 
 $record = $null
@@ -112,7 +122,7 @@ try {
         if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
       }
       $file = Join-Path $mirror 'src\games\twattila\anti_aliasing.hpp'
-      $text = [IO.File]::ReadAllText($file)
+      $text = [IO.File]::ReadAllText($file).Replace("`r`n", "`n")
       if (([regex]::Matches($text, [regex]::Escape($mutant.Old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
       [IO.File]::WriteAllText($file, $text.Replace($mutant.Old, $mutant.New))
       $mutantExe = Join-Path $OutDir "before_tonemap_$($mutant.Name).exe"
