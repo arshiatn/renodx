@@ -35,6 +35,7 @@
 #include "../../utils/data.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "../../utils/resource_upgrade.hpp"
 #include "../../utils/state.hpp"
 #include "./context_hooks.hpp"
 
@@ -622,19 +623,29 @@ inline bool OnClearRenderTargetView(reshade::api::command_list*, reshade::api::r
   return false;
 }
 
-inline bool OnCopyResource(reshade::api::command_list*, reshade::api::resource source, reshade::api::resource dest) {
+// After a copy's own line: utils drew it (an upgraded texture into an 8- or 10-bit one), a full-size copy and a draw beside
+// the game's copy. A game that does it every frame shows it in every trace.
+inline void AppendDrawnMark(reshade::api::command_list* cmd_list, reshade::api::resource source, reshade::api::resource dest) {
+  if (renodx::utils::resource::upgrade::IsDrawnToEightBit(cmd_list->get_device(), source, dest)) {
+    Append("MARK the copy above drawn by utils (DrawToEightBit)");
+  }
+}
+
+inline bool OnCopyResource(reshade::api::command_list* cmd_list, reshade::api::resource source, reshade::api::resource dest) {
   if (!state.tracing.load(std::memory_order_relaxed)) return false;
   Append(std::format("copy {} -> {}", DescribeResource(reinterpret_cast<ID3D11Resource*>(source.handle)),
                      DescribeResource(reinterpret_cast<ID3D11Resource*>(dest.handle))));
+  AppendDrawnMark(cmd_list, source, dest);
   return false;
 }
 
-inline bool OnCopyTextureRegion(reshade::api::command_list*, reshade::api::resource source, uint32_t,
+inline bool OnCopyTextureRegion(reshade::api::command_list* cmd_list, reshade::api::resource source, uint32_t,
                                 const reshade::api::subresource_box*, reshade::api::resource dest, uint32_t,
                                 const reshade::api::subresource_box*, reshade::api::filter_mode) {
   if (!state.tracing.load(std::memory_order_relaxed)) return false;
   Append(std::format("copy region {} -> {}", DescribeResource(reinterpret_cast<ID3D11Resource*>(source.handle)),
                      DescribeResource(reinterpret_cast<ID3D11Resource*>(dest.handle))));
+  AppendDrawnMark(cmd_list, source, dest);
   return false;
 }
 
