@@ -288,7 +288,7 @@ int main() {
   std::vector<int64_t> presents = {Qpc()};
   frame_trace::OnPresent(false);
   CHECK(Registered() == 16);
-  CHECK(frame_trace::internal::map_trace.tracing.load());
+  CHECK(frame_trace::internal::map_trace.tracing.load() && frame_trace::MapTraceRecording());
 
   const D3D11_BUFFER_DESC dynamic_desc = {.ByteWidth = 256, .Usage = D3D11_USAGE_DYNAMIC, .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
                                           .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE};
@@ -371,7 +371,7 @@ int main() {
   presents.push_back(Qpc());
   frame_trace::OnPresent(false);
   CHECK(Registered() == 16);
-  CHECK(!frame_trace::internal::map_trace.tracing.load() && !frame_trace::internal::map_trace.armed.load());
+  CHECK(!frame_trace::internal::map_trace.tracing.load() && !frame_trace::internal::map_trace.armed.load() && !frame_trace::MapTraceRecording());
   frame_trace::internal::OnMapTraceMapBuffer(&mock_device, Handle(dynamic_buffer.Get()), 0, UINT64_MAX, reshade::api::map_access::write_discard, nullptr);
   Invoke<api_event::draw>(static_cast<reshade::api::command_list*>(&list), 3u, 1u, 0u, 0u);
   CHECK(frame_trace::internal::map_trace.events.empty() && frame_trace::internal::map_trace.draws.empty());

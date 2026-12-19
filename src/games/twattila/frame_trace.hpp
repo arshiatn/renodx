@@ -1490,6 +1490,11 @@ inline bool Tracing() {
   return internal::state.tracing.load(std::memory_order_relaxed);
 }
 
+// Whether the map trace (RENODX_TW_MAP_TRACE) is recording this frame.
+inline bool MapTraceRecording() {
+  return internal::map_trace.tracing.load(std::memory_order_relaxed);
+}
+
 // The game's code where it is no PE image (the 64-bit port's, mapped by its loader): the map trace's callers name it
 // `name`, offsets from `base`, inside `ranges` ([begin, end) each). From the next window on; empty ranges: none.
 inline void SetGameCode(std::string name, uintptr_t base, std::vector<std::pair<uintptr_t, uintptr_t>> ranges) {

@@ -29,6 +29,7 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <format>
 #include <string>
 #include <thread>
 #include <vector>
@@ -499,8 +500,12 @@ int main() {
     context->ClearState();
     return records.empty();
   };
+  CHECK(hooks::HookedThread() == GetCurrentThreadId());
   hooks::Uninstall();
-  CHECK(removed());
+  CHECK(removed() && hooks::HookedThread() == 0);
+  // Its line for R-2339 R2: the devices device_loss knows as the bodies come out.
+  CHECK(Logged(std::format("17 bodies let go on thread {} (the hooks' own: {}), D3D11 devices alive: {}.", GetCurrentThreadId(),
+                           GetCurrentThreadId(), loss::devices.size()).c_str()));
   CHECK(hooks::Install(context.Get(), Observe, true) && records.size() == 7);
   records.clear();
   context->PSSetConstantBuffers(2, 1, cb.GetAddressOf());
