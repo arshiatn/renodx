@@ -1,14 +1,17 @@
 // The ambient occlusion's noise, filter and history in NVIDIA's form (twattila/noise.hlsli, ao_denoise.hlsli and the arms of
 // bitmask_ssao.hlsli, AO_TEST_ARM): design D4 ao_noise, section 5.1's B1-B3, on WARP at 3840 x 2160 (the passes are the arms'
 // own .cso files, built by arms.py with the add-on build's flags).
-//   B1  the tile and the white noise as numbers, the pixel an AO texel stands for.
-//   B2  the 4 x 4 filter: the tile cancels on a plane, no tap across a 6 % step, nothing from outside the view.
+//   B1  the tile and the white noise as numbers, the pixel an AO texel stands for, each arm's step offsets and where its
+//       samples lie.
+//   B2  the 4 x 4 filter: the tile cancels on a plane, one lit texel's share, no tap across a 6 % step, nothing from outside
+//       the view, a view that starts elsewhere.
 //   B3  the history: the 6 turns settle, old values go, a still camera under jitter keeps a line sharp, a moved box reads its
-//       own old texel, every reset gives this frame's AO. At 100 % and with a 67 % view.
+//       own old texel, a moving camera finds the old place, every reset gives this frame's AO. At 100 % and with a 67 % view.
 //   R   the raw pass's wiring: today's arm is the shipped shader's picture, the replicate's offset, the step offsets, white
-//       noise straight into the game's target, the tile's and the white noise's mean alike.
-// Each CONTROL must fail its bar (a line "PASS CONTROL" says that it did). The bars were written before any data
-// (d_ao_noise.md 25e941e1); R's are this test's own, about wiring alone.
+//       noise straight into the game's target, the tile's directions estimate white noise's AO; arm X's edges.
+// Each CONTROL must fail its bar (a line "PASS CONTROL" says that it did); mutants.py has the wrong arms that must fail. The
+// bars were written before any data (d_ao_noise.md 25e941e1, ruling_ao_arms.md); the other R ones are this test's own, about
+// wiring alone.
 // tests.exe <repository> <arms folder>
 #include <windows.h>
 #include <d3d11.h>
@@ -25,12 +28,16 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <numbers>
+#include <random>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -175,12 +182,12 @@ struct Binding {
   const Texture* texture;
 };
 
-void Draw(ID3D11PixelShader* shader, const Texture& target, UINT width, UINT height, std::initializer_list<Binding> inputs) {
+void Draw(ID3D11PixelShader* shader, const Texture& target, UINT width, UINT height, std::initializer_list<Binding> inputs, UINT left = 0, UINT top = 0) {
   std::array<ID3D11ShaderResourceView*, 64> views = {};
   for (const Binding& input : inputs) views[input.slot] = (input.texture == nullptr ? nullptr : input.texture->view.Get());
   context->OMSetRenderTargets(1, target.target.GetAddressOf(), nullptr);
   context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
-  const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(width), static_cast<float>(height), 0.f, 1.f};
+  const D3D11_VIEWPORT viewport = {static_cast<float>(left), static_cast<float>(top), static_cast<float>(width), static_cast<float>(height), 0.f, 1.f};
   context->RSSetViewports(1, &viewport);
   context->PSSetShader(shader, nullptr, 0);
   context->Draw(3, 0);
@@ -200,6 +207,7 @@ void SetConstants(UINT slot, const void* data, size_t bytes) {
   std::memcpy(padded.data(), data, bytes);
   context->UpdateSubresource(buffers[slot].Get(), 0, nullptr, padded.data(), 0, 0);
   context->PSSetConstantBuffers(slot, 1, buffers[slot].GetAddressOf());
+  context->CSSetConstantBuffers(slot, 1, buffers[slot].GetAddressOf());
 }
 
 // ------------------------------------------------------------------------------------------------- the view and the cameras
@@ -426,7 +434,7 @@ constexpr const char* PROBE = R"(
 #include "noise.hlsli"
 #include "bitmask.hlsli"
 #include "ao_denoise.hlsli"
-cbuffer probe : register(b0) { uint probe_mode; uint probe_frame; uint probe_width; float probe_scale; int2 probe_view; };
+cbuffer probe : register(b5) { uint probe_mode; uint probe_frame; uint probe_width; float probe_scale; int2 probe_view; };
 RWStructuredBuffer<float4> result : register(u0);
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -440,40 +448,106 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 )";
 
-enum Probe : uint32_t { TILE, WHITE, HILBERT, PLACE, TODAYS_PLACE };
+// An arm's raw pass, asked for its numbers (bitmask_ssao.hlsli, the arm's own defines): the noise of every pixel, or where
+// sample x of probe_width lies on the radius in pixel (0, y).
+constexpr const char* ARM_PROBE = R"(
+#define AO_BITMASK
+#define main AoBitmaskMain
+#include "shaders/ssao00_0xBD389EF1.ps_5_0.hlsl"
+#undef main
+cbuffer probe : register(b5) { uint probe_mode; uint probe_frame; uint probe_width; float probe_scale; int2 probe_view; };
+RWStructuredBuffer<float4> result : register(u0);
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= probe_width) return;
+  float4 value = float4(AmbientNoise(id.xy, SI.ssao_frame), 0.f);
+  if (probe_mode == 1u) value = AmbientStepAt(id.x, probe_width, 0u, AmbientNoise(uint2(0u, id.y), SI.ssao_frame).y);
+  result[id.y * probe_width + id.x] = value;
+}
+)";
 
-std::vector<std::array<float, 4>> RunProbe(const std::string& repository, Probe mode, uint32_t frame, UINT width, UINT height, float scale = 1.f,
-                                           int view = 1 << 20) {
-  static ComPtr<ID3D11ComputeShader> shader;
-  if (!shader) {
-    const std::string name = repository + "\\src\\games\\twattila\\ao_probe.hlsl";
-    ComPtr<ID3DBlob> code, errors;
-    if (FAILED(D3DCompile(PROBE, std::strlen(PROBE), name.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0",
-                          D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, &code, &errors))) {
-      std::printf("FAIL setup: probe: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
-      std::exit(1);
-    }
-    Require(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader), "probe");
+enum Probe : uint32_t { TILE, WHITE, HILBERT, PLACE, TODAYS_PLACE };
+enum ArmProbe : uint32_t { NOISE, STEPS };
+
+// The defines an arm is built with (arms.tsv).
+std::vector<std::string> DefinesOf(const std::string& arm) {
+  std::ifstream file(arms_root + "\\arms.tsv");
+  std::string line;
+  std::vector<std::string> columns;
+  while (std::getline(file, line)) {
+    if (line.starts_with('#')) continue;
+    std::vector<std::string> cells;
+    std::stringstream row(line);
+    for (std::string cell; std::getline(row, cell, '\t');) cells.push_back(cell);
+    if (columns.empty()) columns = cells;
+    if (cells[0] != arm) continue;
+    std::stringstream defines(cells[std::ranges::find(columns, "defines") - columns.begin()]);
+    return {std::istream_iterator<std::string>(defines), std::istream_iterator<std::string>()};
   }
+  std::printf("FAIL setup: no arm %s in arms.tsv\n", arm.c_str());
+  std::exit(1);
+}
+
+// Every include from its own file's folder, as fxc finds them (D3DCompile's standard handler loses the nested ones).
+class Includes final : public ID3DInclude {
+ public:
+  explicit Includes(std::filesystem::path folder) : root_(std::move(folder)) {}
+  HRESULT __stdcall Open(D3D_INCLUDE_TYPE, const char* name, const void* parent, const void** data, UINT* bytes) override {
+    const std::filesystem::path path = (parent == nullptr ? root_ : files_.at(parent).folder) / name;
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return E_FAIL;
+    auto content = std::make_unique<std::string>(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    *data = content->data();
+    *bytes = static_cast<UINT>(content->size());
+    files_[*data] = {.folder = path.parent_path(), .content = std::move(content)};
+    return S_OK;
+  }
+  HRESULT __stdcall Close(const void*) override { return S_OK; }
+
+ private:
+  struct File {
+    std::filesystem::path folder;
+    std::unique_ptr<std::string> content;
+  };
+  std::filesystem::path root_;
+  std::map<const void*, File> files_;
+};
+
+ComPtr<ID3D11ComputeShader> CompileProbe(const std::string& repository, const char* source, const std::vector<std::string>& defines) {
+  std::vector<std::array<std::string, 2>> pairs = {{"__SHADER_TARGET_MAJOR", "5"}, {"__SHADER_TARGET_MINOR", "0"}, {"NDEBUG", "1"}};
+  for (const std::string& define : defines) pairs.push_back({define.substr(0, define.find('=')), define.substr(define.find('=') + 1)});
+  std::vector<D3D_SHADER_MACRO> macros;
+  for (const auto& [name, value] : pairs) macros.push_back({name.c_str(), value.c_str()});
+  macros.push_back({});
+  Includes includes(std::filesystem::path(repository) / "src/games/twattila");
+  ComPtr<ID3DBlob> code, errors;
+  if (FAILED(D3DCompile(source, std::strlen(source), "ao_probe.hlsl", macros.data(), &includes, "main", "cs_5_0",
+                        D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, &code, &errors))) {
+    std::printf("FAIL setup: probe: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
+    std::exit(1);
+  }
+  ComPtr<ID3D11ComputeShader> shader;
+  Require(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader), "probe");
+  return shader;
+}
+
+std::vector<std::array<float, 4>> RunProbe(ID3D11ComputeShader* shader, uint32_t mode, uint32_t frame, UINT width, UINT height, float scale = 1.f, int view = 1 << 20) {
   struct {
     uint32_t mode, frame, width;
     float scale;
     int view[4];
   } const constants = {mode, frame, width, scale, {view, view, 0, 0}};
-  const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = sizeof(constants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-  const D3D11_SUBRESOURCE_DATA init = {.pSysMem = &constants};
-  ComPtr<ID3D11Buffer> buffer, result, staging;
-  Require(device->CreateBuffer(&constants_desc, &init, &buffer), "probe constants");
+  SetConstants(5, &constants, sizeof(constants));
   D3D11_BUFFER_DESC desc = {.ByteWidth = width * height * 16,
                             .Usage = D3D11_USAGE_DEFAULT,
                             .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
                             .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
                             .StructureByteStride = 16};
+  ComPtr<ID3D11Buffer> result, staging;
   Require(device->CreateBuffer(&desc, nullptr, &result), "probe result");
   ComPtr<ID3D11UnorderedAccessView> view_of_result;
   Require(device->CreateUnorderedAccessView(result.Get(), nullptr, &view_of_result), "probe view");
-  context->CSSetShader(shader.Get(), nullptr, 0);
-  context->CSSetConstantBuffers(0, 1, buffer.GetAddressOf());
+  context->CSSetShader(shader, nullptr, 0);
   context->CSSetUnorderedAccessViews(0, 1, view_of_result.GetAddressOf(), nullptr);
   context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
   desc.Usage = D3D11_USAGE_STAGING;
@@ -489,6 +563,11 @@ std::vector<std::array<float, 4>> RunProbe(const std::string& repository, Probe 
   std::memcpy(values.data(), mapped.pData, values.size() * 16);
   context->Unmap(staging.Get(), 0);
   return values;
+}
+
+std::vector<std::array<float, 4>> RunProbe(const std::string& repository, Probe mode, uint32_t frame, UINT width, UINT height, float scale = 1.f, int view = 1 << 20) {
+  static const ComPtr<ID3D11ComputeShader> shader = CompileProbe(repository, PROBE, {});
+  return RunProbe(shader.Get(), mode, frame, width, height, scale, view);
 }
 
 void TestTile(const std::string& repository) {
@@ -529,6 +608,63 @@ void TestTile(const std::string& repository) {
   }
   Check(worst <= 1e-6 && end_of_step && windows, "B1 tile: formula within %.1e (bar 1e-6), step offset 1 %s, every 4 x 4 window 16 directions and z, 96 over 6 turns: %s",
         worst, end_of_step ? "everywhere" : "NOT everywhere", windows ? "yes" : "NO");
+}
+
+// Each arm's step offset and where its samples lie, against the sources' own numbers.
+void TestSteps(const std::string& repository) {
+  // SSRT3 SSRTCS.compute:121-124: 0.25 x ((y - x) & 3), rows y & 3, columns x & 3; SSRT_HDRP.cs:307-309: every 6th frame's.
+  constexpr std::array<std::array<float, 4>, 4> PIXELS = {{{0.f, 0.75f, 0.5f, 0.25f}, {0.25f, 0.f, 0.75f, 0.5f}, {0.5f, 0.25f, 0.f, 0.75f}, {0.75f, 0.5f, 0.25f, 0.f}}};
+  constexpr std::array<float, 4> FRAMES = {0.f, 0.5f, 0.25f, 0.75f};
+  constexpr UINT SPAN = 16;
+  constexpr int TURNS = 24;
+  const Size size = SizeOf(1, 1, false);
+  for (const std::string arm : {"N", "N-J", "N-S", "N-L"}) {
+    const ComPtr<ID3D11ComputeShader> shader = CompileProbe(repository, ARM_PROBE, DefinesOf(arm));
+    const auto offset_of = [&](UINT x, UINT y, int turn) {
+      if (arm == "N-J") return PIXELS[y & 3][x & 3];
+      if (arm == "N-S") return std::fmod(PIXELS[y & 3][x & 3] + FRAMES[(turn / 6) & 3], 1.f);
+      return 1.f;
+    };
+    size_t offsets = 0, others = 0, places = 0;
+    for (int turn = 0; turn < TURNS; ++turn) {
+      SetFrame(size, {.history = History::NONE}, 1.f + turn);
+      const auto noise = RunProbe(shader.Get(), NOISE, 0, SPAN, SPAN);
+      const auto tile = RunProbe(repository, TILE, turn, SPAN, SPAN);
+      for (UINT y = 0; y < SPAN; ++y) {
+        for (UINT x = 0; x < SPAN; ++x) {
+          const size_t at = size_t{y} * SPAN + x;
+          offsets += noise[at][1] != offset_of(x, y, turn);
+          others += noise[at][0] != tile[at][0] || noise[at][2] != tile[at][2];
+        }
+      }
+      for (const UINT steps : {8u, 32u, 64u}) {
+        const auto along = RunProbe(shader.Get(), STEPS, 0, steps, 4);
+        for (UINT y = 0; y < 4; ++y) {
+          for (UINT step = 0; step < steps; ++step) {
+            const double t = (step + double{offset_of(0, y, turn)}) / steps;
+            places += std::abs(along[size_t{y} * steps + step][0] - (arm == "N-L" ? t : t * t)) > 1e-6;
+          }
+        }
+      }
+    }
+    Check(offsets == 0 && others == 0 && places == 0, "B1 steps, arm %s, 24 turns: %zu pixels have another step offset than %s, %zu another direction or z than the tile, %zu samples lie off %s (bar 0)",
+          arm.c_str(), offsets, (arm == "N-J" || arm == "N-S") ? "SSRT3's table" : "1", others, places, arm == "N-L" ? "k / n (RTXPT's even steps)" : "((k + offset) / n)^2");
+  }
+  // White noise: each step's offset 0.618034 after the last one's (XeGTAO's stepBaseNoise).
+  const ComPtr<ID3D11ComputeShader> shader = CompileProbe(repository, ARM_PROBE, DefinesOf("W"));
+  SetFrame(size, {.history = History::NONE}, -5.f);
+  const auto noise = RunProbe(shader.Get(), NOISE, 0, SPAN, SPAN);
+  const auto white = RunProbe(repository, WHITE, 5, SPAN, SPAN);
+  const auto along = RunProbe(shader.Get(), STEPS, 0, 32, SPAN);
+  size_t wrong = 0, places = 0;
+  for (UINT y = 0; y < SPAN; ++y) {
+    for (UINT x = 0; x < SPAN; ++x) wrong += noise[y * SPAN + x] != white[y * SPAN + x];
+    for (UINT step = 0; step < 32; ++step) {
+      const double t = (step + std::fmod(white[y * SPAN][1] + 0.618034 * step, 1.0)) / 32.0;
+      places += std::abs(along[y * 32 + step][0] - t * t) > 1e-5;
+    }
+  }
+  Check(wrong == 0 && places == 0, "B1 steps, arm W: %zu pixels have another noise than WhiteNoise's frame 5, %zu samples lie off their place (bar 0)", wrong, places);
 }
 
 struct WhiteWord {
@@ -731,25 +867,88 @@ void TestFilter() {
   }
 }
 
-// Arm X: Intel's 3 x 3 closes at the depth's own step (its edges come from the depth, not from the AO's distance).
+// One lit texel: what each texel around it takes of it is the filter's window, weight by weight.
+void TestWindow() {
+  constexpr std::array<int, 2> LIT = {1000, 600};
+  const Size size = SizeOf(4, 3, false);
+  const Texture depth = MakeDepth([](UINT, UINT) { return DepthOf(PLANE); });
+  struct Window {
+    const char* arm;
+    const char* name;
+    std::array<double, 9> weights;  // of the taps -4 to 4, each way
+  };
+  for (const Window& window : {Window{"N", "4 x 4, texel -1 to 2, all alike", {0, 0, 0, 1, 1, 1, 1, 0, 0}}, Window{"N-M", "1 2 2 2 1 each way", {0, 0, 1, 2, 2, 2, 1, 0, 0}},
+                               Window{"K1", "9 x 9", {1, 1, 1, 1, 1, 1, 1, 1, 1}}}) {
+    const auto seen = Filter(window.arm, "ao_denoise", size, [&](UINT x, UINT y) { return Texel{float(x == UINT(LIT[0]) && y == UINT(LIT[1])), float(PLANE)}; }, depth);
+    double whole = 0.0;
+    for (const double weight : window.weights) whole += weight;
+    size_t wrong = 0;
+    for (int y = -8; y <= 8; ++y) {
+      for (int x = -8; x <= 8; ++x) {
+        // The texel LIT + (x, y) has the lit one at its tap (-x, -y).
+        const double share = (std::max(std::abs(x), std::abs(y)) > 4) ? 0.0 : window.weights[4 - x] * window.weights[4 - y] / (whole * whole);
+        wrong += std::abs(seen[size_t(LIT[1] + y) * size.texels[0] + LIT[0] + x][0] - share) > 1e-5;
+      }
+    }
+    Check(wrong == 0, "B2 one lit texel, arm %s (%s): %zu of 289 texels take another share of it (bar 0)", window.arm, window.name, wrong);
+  }
+}
+
+// Another view than the main one, its corner at texel (1000, 600): no texel finds its surface in the main view's corner, so
+// each keeps its own AO (the taps read the main view's part: the host gives such a view no pass).
+void TestOtherView() {
+  constexpr UINT LEFT = 1000, TOP = 600;
+  Size size = SizeOf(4, 3, false);
+  const Texture depth = MakeDepth([](UINT, UINT) { return DepthOf(PLANE); });
+  const auto inside = [&](UINT x, UINT y) { return x >= LEFT && x < LEFT + 300 && y >= TOP && y < TOP + 200; };
+  const Texture input = MakeAo(size.texture[0], size.texture[1], [&](UINT x, UINT y) { return Texel{TileValue(x, y, 0), inside(x, y) ? 10.f : 20.f}; });
+  const Texture target = Make(size.texture[0], size.texture[1], DXGI_FORMAT_R16G16_FLOAT);
+  size.pixels[0] = 400, size.pixels[1] = 266, size.texels[0] = 300, size.texels[1] = 200;
+  SetFrame(size, {.history = History::NONE});
+  for (const char* arm : {"N", "N-M"}) {
+    Draw(LoadShader(arm, "ao_denoise").Get(), target, 300, 200, {{0, &depth}, {40, &input}}, LEFT, TOP);
+    const auto seen = Read(target, LEFT, TOP, 300, 200);
+    size_t not_numbers = 0, changed = 0;
+    for (UINT y = 0; y < 200; ++y) {
+      for (UINT x = 0; x < 300; ++x) {
+        not_numbers += !std::isfinite(seen[size_t{y} * 300 + x][0]);
+        changed += seen[size_t{y} * 300 + x][0] != TileValue(LEFT + x, TOP + y, 0);
+      }
+    }
+    Check(not_numbers == 0 && changed == 0, "B2 a view at texel (1000, 600), arm %s: %zu of 60000 texels are not a number, %zu not their own AO (bar 0, 0)", arm, not_numbers, changed);
+  }
+}
+
+// Arm X: Intel's 3 x 3 closes at the depth's own step (its edges come from the depth, not from the AO's distance): neither side
+// has anything of the other's AO, the two columns at the step included.
 void TestIntel() {
   const Size size = SizeOf(4, 3, false);
   const UINT middle = size.texels[0] / 2 + 1;
   const int edge = PixelOf(middle, 0, 4, 3, WIDTH);
   const Texture depth = MakeDepth([&](UINT x, UINT) { return DepthOf(static_cast<int>(x) < edge ? PLANE : PLANE * 1.06); });
-  std::array<std::vector<Texel>, 2> results;
-  for (int other = 0; other < 2; ++other) {
-    results[other] = Filter("X", "ao_xegtao", size, [&](UINT x, UINT y) { return Texel{x < middle ? TileValue(x, y, 0) : float(other), float(PLANE)}; }, depth);
-  }
-  size_t changed = 0, kept = 0;
-  for (UINT y = 0; y < size.texels[1]; ++y) {
-    for (UINT x = 0; x + 1 < middle; ++x) {
-      const size_t at = size_t{y} * size.texels[0] + x;
-      changed += results[0][at] != results[1][at];
-      kept += results[0][at][0] == TileValue(x, y, 0);
+  for (const char* arm : {"X", "C-open"}) {
+    size_t changed = 0, kept = 0;
+    for (const bool near_side : {true, false}) {
+      std::array<std::vector<Texel>, 2> results;
+      for (int other = 0; other < 2; ++other) {
+        results[other] = Filter(arm, "ao_xegtao", size, [&](UINT x, UINT y) { return Texel{(x < middle) == near_side ? TileValue(x, y, 0) : float(other), float(PLANE)}; }, depth);
+      }
+      for (UINT y = 0; y < size.texels[1]; ++y) {
+        for (UINT x = 0; x < size.texels[0]; ++x) {
+          if ((x < middle) != near_side) continue;
+          const size_t at = size_t{y} * size.texels[0] + x;
+          changed += results[0][at] != results[1][at];
+          kept += results[0][at][0] == TileValue(x, y, 0);
+        }
+      }
+    }
+    const bool filters = kept < size_t{size.texels[0]} * size.texels[1] / 2;
+    if (arm == std::string("X")) {
+      Check(changed == 0 && filters, "R arm X: XeGTAO's 3 x 3 filters, and %zu texels on both sides of a 6 %% depth step hold something from across it (bar 0)", changed);
+    } else {
+      Check(changed != 0, "CONTROL R arm X with every edge open: %zu texels hold something from across the step", changed);
     }
   }
-  Check(changed == 0 && kept < size_t{middle} * size.texels[1] / 2, "R arm X: XeGTAO's 3 x 3 filters, and %zu texels hold something from across a 6 %% depth step (bar 0)", changed);
 }
 
 // ------------------------------------------------------------------------------------------------------------------ B3
@@ -1149,6 +1348,98 @@ void TestMotion() {
   }
 }
 
+// Today's place: a still texel reads itself, so one whose own history was another surface has none (no neighbour's instead).
+void TestStillTexel() {
+  for (const bool partial : {false, true}) {
+    for (const Size& size : {SizeOf(4, 3, partial), SizeOf(2, 1, partial)}) {
+      const Texture depth = MakeDepth([](UINT, UINT) { return DepthOf(PLANE); });
+      const double scale = double(size.over) / size.under;
+      const auto own = [&](UINT x, UINT y) { return static_cast<float>(DistanceOf(size, x * scale, y * scale, PLANE)); };
+      const auto other_surface = [](UINT x, UINT y) { return x % 4 == 1 && y % 4 == 1; };  // the texel itself; its neighbours are its surface
+      const Texture input = MakeAo(size.texture[0], size.texture[1], [&](UINT x, UINT y) { return Texel{0.4f, own(x, y)}; }, true);
+      const Texture old = MakeAo(size.texture[0], size.texture[1], [&](UINT x, UINT y) { return Texel{0.9f, own(x, y) * (other_surface(x, y) ? 1.5f : 1.f)}; }, true);
+      const Texture target = Make(size.texture[0], size.texture[1], DXGI_FORMAT_R32G32_FLOAT);
+      const auto count = [&](const char* arm, bool others) {
+        SetFrame(size, {});
+        Draw(LoadShader(arm, "ao_resolve").Get(), target, size.texels[0], size.texels[1], {{0, &depth}, {40, &input}, {42, &old}});
+        const auto seen = Read(target, 0, 0, size.texels[0], size.texels[1]);
+        size_t wrong = 0;
+        for (UINT y = 1; y + 1 < size.texels[1]; ++y) {
+          for (UINT x = 1; x + 1 < size.texels[0]; ++x) {
+            if (other_surface(x, y) == others) wrong += std::abs(seen[size_t{y} * size.texels[0] + x][0] - (others ? 0.4f : 0.85f)) > 1e-4f;
+          }
+        }
+        return wrong;
+      };
+      const size_t foreign = count("N-U", true);
+      const size_t lost = count("N-U", false);
+      Check(foreign == 0 && lost == 0, "B3 a still texel, arm N-U (%s): %zu whose own history is another surface take a neighbour's, %zu others lose their own (bar 0, 0)", size.Name().c_str(), foreign, lost);
+      if (size.over == 4) {
+        const size_t any = count("C-weight", true);
+        Check(any != 0, "CONTROL B3 a still texel, any weight counts (%s): %zu take a neighbour's", size.Name().c_str(), any);
+      }
+    }
+  }
+}
+
+// A moving, jittered camera below Full: where the history is read, in the picture and in the next history. The old AO is a
+// ramp along x, then along y (one over both would let an error in x hide one in y).
+void TestMovingCamera() {
+  const Texture depth = MakeDepth([](UINT, UINT) { return DepthOf(PLANE); });
+  constexpr double SLOPE = 0.8 / WIDTH;
+  for (const bool partial : {false, true}) {
+    for (const Size& size : {SizeOf(4, 3, partial), SizeOf(2, 1, partial)}) {
+      for (const char* arm : {"N", "N-F"}) {
+        const Passes passes(arm);
+        const double scale = double(size.over) / size.under;
+        const Texture input = MakeAo(size.texture[0], size.texture[1], [&](UINT x, UINT y) { return Texel{0.f, PlaneDistance(size, x, y)}; }, true);
+        std::array<Texture, 2> olds;
+        for (int axis = 0; axis < 2; ++axis) {
+          const auto along = [axis](UINT x, UINT y) { return (axis == 0 ? x : y) + 0.5; };
+          olds[axis] = passes.full_history ? MakeAo(WIDTH, HEIGHT, [&](UINT x, UINT y) { return Texel{float(0.1 + SLOPE * along(x, y)), float(DistanceOf(size, x, y, PLANE))}; }, true)
+                                           : MakeAo(size.texture[0], size.texture[1], [&](UINT x, UINT y) { return Texel{float(0.1 + SLOPE * scale * along(x, y)), PlaneDistance(size, x, y)}; }, true);
+        }
+        const Texture target = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_FLOAT);
+        const Texture next = Make(passes.full_history ? WIDTH : size.texture[0], passes.full_history ? HEIGHT : size.texture[1], DXGI_FORMAT_R32G32_FLOAT);
+        Eye now = {}, before = {};
+        before.position[0] -= 0.05;
+        before.position[1] += 0.02;
+        now.jitter = Jitter(3);
+        before.jitter = Jitter(2);
+        const double per_metre = size.pixels[1] / (2.0 * std::tan(0.5 * FIELD_OF_VIEW) * PLANE);
+        const std::array<double, 2> step = {0.05 * per_metre, 0.02 * per_metre};
+        // The old places' worst distance from the right one, in pixels along x and y.
+        const auto error = [&](bool jittered_cameras) {
+          std::array<double, 2> worst = {};
+          SetFrame(size, {.now = now, .before = before, .object_motion = true, .jittered_cameras = jittered_cameras});
+          for (int axis = 0; axis < 2; ++axis) {
+            passes.Resolve(size, depth, input, olds[axis], next);
+            passes.Upsample(size, depth, input, olds[axis], next, target);
+            const auto judge = [&](float value, double pixel) { worst[axis] = std::max(worst[axis], std::abs(value / 0.9 - 0.1 - SLOPE * (pixel + 0.5 + step[axis])) / SLOPE); };
+            const auto seen = Read(target, 0, 0, size.pixels[0], size.pixels[1]);
+            for (UINT y = 60; y + 60 < size.pixels[1]; ++y) {
+              for (UINT x = 60; x + 60 < size.pixels[0]; ++x) judge(seen[size_t{y} * size.pixels[0] + x][0], axis == 0 ? x : y);
+            }
+            if (passes.full_history) continue;
+            const auto texels = Read(next, 0, 0, size.texels[0], size.texels[1]);
+            for (UINT y = 60; y + 60 < size.texels[1]; ++y) {
+              for (UINT x = 60; x + 60 < size.texels[0]; ++x) {
+                judge(texels[size_t{y} * size.texels[0] + x][0], axis == 0 ? PixelOf(x, y, size.over, size.under, size.pixels[0]) : PixelOf(y, x, size.over, size.under, size.pixels[1]));
+              }
+            }
+          }
+          return worst;
+        };
+        const auto right = error(false);
+        const auto drawn = error(true);
+        Check(right[0] < 0.05 && right[1] < 0.05, "B3 a moving, jittered camera (%.2f, %.2f pixels), arm %s (%s): the old places within %.4f, %.4f pixel (bar 0.05)", step[0], step[1], arm,
+              size.Name().c_str(), right[0], right[1]);
+        Check(drawn[0] >= 0.05 && drawn[1] >= 0.05, "CONTROL B3 the same by the cameras as drawn, arm %s (%s): %.3f, %.3f pixel off", arm, size.Name().c_str(), drawn[0], drawn[1]);
+      }
+    }
+  }
+}
+
 // One body for the history's texel and for the picture: each texel of the new history is the picture at the texel's pixel.
 void TestOneBody() {
   for (const bool partial : {false, true}) {
@@ -1187,22 +1478,44 @@ void TestOneBody() {
 constexpr std::array<std::array<double, 5>, 5> BOXES = {
     {{-6, -4, 12, 15, 1.5}, {-2, -1.5, 9, 9.5, 0}, {1, 4, 14, 18, 2}, {5, 5.4, 10, 10.4, 0.5}, {-12, -8, 25, 30, 4}}};
 
-// Ground 2 m under the camera, the boxes on it, the sky above.
-double SceneDepth(const Size& size, UINT x, UINT y) {
-  const double tan_y = std::tan(0.5 * FIELD_OF_VIEW);
-  const std::array<double, 3> ray = {(2.0 * (x + 0.5) / size.pixels[0] - 1.0) * tan_y * Aspect(size), (1.0 - 2.0 * (y + 0.5) / size.pixels[1]) * tan_y, 1.0};
-  double nearest = (ray[1] < 0.0) ? -2.0 / ray[1] : 1e9;
+struct Hit {
+  double distance = 1e9;  // in lengths of the ray
+  int axis = 1;           // the hit face's
+  double side = 1.0;      // its normal along the axis
+};
+
+// Ground 2 m under the camera, the boxes on it, the sky above: what `ray` from `from` (metres from the camera) hits first.
+Hit SceneHit(const std::array<double, 3>& from, const std::array<double, 3>& ray) {
+  Hit hit;
+  if (ray[1] < 0.0) hit.distance = (-2.0 - from[1]) / ray[1];
   for (const auto& box : BOXES) {
-    double enter = 0.0, leave = 1e9;
+    Hit entered = {.distance = 0.0};
+    double leave = 1e9;
     const std::array<std::array<double, 2>, 3> sides = {{{box[0], box[1]}, {-2.0, box[4]}, {box[2], box[3]}}};
     for (int axis = 0; axis < 3; ++axis) {
       const double inverse = 1.0 / (ray[axis] == 0.0 ? 1e-12 : ray[axis]);
-      enter = std::max(enter, std::min(sides[axis][0] * inverse, sides[axis][1] * inverse));
-      leave = std::min(leave, std::max(sides[axis][0] * inverse, sides[axis][1] * inverse));
+      const double first = (sides[axis][0] - from[axis]) * inverse, second = (sides[axis][1] - from[axis]) * inverse;
+      if (std::min(first, second) > entered.distance) entered = {.distance = std::min(first, second), .axis = axis, .side = (ray[axis] > 0.0) ? -1.0 : 1.0};
+      leave = std::min(leave, std::max(first, second));
     }
-    if (enter < leave) nearest = std::min(nearest, enter);
+    if (entered.distance < leave && entered.distance > 0.0 && entered.distance < hit.distance) hit = entered;
   }
-  return nearest;
+  return hit;
+}
+
+// A pixel's ray, 1 long in view depth.
+std::array<double, 3> PixelRay(const Size& size, UINT x, UINT y) {
+  const double tan_y = std::tan(0.5 * FIELD_OF_VIEW);
+  return {(2.0 * (x + 0.5) / size.pixels[0] - 1.0) * tan_y * Aspect(size), (1.0 - 2.0 * (y + 0.5) / size.pixels[1]) * tan_y, 1.0};
+}
+
+double SceneDepth(const Size& size, UINT x, UINT y) { return SceneHit({0.0, 0.0, 0.0}, PixelRay(size, x, y)).distance; }
+
+Texture SceneTexture(const Size& size) {
+  return MakeDepth([&](UINT x, UINT y) {
+    const double z = SceneDepth(size, x, y);
+    return (z < FAR_PLANE) ? DepthOf(z) : 1.f;
+  });
 }
 
 std::vector<Texel> Raw(const std::string& arm, const Size& size, const Texture& depth, float ssao_frame, std::array<uint32_t, 2> offset = {0u, 0u}, const char* shader = "ao_bitmask") {
@@ -1222,10 +1535,7 @@ size_t Differ(const std::vector<Texel>& first, const std::vector<Texel>& second)
 
 void TestRaw() {
   const Size size = SizeOf(4, 3, false);
-  const Texture depth = MakeDepth([&](UINT x, UINT y) {
-    const double z = SceneDepth(size, x, y);
-    return (z < FAR_PLANE) ? DepthOf(z) : 1.f;
-  });
+  const Texture depth = SceneTexture(size);
   const auto shipped = Raw("shipped", size, depth, 5.f);
   const size_t today = Differ(Raw("O", size, depth, 5.f), shipped);
   Check(today == 0, "R arm O's raw AO with no offset: %zu texels differ from the shipped shader's (bar 0)", today);
@@ -1267,48 +1577,63 @@ void TestRaw() {
     }
   }
   Check(split == 0 && distances == 0, "R white noise: %zu pixels of arm W hold anything but the AO alone, %zu texels of arm W-U a wrong distance (bar 0, 0)", split, distances);
+}
 
-  // Both noises estimate one AO: the tile's directions (its cycle of turns through the filter) against 48 frames of white
-  // noise. N's samples lie at the steps' ends, so it may miss what is nearer than the first: the step offsets' beside it.
-  std::vector<double> whites(size_t{full.pixels[0]} * full.pixels[1]);
-  constexpr int WHITE_FRAMES = 48;
-  for (int frame = 1; frame <= WHITE_FRAMES; ++frame) {
-    const auto seen = Raw("W", full, depth, static_cast<float>(-frame));
-    for (size_t i = 0; i < seen.size(); ++i) whites[i] += seen[i][0] / WHITE_FRAMES;
-  }
-  for (const auto& [arm, turns] : {std::pair{"N", 6}, std::pair{"N-J", 6}, std::pair{"N-S", 24}}) {
-    std::vector<double> tiles(whites.size());
-    for (int turn = 0; turn < turns; ++turn) {
-      const Texture raw = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
-      SetFrame(full, {.history = History::NONE}, 1.f + turn);
-      const std::array<uint32_t, 4> none = {};
-      SetConstants(9, none.data(), sizeof(none));
-      Draw(LoadShader(arm, "ao_bitmask").Get(), raw, WIDTH, HEIGHT, {{0, &depth}});
-      const Texture filtered = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
-      Draw(LoadShader(arm, "ao_denoise").Get(), filtered, WIDTH, HEIGHT, {{0, &depth}, {40, &raw}});
-      const auto seen = Read(filtered);
-      for (size_t i = 0; i < seen.size(); ++i) tiles[i] += seen[i][0] / turns;
-    }
-    double difference = 0.0, absolute = 0.0, occluded = 0.0, count = 0.0;
-    for (UINT y = 0; y + 16 <= HEIGHT; y += 16) {
-      for (UINT x = 0; x + 16 <= WIDTH; x += 16) {
-        double tile_mean = 0.0, white_mean = 0.0;
-        for (UINT i = 0; i < 256; ++i) {
-          const size_t at = size_t{y + i / 16} * WIDTH + x + i % 16;
-          tile_mean += tiles[at] / 256.0;
-          white_mean += whites[at] / 256.0;
-        }
-        if (white_mean > 0.999) continue;
-        difference += tile_mean - white_mean;
-        absolute += std::abs(tile_mean - white_mean);
-        occluded += 1.0 - white_mean;
-        count += 1.0;
+// What each arm's noise alone does to the AO's mean: the occlusion over the blocks where white noise finds any, against it.
+void TestBias() {
+  const Size size = SizeOf(1, 1, false);
+  const Texture depth = SceneTexture(size);
+  constexpr UINT BLOCK = 16, COLUMNS = WIDTH / BLOCK, ROWS = HEIGHT / BLOCK;
+  const auto blocks = [&](const std::string& arm, int frames, float first, float step) {
+    std::vector<double> means(size_t{COLUMNS} * ROWS);
+    for (int frame = 0; frame < frames; ++frame) {
+      const auto seen = Raw(arm, size, depth, first + step * frame);
+      for (UINT y = 0; y < ROWS * BLOCK; ++y) {
+        for (UINT x = 0; x < WIDTH; ++x) means[size_t{y / BLOCK} * COLUMNS + x / BLOCK] += seen[size_t{y} * WIDTH + x][0] / (double{BLOCK * BLOCK} * frames);
       }
     }
-    Check(count > 1000.0 && std::abs(difference / count) < 0.03 && absolute / count < 0.05 && occluded / count > 0.02,
-          "R the tile's AO (arm %s) against the white noise's, 16 x 16 blocks: mean %+.4f (bar 0.03), mean |difference| %.4f (bar 0.05) at a mean occlusion of %.3f", arm, difference / count, absolute / count,
-          occluded / count);
+    return means;
+  };
+  const std::vector<double> white = blocks("W", 24, -1.f, -1.f);
+  const auto occlusion = [&](const std::vector<double>& means) {
+    double sum = 0.0, count = 0.0;
+    for (size_t i = 0; i < means.size(); ++i) {
+      if (white[i] <= 0.999) sum += 1.0 - means[i], count += 1.0;
+    }
+    return sum / count;
+  };
+  const double whole = occlusion(white);
+  const auto share = [&](const std::string& arm, int turns) { return occlusion(blocks(arm, turns, 1.f, 1.f)) / whole - 1.0; };
+  const double wired = share("T-white", 24);
+  Check(whole > 0.02 && std::abs(wired) < 0.02, "R the tile's directions and sector numbers with white noise's steps: %+.1f %% of white noise's occlusion, %.4f (bar 2 %%)", 100.0 * wired, whole);
+  const double end = share("N", 6);
+  Check(std::abs(end) >= 0.02, "CONTROL R the same with every sample at its step's end (arm N): %+.1f %%", 100.0 * end);
+
+  // The same boxes traced: 12.5 m, cosine, 4 pixels a block x 256 rays, also what the picture hides.
+  std::mt19937 random(7);
+  std::uniform_real_distribution<double> uniform(0.0, 1.0);
+  double traced = 0.0, count = 0.0;
+  for (UINT block = 0; block < white.size(); ++block) {
+    if (white[block] > 0.999) continue;
+    count += 1.0;
+    for (UINT tap = 0; tap < 4; ++tap) {
+      const std::array<double, 3> ray = PixelRay(size, block % COLUMNS * BLOCK + 4 + 8 * (tap & 1), block / COLUMNS * BLOCK + 4 + 8 * (tap >> 1));
+      const Hit hit = SceneHit({0.0, 0.0, 0.0}, ray);
+      if (hit.distance > 1000.0) continue;
+      std::array<double, 3> from = {ray[0] * hit.distance, ray[1] * hit.distance, hit.distance};
+      from[hit.axis] += 1e-4 * hit.side;
+      for (int sample = 0; sample < 256; ++sample) {
+        const double square = (sample + uniform(random)) / 256.0, turn = 2.0 * std::numbers::pi * uniform(random);
+        std::array<double, 3> way;
+        way[hit.axis] = hit.side * std::sqrt(1.0 - square);
+        way[(hit.axis + 1) % 3] = std::sqrt(square) * std::cos(turn);
+        way[(hit.axis + 2) % 3] = std::sqrt(square) * std::sin(turn);
+        traced += (SceneHit(from, way).distance < 12.5) ? 1.0 / 1024.0 : 0.0;
+      }
+    }
   }
+  std::printf("     R reported, no bar, against white noise's occlusion %.4f: N %+.1f %%, N-L %+.1f %%, N-J %+.1f %%, N-S %+.1f %%; traced on the same boxes %.4f, %+.1f %%\n", whole, 100.0 * end,
+              100.0 * share("N-L", 6), 100.0 * share("N-J", 6), 100.0 * share("N-S", 24), traced / count, 100.0 * (traced / count / whole - 1.0));
 }
 
 }  // namespace
@@ -1347,9 +1672,9 @@ Output main(uint id : SV_VertexID) {
   context->PSSetSamplers(0, 1, sampler.GetAddressOf());
 
   const std::vector<std::pair<const char*, std::function<void()>>> tests = {
-      {"tile", [&] { TestTile(repository); }}, {"white", [&] { TestWhite(repository); }}, {"place", [&] { TestPlace(repository); }}, {"filter", TestFilter}, {"intel", TestIntel},
-      {"signal", TestSignal},                  {"settle", TestSettle},                    {"line", TestLine},                        {"motion", TestMotion}, {"body", TestOneBody},
-      {"raw", TestRaw},
+      {"tile", [&] { TestTile(repository); }}, {"steps", [&] { TestSteps(repository); }}, {"white", [&] { TestWhite(repository); }}, {"place", [&] { TestPlace(repository); }},
+      {"window", TestWindow}, {"filter", TestFilter}, {"view", TestOtherView}, {"intel", TestIntel}, {"signal", TestSignal}, {"settle", TestSettle}, {"line", TestLine},
+      {"motion", TestMotion}, {"still", TestStillTexel}, {"moving", TestMovingCamera}, {"body", TestOneBody}, {"raw", TestRaw}, {"bias", TestBias},
   };
   for (const auto& [name, test] : tests) {
     if (!only.empty() && only != name) continue;

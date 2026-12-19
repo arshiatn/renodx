@@ -24,11 +24,12 @@
 // AO_TEST_ARM (test builds alone, test/tw_ao_denoise/arms.py; no add-on build sets it): NVIDIA's form (ao_denoise.hlsli,
 // noise.hlsli), off until ao_pass.hpp binds its inputs (b11, t43-t45) and codes SI.ssao_frame as AmbientNoise reads it.
 // The passes are then the filter, the resolve, the upsample. Its arms, for the comparison with the path-traced truth, each
-// a define of its own: AO_ARM_STEP_OFFSET 1 a step offset per pixel, 2 also over the frames; AO_ARM_HILBERT today's noise;
-// AO_ARM_LINEAR_STEPS the steps evenly spaced; AO_ARM_TODAYS_PLACE an AO texel's pixel and the upsample as today;
-// AO_ARM_HISTORY_FULL the history at full size; AO_ARM_CLAMP 1 the history held where nothing says how a pixel moved, 2
-// within the unfiltered AO; AO_ARM_CENTRED, AO_ARM_BOX the filter's window; AO_ARM_WHITE_DISTANCE white noise into the
-// addon's target. AO_TEST_NOISE_OFFSET: b9 moves the noise's pixel (the comparison's replicates), also in today's form.
+// a define of its own: AO_ARM_STEP_OFFSET 1 a step offset per pixel, 2 also over the frames, 3 white noise's (the test's
+// alone); AO_ARM_HILBERT today's noise; AO_ARM_LINEAR_STEPS the steps evenly spaced; AO_ARM_TODAYS_PLACE an AO texel's pixel
+// and the upsample as today; AO_ARM_HISTORY_FULL the history at full size; AO_ARM_CLAMP 1 the history held where nothing says
+// how a pixel moved, 2 within the unfiltered AO; AO_ARM_CENTRED, AO_ARM_BOX the filter's window; AO_ARM_WHITE_DISTANCE white
+// noise into the addon's target. AO_TEST_NOISE_OFFSET: b9 moves the noise's pixel (the comparison's replicates), also in
+// today's form.
 #include "./ao_upsample.hlsli"
 #include "./bitmask.hlsli"
 #include "./depth_levels.hlsli"
@@ -180,7 +181,9 @@ float3 AmbientNoise(uint2 pixel, float frame)
   if (frame < 0.f) return WhiteNoise(pixel, (uint)-frame);
   const uint turn = (uint)max(frame - 1.f, 0.f);
   float3 noise = TileNoise(pixel, turn);
-#if AO_ARM_STEP_OFFSET
+#if AO_ARM_STEP_OFFSET == 3
+  noise.y = WhiteNoise(pixel, turn + 1u).y;
+#elif AO_ARM_STEP_OFFSET
   // SSRT3 SSRTCS.compute:121-124, SSRT_HDRP.cs:161-165, :307-309 (the GTAO slides' offsets; MIT).
   noise.y = 0.25f * ((pixel.y - pixel.x) & 3u);
 #endif
@@ -189,6 +192,26 @@ float3 AmbientNoise(uint2 pixel, float frame)
   noise.y = frac(noise.y + FRAME_OFFSETS[(turn / TILE_TURNS) & 3u]);
 #endif
   return noise;
+#endif
+}
+
+// Where sample `step` of `steps` lies on the radius (0-1), `offset` (AmbientNoise's y) the part of its step before it. The
+// tile's offset is every step's, as RTXPT's (GTAOPass.hlsl:83-96: 1, so k / n); white and today's noise move from step to
+// step by 0.618034 (XeGTAO.hlsli:420 stepBaseNoise, the R1 sequence).
+// [OURS: the steps at t x t beside a fixed step's end (arm N). RTXPT's steps are even (its pair: AO_ARM_LINEAR_STEPS, the
+// official side along the step); XeGTAO (XeGTAO.hlsli:420-427) and the visibility bitmask's paper (Therrien et al.)
+// space them t x t and move the sample inside its step. No source has the two together: the comparison decides.]
+float AmbientStepAt(uint step, uint steps, uint slice, float offset)
+{
+#if AO_ARM_HILBERT || AO_ARM_STEP_OFFSET == 3
+  const float along = (step + frac(offset + 0.618034f * (step + slice * steps))) / steps;
+#else
+  const float along = (step + ((SI.ssao_frame < 0.f) ? frac(offset + 0.618034f * (step + slice * steps)) : offset)) / steps;
+#endif
+#if AO_ARM_LINEAR_STEPS
+  return along;
+#else
+  return along * along;
 #endif
 }
 #endif
@@ -241,7 +264,7 @@ float4 BitmaskAmbientOcclusion(float4 v0)
     if (dot(normal, view) < 0.f) normal = -normal;
 
     // Thin surfaces: a constant thickness behind each depth sample, growing with distance (the paper's option against
-    // occlusion fading far away).
+    // occlusion fading far away). [OURS: 0.02 a metre; the paper names a linear growth, no number.]
     const float thickness = SI.ssao_thickness * (1.f + 0.02f * position.z);
     // The slices' rotation, the steps' offsets and the sectors' edges (jittered per slice).
 #if AO_TEST_ARM
@@ -255,8 +278,8 @@ float4 BitmaskAmbientOcclusion(float4 v0)
     // Directions (slices) around the view vector: 2^Directions.
     const uint slices = 1u << (uint)clamp(SI.ssao_directions, 0.f, 3.f);
     const float jitter = noises.z;
-    // Samples per side of a slice: 8 x 2^Quality (8 to 256; more catch thin objects at a large radius), at most one per
-    // AO pixel of the radius (more would read the same pixels).
+    // Samples per side of a slice: 8 x 2^Quality (8 to 256; more catch thin objects at a large radius). [OURS: at most one
+    // per AO pixel of the radius, more would read the same pixels; at least 4, fewer leave a slice's sectors empty.]
     const uint steps = min(8u << (uint)clamp(SI.ssao_quality, 0.f, 5.f), max(4u, (uint)radius_pixels));
     uint2 depth_size;
     gbuffer_channel_4_sampler.GetDimensions(depth_size.x, depth_size.y);
@@ -312,16 +335,14 @@ float4 BitmaskAmbientOcclusion(float4 v0)
       [loop]
       for (uint step = 0; step < steps && occluded != 0xFFFFFFFFu; ++step) {
 #endif
-#if AO_TEST_ARM && !AO_ARM_HILBERT
-        // The tile's offset is every step's; white noise's moves from step to step.
-        float distance = (step + ((SI.ssao_frame < 0.f) ? frac(noises.y + 0.618034f * (step + slice * steps)) : noises.y)) / steps;
+#if AO_TEST_ARM
+        // At least one AO pixel away (the centre itself is no occluder).
+        const float distance = max(AmbientStepAt(step, steps, slice, noises.y), 1.f / radius_pixels);
 #else
+        // The offset moves from step to step (XeGTAO.hlsli:420 stepBaseNoise, the R1 sequence).
         float distance = (step + frac(noises.y + 0.618034f * (step + slice * steps))) / steps;
-#endif
-        // Denser near the pixel; at least one AO pixel away (the centre itself is no occluder).
-#if AO_ARM_LINEAR_STEPS
-        distance = max(distance, 1.f / radius_pixels);
-#else
+        // Denser near the pixel (t x t: XeGTAO.hlsli:427 and the paper); at least one AO pixel away (the centre
+        // itself is no occluder).
         distance = max(distance * distance, 1.f / radius_pixels);
 #endif
         const float2 offset = step_uv * distance;
@@ -535,11 +556,12 @@ float2 AoAccumulateAt(float2 full_point)
   if (!(position.z > 0.f && distance < 6e4f)) return float2(1.f, 0.f);
 
   // Where the point was: by its own motion, else by both frames' cameras, each without the jitter (aa_dlaa_prepare.cs_5_0.hlsl).
-  // Behind the last camera: motion 0 as NVIDIA's.
+  // Behind the last camera: motion 0 as NVIDIA's. `precise`: both projections rounded alike, so a still camera moves exactly
+  // 0 (without it up to 5.7e-5 pixel on an RTX 5090).
   const float4 homogeneous = mul(float4(uv * AoViewScale() * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f), inv_view_projection);
   const float4 world = float4(homogeneous.xyz / homogeneous.w, 1.f);
-  float4 now = mul(world, ao_view_projection);
-  float4 before = mul(world, ao_previous_view_projection);
+  precise float4 now = mul(world, ao_view_projection);
+  precise float4 before = mul(world, ao_previous_view_projection);
   float3 last_camera = ao_previous_camera_position;
   [flatten]
   if (ao_history == AO_HISTORY_GAME) {
@@ -547,7 +569,7 @@ float2 AoAccumulateAt(float2 full_point)
     before = mul(world, previous_view_projection);
     last_camera = previous_camera_position;
   }
-  float2 motion = 0.f;
+  precise float2 motion = 0.f;
   if (before.w > 0.f) motion = (before.xy / before.w - now.xy / now.w) * float2(0.5f, -0.5f) * ao_view_pixels;
   bool own_motion = false;
   [branch]

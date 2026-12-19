@@ -10,7 +10,9 @@
 // [NV: RTXPT IntroSample AOSpatialPass.hlsl:49-81]), then the history and the upsample in one step [NV: RTXPT
 // AOTemporalUpscale.hlsl:51-185]; written here from the paper and the sample's description, no line of theirs. Made for
 // TileNoise (noise.hlsli). `scale`: the full size over the AO's (1 or more). Sizes are the view's part, which starts at
-// texel 0, never the texture's: below 100% the rest holds old texels. Tests: test/tw_ao_denoise B1-B3.
+// texel 0, never the texture's: below 100% the rest holds old texels. "The same surface" compares distances along the ray;
+// RTXPT the raw depth in the filter and the view's depth in the history: the same test to within 0.3% of the distance.
+// Tests: test/tw_ao_denoise B1-B3.
 //
 // The includer defines, each a float2 (the AO, its distance from the camera; 0: nothing there) of an AO texel:
 //   AO_LOAD(texel)          the pass's input: the raw AO for the filter, the filtered AO for AoAccumulate
@@ -28,6 +30,14 @@
 #endif
 #ifndef AO_HISTORY_SHARE
 #define AO_HISTORY_SHARE 0.9f  // [NV: RTXPT AORenderer.cpp:45]
+#endif
+// The history counts where the weights of its texels on the surface come to more than this.
+#ifndef AO_HISTORY_WEIGHT
+#if AO_ARM_TODAYS_PLACE
+#define AO_HISTORY_WEIGHT 0.01f  // today's rule (bitmask_ssao.hlsli): a still texel's place lies a rounding error off its own
+#else
+#define AO_HISTORY_WEIGHT 0.f  // [NV: AOTemporalUpscale.hlsl:154]
+#endif
 #endif
 // [OURS: Salvi 2016 gives mean +- k sigma, not k. One sigma of the filtered AO is 0 on a flat surface and would stop the
 // history; these keep a turn's swing of up to about 0.06 whole.]
@@ -63,7 +73,8 @@ bool AoSameSurface(float distance, float expected, float tolerance) {
 }
 
 // The filter: the 4 x 4 texels around `texel` (-1 to +2) on its surface, each the same weight, so the tile's 16 directions
-// sum whole. `view_texels`: the AO texels in view. The result and the texel's distance; nothing there: as it came.
+// sum whole. `view_texels`: the AO texels in view. The result and the texel's distance; nothing there: as it came. No texel
+// on its surface (a view that does not start at texel 0): its own [NV: AOSpatialPass.hlsl:81].
 float2 AoSpatialFilter(int2 texel, int2 view_texels) {
   const float2 center = AO_LOAD(texel);
   if (!(center.y > 0.f)) return center;
@@ -98,7 +109,7 @@ float2 AoSpatialFilter(int2 texel, int2 view_texels) {
     }
   }
 #endif
-  return float2(sum.x / sum.y, center.y);
+  return float2((sum.y > 0.f) ? (sum.x / sum.y) : center.x, center.y);
 }
 
 // The 2 x 2 texels around `place`, bilinear, each only on the surface `expected` away: the sum and the weights' sum (0:
@@ -113,8 +124,8 @@ float2 AoTaps(float2 place, float expected, float tolerance, int2 texels, unifor
     for (int x = 0; x <= 1; ++x) {
       const int2 texel = clamp(base + int2(x, y), 0, texels - 1);
       const float2 tap = history ? AO_HISTORY_LOAD(texel) : AO_LOAD(texel);
-      const float weight = ((x == 0) ? (1.f - blend.x) : blend.x) * ((y == 0) ? (1.f - blend.y) : blend.y);
-      if (AoSameSurface(tap.y, expected, tolerance)) sum += float2(tap.x, 1.f) * weight;
+      const float2 weights = (int2(x, y) == 1) ? blend : (1.f - blend);
+      if (AoSameSurface(tap.y, expected, tolerance)) sum += float2(tap.x, 1.f) * (weights.x * weights.y);
     }
   }
   return sum;
@@ -123,7 +134,8 @@ float2 AoTaps(float2 place, float expected, float tolerance, int2 texels, unifor
 // `held` (the history at a pixel) within this frame's AO around the pixel: the 3 x 3 texels around its own (`place`) on its
 // surface, mean +- AO_CLAMP_SIGMAS sigma, at least AO_CLAMP_FLOOR (variance clipping, Salvi 2016). Fewer than 5 of them
 // (thin things, edges) say nothing: not held. [OURS: for pixels without a known motion alone; NVIDIA's history needs no
-// clamp because its motion vectors cover everything that moves.]
+// clamp because its motion vectors cover everything that moves. 5: the most of the 9 texels, as today's resolve has it; the
+// spread of fewer is one edge's, and one texel alone has none and would hold the history to this frame's noise.]
 float AoHistoryClamp(float held, float2 place, float distance, int2 view_texels) {
   const int2 own = int2(floor(place + 0.5f));
   float3 moments = 0.f;  // count, sum, sum of squares
@@ -164,7 +176,7 @@ float AoAccumulate(float2 full_point, float distance, float scale, int2 view_pix
 #else
     const float2 old = AoTaps(AoPlaceOf(history.previous_point, scale), history.expected, AO_HISTORY_DEPTH, view_texels, true);
 #endif
-    if (old.y > 0.f) {
+    if (old.y > AO_HISTORY_WEIGHT) {
       float held = old.x / old.y;
       if (history.clamped) held = AoHistoryClamp(held, place, distance, view_texels);
       value = lerp(value, held, AO_HISTORY_SHARE);

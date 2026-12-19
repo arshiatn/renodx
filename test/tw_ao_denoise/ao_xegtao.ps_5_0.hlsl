@@ -1,7 +1,12 @@
 // NR11's arm X: Intel's denoiser without TAA in the place of ours (ao_denoise.ps_5_0.hlsl): XeGTAO_Denoise, one pass, its
-// final one, beta 1.2 (Intel, MIT: xegtao\). Test builds only. Its functions are theirs (xegtao_denoise.hlsli); the body is XeGTAO_Denoise's (XeGTAO.hlsli:734-826) for one pixel, read with Load in place of
-// its gathers, since theirs writes two pixels of an 8-bit UAV at once. Left out: its x 1.5 at the end (:719, which
-// undoes the main pass's division by it, :200; our raw AO has none) and the 8 bits of the AO.
+// final one, beta 1.2 (Intel, MIT: xegtao\). Test builds only. Its functions are theirs (xegtao_denoise.hlsli); the body is
+// XeGTAO_Denoise's (XeGTAO.hlsli:734-826) for one pixel, read with Load in place of its gathers, since theirs writes two
+// pixels of an 8-bit UAV at once. Left out: its x 1.5 at the end (:719, which undoes the main pass's division by it, :200;
+// our raw AO has none) and the 8 bits of the AO.
+// [OURS: the edges are taken at the pixels the AO texels stand for (AoPointOf), so that X and N filter one raw AO. Below Full
+// that grid is not even and Intel's slope test expects an even one: at 3/4 bare flat ground keeps 0.90 of the filter at
+// 20-50 m, 0.60 at 50-100 m and 0.46 at 100-150 m under a camera 3 m up, 0.88 or more from 10 m up.]
+// AO_ARM_OPEN_EDGES: the test's control, a 3 x 3 that closes at no edge.
 #define AO_BITMASK
 #define AO_DENOISE
 #define main AoDenoiseMain
@@ -27,6 +32,9 @@ float ViewDepth(int2 texel)
 // XeGTAO_MainPass:262-263, packed and unpacked as their edges texture does (R8_UNORM).
 float4 Edges(int2 texel)
 {
+#if AO_ARM_OPEN_EDGES
+  return 1.f;
+#endif
   texel = InView(texel);
   const float packed = XeGTAO_PackEdges(XeGTAO_CalculateEdges(ViewDepth(texel), ViewDepth(texel - int2(1, 0)), ViewDepth(texel + int2(1, 0)),
                                                               ViewDepth(texel - int2(0, 1)), ViewDepth(texel + int2(0, 1))));

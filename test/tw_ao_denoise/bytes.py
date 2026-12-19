@@ -3,12 +3,14 @@
 """The AO noise change's byte list (design D4 ao_noise, bar B6): every add-on shader the build compiles with fxc whose
 includes reach a file under src changed since --base, compiled with the build's Release flags from this tree and from
 --base. Each shader named by --change must differ, every other one must be byte-equal; all the rest have the same sources
-in both. The two lists of SHA-256 go to --out (bytes.tsv).
+in both. A dxc or 5_x shader that reaches a changed file is not compared here, so it fails the list. The two lists of
+SHA-256 go to --out (bytes.tsv).
 
-  python -I -B bytes.py --base 52651d034 --out <scratch folder> [--change ao_bitmask.ps_5_0.hlsl,...]
+  python -I -B bytes.py --out <scratch folder> [--base <commit>] [--change ao_bitmask.ps_5_0.hlsl,...]
 
---control (the must-fail): one number of the shipped filter changed in this tree's copy; the gate has to name the
-filter's shaders and no others."""
+--base: default the branch's merge base: of the main branches on origin, the one with the fewest commits since.
+--control (the must-fails). filter: one number of the shipped filter changed in this tree's copy; the gate has to name the
+filter's shaders and no others. dxc: a file of the helper's dxc shaders counted as changed; the list must not pass."""
 import argparse
 import hashlib
 import os
@@ -22,11 +24,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.MULTILINE)
 SHADER = re.compile(r"\.([pcv]s)_(\d)_(\d|x)\.hlsl$")
+MAIN_BRANCHES = ("origin/old_1219", "origin/atn-mods", "origin/helper_ab_1201")
+DXC_FILE = "src/games/twattila/dlaa_helper/rt_scene.hlsli"
 
 
 def git(*arguments):
     result = subprocess.run(["git", "-C", str(ROOT), *arguments], capture_output=True, check=True)
     return result.stdout
+
+
+def merge_base():
+    bases = []
+    for branch in MAIN_BRANCHES:
+        result = subprocess.run(["git", "-C", str(ROOT), "merge-base", "HEAD", branch], capture_output=True, text=True)
+        if result.returncode == 0:
+            base = result.stdout.strip()
+            bases.append((int(git("rev-list", "--count", f"{base}..HEAD")), base, branch))
+    if not bases:
+        raise SystemExit("no main branch on origin shares a commit with this one: --base")
+    _, base, branch = min(bases)
+    print(f"base: {base[:9]}, the merge base with {branch}")
+    return base
 
 
 def graph(read, files):
@@ -56,19 +74,20 @@ def closure(includes, path):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--base", required=True)
+    parser.add_argument("--base", default="")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--change", default="")
     parser.add_argument("--fxc", type=Path, default=Path(r"D:\Dev\renodx\bin\fxc.exe"))
     parser.add_argument("--jobs", type=int, default=6)
-    parser.add_argument("--control", action="store_true")
+    parser.add_argument("--control", choices=("filter", "dxc"))
     arguments = parser.parse_args()
+    arguments.base = arguments.base or merge_base()
 
     changed = set(git("diff", "--ignore-submodules=all", "--name-only", arguments.base, "--", "src").decode().split("\n"))
     changed |= set(git("ls-files", "--others", "--exclude-standard", "--", "src").decode().split("\n"))
     changed = {path for path in changed if path.endswith((".hlsl", ".hlsli", ".h"))}
     if arguments.control:
-        changed.add("src/games/twattila/bitmask_ssao.hlsli")
+        changed.add("src/games/twattila/bitmask_ssao.hlsli" if arguments.control == "filter" else DXC_FILE)
     # As Windows finds them: an include's letter case may differ from the file's.
     base_files = {path.lower(): path for path in git("ls-tree", "-r", "--name-only", arguments.base, "--", "src").decode().split("\n")}
 
@@ -77,7 +96,7 @@ def main():
         if not file.is_file():
             return None
         text = file.read_text(encoding="utf-8", errors="surrogateescape")
-        if arguments.control and path == "src/games/twattila/bitmask_ssao.hlsli":
+        if arguments.control == "filter" and path == "src/games/twattila/bitmask_ssao.hlsli":
             assert text.count("0.03f * center.y") == 1
             text = text.replace("0.03f * center.y", "0.04f * center.y")
         return text
@@ -95,7 +114,7 @@ def main():
                if SHADER.search(path.name) and not path.parent.name.startswith(".")]
     tree = graph(read_tree, shaders)
     base = graph(read_base, [path for path in shaders if path.lower() in base_files])
-    reached, dxc, added = [], 0, []
+    reached, uncompared, added = [], [], []
     for path in shaders:
         sides = closure(tree, path) | (closure(base, path) if path in base else set())
         if not sides & changed:
@@ -105,11 +124,11 @@ def main():
             continue
         stage, major, minor = SHADER.search(path).groups()
         if int(major) >= 6 or minor == "x":
-            dxc += 1
+            uncompared.append(path)
             continue
         reached.append((path, stage, major, minor))
     print(f"{len(shaders)} shaders in the add-ons; {len(changed)} files changed since {arguments.base}: {', '.join(sorted(changed))}")
-    print(f"{len(reached)} fxc shaders reach them, {dxc} dxc / 5_x ones do, {len(added)} are new; the rest have the same sources")
+    print(f"{len(reached)} fxc shaders reach them, {len(uncompared)} dxc / 5_x ones do, {len(added)} are new; the rest have the same sources")
 
     if arguments.out.exists():
         shutil.rmtree(arguments.out)
@@ -153,7 +172,13 @@ def main():
         print(f"  differs{' (wanted)' if Path(path).name in wanted else ''}: {path}")
     for path in unchanged:
         print(f"  FAIL wanted but byte-equal: {path}")
-    passed = not failed and not unwanted and not unchanged and bool(reached)
+    if uncompared:
+        print(f"  FAIL {len(uncompared)} dxc / 5_x shaders are not compared here: {', '.join(Path(path).name for path in uncompared[:4])}{', ...' if len(uncompared) > 4 else ''}")
+    passed = not failed and not unwanted and not unchanged and not uncompared
+    if arguments.control == "dxc":
+        caught = bool(uncompared) and not passed and not failed and not unwanted
+        print(f"{'PASS' if caught else 'FAIL'} CONTROL: a file of {len(uncompared)} dxc shaders counted as changed, the list {'passes' if passed else 'does not pass'}")
+        return 0 if caught else 1
     if arguments.control:
         names = {Path(path).name for path in differ}
         caught = bool(differ) and names <= {"ao_denoise.ps_5_0.hlsl", "ao_denoise01.ps_5_0.hlsl"} and not failed
