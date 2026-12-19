@@ -4,7 +4,8 @@
 //    the hit target third; after them the game's view at t10, all 8 of its targets and its depth-stencil are bound again,
 //    the resolve ran (it found the depth at t1), the compute stage holds what it held and no game object gained a
 //    reference. With the march off t10 is empty in the draw and the game's again after it. OnReflectionDrawn without its
-//    draw changes nothing; a draw without its OnReflectionDrawn holds the game's objects until OnDestroyDevice.
+//    draw changes nothing; a draw without its OnReflectionDrawn holds the game's objects until OnDestroyDevice, also with
+//    the march off in that draw or since.
 // 2. The AO filter: the compute stage's bindings (t0-t2, b0-b3, u0, s0) and the references as before, with and without a
 //    sun mapping. At a sun draw the game's view is held (no other view can get its address) until the next present.
 // 3. The AO pass, settings of 20 bytes against a page that cannot be read: the buffer at b13 holds them and zeros; the
@@ -19,7 +20,7 @@
 //    drawn over a step in the depth it writes 1 everywhere with the rays' ambient occlusion, below 1 beside the step
 //    without.
 // 7. The AO pass's own history: kept from one frame to the next, cleared before the first resolve after Ray
-//    Reconstruction (which leaves the resolve out) stops.
+//    Reconstruction (which leaves the resolve out) stops, and before the first at another render size.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -337,6 +338,18 @@ void TestReflections(reshade::api::command_list* cmd_list, reshade::api::device*
   ssr::OnDestroyDevice(game_device);
   const size_t still_held = game_objects.Changed();
   Check(held == 10 && still_held == 0, "1 a draw without its OnReflectionDrawn holds %zu of the game's objects (its 8 targets, depth-stencil and view at t10), after OnDestroyDevice %zu (bar 0)", held, still_held);
+  // The march off in that draw (it holds the game's view at t10 alone); on in it and off since (nothing at t10: the targets).
+  for (const bool marched : {false, true}) {
+    context->OMSetRenderTargets(static_cast<UINT>(target_pointers.size()), target_pointers.data(), stencil_view.Get());
+    context->PSSetShaderResources(10, 1, marched ? &no_view : at_t10.srv.GetAddressOf());
+    ssr::Update(marched, marched, marched ? 1 : 0);
+    ssr::OnReflectionDraw(cmd_list, 1);
+    ssr::Update(false, false, 0);
+    const size_t held_off = game_objects.Changed();
+    ssr::OnDestroyDevice(game_device);
+    const size_t still_held_off = game_objects.Changed();
+    Check(held_off == (marched ? 9 : 1) && still_held_off == 0, "1 the same with the march %s: %zu held (bar %d), after OnDestroyDevice %zu (bar 0)", marched ? "on, then off" : "off", held_off, marched ? 9 : 1, still_held_off);
+  }
 }
 
 void TestFilter(mock::CommandList* cmd_list, mock::Device* game_device) {
@@ -584,6 +597,23 @@ void TestHistory(mock::CommandList* cmd_list) {
   const float next_again = history_read();
   Check(after_reconstruction == 0.f, "7 the first resolve after Ray Reconstruction reads %.0f of a history of 7 (bar 0, cleared)", after_reconstruction);
   Check(next == 7.f && next_again == 7.f, "CONTROL 7 the resolve of the next frame reads it: %.0f, and after the cleared one %.0f (bar 7)", next, next_again);
+
+  // The 3D image's size changes between two frames, as DLSS's does when it starts or gets another mode.
+  const auto render_at = [](uint32_t width, uint32_t height) {
+    twattila::frame_history::render_width = width;
+    twattila::frame_history::render_height = height;
+  };
+  render_at(2560, 1440);
+  const float resized = history_read();
+  const float same_size = history_read();
+  // The last resolve's size set to the new one by hand: the frame count alone does not clear.
+  render_at(1920, 1080);
+  runtime.resolved_size = {1920, 1080};
+  const float frames_alone = history_read();
+  render_at(0, 0);
+  const float back = history_read();
+  Check(resized == 0.f && back == 0.f, "7 without a gap, the first resolve at 2560 x 1440 after 3840 x 2160 reads %.0f of a history of 7, at 3840 x 2160 after 1920 x 1080 %.0f (bar 0, cleared)", resized, back);
+  Check(same_size == 7.f && frames_alone == 7.f, "CONTROL 7 the next frame at the same size reads %.0f, the first at 1920 x 1080 by the frame count alone %.0f (bar 7)", same_size, frames_alone);
   runtime.settings = nullptr;
 }
 

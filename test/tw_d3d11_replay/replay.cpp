@@ -1906,6 +1906,8 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
   static_cast<ID3D11Texture2D*>(target)->GetDesc(&target_desc);
 
   twattila::frame_history::effect_share.store(static_cast<float>(Value(event, "frame_history.effect_share", 1.0)));
+  twattila::frame_history::render_width.store(static_cast<uint32_t>(Value(event, "frame_history.render_width")));
+  twattila::frame_history::render_height.store(static_cast<uint32_t>(Value(event, "frame_history.render_height")));
   auto& runtime = ao::internal::runtime;
   runtime.bitmask = true;
   runtime.temporal = Value(event, "ao.temporal") != 0.0;
@@ -1936,6 +1938,9 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
     runtime.drawn_frame = Counter(event, "ao.drawn_frame");
     // Older dumps have no resolve's frame: the last draw's (the resolve ran in it while the row was on).
     runtime.resolved_frame = event["values"].value("ao.resolved_frame", runtime.drawn_frame);
+    // Nor its 3D size: this frame's.
+    const auto render_size = twattila::frame_history::RenderSize(target_desc.Width, target_desc.Height);
+    runtime.resolved_size = {event["values"].value("ao.resolved_width", render_size[0]), event["values"].value("ao.resolved_height", render_size[1])};
   }
   runtime.settings = settings.data();
   runtime.settings_size = static_cast<UINT>(settings.size());

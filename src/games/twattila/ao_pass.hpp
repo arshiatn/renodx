@@ -121,6 +121,7 @@ struct Runtime {
   uint64_t sky_frame = 0;  // objects.sky_lighting's
   uint64_t drawn_frame = UINT64_MAX;
   uint64_t resolved_frame = UINT64_MAX;  // the last resolve's (Temporal Smoothing)
+  std::array<UINT, 2> resolved_size = {};  // the 3D image's in the game's target then (below it under DLSS)
   // The addon's shader settings (Install).
   const void* settings = nullptr;
   UINT settings_size = 0;
@@ -277,6 +278,10 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
       pass_dump::Value("ao.frame", runtime.frame);
       pass_dump::Value("ao.drawn_frame", runtime.drawn_frame);
       pass_dump::Value("ao.resolved_frame", runtime.resolved_frame);
+      pass_dump::Value("ao.resolved_width", runtime.resolved_size[0]);
+      pass_dump::Value("ao.resolved_height", runtime.resolved_size[1]);
+      pass_dump::Value("frame_history.render_width", frame_history::render_width.load());
+      pass_dump::Value("frame_history.render_height", frame_history::render_height.load());
       pass_dump::Value("ao.temporal", runtime.temporal);
       pass_dump::Value("ao.denoise", runtime.denoise);
       pass_dump::Value("ao.scale", runtime.scale);
@@ -363,16 +368,20 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
         const size_t previous_index = objects.history_index;
         objects.history_index ^= 1;
         // No history (distance 0: nothing there), as at the start: at a camera cut (this draw may be the frame's first
-        // sight of the main view's camera, before the sun light draws: anti_aliasing::NoteMainCamera), and where the last
-        // resolve was not the frame before (Ray Reconstruction, which leaves this pass out, just stopped).
+        // sight of the main view's camera, before the sun light draws: anti_aliasing::NoteMainCamera), where the last
+        // resolve was not the frame before (Ray Reconstruction, which leaves this pass out, just stopped), and where the 3D
+        // image had another size then (a point lies elsewhere in the same textures).
         ComPtr<ID3D11Buffer> camera;
         native->PSGetConstantBuffers(internal::CAMERA_SLOT, 1, camera.GetAddressOf());
         anti_aliasing::NoteMainCamera(camera.Get());
-        if (camera_cut::frame_cut.load(std::memory_order_relaxed) || runtime.resolved_frame + 1 != runtime.frame) {
+        const auto render_size = frame_history::RenderSize(target_desc.Width, target_desc.Height);
+        if (camera_cut::frame_cut.load(std::memory_order_relaxed) || runtime.resolved_frame + 1 != runtime.frame
+            || runtime.resolved_size != render_size) {
           constexpr float NOTHING[4] = {0.f, 0.f, 0.f, 0.f};
           native->ClearRenderTargetView(objects.history[previous_index].rtv.Get(), NOTHING);
         }
         runtime.resolved_frame = runtime.frame;
+        runtime.resolved_size = render_size;
         ID3D11ShaderResourceView* history[] = {objects.history[previous_index].srv.Get()};
         native->PSSetShaderResources(internal::HISTORY_SLOT, 1, history);
         ID3D11Buffer* previous_camera[] = {objects.previous_camera.Get()};
@@ -491,8 +500,10 @@ inline float ResolutionScale(float resolution) {
 // noise or a high-quality hash, no sampling pattern shared across the screen; p22: RR "allows turning off other
 // denoising passes"]. Not yet all the way to the lights: what they read still went through the game's blurs (rt_scene.hpp
 // OnAmbientBlurDraw leaves those out under Path-Traced Ambient only) and, below full resolution, the upsample, which make
-// neighbouring pixels alike; the AO lane's step 2 takes them out. All come back once bridge.reconstructing goes false: the next evaluation without RR, or Release
-// (anti_aliasing.hpp Update, when an anti-aliasing without the helper takes over).
+// neighbouring pixels alike. The new form (AO_TEST_ARM's arms, not bound here yet) leaves out the game's blurs alone;
+// below full resolution it keeps a filter, a history and an upsample under Ray Reconstruction too. Our history and our
+// denoiser come back once bridge.reconstructing goes false: the next evaluation without RR, or Release (anti_aliasing.hpp
+// Update, when an anti-aliasing without the helper takes over).
 // bridge.nrd_ambient (NRD asked for the rays' ambient occlusion) is not asked here, as ao_filter.hpp's Update does for the
 // rays' too: this one is drawn only where no rays were traced, so NRD never has it.
 inline float Update(bool bitmask, bool temporal, float scale, bool denoise, bool sky = false) {

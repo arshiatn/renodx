@@ -489,7 +489,18 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   const std::unique_lock lock(internal::runtime.mutex);
   auto& runtime = internal::runtime;
-  if (runtime.objects.device.Get() != native) return;
+  ComPtr<ID3D11Device> held_device = runtime.objects.device;
+  if (!held_device) {
+    // With the march off no objects: what a draw without its OnReflectionDrawn still holds names the device.
+    ID3D11DeviceChild* held = runtime.game_pyramid_slot_view.Get();
+    if (held == nullptr) {
+      held = runtime.game_targets[0].Get();
+    }
+    if (held != nullptr) {
+      held->GetDevice(held_device.GetAddressOf());
+    }
+  }
+  if (held_device.Get() != native) return;
   runtime.objects = {};
   // A draw whose OnReflectionDrawn never came: what it held of the game's.
   runtime.drawing = false;
