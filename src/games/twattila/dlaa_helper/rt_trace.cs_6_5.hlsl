@@ -10,8 +10,9 @@
 // sun_rays, which rt_soft.cs_6_5.hlsl turns into penumbras) and the ambient visibility (cosine-weighted rays around the
 // normal, as far as the range: the share that escapes, in NRD_AO_HIT_DISTANCE's builds for NRD their mean normalized hit
 // distance; at a quarter rate
-// one pixel of each 2 x 2 block, another each frame, traces for the block); the local lights' shadows are a pass of
-// their own after it (rt_lights.cs_6_5.hlsl).
+// one pixel of each 2 x 2 block, another each frame, traces for the block: the frame's, or the next of its surfaces where
+// that one is the sky or past the edge); the local lights' shadows are a pass of their own after it
+// (rt_lights.cs_6_5.hlsl).
 // Leaves are alpha-tested (their holes let light through); with Light Through Leaves (v11) each leaf the sun's ray
 // meets also lets LEAF_TRANSMITTANCE of it through, and each cloth or sail THIN_TRANSMITTANCE.
 // The ambient visibility is kept over frames (v11): where the last trace saw the same surface (its positions, the last
@@ -81,7 +82,19 @@ void main(uint3 id : SV_DispatchThreadID) {
   // bumps entropy of non-noisy inputs"; its form, quarter-resolution tracing and denoising at pixelPos / 2, is R-1852,
   // parked by the same ruling).]
   const bool quarter = (flags & AMBIENT_QUARTER) != 0u;
+#if defined(CONTROL_QUARTER_FRAME_CORNER)
+  // Before R-2340b:S4 (tests only): the frame's corner alone, so a block where it was the sky or past an odd edge kept the
+  // AO of the frames before on its surfaces, or none.
   if (quarter && any(id.xy != (id.xy & ~1u) + uint2(frame & 1u, (frame >> 1) & 1u))) return;
+#else
+  if (quarter) {
+    const uint own_corner = (id.x & 1u) + (id.y & 1u) * 2u;
+    for (uint earlier = frame & 3u; earlier != own_corner; earlier = (earlier + 1u) & 3u) {
+      const uint2 pixel = (id.xy & ~1u) + uint2(earlier & 1u, earlier >> 1);
+      if (pixel.x < width && pixel.y < height && positions[pixel].w > 0.f) return;
+    }
+  }
+#endif
   float ambient_visibility = 1.f;
   if ((flags & AMBIENT_OCCLUSION) != 0u && ambient_rays != 0u) {
     // The depth's normal and its own start where the sun's part took the triangle's (R-061; elsewhere the same values).
@@ -180,6 +193,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const uint2 pixel = (id.xy & ~1u) + uint2(corner & 1u, corner >> 1);
     if (pixel.x >= width || pixel.y >= height) continue;
     const float4 corner_position = positions[pixel];
-    ambient[pixel] = (kept && corner_position.w > 0.f) ? KeptAmbient(pixel, corner_position.xyz, ambient_visibility) : ambient_visibility;
+    if (corner_position.w <= 0.f) continue;  // its own thread writes the sky's 1
+    ambient[pixel] = kept ? KeptAmbient(pixel, corner_position.xyz, ambient_visibility) : ambient_visibility;
   }
 }

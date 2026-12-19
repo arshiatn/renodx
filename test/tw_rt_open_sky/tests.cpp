@@ -20,6 +20,10 @@
 // 5. Wave 3's fixes (the same in either mode: fixed values hold, each control fails them): ReuseTexel's Jacobian behind
 //    a thin card (X06) and its target past FirstRange (X02); StoredHalf's f16 stores (X11, f16_store.cs_6_5.hlsl);
 //    rt_trace.cs_6_5.hlsl's sun ray through cloth at its 1e4 m limit (X12).
+// 6. AO at a quarter rate (rt_trace.cs_6_5.hlsl, R-2340b:S4; fixed values in either mode): 2 x 2 blocks with every pattern
+//    of sky corners and an odd width and height, the ground closed in by a roof: in every frame each surface gets 0 and
+//    each sky pixel 1. CONTROL CONTROL_QUARTER_FRAME_CORNER (the old form): the surfaces of a block whose corner of the
+//    frame is the sky or past the edge keep what stood there before.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
 // exact (default; the helper since its fixes): the exact values must hold, and today's must fail somewhere (CONTROL).
@@ -432,7 +436,13 @@ int main(int argc, char** argv) {
         } else {
           D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
-          if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
+          if (bind.Type == D3D_SIT_BYTEADDRESS) {
+            // The path passes' position_pool: 36 bytes a triangle (rt_scene_data.hlsli), as a Scene's vertices.
+            view.Format = DXGI_FORMAT_R32_TYPELESS;
+            view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            view.Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / 4) : 1u,
+                           .Flags = D3D12_BUFFER_SRV_FLAG_RAW};
+          } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
             view.Buffer = {.NumElements = 1};
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {
@@ -636,6 +646,7 @@ int main(int argc, char** argv) {
       const bool roof = run >= 2;
       const bool squared = (run & 1) != 0;
       bind_pass(&reflect, {{"scene", (roof ? roofed_scene : open_scene).tlas.Get()},
+                           {"position_pool", (roof ? roofed_scene : open_scene).vertices.Get()},
                            {"positions", positions_texture.Get()},
                            {"sun", sun_texture.Get()},
                            {"guide_normals", normals_texture.Get()},
@@ -745,6 +756,7 @@ int main(int argc, char** argv) {
     Pass paths;
     CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {}, &paths));
     bind_pass(&paths, {{"scene", scene.tlas.Get()},
+                       {"position_pool", scene.vertices.Get()},
                        {"positions", positions_texture.Get()},
                        {"sun", sun_texture.Get()},
                        {"guide_normals", normals_texture.Get()},
@@ -1308,6 +1320,89 @@ int main(int argc, char** argv) {
       std::printf("%s 5 X12 sun ray through cloth at the trace's limit: sheet and leaf path values %s; the stop within 1 cm of TMax %s\n",
                   (holds && at_limit > 0) ? "PASS" : "FAIL", holds ? "hold" : "FAIL", (at_limit > 0) ? "met" : "NOT met (no case)");
       if (!holds || at_limit == 0) ++failures;
+    }
+  }
+
+  // 6. AO at a quarter rate: every surface of a block is served in every frame.
+  {
+    // Odd, in textures of even sides whose texels past the edge hold a surface: only the size tells them from the screen's.
+    constexpr uint32_t QUARTER_WIDTH = 259;
+    constexpr uint32_t QUARTER_HEIGHT = 67;
+    constexpr uint32_t TEXTURE_WIDTH = 264;
+    constexpr uint32_t TEXTURE_HEIGHT = 72;
+    constexpr float PIXEL = 0.001f;  // metres
+    constexpr uint8_t BEFORE = 128;  // what stood in the AO texture before the frame
+    // rt_scene.hlsli
+    constexpr uint32_t AMBIENT_OCCLUSION = 2u;
+    constexpr uint32_t AMBIENT_QUARTER = 4u;
+    // A block's sky corners: each of the 16 patterns.
+    const auto sky = [](uint32_t x, uint32_t y) {
+      return x < QUARTER_WIDTH && y < QUARTER_HEIGHT && ((((x / 2) + (y / 2) * 5) >> ((x & 1u) + (y & 1u) * 2u)) & 1u) != 0u;
+    };
+    std::vector<std::array<float, 4>> block_positions(size_t{TEXTURE_WIDTH} * TEXTURE_HEIGHT);
+    for (uint32_t y = 0; y < TEXTURE_HEIGHT; ++y) {
+      for (uint32_t x = 0; x < TEXTURE_WIDTH; ++x) {
+        block_positions[size_t{y} * TEXTURE_WIDTH + x] = {x * PIXEL, 0.f, y * PIXEL, sky(x, y) ? 0.f : 10.f};
+      }
+    }
+    std::vector<std::array<float, 3>> roof_triangles;
+    quad(&roof_triangles, {0.0, 0.0, 0.0}, {1000.0, 0.0, 0.0}, {0.0, 0.0, 1000.0});
+    quad(&roof_triangles, {0.0, 0.1, 0.0}, {1000.0, 0.0, 0.0}, {0.0, 0.0, 1000.0});
+    const Scene closed_scene = build_scene(roof_triangles);
+    std::vector<std::array<float, 4>> camera_above(16, {0.f, 0.f, 0.f, 0.f});
+    camera_above[1] = {0.f, 10.f, 0.f, 1.f};
+    const std::vector<uint8_t> before(block_positions.size(), BEFORE);
+    ComPtr<ID3D12Resource> block_positions_texture = texture(TEXTURE_WIDTH, TEXTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    ComPtr<ID3D12Resource> camera_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    ComPtr<ID3D12Resource> ambient_texture = texture(TEXTURE_WIDTH, TEXTURE_HEIGHT, DXGI_FORMAT_R8_UNORM);
+    fill(block_positions_texture.Get(), block_positions.data(), 16);
+    fill(camera_texture.Get(), camera_above.data(), 16);
+    CHECK(execute());
+    for (const bool control : {false, true}) {
+      Pass trace;
+      CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", control ? std::vector<std::wstring>{L"CONTROL_QUARTER_FRAME_CORNER"} : std::vector<std::wstring>{}, &trace));
+      bind_pass(&trace, {{"scene", closed_scene.tlas.Get()},
+                         {"positions", block_positions_texture.Get()},
+                         {"sun", camera_texture.Get()},
+                         {"ambient", ambient_texture.Get()}});
+      set_uint(&trace, "Settings", "flags", AMBIENT_OCCLUSION | AMBIENT_QUARTER);
+      set_uint(&trace, "Settings", "width", QUARTER_WIDTH);
+      set_uint(&trace, "Settings", "height", QUARTER_HEIGHT);
+      set_uint(&trace, "Settings", "ambient_rays", 1);
+      set_float(&trace, "Settings", "ambient_range", 1000.f);
+      size_t surfaces = 0;  // of the four frames
+      size_t kept = 0;      // surfaces no ray served
+      size_t kept_expected = 0;
+      size_t wrong = 0;     // a surface neither 0 nor kept, a sky pixel not 1, a texel past the edge written
+      for (uint32_t frame = 0; frame < 4; ++frame) {
+        fill(ambient_texture.Get(), before.data(), 1);
+        CHECK(execute());
+        set_uint(&trace, "Settings", "frame", frame);
+        CHECK(dispatch(&trace, TEXTURE_WIDTH, TEXTURE_HEIGHT));
+        const std::vector<uint8_t> ambient = read(ambient_texture.Get(), 1);
+        for (uint32_t y = 0; y < TEXTURE_HEIGHT; ++y) {
+          for (uint32_t x = 0; x < TEXTURE_WIDTH; ++x) {
+            const uint8_t value = ambient[size_t{y} * TEXTURE_WIDTH + x];
+            if (x >= QUARTER_WIDTH || y >= QUARTER_HEIGHT) {
+              wrong += (value != BEFORE) ? 1 : 0;
+            } else if (sky(x, y)) {
+              wrong += (value != 255) ? 1 : 0;
+            } else {
+              const uint32_t frame_x = (x & ~1u) + (frame & 1u);
+              const uint32_t frame_y = (y & ~1u) + (frame >> 1);
+              kept_expected += (frame_x >= QUARTER_WIDTH || frame_y >= QUARTER_HEIGHT || sky(frame_x, frame_y)) ? 1 : 0;
+              ++surfaces;
+              kept += (value == BEFORE) ? 1 : 0;
+              wrong += (value != BEFORE && value != 0) ? 1 : 0;
+            }
+          }
+        }
+      }
+      const bool holds = wrong == 0 && kept_expected > 0 && kept == (control ? kept_expected : 0);
+      std::printf("%s 6 AO Rate Quarter%s: of %zu surface pixels in 4 frames %zu got no ray (%s %zu); %zu values wrong\n", holds ? "PASS" : "FAIL",
+                  control ? " CONTROL CONTROL_QUARTER_FRAME_CORNER" : "", surfaces, kept, control ? "the old form's:" : "fixed: 0; the old form's:",
+                  kept_expected, wrong);
+      if (!holds) ++failures;
     }
   }
 
