@@ -46,7 +46,7 @@
 //    constants and lights_last to the bit. CONTROLS (frames apart): nth_element, the picks by place with lights_last in
 //    its own order, ties flipped (>=). Cost (printed): the old pick against now's at 300-8192 lights, 32-128 picked.
 // 7. rt_scene::AmbientReplaced (lock-free: what its writers published) against AmbientReplacedNow (under the lock) after
-//    each of 20000 writes of what it reads: Update with random rows (the rays' AO and Path-Traced Ambient among them) or
+//    each of 30000 writes of what it reads: Update with random rows (the rays' AO and Path-Traced Ambient among them) or
 //    the same rows (a new frame), a trace taken (Trace's own taken branch: a stand-in helper thread answers its request
 //    through the shared block and the answer event, the game's own fence value the one waited on), a trace not taken
 //    (Trace stops at its request: nothing written); runs of frames past AMBIENT_REPLACED_FRAMES untraced; the state check's
@@ -1535,6 +1535,14 @@ int main() {
       settings.reflections = roll(random) < 20;
       return settings;
     };
+    // The bridge's AO texture (what AmbientReplacedNow compares with the last trace's).
+    const auto make_ambient = [&] {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8_UNORM,
+                                         .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      return SUCCEEDED(device->CreateTexture2D(&desc, nullptr, bridge.rt_ambient.texture.ReleaseAndGetAddressOf()))
+             && SUCCEEDED(device->CreateShaderResourceView(bridge.rt_ambient.texture.Get(), nullptr, bridge.rt_ambient.srv.ReleaseAndGetAddressOf()));
+    };
+    CHECK(make_ambient());
     // The test's own writes before (parts 5 and 6) went past the writers: the first Update publishes.
     core::Update(random_settings());
     // The state check (on since part 5) compares each published answer under the lock too: none logged, then the
@@ -1547,7 +1555,8 @@ int main() {
     std::array<size_t, 2> answers = {};
     size_t long_untraced = 0;
     uint32_t untraced_run = 0;
-    for (int step = 0; step < 20000; ++step) {
+    size_t made_again = 0;
+    for (int step = 0; step < 30000; ++step) {
       const int kind = roll(random);
       if (kind < 4) {
         trace_taken();
@@ -1558,7 +1567,11 @@ int main() {
         core::Update(random_settings());
         ++untraced_run;
       } else {
-        // The settings kept, a new frame.
+        // The settings kept, a new frame; in some the bridge's textures made again before its present.
+        if (kind < 24) {
+          CHECK(make_ambient());
+          ++made_again;
+        }
         core::Settings settings;
         {
           const std::unique_lock lock(runtime.mutex);
@@ -1587,14 +1600,18 @@ int main() {
     const bool control_differs = core::AmbientReplaced() != replaced_now();
     const bool control_logged = loop_lines == 0 && published_lines() == 1;
     std::printf("7 AmbientReplaced lock-free against AmbientReplacedNow under the lock: %zu writes (Update with random rows and frames, "
-                "traces taken and not), the same each time (%zu replaced, %zu not, %zu past %llu frames untraced), state check lines %zu; "
+                "traces taken and not, %zu with the bridge's textures made again), the same each time (%zu replaced, %zu not, %zu past %llu frames "
+                "untraced), state check lines %zu; "
                 "traces taken %zu, requests the stand-in helper answered %zu, calls where they differ %zu; "
                 "CONTROL traced_frame without its publish differs %d, logged once %d\n",
-                compared, answers[1], answers[0], long_untraced, static_cast<unsigned long long>(core::internal::AMBIENT_REPLACED_FRAMES),
+                compared, made_again, answers[1], answers[0], long_untraced, static_cast<unsigned long long>(core::internal::AMBIENT_REPLACED_FRAMES),
                 static_cast<size_t>(loop_lines), taken, answered.load(), mismatches, control_before && control_differs, control_logged);
     CHECK(taken > 100 && mismatches == 0 && !bridge.watchdog.failed.load());
-    // Replaced only in a trace's frame and the next (or with the paths): few of the steps.
-    CHECK(answers[0] > 1000 && answers[1] > 500 && long_untraced > 1000);
+    // Replaced only in a trace's frame and the next (or with the paths), few of the steps: a trace taken every 31 steps (642 in
+    // 20000), each replaced at its own step, at the first present after it and at 0.1 steps beside them (92 of 100 steps are
+    // presents), with the AO row on in 0.58 of them (0.5 of all settings, 0.86 of which have a ray row); 1 of 20 such presents
+    // with the textures made again. 30000 / 31 x 2.1 x 0.58 = 1180, about 1150 with those.
+    CHECK(answers[0] > 1000 && answers[1] > 1000 && long_untraced > 1000 && made_again > 1000);
     CHECK(control_before && control_differs && control_logged);
     {
       const std::unique_lock lock(runtime.mutex);
@@ -1615,6 +1632,7 @@ int main() {
       CloseHandle(std::exchange(*handle, nullptr));
     }
     bridge.fence.Reset();
+    bridge.rt_ambient = {};
     bridge.shared = nullptr;
     bridge.width = 0;
     bridge.height = 0;
