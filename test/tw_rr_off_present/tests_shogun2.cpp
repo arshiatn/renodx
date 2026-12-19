@@ -1,4 +1,4 @@
-// R-2310 M1's control, Shogun 2's route (T3 and G3 of tests.cpp's bar): addon.cpp's present runs twattila
+// R-2310 M1's control, Shogun 2's route (T3, G3, T5 and G5 of tests.cpp's bar): addon.cpp's present runs twattila
 // light_bounce::Update (and ao_filter's, the same flag) before twshogun2::upscaling::SetUse records the present's use,
 // so the first Update after the Off use (present B + 1) must give the Light Bounce its history, Checkerboard and
 // denoiser back. Built with Shogun 2's generated headers (upscaling.hpp's and light_bounce.hpp's embedded shaders).
@@ -38,10 +38,12 @@ int main() {
   // Present A asks the helper's DLSS with Ray Reconstruction; its frame's evaluation ran it.
   present(DLSS, RR_PRESET);
   bridge.reconstructing = true;
+  bridge.reconstruction_answered = true;
   // A present that still asks it: the readers see Ray Reconstruction, the flag stays.
   present(DLSS, RR_PRESET);
   CHECK("G3", runtime.settings.history == 0.f && runtime.settings.checkerboard == 0.f && !runtime.denoise);
   CHECK("G3", bridge.reconstructing);
+  CHECK("G5", bridge.reconstruction_answered);
   // B: the game's DLSS (upscaler 0; the Ray Reconstruction row may stay on: upscaling.hpp Reconstructing is DLSS's alone).
   present(0, RR_PRESET);
   // B + 1: the first Update after B's use.
@@ -50,6 +52,7 @@ int main() {
   CHECK("T3", runtime.settings.checkerboard == 1.f);
   CHECK("T3", runtime.denoise);
   CHECK("T3", !bridge.reconstructing);
+  CHECK("T5", !bridge.reconstruction_answered);
 
   if (failures != 0) {
     std::printf("RR OFF SHOGUN 2 FAIL (%d)\n", failures);

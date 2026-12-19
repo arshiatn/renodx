@@ -52,7 +52,7 @@ static State state;
 // and the set stays there (no dlaa_bridge Release), so the Light Bounce (addon.cpp) would keep it until a restart.
 inline void SetUse(const BridgeUse& use) {
   if (use.ray_reconstruction == 0) {
-    twattila::dlaa_bridge::bridge.reconstructing = false;
+    twattila::dlaa_bridge::DropReconstruction();
   }
   const std::unique_lock lock(internal::state.mutex);
   internal::state.use = use;

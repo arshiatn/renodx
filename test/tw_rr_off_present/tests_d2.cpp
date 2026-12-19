@@ -1,4 +1,4 @@
-// R-2310 M1's control, Divinity 2's route (T4 and G4 of tests.cpp's bar): dlaa.hpp's present (registered before
+// R-2310 M1's control, Divinity 2's route (T4, G4, T5 and G5 of tests.cpp's bar): dlaa.hpp's present (registered before
 // ray_tracing.hpp's, so `rays` is still the present before's) is the first after the method goes to Off; GT-VBGI
 // (screen_space.hpp's ConstantsOf) and the rays' resolve read the flag in the next frame. Built with Divinity 2's
 // generated headers (dlaa.hpp's and ue_light_bounce.hpp's embedded shaders).
@@ -34,14 +34,17 @@ int main() {
   dlaa::rays = true;
   present();
   bridge.reconstructing = true;
+  bridge.reconstruction_answered = true;
   // A present that still asks it.
   present();
   CHECK("G4", bridge.reconstructing);
+  CHECK("G5", bridge.reconstruction_answered);
   CHECK("G4", talesofarise::ue_light_bounce::ConstantsOf(gi, 1).history == 0.f);
   // B: Off; `rays` still the present before's (ray_tracing.hpp's present runs after dlaa.hpp's).
   dlaa::sliders.method = 0.f;
   present();
   CHECK("T4", !bridge.reconstructing);
+  CHECK("T5", !bridge.reconstruction_answered);
   CHECK("T4", talesofarise::ue_light_bounce::ConstantsOf(gi, 2).history == HISTORY);
 
   if (failures != 0) {

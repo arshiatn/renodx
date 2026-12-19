@@ -156,7 +156,7 @@ inline void SetUse(BridgeUse use) {
     use.ray_reconstruction = 0;
   }
   if (!internal::AsksRayReconstruction(use)) {
-    twattila::dlaa_bridge::bridge.reconstructing = false;
+    twattila::dlaa_bridge::DropReconstruction();
   }
   const std::unique_lock lock(internal::state.mutex);
   internal::state.use = use;
@@ -297,7 +297,7 @@ inline bool Evaluate(const UpscaleRequest& request, bool guides_written) {
     state.camera = true;
   }
   if (use.upscaler != 0 && !nvidia_model && !state.camera) return false;
-  const bool reconstruct = nvidia_model && use.ray_reconstruction != 0 && guides_written && bridge.guides && state.camera;
+  const bool reconstruct = internal::AsksRayReconstruction(use) && guides_written && bridge.guides && state.camera;
   // NVSDK_NGX_DLSS_Hint_Render_Preset L, M and Ray Reconstruction take the colour's square root; K, FSR and XeSS the light as it is.
   const bool square_root = nvidia_model && (reconstruct || request.preset == 12u || request.preset == 13u);
   bridge.color_square_root = square_root;

@@ -330,7 +330,7 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swa
   // reaches no evaluation to do it, and the Release below waits for `rays`, which ray_tracing.hpp's present (after this
   // one) takes down a present later.
   if (!reconstruction) {
-    twattila::dlaa_bridge::bridge.reconstructing = false;
+    twattila::dlaa_bridge::DropReconstruction();
   }
   // Turned off (and no rays): the helper's DLAA and the shared textures let go (made again when turned on).
   if (sliders.method == 0.f && !rays && twattila::dlaa_bridge::bridge.width != 0) {
