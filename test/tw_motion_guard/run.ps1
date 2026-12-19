@@ -7,8 +7,8 @@
 #   parent: both divides unguarded), extracted into taa_base_src.
 # Byte gate H first (R-1969's, its base moved to each change's parent: R-1969's run against 86de0f28d passed with its four
 # shaders, S\coord_1217\r1969\run_2.log; R-1973's against d40a14e07 with aa_taa_resolve; now the join of atn-mods and the
-# helper branch, R-2348, against its atn-mods parent: rt_debug alone, the helper branch's other three changed files differ
-# in comments; the list written before any data, 12-19 07:2x): every add-on shader the build
+# helper branch, R-2348, against its atn-mods parent: rt_debug alone, every other shader is byte-equal;
+# the list written before any data, 12-19 07:2x): every add-on shader the build
 # compiles (src\games\<add-on>\**\<name>.<p|c|v>s_<major>_<minor>.hlsl, CMakeLists.txt build_shader_target) whose
 # includes reach an HLSL file changed since $GateBase, compiled by bin\fxc.exe with the build's Release flags from this
 # tree and from $GateBase's files: the ones whose bytes differ are exactly those named in $IntendedShaders, every one of

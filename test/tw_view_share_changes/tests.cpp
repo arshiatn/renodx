@@ -577,11 +577,12 @@ float4 main(float4 position : SV_Position) : SV_Target {
       const auto chain = [&](const std::vector<uint8_t>& start, std::vector<std::string>* steps) {
         std::vector<uint8_t> result = start;
         const std::string hex = std::format("0x{:08X}", hash);
-        const bool sun = std::ranges::any_of(suns, [&](const std::string& row) { return Hash(row) == hash; });
+        const auto sun = std::ranges::find_if(suns, [&](const std::string& row) { return Hash(row) == hash; });
         const bool forward = shadow_block.find(hex) != std::string::npos;
-        if (sun || forward) {
+        if (sun != suns.end() || forward) {
           const bool end_site = forward && end_site_block.find(hex) != std::string::npos;
-          const auto shadow = ambient_patch::Patch(start, forward, colour_register, forward && (declare_position || end_site), end_site);
+          const auto shadow = ambient_patch::Patch(start, forward, colour_register, forward && (declare_position || end_site), end_site,
+                                                   !forward && Field(*sun, "shadowless", 0) != 0, forward ? 0u : Field(*sun, "shadowless_lobe_reads", 0));
           steps->push_back(std::string("shadows:") + (shadow.empty() ? "empty" : "patched"));
           if (!shadow.empty()) result = shadow;
           if (!forward) {

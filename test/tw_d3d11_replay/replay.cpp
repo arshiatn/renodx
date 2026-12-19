@@ -1914,6 +1914,8 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
   // The branch keys set the runtime fields the C++ reads too (M4), by Update's rules (ao_pass.hpp:379-392).
   if (const auto value = case_value("ssao_resolution")) {
     runtime.scale = ao::ResolutionScale(*value);
+    // The shader's scale too (the add-on writes both: twattila/addon.cpp's ssao_scale).
+    std::memcpy(settings.data() + offsetof(ShaderInjectData, ssao_scale), &runtime.scale, sizeof(runtime.scale));
   }
   if (const auto value = case_value("ssao_temporal")) {
     runtime.temporal = *value != 0.f;

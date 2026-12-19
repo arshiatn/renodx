@@ -124,15 +124,19 @@ struct Row {
   uint32_t colour_register = 1;
   bool declare_position = false;
   bool end_site = false;  // the add-on's S2 parameter (Attila's forward list)
+  bool shadowless = false;  // SunDraw::shadowless (R-2042 G2: the game's shadows-off sun builds)
+  uint32_t lobe_reads = 0;  // SunDraw::shadowless_lobe_reads
 };
 
-std::string Output(const Row& row, bool declare_position, bool end_site) {
+// `shadowless`: the row's own, as the add-on installs it.
+std::string Output(const Row& row, bool declare_position, bool end_site, bool shadowless = false) {
   if (row.file.empty()) return "nodump";
   const auto code = ReadBytes(row.file);
 #ifdef PATCH_END_SITE
-  const auto patched = ambient_patch::Patch(code, row.forward, row.colour_register, declare_position, end_site);
+  const auto patched = ambient_patch::Patch(code, row.forward, row.colour_register, declare_position, end_site, shadowless && row.shadowless,
+                                            (shadowless && row.shadowless) ? row.lobe_reads : 0u);
 #else
-  if (end_site) return "no S2 in this tree";
+  if (end_site || shadowless) return "no S2 in this tree";
   const auto patched = ambient_patch::Patch(code, row.forward, row.colour_register, declare_position);
 #endif
   if (patched.empty()) return "empty";
@@ -1232,7 +1236,13 @@ int main(int argc, char** argv) {
     }
     const auto file = [&](uint32_t hash) { return files.contains(hash) ? files[hash] : std::filesystem::path(); };
     for (const uint32_t hash : Hashes(text, "LIGHT_BOUNCE_DRAWS", "\\{\\.shader_hash = 0x")) {
-      rows.push_back({.game = game, .hash = hash, .file = file(hash), .colour_register = colour_register});
+      const size_t at = text.find(std::format("{{.shader_hash = 0x{:08X}", hash), text.find("LIGHT_BOUNCE_DRAWS = {"));
+      const std::string entry = text.substr(at, text.find('}', at) - at);
+      std::smatch lobe;
+      rows.push_back({.game = game, .hash = hash, .file = file(hash), .colour_register = colour_register,
+                      .shadowless = entry.find(".shadowless = true") != std::string::npos,
+                      .lobe_reads = std::regex_search(entry, lobe, std::regex("\\.shadowless_lobe_reads = (\\d+)"))
+                                        ? static_cast<uint32_t>(std::stoul(lobe[1])) : 0u});
     }
     // Each forward list: PatchForwardShadows(<list>[, declare_position[, end_site]]); ATTILA64 as the 64-bit add-on has it.
     const std::regex call("screen_space_shadows::PatchForwardShadows\\(([\\w:]+)(, (true|false|ATTILA64))?(, (true|false|ATTILA64))?\\);");
@@ -1284,7 +1294,7 @@ int main(int argc, char** argv) {
     std::printf("W0: %zu golden rows, %zu now, not the same rows: FAIL\n", golden.size(), rows.size());
     return 1;
   }
-  // S2's parameter off, the golden run's arguments: every row as before.
+  // S2's and the shadows-off builds' parameters off, the golden run's arguments: every row as before.
   int same = 0;
   for (const auto& row : rows) {
     const auto& [declare_position, before] = golden[Key(row)];
@@ -1297,12 +1307,20 @@ int main(int argc, char** argv) {
     }
   }
   std::printf("W0 S2 off: %d of %zu rows as golden\n", same, rows.size());
-  // The add-ons' own arguments: only the three shipped water rows change.
-  const std::set<std::string> expected = {"twattila\tforward\tC9FBACCB", "twattila\tforward\t2E9F5935", "twattila\tforward\t05A111E1"};
+  // The add-ons' own arguments: only the three shipped water rows and the 24 shadows-off sun builds (R-2042 G2: 8 each in
+  // Attila, Thrones and Rome II) change.
+  std::set<std::string> expected = {"twattila\tforward\tC9FBACCB", "twattila\tforward\t2E9F5935", "twattila\tforward\t05A111E1"};
+  for (const auto& row : rows) {
+    if (row.shadowless) expected.insert(Key(row));
+  }
+  if (expected.size() != 3 + 24) {
+    std::printf("W0: %zu shadows-off sun builds, want 24: FAIL\n", expected.size() - 3);
+    ++failures;
+  }
   std::set<std::string> changed;
   for (const auto& row : rows) {
     const std::string& before = golden[Key(row)].second;
-    const auto now = Output(row, row.declare_position, row.end_site);
+    const auto now = Output(row, row.declare_position, row.end_site, row.shadowless);
     if (before != now) {
       changed.insert(Key(row));
       std::printf("  W0 as installed %s: %s (golden %s)%s\n", Key(row).c_str(), now.c_str(), before.c_str(),
@@ -1312,7 +1330,7 @@ int main(int argc, char** argv) {
   }
   for (const auto& key : expected) {
     if (!changed.contains(key)) {
-      std::printf("  W0 as installed %s: as golden (S2 must move it): FAIL\n", key.c_str());
+      std::printf("  W0 as installed %s: as golden (its own patch must move it): FAIL\n", key.c_str());
       ++failures;
     }
   }
