@@ -1344,10 +1344,10 @@ int main(int argc, char** argv) {
   Check(evaluate() && bridge_api::DlssRefused() && warnings == warned + 1, "DLSS refused: FSR in its place, one line");
   block->dlss_refused = 0;
   Check(evaluate() && bridge_api::DlssRefused() && warnings == warned + 1, "and it stays so");
-  block->preset = 0;
   bridge.dlss_refused = false;
   game.QueueTail();
   Check(game.TailWithin(3000), "nothing left waiting");
+  block->preset = 0;  // after the last (steady) evaluation's work: the stub reads it there
   // The optional textures: made when asked for, and a change makes a new set.
   const uint32_t generation = block->generation;
   Check(bridge_api::Prepare(device, 16, 16, false, false, DXGI_FORMAT_UNKNOWN, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0, false,
