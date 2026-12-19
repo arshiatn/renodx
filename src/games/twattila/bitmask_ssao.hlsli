@@ -8,7 +8,8 @@
 // with Mirko Salm's ground-truth weighting): each slice's occlusion kept as 32 sectors and every depth sample taken as
 // a surface of constant thickness, so light passes behind thin objects (soldiers, spears, poles, trunks) instead of the
 // dark halos a height field gives them. Radius in metres, Strength an exponent (1: GT-VBAO's result, without the
-// game's strength and minimum); the game's blur follows. Its noise: bitmask.hlsli BitmaskNoise (as XeGTAO's), moving every frame with Temporal Smoothing. Depth
+// game's strength and minimum); the game's blur follows. Its noise: bitmask.hlsli BitmaskNoise (as XeGTAO's), moving every
+// frame with Temporal Smoothing; under Ray Reconstruction white noise (noise.hlsli). Depth
 // Levels (depth_levels.hlsli): samples far from the pixel read the depth at a lower resolution, so they stay in the
 // texture cache. Below full resolution, with Temporal Smoothing or the Denoiser (ao_pass.hpp) it draws into the addon's
 // target (its result and distance; below full resolution each AO pixel the one at its texel x SI.ssao_scale), then the
@@ -33,9 +34,7 @@
 #include "./ao_upsample.hlsli"
 #include "./bitmask.hlsli"
 #include "./depth_levels.hlsli"
-#if AO_TEST_ARM
 #include "./noise.hlsli"
-#endif
 #if defined(GTVB_UNIFIED)
 #include "./gtvb_unified.hlsli"
 #if BITMASK_VARIANT != 0
@@ -170,13 +169,25 @@ float2 AoPointOf(uint2 texel)
   return AoPixelOf(texel, AoScale(), ao_view_pixels) + 0.5f;
 #endif
 }
+#endif
 
-// The pass's noise (BitmaskNoise's three numbers) as SI.ssao_frame asks: 0 the tile, still; n > 0 the tile at turn n - 1;
-// n < 0 white, of frame -n (Ray Reconstruction).
+// The pass's noise (BitmaskNoise's three numbers) as SI.ssao_frame asks (ao_pass.hpp Update): n < 0 white, of frame -n, for
+// Ray Reconstruction [NV: DLSS-RR Integration Guide 3.5 Sampling and Noise: white noise or a high-quality hash, no sampling
+// pattern shared across the screen]; else XeGTAO's at frame n. With AO_TEST_ARM in place of XeGTAO's 0 the tile, still;
+// n > 0 the tile at turn n - 1.
 float3 AmbientNoise(uint2 pixel, float frame)
 {
 #if AO_ARM_HILBERT
   return BitmaskNoise(pixel, (uint)frame);
+#elif !AO_TEST_ARM
+  float3 noise;
+  [branch]
+  if (frame < 0.f) {
+    noise = WhiteNoise(pixel, (uint)-frame);
+  } else {
+    noise = BitmaskNoise(pixel, (uint)frame);
+  }
+  return noise;
 #else
   if (frame < 0.f) return WhiteNoise(pixel, (uint)-frame);
   const uint turn = (uint)max(frame - 1.f, 0.f);
@@ -195,6 +206,7 @@ float3 AmbientNoise(uint2 pixel, float frame)
 #endif
 }
 
+#if AO_TEST_ARM
 // Where sample `step` of `steps` lies on the radius (0-1), `offset` (AmbientNoise's y) the part of its step before it. The
 // tile's offset is every step's, as RTXPT's (GTAOPass.hlsl:83-96: 1, so k / n); white and today's noise move from step to
 // step by 0.618034 (XeGTAO.hlsli:420 stepBaseNoise, the R1 sequence).
@@ -267,12 +279,10 @@ float4 BitmaskAmbientOcclusion(float4 v0)
     // occlusion fading far away). [OURS: 0.02 a metre; the paper names a linear growth, no number.]
     const float thickness = SI.ssao_thickness * (1.f + 0.02f * position.z);
     // The slices' rotation, the steps' offsets and the sectors' edges (jittered per slice).
-#if AO_TEST_ARM
+#if AO_TEST_ARM || AO_TEST_NOISE_OFFSET
     const float3 noises = AmbientNoise(uint2(v0.xy) + ao_test_noise_offset, SI.ssao_frame);
-#elif AO_TEST_NOISE_OFFSET
-    const float3 noises = BitmaskNoise(uint2(v0.xy) + ao_test_noise_offset, (uint)SI.ssao_frame);
 #else
-    const float3 noises = BitmaskNoise(uint2(v0.xy), (uint)SI.ssao_frame);
+    const float3 noises = AmbientNoise(uint2(v0.xy), SI.ssao_frame);
 #endif
     const float noise = noises.x;
     // Directions (slices) around the view vector: 2^Directions.
