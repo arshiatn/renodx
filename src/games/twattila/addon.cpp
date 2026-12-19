@@ -3631,7 +3631,7 @@ void ConfigureAddon() {
   settings.push_back(new renodx::utils::settings::Setting{
       .key = "WaterCaustics",
       .binding = &twattila::water_effects::water_caustics,
-      .default_value = 1.f,
+      .default_value = 0.5f,
       .label = "Water Caustics (Experimental)",
       .section = twattila::feature_settings::AA_SECTION,
       .tooltip = "Rippling light on river, lake and shallow sea beds in battles. 0: off.",

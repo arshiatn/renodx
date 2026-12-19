@@ -78,7 +78,7 @@ static float water_clarity = 1.f;
 constexpr UINT WATER_CAUSTICS_SLOT = 51;
 constexpr float WATER_CAUSTICS_TILE = 4.f;  // metres
 constexpr UINT WATER_CAUSTICS_SIZE = 256;
-static float water_caustics = 1.f;
+static float water_caustics = 0.5f;
 struct CausticsObjects {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11ComputeShader> shader;
