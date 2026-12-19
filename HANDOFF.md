@@ -962,6 +962,7 @@
 - [x] 12-19 01:5x: R-2354: 8 agents started (2 code, 1 branch sort, 4 designs, 1 harness); none back yet Owner: coord.
 - [x] 12-19 01:5x: R-2348: coverage_gate.py has --src <tree>\src\games (gate 6FA452A9; live tree PASS 41 / ALLOWED 4; the r2016 tree, cut before G1's renames, FAILs A2 / C4 / C5 as it must): the merge lane runs it on its own worktree Owner: coord.
 - [x] 12-19 02:0x: R-2354: D1 d4_upscale design written (sha 11333372): all upscalers at the START of post (before 781681E4, PG 3.1 p9), root / linear = one table cell filled by H1's R2; its review pair (rev_a / rev_b briefs written) starts when fewer than 3 agents run; 3 ATN questions held until the pair has checked it: on / off row stays, bloom + exposure read the upscaled scene, refused Custom sizes stretched Owner: coord.
+- [x] 12-19 02:0x: R-2354: ATN: small fix rounds go to one fresh Opus reviewer as before (coord reads alone only a review's own text with a fail-first test); the 25 Fable reviews ate ~50 % of his week, all Opus ~10 %; R-2310: fix round 709b9aecc read by coord: DropReconstruction at the 4 sites, T5 fails before / passes after; parked leftover: Ryse asks NRD for one frame on Off -> RR (rysesonofrome/addon.cpp:1799-1828); R-2016: joined with atn-mods + q3q11 as fa4b15870 (M1 + S1 + the Ryse hunk done); coverage gate PASS 41 / 4; 16 x64 + 3 x86 + 17 tests running (followups_1218\merge_1219) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
