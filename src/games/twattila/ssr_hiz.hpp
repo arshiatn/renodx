@@ -95,6 +95,7 @@ struct Runtime {
   uint64_t built_frame = UINT64_MAX;
   uint64_t cleared_frame = UINT64_MAX;
   uint64_t resolved_frame = UINT64_MAX;
+  std::array<UINT, 2> resolved_size = {};  // the 3D image's in the depth then (below it under DLSS)
   size_t history_index = 0;  // the one written this frame
   bool history_valid = false;
   bool reset = true;
@@ -285,6 +286,8 @@ inline void Resolve(ID3D11DeviceContext* native, ID3D11Resource* target, ID3D11S
   if (pass_dump::Recording()) {
     pass_dump::Value("ssr.frame", runtime.frame);
     pass_dump::Value("ssr.resolved_frame", runtime.resolved_frame);
+    pass_dump::Value("ssr.resolved_width", runtime.resolved_size[0]);
+    pass_dump::Value("ssr.resolved_height", runtime.resolved_size[1]);
     pass_dump::Value("ssr.history_index", runtime.history_index);
     pass_dump::Value("ssr.history_valid", runtime.history_valid);
     pass_dump::Value("ssr.reset", runtime.reset);
@@ -304,30 +307,33 @@ inline void Resolve(ID3D11DeviceContext* native, ID3D11Resource* target, ID3D11S
   }
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
-  if (runtime.resolved_frame != runtime.frame) {
-    // A new frame: the last one's camera becomes the previous one, the histories swap; after a gap or a camera cut
-    // (camera_cut::frame_cut) the history starts again.
-    runtime.reset = !(runtime.history_valid && runtime.resolved_frame + 1 == runtime.frame && objects.last_camera)
-                    || camera_cut::frame_cut.load(std::memory_order_relaxed);
-    if (objects.last_camera) frame_history::KeepCamera(device.Get(), native, objects.last_camera.Get(), std::addressof(objects.previous_camera));
-    runtime.history_index ^= 1;
-    runtime.resolved_frame = runtime.frame;
-  }
-  {
-    const pass_timing::OwnPass mark(native, "ssr_resolve_copy", pass_timing::Stage::NONE);
-    native->CopyResource(objects.reflection_copy.Get(), target);
-  }
   // The view's part of the target (DLSS below 100%: its top-left, the render size's share of the display, the scene
   // depth's size).
   std::array<UINT, 2> view = {objects.target_width, objects.target_height};
+  std::array<UINT, 2> render_size = {};
   ComPtr<ID3D11Resource> depth_resource;
   depth_view->GetResource(depth_resource.GetAddressOf());
   if (ComPtr<ID3D11Texture2D> depth_texture; SUCCEEDED(depth_resource.As(&depth_texture))) {
     D3D11_TEXTURE2D_DESC depth_desc = {};
     depth_texture->GetDesc(&depth_desc);
-    const auto render = frame_history::RenderSize(depth_desc.Width, depth_desc.Height);
-    view = {(objects.target_width * render[0] + depth_desc.Width - 1) / depth_desc.Width,
-            (objects.target_height * render[1] + depth_desc.Height - 1) / depth_desc.Height};
+    render_size = frame_history::RenderSize(depth_desc.Width, depth_desc.Height);
+    view = {(objects.target_width * render_size[0] + depth_desc.Width - 1) / depth_desc.Width,
+            (objects.target_height * render_size[1] + depth_desc.Height - 1) / depth_desc.Height};
+  }
+  if (runtime.resolved_frame != runtime.frame) {
+    // A new frame: the last one's camera becomes the previous one, the histories swap; after a gap, a camera cut
+    // (camera_cut::frame_cut) or at another size of the 3D image (a point lies elsewhere in the same textures) the
+    // history starts again.
+    runtime.reset = !(runtime.history_valid && runtime.resolved_frame + 1 == runtime.frame && objects.last_camera)
+                    || runtime.resolved_size != render_size || camera_cut::frame_cut.load(std::memory_order_relaxed);
+    if (objects.last_camera) frame_history::KeepCamera(device.Get(), native, objects.last_camera.Get(), std::addressof(objects.previous_camera));
+    runtime.history_index ^= 1;
+    runtime.resolved_frame = runtime.frame;
+    runtime.resolved_size = render_size;
+  }
+  {
+    const pass_timing::OwnPass mark(native, "ssr_resolve_copy", pass_timing::Stage::NONE);
+    native->CopyResource(objects.reflection_copy.Get(), target);
   }
   const ResolveSettings settings = {
       .size = {static_cast<float>(view[0]), static_cast<float>(view[1])},

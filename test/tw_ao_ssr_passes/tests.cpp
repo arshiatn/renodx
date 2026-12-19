@@ -3,7 +3,8 @@
 // 1. Reflections, the depth at t1 (Rome II's slot) and nothing at t3: between the hooks the draw has the pyramid at t10 and
 //    the hit target third; after them the game's view at t10, all 8 of its targets and its depth-stencil are bound again,
 //    the resolve ran (it found the depth at t1), the compute stage holds what it held and no game object gained a
-//    reference. With the march off t10 is empty in the draw and the game's again after it. OnReflectionDrawn without its
+//    reference. With the march off t10 is empty in the draw and the game's again after it. The resolve's history is kept
+//    from one frame to the next and starts again at another render size. OnReflectionDrawn without its
 //    draw changes nothing; a draw without its OnReflectionDrawn holds the game's objects until OnDestroyDevice, also with
 //    the march off in that draw or since.
 // 2. The AO filter: the compute stage's bindings (t0-t2, b0-b3, u0, s0) and the references as before, with and without a
@@ -298,6 +299,20 @@ void TestReflections(reshade::api::command_list* cmd_list, reshade::api::device*
     Check(lost == 0 && BoundView(10) == at_t10.srv, "1 march %d: %zu of the game's 8 targets and depth-stencil not bound again (bar 0), its view at t10 is", march, lost);
     Check(runtime.history_valid == march, "1 march %d: the resolve %s (the depth at t1, none at t3)", march, runtime.history_valid ? "ran" : "did not run");
   }
+  // The resolve's history over four frames without a gap, the 3D image at 100% in two, then at two thirds in two.
+  std::array<bool, 4> starts_again = {};
+  for (size_t index = 0; index < starts_again.size(); ++index) {
+    twattila::frame_history::render_width = (index < 2) ? 0 : WIDTH * 2 / 3;
+    twattila::frame_history::render_height = (index < 2) ? 0 : HEIGHT * 2 / 3;
+    ssr::Update(true, true, 1);
+    ssr::OnReflectionDraw(cmd_list, 1);
+    ssr::OnReflectionDrawn(cmd_list);
+    starts_again[index] = runtime.reset;
+  }
+  twattila::frame_history::render_width = 0;
+  twattila::frame_history::render_height = 0;
+  Check(starts_again[2], "1 without a gap, the first resolve at 67%% after 100%% %s (bar: starts its history again)", starts_again[2] ? "starts its history again" : "reads the other size's");
+  Check(!starts_again[0] && !starts_again[1] && !starts_again[3], "CONTROL 1 at the same size the history goes on (%d %d %d, bar 0 0 0)", starts_again[0], starts_again[1], starts_again[3]);
   const auto [slots, counts] = compute.Changed();
   const size_t leaked = game_objects.Changed();
   Check(slots == 0 && counts == 0 && leaked == 0, "1 %zu compute slots hold another object, %zu and %zu of the game's objects another reference count (bar 0)", slots, counts, leaked);

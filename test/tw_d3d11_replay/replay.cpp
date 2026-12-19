@@ -1429,6 +1429,9 @@ static Replayed ReplaySsrResolve(const Frame& frame, const json& event, Kept* ke
   runtime.denoise = Value(event, "ssr.denoise") != 0.0;
   twattila::frame_history::render_width.store(static_cast<uint32_t>(Value(event, "frame_history.render_width")));
   twattila::frame_history::render_height.store(static_cast<uint32_t>(Value(event, "frame_history.render_height")));
+  // Older dumps have no resolve's 3D size: this frame's.
+  const auto render_size = twattila::frame_history::RenderSize(depth_desc.Width, depth_desc.Height);
+  runtime.resolved_size = {event["values"].value("ssr.resolved_width", render_size[0]), event["values"].value("ssr.resolved_height", render_size[1])};
   const auto own_buffer = [&](const char* name, ComPtr<ID3D11Buffer>* buffer) {
     const Copy* copy = Find(frame, event, "before", name);
     buffer->Reset();
