@@ -971,6 +971,7 @@
 - [x] 12-19 02:2x: R-2357: every branch read by subject: take the Light Bounce NaN guard, the camera-cut reset of our own histories, the missing sources / [OURS] texts, the RT status line, the COMMON buffers; ReShade 6.9 branch finished since 12-14 (needs one Attila start) Owner: coord.
 - [x] 12-19 02:2x: R-2354: d4_upscale arm A: GO WITH CHANGES 5 MUST / 9 SHOULD / 8 NIT (rev_a\d4_upscale\review.md a53da3e1), best find: with Particle Resolution Half / Quarter smoke and fire would vanish (evaluation before the particle composite); bridge number must be new (v35, v36 taken); arm B started on the same unchanged design Owner: coord.
 - [x] 12-19 02:3x: R-2358: cut-off 02:45, then the 5 ready Nsight jobs (~3 h 55) with no agents; dry run all ok Owner: coord.
+- [x] 12-19 02:3x: R-2322: H1 (harness_1219\result_h1.md 78991235): before the tone mapper linear (NVIDIA's form) beats our root for L / M in 24 of 24 cells; RR a split (linear lifts the darks at 50 %), HDR-FLIP linear 36 of 36; B1 'every cell' FAILED = decided by the standing rule (no clear win for the own form -> official): linear for every preset before the tone mapper, the root only after it; no size refused (77 %, Custom 1-99 %; 34-49 % not run); NEW BUG RR D / E write NaN below 20 %: preset F there + a guard in aa_dlaa_finish (S04 lane); R-2285: SG2107 prep lane started 02:3x, hard stop 03:15 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
