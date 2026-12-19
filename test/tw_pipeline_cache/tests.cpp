@@ -21,6 +21,8 @@
 //  full        every module slot taken: off.
 //  last_checker the last checking (opted-in) module detaches: USE clear, every bind looks up; a write meanwhile is seen
 //              when a checking module comes back. checker_count: one of two leaves: still on.
+//  checker_phase two checking modules: the self-check phase still steps once a present, so 256 presents check every index
+//              (a step each reached half of them); also after one of them left, and after it came back.
 //  policy      a second module turns use_replace_on_bind off: the cached replacement is not bound again.
 //  handler     the exe's shader / pipeline modules detach: the partner handles the binds; the exe's later write is seen.
 //  stages_all  stages == all binds: the bind point from the info on a miss and a hit.
@@ -28,6 +30,8 @@
 //              (RENODX_PIPELINE_MEMO=0) and _cached.
 #include <windows.h>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -619,6 +623,35 @@ static int LastChecker(const char* part) {
   return 0;
 }
 
+static int CheckerPhase(const char* part) {
+  Attach(true);
+  HMODULE partner = AttachPartner(true, true);
+  CHECK(partner != nullptr);
+  CHECK(CheckingModules() == 2u);
+  const auto presents = [] {
+    const size_t before = pipe::internal::bind_cache.data->self_check_phase.load();
+    std::array<bool, pipe::BIND_CACHE_SELF_CHECK_FRAMES> seen = {};
+    for (uint32_t frame = 0u; frame < pipe::BIND_CACHE_SELF_CHECK_FRAMES; ++frame) {
+      Present();
+      seen[pipe::internal::bind_cache.data->self_check_phase.load() % pipe::BIND_CACHE_SELF_CHECK_FRAMES] = true;
+    }
+    const size_t steps = pipe::internal::bind_cache.data->self_check_phase.load() - before;
+    const auto checked = std::ranges::count(seen, true);
+    std::printf("  checker_phase: %zu checking modules, 256 presents: %zu steps, %td of 256 indices checked\n", CheckingModules(), steps, checked);
+    return steps == pipe::BIND_CACHE_SELF_CHECK_FRAMES && checked == pipe::BIND_CACHE_SELF_CHECK_FRAMES;
+  };
+  Present();  // both modules see the phase
+  CHECK(presents());
+  Export<void (*)()>(partner, "PartnerDetach")();
+  CHECK(CheckingModules() == 1u);
+  CHECK(presents());
+  Export<void (*)(bool, bool)>(partner, "PartnerAttach")(true, true);
+  CHECK(CheckingModules() == 2u);
+  CHECK(presents());
+  CHECK(warnings.empty());
+  return 0;
+}
+
 // Two checking modules: one leaving keeps USE.
 static int CheckerCount(const char* part) {
   Attach(true);
@@ -749,6 +782,7 @@ static int RunPart(const char* part) {
     if (name == "full") return Full(part);
     if (name == "last_checker") return LastChecker(part);
     if (name == "checker_count") return CheckerCount(part);
+    if (name == "checker_phase") return CheckerPhase(part);
     if (name == "policy") return Policy(part);
     if (name == "handler") return Handler(part);
     if (name == "stages_all") return StagesAll(part);
@@ -774,7 +808,7 @@ int main(int argc, char** argv) {
     const char* memo;
     const char* check;
   };
-  constexpr std::array<Part, 22> PARTS = {{
+  constexpr std::array<Part, 23> PARTS = {{
       {"hits", nullptr, nullptr},
       {"destroy", nullptr, nullptr},
       {"threads_fast", nullptr, nullptr},
@@ -792,6 +826,7 @@ int main(int argc, char** argv) {
       {"full", nullptr, nullptr},
       {"last_checker", nullptr, nullptr},
       {"checker_count", nullptr, nullptr},
+      {"checker_phase", nullptr, nullptr},
       {"policy", nullptr, nullptr},
       {"handler", nullptr, nullptr},
       {"stages_all", nullptr, nullptr},
