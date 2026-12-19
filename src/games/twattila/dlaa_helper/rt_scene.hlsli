@@ -249,7 +249,13 @@ static const uint GRASS_STILL = 0x28u;
 // A static solid cut-out's instances (rt_d3d12.hpp CUT_OUT_INSTANCE: a rigid mesh the game alpha-tests): every ray that
 // meets the solids meets them, alpha-tested; the rays that cull alpha tests ask them apart (OccludedSolid).
 static const uint CUT_OUTS = 0x40u;
-static const float GRASS_AMBIENT_RANGE = 0.5f;  // metres: grass's share of the ambient's rays (the AO's and PT AO's)
+// Metres: grass's share of the ambient's rays (the AO's and PT AO's). LAB_GRASS_AMBIENT_RANGE=<metres> (tests only, a lab
+// helper's RENODX_TW_CONTROL_DEFINES): NR11's truth for the screen AO, which sees grass at its real size (R-2354).
+#if defined(LAB_GRASS_AMBIENT_RANGE)
+static const float GRASS_AMBIENT_RANGE = LAB_GRASS_AMBIENT_RANGE;
+#else
+static const float GRASS_AMBIENT_RANGE = 0.5f;
+#endif
 
 // The share of the sun's light the smoke along a ray lets through, in the smoke's own TLAS: of the first `particles` that
 // dim it at most, twice as many met at most. The sun's and the fog's rays meet the smoke apart from the rest: each particle

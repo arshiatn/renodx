@@ -69,6 +69,13 @@ void main(uint3 id : SV_DispatchThreadID) {
 #include "./rt_sun_pixel.hlsli"
 #undef RT_SUN_PIXEL_BODY
   if ((flags & PART_SUN) != 0u) return;
+// The ambient's rays meet grass here. A macro, not a local: without the lab define the source is today's to the token (a
+// local alone changed rt_trace_ao_hit's bytes).
+#if defined(LAB_GRASS_AMBIENT_RANGE)
+#define AMBIENT_GRASS true  // tests only (rt_scene.hlsli): the screen AO knows no Grass Shadow Range
+#else
+#define AMBIENT_GRASS near_grass
+#endif
   // At a quarter rate the block's other pixels leave their ambient to the one tracing this frame. [OURS: ATN 12-12
   // R-1581: under NRD's AO too, although NVIDIA advises against such a rotated grid (README.md:930: it "significantly
   // bumps entropy of non-noisy inputs"; its form, quarter-resolution tracing and denoising at pixelPos / 2, is R-1852,
@@ -150,7 +157,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         // ao_ray.TMax becomes the nearest hit's t (the range: none).
         TRACE_NEAREST_REACHING(ao_hit, ao_ray, NO_GRASS_SMOKE)
         if (ao_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ao_ray.TMax = ao_hit.CommittedRayT();
-        if (near_grass) {
+        if (AMBIENT_GRASS) {
           RayDesc grass_ray = ao_ray;
           grass_ray.TMax = min(ao_ray.TMax, GRASS_AMBIENT_RANGE);
           TRACE_NEAREST(grass_hit, grass_ray, GRASS_STILL)
@@ -162,7 +169,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
       OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
       if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
-          && !(near_grass && Occluded(ambient_origin, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
+          && !(AMBIENT_GRASS && Occluded(ambient_origin, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
         ++escaped;
       }
     }
