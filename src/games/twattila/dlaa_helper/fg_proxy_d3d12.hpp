@@ -162,7 +162,7 @@ class ProxyFrameGeneration12 {
     };
     if (!open(shared.fg_frame, IID_PPV_ARGS(frame_.GetAddressOf())) || !open(shared.fg_hudless, IID_PPV_ARGS(hudless_.GetAddressOf()))
         || !open(shared.depth, IID_PPV_ARGS(depth_.GetAddressOf())) || !open(shared.motion, IID_PPV_ARGS(motion_.GetAddressOf()))
-        || (version >= dlaa_bridge::NEXT_VERSION && shared.fg_motion != 0
+        || (version >= 36 && shared.fg_motion != 0
             && !open(shared.fg_motion, IID_PPV_ARGS(own_motion_.GetAddressOf())))
         || !open(shared.fence, IID_PPV_ARGS(fence_.GetAddressOf()))) {
       Close();

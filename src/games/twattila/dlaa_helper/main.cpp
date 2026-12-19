@@ -1967,7 +1967,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 18) keep({shared->rt_fog_lights});
       if (version >= 19) keep({shared->rt_tint});
       if (version >= 32) keep({shared->rt_light_surface, shared->rt_di_light[0], shared->rt_di_light[1]});
-      if (version >= twattila::dlaa_bridge::NEXT_VERSION) keep({shared->dlss_exposure_texture, shared->fg_motion});
+      if (version >= 36) keep({shared->dlss_exposure_texture, shared->fg_motion});
       ++test_sets;
       if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
         test_kept_depths.push_back(depth);
@@ -2084,7 +2084,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bool answered = false;
     bool upscale_changed = false;
     bool super_resolution_made_again = false;
-    const bool asks_render_sizes = version >= twattila::dlaa_bridge::NEXT_VERSION && shared->render_sizes_request != 0;
+    const bool asks_render_sizes = version >= 36 && shared->render_sizes_request != 0;
     // The upscaler's request when it changes (one line, never a frame's): which one, its preset by NVIDIA's number (11 K, 12 L,
     // 13 M; Ray Reconstruction's own), the sizes. A run's log then says what Auto chose.
     if (fence && shared->color != 0 && !asks_render_sizes && !(version >= 5 && shared->fg_request != 0)
@@ -2246,7 +2246,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         upscaler_live = true;
         upscaler_open = upscaler->Initialize(adapter.Get(), folder, shared->upscaler)
                         && upscaler->Open({shared->color, shared->depth, shared->motion, shared->output}, shared->fence,
-                                          (version >= twattila::dlaa_bridge::NEXT_VERSION) ? shared->dlss_exposure_texture : 0u);
+                                          (version >= 36) ? shared->dlss_exposure_texture : 0u);
       }
       if (super_resolution_ran) {
         release_super_resolution("FSR / XeSS took over", true);
@@ -2263,7 +2263,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           .reset = upscale_reset(),
           .sharpness = shared->fsr_sharpness,
           .metres_per_unit = metres_per_unit(),
-          .exposure = version >= twattila::dlaa_bridge::NEXT_VERSION && shared->dlss_exposure_written != 0,
+          .exposure = version >= 36 && shared->dlss_exposure_written != 0,
       };
       std::copy_n(shared->view_to_clip, 16, upscale.view_to_clip.begin());
       evaluated = upscaler_open && upscaler->Evaluate(upscale);
@@ -2305,7 +2305,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (!(open(shared->color, &color) && open(shared->depth, &depth) && open(shared->motion, &motion) && open(shared->output, &output))) {
           output.Reset();
         }
-        if (version >= twattila::dlaa_bridge::NEXT_VERSION && shared->dlss_exposure_texture != 0) {
+        if (version >= 36 && shared->dlss_exposure_texture != 0) {
           open(shared->dlss_exposure_texture, &exposure);
         }
       }

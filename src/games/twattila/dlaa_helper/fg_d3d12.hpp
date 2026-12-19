@@ -364,7 +364,7 @@ class FrameGeneration12 {
     };
     if (!open(shared.fg_frame, IID_PPV_ARGS(frame_.GetAddressOf())) || !open(shared.fg_hudless, IID_PPV_ARGS(hudless_.GetAddressOf()))
         || !open(shared.depth, IID_PPV_ARGS(depth_.GetAddressOf())) || !open(shared.motion, IID_PPV_ARGS(motion_.GetAddressOf()))
-        || (version >= dlaa_bridge::NEXT_VERSION && shared.fg_motion != 0
+        || (version >= 36 && shared.fg_motion != 0
             && !open(shared.fg_motion, IID_PPV_ARGS(own_motion_.GetAddressOf())))
         || !open(shared.fence, IID_PPV_ARGS(fence_.GetAddressOf()))) {
       Close();
@@ -472,7 +472,7 @@ class FrameGeneration12 {
     // (back to back at the answer they gave simulation 0 ms, osa_ RF7).]
     Marker(sl::PCLMarker::eSimulationEnd, token);
     // Reflex's flash indicator [NV: ProgrammingGuideReflex.md :142-147, checklist :248].
-    if (version_ >= dlaa_bridge::NEXT_VERSION && shared->fg_left_click != 0) {
+    if (version_ >= 36 && shared->fg_left_click != 0) {
       sl::ReflexState reflex = {};
       if (get_reflex_state_(reflex) == sl::Result::eOk && reflex.flashIndicatorDriverControlled) {
         Marker(sl::PCLMarker::eTriggerFlash, token);
@@ -634,7 +634,7 @@ class FrameGeneration12 {
     Marker(sl::PCLMarker::eRenderSubmitEnd, token);
     Marker(sl::PCLMarker::ePresentStart, token);
     // The game's V-Sync where this DLSS-G takes it [NV: ProgrammingGuideDLSS_G.md 22.1-22.2 :1097-1127].
-    const UINT interval = (version_ >= dlaa_bridge::NEXT_VERSION && vsync_supported_ ? std::min(shared->fg_sync_interval, 1u) : 0u);
+    const UINT interval = (version_ >= 36 && vsync_supported_ ? std::min(shared->fg_sync_interval, 1u) : 0u);
     const HRESULT presented = (TEST_PRESENT_FAILS ? E_FAIL : PresentChain(interval));
     Marker(sl::PCLMarker::ePresentEnd, token);
     if (SUCCEEDED(presented)) {
