@@ -61,6 +61,7 @@
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/rays_preset.hpp"
+#include "../twattila/rt_core.hpp"
 #include "../twattila/settings_pages.hpp"
 // RENODX_TW_PROFILE's action: rt_core's Record Ray Tracing Profile (this add-on has no Total War ray-tracing scene).
 #define RENODX_TEST_HOOKS_PROFILE twattila::rt_scene::StartProfile
@@ -257,6 +258,7 @@ struct RtSliders {
   float denoiser = 1.f;        // RayTracingDenoiser: built-in, NRD (with the helper's upscaler)
   float sharc = 0.f;           // with path tracing
   float sharc_depth = 0.f;     // Radiance Cache Depth, with SHaRC: 0 SHaRC's 2, 1 3
+  float sharc_detail = 0.f;    // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float reuse_lean = 1.f;      // with path tracing
   float reuse_near = 1.f;      // with path tracing
   float bounce_history = 0.f;  // Bounce History Check, with path tracing: 0 Default, 1 RTXDI, 2 kajiya
@@ -270,7 +272,6 @@ struct RtSliders {
   float ambient_rays = 2.f;
   float light_bounce_resolution = 0.f;  // the ray-traced Light Bounce's: 0 full, 1 half, 2 quarter
   float reflection_reuse = 0.f;         // 0 off, 1 from ReSTIR GI (with path tracing), 2 Own ReSTIR
-  float ao_reblur = 0.f;                // AO under Ray Reconstruction: 0 Light History, 1 REBLUR
   float faster_ao = 0.f;                // Faster AO: NRD's AO from the share of escaping rays (rt_core's faster_ao)
   float debug_view = 0.f;               // rt_core's Debug View value (the row's parse)
   float units_range = 0.f;              // Characters Ray Tracing Range: metres (0: every character in the scene)
@@ -335,6 +336,7 @@ const PresetValues& RaysReset() {
       {"RayTracingDenoiser", 1.f},
       {"RayTracedSharc", 0.f},
       {"RayTracedSharcDepth", 0.f},
+      {"RayTracedSharcDetail", 0.f},
       {"RayTracedReuseLean", 1.f},
       {"RayTracedReuseNear", 1.f},
       {"RayTracedBounceHistory", 0.f},
@@ -348,7 +350,6 @@ const PresetValues& RaysReset() {
       {"RayTracedAORays", 2.f},
       {"RayTracedLightBounceResolution", RtPtValue("RayTracedLightBounceResolution")},
       {"RayTracedReflectionReuse", 0.f},
-      {"RayTracedAoReblur", 0.f},
       {"RayTracedFasterAo", 0.f},
       {"RayTracedDebugView", 0.f},
       {"RayTracedSceneTest", 0.f},
@@ -434,6 +435,9 @@ void BuildRuntimeData() {
     renodx::utils::directx::TryNativeFromReShadeProxy(&context);
     if (ray_tracing_installed) rysesonofrome::ray_tracing::RestoreLightingInputs(context);
     const bool traced = ray_tracing_installed && (rt_sliders.light_bounce != 0.f || rt_sliders.path_tracing != 0.f);
+    // Traced: per pixel on the request (CurrentUse(): the last UpdateHelper's, the RR row with DLSS chosen).
+    const bool per_pixel =
+        traced && twattila::rt_scene::RayTracedLightBouncePerPixel(rysesonofrome::upscaling::CurrentUse().ray_reconstruction != 0);
     const bool temporal = shader_injection.light_bounce_temporal != 0.f;
     // Under Ray Reconstruction none of our history (and so no Checkerboard) and no denoiser of ours, as Attila's
     // (twattila/light_bounce.hpp Update): RR takes the raw bounce, its noise new each frame [NV: DLSS-RR Integration
@@ -448,7 +452,9 @@ void BuildRuntimeData() {
                                            .thickness = shader_injection.ssao_thickness,
                                            .steps = 8.f * power_of_two(shader_injection.light_bounce_quality),
                                            .slices = power_of_two(shader_injection.light_bounce_directions),
-                                           .scale = power_of_two(traced ? rt_sliders.light_bounce_resolution : shader_injection.light_bounce_resolution),
+                                           .scale = (per_pixel ? 1.f
+                                                               : power_of_two(traced ? rt_sliders.light_bounce_resolution
+                                                                                     : shader_injection.light_bounce_resolution)),
                                            .history = (keeps_history ? 0.95f : 0.f),
                                            .frame = (temporal ? shader_injection.ssao_frame : 0.f),
                                            // Not under path tracing: its bounces carry the light (RTXPT has no such feedback).
@@ -1441,7 +1447,8 @@ void BuildRuntimeData() {
           .label = "Ray-Traced Light Bounce Resolution",
           .section = "Ray Tracing (Experimental)",
           .tooltip = "Its own resolution (the screen-space Light Bounce's resolution and Checkerboard no longer apply to it).\n"
-                     "Full: sharpest, about 4x Half's cost.",
+                     "Full: sharpest, about 4x Half's cost.\n"
+                     "Full is used while Ray Reconstruction is on.",
           .labels = {"Full", "Half", "Quarter"},
           .is_enabled = [] { return rt_sliders.light_bounce != 0.f || rt_sliders.path_tracing != 0.f; },
           .is_visible = twattila::dlaa_bridge::HelperInstalled,
@@ -1496,6 +1503,8 @@ void BuildRuntimeData() {
                  "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default.\n"
                  "3: in tests the same at first, mixed once settled; slightly heavier.",
                  [paths] { return paths() && rt_sliders.sharc != 0.f; }),
+      ray_choice("RayTracedSharcDetail", &rt_sliders.sharc_detail, "Radiance Cache Detail (Experimental)", {"35", "40", "50"},
+                 "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light, slower to fill. 35: NVIDIA's default.", [paths] { return paths() && rt_sliders.sharc != 0.f; }),
       ray_choice("RayTracedReuseLean", &rt_sliders.reuse_lean, "Lean ReSTIR reuse", off_on,
                  "A faster ReSTIR GI for path tracing, with the same look.", paths),
       ray_choice("RayTracedReuseNear", &rt_sliders.reuse_near, "Near ReSTIR reuse", off_on,
@@ -1526,18 +1535,11 @@ void BuildRuntimeData() {
       ray_choice("RayTracingDenoiser", &rt_sliders.denoiser, "Ray tracing denoiser (Experimental)", {"Built-in", "NRD"},
                  "Cleans the ray-traced shadows, AO, Light Bounce and reflections (with an AA mode on, without Ray Reconstruction).\n"
                  "Built-in: the mod's own filters. NRD: NVIDIA's denoisers, steadier, uses more memory."),
-      ray_choice("RayTracedAoReblur", &rt_sliders.ao_reblur, "AO under Ray Reconstruction", {"Light History", "REBLUR"},
-                 "Light History: the AO keeps a little of its last frames, Ray Reconstruction cleans the rest.\n"
-                 "REBLUR: NVIDIA's denoiser cleans it first: steadier when moving, uses more memory, can darken corners.",
-                 [] {
-                   return rt_sliders.ambient_occlusion != 0.f && rysesonofrome::graphics::ray_reconstruction.load() != 0
-                          && rysesonofrome::graphics::requested_mode.load() != rysesonofrome::graphics::AAMode::OFF;
-                 }),
       ray_choice("RayTracedFasterAo", &rt_sliders.faster_ao, "Faster AO (Experimental)", off_on,
                  "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.",
                  [] {
-                   const bool nrd_ao = (rysesonofrome::graphics::ray_reconstruction.load() != 0) ? rt_sliders.ao_reblur != 0.f
-                                                                                                  : rt_sliders.denoiser != 0.f;
+                   // NRD's AO only without Ray Reconstruction (NVIDIA runs no NRD under it, R-1994).
+                   const bool nrd_ao = rysesonofrome::graphics::ray_reconstruction.load() == 0 && rt_sliders.denoiser != 0.f;
                    return rt_sliders.ambient_occlusion != 0.f && nrd_ao && !PathAmbientWanted()
                           && rysesonofrome::graphics::requested_mode.load() != rysesonofrome::graphics::AAMode::OFF;
                  }),
@@ -1795,11 +1797,11 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     rays.path_ser = rt_sliders.path_ser != 0.f;
     rays.sharc = path_tracing && rt_sliders.sharc != 0.f;
     rays.sharc_depth_3 = rays.sharc && rt_sliders.sharc_depth != 0.f;
+    rays.sharc_scene_scale = twattila::rt_scene::SharcSceneScale(rt_sliders.sharc_detail);
     rays.reuse_lean = path_tracing && rt_sliders.reuse_lean != 0.f;
     rays.reuse_near = path_tracing && rt_sliders.reuse_near != 0.f;
     rays.bounce_history = static_cast<uint32_t>(std::clamp(rt_sliders.bounce_history, 0.f, 2.f));
     rays.nrd = rt_sliders.denoiser != 0.f && rysesonofrome::graphics::requested_mode.load() != rysesonofrome::graphics::AAMode::OFF;
-    rays.ao_reblur = rt_sliders.ao_reblur != 0.f;
     rays.faster_ao = rt_sliders.faster_ao != 0.f;
     // Ray Reconstruction chosen (no NRD asked before a set's first answer, rt_core.hpp NrdAsked): the last UpdateHelper's
     // use, DLSS with the RR row on (not FSR in its place where DLSS could not start; Shogun 2's Reconstructing()).

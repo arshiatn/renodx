@@ -1,5 +1,10 @@
 # RenoDX — Total War: SHOGUN 2 Complete Edition (DX11)
 
+### AO under Ray Reconstruction removed (2026-12-18; built only, not run in game)
+
+- Removed: **AO under Ray Reconstruction** (`RayTracedAoReblur`): under Ray Reconstruction the AO always keeps Light
+  History, as in NVIDIA's samples (no NRD under Ray Reconstruction). A saved REBLUR is ignored.
+
 ### Radiance cache depth and Bounce history check (2026-12-15; built only, not run in game)
 
 - New: **Radiance cache depth (Experimental)** (`RayTracedSharcDepth`; 2 / 3; default 2), with SHaRC radiance cache:
@@ -9,6 +14,16 @@
 - New: **Bounce history check (Experimental)** (`RayTracedBounceHistory`; Default / RTXDI / kajiya; default Default):
   how path tracing's bounce light checks what it kept from past frames. RTXDI skips the check (faster); kajiya
   refreshes it.
+
+### Light Bounce under Ray Reconstruction (2026-12-13; built only, not run in game)
+
+- Changed: **Ray-traced GI resolution** Half / Quarter under DLSS Ray Reconstruction trace Full, as NVIDIA's Ray
+  Reconstruction guide asks (a sample in every pixel) and as Attila's: Full's cost. Without Ray Reconstruction nothing
+  changes. Half / Quarter stay for a look compare: ReShade.ini `[Total War] LightBounceResolutionUnderRR=1` (read once
+  at the start).
+- To check in game (not done yet): with Half, **Time Each Pass (One Frame)** shows the ray-traced GI's targets at the
+  render size with Ray Reconstruction on, at half of it with Ray Reconstruction off, and at half of it under Ray
+  Reconstruction with the look key set.
 
 ### NRD's hit-distance AO and Faster AO (2026-12-11; built only, not run in game)
 

@@ -1,6 +1,7 @@
 // Total War: WARHAMMER's sun light and screen-space reflection shaders (src/games/twwarhammer) on WARP; parts 25, 34
 // and 35 on the GPU.
 // tests <repo root> <the game's shader dump folder (cso: 0x230F2241.ps_4_1.cso)>
+// WARHAMMER_SHADERS_PARTS (run.ps1 -Parts): the parts to run by their numbers below, a comma list ("5", "5,29"); unset: all.
 // 1. The game's own sun light shader 230F2241 (directionallight slm highdef; its bytes, read only) at one G-buffer pixel:
 //    normal +x, sun from +x, lit (no cascade, no cloud), no material flags, no specular colour, AO 1. Its diffuse light per
 //    unit albedo and sun colour (two albedos' difference) with g_hdr_on 1 and 0, its ambient per unit albedo and cube +x;
@@ -254,7 +255,9 @@
 #include <iterator>
 #include <random>
 #include <regex>
+#include <set>
 #include <span>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -5204,48 +5207,72 @@ int main(int argc, char** argv) {
   gpu_device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr,
                                  gpu_full_screen.GetAddressOf());
   const std::string games = std::string(argv[1]) + "/src/games";
-  TestSun(games, argv[2]);
-  TestSky(games, argv[2]);
-  TestAmbientPatch(games, argv[2]);
-  TestSharedBytes(games, argv[2]);
-  TestResolve(games);
-  TestCasters(argv[1], argv[2]);
-  TestPointLights(argv[1], argv[2]);
-  TestForwardShadows(argv[2]);
-  TestGuides(games, argv[2]);
-  TestThin(argv[2]);
-  TestFoliage(argv[2]);
-  TestWater(games, argv[2]);
-  TestCutOuts(argv[1], argv[2]);
-  TestReflectionInputs(games, argv[2]);
-  TestAoAlone(games, argv[2]);
-  TestFog(argv[1], argv[2]);
-  TestMarkers(argv[1], argv[2]);
-  TestGrassHeight(argv[1], argv[2]);
-  TestWaterPass(games, argv[2]);
-  TestBloom(argv[1], argv[2]);
-  TestPlaced(argv[1], argv[2]);
-  TestTreeShadows(argv[2]);
-  TestCloth(argv[1], argv[2]);
-  TestRaycast(argv[2]);
-  TestLuma<ShaderInjectData>(argv[1], "twwarhammer.include", argv[2], 0x96BCFCBB, 0x166E783A, "Warhammer");
-  TestLuma<wh2::ShaderInjectData>(argv[1], "twwarhammer2.include", argv[3], 0xA50883CE, 0x242CA153, "Warhammer II");
-  TestLumaSum<pharaoh::ShaderInjectData>(argv[1], "twpharaohdynasties", argv[4], 0xBAF987B3, true,
-                                         "twpharaohdynasties/shaders/autoexposure00_0xBAF987B3.cs_5_0.hlsl", "Pharaoh");
-  TestLumaSum<ShaderInjectData>(argv[1], "twtroy", argv[5], 0xF9B80B32, false, "twtroy/autoexposure00_meter_fix.cs_5_0.hlsl", "Troy");
-  TestBitmaskSkips(argv[1], argv[2]);
-  TestWh2ReflectionSkip(games);
-  TestWh2OneOcclusion(games);
-  TestReplaceMaps(games, argv[2], "twwarhammer", "ATLAS_GATHER_SUN_SHADERS", -1, false);
-  TestReplaceMaps(games, argv[2], "twwarhammer", "ATLAS_SAMPLED_SUN_SHADERS", -1, true);
-  TestReplaceMaps(games, argv[3], "twwarhammer2", "ATLAS_SUN_SHADERS", 1, false);
-  TestReplaceMaps(games, argv[3], "twwarhammer2", "ATLAS_SAMPLED_SUN_SHADERS", -1, true);
-  TestResolveOneOcclusion(games);
-  TestWh2AmbientReaders(games, argv[3]);
-  TestReflectionOcclusionStrength(games);
-  TestGuideFresnel(games);
-  TestResolvesOnGameBits(argv[1], argv[2], argv[3]);
-  TestFogDofOnGameBits(argv[1], argv[3]);
+  std::set<int> only;
+  if (const char* numbers = std::getenv("WARHAMMER_SHADERS_PARTS"); numbers != nullptr) {
+    std::stringstream list(numbers);
+    for (std::string number; std::getline(list, number, ',');) {
+      if (!number.empty()) {
+        only.insert(std::stoi(number));
+      }
+    }
+  }
+  // Each part by its number in the header, in the run's order.
+  const std::vector<std::pair<int, std::function<void()>>> parts = {
+      {1, [&] { TestSun(games, argv[2]); }},
+      {3, [&] { TestSky(games, argv[2]); }},
+      {4, [&] { TestAmbientPatch(games, argv[2]); }},
+      {5, [&] { TestSharedBytes(games, argv[2]); }},
+      {2, [&] { TestResolve(games); }},
+      {6, [&] { TestCasters(argv[1], argv[2]); }},
+      {7, [&] { TestPointLights(argv[1], argv[2]); }},
+      {8, [&] { TestForwardShadows(argv[2]); }},
+      {9, [&] { TestGuides(games, argv[2]); }},
+      {10, [&] { TestThin(argv[2]); }},
+      {11, [&] { TestFoliage(argv[2]); }},
+      {12, [&] { TestWater(games, argv[2]); }},
+      {13, [&] { TestCutOuts(argv[1], argv[2]); }},
+      {14, [&] { TestReflectionInputs(games, argv[2]); }},
+      {15, [&] { TestAoAlone(games, argv[2]); }},
+      {16, [&] { TestFog(argv[1], argv[2]); }},
+      {17, [&] { TestMarkers(argv[1], argv[2]); }},
+      {18, [&] { TestGrassHeight(argv[1], argv[2]); }},
+      {19, [&] { TestWaterPass(games, argv[2]); }},
+      {20, [&] { TestBloom(argv[1], argv[2]); }},
+      {21, [&] { TestPlaced(argv[1], argv[2]); }},
+      {22, [&] { TestTreeShadows(argv[2]); }},
+      {23, [&] { TestCloth(argv[1], argv[2]); }},
+      {24, [&] { TestRaycast(argv[2]); }},
+      {25, [&] {
+         TestLuma<ShaderInjectData>(argv[1], "twwarhammer.include", argv[2], 0x96BCFCBB, 0x166E783A, "Warhammer");
+         TestLuma<wh2::ShaderInjectData>(argv[1], "twwarhammer2.include", argv[3], 0xA50883CE, 0x242CA153, "Warhammer II");
+         TestLumaSum<pharaoh::ShaderInjectData>(argv[1], "twpharaohdynasties", argv[4], 0xBAF987B3, true,
+                                                "twpharaohdynasties/shaders/autoexposure00_0xBAF987B3.cs_5_0.hlsl", "Pharaoh");
+         TestLumaSum<ShaderInjectData>(argv[1], "twtroy", argv[5], 0xF9B80B32, false, "twtroy/autoexposure00_meter_fix.cs_5_0.hlsl", "Troy");
+       }},
+      {26, [&] { TestBitmaskSkips(argv[1], argv[2]); }},
+      {27, [&] { TestWh2ReflectionSkip(games); }},
+      {28, [&] { TestWh2OneOcclusion(games); }},
+      {29, [&] {
+         TestReplaceMaps(games, argv[2], "twwarhammer", "ATLAS_GATHER_SUN_SHADERS", -1, false);
+         TestReplaceMaps(games, argv[2], "twwarhammer", "ATLAS_SAMPLED_SUN_SHADERS", -1, true);
+         TestReplaceMaps(games, argv[3], "twwarhammer2", "ATLAS_SUN_SHADERS", 1, false);
+         TestReplaceMaps(games, argv[3], "twwarhammer2", "ATLAS_SAMPLED_SUN_SHADERS", -1, true);
+       }},
+      {30, [&] { TestResolveOneOcclusion(games); }},
+      {31, [&] { TestWh2AmbientReaders(games, argv[3]); }},
+      {32, [&] { TestReflectionOcclusionStrength(games); }},
+      {33, [&] { TestGuideFresnel(games); }},
+      {34, [&] { TestResolvesOnGameBits(argv[1], argv[2], argv[3]); }},
+      {35, [&] { TestFogDofOnGameBits(argv[1], argv[3]); }},
+  };
+  int ran = 0;
+  for (const auto& [number, part] : parts) {
+    if (only.empty() || only.contains(number)) {
+      part();
+      ++ran;
+    }
+  }
+  CHECK(ran == (only.empty() ? 35 : static_cast<int>(only.size())), "WARHAMMER_SHADERS_PARTS: %d parts ran", ran);
   std::printf(failures == 0 ? "PASS\n" : "FAILED: %d\n", failures);
   return failures == 0 ? 0 : 1;
 }

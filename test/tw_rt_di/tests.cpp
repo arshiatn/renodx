@@ -513,8 +513,10 @@ int main(int argc, char** argv) {
        at = passes[1].disassembly.find("call void @dx.op.rayQuery_TraceRayInline", at + 1)) {
     ++bias_rays;
   }
-  const bool part0 = bias_rays == 1;
-  std::printf("%s 0 temporal bias ray built: %u TraceRayInline calls in rt_di_temporal (needs 1)\n", part0 ? "PASS" : "FAIL", bias_rays);
+  // One bias ray, two call sites: DiVisible is OccludedReaching since R-713 / 6fe10c148 (REACHING_LOOP + dv4 re-trace).
+  const bool part0 = bias_rays == 2;
+  std::printf("%s 0 temporal bias ray built: %u TraceRayInline calls in rt_di_temporal (needs 2: OccludedReaching's trace + dv4's culled re-trace)\n",
+              part0 ? "PASS" : "FAIL", bias_rays);
   failures += part0 ? 0 : 1;
 
   // Every light at one place, 2 m over the floor's middle (each the same target at a pixel), white, smooth, reach 20 m.

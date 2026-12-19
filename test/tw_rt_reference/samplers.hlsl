@@ -5,7 +5,7 @@
 
 // The reference build's samplers (src/games/twattila/dlaa_helper/rt_reference.hlsli) on WARP for tests.cpp: one sample a
 // thread from its input's uniform numbers. ref_word: the sampler; ref_a: the thread count; ref_b: the random numbers' sample
-// index (0) or the strata (5); ref_f: the row width (case 0).
+// index (0) or the points a seed set (5-7); ref_f: the row width (case 0).
 #include "rt_reference.hlsli"
 
 struct TestInput {
@@ -50,9 +50,15 @@ void main(uint3 t : SV_DispatchThreadID) {
       output = float4(half_vector, RefVisibleNormalWeight(view.z, light.z, input.u.z));
       break;
     }
-    default:
-      output = float4(RefStratified(id % ref_b, ref_b, input.u.xy), 0.f, 0.f);
+    default: {
+      // 5: RefSobol, point id % ref_b of seed set id / ref_b (seeds Pcg4d(set, 1017, 0, 0).xyz). Its controls: 6 the index
+      // first mixed by index x 0x9E3779B9 + seeds.x (not a nested scramble: a block's points leave their aligned Sobol block),
+      // 7 the seeds (0, 0, 0) in every set (one scramble: each point the same in every set).
+      const uint index = id % ref_b;
+      const uint3 seeds = (ref_word == 7u) ? uint3(0u, 0u, 0u) : Pcg4d(uint4(id / ref_b, 1017u, 0u, 0u)).xyz;
+      output = float4(RefSobol((ref_word == 6u) ? (index * 0x9E3779B9u + seeds.x) : index, seeds), 0.f, 0.f);
       break;
+    }
   }
   test_outputs[id] = output;
 }

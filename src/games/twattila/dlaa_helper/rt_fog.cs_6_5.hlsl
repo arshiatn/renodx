@@ -20,7 +20,8 @@ RWTexture2D<float4> fog_lights : register(u34);
 
 // The local lights' light at a point of the fog: one light picked by what it gives there (its colour's brightness times
 // its shader's falloff, rt_scene.hlsli LightLinear; reservoir sampling with one number), weighted back by its odds,
-// through a shadow ray that the smoke it meets dims.
+// through a shadow ray that the smoke it meets dims. Its shadow ray and the sun's below are kind A (D-3 O-3, R-711):
+// OCCLUDED_KIND_A.
 float3 FogLightAt(float3 at, float u) {
   float total = 0.f;
   uint picked = 32u;
@@ -45,7 +46,7 @@ float3 FogLightAt(float3 at, float u) {
   const float3 to_light = lights[picked].xyz - at;
   const float light_distance = length(to_light);
   const float reach = light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance);
-  if (light_distance <= 1e-3f || Occluded(at, to_light / light_distance, reach, NO_GRASS_SMOKE)) {
+  if (light_distance <= 1e-3f || OCCLUDED_KIND_A(at, to_light / light_distance, reach, NO_GRASS_SMOKE)) {
     return 0.f;
   }
   const float falloff = saturate(1.f - (light_distance / max(lights[picked].w, 1e-3f)));
@@ -71,10 +72,25 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 camera = sun[uint2(1, 0)].xyz;
   float3 direction;
   float range;
+  // The farthest a point may sit along the camera's ray (metres). The points stand for the fog in front of the
+  // surface ([OFFICIAL: Hillaire 2015, "Physically Based and Unified Volumetric Rendering in Frostbite", SIGGRAPH
+  // Advances: the scattering integral runs over the view ray's segment up to the opaque depth]), but point 7 at
+  // ((7 + j) / 8)^2 of the range is the surface itself at j -> 1: its sun ray started on (or, by the depth's rounding,
+  // under) the ground and was blocked (R-594, u0f_ 12-01: 1 - j < 3.6e-6, the texel 57 / 255 dark that frame). A ray's
+  // origin on a surface needs an offset ([OFFICIAL: Waechter and Binder 2019, "A Fast and Robust Method for Avoiding
+  // Self-Intersection", Ray Tracing Gems ch. 6: along the geometric normal, 6.2.2.4, by integer ULPs of a hit point
+  // from barycentrics; they reject the old ray's direction, 6.2.2.3]). [OURS: back along the camera's ray (the old
+  // ray) by the pixel's SurfaceOffset, as RayOrigin off a non-planar surface and rt_camera.hlsli. A
+  // point must stay on its own camera ray, the integral's segment; the error here is the depth's, which lies along
+  // that ray, not a hit's ULPs; and the ray crossed its segment with nothing on it, so backing up along it leaves
+  // every surface near the end without crossing one. At most half the way; a nearer point keeps its place (bit for
+  // bit), and its weight stays the stretch it stands for.]
+  float last = FOG_RANGE;
   if (position.w > 0.f) {
     const float surface_distance = distance(position.xyz, camera);
     direction = (position.xyz - camera) / max(surface_distance, 1.0003276e-3f);
     range = min(surface_distance, FOG_RANGE);
+    last = surface_distance - min(SurfaceOffset(surface_distance), 0.5f * surface_distance);
   } else {
     // The sky's camera ray through the texel's pixel: the line through the camera where its clip planes (x = ndc.x w,
     // y = ndc.y w) meet, toward w > 0. Sky texels got no glow and no shafts while the hills a km away beside them got the
@@ -99,8 +115,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   for (uint index = 0u; index < FOG_SAMPLES; ++index) {
     // Squared spacing: a point at `along` stands for a stretch in proportion to it.
     const float along = (index + jitter) / FOG_SAMPLES;
-    const float3 at = camera + direction * (along * along * range);
-    if (toward_sun.w != 0.f && !Occluded(at, toward_sun.xyz, FOG_SUN_RANGE, NO_GRASS_SMOKE)) {
+    const float3 at = camera + direction * min(along * along * range, last);
+    if (toward_sun.w != 0.f && !OCCLUDED_KIND_A(at, toward_sun.xyz, FOG_SUN_RANGE, NO_GRASS_SMOKE)) {
       lit += along * SmokeTransmittance(at, toward_sun.xyz, FOG_SUN_RANGE, 2u);
     }
     if (glowing) glow += along * FogLightAt(at, Random(uint4(id.xy, frame, DIM_FOG_LIGHT + index)));

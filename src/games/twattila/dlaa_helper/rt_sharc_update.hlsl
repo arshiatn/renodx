@@ -15,6 +15,10 @@
 // handed in through SharcInput (finite, capped). SHaRC stops a path whose voxel it cannot insert (a full bucket).
 // Build (build.ps1, with SHaRC): dxc -T cs_6_9 -D OPACITY_MICROMAPS -D SHARC -D SHARC_UPDATE=1
 // -D SHARC_PROPAGATION_DEPTH=2 -enable-16bit-types -Fh rt_sharc_update.h -Vn RT_SHARC_UPDATE.
+// Its twin with -D PATH_REGIR (rt_sharc_update_regir.h, DXR 1.2) takes T2's torch light as the paths do; without the
+// twin's PSO this plain update runs and keeps LocalLights' (the first 32 lights) while the paths take T2's (up to 128):
+// rt_d3d12.hpp's fallback. Radiance Cache Depth 3 (bridge RT_RESTIR_SHARC_DEPTH_3) builds both at -D SHARC_PROPAGATION_DEPTH=3
+// -D SHARC_ENABLE_CACHE_RESAMPLING=1 -D SHARC_RESAMPLING_DEPTH_MIN=2 (rt_sharc_update_d3r2.h, _d3r2_regir.h; RTXPT 1.9.0's pair).
 #include "./rt_path.hlsli"
 
 static const uint SHARC_BLOCK = 5u;   // rt_d3d12.hpp SHARC_BLOCK: 4% of the texels a frame (SHaRC's guide)
@@ -65,7 +69,7 @@ void main(uint3 block : SV_DispatchThreadID) {
                                        uint4(id, frame, DIM_SHARC_LIGHTS + vertex * 2u));
     if (!SharcUpdateHit(sharc, state, sharc_hit, SharcInput(direct), Random(uint4(id, frame, DIM_SHARC_HIT + vertex * 2u)))) break;
     SharcSetThroughput(state, albedo);
-    origin = LeavingOrigin(surface, direction, offset, query.CommittedRayT());
+    origin = LeavingOrigin(position, hit_normal);
     leaving_normal = hit_normal;
     direction = CosineDirection(hit_normal, Random(uint4(id, frame, DIM_SHARC_DIRECTION + vertex * 2u)), Random(uint4(id, frame, DIM_SHARC_DIRECTION + vertex * 2u + 1u)));
   }

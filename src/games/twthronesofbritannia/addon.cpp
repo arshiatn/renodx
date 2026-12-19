@@ -1463,21 +1463,31 @@ constexpr std::array<twattila::rt_scene::SceneShader, 44> SCENE_SHADERS = {{
     {.hash = 0x4657DA8A, .capture_shader = __rt_capture_campaign_tree, .rows_shader = __rt_rows_campaign_tree, .foliage = true, .still = true},
 }};
 
-// The units' G-buffer pixel shaders that clip at t0's alpha (weighted ps30_gbuffer without noclip), sorted: Attila's 92
-// (56 the same hash, 36 Thrones twins; each clip to its discard Attila's, tools/tw/thrones/th_cut_outs.py over the dump
-// and blood.pack).
-constexpr std::array<uint32_t, 92> UNIT_CUT_OUT_PIXEL_SHADERS = {
-    0x04451F97, 0x078FE2F8, 0x092FAE7D, 0x0C6FF9DE, 0x0CA5AA79, 0x11CD57DD, 0x16468155, 0x165E8EE7, 0x1B064C40, 0x20C7AB1F,
-    0x21A8210A, 0x239963D1, 0x24576145, 0x24C09B83, 0x28C3EAD4, 0x29482F73, 0x2B7D2720, 0x2B92395E, 0x2C3EA513, 0x2D4B1E78,
-    0x2DBF5C78, 0x2EA00B20, 0x32463113, 0x3BCC202B, 0x3CE0CAD3, 0x3DE5867F, 0x3DF777E5, 0x3EA3AE02, 0x3EA5229E, 0x4918D429,
-    0x4DB87C72, 0x58BCF4AE, 0x61CD6092, 0x680FB8BE, 0x6D764062, 0x6E058CEB, 0x6EC2D95F, 0x7AC17F0A, 0x7B01A295, 0x7B85D2C8,
-    0x7C44CB62, 0x7D6AFE41, 0x82FF1DB5, 0x8524F338, 0x879A8AFD, 0x8A031046, 0x8C501D38, 0x8D8F67DE, 0x940D83F4, 0x950C02A3,
-    0x95BD2B3D, 0x9C38C3D8, 0xA01EEF45, 0xA223822E, 0xA482BA91, 0xA4C87797, 0xAF38BF92, 0xB6E881F4, 0xB866973E, 0xBA2A6179,
-    0xBB381C44, 0xBCC9321F, 0xBE51C839, 0xBE7CF084, 0xC1822803, 0xC3057069, 0xC3144AD4, 0xC3728871, 0xC5DF37DF, 0xC5E213AC,
-    0xC64A7A31, 0xC8CB357B, 0xCA398999, 0xCACD9B8E, 0xCEDA829D, 0xD5668711, 0xD764AEC8, 0xDCC30AB7, 0xDD85EE06, 0xE39EBF7B,
-    0xE5A5F801, 0xE7AE71FE, 0xE91382B4, 0xEBD63231, 0xEDCD6CC3, 0xEE62565B, 0xEF7C0A67, 0xF0CF5FF7, 0xF504924C, 0xF6A9B5E2,
-    0xFBD501F7, 0xFF1C02CC,
-};
+// The units' G-buffer pixel shaders that clip at t0's alpha (weighted ps30_gbuffer without noclip), sorted: Attila's 95
+// (59 the same hash, 36 Thrones twins; each clip to its discard Attila's, tools/tw/thrones/th_cut_outs.py over the dump
+// and blood.pack). With Attila's three weightedcloth / unlit builds the every-shader census found clipping the same way,
+// s_diffuse_map.w < 128 / 255, the same hashes here: 56DC88E4, 11EF5BB2, 8D6387CF. And the 78 weighted*
+// ps30_alpha_overlay* builds without no_clip (54 Attila's hashes, 24 Thrones' own), which clip the same way at the same
+// TEXCOORD1 (the every-shader census with the packs' load order and blood.pack; as Rome II's 16 overlays).
+constexpr std::array<uint32_t, 173> UNIT_CUT_OUT_PIXEL_SHADERS = {
+    0x04451F97, 0x07700A52, 0x078FE2F8, 0x07DCA411, 0x092FAE7D, 0x097C0557, 0x0C1441BA, 0x0C6FF9DE, 0x0CA5AA79, 0x0EAAD6EB,
+    0x1042CBE5, 0x109481C4, 0x11CD57DD, 0x11EF5BB2, 0x12081839, 0x12291E8C, 0x13C8F704, 0x16468155, 0x165E8EE7, 0x18DEFC20,
+    0x19966608, 0x1B064C40, 0x1BD2532B, 0x1E121C2E, 0x1EB29E95, 0x20C7AB1F, 0x219270C4, 0x21A8210A, 0x239963D1, 0x24576145,
+    0x24C09B83, 0x261CD879, 0x28C3EAD4, 0x29482F73, 0x2B7D2720, 0x2B92395E, 0x2C3EA513, 0x2D4B1E78, 0x2DBF5C78, 0x2EA00B20,
+    0x2EC14067, 0x32463113, 0x36BB9835, 0x39AC9917, 0x3A167B50, 0x3BAC2000, 0x3BCC202B, 0x3CCD1397, 0x3CE0CAD3, 0x3DE5867F,
+    0x3DF777E5, 0x3E979AE9, 0x3EA3AE02, 0x3EA5229E, 0x417EF3B6, 0x43EC76D7, 0x442988B6, 0x46547955, 0x4918D429, 0x4992C5CE,
+    0x4DB87C72, 0x4E6D3D9E, 0x527791AB, 0x52B64117, 0x55F022C1, 0x56DC88E4, 0x58BCF4AE, 0x5977C8B8, 0x5B71BC1A, 0x5B9EF6B7,
+    0x5F2C7B79, 0x61CD6092, 0x65328CEC, 0x65DC0B7E, 0x67F86BAC, 0x680FB8BE, 0x6D764062, 0x6E058CEB, 0x6E64205F, 0x6EC2D95F,
+    0x6F8AFCF3, 0x761E9140, 0x78353FCE, 0x7AC17F0A, 0x7B01A295, 0x7B85D2C8, 0x7C44CB62, 0x7D6AFE41, 0x82DB0019, 0x82FF1DB5,
+    0x8326562F, 0x843C70EF, 0x8524F338, 0x879A8AFD, 0x8843825B, 0x894646BC, 0x8A031046, 0x8C501D38, 0x8D6387CF, 0x8D8F67DE,
+    0x8E5C9F91, 0x92511344, 0x940D83F4, 0x950C02A3, 0x95BD2B3D, 0x976EFD11, 0x97A14267, 0x9C38C3D8, 0x9C96DEF7, 0x9DC19BDE,
+    0x9FEE0B31, 0xA01EEF45, 0xA068543A, 0xA0F08261, 0xA1EF7525, 0xA223822E, 0xA482BA91, 0xA4C87797, 0xA5BF6893, 0xA5CE5C80,
+    0xAE3909C8, 0xAF38BF92, 0xB118F4ED, 0xB24AC247, 0xB6E881F4, 0xB866973E, 0xBA2A6179, 0xBB381C44, 0xBBF37300, 0xBBF672F7,
+    0xBCC9321F, 0xBD1FC9B6, 0xBE51C839, 0xBE7CF084, 0xBFB25FDD, 0xC1822803, 0xC3057069, 0xC3144AD4, 0xC3728871, 0xC5DF37DF,
+    0xC5E213AC, 0xC64A7A31, 0xC6CC62B2, 0xC80E6A39, 0xC8CB357B, 0xC986D2E1, 0xCA398999, 0xCACD9B8E, 0xCEDA829D, 0xD5668711,
+    0xD6662874, 0xD764AEC8, 0xD876E31E, 0xD993F70E, 0xDBDF97DD, 0xDBE508A2, 0xDCC30AB7, 0xDD85EE06, 0xE39EBF7B, 0xE5A5F801,
+    0xE7AE71FE, 0xE91382B4, 0xEBD63231, 0xEDCD6CC3, 0xEE62565B, 0xEF7C0A67, 0xF0CF5FF7, 0xF504924C, 0xF6A9B5E2, 0xF8880753,
+    0xF8EF474B, 0xFBD501F7, 0xFF1C02CC};
 
 // The forward passes that read the sun's shadow map (the data run's traces, by the map's handle): the battle water and
 // rivers, the lit particles and their other path (Attila's, the same bytes; Thrones draws the game's own, patched), the
@@ -1627,15 +1637,18 @@ constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0x2823783C, 0xF1CA8DC6, 
 
 // The four shadowless foliage skins (C8144F27, 7BC3D213, 220892C3, C4D3B93D) read the sky sheen's cube at the reflection
 // before the cube at the normal: their diffuse ambient is at the second read (screen_space_shadows::PatchAmbient).
+// The game's shadows-off sun builds (dx11_sm_3_0 and sm_4_1 _ms without enable_shadows: 3922F24C, 6F789EEE, C8144F27,
+// 7BC3D213, 13781D8E, DBF9617F, 220892C3, C4D3B93D) have no shadow of their own: the rays' and screen-space shadows go on
+// their sun colour as their shadowed twins take theirs (SunDraw::shadowless; the skins' translucency lobe twice).
 using twattila::light_bounce::AMBIENT_SECOND_CUBE;
 constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0x1B10DDD8, .standard = true},
     {.shader_hash = 0x21B916AF, .standard = true},
     {.shader_hash = 0x2A84FFA0, .standard = true},
     {.shader_hash = 0x2AFF2B56, .standard = true},
-    {.shader_hash = 0x3922F24C, .standard = true, .lighting_slot = 1},
+    {.shader_hash = 0x3922F24C, .standard = true, .lighting_slot = 1, .shadowless = true},
     {.shader_hash = 0x4CFB45F9, .standard = true},
-    {.shader_hash = 0x6F789EEE, .standard = true, .lighting_slot = 1},
+    {.shader_hash = 0x6F789EEE, .standard = true, .lighting_slot = 1, .shadowless = true},
     {.shader_hash = 0x70F6E2EA, .standard = true},
     {.shader_hash = 0x9ECED7F8, .standard = true, .lighting_slot = 1},
     {.shader_hash = 0xA1F4A2BA, .standard = true},
@@ -1649,14 +1662,14 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0x5E7DFFF2},
     {.shader_hash = 0x6D9D01EB},
     {.shader_hash = 0x77586F30},
-    {.shader_hash = 0x7BC3D213, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},
+    {.shader_hash = 0x7BC3D213, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},
     {.shader_hash = 0x8107EC68},
     {.shader_hash = 0x8C667CF0},
     {.shader_hash = 0x93BB7878},
-    {.shader_hash = 0xC8144F27, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},
+    {.shader_hash = 0xC8144F27, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},
     {.shader_hash = 0xDB5CAA8F},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').
-    {.shader_hash = 0x13781D8E, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .lighting_slot = 1},  // slm_highdef
+    {.shader_hash = 0x13781D8E, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .lighting_slot = 1, .shadowless = true},  // slm_highdef
     {.shader_hash = 0x3F4EA48C, .standard = true, .gbuffer_slot = 6, .camera_slot = 0},  // slm_lowdef
     {.shader_hash = 0x70C16A46, .standard = true, .gbuffer_slot = 6, .camera_slot = 0},  // slm_highdef
     {.shader_hash = 0x7F21230B, .standard = true, .gbuffer_slot = 6, .camera_slot = 0},  // slm_highdef
@@ -1666,9 +1679,9 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0xB6ADBBE1, .standard = true, .gbuffer_slot = 6, .camera_slot = 0},  // slm_highdef
     {.shader_hash = 0xB7241C26, .standard = true, .gbuffer_slot = 6, .camera_slot = 0},  // slm_lowdef
     {.shader_hash = 0xC0B29F10, .standard = true, .gbuffer_slot = 6, .camera_slot = 0},  // slm_lowdef
-    {.shader_hash = 0xDBF9617F, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .lighting_slot = 1},  // slm_lowdef
+    {.shader_hash = 0xDBF9617F, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .lighting_slot = 1, .shadowless = true},  // slm_lowdef
     {.shader_hash = 0xF145D6A2, .standard = true, .gbuffer_slot = 6, .camera_slot = 0},  // slm_lowdef
-    {.shader_hash = 0x220892C3, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},  // skinlm_highdef
+    {.shader_hash = 0x220892C3, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},  // skinlm_highdef
     {.shader_hash = 0x332BD033, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
     {.shader_hash = 0x46D58C5F, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
     {.shader_hash = 0x4D340C5E, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
@@ -1677,7 +1690,7 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0x6770157B, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
     {.shader_hash = 0xADFD3FFB, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
     {.shader_hash = 0xBCFFE786, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
-    {.shader_hash = 0xC4D3B93D, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE},  // skinlm_lowdef
+    {.shader_hash = 0xC4D3B93D, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},  // skinlm_lowdef
     {.shader_hash = 0xD89C82C0, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
     {.shader_hash = 0xF1009ADE, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
 }};
@@ -2478,7 +2491,10 @@ bool AttachAddon() {
                                       sizeof(shader_injection), __fg_hdr10);
   // The ambient occlusion pass before ray tracing's (its result multiplied after), as Attila.
   twattila::ao_pass::Install(AO_DRAWS, &shader_injection, sizeof(shader_injection));
-  twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS);
+  // aa_rr_guides (Attila's) roughness: the traced lobe's linear roughness (R-2033).
+  twattila::rt_scene::Host rt_host = twattila::rt_scene::TW_HOST;
+  rt_host.lobe_roughness_guide = true;
+  twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, rt_host);
   twattila::rt_scene::InstallCutOuts(0xF79BFB14, UNIT_CUT_OUT_PIXEL_SHADERS);  // rigidcommon ps30_shadow_alpha_test
   for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {
     renodx::utils::command_action::Register(

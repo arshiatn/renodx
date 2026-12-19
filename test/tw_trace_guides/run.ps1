@@ -1,0 +1,165 @@
+# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, R1; R1's static bar here).
+# Builds tests.cpp twice:
+# against this tree (TW_TRACE_GUIDES_NEW: every part; then once more in "control" mode, C5) and against -Base, the base's
+# src folders (git archive of R-1994 A1's base: src\games\twattila, src\utils, src\shaders, src\mods), part T5 alone.
+# T5: the new build's "T5 frame k" lines equal the base's (Ray-Traced AO off: the bytes as before); C5: the control
+# run's frame 3 line differs from the base's and its other five equal (else T5 does not discriminate: FAIL).
+# -Mutants: each mutant applied to a mirror of this tree's src folders in the test folder (the worktree is never
+# written), built and run: it must fail with a FAIL line naming one of its Kills bars, else NOT KILLED; one that does
+# not build is BUILD FAILED; either fails the run. -Only M1,M2,...: those alone.
+# Needs a twattila build's include folder (-Include, by default build\twattila.include). The programs in -OutDir (by
+# default the maintainer's excluded folder tools\tw\testbin\tw_trace_guides). On the GPU under a shared ticket of
+# tools\tw's GPU lock at 3840 x 2160; -Warp (or RENODX_TW_TEST_WARP=1): WARP, no ticket; -NoLock: the caller holds it.
+# Each build goes through tools\tw's build queue (lab\build_lock.py: one build on the PC at a time; at once inside a
+# queue hold); runs wait for 7 GB free RAM (polled each 60 s, 30 min at most).
+param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock,
+      [switch]$Mutants, [string[]]$Only = @())
+$ErrorActionPreference = 'Stop'
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
+if ($Base -eq '') { $Base = Join-Path $tools 'testbin\scratch\coord_1218\r1994_a1\base_src' }
+if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
+if ($OutDir -eq '') { $OutDir = Join-Path $tools 'testbin\tw_trace_guides' }
+$external = Join-Path $repairRoot 'external'
+foreach ($path in @((Join-Path $Base 'src\games\twattila\anti_aliasing.hpp'), (Join-Path $Include 'embed\shaders.h'))) {
+  if (-not (Test-Path -LiteralPath $path)) { throw "missing $path" }
+}
+# R1's static bar (R-1994 H1 read MUST-1): rt_core.hpp sets RT_SCENE_AO_GUIDES on one line, with Half and this frame's guides.
+$core = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\rt_core.hpp'))
+$flagLines = @([regex]::Matches($core, '(?m)^.*RT_SCENE_AO_GUIDES.*$') | ForEach-Object { $_.Value })
+$flagForm = '(runtime.settings.ambient_half && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u'
+if ($flagLines.Count -ne 1 -or -not $flagLines[0].Contains($flagForm)) { throw "R1 static bar: rt_core.hpp's RT_SCENE_AO_GUIDES lines $($flagLines.Count) (want 1: $flagForm)" }
+'R1 static bar: ok'
+
+function Wait-Floor([double]$Gb) {
+  for ($minute = 0; $minute -le 30; ++$minute) {
+    $free = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
+    if ($free -ge $Gb) { return }
+    Write-Host ("waiting: free RAM {0:N1} GB (floor {1})" -f $free, $Gb)
+    Start-Sleep -Seconds 60
+  }
+  throw "the RAM floor was not met in 30 min"
+}
+$buildLock = Join-Path $tools 'lab\build_lock.py'
+if (-not (Test-Path -LiteralPath $buildLock)) { throw "missing $buildLock" }
+
+$env:PATH = "C:\Program Files (x86)\Microsoft Visual Studio\Installer;$env:PATH"
+$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+Set-Location -LiteralPath $OutDir
+
+# `$Root`: the src folders' root first (its src\games\twattila\anti_aliasing.hpp), then this tree (the test's headers).
+function Build-Test([string]$Root, [string]$Exe, [bool]$New) {
+  $define = if ($New) { '/DTW_TRACE_GUIDES_NEW=1' } else { '/DTW_TRACE_GUIDES_BASE=1' }
+  & python -I -B $buildLock run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX `
+    /DWIN32=1 $define -Wno-deprecated-declarations /I $Root /I $repairRoot /I $Include /I "$external\reshade" `
+    /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fe:$Exe" `
+    /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib `
+    d3dcompiler.lib dxguid.lib | Out-Host
+  return $LASTEXITCODE
+}
+
+# A program's run: its output lines (also shown) and exit code.
+function Invoke-Test([string]$Exe, [string[]]$Arguments) {
+  Wait-Floor 7
+  $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  $lines | Out-Host
+  return @{ Lines = $lines; Code = $code }
+}
+
+$newExe = Join-Path $OutDir 'trace_guides.exe'
+$baseExe = Join-Path $OutDir 'trace_guides_base.exe'
+if ((Build-Test $repairRoot $newExe $true) -ne 0) { throw 'tests.cpp did not build (this tree)' }
+if ((Build-Test $Base $baseExe $false) -ne 0) { throw 'tests.cpp did not build (the base)' }
+
+# The mutants: file under src\games\twattila, the text replaced (exactly once), its replacement, the bars meant to kill it.
+$mutantList = @(
+  @{ Name = 'M1'; File = 'anti_aliasing.hpp'; Kills = 'K2'
+     Old = '    if (!is_main_view || desc.SampleDesc.Count != 1) return {};'
+     New = '    if (!is_main_view || desc.SampleDesc.Count != 1 || !temporal) return {};' },
+  @{ Name = 'M2'; File = 'anti_aliasing.hpp'; Kills = 'T4'
+     Old = '|| objects.sun_guides_frame == runtime.frame || !objects.rr_guides || !bridge.guides) {'
+     New = '|| objects.guides_frame == runtime.frame || !objects.rr_guides || !bridge.guides) {' },
+  @{ Name = 'M3'; File = 'anti_aliasing.hpp'; Kills = 'T3'; Old = '  if (!same_view && !from_copy) {'; New = '  if (false) {' },
+  @{ Name = 'M4'; File = 'anti_aliasing.hpp'; Kills = 'T3'
+     Old = "  internal::depth_copy.store(0, std::memory_order_relaxed);`n  // What ran last frame:"; New = '  // What ran last frame:' },
+  @{ Name = 'M5'; File = 'dlaa_bridge.hpp'; Kills = 'R1'; Old = "    shared->rt_leaf_cutoff = request.leaf_cutoff;`n"
+     New = "    shared->rt_leaf_cutoff = request.leaf_cutoff;`n    shared->rt_guides = 0;`n" },
+  @{ Name = 'M6'; File = 'anti_aliasing.hpp'; Kills = 'K4 T2'; Old = '  if (runtime.gbuffer_frame + 1 != runtime.frame) {'; New = '  if (true) {' },
+  @{ Name = 'M7'; File = 'anti_aliasing.hpp'; Kills = 'G1'
+     Old = '  WriteGuides(native, {control_view.Get(), runtime.guides_gbuffer[1].Get()'
+     New = '  WriteGuides(native, {runtime.guides_gbuffer[0].Get(), runtime.guides_gbuffer[1].Get()' },
+  # The A1 + H1 Opus check's M2: the same view only after this frame's keep (A1's first form); the sun light draws'
+  # write skipped after a trace before the keep.
+  @{ Name = 'M8'; File = 'anti_aliasing.hpp'; Kills = 'T3c'
+     Old = 'const bool same_view = runtime.gbuffer_frame + 1 >= runtime.frame && depth_texture == kept;'
+     New = 'const bool same_view = runtime.gbuffer_frame == runtime.frame && depth_texture == kept;' },
+  @{ Name = 'M9'; File = 'anti_aliasing.hpp'; Kills = 'T3c'; Old = '  if (same_view && kept_this_frame) {'; New = '  if (same_view) {' }
+)
+
+$record = $null
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
+$lockModule = Join-Path $tools 'lab\GpuLock.psm1'
+if ($Warp) {
+  $env:RENODX_TW_TEST_WARP = '1'
+} elseif ($NoLock) {
+  'The GPU runs under the caller''s lock (-NoLock).'
+} else {
+  Import-Module $lockModule -Force
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_trace_guides (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+}
+$failed = @()
+try {
+  $new = Invoke-Test $newExe @()
+  $controlRun = Invoke-Test $newExe @('control')
+  $baseRun = Invoke-Test $baseExe @()
+  if ($new.Code -ne 0) { $failed += "this tree's run: exit $($new.Code)" }
+  if ($controlRun.Code -ne 0) { $failed += "the control run: exit $($controlRun.Code)" }
+  if ($baseRun.Code -ne 0) { $failed += "the base's run: exit $($baseRun.Code)" }
+  $t5 = { param($run) @($run.Lines | Where-Object { $_ -match '^T5 frame \d' }) }
+  $newT5, $controlT5, $baseT5 = (& $t5 $new), (& $t5 $controlRun), (& $t5 $baseRun)
+  if ($baseT5.Count -ne 6 -or $newT5.Count -ne 6 -or $controlT5.Count -ne 6) {
+    $failed += "T5 lines: new $($newT5.Count), control $($controlT5.Count), base $($baseT5.Count) (want 6 each)"
+  } else {
+    $equal = @(0..5 | Where-Object { $newT5[$_] -eq $baseT5[$_] }).Count
+    $controlEqual = @(0..5 | Where-Object { $controlT5[$_] -eq $baseT5[$_] })
+    "T5: $equal of 6 lines equal to the base's; C5: lines equal to the base's: $(($controlEqual | ForEach-Object { $_ + 1 }) -join ', ')"
+    if ($equal -ne 6) { $failed += 'T5: the off path differs from the base' }
+    if ($controlEqual.Count -ne 5 -or $controlEqual -contains 2) { $failed += 'C5: the control does not discriminate' }
+  }
+
+  if ($Mutants) {
+    $mirror = Join-Path $OutDir 'mutant_src'
+    foreach ($mutant in $mutantList) {
+      if ($Only.Count -and ($Only -split ',') -notcontains $mutant.Name) { continue }
+      foreach ($folder in 'games\twattila', 'utils', 'shaders', 'mods') {
+        & robocopy (Join-Path $repairRoot "src\$folder") (Join-Path $mirror "src\$folder") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
+      }
+      $file = Join-Path $mirror "src\games\twattila\$($mutant.File)"
+      $text = [IO.File]::ReadAllText($file)
+      $old, $new = $mutant.Old, $mutant.New
+      if (-not $text.Contains($old) -and $text.Contains($old.Replace("`n", "`r`n"))) { $old, $new = $old.Replace("`n", "`r`n"), $new.Replace("`n", "`r`n") }
+      if (([regex]::Matches($text, [regex]::Escape($old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
+      [IO.File]::WriteAllText($file, $text.Replace($old, $new))
+      $exe = Join-Path $OutDir "trace_guides_$($mutant.Name).exe"
+      if ((Build-Test $mirror $exe $true) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
+      $run = Invoke-Test $exe @()
+      $kills = @($mutant.Kills -split ' ')
+      $killed = @($run.Lines | Where-Object { $_ -match '^FAIL (\S+) line' -and $kills -contains $Matches[1] }).Count
+      Remove-Item -LiteralPath $exe -Force
+      if ($run.Code -eq 0 -or $killed -eq 0) { $failed += "$($mutant.Name): NOT KILLED (by $($mutant.Kills))" } else { "$($mutant.Name): killed by $($mutant.Kills)" }
+    }
+  }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  $env:RENODX_TW_TEST_WARP = $callerWarp
+}
+if ($failed.Count) {
+  $failed | ForEach-Object { "FAIL $_" }
+  throw 'TRACE GUIDES: failed'
+}
+'TRACE GUIDES: ALL PASSED (this tree, the control, the base; T5 equal, C5 discriminates)'

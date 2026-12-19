@@ -4,18 +4,29 @@
  */
 
 // The helper's reference build (tests only: build.ps1 with RENODX_TW_REFERENCE_BUILD; a player's helper has none; the
-// design in tools/tw/round_notes/plan_1117/reference_suite.md). Brute-force integrals of the effects on frozen copies of a
-// frame's inputs, the candidate's own output accumulated beside them, a census of every output, a digest of the scene.
-// Its own code apart from the estimators': its own random stream (RefRandom's own inputs, lane .x of the shared Pcg4d in
-// rt_scene.hlsli; the estimators' Random reads lane .y), its own sampling (concentric disk and Malley, Duff et al.'s
-// basis, Heitz 2018's visible normals), its own starts (Waechter and Binder 2019) and uncapped visibility loops; shared
-// with the helper only the scene (both TLASes, records, pools, the alpha atlas) and the model terms of the design's table
-// 1.1 (the ambient cube, OpenSky, LightArriving, HitAlbedo, ReflectAlpha). rt_d3d12.hpp binds the frozen copies at the
-// live registers for its slices (a second descriptor table), so every function here and every shared model term reads
-// the frozen frame and nothing the helper rewrites.
+// design in tools/tw/round_notes/plan_1117/reference_suite.md). Brute-force integrals of the effects on frozen copies
+// of a frame's inputs, the candidate's own output accumulated beside them, a census of every output, a digest of the
+// scene. Its own code apart from the estimators': its own random stream (RefRandom's own inputs, lane .x of the shared
+// Pcg4d in rt_scene.hlsli; the estimators' Random reads lane .y; RefSobol's seeds lanes .x-.z of inputs no other caller
+// hashes), its own sampling (concentric disk and Malley, Duff et al.'s basis, Heitz 2018's visible normals, Burley
+// 2020's Owen-scrambled Sobol for a sample's first draw), its own starts (Waechter and Binder 2019) and uncapped
+// visibility loops; shared with the helper only the scene (both TLASes, records, pools, the alpha atlas) and the model
+// terms of the design's table 1.1 (the ambient cube, OpenSky, LightArriving, HitAlbedo, ReflectAlpha). rt_d3d12.hpp
+// binds the frozen copies at the live registers for its slices (a second descriptor table), so every function here and
+// every shared model term reads the frozen frame and nothing the helper rewrites.
 // World units: metres, y up.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_REFERENCE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_REFERENCE_HLSLI_
+
+// The reference's seen hits (RefRouteIncoming's HitLight -> SeenDiffuseLight) take every light's exact sum for the torch
+// term (RefSeenTorchLight, below RefLights), as its unseen ones do: T2 read from the reference's one frozen ReGIR build
+// moved it +-0.5-0.8 % at 128 lights between frozen frames (pd3c_ Should 2, pd3r_ S3; R-883). A declaration here because
+// rt_path.hlsli's SeenDiffuseLight calls it and RefLights needs rt_path.hlsli's LightArriving. CONTROL_REF_SEEN_TORCH_T2 (a
+// lab arm): T2 / T1 as before, the control that must still move.
+#if !defined(CONTROL_REF_SEEN_TORCH_T2)
+float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed);
+#define SEEN_TORCH_LIGHT(surface, normal, light_seed) RefSeenTorchLight(surface, normal, light_seed)
+#endif
 
 #include "./rt_path.hlsli"
 
@@ -49,8 +60,8 @@ RWTexture2D<float4> ref_candidate_previous : register(u65);
 RWTexture2D<float4> ref_candidate_last : register(u66);
 // The reference's: the current group's sum, Welford's mean and M2 over the group means, each group's mean (grids up to
 // 1920 x 1080), the aux counts (x the primary surfaces met, y the rays past a cap or an overflow, z the paths cut at the
-// vertex cap, w REF_REFLECT's samples above the horizon, REF_PATHS's inside hits: RefNearest's `inside`, counted always,
-// each ending its path only with REF_INSIDE_DARK).
+// vertex cap, w REF_REFLECT's samples above the horizon, REF_PATHS's and REF_REFLECT_LIGHT's inside hits: RefNearest's
+// `inside`, counted always, each ending its path only with REF_INSIDE_DARK).
 RWTexture2D<float4> ref_group_sum : register(u67);
 RWTexture2D<float4> ref_mean : register(u68);
 RWTexture2D<float4> ref_m2 : register(u69);
@@ -113,8 +124,9 @@ static const uint REF_BATCH = 16u;
 // surface under the screen route's cut: G5), `contact` (`full` with the helper's ContactShade on the first ray: the model
 // variant that tells that named model delta from the estimator, I2), `same_route` (`contact` with the helper's route model:
 // a surface the screen or the cache knows sends their light, an unseen one its sun (one ray to the centre) and its first
-// 32 lights and goes on path_bounces surfaces, ending as its base colour x KeptShade; past the first vertex the sky is
-// SkyLight's x SkyCalibration at the surface left; the design's 1.2: the candidate against it is the estimator alone,
+// 32 lights and goes on path_bounces surfaces; the last surface's own sun and lights, then one more ray (RTXPT; R-1815,
+// rt_path.hlsli PATH_SEGMENT; CONTROL_PATH_TAIL_KEPT: ending as its base colour x KeptShade); past the first vertex the sky
+// is SkyLight's x SkyCalibration at the surface left; the design's 1.2: the candidate against it is the estimator alone,
 // `contact` against it the routes' model), `contact_sky` (`contact` with the helper's sky past the first vertex,
 // PathRadiance's SkyLight x SkyCalibration: the sky model alone, Kept Cube's or the learned scale's).
 static const uint REF_FULL = 0u;
@@ -129,7 +141,8 @@ static const uint REF_CONTACT_SKY = 6u;
 // (i) unshadowed, `particle_shadowed` (ii) x RefLightReaches' visibility (RefParticleLight).
 static const uint REF_PARTICLE = 7u;
 static const uint REF_PARTICLE_SHADOWED = 8u;
-// Its synthetic control (the word's bit 8): the reference x ref_parameters[1].x.
+// Its synthetic control (the word's bit 8): the reference x ref_parameters[1].x, its numerators alone (REF_REFLECT's
+// shares x / y and z / w: a scaled y or w would cancel; opus_psr_rev2_read_1218.md S-c (iii)).
 static const uint REF_SCALED = 256u;
 // The word's bit 9 (RENODX_TW_REF_DIRECT): each sample also brings the texel's own direct light of the first BOUNCE_LIGHTS
 // local lights (rt_scene.hlsli BOUNCE_LIGHTS, 32: their exact sum, each with its own ray): what Torch and Fire Light from
@@ -149,6 +162,8 @@ static const uint REF_BREAK_CONE2 = 3u;       // the sun's disk twice its radius
                                               // lout) twice as wide; in the bounce only at path hits (averages out)
 static const uint REF_BREAK_ONELIGHT = 4u;    // RefLights: the first local light only
 static const uint REF_BREAK_NO_G2G1 = 5u;     // REF_REFLECT: every visible-normal sample above the horizon weighed 1, not G2 / G1
+static const uint REF_BREAK_UNIFORM = 6u;     // RefCosineDirection uniform over the hemisphere, still weighed as
+                                              // cosine-sampled: E[d_n^2] 1/3, not 1/2 (G0 open's sampler control, R-1575)
 // The word's bit 14 (RENODX_TW_REF_INSIDE=dark): a hit inside a solid (RefNearest's `inside`) ends its path with no light;
 // without it inside hits are only counted and lit two-sided as the helper's. ours: the dark rule (reference_suite.md 1.1)
 // holds for scenes wound outward (the analytic harness); a game snapshot's winding is unproven (mirrored or two-sided
@@ -159,6 +174,16 @@ static const uint REF_INSIDE_DARK = 1u << 14;
 // LightArriving's at the centre: the helper's soft rays (rt_lights.cs_6_5.hlsl LightRayReaches with rt_scene.hlsli
 // DiskPoint: uniform by area on that disk). Without it one ray to the centre (hard), as before.
 static const uint REF_LIGHT_DISK = 1u << 15;
+// The word's bit 16 (RENODX_TW_REF_LIGHT, REF_REFLECT only; REF-RL: d_u9n_psr_1217.md 9.1 with opus_psr_rev2_read_1218.md
+// S-c): the light the lobe meets. A draw that meets a surface within 1e4 m (the met test) brings RefIncoming's light along
+// it, its first ray to the same 1e4 m (S-c (i): with REF_PATHS' bounce_range a far reflection would be cut as in the
+// candidate whose reach is FirstRange, and that mutant could not fail); a draw that meets nothing brings none (the game's
+// environment by 1 - a: the design's P3). Sums: xyz the lobe weight x that light, w the weight, so a group's mean
+// (REF_GROUP: its sum over its w) is the product, the integral of (w / E) L 1{met}, normalised by the group's own weights
+// (the design's numerator / denominator). Its light set is REF_PATHS' (S-c (iv), pinned: RefEmitted's sun and 128 local
+// lights, RefSky past the first vertex), not the module's later one; meta.json's light_set names it (rt_d3d12.hpp
+// REF_LIGHT_SET: a change of RefEmitted or RefSky is a new id). ref_aux's lanes are REF_PATHS': w the inside hits.
+static const uint REF_REFLECT_LIGHT = 1u << 16;
 
 // A slice's break (REF_BREAK_*; 0: none).
 uint RefBreak() {
@@ -170,10 +195,13 @@ static const uint REF_MAX_VERTICES = 32u;  // a path's vertex cap (its paths cut
 static const uint REF_ROULETTE_FROM = 3u;  // Russian roulette after this many vertices
 static const uint REF_MAX_CANDIDATES = 4096u;  // a visibility loop's candidates at most (past it counted, and blocked)
 
+// The run's seed spread over a hash word (2^32 / the golden ratio): RefRandom's and RefSobol's seed words.
+static const uint REF_SEED_SPREAD = 0x9E3779B9u;
+
 // A number in [0, 1) of a texel, a sample (its index over the whole reference: group and place in it), a dimension and the
 // run's seed: every texel's sequence its own (G3 checks that neighbours share no noise).
 float RefRandom(uint2 texel, uint sample_index, uint dimension) {
-  const uint4 hashed = Pcg4d(uint4(texel, sample_index, dimension ^ (ref_e * 0x9E3779B9u)));
+  const uint4 hashed = Pcg4d(uint4(texel, sample_index, dimension ^ (ref_e * REF_SEED_SPREAD)));
   return (float)(hashed.x >> 8) * (1.f / 16777216.f);
 }
 
@@ -204,29 +232,77 @@ float3 RefCosineDirection(float3 normal, float2 u) {
   float3 tangent;
   float3 bitangent;
   RefBasis(normal, tangent, bitangent);
+  if (RefBreak() == REF_BREAK_UNIFORM) {
+    const float sine = sqrt(max(1.f - u.x * u.x, 0.f));
+    return normalize(tangent * (sine * cos(6.28318531f * u.y)) + bitangent * (sine * sin(6.28318531f * u.y)) + normal * u.x);
+  }
   return normalize(tangent * disk.x + bitangent * disk.y + normal * sqrt(max(1.f - dot(disk, disk), 0.f)));
 }
 
-// The `index`th of `count` stratified points of the unit square (a grid of floor(sqrt(count)) a side, the rest jittered
-// alone), its jitter `u`.
-float2 RefStratified(uint index, uint count, float2 u) {
-  const uint side = max((uint)floor(sqrt((float)max(count, 1u))), 1u);
-  if (index >= side * side) return u;
-  return (float2(index % side, index / side) + u) / (float)side;
+// src: Burley 2020 ("Practical Hash-based Owen Scrambling", JCGT 9(4); its nested_uniform_scramble with Laine and
+// Karras' hash, the paper's constants): `value`'s bits reversed through a hash whose every output bit depends only on
+// the bits below it and the seed, reversed back: each bit flipped by a function of the bits above it, a nested
+// scramble. The Laine-Karras hash makes it an approximation of Owen's uniform scramble: every point stays exactly
+// uniform over the seeds (x + seed is uniform, each xor-multiply a bijection), only the flips' independence is
+// approximate (a replicate's variance).
+uint RefOwenScramble(uint value, uint seed) {
+  uint bits = reversebits(value) + seed;
+  bits ^= bits * 0x6c50b47cu;
+  bits ^= bits * 0xb82f1e52u;
+  bits ^= bits * 0xc7afe638u;
+  bits ^= bits * 0x8d22f6e6u;
+  return reversebits(bits);
+}
+
+// The `index`th point of a group's samples (R-1017). src: Burley 2020's shuffled_scrambled_sobol2d: Sobol's first two
+// dimensions (van der Corput and the x + 1 polynomial's, a (0,2)-sequence in base 2), the index shuffled by seeds.x, each
+// dimension scrambled by seeds.y / .z. Every aligned 2^m samples of a group are a (0,m,2)-net, each point uniform, each
+// texel and group its own seeds (groups stay independent replicates).
+// ours: the seeds are three Pcg4d lanes of one hash (the caller's), not the paper's hash_combine(seed, dimension).
+// ours: dimension 1's direction numbers by the recurrence v_k = v_(k-1) ^ (v_(k-1) >> 1) from 0x80000000 (0x80000000,
+// 0xC0000000, 0xA0000000, 0xF0000000, ...: Sobol 1967's second dimension, the Pascal matrix mod 2; Joe and Kuo 2008's
+// table, m_1 = 1 for x + 1), not a table.
+float2 RefSobol(uint index, uint3 seeds) {
+  const uint shuffled = RefOwenScramble(index, seeds.x);
+  uint sobol_y = 0u;
+  uint direction_number = 0x80000000u;
+  for (uint bits = shuffled; bits != 0u; bits >>= 1u) {
+    if ((bits & 1u) != 0u) sobol_y ^= direction_number;
+    direction_number ^= direction_number >> 1u;
+  }
+  const uint2 scrambled = uint2(RefOwenScramble(reversebits(shuffled), seeds.y), RefOwenScramble(sobol_y, seeds.z));
+  return float2(scrambled >> 8u) * (1.f / 16777216.f);
+}
+
+// (cos, sin) of 2 pi t, t in [0, 1), without DXIL's Sin / Cos (maximum absolute error 0.0008 from -100 pi to 100 pi,
+// DXIL.rst "Cos" / "Sin"): the quarter turn taken in turns (4 t and its distance to the nearest integer are exact in
+// float32), then Taylor polynomials on |x| <= pi / 4 (truncation below 2e-9).
+// ours (R-2164, R-2202): no SDK or paper gives a sampler this form; Heitz 2018 takes cos / sin of 2 pi U2. At alpha 0.0131
+// the draws whose l falls below the horizon sit at the stretched hemisphere's rim (1 - r^2 ~ 1.5e-3), where the GPU's
+// Sin / Cos lost ~0.06 % of them: R-E's pooled mean(E_hat - E) +2.1e-7 at 8 x 4096 draws, +6.5e-8 with this form (the
+// 24-bit u and float32 left; S\coord_1218\refrl_e1_diag\diag_1218.md).
+float2 RefCosSinTurns(float t) {
+  const float quarter = round(4.f * t);
+  const float x = (4.f * t - quarter) * (0.5f * REF_PI);
+  const float x2 = x * x;
+  const float s = x * (1.f + x2 * (-1.f / 6.f + x2 * (1.f / 120.f + x2 * (-1.f / 5040.f + x2 * (1.f / 362880.f)))));
+  const float c = 1.f + x2 * (-0.5f + x2 * (1.f / 24.f + x2 * (-1.f / 720.f + x2 * (1.f / 40320.f + x2 * (-1.f / 3628800.f)))));
+  const uint turn = uint(quarter) & 3u;
+  return (turn == 0u) ? float2(c, s) : (turn == 1u) ? float2(-s, c) : (turn == 2u) ? float2(-c, -s) : float2(s, -c);
 }
 
 // Heitz 2018 ("Sampling the GGX Distribution of Visible Normals"): a microfacet normal of width `alpha` seen from `view`
-// (local frame, z the surface normal).
+// (local frame, z the surface normal); the disk's angle 2 pi u.y through RefCosSinTurns.
 float3 RefVisibleNormal(float3 view, float alpha, float2 u) {
   const float3 stretched = normalize(float3(alpha * view.x, alpha * view.y, view.z));
   const float length_squared = stretched.x * stretched.x + stretched.y * stretched.y;
   const float3 first = (length_squared > 0.f) ? float3(-stretched.y, stretched.x, 0.f) * rsqrt(length_squared) : float3(1.f, 0.f, 0.f);
   const float3 second = cross(stretched, first);
   const float radius = sqrt(u.x);
-  const float angle = 2.f * REF_PI * u.y;
-  const float along_first = radius * cos(angle);
+  const float2 turn = RefCosSinTurns(u.y);
+  const float along_first = radius * turn.x;
   const float blend = 0.5f * (1.f + stretched.z);
-  const float along_second = (1.f - blend) * sqrt(max(1.f - along_first * along_first, 0.f)) + blend * radius * sin(angle);
+  const float along_second = (1.f - blend) * sqrt(max(1.f - along_first * along_first, 0.f)) + blend * radius * turn.y;
   const float3 hemisphere = along_first * first + along_second * second
                             + sqrt(max(1.f - along_first * along_first - along_second * along_second, 0.f)) * stretched;
   return normalize(float3(alpha * hemisphere.x, alpha * hemisphere.y, max(hemisphere.z, 0.f)));
@@ -252,6 +328,40 @@ float3 RefOffset(float3 position, float3 normal) {
   const float3 stepped = asfloat(asint(position) + select(position < 0.f, -steps, steps));
   return select(abs(position) < (1.f / 32.f), position + (1.f / 65536.f) * normal, stepped);
 }
+
+// 128 m: 4 ulps of it (6.1e-5 m) clear the self-intersection-avoidance sample's RTX bound for the harness's 120 m
+// ground (c0 |v0| + c1 x extent: 3.6e-6 + 4.3e-5 m).
+static const float REF_ERROR_SCALE = 128.f;
+
+// A shadow ray's step off a particle's point at `position` (RefParticleLight): src: RTXPT PathTracerHelpers.hlsli
+// ComputeRayOrigin, 4 fp32 ulps of the error scale max(|position|, the triangle's extent)
+// (PathTracerSurfaceBridgeDonut.hlsli:306-308); its 4 ulps are at least NVIDIA's bound ("Solving Self-Intersection
+// Artifacts in DirectX Raytracing": c0 |v0| + c1 x extent, at most 2 ulps of max(|v0|, extent)) for barycentric hit
+// points, which RTXPT, NVIDIA and Falcor all assume. ours (u1o_, R-593): REF_ERROR_SCALE stands in for the extent (the
+// helper binds no vertex positions).
+// `ray_t` (R-781, thc3_1208): the t of the ray whose origin + direction x t gave `position` (0: no ray). The scale is
+// |position| + 2 t: src: Wachter & Binder (Ray Tracing Gems ch. 6): a hit point from the ray equation errs with its
+// distance t (barycentric points do not); pbrt-v4 (Managing Rounding Error): o + t d rounds within ~eps (|o| + t |d|),
+// |o| <= |position| + t. ours: the 2 t (that bound plus t's own error, relative to the vertices taken to the ray's
+// origin, ~t, in the watertight test), RTXPT's 4 ulps kept; below 128 m the step is unchanged (every harness scene).
+float RefErrorStep(float3 position, float ray_t) {
+  return max(max(abs(position.x), max(abs(position.y), abs(position.z))) + 2.f * ray_t, REF_ERROR_SCALE) * (4.f / 8388608.f);
+}
+
+// The reference's path starts (REF_PATHS): every path vertex, its pass-through and the re-hit primary
+// (rt_reference.cs_6_5.hlsl) start at rt_scene.hlsli's LeavingOrigin, NVIDIA's start as the helper's paths (R-1941, ATN
+// 12-16; before it RefErrorStep's step plus R-593's back step along the incoming ray: R-759, R-781). Shadow, light and
+// REF_REFLECT starts keep RefOffset (W&B): at harness scale none lost a hit (K4 lout, reference_mode.hpp:91-94); one start
+// rule for all is a plan item. A step along the hit surface's normal alone leaves a start at a junction as near the
+// other surface as the hit was: R-759's J1 census (gc_1204, box furnace at 4K) counted 122 inside hits of the harness's
+// 120 m ground at the walls' feet with a normal-only W&B step; in game snapshots walls on large terrain triangles make
+// such junction inside hits (counted, lit two-sided unless REF_INSIDE_DARK): aux.w there is not only the mirrored /
+// single-sided share. R-781's lab stems (never build.ps1's; built with RENODX_TW_CONTROL_DEFINES as REF_CAP_CENSUS):
+// CONTROL_REF_GAP_OFFSET (a coverage gap's start is RefOffset's), CONTROL_REF_VERTEX_OFFSET (every path vertex starts at
+// RefOffset, RefIncoming), and REF_GAP_CENSUS (rt_reference.cs_6_5.hlsl: ref_aux's lanes become whether the segment
+// toward the camera, at most GRASS_AMBIENT_RANGE, from x this start, y RefOffset's, z 1 cm past the surface along the
+// view ray (the must-fail control), meets GRASS_STILL or a solid, w z against every instance but the smoke). The camera
+// saw that point, so a start whose segment is blocked sits behind what the first ray's grass test meets (ours).
 
 // Whether an opaque or alpha-passing surface among `instances` lies along a ray within `range`: every candidate
 // alpha-tested, no cap but REF_MAX_CANDIDATES (past it blocked and counted in `overflow`). Its queries and the ones below
@@ -478,16 +588,22 @@ float3 RefLights(float3 surface, float3 normal, uint most, bool on_disk, float2 
   return total;
 }
 
-// 128 m: 4 ulps of it (6.1e-5 m) clear the self-intersection-avoidance sample's RTX bound for the harness's 120 m ground
-// (c0 |v0| + c1 x extent: 3.6e-6 + 4.3e-5 m).
-static const float PARTICLE_ERROR_SCALE = 128.f;
+#if !defined(CONTROL_REF_SEEN_TORCH_T2)
+// RefSeenTorchLight's capped rays (RefBlocked's `overflow`), handed to RefRouteIncoming's after its HitLight: the call has
+// SeenDiffuseLight's arguments, which hold no overflow.
+static uint ref_seen_overflow = 0u;
+// A seen hit's torch term: RefLights over the helper's TORCH_LIGHT_COUNT, its disk point drawn from SeenDiffuseLight's
+// `light_seed` (the hit's position, T2's own seed).
+float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed) {
+  const float2 u = float2(Random(light_seed), Random(uint4(light_seed.xyz, light_seed.w + 1u)));
+  return RefLights(surface, normal, TORCH_LIGHT_COUNT, true, u, ref_seen_overflow);
+}
+#endif
 
 // The light arriving at a particle's point `position` (E7-P): every local light's LightArriving with the light's own
 // direction as the normal (N.L 1: a point has no surface; the game's falloff and diffuse scale), x RefLightReaches'
 // visibility when `shadowed`: its ray from a step along the light's direction, aimed from there at the light, so it ends at
-// the light (ku0a_ NIT: aimed from the point it ended the step past it). The step: src: RTXPT PathTracerHelpers.hlsli
-// ComputeRayOrigin, 4 fp32 ulps of the error scale max(|position|, the triangle's extent) (PathTracerSurfaceBridgeDonut.hlsli
-// :306-308); ours (u1o_, R-593): PARTICLE_ERROR_SCALE stands in for the extent (the helper binds no vertex positions), and
+// the light (ku0a_ NIT: aimed from the point it ended the step past it). The step: RefErrorStep's, and
 // the step runs along the light's ray, divided by its cosine to `normal` (the plane the point lies on; 0: none), so it
 // clears the plane by RTXPT's step. W&B's RefOffset along the light's direction cleared the 120 m ground (vertices at
 // +-60 m) by dir.y / 65536 m only, inside its intersection error: false self-hits (E7-P's lost probes). A step along the
@@ -505,8 +621,7 @@ float3 RefParticleLight(float3 position, float3 normal, bool shadowed, float2 u,
     if (all(arriving <= 0.f)) continue;
     if (shadowed) {
       // ours: the 1/16 cosine floor caps the step at 16x RTXPT's for lights grazing the plane.
-      const float step = max(max(abs(position.x), max(abs(position.y), abs(position.z))), PARTICLE_ERROR_SCALE) * (4.f / 8388608.f)
-                         / (any(normal) ? max(abs(dot(normal, direction)), 1.f / 16.f) : 1.f);
+      const float step = RefErrorStep(position, 0.f) /(any(normal) ? max(abs(dot(normal, direction)), 1.f / 16.f) : 1.f);
       const float3 origin = position + direction * step;
       const float3 from_origin = lights[index].xyz - origin;
       const float reach = length(from_origin);
@@ -582,6 +697,8 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     radiance += throughput * RefEmitted(hit, normal, record_index, albedo, furnace, sun_point, overflow);
     throughput *= albedo;
     if (vertex + 1u >= REF_ROULETTE_FROM) {
+      // Variance only, mean kept: a kept path divided by its survival (src: pbrt-v4 PathIntegrator's max-component rule;
+      // ours: the 0.95 cap, so even a full-throughput path ends at each vertex with 5%).
       const float survival = min(max(throughput.r, max(throughput.g, throughput.b)), 0.95f);
       if (RefRandom(texel, sample_index, dimension + 4u) >= survival) break;
       throughput /= survival;
@@ -594,7 +711,11 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     const float transmittance = furnace ? 0.f : RefTransmittance(record_index);
     const bool through = transmittance > 0.f && RefRandom(texel, sample_index, dimension + 5u) < transmittance;
     leaving_normal = through ? -normal : normal;
+#if defined(CONTROL_REF_VERTEX_OFFSET)
     origin = RefOffset(hit, leaving_normal);
+#else
+    origin = LeavingOrigin(hit, leaving_normal);
+#endif
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
   }
   return radiance;
@@ -607,7 +728,9 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
 // the first ray; a surface the screen shows (or the cache knows, but CACHE_RELEARN of them, from a cell's size away)
 // sends HitLight's; an unseen one SunLit's (its one ray to the sun's centre) and its first TORCH_LIGHT_COUNT lights
 // (where UnseenLight takes them: their exact sum, LocalLights' two picks' mean or T2's TorchLight) and goes on
-// path_bounces surfaces, the last x KeptShade.
+// path_bounces surfaces: the last surface's own sun and lights, then one more ray (RTXPT; R-1815, rt_path.hlsli
+// PATH_SEGMENT: its miss the sky, its hit HitLight without relearn, else nothing; CONTROL_PATH_TAIL_KEPT and
+// MUTANT_TAIL_X3: the last x KeptShade, hab's; LAB_PATH_END_NO_SEGMENT: no more ray).
 // src: reference_suite.md 1.1 ("Light choice": `same_route` keeps the helper's light set, `full` sums all 128) and 1.2
 // (each route's cut). ours: the set is the helper's TORCH_LIGHT_COUNT (rt_path.hlsli: 32; 128 under T2, PT DI step 3
 // f23d665ca, whose TorchLight covers every light), not a fixed 32, because a fixed 32 would cut 8 of night40's 40
@@ -621,7 +744,11 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
   const bool unseen_lights = (path_flags & PATH_LOCAL_LIGHTS) != 0u
                              && !(SunLightGiven() && (path_flags & (PATH_LIGHT | PATH_LIGHT_FINAL)) == PATH_LIGHT && !TORCH_LIGHT_IN_PATHS);
   [loop]
+#if defined(PATH_SEGMENT)
+  for (uint vertex = 0u; vertex <= path_bounces + 1u; ++vertex) {  // rt_path.hlsli PATH_VERTICES: the extra segment too
+#else
   for (uint vertex = 0u; vertex <= path_bounces; ++vertex) {
+#endif
     const uint dimension = 8u + vertex * 8u;
     float hit_distance;
     uint record_index;
@@ -637,12 +764,23 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     }
     const float3 hit = origin + direction * hit_distance;
     if (vertex == 0u) throughput *= ContactShade(hit_distance);
+#if defined(PATH_SEGMENT)
+    const bool relearn = vertex <= path_bounces && RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
+#else
     const bool relearn = RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
+#endif
     float3 light_there;
     if (HitLight(hit, normal, light_there, !relearn && hit_distance >= CacheCellSize(hit))) {
+#if !defined(CONTROL_REF_SEEN_TORCH_T2)
+      overflow += ref_seen_overflow;
+      ref_seen_overflow = 0u;
+#endif
       radiance += throughput * light_there;
       break;
     }
+#if defined(PATH_SEGMENT)
+    if (vertex > path_bounces) break;  // the extra segment's hit: the screen's or the cache's answer above, else nothing
+#endif
     const float3 albedo = HitAlbedo(hit, normal);
     const float transmittance = RefTransmittance(record_index);
     float3 emitted = SunLit(RefOffset(hit, normal), RefOffset(hit, -normal), normal, albedo, transmittance, -1.f);
@@ -650,15 +788,22 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
       const float2 light_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
       emitted += albedo * RefLights(RefOffset(hit, normal), normal, TORCH_LIGHT_COUNT, true, light_point, overflow);
     }
+#if defined(CONTROL_PATH_TAIL_KEPT) || defined(MUTANT_TAIL_X3)
     if (vertex == path_bounces) {
       radiance += throughput * (emitted + albedo * shade);
       break;
     }
+#elif defined(LAB_PATH_END_NO_SEGMENT)
+    if (vertex == path_bounces) {
+      radiance += throughput * emitted;
+      break;
+    }
+#endif
     radiance += throughput * emitted;
     throughput *= albedo;
     const bool through = transmittance > 0.f && RefRandom(texel, sample_index, dimension + 5u) < transmittance;
     leaving_normal = through ? -normal : normal;
-    origin = RefOffset(hit, leaving_normal);
+    origin = LeavingOrigin(hit, leaving_normal);
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
   }
   return radiance;

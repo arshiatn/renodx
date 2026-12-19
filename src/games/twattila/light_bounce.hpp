@@ -93,6 +93,11 @@ struct SunDraw {
   // AMBIENT_SECOND_CUBE: the second; AMBIENT_AFTER_HARMONICS: Warhammer II's one place; AMBIENT_AFTER_HARMONICS_Z:
   // Warhammer's).
   uint32_t ambient_final_sites = 0;
+  // The game's shadows-off build (no shadow term of its own): screen_space_shadows::Patch puts (1 - t49) on its sun colour.
+  bool shadowless = false;
+  // With `shadowless`: its first sun colour reads that take (1 - t49) twice, the skinlm builds' translucency lobe (2), as
+  // their shadowed twins shadow it (screen_space_shadows::Patch's `lobe_reads`).
+  uint32_t shadowless_lobe_reads = 0;
   // For its light_bounce.hlsli's BounceDiffuseAlbedo, where a game's sun shaders differ.
   float diffuse_rule = 0.f;
   // Warhammer III: its t_world_spherical_harmonics, for the sky rt_sun builds (UINT_MAX: rt_sun reads no texture).
@@ -563,6 +568,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       pass_dump::Value("bounce.history_index", objects.history_index);
       pass_dump::Value("bounce.sh_traced", objects.sh_traced);
       pass_dump::Value("bounce.texel_centre", objects.texel_centre);
+      pass_dump::Value("bounce.scale", objects.bounce_scale);
       pass_dump::Value("bounce.standard", sun_draw.standard);
       pass_dump::Value("bounce.gbuffer_slot", sun_draw.gbuffer_slot);
       pass_dump::Value("bounce.camera_slot", sun_draw.camera_slot);
@@ -985,7 +991,8 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   internal::runtime.display_height = display.texture.height;
   internal::runtime.apply_per_pixel = (sliders.msaa_pixel != 0.f);
   internal::runtime.directional = internal::DIRECTIONAL_BUILT && (sliders.directional != 0.f);
-  // Ray Reconstruction or NRD denoises it (NRD's: the bounce's resolve over frames stays, its texels are coarser).
+  // Ray Reconstruction or NRD denoises it: one denoiser a signal (src: RRG 3.5, "turn off other denoisers"; NRD the same
+  // rule). NRD's: the bounce's resolve over frames stays, its texels are coarser.
   internal::runtime.denoise = (sliders.denoise != 0.f) && !dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_bounce;
   // The readout (step_readout): the frame before's tile sums (done on the GPU by now) added in double over its texels
   // into the ring; STEP_AFTER frames after a held one, its window logged (9 digits: finer than STEP_RELATIVE).
@@ -1072,11 +1079,13 @@ inline void SetRayTracedTrace(internal::RayTracedTrace trace) {
 // 2^`resolution`, not the screen-space search's) and every texel each frame (no Checkerboard; ATN 2026-10-30: the
 // screen-space search's resolution and Checkerboard made the rays' light coarse and noisy). Traced by `paths`: no
 // Multi-Bounce (its row hidden), the paths' own bounces and SHaRC carry the light further, as RTXPT's path tracer
-// (Rtxpt/SampleUI.h:225 BounceCount) with no feedback of last frame's bounce.
-inline void SetRayTraced(bool on, float resolution, bool paths) {
+// (Rtxpt/SampleUI.h:225 BounceCount) with no feedback of last frame's bounce. `per_pixel`: a texel a render pixel
+// whatever `resolution` says (rt_core.hpp rt_scene::RayTracedLightBouncePerPixel).
+inline void SetRayTraced(bool on, float resolution, bool paths, bool per_pixel) {
   if (!on) return;
   const std::unique_lock lock(internal::runtime.mutex);
-  internal::runtime.settings.scale = internal::PowerOfTwo(resolution - frame_history::EffectSteps(), 3.f);
+  internal::runtime.settings.scale =
+      internal::PowerOfTwo((per_pixel ? 0.f : (resolution - frame_history::EffectSteps())), 3.f);
   internal::runtime.settings.checkerboard = 0.f;
   if (paths) {
     internal::runtime.settings.bounces = 0.f;

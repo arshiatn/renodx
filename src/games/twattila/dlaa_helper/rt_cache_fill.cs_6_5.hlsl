@@ -26,10 +26,15 @@ RWByteAddressBuffer cache_owners : register(u0, space1);
 // CacheAdd's (rt_path.hlsli), the lanes of a wave that claimed the same entry by one add of their sums: its last lane's, after
 // the sum of the lanes before it. No loop over the entries: a loop on WaveReadLaneFirst's value is the same value to the
 // compiler in every round and was taken as done after the first (DXC: one sum over all the lanes). A kept cell is found by
-// loads before any exchange: a key, once in its entry, stays there for the dispatch (only the resolve frees one), so the
-// claim would end at the same entry, and the lanes of a cell (most of a wave's) do not queue on one atomic. False: no entry.
+// loads in its whole window before any exchange (CacheClaim's find, D-18: a slot the resolve freed earlier may sit in
+// front of it), so the lanes of a cell (most of a wave's) do not queue on one atomic. False: no entry.
+// CONTROL_CACHE_FIRST_EMPTY: today's find (stopping at an empty slot), then the claim.
 bool CacheAddInWave(float3 world, float3 normal, float3 light_there, out uint entry) {
+#if defined(CONTROL_CACHE_FIRST_EMPTY)
   if (!CacheFind(world, normal, entry) && !CacheClaim(world, normal, entry)) return false;
+#else
+  if (!CacheClaim(world, normal, entry)) return false;
+#endif
   const uint3 fixed_point = (uint3)(clamp(light_there, 0.f, CACHE_MAX) * CACHE_SCALE + 0.5f);
   const uint4 same_entry = WaveMatch(entry);
   const uint3 sum = WaveMultiPrefixSum(fixed_point, same_entry) + fixed_point;

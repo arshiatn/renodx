@@ -56,9 +56,13 @@
 //   S2 CONTROL: slot 15 a buffer of ones changes a path's corners exactly when its input signature reads the element
 //      (the batch: the mesh's or the rows'; "unread": no slot-15 dependence, not a failure; no element: none read).
 // K. Rome II's cut-out captures: the UV the alpha tests read, as the game's vertex shaders write it (CheckCutOuts).
-// L. Rome II's cut-out pixel shaders (88 unit ones, the rigid shadow alpha test): their cut-offs (CheckCutOutAlphaTests).
+// L. Rome II's, Attila's and Thrones' cut-out pixel shaders (each add-on's unit table, Rome II's rigid shadow alpha test):
+//    their cut-offs (CheckCutOutAlphaTests).
 // tests.exe <dump root: the folder holding dump_shader_<game>_pack\cso> <build root: the folder holding <game>.include\embed>
-//           <build32 root: the same for the 32-bit games>
+//           <build32 root: the same for the 32-bit games> <tree root> [<cut folders: ';' list of .cso folders, the
+//           shaders no dump holds (blood.pack)>]
+// RAYS_CAPTURES_PARTS=<letters> (A sprites, T tessellated, G terrain, K cut-out captures, L alpha tests, B batched units and
+// S): those parts alone (default all).
 #include <windows.h>
 
 #include <d3d11.h>
@@ -72,13 +76,17 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <fstream>
 #include <iterator>
 #include <random>
+#include <regex>
 #include <span>
+#include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -1089,29 +1097,20 @@ static bool CheckCutOuts(const std::string& dump_root, const std::string& build3
   return passed;
 }
 
-// L. Rome II's cut-out alpha tests: every pixel shader the rays take as a unit cut-out (twrome2/addon.cpp
-//    UNIT_CUT_OUT_PIXEL_SHADERS: 72 ps30_gbuffer*, 16 ps30_alpha_overlay*) and the rigid objects' shadow alpha test 17CAF4B6, the
-//    dump's bytes on a 3840 x 2160 target: every input the pixel's u ((x + 0.5) / 3840, v the row's, z -1, w 1: the blood
-//    ones' v9.x < v9.z discards nothing), t0 a 256 x 1 R8G8B8A8_UNORM ramp (alpha x / 255: each alpha column 15 pixels wide),
-//    point samplers, nothing else bound. Each discards exactly the columns whose alpha is below its game's cut-off, every
-//    pixel of a column or none (a column part discarded counts as apart): the units' 128 / 255 (their literal 0xBF008081,
-//    the disassembly's -0.501961: alpha 0 - 127 / 255, as the helper's 0.5), 17CAF4B6's 0.35 (0 - 89 / 255). Printed beside
-//    it: what the rays' cut-offs leave apart (the units at the helper's 0.5; the rigid rows at their alpha_cutoff 0.35:
-//    rt_core's RT_OWN_CUTOFF, a cut-out counting as foliage there). CONTROLS: the overlay without its clip
-//    (ps30_alpha_overlay_no_clip_no_faction_colour 418A12B2) discards no column; 17CAF4B6 at the units' cut-off differs.
-static bool CheckCutOutAlphaTests(const std::string& dump_root) {
+// L. The cut-out alpha tests of Rome II, Attila and Thrones: every pixel shader the rays take as a unit cut-out (each game's
+//    UNIT_CUT_OUT_PIXEL_SHADERS, read from <tree>\src\games\<game>\addon.cpp: their ps30_gbuffer* and ps30_alpha_overlay*
+//    builds) and Rome II's rigid objects' shadow alpha test 17CAF4B6, the game's bytes (its dump, else a pack cut folder:
+//    blood.pack's shaders the dumps lack) on a 3840 x 2160 target: every input the pixel's u ((x + 0.5) / 3840, v the
+//    row's, z -1, w 1: the blood ones' v9.x < v9.z discards nothing), t0 a 256 x 1 R8G8B8A8_UNORM ramp (alpha x / 255:
+//    each alpha column 15 pixels wide), point samplers, nothing else bound. Each discards exactly the columns whose alpha
+//    is below its game's cut-off, every pixel of a column or none (a column part discarded counts as apart): the units'
+//    128 / 255 (their literal 0xBF008081, the disassembly's -0.501961: alpha 0 - 127 / 255, as the helper's 0.5),
+//    17CAF4B6's 0.35 (0 - 89 / 255). Printed beside it: what the rays' cut-offs leave apart (the units at the helper's
+//    0.5; the rigid rows at their alpha_cutoff 0.35: rt_core's RT_OWN_CUTOFF, a cut-out counting as foliage there).
+//    CONTROLS: the overlay without its clip (ps30_alpha_overlay_no_clip_no_faction_colour: Rome II's 418A12B2, Attila's and
+//    Thrones' 173C681F) discards no column; 17CAF4B6 at the units' cut-off differs.
+static bool CheckCutOutAlphaTests(const std::string& dump_root, const std::string& tree_root, const std::vector<std::string>& cut_folders) {
   using Microsoft::WRL::ComPtr;
-  constexpr std::array<uint32_t, 88> UNIT_CUT_OUT_PIXEL_SHADERS = {
-      0x0281025B, 0x02A3994E, 0x04F869A3, 0x091753D0, 0x0DEBDB7D, 0x0F7E0B2E, 0x12E8E94F, 0x17854E59, 0x180AF747,
-      0x18709598, 0x1B291719, 0x270D904C, 0x33A1DD55, 0x398DB3E5, 0x3B5D3EAF, 0x3E2EE49A, 0x3E3DBD68, 0x3E9E9FBC,
-      0x4020E395, 0x403D808E, 0x42990BB4, 0x42E89941, 0x437EE18A, 0x44C4367E, 0x4AB12059, 0x4AD298CF, 0x4D4E56B5,
-      0x4DD4A158, 0x4E652F91, 0x5046469E, 0x51507813, 0x558B58F1, 0x59856C46, 0x5BBEF3AB, 0x5CFA3542, 0x5EDD098A,
-      0x603B9400, 0x64985D6A, 0x67ECD81E, 0x6B283703, 0x6B7594DF, 0x6D4AC63A, 0x7005B6CC, 0x7457B4C3, 0x76097222,
-      0x776478FB, 0x77F78501, 0x7EA78E56, 0x7EAD699A, 0x80ED4000, 0x86F12918, 0x8B331B02, 0x8B4F799B, 0x91C9675E,
-      0x92130074, 0x92DD9320, 0x9A0CEE09, 0xA631FE35, 0xA63CAB60, 0xA68033F9, 0xAE52A97A, 0xAFA7FE9C, 0xAFCF3D01,
-      0xB168B30A, 0xB3455395, 0xB472B3AD, 0xB67F9CC8, 0xB682C0D6, 0xBD2B4EAA, 0xBDB29482, 0xC457FAB8, 0xC4AE865C,
-      0xC655E116, 0xC6AC4399, 0xC745B3D0, 0xCB1560CE, 0xDCAFC814, 0xDDDFEBA6, 0xDE8841DF, 0xE2041D57, 0xE6B857F9,
-      0xEBD4C46F, 0xEC8A8869, 0xF138735D, 0xF94DFB49, 0xF99FFC44, 0xFA1FD9E1, 0xFED3F26F};
   constexpr UINT COLUMNS = 256;  // the ramp's alpha values
   constexpr UINT TARGET_WIDTH = 3840;
   constexpr UINT TARGET_HEIGHT = 2160;
@@ -1150,12 +1149,16 @@ static bool CheckCutOutAlphaTests(const std::string& dump_root) {
   device->CreateTexture2D(&target_desc, nullptr, target.GetAddressOf());
   device->CreateTexture2D(&staging_desc, nullptr, staging.GetAddressOf());
   device->CreateRenderTargetView(target.Get(), nullptr, target_view.GetAddressOf());
-  // Per column what a pixel shader (the dump's, any target) discards: 1 every pixel, 0 none, -1 some; empty: no bytes or
-  // no draw.
-  const auto discarded = [&](uint32_t hash) -> std::vector<int> {
+  // Per column what a pixel shader (the game's dump, else a cut folder; any target) discards: 1 every pixel, 0 none, -1
+  // some; empty: no bytes or no draw.
+  const auto discarded = [&](const std::string& game, uint32_t hash) -> std::vector<int> {
     std::vector<uint8_t> code;
-    for (const char* target_name : {"ps_4_0", "ps_4_1", "ps_5_0"}) {
-      if (code.empty()) code = Load(std::format("{}\\dump_shader_twrome2_pack\\cso\\0x{:08X}.{}.cso", dump_root, hash, target_name));
+    std::vector<std::string> folders = {std::format("{}\\dump_shader_{}_pack\\cso", dump_root, game)};
+    folders.insert(folders.end(), cut_folders.begin(), cut_folders.end());
+    for (const std::string& folder : folders) {
+      for (const char* target_name : {"ps_4_0", "ps_4_1", "ps_5_0"}) {
+        if (code.empty()) code = Load(std::format("{}\\0x{:08X}.{}.cso", folder, hash, target_name));
+      }
     }
     ComPtr<ID3D11ShaderReflection> reflection;
     if (code.empty() || FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(reflection.GetAddressOf())))) return {};
@@ -1224,48 +1227,78 @@ static bool CheckCutOutAlphaTests(const std::string& dump_root) {
     }
     return count;
   };
-  int units = 0;
-  int units_apart = 0;
-  int helper_apart = 0;
-  bool made = true;
-  for (const uint32_t hash : UNIT_CUT_OUT_PIXEL_SHADERS) {
-    const std::vector<int> columns = discarded(hash);
-    if (columns.empty()) {
-      std::printf("L %08X: MISSING its bytes or no draw\n", hash);
-      made = false;
-      continue;
+  bool all = true;
+  for (const auto& [game, name, no_clip] : {std::tuple{"twrome2", "Rome II", 0x418A12B2u}, std::tuple{"twattila", "Attila", 0x173C681Fu},
+                                            std::tuple{"twthronesofbritannia", "Thrones", 0x173C681Fu}}) {
+    const auto text = Load(std::format("{}\\src\\games\\{}\\addon.cpp", tree_root, game));
+    std::smatch table;
+    const std::string source(text.begin(), text.end());
+    std::vector<uint32_t> rows;
+    if (std::regex_search(source, table, std::regex(R"(UNIT_CUT_OUT_PIXEL_SHADERS = \{([^}]*)\})"))) {
+      const std::string body = table[1].str();
+      const std::regex literal("0x([0-9A-Fa-f]{8})");
+      for (auto found = std::sregex_iterator(body.begin(), body.end(), literal); found != std::sregex_iterator(); ++found) {
+        rows.push_back(static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16)));
+      }
     }
-    ++units;
-    const int off = apart(columns, UNIT_CUTOFF);
-    if (off != 0) std::printf("L %08X: %d columns apart from alpha < 128 / 255\n", hash, off);
-    units_apart += off;
-    helper_apart = std::max(helper_apart, apart(columns, HELPER_CUTOFF));
+    int units = 0;
+    int units_apart = 0;
+    int helper_apart = 0;
+    bool made = !rows.empty();
+    for (const uint32_t hash : rows) {
+      const std::vector<int> columns = discarded(game, hash);
+      if (columns.empty()) {
+        std::printf("L %s %08X: MISSING its bytes or no draw\n", name, hash);
+        made = false;
+        continue;
+      }
+      ++units;
+      const int off = apart(columns, UNIT_CUTOFF);
+      if (off != 0) std::printf("L %s %08X: %d columns apart from alpha < 128 / 255\n", name, hash, off);
+      units_apart += off;
+      helper_apart = std::max(helper_apart, apart(columns, HELPER_CUTOFF));
+    }
+    const std::vector<int> control = discarded(game, no_clip);
+    if (control.empty()) made = false;
+    const int control_discarded = control.empty() ? -1 : static_cast<int>(COLUMNS - std::ranges::count(control, 0));
+    bool passed = made && units == static_cast<int>(rows.size()) && units_apart == 0 && control_discarded == 0;
+    std::printf("L %s cut-out alpha tests: %d of %zu unit PS discard exactly alpha < 128 / 255 (%d columns apart); the units at the "
+                "helper's %g at most %d column apart; CONTROL %08X (no clip) discards %d of %u",
+                name, units, rows.size(), units_apart, HELPER_CUTOFF, helper_apart, no_clip, control_discarded, COLUMNS);
+    if (std::string(game) == "twrome2") {
+      const std::vector<int> rigid = discarded(game, 0x17CAF4B6);
+      const int rigid_apart = rigid.empty() ? -1 : apart(rigid, RIGID_CUTOFF);
+      const int rigid_at_helper = rigid.empty() ? -1 : apart(rigid, HELPER_CUTOFF);
+      const int rigid_at_units = rigid.empty() ? -1 : apart(rigid, UNIT_CUTOFF);
+      passed = passed && rigid_apart == 0 && rigid_at_units > 0;
+      std::printf("; 17CAF4B6 alpha < %g (%d apart, the rigid rows' alpha_cutoff; at the helper's %g it would be %d), CONTROL at the "
+                  "units' cut-off %d apart",
+                  RIGID_CUTOFF, rigid_apart, HELPER_CUTOFF, rigid_at_helper, rigid_at_units);
+    }
+    std::printf("\n  %s\n", passed ? "PASSED" : "FAILED");
+    all = all && passed;
   }
-  const std::vector<int> rigid = discarded(0x17CAF4B6);
-  const std::vector<int> control = discarded(0x418A12B2);
-  if (rigid.empty() || control.empty()) made = false;
-  const int rigid_apart = rigid.empty() ? -1 : apart(rigid, RIGID_CUTOFF);
-  const int rigid_at_helper = rigid.empty() ? -1 : apart(rigid, HELPER_CUTOFF);
-  const int rigid_at_units = rigid.empty() ? -1 : apart(rigid, UNIT_CUTOFF);
-  const int control_discarded = control.empty() ? -1 : static_cast<int>(COLUMNS - std::ranges::count(control, 0));
-  const bool passed = made && units == static_cast<int>(UNIT_CUT_OUT_PIXEL_SHADERS.size()) && units_apart == 0 && rigid_apart == 0 && control_discarded == 0
-                      && rigid_at_units > 0;
-  std::printf("L Rome II cut-out alpha tests: %d of %zu unit PS discard exactly alpha < 128 / 255 (%d columns apart), 17CAF4B6 alpha < %g "
-              "(%d apart, the rigid rows' alpha_cutoff; at the helper's %g it would be %d); the units at the helper's %g at most %d column apart; "
-              "CONTROLS 418A12B2 (no clip) discards %d of %u, 17CAF4B6 at the units' cut-off %d apart\n  %s\n",
-              units, UNIT_CUT_OUT_PIXEL_SHADERS.size(), units_apart, RIGID_CUTOFF, rigid_apart, HELPER_CUTOFF, rigid_at_helper, HELPER_CUTOFF,
-              helper_apart, control_discarded, COLUMNS, rigid_at_units, passed ? "PASSED" : "FAILED");
-  return passed;
+  return all;
 }
 
 int main(int argc, char** argv) {
-  if (argc < 4) {
-    std::printf("tests.exe <dump root> <build root> <build32 root>\n");
+  if (argc < 5) {
+    std::printf("tests.exe <dump root> <build root> <build32 root> <tree root> [<cut folders>]\n");
     return 2;
   }
   const std::string root = argv[1];
   const std::string build_root = argv[2];
   const std::string build32_root = argv[3];
+  const std::string tree_root = argv[4];
+  std::vector<std::string> cut_folders;
+  if (argc > 5) {
+    std::stringstream list(argv[5]);
+    for (std::string folder; std::getline(list, folder, ';');) {
+      if (!folder.empty()) cut_folders.push_back(folder);
+    }
+  }
+  const char* parts = std::getenv("RAYS_CAPTURES_PARTS");
+  const auto runs = [&](char part) { return parts == nullptr || std::strchr(parts, part) != nullptr; };
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
     std::printf("no device\n");
     return 2;
@@ -1315,6 +1348,7 @@ int main(int argc, char** argv) {
 
   bool all = true;
   for (const Pair& pair : pairs) {
+    if (!runs('A')) break;
     const std::string folder = root + "\\dump_shader_" + pair.pack + "_pack\\cso\\";
     const auto vs = Load(folder + pair.vs + ".cso");
     const auto gs = Load(folder + pair.gs + ".cso");
@@ -1372,15 +1406,18 @@ int main(int argc, char** argv) {
       {"Warhammer III 958EC025", "twwarhammer3", "0x958EC025.vs_5_0", "0xFE7929BE.hs_5_0", "0x187E9195.ds_5_0", "rt_capture_rigid", "rt_rows_rigid", 3, 1},
   }};
   for (const TessellatedGame& game : tessellated) {
+    if (!runs('T')) break;
     all = CheckTessellated(game, root, build_root) && all;
   }
-  all = CheckTessellated({"Rome II", "twrome2", "0xE51A2D2A.vs_5_0", "0xE2BF92FC.hs_5_0", "0xA13A267D.ds_5_0", "rt_capture_rigid_sm41_b",
-                          "motion_record_rigid_sm41_b", 5, 0, true},
-                         root, build32_root)
-        && all;
-  all = CheckTerrain(root, build32_root) && all;
-  all = CheckCutOuts(root, build32_root) && all;
-  all = CheckCutOutAlphaTests(root) && all;
+  if (runs('T')) {
+    all = CheckTessellated({"Rome II", "twrome2", "0xE51A2D2A.vs_5_0", "0xE2BF92FC.hs_5_0", "0xA13A267D.ds_5_0",
+                            "rt_capture_rigid_sm41_b", "motion_record_rigid_sm41_b", 5, 0, true},
+                           root, build32_root)
+          && all;
+  }
+  if (runs('G')) all = CheckTerrain(root, build32_root) && all;
+  if (runs('K')) all = CheckCutOuts(root, build32_root) && all;
+  if (runs('L')) all = CheckCutOutAlphaTests(root, tree_root, cut_folders) && all;
   for (const BatchedFamily& family : {
            BatchedFamily{"Attila main units sm3", "0x5F9CD405.vs_4_0", "rt_capture_unit_sm3", "rt_batch_unit_sm3"},
            BatchedFamily{"Attila main units sm4.1", "0xA691CFF4.vs_4_1", "rt_capture_unit_sm41", "rt_batch_unit_sm41"},
@@ -1396,6 +1433,7 @@ int main(int argc, char** argv) {
            BatchedFamily{"Attila 4-bone dismember units sm4.1", "0x31B66A15.vs_4_1", "rt_capture_unit_4_bones_dismember_sm41",
                          "rt_batch_unit_4_bones_dismember_sm41", true,
                          "rt_capture_unit_4_bones_dismember_cut_out_sm41"}}) {
+    if (!runs('B')) break;
     all = CheckBatchedUnits(family, root, build32_root) && all;
   }
   std::printf("%s\n", all ? "ALL PASSED" : "SOME FAILED");

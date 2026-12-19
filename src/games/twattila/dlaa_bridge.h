@@ -15,7 +15,7 @@
 // "_done"). Handles are the helper's own (the addon duplicates them into it); 64-bit fields so both builds agree.
 namespace twattila::dlaa_bridge {
 
-constexpr uint32_t VERSION = 34;
+constexpr uint32_t VERSION = 35;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -50,7 +50,11 @@ constexpr uint8_t RT_LIGHT_LINEAR = 1;  // 1 - d / r
 // the listed torches of each pixel that reaches more than four; their mask words 0, the addon adds the helper's light at
 // the point lights' draw. The addon's rules with it:
 // - Only with Ray Reconstruction (the addon's gate: the helper runs it without RT_RECONSTRUCTED too, the lights at their
-//   centres) and only when the trace answered rt_di_ok with RT_DI_OK_LIGHTS.
+//   centres) and only when the DI request answered rt_di_ok with RT_DI_OK_LIGHTS.
+// - v35: the trace request decides the DI pixels (their mask words 0, the tiles' members); the DI request of the same frame
+//   (`rt_request` 4, after the light surface's pack) runs the passes into the DI textures. A DI request whose frame's trace
+//   decided none (another frame or size, no trace), or with `rt_di_flags` 0, runs no pass and is still answered (value + 1).
+//   Helpers v32-v34 ran the passes in the trace request; a v35 helper honours RT_DI_LIGHTS from v35 blocks only.
 // - No lowdef light is sent: DI shades every listed light as highdef (one sent would be too bright in DI pixels where
 //   lowdef's saturate(lit x ssao) clips, mostly in SDR).
 // - The light surface (rt_light_surface): RGBA32_UINT, made with UAV access, at least the set's render size (a read past
@@ -91,9 +95,13 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_PRIMARY = 32;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_DI = 64;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 // Shared::rt_di_ok (the helper's): a set of values, each reader tests its own with & (never rt_di_ok != 0). The trace request
-// clears the word and sets its own; the Light Bounce and reflections requests only OR theirs in, never clear (a plain store
-// from either request would clear the other's bits).
-// - RT_DI_OK_LIGHTS: the trace request ran Path-Traced Torch Light.
+// clears its own values at its start and sets them; the Light Bounce and reflections requests only OR theirs in, never clear
+// (a plain store from either request would clear the other's bits). Close clears every value.
+// - RT_DI_OK_LIGHTS (v35): the last DI request ran its passes. The DI request clears and sets only this value; the trace
+//   request keeps it while it decides DI and clears it when it decides none (v32-v34: the trace request ran them). A decided
+//   frame whose DI request never comes keeps the last one's value until then; a trace request that ends before it decides
+//   (no visibility, a failed record) keeps it too. Read at a steady answer, the value is the previous DI request's (the
+//   answer comes before the helper runs the request).
 // - RT_DI_OK_UNIFIED: the trace request ran the unified mode (its route's pipelines ready).
 // The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 16 can run FSR
 // Ray Regeneration, 32 the DI pair demodulated, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
@@ -249,8 +257,8 @@ constexpr uint32_t RT_FOG_LIGHTS = 512;
 // The addon's ray tracing profile (Record Ray Tracing Profile): the helper writes each request's costs into
 // tw_rt_profile_helper.csv next to it (older helpers ignore it).
 constexpr uint32_t RT_PROFILE = 1024;
-// GPU Micromap Baking (Experimental): new leaves' and grass sets' micromaps baked on the GPU by NVIDIA's OMM SDK in the
-// trace's own commands (no read-back of their UVs and masks, no CPU bakes; helpers before 38 ignore it).
+// GPU Micromap Baking (on by default): new leaves' and grass sets' micromaps baked on the GPU by NVIDIA's OMM SDK in
+// the trace's own commands (no read-back of their UVs and masks, no CPU bakes; helpers before 38 ignore it).
 constexpr uint32_t RT_GPU_MICROMAPS = 2048;
 // Off-Screen Sway off (v18): swaying placed draws' instances away from the view keep their placed (still) copies only.
 constexpr uint32_t RT_SWAY_IN_VIEW = 4096;
@@ -277,7 +285,9 @@ constexpr uint32_t RT_SMOKE_QUALITY_SHIFT = 19;
 // ambient visibility denoised by its REBLUR instead of the helper's history (the addon then leaves its AO filter out).
 constexpr uint32_t RT_NRD = 1u << 21;
 // AO under Ray Reconstruction at REBLUR (v26, with RT_RECONSTRUCTED): the ambient visibility denoised by REBLUR instead of the
-// history; the sun stays RR's. Helpers before 83 ignore it. (Bits 22, 23: the helper's to its shaders.)
+// history; the sun stays RR's. Helpers before 83 ignore it. (Bits 22, 23: the helper's to its shaders.) No add-on sends it
+// since R-1994 (NVIDIA runs no NRD under Ray Reconstruction: NRD-Sample NRDSample.cpp:3888; ATN 12-17); the helper still
+// reads it for old add-ons and the lab.
 constexpr uint32_t RT_AO_REBLUR = 1u << 24;
 // Rays Start Past Hidden Shapes (v27): a pixel's rays start past what the scene holds between it and the camera (rt_camera.hlsli StartPast).
 constexpr uint32_t RT_START_PAST = 1u << 25;
@@ -385,6 +395,14 @@ constexpr uint32_t RT_PATH_REUSE_BALANCED = 1u << 28;
 // With RT_PATH_REUSE_BALANCED, Balanced ReSTIR Light Raytraced (older helpers ignore it: Basic): a neighbour could have made
 // the merge's sample only where it sees the sample's surface (RTXDI's ray-traced bias correction, one shadow ray a neighbour).
 constexpr uint32_t RT_PATH_REUSE_BALANCED_RAYTRACED = 1u << 29;
+// Retired (R-1815): Sky Light at Path End's bit. No add-on sends it since the row went (a path now ends with one more
+// ray, RTXPT's way); older add-ons may, and the helper's test-rows builds still read it. The value stays taken.
+constexpr uint32_t RT_PATH_TAIL_SKY = 1u << 30;
+// Short Ray Light Fix (Experimental; a path-traced Light Bounce request's, older helpers ignore it): a path's first surface
+// nearer than 0.3 m takes the paths' own light (its sun and lights, the path going on), not the screen's, which lacks that
+// face's own bounce at a narrow gap or junction; ReSTIR GI keeps such a sample's stored light (R-575 (b),
+// dlaa_helper/rt_path.hlsli SHORT_RANGE).
+constexpr uint32_t RT_PATH_SHORT_RANGE = 1u << 31;
 // Reflection flags (Shared::rt_reflection_flags, a reflections request's; older helpers ignore them). Grazing-Angle
 // Reflections (Experimental): a pixel's lobe turned toward the view up to n.v 0.05, not 1e-3 (the helper's reflection
 // builds with rt_path.hlsli's BACK_FACING_COSINE at 0.05: RTXPT's start).
@@ -393,6 +411,14 @@ constexpr uint32_t RT_REFLECTION_GRAZE = 1;
 // hybrid. 2, 4 and 8 are the RT reflections step's (rtrefl): kept free.
 constexpr uint32_t RT_REFLECTION_UNIFIED = 16;
 constexpr uint32_t RT_REFLECTION_UNIFIED_HYBRID = 32;
+// The G-buffer guides' roughness holds the traced lobe's linear roughness, Ray Reconstruction's unit (Attila's aa_rr_guides
+// since 3989d8a89: sqrt(ReflectAlphaOf(1 - gloss)), 0 below MIRROR_ROUGHNESS; water's raw), not the G-buffer's roughness:
+// the helper takes it back to that before its lobe (rr_specular.hlsli ReflectRoughnessOf; R-2033: helpers before it map
+// it a second time). Without it: the G-buffer's roughness (the other games' guides). [OURS: a bit per host: no NVIDIA
+// guide carries a roughness unit (RR guide 3.4.4 and NRD's README both take linear roughness only), and a decode in the
+// helper alone would map every raw-writer game's guide a second time.] 64 and 128 are R-1558's (r1558c_1210: Own
+// ReSTIR (Glossy) and its temporal replay): kept free.
+constexpr uint32_t RT_REFLECTION_LOBE_GUIDE = 256;
 // Scene flags (Shared::rt_scene_flags, a trace request's). Smoke BLAS Fast Build (helpers before 113 ignore it): the smoke's
 // BLAS, built anew each request, built for a fast build, not fast rays (which particles a ray meets first, and so counts, can
 // change: Smoke Shadow Quality's count).
@@ -407,12 +433,27 @@ constexpr uint32_t RT_SCENE_LIGHT_GRADIENT_NOISE = 4;
 // TLAS Build: Fast Build (older helpers ignore it: always fast build): the TLAS built PREFER_FAST_BUILD, not
 // PREFER_FAST_TRACE.
 constexpr uint32_t RT_SCENE_TLAS_FAST_BUILD = 8;
-// 16 and 32 are the helper line's (RT_SCENE_TRACE_MOTION, RT_SCENE_GRASS_NEAREST_BLOCKER): kept free here.
+// The shared `motion` holds this frame's motion, written before this request (anti_aliasing.hpp WriteTraceMotion; older
+// helpers ignore it): the helper's NRD denoisers over the render pixels reproject by it, not by the camera alone.
+constexpr uint32_t RT_SCENE_TRACE_MOTION = 16;
+// Grass Shadow Fix off (older helpers ignore it: always this way): under RT_NRD the grass's shadow takes its soft edge from the
+// nearest blade toward the sun (a second traversal of the grass), not from the first blade its ray met (R-876 fix 1b, the
+// helper's default: dlaa_helper/rt_trace.cs_6_5.hlsl).
+constexpr uint32_t RT_SCENE_GRASS_NEAREST_BLOCKER = 32;
 // NRD hit-distance AO (the add-on's default; Faster AO clears it; older helpers ignore it: the open share): under NRD's AO
 // (RT_NRD, or RT_AO_REBLUR under RT_RECONSTRUCTED) each AO ray's hit distance over the AO range, averaged, as REBLUR's
 // occlusion input [NV: NRD.hlsli:55-58, README.md:333-373], not the share of rays that escape
 // (dlaa_helper/rt_trace.cs_6_5.hlsl, R-1820).
 constexpr uint32_t RT_SCENE_AO_HIT_DISTANCE = 64;
+// RT AO Rate Half Resolution (NVIDIA) (R-1994): RTXPT's RT AO, one ray a half-resolution texel, its spatial filter and its
+// temporal upscale (dlaa_helper/rt_ao_half.hlsli). The add-on sends RT_AMBIENT_QUARTER with it: older helpers ignore this
+// bit and run Quarter [OURS-11: an older helper runs its nearest form]. The G-buffer
+// normal from the guides where RT_SCENE_AO_GUIDES says this frame's were written before the request.
+constexpr uint32_t RT_SCENE_AO_HALF = 128;
+// With RT_SCENE_AO_HALF: this frame's G-buffer guides were written before this trace request (the trace point's, or the
+// sun light draws' where the trace runs there). Not `rt_guides`: on trace requests that keeps the last bounce or
+// reflections request's value, which Coloured Shadows read as "last frame's albedo guide" (R-1994 H1 read MUST-1).
+constexpr uint32_t RT_SCENE_AO_GUIDES = 256;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;
@@ -485,10 +526,13 @@ struct Shared {
   float world_to_view[16] = {};
   float view_to_clip[16] = {};
   // The addon's (v4): ray tracing in the helper (DXR on its own D3D12 device), a request of its own (`rt_request` 1, no
-  // DLAA): its shared textures (opened with the others; 0: off), at the textures' size with the active `rt_width` x
-  // `rt_height`: world positions (RGBA32F: x, y, z metres, view depth; 0: sky), the sun (RGBA32F 2 x 1: toward the sun,
-  // w 1 valid; the camera) in, the sun's visibility and the ambient visibility (R8) out; the vertex texture (RGBA32F,
-  // RT_TRANSFER_WIDTH x RT_TRANSFER_HEIGHT). The frame's new captures and the meshes it drew (both by key).
+  // DLAA; 2 and 3 below; v35: 4 the DI request: Path-Traced Torch Light's RTXDI passes after the G-buffer's last write, the
+  // addon's light-surface pack at the first main-view light draw, its fields `rt_di_flags`, `rt_frame`, `rt_width`,
+  // `rt_height`; between a frame's trace request and its DI request the addon writes none of the textures the trace read,
+  // it packs the light surface only): its shared textures (opened with the others; 0: off), at the textures' size with
+  // the active `rt_width` x `rt_height`: world positions (RGBA32F: x, y, z metres, view depth; 0: sky), the sun (RGBA32F
+  // 2 x 1: toward the sun, w 1 valid; the camera) in, the sun's visibility and the ambient visibility (R8) out; the vertex
+  // texture (RGBA32F, RT_TRANSFER_WIDTH x RT_TRANSFER_HEIGHT). The frame's new captures and the meshes it drew (both by key).
   uint64_t rt_vertices = 0;
   uint64_t rt_positions = 0;
   uint64_t rt_sun = 0;
@@ -691,9 +735,9 @@ struct Shared {
   uint32_t rt_di_flags = 0;
   uint32_t rt_restir_flags = 0;
   uint64_t rt_light_surface = 0;
-  // The helper's (v32; older helpers leave it 0): written for each request, RT_DI_OK_* (a set: test with &). The trace
-  // request clears it and sets RT_DI_OK_LIGHTS when it ran Path-Traced Torch Light (clear: it ran no DI, a skipped or failed
-  // trace included: the addon keeps the game's lights); the other requests only OR their own values in.
+  // The helper's (v32; older helpers leave it 0): written for each request, RT_DI_OK_* (a set: test with &; the rules at
+  // RT_DI_OK_LIGHTS). v35: the DI request sets RT_DI_OK_LIGHTS when it ran Path-Traced Torch Light (clear: it ran no DI:
+  // the addon keeps the game's lights); v32-v34: the trace request did.
   uint32_t rt_di_ok = 0;
   // The addon's (v32): Rough Diffuse's roughness (vMF diffuse at the receivers, 0-1; 0: Lambert).
   float rt_diffuse_roughness = 0.f;
@@ -714,8 +758,12 @@ struct Shared {
   uint32_t shot_format = 0;
   uint32_t shot_serial = 0;
   uint32_t shot_read = 0;
-  uint32_t shot_padding = 0;
+  // The addon's (in v34's padding; an older addon and the harness leave it 0: RT_SHARC_SCENE_SCALE): Radiance Cache
+  // Detail, SHaRC's scene scale (its voxels' 1 / size; rt_sharc.hlsli) in a Light Bounce request.
+  float rt_sharc_scene_scale = 0.f;
 };
+// SHaRC's default scene scale: RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46] (ATN 12-12).
+constexpr float RT_SHARC_SCENE_SCALE = 35.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
@@ -752,7 +800,7 @@ static_assert(SharedBytes(32) == offsetof(Shared, rt_di_light) + sizeof(Shared::
               "v33 starts right after v32's block");
 static_assert(SharedBytes(33) == offsetof(Shared, rt_reflection_flags) + sizeof(uint32_t),
               "v34 starts right after v33's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, shot_padding) + sizeof(uint32_t),
+static_assert(sizeof(Shared) == offsetof(Shared, rt_sharc_scene_scale) + sizeof(float),
               "the block ends at its last field in both builds");
 
 // The helper's exit codes (not in the block: no version), each end of its own (dlaa_helper/main.cpp) and the addon's
@@ -764,6 +812,10 @@ constexpr uint32_t HELPER_EXIT_VERSION = 3;       // the block another version's
 constexpr uint32_t HELPER_EXIT_NO_D3D11 = 4;      // no D3D11.4 device on the game's GPU
 constexpr uint32_t HELPER_EXIT_D3D11_LOST = 5;    // its D3D11 device removed, no new one
 constexpr uint32_t HELPER_EXIT_REQUEST_WAIT = 6;  // its wait for requests failed
+constexpr uint32_t HELPER_EXIT_RESTART = 7;       // a GPU reset removed Streamline's devices: the addon starts a fresh one
+// A game session's fresh helpers after GPU resets (the addon's "restarts <n>" argument, n so far): past them a helper
+// stops Streamline in its own process, and DLSS Frame Generation stays off where nvngx_dlssg outlived it (fg_d3d12.hpp).
+constexpr uint32_t HELPER_RESTARTS = 3;
 // The rescue's first failed step (its line in the helper's log has the value).
 constexpr uint32_t HELPER_EXIT_RESCUE_GAME = 10;        // OpenProcess
 constexpr uint32_t HELPER_EXIT_RESCUE_FACTORY = 11;     // CreateDXGIFactory1
@@ -789,6 +841,7 @@ constexpr const char* HelperExitMeaning(uint32_t code) {
     case HELPER_EXIT_NO_D3D11:           return "no D3D11.4 device on the game's GPU";
     case HELPER_EXIT_D3D11_LOST:         return "its D3D11 device removed, no new one";
     case HELPER_EXIT_REQUEST_WAIT:       return "its wait for requests failed";
+    case HELPER_EXIT_RESTART:            return "a GPU reset removed Streamline's devices: a fresh helper follows";
     case HELPER_EXIT_RESCUE_GAME:        return "the rescue could not open the game's process";
     case HELPER_EXIT_RESCUE_FACTORY:     return "the rescue had no DXGI factory";
     case HELPER_EXIT_RESCUE_ADAPTER:     return "the rescue did not find the game's GPU";

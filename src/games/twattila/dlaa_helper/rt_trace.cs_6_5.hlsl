@@ -8,8 +8,10 @@
 // frame), per pixel from its world position: the sun's visibility (one ray toward the sun: 0 blocked, 1 lit; 1 for the
 // sky, planar surfaces facing away and frames without a sun; for soft shadows also the blocker's distance into
 // sun_rays, which rt_soft.cs_6_5.hlsl turns into penumbras) and the ambient visibility (cosine-weighted rays around the
-// normal, as far as the range: the share that escapes; at a quarter rate one pixel of each 2 x 2 block, another each
-// frame, traces for the block); the local lights' shadows are a pass of their own after it (rt_lights.cs_6_5.hlsl).
+// normal, as far as the range: the share that escapes, in NRD_AO_HIT_DISTANCE's builds for NRD their mean normalized hit
+// distance; at a quarter rate
+// one pixel of each 2 x 2 block, another each frame, traces for the block); the local lights' shadows are a pass of
+// their own after it (rt_lights.cs_6_5.hlsl).
 // Leaves are alpha-tested (their holes let light through); with Light Through Leaves (v11) each leaf the sun's ray
 // meets also lets LEAF_TRANSMITTANCE of it through, and each cloth or sail THIN_TRANSMITTANCE.
 // The ambient visibility is kept over frames (v11): where the last trace saw the same surface (its positions, the last
@@ -18,56 +20,14 @@
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_trace.h -Vn RT_TRACE; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_TRACE_OMM.
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
-
-RWTexture2D<unorm float> visibility : register(u0);
-RWTexture2D<unorm float> ambient : register(u1);
-RWTexture2D<float2> sun_rays : register(u2);  // soft shadows: lit, blocker distance
-RWTexture2D<float> ambient_history[2] : register(u28);  // the ambient visibility kept over frames (v11)
-RWTexture2D<unorm float4> tint : register(u35);         // Coloured Shadows (PATH_TINT): 1 - the sun light's filter
-Texture2D<float4> guide_albedo : register(t13);          // Ray Reconstruction's diffuse albedo guide (PATH_TINT_GUIDES)
-
-// Coloured Shadows: the colour the sun's light took through cloth and sails on this ray (SunRay).
-static float3 sun_tint = 1.f;
-
-// Cloth's and sails' hits this close along a ray (metres) are one sheet, its share and colour once: a banner's two sides, its
-// emblem's surface, each 0.35 of the last, left no light at all (ATN's debug39: its shadow as dark as a solid's, no colour).
-static const float THIN_SHEET = 0.1f;
-// Surfaces a ray toward the sun goes through at most; past them it counts as blocked (it did not reach what stands behind).
-static const uint THIN_HITS = 8u;
-
-// The colour of cloth or a sail at `world` where the screen shows it (the diffuse albedo guide), as a filter brightest at
-// 1; none elsewhere.
-float3 ThinColour(float3 world) {
-  if ((path_flags & PATH_TINT_GUIDES) == 0u) return 1.f;
-  const float4 clip = ClipOf(world, view_projection);
-  const float2 uv = clip.xy / max(clip.w, 9.998521e-7f) * float2(0.5f, -0.5f) + 0.5f;
-  if (clip.w <= 0.f || any(uv < 0.f) || any(uv >= 1.f)) return 1.f;
-  const uint2 pixel = min(uint2(uv * float2(width, height)), uint2(width, height) - 1u);
-  const float4 seen = positions[pixel];
-  if (seen.w <= 0.f || distance(seen.xyz, world) > 0.05f + 0.009999653f * seen.w) return 1.f;
-  const float3 albedo = guide_albedo[pixel].rgb;
-  return albedo / max(max(albedo.r, max(albedo.g, albedo.b)), 1.0004024e-3f);
-}
+#include "./rt_sun.hlsli"
 
 static const float AMBIENT_BLEND = 0.2f;
 // The profile's split (RT_PROFILE, rt_d3d12.hpp): this dispatch the sun's part alone, or the ambient's.
 static const uint PART_SUN = 1u << 30;
-static const uint PART_AMBIENT = 1u << 31;
-// The sun's rays meet grass only while they are within GRASS_SHADOW_HEIGHT of their start's height (no blade is taller:
-// nothing past that can shade the start), at most GRASS_SHADOW_REACH along them (a sun near the horizon), and only past the
-// pixel's own blade: GRASS_SELF_SURFACE_OFFSETS of SurfaceOffset, at most GRASS_SELF_REACH. The swaying copy lies exactly
-// under its blades' pixels, whose jittered depth put a ray's start before or behind the blade from frame to frame.
-static const float GRASS_SHADOW_HEIGHT = 2.5f;  // metres
-static const float GRASS_SHADOW_REACH = 40.f;   // metres
-static const float GRASS_SELF_SURFACE_OFFSETS = 4.f;
-static const float GRASS_SELF_REACH = 0.25f;    // metres
-// A surface this edge-on to the sun (the cosine; more with distance: the depth's normal gets worse) asks its triangle which
-// way it faces (the shown surface's ray in main).
-static const float EDGE_ON = 0.1f;
-static const float EDGE_ON_PER_METRE = 0.002000572f;
-// The ambient visibility at a pixel kept over frames: the last trace's history where it saw the same surface. Also under
-// Ray Reconstruction (NVIDIA's guide gives it the raw signal, but RR alone left ~20% of the noise: ATN's debug33, AO
-// noisier since v107 took the history away).
+// The ambient visibility at a pixel kept over frames: the last trace's history where it saw the same surface. Also
+// under Ray Reconstruction (NVIDIA's guide gives it the raw signal, but RR alone left ~20% of the noise: ATN's debug33,
+// AO noisier since v107 took the history away).
 float KeptAmbient(uint2 pixel, float3 world, float ambient_now) {
   float kept = ambient_now;
   uint2 seen_pixel;
@@ -82,177 +42,6 @@ float KeptAmbient(uint2 pixel, float3 world, float ambient_now) {
   ambient_history[(path_flags & PATH_AMBIENT_PARITY) != 0u ? 0u : 1u][pixel] = f16tof32(F32ToF16Nearest(kept));
 #endif
   return kept;
-}
-
-// Some leaf (the leaves' meshes alone: LEAF_INSTANCE) along `direction` from `origin` between `near` and `far`: its
-// distance (whichever the hardware met first, not the nearest), -1 none.
-float LeafHit(float3 origin, float3 direction, float near, float far) {
-  RayDesc ray;
-  ray.Origin = origin;
-  ray.Direction = direction;
-  ray.TMin = near;
-  ray.TMax = far;
-  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(scene, scene_ray_flags, LEAVES, ray);
-  uint candidates = 0u;
-  while (query.Proceed()) {
-    if (++candidates > MAX_CANDIDATES || CANDIDATE_PASSES(query)) query.CommitNonOpaqueTriangleHit();
-  }
-  return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : -1.f;
-}
-
-// A pixel on no cloth or sail (SunRay's `sheet`).
-static const uint NO_SHEET = 0xFFFFFFFFu;
-// How far along a sun ray a sheet's own triangles are passed (metres): a banner's height and its folds.
-static const float SHEET_SELF_REACH = 3.f;
-
-// For NRD's SIGMA the nearest surface of `instances` along the sun's ray within [t_min, accepted] (an accept-first query's
-// blocker, any one met: SIGMA takes its penumbra's width from the distance); else `accepted`.
-float NearestBlocker(float3 origin, float3 direction, uint instances, float t_min, float accepted) {
-  if ((flags & NRD_SUN) == 0u) return accepted;
-  RayDesc ray;
-  ray.Origin = origin;
-  ray.Direction = direction;
-  ray.TMin = t_min;
-  ray.TMax = accepted;
-  TRACE_NEAREST_PASSED(query, ray, instances)
-  return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : accepted;
-}
-
-// The ray toward the sun against `instances` (all, or all but grass): lit (1; 0 blocked; with Light Through Leaves the
-// share the leaves met let through) and the nearest blocker's distance (soft shadows). From cloth or a sail (`sheet`: the
-// record it shows) with Banners Without Self-Shadows: its own triangles within SHEET_SELF_REACH are passed, the rest as below,
-// the nearest surface each time. The game lights a banner from both sides by its smooth normal; its coarse triangles, each
-// turned to the sun or away, shaded it triangle by triangle (ATN's debug8: blocky, rectangly shadows on a unit banner).
-float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
-  RayDesc ray;
-  ray.Origin = origin;
-  ray.Direction = direction;
-  ray.TMin = 0.f;
-  ray.TMax = 1.0e4f;
-  if (sheet != NO_SHEET) {
-    float lit = 1.f;
-    float first = 0.f;
-    float last_sheet = -1.f;
-    [loop]
-    for (uint layer = 0u; layer < THIN_HITS; ++layer) {
-      TRACE_NEAREST_REACHING(layered, ray, instances)
-      if (layered.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return float2(lit, first);
-      const float met = layered.CommittedRayT();
-      const uint record = layered.CommittedInstanceID() + layered.CommittedGeometryIndex();
-      if (record != sheet || met >= SHEET_SELF_REACH) {
-        const uint record_flags = records[record].z >> 16;
-        if (first == 0.f) first = met;
-        if ((flags & LEAF_LIGHT) == 0u || (record_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (record_flags & RECORD_GRASS) != 0u) return float2(0.f, first);
-        const bool thin = (record_flags & (RECORD_MASKED | RECORD_THIN)) == RECORD_THIN;
-        if (!thin || last_sheet < 0.f || met - last_sheet > THIN_SHEET) {
-          lit *= thin ? THIN_TRANSMITTANCE : LEAF_TRANSMITTANCE;
-          if (lit < 0.02f) return float2(0.f, first);
-          if ((path_flags & PATH_TINT) != 0u) sun_tint *= ThinColour(ray.Origin + ray.Direction * met);
-        }
-        if (thin) last_sheet = met;
-      }
-      // TMin <= TMax always (X12): a hit within 1 cm of TMax made TMin > TMax, which the DXR spec's RayDesc rules out
-      // (src: DirectX Raytracing functional spec, RayDesc: 0 <= TMin <= TMax).
-      // An inert exact-limit guard: in every frame without a hit past 9,999.99 m the same rays.
-      ray.TMin = min(met + 0.01f, ray.TMax);
-    }
-    return float2(0.f, first);
-  }
-  if ((flags & LEAF_LIGHT) == 0u) {
-    if (sun_cone == 0.f || (flags & RECONSTRUCTED) != 0u) return float2(Occluded(origin, direction, 1.0e4f, instances) ? 0.f : 1.f, 0.f);
-    TRACE_NEAREST_REACHING(query, ray, instances)
-    return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? float2(0.f, query.CommittedRayT()) : float2(1.f, 0.f);
-  }
-  // Light Through Leaves: one ray first against everything: none met, lit (most rays in the open; every lit pixel was
-  // traced twice, the sun 10 of a frame's 34 ms in ATN's third profile); a solid or grass met first, blocked; a leaves'
-  // mesh met first, that the first leaf. Otherwise the leaves' meshes (their own instances) apart from the rest: the rest
-  // as without it (the first surface met: a solid or grass blocks); where that is cloth, a sail or a swaying leaf, the old
-  // way: the nearest surface each time, each passing its share, a solid or grass blocking. Then the leaves: none, one or
-  // more than one (any-hit rays around the first met), each LEAF_TRANSMITTANCE. Stepping through every leaf layer took
-  // 16 ms at 4K in dense leaves (0.9 without Light Through Leaves; ATN's 17-18 ms traces panning over forests).
-  float first_leaf = -1.f;
-  {
-    SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-    query.TraceRayInline(scene, scene_ray_flags, instances, ray);
-    uint candidates = 0u;
-    while (query.Proceed()) {
-      if (++candidates > MAX_CANDIDATES || CANDIDATE_PASSES(query)) {
-        query.CommitNonOpaqueTriangleHit();
-      }
-    }
-    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return float2(1.f, 0.f);
-    const uint met_flags = records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16;
-    if ((met_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (met_flags & RECORD_GRASS) != 0u) {
-      return float2(0.f, NearestBlocker(origin, direction, instances, 0.f, query.CommittedRayT()));
-    }
-    if ((met_flags & RECORD_LEAF) != 0u) first_leaf = query.CommittedRayT();
-  }
-  float lit = 1.f;
-  float first = 0.f;
-  {
-    SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-    query.TraceRayInline(scene, scene_ray_flags, NO_LEAVES & instances, ray);
-    uint candidates = 0u;
-    while (query.Proceed()) {
-      if (++candidates > MAX_CANDIDATES || CANDIDATE_PASSES(query)) {
-        query.CommitNonOpaqueTriangleHit();
-      }
-    }
-    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-      const uint met_flags = records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16;
-      if ((met_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (met_flags & RECORD_GRASS) != 0u) {
-        return float2(0.f, NearestBlocker(origin, direction, instances, 0.f, query.CommittedRayT()));
-      }
-      float last_sheet = -1.f;
-      [loop]
-      for (uint layer = 0u; layer < THIN_HITS; ++layer) {
-        TRACE_NEAREST_REACHING(layered, ray, NO_LEAVES & instances)
-        if (layered.CommittedStatus() != COMMITTED_TRIANGLE_HIT) break;
-        if (layer == 0u) first = layered.CommittedRayT();
-        const uint record_flags = records[layered.CommittedInstanceID() + layered.CommittedGeometryIndex()].z >> 16;
-        const bool thin = (record_flags & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN;
-        if (!thin || last_sheet < 0.f || layered.CommittedRayT() - last_sheet > THIN_SHEET) {
-          lit *= ((record_flags & RECORD_GRASS) != 0u)    ? 0.f
-                 : ((record_flags & RECORD_MASKED) != 0u) ? LEAF_TRANSMITTANCE
-                 : thin                                   ? THIN_TRANSMITTANCE
-                                                          : 0.f;
-          if (lit < 0.02f) return float2(0.f, first);
-          if ((path_flags & PATH_TINT) != 0u) sun_tint *= ThinColour(ray.Origin + ray.Direction * layered.CommittedRayT());
-        }
-        if (thin) last_sheet = layered.CommittedRayT();
-        if (layer + 1u == THIN_HITS) return float2(0.f, first);
-        ray.TMin = min(layered.CommittedRayT() + 0.01f, ray.TMax);  // TMin <= TMax (X12, as above)
-      }
-    }
-  }
-  const float leaf = (first_leaf >= 0.f) ? first_leaf : LeafHit(origin, direction, 0.f, 1.0e4f);
-  if (leaf < 0.f) return float2(lit, first);
-  // No LeafHit whose near >= far (X12: a leaf within 1 cm of 1e4 m; an inert exact-limit guard as above).
-  const bool more = (leaf > 0.02f && LeafHit(origin, direction, 0.f, leaf - 0.01f) >= 0.f)
-                    || (leaf + 0.01f < 1.0e4f && LeafHit(origin, direction, leaf + 0.01f, 1.0e4f) >= 0.f);
-  return float2(lit * (more ? LEAF_TRANSMITTANCE * LEAF_TRANSMITTANCE : LEAF_TRANSMITTANCE),
-                NearestBlocker(origin, direction, instances, 0.f, (first > 0.f) ? min(first, leaf) : leaf));
-}
-
-// Whether a pixel shows grass: one of its cards (shown, swaying, or the still copy of a swaying one) crosses the camera's
-// way within the surface's offsets of the pixel's place. By the depth's normal a blade's card is turned to the sun or away
-// as the camera and the sun stand, and the pixels turned away took OccludedSolid's answer: no shadow from grass, leaves or
-// smoke. Seen against the sun a whole field lost those shadows, seen with it it had them all (ATN's debug41: shadows
-// darker or lighter by the sun and the camera's angle, smoke's shadows missing on grass).
-bool ShowsGrass(float4 position) {
-  const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);
-  const float reach = 2.f * SurfaceOffset(position.w);
-  RayDesc ray;
-  ray.Origin = position.xyz + to_camera * reach;
-  ray.Direction = -to_camera;
-  ray.TMin = 0.f;
-  ray.TMax = 2.f * reach;
-  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(scene, RAY_FLAG_NONE, GRASS | GRASS_STILL, ray);
-  // A card there is enough, no alpha test: the pixel passed the game's own.
-  if (query.Proceed()) query.CommitNonOpaqueTriangleHit();
-  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
 [numthreads(8, 8, 1)]
@@ -273,150 +62,41 @@ void main(uint3 id : SV_DispatchThreadID) {
     return;
   }
   SceneRayFlags();
-  // Grass Shadow Range: pixels past it trace without grass (its shadows short, a field's blades around every ray's start).
+  // Grass Shadow Range: pixels past it trace without grass (its shadows short, a field's blades around every ray's
+  // start).
   const bool near_grass = grass_shadow_range <= 0.f || position.w <= grass_shadow_range;
-  const float4 toward_sun = sun[uint2(0, 0)];
-  float3 normal = SurfaceNormal(int2(id.xy), position);
-  const float offset = SurfaceOffset(position.w);
-  // By the depth's normal such a surface turned to the sun and away pixel by pixel, frame by frame: whole facets of round
-  // towers flickered between lit and shadowed, near and far (ATN's debug33-34). Exact where the depth's normal is noise:
-  // every frame's jitter and the depth's steps turn that by a degree or more.
-  const bool edge_on = (flags & SUN_SHADOWS) != 0u && toward_sun.w != 0.f
-                       && abs(dot(normal, toward_sun.xyz)) < EDGE_ON + (EDGE_ON_PER_METRE * position.w);
-  // Banners Without Self-Shadows: the cloth or sail the pixel shows, lit from either side as the game lights it: its rays
-  // toward the sun from the camera's side, through itself.
-  const bool sheets = (flags & SHEETS_UNSELFED) != 0u && (flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f;
-  // Both ask the solid triangle the pixel shows (the surface the camera's way meets at it; none there: a leaf or a blade)
-  // with one ray: its normal, facing the camera, for an edge-on surface; its record for the sheet.
-  bool exact = false;
-  uint sheet = NO_SHEET;
-  if (edge_on || sheets) {
-    const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);
-    RayDesc shown;
-    shown.Origin = position.xyz + to_camera * (2.f * offset);
-    shown.Direction = -to_camera;
-    shown.TMin = 0.f;
-    shown.TMax = 4.f * offset;
-    TRACE_SURFACE(query, shown)
-    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-      const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
-      if (edge_on) {
-        exact = true;
-        normal = HitNormal(record, query.CommittedPrimitiveIndex(), shown.Direction, query.CommittedObjectToWorld3x4());
-      }
-      if (sheets && ((records[record].z >> 16) & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN) sheet = record;
-    }
-  }
-  const bool planar = Planar(int2(id.xy), position, normal);
-  const float3 origin = StartPast(RayOrigin(position, normal, planar), position);
-  const bool turned_to_sun = sheet != NO_SHEET || dot(normal, toward_sun.xyz) > 0.f;
-  // A blade of grass: the game lights it by its G-buffer normal whichever way the blade's card is turned, so its pixels
-  // take the sun's rays as those turned to the sun do (ShowsGrass).
-  const bool blade = !turned_to_sun && near_grass && (flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f
-                     && ShowsGrass(position);
-  const bool facing = turned_to_sun || blade;
-  float sun_visibility = 1.f;
-  float blocker_distance = 0.f;
-  float3 tint_out = 0.f;  // Coloured Shadows: 1 - the colour of the light that came through (0: none)
-  // Every surface: facing the sun (by the depth's normal) with the sun's rays; facing away against solid surfaces only,
-  // from past itself (a thick one meets itself, as its back faces in a shadow map; through a leaf or blade what stands
-  // beyond: a leaf lit from behind stays lit), an edge-on one's start behind it (in front a ray at its tiny angle left the
-  // facet before it crossed its plane: lit). Planar ones facing away kept 1 before, their shading's angle trusted to
-  // darken them: grass shades with its own normal and normal-mapped walls light texels at grazing angles, both lit in
-  // other objects' shadows (grass behind a city wall, a tower's edge, ATN 2026-10-29). Corners, cracks and edges (normal
-  // from the depth wrong: the sun into the cracks where wall parts meet) start toward the camera.
-  if ((flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f) {
-    // With several rays a pixel (Ray Tracing at Output Resolution) each from its own spot of a planar pixel, averaged.
-    // NRD's SIGMA one: it takes a ray's blocker distance and what came through blockers (their mean counted the lit rays'
-    // distances as 0 and passed the lit share as translucency).
-    const uint rays = ((flags & NRD_SUN) != 0u) ? 1u : clamp(shadow_rays, 1u, 8u);
-    // The spots' turn (rays > 1 on planar pixels only): under RR white noise, new each frame, as rt_lights' X20 turn
-    // (its src: the DLSS-RR Integration Guide 3.5, printed p17-18); its index past the disk's ray x 2 + 0 / 1 < 16.
-    // Without RR the interleaved gradient noise as before. CONTROL_SUN_TURN_GRADIENT: the gradient noise under RR too.
-#if defined(CONTROL_SUN_TURN_GRADIENT)
-    const float turn = InterleavedGradientNoise(float2(id.xy) + 37.f);
-#else
-    const float turn = ((flags & RECONSTRUCTED) != 0u) ? Random(uint4(id.xy, frame, DIM_SUN_DISK + 2048u))
-                                                       : InterleavedGradientNoise(float2(id.xy) + 37.f);
-#endif
-    float2 sum = 0.f;
-    float3 tint_sum = 0.f;
-    [loop]
-    for (uint ray = 0u; ray < rays; ++ray) {
-      sun_tint = 1.f;
-      float3 toward = toward_sun.xyz;
-      if (on_disk) {
-        // Uniform over the sun's disk (sun_cone: the tan of its angular radius). For NRD gradient noise, 8 patterns in
-        // turn (its guide: SIGMA settles such noise far better than white). src: denoisers R27 (SIGMA's blue-noise ask;
-        // NRD_SUN only: RT_NRD is never sent under RR, so X20's white-noise rule does not reach it).
-        const float2 disk = ((flags & NRD_SUN) != 0u)
-                                ? float2(InterleavedGradientNoise(float2(id.xy) + 5.588238f * float(frame & 7u) + float(ray) * 17.f),
-                                         InterleavedGradientNoise(float2(id.yx) + 9.f + 7.137f * float(frame & 7u) + float(ray) * 29.f))
-                                : float2(Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u)), Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u + 1u)));
-        toward = normalize(toward + DiskPoint(toward, sun_cone, disk));
-      }
-      const float3 spot = (rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f;
-      // Off along the normal and toward the sun; where not planar toward the camera. Grass apart, over the ray's first
-      // stretch only (rays skimming whole fields toward a low sun cost the sun 22-27 ms zoomed into grass, ATN's debug29).
-      // A blade turned away: from its sun side (its normal's side is the camera's: the ray would cross the blade itself).
-      const float3 start = blade ? position.xyz + toward * offset : ((planar ? origin + toward * offset : origin) + spot);
-      float2 result = facing ? SunRay(start, toward, NO_GRASS_SMOKE, sheet)
-                             : float2(OccludedSolid(position.xyz + spot + (toward - (exact ? normal : 0.f)) * offset, toward, 1.0e4f) ? 0.f : 1.f, 0.f);
-      if (facing && near_grass && result.x > 0.f) {
-        RayDesc grass_ray;
-        grass_ray.Origin = start;
-        grass_ray.Direction = toward;
-        grass_ray.TMin = min(GRASS_SELF_SURFACE_OFFSETS * offset, GRASS_SELF_REACH);
-        grass_ray.TMax = min(GRASS_SHADOW_HEIGHT / max(toward.y, 1.0001413e-3f), GRASS_SHADOW_REACH);
-        SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) grass;
-        grass.TraceRayInline(scene, scene_ray_flags, GRASS, grass_ray);
-        // Past MAX_CANDIDATES blades the grass counts as letting the sun through: grass whose micromaps are still on their
-        // way (its set's corners, bake and templates: 1-2 s) makes every blade a candidate, and counted as blocked it went
-        // black after each camera move until they came (ATN's debug29-30).
-        uint candidates = 0u;
-        while (grass.Proceed()) {
-          if (++candidates > MAX_CANDIDATES) {
-            grass.Abort();
-          } else if (CANDIDATE_PASSES(grass)) {
-            grass.CommitNonOpaqueTriangleHit();
-          }
-        }
-        // Under NRD the nearest blade (from the grass ray's start: not the pixel's own blade), not the first one met.
-        if (grass.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-          result = float2(0.f, NearestBlocker(start, toward, GRASS, grass_ray.TMin, grass.CommittedRayT()));
-        }
-      }
-      // The smoke apart where the sun still comes through: Smoke Shadow Quality's particles that dim it (8, 16, 32 or
-      // 64: 8u << its 2 bits).
-      if (facing && result.x > 0.f) result.x *= SmokeTransmittance(start, toward, 1.0e4f, 8u << ((flags >> SMOKE_QUALITY_SHIFT) & 3u));
-      sum += result;
-      tint_sum += result.x * sun_tint;
-    }
-    sun_visibility = sum.x / rays;
-    if (sum.x > 0.f) tint_out = 1.f - tint_sum / sum.x;
-    blocker_distance = sum.y / rays;
-  }
-  if ((flags & PART_AMBIENT) == 0u) {
-    if ((path_flags & PATH_TINT) != 0u) tint[id.xy] = float4(tint_out, 0.f);
-    if (filtered) {
-      sun_rays[id.xy] = float2(sun_visibility, blocker_distance);
-    } else {
-      visibility[id.xy] = sun_visibility;
-    }
-  }
+#define RT_SUN_PIXEL_BODY
+#include "./rt_sun_pixel.hlsli"
+#undef RT_SUN_PIXEL_BODY
   if ((flags & PART_SUN) != 0u) return;
-  // At a quarter rate the block's other pixels leave their ambient to the one tracing this frame.
+  // At a quarter rate the block's other pixels leave their ambient to the one tracing this frame. [OURS: ATN 12-12
+  // R-1581: under NRD's AO too, although NVIDIA advises against such a rotated grid (README.md:930: it "significantly
+  // bumps entropy of non-noisy inputs"; its form, quarter-resolution tracing and denoising at pixelPos / 2, is R-1852,
+  // parked by the same ruling).]
   const bool quarter = (flags & AMBIENT_QUARTER) != 0u;
   if (quarter && any(id.xy != (id.xy & ~1u) + uint2(frame & 1u, (frame >> 1) & 1u))) return;
   float ambient_visibility = 1.f;
   if ((flags & AMBIENT_OCCLUSION) != 0u && ambient_rays != 0u) {
-    // The rays spread over the hemisphere: each its band of the cosine-weighted disk's radius, the golden angle from the
-    // last, the set turned per pixel by interleaved gradient noise and jittered within the bands. Less noise than
+    // The depth's normal and its own start where the sun's part took the triangle's (R-061; elsewhere the same values).
+    const float3 ambient_origin = exact ? StartPast(RayOrigin(position, depth_normal, Planar(int2(id.xy), position, depth_normal)), position) : origin;
+    // The rays spread over the hemisphere: each its band of the cosine-weighted disk's radius, the golden angle from
+    // the last, the set turned per pixel by interleaved gradient noise and jittered within the bands. Less noise than
     // independent rays (Ray Reconstruction left ~20% of theirs), and what is left settles faster.
-    // dev: DLSS-RR Integration Guide 3.5, printed p17-18 (white noise under RR; X20), because v96 chose the gradient
-    // turn under RR by RR's residual (a third of white noise's, denoisers R25); it stays until the motion numbers (G6).
-    // AO_TURN_WHITE (a lab arm for G6, never a player's): under RR white noise, new each frame (index 1: the band
-    // jitter takes 0).
+    // Under Ray Reconstruction NVIDIA's form is white noise, new each frame [NV: DLSS-RR Integration Guide 3.5, rrg.txt
+    // :715 "white noise", :727 no screen-space dithering, :728 no sampling pattern shared across the screen]. The
+    // gradient turn stays the default under RR too [OURS: measured, G6 12-01 (HANDOFF.md:1089-1093; testbin
+    // scratch scene_/g6/results_still_20261201_000603, results_pan_20261201_001416 verdict.txt): after RR white's
+    // AO temporal noise was worse, +8.9 SE still and +15.7 SE in a pan, its AO edge error -3.0 SE still (better) and
+    // +5.8 SE in a pan; coord kept IGN; v96 before it (RR's residual a third of white noise's, denoisers R25)]. With
+    // NRD it stays too [OURS-8 (R-1931): in the spirit of NVIDIA's ask, low-discrepancy sampling "a must for
+    // REBLUR-based Ambient ... Occlusion" (NRD README.md:903), not its named method: :903 with :596-600 and NRD's review
+    // list (.agents\skills\nrd-integration-review\SKILL.md:384) name a blue-noise sequence with a short cycle, 8 frames
+    // for occlusion in NRD-Sample; this turns a per-pixel stratified set by a screen-space dither on a 64-frame cycle
+    // and jitters its bands with white noise. Unmeasured under REBLUR until R-1931 step B's numbers (its M8 arm is
+    // NRD-Sample's form).]. AO_TURN_WHITE (sh 3, swd_1211 A5): RRG's form, under RR (index 1: the band
+    // jitter takes 0). A lab arm until J1 (swj_1211) and coord set the default. It is white in every frame RR
+    // reconstructs (RECONSTRUCTED), under RT_AO_REBLUR too, where REBLUR denoises the AO (R-1931's references on `refw`
+    // take that turn, design 10.1); elsewhere today's gradient turn.
 #if defined(AO_TURN_WHITE)
     const float turn = ((flags & RECONSTRUCTED) != 0u) ? Random(uint4(id.xy, frame, DIM_AO_JITTER + 1u))
                                                        : InterleavedGradientNoise(float2(id.xy));
@@ -425,17 +105,72 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
     const float band_jitter = Random(uint4(id.xy, frame, DIM_AO_JITTER));
     uint escaped = 0u;
+#if defined(NRD_AO_HIT_DISTANCE)
+    // NRD Hit Distance AO (the default where the add-on sets dlaa_bridge.h RT_SCENE_AO_HIT_DISTANCE, ATN 12-11 16:49;
+    // rt_trace_ao_hit's builds, R-1820): for NRD
+    // (REBLUR's occlusion, rt_nrd_front.hlsl) each ray's normalized hit distance, averaged: "normalized hit
+    // distance is AO" [NV: NRD Shaders/NRD.hlsli:55-58], each path's hitT normalized, then averaged [NV: NRD README.md
+    // :333-373; NRD-Sample Shaders/TraceOpaque.cs.hlsl:741-778, :837 (OCCLUSION: the mean is the input)], a miss 1
+    // (its INF hitT saturates). The normalization is REBLUR_FrontEnd_GetNormHitDist [NV: NRD.hlsli:597-602, :822-827]
+    // with the HitDistanceParameters the host gives this REBLUR (rt_d3d12.hpp "NRD REBLUR (AO)"; README.md:936: the
+    // same parameters both ends): t / range [OURS: A = the AO range, a player setting, where the rays end, so a miss is
+    // exactly 1 and the AO keeps a world-space radius; B = 0 (NRDSettings.h:226 asks > 0; nothing divides by it,
+    // Reblur.cpp:334, NRD.hlsli:601), C = 1; NRD's default is 3 / 0.1 / 20 (NRDSettings.h:221-231): 3 m + 0.1 viewZ].
+    // The nearest hit, so the rays are not accept-first here (the same alpha test and caps, TRACE_NEAREST_REACHING);
+    // the grass ray's hit counts at its own t (past MAX_CANDIDATES blades TRACE_NEAREST commits one untested, the same
+    // block rule as Occluded's: at most GRASS_AMBIENT_RANGE / range off). Without the bit (rt_trace's own builds) NRD
+    // gets the open share [OURS: ATN 11-22's; the add-on's Faster AO (Experimental) row and the form older add-ons keep
+    // (ATN 12-11 16:49): this route was closer to a 1536-ray truth on all 7 parts, noisier on ground, and cost +0.30 ms
+    // (battle) / +4.18 ms (forest) in NS-6 (swl2b_1211, BARS 321EC223)]. The built-in denoisers and RR keep the share.
+    const bool nrd_hit_distance = (flags & NRD_AMBIENT) != 0u;
+    float reached = 0.f;
+#endif
     [loop]
     for (uint ray = 0; ray < ambient_rays; ++ray) {
-      const float3 direction = CosineDirection(normal, ((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f));
+#if defined(NRD_SAMPLER_ARMS)
+      // R-1931's AO site (rt_nrd_sampler.hlsli): under REBLUR its arm's pair, else today's. At AO Rate Quarter the cell is
+      // the 2 x 2 block, which is REBLUR's grid here (one value a block a frame), and t the frame (design 5.1, [OURS-3]).
+      const float2 ambient_pair = NrdLanePoint(NRD_SITE_AO, 0u, (flags & NRD_AMBIENT) != 0u, quarter ? (id.xy >> 1u) : id.xy,
+                                               quarter ? ((uint2(width, height) + 1u) >> 1u) : uint2(width, height), ray, ambient_rays,
+                                               DIM_AO_JITTER + 2u + ray * 2u,
+                                               float2(((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f)));
+      const float3 direction = CosineDirection(depth_normal, ambient_pair.x, ambient_pair.y);
+#else
+      const float3 direction = CosineDirection(depth_normal, ((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f));
+#endif
       // Grass only within GRASS_AMBIENT_RANGE: its blades darken what they stand on, farther ones barely, and a ray
       // escaping through a field met every blade within the range.
-      if (!Occluded(origin, direction, ambient_range, NO_GRASS_SMOKE)
-          && !(near_grass && Occluded(origin, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
+      RayDesc ao_ray;
+      ao_ray.Origin = ambient_origin;
+      ao_ray.Direction = direction;
+      ao_ray.TMin = 0.f;
+      ao_ray.TMax = ambient_range;
+#if defined(NRD_AO_HIT_DISTANCE)
+      if (nrd_hit_distance) {
+        // ao_ray.TMax becomes the nearest hit's t (the range: none).
+        TRACE_NEAREST_REACHING(ao_hit, ao_ray, NO_GRASS_SMOKE)
+        if (ao_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ao_ray.TMax = ao_hit.CommittedRayT();
+        if (near_grass) {
+          RayDesc grass_ray = ao_ray;
+          grass_ray.TMax = min(ao_ray.TMax, GRASS_AMBIENT_RANGE);
+          TRACE_NEAREST(grass_hit, grass_ray, GRASS_STILL)
+          if (grass_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ao_ray.TMax = grass_hit.CommittedRayT();
+        }
+        reached += ao_ray.TMax / ambient_range;
+        continue;
+      }
+#endif
+      OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
+      if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
+          && !(near_grass && Occluded(ambient_origin, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
         ++escaped;
       }
     }
+#if !defined(NRD_AO_HIT_DISTANCE)
     ambient_visibility = (float)escaped / ambient_rays;
+#else
+    ambient_visibility = (nrd_hit_distance ? reached : (float)escaped) / ambient_rays;
+#endif
   }
   const bool kept = (flags & AMBIENT_OCCLUSION) != 0u && ambient_rays != 0u && (flags & NRD_AMBIENT) == 0u;
   if (!quarter) {

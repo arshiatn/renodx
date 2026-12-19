@@ -249,6 +249,18 @@ Total War helper (`renodx-tw-dlaa64.exe` and its DLLs next to `EoCApp.exe`):
   only with another ray-traced effect on (2026-11-18, Attila's: alone it
   started the whole ray tracing for itself); alone it is off, the game's look,
   and at launch it installs no ray tracing (restart after turning another on).
+- Sun shadows under NRD (SIGMA) take the helper's new default, NVIDIA Falcor's
+  blue-noise masks, as in Attila; the older gradient samples: ReShade.ini
+  `[Total War] SigmaSunNoise=1` (the helper's section name in every game).
+- Ray-Traced Light Bounce Resolution Half / Quarter under DLSS Ray
+  Reconstruction trace Full (2026-12-13; built only, not run in game), as
+  NVIDIA's Ray Reconstruction guide asks (a sample in every pixel) and as
+  Attila's: Full's cost. Without Ray Reconstruction nothing changes. Half /
+  Quarter stay for a look compare: ReShade.ini
+  `[Total War] LightBounceResolutionUnderRR=1` (read once at the start). To check in game
+  (not done yet): with Half, **Time Each Pass (One Frame)** shows the ray-traced Light Bounce's
+  targets at the render size with Ray Reconstruction on, at half of it with Ray Reconstruction
+  off, and at half of it under Ray Reconstruction with the look key set.
 
 Without the helper (`screen_space.hpp`, Experimental, off until a game run):
 
@@ -281,6 +293,15 @@ Not yet: render scale below 100%, the game's settings above its maximum.
 Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): Balanced ReSTIR Light
 (Experimental) is now Basic by default: Path Tracing's ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier.
 A row saved at Off is cleared once; a saved Raytraced stays. Ray Tracing Denoiser is unchanged (NRD by default).
+
+Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game): Ray-Traced AO Rate has a third
+value, Half Resolution (NVIDIA): NVIDIA's ray-traced AO (RTXPT), one ray for every 2 x 2 pixels (here from the
+depth's surface directions for now), cleaned over neighbours and frames; it needs the new helper (older helpers
+run it as Quarter). AO under Ray Reconstruction is removed: under Ray Reconstruction the AO always keeps Light
+History, as in NVIDIA's samples; a saved REBLUR is ignored. Ray-Traced AO Range defaults to NVIDIA's 50 m (was
+6 m; a row saved at 6 m is cleared once; 6 m and less stay on the row) and goes up to NVIDIA's 200 m (was 10 m;
+older helpers stop at 100 m). Path-Traced AO looks as far for what blocks its sky (at most the Light Bounce's
+range).
 
 ## Data runs and installing
 

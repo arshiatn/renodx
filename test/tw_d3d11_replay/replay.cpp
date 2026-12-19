@@ -1914,6 +1914,8 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
   // The branch keys set the runtime fields the C++ reads too (M4), by Update's rules (ao_pass.hpp:379-392).
   if (const auto value = case_value("ssao_resolution")) {
     runtime.scale = ao::ResolutionScale(*value);
+    // The shader's scale too (the add-on writes both: twattila/addon.cpp's ssao_scale).
+    std::memcpy(settings.data() + offsetof(ShaderInjectData, ssao_scale), &runtime.scale, sizeof(runtime.scale));
   }
   if (const auto value = case_value("ssao_temporal")) {
     runtime.temporal = *value != 0.f;
@@ -1921,6 +1923,11 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
   if (const auto value = case_value("ssao_denoise")) {
     runtime.denoise = *value != 0.f;
   }
+  // Update's rule from the rows (the shader's own, bitmask_ssao.hlsli), not from the two passes: Ray Reconstruction leaves
+  // those out with the rows on.
+  ShaderInjectData rows = {};
+  std::memcpy(&rows, settings.data(), sizeof(rows));
+  runtime.own_targets = runtime.scale > 1.f || rows.ssao_temporal != 0.f || rows.ssao_denoise != 0.f;
   // Another scale's targets are new ones (cleared): the dump's befores of them unused.
   const bool new_targets = runtime.scale != static_cast<float>(Value(event, "ao.scale", 1.0));
   // A chain's second run: the frame one on, the objects and counters as the first run left them (3.5).
@@ -1996,12 +2003,11 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
       out.against_host["ao.previous_camera"] = &frame.copies[item[1].get<size_t>()];
     }
   }
-  const bool own_targets = runtime.scale > 1.f || runtime.temporal || runtime.denoise;
   const bool resolved = runtime.temporal && drawn_before != runtime.frame;
   out.checks = {{"post returned", posted},
                 {"drawn_frame == frame", runtime.drawn_frame == runtime.frame},
                 {"history_index flipped", objects.history_index == (resolved ? (history_before ^ 1) : history_before)}};
-  out.branch = std::format("scale {:.3f} own_targets {:d} temporal {:d} denoise {:d}{}", runtime.scale, own_targets, runtime.temporal, runtime.denoise,
+  out.branch = std::format("scale {:.3f} own_targets {:d} temporal {:d} denoise {:d}{}", runtime.scale, runtime.own_targets, runtime.temporal, runtime.denoise,
                            new_targets ? " | history: new targets" : "");
   if (case_value("ssao_resolution") && (objects.width != width || objects.height != height)) {
     out.unreached.emplace_back("case ao.ssao_resolution: branch not reached");
@@ -2013,7 +2019,7 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
     out.branch_passes.push_back({.key = "ao.ssao_denoise", .pass = "ao_denoise", .on = *value != 0.f});
   }
   out.expected_passes = {"depth_levels"};
-  if (own_targets) {
+  if (runtime.own_targets) {
     out.expected_passes.push_back("ao_bitmask");
     if (resolved) {
       out.expected_passes.push_back("ao_resolve");
@@ -3433,6 +3439,7 @@ static void RunSynthetic(const Synthetic& s, int frame) {
   ao_draw_runtime.temporal = true;
   ao_draw_runtime.denoise = true;
   ao_draw_runtime.scale = 4.f / 3.f;
+  ao_draw_runtime.own_targets = true;
   ao_draw_runtime.settings = &injection;
   ao_draw_runtime.settings_size = sizeof(injection);
   ++ao_draw_runtime.frame;

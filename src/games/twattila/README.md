@@ -5,6 +5,19 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not stamped, not installed, not run in game)
+
+- New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's
+  ray-traced AO (RTXPT), one ray for every 2 x 2 pixels from the scene's own surface directions, cleaned over
+  neighbours and frames. Needs the new helper; older helpers run it as Quarter.
+- New: **Check AO Guides (One Frame)** (a test button): with Half Resolution (NVIDIA), checks one frame that its
+  surface directions match the ones Ray Reconstruction gets; the result goes to ReShade's log.
+- Removed: **AO under Ray Reconstruction** (`RayTracedAoReblur`): under Ray Reconstruction the AO always keeps Light
+  History, as in NVIDIA's samples (no NRD under Ray Reconstruction). A saved REBLUR is ignored.
+- Changed: **Ray-Traced AO Range** defaults to NVIDIA's 50 m (was 6 m; a row saved at 6 m is cleared once; 6 m and
+  less stay on the row) and goes up to NVIDIA's 200 m (was 10 m; older helpers stop at 100 m). Path-Traced AO looks
+  as far for what blocks its sky (at most the Light Bounce's range).
+
 ## Dev, campaign map ray ranges (2026-12-17; built only, not stamped, not installed, not run in game)
 
 - Fixed: on the campaign map the rays' AO and sky reach, the Light Bounce's range, the reflections' occlusion and the
@@ -18,6 +31,26 @@
   3 passes SHaRC's learned light back one path step further (NVIDIA RTXPT's setting). In tests the same in early
   frames and mixed once settled; about 0.06 ms heavier at 4K on an RTX 5090. Needs the new helper; older helpers stay
   at 2.
+
+## Dev, Light Bounce under Ray Reconstruction (2026-12-13; built only, not stamped, not installed, not run in game)
+
+- Changed: **Ray-Traced Light Bounce Resolution Half / Quarter under DLSS Ray Reconstruction** trace Full, as NVIDIA's
+  Ray Reconstruction guide asks (a sample in every pixel): no Half / Quarter blocks expected (ATN's look check pending), Full's cost. Without Ray Reconstruction nothing
+  changes. Half / Quarter stay for a look compare: ReShade.ini `[Total War] LightBounceResolutionUnderRR=1` (read once
+  at the start).
+
+## Dev, sun shadows and light reuse (2026-12-12; built only, not stamped, not installed, not run in game)
+
+- Changed: **sun shadows without Ray Reconstruction** (NRD SIGMA) take NVIDIA Falcor's spatio-temporal blue-noise
+  masks (an option NRD's README names), on NRD-Sample's 4 frames: less flicker in still shots (-13 %), more fixed grain
+  (+79 %). The older gradient samples stay for a look compare: ReShade.ini `[Total War] SigmaSunNoise=1` (read when the
+  ray tracing starts).
+- Changed: **Path-Traced Torch Light** and the hybrid's indirect light take RTXDI's boiling filter (on by default in
+  RTXDI), which removes rare bright pixels that keep coming back.
+- Changed: **Own Sky Rays under DLSS Ray Reconstruction or NRD** use white noise, as NVIDIA's guides ask; with the
+  built-in denoiser and FSR Ray Regeneration nothing changes.
+- Credits: the blue-noise masks are NVIDIA Falcor's (Copyright (c) 2020 NVIDIA Corporation, BSD 3-Clause License; its
+  text ships as `FALCOR_PAIRING_LICENSE.md`).
 
 ## Dev, Bounce History Check and Faster AO (2026-12-11; built only, not stamped, not installed, not run in game)
 
@@ -75,6 +108,15 @@
   white noise, as NVIDIA's Ray Reconstruction guide asks, instead of a screen-space pattern. At 1 ray a pixel and
   without Ray Reconstruction nothing changes.
 - New: **Torch Shadow Sampling**, with the torch rows: NVIDIA (default) or Gradient (the older pattern).
+
+## Dev, helper GPU crash dumps (2026-12-08; built only, not stamped, not installed, not run in game)
+
+- New, for crash reports only (off by default, no setting): with the environment variable `RENODX_TW_AFTERMATH=1` the
+  helper turns on NVIDIA Nsight Aftermath and writes `renodx-tw-dlaa64.nv-gpudmp` next to its log after a GPU crash.
+  Off, nothing of it loads; picture and speed are unchanged.
+- Credits: NVIDIA Nsight Aftermath SDK 2026.3 (`GFSDK_Aftermath_Lib.x64.dll`), used under NVIDIA's License Agreement
+  for NVIDIA Software Development Kits with its Nsight Aftermath supplement; that licence ships next to the DLL as
+  `NSIGHT_AFTERMATH_LICENSE.txt`. The DLL is NVIDIA's, not covered by this mod's licence; no endorsement by NVIDIA.
 
 ## Dev, 64-bit defaults from the 11-28 tests (2026-11-28; built only, not stamped, not installed, not run in game)
 

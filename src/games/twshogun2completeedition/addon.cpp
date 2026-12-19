@@ -46,6 +46,7 @@
 #include "../twattila/lighting_settings.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/rays_preset.hpp"
+#include "../twattila/rt_core.hpp"
 #include "../twattila/settings_pages.hpp"
 #include "../twattila/texture_lod_bias.hpp"
 #include "../twwarhammer2/line_sweep_ao.hpp"
@@ -321,7 +322,6 @@ struct RaySliders {
   float ambient_range = 2.f;
   float ambient_rays = 2.f;
   float ambient_quarter = 0.f;
-  float ao_reblur = 0.f;  // AO under Ray Reconstruction: Light History, REBLUR
   float faster_ao = 0.f;  // Faster AO: NRD's AO from the share of escaping rays (rt_core's faster_ao)
   float local_lights = 0.f;
   float light_softness = 0.25f;
@@ -347,6 +347,7 @@ struct RaySliders {
   float path_bounces = 1.f;
   float sharc = 0.f;
   float sharc_depth = 0.f;  // Radiance cache depth: 0 SHaRC's 2, 1 3
+  float sharc_detail = 0.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
   float bounce_history = 0.f;  // Bounce history check: 0 Default, 1 RTXDI, 2 kajiya
@@ -396,8 +397,6 @@ twattila::rt_scene::Settings RaySettings() {
   rays.ambient_range = std::clamp(rows.ambient_range, 0.25f, 5.f);
   rays.ambient_rays = count(rows.ambient_rays, 1, 8);
   rays.ambient_quarter = on(rows.ambient_quarter);
-  // Attila's AO under Ray Reconstruction: 1 REBLUR (RT_AO_REBLUR, only while Ray Reconstruction runs), 0 the light history.
-  rays.ao_reblur = on(rows.ao_reblur);
   rays.faster_ao = on(rows.faster_ao);
   rays.reflections = on(rows.reflections);
   rays.specular_occlusion = on(rows.specular_occlusion);
@@ -446,6 +445,7 @@ twattila::rt_scene::Settings RaySettings() {
   // Attila's Radiance Cache Depth and Bounce History Check (rt_core's RT_RESTIR_SHARC_DEPTH_3, RT_RESTIR_HISTORY_*; sent
   // with path tracing only).
   rays.sharc_depth_3 = rays.sharc && on(rows.sharc_depth);
+  rays.sharc_scene_scale = twattila::rt_scene::SharcSceneScale(rows.sharc_detail);
   rays.reuse_lean = rays.path_tracing && on(rows.reuse_lean);
   rays.reuse_near = rays.path_tracing && on(rows.reuse_near);
   rays.bounce_history = count(rows.bounce_history, 0, 2);
@@ -674,7 +674,6 @@ const Values RAYS_RESET = {
     {"RayTracedReplaceShadowMaps", 0.f},
     {"RayTracedSheetsUnselfed", 1.f},
     {"RayTracedGrassShadowRange", 0.f},
-    {"RayTracedAoReblur", 0.f},
     {"RayTracedFasterAo", 0.f},
     {"RayTracedLightGlow", 0.f},
     {"RayTracedSmokeShadows", 0.f},
@@ -700,6 +699,7 @@ const Values RAYS_RESET = {
     {"PathTracingBounces", 1.f},
     {"RayTracedSharc", 0.f},
     {"RayTracedSharcDepth", 0.f},
+    {"RayTracedSharcDetail", 0.f},
     {"RayTracedReuseLean", 1.f},
     {"RayTracedReuseNear", 1.f},
     {"RayTracedBounceHistory", 0.f},
@@ -2267,17 +2267,14 @@ void BuildRuntimeData() {
       ray_count("RayTracedAORays", &rt_sliders.ambient_rays, 2.f, 8.f, "Ray-traced AO rays", "More rays: less noise. Heavier.", ambient),
       ray_toggle("RayTracedAOQuarter", &rt_sliders.ambient_quarter, "Ray-traced AO at a quarter rate",
                  "One pixel of each 2 x 2 traced a frame, in turn: a quarter of the rays (DLSS smooths it). Faster.", ambient),
-      ray_choice("RayTracedAoReblur", &rt_sliders.ao_reblur, 0.f, "AO under Ray Reconstruction (Experimental)", {"Light History", "REBLUR"},
-                 "Light History: the AO keeps a little of its last frames, Ray Reconstruction cleans the rest.\n"
-                 "REBLUR: NVIDIA's denoiser cleans it first: steadier when moving, uses more memory, can darken corners.",
-                 ambient, reconstruction),
-      // NRD's AO only (RaySettings: NRD needs the helper's upscaler; Path-Traced AO turns the rays' AO off).
+      // NRD's AO only, without Ray Reconstruction (NVIDIA runs no NRD under it, R-1994; RaySettings: NRD needs the
+      // helper's upscaler; Path-Traced AO turns the rays' AO off).
       ray_choice("RayTracedFasterAo", &rt_sliders.faster_ao, 0.f, "Faster AO (Experimental)", off_on,
                  "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.",
                  ambient, [] {
                    const bool path_ambient = rt_sliders.path_tracing != 0.f && rt_sliders.light_bounce != 0.f
                                              && shader_injection.light_bounce_strength > 0.f && rt_sliders.path_ambient != 0.f;
-                   return HelperUpscaling() && (DlssRayReconstruction() ? rt_sliders.ao_reblur : rt_sliders.denoiser) != 0.f && !path_ambient;
+                   return HelperUpscaling() && !DlssRayReconstruction() && rt_sliders.denoiser != 0.f && !path_ambient;
                  }),
       ray_toggle("RayTracedLocalLights", &rt_sliders.local_lights, "Ray-traced point light shadows",
                  "Shadows from rays for the nearest, brightest point lights (fires, torches): what stands between them and the\n"
@@ -2336,7 +2333,8 @@ void BuildRuntimeData() {
                  "How far its rays look for light.", bounce),
       ray_choice("RayTracedLightBounceResolution", &rt_sliders.light_bounce_resolution, 0.f, "Ray-traced GI resolution", {"Full", "Half", "Quarter"},
                  "Its own resolution (the Global Illumination's Resolution and Checkerboard no longer apply to it).\n"
-                 "Full: sharpest, about 4x Half's cost.",
+                 "Full: sharpest, about 4x Half's cost.\n"
+                 "Full is used while Ray Reconstruction is on.",
                  bounce),
       ray_toggle("PathTracing", &rt_sliders.path_tracing, "Path tracing",
                  "The Global Illumination's and the reflections' rays go on bouncing: lit by what the screen never saw. Heavy.", paths_enabled),
@@ -2348,6 +2346,8 @@ void BuildRuntimeData() {
                  "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default.\n"
                  "3: in tests the same at first, mixed once settled; slightly heavier.",
                  [paths] { return paths() && rt_sliders.sharc != 0.f; }),
+      ray_choice("RayTracedSharcDetail", &rt_sliders.sharc_detail, 0.f, "Radiance Cache Detail (Experimental)", {"35", "40", "50"},
+                 "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light, slower to fill. 35: NVIDIA's default.", [paths] { return paths() && rt_sliders.sharc != 0.f; }),
       ray_choice("RayTracedReuseLean", &rt_sliders.reuse_lean, 1.f, "Lean ReSTIR reuse", off_on,
                  "A faster ReSTIR GI for path tracing: the same look in tests.", paths),
       ray_choice("RayTracedReuseNear", &rt_sliders.reuse_near, 1.f, "Near ReSTIR reuse", off_on,
@@ -2568,7 +2568,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     rays.ambient_rays *= rays_of(rt_sliders.rays_ambient);
     rays.reflection_samples *= rays_of(rt_sliders.rays_reflections);
     rays.light_bounce_rays = std::min(rays.light_bounce_rays * rays_of(rt_sliders.rays_paths), 16u);
-    twattila::light_bounce::SetRayTraced(rays.light_bounce, rays.light_bounce_resolution, rays.path_tracing);
+    // Per pixel on the request (Reconstructing(): the RR row, DLSS not refused, a ray-traced effect on).
+    twattila::light_bounce::SetRayTraced(rays.light_bounce, rays.light_bounce_resolution, rays.path_tracing,
+                                         twattila::rt_scene::RayTracedLightBouncePerPixel(rays.ray_reconstruction));
     twshogun2::ray_tracing::Update(rays);
   }
   reflection_passes = false;

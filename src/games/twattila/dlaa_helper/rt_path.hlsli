@@ -59,7 +59,12 @@ RWTexture2D<float4> nrd_reflection : register(u50);        // out (PATH_NRD, the
 #include "./rt_reuse_bits.h"  // RT_RESERVOIR_COMPACT; reuse_tests' bits (RENODX_TW_REUSE_*, rt_d3d12.hpp)
 // RT_RESERVOIR_COMPACT (G4): the position's bits, f16 sqrt(W) (W past f16's 65504 kept) | M; the light RGB9E5, its
 // normal | the texel's (8 + 8 octahedral, SNORM). A non-finite light or W is stored empty (W 0, M 0), never as a bright
-// or huge sample. rec_scan finds such values in a play of the 32-byte layout, where they reach the bounce.
+// or huge sample. rec_scan finds such values in a play of the 32-byte layout, where they reach the bounce. M: samples.w
+// >> 16 (G4), data.y >> 16 (32-byte): M its low 10 bits, the age the top 6 (the mode's Basic twins write it: RESERVOIR_AGE;
+// every other build stores M <= 20 x 16 + 16 = 336 (GI) or 20 + 1 (Own ReSTIR) with age 0, so its mask is exact there).
+// Every load masks M (coord 12-11, Option B): the hybrid's first frame after the mode reads the mode's M, not M | age
+// << 10. CONTROL_RESERVOIR_M_UNMASKED (tests): the load before the mask, the hybrid's byte proof (its headers == the
+// parent's). ReflectReservoirTexel's early return writes only that texture.
 #if RT_RESERVOIR_COMPACT
 typedef uint4 ReservoirPoint;
 typedef uint2 ReservoirData;
@@ -119,6 +124,10 @@ static const uint PATH_KEEP_LIGHT = 524288u;  // the learned lighting kept (the 
 static const uint PATH_KEEP_CUBE = 1073741824u;  // with it: its shade from the game's cube (KeptShade)
 static const uint PATH_REFLECT_REUSE = 4194304u;  // the reflections resample ReSTIR GI's reservoirs (PATH_REUSE_PARITY: its set)
 static const float REFLECT_REUSE_ALPHA = 0.09f;  // the lobes broad enough for the bounce's samples to land in
+// The reservoir's weight in those lobes, the rays' 1 - it: RTXDI GI's final MIS at its kMISRoughness 0.3 (alpha 0.09), where
+// the roughened BRDF is the true one, the initial sample's weight (1/2)^3 (RTXDI b67f61c FullSample GI/FinalShading.hlsl
+// :30-42, :102-109).
+static const float REFLECT_REUSE_SHARE = 0.875f;
 static const uint PATH_REFLECT_OWN = 8388608u;          // Own ReSTIR: the reflections' own reservoirs
 static const uint PATH_REFLECT_OWN_HISTORY = 16777216u; // last frame's are last frame's
 static const uint PATH_REFLECT_PARITY = 33554432u;      // this frame's set: 1 (else 0)
@@ -135,22 +144,27 @@ static const float REFLECT_RADIUS = 12.f;  // half-resolution texels at roughnes
 static const float REFLECT_SHIFT = 1.f;    // a neighbour at most this x alpha x its sample's distance away
 static const float REUSE_HISTORY = 20.f;      // last frame's samples at most this many times this frame's
 static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this many times one ray's (kajiya's RESTIR_RESERVOIR_W_CLAMP; the bounce's: W x cos / pi)
-// X08 (fidelity restir_gi_sharc_fog.md G-1) CLOSED = KEEP: the bounce clamps stay (gl_ x08 11-28, 4K, R 8).
+// X08 (fidelity restir_gi_sharc_fog.md G-1) CLOSED = KEEP: the bounce clamps stay (gl_ x08 11-28, 4K, R 8); not in the
+// unified mode's Basic twins since R-1832 (no W clamp, RTXDI's form with its boiling filter: UNIFIED_BASIC_CLAMP).
 // src: kajiya's RESTIR_RESERVOIR_W_CLAMP (REUSE_W_CLAMP's own line). Clamp off gives non-finite texels (235-289 a
 // replicate) and +6267 % bounce luminance (0.479 -> 30.52).
 // guard inert: Own ReSTIR's merge clamp (ReflectPixel) is NOT GATED: it cut nothing in the 4K job (reflection A/B
 // +0.000000 +- 0.000049, A/A 0.007; harness only).
-// Builds of their own (never in build.ps1; a lab stem swap): REUSE_W_CLAMP_OFF the clamp off (the history's ClampWeight, PathTraceTexel, and Own
-// ReSTIR's merge ratio, ReflectPixel; the spatial one is off already, REUSE_TEST_SPATIAL_CLAMP's), REUSE_CLAMP_TRACE a
-// one-frame trace of where it cuts: the bounce's w = 1 the history's clamp cut this texel's W, + 2 the spatial one would
-// have (its distance from the camera's place; ReuseTexel), specular_meta's x = 1 where Own ReSTIR clamped a merge (0
-// else; its open share's place). The bounce's other parts and every other output as without it.
+// Builds of their own (never in build.ps1; a lab stem swap): REUSE_W_CLAMP_OFF the clamp off (the history's
+// ClampWeight, PathTraceTexel, and Own ReSTIR's merge ratio, ReflectPixel; the spatial one is off already,
+// REUSE_TEST_SPATIAL_CLAMP's), REUSE_CLAMP_TRACE a one-frame trace of where it cuts: the bounce's w = 1 the history's
+// clamp cut this texel's W, + 2 the spatial one would have (its distance from the camera's place; ReuseTexel),
+// specular_meta's x = 1 where Own ReSTIR clamped a merge (0 else; its open share's place). The bounce's other parts and
+// every other output as without it.
 // W3 part 2's lab stems, the same way (each writes the bounce's w alone; one of these trace stems a build):
 // REUSE_HISTORY_TRACE the bounce's w = 1 where SeenLastFrame accepted the texel's history (PATH_REUSE_HISTORY on), 0
 // else (PathTraceTexel; ReuseTexel reads it into the bounce); NRD_HIT_TRACE the bounce's w = REBLUR's input hit
-// distance (nrd_hit_distance, metres, whichever pass wrote it; rt_nrd_finish.hlsl keeps the bounce's w, so the dumped
-// bounce holds the value REBLUR read). REUSE_VALIDATION_PERIOD (Validate every n-th frame) takes a -D (-D
-// REUSE_VALIDATION_PERIOD=1: every frame).
+// distance (nrd_hit_distance, metres, whichever pass wrote it; with NRD_HIT_CLAMP each ray clamped at REBLUR's
+// normalization, D-25, rt_bounce's too; rt_nrd_finish.hlsl keeps the bounce's w, so the dumped bounce holds the value
+// REBLUR read). NRD_HIT_CLAMP (lab helpers; off by default, ATN 12-04: judged by eye in the game batch first), D-25
+// G2b: PathTraceTexel's REBLUR_PATH_HIT clamps each ray at REBLUR's normalization (rt_bounce.cs_6_5.hlsl's the same);
+// without it (the default) a miss counts the range and hits past the normalization are kept.
+// REUSE_VALIDATION_PERIOD (Validate every n-th frame) takes a -D (-D REUSE_VALIDATION_PERIOD=1: every frame).
 #if (defined(REUSE_CLAMP_TRACE) + defined(REUSE_HISTORY_TRACE) + defined(NRD_HIT_TRACE)) > 1
 #error "REUSE_CLAMP_TRACE, REUSE_HISTORY_TRACE and NRD_HIT_TRACE each write the bounce's w: one a build"
 #endif
@@ -158,21 +172,189 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 #define REUSE_VALIDATION_PERIOD 3u
 #endif
 // The suspects', G1's and Validate's bits (32-4096, 65536 up) are read only in their own builds (REUSE_TESTS: rt_path_tests, rt_reuse_tests; the
-// host takes them while one is set). Balanced ReSTIR Light (RT_PATH_REUSE_BALANCED): G1 Basic in the reuse's own builds
-// (REUSE_BALANCED: rt_reuse*_balanced, the host's choice with the row), G1 Raytraced in their REUSE_BALANCED_RAYTRACED
-// twins (rt_reuse*_balanced_raytraced: RT_PATH_REUSE_BALANCED_RAYTRACED), Validate's kept light read in the paths (the
-// host sets it with the row); the other builds read none (0: the bits' code compiled out, the shipped code to the byte).
+// host takes them while one is set). G1 Basic in every hybrid reuse build since R-1940 (REUSE_SUSPECTS below; the
+// REUSE_BALANCED twins rt_reuse*_balanced compile to the same bytes). Balanced ReSTIR Light (RT_PATH_REUSE_BALANCED):
+// G1 Raytraced in the REUSE_BALANCED_RAYTRACED twins (rt_reuse*_balanced_raytraced: RT_PATH_REUSE_BALANCED_RAYTRACED),
+// Validate's kept light read in the paths (the host sets it with the row); the other builds read none (0: the bits' code
+// compiled out, the shipped code to the byte).
+// R-1812 (fbu3 S1, ATN + coord 12-11: NVIDIA's own default): the unified mode's GI twins correct their bias with RTXDI
+// GI's Basic mode, its default for GI temporal, spatial and spatio-temporal (RTXDI-Library 3.2 Source\ReSTIRGI.cpp
+// :38, :54, :71; RtxdiParameters.h :34, :36: 1 / M "very biased", Basic "MIS-like normalization but assume that every
+// sample is visible"; Pairwise "not supported" for GI, ReSTIRGIParameters.h :39): W = the weights' sum x p_chosen /
+// (target x the sum of p_k M_k), p_k the kept sample's target at technique k's receiver. A technique whose own sample
+// fails the 0.1-10 Jacobian range is dropped (not merged, its M not counted: TemporalResampling.hlsli :151-154, :188;
+// SpatialResampling.hlsli :106-109), and p_k has no Jacobian test (:190, :153): RTXDI's form (fqfx12b M4).
+// ours: p_k is 0 where item 3's footprint cut, run backwards, says k could not deliver the sample. Temporal:
+// PathTraceTexel's B6 form without its ray (GI\TemporalResampling.hlsli :182-210); spatial: ReuseTexel's G1 Basic
+// (GI\SpatialResampling.hlsli :122-180). Under 1 / M the footprint cut was a bias: only the canonical technique
+// delivers a sample inside r0 (weighted M_c / M_total: the contact / corner bounce darker), and the cut dropped the other
+// technique (the light outside r0 higher, each cut restarting the history). So a footprint-cut sample merges with
+// weight 0 and keeps its M (as RTXDI merges a neighbour whose target is 0: no drop, no restart), and Basic's sums count
+// that M only where it could deliver. Raytraced (visibility rays) stays an arm (cost).
+// The rest of RTXDI GI's default set is the mode's too (fqfx12b M1; REUSE_UNIFIED_OURS, an arm, keeps ours): the
+// boiling filter at 0.2 (Source\ReSTIRGI.cpp :42-48; the host runs BoilTexel), history 8 and age 30 (:35-36; the
+// temporal merge, RESERVOIR_AGE), the stored light kept, never relit (TemporalResampling.hlsli :172; the host's
+// REUSE_TEST_VALIDATE_KEEP_LIGHT), and no W clamp (R-1832, below; GI\ has M caps only).
+// Measured (rvfx12o / fqfx12 / fqfx12b, offline model tests\u3_offline.py, % of the bin's light inside r0): the cut's
+// own handling is within 0.8 % (|z| <= 2.8 at 48 seeds; E1': Basic with the cut vs without it, J kept).
+// ClampWeight on Basic's W
+// (kajiya's, the form before R-1832): a sample only the canonical technique can deliver gets W up to (M_c + M_h) / M_c,
+// ~21 one-ray weights at cap 20 (~9 at RTXDI's 8), the clamp allows 10: -2.6..-2.8 % at 100 m, -1.1 % at 300 m.
+// RTXDI's J drop: the no-cut reference reads +3.0 % at the wall (100 m) with the backward J zero, -0.1 % without it.
+// RTXDI FullSample's Jacobian rule in both merges (fqfx12c M4): a shift outside 0.1-10 dropped, a kept one's J clamped
+// to 1/3-3 (Samples\FullSample\Shaders\LightingPasses\RtxdiApplicationBridge\RAB_SpatialHelpers.hlsli :37-47; the
+// library lets the bridge clamp it, GI\SpatialResampling.hlsli :103-105). The non-Basic twins and the hybrid keep the
+// range alone. Permutation sampling under Ray Reconstruction (PATH_PERMUTE, rt_d3d12.hpp) follows NVIDIA's DLSS-RR
+// Integration Guide 310.9.16 section 3.5 ("Randomize the temporal reuse step"), not RTXDI GI's library default (off,
+// Source\ReSTIRGI.cpp :34): the guide is written for the denoiser in use; without RR the mode has RTXDI's off. Its 2 x 2
+// XOR form is [OURS] (at the history's load below).
+// [OURS] kept, none of them in RTXDI GI's defaults (fqfx12c S3), each with its reason:
+//  - the footprint cut: U3 item 3 (P26's ray-footprint criterion), this block;
+//  - Validate's cuts and its invalidity cap: the history's sample re-traced every REUSE_VALIDATION_PERIOD frames, so
+//    a moved occluder ends a history (kajiya's); RTXDI GI has no validation pass;
+//  - one reprojected history texel, no fallback search (ReSTIRGI.cpp :33; GI\TemporalResampling.hlsli :69-133 tries 5
+//    taps): under RR the texel is the permutation's partner, a search would pick around it; no A / B yet (Q-U3);
+//  - normal 0.8 temporal / 0.9 spatial vs 0.6 (ReSTIRGI.cpp :37, :56) and 5 neighbours within 12 bounce texels vs 2
+//    within 32 pixels (:53, :57): the hybrid's tests, kept so the mode's A / B against it isolates the estimator; no
+//    A / B against RTXDI's yet (Q-U3);
+//  - the spatial result is not fed back as the next frame's history (ReSTIRGI.cpp :207-213 feeds it): the temporal
+//    store is the history and the spatial pass writes the bounce only (the hybrid's, one reservoir store a frame);
+//    no A / B yet (Q-U3).
+// R-1849 (ATN 12-11 16:09): the four's official forms as control defines, each measured against ours (K-U3 / NF
+// picture, noise, NS cost; bars fx12_1211\STATE.md 'R-1849'); the official form becomes the default unless ours
+// measures better beyond A / A. The mode's twins only (undefined in every other build, so its bytes stay); off, every
+// twin's bytes are the parent's. [REF] each, its deviations named at its code:
+//  1 UNIFIED_RTXDI_TEMPORAL_SEARCH: RTXDI GI's temporal search, 5 taps and the fallback (GI\TemporalResampling.hlsli
+//    :57-133; Source\ReSTIRGI.cpp :33 enableFallbackSampling).
+//  2 UNIFIED_RTXDI_THRESHOLDS: normal 0.6 temporal and spatial, 2 neighbours within 32 pixels (Source\ReSTIRGI.cpp :37,
+//    :53, :56, :57; the depth threshold 0.1 is ours already, :31, :55).
+//  3 UNIFIED_RTXDI_SPATIAL_FEEDBACK: the spatial result is the next frame's history (Source\ReSTIRGI.cpp :200-213,
+//    TemporalAndSpatial: temporal 1 -> 0, spatial 0 -> 1, the next temporal reads 1): fixed roles, the temporal pass
+//    (and the boiling filter) writes set 0, the spatial pass reads it and stores its result in set 1.
+//  4 UNIFIED_RTXDI_PERMUTATION: RTXDI_ApplyPermutationSampling (Utils\ReservoirAddressing.hlsli :50-59), its number
+//    JenkinsHash(frame) (Source\ReSTIRGI.cpp :151, :164).
+#if !defined(UNIFIED_PT) || defined(REUSE_RTXDI)
+#undef UNIFIED_RTXDI_TEMPORAL_SEARCH
+#undef UNIFIED_RTXDI_THRESHOLDS
+#undef UNIFIED_RTXDI_SPATIAL_FEEDBACK
+#undef UNIFIED_RTXDI_PERMUTATION
+#endif
+#if (defined(UNIFIED_RTXDI_TEMPORAL_SEARCH) || defined(UNIFIED_RTXDI_PERMUTATION)) \
+    && (defined(CONTROL_DUAL_MOTION_UNTESTED) || defined(CONTROL_HISTORY_NO_DEPTH))
+#error "R-1849 arms 1 / 4 take the history's tests as RTXDI does: not with the untested-history controls"
+#endif
+#if defined(UNIFIED_RTXDI_SPATIAL_FEEDBACK)
+// Arm 3's roles. A recording's load (RestoreResources) zeroes set 1, the arm's history: a loaded state starts without one.
+#define RESERVOIR_OUT 0u
+#define RESERVOIR_HISTORY 1u
+#else
+#define RESERVOIR_OUT set                // the temporal pass's output, the spatial pass's input
+#define RESERVOIR_HISTORY (1u - set)     // last frame's output, the temporal pass's input
+#endif
+#if defined(UNIFIED_RTXDI_THRESHOLDS)
+static const float HISTORY_NORMAL_MIN = 0.6f;
+static const float NEIGHBOUR_NORMAL_MIN = 0.6f;
+#else
+#define HISTORY_NORMAL_MIN 0.8f
+#define NEIGHBOUR_NORMAL_MIN 0.9f
+#endif
+#if defined(UNIFIED_RTXDI_TEMPORAL_SEARCH) || defined(UNIFIED_RTXDI_PERMUTATION)
+#include "Rtxdi/RtxdiParameters.h"
+#include "Rtxdi/Utils/Math.hlsli"
+#include "Rtxdi/Utils/ReservoirAddressing.hlsli"
+#endif
+// Not in CONTROL_FOOTPRINT_OFF (the parent's twin bytes; but the host runs RTXDI GI's set, boiling filter and kept
+// light, in every mode build: such a build reads the parent only with RENODX_TW_UNIFIED_OURS=1, the smoke's F1) nor
+// in the colour-weight lab arms (UNIFIED_CW_V / _0: today's, 1 / M over the shares) nor in the temporal controls
+// (CONTROL_TEMPORAL_U58: their reservoirs keep the parent's form, rvfx12o S4).
+// MUTANT_FOOTPRINT_ONE_OVER_M: the form before R-1812 (cut = dropped, 1 / M), which must read darker inside r0
+// (fx12_1211 tests\u3_offline.py's energy rows). CONTROL_BASIC_NO_FOOTPRINT (tests, fqfx12 S3): Basic kept, the cut's
+// lines out (CONTROL_FOOTPRINT_OFF alone also falls back to 1 / M: two changes), the cut's own A / B under the mode's
+// estimator. CONTROL_UNIFIED_GI_BASIC_DROP (tests): RTXDI GI's shift handling, the mode's default 0505450cd..d92aa069b
+// (a neighbour or history whose own J leaves 0.1-10 dropped with its M, a kept J clamped to 1/3-3, p_k without J);
+// with it, LAB_JACOBIAN_UNCLAMPED (tests, fqfx12d M2 item 4) keeps the 0.1-10 rule and takes the 1/3-3 clamp out.
+// LAB_JACOBIAN_KEPT (R-1817's arm, its two changes) was removed: the default below has them (a -D of it is a no-op).
+#if defined(CONTROL_BASIC_NO_FOOTPRINT)
+#define CONTROL_FOOTPRINT_OFF
+#endif
+#if defined(UNIFIED_PT) && (!defined(CONTROL_FOOTPRINT_OFF) || defined(CONTROL_BASIC_NO_FOOTPRINT)) \
+    && !defined(MUTANT_FOOTPRINT_ONE_OVER_M) && !defined(UNIFIED_CW_V) && !defined(UNIFIED_CW_0) \
+    && !defined(CONTROL_TEMPORAL_U58)
+#define UNIFIED_BIAS_BASIC
+// RTXDI GI's maxReservoirAge (Source\ReSTIRGI.cpp :36; GI\TemporalResampling.hlsli :162-165: a history whose sample is
+// older is dropped; GI\Reservoir.hlsli :79, :230: the age stored and taken with the sample). M and the age share M's
+// 16 bits (M <= 1023: at most 20 x 16 + 16 = 336 in any arm, 8 x 16 + 16 in the default; age <= 63) in both layouts.
+#define RESERVOIR_AGE
+static const uint REUSE_MAX_AGE = 30u;
+#endif
+// RTXDI ReSTIR PT's shift handling in the mode's Basic merges (ATN 12-11 19:2x): every neighbour and history found is
+// merged, its weight x its J, its M counted (PT\SpatialResampling.hlsli :199, :216-220; PT\TemporalResampling.hlsli
+// :311-313), and p_k is the target at that receiver x the inverse shift's J (:261, :277, :284; :343-359), 0 where the
+// shift is not invertible (PT\HybridShift.hlsli :144-232 ValidateInvertibilityCondition; ours: FootprintCut, the paper's /
+// Falcor's test, cited at FootprintFails; RTXDI's Footprint constants a later measured arm, coord 12-11 20:0x) or its J
+// is not finite (:105-108; ReuseJacobian's denominator 0 gives J 0 here, as RTXDI's unfloored division and isinf test,
+// Utils\Math.hlsli :162-165), and 0 too where the reconnection is not visible (PT's EvaluateReconnection: the spatial
+// forward and inverse shifts, SpatialResampling.hlsli :157-160, the temporal inverse one, TemporalResampling.hlsli :353;
+// UNIFIED_PT_VISIBILITY; PT's temporal forward ray is optional and off by default, Source\ReSTIRPT.cpp :74-90: none).
+// No 0.1-10 range and no 1/3-3 clamp (both RTXDI GI FullSample's, RAB_SpatialHelpers.hlsli :37-47). [OURS:
+// `!(J > 0 && J < 1e30)` for PT's isinf / isnan: also takes a finite J of 1e30 or more to 0 (PT keeps it), no case met
+// with the denominator unfloored.] CONTROL_UNIFIED_PT_NO_VIS (a measured arm): no visibility ray in the shifts, 122c3657d's
+// default but for the denominator rule.
+#if defined(UNIFIED_BIAS_BASIC) && !defined(CONTROL_UNIFIED_GI_BASIC_DROP)
+#define UNIFIED_PT_SHIFT
+#if !defined(CONTROL_UNIFIED_PT_NO_VIS)
+#define UNIFIED_PT_VISIBILITY
+#endif
+#endif
+// R-1832 (ATN 12-11: "RTXDI's way probably but you can measure kajiya clamp too"; fqfx12 M1 (c), nvidia_check_brief
+// point 6): the mode's temporal W clamp under Basic, one define. 0 (the default): none, RTXDI GI Basic's own form (no W
+// clamp; its guard is the boiling filter, Source\ReSTIRGI.cpp :42-48, on in the mode), with the product guard. 1 (a
+// measured arm): the form before 12-11, ClampWeight on Basic's W. ours: kajiya's clamp (RESTIR_RESERVOIR_W_CLAMP; its own
+// note, rtdgi_restir_settings.hlsl :4: "causes darkening in corners") sits on kajiya's 1 / M W, not on a
+// Basic-normalised one; X08's KEEP was measured on 1 / M. 2 (fqfx12 S1, an arm): the clamp on the 1 / M part only,
+// W = min(sum / (M_total p), limit) x M_total p_chosen / (target M_c + p_h M_h): kajiya's clamp on kajiya's quantity,
+// Basic's factor on top (equal to 0 in the offline model; W stays bounded for Reflection Reuse, which reads it). Tests:
+// -D UNIFIED_BASIC_CLAMP=1 / 2 in a control build's defines. The hybrid and the mode's controls keep ClampWeight (they
+// are not Basic).
+#if !defined(UNIFIED_BASIC_CLAMP)
+#define UNIFIED_BASIC_CLAMP 0
+#endif
+#if UNIFIED_BASIC_CLAMP < 0 || UNIFIED_BASIC_CLAMP > 2
+#error "UNIFIED_BASIC_CLAMP: 0 (none, the default), 1 (kajiya's ClampWeight) or 2 (its 1 / M part)"
+#endif
 #if defined(REUSE_TESTS)
 #define REUSE_SUSPECTS reuse_tests
+#elif defined(UNIFIED_PT_VISIBILITY) && defined(REUSE)
+// ReSTIR PT's spatial shifts trace the reconnection both ways (PT\SpatialResampling.hlsli :157-160), in every Basic twin
+// of the mode: the forward one as REUSE_TEST_NEIGHBOUR_VISIBILITY's ray, the inverse one (p_k) as RTXDI GI Raytraced's.
+#define REUSE_SUSPECTS (REUSE_BIAS_BASIC | REUSE_BIAS_RAYTRACED | REUSE_TEST_NEIGHBOUR_VISIBILITY)
 #elif defined(REUSE_BALANCED_RAYTRACED)
 #define REUSE_SUSPECTS REUSE_BIAS_RAYTRACED
-#elif defined(REUSE_BALANCED)
+#elif defined(REUSE_BALANCED) || (defined(REUSE) && (!defined(UNIFIED_PT) || defined(UNIFIED_BIAS_BASIC)))
+// R-1940: the hybrid's spatial merge corrects its bias with RTXDI GI's default, Basic (RTXDI-Library b67f61cd
+// Source\ReSTIRGI.cpp:54; RTXPT 1.9.0 Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:107; no RTXDI FullSample or RTXPT preset
+// changes it), not 1 / M ("very biased", Include\Rtxdi\RtxdiParameters.h:34): the gap to the route reference on valid
+// starts -1.73 % -> -1.02 % (r1940_bisect). Its REUSE_BALANCED twins compile to these bytes; 1 / M stays the reference
+// build's test (RENODX_TW_REUSE_BIAS=0) and the mode's non-Basic controls' (UNIFIED_PT without UNIFIED_BIAS_BASIC: the
+// 0u below).
 #define REUSE_SUSPECTS REUSE_BIAS_BASIC
 #elif defined(REUSE) || defined(REFLECT_RESERVOIR)
 #define REUSE_SUSPECTS 0u
 #else
 #define REUSE_SUSPECTS (reuse_tests & REUSE_TEST_VALIDATE_KEEP_LIGHT)
 #endif
+// gi_route_1208 (w8pt_1208, ATN Q50 (c)): new routes behind their own defines, today's route the default until each is
+// proven (then the default, today's a CONTROL_* define): PATH_SHORT_RANGE=<m> (R-575 (b), a path's first vertex, with
+// Validate's rule; 0.3 = CONTACT_RANGE). Since 12-09 it and R-117 (b)'s tail ray are also a request's own choice in the
+// test-rows builds (PATH_TEST_ROWS, build.ps1's *_rows twins, made on the first request that asks): Short Ray Light Fix
+// (LIGHTS_SHORT_RANGE, at CONTACT_RANGE) and Sky Light at Path End (LIGHTS_TAIL_SKY); every other build keeps hab's code
+// there, so its DXIL stays hab's (nrdlook_1209's gate: the runtime test cost 5.8 %). R-103 (b)'s PATH_SKY_REVALIDATE was
+// dropped (ATN 12-08). R-1815 (d_r1815_1216.md rev 2 (a)) ends PathRadiance's paths the official way and removed R-117
+// (b)'s lab define PATH_TAIL_SKY with its arms LAB_TAIL_OPEN and MUTANT_TAIL_COIN. Lab arms and controls (tests only):
+// CONTROL_PATH_TAIL_KEPT (hab's path end: every build's DXIL hab's), MUTANT_TAIL_X3 (R-1815's must-fail: hab's tail x 3,
+// no segment), LAB_PATH_END_NO_SEGMENT (N0: the last surface's own sun and lights, no segment), MUTANT_SHORT_NO_DIRECT
+// (C4: a continued short hit drops its own sun and lights), LAB_SHORT_NO_VALIDATE_RULE (JN / C8: R-575 (b) without
+// Validate's rule).
 // The fidelity fixes' controls (11-26 wave 3; -D in a build of its own: a lab stem swap, the WARP tests, or a whole control
 // helper from build.ps1 with RENODX_TW_CONTROL_DEFINES, which it announces; one build A / B against the shipped one,
 // never a player's): CONTROL_TARGET_PAST_RANGE (X02, ReuseTarget), CONTROL_HISTORY_NO_DEPTH
@@ -183,9 +365,30 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // StoredHalf; rt_trace.cs_6_5.hlsl's too), CONTROL_NRD_CHOSEN_HIT (X23), CONTROL_N_DOT_V_CLAMP (X48, ViewFacingNormal),
 // CONTROL_SURFACE_CUT_OUTS_CULLED (X10, rt_scene.hlsli TraceSurface and PathRadiance's sky test),
 // CONTROL_VISIBILITY_ALPHA_TESTED (X09, rt_scene.hlsli SURFACE_OCCLUDED's callers here), CONTROL_SURFACE_LEAVES_CULLED
-// (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their micromaps too);
+// (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their micromaps too),
+// CONTROL_TRACE_NEAREST_65TH (Q5 row 7 (4), rt_scene.hlsli TRACE_NEAREST_PASSED: rt_trace's sun rays commit the 65th
+// candidate as before), CONTROL_SUN_TURN_GRADIENT (X20, rt_trace.cs_6_5.hlsl: the sun spots' turn as gradient noise
+// under RR too); lab arm AO_TURN_WHITE (rt_trace's AO turn as white noise under RR, G6);
+// CONTROL_SER_FIRST_HINT (X13, PathRadiance), CONTROL_LAMP_FLOOR_UNLIT (LAMP 1 MM RULE, ReuseTexel),
+// CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel), CONTROL_PATH_ONE_UNSEEN_HELD / CONTROL_PATH_ONE_TEXEL_HELD
+// (D-2, UNSEEN_IN_GROUP / TEXEL_READ_AGAIN; both: today's bytes); tests only, D-2's mutants that must change the
+// picture: MUTANT_D2_SLOT (PathRadiance), MUTANT_D2_ORIGIN / MUTANT_D2_POSITION (PathTraceTexel);
+// CONTROL_CACHE_FIRST_EMPTY (D-18: CacheFind's empty-slot exit, CacheClaim without its find,
+// rt_cache_fill.cs_6_5.hlsl's find-then-claim; today's bytes); D-18's lab overrides (control builds only):
+// CACHE_LIFETIME_FRAMES=<n> (CACHE_LIFETIME), CACHE_PROBES=<n> (the window), CACHE_FIND_UNROLLED (CacheFindKey's
+// unrolled select, T4's trial);
 // REUSE_W_CLAMP_OFF / REUSE_CLAMP_TRACE (X08, at REUSE_W_CLAMP). X01's and X06's are bits (rt_reuse_bits.h).
-#if defined(REUSE_NEAR)
+#if defined(UNIFIED_RTXDI_THRESHOLDS)
+// R-1849 arm 2: RTXDI GI's 2 neighbours within 32 pixels (Source\ReSTIRGI.cpp :53, :57), our texels a bounce_scale's
+// pixels. Ours kept: the random disk (RTXDI: its neighbour offset buffer, GI\SpatialResampling.hlsli :24-28, :59-65),
+// a neighbour off the screen skipped (RTXDI clamps it in, :66), the depth test against this texel's depth (RTXDI's
+// against the larger, Utils\Math.hlsli :27-31).
+static const uint REUSE_NEIGHBOURS = 2u;
+#define REUSE_RADIUS (32.f / (float)bounce_scale)
+#if defined(REUSE_COMPATIBLE)
+static const uint COMPATIBLE_CANDIDATES = 8u;
+#endif
+#elif defined(REUSE_NEAR)
 // Near ReSTIR Reuse (only its rt_reuse_near build): three neighbours within half the reach (Lean Reuse's test with these
 // scored better, its pass about half the cost).
 static const uint REUSE_NEIGHBOURS = 3u;
@@ -203,15 +406,26 @@ static const float REUSE_RADIUS = 12.f;       // bounce texels
 #endif
 
 static const uint CACHE_ENTRIES = 1u << 20;
-static const uint CACHE_PROBES = 8u;
+#if !defined(CACHE_PROBES)
+static const uint CACHE_PROBES = 8u;  // [OURS (existing): SHaRC's window is 16, HashGridTypes.h:14]
+#endif
 static const float CACHE_CELL = 0.25f;
 static const float CACHE_LEVEL_DISTANCE = 10.f;
 static const uint CACHE_LEVELS = 8u;
 static const float CACHE_SCALE = 256.f;
 static const float CACHE_MAX = 1024.f;
 static const float CACHE_BLEND = 0.2f;
+#if defined(CACHE_LIFETIME_FRAMES)
+static const float CACHE_LIFETIME = CACHE_LIFETIME_FRAMES;
+#else
 static const float CACHE_LIFETIME = 1800.f;
+#endif
+#if defined(CONTROL_CACHE_NO_RELEARN)
+// R-963's control (lab only): no path leaves the cache out.
+static const float CACHE_RELEARN = 0.f;
+#else
 static const float CACHE_RELEARN = 0.125f;  // the share of the paths that leaves the cache out (PathRadiance)
+#endif
 static const float LIGHT_FIT_X = 4096.f;
 static const float LIGHT_FIT_Y = 64.f;
 static const float LIGHT_FIT_MAX_Y = 16.f;
@@ -263,9 +477,39 @@ void CacheCell(float3 world, float3 normal, out uint slot, out uint key) {
   key = CacheHash(value.yzwx + 0x9E3779B9u) | 1u;
 }
 
+#if !defined(CONTROL_CACHE_FIRST_EMPTY)
+// D-18 (plan_1117\designs\d18_pt_determinism.md 3.2): the entry of `key` in its window [slot, slot + CACHE_PROBES):
+// the first match in probe order, read past empty slots, so a slot the resolve freed never hides a key behind it (a
+// hidden key was claimed again: ~0.5 % of the cells lived twice in game states, their places by the exchanges' order).
+// False: entry is the window's last slot (no caller reads it). [OFFICIAL: SHaRC 1.8.3 HashGridCommon.h:289-313, Find:
+// `[loop]`, the first match, HASH_GRID_LIMIT_EMPTY_SLOTS 0 by default, :97-98.] CACHE_FIND_UNROLLED (T4's trial, not
+// shipped): the window's keys loaded at once, downward so the lowest match wins [OURS: one memory latency on a miss
+// for up to 8 live registers; ships only if T4 finds it faster with regs/t not above base].
+bool CacheFindKey(uint slot, uint key, out uint entry) {
+#if defined(CACHE_FIND_UNROLLED)
+  uint match = CACHE_PROBES;
+  [unroll]
+  for (int probe = (int)CACHE_PROBES - 1; probe >= 0; --probe) {
+    if (cache_keys[(slot + (uint)probe) & (CACHE_ENTRIES - 1u)] == key) match = (uint)probe;
+  }
+  entry = (slot + min(match, CACHE_PROBES - 1u)) & (CACHE_ENTRIES - 1u);
+  return match < CACHE_PROBES;
+#else
+  entry = 0u;
+  [loop]
+  for (uint probe = 0u; probe < CACHE_PROBES; ++probe) {
+    entry = (slot + probe) & (CACHE_ENTRIES - 1u);
+    if (cache_keys[entry] == key) return true;
+  }
+  return false;
+#endif
+}
+#endif
+
 bool CacheFind(float3 world, float3 normal, out uint entry) {
   uint slot, key;
   CacheCell(world, normal, slot, key);
+#if defined(CONTROL_CACHE_FIRST_EMPTY)
   entry = 0u;
   [loop]
   for (uint probe = 0u; probe < CACHE_PROBES; ++probe) {
@@ -275,11 +519,21 @@ bool CacheFind(float3 world, float3 normal, out uint entry) {
     if (found == key) return true;
   }
   return false;
+#else
+  return CacheFindKey(slot, key, entry);
+#endif
 }
 
+// A cell's entry, found first [OURS: SHaRC's Insert, HashGridCommon.h:268-287, has no find first; the find makes the
+// claim order-independent across dispatches: a kept key is found before any exchange], else claimed by today's
+// in-order exchanges (0 -> key; within a dispatch slots only go from 0 to a key, so every claimer of a key meets the
+// same first slot).
 bool CacheClaim(float3 world, float3 normal, out uint entry) {
   uint slot, key;
   CacheCell(world, normal, slot, key);
+#if !defined(CONTROL_CACHE_FIRST_EMPTY)
+  if (CacheFindKey(slot, key, entry)) return true;
+#endif
   entry = 0u;
   [loop]
   for (uint probe = 0u; probe < CACHE_PROBES; ++probe) {
@@ -450,7 +704,7 @@ float3 LocalLight(float3 surface, float3 normal, float u) {
       u = saturate((u - odds) / max(1.f - odds, 1e-6f));
     }
   }
-  if (picked_weight <= 0.f || Occluded(surface, picked_direction, picked_distance - min(LIGHT_CLEARANCE, 0.5f * picked_distance), NO_GRASS_SMOKE)) {
+  if (picked_weight <= 0.f || OCCLUDED_KIND_A(surface, picked_direction, picked_distance - min(LIGHT_CLEARANCE, 0.5f * picked_distance), NO_GRASS_SMOKE)) {
     return 0.f;
   }
   return picked * (total / picked_weight);
@@ -465,7 +719,7 @@ float3 SunLit(float3 surface, float3 behind, float3 normal, float3 albedo, float
   const float sun_share = (n_dot_l > 0.f) ? n_dot_l : (-n_dot_l * transmittance);
   if (toward_sun.w == 0.f || sun_share <= 0.f || light_kept[1].w <= 0.f) return 0.f;
   if (visibility >= 0.f) return albedo * light_kept[1].rgb * (sun_share * visibility);
-  if (Occluded((n_dot_l > 0.f) ? surface : behind, toward_sun.xyz, 1.0e4f, NO_GRASS_SMOKE)) return 0.f;
+  if (OCCLUDED_KIND_A((n_dot_l > 0.f) ? surface : behind, toward_sun.xyz, 1.0e4f, NO_GRASS_SMOKE)) return 0.f;
   return albedo * light_kept[1].rgb * sun_share;
 }
 
@@ -531,7 +785,7 @@ float3 TorchLight(float3 surface, float3 normal, uint4 seed) {
       }
     }
     RTXDI_FinalizeResampling(kept, 1.f, 1.f);
-    if (kept.weightSum <= 0.f || Occluded(surface, kept_direction, kept_distance - min(LIGHT_CLEARANCE, 0.5f * kept_distance), NO_GRASS_SMOKE)) {
+    if (kept.weightSum <= 0.f || OCCLUDED_KIND_A(surface, kept_direction, kept_distance - min(LIGHT_CLEARANCE, 0.5f * kept_distance), NO_GRASS_SMOKE)) {
       return 0.f;
     }
     return kept_light * kept.weightSum;
@@ -624,6 +878,10 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
   const float3 surface = world + normal * SurfaceOffset(distance(world, Camera()));
   float3 light_leaving = SunLit(surface, world, normal, albedo, 0.f, visibility) + albedo * ScreenSky(world, normal);
   if (TORCH_LIGHT_IN_PATHS && (path_flags & PATH_LOCAL_LIGHTS) != 0u) {
+#if defined(SEEN_TORCH_LIGHT)
+    // The reference build's (rt_reference.hlsli RefSeenTorchLight): every light's exact sum, not T1 / T2's draw.
+    return light_leaving + albedo * SEEN_TORCH_LIGHT(surface, normal, light_seed);
+#else
 #if defined(PATH_REGIR)
     // ours: T1 (PT DI step 3, design 4): a screen hit takes rt_lights' torch light at its pixel (that tile's listed
     // lights' LightArriving times rt_lights' kept visibility bits, its own temporal reuse), no ray; probe seen / unseen
@@ -632,6 +890,7 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
     if (traced.a > 0.f) return light_leaving + albedo * traced.rgb;
 #endif
     light_leaving += albedo * TorchLight(surface, normal, light_seed);
+#endif
   }
   return light_leaving;
 }
@@ -677,11 +936,33 @@ bool HitLight(float3 hit, float3 hit_normal, out float3 light_there, bool cached
 #endif
 }
 
-#if defined(REFLECT_ONE_SAMPLE)
+// D-2 (plan_1117\designs\d2_path_one_omm_spills.md): the compute builds of one ray a texel (rt_path_one,
+// rt_path_one_omm, rt_path_sharc_one), not the SER library's (rt_path_ser_one: ray generation shaders have no group
+// memory; its bytes stay). rt_path_one_omm ran at 96 registers a thread and spilled ~1 GB of local memory a frame at
+// 4K (nsl_ 11-30 Nsight), its live state across every ray the path's cold values: the first unseen surface's record
+// (UNSEEN_IN_GROUP) and the texel's surface (TEXEL_READ_AGAIN, PathTraceTexel). [OFFICIAL: NVIDIA, "Best Practices
+// for Using NVIDIA RTX Ray Tracing (Updated)", Inline ray tracing: values set before a query and used after it "may
+// consume additional registers"; RTXPT PathTracerSHaRC.hlsli:41-52 / PathState.hlsli:126-127, state out of the live
+// set into a per-thread slot "touched only where it is actually used"]. Same bits; CONTROL_PATH_ONE_UNSEEN_HELD /
+// CONTROL_PATH_ONE_TEXEL_HELD: today's.
+#if defined(PATH_ONE_SAMPLE) && !defined(PATH_REORDER)
+#define PATH_ONE_COMPUTE
+#endif
+#if defined(REFLECT_ONE_SAMPLE) || (defined(PATH_ONE_COMPUTE) && !defined(CONTROL_PATH_ONE_UNSEEN_HELD))
+#define UNSEEN_IN_GROUP
+#endif
+#if defined(PATH_ONE_COMPUTE) && !defined(CONTROL_PATH_ONE_TEXEL_HELD)
+#define TEXEL_READ_AGAIN
+#endif
+
+#if defined(UNSEEN_IN_GROUP)
 // A path's first surface the screen never saw, for its radiance cache add when the path ends (PathRadiance). The
 // reflections of one sample a pixel keep it in group memory, not in registers across every bounce (Nsight GPU Trace at 4K:
-// 29 -> 36% occupancy). A thread's slot by its pixel (`seed` is ReflectPixel's id; groups of 8 x 8, rt_path.cs_6_5.hlsl).
-// The paths' build gained nothing so (gpu2_'s c3: still 128 registers there): theirs stays in registers.
+// 29 -> 36% occupancy), and since D-2 the paths' compute builds of one ray a texel too (at 128 registers they gained
+// nothing, gpu2_'s c3; at 96 they spill); the general build keeps registers. A thread's slot by its pixel (`seed` is
+// ReflectPixel's or PathTraceTexel's id; groups of 8 x 8, rt_path.cs_6_5.hlsl): its own slot, no barrier. [OURS: +3 KB
+// a group (64 x 48 B) beside the driver's ~5 KB; NVIDIA's caution that group memory "can also set limits to the
+// occupancy" stands, D-2's Nsight gate D2-N decides.]
 struct UnseenSurface {
   float3 position;
   float3 normal;
@@ -702,7 +983,7 @@ static const uint PROBE_UNSEEN = 2u;
 static const uint PROBE_EMITTED = 3u;   // the unseen route's part: the surface's own sun and local lights
 static const uint PROBE_SKY = 4u;       // the sky its path goes on to
 static const uint PROBE_SURFACES = 5u;  // surfaces past it the screen or the cache knew
-static const uint PROBE_DEEPER = 6u;    // surfaces past it nobody knew: their own light, the last one's base colour x shade
+static const uint PROBE_DEEPER = 6u;    // surfaces past it nobody knew: their own light (and hab's tail where kept)
 static const uint PROBE_UNSEEN_NO_CACHE = 7u;
 static const uint PROBE_ESTIMATOR = 8u;
 static const uint PROBE_ESTIMATOR_NO_CACHE = 9u;
@@ -722,9 +1003,19 @@ static const uint PROBE_LIGHTS_ALL = 18u;
 // PathRadiance from the texel's surface along cosine rays: every surface albedo a, emitting a x E (E = 1); no screen,
 // cache, sky, sun, local lights, transmission or contact shade. PROBE_FURNACE at path_bounces (N = path_bounces + 1
 // vertices), PROBE_FURNACE_REFERENCE at PROBE_REFERENCE_BOUNCES (N = 7). In a closed box every path is exactly
-// L_N = E a (1 - a^N) / (1 - a). a = probe_mode's bits 16-23 / 200 (0: 0.5); both kinds stay the highest.
+// L_N = E a (1 - a^N) / (1 - a). a = probe_mode's bits 16-23 / 200 (0: 0.5); both kinds stay the highest but the
+// mode's 21 (below): a hybrid probe build runs 21 as ProbeTexel's furnace (>= 19), so a K job checks the mode entered.
 static const uint PROBE_FURNACE = 19u;
 static const uint PROBE_FURNACE_REFERENCE = 20u;
+#if defined(UNIFIED_PT)
+// K-U3's mode furnace (fx12b_1211, its probe twin rt_path_probe_unified only; ku3b 12-11: k1h judged ProbeTexel's own
+// rays, not the mode): the same furnace (PROBE_FURNACE's paths, N = path_bounces + 1) run by PathTraceTexel itself, its
+// rays into the mode's reservoirs, so the bounce the K stream reads is the mode's GI (with RT_PATH_REUSE: its temporal
+// and spatial reuse, ReuseTexel writing it; ProbeTexel leaves it). Not in the closed form, so the stream turns them off
+// (both kernels read the bits, neither a suspect: the mode stays on): ContactShade (RENODX_TW_REUSE_NO_CONTACT) and
+// Validate (RENODX_TW_REUSE_NO_VALIDATE: HitLight relights from the screen or the cache, not the furnace).
+static const uint PROBE_FURNACE_MODE = 21u;
+#endif
 static const uint PROBE_REFERENCE_BOUNCES = 6u;
 // A furnace path that met nothing left the closed box (u0f_ 12-01, ours: u0a1b_'s k0 smoke lost one path in ~2e7, each
 // a whole tail of the closed form, never at its first ray): left out of the texel's mean, counted in its blue (ProbeTexel;
@@ -762,11 +1053,76 @@ bool ProbeScreen(uint vertex) {
 #define PATH_BOUNCES path_bounces
 #endif
 
+// R-117 (b)'s tail (TAIL_SKY_ASKED): a request's Sky Light at Path End in the test-rows builds, every request with
+// MUTANT_TAIL_X3; R-575 (b)'s short first rays (SHORT_RANGE_ASKED): every request at PATH_SHORT_RANGE's metres in its lab
+// builds, a request's Short Ray Light Fix at CONTACT_RANGE in the test-rows builds.
+#if defined(PATH_TAIL_SKY) || defined(LAB_TAIL_OPEN) || defined(MUTANT_TAIL_COIN)
+#error "R-1815 removed this lab define: use CONTROL_PATH_TAIL_KEPT (hab's path end) or MUTANT_TAIL_X3"
+#endif
+#if defined(MUTANT_TAIL_X3) || defined(PATH_TEST_ROWS)
+float FirstRange();  // below (R-117 (b)'s tail ray); the other builds keep hab's function order, so their DXIL stays hab's
+#define TAIL_OPEN_TIMES * tail_open
+#if defined(PATH_TEST_ROWS) && !defined(MUTANT_TAIL_X3)
+#define TAIL_SKY_ASKED ((lights_in_bounce & LIGHTS_TAIL_SKY) != 0u)
+#else
+#define TAIL_SKY_ASKED true
+#endif
+#else
+#define TAIL_OPEN_TIMES
+#endif
+// R-1815 (d_r1815_1216.md rev 2 (a)): a path's last surface that nothing answers (no screen, own cache or SHaRC) adds its
+// own sun and lights, then one more ray: a miss brings the sky, a hit a known answer, else nothing (PATH_SEGMENT:
+// PATH_VERTICES = PATH_BOUNCES + 1). src: RTXPT 1.9.0 PathTracerHandleHit.hlsli:361-376 (SHaRC asked at the stopping hit,
+// past its voxel diagonal), :396-414 (then clean truncation), PathTracer.hlsli:36-41; SHaRC 1.8.3 Integration.md:143.
+// dev: the segment's sky at MIS weight 1 (our sky has no NEE, escaping rays only). ours (existing): the segment's hit also
+// takes HitLight's routes, as every hit does: the screen's light (no length gate until R-938) and the own cache's (from a
+// cell's size away, SHaRC's rule); the screen holds a seen surface's whole light at no ray, and a surface past
+// bounce_range reads as sky as at every vertex. The controls keep hab's loop bound (the same tokens).
+#if defined(CONTROL_PATH_TAIL_KEPT) || defined(MUTANT_TAIL_X3) || defined(LAB_PATH_END_NO_SEGMENT)
+#define PATH_VERTICES PATH_BOUNCES
+#define RELEARN_VERTEX_AND
+#else
+#define PATH_SEGMENT
+#define PATH_VERTICES (PATH_BOUNCES + 1u)
+// ours: CACHE_RELEARN has no SDK counterpart; a relearned segment hit would end with nothing and train its cell dark,
+// RTXPT's reason for not depositing the stopping vertex (PathTracerSHaRC.hlsli:186-189). So the segment never relearns.
+#define RELEARN_VERTEX_AND vertex <= PATH_BOUNCES &&
+#endif
+#if defined(PATH_SHORT_RANGE) || defined(PATH_TEST_ROWS)
+#define SHORT_GO_ON(value) value,
+#if defined(PATH_SHORT_RANGE)
+#define SHORT_RANGE_ASKED true
+static const float SHORT_RANGE = PATH_SHORT_RANGE;
+#else
+#define SHORT_RANGE_ASKED ((lights_in_bounce & LIGHTS_SHORT_RANGE) != 0u)
+static const float SHORT_RANGE = CONTACT_RANGE;
+#endif
+#else
+#define SHORT_GO_ON(value)
+#endif
+#if defined(SHORT_RANGE_ASKED) || defined(MUTANT_SHORT_NO_DIRECT)
+#define SCREEN_ROUTE_AND screen_route &&
+#else
+#define SCREEN_ROUTE_AND
+#endif
+
+#if defined(NRD_SAMPLER_ARMS)
+// A path vertex's next direction pair, the extra segment's and the tail's alike (rt_nrd_sampler.hlsli): at the first hit of
+// a Light Bounce path (PathTraceTexel's ids, below 16) under REBLUR, the second draw of R-1931's Light Bounce site (design
+// 5.2, 5.5.2, 5.5.3: pbrt's next Get2D, RSsz's second pair); elsewhere today's white pair.
+static float2 PathDirectionPair(uint2 seed, uint path, uint vertex) {
+  const uint dimension = DIM_PATH_DIRECTION + path * 32u + vertex * 2u;
+  return NrdLanePoint(NRD_SITE_BOUNCE, 1u, vertex == 0u && path < 16u && (path_flags & PATH_NRD) != 0u, seed, uint2(bounce_width, bounce_height), path,
+                      max(path_samples, 1u), dimension, float2(Random(uint4(seed, frame, dimension)), Random(uint4(seed, frame, dimension + 1u))));
+}
+#endif
+
 // The light arriving along a ray (`first_distance`: how far its first surface is, 1e30: none; `first_normal` its normal;
 // `sky_calibration`: SkyCalibration's, for the sky it meets first; `path`: its path id, rt_scene.hlsli DIM_*; `may_relearn`:
-// CACHE_RELEARN of its hits leave the cache out).
+// CACHE_RELEARN of its hits leave the cache out; `short_go_on`: with SHORT_RANGE_ASKED a first surface nearer than
+// SHORT_RANGE skips the screen's light, the Light Bounce's paths and the probe's camera rays that stand for them).
 float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_calibration, uint2 seed, uint path, bool may_relearn,
-                    out float first_distance, out float3 first_normal) {
+                    SHORT_GO_ON(bool short_go_on) out float first_distance, out float3 first_normal) {
   first_distance = 1e30f;
   first_normal = 0.f;
   float3 radiance = 0.f;
@@ -774,7 +1130,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
   const float4 shade = float4(KeptShade(), light_kept[1].w);  // w: the sun's light known
   float3 leaving_normal = 0.f;  // past the first vertex: the surface the ray left (its sky's SkyCalibration)
   bool unseen = false;
-#if defined(REFLECT_ONE_SAMPLE)
+#if defined(UNSEEN_IN_GROUP)
   const uint unseen_slot = (seed.y & 7u) * 8u + (seed.x & 7u);
 #else
   float3 unseen_position = 0.f;
@@ -783,7 +1139,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
   float3 radiance_before = 0.f;
 #endif
   [loop]
-  for (uint vertex = 0u; vertex <= PATH_BOUNCES; ++vertex) {
+  for (uint vertex = 0u; vertex <= PATH_VERTICES; ++vertex) {
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
@@ -791,16 +1147,36 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     ray.TMax = (vertex == 0u) ? range : bounce_range;
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-#if defined(PATH_REORDER)
-    // Shader execution reordering (DXR 1.2, rt_path_ser.lib_6_9.hlsl), ours: a 1-bit hint with no HitObject, at a path's
-    // first surface only, before its state grows (RTXPT reorders a HitObject::FromRayQuery hit + hint at every bounce:
-    // PathTracerSample.hlsl:152-154, SERUtils.hlsli:43-52); a miss runs in place. One bit: the surface is off the screen
-    // (the projection alone), so it takes the unseen route (its own sun and lights, the path going on) where an on-screen
-    // hit mostly ends on the screen's light. Every thread keeps its own path: the same light as without it.
+    // Shader execution reordering (DXR 1.2, rt_path_ser.lib_6_9.hlsl) at every surface a path meets (X13): the hit as
+    // a HitObject (HitObject::FromRayQuery of the query that committed it) plus a 1-bit hint; a miss runs in place. The
+    // bit: the surface is off the screen (the projection alone), so it takes the unseen route (its own sun and lights,
+    // the path going on) where an on-screen hit mostly ends on the screen's light. Every thread keeps its own path: the
+    // same light as without it.
+    // src: RTXPT PathTracerSample.hlsl:152-154 (MaybeReorderThread(hit, hint, 1) at every bounce, a miss shaded inline
+    // before it) and SERUtils.hlsli:43-52 (FromRayQuery); hlsl-specs 0027 "HitObject::FromRayQuery",
+    // "MaybeReorderThread with HitObject and coherence hint". No code copied. src: this repo's
+    // talesofarise/rt_path.hlsli:40-48 and :101 (REORDER: FromRayQuery + MaybeReorderThread(hit, hint, 4) at a
+    // path's first hit, the hint from its instance).
+    // dev: RTXPT sets the hit group's shader table index (its materials' closest-hit records); ours has no hit group
+    // records, and a HitObject from a RayQuery with none set needs no valid record (0027 "MaybeReorderThread with
+    // HitObject"), so the sort is the hit's own (implementation-defined); the hint is ours, the unseen route's branch.
+    // CONTROL_SER_FIRST_HINT: the hint alone at a path's first surface, no HitObject (before X13).
+#if defined(PATH_REORDER) && defined(CONTROL_SER_FIRST_HINT)
     if (vertex == 0u && hit) {
       const float4 clip = ClipOf(origin + direction * query.CommittedRayT(), view_projection);
       const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
       dx::MaybeReorderThread((clip.w <= 0.f || any(uv < 0.f) || any(uv >= 1.f)) ? 1u : 0u, 1u);
+    }
+#elif defined(PATH_REORDER)
+    if (hit) {
+      const float4 clip = ClipOf(origin + direction * query.CommittedRayT(), view_projection);
+      const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+#if defined(SURFACE_HIT_OBJECT)
+      const dx::HitObject hit_object = query_object;  // rt_scene.hlsli TRACE_SURFACE's (TraceSurface's out)
+#else
+      const dx::HitObject hit_object = dx::HitObject::FromRayQuery(query);  // TRACE_SURFACE's RayQuery itself
+#endif
+      dx::MaybeReorderThread(hit_object, (clip.w <= 0.f || any(uv < 0.f) || any(uv >= 1.f)) ? 1u : 0u, 1u);
     }
 #endif
     if (!hit) {
@@ -816,7 +1192,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       // TRACE_SURFACE culls them, and its sky test for the pixel itself stays with it (asked of every ray that escapes, the
       // bounce and the reflections cost 7 to 8% more, 4K harness). Past it calibrated at the surface the ray left, as the
       // first ray's at its start and the screen's open sky (OpenSky): uncalibrated, Kept Cube's sky left the off-screen hits'
-      // light 2.2% dark on box faces (reference suite step 2, contact_sky).
+      // light 2.2% dark on box faces (reference suite step 2, contact_sky). Its grass ray keeps Occluded's cap beside
+      // OCCLUDED_KIND_A (GRASS_STILL: the grass windows the cap exists for, as the trace pass's AO keeps it, D-3 1.2).
       if (vertex > 0u) {
         const float3 sky_there = throughput * SkyLight(direction, shade.rgb) * SkyCalibration(leaving_normal);
         radiance += sky_there;
@@ -841,13 +1218,23 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // kept them until it was dropped, as only a path that found no light there adds to it. The light from out of sight never
     // followed a change, the count of bounces among them (ATN: Bounces showed nothing). Not the reflections': a mirror's one
     // ray a frame, no history, no filter, showed each re-rolled hit as a warm dot jumping about a paused picture (ATN: water).
-    const bool relearn = may_relearn && Random(uint4(seed, frame, DIM_PATH_RELEARN + path * 32u + vertex * 2u)) < CACHE_RELEARN;
+    const bool relearn = may_relearn && RELEARN_VERTEX_AND Random(uint4(seed, frame, DIM_PATH_RELEARN + path * 32u + vertex * 2u)) < CACHE_RELEARN;
     // No cached answer for a ray shorter than its cell (as SHaRC's): the cell may be the ray's own start's.
     // The Light Bounce's paths (`may_relearn`): a first surface the screen answers keeps its normal too. Without it ReSTIR GI
     // moved such a sample with a Jacobian of 1 and without ContactShade's re-scale, as if it were the sky (PT DI step 2's
     // reference suite, G0). The reflections' keep none (their Validate asks the screen alone of them).
     if (vertex == 0u && may_relearn) first_normal = normal;
-    if (PROBE_SCREEN(vertex) && HitLight(position, normal, light_there, PROBE_CACHE() && !relearn && query.CommittedRayT() >= CacheCellSize(position))) {
+    // R-575 (b) (gi_route_1208.md 3.2): a first surface nearer than SHORT_RANGE skips the screen's light, which lacks
+    // that face's own bounce (at a concave junction mostly the receiver's), and takes the unseen route: its own sun and
+    // lights, the path going on. src: NVIDIA SHaRC docs Integration.md:143 (no cached answer for a segment shorter than
+    // its voxel), RTXPT PathTracerSHaRC.hlsli:272-276, Mueller et al. 2021 (NRC) sec. 3.4, Fig. 12; ours: the screen
+    // route under that rule, the threshold ContactShade's CONTACT_RANGE (where reference round 2 put part of the gap).
+#if defined(SHORT_RANGE_ASKED)
+    const bool screen_route = !(SHORT_RANGE_ASKED && short_go_on && vertex == 0u && query.CommittedRayT() < SHORT_RANGE);
+#elif defined(MUTANT_SHORT_NO_DIRECT)
+    const bool screen_route = true;
+#endif
+    if (SCREEN_ROUTE_AND PROBE_SCREEN(vertex) && HitLight(position, normal, light_there, PROBE_CACHE() && !relearn && query.CommittedRayT() >= CacheCellSize(position))) {
       radiance += throughput * light_there;
 #if defined(PATH_PROBE)
       if (vertex == 0u) {
@@ -868,7 +1255,16 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       break;
     }
 #endif
+#if defined(PATH_SEGMENT)
+    // The extra segment's hit: SHaRC's answer above (RTXPT's), the screen's or the own cache's (ours, existing: HitLight's
+    // routes at every hit), else nothing (no NEE, no emission, no next ray).
+    if (vertex > PATH_BOUNCES) break;
+#endif
     const float3 albedo = HitAlbedo(position, normal);
+    // [OURS] kept (R-1941's promotion, Fable check S8 item 2): the vertex's NEE starts (UnseenLight's sun and torch rays,
+    // `behind` through a leaf) stay R-933's SurfaceOffset along the normal, while RTXPT starts its NEE rays with the same
+    // ComputeRayOrigin as the next ray (PathTracer/PathTracerNEE.hlsli:181, TMin 0). Reason: ATN's 12-16 answer moved the
+    // path starts; the NEE start is its own row with its own bars and data before it moves.
     const float offset = SurfaceOffset(distance(position, Camera()));
     const float3 surface = position + normal * offset;
 #if defined(PATH_PROBE)
@@ -881,7 +1277,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       if (abs(dot(direction, normal)) < PROBE_GRAZING) {
         probe_grazed = true;
       }
-      origin = LeavingOrigin(surface, direction, offset, query.CommittedRayT());
+      origin = LeavingOrigin(position, normal);
       direction = CosineDirection(normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                   Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
       continue;
@@ -893,18 +1289,62 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     const float transmittance = ((record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED) ? LEAF_TRANSMITTANCE : (((record_flags & RECORD_THIN) != 0u) ? THIN_TRANSMITTANCE : 0.f);
     const float3 behind = position - normal * offset;
     const float3 emitted = UnseenLight(surface, behind, normal, albedo, transmittance,
-                                       uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u));
+                                       uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u))
+#if defined(MUTANT_SHORT_NO_DIRECT)
+                           * (screen_route ? 1.f : 0.f)
+#endif
+        ;
+    // R-117 (b) (gi_route_1208.md 3.1, ATN Q50), Sky Light at Path End: the tail's open share. At the last vertex the path
+    // adds its surface's base colour x KeptShade, the light of an open surface in shade (ATN's debug29 unseen-surface
+    // model); inside a closed space the truth is ~0 (closed harness boxes x9.46 at 1 bounce). V: the ray the loop traces
+    // next (its origin, leaf / cloth pass and direction draws: the extra segment's) finds no surface within FirstRange,
+    // PT Ambient's open-sky reach (a deviation from the next ray's bounce_range: the tail stands for its open shade).
+    // ours: no NVIDIA tracer has a tail model (RTXPT PathTracerHandleHit.hlsli:395-414 truncates cleanly); V is the
+    // paths' own visibility, SURFACE_OCCLUDED. Asked, it takes the extra segment's place (R-1815, below).
+#if defined(TAIL_SKY_ASKED)
+    float tail_open = 1.f;
+    if (vertex == PATH_BOUNCES && TAIL_SKY_ASKED) {
+#if defined(MUTANT_TAIL_X3)
+      tail_open = 3.f;
+#else
+      const bool tail_through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
+#if defined(NRD_SAMPLER_ARMS)
+      const float2 tail_pair = PathDirectionPair(seed, path, vertex);
+      const float3 tail_direction = CosineDirection(tail_through ? -normal : normal, tail_pair.x, tail_pair.y);
+#else
+      const float3 tail_direction = CosineDirection(tail_through ? -normal : normal,
+                                                    Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
+                                                    Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
+#endif
+      if (SURFACE_OCCLUDED(LeavingOrigin(position, tail_through ? -normal : normal), tail_direction, FirstRange())) {
+        tail_open = 0.f;
+      }
+#endif
+    }
+#endif
 #if defined(PATH_PROBE)
     if (vertex == 0u) {
       probe_emitted += throughput * emitted;
     } else {
       probe_deeper += throughput * emitted;
     }
-    if (vertex == PATH_BOUNCES) probe_deeper += throughput * albedo * shade.rgb;
+#if defined(CONTROL_PATH_TAIL_KEPT)
+    if (vertex == PATH_BOUNCES) probe_deeper += throughput * albedo * shade.rgb TAIL_OPEN_TIMES;
+#elif defined(TAIL_SKY_ASKED)
+    if (vertex == PATH_BOUNCES && TAIL_SKY_ASKED) probe_deeper += throughput * albedo * shade.rgb * tail_open;
 #endif
+#endif
+    // N0 (LAB_PATH_END_NO_SEGMENT) takes branch (b)'s cache rule: the cut vertex is not deposited (RTXPT's training skips
+    // the stopping vertex, PathTracerSHaRC.hlsli:186-189), unless a request's Sky Light at Path End ends the path there.
+#if defined(LAB_PATH_END_NO_SEGMENT) && defined(TAIL_SKY_ASKED)
+    if (!unseen && (vertex < PATH_BOUNCES || TAIL_SKY_ASKED)) {
+#elif defined(LAB_PATH_END_NO_SEGMENT)
+    if (!unseen && vertex < PATH_BOUNCES) {
+#else
     if (!unseen) {
+#endif
       unseen = true;
-#if defined(REFLECT_ONE_SAMPLE)
+#if defined(UNSEEN_IN_GROUP)
       const UnseenSurface first_unseen = {position, normal, throughput, radiance};
       unseen_surfaces[unseen_slot] = first_unseen;
 #else
@@ -914,22 +1354,51 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       radiance_before = radiance;
 #endif
     }
+#if defined(CONTROL_PATH_TAIL_KEPT)
     if (vertex == PATH_BOUNCES) {
-      radiance += throughput * (emitted + albedo * shade.rgb);
+      radiance += throughput * (emitted + albedo * shade.rgb TAIL_OPEN_TIMES);
       break;
     }
+#else
+#if defined(TAIL_SKY_ASKED)
+    // hab's tail (MUTANT_TAIL_X3's x 3, Sky Light at Path End's x V) in the extra segment's place, never beside it: the
+    // tail stands for the sky that segment brings (opus X5).
+    if (vertex == PATH_BOUNCES && TAIL_SKY_ASKED) {
+      radiance += throughput * (emitted + albedo * shade.rgb * tail_open);
+      break;
+    }
+#endif
+#if defined(LAB_PATH_END_NO_SEGMENT)
+    if (vertex == PATH_BOUNCES) {
+      radiance += throughput * emitted;
+      break;
+    }
+#endif
+#endif
+    // The last vertex (PATH_SEGMENT) goes on as every other: its draws below aim the extra segment.
     radiance += throughput * emitted;
     throughput *= albedo;
     const bool through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
-    origin = through ? behind : LeavingOrigin(surface, direction, offset, query.CommittedRayT());
     leaving_normal = through ? -normal : normal;
+    origin = LeavingOrigin(position, leaving_normal);
+#if defined(NRD_SAMPLER_ARMS)
+    const float2 next_pair = PathDirectionPair(seed, path, vertex);
+    direction = CosineDirection(leaving_normal, next_pair.x, next_pair.y);
+#else
     direction = CosineDirection(leaving_normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                 Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
+#endif
   }
   // The first unseen surface's light feeds the cache once the sun's light is known (the game's, or learned).
-#if defined(REFLECT_ONE_SAMPLE)
-  if (unseen && shade.w > 0.f) {
+#if defined(UNSEEN_IN_GROUP)
+  if (PROBE_ADDS() && unseen && shade.w > 0.f) {
+    // MUTANT_D2_SLOT (tests only, D-2's D2-C: must change the picture): the next thread's slot, in the one-ray-a-texel
+    // builds only (P1's; the reflections' group array predates D-2).
+#if defined(MUTANT_D2_SLOT) && defined(PATH_ONE_COMPUTE)
+    const UnseenSurface unseen_surface = unseen_surfaces[(unseen_slot + 1u) & 63u];
+#else
     const UnseenSurface unseen_surface = unseen_surfaces[unseen_slot];
+#endif
     if (all(unseen_surface.throughput > 1.0000807e-3f)) {
       CacheAdd(unseen_surface.position, unseen_surface.normal, (radiance - unseen_surface.radiance_before) / unseen_surface.throughput);
     }
@@ -948,6 +1417,9 @@ struct Reservoir {
   float3 light;   // leaving the surface toward the texel
   float weight;   // the resampling weights' sum while merging; W once finished
   float count;    // M: the samples it stands for
+#if defined(RESERVOIR_AGE)
+  uint age;       // the frames its sample has been kept (the temporal merge's; RTXDI GI's reservoir age)
+#endif
 };
 
 // A bounce texel's first rays' reach: Path-Traced Ambient's sky blocked as Ray-Traced AO's (within its reach, grass within
@@ -1034,11 +1506,21 @@ bool PairwiseMerge(inout Reservoir reservoir, inout float canonical_share, Reser
 // G2's last step after PairwiseMerge's (RTXDI's StreamCanonicalWithPairwiseStep and FinalizeResampling): the canonical
 // sample merged with W x p_c(y_c) (`canonical_target`) x its share (1 with no neighbour streamed), then W = the sum over
 // (the kept sample's target at this receiver x the techniques streamed).
+// REUSE_PAIRWISE_DEFENSIVE (X07, a lab arm, never build.ps1's; G8): the defensive form instead, G22 Eq. 38 as rpgc_
+// corrected it (designs restir_pg_recheck.md "Defensive sum"; Bitterli 2022 thesis 9.1's defensive pairwise MIS):
+// with M = streamed + 1 techniques, a neighbour's weight its pairwise one / M, the canonical sample's (1 + its shares)
+// / M. Both forms' weights sum to 1; the defensive point is that the canonical's share stays >= 1 / M (Eq. 37's can go
+// to 0). Here: ReuseTexel's canonical_share starts at 1 and W divides by streamed + 1. Today's (G22 Eq. 37, RTXDI's) is
+// the control.
 void PairwiseFinish(inout Reservoir combined, Reservoir canonical, float canonical_target, float canonical_share, uint streamed,
                     float random, float3 receiver, float3 receiver_normal) {
   Merge(combined, canonical, canonical_target * canonical.weight * ((streamed > 0u) ? canonical_share : 1.f), random);
   const float target = ReuseTarget(receiver, receiver_normal, combined);
+#if defined(REUSE_PAIRWISE_DEFENSIVE)
+  combined.weight = (target > 0.f) ? combined.weight / (target * (float)(streamed + 1u)) : 0.f;
+#else
   combined.weight = (target > 0.f) ? combined.weight / (target * (float)max(streamed, 1u)) : 0.f;
+#endif
 }
 
 // A shift the spatial merges drop: its Jacobian outside 0.1-10 with `cut`, else outside the finite positive ones (G2's
@@ -1046,6 +1528,70 @@ void PairwiseFinish(inout Reservoir combined, Reservoir canonical, float canonic
 bool ShiftCut(float jacobian, bool cut) {
   return !(jacobian > 0.1f && jacobian < 10.f) && (cut || !(jacobian > 0.f && jacobian < 1e30f));
 }
+
+#if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF)
+// The unified mode's ray-footprint criterion (U3 item 3, CD16): a reconnection from `receiver` to `sample`'s surface is
+// cut (its shift's Jacobian 0, so every caller's cut rule drops it) when the reconnection is too near for the receiver's
+// own camera footprint. One accept set in both directions (fbu3 M1): a shift is cut when the test fails at EITHER end,
+// the receiver it shifts to or the one the sample was made at, at every site: the temporal shift (PathTraceTexel) and
+// B6's history target, the spatial one and its inverses (ReuseTexel: the pairwise canonical at the neighbour, G1's
+// walk), so accept(A -> B) = accept(B -> A) and every bias-correction denominator counts a technique exactly where its
+// forward merge would. Falcor's set is the same by another road: its base path's reconnection vertex passed the test
+// at its own pixel when it was made (ReSTIRPT.slang :268-275, :450; PathTracer.slang :631) and the shift tests the
+// destination (Shift.slang :344, :373-375). ours: we reconnect at the first hit always and never tested the sample at
+// its own receiver, so both ends are tested here; the source end's footprint takes this frame's camera (Falcor takes
+// last frame's for a temporal source, HybridShiftTraceRays.slang :70; ours keeps no previous camera position).
+// src: [P26 §4 Eq. 4a, 5]; Falcor
+// Source\Modules\ReSTIRPathTracing\ReSTIRPT.slang :224-233 (computePrimaryRayFootprint = |x0 - x1|^2 / |cos / 4 pi| as
+// shipped; getDiffusePseudoPdf = 1 / (2 pi)) and :450 (min(footprint, inverse G / pseudo pdf) >= the primary footprint
+// x threshold), Shift.slang :333-347 (the same test in the shift); threshold 0.02 / 100 (ReSTIRPT.slang :142,
+// ReSTIRPathTracing.cpp :144: P26 Eq. 5's c / 100). deviation (CD16): the pseudo pdf on both ends, never the sampling
+// pdf (at x1 that becomes PG's p_mix and a shift would need the neighbour's guide, restir_pg.md A6). ours: sigma 0 (Eq.
+// 5's hard threshold, not Falcor's drawn soft one, nearFieldDistanceSigma 0.2: a draw must be the same in every shift
+// direction and ours keeps no seed); the inverse term kept at diffuse hits as Falcor does (P26's footnote 6 skips it):
+// the min() only makes reconnection rarer, in both directions alike. A sky sample (no surface) is no reconnection: never
+// cut. ours: the primary footprint takes the pixel's shading normal (Falcor faceN, ReSTIRPT.slang :257).
+// [OURS vs RTXDI ReSTIR PT (the mode's PT form, coord 12-11 20:0x): its Footprint mode cuts at primary x g^2, g drawn
+// Gauss(0.02, sigma 0.2 x 0.02) per sample (PT\PathReconnectibility.hlsli :44-54, Source\ReSTIRPT.cpp :56-57), a mean
+// ~4.2e-4 against Falcor's 2e-4 here, with the receiver's BRDF pdf (cos / pi) forward and the sample's rcWiPdf inverse
+// in place of the pseudo pdf, the destination end only: a cut radius ~sqrt 2 larger (a look item). Its seed is the
+// sample's replay seed, which ours does not keep. RTXDI's constants: a later measured arm.]
+// deviation (fbu3 S1): P26 uses the criterion to choose WHERE the hybrid shift reconnects (a later vertex or a random
+// replay takes the near ones, P26 :158, :316, :404) under GRIS MIS; ours reconnects at the first hit only, so it is a
+// hard cut with no fallback: inside r0 = 0.02 x the camera distance x sqrt(max(cos_hit, cos_receiver) / cos_view)
+// (~0.85 m at 30 m, 60 degrees off the normal; ~2.8 m at 100 m) only the canonical technique delivers a sample. Under
+// the default twins' 1 / M that was a bias (R-1812: the contact / corner bounce darker, the light outside r0 higher by
+// the dropped technique, E = int f (1 + q m_h), and each cut restarted the history): the mode corrects it with RTXDI
+// GI's Basic (UNIFIED_BIAS_BASIC, at REUSE_SUSPECTS): the cut's own handling is then expectation-neutral; ClampWeight
+// on Basic's W took -2.6..-2.8 % of the light inside r0 at 100 m (-1.1 % at 300 m), so the mode has none (R-1832's
+// arm 0, RTXDI's form with its boiling filter; named at UNIFIED_BIAS_BASIC). Noise: inside r0 only the canonical's
+// ray a frame delivers, as rare ~10-20 x spikes (per-texel cv 3-6 x the no-cut Basic's, rvfx12o S1, offline; under
+// the filter's 41 x its group's mean).
+// CONTROL_FOOTPRINT_OFF: none (the parent's A / B, 1 / M too); CONTROL_BASIC_NO_FOOTPRINT: none under Basic (the cut's
+// own A / B); CONTROL_FOOTPRINT_ONE_SIDED (a control that must FAIL b_u3 :474's
+// accept(A -> B) = accept(B -> A) check, and on a Balanced row read BIAS): the receiver's end alone (the form before
+// fbu3 M1).
+bool FootprintFails(float3 receiver, float3 receiver_normal, Reservoir sample) {
+  if (all(sample.hit_normal == 0.f)) return false;
+  const float3 to_hit = sample.hit - receiver;
+  const float squared = dot(to_hit, to_hit);
+  const float3 direction = to_hit * rsqrt(squared);
+  const float3 view = receiver - Camera();
+  const float primary = dot(view, view) / abs(0.0795774715f * dot(normalize(view), receiver_normal));  // 1 / (4 pi)
+  const float footprint = squared / (0.159154943f * abs(dot(sample.hit_normal, direction)));          // 1 / (2 pi)
+  const float inverse = squared / (0.159154943f * abs(dot(receiver_normal, direction)));
+  return !(min(footprint, inverse) >= primary * 0.0002f);
+}
+
+// A shift of `sample` between the receivers `to` and `from` (either order: the same answer) is cut.
+bool FootprintCut(float3 to, float3 to_normal, float3 from, float3 from_normal, Reservoir sample) {
+#if defined(CONTROL_FOOTPRINT_ONE_SIDED)
+  return FootprintFails(to, to_normal, sample);
+#else
+  return FootprintFails(to, to_normal, sample) || FootprintFails(from, from_normal, sample);
+#endif
+}
+#endif
 
 // W = the weights' sum over M times `target` (the sample kept's at the receiver; 0: nothing to show).
 void Finish(inout Reservoir reservoir, float target) {
@@ -1060,19 +1606,17 @@ void ClampWeight(inout Reservoir reservoir, float3 origin, float3 normal) {
 
 #if RT_RESERVOIR_COMPACT
 // G4's 16-bit octahedral normal: 8 + 8 SNORM (q - 128) / 127, the axes exact; codes 1-255 a component, so 0 is never a
-// normal's: none.
+// normal's: none. rt_scene.hlsli's OCTAHEDRAL_FOLD / _UNFOLD, this quantizer.
 uint PackNormal16(float3 normal) {
   if (!(dot(normal, normal) > 0.f)) return 0u;
-  normal /= abs(normal.x) + abs(normal.y) + abs(normal.z);
-  const float2 folded = (normal.z >= 0.f) ? normal.xy : (1.f - abs(normal.yx)) * select(normal.xy >= 0.f, 1.f, -1.f);
+  OCTAHEDRAL_FOLD(normal, folded)
   const uint2 quantized = uint2(round(clamp(folded, -1.f, 1.f) * 127.f) + 128.f);
   return quantized.x | (quantized.y << 8);
 }
 float3 UnpackNormal16(uint packed) {
   if (packed == 0u) return 0.f;
-  float3 normal = float3((float2(packed & 255u, (packed >> 8) & 255u) - 128.f) / 127.f, 0.f);
-  normal.z = 1.f - abs(normal.x) - abs(normal.y);
-  normal.xy += select(normal.xy >= 0.f, -saturate(-normal.z), saturate(-normal.z));
+  const float2 folded = (float2(packed & 255u, (packed >> 8) & 255u) - 128.f) / 127.f;
+  OCTAHEDRAL_UNFOLD(folded, normal)
   return normalize(normal);
 }
 // G4's sqrt(W) half, to nearest (its square keeps W up to 4.29e9).
@@ -1111,7 +1655,14 @@ Reservoir LoadReservoir(RWTexture2D<ReservoirPoint> samples, RWTexture2D<Reservo
   Reservoir reservoir;
   reservoir.hit = asfloat(sample_point.xyz);
   reservoir.weight = f16tof32(sample_point.w) * f16tof32(sample_point.w);
+#if defined(RESERVOIR_AGE) || !defined(CONTROL_RESERVOIR_M_UNMASKED)
+  reservoir.count = (float)((sample_point.w >> 16) & 1023u);
+#else
   reservoir.count = (float)(sample_point.w >> 16);
+#endif
+#if defined(RESERVOIR_AGE)
+  reservoir.age = sample_point.w >> 26;
+#endif
   reservoir.light = float3(packed.x & 511u, (packed.x >> 9) & 511u, (packed.x >> 18) & 511u)  // RGB9E5
                     * exp2((float)(packed.x >> 27) - 24.f);
   reservoir.hit_normal = UnpackNormal16(packed.y & 0xFFFFu);
@@ -1123,7 +1674,14 @@ Reservoir LoadReservoir(RWTexture2D<ReservoirPoint> samples, RWTexture2D<Reservo
   reservoir.hit = sample_point.xyz;
   reservoir.weight = sample_point.w;
   reservoir.light = float3(f16tof32(packed.x), f16tof32(packed.x >> 16), f16tof32(packed.y));
+#if defined(RESERVOIR_AGE) || !defined(CONTROL_RESERVOIR_M_UNMASKED)
+  reservoir.count = (float)((packed.y >> 16) & 1023u);
+#else
   reservoir.count = (float)(packed.y >> 16);
+#endif
+#if defined(RESERVOIR_AGE)
+  reservoir.age = packed.y >> 26;
+#endif
   reservoir.hit_normal = (packed.z != 0u) ? OctahedralDecode(packed.z) : 0.f;
   return reservoir;
 #endif
@@ -1133,6 +1691,9 @@ Reservoir LoadReservoir(RWTexture2D<ReservoirPoint> samples, RWTexture2D<Reservo
 // for a sky sample and dropped a receiver's history facing +z each frame); 1 is +z with x 1 / 32767.
 void StoreReservoir(RWTexture2D<ReservoirPoint> samples, RWTexture2D<ReservoirData> data, uint2 texel, Reservoir reservoir,
                     float3 receiver_normal) {
+#if defined(RESERVOIR_AGE)
+  reservoir.count = (float)(min((uint)reservoir.count, 1023u) | (min(reservoir.age, 63u) << 10));  // M | age << 10
+#endif
 #if RT_RESERVOIR_COMPACT
   // A non-finite light or W: stored empty (the layout's comment).
   const bool finite = all(isfinite(reservoir.light)) && isfinite(reservoir.weight);
@@ -1167,11 +1728,11 @@ float4 StoredHalf(float4 value) {
 // A sample out of view now keeps its history (X01): the final ray (ReuseTexel's, ReflectPixel's) shades it 0. src: Lin et
 // al. 2022, "Generalized Resampled Importance Sampling" (GRIS), as fidelity restir_gi_sharc_fog.md B1 derives it: dropping
 // a technique by its own sample's visibility biases, E = int f (1 + q m_h), q = P(occluded), m_h ~ 20 / 21. The drop stays
-// as the control: REUSE_TEST_VALIDATE_NO_DROP's bit now selects it (its name is today's host switch, rt_d3d12.hpp).
+// as the control: REUSE_TEST_VALIDATE_DROP's bit selects it (RENODX_TW_REUSE_VALIDATE_DROP, rt_d3d12.hpp).
 float Validate(inout Reservoir previous, float3 origin, bool contact) {
   const float3 to_hit = previous.hit - origin;
   const float hit_distance = length(to_hit);
-  if (hit_distance <= 9.999733e-4f || ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_NO_DROP) != 0u && SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f))) {
+  if (hit_distance <= 9.999733e-4f || ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_DROP) != 0u && SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f))) {
     previous.count = 0.f;
     return 0.f;
   }
@@ -1179,6 +1740,13 @@ float Validate(inout Reservoir previous, float3 origin, bool contact) {
   // normal): it keeps its light. HitLight would take a surface the screen shows beside its reach point for it (no sun), or
   // where none, OpenSky(normalize(0)): NaN, a W-clamp firefly.
   if (contact && all(previous.hit_normal == 0.f)) return 0.f;
+  // R-575 (b)'s rule: a bounce sample nearer than SHORT_RANGE came by the unseen route, which HitLight does not take,
+  // so it keeps its stored light, count and weight, as the sky sample does and as TORCH_REGIR keeps its light. src:
+  // RTXDI-Library GI/TemporalResampling.hlsli:172, GI/Reservoir.hlsli:229 (the stored radiance kept, never re-read);
+  // ours: the distance test. Its risk: a light change at such a hit ages out by REUSE_HISTORY only.
+#if defined(SHORT_RANGE_ASKED) && !defined(LAB_SHORT_NO_VALIDATE_RULE)
+  if (SHORT_RANGE_ASKED && contact && any(previous.hit_normal != 0.f) && hit_distance < SHORT_RANGE) return 0.f;
+#endif
   // The cache's answer at the face of its stored normal, from a cell's size away at least (a reflection sample the screen
   // answered stored none: no face to look up).
   float3 light_now;
@@ -1201,10 +1769,15 @@ float Validate(inout Reservoir previous, float3 origin, bool contact) {
     previous.count *= clamp(ratio, 0.03f, 1.f);
     previous.weight *= clamp(ratio * 10.f, 0.01f, 1.f);
   }
+  // Both lab bits mean nothing with TORCH_REGIR (the stored light kept below): RESCALE scales W by a fresh T2 draw's
+  // ratio (its noise, not a change of the light), KEEP_CHROMA's light is dropped (pd3c_ NIT 6).
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_RESCALE) != 0u) previous.weight *= ratio;
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_KEEP_CHROMA) != 0u) light_now = previous.light / max(ratio, 1e-8f);
   // With TORCH_REGIR the light now is a fresh T2 draw, not the one the sample's weight came from: it keeps its stored light
-  // (else the history darkens by T2's zero draws: E4 at 128 lights).
+  // (else the history darkens by T2's zero draws: E4 at 128 lights). src: RTXDI-Library GI/TemporalResampling.hlsli:172
+  // and GI/Reservoir.hlsli:229 (RTXDI's GI temporal reuse weighs and keeps the stored radiance, never a re-read). ours:
+  // the cuts above and `change` still read the fresh draw (whether they should: pd3c_ S3's REUSE_TEST_VALIDATE_NO_CUTS
+  // run, an ATN choice with B12C2).
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_KEEP_LIGHT) == 0u && !TORCH_REGIR) previous.light = light_now;
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_NO_INVALIDITY) != 0u) return 0.f;
   return smoothstep(0.1f, 0.5f, length(change) / 1.7320508f);
@@ -1214,18 +1787,27 @@ float Validate(inout Reservoir previous, float3 origin, bool contact) {
 // sky's samples, no surface, as far as the sky: the same solid angle from either). The cosines saturated (X06): the hit's
 // normal faces the ray that made it (rt_scene.hlsli HitNormal), so a receiver behind its surface (a thin two-sided card)
 // gets 0, cut, not the front's light. src: RTXDI-Library Utils/Math.hlsli:144-151 (RTXDI_CalculatePartialJacobian's
-// saturate), :153-166 (RTXDI_CalculateJacobian). Today's abs() is the control: REUSE_TEST_JACOBIAN_SATURATE's bit now
-// selects it (its name is today's host switch, rt_d3d12.hpp).
+// saturate), :153-166 (RTXDI_CalculateJacobian). Today's abs() is the control: REUSE_TEST_JACOBIAN_ABS's bit
+// selects it (RENODX_TW_REUSE_JACOBIAN_ABS, rt_d3d12.hpp).
 float ReuseJacobian(Reservoir other, float3 other_origin, float3 origin) {
   if (all(other.hit_normal == 0.f)) return 1.f;
   const float3 to_other = other_origin - other.hit;
   const float3 to_here = origin - other.hit;
-  if ((REUSE_SUSPECTS & REUSE_TEST_JACOBIAN_SATURATE) != 0u) {
+  if ((REUSE_SUSPECTS & REUSE_TEST_JACOBIAN_ABS) != 0u) {
     return abs(dot(other.hit_normal, normalize(to_here))) * dot(to_other, to_other)
            / max(abs(dot(other.hit_normal, normalize(to_other))) * dot(to_here, to_here), 1e-8f);
   }
+#if defined(UNIFIED_PT_SHIFT)
+  // ReSTIR PT's (RTXDI_CalculateJacobian, Utils\Math.hlsli :153-168; PT\HybridShift.hlsli :100-108): unfloored, a zero
+  // denominator (a source cosine of 0) J 0, not a finite ~1e8 d^2 merged at full weight (fqfx12k MUST 1).
+  const float denominator = saturate(dot(other.hit_normal, normalize(to_other))) * dot(to_here, to_here);
+  return (denominator > 0.f) ? saturate(dot(other.hit_normal, normalize(to_here))) * dot(to_other, to_other) / denominator : 0.f;
+#else
+  // [OURS: the 9.998409e-9 floor (RTXDI divides unfloored and maps inf to 0, Utils\Math.hlsli :162-165): the hybrid's and
+  // the mode's controls' bytes; a zero source cosine gives a large finite J their 0.1-10 rule cuts.]
   return saturate(dot(other.hit_normal, normalize(to_here))) * dot(to_other, to_other)
          / max(saturate(dot(other.hit_normal, normalize(to_other))) * dot(to_here, to_here), 9.998409e-9f);
+#endif
 }
 
 // A history reservoir's own surface `held` (last frame's position at the pixel it was made for) at `world`'s depth in last
@@ -1250,17 +1832,57 @@ float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
   origin = position.xyz;
   if (position.w <= 0.f) return position;
   normal = PixelNormalOf(pixel, position, guide, neighbours);
+#if defined(LAB_PRIMARY_NVIDIA_START)
+  // R-1946 lab arm (tests only: build.ps1 RENODX_TW_CONTROL_DEFINES): NVIDIA's start (LeavingOrigin) at the depth-buffer
+  // point along the texel's normal, in place of RayOrigin's SurfaceOffset (R-933) and its turn toward the camera at
+  // non-planar pixels. src: RTXPT starts the primary's ray with the same function at the G-buffer point
+  // (Misc/GBufferHelpers.hlsli:191-194); ours comes from the depth buffer, whose error is the depth's, not ulps of |p|.
+  origin = StartPast(LeavingOrigin(position.xyz, normal), position);
+#elif defined(LAB_PRIMARY_P1_START)
+  // R-1946 P1 lab arm (tests only, b_u3d_1215.md 13.13 P1): the three-argument ComputeRayOrigin (RTXPT
+  // PathTracerHelpers.hlsli:27-32, at the G-buffer point Misc/GBufferHelpers.hlsli:191-194) with the depth
+  // reconstruction's error scale t^2 / 2 + 4 (|camera| + t): 4 ulps of it = R-933's SURFACE_OFFSET_DERIVED offset
+  // (SurfaceOffset's comment: 4 D24 steps at Attila's 1 m near plane + 16 ulps of the farthest the point lies).
+  origin = StartPast(position.xyz + normal * (max(1.f / 1024.f, position.w * position.w * 0.5f + 4.f * (length(Camera()) + position.w)) * (4.f / 8388608.f)), position);
+#else
   origin = StartPast(RayOrigin(position, normal, PlanarOf(position, normal, neighbours)), position);
+#endif
   return position;
 }
 
 // Path tracing: a bounce texel's arriving light (the Light Bounce's trace output); with ReSTIR GI its paths' reservoir,
 // merged with last frame's at the same surface (ReuseTexel writes the bounce).
+#if defined(UNIFIED_RTXDI_TEMPORAL_SEARCH) || defined(UNIFIED_RTXDI_PERMUTATION)
+// R-1849 arms 1 and 4: a history tap's permutation under PATH_PERMUTE (signed: RTXDI's can leave the screen).
+int2 PermutedHistoryTexel(int2 texel) {
+  if ((path_flags & PATH_PERMUTE) == 0u) return texel;
+#if defined(UNIFIED_RTXDI_PERMUTATION)
+  RTXDI_ApplyPermutationSampling(texel, RTXDI_JenkinsHash(frame));
+  return texel;
+#else
+  // ours, the default's form (PathTraceTexel's history load)
+  uint permute = frame;
+  if ((reuse_tests & REUSE_UNIFIED_PERMUTE_HASH) != 0u) permute = Pcg4d(uint4(uint2(texel) >> 1, frame, DIM_GI_PERMUTE)).y >> 30u;
+  if ((reuse_tests & REUSE_UNIFIED_PERMUTE_CONSTANT) != 0u) permute = 3u;
+  return texel ^ int2(permute & 1u, (permute >> 1) & 1u);
+#endif
+}
+#endif
+#if defined(UNIFIED_RTXDI_TEMPORAL_SEARCH)
+// RTXDI's temporal tap offsets by index (GI\TemporalResampling.hlsli :25-29's pattern "0 4 3 / 6 x 7 / 2 5 1", the
+// values of RTXDI_CalculateTemporalResamplingOffset at radius 1, :30-42).
+static const int2 HISTORY_TAP_OFFSETS[8] = { int2(-1, -1), int2(1, 1), int2(-1, 1), int2(1, -1),
+                                             int2(0, -1), int2(0, 1), int2(-1, 0), int2(1, 0) };
+#endif
+
 void PathTraceTexel(uint2 id) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
+#if defined(PATH_PROBE) && defined(UNIFIED_PT)
+  probe_running = (probe_mode & 0xFFu) == PROBE_FURNACE_MODE;  // the mode furnace: its paths are the furnace's
+#endif
   float3 normal;
   float3 origin;
-  const float4 position = TexelSurface(id, normal, origin);
+  float4 position = TexelSurface(id, normal, origin);
   const bool reuse = (path_flags & PATH_REUSE) != 0u;
   if (reuse) {
     THIS_SURFACE_ORIGIN[id] = float4(origin, position.w);
@@ -1274,13 +1896,45 @@ void PathTraceTexel(uint2 id) {
   Reservoir reservoir = (Reservoir)0;
   if (position.w <= 0.f) {
     bounce[id] = 0.f;
-    if (reuse) StoreReservoir(reuse_samples[set], reuse_data[set], id, reservoir, 0.f);
+    if (reuse) StoreReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id, reservoir, 0.f);
     if (sky_kept) own_sky[sky_set][id] = 0.f;
     return;
   }
+#if defined(CONTROL_SUBSAMPLE)
+  // U0r's Q2 arm (unified_pt.md A5.3; a control build's define, never a player's): paths at 3 of 4 texels a frame, a
+  // white-noise coin per texel and frame, the traced texels' light x 4 / 3 (the sky they keep too), the others none.
+  // src: RTXPT 1.9.0 Rtxpt\Shaders\Misc\SubSampling.h:14-23 (the traced pixels' throughput scaled by the rate's inverse,
+  // the others left with no radiance), :44 (rate 3 of 2 x 2), :55-60 (SubSampling_IsPixelSelected: STOCHASTIC_COMPACTED's
+  // white-noise coin); the scale as RTXPT applies it: PathTracerSample.hlsli:79-80 (the path's throughput); RTXPT turns
+  // sub-sampling off with ReSTIR DI or GI: SampleUI.h:165. deviation: no compaction (a skipped thread returns here); the
+  // bounce reaches RR through the game's lighting, so the holes are multiplied by its albedo (A5.3's note). Without reuse
+  // only (arm R0, as RTXPT pairs it): with PATH_REUSE every texel traces, as without the define. A skipped texel keeps its
+  // guide (w) as a traced one and its kept-sky mark (own_sky w 1, light 0: w 0 would send the next frame's ScreenSky to
+  // its open-sky fallback, a bias). Not REBLUR-correct: its NRD hit distance is a miss (FirstRange), a traced texel's its
+  // rays' mean. Three more deviations, so a "not worth it" Q2 verdict covers this arm only (R-1799 S1 / S2):
+  // (a) the white-noise pattern alone: RTXPT's default is Sobol per 8 x 8 block, exactly 3 of 4 a block
+  // (SampleUI.h:232-233); (b) RTXPT sub-samples at 1 spp only (SubSampling.h:28), this arm skips a texel's whole
+  // path_samples; (c) the kept sky's holes travel: next frame every ScreenSky reader in the same build (the paths' screen
+  // hits, the reflections' HitLight, rt_cache_fill) reads 0 at 1 texel in 4 and 4 / 3 elsewhere: unbiased, but noise
+  // RTXPT's arm has not, so Q2's noise and RR numbers for the reflections and the cache are not the bounce's alone.
+  const float subsample_scale = reuse ? 1.f : 4.f / 3.f;
+  if (!reuse && Random(uint4(id, frame, DIM_SUBSAMPLE)) >= 0.75f) {
+#if defined(NRD_HIT_TRACE)
+    bounce[id] = float4(0.f, 0.f, 0.f, FirstRange());
+#else
+    bounce[id] = float4(0.f, 0.f, 0.f, distance(position.xyz, Camera()));
+#endif
+    if ((path_flags & PATH_NRD) != 0u) nrd_hit_distance[id] = FirstRange();
+    if (sky_kept) own_sky[sky_set][id] = float4(0.f, 0.f, 0.f, 1.f);  // kept, no light (w 0: ScreenSky's open-sky fallback)
+    return;
+  }
+#else
+  const float subsample_scale = 1.f;
+#endif
 #if defined(PATH_ONE_SAMPLE)
   // Its build for a request of one ray a texel (rt_path_one): the loop's sums and the reservoir are not kept across the
-  // path (128 registers a thread at 4K, 29% occupancy).
+  // path (then 128 registers a thread at 4K, 29% occupancy; 96 and ~1 GB of spills a frame by 11-30: D-2's
+  // UNSEEN_IN_GROUP and TEXEL_READ_AGAIN).
   const uint samples = 1u;
 #else
   const uint samples = max(path_samples, 1u);
@@ -1294,28 +1948,98 @@ void PathTraceTexel(uint2 id) {
   // AO's, their plain mean (kept in the bounce for ReuseTexel to add).
   const bool sky_apart = (path_flags & PATH_SKY_APART) != 0u;
   const bool sky_samples = (path_flags & PATH_AMBIENT) != 0u && !sky_apart;
-  // ours: the Own Sky Rays turn is interleaved gradient noise by analogy with rt_trace's AO turn (v96: Ray
-  // Reconstruction's residual a third of white noise's; denoisers R25 / R26); unmeasured for these rays (X20's IGN
-  // table).
+  // The Own Sky Rays' directions. Under Ray Reconstruction (LIGHTS_RECONSTRUCTED) and under NRD (PATH_NRD, the RR -> NRD
+  // route too): white noise, each ray its own two numbers, new each frame (the paths' non-apart draws,
+  // DIM_FIRST_DIRECTION) [NV: DLSS-RR Integration Guide 310.9.16 3.5 p21, "DLSS RR assumes independent samples";
+  // NRD-Sample Shared.hlsli:42 USE_BLUE_NOISE_FOR_RADIANCE 0: its radiance white]; R-1819 T4-pre
+  // (D:\RenoDX_runs\r1819_1211\t4pre\20261212_064614: PICK Wr, its residual and bias the gradient's within the A / A
+  // floors; ATN 12-12 Q1). Else (the built-in denoiser; FSR Ray Regeneration): the stratified set, radial bands with a
+  // white jitter and golden-angle steps, turned by interleaved gradient noise [OURS: O1 (the built-in denoiser), (a) no
+  // official form for our own AO history; REF: Jimenez 2014] [OURS: D-3 (FSR Ray Regeneration), (a) AMD's sampling advice
+  // not read yet (build\downloads\fsr has no noise advice)]. SKY_TURN_GRADIENT (tests, T4's control): the stratified set
+  // everywhere.
   const float turn = InterleavedGradientNoise(float2(id));
   const float band_jitter = Random(uint4(id, frame, DIM_BAND_JITTER));
   float3 sky = 0.f;
   float3 arriving = 0.f;
   float hit_sum = 0.f;
+  // PG0 A5 (b_u3_1205 4.1; restir_pg.md 3, 5 M5): the first rays' guiding weight w on their light, hit distance and
+  // candidate weight (the one ray's reuse below reads it too), the one site PG1b (and vMF S2, pt_di_rtxdi.md R2.2 g)
+  // sets, a ray's own then. Here, not a ray's variable: a value carried out of the loop (ray_*) kept DXC from folding
+  // it in the one-ray builds (their phi order moved, 12-11 H gate). A literal 1 in every build today:
+  // x * 1 is exact in IEEE and DXC folds it (every hybrid header byte-equal: the W gate's list). Never p-hat / source
+  // density (Luminance x cos / (cos / pi) is not bit-equal to pi x Luminance). MUTANT_FIRST_WEIGHT_LOADED (tests only,
+  // M-W and K-U3's value mutant, fbu3 S3): w = 2 from the constants (2 while frame < 2^31, not foldable), so the hybrid
+  // .cso list must differ AND the bounce, kept sky, hit distance and W double: a K region must FAIL on it.
+#if defined(MUTANT_FIRST_WEIGHT_LOADED)
+  const float first_weight = 2.f - (float)(frame >> 31);
+#else
+  const float first_weight = 1.f;
+#endif
+#if defined(TEXEL_READ_AGAIN)
+  // D-2 P2: the one ray's values the reuse merges after the path (samples is 1: copies, no new live state).
+  float3 ray_direction;
+  float ray_distance;
+  float3 ray_normal;
+  float3 ray_light;
+#endif
+  // NRD_HIT_CLAMP (lab helpers; off by default, ATN 12-04: judged by eye in the game batch first), D-25 G2b: REBLUR's
+  // hit distance, a ray's part, each ray clamped at REBLUR's normalization f, a miss
+  // (1e30) counts as f, open [OFFICIAL: NRD README.md:333-344 and NRD-Sample TraceOpaque.cs.hlsl:732-758, :778: each
+  // path's hitT normalized, then averaged; NRD.hlsli:55-58: "normalized hit distance is AO", an open ray is 1;
+  // NRD-Sample Shared.hlsli:144, a miss's INF saturated to 1]. [OURS: clamped in metres at f and the mean stored, not
+  // the normalized mean: nrd_hit_distance stays metres (R16F) for NRD_HIT_TRACE and the front's one normalization,
+  // equal to NRD's order in real arithmetic, up to R16F's rounding; under Path-Traced AO a ray past the AO range is a
+  // miss, its radiance the sky (ATN 10-30), where NRD-Sample traces to INF.] f at the texel's surface (TexelSurface's
+  // centre pixel, the bounce front's) after the ray, so nothing new is live across its trace; with TEXEL_READ_AGAIN
+  // (one ray, D-2) after the path, from the re-read surface. Without it (the default): a miss counts first_range and
+  // hits past f are kept, as rt_bounce.cs_6_5.hlsl's.
+#if defined(NRD_HIT_CLAMP)
+#define REBLUR_PATH_HIT(distance) min(distance, ReblurHitNormalization(position.xyz, view_projection[3]))
+#else
+#define REBLUR_PATH_HIT(distance) min(distance, first_range)
+#endif
+#if defined(SKY_TURN_GRADIENT)
+#define SKY_STRATIFIED sky_apart
+#else
+  const bool sky_white = (lights_in_bounce & LIGHTS_RECONSTRUCTED) != 0u || (path_flags & PATH_NRD) != 0u;
+  const bool sky_stratified = sky_apart && !sky_white;
+#define SKY_STRATIFIED sky_stratified
+#endif
   [loop]
   for (uint path = 0u; path < samples; ++path) {
+#if defined(NRD_SAMPLER_ARMS)
+    // R-1931's Light Bounce site (rt_nrd_sampler.hlsli): under REBLUR its arm's pair, else today's.
+    const float2 first_pair = NrdLanePoint(NRD_SITE_BOUNCE, 0u, (path_flags & PATH_NRD) != 0u, id, uint2(bounce_width, bounce_height), path, samples,
+                                           DIM_FIRST_DIRECTION + path * 2u,
+                                           float2(SKY_STRATIFIED ? ((float)path + band_jitter) / (float)samples
+                                                                 : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u)),
+                                                  SKY_STRATIFIED ? frac(turn + (float)path * 0.618034f)
+                                                                 : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u))));
+    const float3 direction = CosineDirection(normal, first_pair.x, first_pair.y);
+#else
     const float3 direction = CosineDirection(normal,
-                                             sky_apart ? ((float)path + band_jitter) / (float)samples
-                                                       : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u)),
-                                             sky_apart ? frac(turn + (float)path * 0.618034f)
-                                                       : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u)));
+                                             SKY_STRATIFIED ? ((float)path + band_jitter) / (float)samples
+                                                            : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u)),
+                                             SKY_STRATIFIED ? frac(turn + (float)path * 0.618034f)
+                                                            : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u)));
+#endif
     float first_distance;
     float3 first_normal;
-    const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, first_distance, first_normal)
+    const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true)
+                                             first_distance, first_normal)
                                 * ContactShade(first_distance);
-    arriving += sample_light;
-    hit_sum += min(first_distance, first_range);
-    if (first_distance >= 1e29f) sky += sample_light;
+    arriving += sample_light * first_weight;
+#if !defined(TEXEL_READ_AGAIN)
+    hit_sum += REBLUR_PATH_HIT(first_distance) * first_weight;
+#endif
+    if (first_distance >= 1e29f) sky += sample_light * first_weight;
+#if defined(TEXEL_READ_AGAIN)
+    ray_direction = direction;
+    ray_distance = first_distance;
+    ray_normal = first_normal;
+    ray_light = sample_light;
+#else
     // Cosine-weighted rays: the target over their density is pi times the light's luminance.
     Reservoir candidate;
     candidate.hit = origin + direction * min(first_distance, first_range);
@@ -1323,10 +2047,26 @@ void PathTraceTexel(uint2 id) {
     candidate.light = sample_light;
     candidate.count = 1.f;
     candidate.weight = 0.f;
-    Merge(reservoir, candidate, (first_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(sample_light) : 0.f,
+    Merge(reservoir, candidate, (first_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(sample_light) * first_weight : 0.f,
           Random(uint4(id, frame, DIM_FIRST_MERGE + path * 2u)));
+#endif
   }
-  if (sky_kept) own_sky[sky_set][id] = float4(sky / samples, 1.f);
+#undef SKY_STRATIFIED
+#if defined(TEXEL_READ_AGAIN)
+  // D-2 P2: the texel's surface read again after its path, not held across its rays: `positions` is this dispatch's
+  // SRV (the same texel, the same bits). The whole texel, not .xyz into the held vector: that kept the first load's
+  // four lanes live across the path (D2-H, dxil_live.py peak 94); .w is not read after the path.
+  // MUTANT_D2_POSITION (tests only, D2-C: must change the picture where the !reuse branch runs): one pixel over.
+#if defined(MUTANT_D2_POSITION)
+  position = positions[min(min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u) + uint2(1, 0),
+                           uint2(width, height) - 1u)];
+#else
+  position = positions[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
+#endif
+  hit_sum = REBLUR_PATH_HIT(ray_distance) * first_weight;
+#endif
+#undef REBLUR_PATH_HIT
+  if (sky_kept) own_sky[sky_set][id] = float4(sky / samples * subsample_scale, 1.f);
   // REBLUR's hit distance: this texel's own rays' mean, with ReSTIR GI too (X23), not the reservoir's chosen sample's (a
   // pick by the target, which src: NRD.hlsli:521 says "cannot be simply passed"). CONTROL_NRD_CHOSEN_HIT: today's (the
   // reuse writes the chosen sample's, ReuseTexel).
@@ -1337,31 +2077,187 @@ void PathTraceTexel(uint2 id) {
 #endif
   if (!reuse) {
 #if defined(NRD_HIT_TRACE)
-    bounce[id] = float4(arriving / samples, hit_sum / samples);
+    bounce[id] = float4(arriving / samples * subsample_scale, hit_sum / samples);
 #else
-    bounce[id] = float4(arriving / samples, distance(position.xyz, Camera()));
+    bounce[id] = float4(arriving / samples * subsample_scale, distance(position.xyz, Camera()));
 #endif
     return;
   }
+#if defined(TEXEL_READ_AGAIN)
+  // D-2 P2: the rays' origin and the normal as this thread wrote them before the path (THIS_SURFACE_ORIGIN, u86 / u87
+  // or the controls' u58, and surface_normal, u59: all R32G32B32A32_FLOAT, the same bits). A thread's own UAV write
+  // read back needs no barrier [OFFICIAL: D3D11.3 Functional Spec 7.14.4: the first cache level is per thread group;
+  // only another group's writes need globallycoherent]; the path's sample merges here, after them (the reservoir is
+  // read only in this branch; Merge is pure, Random a hash).
+  // MUTANT_D2_ORIGIN (tests only, D2-C: must change the picture): the origin one ulp off.
+  origin = THIS_SURFACE_ORIGIN[id].xyz;
+#if defined(MUTANT_D2_ORIGIN)
+  origin.x = asfloat(asuint(origin.x) + 1u);
+#endif
+  normal = surface_normal[id].xyz;
+  // The loop's merge, written once more for the one ray [OURS: a shared function reordered the general builds'
+  // DXIL (D2-H: 48 headers), so the loop keeps today's text].
+  Reservoir candidate;
+  candidate.hit = origin + ray_direction * min(ray_distance, first_range);
+  candidate.hit_normal = ray_normal;
+  candidate.light = ray_light;
+  candidate.count = 1.f;
+  candidate.weight = 0.f;
+  Merge(reservoir, candidate, (ray_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(ray_light) * first_weight : 0.f,
+        Random(uint4(id, frame, DIM_FIRST_MERGE)));
+#endif
   uint2 previous_pixel;
+#if defined(UNIFIED_PT) && !defined(CONTROL_TEMPORAL_U58)
+  // B6's arm (U3 item 9, below Finish): the two techniques' counts, the history's receiver (its kept start and normal)
+  // and which one's sample was kept.
+  const float current_count = reservoir.count;
+  float history_count = 0.f;
+  float3 history_start = 0.f;
+  float3 history_normal = 0.f;
+  bool history_taken = false;
+#endif
+#if defined(UNIFIED_PT)
+#if defined(UNIFIED_RTXDI_TEMPORAL_SEARCH)
+  // R-1849 arm 1: RTXDI's search runs wherever there is a history (its taps' own tests decide; SeenLastFrame's
+  // world-distance test is ours).
+  bool history_seen = (path_flags & (PATH_REUSE_HISTORY | PATH_HISTORY_VALID)) == (PATH_REUSE_HISTORY | PATH_HISTORY_VALID);
+#else
+  bool history_seen = (path_flags & PATH_REUSE_HISTORY) != 0u && SeenLastFrame(position.xyz, previous_pixel);
+#endif
+  // The unified mode's camera-only dual motion vectors (U3 item 6, an arm: REUSE_UNIFIED_DUAL_MOTION; the mode keeps
+  // today's reject until Q-U3 picks): where last frame showed a nearer surface (an occluder) at this one's place, the
+  // second guess takes the history from as far beside that place as the occluder has moved on the screen since (its
+  // last position, which a camera-only model holds still, seen by both cameras). The guess then passes the same normal
+  // and depth tests as the first (a unit that moved fails them: today's reject). src: Zeng et al. 2021, "Temporally
+  // Reliable Motion Vectors for Real-time Ray Tracing", via Falcor ComputeReuseMotionVector.cs.slang :69-95 (off by
+  // default there: ReSTIRPathTracing.h :96); [P26 §6.4]. deviation (CD12): camera only (no motion texture: the game's
+  // motion exists only at the upscale request, F5); Falcor's off-screen branch (:77-80, the motion vector reversed) not
+  // carried (an off-screen first guess keeps today's reject). The occluder is nearer by 10 %: Falcor's own rule
+  // (ResamplingCommon.slang :237-243), also HistoryDepthMatches' margin (fbu3 N3).
+  // CONTROL_DUAL_MOTION_UNTESTED (a mutant that must read worse on disocclusion recovery): the guess without the tests.
+  bool second_guess = false;
+  if (!history_seen && (path_flags & (PATH_REUSE_HISTORY | PATH_HISTORY_VALID)) == (PATH_REUSE_HISTORY | PATH_HISTORY_VALID)
+      && (reuse_tests & REUSE_UNIFIED_DUAL_MOTION) != 0u) {
+    const float4 clip = ClipOf(position.xyz, previous_view_projection);
+    const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+    if (clip.w > 0.f && all(uv >= 0.f) && all(uv < 1.f)) {
+      const uint2 first = min(uint2(uv * float2(width, height)), uint2(width, height) - 1u);
+      const float4 occluder = previous_positions[uint3(first, previous_positions_slice)];
+      const float occluder_depth = ClipOf(occluder.xyz, previous_view_projection).w;
+      const float4 occluder_now = ClipOf(occluder.xyz, view_projection);
+      if (occluder.w > 0.f && occluder_depth < 0.9f * clip.w && occluder_now.w > 0.f) {
+        const float2 occluder_pixel = (occluder_now.xy / occluder_now.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height);
+        const float2 here = float2(min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)) + 0.5f;
+        const int2 guess = int2(floor(here + (float2(first) + 0.5f - occluder_pixel)));
+        if (all(guess >= 0) && all(guess < int2(width, height))) {
+          previous_pixel = uint2(guess);
+          history_seen = true;
+          second_guess = true;
+        }
+      }
+    }
+  }
+  if (history_seen) {
+#else
   if ((path_flags & PATH_REUSE_HISTORY) != 0u && SeenLastFrame(position.xyz, previous_pixel)) {
+#endif
 #if defined(REUSE_HISTORY_TRACE)
     surface_normal[id].w = 1.f;
 #endif
-    uint2 previous_texel = previous_pixel / bounce_scale;
-    // Under Ray Reconstruction a neighbour's in its 2 x 2 texels, a different one each frame (permutation sampling: it
-    // takes neighbouring texels' samples as independent).
-    if ((path_flags & PATH_PERMUTE) != 0u) previous_texel ^= uint2(frame & 1u, (frame >> 1) & 1u);
-    previous_texel = min(previous_texel, uint2(bounce_width, bounce_height) - 1u);
-    Reservoir previous = LoadReservoir(reuse_samples[1u - set], reuse_data[1u - set], previous_texel);
-    // Last frame's reservoir was made for a surface facing about the same way and at its depth (its texel's centre pixel;
-    // CONTROL_HISTORY_NO_DEPTH: the normal alone, today's), else a new history starts.
-    if (dot(LoadReceiverNormal(reuse_data[1u - set], previous_texel), normal) < 0.8f) previous.count = 0.f;
+#if defined(UNIFIED_RTXDI_TEMPORAL_SEARCH) || defined(UNIFIED_RTXDI_PERMUTATION)
+    // R-1849 arm 1 (UNIFIED_RTXDI_TEMPORAL_SEARCH): RTXDI GI's search (GI\TemporalResampling.hlsli :57-133): the
+    // reprojected texel, 4 taps at radius 1 around it from a random start in the offset pattern (:69, :82-85), then the
+    // fallback at this texel (zero motion, :76-80); the first tap taken that has a surface (:99-102), passes the normal
+    // and depth tests (RTXDI_IsValidNeighbor, :104-113; not the fallback) and holds a reservoir (M > 0, :121-130); the
+    // permutation on the first tap under PATH_PERMUTE (:88-90; ours or arm 4's form) and always on the fallback (RTXDI's
+    // form, :88-93: "to prevent visible repeating patterns in disocclusions"). Arm 4 alone (UNIFIED_RTXDI_PERMUTATION): the first tap
+    // only. Ours kept: RTXDI's pixel is our bounce texel (the reservoirs' grid), the reprojection by the camera alone (no
+    // motion texture, F5), no material test (no material ids; RAB_AreMaterialsSimilar), the depth test's expected depth
+    // from this frame's position seen by last frame's camera (HistoryDepthMatches, RTXDI's form). A permuted tap off the
+    // screen finds no surface (RAB_GetGBufferSurface's), so the next tap.
+#if defined(UNIFIED_RTXDI_TEMPORAL_SEARCH)
+    const float4 reprojection = ClipOf(position.xyz, previous_view_projection);
+    const int2 reprojected = (reprojection.w > 0.f)
+        ? int2(clamp(floor((reprojection.xy / reprojection.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) / (float)bounce_scale), -4.f, 65536.f))
+        : int2(-4, -4);  // behind last frame's camera: the fallback alone
+    const uint search_start = uint(Random(uint4(id, frame, DIM_GI_TEMPORAL_SEARCH)) * 8.f);
+    const uint taps = 6u;
+#else
+    const int2 reprojected = int2(previous_pixel / bounce_scale);
+    const uint taps = 1u;
+#endif
+    uint2 previous_texel = uint2(clamp(reprojected, 0, int2(bounce_width, bounce_height) - 1));
+    bool found = false;
+    [loop]
+    for (uint tap = 0u; tap < taps && !found; ++tap) {
+      const bool fallback = taps > 1u && tap == taps - 1u;
+#if defined(UNIFIED_RTXDI_TEMPORAL_SEARCH)
+      int2 texel = fallback ? int2(id) : reprojected + ((tap == 0u) ? int2(0, 0) : HISTORY_TAP_OFFSETS[(search_start + tap) & 7u]);
+#else
+      int2 texel = reprojected;
+#endif
+      if (fallback) {
+        RTXDI_ApplyPermutationSampling(texel, RTXDI_JenkinsHash(frame));  // RTXDI's fallback: always, its form (:88-93)
+      } else if (tap == 0u) {
+        texel = PermutedHistoryTexel(texel);
+      }
+      if (any(texel < 0) || any(texel >= int2(bounce_width, bounce_height))) continue;
+      const float4 there = previous_positions[uint3(min(uint2(texel) * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u),
+                                                    previous_positions_slice)];
+      if (there.w <= 0.f) continue;
+      if (!fallback && (dot(LoadReceiverNormal(reuse_data[RESERVOIR_HISTORY], uint2(texel)), normal) < HISTORY_NORMAL_MIN
+                        || !HistoryDepthMatches(there, position.xyz))) {
+        continue;
+      }
+      if (LoadReservoir(reuse_samples[RESERVOIR_HISTORY], reuse_data[RESERVOIR_HISTORY], uint2(texel)).count <= 0.f) continue;
+      previous_texel = uint2(texel);
+      found = true;
+    }
+    // None found: the reprojected texel's, M 0 (the default's form when its tests fail).
+    Reservoir previous = LoadReservoir(reuse_samples[RESERVOIR_HISTORY], reuse_data[RESERVOIR_HISTORY], previous_texel);
+    if (!found) previous.count = 0.f;
     const float4 held = previous_positions[uint3(min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u),
                                                  previous_positions_slice)];
-#if !defined(CONTROL_HISTORY_NO_DEPTH)
+#else
+    uint2 previous_texel = previous_pixel / bounce_scale;
+    // Under Ray Reconstruction a neighbour's in its 2 x 2 texels, a different one each frame (permutation sampling: it
+    // takes neighbouring texels' samples as independent; DLSS-RR Integration Guide 310.9.16 section 3.5). [OURS] its form:
+    // a 2 x 2 XOR by the frame's two low bits (no hop every 4th frame), not RTXDI's 4-pixel blocks at a per-frame offset
+    // (Utils\ReservoirAddressing.hlsli :50-59); the hybrid's since before the mode, kept so the mode's A / B against it
+    // isolates the estimator; RTXDI's formula is a candidate arm for Q-U3 item 5.
+#if defined(UNIFIED_PT)
+    // The unified mode's arms (U3 item 5; measured, the screen-wide XOR stays its default until Q-U3 and [RR-4K]
+    // pick): REUSE_UNIFIED_PERMUTE_HASH the XOR from a hash of the 2 x 2 block taken and the frame (DIM_GI_PERMUTE), so
+    // neighbouring blocks hop differently in one frame and the map stays a permutation (one XOR a block);
+    // REUSE_UNIFIED_PERMUTE_CONSTANT its control, one XOR for every texel and frame (3: the diagonal), which must not
+    // beat the screen-wide form on [RR-4K]'s 2-16 px autocorrelation (else that yardstick cannot judge the arm). [OURS]:
+    // the hash is not RTXDI's per-frame offset either (Utils\ReservoirAddressing.hlsli :50-59, one number a frame;
+    // addendum (b) S11). The hash's top two bits (fbu3 S2): Pcg4d's lane y bits 0-1 do not mix the frame well (a block's four
+    // hops 12.6-39 % over frames, measured; bits 30-31: 22.9-27.5 %, tests\u3_offline.py), as Random drops the low 8.
+    uint permute = frame;
+    if ((reuse_tests & REUSE_UNIFIED_PERMUTE_HASH) != 0u) permute = Pcg4d(uint4(previous_texel >> 1, frame, DIM_GI_PERMUTE)).y >> 30u;
+    if ((reuse_tests & REUSE_UNIFIED_PERMUTE_CONSTANT) != 0u) permute = 3u;
+    if ((path_flags & PATH_PERMUTE) != 0u) previous_texel ^= uint2(permute & 1u, (permute >> 1) & 1u);
+#else
+    if ((path_flags & PATH_PERMUTE) != 0u) previous_texel ^= uint2(frame & 1u, (frame >> 1) & 1u);
+#endif
+    previous_texel = min(previous_texel, uint2(bounce_width, bounce_height) - 1u);
+    Reservoir previous = LoadReservoir(reuse_samples[RESERVOIR_HISTORY], reuse_data[RESERVOIR_HISTORY], previous_texel);
+    // Last frame's reservoir was made for a surface facing about the same way and at its depth (its texel's centre pixel;
+    // CONTROL_HISTORY_NO_DEPTH: the normal alone, today's), else a new history starts.
+#if defined(UNIFIED_PT) && defined(CONTROL_DUAL_MOTION_UNTESTED)
+    if (!second_guess && dot(LoadReceiverNormal(reuse_data[RESERVOIR_HISTORY], previous_texel), normal) < HISTORY_NORMAL_MIN) previous.count = 0.f;
+#else
+    if (dot(LoadReceiverNormal(reuse_data[RESERVOIR_HISTORY], previous_texel), normal) < HISTORY_NORMAL_MIN) previous.count = 0.f;
+#endif
+    const float4 held = previous_positions[uint3(min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u),
+                                                 previous_positions_slice)];
+#if defined(UNIFIED_PT) && defined(CONTROL_DUAL_MOTION_UNTESTED)
+    if (!second_guess && !HistoryDepthMatches(held, position.xyz)) previous.count = 0.f;
+#elif !defined(CONTROL_HISTORY_NO_DEPTH)
     if (!HistoryDepthMatches(held, position.xyz)) previous.count = 0.f;
 #endif
+#endif  // R-1849 arms 1 / 4
     // The temporal shift (X04, F-T1, F-T1K): the history's sample was made from last frame's rays' start at the texel
     // taken (under PATH_PERMUTE a 2 x 2 neighbour), so it moves here as the spatial merge's does: by the reconnection
     // Jacobian and its 0.1-10 cut, and its light to this receiver's ContactShade (the 4-argument ReuseTarget). That start
@@ -1370,8 +2266,9 @@ void PathTraceTexel(uint2 id) {
     // rcp and mul, may land 1 ulp off 1 and reaches W alone, bounded), in motion f16 rounding per move.
     // src: RTXDI-Library GI/TemporalResampling.hlsli:98 (the temporal surface: the permuted pixel's previous G-buffer,
     // kept, not rebuilt) and :151-156 (RTXDI_CalculateJacobian from it, weightSum x J); RTXDI FullSample
-    // RAB_SpatialHelpers.hlsli:37-40 (RAB_ValidateGISampleWithJacobian: 0.1-10; deviation, older code shared with the
-    // spatial merge: its :45 also clamps J to 1/3-3, ours does not); Ouyang et al. 2021 Eq. 11 (the radiance stored at
+    // RAB_SpatialHelpers.hlsli:37-47 (RAB_ValidateGISampleWithJacobian: 0.1-10, then J clamped to 1/3-3: the mode's
+    // Basic twins take both, below; the hybrid and the non-Basic twins the range alone); Ouyang et al. 2021 Eq. 11
+    // (the radiance stored at
     // the sample's point, the target at the receiver). ours: the rays' start in place of RTXDI's surface position, and
     // ContactShade is receiver-dependent, so it moves with the shift: the stored light carries it at its own start's
     // distance (J3 D4: the permuted hop, with this texel's offset on the neighbour's position and no move, carried all of
@@ -1395,7 +2292,7 @@ void PathTraceTexel(uint2 id) {
 #if defined(CONTROL_TEMPORAL_REBUILT_START)
     float3 held_origin = held.xyz;
     if (previous.count > 0.f && held.w > 0.f) {
-      const float3 held_normal = LoadReceiverNormal(reuse_data[1u - set], previous_texel);
+      const float3 held_normal = LoadReceiverNormal(reuse_data[RESERVOIR_HISTORY], previous_texel);
       const uint2 held_pixel = min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
       const int2 last = int2(width, height) - 1;
       Neighbours around;
@@ -1409,8 +2306,37 @@ void PathTraceTexel(uint2 id) {
     const float4 kept_start = surface_origins[1u - set][previous_texel];
     const float3 held_origin = (kept_start.w > 0.f) ? kept_start.xyz : origin;
 #endif
-    const float jacobian = ReuseJacobian(previous, held_origin, origin);
+    float jacobian = ReuseJacobian(previous, held_origin, origin);
+#if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF) && !defined(UNIFIED_BIAS_BASIC)
+    if (FootprintCut(origin, normal, held_origin, LoadReceiverNormal(reuse_data[RESERVOIR_HISTORY], previous_texel), previous)) jacobian = 0.f;
+#endif
+#if defined(UNIFIED_PT_SHIFT)
+    // ReSTIR PT (UNIFIED_PT_SHIFT): a J of 0 or not finite merges with W 0 and its M (not validated, as a cut one).
+    if (!(jacobian > 0.f && jacobian < 1e30f)) {
+      previous.weight = 0.f;
+      jacobian = 0.f;  // a non-finite J would make the merge's 0 a NaN
+    }
+#else
     if (ShiftCut(jacobian, (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u)) previous.count = 0.f;
+#if defined(UNIFIED_BIAS_BASIC)
+    // RTXDI FullSample's clamp of a kept shift's J to 1/3-3 (RAB_SpatialHelpers.hlsli :45; RTXPT's bridge
+    // RtxdiApplicationBridge.hlsli :786-797 the same); a non-positive or NaN J stays 0.
+#if defined(LAB_JACOBIAN_UNCLAMPED)
+    jacobian = (jacobian > 0.f) ? jacobian : 0.f;
+#else
+    jacobian = (jacobian > 0.f) ? clamp(jacobian, 1.f / 3.f, 3.f) : 0.f;
+#endif
+#endif
+#endif
+#if defined(UNIFIED_BIAS_BASIC) && !defined(CONTROL_FOOTPRINT_OFF)
+    // R-1812: a footprint-cut history merges with W 0 (nothing of it kept, so not validated) and keeps its M (no drop,
+    // no restart); Basic below counts that M only for a kept sample the history could deliver. Not validated, its M
+    // keeps the whole cap where a kept history's is cut by Validate's invalidity (second order, fqfx12 N3). (The cut's
+    // own line above, the mutant's / colour arms' form, stays as it was: their bytes.)
+    if (previous.count > 0.f && FootprintCut(origin, normal, held_origin, LoadReceiverNormal(reuse_data[RESERVOIR_HISTORY], previous_texel), previous)) {
+      previous.weight = 0.f;
+    }
+#endif
     // deviation (ours, from the spatial merge's, whose merge target moves it): the move once, before Validate, which
     // compares the stored light with, and relights it at, this receiver's ContactShade (after it, a relit light moved twice).
     ReuseTarget(origin, normal, held_origin, previous);
@@ -1420,23 +2346,143 @@ void PathTraceTexel(uint2 id) {
       invalidity = Validate(previous, origin, true);
     }
     // REUSE_TEST_HISTORY_PLAIN (G0): the cap without the rays.
+#if defined(UNIFIED_PT)
+    // The non-Basic twins (the mode's controls): RTXDI GI's defaults arm (U3 item 10, REUSE_UNIFIED_RTXDI_DEFAULTS): its
+    // maxHistoryLength 8 in place of ours (in the Basic twins 8 is the default, below). The
+    // select takes the folded logs (log2(8) = 3), not a log2 of the selected cap: the GPU's log2 of 20 is not the compiler's,
+    // and the arm off must keep the parent's cap bit for bit (the smoke's F1 row found it, 12-11).
+#if defined(UNIFIED_BIAS_BASIC)
+    // The mode's default since fqfx12b M1: RTXDI GI's maxHistoryLength 8 (Source\ReSTIRGI.cpp :35; x samples, as ours);
+    // REUSE_UNIFIED_OURS (an arm): ours, 20.
+    const float history_log = ((reuse_tests & REUSE_UNIFIED_OURS) != 0u) ? log2(REUSE_HISTORY) : 3.f;
+#else
+    const float history_log = ((reuse_tests & REUSE_UNIFIED_RTXDI_DEFAULTS) != 0u) ? 3.f : log2(REUSE_HISTORY);
+#endif
+    previous.count = min(previous.count, exp2(history_log * (1.f - invalidity)) * (((REUSE_SUSPECTS & REUSE_TEST_HISTORY_PLAIN) != 0u) ? 1u : samples));
+#else
     previous.count = min(previous.count, exp2(log2(REUSE_HISTORY) * (1.f - invalidity)) * (((REUSE_SUSPECTS & REUSE_TEST_HISTORY_PLAIN) != 0u) ? 1u : samples));
-    // deviation: from G22 Eq. 36 (Talbot over {canonical, history}): 1 / M, because our target has no visibility and the
-    // history comes from a surface facing the same way at the reprojected point, so Talbot's weights reduce to 1 / M; the
-    // bias left is the visibility domain, RTXDI's Raytraced temporal's (unified_pt.md:1771-1784, fa2 B6). No Talbot code.
+#endif
+#if defined(RESERVOIR_AGE)
+    // RTXDI GI's age (GI\TemporalResampling.hlsli :161-165): the kept sample a frame older, a history past
+    // REUSE_MAX_AGE dropped (REUSE_UNIFIED_OURS: kept, ours).
+    ++previous.age;
+    if (previous.age > REUSE_MAX_AGE && (reuse_tests & REUSE_UNIFIED_OURS) == 0u) previous.count = 0.f;
+#endif
+    // The hybrid's (and the mode's controls'): deviation from G22 Eq. 36 (Talbot over {canonical, history}): 1 / M,
+    // because our target has no visibility and the history comes from a surface facing the same way at the reprojected
+    // point, so Talbot's weights reduce to 1 / M; the bias left is the visibility domain, RTXDI's Raytraced temporal's
+    // (unified_pt.md:1771-1784, fa2 B6). No Talbot code. The mode takes RTXDI GI's Basic below (R-1812).
+#if defined(UNIFIED_PT) && !defined(CONTROL_TEMPORAL_U58)
+    // B6's history: every one found (M > 0), W 0 too (a dark or all-sky history), as RTXDI takes the correction whenever
+    // the temporal reservoir was found, whatever its weight sum (GI\TemporalResampling.hlsli :188-203; fbu3 S5).
+    if (previous.count > 0.f) {
+      history_count = previous.count;
+      history_start = held_origin;
+      history_normal = LoadReceiverNormal(reuse_data[RESERVOIR_HISTORY], previous_texel);
+    }
+    // The assignment split by the #endif: the hybrid's text stays the one Merge call it was, and DIM_HISTORY_MERGE keeps
+    // one site (h0i's count; rvu3o NIT 7).
+    history_taken =
+#endif
     Merge(reservoir, previous, ReuseTarget(origin, normal, previous) * previous.weight * previous.count * jacobian,
           Random(uint4(id, frame, DIM_HISTORY_MERGE)));
+#if defined(RESERVOIR_AGE)
+    if (history_taken) reservoir.age = previous.age;  // a fresh sample's 0 ((Reservoir)0 above; Merge leaves the age)
+#endif
   }
+#if defined(UNIFIED_PT) && !defined(CONTROL_TEMPORAL_U58)
+  // The unified mode's B6 arm (U3 item 9; REUSE_UNIFIED_B6, RENODX_TW_UNIFIED_B6; the mode's default is Basic since
+  // R-1812, below): RTXDI GI's Raytraced temporal bias correction, W = the weights' sum x
+  // p_chosen / (target x (target M_current + p_history M_history)), p_history the kept sample's target at the history's
+  // receiver (its light moved there as the shift moves it), 0 where that receiver does not see it. src: RTXDI-Library
+  // Include\Rtxdi\GI\TemporalResampling.hlsli :181-209 (RAB_GetTemporalConservativeVisibility at :195 under
+  // RTXDI_BIAS_CORRECTION_RAY_TRACED). deviation: the history's receiver is F-T1K's kept rays' start (surface_origins'
+  // other set, the temporal shift's own start, as its comment says) in place of RTXDI's temporal surface. [OURS: the ray
+  // in this frame's scene (RTXDI's RAB_GetTemporalConservativeVisibility and PT's temporal inverse trace last frame's:
+  // we keep no previous TLAS (B6p waits DIa: not built); a mover's last-frame blocker is missed, this frame's taken.]
+  // RTXDI GI's defaults arm (item 10) takes the same form with its Basic mode: no ray. R-1812 (UNIFIED_BIAS_BASIC, the
+  // mode's default since 12-11): Basic for every history found, B6 adds the ray (RTXDI's own default for GI temporal,
+  // Source\ReSTIRGI.cpp :38; the Basic form TemporalResampling.hlsli :182-210 and its comment at RtxdiParameters.h
+  // :34, :36: 1 / M "very biased", Basic "MIS-like normalization but assume that every sample is visible").
+#if defined(UNIFIED_BIAS_BASIC)
+  if (history_count > 0.f) {
+#else
+  if ((reuse_tests & (REUSE_UNIFIED_B6 | REUSE_UNIFIED_RTXDI_DEFAULTS)) != 0u && history_count > 0.f) {
+#endif
+    const float target = ReuseTarget(origin, normal, reservoir);
+    Reservoir there = reservoir;
+    float history_target = ReuseTarget(history_start, history_normal, origin, there);
+    // 0 where the history could not have delivered the sample: item 3's footprint run backwards (fbu3 M1, rvu3o S3;
+    // ours: RTXDI GI's temporalP, TemporalResampling.hlsli :183-200, has none; ReSTIR PT's inverse shift has it as its
+    // invertibility test). The Jacobian's 0.1-10 rule backwards in the B6 / defaults arms on a non-Basic twin; the
+    // default (UNIFIED_PT_SHIFT) takes ReSTIR PT's temporalP x the inverse shift's J (PT\TemporalResampling.hlsli
+    // :343-359); CONTROL_UNIFIED_GI_BASIC_DROP RTXDI GI's: no Jacobian here (fqfx12b M4).
+#if !defined(UNIFIED_BIAS_BASIC)
+    if (ShiftCut(ReuseJacobian(reservoir, origin, history_start), (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u)) history_target = 0.f;
+#elif defined(UNIFIED_PT_SHIFT)
+    const float inverse_jacobian = ReuseJacobian(reservoir, origin, history_start);
+    history_target *= (inverse_jacobian > 0.f && inverse_jacobian < 1e30f) ? inverse_jacobian : 0.f;
+#endif
+#if !defined(CONTROL_FOOTPRINT_OFF)
+    if (FootprintCut(history_start, history_normal, origin, normal, reservoir)) history_target = 0.f;
+#endif
+    const float3 to_hit = there.hit - history_start;
+#if defined(UNIFIED_PT_VISIBILITY)
+    // ReSTIR PT's temporal inverse shift traces it always (PT\TemporalResampling.hlsli :353, checkVisibility true); its
+    // forward shift none (enableVisibilityBeforeCombine off, Source\ReSTIRPT.cpp :74-90). [OURS, as B6 above: this
+    // frame's scene.]
+    if (history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), length(to_hit) * 0.99f)) {
+#else
+    if ((reuse_tests & REUSE_UNIFIED_B6) != 0u && history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), length(to_hit) * 0.99f)) {
+#endif
+      history_target = 0.f;
+    }
+    const float targets = target * current_count + history_target * history_count;
+#if defined(UNIFIED_BIAS_BASIC)
+    // The product tested, not its factors (rvfx12o S5, fqfx12 S6): RTXDI's RTXDI_FinalizeGIResampling, GI\Reservoir.hlsli
+    // :242 (denominator == 0: 0; ours > 0, which also takes a NaN to 0). Basic's denominator is ~p^2 M: two tiny factors
+    // can flush their product to 0.
+    const float denominator = target * targets;
+#if UNIFIED_BASIC_CLAMP == 2
+    // R-1832 arm 2: ClampWeight on the 1 / M part (Finish's W over both techniques' M), Basic's factor after it.
+    const float total = current_count + history_count;
+    reservoir.weight = (denominator > 0.f) ? reservoir.weight / (total * target) : 0.f;
+    ClampWeight(reservoir, origin, normal);
+    reservoir.weight = (denominator > 0.f) ? reservoir.weight * total * (history_taken ? history_target : target) / targets : 0.f;
+#else
+    reservoir.weight = (denominator > 0.f) ? reservoir.weight * (history_taken ? history_target : target) / denominator : 0.f;
+#endif
+#else
+    reservoir.weight = (target > 0.f && targets > 0.f) ? reservoir.weight * (history_taken ? history_target : target) / (target * targets) : 0.f;
+#endif
+  } else {
+    Finish(reservoir, ReuseTarget(origin, normal, reservoir));
+  }
+#else
   Finish(reservoir, ReuseTarget(origin, normal, reservoir));
+#endif
 #if defined(REUSE_CLAMP_TRACE)
   Reservoir history_clamped = reservoir;
   ClampWeight(history_clamped, origin, normal);
   surface_normal[id].w = (history_clamped.weight < reservoir.weight) ? 1.f : 0.f;  // ReuseTexel reads it into the bounce
 #endif
-#if !defined(REUSE_W_CLAMP_OFF)
+#if defined(UNIFIED_BIAS_BASIC) && UNIFIED_BASIC_CLAMP == 0
+  // R-1832 arm 0: no W clamp (RTXDI GI Basic's form). [OURS] (fqfx12b M2, fqfx12c S1): a non-finite W stored empty
+  // (W 0, M 0, age 0), the compact layout's rule (StoreReservoir; the 32-byte one stores W raw) and RTXDI's empty
+  // reservoir (GI\BoilingFilter.hlsli :29-30): ClampWeight's min took a NaN or inf W to its limit, the product guard
+  // tests the denominator only, a NaN W shades black and joins the next frame's sum, and a W-0 history that kept its M
+  // would take Basic's share for ~20 frames.
+  if (!(reservoir.weight >= 0.f && reservoir.weight < 1e30f)) {
+    reservoir.weight = 0.f;
+    reservoir.count = 0.f;
+    reservoir.age = 0u;
+  }
+#elif defined(UNIFIED_BIAS_BASIC) && UNIFIED_BASIC_CLAMP == 2
+  if (history_count == 0.f) ClampWeight(reservoir, origin, normal);  // with a history the Basic block clamped its 1 / M part
+#elif !defined(REUSE_W_CLAMP_OFF)
   if ((REUSE_SUSPECTS & REUSE_TEST_NO_HISTORY_CLAMP) == 0u) ClampWeight(reservoir, origin, normal);
 #endif
-  StoreReservoir(reuse_samples[set], reuse_data[set], id, reservoir, normal);
+  StoreReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id, reservoir, normal);
   if (sky_apart) bounce[id] = float4(sky / samples, 0.f);
 }
 
@@ -1447,6 +2493,9 @@ void PathTraceTexel(uint2 id) {
 // The furnace's paths that left the box: out of rgb's mean, blue then less by 1/64 each (2/64 after a grazing hit).
 void ProbeTexel(uint2 id) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
+#if defined(UNIFIED_PT)
+  if ((probe_mode & 0xFFu) == PROBE_FURNACE_MODE) return;  // PathTraceTexel's (and the reuse's) bounce stands
+#endif
   float3 normal;
   float3 origin;
   const float4 position = TexelSurface(id, normal, origin);
@@ -1488,7 +2537,7 @@ void ProbeTexel(uint2 id) {
         float3 direction;
         float light_distance;
         const float3 arriving = LightArriving(index, surface, normal, direction, light_distance);
-        if (Luminance(arriving) <= 0.f || Occluded(surface, direction, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE)) continue;
+        if (Luminance(arriving) <= 0.f || OCCLUDED_KIND_A(surface, direction, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE)) continue;
         value += base * arriving;
       }
     }
@@ -1515,7 +2564,7 @@ void ProbeTexel(uint2 id) {
     float3 first_normal;
     if (camera_rays) {
       const float3 direction = CosineDirection(normal, Random(uint4(id, frame, DIM_PROBE_DIRECTION + ray * 2u)), Random(uint4(id, frame, DIM_PROBE_DIRECTION + ray * 2u + 1u)));
-      const float3 arriving = PathRadiance(origin, direction, first_range, sky_calibration, id, 33u + ray, true, first_distance, first_normal);
+      const float3 arriving = PathRadiance(origin, direction, first_range, sky_calibration, id, 33u + ray, true, SHORT_GO_ON(true) first_distance, first_normal);
       if (probe_left != 0u) {
         left_marks += (float)probe_left;
         continue;
@@ -1524,7 +2573,7 @@ void ProbeTexel(uint2 id) {
       valid += 1.f;
       continue;
     }
-    const float3 light_leaving = PathRadiance(position.xyz + normal * 0.05f, -normal, 0.1f, 1.f, id, 33u + ray, true, first_distance, first_normal);
+    const float3 light_leaving = PathRadiance(position.xyz + normal * 0.05f, -normal, 0.1f, 1.f, id, 33u + ray, true, SHORT_GO_ON(false) first_distance, first_normal);
     const bool met = first_distance > 0.03f && first_distance < 0.07f;
     if (!met || (kind == PROBE_SEEN && !probe_seen) || (kind != PROBE_SEEN && probe_seen)) continue;
     valid += 1.f;
@@ -1541,39 +2590,168 @@ void ProbeTexel(uint2 id) {
 #endif
 
 #if defined(REUSE_BOIL)
-// The boiling filter (its rt_reuse_boil build only; RENODX_TW_REUSE_BOIL, tests): NVIDIA's RTXDI-Library 3.2 boiling filter
+// The boiling filter (its rt_reuse_boil build only; the hybrid's default since R-1819 C39, RENODX_TW_REUSE_BOIL_OFF: off):
+// NVIDIA's RTXDI-Library 3.2 boiling filter
 // (NVIDIA RTX SDKs License; build.ps1 compiles its header from the copy in build\downloads\rtxdi: not part of this file; the
 // helper's notices, credits.hpp, carry NVIDIA's sentence) on this frame's reservoirs between the paths and ReuseTexel, in
 // place: a texel whose light x W stands far above its 8 x 8 group's mean (RTXDI's GI weight) is emptied, so neither its
 // neighbours, its own bounce, next frame's history nor Reflection Reuse see it. Its groupshared sums are sized for waves of
 // 32 lanes or more (RTXDI_BOILING_FILTER_MIN_LANE_COUNT, unchecked inside): narrower waves (Intel at 8 / 16, WARP) skip
-// it, a uniform test before its barriers. REUSE_TEST_BOIL_PLANT (tests): the middle texel's W x 100 first.
+// it, a uniform test before its barriers [OURS: (a) RTXDI's header has no form below 32 lanes (Utils\BoilingFilter.hlsli
+// :18-21, :42); Intel / WARP keep today's GI until C39b runs the twin there; ATN 12-12 Q2]. REUSE_TEST_BOIL_PLANT
+// (tests): the middle texel's W x 100 first. BOIL_PLANT_WHOLE (the reference build's rt_reuse_boil_plant and, for the
+// unified mode's twin, rt_reuse_boil_unified_plant; the host takes it for REUSE_TEST_BOIL_PLANT): x 100 left an empty
+// reservoir empty (the T39 scenes' bounce is
+// mostly the sky's, their reservoirs W 0 / M 0: R-1819), so it plants a whole one instead: the middle texel's surface
+// gets a sample straight off it (light 1, M 1) at 10000 x its group's mean weight, and every other empty surface texel of
+// its 8 x 8 group enters the filter's mean at weight 1 (its input only, never stored), so the filter must drop the plant
+// when at least 42 of the group's 64 texels are surfaces or hold a non-zero weight (k >= 41 others: P (k - 40) > 41 S).
+// BOIL_PLANT_EMPTY (its forced-empty control, rt_reuse_boil_plant_empty; the host's for
+// RENODX_TW_REUSE_BOIL_PLANT_EMPTY): the same plant and filter inputs, the plant dropped always by the filter's own
+// write, so a plant run byte-equal to it says the filter dropped the plant on every frame (W1-D, 12-14). BOIL_PLANT_KEEP
+// (the must-keep arm, rt_reuse_boil_plant_keep*; RENODX_TW_REUSE_BOIL_PLANT_KEEP): the plant at 40 x its group's mean
+// instead, which RTXDI's math keeps at any group (40 (k + 1) > 41 (k + 40) never holds), so the filter must keep it and
+// its forced-empty run must differ (R-1819 M2, 12-15) [OURS: test inputs, the plants and their control; RTXDI has
+// none].
+// The unified mode's twin (UNIFIED_PT: rt_reuse_boil_unified; U3 item 11, unified_pt.md A00.9.7, A9.6) runs at every
+// legal wave size, no skip: src: RTXDI-Library Utils\BoilingFilter.hlsli :18-21, :37-59 (its two stages and threshold,
+// read as the reference, not copied). deviation: each wave's sums go to the slot of its own first lane's thread (64
+// slots, one a thread: each thread writes its own, the first lane its wave's sums, the others 0), and thread 0 adds the
+// 64 in order, because HLSL promises no lane <-> thread layout (R-1796 S1: RTXDI's slot = thread / lanes assumes waves
+// of consecutive threads; a driver packing waves by rows or quads would share slots and leave others unwritten) and
+// every legal wave (4 to 128 lanes, DirectX-Specs HLSL_SM_6_6_WaveSize.md :50-54) must run it. The sums are RTXDI's at
+// any layout: at 32 lanes w0 + w1 with zeros between (adding 0 is exact), so the same drops. Its plants take the same
+// filter inputs (filter_weight) and their control ORs `planted` after the twin's second barrier.
+// CONTROL_BOIL_TWIN (tests, a control build): the hybrid's rt_reuse_boil built with the twin's code, for item 11 (a)'s
+// 5090 row (the twin bit-equal to RTXDI's filter at 32 lanes, mode off on both sides).
+#if defined(UNIFIED_PT) || defined(CONTROL_BOIL_TWIN)
+#define BOIL_TWIN 1
+static const uint BOIL_SLOTS = 64u;  // a slot a thread of the 8 x 8 group
+groupshared float boil_weights[BOIL_SLOTS];
+groupshared uint boil_counts[BOIL_SLOTS];
+groupshared float boil_mean;
+#else
 #define RTXDI_ENABLE_BOILING_FILTER
 #define RTXDI_BOILING_FILTER_GROUP_SIZE 8
 #include "Rtxdi/Utils/BoilingFilter.hlsli"
+#endif
+#if defined(BOIL_PLANT_WHOLE)
+groupshared float boil_plant_weights[64];  // the plant group's filter inputs, a slot a thread (the middle texel's 0)
+#endif
 static const float BOIL_STRENGTH = 0.2f;  // RTXDI's (0, 1]: a texel above (10 / 0.2 - 9 =) 41 x its group's mean
 
 void BoilTexel(uint2 id, uint2 local) {
+#if !defined(BOIL_TWIN)
   if (WaveGetLaneCount() < RTXDI_BOILING_FILTER_MIN_LANE_COUNT) return;
+#endif
   const uint set = REUSE_SET;
   const bool inside = id.x < bounce_width && id.y < bounce_height;
   Reservoir reservoir = (Reservoir)0;
-  if (inside) reservoir = LoadReservoir(reuse_samples[set], reuse_data[set], id);
-  if ((reuse_tests & REUSE_TEST_BOIL_PLANT) != 0u && all(id == uint2(bounce_width, bounce_height) / 2u)) {
-    reservoir.weight *= 100.f;
-#if RT_RESERVOIR_COMPACT
-    reuse_samples[set][id] = uint4(asuint(reservoir.hit), PackWeight(reservoir.weight) | (reuse_samples[set][id].w & 0xFFFF0000u));
+  if (inside) reservoir = LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id);
+#if defined(BOIL_PLANT_WHOLE)
+  float filter_weight = Luminance(reservoir.light) * reservoir.weight;
+  const uint2 plant_texel = uint2(bounce_width, bounce_height) / 2u;
+  bool planted = false;
+  // The whole group takes this branch or none (the test bit and the group are uniform): its barrier is legal.
+  if ((reuse_tests & REUSE_TEST_BOIL_PLANT) != 0u && all(id / 8u == plant_texel / 8u)) {
+    const bool surface = inside && THIS_SURFACE_ORIGIN[id].w > 0.f;
+    planted = surface && all(id == plant_texel);
+    if (surface && !planted && !(filter_weight > 0.f)) filter_weight = 1.f;
+    boil_plant_weights[local.x + local.y * 8u] = planted ? 0.f : filter_weight;
+    GroupMemoryBarrierWithGroupSync();
+    if (planted) {
+      float others = 0.f;
+      uint counted = 0u;
+      [loop]
+      for (uint slot = 0u; slot < 64u; ++slot) {
+        others += boil_plant_weights[slot];
+        counted += (boil_plant_weights[slot] > 0.f) ? 1u : 0u;
+      }
+      const float3 normal = surface_normal[id].xyz;
+      const float3 origin = THIS_SURFACE_ORIGIN[id].xyz;
+      reservoir.hit = origin + normal * min(0.5f, 0.5f * FirstRange());
+      reservoir.hit_normal = -normal;
+      reservoir.light = 1.f;
+#if defined(BOIL_PLANT_KEEP)
+      const float plant_scale = 40.f;
 #else
-    reuse_samples[set][id] = float4(reservoir.hit, reservoir.weight);
+      const float plant_scale = 10000.f;
+#endif
+      reservoir.weight = plant_scale * ((counted > 0u) ? others / (float)counted : 1.f);
+      reservoir.count = 1.f;
+      StoreReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id, reservoir, normal);
+      filter_weight = Luminance(reservoir.light) * reservoir.weight;
+    }
+  }
+#else
+  if ((reuse_tests & REUSE_TEST_BOIL_PLANT) != 0u && all(id == uint2(bounce_width, bounce_height) / 2u)) {
+#if defined(CONTROL_BOIL_PLANT_STRONG)
+    // tests: far above the 41 x threshold in most groups (x 100 can stay under it). Not in every one: the planted texel is
+    // in its own group's mean, so it drops only if P (n - 41) > 41 S (n the group's non-zero texels, S the others' sum):
+    // with n <= 41 (sky, the image's edge, dead texels) no factor drops it, here or in RTXDI's filter. A row reading the
+    // drop asserts the middle texel's W 0, M 0 on both sides, else it is void (R-1796 S3).
+    reservoir.weight *= 10000.f;
+#else
+    reservoir.weight *= 100.f;
+#endif
+#if RT_RESERVOIR_COMPACT
+    reuse_samples[RESERVOIR_OUT][id] = uint4(asuint(reservoir.hit), PackWeight(reservoir.weight) | (reuse_samples[RESERVOIR_OUT][id].w & 0xFFFF0000u));
+#else
+    reuse_samples[RESERVOIR_OUT][id] = float4(reservoir.hit, reservoir.weight);
 #endif
   }
-  const bool drop = RTXDI_BoilingFilterInternal(local, BOIL_STRENGTH, Luminance(reservoir.light) * reservoir.weight);
-  if (!inside || !drop || (reuse_tests & REUSE_TEST_BOIL) == 0u) return;
-#if RT_RESERVOIR_COMPACT
-  reuse_samples[set][id] = uint4(asuint(reservoir.hit), 0u);  // W 0, M 0
+#endif
+#if defined(BOIL_TWIN)
+  // The group's mean non-zero weight: each wave's sum and count in its first lane's slot (every other slot 0), then
+  // thread 0 adds the 64.
+#if defined(BOIL_PLANT_WHOLE)
+  const float boil_weight = filter_weight;
 #else
-  reuse_samples[set][id] = float4(reservoir.hit, 0.f);
-  reuse_data[set][id] = reuse_data[set][id] & uint4(~0u, 0xFFFFu, ~0u, ~0u);  // M 0
+  const float boil_weight = Luminance(reservoir.light) * reservoir.weight;
+#endif
+  const uint group_index = local.x + local.y * 8u;
+  const float wave_weight = WaveActiveSum(boil_weight);
+  const uint wave_count = WaveActiveCountBits(boil_weight > 0.f);
+  const bool first_lane = WaveIsFirstLane();
+  boil_weights[group_index] = first_lane ? wave_weight : 0.f;
+  boil_counts[group_index] = first_lane ? wave_count : 0u;
+  GroupMemoryBarrierWithGroupSync();
+  if (group_index == 0u) {
+    float group_weight = 0.f;
+    uint group_count = 0u;
+    [loop]
+    for (uint slot = 0u; slot < BOIL_SLOTS; ++slot) {
+      group_weight += boil_weights[slot];
+      group_count += boil_counts[slot];
+    }
+    boil_mean = (group_count > 0u) ? group_weight / (float)group_count : 0.f;
+  }
+  GroupMemoryBarrierWithGroupSync();
+#if defined(BOIL_PLANT_EMPTY)
+  const bool drop = (boil_weight > boil_mean * (10.f / BOIL_STRENGTH - 9.f)) || planted;
+#else
+  const bool drop = boil_weight > boil_mean * (10.f / BOIL_STRENGTH - 9.f);
+#endif
+#elif defined(BOIL_PLANT_EMPTY)
+  // The filter's call stays the left operand: every lane must run its barriers and wave sums (`planted || ...` would
+  // skip them on the plant's lane).
+  const bool drop = RTXDI_BoilingFilterInternal(local, BOIL_STRENGTH, filter_weight) || planted;
+#elif defined(BOIL_PLANT_WHOLE)
+  const bool drop = RTXDI_BoilingFilterInternal(local, BOIL_STRENGTH, filter_weight);
+#else
+  const bool drop = RTXDI_BoilingFilterInternal(local, BOIL_STRENGTH, Luminance(reservoir.light) * reservoir.weight);
+#endif
+  if (!inside || !drop || (reuse_tests & REUSE_TEST_BOIL) == 0u) return;
+  // Emptied as W 0, M 0 (its age too); the sample's hit, light and hit normal stay [OURS: RTXDI's GI empties the whole
+  // reservoir (GI\BoilingFilter.hlsli:29-30, GI\Reservoir.hlsli:172-180), but its validity is M != 0 (:245-248) and
+  // every reader here gates on M or W before the payload counts (the history search, Merge's weight, ReuseTexel's
+  // neighbours, Reflection Reuse's W), so the payload is never read; boilplant_1213's A3 measured it inert in the
+  // bounce]. The receiver normal stays: the texel's surface (RTXDI's G-buffer), not its reservoir.
+#if RT_RESERVOIR_COMPACT
+  reuse_samples[RESERVOIR_OUT][id] = uint4(asuint(reservoir.hit), 0u);  // W 0, M 0
+#else
+  reuse_samples[RESERVOIR_OUT][id] = float4(reservoir.hit, 0.f);
+  reuse_data[RESERVOIR_OUT][id] = reuse_data[RESERVOIR_OUT][id] & uint4(~0u, 0xFFFFu, ~0u, ~0u);  // M 0
 #endif
 }
 #endif
@@ -1685,19 +2863,83 @@ bool RAB_GetNeighborSelectionSurface(int2 texel, out float3 normal, out float3 p
 
 // ReuseTexel's neighbour `neighbour` of texel `id`: a texel within REUSE_RADIUS (it may fall off the texels or on `id`);
 // in the REUSE_COMPATIBLE builds the one Matched ReSTIR Neighbours picked (ReuseTexel's compatible_picks).
+// The unified mode's paired arm (U3 item 4, G3; REUSE_UNIFIED_PAIRED: RENODX_TW_UNIFIED_PAIRED, the host's only while its
+// patterns are made): Falcor's paired neighbours instead, so texel b is the i-th neighbour of a exactly when a is b's
+// (texels and their deltas moved together by one transform a frame; [P26 §3.2]). src: Falcor
+// Source\Modules\ReSTIRPathTracing\PairedNeighborTransform.slang :37-91 (the transform: offset (15 + 14 bits of one number
+// a frame) mod the image, then mod the tile, flip x, flip y, transpose; the delta transposed, then flipped) and :97-99
+// (dx = (v & 0xFF) - 128, dy = (v >> 8) - 128), the shipped PairedReusePattern tiles (BSD-3; credits.hpp): default and
+// Lean neighborCount5-stdev5.3, Near neighborCount3-stdev2.7. deviation: the tiles packed one after another, each at its
+// own size's stride (rt_d3d12.hpp PAIRING's layout; Falcor reads 256 x 256 x index + y x size + x, :102-105), so this read
+// does not copy Falcor's index; the frame's number from Pcg4d's lane .y of (0, 0, frame, DIM_PAIR_FRAME), Falcor's from
+// a sampler seeded by the frame alone (SpatialResampling.cs.slang :129-130), and its x offset from bits 2-14, not 0-14
+// (fbu3 S2: bits 0-1 of that lane skew over frames, bit 0 = 0.374; the offset mod a tile of <= 254 needs 8 bits); a
+// partner past the image's edge is dropped (the caller's bounds test), as Falcor's (SpatialResampling.cs.slang :143,
+// :149-150; its applyDeltaPeriodic, :116-120, has no caller).
+// The tiles are wider than their labels (measured on the PNGs, fbu3 N1: per-axis sigma 7.45 / 3.65, labels x sqrt(2)),
+// so against [P26 §3.2]'s per-frame transform (:287-293) and its matched sigma 6.4 / 3.2 (:694-698) they are ~16 % wide;
+// still Falcor's nearest shipped sets (A6.2, CD13), and "+paired" changes the kernel's reach too, so Q-U3 reads the
+// pattern, not P26's halved shifts. ours: no precomputed shifts (Falcor's paired pass reads the neighbour's shift as its
+// inverse, :155-176): our inverse shift traces nothing (ReuseTarget, ReuseJacobian), so each texel computes both
+// directions itself. Every texel still reuses every frame (the transform moves the pattern, not the coverage).
 #if defined(REUSE_COMPATIBLE)
 static uint3 compatible_picks;  // the texels picked, x | y << 16 (~0: none, off the texels)
+#elif defined(UNIFIED_PT)
+RWBuffer<uint> pairing : register(u88);
+static const uint PAIRING_TILES = 8u;  // rt_d3d12.hpp's: words 0-7 the tiles' starts (uint16s after the 16 words), 8-15 sizes
 #endif
 int2 ReuseNeighbourTexel(uint2 id, uint neighbour) {
 #if defined(REUSE_COMPATIBLE)
   const uint pick = (neighbour == 0u) ? compatible_picks.x : ((neighbour == 1u) ? compatible_picks.y : compatible_picks.z);
   return (pick == ~0u) ? int2(-1, -1) : int2(pick & 0xFFFFu, pick >> 16);
 #else
+#if defined(UNIFIED_PT)
+  if ((reuse_tests & REUSE_UNIFIED_PAIRED) != 0u) {
+    const uint transform = Pcg4d(uint4(0u, 0u, frame, DIM_PAIR_FRAME)).y;
+#if defined(REUSE_NEAR)
+    const uint tile = 5u + neighbour;
+#else
+    const uint tile = neighbour;
+#endif
+    const uint size = pairing[PAIRING_TILES + tile];
+    uint2 at = (id + uint2(((transform >> 2u) & 0x1FFFu) % bounce_width, ((transform >> 15) & 0x3FFFu) % bounce_height)) % size;
+    if ((transform & (1u << 29)) != 0u) at.x = size - 1u - at.x;
+    if ((transform & (1u << 30)) != 0u) at.y = size - 1u - at.y;
+    if ((transform & (1u << 31)) != 0u) at = at.yx;
+    const uint index = pairing[tile] + at.y * size + at.x;
+    const uint packed = (pairing[2u * PAIRING_TILES + (index >> 1)] >> ((index & 1u) * 16u)) & 0xFFFFu;
+    int2 delta = int2(packed & 0xFFu, packed >> 8) - 128;
+    if ((transform & (1u << 31)) != 0u) delta = delta.yx;
+    if ((transform & (1u << 29)) != 0u) delta.x = -delta.x;
+    if ((transform & (1u << 30)) != 0u) delta.y = -delta.y;
+    return int2(id) + delta;
+  }
+#endif
   const float angle = 6.2831853f * Random(uint4(id, frame, DIM_REUSE_NEIGHBOUR + neighbour * 2u));
   const float radius = REUSE_RADIUS * sqrt(Random(uint4(id, frame, DIM_REUSE_NEIGHBOUR + neighbour * 2u + 1u)));
   return int2(id) + int2(round(float2(cos(angle), sin(angle)) * radius));
 #endif
 }
+
+// Colour weights (the unified mode's lab arms, U3 item 7; UNIFIED_CW_V the arm, UNIFIED_CW_0 its control, each a build of
+// its own with -D UNIFIED_PT): the bounce shaded with every candidate's resampling weight, not the chosen sample's alone;
+// the reservoir still picks and keeps its one sample. src: [P26 §6.3] (Lin et al. 2026, testbin\scratch\rpg2_\
+// p26_layout.txt :617-635); Falcor SpatialResampling.cs.slang USE_DECOUPLED_SHADING :136-137, :233. A candidate's share:
+// its weight (the merge's: target x W x M x Jacobian) / M_total x its integrand over its target (light cos / pi over
+// Luminance(light) cos), with its own visibility ray (CW-V): P26's F(y_i) carries the reconnection's visibility and our
+// target has none, so without the rays (CW_0, the control that must read BIAS) light leaks through occluders.
+// deviation: no NaN / Inf scrub (Falcor :239): our weights are finite where the merges keep them.
+#if defined(UNIFIED_PT) && (defined(UNIFIED_CW_V) || defined(UNIFIED_CW_0))
+float3 ColourShare(float3 origin, Reservoir candidate, float weight) {
+  if (!(weight > 0.f)) return 0.f;
+#if defined(UNIFIED_CW_V)
+  const float3 to_hit = candidate.hit - origin;
+  const float hit_distance = length(to_hit);
+  if (!(hit_distance > 1e-3f) || SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) return 0.f;
+#endif
+  return weight * candidate.light / (3.14159265f * Luminance(candidate.light));
+}
+#endif
 
 // ReSTIR GI's spatial reuse: a texel's reservoir merged with neighbours' on the same surface (their samples' density
 // moved to this texel: the Jacobian of their surfaces' solid angles); the chosen surface's light, if in view, is the
@@ -1707,6 +2949,9 @@ void ReuseTexel(uint2 id) {
   const float4 position = positions[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
   if (position.w <= 0.f) {
     bounce[id] = 0.f;
+#if defined(UNIFIED_RTXDI_SPATIAL_FEEDBACK)
+    StoreReservoir(reuse_samples[RESERVOIR_HISTORY], reuse_data[RESERVOIR_HISTORY], id, (Reservoir)0, 0.f);  // RTXDI's empty one
+#endif
 #if defined(TORCHES_IN_BOUNCE)
     if ((lights_in_bounce & LIGHTS_MODE) == LIGHTS_RATIO_MODE) light_ratio[((lights_in_bounce & LIGHTS_RATIO_SET) != 0u) ? 1u : 0u][id] = 0.f;
 #endif
@@ -1714,6 +2959,11 @@ void ReuseTexel(uint2 id) {
   }
   const float3 normal = surface_normal[id].xyz;
   const float3 origin = THIS_SURFACE_ORIGIN[id].xyz;
+#if defined(UNIFIED_PT)
+  // The bounce's camera distance before the neighbours (the same value): one float across their loop, not the position's
+  // three (with the footprint cut's live values the loop spilled on the 5090: lmu3_1211).
+  const float camera_distance = distance(position.xyz, Camera());
+#endif
 #if defined(REUSE_RTXDI)
   RTXDI_RuntimeParameters runtime = (RTXDI_RuntimeParameters)0;
   runtime.neighborOffsetMask = RTXDI_NEIGHBOUR_OFFSETS - 1u;
@@ -1740,16 +2990,36 @@ void ReuseTexel(uint2 id) {
 #endif
 #else
   const uint set = REUSE_SET;
-  const Reservoir own = LoadReservoir(reuse_samples[set], reuse_data[set], id);
+  const Reservoir own = LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id);
   // G2 (pairwise MIS): the texel's own reservoir merged last, its share known once every neighbour was streamed.
   const bool pairwise = (REUSE_SUSPECTS & REUSE_BIAS_PAIRWISE) != 0u;
   Reservoir combined = (Reservoir)0;
+#if defined(UNIFIED_PT) && (defined(UNIFIED_CW_V) || defined(UNIFIED_CW_0))
+  // Colour weights (ColourShare) with the plain merge and Finish only: G1's and G2's weights are not these, and the spatial
+  // clamp test (its W clamp has no colour share) keeps the base too, so CW-V / CW-0 against the base differ by the colour
+  // weights and their visibility alone (CW-V: a ray a candidate; CW-0: none; the base: one ray to the chosen).
+  const bool colour_weights = !pairwise && (REUSE_SUSPECTS & (REUSE_BIAS_BASIC | REUSE_BIAS_RAYTRACED | REUSE_TEST_SPATIAL_CLAMP)) == 0u;
+  float3 colour_sum = 0.f;
+  if (!pairwise) {
+    const float own_weight = ReuseTarget(origin, normal, own) * own.weight * own.count;
+    Merge(combined, own, own_weight, Random(uint4(id, frame, DIM_REUSE_OWN)));
+    if (colour_weights) colour_sum += ColourShare(origin, own, own_weight);
+  }
+#else
   if (!pairwise) Merge(combined, own, ReuseTarget(origin, normal, own) * own.weight * own.count, Random(uint4(id, frame, DIM_REUSE_OWN)));
+#endif
   const uint neighbours = ((reuse_tests & REUSE_TEST_NO_SPATIAL) != 0u) ? 0u : REUSE_NEIGHBOURS;
   const bool jacobian_cut = (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u;
   uint merged = 0u;   // the neighbours merged (bits), for the bias correction's second walk
   uint chosen = ~0u;  // the one whose sample was kept (~0: the texel's own)
+#if defined(UNIFIED_RTXDI_SPATIAL_FEEDBACK) && defined(RESERVOIR_AGE)
+  uint chosen_age = own.age;  // arm 3: the stored result's age is its sample's (RTXDI_CombineGIReservoirs)
+#endif
+#if defined(REUSE_PAIRWISE_DEFENSIVE)
+  float canonical_share = 1.f;  // X07's defensive arm: its own share first (PairwiseFinish)
+#else
   float canonical_share = 0.f;  // G2: the own sample's shares against the neighbours streamed
+#endif
   uint streamed = 0u;           // G2: the neighbours streamed
   const float own_target = pairwise ? ReuseTarget(origin, normal, own) : 0.f;  // G2: p_c(y_c)
 #if defined(REUSE_COMPATIBLE)
@@ -1771,7 +3041,7 @@ void ReuseTexel(uint2 id) {
     float candidate_depth;
     if (!RAB_GetNeighborSelectionSurface(texel, candidate_normal, candidate_origin, candidate_depth)) continue;
     // The merge's own surface test first: every pick can then be merged, and "good" counts usable neighbours.
-    if (abs(candidate_depth - position.w) > 0.1f * position.w || dot(candidate_normal, normal) < 0.9f) continue;
+    if (abs(candidate_depth - position.w) > 0.1f * position.w || dot(candidate_normal, normal) < NEIGHBOUR_NORMAL_MIN) continue;
     const float score = RTXDI_PTNeighborCompatibilityScore(normal, origin, position.w, candidate_normal, candidate_origin);
     if (!(score > 0.f)) continue;
     if (score >= 0.5f) ++good;
@@ -1793,34 +3063,65 @@ void ReuseTexel(uint2 id) {
     // made for (one fetch besides the reservoir's, not the normal's and planarity's five), its rays' origin that position.
     const float4 other_position = positions[min(uint2(texel) * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
     if (other_position.w <= 0.f || abs(other_position.w - position.w) > 0.1f * position.w
-        || dot(LoadReceiverNormal(reuse_data[set], uint2(texel)), normal) < 0.9f) {
+        || dot(LoadReceiverNormal(reuse_data[RESERVOIR_OUT], uint2(texel)), normal) < NEIGHBOUR_NORMAL_MIN) {
       continue;
     }
     const float3 other_origin = other_position.xyz;
 #else
     const float4 other_surface = THIS_SURFACE_ORIGIN[uint2(texel)];
-    if (other_surface.w <= 0.f || abs(other_surface.w - position.w) > 0.1f * position.w || dot(surface_normal[uint2(texel)].xyz, normal) < 0.9f) continue;
+    if (other_surface.w <= 0.f || abs(other_surface.w - position.w) > 0.1f * position.w || dot(surface_normal[uint2(texel)].xyz, normal) < NEIGHBOUR_NORMAL_MIN) continue;
     const float3 other_origin = other_surface.xyz;
 #endif
-    Reservoir other = LoadReservoir(reuse_samples[set], reuse_data[set], uint2(texel));
+    Reservoir other = LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], uint2(texel));
     if (other.count <= 0.f) continue;
-    const float jacobian = ReuseJacobian(other, other_origin, origin);
+    float jacobian = ReuseJacobian(other, other_origin, origin);
+#if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF) && defined(REUSE_LEAN)
+    const bool footprint_cut = FootprintCut(origin, normal, other_origin, LoadReceiverNormal(reuse_data[RESERVOIR_OUT], uint2(texel)), other);
+#elif defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF)
+    const bool footprint_cut = FootprintCut(origin, normal, other_origin, surface_normal[uint2(texel)].xyz, other);
+#endif
+#if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF) && !defined(UNIFIED_BIAS_BASIC)
+    if (footprint_cut) jacobian = 0.f;
+#endif
     // G2 streams a neighbour whose shift is cut too: its sample adds nothing, but the own sample's share counts it.
+#if defined(UNIFIED_PT_SHIFT)
+    // ReSTIR PT: every neighbour merged with its M, its weight x J; a J of 0 or not finite merges with weight 0.
+    if (!(jacobian > 0.f && jacobian < 1e30f)) jacobian = 0.f;
+#else
     if (!pairwise && !(jacobian > 0.1f && jacobian < 10.f) && (jacobian_cut || !(jacobian > 0.f && jacobian < 1e30f))) continue;
+#if defined(UNIFIED_BIAS_BASIC)
+    // RTXDI FullSample's clamp of a kept shift's J to 1/3-3 (RAB_SpatialHelpers.hlsli :45; RTXPT's bridge
+    // RtxdiApplicationBridge.hlsli :786-797 the same); a non-positive or NaN J stays 0.
+#if defined(LAB_JACOBIAN_UNCLAMPED)
+    jacobian = (jacobian > 0.f) ? jacobian : 0.f;
+#else
+    jacobian = (jacobian > 0.f) ? clamp(jacobian, 1.f / 3.f, 3.f) : 0.f;
+#endif
+#endif
+#endif
+#if defined(UNIFIED_BIAS_BASIC) && !defined(CONTROL_FOOTPRINT_OFF)
+    // R-1812: a footprint-cut neighbour merges with weight 0 and keeps its M (RTXDI merges a neighbour whose target is 0
+    // alike, GI\SpatialResampling.hlsli :101-117): G1's walk below counts it only for a kept sample it could deliver.
+    if (footprint_cut) jacobian = 0.f;
+#endif
     // The target moves `other`'s light to this receiver's ContactShade before the merge, which keeps that light (the random
     // number first: the order the merge's arguments had before, so the compiled shader stays the same).
     const float random = Random(uint4(id, frame, DIM_REUSE_MERGE + neighbour));
     float4 pair_targets = 0.f;
     if (pairwise) {
 #if defined(REUSE_LEAN)
-      const float3 other_normal = LoadReceiverNormal(reuse_data[set], uint2(texel));
+      const float3 other_normal = LoadReceiverNormal(reuse_data[RESERVOIR_OUT], uint2(texel));
 #else
       const float3 other_normal = surface_normal[uint2(texel)].xyz;
 #endif
       // p_i(y_i) before the move; the own sample moved to that receiver (as the merge moves a sample here), 0 where cut.
       pair_targets.x = ReuseTarget(other_origin, other_normal, other);
       Reservoir own_there = own;
-      const float own_jacobian = ReuseJacobian(own, origin, other_origin);
+      float own_jacobian = ReuseJacobian(own, origin, other_origin);
+#if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF)
+      // No twin compiles this today (pairwise needs REUSE_TESTS, which has no UNIFIED_PT stem, fbu3 S4): kept right for one.
+      if (FootprintCut(other_origin, other_normal, origin, normal, own)) own_jacobian = 0.f;
+#endif
       if (!ShiftCut(own_jacobian, jacobian_cut)) {
         pair_targets.z = ReuseTarget(other_origin, other_normal, origin, own_there) * own_jacobian;
       }
@@ -1838,7 +3139,13 @@ void ReuseTexel(uint2 id) {
       PairwiseMerge(combined, canonical_share, other, pair_targets, (float)neighbours, own.count, random);
     } else if (Merge(combined, other, target * other.weight * other.count * jacobian, random)) {
       chosen = neighbour;
+#if defined(UNIFIED_RTXDI_SPATIAL_FEEDBACK) && defined(RESERVOIR_AGE)
+      chosen_age = other.age;
+#endif
     }
+#if defined(UNIFIED_PT) && (defined(UNIFIED_CW_V) || defined(UNIFIED_CW_0))
+    if (colour_weights) colour_sum += ColourShare(origin, other, target * other.weight * other.count * jacobian);
+#endif
   }
   const float target = pairwise ? 0.f : ReuseTarget(origin, normal, combined);
   if (pairwise) {
@@ -1849,7 +3156,8 @@ void ReuseTexel(uint2 id) {
   } else {
     // G1 (RTXDI's GI bias correction, our Jacobian rule): W = the weights' sum x p_chosen / (target x the sum of M_k p_k),
     // p_k the chosen sample's target at each merged texel (moved there as the merge moved it here), 0 where that texel
-    // could not have made it: our 0.1-10 Jacobian cut from here to there, and with Raytraced where it does not see it.
+    // could not have made it: our 0.1-10 Jacobian cut from here to there (not in the mode's Basic: RTXDI's form, below),
+    // and with Raytraced where it does not see it.
     float chosen_target = target;
     float targets = target * own.count;
     [loop]
@@ -1858,23 +3166,46 @@ void ReuseTexel(uint2 id) {
       const uint2 texel = uint2(ReuseNeighbourTexel(id, neighbour));
 #if defined(REUSE_LEAN)
       const float3 other_origin = positions[min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].xyz;
-      const float3 other_normal = LoadReceiverNormal(reuse_data[set], texel);
+      const float3 other_normal = LoadReceiverNormal(reuse_data[RESERVOIR_OUT], texel);
 #else
       const float3 other_origin = THIS_SURFACE_ORIGIN[texel].xyz;
       const float3 other_normal = surface_normal[texel].xyz;
 #endif
       Reservoir there = combined;
       float target_there = ReuseTarget(other_origin, other_normal, origin, there);
-      const float jacobian = ReuseJacobian(combined, origin, other_origin);
+#if defined(UNIFIED_BIAS_BASIC) && !defined(UNIFIED_PT_SHIFT)
+      // CONTROL_UNIFIED_GI_BASIC_DROP: RTXDI GI's p_k, the target alone (SpatialResampling.hlsli :153), 0 by the footprint.
+#if !defined(CONTROL_FOOTPRINT_OFF)
+      if (FootprintCut(other_origin, other_normal, origin, normal, combined)) target_there = 0.f;
+#endif
+#else
+      float jacobian = ReuseJacobian(combined, origin, other_origin);
+#if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF)
+      if (FootprintCut(other_origin, other_normal, origin, normal, combined)) jacobian = 0.f;
+#endif
+#if defined(UNIFIED_PT_SHIFT)
+      // ReSTIR PT's Ps: the target there x the inverse shift's J (PT\SpatialResampling.hlsli :261, :277, :284).
+      target_there *= (jacobian > 0.f && jacobian < 1e30f) ? jacobian : 0.f;
+#else
+      // [OURS: RTXDI's Basic second walk has no Jacobian term (RTXDI-Library GI/TemporalResampling.hlsli:190,
+      // SpatialResampling.hlsli:153); the cut is unmeasured alone (R-1940's Basic arm, +0.71 pp, ran with it); R-1847 /
+      // R-1812 J-kept arm decides.] (the hybrid's default Basic since R-1940, and the mode's non-Basic twins)
       if (jacobian_cut && !(jacobian > 0.1f && jacobian < 10.f)) target_there = 0.f;
+#endif
+#endif
       if ((REUSE_SUSPECTS & REUSE_BIAS_RAYTRACED) != 0u && target_there > 0.f) {
         const float3 to_hit = there.hit - other_origin;
         if (SURFACE_OCCLUDED(other_origin, normalize(to_hit), length(to_hit) * 0.99f)) target_there = 0.f;
       }
       if (chosen == neighbour) chosen_target = target_there;
-      targets += target_there * LoadReservoir(reuse_samples[set], reuse_data[set], texel).count;
+      targets += target_there * LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], texel).count;
     }
+#if defined(UNIFIED_BIAS_BASIC)
+    // The product tested (RTXDI GI\Reservoir.hlsli :242, as the temporal one's): no clamp follows here.
+    combined.weight = (target * targets > 0.f) ? combined.weight * chosen_target / (target * targets) : 0.f;
+#else
     combined.weight = (targets > 0.f) ? combined.weight * chosen_target / (target * targets) : 0.f;
+#endif
   }
 #if defined(REUSE_CLAMP_TRACE)
   Reservoir spatial_clamped = combined;
@@ -1882,6 +3213,14 @@ void ReuseTexel(uint2 id) {
   const float clamp_marks = surface_normal[id].w + ((spatial_clamped.weight < combined.weight) ? 2.f : 0.f);
 #endif
   if ((REUSE_SUSPECTS & REUSE_TEST_SPATIAL_CLAMP) != 0u) ClampWeight(combined, origin, normal);
+#if defined(UNIFIED_RTXDI_SPATIAL_FEEDBACK)
+  // R-1849 arm 3: the result (W, the merged M, its light already moved to this receiver) is the next frame's history,
+  // for this texel's receiver normal (RTXDI_StoreGIReservoir in the spatial pass, Source\ReSTIRGI.cpp :207-213).
+#if defined(RESERVOIR_AGE)
+  combined.age = chosen_age;
+#endif
+  StoreReservoir(reuse_samples[RESERVOIR_HISTORY], reuse_data[RESERVOIR_HISTORY], id, combined, normal);
+#endif
 #endif
   // The chosen surface in view of this one (no light through walls); the integrand over its density.
   const float3 to_hit = combined.hit - origin;
@@ -1924,7 +3263,16 @@ void ReuseTexel(uint2 id) {
         to_lamp += DiskPoint(normalize(to_lamp), light_size, float2(Random(uint4(id, frame, DIM_REUSE_LIGHT + 1u)), Random(uint4(id, frame, DIM_REUSE_LIGHT + 2u))));
       }
       const float lamp_distance = length(to_lamp);
-      lit = lamp_distance > 1e-3f && !Occluded(origin, to_lamp / lamp_distance, lamp_distance - min(LIGHT_CLEARANCE, 0.5f * lamp_distance), NO_GRASS_SMOKE);
+      // A lamp point within LIGHT_RAY_FLOOR of the origin (or a NaN distance) gets no ray and is lit, the rule of
+      // rt_lights' reach test (rt_lights.cs_6_5.hlsl:85) and DiVisible (rt_di_surface.hlsli); CONTROL_LAMP_FLOOR_UNLIT:
+      // unlit there, as before (LAMP 1 MM RULE).
+#if defined(CONTROL_LAMP_FLOOR_UNLIT)
+      lit = lamp_distance > 1e-3f && !OCCLUDED_KIND_A(origin, to_lamp / lamp_distance, lamp_distance - min(LIGHT_CLEARANCE, 0.5f * lamp_distance), NO_GRASS_SMOKE);
+#else
+      lit = !(lamp_distance > LIGHT_RAY_FLOOR)
+            || !OCCLUDED_KIND_A(origin, to_lamp / lamp_distance, lamp_distance - min(LIGHT_CLEARANCE, 0.5f * lamp_distance),
+                                NO_GRASS_SMOKE);
+#endif
       // Its light over its odds (its luminance over the sum).
       if (lit && lights_mode != LIGHTS_RATIO_MODE) arriving += picked_light * (total / Luminance(picked_light));
     }
@@ -1945,6 +3293,11 @@ void ReuseTexel(uint2 id) {
   }
 #else
   float3 arriving = ((path_flags & PATH_SKY_APART) != 0u && (reuse_tests & REUSE_TEST_NO_SKY) == 0u) ? bounce[id].rgb : 0.f;
+#if defined(UNIFIED_PT) && (defined(UNIFIED_CW_V) || defined(UNIFIED_CW_0)) && !defined(REUSE_RTXDI)
+  if (colour_weights) {
+    if (combined.count > 0.f) arriving += colour_sum / combined.count;
+  } else
+#endif
   if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {
     arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
   }
@@ -1953,6 +3306,13 @@ void ReuseTexel(uint2 id) {
   bounce[id] = float4(arriving, clamp_marks);
 #elif defined(REUSE_HISTORY_TRACE)
   bounce[id] = float4(arriving, surface_normal[id].w);
+#elif defined(UNIFIED_PT) && defined(LAB_BOUNCE_STORE_NEAREST)
+  // Tests only (the mode's reference builds, fx12p R3 option A): the bounce's typed RGBA16F store rounds toward zero (D3D11
+  // FS 3.2.2; StoredHalf's note), ~half an f16 ULP under a furnace's closed form; this store rounds to the nearest half,
+  // so a K run reads the estimator, not the store. Every arm of a run takes it or none does.
+  bounce[id] = StoredHalf(float4(arriving, camera_distance));
+#elif defined(UNIFIED_PT)
+  bounce[id] = float4(arriving, camera_distance);
 #else
   bounce[id] = float4(arriving, distance(position.xyz, Camera()));
 #endif
@@ -2065,30 +3425,39 @@ uint2 ReservoirPixel(uint2 texel) {
 // frame (its target over its density: its light's luminance; the samples that met a surface only, as the reflections'
 // light: the sky's is the game's), merged with last frame's at the same surface as the texel's lobe (its pixel changes
 // each frame: near walls a pixel's shift moves the lobe's density at a sample far); kept with the weights' mean in
-// place of W (ReflectPixel merges neighbours').
+// place of W (ReflectPixel merges neighbours'). R-1536: a texel outside the band costs its roughness load and one store;
+// on the sky in the band, its position load too: the position is loaded only in the band, and only the texture holding M
+// is written, as the empty reservoir's (all 0). The other keeps an older frame's sample, which no reader takes at M 0:
+// ReflectPixel counts a reservoir by its M (a neighbour's other fields only in its shift test, both of whose outcomes
+// leave it uncounted), and the history below merges only M > 0.
 void ReflectReservoirTexel(uint2 id) {
   if (any(id >= (uint2(width, height) + 1u) / 2u)) return;
   const uint set = ((path_flags & PATH_REFLECT_PARITY) != 0u) ? 1u : 0u;
   const uint2 pixel = ReservoirPixel(id);
-  const float4 position = positions[pixel];
-  const float roughness = saturate(guide_roughness[pixel]);
-  Reservoir reservoir = (Reservoir)0;
-  if (position.w <= 0.f || ReflectAlpha(roughness) < REFLECT_REUSE_ALPHA || roughness > ROUGH_LIMIT) {
-    StoreReservoir(reflect_samples[set], reflect_data[set], id, reservoir, 0.f);
+  const float roughness = GuideRoughness(saturate(guide_roughness[pixel]));
+  const float alpha = ReflectAlpha(roughness);
+  float4 position = 0.f;
+  if (alpha >= REFLECT_REUSE_ALPHA && roughness <= ROUGH_LIMIT) position = positions[pixel];
+  if (position.w <= 0.f) {
+#if RT_RESERVOIR_COMPACT
+    reflect_samples[set][id] = 0u;
+#else
+    reflect_data[set][id] = 0u;
+#endif
     return;
   }
+  Reservoir reservoir = (Reservoir)0;
   const float3 view = normalize(Camera() - position.xyz);
   const float3 normal = ViewFacingNormal(PixelNormal(pixel, position), view);
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
   const float3 origin = RayOrigin(position, normal, Planar(int2(pixel), position, normal));
-  const float alpha = ReflectAlpha(roughness);
   const float3x3 basis = Basis(normal);
   const float3 direction = GgxDirection(basis, view, float3(dot(view, basis[0]), dot(view, basis[1]), n_dot_v), alpha,
                                         float2(Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION)), Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION + 1u))));
   if (dot(normal, direction) > 0.f) {
     float first_distance;
     float3 first_normal;
-    const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, pixel, 32u, false, first_distance, first_normal);
+    const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, pixel, 32u, false, SHORT_GO_ON(false) first_distance, first_normal);
     if (first_distance < 1e29f) {
       Reservoir candidate;
       candidate.hit = origin + direction * first_distance;
@@ -2110,9 +3479,18 @@ void ReflectReservoirTexel(uint2 id) {
     if (!HistoryDepthMatches(previous_positions[uint3(held_pixel, previous_positions_slice)], position.xyz)) previous.count = 0.f;
 #endif
     float invalidity = 0.f;
+    // R-1847: REUSE_TEST_NO_VALIDATE (the host's RT_RESTIR_HISTORY_RTXDI row) skips this Validate too, as the bounce's.
+    // [REF RTXDI GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229: RTXDI's history is not re-traced]
+    // CONTROL_REFLECT_VALIDATE_UNGATED (tests): the form before, the hybrid's byte proof (build_all's H').
+#if defined(CONTROL_REFLECT_VALIDATE_UNGATED)
     if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u) invalidity = Validate(previous, origin, false);
+#else
+    if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u && (reuse_tests & REUSE_TEST_NO_VALIDATE) == 0u) {
+      invalidity = Validate(previous, origin, false);
+    }
+#endif
     previous.count = min(previous.count, exp2(log2(REUSE_HISTORY) * (1.f - invalidity)));
-    if (LobeDensity(origin, normal, view, alpha, previous.hit) > 0.f) {
+    if (previous.count > 0.f && LobeDensity(origin, normal, view, alpha, previous.hit) > 0.f) {
       Merge(reservoir, previous, previous.weight * previous.count, Random(uint4(pixel, frame, DIM_TEXEL_MERGE + 1u)));
     }
   }
@@ -2154,7 +3532,7 @@ void ReflectPixel(uint2 id) {
   }
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
   const float3 origin = RayOrigin(position, normal, PlanarOf(position, normal, neighbours));
-  const float roughness = saturate(raw_roughness);
+  const float roughness = GuideRoughness(saturate(raw_roughness));
   const float alpha = ReflectAlpha(roughness);
   const bool mirror = roughness < MIRROR_ROUGHNESS;
   const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && roughness <= ROUGH_LIMIT;
@@ -2179,13 +3557,31 @@ void ReflectPixel(uint2 id) {
   // the rest (reference suite I5, test/tw_rt_open_sky).
   float lobe = 0.f;
   float open = 0.f;
+  // Reflection Reuse from ReSTIR GI (below): the draws the rays took (redraws too: the rays' light over them is the lobe's
+  // integral, by Wald's identity, the scale of the reservoir's estimate). Its row test and the bounce texel under this pixel
+  // are written where they are used: kept here, they lived across every ray's path and took registers from the whole
+  // pass with the row off (R-1629 cost: Nsight, rt_reflect_omm 128 -> 168 registers a thread, +0.39 ms at 4K).
+  float draws = 0.f;
   [loop]
   for (uint sample = 0u; sample < samples; ++sample) {
+#if defined(NRD_SAMPLER_ARMS)
+    // R-1931's reflections site (rt_nrd_sampler.hlsli): under REBLUR its arm's pair for the sample's first draw, else
+    // today's. [OURS: a redraw below the horizon (below) stays white: NRD-Sample draws a lobe sample once
+    // (RaytracingShared.hlsli:844-849), so no official form exists for the helper's redraws.]
+    float3 direction = mirror ? reflect(-view, normal)
+                              : GgxDirection(basis, view, view_local, alpha,
+                                             NrdLanePoint(NRD_SITE_REFLECT, 0u, (path_flags & PATH_NRD) != 0u, id, uint2(width, height), sample, samples,
+                                                          DIM_GGX + sample * 2u,
+                                                          float2(Random(uint4(id, frame, DIM_GGX + sample * 2u)),
+                                                                 Random(uint4(id, frame, DIM_GGX + sample * 2u + 1u)))));
+#else
     float3 direction = mirror ? reflect(-view, normal)
                               : GgxDirection(basis, view, view_local, alpha,
                                              float2(Random(uint4(id, frame, DIM_GGX + sample * 2u)),
                                                     Random(uint4(id, frame, DIM_GGX + sample * 2u + 1u))));
+#endif
     float n_dot_l = dot(normal, direction);
+    draws += 1.f;
     // A draw below the horizon drawn again, twice at most: the draws kept above it have the lobe's distribution there, so
     // the weighted shares stay exact (at the default lobe at most 4e-5 of the samples still below).
     [loop]
@@ -2194,61 +3590,136 @@ void ReflectPixel(uint2 id) {
                                float2(Random(uint4(id, frame, DIM_GGX + redraw * 32u + sample * 2u)),
                                       Random(uint4(id, frame, DIM_GGX + redraw * 32u + sample * 2u + 1u))));
       n_dot_l = dot(normal, direction);
+      draws += 1.f;
     }
     if (n_dot_l <= 0.f) continue;
     const float weight = mirror ? 1.f : GgxSampleWeight(n_dot_v, n_dot_l, alpha);
     lobe += weight;
     // A normal map can turn a ray into its own surface: on waves, the more the view grazes them (the sides of the screen),
     // the riverbed under the water showed in them (ATN's debug36). Such a ray bounces off the surface, as off the next wave.
+    // src: reference suite E5 names it a model term (for its `model` variant, or water reads BIAS); REF_REFLECT has no fold yet.
+    const bool folded = fold && dot(direction, surface_normal) < 0.f;
     if (fold) {
       direction -= 2.f * min(dot(direction, surface_normal), 0.f) * surface_normal;
     }
     if (traced) {
       float first_distance;
       float3 first_normal;
-      const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, id, 16u + sample, false, first_distance, first_normal);
+      const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal);
       if (first_distance < 1e29f) {
-        gathered += ThroughFog(sample_light, origin, origin + direction * first_distance) * weight;
+        // Reflection Reuse from ReSTIR GI: a ray the reservoir could have made (its target above 0 at the texel's rays'
+        // start: ReuseTarget's, lit, above the texel's surface, within the Light Bounce's reach, which the reflections'
+        // request carries in sky_range; RTXDI's Basic support test, GI/SpatialResampling.hlsli:152-170) keeps the rays'
+        // share alone; the rest (past the reach, unlit, folded: the reservoir's sample is not the folded integrand's) its
+        // whole weight [G22 Eq. 20: the weights sum to 1 over the techniques that make the sample].
+        // MUTANT_REFLECT_REUSE_NO_REACH (tests): the reach left out (Fable M4's bias, the reach bar's must-fail).
+        float own_share = 1.f;
+        if ((path_flags & PATH_REFLECT_REUSE) != 0u && !mirror && alpha >= REFLECT_REUSE_ALPHA && !folded
+            && Luminance(sample_light) > 0.f) {
+          const uint set = REUSE_SET;
+          const uint2 bounce_texel = min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u);
+          const float4 start = THIS_SURFACE_ORIGIN[bounce_texel];
+          const float3 to_point = origin + direction * first_distance - start.xyz;
+          if (start.w > 0.f && dot(LoadReceiverNormal(reuse_data[RESERVOIR_OUT], bounce_texel), to_point) > 0.f
+#if !defined(MUTANT_REFLECT_REUSE_NO_REACH)
+              && dot(to_point, to_point) <= sky_range * sky_range
+#endif
+          ) {
+            own_share = 1.f - REFLECT_REUSE_SHARE;
+          }
+        }
+        gathered += ThroughFog(sample_light, origin, origin + direction * first_distance) * (weight * own_share);
         weights += weight;
         distances += first_distance;
         nearest = min(nearest, first_distance);
         ++met;
       }
-    } else if (occlusion && !Occluded(origin, direction, reflection_range, NO_GRASS_SMOKE)) {
+    } else if (occlusion && !OCCLUDED_KIND_A(origin, direction, reflection_range, NO_GRASS_SMOKE)) {
       open += weight;
     }
   }
-  float met_weights = weights;  // before the reuses below set `weights` to 1
+  float met_weights = weights;  // before Own ReSTIR below sets `weights` to 1
 #if defined(REUSE_CLAMP_TRACE)
   float clamp_mark = 0.f;  // 1: Own ReSTIR clamped a merge here (REUSE_W_CLAMP's trace)
 #endif
   // Reflection Reuse from ReSTIR GI (PATH_REFLECT_REUSE, rougher lobes): the Light Bounce's reservoir at this pixel's
-  // texel as a second candidate, resampled with the rays' own light (generalized RIS, its weights 1/2: the rays' light
-  // by its target over their density, the reservoir's by the lobe's density at it times its W); one ray to the chosen
-  // reservoir sample.
+  // texel joins the rays as RTXDI GI's final shading joins its reservoir to the initial sample (its defaults: final MIS,
+  // final visibility): the reservoir's sample shaded by this lobe (D G2 / (4 n.v) there, F the pass's) by its light and
+  // its W, at REFLECT_REUSE_SHARE, if in view; the rays at the rest where it could have made theirs (above). src: RTXDI
+  // b67f61c FullSample GI/FinalShading.hlsl:83-118, Library Source/ReSTIRGI.cpp:79-80. Its scale: the rays' sum over
+  // their draws. It joins `gathered` alone: the light x the share (what the composite takes) is the sum over the lobe's,
+  // the share that met stays the rays' estimate (as Own ReSTIR's). A sky sample (no surface) is not the reflections'
+  // light (the game's environment has the open share): out (Fable M5). Nor one below the folded surface: the folded
+  // rays' integrand there is the fold's. MUTANT_REFLECT_REUSE_SKY (tests): a sky sample as a surface's (the sky bar's
+  // must-fail).
   if ((path_flags & PATH_REFLECT_REUSE) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA) {
     const uint set = REUSE_SET;
-    const Reservoir bounce = LoadReservoir(reuse_samples[set], reuse_data[set], min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u));
+    const uint2 bounce_texel = min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u);
+    const Reservoir bounce = LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], bounce_texel);
+    const float3 start = THIS_SURFACE_ORIGIN[bounce_texel].xyz;
     const float3 to_hit = bounce.hit - origin;
     const float hit_distance = length(to_hit);
-    const float3 own = (weights > 0.f) ? gathered / weights : 0.f;
-    const float3 bounce_light = ThroughFog(bounce.light, origin, bounce.hit);
-    const float bounce_weight = (bounce.weight > 0.f && hit_distance > 1e-3f)
-                                    ? Luminance(bounce_light) * LobeDensity(origin, normal, view, alpha, bounce.hit) * bounce.weight
-                                    : 0.f;
-    const float own_weight = Luminance(own);
-    const float total = own_weight + bounce_weight;
-    if (total > 0.f) {
-      const bool bounce_chosen = Random(uint4(id, frame, DIM_REFLECT_CHOICE)) * total < bounce_weight
-                                 && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f);
-      const float3 chosen = bounce_chosen ? bounce_light : own;
-      gathered = chosen / max(Luminance(chosen), 1e-6f) * (0.5f * total);
-      weights = 1.f;
-      if (bounce_chosen) {
-        distances += hit_distance;
-        nearest = min(nearest, hit_distance);
-        ++met;
-        met_weights += lobe / samples;
+    const float n_dot_l = dot(normal, to_hit) / max(hit_distance, 1e-6f);
+    // R-1629: W is a solid-angle weight at the texel's rays' start (THIS_SURFACE_ORIGIN, where PathTraceTexel made the
+    // sample and the temporal merge moved it), not this pixel's: the reconnection Jacobian moves it here, the shared
+    // one (ReuseJacobian, the module port's too). src: Lin et al. 2022 [G22] Eq. 13, 52; RTXDI-Library b67f61c
+    // Utils/Math.hlsli:153-168 (RTXDI_CalculateJacobian), GI/SpatialResampling.hlsli:98, :115 (target x J). No range
+    // drop or clamp: RTXDI GI's bridge rule (FullSample RAB_SpatialHelpers.hlsli:37-47: drop outside 0.1-10, clamp to 1/3-3)
+    // sits under its Basic normalization, which takes a dropped candidate out of the sums; the final MIS's weights are
+    // constants, so a dropped or clamped J is a bias here [G22 Eq. 20: the MIS weights a partition of unity]. As RTXDI's
+    // ReSTIR PT, J unbounded, non-finite 0 (PT\HybridShift.hlsli:100-108; no inf here: ReuseJacobian's floor).
+    // MUTANT_REFLECT_REUSE_NO_JACOBIAN (tests): J 1 (the Jacobian bar's must-fail).
+#if defined(MUTANT_REFLECT_REUSE_NO_JACOBIAN)
+    const float jacobian = 1.f;
+#else
+    const float jacobian = ReuseJacobian(bounce, start, origin);
+#endif
+    const float share = (bounce.weight > 0.f && hit_distance > 1e-3f && n_dot_l > 0.f
+                         && (!fold || dot(to_hit, surface_normal) > 0.f)
+#if !defined(MUTANT_REFLECT_REUSE_SKY)
+                         && any(bounce.hit_normal != 0.f)
+#endif
+                         )
+                            ? REFLECT_REUSE_SHARE * draws * LobeDensity(origin, normal, view, alpha, bounce.hit)
+                                  * GgxSampleWeight(n_dot_v, n_dot_l, alpha) * bounce.weight * jacobian
+                            : 0.f;
+    if (share > 0.f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {
+      // The stored light carries the Light Bounce's ContactShade at the texel's rays' start (PathTraceTexel); the
+      // reflections' rays carry none: out, as ReuseTarget's move takes it out (its 1e-3 floor).
+      // MUTANT_REFLECT_REUSE_CONTACT_KEPT (tests): kept (the contact bar's must-fail).
+      float3 reused_light = bounce.light;
+#if !defined(MUTANT_REFLECT_REUSE_CONTACT_KEPT)
+      const float contact_there = ContactShade(distance(bounce.hit, start));
+      if (contact_there > 1e-3f) reused_light /= contact_there;
+#endif
+#if !defined(CONTROL_REFLECT_REUSE_STORED_LIGHT)
+      // 3a: with PATH_LIGHT_FINAL this request's light is the game's light buffer, the Light Bounce's (stored with its
+      // sample) the prepared light: the reused sample's light is read again as this request's rays read theirs (HitLight,
+      // the cache as for a ray that long), the stored light where nobody knows it (off the screen: the paths' own unseen
+      // route, the same in both requests). Its W stays: an unbiased contribution weight of the sample's point whatever
+      // the integrand (src: Lin et al. 2022, "Generalized Resampled Importance Sampling", the reused W as 1 / p). The
+      // re-read is ours [OURS: the two requests' lights are in different domains (the prepared light vs the game's light
+      // buffer); RTXDI's GI keeps the stored radiance, GI/Reservoir.hlsli:229, for one request]. The
+      // harness known answer carried the bounce's light (red vs green; HANDOFF "REFLECTION REUSE 'FROM ReSTIR GI' FIX").
+      // CONTROL_REFLECT_REUSE_STORED_LIGHT: the stored light alone, as before 3a.
+      if ((path_flags & PATH_LIGHT_FINAL) != 0u && any(bounce.hit_normal != 0.f)) {
+        float3 light_now;
+        if (HitLight(bounce.hit, bounce.hit_normal, light_now, hit_distance >= CacheCellSize(bounce.hit))) {
+          reused_light = light_now;
+        }
+      }
+#endif
+      gathered += ThroughFog(reused_light, origin, bounce.hit) * share;
+      distances += hit_distance;
+      nearest = min(nearest, hit_distance);
+      ++met;
+      // A frame whose rays met nothing still shows the reservoir's light: the share set just above 0 carries it, the
+      // light by it [OURS: the composite (rt_reflection.hlsli RtReflection) takes light x share and the environment for the
+      // rest, so a share of 0 dropped it (biased dark where few rays meet a surface); the floor gives the environment at
+      // most 1/1024 less in such frames; its bound keeps the light within half floats].
+      if (weights <= 0.f && lobe > 0.f) {
+        weights = lobe * min(max(1.f / 1024.f, max(gathered.r, max(gathered.g, gathered.b)) / (lobe * 32768.f)), 1.f);
+        met_weights = weights;
       }
     }
   }
@@ -2289,7 +3760,7 @@ void ReflectPixel(uint2 id) {
       const float4 other_position = positions[other_pixel];
       if (other_position.w <= 0.f || abs(other_position.w - position.w) > 0.1f * position.w) continue;
       const float3 other_normal = PixelNormal(other_pixel, other_position);
-      const float other_roughness = saturate(guide_roughness[other_pixel]);
+      const float other_roughness = GuideRoughness(saturate(guide_roughness[other_pixel]));
       if (dot(other_normal, normal) < 0.95f || abs(other_roughness - roughness) > 0.1f) continue;
       const Reservoir other = LoadReservoir(reflect_samples[set], reflect_data[set], uint2(texel));
       // Its sample seen from here at an angle within this lobe's width (near a wall neighbours a few pixels apart see it

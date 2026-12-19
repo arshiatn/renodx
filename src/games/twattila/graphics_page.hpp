@@ -1212,6 +1212,20 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedSwayRange", .section = section, .shown = more_rays, .label = "Swaying Shadows Range"});
     page.Take({.match = "RayTracedOffScreenSway", .section = section, .shown = more_rays, .label = "Off-Screen Sway"});
     page.Take({.match = "RayTracedGrassShadowRange", .section = section, .shown = more_rays, .label = "Grass Shadow Range"});
+    // R-876 fix 1b: only NRD's soft sun shadows search the grass for the nearest blade (greyed elsewhere: nothing to fix).
+    page.Add(new Setting{
+        .key = "RayTracedGrassShadowFix",
+        .binding = &b.rt->grass_shadow_fix,
+        .value_type = SettingValueType::BOOLEAN,
+        .default_value = 1.f,
+        .label = "Grass Shadow Fix (Experimental)",
+        .section = section,
+        .tooltip = "Much faster grass shadows with NRD, nearly the same look.\n"
+                   "Needs Ray Tracing Denoiser NRD (Ray Reconstruction off) and Softness above 0.",
+        .labels = {"Off", "On"},
+        .is_enabled = [b] { return b.rt->denoiser != 0.f && b.rt->sun_softness > 0.f && !(b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f); },
+        .is_visible = more_rays,
+    });
     page.Take({.match = "RayTracedGrassRange", .section = section, .shown = more_rays});
     page.Take({.match = "RayTracedUnitsRange", .section = section, .shown = more_rays, .label = b.texts->units_range_label,
                .tooltip = b.texts->units_range_tooltip});
@@ -1275,8 +1289,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // Global Illumination; without it the rays' rows for it kept hidden (their saved values stay).
   if (!b.has_gi) {
     for (const auto* key : {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "PathTracingBounces",
-                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedReuseLean", "RayTracedReuseNear", "RayTracedReuseBalanced",
-                            "RayTracedBounceHistory"}) {
+                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedReuseLean", "RayTracedReuseNear",
+                            "RayTracedReuseBalanced", "RayTracedBounceHistory"}) {
       page.Keep(key);
     }
   } else {
@@ -1337,10 +1351,23 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .dxr12 = true});
     page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});
+    page.Take({.match = "RayTracedSharcDetail", .section = section, .shown = more_paths, .label = "Radiance Cache Detail", .dxr12 = true});
     page.Take({.match = "RayTracedReuseLean", .section = section, .shown = more_paths});
     page.Take({.match = "RayTracedReuseNear", .section = section, .shown = more_paths});
     page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_paths});
     page.Take({.match = "RayTracedBounceHistory", .section = section, .shown = more_paths});
+    page.Add(new Setting{
+        .key = "RayTracedPathShortRange",
+        .binding = &b.rt->path_short_range,
+        .value_type = SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Short Ray Light Fix (Experimental)",
+        .section = section,
+        .tooltip = "Truer bounce light in narrow gaps and where walls meet the ground. Costs a little.\n"
+                   "Turns Shader Execution Reordering off.",
+        .labels = {"Off", "On"},
+        .is_visible = more_paths,
+    });
     page.Add(EmptyLine(section));
   }
 
@@ -1424,23 +1451,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .labels = {"Built-in", "NRD"},
         .is_visible = [more_rt_rows, reconstructing] { return more_rt_rows() && !reconstructing(); },
     });
-    page.Add(new Setting{
-        .key = "RayTracedAoReblur",
-        .binding = &b.rt->ao_reblur,
-        .value_type = SettingValueType::INTEGER,
-        .default_value = 0.f,
-        .label = "AO under Ray Reconstruction",
-        .section = section,
-        .tooltip = "Light History: the AO keeps a little of its last frames, Ray Reconstruction cleans the rest.\n"
-                   "REBLUR: NVIDIA's denoiser cleans it first: steadier when moving, uses more memory, can darken corners.",
-        .labels = {"Light History", "REBLUR"},
-        .is_visible = [more_rt_rows, reconstructing, b] {
-          return more_rt_rows() && reconstructing()
-                 && (b.rt->ambient_occlusion != 0.f || (b.rt->path_ambient != 0.f && b.rt->light_bounce == 2.f));
-        },
-    });
-    // NRD's AO only (Ray Tracing Denoiser NRD without Ray Reconstruction, or REBLUR under it), never with Path-Traced AO
-    // (SettingsOf turns the rays' AO off): rt_core.hpp Settings::faster_ao.
+    // NRD's AO only (Ray Tracing Denoiser NRD without Ray Reconstruction: NVIDIA runs no NRD under it, R-1994), never with
+    // Path-Traced AO (SettingsOf turns the rays' AO off): rt_core.hpp Settings::faster_ao.
     page.Add(new Setting{
         .key = "RayTracedFasterAo",
         .binding = &b.rt->faster_ao,
@@ -1451,7 +1463,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .tooltip = "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.",
         .labels = {"Off", "On"},
         .is_visible = [more_rt_rows, reconstructing, b] {
-          return more_rt_rows() && (reconstructing() ? b.rt->ao_reblur != 0.f : b.rt->denoiser != 0.f) && AoMethodOf(b) == AO_RAYS;
+          return more_rt_rows() && !reconstructing() && b.rt->denoiser != 0.f && AoMethodOf(b) == AO_RAYS;
         },
     });
     page.Take({.match = "RayTracedLeafMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps (Leaves)", .dxr12 = true});
@@ -1484,6 +1496,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedDebugView", .section = section, .shown = more_rt_rows});
     page.Take({.match = "RayTracedSceneTest", .section = section, .shown = more_rt_rows});
     page.Take({.match = "Record Ray Tracing Profile (30 s)", .section = section, .shown = more_rt_rows});
+    page.Take({.match = "Check AO Guides (One Frame)", .section = section, .shown = more_rt_rows});
     page.Take({.match = "Time Each Pass (One Frame)", .section = section, .shown = more_rt_rows, .only_some_games = true});
     page.Take({.match = "RayTracedDebugLog", .section = section, .shown = more_rt_rows});
     if (b.pixel_trace != nullptr) {

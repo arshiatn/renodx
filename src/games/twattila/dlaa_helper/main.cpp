@@ -18,10 +18,12 @@
 
 #include <d3d11_4.h>
 #include <dbghelp.h>
+#include <DirectXPackedVector.h>
 #include <dxgi1_6.h>
 #include <io.h>
 #include <nsight_graphics_sdk/NGFX_GPUTrace_D3D12.h>
 #include <nsight_graphics_sdk/NGFX_GraphicsCapture_D3D12.h>
+#include <psapi.h>
 #include <shellapi.h>
 #include <wrl/client.h>
 
@@ -29,6 +31,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <csignal>
 #include <cstdio>
@@ -36,15 +39,29 @@
 #include <cstring>
 #include <deque>
 #include <exception>
+#include <filesystem>
 #include <format>
+#include <fstream>
+#include <future>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
+
+// R-899's PNG compression: stb_image_write's deflate (public domain / MIT; ReShade's copy), static in this file.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Weverything"
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STBI_WRITE_NO_STDIO
+#include <deps/stb/stb_image_write.h>
+#pragma clang diagnostic pop
 
 #include "../../talesofarise_dlss/ngx_backend.hpp"
 #include "../dlaa_bridge.h"
@@ -80,6 +97,18 @@ static void LogWithTime(const char* message) {
 
 // A small dump beside the log, the last one only (`fault` null: the calling thread's place); false: none written.
 static std::array<wchar_t, MAX_PATH> dump_path = {};
+// The dump has one writer, the first thread that claims it (R-909: several WARP threads faulting at once each opened the
+// file with share mode 0, every open but one failed and the dump stayed 0 bytes). False: another thread's; the caller
+// waits for the end that thread brings.
+static bool ClaimDump() {
+#if defined(CONTROL_DUMP_UNCLAIMED)
+  // R-909's control (tests only, through RENODX_TW_CONTROL_DEFINES): every thread writes, as before.
+  return true;
+#else
+  static std::atomic<bool> claimed = false;
+  return !claimed.exchange(true);
+#endif
+}
 static bool WriteDump(EXCEPTION_POINTERS* fault) {
   const HANDLE file = CreateFileW(dump_path.data(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (file == INVALID_HANDLE_VALUE) return false;
@@ -108,14 +137,20 @@ static bool WriteDump(EXCEPTION_POINTERS* fault) {
     // No-op: an exception that is no std::exception has no text.
   }
   LogWithTime(line.data());
+  if (!ClaimDump()) {
+    LogWithTime("[TW DLAA helper] No dump of its own: a faulting thread writes it.");
+    Sleep(INFINITE);
+  }
   LogWithTime(WriteDump(nullptr) ? "[TW DLAA helper] renodx-tw-dlaa64.dmp written." : "[TW DLAA helper] No dump.");
   TerminateProcess(GetCurrentProcess(), exit_code);
   for (;;) Sleep(INFINITE);
 }
 
-// A fault nothing handled: a line in the log and a small dump beside it.
+// A fault nothing handled: a line in the log and a small dump beside it. A later faulting thread logs its line and waits:
+// the first one's return ends the process once its dump is written.
 static LONG WINAPI OnUnhandledFault(EXCEPTION_POINTERS* fault) {
-  const bool dumped = WriteDump(fault);
+  const bool writes_dump = ClaimDump();
+  const bool dumped = writes_dump && WriteDump(fault);
   HMODULE module = nullptr;
   GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                      static_cast<LPCWSTR>(fault->ExceptionRecord->ExceptionAddress), &module);
@@ -124,8 +159,11 @@ static LONG WINAPI OnUnhandledFault(EXCEPTION_POINTERS* fault) {
   std::array<char, 512> line = {};
   std::snprintf(line.data(), line.size(), "[TW DLAA helper] Fault %08lX at %s+0x%llX, %s.", fault->ExceptionRecord->ExceptionCode, module_path.data(),
                 reinterpret_cast<uint64_t>(fault->ExceptionRecord->ExceptionAddress) - reinterpret_cast<uint64_t>(module),
-                dumped ? "renodx-tw-dlaa64.dmp written" : "no dump");
+                writes_dump ? (dumped ? "renodx-tw-dlaa64.dmp written" : "no dump") : "the dump is another thread's");
   LogWithTime(line.data());
+  if (!writes_dump) {
+    Sleep(INFINITE);
+  }
   return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -236,10 +274,29 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const bool serve = play_arguments.size() >= 5 && play_arguments[2] == L"serve";
   const HANDLE kept_log = (play || serve) ? CreateFileW(log_path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) : INVALID_HANDLE_VALUE;
 #endif
+  // "<game pid> restarts <n>" (dlaa_bridge.hpp Start): the fresh helpers this game session started so far. Below
+  // HELPER_RESTARTS a GPU reset that takes Streamline's devices ends this helper for a fresh one (HELPER_EXIT_RESTART);
+  // without it (an older addon) or past them, Streamline starts again in this process.
+  const bool restarts_given = argument_count >= 4 && std::wcscmp(arguments[2], L"restarts") == 0;
+  const uint32_t restarts = restarts_given ? std::wcstoul(arguments[3], nullptr, 10) : 0u;
+  const bool restartable = restarts_given && restarts < twattila::dlaa_bridge::HELPER_RESTARTS;
   LocalFree(arguments);
+  // RENODX_TW_TEST_FG_DEVICE_REMOVALS=<k> (tests; 1 without it): RENODX_TW_TEST_FG_DEVICE_REMOVAL and
+  // RENODX_TW_TEST_DEVICE_REMOVAL (Ray Reconstruction's) act in the first k helpers of a game session only, so one
+  // removal makes one fresh helper.
+  if (const long removals = twattila::dlaa_helper::TestRemovalAt(L"RENODX_TW_TEST_FG_DEVICE_REMOVALS");
+      restarts >= static_cast<uint32_t>(std::max(removals, 1L))) {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_FG_DEVICE_REMOVAL", nullptr);
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_DEVICE_REMOVAL", nullptr);
+  }
   // The last helper's log kept (a second helper in the same run, a game started again after a crash): its last lines and
-  // DRED report.
-  MoveFileExW(log_path.c_str(), (folder + L"\\renodx-tw-dlaa64.old.log").c_str(), MOVEFILE_REPLACE_EXISTING);
+  // DRED report. A fresh helper after a GPU reset appends it instead: a reset storm keeps its first helpers' logs.
+  if (const std::wstring old_log_path = folder + L"\\renodx-tw-dlaa64.old.log"; restarts == 0) {
+    MoveFileExW(log_path.c_str(), old_log_path.c_str(), MOVEFILE_REPLACE_EXISTING);
+  } else {
+    std::ofstream(std::filesystem::path(old_log_path), std::ios::binary | std::ios::app)
+        << std::ifstream(std::filesystem::path(log_path), std::ios::binary).rdbuf();
+  }
   _wfopen_s(&log_file, log_path.c_str(), L"w");
   // stderr into the log (a /SUBSYSTEM:WINDOWS exe has none): a failed assert's expression, file and line (below). The
   // play and resident modes hold this log shut (kept_log, above), so their stderr stays unset; they reopen log_file into
@@ -247,7 +304,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   if (log_file != nullptr) {
     _dup2(_fileno(log_file), 2);
   }
-  LogWithTime(std::format("[TW DLAA helper] Started (game {}).", game_id).c_str());
+  LogWithTime(std::format("[TW DLAA helper] Started (game {}; fresh helpers before it {}).", game_id, restarts).c_str());
   wcsncpy_s(dump_path.data(), dump_path.size(), (folder + L"\\renodx-tw-dlaa64.dmp").c_str(), _TRUNCATE);
   SetUnhandledExceptionFilter(OnUnhandledFault);
   // The terminate handler is per thread (this one's); another thread's uncaught exception reaches abort, whose handler is
@@ -319,6 +376,35 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                                                                .commandQueue = player->Queue()};
                                                    NGFX_FrameBoundary_D3D12(&boundary);
                                                  },
+                                                 // RENODX_TW_PLAY_FRAME_OFFSET: the resident's shift (a host snapshot, its
+                                                 // fallback, then the reset to it `shift` frames later), one log line of
+                                                 // what moved. A reload or a failed copy right after the load fails the play.
+                                                 [&](uint32_t shift, std::string* why) {
+                                                   namespace serve = twattila::dlaa_helper::serve;
+                                                   serve::Snapshot<twattila::dlaa_helper::RtScene12> snapshot;
+                                                   if (!serve::TakeSnapshot(player.get(), false, &snapshot, why)) {
+                                                     *why = std::format("frame offset {}: no snapshot: {}", shift, *why);
+                                                     return false;
+                                                   }
+                                                   if (serve::ResetTo(player.get(), snapshot, shift, why) != serve::ResetResult::DONE) {
+                                                     *why = std::format("frame offset {}: the reset after the load failed: {}", shift, *why);
+                                                     return false;
+                                                   }
+                                                   std::string fields;
+                                                   for (const auto& [name, bytes] : player->FieldSpans()) {
+                                                     if (!serve::Listed(serve::FRAME_FIELDS, name)) continue;
+                                                     fields += std::format("{}{}=", fields.empty() ? "" : " ", name);
+                                                     for (size_t at = 0; at + sizeof(uint32_t) <= bytes.size(); at += sizeof(uint32_t)) {
+                                                       uint32_t frame = 0;
+                                                       std::memcpy(&frame, bytes.data() + at, sizeof(frame));
+                                                       fields += std::format("{}{}", (at == 0) ? "" : ",", frame);
+                                                     }
+                                                   }
+                                                   LogWithTime(std::format("[TW player] frame offset {}: frame fields {}; {}", shift, fields,
+                                                                           player->RestoredStamps())
+                                                                   .c_str());
+                                                   return true;
+                                                 },
                                                  &report);
     if (!played && report.empty()) report = player->Status();
     if (const std::string reports = player->TakeReports(); !reports.empty()) ReShadeLogMessage(nullptr, 0, reports.c_str());
@@ -362,6 +448,76 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // a lost scene is then found at the same request every run (a queued request runs on the worker after the Lost check).
   const bool serial_requests = GetEnvironmentVariableW(L"RENODX_TW_SERIAL_REQUESTS", nullptr, 0) != 0
                                || GetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", nullptr, 0) != 0;
+  // RENODX_TW_TEST_REMOVAL=<n> (the GPU harness's): ray tracing's device removed at the n-th trace request (counted below).
+  const uint32_t test_removal_trace = twattila::dlaa_helper::TestRemovalTrace();
+  uint32_t test_traces = 0;
+  // RENODX_TW_FENCE_WAIT_MS (a test switch, R-708 F1, gpu_completion.hpp): here, after the play and resident modes
+  // returned above (neither reads it).
+  if (std::array<wchar_t, 16> value = {};
+      GetEnvironmentVariableW(L"RENODX_TW_FENCE_WAIT_MS", value.data(), static_cast<DWORD>(value.size())) != 0) {
+    twattila::dlaa_helper::test_fence_wait_ms = std::wcstoul(value.data(), nullptr, 10);
+    LogWithTime(std::format("[TW DLAA helper] Test: GPU waits last at least {} ms (RENODX_TW_FENCE_WAIT_MS).",
+                            twattila::dlaa_helper::test_fence_wait_ms)
+                    .c_str());
+  }
+  // RENODX_TW_WARP_DLL=<full path> (a test switch, R-708 F3, R-731): that d3d10warp.dll loaded before this process's first
+  // device, as the harness loads it in its own (Microsoft.Direct3D.WARP NuGet's README: by full path, from a folder
+  // outside the exe's). D3D11's and D3D12's later loads by name then take the loaded module (Microsoft's "Dynamic-link
+  // library search order": a DLL with the same module name already in memory is used, whatever its folder).
+  if (std::array<wchar_t, MAX_PATH> warp_dll = {};
+      GetEnvironmentVariableW(L"RENODX_TW_WARP_DLL", warp_dll.data(), static_cast<DWORD>(warp_dll.size())) != 0) {
+    if (const HMODULE warp = LoadLibraryW(warp_dll.data()); warp != nullptr) {
+      std::array<wchar_t, MAX_PATH> loaded = {};
+      GetModuleFileNameW(warp, loaded.data(), static_cast<DWORD>(loaded.size()));
+      LogWithTime(std::format("[TW DLAA helper] Test: WARP loaded from {} (RENODX_TW_WARP_DLL).", std::filesystem::path(loaded.data()).string()).c_str());
+    } else {
+      const DWORD error = GetLastError();  // read before the path's conversion below can change it
+      LogWithTime(std::format("[TW DLAA helper] Test: RENODX_TW_WARP_DLL={} did not load (error {}): the system's WARP.",
+                              std::filesystem::path(warp_dll.data()).string(), error)
+                      .c_str());
+    }
+  }
+#if defined(RENODX_AFTERMATH)
+  // RENODX_TW_AFTERMATH (a dev switch, R-114, ATN's Q36; no row, off unless set): NVIDIA's Nsight Aftermath GPU crash
+  // dumps, its GFSDK_Aftermath_Lib.x64.dll next to the helper loaded only then, before this process's first device (its
+  // rule). A GPU fault or hang writes renodx-tw-dlaa64.nv-gpudmp beside the log (Nsight Graphics opens it).
+  if (GetEnvironmentVariableW(L"RENODX_TW_AFTERMATH", nullptr, 0) != 0) {
+    auto& aftermath = twattila::dlaa_helper::aftermath;
+    PFN_GFSDK_Aftermath_EnableGpuCrashDumps enable_dumps = nullptr;
+    GFSDK_Aftermath_Result enabled = GFSDK_Aftermath_Result_Fail;
+    const HMODULE library = LoadLibraryW((folder + L"\\GFSDK_Aftermath_Lib.x64.dll").c_str());
+    const DWORD load_error = GetLastError();
+    const auto load = [library](auto* function, const char* name) {
+      *function = reinterpret_cast<std::remove_pointer_t<decltype(function)>>(GetProcAddress(library, name));
+      return *function != nullptr;
+    };
+    if (library != nullptr && load(&enable_dumps, "GFSDK_Aftermath_EnableGpuCrashDumps")
+        && load(&aftermath.dx12_initialize, "GFSDK_Aftermath_DX12_Initialize")
+        && load(&aftermath.crash_dump_status, "GFSDK_Aftermath_GetCrashDumpStatus")) {
+      enabled = enable_dumps(
+          GFSDK_Aftermath_Version_API, GFSDK_Aftermath_GpuCrashDumpWatchedApiFlags_DX, GFSDK_Aftermath_GpuCrashDumpFeatureFlags_Default,
+          [](const void* dump, const uint32_t bytes, void* helper_folder) {
+            const std::wstring path = *static_cast<const std::wstring*>(helper_folder) + L"\\renodx-tw-dlaa64.nv-gpudmp";
+            const bool written = static_cast<bool>(std::ofstream(path, std::ios::binary | std::ios::trunc)
+                                                       .write(static_cast<const char*>(dump), static_cast<std::streamsize>(bytes)));
+            LogWithTime(std::format("[TW DLAA helper] Nsight Aftermath: GPU crash dump renodx-tw-dlaa64.nv-gpudmp ({} KB){}.", bytes >> 10,
+                                    (written ? "" : " not written"))
+                            .c_str());
+          },
+          nullptr, nullptr, nullptr, &folder);
+    }
+    if (GFSDK_Aftermath_SUCCEED(enabled)) {
+      LogWithTime("[TW DLAA helper] Nsight Aftermath on (RENODX_TW_AFTERMATH): GPU crash dumps beside this log.");
+    } else {
+      aftermath = {};
+      if (library != nullptr) FreeLibrary(library);
+      LogWithTime(std::format("[TW DLAA helper] Nsight Aftermath not on (RENODX_TW_AFTERMATH): {}.",
+                              (library == nullptr) ? std::format("GFSDK_Aftermath_Lib.x64.dll not loaded (error {})", load_error)
+                                                   : std::format("result 0x{:08X}", static_cast<uint32_t>(enabled)))
+                      .c_str());
+    }
+  }
+#endif
   HANDLE replay_wait = nullptr;
   if (replayable) {
     replay_wait = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -378,8 +534,26 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     TerminateProcess(GetCurrentProcess(), twattila::dlaa_bridge::HELPER_EXIT_GPU_UNFINISHED);
   };
 #ifdef RENODX_TW_HELPER_FAULT_TEST
-  // A test build only (build.ps1 with -DRENODX_TW_HELPER_FAULT_TEST added): RENODX_TW_HELPER_FAULT set, the dump's path on demand.
-  if (GetEnvironmentVariableW(L"RENODX_TW_HELPER_FAULT", nullptr, 0) != 0) *static_cast<volatile int*>(nullptr) = 1;
+  // A test build only (build.ps1 with -DRENODX_TW_HELPER_FAULT_TEST added): RENODX_TW_HELPER_FAULT set, the dump's path on
+  // demand; =threads: eight threads fault at once first (R-909: one dump, the other threads' lines).
+  if (std::array<wchar_t, 16> fault = {};
+      GetEnvironmentVariableW(L"RENODX_TW_HELPER_FAULT", fault.data(), static_cast<DWORD>(fault.size())) != 0) {
+    if (std::wcscmp(fault.data(), L"threads") == 0) {
+      std::atomic<bool> go = false;
+      std::vector<std::thread> faulting;
+      for (int index = 0; index < 8; ++index) {
+        faulting.emplace_back([&go] {
+          while (!go.load()) {
+            // No-op: every thread faults at the same moment.
+          }
+          *static_cast<volatile int*>(nullptr) = 1;
+        });
+      }
+      go = true;
+      for (auto& thread : faulting) thread.join();
+    }
+    *static_cast<volatile int*>(nullptr) = 1;
+  }
 #endif
 
   const std::wstring name = L"Local\\RenoDX_TW_DLAA_" + std::to_wstring(game_id);
@@ -443,6 +617,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (SUCCEEDED(made)) made = context.As(&context4);
     return made;
   };
+  const auto device_started = std::chrono::steady_clock::now();
   {
     const char* step = "factory";
     HRESULT made = CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()));
@@ -461,14 +636,68 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       return static_cast<int>(twattila::dlaa_bridge::HELPER_EXIT_NO_D3D11);
     }
   }
-  // Only requests are answered through `done` (the addon reads `ready` before its first one).
+  // Only requests are answered through `done` (the addon reads `ready` before its first one): a harness's from here
+  // on, the game's after the warm-ahead below (READY_WARMED).
   if (log_file != nullptr) {
     set_status("DLAA helper ready");
   }
-  shared->ready = 1;
+  std::atomic_ref(shared->ready).store(twattila::dlaa_bridge::READY_WARMING, std::memory_order_release);
+  // How long the game's first requests had to pass without the helper (PKG-A S1): from this process's start, its D3D11
+  // device's part apart.
+  {
+    FILETIME created = {};
+    FILETIME exited = {};
+    FILETIME kernel = {};
+    FILETIME user = {};
+    FILETIME now = {};
+    GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+    GetSystemTimePreciseAsFileTime(&now);
+    const auto ticks = [](FILETIME time) { return (uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime; };
+    LogWithTime(std::format("[TW DLAA helper] Ready after {} ms (its D3D11 device {} ms).", (ticks(now) - ticks(created)) / 10000,
+                            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - device_started).count())
+                    .c_str());
+  }
+  DXGI_ADAPTER_DESC1 adapter_description = {};
+  adapter->GetDesc1(&adapter_description);
+  // G23 2i-2 (R-153): the GPU and its user-mode driver. The UMD version from CheckInterfaceSupport(IDXGIDevice):
+  // Microsoft documents it for D3D10.x interfaces only (DXGI_ERROR_UNSUPPORTED for D3D11 on), IDXGIDevice is the common
+  // probe (Chromium's gpu_info_collector_win.cc).
+  {
+    std::array<char, 512> gpu_name = {};
+    WideCharToMultiByte(CP_UTF8, 0, adapter_description.Description, -1, gpu_name.data(),
+                        static_cast<int>(gpu_name.size()), nullptr, nullptr);
+    LARGE_INTEGER umd = {};
+    const HRESULT umd_read = adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd);
+    const auto umd_word = [&umd](int index) {
+      return (static_cast<uint64_t>(umd.QuadPart) >> (48 - (16 * index))) & 0xFFFFu;
+    };
+    const std::string driver = SUCCEEDED(umd_read)
+                                   ? std::format("{}.{}.{}.{}", umd_word(0), umd_word(1), umd_word(2), umd_word(3))
+                                   : std::format("unknown (0x{:08X})", static_cast<uint32_t>(umd_read));
+    LogWithTime(std::format("[TW DLAA helper] GPU {} (vendor 0x{:04X}, device 0x{:04X}), driver {}.", gpu_name.data(),
+                            adapter_description.VendorId, adapter_description.DeviceId, driver)
+                    .c_str());
+  }
+  // This process's video memory (the release lines) and PKG-F F0's memory lines at its events (rt_d3d12.hpp MemoryLine:
+  // the helper's start, the opens, the first answer, the idle releases; the scene's own in its reports). `open`: an open's
+  // line, then a line of its own under 2 GB of commit left (no behaviour change: pkgf_design Q-F4).
+  ComPtr<IDXGIAdapter3> memory_adapter;
+  adapter.As(&memory_adapter);
+  // RENODX_TW_TEST_MEMORY_MAP (R-648b): MemoryLine's map line under each; DLSS's releases get a memory line too.
+  const auto log_memory = [&](std::string_view event, bool open) {
+    LogWithTime(twattila::dlaa_helper::MemoryLine(memory_adapter.Get(), event).c_str());
+    if (MEMORYSTATUSEX system = {.dwLength = sizeof(system)};
+        open && GlobalMemoryStatusEx(&system) && system.ullAvailPageFile < (uint64_t{2} << 30)) {
+      LogWithTime(std::format("[TW DLAA helper] Low memory: {:.1f} GB of commit left.",
+                              static_cast<double>(system.ullAvailPageFile) / twattila::dlaa_helper::GB)
+                      .c_str());
+    }
+  };
+  log_memory("the helper's start", false);
 
   talesofarise::dlss::Backend backend;
-  bool super_resolution_ran = false;  // its feature is made (freed while Ray Reconstruction runs)
+  bool super_resolution_ran = false;  // its feature is made (freed when another upscaler takes over)
+  int super_resolution_flags = 0;     // the create flags of its last request (a change makes the feature again)
   bool super_resolution_opened = false;  // this set's textures tried on D3D11
   // Ray Reconstruction (v3 addons with its guides): its D3D12 device and the addon's objects opened there (a new device
   // after a GPU reset removed it).
@@ -484,7 +713,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // own), FSR's viewSpaceToMetersFactor for its upscaler and frame generation.
   const auto metres_per_unit = [&] { return (version >= 33) ? shared->metres_per_unit : 1.f; };
   const auto other_upscaler = [&] { return version >= 22 && shared->upscaler != twattila::dlaa_bridge::UPSCALER_DLSS; };
+  // What the published set opens: Ray Reconstruction with its guides (they serve the paths too) unless FSR or XeSS runs,
+  // ray tracing with its textures.
+  const auto reconstruction_wanted = [&] { return version >= 3 && shared->diffuse_albedo != 0 && !other_upscaler(); };
+  const auto scene_wanted = [&] { return version >= 4 && shared->rt_vertices != 0; };
   std::array<uint32_t, 7> upscale_said = {};
+  // The AO's denoiser the last trace request chose (rt_d3d12.hpp AoDenoisingOf): a change resets the frame's upscale
+  // history too, NRD-Sample's global reset [NV: NRDSample.cpp:2160-2166, :4311]. Read here from the request, as the trace
+  // runs on the worker, which may record it after the frame's upscale.
+  std::optional<twattila::dlaa_helper::AoDenoising> ao_denoising;
+  bool ao_denoiser_reset = false;
+  const auto upscale_reset = [&] {
+    const bool denoiser_changed = std::exchange(ao_denoiser_reset, false);
+    return denoiser_changed || shared->reset != 0;
+  };
   // Ray tracing (v4 addons with it on): its D3D12 device and the addon's objects opened there. After a GPU reset removed
   // it, a new one with the Experimental options that build the scene in their own way paused until the game restarts; a
   // second removal leaves ray tracing off (ATN 2026-10-29: a hang, then three new devices lost at once, and Windows then
@@ -499,18 +741,74 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // behind would have its scene made and captured again without end).
   std::unique_ptr<twattila::dlaa_helper::RtScene12> stalled_scene;
   constexpr auto STALL_MEMORY = std::chrono::minutes(10);
-  // Ray tracing's and Ray Reconstruction's devices let go after IDLE_RELEASE without a request of theirs (gigabytes of the
-  // GPU's memory: 15 GB stayed after RT/PT was turned off, 7.5 GB with it never on, ATN 2026-11-01), opened again with
-  // their next one (the addon then captures its scene again: rt_device). FSR's and XeSS's too. Frame generation's resources, swap chain and window
-  // too, once its set has no textures of it: turned off in the settings, not ReShade's menu open (1.5 GB stayed; ~0.6 GB of
-  // it, Streamline and its device, still does: FreeResources).
-  constexpr auto IDLE_RELEASE = std::chrono::seconds(10);
+  // The scene's device and pipelines are made on a thread of their own, into a scene of its own that becomes `scene` once
+  // made (nothing else touches it meanwhile). R-748: a set opened inside a request (ray tracing turned on later, no set in
+  // the helper's first 5 s, a lost scene's restart) made them inline, on a cold driver up to ~20 s (HS's cold compile 20.1
+  // / 20.7 s, thc_1204), past the addon's answer wait, which then turned DLSS and ray tracing off until the game restarted
+  // (khc4_1204 S4). Such a request now waits for the making at most SCENE_MAKING_WAIT from its start (ours: 1.5 x the
+  // slowest warm making seen, 2033 ms in thc_1204's RF_new_2, under the addon's 5 s answer wait, logged_release below),
+  // then ray tracing passes until it is made; the next request or idle wake takes it and opens the set. The warm-ahead at
+  // the helper's start waits for its whole making (the addon's requests are skipped meanwhile: READY_WARMING). A making
+  // past its wait can run beside a later device's (Ray Reconstruction's, frame generation's): the one-after-the-other
+  // order of make_side_by_side is ours, not a documented D3D12 requirement (its comment).
+  struct SceneMaking {
+    bool ready = false;
+    int64_t ms = 0;
+  };
+#if defined(CONTROL_SCENE_MAKING_INLINE)
+  // R-748's control (tests only, through RENODX_TW_CONTROL_DEFINES): a request waits for the whole making, as before.
+  constexpr auto SCENE_MAKING_WAIT = std::chrono::milliseconds(std::chrono::hours(1));
+#else
+  constexpr auto SCENE_MAKING_WAIT = std::chrono::milliseconds(3000);
+#endif
+  std::unique_ptr<twattila::dlaa_helper::RtScene12> making_scene;
+  std::future<SceneMaking> scene_making;  // valid: making_scene's making runs, or is done and not yet taken
+  std::chrono::steady_clock::time_point scene_making_started;
+  SceneMaking scene_made;  // the last making taken
+  bool scene_tried = false;  // `scene` came from a making: a failed one is tried again inline when opened, as before
+  // Ray tracing's and Ray Reconstruction's devices let go after IDLE_RELEASE idle without a request of theirs
+  // (gigabytes of the GPU's memory: 15 GB stayed after RT/PT was turned off, 7.5 GB with it never on, ATN 2026-11-01),
+  // opened again with their next one (the addon then captures its scene again: rt_device). FSR's and XeSS's too. Frame
+  // generation's resources, swap chain and window too, once its set has no textures of it: turned off in the settings,
+  // not ReShade's menu open (1.5 GB stayed; ~0.6 GB of it, Streamline and its device, still does: FreeResources).
+  // Idle leaves out the worker's runs (release_idle's wake, R-1858) and request runs longer than LONG_RUN (their tail).
+  // RENODX_TW_TEST_IDLE_RELEASE_S=<s> (tests only [OURS-12], R-1994 H1): IDLE_RELEASE in whole seconds, said once; unset:
+  // 10 s; 0 or not a whole number (ReadWholeNumber): 10 s, said (0 would let every device go between two requests).
+  // WARP jobs set 900: one 4K WARP frame runs ~86 s with no request coming (the worker counts as busy only while it
+  // records or submits), so 10 s let the scene go between two requests and the harness never captured it again.
+  const auto IDLE_RELEASE = [] {
+    constexpr auto DEFAULT_RELEASE = std::chrono::seconds(10);
+    std::optional<uint32_t> seconds;
+    if (std::string why; !twattila::dlaa_helper::ReadWholeNumber("RENODX_TW_TEST_IDLE_RELEASE_S", &seconds, &why)) {
+      LogWithTime(std::format("[TW DLAA helper] Test: {}: ignored, idle release after {} s.", why, DEFAULT_RELEASE.count()).c_str());
+      return DEFAULT_RELEASE;
+    }
+    if (!seconds) return DEFAULT_RELEASE;
+    if (*seconds == 0) {
+      LogWithTime(std::format("[TW DLAA helper] Test: RENODX_TW_TEST_IDLE_RELEASE_S 0 is no idle time: ignored, idle release after {} s.",
+                              DEFAULT_RELEASE.count())
+                      .c_str());
+      return DEFAULT_RELEASE;
+    }
+    LogWithTime(std::format("[TW DLAA helper] Test: idle release after {} s (RENODX_TW_TEST_IDLE_RELEASE_S).", *seconds).c_str());
+    return std::chrono::seconds(*seconds);
+  }();
+  // [OURS] A frame's present, its Reflex / XeLL sleep included, stays far below LONG_RUN and pauses nothing (frame
+  // generation paced to a cap would stretch IDLE_RELEASE to minutes); the inline runs it is for (a ~20 s trace, a > 10 s
+  // FSR / XeSS remake under GPU-based validation) are far above it. A kind still asked would go only after 10 or more
+  // shorter runs between two of its own requests (each kind is asked every frame, a frame has at most ~6 requests).
+  constexpr auto LONG_RUN = std::chrono::seconds(1);
   auto rt_used = std::chrono::steady_clock::now();
   auto rr_used = rt_used;
   auto fg_used = rt_used;
   auto upscale_used = rt_used;
+  const std::array used_times = {&rt_used, &rr_used, &fg_used, &upscale_used};
   bool generation_resources = false;
   bool streamline_used = false;
+  // A GPU reset took frame generation's Streamline device and the addon starts a fresh helper (`restartable`): this one
+  // answers this request without frame generation and ends at the next (end_for_fresh_helper), nothing of Streamline
+  // started again here (its in-process restart can call into a freed sl.common: fg_d3d12.hpp).
+  bool helper_restarting = false;
   bool scene_idle = false;
   bool reconstruction_idle = false;
   bool scene_live = false;           // its device made (open or closed: a set without ray tracing closes it, its memory stays)
@@ -525,6 +823,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   constexpr const char* RT_OFF = "Ray tracing off after repeated failures (renodx-tw-dlaa64.log): restart the game";
   const auto scene_status = [&]() -> std::string {
     if (scene_off()) return RT_OFF;
+    if (scene_making.valid()) return "Ray tracing starts: its device and pipelines are being made";
     return stalled_scene ? "Ray tracing waits for the GPU to finish its last requests" : scene->Status();
   };
   // The handles the addon shared for the open set (its textures and fence, duplicated into this process), kept until the
@@ -558,24 +857,40 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     proxy_generation = std::make_unique<twattila::dlaa_helper::ProxyFrameGeneration12>();
   };
-  DXGI_ADAPTER_DESC1 adapter_description = {};
-  adapter->GetDesc1(&adapter_description);
   // RENODX_TW_FAKE_VENDOR (tests): another's GPU, as in the addon.
   if (std::array<wchar_t, 16> fake = {}; GetEnvironmentVariableW(L"RENODX_TW_FAKE_VENDOR", fake.data(), static_cast<DWORD>(fake.size())) != 0) {
     adapter_description.VendorId = std::wcstoul(fake.data(), nullptr, 16);
   }
   bool generation_open = false;
   uint32_t opened_generation = 0;
+  // A lost scene's replacement: the addon is told to capture its scene again (one rt_device step) when the new scene opens,
+  // at once or, a removed device's, on the next set (R-1539). Told at the replacement, what it captured and the cluster
+  // sets it sent before that open (while CompactState read 0) reached no scene and were not sent again.
+  bool capture_again_at_open = false;
   // Opened by a set's first DLSS request: a shared texture opened twice in this process (D3D11 and D3D12, or Ray Reconstruction
-  // and frame generation) stays in video memory after both let it go, until the process ends, whichever the order or a new
-  // D3D11 device (2026-11-03, tw_fg_test: 190 MiB with each Ray Reconstruction set, now 2; frame generation's depth and motion
-  // still 64 MiB with each of its sets beside DLSS or Ray Reconstruction).
+  // and frame generation) stays on Windows' per-process GPU counter after both let it go, until the process ends, though the
+  // GPU frees it (adapter-wide reads stay flat; rr9_, R-609), whichever the order or a new D3D11 device (2026-11-03,
+  // tw_fg_test: 190 MiB counted with each Ray Reconstruction set, now 2; frame generation's depth and motion still 64 MiB
+  // with each of its sets beside DLSS or Ray Reconstruction).
   ComPtr<ID3D11Texture2D> color;
   ComPtr<ID3D11Texture2D> depth;
   ComPtr<ID3D11Texture2D> motion;
   ComPtr<ID3D11Texture2D> output;
   ComPtr<ID3D11Fence> fence;
-  // Ray tracing requests of a kind (trace, Light Bounce, reflections) that ran last time are answered once copied (their
+  // RENODX_TW_TEST_SET_LEAK=<n> (a test switch, the GPU harness's HARNESS_RELEASE control, memgrow C2): at every n-th new
+  // set the last set's depth is kept until the helper ends (the first new set counts, with no depth yet), a known leak its
+  // "no memory kept by sets" check must catch. Unset: nothing kept.
+  uint32_t test_set_leak = 0;
+  if (std::array<wchar_t, 16> every = {};
+      GetEnvironmentVariableW(L"RENODX_TW_TEST_SET_LEAK", every.data(), static_cast<DWORD>(every.size())) != 0) {
+    test_set_leak = std::wcstoul(every.data(), nullptr, 10);
+    LogWithTime(std::format("[TW DLAA helper] Test: RENODX_TW_TEST_SET_LEAK={}: every {}-th new set keeps the last set's depth until the helper ends (0: none).",
+                            std::filesystem::path(every.data()).string(), test_set_leak)
+                    .c_str());
+  }
+  uint32_t test_sets = 0;
+  std::vector<ComPtr<ID3D11Texture2D>> test_kept_depths;
+  // Ray tracing requests of a kind (trace, Light Bounce, reflections, v35 DI) that ran last time are answered once copied (their
   // fence value is always the next; v16: with their new cluster sets' data, which the addon writes again for its next)
   // and recorded in order by a worker of their own while the game goes on; the rest, and anything that opens or closes
   // the scene, wait for the worker to be done.
@@ -587,7 +902,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::mutex mutex;
     std::condition_variable changed;
     std::deque<Work> pending;
-    std::array<bool, 3> ran = {};
+    std::array<bool, 4> ran = {};
     bool busy = false;
     bool stop = false;
   } rt_work;
@@ -645,66 +960,99 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::ofstream(record_folder / L"recorder.log", std::ios::app)
         << std::format("{:02}:{:02}:{:02} pid {} {}\n", now.wHour, now.wMinute, now.wSecond, GetCurrentProcessId(), line);
   };
+  // A throw on its way (no memory at the commit limit: the snapshot, the start, a line's words; a request's own stays
+  // in RecordRequest) never ends the helper (R-2222b): its line, a start on its way given up (its folder gets no
+  // complete.txt), a recording already on left to finish (its notes say what it lost).
   const auto record = [&](const twattila::dlaa_bridge::Shared& from) {
     if (record_folder.empty()) return;
-    const uint32_t frame = from.rt_frame;
-    if (recorder.scene != nullptr) {
-      if (recorder.scene != scene.get()) {
-        say("[TW recorder] The recording stopped: a new ray tracing scene (a GPU reset, a failed request or 10 s idle).");
-        recorder.scene = nullptr;
-      } else if (frame > recorder.last || frame < recorder.first) {
-        say(std::format("[TW recorder] {}.", scene->FinishRecording()));
-        recorder.scene = nullptr;
+    try {
+      const uint32_t frame = from.rt_frame;
+      if (recorder.scene != nullptr) {
+        if (recorder.scene != scene.get()) {
+          recorder.scene = nullptr;
+          say("[TW recorder] The recording stopped: a new ray tracing scene (a GPU reset, a failed request or 10 s idle).");
+        } else if (frame > recorder.last || frame < recorder.first) {
+          recorder.scene = nullptr;
+          say(std::format("[TW recorder] {}.", scene->FinishRecording()));
+        }
+        return;
       }
-      return;
-    }
-    // The marker stays until a recording starts or is refused (a helper started again finds it too).
-    if (++recorder.traces % 30 == 0 && recorder.at == UINT32_MAX && GetFileAttributesW(record_marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
-      recorder.at = frame;
-      say(std::format("[TW recorder] renodx_record_now found at frame {}.", frame));
-    }
-    if (recorder.at == UINT32_MAX || frame < recorder.at) return;
-    std::string why;
-    bool refused = false;
-    const std::filesystem::path into = record_folder / std::format("frame_{}", frame);
-    const bool saved = scene->SaveRecordingState(into, frame, &why, &refused);
-    // Still waiting after ~30 s (a scene that keeps capturing): given up, logged.
-    if (!saved && !refused && recorder.waits >= 1800) {
-      refused = true;
-      why = std::format("still {} after {} traces", why, recorder.waits);
-    }
-    if (saved || refused) {
-      std::error_code ignored;
-      std::filesystem::remove(record_marker, ignored);
-    }
-    if (!saved) {
-      if (refused) {
+      // The marker stays until a recording starts or is refused (a helper started again finds it too).
+      if (++recorder.traces % 30 == 0 && recorder.at == UINT32_MAX && GetFileAttributesW(record_marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        recorder.at = frame;
+        say(std::format("[TW recorder] renodx_record_now found at frame {}.", frame));
+      }
+      if (recorder.at == UINT32_MAX || frame < recorder.at) return;
+      std::string why;
+      bool refused = false;
+      const std::filesystem::path into = record_folder / std::format("frame_{}", frame);
+      const bool saved = scene->SaveRecordingState(into, frame, &why, &refused);
+      // Still waiting after ~30 s (a scene that keeps capturing): given up, logged.
+      if (!saved && !refused && recorder.waits >= 1800) {
+        refused = true;
+        why = std::format("still {} after {} traces", why, recorder.waits);
+      }
+      if (saved || refused) {
+        std::error_code ignored;
+        std::filesystem::remove(record_marker, ignored);
+      }
+      if (!saved) {
+        if (refused) {
+          recorder.at = UINT32_MAX;
+          recorder.waits = 0;
+          say(std::format("[TW recorder] Not recorded at frame {}: {}.", frame, why));
+        } else if (recorder.waits++ % 60 == 0) {
+          say(std::format("[TW recorder] Frame {}: {}; tried again at the next trace.", frame, why));
+        }
+        return;
+      }
+      scene->RecordFrames(into, frame, frame + recorder.frames - 1, true, record_number(L"RENODX_TW_RECORD_HISTORIES", 0) != 0);
+      recorder = {.frames = recorder.frames, .first = frame, .last = frame + recorder.frames - 1, .scene = scene.get(), .traces = recorder.traces};
+      say(std::format("[TW recorder] Recording frames {} to {} into {} ({}).", frame, recorder.last, into.string(), why));
+    } catch (const std::exception& error) {
+      const bool starting = recorder.at != UINT32_MAX;
+      std::array<char, 512> line = {};  // no std::format: its words may find no memory either
+      std::snprintf(line.data(), line.size(), "[TW recorder] A recorder step failed (%s)%s.", error.what(),
+                    starting ? "; the recording's start given up" : "");
+      LogWithTime(line.data());
+      if (starting) {
         recorder.at = UINT32_MAX;
         recorder.waits = 0;
-        say(std::format("[TW recorder] Not recorded at frame {}: {}.", frame, why));
-      } else if (recorder.waits++ % 60 == 0) {
-        say(std::format("[TW recorder] Frame {}: {}; tried again at the next trace.", frame, why));
+        std::error_code ignored;
+        std::filesystem::remove(record_marker, ignored);
+        scene->FinishRecording();  // a snapshot's job waited for, the recording reset: no request, no complete.txt
       }
-      return;
     }
-    scene->RecordFrames(into, frame, frame + recorder.frames - 1, true, record_number(L"RENODX_TW_RECORD_HISTORIES", 0) != 0);
-    recorder = {.frames = recorder.frames, .first = frame, .last = frame + recorder.frames - 1, .scene = scene.get(), .traces = recorder.traces};
-    say(std::format("[TW recorder] Recording frames {} to {} into {} ({}).", frame, recorder.last, into.string(), why));
   };
 #endif
+  // Set by a request that lost its scene (a removed device, a failed or timed-out request), on the worker or here: the
+  // request loop's wait wakes for it (R-738, restart_lost_scene below).
+  const HANDLE scene_lost = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   const auto run = [&](const twattila::dlaa_bridge::Shared& from, std::span<const uint8_t> sets) {
-    if (version >= 7 && from.rt_request >= 2) return scene->Paths(from, version, from.rt_request == 3);
+    bool ran = false;
+    // The DI request (v35): answered also in a helper built without RTXDI (Di's no-op there), never run as a paths request.
+    if (version >= 35 && from.rt_request == 4) {
+      ran = scene->Di(from);
+    } else if (version >= 7 && from.rt_request >= 2) {
+      ran = scene->Paths(from, version, from.rt_request == 3);
+    } else {
 #if defined(RENODX_RECORDER)
-    record(from);
+      record(from);
 #endif
-    // A frame's ray tracing starts with its trace request, so the last frame's last submit is behind: Nsight Graphics'
-    // frame boundary (the helper never presents, its default delimiter).
-    NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER, .commandQueue = scene->Queue()};
-    NGFX_FrameBoundary_D3D12(&boundary);
-    return scene->Trace(from, version, sets);
+      // A frame's ray tracing starts with its trace request, so the last frame's last submit is behind: Nsight Graphics'
+      // frame boundary (the helper never presents, its default delimiter).
+      NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER, .commandQueue = scene->Queue()};
+      NGFX_FrameBoundary_D3D12(&boundary);
+      ran = scene->Trace(from, version, sets);
+    }
+    if (!ran && scene_lost != nullptr && scene->Lost()) {
+      SetEvent(scene_lost);
+    }
+    return ran;
   };
   const auto kind = [&](const twattila::dlaa_bridge::Shared& from) {
-    return std::min<uint32_t>(version >= 7 ? from.rt_request : 1u, 3u) - 1;
+    // Older blocks keep their index for every value (a stray 4 or more is a reflections request's there, as before v35).
+    return std::min<uint32_t>(version >= 7 ? from.rt_request : 1u, version >= 35 ? static_cast<uint32_t>(rt_work.ran.size()) : 3u) - 1;
   };
   // Its status for the addon, (v15) the garbage triangles its scene left out so far, the last such capture's key, and
   // (v16) whether it takes compact draws.
@@ -745,14 +1093,28 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     rt_work.changed.wait(lock, [&] { return rt_work.pending.empty() && !rt_work.busy; });
   };
   // A GPU fault or hang (Windows' timeout detection) removed the ray tracing's device, or a request could not be recorded:
-  // where the GPU stopped logged (DRED), a new scene (opened by the caller after the first) and the addon told to capture
-  // its scene again.
+  // where the GPU stopped logged (DRED) and a new scene (opened by the caller after the first; the addon captures its scene
+  // again when it opens: capture_again_at_open).
   const auto replace_lost_scene = [&] {
     rt_drain();
     // A failed request's reason (its skip text or Close's HRESULT) goes with the scene.
     const std::string why = scene->Status();
     const bool removed = scene->Removed();
     if (removed) {
+#if defined(RENODX_AFTERMATH)
+      // RENODX_TW_AFTERMATH: its dump made before a new device (Aftermath's steps for a lost device: polled, ~3 s at most).
+      if (const auto crash_dump_status = twattila::dlaa_helper::aftermath.crash_dump_status; crash_dump_status != nullptr) {
+        GFSDK_Aftermath_CrashDump_Status status = GFSDK_Aftermath_CrashDump_Status_Unknown;
+        crash_dump_status(&status);
+        for (int polls = 0; polls < 60 && status != GFSDK_Aftermath_CrashDump_Status_CollectingDataFailed
+                            && status != GFSDK_Aftermath_CrashDump_Status_Finished;
+             ++polls) {
+          Sleep(50);
+          crash_dump_status(&status);
+        }
+        LogWithTime(std::format("[TW DLAA helper] Nsight Aftermath: the dump's status {} (4: written).", static_cast<int>(status)).c_str());
+      }
+#endif
       ReShadeLogMessage(nullptr, 0, scene->LostReport().c_str());
     }
     const bool stalled = !removed && scene->TimedOut();
@@ -761,12 +1123,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       stalled_scene = std::move(scene);
     }
     scene = std::make_unique<twattila::dlaa_helper::RtScene12>();
+    scene_tried = false;
     scene_open = false;
     {
       const std::unique_lock lock(rt_work.mutex);
       rt_work.ran = {};
     }
-    if (version >= 15) ++shared->rt_device;
     if (stalled) {
       const auto now = std::chrono::steady_clock::now();
       if (now - scene_stalled > STALL_MEMORY) {
@@ -815,6 +1177,44 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const auto ms_since = [](std::chrono::steady_clock::time_point start) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
   };
+  // A making started (none while one runs or waits to be taken). `in_request`: RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=<ms> (a
+  // test switch, R-748's gate) holds it that long first, a cold driver's making on demand; the warm-ahead's never.
+  const auto start_scene_making = [&](bool in_request) {
+    if (scene_making.valid()) return;
+    wait_release(&scene_release);
+    DWORD delay_ms = 0;
+    if (std::array<wchar_t, 16> value = {};
+        in_request && GetEnvironmentVariableW(L"RENODX_TW_TEST_SCENE_MAKING_DELAY_MS", value.data(), static_cast<DWORD>(value.size())) != 0) {
+      delay_ms = std::wcstoul(value.data(), nullptr, 10);
+      LogWithTime(std::format("[TW DLAA helper] Test: ray tracing's making held {} ms (RENODX_TW_TEST_SCENE_MAKING_DELAY_MS).", delay_ms).c_str());
+    }
+    making_scene = std::make_unique<twattila::dlaa_helper::RtScene12>();
+    scene_making_started = std::chrono::steady_clock::now();
+    scene_making = std::async(std::launch::async, [making = making_scene.get(), on = adapter.Get(), &folder,
+                                                   details = (shared->rt_flags & twattila::dlaa_bridge::RT_DETAILS) != 0,
+                                                   any_gpu = other_upscaler(), delay_ms, ms_since] {
+      const auto started = std::chrono::steady_clock::now();
+      Sleep(delay_ms);
+      const bool ready = making->Initialize(on, folder, details, any_gpu);
+      return SceneMaking{.ready = ready, .ms = ms_since(started)};
+    });
+  };
+  // The made scene becomes `scene` (false: still being made). `whole`: the warm-ahead's wait; else at most
+  // SCENE_MAKING_WAIT from the making's start.
+  const auto take_made_scene = [&](bool whole) {
+    if (!scene_making.valid()) return true;
+    if (whole) {
+      scene_making.wait();
+    } else if (scene_making.wait_until(scene_making_started + SCENE_MAKING_WAIT) != std::future_status::ready) {
+      return false;
+    }
+    scene_made = scene_making.get();
+    scene = std::move(making_scene);
+    scene_tried = true;
+    scene_live = true;
+    rt_used = std::chrono::steady_clock::now();
+    return true;
+  };
   // Each open that did its work gets one line with its time (not a replay's): how close a cold shader cache runs to the
   // addon's wait for a set's first answer.
   const auto open_scene = [&] {
@@ -822,16 +1222,64 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const bool details = (shared->rt_flags & twattila::dlaa_bridge::RT_DETAILS) != 0;
     scene_live = !scene_off();
     const auto started = std::chrono::steady_clock::now();
+    if (scene_live && !stalled_scene && !replayable && !scene_tried && scene->Queue() == nullptr) {
+      start_scene_making(true);
+    }
+    if (!take_made_scene(false)) {
+      scene_open = false;
+      rt_used = std::chrono::steady_clock::now();
+      return;
+    }
     const bool initialized = scene_live && !stalled_scene && scene->Initialize(adapter.Get(), folder, details, other_upscaler());
     const auto initialize_ms = ms_since(started);
     scene_open = initialized && scene->Open(*shared, version, replayable);
     // From here on: a set's first request is an evaluation, and an open can take longer than the idle time by itself.
     rt_used = std::chrono::steady_clock::now();
+    if (scene_open && capture_again_at_open) {
+      capture_again_at_open = false;
+      if (version >= 15) ++shared->rt_device;
+    }
     if (scene_open && !replayable) {
       const auto open_ms = ms_since(started);
       LogWithTime(std::format("[TW DLAA helper] Ray tracing opened in {} ms (device and pipelines {} ms, the set {} ms).", open_ms,
                               initialize_ms, open_ms - initialize_ms)
                       .c_str());
+      log_memory("ray tracing opened", true);
+    }
+  };
+  // A lost scene is replaced as soon as anything sees it: the failing request (scene_lost), the idle wake or the next
+  // request (R-738: the idle wake only logged a removal, and the replacement, with the addon's new capture it asks for, came
+  // with the next set's first request, a frame later than when a request of the old set saw it: 0-mesh frames in thc_1204's
+  // RF_new_1). A failed request's set opened again at once; a new set's opens follow in the request (beside Ray
+  // Reconstruction's, r6 H1). A removed device's set is not opened again (R-1539, ATN's Q61 b): the shared fence it opened
+  // reads all ones, so the addon's next Prepare makes a new set, and until then that set's requests pass without ray
+  // tracing instead of tracing unsynced on its dead fence. Replayable opens no shared fence (no new set follows): at once.
+  const auto restart_lost_scene = [&] {
+    // A failed request's flag is the worker's to write: read with the worker idle (else its scene_lost comes later).
+    bool worker_idle = false;
+    {
+      const std::unique_lock lock(rt_work.mutex);
+      worker_idle = rt_work.pending.empty() && !rt_work.busy;
+    }
+    const bool removed = scene->Removed();
+    if (!removed && !(worker_idle && scene->Lost())) return;
+    const bool reopen = scene_open && shared->generation == opened_generation && (!removed || replayable);
+    replace_lost_scene();
+    capture_again_at_open = true;
+    if (reopen) {
+      open_scene();
+    }
+  };
+  // A making its request stopped waiting for (R-748): taken once made, its set opened if it still asks for ray tracing.
+  const auto finish_scene_making = [&] {
+    if (!scene_making.valid() || scene_making.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    take_made_scene(false);
+    LogWithTime(std::format("[TW DLAA helper] Ray tracing's device and pipelines made on their own thread in {} ms, after its request "
+                            "stopped waiting{}.",
+                            scene_made.ms, (scene_made.ready ? "" : " (" + scene->Status() + ")"))
+                    .c_str());
+    if (scene_wanted() && !scene_idle && shared->generation == opened_generation) {
+      open_scene();
     }
   };
   // The open set's objects in Ray Reconstruction and frame generation (their handles stay open: set_handles), the latter on a
@@ -852,10 +1300,71 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // A refused one is asked again each second: its refusal is said once.
     if (reconstruction_open) {
       LogWithTime(std::format("[TW DLAA helper] Ray Reconstruction opened in {} ms.", ms_since(started)).c_str());
+      log_memory("Ray Reconstruction opened", true);
     } else if (reconstruction->Status() != reconstruction_refusal) {
       reconstruction_refusal = reconstruction->Status();
       ReShadeLogMessage(nullptr, 0, ("[TW DLAA helper] " + reconstruction_refusal).c_str());
     }
+  };
+  // Ray Reconstruction's and ray tracing's devices and pipelines made side by side before their opens (PKG-A M01, r6 H1;
+  // one after the other they took ~3.1 s inside the game's first request): ray tracing's on a thread of its own, Ray
+  // Reconstruction's here, so NVIDIA's runtime is only ever called from this thread (DLSS Programming Guide 5.2.4: NGX's
+  // API is not thread safe; the DLSS and frame generation calls run here too). Ray Reconstruction's device first, alone:
+  // both makings go through D3D12's process-wide entry points (D3D12GetInterface, D3D12CreateDevice), for which Microsoft
+  // documents no thread safety (ours: in order, not a lock rt_d3d12.hpp would have to share). That order covers only our
+  // own process-wide calls (MakeOwnDevice done before the thread starts). What NGX does inside
+  // NVSDK_NGX_D3D12_Init_with_ProjectID while the thread runs D3D12GetInterface, CreateDeviceFactory and NvAPI_Initialize
+  // is undocumented: that they run side by side safely is shown by runs only (GL-a: 40 starts, GF10), not by any guarantee.
+  // The thread reads nothing shared (its values copied first), writes only its scene and is joined before anything else
+  // uses either object.
+  // Normal priority, not the idle one NVIDIA gives PSOs made with no hurry (T. Cheblokov, "Advanced API Performance:
+  // Pipeline State Objects"): the game waits for these. open_reconstruction and open_scene then find their devices made
+  // and open the set alone; a failure stays theirs to say (Initialize again: sticky, or tried again as before). `what`:
+  // the line's start; nothing to make, no line.
+  const auto make_side_by_side = [&](bool make_reconstruction, bool make_scene, const char* what, bool in_request) {
+    if (replayable) return;
+    make_reconstruction = make_reconstruction && !reconstruction->Settled();
+    make_scene = make_scene && !scene_off() && !stalled_scene && !scene_tried && scene->Queue() == nullptr;
+    if (!make_reconstruction && !make_scene) return;
+    if (make_reconstruction) {
+      wait_release(&reconstruction_release);
+    }
+    const auto started = std::chrono::steady_clock::now();
+    ComPtr<ID3D12Device> reconstruction_device;
+    HRESULT reconstruction_made = S_OK;
+    if (make_reconstruction) {
+      reconstruction_made = twattila::dlaa_helper::MakeOwnDevice(adapter.Get(), &reconstruction_device);
+    }
+    const auto reconstruction_device_ms = ms_since(started);
+    if (make_scene) {
+      start_scene_making(in_request);
+    }
+    const bool reconstruction_ready = reconstruction_device && reconstruction->Initialize(reconstruction_device.Get(), folder);
+    const auto reconstruction_ms = ms_since(started);
+    const bool scene_taken = !make_scene || take_made_scene(!in_request);
+    const auto made = std::chrono::steady_clock::now();
+    std::string reconstruction_part = "Ray Reconstruction not asked";
+    if (make_reconstruction) {
+      reconstruction_live = true;
+      rr_used = made;
+      if (FAILED(reconstruction_made)) {
+        reconstruction_part = std::format("Ray Reconstruction: no D3D12 device (0x{:08X})", static_cast<uint32_t>(reconstruction_made));
+      } else {
+        reconstruction_part = std::format("Ray Reconstruction {} ms (its device {} ms, NVIDIA's runtime {} ms{})", reconstruction_ms, reconstruction_device_ms,
+                                          reconstruction_ms - reconstruction_device_ms, (reconstruction_ready ? "" : "; " + reconstruction->Status()));
+      }
+    }
+    std::string scene_part = "ray tracing not asked";
+    if (make_scene && scene_taken) {
+      scene_part = std::format("ray tracing {} ms on its own thread{}", scene_made.ms, (scene_made.ready ? "" : " (" + scene->Status() + ")"));
+    } else if (make_scene) {
+      scene_live = true;
+      rt_used = made;
+      scene_part = std::format("ray tracing still being made on its own thread after {} ms (it passes until made)", ms_since(started));
+    }
+    LogWithTime(std::format("[TW DLAA helper] {}: {}, {}; {} ms in all.", what, reconstruction_part, scene_part, ms_since(started)).c_str());
+    // PKG-F F0, an event of ours beside the design's: M01 makes the devices and the scene's fixed rooms here, before the opens.
+    log_memory("the devices made side by side", true);
   };
   // Streamline stopped after a GPU reset (both start again, Streamline first), Ray Reconstruction's object made again before
   // it (fg_bridge_test 2026-11-16): NGX's shutdown in that object's destructor after Streamline's stop faults in nvngx_dlssd,
@@ -884,16 +1393,27 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       proxy_generation->FreeResources();
     }
   };
+  std::string generation_refusal;
   const auto open_generation = [&] {
     using namespace twattila::dlaa_bridge;
     const auto started = std::chrono::steady_clock::now();
     const bool streamline_lost = generation->Lost();
-    if (streamline_lost) {
+    if (streamline_lost && restartable) {
+      helper_restarting = true;
+    } else if (streamline_lost) {
       ReShadeLogMessage(nullptr, 0, "[TW DLAA helper] A GPU reset removed frame generation's device: Streamline started again.");
       reconstruction->Close();
       reconstruction.release();
       reconstruction = std::make_unique<twattila::dlaa_helper::RayReconstruction12>();
       stop_streamline();
+    }
+    // This helper ends before the next request for a fresh one (the request loop): this request passes without frame
+    // generation, the game's own image shown.
+    if (helper_restarting) {
+      generation_open = false;
+      strncpy_s(shared->fg_status, "Frame generation: a GPU reset removed its device; the helper starts again", _TRUNCATE);
+      shared->fg_failed = 1;
+      return;
     }
     // The player's choice alone (DLSS only on NVIDIA's GPUs, else as Auto), or Auto's order.
     const bool nvidia = adapter_description.VendorId == 0x10DE;
@@ -936,7 +1456,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (!generation_open) {
         // Sticky inside FSR's or XeSS's object, not a new device refused for a while after GPU resets; Streamline's is its own.
         generation_refused[backend] = backend != FG_BACKEND_DLSS && proxy_generation->Failed();
-        ReShadeLogMessage(nullptr, 0, generation_status());
+        // A refused device is asked again each second: its refusal is said once.
+        if (generation_refusal != generation_status()) {
+          generation_refusal = generation_status();
+          ReShadeLogMessage(nullptr, 0, generation_status());
+        }
       }
     }
     // The other's textures of the last set let go.
@@ -947,8 +1471,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     // FSR's and XeSS's swap chain is still being made on its own thread (Making): their time is the start's only.
     if (generation_open && !replayable) {
-      constexpr std::array<const char*, 3> BACKEND_NAMES = {"DLSS", "FSR", "XeSS"};
-      LogWithTime(std::format("[TW DLAA helper] Frame generation ({}) {} in {} ms.", BACKEND_NAMES[generation_backend],
+      LogWithTime(std::format("[TW DLAA helper] Frame generation ({}) {} in {} ms.", FG_BACKEND_NAMES[generation_backend],
                               (generation_backend == FG_BACKEND_DLSS ? "opened" : "started"), ms_since(started))
                       .c_str());
     }
@@ -959,9 +1482,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (streamline_lost && reconstruction_open) open_reconstruction();
   };
   // A release's line in the log: how long it stalled the requests (an answer later than 5 s turns DLSS off) and this
-  // process's video memory before and after.
-  ComPtr<IDXGIAdapter3> memory_adapter;
-  adapter.As(&memory_adapter);
+  // process's video memory before and after, then its memory line (PKG-F F0).
   const auto video_memory_mb = [&] {
     DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
     if (memory_adapter) memory_adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info);
@@ -973,45 +1494,109 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     release();
     const auto took = ms_since(started);
     ReShadeLogMessage(nullptr, 0, std::format("{} ({} ms; this process's video memory {} -> {} MB).", what, took, before, video_memory_mb()).c_str());
+    log_memory("the idle release", false);
   };
-  // Lets go what had no request for IDLE_RELEASE up to `as_of`: a request's start (so nothing it opens or asks for is let
-  // go by it, also after an open longer than IDLE_RELEASE), else now.
-  const auto release_idle = [&](std::chrono::steady_clock::time_point as_of) {
+  // DLSS's D3D11 objects let go (R-648: 1.3-1.9 GB stayed with Ray Reconstruction or FSR after DLAA, until an empty set).
+  // NGX preserves the immediate context's state (NVIDIA's DLSS Programming Guide 5.2.5, p. 43), but a released feature's
+  // memory stays with D3D11 / its driver, which defer destruction, until ClearState + Flush + Trim; under Ray
+  // Reconstruction or FSR / XeSS (D3D12) no D3D11 work follows to flush it. Src: Microsoft's ID3D11DeviceContext::Flush
+  // remarks (synchronous destruction: release all references, ClearState, then Flush) and IDXGIDevice3::Trim (the
+  // driver's internal buffers, after ClearState).
+  // `release_feature`: the feature and NGX go first (backend.Reset: NVIDIA's DLSS Programming Guide 5.5 order, no
+  // evaluation still running), else the feature the request just made again (Evaluate let the one before go). The textures
+  // stay with the set: the game's, opened here. Its line: this process's video memory / private bytes at each step.
+  const auto release_super_resolution = [&](std::string_view why, bool release_feature) {
+    const auto private_mb = [] {
+      PROCESS_MEMORY_COUNTERS_EX counters = {.cb = sizeof(counters)};
+      GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
+      return uint64_t{counters.PrivateUsage >> 20};
+    };
+    const auto started = std::chrono::steady_clock::now();
+    const std::string before = std::format("{} / {} MB", video_memory_mb(), private_mb());
+    std::string feature_released;
+    if (release_feature) {
+      backend.Reset();
+      super_resolution_ran = false;
+      feature_released = std::format(", {} / {} after NGX's release", video_memory_mb(), private_mb());
+    }
+    context->ClearState();
+    context->Flush();
+    if (ComPtr<IDXGIDevice3> dxgi_device; SUCCEEDED(device.As(&dxgi_device))) {
+      dxgi_device->Trim();
+    }
+    LogWithTime(std::format("[TW DLAA helper] DLSS let go: {} ({} ms; this process's video memory / private bytes {}{}, {} / {} after D3D11's flush).",
+                            why, ms_since(started), before, feature_released, video_memory_mb(), private_mb())
+                    .c_str());
+    if (twattila::dlaa_helper::MemoryMapOn()) {
+      log_memory("DLSS let go", false);
+    }
+  };
+  // Lets go what was idle for IDLE_RELEASE up to `as_of`: a request's start (so nothing it opens or asks for is let go
+  // by it, also after an open longer than IDLE_RELEASE), else now. `woken`: the idle wait timed out, 1 s without a
+  // request.
+  const auto release_idle = [&](std::chrono::steady_clock::time_point as_of, bool woken) {
+    bool worker_busy = false;
+    {
+      const std::unique_lock lock(rt_work.mutex);
+      worker_busy = rt_work.busy || !rt_work.pending.empty();
+    }
+    // [OURS] Woken with no request while the worker has one: the game's GPU waits for it, so nothing is idle (R-1858);
+    // the idle count starts again at the worker's end. A request's tail finds its own work on the worker: there only the
+    // scene waits (below). NVIDIA (DLSS Programming Guide 5.5 p. 54, 5.6 p. 55) and D3D12 (Microsoft's porting guide:
+    // nothing changed until the GPU has finished using it) ask only that no GPU work is in flight at a release, which the
+    // fence waits give; when to let go is ours. A cleared time (R-648) stays cleared.
+    if (worker_busy && woken) {
+      for (auto* used : used_times) {
+        if (*used != std::chrono::steady_clock::time_point{}) {
+          *used = std::max(*used, as_of);
+        }
+      }
+      return;
+    }
     // `owner` destroyed on `*release` (the one before joined first), its line logged there.
-    const auto release_beside = [&](std::thread* release, const char* what, auto owner) {
+    const auto release_beside = [&](std::thread* release, std::string what, auto owner) {
       wait_release(release);
-      *release = std::thread([what, owner = std::move(owner), &logged_release]() mutable {
-        logged_release(what, [&] { owner.reset(); });
+      *release = std::thread([what = std::move(what), owner = std::move(owner), &logged_release]() mutable {
+        logged_release(what.c_str(), [&] { owner.reset(); });
       });
+    };
+    // Why it goes: a request of another upscaler cleared its time (R-648), else IDLE_RELEASE idle.
+    const auto release_reason = [](std::chrono::steady_clock::time_point used) {
+      return (used == std::chrono::steady_clock::time_point{}) ? "not asked by this set (another upscaler took over)" : "off for 10 s";
     };
     // Ray Reconstruction first: its NGX shutdown on this thread then runs before the scene's release starts beside it.
     if (reconstruction_live && as_of - rr_used > IDLE_RELEASE) {
       reconstruction_live = false;
+      const std::string released = std::format("[TW DLAA helper] Ray Reconstruction {}: ", release_reason(rr_used));
       if (streamline_used) {
         // NGX stays: its shutdown, also of another device, crashes Streamline's next evaluation (2026-11-03, fg_bridge_test). The
         // feature's memory goes with it (FreeMemOnReleaseFeature).
-        logged_release("[TW DLAA helper] Ray Reconstruction off for 10 s: its feature released", [&] { reconstruction->ReleaseFeature(); });
+        logged_release((released + "its feature released").c_str(), [&] { reconstruction->ReleaseFeature(); });
       } else {
         // NGX's shutdown stays on this thread: its API is not thread safe (DLSS Programming Guide 5.2.4) and DLSS's D3D11
         // evaluations run here. The D3D12 device and its objects go beside the requests.
-        logged_release("[TW DLAA helper] Ray Reconstruction off for 10 s: NVIDIA's runtime shut down", [&] { reconstruction->Shutdown(); });
+        logged_release((released + "NVIDIA's runtime shut down").c_str(), [&] { reconstruction->Shutdown(); });
         if (reconstruction->Lost()) {
           // A removed device still held beside would refuse the next one made (MakeOwnDevice): it goes here, at once.
-          logged_release("[TW DLAA helper] Ray Reconstruction off for 10 s: its removed device released", [&] { reconstruction.reset(); });
+          logged_release((released + "its removed device released").c_str(), [&] { reconstruction.reset(); });
         } else {
-          release_beside(&reconstruction_release, "[TW DLAA helper] Ray Reconstruction off for 10 s: its device released, beside the requests",
-                         std::move(reconstruction));
+          release_beside(&reconstruction_release, released + "its device released, beside the requests", std::move(reconstruction));
         }
         reconstruction = std::make_unique<twattila::dlaa_helper::RayReconstruction12>();
         reconstruction_open = false;
         reconstruction_idle = true;
       }
     }
-    if (scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE) {
-      rt_drain();
+    // The worker's scene goes only with the worker idle (checked above; only this thread gives it work).
+    if (!worker_busy && scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE) {
+      // Its pools' high-water marks at the end (PKG-F F0: a battle's peak), its memory line with the release's.
+      if (const std::string pools = scene->PoolsLine("the idle release"); !pools.empty()) {
+        LogWithTime(pools.c_str());
+      }
       release_beside(&scene_release, "[TW ray tracing] Off for 10 s: its memory released, beside the requests (it starts again when turned on)",
                      std::move(scene));
       scene = std::make_unique<twattila::dlaa_helper::RtScene12>();
+      scene_tried = false;
       scene_open = false;
       scene_live = false;
       scene_idle = true;
@@ -1022,7 +1607,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       ++shared->rt_device;
     }
     if (upscaler_live && as_of - upscale_used > IDLE_RELEASE) {
-      logged_release("[TW DLAA helper] FSR / XeSS off for 10 s: their memory released", new_upscaler);
+      logged_release(std::format("[TW DLAA helper] FSR / XeSS {}: their memory released", release_reason(upscale_used)).c_str(), new_upscaler);
       upscaler_tried = false;
       upscaler_open = false;
       upscaler_live = false;
@@ -1056,6 +1641,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                       .c_str());
     }
   };
+  // A GPU reset removed `whose` device with Streamline in use: this helper ends, its request unanswered. The addon
+  // sees the exit at once, its watcher's rescue frees what the game's GPU waits for, then the addon starts the fresh
+  // helper. No unwinding of the removed devices' objects (as unproven_gpu_completion).
+  const auto end_for_fresh_helper = [&](const char* whose) {
+    log_removed_devices();
+    LogWithTime(std::format("[TW DLAA helper] A GPU reset removed {} device: this helper ends for a fresh one ({} of {}).",
+                            whose, restarts + 1, twattila::dlaa_bridge::HELPER_RESTARTS)
+                    .c_str());
+    TerminateProcess(GetCurrentProcess(), twattila::dlaa_bridge::HELPER_EXIT_RESTART);
+  };
   // v30: this set's fence as read now, for the addon's watcher (a request's work that the GPU never finishes shows there
   // as a value that stays behind; the game's thread may be blocked by then, so also read each second without a request).
   const auto publish_fence = [&] {
@@ -1063,22 +1658,206 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     shared->fence_generation = opened_generation;
     shared->fence_completed = (fence ? fence->GetCompletedValue() : UINT64_MAX);
   };
-  const HANDLE waits[] = {request, game};
-  // With no requests coming (DLSS turned off) the wait still wakes for release_idle.
+  // R-899: an HDR screenshot from the addon's copy of its swap chain (Shared::shot_*), read here on this D3D11 device and
+  // written as a 16-bit PQ BT.2020 PNG with cICP 9 / 16 / 0 / 1 (.agents/skills/bt2020-png-generation) on a thread of its
+  // own, next to the log: none of the game's memory or time (R-032: a ReShade 4K screenshot took a 32-bit game 30-95 MB
+  // of its largest free block). The next one is read once the last is written.
+  std::future<void> shot_writing;
+  const auto take_shot = [&] {
+    if (version < 34 || std::atomic_ref(shared->shot_serial).load(std::memory_order_acquire) == shared->shot_read) return;
+    if (shot_writing.valid() && shot_writing.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    const uint32_t serial = shared->shot_serial;
+    const auto format = static_cast<DXGI_FORMAT>(shared->shot_format);
+    const auto handle = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(shared->shot_texture));
+    ComPtr<ID3D11Texture2D> source;
+    HRESULT result = device1->OpenSharedResource1(handle, IID_PPV_ARGS(source.GetAddressOf()));
+    CloseHandle(handle);
+    D3D11_TEXTURE2D_DESC desc = {};
+    ComPtr<ID3D11Texture2D> staging;
+    if (SUCCEEDED(result)) {
+      source->GetDesc(&desc);
+      desc.Usage = D3D11_USAGE_STAGING;
+      desc.BindFlags = 0;
+      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      desc.MiscFlags = 0;
+      result = device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf());
+    }
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (SUCCEEDED(result)) {
+      context->CopyResource(staging.Get(), source.Get());
+      result = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    }
+    const size_t pixel_bytes = (format == DXGI_FORMAT_R16G16B16A16_FLOAT) ? 8 : 4;
+    std::vector<uint8_t> raw;
+    if (SUCCEEDED(result)) {
+      raw.resize(size_t{desc.Width} * desc.Height * pixel_bytes);
+      for (UINT y = 0; y < desc.Height; ++y) {
+        std::memcpy(raw.data() + (size_t{y} * desc.Width * pixel_bytes), static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch),
+                    desc.Width * pixel_bytes);
+      }
+      context->Unmap(staging.Get(), 0);
+    }
+    std::atomic_ref(shared->shot_read).store(serial, std::memory_order_release);
+    if (FAILED(result) || (format != DXGI_FORMAT_R10G10B10A2_UNORM && format != DXGI_FORMAT_R16G16B16A16_FLOAT)) {
+      LogWithTime(std::format("[TW DLAA helper] HDR screenshot not taken (0x{:08X}, format {}).", static_cast<uint32_t>(result), static_cast<uint32_t>(format)).c_str());
+      return;
+    }
+    SYSTEMTIME now = {};
+    GetLocalTime(&now);
+    const std::wstring name = std::format(L"renodx-tw-hdr-{:04}{:02}{:02}-{:02}{:02}{:02}-{:03}.png", now.wYear, now.wMonth, now.wDay, now.wHour,
+                                          now.wMinute, now.wSecond, now.wMilliseconds);
+    shot_writing = std::async(std::launch::async, [raw = std::move(raw), width = desc.Width, height = desc.Height, format, path = folder + L"\\" + name] {
+      const auto started = std::chrono::steady_clock::now();
+      // HDR10 is PQ BT.2020 already (10 bits to 16: the top bits repeated below). scRGB is linear BT.709 at 80 nits per 1.0
+      // (IEC 61966-2-1 Amd 1 / Microsoft's scRGB, its reference white): to BT.2020 by ITU-R BT.2087-0's matrix, then PQ by
+      // SMPTE ST 2084's constants; negative and above 10000 nits clipped.
+      const auto pq = [](float rgb709_0, float rgb709_1, float rgb709_2, size_t channel) {
+        constexpr std::array<std::array<float, 3>, 3> BT709_TO_BT2020 = {{{0.6274f, 0.3293f, 0.0433f}, {0.0691f, 0.9195f, 0.0114f}, {0.0164f, 0.0880f, 0.8956f}}};
+        const auto& row = BT709_TO_BT2020[channel];
+        const float nits = std::clamp((row[0] * rgb709_0 + row[1] * rgb709_1 + row[2] * rgb709_2) * 80.f, 0.f, 10000.f);
+        constexpr float M1 = 2610.f / 16384.f;
+        constexpr float M2 = 2523.f / 32.f;
+        constexpr float C1 = 3424.f / 4096.f;
+        constexpr float C2 = 2413.f / 128.f;
+        constexpr float C3 = 2392.f / 128.f;
+        const float power = std::pow(nits / 10000.f, M1);
+        return static_cast<uint16_t>(std::lround(std::pow((C1 + C2 * power) / (1.f + C3 * power), M2) * 65535.f));
+      };
+      // One filter-0 byte a row, then big-endian 16-bit RGB.
+      const size_t row_bytes = 1 + (size_t{width} * 6);
+      std::vector<unsigned char> rows(row_bytes * height);
+      for (size_t pixel = 0; pixel < size_t{width} * height; ++pixel) {
+        std::array<uint16_t, 3> rgb = {};
+        if (format == DXGI_FORMAT_R10G10B10A2_UNORM) {
+          uint32_t packed = 0;
+          std::memcpy(&packed, raw.data() + (pixel * 4), 4);
+          for (size_t channel = 0; channel < 3; ++channel) {
+            const uint32_t value = (packed >> (10 * channel)) & 0x3FFu;
+            rgb[channel] = static_cast<uint16_t>((value << 6) | (value >> 4));
+          }
+        } else {
+          std::array<DirectX::PackedVector::HALF, 4> halves = {};
+          std::memcpy(halves.data(), raw.data() + (pixel * 8), 8);
+          const float red = DirectX::PackedVector::XMConvertHalfToFloat(halves[0]);
+          const float green = DirectX::PackedVector::XMConvertHalfToFloat(halves[1]);
+          const float blue = DirectX::PackedVector::XMConvertHalfToFloat(halves[2]);
+          for (size_t channel = 0; channel < 3; ++channel) {
+            rgb[channel] = pq(red, green, blue, channel);
+          }
+        }
+        unsigned char* out = rows.data() + ((pixel / width) * row_bytes) + 1 + ((pixel % width) * 6);
+        for (const uint16_t value : rgb) {
+          *out++ = static_cast<unsigned char>(value >> 8);
+          *out++ = static_cast<unsigned char>(value & 0xFFu);
+        }
+      }
+      int compressed_bytes = 0;
+      unsigned char* compressed = stbi_zlib_compress(rows.data(), static_cast<int>(rows.size()), &compressed_bytes, stbi_write_png_compression_level);
+      if (compressed == nullptr) {
+        LogWithTime("[TW DLAA helper] HDR screenshot not written (no memory to compress it).");
+        return;
+      }
+      std::vector<unsigned char> png = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+      const auto big_endian = [&png](uint32_t value) {
+        for (int shift = 24; shift >= 0; shift -= 8) {
+          png.push_back(static_cast<unsigned char>(value >> shift));
+        }
+      };
+      const auto chunk = [&](const char* type, std::span<const unsigned char> data) {
+        big_endian(static_cast<uint32_t>(data.size()));
+        const size_t typed = png.size();
+        png.insert(png.end(), type, type + 4);
+        png.insert(png.end(), data.begin(), data.end());
+        big_endian(stbiw__crc32(png.data() + typed, static_cast<int>(png.size() - typed)));
+      };
+      const std::array<unsigned char, 13> header = {static_cast<unsigned char>(width >> 24), static_cast<unsigned char>(width >> 16),
+                                                    static_cast<unsigned char>(width >> 8),  static_cast<unsigned char>(width),
+                                                    static_cast<unsigned char>(height >> 24), static_cast<unsigned char>(height >> 16),
+                                                    static_cast<unsigned char>(height >> 8), static_cast<unsigned char>(height),
+                                                    16, 2, 0, 0, 0};
+      chunk("IHDR", header);
+      // BT.2020 primaries, PQ, RGB (identity), full range.
+      chunk("cICP", std::array<unsigned char, 4>{9, 16, 0, 1});
+      chunk("IDAT", std::span<const unsigned char>(compressed, static_cast<size_t>(compressed_bytes)));
+      chunk("IEND", {});
+      STBIW_FREE(compressed);
+      std::ofstream file(path, std::ios::binary);
+      file.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+      file.close();
+      LogWithTime(std::format("[TW DLAA helper] HDR screenshot {} ({} x {}, {} MB) in {} ms{}.", std::filesystem::path(path).filename().string(), width, height,
+                              png.size() >> 20, std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count(),
+                              (file.fail() ? ": not written" : ""))
+                      .c_str());
+    });
+  };
+  const HANDLE waits[] = {request, game, scene_lost};
+  // With no requests coming (DLSS turned off) the wait still wakes for release_idle, and at once for a lost scene. Without
+  // its event (none made) the wait is the first two.
   const auto next_request = [&] {
-    DWORD woken = WaitForMultipleObjects(2, waits, FALSE, 1000);
-    for (; woken == WAIT_TIMEOUT; woken = WaitForMultipleObjects(2, waits, FALSE, 1000)) {
+    while (true) {
+      const DWORD woken = WaitForMultipleObjects((scene_lost != nullptr) ? 3 : 2, waits, FALSE, 1000);
+      if (woken != WAIT_TIMEOUT && woken != WAIT_OBJECT_0 + 2) return woken;
       log_removed_devices();
+      restart_lost_scene();
+      finish_scene_making();
       publish_fence();
-      release_idle(std::chrono::steady_clock::now());
+      take_shot();
+      release_idle(std::chrono::steady_clock::now(), woken == WAIT_TIMEOUT);
       free_parked();
     }
-    return woken;
   };
+  // The first set's devices and pipelines made at the helper's start (PKG-A M01; ours: r6 H3 moved from "a set is
+  // published" to "the helper starts"): the addon publishes the set in the Prepare call that starts the helper, and its
+  // first request came 1.4-3.3 s after the helper's start in the PT battle starts measured, so the ~3.1 s of opens no
+  // longer block it. Read without a request: only scalars Prepare writes before `++generation` (dlaa_bridge.hpp Prepare,
+  // Publish's last line), `generation` read again after them (a publish that completed meanwhile is read again).
+  // Looked for every 5 ms for at most 5 s, ended by the first set read (no set: the first request opens as before). Only
+  // a set with DLSS's textures warms: one without (DLSS off, dlaa_bridge::Release) ends the look too, as the request
+  // event is not watched here and the addon may already wait for its answer. A request meanwhile waits for the rest: the
+  // remainder it would have had. A warm no request follows (a stale read, a set without one) is let go by release_idle.
+  if (!replayable) {
+    const auto look_until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    std::atomic_ref published(shared->generation);
+    bool set_read = false;
+    bool set_has_color = false;
+    bool reconstruction_asked = false;
+    bool scene_asked = false;
+    while (!set_read && std::chrono::steady_clock::now() < look_until) {
+      if (const uint32_t looked = published.load(std::memory_order_acquire); looked != 0) {
+        set_has_color = shared->color != 0;
+        reconstruction_asked = reconstruction_wanted();
+        scene_asked = scene_wanted();
+        // The reads above stay before `generation`'s second load (a seqlock's reader).
+        std::atomic_thread_fence(std::memory_order_acquire);
+        set_read = published.load(std::memory_order_relaxed) == looked;
+      }
+      if (!set_read && WaitForSingleObject(game, 5) != WAIT_TIMEOUT) break;
+    }
+    if (set_read && set_has_color) {
+      // RENODX_TW_TEST_WARM_DELAY_MS=<ms> (a test switch, tw_helper_lifetime P4): a cold driver's long warm-ahead on
+      // demand (the game's requests skipped meanwhile, READY_WARMING); unset (players): none.
+      if (std::array<wchar_t, 16> value = {};
+          GetEnvironmentVariableW(L"RENODX_TW_TEST_WARM_DELAY_MS", value.data(),
+                                  static_cast<DWORD>(value.size())) != 0) {
+        const DWORD delay_ms = std::wcstoul(value.data(), nullptr, 10);
+        LogWithTime(
+            std::format("[TW DLAA helper] Test: the warm-ahead {} ms later (RENODX_TW_TEST_WARM_DELAY_MS).", delay_ms)
+                .c_str());
+        WaitForSingleObject(game, delay_ms);
+      }
+      make_side_by_side(reconstruction_asked, scene_asked, "Warmed ahead (the helper's start)", false);
+    }
+  }
+  // The game's requests from here on (dlaa_bridge.h READY_WARMED: a cold driver's warm-ahead had turned DLSS and ray
+  // tracing off for good).
+  std::atomic_ref(shared->ready).store(twattila::dlaa_bridge::READY_WARMED, std::memory_order_release);
   auto refused_tried = std::chrono::steady_clock::now();
   uint32_t exit_code = twattila::dlaa_bridge::HELPER_EXIT_DONE;
   DWORD woken = WAIT_OBJECT_0;
   while ((woken = next_request()) == WAIT_OBJECT_0) {
+    if (helper_restarting) {
+      end_for_fresh_helper("frame generation's");
+    }
     log_removed_devices();
     last_request = std::chrono::steady_clock::now();
     // A GPU reset removed the D3D11 device every request waits and signals on: a new one, this set's fence opened again on
@@ -1124,6 +1903,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // A GPU reset removed one's device: it goes at once, whatever the set (no new device can be made while it is held:
     // MakeOwnDevice), a new one on this set (a new set usually follows: the shared fence reads all ones, dlaa_bridge::Prepare).
     if (reconstruction->Lost()) {
+      // Streamline stops with it: where nvngx_dlssg is loaded its restart here could call into a freed sl.common
+      // (fg_d3d12.hpp), a fresh helper instead, at once (no request answered with Ray Reconstruction marked open on a
+      // new, unopened object).
+      if (restartable && streamline_used && GetModuleHandleW(L"nvngx_dlssg.dll") != nullptr) {
+        end_for_fresh_helper("Ray Reconstruction's");
+      }
       ReShadeLogMessage(nullptr, 0, "[TW DLAA helper] A GPU reset removed Ray Reconstruction's device: a new one.");
       const bool same_set = shared->generation == opened_generation;
       const bool restart_streamline = streamline_used && generation_open && generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS && same_set;
@@ -1131,8 +1916,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (streamline_used) {
         stop_streamline();
       }
-      if (restart_streamline) open_generation();
-      if (reconstruction_open && same_set) open_reconstruction();
+      if (restart_streamline) {
+        open_generation();
+      }
+      if (reconstruction_open && same_set) {
+        open_reconstruction();
+      }
     }
     if (upscaler->Lost()) {
       ReShadeLogMessage(nullptr, 0, "[TW DLAA helper] A GPU reset removed FSR's / XeSS's device: a new one.");
@@ -1140,11 +1929,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       upscaler_tried = false;
     }
     const bool new_set = shared->generation != opened_generation;
+    // A new set's opens and closes wait for the worker (a failed request's flag read then too: restart_lost_scene).
+    if (new_set) {
+      rt_drain();
+    }
+    restart_lost_scene();
+    finish_scene_making();
     // A new set's first request: its time to the answer (its opens' lines come first), what the addon's first wait for a
     // set allows 20 s for. Said after the answer, so the line costs the game nothing.
     const bool log_first_answer = new_set && shared->color != 0 && !replayable;
     if (new_set) {
-      rt_drain();
       // The addon's new textures and fence, opened; the last set's handles closed, this set's kept (set_handles).
       for (const HANDLE handle : set_handles) CloseHandle(handle);
       set_handles.clear();
@@ -1167,6 +1961,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 18) keep({shared->rt_fog_lights});
       if (version >= 19) keep({shared->rt_tint});
       if (version >= 32) keep({shared->rt_light_surface, shared->rt_di_light[0], shared->rt_di_light[1]});
+      ++test_sets;
+      if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
+        test_kept_depths.push_back(depth);
+      }
       color.Reset();
       depth.Reset();
       motion.Reset();
@@ -1176,16 +1974,27 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       upscaler->Close();
       upscaler_tried = false;
       upscaler_open = false;
-      // The guides serve Ray Reconstruction and the paths.
       reconstruction_open = false;
-      if (version >= 3 && shared->diffuse_albedo != 0 && !reconstruction_idle && !other_upscaler()) {
+      // R-648: an upscaler this set cannot run (FSR / XeSS in DLSS's set, Ray Reconstruction without its guides or in FSR's
+      // set) is idle now, let go after this answer as after IDLE_RELEASE: a switch held the one before's memory 10 s beside
+      // the new one's (FSR's ~0.5 GB, Ray Reconstruction's device). A set's own requests keep the 10 s (Ray Reconstruction
+      // is asked or not per request).
+      if (!other_upscaler()) {
+        upscale_used = {};
+      }
+      if (!reconstruction_wanted()) {
+        rr_used = {};
+      }
+      const bool opens_reconstruction = reconstruction_wanted() && !reconstruction_idle;
+      const bool opens_scene = scene_wanted() && !scene_idle;
+      make_side_by_side(opens_reconstruction, opens_scene, "Opened side by side (a new set)", true);
+      if (opens_reconstruction) {
         open_reconstruction();
       } else {
         reconstruction->Close();
       }
-      if (scene->Lost()) replace_lost_scene();
       scene_open = false;
-      if (version >= 4 && shared->rt_vertices != 0 && !scene_idle) {
+      if (opens_scene) {
         open_scene();
         if (!scene_open) strncpy_s(shared->rt_status, scene_status().c_str(), _TRUNCATE);
       } else {
@@ -1202,11 +2011,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (shared->color == 0) {
         // Another anti-aliasing took over (dlaa_bridge::Release): no request follows, so DLSS's feature goes now and the
         // flush lets D3D11 destroy what the closed textures held.
-        backend.Reset();
-        super_resolution_ran = false;
-        context->ClearState();
-        context->Flush();
-        if (ComPtr<IDXGIDevice3> dxgi_device; SUCCEEDED(device.As(&dxgi_device))) dxgi_device->Trim();
+        release_super_resolution("another anti-aliasing (an empty set)", true);
         set_status("DLSS off");
       } else if (FAILED(device5->OpenSharedFence(reinterpret_cast<HANDLE>(shared->fence), IID_PPV_ARGS(fence.GetAddressOf())))) {
         set_status("DLAA helper: the shared textures could not be opened");
@@ -1214,7 +2019,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
     }
     if (scene_resumes) {
-      if (!scene_open && version >= 4 && shared->rt_vertices != 0 && !scene_idle) {
+      if (!scene_open && scene_wanted() && !scene_idle) {
         open_scene();
       }
       // What the addon captured meanwhile reached no scene: again.
@@ -1227,8 +2032,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // A GPU reset removed frame generation's device: a new one on this set (until then requests pass without it).
     if (generation_open && generation_lost()) open_generation();
     const auto now = std::chrono::steady_clock::now();
-    // A device refused while another's removed one is held (frame generation's: MakeOwnDevice): asked again each second,
-    // a next set may not come (until then requests pass without them).
+    // A device refused while another's removed one is held (MakeOwnDevice): asked again each second, a next set may not
+    // come (until then requests pass without them). Frame generation's unless its backend gave up on this GPU or
+    // driver.
     if (now - refused_tried > std::chrono::seconds(1)) {
       refused_tried = now;
       if (other_upscaler()) {
@@ -1236,6 +2042,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       } else if (shared->ray_reconstruction != 0 && !reconstruction_open && !reconstruction_idle) {
         open_reconstruction();
       }
+      if (version >= 5 && shared->fg_frame != 0 && !generation_open
+          && !(generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS ? generation->Failed()
+                                                                             : proxy_generation->Failed())) {
+        open_generation();
+      }
+    }
+    // Both let go after IDLE_RELEASE (a later battle, an alt-tab) and asked for again by this request (the Ray Reconstruction
+    // field stays from the last DLSS request): made side by side first.
+    if (shared->rt_request != 0 && scene_idle && shared->ray_reconstruction != 0 && reconstruction_idle) {
+      make_side_by_side(true, true, "Opened side by side (after 10 s idle)", true);
     }
     if (shared->rt_request != 0) {
       rt_used = now;
@@ -1258,6 +2074,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     bool evaluated = false;
     bool answered = false;
+    bool upscale_changed = false;
+    bool super_resolution_made_again = false;
     // The upscaler's request when it changes (one line, never a frame's): which one, its preset by NVIDIA's number (11 K, 12 L,
     // 13 M; Ray Reconstruction's own), the sizes. A run's log then says what Auto chose.
     if (fence && shared->color != 0 && !(version >= 5 && shared->fg_request != 0) && !(version >= 4 && shared->rt_request != 0)) {
@@ -1266,6 +2084,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                              (reconstructs ? shared->ray_reconstruction_preset : shared->preset),
                                              shared->width, shared->height, shared->output_width, shared->output_height};
       if (asked != upscale_said) {
+        upscale_changed = true;
         upscale_said = asked;
         LogWithTime(std::format("[TW DLAA helper] Upscaling: {}, preset {}, {} x {} to {} x {}.",
                                 (other_upscaler() ? std::format("upscaler {}", asked[0]) : std::string(reconstructs ? "Ray Reconstruction" : "DLSS")),
@@ -1297,12 +2116,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // A kind that ran last time goes to the worker and is answered at once: the addon's GPU then waits for its value
       // before the addon signals the next (the fence's order kept). Otherwise it runs here, after the worker's.
       // A GPU fault or hang removed its device (ATN 2026-10-28: a freeze, then no ray tracing until the game restarted): a
-      // new device on this set's textures after the first (the addon makes a new set at once: the fence the lost device
-      // shared reads all ones, dlaa_bridge::Prepare).
-      if (scene_open && scene->Lost()) {
-        replace_lost_scene();
-        open_scene();
-      }
+      // new device, made by restart_lost_scene above, opened on the addon's new set (it makes one at once: the fence the
+      // lost device shared reads all ones, dlaa_bridge::Prepare).
       // After a GPU reset the paused Experimental options stay off (the addon writes them again each request).
       if (scene_losses != 0) {
         shared->rt_flags &= ~PAUSED_TRACE_FLAGS;
@@ -1310,6 +2125,30 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (version >= 18) shared->rt_sway_range = 0.f;
         if (version >= 31) shared->rt_grass_range = 0.f;
       }
+      if (kind(*shared) == 0) {
+        const twattila::dlaa_helper::AoDenoising asked = twattila::dlaa_helper::AoDenoisingOf(*shared);
+        ao_denoiser_reset = ao_denoising.has_value() && *ao_denoising != asked;
+        ao_denoising = asked;
+      }
+      // Under Ray Reconstruction the add-on asks no NRD before a set's first answer (rt_core NrdAsked, add-ons from
+      // ba63ef4ad on; Ryse 1e9996587); an older add-on's first RR frame makes NRD SIGMA once (released after
+      // NRD_RELEASE_FRAMES).
+#if !defined(CONTROL_REMOVAL_ON_WORKER)
+      // RENODX_TW_TEST_REMOVAL=<n>: the device removed before the process's n-th trace runs or is queued, here, with the
+      // worker idle (its earlier requests submitted, as when the trace removed it), so the next request always finds it
+      // removed and starts the new scene. R-1539: removed by the trace on the worker, a late worker let the addon's next
+      // Prepare miss the fence that the removal leaves at all ones; that frame's trace then reached the new scene on the
+      // old set, and the new set's Open threw its histories away a frame later (two outcomes of one run).
+      if (test_removal_trace != 0 && scene_open && kind(*shared) == 0 && ++test_traces == test_removal_trace) {
+        rt_drain();
+        scene->TestRemove();
+        if ((shared->rt_flags & twattila::dlaa_bridge::RT_DETAILS) != 0) {
+          LogWithTime(std::format("[TW DLAA helper] Test: the device removed at trace {}, frame {} (RENODX_TW_TEST_REMOVAL).",
+                                  test_traces, shared->rt_frame)
+                          .c_str());
+        }
+      }
+#endif
       bool queued = false;
       bool pending_full = false;
       if (scene_open) {
@@ -1366,7 +2205,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         upscaler_open = upscaler->Initialize(adapter.Get(), folder, shared->upscaler)
                         && upscaler->Open({shared->color, shared->depth, shared->motion, shared->output}, shared->fence);
       }
-      if (std::exchange(super_resolution_ran, false)) backend.Reset();
+      if (super_resolution_ran) {
+        release_super_resolution("FSR / XeSS took over", true);
+      }
       reconstruction->ReleaseFeature();
       twattila::dlaa_helper::Request upscale = {
           .value = shared->value,
@@ -1376,7 +2217,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           .output_height = shared->output_height,
           .jitter_x = shared->jitter_x,
           .jitter_y = shared->jitter_y,
-          .reset = (shared->reset != 0),
+          .reset = upscale_reset(),
           .sharpness = shared->fsr_sharpness,
           .metres_per_unit = metres_per_unit(),
       };
@@ -1398,20 +2239,29 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           .output_height = shared->output_height,
           .jitter_x = shared->jitter_x,
           .jitter_y = shared->jitter_y,
-          .reset = (shared->reset != 0),
+          .reset = upscale_reset(),
           .preset = shared->ray_reconstruction_preset,
           .hit_distance = version >= 17 && shared->rr_hit_distance_written != 0,
           .extra_inputs = (version >= 25) ? shared->rr_extra_written : 0u,
       };
       std::copy_n(shared->world_to_view, 16, reconstruct.world_to_view.begin());
       std::copy_n(shared->view_to_clip, 16, reconstruct.view_to_clip.begin());
-      if (std::exchange(super_resolution_ran, false)) backend.Reset();
+      if (super_resolution_ran) {
+        release_super_resolution("Ray Reconstruction took over", true);
+      }
       evaluated = reconstruction->Evaluate(reconstruct);
       set_status(reconstruction->Status().c_str());
       if (version >= 25) shared->rr_refused = 0;
     } else if (fence) {
       reconstruction->ReleaseFeature();
-      super_resolution_ran = true;
+      // src: DLSS Programming Guide (31 March 2026) 3.9, p. 25: the renderer's exposure as a 1x1 texture, "Only
+      // supported by Presets J and K"; 3.10, p. 27: that parameter "is the preferred method", AutoExposure its
+      // stand-in. So the addon's exposure (0: none), AutoExposure only without one.
+      const int create_flags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes
+                               | (shared->dlss_exposure > 0.f ? 0 : NVSDK_NGX_DLSS_Feature_Flags_AutoExposure);
+      // A changed request (preset, sizes) or create flags after one before: Evaluate makes the feature again.
+      const bool flags_changed = std::exchange(super_resolution_flags, create_flags) != create_flags;
+      super_resolution_made_again = std::exchange(super_resolution_ran, true) && (upscale_changed || flags_changed);
       // Asked for Ray Reconstruction that couldn't start: DLSS instead, and the addon told (its rays then denoise without RR).
       if (version >= 25) shared->rr_refused = (shared->ray_reconstruction != 0) ? 1u : 0u;
       const auto open = [&](uint64_t handle, ComPtr<ID3D11Texture2D>* texture) {
@@ -1423,10 +2273,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       context4->Wait(fence.Get(), shared->value);
       if (output) {
-        // src: DLSS Programming Guide (31 March 2026) 3.9, p. 25: the renderer's exposure as a 1x1 texture, "Only
-        // supported by Presets J and K"; 3.10, p. 27: that parameter "is the preferred method", AutoExposure its
-        // stand-in. So the addon's exposure (0: none), AutoExposure only without one.
-        const int auto_exposure = (shared->dlss_exposure > 0.f ? 0 : NVSDK_NGX_DLSS_Feature_Flags_AutoExposure);
         evaluated = backend.Evaluate(context.Get(), {
                                                         .color = color.Get(),
                                                         .depth = depth.Get(),
@@ -1437,16 +2283,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                         .jitter_x = shared->jitter_x,
                                                         .jitter_y = shared->jitter_y,
                                                         .exposure = shared->dlss_exposure,
-                                                        .reset = (shared->reset != 0),
+                                                        .reset = upscale_reset(),
                                                         .output_width = shared->output_width,
                                                         .output_height = shared->output_height,
                                                         .mode = (shared->output_width > shared->width
                                                                      ? talesofarise::dlss::Mode::DLSS_CUSTOM
                                                                      : talesofarise::dlss::Mode::DLAA),
                                                         .preset = shared->preset,
-                                                        .create_flags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR
-                                                                        | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes
-                                                                        | auto_exposure,
+                                                        .create_flags = create_flags,
                                                     });
         set_status(backend.Status());
       } else {
@@ -1463,10 +2307,28 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (log_first_answer) {
       LogWithTime(std::format("[TW DLAA helper] A new set's first request answered in {} ms.", ms_since(last_request)).c_str());
+      log_memory("the set's first request answered", false);
     }
     // After the answer: what this request uses is not idle (its kind's time set above), and what goes holds up no answer
-    // but the next request's (R-118: Ray Reconstruction's release held the answer to the DLSS request that found it idle).
-    release_idle(last_request);
+    // but the next request's (R-118: Ray Reconstruction's release held the answer to the DLSS request that found it idle;
+    // the made-again feature's flush held it ~91 ms).
+    if (super_resolution_made_again) {
+      release_super_resolution("its feature made again (the one before)", false);
+    }
+    take_shot();
+    release_idle(last_request, false);
+    // [OURS] What this request set restarts now; a run longer than LONG_RUN is no idle time for the others (R-1858; a
+    // cleared one stays). After release_idle: its check measures only to the request's start, so the run counts only
+    // for later checks. Not a longer IDLE_RELEASE: it holds memory longer and a long inline run still outlasts it.
+    const auto handled_at = std::chrono::steady_clock::now();
+    const auto request_run = handled_at - last_request;
+    for (auto* used : used_times) {
+      if (*used >= last_request) {
+        *used = handled_at;
+      } else if (request_run > LONG_RUN && *used != std::chrono::steady_clock::time_point{}) {
+        *used += request_run;
+      }
+    }
   }
   // WAIT_OBJECT_0 + 1: the game ended. WAIT_OBJECT_0: left above with its line.
   if (woken != WAIT_OBJECT_0 && woken != WAIT_OBJECT_0 + 1) {
@@ -1491,6 +2353,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   // Their work can only finish with the game's GPU, which is gone: no wait for it.
   stalled_scene.release();
+  // The active owners too (R-864): FSR's / XeSS's, Ray Reconstruction's and the scene's destructors wait on their own
+  // fences (upscale_d3d12.hpp, rr_d3d12.hpp, rt_d3d12.hpp), which only the game's GPU could move, and Streamline's objects
+  // go with them; the process's end frees what they hold. DLSS's backend drops its objects without NGX calls (Abandon).
+  upscaler.release();
+  reconstruction.release();
+  generation.release();
+  if (scene) scene->FlushProfile();
+  scene.release();
+  making_scene.release();
   backend.Abandon();
   return static_cast<int>(exit_code);
 }

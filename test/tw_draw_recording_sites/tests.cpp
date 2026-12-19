@@ -755,7 +755,7 @@ void TestThreadInThunks() {
   REQUIRE(flush_thunk >= ec::recording_cut.end && flush_thunk + 4 <= ec::recording_page_end);
   Parked parked = Park(flush_thunk);
   // Partial: the entry hook alone comes out (the call Update makes for it); the thread is not in a cut stub.
-  uint32_t stood_down = 0;
+  ec::SiteMask stood_down = 0;
   uint64_t recording_stood_down = 0;
   CHECK(ec::PausedWrite(0, &stood_down, in & ~entry, &recording_stood_down) && recording_stood_down == 0);
   CHECK(SiteHolds(static_cast<size_t>(ec::RecordingSite::FLUSH_ENTRY), false) && shared->arena_size == arena_size);

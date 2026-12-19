@@ -10,6 +10,14 @@
 // met a surface) and the specular occlusion. Steadier Water Reflections (PATH_REFLECT_STEADY): a mirror's (one ray, no
 // history: calm water) within the range of its 5 x 5 neighbours on its surface that met one too, a little past it (what it
 // shows of a surface the screen doesn't is a few paths' guess each frame: lone dots jumping about).
+// STEADY_OWN_LAST (R-1535 test switch, build.ps1 RENODX_TW_CONTROL_DEFINES; unset: today's): the pixel's own value of
+// the frame before (specular_history, this pass's last write there, where PATH_SPECULAR_HISTORY says it is last
+// frame's) joins the range. Why: the clamp's bias on water1 (gq1's paired dumps, w9fix_1208 steady_bias.py) sits in
+// 0.2 % of the pixels, the true picture's own one-pixel peaks and dips (a reflected thin edge, noise-free there: cut
+// every frame), 96 % of it; its noise cut comes from the pixels inside the true range (92 %). A feature that is there
+// frame after frame is no outlier; a lone dot is rarely there twice. [REF: NRD 5a28bc77 RELAX_AntiFirefly.cs.hlsl: the
+// centre clamped to its 3 x 3 ring's luminance range, the same family; OURS: the pixel's own last value as one more
+// member of the window, which only widens the range (no history blended in: the output stays this frame's value).]
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_reflect_filter.h -Vn RT_REFLECT_FILTER.
 #include "./rt_path.hlsli"
 
@@ -54,6 +62,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
   const uint center_texel = (thread.y + TILE_REACH) * TILE_SIZE + thread.x + TILE_REACH;
   const float4 center = tile_accumulated[center_texel];
   const float2 center_meta = specular_meta[id.xy];
+#if defined(STEADY_OWN_LAST)
+  const float4 own_last = specular_history[id.xy];
+#endif
   specular_history[id.xy] = center;
   specular_meta_history[id.xy] = center_meta;
   const float4 position = tile_position[center_texel];
@@ -63,7 +74,18 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
     return;
   }
   const float3 normal = tile_normal[center_texel];
-  const int radius = (int)round(saturate(sqrt(ReflectAlpha(guide_roughness[id.xy])) * 3.f) * 2.f);
+#if defined(RR_REFLECT_RAW)
+  // #48 (R-1820, swd_1211 B4): under Ray Reconstruction (PATH_RAW) no filter and no Steadier Water clamp, the pixel's
+  // own samples (radius 0; the history writes above stay): RR is the one denoiser, given independent samples, the
+  // other denoising passes off [NV: DLSS-RR Integration Guide 3.5, rrg.txt:712-713, :756-757]. Shader half only, dead
+  // code until the host's (swd_1211 L4: neither PATH_SPECULAR_HISTORY nor PATH_REFLECT_STEADY under
+  // RT_REFLECTIONS_RAW) and water14b's verdict; then this #if becomes !defined(CONTROL_RR_REFLECT_KEPT) (today's).
+  const bool raw = (path_flags & PATH_RAW) != 0u;
+  const int radius = raw ? 0 : (int)round(saturate(sqrt(ReflectAlpha(GuideRoughness(guide_roughness[id.xy]))) * 3.f) * 2.f);
+#else
+  const bool raw = false;
+  const int radius = (int)round(saturate(sqrt(ReflectAlpha(GuideRoughness(guide_roughness[id.xy]))) * 3.f) * 2.f);
+#endif
   const float plane_tolerance = 0.02f + 0.020003827f * position.w;
   float3 lit = 0.f;
   float share = 0.f;
@@ -86,7 +108,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
     }
   }
   float4 filtered = (weights > 0.f) ? float4((share > 0.f) ? lit / share : 0.f, share / weights) : center;
-  if (radius == 0 && (path_flags & PATH_REFLECT_STEADY) != 0u && filtered.a > 0.f) {
+  if (radius == 0 && !raw && (path_flags & PATH_REFLECT_STEADY) != 0u && filtered.a > 0.f) {
     float3 low = 65504.f;
     float3 high = 0.f;
     [loop]
@@ -103,6 +125,13 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
         high = max(high, neighbour.rgb);
       }
     }
+#if defined(STEADY_OWN_LAST)
+    // Only beside neighbours that met a surface (alone, the pixel stays as it was).
+    if (all(high >= low) && (path_flags & PATH_SPECULAR_HISTORY) != 0u && own_last.a > 0.f) {
+      low = min(low, own_last.rgb);
+      high = max(high, own_last.rgb);
+    }
+#endif
     if (all(high >= low)) {
       const float3 margin = STEADY_MARGIN * (high - low);
       filtered.rgb = clamp(filtered.rgb, low - margin, high + margin);

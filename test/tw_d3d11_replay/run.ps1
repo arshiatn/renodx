@@ -55,8 +55,8 @@ foreach ($variant in @(@{ Folder = (Join-Path $build "race_map_s$RaceSlots"); De
   }
 }
 
-$nvapi = Join-Path $repoRoot 'build\downloads\nvapi\extracted\nvapi-main'
-if (-not (Test-Path -LiteralPath (Join-Path $nvapi 'nvapi.h'))) { $nvapi = 'D:\Dev\renodx\build\downloads\nvapi\extracted\nvapi-main' }
+$nvapi = Join-Path $repoRoot 'build\downloads\nvapi\r620_51e5aae4\extracted\nvapi-51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e'
+if (-not (Test-Path -LiteralPath (Join-Path $nvapi 'nvapi.h'))) { $nvapi = 'D:\Dev\renodx\build\downloads\nvapi\r620_51e5aae4\extracted\nvapi-51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e' }
 $nvapiLib = Join-Path $nvapi $(if ($Architecture -eq 'x86') { 'x86\nvapi.lib' } else { 'amd64\nvapi64.lib' })
 # --log-shaders detours the context's draw and dispatch bodies (replay.cpp's shader log).
 $detoursLib = Join-Path $repoRoot $(if ($Architecture -eq 'x86') { 'external\Detours\lib.X86\detours.lib' } else { 'external\Detours\lib.X64\detours.lib' })

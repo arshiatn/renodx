@@ -59,6 +59,7 @@
 #include "../twattila/graphics_page.hpp"
 #include "../twattila/lighting_settings.hpp"
 #include "../twattila/pass_timing.hpp"
+#include "../twattila/rt_core.hpp"
 
 // The former DLSS add-on (renodx-expeditionsrome_dlss.addon64, one add-on with the HDR part since the UE4 merge round):
 // DLAA / DLSS (with Ray Reconstruction), FSR or XeSS at Unreal's TAA, frame generation and the ray tracing, all through
@@ -1305,6 +1306,7 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     const auto& rays = ray_tracing_settings;
     const bool any_rays = ray_tracing_installed
                           && (rays.sun_shadows || rays.ambient_occlusion || rays.light_bounce || rays.reflections || rays.specular_occlusion);
+    const bool ray_reconstruction = any_rays && aa.ray_reconstruction;
     std::array<uint32_t, 2> size;
     {
       const std::shared_lock lock(state.mutex);
@@ -1315,13 +1317,17 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
         .guides = ray_tracing_installed && (rays.reflections || rays.specular_occlusion || rays.path_tracing),
         .reflections = ray_tracing_installed && (rays.reflections || rays.specular_occlusion),
         .upscaler = upscaling ? requested_upscaler.load() + 1 : 0u,
-        .ray_reconstruction = (any_rays && aa.ray_reconstruction) ? aa.ray_reconstruction_preset + 1 : 0u,
+        .ray_reconstruction = ray_reconstruction ? aa.ray_reconstruction_preset + 1 : 0u,
         .reflection_distance_hint = aa.reflection_distance_hint,
         .frame_format = twattila::frame_generation::Format(),
         .frame_backend = aa.frame_backend,
         .width = size[0],
         .height = size[1],
     });
+    // The ray-traced Light Bounce per pixel on the request SetUse gets.
+    if (twattila::rt_scene::RayTracedLightBouncePerPixel(ray_reconstruction)) {
+      ray_tracing_settings.light_bounce_resolution = 0.f;
+    }
   }
   if (ray_tracing_installed) expeditionsrome::dlss::ray_tracing::Update(ray_tracing_settings, ray_traced_bounce_strength);
   const auto mode = requested_mode.load();
@@ -1841,13 +1847,12 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings,
   twattila::feature_settings::AppendAa(settings, &aa_sliders, true, true);
   erase({"AntiAliasingQuality", "AntiAliasingExtraSharpness", "AntiAliasingTaaStrength", "AntiAliasingSharpening", "AntiAliasingObjectMotion"});
   // The rays (ray_tracing.hpp: sun shadows, AO, the light bounce at its resolution and its paths, reflections, specular
-  // occlusion).
+  // occlusion), the AO's range at the former overlay's 2 m.
   twattila::rt_scene::AppendSettings(settings, &rt_sliders, &aa_sliders, false, true, twattila::feature_settings::AA_SECTION,
-                                     &gi_rows.light_bounce_strength);
+                                     &gi_rows.light_bounce_strength, 2.f);
   for (Setting* setting : *settings) {
-    // The former overlay's AO range; leaf micromaps (the helper's opacity micromaps over the game's cut-out masks) as the
-    // former add-on ran: off (no run of this game has shown them yet).
-    if (setting->key == "RayTracedAORange") setting->default_value = 2.f;
+    // Leaf micromaps (the helper's opacity micromaps over the game's cut-out masks) as the former add-on ran: off (no run
+    // of this game has shown them yet).
     if (setting->key == "RayTracedLeafMicromaps" || setting->key == "RayTracedGpuMicromaps") setting->default_value = 0.f;
     if (setting->key == "AntiAliasingDebugView") setting->labels = {"Off", "Motion Vectors"};
   }

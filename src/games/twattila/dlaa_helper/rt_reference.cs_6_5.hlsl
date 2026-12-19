@@ -10,7 +10,8 @@
 // - REF_DIGEST: a raw buffer range (t8) hashed into this frame's scene digest (an order-free sum of its elements' hashes);
 // - REF_STATE: one thread's bookkeeping (REF_OP_*);
 // - REF_PATHS: a slice of the paths' reference at the bounce texels (rt_reference.hlsli's variants);
-// - REF_REFLECT: a slice of the reflections' share and specular occlusion at the render pixels (sums of the lobe's weights);
+// - REF_REFLECT: a slice of the reflections' share and specular occlusion at the render pixels (sums of the lobe's weights),
+//   or with REF_REFLECT_LIGHT the light the lobe meets (REF-RL);
 // - REF_GROUP: a group's mean into the Welford sums over groups (and its own picture).
 #include "./rt_reference.hlsli"
 
@@ -34,6 +35,20 @@ void Count(uint output, uint2 id, float4 value, bool4 signed_ok) {
   uint previous;
   if (bad) InterlockedCompareExchange(ref_state[REF_STATE_FIRST_BAD + output], 0u, (id.x | (id.y << 16)) + 1u, previous);
 }
+// A census case's count of `value`, read from `texture`. REF_CENSUS_POISON (a control build only, never a player's;
+// d_reflk_1207 11.M6): the thread at the bound texture's own last texel counts NaN there (a null descriptor's 0 x 0
+// matches none), so a dead dispatch, a grid smaller than the texture, a null descriptor or a duplicated list entry fails
+// the census plumbing's bar; a wrong texture of the same size it cannot tell.
+#if defined(REF_CENSUS_POISON)
+#define CENSUS_COUNT(texture, value, signed_ok)                                                                 \
+  {                                                                                                             \
+    uint2 size;                                                                                                 \
+    texture.GetDimensions(size.x, size.y);                                                                      \
+    Count(ref_word, id.xy, all(id.xy + 1u == size) ? asfloat(0x7FC00000u).xxxx : (float4)(value), signed_ok); \
+  }
+#else
+#define CENSUS_COUNT(texture, value, signed_ok) Count(ref_word, id.xy, value, signed_ok)
+#endif
 #endif
 
 #if defined(REF_ACCUMULATE)
@@ -53,9 +68,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     case REF_SOURCE_BOUNCE:
       value = bounce[id.xy];
       break;
-    case REF_SOURCE_REFLECTION:
-      value = reflection[id.xy];
+    case REF_SOURCE_REFLECTION: {
+      // The light the game composes from it, rgb x a (rt_reflection.hlsli: rgb x a + its environment x (1 - a)): REF_REFLECT_LIGHT's candidate.
+      const float4 reflected = reflection[id.xy];
+      value = float4(reflected.rgb * reflected.a, reflected.a);
       break;
+    }
     case REF_SOURCE_SPECULAR_OCCLUSION:
       value = float4(specular_occlusion[id.xy], 0.f, 0.f, 0.f);
       break;
@@ -97,39 +115,39 @@ void main(uint3 id : SV_DispatchThreadID) {
   // World positions in a reservoir and the candidate's shifted sums may be below 0; their light, W and the M2 may not.
   switch (ref_word) {
     case REF_OUT_BOUNCE:
-      Count(ref_word, id.xy, bounce[id.xy], false);
+      CENSUS_COUNT(bounce, bounce[id.xy], false);
       break;
     case REF_OUT_REFLECTION:
-      Count(ref_word, id.xy, reflection[id.xy], false);
+      CENSUS_COUNT(reflection, reflection[id.xy], false);
       break;
     case REF_OUT_SPECULAR:
-      Count(ref_word, id.xy, specular_accumulated[id.xy], false);
+      CENSUS_COUNT(specular_accumulated, specular_accumulated[id.xy], false);
       break;
     case REF_OUT_OWN_SKY:
     case REF_OUT_OWN_SKY + 1u:
-      Count(ref_word, id.xy, own_sky[ref_word - REF_OUT_OWN_SKY][id.xy], false);
+      CENSUS_COUNT(own_sky[ref_word - REF_OUT_OWN_SKY], own_sky[ref_word - REF_OUT_OWN_SKY][id.xy], false);
       break;
     case REF_OUT_REUSE:
     case REF_OUT_REUSE + 1u: {
       const uint set = ref_word - REF_OUT_REUSE;
       const Reservoir reservoir = LoadReservoir(reuse_samples[set], reuse_data[set], id.xy);
-      Count(ref_word, id.xy, float4(reservoir.light, reservoir.weight), false);
+      CENSUS_COUNT(reuse_samples[set], float4(reservoir.light, reservoir.weight), false);
       break;
     }
     case REF_OUT_FOG_LIGHTS:
-      Count(ref_word, id.xy, ref_fog_lights_output[id.xy], false);
+      CENSUS_COUNT(ref_fog_lights_output, ref_fog_lights_output[id.xy], false);
       break;
     case REF_OUT_REF_MEAN:
-      Count(ref_word, id.xy, ref_mean[id.xy], false);
+      CENSUS_COUNT(ref_mean, ref_mean[id.xy], false);
       break;
     case REF_OUT_REF_M2:
-      Count(ref_word, id.xy, ref_m2[id.xy], false);
+      CENSUS_COUNT(ref_m2, ref_m2[id.xy], false);
       break;
     case REF_OUT_CANDIDATE_M2:
-      Count(ref_word, id.xy, ref_candidate_m2[id.xy], false);
+      CENSUS_COUNT(ref_candidate_m2, ref_candidate_m2[id.xy], false);
       break;
     default:
-      Count(ref_word, id.xy, ref_candidate_mean[id.xy], true);
+      CENSUS_COUNT(ref_candidate_mean, ref_candidate_mean[id.xy], true);
       break;
   }
 #elif defined(REF_DIGEST)
@@ -222,6 +240,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   uint inside = 0u;  // REF_PATHS: hits inside a solid (RefNearest's), the primary's counted once a sample
   bool inside_start = false;
   float4 sum = 0.f;
+#if defined(REF_GAP_CENSUS)
+  uint4 camera_blocked = 0u;
+#endif
+#if defined(REF_GRASS_SET_CENSUS)
+  uint grass_set_blocked = 0u;
+#endif
 #if defined(REF_PATHS)
   const uint2 pixel = min(id.xy * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
 #else
@@ -245,7 +269,67 @@ void main(uint3 id : SV_DispatchThreadID) {
       met = 1u;
     } else {
       met = RefPrimary(pixel, position, surface, normal, inside_start, overflow) ? 1u : 0u;
-      origin = RefOffset(surface, normal);
+      origin = LeavingOrigin(surface, normal);
+      // R-781's lab stems (rt_reference.hlsli, the path starts' comment): a coverage gap's start as 14537d493's, and
+      // the census of where each start sits against the camera's view.
+#if defined(CONTROL_REF_GAP_OFFSET)
+      if (met == 0u) {
+        origin = RefOffset(surface, normal);
+      }
+#endif
+#if defined(REF_GAP_CENSUS)
+      const float3 behind = surface + normalize(surface - Camera()) * 0.01f;
+      const float3 starts[4] = {origin, RefOffset(surface, normal), behind, behind};
+      const uint masks[4] = {GRASS_STILL | NO_GRASS_SMOKE, GRASS_STILL | NO_GRASS_SMOKE, GRASS_STILL | NO_GRASS_SMOKE, ALL_INSTANCES & ~SMOKE};
+      [unroll]
+      for (uint start = 0u; start < 4u; ++start) {
+        const float3 to_camera = Camera() - starts[start];
+        const float reach = length(to_camera);
+        camera_blocked[start] = RefBlocked(starts[start], to_camera / reach, min(GRASS_AMBIENT_RANGE, reach), masks[start], overflow) ? 1u : 0u;
+      }
+#endif
+#if defined(REF_GRASS_SET_CENSUS)
+      // R-1537: from the frozen G-buffer point (not RefPrimary's re-hit), 1 cm behind (side 0) and in front (side 1) along
+      // the view ray, each instance set on its own (rt_scene.hlsli: 0x08 placed shown, 0x10 swaying, 0x20 still copies,
+      // the solids, 0 the empty control): bit side x 5 + set when its segment toward the camera is blocked. R-1537 GRC3:
+      // then NO_GRASS_SMOKE's members one by one (0x01 solids, 0x04 LEAVES, 0x40 CUT_OUTS, 0x80): bit 10 + side x 4 + member.
+      const float3 view_ray = normalize(position.xyz - Camera());
+      const float3 sides[2] = {position.xyz + view_ray * 0.01f, position.xyz - view_ray * 0.01f};
+      const uint instance_sets[9] = {0x08u, 0x10u, 0x20u, NO_GRASS_SMOKE, 0u, 0x01u, LEAVES, CUT_OUTS, 0x80u};
+      [unroll]
+      for (uint side = 0u; side < 2u; ++side) {
+        const float3 to_camera = Camera() - sides[side];
+        const float reach = length(to_camera);
+        [unroll]
+        for (uint instance_set = 0u; instance_set < 9u; ++instance_set) {
+          if (RefBlocked(sides[side], to_camera / reach, min(GRASS_AMBIENT_RANGE, reach), instance_sets[instance_set], overflow)) {
+            grass_set_blocked |= 1u << (instance_set < 5u ? side * 5u + instance_set : 5u + side * 4u + instance_set);
+          }
+        }
+      }
+#if defined(REF_PLAYER_START_CENSUS)
+      // R-1537 GRC4: the player's own start, RayOrigin from SurfaceNormal and Planar (rt_trace.cs_6_5.hlsl's sun and AO
+      // origin, rt_bounce.cs_6_5.hlsl's, the paths' and the reflections'; StartPast is a no-op in Attila 64, whose addon
+      // binds no Rays Start Past row). Bit 18 when it is blocked toward the camera within GRASS_AMBIENT_RANGE by
+      // NO_GRASS_SMOKE, 19 by the solids 0x01 alone; 20 when its ray along the normal (the AO's and the bounce's hemisphere
+      // axis) is blocked within that reach; 21 when the sun's centre ray from the sun's planar start (origin + toward the
+      // sun x SurfaceOffset, rt_trace.cs_6_5.hlsl's `start`) is, on pixels turned to a sun.
+      const float3 start_normal = SurfaceNormal(int2(pixel), position);
+      const bool start_planar = Planar(int2(pixel), position, start_normal);
+      const float3 player_start = RayOrigin(position, start_normal, start_planar);
+      const float3 to_eye = Camera() - player_start;
+      const float eye_reach = length(to_eye);
+      if (RefBlocked(player_start, to_eye / eye_reach, min(GRASS_AMBIENT_RANGE, eye_reach), NO_GRASS_SMOKE, overflow)) grass_set_blocked |= 1u << 18;
+      if (RefBlocked(player_start, to_eye / eye_reach, min(GRASS_AMBIENT_RANGE, eye_reach), 0x01u, overflow)) grass_set_blocked |= 1u << 19;
+      if (RefBlocked(player_start, start_normal, GRASS_AMBIENT_RANGE, NO_GRASS_SMOKE, overflow)) grass_set_blocked |= 1u << 20;
+      const float4 toward_sun = sun[uint2(0, 0)];
+      if (toward_sun.w != 0.f && dot(start_normal, toward_sun.xyz) > 0.f
+          && RefBlocked(start_planar ? player_start + toward_sun.xyz * SurfaceOffset(position.w) : player_start, toward_sun.xyz,
+                        GRASS_AMBIENT_RANGE, NO_GRASS_SMOKE, overflow)) {
+        grass_set_blocked |= 1u << 21;
+      }
+#endif
+#endif
     }
 #else
     if (variant == REF_SAME_START) {
@@ -267,22 +351,26 @@ void main(uint3 id : SV_DispatchThreadID) {
     // a fixed off-centre point, frac(0.5 + R2 x index)).
     const float3 direct = ((ref_word & REF_DIRECT) != 0u) ? RefLights(origin, normal, 32u, false, 0.f, overflow) : 0.f;
 #else
-    const float roughness = saturate(guide_roughness[pixel]);
+    const float roughness = GuideRoughness(saturate(guide_roughness[pixel]));
     const float alpha = ReflectAlpha(roughness);
     const bool mirror = roughness < MIRROR_ROUGHNESS;
     // Traced as the helper traces it (rt_path.hlsli ReflectPixel): with reflections up to ROUGH_LIMIT; occlusion alone, every roughness.
     const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && roughness <= ROUGH_LIMIT;
+    const bool light = (ref_word & REF_REFLECT_LIGHT) != 0u;
     float3 tangent;
     float3 bitangent;
     RefBasis(normal, tangent, bitangent);
     const float3 view = normalize(Camera() - surface);
     const float3 view_local = float3(dot(view, tangent), dot(view, bitangent), dot(view, normal));
 #endif
+    // The texel's and group's Sobol seeds. RefRandom hashes (texel, sample, dimension ^ the seed word), so it meets this
+    // input only for dimension 0xFFFFFFFF, which none uses.
+    const uint3 sobol_seeds = Pcg4d(uint4(id.xy, ref_c, ~(ref_e * REF_SEED_SPREAD))).xyz;
     [loop]
     for (uint sample = 0u; sample < ref_a; ++sample) {
       const uint in_group = ref_b + sample;
       const uint sample_index = ref_c * ref_d + in_group;
-      const float2 u = RefStratified(in_group, ref_d, float2(RefRandom(id.xy, sample_index, 0u), RefRandom(id.xy, sample_index, 1u)));
+      const float2 u = RefSobol(in_group, sobol_seeds);
 #if defined(REF_PATHS)
       if (variant == REF_PARTICLE || variant == REF_PARTICLE_SHADOWED) {
         sum += float4(RefParticleLight(origin, normal, variant == REF_PARTICLE_SHADOWED, u, overflow), 1.f);
@@ -309,7 +397,8 @@ void main(uint3 id : SV_DispatchThreadID) {
       // The lobe's weight w = D G2 / (4 n.v) over Heitz's visible-normal density G1 D / (4 n.v): G2 / G1 (0 below the
       // horizon). Sums: x the weight where the lobe meets a surface (traced) or is open within reflection_range (occlusion),
       // y the weight, z the same unweighted (the estimator's own share), w the samples; the aux's w the samples above the
-      // horizon.
+      // horizon. REF_REFLECT_LIGHT (rt_reference.hlsli): xyz the weight x the light met (traced pixels only: the game
+      // composes no light elsewhere), w the weight.
       float3 direction;
       float weight;
       if (mirror) {
@@ -329,19 +418,46 @@ void main(uint3 id : SV_DispatchThreadID) {
         float3 hit_normal;
         bool solid_inside;  // a surface met either side: specular occlusion's share (no light read)
         counted = RefNearest(origin, direction, 1.0e4f, NO_GRASS_SMOKE, hit_distance, record_index, hit_normal, solid_inside, overflow);
-      } else if (above) {
+      } else if (above && !light) {
         counted = !RefBlocked(origin, direction, reflection_range, NO_GRASS_SMOKE, overflow);
       }
-      sum += float4(counted ? weight : 0.f, weight, counted ? 1.f : 0.f, 1.f);
-      above_count += above ? 1u : 0u;
+      if (light) {
+        // RefIncoming's first ray repeats the met test's (the same query: the same hit).
+        const float3 met_light = counted ? RefIncoming(origin, direction, normal, 1.0e4f, variant == REF_FURNACE, false, false, id.xy, sample_index, overflow, cut, inside)
+                                         : 0.f;
+        sum += float4(weight * met_light, weight);
+      } else {
+        sum += float4(counted ? weight : 0.f, weight, counted ? 1.f : 0.f, 1.f);
+        above_count += above ? 1u : 0u;
+      }
 #endif
     }
   }
-  // The synthetic control (REF_SCALED): the reference x ref_parameters[1].x.
+  // The synthetic control (REF_SCALED): the reference x ref_parameters[1].x, its numerators alone (rt_reference.hlsli).
+#if defined(REF_PATHS)
   if ((ref_word & REF_SCALED) != 0u) sum.xyz *= ref_parameters[1].x;
+#else
+  if ((ref_word & REF_SCALED) != 0u) {
+    sum *= ((ref_word & REF_REFLECT_LIGHT) != 0u) ? float4(ref_parameters[1].xxx, 1.f) : float4(ref_parameters[1].x, 1.f, ref_parameters[1].x, 1.f);
+  }
+#endif
   ref_group_sum[id.xy] = ref_group_sum[id.xy] + sum;
+  // One census owns ref_aux's lanes (the precedence below would drop another silently); the player-start bits ride the
+  // grass-set census (alone they build nothing).
+#if defined(REF_CAP_CENSUS) + defined(REF_GAP_CENSUS) + defined(REF_GRASS_SET_CENSUS) > 1
+#error "REF_CAP_CENSUS, REF_GAP_CENSUS and REF_GRASS_SET_CENSUS: one at a time"
+#endif
+#if defined(REF_PLAYER_START_CENSUS) && !defined(REF_GRASS_SET_CENSUS)
+#error "REF_PLAYER_START_CENSUS needs REF_GRASS_SET_CENSUS"
+#endif
 #if defined(REF_CAP_CENSUS)
   ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, overflow, ref_cap_near_leaks, ref_cap_far_leaks);
+#elif defined(REF_GAP_CENSUS) && defined(REF_PATHS)
+  ref_aux[id.xy] = ref_aux[id.xy] + camera_blocked * ref_a;
+#elif defined(REF_GRASS_SET_CENSUS) && defined(REF_PATHS)
+  // x met and y the census bits, each x the samples (w), so y / w decodes the bits; z the overflow. The bits are under
+  // 2^22, so y holds 1024 samples a texel at most (rt_d3d12.hpp refuses a run that asks more).
+  ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, grass_set_blocked * ref_a, overflow, ref_a);
 #else
   ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, overflow, cut, above_count + inside);
 #endif

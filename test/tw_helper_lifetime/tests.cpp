@@ -1,10 +1,13 @@
-// Standalone tests of the production bridge's IPC/process/thread lifetime. No game runs; the real helper only with --shot.
+// Standalone tests of the production bridge's IPC/process/thread lifetime. No game runs; the real helper only with --real
+// or --shot.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d12.h>
-#include <dxgi1_4.h>
+#include <dxgi1_6.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -13,6 +16,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 #include <wincodec.h>
 
@@ -71,11 +75,12 @@ extern "C" __declspec(dllexport) const char* const NAME = "TW helper lifetime te
 
 // ReShade's log, counted: a failure is said once, not at every call after it. The watcher's line with the helper's exit
 // code is counted apart (its thread's, beside the game thread's line for the same end), the last one kept, and the
-// recovery's last line too.
+// recovery's last line and the last unanswered request's too.
 std::atomic<unsigned> exit_lines = 0;
 std::mutex exit_line_mutex;
 std::string last_exit_line;
 std::string last_rescue_line;
+std::string last_no_answer_line;
 std::atomic<unsigned> still_waits_lines = 0;
 std::atomic<unsigned> outside_job_lines = 0;
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int level, const char* message) {
@@ -87,6 +92,9 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int level, const 
   }
   if (std::strstr(message, "what the game's GPU waited for from it") != nullptr) {
     last_rescue_line = message;
+  }
+  if (std::strstr(message, "the helper did not answer") != nullptr) {
+    last_no_answer_line = message;
   }
   if (std::strstr(message, "its rescue still waits for the game's GPU") != nullptr) {
     ++still_waits_lines;
@@ -285,6 +293,23 @@ void CheckClosed() {
   }
 }
 
+// The real helper's runs' adapter (--real, --shot): the fastest hardware one (ATN 2026-12-01: what can run on the GPU runs
+// there), the software one only with RENODX_TW_TEST_WARP set (a PC without a GPU).
+ComPtr<IDXGIAdapter1> TestAdapter() {
+  ComPtr<IDXGIFactory6> factory;
+  ComPtr<IDXGIAdapter1> adapter;
+  Check(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))), "DXGI factory");
+  if (GetEnvironmentVariableW(L"RENODX_TW_TEST_WARP", nullptr, 0) != 0) {
+    Check(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))), "WARP adapter");
+    return adapter;
+  }
+  DXGI_ADAPTER_DESC1 description = {};
+  Check(SUCCEEDED(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)))
+            && SUCCEEDED(adapter->GetDesc1(&description)) && (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0,
+        "a hardware adapter (RENODX_TW_TEST_WARP=1 for the software one)");
+  return adapter;
+}
+
 ComPtr<ID3D12Device> MakeHelperDevice() {
   ComPtr<IDXGIFactory4> factory;
   ComPtr<IDXGIAdapter> adapter;
@@ -433,6 +458,401 @@ void StartReady(const Game& game, const char* what) {
 bool RequestAs(const Game& game, bridge_api::RequestKind kind, uint32_t mode) {
   return bridge_api::internal::Request(game.context.Get(), kind, [&](bridge_api::Shared* shared) { shared->rt_request = mode; });
 }
+
+// The real helper (build.ps1's renodx-tw-dlaa64.exe next to this exe, with nvngx_dlss.dll, nvngx_dlssd.dll and
+// D3D12\D3D12Core.dll) started by the production bridge at 4K on the GPU, one helper process a start (PKG-A S4, GA4's
+// harness): `cold` starts whose first request comes at once (it waits for the warm's rest), `warm` starts whose first
+// request comes after a 4 s lead (the PT battle starts' 1.4-3.3 s), with ray tracing alone and Ray Reconstruction alone
+// among them (once every 4 of them, at least once: the serial reference), then one start each: a warm no request follows
+// (released after IDLE_RELEASE), two sets published at once, a DLSS-only set followed by one with the guides and ray
+// tracing (made side by side for the new set); `remakes` times each: a trace request 12 s and 22 s after the first (both
+// went idle, made side by side again) and a cold start after 12 s quiet; then FSR chosen, RENODX_TW_REPLAYABLE, the
+// game's (first_answer_ms 0: its requests skipped while the helper warms ahead, then answered). Each start's helper log
+// is read after the helper ended: no failed or refused open, no removed device, the opens and warm lines expected.
+// `delayed` (khc4 P4) instead: three starts with the helper's warm-ahead 25 s late (RENODX_TW_TEST_WARM_DELAY_MS): the
+// game's goes on unanswered and is answered after it, a harness's waits for it, and the answers' own 20 s wait (the
+// bridge before READY_WARMING) leaves the helper off.
+int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed) {
+  reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
+  Game game;
+  Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                    game.device.GetAddressOf(), nullptr, game.context.GetAddressOf()))
+            && SUCCEEDED(game.device.As(&game.device5)) && SUCCEEDED(game.context.As(&game.context4))
+            && SUCCEEDED(game.device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&game.tail))),
+        "the game's D3D11 device on the GPU");
+  std::wstring log_path(MAX_PATH, L'\0');
+  log_path.resize(GetModuleFileNameW(nullptr, log_path.data(), MAX_PATH));
+  log_path = log_path.substr(0, log_path.find_last_of(L"\\/")) + L"\\renodx-tw-dlaa64.log";
+  auto& bridge = bridge_api::bridge;
+  using Clock = std::chrono::steady_clock;
+  const auto ms_since = [](Clock::time_point start) {
+    return static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count());
+  };
+  // The number after `text`'s first place in `log` (-1: not there).
+  const auto number_after = [](const std::string& log, const char* text) -> long {
+    const size_t found = log.find(text);
+    return (found == std::string::npos) ? -1 : std::strtol(log.c_str() + found + std::strlen(text), nullptr, 10);
+  };
+  struct Start {
+    const char* name;
+    bool guides = true;
+    bool ray_tracing = true;
+    uint32_t upscaler = bridge_api::UPSCALER_DLSS;
+    DWORD lead_ms = 0;
+    bool request = true;
+    bool second_set = false;   // a second set (2560 x 1440) published right after the first
+    bool replayable = false;
+    bool idle_release = false;  // no request: the warm let go after IDLE_RELEASE
+    // The first set DLSS's alone (nothing to warm) with its request, then one with the guides and ray tracing: its request
+    // makes both side by side.
+    bool upgrade = false;
+    // A trace request after the first, both idle past IDLE_RELEASE, then a trace request: both made side by side again.
+    bool idle_trace = false;
+    // idle_trace's wait between its two trace requests (IDLE_RELEASE's 10 s and the helper's 1 s wakes in it).
+    DWORD idle_ms = 12000;
+    // Nothing at all for this long before the set, the last start's helper gone: a cold start after a quiet PC, the remake's
+    // control (1534.2).
+    DWORD quiet_ms = 0;
+    // The bridge's: a harness's (65000) waits for the warm-ahead, the game's (0) goes on while it runs, 20000 is the
+    // answers' own wait (the bridge before READY_WARMING: a warm-ahead past it leaves the helper off).
+    DWORD first_answer_ms = 65000;
+    DWORD warm_delay_ms = 0;  // RENODX_TW_TEST_WARM_DELAY_MS: the helper's warm-ahead that much later
+  };
+  std::vector<long> cold_blocks;
+  std::vector<long> warm_blocks;
+  std::vector<long> warmed_reconstruction;
+  std::vector<long> warmed_scene;
+  std::vector<long> alone_reconstruction;
+  std::vector<long> alone_scene;
+  std::vector<long> readies;
+  // 1534.2 (fx16_: ray tracing made again after the idle release 2.06 s against ~1.6 s at a start): the remakes against
+  // their own start's warm, a percentage each, [0] after 12 s and [1] after 22 s (10 s after the release); and the warm of
+  // a cold start after 12 s quiet.
+  constexpr std::array<DWORD, 2> IDLE_WAITS = {12000, 22000};
+  std::array<std::vector<double>, 2> remade_reconstruction;
+  std::array<std::vector<double>, 2> remade_scene;
+  std::vector<long> quiet_reconstruction;
+  std::vector<long> quiet_scene;
+  const auto run = [&](const Start& start) {
+    Sleep(start.quiet_ms);
+    SetEnvironmentVariableW(L"RENODX_TW_REPLAYABLE", start.replayable ? L"1" : nullptr);
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_WARM_DELAY_MS",
+                            (start.warm_delay_ms != 0) ? std::to_wstring(start.warm_delay_ms).c_str() : nullptr);
+    bridge_api::first_answer_ms = start.first_answer_ms;
+    // A harness's wait shorter than the late warm-ahead: the first request unanswered, the helper off.
+    const bool off = start.first_answer_ms != 0 && start.warm_delay_ms > start.first_answer_ms;
+    const UINT width = start.second_set ? 2560 : 3840;
+    const UINT height = start.second_set ? 1440 : 2160;
+    const bool first_guides = start.guides && !start.upgrade;
+    const bool first_ray_tracing = start.ray_tracing && !start.upgrade;
+    Check(bridge_api::Prepare(game.device.Get(), 3840, 2160, first_guides, first_ray_tracing, DXGI_FORMAT_UNKNOWN, first_ray_tracing, start.upscaler),
+          "the set published (the helper started)");
+    if (start.second_set) {
+      Check(bridge_api::Prepare(game.device.Get(), width, height, start.guides, start.ray_tracing, DXGI_FORMAT_UNKNOWN, start.ray_tracing, start.upscaler),
+            "a second set at once");
+    }
+    const auto prepared = Clock::now();
+    while (bridge.shared->ready == 0 && ms_since(prepared) < 10000) Sleep(1);
+    // READY_WARMED already when its warm-ahead was quick.
+    if (const uint32_t value = bridge.shared->ready;
+        value != bridge_api::READY_WARMING && value != bridge_api::READY_WARMED) {
+      Check(false, "the helper ready (warming ahead or warmed) within 10 s");
+    }
+    const auto ready = Clock::now();
+    const uint32_t device_before = bridge.shared->rt_device;
+    long released_ms = -1;
+    if (start.idle_release) {
+      // Ray tracing's release counts its device (rt_device), in the same idle wake as Ray Reconstruction's, after it.
+      while (bridge.shared->rt_device == device_before && ms_since(ready) < 20000) Sleep(1);
+      released_ms = ms_since(ready);
+      Sleep(1500);
+    }
+    Sleep(start.lead_ms);
+    long block_ms = -1;
+    if (start.request) {
+      const bridge_api::RayReconstruction reconstruction = {.world_to_view = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+                                                            .view_to_clip = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}};
+      const auto get_past = [&] {
+        game.QueueTail();
+        Check(game.TailWithin(10000), "the game's GPU gets past the helper's work");
+      };
+      // The game's: skipped at once while the helper warms ahead (a frame apart), answered after it.
+      unsigned skipped = 0;
+      while (start.first_answer_ms == 0 && bridge.shared->ready == bridge_api::READY_WARMING
+             && ms_since(ready) < 65000) {
+        const auto asked = Clock::now();
+        if (bridge_api::Evaluate(game.context.Get(), width, height, 0.f, 0.f, true, 0,
+                                 start.guides ? &reconstruction : nullptr)) {
+          // READY_WARMED came between the read above and the request.
+          Check(bridge.shared->ready == bridge_api::READY_WARMED,
+                "the game's request skipped while the helper warms ahead");
+          get_past();
+          break;
+        }
+        Check(ms_since(asked) < 100, "the game's request never waits for the warm-ahead");
+        ++skipped;
+        Sleep(16);
+      }
+      if (start.first_answer_ms == 0) {
+        std::printf("  %s: %u requests skipped while the helper warmed ahead (%ld ms after ready)\n", start.name,
+                    skipped, ms_since(ready));
+        Check(start.warm_delay_ms == 0 || skipped != 0, "the game's requests skipped while the warm-ahead is late");
+      }
+      if (start.upgrade) {
+        Check(bridge_api::Evaluate(game.context.Get(), width, height, 0.f, 0.f, true, 0, nullptr), "the DLSS set's request evaluated");
+        get_past();
+        Check(bridge_api::Prepare(game.device.Get(), 3840, 2160, start.guides, start.ray_tracing, DXGI_FORMAT_UNKNOWN, start.ray_tracing,
+                                  start.upscaler),
+              "the set with the guides and ray tracing published");
+      }
+      const auto asked = Clock::now();
+      Check(bridge_api::Evaluate(game.context.Get(), width, height, 0.f, 0.f, true, 0,
+                                 start.guides ? &reconstruction : nullptr)
+                != off,
+            "the first request evaluated (off: not)");
+      block_ms = ms_since(asked);
+      // The game's GPU gets past the helper's work, off too (the watcher ends the helper, the recovery signals).
+      get_past();
+      if (off) {
+        const std::unique_lock lock(exit_line_mutex);
+        std::printf("  %s: %ld ms: %s\n", start.name, block_ms, last_no_answer_line.c_str());
+        Check(block_ms >= static_cast<long>(start.first_answer_ms) - 500
+                  && last_no_answer_line.find(" in " + std::to_string(start.first_answer_ms) + " ms (off).")
+                         != std::string::npos,
+              "off after the bridge's whole wait");
+      } else if (start.warm_delay_ms != 0 && start.first_answer_ms != 0) {
+        Check(block_ms > 20000, "a harness's first answer waits for the late warm-ahead, past the answers' 20 s");
+      }
+      if (start.idle_trace) {
+        // An empty scene's trace: its answer (traced or not) is what counts, the log says the rest.
+        const bridge_api::TraceRequest trace = {.flags = bridge_api::RT_SUN_SHADOWS, .width = width, .height = height};
+        bridge_api::TraceScene(game.context.Get(), trace);
+        get_past();
+        Sleep(start.idle_ms);
+        bridge_api::TraceScene(game.context.Get(), trace);
+        get_past();
+      }
+    } else if (!start.idle_release) {
+      Sleep(4000);  // the warm done before the unload ends the helper
+    }
+    bridge_api::Shutdown();
+    CheckClosed();
+    SetEnvironmentVariableW(L"RENODX_TW_REPLAYABLE", nullptr);
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_WARM_DELAY_MS", nullptr);
+    if (off) {
+      // Its helper was ended unanswered: its log's lines are the control's, not checked.
+      std::printf("PASS: real helper, %s: first request unanswered after %ld ms, the helper off\n", start.name,
+                  block_ms);
+      return;
+    }
+    std::string log;
+    if (const HANDLE file = CreateFileW(log_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        file != INVALID_HANDLE_VALUE) {
+      LARGE_INTEGER size = {};
+      DWORD got = 0;
+      GetFileSizeEx(file, &size);
+      log.resize(static_cast<size_t>(size.QuadPart));
+      ReadFile(file, log.data(), static_cast<DWORD>(log.size()), &got, nullptr);
+      log.resize(got);
+      CloseHandle(file);
+    }
+    const auto has = [&](const char* text) { return log.find(text) != std::string::npos; };
+    const bool reconstruction_wanted = start.guides && start.upscaler == bridge_api::UPSCALER_DLSS;
+    for (const char* failure : {"no D3D12 device", "did not start", "Ray Reconstruction unavailable", "could not be", "removed", "Fault ",
+                                "Stopped", "Ray tracing needs", "failed"}) {
+      if (has(failure)) std::fprintf(stderr, "%s: the helper's log has \"%s\":\n%s\n", start.name, failure, log.c_str());
+      Check(!has(failure), "no failed, refused or lost open");
+    }
+    const long ready_ms = number_after(log, "Ready after ");
+    Check(ready_ms >= 0, "the ready line");
+    readies.push_back(ready_ms);
+    const char* warm_line = "Warmed ahead (the helper's start): ";
+    // Whether the log has `line`; if so, both must be on it (made side by side) and opened after it.
+    const auto made_side_by_side = [&](const char* line) {
+      const size_t found = log.find(line);
+      if (found == std::string::npos) return false;
+      const std::string made = log.substr(found, log.find('\n', found) - found);
+      std::printf("  %s: %s\n", start.name, made.c_str());
+      const std::string after = log.substr(found);
+      Check(made.find(": Ray Reconstruction ") != std::string::npos && made.find("Ray Reconstruction not asked") == std::string::npos
+                && made.find("on its own thread") != std::string::npos,
+            "both parts on the side-by-side line");
+      Check(after.find("Ray Reconstruction opened in") != std::string::npos && after.find("Ray tracing opened in") != std::string::npos,
+            "both opened after their side-by-side making");
+      const long pipelines_ms = number_after(after, "(device and pipelines ");
+      Check(pipelines_ms != -1 && pipelines_ms <= 5, "ray tracing's open found its device made");
+      return true;
+    };
+    if (start.replayable) {
+      Check(!has(warm_line) && !has("side by side"), "a replayable helper never warms");
+    } else {
+      if (start.upgrade) {
+        Check(!has(warm_line), "a DLSS-only set warms nothing");
+      } else {
+        Check(has(warm_line), "the warm at the helper's start");
+        Check(has("start): Ray Reconstruction not asked") != reconstruction_wanted, "Ray Reconstruction warmed as asked");
+        Check(has(start.ray_tracing ? "on its own thread" : "ray tracing not asked"), "ray tracing warmed as asked, on its own thread");
+      }
+      Check(made_side_by_side("Opened side by side (a new set): ") == start.upgrade, "a new set made side by side only when the last one had neither");
+      Check(made_side_by_side("Opened side by side (after 10 s idle): ") == start.idle_trace,
+            "made side by side after 10 s idle only when both were let go");
+    }
+    if (start.request && !start.replayable) {
+      Check(has("Ray Reconstruction opened in") == reconstruction_wanted, "Ray Reconstruction opened by the first request");
+      Check(has("Ray tracing opened in") == start.ray_tracing, "ray tracing opened by the first request");
+      Check(!start.ray_tracing || number_after(log, "(device and pipelines ") <= 5, "the request's ray tracing open found its device made");
+      Check(has("first request answered in"), "the first request's line");
+      // PKG-F F0: the memory lines at the opens and the first answer.
+      Check(has("Memory at Ray Reconstruction opened: ") == reconstruction_wanted, "the memory line at Ray Reconstruction's open (F0)");
+      Check(has("Memory at ray tracing opened: ") == start.ray_tracing, "the memory line at ray tracing's open (F0)");
+      Check(has("Memory at the set's first request answered: "), "the memory line at the first answer (F0)");
+    }
+    // PKG-F F0: a memory line at the helper's start, at each idle release, and only at events (never one a frame).
+    Check(has("Memory at the helper's start: "), "the memory line at the helper's start (F0)");
+    if (start.idle_release || start.idle_trace) {
+      Check(has("Memory at the idle release: "), "the memory line at the idle release (F0)");
+    }
+    size_t memory_lines = 0;
+    for (size_t found = log.find("] Memory at "); found != std::string::npos; found = log.find("] Memory at ", found + 1)) {
+      ++memory_lines;
+    }
+    std::printf("  %s: %zu memory lines\n", start.name, memory_lines);
+    Check(memory_lines <= 16, "memory lines at events only (F0)");
+    if (start.idle_release || start.idle_trace) {
+      Check(has("Ray Reconstruction off for 10 s") && has("Off for 10 s: its memory released"), "both let go after 10 s");
+    }
+    if (start.idle_release) {
+      // The warm's own time: the number before its line's " ms in all".
+      const size_t in_all = log.find(" ms in all");
+      const long total_ms = std::strtol(log.c_str() + log.rfind("; ", in_all) + 2, nullptr, 10);
+      std::printf("  %s: released %ld ms after ready, %ld ms after the warm's end\n", start.name, released_ms, released_ms - total_ms);
+      Check(released_ms >= 0 && released_ms - total_ms <= 12000, "released within 12 s of the warm (GA5)");
+      const size_t memory = log.find("its memory released");
+      std::printf("  %s: %s\n", start.name, log.substr(memory, log.find('\n', memory) - memory).c_str());
+    }
+    const long reconstruction_ms = number_after(log, "start): Ray Reconstruction ");  // 0: not asked
+    const long scene_ms = number_after(log, ", ray tracing ");  // 0: not asked
+    const bool warmed_both = reconstruction_wanted && start.ray_tracing && !start.replayable && !start.upgrade;
+    if (start.request && start.lead_ms == 0 && !start.second_set && !start.idle_trace && warmed_both && start.quiet_ms == 0
+        && start.first_answer_ms != 0 && start.warm_delay_ms == 0) {
+      cold_blocks.push_back(block_ms);
+    }
+    if (start.request && start.lead_ms != 0 && !start.replayable) warm_blocks.push_back(block_ms);
+    if (start.quiet_ms != 0) {
+      quiet_reconstruction.push_back(reconstruction_ms);
+      quiet_scene.push_back(scene_ms);
+    } else if (warmed_both) {
+      warmed_reconstruction.push_back(reconstruction_ms);
+      warmed_scene.push_back(scene_ms);
+    }
+    if (start.idle_trace) {
+      const std::string again = log.substr(log.find("Opened side by side (after 10 s idle): "));
+      const long again_reconstruction_ms = number_after(again, ": Ray Reconstruction ");
+      // A making past SCENE_MAKING_WAIT (3 s) logs "still being made" on this line; its time comes on a later line.
+      const bool scene_made_late = again.substr(0, again.find('\n')).find("ray tracing still being made") != std::string::npos;
+      const long again_scene_ms = (scene_made_late ? number_after(again, "made on their own thread in ") : number_after(again, ", ray tracing "));
+      Check(again_scene_ms > 0, "ray tracing's time when made again (a late making's own line)");
+      const auto percent = [](long again_ms, long warm_ms) { return 100.0 * (again_ms - warm_ms) / warm_ms; };
+      const size_t wait = (start.idle_ms == IDLE_WAITS[0]) ? 0 : 1;
+      remade_reconstruction[wait].push_back(percent(again_reconstruction_ms, reconstruction_ms));
+      remade_scene[wait].push_back(percent(again_scene_ms, scene_ms));
+      std::printf("  %s: made again after %lu s idle: Ray Reconstruction %ld ms (%+.1f %%), ray tracing %ld ms (%+.1f %%) vs this start's warm\n",
+                  start.name, start.idle_ms / 1000, again_reconstruction_ms, remade_reconstruction[wait].back(), again_scene_ms,
+                  remade_scene[wait].back());
+      // Where ray tracing's time went, at the start's warm and when made again (RtScene12::Initialize's ready line).
+      for (size_t made = log.find(" Made in "); made != std::string::npos; made = log.find(" Made in ", made + 1)) {
+        const size_t bakers = log.find("micromap bakers ", made);
+        if (bakers == std::string::npos) break;
+        std::printf("  %s: ray tracing%s\n", start.name, log.substr(made, log.find(" ms.", bakers) + 3 - made).c_str());
+      }
+    }
+    if (reconstruction_wanted && !start.ray_tracing) alone_reconstruction.push_back(reconstruction_ms);
+    if (!start.guides && start.ray_tracing) alone_scene.push_back(scene_ms);
+    std::printf("PASS: real helper, %s: ready %ld ms, warm RR %ld ms / RT %ld ms, first request %ld ms (helper's own line %ld ms)\n", start.name,
+                ready_ms, reconstruction_ms, scene_ms, block_ms, number_after(log, "first request answered in "));
+  };
+  if (delayed) {
+    run({.name = "the game's, the warm-ahead 25 s late", .first_answer_ms = 0, .warm_delay_ms = 25000});
+    run({.name = "a harness's, the warm-ahead 25 s late", .warm_delay_ms = 25000});
+    run({.name = "the answers' own 20 s wait, the warm-ahead 25 s late", .first_answer_ms = 20000,
+         .warm_delay_ms = 25000});
+    std::puts("PASS: real helper, the warm-ahead late: the game goes on, then answered; a harness waits");
+    return 0;
+  }
+  // Each alone once every 4 cold or warm starts (at least once; 10 at 20 + 20, GL-a's count: 5 gave an A/A spread of 5.6
+  // points against GA4's +20 %), spread through them so that a drift over the run (GL-a: times rose over its batch) falls
+  // on both sides of GA4's comparison: the side-by-side times' serial reference.
+  const unsigned paired = cold + warm;
+  const unsigned alone_pairs = std::max(1u, paired / 4);
+  for (unsigned index = 0; index < paired; ++index) {
+    if (index < cold) {
+      run({.name = "cold (request at once)"});
+    } else {
+      run({.name = "warm (request after 4 s)", .lead_ms = 4000});
+    }
+    if ((index + 1) * alone_pairs / paired != index * alone_pairs / paired) {
+      run({.name = "ray tracing alone", .guides = false});
+      run({.name = "Ray Reconstruction alone", .ray_tracing = false});
+    }
+  }
+  run({.name = "a warm with no request", .request = false, .idle_release = true});
+  run({.name = "two sets published at once", .second_set = true});
+  run({.name = "a DLSS-only set, then one with the guides and ray tracing", .upgrade = true});
+  // 1534.2's arms, in turn: made again 2 s and 12 s after the idle release, and the control (no helper for 12 s). The
+  // control is judged against the two warms of its own block (the remake starts' own), so a drift over the run (GL-a)
+  // does not fall on the quiet side alone.
+  std::vector<double> quiet_vs_block_reconstruction;
+  std::vector<double> quiet_vs_block_scene;
+  for (unsigned index = 0; index < remakes; ++index) {
+    run({.name = "a trace request after both idle", .idle_trace = true, .idle_ms = IDLE_WAITS[0]});
+    run({.name = "a trace request 12 s after both were let go", .idle_trace = true, .idle_ms = IDLE_WAITS[1]});
+    run({.name = "a cold start after 12 s quiet", .quiet_ms = 12000});
+    for (const auto& [warms, quiet, percents] :
+         {std::tuple{&warmed_reconstruction, &quiet_reconstruction, &quiet_vs_block_reconstruction},
+          std::tuple{&warmed_scene, &quiet_scene, &quiet_vs_block_scene}}) {
+      Check(warms->size() >= 2 && !quiet->empty(), "the quiet block's two warms and its quiet start");
+      const double block_warm = (warms->rbegin()[0] + warms->rbegin()[1]) / 2.0;
+      percents->push_back(100.0 * (quiet->back() - block_warm) / block_warm);
+    }
+  }
+  run({.name = "FSR chosen", .upscaler = bridge_api::UPSCALER_FSR, .request = false});
+  run({.name = "RENODX_TW_REPLAYABLE", .lead_ms = 3000, .replayable = true});
+  run({.name = "the game's (request at once, skipped while warming ahead)", .first_answer_ms = 0});
+  // An even count's median is the mean of its middle two (at 2 values: their mean, not the larger one).
+  const auto median = [](auto values) -> double {
+    if (values.empty()) return -1.0;
+    std::ranges::sort(values);
+    const size_t middle = values.size() / 2;
+    if (values.size() % 2 != 0) return values[middle];
+    return (values[middle - 1] + values[middle]) / 2.0;
+  };
+  const auto summary = [&](const char* what, const std::vector<long>& values) {
+    if (values.empty()) return;
+    std::printf("%s: n %zu, min %ld, median %.1f, max %ld ms\n", what, values.size(), *std::ranges::min_element(values), median(values),
+                *std::ranges::max_element(values));
+  };
+  summary("first request, cold", cold_blocks);
+  summary("first request, warm", warm_blocks);
+  summary("warm, Ray Reconstruction", warmed_reconstruction);
+  summary("warm, ray tracing", warmed_scene);
+  summary("alone, Ray Reconstruction", alone_reconstruction);
+  summary("alone, ray tracing", alone_scene);
+  summary("ready", readies);
+  summary("warm after 12 s quiet, Ray Reconstruction", quiet_reconstruction);
+  summary("warm after 12 s quiet, ray tracing", quiet_scene);
+  for (const auto& [what, both, alone, quiet_vs_block, remade] :
+       {std::tuple{"Ray Reconstruction", &warmed_reconstruction, &alone_reconstruction, &quiet_vs_block_reconstruction, &remade_reconstruction},
+        std::tuple{"ray tracing", &warmed_scene, &alone_scene, &quiet_vs_block_scene, &remade_scene}}) {
+    std::printf("%s side by side vs alone: median %+.1f %% (GA4: at most +20 %%)\n", what, 100.0 * (median(*both) - median(*alone)) / median(*alone));
+    // 1534.2: a remake slower than its start's warm, and a quiet start's warm not, points into the helper's process.
+    std::printf("%s made again vs its start's warm: median %+.1f %% after 12 s idle, %+.1f %% after 22 s (n %zu); a cold start after 12 s "
+                "quiet vs its block's two warms: median %+.1f %% (n %zu)\n",
+                what, median((*remade)[0]), median((*remade)[1]), (*remade)[0].size(), median(*quiet_vs_block), quiet_vs_block->size());
+  }
+  std::puts("PASS: real helper starts: no failed, refused or lost open");
+  return 0;
+}
 }
 
 // R-899's HDR screenshot through the real helper (renodx-tw-dlaa64.exe next to this exe; no set, no DLSS): a 3840 x 2160
@@ -441,7 +861,7 @@ bool RequestAs(const Game& game, bridge_api::RequestKind kind, uint32_t mode) {
 // exactly; scRGB 1.25 (100 nits) -> PQ 0.5081 (SMPTE ST 2084's value for 100 cd/m2) within 2 codes, scRGB 0 -> 0.
 int ShotTest() {
   Game game;
-  Check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+  Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                     game.device.GetAddressOf(), nullptr, game.context.GetAddressOf())),
         "the game's D3D11 device on the GPU");
   auto& bridge = bridge_api::bridge;
@@ -592,6 +1012,29 @@ int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc > 1 && std::strcmp(argv[1], "--shot") == 0) return ShotTest();
   if (argc > 2 && std::strcmp(argv[2], "rescue") == 0) return RescueStub(argc, argv);
+  // --real [<cold starts> <warm starts> [<remakes>] [delayed]] (2 + 2; GA4: 20 + 20; remakes: each of 1534.2's three arms,
+  // by default one per 20 cold or warm starts, at least one; delayed: the three late warm-ahead starts alone): the real
+  // helper next to this exe.
+  if (argc > 1 && std::strcmp(argv[1], "--real") == 0) {
+    const bool delayed = argc > 4 && std::strcmp(argv[argc - 1], "delayed") == 0;
+    const int counts = argc - (delayed ? 3 : 2);
+    if (counts == 0) return RealHelper(2, 2, 1, false);
+    // Every count a whole number: a typo such as "delay" is refused, not read as 0 (hab refused any 5th argument but
+    // "delayed").
+    std::array<unsigned, 3> numbers = {};
+    bool whole = (counts == 2 || counts == 3);
+    for (int index = 0; whole && index < counts; ++index) {
+      char* end = nullptr;
+      numbers[index] = std::strtoul(argv[2 + index], &end, 10);
+      whole = end != argv[2 + index] && *end == '\0';
+    }
+    if (whole) {
+      const unsigned remakes = (counts == 3) ? numbers[2] : (numbers[0] + numbers[1]) / 20;
+      return RealHelper(numbers[0], numbers[1], std::max(1u, remakes), delayed);
+    }
+    std::fputs("usage: --real [<cold starts> <warm starts> [<remakes>] [delayed]]\n", stderr);
+    return 2;
+  }
   if (argc > 1 && std::strcmp(argv[1], "--missing") != 0) return HelperStub(argv);
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   Game game;
