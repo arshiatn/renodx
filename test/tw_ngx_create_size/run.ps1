@@ -1,5 +1,6 @@
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [switch]$Control)
-# -Control builds with CONTROL_DLSS_LM_CREATE_AT_OPTIMAL (the size choice before X38): the run must FAIL.
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [switch]$Control, [switch]$ModeControl)
+# -Control builds with CONTROL_DLSS_LM_CREATE_AT_OPTIMAL (the size choice before X38), -ModeControl with
+# CONTROL_NGX_MODE_FIRST_IN_RANGE (Ray Reconstruction's mode before R-2322b M3): the run must FAIL.
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_ngx_create_size'
@@ -11,6 +12,7 @@ Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 $defines = @()
 if ($Control) { $defines += '/DCONTROL_DLSS_LM_CREATE_AT_OPTIMAL' }
+if ($ModeControl) { $defines += '/DCONTROL_NGX_MODE_FIRST_IN_RANGE' }
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 @defines /I $repairRoot /I "$repairRoot\external\reshade" /I "$repairRoot\external\DLSS\include" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:ngx_create_size.exe /link /OPT:REF /OPT:ICF user32.lib d3d11.lib version.lib
 if ($LASTEXITCODE -ne 0) { throw 'NGX create size test compile failed' }
 & (Join-Path $testBuild 'ngx_create_size.exe')

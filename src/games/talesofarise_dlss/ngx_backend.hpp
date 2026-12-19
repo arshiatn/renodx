@@ -13,7 +13,6 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
-#include <limits>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -33,6 +32,7 @@
 #include "../../utils/directx.hpp"
 #include "../../utils/float16.hpp"
 #include "../twattila/dlaa_helper/gpu_completion.hpp"
+#include "../twattila/dlaa_helper/ngx_mode.hpp"
 
 namespace talesofarise::dlss {
 
@@ -136,6 +136,8 @@ struct Evaluation {
   // The input's exposure as NVIDIA's 1x1 exposure texture (guide 3.9: only presets J and K read it; 1 for a
   // display-referred input). 0: none, the caller keeps AutoExposure in create_flags.
   float exposure = 0.f;
+  // The same as the caller's own 1x1 texture, taken before `exposure` (null: none).
+  ID3D11Resource* exposure_texture = nullptr;
   bool reset = false;
   // Zero output dimensions preserve the native-resolution DLAA caller contract.
   uint32_t output_width = 0;
@@ -173,7 +175,8 @@ inline bool CreatesAtActive(bool inside_range, uint32_t preset, uint32_t active_
 #endif
 }
 
-// The NGX project DLSS (here) and DLSS Frame Generation (Streamline, frame_generation.hpp) run under: they must match.
+// The NGX project DLSS (here) and DLSS Frame Generation (Streamline, twattila/dlaa_helper/fg_d3d12.hpp) run under: they
+// must match.
 inline constexpr char PROJECT_ID[] = "1a688a59-20b4-48a1-9b9b-fd28bd910ec8";
 
 // At process exit (addons unload, the game never released its device) NVIDIA's threads and module state are gone:
@@ -206,7 +209,7 @@ class Backend {
   bool failed_ = false;
   bool first_frame_ = true;
   // DLSS could not start on this GPU (no nvngx_dlss.dll, no Super Resolution, an old driver, NGX's init on a live
-  // device): FSR may run in its place. Kept across Reset (fail() resets the rest); cleared by a successful init.
+  // device): FSR may run in its place. Kept across Reset (Fail resets the rest); cleared by a successful init.
   bool unavailable_ = false;
   // Evaluation::exposure's texture (immutable 1x1 R16F), made again when the value or the device changes.
   Microsoft::WRL::ComPtr<ID3D11Texture2D> exposure_texture_;
@@ -226,6 +229,108 @@ class Backend {
     reshade::log::message(
         (NVSDK_NGX_FAILED(result) ? reshade::log::level::warning : reshade::log::level::info),
         message.str().c_str());
+  }
+
+  bool Fail(const char* operation, const NVSDK_NGX_Result result, const char* status) {
+    LogResult(operation, result);
+    // Keep the device identity so unsupported initialization is not retried every frame.
+    auto failed_device = device_;
+    Reset();
+    device_ = failed_device;
+    failed_ = true;
+    status_.store(status, std::memory_order_relaxed);
+    return false;
+  }
+
+  // NGX's runtime, capabilities and this backend's fence on `device`, once; false: DLSS cannot run (the status says why).
+  bool Start(const Microsoft::WRL::ComPtr<ID3D11Device>& device) {
+    if (device_ != nullptr && device_ != device) {
+      Reset();
+    }
+    if (failed_) return false;
+    if (initialized_) return true;
+    device_ = device;
+    // nvngx_dlss.dll next to this addon, next to the game, or (development builds) in the SDK.
+    const auto library = FindDlssLibrary();
+    const auto& runtime_folder = library.folder;
+    if (runtime_folder.empty()) {
+      unavailable_ = true;
+      return Fail("nvngx_dlss.dll not found", NVSDK_NGX_Result_FAIL_FeatureNotFound,
+                  "nvngx_dlss.dll not found next to the addon or the game; game TAA");
+    }
+    reshade::log::message(reshade::log::level::info,
+                          ("[Tales DLSS] Using nvngx_dlss.dll " + std::to_string(library.version[0]) + "."
+                           + std::to_string(library.version[1]) + "." + std::to_string(library.version[2]) + " from "
+                           + std::string(reinterpret_cast<const char*>(std::filesystem::path(runtime_folder).u8string().c_str())))
+                              .c_str());
+    std::array<wchar_t, MAX_PATH + 1> temp_path = {};
+    const auto temp_length = GetTempPathW(static_cast<DWORD>(temp_path.size()), temp_path.data());
+    if (temp_length == 0 || temp_length >= temp_path.size()) {
+      return Fail("GetTempPathW", NVSDK_NGX_Result_FAIL_UnableToWriteToAppDataPath,
+                  "NGX cache path unavailable; game TAA");
+    }
+    cache_path_.assign(temp_path.data(), temp_length);
+    cache_path_ += L"RenoDX_TalesOfArise_DLSS";
+    if (!CreateDirectoryW(cache_path_.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
+      return Fail("CreateDirectoryW NGX cache", NVSDK_NGX_Result_FAIL_UnableToWriteToAppDataPath,
+                  "NGX cache directory unavailable; game TAA");
+    }
+    const auto cache_attributes = GetFileAttributesW(cache_path_.c_str());
+    if (cache_attributes == INVALID_FILE_ATTRIBUTES || (cache_attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+      return Fail("NGX cache is not a directory", NVSDK_NGX_Result_FAIL_UnableToWriteToAppDataPath,
+                  "NGX cache directory invalid; game TAA");
+    }
+    // This backend's fence, made before any feature (Reset and the reconfigure wait on it).
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> immediate_context;
+    device_->GetImmediateContext(&immediate_context);
+    Microsoft::WRL::ComPtr<ID3D11Device5> device5;
+    idle_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (idle_event_ == nullptr || FAILED(immediate_context.As(&idle_context_)) || FAILED(device_.As(&device5))
+        || FAILED(device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&idle_fence_)))) {
+      return Fail("D3D11.4 fence", NVSDK_NGX_Result_FAIL_PlatformError, "DLAA/DLSS needs D3D11.4; game TAA");
+    }
+    const wchar_t* runtime_paths[] = {runtime_folder.c_str()};
+    const NVSDK_NGX_FeatureCommonInfo common_info = {
+        .PathListInfo = {.Path = runtime_paths, .Length = 1},
+        .InternalData = nullptr,
+        .LoggingInfo = {.LoggingCallback = nullptr, .MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_OFF, .DisableOtherLoggingSinks = false},
+    };
+    // The injected renderer owns this identity, not the game's UE project or another title's app ID.
+    // OTA updates are opt-in through UpdateFeature; this backend never calls it.
+    auto result = NVSDK_NGX_D3D11_Init_with_ProjectID(
+        PROJECT_ID, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0", cache_path_.c_str(), device_.Get(), &common_info);
+    if (NVSDK_NGX_FAILED(result)) {
+      // A GPU reset is no reason to give up DLSS.
+      unavailable_ = device_->GetDeviceRemovedReason() == S_OK;
+      return Fail("Init_with_ProjectID", result, "NGX initialization failed; game TAA");
+    }
+    initialized_ = true;
+    result = NVSDK_NGX_D3D11_GetCapabilityParameters(&parameters_);
+    if (NVSDK_NGX_FAILED(result)) {
+      return Fail("GetCapabilityParameters", result, "NGX capabilities unavailable; game TAA");
+    }
+    if (parameters_ == nullptr) {
+      return Fail("GetCapabilityParameters returned null", NVSDK_NGX_Result_FAIL_InvalidParameter,
+                  "NGX capabilities unavailable; game TAA");
+    }
+    int available = 0;
+    result = NVSDK_NGX_Parameter_GetI(parameters_, NVSDK_NGX_Parameter_SuperSampling_Available, &available);
+    if (NVSDK_NGX_FAILED(result) || available == 0) {
+      unavailable_ = true;
+      return Fail("SuperSampling capability", NVSDK_NGX_Result_FAIL_FeatureNotSupported,
+                  "DLAA/DLSS not supported; game TAA");
+    }
+    int needs_driver_update = 0;
+    if (NVSDK_NGX_SUCCEED(NVSDK_NGX_Parameter_GetI(
+            parameters_, NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver, &needs_driver_update))
+        && needs_driver_update != 0) {
+      unavailable_ = true;
+      return Fail("Driver capability", NVSDK_NGX_Result_FAIL_OutOfDate,
+                  "DLAA/DLSS requires newer driver; game TAA");
+    }
+    unavailable_ = false;
+    LogResult("Initialized public D3D11 NGX SDK", NVSDK_NGX_Result_Success);
+    return true;
   }
 
  public:
@@ -344,6 +449,13 @@ class Backend {
     return unavailable_;
   }
 
+  // NGX's render sizes at an output size, its runtime started on `device` for them; all zero where DLSS cannot run.
+  twattila::dlaa_helper::NgxRenderSizes RenderSizes(const Microsoft::WRL::ComPtr<ID3D11Device>& device, uint32_t output_width,
+                                                    uint32_t output_height) {
+    if (!Start(device)) return {};
+    return twattila::dlaa_helper::ReadRenderSizes(NGX_DLSS_GET_OPTIMAL_SETTINGS, parameters_, output_width, output_height);
+  }
+
   bool Evaluate(ID3D11DeviceContext* context, const Evaluation& evaluation) {
     if (context == nullptr || evaluation.color == nullptr || evaluation.depth == nullptr
         || evaluation.motion_vectors == nullptr || evaluation.output == nullptr
@@ -460,107 +572,7 @@ class Backend {
       status_.store("Private non-aliasing output required; game TAA", std::memory_order_relaxed);
       return false;
     }
-    if (device_ != nullptr && device_.Get() != device.Get()) {
-      Reset();
-    }
-    if (failed_) return false;
-    if (device_ == nullptr) {
-      device_ = device;
-    }
-
-    auto fail = [this](const char* operation, const NVSDK_NGX_Result result, const char* status) {
-      LogResult(operation, result);
-      // Keep the device identity so unsupported initialization is not retried every frame.
-      auto failed_device = device_;
-      Reset();
-      device_ = failed_device;
-      failed_ = true;
-      status_.store(status, std::memory_order_relaxed);
-      return false;
-    };
-
-    if (!initialized_) {
-      // nvngx_dlss.dll next to this addon, next to the game, or (development builds) in the SDK.
-      const auto library = FindDlssLibrary();
-      const auto& runtime_folder = library.folder;
-      if (runtime_folder.empty()) {
-        unavailable_ = true;
-        return fail("nvngx_dlss.dll not found", NVSDK_NGX_Result_FAIL_FeatureNotFound,
-                    "nvngx_dlss.dll not found next to the addon or the game; game TAA");
-      }
-      reshade::log::message(reshade::log::level::info,
-                            ("[Tales DLSS] Using nvngx_dlss.dll " + std::to_string(library.version[0]) + "."
-                             + std::to_string(library.version[1]) + "." + std::to_string(library.version[2]) + " from "
-                             + std::string(reinterpret_cast<const char*>(std::filesystem::path(runtime_folder).u8string().c_str())))
-                                .c_str());
-      std::array<wchar_t, MAX_PATH + 1> temp_path = {};
-      const auto temp_length = GetTempPathW(static_cast<DWORD>(temp_path.size()), temp_path.data());
-      if (temp_length == 0 || temp_length >= temp_path.size()) {
-        return fail("GetTempPathW", NVSDK_NGX_Result_FAIL_UnableToWriteToAppDataPath,
-                    "NGX cache path unavailable; game TAA");
-      }
-      cache_path_.assign(temp_path.data(), temp_length);
-      cache_path_ += L"RenoDX_TalesOfArise_DLSS";
-      if (!CreateDirectoryW(cache_path_.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
-        return fail("CreateDirectoryW NGX cache", NVSDK_NGX_Result_FAIL_UnableToWriteToAppDataPath,
-                    "NGX cache directory unavailable; game TAA");
-      }
-      const auto cache_attributes = GetFileAttributesW(cache_path_.c_str());
-      if (cache_attributes == INVALID_FILE_ATTRIBUTES || (cache_attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-        return fail("NGX cache is not a directory", NVSDK_NGX_Result_FAIL_UnableToWriteToAppDataPath,
-                    "NGX cache directory invalid; game TAA");
-      }
-      // This backend's fence, made before any feature (Reset and the reconfigure wait on it).
-      Microsoft::WRL::ComPtr<ID3D11DeviceContext> immediate_context;
-      device_->GetImmediateContext(&immediate_context);
-      Microsoft::WRL::ComPtr<ID3D11Device5> device5;
-      idle_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-      if (idle_event_ == nullptr || FAILED(immediate_context.As(&idle_context_)) || FAILED(device_.As(&device5))
-          || FAILED(device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&idle_fence_)))) {
-        return fail("D3D11.4 fence", NVSDK_NGX_Result_FAIL_PlatformError, "DLAA/DLSS needs D3D11.4; game TAA");
-      }
-      const wchar_t* runtime_paths[] = {runtime_folder.c_str()};
-      const NVSDK_NGX_FeatureCommonInfo common_info = {
-          .PathListInfo = {.Path = runtime_paths, .Length = 1},
-          .InternalData = nullptr,
-          .LoggingInfo = {.LoggingCallback = nullptr, .MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_OFF, .DisableOtherLoggingSinks = false},
-      };
-      // The injected renderer owns this identity, not the game's UE project or another title's app ID.
-      // OTA updates are opt-in through UpdateFeature; this backend never calls it.
-      auto result = NVSDK_NGX_D3D11_Init_with_ProjectID(
-          PROJECT_ID, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0", cache_path_.c_str(), device_.Get(), &common_info);
-      if (NVSDK_NGX_FAILED(result)) {
-        // A GPU reset is no reason to give up DLSS.
-        unavailable_ = device_->GetDeviceRemovedReason() == S_OK;
-        return fail("Init_with_ProjectID", result, "NGX initialization failed; game TAA");
-      }
-      initialized_ = true;
-      result = NVSDK_NGX_D3D11_GetCapabilityParameters(&parameters_);
-      if (NVSDK_NGX_FAILED(result)) {
-        return fail("GetCapabilityParameters", result, "NGX capabilities unavailable; game TAA");
-      }
-      if (parameters_ == nullptr) {
-        return fail("GetCapabilityParameters returned null", NVSDK_NGX_Result_FAIL_InvalidParameter,
-                    "NGX capabilities unavailable; game TAA");
-      }
-      int available = 0;
-      result = NVSDK_NGX_Parameter_GetI(parameters_, NVSDK_NGX_Parameter_SuperSampling_Available, &available);
-      if (NVSDK_NGX_FAILED(result) || available == 0) {
-        unavailable_ = true;
-        return fail("SuperSampling capability", NVSDK_NGX_Result_FAIL_FeatureNotSupported,
-                    "DLAA/DLSS not supported; game TAA");
-      }
-      int needs_driver_update = 0;
-      if (NVSDK_NGX_SUCCEED(NVSDK_NGX_Parameter_GetI(
-              parameters_, NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver, &needs_driver_update))
-          && needs_driver_update != 0) {
-        unavailable_ = true;
-        return fail("Driver capability", NVSDK_NGX_Result_FAIL_OutOfDate,
-                    "DLAA/DLSS requires newer driver; game TAA");
-      }
-      unavailable_ = false;
-      LogResult("Initialized public D3D11 NGX SDK", NVSDK_NGX_Result_Success);
-    }
+    if (!Start(device)) return false;
 
     // NVIDIA's create and evaluate calls. Test builds only (RENODX_TW_TEST_DLSS_TIMING through
     // RENODX_TW_CONTROL_DEFINES; the X38 job): each call's GPU time (D3D11 timestamps, waited for at once, at most 1 s)
@@ -621,103 +633,14 @@ class Backend {
     if (feature_ == nullptr || width_ != evaluation.width || height_ != evaluation.height
         || output_width_ != output_width || output_height_ != output_height || mode_ != evaluation.mode
         || preset_ != evaluation.preset || create_flags_ != evaluation.create_flags) {
-      struct Settings {
-        NVSDK_NGX_PerfQuality_Value quality = NVSDK_NGX_PerfQuality_Value_DLAA;
-        unsigned int width = 0;
-        unsigned int height = 0;
-        unsigned int max_width = 0;
-        unsigned int max_height = 0;
-        unsigned int min_width = 0;
-        unsigned int min_height = 0;
-      } selected;
-      NVSDK_NGX_PerfQuality_Value quality = NVSDK_NGX_PerfQuality_Value_DLAA;
-      switch (evaluation.mode) {
-        case Mode::DLAA:
-          break;
-        case Mode::DLSS_QUALITY:
-        case Mode::DLSS_ULTRA_QUALITY:
-          quality = NVSDK_NGX_PerfQuality_Value_MaxQuality;
-          break;
-        case Mode::DLSS_BALANCED:
-          quality = NVSDK_NGX_PerfQuality_Value_Balanced;
-          break;
-        case Mode::DLSS_PERFORMANCE:
-          quality = NVSDK_NGX_PerfQuality_Value_MaxPerf;
-          break;
-        case Mode::DLSS_ULTRA_PERFORMANCE:
-          quality = NVSDK_NGX_PerfQuality_Value_UltraPerformance;
-          break;
-        case Mode::DLSS_CUSTOM:
-          if (evaluation.width != output_width || evaluation.height != output_height) {
-            quality = NVSDK_NGX_PerfQuality_Value_MaxQuality;
-          }
-          break;
-      }
-      const bool custom_upscaling = evaluation.mode == Mode::DLSS_CUSTOM
-                                    && quality != NVSDK_NGX_PerfQuality_Value_DLAA;
       // Check only during reconfiguration, not on the per-frame evaluation path.
-      constexpr std::array<NVSDK_NGX_PerfQuality_Value, 4> CUSTOM_QUALITIES = {
-          NVSDK_NGX_PerfQuality_Value_MaxQuality, NVSDK_NGX_PerfQuality_Value_Balanced,
-          NVSDK_NGX_PerfQuality_Value_MaxPerf, NVSDK_NGX_PerfQuality_Value_UltraPerformance};
-      float closest_distance = std::numeric_limits<float>::infinity();
-      bool settings_found = false;
-      // NVIDIA reports no dynamic range below 50% (Ultra Performance min = max = optimal),
-      // and the game's whole-number percentages miss 1/3 (33% -> 1268x713 at 4K).
-      // Outside every reported range, the closest mode is created at the active size instead.
-      Settings closest_outside;
-      float closest_outside_distance = std::numeric_limits<float>::infinity();
-      for (size_t index = 0; index < (custom_upscaling ? CUSTOM_QUALITIES.size() : 1); ++index) {
-        Settings settings = {.quality = (custom_upscaling ? CUSTOM_QUALITIES[index] : quality)};
-        float sharpness = 0.f;
-        const auto result = NGX_DLSS_GET_OPTIMAL_SETTINGS(
-            parameters_, output_width, output_height, settings.quality, &settings.width, &settings.height,
-            &settings.max_width, &settings.max_height, &settings.min_width, &settings.min_height, &sharpness);
-        if (NVSDK_NGX_FAILED(result)) {
-          LogResult("GetOptimalSettings", result);
-          if (custom_upscaling) continue;
-          status_.store("DLSS mode settings unavailable; game TAA", std::memory_order_relaxed);
-          return false;
-        }
-        if (settings.width == 0 || settings.height == 0 || settings.min_width == 0 || settings.min_height == 0
-            || settings.min_width > settings.width || settings.min_height > settings.height
-            || settings.width > settings.max_width || settings.height > settings.max_height
-            || settings.max_width > output_width || settings.max_height > output_height) {
-          LogResult("Invalid optimal settings", NVSDK_NGX_Result_FAIL_InvalidParameter);
-          if (custom_upscaling) continue;
-          status_.store("DLSS mode settings invalid; game TAA", std::memory_order_relaxed);
-          return false;
-        }
-        const float distance = std::abs(static_cast<float>(evaluation.width) / output_width
-                                        - static_cast<float>(settings.width) / output_width)
-                               + std::abs(static_cast<float>(evaluation.height) / output_height
-                                          - static_cast<float>(settings.height) / output_height);
-        if (evaluation.width < settings.min_width || evaluation.height < settings.min_height
-            || evaluation.width > settings.max_width || evaluation.height > settings.max_height) {
-          if (distance < closest_outside_distance) {
-            closest_outside = settings;
-            closest_outside_distance = distance;
-          }
-          continue;
-        }
-        if (distance < closest_distance) {
-          selected = settings;
-          closest_distance = distance;
-          settings_found = true;
-        }
+      const auto sizes = twattila::dlaa_helper::ReadRenderSizes(NGX_DLSS_GET_OPTIMAL_SETTINGS, parameters_, output_width, output_height);
+      const auto choice = twattila::dlaa_helper::ChooseNgxMode(sizes, evaluation.width, evaluation.height, output_width, output_height);
+      if (!choice.known) {
+        status_.store("DLSS mode settings unavailable; game TAA", std::memory_order_relaxed);
+        return false;
       }
-      if (!settings_found) {
-        if (closest_outside_distance == std::numeric_limits<float>::infinity()) {
-          status_.store("DLSS mode settings unavailable; game TAA", std::memory_order_relaxed);
-          return false;
-        }
-        selected = closest_outside;
-        std::ostringstream message;
-        message << "[Tales DLSS] SDK mode " << selected.quality << "; supported input "
-                << selected.min_width << 'x' << selected.min_height << ".."
-                << selected.max_width << 'x' << selected.max_height << "; creating at active input "
-                << evaluation.width << 'x' << evaluation.height << " -> " << output_width << 'x' << output_height;
-        reshade::log::message(reshade::log::level::info, message.str().c_str());
-      }
+      const auto& selected = sizes[choice.mode];
       if (feature_ != nullptr) {
         // NVIDIA's guide 5.5: its last evaluation not proven done on a live device (a removed device runs none). This
         // request only; the next asks again.
@@ -730,40 +653,24 @@ class Backend {
         const auto result = NVSDK_NGX_D3D11_ReleaseFeature(feature_);
         feature_ = nullptr;
         if (NVSDK_NGX_FAILED(result)) {
-          return fail("ReleaseFeature during resize/mode change", result, "DLAA/DLSS reconfiguration failed; game TAA");
+          return Fail("ReleaseFeature during resize/mode change", result, "DLAA/DLSS reconfiguration failed; game TAA");
         }
         first_frame_ = true;
       }
       // Inside NVIDIA's range: the SDK's creation dimensions (the active subrectangle may differ), or the active size
-      // for L / M above them. Outside it: exactly the active size. Scale changes recreate the feature either way.
-      const bool create_at_active = CreatesAtActive(settings_found, evaluation.preset, evaluation.width, evaluation.height,
+      // for L / M above them. Outside it exactly the active size: NVIDIA reports no dynamic range below 50% (Ultra
+      // Performance min = max = optimal). Scale changes recreate the feature either way.
+      const bool create_at_active = CreatesAtActive(choice.inside_range, evaluation.preset, evaluation.width, evaluation.height,
                                                     selected.width, selected.height);
       NVSDK_NGX_DLSS_Create_Params create = {
           .Feature = {.InWidth = (create_at_active ? evaluation.width : selected.width),
                       .InHeight = (create_at_active ? evaluation.height : selected.height),
                       .InTargetWidth = output_width,
                       .InTargetHeight = output_height,
-                      .InPerfQualityValue = selected.quality},
+                      .InPerfQualityValue = twattila::dlaa_helper::NGX_MODES[choice.mode]},
           .InFeatureCreateFlags = evaluation.create_flags,
           .InEnableOutputSubrects = false,
       };
-      const char* feature_name = "Created native-resolution DLAA";
-      switch (selected.quality) {
-        case NVSDK_NGX_PerfQuality_Value_MaxQuality:
-          feature_name = "Created DLSS Quality";
-          break;
-        case NVSDK_NGX_PerfQuality_Value_Balanced:
-          feature_name = "Created DLSS Balanced";
-          break;
-        case NVSDK_NGX_PerfQuality_Value_MaxPerf:
-          feature_name = "Created DLSS Performance";
-          break;
-        case NVSDK_NGX_PerfQuality_Value_UltraPerformance:
-          feature_name = "Created DLSS Ultra Performance";
-          break;
-        default:
-          break;
-      }
       // Every mode's hint: NVIDIA picks the mode's preset by the input / output ratio, which can differ from the
       // selected one (Custom; Ryse v20: 40% used its default M). A preset forced in the NVIDIA app or Profile
       // Inspector overrides these.
@@ -776,10 +683,10 @@ class Backend {
       NVSDK_NGX_Parameter_SetI(parameters_, NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 1);
       const auto result = timed("create", [&] { return NGX_D3D11_CREATE_DLSS_EXT(context, &feature_, parameters_, &create); });
       if (NVSDK_NGX_FAILED(result)) {
-        return fail("Create DLAA/DLSS", result, "DLAA/DLSS creation failed; game TAA");
+        return Fail("Create DLAA/DLSS", result, "DLAA/DLSS creation failed; game TAA");
       }
       if (feature_ == nullptr) {
-        return fail("CreateFeature returned null", NVSDK_NGX_Result_FAIL_InvalidParameter,
+        return Fail("CreateFeature returned null", NVSDK_NGX_Result_FAIL_InvalidParameter,
                     "DLAA/DLSS creation failed; game TAA");
       }
       width_ = evaluation.width;
@@ -790,18 +697,11 @@ class Backend {
       preset_ = evaluation.preset;
       create_flags_ = evaluation.create_flags;
       first_frame_ = true;
-      LogResult(feature_name, result);
-      std::ostringstream message;
-      message << "[Tales DLSS] SDK mode " << selected.quality << "; preset "
-              << (preset_ == NVSDK_NGX_DLSS_Hint_Render_Preset_Default ? std::string("NVIDIA default")
-                                                                       : std::string(1, static_cast<char>('A' + preset_ - 1)))
-              << "; optimal "
-              << selected.width << 'x' << selected.height << "; supported input "
-              << selected.min_width << 'x' << selected.min_height << ".."
-              << selected.max_width << 'x' << selected.max_height << "; active input "
-              << width_ << 'x' << height_ << " -> " << output_width_ << 'x' << output_height_ << "; created at "
-              << create.Feature.InWidth << 'x' << create.Feature.InHeight;
-      reshade::log::message(reshade::log::level::info, message.str().c_str());
+      reshade::log::message(reshade::log::level::info,
+                            std::format("[Tales DLSS] {}; created at {}x{}",
+                                        twattila::dlaa_helper::DescribeNgxMode(sizes, choice, preset_, width_, height_, output_width_, output_height_),
+                                        create.Feature.InWidth, create.Feature.InHeight)
+                                .c_str());
       // The library NGX loaded, which an override (the NVIDIA app's) can swap for another file or name.
       std::string loaded_line = "[Tales DLSS] Loaded module nvngx_dlss.dll: none under that name";
       if (HMODULE loaded = nullptr; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, L"nvngx_dlss.dll", &loaded)) {
@@ -813,7 +713,8 @@ class Backend {
       reshade::log::message(reshade::log::level::info, loaded_line.c_str());
     }
 
-    if (evaluation.exposure > 0.f && (exposure_texture_ == nullptr || exposure_value_ != evaluation.exposure)) {
+    const bool exposure_by_value = evaluation.exposure_texture == nullptr && evaluation.exposure > 0.f;
+    if (exposure_by_value && (exposure_texture_ == nullptr || exposure_value_ != evaluation.exposure)) {
       const uint16_t exposure_half = renodx::utils::float16::Encode(evaluation.exposure);
       const D3D11_TEXTURE2D_DESC exposure_desc = {
           .Width = 1,
@@ -829,7 +730,7 @@ class Backend {
       };
       const D3D11_SUBRESOURCE_DATA exposure_data = {.pSysMem = &exposure_half, .SysMemPitch = sizeof(exposure_half), .SysMemSlicePitch = 0};
       if (FAILED(device_->CreateTexture2D(&exposure_desc, &exposure_data, exposure_texture_.ReleaseAndGetAddressOf()))) {
-        return fail("CreateTexture2D exposure", NVSDK_NGX_Result_FAIL_PlatformError, "DLAA/DLSS exposure texture failed; game TAA");
+        return Fail("CreateTexture2D exposure", NVSDK_NGX_Result_FAIL_PlatformError, "DLAA/DLSS exposure texture failed; game TAA");
       }
       exposure_value_ = evaluation.exposure;
     }
@@ -844,13 +745,13 @@ class Backend {
         .InReset = (evaluation.reset || first_frame_ ? 1 : 0),
         .InMVScaleX = 1.f,
         .InMVScaleY = 1.f,
-        .pInExposureTexture = (evaluation.exposure > 0.f ? exposure_texture_.Get() : nullptr),
+        .pInExposureTexture = (exposure_by_value ? exposure_texture_.Get() : evaluation.exposure_texture),
         .InPreExposure = evaluation.pre_exposure,
         .InExposureScale = 1.f,
     };
     const auto result = timed("evaluation", [&] { return NGX_D3D11_EVALUATE_DLSS_EXT(context, feature_, parameters_, &parameters); });
     if (NVSDK_NGX_FAILED(result)) {
-      return fail("Evaluate DLAA/DLSS", result, "DLAA/DLSS evaluation failed; game TAA");
+      return Fail("Evaluate DLAA/DLSS", result, "DLAA/DLSS evaluation failed; game TAA");
     }
     // Its evaluation's end, for the next reconfigure (main.cpp flushes the context after its own signal).
     idle_context_->Signal(idle_fence_.Get(), ++idle_value_);
