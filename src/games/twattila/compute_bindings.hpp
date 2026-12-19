@@ -1,0 +1,49 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+#pragma once
+
+#include <d3d11.h>
+#include <wrl/client.h>
+
+#include <array>
+#include <climits>
+
+namespace twattila {
+
+// The compute stage's shader and the slots a pass of the addon binds (t0 on: `VIEWS`; b0 on: `CONSTANTS`; u0; s0): the
+// game's kept while this lives and put back after (the unordered access view first: D3D11 drops a view of a resource
+// still bound for writing). ComPtrs: an early return leaks nothing.
+template <UINT VIEWS, UINT CONSTANTS>
+class ComputeBindings {
+ public:
+  explicit ComputeBindings(ID3D11DeviceContext* native) : native_(native) {
+    native->CSGetShader(shader_.GetAddressOf(), nullptr, nullptr);
+    for (UINT slot = 0; slot < VIEWS; ++slot) native->CSGetShaderResources(slot, 1, views_[slot].GetAddressOf());
+    for (UINT slot = 0; slot < CONSTANTS; ++slot) native->CSGetConstantBuffers(slot, 1, constants_[slot].GetAddressOf());
+    native->CSGetUnorderedAccessViews(0, 1, uav_.GetAddressOf());
+    native->CSGetSamplers(0, 1, sampler_.GetAddressOf());
+  }
+  ~ComputeBindings() {
+    constexpr UINT KEEP_COUNT = UINT_MAX;
+    native_->CSSetShader(shader_.Get(), nullptr, 0);
+    native_->CSSetUnorderedAccessViews(0, 1, uav_.GetAddressOf(), &KEEP_COUNT);
+    for (UINT slot = 0; slot < VIEWS; ++slot) native_->CSSetShaderResources(slot, 1, views_[slot].GetAddressOf());
+    for (UINT slot = 0; slot < CONSTANTS; ++slot) native_->CSSetConstantBuffers(slot, 1, constants_[slot].GetAddressOf());
+    native_->CSSetSamplers(0, 1, sampler_.GetAddressOf());
+  }
+  ComputeBindings(const ComputeBindings&) = delete;
+  ComputeBindings& operator=(const ComputeBindings&) = delete;
+
+ private:
+  ID3D11DeviceContext* native_;
+  Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader_;
+  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, VIEWS> views_;
+  std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, CONSTANTS> constants_;
+  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> uav_;
+  Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
+};
+
+}  // namespace twattila

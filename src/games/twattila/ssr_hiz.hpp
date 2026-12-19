@@ -23,6 +23,7 @@
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
 #include "./camera_cut.hpp"
+#include "./compute_bindings.hpp"
 #include "./frame_history.hpp"
 #include "./pass_timing.hpp"
 
@@ -97,9 +98,13 @@ struct Runtime {
   size_t history_index = 0;  // the one written this frame
   bool history_valid = false;
   bool reset = true;
-  // The game's targets while the hit target is bound with them (put back after the draw).
+  // The draw between OnReflectionDraw and OnReflectionDrawn: the slot its depth is read from, the game's view at the
+  // pyramid's slot, and the game's targets while the hit target is bound with them (all put back after the draw).
+  UINT depth_slot = DEPTH_SLOT;
+  bool drawing = false;
+  ComPtr<ID3D11ShaderResourceView> game_pyramid_slot_view;
   bool bound = false;
-  std::array<ComPtr<ID3D11RenderTargetView>, 2> game_targets;
+  std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
   ComPtr<ID3D11DepthStencilView> game_depth;
   DeviceObjects objects;
 };
@@ -193,12 +198,7 @@ inline void Build(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_v
     pass_dump::Resource(native, "ssr.depth", depth_view);
     pass_dump::Resource(native, "ssr.pyramid", objects.pyramid.Get());
   }
-  ComPtr<ID3D11ComputeShader> game_shader;
-  native->CSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
-  ComPtr<ID3D11ShaderResourceView> game_view;
-  native->CSGetShaderResources(0, 1, game_view.GetAddressOf());
-  ComPtr<ID3D11UnorderedAccessView> game_uav;
-  native->CSGetUnorderedAccessViews(0, 1, game_uav.GetAddressOf());
+  const ComputeBindings<1, 0> game_bindings(native);
 
   // The view off before the level is written, the written level bound before it is read.
   ID3D11ShaderResourceView* no_view = nullptr;
@@ -217,12 +217,6 @@ inline void Build(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_v
     const pass_timing::OwnPass mark(native, (level == 0) ? "ssr_hiz_copy" : "ssr_hiz_reduce", pass_timing::Stage::COMPUTE);
     native->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
   }
-  ID3D11UnorderedAccessView* no_uav = nullptr;
-  native->CSSetUnorderedAccessViews(0, 1, &no_uav, nullptr);
-
-  native->CSSetShader(game_shader.Get(), nullptr, 0);
-  native->CSSetShaderResources(0, 1, game_view.GetAddressOf());
-  native->CSSetUnorderedAccessViews(0, 1, game_uav.GetAddressOf(), nullptr);
 }
 
 // The resolve's textures for the reflection target `desc` (its size and format); false: not available.
@@ -343,25 +337,17 @@ inline void Resolve(ID3D11DeviceContext* native, ID3D11Resource* target, ID3D11S
       .history_weight = HISTORY_WEIGHT,
       .texture_inverse_size = {1.f / static_cast<float>(objects.target_width), 1.f / static_cast<float>(objects.target_height)},
   };
+  // No-op in the game, where it is always true; in the replay the copy made and the frame's counters moved, no dispatch:
+  // the mismatch is what it reports.
   if (!pass_dump::Bytes("ssr.resolve_settings", &settings, sizeof(settings))) return;
   native->UpdateSubresource(objects.resolve_settings.Get(), 0, nullptr, &settings, 0, 0);
-
-  ComPtr<ID3D11ComputeShader> game_shader;
-  native->CSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
-  std::array<ID3D11ShaderResourceView*, 4> game_views = {};
-  native->CSGetShaderResources(0, 4, game_views.data());
-  ID3D11UnorderedAccessView* game_uav = nullptr;
-  native->CSGetUnorderedAccessViews(0, 1, &game_uav);
-  std::array<ID3D11Buffer*, 3> game_constants = {};
-  native->CSGetConstantBuffers(0, 3, game_constants.data());
-  ID3D11SamplerState* game_sampler = nullptr;
-  native->CSGetSamplers(0, 1, &game_sampler);
 
   const std::array<ID3D11ShaderResourceView*, 4> views = {objects.reflection_copy_srv.Get(), objects.hit_srv.Get(), depth_view,
                                                           objects.history_srvs[runtime.history_index ^ 1].Get()};
   const std::array<ID3D11Buffer*, 3> constants = {camera, objects.previous_camera.Get(), objects.resolve_settings.Get()};
   constexpr std::array<ID3D11ShaderResourceView*, 4> NO_VIEWS = {};
   {
+    const ComputeBindings<4, 3> game_bindings(native);
     const pass_timing::OwnPass mark(native, "ssr_resolve", pass_timing::Stage::COMPUTE);
     native->CSSetShader(objects.resolve.Get(), nullptr, 0);
     native->CSSetShaderResources(0, 4, NO_VIEWS.data());
@@ -371,23 +357,6 @@ inline void Resolve(ID3D11DeviceContext* native, ID3D11Resource* target, ID3D11S
     native->CSSetSamplers(0, 1, objects.linear_clamp.GetAddressOf());
     native->Dispatch((objects.target_width + 7) / 8, (objects.target_height + 7) / 8, 1);
   }
-  ID3D11UnorderedAccessView* no_uav = nullptr;
-  native->CSSetUnorderedAccessViews(0, 1, &no_uav, nullptr);
-
-  native->CSSetShader(game_shader.Get(), nullptr, 0);
-  native->CSSetShaderResources(0, 4, game_views.data());
-  native->CSSetUnorderedAccessViews(0, 1, &game_uav, nullptr);
-  native->CSSetConstantBuffers(0, 3, game_constants.data());
-  native->CSSetSamplers(0, 1, &game_sampler);
-  for (auto* view : game_views) {
-    if (view != nullptr) view->Release();
-  }
-  if (game_uav != nullptr) game_uav->Release();
-  for (auto* buffer : game_constants) {
-    if (buffer != nullptr) buffer->Release();
-  }
-  if (game_sampler != nullptr) game_sampler->Release();
-
   {
     const pass_timing::OwnPass mark(native, "ssr_resolve_copy_back", pass_timing::Stage::NONE);
     native->CopyResource(target, objects.result.Get());
@@ -439,15 +408,15 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, UINT depth_sl
       pyramid = runtime.objects.pyramid.Get();
     }
   }
+  native->PSGetShaderResources(internal::PYRAMID_SLOT, 1, runtime.game_pyramid_slot_view.ReleaseAndGetAddressOf());
   native->PSSetShaderResources(internal::PYRAMID_SLOT, 1, &pyramid);
+  runtime.depth_slot = depth_slot;
+  runtime.drawing = true;
   runtime.bound = false;
   if (pyramid != nullptr && (runtime.denoise || runtime.rays != 0)) {
-    std::array<ID3D11RenderTargetView*, 2> targets = {};
-    ID3D11DepthStencilView* depth = nullptr;
-    native->OMGetRenderTargets(2, targets.data(), &depth);
-    runtime.game_targets[0].Attach(targets[0]);
-    runtime.game_targets[1].Attach(targets[1]);
-    runtime.game_depth.Attach(depth);
+    std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
+    native->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), runtime.game_depth.ReleaseAndGetAddressOf());
+    for (size_t index = 0; index < targets.size(); ++index) runtime.game_targets[index].Attach(targets[index]);
     ComPtr<ID3D11Resource> resource;
     ComPtr<ID3D11Texture2D> texture;
     D3D11_TEXTURE2D_DESC desc = {};
@@ -463,7 +432,7 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, UINT depth_sl
         runtime.cleared_frame = runtime.frame;
       }
       const std::array<ID3D11RenderTargetView*, 3> bound = {targets[0], targets[1], runtime.objects.hit_rtv.Get()};
-      native->OMSetRenderTargets(3, bound.data(), depth);
+      native->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), runtime.game_depth.Get());
       runtime.bound = true;
     } else {
       runtime.game_targets = {};
@@ -473,21 +442,24 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, UINT depth_sl
   return true;
 }
 
-// After it: the pyramid unbound (it is written again next frame); with the hit target, the game's targets back and the
-// resolve.
+// After it: the game's view back in the pyramid's place (which is written again next frame); with the hit target, the
+// game's targets back and the resolve.
 inline void OnReflectionDrawn(reshade::api::command_list* cmd_list) {
   auto* native = internal::ImmediateContext(cmd_list);
   if (native == nullptr) return;
-  ID3D11ShaderResourceView* no_view = nullptr;
-  native->PSSetShaderResources(internal::PYRAMID_SLOT, 1, &no_view);
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
+  if (!runtime.drawing) return;
+  runtime.drawing = false;
+  native->PSSetShaderResources(internal::PYRAMID_SLOT, 1, runtime.game_pyramid_slot_view.GetAddressOf());
+  runtime.game_pyramid_slot_view.Reset();
   if (!runtime.bound) return;
   runtime.bound = false;
-  const std::array<ID3D11RenderTargetView*, 2> targets = {runtime.game_targets[0].Get(), runtime.game_targets[1].Get()};
-  native->OMSetRenderTargets(2, targets.data(), runtime.game_depth.Get());
+  std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
+  for (size_t index = 0; index < targets.size(); ++index) targets[index] = runtime.game_targets[index].Get();
+  native->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), runtime.game_depth.Get());
   ComPtr<ID3D11ShaderResourceView> depth_view;
-  native->PSGetShaderResources(internal::DEPTH_SLOT, 1, depth_view.GetAddressOf());
+  native->PSGetShaderResources(runtime.depth_slot, 1, depth_view.GetAddressOf());
   ComPtr<ID3D11Buffer> camera;
   native->PSGetConstantBuffers(0, 1, camera.GetAddressOf());
   ComPtr<ID3D11Resource> target;
