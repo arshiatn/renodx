@@ -1,5 +1,5 @@
 // ssao.hlsl ps_pixel_resolve (sm_3_0): the game's HBAO (4 directions), the replacement; with AO_BITMASK, RenoDX's
-// ambient occlusion with visibility bitmasks (bitmask_ssao.hlsli, its history output at SV_Target1), the addon's own shader.
+// ambient occlusion with visibility bitmasks (bitmask_ssao.hlsli), the addon's own shader.
 #include "../shared.h"
 
 cbuffer camera_VS_PS : register(b0)
@@ -398,6 +398,12 @@ void main(
   float2 w1 : TEXCOORD1,
   out float4 o0 : SV_Target0)
 {
-  o0 = (shader_injection.rt_ambient_alone != 0.f) ? 1.f : GameAmbientOcclusion(v0);
+  // Before the game's march: `?:` ran it and threw it away.
+  [branch]
+  if (shader_injection.rt_ambient_alone != 0.f) {
+    o0 = 1.f;
+    return;
+  }
+  o0 = GameAmbientOcclusion(v0);
 }
 #endif
