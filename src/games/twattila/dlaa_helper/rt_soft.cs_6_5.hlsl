@@ -9,6 +9,8 @@
 // of the sun's angular radius gives the penumbra's width there (in pixels from the surface's own pixel size); the rays
 // within it are averaged (tent, on this pixel's plane). No noise and no history: moving shadows (units) stay with
 // their casters, and shadows harden where they touch them. World units: metres.
+// [OURS: the Ray Tracing Denoiser row's Built-in step, a lower step the player can choose (every setting keeps working);
+// the row's default is NRD, whose shadow denoiser is SIGMA (NV: NRD README.md:16), and Ray Reconstruction gets one raw ray.]
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_soft.h -Vn RT_SOFT.
 #include "./rt_scene.hlsli"
 

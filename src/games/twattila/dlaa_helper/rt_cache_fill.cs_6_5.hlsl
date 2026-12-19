@@ -12,6 +12,7 @@
 // (PATH_LIGHT_FINAL) with no prepared light this frame comes as bounce texels of one render pixel. Without any (reflections
 // only, a game that passes no light buffer): one render pixel of every 2 x 2 adds last frame's scene colour where last
 // frame saw it.
+// [OURS: the cache and the learned lighting; why, and NVIDIA's form, at rt_path.hlsli CACHE_ENTRIES.]
 // The sums are integers: a wave adds its lanes' together, one lane each (the same sums as an add a lane, without a cell's
 // lanes, most of a wave's, or the whole screen's for the learned lighting queuing on the same addresses).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_cache_fill.h -Vn RT_CACHE_FILL; its DXR 1.2 build dxc -T cs_6_9 -D OPACITY_MICROMAPS

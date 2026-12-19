@@ -26,8 +26,8 @@ static const float AMBIENT_BLEND = 0.2f;
 // The profile's split (RT_PROFILE, rt_d3d12.hpp): this dispatch the sun's part alone, or the ambient's.
 static const uint PART_SUN = 1u << 30;
 // The ambient visibility at a pixel kept over frames: the last trace's history where it saw the same surface. Also
-// under Ray Reconstruction (NVIDIA's guide gives it the raw signal, but RR alone left ~20% of the noise: ATN's debug33,
-// AO noisier since v107 took the history away).
+// under Ray Reconstruction [OURS: NVIDIA's guide gives it the raw signal, but RR alone left ~20% of the noise (ATN's
+// debug33: AO noisier since v107 took the history away)].
 float KeptAmbient(uint2 pixel, float3 world, float ambient_now) {
   float kept = ambient_now;
   uint2 seen_pixel;

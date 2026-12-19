@@ -405,6 +405,11 @@ static const uint REUSE_NEIGHBOURS = 5u;
 static const float REUSE_RADIUS = 12.f;       // bounce texels
 #endif
 
+// The helper's own radiance cache [OURS: NVIDIA's form is SHaRC (NV: SHARC docs\Integration.md:1-3), which the SHaRC Radiance
+// Cache row runs for the Light Bounce (rt_sharc.hlsli). That row stays Experimental until SHaRC 1.8.3 passes the depth test
+// again (R-1950), and the reflections' variant of it hung the GPU at 4K, so this cache stays the default until then], and
+// the learned lighting below (LIGHT_FIT_*) [OURS: it stands in for a hit surface's own material and light, which the addon
+// does not pass for surfaces nobody saw].
 static const uint CACHE_ENTRIES = 1u << 20;
 #if !defined(CACHE_PROBES)
 static const uint CACHE_PROBES = 8u;  // [OURS (existing): SHaRC's window is 16, HashGridTypes.h:14]
@@ -1109,7 +1114,10 @@ float3 UnseenLight(float3 surface, float3 behind, float3 normal, float3 albedo, 
   return emitted;
 }
 
-// The game's ambient cube by a direction (the sun texture's texels 3-8: +x, -x, +y, -y, +z, -z; rt_sun.cs_5_0.hlsl).
+// The game's ambient cube by a direction (the sun texture's texels 3-8: +x, -x, +y, -y, +z, -z; rt_sun.cs_5_0.hlsl): its six
+// colours are the whole sky the game's lighting shader takes (lighting_VS_PS c2-c7) [OURS: the sky stays the game's own
+// (R-2337g:M8). NVIDIA's paths read an environment map per escaped ray and draw it by importance (NV: RTXPT
+// Rtxpt\Shaders\PathTracer\Lighting\EnvMap.hlsli, Rtxpt\Lighting\Distant\EnvMapImportanceSamplingBaker.hlsl)].
 float3 AmbientCube(float3 direction) {
   const float3 squared = direction * direction;
   return squared.x * sun[uint2((direction.x < 0.f) ? 4u : 3u, 0)].rgb + squared.y * sun[uint2((direction.y < 0.f) ? 6u : 5u, 0)].rgb

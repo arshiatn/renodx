@@ -11,8 +11,8 @@
 // -Vn RT_SHARC_RESOLVE.
 #include "./rt_path.hlsli"
 
-static const uint SHARC_FRAMES = 32u;
-static const uint SHARC_STALE_FRAMES = 64u;
+static const uint SHARC_FRAMES = 32u;        // [NV: SHARC AGENTS.md:310, its initial value]
+static const uint SHARC_STALE_FRAMES = 64u;  // [NV: SHARC AGENTS.md:311, its initial value]
 
 // 256 threads a group, RTXPT's [NV: RTXPT Rtxpt\Shaders\Libraries\SHaRC\SharcResolve.hlsl:17-19]: 2^22 / 64 would be
 // 65,536 groups, past D3D12's 65,535 a dimension. The 2^21 control keeps 64. rt_d3d12.hpp SHARC_RESOLVE_THREADS.
