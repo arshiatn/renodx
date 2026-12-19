@@ -5443,7 +5443,8 @@ class RtScene12 {
                                     slow_report_.empty() ? "" : "\n", across, down, sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], sizes[5], most);
       }
     }
-    if (!slot.capture_keys.empty()) {
+    // (Not after a timed-out wait: the GPU may still write them.)
+    if (!slot.capture_keys.empty() && !timed_out_) {
       const uint32_t* found = slot.left_out_data;
       left_out_.far_off += found[0];
       left_out_.parts += found[1];
@@ -6054,8 +6055,8 @@ class RtScene12 {
         const bool render_pixels = final_light && light_frame_ != frame;
         // ReSTIR GI (RENODX_TW_NO_REUSE: off); last frame's reservoirs when it ran with these texels.
         const std::array<uint32_t, 3> reuse_size = {shared.rt_bounce_width, shared.rt_bounce_height, std::max(shared.rt_bounce_scale, 1u)};
-        const bool reuse = path_traced && (requested & dlaa_bridge::RT_PATH_REUSE) != 0
-                           && GetEnvironmentVariableW(L"RENODX_TW_NO_REUSE", nullptr, 0) == 0 && EnsureHistory(HISTORY_REUSE, frame);
+        static const bool reuse_off = GetEnvironmentVariableW(L"RENODX_TW_NO_REUSE", nullptr, 0) != 0;
+        const bool reuse = path_traced && (requested & dlaa_bridge::RT_PATH_REUSE) != 0 && !reuse_off && EnsureHistory(HISTORY_REUSE, frame);
         const bool light_was_kept = path_ambient_frame_ != UINT32_MAX && path_ambient_frame_ + 2 >= frame;
         if (path_traced && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0) {
           flags |= PATH_AMBIENT;
@@ -7124,9 +7125,9 @@ class RtScene12 {
         }
         ProfileStamp(list, slot_index, 1);
         // Matched ReSTIR Neighbours (the reuse's pick below; out here for the [K6] line: its twins have no paired arm).
+        static const bool compatible_test = GetEnvironmentVariableW(L"RENODX_TW_REUSE_COMPATIBLE", nullptr, 0) != 0;
         const bool compatible = reuse && reuse_compatible_pipeline_
-                                && ((version >= 32 && (shared.rt_restir_flags & dlaa_bridge::RT_RESTIR_COMPATIBLE) != 0)
-                                    || GetEnvironmentVariableW(L"RENODX_TW_REUSE_COMPATIBLE", nullptr, 0) != 0);
+                                && ((version >= 32 && (shared.rt_restir_flags & dlaa_bridge::RT_RESTIR_COMPATIBLE) != 0) || compatible_test);
         if (reuse) {
           list->ResourceBarrier(1, &uav_barrier);
           // The boiling filter on this frame's reservoirs before their reuse (rt_path.hlsli BoilTexel; 8 x 8 groups, RTXDI's).
@@ -7327,12 +7328,10 @@ class RtScene12 {
           // fetches; Near ReSTIR Reuse (RT_PATH_REUSE_NEAR, RENODX_TW_REUSE_NEAR), before it: fewer, nearer ones
           // (rt_path.hlsli ReuseTexel); Matched ReSTIR Neighbours (RT_RESTIR_COMPATIBLE, RENODX_TW_REUSE_COMPATIBLE), before
           // both (compatible, above): three of eight near neighbours picked by how well their surfaces match.
-          const bool lean = reuse_lean_pipeline_
-                            && ((version >= 31 && (requested & dlaa_bridge::RT_PATH_REUSE_LEAN) != 0)
-                                || GetEnvironmentVariableW(L"RENODX_TW_REUSE_LEAN", nullptr, 0) != 0);
-          const bool nearer = reuse_near_pipeline_
-                              && ((version >= 31 && (requested & dlaa_bridge::RT_PATH_REUSE_NEAR) != 0)
-                                  || GetEnvironmentVariableW(L"RENODX_TW_REUSE_NEAR", nullptr, 0) != 0);
+          static const bool lean_test = GetEnvironmentVariableW(L"RENODX_TW_REUSE_LEAN", nullptr, 0) != 0;
+          static const bool near_test = GetEnvironmentVariableW(L"RENODX_TW_REUSE_NEAR", nullptr, 0) != 0;
+          const bool lean = reuse_lean_pipeline_ && ((version >= 31 && (requested & dlaa_bridge::RT_PATH_REUSE_LEAN) != 0) || lean_test);
+          const bool nearer = reuse_near_pipeline_ && ((version >= 31 && (requested & dlaa_bridge::RT_PATH_REUSE_NEAR) != 0) || near_test);
           ID3D12PipelineState* reuse_state = reuse_pipeline_.Get();
           if (carried_mode != 0) {
             reuse_state = reuse_lights_pipeline_.Get();
@@ -8258,16 +8257,19 @@ class RtScene12 {
   // Torch and Fire Light in the Light Bounce for the harness without an addon asking (RENODX_TW_LIGHTS_IN_BOUNCE: 1 as asked,
   // 2 the bounce holding only the lights' light: a measurement, 3 Torch and Fire Shadows from the Light Bounce); 0 none.
   static uint32_t LightsInBounceTest() {
-    std::array<wchar_t, 4> value = {};
-    if (GetEnvironmentVariableW(L"RENODX_TW_LIGHTS_IN_BOUNCE", value.data(), static_cast<DWORD>(value.size())) == 0) return 0;
-    switch (value[0]) {
-      case L'2':
-        return 2u;
-      case L'3':
-        return 3u;
-      default:
-        return 1u;
-    }
+    static const uint32_t test = [] {
+      std::array<wchar_t, 4> value = {};
+      if (GetEnvironmentVariableW(L"RENODX_TW_LIGHTS_IN_BOUNCE", value.data(), static_cast<DWORD>(value.size())) == 0) return 0u;
+      switch (value[0]) {
+        case L'2':
+          return 2u;
+        case L'3':
+          return 3u;
+        default:
+          return 1u;
+      }
+    }();
+    return test;
   }
 #if defined(RENODX_NRD)
   // NRD's texture of a signal (nrd_d3d12.hpp), with a place in the trace's descriptors when rt_nrd_front.hlsl writes it (0: none).
@@ -10934,7 +10936,8 @@ class RtScene12 {
     for (uint32_t index = 0; index < new_set_count; ++index) {
       const dlaa_bridge::RtClusterSet& sent = shared.rt_new_sets[index];
       const uint64_t bytes = (uint64_t{sent.clusters} * 16) + (uint64_t{sent.triangles} * 3);
-      if (sent.clusters == 0 || sent.vertices == 0 || uint64_t{sent.offset} + bytes > cluster_data.size() || set_upload + bytes > COMPACT_UPLOAD_BYTES) {
+      if (sent.clusters == 0 || sent.vertices == 0 || uint64_t{sent.offset} + bytes > cluster_data.size()
+          || set_upload + bytes > COMPACT_TEMPLATE_ARGS_OFFSET) {
         continue;
       }
       // Each cluster within its block and set, each triangle's vertices within its cluster (a bad index would read past
@@ -11611,6 +11614,7 @@ class RtScene12 {
         std::vector<D3D12_RAYTRACING_OPACITY_MICROMAP_ARRAY_DESC> array_descs(micromaps_baked_.size());
         std::vector<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC> array_builds;
         std::vector<std::unique_ptr<MicromapBake>> set_bakes;  // their histograms read by the builds below
+        std::vector<ClusterSet*> array_sets;                   // the sets given an array of array_builds
         uint64_t array_scratch = 0;
         for (std::unique_ptr<MicromapBake>& baked : micromaps_baked_) {
           ClusterSet* set = nullptr;
@@ -11694,6 +11698,7 @@ class RtScene12 {
               set->micromaps = std::move(array);
               set->micromap_inputs = std::move(inputs);
               set->micromap_indices = indices_offset;
+              array_sets.push_back(set);
               ++micromap_tally_[3];
 #if defined(RENODX_RECORDER)
               if (journal_on_) {
@@ -11723,6 +11728,12 @@ class RtScene12 {
           }
         } else if (!array_builds.empty()) {
           std::erase_if(micromap_arrays, [](const MicromapArray& made) { return made.array.Get() != nullptr; });
+          // No list builds the sets' arrays: their next templates are made without them.
+          for (ClusterSet* set : array_sets) {
+            set->micromaps.Reset();
+            set->micromap_inputs.Reset();
+          }
+          micromap_tally_[3] -= static_cast<uint32_t>(array_sets.size());
         }
       }
 
@@ -11995,8 +12006,8 @@ class RtScene12 {
       // (RT_SCENE_SMOKE_FAST_BUILD, or RENODX_TW_SMOKE_FAST_BUILD for the harness) for a fast build (262,144 particles at
       // 4K: 1.69 -> 1.03 ms), the rays meeting its particles in another order.
       if (smoke_count != 0) {
-        const bool fast_build = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD) != 0
-                                || GetEnvironmentVariableW(L"RENODX_TW_SMOKE_FAST_BUILD", nullptr, 0) != 0;
+        static const bool fast_build_test = GetEnvironmentVariableW(L"RENODX_TW_SMOKE_FAST_BUILD", nullptr, 0) != 0;
+        const bool fast_build = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD) != 0 || fast_build_test;
         const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
             .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
             .Flags = (fast_build ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
@@ -12454,6 +12465,10 @@ class RtScene12 {
               ComPtr<ID3D12Resource> made;
               if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                                                           nullptr, IID_PPV_ARGS(made.GetAddressOf())))) {
+                // This list copies into them all the same, and no bake may hold them.
+                for (const auto& copied : {positions, gpu_uvs}) {
+                  if (copied) releases_.push_back({.value = own_value_ + 1, .resource = copied});
+                }
                 continue;
               }
               gpu_masks.push_back(std::move(made));

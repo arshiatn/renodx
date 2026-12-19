@@ -121,8 +121,6 @@ float GuideRoughness(float guide) {
   return ReflectRoughnessOf(guide, (lights_in_bounce & LIGHTS_LOBE_GUIDE) != 0u, (path_flags & PATH_SQUARED_LOBE) != 0u);
 }
 
-#endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_CAMERA_HLSLI_
-
 // How far along the way to the camera StartPast looks (metres): more than a trunk's difference, less than a wall's thickness matters.
 static const float START_PAST_REACH = 1.5f;
 
@@ -144,3 +142,5 @@ float3 StartPast(float3 origin, float4 position) {
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return origin;
   return origin + to_camera * (query.CommittedRayT() + SurfaceOffset(position.w));
 }
+
+#endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_CAMERA_HLSLI_
