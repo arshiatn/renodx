@@ -172,6 +172,17 @@ struct FrameRequest {
   std::array<float, 12> camera = {};  // position, right, up, forward
   float near_plane = 0.f;
   float far_plane = 0.f;
+  uint32_t sync_interval = 0;  // the game's at this present (0: V-Sync off)
+  bool left_click = false;     // the left mouse button went down this frame (Reflex's flash indicator)
+  bool motion = false;         // `bridge.fg_motion` holds this frame's (PrepareOptions::fg_motion)
+};
+
+// A set's optional textures (Prepare; each made only when asked for).
+struct PrepareOptions {
+  bool exposure_texture = false;  // `bridge.dlss_exposure_texture` (Shared::dlss_exposure_texture)
+  bool fg_motion = false;         // `bridge.fg_motion` (Shared::fg_motion), with frame generation
+
+  bool operator==(const PrepareOptions&) const = default;
 };
 
 // An evaluation's optional inputs (each default as before them).
@@ -179,6 +190,7 @@ struct EvaluateOptions {
   uint32_t extra_written = 0;  // bits of RR_EXTRA_*: written for this evaluation (Ray Reconstruction's, FSR's colour before)
   float exposure = 0.f;        // DLSS's for presets J / K (0: its AutoExposure; 1 for a display-referred input)
   float fsr_sharpness = 0.f;   // FSR's RCAS, 0-1 (0: off)
+  bool exposure_texture = false;  // `bridge.dlss_exposure_texture` holds this evaluation's exposure (before `exposure`)
 };
 
 // Ray Reconstruction's settings for a request (its guides are the bridge's textures).
@@ -189,7 +201,16 @@ struct RayReconstruction {
 };
 
 // The requests' kinds (each steady or not on its own).
-enum RequestKind : size_t { EVALUATE, TRACE_SCENE, TRACE_BOUNCE, TRACE_REFLECTIONS, TRACE_DI, PRESENT_FRAME, REQUEST_KINDS };
+enum RequestKind : size_t {
+  EVALUATE,
+  TRACE_SCENE,
+  TRACE_BOUNCE,
+  TRACE_REFLECTIONS,
+  TRACE_DI,
+  PRESENT_FRAME,
+  ASK_RENDER_SIZES,
+  REQUEST_KINDS,
+};
 
 // A set that went (another size, another anti-aliasing) while the game's GPU may still wait on its fence for `value`:
 // its fence for the game's thread alone (RetireFence drops it once there), the fence's shared handle for the recovery.
@@ -305,6 +326,10 @@ struct Bridge {
   // Ray Reconstruction's optional inputs (v25), the bits of `rr_extra` that asked for them.
   std::array<Texture, RR_EXTRA_INPUTS> rr_extra_textures;
   uint32_t rr_extra = 0;
+  // Those of PrepareOptions, as the set has them.
+  Texture dlss_exposure_texture;
+  Texture fg_motion;
+  PrepareOptions options;
   bool reflections = false;
   // The leaves' opacity masks (an RT_ATLAS_SLICES texture array, made with the first ray tracing textures and kept
   // across sizes: shared with the helper again with every set; `rt_atlas_generation` counts the arrays made).
@@ -335,8 +360,9 @@ struct Bridge {
   };
   Opening opening;
   bool open_latch = false;  // RENODX_TW_OPEN_LATCH=1 (read by Start): no opening; every request's answer 20 s, then off
-  // The late answer's history reset, once for the next evaluation and once for the next present (by RequestKind).
-  std::array<bool, REQUEST_KINDS> reset_after_opening = {};
+  // A history reset the next evaluation or present owes (by RequestKind), once: after an opening's late answer, and after
+  // an evaluation the helper failed (the frames it missed are not in the upscaler's history).
+  std::array<bool, REQUEST_KINDS> reset_next = {};
   uint64_t last_open_ms = 0;  // the last opening's time, its request to its late answer (harnesses)
   // R-899's HDR screenshot under way (Screenshot): the swap chain's copy, the query that says the game's GPU made it,
   // whether the helper has it and since when (GetTickCount64).
@@ -881,8 +907,10 @@ struct SharedSet {
   uint64_t rt_reflection = 0;
   uint64_t rt_specular = 0;
   uint64_t rr_hit_distance = 0;
+  uint64_t dlss_exposure_texture = 0;
   uint64_t fg_frame = 0;
   uint64_t fg_hudless = 0;
+  uint64_t fg_motion = 0;
 };
 
 // Handles duplicated into the helper, closed there (their numbers belong to the helper, never to this process).
@@ -935,8 +963,10 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_reflection = set.rt_reflection;
   shared.rt_specular = set.rt_specular;
   shared.rr_hit_distance = set.rr_hit_distance;
+  shared.dlss_exposure_texture = set.dlss_exposure_texture;
   shared.fg_frame = set.fg_frame;
   shared.fg_hudless = set.fg_hudless;
+  shared.fg_motion = set.fg_motion;
   ++shared.generation;
 }
 
@@ -1010,8 +1040,8 @@ inline bool PollOpening(bool set_follows = false) {
     bridge.deferred = bridge.value;
     bridge.steady[kind] = false;
   }
-  bridge.reset_after_opening[EVALUATE] = true;
-  bridge.reset_after_opening[PRESENT_FRAME] = true;
+  bridge.reset_next[EVALUATE] = true;
+  bridge.reset_next[PRESENT_FRAME] = true;
   bridge.last_open_ms = open_ms;
   renodx::utils::log::i(std::format("[Total War] DLAA: the helper opened after {:.1f} s.", static_cast<double>(open_ms) / 1000.0));
   if (owe_empty) {
@@ -1058,6 +1088,8 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_specular = {};
   bridge.rr_hit_distance = {};
   bridge.rr_extra_textures = {};
+  bridge.dlss_exposure_texture = {};
+  bridge.fg_motion = {};
   bridge.fg_frame.Reset();
   bridge.fg_hudless.Reset();
   bridge.fg_frame_rtv.Reset();
@@ -1102,7 +1134,7 @@ inline void Shutdown() {
   bridge.value = 0;
   bridge.answered = false;
   bridge.opening = {};
-  bridge.reset_after_opening = {};
+  bridge.reset_next = {};
   bridge.last_open_ms = 0;
   bridge.answer_ticks = 0;
   bridge.present_answer_ticks = 0;
@@ -1129,10 +1161,11 @@ inline void Shutdown() {
 // with the guides, or FSR's colour before the particles for its reactive mask; made again when any changes); false: not
 // available. `hit_distance_fill` (D-17 F1, R-684; off until P1's G-near or ATN's Q1): with the guides, Ray
 // Reconstruction's specular hit distance is made without the reflections too, and an evaluation without this frame's
-// reflections gets RR_SKY_HIT_DISTANCE everywhere.
+// reflections gets RR_SKY_HIT_DISTANCE everywhere. `options`: the set's other optional textures.
 inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool guides = false, bool ray_tracing = false,
                     DXGI_FORMAT fg_format = DXGI_FORMAT_UNKNOWN, bool reflections = false, uint32_t upscaler = UPSCALER_DLSS,
-                    uint32_t fg_backend = FG_BACKEND_DLSS, uint32_t rr_extra = 0u, bool hit_distance_fill = false) {
+                    uint32_t fg_backend = FG_BACKEND_DLSS, uint32_t rr_extra = 0u, bool hit_distance_fill = false,
+                    PrepareOptions options = {}) {
   // A helper that ended for a fresh one (HELPER_EXIT_RESTART: a GPU reset removed Streamline's devices) is started again
   // as on the first start, once its watcher is done (no wait here; frames go on without the helper until then) and freed
   // what the game's GPU waited for from it (else Shutdown would drop the recovery handles a stuck wait still needs). Any
@@ -1151,6 +1184,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   if (internal::HelperLost()) return false;
   reflections = reflections && ray_tracing;
   hit_distance_fill = hit_distance_fill && guides;
+  options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
   if (!guides) {
     rr_extra &= (upscaler == UPSCALER_FSR) ? (1u << RR_EXTRA_COLOR_BEFORE) : 0u;
   }
@@ -1165,7 +1199,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   if (bridge.device == device && bridge.width == width && bridge.height == height && bridge.guides == guides
       && bridge.ray_tracing == ray_tracing && bridge.fg_format == fg_format && bridge.reflections == reflections && bridge.upscaler == upscaler
       && bridge.fg_backend == fg_backend && bridge.rr_extra == rr_extra && bridge.hit_distance_fill == hit_distance_fill
-      && (!bridge.fence || bridge.fence->GetCompletedValue() != UINT64_MAX)) {
+      && bridge.options == options && (!bridge.fence || bridge.fence->GetCompletedValue() != UINT64_MAX)) {
     return true;
   }
   if (bridge.texture_failures != 0 && bridge.device == device && bridge.texture_failed_size == std::array{width, height}
@@ -1203,6 +1237,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_specular = {};
     bridge.rr_hit_distance = {};
     bridge.rr_extra_textures = {};
+    bridge.dlss_exposure_texture = {};
+    bridge.fg_motion = {};
     bridge.hit_distance_written = false;
     bridge.hit_distance_filled = false;
     bridge.fg_frame.Reset();
@@ -1366,6 +1402,9 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     && (!(reflections || hit_distance_fill)
                         || make(DXGI_FORMAT_R16_FLOAT, &bridge.rr_hit_distance, &shared.rr_hit_distance))
                     && make_extra()
+                    && (!options.exposure_texture
+                        || make(DXGI_FORMAT_R16_FLOAT, &bridge.dlss_exposure_texture, &shared.dlss_exposure_texture, 1, 1))
+                    && (!options.fg_motion || make(DXGI_FORMAT_R16G16_FLOAT, &bridge.fg_motion, &shared.fg_motion))
                     && (fg_format == DXGI_FORMAT_UNKNOWN
                         || (make_frame(&bridge.fg_frame, &shared.fg_frame) && make_frame(&bridge.fg_hudless, &shared.fg_hudless)
                             && SUCCEEDED(device->CreateRenderTargetView(bridge.fg_frame.Get(), nullptr, bridge.fg_frame_rtv.GetAddressOf()))
@@ -1430,6 +1469,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   bridge.hit_distance_fill = hit_distance_fill;
   bridge.upscaler = upscaler;
   bridge.rr_extra = rr_extra;
+  bridge.options = options;
   bridge.fg_backend = fg_backend;
   return true;
 }
@@ -1453,15 +1493,21 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   if (FAILED(context->QueryInterface(IID_PPV_ARGS(context4.GetAddressOf())))) {
     return Fail("DLAA: the game's context has no D3D11.4.");
   }
+  // What an answer says of its kind's next request. The sizes' answer is read here, so their request always waits for it.
+  const auto note_answer = [&](RequestKind answered_kind) {
+    const bool ran = shared.evaluated != 0;
+    bridge.steady[answered_kind] = ran && shared.done_value == shared.value + 1 && answered_kind != ASK_RENDER_SIZES;
+    if (!ran && answered_kind == EVALUATE) bridge.reset_next[EVALUATE] = true;
+  };
   if (bridge.pending) {
     const RequestKind last = bridge.pending_kind;
     // A steady request may still open a device in the helper (a lost or failed scene made again, a stalled one resumed):
     // an opening's time, as Prepare's. Normally the answer is already there.
     if (Answer(20000, false) != Answered::ANSWERED) return false;
-    bridge.steady[last] = shared.evaluated != 0 && shared.done_value == shared.value + 1;
+    note_answer(last);
   }
   if (bridge.deferred != 0 && !Queued(context4->Wait(bridge.fence.Get(), std::exchange(bridge.deferred, 0)))) return false;
-  if (kind != EVALUATE && kind != PRESENT_FRAME) {
+  if (kind >= TRACE_SCENE && kind <= TRACE_DI) {
     if (const BeforeTrace write = before_trace.load(); write != nullptr) write(context);
   }
   // The game's values odd, the helper's even (the recovery signals only a landed odd one's next), also after a fence-less
@@ -1471,6 +1517,7 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   context->Flush();
   shared.value = bridge.value;
   shared.metres_per_unit = bridge.metres_per_unit;
+  shared.render_sizes_request = 0;
   fill(&shared);
   ResetEvent(bridge.done);
   // A kind not asked for in STEADY_GAP_MS may find its device let go in the helper (after 10 s without its requests:
@@ -1484,7 +1531,8 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   // A traced frame: each request among the game's commands (requests with none between them would need one Flush only).
   if (frame_trace::Tracing()) {
     constexpr std::array<std::string_view, REQUEST_KINDS> KIND_NAMES = {"evaluate", "trace scene", "trace bounce",
-                                                                         "trace reflections", "trace DI", "present frame"};
+                                                                         "trace reflections", "trace DI", "present frame",
+                                                                         "render sizes"};
     frame_trace::Mark(std::format("bridge request: {} (value {}, {}), its Signal flushed", KIND_NAMES[kind], bridge.value,
                                   (steady ? "steady: answer read at the next request" : "answer waited for")));
   }
@@ -1511,7 +1559,7 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
     return false;
   }
   if (answered != Answered::ANSWERED) return false;
-  bridge.steady[kind] = shared.evaluated != 0 && shared.done_value == shared.value + 1;
+  note_answer(kind);
   bridge.watchdog.waited.store(bridge.value);
   // Nothing of the helper's to read after a present or without a result: its value is waited for later (`deferred`).
   if (shared.evaluated == 0 || kind == PRESENT_FRAME) {
@@ -1818,7 +1866,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
     shared->output_height = bridge.height;
     shared->jitter_x = jitter_x;
     shared->jitter_y = jitter_y;
-    shared->reset = (std::exchange(bridge.reset_after_opening[EVALUATE], false) || reset) ? 1u : 0u;
+    shared->reset = (std::exchange(bridge.reset_next[EVALUATE], false) || reset) ? 1u : 0u;
     shared->preset = preset;
     shared->ray_reconstruction = (ray_reconstruction != nullptr && bridge.guides) ? 1u : 0u;
     if (shared->ray_reconstruction != 0) {
@@ -1831,6 +1879,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
         (shared->ray_reconstruction != 0 && (bridge.hit_distance_written || fill)) ? 1u : 0u;
     shared->rr_extra_written = options.extra_written & bridge.rr_extra;
     shared->dlss_exposure = options.exposure;
+    shared->dlss_exposure_written = (options.exposure_texture && bridge.options.exposure_texture) ? 1u : 0u;
     shared->fsr_sharpness = options.fsr_sharpness;
   });
   bridge.hit_distance_written = false;
@@ -1868,6 +1917,30 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   return evaluated;
 }
 
+// A request for NGX's render sizes at the set's output size, for `features` (bits 1 << RENDER_SIZES_*): they are known
+// before the first evaluation, so no DLSS feature is made at a size that changes with them, and Ray Reconstruction's
+// before it ever ran. False: no answer yet (asked again next frame).
+inline bool AskRenderSizes(ID3D11DeviceContext* context, uint32_t features) {
+  return internal::Request(context, ASK_RENDER_SIZES, [&](Shared* shared) {
+    shared->fg_request = 0;
+    shared->rt_request = 0;
+    shared->output_width = bridge.width;
+    shared->output_height = bridge.height;
+    shared->render_sizes_request = features;
+  });
+}
+
+// NGX's render sizes of `feature` for the set's output size, by RenderSizesMode (empty: not known yet, AskRenderSizes; a
+// mode's width 0: NGX gives none for it).
+inline std::span<const RenderSizes> NgxRenderSizes(RenderSizesFeature feature) {
+  const Shared* shared = bridge.shared;
+  if (shared == nullptr || bridge.width == 0 || (shared->render_sizes_known & (1u << feature)) == 0
+      || shared->render_sizes_output_width != bridge.width || shared->render_sizes_output_height != bridge.height) {
+    return {};
+  }
+  return shared->render_sizes[feature];
+}
+
 // DLSS could not start on this GPU (no nvngx_dlss.dll, NGX or the driver): the settings run FSR in its place.
 inline bool DlssRefused() {
   return bridge.dlss_refused.load(std::memory_order_relaxed);
@@ -1896,7 +1969,10 @@ inline bool PresentFrame(ID3D11DeviceContext* context, const FrameRequest& reque
     shared->height = request.height;
     shared->jitter_x = request.jitter_x;
     shared->jitter_y = request.jitter_y;
-    shared->reset = (std::exchange(bridge.reset_after_opening[PRESENT_FRAME], false) || request.reset) ? 1u : 0u;
+    shared->reset = (std::exchange(bridge.reset_next[PRESENT_FRAME], false) || request.reset) ? 1u : 0u;
+    shared->fg_sync_interval = std::min(request.sync_interval, 1u);
+    shared->fg_left_click = (request.left_click ? 1u : 0u);
+    shared->fg_motion_written = (request.motion && bridge.options.fg_motion) ? 1u : 0u;
     std::copy_n(request.view_to_clip.begin(), 16, shared->fg_view_to_clip);
     std::copy_n(request.view_projection.begin(), 16, shared->fg_view_projection);
     std::copy_n(request.previous_view_projection.begin(), 16, shared->fg_previous_view_projection);
