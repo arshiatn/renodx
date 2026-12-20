@@ -294,6 +294,9 @@ int wmain(int argc, wchar_t** argv) {
                && 0x36fbb2c + POINTERS.size() == sound_sites[1].address && 15 * 4 * 1024 < sound_guard::NULL_PARTITION_END,
            "sound, F7: the voice-to-bus step's pointers are base + 16-bit frames x 4 x channel");
   }
+  // The rigid part sites' gate reads the open submit's TLS slot, which the init takes (main.cpp).
+  soldier_id::state.submit_slot = TlsAlloc();
+  Expect(soldier_id::state.submit_slot < TLS_MINIMUM_AVAILABLE, "a TLS slot among the thread's own 64");
   for (const Site& site : SITES) {
     std::printf("  site %s %#x\n", LABEL_WORDS[site.label], site.address);
     Expect(CheckSite(site, FOREIGN).refusal == REFUSAL_NONE, "the site's window is the game's");
