@@ -362,8 +362,9 @@ static std::atomic<const void*> verified_get_position = nullptr;
 // Grass Trace (ATN: grass still ends ~100 m with v64's fade patch and every grass slider up): one frame of the scrub
 // (from one ScrubUpdate to the next) into ReShade.log: its cells and bias, every DrawScrub call by its distance (10 m
 // bins, the last 400 m and more) and whether one of its model's LODs takes it, the first models' LOD distances.
-// And, for R-2339 R1 (the detours go in and come out with CALLER_GUARANTEES_QUIESCENCE, on the presenting thread): which
-// threads run the hooked functions, and how often one ran while the presenting thread was inside a Present.
+// And, for half of R-2339 R1 (the detours go in with CALLER_GUARANTEES_QUIESCENCE, on the presenting thread inside its
+// Present): which threads run the hooked functions, and how often one ran while the presenting thread was inside a Present.
+// The other half is open: their removal at the add-on's detach, which this frame of a running game says nothing about.
 enum class TracedHook : uint8_t { DRAW_SCRUB, SCRUB_CELL, UNIT_DISTANCES };
 struct HookThreads {
   uint32_t presenting = 0;  // calls on the presenting thread

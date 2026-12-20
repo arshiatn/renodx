@@ -14,10 +14,10 @@ namespace twattila::nvapi {
 
 // NVIDIA's NVAPI function `id` (nvapi_interface.h): null without NVIDIA's driver or when NvAPI_Initialize fails (the first
 // call loads it, once).
-// [OURS] loaded by hand: the official form is linking NVIDIA's nvapi64.lib / nvapi.lib, a new vendored dependency. Their
-// library loads the driver's DLL from the system's folder too (nvLoadLibraryFromTrustedLocationExW: GetSystemDirectoryW,
-// LoadLibraryExW), never one that lies beside the game. By its whole path: by its name Windows gives one of that name that is
-// loaded already, wherever it lies.
+// [OURS] loaded by hand: the official form is linking NVIDIA's nvapi64.lib / nvapi.lib, a new vendored dependency.
+// [OURS] by its whole path: their library (R620: LoadModule, nvLoadSystemLibraryExW, LoadSystemLibraryInternal) asks by name
+// alone on Windows 8 and later, LoadLibraryExW(name, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32). By name Windows gives a DLL of
+// that name that is loaded already, wherever it lies (test/tw_nvapi_path); this one comes from System32 only (R-2351 (6)).
 inline void* Function(uint32_t id) {
   using Query = void*(__cdecl*)(uint32_t id);
   using Initialize = int(__cdecl*)();

@@ -171,9 +171,9 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
 
 }  // namespace internal
 
-// A grass draw: the fade at cb8 for it, unbound after it. Nothing else is there at a grass draw: none of the game's shaders,
-// nor of the mods' that use Thrones of Britannia's, declares a cb8 (all 3352 + 4247, every stage), and the add-on's own cb8
-// draws (particle_history.hpp, particle_layer.hpp) put back what they found.
+// A grass draw: the fade at cb8 for it, unbound after it. Nothing else is there at a grass draw: none of Attila's 3352
+// shaders, the TDD mod's 895 more nor the 2554 of Thrones of Britannia's dump (its DLC packs are not counted) declares a cb8,
+// in any stage, and the add-on's own cb8 draws (particle_history.hpp, particle_layer.hpp) put back what they found.
 constexpr auto OnGrassDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   using Arguments = typename Context::ArgumentType;
   if constexpr (!std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>

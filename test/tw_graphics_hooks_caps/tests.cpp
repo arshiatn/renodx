@@ -74,6 +74,7 @@ struct Model {
 static void* __fastcall DrawTree(uint8_t*, void*, uint32_t, const float*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) { return nullptr; }
 static std::array<float, 17> unit_distances = {};
 static float* __fastcall UnitDistances(void*, void*, float*, uint32_t, uint32_t, uint32_t, uint32_t) { return unit_distances.data(); }
+static void __fastcall DrawScrub(uint8_t*, void*, uint32_t, const float*, uint32_t, const uint8_t*, uint32_t) {}
 static void __fastcall ScrubUpdate(uint8_t*, void*) {}
 static void __fastcall ScrubCell(uint8_t*, void*, const uint8_t*, const float*, internal::CellEntry, float, uint32_t) {}
 
@@ -90,6 +91,7 @@ int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   internal::original_draw_tree = &DrawTree;
   internal::original_unit_distances = &UnitDistances;
+  internal::original_draw_scrub = &DrawScrub;
   internal::original_scrub_update = &ScrubUpdate;
   internal::original_scrub_cell = &ScrubCell;
   internal::hooks.emplace_back(reinterpret_cast<void**>(&original_hooked), reinterpret_cast<void*>(&OnHooked), renodx::utils::detour::ThreadPolicy::CALLER_GUARANTEES_QUIESCENCE);
@@ -127,17 +129,22 @@ int main() {
   std::array<uint8_t, 0x120> scrub = {};
   const auto units = [] { internal::OnUnitDistances(nullptr, nullptr, nullptr, 0, 0, 0, 0); };
   const auto update = [&scrub] { internal::OnScrubUpdate(scrub.data(), nullptr); };
+  const auto draw_scrub = [&manager] { internal::OnDrawScrub(manager.data(), nullptr, UINT32_MAX, nullptr, 0, nullptr, 0); };  // no such model
   units();  // not tracing: not counted
+  draw_scrub();
   hooks::TraceGrass();
   update();
   units();
   units();
+  draw_scrub();
   std::thread([&] {
     units();
     internal::OnScrubCell(scrub.data(), nullptr, nullptr, nullptr, {}, 1.f, 0);
+    draw_scrub();
     loss::presenting = true;
     units();
     units();
+    draw_scrub();
     loss::presenting = false;
   }).join();
   loss::presenting = true;
@@ -146,7 +153,7 @@ int main() {
   update();
   units();
   update();
-  EXPECT(Lines("Hook threads (calls on the presenting thread / on others / on others during a Present): DrawScrub 0 / 0 / 0, cells 0 / 1 / 0, units 3 / 3 / 2") == 1);
+  EXPECT(Lines("Hook threads (calls on the presenting thread / on others / on others during a Present): DrawScrub 1 / 2 / 1, cells 0 / 1 / 0, units 3 / 3 / 2") == 1);
   EXPECT(Lines("Hook threads") == 1);
   std::printf("3. Grass Trace: the calls by thread, one line a trace\n");
 #endif

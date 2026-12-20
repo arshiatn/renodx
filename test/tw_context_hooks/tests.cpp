@@ -510,8 +510,11 @@ int main() {
   records.clear();
   context->PSSetConstantBuffers(2, 1, cb.GetAddressOf());
   CHECK(records.size() == 1);
+  // The list let go before the bodies come out (the add-on's detach): nobody knows, not "0 alive".
+  loss::devices.clear();
   hooks::Uninstall();
   CHECK(removed());
+  CHECK(Logged(std::format("17 bodies let go on thread {} (the hooks' own: {}), D3D11 devices alive: unknown.", GetCurrentThreadId(), GetCurrentThreadId()).c_str()));
   for (size_t body = 0; body < bodies.size(); ++body) CHECK(table[hooks::internal::BODY_SLOTS[body]] == bodies[body]);
   std::printf("8. Uninstall: the bodies' first 16 bytes back, trampolines = bodies, the module let go, nothing recorded; again after a reinstall\n");
   std::printf("PASS\n");
