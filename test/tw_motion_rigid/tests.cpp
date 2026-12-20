@@ -1074,7 +1074,7 @@ static void TestFar() {
       }
     }
   }
-  const std::string drawn_return = "  return float4(now.xy + (now.xy * ((previous.w - current.w) / now.w) + moved * w), now.z + (previous.z - current.z), w);";
+  const std::string drawn_return = "  return float4(now.xy * (w / now.w) + moved * w, now.z + (previous.z - current.z), w);";
   // The movers' control: the eye's difference added to the game's `now` in clip space (MotionBefore before 12-20 18:x).
   Host in_clip = MakeHost(RIGID_SM3, true, true, {{drawn_return, "  precise const float4 apart = previous - current;\n  return now + float4(apart.xy * scale, apart.zw);"}});
   for (const bool camera_moves : {false, true}) {

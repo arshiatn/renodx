@@ -319,7 +319,7 @@ float4 MotionBefore(float4 now, float2 scale, float4 from_eye, float4 previous_f
   precise const float4 current = MotionClip(motion_current, from_eye);
   precise const float w = now.w + (previous.w - current.w);
   precise const float2 moved = (previous.xy / previous.w - current.xy / current.w) * scale;
-  return float4(now.xy + (now.xy * ((previous.w - current.w) / now.w) + moved * w), now.z + (previous.z - current.z), w);
+  return float4(now.xy * (w / now.w) + moved * w, now.z + (previous.z - current.z), w);
 }
 
 void MotionSetKnown(bool known)
