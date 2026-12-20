@@ -29,7 +29,8 @@
 // 7. The AO pass's history (d_ao_noise.md 3.6, B3's resets, B4's answers): the kind it binds at b11 each present: the
 //    cameras known (KNOWN, with or without jitter), none without jitter (GAME: b0 and the kept b10), none under jitter
 //    (NONE); NONE at the first frame and after a gap, Temporal Smoothing or Ray Reconstruction at Full toggled, another
-//    render size or AO scale, a camera cut; another view's draw has none and keeps the main view's; a view that does not
+//    render size or AO scale, a camera cut; another view's draw, after the main view's or before it, has none and keeps the
+//    main view's; a view that does not
 //    start at texel 0 gets the game's AO. The histories R16G16_FLOAT. V16: two cameras 1 km from the map's origin uploaded
 //    through JitterCamera and noted: its rows are the noted camera's with the jitter added in float32, bit for bit; b11
 //    holds the rows from this frame's eye (RowsFromEye's of both frames' rows, the inverse of the uploaded rows, the last
@@ -702,8 +703,9 @@ void TestHistory(mock::CommandList* cmd_list) {
     bool cut = false;
     bool drawn = true;   // the game draws its AO this frame
     std::array<UINT, 2> render = {0u, 0u};
-    bool other_view = false;  // a second draw after the main view's, from another view
-    float corner = 0.f;       // the view's TopLeftX
+    bool other_view = false;   // a second draw after the main view's, from another view
+    bool other_first = false;  // a draw from another view before the main view's
+    float corner = 0.f;        // the view's TopLeftX
   };
   // One present and its AO draw(s): the kind bound at the last draw (none: the game's AO; NONE where nothing was drawn) and
   // what b11 held then.
@@ -721,8 +723,13 @@ void TestHistory(mock::CommandList* cmd_list) {
     twattila::frame_history::render_height = wanted.render[1];
     twattila::frame_history::tonemapped = false;
     std::optional<Kind> kind = Kind::NONE;
-    for (const bool other : {false, true}) {
-      if (!wanted.drawn || (other && !wanted.other_view)) continue;
+    std::vector<bool> draws;  // in order, each true for another view's
+    if (wanted.drawn) {
+      if (wanted.other_first) draws.push_back(true);
+      draws.push_back(false);
+      if (wanted.other_view) draws.push_back(true);
+    }
+    for (const bool other : draws) {
       twattila::frame_history::tonemapped = other;
       context->OMSetRenderTargets(1, target.rtv.GetAddressOf(), nullptr);
       // The 3D view's size below 100 % (MainViewport: the main view's viewport is it).
@@ -770,6 +777,8 @@ void TestHistory(mock::CommandList* cmd_list) {
       {{.cut = true}, Kind::NONE, "a camera cut (and Full again)"},
       {{}, Kind::KNOWN, "then"},
       {{.other_view = true}, Kind::NONE, "another view's draw after the main one's"},
+      {{}, Kind::KNOWN, "the main view after it"},
+      {{.other_first = true}, Kind::KNOWN, "another view's draw before the main one's: the main view's history"},
       {{}, Kind::KNOWN, "the main view after it"},
       {{.known = false}, Kind::GAME, "no cameras, no jitter: b0 and b10"},
       {{.known = false}, Kind::GAME, "then"},

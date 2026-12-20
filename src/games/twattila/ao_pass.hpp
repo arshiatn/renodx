@@ -158,6 +158,7 @@ struct Runtime {
   bool sky = false;
   uint64_t frame = 0;
   uint64_t sky_frame = 0;  // objects.sky_lighting's
+  // The main view's last AO draw (another view's, drawn before it in a frame, leaves its history step to it).
   uint64_t drawn_frame = UINT64_MAX;
   uint64_t resolved_frame = UINT64_MAX;  // the last resolve's (Temporal Smoothing)
   std::array<UINT, 2> resolved_size = {};  // the 3D image's in the game's target then (below it under DLSS)
@@ -701,9 +702,9 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
       native->PSSetShaderResources(internal::INPUT_SLOT, 1, &current);
       native->PSSetShader(upsample.Get(), nullptr, 0);
     }
-    runtime.drawn_frame = runtime.frame;
     runtime.keep_camera = history_step;
     if (main_view) {
+      runtime.drawn_frame = runtime.frame;
       runtime.ours_frame = runtime.frame;
       runtime.ao_target = target_resource;
       runtime.ao_view = view_pixels;
