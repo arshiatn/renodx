@@ -29,6 +29,7 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <format>
 #include <string>
 #include <thread>
 #include <vector>
@@ -499,14 +500,21 @@ int main() {
     context->ClearState();
     return records.empty();
   };
+  CHECK(hooks::HookedThread() == GetCurrentThreadId());
   hooks::Uninstall();
-  CHECK(removed());
+  CHECK(removed() && hooks::HookedThread() == 0);
+  // Its line for R-2339 R2: the devices device_loss knows as the bodies come out.
+  CHECK(Logged(std::format("17 bodies let go on thread {} (the hooks' own: {}), D3D11 devices alive: {}.", GetCurrentThreadId(),
+                           GetCurrentThreadId(), loss::devices.size()).c_str()));
   CHECK(hooks::Install(context.Get(), Observe, true) && records.size() == 7);
   records.clear();
   context->PSSetConstantBuffers(2, 1, cb.GetAddressOf());
   CHECK(records.size() == 1);
+  // The list let go before the bodies come out (the add-on's detach): nobody knows, not "0 alive".
+  loss::devices.clear();
   hooks::Uninstall();
   CHECK(removed());
+  CHECK(Logged(std::format("17 bodies let go on thread {} (the hooks' own: {}), D3D11 devices alive: unknown.", GetCurrentThreadId(), GetCurrentThreadId()).c_str()));
   for (size_t body = 0; body < bodies.size(); ++body) CHECK(table[hooks::internal::BODY_SLOTS[body]] == bodies[body]);
   std::printf("8. Uninstall: the bodies' first 16 bytes back, trampolines = bodies, the module let go, nothing recorded; again after a reinstall\n");
   std::printf("PASS\n");

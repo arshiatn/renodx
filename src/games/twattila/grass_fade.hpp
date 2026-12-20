@@ -10,9 +10,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstdint>
+#include <format>
 #include <mutex>
+#include <shared_mutex>
 #include <span>
 #include <sstream>
 #include <type_traits>
@@ -25,6 +28,7 @@
 #include "../../utils/directx.hpp"
 #include "../../utils/format.hpp"
 #include "../../utils/hash.hpp"
+#include "../../utils/log.hpp"
 #include "../../utils/pipeline.hpp"
 #include "./dxbc.hpp"
 #include "./view_share.hpp"
@@ -57,15 +61,16 @@ constexpr UINT SLOT = 8;
 
 namespace internal {
 
+// Grass Height Distance (1: the game's 100 m fade and pre-pass cut), read at every grass draw without the lock.
+static std::atomic<float> height_distance = 1.f;
+
 struct Runtime {
-  std::mutex mutex;
+  std::shared_mutex mutex;
   std::span<const uint32_t> hashes = HASHES;  // the game's (Install), set before it creates its shaders
-  float height_distance = 1.f;  // Grass Height Distance (1: the game's 100 m fade and pre-pass cut)
   std::unordered_map<uint32_t, std::vector<uint8_t>> patched;  // by the game's hash (kept: it may create them again)
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11Buffer> buffer;
   float uploaded = -1.f;
-  ComPtr<ID3D11Buffer> game_buffer;  // the draw's own at SLOT, put back after it
 };
 
 static Runtime runtime;
@@ -73,14 +78,14 @@ static Runtime runtime;
 // The fade's mul (its 0.01 the second source, a min next) followed by mad rA.c, rA.c, cb8[0].x, rA.c; the pre-pass's
 // immediate distances added to cb8[0].yz in a new temp the lt reads instead; cb8 declared. Empty: not such a shader.
 inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool prefill) {
-  constexpr uint32_t OP_ADD = 0, OP_LT = 49, OP_MAD = 50, OP_MIN = 51, OP_MUL = 56, OP_DCL_TEMPS = 104;
+  using dxbc::OP_ADD, dxbc::OP_LT, dxbc::OP_MAD, dxbc::OP_MIN, dxbc::OP_MUL, dxbc::OP_DCL_TEMPS;
   constexpr uint32_t SATURATE = 1u << 13;
   constexpr uint32_t IMMEDIATE_SCALAR = 0x00004001, HUNDREDTH = 0x3C23D70A;
   constexpr uint32_t IMMEDIATE_VECTOR = 0x00004002, HUNDRED = 0x42C80000, FIFTY = 0x42480000;
-  // cb#[#].x (select-1, 2D immediate index), cb#[#].yzyy (swizzle) and dcl_constantbuffer cb#[1], immediateIndexed.
+  // cb#[#].x (select-1, 2D immediate index) and cb#[#].yzyy (swizzle).
   constexpr uint32_t CONSTANT_X = 2u | (2u << 2) | (8u << 12) | (2u << 20);
   constexpr uint32_t CONSTANT_YZYY = 2u | (1u << 2) | (0x59u << 4) | (8u << 12) | (2u << 20);
-  constexpr std::array<uint32_t, 4> DECLARATION = {0x04000059, 0x00208E46, SLOT, 1};
+  constexpr std::array<uint32_t, 4> DECLARATION = dxbc::ConstantBufferDeclaration(SLOT, 1);
   // r#.xy (mask, 1D immediate index) and r#.xyxx (swizzle).
   constexpr uint32_t TEMP_XY = 2u | (0x3u << 4) | (1u << 20);
   constexpr uint32_t TEMP_XYXX = 2u | (1u << 2) | (0x04u << 4) | (1u << 20);
@@ -166,13 +171,18 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
 
 }  // namespace internal
 
-// A grass draw: the fade at cb8 for it, the draw's own put back after it.
+// A grass draw: the fade at cb8 for it, unbound after it. Nothing else is there at a grass draw: none of Attila's 3352
+// shaders, the TDD mod's 895 more nor the 2554 of Thrones of Britannia's dump (its DLC packs are not counted) declares a cb8,
+// in any stage, and the add-on's own cb8 draws (particle_history.hpp, particle_layer.hpp) put back what they found.
 constexpr auto OnGrassDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   using Arguments = typename Context::ArgumentType;
   if constexpr (!std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
                 && !std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
     return {};
   } else {
+    // The game's 100 m: the patched shaders read the unbound cb8 as 0, its own values.
+    const float distance = internal::height_distance.load(std::memory_order_relaxed);
+    if (distance == 1.f) return {};
     if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
     auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&native);
@@ -186,32 +196,32 @@ constexpr auto OnGrassDraw = []<typename Context>(Context& command) -> renodx::u
       runtime.buffer.Reset();
       runtime.uploaded = -1.f;
       const D3D11_BUFFER_DESC desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-      device->CreateBuffer(&desc, nullptr, runtime.buffer.GetAddressOf());
+      // Tried once a device.
+      if (const HRESULT result = device->CreateBuffer(&desc, nullptr, runtime.buffer.GetAddressOf()); FAILED(result)) {
+        renodx::utils::log::e(std::format("[Total War] Grass fade: its constant buffer could not be made (0x{:08X}): the grass fades at the game's 100 m whatever Grass Height Distance says.",
+                                          static_cast<uint32_t>(result)));
+      }
     }
     if (!runtime.buffer) return {};
-    if (runtime.uploaded != runtime.height_distance) {
-      const float distance = runtime.height_distance;
+    if (runtime.uploaded != distance) {
       const std::array<float, 4> value = {(1.f / distance) - 1.f, 100.f * (distance - 1.f), 50.f * (distance - 1.f), 0.f};
       native->UpdateSubresource(runtime.buffer.Get(), 0, nullptr, value.data(), 0, 0);
       runtime.uploaded = distance;
     }
-    native->PSGetConstantBuffers(SLOT, 1, runtime.game_buffer.ReleaseAndGetAddressOf());
     native->PSSetConstantBuffers(SLOT, 1, runtime.buffer.GetAddressOf());
     return {.post_callback = [](Context& post, const void*) {
       auto* post_native = reinterpret_cast<ID3D11DeviceContext*>(post.cmd_list->get_native());
       renodx::utils::directx::TryNativeFromReShadeProxy(&post_native);
       if (post_native == nullptr) return;
-      const std::unique_lock post_lock(internal::runtime.mutex);
-      post_native->PSSetConstantBuffers(SLOT, 1, internal::runtime.game_buffer.GetAddressOf());
-      internal::runtime.game_buffer.Reset();
+      ID3D11Buffer* none = nullptr;
+      post_native->PSSetConstantBuffers(SLOT, 1, &none);
     }};
   }
 };
 
 // Every present: Grass Height Distance (1: the game's 100 m).
 inline void Update(float height_distance) {
-  const std::unique_lock lock(internal::runtime.mutex);
-  internal::runtime.height_distance = std::max(height_distance, 0.009998622f);
+  internal::height_distance.store(std::max(height_distance, 0.009998622f), std::memory_order_relaxed);
 }
 
 // Before the game creates its shaders: its grass pixel shaders with the fade (default Attila's).

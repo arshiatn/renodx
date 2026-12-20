@@ -4,15 +4,20 @@
 // frame thread's, anywhere, for the stall line), which it leaves alone (software codes, other threads' faults outside its
 // code), that it always lets the search go on, and that the top-level filter says an unhandled one once and passes it on.
 #include <windows.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <csignal>
 #include <cstdio>
+#include <cstring>
 #include <format>
 #include <mutex>
 #include <regex>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 #include "src/games/twattila/device_loss.hpp"
 
@@ -25,9 +30,23 @@ extern "C" __declspec(dllexport) const char* const NAME = "tw_fault_watch";
 
 static std::mutex log_mutex;
 static std::vector<std::string> log_lines;
+// Case 6b: the first fault's line waits here, unread, until a second thread's fault has made its own.
+static std::atomic_bool hold_first_fault = false;
+static std::atomic_uint32_t held_faults = 0;
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
+  if (hold_first_fault && std::strstr(message, "Fault (first chance)") != nullptr && ++held_faults == 1) {
+    for (int wait = 0; wait < 5000 && held_faults < 2; ++wait) Sleep(1);
+  }
   const std::unique_lock lock(log_mutex);
   log_lines.emplace_back(message);
+}
+// ReShade's events as Install and Uninstall register and unregister them.
+static std::vector<std::pair<reshade::addon_event, void*>> registered_events;
+extern "C" __declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event event, void* callback) {
+  registered_events.emplace_back(event, callback);
+}
+extern "C" __declspec(dllexport) void ReShadeUnregisterEvent(reshade::addon_event event, void* callback) {
+  std::erase(registered_events, std::pair(event, callback));
 }
 // Install reads [Total War] StallDump: not set.
 extern "C" __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) {
@@ -91,9 +110,14 @@ static void CatchThrown() {
   } __except (KeepRecord(GetExceptionInformation())) {
   }
 }
+// A Present that came back without a lost device, as ReShade raises its events.
+static void PresentFrame() {
+  loss::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+  loss::OnFinishPresent(nullptr, nullptr);
+}
 // A game's frame thread that presents, faults in this image, and whose handler works for a while (a crash reporter).
 static DWORD WINAPI FaultingFrameThread(void*) {
-  loss::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+  PresentFrame();
   __try {
     WriteTo(nullptr);
   } __except (Sleep(3000), EXCEPTION_EXECUTE_HANDLER) {
@@ -102,7 +126,7 @@ static DWORD WINAPI FaultingFrameThread(void*) {
 }
 // A frame thread that presents, faults, handles it at once and then waits.
 static DWORD WINAPI HandledFrameThread(void*) {
-  loss::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+  PresentFrame();
   __try {
     WriteTo(nullptr);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -112,7 +136,7 @@ static DWORD WINAPI HandledFrameThread(void*) {
 }
 // A frame thread that presents and then waits.
 static DWORD WINAPI WaitingFrameThread(void*) {
-  loss::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+  PresentFrame();
   Sleep(1500);
   return 0;
 }
@@ -129,6 +153,9 @@ int main() {
 
   loss::Install();
   CHECK(loss::fault_handler != nullptr && !loss::unhandled_filter_set);
+  // A frame is counted at finish_present, the rest of a present is asked before it (test/tw_device_loss, 3e).
+  CHECK(std::ranges::count(registered_events, std::pair(reshade::addon_event::present, reinterpret_cast<void*>(&loss::OnPresent))) == 1);
+  CHECK(std::ranges::count(registered_events, std::pair(reshade::addon_event::finish_present, reinterpret_cast<void*>(&loss::OnFinishPresent))) == 1);
   CHECK(loss::own_image_begin == reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) && loss::own_image_end > loss::own_image_begin);
   CHECK(exe == loss::own_image_name.data());
   const uintptr_t inside = loss::own_image_begin + 0x1000;
@@ -275,6 +302,26 @@ int main() {
   CHECK(Logged("The frame thread is handling an exception") == handling_lines);
   CHECK(WaitForSingleObject(waiting_thread, 10000) == WAIT_OBJECT_0);
   CloseHandle(waiting_thread);
+  // A frame thread that cannot be stopped (its suspend count is full: a debugger's, a crash reporter's): the line says so,
+  // and the count stays as the others left it.
+  DWORD stopped_thread_id = 0;
+  const HANDLE stopped_thread = CreateThread(nullptr, 0, WaitingFrameThread, nullptr, 0, &stopped_thread_id);
+  CHECK(stopped_thread != nullptr);
+  Sleep(200);
+  CHECK(loss::present_thread == stopped_thread_id);
+  for (DWORD count = 0; count < MAXIMUM_SUSPEND_COUNT; ++count) CHECK(SuspendThread(stopped_thread) == count);
+  loss::LogStall(8000, false);
+  const DWORD suspend_count = ResumeThread(stopped_thread);
+  for (DWORD count = 1; count < suspend_count; ++count) ResumeThread(stopped_thread);
+  CHECK(suspend_count == MAXIMUM_SUSPEND_COUNT);
+  CHECK(Logged("No frame for 8 s") == 1 && LineWith("No frame for 8 s").ends_with(std::format("; the frame thread's place could not be read (error {}).", ERROR_SIGNAL_REFUSED)));
+  std::printf("%s\n", LineWith("No frame for 8 s").c_str());
+  CHECK(WaitForSingleObject(stopped_thread, 10000) == WAIT_OBJECT_0);
+  CloseHandle(stopped_thread);
+  // A frame thread that has ended: the same line, not none.
+  loss::LogStall(9000, false);
+  CHECK(Logged("No frame for 9 s") == 1 && LineWith("No frame for 9 s").find("; the frame thread's place could not be read (error ") != std::string::npos);
+  std::printf("%s\n", LineWith("No frame for 9 s").c_str());
 
   // 5. A page of the add-on's code outside its image: named like the image (fault line, places); 4 places.
   loss::present_thread = 0;
@@ -310,6 +357,25 @@ int main() {
   CHECK(Filter(EXCEPTION_INT_OVERFLOW, inside + 0x30) == EXCEPTION_CONTINUE_SEARCH);
   CHECK(Filter(EXCEPTION_FLT_INVALID_OPERATION, inside + 0x10) == EXCEPTION_CONTINUE_SEARCH);
   CHECK(Logged("Fault (first chance)") == 4);
+  // 6b. Two threads that fault at once: each line names its own place and thread.
+  for (std::atomic<uintptr_t>& place : loss::said_fault_places) place = 0;
+  hold_first_fault = true;
+  std::array<DWORD, 2> fault_threads = {};
+  std::thread first_fault([&fault_threads, inside] {
+    fault_threads[0] = GetCurrentThreadId();
+    Filter(EXCEPTION_ILLEGAL_INSTRUCTION, inside + 0x100);
+  });
+  for (int wait = 0; wait < 5000 && held_faults < 1; ++wait) Sleep(1);
+  std::thread second_fault([&fault_threads, inside] {
+    fault_threads[1] = GetCurrentThreadId();
+    Filter(EXCEPTION_ILLEGAL_INSTRUCTION, inside + 0x200);
+  });
+  first_fault.join();
+  second_fault.join();
+  hold_first_fault = false;
+  CHECK(held_faults == 2);
+  CHECK(Logged(std::format("Fault (first chance) 0xC000001D at {}+0x1100 (thread {}, another thread).", exe, fault_threads[0])) == 1);
+  CHECK(Logged(std::format("Fault (first chance) 0xC000001D at {}+0x1200 (thread {}, another thread).", exe, fault_threads[1])) == 1);
 
   // 7. A stack overflow in the add-on's code, then an unhandled one anywhere: nothing on the overflowed stack, the frame
   // watch says each from its own; the unhandled one goes on to the game's filter. Without a watch the overflowed thread
@@ -322,7 +388,7 @@ int main() {
   loss::watch_thread = CreateThread(nullptr, 0, loss::WatchLoop, loss::watch_stop, 0, nullptr);
   CHECK(loss::watch_thread != nullptr);
   Sleep(1500);
-  CHECK(loss::watch_running && Logged(std::format("Stack overflow at {}+0x1040 (thread {}, another thread; first chance, in the add-on's code).", exe, main_thread)) == 1);
+  CHECK(loss::watches_running == 1 && Logged(std::format("Stack overflow at {}+0x1040 (thread {}, another thread; first chance, in the add-on's code).", exe, main_thread)) == 1);
   start_tick = GetTickCount64();
   CHECK(Filter(EXCEPTION_STACK_OVERFLOW, inside + 0x50) == EXCEPTION_CONTINUE_SEARCH);
   CHECK(Logged(std::format("Stack overflow at {}+0x1050", exe)) == 1 && GetTickCount64() - start_tick < 400);
@@ -368,6 +434,7 @@ int main() {
 
   // 10. Uninstall: the handlers go and the game's filter is on top again.
   loss::Uninstall();
+  CHECK(registered_events.empty());
   CHECK(loss::fault_handler == nullptr && !loss::unhandled_filter_set);
   CHECK(std::signal(SIGABRT, SIG_DFL) == SIG_DFL);
   CHECK(SetUnhandledExceptionFilter(GameFilter) == GameFilter);
@@ -384,6 +451,43 @@ int main() {
   loss::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
   CHECK(SetUnhandledExceptionFilter(GameFilter) == LaterFilter);
   loss::Uninstall();
+  CHECK(loss::watches_running == 0 && loss::overflow_kept == nullptr && loss::overflow_logged == nullptr);
+
+  // 11. A watch StopWatch could not wait for (here it waits for the devices' lock) and the kept image attached again: the old
+  // watch's events stay the ones in use, and once it ends the new watch still says an overflow at once.
+  loss::Install();
+  std::atomic_bool holding = false;
+  std::atomic_bool let_go = false;
+  std::thread holder([&holding, &let_go] {
+    const std::unique_lock lock(loss::devices_mutex);
+    holding = true;
+    while (!let_go) Sleep(1);
+  });
+  while (!holding) Sleep(1);
+  const auto start_watch = [] {
+    loss::watch_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    loss::watch_thread = CreateThread(nullptr, 0, loss::WatchLoop, loss::watch_stop, 0, nullptr);
+    return loss::watch_thread != nullptr;
+  };
+  CHECK(start_watch());
+  const HANDLE old_watch = loss::watch_thread;
+  Sleep(1500);
+  const HANDLE kept = loss::overflow_kept;
+  const HANDLE logged = loss::overflow_logged;
+  loss::Uninstall();
+  CHECK(loss::watch_thread == nullptr && loss::overflow_kept == kept && loss::overflow_logged == logged);
+  loss::Install();
+  CHECK(loss::overflow_kept == kept && loss::overflow_logged == logged);
+  CHECK(start_watch());
+  let_go = true;
+  holder.join();
+  CHECK(WaitForSingleObject(old_watch, 10000) == WAIT_OBJECT_0);
+  CHECK(loss::watches_running == 1);
+  start_tick = GetTickCount64();
+  CHECK(Filter(EXCEPTION_STACK_OVERFLOW, inside + 0x60) == EXCEPTION_CONTINUE_SEARCH);
+  CHECK(Logged(std::format("Stack overflow at {}+0x1060", exe)) == 1 && GetTickCount64() - start_tick < 400);
+  loss::Uninstall();
+  CHECK(loss::watches_running == 0 && loss::overflow_kept == nullptr && loss::overflow_logged == nullptr);
   std::printf("PASS\n");
   return 0;
 }

@@ -53,8 +53,9 @@
 // Nothing here changes a frame without a removed device.
 namespace twattila::device_loss {
 
-// A test shortens it.
-static uint64_t no_frame_limit_ms = 90000;
+// No frame this long after a lost device, the game's window in front or not answering: one error line. The game is left
+// running: the player can close it, and a game that is writing its crash report can finish. A test shortens it.
+static uint64_t no_frame_log_ms = 90000;
 // A frame that does not come is sampled at 20, 40 and 60 s: one sample cannot tell a hang from a long job, nor whether
 // the frame thread ever left the code it was first seen in.
 static uint64_t stall_log_ms = 20000;  // a test shortens it
@@ -73,13 +74,14 @@ constexpr size_t STALL_DUMP_BYTES = 8 * 1024 * 1024;
 #endif
 static bool stall_dump_always = false;
 // Set in the process's environment at a lost device: the image that comes with the game's next device (Attila's order)
-// is another one.
+// is another one. "1" until a frame comes after the loss, then "2".
 constexpr const wchar_t* DEVICE_LOST_MARK = L"RENODX_TW_DEVICE_LOST";
 constexpr DWORD WATCH_POLL_MS = 1000;
 constexpr DWORD WATCH_STOP_MS = 2000;
 
-// Not owned: from init_device to destroy_device. A single-threaded device (Attila, Rome II, Thrones, Shogun 2) is only
-// asked on the thread that presents.
+// Not owned: from init_device to destroy_device. A single-threaded device (Attila, Rome II, Thrones, Shogun 2) is never
+// asked by the frame watch: only where the game itself is on it, as it presents or inside its own CreateSwapChain,
+// ResizeBuffers or last Release (BeforeSwapchainMod, OnDestroyDevice).
 struct TrackedDevice {
   ID3D11Device* device = nullptr;
   bool single_threaded = false;
@@ -89,6 +91,7 @@ static std::shared_mutex devices_mutex;
 static std::vector<TrackedDevice> devices;
 static std::vector<ID3D11Device*> removed_logged;  // under devices_mutex
 static std::atomic_bool removal_check_wanted = false;
+static std::atomic_bool presenting = false;  // from the present event to its finish_present (a lost device's Present has none)
 static std::atomic_bool presented = false;
 static std::atomic_bool awaiting_frame = false;  // a device was lost and no frame has come since
 static bool after_loss = false;
@@ -109,7 +112,8 @@ static bool release_flip_chains_before_recreate = false;
 static HWND released_flip_window = nullptr;           // destroy / create swap chain on the game's thread
 static ID3D11Device* released_flip_device = nullptr;  // not owned: cleared at its destroy_device
 static std::atomic<HWND> game_window = nullptr;
-static std::atomic_uint64_t last_present_tick = 0;
+static std::atomic_uint64_t last_present_tick = 0;   // the last frame's
+static std::atomic_uint64_t first_present_tick = 0;  // the first present's start: the stall clock until a frame came
 static std::atomic_uint32_t present_thread = 0;
 static HANDLE watch_thread = nullptr;
 static HANDLE watch_stop = nullptr;  // that thread's own: a watch that could not be waited for keeps its event
@@ -121,9 +125,11 @@ static HANDLE watch_stop = nullptr;  // that thread's own: a watch that could no
 // are not logged as they come. The tick is stored last. An exception nothing handled reaches OnUnhandled, the process's
 // top-level filter from the first present on, which says so once and passes it on to the game's.
 static void* fault_handler = nullptr;
-static std::array<std::atomic<uintptr_t>, 4> said_fault_places = {};
-// The lines' text: the handlers allocate nothing and keep their stacks small.
-static std::array<char, 512> fault_line = {};
+constexpr size_t FAULT_PLACES = 4;
+static std::array<std::atomic<uintptr_t>, FAULT_PLACES> said_fault_places = {};
+// The lines' text: the handlers allocate nothing and keep their stacks small. Each place has its own: threads can fault at
+// once.
+static std::array<std::array<char, 512>, FAULT_PLACES> fault_lines = {};
 static std::array<char, 512> unhandled_line = {};
 static std::array<wchar_t, MAX_PATH> unhandled_module_path = {};  // GetModuleFileNameW: no heap (the A form takes its lock)
 static std::array<char, MAX_PATH> unhandled_module = {};
@@ -143,9 +149,10 @@ static std::atomic_uint32_t overflow_thread = 0;
 static std::atomic_bool overflow_unhandled = false;
 static std::atomic_uint32_t overflow_count = 0;
 static uint32_t overflow_said = 0;  // the frame watch's
-static HANDLE overflow_kept = nullptr;  // auto-reset events, made by Install
+static HANDLE overflow_kept = nullptr;  // auto-reset events, made by Install unless a watch that still runs kept them
 static HANDLE overflow_logged = nullptr;
-static std::atomic_bool watch_running = false;
+// Two while a watch StopWatch could not wait for still ends beside the next one (a kept image attached again).
+static std::atomic_uint32_t watches_running = 0;
 static void(__cdecl* previous_abort_handler)(int) = SIG_DFL;
 
 static void KeepOverflow(uintptr_t address, bool unhandled) {
@@ -153,7 +160,7 @@ static void KeepOverflow(uintptr_t address, bool unhandled) {
   overflow_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
   overflow_unhandled.store(unhandled, std::memory_order_relaxed);
   overflow_count.fetch_add(1, std::memory_order_release);
-  if (!watch_running.load(std::memory_order_acquire) || overflow_kept == nullptr || overflow_logged == nullptr) return;
+  if (watches_running.load(std::memory_order_acquire) == 0 || overflow_kept == nullptr || overflow_logged == nullptr) return;
   ResetEvent(overflow_logged);
   SetEvent(overflow_kept);
   WaitForSingleObject(overflow_logged, 500);
@@ -251,19 +258,16 @@ static LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
     KeepOverflow(address, false);
     return EXCEPTION_CONTINUE_SEARCH;
   }
-  // A place already said, or 4 said: nothing more.
-  bool claimed = false;
-  for (std::atomic<uintptr_t>& said : said_fault_places) {
-    uintptr_t free_place = 0;
-    if (said.compare_exchange_strong(free_place, address)) {
-      claimed = true;
+  for (size_t place = 0; place < FAULT_PLACES; ++place) {
+    uintptr_t said = 0;
+    if (said_fault_places[place].compare_exchange_strong(said, address)) {
+      FormatFault(fault_lines[place], "Fault (first chance)", record, own, start);
+      reshade::log::message(reshade::log::level::error, fault_lines[place].data());
       break;
     }
-    if (free_place == address) break;
+    if (said == address) break;
   }
-  if (!claimed) return EXCEPTION_CONTINUE_SEARCH;
-  FormatFault(fault_line, "Fault (first chance)", record, own, start);
-  reshade::log::message(reshade::log::level::error, fault_line.data());
+  // A place already said, or every place taken: nothing more.
   return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -314,8 +318,10 @@ static void LogRemoved(ID3D11Device* device, HRESULT reason) {
   if (std::ranges::find(removed_logged, device) != removed_logged.end()) return;
   removed_logged.push_back(device);
   SetEnvironmentVariableW(DEVICE_LOST_MARK, L"1");
-  renodx::utils::log::w(std::format("[Total War] GPU reset: the game's device removed (0x{:08X}), last frame {} ms ago, the game's window {}.",
-                                    static_cast<uint32_t>(reason), GetTickCount64() - last_present_tick.load(std::memory_order_relaxed),
+  const uint64_t last_frame = last_present_tick.load(std::memory_order_relaxed);
+  renodx::utils::log::w(std::format("[Total War] GPU reset: the game's device removed (0x{:08X}), {}, the game's window {}.",
+                                    static_cast<uint32_t>(reason),
+                                    (last_frame == 0 ? "no frame yet" : std::format("last frame {} ms ago", GetTickCount64() - last_frame)),
                                     device_end::GameInFront() ? "in front" : "not in front"));
   if (device_end::terrain_crumb_put.load(std::memory_order_relaxed) != 0) {
     renodx::utils::log::w(std::format("[Total War] GPU reset: {}.", device_end::TerrainCrumbs()));
@@ -375,12 +381,13 @@ static std::string CodePlace(uintptr_t address) {
 static void LogStall(uint64_t age_ms, bool dump) {
   const DWORD frame_thread = present_thread.load(std::memory_order_relaxed);
   const HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, frame_thread);
-  if (thread == nullptr) return;
   static std::array<uintptr_t, 4096> stack;
   SIZE_T stack_bytes = 0;
   CONTEXT context = {.ContextFlags = CONTEXT_CONTROL};
-  SuspendThread(thread);
-  const bool stopped = GetThreadContext(thread, &context) != FALSE;
+  // Not stopped (it has ended, or its suspend count is full): not read and not resumed, the count is another's.
+  const bool suspended = thread != nullptr && SuspendThread(thread) != static_cast<DWORD>(-1);
+  const bool stopped = suspended && GetThreadContext(thread, &context) != FALSE;
+  const DWORD error = (stopped ? ERROR_SUCCESS : GetLastError());
 #if defined(_WIN64)
   const uintptr_t instruction = context.Rip;
   const uintptr_t stack_top = context.Rsp;
@@ -396,9 +403,15 @@ static void LogStall(uint64_t age_ms, bool dump) {
       ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(stack_top), stack.data(), wanted, &stack_bytes);
     }
   }
-  ResumeThread(thread);
-  CloseHandle(thread);
-  if (!stopped) return;
+  if (suspended) {
+    ResumeThread(thread);
+  }
+  if (thread != nullptr) CloseHandle(thread);
+  if (!stopped) {
+    renodx::utils::log::w(std::format("[Total War] No frame for {} s, the game's window {}; the frame thread's place could not be read (error {}).",
+                                      age_ms / 1000, device_end::GameInFront() ? "in front" : "not in front", error));
+    return;
+  }
   std::string line = std::format("[Total War] No frame for {} s, the game's window {}, the frame thread at: {}", age_ms / 1000,
                                  device_end::GameInFront() ? "in front" : "not in front", CodePlace(instruction));
   int added = 0;
@@ -712,7 +725,7 @@ static DWORD WINAPI WatchLoop(void* stop) {
   uint32_t stall_samples = 0;
   uint32_t stall_dumps = 0;
   uint64_t awaited_ms = 0;
-  watch_running.store(true, std::memory_order_release);
+  watches_running.fetch_add(1, std::memory_order_release);
   // Woken by the stop event, by an overflow kept (KeepOverflow) or by the poll.
   const std::array<HANDLE, 2> wakers = {stop, overflow_kept};
   const DWORD waker_count = (overflow_kept != nullptr ? 2 : 1);
@@ -745,7 +758,9 @@ static DWORD WINAPI WatchLoop(void* stop) {
           }
         }
       }
-      if (const uint64_t frame = last_present_tick.load(std::memory_order_relaxed); frame != 0) {
+      // Before the first frame from the first present's start: one that never comes back is a stall too.
+      const uint64_t last_frame = last_present_tick.load(std::memory_order_relaxed);
+      if (const uint64_t frame = (last_frame != 0 ? last_frame : first_present_tick.load(std::memory_order_relaxed)); frame != 0) {
         if (const bool front = device_end::GameInFront(); !front_known || front != last_front) {
           if (front_known) {
             renodx::utils::log::i("[Total War] The game's window: ", front ? "in front" : "not in front", ".");
@@ -773,25 +788,25 @@ static DWORD WINAPI WatchLoop(void* stop) {
       if (presented.load(std::memory_order_relaxed)) {
         awaiting_frame.store(false, std::memory_order_relaxed);
         awaited_ms = 0;
+        SetEnvironmentVariableW(DEVICE_LOST_MARK, L"2");
         renodx::utils::log::i("[Total War] GPU reset: the game draws again.");
         continue;
       }
       // A game minimised or behind another program draws nothing and is not hung: only the time its window is in front, or
-      // does not answer Windows (its ghost is in front then, not the game), counts.
+      // does not answer Windows (its ghost is in front then, not the game), counts. Said once, then the count stands still.
       const HWND window = game_window.load(std::memory_order_relaxed);
-      if (IsHungAppWindow(window) != FALSE || (device_end::GameInFront() && IsIconic(window) == FALSE)) {
+      if (awaited_ms < no_frame_log_ms && (IsHungAppWindow(window) != FALSE || (device_end::GameInFront() && IsIconic(window) == FALSE))) {
         awaited_ms += WATCH_POLL_MS;
-      }
-      if (awaited_ms >= no_frame_limit_ms) {
-        renodx::utils::log::e(std::format("[Total War] GPU reset: no frame for {} s after the game's new device, the game is closed.",
-                                          no_frame_limit_ms / 1000));
-        TerminateProcess(GetCurrentProcess(), 1);
+        if (awaited_ms >= no_frame_log_ms) {
+          renodx::utils::log::e(std::format("[Total War] GPU reset: no frame for {} s after the game's new device; the game may have to be closed by hand.",
+                                            no_frame_log_ms / 1000));
+        }
       }
     } catch (...) {
       // No-op: the next poll goes on from here.
     }
   }
-  watch_running.store(false, std::memory_order_release);
+  watches_running.fetch_sub(1, std::memory_order_release);
   return 0;
 }
 
@@ -818,6 +833,13 @@ static void OnInitDevice(reshade::api::device* device) {
   auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
   const std::unique_lock lock(devices_mutex);
   devices.push_back({.device = native, .single_threaded = (native->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0});
+  // Attila's order: the lost device went before this one was made (with it, most times, the image that saw the loss), so
+  // BeforeSwapchainMod finds none removed and the wait for a frame starts here.
+  std::array<wchar_t, 2> mark = {};
+  if (!presented.load(std::memory_order_relaxed)
+      && GetEnvironmentVariableW(DEVICE_LOST_MARK, mark.data(), static_cast<DWORD>(mark.size())) == 1 && mark[0] == L'1') {
+    awaiting_frame.store(true, std::memory_order_relaxed);
+  }
   if (watch_thread == nullptr) {
     watch_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (watch_stop != nullptr) {
@@ -868,6 +890,8 @@ static void OnDestroyDevice(reshade::api::device* device) {
       if (const HRESULT reason = native->GetDeviceRemovedReason(); FAILED(reason)) {
         LogRemoved(native, reason);
         DropBindings(native);
+        presenting.store(false, std::memory_order_relaxed);
+        presented.store(false, std::memory_order_relaxed);
       }
     }
     std::erase(removed_logged, native);
@@ -967,6 +991,7 @@ static bool BeforeSwapchainMod(reshade::api::device_api, reshade::api::swapchain
     if (!removed.empty()) {
       devices.erase(removed.begin(), removed.end());
       after_loss = true;
+      presenting.store(false, std::memory_order_relaxed);
       presented.store(false, std::memory_order_relaxed);
       awaiting_frame.store(true, std::memory_order_relaxed);
     }
@@ -1016,12 +1041,24 @@ static void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swa
       }
     }
   }
-  presented.store(true, std::memory_order_relaxed);
-  last_present_tick.store(GetTickCount64(), std::memory_order_relaxed);
+  presenting.store(true, std::memory_order_relaxed);
   present_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
+  uint64_t no_present = 0;
+  first_present_tick.compare_exchange_strong(no_present, GetTickCount64(), std::memory_order_relaxed);
+  // Windows gives the game's filter back only once ours is in: an exception nothing handled on another thread between that and
+  // the store goes on to Windows' own reporting without the game's. Accepted: no call swaps the two in one step.
   if (!unhandled_filter_set.load(std::memory_order_relaxed) && !unhandled_filter_set.exchange(true)) {
     previous_filter.store(SetUnhandledExceptionFilter(OnUnhandled), std::memory_order_release);
   }
+}
+
+// A frame is a Present that came back without a lost device: ReShade raises finish_present for no other (not after
+// DXGI_ERROR_DEVICE_REMOVED / _RESET, nor WAS_STILL_DRAWING). It raises it for a DXGI_PRESENT_TEST too, which draws nothing
+// and has no present event.
+static void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchain*) {
+  if (!presenting.exchange(false, std::memory_order_relaxed)) return;
+  presented.store(true, std::memory_order_relaxed);
+  last_present_tick.store(GetTickCount64(), std::memory_order_relaxed);
 }
 
 // Before renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH): create_swapchain callbacks run in registration order.
@@ -1033,6 +1070,7 @@ static void Install() {
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(BeforeDestroyDevice);
   reshade::register_event<reshade::addon_event::present>(OnPresent);
+  reshade::register_event<reshade::addon_event::finish_present>(OnFinishPresent);
   // The fault line's module: this image.
   HMODULE own_image = nullptr;
   MODULEINFO own_info = {};
@@ -1045,8 +1083,11 @@ static void Install() {
     own_image_begin = reinterpret_cast<uintptr_t>(own_info.lpBaseOfDll);
     own_image_end = own_image_begin + own_info.SizeOfImage;
   }
-  overflow_kept = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  overflow_logged = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  for (HANDLE* event : {&overflow_kept, &overflow_logged}) {
+    if (*event == nullptr) {
+      *event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    }
+  }
   fault_handler = AddVectoredExceptionHandler(1, OnException);
   if (const auto previous = std::signal(SIGABRT, OnAbort); previous != SIG_ERR) {
     previous_abort_handler = previous;
@@ -1087,12 +1128,13 @@ static void Uninstall() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(BeforeDestroyDevice);
   StopWatch();
   // A watch that could not be waited for keeps the overflow events.
-  if (!watch_running.load(std::memory_order_acquire)) {
+  if (watches_running.load(std::memory_order_acquire) == 0) {
     for (HANDLE* event : {&overflow_kept, &overflow_logged}) {
       if (*event != nullptr) CloseHandle(std::exchange(*event, nullptr));
     }
   }
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
+  reshade::unregister_event<reshade::addon_event::finish_present>(OnFinishPresent);
   if (create_swapchain_slot.installed_address != nullptr) {
     try {
       renodx::utils::vtable::Uninstall(&create_swapchain_slot);

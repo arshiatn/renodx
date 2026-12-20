@@ -39,6 +39,7 @@
 #include "../../utils/log.hpp"
 #include "../../utils/settings.hpp"
 #include "../twrome2/engine_tweaks.hpp"
+#include "./device_loss.hpp"
 #include "./frame_trace.hpp"
 #include "./native_hook_lifetime.hpp"
 #include "./object_motion.hpp"
@@ -336,6 +337,7 @@ static std::atomic<float> grass_scale = 1.f;
 static std::atomic<float> grass_density = 1.f;
 static renodx::utils::data::ParallelFlatHashMap<uintptr_t, ModelLods, std::shared_mutex> scaled_models;
 static std::atomic<bool> models_scaled = false;  // a model's LOD distances were scaled once (until then 1x: no lookups)
+static std::atomic<bool> more_lods_logged = false;  // a model with more than MAX_MODEL_LODS, said once
 // The models this thread scaled, by address (direct-mapped): the scrub's cells draw their instances model after model in
 // turn (ATN's grass profile: a one-model cache missed there and the map's lock took 0.53 ms a frame). An entry holds what
 // the addon wrote; a model whose LOD distances all still hold it at the same scale needs nothing, as the map's path
@@ -360,14 +362,35 @@ static std::atomic<const void*> verified_get_position = nullptr;
 // Grass Trace (ATN: grass still ends ~100 m with v64's fade patch and every grass slider up): one frame of the scrub
 // (from one ScrubUpdate to the next) into ReShade.log: its cells and bias, every DrawScrub call by its distance (10 m
 // bins, the last 400 m and more) and whether one of its model's LODs takes it, the first models' LOD distances.
+// And, for half of R-2339 R1 (the detours go in with CALLER_GUARANTEES_QUIESCENCE, on the presenting thread inside its
+// Present): which threads run the hooked functions, and how often one ran while the presenting thread was inside a Present.
+// The other half is open: their removal at the add-on's detach, which this frame of a running game says nothing about.
+enum class TracedHook : uint8_t { DRAW_SCRUB, SCRUB_CELL, UNIT_DISTANCES };
+struct HookThreads {
+  uint32_t presenting = 0;  // calls on the presenting thread
+  uint32_t others = 0;
+  uint32_t beside_present = 0;  // of the others', while a Present ran
+};
 struct GrassTrace {
   std::atomic<int> state = 0;  // 0 idle, 1 asked (the next update starts it), 2 tracing
-  std::mutex mutex;
+  std::shared_mutex mutex;
+  std::array<HookThreads, 3> hook_threads = {};  // by TracedHook
   std::array<uint32_t, 41> calls = {};
   std::array<uint32_t, 41> picked = {};
   std::vector<std::pair<const uint8_t*, std::string>> models;
 };
 static GrassTrace grass_trace;
+
+// One call of a hooked function in the traced frame.
+static void TraceHookThread(TracedHook hook) {
+  const bool presenting_thread = GetCurrentThreadId() == device_loss::present_thread.load(std::memory_order_relaxed);
+  const bool beside_present = !presenting_thread && device_loss::presenting.load(std::memory_order_relaxed);
+  const std::unique_lock lock(grass_trace.mutex);
+  HookThreads& threads = grass_trace.hook_threads[static_cast<size_t>(hook)];
+  threads.presenting += (presenting_thread ? 1 : 0);
+  threads.others += (presenting_thread ? 0 : 1);
+  threads.beside_present += (beside_present ? 1 : 0);
+}
 
 // Grass Dump (tools/tw/grass_replay: phase 0 of grass placed on the GPU): one frame of the scrub, its input and what the
 // game builds from it, into tw_grass_dump_<n>.bin next to the exe. Asked, the next scrub update is timed alone (DUMP_TIMING);
@@ -437,7 +460,7 @@ constexpr std::array<CodeValue, 7> CODE_VALUES = {{
 
 struct GrassDump {
   std::atomic<int> state = DUMP_IDLE;
-  std::mutex mutex;
+  std::shared_mutex mutex;
   std::ofstream file;
   std::filesystem::path path;
   uint32_t sequence = 0;           // this run's dumps (each its own file: a second shows what changed in the battle)
@@ -728,6 +751,9 @@ static bool __fastcall OnPackAnimations(void* pages, void* unused_edx, uint32_t 
 static float* __fastcall OnUnitDistances(void* display, void* unused_edx, float* out, uint32_t quality, uint32_t second,
                                          uint32_t third, uint32_t fourth) {
   if (!hooks_active.load(std::memory_order_relaxed)) return original_unit_distances(display, unused_edx, out, quality, second, third, fourth);
+  if (grass_trace.state.load(std::memory_order_relaxed) == 2) {
+    TraceHookThread(TracedHook::UNIT_DISTANCES);
+  }
   float* distances = original_unit_distances(display, unused_edx, out, quality, second, third, fourth);
   const auto scale = [&](size_t first, size_t last, const std::atomic<float>& factor) {
     for (size_t index = first; index <= last; ++index) {
@@ -788,9 +814,9 @@ static uint8_t* ScaleModelLods(uint8_t* manager, uint32_t index, float scale) {
     model = models[index];
   }
   if (model != nullptr && (scale != 1.f || models_scaled.load(std::memory_order_relaxed))) {
-    uint32_t count;
-    std::memcpy(&count, model + 0x28, sizeof(count));
-    count = std::min<uint32_t>(count, MAX_MODEL_LODS);
+    uint32_t lod_count;
+    std::memcpy(&lod_count, model + 0x28, sizeof(lod_count));
+    const uint32_t count = std::min<uint32_t>(lod_count, MAX_MODEL_LODS);
     uint8_t** entries;
     std::memcpy(&entries, model + 0x2c, sizeof(entries));
     const auto key = reinterpret_cast<uintptr_t>(model);
@@ -805,6 +831,10 @@ static uint8_t* ScaleModelLods(uint8_t* manager, uint32_t index, float scale) {
     };
     if (cached.model == model && cached.scale == scale && cached.count == count && holds_written()) return model;
     models_scaled.store(true, std::memory_order_relaxed);
+    if (lod_count > MAX_MODEL_LODS && !more_lods_logged.exchange(true, std::memory_order_relaxed)) {
+      renodx::utils::log::w("[Total War] Graphics: a model has ", lod_count, " LODs; only a model's first ", MAX_MODEL_LODS,
+                            " follow the detail distance sliders.");
+    }
     const auto scaled = [&](float game) {
       return std::bit_cast<uint32_t>(game < FLT_MAX ? std::min(game * scale, FLT_MAX) : game);
     };
@@ -934,7 +964,10 @@ static void __fastcall OnDrawScrub(uint8_t* manager, void* unused_edx, uint32_t 
   if (!hooks_active.load(std::memory_order_relaxed)) return original_draw_scrub(manager, unused_edx, model, transform, third, params, fifth);
   const float scale = grass_scale.load(std::memory_order_relaxed);
   const uint8_t* lods = ScaleModelLods(manager, model, scale * scale);
-  if (grass_trace.state.load(std::memory_order_relaxed) == 2) TraceScrub(manager, model, transform, params);
+  if (grass_trace.state.load(std::memory_order_relaxed) == 2) {
+    TraceHookThread(TracedHook::DRAW_SCRUB);
+    TraceScrub(manager, model, transform, params);
+  }
   // A record past every enabled LOD of its model: DrawScrub would draw nothing and change nothing (DRAW_SCRUB_NO_LOD), so
   // it isn't called. Its key as DrawScrub's: the camera as the getters it would call return it (the same functions as
   // OnScrubUpdate's, their code read), the floats in its order. `picked`: the LOD DrawScrub takes (-1: none, -2: not known).
@@ -1092,11 +1125,18 @@ static void __fastcall OnScrubUpdate(uint8_t* scrub, void* unused_edx) {
                             " draws, ", grass_trace.picked[bin], " with a LOD");
     }
     for (const auto& [model, text] : grass_trace.models) renodx::utils::log::i("[Total War]   ", text);
+    const auto threads = [](TracedHook hook) {
+      const HookThreads& calls = grass_trace.hook_threads[static_cast<size_t>(hook)];
+      return std::format("{} / {} / {}", calls.presenting, calls.others, calls.beside_present);
+    };
+    renodx::utils::log::i("[Total War]   Hook threads (calls on the presenting thread / on others / on others during a Present): DrawScrub ",
+                          threads(TracedHook::DRAW_SCRUB), ", cells ", threads(TracedHook::SCRUB_CELL), ", units ", threads(TracedHook::UNIT_DISTANCES));
     grass_trace.state = 0;
   } else if (grass_trace.state.load() == 1) {
     const std::unique_lock lock(grass_trace.mutex);
     grass_trace.calls = {};
     grass_trace.picked = {};
+    grass_trace.hook_threads = {};
     grass_trace.models.clear();
     grass_trace.state = 2;
   }
@@ -1139,6 +1179,9 @@ static void __fastcall OnScrubUpdate(uint8_t* scrub, void* unused_edx) {
 // the game's ScrubUpdate started them; its parallel_for returns after the last cell).
 static void __fastcall OnScrubCell(uint8_t* scrub, void* unused_edx, const uint8_t* cell, const float* camera, CellEntry entry,
                                    float radius_squared, uint32_t last) {
+  if (grass_trace.state.load(std::memory_order_relaxed) == 2) {
+    TraceHookThread(TracedHook::SCRUB_CELL);
+  }
   const auto& known = scrub_values;
   const float game_radius_squared = radius_squared;
   if (hooks_active.load(std::memory_order_relaxed) && cell != nullptr && scrub == known.scrub && known.slot_count != 0) {
@@ -1436,6 +1479,10 @@ inline void Uninstall() {
   if (auto* kept = (section != nullptr ? static_cast<internal::KeptValues*>(MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, 0)) : nullptr);
       kept != nullptr) {
     kept->count = 0;
+    if (kept_values.size() > kept->values.size()) {
+      renodx::utils::log::w("[Total War] Graphics: ", kept_values.size(), " scaled values, ", kept->values.size(),
+                            " kept: after a GPU reset the others are scaled once more.");
+    }
     for (const auto& [address, value] : kept_values) {
       if (kept->count == kept->values.size()) break;
       kept->values[kept->count++] = value;

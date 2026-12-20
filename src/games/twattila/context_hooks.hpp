@@ -590,6 +590,15 @@ void STDMETHODCALLTYPE CopySubresourceRegion1(ID3D11DeviceContext1* context, ID3
 inline void Unhook() {
   const auto remove = [](tw::native_hooks::Lifetime* lifetime, std::vector<renodx::utils::detour::Function>* hooks) {
     if (hooks->empty()) return;
+    // R-2339 R2: a second device's threads could be inside these bodies now (every device runs d3d11.dll's): more than 1
+    // says so. "unknown" says nothing either way: the list is empty (the detach let it go before), or its lock is taken; it
+    // is not waited for, at the process's end it may never be given back.
+    std::string devices = "unknown";
+    if (const std::shared_lock lock(device_loss::devices_mutex, std::try_to_lock); lock.owns_lock() && !device_loss::devices.empty()) {
+      devices = std::to_string(device_loss::devices.size());
+    }
+    renodx::utils::log::i(std::format("[Total War] Context hooks: {} bodies let go on thread {} (the hooks' own: {}), D3D11 devices alive: {}.",
+                                      hooks->size(), GetCurrentThreadId(), state.thread, devices));
     try {
       lifetime->Uninstall(hooks);
     } catch (const std::exception& error) {
@@ -792,6 +801,11 @@ inline bool Hook(ID3D11DeviceContext* context, bool ring) {
 }
 
 }  // namespace internal
+
+// The thread the detours were installed on, the only one that makes the context's calls (0: not installed).
+inline uint32_t HookedThread() {
+  return (internal::state.context.load() != nullptr ? internal::state.thread : 0);
+}
 
 // The measure path out (the detours with it when the ring is off). On the render thread (no call in flight), or at the
 // add-on's detach.
