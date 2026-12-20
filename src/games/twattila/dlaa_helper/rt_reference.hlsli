@@ -178,7 +178,9 @@ static const uint REF_LIGHT_DISK = 1u << 15;
 // S-c): the light the lobe meets. A draw that meets a surface within 1e4 m (the met test) brings RefIncoming's light along
 // it, its first ray to the same 1e4 m (S-c (i): with REF_PATHS' bounce_range a far reflection would be cut as in the
 // candidate whose reach is FirstRange, and that mutant could not fail); a draw that meets nothing brings none (the game's
-// environment by 1 - a: the design's P3). Sums: xyz the lobe weight x that light, w the weight, so a group's mean
+// environment by 1 - a: the design's P3), or where the request had the game's cube (PATH_REFLECT_ENVIRONMENT) the cube
+// along it, a light set of its own (REF_LIGHT_SET_ENVIRONMENT). It divides by its own draws' weights and never reads
+// rt_lobe_weight's table. Sums: xyz the lobe weight x that light, w the weight, so a group's mean
 // (REF_GROUP: its sum over its w) is the product, the integral of (w / E) L 1{met}, normalised by the group's own weights
 // (the design's numerator / denominator). Its light set is REF_PATHS' (S-c (iv), pinned: RefEmitted's sun and 128 local
 // lights, RefSky past the first vertex), not the module's later one; meta.json's light_set names it (rt_d3d12.hpp

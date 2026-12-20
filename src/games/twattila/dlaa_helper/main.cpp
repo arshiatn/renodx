@@ -1969,6 +1969,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 19) keep({shared->rt_tint});
       if (version >= 32) keep({shared->rt_light_surface, shared->rt_di_light[0], shared->rt_di_light[1]});
       if (version >= 36) keep({shared->dlss_exposure_texture, shared->fg_motion});
+      if (version >= 37) keep({shared->rt_environment});
       ++test_sets;
       if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
         test_kept_depths.push_back(depth);

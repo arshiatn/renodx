@@ -12,11 +12,15 @@
 // visibility. NRD_FINISH_AMBIENT (REBLUR's occlusion) into the ambient. NRD_FINISH_BOUNCE (REBLUR) into the bounce's rgb,
 // its w (the texel's distance from the camera, 0 the sky) kept. NRD_FINISH_REFLECT (REBLUR, on the light x the share that
 // met) back to the light of what met into the reflection's rgb (0 where nothing met), its a (the share, the helper's
-// filter's) kept.
+// filter's) kept. NRD_FINISH_REFLECT_OCCLUSION (REBLUR's specular occlusion) into the specular occlusion, 1 where its front
+// left the pixel out (the rays' own light stands there).
 // Build (build.ps1, with NRD's Shaders folder): dxc -T cs_6_5 -D NRD_FINISH_<signal> -Vn RT_NRD_FINISH_<signal>.
 #include "NRD.hlsli"
 
 Texture2D<float4> denoised : register(t0);
+#if defined(NRD_FINISH_REFLECT_OCCLUSION)
+#define NRD_FINISH_VIEW_Z  // the pixels left out are the front's
+#endif
 #if defined(NRD_FINISH_VIEW_Z)
 // SUN and AMBIENT (R-876; RENODX_TW_TEST_NRD_OLD_FINISH: the positions variant): the sky from the front's view depth
 // (R32F; its sky SKY_VIEW_Z, rt_nrd_front.hlsl) instead of the RGBA32F positions, the same pixels.
@@ -27,6 +31,8 @@ Texture2D<float4> positions : register(t1);
 #endif
 #if defined(NRD_FINISH_SUN) || defined(NRD_FINISH_AMBIENT)
 RWTexture2D<unorm float> written : register(u0);
+#elif defined(NRD_FINISH_REFLECT_OCCLUSION)
+RWTexture2D<float> written : register(u0);  // R16_FLOAT (rt_path.hlsli specular_open)
 #else
 RWTexture2D<float4> written : register(u0);
 #endif
@@ -53,7 +59,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(NRD_FINISH_SUN)
   const float4 shadow = SIGMA_BackEnd_UnpackShadow(denoised[id.xy]);  // NRD.hlsli:1022-1027: x shadow, yzw translucency
   written[id.xy] = shadow.y;
-#elif defined(NRD_FINISH_AMBIENT)
+#elif defined(NRD_FINISH_AMBIENT) || defined(NRD_FINISH_REFLECT_OCCLUSION)
   written[id.xy] = denoised[id.xy].x;
 #elif defined(NRD_FINISH_REFLECT)
   // [OURS] Share 0 (no ray met): REBLUR's blur still leaves the neighbours' light there and the divide made it x 1000 (the

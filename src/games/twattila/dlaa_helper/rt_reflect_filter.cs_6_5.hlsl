@@ -71,7 +71,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
   const float4 position = tile_position[center_texel];
   if (position.w <= 0.f || (path_flags & PATH_GUIDES) == 0u) {
     reflection[id.xy] = 0.f;
-    specular_occlusion[id.xy] = 1.f;
+    StoreOpen(id.xy, 1.f);
     return;
   }
   const float3 normal = tile_normal[center_texel];
@@ -128,5 +128,5 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
     }
   }
   reflection[id.xy] = filtered;
-  specular_occlusion[id.xy] = (weights > 0.f) ? open / weights : center_meta.x;
+  StoreOpen(id.xy, (weights > 0.f) ? open / weights : center_meta.x);
 }

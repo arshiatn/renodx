@@ -39,8 +39,8 @@
 // 10. The reflections' samples as they come (PATH_REFLECT_WHOLE, Ray Reconstruction the one denoiser; fixed values in either
 //    mode): the pass's own outputs are the first frame's samples that the history would have taken (bit for bit, the light of
 //    part 7's reservoir in them), the history's textures stay untouched, the sky gets light 0, share 0, open 1 over what the
-//    last frame left there, and a pixel whose every draw fell below the horizon (Squared Lobe's widest, 1 sample) shows the
-//    open environment. CONTROL MUTANT_REFLECT_WHOLE_SKY: the last frame's stay in the sky.
+//    last frame left there, and where the history's form kept no ray after two redraws (Squared Lobe's widest, 1 sample)
+//    six more leave at most 1 in 64 of those pixels without one (they show the open environment). CONTROL MUTANT_REFLECT_WHOLE_SKY: the last frame's stay in the sky.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -873,8 +873,9 @@ int main(int argc, char** argv) {
       const std::vector<uint8_t> old_open(positions.size(), 51);
       Pass reflect_mutant;
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"MUTANT_REFLECT_WHOLE_SKY"}, &reflect_mutant));
-      // The pixels no ray was kept at: closed on the open ground in the history's form, where every kept ray is open. The same
-      // ones under the roof (a pixel's draws do not know the scene).
+      // The pixels the history's form kept no ray at (two redraws): closed on the open ground, where every kept ray is open. The
+      // same ones under the roof (a pixel's draws do not know the scene). PATH_REFLECT_WHOLE draws six times more there: at most
+      // half the draws lie below the horizon (roughness 1 seen head-on), so at most 1 in 64 stays without a ray.
       std::vector<uint8_t> none_kept(positions.size(), 0);
       for (const bool roof : {false, true}) {
         std::vector<uint8_t> history_light;
@@ -939,7 +940,8 @@ int main(int argc, char** argv) {
           }
           size_t wrong = 0;       // surfaces whose outputs are not the history's first frame
           size_t lit = 0;         // whose light is not 0
-          size_t unkept = 0;      // no ray kept: closed in the history's form (above roughness 0.75 under the roof), here open
+          size_t unkept = 0;      // no ray kept in the history's form
+          size_t still = 0;       // nor here: open and dark under the roof, where every kept ray is closed or lit
           size_t sky = 0;         // pixels of no surface
           size_t sky_wrong = 0;
           for (size_t index = 0; index < positions.size(); ++index) {
@@ -952,22 +954,26 @@ int main(int argc, char** argv) {
               continue;
             }
             lit += (half_at(light, index * 4) > 0.0) ? 1 : 0;
-            unkept += none_kept[index];
-            const double expected_open = (none_kept[index] != 0) ? 1.0 : half_at(history_meta, index * 2);
+            if (none_kept[index] != 0) {
+              ++unkept;
+              still += (half_at(light, index * 4 + 3) == 0.0 && open[index] == 255) ? 1 : 0;
+              continue;
+            }
             wrong += (std::memcmp(light.data() + index * 8, history_light.data() + index * 8, 8) != 0
-                      || open[index] != static_cast<uint8_t>((expected_open * 255.0) + 0.5))
+                      || open[index] != static_cast<uint8_t>((half_at(history_meta, index * 2) * 255.0) + 0.5)
+                      || std::memcmp(distance.data() + index * 4, history_distance.data() + index * 4, 4) != 0)
                          ? 1
                          : 0;
           }
           const bool history_untouched = std::memcmp(accumulated.data(), old_light.data(), accumulated.size()) == 0
                                          && std::memcmp(meta.data(), old_meta.data(), meta.size()) == 0;
           const bool mutant = run == 2;
-          const bool holds = wrong == 0 && history_untouched && distance == history_distance && sky > 0 && (sky_wrong == (mutant ? sky : 0))
-                             && unkept > 0 && (lit > 0) == roof;
-          std::printf("%s 10 %s%s: %zu surfaces not the history's first frame (light in %zu, no ray kept at %zu); the sky wrong at %zu of %zu; the "
-                      "history's textures %s; hit distances %s\n", holds ? "PASS" : "FAIL", roof ? "under the roof" : "on the open ground",
-                      mutant ? " CONTROL MUTANT_REFLECT_WHOLE_SKY" : "", wrong, lit, unkept, sky_wrong, sky, history_untouched ? "untouched" : "WRITTEN",
-                      (distance == history_distance) ? "equal" : "DIFFER");
+          const bool holds = wrong == 0 && history_untouched && sky > 0 && (sky_wrong == (mutant ? sky : 0)) && unkept > 0
+                             && (!roof || still * 64 <= unkept) && (lit > 0) == roof;
+          std::printf("%s 10 %s%s: %zu surfaces not the history's first frame, its hit distance too (light in %zu); no ray kept at %zu there, "
+                      "%zu here%s; the sky wrong at %zu of %zu; the history's textures %s\n", holds ? "PASS" : "FAIL",
+                      roof ? "under the roof" : "on the open ground", mutant ? " CONTROL MUTANT_REFLECT_WHOLE_SKY" : "", wrong, lit, unkept, still,
+                      roof ? "" : " (not told apart)", sky_wrong, sky, history_untouched ? "untouched" : "WRITTEN");
           if (!holds) ++failures;
         }
       }

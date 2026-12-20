@@ -10,6 +10,8 @@
 // translucency. NRD_FRONT_AMBIENT (REBLUR's occlusion): the rays' mean normalized hit distance as rt_trace made it
 // (the range is its 1). NRD_FRONT_BOUNCE (REBLUR on the Light Bounce, a texel each bounce_scale render pixels): its
 // light and hit distance. NRD_FRONT_REFLECT (REBLUR on the reflections): their light and hit distance packed in place.
+// NRD_FRONT_REFLECT_OCCLUSION (REBLUR's specular occlusion, with the game's environment in the rays' light alone): the
+// rays' mean normalized hit distance as rt_path.hlsli ReflectPixel left it in the specular occlusion.
 // Build (build.ps1, with NRD's Shaders folder): dxc -T cs_6_5 -D NRD_FRONT_<signal> -Vn RT_NRD_FRONT_<signal>.
 #include "./rt_scene.hlsli"
 #include "NRD.hlsli"
@@ -57,6 +59,15 @@ Texture2D<float> guide_roughness : register(t14);
 RWTexture2D<float> view_z : register(u48);
 RWTexture2D<unorm float4> normal_roughness : register(u49);
 RWTexture2D<float4> signal : register(u50);  // in: light x the share that met, metres; out: packed
+RWTexture2D<float4> reflection : register(u20);  // a 1: the pixel holds its rays' whole light
+#elif defined(NRD_FRONT_REFLECT_OCCLUSION)
+Texture2D<float4> guide_normals : register(t12);
+Texture2D<float> guide_roughness : register(t14);
+RWTexture2D<float4> reflection : register(u20);
+RWTexture2D<float> specular_open : register(u96);
+RWTexture2D<float> view_z : register(u97);
+RWTexture2D<unorm float4> normal_roughness : register(u98);
+RWTexture2D<unorm float> signal : register(u99);
 #elif defined(NRD_FRONT_AMBIENT)
 RWTexture2D<unorm float> ambient : register(u1);
 RWTexture2D<float> view_z : register(u51);
@@ -85,7 +96,16 @@ void main(uint3 id : SV_DispatchThreadID) {
   const int2 pixel = int2(id.xy);
 #endif
   const float4 position = positions[pixel];
-  if (position.w <= 0.f) {
+  // With the game's environment each pixel is one signal's: its rays' light (share 1) or its occlusion. The other's lie
+  // beyond the denoising range, neither denoised nor read by their neighbours [NV: NRD README.md:874].
+#if defined(NRD_FRONT_REFLECT)
+  const bool left_out = (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u && reflection[id.xy].a <= 0.f;
+#elif defined(NRD_FRONT_REFLECT_OCCLUSION)
+  const bool left_out = reflection[id.xy].a > 0.f;
+#else
+  static const bool left_out = false;
+#endif
+  if (position.w <= 0.f || left_out) {
     const float4 sky_normal_roughness = NRD_FrontEnd_PackNormalAndRoughness(float3(0.f, 1.f, 0.f), 1.f, 0.f);
     view_z[id.xy] = SKY_VIEW_Z;
     normal_roughness[id.xy] = sky_normal_roughness;
@@ -113,16 +133,20 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);
 #endif
   view_z[id.xy] = depth;
-#if defined(NRD_FRONT_REFLECT)
+#if defined(NRD_FRONT_REFLECT) || defined(NRD_FRONT_REFLECT_OCCLUSION)
   const float3 guide = guide_normals[pixel].xyz;
   const float3 normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position);
   // The traced lobe's linear roughness, sqrt(alpha) (0: a mirror's delta), not the G-buffer's: REBLUR took the default
   // lobe's reflections for 2-3 times rougher, blurred sharp ones and kept them longer.
   const float gbuffer_roughness = GuideRoughness(saturate(guide_roughness[pixel]));
   const float roughness = (gbuffer_roughness < MIRROR_ROUGHNESS) ? 0.f : sqrt(ReflectAlpha(gbuffer_roughness));
+#if defined(NRD_FRONT_REFLECT)
   const float4 traced = signal[id.xy];
   const float reflect_hit = REBLUR_FrontEnd_GetNormHitDist(traced.a, depth, REBLUR_HIT_DISTANCE_PARAMETERS, roughness);
   signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(traced.rgb, reflect_hit, true);
+#else
+  signal[id.xy] = specular_open[id.xy];
+#endif
 #else
   const float3 normal = SurfaceNormal(pixel, position);
   const float roughness = 1.f;
