@@ -582,6 +582,33 @@ static int Parent(const wchar_t* self) {
     Reset();
   }
 
+  // 2b. The new device made beside the removed one, which then goes before the new one's chain: the wait starts at the destroy.
+  {
+    mock::Device old_device;
+    mock::Device new_device;
+    ComPtr<ID3D11DeviceContext> old_context;
+    ComPtr<ID3D11DeviceContext> new_context;
+    CHECK(MakeDevice(&old_device, &old_context));
+    CHECK(MakeDevice(&new_device, &new_context));
+    const size_t draws_again = Logged("GPU reset: the game draws again.");
+    loss::OnInitDevice(&old_device);
+    loss::presented = true;
+    Remove(old_device.native.Get());
+    loss::OnInitDevice(&new_device);
+    CHECK(!loss::awaiting_frame);
+    loss::OnDestroyDevice(&old_device);
+    CHECK(loss::awaiting_frame && !loss::presented && loss::devices.size() == 1 && loss::watch_thread != nullptr);
+    mock::Swapchain chain;
+    chain.owner = &new_device;
+    loss::OnPresent(nullptr, &chain, nullptr, nullptr, 0, nullptr);
+    loss::OnFinishPresent(nullptr, &chain);
+    Sleep(2500);
+    CHECK(!loss::awaiting_frame && Logged("GPU reset: the game draws again.") == draws_again + 1);
+    loss::OnDestroyDevice(&new_device);
+    CHECK(loss::devices.empty() && !loss::awaiting_frame && loss::watch_thread == nullptr);
+    Reset();
+  }
+
   // 3. A game that always asks for blt (Attila, were its new device made beside the old one): its request is upgraded as ever.
   {
     HWND window = MakeWindow(SW_SHOWNOACTIVATE);
@@ -885,11 +912,11 @@ static int Parent(const wchar_t* self) {
     Sleep(2500);
     CHECK(Logged("No frame for ") == 1);
     CHECK(!loss::presented && loss::last_present_tick == 0);
-    const size_t undated = Logged("GPU reset: the game's device removed (0x887A0006), no frame yet, the game's window ");
+    const size_t undated = Logged("GPU reset: the game's device removed (0x887A0006), no frame since the add-on was loaded, the game's window ");
     const size_t dated = Logged(" ms ago, the game's window ");
     Remove(device.native.Get());
     Sleep(2500);
-    CHECK(Logged("GPU reset: the game's device removed (0x887A0006), no frame yet, the game's window ") == undated + 1);
+    CHECK(Logged("GPU reset: the game's device removed (0x887A0006), no frame since the add-on was loaded, the game's window ") == undated + 1);
     // Its finish_present after all: from there the clock is the last frame's, and a removal's line dates it.
     loss::OnFinishPresent(nullptr, &chain);
     CHECK(loss::presented && loss::last_present_tick >= first_present + 5000);

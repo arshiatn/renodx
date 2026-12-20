@@ -321,7 +321,7 @@ static void LogRemoved(ID3D11Device* device, HRESULT reason) {
   const uint64_t last_frame = last_present_tick.load(std::memory_order_relaxed);
   renodx::utils::log::w(std::format("[Total War] GPU reset: the game's device removed (0x{:08X}), {}, the game's window {}.",
                                     static_cast<uint32_t>(reason),
-                                    (last_frame == 0 ? "no frame yet" : std::format("last frame {} ms ago", GetTickCount64() - last_frame)),
+                                    (last_frame == 0 ? "no frame since the add-on was loaded" : std::format("last frame {} ms ago", GetTickCount64() - last_frame)),
                                     device_end::GameInFront() ? "in front" : "not in front"));
   if (device_end::terrain_crumb_put.load(std::memory_order_relaxed) != 0) {
     renodx::utils::log::w(std::format("[Total War] GPU reset: {}.", device_end::TerrainCrumbs()));
@@ -406,7 +406,9 @@ static void LogStall(uint64_t age_ms, bool dump) {
   if (suspended) {
     ResumeThread(thread);
   }
-  if (thread != nullptr) CloseHandle(thread);
+  if (thread != nullptr) {
+    CloseHandle(thread);
+  }
   if (!stopped) {
     renodx::utils::log::w(std::format("[Total War] No frame for {} s, the game's window {}; the frame thread's place could not be read (error {}).",
                                       age_ms / 1000, device_end::GameInFront() ? "in front" : "not in front", error));
@@ -463,12 +465,14 @@ static void LogStall(uint64_t age_ms, bool dump) {
   }
   // A fault OnException kept for the frame thread after its last frame, with no exception in handling now: one the
   // thread handled and left, said once.
+  const uint64_t last_frame = last_present_tick.load(std::memory_order_relaxed);
   if (const uint64_t fault_tick = frame_fault_tick.load(std::memory_order_acquire);
-      !handling && fault_tick != 0 && fault_tick != frame_fault_said && fault_tick >= last_present_tick.load(std::memory_order_relaxed)) {
+      !handling && fault_tick != 0 && fault_tick != frame_fault_said && fault_tick >= last_frame) {
     frame_fault_said = fault_tick;
     const uintptr_t fault_address = frame_fault_address.load(std::memory_order_relaxed);
     const std::string place = CodePlace(fault_address);
-    renodx::utils::log::w(std::format("[Total War] The frame thread had an exception after its last frame (handled; it went on): 0x{:08X} at {} ({} ms before this line).",
+    renodx::utils::log::w(std::format("[Total War] The frame thread had an exception {} (handled; it went on): 0x{:08X} at {} ({} ms before this line).",
+                                      last_frame == 0 ? "and has drawn no frame yet" : "after its last frame",
                                       frame_fault_code.load(std::memory_order_relaxed), place.empty() ? std::format("0x{:X}", fault_address) : place,
                                       GetTickCount64() - fault_tick));
   }
@@ -892,6 +896,9 @@ static void OnDestroyDevice(reshade::api::device* device) {
         DropBindings(native);
         presenting.store(false, std::memory_order_relaxed);
         presented.store(false, std::memory_order_relaxed);
+        // The new device may be here already, its chain not yet: neither OnInitDevice nor BeforeSwapchainMod then starts
+        // the wait.
+        awaiting_frame.store(!devices.empty(), std::memory_order_relaxed);
       }
     }
     std::erase(removed_logged, native);

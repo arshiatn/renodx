@@ -12,6 +12,8 @@
 //    code), which runs before the fit and is not this check's subject. So the 5 % is now measured from V31's output at the
 //    same slider without the fit (the third shader), whose own share is printed beside it; and the blend is checked itself:
 //    each channel within 1e-5 of its magnitude (at least 1) of slider x the old code + (1 - slider) x that output.
+//    V31's own compression is a blend too (bar set before its first run): with Saturation 2, whose colours have no shift that
+//    reads the slider, that output is within 1e-4 of the blend of its own values at 0 and 1. Control: the old code's misses it.
 // 3. The bloom's tap (R-2337d S12): Rendering Mode SDR the game's own (every bit of its sampler's), the HDR modes the
 //    cubic B-spline's every bit. Control: the cubic one, which SDR read before, must differ from the game's tap.
 // 4. PsychoV35's presets (R-2336 N7): Defaults gives the 13 values it gave when they were written out beside the rows.
@@ -235,6 +237,8 @@ int main(int argc, char** argv) {
   for (const Set& set : sets) {
     std::printf("1, 2. %s: %zu colours\n", set.name, colours.size());
     std::vector<std::vector<Float4>> ours;
+    std::vector<std::vector<Float4>> own_compression;
+    std::vector<std::vector<Float4>> old_code;
     for (const float strength : STRENGTHS) {
       ShaderInjectData settings = set.settings;
       settings.v31_gamut_compression = strength;
@@ -243,6 +247,8 @@ int main(int argc, char** argv) {
       ours.push_back(now.tone_mapped);
       const std::vector<Float4>& control = before.tone_mapped;
       const std::vector<Float4> without_fit = draw(argv[3], settings).tone_mapped;
+      own_compression.push_back(without_fit);
+      old_code.push_back(control);
       for (size_t i = 0; i < colours.size(); ++i) {
         for (int c = 0; c < 3; ++c) {
           const double expected = double(strength) * control[i][c] + (1. - strength) * without_fit[i][c];
@@ -293,6 +299,27 @@ int main(int argc, char** argv) {
       for (size_t s = 1; s < STRENGTHS.size(); ++s) {
         worst_rise = std::max(worst_rise, Outside(set.to_target, ours[s][i]) - Outside(set.to_target, ours[s - 1][i]));
       }
+    }
+    if (set.settings.v31_saturation == 2.f) {
+      const auto off_its_ends = [&](const std::vector<std::vector<Float4>>& drawn) {
+        double worst = 0.;
+        for (size_t s = 0; s < STRENGTHS.size(); ++s) {
+          for (size_t i = 0; i < colours.size(); ++i) {
+            for (int c = 0; c < 3; ++c) {
+              const double at_0 = drawn.front()[i][c];
+              const double at_1 = drawn.back()[i][c];
+              const double expected = double(STRENGTHS[s]) * at_1 + (1. - STRENGTHS[s]) * at_0;
+              worst = std::max(worst, std::abs(drawn[s][i][c] - expected) / std::max({1., std::abs(at_0), std::abs(at_1)}));
+            }
+          }
+        }
+        return worst;
+      };
+      const double own = off_its_ends(own_compression);
+      const double control = off_its_ends(old_code);
+      std::printf("   V31's own compression off the blend of its two ends by at most %.2g (bar 1e-4), the old code %.2g (must miss it)\n", own, control);
+      CHECK(own <= 1e-4);
+      CHECK(control > 1e-4);
     }
   }
   std::printf("2. %d colours more than 1 %% outside the target at slider 0: at 0.01 the fit takes at most %.2f %% of it (bar 5), V31's own"
