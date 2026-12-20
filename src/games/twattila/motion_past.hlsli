@@ -260,7 +260,7 @@ static float4 motion_draw_times = motion_times;
 // places with the cameras' rows, near the world's origin. Attila's battles are fought 900 m from it (a recording's eye:
 // -812.8, 92.4, 424.2), where such a sum is rounded by up to 6e-5 m a term: 15 to 19 % of a surface 3 to 30 m away
 // above 1e-2 pixels and up to 0.096 (the bar: 0.1 %), 11 to 19 % with the same jitter in both frames' rows; from the eye none, up to
-// 0.005 (tw_motion_rigid T-FAR).]
+// 0.0055 (tw_motion_rigid T-FAR).]
 // So the eye comes off a place first (exact for two floats that near; off a rigid object's rows before its vertex is placed), and the
 // rows' last elements are what they give at the eye (object_motion.hpp, in double).
 float4 MotionClip(float4 rows[4], float4 from_eye)
