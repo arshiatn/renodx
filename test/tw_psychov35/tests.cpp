@@ -9,7 +9,9 @@
 //    steps. Attila's hdr_to_screen (t01 - t08): V30 / V31 with Gamma Correction off (since 2026-11-16 it acts in every
 //    mode; tw_vanilla_exact checks it and Rendering Mode SDR). WH3's t00 the same with Gamma Correction off, its picture
 //    (its frame since 2026-11-16 in the frame's gamma, 2.0 there; -Before's 2.2) within 1e-5 of each pixel's brightest
-//    channel; its Gamma Correction and Rendering Mode SDR in part 7. 1b: a pixel with Y <= 0 comes out black (X43).
+//    channel; its Gamma Correction and Rendering Mode SDR in part 7. Attila's V31 Gamut Compression moved to its two ends
+//    alone: between them it blends since R-2336 S3 (tw_hdr_shared's); WH3's own copy of V31 keeps 0.7. 1b: a pixel with
+//    Y <= 0 comes out black (X43).
 // 2. Hue Clip alone (twattila/psycho35.hlsli's HueClip, every game's): fire orange and sky blue move their middle
 //    channel toward the clip's place, the smallest and largest channel keep their ratio, BT.709 luminance is kept; grey
 //    and strength 0 unchanged; a negative channel keeps its sign; a dark colour (far below the clip) about unchanged.
@@ -894,7 +896,7 @@ static void MoveAttilaSliders(attila::ShaderInjectData* si, int set) {
   si->v31_dechroma = 0.3f;
   si->v31_highlight_saturation = 1.3f;
   si->v31_roll_off = 0.5f;
-  si->v31_gamut_compression = 0.7f;
+  si->v31_gamut_compression = (set == 1 ? 0.f : 1.f);
   si->v31_gamut_compression_mode = (set == 1 ? 0.f : 3.f);
   si->v31_highlight_hue_shift = 0.5f;
   si->v31_highlight_saturation_shift = 0.4f;
