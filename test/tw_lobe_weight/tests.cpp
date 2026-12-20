@@ -81,7 +81,7 @@ double SmithLambda(double cosine, double alpha) {
 }
 
 // rt_lobe_weight.py mean_weight: the visible normals' cap, theta in three parts between the angles where the reflected ray
-// meets the horizon, phi over the exact range above it.
+// meets the horizon, phi over the exact range above it, over the whole cap's measure (pi (1 + its top's height)).
 double MeanWeight(double alpha, double nv, const std::array<std::array<double, 2>, NODES>& nodes) {
   const double vx = std::sqrt(std::max(1.0 - nv * nv, 0.0));
   const double norm = std::hypot(alpha * vx, nv);
@@ -97,7 +97,6 @@ double MeanWeight(double alpha, double nv, const std::array<std::array<double, 2
   std::sort(bounds.begin(), bounds.end());
   const double lambda_v = SmithLambda(nv, alpha);
   double sum = 0.0;
-  double area = 0.0;
   for (size_t part = 0; part < 3; ++part) {
     for (const auto& [u, u_weight] : nodes) {
       const double rise = std::sin(0.5 * std::numbers::pi * u);
@@ -110,7 +109,6 @@ double MeanWeight(double alpha, double nv, const std::array<std::array<double, 2
       const double edge = std::acos(std::clamp((a != 0.0) ? (-b / a) : ((b > 0.0) ? -1.0 : 1.0), -1.0, 1.0));
       const double low = (a < 0.0) ? edge : 0.0;
       const double high = (a < 0.0) ? std::numbers::pi : edge;
-      area += measure * (high - low);
       for (const auto& [v, v_weight] : nodes) {
         const double c = std::cos(low + ((high - low) * v));
         const double v_dot_h = vx * alpha * (s * c + sx) + nv * hz;
@@ -120,7 +118,7 @@ double MeanWeight(double alpha, double nv, const std::array<std::array<double, 2
       }
     }
   }
-  return sum / area;
+  return sum / (std::numbers::pi * (1.0 + sz));
 }
 
 // The text of `name`'s function in `file`, from its line's start to its closing brace.

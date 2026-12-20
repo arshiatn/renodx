@@ -3705,11 +3705,14 @@ float3x3 Basis(float3 normal) {
 }
 
 // A GGX microfacet normal seen from `view` (in the basis of the surface normal: z up) for roughness `alpha` (visible
-// normals, Dupuy and Benyoub 2023's spherical caps).
-float3 GgxVisibleNormal(float3 view, float alpha, float u, float v) {
+// normals, Dupuy and Benyoub 2023's spherical caps), the cap's bottom at -cap_k x its top's height: 1 the whole cap, Eto and
+// Tokuyoshi 2023's k (their Eq. 5) the bounded one, NVIDIA's default [NV: RTXPT Rtxpt\Shaders\PathTracer\BSDFs\BxDF.hlsli:37-43,
+// Microfacet.hlsli:185-207 sampleGGX_BVNDF], which leaves out only normals whose reflections fall below the horizon.
+float3 GgxVisibleNormal(float3 view, float alpha, float u, float v, float cap_k) {
   const float3 stretched = normalize(float3(alpha * view.xy, view.z));
   const float angle = 6.2831853f * u;
-  const float z = (1.f - v) * (1.f + stretched.z) - stretched.z;
+  const float bottom = cap_k * stretched.z;
+  const float z = (1.f - v) * (1.f + bottom) - bottom;
   const float sin_theta = sqrt(saturate(1.f - z * z));
   const float3 cap = float3(sin_theta * cos(angle), sin_theta * sin(angle), z) + stretched;
   return normalize(float3(alpha * cap.xy, max(cap.z, 0.f)));
@@ -3725,10 +3728,11 @@ float GgxSampleWeight(float n_dot_v, float n_dot_l, float alpha) {
   return g2 / max(g1, 1e-6f);
 }
 
-// The mean of GgxSampleWeight over a lobe's samples above the horizon (rt_lobe_weight.py: 64 x 64, its corners on texel
-// centres; at most 0.022 % off the integral). Four loads, not s0: it wraps, and a sampler's 8-bit fractions differ between
-// GPUs. [NV: NRD-Sample TraceOpaque.cs.hlsl:792-794 divides by the lobe's mean before the denoiser] [OURS: the integral's
-// table, not NVIDIA's fit (NRD.hlsli:558-585), which is multiplied back there and not here.]
+// The mean of GgxSampleWeight over a lobe's draws, 0 below the horizon: the lobe's integral, whatever its sampler
+// (rt_lobe_weight.py: 64 x 64, its corners on texel centres; at most 0.032 % off the integral, tw_lobe_weight). Four
+// loads, not s0: it wraps, and a sampler's 8-bit fractions differ between GPUs. [NV: NRD-Sample TraceOpaque.cs.hlsl:792-794
+// divides by the lobe's mean before the denoiser] [OURS: the integral's table, not NVIDIA's fit (NRD.hlsli:558-585), which
+// is multiplied back there and not here.]
 float LobeMeanWeight(float n_dot_v, float alpha) {
   const float2 place = saturate(float2(sqrt(n_dot_v * (1.f + alpha) / (n_dot_v + alpha)), (sqrt(alpha) - 0.08f) / 0.92f)) * 63.f;
   const uint2 corner = min(uint2(place), 62u);
@@ -3737,9 +3741,10 @@ float LobeMeanWeight(float n_dot_v, float alpha) {
               lerp(reflect_lobe_weight[corner + uint2(0u, 1u)], reflect_lobe_weight[corner + 1u], part.x), part.y);
 }
 
-// What a ray that meets nothing brings: the game's environment along it, read as its own pass reads it (ssr00_5000BF3F /
-// ssr01: LOD 0, no scale, y at least 0) [NV: RTXDI FullSample RTReflections.hlsl:96-101: a miss brings the environment
-// along the ray's own direction].
+// What a ray that meets nothing brings: the game's environment along it, read as its own pass reads it (ssr00_0x66006BEA /
+// ssr01_0x47D75349 t4: LOD 0, no scale, y at least 0) [NV: RTXPT Rtxpt\Shaders\IntroSample\RTReflections.hlsl:96-101: a
+// miss brings the environment along the ray's own direction]. Kept as a function: it names the game's read, which a shipped
+// build and MUTANT_REFLECT_MIRROR_ENVIRONMENT's both take.
 float3 EnvironmentLight(float3 direction) {
   return environment.SampleLevel(alpha_sampler, float3(direction.x, max(direction.y, 0.f), direction.z), 0.f);
 }
@@ -3784,9 +3789,10 @@ float GgxReflectionDensity(float n_dot_v, float n_dot_h, float alpha) {
   return g1 * d / max(4.f * n_dot_v, 1e-6f);
 }
 
-// A reflected direction of a pixel's GGX lobe (`basis`: Basis(normal); `view_local`: the view in it).
-float3 GgxDirection(float3x3 basis, float3 view, float3 view_local, float alpha, float2 random) {
-  return reflect(-view, mul(GgxVisibleNormal(view_local, alpha, random.x, random.y), basis));
+// A reflected direction of a pixel's GGX lobe (`basis`: Basis(normal); `view_local`: the view in it; `cap_k`:
+// GgxVisibleNormal's).
+float3 GgxDirection(float3x3 basis, float3 view, float3 view_local, float alpha, float2 random, float cap_k) {
+  return reflect(-view, mul(GgxVisibleNormal(view_local, alpha, random.x, random.y, cap_k), basis));
 }
 
 // A shading normal facing away from the view (a normal map's at grazing water, the screen's sides), or grazing it, turned
@@ -3862,7 +3868,8 @@ void ReflectReservoirTexel(uint2 id) {
   const float3 origin = RayOrigin(position, normal, Planar(int2(pixel), position, normal));
   const float3x3 basis = Basis(normal);
   const float3 direction = GgxDirection(basis, view, float3(dot(view, basis[0]), dot(view, basis[1]), n_dot_v), alpha,
-                                        float2(Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION)), Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION + 1u))));
+                                        float2(Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION)), Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION + 1u))),
+                                        1.f);
   if (dot(normal, direction) > 0.f) {
     float first_distance;
     float3 first_normal;
@@ -3963,15 +3970,34 @@ void ReflectPixel(uint2 id) {
   const float3x3 basis = Basis(normal);
   const float3 view_local = float3(dot(view, basis[0]), dot(view, basis[1]), n_dot_v);
   // With the game's environment (PATH_REFLECT_ENVIRONMENT; not with Own ReSTIR below, whose light is the met surfaces'
-  // alone: the host) a ray that meets nothing brings it, and a pixel is the sum of weight x light over the rays kept x the
+  // alone: the host) a ray that meets nothing brings it, and a pixel is the sum of weight x light over its draws x the
   // lobe's mean weight (LobeMeanWeight), its share 1 [NV: NRD-Sample TraceOpaque.cs.hlsl:792-794, RaytracingShared.hlsli
-  // :958-967; RTXDI FullSample RTReflections.hlsl:96-114]. Not over the sum of the weights, the split's form: at one ray that
-  // is the plain light, so the brightness moved with the number of rays (up to 4 % at alpha 0.04-0.1, 10 % at 0.55 where
-  // bright and dark split the lobe). Without it (older hosts, no cube) the split below, as it was [OURS].
+  // :958-967; RTXPT Rtxpt\Shaders\IntroSample\RTReflections.hlsl:96-114]. Not over the sum of the weights, the split's form:
+  // at one ray that is the plain light, so the brightness moved with the number of rays (up to 4 % at alpha 0.04-0.1, 10 %
+  // at 0.55 where bright and dark split the lobe). Without it (older hosts, no cube) the split below, as it was [OURS].
   const bool whole = (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u;
+  // A request without history (PATH_REFLECT_WHOLE) or with the environment draws as NVIDIA does: the bounded cap
+  // (GgxVisibleNormal), one draw a sample, a draw still below the horizon counted with nothing [NV: RTXPT
+  // Rtxpt\Shaders\PathTracer\BSDFs\BxDF.hlsli:340-356 `return false`; NRD-Sample RaytracingShared.hlsli:913, NoL 0], each kept
+  // one weighed by the bounded cap's own density: G2 / G1 x cap_share, the bounded cap's share of the whole one, (k n.v + t)
+  // / (n.v + t) [NV: Microfacet.hlsli:84-94 against :105-123, the two densities' ratio; BxDF.hlsli:353-354 eval / pdf].
+  // Its kept draws have the whole cap's distribution above the horizon: GgxSampleWeight and the table hold. Hosts without
+  // either keep the whole cap and its two redraws below, byte for byte (the lane's bar B4: their pictures stay until their
+  // own row) [OURS until that row].
+  const bool bounded = (path_flags & (PATH_REFLECT_WHOLE | PATH_REFLECT_ENVIRONMENT)) != 0u;
+  float cap_k = 1.f;
+  float cap_share = 1.f;
+  if (bounded && !mirror) {
+    const float a2 = saturate(alpha) * saturate(alpha);
+    const float s = 1.f + length(view_local.xy);  // [NV: Microfacet.hlsli:117-121, Eq. 5 and 6; sgn omitted for a <= 1]
+    cap_k = (1.f - a2) * s * s / (s * s + a2 * n_dot_v * n_dot_v);
+    const float t = length(float3(alpha * view_local.xy, n_dot_v));
+    cap_share = (cap_k * n_dot_v + t) / (n_dot_v + t);
+  }
   // NRD denoises the occlusion too (REBLUR_SPECULAR_OCCLUSION, rt_nrd_front.hlsl NRD_FRONT_REFLECT_OCCLUSION): it takes
-  // NVIDIA's normalized hit distance, min(hit, range) / range, a miss 1, the rays' plain mean [NV: NRD.hlsli:55-58
-  // "normalized hit distance is AO"; README.md:936; NRD-Sample TraceOpaque.cs.hlsl:741-784].
+  // NVIDIA's normalized hit distance, min(hit, range) / range, a miss 1, the draws' plain mean, one below the horizon 0 (a
+  // ray into the surface ends, its hit distance 0) [NV: NRD.hlsli:55-58 "normalized hit distance is AO"; README.md:936;
+  // NRD-Sample TraceOpaque.cs.hlsl:741-784, :136, :240-241, RaytracingShared.hlsli:978-980].
   const bool nrd_occlusion = whole && occlusion && (path_flags & PATH_NRD) != 0u;
   float3 gathered = 0.f;
   float weights = 0.f;
@@ -3980,18 +4006,19 @@ void ReflectPixel(uint2 id) {
   // The shares (met, open) are of the samples' G2 / G1 weights, the lobe's own (0 below the horizon: the lobe has none
   // there). Of the sample count they were the lobe's share above the horizon: an open plane's specular occlusion 0.965 to
   // 0.990 at the default lobe's rough end, 0.50 at Squared Lobe's roughness 1 head-on, and under a roof the game's sky in
-  // the rest (reference suite I5, test/tw_rt_open_sky). `whole`: the rays kept, after the loop x their mean weight.
+  // the rest (reference suite I5, test/tw_rt_open_sky). `whole`: every draw, after the loop x the lobe's mean weight.
   float lobe = 0.f;
   float open = 0.f;
   // Reflection Reuse from ReSTIR GI (below): the draws the rays took (redraws too: the rays' light over them is the lobe's
-  // integral, by Wald's identity, the scale of the reservoir's estimate). Its row test and the bounce texel under this pixel
+  // integral, by Wald's identity, the scale of the reservoir's estimate; `bounded`: the weights carry cap_share, so the
+  // reservoir's sample keeps the whole cap's density, LobeDensity). Its row test and the bounce texel under this pixel
   // are written where they are used: kept here, they lived across every ray's path and took registers from the whole
   // pass with the row off (R-1629 cost: Nsight, rt_reflect_omm 128 -> 168 registers a thread, +0.39 ms at 4K).
   float draws = 0.f;
   [loop]
   for (uint sample = 0u; sample < samples; ++sample) {
-    // [OURS: a redraw below the horizon (below) stays white: NRD-Sample draws a lobe sample once (RaytracingShared.hlsli
-    // :844-849), so no official form exists for the helper's redraws.]
+    // [OURS: an older host's redraw below the horizon (below) stays white noise; NVIDIA draws once, NRD-Sample
+    // RaytracingShared.hlsli:844-849.]
     float2 draw = float2(Random(uint4(id, frame, DIM_GGX + sample * 2u)), Random(uint4(id, frame, DIM_GGX + sample * 2u + 1u)));
     if (nrd_occlusion) draw = OcclusionNoise(id, sample, draw);
 #if defined(NRD_SAMPLER_ARMS)
@@ -3999,24 +4026,23 @@ void ReflectPixel(uint2 id) {
     // today's.
     draw = NrdLanePoint(NRD_SITE_REFLECT, 0u, (path_flags & PATH_NRD) != 0u, id, uint2(width, height), sample, samples, DIM_GGX + sample * 2u, draw);
 #endif
-    float3 direction = mirror ? reflect(-view, normal) : GgxDirection(basis, view, view_local, alpha, draw);
+    float3 direction = mirror ? reflect(-view, normal) : GgxDirection(basis, view, view_local, alpha, draw, cap_k);
     float n_dot_l = dot(normal, direction);
     draws += 1.f;
-    // A draw below the horizon drawn again, twice at most: the draws kept above it have the lobe's distribution there, so
-    // the weighted shares stay exact (at the default lobe at most 4e-5 of the samples still below). A request without history
-    // (PATH_REFLECT_WHOLE) has only this frame's rays, and a pixel with none is open: 8 redraws, as at Squared Lobe's rough
-    // end 4 to 6 % of the pixels stayed without a ray after two (its occlusion 3.6 % bright in the reference scene's boxes).
+    // An older host's draw below the horizon drawn again, twice at most: the draws kept above it have the lobe's
+    // distribution there, so the weighted shares stay exact (at the default lobe at most 4e-5 of the samples still below).
     [loop]
-    for (uint redraw = 1u; redraw <= (((path_flags & PATH_REFLECT_WHOLE) != 0u) ? 8u : 2u) && n_dot_l <= 0.f; ++redraw) {
+    for (uint redraw = 1u; redraw <= (bounded ? 0u : 2u) && n_dot_l <= 0.f; ++redraw) {
       direction = GgxDirection(basis, view, view_local, alpha,
                                float2(Random(uint4(id, frame, DIM_GGX + redraw * 32u + sample * 2u)),
-                                      Random(uint4(id, frame, DIM_GGX + redraw * 32u + sample * 2u + 1u))));
+                                      Random(uint4(id, frame, DIM_GGX + redraw * 32u + sample * 2u + 1u))),
+                               1.f);
       n_dot_l = dot(normal, direction);
       draws += 1.f;
     }
     if (n_dot_l <= 0.f) continue;
-    const float weight = mirror ? 1.f : GgxSampleWeight(n_dot_v, n_dot_l, alpha);
-    lobe += whole ? 1.f : weight;
+    const float weight = mirror ? 1.f : GgxSampleWeight(n_dot_v, n_dot_l, alpha) * cap_share;
+    lobe += weight;
     // A normal map can turn a ray into its own surface: on waves, the more the view grazes them (the sides of the screen),
     // the riverbed under the water showed in them (ATN's debug36). Such a ray bounces off the surface, as off the next wave.
     // src: reference suite E5 names it a model term (for its `model` variant, or water reads BIAS); REF_REFLECT has no fold yet.
@@ -4079,10 +4105,15 @@ void ReflectPixel(uint2 id) {
       open += weight;
     }
   }
-  // MUTANT_REFLECT_NO_MEAN_WEIGHT (tests): the result undivided.
-#if !defined(MUTANT_REFLECT_NO_MEAN_WEIGHT)
-  if (whole && !mirror && !nrd_occlusion) lobe *= LobeMeanWeight(n_dot_v, alpha);
+  // `whole`: over every draw x the lobe's mean weight; a mirror's and NRD's occlusion: the plain mean.
+  // MUTANT_REFLECT_NO_MEAN_WEIGHT (tests): not x the mean weight.
+  if (whole) {
+#if defined(MUTANT_REFLECT_NO_MEAN_WEIGHT)
+    lobe = draws;
+#else
+    lobe = draws * ((mirror || nrd_occlusion) ? 1.f : LobeMeanWeight(n_dot_v, alpha));
 #endif
+  }
   // Ray Reconstruction's specular hit distance: from this surface to the nearest one its own rays met (the sky's where none
   // did, as where none were traced: the game's reflection is the sky's or a cube map's) [NV: DLSS-RR Integration Guide
   // 3.4.9, rrg.txt:531: the distance from the ray's origin to its hit, 65504 for the sky]. The guide names one ray only (the
@@ -4277,8 +4308,9 @@ void ReflectPixel(uint2 id) {
   }
   // The share of the lobe open to the game's environment: where the rays were traced what they met stands in for it
   // (the reflection pass dims the rest by this too: 1), without Specular Occlusion 1. `whole`: one frame's may read above
-  // 1 (at most 1.6) and is not clamped, or its mean would be dark [OURS: NVIDIA has no raw occlusion signal for Ray
-  // Reconstruction]; under NRD the mean normalized hit distance.
+  // 1 (at most 1.63 a draw: GgxSampleWeight x cap_share over the table, at roughness 1 head-on) and is not clamped, or its
+  // mean would be dark [OURS: NVIDIA has no raw occlusion signal for Ray Reconstruction]; under NRD the mean normalized hit
+  // distance.
   float current_open = occlusion ? ((lobe > 0.f) ? open / lobe : 0.f) : 1.f;
   // NRD's hit distance: the nearest of the pixel's own rays (its SpecHitDistAveraging; the mean is farther, and REBLUR
   // blurred more near contact). Not the reservoir's: a resampled sample's distance is filtered by the lobe or, rejected, "in-lobe
@@ -4287,10 +4319,16 @@ void ReflectPixel(uint2 id) {
   // prior], as the Light Bounce here.
   if ((path_flags & PATH_NRD) != 0u) nrd_reflection[id] = float4(current.rgb * current.a, nearest);
   // Ray Reconstruction is the one denoiser (PATH_REFLECT_WHOLE): this frame's samples, stored here, no history before it
-  // and no filter after [NV: DLSS-RR Integration Guide 3.5, rrg.txt:712-713, :756-757]. Every draw below the horizon: no
-  // ray was kept, the game's own environment undimmed (share 0, open 1) [OURS: no official case, NVIDIA draws once and
-  // skips such a ray; at most 0.2 % of the pixels, at Squared Lobe's roughness 1 seen head-on, where half the draws are].
+  // and no filter after [NV: DLSS-RR Integration Guide 3.5, rrg.txt:712-713, :756-757]. The split (no cube) with every
+  // draw below the horizon: no ray was kept, the game's own environment undimmed (share 0, open 1) [OURS: the split is
+  // ours; the whole form counts such draws with nothing. With the bounded cap a draw falls below at most 6.2 % of the time
+  // (the worst of 484 alpha, n.v cells: alpha 0.6, n.v 0.75), never at alpha 1].
   if ((path_flags & PATH_REFLECT_WHOLE) != 0u) {
+#if defined(DIAGNOSTIC_REFLECT_STORE_SCALE)
+    // DIAGNOSTIC_REFLECT_STORE_SCALE (lab, R-2322 Y8's From ReSTIR GI row): the light / 256 before the half store, so no
+    // sample meets its 65504 limit (its reader multiplies back).
+    current.rgb /= 256.f;
+#endif
     reflection[id] = StoredHalf(current);
     StoreOpen(id, (lobe > 0.f) ? current_open : 1.f);
     return;

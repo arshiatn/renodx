@@ -4,14 +4,17 @@
 
   python -I rt_lobe_weight.py [--check]    (--check: the committed header against the integral, exit 1 when they differ)
 
-The samples: visible normals (rt_path.hlsli GgxVisibleNormal), reflected; one below the horizon is drawn again. Each weighs
-w = G2 / G1 (Smith, height-correlated: GgxSampleWeight). E(alpha, n.v) is the mean of w over the draws above the horizon, so
-sum(w x light) / (samples x E) has the mean integral(D G2 light) / integral(D G2) at any number of samples.
+The samples: visible normals (rt_path.hlsli GgxVisibleNormal), reflected. Each weighs w = G2 / G1 (Smith, height-correlated:
+GgxSampleWeight), 0 below the horizon. E(alpha, n.v) is the mean of w over the whole cap's draws, that is the lobe's integral
+of D G2 / (4 n.v) over the directions above the horizon, whatever the sampler: the bounded cap's draws (Eto and Tokuyoshi,
+NVIDIA's default, RTXPT Microfacet.hlsli sampleGGX_BVNDF) weigh w x (k n.v + t) / (n.v + t), their own density's, and have the
+same mean. So sum(weight x light) / (draws x E), a draw below the horizon counted with nothing, has the mean
+integral(D G2 light) / integral(D G2).
 
 [NV: NRD-Sample TraceOpaque.cs.hlsl:792-794, Composition.cs.hlsl:177-188: weigh by G2 / G1, divide by the lobe's mean before the
 denoiser, let the reflectance come back after it.] [OURS: a table of the exact integral, not NVIDIA's fit (NRD.hlsli:558-585):
 there the same fit multiplies back and its error cancels, here the game multiplies by a factor of its own, so what E is off by
-stays in the picture: the fit up to 4.8 % below alpha 0.1 and more above, this table 0.022 % at most over alpha 0.0064 to 1 and
+stays in the picture: the fit up to 4.8 % below alpha 0.1 and more above, this table 0.032 % at most over alpha 0.0064 to 1 and
 n.v 0.001 to 1.] Its axes are ours too: x = sqrt(n.v (1 + alpha) / (n.v + alpha)), y = (sqrt(alpha) - 0.08) / 0.92, the corners on
 texel centres (on n.v and the linear roughness, RTXPT's BRDFLUTGenerator.hlsl, this size is 5.9 % off at grazing smooth lobes).
 
@@ -75,7 +78,8 @@ def mean_weight(alpha, nv, points=40):
   nl = np.clip(2.0 * v_dot_h * hz / np.maximum(h_dot_h, 1e-30), 0.0, 2.0) - nv
   lambda_v = smith_lambda(nv, alpha)
   weight = np.where(nl > 0.0, (1.0 + lambda_v) / (1.0 + lambda_v + smith_lambda(np.maximum(nl, 1e-15), alpha)), 0.0)
-  return np.sum(measure * phi_weights * weight, axis=(1, 2)) / np.sum(measure * (high - low), axis=(1, 2))
+  # The whole cap's measure: pi (z uniform over it, phi over half the circle).
+  return np.sum(measure * phi_weights * weight, axis=(1, 2)) / np.pi
 
 
 def texels():
