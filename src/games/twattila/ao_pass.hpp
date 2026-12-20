@@ -526,6 +526,29 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
       }
     }
 
+    // Pass dump (test only): the game's draw with the inputs and the CPU state the replay sets, as the draw found it (before
+    // the history step below moves the resolve's counters on), the outputs before and, at the post callback, after (the
+    // game's target too: a draw-hosted pass).
+    pass_dump::Begin(native, "ao.draw");
+    if (pass_dump::Recording()) {
+      pass_dump::Value("ao.frame", runtime.frame);
+      pass_dump::Value("ao.drawn_frame", runtime.drawn_frame);
+      pass_dump::Value("ao.resolved_frame", runtime.resolved_frame);
+      pass_dump::Value("ao.resolved_width", runtime.resolved_size[0]);
+      pass_dump::Value("ao.resolved_height", runtime.resolved_size[1]);
+      pass_dump::Value("ao.resolved_scale", runtime.resolved_scale);
+      pass_dump::Value("ao.known_frame", runtime.known_frame);
+      pass_dump::Value("ao.noise", noise);
+      pass_dump::Value("frame_history.render_width", frame_history::render_width.load());
+      pass_dump::Value("frame_history.render_height", frame_history::render_height.load());
+      pass_dump::Value("ao.temporal", runtime.temporal);
+      pass_dump::Value("ao.denoise", runtime.denoise);
+      pass_dump::Value("ao.scale", runtime.scale);
+      pass_dump::Value("ao.sky", sky);
+      pass_dump::Value("ao.history_index", objects.history_index);
+      pass_dump::Value("frame_history.effect_share", frame_history::effect_share.load());
+    }
+
     // The history's cameras from this frame's eye (anti_aliasing.hpp HistoryMotion, after NoteMainCamera told this frame's
     // camera cut there: float32 from the map's origin rounds the motion by 0.008 pixels on average at 1 km, V16) and whether
     // this frame's history counts: written the frame before at the same 3D size and AO scale, no camera cut
@@ -565,27 +588,8 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
       runtime.resolved_scale = runtime.scale;
     }
 
-    // Pass dump (test only): the game's draw with the inputs, the outputs before and, at the post callback, after (the
-    // game's target too: a draw-hosted pass) and the CPU state the replay sets.
-    pass_dump::Begin(native, "ao.draw");
     if (pass_dump::Recording()) {
-      pass_dump::Value("ao.frame", runtime.frame);
-      pass_dump::Value("ao.drawn_frame", runtime.drawn_frame);
-      pass_dump::Value("ao.resolved_frame", runtime.resolved_frame);
-      pass_dump::Value("ao.resolved_width", runtime.resolved_size[0]);
-      pass_dump::Value("ao.resolved_height", runtime.resolved_size[1]);
-      pass_dump::Value("ao.resolved_scale", runtime.resolved_scale);
-      pass_dump::Value("ao.known_frame", runtime.known_frame);
-      pass_dump::Value("ao.noise", noise);
-      pass_dump::Value("frame_history.render_width", frame_history::render_width.load());
-      pass_dump::Value("frame_history.render_height", frame_history::render_height.load());
-      pass_dump::Value("ao.temporal", runtime.temporal);
-      pass_dump::Value("ao.denoise", runtime.denoise);
-      pass_dump::Value("ao.scale", runtime.scale);
-      pass_dump::Value("ao.sky", sky);
       pass_dump::Resource(native, "ao.sky_lighting", objects.sky_lighting.Get());
-      pass_dump::Value("ao.history_index", objects.history_index);
-      pass_dump::Value("frame_history.effect_share", frame_history::effect_share.load());
       pass_dump::Resource(native, "ao.target", target_resource.Get());
       {
         const std::unique_lock levels_lock(depth_levels::internal::runtime.mutex);
