@@ -2721,10 +2721,11 @@ inline void NoteMainCamera(ID3D11Buffer* camera) {
 // This frame's camera and the one noted before it (the last frame's where the pass noted one then too: its own to know),
 // for places from this frame's eye (frame_history::RowsFromEye; NVIDIA's form, Streamline sl_matrix_helpers.h:135-170):
 // both frames' rows without the jitter, the inverse of this frame's rows as uploaded and the last frame's as uploaded (the
-// depth and the reflections' history were drawn with them), the last camera's place. [OURS: the uploaded rows are
-// JitterCamera's float32 sum, taken as they are, not the jitter added again in doubles as CamerasFromEye does for TAA's
-// motion: the reflections' history place is no difference of two projections, and that sum's rounding moves it by up to
-// 0.03 pixels at 1 km, 18 % of the near pixels above 1e-2 (tw_ao_denoise V16's control).] None: this frame's camera not
+// depth and the reflections' history were drawn with them), the last camera's place. Streamline's camera-centred form on
+// the matrices the frame was drawn with: the uploaded rows are JitterCamera's float32 sum, inverted as they are [NV:
+// Streamline sl_matrix_helpers.h:135-170]; the jitter added again in doubles (CamerasFromEye's rows for TAA's motion, not
+// the drawn ones) misses the reflections' history place by up to 0.028 pixels at 1 km, 17.9 % of the near pixels above
+// 1e-2 (tw_ao_denoise V16's control, denoise_full_c3b.log). None: this frame's camera not
 // seen yet at a pass after NoteMainCamera (not watched, or its upload not found), an eye that is not a number, rows
 // without an inverse, or a pass's camera constants (`bound`, given) that hold no upload of it this frame (the game's
 // matrices then, the caller's own).
