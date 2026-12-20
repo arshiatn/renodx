@@ -623,11 +623,12 @@ inline bool OnClearRenderTargetView(reshade::api::command_list*, reshade::api::r
   return false;
 }
 
-// After a copy's own line: utils drew it (an upgraded texture into an 8- or 10-bit one), a full-size copy and a draw beside
-// the game's copy. A game that does it every frame shows it in every trace.
+// After a copy's own line: utils drew it (an upgraded texture into an 8- or 10-bit one, or such a one the CPU reads into an
+// upgraded texture), a full-size copy and a draw beside the game's copy. A game that does it every frame shows it in every
+// trace.
 inline void AppendDrawnMark(reshade::api::command_list* cmd_list, reshade::api::resource source, reshade::api::resource dest) {
   if (renodx::utils::resource::upgrade::IsDrawnToEightBit(cmd_list->get_device(), source, dest)) {
-    Append("MARK the copy above drawn by utils (DrawToEightBit)");
+    Append("MARK the copy above drawn by utils (converted copy)");
   }
 }
 

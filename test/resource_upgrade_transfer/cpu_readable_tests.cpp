@@ -158,6 +158,15 @@ void Direct3D12CustomHeaps() {
   ComPtr<ID3D12Device> native;
   Require(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&native)), "D3D12 device");
   device.api = device_api::d3d12;
+  const D3D12_RESOURCE_DESC desc = {
+      .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+      .Width = 64u,
+      .Height = 48u,
+      .DepthOrArraySize = 1u,
+      .MipLevels = 1u,
+      .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+      .SampleDesc = {.Count = 1u},
+  };
   struct Case {
     const char* label;
     D3D12_CPU_PAGE_PROPERTY page;
@@ -173,20 +182,23 @@ void Direct3D12CustomHeaps() {
         .CPUPageProperty = page,
         .MemoryPoolPreference = D3D12_MEMORY_POOL_L0,
     };
-    const D3D12_RESOURCE_DESC desc = {
-        .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-        .Width = 64u,
-        .Height = 48u,
-        .DepthOrArraySize = 1u,
-        .MipLevels = 1u,
-        .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
-        .SampleDesc = {.Count = 1u},
-    };
     ComPtr<ID3D12Resource> texture;
     Require(native->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&texture)), label);
     CheckReadable(label, expected, resource_type::texture_2d, memory_heap::custom, resource_usage::copy_dest, resource_flags::none,
                   reinterpret_cast<uintptr_t>(texture.Get()));
   }
+  // D3D12's named GPU upload heap: ReShade's answer for it is memory_heap::unknown.
+  D3D12_FEATURE_DATA_D3D12_OPTIONS16 options = {};
+  if (FAILED(native->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &options, sizeof(options))) || options.GPUUploadHeapSupported == FALSE) {
+    std::printf("SKIP D3D12 GPU upload heap: not supported here\n");
+    return;
+  }
+  const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_GPU_UPLOAD};
+  ComPtr<ID3D12Resource> texture;
+  Require(native->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&texture)),
+          "texture in the GPU upload heap");
+  CheckReadable("D3D12 GPU upload heap", true, resource_type::texture_2d, memory_heap::unknown, resource_usage::copy_dest, resource_flags::none,
+                reinterpret_cast<uintptr_t>(texture.Get()));
 }
 
 // An upgraded texture copied into a CPU-readable one where nothing converts: one warning a reason, however often it is

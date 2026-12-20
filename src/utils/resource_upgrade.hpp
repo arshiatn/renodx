@@ -357,12 +357,14 @@ inline bool IsCpuReadableTexture(
                          desc.usage,
                          reshade::api::resource_usage::render_target | reshade::api::resource_usage::depth_stencil)));
     case reshade::api::memory_heap::custom:
+    case reshade::api::memory_heap::unknown:
       break;
     default:
       return false;
   }
   // Custom: default memory with a CPU access flag (D3D11) or a custom heap (D3D12), where only the object says who reads
-  // it. The others' custom is D3D9's D3DPOOL_MANAGED, which the GPU never writes.
+  // it. The others' custom is D3D9's D3DPOOL_MANAGED, which the GPU never writes. Unknown: the heap ReShade has no name
+  // for, D3D12's GPU upload heap (video memory the CPU sees); no other API's answer depends on it.
   switch (device->get_api()) {
     case reshade::api::device_api::d3d11: {
       auto* texture = reinterpret_cast<ID3D11Resource*>(resource.handle);
@@ -2809,22 +2811,27 @@ static reshade::api::format FindOriginalFormat(reshade::api::resource upgraded, 
 
   // [OURS: no API names it] A typeless texture and a back buffer do not say how their texels are encoded, the
   // application's render target views do (their upgrades are float): as sRGB when every one of them is, else as UNORM
-  // (an application with both reads its own copy as UNORM). A texture without one (filled by copies) is encoded as its
-  // shader views read it, by the same rule. Not covered: a view made without a description on a swap chain of an _SRGB
-  // format, whose recorded format is the upgraded one; it counts as UNORM.
+  // (an application with both reads its own copy as UNORM). A texture without one, but with an unordered access view, is
+  // written by shaders that encode themselves (no such view is _SRGB: D3D11.3 functional spec 18.6.8.9): UNORM. Without both
+  // (filled by copies) it is encoded as its shader views read it, by the render target views' rule. Not covered: a view the
+  // application let go before the copy counts as none; a view made without a description on a swap chain of an _SRGB format,
+  // whose recorded format is the upgraded one, counts as UNORM.
   std::optional<bool> target_is_srgb;
   std::optional<bool> shader_is_srgb;
+  bool has_unordered_access_view = false;
   for (const auto view_handle : view_handles) {
     utils::resource::GetResourceViewInfo({view_handle}, [&](const utils::resource::ResourceViewInfo& info) {
+      if (info.destroyed) return;
+      has_unordered_access_view |= info.usage == reshade::api::resource_usage::unordered_access;
       const bool is_target = info.usage == reshade::api::resource_usage::render_target;
-      if (info.destroyed || (!is_target && info.usage != reshade::api::resource_usage::shader_resource)) return;
+      if (!is_target && info.usage != reshade::api::resource_usage::shader_resource) return;
       const bool is_upgraded = info.fallback_desc.format != reshade::api::format::unknown;
       const auto view_format = (is_upgraded ? info.fallback_desc.format : info.desc.format);
       auto* is_srgb = (is_target ? &target_is_srgb : &shader_is_srgb);
       *is_srgb = reshade::api::format_to_default_typed(view_format, 0) != view_format && is_srgb->value_or(true);
     });
   }
-  const bool is_srgb = target_is_srgb.value_or(shader_is_srgb.value_or(false));
+  const bool is_srgb = target_is_srgb.value_or(!has_unordered_access_view && shader_is_srgb.value_or(false));
   return reshade::api::format_to_default_typed(original_format, (is_srgb ? 1 : -1));
 }
 

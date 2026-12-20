@@ -1040,6 +1040,15 @@ void Run(Test* test) {
           .view_format = DXGI_FORMAT_R8G8B8A8_UNORM,
           .second_view_format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
       },
+      // Written by compute: the shader encodes itself, no unordered access view is _SRGB.
+      UploadCase{
+          .name = "r8g8b8a8_typeless, UNORM unordered access view, _SRGB shader view",
+          .format = DXGI_FORMAT_R8G8B8A8_TYPELESS,
+          .staging_format = DXGI_FORMAT_R8G8B8A8_UNORM,
+          .view_format = DXGI_FORMAT_R8G8B8A8_UNORM,
+          .view_usage = reshade::api::resource_usage::unordered_access,
+          .second_view_format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+      },
       UploadCase{
           .name = "back buffer r8g8b8a8_unorm",
           .format = DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -1159,6 +1168,16 @@ void Run(Test* test) {
     test->Present();
     test->Check(data->to_eight_bit.target == kept.first && data->from_eight_bit.target == nullptr && data->from_eight_bit.readable == nullptr,
                 "W19 let go after a present without that direction");
+    // The other order: DrawToEightBit stops, DrawFromEightBit goes on.
+    test->Copy(staging.Get(), upload_dest.Get());
+    test->Copy(original.Get(), dest.Get());
+    test->Present();
+    const auto from_kept = data->from_eight_bit.target;
+    test->Copy(staging.Get(), upload_dest.Get());
+    test->Present();
+    test->Check(from_kept != nullptr && data->from_eight_bit.target == from_kept && data->to_eight_bit.target == nullptr
+                    && data->to_eight_bit.readable == nullptr,
+                "W19 let go after a present without the other direction");
 
     const auto chain = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM, 2u);
     test->Track(chain.Get());
