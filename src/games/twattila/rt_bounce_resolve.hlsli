@@ -48,6 +48,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         const int2 at = base + int2(tap & 1, tap >> 1);
         if (any(at < 0) || any(at >= int2(sizes.xy))) continue;
         const float4 surface = history_positions[at];
+        // [OURS: 2% of the distance, at least 5 cm: the last frame keeps positions, not the normals NRD's plane test takes.]
         if (surface.w <= 0.f || distance(surface.xyz, position.xyz) > max(.02f * position.w, .05f)) continue;
         const float weight = ((tap & 1) != 0 ? blend.x : 1.f - blend.x) * ((tap >> 1) != 0 ? blend.y : 1.f - blend.y);
         kept += history[at] * weight;
@@ -55,6 +56,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       }
     }
   }
+  // 1 / N up to the host's frame count [REF: SVGF, Falcor's SVGFReproject.ps.slang:216, :221].
   const float frames = (weights > 1.0003477e-3f) ? min(kept.a / weights + 1.f, settings.x) : 1.f;
   const float3 previous = (weights > 1e-3f) ? kept.rgb / weights : current;
   resolved[id.xy] = float4(lerp(previous, all(isfinite(current)) ? current : previous, 1.f / frames), frames);

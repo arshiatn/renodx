@@ -17,6 +17,7 @@ Texture2D<float4> t_rt_fog_lights : register(t44);
 Texture2D<float4> t_rt_fog_positions : register(t45);
 
 // What the fog in full shadow keeps of its sun-lit colour (the sky's light it scatters), where that colour holds both.
+// [OURS: a look number. The game's fog has one colour for both lights, and no SDK shadows a game's own fog.]
 #ifndef RT_FOG_SHADE
 #define RT_FOG_SHADE 0.35f
 #endif
@@ -24,7 +25,7 @@ Texture2D<float4> t_rt_fog_positions : register(t45);
 // The four fog texels around a render pixel (their centres at render pixel 4 x + 2) and their bilinear weights, each kept
 // only where its centre is the pixel's kind (a surface within a factor of 2 of the pixel's distance, the sky with the sky):
 // no torch glow or shade across a silhouette (DEBUG44 (d): a light rim in whole fog texels around trees against the sky
-// and the far hills). None of its kind: all four. The helper's sky texels march their camera ray as far as a far
+// and the far hills) [OURS: the factor: fog changes slowly with distance, so only a silhouette's step counts]. None of its kind: all four. The helper's sky texels march their camera ray as far as a far
 // surface's (helpers before: sun 1, no glow, as the sky pixels took before).
 void RtFogCorners(float2 render_pixel, uint width, uint height, out int2 corners[4], out float weights[4]) {
   const float2 texel = render_pixel / 4.f - 0.625f;

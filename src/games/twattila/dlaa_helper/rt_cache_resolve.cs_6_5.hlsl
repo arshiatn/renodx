@@ -8,6 +8,7 @@
 // owner's base colour written (rt_cache_fill: the lowest texel that added to it); cells whose light and
 // base colour went unseen for CACHE_LIFETIME frames are dropped. The first thread solves the learned lighting from this
 // frame's sums (the line through them), blends it into the kept one and clears the sums.
+// [OURS: the cache and the learned lighting; why, and NVIDIA's form, at rt_path.hlsli CACHE_ENTRIES.]
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_cache_resolve.h -Vn RT_CACHE_RESOLVE.
 #include "./rt_path.hlsli"
 

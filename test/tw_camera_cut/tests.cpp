@@ -1,6 +1,8 @@
 // CUT-T1 (d7_camera_cut_reset.md section 4): camera_cut::Test on synthetic camera paths C1-C13, the mutants M1-M9
-// (each must fail a case), the unchanged copy (must pass and equal the header bit for bit), an A/A run, ns per call;
-// and anti_aliasing.hpp Apply's view_of against the three view products it replaced (same floats, bit for bit).
+// (each must fail a case), the unchanged copy (must pass and equal the header bit for bit), an A/A run, ns per call,
+// every path again in campaign units (25 m each, the limit 25 m in them: the same cuts; CONTROL the battle's limit, 25
+// units, must miss C5's jump; R-2322a N6);
+// and anti_aliasing.hpp's CameraView (was Apply's view_of) against the three view products it replaced (same floats, bit for bit).
 // `tw_camera_cut.exe replay <camera_cut.tsv> [move_limit]`: recomputes every decision of a
 // RENODX_TW_TEST_CAMERA_CUT=log: file (must equal the add-on's bit for bit at the header's limit) and prints the move /
 // turn distributions per fps band. CPU only: the header has no D3D and no picture.
@@ -63,7 +65,7 @@ Pose At(std::array<double, 3> position, double yaw = 0., double pitch = 0., doub
 
 using TestFunction = std::function<Measure(const Pose&, const Pose&, float, float, Tracker*)>;
 
-// The add-on's Apply on a path: frame 0 and gaps start from rest; `stamp_every_frame` false = M9 (the clock read on
+// The add-on's NoteCamera (was Apply) on a path: frame 0 and gaps start from rest; `stamp_every_frame` false = M9 (the clock read on
 // tested frames only, so a gap's seconds add to the next tested frame's).
 std::vector<Measure> RunPath(const std::vector<Frame>& path, float move_limit, const TestFunction& test,
                              bool stamp_every_frame = true) {
@@ -219,7 +221,7 @@ std::vector<Case> Cases() {
     for (size_t index = 17; index < path.size(); ++index) path[index].pose = path[16].pose;
     cases.push_back({"C9", "gap, then 30 m", path, std::vector<size_t>{16}});
   }
-  // C10: one limit everywhere: 5 units from rest (the campaign's documented miss), 30 units from rest.
+  // C10: 5 units from rest (under the limit), 30 units from rest.
   for (const double jump : {5., 30.}) {
     std::vector<double> moves(60, 0.);
     moves[30] = jump;
@@ -383,6 +385,20 @@ int main(int argc, char** argv) {
               (control_passes && control_equal ? "PASS" : "FAIL"), (control_passes ? "passes" : "FAILS"),
               (control_equal ? "bit-equal to" : "DIFFERS from"));
   ok = ok && control_passes && control_equal;
+  // The campaign: every path with its positions / 25 (its unit 25 m) at the limit / 25.
+  std::vector<Case> campaign = cases;
+  for (Case& entry : campaign) {
+    for (Frame& frame : entry.path) {
+      for (float& position : frame.pose.position) position /= 25.f;
+    }
+  }
+  const bool campaign_passes = RunCases(campaign, header, MOVE_LIMIT / 25.f, true, false).empty();
+  const std::vector<std::string> battle_limit = RunCases(campaign, header, MOVE_LIMIT, true, false);
+  const bool battle_limit_fails = std::ranges::find(battle_limit, "C5") != battle_limit.end();
+  std::printf("%s campaign units: 25 m in them gives %s cuts; CONTROL 25 units %s C5's jump\n",
+              (campaign_passes && battle_limit_fails ? "PASS" : "FAIL"), (campaign_passes ? "the same" : "OTHER"),
+              (battle_limit_fails ? "misses" : "FINDS"));
+  ok = ok && campaign_passes && battle_limit_fails;
   // Mutants: each must fail, at least its design case (section 4 M1-M9).
   struct MutantRun {
     const char* id;
@@ -427,7 +443,7 @@ int main(int argc, char** argv) {
   const double nanoseconds =
       std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() / CALLS;
   std::printf("INFO %.1f ns per call (%d cuts)\n", nanoseconds, cut_count);
-  // anti_aliasing.hpp Apply's view_of (one lambda) against the three products it replaced (the camera cut's pose_of:
+  // anti_aliasing.hpp's CameraView (Apply's view_of until R-700) against the three products it replaced (the camera cut's pose_of:
   // a `sum` per row 0-2 / column 0-2; Ray Reconstruction's: a `sum` per element, transposed into world_to_view; frame
   // generation's: `+=` into a zeroed array): copied verbatim, every element bit-equal over random cameras whose values
   // span 2^-20..2^20 with both signs.

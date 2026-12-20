@@ -350,7 +350,7 @@ int main() {
         const std::unique_lock lock(runtime.mutex);
         std::erase(runtime.free_slices, SLICE);
         runtime.atlas_slices.emplace(mask.Get(), std::pair{ComPtr<ID3D11Resource>(mask), SLICE});
-        runtime.cut_out_textures.insert(mask.Get());
+        scene::internal::NoteCutOutTexture(mask.Get());
         runtime.known[KNOWN_KEY] = {.frame = runtime.frame};
         runtime.short_keys[KNOWN_KEY] = {.key = KNOWN_KEY};
         runtime.scene_gone = false;
@@ -365,7 +365,7 @@ int main() {
     const auto held = [&] {
       const std::unique_lock lock(runtime.mutex);
       return std::array{runtime.cluster_meshes.contains(key_of(buffer.Get())), runtime.atlas_slices.contains(mask.Get()),
-                        runtime.cut_out_textures.contains(mask.Get()), runtime.known.contains(KNOWN_KEY)};
+                        scene::internal::CutOutTexture(mask.Get()), runtime.known.contains(KNOWN_KEY)};
     };
     constexpr std::array ALL = {true, true, true, true};
     constexpr std::array NONE = {false, false, false, false};
@@ -384,7 +384,7 @@ int main() {
     {
       const std::unique_lock lock(runtime.mutex);
       counts = std::format("let go {} known meshes, {} cluster sets, {} atlas slices, {} cut-out textures", runtime.known.size(),
-                           runtime.cluster_meshes.size(), runtime.atlas_slices.size(), runtime.cut_out_textures.size());
+                           runtime.cluster_meshes.size(), runtime.atlas_slices.size(), runtime.cut_out_textures);
     }
     presents(1, true, false);
     bool let_go = held() == NONE;
@@ -541,7 +541,7 @@ int main() {
     bool empty = false;
     {
       const std::unique_lock lock(runtime.mutex);
-      empty = runtime.known.empty() && runtime.cluster_meshes.empty() && runtime.atlas_slices.empty() && runtime.cut_out_textures.empty();
+      empty = runtime.known.empty() && runtime.cluster_meshes.empty() && runtime.atlas_slices.empty() && runtime.cut_out_textures == 0;
       runtime.release_line_tick = 0;
       runtime.scene_gone = false;
     }

@@ -15,9 +15,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <format>
+#include <optional>
 #include <string>
 #include <utility>
-#include <vector>
 
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers.h>
@@ -25,6 +25,7 @@
 
 #include "../../talesofarise_dlss/ngx_backend.hpp"
 #include "./gpu_completion.hpp"
+#include "./ngx_mode.hpp"
 
 // The DLAA helper's Ray Reconstruction (NVIDIA's denoising DLAA / DLSS) through D3D12: D3D11's crashes in NVIDIA's D3D11
 // driver when the GPU is waited for right after it (as the bridge's fence makes the game wait), so this runs on a D3D12
@@ -91,13 +92,10 @@ struct Request {
   // The addon's specular hit distance written this frame (Attila's v17: by its ray-traced reflections).
   bool hit_distance = false;
   uint32_t extra_inputs = 0;  // bits of ExtraInput: written for this evaluation
-  // NVSDK_NGX_DLSS_Feature_Flags (Tales: reversed depth too) and the colour's exposure.
-  int create_flags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes
-                     | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
-  float pre_exposure = 1.f;
   // FSR's: its RCAS pass's sharpness (0-1; 0: no pass) and the game's view-space unit in metres.
   float sharpness = 0.f;
   float metres_per_unit = 1.f;
+  bool exposure = false;  // XeSS's: the addon's exposure texture holds this frame's
 };
 
 class RayReconstruction12 {
@@ -166,20 +164,22 @@ class RayReconstruction12 {
             const std::array<uint64_t, EXTRA_INPUTS>& extra = {}) {
     Close();
     if (!device_) return false;
+    const auto not_opened = [&] {
+      Close();
+      status_ = "Ray Reconstruction: the shared textures could not be opened";
+      return false;
+    };
     for (size_t index = 0; index < INPUT_COUNT; ++index) {
       if (FAILED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(textures[index]), IID_PPV_ARGS(inputs_[index].GetAddressOf())))) {
-        Close();
-        return false;
+        return not_opened();
       }
     }
-    if (FAILED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(fence), IID_PPV_ARGS(fence_.GetAddressOf())))) {
-      Close();
-      return false;
-    }
+    if (FAILED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(fence), IID_PPV_ARGS(fence_.GetAddressOf())))) return not_opened();
     if (hit_distance != 0) device_->OpenSharedHandle(reinterpret_cast<HANDLE>(hit_distance), IID_PPV_ARGS(hit_distance_.GetAddressOf()));
     for (size_t index = 0; index < EXTRA_INPUTS; ++index) {
       if (extra[index] != 0) device_->OpenSharedHandle(reinterpret_cast<HANDLE>(extra[index]), IID_PPV_ARGS(extra_[index].GetAddressOf()));
     }
+    refused_.reset();
     return true;
   }
 
@@ -205,7 +205,7 @@ class RayReconstruction12 {
     Slot& slot = slots_[next_slot_];
     next_slot_ = (next_slot_ + 1) % SLOTS;
     evaluated_ = false;
-    const bool recorded = Record(request, &slot);
+    const bool recorded = !failed_ && Record(request, &slot);
     queue_->Wait(fence_.Get(), request.value);
     if (recorded) {
       ID3D12CommandList* lists[] = {slot.list.Get()};
@@ -225,8 +225,20 @@ class RayReconstruction12 {
     feature_ = nullptr;
   }
 
+  // What a feature is created for: the render size, the output size, the preset.
+  using Key = std::array<uint32_t, 5>;
+  // NVIDIA refused this key on this set, or D3D12 stopped: not asked again (the next sizes, preset or set are), Super
+  // Resolution runs instead (main.cpp).
+  [[nodiscard]] bool Refuses(const Key& key) const { return failed_ || refused_ == key; }
+  // Ray Reconstruction's own render sizes at an output size [NV: DLSS-RR Integration Guide 3.2 p. 13]; all zero where it
+  // did not start.
+  [[nodiscard]] NgxRenderSizes RenderSizes(uint32_t output_width, uint32_t output_height) const {
+    if (parameters_ == nullptr) return {};
+    return ReadRenderSizes(NGX_DLSSD_GET_OPTIMAL_SETTINGS, parameters_, output_width, output_height);
+  }
   [[nodiscard]] bool Ready() const { return fence_ != nullptr; }
-  // Initialize has nothing left to try: its device made, or refused for good (main.cpp's side-by-side making then skips it).
+  // Initialize has nothing left to try: its device made (it can be lost since: Lost), or refused for good (main.cpp: the
+  // side-by-side making then skips it, its render sizes are an answer).
   [[nodiscard]] bool Settled() const { return device_ != nullptr || failed_; }
   // A GPU reset removed its device (the helper makes a new one).
   [[nodiscard]] HRESULT RemovedReason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }
@@ -266,6 +278,14 @@ class RayReconstruction12 {
     return false;
   }
 
+  // Said once: Refuses holds its requests back from here on.
+  void Refuse(const Key& key, std::string status) {
+    refused_ = key;
+    status_ = std::move(status);
+    reshade::log::message(reshade::log::level::warning,
+                          std::format("[TW DLAA helper] {}: DLSS runs instead until its sizes or preset change.", status_).c_str());
+  }
+
   // The request's commands into the slot's list (the feature made again when its size, mode or preset changes); false:
   // nothing recorded.
   bool Record(const Request& request, Slot* slot) {
@@ -281,9 +301,8 @@ class RayReconstruction12 {
     HRESULT list_reset = slot->allocator->Reset();
     if (SUCCEEDED(list_reset)) list_reset = list->Reset(slot->allocator.Get(), nullptr);
     if (FAILED(list_reset)) return Fail(std::format("Ray Reconstruction: D3D12 stopped (its list's reset 0x{:08X})", static_cast<uint32_t>(list_reset)));
-    const bool upscaling = request.output_width > request.width;
-    if (feature_ == nullptr || width_ != request.width || height_ != request.height || output_width_ != request.output_width
-        || output_height_ != request.output_height || preset_ != request.preset || create_flags_ != request.create_flags) {
+    const Key key = {request.width, request.height, request.output_width, request.output_height, request.preset};
+    if (feature_ == nullptr || created_ != key) {
       if (feature_ != nullptr) {
         if (!WaitForGpu(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT)) {
           list->Close();
@@ -292,22 +311,13 @@ class RayReconstruction12 {
         NVSDK_NGX_D3D12_ReleaseFeature(feature_);
         feature_ = nullptr;
       }
-      // DLAA at the output's size, else the quality whose input range holds this one (dynamic resolution within it).
-      NVSDK_NGX_PerfQuality_Value quality = NVSDK_NGX_PerfQuality_Value_DLAA;
-      if (upscaling) {
-        quality = NVSDK_NGX_PerfQuality_Value_UltraPerformance;
-        for (const auto candidate : {NVSDK_NGX_PerfQuality_Value_MaxQuality, NVSDK_NGX_PerfQuality_Value_Balanced,
-                                     NVSDK_NGX_PerfQuality_Value_MaxPerf, NVSDK_NGX_PerfQuality_Value_UltraPerformance}) {
-          unsigned int optimal_width = 0, optimal_height = 0, max_width = 0, max_height = 0, min_width = 0, min_height = 0;
-          float sharpness = 0.f;
-          if (NVSDK_NGX_SUCCEED(NGX_DLSSD_GET_OPTIMAL_SETTINGS(parameters_, request.output_width, request.output_height, candidate,
-                                                              &optimal_width, &optimal_height, &max_width, &max_height, &min_width,
-                                                              &min_height, &sharpness))
-              && request.width >= min_width && request.width <= max_width && request.height >= min_height && request.height <= max_height) {
-            quality = candidate;
-            break;
-          }
-        }
+      const NgxRenderSizes sizes = RenderSizes(request.output_width, request.output_height);
+      const NgxModeChoice choice = ChooseNgxMode(sizes, request.width, request.height, request.output_width, request.output_height);
+      // DLAA needs no answer of NVIDIA's: its size is the output's.
+      if (!choice.known && (request.width != request.output_width || request.height != request.output_height)) {
+        list->Close();
+        Refuse(key, std::format("Ray Reconstruction gave no render sizes for an output of {} x {}", request.output_width, request.output_height));
+        return false;
       }
       for (const char* preset_name : {NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_DLAA,
                                       NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Quality,
@@ -319,52 +329,62 @@ class RayReconstruction12 {
       }
       // ReleaseFeature then really frees (else NGX caches its memory until Shutdown).
       NVSDK_NGX_Parameter_SetI(parameters_, NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 1);
+      // At the request's size: a named mode's optimal one when the addon sends that [NV: DLSS Programming Guide 3.2.2
+      // p. 12, "passed exactly as given"].
+      // [OURS] Any other size (Ultra Quality 77 %, the Custom scales) is created at itself too, not at the closest
+      // mode's optimal size: Ray Reconstruction has no dynamic resolution (DLSS-RR Integration Guide 3.3 p. 13), so a
+      // feature takes one input size only, and the player's pick is kept (R-2352; no size was refused in run H1).
+      // No AutoExposure, and the evaluation's exposure fields stay at their defaults [NV: ibid. 3.7 p. 23, "not
+      // supported"].
       NVSDK_NGX_DLSSD_Create_Params create = {
           .InDenoiseMode = NVSDK_NGX_DLSS_Denoise_Mode_DLUnified,
           .InRoughnessMode = NVSDK_NGX_DLSS_Roughness_Mode_Unpacked,
           .InUseHWDepth = NVSDK_NGX_DLSS_Depth_Type_HW,
-          .InWidth = upscaling ? request.width : request.output_width,
-          .InHeight = upscaling ? request.height : request.output_height,
+          .InWidth = request.width,
+          .InHeight = request.height,
           .InTargetWidth = request.output_width,
           .InTargetHeight = request.output_height,
-          .InPerfQualityValue = quality,
-          .InFeatureCreateFlags = request.create_flags,
+          .InPerfQualityValue = NGX_MODES[choice.mode],
+          .InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes,
           .InEnableOutputSubrects = false,
       };
+      const std::string described =
+          DescribeNgxMode(sizes, choice, request.preset, request.width, request.height, request.output_width, request.output_height);
       if (const NVSDK_NGX_Result created = NGX_D3D12_CREATE_DLSSD_EXT(list, 1, 1, &feature_, parameters_, &create);
           NVSDK_NGX_FAILED(created) || feature_ == nullptr) {
         list->Close();
         feature_ = nullptr;
-        status_ = std::format("Ray Reconstruction could not be created (0x{:08X}; {} x {} to {} x {}, quality {}, flags 0x{:X})",
-                              static_cast<uint32_t>(created), create.InWidth, create.InHeight, create.InTargetWidth, create.InTargetHeight,
-                              static_cast<int>(quality), static_cast<uint32_t>(request.create_flags));
+        Refuse(key, std::format("Ray Reconstruction could not be created (0x{:08X}; {})", static_cast<uint32_t>(created), described));
         return false;
       }
-      width_ = request.width;
-      height_ = request.height;
-      output_width_ = request.output_width;
-      output_height_ = request.output_height;
-      preset_ = request.preset;
-      create_flags_ = request.create_flags;
+      created_ = key;
       first_frame_ = true;
+      reshade::log::message(reshade::log::level::info, std::format("[TW DLAA helper] Ray Reconstruction created: {}.", described).c_str());
     }
     // D-17 F0 (R-684, tests only, no row): RENODX_TW_TEST_RR_NO_HIT_DISTANCE passes no specular hit distance (RR
     // without a reflection input on any build); RENODX_TW_TEST_RR_SPECULAR_MV passes the colour-before input (RGBA16F)
     // as the specular motion vectors instead, and no hit distance and no colour before: one form per evaluation
-    // [OFFICIAL: RRG 3.4.9 p14-15, the hit distance "only needed if Specular Motion Vectors are not provided"; RTXPT
+    // [OFFICIAL: RRG 3.4.9 p17, the hit distance "only needed if Specular Motion Vectors are not provided"; RTXPT
     // Sample.cpp:3768].
     static const bool test_no_hit_distance =
         GetEnvironmentVariableW(L"RENODX_TW_TEST_RR_NO_HIT_DISTANCE", nullptr, 0) != 0;
     static const bool test_specular_mv = GetEnvironmentVariableW(L"RENODX_TW_TEST_RR_SPECULAR_MV", nullptr, 0) != 0;
-    // The inputs, then the specular hit distance and the optional inputs when written this frame.
+    // The inputs, then the specular hit distance and the optional inputs when written this frame. The colour before
+    // transparency and the depth-of-field guide only for the presets that read them [NV: RRG 3.4.11 p. 18, 3.4.13 p. 19:
+    // E and F; Default lets NVIDIA choose].
     ID3D12Resource* hit_distance =
         (request.hit_distance && !test_no_hit_distance && !test_specular_mv) ? hit_distance_.Get() : nullptr;
+    const bool reads_guides = request.preset == NVSDK_NGX_RayReconstruction_Hint_Render_Preset_Default
+                              || request.preset == NVSDK_NGX_RayReconstruction_Hint_Render_Preset_E
+                              || request.preset == NVSDK_NGX_RayReconstruction_Hint_Render_Preset_F;
     std::array<ID3D12Resource*, EXTRA_INPUTS> extra = {};
     for (size_t index = 0; index < EXTRA_INPUTS; ++index) {
-      if ((request.extra_inputs & (1u << index)) != 0u) extra[index] = extra_[index].Get();
+      if ((request.extra_inputs & (1u << index)) != 0u && (reads_guides || index == PARTICLE_LAYER)) extra[index] = extra_[index].Get();
     }
-    std::vector<D3D12_RESOURCE_BARRIER> barriers;
-    for (size_t index = 0; index <= size_t{INPUT_COUNT} + EXTRA_INPUTS; ++index) {
+    constexpr size_t MAX_BARRIERS = size_t{INPUT_COUNT} + 1 + EXTRA_INPUTS;
+    std::array<D3D12_RESOURCE_BARRIER, MAX_BARRIERS> barriers;
+    UINT barrier_count = 0;
+    for (size_t index = 0; index < MAX_BARRIERS; ++index) {
       ID3D12Resource* resource = hit_distance;
       if (index < INPUT_COUNT) {
         resource = inputs_[index].Get();
@@ -372,7 +392,7 @@ class RayReconstruction12 {
         resource = extra[index - INPUT_COUNT - 1];
       }
       if (resource == nullptr) continue;
-      barriers.push_back({
+      barriers[barrier_count++] = {
           .Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
           .Transition = {
               .pResource = resource,
@@ -380,15 +400,15 @@ class RayReconstruction12 {
               .StateBefore = D3D12_RESOURCE_STATE_COMMON,
               .StateAfter = (index == OUTPUT ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
           },
-      });
+      };
     }
-    list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+    list->ResourceBarrier(barrier_count, barriers.data());
     // NVIDIA takes the matrices as writable pointers.
     auto world_to_view = request.world_to_view;
     auto view_to_clip = request.view_to_clip;
-    // pInColor: the add-on's frame (anti_aliasing.hpp Apply: after Attila's t00 ~t00^1.1 with Gamma Correction on; with
-    // Denoise Before Tone Mapping the lit scene before t00, linear). RRG 3.1 p10: RR before tone mapping; in Attila it
-    // already runs before PsychoV35, and that Experimental row moves it before t00.
+    // pInColor: the add-on's frame (anti_aliasing.hpp Apply). Attila's Denoise Before Tone Mapping, on by default: the lit
+    // scene before t00, linear [NV: RRG 3.1 p. 12, before tone mapping]; off: after t00 (~t00^1.1 with Gamma Correction
+    // on), still before PsychoV35.
     NVSDK_NGX_D3D12_DLSSD_Eval_Params parameters = {
         .pInDiffuseAlbedo = inputs_[DIFFUSE_ALBEDO].Get(),
         .pInSpecularAlbedo = inputs_[SPECULAR_ALBEDO].Get(),
@@ -409,24 +429,24 @@ class RayReconstruction12 {
         .pInSpecularHitDistance = hit_distance,
         .pInWorldToViewMatrix = world_to_view.data(),
         .pInViewToClipMatrix = view_to_clip.data(),
-        .InPreExposure = request.pre_exposure,
-        .InExposureScale = 1.f,
         .pInMotionVectorsReflections = test_specular_mv ? extra[COLOR_BEFORE] : nullptr,
         .pInTransparencyLayer = extra[PARTICLE_LAYER],
     };
     const NVSDK_NGX_Result evaluation = NGX_D3D12_EVALUATE_DLSSD_EXT(list, feature_, parameters_, &parameters);
-    evaluated_ = NVSDK_NGX_SUCCEED(evaluation);
-    for (auto& barrier : barriers) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
-    list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+    for (UINT index = 0; index < barrier_count; ++index) std::swap(barriers[index].Transition.StateBefore, barriers[index].Transition.StateAfter);
+    list->ResourceBarrier(barrier_count, barriers.data());
     if (const HRESULT closed = list->Close(); FAILED(closed)) {
       return Fail(std::format("Ray Reconstruction: D3D12 stopped (its list's close 0x{:08X})", static_cast<uint32_t>(closed)));
     }
-    first_frame_ = false;
-    if (evaluated_) {
-      status_ = "DLSS Ray Reconstruction active (D3D12)";
-    } else {
-      status_ = std::format("Ray Reconstruction evaluation failed (0x{:08X})", static_cast<uint32_t>(evaluation));
+    if (NVSDK_NGX_FAILED(evaluation)) {
+      // This list, which can hold the feature's creation, does not run: the feature is made again before its next use.
+      created_ = {};
+      Refuse(key, std::format("Ray Reconstruction's evaluation failed (0x{:08X})", static_cast<uint32_t>(evaluation)));
+      return false;
     }
+    evaluated_ = true;
+    first_frame_ = false;
+    status_ = "DLSS Ray Reconstruction active (D3D12)";
     return true;
   }
 
@@ -444,12 +464,8 @@ class RayReconstruction12 {
   ComPtr<ID3D12Fence> fence_;  // the addon's
   NVSDK_NGX_Parameter* parameters_ = nullptr;
   NVSDK_NGX_Handle* feature_ = nullptr;
-  uint32_t width_ = 0;
-  uint32_t height_ = 0;
-  uint32_t output_width_ = 0;
-  uint32_t output_height_ = 0;
-  uint32_t preset_ = 0;
-  int create_flags_ = 0;
+  Key created_ = {};            // what feature_ was created for
+  std::optional<Key> refused_;  // what NVIDIA refused on this set (Refuses)
   bool initialized_ = false;
   bool failed_ = false;
   bool first_frame_ = true;

@@ -124,6 +124,21 @@ inline void ClearSavedSunSoftness() {
   });
 }
 
+// Ray Reconstruction's list lost D and E (R-2360): a value saved for Off, NVIDIA's, D, E, F moved to its new place, once in
+// every add-on with feature_settings.hpp's row, under a revision of its own: D and E to NVIDIA's Default, F to F.
+inline void MoveSavedRayReconstruction() {
+  const std::string& global = renodx::utils::settings::global_name;
+  if (int saved = 0; reshade::get_config_value(nullptr, global.c_str(), "RayReconstructionRevision", saved) && saved >= 1) return;
+  for (const char* suffix : {"-preset1", "-preset2", "-preset3"}) {
+    const std::string preset = global + suffix;
+    float value = 0.f;
+    if (reshade::get_config_value(nullptr, preset.c_str(), "AntiAliasingRayReconstruction", value) && value >= 2.f) {
+      reshade::set_config_value(nullptr, preset.c_str(), "AntiAliasingRayReconstruction", (value >= 4.f ? 2.f : 1.f));
+    }
+  }
+  reshade::set_config_value(nullptr, global.c_str(), "RayReconstructionRevision", 1);
+}
+
 inline renodx::utils::settings::Setting* Note(const std::string& label, const std::string& section, uint32_t tint, std::function<bool()> shown) {
   return new renodx::utils::settings::Setting{.value_type = renodx::utils::settings::SettingValueType::TEXT,
                                               .label = label,

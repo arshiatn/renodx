@@ -1,8 +1,9 @@
 // Frame generation's UI layer (fg_d3d12.hpp, user interface recomposition): where the presented frame differs from its
-// HUD-less image the frame is UI (alpha 1), elsewhere nothing (0). DLSS-G takes it as its UI alpha (the UI's colour is
-// then the frame's: Final = UI + (1 - alpha) x HUD-less holds everywhere) and lays that UI over the frames it
-// generates instead of warping it with the scene. With `debug`, the frame with that layer tinted magenta too (the
-// debug view the helper presents).
+// HUD-less image the frame is UI (alpha 1), elsewhere nothing (0). DLSS-G takes it as its UI alpha and lays that UI over
+// the frames it generates instead of warping it with the scene [OURS: not the alpha of the UI's own draws (NV:
+// ProgrammingGuideDLSS_G.md 5.1 :269, 0.0 to 1.0): the helper sees only the final frame and the HUD-less copy; alpha 1
+// keeps Streamline's blend formula exact, the UI's colour being the frame's (Final = UI + (1 - alpha) x HUD-less)]. With
+// `debug`, the frame with that layer tinted magenta too (the debug view the helper presents).
 Texture2D<float4> frame : register(t0);
 Texture2D<float4> hudless : register(t1);
 RWTexture2D<unorm float> ui : register(u0);

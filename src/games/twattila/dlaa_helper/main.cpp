@@ -716,6 +716,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // What the published set opens: Ray Reconstruction with its guides (they serve the paths too) unless FSR or XeSS runs,
   // ray tracing with its textures.
   const auto reconstruction_wanted = [&] { return version >= 3 && shared->diffuse_albedo != 0 && !other_upscaler(); };
+  const auto reconstruction_key = [&] {
+    return twattila::dlaa_helper::RayReconstruction12::Key{shared->width, shared->height, shared->output_width, shared->output_height,
+                                                           shared->ray_reconstruction_preset};
+  };
   const auto scene_wanted = [&] { return version >= 4 && shared->rt_vertices != 0; };
   std::array<uint32_t, 7> upscale_said = {};
   // The AO's denoiser the last trace request chose (rt_d3d12.hpp AoDenoisingOf): a change resets the frame's upscale
@@ -876,6 +880,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   ComPtr<ID3D11Texture2D> depth;
   ComPtr<ID3D11Texture2D> motion;
   ComPtr<ID3D11Texture2D> output;
+  ComPtr<ID3D11Texture2D> exposure;  // Shared::dlss_exposure_texture (null: none)
   ComPtr<ID3D11Fence> fence;
   // RENODX_TW_TEST_SET_LEAK=<n> (a test switch, the GPU harness's HARNESS_RELEASE control, memgrow C2): at every n-th new
   // set the last set's depth is kept until the helper ends (the first new set counts, with no depth yet), a known leak its
@@ -1451,7 +1456,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           if (proxy_generation->Lost()) ReShadeLogMessage(nullptr, 0, "[TW DLAA helper] A GPU reset removed frame generation's device: a new one.");
           new_proxy_generation();
         }
-        generation_open = proxy_generation->Initialize(adapter.Get(), folder, backend) && proxy_generation->Open(*shared);
+        generation_open = proxy_generation->Initialize(adapter.Get(), folder, backend) && proxy_generation->Open(*shared, version);
       }
       if (!generation_open) {
         // Sticky inside FSR's or XeSS's object, not a new device refused for a while after GPU resets; Streamline's is its own.
@@ -1871,6 +1876,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       depth.Reset();
       motion.Reset();
       output.Reset();
+      exposure.Reset();
       fence.Reset();
       context4.Reset();
       device5.Reset();
@@ -1885,6 +1891,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         break;
       }
       ReShadeLogMessage(nullptr, 0, "[TW DLAA helper] A GPU reset removed its D3D11 device: a new one.");
+      if (version >= 36) shared->render_sizes_known = 0;
       if (shared->generation == opened_generation && shared->color != 0) {
         if (const HRESULT opened = device5->OpenSharedFence(reinterpret_cast<HANDLE>(shared->fence), IID_PPV_ARGS(fence.GetAddressOf()));
             FAILED(opened)) {
@@ -1903,16 +1910,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // A GPU reset removed one's device: it goes at once, whatever the set (no new device can be made while it is held:
     // MakeOwnDevice), a new one on this set (a new set usually follows: the shared fence reads all ones, dlaa_bridge::Prepare).
     if (reconstruction->Lost()) {
-      // Streamline stops with it: where nvngx_dlssg is loaded its restart here could call into a freed sl.common
-      // (fg_d3d12.hpp), a fresh helper instead, at once (no request answered with Ray Reconstruction marked open on a
-      // new, unopened object).
-      if (restartable && streamline_used && GetModuleHandleW(L"nvngx_dlssg.dll") != nullptr) {
+      // Streamline stops with it: its restart here could call into a freed sl.common (fg_d3d12.hpp), a fresh helper
+      // instead, at once (no request answered with Ray Reconstruction marked open on a new, unopened object).
+      if (restartable && streamline_used) {
         end_for_fresh_helper("Ray Reconstruction's");
       }
       ReShadeLogMessage(nullptr, 0, "[TW DLAA helper] A GPU reset removed Ray Reconstruction's device: a new one.");
       const bool same_set = shared->generation == opened_generation;
       const bool restart_streamline = streamline_used && generation_open && generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS && same_set;
       reconstruction = std::make_unique<twattila::dlaa_helper::RayReconstruction12>();
+      if (version >= 36) shared->render_sizes_known = 0;
       if (streamline_used) {
         stop_streamline();
       }
@@ -1961,6 +1968,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 18) keep({shared->rt_fog_lights});
       if (version >= 19) keep({shared->rt_tint});
       if (version >= 32) keep({shared->rt_light_surface, shared->rt_di_light[0], shared->rt_di_light[1]});
+      if (version >= 36) keep({shared->dlss_exposure_texture, shared->fg_motion});
       ++test_sets;
       if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
         test_kept_depths.push_back(depth);
@@ -1969,6 +1977,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       depth.Reset();
       motion.Reset();
       output.Reset();
+      exposure.Reset();
       fence.Reset();
       super_resolution_opened = false;
       upscaler->Close();
@@ -2076,9 +2085,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bool answered = false;
     bool upscale_changed = false;
     bool super_resolution_made_again = false;
+    const bool asks_render_sizes = version >= 36 && shared->render_sizes_request != 0;
     // The upscaler's request when it changes (one line, never a frame's): which one, its preset by NVIDIA's number (11 K, 12 L,
     // 13 M; Ray Reconstruction's own), the sizes. A run's log then says what Auto chose.
-    if (fence && shared->color != 0 && !(version >= 5 && shared->fg_request != 0) && !(version >= 4 && shared->rt_request != 0)) {
+    if (fence && shared->color != 0 && !asks_render_sizes && !(version >= 5 && shared->fg_request != 0)
+        && !(version >= 4 && shared->rt_request != 0)) {
       const bool reconstructs = shared->ray_reconstruction != 0;
       const std::array<uint32_t, 7> asked = {(version >= 22 ? shared->upscaler : 0u), (reconstructs ? 1u : 0u),
                                              (reconstructs ? shared->ray_reconstruction_preset : shared->preset),
@@ -2092,7 +2103,40 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                         .c_str());
       }
     }
-    if (fence && version >= 5 && shared->fg_request != 0) {
+    if (fence && asks_render_sizes) {
+      // NGX's render sizes for the output size [NV: DLSS Programming Guide 3.2.1 p. 10-11]: what NVIDIA's runtimes say
+      // before any feature is made, Ray Reconstruction's also before it ever ran (its runtime started for the question,
+      // let go after IDLE_RELEASE unless it is used).
+      context4->Wait(fence.Get(), shared->value);
+      const uint32_t output_width = shared->output_width;
+      const uint32_t output_height = shared->output_height;
+      if (shared->render_sizes_output_width != output_width || shared->render_sizes_output_height != output_height) {
+        shared->render_sizes_known = 0;
+        shared->render_sizes_output_width = output_width;
+        shared->render_sizes_output_height = output_height;
+      }
+      if (constexpr uint32_t DLSS_BIT = 1u << twattila::dlaa_bridge::RENDER_SIZES_DLSS; (shared->render_sizes_request & DLSS_BIT) != 0) {
+        std::ranges::copy(backend.RenderSizes(device, output_width, output_height),
+                          shared->render_sizes[twattila::dlaa_bridge::RENDER_SIZES_DLSS]);
+        // A removed device's empty sizes are no answer: asked again on the new one.
+        if (SUCCEEDED(device->GetDeviceRemovedReason())) shared->render_sizes_known |= DLSS_BIT;
+      }
+      if (constexpr uint32_t RR_BIT = 1u << twattila::dlaa_bridge::RENDER_SIZES_RR; (shared->render_sizes_request & RR_BIT) != 0) {
+        if (!replayable) {
+          wait_release(&reconstruction_release);
+          reconstruction_live = true;
+          reconstruction->Initialize(adapter.Get(), folder);
+          rr_used = std::chrono::steady_clock::now();
+        }
+        std::ranges::copy(reconstruction->RenderSizes(output_width, output_height),
+                          shared->render_sizes[twattila::dlaa_bridge::RENDER_SIZES_RR]);
+        // Nor are a device refused for now (MakeOwnDevice) and a removed one.
+        if (replayable || (reconstruction->Settled() && !reconstruction->Lost())) shared->render_sizes_known |= RR_BIT;
+      }
+      context4->Signal(fence.Get(), shared->value + 1);
+      context->Flush();
+      evaluated = true;
+    } else if (fence && version >= 5 && shared->fg_request != 0) {
       // Frame generation (D3D12): its copy queue waits for the addon's value and signals the next.
       const bool proxied = generation_backend != twattila::dlaa_bridge::FG_BACKEND_DLSS;
       if (generation_open) {
@@ -2203,7 +2247,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (upscaler->Backend() != shared->upscaler) new_upscaler();
         upscaler_live = true;
         upscaler_open = upscaler->Initialize(adapter.Get(), folder, shared->upscaler)
-                        && upscaler->Open({shared->color, shared->depth, shared->motion, shared->output}, shared->fence);
+                        && upscaler->Open({shared->color, shared->depth, shared->motion, shared->output}, shared->fence,
+                                          (version >= 36) ? shared->dlss_exposure_texture : 0u);
       }
       if (super_resolution_ran) {
         release_super_resolution("FSR / XeSS took over", true);
@@ -2220,6 +2265,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           .reset = upscale_reset(),
           .sharpness = shared->fsr_sharpness,
           .metres_per_unit = metres_per_unit(),
+          .exposure = version >= 36 && shared->dlss_exposure_written != 0,
       };
       std::copy_n(shared->view_to_clip, 16, upscale.view_to_clip.begin());
       evaluated = upscaler_open && upscaler->Evaluate(upscale);
@@ -2229,7 +2275,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         context->Flush();
       }
       set_status(upscaler->Status().c_str());
-    } else if (fence && reconstruction_open && shared->ray_reconstruction != 0) {
+    } else if (fence && reconstruction_open && shared->ray_reconstruction != 0 && !reconstruction->Refuses(reconstruction_key())) {
       // Ray Reconstruction (D3D12): its queue waits for the addon's value and signals the next.
       twattila::dlaa_helper::Request reconstruct = {
           .value = shared->value,
@@ -2251,26 +2297,34 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       evaluated = reconstruction->Evaluate(reconstruct);
       set_status(reconstruction->Status().c_str());
-      if (version >= 25) shared->rr_refused = 0;
+      if (version >= 25) shared->rr_refused = (reconstruction->Refuses(reconstruction_key()) ? 1u : 0u);
     } else if (fence) {
       reconstruction->ReleaseFeature();
-      // src: DLSS Programming Guide (31 March 2026) 3.9, p. 25: the renderer's exposure as a 1x1 texture, "Only
-      // supported by Presets J and K"; 3.10, p. 27: that parameter "is the preferred method", AutoExposure its
-      // stand-in. So the addon's exposure (0: none), AutoExposure only without one.
-      const int create_flags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes
-                               | (shared->dlss_exposure > 0.f ? 0 : NVSDK_NGX_DLSS_Feature_Flags_AutoExposure);
-      // A changed request (preset, sizes) or create flags after one before: Evaluate makes the feature again.
-      const bool flags_changed = std::exchange(super_resolution_flags, create_flags) != create_flags;
-      super_resolution_made_again = std::exchange(super_resolution_ran, true) && (upscale_changed || flags_changed);
-      // Asked for Ray Reconstruction that couldn't start: DLSS instead, and the addon told (its rays then denoise without RR).
-      if (version >= 25) shared->rr_refused = (shared->ray_reconstruction != 0) ? 1u : 0u;
       const auto open = [&](uint64_t handle, ComPtr<ID3D11Texture2D>* texture) {
         return SUCCEEDED(device1->OpenSharedResource1(reinterpret_cast<HANDLE>(handle), IID_PPV_ARGS(texture->GetAddressOf())));
       };
-      if (!std::exchange(super_resolution_opened, true)
-          && !(open(shared->color, &color) && open(shared->depth, &depth) && open(shared->motion, &motion) && open(shared->output, &output))) {
-        output.Reset();
+      if (!std::exchange(super_resolution_opened, true)) {
+        if (!(open(shared->color, &color) && open(shared->depth, &depth) && open(shared->motion, &motion) && open(shared->output, &output))) {
+          output.Reset();
+        }
+        if (version >= 36 && shared->dlss_exposure_texture != 0) {
+          open(shared->dlss_exposure_texture, &exposure);
+        }
       }
+      const bool exposure_written = exposure && shared->dlss_exposure_written != 0;
+      // src: DLSS Programming Guide (31 March 2026) 3.9, p. 25: the renderer's exposure as a 1x1 texture, "Only
+      // supported by Presets J and K"; 3.10, p. 27: that parameter "is the preferred method", AutoExposure its
+      // stand-in. So the addon's exposure (its texture, else its value; 0: none), AutoExposure only without one.
+      const int create_flags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes
+                               | ((exposure_written || shared->dlss_exposure > 0.f) ? 0 : NVSDK_NGX_DLSS_Feature_Flags_AutoExposure);
+      // A changed request (preset, sizes) or create flags after one before: Evaluate makes the feature again.
+      const bool flags_changed = std::exchange(super_resolution_flags, create_flags) != create_flags;
+      super_resolution_made_again = std::exchange(super_resolution_ran, true) && (upscale_changed || flags_changed);
+      // Asked for Ray Reconstruction that did not start or was refused this size, preset or evaluation: DLSS instead, and
+      // the addon told (its rays then denoise without RR), the reason in front of DLSS's status.
+      if (version >= 25) shared->rr_refused = (shared->ray_reconstruction != 0) ? 1u : 0u;
+      std::string refusal;
+      if (shared->ray_reconstruction != 0) refusal = reconstruction->Status() + "; ";
       context4->Wait(fence.Get(), shared->value);
       if (output) {
         evaluated = backend.Evaluate(context.Get(), {
@@ -2283,6 +2337,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                         .jitter_x = shared->jitter_x,
                                                         .jitter_y = shared->jitter_y,
                                                         .exposure = shared->dlss_exposure,
+                                                        .exposure_texture = (exposure_written ? exposure.Get() : nullptr),
                                                         .reset = upscale_reset(),
                                                         .output_width = shared->output_width,
                                                         .output_height = shared->output_height,
@@ -2292,9 +2347,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                         .preset = shared->preset,
                                                         .create_flags = create_flags,
                                                     });
-        set_status(backend.Status());
+        // No nvngx_dlss.dll, NGX or the driver refuses: for good on a live device, so the addon runs FSR instead.
+        if (version >= 30) {
+          shared->dlss_refused = (backend.Unavailable() && SUCCEEDED(device->GetDeviceRemovedReason())) ? 1u : 0u;
+        }
+        set_status((refusal + backend.Status()).c_str());
       } else {
-        set_status("DLAA helper: the shared textures could not be opened");
+        set_status((refusal + "DLAA helper: the shared textures could not be opened").c_str());
       }
       context4->Signal(fence.Get(), shared->value + 1);
       context->Flush();

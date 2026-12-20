@@ -33,6 +33,8 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./bound_slots.hpp"
+#include "./camera_cut.hpp"
 #include "./device_end.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./frame_history.hpp"
@@ -234,6 +236,7 @@ struct StepMean {
 struct DeviceObjects {
   ComPtr<ID3D11Device> device;
   bool failed = false;
+  std::array<bool, 2> passes_failed = {};  // their builds (Passes) without and with Directional Light Bounce
   ComPtr<ID3D11VertexShader> full_screen;
   ComPtr<ID3D11PixelShader> prepare;
   ComPtr<ID3D11PixelShader> prepare_msaa;
@@ -363,7 +366,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
         || FAILED(device->CreateBuffer(&constants, nullptr, objects.constants.GetAddressOf()));
     if (objects.failed) renodx::utils::log::w("[Total War] Light Bounce: could not create its shaders: off.");
   }
-  if (objects.failed) return false;
+  if (objects.failed || objects.passes_failed[directional ? 1 : 0]) return false;
   if (objects.light_copy && objects.light_desc.Width == light_desc.Width && objects.light_desc.Height == light_desc.Height
       && objects.light_desc.Format == light_desc.Format
       && objects.light_desc.SampleDesc.Count == light_desc.SampleDesc.Count
@@ -391,21 +394,24 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   objects.light_desc = light_desc;
   objects.light_view_format = light_view_format;
   objects.bounce_scale = scale;
-  objects.directional = directional;
-  // Its passes' builds for it (Passes).
-  const Passes& passes = (directional ? DIRECTIONAL_PASSES : PASSES);
-  const auto make_pass = [&](std::span<const uint8_t> code, ComPtr<ID3D11PixelShader>* shader) {
-    return SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader->ReleaseAndGetAddressOf()));
-  };
-  objects.failed = !(make_pass(passes.prepare, &objects.prepare) && make_pass(passes.prepare_msaa, &objects.prepare_msaa)
-                     && make_pass(passes.trace, &objects.trace) && make_pass(passes.resolve, &objects.resolve)
-                     && make_pass(passes.denoise, &objects.denoise) && make_pass(passes.apply, &objects.apply)
-                     && make_pass(passes.apply_msaa, &objects.apply_msaa)
-                     && make_pass(passes.apply_msaa_pixel, &objects.apply_msaa_pixel));
-  if (objects.failed) {
-    renodx::utils::log::w("[Total War] Light Bounce: could not create its passes (Directional Light Bounce ",
-                          (directional ? "on" : "off"), "): off.");
-    return false;
+  // Its passes' builds for it (Passes), made again only when it changes. Should they fail, Light Bounce stays off while
+  // it stays so (the other's made again when it changes back).
+  if (!objects.prepare || objects.directional != directional) {
+    objects.directional = directional;
+    const Passes& passes = (directional ? DIRECTIONAL_PASSES : PASSES);
+    const auto make_pass = [&](std::span<const uint8_t> code, ComPtr<ID3D11PixelShader>* shader) {
+      return SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader->ReleaseAndGetAddressOf()));
+    };
+    if (!(make_pass(passes.prepare, &objects.prepare) && make_pass(passes.prepare_msaa, &objects.prepare_msaa)
+          && make_pass(passes.trace, &objects.trace) && make_pass(passes.resolve, &objects.resolve)
+          && make_pass(passes.denoise, &objects.denoise) && make_pass(passes.apply, &objects.apply)
+          && make_pass(passes.apply_msaa, &objects.apply_msaa) && make_pass(passes.apply_msaa_pixel, &objects.apply_msaa_pixel))) {
+      objects.passes_failed[directional ? 1 : 0] = true;
+      objects.prepare.Reset();
+      renodx::utils::log::w("[Total War] Light Bounce: could not create its passes (Directional Light Bounce ",
+                            (directional ? "on" : "off"), "): off with it.");
+      return false;
+    }
   }
   // Single-sampled (with the game's MSAA its resolve).
   D3D11_TEXTURE2D_DESC copy = light_desc;
@@ -543,6 +549,13 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     bool shows_held = (objects.held_frame == runtime.frame);
     runtime.settings.texel_centre = (shows_held ? objects.held_texel_centre : objects.texel_centre);
     runtime.settings.directional = ((shows_held ? objects.held_sh : objects.sh_traced) ? 1.f : 0.f);
+    // A camera cut (camera_cut::frame_cut): nothing of the last frames' bounce this frame (the resolve's history, the
+    // Checkerboard's kept half, Multi-Bounce's light), as at the first trace. Update sets them again at the present.
+    if (camera_cut::frame_cut.load(std::memory_order_relaxed)) {
+      runtime.settings.history = 0.f;
+      runtime.settings.checkerboard = 0.f;
+      runtime.settings.bounces = 0.f;
+    }
     // `name`: the pass dump's. Unlike the compute sites, this pass does not stop on a mismatch: the game's draw ran
     // already and our state is half set, so it runs on to the normal end (restore + bypass).
     const auto upload = [&](const char* name) {
@@ -602,14 +615,14 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
 
     ComPtr<ID3D11PixelShader> game_shader;
     native->PSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
-    std::array<ID3D11ShaderResourceView*, internal::VIEW_COUNT> game_views = {};
+    BoundSlots<ID3D11ShaderResourceView, internal::VIEW_COUNT> game_views;
     native->PSGetShaderResources(internal::VIEWS_SLOT, internal::VIEW_COUNT, game_views.data());
     // Directional Light Bounce's slots only with it on.
-    std::array<ID3D11ShaderResourceView*, internal::SH_VIEW_COUNT> game_sh_views = {};
+    BoundSlots<ID3D11ShaderResourceView, internal::SH_VIEW_COUNT> game_sh_views;
     if (objects.directional) {
       native->PSGetShaderResources(internal::SH_VIEWS_SLOT, internal::SH_VIEW_COUNT, game_sh_views.data());
     }
-    std::array<ID3D11Buffer*, internal::CONSTANTS_COUNT> game_constants = {};
+    BoundSlots<ID3D11Buffer, internal::CONSTANTS_COUNT> game_constants;
     native->PSGetConstantBuffers(internal::CONSTANTS_SLOT, internal::CONSTANTS_COUNT, game_constants.data());
     ComPtr<ID3D11BlendState> game_blend;
     std::array<FLOAT, 4> game_blend_factor = {};
@@ -619,11 +632,16 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     // This draw's G-buffer and camera at the addon's slots, with the last frame's camera and the constants.
     std::array<ID3D11ShaderResourceView*, internal::VIEW_COUNT> inputs = {};
     std::array<ID3D11ShaderResourceView*, internal::SH_VIEW_COUNT> sh_inputs = {};
-    native->PSGetShaderResources(sun_draw.gbuffer_slot, 4, &inputs[internal::GBUFFER_VIEW]);
-    std::array<ID3D11Buffer*, internal::CONSTANTS_COUNT> constants = {
-        nullptr, objects.previous_camera.Get(), nullptr, objects.constants.Get()};
-    native->PSGetConstantBuffers(sun_draw.lighting_slot, 1, &constants[internal::LIGHTING_CONSTANTS]);
-    native->PSGetConstantBuffers(sun_draw.camera_slot, 1, &constants[internal::CAMERA_CONSTANTS]);
+    BoundSlots<ID3D11ShaderResourceView, internal::PREPARED_VIEW - internal::GBUFFER_VIEW> gbuffer;
+    native->PSGetShaderResources(sun_draw.gbuffer_slot, static_cast<UINT>(gbuffer.size()), gbuffer.data());
+    std::ranges::copy(gbuffer, inputs.begin() + internal::GBUFFER_VIEW);
+    ComPtr<ID3D11Buffer> lighting;
+    ComPtr<ID3D11Buffer> camera;
+    native->PSGetConstantBuffers(sun_draw.lighting_slot, 1, lighting.GetAddressOf());
+    native->PSGetConstantBuffers(sun_draw.camera_slot, 1, camera.GetAddressOf());
+    const std::array<ID3D11Buffer*, internal::CONSTANTS_COUNT> constants = {lighting.Get(), objects.previous_camera.Get(), camera.Get(),
+                                                                            objects.constants.Get()};
+    static_assert(internal::LIGHTING_CONSTANTS == 0 && internal::CAMERA_CONSTANTS == 2);
     native->PSSetConstantBuffers(internal::CONSTANTS_SLOT, internal::CONSTANTS_COUNT, constants.data());
     // The prepare and the trace, once a frame after the first standard draw, with the addon's full-screen triangle over
     // the game's viewport / scale (no depth / stencil: every texel). The game's vertex stage, input, viewports,
@@ -709,6 +727,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       native->OMSetRenderTargets(0, nullptr, nullptr);
       // In: the history holds this caller's traces since its targets were made; out: this frame shows its last
       // frame's bounce (TraceLightBounce `held`).
+      // Under this module's lock (the passes after it use the objects a device's end would clear): rt_core's is taken
+      // inside it, never the other way round.
       bool held = (objects.traced_frame != UINT64_MAX);
       const bool rays = ray_traced != nullptr
                         && ray_traced(native, objects.prepared_light.texture.Get(), static_cast<UINT>(trace_viewport.Width),
@@ -930,21 +950,6 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     }
     native->PSSetConstantBuffers(internal::CONSTANTS_SLOT, internal::CONSTANTS_COUNT, game_constants.data());
     native->OMSetBlendState(game_blend.Get(), game_blend_factor.data(), game_sample_mask);
-    for (auto* view : game_views) {
-      if (view != nullptr) view->Release();
-    }
-    for (auto* view : game_sh_views) {
-      if (view != nullptr) view->Release();
-    }
-    for (size_t index = internal::GBUFFER_VIEW; index < internal::PREPARED_VIEW; ++index) {
-      if (inputs[index] != nullptr) inputs[index]->Release();
-    }
-    for (auto* buffer : game_constants) {
-      if (buffer != nullptr) buffer->Release();
-    }
-    for (const size_t index : {internal::LIGHTING_CONSTANTS, internal::CAMERA_CONSTANTS}) {
-      if (constants[index] != nullptr) constants[index]->Release();
-    }
     return {.bypass = true};
   }
 };

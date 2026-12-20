@@ -118,8 +118,9 @@ class Upscaler12 {
     return true;
   }
 
-  // The addon's textures (handles still open) and fence; false: not all could be opened.
-  bool Open(const std::array<uint64_t, UPSCALE_INPUTS>& textures, uint64_t fence) {
+  // The addon's textures (handles still open), fence and 1x1 exposure texture (0: none; it may stay closed); false: not all
+  // could be opened.
+  bool Open(const std::array<uint64_t, UPSCALE_INPUTS>& textures, uint64_t fence, uint64_t exposure) {
     Close();
     if (!device_) return false;
     for (size_t index = 0; index < UPSCALE_INPUTS; ++index) {
@@ -132,6 +133,7 @@ class Upscaler12 {
       Close();
       return false;
     }
+    if (exposure != 0) device_->OpenSharedHandle(reinterpret_cast<HANDLE>(exposure), IID_PPV_ARGS(exposure_.GetAddressOf()));
     first_frame_ = true;
     return true;
   }
@@ -140,6 +142,7 @@ class Upscaler12 {
   void Close() {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "FSR / XeSS upscaling");
     inputs_ = {};
+    exposure_.Reset();
     fence_.Reset();
   }
 
@@ -176,8 +179,8 @@ class Upscaler12 {
         first_frame_ = true;
       }
       // FSR: a context for each output size (any render size up to it) and depth kind (UE's infinite far plane: the
-      // projection's [10] is 1; it changes at load only). XeSS: one context, initialized for each output size and the setting
-      // that takes the render size (below).
+      // projection's [10] is 1; it changes at load only). XeSS: one context, initialized for each output size, exposure kind
+      // and the setting that takes the render size (below).
       const bool infinite_far = request.view_to_clip[10] == 1.f;
       if (made_width_ == 0
           || (backend_ == dlaa_bridge::UPSCALER_FSR
@@ -188,6 +191,9 @@ class Upscaler12 {
         made_height_ = request.output_height;
         made_infinite_far_ = infinite_far;
         status_ = "Upscaling starting";
+#if defined(RENODX_XESS_SDK)
+        xess_flags_ = XessFlags(request);
+#endif
         making_.store(true);
         maker_ = std::thread([this] {
           const auto started = std::chrono::steady_clock::now();
@@ -195,7 +201,7 @@ class Upscaler12 {
           if (backend_ == dlaa_bridge::UPSCALER_XESS) {
             if (const xess_result_t made = xess_.create(device_.Get(), &xess_context_); made < XESS_RESULT_SUCCESS) {
               make_error_ = std::format("XeSS-SR could not start on this GPU or driver (code {})", static_cast<int>(made));
-            } else if (const xess_result_t built = xess_.build(xess_context_, nullptr, true, XESS_FLAGS); built < XESS_RESULT_SUCCESS) {
+            } else if (const xess_result_t built = xess_.build(xess_context_, nullptr, true, xess_flags_); built < XESS_RESULT_SUCCESS) {
               make_error_ = std::format("XeSS-SR could not build its pipelines (code {})", static_cast<int>(built));
             }
           }
@@ -237,8 +243,9 @@ class Upscaler12 {
           return xess_.optimal(xess_context_, &output, quality, &optimal, &least, &most) >= XESS_RESULT_SUCCESS && request.width >= least.x
                  && request.width <= most.x && request.height >= least.y && request.height <= most.y;
         };
-        const bool new_output = inited_width_ != request.output_width || inited_height_ != request.output_height;
-        if (new_output || !takes(quality_)) {
+        const uint32_t flags = XessFlags(request);
+        const bool new_init = inited_width_ != request.output_width || inited_height_ != request.output_height || xess_flags_ != flags;
+        if (new_init || !takes(quality_)) {
           // The first setting that takes it, the last when none does.
           xess_quality_settings_t quality = XESS_QUALITY_SETTING_ULTRA_PERFORMANCE;
           for (const auto candidate : {XESS_QUALITY_SETTING_AA, XESS_QUALITY_SETTING_ULTRA_QUALITY_PLUS, XESS_QUALITY_SETTING_ULTRA_QUALITY,
@@ -248,11 +255,12 @@ class Upscaler12 {
               break;
             }
           }
-          if (new_output || quality != quality_) {
+          if (new_init || quality != quality_) {
             // Here, not beside the requests (no frame without it: the render scale would go back to 100%, where another
             // setting is needed, for good): the kernels are built, this takes milliseconds.
             if (!WaitForGpu(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT)) return unfinished();
-            const xess_d3d12_init_params_t init = {.outputResolution = output, .qualitySetting = quality, .initFlags = XESS_FLAGS};
+            xess_flags_ = flags;
+            const xess_d3d12_init_params_t init = {.outputResolution = output, .qualitySetting = quality, .initFlags = flags};
             if (const xess_result_t inited = xess_.init(xess_context_, &init); inited < XESS_RESULT_SUCCESS) {
               return Fail(std::format("XeSS-SR could not start at this size (code {})", static_cast<int>(inited)).c_str());
             }
@@ -272,26 +280,35 @@ class Upscaler12 {
       HRESULT list_reset = slot.allocator->Reset();
       if (SUCCEEDED(list_reset)) list_reset = list->Reset(slot.allocator.Get(), nullptr);
       if (FAILED(list_reset)) return Fail(std::format("Upscaling: D3D12 stopped (its list's reset 0x{:08X})", static_cast<uint32_t>(list_reset)));
-      std::array<D3D12_RESOURCE_BARRIER, UPSCALE_INPUTS> barriers;
-      for (size_t index = 0; index < UPSCALE_INPUTS; ++index) {
+      ID3D12Resource* exposure = nullptr;
+#if defined(RENODX_XESS_SDK)
+      if (backend_ == dlaa_bridge::UPSCALER_XESS && xess_flags_ == XESS_INIT_FLAG_EXPOSURE_SCALE_TEXTURE) exposure = exposure_.Get();
+#endif
+      std::array<D3D12_RESOURCE_BARRIER, UPSCALE_INPUTS + 1> barriers;
+      const UINT barrier_count = static_cast<UINT>(UPSCALE_INPUTS) + (exposure != nullptr ? 1u : 0u);
+      for (size_t index = 0; index < barrier_count; ++index) {
         barriers[index] = {
             .Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
             .Transition = {
-                .pResource = inputs_[index].Get(),
+                .pResource = (index < UPSCALE_INPUTS ? inputs_[index].Get() : exposure),
                 .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
                 .StateBefore = D3D12_RESOURCE_STATE_COMMON,
                 .StateAfter = (index == OUTPUT ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
             },
         };
       }
-      list->ResourceBarrier(UPSCALE_INPUTS, barriers.data());
-      const bool reset = request.reset || first_frame_ || last_width_ != request.width || last_height_ != request.height;
+      list->ResourceBarrier(barrier_count, barriers.data());
+      // Not at a new render size: both keep their history at the output's size and ask for a reset only where the scene or
+      // the camera jumps (AMD's super-resolution-upscaler.md "Camera jump cuts"; Intel's xess_sr_developer_guide_english.md
+      // :360-362), FSR's context being made for dynamic resolution.
+      const bool reset = request.reset || first_frame_;
 #if defined(RENODX_XESS_SDK)
       if (backend_ == dlaa_bridge::UPSCALER_XESS) {
         const xess_d3d12_execute_params_t execute = {
             .pColorTexture = inputs_[COLOR].Get(),
             .pVelocityTexture = inputs_[MOTION].Get(),
             .pDepthTexture = inputs_[DEPTH].Get(),
+            .pExposureScaleTexture = exposure,
             .pOutputTexture = inputs_[OUTPUT].Get(),
             .jitterOffsetX = request.jitter_x,
             .jitterOffsetY = request.jitter_y,
@@ -347,14 +364,12 @@ class Upscaler12 {
         if (!evaluated) status_ = "AMD FSR Upscaling: its evaluation failed";
       }
 #endif
-      for (auto& barrier : barriers) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
-      list->ResourceBarrier(UPSCALE_INPUTS, barriers.data());
+      for (UINT index = 0; index < barrier_count; ++index) std::swap(barriers[index].Transition.StateBefore, barriers[index].Transition.StateAfter);
+      list->ResourceBarrier(barrier_count, barriers.data());
       if (const HRESULT closed = list->Close(); FAILED(closed)) {
         return Fail(std::format("Upscaling: D3D12 stopped (its list's close 0x{:08X})", static_cast<uint32_t>(closed)));
       }
       first_frame_ = false;
-      last_width_ = request.width;
-      last_height_ = request.height;
       return true;
     }();
     queue_->Wait(fence_.Get(), request.value);
@@ -416,6 +431,7 @@ class Upscaler12 {
   uint64_t own_value_ = 0;
   HANDLE event_ = nullptr;
   std::array<ComPtr<ID3D12Resource>, UPSCALE_INPUTS> inputs_;
+  ComPtr<ID3D12Resource> exposure_;  // the addon's 1x1 exposure (null: none)
   ComPtr<ID3D12Fence> fence_;  // the addon's
   uint32_t backend_ = dlaa_bridge::UPSCALER_DLSS;
   HMODULE library_ = nullptr;
@@ -428,8 +444,11 @@ class Upscaler12 {
   const bool debug_view_ = GetEnvironmentVariableW(L"RENODX_TW_FSR_DEBUG_VIEW", nullptr, 0) != 0;
 #endif
 #if defined(RENODX_XESS_SDK)
-  // No depth flag (0 near), no high-resolution or jittered motion; HDR colour is its default.
-  static constexpr uint32_t XESS_FLAGS = XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE;
+  // No depth flag (0 near), no high-resolution or jittered motion; HDR colour is its default. The addon's exposure where it
+  // gives one, else XeSS's own (Intel's xess_sr_developer_guide_english.md :321-329).
+  uint32_t XessFlags(const Request& request) const {
+    return (request.exposure && exposure_) ? XESS_INIT_FLAG_EXPOSURE_SCALE_TEXTURE : XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE;
+  }
   struct {
     decltype(&xessD3D12CreateContext) create = nullptr;
     decltype(&xessD3D12BuildPipelines) build = nullptr;
@@ -443,6 +462,7 @@ class Upscaler12 {
   xess_quality_settings_t quality_ = XESS_QUALITY_SETTING_AA;
   uint32_t inited_width_ = 0;
   uint32_t inited_height_ = 0;
+  uint32_t xess_flags_ = 0;  // what its kernels and its init were made with
 #endif
   // The context's maker: it writes the context, make_error_ and make_seconds_; read after the join.
   std::thread maker_;
@@ -452,8 +472,6 @@ class Upscaler12 {
   uint32_t made_width_ = 0;
   uint32_t made_height_ = 0;
   bool made_infinite_far_ = false;  // its FSR context's DEPTH_INFINITE
-  uint32_t last_width_ = 0;
-  uint32_t last_height_ = 0;
   std::chrono::steady_clock::time_point last_time_;
   bool failed_ = false;
   bool first_frame_ = true;

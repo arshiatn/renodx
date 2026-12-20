@@ -93,7 +93,9 @@ struct Texts {
   const char* effects_at_output_tooltip =
       "While the upscaler renders below 100%, ambient occlusion, Light Bounce, reflections and shadow softness\n"
       "keep their 100% detail. Looks better, can cost some performance.";
-  const char* dlss_preset_tooltip = "NVIDIA's models: K the first transformer, M the second, L the sharpest (default).";
+  const char* dlss_preset_tooltip =
+      "NVIDIA's models: K the first transformer, M the second, L the sharpest (default).\n"
+      "NVIDIA's: K at DLAA, Quality and Balanced, M at Performance, L at Ultra Performance.";
   const char* reflections_tooltip =
       "Reflections on water, armour and metal. Need in-game Screen Space Reflections on.\n"
       "Game's SSR: the original. FidelityFX SSSR: AMD's hierarchical ray march, exact, no gaps, reaching\n"
@@ -443,6 +445,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // without a ray-traced method (alone they trace or do nothing).
   ClearSavedRows(1, {"AntiAliasingTextureLodBiasTrilinear", "ssao_auto_thickness", "light_bounce_auto_thickness"}, "GraphicsPageRevision");
   ClearSavedRows(2, {"Reflex"}, "GraphicsPageRevision");
+  MoveSavedRayReconstruction();
   if (b.fog_shadows_defaulted_on) {
     ClearSavedRows(1, {"RayTracedFogShadows", "RayTracedSpecularOcclusion"}, "GraphicsPageFogRevision", [](const std::string& preset) {
       constexpr std::array<const char*, 5> TRACED_METHODS = {"RayTracedSunShadows", "RayTracedAmbientOcclusion", "RayTracedPathAmbient",
@@ -451,6 +454,29 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         float value = 0.f;
         return reshade::get_config_value(nullptr, preset.c_str(), key, value) && value != 0.f;
       });
+    });
+  }
+
+  // The rays stand in for the game's sun shadow maps, whose casters the flat far soldiers and trees are: on by default
+  // where tested (off, they lost their shadows under Ray-Traced Shadows: N4 / NR5 of R-2340a). Where that turns a row's
+  // default from off to on, an Off saved under the old default is cleared once. A saved On stays, and so does an Off in a
+  // game whose default was on already (SetRaysPresetDefaults) or is the game's to set: the player's choice.
+  struct FlatCasterRow {
+    const char* key;
+    const char* revision_key;
+    bool tested;
+  };
+  const std::array flat_caster_rows = {
+      FlatCasterRow{.key = "RayTracedSpriteShadows", .revision_key = "SpriteShadowsRevision", .tested = b.far_cards_tested && b.sprites_tested},
+      FlatCasterRow{.key = "RayTracedFarTreeShadows", .revision_key = "FarTreeShadowsRevision", .tested = b.far_cards_tested},
+  };
+  for (const FlatCasterRow& row : flat_caster_rows) {
+    const auto found = std::ranges::find(*settings, row.key, &Setting::key);
+    if (!row.tested || found == settings->end() || (*found)->default_value != 0.f) continue;
+    (*found)->default_value = 1.f;
+    ClearSavedRows(1, {row.key}, row.revision_key, [&row](const std::string& preset) {
+      float saved = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), row.key, saved) && saved != 0.f;
     });
   }
 
@@ -506,6 +532,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       if (setting->key == "AntiAliasing") setting->labels = std::vector<std::string>(b.texts->aa_labels.begin(), b.texts->aa_labels.end());
       if (setting->key == "AntiAliasingDlssMode") setting->labels[0] = "Native (100%)";
       if (setting->key == "AntiAliasingDebugView" && !b.has_scale_rows) setting->labels = {"Off", "Motion Vectors"};
+      // NVIDIA's goes by the mode, which only the add-on's own scale rows tell.
+      if (setting->key == "AntiAliasingDlaaPreset" && !b.has_scale_rows) setting->labels = {"K", "M", "L"};
     }
     page.Add(Note(FULL_DOWNLOAD_NOTE, section, WARNING_TINT, [] { return !dlaa_bridge::HelperInstalled(); }));
     page.Add(Note(b.texts->in_game_aa_note, section, WARNING_TINT, [] { return true; }));
@@ -687,9 +715,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracingRaysPaths", .section = section, .shown = more_rays, .tooltip = b.texts->rays_a_pixel_paths_tooltip});
     page.Take({.match = "AntiAliasingExtraSharpness", .section = section, .shown = more(&more_aa, cmaa), .label = "Extra Sharpness"});
     page.Take({.match = "AntiAliasingTextureLodBias", .section = section, .shown = more(&more_aa, lod_bias_rows),
-               .tooltip = "How sharp textures are while the upscaler renders below 100%.\n"
-                          "Matched: as sharp as at your display's resolution. Sharper / Sharpest: one / two steps more\n"
-                          "(more detail, can shimmer).",
+               .tooltip = "How sharp textures are while the upscaler runs. Matched: as sharp as at your display's resolution\n"
+                          "without it. Sharper: one step more, NVIDIA's advice. Sharpest: two (more detail, can shimmer).",
                // The row's own check reads the upscaler's render scale, which stays 100% while the game owns its scale.
                .enabled = (b.lod_bias_at_game_scale ? std::function<bool()>(upscaling) : std::function<bool()>())});
     if (b.lod_bias_trilinear != nullptr) {
@@ -818,11 +845,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     }
     auto* rays_preset = preset_button("RT/PT", b.texts->rays_tooltip, rays_values);
     // Ray Reconstruction where it was off: the presets leave the rest of the upscaler alone, and without it the rays have
-    // only the built-in denoisers (ATN 2026-11-01: grass shadows flickering when moving). 4: F, as ATN plays. It follows the
+    // only the built-in denoisers (ATN 2026-11-01: grass shadows flickering when moving). 2: F, as ATN plays. It follows the
     // GPU, not the method: RT/PT pressed under TAA with DLSS chosen later keeps it; it does nothing off DLSS (AaSettings).
     rays_preset->on_change = [apply = rays_preset->on_change, b, nvidia] {
       apply();
-      if (nvidia() && b.aa->ray_reconstruction == 0.f) renodx::utils::settings::UpdateSettings({{"AntiAliasingRayReconstruction", 4.f}});
+      if (nvidia() && b.aa->ray_reconstruction == 0.f) renodx::utils::settings::UpdateSettings({{"AntiAliasingRayReconstruction", 2.f}});
     };
     page.Add(rays_preset);
     // The slider's places: the methods this game has, in ShadowMethod's order.

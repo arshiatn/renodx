@@ -227,9 +227,9 @@
 #endif
   if (!steady && reached_count > (importance ? LIGHT_IMPORTANCE_RAYS : LIGHT_RAYS_ALWAYS + LIGHT_RAYS_TURNS)
       && (path_flags & PATH_LIGHT_HISTORY) != 0u && SeenByLastTrace(position.xyz, seen_pixel)) {
-    // The list's first LIGHT_RAYS_ALWAYS every frame, the others in turns by their place, each 8 x 8 block its own phase
-    // (a light's shadows change a block at a time); a light new to the list, or not in the last trace's list where it saw
-    // the surface, is traced.
+    // The list's first LIGHT_RAYS_ALWAYS every frame, the others in turns by their place (under Ray Reconstruction each
+    // pixel its own random turn, else each 8 x 8 block its own phase: below); a light new to the list, or not in the last
+    // trace's list where it saw the surface, is traced.
     const uint parity_read = 1u - parity_written;
     const uint kept_bits = light_history[parity_read][seen_pixel];
     // The last trace's lights there (by their place in its whole list: light_previous) and those it found blocked.
@@ -251,7 +251,25 @@
       }
     }
     const uint turns = max((size + LIGHT_RAYS_TURNS - 1u - min(size, LIGHT_RAYS_ALWAYS)) / LIGHT_RAYS_TURNS, 1u);
-    const uint phase = frame + (id.x >> 3) + ((id.y >> 3) * 7u);
+    // Under Ray Reconstruction (R-2015, ATN 12-19) the turn and the importance picks' start take numbers of their own per
+    // pixel and frame, RTXDI's form (its sampler seeded by the pixel, the frame and the pass, each local light pick a draw
+    // of the pixel's sampler [NV: RTXDI-Library Include/Rtxdi/Utils/RandomSamplerState.hlsli:30-38,
+    // DI/InitialSampling.hlsli:272-283]), as the RR guide asks [NV: DLSS-RR Integration Guide 3.5, rrg.txt:712-715
+    // independent samples with minimal correlation in space and time, white noise, :727-728 no screen-space dithering or
+    // sampling patterns shared across the screen, :742-744 the temporal reuse step randomized]. The turn is a random group
+    // of the lights each frame: a light is traced in 1 / turns of the frames on average, not surely once every turns
+    // frames. [OURS: the kept bits stay (the lights not traced keep the last trace's bit, their temporal reuse); the RR
+    // guide's randomized reuse step is this random group.] Measured behind RR with a still camera, the block's form was a
+    // little better (turns: noise by 0.0002, edges by 0.0004; picks: bias by 0.0005); NVIDIA's form stays (ATN). Off RR
+    // each 8 x 8 block has its phase and start [OURS: nothing reconstructs the bits there, so a light's shadows change a
+    // block at a time, steady from frame to frame].
+#if defined(CONTROL_TURNS_SWAPPED)
+#define OWN_TURNS (!reconstructed)  // tests only: the other form each way
+#else
+#define OWN_TURNS reconstructed
+#endif
+    const uint phase = OWN_TURNS ? (uint)(Random(uint4(id.xy, frame, DIM_LIGHT_IMPORTANCE + 1u)) * (float)turns)
+                                 : frame + (id.x >> 3) + ((id.y >> 3) * 7u);
     uint chosen = 0u;
     if (importance) {
       // Systematic picks along the lights' weights (a light that gives more than one step takes one ray).
@@ -263,7 +281,7 @@
         if (((reached_slots >> slot) & 1u) != 0u) total += Luminance(LightArriving(ListLight(slot), light_origin, normal, direction, light_distance));
       }
       const float step = total / (float)LIGHT_IMPORTANCE_RAYS;
-      float next = Random(uint4(id.xy >> 3u, frame, DIM_LIGHT_IMPORTANCE)) * step;
+      float next = Random(uint4(OWN_TURNS ? id.xy : (id.xy >> 3u), frame, DIM_LIGHT_IMPORTANCE)) * step;
       float running = 0.f;
       [loop]
       for (uint slot = 0u; slot < size && total > 0.f; ++slot) {

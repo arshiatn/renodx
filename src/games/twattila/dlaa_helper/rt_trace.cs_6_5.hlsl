@@ -10,8 +10,9 @@
 // sun_rays, which rt_soft.cs_6_5.hlsl turns into penumbras) and the ambient visibility (cosine-weighted rays around the
 // normal, as far as the range: the share that escapes, in NRD_AO_HIT_DISTANCE's builds for NRD their mean normalized hit
 // distance; at a quarter rate
-// one pixel of each 2 x 2 block, another each frame, traces for the block); the local lights' shadows are a pass of
-// their own after it (rt_lights.cs_6_5.hlsl).
+// one pixel of each 2 x 2 block, another each frame, traces for the block: the frame's, or the next of its surfaces where
+// that one is the sky or past the edge); the local lights' shadows are a pass of their own after it
+// (rt_lights.cs_6_5.hlsl).
 // Leaves are alpha-tested (their holes let light through); with Light Through Leaves (v11) each leaf the sun's ray
 // meets also lets LEAF_TRANSMITTANCE of it through, and each cloth or sail THIN_TRANSMITTANCE.
 // The ambient visibility is kept over frames (v11): where the last trace saw the same surface (its positions, the last
@@ -26,8 +27,8 @@ static const float AMBIENT_BLEND = 0.2f;
 // The profile's split (RT_PROFILE, rt_d3d12.hpp): this dispatch the sun's part alone, or the ambient's.
 static const uint PART_SUN = 1u << 30;
 // The ambient visibility at a pixel kept over frames: the last trace's history where it saw the same surface. Also
-// under Ray Reconstruction (NVIDIA's guide gives it the raw signal, but RR alone left ~20% of the noise: ATN's debug33,
-// AO noisier since v107 took the history away).
+// under Ray Reconstruction [OURS: NVIDIA's guide gives it the raw signal, but RR alone left ~20% of the noise (ATN's
+// debug33: AO noisier since v107 took the history away)].
 float KeptAmbient(uint2 pixel, float3 world, float ambient_now) {
   float kept = ambient_now;
   uint2 seen_pixel;
@@ -69,39 +70,58 @@ void main(uint3 id : SV_DispatchThreadID) {
 #include "./rt_sun_pixel.hlsli"
 #undef RT_SUN_PIXEL_BODY
   if ((flags & PART_SUN) != 0u) return;
+// The ambient's rays meet grass here. A macro, not a local: without the lab define the source is today's to the token (a
+// local alone changed rt_trace_ao_hit's bytes).
+#if defined(LAB_GRASS_AMBIENT_RANGE)
+#define AMBIENT_GRASS true  // tests only (rt_scene.hlsli): the screen AO knows no Grass Shadow Range
+#else
+#define AMBIENT_GRASS near_grass
+#endif
   // At a quarter rate the block's other pixels leave their ambient to the one tracing this frame. [OURS: ATN 12-12
   // R-1581: under NRD's AO too, although NVIDIA advises against such a rotated grid (README.md:930: it "significantly
   // bumps entropy of non-noisy inputs"; its form, quarter-resolution tracing and denoising at pixelPos / 2, is R-1852,
-  // parked by the same ruling).]
+  // parked by the same ruling). A block with a sky or missing corner leans to the surface after it in the turn, which traces
+  // in that corner's frame too (two of the four).]
   const bool quarter = (flags & AMBIENT_QUARTER) != 0u;
+#if defined(CONTROL_QUARTER_FRAME_CORNER)
+  // Before R-2340b:S4 (tests only): the frame's corner alone, so a block where it was the sky or past an odd edge kept the
+  // AO of the frames before on its surfaces, or none.
   if (quarter && any(id.xy != (id.xy & ~1u) + uint2(frame & 1u, (frame >> 1) & 1u))) return;
+#else
+  if (quarter) {
+    const uint own_corner = (id.x & 1u) + (id.y & 1u) * 2u;
+    for (uint earlier = frame & 3u; earlier != own_corner; earlier = (earlier + 1u) & 3u) {
+      const uint2 pixel = (id.xy & ~1u) + uint2(earlier & 1u, earlier >> 1);
+      if (pixel.x < width && pixel.y < height && positions[pixel].w > 0.f) return;
+    }
+  }
+#endif
   float ambient_visibility = 1.f;
   if ((flags & AMBIENT_OCCLUSION) != 0u && ambient_rays != 0u) {
     // The depth's normal and its own start where the sun's part took the triangle's (R-061; elsewhere the same values).
     const float3 ambient_origin = exact ? StartPast(RayOrigin(position, depth_normal, Planar(int2(id.xy), position, depth_normal)), position) : origin;
     // The rays spread over the hemisphere: each its band of the cosine-weighted disk's radius, the golden angle from
-    // the last, the set turned per pixel by interleaved gradient noise and jittered within the bands. Less noise than
-    // independent rays (Ray Reconstruction left ~20% of theirs), and what is left settles faster.
-    // Under Ray Reconstruction NVIDIA's form is white noise, new each frame [NV: DLSS-RR Integration Guide 3.5, rrg.txt
-    // :715 "white noise", :727 no screen-space dithering, :728 no sampling pattern shared across the screen]. The
-    // gradient turn stays the default under RR too [OURS: measured, G6 12-01 (HANDOFF.md:1089-1093; testbin
-    // scratch scene_/g6/results_still_20261201_000603, results_pan_20261201_001416 verdict.txt): after RR white's
-    // AO temporal noise was worse, +8.9 SE still and +15.7 SE in a pan, its AO edge error -3.0 SE still (better) and
-    // +5.8 SE in a pan; coord kept IGN; v96 before it (RR's residual a third of white noise's, denoisers R25)]. With
-    // NRD it stays too [OURS-8 (R-1931): in the spirit of NVIDIA's ask, low-discrepancy sampling "a must for
-    // REBLUR-based Ambient ... Occlusion" (NRD README.md:903), not its named method: :903 with :596-600 and NRD's review
-    // list (.agents\skills\nrd-integration-review\SKILL.md:384) name a blue-noise sequence with a short cycle, 8 frames
-    // for occlusion in NRD-Sample; this turns a per-pixel stratified set by a screen-space dither on a 64-frame cycle
-    // and jitters its bands with white noise. Unmeasured under REBLUR until R-1931 step B's numbers (its M8 arm is
-    // NRD-Sample's form).]. AO_TURN_WHITE (sh 3, swd_1211 A5): RRG's form, under RR (index 1: the band
-    // jitter takes 0). A lab arm until J1 (swj_1211) and coord set the default. It is white in every frame RR
-    // reconstructs (RECONSTRUCTED), under RT_AO_REBLUR too, where REBLUR denoises the AO (R-1931's references on `refw`
-    // take that turn, design 10.1); elsewhere today's gradient turn.
-#if defined(AO_TURN_WHITE)
-    const float turn = ((flags & RECONSTRUCTED) != 0u) ? Random(uint4(id.xy, frame, DIM_AO_JITTER + 1u))
+    // the last, the set turned per pixel and jittered within the bands.
+    // Under Ray Reconstruction the turn is white noise, new each frame, NVIDIA's form [NV: DLSS-RR Integration Guide 3.5,
+    // rrg.txt:715 "white noise", :727 no screen-space dithering, :728 no sampling pattern shared across the screen]
+    // (R-2015, ATN 12-19: after RR at preset F, still, its AO noise -6.8 SE (better), its edges as the gradient's, its |bias|
+    // +7.0 SE worse (0.0003); a moving camera is not judged at preset F (G6 12-01, preset E: white was worse in a pan);
+    // index 1: the band jitter takes 0), in every frame RR reconstructs, also where an old add-on's or the lab's RT_AO_REBLUR
+    // has REBLUR denoise the AO first (NVIDIA runs no NRD under RR, so no form of its; R-1931's references on `refw` take that
+    // turn).
+    // Off RR the interleaved gradient noise [OURS: the built-in AO history has no NVIDIA form; less noise than independent
+    // rays, and what is left settles faster], with NRD too [OURS-8 (R-1931): in the spirit of NVIDIA's ask, low-discrepancy
+    // sampling "a must for REBLUR-based Ambient ... Occlusion" (NRD README.md:903), not its named method: :903 with
+    // :596-600 and NRD's review list (.agents\skills\nrd-integration-review\SKILL.md:384) name a blue-noise sequence with
+    // a short cycle, 8 frames for occlusion in NRD-Sample; this turns a per-pixel stratified set by a screen-space dither
+    // on a 64-frame cycle and jitters its bands with white noise. Unmeasured under REBLUR until R-1931 step B's numbers
+    // (its M8 arm is NRD-Sample's form).].
+#if defined(CONTROL_TURNS_SWAPPED)
+    const float turn = ((flags & RECONSTRUCTED) == 0u) ? Random(uint4(id.xy, frame, DIM_AO_JITTER + 1u))  // tests only
                                                        : InterleavedGradientNoise(float2(id.xy));
 #else
-    const float turn = InterleavedGradientNoise(float2(id.xy));
+    const float turn = ((flags & RECONSTRUCTED) != 0u) ? Random(uint4(id.xy, frame, DIM_AO_JITTER + 1u))
+                                                       : InterleavedGradientNoise(float2(id.xy));
 #endif
     const float band_jitter = Random(uint4(id.xy, frame, DIM_AO_JITTER));
     uint escaped = 0u;
@@ -150,7 +170,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         // ao_ray.TMax becomes the nearest hit's t (the range: none).
         TRACE_NEAREST_REACHING(ao_hit, ao_ray, NO_GRASS_SMOKE)
         if (ao_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ao_ray.TMax = ao_hit.CommittedRayT();
-        if (near_grass) {
+        if (AMBIENT_GRASS) {
           RayDesc grass_ray = ao_ray;
           grass_ray.TMax = min(ao_ray.TMax, GRASS_AMBIENT_RANGE);
           TRACE_NEAREST(grass_hit, grass_ray, GRASS_STILL)
@@ -162,7 +182,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
       OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
       if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
-          && !(near_grass && Occluded(ambient_origin, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
+          && !(AMBIENT_GRASS && Occluded(ambient_origin, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
         ++escaped;
       }
     }
@@ -182,6 +202,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const uint2 pixel = (id.xy & ~1u) + uint2(corner & 1u, corner >> 1);
     if (pixel.x >= width || pixel.y >= height) continue;
     const float4 corner_position = positions[pixel];
-    ambient[pixel] = (kept && corner_position.w > 0.f) ? KeptAmbient(pixel, corner_position.xyz, ambient_visibility) : ambient_visibility;
+    if (corner_position.w <= 0.f) continue;  // its own thread writes the sky's 1
+    ambient[pixel] = kept ? KeptAmbient(pixel, corner_position.xyz, ambient_visibility) : ambient_visibility;
   }
 }

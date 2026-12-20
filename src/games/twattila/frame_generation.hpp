@@ -11,9 +11,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <format>
 #include <mutex>
 #include <shared_mutex>
@@ -27,15 +29,18 @@
 
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "../../utils/vtable.hpp"
 #include "./dlaa_bridge.hpp"
 
-// Frame generation (Experimental) for the 32-bit Total War games: NVIDIA's DLSS Frame Generation runs only in 64-bit
-// processes, so the 64-bit helper presents (dlaa_helper/fg_d3d12.hpp: a child window over the game's, the game's own
-// swap chain still presenting underneath; fg_proxy_d3d12.hpp the same with AMD's FSR or Intel's XeSS, Attila's choice). DLAA (anti_aliasing.hpp) keeps each frame's HUD-less image (the tone mapper's
-// output after DLAA, before the UI, drawn there through the addon's swap chain shader into the swap chain's format:
-// KeepFrame) with its depth, motion and camera; after ReShade drew its overlay (reshade_present) the back buffer is
-// copied and the helper presents both (dlaa_bridge.hpp PresentFrame). Needs DLAA or DLSS and a windowed or borderless
-// game. Streamline takes no scRGB: an scRGB swap chain's frames go to the helper as HDR10 (Install's shader).
+// Frame generation (Experimental) for the D3D11 games, presented by the 64-bit helper (dlaa_helper/fg_d3d12.hpp: a child
+// window over the game's, the game's own swap chain still presenting underneath; fg_proxy_d3d12.hpp the same with AMD's
+// FSR or Intel's XeSS, Attila's choice) [OURS: DLSS-G has no D3D11 path (Streamline ProgrammingGuideDLSS_G.md:185-186
+// eD3D12Supported / eVulkanSupported) and runs 64-bit only; the D3D11 games present through the 64-bit helper]. DLAA
+// (anti_aliasing.hpp) keeps each frame's HUD-less image (the tone mapper's output after DLAA, before the UI, drawn there
+// through the addon's swap chain shader into the swap chain's format: KeepFrame) with its depth, motion and camera; after
+// ReShade drew its overlay (reshade_present) the back buffer is copied and the helper presents both (dlaa_bridge.hpp
+// PresentFrame). Needs DLAA or DLSS and a windowed or borderless game. Streamline takes no scRGB: an scRGB swap chain's
+// frames go to the helper as HDR10 (Install's shader).
 namespace twattila::frame_generation {
 
 using Microsoft::WRL::ComPtr;
@@ -64,6 +69,7 @@ struct Inputs {
   std::array<float, 12> camera = {};
   float near_plane = 0.f;
   float far_plane = 0.f;
+  bool motion = false;  // frame generation's own motion vectors were written too (dlaa_bridge::Bridge::fg_motion)
 };
 
 // The camera's part of `inputs` from matrices as the registers hold them (column vectors, row by row; without the jitter;
@@ -148,6 +154,55 @@ struct State {
 };
 
 static State state;
+
+// The game's sync interval at its last present (0: V-Sync off), which no event of ReShade's passes: DXGI's own Present,
+// which ReShade's proxy calls after reshade_present, hooked from the first frame the helper is asked to present. The
+// vtable slot is shared by every DXGI swap chain: `game_chain` is the game's. A game that presents with Present1 is not
+// seen (its interval stays 0). In R.U.S.E. (D3D9) the chain is the HDR proxy's and the interval the proxy's own: the
+// game's V-Sync does not reach frame generation there, and its own hook lies below this one (ruse/addon.cpp).
+using PresentFunction = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+constexpr size_t PRESENT_SLOT = 8;
+static PresentFunction original_present = nullptr;
+static renodx::utils::vtable::Slot<PresentFunction> present_slot;
+static bool present_hook_tried = false;
+static std::atomic<IDXGISwapChain*> game_chain = nullptr;
+static std::atomic<uint32_t> sync_interval = 0;
+
+inline HRESULT STDMETHODCALLTYPE PresentNotingInterval(IDXGISwapChain* chain, UINT interval, UINT flags) {
+  if (chain == game_chain.load(std::memory_order_relaxed) && (flags & DXGI_PRESENT_TEST) == 0) {
+    sync_interval.store(interval, std::memory_order_relaxed);
+  }
+  return original_present(chain, interval, flags);
+}
+
+inline void HookPresent(IDXGISwapChain* chain) {
+  game_chain.store(chain, std::memory_order_relaxed);
+  if (std::exchange(present_hook_tried, true)) return;
+  present_slot = {.object = chain, .index = PRESENT_SLOT, .original = &original_present, .replacement = &PresentNotingInterval};
+  try {
+    renodx::utils::vtable::Install(&present_slot);
+  } catch (const std::exception& error) {
+    present_slot = {};
+    renodx::utils::log::w("[Total War] Frame generation: the game's V-Sync is not known, its frames go out without it: ", error.what());
+  }
+}
+
+inline void UnhookPresent() {
+  game_chain.store(nullptr, std::memory_order_relaxed);
+  if (present_slot.installed_address != nullptr) {
+    try {
+      renodx::utils::vtable::Uninstall(&present_slot);
+      present_slot = {};
+    } catch (const std::exception&) {
+      // Another hook took the slot over since and may call this image's function: it stays loaded for the process.
+      HMODULE pinned = nullptr;
+      GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                         reinterpret_cast<LPCWSTR>(&PresentNotingInterval), &pinned);
+      return;
+    }
+  }
+  present_hook_tried = false;
+}
 
 // A full-screen draw of `source` into `target`, on the pass's context state (the caller swaps it in). The state's lock held.
 inline void DrawPass(ID3D11DeviceContext* context, ID3D11PixelShader* pixel_shader, ID3D11ShaderResourceView* source,
@@ -271,6 +326,12 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
     }
     const bool hudless = multiplier != 0 && kept && std::exchange(state.hudless, false);
     const Inputs& inputs = state.inputs;
+    if (multiplier != 0) {
+      HookPresent(reinterpret_cast<IDXGISwapChain*>(runtime->get_native()));
+    }
+    request.sync_interval = sync_interval.load(std::memory_order_relaxed);
+    // [NV: SL ProgrammingGuideReflex.md :142-147: the application "should always check for left mouse button clicks"]
+    request.left_click = runtime->is_mouse_button_pressed(0);
     request.multiplier = multiplier;
     request.reflex_boost = settings.reflex_boost;
     request.frame_limit = settings.frame_limit;
@@ -293,6 +354,7 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
       request.camera = inputs.camera;
       request.near_plane = inputs.near_plane;
       request.far_plane = inputs.far_plane;
+      request.motion = inputs.motion;
     }
   }
   // The helper's answer (it presents, then Reflex paces the next frame) outside the lock.
@@ -578,6 +640,7 @@ inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::reshade_present>(internal::OnReshadePresent);
   reshade::unregister_event<reshade::addon_event::reshade_open_overlay>(internal::OnOpenOverlay);
   reshade::unregister_event<reshade::addon_event::destroy_swapchain>(internal::OnDestroySwapchain);
+  internal::UnhookPresent();
   const std::unique_lock lock(internal::state.mutex);
   internal::state.objects = {};
   internal::state.vertex_code = {};

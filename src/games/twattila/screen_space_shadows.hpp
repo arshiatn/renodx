@@ -158,7 +158,8 @@ struct ShaderSettings {
   float render_height = 0.f;
   float foliage_light = 0.f;  // sss_depth, sss_bend
   float foliage_bit = 0.f;    // sss_depth (foliage_material_bit; 0 with the game's MSAA)
-  std::array<float, 3> padding = {};
+  float debug_upscaled = 0.f;  // sss_debug: OnTonemapDrawn's
+  std::array<float, 2> padding = {};
 };
 
 // sss.hlsli's sss_extended.
@@ -238,10 +239,13 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = false, uint32_t colour_register = 1,
                                   bool declare_position = false, bool end_site = false, bool shadowless = false,
                                   uint32_t lobe_reads = 0) {
-  constexpr uint32_t OP_CUSTOMDATA = 53, OP_DIV = 14, OP_FTOU = 28, OP_LD = 45, OP_MAD = 50, OP_MIN = 51, OP_MOV = 54,
-                     OP_MUL = 56, OP_SAMPLE = 69, OP_SAMPLE_C = 70, OP_SAMPLE_C_LZ = 71, OP_SAMPLE_L = 72,
-                     OP_GATHER4 = 109, OP_GATHER4_C = 126, OP_GATHER4_PO_C = 128;
-  constexpr uint32_t OP_DCL_RESOURCE = 88, OP_DCL_INPUT = 95, OP_DCL_INPUT_PS_SIV = 100, OP_DCL_TEMPS = 104, OP_DCL_GLOBAL_FLAGS = 106;
+  using dxbc::OP_CUSTOMDATA;
+  using dxbc::OP_DCL_GLOBAL_FLAGS;
+  using dxbc::OP_DCL_TEMPS;
+  using dxbc::OP_DIV;
+  constexpr uint32_t OP_FTOU = 28, OP_LD = 45, OP_MAD = 50, OP_MIN = 51, OP_MOV = 54, OP_MUL = 56, OP_SAMPLE = 69, OP_SAMPLE_C = 70,
+                     OP_SAMPLE_C_LZ = 71, OP_SAMPLE_L = 72, OP_GATHER4 = 109, OP_GATHER4_C = 126, OP_GATHER4_PO_C = 128;
+  constexpr uint32_t OP_DCL_RESOURCE = 88, OP_DCL_INPUT = 95, OP_DCL_INPUT_PS_SIV = 100;
   constexpr uint32_t CUSTOMDATA_IMMEDIATE_CONSTANT_BUFFER = 3;
   constexpr uint32_t SATURATE = 1u << 13;
   constexpr uint32_t EXTENDED = 1u << 31;
@@ -299,8 +303,16 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
 
   // The sun colour's reads (c`colour_register` of lighting_VS_PS) from rC, the temp after rT (the first `lobe_reads` of
   // a shadowless build from rC2, the one after it).
-  const auto temps = std::ranges::find_if(tokens.begin() + 2, tokens.end(), [](uint32_t token) { return (token & 0x7FF) == OP_DCL_TEMPS; });
-  const uint32_t colour_temp = ((temps != tokens.end() && temps + 1 != tokens.end()) ? *(temps + 1) + 1 : UINT32_MAX);
+  // dcl_temps by the instructions' lengths: an operand or a constant before it may hold a token that reads as one.
+  uint32_t colour_temp = UINT32_MAX;
+  for (size_t at = 2; at + 1 < tokens.size() && colour_temp == UINT32_MAX;) {
+    const size_t length = dxbc::Length(tokens, at);
+    if (length == 0) break;
+    if ((tokens[at] & 0x7FF) == OP_DCL_TEMPS) {
+      colour_temp = tokens[at + 1] + 1;
+    }
+    at += length;
+  }
   const uint32_t lobe = (shadowless ? lobe_reads : 0u);
   uint32_t colour_reads = 0;
   bool coloured = lighting_slot != UINT32_MAX && colour_temp != UINT32_MAX;
@@ -1718,10 +1730,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     renodx::utils::directx::TryNativeFromReShadeProxy(&native);
     if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
     auto& runtime = internal::runtime;
-    const std::unique_lock lock(runtime.mutex);
+    std::unique_lock lock(runtime.mutex);
     const auto& sun_draw = command.template GetCallbackData<T>();
     // The patched shaders' occlusion: this frame's on the main view, else none (reads 0: the game's light); with another
     // (extra_occlusion), the darker.
+    ComPtr<ID3D11ShaderResourceView> mask;  // ours, held while the lock is not
     ID3D11ShaderResourceView* occlusion = nullptr;
     const auto patched = runtime.patched.find(sun_draw.shader_hash);
     if ((runtime.settings.enabled || internal::extra_occlusion != nullptr) && patched != runtime.patched.end() && !patched->second.empty()
@@ -1742,11 +1755,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         if (runtime.settings.enabled && runtime.computed_frame != runtime.frame) {
           ComPtr<ID3D11Device> device;
           native->GetDevice(device.GetAddressOf());
-          std::array<ID3D11Buffer*, 1> camera = {};
-          std::array<ID3D11Buffer*, 1> lighting = {};
-          native->PSGetConstantBuffers(sun_draw.camera_slot, 1, camera.data());
-          native->PSGetConstantBuffers(sun_draw.lighting_slot, 1, lighting.data());
-          if (camera[0] != nullptr && lighting[0] != nullptr
+          ComPtr<ID3D11Buffer> camera;
+          ComPtr<ID3D11Buffer> lighting;
+          native->PSGetConstantBuffers(sun_draw.camera_slot, 1, camera.GetAddressOf());
+          native->PSGetConstantBuffers(sun_draw.lighting_slot, 1, lighting.GetAddressOf());
+          if (camera && lighting
               && internal::Prepare(device.Get(), texture_desc.Width, texture_desc.Height)) {
             // The scene's depth buffer, else the G-buffer's depth channel.
             ComPtr<ID3D11DepthStencilView> depth_stencil;
@@ -1787,23 +1800,24 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
               }
             }
             internal::Compute(native, scene_depth, msaa,
-                              frame_history::AttilaCamera(device.Get(), native, camera[0], sun_draw.camera_layout, std::addressof(runtime.objects.camera)),
-                              lighting[0], sun_draw.sun_direction, colour.Get(), (msaa ? nullptr : material.Get()));
+                              frame_history::AttilaCamera(device.Get(), native, camera.Get(), sun_draw.camera_layout, std::addressof(runtime.objects.camera)),
+                              lighting.Get(), sun_draw.sun_direction, colour.Get(), (msaa ? nullptr : material.Get()));
             runtime.computed_frame = runtime.frame;
           }
-          if (camera[0] != nullptr) camera[0]->Release();
-          if (lighting[0] != nullptr) lighting[0]->Release();
         }
         if (runtime.settings.enabled && runtime.computed_frame == runtime.frame) {
-          const auto& mask = ((runtime.soft_frame == runtime.frame) ? runtime.objects.soft_srv : runtime.objects.occlusion_srv);
+          mask = ((runtime.soft_frame == runtime.frame) ? runtime.objects.soft_srv : runtime.objects.occlusion_srv);
           occlusion = mask.Get();
         }
+        // The rays' and the smoke's masks take their modules' own locks: not under this one.
+        lock.unlock();
         if (internal::extra_occlusion != nullptr) {
           if (auto* combined = internal::extra_occlusion(native, occlusion); combined != nullptr) occlusion = combined;
         }
         if (internal::smoke_occlusion != nullptr) {
           if (auto* smoked = internal::smoke_occlusion(native, occlusion, sun_draw, depth_view.Get()); smoked != nullptr) occlusion = smoked;
         }
+        lock.lock();
       }
     }
     native->PSSetShaderResources(internal::MASK_SLOT, 1, &occlusion);
@@ -2110,7 +2124,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
 
 // Whether the sun shader `hash` takes its diffuse ambient away at t51 (PatchAmbient; `foliage`: one of the foliage ones).
 inline bool AmbientPatched(uint32_t hash, bool* foliage) {
-  const std::unique_lock lock(internal::runtime.mutex);
+  const std::shared_lock lock(internal::runtime.mutex);
   const auto found = internal::runtime.ambient_patched.find(hash);
   if (found == internal::runtime.ambient_patched.end()) return false;
   *foliage = found->second;
@@ -2137,8 +2151,9 @@ inline void SetSmokeOcclusion(internal::SmokeOcclusion function) {
 
 // The tone mapper drew (its replaced shaders' on_drawn, before the anti-aliasing): with a Debug View, its target replaced
 // by this frame's occlusion (sss_debug), once a frame (not again at a later output pass), the compute stage's bindings
-// put back after. DLSS then upscales it as it does the shadows in the picture (ATN debug20: stretched after it, the
-// render pixels showed as blocks).
+// put back after. With the upscaler after the tone mapper it goes into the render-size part the game's viewport names:
+// DLSS then upscales it as it does the shadows in the picture. With the upscaler before it the viewport is the whole
+// target's: the occlusion over all of it, interpolated (ATN debug20: stretched by whole pixels it showed as blocks).
 inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
   if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   auto& runtime = internal::runtime;
@@ -2191,6 +2206,13 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
   native->CSGetUnorderedAccessViews(0, 1, &game_uav);
   ID3D11Buffer* game_constants = nullptr;
   native->CSGetConstantBuffers(2, 1, &game_constants);
+
+  // The next frame's Compute writes its own settings again (its `uploaded` differs then).
+  D3D11_VIEWPORT viewport = {};
+  UINT viewport_count = 1;
+  native->RSGetViewports(&viewport_count, &viewport);
+  objects.uploaded.debug_upscaled = (viewport_count != 0 && viewport.Width > objects.uploaded.render_width + 0.5f) ? 1.f : 0.f;
+  native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &objects.uploaded, 0, 0);
 
   const auto& mask = ((runtime.soft_frame == runtime.frame) ? objects.soft_srv : objects.occlusion_srv);
   const std::array<ID3D11ShaderResourceView*, 2> views = {mask.Get(), objects.parameters_srv.Get()};

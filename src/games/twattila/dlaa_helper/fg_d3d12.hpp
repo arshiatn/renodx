@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2026 ArshiaTN
+ * Copyright (c) 2026 Bustanity (Phantom FX: the stand-in swap chain and the Streamline route this is ported from)
  * SPDX-License-Identifier: MIT
  */
 
@@ -28,12 +29,16 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 // NVIDIA's NVAPI (MIT; build.ps1 adds it when build\downloads\nvapi holds it): the frame generation preset's driver profile.
 #if __has_include(<nvapi.h>)
 #include <nvapi.h>
+
+#include <NvApiDriverSettings.h>
 #endif
 
 #include "../../talesofarise_dlss/ngx_backend.hpp"
@@ -51,8 +56,8 @@
 // chain still presenting underneath. Each request (a game present): the copy queue waits for the addon's fence value,
 // copies the frame into the swap chain's back buffer and lets Streamline copy the DLAA depth and motion and the HUD-less
 // image with the camera, then signals the next value; the present queue waits for that and presents (frame generation
-// adds its frames there), then Reflex paces the next frame. As in talesofarise_dlss/frame_generation.hpp (Phantom FX's
-// route by Bustanity, MIT). Multiplier 0 hides the window (the game's own image shows) and turns generation off.
+// adds its frames there), then Reflex paces the next frame. Phantom FX's route by Bustanity (MIT). Multiplier 0 hides the
+// window (the game's own image shows) and turns generation off.
 // Bridge v12: the HUD's recomposition (a UI layer from the frame and its HUD-less image, fg_ui.cs_6_0.hlsl, which DLSS-G
 // lays over the frames it makes) and NVIDIA's preset, written into this exe's driver profile before DLSS-G starts.
 // Bridge v13: the debug view (the HUD-less image, or the frame with its UI layer tinted, presented instead). Bridge v23:
@@ -117,16 +122,21 @@ struct FgWindow {
     return window != nullptr;
   }
 
-  // The client area's size: the window follows it.
-  void Fit() {
+  // The game's client area, which the window follows.
+  [[nodiscard]] std::array<int, 2> ClientSize() const {
     RECT client = {};
     GetClientRect(parent, &client);
-    const int client_width = std::max(static_cast<int>(client.right), 1);
-    const int client_height = std::max(static_cast<int>(client.bottom), 1);
-    if (client_width == width && client_height == height) return;
-    width = client_width;
-    height = client_height;
-    SetWindowPos(window, HWND_TOP, 0, 0, client_width, client_height, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    return {std::max(static_cast<int>(client.right), 1), std::max(static_cast<int>(client.bottom), 1)};
+  }
+
+  // `client`: ClientSize, read once a present (the game's window can change between two reads).
+  [[nodiscard]] bool Fits(const std::array<int, 2>& client) const { return client == std::array{width, height}; }
+
+  void Fit(const std::array<int, 2>& client) {
+    if (Fits(client)) return;
+    width = client[0];
+    height = client[1];
+    SetWindowPos(window, HWND_TOP, 0, 0, width, height, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
   }
 
   void Show() const {
@@ -193,11 +203,11 @@ class FrameGeneration12 {
     // Streamline once; a device that could not be made is tried again each second and at the next set (no new device is
     // made in this process while anything holds a removed one: MakeOwnDevice).
     if (!initialized_) {
-      // Streamline stopped after a GPU reset (Shutdown) and nvngx_dlssg stayed loaded: it keeps the first sl.common's
-      // log callback (Streamline 2.14.16 commonEntry.cpp:1476) and calls it from slSetD3DDevice's NGX start, a call into
-      // freed memory once a new sl.common loads elsewhere. Then no second slInit here (one process's restart is outside
-      // Streamline's contract, ProgrammingGuide 2.15): a fresh helper takes it (main.cpp end_for_fresh_helper).
-      if (dlssg_outlived_streamline_ && GetModuleHandleW(L"nvngx_dlssg.dll") != nullptr) {
+      // Streamline stopped after a GPU reset (Shutdown) and DLSS-G's runtime can stay loaded: it keeps the first
+      // sl.common's log callback (Streamline 2.14.16 commonEntry.cpp:1476) and calls it from slSetD3DDevice's NGX start, a
+      // call into freed memory once a new sl.common loads elsewhere. Then no second slInit here (one process's restart is
+      // outside Streamline's contract, ProgrammingGuide 2.15): a fresh helper takes it (main.cpp end_for_fresh_helper).
+      if (streamline_had_device_) {
         return Fail("after a GPU reset, DLSS Frame Generation returns when the game restarts");
       }
       const std::wstring interposer = folder + L"\\sl.interposer.dll";
@@ -209,7 +219,8 @@ class FrameGeneration12 {
                             && Resolve(&set_device_, "slSetD3DDevice") && Resolve(&upgrade_, "slUpgradeInterface")
                             && Resolve(&native_, "slGetNativeInterface") && Resolve(&feature_function_, "slGetFeatureFunction")
                             && Resolve(&frame_token_, "slGetNewFrameToken") && Resolve(&set_tags_, "slSetTagForFrame")
-                            && Resolve(&set_constants_, "slSetConstants") && Resolve(&free_resources_, "slFreeResources");
+                            && Resolve(&set_constants_, "slSetConstants") && Resolve(&free_resources_, "slFreeResources")
+                            && Resolve(&get_requirements_, "slGetFeatureRequirements");
       if (!resolved) return Fail("sl.interposer.dll lacks Streamline's functions");
 
       std::array<const wchar_t*, 1> paths = {folder.c_str()};
@@ -218,8 +229,11 @@ class FrameGeneration12 {
       preferences.pathsToPlugins = paths.data();
       preferences.numPathsToPlugins = static_cast<uint32_t>(paths.size());
       preferences.pathToLogsAndData = paths[0];
+      // eAllowOTA and eLoadDownloadedPlugins are Streamline's default [NV: sl_core_types.h:580; ProgrammingGuide.md 2.2.5
+      // :415-433].
       preferences.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseManualHooking
-                          | sl::PreferenceFlags::eUseDXGIFactoryProxy | sl::PreferenceFlags::eUseFrameBasedResourceTagging;
+                          | sl::PreferenceFlags::eUseDXGIFactoryProxy | sl::PreferenceFlags::eUseFrameBasedResourceTagging
+                          | sl::PreferenceFlags::eAllowOTA | sl::PreferenceFlags::eLoadDownloadedPlugins;
       preferences.featuresToLoad = features.data();
       preferences.numFeaturesToLoad = static_cast<uint32_t>(features.size());
       preferences.engine = sl::EngineType::eCustom;
@@ -235,9 +249,18 @@ class FrameGeneration12 {
       info.deviceLUID = reinterpret_cast<uint8_t*>(&adapter_desc.AdapterLuid);
       info.deviceLUIDSizeInBytes = sizeof(LUID);
       if (const sl::Result supported = is_supported_(sl::kFeatureDLSS_G, info); supported != sl::Result::eOk) {
-        return Fail(std::format("DLSS Frame Generation is not supported here ({}): an RTX 40 or newer GPU, a recent driver and "
-                                "hardware-accelerated GPU scheduling",
-                                sl::getResultAsStr(supported)));
+        // What is missing [NV: ProgrammingGuideDLSS_G.md 17.0 :959-960 "inform the user accordingly"].
+        std::string needs = "a recent driver and hardware-accelerated GPU scheduling";
+        if (sl::FeatureRequirements requirements = {}; get_requirements_(sl::kFeatureDLSS_G, requirements) == sl::Result::eOk) {
+          needs = std::format("driver {} (here {}), Windows {} (here {}){}", requirements.driverVersionRequired.toStr(),
+                              requirements.driverVersionDetected.toStr(), requirements.osVersionRequired.toStr(),
+                              requirements.osVersionDetected.toStr(),
+                              ((requirements.flags & sl::FeatureRequirementFlags::eHardwareSchedulingRequired)
+                                   ? ", hardware-accelerated GPU scheduling"
+                                   : ""));
+        }
+        return Fail(std::format("DLSS Frame Generation is not supported here ({}): it needs an RTX 40 or newer GPU, {}",
+                                sl::getResultAsStr(supported), needs));
       }
     }
     const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
@@ -256,11 +279,13 @@ class FrameGeneration12 {
                             static_cast<uint32_t>(removed));
       return false;
     }
+    streamline_had_device_ = true;
     if (const sl::Result set = set_device_(device_.Get()); set != sl::Result::eOk) {
       return Fail(std::format("Streamline refused the D3D12 device ({})", sl::getResultAsStr(set)));
     }
     if (!Resolve(sl::kFeatureDLSS_G, &set_options_, "slDLSSGSetOptions") || !Resolve(sl::kFeatureDLSS_G, &get_state_, "slDLSSGGetState")
         || !Resolve(sl::kFeatureReflex, &set_reflex_, "slReflexSetOptions") || !Resolve(sl::kFeatureReflex, &sleep_, "slReflexSleep")
+        || !Resolve(sl::kFeatureReflex, &get_reflex_state_, "slReflexGetState")
         || !Resolve(sl::kFeaturePCL, &set_marker_, "slPCLSetMarker") || !Resolve(sl::kFeaturePCL, &get_pcl_state_, "slPCLGetState")
         || !Resolve(sl::kFeaturePCL, &set_pcl_options_, "slPCLSetOptions")) {
       return Fail("Streamline lacks frame generation, Reflex or PC Latency");
@@ -342,6 +367,8 @@ class FrameGeneration12 {
     };
     if (!open(shared.fg_frame, IID_PPV_ARGS(frame_.GetAddressOf())) || !open(shared.fg_hudless, IID_PPV_ARGS(hudless_.GetAddressOf()))
         || !open(shared.depth, IID_PPV_ARGS(depth_.GetAddressOf())) || !open(shared.motion, IID_PPV_ARGS(motion_.GetAddressOf()))
+        || (version >= 36 && shared.fg_motion != 0
+            && !open(shared.fg_motion, IID_PPV_ARGS(own_motion_.GetAddressOf())))
         || !open(shared.fence, IID_PPV_ARGS(fence_.GetAddressOf()))) {
       Close();
       // The addon stops asking: the game's own image shows, not the window's last frame.
@@ -389,6 +416,7 @@ class FrameGeneration12 {
     hudless_.Reset();
     depth_.Reset();
     motion_.Reset();
+    own_motion_.Reset();
     fence_.Reset();
     ui_.Reset();
     debug_view_.Reset();
@@ -407,6 +435,7 @@ class FrameGeneration12 {
       // Off: the window hidden (the game's image shows); its swap chain kept for later, and its mode: no Present would
       // apply an Off here (options take effect at the next one), the next frame only has no connection to the last.
       after_hidden_ = true;
+      Rearm();
       window_.Hide();
       SignalOnly(value);
       return false;
@@ -445,6 +474,13 @@ class FrameGeneration12 {
     // NV_LATENCY_MARKER_TYPE: RENDERSUBMIT_START before the frame's D3D calls; ProgrammingGuideReflex.md: every span non-zero
     // (back to back at the answer they gave simulation 0 ms, osa_ RF7).]
     Marker(sl::PCLMarker::eSimulationEnd, token);
+    // Reflex's flash indicator [NV: ProgrammingGuideReflex.md :142-147, checklist :248].
+    if (version_ >= 36 && shared->fg_left_click != 0) {
+      sl::ReflexState reflex = {};
+      if (get_reflex_state_(reflex) == sl::Result::eOk && reflex.flashIndicatorDriverControlled) {
+        Marker(sl::PCLMarker::eTriggerFlash, token);
+      }
+    }
     Marker(sl::PCLMarker::eRenderSubmitStart, token);
 
     // The copy into the swap chain's back buffer and Streamline's copies of the inputs, after the addon's value.
@@ -477,6 +513,7 @@ class FrameGeneration12 {
     debug_ = (version_ >= 13 && hudless_valid ? shared->fg_debug : 0u);
     // The UI layer from the frame and its HUD-less image (v12, HUD Recomposition), before the frame's copy.
     const bool ui = hudless_valid && ui_ && version_ >= 12 && shared->fg_ui != 0 && debug_ != 1;
+    const bool own_motion = own_motion_ && shared->fg_motion_written != 0;
     // The debug view's frame (the swap chain's format, the pass's last view), made at its first use.
     if (ui && debug_ == 2 && !debug_view_) {
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
@@ -518,14 +555,21 @@ class FrameGeneration12 {
         transition(ui_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
         transition(debug_view_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
     };
-    slot.list->ResourceBarrier((tinted ? 5u : (ui ? 4u : 3u)), barriers.data());
+    UINT barrier_count = 3;
+    if (tinted) {
+      barrier_count = 5;
+    } else if (ui) {
+      barrier_count = 4;
+    }
+    slot.list->ResourceBarrier(barrier_count, barriers.data());
     if (ui) {
       ID3D12DescriptorHeap* heap = ui_heap_.Get();
       slot.list->SetDescriptorHeaps(1, &heap);
       slot.list->SetComputeRootSignature(ui_signature_.Get());
       slot.list->SetPipelineState(ui_pipeline_.Get());
       slot.list->SetComputeRootDescriptorTable(0, ui_heap_->GetGPUDescriptorHandleForHeapStart());
-      // 2.5 of the swap chain format's steps (HDR10 10 bits, SDR 8).
+      // Any difference past rounding is UI, its alpha 1 (fg_ui.cs_6_0.hlsl says why): 2.5 of the swap chain format's steps
+      // (HDR10 10 bits, SDR 8).
       const float threshold = 2.5f / (format_ == DXGI_FORMAT_R10G10B10A2_UNORM ? 1023.f : 255.f);
       const std::array<uint32_t, 4> constants = {width_, height_, std::bit_cast<uint32_t>(threshold), (tinted ? 1u : 0u)};
       slot.list->SetComputeRoot32BitConstants(1, static_cast<UINT>(constants.size()), constants.data(), 0);
@@ -544,17 +588,26 @@ class FrameGeneration12 {
     slot.list->ResourceBarrier((tinted ? 4u : 3u), barriers.data());
     if (inputs) {
       sl::Resource depth = {sl::ResourceType::eTex2d, depth_.Get(), D3D12_RESOURCE_STATE_COMMON};
-      sl::Resource motion = {sl::ResourceType::eTex2d, motion_.Get(), D3D12_RESOURCE_STATE_COMMON};
+      sl::Resource motion = {sl::ResourceType::eTex2d, (own_motion ? own_motion_.Get() : motion_.Get()), D3D12_RESOURCE_STATE_COMMON};
       sl::Resource hudless = {sl::ResourceType::eTex2d, hudless_.Get(), D3D12_RESOURCE_STATE_COMMON};
       sl::Resource ui_layer = {sl::ResourceType::eTex2d, ui_.Get(), D3D12_RESOURCE_STATE_COMMON};
       const sl::Extent render = {.top = 0, .left = 0, .width = shared->width, .height = shared->height};
+      // [OURS: eOnlyValidNow, which SL allows for inputs that are not valid any more at the Present (it copies them in this
+      // list): the copy queue signals the add-on's next value before the Present, the add-on then writes the next frame's
+      // depth, motion and HUD-less image, and the next present's UI pass writes ui_ on another queue than the presents'.]
+      // [NV: ProgrammingGuideDLSS_G.md 5.2 :276-279]
       const std::array<sl::ResourceTag, 4> tags = {
           sl::ResourceTag(&depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eOnlyValidNow, &render),
           sl::ResourceTag(&motion, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eOnlyValidNow, &render),
           sl::ResourceTag(&hudless, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eOnlyValidNow),
           sl::ResourceTag(&ui_layer, sl::kBufferTypeUIAlpha, sl::ResourceLifecycle::eOnlyValidNow),
       };
-      const uint32_t tag_count = ui ? 4u : hudless_valid ? 3u : 2u;
+      uint32_t tag_count = 2;
+      if (ui) {
+        tag_count = 4;
+      } else if (hudless_valid) {
+        tag_count = 3;
+      }
       Report(set_tags_(*token, VIEWPORT, tags.data(), tag_count, slot.list.Get()), "its inputs");
     }
     if (FAILED(slot.list->Close())) {
@@ -574,13 +627,18 @@ class FrameGeneration12 {
     // presents after the buffers changed (NVIDIA: no off and on without a Present between). Dynamic (1): up to the most, as
     // many as the display's refresh rate takes (else 2x).
     const bool dynamic = shared->fg_multiplier == 1 && dynamic_supported_;
-    const uint32_t frames = dynamic ? std::max(max_frames_, 2u) : std::clamp(shared->fg_multiplier, 2u, (max_frames_ != 0 ? max_frames_ : 4u));
-    SetGeneration((inputs && presents_after_resize_ == 0) ? frames - 1 : 0, shared->fg_hudless_valid != 0, dynamic, ui);
+    // 2x until the most is known [NV: ProgrammingGuideDLSS_G.md 6.2 :533-536 "must be verified before use"].
+    const uint32_t most = std::max(max_frames_, 2u);
+    const uint32_t frames = (dynamic ? most : std::clamp(shared->fg_multiplier, 2u, most));
+    const bool generates = inputs && presents_after_resize_ == 0 && stopped_.empty() && !TooSmall();
+    SetGeneration((generates ? frames - 1 : 0), shared->fg_hudless_valid != 0, dynamic, ui);
     if (presents_after_resize_ != 0) --presents_after_resize_;
     if (inputs) SetConstants(*shared, *token);
     Marker(sl::PCLMarker::eRenderSubmitEnd, token);
     Marker(sl::PCLMarker::ePresentStart, token);
-    const HRESULT presented = TEST_PRESENT_FAILS ? E_FAIL : chain_->Present(0, tearing_ != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    // The game's V-Sync where this DLSS-G takes it [NV: ProgrammingGuideDLSS_G.md 22.1-22.2 :1097-1127].
+    const UINT interval = (version_ >= 36 && vsync_supported_ ? std::min(shared->fg_sync_interval, 1u) : 0u);
+    const HRESULT presented = (TEST_PRESENT_FAILS ? E_FAIL : PresentChain(interval));
     Marker(sl::PCLMarker::ePresentEnd, token);
     if (SUCCEEDED(presented)) {
       failed_presents_ = 0;
@@ -611,9 +669,7 @@ class FrameGeneration12 {
   // window and swap chain gone too. The next present with it on makes them again. Streamline stays: stopping it here (v126)
   // left the helper silent at the first Ray Reconstruction + ray tracing start after it (ATN's log, 2026-11-01).
   void FreeResources() {
-    WaitIdle();
-    SetGeneration(0, false, false, false);
-    presents_after_resize_ = 2;
+    StopGenerating();
     if (free_resources_ != nullptr) free_resources_(sl::kFeatureDLSS_G, VIEWPORT);
     chain_.Reset();
     // The ping's thread ends with the window: not posted to its id meanwhile (Windows reuses ids).
@@ -631,8 +687,6 @@ class FrameGeneration12 {
     streamline_device_.Reset();
     if (initialized_) {
       shutdown_();
-      // sl.common goes with slShutdown (Streamline 2.14.16 pluginManager.cpp:1211), nvngx_dlssg can stay: Initialize.
-      dlssg_outlived_streamline_ = dlssg_outlived_streamline_ || GetModuleHandleW(L"nvngx_dlssg.dll") != nullptr;
     }
     initialized_ = false;
   }
@@ -657,8 +711,28 @@ class FrameGeneration12 {
   static constexpr DWORD FENCE_TIMEOUT = 10'000;
   static constexpr UINT BUFFER_COUNT = 3;
   static constexpr uint32_t FAILED_PRESENTS_LIMIT = 60;
+  // An error stopped DLSS-G: on again after these presents, this often (UpdateStatus).
+  static constexpr uint32_t STOPPED_PRESENTS = 300;
+  static constexpr uint32_t STOPPED_RETRIES = 3;
   // Test switch: every Present fails (fg_bridge_test: Auto moves on).
   inline static const bool TEST_PRESENT_FAILS = GetEnvironmentVariableW(L"RENODX_TW_TEST_FG_PRESENT_FAILS", nullptr, 0) != 0;
+
+  // Test switch RENODX_TW_TEST_FG_STATE_ERROR "n m [n m ...]": DLSS-G's state reads an error from present n on, for m
+  // presents.
+  static bool TestStateError(uint64_t present) {
+    static const std::vector<uint64_t> spans = [] {
+      std::wstring text(256, L'\0');
+      text.resize(GetEnvironmentVariableW(L"RENODX_TW_TEST_FG_STATE_ERROR", text.data(), static_cast<DWORD>(text.size())));
+      std::vector<uint64_t> values;
+      std::wistringstream stream(text);
+      for (uint64_t value = 0; stream >> value;) values.push_back(value);
+      return values;
+    }();
+    for (size_t index = 0; index + 1 < spans.size(); index += 2) {
+      if (present >= spans[index] && present - spans[index] < spans[index + 1]) return true;
+    }
+    return false;
+  }
 
   bool Fail(const std::string& status) {
     failed_ = true;
@@ -693,6 +767,35 @@ class FrameGeneration12 {
     copy_queue_->Signal(fence_.Get(), value + 1);
   }
 
+  HRESULT PresentChain(UINT interval) {
+    return chain_->Present(interval, (interval == 0 && tearing_ != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0));
+  }
+
+  // Generation off before the window, the buffers or its resources go, by a Present of the live swap chain (the options
+  // take effect with the next one) [NV: ProgrammingGuideDLSS_G.md 6.0 :487-488, 12.0 :756 (Present can deadlock
+  // otherwise), 17.0 :954], and the GPU done with it. Its window gone or its device removed: no Present can apply it.
+  void StopGenerating() {
+    const bool was_off = applied_generated_ == 0;
+    SetGeneration(0, false, false, false);
+    if (!was_off && chain_ && IsWindow(window_.window) && !Lost()) {
+      chain_->GetCurrentBackBufferIndex();
+      PresentChain(0);
+    }
+    presents_after_resize_ = 2;
+    WaitIdle();
+  }
+
+  // The swap chain's buffers are smaller than DLSS-G takes: off [NV: ProgrammingGuideDLSS_G.md 17.0 :957].
+  [[nodiscard]] bool TooSmall() const { return std::min(chain_width_, chain_height_) < least_side_; }
+
+  // Generation stopped by an error may run again: other buffers, or turned off and on by the player.
+  void Rearm() {
+    stopped_.clear();
+    stopped_presents_ = 0;
+    healthy_presents_ = 0;
+    retries_ = 0;
+  }
+
   void WaitIdle() {
     if (!present_queue_ || !own_fence_) return;
     const uint64_t copied = ++own_value_;
@@ -720,21 +823,32 @@ class FrameGeneration12 {
     applied_dynamic_ = dynamic;
     applied_ui_ = ui;
     sl::DLSSGOptions options = {};
-    options.mode = (generated == 0 ? sl::DLSSGMode::eOff : dynamic ? sl::DLSSGMode::eDynamic : sl::DLSSGMode::eOn);
+    if (generated == 0) {
+      options.mode = sl::DLSSGMode::eOff;
+    } else {
+      options.mode = (dynamic ? sl::DLSSGMode::eDynamic : sl::DLSSGMode::eOn);
+    }
     options.numFramesToGenerate = std::max(generated, 1u);
     options.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
     options.hudLessBufferFormat = (hudless ? static_cast<uint32_t>(format_) : 0u);
     options.enableUserInterfaceRecomposition = (ui ? sl::Boolean::eTrue : sl::Boolean::eFalse);
-    Report(set_options_(VIEWPORT, options), "its options");
+    const sl::Result set = set_options_(VIEWPORT, options);
+    Report(set, "its options");
+    // An Off that failed leaves it running: not applied, sent again with the next present.
+    if (generated == 0 && set != sl::Result::eOk) applied_generated_ = UINT32_MAX;
   }
 
 #if __has_include(<nvapi.h>)
-  // NVIDIA's frame generation preset in the driver profile of this exe (DLSS-G's key 0x10E41DF1, which it reads from
-  // there when it starts: 1-3 A-C; 0 the driver's own, the key removed). A, B and C as nvngx_dlssg 310.9 applies them:
+  // NVIDIA's frame generation preset in the driver profile of this exe, which DLSS-G reads there when it starts (1-3 A-C; 0
+  // the driver's own, the key removed) [OFFICIAL: Streamline\external\nvapi\NvApiDriverSettings.h:84 "Override DLSS-FG
+  // preset", :214, :770-774; Streamline 2.14.16 has no DLSS-G preset field]. A, B and C as nvngx_dlssg 310.9 applies them:
   // A plain, B the HUD recomposed, C "FG Lite" candidate blending. PresetWriter's HELD (the profile had it), SAVED or
   // FAILED_SAVE (NVAPI or the driver refused).
   static int SavePreset(uint32_t preset) {
-    constexpr NvU32 RENDER_PRESET = 0x10E41DF1;
+    constexpr NvU32 RENDER_PRESET = NGX_DLSS_FG_OVERRIDE_RENDER_PRESET_SELECTION_ID;
+    static_assert(NGX_DLSS_FG_OVERRIDE_RENDER_PRESET_SELECTION_RENDER_PRESET_A == 1
+                      && NGX_DLSS_FG_OVERRIDE_RENDER_PRESET_SELECTION_RENDER_PRESET_C == 3,
+                  "Shared::fg_preset's numbers are the driver setting's");
     const auto unicode = [](const std::wstring& text, NvAPI_UnicodeString* out) {
       const size_t length = std::min(text.size(), static_cast<size_t>(NVAPI_UNICODE_STRING_MAX - 1));
       for (size_t index = 0; index < length; ++index) (*out)[index] = static_cast<NvU16>(text[index]);
@@ -806,7 +920,10 @@ class FrameGeneration12 {
   // chain.
   bool PrepareWindow(HWND game_window, bool sdr) {
     if (window_.Stale(game_window)) {
-      chain_.Reset();
+      if (chain_) {
+        StopGenerating();
+        chain_.Reset();
+      }
       window_.Close();
       if (!window_.Make(game_window)) return Fail("its window over the game's could not be made");
       // [OFFICIAL: Streamline sl.pcl pclstats.h PCLStatsPingThreadProc: without an id thread the ping goes only to a
@@ -815,9 +932,17 @@ class FrameGeneration12 {
       // slSetData), so Present's Reflex options carry it.]
       sl::PCLOptions pcl = {};
       pcl.idThread = GetThreadId(window_.thread.native_handle());
-      Report(set_pcl_options_(pcl), "PC Latency's ping");
+      if (const sl::Result set = set_pcl_options_(pcl); set != sl::Result::eOk) {
+        reshade::log::message(reshade::log::level::warning,
+                              std::format("Frame generation: PC Latency's ping failed ({}).", sl::getResultAsStr(set)).c_str());
+      }
     }
-    window_.Fit();
+    const bool same_buffers = chain_ && chain_width_ == width_ && chain_height_ == height_ && chain_format_ == format_;
+    const std::array<int, 2> client = window_.ClientSize();
+    if (chain_ && (!same_buffers || !window_.Fits(client))) {
+      StopGenerating();
+    }
+    window_.Fit(client);
     // SDR and HDR can use the same R10 format. Apply both directions even when
     // dimensions are unchanged or Close/Open retained the existing swap chain. A refusal is not a failure (the result
     // went unchecked before be4ac169 and generation ran on): logged once, asked again at the next change.
@@ -834,18 +959,15 @@ class FrameGeneration12 {
                                   .c_str());
       }
     };
-    if (chain_ && chain_width_ == width_ && chain_height_ == height_ && chain_format_ == format_) {
+    if (same_buffers) {
       if (chain_sdr_ != sdr) {
         set_color_space();
       }
       return true;
     }
+    Rearm();
     if (chain_) {
-      // Generation off while the buffers change (NVIDIA: Present can deadlock otherwise), their count given (Streamline
-      // must see no zeros: the device was removed in the other games' module).
-      SetGeneration(0, false, false, false);
-      presents_after_resize_ = 2;
-      WaitIdle();
+      // Their count given: Streamline must see no zeros (the device was removed in the other games' module).
       const HRESULT resized = chain_->ResizeBuffers(BUFFER_COUNT, width_, height_, format_, tearing_);
       if (SUCCEEDED(resized)) {
         chain_width_ = width_;
@@ -891,7 +1013,7 @@ class FrameGeneration12 {
     return true;
   }
 
-  // A failed call of Streamline's for the next status line (and the log).
+  // A failed call of DLSS-G's, for the next UpdateStatus.
   void Report(sl::Result result, const char* what) {
     if (result != sl::Result::eOk) failure_ = std::format("{} failed ({})", what, sl::getResultAsStr(result));
   }
@@ -943,13 +1065,33 @@ class FrameGeneration12 {
     Report(set_constants_(constants, token, VIEWPORT), "its camera");
   }
 
-  // The status line every 30 presents.
+  // What DLSS-G says of the presents so far, before this one's options: at each present while it generates [NV:
+  // ProgrammingGuideDLSS_G.md 13.0 :781-798 "after each present"; an error left on shows the pink overlay, 14.3 :876],
+  // until its limits are known and while it is stopped, after a failed call, else every 30. An error while it generates
+  // stops it [NV: ibid. 14.3 :851-876 "Turn off DLSS-G", 17.0 :956-958]. Off it can read as fine again: it stays off
+  // until Rearm, or for STOPPED_PRESENTS, STOPPED_RETRIES times; as many presents generated without an error give the
+  // retries back [OURS: NVIDIA names no way back; an error of one frame would keep it off for the session, one at each
+  // frame would turn it on and off]. The status line changes every 30 presents alone (the addon logs each change).
   void UpdateStatus(bool inputs, bool hudless) {
+    const std::string failure = std::exchange(failure_, {});
+    const uint64_t present = presents_++;
+    const bool said = present % 30 == 0 || max_frames_ == 0 || !stopped_.empty() || !failure.empty();
+    const bool generated = applied_generated_ != 0 && applied_generated_ != UINT32_MAX;
+    if (!said && !generated) return;
     sl::DLSSGState state = {};
-    if (presents_++ % 30 != 0 || get_state_(VIEWPORT, state, nullptr) != sl::Result::eOk) return;
+    if (const sl::Result read = get_state_(VIEWPORT, state, nullptr); read != sl::Result::eOk) {
+      presented_ = 0;
+      if (generated) {
+        stopped_ = std::format("its state failed ({})", sl::getResultAsStr(read));
+        status_ = "Frame generation: stopped (" + stopped_ + ")";
+      }
+      return;
+    }
+    if (TestStateError(present)) state.status = sl::DLSSGStatus::eFailReflexNotDetectedAtRuntime;
     if (state.numFramesToGenerateMax != 0) max_frames_ = state.numFramesToGenerateMax + 1;
+    least_side_ = state.minWidthOrHeight;
     dynamic_supported_ = state.bIsDynamicMFGSupported == sl::Boolean::eTrue;
-    presented_ = (failure_.empty() && state.status == sl::DLSSGStatus::eOk && inputs) ? std::min(state.numFramesActuallyPresented, 255u) : 0u;
+    vsync_supported_ = state.bIsVsyncSupportAvailable == sl::Boolean::eTrue;
     std::string reasons;
     const auto add = [&](sl::DLSSGStatus flag, const char* reason) {
       if (!(state.status & flag)) return;
@@ -961,10 +1103,30 @@ class FrameGeneration12 {
     add(sl::DLSSGStatus::eFailHDRFormatNotSupported, "the HDR format is not supported");
     add(sl::DLSSGStatus::eFailCommonConstantsInvalid, "the camera constants are invalid");
     add(sl::DLSSGStatus::eFailGetCurrentBackBufferIndexNotCalled, "the back buffer index is not queried");
-    if (!failure_.empty()) {
-      status_ = "Frame generation: " + std::exchange(failure_, {});
-    } else if (state.status != sl::DLSSGStatus::eOk) {
-      status_ = "Frame generation: not generating (" + (reasons.empty() ? std::format("status {:#x}", static_cast<uint32_t>(state.status)) : reasons) + ")";
+    std::string error = failure;
+    if (error.empty() && state.status != sl::DLSSGStatus::eOk) {
+      error = (reasons.empty() ? std::format("status {:#x}", static_cast<uint32_t>(state.status)) : reasons);
+    }
+    if (!stopped_.empty()) {
+      if (retries_ < STOPPED_RETRIES && ++stopped_presents_ >= STOPPED_PRESENTS) {
+        ++retries_;
+        stopped_presents_ = 0;
+        healthy_presents_ = 0;
+        stopped_.clear();
+      }
+    } else if (generated && !error.empty()) {
+      stopped_ = error;
+    } else if (generated && ++healthy_presents_ >= STOPPED_PRESENTS) {
+      retries_ = 0;
+    }
+    if (!said && stopped_.empty()) return;
+    presented_ = ((generated && error.empty() && inputs) ? std::min(state.numFramesActuallyPresented, 255u) : 0u);
+    if (!stopped_.empty()) {
+      status_ = "Frame generation: stopped (" + stopped_ + ")";
+    } else if (TooSmall()) {
+      status_ = std::format("Frame generation: off (the picture is smaller than its {} pixels a side)", least_side_);
+    } else if (!error.empty()) {
+      status_ = "Frame generation: not generating (" + error + ")";
     } else if (!inputs) {
       status_ = "Frame generation: paused (DLAA is not running on this frame)";
     } else if (applied_generated_ != 0 && state.numFramesActuallyPresented < 2) {
@@ -994,9 +1156,10 @@ class FrameGeneration12 {
   }
 
   HMODULE module_ = nullptr;
-  // nvngx_dlssg stayed loaded past a Streamline's stop (Shutdown). Process-wide: the helper makes a new object for each
-  // Streamline start.
-  inline static bool dlssg_outlived_streamline_ = false;
+  // A Streamline of this process was given a device, so DLSS-G's runtime can have stayed loaded past its stop (Initialize).
+  // Not asked by the DLL's name: one NVIDIA downloaded loads under another. Process-wide: the helper makes a new object for
+  // each Streamline start.
+  inline static bool streamline_had_device_ = false;
   PFun_slInit* init_ = nullptr;
   PFun_slShutdown* shutdown_ = nullptr;
   PFun_slIsFeatureSupported* is_supported_ = nullptr;
@@ -1008,10 +1171,12 @@ class FrameGeneration12 {
   PFun_slSetTagForFrame* set_tags_ = nullptr;
   PFun_slSetConstants* set_constants_ = nullptr;
   PFun_slFreeResources* free_resources_ = nullptr;
+  PFun_slGetFeatureRequirements* get_requirements_ = nullptr;
   PFun_slDLSSGSetOptions* set_options_ = nullptr;
   PFun_slDLSSGGetState* get_state_ = nullptr;
   PFun_slReflexSetOptions* set_reflex_ = nullptr;
   PFun_slReflexSleep* sleep_ = nullptr;
+  PFun_slReflexGetState* get_reflex_state_ = nullptr;
   PFun_slPCLSetMarker* set_marker_ = nullptr;
   PFun_slPCLGetState* get_pcl_state_ = nullptr;
   PFun_slPCLSetOptions* set_pcl_options_ = nullptr;
@@ -1036,6 +1201,7 @@ class FrameGeneration12 {
   ComPtr<ID3D12Resource> hudless_;
   ComPtr<ID3D12Resource> depth_;
   ComPtr<ID3D12Resource> motion_;
+  ComPtr<ID3D12Resource> own_motion_;  // Shared::fg_motion (null: none)
   ComPtr<ID3D12Fence> fence_;
   UINT width_ = 0;
   UINT height_ = 0;
@@ -1068,14 +1234,20 @@ class FrameGeneration12 {
   uint32_t frame_limit_ = 0;  // Reflex's frame rate limit as last set (rendered frames per second; 0: none)
   uint32_t presents_after_resize_ = 0;  // frame generation stays off for these presents
   bool after_hidden_ = false;           // the next frame has no connection to the last one presented
-  std::string failure_;
+  std::string failure_;                 // a failed call since the last UpdateStatus
+  std::string stopped_;                 // the error that stopped generation (empty: none)
+  uint32_t stopped_presents_ = 0;       // since
+  uint32_t healthy_presents_ = 0;       // generated without an error since the last one
+  uint32_t retries_ = 0;                // turned on again after one since Rearm or STOPPED_PRESENTS healthy presents
   uint32_t applied_generated_ = UINT32_MAX;
   bool applied_hudless_ = false;
   bool applied_dynamic_ = false;
   bool applied_ui_ = false;
-  uint32_t max_frames_ = 0;
+  uint32_t max_frames_ = 0;  // 0: not known yet
+  uint32_t least_side_ = 0;  // DLSSGState::minWidthOrHeight
   uint32_t presented_ = 0;  // frames presented per rendered frame at the last status line (0: none generated)
   bool dynamic_supported_ = false;  // Dynamic frame generation (DLSS 4.5, RTX 50)
+  bool vsync_supported_ = false;
   uint64_t presents_ = 0;
 };
 

@@ -14,6 +14,9 @@ static int log_lines = 0;
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) { ++log_lines; }
 using Microsoft::WRL::ComPtr;
 namespace fg = twattila::frame_generation::internal;
+// The hook R.U.S.E.'s add-on puts into the same slot before frame generation's.
+static fg::PresentFunction below_original = nullptr;
+static HRESULT STDMETHODCALLTYPE BelowPresent(IDXGISwapChain* chain, UINT interval, UINT flags) { return below_original(chain, interval, flags); }
 #define CHECK(x)                                  \
   do {                                            \
     if (!(x)) {                                   \
@@ -126,10 +129,46 @@ int main() {
   CHECK(!fg::state.objects.target && !fg::state.objects.target_srv);
   context->Flush();
   CHECK(SUCCEEDED(chain->ResizeBuffers(2, WIDTH, HEIGHT, DXGI_FORMAT_UNKNOWN, 0)));
+  // The game's sync interval, for V-Sync with frame generation (R-2322b S2): noted at its real presents alone, and the
+  // slot given back.
+  void** const present_address = *reinterpret_cast<void***>(chain.Get()) + fg::PRESENT_SLOT;
+  void* const dxgi_present = *present_address;
+  fg::HookPresent(chain.Get());
+  fg::HookPresent(chain.Get());
+  CHECK(*present_address == reinterpret_cast<void*>(&fg::PresentNotingInterval) && fg::sync_interval == 0);
+  CHECK(SUCCEEDED(chain->Present(1, 0)) && fg::sync_interval == 1);
+  CHECK(SUCCEEDED(chain->Present(0, DXGI_PRESENT_TEST)) && fg::sync_interval == 1);
+  CHECK(SUCCEEDED(chain->Present(0, 0)) && fg::sync_interval == 0);
+  fg::game_chain = nullptr;
+  CHECK(SUCCEEDED(chain->Present(1, 0)) && fg::sync_interval == 0);
+  fg::UnhookPresent();
+  CHECK(*present_address == dxgi_present && fg::original_present == nullptr && !fg::present_hook_tried);
+  // R.U.S.E.: its own hook in the slot first. It cannot leave while frame generation's lies above it; after
+  // UnhookPresent it can, and both go in again (a D3D9 Reset, S05 F1).
+  renodx::utils::vtable::Slot<fg::PresentFunction> below = {
+      .object = chain.Get(), .index = fg::PRESENT_SLOT, .original = &below_original, .replacement = &BelowPresent};
+  for (int reset = 0; reset < 2; ++reset) {
+    renodx::utils::vtable::Install(&below);
+    fg::HookPresent(chain.Get());
+    CHECK(*present_address == reinterpret_cast<void*>(&fg::PresentNotingInterval));
+    CHECK(SUCCEEDED(chain->Present(1, 0)) && fg::sync_interval == 1);
+    bool refused = false;
+    try {
+      renodx::utils::vtable::Uninstall(&below);
+    } catch (const std::exception&) {
+      refused = true;
+    }
+    CHECK(refused && below.installed_address != nullptr);
+    fg::UnhookPresent();
+    CHECK(*present_address == reinterpret_cast<void*>(&BelowPresent) && !fg::present_hook_tried);
+    renodx::utils::vtable::Uninstall(&below);
+    CHECK(*present_address == dxgi_present && below.installed_address == nullptr && below_original == nullptr);
+  }
   chain.Reset();
   DestroyWindow(window);
   fg::state.objects = {};
   bridge.fg_hudless_rtv.Reset();
   std::puts("PASS: four real setup failures logged once a streak, backoff, same-device retry, successful HUD-less draw and scRGB intermediate, "
-            "and a kept back buffer dropped before ResizeBuffers");
+            "a kept back buffer dropped before ResizeBuffers, the game's sync interval noted at its own presents, and a hook below "
+            "ours (R.U.S.E.'s) that leaves after UnhookPresent alone");
 }

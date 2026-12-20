@@ -1,0 +1,58 @@
+# The ambient occlusion's noise, filter and history in NVIDIA's form (tests.cpp: B1-B3 and the raw pass's wiring) on WARP at
+# 3840 x 2160, with the arms' list (test_arms.py), the wrong arms that the tests must see (mutants.py) and the byte list
+# (bytes.py, B6): every add-on shader that reaches a file changed since -Base is byte-equal, but for those named in
+# $IntendedShaders (none yet: the new form is off, AO_TEST_ARM, until ao_pass.hpp binds it) or by -Change.
+# The arms are built here by arms.py with the add-on build's flags, with the tests' own controls beside them. Everything
+# in tools\tw\testbin\tw_ao_denoise (the maintainer's excluded folder). About 2 GB of RAM.
+# -Only <test>: one of tile steps white place window filter view intel signal settle line motion still moving body raw bias,
+# nothing after it. -Base <commit>: default the branch's merge base (bytes.py); on a main branch, and where other lanes'
+# shader changes came after it, name the commit before this change. -Change: shaders that differ on purpose since -Base.
+param([string]$Only = '', [string]$Base = '', [string[]]$Change = @())
+$ErrorActionPreference = 'Stop'
+$IntendedShaders = @() + $Change
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_ao_denoise'
+$arms = Join-Path $testBuild 'arms'
+$fxc = Join-Path $repairRoot 'bin\fxc.exe'
+if (-not (Test-Path -LiteralPath $fxc)) { $fxc = 'D:\Dev\renodx\bin\fxc.exe' }
+New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
+& python -I -B (Join-Path $PSScriptRoot 'test_arms.py') --out (Join-Path $testBuild 'list')
+if ($LASTEXITCODE -ne 0) { throw 'the arms'' list is wrong' }
+& python -I -B (Join-Path $PSScriptRoot 'arms.py') --controls --out $arms --fxc $fxc
+if ($LASTEXITCODE -ne 0) { throw 'the arms do not build' }
+
+$env:PATH = "C:\Program Files (x86)\Microsoft Visual Studio\Installer;$env:PATH"
+$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+Set-Location -LiteralPath $testBuild
+$exe = Join-Path $testBuild 'ao_denoise.exe'
+& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /I $repairRoot (Join-Path $PSScriptRoot 'tests.cpp') "/Fe:$exe" /link d3d11.lib d3dcompiler.lib dxguid.lib
+if ($LASTEXITCODE -ne 0) { throw 'AO denoise test compile failed' }
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$env:RENODX_TW_TEST_WARP = '1'
+try {
+  & $exe $repairRoot $arms $Only
+  $exeExit = $LASTEXITCODE
+} finally {
+  $env:RENODX_TW_TEST_WARP = $callerWarp
+}
+if ($exeExit -ne 0) { throw "AO denoise test failed ($exeExit)" }
+if ($Only) { return }
+& python -I -B (Join-Path $PSScriptRoot 'mutants.py') --out (Join-Path $testBuild 'mutants') --arms $arms --exe $exe --fxc $fxc
+if ($LASTEXITCODE -ne 0) { throw 'a wrong arm passes its test' }
+
+$bytes = Join-Path $PSScriptRoot 'bytes.py'
+$gate = Join-Path $testBuild 'bytes'
+$intended = "--change=$($IntendedShaders -join ',')"
+& python -I -B $bytes "--base=$Base" --out $gate --fxc $fxc $intended
+$compared = $LASTEXITCODE -ne 3
+if ($compared -and $LASTEXITCODE -ne 0) { throw 'the byte list failed' }
+foreach ($control in @('filter', 'dxc')) {
+  & python -I -B $bytes "--base=$Base" --out "${gate}_control" --fxc $fxc $intended --control $control
+  if ($LASTEXITCODE -ne 0) { throw "the byte list did not see its control ($control)" }
+}
+if ($compared) {
+  'AO DENOISE: B1-B3, the raw pass, the mutants and the byte list PASS'
+} else {
+  'AO DENOISE: B1-B3, the raw pass and the mutants PASS; the byte list compared NOTHING (-Base)'
+}

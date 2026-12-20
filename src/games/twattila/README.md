@@ -2,8 +2,31 @@
 
 ## Next release: notes draft
 
+- Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
+
+## Dev, upscalers before tone mapping (2026-12-19; built only, not stamped, not installed, not run in game)
+
+- Changed (64-bit): **DLSS, FSR and XeSS now run before bloom, exposure and tone mapping**, the place NVIDIA's guide
+  asks for (until now only Ray Reconstruction did). The game's bloom and automatic exposure then read the finished
+  picture. The hidden key `RayReconstructionBeforeToneMap` covers them all (1 by default; 0: after the tone mapper).
+- Changed (64-bit): DLSS's Quality, Balanced, Performance and Ultra Performance draw at the exact sizes NVIDIA's
+  library names for your resolution. Ultra Quality and Custom stay as picked.
+- Changed: **DLSS Preset** (was DLAA Preset) has **NVIDIA's** as a fourth choice: K at DLAA, Quality and Balanced, M at
+  Performance, L at Ultra Performance. L stays the default.
+- Changed: **DLSS Ray Reconstruction** offers Off, NVIDIA's Default and F. A saved D or E becomes NVIDIA's Default, a
+  saved F stays F.
+- Changed: **Texture LOD Bias** also works at 100% (DLAA): textures one step sharper there, NVIDIA's advice.
+- Changed: **Water Caustics** is 0.5 by default, half as strong. A saved 1.0, the old default, becomes 0.5 once.
+- Fixed: after a camera cut (a jump of 25 m or more in one frame, on the campaign map too) the mod's ambient occlusion,
+  reflections, Light Bounce and particles start clean, with any anti-aliasing.
+- Fixed: a changed anti-aliasing preset no longer mixes the last frames' other colours into the picture.
+- Fixed: NVIDIA Reflex's latency markers are sent where the frame's work really starts.
+- Fixed: DLSS Frame Generation stops at once when NVIDIA reports an error and comes back by itself; a few separate errors
+  in a long session no longer keep it off.
+- Fixed: where DLSS cannot start (no nvngx_dlss.dll, an unsupported GPU or driver) FSR runs in its place. The log says
+  why Ray Reconstruction does not run.
 
 ## Dev, Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not stamped, not installed, not run in game)
 
@@ -1967,7 +1990,7 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
     depth (inverse view-projection), then one compute pass (rt_trace.cs_6_5, inline ray queries): one ray toward the
     sun, and cosine-weighted rays over the range for ambient occlusion.
   - Sun visibility joins the screen-space shadows (the darker of both, at t49; also with Screen-Space Shadows off).
-    Ambient occlusion multiplies the game's (it needs the game's SSAO on).
+    Ambient occlusion takes the game's place (it needs the game's SSAO on: it is written into that pass's target).
 - GPU test (tools\tw\warp_tests\dlaa\rt_bridge_test.cpp, 32-bit through the helper): a square's shadow on the ground
   0, open ground 1, the square's top 1, ambient visibility beside the square 0.87, open ground 1.
 - Memory: the addon's vertex texture and stream output buffer 64 MB each (VRAM; D3D11 default resources are outside

@@ -3,9 +3,9 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Attila ray tracing (rt_scene.hpp): after the game's ambient occlusion pass, its target multiplied by the traced
-// ambient visibility (blend: destination x source, red only). The pass's viewport covers the render size at its own
-// resolution: a pixel there is the traced one at x (render size / the viewport's).
+// Attila ray tracing (rt_scene.hpp): after the game's ambient occlusion pass, the traced ambient visibility written over
+// its target (red only). The pass's viewport covers the render size at its own resolution: a pixel there is the traced one
+// at x (render size / the viewport's).
 Texture2D<float> ambient : register(t0);
 SamplerState linear_clamp : register(s0);
 

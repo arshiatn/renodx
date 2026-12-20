@@ -752,6 +752,15 @@ class RtScene12 {
         || options5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1) {
       return Fail("Ray tracing needs a GPU and driver with DXR 1.1");
     }
+    // R-1974's position pool (3,925,868,544 bytes, Initialize below) needs 32 address bits a resource. Checked before its
+    // creation: on 595.79 a reserve the driver refuses removes the device (0x887A0005, reason 0x887A0020; d_r1974_1217.md
+    // 3.1), so a refused creation cannot be answered after the call.
+    D3D12_FEATURE_DATA_GPU_VIRTUAL_ADDRESS_SUPPORT address_support = {};
+    if (FAILED(device_->CheckFeatureSupport(D3D12_FEATURE_GPU_VIRTUAL_ADDRESS_SUPPORT, &address_support, sizeof(address_support)))
+        || address_support.MaxGPUVirtualAddressBitsPerResource < 32) {
+      return Fail(std::format("Ray tracing: the GPU addresses {} bits a resource; the position pool needs 32",
+                              address_support.MaxGPUVirtualAddressBitsPerResource));
+    }
 #if defined(NRD_SAMPLER_ARMS)
     // R-1931's lab sampler arms (design d_r1931_1217.md rev 3.1 section 6). First (rev 3 Opus S9) the 64-bit shader
     // integers of the Zs arm's hashes (D3D12_FEATURE_DATA_D3D12_OPTIONS1::Int64ShaderOps): without them a Zs site keeps its
@@ -1016,13 +1025,16 @@ class RtScene12 {
                       D3D12_RESOURCE_STATE_COMMON);
     uvs_ = pool_buffer(uint64_t{uv_pool_} * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     normals_ = pool_buffer(uint64_t{NORMAL_POOL} * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    // R-1974: each triangle's three BLAS / CLAS input vertices (36 bytes) at its normal's slot, for RTXPT's start at path
+    // hits (rt_scene.hlsli HitSurfacePoint).
+    position_pool_ = pool_buffer(uint64_t{NORMAL_POOL} * 36, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     // Placed meshes (v14): their build rows by record.
     build_rows_ = Buffer(uint64_t{STATIC_RECORDS} * 48, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                          D3D12_RESOURCE_STATE_COMMON);
     if (PlacedRoom room; MakePlacedRoom(MAX_INSTANCES, &room)) {
       UsePlacedRoom(&room);
     }
-    if (!vertex_buffer_ || !left_out_start_ || !tlas_ || !tlas_scratch_ || !records_ || !uvs_ || !normals_ || !build_rows_
+    if (!vertex_buffer_ || !left_out_start_ || !tlas_ || !tlas_scratch_ || !records_ || !uvs_ || !normals_ || !position_pool_ || !build_rows_
         || !placed_instances_[0] || !placed_instances_[1] || !placed_state_ || !placed_scratch_) {
       return Fail("Ray tracing: D3D12 buffers failed");
     }
@@ -1263,17 +1275,22 @@ class RtScene12 {
     pool_regions_[POOL_STATIC_UVS] = {.buffer = uvs_.Get(), .room = uint64_t{STATIC_UVS} * 4};
     pool_regions_[POOL_TEMPLATES] = {.buffer = templates_.Get(), .room = TEMPLATE_POOL_BYTES};
     pool_regions_[POOL_SETS] = {.buffer = set_pool_.Get(), .room = uint64_t{SET_POOL_BYTES} + 16};
+    pool_regions_[POOL_STATIC_POSITIONS] = {.buffer = position_pool_.Get(), .room = uint64_t{STATIC_TRIANGLES} * 36};
     for (size_t slot = 0; slot < SLOTS; ++slot) {
       pool_regions_[POOL_DYNAMIC_NORMALS + slot] = {.buffer = normals_.Get(), .base = (uint64_t{STATIC_TRIANGLES} + (slot * DYNAMIC_TRIANGLES)) * 4,
                                                     .room = uint64_t{DYNAMIC_TRIANGLES} * 4};
       pool_regions_[POOL_DYNAMIC_UVS + slot] = {.buffer = uvs_.Get(), .base = (uint64_t{STATIC_UVS} + (slot * dynamic_uvs_)) * 4, .room = uint64_t{dynamic_uvs_} * 4};
+      pool_regions_[POOL_DYNAMIC_POSITIONS + slot] = {.buffer = position_pool_.Get(), .base = (uint64_t{STATIC_TRIANGLES} + (slot * DYNAMIC_TRIANGLES)) * 36,
+                                                      .room = uint64_t{DYNAMIC_TRIANGLES} * 36};
     }
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
     // Every pool tile at the open: a recording's resources are written before its first request, and its dumps and
     // digests read the pools whole (the same bytes as committed pools). Mega Geometry's room is rebuilt each request
-    // (mapped for its room, UseClusterRoom).
-    std::array<PoolWant, POOL_ROOM> whole_pools = {};
-    for (size_t region = 0; region < POOL_ROOM; ++region) {
+    // (mapped for its room, UseClusterRoom). [OURS, R-1974 M2: the position pool stays out and is mapped by use as in the
+    // player (the request's pools, the recording loader's fill), so a lab or recorder process holds what ships; positions
+    // are never recorded, dumped or digested.]
+    std::array<PoolWant, POOL_STATIC_POSITIONS> whole_pools = {};
+    for (size_t region = 0; region < POOL_STATIC_POSITIONS; ++region) {
       whole_pools[region] = {.region = region, .end = pool_regions_[region].room};
     }
     if (!MapPools(whole_pools, "the pools")) return Fail("Ray tracing: no memory for its pools");
@@ -1308,11 +1325,12 @@ class RtScene12 {
         // SIGMA's sun-disk masks (R-1819 #5): t17.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 17, .OffsetInDescriptorsFromTableStart = SUN_BLUE_NOISE},
     }};
+    // 10 root descriptors x 2 + the table + 40 constants: 61 of the 64 DWORDs (R-1974's t18 the 10th).
 #if defined(NRD_SAMPLER_ARMS)
-    // R-1931's lab sampler constants (b5, rt_nrd_sampler.hlsli NrdSampler): 61 of the 64 DWORDs.
-    const std::array<D3D12_ROOT_PARAMETER, 14> parameters = {{
+    // R-1931's lab sampler constants (b5, rt_nrd_sampler.hlsli NrdSampler): 63 of the 64 DWORDs.
+    const std::array<D3D12_ROOT_PARAMETER, 15> parameters = {{
 #else
-    const std::array<D3D12_ROOT_PARAMETER, 13> parameters = {{
+    const std::array<D3D12_ROOT_PARAMETER, 14> parameters = {{
 #endif
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0}},
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
@@ -1328,6 +1346,7 @@ class RtScene12 {
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, .Descriptor = {.ShaderRegister = 4}},
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 15}},
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 0, .RegisterSpace = 1}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 18}},
 #if defined(NRD_SAMPLER_ARMS)
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, .Descriptor = {.ShaderRegister = 5}},
 #endif
@@ -2236,8 +2255,8 @@ class RtScene12 {
   [[nodiscard]] uint32_t DiOk() const { return di_ok_.load(); }
   // The profile's rows so far to its file (the game's end: main.cpp leaks the scene, so the stream's buffer would be lost).
   void FlushProfile() { profile_.flush(); }
-  // PKG-F F0 (ours): the pools' high-water marks so far at `event` (what F2 maps): the vertex copy, the static normals
-  // and UVs (first fit: up to the last free range) and a slot's dynamic share; F2's mapped memory (all five pools) and
+  // PKG-F F0 (ours): the pools' high-water marks so far at `event` (what F2 maps): the vertex copy, the static normals,
+  // UVs and positions (first fit: up to the last free range) and a slot's dynamic share; F2's mapped memory (all six pools) and
   // the heaps' memory (held whole, mapped or not). Empty before the set's first trace.
   [[nodiscard]] std::string PoolsLine(std::string_view event) const {
     if (!pools_said_) return {};
@@ -2260,13 +2279,15 @@ class RtScene12 {
                                     (pool_heaps_.size() * POOL_HEAP_TILES * POOL_TILE_BYTES) / MB, pools_room / MB,
                                     pool_map_calls_)
                       : std::string("committed"));
+    const uint64_t static_positions = static_normals * 9;  // 36 bytes a triangle to the normals' 4
     return std::format(
         "[TW ray tracing] Pools at {}: vertices {} of {} MB; normals {} of {} MB (static {}, a slot's share {} MB); UVs {} of {} MB "
-        "(static {}, a slot's share {} MB); {}.",
+        "(static {}, a slot's share {} MB); positions {} of {} MB (static {}, a slot's share {} MB); {}.",
         event, (uint64_t{vertex_peak_} * 16) / MB, (uint64_t{TRANSFER_VERTICES} * 16) / MB,
         (static_normals + (uint64_t{SLOTS} * dynamic_triangles_peak_ * 4)) / MB, (uint64_t{NORMAL_POOL} * 4) / MB, static_normals / MB,
         (uint64_t{dynamic_triangles_peak_} * 4) / MB, (static_uvs + (uint64_t{SLOTS} * dynamic_uvs_peak_ * 4)) / MB, (uint64_t{uv_pool_} * 4) / MB,
-        static_uvs / MB, (uint64_t{dynamic_uvs_peak_} * 4) / MB, mapped);
+        static_uvs / MB, (uint64_t{dynamic_uvs_peak_} * 4) / MB, (static_positions + (uint64_t{SLOTS} * dynamic_triangles_peak_ * 36)) / MB,
+        (uint64_t{NORMAL_POOL} * 36) / MB, static_positions / MB, (uint64_t{dynamic_triangles_peak_} * 36) / MB, mapped);
   }
 
   [[nodiscard]] std::string Status() const {
@@ -2647,6 +2668,7 @@ class RtScene12 {
         buffer("tlas_scratch", [](RtScene12* scene) { return std::addressof(scene->tlas_scratch_); }),
         buffer("scratch", [](RtScene12* scene) { return std::addressof(scene->scratch_); }),
         buffer("left_out_start", [](RtScene12* scene) { return std::addressof(scene->left_out_start_); }),
+        buffer("position_pool", [](RtScene12* scene) { return std::addressof(scene->position_pool_); }),
         buffer("smoke_tlas", [](RtScene12* scene) { return std::addressof(scene->smoke_tlas_); }),
         buffer("smoke_tlas_scratch", [](RtScene12* scene) { return std::addressof(scene->smoke_tlas_scratch_); }),
         buffer("placed_scratch", [](RtScene12* scene) { return std::addressof(scene->placed_scratch_); }),
@@ -3007,6 +3029,13 @@ class RtScene12 {
     ranges("free_templates", &free_templates_);
     free_records_.resize(fields["free_records"].size() / 4);
     std::memcpy(free_records_.data(), fields["free_records"].data(), free_records_.size() * 4);
+    // R-1974: the static positions' tiles up to the restored triangles' end, for the mesh loop's fill below (the open maps
+    // every other pool whole; on the queue, ahead of the lists below).
+    if (!MapPools(std::array<PoolWant, 1>{{{.region = POOL_STATIC_POSITIONS, .end = uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * 36}}},
+                  "the pools")) {
+      *why = "no memory for the position pool";
+      return false;
+    }
     // Given back at the first trace, as the live scene gives them back there (its GPU was past them).
     pending_frees_.clear();
     for (size_t at = 0; at + 24 <= fields["pending_frees"].size(); at += 24) {
@@ -3389,6 +3418,24 @@ class RtScene12 {
       }
       std::memcpy(mapped, chunk.data() + sizeof(record) + transforms_bytes, vertices_bytes);
       vertices->Unmap(0, nullptr);
+      // R-1974: the same vertices into the position pool at the mesh's normals' slots (each 16-byte BLAS input vertex's
+      // x, y, z), as WriteTriangle writes a live capture's: the player never runs the scene data for a recorded mesh.
+      // [OURS: an upload of its own through CopyStaged; the BLAS's upload and build stay as they are.]
+      const uint64_t positions_bytes = uint64_t{record.triangles} * 36;
+      Staged positions = {.buffer = Buffer(positions_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ),
+                          .offset = uint64_t{record.normal_offset} * 36, .length = positions_bytes};
+      uint8_t* positions_mapped = nullptr;
+      if (!positions.buffer || FAILED(positions.buffer->Map(0, nullptr, reinterpret_cast<void**>(&positions_mapped)))) {
+        *why = "no memory for a mesh's positions";
+        break;
+      }
+      for (uint64_t vertex = 0; vertex < uint64_t{record.triangles} * 3; ++vertex) {
+        std::memcpy(positions_mapped + (vertex * 12), chunk.data() + sizeof(record) + transforms_bytes + (vertex * 16), 12);
+      }
+      positions.buffer->Unmap(0, nullptr);
+      CopyStaged(list, positions, position_pool_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      uploads.push_back(std::move(positions.buffer));
+      batch_bytes += positions_bytes;
       D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC triangles = {.IndexFormat = DXGI_FORMAT_UNKNOWN, .VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
                                                             .VertexCount = record.triangles * 3,
                                                             .VertexBuffer = {.StartAddress = vertices->GetGPUVirtualAddress(), .StrideInBytes = 16}};
@@ -3990,6 +4037,29 @@ class RtScene12 {
     // n, as the addon's one setting sends both (the recordings ask 1). Unset: as recorded.
     std::optional<uint32_t> rays;
     if (!ReadWholeNumber("RENODX_TW_PLAY_RAYS", &rays, report)) return false;
+    // RENODX_TW_PLAY_AMBIENT=<metres>,<rays> (tests: NR11's truth, R-2354): every request's RT AO Range and Rays, as the
+    // addon's settings would send them. The trace clamps both, so a value it would change is refused. Unset: as recorded.
+    struct AmbientRays {
+      float range = 0.f;
+      uint32_t rays = 0;
+    };
+    std::optional<AmbientRays> ambient;
+    std::array<char, 32> ambient_value = {};
+    if (const DWORD length = GetEnvironmentVariableA("RENODX_TW_PLAY_AMBIENT", ambient_value.data(), static_cast<DWORD>(ambient_value.size()));
+        length != 0) {
+      const std::string_view text(ambient_value.data(), (length < ambient_value.size()) ? length : 0);
+      const char* const end = text.data() + text.size();
+      AmbientRays asked;
+      const auto [comma, range_error] = std::from_chars(text.data(), end, asked.range);
+      const bool range_read = range_error == std::errc() && comma != end && *comma == ',';
+      const auto [stop, rays_error] = std::from_chars(range_read ? (comma + 1) : end, end, asked.rays);
+      if (!range_read || rays_error != std::errc() || stop != end || !(asked.range >= 0.1f && asked.range <= AMBIENT_RANGE_MAX)
+          || asked.rays < 1 || asked.rays > 16) {
+        *report = std::format("RENODX_TW_PLAY_AMBIENT is not <0.1 to {} metres>,<1 to 16 rays>: '{}'", AMBIENT_RANGE_MAX, text);
+        return false;
+      }
+      ambient = asked;
+    }
     // RENODX_TW_PLAY_NEW_SCENE=<played frame> (tests: R-1564's proof): that frame's requests carry kept frames 1, as the
     // addon's first traced frame after a scene went (its meshes, kept instances and SHaRC's cache let go). Unset: as recorded.
     std::optional<uint32_t> new_scene_frame;
@@ -4028,6 +4098,12 @@ class RtScene12 {
     const bool hold_outputs =
         GetEnvironmentVariableW(L"RENODX_TW_PLAY_HOLD_OUTPUTS", hold_outputs_value.data(), static_cast<DWORD>(hold_outputs_value.size())) != 0
         && _wtoi(hold_outputs_value.data()) != 0;
+    // RENODX_TW_PLAY_HOLD_AMBIENT=1 (NR11's truth, R-2354): as RENODX_TW_PLAY_HOLD_OUTPUTS, but the trace request's
+    // `ambient` alone of every frame, the recorded ones too.
+    std::array<wchar_t, 16> hold_ambient_value = {};
+    const bool hold_ambient =
+        GetEnvironmentVariableW(L"RENODX_TW_PLAY_HOLD_AMBIENT", hold_ambient_value.data(), static_cast<DWORD>(hold_ambient_value.size())) != 0
+        && _wtoi(hold_ambient_value.data()) != 0;
     // RENODX_TW_PLAY_HOLD_LAST=1 (D-18 h6; with RENODX_TW_PLAY_OUTPUTS=1 and RENODX_TW_PLAY_HOLD above 0): only the
     // last held frame dumped, all its requests' outputs and its histories (the radiance cache's chunks included), named
     // <last + hold>; the recorded and the other held frames are not.
@@ -4040,6 +4116,12 @@ class RtScene12 {
     if (hold_outputs && (loops > 1 || !outputs)) {
       *report = std::format("RENODX_TW_PLAY_HOLD_OUTPUTS=1 needs RENODX_TW_PLAY_OUTPUTS=1 and no RENODX_TW_PLAY_LOOPS above 1 (loops {}, outputs {})", loops,
                             outputs ? 1 : 0);
+      return false;
+    }
+    if (hold_ambient && (hold_outputs || hold_last || loops > 1 || !outputs)) {
+      *report = std::format("RENODX_TW_PLAY_HOLD_AMBIENT=1 needs RENODX_TW_PLAY_OUTPUTS=1, no RENODX_TW_PLAY_HOLD_OUTPUTS, no "
+                            "RENODX_TW_PLAY_HOLD_LAST and no RENODX_TW_PLAY_LOOPS above 1 (outputs {}, hold outputs {}, hold last {}, loops {})",
+                            outputs ? 1 : 0, hold_outputs ? 1 : 0, hold_last ? 1 : 0, loops);
       return false;
     }
     if (hold_last && (hold_outputs || loops > 1 || hold == 0 || !outputs)) {
@@ -4076,13 +4158,14 @@ class RtScene12 {
     }
     if (hold_last) {
       RecordFrames(dump, last_frame + offset + hold, last_frame + offset + hold, false, true, offset);
-    } else if (hold_outputs) {
+    } else if (hold_outputs || hold_ambient) {
       RecordFrames(dump, first_frame + offset, last_frame + offset + hold, false, false, offset);
     } else {
       RecordFrames(dump, first_frame + offset, last_frame + offset, false, true, offset);
     }
     recording_.outputs = form;
     recording_.bounce_only = hold_outputs;
+    recording_.ambient_only = hold_ambient;
     const size_t last_frame_request = std::ranges::find(playback_.requests, last_frame, [](const PlaybackRequest& request) { return request.header.frame; })
                                       - playback_.requests.begin();
     uint32_t played = 0;
@@ -4124,6 +4207,14 @@ class RtScene12 {
               flags += std::format("; rays {} -> {}, path samples {} -> {}", recorded_rays, *rays, recorded_samples, *rays);
             }
           }
+          if (ambient.has_value()) {
+            const float recorded_range = std::exchange(block->rt_ambient_range, ambient->range);
+            const uint32_t recorded_ambient_rays = std::exchange(block->rt_ambient_rays, ambient->rays);
+            if (loop == 0) {
+              flags += std::format("; {}: AO range {} m -> {} m, AO rays {} -> {}", playback_.requests[index].path.filename().string(),
+                                   recorded_range, ambient->range, recorded_ambient_rays, ambient->rays);
+            }
+          }
           if (new_scene_frame == playback_.requests[index].header.frame + frame_offset + offset) {
             flags += std::format("; {} at frame {}: kept frames {} -> 1 (a new scene)", playback_.requests[index].path.filename().string(),
                                  *new_scene_frame, std::exchange(block->rt_kept_frames, 1u));
@@ -4150,13 +4241,18 @@ class RtScene12 {
         ((hold != 0 || hold_outputs)
              ? std::format(", the last frame held {} times{}", hold,
                            hold_outputs ? " (bounce outputs kept)" : (hold_last ? " (the last held one dumped)" : ""))
-             : std::string());
+             : std::string())
+        + (hold_ambient ? " (the trace's ambient alone kept)" : "");
     std::string offset_report = (offset_set ? std::format("; frame offset {}", offset) : std::string());
 #if defined(NOISE_SEED_TERM)
     // The harness refuses a seeded play whose line lacks it (a helper without the term plays one IGN for all seeds).
     if (noise_seed_ != 0) {
       offset_report += std::format("; noise seed {}", noise_seed_);
     }
+#endif
+#if defined(LAB_GRASS_AMBIENT_RANGE)
+    // NR11's truth refuses a play whose line lacks it (rt_scene.hlsli's GRASS_AMBIENT_RANGE, a lab helper's).
+    offset_report += std::format("; grass AO range {} m (LAB_GRASS_AMBIENT_RANGE)", LAB_GRASS_AMBIENT_RANGE);
 #endif
     *report = std::format("{}; {} requests played ({} passes{}){}{}: {}", loaded_report, played, loops, held_report, flags, offset_report,
                           FinishRecording());
@@ -5347,7 +5443,8 @@ class RtScene12 {
                                     slow_report_.empty() ? "" : "\n", across, down, sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], sizes[5], most);
       }
     }
-    if (!slot.capture_keys.empty()) {
+    // (Not after a timed-out wait: the GPU may still write them.)
+    if (!slot.capture_keys.empty() && !timed_out_) {
       const uint32_t* found = slot.left_out_data;
       left_out_.far_off += found[0];
       left_out_.parts += found[1];
@@ -5604,6 +5701,8 @@ class RtScene12 {
       list->SetComputeRootSignature(root_signature_.Get());
       list->SetComputeRootDescriptorTable(ROOT_TABLE, descriptors_->GetGPUDescriptorHandleForHeapStart());
       list->SetComputeRootShaderResourceView(ROOT_SCENE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
+      // The path hits' vertices (R-1974: PathRadiance, the SHaRC update, the reference's paths).
+      list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
       // Unused root descriptors still point at a buffer.
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot.table->GetGPUVirtualAddress());
       for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS}) {
@@ -5956,8 +6055,8 @@ class RtScene12 {
         const bool render_pixels = final_light && light_frame_ != frame;
         // ReSTIR GI (RENODX_TW_NO_REUSE: off); last frame's reservoirs when it ran with these texels.
         const std::array<uint32_t, 3> reuse_size = {shared.rt_bounce_width, shared.rt_bounce_height, std::max(shared.rt_bounce_scale, 1u)};
-        const bool reuse = path_traced && (requested & dlaa_bridge::RT_PATH_REUSE) != 0
-                           && GetEnvironmentVariableW(L"RENODX_TW_NO_REUSE", nullptr, 0) == 0 && EnsureHistory(HISTORY_REUSE, frame);
+        static const bool reuse_off = GetEnvironmentVariableW(L"RENODX_TW_NO_REUSE", nullptr, 0) != 0;
+        const bool reuse = path_traced && (requested & dlaa_bridge::RT_PATH_REUSE) != 0 && !reuse_off && EnsureHistory(HISTORY_REUSE, frame);
         const bool light_was_kept = path_ambient_frame_ != UINT32_MAX && path_ambient_frame_ + 2 >= frame;
         if (path_traced && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0) {
           flags |= PATH_AMBIENT;
@@ -7026,9 +7125,9 @@ class RtScene12 {
         }
         ProfileStamp(list, slot_index, 1);
         // Matched ReSTIR Neighbours (the reuse's pick below; out here for the [K6] line: its twins have no paired arm).
+        static const bool compatible_test = GetEnvironmentVariableW(L"RENODX_TW_REUSE_COMPATIBLE", nullptr, 0) != 0;
         const bool compatible = reuse && reuse_compatible_pipeline_
-                                && ((version >= 32 && (shared.rt_restir_flags & dlaa_bridge::RT_RESTIR_COMPATIBLE) != 0)
-                                    || GetEnvironmentVariableW(L"RENODX_TW_REUSE_COMPATIBLE", nullptr, 0) != 0);
+                                && ((version >= 32 && (shared.rt_restir_flags & dlaa_bridge::RT_RESTIR_COMPATIBLE) != 0) || compatible_test);
         if (reuse) {
           list->ResourceBarrier(1, &uav_barrier);
           // The boiling filter on this frame's reservoirs before their reuse (rt_path.hlsli BoilTexel; 8 x 8 groups, RTXDI's).
@@ -7211,7 +7310,7 @@ class RtScene12 {
           }
           rtxdi = rtxdi && rtxdi_reservoirs_ && rtxdi_offsets_;
           if (rtxdi) {
-            // Written each such frame (WriteNullPathDescriptors nulls them when the cache's pools fail).
+            // Written each such frame (Open's WriteNullPathDescriptors nulls them).
             const D3D12_UNORDERED_ACCESS_VIEW_DESC reservoirs_view = {
                 .Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                 .Buffer = {.NumElements = static_cast<UINT>(rtxdi_reservoirs_->GetDesc().Width / RTXDI_RESERVOIR_BYTES), .StructureByteStride = RTXDI_RESERVOIR_BYTES}};
@@ -7229,12 +7328,10 @@ class RtScene12 {
           // fetches; Near ReSTIR Reuse (RT_PATH_REUSE_NEAR, RENODX_TW_REUSE_NEAR), before it: fewer, nearer ones
           // (rt_path.hlsli ReuseTexel); Matched ReSTIR Neighbours (RT_RESTIR_COMPATIBLE, RENODX_TW_REUSE_COMPATIBLE), before
           // both (compatible, above): three of eight near neighbours picked by how well their surfaces match.
-          const bool lean = reuse_lean_pipeline_
-                            && ((version >= 31 && (requested & dlaa_bridge::RT_PATH_REUSE_LEAN) != 0)
-                                || GetEnvironmentVariableW(L"RENODX_TW_REUSE_LEAN", nullptr, 0) != 0);
-          const bool nearer = reuse_near_pipeline_
-                              && ((version >= 31 && (requested & dlaa_bridge::RT_PATH_REUSE_NEAR) != 0)
-                                  || GetEnvironmentVariableW(L"RENODX_TW_REUSE_NEAR", nullptr, 0) != 0);
+          static const bool lean_test = GetEnvironmentVariableW(L"RENODX_TW_REUSE_LEAN", nullptr, 0) != 0;
+          static const bool near_test = GetEnvironmentVariableW(L"RENODX_TW_REUSE_NEAR", nullptr, 0) != 0;
+          const bool lean = reuse_lean_pipeline_ && ((version >= 31 && (requested & dlaa_bridge::RT_PATH_REUSE_LEAN) != 0) || lean_test);
+          const bool nearer = reuse_near_pipeline_ && ((version >= 31 && (requested & dlaa_bridge::RT_PATH_REUSE_NEAR) != 0) || near_test);
           ID3D12PipelineState* reuse_state = reuse_pipeline_.Get();
           if (carried_mode != 0) {
             reuse_state = reuse_lights_pipeline_.Get();
@@ -7526,6 +7623,7 @@ class RtScene12 {
       list->SetComputeRootShaderResourceView(ROOT_SCENE, decided.scene);
       list->SetComputeRootShaderResourceView(ROOT_SMOKE, decided.smoke);
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot.table->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
       for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS, ROOT_SCRATCH}) {
         list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
       }
@@ -7768,7 +7866,9 @@ class RtScene12 {
     POOL_SETS,
     POOL_DYNAMIC_NORMALS,
     POOL_DYNAMIC_UVS = POOL_DYNAMIC_NORMALS + SLOTS,
-    POOL_ROOM = POOL_DYNAMIC_UVS + SLOTS,  // PKG-F F3: Mega Geometry's room, its 8 buffers in ClusterRoom's order
+    POOL_STATIC_POSITIONS = POOL_DYNAMIC_UVS + SLOTS,  // R-1974: the position pool (never mapped whole at the open)
+    POOL_DYNAMIC_POSITIONS,
+    POOL_ROOM = POOL_DYNAMIC_POSITIONS + SLOTS,  // PKG-F F3: Mega Geometry's room, its 8 buffers in ClusterRoom's order
     POOL_REGIONS = POOL_ROOM + 8,
   };
   // A region MapPools maps up to `end`.
@@ -7839,6 +7939,9 @@ class RtScene12 {
   // F2's region bases (Initialize) and the three dynamic_uvs_ levels on whole map steps: no two regions share a tile (a
   // tile mapped again would move its neighbour's bytes to other memory).
   static_assert((uint64_t{STATIC_TRIANGLES} * 4) % POOL_MAP_STEP_BYTES == 0 && (uint64_t{DYNAMIC_TRIANGLES} * 4) % POOL_MAP_STEP_BYTES == 0);
+  static_assert((uint64_t{STATIC_TRIANGLES} * 36) % POOL_MAP_STEP_BYTES == 0 && (uint64_t{DYNAMIC_TRIANGLES} * 36) % POOL_MAP_STEP_BYTES == 0);
+  // The position pool's last byte under 2^32 (rt_scene.hlsli's ByteAddressBuffer offsets are 32-bit).
+  static_assert(uint64_t{NORMAL_POOL} * 36 <= (uint64_t{1} << 32));
   static_assert((uint64_t{STATIC_UVS} * 4) % POOL_MAP_STEP_BYTES == 0);
   static_assert((uint64_t{DYNAMIC_UVS} * 4) % POOL_MAP_STEP_BYTES == 0 && (uint64_t{DYNAMIC_UVS / 2} * 4) % POOL_MAP_STEP_BYTES == 0
                 && (uint64_t{DYNAMIC_UVS / 4} * 4) % POOL_MAP_STEP_BYTES == 0);
@@ -8154,16 +8257,19 @@ class RtScene12 {
   // Torch and Fire Light in the Light Bounce for the harness without an addon asking (RENODX_TW_LIGHTS_IN_BOUNCE: 1 as asked,
   // 2 the bounce holding only the lights' light: a measurement, 3 Torch and Fire Shadows from the Light Bounce); 0 none.
   static uint32_t LightsInBounceTest() {
-    std::array<wchar_t, 4> value = {};
-    if (GetEnvironmentVariableW(L"RENODX_TW_LIGHTS_IN_BOUNCE", value.data(), static_cast<DWORD>(value.size())) == 0) return 0;
-    switch (value[0]) {
-      case L'2':
-        return 2u;
-      case L'3':
-        return 3u;
-      default:
-        return 1u;
-    }
+    static const uint32_t test = [] {
+      std::array<wchar_t, 4> value = {};
+      if (GetEnvironmentVariableW(L"RENODX_TW_LIGHTS_IN_BOUNCE", value.data(), static_cast<DWORD>(value.size())) == 0) return 0u;
+      switch (value[0]) {
+        case L'2':
+          return 2u;
+        case L'3':
+          return 3u;
+        default:
+          return 1u;
+      }
+    }();
+    return test;
   }
 #if defined(RENODX_NRD)
   // NRD's texture of a signal (nrd_d3d12.hpp), with a place in the trace's descriptors when rt_nrd_front.hlsl writes it (0: none).
@@ -8292,7 +8398,9 @@ class RtScene12 {
     ROOT_PATHS,   // b3: the paths' constants (rt_path.hlsli)
     ROOT_LIGHTS,  // b4: the trace's local lights
     ROOT_SMOKE,   // t15: the smoke's TLAS (rt_scene.hlsli smoke_scene)
-    ROOT_SCRATCH,  // u0 space1: a pass's own scratch (rt_place's dedupe: PlacedRoom::scratch; the cache fill's owners)
+    ROOT_SCRATCH,  // u0 space1: a pass's own scratch (rt_place's dedupe: PlacedRoom::scratch; the cache fill's owners;
+                   // the scene data's and the compact draws' position pool, rt_scene_data.hlsli position_pool_written)
+    ROOT_POSITIONS,  // t18: the position pool (rt_scene.hlsli position_pool; a raw view of it would pass 2^27 elements)
 #if defined(NRD_SAMPLER_ARMS)
     ROOT_NRD_SAMPLER,  // b5: R-1931's lab sampler constants (rt_nrd_sampler.hpp NrdSamplerConstants)
 #endif
@@ -9339,7 +9447,13 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_OFFSETS_NULL, Descriptor(DI_OFFSETS));
 #endif
-    if (cache_keys_) return;
+    if (!cache_keys_) {
+      WriteNullCacheDescriptors();
+    }
+  }
+  // The cache's six places alone: after a failed EnsureCache every other view of the heap holds its resource, and lists on
+  // the GPU read them.
+  void WriteNullCacheDescriptors() {
     const D3D12_UNORDERED_ACCESS_VIEW_DESC buffer_written = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                              .Buffer = {.NumElements = 1}};
     for (const auto descriptor : {CACHE_KEYS, CACHE_RADIANCE, CACHE_SUMS, CACHE_ALBEDO, LIGHT_FIT, LIGHT_KEPT}) {
@@ -10160,7 +10274,7 @@ class RtScene12 {
       if (cache_owners_) return true;
     }
     cache_keys_.Reset();
-    WriteNullPathDescriptors();
+    WriteNullCacheDescriptors();
     return false;
   }
 
@@ -10822,7 +10936,8 @@ class RtScene12 {
     for (uint32_t index = 0; index < new_set_count; ++index) {
       const dlaa_bridge::RtClusterSet& sent = shared.rt_new_sets[index];
       const uint64_t bytes = (uint64_t{sent.clusters} * 16) + (uint64_t{sent.triangles} * 3);
-      if (sent.clusters == 0 || sent.vertices == 0 || uint64_t{sent.offset} + bytes > cluster_data.size() || set_upload + bytes > COMPACT_UPLOAD_BYTES) {
+      if (sent.clusters == 0 || sent.vertices == 0 || uint64_t{sent.offset} + bytes > cluster_data.size()
+          || set_upload + bytes > COMPACT_TEMPLATE_ARGS_OFFSET) {
         continue;
       }
       // Each cluster within its block and set, each triangle's vertices within its cluster (a bad index would read past
@@ -11305,6 +11420,7 @@ class RtScene12 {
           Transition(records_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
           Transition(uvs_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
           Transition(normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+          Transition(position_pool_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
           Transition(vertex_buffer_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
           Transition(slot->left_out.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
       };
@@ -11431,6 +11547,8 @@ class RtScene12 {
       list->SetComputeRoot32BitConstants(ROOT_DISPATCH, 4, shared.rt_view_projection + 12, 4);
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, vertex_buffer_->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, slot->left_out->GetGPUVirtualAddress());
+      // The position pool for this dispatch and the compact one below (no pass between them binds the scratch).
+      list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, position_pool_->GetGPUVirtualAddress());
       list->Dispatch(std::min(scene_groups, 65535u), (scene_groups + 65534) / 65535, 1);
       // The compact draws' clusters: their arguments and records, their triangles' normals and UVs (a group a cluster, in
       // rows of 65535).
@@ -11464,10 +11582,11 @@ class RtScene12 {
         list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());
         list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, tlas_scratch_->GetGPUVirtualAddress());
       }
-      const std::array<D3D12_RESOURCE_BARRIER, 5> scene_written = {
+      const std::array<D3D12_RESOURCE_BARRIER, 6> scene_written = {
           Transition(records_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
           Transition(uvs_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
           Transition(normals_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+          Transition(position_pool_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
           Transition(vertex_buffer_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
           Transition(slot->left_out.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
       };
@@ -11495,6 +11614,7 @@ class RtScene12 {
         std::vector<D3D12_RAYTRACING_OPACITY_MICROMAP_ARRAY_DESC> array_descs(micromaps_baked_.size());
         std::vector<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC> array_builds;
         std::vector<std::unique_ptr<MicromapBake>> set_bakes;  // their histograms read by the builds below
+        std::vector<ClusterSet*> array_sets;                   // the sets given an array of array_builds
         uint64_t array_scratch = 0;
         for (std::unique_ptr<MicromapBake>& baked : micromaps_baked_) {
           ClusterSet* set = nullptr;
@@ -11578,6 +11698,7 @@ class RtScene12 {
               set->micromaps = std::move(array);
               set->micromap_inputs = std::move(inputs);
               set->micromap_indices = indices_offset;
+              array_sets.push_back(set);
               ++micromap_tally_[3];
 #if defined(RENODX_RECORDER)
               if (journal_on_) {
@@ -11607,6 +11728,12 @@ class RtScene12 {
           }
         } else if (!array_builds.empty()) {
           std::erase_if(micromap_arrays, [](const MicromapArray& made) { return made.array.Get() != nullptr; });
+          // No list builds the sets' arrays: their next templates are made without them.
+          for (ClusterSet* set : array_sets) {
+            set->micromaps.Reset();
+            set->micromap_inputs.Reset();
+          }
+          micromap_tally_[3] -= static_cast<uint32_t>(array_sets.size());
         }
       }
 
@@ -11879,8 +12006,8 @@ class RtScene12 {
       // (RT_SCENE_SMOKE_FAST_BUILD, or RENODX_TW_SMOKE_FAST_BUILD for the harness) for a fast build (262,144 particles at
       // 4K: 1.69 -> 1.03 ms), the rays meeting its particles in another order.
       if (smoke_count != 0) {
-        const bool fast_build = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD) != 0
-                                || GetEnvironmentVariableW(L"RENODX_TW_SMOKE_FAST_BUILD", nullptr, 0) != 0;
+        static const bool fast_build_test = GetEnvironmentVariableW(L"RENODX_TW_SMOKE_FAST_BUILD", nullptr, 0) != 0;
+        const bool fast_build = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD) != 0 || fast_build_test;
         const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
             .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
             .Flags = (fast_build ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
@@ -12338,6 +12465,10 @@ class RtScene12 {
               ComPtr<ID3D12Resource> made;
               if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                                                           nullptr, IID_PPV_ARGS(made.GetAddressOf())))) {
+                // This list copies into them all the same, and no bake may hold them.
+                for (const auto& copied : {positions, gpu_uvs}) {
+                  if (copied) releases_.push_back({.value = own_value_ + 1, .resource = copied});
+                }
                 continue;
               }
               gpu_masks.push_back(std::move(made));
@@ -12928,7 +13059,7 @@ class RtScene12 {
     const uint64_t vertex_rows = (uint64_t{vertex_end} + dlaa_bridge::RT_TRANSFER_WIDTH - 1) / dlaa_bridge::RT_TRANSFER_WIDTH;
     const uint64_t templates_end =
         (clusters_ ? (uint64_t{TakenEnd(free_templates_, static_cast<uint32_t>(TEMPLATE_POOL_BYTES / template_bytes_))} * template_bytes_) : 0);
-    const std::array<PoolWant, 7> pools_used = {{
+    const std::array<PoolWant, 9> pools_used = {{
         {.region = POOL_VERTICES, .end = vertex_rows * dlaa_bridge::RT_TRANSFER_WIDTH * 16},
         {.region = POOL_STATIC_NORMALS, .end = uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * 4},
         {.region = POOL_DYNAMIC_NORMALS + slot_index, .end = uint64_t{dynamic_triangles_used} * 4},
@@ -12936,6 +13067,8 @@ class RtScene12 {
         {.region = POOL_DYNAMIC_UVS + slot_index, .end = uint64_t{dynamic_uvs_used} * 4},
         {.region = POOL_TEMPLATES, .end = templates_end},
         {.region = POOL_SETS, .end = (uint64_t{TakenEnd(free_set_units_, SET_POOL_BYTES / 16)} * 16) + 16},
+        {.region = POOL_STATIC_POSITIONS, .end = uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * 36},
+        {.region = POOL_DYNAMIC_POSITIONS + slot_index, .end = uint64_t{dynamic_triangles_used} * 36},
     }};
     if (!MapPools(pools_used, "the pools")) return skip("Ray tracing: no memory for its pools");
     vertex_peak_ = std::max(vertex_peak_, vertex_end);
@@ -15243,6 +15376,7 @@ class RtScene12 {
     std::vector<std::pair<std::string, uint64_t>> hashes;
     uint32_t name_shift = 0;  // the played frames' numbers past the recording's (a resident's dump, the player's offset)
     bool bounce_only = false;  // only the Light Bounce requests' outputs written (RENODX_TW_PLAY_HOLD_OUTPUTS)
+    bool ambient_only = false;  // only the trace requests' `ambient` written (RENODX_TW_PLAY_HOLD_AMBIENT)
     // CopyToReadback's room (the request thread's): the shared memory its read-backs stay under besides the budget
     // (RENODX_TW_TEST_RECORD_ROOM_MB), the times it waited for the writer and how long, the most shared memory in use and
     // the least RAM free with a new read-back (UINT64_MAX: none made).
@@ -16546,9 +16680,11 @@ class RtScene12 {
     }
     // RENODX_TW_PLAY_HOLD_OUTPUTS' filter: after the index (the bounce file stays _1_bounce) and the list (still submitted, so
     // the queue's fence values and the played picture stay as with all outputs); the trace's digest is still written.
-    const bool outputs_kept = !recording_.bounce_only || request == 2;
+    // RENODX_TW_PLAY_HOLD_AMBIENT's: the trace's file, its `ambient` alone.
+    const bool outputs_kept = (recording_.ambient_only ? (request == 1) : (!recording_.bounce_only || request == 2));
     for (const RecordedResource& resource : RecordedResources()) {
-      if (outputs_kept && (resource.written_by & (1u << request)) != 0 && *resource.member
+      if (outputs_kept && (!recording_.ambient_only || std::string_view(resource.name) == "ambient")
+          && (resource.written_by & (1u << request)) != 0 && *resource.member
           && (resource.output || (recording_.histories && frame == recording_.last))) {
         // The shared outputs alone: a history (the last frame's) is the helper's own layout, whole as state.bin's.
         const auto [rows, columns] = (resource.output ? crop(resource.member->Get()) : std::array<uint32_t, 2>{});
@@ -16696,6 +16832,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> records_;
   ComPtr<ID3D12Resource> uvs_;
   ComPtr<ID3D12Resource> normals_;
+  ComPtr<ID3D12Resource> position_pool_;  // R-1974: a triangle's three BLAS / CLAS input vertices at 36 x its normal's slot
   // Placed meshes (v14): their build rows (three texels a record), the instances the placement dispatches write in turn
   // (the last one written), their counters and dedupe table (rt_place's u8), the dispatch.
   ComPtr<ID3D12Resource> build_rows_;
@@ -17598,7 +17735,7 @@ class RtScene12 {
   // The resource-use log's (StartUses): the root signature's ranges and parameters, each pipeline's DXIL (KeepCode), the
   // log, its folder, file and the stems' DXIL written there.
   std::array<D3D12_DESCRIPTOR_RANGE, TABLE_RANGES> use_ranges_ = {};
-  std::array<D3D12_ROOT_PARAMETER, 13> use_parameters_ = {};
+  std::array<D3D12_ROOT_PARAMETER, 14> use_parameters_ = {};
   // Locked: the unified mode's pipeline worker writes it too (MakePso), beside the request thread.
   struct UseCode {
     std::shared_mutex mutex;

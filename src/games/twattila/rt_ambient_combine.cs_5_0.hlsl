@@ -5,8 +5,8 @@
 
 // Total War ray tracing (rt_scene.hpp), for the games without an ambient occlusion pass of the addon's (Warhammer): the
 // AO their sun draws read (t0, any size: sampled where it holds the pixel; its AO in red, as ao_filter.hlsli reads it)
-// times the traced ambient visibility (t1, at the render size's pixel), or the traced alone in its place, the game's other
-// channels kept, at the display's size for the sun draws in its place.
+// with the traced ambient visibility (t1, at the render size's pixel) in its place, or times it (size.z 0), the game's
+// other channels kept, at the display's size for the sun draws in its place.
 Texture2D<float4> game_ao : register(t0);
 Texture2D<float> ambient : register(t1);
 SamplerState linear_clamp : register(s0);

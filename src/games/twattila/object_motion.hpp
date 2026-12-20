@@ -41,6 +41,7 @@
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
 #include "./nvapi.hpp"
+#include "./reflex.hpp"
 
 // Object motion (DLSS's motion vectors of what moves on its own): swaying grass, leaves and branches, units, moving
 // rigid objects, deformed meshes and the ocean. Each of their draws is drawn again with its motion vertex shader
@@ -1937,14 +1938,16 @@ inline void OnTextureWritten(uint64_t resource) {
   }
 }
 
-inline void OnMapTextureRegion(reshade::api::device*, reshade::api::resource resource, uint32_t, const reshade::api::subresource_box*,
+inline void OnMapTextureRegion(reshade::api::device* device, reshade::api::resource resource, uint32_t, const reshade::api::subresource_box*,
                                reshade::api::map_access access, reshade::api::subresource_data*) {
+  reflex::internal::OnFrameCall(device);
   if (access == reshade::api::map_access::read_only) return;
   OnTextureWritten(resource.handle);
 }
 
-inline bool OnUpdateTextureRegion(reshade::api::device*, const reshade::api::subresource_data&, reshade::api::resource resource, uint32_t,
+inline bool OnUpdateTextureRegion(reshade::api::device* device, const reshade::api::subresource_data&, reshade::api::resource resource, uint32_t,
                                   const reshade::api::subresource_box*) {
+  reflex::internal::OnFrameCall(device);
   OnTextureWritten(resource.handle);
   return false;
 }

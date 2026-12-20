@@ -72,7 +72,9 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   if (radius_texels >= 1.f) {
     const float3 view_direction = -center.position / distance;
     const float3 normal = (dot(center.normal, view_direction) < 0.f) ? -center.normal : center.normal;
-    // A constant thickness behind each sample, growing with distance (as the ambient occlusion).
+    // A constant thickness behind each sample, growing with distance [OURS: the ambient occlusion's 0.02 per metre
+    // (bitmask_ssao.hlsli), so a surface is about as thick in both passes: there per metre of depth (position.z), here of
+    // distance from the camera (length(position)): the same in the view's middle, thicker here towards its corners].
     const float thickness = LB.thickness * (1.f + 0.02f * distance);
     // The slices' rotation, the steps' offsets and the sectors' edges (jittered per slice), moved every frame with
     // history.
@@ -108,7 +110,8 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
       [loop]
       for (uint step = 0; step < steps && occluded != 0xFFFFFFFFu; ++step) {
         float t = (step + frac(noises.y + 0.618034f * (step + slice * steps))) / steps;
-        // Denser near the texel; at least one texel away (the texel itself is no source).
+        // Denser near the texel (t x t: XeGTAO.hlsli:427 and the bitmask's paper); at least one texel away (the texel
+        // itself is no source).
         t = max(t * t, 1.f / radius_texels);
         const float2 offset = step_texels * t;
         const uint level = BitmaskSampleLevel(length(offset), max(prepared_levels, 1u) - 1u);
