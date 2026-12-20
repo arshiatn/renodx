@@ -6,6 +6,20 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, object motion (2026-12-20; built only, not stamped, not installed, not run in game)
+
+- Fixed: **sails, ropes, flags and cloaks** now give DLSS, DLAA, FSR, XeSS and TAA their own movement. Until now only
+  the camera's was known there, so they could smear.
+- Fixed: a moving wall piece, engine or prop finds its own place of the last frame, not that of an equal one beside it.
+  Where nothing is known (just appeared, after a camera cut) the camera's movement is used, as for scenery.
+- Fixed: movement is measured from the camera, not from the map's origin. Battles are fought some 900 m away from it,
+  where the old sums were up to a tenth of a pixel off.
+- Changed: the ray tracing's denoisers (Light Bounce, reflections, ambient occlusion) follow moving objects too, not
+  only the camera.
+- Changed: **Rendering Mode** starts at **HDR (PsychoV35)**, what the Recommended presets use. A saved choice stays.
+- Fixed: **Two Shadow Cascades Under Rays** acts only where the rays really shadow the sun (it took effect without the
+  helper or ray tracing too, and far shadows were missing then).
+
 ## Dev, SDR bloom and Gamut Compression (2026-12-20; built only, not stamped, not installed, not run in game)
 
 - Changed: in **Rendering Mode SDR** the bloom's glow is drawn with the game's own filter again (blocky around bright

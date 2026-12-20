@@ -249,7 +249,7 @@ void ApplyRecommendedPreset() {
             }                                                                                         \
             bool changed = false;                                                                     \
             for (auto rtv : rtvs) {                                                                   \
-              changed = renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);   \
+              changed |= renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);  \
             }                                                                                         \
             if (changed) {                                                                            \
               renodx::mods::swapchain::FlushDescriptors(cmd_list);                                    \
@@ -378,13 +378,13 @@ void BuildRuntimeData() {
         .key = "tonemapper",
         .binding = &shader_injection.hdr,
         .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-        .default_value = 1.f,
+        .default_value = 3.f,
         .label = "Rendering Mode",
         .section = "General",
         .tooltip = "SDR: Attila's original SDR tonemapper.\n"
-                   "HDR (PsychoV30): the HDR pipeline with PsychoV30 (default).\n"
+                   "HDR (PsychoV30): the HDR pipeline with PsychoV30.\n"
                    "HDR (PsychoV31): the HDR pipeline with PsychoV31, more grading sliders.\n"
-                   "HDR (PsychoV35): the HDR pipeline with Musa's PsychoV35 and Hue Clip Emulation (the Recommended presets).",
+                   "HDR (PsychoV35): the HDR pipeline with Musa's PsychoV35 and Hue Clip Emulation (default; the Recommended presets).",
         .labels = {"SDR", "HDR (PsychoV30)", "HDR (PsychoV31)", "HDR (PsychoV35)"},
     },
     new renodx::utils::settings::Setting{
@@ -411,7 +411,8 @@ void BuildRuntimeData() {
         .value_type = renodx::utils::settings::SettingValueType::BUTTON,
         .label = "Recommended: no VFX boost",
         .group = "preset-line-1",
-        .tooltip = "Resets all image tuning to HDR defaults while preserving Peak, Paper White, UI brightness, Settings Mode, and output encoding.",
+        .tooltip = "PsychoV35 with less bloom and full Hue Clip Emulation; weapon fire and weather effects at the game's brightness.\n"
+                   "Right for any display. Display calibration is preserved.",
         .on_change = []() { ApplyRecommendedPreset(); },
     },
     new renodx::utils::settings::Setting{
@@ -858,6 +859,13 @@ float ssr_denoiser = 1.f;  // ssr_hiz.hpp: the resolve's history
 float path_reflection_occlusion = 1.f;  // Path-Traced Reflection Occlusion (ssr00 / ssr01's reflection_occlusion)
 float shadow_map_size = 0.f;  // the game's sizes x 2^this (graphics_hooks.hpp shadow_map)
 float shadow_cascades_row = 0.f;  // Two Shadow Cascades Under Rays (graphics_hooks.hpp shadow_map)
+// Whether the rays shadowed the sun (rt_scene::RaysShadowTheSun): this session's answer, until there is one the last
+// session's (ReShade.ini [Attila] RaysShadowTheSun). Where they can't run (no helper, no ray tracing), two cascades would be
+// all the shadows there are.
+bool rays_shadow_the_sun = false;
+bool TwoShadowCascades(const twattila::rt_scene::Settings& rt_settings) {
+  return shadow_cascades_row != 0.f && rt_settings.shadows_only && rays_shadow_the_sun;
+}
 float shadow_pass_row = (ATTILA64 ? 1.f : 0.f);  // Skip the Game's Shadow Map Work (shadow_pass.hpp)
 twattila::feature_settings::SssSliders sss_sliders;
 twattila::smoke_map::Sliders smoke_map_sliders;
@@ -1524,9 +1532,6 @@ float lod_bias_trilinear_row = 0.f;
 // results (test/tw_engine_code). The 64-bit port: the engine plugin's game code row at the next start, through
 // attila64_plugin_link::MirrorRestartValues.
 float engine_code_row = 1.f;
-// Upscale Before Tone Mapping (64-bit only, hidden; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp
-// Settings::before_tone_map.
-float before_tone_map_row = 0.f;
 // Water Ray Reconstruction Guide (Experimental, 64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp
 // Settings::water_guide in the row's order (WATER_GUIDE_NVIDIA, _CONSTANT, _FADED).
 float water_guide_row = 0.f;
@@ -2074,7 +2079,7 @@ void OnInitDevice(reshade::api::device* device) {
   if (shadow_size_locked) return;
   twattila::graphics_hooks::shadow_map::Install(
       std::exp2(shadow_map_size),
-      shadow_cascades_row != 0.f && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).shadows_only);
+      TwoShadowCascades(twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength)));
 }
 
 void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain, const reshade::api::rect*,
@@ -2098,7 +2103,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   if (queue->get_device()->get_api() == reshade::api::device_api::d3d11) {
     auto* context = reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native());
     const bool traced = twattila::frame_trace::Tracing()
-                        || twattila::frame_trace::internal::map_trace.tracing.load(std::memory_order_relaxed);
+                        || twattila::frame_trace::MapTraceRecording();
     twattila::buffer_pool::Update(context, !ATTILA64 && fewer_driver_waits_row != 0.f, traced);
   }
   talesofarise::pixel_trace::OnPresent(queue);
@@ -2136,6 +2141,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   rt_settings.specular_occlusion = rt_settings.specular_occlusion || reflections_occluded;
   shader_injection.reflection_occlusion = reflections_occluded ? path_reflection_occlusion : 1.f;
   twattila::rt_scene::Update(rt_settings);
+  if (const auto answer = twattila::rt_scene::RaysShadowTheSun(); answer.value_or(rays_shadow_the_sun) != rays_shadow_the_sun) {
+    rays_shadow_the_sun = *answer;
+    reshade::set_config_value(nullptr, "Attila", "RaysShadowTheSun", rays_shadow_the_sun);
+  }
   // Ray-traced or path-traced ambient occlusion in place of the game's and GT-VBAO (theirs not drawn: their cost saved;
   // under Path-Traced Ambient they stacked on it, ATN's debug29).
   shader_injection.rt_ambient_alone = twattila::rt_scene::AmbientReplaced() ? 1.f : 0.f;
@@ -2146,7 +2155,6 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.camera_cut = true;
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
   aa_settings.linear_frame = IsHDRMode();  // t00 writes linear in the HDR modes (rrbi_ G0); SDR as before (aaf_ 11-26)
-  aa_settings.before_tone_map = ATTILA64 && before_tone_map_row != 0.f;
   if constexpr (ATTILA64) {
     aa_settings.water_guide = std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)),
                                        twattila::anti_aliasing::WATER_GUIDE_FADED);
@@ -2328,7 +2336,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       twattila::attila64_plugin_link::MirrorRestartValues(loader_frame_cap_row != 0.f, static_cast<int>(shadow_map_size),
                                                           engine_code_row != 0.f);
       // src: the 32-bit shadow_map::Set call below (the row on and the rays' shadows on).
-      twattila::attila64_plugin_link::MirrorShadowCascades(shadow_cascades_row != 0.f && rt_settings.shadows_only);
+      twattila::attila64_plugin_link::MirrorShadowCascades(TwoShadowCascades(rt_settings));
       // A hand-edited ReShade.ini may hold any choice: the nearest one of the table.
       const int animation_pages_choice =
           std::clamp(static_cast<int>(animation_pages_row), 0, static_cast<int>(ANIMATION_PAGE_COUNTS.size()) - 1);
@@ -2464,9 +2472,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .stage = static_cast<twattila::draw_recording::Stage>(draw_recording_stage_row),
       .loops = 0,
       // The thread context_hooks installed on (0: not installed), for the trace's note.
-      .context_hooks_thread = (twattila::context_hooks::internal::state.context.load() != nullptr
-                                   ? twattila::context_hooks::internal::state.thread
-                                   : 0),
+      .context_hooks_thread = twattila::context_hooks::HookedThread(),
       .b_families = static_cast<uint32_t>(draw_recording_families_row)};
   for (size_t group = 0; group < draw_recording_group_rows.size(); ++group) {
     recording.loops |= (draw_recording_group_rows[group] != 0.f ? 1u << group : 0u);
@@ -2525,7 +2531,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
 #endif
   tw::engine_tweaks::Update(L"empire.retail.dll", graphics_options, twattila::engine_code::ModelDetailStatus(object_detail.scale), &graphics_found,
                             graphics_status);
-  if (!shadow_size_locked) twattila::graphics_hooks::shadow_map::Set(std::exp2(shadow_map_size), shadow_cascades_row != 0.f && rt_settings.shadows_only);
+  if (!shadow_size_locked) twattila::graphics_hooks::shadow_map::Set(std::exp2(shadow_map_size), TwoShadowCascades(rt_settings));
   twattila::graphics_hooks::Update(
       {
           .unit_detail = {unit_detail[0].scale, unit_detail[1].scale, unit_detail[2].scale, unit_detail[3].scale},
@@ -2645,6 +2651,7 @@ void ConfigureAddon() {
   talesofarise::pixel_trace::file_prefix = "attila";
   graphics_status = tw::engine_tweaks::StatusLine();
   reshade::get_config_value(nullptr, "Attila", "DisableGraphics", shadow_size_locked);
+  reshade::get_config_value(nullptr, "Attila", "RaysShadowTheSun", rays_shadow_the_sun);
 #if defined(TWATTILA_ENGINE_PROBE)
   // The probe build (engine_probe.hpp): the histograms go to the log this many presents after the first site was written (ReShade.ini [Total War] EngineProbePresents; none: never).
   if (int presents = 0; reshade::get_config_value(nullptr, "Total War", "EngineProbePresents", presents) && presents > 0) {
@@ -3454,20 +3461,6 @@ void ConfigureAddon() {
   // Ray Reconstruction's rows (shown while it is on, in the anti-aliasing's More Options).
   std::vector<renodx::utils::settings::Setting*> rr_inputs;
   if constexpr (ATTILA64) {
-    // Always On for players, its row hidden: every upscaler and RR belong before tone mapping (DLSS Programming Guide 3.1,
-    // DLSS-RR integration guide 3.1). Off stays a test step (RENODX_TW_SET; the key is RR's, the first that ran there); a
-    // preset's saved Off is cleared once (Attila64SettingsRevision 8).
-    rr_inputs.push_back(new renodx::utils::settings::Setting{
-        .key = "RayReconstructionBeforeToneMap",
-        .binding = &before_tone_map_row,
-        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-        .default_value = 1.f,
-        .label = "Upscale Before Tone Mapping (Experimental)",
-        .tooltip = "DLSS, Ray Reconstruction, FSR and XeSS run on the scene's light before exposure, bloom and tone mapping\n"
-                   "(NVIDIA's order). Can change dark areas.",
-        .labels = {"Off", "On"},
-        .is_visible = [] { return false; },
-    });
     // Shown with Ray Reconstruction, as its other rows: only it reads the specular guide (dlaa_helper rr_d3d12's
     // pInSpecularAlbedo). The helper's paths open the normals, diffuse albedo and roughness guides alone (rt_d3d12); the
     // NRD and Ray Regeneration routes take no specular albedo.

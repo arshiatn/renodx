@@ -65,6 +65,7 @@ struct AaSliders {
   float effects_at_output = 1.f;   // DLSS: the effects keep their 100% detail (their resolutions follow the render scale)
   float ray_reconstruction = 0.f;  // DLAA's: off, NVIDIA's default preset, F
   float reflection_distance_hint = 1.f;  // Ray Reconstruction's: the far distance without RT reflections
+  float before_tone_map = 1.f;     // the upscaler before the tone mapper, where the game's readers of the scene are installed
   float frame_generation = 0.f;    // DLAA's: off, 2x-6x, Dynamic
   float frame_backend = 1.f;       // Attila's (graphics_page.hpp): frame generation's: Auto, DLSS, FSR, XeSS
   float reflex = 0.f;              // NVIDIA Reflex: off, on, on + boost (frame generation: always on)
@@ -150,6 +151,7 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
       // NVSDK_NGX_RayReconstruction_Hint_Render_Preset Default, F.
       .ray_reconstruction_preset = std::array<uint32_t, 3>{0u, 0u, 6u}[std::clamp(static_cast<int>(sliders.ray_reconstruction), 0, 2)],
       .reflection_distance_hint = (sliders.reflection_distance_hint != 0.f),
+      .before_tone_map = (sliders.before_tone_map != 0.f),
       .dlss_mode = (sliders.method == 5.f && !dlss_refused && mode < DLSS_MODE_SIZES.size()) ? DLSS_MODE_SIZES[mode] : std::nullopt,
       // 2-6 frames shown per rendered frame, 1 Dynamic (frame_generation.hpp), 0 off.
       .frame_generation = (sliders.frame_generation >= 6.f   ? 1u
@@ -610,6 +612,21 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                    "Steadier water and metal reflections while the camera moves.",
         .labels = {"Off", "On"},
         .is_enabled = [sliders] { return sliders->method == 5.f && sliders->ray_reconstruction != 0.f; },
+    });
+    // Always On for players, the row hidden: every upscaler and RR belong before tone mapping (DLSS Programming Guide 3.1,
+    // DLSS-RR integration guide 3.1). It acts only in a game whose readers of the lit scene are installed (anti_aliasing.hpp
+    // InstallSceneReaders). Off stays a test step (RENODX_TW_SET; the key is RR's, the first that ran there).
+    settings->push_back(new renodx::utils::settings::Setting{
+        .key = "RayReconstructionBeforeToneMap",
+        .binding = &sliders->before_tone_map,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 1.f,
+        .label = "Upscale Before Tone Mapping (Experimental)",
+        .section = AA_SECTION,
+        .tooltip = "DLSS, Ray Reconstruction, FSR and XeSS run on the scene's light before exposure, bloom and tone mapping\n"
+                   "(NVIDIA's order). Can change dark areas.",
+        .labels = {"Off", "On"},
+        .is_visible = [] { return false; },
     });
   }
   // Frame generation (frame_generation.hpp: the helper presents).

@@ -2045,6 +2045,25 @@ inline bool CastersSkipped() {
   return internal::runtime.settings.shadows_only && internal::runtime.occlusion_frame + 1 >= internal::runtime.frame;
 }
 
+// Whether the rays shadow this game's sun, for what the game prepares ahead (Attila's Two Shadow Cascades Under Rays): yes
+// after a frame whose sun draws took their shadows; no once SUN_FRAMES_WITHOUT_RAYS frames had sun draws without them, none
+// with them in between (no helper, a GPU without ray tracing); else unknown (the menus, a battle's first frames). Every
+// present after Update.
+inline std::optional<bool> RaysShadowTheSun() {
+  constexpr uint32_t SUN_FRAMES_WITHOUT_RAYS = 600;  // [OURS: ten seconds at 60 fps, longer than the helper takes to start]
+  static uint32_t without = 0;
+  if (CastersSkipped()) {
+    without = 0;
+    return true;
+  }
+  const std::shared_lock lock(internal::runtime.mutex);
+  const uint64_t sun_frame = internal::runtime.sun_frame;
+  if (!internal::runtime.settings.shadows_only || sun_frame == UINT64_MAX || sun_frame + 1 != internal::runtime.frame) return std::nullopt;
+  if (++without < SUN_FRAMES_WITHOUT_RAYS) return std::nullopt;
+  without = SUN_FRAMES_WITHOUT_RAYS;
+  return false;
+}
+
 // Whether the draws now go to the sun's shadow map and are skipped (OnBindTargets' last bind; the render thread's).
 inline bool SkippingCasters() {
   return internal::skipping_casters.load(std::memory_order_relaxed);

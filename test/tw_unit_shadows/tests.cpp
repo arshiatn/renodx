@@ -8,6 +8,9 @@
 //    true at the present before; CONTROL: another depth target bound alone is never skipped).
 // 3. Back: a frame without the rays' occlusion, or shadows only off, gives 16 the game's value at the next call (the hook
 //    writes over the game's output every call; nothing kept).
+// 3b. RaysShadowTheSun (Two Shadow Cascades Under Rays follows it, not the rows alone): unknown without sun draws, yes after
+//    a frame whose sun draws took the rays' shadows, no after 600 frames of sun draws without them, yes at once after.
+//    CONTROLs: 599 such frames, 2000 without sun draws, one frame with the rays in between.
 // 4. CONTROL: Unit Detail 2x on foot soldiers doubles index 0 alone (the hook runs, it is no pass-through).
 // 5. Small Soldiers as Sprites (Scales::sprite_pixels, anti_aliasing::MainFocalPixels) through the ImposterDistance hook over
 //    a stand-in for the game's (the size's distance + (random - 0.5) x its fade width, from the 18 the display holds):
@@ -238,6 +241,30 @@ int main(int argc, char** argv) {
   CHECK(out[UNIT_SHADOWS] == 0.f);
   out = present(false, true, GAME_DETAIL);
   CHECK(out[UNIT_SHADOWS] == 10000.f && others_game(out) && !next_frame_skips(MAP));
+
+  // 3b. The answer after one frame: its sun drawn or not, the rays' occlusion made or not.
+  const auto answer_after = [&](bool sun_drawn, bool occlusion) {
+    if (sun_drawn) scene::internal::runtime.sun_frame = scene::internal::runtime.frame;
+    present(true, occlusion, GAME_DETAIL);
+    return scene::RaysShadowTheSun();
+  };
+  const auto unknown_for = [&](int frames, bool sun_drawn) {
+    for (int frame = 0; frame < frames; ++frame) {
+      if (answer_after(sun_drawn, false).has_value()) return false;
+    }
+    return true;
+  };
+  scene::internal::runtime.occlusion_frame = UINT64_MAX;
+  scene::internal::runtime.sun_frame = UINT64_MAX;
+  CHECK(unknown_for(2000, false));
+  CHECK(unknown_for(599, true));
+  CHECK(answer_after(true, true) == true);
+  CHECK(unknown_for(599, true));
+  CHECK(answer_after(true, false) == false);
+  CHECK(answer_after(true, false) == false);
+  CHECK(!answer_after(false, false).has_value());
+  CHECK(answer_after(true, true) == true);
+  std::printf("the rays shadow the sun: yes after one frame with them, no after 600 without\n");
   std::printf("rays off again: 16 = %.0f\n", out[UNIT_SHADOWS]);
 
   // CONTROL: Unit Detail 2x on foot soldiers: index 0 alone doubled.

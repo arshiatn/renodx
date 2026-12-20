@@ -6,27 +6,17 @@ struct ShaderInjectData {
   float diffuse_white_nits;
   float graphics_white_nits;
   float gamma_correction;
-  // float custom_brightness;
   float peak_test;
   float swap_chain_encoding;  // 0 HDR10, 1 scRGB, 2 SDR (gamma 2.2; Peak, Paper White and UI unused)
-  // float whiteclip;
 
-  // float dof;
-  // float uvdistort;
   float hdr;
   float bloom;
-  // float vignette;
-  // float filmgrain;
-  // float lut;
-  // float ui;
   
   float highlights;
   float shadows;
   float cone_response_exponent;
   float contrast;
   float purity_scale;
-  // float psycho_v30_reserved_0;  // Preserves the former V25 field offset.
-  // float psycho_v30_reserved_1;  // Preserves the former V25 field offset.
 
   //Game specific:
   float someindicators;
@@ -46,8 +36,6 @@ struct ShaderInjectData {
   float vfxoverallbrightness;
   float vfxfogamount;
   float vfxfogbrightness;
-  // float vfxdebugslice;
-  // float vfxdebugmode;
 
   // Auto-exposure controls are appended so every existing injection offset
   // remains unchanged.
