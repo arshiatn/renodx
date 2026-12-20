@@ -18,10 +18,9 @@
 //           screen's edge (120 frames of pan, 120 still): 0 flagged moved; their motion the camera's: 99.9 % within 1e-2
 //           px, none above 0.1 px. CONTROL: today's two searches, at every spacing.
 //   T-SIZE  65,536 and 131,072 objects: 0 dropped; no list of the place cells longer than 64, of the untaken ones 128; the
-//           131,073rd not known, counted. CONTROL: lists of 8 (today's slots a cell). The bars' world: equal objects on the
-//           ground, 1 m apart. Found with them stacked 1 m apart in all three directions too (32 high, 125 in one 5 m
-//           cell): the untaken lists reach 175 and 250, over the bar of 128. That row stays, its length of the untaken
-//           lists told and not judged, until the design says which it is: all known there, the walk is what it costs.
+//           131,073rd not known, counted. CONTROL: lists of 8 (today's slots a cell). The bars' world: equal objects 1 m
+//           apart in all three directions, 32 high. (With untaken cells of 5 m its lists reached 175 and 250, 12-19; the cells
+//           are 2.5 m since.) Two more rows: a grid on the ground, 1 m apart.
 //   T-RING  5,000 moving draws a frame: no ring taken again within three frames. CONTROL: 8 rings.
 //   T-BAN   a banner at rest, the time advancing: its sway within 1e-3 px of the game's shader at both times.
 //           CONTROL: no past (the camera's motion alone).
@@ -908,17 +907,16 @@ static void TestSize() {
       EndFrame();
       if (frame == 4) longest_free = LongestList(ReadWords(past.free_cells.srv.Get(), past.free_cells.count), ReadWords(past.free_next.srv.Get(), past.free_next.count));
     }
-    const bool good = known == tracked && longest <= 64 && (stacked || longest_free <= 128) && extra_known == 0 && not_tracked == objects - tracked;
-    Check(control ? !good : good, name, std::format("{} of {} known, the longest list {} (bar 64), of the untaken {} ({}), above the most {} ({} known)",
-                                                    known, tracked, longest, longest_free, (stacked ? "NOT JUDGED, bar 128" : "bar 128"),
-                                                    not_tracked, extra_known));
+    const bool good = known == tracked && longest <= 64 && longest_free <= 128 && extra_known == 0 && not_tracked == objects - tracked;
+    Check(control ? !good : good, name, std::format("{} of {} known, the longest list {} (bar 64), of the untaken {} (bar 128), above the most {} ({} known)",
+                                                    known, tracked, longest, longest_free, not_tracked, extra_known));
   };
   Host host = MakeHost(RIGID_SM3, true, true);
-  run(&host, 65536, "T-SIZE 65,536 objects", false, false);
-  run(&host, 131072, "T-SIZE 131,072 objects", false, false);
-  run(&host, 131073, "T-SIZE 131,073 objects", false, false);
-  run(&host, 65536, "T-SIZE 65,536 objects stacked", false, true);
-  run(&host, 131072, "T-SIZE 131,072 objects stacked", false, true);
+  run(&host, 65536, "T-SIZE 65,536 objects", false, true);
+  run(&host, 131072, "T-SIZE 131,072 objects", false, true);
+  run(&host, 131073, "T-SIZE 131,073 objects", false, true);
+  run(&host, 65536, "T-SIZE 65,536 objects on the ground", false, false);
+  run(&host, 131072, "T-SIZE 131,072 objects on the ground", false, false);
   // As the tables today: what does not fit a cell is left out.
   Host changed = MakeHost(RIGID_SM3, true, true, {{"static const uint MOTION_LIST_STEPS = 1024u;", "static const uint MOTION_LIST_STEPS = 2u;"}});
   run(&changed, 131072, "CONTROL T-SIZE lists cut short must fail", true, true);

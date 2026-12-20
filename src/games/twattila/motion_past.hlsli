@@ -31,7 +31,8 @@ static const float MOTION_EQUAL = 1e-4f;
 static const float MOTION_CELL = 0.5f;
 static const uint MOTION_GUESSES = 4u;
 // A list is never walked further than this [OURS: the frame's time stays bounded when thousands of one mesh share a
-// cell; the design's bars are 64 and, of the untaken ones, 128, tw_motion_rigid's stacked world reaches 250].
+// cell. The design's bars are 64 and, of the untaken ones, 128: 131,072 equal objects a metre apart in all directions
+// reach 5 and 48 (tw_motion_rigid)].
 static const uint MOTION_LIST_STEPS = 1024u;
 
 // A record: rows 0-2, (mesh key, MOTION_TRUSTED, its draw's slot, guesses), (velocity per second, 0), and its guesses' velocities.

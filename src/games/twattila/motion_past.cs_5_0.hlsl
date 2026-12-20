@@ -79,9 +79,9 @@ void main(uint3 id : SV_DispatchThreadID)
     MotionReadRecord(id.x, rows, state, velocity);
     const float3 place = MotionPlace(rows);
     if (motion_phase == PHASE_FREE) {
-      // Cells of twice the wide reach: an object looks at the eight round it.
-      if (motion_claims[id.x] == MOTION_FREE && MotionPlaceUsable(place, 2.f * wide)) {
-        ListRecord(id.x, MotionCell(int3(floor(place / (2.f * wide))), state.x, motion_last_cell));
+      // Cells of the wide reach: an object looks at its own and the 26 round it.
+      if (motion_claims[id.x] == MOTION_FREE && MotionPlaceUsable(place, wide)) {
+        ListRecord(id.x, MotionCell(int3(floor(place / wide)), state.x, motion_last_cell));
       }
       return;
     }
@@ -172,11 +172,11 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     uint fit = PICK_NONE;
     uint least = MOTION_FREE;
-    if (motion_has_past != 0u && motion_time_step > 0.f && MotionPlaceUsable(place, 2.f * wide)) {
-      const int3 low = int3(floor(place / (2.f * wide) - 0.5f));
+    if (motion_has_past != 0u && motion_time_step > 0.f && MotionPlaceUsable(place, wide)) {
+      const int3 low = int3(floor(place / wide)) - 1;
       [loop]
-      for (uint corner = 0u; corner < 8u; ++corner) {
-        const int3 cell = low + int3(corner & 1u, (corner >> 1) & 1u, corner >> 2);
+      for (uint around = 0u; around < 27u; ++around) {
+        const int3 cell = low + int3(around % 3u, (around / 3u) % 3u, around / 9u);
         uint entry = motion_list_cells[MotionCell(cell, mesh, motion_last_cell)];
         [loop]
         for (uint steps = 0u; entry != 0u && steps < MOTION_LIST_STEPS; ++steps) {
@@ -188,7 +188,7 @@ void main(uint3 id : SV_DispatchThreadID)
           MotionReadRecord(record, past_rows, state, velocity);
           const float3 past_place = MotionPlace(past_rows);
           // Another cell's in the same list: looked at from its own, once.
-          if (state.x != mesh || any(int3(floor(past_place / (2.f * wide))) != cell)) continue;
+          if (state.x != mesh || any(int3(floor(past_place / wide)) != cell)) continue;
           const float move = distance(past_place, place);
           if (move >= wide) continue;
           float4 candidate = float4((place - past_place) / motion_time_step, 1.f);
