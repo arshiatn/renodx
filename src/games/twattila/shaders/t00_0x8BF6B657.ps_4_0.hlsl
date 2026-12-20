@@ -37,7 +37,8 @@ Texture2D<float4> g_scurve_texture_sampler : register(t3);
 // 3Dmigoto declarations
 #define cmp -
 #include "../tone_mapper.hlsli"
-// The bloom: a smooth cubic sample of its small texture (bloom_filter.hlsli; stock: one bilinear tap).
+// The bloom: in the HDR modes a smooth cubic sample of its small texture, in Rendering Mode SDR the game's one bilinear
+// tap (bloom_filter.hlsli).
 #include "../bloom.hlsli"
 #include "../render_scale.hlsli"
 
@@ -48,14 +49,16 @@ void main(
 {
   // Get coordinates and sample the scene and bloom buffers.
   float2 texcoord = g_screen_size.zw * (g_vpos_texel_offset + v0.xy);
-  float4 bloom_sample = SampleBloomSmooth(g_hdr_rgb_bloom_texture_sampler, (texcoord) / CameraRenderShare(g_screen_size, g_viewport_dimensions));
+  float4 bloom_sample = SampleBloom(g_hdr_rgb_bloom_texture_sampler, g_hdr_rgb_bloom_texture_sampler_s,
+                                    texcoord / CameraRenderShare(g_screen_size, g_viewport_dimensions));
   float4 scene_sample = g_hdr_rgb_texture_sampler.SampleLevel(g_hdr_rgb_texture_sampler_s, texcoord, 0);
 
   float output_alpha = scene_sample.w;
 
   // Use Attila's complete stock SDR tonemapper when HDR is disabled. This
-  // intentionally restores the original bloom strength, adaptive exposure,
-  // highlight whitening, SDR clamps, and S-curve without any HDR controls.
+  // intentionally restores the original bloom tap, adaptive exposure,
+  // highlight whitening, SDR clamps, and S-curve; of the sliders only Bloom
+  // acts here (1: the original strength).
   if (HDR < 1.f)
   {
     float3 sdr_color = scene_sample.xyz;
