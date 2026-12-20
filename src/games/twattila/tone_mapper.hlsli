@@ -29,11 +29,11 @@ float4 ToneMapperHdr(float4 scene_sample, float4 bloom_sample, float2 black_whit
   float3 bloom_color = bloom_sample.xyz * SI.bloom;
 
   // Capture scene+bloom before Attila's SDR highlight clamp and forced
-  // desaturation. This is the signal that the later PsychoV30 pass tone maps.
+  // desaturation. This is the signal that hdr_to_screen's PsychoV30 / V31 / V35 tone maps.
   float3 hdr_color = scene_sample.xyz + bloom_color;
 
   // Preserve Attila's adaptive black/white-point exposure, but do not apply an
-  // upper clamp. Highlights and bloom therefore remain available to PsychoV30.
+  // upper clamp. Highlights and bloom therefore remain available to the tone mapper.
   float black_point = black_white_points.x;
   float white_point = black_white_points.y;
   // ours: stock divides by the range unguarded (with its clamp to the points, equal points give 0 / 0, which its
@@ -47,7 +47,7 @@ float4 ToneMapperHdr(float4 scene_sample, float4 bloom_sample, float2 black_whit
   float hdr_normalization_scale = hdr_luminance > 0.f ? normalized_hdr_luminance / hdr_luminance : 0.f;
   float3 untonemapped = hdr_color * hdr_normalization_scale;
 
-  // PsychoV35: Hue Clip Emulation before the S-curve (hue_clip.hlsli).
+  // PsychoV35: Hue Clip Emulation before the S-curve (psycho35.hlsli).
   [branch]
   if (HDR >= 3.f && SI.hue_clip > 0.f) {
     untonemapped = renodx::tonemap::psychov::AttilaEngineHueClip(untonemapped, normalized_hdr_luminance, scene_sample.xyz,
@@ -58,7 +58,7 @@ float4 ToneMapperHdr(float4 scene_sample, float4 bloom_sample, float2 black_whit
   // Retain Attila's S-curve as a color grade, not as the final tone mapper.
   // NeuTwo moves the unclipped signal into the LUT's 0-1 domain without the
   // per-channel saturation that created white bloom spots. Undoing the same
-  // scalar afterwards restores the HDR range for PsychoV30 in t01-t08.
+  // scalar afterwards restores the HDR range for the tone mapper in t01-t08.
   float lut_scale =renodx::tonemap::neutwo::ComputeMaxChannelScale(untonemapped);
   float3 lut_input = untonemapped * lut_scale;
   float3 graded_hdr = ApplyAttilaSCurve(lut_input);

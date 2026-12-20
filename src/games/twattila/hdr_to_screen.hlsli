@@ -9,9 +9,11 @@
 #include "./psycho31.hlsli"
 #include "./psycho35.hlsli"
 
-// HDR: the colour matrix (made for the clipped SDR image, gamma 2.0 = stock at in-game gamma 20) on a copy compressed
-// into 0 - 1 (Neutwo by max channel, its exact inverse after), PsychoV30, V31 or V35, Paper White relative to UI, in the
-// frame's gamma.
+// HDR: the colour matrix (made for the clipped SDR image, gamma 2.0 = stock at in-game gamma 20) on a scaled copy
+// (Neutwo by max channel, its exact inverse after), PsychoV30, V31 or V35, Paper White relative to UI, in the frame's
+// gamma. The copy's 1 is Peak over Paper White (C, TW_TONE_MAP_PEAK), not its top: brighter colours go on to at most
+// C / sqrt(C^2 - 1) (1.19 at Peak 400, Paper White 203), and at C = 1 the copy is the colour itself. So the matrix's
+// effect on highlights moves with Peak.
 float4 HdrToScreenOutput(float3 hdr_color, float alpha)
 {
   const float matrix_scale = renodx::tonemap::neutwo::ComputeMaxChannelScale(hdr_color, 1.f, TW_TONE_MAP_PEAK);
