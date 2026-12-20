@@ -3,7 +3,8 @@
 
 // Within BT.2020 and Peak: past Peak, desaturate keeping luminance and hue; past it in luminance, Peak white. For what
 // runs after a tone mapper and can leave its range again (a gamma, a hue match, the game's grade). `color` and the result
-// in BT.709, `peak` over the same white. Include after renodx.hlsl.
+// in BT.709, `peak` over the same white. Include after renodx.hlsl. [OURS: PsychoV30 / V31 / V35 keep their own output
+// within Peak, none of them has a form for what comes after it]
 float3 LimitToPeak(float3 color, float peak)
 {
   float3 color_bt2020 = max(renodx::color::bt2020::from::BT709(color), 0.f);
