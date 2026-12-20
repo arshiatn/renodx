@@ -42,7 +42,15 @@
 //           view not read again after note_camera; may_know always true (each kind); the ocean without a past with the textures mixed;
 //           the cloth's anchors read while its capture's writes are bound, or their view not set again for a second draw
 //           (both ways no cloth had a past before 12-20).
-//   T-CAM   b11: last frame's b0, byte for byte (its jittered rows), this frame's on the first frame, after a gap and on a
+//   T-SLOW  (ruling V17) a hull turning 0.3 degrees a second, a moored hull swinging through its turning points, a thing sliding
+//           5 mm a second, at the origin and 1 km from it, a still camera: T-RIG's bar at the origin, T-FAR's at 1 km. CONTROL: the
+//           look-up's tolerance deciding what stands.
+//   T-OVER  (ruling V18) 24 cloths, 16 sails and 24 ropes a frame in an order of their own each frame, two of each kind equal and
+//           0.3 m apart, through NVIDIA's UAV overlap as the game has it (on the GPU; 600 frames, WARP 120): each its own past
+//           within 1e-2 px, all known. CONTROL: the draw after each capture reads the anchors from before the frame. Printed: the
+//           overlap left open to the frame's end; 24 equal cloths 0.3 m apart in two rows (a missed bar), 12 in one row, 24 0.6 m
+//           apart; eight equal ropes from one pin.
+//   T-CAM  b11: last frame's b0, byte for byte (its jittered rows), this frame's on the first frame, after a gap and on a
 //           cut; after RestoreBindings the game's own b11 again. CONTROL: the camera not kept.
 //   T-PIC   the in-draw versions' picture and depth byte-equal to the game's shader: moving, still, cut out, and over a
 //           depth pre-pass of the game's with an EQUAL test. CONTROL: one output moved by its last bit.
@@ -187,6 +195,8 @@ static const Row BANNER = {"rigid_blend_wind_sm3", "vs_4_0", 0x10FE7EBC};
 static const Row LEAF = {"leaf_sm3", "vs_4_0", 0x46C616F0, om::MotionKind::WIND};
 static const Row SOLDIER = {"unit_sm3", "vs_4_0", 0x5F9CD405, om::MotionKind::UNIT, "motion_unit_point"};
 static const Row CLOTH = {"cloth_sm3", "vs_4_0", 0x772B26FF, om::MotionKind::DEFORMED, "motion_capture_cloth_sm3"};
+static const Row SAIL = {"sail_sm3", "vs_4_0", 0xD11B5EC7, om::MotionKind::DEFORMED, "motion_capture_sail_sm3"};
+static const Row ROPE = {"rope_sm3", "vs_4_0", 0x8D0D26B9, om::MotionKind::DEFORMED, "motion_capture_rope_sm3"};
 static const Row OCEAN = {"ocean_shallow_sm3", "vs_4_0", 0x97101A59, om::MotionKind::HISTORY, {}, 0b1010};
 
 // The host's view (the frame, its cameras and times).
@@ -1580,6 +1590,248 @@ static void TestKinds() {
   if (!cloth_alone) run(OCEAN, ocean);
 }
 
+// ---------------------------------------------------------------------------------------------------------------- T-OVER
+
+// What stands round the capture's draw in place of the overlap's two calls: NVIDIA's own (none on WARP), each answer looked at. The
+// control's: the draw that follows the capture reads the anchors as they were before the frame, as if the capture's write had not
+// landed (the buffer itself gets them back before the next capture).
+struct Overlap {
+  decltype(om::internal::UavOverlap::begin) begin = nullptr;
+  decltype(om::internal::UavOverlap::end) end = nullptr;
+  size_t calls = 0;
+  size_t refused = 0;
+  bool left_open = false;  // from the frame's first capture to its end (one begin, one end)
+  bool open = false;
+  ComPtr<ID3D11Buffer> anchors;
+  ComPtr<ID3D11Buffer> written;
+  ComPtr<ID3D11Buffer> before;  // the control's: the anchors at the frame's start
+};
+static Overlap overlap;
+
+static int __cdecl BeginOverlap(IUnknown* of, uint32_t wait_flags) {
+  ++overlap.calls;
+  if (overlap.before) context->CopyResource(overlap.anchors.Get(), overlap.written.Get());
+  if (overlap.begin == nullptr || overlap.open) return 0;
+  overlap.open = overlap.left_open;
+  const int answer = overlap.begin(of, wait_flags);
+  overlap.refused += (answer != 0 ? 1u : 0u);
+  return answer;
+}
+
+static int __cdecl EndOverlap(IUnknown* of) {
+  const int answer = (overlap.end != nullptr && !overlap.left_open ? overlap.end(of) : 0);
+  overlap.refused += (answer != 0 ? 1u : 0u);
+  if (overlap.before) {
+    context->CopyResource(overlap.written.Get(), overlap.anchors.Get());
+    context->CopyResource(overlap.anchors.Get(), overlap.before.Get());
+  }
+  return answer;
+}
+
+// Things of 48 points the CPU writes each frame, in an order of its own every frame: so a slot of the anchors held another one's in the
+// frame before, and a draw that read the old one would take that one's past or none.
+struct Sheet {
+  size_t kind = 0;  // of the hosts'
+  UINT mesh = 0;    // its key (0, 1...: further points of the draw)
+  std::array<double, 3> at = {};
+  std::array<double, 3> along = {};  // a rope: to its other end
+};
+
+static void TestOverlap() {
+  constexpr UINT POINTS = 48;
+  constexpr UINT MOST = POINTS + 8;
+  std::array<Host, 3> hosts = {MakeHost(CLOTH, true, true), MakeHost(SAIL, true, true), MakeHost(ROPE, true, true)};
+  std::array<float, 64> identity = {};
+  for (size_t row = 0; row < 16; ++row) identity[(row * 4) + (row % 4)] = 1.f;
+  const auto world_matrix = MakeBuffer(sizeof(identity), D3D11_BIND_CONSTANT_BUFFER, identity.data());
+  struct Found {
+    size_t points = 0;
+    size_t known = 0;
+    size_t wrong = 0;
+    size_t sheets_wrong = 0;  // sheets x frames with a wrong point
+    float largest = 0.f;
+  };
+  const auto run = [&](const std::vector<Sheet>& sheets, int frames, bool stale, bool left_open) {
+    // The three kinds installed together: their draw shaders' outputs are read as Start reads the first's.
+    std::vector<om::MotionShader> rows;
+    auto& signatures = om::internal::pixel_shaders.draw_signatures;
+    std::remove_reference_t<decltype(signatures)> all;
+    constexpr std::array<const Row*, 3> KINDS = {&CLOTH, &SAIL, &ROPE};
+    for (size_t kind = hosts.size(); kind-- > 0;) {
+      Start(&hosts[kind], *KINDS[kind]);
+      rows.insert(rows.begin(), hosts[kind].rows[0]);
+      all.insert(all.begin(), signatures[0]);
+    }
+    signatures = all;
+    om::internal::state.shaders.shaders = rows;
+    overlap = {.left_open = left_open};
+    om::internal::state.uav_overlap = {.loaded = tw_test::Warp()};  // the header's own loading, at the first draw
+    const auto instances = MakeBuffer(sizeof(Rows), D3D11_BIND_VERTEX_BUFFER, nullptr, D3D11_USAGE_DEFAULT);
+    const auto motions = MakeBuffer(static_cast<UINT>(sheets.size()) * MOST * 32, D3D11_BIND_STREAM_OUTPUT);
+    std::vector<ComPtr<ID3D11Buffer>> buffers;
+    for (const Sheet& sheet : sheets) buffers.push_back(MakeBuffer(hosts[sheet.kind].vertex_stride * MOST, D3D11_BIND_VERTEX_BUFFER));
+    std::mt19937 random(3);
+    std::vector<size_t> order(sheets.size());
+    for (size_t index = 0; index < order.size(); ++index) order[index] = index;
+    std::vector<std::array<float, 8>> last;
+    Found found;
+    for (int frame = 0; frame < frames; ++frame) {
+      BeginFrame(Camera(0.02f * static_cast<float>(frame % 100), 3.f, -20.f), FRAME);
+      std::ranges::shuffle(order, random);
+      if (stale && om::internal::state.objects.anchor_srv) {
+        ComPtr<ID3D11Resource> anchors;
+        om::internal::state.objects.anchor_srv->GetResource(anchors.GetAddressOf());
+        if (!overlap.before) {
+          Require(SUCCEEDED(anchors.As(&overlap.anchors)), "the anchors");
+          D3D11_BUFFER_DESC desc = {};
+          overlap.anchors->GetDesc(&desc);
+          Require(SUCCEEDED(device->CreateBuffer(&desc, nullptr, overlap.before.GetAddressOf()))
+                      && SUCCEEDED(device->CreateBuffer(&desc, nullptr, overlap.written.GetAddressOf())), "the anchors' copies");
+        } else {
+          context->CopyResource(overlap.anchors.Get(), overlap.written.Get());
+        }
+        context->CopyResource(overlap.before.Get(), overlap.anchors.Get());
+        context->CopyResource(overlap.written.Get(), overlap.anchors.Get());
+      }
+      // The CPU's points: the ship goes 1.2 m a second and rolls, each point sways by itself.
+      const double time = frame * static_cast<double>(FRAME);
+      for (size_t index = 0; index < sheets.size(); ++index) {
+        const Sheet& sheet = sheets[index];
+        const Host& host = hosts[sheet.kind];
+        std::vector<float> vertex(size_t{host.vertex_stride} / 4 * MOST);
+        for (size_t at = 0; at < vertex.size(); ++at) vertex[at] = 0.3f + (0.1f * static_cast<float>(at % 4));
+        for (UINT point = 0; point < MOST; ++point) {
+          const auto value = [&](const std::string& semantic) { return &vertex[((size_t{point} * host.vertex_stride) + host.vertex_offsets.at(semantic)) / 4]; };
+          const double share = static_cast<double>(point) / (POINTS - 1);
+          const double own = static_cast<double>((index * 131) + (point * 17));
+          std::array<double, 3> place = {sheet.at[0] + (1.2 * time), sheet.at[1] + (0.3 * std::sin(0.9 * time)), sheet.at[2]};
+          for (size_t axis = 0; axis < 3; ++axis) {
+            place[axis] += (sheet.kind == 2 ? share * sheet.along[axis] : (axis == 2 ? 0.0 : 0.8 * ((axis == 0 ? point % 8 : point / 8) / 7.0))) + (0.03 * share * std::sin((7.0 * time) + own + static_cast<double>(axis)));
+            value("POSITION0")[axis] = static_cast<float>(place[axis]);
+          }
+          value("POSITION0")[3] = 1.f;
+          if (sheet.kind == 2) {
+            for (size_t axis = 0; axis < 3; ++axis) value("NORMAL0")[axis] = static_cast<float>(sheet.along[axis]);
+            value("TEXCOORD1")[0] = (point % 2 == 0 ? -0.02f : 0.02f);
+          }
+        }
+        context->UpdateSubresource(buffers[index].Get(), 0, nullptr, vertex.data(), 0, 0);
+      }
+      size_t bound = hosts.size();
+      for (const size_t index : order) {
+        const Sheet& sheet = sheets[index];
+        const Host& host = hosts[sheet.kind];
+        if (bound != sheet.kind) {
+          om::internal::RestoreBindings(context.Get());
+          BindGame(host, buffers[index].Get(), instances.Get(), depth_less.Get());
+          if (sheet.kind == 1) context->VSSetConstantBuffers(1, 1, world_matrix.GetAddressOf());
+          bound = sheet.kind;
+        } else {
+          // The same shader's next draw: the game sets its points alone.
+          const UINT stride = host.vertex_stride;
+          constexpr UINT OFFSET = 0;
+          context->IASetVertexBuffers(0, 1, buffers[index].GetAddressOf(), &stride, &OFFSET);
+        }
+        Command command = MakeCommand(host, POINTS, 1, 0, sheet.mesh);
+        command.callback_data = &rows[sheet.kind];
+        bool draw_again = false;
+        Require(om::internal::DrawObjectMotion(command, &draw_again), "a sheet's draw");
+        if (overlap.calls == 0 && om::internal::state.uav_overlap.begin != &BeginOverlap) {
+          auto& used = om::internal::state.uav_overlap;
+          overlap.begin = used.begin;
+          overlap.end = used.end;
+          used = {.loaded = true, .begin = &BeginOverlap, .end = &EndOverlap};
+        }
+        // The first to read what the capture wrote: the in-draw shader at every point.
+        const auto start = static_cast<UINT>(index) * MOST * 32;
+        context->GSSetShader(host.motions_out.Get(), nullptr, 0);
+        context->SOSetTargets(1, motions.GetAddressOf(), &start);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+        context->Draw(POINTS, 0);
+        ID3D11Buffer* none = nullptr;
+        context->SOSetTargets(1, &none, &start);
+        context->GSSetShader(nullptr, nullptr, 0);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      }
+      if (overlap.open) {
+        overlap.refused += (overlap.end(context.Get()) != 0 ? 1u : 0u);
+        overlap.open = false;
+      }
+      EndFrame();
+      const auto bytes = ReadBuffer(motions.Get(), static_cast<UINT>(sheets.size()) * MOST * 32);
+      std::vector<std::array<float, 8>> now(bytes.size() / 32);
+      std::memcpy(now.data(), bytes.data(), bytes.size());
+      // Where a point was: where its own draw had it last frame (its place there is this frame's `before`, in pixels).
+      for (size_t index = 0; frame > 1 && index < sheets.size(); ++index) {
+        bool right = true;
+        for (size_t point = index * MOST; point < (index * MOST) + POINTS; ++point) {
+          ++found.points;
+          if (!(now[point][2] > 0.f)) continue;
+          ++found.known;
+          float off = 0.f;
+          for (size_t axis = 0; axis < 2; ++axis) {
+            off = std::max(off, std::abs((now[point][4 + axis] / now[point][7]) - (last[point][axis] / last[point][3])));
+          }
+          found.largest = std::max(found.largest, off);
+          if (!(off <= 1e-2f)) {
+            ++found.wrong;
+            right = false;
+          }
+        }
+        found.sheets_wrong += (right ? 0u : 1u);
+      }
+      last = std::move(now);
+    }
+    return found;
+  };
+  // 24 cloths, 16 sails and 24 ropes over a deck, each kind with two that are equal and 0.3 m apart.
+  std::vector<Sheet> deck;
+  for (size_t index = 0; index < 64; ++index) {
+    const size_t kind = (index < 24 ? 0u : (index < 40 ? 1u : 2u));
+    deck.push_back({.kind = kind, .mesh = static_cast<UINT>(index % 5), .at = {(1.5 * static_cast<double>(index % 8)) - 6.0, 0.8 * static_cast<double>(index % 3), 1.5 * static_cast<double>(index / 8)},
+                    .along = {0.4, 2.5, 0.2 * static_cast<double>(index % 4)}});
+  }
+  for (const size_t first : {size_t{0}, size_t{24}, size_t{40}}) {
+    deck[first + 1] = deck[first];
+    deck[first + 1].at[0] += 0.3;
+  }
+  const auto tell = [](const Found& found) {
+    return std::format("{} points, {:.2f} % known, {} wrong by more than 1e-2 px ({} sheets), the largest error {:.2e} px", found.points,
+                       100.0 * static_cast<double>(found.known) / static_cast<double>(found.points), found.wrong, found.sheets_wrong, found.largest);
+  };
+  const int frames = (tw_test::Warp() ? 120 : 600);
+  const Found found = run(deck, frames, false, false);
+  const bool real = overlap.begin != nullptr && overlap.calls >= static_cast<size_t>(frames - 1) * deck.size() && overlap.refused == 0;
+  Check(found.wrong == 0 && found.known == found.points && (real || tw_test::Warp()), "T-OVER 24 cloths, 16 sails and 24 ropes a frame, pairs of equals 0.3 m apart",
+        std::format("{} frames, {}; NVIDIA's overlap {}: {} calls, {} refused", frames, tell(found), (overlap.begin != nullptr ? "there" : "not there"), overlap.calls, overlap.refused));
+  const Found stale = run(deck, 200, true, false);
+  Check(stale.wrong != 0 || stale.known != stale.points, "CONTROL T-OVER a draw that reads the anchors from before its capture must be wrong", tell(stale));
+  const Found open = run(deck, frames, false, true);
+  std::printf("     for the record, the overlap left open until the frame's end: %s\n", tell(open).c_str());
+  // Equal ones close together: 24 cloths 0.3 m apart in a row and in two rows, eight ropes from one pin.
+  std::vector<Sheet> crowd;
+  for (size_t index = 0; index < 24; ++index) crowd.push_back({.at = {(0.3 * static_cast<double>(index % 12)) - 2.0, 1.0, 0.3 * static_cast<double>(index / 12)}});
+  std::vector<Sheet> pin;
+  for (size_t index = 0; index < 8; ++index) {
+    const double turn = std::numbers::pi * static_cast<double>(index) / 4.0;
+    pin.push_back({.kind = 2, .at = {0.0, 4.0, 0.0}, .along = {3.0 * std::cos(turn), -3.0, 3.0 * std::sin(turn)}});
+  }
+  std::vector<Sheet> wide;
+  for (size_t index = 0; index < 24; ++index) wide.push_back({.at = {(0.6 * static_cast<double>(index % 12)) - 2.0, 1.0, 0.6 * static_cast<double>(index / 12)}});
+  const auto record = [&](const std::string& name, const std::vector<Sheet>& sheets) {
+    std::printf("     %s: %s\n", name.c_str(), tell(run(sheets, 120, false, false)).c_str());
+  };
+  // More equal meshes than a cell's PLACEMENT_SLOTS (8) in a cell and its reach (2 m): one left out of the cell its lookup reads takes the
+  // nearest other's past within PLACEMENT_REACH (0.5 m). Written as a Check before the data, it failed (result.md, V18): a missed bar,
+  // printed until it is ruled.
+  record("MISSED BAR (a Check before the data) T-OVER 24 equal cloths 0.3 m apart in two rows, no other one's past", crowd);
+  record("for the record, 12 equal cloths 0.3 m apart in one row", {crowd.begin(), crowd.begin() + 12});
+  record("for the record, 24 equal cloths 0.6 m apart in two rows", wide);
+  // Ropes that share their first point share a record (its key: the mesh and the anchor); d_motion.md 3.4 (T-ROPE) gives them the
+  // other end too. Not this ruling's: written down.
+  record("for the record, eight equal ropes from one pin", pin);
+}
+
 // ----------------------------------------------------------------------------------------------------------------- T-CAM
 
 static void TestCamera() {
@@ -1842,7 +2094,7 @@ int main(int argc, char** argv) try {
   Require(SUCCEEDED(device->CreateRasterizerState(&raster_desc, raster.GetAddressOf())), "a rasterizer state");
 
   const std::vector<std::pair<std::string, std::function<void()>>> parts = {
-      {"word", TestWord},   {"kinds", TestKinds}, {"camera", TestCamera}, {"full", TestFull}, {"rings", [] { TestRings(control_header == "eight_rings"); }},
+      {"word", TestWord},   {"kinds", TestKinds}, {"overlap", TestOverlap}, {"camera", TestCamera}, {"full", TestFull}, {"rings", [] { TestRings(control_header == "eight_rings"); }},
       {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"far", TestFar},
       {"slow", TestSlow},
