@@ -5,51 +5,9 @@
 // SDR ends. Include after the shader's cbuffers (colour_matrix, g_gamma_output).
 #include "./shared.h"
 #include "./psycho_test30.hlsli"
-#include "./psycho_test31.hlsli"
+#define PSYCHO31_BLACK_Y 9.999015e-7f
+#include "./psycho31.hlsli"
 #include "./psycho35.hlsli"
-
-// PsychoV31, anchored at mid gray (Attila's S-curve runs before, in t00); target-only where its source cage returns
-// black. Highlight Hue / Saturation Shift: toward the SDR image's, which clips each channel at white (bright fire turns
-// orange / yellow there, V31 keeps the scene's hue), above mid gray, fully from white. Last, what the shifts pushed out
-// of the target gamut is brought back.
-float3 ApplyPsychoV31(float3 color)
-{
-  // SDR output: BT.709 (the proxy clips per channel).
-  const int target_gamut = (ATTILA_SDR_OUTPUT ? renodx::tonemap::psychov::CUSTOM_PSYCHO31_TARGET_GAMUT_BT709
-                                               : int(SI.v31_gamut_compression_mode));
-  const float compression = 1.f + 0.5f * SI.v31_roll_off * SI.v31_roll_off;
-  float3 result = renodx::tonemap::psychov::custom_psychotm_test31(
-      color, TW_TONE_MAP_PEAK, SI.v31_exposure, SI.v31_highlights, SI.v31_shadows, SI.v31_contrast, SI.v31_flare,
-      SI.v31_highlight_contrast, SI.v31_shadow_contrast, SI.v31_saturation, SI.v31_highlight_saturation,
-      SI.v31_dechroma, 0.18f, 0.18f, 0.f, SI.v31_gamut_compression, target_gamut, compression, 1.f, 0.5f, 0.f,
-      renodx::tonemap::psychov::PSYCHO30_SOURCE_BOUNDARY_BT709, 1.f);
-  const float3 exposed = color * SI.v31_exposure;
-  const float scene_y = renodx::color::y::from::BT709(exposed);
-  [branch]
-  if (all(result == 0.f) && scene_y > 9.999015e-7f) {
-    result = renodx::tonemap::psychov::custom_psychotm_test31(
-        color, TW_TONE_MAP_PEAK, SI.v31_exposure, SI.v31_highlights, SI.v31_shadows, SI.v31_contrast, SI.v31_flare,
-        SI.v31_highlight_contrast, SI.v31_shadow_contrast, SI.v31_saturation, SI.v31_highlight_saturation,
-        SI.v31_dechroma, 0.18f, 0.18f, 0.f, SI.v31_gamut_compression, target_gamut, compression, 1.f, 0.5f, 0.f,
-        renodx::tonemap::psychov::PSYCHO30_SOURCE_BOUNDARY_BT709, 0.f);
-  }
-  [branch]
-  if ((SI.v31_highlight_hue_shift > 0.f || SI.v31_highlight_saturation_shift > 0.f) && scene_y > 0.18f) {
-    const float t = saturate(log2(scene_y / 0.18f) / log2(1.f / 0.18f));
-    const float weight = t * t * (3.f - 2.f * t);
-    const float3 sdr = saturate(exposed);
-    result = renodx::color::correct::Hue(result, sdr, SI.v31_highlight_hue_shift * weight);
-    [branch]
-    if (SI.v31_highlight_saturation_shift > 0.f) {
-      result = renodx::tonemap::psychov::ShiftSaturationToward(result, sdr, SI.v31_highlight_saturation_shift * weight);
-    }
-  }
-  [branch]
-  if (SI.v31_gamut_compression > 0.f) {
-    result = renodx::tonemap::psychov::FitToTargetGamut(result, target_gamut);
-  }
-  return result;
-}
 
 // HDR: the colour matrix (made for the clipped SDR image, gamma 2.0 = stock at in-game gamma 20) on a copy compressed
 // into 0 - 1 (Neutwo by max channel, its exact inverse after), PsychoV30, V31 or V35, Paper White relative to UI, in the
