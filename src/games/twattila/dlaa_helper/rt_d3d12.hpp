@@ -4086,7 +4086,9 @@ class RtScene12 {
     const std::pair<uint32_t, uint32_t> reflection_masks = masks(L"RENODX_TW_PLAY_REFLECTION_FLAGS");
     // RENODX_TW_PLAY_ENVIRONMENT_OFF=<from>,<to> (tests, R-2322 Y3's row; with RENODX_TW_PLAY_ENVIRONMENT): the planted cube
     // not sent in the take's frames from to to - 1 (counted from its first), the reflections' form switched there and back.
-    if (const auto [from, to] = masks(L"RENODX_TW_PLAY_ENVIRONMENT_OFF"); to > from) planted_off_ = {first_frame + from, first_frame + to};
+    if (const auto [from, to] = masks(L"RENODX_TW_PLAY_ENVIRONMENT_OFF"); to > from) {
+      planted_off_ = {first_frame + from, first_frame + to};
+    }
     // RENODX_TW_PLAY_RAYS=<n> (tests: multi-ray timing, R-047 / R-886): every request's Light Bounce Rays and path samples
     // n, as the addon's one setting sends both (the recordings ask 1). Unset: as recorded.
     std::optional<uint32_t> rays;
@@ -7639,7 +7641,9 @@ class RtScene12 {
 #else
       const bool form_reset = reflections && nrd_light && nrd_reflections_whole_.has_value() && *nrd_reflections_whole_ != environment;
 #endif
-      if (reflections && nrd_light) nrd_reflections_whole_ = environment;
+      if (reflections && nrd_light) {
+        nrd_reflections_whole_ = environment;
+      }
       if (nrd_light) {
         // Their inputs (on this list's bindings), then REBLUR (on its own: nothing below needs these).
         list->ResourceBarrier(1, &uav_barrier);
