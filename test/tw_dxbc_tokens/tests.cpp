@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -96,22 +97,27 @@ struct GuardedBytes {
   ~GuardedBytes() { VirtualFree(pages, 0, MEM_RELEASE); }
 };
 
-// Whether Read refuses a container without a fault (1 refused, 0 taken, -1 a read past its end).
-static size_t ReadTokens(const std::span<uint8_t>* code) {
-  return dxbc::Read(*code).tokens.size();
+// What Read makes of a container: refused, taken, a read past its end, or an exception (a vector as large as its size says).
+enum class Outcome : uint8_t { REFUSED, TAKEN, READ_PAST, THREW };
+static Outcome ReadTokens(const std::span<uint8_t>* code) {
+  try {
+    return (dxbc::Read(*code).tokens.empty() ? Outcome::REFUSED : Outcome::TAKEN);
+  } catch (const std::exception&) {
+    return Outcome::THREW;
+  }
 }
-static int Refused(std::span<const uint8_t> source) {
+static Outcome ReadGuarded(std::span<const uint8_t> source) {
   const GuardedBytes guarded(source);
   const std::span<uint8_t>* code = &guarded.bytes;
-  int result = 0;
-  [&result, code] {
+  Outcome outcome = Outcome::REFUSED;
+  [&outcome, code] {
     __try {
-      result = (ReadTokens(code) == 0 ? 1 : 0);
+      outcome = ReadTokens(code);
     } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
-      result = -1;
+      outcome = Outcome::READ_PAST;
     }
   }();
-  return result;
+  return outcome;
 }
 
 static void Put(std::vector<uint8_t>* code, size_t at, uint32_t value) {
@@ -159,7 +165,7 @@ float4 main(float4 position : SV_Position, uint index : INDEX) : SV_Target {
   std::printf("2, 3. cb5[3] declared as fxc writes it; %zu instructions (one of custom data), written back byte for byte\n", instructions);
 
   // 4. Each broken in one place, from the good one (the control).
-  CHECK(Refused(shader) == 0);
+  CHECK(ReadGuarded(shader) == Outcome::TAKEN);
   const size_t chunk_at = 32 + (4 * program.chunk);
   const size_t program_at = program.offsets[program.chunk];
   struct Broken {
@@ -182,9 +188,10 @@ float4 main(float4 position : SV_Position, uint index : INDEX) : SV_Target {
     std::vector<uint8_t> code = shader;
     CHECK(kind.at + 4 <= code.size());
     Put(&code, kind.at, kind.value);
-    const int result = Refused(code);
-    std::printf("4. %s: %s\n", kind.name, (result == 1 ? "refused" : result == 0 ? "FAIL: taken" : "FAIL: read past the end"));
-    failures += (result == 1 ? 0 : 1);
+    constexpr std::array<const char*, 4> OUTCOMES = {"refused", "FAIL: taken", "FAIL: read past the end", "FAIL: threw"};
+    const Outcome outcome = ReadGuarded(code);
+    std::printf("4. %s: %s\n", kind.name, OUTCOMES[static_cast<size_t>(outcome)]);
+    failures += (outcome == Outcome::REFUSED ? 0 : 1);
   }
   CHECK(Get(shader, 24) == shader.size());
 
