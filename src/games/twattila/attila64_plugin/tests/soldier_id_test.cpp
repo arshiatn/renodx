@@ -749,48 +749,68 @@ void RunBench() {
   static constexpr uint32_t SUBMITS = 10000;
   static uint32_t bench_adds = 0;
   static bool hooked = false;
+  static bool rows_each_add = false;  // an arm's instances: one model's rows for all, or new rows for each
   static std::array<std::array<float, 12>, 256> bench_rows;
   std::mt19937 random(1);
   for (auto& rows : bench_rows) {
     for (float& value : rows) value = static_cast<float>(random()) * 1e-6f;
   }
+  // The game's add as an empty stand-in: no shared counter, whose cache line the threads would pass round and charge
+  // to the hooks (review m6b MUST-2).
+  const auto empty_add = [](const void* mesh, const void* handle, void* bones, void* bone_rows, const float* rows,
+                            const void* clip, const void* params, uintptr_t flag) ATTILA64_GAME_CALL noexcept {
+    if (mesh == nullptr || handle != handle_bytes.data() || bones != handle_bytes.data() + 1
+        || bone_rows != handle_bytes.data() + 2 || rows == nullptr || clip != clip_bytes.data() || params != ADD_PARAMS
+        || flag != ADD_FLAG) {
+      arguments_ok.store(false);
+    }
+  };
+  static const auto add = static_cast<SkinnedAddFn>(empty_add);
+  originals[LABEL_SKINNED_ADD_ENTRY] = reinterpret_cast<void*>(add);
   const auto empty_submit = [](const uint8_t* display, const void* soldier, const uint8_t* record, uintptr_t, const float*,
                                const float*, float, float, uintptr_t) ATTILA64_GAME_CALL noexcept {
     const uint32_t index = *static_cast<const uint32_t*>(soldier);
     std::memcpy(const_cast<uint8_t*>(record) + soldier_id::RECORD_DRAWN_FRAME, display + soldier_id::DISPLAY_FRAME, 4);
     std::array<float, 12> rows = bench_rows[index % bench_rows.size()];
     rows[3] = static_cast<float>(index);
-    const SkinnedAddFn add = (hooked ? reinterpret_cast<SkinnedAddFn>(&SkinnedAddEntry) : &GameAdd);
+    const SkinnedAddFn called = (hooked ? reinterpret_cast<SkinnedAddFn>(&SkinnedAddEntry) : add);
     for (uint32_t added = 0; added < bench_adds; ++added) {
-      add(&meshes[added % meshes.size()], handle_bytes.data(), handle_bytes.data() + 1, handle_bytes.data() + 2, rows.data(),
-          clip_bytes.data(), ADD_PARAMS, ADD_FLAG);
+      if (rows_each_add) rows[7] = static_cast<float>(added);
+      called(&meshes[added % meshes.size()], handle_bytes.data(), handle_bytes.data() + 1, handle_bytes.data() + 2,
+             rows.data(), clip_bytes.data(), ADD_PARAMS, ADD_FLAG);
     }
   };
   const auto submit = static_cast<SoldierSubmitFn>(empty_submit);
   originals[LABEL_SOLDIER_SUBMIT_ENTRY] = reinterpret_cast<void*>(submit);
   static SoldierSubmitFn bench_submit = nullptr;
   ParallelLoop loop;
-  for (const uint32_t adds : {0u, 4u, 8u, 12u}) {
-    bench_adds = adds;
-    std::array<double, 2> best = {1e30, 1e30};
-    for (uint32_t round = 0; round < 400; ++round) {
-      for (const bool with_hooks : {false, true}) {
-        hooked = with_hooks;
-        bench_submit = (with_hooks ? submit_hook : submit);
-        const auto start = std::chrono::steady_clock::now();
-        loop.Run(SUBMITS, [](uint32_t soldier) {
-          bench_submit(game.display.data(), &game.soldiers[soldier], game.Record(soldier), SUBMIT_HANDLE,
-                       SUBMIT_FIRST.data(), SUBMIT_SECOND.data(), 7.f, 8.f, SUBMIT_FLAG);
-        });
-        const double time = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
-        best[with_hooks ? 1 : 0] = std::min(best[with_hooks ? 1 : 0], time);
-        game.SetCounter(game.Counter() + 1);
+  constexpr std::array<uint32_t, 4> ADDS = {0, 4, 8, 12};
+  std::array<std::array<double, ADDS.size()>, 2> ns_a_submit = {};  // by arm (one model's rows, new rows) and adds
+  for (const bool each_add : {false, true}) {
+    rows_each_add = each_add;
+    for (size_t step = 0; step < ADDS.size(); ++step) {
+      bench_adds = ADDS[step];
+      std::array<double, 2> best = {1e30, 1e30};
+      for (uint32_t round = 0; round < 400; ++round) {
+        for (const bool with_hooks : {false, true}) {
+          hooked = with_hooks;
+          bench_submit = (with_hooks ? submit_hook : submit);
+          const auto start = std::chrono::steady_clock::now();
+          loop.Run(SUBMITS, [](uint32_t soldier) {
+            bench_submit(game.display.data(), &game.soldiers[soldier], game.Record(soldier), SUBMIT_HANDLE,
+                         SUBMIT_FIRST.data(), SUBMIT_SECOND.data(), 7.f, 8.f, SUBMIT_FLAG);
+          });
+          const double time = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+          best[with_hooks ? 1 : 0] = std::min(best[with_hooks ? 1 : 0], time);
+          game.SetCounter(game.Counter() + 1);
+        }
       }
+      ns_a_submit[each_add ? 1 : 0][step] = (best[1] - best[0]) * 1000. * THREADS / SUBMITS;
+      std::printf("bench: %u submits of %u instances (%s) on %u threads: %.1f us without the hooks, %.1f us with them: "
+                  "%.1f us a frame, %.0f ns a submit on its thread\n",
+                  SUBMITS, ADDS[step], (each_add ? "new rows each" : "one model's rows"), THREADS, best[0], best[1],
+                  best[1] - best[0], ns_a_submit[each_add ? 1 : 0][step]);
     }
-    std::printf("bench: %u submits of %u instances on %u threads: %.1f us without the hooks, %.1f us with them: %.1f us a "
-                "frame, %.0f ns a submit on its thread\n",
-                SUBMITS, adds, THREADS, best[0], best[1], best[1] - best[0],
-                (best[1] - best[0]) * 1000. * THREADS / SUBMITS);
   }
 
   // The rigid part site, one thread: the stand-in without the stub; through the stub as main.cpp writes it with no
@@ -832,6 +852,48 @@ void RunBench() {
               "thread +%.1f ns, inside a submit (a key and its insert) +%.1f ns; control, the gate on the row's bit while "
               "the row is wanted +%.1f ns\n",
               base, closed - base, inside - inside_base, word_open - base);
+
+  // An estimate a drawn soldier from the arms above, by the stand-in battle's mix (InstancesOf at this time): the
+  // submit; each skinned add with the rows of the instance before it, or with new rows (an insert); each keyed rigid
+  // part (the stub's slow path, then an add of new rows); each other rigid part (the slow path alone). A rigid part
+  // outside a submit adds its closed gate to the thread, not to a soldier. The game's counts: T-ID (step_H_tid.md 5).
+  const double new_add = (ns_a_submit[1].back() - ns_a_submit[1].front()) / ADDS.back();
+  const double same_add = (ns_a_submit[0].back() - ns_a_submit[0].front() - new_add) / (ADDS.back() - 1);
+  const double slow_path = word_open - base;
+  double same_rows = 0.;
+  double new_rows = 0.;
+  double rigid_keyed = 0.;
+  double rigid_other = 0.;
+  uint32_t drawn = 0;
+  for (uint32_t soldier = 0; soldier < SOLDIERS; ++soldier) {
+    if (!DrawnAt(soldier, game.time)) continue;
+    ++drawn;
+    const Instances instances = InstancesOf(soldier, PlaceOf(soldier, game.time), game.time);
+    for (uint32_t added = 0; added < instances.count; ++added) {
+      const Instance& instance = instances.list[added];
+      if (instance.rigid_class != 0 && instance.keyed) {
+        rigid_keyed += 1.;
+      } else if (instance.rigid_class != 0) {
+        rigid_other += 1.;
+      } else if (added != 0 && instances.list[added - 1].rows == instance.rows) {
+        same_rows += 1.;
+      } else {
+        new_rows += 1.;
+      }
+    }
+  }
+  same_rows /= drawn;
+  new_rows /= drawn;
+  rigid_keyed /= drawn;
+  rigid_other /= drawn;
+  const double soldier_ns = ((ns_a_submit[0].front() + ns_a_submit[1].front()) / 2.) + (same_rows * same_add)
+                            + (new_rows * new_add) + (rigid_keyed * (slow_path + new_add)) + (rigid_other * slow_path);
+  std::printf("bench: a drawn soldier, the stand-in's mix (%.2f adds of the rows before, %.2f of new rows, %.2f keyed "
+              "rigid parts, %.2f other rigid parts; %.1f ns an add of the rows before, %.1f of new rows, %.1f the stub's "
+              "slow path): about %.0f ns on its thread; 10,000 soldiers %.2f ms of thread time a frame, %.3f ms on %u "
+              "threads\n",
+              same_rows, new_rows, rigid_keyed, rigid_other, same_add, new_add, slow_path, soldier_ns,
+              soldier_ns * 10000. * 1e-6, soldier_ns * 10000. * 1e-6 / THREADS, THREADS);
 }
 
 }  // namespace

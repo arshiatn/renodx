@@ -237,6 +237,8 @@ struct Submit {
   uint32_t dropped;
   uint32_t row_set_count;
   std::array<float, 3> place;                 // the record's, before the call (for the log)
+  std::array<uint32_t, 12> last_rows;         // the last add's rows as they came, and their key (row_set_count != 0)
+  SoldierKey last_key;
   std::array<RowSet, ROW_SETS_MAX> row_sets;  // the first row_set_count; the rest is never set
 };
 // The submit open on this thread (SoldierSubmitEntry sets it with TlsSetValue around the game's call). It lies in one
@@ -297,15 +299,21 @@ inline bool Begin(const uint8_t* display, const void* soldier, const uint8_t* re
 }
 
 // An instance of `mesh` with these 12 world row floats is added in `submit`. The game adds each of a model's meshes
-// with the model's rows, so the part is how many other rows this soldier already added for this mesh: a chariot's second
-// horse is part 1, the second mesh of its first horse part 0.
+// with the model's rows, so the part is how many other rows this soldier already added for this mesh: a chariot's
+// second horse is part 1, the second mesh of its first horse part 0. Rows equal bit for bit to the last add's keep its
+// key [OURS: the hash is most of an add's cost, and a model's meshes come one after another with its rows; measured on
+// 16 threads, one model of 12 meshes: 486-529 -> 300-327 ns a submit (review m6b's bench of this change)].
 inline void AddInstance(Submit* submit, const void* mesh, const float* rows) noexcept {
   std::array<uint32_t, 12> words;
   std::memcpy(words.data(), rows, sizeof(words));
-  for (uint32_t& word : words) {
-    word = SoldierKeyWord(word);
+  if (submit->row_set_count == 0 || words != submit->last_rows) {
+    submit->last_rows = words;
+    for (uint32_t& word : words) {
+      word = SoldierKeyWord(word);
+    }
+    submit->last_key = SoldierKeyOf(words.data());
   }
-  const SoldierKey key = SoldierKeyOf(words.data());
+  const SoldierKey key = submit->last_key;
   uint32_t part = 0;
   bool inserted = false;
   for (uint32_t index = 0; index < submit->row_set_count; ++index) {
