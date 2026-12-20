@@ -2150,8 +2150,10 @@ static ATTILA64_GAME_CALL uintptr_t LightDefinitionEntry(uint8_t* node, uintptr_
 // ROW_SOLDIER_ID: the submit of one soldier's drawing, on one of the game's worker threads. The row works with its
 // memory, while the add-on wants it or the log still takes rows. Then the instances the game adds inside the call are
 // this soldier's (SkinnedAddEntry, RigidPartHandler), and after it the soldier's movement and its sprite's key are kept.
-// The thread's outer submit is put back, not cleared [OURS: a worker thread that waits inside a submit may run another
-// one].
+// The thread's outer submit is put back, not cleared [OURS: a submit run inside another leaves the outer one's later
+// adds its own]. An instance of another task the thread ran inside a submit would be keyed as the soldier's: no
+// direct call from the submit or from the model, instance and mesh adds reaches the game's task-group wait (where a
+// waiting worker runs other tasks); their virtual calls are not followed, and the log does not hold the keys.
 static ATTILA64_GAME_CALL void SoldierSubmitEntry(const uint8_t* display, const void* soldier, const uint8_t* record,
                                                   uintptr_t handle, const float* first, const float* second, float third,
                                                   float fourth, uintptr_t flag) {

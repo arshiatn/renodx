@@ -175,7 +175,8 @@ struct LightIdRow {
 
 // ROW_SOLDIER_ID: a soldier's place drawn in the frame before minus its place drawn in this one (metres, the game's
 // world), so world rows moved by it stand where the soldier was. `known` 1: the soldier was drawn in the frame before
-// too; 0: it was not, or its movement is not written yet, and `move` says nothing. An entry is this frame's only for an index some slot of the frame's table names.
+// too; 0: it was not, or its movement is not written yet, and `move` says nothing. An entry is this frame's only for an
+// index some slot of the frame's table names.
 struct SoldierMove {
   std::array<float, 3> move = {};
   float known = 0.f;

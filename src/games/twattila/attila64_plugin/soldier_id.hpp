@@ -75,8 +75,9 @@ inline constexpr size_t TABLE_BYTES =
 inline constexpr uint32_t SLOTS_MIN = 1u << 12;
 
 // Each index's place as the plugin last saw it drawn, after the game's submit: the transform last drawn, kept for each
-// object (NVIDIA's motion vectors take the past transform kept with the instance; DLSS Programming Guide 3.6.1). A
-// movement is known only from this one, never from the game's record.
+// object, as RTXPT and Falcor keep the previous transform with each instance (RTXPT PathTracerSurfaceBridgeDonut.hlsli
+// :303-304 `prevTransform`; Falcor Scene.slang:67 `prevWorldMatrices`). A movement is known only from this one, never
+// from the game's record.
 struct LastPlace {
   std::array<float, 3> place;
   uint32_t number;      // the plugin's number of the frame it was drawn in; 0: never
@@ -291,7 +292,10 @@ inline bool Begin(const uint8_t* display, const void* soldier, const uint8_t* re
   }
   submit->table = &state.tables[submit->frame.number % TABLES];
   // The soldier's first submit of the frame: its entry of this table is two frames old, and the instances' keys go in
-  // before End writes the movement. A reader in between (a submit behind its frame's hand-over) finds it not known.
+  // before End writes the movement. A reader in between (a submit behind its frame's hand-over) finds it not known. A
+  // read that overlaps End's write of the 16 bytes may pair the old `move` with the new `known` 1: the reader's copy
+  // takes them in its own order. Only a submit behind its frame's hand-over can meet the read; T-ID's FRAME bar counts
+  // such submits.
   if (state.last[submit->index].number != submit->frame.number) {
     std::atomic_ref<float>(submit->table->moves[submit->index].known).store(0.f, std::memory_order_relaxed);
   }
@@ -383,7 +387,8 @@ inline void End(Submit* submit) noexcept {
 
 // T-ID's log (d_motion.md 8): the row of a hand-over; with the log's last frame (or its last row) the file, on this
 // thread (a test arm's one stall), and one line.
-inline void LogHandOver(const Frame& frame, const Totals& totals, uint32_t view_kind, void (*write)(const char*, ...) noexcept) noexcept {
+inline void LogHandOver(const Frame& frame, const Totals& totals, uint32_t view_kind,
+                        void (*write)(const char*, ...) noexcept) noexcept {
   if (log.closed.load(std::memory_order_relaxed) || frame.number < log.first_frame) return;
   // Through the system, not a plain read: the battle may have ended, and its display with it.
   const uint8_t* display = state.display.load(std::memory_order_relaxed);
