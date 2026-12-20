@@ -73,7 +73,8 @@ std::array<float, 12> RowsOf(uint32_t soldier, uint32_t at) {
 }
 
 ATTILA64_GAME_CALL void GameAdd(const void* /*mesh*/, const void* /*handle*/, void* /*bones*/, void* /*bone_rows*/,
-                                const float* /*rows*/, const void* /*clip*/, uintptr_t /*params*/) noexcept {}
+                                const float* /*rows*/, const void* /*clip*/, const void* /*params*/,
+                                uintptr_t /*flag*/) noexcept {}
 // Through pointers the compiler cannot see through, as the game reaches them.
 volatile plugin::SkinnedAddFn add_hook = reinterpret_cast<plugin::SkinnedAddFn>(&plugin::SkinnedAddEntry);
 volatile plugin::SoldierSubmitFn submit_hook = reinterpret_cast<plugin::SoldierSubmitFn>(&plugin::SoldierSubmitEntry);
@@ -88,7 +89,7 @@ ATTILA64_GAME_CALL void GameSubmit(const uint8_t* unit_display, const void* sold
   std::memcpy(own + plugin::soldier_id::RECORD_DRAWN_FRAME, unit_display + plugin::soldier_id::DISPLAY_FRAME, 4);
   std::memcpy(own + plugin::soldier_id::RECORD_PLACE, place.data(), sizeof(place));
   const std::array<float, 12> rows = RowsOf(index, draw_time);
-  add_hook(&mesh, nullptr, nullptr, nullptr, rows.data(), nullptr, 0);
+  add_hook(&mesh, nullptr, nullptr, nullptr, rows.data(), nullptr, nullptr, 0);
 }
 
 uint32_t game_draws = 0;
@@ -178,21 +179,21 @@ int main() {
   plugin::LoaderApi loader_api = {};
   loader_api.log = &LoaderLog;
   plugin::loader = &loader_api;
-  for (uint32_t soldier = 0; soldier < SOLDIERS; ++soldier) soldiers[soldier] = soldier;
+  // The records as the soldiers' constructor leaves them: never drawn (0xffffffff), at place 0.
+  for (uint32_t soldier = 0; soldier < SOLDIERS; ++soldier) {
+    soldiers[soldier] = soldier;
+    std::memset(records.data() + (size_t{soldier} * plugin::soldier_id::RECORD_BYTES)
+                    + plugin::soldier_id::RECORD_DRAWN_FRAME,
+                0xff, 4);
+  }
   const uint8_t* record_array = records.data();
   std::memcpy(display.data() + plugin::soldier_id::DISPLAY_RECORDS, &record_array, sizeof(record_array));
   plugin::originals[plugin::LABEL_SOLDIER_SUBMIT_ENTRY] = reinterpret_cast<void*>(&GameSubmit);
   plugin::originals[plugin::LABEL_SKINNED_ADD_ENTRY] = reinterpret_cast<void*>(&GameAdd);
   plugin::originals[plugin::LABEL_VIEW_DRAW_ENTRY] = reinterpret_cast<void*>(&GameViewDraw);
   view_table[plugin::VIEW_KIND_SLOT] = reinterpret_cast<const void*>(&GameViewKind);
-  auto* memory = static_cast<uint8_t*>(VirtualAlloc(nullptr, plugin::soldier_id::TABLES * plugin::soldier_id::TABLE_BYTES,
-                                                    MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-  for (plugin::soldier_id::Table& table : plugin::soldier_id::state.tables) {
-    table.slots = reinterpret_cast<plugin::soldier_id::KeySlot*>(memory);
-    table.moves = reinterpret_cast<plugin::SoldierMove*>(
-        memory + (size_t{plugin::SOLDIER_KEY_SLOTS_MAX} * sizeof(plugin::soldier_id::KeySlot)));
-    memory += plugin::soldier_id::TABLE_BYTES;
-  }
+  plugin::soldier_id::UseMemory(static_cast<uint8_t*>(
+      VirtualAlloc(nullptr, plugin::soldier_id::MEMORY_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)));
   constexpr uint32_t SOLDIER_ROW = plugin::RowBit(plugin::ROW_SOLDIER_ID);
   constexpr uint32_t PASS_ROW = plugin::RowBit(plugin::ROW_PASS_DRAW);
 

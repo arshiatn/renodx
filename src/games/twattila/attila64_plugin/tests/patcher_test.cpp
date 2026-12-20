@@ -13,6 +13,7 @@
 // patcher_test.exe <renodx_attila64.dll>; exit code = failures.
 
 #include <windows.h>
+#include <psapi.h>
 
 #include <algorithm>
 #include <array>
@@ -2774,7 +2775,7 @@ int wmain(int argc, wchar_t** argv) {
 
   // The soldier identity row, off by default: in by its key 1 alone, its two sites hooked and the memory there for its
   // test arm; with another party's byte at either site both stay the game's and the site is named once; without the pass
-  // draw row, whose hook hands its table over, out with a line of its own.
+  // draw row, whose hook hands its table over, out with a line of its own; without its memory out with another line.
   {
     const Site& submit_site = SITES[LABEL_SOLDIER_SUBMIT_ENTRY];
     const Site& add_site = SITES[LABEL_SKINNED_ADD_ENTRY];
@@ -2796,8 +2797,17 @@ int wmain(int argc, wchar_t** argv) {
       return std::ranges::count_if(log_lines, [text](const std::string& line) { return line.find(text) != std::string::npos; });
     };
     constexpr uint32_t SOLDIER = RowBit(ROW_SOLDIER_ID);
+    // The process's commit (the copy's image and what its init commits), for the case without the row's memory.
+    const auto commit = [] {
+      PROCESS_MEMORY_COUNTERS_EX counters = {.cb = sizeof(counters)};
+      GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
+      return uint64_t{counters.PrivateUsage};
+    };
+    uint64_t case_commit = 0;
     {
+      const uint64_t commit_before = commit();
       const auto [plugin, result] = soldier_case(L"soldier_id", nullptr, nullptr, nullptr);
+      case_commit = commit() - commit_before;
       Expect(result == 0 && plugin.block->version == VERSION && plugin.block->rows_applied == (ALL_ROWS | SOLDIER)
                  && plugin.block->rows_refused == (OFF_ROWS & ~SOLDIER) && *at(submit_site.address) == 0xe9
                  && *at(add_site.address) == 0xe9
@@ -2834,6 +2844,33 @@ int wmain(int argc, wchar_t** argv) {
                  && Logged("renodx_attila64: soldier id: test arm SoldierIdLog=100: 600 frames of submits from that one on "
                            "are written beside the exe"),
              "soldier id: its test arm says what it writes");
+    }
+    // The row's memory not there: a job's commit limit over the case, 16 MiB under what the same case took above (the
+    // tables commit 33 MiB at once, nothing behind them more than a few pages), lifted after it. The process stays in
+    // the job, without a limit.
+    {
+      JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {};
+      limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+      limit.ProcessMemoryLimit = static_cast<SIZE_T>(commit() + case_commit - (uint64_t{16} << 20));
+      const HANDLE job = CreateJobObjectW(nullptr, nullptr);
+      const bool limited = job != nullptr && AssignProcessToJobObject(job, GetCurrentProcess()) != FALSE
+                           && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof(limit)) != FALSE;
+      const auto [plugin, result] = soldier_case(L"soldier_id_no_memory", nullptr, nullptr, nullptr);
+      limit.BasicLimitInformation.LimitFlags = 0;
+      const bool lifted =
+          limited && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof(limit)) != FALSE;
+      if (job != nullptr) {
+        CloseHandle(job);
+      }
+      std::printf("  soldier id: the case took %llu MiB of commit; the next one ran under a limit 16 MiB lower\n",
+                  case_commit >> 20);
+      Expect(limited && lifted && case_commit > soldier_id::MEMORY_BYTES && result == 0
+                 && plugin.block->rows_applied == ALL_ROWS && plugin.block->rows_refused == OFF_ROWS
+                 && plugin.block->rows_tried == (ALL_ROWS | SOLDIER) && *at(submit_site.address) == 0xe9
+                 && *at(add_site.address) == 0xe9
+                 && lines_with("renodx_attila64: soldier id: no memory for its tables, its hooks pass every call on") == 1
+                 && Logged(", soldier id off"),
+             "soldier id: without its memory the row is out with its line; its hooks stay in and pass every call on");
     }
   }
   set_ini_key_off(nullptr);

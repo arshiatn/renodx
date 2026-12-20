@@ -10,11 +10,14 @@
 // Bars, written before the first run (d_motion.md 8, T-ID and T-KEY):
 // - every key found names its own soldier and its own part: 0 wrong; keys found >= 99.9 % of models and of sprites, and
 //   the ones not found are exactly the ones the plugin counted;
-// - a movement is the last place minus this place, bit for bit, for each soldier drawn in the frame before, and "not
-//   known" for each other one: 100 %;
+// - a movement is the place the stand-in drew in the frame before minus the place it draws now, bit for bit, for each
+//   soldier drawn in both by the same object, and "not known" for each other one: 100 %, the game's forced pose among
+//   them (the record written before the display's loop, after it, or both), a teleport and a recycled index;
+// - the hand-over comes before the frame's first view of any kind is drawn; a submit behind it reads "not known";
 // - every call reaches the game's functions with its arguments, and the hooks change no byte of the game's memory;
 // - the key on the CPU is the key in the shader: 100 % of 100,000 rows, -0 and denormals among them (WARP, in software).
-// Controls, each must fail: the index shifted by one; the part counted per add; a table read without its stamp.
+// Controls, each must fail: the index shifted by one; the part counted per add; a table read without its stamp; the
+// movement read from the game's record (the form before this round); a hand-over that waits for the main view.
 // soldier_id_test.exe; exit code = failures. `-log` keeps the test arm's file (for the log's checker). `-bench` times the
 // two hooks instead (a quiet PC; no gate).
 
@@ -62,7 +65,8 @@ constexpr uintptr_t SUBMIT_HANDLE = 0x1234;
 constexpr std::array<float, 3> SUBMIT_FIRST = {1.f, 2.f, 3.f};
 constexpr std::array<float, 3> SUBMIT_SECOND = {4.f, 5.f, 6.f};
 constexpr uintptr_t SUBMIT_FLAG = 0xdeadbeef00000001;  // the whole stack slot
-constexpr uintptr_t ADD_PARAMS = 0xfeedface00000007;
+const void* const ADD_PARAMS = reinterpret_cast<const void*>(0xfeedface00000007);
+constexpr uintptr_t ADD_FLAG = 0xdeadbeef00000101;  // the whole stack slot
 
 // The game's objects as far as the hooks and the stand-ins read them.
 struct Game {
@@ -74,10 +78,24 @@ struct Game {
   Game() {
     const uint8_t* array = records.data();
     std::memcpy(display.data() + soldier_id::DISPLAY_RECORDS, &array, sizeof(array));
-    for (uint32_t index = 0; index < SOLDIERS; ++index) soldiers[index] = index;
+    for (uint32_t index = 0; index < SOLDIERS; ++index) {
+      soldiers[index] = index;
+      Construct(index);
+    }
   }
   [[nodiscard]] uint8_t* Record(uint32_t index) {
     return records.data() + (size_t{index} * soldier_id::RECORD_BYTES);
+  }
+  // A record as the soldier's constructor leaves it: never drawn (0xffffffff), at place 0.
+  void Construct(uint32_t index) {
+    std::fill_n(Record(index), soldier_id::RECORD_BYTES, uint8_t{0});
+    std::fill_n(Record(index) + soldier_id::RECORD_DRAWN_FRAME, 4, uint8_t{0xff});
+  }
+  // The game's forced pose: the record's counter (the one its next submit sees) and place, outside the submit.
+  void ForcePose(uint32_t index, const std::array<float, 3>& place) {
+    const uint32_t counter = Counter();
+    std::memcpy(Record(index) + soldier_id::RECORD_DRAWN_FRAME, &counter, sizeof(counter));
+    std::memcpy(Record(index) + soldier_id::RECORD_PLACE, place.data(), sizeof(place));
   }
   [[nodiscard]] uint32_t Counter() const {
     uint32_t counter = 0;
@@ -103,6 +121,23 @@ std::array<float, 3> PlaceOf(uint32_t soldier, uint32_t time) {
 }
 // One soldier in 50 is out of view in a frame: no submit.
 bool DrawnAt(uint32_t soldier, uint32_t time) { return Mixed((soldier * 4099u) + time) % 50u != 0; }
+// Where the submit poses a soldier (a case may put another way in).
+std::array<float, 3> (*pose)(uint32_t soldier, uint32_t time) = &PlaceOf;
+
+// What the stand-in drew for a soldier, by its index: in its last frame and in the one before that (the test's truth).
+struct Drawn {
+  uint32_t time = 0xffffffff;
+  std::array<float, 3> place = {};
+  const void* object = nullptr;
+};
+struct History {
+  Drawn now;
+  Drawn before;
+};
+std::vector<History> history(SOLDIERS);
+// CONTROL: the form before this round, as its End wrote: from the record's frame and place before and after the call,
+// only when the record's frame was not the counter, known from the display's frame 2 on; three tables as the plugin's.
+std::array<std::vector<SoldierMove>, soldier_id::TABLES> old_moves;
 
 // One instance of a soldier: its mesh (an address is all the hook uses), its world rows and the part it must get.
 struct Instance {
@@ -122,12 +157,11 @@ std::array<float, 12> RowsOf(const std::array<float, 3>& place, float turn, floa
   return {cosine, 0.f, sine, place[0] + (sine * ahead), 0.f, 1.f, 0.f, place[1], -sine, 0.f, cosine, place[2] + (cosine * ahead)};
 }
 
-// What the game adds for a soldier at a time: nothing but its sprite far away, one mesh or three of one model closer; a
-// chariot (one soldier in 100) has two horses of one model (two meshes each, the first added twice, as for a second
-// list), a car and two riders of one model.
-Instances InstancesOf(uint32_t soldier, uint32_t time) {
+// What the game adds for a soldier drawn at a place and time: nothing but its sprite far away, one mesh or three of one
+// model closer; a chariot (one soldier in 100) has two horses of one model (two meshes each, the first added twice, as
+// for a second list), a car and two riders of one model.
+Instances InstancesOf(uint32_t soldier, const std::array<float, 3>& place, uint32_t time) {
   Instances instances;
-  const std::array<float, 3> place = PlaceOf(soldier, time);
   const float turn = static_cast<float>(Mixed(soldier) % 1000u) * 0.006f + static_cast<float>(time) * 0.002f;
   const auto add = [&instances](uint32_t mesh, const std::array<float, 12>& rows, uint32_t part) {
     instances.list[instances.count++] = {.mesh = &meshes[mesh], .rows = rows, .part = part};
@@ -164,14 +198,17 @@ std::atomic<uint32_t> game_view_draws = 0;
 std::atomic<bool> arguments_ok = true;
 std::array<uint8_t, 8> handle_bytes;
 std::array<uint8_t, 48> clip_bytes;
-// Called inside a submit after its first instance, when set: for the nested submit's check.
+// Called inside a submit after its first instance, when set: for the nested submit's check (a submit inside it), and
+// for the one behind its frame's hand-over (a read of the table).
 void (*inside_submit)(uint32_t soldier) = nullptr;
+void (*after_first_add)(uint32_t soldier) = nullptr;
 
 ATTILA64_GAME_CALL void GameAdd(const void* mesh, const void* handle, void* bones, void* bone_rows, const float* rows,
-                                const void* clip, uintptr_t params) noexcept {
+                                const void* clip, const void* params, uintptr_t flag) noexcept {
   game_adds.fetch_add(1, std::memory_order_relaxed);
   if (mesh == nullptr || handle != handle_bytes.data() || bones != handle_bytes.data() + 1
-      || bone_rows != handle_bytes.data() + 2 || rows == nullptr || clip != clip_bytes.data() || params != ADD_PARAMS) {
+      || bone_rows != handle_bytes.data() + 2 || rows == nullptr || clip != clip_bytes.data() || params != ADD_PARAMS
+      || flag != ADD_FLAG) {
     arguments_ok.store(false);
   }
 }
@@ -193,29 +230,47 @@ ATTILA64_GAME_CALL void GameSubmit(const uint8_t* display, const void* soldier, 
   const uint32_t counter = game.Counter();
   uint8_t* own_record = game.Record(index);
   uint32_t drawn_frame = 0;
+  std::array<float, 3> place_before;
   std::memcpy(&drawn_frame, own_record + soldier_id::RECORD_DRAWN_FRAME, sizeof(drawn_frame));
+  std::memcpy(place_before.data(), own_record + soldier_id::RECORD_PLACE, sizeof(place_before));
+  // The game's own pose, unless the soldier was posed for this counter already (by a submit, or by the forced pose).
   if (drawn_frame != counter || inside_submit != nullptr) {
-    const std::array<float, 3> place = PlaceOf(index, game.time);
+    const std::array<float, 3> place = pose(index, game.time);
     std::memcpy(own_record + soldier_id::RECORD_DRAWN_FRAME, &counter, sizeof(counter));
     std::memcpy(own_record + soldier_id::RECORD_PLACE, place.data(), sizeof(place));
   }
-  const Instances instances = InstancesOf(index, game.time);
+  std::array<float, 3> place;
+  std::memcpy(place.data(), own_record + soldier_id::RECORD_PLACE, sizeof(place));
+  if (History& drawn = history[index]; drawn.now.time != game.time) {
+    drawn = {.now = {.time = game.time, .place = place, .object = soldier}, .before = drawn.now};
+  }
+  const Instances instances = InstancesOf(index, place, game.time);
   for (uint32_t added = 0; added < instances.count; ++added) {
     add_hook(instances.list[added].mesh, handle_bytes.data(), handle_bytes.data() + 1, handle_bytes.data() + 2,
-             instances.list[added].rows.data(), clip_bytes.data(), ADD_PARAMS);
+             instances.list[added].rows.data(), clip_bytes.data(), ADD_PARAMS, ADD_FLAG);
     if (added == 0 && inside_submit != nullptr) inside_submit(index);
+    if (added == 0 && after_first_add != nullptr) after_first_add(index);
+  }
+  if (soldier_id::open_submit != nullptr && drawn_frame != counter) {
+    old_moves[soldier_id::open_submit->frame.number % soldier_id::TABLES][index] =
+        ((counter > 1 && drawn_frame == counter - 1)
+             ? SoldierMove{.move = {place_before[0] - place[0], place_before[1] - place[1], place_before[2] - place[2]},
+                           .known = 1.f}
+             : SoldierMove{});
   }
 }
 
-void Submit(uint32_t soldier) {
-  submit_hook(game.display.data(), &game.soldiers[soldier], game.Record(soldier), SUBMIT_HANDLE, SUBMIT_FIRST.data(),
-              SUBMIT_SECOND.data(), 7.f, 8.f, SUBMIT_FLAG);
+void Submit(uint32_t soldier, const void* object = nullptr) {
+  submit_hook(game.display.data(), ((object != nullptr) ? object : &game.soldiers[soldier]), game.Record(soldier),
+              SUBMIT_HANDLE, SUBMIT_FIRST.data(), SUBMIT_SECOND.data(), 7.f, 8.f, SUBMIT_FLAG);
 }
 
 ATTILA64_GAME_CALL void GameViewDraw(void* /*node*/, void* /*context*/, void* /*view*/) noexcept {
   game_view_draws.fetch_add(1, std::memory_order_relaxed);
 }
-ATTILA64_GAME_CALL uint32_t GameViewKind(void* /*view*/) noexcept { return 21; }
+// The kind of the view drawn now: 21 the main view, 0 a shadow map's.
+uint32_t view_kind = 21;
+ATTILA64_GAME_CALL uint32_t GameViewKind(void* /*view*/) noexcept { return view_kind; }
 std::array<uint8_t, 0x40> scene_node;
 std::array<const void*, VIEW_KIND_SLOT + 1> view_table;
 const void* const* scene_view = view_table.data();
@@ -265,13 +320,42 @@ class ParallelLoop {
 void SubmitIfDrawn(uint32_t soldier) {
   if (DrawnAt(soldier, game.time)) Submit(soldier);
 }
+// The frame's views: two main ones, or with `shadow_first` in every third frame a shadow map's before the main one.
+bool shadow_first = false;
+uint32_t views_before = 0;     // drawn before this frame's views
+uint32_t main_not_first = 0;   // frames whose first view is not the main one
+void DrawViews() {
+  views_before = game_view_draws.load();
+  const bool shadow = shadow_first && game.time % 3u == 0;
+  main_not_first += (shadow ? 1u : 0u);
+  for (const uint32_t kind : {(shadow ? 0u : 21u), 21u}) {
+    view_kind = kind;
+    DrawView();
+  }
+  view_kind = 21;
+}
 // One frame as the game makes it: the loop, the counter raised at the end of the display's draw, then the views.
 void RunFrame(ParallelLoop* loop, uint32_t soldiers = SOLDIERS) {
   loop->Run(soldiers, &SubmitIfDrawn);
   game.SetCounter(game.Counter() + 1);
-  DrawView();
-  DrawView();
+  DrawViews();
   ++game.time;
+}
+
+// The forced poses' soldiers: one forced before the display's loop, one after it, one both; a teleport; a recycled index.
+constexpr uint32_t FORCED_BEFORE = 9001;
+constexpr uint32_t FORCED_AFTER = 9002;
+constexpr uint32_t FORCED_BOTH = 9003;
+constexpr uint32_t TELEPORT = 9004;
+constexpr uint32_t RECYCLED = 9005;
+uint32_t walk_start = 0;
+// They walk 12 frames at 0.05 m a frame, stand 8 and walk back at 0.02 m; the teleport jumps 300 m in its 15th frame.
+std::array<float, 3> Walk(uint32_t soldier, uint32_t time) {
+  const float step = static_cast<float>(time - walk_start);
+  const float way = (step < 12.f) ? 0.05f * step : ((step < 20.f) ? 0.6f : 0.6f - (0.02f * (step - 19.f)));
+  return {100.f + (static_cast<float>(soldier - FORCED_BEFORE) * 2.f) + way
+              + ((soldier == TELEPORT && step >= 15.f) ? 300.f : 0.f),
+          12.f, 50.f};
 }
 
 SoldierKey KeyOfRows(const std::array<float, 12>& rows) {
@@ -302,6 +386,9 @@ struct Seen {
   uint64_t wrong = 0;                       // another soldier or another part
   uint64_t moves = 0, moves_wrong = 0;
   uint64_t known = 0;
+  uint64_t old_form_wrong = 0;  // CONTROL: the movement read from the record
+  uint64_t late_calls = 0;      // hand-overs behind a view's draw of their frame
+  uint64_t shadow_calls = 0;    // hand-overs in a shadow map's view
   uint64_t shifted_right = 0;   // CONTROL: names the next soldier
   uint64_t per_add_wrong = 0;   // CONTROL: the part counted per add is another
   uint64_t old_keys = 0, old_found = 0, old_found_without_stamp = 0;
@@ -313,7 +400,7 @@ struct Seen {
 };
 Seen seen;
 uint32_t soldiers_checked = SOLDIERS;
-bool known_expected = true;  // false: the battle's first frames, where nothing may be known
+bool known_expected = true;  // false: a frame after the plugin's numbers were moved by hand, where nothing is known
 
 void OnSoldierMoves(uint32_t frame, const SoldierKeySlot* keys, uint32_t key_slots, const SoldierMove* moves,
                     uint32_t count) noexcept {
@@ -324,12 +411,15 @@ void OnSoldierMoves(uint32_t frame, const SoldierKeySlot* keys, uint32_t key_slo
   seen.shape_ok = seen.shape_ok && std::has_single_bit(key_slots) && key_slots <= SOLDIER_KEY_SLOTS_MAX
                   && count <= SOLDIER_COUNT_MAX;
   const uint32_t time = game.time;  // raised behind the views
+  seen.late_calls += ((game_view_draws.load() != views_before) ? 1u : 0u);
+  seen.shadow_calls += ((view_kind == 0) ? 1u : 0u);
   seen.last_missing = 0;
   for (uint32_t soldier = 0; soldier < soldiers_checked; ++soldier) {
-    if (!DrawnAt(soldier, time)) continue;
+    const History& drawn = history[soldier];
+    if (drawn.now.time != time) continue;
     seen.shape_ok = seen.shape_ok && soldier < count;
-    const std::array<float, 3> place = PlaceOf(soldier, time);
-    const Instances instances = InstancesOf(soldier, time);
+    const std::array<float, 3>& place = drawn.now.place;
+    const Instances instances = InstancesOf(soldier, place, time);
     for (uint32_t added = 0; added < instances.count; ++added) {
       const Instance& instance = instances.list[added];
       const uint32_t who = SoldierFind(keys, key_slots, frame, KeyOfRows(instance.rows));
@@ -355,15 +445,19 @@ void OnSoldierMoves(uint32_t frame, const SoldierKeySlot* keys, uint32_t key_slo
     seen.last_missing += ((sprite == 0) ? 1u : 0u);
     seen.wrong += ((sprite != 0 && sprite != soldier + 1u) ? 1u : 0u);
 
-    const bool drawn_before = known_expected && time > 0 && DrawnAt(soldier, time - 1);
+    // "Not known" says nothing of `move`.
     SoldierMove expected;
-    if (drawn_before) {
-      const std::array<float, 3> last = PlaceOf(soldier, time - 1);
+    if (known_expected && drawn.before.time == time - 1 && drawn.before.object == drawn.now.object) {
+      const std::array<float, 3>& last = drawn.before.place;
       expected = {.move = {last[0] - place[0], last[1] - place[1], last[2] - place[2]}, .known = 1.f};
       ++seen.known;
     }
+    const auto right = [&expected](const SoldierMove& move) {
+      return (expected.known == 0.f) ? move.known == 0.f : std::memcmp(&expected, &move, sizeof(expected)) == 0;
+    };
     ++seen.moves;
-    seen.moves_wrong += ((std::memcmp(&expected, &moves[soldier], sizeof(expected)) != 0) ? 1u : 0u);
+    seen.moves_wrong += (right(moves[soldier]) ? 0u : 1u);
+    seen.old_form_wrong += (right(old_moves[frame % soldier_id::TABLES][soldier]) ? 0u : 1u);
 
     // CONTROL: the places of three frames ago, whose slots this table held.
     if (time >= 3 && known_expected && DrawnAt(soldier, time - 3) && PlaceOf(soldier, time - 3) != place) {
@@ -378,27 +472,17 @@ constexpr Callbacks CALLBACKS_V4 = {.soldier_moves = &OnSoldierMoves};
 
 void PrintSeen(const char* name) {
   std::printf("  %s: %llu hand-overs; models %llu of %llu found, sprites %llu of %llu, %llu wrong; moves %llu (%llu known), "
-              "%llu wrong\n",
+              "%llu wrong (control: from the record %llu wrong)\n",
               name, seen.calls, seen.models_found, seen.models, seen.sprites_found, seen.sprites, seen.wrong, seen.moves,
-              seen.known, seen.moves_wrong);
+              seen.known, seen.moves_wrong, seen.old_form_wrong);
 }
 // The bars of a run.
 bool BarsHold() {
   return seen.calls != 0 && seen.wrong == 0 && seen.moves != 0 && seen.moves_wrong == 0 && seen.shape_ok
-         && seen.numbers_rise && seen.zero_stamps == 0 && seen.models_found * 1000 >= seen.models * 999
-         && seen.sprites_found * 1000 >= seen.sprites * 999;
+         && seen.numbers_rise && seen.zero_stamps == 0 && seen.late_calls == 0
+         && seen.models_found * 1000 >= seen.models * 999 && seen.sprites_found * 1000 >= seen.sprites * 999;
 }
 
-// The plugin's table memory, as main.cpp commits it.
-void CommitTables() {
-  auto* memory = static_cast<uint8_t*>(
-      VirtualAlloc(nullptr, soldier_id::TABLES * soldier_id::TABLE_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-  for (soldier_id::Table& table : soldier_id::state.tables) {
-    table.slots = reinterpret_cast<soldier_id::KeySlot*>(memory);
-    table.moves = reinterpret_cast<SoldierMove*>(memory + (size_t{SOLDIER_KEY_SLOTS_MAX} * sizeof(soldier_id::KeySlot)));
-    memory += soldier_id::TABLE_BYTES;
-  }
-}
 // Every byte of the game's memory the hooks see.
 std::vector<uint8_t> GameMemory() {
   std::vector<uint8_t> bytes = game.display;
@@ -582,7 +666,7 @@ void RunBench() {
     const SkinnedAddFn add = (hooked ? reinterpret_cast<SkinnedAddFn>(&SkinnedAddEntry) : &GameAdd);
     for (uint32_t added = 0; added < bench_adds; ++added) {
       add(&meshes[added % meshes.size()], handle_bytes.data(), handle_bytes.data() + 1, handle_bytes.data() + 2, rows.data(),
-          clip_bytes.data(), ADD_PARAMS);
+          clip_bytes.data(), ADD_PARAMS, ADD_FLAG);
     }
   };
   const auto submit = static_cast<SoldierSubmitFn>(empty_submit);
@@ -626,6 +710,7 @@ int wmain(int argc, wchar_t** argv) {
   originals[LABEL_SKINNED_ADD_ENTRY] = reinterpret_cast<void*>(&GameAdd);
   originals[LABEL_VIEW_DRAW_ENTRY] = reinterpret_cast<void*>(&GameViewDraw);
   view_table[VIEW_KIND_SLOT] = reinterpret_cast<const void*>(&GameViewKind);
+  for (std::vector<SoldierMove>& moves : old_moves) moves.resize(SOLDIERS);
   const bool keep_log = (argc > 1 && std::wstring_view(argv[1]) == L"-log");
 
   // The hash against its reference (MurmurHash3_x86_128 written from its source in another language, checked there with
@@ -650,7 +735,11 @@ int wmain(int argc, wchar_t** argv) {
     static_assert(soldier_id::Unpack(soldier_id::Pack({.number = 0xfffffffe, .tag = soldier_id::TAG_MASK, .slots = 1u << 19})).slots
                       == 1u << 19
                   && soldier_id::Unpack(soldier_id::Pack({.number = 7, .tag = soldier_id::TAG_MASK, .slots = 4096})).tag
-                         == soldier_id::TAG_MASK);
+                         == soldier_id::TAG_MASK
+                  && soldier_id::Unpack(soldier_id::Pack({.number = 7, .tag = 1, .slots = 1u << 19, .gap = true})).gap
+                  && soldier_id::Unpack(soldier_id::Pack({.number = 7, .tag = 1, .slots = 1u << 19, .gap = true})).slots
+                         == 1u << 19
+                  && !soldier_id::Unpack(soldier_id::Pack({.number = 7, .tag = soldier_id::TAG_MASK, .slots = 1u << 19})).gap);
     Expect(ROW_SOLDIER_ID == 24 && ROW_COUNT == 25 && std::wstring_view(ROW_INI_KEYS[ROW_SOLDIER_ID]) == L"SoldierId"
                && (ROWS_OFF_BY_DEFAULT & RowBit(ROW_SOLDIER_ID)) != 0 && SITES[LABEL_SOLDIER_SUBMIT_ENTRY].address == 0xa56ad0
                && SITES[LABEL_SKINNED_ADD_ENTRY].address == 0x34185f0
@@ -663,7 +752,9 @@ int wmain(int argc, wchar_t** argv) {
   game.SetCounter(5);
   Submit(7);
   DrawView();
-  CommitTables();
+  // The plugin's memory, as main.cpp commits it.
+  soldier_id::UseMemory(static_cast<uint8_t*>(
+      VirtualAlloc(nullptr, soldier_id::MEMORY_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)));
   Submit(107);
   DrawView();
   Expect(arguments_ok.load() && game_submits.load() == 2 && game_adds.load() != 0 && game_view_draws.load() == 2
@@ -680,9 +771,10 @@ int wmain(int argc, wchar_t** argv) {
   // The hooks change no byte of the game's memory: a frame with them leaves what a frame without them leaves.
   ParallelLoop loop;
   const auto fresh_battle = [] {
-    std::ranges::fill(game.records, uint8_t{0});
+    for (uint32_t index = 0; index < SOLDIERS; ++index) game.Construct(index);
     game.SetCounter(0);
     game.time = 0;
+    history.assign(SOLDIERS, {});
     seen = {};
   };
   fresh_battle();
@@ -692,20 +784,21 @@ int wmain(int argc, wchar_t** argv) {
   block.callbacks.store(&CALLBACKS_V4);
   block.hooks_wanted.store(RowBit(ROW_SOLDIER_ID));
   fresh_battle();
-  known_expected = false;
   RunFrame(&loop);
   const uint64_t first_frame_calls = seen.calls;
   RunFrame(&loop);
   Expect(GameMemory() == memory_without && arguments_ok.load(),
          "the hooks change no byte of the display or its records, and pass every argument on");
   PrintSeen("a battle's first two frames");
-  Expect(first_frame_calls == 0 && seen.calls == 1 && seen.wrong == 0 && seen.moves != 0 && seen.moves_wrong == 0,
-         "a battle's first frame is kept back; in its second no movement is known (a record not drawn yet reads as drawn "
-         "in frame 0)");
+  Expect(first_frame_calls == 0 && seen.calls == 1 && seen.wrong == 0 && seen.known * 10 > seen.moves * 9
+             && seen.moves_wrong == 0 && seen.old_form_wrong >= seen.known,
+         "a battle's first frame is kept back; in its second each soldier drawn in the first has its movement (the "
+         "records start as the game's constructor leaves them); control: the form from the record knows none of them");
 
-  // T-ID's part without a game: 600 frames.
-  known_expected = true;
+  // T-ID's part without a game: 600 frames, with a shadow map's view first in every third.
   seen = {.last_frame = seen.last_frame};
+  shadow_first = true;
+  main_not_first = 0;
   soldier_id::Totals totals;
   uint64_t dropped = 0;
   uint64_t missing = 0;
@@ -718,6 +811,7 @@ int wmain(int argc, wchar_t** argv) {
     missing += seen.last_missing;
     most_slots = std::max(most_slots, last.slots);
   }
+  shadow_first = false;
   PrintSeen("600 frames");
   std::printf("  %u keys in the last frame, %u slots; %llu keys without a slot in 600 frames, %llu not found\n", totals.keys,
               most_slots, dropped, missing);
@@ -725,6 +819,12 @@ int wmain(int argc, wchar_t** argv) {
          "600 frames of 10,000 soldiers on 16 threads: every key found is its own soldier's and part's, every movement "
          "the last place minus this one, at least 99.9 % of the keys found");
   Expect(dropped == missing, "the keys not found are the ones counted");
+  std::printf("  views: %llu hand-overs in a shadow map's view of %u frames that drew one first, %llu behind a view's "
+              "draw; control: waiting for the main view comes behind a view's draw in %u frames\n",
+              seen.shadow_calls, main_not_first, seen.late_calls, main_not_first);
+  Expect(main_not_first >= FRAMES / 4 && seen.shadow_calls == main_not_first && seen.late_calls == 0,
+         "a frame whose first view is a shadow map's: the hand-over comes before that view's draw; control: waiting for "
+         "the main view would come behind it");
   Expect(arguments_ok.load(), "every argument passed on");
   const uint64_t found = seen.models_found;
   std::printf("  controls: the index shifted by one %llu of %llu right; the part per add wrong %llu times; keys of three "
@@ -742,7 +842,11 @@ int wmain(int argc, wchar_t** argv) {
     soldier_id::state.frame.store(soldier_id::Pack(last));
     soldier_id::state.handed.store(last.number);
     seen = {.last_frame = last.number};
-    for (uint32_t frame = 0; frame < 9; ++frame) RunFrame(&loop);
+    // Its first frame knows nobody's last frame: the plugin's numbers were moved by hand.
+    for (uint32_t frame = 0; frame < 9; ++frame) {
+      known_expected = (frame != 0);
+      RunFrame(&loop);
+    }
     PrintSeen("over the stamp's wrap");
     Expect(seen.calls == 9 && BarsHold() && seen.last_frame == 65541, "the stamp's wrap: 9 frames over it as any other");
     std::vector<soldier_id::KeySlot> slots(soldier_id::SLOTS_MIN);
@@ -802,21 +906,28 @@ int wmain(int argc, wchar_t** argv) {
   soldiers_checked = 100;
   for (uint32_t frame = 0; frame < 3; ++frame) RunFrame(&loop, 100);
   soldiers_checked = SOLDIERS;
-  // Soldiers drawn again after three frames: their movement is not known; the bars' count is for drawn neighbours.
-  known_expected = false;
+  // Soldiers drawn again after three frames: their movement is not known. The true count of known ones: the first 100
+  // drawn in this frame and the one before.
   const uint64_t moves_wrong_before = seen.moves_wrong;
+  const uint64_t known_before = seen.known;
+  uint64_t burst_known_true = 0;
+  for (uint32_t soldier = 0; soldier < 100; ++soldier) {
+    burst_known_true += ((DrawnAt(soldier, game.time) && DrawnAt(soldier, game.time - 1)) ? 1u : 0u);
+  }
   RunFrame(&loop);
   const soldier_id::Frame burst = soldier_id::Unpack(soldier_id::state.frame.load());
   const uint32_t burst_dropped = soldier_id::TotalsOf(soldier_id::state.tables[burst.number % soldier_id::TABLES]).dropped;
   const uint32_t burst_missing = seen.last_missing;
   const uint64_t burst_moves_wrong = seen.moves_wrong - moves_wrong_before;
-  known_expected = true;
+  const uint64_t burst_known = seen.known - known_before;
   RunFrame(&loop);
-  std::printf("  from 100 soldiers to 10,000: %u keys without a slot in the first frame (%u not found), %u in the next\n",
-              burst_dropped, burst_missing, seen.last_missing);
+  std::printf("  from 100 soldiers to 10,000: %u keys without a slot in the first frame (%u not found), %u in the next; "
+              "%llu movements known (true count %llu), %llu wrong\n",
+              burst_dropped, burst_missing, seen.last_missing, burst_known, burst_known_true, burst_moves_wrong);
   Expect(burst.slots == soldier_id::SLOTS_MIN && burst_dropped != 0 && burst_dropped == burst_missing && seen.wrong == 0
-             && burst_moves_wrong <= 100 && seen.last_missing <= 20,
-         "a sudden crowd: the keys without a slot are counted and not found, none is wrong, the next frame has room");
+             && burst_moves_wrong == 0 && burst_known == burst_known_true && seen.last_missing <= 20,
+         "a sudden crowd: the keys without a slot are counted and not found, none is wrong, every movement right, the "
+         "next frame has room");
 
   // A soldier submitted twice in a frame keeps its movement; a submit inside a submit leaves the outer soldier current.
   {
@@ -839,8 +950,8 @@ int wmain(int argc, wchar_t** argv) {
     });
     const soldier_id::Frame last = soldier_id::Unpack(soldier_id::state.frame.load());
     const SoldierMove twice = soldier_id::state.tables[last.number % soldier_id::TABLES].moves[chariot];
-    const std::array<float, 3> from = PlaceOf(chariot, game.time - 2);
-    const std::array<float, 3> to = PlaceOf(chariot, game.time - 1);
+    const std::array<float, 3> from = history[chariot].before.place;
+    const std::array<float, 3> to = history[chariot].now.place;
     Expect(twice.known == 1.f && twice.move[0] == from[0] - to[0] && twice.move[2] == from[2] - to[2] && twice.move[0] != 0.f,
            "a soldier submitted twice in a frame keeps the first submit's movement");
     single_frame([&] {
@@ -857,7 +968,7 @@ int wmain(int argc, wchar_t** argv) {
         soldier_id::state.tables[nested_frame.number % soldier_id::TABLES].slots);
     bool right = soldier_id::open_submit == nullptr;
     for (const uint32_t soldier : {chariot, other}) {
-      const Instances instances = InstancesOf(soldier, game.time - 1);
+      const Instances instances = InstancesOf(soldier, history[soldier].now.place, game.time - 1);
       for (uint32_t added = 0; added < instances.count; ++added) {
         right = right
                 && SoldierFind(keys, nested_frame.slots, nested_frame.number, KeyOfRows(instances.list[added].rows))
@@ -865,6 +976,97 @@ int wmain(int argc, wchar_t** argv) {
       }
     }
     Expect(right, "a submit inside a submit: each instance is its own soldier's, the outer one's later adds too");
+  }
+
+  // The game's forced pose, the record's second writer (the followed soldier's camera, a siege engine's ropes and crew,
+  // a boarding's grapples): the counter its next submit sees and the place, written before the display's loop, after it,
+  // or both, from the soldiers' 8th frame on. The submit then leaves the record as it is and draws the soldier there.
+  // Beside them a teleport (a true movement) and a recycled index (another object at a record made anew).
+  {
+    static uint32_t recycled_object = RECYCLED;
+    walk_start = game.time;
+    pose = [](uint32_t soldier, uint32_t time) {
+      return ((soldier >= FORCED_BEFORE && soldier <= RECYCLED) ? Walk(soldier, time) : PlaceOf(soldier, time));
+    };
+    seen = {.last_frame = seen.last_frame};
+    SoldierMove teleport_move;
+    SoldierMove recycled_first;
+    SoldierMove recycled_next;
+    for (uint32_t step = 0; step < 30; ++step) {
+      const uint32_t time = game.time;
+      if (step >= 8) {
+        game.ForcePose(FORCED_BEFORE, Walk(FORCED_BEFORE, time));
+        game.ForcePose(FORCED_BOTH, Walk(FORCED_BOTH, time));
+      }
+      if (step == 20) game.Construct(RECYCLED);
+      for (uint32_t soldier = FORCED_BEFORE; soldier <= RECYCLED; ++soldier) {
+        Submit(soldier, ((soldier == RECYCLED && step >= 20) ? &recycled_object : nullptr));
+      }
+      game.SetCounter(game.Counter() + 1);
+      if (step >= 7) {
+        game.ForcePose(FORCED_AFTER, Walk(FORCED_AFTER, time));
+        std::array<float, 3> place = Walk(FORCED_BOTH, time);
+        place[2] += 0.5f;
+        game.ForcePose(FORCED_BOTH, place);
+      }
+      DrawViews();
+      const soldier_id::Frame frame = soldier_id::Unpack(soldier_id::state.frame.load());
+      const SoldierMove* moves = soldier_id::state.tables[frame.number % soldier_id::TABLES].moves;
+      teleport_move = ((step == 15) ? moves[TELEPORT] : teleport_move);
+      recycled_first = ((step == 20) ? moves[RECYCLED] : recycled_first);
+      recycled_next = ((step == 21) ? moves[RECYCLED] : recycled_next);
+      ++game.time;
+    }
+    pose = &PlaceOf;
+    PrintSeen("forced poses, a teleport, a recycled index");
+    std::printf("  the teleport's movement %.3f (known %.0f); the recycled index known %.0f, then %.0f\n",
+                teleport_move.move[0], teleport_move.known, recycled_first.known, recycled_next.known);
+    Expect(seen.calls == 30 && BarsHold() && seen.moves == 150 && seen.known == 144,
+           "forced poses before the loop, after it and both, as the soldier walks, stands and walks back: every movement "
+           "the place drawn before minus the place drawn now");
+    Expect(teleport_move.known == 1.f && teleport_move.move[0] == Walk(TELEPORT, walk_start + 14)[0] - Walk(TELEPORT, walk_start + 15)[0]
+               && teleport_move.move[0] == -300.f && recycled_first.known == 0.f && recycled_next.known == 1.f,
+           "a teleport is its true movement; a recycled index is not known in its object's first frame, known after");
+    Expect(seen.old_form_wrong >= 20, "control: the movement read from the record is wrong for the forced poses");
+  }
+
+  // A submit behind its frame's hand-over: its keys go into the table already handed over, and while it runs its entry
+  // reads "not known" (it held a movement of three frames before); the frame after knows its movement.
+  {
+    for (uint32_t frame = 0; frame < 4; ++frame) RunFrame(&loop);
+    static uint32_t late = 0;
+    for (late = 0; late < SOLDIERS; ++late) {
+      bool every = InstancesOf(late, PlaceOf(late, game.time), game.time).count != 0;
+      for (uint32_t back = 0; back <= 4; ++back) every = every && DrawnAt(late, game.time - back);
+      if (every) break;
+    }
+    seen = {.last_frame = seen.last_frame};
+    loop.Run(SOLDIERS, [](uint32_t soldier) {
+      if (soldier != late) SubmitIfDrawn(soldier);
+    });
+    DrawViews();
+    const soldier_id::Frame frame = soldier_id::Unpack(soldier_id::state.frame.load());
+    const SoldierMove stale = soldier_id::state.tables[frame.number % soldier_id::TABLES].moves[late];
+    static uint32_t who_inside = 0;
+    static float known_inside = -1.f;
+    after_first_add = [](uint32_t soldier) {
+      const soldier_id::Submit& submit = *soldier_id::open_submit;
+      who_inside = SoldierFind(reinterpret_cast<const SoldierKeySlot*>(submit.table->slots), submit.frame.slots,
+                               submit.frame.number,
+                               KeyOfRows(InstancesOf(soldier, history[soldier].now.place, game.time).list[0].rows));
+      known_inside = submit.table->moves[soldier].known;
+    };
+    Submit(late);
+    after_first_add = nullptr;
+    const uint64_t calls_in_frame = seen.calls;
+    game.SetCounter(game.Counter() + 1);
+    ++game.time;
+    RunFrame(&loop);
+    PrintSeen("a submit behind its frame's hand-over, and the frame after");
+    Expect(late < SOLDIERS && stale.known == 1.f && who_inside == late + 1u && known_inside == 0.f && calls_in_frame == 1
+               && seen.calls == 2 && BarsHold() && history[late].before.time == game.time - 2,
+           "a submit behind its frame's hand-over: its key in, its entry not known while it runs (control: three frames "
+           "old and known before), its movement right in the frame after");
   }
 
   // A record that is no entry of the display's array, and one past the most soldiers: passed on, no identity.

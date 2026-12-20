@@ -2082,18 +2082,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // out for the add-on. Then its test arm, with room for its log (403 MB, touched only as rows come).
   if ((block.rows_applied & RowBit(ROW_SOLDIER_ID)) != 0) {
     auto* memory = static_cast<uint8_t*>(
-        VirtualAlloc(nullptr, soldier_id::TABLES * soldier_id::TABLE_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        VirtualAlloc(nullptr, soldier_id::MEMORY_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
     if (memory == nullptr) {
       block.rows_applied &= ~RowBit(ROW_SOLDIER_ID);
       block.rows_refused |= RowBit(ROW_SOLDIER_ID);
       loader->log("renodx_attila64: soldier id: no memory for its tables, its hooks pass every call on");
     } else {
-      for (soldier_id::Table& table : soldier_id::state.tables) {
-        table.slots = reinterpret_cast<soldier_id::KeySlot*>(memory);
-        table.moves =
-            reinterpret_cast<SoldierMove*>(memory + (size_t{SOLDIER_KEY_SLOTS_MAX} * sizeof(soldier_id::KeySlot)));
-        memory += soldier_id::TABLE_BYTES;
-      }
+      soldier_id::UseMemory(memory);
       if (const int first_frame = ini_int(INI_SOLDIER_ID_LOG, 0); first_frame > 0) {
         static_assert(soldier_id::LOG_PATH_CAPACITY == PATH_CAPACITY);
         soldier_id::log.first_frame = static_cast<uint32_t>(first_frame);

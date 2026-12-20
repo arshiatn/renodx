@@ -9,7 +9,8 @@
 //
 // The hash is MurmurHash3_x86_128 (Austin Appleby, public domain: github.com/aappleby/smhasher, MurmurHash3.cpp) of
 // exactly 48 bytes with seed 0: 12 floats are its three whole blocks, so it has no tail, and it needs 32-bit
-// multiplies only. 48 of its 128 bits are the key.
+// multiplies only [OURS: no SDK hashes world rows; a published 128-bit hash a 4.0 shader can run]. 48 of its 128 bits
+// are the key [OURS: two words of a 16-byte slot; about 5e-7 wrong matches a frame at 16,700 keys].
 
 #ifndef TWATTILA_ATTILA64_PLUGIN_SOLDIER_KEY_H_
 #define TWATTILA_ATTILA64_PLUGIN_SOLDIER_KEY_H_
@@ -29,10 +30,10 @@ namespace twattila::attila64_plugin {
 #define SOLDIER_KEY_TABLE StructuredBuffer<SoldierKeySlot>
 #endif
 
-// Slots looked at for one key, on both sides: the k-th is k * (k + 1) / 2 behind the first (triangular numbers reach
-// every slot of a table whose size is a power of two and cluster less than the next slot each time).
+// Slots looked at for one key, on both sides: the k-th is k * (k + 1) / 2 behind the first [OURS: triangular numbers
+// reach every slot of a table whose size is a power of two and cluster less than the next slot each time].
 SOLDIER_KEY_CONSTANT SOLDIER_KEY_PROBES = 16u;
-// `who`: the soldier's index + 1 in the low bits, the part above them.
+// `who`: the soldier's index + 1 in the low bits, the part above them [OURS: one word for both, so a slot is 16 bytes].
 SOLDIER_KEY_CONSTANT SOLDIER_INDEX_BITS = 20u;
 // The third word of a sprite's key, whose first two are its place's x and z: no world row holds it (a quiet NaN).
 SOLDIER_KEY_CONSTANT SOLDIER_SPRITE_WORD = 0x7fd0501du;
@@ -44,7 +45,8 @@ struct SoldierKey {
 
 // One slot of the table, 16 bytes. It belongs to the frame named twice: by the low 16 bits of its number (never 0, so a
 // slot nothing was written to is empty) beside the key, where the slot is taken, and by the whole number beside `who`.
-// A slot of another frame is empty; one taken but not filled yet, or of a frame 65,536 before, fails the second test.
+// A slot of another frame is empty; one taken but not filled yet, or of a frame 65,536 before, fails the second test
+// [OURS: the tables are never cleared, and a writer owns a slot by one compare and swap of its first 8 bytes].
 struct SoldierKeySlot {
   uint32_t key_low;
   uint32_t key_high_frame;  // the key's high 16 bits, the frame's low 16 above them

@@ -21,19 +21,21 @@
 
 // ROW_SOLDIER_ID (d_motion.md 3.2): which soldier a drawn instance is, for the add-on's motion vectors. One game
 // function submits one soldier's drawing (its sprite or its models); its one caller is the body of a parallel loop over
-// the soldiers, on the game's worker threads. While it runs for a soldier, that thread's adds of skinned instances are
-// the soldier's, so hooks.hpp's two hooks write: the key of each instance's world rows -> the soldier, the key of its
-// sprite's place -> the soldier, and how far its place moved since the frame before. The table of a finished frame goes
-// to the add-on before the frame's first view of models is drawn (hooks.hpp HandOverSoldiers).
+// the soldiers, on the game's worker threads. While it runs for a soldier, that thread's adds of instances are the
+// soldier's, so hooks.hpp's hooks write: the key of each instance's world rows -> the soldier, the key of its sprite's
+// place -> the soldier, and how far it moved since the frame before. The table of a finished frame goes to the add-on
+// before the frame's first view of models is drawn (hooks.hpp HandOverSoldiers).
 //
 // The hooks run on many threads at once: no lock, no allocation, nothing that throws. Game memory is read only.
 namespace twattila::attila64_plugin::soldier_id {
 
 // The game's data the submit's hook reads (d_motion.md 7, F1-F4). The soldiers' display: its frame counter (0 in a new
 // battle, raised at the end of each of its draws) and the address of its array of records, one for each soldier of the
-// battle, allocated once and never moved. A record: the display's counter when the soldier was last drawn, and the
-// place it was drawn at (3 floats); both are written before the submit can leave early, unless the soldier was already
-// drawn in this frame.
+// battle, allocated once and never moved. A record: the display's counter when the soldier was last posed, and the
+// place it was posed at (3 floats). Two writers: the submit's own pose, before it can leave early, unless the soldier
+// was posed in this frame already; and the game's forced pose (the followed soldier's camera, a siege engine's ropes and
+// crew, a boarding's grapples), which writes both with the counter of the display's NEXT draw, before or after this one.
+// So the record's last place is not the place last drawn: the plugin keeps that one itself (LastPlace).
 inline constexpr size_t DISPLAY_FRAME = 0x78;
 inline constexpr size_t DISPLAY_RECORDS = 0x448;
 inline constexpr size_t RECORD_BYTES = 288;
@@ -50,7 +52,8 @@ static_assert(sizeof(KeySlot) == sizeof(SoldierKeySlot) && std::atomic<uint64_t>
               && std::endian::native == std::endian::little && offsetof(SoldierKeySlot, key_high_frame) == 4
               && offsetof(KeySlot, value) == offsetof(SoldierKeySlot, who) && offsetof(SoldierKeySlot, frame) == 12);
 
-// A frame's counts, on a cache line for each thread (two threads may share one: atomic adds).
+// A frame's counts, on a cache line for each thread (two threads may share one: atomic adds) [OURS: not a shared
+// counter, so the threads do not wait for one line].
 struct alignas(64) Shard {
   std::atomic<uint32_t> keys = 0;     // different keys of one submit each, with or without a slot
   std::atomic<uint32_t> dropped = 0;  // keys and instances without a slot
@@ -66,8 +69,20 @@ struct Table {
 inline constexpr size_t TABLES = 3;
 inline constexpr size_t TABLE_BYTES =
     (size_t{SOLDIER_KEY_SLOTS_MAX} * sizeof(KeySlot)) + (size_t{SOLDIER_COUNT_MAX} * sizeof(SoldierMove));
-// The smallest table, 64 KiB: a few soldiers more than in the frame before still find a slot.
+// [OURS: the smallest table, 64 KiB, so that a few soldiers more than in the frame before still find a slot.]
 inline constexpr uint32_t SLOTS_MIN = 1u << 12;
+
+// Each index's place as the plugin last saw it drawn, after the game's submit: the transform last drawn, kept for each
+// object (NVIDIA's motion vectors take the past transform kept with the instance; DLSS Programming Guide 3.6.1). A
+// movement is known only from this one, never from the game's record.
+struct LastPlace {
+  std::array<float, 3> place;
+  uint32_t number;      // the plugin's number of the frame it was drawn in; 0: never
+  const void* soldier;  // the game's object it was drawn for
+};
+inline constexpr size_t LAST_BYTES = size_t{SOLDIER_COUNT_MAX} * sizeof(LastPlace);
+// What main.cpp commits for the row: the three tables, then the last places.
+inline constexpr size_t MEMORY_BYTES = (TABLES * TABLE_BYTES) + LAST_BYTES;
 
 // The frame the submits write now. Its number is the plugin's own [OURS: the design stamps the display's counter; that
 // one starts at 0 again in every battle, so a slot of the battle before could match]. It goes up by one with each new
@@ -77,20 +92,28 @@ struct Frame {
   uint32_t number = 0;  // 0: none yet
   uint32_t tag = 0;     // which display and which of its frames (DisplayTag)
   uint32_t slots = 0;   // of its table, a power of two
+  // The frame does not follow the one before on its display (the row just came to work, a new battle, two displays in
+  // turn): the hooks may have begun in the middle of it, and the frame before is not this one's last frame. It is not
+  // handed over and knows no movement [OURS: the design does not name the case; a frame of step c instead of a guess].
+  bool gap = false;
 };
-inline constexpr uint32_t TAG_BITS = 27;
+inline constexpr uint32_t TAG_BITS = 26;
 inline constexpr uint32_t TAG_MASK = (1u << TAG_BITS) - 1u;
+inline constexpr uint32_t GAP_SHIFT = 32 + TAG_BITS;
+inline constexpr uint32_t SLOTS_SHIFT = GAP_SHIFT + 1;
 
 constexpr uint64_t Pack(const Frame& frame) noexcept {
-  return frame.number | (uint64_t{frame.tag} << 32)
-         | (uint64_t{static_cast<uint32_t>(std::countr_zero(frame.slots))} << (32 + TAG_BITS));
+  return frame.number | (uint64_t{frame.tag} << 32) | (uint64_t{frame.gap ? 1u : 0u} << GAP_SHIFT)
+         | (uint64_t{static_cast<uint32_t>(std::countr_zero(frame.slots))} << SLOTS_SHIFT);
 }
 constexpr Frame Unpack(uint64_t packed) noexcept {
   if (packed == 0) return {};
   return {.number = static_cast<uint32_t>(packed),
           .tag = static_cast<uint32_t>(packed >> 32) & TAG_MASK,
-          .slots = 1u << static_cast<uint32_t>(packed >> (32 + TAG_BITS))};
+          .slots = 1u << static_cast<uint32_t>(packed >> SLOTS_SHIFT),
+          .gap = ((packed >> GAP_SHIFT) & 1u) != 0};
 }
+static_assert(SLOTS_SHIFT + 5 <= 64 && std::bit_width(SOLDIER_KEY_SLOTS_MAX) <= 32, "the slots' log2 fits in 5 bits");
 // Consecutive frames of one display have consecutive tags; another display's lie elsewhere.
 inline uint32_t DisplayTag(const void* display, uint32_t display_frame) noexcept {
   return (display_frame + SoldierKeyMix(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(display) >> 4))) & TAG_MASK;
@@ -104,22 +127,33 @@ constexpr uint32_t SlotsFor(uint32_t keys) noexcept {
   return std::clamp(std::bit_ceil((std::min(keys, SOLDIER_KEY_SLOTS_MAX) * 2u) + 1u), SLOTS_MIN, SOLDIER_KEY_SLOTS_MAX);
 }
 
-// `tables` is final at init (main.cpp, with the row in): without its memory the hooks only pass their calls on.
+// `tables` and `last` are final at init (main.cpp, with the row in; UseMemory): without them the hooks only pass their
+// calls on.
 struct State {
   std::atomic<uint64_t> frame = 0;  // Pack(Frame)
-  // The number of the last frame taken for the hand-over, and of the last frame that did not follow the one before on
-  // its display. That one is kept back: the hooks may have begun in the middle of it, with soldiers already drawn whose
-  // moves nobody wrote. Two displays in turn are kept back too.
-  std::atomic<uint32_t> handed = 0;
-  std::atomic<uint32_t> after_gap = 0;
+  std::atomic<uint32_t> handed = 0;  // the number of the last frame taken for the hand-over
   std::atomic<const uint8_t*> display = nullptr;  // the frame's, for the log
   std::array<Table, TABLES> tables = {};
+  LastPlace* last = nullptr;  // SOLDIER_COUNT_MAX of them
+  // The rigid parts' two sites are in (main.cpp): a refused one leaves its stub in, and its handler then does nothing.
+  bool rigid_parts = false;
 };
 static State state;
+
+// The tables and the last places in `memory` (MEMORY_BYTES, zeroed), in main.cpp's layout.
+inline void UseMemory(uint8_t* memory) noexcept {
+  for (Table& table : state.tables) {
+    table.slots = reinterpret_cast<KeySlot*>(memory);
+    table.moves = reinterpret_cast<SoldierMove*>(memory + (size_t{SOLDIER_KEY_SLOTS_MAX} * sizeof(KeySlot)));
+    memory += TABLE_BYTES;
+  }
+  state.last = reinterpret_cast<LastPlace*>(memory);
+}
 
 // The row's test arm (plugin_block.h INI_SOLDIER_ID_LOG). `rows`, `first_frame` and `path` are final at init (rows
 // null: the arm is off). A hook takes a place between raising and lowering `appenders`; the hand-over that ends the log
 // raises `closed`, waits until `appenders` reads 0 and writes the file (seq_cst on both sides, as CallbackScope's).
+// [OURS: the arm works without the add-on, so T-ID needs only the plugin.]
 inline constexpr size_t LOG_ROWS = size_t{1} << 23;  // 403 MB, touched only as rows come: 600 frames of 13,980 soldiers
 inline constexpr size_t LOG_PATH_CAPACITY = 1024;
 struct Log {
@@ -143,13 +177,6 @@ inline void LogRow(const SoldierLogRow& row) noexcept {
   log.appenders.fetch_sub(1);
 }
 
-// Whether the hooks do anything: the add-on wants the row, or the log still takes rows.
-inline bool Working(uint32_t hooks_wanted) noexcept {
-  return state.tables[0].slots != nullptr
-         && ((hooks_wanted & RowBit(ROW_SOLDIER_ID)) != 0
-             || (log.rows != nullptr && !log.closed.load(std::memory_order_relaxed)));
-}
-
 struct Totals {
   uint32_t keys = 0;
   uint32_t dropped = 0;
@@ -163,33 +190,6 @@ inline Totals TotalsOf(const Table& table) noexcept {
     totals.index_end = std::max(totals.index_end, shard.index_end.load(std::memory_order_relaxed));
   }
   return totals;
-}
-
-// The frame of a submit of `display` at its counter's value: the one being written, or the next, begun here.
-inline Frame FrameOf(const uint8_t* display, uint32_t display_frame) noexcept {
-  const uint32_t tag = DisplayTag(display, display_frame);
-  uint64_t packed = state.frame.load(std::memory_order_acquire);
-  for (;;) {
-    const Frame now = Unpack(packed);
-    if (now.number != 0 && now.tag == tag) return now;
-    const Frame next = {.number = NextNumber(now.number),
-                        .tag = tag,
-                        .slots = SlotsFor(TotalsOf(state.tables[now.number % TABLES]).keys)};
-    if (!state.frame.compare_exchange_weak(packed, Pack(next), std::memory_order_acq_rel, std::memory_order_acquire)) {
-      continue;
-    }
-    if (now.number == 0 || tag != ((now.tag + 1u) & TAG_MASK)) {
-      state.after_gap.store(next.number, std::memory_order_relaxed);
-    }
-    state.display.store(display, std::memory_order_relaxed);
-    // The counts of the frame after this one: its table was last written two frames ago and read before this one began.
-    for (Shard& shard : state.tables[NextNumber(next.number) % TABLES].shards) {
-      shard.keys.store(0, std::memory_order_relaxed);
-      shard.dropped.store(0, std::memory_order_relaxed);
-      shard.index_end.store(0, std::memory_order_relaxed);
-    }
-    return next;
-  }
 }
 
 // `key` -> `who` in the frame's table. The first insert of a key wins: one already there is left. False: the key has no
@@ -214,7 +214,8 @@ inline bool Insert(Table* table, const Frame& frame, SoldierKey key, uint32_t wh
 }
 
 // One soldier's submit, on the stack of its hook. `row_sets`: the different world rows added so far for each mesh; a
-// soldier of more instances than fit keeps the first ones' identity, the others are counted.
+// soldier of more instances than fit keeps the first ones' identity, the others are counted [OURS: 64, more than the
+// census' most parts of one soldier (a chariot's 12); a fixed array, since the hooks may not allocate].
 inline constexpr size_t ROW_SETS_MAX = 64;
 struct RowSet {
   const void* mesh;
@@ -226,19 +227,20 @@ struct Submit {
   const uint8_t* record;
   const void* soldier;
   uint32_t display_frame;
-  uint32_t drawn_frame;  // the record's, before the call
+  uint32_t drawn_frame;  // the record's, before the call (for the log)
   uint32_t index;
   uint32_t keys;
   uint32_t dropped;
   uint32_t row_set_count;
-  std::array<float, 3> place;                 // the record's, before the call
+  std::array<float, 3> place;                 // the record's, before the call (for the log)
   std::array<RowSet, ROW_SETS_MAX> row_sets;  // the first row_set_count; the rest is never set
 };
 // The submit open on this thread.
 static thread_local Submit* open_submit = nullptr;
 
-// Reads what the game's submit is about to overwrite. False: the record is no entry of the display's array, or lies past
-// SOLDIER_COUNT_MAX; the soldier then has no identity.
+// Reads what the game's submit is about to overwrite, and finds the frame of a submit of `display` at its counter's
+// value: the one being written, or the next, begun here. False: the record is no entry of the display's array, or lies
+// past SOLDIER_COUNT_MAX; the soldier then has no identity.
 inline bool Begin(const uint8_t* display, const void* soldier, const uint8_t* record, Submit* submit) noexcept {
   uintptr_t records = 0;
   std::memcpy(&records, display + DISPLAY_RECORDS, sizeof(records));
@@ -253,8 +255,36 @@ inline bool Begin(const uint8_t* display, const void* soldier, const uint8_t* re
   std::memcpy(&submit->display_frame, display + DISPLAY_FRAME, sizeof(submit->display_frame));
   std::memcpy(&submit->drawn_frame, record + RECORD_DRAWN_FRAME, sizeof(submit->drawn_frame));
   std::memcpy(submit->place.data(), record + RECORD_PLACE, sizeof(submit->place));
-  submit->frame = FrameOf(display, submit->display_frame);
+  const uint32_t tag = DisplayTag(display, submit->display_frame);
+  uint64_t packed = state.frame.load(std::memory_order_acquire);
+  for (Frame now = Unpack(packed);; now = Unpack(packed)) {
+    if (now.number != 0 && now.tag == tag) {
+      submit->frame = now;
+      break;
+    }
+    const Frame next = {.number = NextNumber(now.number),
+                        .tag = tag,
+                        .slots = SlotsFor(TotalsOf(state.tables[now.number % TABLES]).keys),
+                        .gap = now.number == 0 || tag != ((now.tag + 1u) & TAG_MASK)};
+    if (!state.frame.compare_exchange_weak(packed, Pack(next), std::memory_order_acq_rel, std::memory_order_acquire)) {
+      continue;
+    }
+    state.display.store(display, std::memory_order_relaxed);
+    // The counts of the frame after this one: its table was last written two frames ago and read before this one began.
+    for (Shard& shard : state.tables[NextNumber(next.number) % TABLES].shards) {
+      shard.keys.store(0, std::memory_order_relaxed);
+      shard.dropped.store(0, std::memory_order_relaxed);
+      shard.index_end.store(0, std::memory_order_relaxed);
+    }
+    submit->frame = next;
+    break;
+  }
   submit->table = &state.tables[submit->frame.number % TABLES];
+  // The soldier's first submit of the frame: its entry of this table is two frames old, and the instances' keys go in
+  // before End writes the movement. A reader in between (a submit behind its frame's hand-over) finds it not known.
+  if (state.last[submit->index].number != submit->frame.number) {
+    std::atomic_ref<float>(submit->table->moves[submit->index].known).store(0.f, std::memory_order_relaxed);
+  }
   return true;
 }
 
@@ -292,17 +322,21 @@ inline void AddInstance(Submit* submit, const void* mesh, const float* rows) noe
 
 // After the game's submit: the soldier's movement, its sprite's key and the counts.
 inline void End(Submit* submit) noexcept {
+  // The place the game drew this soldier at: the record's after the call, whoever posed it.
   std::array<float, 3> place;
   std::memcpy(place.data(), submit->record + RECORD_PLACE, sizeof(place));
-  // A soldier already drawn in this frame was not moved by this call: the entry of the first submit stays.
-  if (submit->drawn_frame != submit->display_frame) {
-    // Not in a display's first two frames: a record holds whatever its memory held until its soldier is first drawn, and
-    // a 0 there would read as "drawn in frame 0".
-    const bool known = submit->display_frame > 1 && submit->drawn_frame == submit->display_frame - 1u;
-    submit->table->moves[submit->index] =
-        (known ? SoldierMove{.move = {submit->place[0] - place[0], submit->place[1] - place[1], submit->place[2] - place[2]},
-                             .known = 1.f}
-               : SoldierMove{});
+  // The first submit of the soldier in this frame writes its movement and its last place; a second one leaves both.
+  // Known: drawn in the frame before this one, for the same object [OURS: an index whose object changed is another
+  // soldier], and this frame follows that one.
+  LastPlace& last = state.last[submit->index];
+  if (last.number != submit->frame.number) {
+    if (!submit->frame.gap && last.number != 0 && NextNumber(last.number) == submit->frame.number
+        && last.soldier == submit->soldier) {
+      SoldierMove& move = submit->table->moves[submit->index];
+      move.move = {last.place[0] - place[0], last.place[1] - place[1], last.place[2] - place[2]};
+      std::atomic_ref<float>(move.known).store(1.f, std::memory_order_release);
+    }
+    last = {.place = place, .number = submit->frame.number, .soldier = submit->soldier};
   }
   std::array<uint32_t, 12> words = {};
   words[0] = SoldierKeyWord(std::bit_cast<uint32_t>(place[0]));
@@ -331,21 +365,10 @@ inline void End(Submit* submit) noexcept {
           .place_after = std::bit_cast<std::array<uint32_t, 3>>(place)});
 }
 
-// Whether a frame's submits wait for the hand-over: asked at every view's draw.
-inline bool HandOverDue() noexcept {
-  return static_cast<uint32_t>(state.frame.load(std::memory_order_relaxed)) != state.handed.load(std::memory_order_relaxed);
-}
-
-// The newest frame, once: number 0 when another thread took it.
-inline Frame TakeFrame() noexcept {
-  const Frame frame = Unpack(state.frame.load(std::memory_order_acquire));
-  return ((state.handed.exchange(frame.number, std::memory_order_relaxed) == frame.number) ? Frame{} : frame);
-}
-
-// The log's row of a hand-over; with the log's last frame (or its last row) the file, on this thread (a test arm's one
-// stall), and one line.
+// T-ID's log (d_motion.md 8): the row of a hand-over; with the log's last frame (or its last row) the file, on this
+// thread (a test arm's one stall), and one line.
 inline void LogHandOver(const Frame& frame, const Totals& totals, uint32_t view_kind, void (*write)(const char*, ...) noexcept) noexcept {
-  if (log.rows == nullptr || log.closed.load(std::memory_order_relaxed) || frame.number < log.first_frame) return;
+  if (log.closed.load(std::memory_order_relaxed) || frame.number < log.first_frame) return;
   // Through the system, not a plain read: the battle may have ended, and its display with it.
   const uint8_t* display = state.display.load(std::memory_order_relaxed);
   uint32_t display_frame = 0xffffffff;
@@ -358,8 +381,7 @@ inline void LogHandOver(const Frame& frame, const Totals& totals, uint32_t view_
           .drawn_frame = totals.index_end,
           .soldier = records,
           .place_before = {totals.keys, totals.dropped, frame.slots},
-          .place_after = {view_kind, GetCurrentThreadId(),
-                          ((state.after_gap.load(std::memory_order_relaxed) != frame.number) ? 1u : 0u)}});
+          .place_after = {view_kind, GetCurrentThreadId(), (frame.gap ? 0u : 1u)}});
   if (frame.number - log.first_frame + 1u < SOLDIER_LOG_FRAMES
       && log.taken.load(std::memory_order_relaxed) < LOG_ROWS) {
     return;

@@ -164,9 +164,11 @@ using LightDefinitionFn = uintptr_t(ATTILA64_GAME_CALL*)(uint8_t* node, uintptr_
 using SoldierSubmitFn = void(ATTILA64_GAME_CALL*)(const uint8_t* display, const void* soldier, const uint8_t* record,
                                                   uintptr_t handle, const float* first, const float* second, float third,
                                                   float fourth, uintptr_t flag) noexcept;
-// The add of a skinned mesh's instance: `rows` are its 12 world row floats; the rest is only passed on.
+// The add of a skinned mesh's instance: `rows` are its 12 world row floats; the rest is only passed on. Its last two
+// arguments are on the stack: the params' pointer, and a flag the game's function does not read (kept whole all the same).
 using SkinnedAddFn = void(ATTILA64_GAME_CALL*)(const void* mesh, const void* handle, void* bones, void* bone_rows,
-                                               const float* rows, const void* clip, uintptr_t params) noexcept;
+                                               const float* rows, const void* clip, const void* params,
+                                               uintptr_t flag) noexcept;
 // The tick function returns the tick's result, a dword.
 using TickFn = uint32_t(ATTILA64_GAME_CALL*)(uint8_t* battle, void* tick_record) noexcept;
 using ModelUpdateFn = hand_over::ModelUpdateFn;
@@ -551,16 +553,16 @@ static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, v
 
 // ROW_SOLDIER_ID: the newest frame's table and movements to the add-on, once, when its Callbacks have soldier_moves
 // (soldier_id.hpp; never a frame after a gap), then the log's row. Asked for at every view's draw, so the frame's first
-// one does it, whatever its kind [OURS: the design names the first main view. With shadows on, a shadow map's view comes
-// first and draws the same instances, so the frame's submits are done by then; and another scene node may draw the
-// sprites of the main view before this one does, which would be too late for them].
+// one does it, whatever its kind [OURS: the design names the first main view. The views of a frame come after all its
+// submits; with shadows on, a shadow map's view comes first and draws the same instances, and in every pass the scene
+// draws its models' node before its sprites' node, so the first view of any kind is the first that needs the table].
 static void HandOverSoldiers(void* view) noexcept {
-  const soldier_id::Frame frame = soldier_id::TakeFrame();
-  if (frame.number == 0) return;
+  // The newest frame, once: a thread that finds it taken already does nothing.
+  const soldier_id::Frame frame = soldier_id::Unpack(soldier_id::state.frame.load(std::memory_order_acquire));
+  if (soldier_id::state.handed.exchange(frame.number, std::memory_order_relaxed) == frame.number) return;
   const soldier_id::Table& table = soldier_id::state.tables[frame.number % soldier_id::TABLES];
   const soldier_id::Totals totals = soldier_id::TotalsOf(table);
-  if ((block.hooks_wanted.load(std::memory_order_relaxed) & RowBit(ROW_SOLDIER_ID)) != 0
-      && soldier_id::state.after_gap.load(std::memory_order_relaxed) != frame.number) {
+  if ((block.hooks_wanted.load(std::memory_order_relaxed) & RowBit(ROW_SOLDIER_ID)) != 0 && !frame.gap) {
     CallbackScope scope;
     if (scope.callbacks != nullptr
         && scope.callbacks->bytes >= offsetof(Callbacks, soldier_moves) + sizeof(scope.callbacks->soldier_moves)) {
@@ -583,7 +585,8 @@ static ATTILA64_GAME_CALL void ViewDrawEntry(void* node, void* context, void* vi
   const auto original = reinterpret_cast<ViewDrawFn>(originals[LABEL_VIEW_DRAW_ENTRY]);
   LogFirstCall(LABEL_VIEW_DRAW_ENTRY);
   battle_core::NoteDrawingThread();
-  if (soldier_id::HandOverDue()) {
+  if (static_cast<uint32_t>(soldier_id::state.frame.load(std::memory_order_relaxed))
+      != soldier_id::state.handed.load(std::memory_order_relaxed)) {
     HandOverSoldiers(view);
   }
   if ((block.hooks_wanted.load(std::memory_order_relaxed) & RowBit(ROW_PASS_DRAW)) == 0
@@ -2144,17 +2147,20 @@ static ATTILA64_GAME_CALL uintptr_t LightDefinitionEntry(uint8_t* node, uintptr_
   return result;
 }
 
-// ROW_SOLDIER_ID: the submit of one soldier's drawing, on one of the game's worker threads. While the row works, the
-// instances the game adds inside the call are this soldier's (SkinnedAddEntry), and after it the soldier's movement and
-// its sprite's key are kept. The thread's outer submit is put back, not cleared: a worker thread that waits inside a
-// submit may run another one.
+// ROW_SOLDIER_ID: the submit of one soldier's drawing, on one of the game's worker threads. The row works with its
+// memory, while the add-on wants it or the log still takes rows. Then the instances the game adds inside the call are
+// this soldier's (SkinnedAddEntry), and after it the soldier's movement and its sprite's key are kept.
+// The thread's outer submit is put back, not cleared [OURS: a worker thread that waits inside a submit may run another
+// one].
 static ATTILA64_GAME_CALL void SoldierSubmitEntry(const uint8_t* display, const void* soldier, const uint8_t* record,
                                                   uintptr_t handle, const float* first, const float* second, float third,
                                                   float fourth, uintptr_t flag) {
   const auto original = reinterpret_cast<SoldierSubmitFn>(originals[LABEL_SOLDIER_SUBMIT_ENTRY]);
   LogFirstCall(LABEL_SOLDIER_SUBMIT_ENTRY);
   soldier_id::Submit submit;
-  if (!soldier_id::Working(block.hooks_wanted.load(std::memory_order_relaxed))
+  if (soldier_id::state.last == nullptr
+      || ((block.hooks_wanted.load(std::memory_order_relaxed) & RowBit(ROW_SOLDIER_ID)) == 0
+          && (soldier_id::log.rows == nullptr || soldier_id::log.closed.load(std::memory_order_relaxed)))
       || !soldier_id::Begin(display, soldier, record, &submit)) {
     [[clang::musttail]] return original(display, soldier, record, handle, first, second, third, fourth, flag);
   }
@@ -2167,13 +2173,14 @@ static ATTILA64_GAME_CALL void SoldierSubmitEntry(const uint8_t* display, const 
 // ROW_SOLDIER_ID: an instance of a skinned mesh is added. Inside a soldier's submit its rows are the soldier's; then the
 // game's add with its own frame.
 static ATTILA64_GAME_CALL void SkinnedAddEntry(const void* mesh, const void* handle, void* bones, void* bone_rows,
-                                               const float* rows, const void* clip, uintptr_t params) {
+                                               const float* rows, const void* clip, const void* params,
+                                               uintptr_t flag) {
   LogFirstCall(LABEL_SKINNED_ADD_ENTRY);
   if (soldier_id::open_submit != nullptr) {
     soldier_id::AddInstance(soldier_id::open_submit, mesh, rows);
   }
   [[clang::musttail]] return reinterpret_cast<SkinnedAddFn>(originals[LABEL_SKINNED_ADD_ENTRY])(
-      mesh, handle, bones, bone_rows, rows, clip, params);
+      mesh, handle, bones, bone_rows, rows, clip, params, flag);
 }
 
 // Each hook site's hook and each mid-function site's handler, by SiteLabel; a patch site has none (patcher_test checks
