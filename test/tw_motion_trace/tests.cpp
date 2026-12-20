@@ -6,7 +6,7 @@
 //   P a frame with DLSS: the sun light draws (depth and camera), then its trace requests, then the upscaler runs
 //   S no trace request, so nothing written (DLSS runs)      T TAA instead of DLSS
 //   D no sun light draw: no depth (the upscaler cannot run)  G neither DLSS nor TAA ran (a frame without the tone mapper)
-//   C a camera cut (the position 1000 m on)                  N the bridge has no motion target
+//   C a camera cut (1000 m on along the view)                N the bridge has no motion target
 //   A a trace request at the game's AO pass, before the sun light draws: the camera noted by the first moving draw, the game's
 //     copy of the depth made; another request after them
 //   B as A, the camera not seen yet (no moving draw before)  K as A, without the game's copy of the depth
@@ -248,7 +248,11 @@ int main() {
       const int number = static_cast<int>(index);
       const std::array<int, 2> step = {3 + ((number * 7) % 23), -(2 + ((number * 5) % 17))};
       const std::array<float, 2> expected_motion = move_camera(&place, step);
-      if (kind == 'C') main_camera.position[0] += 1000.f;
+      if (kind == 'C') {
+        main_camera.position[2] += 1000.f;
+        main_camera.view_projection[11] = -main_camera.position[2];
+        main_camera.inverse_view_projection[11] = main_camera.position[2];
+      }
 
       const aa::Method method = (kind == 'T' ? aa::Method::TAA : aa::Method::DLAA);
       if (!present(method)) {
