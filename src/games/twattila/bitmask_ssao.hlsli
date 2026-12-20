@@ -521,11 +521,13 @@ float2 AoAccumulateAt(float2 full_point)
   }
   precise float2 motion = 0.f;
   if (before.w > 0.f) motion = (before.xy / before.w - now.xy / now.w) * float2(0.5f, -0.5f) * ao_view_pixels;
+  // Only a known motion is the point's own; "not known" (there, without a past: motion.hlsli) keeps the camera's and the
+  // clamp, as where nothing moves on its own.
   bool own_motion = false;
   [branch]
   if (ao_object_motion != 0u) {
     float2 object_motion;
-    own_motion = ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, int2(full_point), depth, object_motion);
+    own_motion = ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, int2(full_point), depth, object_motion) == MOTION_KNOWN;
     if (own_motion) motion = object_motion;
   }
 

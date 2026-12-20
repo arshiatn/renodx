@@ -1,8 +1,9 @@
 // The ambient occlusion's noise, filter and history in NVIDIA's form (twattila/noise.hlsli, ao_denoise.hlsli and NR11's arms
 // of bitmask_ssao.hlsli, AO_TEST_ARM, built from arms.py's ARMS_COMMIT): design D4 ao_noise, section 5.1's B1-B3, on WARP at
 // 3840 x 2160 (the passes are the arms' own .cso files, built by arms.py with the add-on build's flags). The shipped files
-// are N* (ruling_nr11.md) and W under Ray Reconstruction at Full: R shows their filter, resolve and upsample byte-equal to
-// arm Nstar's and their raw pass's pictures bit-equal to Nstar's and W's, so every bar of those arms is the shipped form's.
+// are N* (ruling_nr11.md) and W under Ray Reconstruction at Full: R shows their filter byte-equal to arm Nstar's and their
+// raw pass's pictures bit-equal to Nstar's and W's, B3 their resolve's and upsample's pictures bit-equal to Nstar's but where
+// an object's motion is not known (there the camera's, brief 12-20 10:0x), so every bar of those arms is the shipped form's.
 //   B1  the tile and the white noise as numbers, the pixel an AO texel stands for, each arm's step offsets and where its
 //       samples lie.
 //   B2  the 4 x 4 filter: the tile cancels on a plane, one lit texel's share, no tap across a 6 % step, nothing from outside
@@ -1207,10 +1208,10 @@ void TestLine() {
 void TestMotion() {
   // Both projections of a point and the motion between them as `precise` instructions (D3D11.3 functional spec 22.3.2):
   // WARP never refactors, so only the code can tell that a driver must not either.
-  for (const char* pass : {"ao_resolve", "ao_upsample"}) {
-    const std::vector<char> code = ReadPass(arms_root + "\\N\\" + pass + ".cso");
+  for (const std::string pass : {"N\\ao_resolve", "N\\ao_upsample", "shipped\\ao_resolve", "shipped\\ao_upsample"}) {
+    const std::vector<char> code = ReadPass(arms_root + "\\" + pass + ".cso");
     ComPtr<ID3DBlob> listing;
-    Require(D3DDisassemble(code.data(), code.size(), 0, nullptr, &listing), pass);
+    Require(D3DDisassemble(code.data(), code.size(), 0, nullptr, &listing), pass.c_str());
     std::istringstream lines(std::string(static_cast<const char*>(listing->GetBufferPointer()), listing->GetBufferSize()));
     size_t projections = 0, divisions = 0, loose = 0;
     bool inside = false;
@@ -1226,7 +1227,7 @@ void TestMotion() {
       loose += rounds && line.find("[precise") == std::string::npos;
       if (line.find("cb11[9]") != std::string::npos) break;
     }
-    Check(projections >= 12 && divisions >= 2 && loose == 0, "B3 the motion's code, arm N's %s: %zu dp4 and %zu div, %zu instructions a driver may fuse (bar 0)", pass, projections, divisions, loose);
+    Check(projections >= 12 && divisions >= 2 && loose == 0, "B3 the motion's code, %s: %zu dp4 and %zu div, %zu instructions a driver may fuse (bar 0)", pass.c_str(), projections, divisions, loose);
   }
 
   constexpr std::array<UINT, 4> BOX = {1300, 700, 260, 180};  // left, top, width, height: where the box is now
@@ -1347,6 +1348,62 @@ void TestMotion() {
       }
       Check(wrong == 0, "B3 the clamp (arm N-C, %s), object motion %s: %zu pixels held or let go wrongly (bar 0)", size.Name().c_str(), known ? "known" : "off", wrong);
     }
+
+    // The box's motion drawn again but not known (its stored depth negative, motion.hlsli MOTION_NOT_KNOWN): the camera's
+    // motion and the clamp, the picture without object motion bit for bit (brief 12-20 10:0x). Arm Nstar took it as known.
+    std::vector<std::array<uint32_t, 2>> unknown = motion;
+    for (auto& texel : unknown) {
+      if (texel[1] != 0u) texel[1] = std::bit_cast<uint32_t>(-std::bit_cast<float>(texel[1]));
+    }
+    const Texture not_known = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_UINT, unknown.data(), 8);
+    const auto differ_unbound = [&](const char* arm) {
+      const Passes passes_of(arm);
+      SetFrame(size, {.object_motion = true});
+      passes_of.Upsample(size, depth, light, old, old, target, &not_known);
+      const auto with_word = Read(target, 0, 0, size.pixels[0], size.pixels[1]);
+      passes_of.Upsample(size, depth, light, old, old, target);
+      const auto without = Read(target, 0, 0, size.pixels[0], size.pixels[1]);
+      size_t differ = 0;
+      for (size_t i = 0; i < with_word.size(); ++i) differ += with_word[i] != without[i];
+      return differ;
+    };
+    const size_t shipped_unknown = differ_unbound("shipped");
+    const size_t star_unknown = differ_unbound("Nstar");
+    Check(shipped_unknown == 0, "B3 motion not known (shipped, %s): %zu pixels differ from the picture without object motion (bar 0)", size.Name().c_str(), shipped_unknown);
+    Check(star_unknown > 0, "CONTROL B3 motion not known taken as known (arm Nstar, %s): %zu pixels differ", size.Name().c_str(), star_unknown);
+
+    // Everywhere else the shipped history is N*'s: its resolve's history and its upsample's picture are arm Nstar's, bit
+    // for bit, with the box's motion drawn again, drawn by the game, or not bound; the camera moving and jittered.
+    const auto history_and_picture = [&](const char* arm, int source) {
+      const Passes passes_of(arm);
+      const Texture next = passes_of.MakeHistory(size);
+      passes_of.Resolve(size, depth, input, old, next, (source == 0 ? &redrawn : nullptr));
+      passes_of.Upsample(size, depth, input, old, next, target, (source == 0 ? &redrawn : nullptr), (source == 1 ? &in_draw : nullptr), (source == 1 ? &in_draw_depth : nullptr));
+      std::vector<Texel> seen = Read(next);
+      const auto picture = Read(target, 0, 0, size.pixels[0], size.pixels[1]);
+      seen.insert(seen.end(), picture.begin(), picture.end());
+      return seen;
+    };
+    size_t star_differ = 0;
+    size_t unclamped = 0;
+    for (const int source : {0, 1, 2}) {
+      Eye now = {}, before = {};
+      before.position[0] -= 0.05;
+      before.position[1] += 0.02;
+      now.jitter = Jitter(3);
+      before.jitter = Jitter(2);
+      SetFrame(size, {.now = now, .before = before, .object_motion = true});
+      const auto shipped = history_and_picture("shipped", source);
+      const auto star = history_and_picture("Nstar", source);
+      const auto plain = history_and_picture("N", source);
+      for (size_t i = 0; i < shipped.size(); ++i) {
+        star_differ += shipped[i] != star[i];
+        unclamped += shipped[i] != plain[i];
+      }
+    }
+    Check(star_differ == 0, "B3 shipped = N*'s history (%s): the resolve's history and the upsample's picture, the box's motion known, the game's, not bound: %zu texels differ from Nstar's (bar 0)",
+          size.Name().c_str(), star_differ);
+    Check(unclamped > 0, "CONTROL B3 the same against arm N (no clamp, %s): %zu texels differ", size.Name().c_str(), unclamped);
 
     // Every reset: this frame's AO, bit for bit.
     const Texture noise = MakeAo(WIDTH, HEIGHT, [&](UINT x, UINT y) { return Texel{TileValue(x, y, 1), plane_distance(x, y, PLANE)}; });
@@ -1586,12 +1643,10 @@ void TestRaw() {
   const size_t moved = Differ(Raw("O", size, depth, 5.f, {1u, 2u}), today);
   Check(moved > today.size() / 10, "R the replicate's offset reaches arm O's noise: %zu texels change", moved);
 
-  // The shipped files are NR11's N*: the filter, the resolve and the upsample as arm Nstar built them, byte for byte; the raw
-  // pass (one shader for the tile and for white noise) Nstar's picture at every code from 0 up, W's below 0.
-  size_t passes = 0;
-  for (const char* pass : {"ao_denoise", "ao_resolve", "ao_upsample"}) {
-    passes += ReadPass(arms_root + "\\shipped\\" + pass + ".cso") == ReadPass(arms_root + "\\Nstar\\" + pass + ".cso");
-  }
+  // The shipped files are NR11's N*: the filter as arm Nstar built it, byte for byte (the resolve and the upsample: B3's
+  // pictures, as they take only a known motion as the point's own); the raw pass (one shader for the tile and for white
+  // noise) Nstar's picture at every code from 0 up, W's below 0.
+  const bool filter_bytes = ReadPass(arms_root + "\\shipped\\ao_denoise.cso") == ReadPass(arms_root + "\\Nstar\\ao_denoise.cso");
   size_t star = 0;
   for (const Size& at : {size, SizeOf(1, 1, false), SizeOf(2, 1, true)}) {
     const Texture at_depth = SceneTexture(at);
@@ -1601,9 +1656,9 @@ void TestRaw() {
   const Texture full_depth = SceneTexture(full);
   size_t white_codes = 0;
   for (const float code : {-8.f, -9.f, -1048576.f}) white_codes += Differ(Raw("shipped", full, full_depth, code), Raw("W", full, full_depth, code));
-  Check(passes == 3 && star == 0 && white_codes == 0,
-        "R shipped = N* / W: %zu of 3 passes byte-equal to Nstar's; the raw pass at codes 0, 1, 2, 7, 24 (3/4, Full, Half with a 67 %% view): %zu texels differ from Nstar's; at -8, -9, -2^20 (Full): %zu from W's (bar 3, 0, 0)",
-        passes, star, white_codes);
+  Check(filter_bytes && star == 0 && white_codes == 0,
+        "R shipped = N* / W: the filter byte-equal to Nstar's: %s; the raw pass at codes 0, 1, 2, 7, 24 (3/4, Full, Half with a 67 %% view): %zu texels differ from Nstar's; at -8, -9, -2^20 (Full): %zu from W's (bar yes, 0, 0)",
+        filter_bytes ? "yes" : "no", star, white_codes);
   const size_t squared = Differ(Raw("shipped", size, depth, 1.f), Raw("N", size, depth, 1.f));
   const size_t next_white = Differ(Raw("shipped", full, full_depth, -9.f), Raw("W", full, full_depth, -8.f));
   Check(squared > today.size() / 10 && next_white > today.size() / 10,

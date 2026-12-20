@@ -21,7 +21,9 @@ CENTRED = "((abs(x) == 2) ? 1.f : 2.f) * ((abs(y) == 2) ? 1.f : 2.f)"
 # what is wrong, the file, the right line and the wrong one, the arms to build again (shipped: in this tree's copy, else in
 # the arms' tree's), the test that must see it, in what words
 MUTANTS = [
-    ("the shipped history at 0.8", DENOISE, "#define AO_HISTORY_SHARE 0.9f", "#define AO_HISTORY_SHARE 0.8f", "shipped", "raw", "shipped = N*"),
+    ("the shipped history at 0.8", DENOISE, "#define AO_HISTORY_SHARE 0.9f", "#define AO_HISTORY_SHARE 0.8f", "shipped", "motion", "shipped = N*'s history"),
+    ("the shipped motion's word as a bool", SSAO, "depth, object_motion) == MOTION_KNOWN;", "depth, object_motion) != MOTION_NONE;", "shipped", "motion",
+     "motion not known (shipped"),
     ("N-J with (x - y) for SSRT3's (y - x)", SSAO, "0.25f * ((pixel.y - pixel.x) & 3u)", "0.25f * ((pixel.x - pixel.y) & 3u)", "N-J", "steps", "arm N-J"),
     ("N-S with its frames' offsets in another order", SSAO, "FRAME_OFFSETS[(turn / TILE_TURNS) & 3u]", "FRAME_OFFSETS[((turn / TILE_TURNS) * 3u) & 3u]", "N-S", "steps", "arm N-S"),
     ("N-L at t ^ 1.5", SSAO, "  return along;\n", "  return along * sqrt(along);\n", "N-L", "steps", "arm N-L"),
@@ -31,7 +33,7 @@ MUTANTS = [
     ("the filter without its own value to fall back on", DENOISE, "(sum.y > 0.f) ? (sum.x / sum.y) : center.x", "sum.x / sum.y", "N,N-M", "view", "arm N"),
     ("N-CU's window from the filtered AO", SSAO, "#define AO_WINDOW_LOAD(texel) t_ao_unfiltered.Load(int3(texel, 0))",
      "#define AO_WINDOW_LOAD(texel) t_ao_input.Load(int3(texel, 0))", "N-CU", "signal", "arm N-CU"),
-    ("the motion without `precise`", SSAO, "  precise float2 motion = 0.f;", "  float2 motion = 0.f;", "N", "motion", "arm N's"),
+    ("the motion without `precise`", SSAO, "  precise float2 motion = 0.f;", "  float2 motion = 0.f;", "N", "motion", "the motion's code, N\\ao_"),
     ("the history read where the pixel is, not where it was", SSAO, "history.previous_point = full_point + motion;", "history.previous_point = full_point;", "N,N-F", "moving", "arm N"),
 ]
 
