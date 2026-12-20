@@ -46,6 +46,24 @@ set_tests_properties(resource_upgrade_transfer_d3d11 PROPERTIES
   TIMEOUT 60
 )
 
+add_renodx_runtime_executable(
+  resource_upgrade_transfer_cpu_readable_tests
+  cpu_readable_tests.cpp
+  d3d11
+  d3d12
+  dxgi
+  version
+)
+add_dependencies(renodx_test_suites resource_upgrade_transfer_cpu_readable_tests)
+add_test(
+  NAME resource_upgrade_transfer_cpu_readable
+  COMMAND resource_upgrade_transfer_cpu_readable_tests
+)
+set_tests_properties(resource_upgrade_transfer_cpu_readable PROPERTIES
+  LABELS "resource_upgrade;transfer;d3d9;d3d11;d3d12"
+  TIMEOUT 60
+)
+
 find_package(Vulkan QUIET)
 if(Vulkan_FOUND)
   add_renodx_runtime_executable(

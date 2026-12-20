@@ -324,6 +324,8 @@ inline uint32_t BufferBitDepthUpsizeRatio(const utils::resource::ResourceUpgrade
 
 // A texture the CPU reads (a staging or read-back one: a screenshot, a thumbnail, a cursor pick). The application copies
 // into it and maps it, so the copy has to land in the texture itself: it never gets a clone.
+// Not told: Vulkan's host-visible images. ReShade names no heap for an image there (its memory is bound later), nor its
+// tiling, so one that matches a rule still gets a clone.
 inline bool IsCpuReadableTexture(
     reshade::api::device* device,
     const reshade::api::resource& resource,
@@ -331,10 +333,20 @@ inline bool IsCpuReadableTexture(
   if (desc.type == reshade::api::resource_type::buffer) return false;
   switch (desc.heap) {
     case reshade::api::memory_heap::gpu_to_cpu:
-    case reshade::api::memory_heap::cpu_only:  // D3D10 / D3D11: staging the CPU writes as well; D3D9: D3DPOOL_SCRATCH
+    case reshade::api::memory_heap::cpu_only:  // D3D10 / D3D11: staging the CPU writes, or both; D3D9: D3DPOOL_SCRATCH
       return true;
-    case reshade::api::memory_heap::cpu_to_gpu:  // D3D9: D3DPOOL_SYSTEMMEM, where GetRenderTargetData writes
+    case reshade::api::memory_heap::cpu_to_gpu:
+      // D3D9: D3DPOOL_SYSTEMMEM, where GetRenderTargetData writes, and a one-level D3DUSAGE_DYNAMIC texture.
       return device->get_api() == reshade::api::device_api::d3d9;
+    case reshade::api::memory_heap::gpu_only:
+      // D3D9's default pool: a lockable render target and a dynamic texture (ReShade's flag for both), and an off-screen
+      // plain surface, which is always lockable. ReShade never calls a back buffer lockable: it stays cloneable.
+      return device->get_api() == reshade::api::device_api::d3d9
+             && (renodx::utils::bitwise::HasFlag(desc.flags, reshade::api::resource_flags::dynamic)
+                 || (desc.type == reshade::api::resource_type::surface
+                     && !renodx::utils::bitwise::HasAnyFlag(
+                         desc.usage,
+                         reshade::api::resource_usage::render_target | reshade::api::resource_usage::depth_stencil)));
     case reshade::api::memory_heap::custom:
       break;
     default:
@@ -356,9 +368,11 @@ inline bool IsCpuReadableTexture(
       return (texture_desc.CPUAccessFlags & D3D11_CPU_ACCESS_READ) != 0u;
     }
     case reshade::api::device_api::d3d12: {
+      // [OFFICIAL: ID3D12Resource::GetHeapProperties, D3D12_CPU_PAGE_PROPERTY] [OURS: write-combined pages count as well
+      // as write-back ones: the CPU maps and reads both, and what it wrote would miss a clone too]
       D3D12_HEAP_PROPERTIES properties = {};
       return SUCCEEDED(reinterpret_cast<ID3D12Resource*>(resource.handle)->GetHeapProperties(&properties, nullptr))
-             && properties.CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
+             && properties.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
     }
     default:
       return false;
@@ -3062,7 +3076,8 @@ inline bool OnCopyResource(
 
   auto* shared_data = shared.data;
   if (!can_be_copied && shared_data->use_auto_cloning) {
-    if (!source_clone_enabled && source_desc.texture.format != shared_data->auto_upgrade_target.new_format) {
+    if (!source_clone_enabled && source_desc.texture.format != shared_data->auto_upgrade_target.new_format
+        && !IsCpuReadableTexture(cmd_list->get_device(), source, source_desc)) {
 #ifdef DEBUG_LEVEL_0
       std::stringstream s;
       s << "utils::resource::upgrade::OnCopyResource(";
@@ -3099,7 +3114,8 @@ inline bool OnCopyResource(
         });
       }
     }
-    if (!destination_clone_enabled && dest_desc.texture.format != shared_data->auto_upgrade_target.new_format) {
+    if (!destination_clone_enabled && dest_desc.texture.format != shared_data->auto_upgrade_target.new_format
+        && !IsCpuReadableTexture(cmd_list->get_device(), dest, dest_desc)) {
 #ifdef DEBUG_LEVEL_0
       std::stringstream s;
       s << "utils::resource::upgrade::OnCopyResource(";
@@ -4031,7 +4047,8 @@ inline bool OnResolveTextureRegion(
 
   auto* shared_data = shared.data;
   if (!can_be_resolved && shared_data->use_auto_cloning) {
-    if (!source_clone_enabled && source_desc.texture.format != shared_data->auto_upgrade_target.new_format) {
+    if (!source_clone_enabled && source_desc.texture.format != shared_data->auto_upgrade_target.new_format
+        && !IsCpuReadableTexture(cmd_list->get_device(), source, source_desc)) {
 #ifdef DEBUG_LEVEL_0
       std::stringstream s;
       s << "utils::resource::upgrade::OnResolveTextureRegion(";
@@ -4068,7 +4085,8 @@ inline bool OnResolveTextureRegion(
         });
       }
     }
-    if (!destination_clone_enabled && dest_desc.texture.format != shared_data->auto_upgrade_target.new_format) {
+    if (!destination_clone_enabled && dest_desc.texture.format != shared_data->auto_upgrade_target.new_format
+        && !IsCpuReadableTexture(cmd_list->get_device(), dest, dest_desc)) {
 #ifdef DEBUG_LEVEL_0
       std::stringstream s;
       s << "utils::resource::upgrade::OnResolveTextureRegion(";
@@ -4323,7 +4341,8 @@ inline bool OnCopyTextureRegion(
 
   auto* shared_data = shared.data;
   if (!can_be_copied && shared_data->use_auto_cloning) {
-    if (!source_clone_enabled && source_desc.texture.format != shared_data->auto_upgrade_target.new_format) {
+    if (!source_clone_enabled && source_desc.texture.format != shared_data->auto_upgrade_target.new_format
+        && !IsCpuReadableTexture(cmd_list->get_device(), source, source_desc)) {
 #ifdef DEBUG_LEVEL_0
       std::stringstream s;
       s << "utils::resource::upgrade::OnCopyTextureRegion(";
@@ -4360,7 +4379,8 @@ inline bool OnCopyTextureRegion(
         });
       }
     }
-    if (!destination_clone_enabled && dest_desc.texture.format != shared_data->auto_upgrade_target.new_format) {
+    if (!destination_clone_enabled && dest_desc.texture.format != shared_data->auto_upgrade_target.new_format
+        && !IsCpuReadableTexture(cmd_list->get_device(), dest, dest_desc)) {
 #ifdef DEBUG_LEVEL_0
       std::stringstream s;
       s << "utils::resource::upgrade::OnCopyTextureRegion(";

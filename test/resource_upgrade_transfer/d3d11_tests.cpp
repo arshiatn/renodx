@@ -207,7 +207,7 @@ struct Test {
   }
 
   // A CPU-readable texture, every byte SENTINEL.
-  ComPtr<ID3D11Texture2D> Staging(DXGI_FORMAT format, UINT levels = 1u) {
+  ComPtr<ID3D11Texture2D> Staging(DXGI_FORMAT format, UINT levels = 1u, UINT access = D3D11_CPU_ACCESS_READ) {
     const D3D11_TEXTURE2D_DESC desc = {
         .Width = WIDTH,
         .Height = HEIGHT,
@@ -216,7 +216,7 @@ struct Test {
         .Format = format,
         .SampleDesc = {.Count = 1u},
         .Usage = D3D11_USAGE_STAGING,
-        .CPUAccessFlags = D3D11_CPU_ACCESS_READ,
+        .CPUAccessFlags = access,
     };
     const std::vector<uint8_t> bytes(size_t{WIDTH} * HEIGHT * 4u, SENTINEL);
     const std::vector<D3D11_SUBRESOURCE_DATA> data(levels, {.pSysMem = bytes.data(), .SysMemPitch = WIDTH * 4u});
@@ -811,6 +811,7 @@ void Run(Test* test) {
         .new_format = reshade::api::format::r16g16b16a16_float,
         .ignore_size = true,
         .use_resource_view_cloning = true,
+        .resource_tag = 7.f,
     }};
     data->upgrade_counts = std::vector<std::atomic<uint32_t>>(1u);
     data->upgrade_completed = std::vector<std::atomic<bool>>(1u);
@@ -829,8 +830,40 @@ void Run(Test* test) {
     };
     const auto readable = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
     test->Check(!track_with_rule(readable.Get()), "W18 a rule matches a CPU-readable texture: not marked for a clone");
+    float resource_tag = -1.f;
+    resource::GetResourceInfo(Test::Handle(readable.Get()), [&](const resource::ResourceInfo& info) { resource_tag = info.resource_tag; });
+    test->Check(resource_tag == 7.f, "W18 the rule's tag kept");
     test->Copy(original.Get(), readable.Get());
     test->CheckBytes(test->Read(readable.Get()), expected, "W18 a rule matches the destination, CopyResource: the picture read back");
+    const auto read_write = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM, 1u, D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE);
+    test->Check(!track_with_rule(read_write.Get()), "W18 a staging texture the CPU reads and writes: not marked");
+    test->Copy(original.Get(), read_write.Get());
+    test->CheckBytes(test->Read(read_write.Get()), expected, "W18 a staging texture the CPU reads and writes, CopyResource");
+    {
+      const D3D11_TEXTURE3D_DESC volume_desc = {
+          .Width = 8u,
+          .Height = 8u,
+          .Depth = 4u,
+          .MipLevels = 1u,
+          .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+          .Usage = D3D11_USAGE_STAGING,
+          .CPUAccessFlags = D3D11_CPU_ACCESS_READ,
+      };
+      ComPtr<ID3D11Texture3D> volume;
+      Require(device->CreateTexture3D(&volume_desc, nullptr, &volume), "volume");
+      resource::ResourceInfo info = {
+          .device = &test->device,
+          .desc = {
+              reshade::api::resource_type::texture_3d, 8u, 8u, uint16_t{4u}, uint16_t{1u}, reshade::api::format::r8g8b8a8_unorm, uint16_t{1u},
+              reshade::api::memory_heap::gpu_to_cpu, reshade::api::resource_usage::copy_dest},
+          .resource = {reinterpret_cast<uintptr_t>(volume.Get())},
+      };
+      resource::upgrade::OnInitResourceInfo(&info);
+      const bool readable_marked = (info.clone_target != nullptr || info.clone_enabled);
+      info.desc.heap = reshade::api::memory_heap::gpu_only;
+      resource::upgrade::OnInitResourceInfo(&info);
+      test->Check(!readable_marked && info.clone_enabled, "W18 a CPU-readable 3D texture: not marked; CONTROL a GPU one: marked");
+    }
     const auto readable_region = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
     track_with_rule(readable_region.Get());
     test->CopyRegion(original.Get(), readable_region.Get());
@@ -854,6 +887,39 @@ void Run(Test* test) {
     test->Track(automatic_region.Get());
     test->CopyRegion(in_place.Get(), automatic_region.Get());
     test->CheckBytes(test->Read(automatic_region.Get()), expected_region, "W18 auto cloning, CopySubresourceRegion");
+    const auto automatic_source = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
+    const auto automatic_region_source = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
+    const auto resolved = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
+    const auto resolve_source = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
+    for (auto* texture : {automatic_source.Get(), automatic_region_source.Get(), resolved.Get(), resolve_source.Get()}) {
+      test->Track(texture);
+    }
+    const auto automatic_dest = test->Texture(FLOAT16, D3D11_BIND_RENDER_TARGET);
+    test->Track(automatic_dest.Get(), nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
+    test->Copy(automatic_source.Get(), automatic_dest.Get());
+    test->CopyRegion(automatic_region_source.Get(), automatic_dest.Get());
+    // The resolve's handler for its marks alone: D3D11 resolves nothing to or from a staging texture.
+    for (const auto& [from, to] : {std::pair(automatic_dest.Get(), resolved.Get()), std::pair(resolve_source.Get(), automatic_dest.Get())}) {
+      resource::upgrade::OnResolveTextureRegion(
+          &test->commands, Test::Handle(from), 0u, nullptr, Test::Handle(to), 0u, 0u, 0u, 0u, reshade::api::format::unknown);
+    }
+    std::string automatic_marked;
+    for (const auto& [texture, name] : {
+             std::pair(automatic.Get(), " copy destination"),
+             std::pair(automatic_region.Get(), " region destination"),
+             std::pair(resolved.Get(), " resolve destination"),
+             std::pair(automatic_source.Get(), " copy source"),
+             std::pair(automatic_region_source.Get(), " region source"),
+             std::pair(resolve_source.Get(), " resolve source"),
+         }) {
+      resource::GetResourceInfo(Test::Handle(texture), [&](const resource::ResourceInfo& info) {
+        if (info.clone_target != nullptr || info.clone_enabled) {
+          automatic_marked += name;
+        }
+      });
+    }
+    test->Check(automatic_marked.empty(),
+                "W18 auto cloning, CPU-readable textures marked:" + (automatic_marked.empty() ? " none" : automatic_marked));
     shared_data->use_auto_cloning = flags.second;
     const size_t clones = test->device.created.size();
     test->Check(clones == 0u, "W18 no clone made: " + std::to_string(clones));
