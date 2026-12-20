@@ -135,13 +135,14 @@ void main(uint2 pixel : SV_DispatchThreadID)
   // precise: as aa_dlaa_prepare, a still camera's motion is 0.
   precise float2 motion = pixel_uv - 2.f;
   if (before.w > 0.f) motion = (now.xy / now.w - before.xy / before.w) * float2(0.5f, -0.5f);
-  // TAA Motion Vectors on Objects: what moves on its own takes its own (in pixels, to where it was; its draw can divide by 0).
+  // TAA Motion Vectors on Objects: what moves on its own takes its own (in pixels, to where it was; its draw can divide by 0);
+  // not known, the camera's above.
   bool object_moved = false;
   [branch] if (g_taa_object_motion != 0.f)
   {
     float2 object_motion;
-    const bool found = ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, nearest, nearest_depth, object_motion) != MOTION_NONE;
-    object_moved = found && all(isfinite(object_motion));
+    const bool known = ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, nearest, nearest_depth, object_motion) == MOTION_KNOWN;
+    object_moved = known && all(isfinite(object_motion));
     if (object_moved) motion = -object_motion * g_aa_metrics.xy;
   }
   const float2 history_uv = pixel_uv - motion;

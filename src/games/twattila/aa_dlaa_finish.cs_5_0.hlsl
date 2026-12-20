@@ -72,11 +72,12 @@ void main(uint2 pixel : SV_DispatchThreadID)
       const float depth = t_depth.Load(int3(input, 0));
       const float drawn_depth = t_drawn_depth.Load(int3(input, 0));
       const uint2 object_motion = t_object_motion.Load(int3(input, 0));
+      // Not known (the stored depth negative: the camera's motion) half as bright.
       colour = scene;
       if (drawn_depth != 0.f && MotionDepthMatches(drawn_depth, depth)) {
-        colour = max(MotionColour(t_drawn_motion.Load(int3(input, 0))), 0.2500449f);
+        colour = max(MotionColour(t_drawn_motion.Load(int3(input, 0))), 0.2500449f) * (drawn_depth < 0.f ? 0.5f : 1.f);
       } else if (MotionTexelWritten(object_motion) && MotionDepthMatches(MotionTexelDepth(object_motion), depth)) {
-        colour = max(MotionColour(MotionTexelMotion(object_motion)), float3(0.3f, 0.25f, 0.1f));
+        colour = max(MotionColour(MotionTexelMotion(object_motion)), float3(0.3f, 0.25f, 0.1f)) * (MotionTexelDepth(object_motion) < 0.f ? 0.5f : 1.f);
       } else if (drawn_depth != 0.f || MotionTexelWritten(object_motion)) {
         colour = float3(0.40000334f, 0.f, 0.f);
       }

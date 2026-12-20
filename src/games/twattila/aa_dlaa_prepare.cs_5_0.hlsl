@@ -91,8 +91,9 @@ void main(uint2 pixel : SV_DispatchThreadID)
   if (before.w > 0.f) motion = (before.xy / before.w - now.xy / now.w) * float2(0.5f, -0.5f) * g_aa_metrics.zw;
   [branch] if (census && any(abs(motion) > MOTION_LARGEST)) t_rw_motion_census.InterlockedAdd(8, 1u);
   if (g_dlaa_debug.x == 3.f) motion = 0.f;  // the Debug View's No Camera Motion: the objects' own alone
+  // An object's own where it is known; not known, the camera's: the one above, precise, not the draw's sums of it.
   float2 object_motion;
-  if (ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, int2(pixel), depth, object_motion) != MOTION_NONE) {
+  if (ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, int2(pixel), depth, object_motion) == MOTION_KNOWN) {
     [branch] if (census && !all(isfinite(object_motion))) t_rw_motion_census.InterlockedAdd(12, 1u);
     motion = object_motion;
   }
