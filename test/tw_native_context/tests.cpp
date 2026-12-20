@@ -1291,6 +1291,11 @@ int main() {
       return camera;
     };
     const auto trace = [&](const core::Camera& camera) {
+      {
+        // Only the pick is compared here: a refused frame's second trace would stop before it (tw_rt_state part 8).
+        const std::unique_lock lock(runtime.mutex);
+        runtime.refused_frame = UINT64_MAX;
+      }
       core::Trace(immediate.Get(), nullptr, camera);
       const std::unique_lock lock(runtime.mutex);
       PickedLights picked = {.lights = runtime.lights, .colours = runtime.light_colours, .kinds = runtime.light_kinds};
