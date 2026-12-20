@@ -3,35 +3,53 @@
 // draw, record and resolve code: DrawObjectMotion binds its shaders, views and constants, the harness then draws as the
 // game would. Compiled from this tree's shader files; a CONTROL is the same test on a shader with one line changed (its
 // text replaced while it is read), on the host without past_compute_shader (today's two searches and the 32-frame gate),
-// or on a header with 8 rings (the exe's second build): it must fail.
+// or on a header with one line changed (run.ps1's further exes: MOTION_RINGS 8, no_camera, no_reread, always_known,
+// mixed_textures, anchors_bound, views_kept): it must fail.
 // The bars, written before any data (the design's section 5; 3840 x 2160 render pixels). Motions are read as 32-bit
 // floats: one point an instance, the draw's vertex shader's MOTION0 / MOTION1 through stream output.
 //   T-RIG   every motion marked known within 1e-3 px of the object's own (last frame's rows, last frame's camera), 0
-//           false. Known from: a start's first moving frame where its step is <= 0.08 m, else the third; a thing first
+//           false; an object whose rows are last frame's writes none (depth 0: the camera's is its own). Known from: a start's first moving frame where its step is <= 0.08 m, else the third; a thing first
 //           seen moving from its fourth frame; 200 arrows >= 95 % known. A start, a stop, crossing pairs, a row that speeds
 //           up to 12 m/s, a ship's 80 equal parts, a pause (dt = 0), one frame of 0.5 s. Shared places: a part turning on the
 //           spot, four blades on one pivot (standing, stood first, carried at 2 m/s). A record asked for twice goes to one
-//           object, the other is counted, and the next frame has both right.
-//           CONTROLS: the gate put back (the host without past_compute_shader); velocity per frame; a guess let through;
+//           object, the other is counted, and the next frame has both right. Three in a row whose nearest old place is another's
+//           (the first guess false): 0 false. Twins (equal rows, a thing drawn twice) with a pause: 0 false, their frames "not
+//           known" printed.
+//           CONTROLS: the gate put back (the host without past_compute_shader); velocity per frame; a guess let through
+//           (the arrows; the false first guess: wrong > 0);
 //           no 1 mm tie and a claim's winner not settled; the claim of step 1 left out.
 //   T-RIG0  equal standing objects 0.2 to 2.4 m apart, stacked, at random, at the campaign's scale, entering at the
-//           screen's edge (120 frames of pan, 120 still): 0 flagged moved; their motion the camera's: 99.9 % within 1e-2
-//           px, none above 0.1 px. CONTROL: today's two searches, at every spacing.
+//           screen's edge (120 frames of pan, 120 still): 0 flagged moved, 0 with a motion of their own; their motion the
+//           camera's: 99.9 % within 1e-2 px, none above 0.1 px. CONTROL: today's two searches, at every spacing.
+//   T-FAR   T-RIG0 and T-RIG where the battles are fought (a recording's eye: -812.8, 92.4, 424.2): the eye and 400 objects 3
+//           to 30 m before it 300 m and 1 km from the world's origin, the camera turned, still and moving, a new jitter
+//           each frame in the game's rows: T-RIG0's bars (99.9 % within 1e-2 px, none above 0.1 px), >= 95 % of the moving known
+//           from their fourth frame. CONTROLS at 1 km: the sums as before 12-20 (absolute, the jitter taken off in the shader);
+//           both sums absolute without the jitter (the eye left at the origin); the standing objects' own motion with those.
 //   T-SIZE  65,536 and 131,072 objects: 0 dropped; no list of the place cells longer than 64, of the untaken ones 128; the
-//           131,073rd not known, counted. CONTROL: lists of 8 (today's slots a cell). The bars' world: equal objects 1 m
+//           131,073rd not known, counted; no walk of a list cut short. CONTROL: walks cut short after 2 (the longest list of the
+//           places is 5, so the 8 slots a cell of today's tables would leave nothing out), counted. The bars' world: equal objects 1 m
 //           apart in all three directions, 32 high. (With untaken cells of 5 m its lists reached 175 and 250, 12-19; the cells
 //           are 2.5 m since.) Two more rows: a grid on the ground, 1 m apart.
 //   T-RING  5,000 moving draws a frame: no ring taken again within three frames. CONTROL: 8 rings.
 //   T-BAN   a banner at rest, the time advancing: its sway within 1e-3 px of the game's shader at both times.
 //           CONTROL: no past (the camera's motion alone).
-//   T-WORD  the word as the design's table has it: rigid objects, wind and a row redrawn (a refused pixel shader), on a
-//           first frame, with a past, on a cut and after it, with the tables full; the value the camera's under "not known".
-//           CONTROL: the word always known.
+//   T-WORD  the word as the design's table has it, on a first frame, with a past, on a cut and after it: rigid objects in the draw
+//           and drawn again (a refused pixel shader), and in the draw a leaf (wind), a soldier, a cloth (deformed) and the
+//           ocean (two textures; also with one of them without a past), with the tables full. The value within 1e-2 px of the
+//           game's shader at last frame's camera: with last frame's time and textures when known, this frame's when not. The
+//           cut is told by note_camera, after the draw's first look at the view. CONTROLS: the word always known; the
+//           view not read again after note_camera; may_know always true (each kind); the ocean without a past with the textures mixed;
+//           the cloth's anchors read while its capture's writes are bound, or their view not set again for a second draw
+//           (both ways no cloth had a past before 12-20).
+//   T-CAM   b11: last frame's b0, byte for byte (its jittered rows), this frame's on the first frame, after a gap and on a
+//           cut; after RestoreBindings the game's own b11 again. CONTROL: the camera not kept.
 //   T-PIC   the in-draw versions' picture and depth byte-equal to the game's shader: moving, still, cut out, and over a
 //           depth pre-pass of the game's with an EQUAL test. CONTROL: one output moved by its last bit.
 //   T-OLD   a host without past_compute_shader: a row without an in-draw version drawn again only while it moves (standing,
 //           moving, stopped again), as before. CONTROL: past_compute_shader set for it (the count must rise).
-// tests.exe <twattila folder> <the game's shader dump (0x347F3DD9.vs_4_0.cso)> [a part's name, as main lists them; all]
+// tests.exe <twattila folder> <the game's shader dump (0x347F3DD9.vs_4_0.cso)> [a part's name, as main lists them; all] [the name
+// of the line this exe's header has changed]
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -161,9 +179,15 @@ struct Row {
   std::string profile;
   uint32_t hash = 0;
   om::MotionKind kind = om::MotionKind::RIGID;
+  std::string record = {};        // its record shader's stem (rigid rows: their own)
+  uint8_t history_textures = 0;
 };
 static const Row RIGID_SM3 = {"rigid_sm3", "vs_4_0", 0x347F3DD9};
 static const Row BANNER = {"rigid_blend_wind_sm3", "vs_4_0", 0x10FE7EBC};
+static const Row LEAF = {"leaf_sm3", "vs_4_0", 0x46C616F0, om::MotionKind::WIND};
+static const Row SOLDIER = {"unit_sm3", "vs_4_0", 0x5F9CD405, om::MotionKind::UNIT, "motion_unit_point"};
+static const Row CLOTH = {"cloth_sm3", "vs_4_0", 0x772B26FF, om::MotionKind::DEFORMED, "motion_capture_cloth_sm3"};
+static const Row OCEAN = {"ocean_shallow_sm3", "vs_4_0", 0x97101A59, om::MotionKind::HISTORY, {}, 0b1010};
 
 // The host's view (the frame, its cameras and times).
 static uint64_t frame_number = 100;
@@ -171,8 +195,13 @@ static Matrix camera_now = {};
 static Matrix camera_before = {};
 static float time_now = 1.f;
 static float time_before = 1.f;
-static bool camera_cut = false;
+static bool camera_cut = false;  // what the view says: last frame's until note_camera tells this frame's
+static bool cut_told = false;    // this frame's
 static uint64_t noted_cameras = 0;
+// The jitter of the game's rows (clip x and y per w), a new one each frame where `camera_jitters`.
+static bool camera_jitters = false;
+static std::array<float, 2> camera_jitter = {};
+static bool camera_eye_left_out = false;  // a control's: the host's view without the eye
 
 static bool MakeView(ID3D11Buffer*, om::View* view) {
   *view = {.frame = frame_number,
@@ -180,8 +209,15 @@ static bool MakeView(ID3D11Buffer*, om::View* view) {
            .height = HEIGHT,
            .constants = {.current = camera_now,
                          .previous = camera_before,
-                         .times = {time_before, time_now, static_cast<float>(WIDTH), static_cast<float>(HEIGHT)}},
+                         .times = {time_before, time_now, static_cast<float>(WIDTH), static_cast<float>(HEIGHT)},
+                         .game_jitter = {camera_jitter[0], camera_jitter[1], 0.f, 0.f}},
            .camera_cut = camera_cut};
+  if (!camera_eye_left_out) {
+    // Where the rows put the eye (right, up x 16 / 9 and forward, each with the eye's place along it, negative).
+    for (size_t axis = 0; axis < 3; ++axis) {
+      view->constants.eye[axis] = -((camera_now[3] * camera_now[axis]) + (camera_now[7] * camera_now[4 + axis] * (81.f / 256.f)) + (camera_now[15] * camera_now[12 + axis]));
+    }
+  }
   return true;
 }
 
@@ -192,6 +228,32 @@ static Matrix Camera(float x, float y, float z) {
   return {1.f, 0.f, 0.f, -x, 0.f, 16.f / 9.f, 0.f, -y * 16.f / 9.f, 0.f, 0.f, SCALE, -SCALE - (SCALE * z), 0.f, 0.f, 1.f, -z};
 }
 
+// An eye turned by `yaw` and `pitch` (right, up, forward), and its camera as Camera's, rounded once.
+struct Eye {
+  std::array<double, 3> at = {};
+  double yaw = 0.0;
+  double pitch = 0.0;
+  [[nodiscard]] std::array<std::array<double, 3>, 3> Axes() const {
+    return {{{std::cos(yaw), 0.0, -std::sin(yaw)},
+             {-std::sin(yaw) * std::sin(pitch), std::cos(pitch), -std::cos(yaw) * std::sin(pitch)},
+             {std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch)}}};
+  }
+};
+static Matrix Camera(const Eye& eye) {
+  constexpr double SCALE = 1000.0 / 999.0;
+  const auto axes = eye.Axes();
+  const auto row = [&](const std::array<double, 3>& axis, double scale, double add) {
+    return std::array<float, 4>{static_cast<float>(axis[0] * scale), static_cast<float>(axis[1] * scale), static_cast<float>(axis[2] * scale),
+                                static_cast<float>(add - (scale * ((axis[0] * eye.at[0]) + (axis[1] * eye.at[1]) + (axis[2] * eye.at[2]))))};
+  };
+  Matrix camera = {};
+  std::ranges::copy(row(axes[0], 1.0, 0.0), camera.begin());
+  std::ranges::copy(row(axes[1], 16.0 / 9.0, 0.0), camera.begin() + 4);
+  std::ranges::copy(row(axes[2], SCALE, -SCALE), camera.begin() + 8);
+  std::ranges::copy(row(axes[2], 1.0, 0.0), camera.begin() + 12);
+  return camera;
+}
+
 struct Host {
   std::vector<uint8_t> motion_code;
   std::vector<uint8_t> record_code;
@@ -199,18 +261,24 @@ struct Host {
   std::vector<uint8_t> redraw_pixel_code;
   std::vector<uint8_t> past_code;
   std::vector<uint8_t> rigid_code;
+  std::vector<uint8_t> unit_records_code;
+  std::vector<uint8_t> capture_code;
   std::array<om::MotionShader, 1> rows;
   ComPtr<ID3D11InputLayout> layout;
   ComPtr<ID3D11GeometryShader> motions_out;  // the draw's MOTION0 / MOTION1
   ComPtr<ID3D11VertexShader> game_shader;
   std::vector<uint8_t> game_code;
   UINT vertex_stride = 0;
+  std::map<std::string, UINT> vertex_offsets;  // by semantic ("TEXCOORD0")
 };
 
 static ComPtr<ID3D11PixelShader> game_pixel_shader;
 static std::vector<uint8_t> game_pixel_code;
 static ComPtr<ID3D11Buffer> camera_constants;
 static ComPtr<ID3D11Buffer> other_constants;
+static ComPtr<ID3D11Buffer> animation_constants;  // every value the animation page's width
+static ComPtr<ID3D11Buffer> wind_constants;       // a strong wind
+static std::vector<uint8_t> camera_uploaded;      // the game's b0 as last written
 static ComPtr<ID3D11Texture2D> depth_texture;
 static ComPtr<ID3D11DepthStencilView> depth_view;
 static ComPtr<ID3D11DepthStencilState> depth_less;
@@ -235,11 +303,19 @@ static Host MakeHost(const Row& row, bool past, bool in_draw, std::vector<Change
   host.motion_code = CompileFile("motion_" + row.name + suffix + row.profile, &changes);
   if (row.kind == om::MotionKind::RIGID) {
     host.record_code = CompileFile("motion_record_" + row.name + "." + row.profile, &changes);
+  } else if (!row.record.empty()) {
+    host.record_code = CompileFile(row.record + "." + row.profile, &changes);
+  }
+  if (row.kind == om::MotionKind::UNIT) {
+    host.unit_records_code = CompileFile("motion_unit_records.cs_5_0", &changes);
+  }
+  if (row.kind == om::MotionKind::DEFORMED) {
+    host.capture_code = CompileFile("motion_capture.ps_5_0", &changes);
   }
   if (in_draw) {
     host.draw_code = CompileFile("motion_draw_" + row.name + suffix + row.profile, &changes);
   }
-  host.redraw_pixel_code = CompileFile(past ? "motion_wind_past.ps_5_0" : "motion_wind.ps_5_0", &changes);
+  host.redraw_pixel_code = CompileFile(row.kind == om::MotionKind::UNIT ? "motion_unit_recorded_past.ps_5_0" : (past ? "motion_wind_past.ps_5_0" : "motion_wind.ps_5_0"), &changes);
   if (past) {
     host.past_code = CompileFile("motion_past.cs_5_0", &changes);
   } else {
@@ -271,6 +347,7 @@ static Host MakeHost(const Row& row, bool past, bool in_draw, std::vector<Change
                         .AlignedByteOffset = (placed ? (input.SemanticIndex - 1) * 16 : host.vertex_stride),
                         .InputSlotClass = (placed ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA),
                         .InstanceDataStepRate = (placed ? 1u : 0u)});
+    if (!placed) host.vertex_offsets[std::string(input.SemanticName) + std::to_string(input.SemanticIndex)] = host.vertex_stride;
     host.vertex_stride += (placed ? 0u : 16u);
   }
   Require(SUCCEEDED(device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), host.motion_code.data(), host.motion_code.size(),
@@ -294,12 +371,19 @@ static void Start(Host* host, const Row& row, bool follows = true) {
   om::internal::state.uav_overlap = {.loaded = true};
   om::internal::targets_kept.store(false);
   om::internal::bindings_kept.store(false);
-  host->rows[0] = {.hash = row.hash, .motion_shader = host->motion_code, .kind = row.kind, .record_shader = host->record_code, .draw_shader = host->draw_code};
+  host->rows[0] = {.hash = row.hash, .motion_shader = host->motion_code, .kind = row.kind, .record_shader = host->record_code,
+                   .history_textures = row.history_textures, .draw_shader = host->draw_code};
   om::internal::state.shaders = {.shaders = host->rows,
                                  .wind_pixel_shader = host->redraw_pixel_code,
+                                 .unit_pixel_shader = host->redraw_pixel_code,
+                                 .unit_records_compute_shader = host->unit_records_code,
+                                 .capture_pixel_shader = host->capture_code,
                                  .rigid_compute_shader = host->rigid_code,
                                  .past_compute_shader = host->past_code,
-                                 .note_camera = [](ID3D11Buffer*) { ++noted_cameras; }};
+                                 .note_camera = [](ID3D11Buffer*) {
+                                   ++noted_cameras;
+                                   camera_cut = cut_told;
+                                 }};
   om::internal::by_past.store(!host->past_code.empty());
   om::internal::camera_noted_frame.store(UINT64_MAX);
   om::internal::make_view.store(&MakeView);
@@ -323,14 +407,22 @@ static void Start(Host* host, const Row& row, bool follows = true) {
   }
   frame_number += 100;  // no frame follows the last test's
   camera_cut = false;
+  cut_told = false;
 }
 
 // The game's constants (camera_VS_PS c9-c12, c26.x).
 static void UploadCamera(const Matrix& camera, float time) {
   std::array<float, 36 * 4> constants = {};
   std::ranges::copy(camera, constants.begin() + (9 * 4));
+  // As anti_aliasing.hpp JitterCamera.
+  for (size_t component = 0; component < 4; ++component) {
+    constants[(9 * 4) + component] += camera_jitter[0] * constants[(12 * 4) + component];
+    constants[(10 * 4) + component] += camera_jitter[1] * constants[(12 * 4) + component];
+  }
   constants[26 * 4] = time;
   context->UpdateSubresource(camera_constants.Get(), 0, nullptr, constants.data(), 0, 0);
+  camera_uploaded.resize(sizeof(constants));
+  std::memcpy(camera_uploaded.data(), constants.data(), sizeof(constants));
 }
 
 // The frame's end: object_motion's, then the GPU done with it (a present's flush; the flags' read-back never waits).
@@ -350,6 +442,11 @@ static void BeginFrame(const Matrix& camera, float step) {
   camera_now = camera;
   time_before = time_now;
   time_now += step;
+  camera_jitter = {};
+  if (camera_jitters) {
+    const auto phase = static_cast<uint32_t>(frame_number % 16) + 1;
+    camera_jitter = {2.f * (twattila::frame_history::Halton(phase, 2) - 0.5f) / WIDTH, 2.f * (twattila::frame_history::Halton(phase, 3) - 0.5f) / HEIGHT};
+  }
   UploadCamera(camera, time_now);
   context->ClearDepthStencilView(depth_view.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
 }
@@ -364,7 +461,9 @@ static void BindGame(const Host& host, ID3D11Buffer* vertices, ID3D11Buffer* ins
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(host.game_shader.Get(), nullptr, 0);
   context->PSSetShader(game_pixel_shader.Get(), nullptr, 0);
-  const std::array<ID3D11Buffer*, 4> constants = {camera_constants.Get(), other_constants.Get(), other_constants.Get(), other_constants.Get()};
+  const om::MotionKind kind = host.rows[0].kind;
+  const std::array<ID3D11Buffer*, 4> constants = {camera_constants.Get(), (kind == om::MotionKind::WIND ? wind_constants : other_constants).Get(),
+                                                  (kind == om::MotionKind::UNIT ? animation_constants : other_constants).Get(), other_constants.Get()};
   context->VSSetConstantBuffers(0, 4, constants.data());
   std::array<ID3D11RenderTargetView*, 3> targets = {color_views[0].Get(), color_views[1].Get(), color_views[2].Get()};
   context->OMSetRenderTargets(3, targets.data(), depth_view.Get());
@@ -395,6 +494,18 @@ static std::vector<uint8_t> ReadBuffer(ID3D11Resource* resource, UINT bytes) {
   std::memcpy(data.data(), mapped.pData, bytes);
   context->Unmap(staging.Get(), 0);
   return data;
+}
+
+// `count` points of the bound geometry through the stream output `out` into `target`.
+static void StreamPoints(ID3D11GeometryShader* out, ID3D11Buffer* target, UINT count, UINT first_instance) {
+  constexpr UINT START = 0;
+  context->GSSetShader(out, nullptr, 0);
+  context->SOSetTargets(1, &target, &START);
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+  context->DrawInstanced(1, count, 0, first_instance);
+  ID3D11Buffer* none = nullptr;
+  context->SOSetTargets(1, &none, &START);
+  context->GSSetShader(nullptr, nullptr, 0);
 }
 
 static std::vector<uint32_t> ReadWords(ID3D11ShaderResourceView* view, UINT count) {
@@ -469,18 +580,22 @@ struct Result {
   size_t moving_known = 0;  // known and right
   size_t wrong = 0;         // known and not its own motion
   size_t unknown_value = 0; // not known, but its value not the camera's
-  size_t none = 0;          // no motion written by the draw
+  size_t none = 0;          // not drawn with its motion
+  size_t own = 0;           // known, with a motion of its own (not standing)
   float largest = 0.f;      // the largest error of a known one, px
   size_t over_hundredth = 0;
   size_t flagged = 0;       // draws' flags that say "moved" while nothing moved
   size_t lost = 0;          // objects whose record went to another
   size_t meshes_moving = 0; // meshes MovingMesh answers for
-  std::map<int, std::vector<char>> words;  // by object: '-' none, '?' not known, 'K' known, 'X' known and wrong
+  // By object: '-' not drawn, '?' not known, 'K' known, 'S' it stands (depth 0: no motion of its own), 'X' known or standing, and wrong.
+  std::map<int, std::vector<char>> words;
 };
 
 // The world drawn through the add-on: one draw of all its objects a frame. The truth: each object's own rows of the last
-// frame (an object without a last frame stands where it is). `tolerance`: px.
-static Result Run(Host* host, const Row& row, const World& world, float tolerance, const std::function<Matrix(int)>& camera, bool standing = false) {
+// frame (an object without a last frame stands where it is). `tolerance`: px. `nearest`: only objects on the screen and at
+// least this far from the eye, now and last frame, from the fourth frame on (0: all).
+static Result Run(Host* host, const Row& row, const World& world, float tolerance, const std::function<Matrix(int)>& camera, bool standing = false,
+                  double nearest = 0.0) {
   Start(host, row);
   // One vertex off the object's middle, so its turn shows.
   constexpr std::array<float, 4> LOCAL = {0.3f, 0.2f, 0.1f, 1.f};
@@ -510,14 +625,7 @@ static Result Run(Host* host, const Row& row, const World& world, float toleranc
       bool draw_again = false;
       drawn = om::internal::DrawObjectMotion(command, &draw_again);
       if (drawn) {
-        constexpr UINT START = 0;
-        context->GSSetShader(host->motions_out.Get(), nullptr, 0);
-        context->SOSetTargets(1, motions.GetAddressOf(), &START);
-        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
-        context->DrawInstanced(1, count, 0, 0);
-        ID3D11Buffer* none = nullptr;
-        context->SOSetTargets(1, &none, &START);
-        context->GSSetShader(nullptr, nullptr, 0);
+        StreamPoints(host->motions_out.Get(), motions.Get(), count, 0);
       } else if (draw_again) {
         om::internal::RestoreBindings(context.Get());
         om::internal::DrawObjectMotion(command, nullptr);
@@ -535,31 +643,38 @@ static Result Run(Host* host, const Row& row, const World& world, float toleranc
       const Rows& past = (own != last.end() ? own->second : rows);
       const bool moves = own != last.end()
                          && std::ranges::any_of(std::views::iota(size_t{0}, size_t{12}), [&](size_t at) { return std::abs(past[at] - rows[at]) > 1e-4f; });
+      const auto pixels = [&](const Rows& placed, const Matrix& view) {
+        std::array<double, 3> world_place = {};
+        for (size_t axis = 0; axis < 3; ++axis) {
+          for (size_t at = 0; at < 4; ++at) world_place[axis] += static_cast<double>(placed[(axis * 4) + at]) * LOCAL[at];
+        }
+        const auto clip = [&](size_t of) { return (view[of * 4] * world_place[0]) + (view[(of * 4) + 1] * world_place[1]) + (view[(of * 4) + 2] * world_place[2]) + view[(of * 4) + 3]; };
+        return std::array<double, 3>{clip(0) / clip(3) * 0.5 * WIDTH, clip(1) / clip(3) * -0.5 * HEIGHT, clip(3)};
+      };
+      const auto seen = [&](const std::array<double, 3>& at) { return at[2] >= nearest && std::abs(at[0]) <= 0.5 * WIDTH && std::abs(at[1]) <= 0.5 * HEIGHT; };
+      if (nearest != 0.0 && (index < 3 || !seen(pixels(rows, camera_now)) || !seen(pixels(past, camera_before)))) continue;
       ++result.draws;
       result.moving += (moves ? 1u : 0u);
       char word = '-';
       if (drawn) {
         const float* motion = &read[size_t{object} * 8];
+        const bool stands = motion[2] == 0.f;
         const bool known = motion[2] >= 0.f;
-        const auto pixels = [&](const Rows& placed, const Matrix& view) {
-          std::array<double, 3> world_place = {};
-          for (size_t axis = 0; axis < 3; ++axis) {
-            for (size_t at = 0; at < 4; ++at) world_place[axis] += static_cast<double>(placed[(axis * 4) + at]) * LOCAL[at];
-          }
-          const auto clip = [&](size_t of) { return (view[of * 4] * world_place[0]) + (view[(of * 4) + 1] * world_place[1]) + (view[(of * 4) + 2] * world_place[2]) + view[(of * 4) + 3]; };
-          return std::array<double, 2>{clip(0) / clip(3) * 0.5 * WIDTH, clip(1) / clip(3) * -0.5 * HEIGHT};
-        };
         const auto here = pixels(rows, camera_now);
         const auto there = pixels((known ? past : rows), camera_before);
-        const float off = static_cast<float>(std::max(std::abs((motion[4] / motion[7]) - (motion[0] / motion[3]) - (there[0] - here[0])),
-                                                      std::abs((motion[5] / motion[7]) - (motion[1] / motion[3]) - (there[1] - here[1]))));
+        // A standing one takes the camera's motion where it is.
+        const auto camera_there = pixels(rows, camera_before);
+        const float off = (stands ? static_cast<float>(std::max(std::abs(camera_there[0] - there[0]), std::abs(camera_there[1] - there[1])))
+                                  : static_cast<float>(std::max(std::abs((motion[4] / motion[7]) - (motion[0] / motion[3]) - (there[0] - here[0])),
+                                                                std::abs((motion[5] / motion[7]) - (motion[1] / motion[3]) - (there[1] - here[1])))));
         const bool right = off <= tolerance;
         if (known) {
           result.largest = std::max(result.largest, off);
           result.over_hundredth += (off > 1e-2f ? 1u : 0u);
           result.wrong += (right ? 0u : 1u);
+          result.own += (stands ? 0u : 1u);
           result.moving_known += (moves && right ? 1u : 0u);
-          word = (right ? 'K' : 'X');
+          word = (!right ? 'X' : (stands ? 'S' : 'K'));
         } else {
           result.unknown_value += (right ? 0u : 1u);
           word = '?';
@@ -585,6 +700,7 @@ static Result Run(Host* host, const Row& row, const World& world, float toleranc
 }
 
 static int failures = 0;
+static std::string control_header;  // the line this exe's object_motion.hpp has changed (run.ps1), empty: none
 static void Report(bool good, const std::string& name, const Result& result) {
   std::printf("%s %s: %zu draws, %zu moving, %.2f %% of them known, %zu wrong (largest %.2e px), %zu not-known values off, %zu without motion, %zu flagged, %zu lost\n",
               (good ? "PASS" : "FAIL"), name.c_str(), result.draws, result.moving,
@@ -600,11 +716,13 @@ static void Check(bool good, const std::string& name, const std::string& what = 
 // A slowly moving camera 20 m before the objects.
 static Matrix NearCamera(int frame) { return Camera(0.02f * static_cast<float>(frame), 1.5f, -20.f); }
 
+static bool IsKnown(char word) { return word == 'K' || word == 'S'; }
+
 // The first frame (of the object's words: the world's second frame on) from which object `number` is known for good.
 static int KnownFrom(const Result& result, int number) {
   const auto& words = result.words.at(number);
   int from = static_cast<int>(words.size());
-  while (from > 0 && words[static_cast<size_t>(from) - 1] == 'K') --from;
+  while (from > 0 && IsKnown(words[static_cast<size_t>(from) - 1])) --from;
   return from + 1;
 }
 
@@ -672,6 +790,16 @@ static std::vector<Case> RigCases() {
   cases.push_back({.name = "12 m/s, one frame of 0.5 s", .world = Movers(along, 90, true, steps), .known = 0.95, .number = 0, .from = 3});
   for (float& step : steps) step = static_cast<float>(uniform(0.016, 0.05));
   cases.push_back({.name = "12 m/s, frame times of 16 to 50 ms", .world = Movers(along, 90, true, steps), .known = 0.95, .number = 0, .from = 3});
+  // Three in a row 0.45 m apart at 0.6 m a frame: in the second frame the last one's nearest old place is the middle one's, the
+  // middle one's the first's (false first guesses), and in the third the last one stands where the middle one's leads.
+  cases.push_back({.name = "three in a row whose first guess is false",
+                   .world = Movers([](double, int frame) {
+                     std::vector<Rows> made;
+                     for (int row = 0; row < 8; ++row) {
+                       for (int index = 0; index < 3; ++index) made.push_back(At((0.6 * frame) + (0.45 * (index - 1)) - 10.0, 1.0, 5.0 * row));
+                     }
+                     return made;
+                   }, 30, false), .known = 0.0});
   // Things that share a place, alone in the scene.
   constexpr double DEGREE = 0.0175;
   constexpr double QUARTER = 0.5 * std::numbers::pi;
@@ -699,6 +827,12 @@ static World Landing() {
   return Movers([](double, int frame) { return std::vector{At(0.0, 1.0, 0.0), At(0.03 - (std::max(12 - frame, 0) * 50.0 * FRAME), 1.04, 0.0)}; }, 24, false);
 }
 
+static std::vector<float> TwinSteps() {
+  std::vector<float> steps(90, FRAME);
+  std::fill(steps.begin() + 40, steps.begin() + 55, 0.f);
+  return steps;
+}
+
 static void TestRig() {
   Host host = MakeHost(RIGID_SM3, true, true);
   const auto cases = RigCases();
@@ -709,11 +843,22 @@ static void TestRig() {
     if (test.number >= 0) std::printf("     object %d known from frame %d (bar %d)\n", test.number, KnownFrom(result, test.number), test.from);
   }
   {
+    // Twins: a thing drawn twice with equal rows (two passes), moving, a pause of 15 frames, moving on.
+    const World world = Movers([](double time, int) { return std::vector{At((12 * time) - 18.0, 1.0, 0.0), At((12 * time) - 18.0, 1.0, 0.0)}; }, 90, true, TwinSteps());
+    const Result result = Run(&host, RIGID_SM3, world, 1e-3f, NearCamera);
+    Report(result.wrong == 0 && result.unknown_value == 0 && result.none == 0, "T-RIG twins at 12 m/s with a pause of 15 frames", result);
+    for (const int number : {0, 1}) {
+      const auto& words = result.words.at(number);
+      std::printf("     twin %d: %td frames not known, %td of them after its fourth: %s\n", number, std::ranges::count(words, '?'),
+                  std::ranges::count(words | std::views::drop(3), '?'), std::string(words.begin(), words.end()).c_str());
+    }
+  }
+  {
     const World world = Landing();
     const Result result = Run(&host, RIGID_SM3, world, 1e-3f, NearCamera);
     // The flying one's past is its own until it lands within the reach of its prediction; what the bar asks: each record one
     // object's, the loser counted, and from the next frame both known and right.
-    const auto right_after = [&](int number) { return std::ranges::all_of(result.words.at(number) | std::views::drop(13), [](char word) { return word == 'K'; }); };
+    const auto right_after = [&](int number) { return std::ranges::all_of(result.words.at(number) | std::views::drop(13), IsKnown); };
     Report(result.wrong <= 1 && result.unknown_value == 0 && right_after(0) && right_after(1), "T-RIG an arrow lands within 0.08 m of a stuck one", result);
   }
   const auto control = [&](const std::string& name, const std::vector<Change>& changes, const std::vector<std::string>& names) {
@@ -726,6 +871,12 @@ static void TestRig() {
   };
   control("velocity per frame", {{"/ motion_time_step", "/ 1.f"}, {"* motion_time_step", "* 1.f"}, {"* time", "* 1.f"}}, {"one frame of 0.5 s"});
   control("a guess let through", {{"KeepRecord(id.x, rows, mesh, slot, 0u, 0.f);", "KeepRecord(id.x, rows, mesh, slot, MOTION_TRUSTED, guesses[0].xyz);"}}, {"200 arrows"});
+  {
+    Host changed = MakeHost(RIGID_SM3, true, true, {{"KeepRecord(id.x, rows, mesh, slot, 0u, 0.f);", "KeepRecord(id.x, rows, mesh, slot, MOTION_TRUSTED, guesses[0].xyz);"}});
+    const auto guessed = std::ranges::find(cases, "three in a row whose first guess is false", &Case::name);
+    const Result result = Run(&changed, RIGID_SM3, guessed->world, 1e-3f, NearCamera);
+    Report(result.wrong != 0, "CONTROL T-RIG a guess let through (three in a row whose first guess is false) must be wrong", result);
+  }
   control("no tie, a claim's winner not settled",
           {{"static const float MOTION_TIE = 0.001f;", "static const float MOTION_TIE = 0.f;"},
            {"KeepRecord(id.x, rows, mesh, slot, MOTION_TRUSTED, (place - MotionPlace(past_rows)) / motion_time_step);",
@@ -753,8 +904,7 @@ static void TestTwice() {
     const auto& stuck = result.words.at(0);
     const auto& other = result.words.at(1);
     return result.lost == 1 && result.wrong <= 1 && result.unknown_value == 0
-           && std::ranges::all_of(stuck | std::views::drop(12), [](char word) { return word == 'K'; })
-           && std::ranges::all_of(other | std::views::drop(1), [](char word) { return word == 'K'; });
+           && std::ranges::all_of(stuck | std::views::drop(12), IsKnown) && std::ranges::all_of(other | std::views::drop(1), IsKnown);
   };
   Host host = MakeHost(RIGID_SM3, true, true);
   const Result result = Run(&host, RIGID_SM3, world, 1e-3f, NearCamera);
@@ -820,7 +970,7 @@ static void TestStanding() {
     const auto camera = [&](int frame) { return Camera(static_cast<float>(centre(frame)) * test.scale, 1.5f * test.scale, -25.f * test.scale); };
     twattila::frame_history::campaign_frames.store(test.scale != 1.f ? 1000000 : 0);
     const auto good = [](const Result& result) {
-      return result.flagged == 0 && result.none == 0 && result.largest <= 0.1f && static_cast<double>(result.over_hundredth) <= 0.001 * static_cast<double>(result.draws)
+      return result.flagged == 0 && result.none == 0 && result.own == 0 && result.largest <= 0.1f && static_cast<double>(result.over_hundredth) <= 0.001 * static_cast<double>(result.draws)
              && result.unknown_value == 0;
     };
     // (Not known: the camera's motion all the same, held to the same 1e-2 px.)
@@ -832,6 +982,95 @@ static void TestStanding() {
     }
     twattila::frame_history::campaign_frames.store(0);
   }
+}
+
+// ------------------------------------------------------------------------------------------------------------------ T-FAR
+
+static void TestFar() {
+  constexpr double NEAREST = 3.0;
+  constexpr std::array<double, 3> BATTLE = {-812.8 / 921.5, 92.4 / 921.5, 424.2 / 921.5};
+  constexpr int FRAMES = 43;
+  const auto run = [&](Host* host, double metres, bool camera_moves, bool objects_move) {
+    const auto eye_at = [&](int frame) {
+      Eye eye = {.at = {BATTLE[0] * metres, BATTLE[1] * metres, BATTLE[2] * metres}, .yaw = 0.7, .pitch = -0.2};
+      if (camera_moves) {
+        // 4.5 m/s aside and 2.4 m/s ahead, turning 9 degrees a second.
+        const auto axes = eye.Axes();
+        for (size_t axis = 0; axis < 3; ++axis) eye.at[axis] += frame * ((0.15 * axes[0][axis]) + (0.08 * axes[2][axis]));
+        eye.yaw += 0.005 * frame;
+      }
+      return eye;
+    };
+    std::mt19937 random(7);
+    const auto uniform = [&random](double low, double high) { return std::uniform_real_distribution<double>(low, high)(random); };
+    struct Mover {
+      std::array<double, 3> at = {};
+      std::array<double, 3> step = {};
+      double turn = 0.0;
+    };
+    std::vector<Mover> movers(400);
+    const Eye eye = eye_at(0);
+    const auto axes = eye.Axes();
+    for (Mover& mover : movers) {
+      const double depth = uniform(NEAREST, 30.0);
+      const double x = uniform(-0.9, 0.9) * depth;
+      const double y = uniform(-0.9, 0.9) * depth * 9.0 / 16.0;
+      const double speed = (objects_move ? uniform(0.5, 6.0) : 0.0);
+      const double heading = uniform(0.0, 2.0 * std::numbers::pi);
+      for (size_t axis = 0; axis < 3; ++axis) mover.at[axis] = eye.at[axis] + (x * axes[0][axis]) + (y * axes[1][axis]) + (depth * axes[2][axis]);
+      mover.step = {speed * std::cos(heading) * FRAME, 0.1 * speed * std::sin(3.0 * heading) * FRAME, speed * std::sin(heading) * FRAME};
+      mover.turn = uniform(0.0, 2.0 * std::numbers::pi);
+    }
+    World world;
+    for (int frame = 0; frame < FRAMES; ++frame) {
+      Frame made;
+      for (size_t index = 0; index < movers.size(); ++index) {
+        const auto& [at, step, turn] = movers[index];
+        made.objects.push_back({.number = static_cast<int>(index), .rows = At(at[0] + (frame * step[0]), at[1] + (frame * step[1]), at[2] + (frame * step[2]), turn)});
+      }
+      world.push_back(std::move(made));
+    }
+    camera_jitters = true;
+    const Result result = Run(host, RIGID_SM3, world, 0.1f, [&](int frame) { return Camera(eye_at(frame)); }, !objects_move, NEAREST);
+    camera_jitters = false;
+    return result;
+  };
+  const auto good = [](const Result& result) {
+    return result.draws > 5000 && result.wrong == 0 && result.unknown_value == 0 && result.none == 0 && result.flagged == 0
+           && (result.moving != 0 || result.own == 0) && static_cast<double>(result.over_hundredth) <= 0.001 * static_cast<double>(result.draws)
+           && static_cast<double>(result.moving_known) >= 0.95 * static_cast<double>(result.moving);
+  };
+  const auto report = [](bool passed, const std::string& name, const Result& result) {
+    Report(passed, name, result);
+    std::printf("     %.2f %% of them above 1e-2 px (bar 0.1 %%), the largest %.3f px (bar 0.1)\n",
+                100.0 * static_cast<double>(result.over_hundredth) / static_cast<double>(std::max(result.draws, size_t{1})), result.largest);
+  };
+  Host host = MakeHost(RIGID_SM3, true, true);
+  for (const double metres : {0.0, 300.0, 1000.0}) {
+    for (const bool camera_moves : {false, true}) {
+      for (const bool objects_move : {false, true}) {
+        const Result result = run(&host, metres, camera_moves, objects_move);
+        report(good(result), std::format("T-FAR {} {} m from the origin, a {} camera", (objects_move ? "T-RIG moving objects" : "T-RIG0 standing objects"), metres,
+                                         (camera_moves ? "moving" : "still")), result);
+      }
+    }
+  }
+  // The controls, without the standing objects' "none": their sums are judged.
+  camera_eye_left_out = true;
+  const Change standing = {"motion_stands = past.stands;", "motion_stands = false;"};
+  Host absolute = MakeHost(RIGID_SM3, true, true, {standing});
+  Host before = MakeHost(RIGID_SM3, true, true, {standing, {"  return now + float4(apart.xy * scale, apart.zw);",
+                                                            "  const float4 clip = MotionClip(motion_previous, previous_from_eye);\n  return float4(clip.xy * scale, clip.zw);"}});
+  const auto within = [](const Result& result) { return result.wrong == 0 && static_cast<double>(result.over_hundredth) <= 0.001 * static_cast<double>(result.draws); };
+  for (const auto& [camera_moves, objects_move] : std::to_array<std::pair<bool, bool>>({{false, false}, {false, true}, {true, false}, {true, true}})) {
+    const std::string name = std::format("{} objects, a {} camera", (objects_move ? "moving" : "standing"), (camera_moves ? "moving" : "still"));
+    const Result was = run(&before, 1000.0, camera_moves, objects_move);
+    report(!within(was), "CONTROL T-FAR the sums as before 12-20 (" + name + ") must fail", was);
+    if (!camera_moves && !objects_move) continue;  // the same two sums: 0
+    const Result paired = run(&absolute, 1000.0, camera_moves, objects_move);
+    report(!within(paired), "CONTROL T-FAR both sums absolute, without the jitter (" + name + ") must fail", paired);
+  }
+  camera_eye_left_out = false;
 }
 
 // ----------------------------------------------------------------------------------------------------------------- T-SIZE
@@ -860,6 +1099,7 @@ static void TestSize() {
     UINT extra_known = 0;
     uint32_t longest = 0;
     uint32_t longest_free = 0;
+    uint32_t walks_cut = 0;
     UINT not_tracked = 0;
     const UINT tracked = std::min(objects, om::internal::PAST_RECORDS);
     for (int frame = 0; frame < 5; ++frame) {
@@ -876,20 +1116,13 @@ static void TestSize() {
         Command command = MakeCommand(*host, 3, count, first);
         bool draw_again = false;
         if (!om::internal::DrawObjectMotion(command, &draw_again)) return 0u;
-        constexpr UINT START = 0;
-        context->GSSetShader(host->motions_out.Get(), nullptr, 0);
-        context->SOSetTargets(1, motions.GetAddressOf(), &START);
-        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
-        context->DrawInstanced(1, count, 0, first);
-        ID3D11Buffer* none = nullptr;
-        context->SOSetTargets(1, &none, &START);
-        context->GSSetShader(nullptr, nullptr, 0);
+        StreamPoints(host->motions_out.Get(), motions.Get(), count, first);
         const auto bytes = ReadBuffer(motions.Get(), count * 32);
         UINT found = 0;
         for (UINT index = 0; index < count; ++index) {
           float z = 0.f;
           std::memcpy(&z, &bytes[(size_t{index} * 32) + 8], 4);
-          found += (z > 0.f ? 1u : 0u);
+          found += (z >= 0.f ? 1u : 0u);  // 0: it stands
         }
         return found;
       };
@@ -905,11 +1138,13 @@ static void TestSize() {
       const auto& past = om::internal::state.objects.past;
       if (frame == 3) longest = LongestList(ReadWords(past.cells.srv.Get(), past.cells.count), ReadWords(past.next.srv.Get(), past.next.count));
       EndFrame();
+      walks_cut += ReadWords(past.flags.srv.Get(), past.flags.count)[past.draw_capacity + 1];
       if (frame == 4) longest_free = LongestList(ReadWords(past.free_cells.srv.Get(), past.free_cells.count), ReadWords(past.free_next.srv.Get(), past.free_next.count));
     }
-    const bool good = known == tracked && longest <= 64 && longest_free <= 128 && extra_known == 0 && not_tracked == objects - tracked;
-    Check(control ? !good : good, name, std::format("{} of {} known, the longest list {} (bar 64), of the untaken {} (bar 128), above the most {} ({} known)",
-                                                    known, tracked, longest, longest_free, not_tracked, extra_known));
+    const bool good = known == tracked && longest <= 64 && longest_free <= 128 && extra_known == 0 && not_tracked == objects - tracked && walks_cut == 0;
+    Check(control ? (known != tracked && walks_cut != 0) : good, name,
+          std::format("{} of {} known, the longest list {} (bar 64), of the untaken {} (bar 128), above the most {} ({} known), {} walks cut short",
+                      known, tracked, longest, longest_free, not_tracked, extra_known, walks_cut));
   };
   Host host = MakeHost(RIGID_SM3, true, true);
   run(&host, 65536, "T-SIZE 65,536 objects", false, true);
@@ -917,9 +1152,9 @@ static void TestSize() {
   run(&host, 131073, "T-SIZE 131,073 objects", false, true);
   run(&host, 65536, "T-SIZE 65,536 objects on the ground", false, false);
   run(&host, 131072, "T-SIZE 131,072 objects on the ground", false, false);
-  // As the tables today: what does not fit a cell is left out.
+  // As the tables today: what does not fit a cell is left out (2, not their 8: the longest list is 5).
   Host changed = MakeHost(RIGID_SM3, true, true, {{"static const uint MOTION_LIST_STEPS = 1024u;", "static const uint MOTION_LIST_STEPS = 2u;"}});
-  run(&changed, 131072, "CONTROL T-SIZE lists cut short must fail", true, true);
+  run(&changed, 131072, "CONTROL T-SIZE walks cut short must fail and be counted", true, true);
 }
 
 // ----------------------------------------------------------------------------------------------------------------- T-RING
@@ -951,7 +1186,7 @@ static void TestRings(bool control) {
 
 // ------------------------------------------------------------------------------------------------------------------ T-BAN
 
-// The game's banner shader's clip position of `local` at `rows` and the camera constants bound, by stream output.
+// The host's game shader's clip position of the first vertex at the first instance and the constants bound, by stream output.
 static std::array<float, 4> GamePosition(const Host& host, ID3D11Buffer* vertices, ID3D11Buffer* instances) {
   constexpr std::array<D3D11_SO_DECLARATION_ENTRY, 1> POSITION = {{{.SemanticName = "SV_Position", .SemanticIndex = 0, .ComponentCount = 4}}};
   constexpr UINT STRIDE = 16;
@@ -960,14 +1195,7 @@ static std::array<float, 4> GamePosition(const Host& host, ID3D11Buffer* vertice
                                                                  D3D11_SO_NO_RASTERIZED_STREAM, nullptr, out.GetAddressOf())), "the game's position");
   const auto buffer = MakeBuffer(16, D3D11_BIND_STREAM_OUTPUT);
   BindGame(host, vertices, instances, depth_less.Get());
-  constexpr UINT START = 0;
-  context->GSSetShader(out.Get(), nullptr, 0);
-  context->SOSetTargets(1, buffer.GetAddressOf(), &START);
-  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
-  context->DrawInstanced(1, 1, 0, 0);
-  ID3D11Buffer* none = nullptr;
-  context->SOSetTargets(1, &none, &START);
-  context->GSSetShader(nullptr, nullptr, 0);
+  StreamPoints(out.Get(), buffer.Get(), 1, 0);
   const auto bytes = ReadBuffer(buffer.Get(), 16);
   std::array<float, 4> clip = {};
   std::memcpy(clip.data(), bytes.data(), 16);
@@ -998,14 +1226,7 @@ static void TestBanner() {
       Command command = MakeCommand(*host, 3, 1, 0);
       bool draw_again = false;
       Require(om::internal::DrawObjectMotion(command, &draw_again), "the banner's draw");
-      constexpr UINT START = 0;
-      context->GSSetShader(host->motions_out.Get(), nullptr, 0);
-      context->SOSetTargets(1, motions.GetAddressOf(), &START);
-      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
-      context->DrawInstanced(1, 1, 0, 0);
-      ID3D11Buffer* none = nullptr;
-      context->SOSetTargets(1, &none, &START);
-      context->GSSetShader(nullptr, nullptr, 0);
+      StreamPoints(host->motions_out.Get(), motions.Get(), 1, 0);
       EndFrame();
       if (frame >= 1) {
         const auto bytes = ReadBuffer(motions.Get(), 32);
@@ -1112,9 +1333,9 @@ static void TestWord() {
     bool cut = false;
     std::array<int, 2> rigid = {};
   };
-  // The first frame: no past. Then the standing one known at once, the mover (first seen moving) from its fourth frame, which
-  // here is a cut: not known, yet recorded: the frame after it is whole.
-  const std::vector<Step> steps = {{.rigid = {1, 1}}, {.rigid = {2, 1}}, {.rigid = {2, 1}}, {.cut = true, .rigid = {1, 1}}, {.rigid = {2, 2}}, {.rigid = {2, 2}}};
+  // The first frame: no past. Then the standing one known at once to stand (none: the camera's), the mover (first seen moving)
+  // from its fourth frame, which here is a cut: not known, yet recorded: the frame after it is whole.
+  const std::vector<Step> steps = {{.rigid = {1, 1}}, {.rigid = {0, 1}}, {.rigid = {0, 1}}, {.cut = true, .rigid = {1, 1}}, {.rigid = {0, 2}}, {.rigid = {0, 2}}};
   const auto run = [&](Host* host, bool follows, const std::string& name, bool control) {
     Start(host, RIGID_SM3, follows);
     const auto quad = Quad(host->vertex_stride, 0.5f);
@@ -1126,7 +1347,7 @@ static void TestWord() {
       const Step& step = steps[index];
       const Matrix camera = (step.cut ? Camera(0.5f, 1.5f, -20.f) : Camera(0.01f * static_cast<float>(index), 1.5f, -20.f));
       BeginFrame(camera, FRAME);
-      camera_cut = step.cut;
+      cut_told = step.cut;
       const std::array<Rows, 2> rows = {At(-3.1, 1.0, 0.0), At(3.1 + (0.04 * static_cast<double>(index)), 1.0, 0.0)};
       const auto instances = MakeBuffer(sizeof(rows), D3D11_BIND_VERTEX_BUFFER, rows.data());
       BindGame(*host, vertices.Get(), instances.Get(), depth_less.Get());
@@ -1144,6 +1365,7 @@ static void TestWord() {
         const Texel& texel = texels[object];
         words += static_cast<char>('0' + texel.word);
         good = good && texel.word == step.rigid[object];
+        if (texel.word == 0) continue;
         // The motion at the middle (z = 0 there but for the quad's slant: the x motion alone, to a half float's step and the
         // slant's 1.5 %).
         const double moved = (texel.word == 2 && object == 1 ? 0.04 : 0.0);
@@ -1157,10 +1379,208 @@ static void TestWord() {
     Check(control ? !good : good, name, "words (0 none, 1 not known, 2 known) " + words + std::format("; the camera noted {} times", noted_cameras - noted));
   };
   Host host = MakeHost(RIGID_SM3, true, true);
+  if (control_header == "no_reread") {
+    run(&host, true, "CONTROL T-WORD the view not read again after note_camera must fail", true);
+    return;
+  }
   run(&host, true, "T-WORD a rigid draw, in the draw", false);
   run(&host, false, "T-WORD a rigid draw whose pixel shader is not known, drawn again", false);
   Host changed = MakeHost(RIGID_SM3, true, true, {{"#define MOTION_WORD(clip) if (!motion_known) clip.z = -clip.z", "#define MOTION_WORD(clip)"}});
   run(&changed, true, "CONTROL T-WORD always known must fail", true);
+}
+
+// The other kinds in the draw: the word, and the value against the game's shader.
+static void TestKinds() {
+  struct Step {
+    std::string name;
+    bool known = false;
+    bool cut = false;
+    bool other_texture = false;  // the ocean's second texture is another one from here on
+  };
+  constexpr UINT PAGE = 256;
+  const auto run = [](const Row& row, const std::vector<Step>& steps) {
+    Host host = MakeHost(row, true, true);
+    Start(&host, row);
+    std::vector<float> vertex(size_t{host.vertex_stride} / 4 * 3);
+    for (size_t index = 0; index < vertex.size(); ++index) vertex[index] = 0.3f + (0.1f * static_cast<float>(index % 4));
+    for (size_t of = 0; of < 3; ++of) vertex[(((of * host.vertex_stride) + host.vertex_offsets.at("POSITION0")) / 4) + 3] = 1.f;
+    const Rows rows = At(1.0, 1.0, 0.0);
+    // A soldier walks 0.05 m a frame (its rows, its bones from the page's start), the CPU moves a cloth's vertices as far.
+    const auto walk = [&](size_t time) {
+      const Rows placed = At(1.0 + (0.05 * static_cast<double>(time)), 1.0, 0.0);
+      for (size_t of = 0; of < 3; ++of) {
+        const auto value = [&](const std::string& semantic) { return &vertex[((of * host.vertex_stride) + host.vertex_offsets.at(semantic)) / 4]; };
+        if (row.kind == om::MotionKind::UNIT) {
+          for (size_t at = 0; at < 3; ++at) std::copy_n(placed.begin() + static_cast<std::ptrdiff_t>(at * 4), 4, value("TEXCOORD" + std::to_string(at)));
+          std::fill_n(value("TEXCOORD3"), 4, 0.f);
+        } else if (row.kind == om::MotionKind::DEFORMED) {
+          *value("POSITION0") = placed[3];
+        }
+      }
+    };
+    walk(0);
+    const auto vertices = MakeBuffer(static_cast<UINT>(vertex.size() * 4), D3D11_BIND_VERTEX_BUFFER, vertex.data());
+    const auto instances = MakeBuffer(sizeof(Rows), D3D11_BIND_VERTEX_BUFFER, &rows);
+    const auto motions = MakeBuffer(32, D3D11_BIND_STREAM_OUTPUT);
+    // t0-t3: a soldier's bone rows (three texels each, the identity), or the ocean's textures, remade each frame.
+    std::array<ComPtr<ID3D11Texture2D>, 4> textures;
+    std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
+    std::array<UINT, 4> sizes = {};
+    const auto make = [&](size_t slot, UINT width) {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = 4, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                         .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      textures[slot].Reset();
+      views[slot].Reset();
+      Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, textures[slot].GetAddressOf())), "a vertex texture");
+      Require(SUCCEEDED(device->CreateShaderResourceView(textures[slot].Get(), nullptr, views[slot].GetAddressOf())), "its view");
+      sizes[slot] = width;
+    };
+    for (size_t slot = 0; slot < textures.size(); ++slot) make(slot, PAGE);
+    const auto fill = [&](size_t time) {
+      walk(time);
+      context->UpdateSubresource(vertices.Get(), 0, nullptr, vertex.data(), 0, 0);
+      for (size_t slot = 0; slot < textures.size(); ++slot) {
+        std::vector<std::array<float, 4>> texels(size_t{sizes[slot]} * 4);
+        for (size_t texel = 0; texel < texels.size(); ++texel) {
+          if (row.kind == om::MotionKind::UNIT) {
+            texels[texel][texel % 3] = 1.f;
+          } else {
+            // The displacements (t1, t3) move; the land's heights (t2) and the gradient (t0) stand.
+            const double moved = ((row.history_textures >> slot & 1) != 0 ? 1.3 * static_cast<double>(time) : 0.0);
+            for (size_t at = 0; at < 4; ++at) texels[texel][at] = static_cast<float>(4.0 * std::sin(moved + static_cast<double>(slot + at)));
+          }
+        }
+        context->UpdateSubresource(textures[slot].Get(), 0, nullptr, texels.data(), sizes[slot] * 16, 0);
+      }
+      std::array<ID3D11ShaderResourceView*, 4> bound = {};
+      for (size_t slot = 0; slot < bound.size(); ++slot) bound[slot] = views[slot].Get();
+      context->VSSetShaderResources(0, 4, bound.data());
+    };
+    const auto game_position = [&](const Matrix& camera, float time) {
+      UploadCamera(camera, time);
+      return GamePosition(host, vertices.Get(), instances.Get());
+    };
+    bool words_right = true;
+    float largest = 0.f;
+    float apart = 0.f;  // the most the camera's motion alone is off where the motion is known
+    std::string errors;
+    std::string words;
+    // A frame without the draw.
+    BeginFrame(Camera(-0.05f, 1.5f, -20.f), 0.1f);
+    EndFrame();
+    for (size_t index = 0; index < steps.size(); ++index) {
+      const Step& step = steps[index];
+      BeginFrame(Camera(0.05f * static_cast<float>(index), 1.5f, -20.f), 0.1f);
+      cut_told = step.cut;
+      if (step.other_texture) make(3, PAGE / 2);
+      // Where the game's shader has the vertex under last frame's camera, as it was then and as it is now.
+      fill(index == 0 ? 0 : index - 1);
+      const auto then = game_position(camera_before, time_before);
+      fill(index);
+      const auto camera_alone = game_position(camera_before, time_now);
+      const auto now = game_position(camera_now, time_now);
+      BindGame(host, vertices.Get(), instances.Get(), depth_less.Get());
+      Command command = MakeCommand(host, 3, 1, 0);
+      // Twice, as two passes draw it: the second finds the first's bindings.
+      for (int pass = 0; pass < 2; ++pass) {
+        bool draw_again = false;
+        Require(om::internal::DrawObjectMotion(command, &draw_again), "a kind's draw");
+      }
+      StreamPoints(host.motions_out.Get(), motions.Get(), 1, 0);
+      EndFrame();
+      std::array<float, 8> motion = {};
+      std::memcpy(motion.data(), ReadBuffer(motions.Get(), 32).data(), 32);
+      const bool known = motion[2] > 0.f;
+      words += (known ? 'K' : (motion[2] < 0.f ? '?' : '-'));
+      words_right = words_right && known == step.known && motion[2] != 0.f;
+      for (size_t axis = 0; axis < 2; ++axis) {
+        const double scale = (axis == 0 ? 0.5 * WIDTH : -0.5 * HEIGHT);
+        const auto& before = (step.known ? then : camera_alone);
+        const double expected = ((static_cast<double>(before[axis]) / before[3]) - (static_cast<double>(now[axis]) / now[3])) * scale;
+        const double written = (static_cast<double>(motion[4 + axis]) / motion[7]) - (static_cast<double>(motion[axis]) / motion[3]);
+        largest = std::max(largest, static_cast<float>(std::abs(written - expected)));
+        errors += std::format(" {:.4f}/{:.4f}", written, expected);
+        if (step.known) apart = std::max(apart, static_cast<float>(std::abs((static_cast<double>(then[axis]) / then[3]) - (static_cast<double>(camera_alone[axis]) / camera_alone[3])) * std::abs(scale)));
+      }
+    }
+    // Each moves apart from the camera's motion, so the two values differ.
+    const bool good = words_right && largest <= 1e-2f && apart > 0.1f;
+    if (!good) std::printf("     written / expected, x then y a frame:%s\n", errors.c_str());
+    std::string named;
+    for (const Step& step : steps) named += (named.empty() ? "" : ", ") + step.name;
+    Check(control_header.empty() ? good : !good, (control_header.empty() ? "T-WORD " : "CONTROL T-WORD " + control_header + " must fail: ") + row.name,
+          std::format("{} ({}), the value's largest error {:.2e} px (bar 1e-2), the camera's alone up to {:.2f} px off where known", words, named, largest, apart));
+  };
+  const std::vector<Step> steps = {{"a first frame"}, {"a past", true}, {"a past", true}, {"a cut", false, true}, {"the frame after it", true}, {"a past", true}};
+  // The wind moves a leaf that stands: last frame's time is its past, drawn then or not.
+  std::vector<Step> wind = steps;
+  wind[0].known = true;
+  std::vector<Step> ocean = steps;
+  ocean.push_back({"one texture without a past", false, false, true});
+  ocean.push_back({"the frame after it", true});
+  const bool cloth_alone = control_header == "anchors_bound" || control_header == "views_kept";
+  const bool ocean_alone = control_header == "mixed_textures";
+  if (!cloth_alone && !ocean_alone) {
+    run(LEAF, wind);
+    run(SOLDIER, steps);
+  }
+  if (!ocean_alone) run(CLOTH, steps);
+  if (!cloth_alone) run(OCEAN, ocean);
+}
+
+// ----------------------------------------------------------------------------------------------------------------- T-CAM
+
+static void TestCamera() {
+  enum class Holds { NOW, BEFORE };
+  struct Step {
+    std::string name;
+    Holds holds = Holds::BEFORE;
+    bool gap = false;
+    bool cut = false;
+  };
+  const std::vector<Step> steps = {{"the first frame", Holds::NOW}, {"the next"}, {"the next"}, {"after a gap", Holds::NOW, true}, {"the next"}, {"a cut", Holds::NOW, false, true}, {"the next"}};
+  Host host = MakeHost(RIGID_SM3, true, true);
+  Start(&host, RIGID_SM3);
+  const auto quad = Quad(host.vertex_stride, 0.5f);
+  const auto vertices = MakeBuffer(static_cast<UINT>(quad.size() * 4), D3D11_BIND_VERTEX_BUFFER, quad.data());
+  const Rows rows = At(1.0, 1.0, 0.0);
+  const auto instances = MakeBuffer(sizeof(Rows), D3D11_BIND_VERTEX_BUFFER, &rows);
+  const std::vector<uint8_t> theirs(256, 0x5A);
+  const auto game_b11 = MakeBuffer(static_cast<UINT>(theirs.size()), D3D11_BIND_CONSTANT_BUFFER, theirs.data());
+  const auto bound = [] {
+    ComPtr<ID3D11Buffer> buffer;
+    context->VSGetConstantBuffers(om::internal::CAMERA_SLOT, 1, buffer.GetAddressOf());
+    return buffer;
+  };
+  camera_jitters = true;
+  bool held = true;
+  bool given_back = true;
+  std::string shown;
+  for (size_t index = 0; index < steps.size(); ++index) {
+    const Step& step = steps[index];
+    if (step.gap) ++frame_number;
+    const std::vector<uint8_t> last = camera_uploaded;
+    BeginFrame(Camera(0.3f * static_cast<float>(index), 1.5f, -20.f), FRAME);
+    cut_told = step.cut;
+    BindGame(host, vertices.Get(), instances.Get(), depth_less.Get());
+    context->VSSetConstantBuffers(om::internal::CAMERA_SLOT, 1, game_b11.GetAddressOf());
+    Command command = MakeCommand(host, 6, 1, 0);
+    bool draw_again = false;
+    Require(om::internal::DrawObjectMotion(command, &draw_again), "the camera's draw");
+    context->DrawInstanced(6, 1, 0, 0);
+    const auto ours = bound();
+    const std::vector<uint8_t> read = (ours && ours != game_b11 ? ReadBuffer(ours.Get(), static_cast<UINT>(camera_uploaded.size())) : std::vector<uint8_t>{});
+    const char is = (read == camera_uploaded ? 'n' : (read == last ? 'b' : '-'));
+    held = held && is == (step.holds == Holds::NOW ? 'n' : 'b');
+    om::internal::RestoreBindings(context.Get());
+    given_back = given_back && bound() == game_b11;
+    EndFrame();
+    shown += std::format("{}{} {}", (shown.empty() ? "" : ", "), step.name, is);
+  }
+  camera_jitters = false;
+  const bool good = held && given_back;
+  Check(control_header.empty() ? good : !good, control_header.empty() ? "T-CAM last frame's camera constants at b11" : "CONTROL T-CAM " + control_header + " must fail",
+        std::format("b11 holds this frame's b0 (n), last frame's (b): {}; the game's own back each time: {}", shown, given_back));
 }
 
 // The tables full: the frame that asks for more objects than there is room for writes none, the next has room.
@@ -1261,10 +1681,14 @@ static void TestPicture() {
 
 // The seven other games' form: a row without an in-draw version, its redraws counted over a stand, a move and a stop.
 static void TestOldHost() {
-  const auto redraws = [](Host* host) {
+  const auto redraws = [](Host* host, int* drawn_again) {
     Start(host, RIGID_SM3);
     const auto quad = Quad(host->vertex_stride, 0.5f);
     const auto vertices = MakeBuffer(static_cast<UINT>(quad.size() * 4), D3D11_BIND_VERTEX_BUFFER, quad.data());
+    // A redraw shades pixels (its records are points without a pixel shader).
+    constexpr D3D11_QUERY_DESC STATISTICS = {.Query = D3D11_QUERY_PIPELINE_STATISTICS};
+    ComPtr<ID3D11Query> statistics;
+    Require(SUCCEEDED(device->CreateQuery(&STATISTICS, statistics.GetAddressOf())), "a query");
     std::string made;
     for (int frame = 0; frame < 120; ++frame) {
       BeginFrame(NearCamera(0), FRAME);
@@ -1275,23 +1699,31 @@ static void TestOldHost() {
       bool draw_again = false;
       om::internal::DrawObjectMotion(command, &draw_again);
       context->DrawInstanced(6, 1, 0, 0);
+      context->Begin(statistics.Get());
       if (draw_again) om::internal::DrawObjectMotion(command, nullptr);
+      context->End(statistics.Get());
+      D3D11_QUERY_DATA_PIPELINE_STATISTICS counted = {};
+      while (context->GetData(statistics.Get(), &counted, sizeof(counted), 0) == S_FALSE) {}
+      *drawn_again += (counted.PSInvocations != 0 ? 1 : 0);
       EndFrame();
       made += static_cast<char>('0' + ReadWordsAt({PixelOf(rows[3], 1.0, 0.0, camera_now)})[0].word);
     }
     return made;
   };
   Host host = MakeHost(RIGID_SM3, false, false);
-  const std::string before = redraws(&host);
+  int before_count = 0;
+  const std::string before = redraws(&host, &before_count);
   // Standing (33 frames): none. A sampling frame ((frame + mesh key) % 32 < 2) finds the move (50 frames of it), its flags
   // come back a few frames later, then every frame for 600, through the stop too.
   const size_t first = before.find('2');
   const bool good = first != std::string::npos && first > 33 && before.find_first_not_of('0') == first && before.find('0', first) == std::string::npos
                     && before.find('1') == std::string::npos;
-  Check(good, "T-OLD a host without past_compute_shader draws a rigid row again only once it was seen moving", before);
+  Check(good && before_count == std::ranges::count(before, '2'), "T-OLD a host without past_compute_shader draws a rigid row again only once it was seen moving",
+        std::format("{} redraws, words {}", before_count, before));
   Host past = MakeHost(RIGID_SM3, true, false);
-  const std::string after = redraws(&past);
-  Check(std::ranges::count(after, '0') < std::ranges::count(before, '0'), "CONTROL T-OLD past_compute_shader set for it: the count must rise", after);
+  int after_count = 0;
+  const std::string after = redraws(&past, &after_count);
+  Check(after_count > before_count, "CONTROL T-OLD past_compute_shader set for it: the count must rise", std::format("{} redraws, words {}", after_count, after));
 }
 
 // Another API's command list in the same process (the frame generation's swap chain): nothing read from it, nothing let go.
@@ -1318,6 +1750,7 @@ int main(int argc, char** argv) try {
   shader_folder = argv[1];
   dump_folder = argv[2];
   const std::string only = (argc > 3 ? argv[3] : "all");
+  control_header = (argc > 4 ? argv[4] : "");
   const auto adapter = tw_test::Adapter();
   Require(adapter != nullptr, "no adapter");
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
@@ -1335,6 +1768,10 @@ int main(int argc, char** argv) try {
   std::array<float, 64> other = {};
   for (size_t index = 0; index < other.size(); ++index) other[index] = 0.05f * static_cast<float>((index % 5) + 1);
   other_constants = MakeBuffer(sizeof(other), D3D11_BIND_CONSTANT_BUFFER, other.data());
+  other.fill(256.f);
+  animation_constants = MakeBuffer(sizeof(other), D3D11_BIND_CONSTANT_BUFFER, other.data());
+  other.fill(1.5f);
+  wind_constants = MakeBuffer(sizeof(other), D3D11_BIND_CONSTANT_BUFFER, other.data());
   for (size_t target = 0; target < colors.size(); ++target) {
     const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
                                        .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
@@ -1353,9 +1790,9 @@ int main(int argc, char** argv) try {
   Require(SUCCEEDED(device->CreateRasterizerState(&raster_desc, raster.GetAddressOf())), "a rasterizer state");
 
   const std::vector<std::pair<std::string, std::function<void()>>> parts = {
-      {"word", TestWord},   {"full", TestFull}, {"rings", [] { TestRings(om::internal::MOTION_RINGS == 8); }},
+      {"word", TestWord},   {"kinds", TestKinds}, {"camera", TestCamera}, {"full", TestFull}, {"rings", [] { TestRings(control_header == "eight_rings"); }},
       {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi},
-      {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding},
+      {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"far", TestFar},
   };
   size_t ran = 0;
   for (const auto& [name, part] : parts) {
