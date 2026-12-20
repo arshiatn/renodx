@@ -2000,6 +2000,10 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     if (overlap.end != nullptr) {
       overlap.end(native);
     }
+    // Let go before the anchors are read below: a view of what is bound for writing is refused (and a kept one was let go when the
+    // capture bound it), and without its anchor a mesh had no past.
+    constexpr std::array<ID3D11UnorderedAccessView*, capture.size()> NO_CAPTURE = {};
+    native->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, static_cast<UINT>(NO_CAPTURE.size()), NO_CAPTURE.data(), nullptr);
     native->IASetPrimitiveTopology(topology);
   }
   // t9-t15: last frame's positions, this frame's anchors, last frame's bone keys, entries, pool, placement keys and rows;
@@ -2018,8 +2022,9 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   if (shader.kind == MotionKind::HISTORY) {
     std::ranges::copy(history_views, motion_views.begin() + first_view);
   }
-  if (!std::ranges::equal(std::span(bound_views).subspan(first_view, view_count), std::span(motion_views).subspan(first_view, view_count),
-                          [](const auto& bound, ID3D11ShaderResourceView* view) { return bound.Get() == view; })) {
+  if (captures
+      || !std::ranges::equal(std::span(bound_views).subspan(first_view, view_count), std::span(motion_views).subspan(first_view, view_count),
+                             [](const auto& bound, ID3D11ShaderResourceView* view) { return bound.Get() == view; })) {
     native->VSSetShaderResources(DEFORMED_SRV_SLOT + first_view, view_count, motion_views.data() + first_view);
   }
   // Units: their records (placement, bones) for this frame's table. Streamed out where the addon records them at the
