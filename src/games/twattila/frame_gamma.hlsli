@@ -15,6 +15,8 @@
 #define TW_FRAME_GAMMA ((SI.gamma_correction != 0.f) ? 2.2f : 2.f)
 
 #ifndef __cplusplus
+#include "./limit_to_peak.hlsli"
+
 // The HDR tone mappers' Peak, pre-corrected for the frame's 2.2 decode of their gamma 2.0 output: their top still lands
 // on Peak.
 #define TW_TONE_MAP_PEAK ((TW_FRAME_GAMMA == 2.f) ? HDR_PEAK : pow(HDR_PEAK, 2.f / TW_FRAME_GAMMA))
@@ -44,20 +46,12 @@ float3 SdrToFrame(float3 stock, float stock_gamma, float paper_white) {
 
 // The HDR tone mappers' output (their Peak TW_TONE_MAP_PEAK) in the frame at Paper White. Gamma Correction: as the
 // frame's 2.2 decode shows the game's gamma 2.0 picture (x^1.1 per BT.709 channel), within Peak: their Peak is
-// pre-corrected for grey, but the power lifts a saturated highlight's BT.2020 channels up to 4% past it; those move toward
-// their luminance until they fit (as Shogun 2 after its ApplyGameGamma).
+// pre-corrected for grey, but the power lifts a saturated highlight's BT.2020 channels up to 4% past it: LimitToPeak
+// (as Shogun 2 after its ApplyGameGamma).
 float3 HdrToFrame(float3 color, float paper_white) {
   [branch]
   if (TW_FRAME_GAMMA != 2.f) {
-    const float3 shown = DecodeFrame(renodx::color::gamma::EncodeSafe(color, 2.f));
-    float3 color_bt2020 = max(renodx::color::bt2020::from::BT709(shown), 0.f);
-    const float y = min(renodx::color::y::from::BT2020(color_bt2020), HDR_PEAK);
-    const float channel_max = max(color_bt2020.r, max(color_bt2020.g, color_bt2020.b));
-    [branch]
-    if (channel_max > HDR_PEAK) {
-      color_bt2020 = y + (color_bt2020 - y) * saturate((HDR_PEAK - y) / (channel_max - y));
-    }
-    color = renodx::color::bt709::from::BT2020(color_bt2020);
+    color = LimitToPeak(DecodeFrame(renodx::color::gamma::EncodeSafe(color, 2.f)), HDR_PEAK);
   }
   return EncodeFrame(color * paper_white);
 }
