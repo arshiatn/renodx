@@ -411,15 +411,16 @@ static int Parent(const wchar_t* self) {
     children[index] = process.hProcess;
   }
 
-  // The output for a setting and what Windows says of the display.
+  // The output for a setting and what Windows says of the display. Auto's HDR is HDR10 (ATN 12-08, R-354).
   float encoding = -1.f;
   output::Configure({.shader_encoding = &encoding, .setting = output::AUTO});
-  CHECK(encoding == 1.f);
-  CHECK(renodx::mods::swapchain::target_format == reshade::api::format::r16g16b16a16_float);
-  CHECK(output::Encoding(output::AUTO, {.known = true, .on = true}) == output::SCRGB);
+  CHECK(encoding == 0.f);
+  CHECK(renodx::mods::swapchain::target_format == reshade::api::format::r10g10b10a2_unorm);
+  CHECK(renodx::mods::swapchain::target_color_space == reshade::api::color_space::hdr10_st2084);
+  CHECK(output::Encoding(output::AUTO, {.known = true, .on = true}) == output::HDR10);
   CHECK(output::Encoding(output::AUTO, {.known = true, .on = false}) == output::SDR);
   CHECK(output::Encoding(output::AUTO, {.known = false, .on = false}) == output::SDR);
-  CHECK(output::Encoding(output::AUTO, {.known = false, .on = true}) == output::SCRGB);
+  CHECK(output::Encoding(output::AUTO, {.known = false, .on = true}) == output::HDR10);
   CHECK(output::Encoding(output::HDR10, {.known = true, .on = true}) == output::HDR10);
   CHECK(output::Encoding(output::HDR10, {.known = true, .on = false}) == output::SDR);
   CHECK(output::Encoding(output::SCRGB, {.known = true, .on = false}) == output::SDR);
@@ -435,7 +436,7 @@ static int Parent(const wchar_t* self) {
   CHECK(output::Encoding(output::AUTO, {.known = false, .on = false}, output::SCRGB) == output::SCRGB);
   CHECK(output::Encoding(output::AUTO, {.known = false, .on = true}, output::SDR) == output::SDR);
   CHECK(output::Encoding(output::AUTO, {.known = true, .on = false}, output::SCRGB) == output::SDR);
-  CHECK(output::Encoding(output::AUTO, {.known = true, .on = true}, output::SDR) == output::SCRGB);
+  CHECK(output::Encoding(output::AUTO, {.known = true, .on = true}, output::SDR) == output::HDR10);
   CHECK(output::Encoding(output::HDR10, {.known = true, .on = false}, output::HDR10) == output::SDR);
   CHECK(output::Encoding(output::SDR, {.known = false, .on = false}, output::SCRGB) == output::SDR);
   output::Configure({.shader_encoding = &encoding,
