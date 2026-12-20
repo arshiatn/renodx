@@ -6057,10 +6057,18 @@ class RtScene12 {
         // after the frame's first paths request took them (the riverbed's: deep water failed every reflection history test).
         // Last frame's at this request go over the slice the earlier requests read (the next frame's copy takes that slice),
         // and this frame's are kept for the next: two copies at the render size (about 0.15 ms each at 4K). Without history
-        // (PATH_REFLECT_WHOLE) only Own ReSTIR's reservoirs or the met light from last frame's colour (no light buffer)
-        // read last frame's positions: else neither made nor copied.
+        // (PATH_REFLECT_WHOLE) only Own ReSTIR's reservoirs, the met light from last frame's colour (no light buffer) or
+        // Path-Traced Ambient's sky history (PATH_SKY_HISTORY below: the met surfaces' light reads it through ScreenSky's
+        // SeenLastFrame, R-2322 Y16, d7hb S1) read last frame's positions: else neither made nor copied.
         const bool final_light = reflections && light_ && (requested & dlaa_bridge::RT_REFLECTIONS_LIGHT) != 0;
-        const bool previous_read = !whole_outputs || (requested & dlaa_bridge::RT_REFLECTIONS_OWN) != 0 || !(light_frame_ == frame || final_light);
+        const bool render_pixels = final_light && light_frame_ != frame;
+        // Path-Traced Ambient's own sky at the bounce texels: last paths' set read where it was made at this size (a
+        // reflections request's at the render pixels: none), with the game's sun light kept (PATH_SUN_LIGHT below).
+        const std::array<uint32_t, 3> sky_size = {render_pixels ? width : shared.rt_bounce_width, render_pixels ? height : shared.rt_bounce_height,
+                                                  render_pixels ? 1u : std::max(shared.rt_bounce_scale, 1u)};
+        const bool sky_history = history_valid_ && sky_frame_ != UINT32_MAX && sky_frame_ + 1 >= frame && sky_size_ == sky_size;
+        const bool sky_history_read = own_sky_[0] && sky_history && path_ambient_frame_ != UINT32_MAX && path_ambient_frame_ + 2 >= frame && path_sun_light_;
+        const bool previous_read = !whole_outputs || (requested & dlaa_bridge::RT_REFLECTIONS_OWN) != 0 || !(light_frame_ == frame || final_light) || sky_history_read;
         if (reflections && !first_paths_request && previous_read && (requested & dlaa_bridge::RT_REFLECTIONS_WATER_POSITIONS) != 0 && water_frame_ != frame
             && EnsureHistory(HISTORY_WATER, frame)) {
           const D3D12_BOX region = {.left = 0, .top = 0, .front = 0, .right = width, .bottom = height, .back = 1};
@@ -6202,7 +6210,6 @@ class RtScene12 {
         // paths' prepared light this frame the radiance cache's too, at the render pixels.
         if (light_frame_ == frame || final_light) flags |= PATH_LIGHT;
         if (final_light) flags |= PATH_LIGHT_FINAL;
-        const bool render_pixels = final_light && light_frame_ != frame;
         // ReSTIR GI (RENODX_TW_NO_REUSE: off); last frame's reservoirs when it ran with these texels.
         const std::array<uint32_t, 3> reuse_size = {shared.rt_bounce_width, shared.rt_bounce_height, std::max(shared.rt_bounce_scale, 1u)};
         static const bool reuse_off = GetEnvironmentVariableW(L"RENODX_TW_NO_REUSE", nullptr, 0) != 0;
@@ -6249,13 +6256,11 @@ class RtScene12 {
         }
         // Path-Traced Ambient's own sky at the bounce texels, with the game's sun light (rt_path.hlsli ScreenSky): this frame's
         // paths write set sky_parity_ (turned after them); the light the screen's surfaces send back reads the other, the
-        // last paths', at these texels (a reflections request's at the render pixels: none).
-        const std::array<uint32_t, 3> sky_size = {render_pixels ? width : shared.rt_bounce_width, render_pixels ? height : shared.rt_bounce_height,
-                                                  render_pixels ? 1u : std::max(shared.rt_bounce_scale, 1u)};
+        // last paths', at these texels (sky_size, sky_history above).
         const bool sky_written = path_traced && (flags & PATH_AMBIENT) != 0 && (flags & PATH_SUN_LIGHT) != 0 && EnsureHistory(HISTORY_SKY, frame);
         if (own_sky_[0] && (flags & PATH_SUN_LIGHT) != 0) {
           if (sky_parity_ != 0) flags |= PATH_SKY_PARITY;
-          if (history_valid_ && sky_frame_ != UINT32_MAX && sky_frame_ + 1 >= frame && sky_size_ == sky_size) flags |= PATH_SKY_HISTORY;
+          if (sky_history) flags |= PATH_SKY_HISTORY;
         }
         // The local lights with their colours (v11): what the paths meet unseen by the screen lit by them too.
         const uint32_t light_count = ((shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0) ? SharedLightCount(shared, version) : 0u;

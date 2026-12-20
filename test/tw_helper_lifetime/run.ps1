@@ -9,7 +9,10 @@ param(
   # request that waits a short normal warm; about 27 s more).
   [switch]$DelayedWarm,
   # Each of the remake arms (1534.2) this often; 0: one per 20 cold or warm starts, at least one.
-  [int]$Remakes = 0
+  [int]$Remakes = 0,
+  # R-2322 Y16: a folder with a helper built with CONTROL_ENVIRONMENT_UNGATED: `--real old` there must FAIL (its v36 block's
+  # cube fields read and refused), after this one's pass.
+  [string]$ControlHelper = ''
 )
 $ErrorActionPreference = 'Stop'
 # renodx-tw-dlaa64.exe is 64-bit: --real is measured from a 64-bit test.
@@ -42,6 +45,14 @@ if ($RealHelper -ne '') {
   # R-2322 Y1: older addons' blocks (v20, v30, v36), a Light Bounce and a reflections request each.
   & (Join-Path $realRoot 'helper_lifetime.exe') --real old
   if ($LASTEXITCODE -ne 0) { throw 'Real helper older-addon regression failed' }
+  if ($ControlHelper -ne '') {
+    $controlRoot = (Resolve-Path -LiteralPath $ControlHelper).Path
+    Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
+    Set-Location -LiteralPath $controlRoot
+    & (Join-Path $controlRoot 'helper_lifetime.exe') --real old
+    if ($LASTEXITCODE -eq 0) { throw 'CONTROL: the ungated helper passed the older-addon regression' }
+    'CONTROL CONTROL_ENVIRONMENT_UNGATED: the older-addon regression failed, as it must'
+  }
   return
 }
 $helperPath = Join-Path $testBuild 'renodx-tw-dlaa64.exe'

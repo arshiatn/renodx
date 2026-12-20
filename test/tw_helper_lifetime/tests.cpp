@@ -724,6 +724,12 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                                + ".";
       std::printf("  %s: %s (this bridge's block ends at +%zu)\n", start.name, line.c_str(), sizeof(bridge_api::Shared));
       Check(has(line.c_str()), "the helper's view of an older addon's block ends at its own size's page, zeros after it to a whole block");
+      // R-2322 Y16 (d7hb S3): the cube's v37 fields (the request sent 256 / 1) are not read, so the old path runs: no
+      // environment asked, no refusal of the add-on's missing cube. CONTROL: a helper built with CONTROL_ENVIRONMENT_UNGATED
+      // reads them at v36 (its last page holds them) and refuses that cube (run.ps1 -ControlHelper: this check must fail).
+      const bool refused = has("[TW ray tracing] Reflections: the game's environment stays out of their rays (");
+      std::printf("  %s: %s\n", start.name, refused ? "the cube's fields READ (a refusal line)" : "the cube's fields not read (no refusal line)");
+      Check(!refused, "an older addon's block: the cube's v37 fields not read");
     }
     if (start.cube) {
       // One refusal, of the 1024 cube: the 256 and 128 ones (and the second count) were taken, the last 256 not said again.
