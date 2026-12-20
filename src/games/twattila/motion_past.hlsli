@@ -254,7 +254,9 @@ MotionPast MotionOwnPast(float4 rows[3], uint mesh, uint last, float time, float
 // The draw's word: whether this vertex's past is known (the draw's own, motion_unit.y, else its look-up's answer), and the
 // time its past is drawn at: without one this frame's, so its motion is the camera's. A rigid object that only its rows
 // move and whose rows are last frame's (`motion_stands`) writes no motion at all, depth 0: the camera's path, which is exactly 0 under
-// a still camera, is its own.
+// a still camera, is its own [OURS: NVIDIA's samples write every object's own motion (Donut motion_vectors_ps.hlsl, RTXDI
+// GetMotionVector). Ruling V2: Attila's battles are fought ~900 m from the origin, where an object's own two sums round differently
+// with each frame's jitter and give a standing object a motion under a still camera; the readers' camera motion from the eye gives it 0].
 static bool motion_known = (motion_unit.y != 0u);
 static bool motion_stands = false;
 static float4 motion_draw_times = motion_times;

@@ -44,13 +44,16 @@
 //           the cloth's anchors read while its capture's writes are bound, or their view not set again for a second draw
 //           (both ways no cloth had a past before 12-20).
 //   T-SLOW  (ruling V17) a hull turning 0.3 degrees a second, a moored hull swinging through its turning points, a thing sliding
-//           5 mm a second, at the origin and 1 km from it, a still camera: T-RIG's bar at the origin, T-FAR's at 1 km. CONTROL: the
-//           look-up's tolerance deciding what stands.
+//           5 mm a second, at the origin and 1 km from it, a still camera: T-RIG's bar at both (ruling V26). CONTROL: the look-up's
+//           tolerance deciding what stands. Eight equal things 12 mm apart sliding 5 mm a second, one frame of 2 s: T-RIG's bar.
+//           MUTANT: SETTLE's velocity 0 where the rows are within the tolerance (ruling V26).
 //   T-OVER  (ruling V18) 24 cloths, 16 sails and 24 ropes a frame in an order of their own each frame, two of each kind equal and
 //           0.3 m apart, through NVIDIA's UAV overlap as the game has it (on the GPU; 600 frames, WARP 120): each its own past
 //           within 1e-2 px, all known. CONTROL: the draw after each capture reads the anchors from before the frame. Printed: the
-//           overlap left open to the frame's end; 24 equal cloths 0.3 m apart in two rows (a missed bar), 12 in one row, 24 0.6 m
-//           apart; eight equal ropes from one pin.
+//           overlap left open to the frame's end. (ruling V22) 24 equal cloths 0.3 m apart in two rows, four cloths, four and eight
+//           ropes from one pin, 12 cloths 0.3 m apart in one row, 24 0.6 m apart: none wrong, the known share printed. CONTROLS, today's
+//           code a part at a time: the deformed look-up as before (the crowded cloths), the capture's key without the draw's slot (the
+//           cloths from one pin).
 //   T-CAM  b11: last frame's b0, byte for byte (its jittered rows), this frame's on the first frame, after a gap and on a
 //           cut; after RestoreBindings the game's own b11 again. CONTROL: the camera not kept.
 //   T-PIC   the in-draw versions' picture and depth byte-equal to the game's shader: moving, still, cut out, and over a
@@ -1097,10 +1100,11 @@ static void TestFar() {
 // ----------------------------------------------------------------------------------------------------------------- T-SLOW
 
 // Things whose rows change by less than 1e-4 an element a frame (the look-up's tolerance) at 60 frames a second, a still camera: T-RIG's
-// bar at the origin, T-FAR's 1 km from it. The truth is the rows as they are drawn: where a place's float32 step is wider than the
-// frame's, a frame's rows can be last frame's.
+// bar at the origin and 1 km from it (ruling V26; T-FAR's before). The truth is the rows as they are drawn: where a place's float32 step is
+// wider than the frame's, a frame's rows can be last frame's.
 static void TestSlow() {
   constexpr float STEP = 1.f / 60.f;
+  constexpr float BAR = 1e-3f;
   constexpr double DEGREE = std::numbers::pi / 180.0;
   constexpr std::array<double, 3> BATTLE = {-812.8 / 921.5, 92.4 / 921.5, 424.2 / 921.5};
   struct Slow {
@@ -1128,13 +1132,12 @@ static void TestSlow() {
       }, 400, false, std::vector<float>(400, STEP));
       const Matrix camera = Camera(Eye{.at = {BATTLE[0] * metres, (BATTLE[1] * metres) + 1.5, (BATTLE[2] * metres) - test.before}});
       camera_jitters = metres != 0.0;
-      const float bar = (metres != 0.0 ? 0.1f : 1e-3f);
       const auto good = [&](const Result& result) {
         return result.wrong == 0 && result.unknown_value == 0 && result.none == 0 && result.meshes_moving == 1
                && static_cast<double>(result.over_hundredth) <= 0.001 * static_cast<double>(result.draws)
                && static_cast<double>(result.moving_known) >= 0.95 * static_cast<double>(result.moving);
       };
-      const auto run = [&](Host* of) { return Run(of, RIGID_SM3, world, bar, [&](int) { return camera; }, false, 0.0, test.local); };
+      const auto run = [&](Host* of) { return Run(of, RIGID_SM3, world, BAR, [&](int) { return camera; }, false, 0.0, test.local); };
       const std::string name = std::format("{}, {} m from the origin", test.name, metres);
       const Result result = run(&host);
       Report(good(result), "T-SLOW " + name, result);
@@ -1146,6 +1149,26 @@ static void TestSlow() {
       camera_jitters = false;
     }
   }
+  // SETTLE's velocity (motion_past.cs) is the place's difference, also where the rows differ by less than the look-up's tolerance. Eight
+  // equal things in a row 12 mm apart slide 5 mm a second, then one frame takes 2 s: their records' velocity puts each where it now is.
+  // MUTANT: that velocity 0 where the rows are within the tolerance (before 12-20, ruling V26): they look like standing ones there, and
+  // each but the front one takes the record of the one ahead of it, 2 mm away (its own is 10 mm away).
+  std::vector<float> steps(60, STEP);
+  steps[40] = 2.f;
+  const World sliders = Movers([](double time, int) {
+    std::vector<Rows> made;
+    for (int index = 0; index < 8; ++index) made.push_back(At((0.005 * time) + (0.012 * index), 0.0, 0.0));
+    return made;
+  }, 60, false, steps);
+  const Matrix near_camera = Camera(Eye{.at = {0.05, 1.5, -3.0}});
+  const auto slide = [&](Host* of) { return Run(of, RIGID_SM3, sliders, BAR, [&](int) { return near_camera; }, false, 0.0, {0.f, 1.f, 0.f, 1.f}); };
+  const Result slid = slide(&host);
+  Report(slid.wrong == 0 && slid.unknown_value == 0 && slid.none == 0 && static_cast<double>(slid.moving_known) >= 0.95 * static_cast<double>(slid.moving),
+         "T-SLOW eight equal things 12 mm apart that slide 5 mm a second, one frame of 2 s", slid);
+  Host settle = MakeHost(RIGID_SM3, true, true, {{"velocity = (place - MotionPlace(past_rows)) / motion_time_step;",
+                                                  "velocity = MotionSameRows(past_rows, rows) ? 0.f : (place - MotionPlace(past_rows)) / motion_time_step;"}});
+  const Result mutant = slide(&settle);
+  Report(mutant.wrong != 0, "MUTANT T-SLOW SETTLE's velocity 0 where the rows are within the tolerance must give a wrong past", mutant);
 }
 
 // ----------------------------------------------------------------------------------------------------------------- T-SIZE
@@ -1623,7 +1646,9 @@ static Overlap overlap;
 
 static int __cdecl BeginOverlap(IUnknown* of, uint32_t wait_flags) {
   ++overlap.calls;
-  if (overlap.before) context->CopyResource(overlap.anchors.Get(), overlap.written.Get());
+  if (overlap.before) {
+    context->CopyResource(overlap.anchors.Get(), overlap.written.Get());
+  }
   if (overlap.begin == nullptr || overlap.open) return 0;
   overlap.open = overlap.left_open;
   const int answer = overlap.begin(of, wait_flags);
@@ -1632,7 +1657,10 @@ static int __cdecl BeginOverlap(IUnknown* of, uint32_t wait_flags) {
 }
 
 static int __cdecl EndOverlap(IUnknown* of) {
-  const int answer = (overlap.end != nullptr && !overlap.left_open ? overlap.end(of) : 0);
+  int answer = 0;
+  if (overlap.end != nullptr && !overlap.left_open) {
+    answer = overlap.end(of);
+  }
   overlap.refused += (answer != 0 ? 1u : 0u);
   if (overlap.before) {
     context->CopyResource(overlap.written.Get(), overlap.anchors.Get());
@@ -1741,7 +1769,9 @@ static void TestOverlap() {
         if (bound != sheet.kind) {
           om::internal::RestoreBindings(context.Get());
           BindGame(host, buffers[index].Get(), instances.Get(), depth_less.Get());
-          if (sheet.kind == 1) context->VSSetConstantBuffers(1, 1, world_matrix.GetAddressOf());
+          if (sheet.kind == 1) {
+            context->VSSetConstantBuffers(1, 1, world_matrix.GetAddressOf());
+          }
           bound = sheet.kind;
         } else {
           // The same shader's next draw: the game sets its points alone.
