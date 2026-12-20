@@ -6,6 +6,12 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, SDR bloom and Gamut Compression (2026-12-20; built only, not stamped, not installed, not run in game)
+
+- Changed: in **Rendering Mode SDR** the bloom is the game's own again; the HDR modes keep the smoother one.
+- Fixed: PsychoV31's **Gamut Compression** works between 0 and 1. Until now any value above 0 brought strong colours
+  back the whole way. 0 and 1 (the default) look as before.
+
 ## Dev, upscalers before tone mapping (2026-12-19; built only, not stamped, not installed, not run in game)
 
 - Changed (64-bit): **DLSS, FSR and XeSS now run before bloom, exposure and tone mapping**, the place NVIDIA's guide
